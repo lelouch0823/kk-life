@@ -138,12 +138,24 @@
       @select="addFiles"
     />
   </Modal>
+
+    <!-- 移除文件确认：与 SpaceProductEditor 的交互保持一致 -->
+    <ConfirmDialog
+      v-model="showRemoveFileConfirm"
+      type="warning"
+      :title="t('common.confirm')"
+      :message="t('space.removeFileConfirm')"
+      :confirm-text="t('common.confirm')"
+      :cancel-text="t('common.cancel')"
+      @confirm="confirmRemoveFile"
+    />
 </template>
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useSpaces } from '@/composables/useSpaces';
 import { useToast } from '@/composables/useToast';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import { useI18n } from '@/composables/useI18n';
 
 // Components
@@ -273,9 +285,21 @@ const addFiles = async (payload) => {
   emit('updated');
 };
 
-const removeFile = async (fileId) => {
+const showRemoveFileConfirm = ref(false);
+const pendingRemoveFileId = ref(null);
+
+const removeFile = (fileId) => {
   if (!props.canManage) return;
+  pendingRemoveFileId.value = fileId;
+  showRemoveFileConfirm.value = true;
+};
+
+const confirmRemoveFile = async () => {
+  const fileId = pendingRemoveFileId.value;
+  if (!fileId) return;
   const removed = await removeFilesFromSpace(props.space.id, [fileId]);
+  showRemoveFileConfirm.value = false;
+  pendingRemoveFileId.value = null;
   if (!removed) return;
   await loadData();
   emit('updated');

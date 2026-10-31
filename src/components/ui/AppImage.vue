@@ -263,19 +263,19 @@ function handleRetry() {
   border-radius: 0;
 }
 .app-image--rounded-sm {
-  border-radius: 0.125rem;
+  border-radius: var(--radius-sm);
 }
 .app-image--rounded-md {
-  border-radius: 0.375rem;
+  border-radius: var(--radius-md);
 }
 .app-image--rounded-lg {
-  border-radius: 0.5rem;
+  border-radius: var(--radius-lg);
 }
 .app-image--rounded-xl {
-  border-radius: 0.75rem;
+  border-radius: var(--radius-xl);
 }
 .app-image--rounded-2xl {
-  border-radius: 1rem;
+  border-radius: 1rem; /* 对齐 Tailwind rounded-2xl，token 体系未定义 2xl 档 */
 }
 .app-image--rounded-full {
   border-radius: 9999px;

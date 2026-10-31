@@ -17,7 +17,7 @@
       :max="max"
       :step="step"
       :disabled="disabled"
-      class="slider-thumb:bg-primary slider-thumb:border-primary slider-thumb:size-4 h-2 w-full cursor-pointer appearance-none rounded-full bg-(--bg-muted) accent-primary transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
+      class="app-slider h-2 w-full cursor-pointer appearance-none rounded-full bg-(--bg-muted) transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
       @input="$emit('update:modelValue', $event.target.value)"
       @change="$emit('change', $event.target.value)"
     />
@@ -75,3 +75,40 @@ defineEmits(['update:modelValue', 'change']);
 const uid = useId();
 const inputId = computed(() => props.id || uid);
 </script>
+
+<style scoped>
+/* appearance-none 会移除原生手柄，必须为各引擎显式提供 thumb 样式 */
+.app-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 9999px;
+  border: none;
+  background: var(--color-primary);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+}
+
+.app-slider::-moz-range-thumb {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 9999px;
+  border: none;
+  background: var(--color-primary);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+}
+
+.app-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 3px var(--color-primary),
+    0 1px 3px rgb(0 0 0 / 0.25);
+}
+
+.app-slider:focus-visible::-moz-range-thumb {
+  box-shadow:
+    0 0 0 3px var(--color-primary),
+    0 1px 3px rgb(0 0 0 / 0.25);
+}
+</style>

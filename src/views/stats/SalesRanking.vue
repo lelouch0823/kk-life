@@ -49,6 +49,19 @@
           <Skeleton v-for="i in 5" :key="i" template="table-row" />
         </div>
 
+        <!-- 加载失败 -->
+        <div v-else-if="loadError" class="p-2">
+          <EmptyState
+            icon="exclamation-triangle"
+            :title="t('common.error.network_error')"
+            :description="loadError"
+          >
+            <template #action>
+              <AppButton variant="secondary" :text="t('common.action.retry')" @click="loadRanking" />
+            </template>
+          </EmptyState>
+        </div>
+
         <!-- 无数据 -->
         <div
           v-else-if="ranking.length === 0"
@@ -143,7 +156,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, nextTick, onUnmounted } from 'vue';
+import { ref, computed, onMounted, nextTick, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
@@ -153,40 +166,46 @@ import SurfaceSection from '@/design-system/composed/SurfaceSection.vue';
 import StatsChartWrapper from './StatsChartWrapper.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
+import AppButton from '@/components/ui/AppButton.vue';
 
 const { t } = useI18n();
 const { authFetch } = useAuth();
 
 const ranking = ref([]);
 const loading = ref(false);
+const loadError = ref('');
 const timeRange = ref(null); // null = all time
 const sortBy = ref('order_count');
 const chartRef = ref(null);
 let chartInstance = null;
 
-const timeRangeOptions = [
+// computed：切换语言时按钮文案需要跟随更新
+const timeRangeOptions = computed(() => [
   { value: 7, label: t('stats.last7Days') },
   { value: 30, label: t('stats.last30Days') },
   { value: 90, label: t('stats.last90Days') },
   { value: null, label: t('stats.allTime') },
-];
+]);
 
-const sortOptions = [
+const sortOptions = computed(() => [
   { value: 'order_count', label: t('stats.sortByOrderCount') },
   { value: 'avg_monthly', label: t('stats.sortByAvgMonthly') },
-];
+]);
 
+// 金/银/铜三档视觉区分
 const medalClass = (rank) => {
   if (rank === 1)
     return 'bg-(--color-warning-bg) text-(--color-warning-text) ring-1 ring-warning/30';
   if (rank === 2) return 'bg-(--bg-muted) text-(--text-secondary) ring-1 ring-(--border-color)';
   if (rank === 3)
-    return 'bg-(--color-warning-bg) text-(--color-warning-text) ring-1 ring-warning/30';
+    return 'bg-(--color-danger-bg) text-(--color-danger-text) ring-1 ring-danger/30';
   return '';
 };
 
 const loadRanking = async () => {
   loading.value = true;
+  loadError.value = '';
   try {
     const params = new URLSearchParams();
     if (timeRange.value) params.set('days', String(timeRange.value));
@@ -205,6 +224,8 @@ const loadRanking = async () => {
   } catch (err) {
     console.error('Failed to load ranking:', err);
     ranking.value = [];
+    // 失败不能伪装成"无数据"：给出错误态与重试入口
+    loadError.value = err?.message || t('stats.noRankingData');
   } finally {
     loading.value = false;
   }

@@ -43,6 +43,8 @@
               type="button"
               variant="ghost"
               size="sm"
+              :aria-label="showKey ? t('common.hide') : t('common.show')"
+              :aria-pressed="showKey"
               class="absolute top-1.5 right-2 !h-7 !w-7 !px-0"
               @click="showKey = !showKey"
             >
@@ -207,6 +209,7 @@
                       type="button"
                       variant="ghost"
                       size="sm"
+                      :aria-label="t('settings.ai.removeModel', '移除模型')"
                       class="!h-6 !w-6 !px-0"
                       @click="removeSelectedModel(model)"
                     >
@@ -392,6 +395,7 @@
             type="submit"
             variant="primary"
             :loading="saving"
+            :disabled="loading"
             :text="saving ? t('settings.saving', 'Saving...') : t('settings.save', 'Save Changes')"
           >
             <template v-if="!saving" #icon-left>

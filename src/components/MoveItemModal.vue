@@ -214,7 +214,7 @@ const confirmMove = async () => {
           targetFolderId: targetFolderId === 'root' ? null : targetFolderId,
         }), // DB usually treats null as root for parent_id
       }).then((r) => r.json());
-      if (!res.success) throw new Error(res.message || 'File move failed');
+      if (!res.success) throw new Error(res.message || t('moveFile.opFailed'));
     }
 
     // Move folders individually (since we don't have batch move folder API yet, or we reuse updateFolder)
@@ -240,6 +240,9 @@ const confirmMove = async () => {
     emit('moved');
     close();
   } catch (err) {
+    // 文件批移可能已成功而文件夹部分失败：此时界面必须刷新以反映
+    // 已发生的移动，否则父列表与服务器状态不一致
+    emit('moved');
     addToast({ message: err.message || t('moveFile.opFailed'), type: 'error' });
   } finally {
     moving.value = false;

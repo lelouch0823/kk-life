@@ -1,5 +1,15 @@
 <template>
-  <div class="grid grid-cols-2 gap-3 sm:gap-4">
+  <div class="space-y-3">
+    <!-- 加载失败提示：与"0 单"明确区分并提供重试 -->
+    <div
+      v-if="!loading && loadError"
+      class="flex items-center justify-between gap-3 rounded-xl border border-(--color-warning-border) bg-(--color-warning-bg) px-4 py-2.5 text-sm"
+    >
+      <span class="text-(--color-warning-text)">{{ loadError }}</span>
+      <AppButton variant="secondary" size="sm" :text="t('common.action.retry')" @click="loadStats" />
+    </div>
+
+    <div class="grid grid-cols-2 gap-3 sm:gap-4">
     <MetricTile
       :label="t('dashboard.todayOrders')"
       :value="loading ? '' : stats.todayCount"
@@ -117,6 +127,7 @@
         </div>
       </template>
     </MetricTile>
+    </div>
   </div>
 
   <StatusChartModal v-model="showChartModal" :distribution="stats.statusDistribution" />
@@ -129,6 +140,7 @@ import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 import StatusChartModal from './StatusChartModal.vue';
 import MetricTile from '@/design-system/composed/MetricTile.vue';
+import AppButton from '@/components/ui/AppButton.vue';
 
 defineEmits(['filter']);
 
@@ -149,16 +161,23 @@ const stats = ref({
   deliveryStatusDistribution: {},
 });
 
+const loadError = ref('');
+
 const loadStats = async () => {
   loading.value = true;
+  loadError.value = '';
   try {
     const res = await authFetch(API.MANAGE_DASHBOARD_STATS);
     const result = await res.json();
     if (result.success) {
       stats.value = result.data;
+    } else {
+      // 失败时必须可感知，避免用户把失败当成"今日 0 单"
+      loadError.value = result.message || t('common.loadFailed');
     }
   } catch (e) {
     console.warn('Failed to load order stats:', e);
+    loadError.value = e?.message || t('common.networkError');
   } finally {
     loading.value = false;
   }

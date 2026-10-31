@@ -252,8 +252,8 @@
           <EmptyState
             v-else
             icon="plus"
-            :title="t('product.text.empty_title') || t('common.text.empty_data')"
-            :description="t('product.text.empty_description') || t('common.text.create_first_item')"
+            :title="t('product.text.empty_title')"
+            :description="t('product.text.empty_description')"
           >
             <template #action>
               <AppButton variant="primary" size="sm" @click="handleCreate">

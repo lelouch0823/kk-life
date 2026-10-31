@@ -241,8 +241,16 @@ describe('ImageUploader.vue', () => {
       ],
     });
 
+    // 已上传文件（非 deferred）删除 = 物理删除服务端文件，需经确认弹窗
     wrapper.findComponent({ name: 'UploadPreviewItem' }).vm.$emit('remove');
     await flushPromises();
+
+    const confirmDialog = wrapper.findComponent({ name: 'ConfirmDialog' });
+    expect(confirmDialog.exists()).toBe(true);
+    await confirmDialog.vm.$emit('confirm');
+    await flushPromises();
+
+    // 本地文件（blob）直接移除，无需确认
     wrapper.findAllComponents({ name: 'UploadPreviewItem' })[1].vm.$emit('remove');
     await flushPromises();
 

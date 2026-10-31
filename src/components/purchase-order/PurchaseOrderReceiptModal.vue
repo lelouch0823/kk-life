@@ -2,7 +2,7 @@
   <OverlayScaffold
     :model-value="show"
     size="4xl"
-    :eyebrow="'Receipt Capture'"
+    :eyebrow="t('purchaseOrder.ui.eyebrowReceiptCapture', 'Receipt Capture')"
     :title="t('purchaseOrder.action.recordReceipt', '登记收货')"
     :description="
       t(

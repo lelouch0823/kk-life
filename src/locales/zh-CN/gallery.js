@@ -29,4 +29,5 @@ export default {
   prev: '上一张',
   next: '下一张',
   close: '关闭',
+  preview: '预览',
 };

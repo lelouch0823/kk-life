@@ -38,50 +38,54 @@
       </div>
     </div>
 
-    <!-- 下拉建议列表 -->
-    <Transition
-      enter-active-class="transition duration-150 ease-out-expo"
-      enter-from-class="transform scale-[0.97] opacity-0 -translate-y-1"
-      enter-to-class="transform scale-100 opacity-100 translate-y-0"
-      leave-active-class="transition duration-100"
-      leave-from-class="transform scale-100 opacity-100"
-      leave-to-class="transform scale-[0.98] opacity-0"
-    >
-      <div
-        v-if="showDropdown && displaySuggestions.length > 0"
-        class="absolute z-50 mt-1 w-full overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) shadow-lg"
+    <!-- 下拉建议列表（Teleport 到 body，避免被 Modal 的 overflow 裁剪） -->
+    <Teleport to="body">
+      <Transition
+        enter-active-class="transition duration-150 ease-out-expo"
+        enter-from-class="transform scale-[0.97] opacity-0 -translate-y-1"
+        enter-to-class="transform scale-100 opacity-100 translate-y-0"
+        leave-active-class="transition duration-100"
+        leave-from-class="transform scale-100 opacity-100"
+        leave-to-class="transform scale-[0.98] opacity-0"
       >
-        <div class="max-h-48 overflow-y-auto py-1">
-          <div
-            v-if="label"
-            class="bg-(--bg-muted) px-3 py-1.5 text-xs font-medium text-(--text-secondary)"
-          >
-            {{ label }}
+        <div
+          v-if="showDropdown && displaySuggestions.length > 0"
+          class="fixed z-[9999] overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) shadow-lg"
+          :style="dropdownStyle"
+        >
+          <div class="max-h-48 overflow-y-auto py-1">
+            <div
+              v-if="label"
+              class="bg-(--bg-muted) px-3 py-1.5 text-xs font-medium text-(--text-secondary)"
+            >
+              {{ label }}
+            </div>
+            <button
+              v-for="(suggestion, index) in displaySuggestions"
+              :id="`${inputId}-opt-${index}`"
+              :key="suggestion.value"
+              type="button"
+              role="option"
+              :aria-selected="index === highlightedIndex"
+              class="w-full px-3 py-2 text-left text-sm text-(--text-main) transition-colors hover:bg-(--bg-hover)"
+              :class="{
+                'bg-(--bg-muted)': index === highlightedIndex,
+              }"
+              @mousedown.prevent="selectSuggestion(suggestion)"
+              @mouseenter="highlightedIndex = index"
+            >
+              <span v-html="highlightMatch(suggestion.label)" />
+            </button>
           </div>
-          <button
-            v-for="(suggestion, index) in displaySuggestions"
-            :key="suggestion.value"
-            :id="`${inputId}-opt-${index}`"
-            type="button"
-            role="option"
-            :aria-selected="index === highlightedIndex"
-            class="w-full px-3 py-2 text-left text-sm text-(--text-main) transition-colors hover:bg-(--bg-hover)"
-            :class="{
-              'bg-(--bg-muted)': index === highlightedIndex,
-            }"
-            @mousedown.prevent="selectSuggestion(suggestion)"
-            @mouseenter="highlightedIndex = index"
-          >
-            <span v-html="highlightMatch(suggestion.label)" />
-          </button>
         </div>
-      </div>
-    </Transition>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, useId, useTemplateRef } from 'vue';
+import { ref, computed, watch, useId, useTemplateRef, onUnmounted } from 'vue';
+import { useElementBounding } from '@vueuse/core';
 import { escapeHtml } from '@/utils/html';
 
 /**
@@ -119,6 +123,29 @@ const inputValue = ref(props.modelValue);
 const showDropdown = ref(false);
 const highlightedIndex = ref(-1);
 const inputId = useId();
+
+// Teleport 后以固定定位跟随触发输入框
+const { top, bottom, left, width, update } = useElementBounding(containerRef);
+const dropdownPosition = ref('bottom');
+const dropdownStyle = computed(() => {
+  const style = {
+    width: `${width.value}px`,
+    left: `${left.value}px`,
+  };
+  if (dropdownPosition.value === 'top') {
+    style.bottom = `${window.innerHeight - top.value + 4}px`;
+  } else {
+    style.top = `${bottom.value + 4}px`;
+  }
+  return style;
+});
+
+const refreshDropdownPosition = () => {
+  update();
+  const spaceBelow = window.innerHeight - bottom.value;
+  const spaceAbove = top.value;
+  dropdownPosition.value = spaceBelow < 200 && spaceAbove > spaceBelow ? 'top' : 'bottom';
+};
 
 // 统一建议格式：将字符串或对象都转为 { value, label }
 const normalizedSuggestions = computed(() => {
@@ -170,23 +197,31 @@ watch(
 
 // 处理聚焦
 const handleFocus = () => {
+  refreshDropdownPosition();
   showDropdown.value = true;
   highlightedIndex.value = -1;
 };
 
 // 处理失焦
+// 延迟关闭，让 mousedown 事件先触发；组件卸载时清理，避免已销毁表单仍触发回调
+let blurTimer = null;
 const handleBlur = () => {
-  // 延迟关闭，让 mousedown 事件先触发
-  setTimeout(() => {
+  if (blurTimer) clearTimeout(blurTimer);
+  blurTimer = setTimeout(() => {
     showDropdown.value = false;
   }, 150);
 };
+
+onUnmounted(() => {
+  if (blurTimer) clearTimeout(blurTimer);
+});
 
 // 处理输入
 const handleInput = () => {
   emit('update:modelValue', inputValue.value);
   emit('search', inputValue.value);
   highlightedIndex.value = -1;
+  refreshDropdownPosition();
   showDropdown.value = true;
 };
 

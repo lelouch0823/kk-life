@@ -38,7 +38,7 @@
               <div class="flex items-center gap-2">
                 <h3 class="text-sm font-medium text-(--text-main)">{{ conn.name }}</h3>
                 <StatusBadge :variant="conn.enabled ? 'success' : 'neutral'" :outline="!conn.enabled">
-                  {{ conn.enabled ? t('erpSync.enabled') : t('erpSync.status') }}
+                  {{ conn.enabled ? t('erpSync.enabled') : t('erpSync.disabled') }}
                 </StatusBadge>
                 <span class="rounded bg-(--bg-hover) px-1.5 py-0.5 text-xs text-(--text-muted)">
                   {{ translatedLabel('erpSync.adapter', conn.adapterType) }}
@@ -278,6 +278,7 @@
         :title="t('erpSync.deleteConnection')"
         :message="t('erpSync.deleteConfirm')"
         :confirm-text="t('common.confirm')"
+        :loading="deleting"
         @confirm="confirmDelete"
       />
     </template>
@@ -288,7 +289,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
-import { request } from '@/utils/http-core';
+import { useAuth } from '@/composables/useAuth';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -304,6 +305,7 @@ import { formatReadableLabel } from '@/utils/event-display';
 
 const { t } = useI18n();
 const { addToast } = useToast();
+const { authFetchJson } = useAuth();
 
 const connections = ref([]);
 const loading = ref(true);
@@ -315,6 +317,7 @@ const showFormModal = ref(false);
 const editingConnection = ref(null);
 const saving = ref(false);
 const showDeleteConfirm = ref(false);
+const deleting = ref(false);
 const deleteTargetId = ref(null);
 
 const form = ref({
@@ -379,8 +382,7 @@ function openEditModal(conn) {
 async function loadConnections() {
   loading.value = true;
   try {
-    const res = await request('/api/manage/erp-sync/connections');
-    const data = await res.json();
+    const data = await authFetchJson('/api/manage/erp-sync/connections');
     connections.value = data.data || [];
     // 加载每个连接的统计
     for (const conn of connections.value) {
@@ -395,8 +397,7 @@ async function loadConnections() {
 
 async function loadStats(connId) {
   try {
-    const res = await request(`/api/manage/erp-sync/connections/${connId}/stats`);
-    const data = await res.json();
+    const data = await authFetchJson(`/api/manage/erp-sync/connections/${connId}/stats`);
     stats.value[connId] = data.data;
   } catch {
     /* 忽略统计加载失败 */
@@ -404,6 +405,15 @@ async function loadStats(connId) {
 }
 
 async function saveConnection() {
+  // 必填校验：空名称/空地址直接拦截，避免保存出无法使用的连接
+  if (!form.value.name.trim()) {
+    addToast({ type: 'warning', message: t('erpSync.form.nameRequired') });
+    return;
+  }
+  if (!form.value.baseUrl.trim()) {
+    addToast({ type: 'warning', message: t('erpSync.form.baseUrlRequired') });
+    return;
+  }
   saving.value = true;
   try {
     const body = { ...form.value };
@@ -414,13 +424,13 @@ async function saveConnection() {
     }
 
     if (editingConnection.value) {
-      await request(`/api/manage/erp-sync/connections/${editingConnection.value.id}`, {
+      await authFetchJson(`/api/manage/erp-sync/connections/${editingConnection.value.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
     } else {
-      await request('/api/manage/erp-sync/connections', {
+      await authFetchJson('/api/manage/erp-sync/connections', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -442,23 +452,25 @@ function deleteConnection(id) {
 }
 
 async function confirmDelete() {
-  if (!deleteTargetId.value) return;
+  if (!deleteTargetId.value || deleting.value) return;
+  deleting.value = true;
   try {
-    await request(`/api/manage/erp-sync/connections/${deleteTargetId.value}`, { method: 'DELETE' });
+    await authFetchJson(`/api/manage/erp-sync/connections/${deleteTargetId.value}`, { method: 'DELETE' });
     addToast({ type: 'success', message: t('erpSync.deleteConnection') });
     showDeleteConfirm.value = false;
     deleteTargetId.value = null;
     await loadConnections();
   } catch (err) {
     addToast({ type: 'error', message: err.message });
+  } finally {
+    deleting.value = false;
   }
 }
 
 async function testConnection(id) {
   syncingId.value = id;
   try {
-    const res = await request(`/api/manage/erp-sync/connections/${id}/test`, { method: 'POST' });
-    const data = await res.json();
+    const data = await authFetchJson(`/api/manage/erp-sync/connections/${id}/test`, { method: 'POST' });
     if (data.data?.success) {
       addToast({ type: 'success', message: t('erpSync.actions.testSuccess') });
     } else {
@@ -474,16 +486,19 @@ async function testConnection(id) {
 async function triggerSync(id) {
   syncingId.value = id;
   try {
-    const res = await request(`/api/manage/erp-sync/connections/${id}/sync`, {
+    const data = await authFetchJson(`/api/manage/erp-sync/connections/${id}/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     });
-    const data = await res.json();
     if (data.data?.status === 'success') {
       addToast({ type: 'success', message: t('erpSync.actions.syncSuccess') });
     } else {
-      addToast({ type: 'warning', message: t('erpSync.actions.syncSuccess') });
+      // 部分成功/失败必须给出与结果一致的反馈，不能复用"同步成功"文案
+      addToast({
+        type: 'warning',
+        message: data.data?.message || t('erpSync.actions.syncFailed'),
+      });
     }
     await loadConnections();
   } catch {
@@ -495,8 +510,7 @@ async function triggerSync(id) {
 
 async function viewLogs(connId) {
   try {
-    const res = await request(`/api/manage/erp-sync/logs?connectionId=${connId}&limit=50`);
-    const data = await res.json();
+    const data = await authFetchJson(`/api/manage/erp-sync/logs?connectionId=${connId}&limit=50`);
     logs.value = data.data || [];
     showLogsModal.value = true;
   } catch (err) {

@@ -50,6 +50,17 @@
         </div>
       </div>
     </transition>
+
+    <!-- 清空确认：误触不可恢复，必须二次确认 -->
+    <ConfirmDialog
+      v-model="showClearConfirm"
+      type="warning"
+      :title="t('sidebar.clearRecent')"
+      :message="t('sidebar.clearRecentConfirm')"
+      :confirm-text="t('common.confirm')"
+      :cancel-text="t('common.cancel')"
+      @confirm="clearRecentViews"
+    />
   </div>
 </template>
 
@@ -61,6 +72,7 @@ import { useRecentViews } from '@/composables/useRecentViews';
 import { getAdminFeatureByEntityType, getAdminFeaturePath } from '@/config/admin-features';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 
 const router = useRouter();
 const { t } = useI18n();
@@ -103,11 +115,13 @@ const formatRelativeTime = (timestamp) => {
   return t('common.daysAgo', { count: days });
 };
 
+const showClearConfirm = ref(false);
+
 /**
  * 清空所有记录（带确认）
  */
 const handleClear = () => {
-  clearRecentViews();
+  showClearConfirm.value = true;
 };
 </script>
 

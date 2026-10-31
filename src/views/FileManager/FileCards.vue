@@ -9,8 +9,11 @@
       :selected="selectedIds?.has(file.id)"
       @click="$emit('select', file)"
     >
-      <div
-        class="relative size-14 shrink-0 overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted)"
+      <button
+        type="button"
+        class="relative size-14 shrink-0 overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) focus:outline-none"
+        :aria-label="t('fileManager.preview')"
+        @click.stop="isImage(file) && $emit('preview', file)"
       >
         <AppImage
           v-if="isImage(file)"
@@ -21,13 +24,13 @@
           height="56"
           rounded="none"
         />
-        <div
+        <span
           v-else
           class="text-secondary flex size-full items-center justify-center text-xs font-bold tracking-wider uppercase"
         >
           {{ getFileExtension(file.name) }}
-        </div>
-      </div>
+        </span>
+      </button>
 
       <!-- Info -->
       <div class="min-w-0 flex-1 py-0.5">
@@ -69,6 +72,7 @@
 </template>
 
 <script setup>
+import { useI18n } from '@/composables/useI18n';
 import { useFileManager } from '@/composables/useFileManager';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppCard from '@/components/ui/AppCard.vue';
@@ -88,5 +92,6 @@ defineProps({
 
 defineEmits(['share', 'delete', 'context-menu', 'preview', 'select']);
 
+const { t } = useI18n();
 const { formatSize, formatDate, getFileExtension, isImage } = useFileManager();
 </script>

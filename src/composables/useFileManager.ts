@@ -484,7 +484,7 @@ export function useFileManager() {
         }).then((r) => r.json());
 
         if (res.success) {
-          toast.success(t('trash.restoreSuccess'));
+          toast.success(t('trash.restoreSuccess', { count: ids.length }));
           // 重新加载回收站
           return true;
         } else {
@@ -509,7 +509,7 @@ export function useFileManager() {
         }).then((r) => r.json());
 
         if (res.success) {
-          toast.success(t('trash.deleteSuccess'));
+          toast.success(t('trash.deleteSuccess', { count: ids.length }));
           return true;
         } else {
           toast.error(res.message || '');

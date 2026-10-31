@@ -1,4 +1,4 @@
-import { computed, type ComputedRef } from 'vue';
+import { computed, ref, type ComputedRef } from 'vue';
 import { reconcileVariantSelection } from '@/utils/purchase-order-variant-selection';
 import {
   getSuggestionOrderIds,
@@ -66,7 +66,7 @@ interface Suggestion {
 }
 
 interface UsePurchaseOrderCreateFlowOptions {
-  t: (key: string, fallback?: string) => string;
+  t: (key: string, fallbackOrParams?: string | Record<string, unknown>, params?: Record<string, unknown>) => string;
   addToast: (options: { type: string; message: string }) => void;
   createForm: CreateFormData;
   poItems: POItem[];
@@ -250,7 +250,11 @@ export function usePurchaseOrderCreateFlow({
     poItems.splice(index, 1);
   };
 
+  // 创建进行中标记：Drawer 提交按钮据此禁用，防止双击创建重复采购单
+  const creating = ref(false);
+
   const executeCreate = async (): Promise<void> => {
+    if (creating.value) return;
     showShortageConfirm.value = false;
 
     for (const item of poItems) {
@@ -262,13 +266,19 @@ export function usePurchaseOrderCreateFlow({
       if (!result.valid) {
         addToast({
           type: 'warning',
-          message: `${item.product_name} 数量不满足规则，建议数量 ${result.suggestedQuantity}`,
+          message: t(
+            'purchaseOrder.toast.quantityRuleViolation',
+            '{name} 数量不满足规则，建议数量 {suggested}',
+            { name: item.product_name, suggested: result.suggestedQuantity ?? '-' }
+          ),
         });
         return;
       }
     }
 
+    creating.value = true;
     const result = await createPO({ ...createForm });
+    creating.value = false;
     if (!result) return;
 
     const items = buildCreatePurchaseItemsPayload(poItems);
@@ -295,7 +305,7 @@ export function usePurchaseOrderCreateFlow({
   };
 
   const handleCreate = async (): Promise<void> => {
-    if (poItems.length === 0) return;
+    if (poItems.length === 0 || creating.value) return;
     if (shortageItems.value.length > 0) {
       showShortageConfirm.value = true;
       return;
@@ -338,6 +348,7 @@ export function usePurchaseOrderCreateFlow({
     handleOrdersSelected,
     handleProductsSelected,
     removePoItem,
+    creating,
     executeCreate,
     handleCreate,
     handleCreateFromSuggestions,

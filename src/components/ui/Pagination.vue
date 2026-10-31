@@ -13,8 +13,8 @@
         <AppIcon name="chevron-left" class="size-4" />
       </button>
 
-      <!-- 页码 -->
-      <template v-for="page in visiblePages" :key="page">
+      <!-- 页码（省略号会出现两次，用索引作 key 避免重复键） -->
+      <template v-for="(page, index) in visiblePages" :key="`${page}-${index}`">
         <span v-if="page === '...'" class="text-muted px-3 py-1 text-sm">...</span>
         <button
           v-else
@@ -72,42 +72,42 @@ const props = defineProps({
 const emit = defineEmits(['update:currentPage', 'change']);
 
 const visiblePages = computed(() => {
-  const pages = [];
   const total = props.totalPages;
   const current = props.currentPage;
-  const max = props.maxVisible;
+  // 至少需要容纳 首页 + 窗口 + 末页 的结构，过小的 maxVisible 会被提升
+  const max = Math.max(props.maxVisible, 5);
 
   if (total <= max) {
-    // 显示所有页码
-    for (let i = 1; i <= total; i++) {
-      pages.push(i);
-    }
-  } else {
-    // 智能显示
-    const half = Math.floor(max / 2);
-    let start = Math.max(1, current - half);
-    let end = Math.min(total, start + max - 1);
-
-    if (end - start < max - 1) {
-      start = Math.max(1, end - max + 1);
-    }
-
-    if (start > 1) {
-      pages.push(1);
-      if (start > 2) pages.push('...');
-    }
-
-    for (let i = start; i <= end; i++) {
-      if (i !== 1 && i !== total) {
-        pages.push(i);
-      }
-    }
-
-    if (end < total) {
-      if (end < total - 1) pages.push('...');
-      pages.push(total);
-    }
+    return Array.from({ length: total }, (_, i) => i + 1);
   }
+
+  // 中间窗口可展示的页码数（扣除常驻的首尾两页）
+  const middleCount = max - 2;
+  let start;
+  let end;
+
+  if (current < max - 1) {
+    // 靠近起始端：1..(max-1) … total，保证第 1 页与当前页可见
+    start = 2;
+    end = max - 1;
+  } else if (current > total - (max - 2)) {
+    // 靠近末端：1 … (total-max+2)..total
+    start = total - max + 2;
+    end = total - 1;
+  } else {
+    // 中段：以当前页为中心的窗口
+    start = current - Math.floor((middleCount - 1) / 2);
+    end = start + middleCount - 1;
+  }
+
+  start = Math.max(2, start);
+  end = Math.min(total - 1, end);
+
+  const pages = [1];
+  if (start > 2) pages.push('...');
+  for (let i = start; i <= end; i++) pages.push(i);
+  if (end < total - 1) pages.push('...');
+  pages.push(total);
 
   return pages;
 });

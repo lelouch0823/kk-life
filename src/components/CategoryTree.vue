@@ -34,8 +34,8 @@
       </template>
     </AppButton>
 
-    <!-- 树节点列表 -->
-    <div v-if="nodes.length > 0" class="space-y-0.5">
+    <!-- 树节点列表（role=tree 使 treeitem 的 ARIA 层级有效） -->
+    <div v-if="nodes.length > 0" role="tree" class="space-y-0.5">
       <CategoryTreeNode
         v-for="node in nodes"
         :key="node.id"

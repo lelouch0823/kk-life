@@ -2,7 +2,7 @@
   <OverlayScaffold
     :model-value="show"
     size="4xl"
-    :eyebrow="'Shortage Closure'"
+    :eyebrow="t('purchaseOrder.ui.eyebrowShortageClosure', 'Shortage Closure')"
     :title="t('purchaseOrder.action.closeOutstanding')"
     :description="t('purchaseOrder.ui.shortageModalHint')"
     @update:model-value="handleVisibilityChange"

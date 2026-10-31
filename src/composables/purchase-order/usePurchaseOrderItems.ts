@@ -40,10 +40,11 @@ export function usePurchaseOrderItems({
         addToast({ message: t('purchaseOrder.toast.itemsAdded'), type: 'success' });
         return true;
       }
-      addToast({ message: json.error || '', type: 'error' });
+      addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return false;
     } catch (e: unknown) {
       console.error('addItems failed:', e);
+      addToast({ message: e instanceof Error ? e.message : t('common.operationFailed'), type: 'error' });
       return false;
     }
   };
@@ -64,10 +65,11 @@ export function usePurchaseOrderItems({
         });
         return true;
       }
-      addToast({ message: json.error || '', type: 'error' });
+      addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return false;
     } catch (e: unknown) {
       console.error('updateItem failed:', e);
+      addToast({ message: e instanceof Error ? e.message : t('common.operationFailed'), type: 'error' });
       return false;
     }
   };
@@ -98,7 +100,7 @@ export function usePurchaseOrderItems({
         });
         return json.data;
       }
-      addToast({ message: json.error || '', type: 'error' });
+      addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return null;
     } catch (e: unknown) {
       console.error('recordReceipts failed:', e);
@@ -124,7 +126,7 @@ export function usePurchaseOrderItems({
         });
         return json.data;
       }
-      addToast({ message: json.error || '', type: 'error' });
+      addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return null;
     } catch (e: unknown) {
       console.error('reverseReceipt failed:', e);
@@ -150,7 +152,7 @@ export function usePurchaseOrderItems({
         });
         return json.data;
       }
-      addToast({ message: json.error || '', type: 'error' });
+      addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return null;
     } catch (e: unknown) {
       console.error('closeShortages failed:', e);

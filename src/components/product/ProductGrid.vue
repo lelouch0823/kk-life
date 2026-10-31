@@ -3,12 +3,17 @@
     <div
       v-for="product in products"
       :key="product.id"
+      role="button"
+      tabindex="0"
+      :aria-label="product.name"
       :class="[
-        'group relative cursor-pointer overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-sm transition-all duration-300 active:scale-[0.98] active:bg-(--bg-hover) active:shadow-none',
+        'group relative cursor-pointer overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-sm transition-all duration-300 focus-visible:ring-2 focus-visible:ring-primary/40 active:scale-[0.98] active:bg-(--bg-hover) active:shadow-none',
         getStatusBorderClass(product.status),
         cardClass(product),
       ]"
       @click="$emit('view', product)"
+      @keydown.enter.prevent="$emit('view', product)"
+      @keydown.space.prevent="$emit('view', product)"
     >
       <div class="flex items-start gap-3 p-3">
         <!-- Image (Larger for better visual appeal) -->

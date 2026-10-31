@@ -1,5 +1,6 @@
 // 销售人员管理
 export default {
+  searchPlaceholder: '搜索销售员',
   title: '销售管理',
   subtitle: '管理销售人员账户和访问权限',
   permissionDenied: '销售人员管理权限不足',
@@ -45,6 +46,7 @@ export default {
   activeStatus: '启用状态',
   uuid: '唯一标识 (UUID)',
   noAvailable: '暂无可选销售员',
+  loadFailed: '销售人员列表加载失败，请刷新重试',
   selectPlaceholder: '选择销售员',
   createdHiddenByFilters: '销售人员已创建，但当前筛选条件未显示该项',
   table: {

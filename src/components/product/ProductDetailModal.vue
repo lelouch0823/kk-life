@@ -3,7 +3,7 @@
     <template #header>
       <div class="flex flex-1 items-center justify-between gap-4">
         <h3 class="text-lg font-bold text-(--text-main)">
-          {{ t('product.manager.detail_title') || t('router.product_detail') }}
+          {{ t('product.manager.detail_title') }}
         </h3>
         <div class="flex items-center gap-2">
           <!-- 预留动作插槽 -->

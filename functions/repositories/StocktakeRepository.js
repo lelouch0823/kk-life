@@ -127,6 +127,37 @@ export class StocktakeRepository {
    * @param {Object} filters - { status, page, limit }
    * @returns {Promise<{ items: Array, total: number }>}
    */
+  /**
+   * 全量概览统计（不受筛选/分页影响）：各状态数量与差异项总数。
+   * 差异项只统计未取消的盘点单，避免已取消会话的临时差异干扰总览。
+   */
+  async summary() {
+    const row = await this.db
+      .prepare(
+        `
+      SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN s.status = 'counting' THEN 1 ELSE 0 END) AS counting,
+        SUM(CASE WHEN s.status = 'adjusted' THEN 1 ELSE 0 END) AS adjusted,
+        (
+          SELECT COUNT(*)
+          FROM stocktake_items si
+          JOIN stocktakes s2 ON s2.id = si.stocktake_id
+          WHERE si.difference IS NOT NULL AND si.difference != 0 AND s2.status != 'cancelled'
+        ) AS diff_items
+      FROM stocktakes s
+    `
+      )
+      .first();
+
+    return {
+      total: row?.total || 0,
+      counting: row?.counting || 0,
+      adjusted: row?.adjusted || 0,
+      diffItems: row?.diff_items || 0,
+    };
+  }
+
   async list(filters = {}) {
     const page = Math.max(1, Number(filters.page) || 1);
     const limit = Math.min(Math.max(1, Number(filters.limit) || 20), 100);

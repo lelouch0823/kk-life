@@ -160,8 +160,27 @@ const footerGeneratedText = computed(() =>
     color: var(--text-secondary);
   }
 
+  /* 每页底部为固定页脚留出空间：没有 @page margin-bottom 时，
+     固定定位的页脚会重复绘制在每一页并盖住该页底部内容 */
+  @page {
+    margin-bottom: 18mm;
+  }
+
   .print-body {
     margin-bottom: 24px;
+  }
+
+  /* 长表格跨页：表头在每页重复，行不被拦腰截断 */
+  :deep(table) {
+    border-collapse: collapse;
+  }
+
+  :deep(thead) {
+    display: table-header-group;
+  }
+
+  :deep(tr) {
+    break-inside: avoid;
   }
 
   .print-footer {

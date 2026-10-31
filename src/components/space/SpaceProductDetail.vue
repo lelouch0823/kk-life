@@ -509,8 +509,10 @@ const prevImage = () => {
   }
 };
 
+// 模板自行渲染货币符号，此处只输出数字部分，避免出现 "¥¥" 双符号
 const formatPrice = (price) => {
-  return formatCurrency(price);
+  const formatted = formatCurrency(price);
+  return formatted.replace(/^[^\d.-]+/, '');
 };
 
 // Touch Handling

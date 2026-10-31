@@ -21,7 +21,7 @@
     </div>
 
     <!-- List -->
-    <div class="scrollbar-thin min-h-[100px] flex-1 overflow-y-auto">
+    <div class="min-h-[100px] flex-1 overflow-y-auto">
       <div
         v-if="showErrorState"
         class="flex flex-col items-center justify-center gap-3 p-6 text-center"

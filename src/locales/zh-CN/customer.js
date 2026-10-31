@@ -3,6 +3,8 @@ export default {
 
   fallbackName: '客户 {id}',
   manage: {
+    edit: '编辑',
+    removeTag: '移除标签',
     createdHiddenByFilters: '客户已创建，但当前筛选条件未显示该客户',
     title: '客户管理',
     subtitle: '管理客户档案及查看历史订单',

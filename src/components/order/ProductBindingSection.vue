@@ -705,6 +705,8 @@ const hydrateBoundProduct = async (boundProduct) => {
     variants.value = [];
     clearSelectionState();
     fullProductData.value = null;
+    // 已绑定商品规格 hydrate 失败不能无声清空，与 handleProductSelect 保持一致
+    emit('product-fetch-error');
   } finally {
     if (requestId === productDetailRequestId) {
       isLoadingDetails.value = false;

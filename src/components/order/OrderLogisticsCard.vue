@@ -211,6 +211,9 @@ async function saveLogistics() {
       await loadTracking();
       emit('logistics-updated');
       addToast(t('order.logistics.saveSuccess', '物流信息已更新'), 'success');
+    } else {
+      // 服务端校验失败（如运单号非法）必须反馈，否则用户以为已保存
+      addToast(res.message || t('order.logistics.saveFailed', '保存物流信息失败'), 'error');
     }
   } catch (_err) {
     addToast(t('order.logistics.saveFailed', '保存物流信息失败'), 'error');

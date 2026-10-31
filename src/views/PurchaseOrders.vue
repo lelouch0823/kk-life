@@ -58,7 +58,7 @@
                 variant="ghost"
                 size="sm"
                 data-testid="po-draft-discard"
-                @click="clearPoDraft"
+                @click="showDiscardDraftConfirm = true"
               >
                 {{ t('formDraft.discard', '丢弃') }}
               </AppButton>
@@ -168,6 +168,7 @@
                 :po-items="poItems"
                 :total-create-qty="totalCreateQty"
                 :shortage-items="shortageItems"
+                :creating="creating"
                 :get-file-url="getFileUrl"
                 @close="showCreateModal = false"
                 @update:create-form="Object.assign(createForm, $event)"
@@ -298,6 +299,29 @@
       </ManagementListShell>
     </template>
   </div>
+
+  <!-- 丢弃采购草稿确认（误触即丢数据） -->
+  <ConfirmDialog
+    v-model="showDiscardDraftConfirm"
+    type="warning"
+    :title="t('formDraft.discard', '丢弃')"
+    :message="t('purchaseOrder.ui.discardDraftConfirm', '确定要丢弃当前采购单草稿吗？此操作无法撤销。')"
+    :confirm-text="t('formDraft.discard', '丢弃')"
+    :cancel-text="t('common.cancel')"
+    @confirm="clearPoDraft"
+  />
+
+  <!-- 删除采购明细确认（draft 态硬删除） -->
+  <ConfirmDialog
+    v-model="showRemoveItemConfirm"
+    type="warning"
+    :title="t('purchaseOrder.detail.removeItemTitle', '移除商品')"
+    :message="t('purchaseOrder.detail.removeItemMessage', '确定要从采购单移除该商品吗？此操作无法撤销。')"
+    :confirm-text="t('common.confirm')"
+    :cancel-text="t('common.cancel')"
+    :loading="removingItem"
+    @confirm="confirmDetailRemoveItem"
+  />
 </template>
 
 <script setup>
@@ -342,6 +366,7 @@ import {
 } from '@/views/purchase-orders/drafts';
 import PurchaseOrderCostModal from '@/components/purchase-order/PurchaseOrderCostModal.vue';
 import PurchaseOrderCreateDrawer from '@/components/purchase-order/PurchaseOrderCreateDrawer.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import PurchaseOrderDetailDrawer from '@/components/purchase-order/PurchaseOrderDetailDrawer.vue';
 import PurchaseOrderOverviewBanner from '@/components/purchase-order/PurchaseOrderOverviewBanner.vue';
 import PurchaseOrderReceiptModal from '@/components/purchase-order/PurchaseOrderReceiptModal.vue';
@@ -656,6 +681,7 @@ const {
   handleOrdersSelected,
   handleProductsSelected,
   removePoItem,
+  creating,
   executeCreate,
   handleCreate,
   handleCreateFromSuggestions,
@@ -711,12 +737,30 @@ const handleDetailUpdateItem = async (itemId, field, value) => {
   }
 };
 
-// 删除条目同样只允许在 draft 态下执行。
-const handleDetailRemoveItem = async (itemId) => {
+// 删除条目同样只允许在 draft 态下执行；硬删除服务端数据必须二次确认。
+const showDiscardDraftConfirm = ref(false);
+const showRemoveItemConfirm = ref(false);
+const pendingRemoveItemId = ref(null);
+const removingItem = ref(false);
+
+const handleDetailRemoveItem = (itemId) => {
   if (!detail.value || detail.value.status !== 'draft') return;
-  const success = await removeItem(detail.value.id, itemId);
-  if (success) {
-    await refreshPurchaseOrderViews(detail.value.id);
+  pendingRemoveItemId.value = itemId;
+  showRemoveItemConfirm.value = true;
+};
+
+const confirmDetailRemoveItem = async () => {
+  if (!detail.value || !pendingRemoveItemId.value || removingItem.value) return;
+  removingItem.value = true;
+  try {
+    const success = await removeItem(detail.value.id, pendingRemoveItemId.value);
+    if (success) {
+      await refreshPurchaseOrderViews(detail.value.id);
+    }
+    showRemoveItemConfirm.value = false;
+    pendingRemoveItemId.value = null;
+  } finally {
+    removingItem.value = false;
   }
 };
 

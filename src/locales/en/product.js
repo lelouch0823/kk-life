@@ -1,5 +1,9 @@
 // Product Management
 export default {
+  dragToReorder: 'Drag to reorder',
+  selectPlaceholder: 'Select a product',
+  spuPlaceholder: 'e.g. SPU-0001',
+  variantDefault: 'Default',
 
   fallbackName: 'Product {id}',
   manager: {
@@ -93,6 +97,7 @@ export default {
     variant_sync_no_changes: 'Variant sync complete with no quantity changes',
   },
   table: {
+    cppLabel: 'CPP: ¥{cost}',
     header: {
       product: 'Product Info',
       price: 'Price',
@@ -201,6 +206,7 @@ export default {
     },
   },
   import: {
+    fieldLabel: 'Field: {key}',
     batch: 'Batch',
     importComplete: 'Import complete!',
     importFailed: 'Import failed',
@@ -391,6 +397,7 @@ export default {
     set_products_desc: 'Select products belonging to this category',
   },
   price_rules: {
+    save: 'Save Price Changes',
     title: 'Tiered Pricing',
     subtitle: 'Manage retail, wholesale, and VIP prices',
     no_variants: 'Please add product variants first',

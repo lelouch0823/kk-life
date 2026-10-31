@@ -141,12 +141,12 @@
                 </h4>
                 <div class="mt-0.5 flex items-center gap-2 text-xs text-(--text-secondary)">
                   <span>{{ formatDateOnly(space.createdAt) }}</span>
-                  <span v-if="space.viewCount !== undefined"
-                    >&bull; {{ space.viewCount }} views</span
-                  >
-                  <StatusBadge v-if="space.isPublic" variant="success" class="px-1.5! py-0!"
-                    >Public</StatusBadge
-                  >
+                  <span v-if="space.viewCount !== undefined">
+                    &bull; {{ space.viewCount }} {{ t('spaceManager.viewsUnit', 'views') }}
+                  </span>
+                  <StatusBadge v-if="space.isPublic" variant="success" class="px-1.5! py-0!">
+                    {{ t('spaceManager.publicBadge', 'Public') }}
+                  </StatusBadge>
                 </div>
               </div>
             </div>
@@ -431,6 +431,7 @@ import {
 } from '@/utils/product-image.js';
 import { isCatalogActiveVariant } from '@/utils/product-variants.js';
 import { formatReadableLabel } from '@/utils/event-display';
+import { CURRENCY_SYMBOLS } from '@/constants/currency';
 import { formatDateOnly } from '@/utils/formatters';
 
 const props = defineProps({
@@ -441,13 +442,13 @@ const props = defineProps({
 });
 
 defineEmits(['edit', 'close']);
-const { t } = useI18n();
+const { t, locale: i18nLocale } = useI18n();
 const currentIndex = ref(0);
 
 const variantColumns = computed(() => [
-  { key: 'variant', label: 'Variant' },
-  { key: 'price', label: 'Price' },
-  { key: 'stock', label: 'Stock' },
+  { key: 'variant', label: t('product.table.variant.name', 'Variant') },
+  { key: 'price', label: t('product.form.price', 'Price') },
+  { key: 'stock', label: t('product.table.variant.stock', 'Stock') },
 ]);
 
 const isActiveVariant = (variant) => isCatalogActiveVariant(variant);
@@ -483,20 +484,20 @@ watch(images, (nextImages) => {
 });
 
 const currencyCode = computed(() => String(props.product.currency || 'CNY').toUpperCase());
-const currencySymbol = computed(() => {
-  const symbols = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: '¥' };
-  return symbols[currencyCode.value] || '¥';
-});
+// 货币符号统一取自 @/constants/currency，不再各处自维护映射表
+const currencySymbol = computed(() => CURRENCY_SYMBOLS[currencyCode.value] || CURRENCY_SYMBOLS.CNY);
+// 数字格式跟随当前界面语言，而不是固定 zh-CN
 const currencyFormatter = computed(() => {
+  const intlLocale = i18nLocale?.value === 'en-US' ? 'en-US' : 'zh-CN';
   try {
-    return new Intl.NumberFormat('zh-CN', {
+    return new Intl.NumberFormat(intlLocale, {
       style: 'currency',
       currency: currencyCode.value,
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
   } catch {
-    return new Intl.NumberFormat('zh-CN', {
+    return new Intl.NumberFormat(intlLocale, {
       style: 'currency',
       currency: 'CNY',
       minimumFractionDigits: 2,
@@ -559,7 +560,7 @@ const stockBgClass = computed(() => {
 
 const formatVariantName = (optionsValues) => {
   const parsed = parseJsonObject(optionsValues, {});
-  if (!hasEntries(parsed)) return 'Default';
+  if (!hasEntries(parsed)) return t('product.variantDefault', 'Default');
   return Object.values(parsed).join(' / ');
 };
 

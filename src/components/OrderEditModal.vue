@@ -37,6 +37,7 @@
           :variant-select-policy="variantSelectPolicy"
           @select="handleProductSelect"
           @unbind="unbindProduct"
+          @product-fetch-error="onProductFetchError"
         />
 
         <div
@@ -175,6 +176,7 @@ import {
 import { resolveSelectedVariantMainImageSrc } from '@/utils/product-image.js';
 import { ORDER_BOUND_SNAPSHOT_FIELDS } from '@/utils/order-binding-fields.js';
 import { useSalesToken } from '@/composables/useSalesToken';
+import { useToast } from '@/composables/useToast';
 import { parseJsonObject } from '@/utils/json.js';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
 import Modal from '@/components/ui/Modal.vue';
@@ -216,6 +218,12 @@ const props = defineProps({
 const emit = defineEmits(['close', 'submit', 'delete-order']);
 
 const { t } = useI18n();
+const { addToast } = useToast();
+
+// 已绑定商品的规格加载失败必须可感知（规格区被静默清空会误导编辑操作）
+const onProductFetchError = (message) => {
+  addToast(message || t('order.manage.productLoadFailed', '商品详情加载失败，请重试'), 'error');
+};
 const editReason = ref('');
 const uploadedFiles = ref([]);
 const lines = ref([createEmptyOrderLine()]);
@@ -828,7 +836,11 @@ const handleSubmit = async () => {
 
     // 商品绑定变更：绑定时要求 variantId，解绑时显式传 null
     const currentBinding = getCurrentBindingState();
-    if (currentBinding.productId && !currentBinding.variantId) return;
+    if (currentBinding.productId && !currentBinding.variantId) {
+      // 确认弹窗已关闭，此处静默 return 会让"点击保存无反应"
+      addToast(t('order.manage.variantRequired', '请先选择商品规格'), 'warning');
+      return;
+    }
     if (currentBinding.productId !== init.productId) {
       payload.productId = currentBinding.productId;
     }

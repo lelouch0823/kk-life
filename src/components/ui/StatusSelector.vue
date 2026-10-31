@@ -6,6 +6,7 @@
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="isOpen"
+      :aria-controls="listboxId"
       :aria-activedescendant="
         isOpen && highlightedIndex >= 0 ? `${listboxId}-option-${highlightedIndex}` : undefined
       "
@@ -22,18 +23,16 @@
       />
     </button>
 
-    <!-- Dropdown -->
-    <div
-      v-if="isOpen"
-      :id="listboxId"
-      role="listbox"
-      class="absolute right-0 z-50 overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) shadow-lg ring-1 ring-(--border-color)/40 focus:outline-none"
-      :class="[
-        dropdownPosition === 'top' ? 'bottom-full mb-1 origin-bottom' : 'mt-1 origin-top',
-        'max-h-60 w-48',
-      ]"
-    >
-      <div class="p-1">
+    <!-- Dropdown（Teleport 到 body，避免被 Modal 的 overflow 裁剪） -->
+    <Teleport to="body">
+      <div
+        v-if="isOpen"
+        :id="listboxId"
+        role="listbox"
+        class="fixed z-[9999] overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) p-1 shadow-lg ring-1 ring-(--border-color)/40 focus:outline-none"
+        :style="dropdownStyle"
+        :class="['max-h-60 w-48']"
+      >
         <button
           v-for="(status, index) in options"
           :id="`${listboxId}-option-${index}`"
@@ -54,12 +53,13 @@
           <AppIcon v-if="modelValue === status" name="check" class="text-primary size-4" />
         </button>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, nextTick, useId, useTemplateRef } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick, useId, useTemplateRef } from 'vue';
+import { useElementBounding } from '@vueuse/core';
 import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { getStatusDotClass } from '@/design-system/toneContract';
@@ -85,6 +85,24 @@ const containerRef = useTemplateRef('container');
 const dropdownPosition = ref('bottom');
 const listboxId = useId();
 
+const DROPDOWN_WIDTH = 192; // w-48，与原样式保持一致
+
+const { top, bottom, right, update } = useElementBounding(containerRef);
+
+const dropdownStyle = computed(() => {
+  const style = {
+    width: `${DROPDOWN_WIDTH}px`,
+    // 右对齐触发器（与原 right-0 行为一致），并夹紧在视口内
+    left: `${Math.max(8, right.value - DROPDOWN_WIDTH)}px`,
+  };
+  if (dropdownPosition.value === 'top') {
+    style.bottom = `${window.innerHeight - top.value + 4}px`;
+  } else {
+    style.top = `${bottom.value + 4}px`;
+  }
+  return style;
+});
+
 const toggle = async () => {
   if (!isOpen.value) {
     isOpen.value = true;
@@ -92,16 +110,14 @@ const toggle = async () => {
     const currentIndex = props.options.indexOf(props.modelValue);
     highlightedIndex.value = currentIndex >= 0 ? currentIndex : 0;
     await nextTick();
-    if (containerRef.value) {
-      const rect = containerRef.value.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
-      // If space below is less than 200px and space above is larger, flip to top
-      if (spaceBelow < 200 && spaceAbove > spaceBelow) {
-        dropdownPosition.value = 'top';
-      } else {
-        dropdownPosition.value = 'bottom';
-      }
+    update();
+    const spaceBelow = window.innerHeight - bottom.value;
+    const spaceAbove = top.value;
+    // If space below is less than 200px and space above is larger, flip to top
+    if (spaceBelow < 200 && spaceAbove > spaceBelow) {
+      dropdownPosition.value = 'top';
+    } else {
+      dropdownPosition.value = 'bottom';
     }
   } else {
     isOpen.value = false;
@@ -190,9 +206,11 @@ const getStatusColorClass = (status) => {
   return getStatusDotClass(status);
 };
 
-// 点击外部关闭
+// 点击外部关闭（Teleport 后需放行落在下拉容器内的点击）
 const handleClickOutside = (event) => {
   if (containerRef.value && !containerRef.value.contains(event.target)) {
+    const dropdownEl = document.getElementById(listboxId);
+    if (dropdownEl && dropdownEl.contains(event.target)) return;
     isOpen.value = false;
     highlightedIndex.value = -1;
   }

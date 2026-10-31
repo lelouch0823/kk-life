@@ -60,6 +60,8 @@
           variant="white"
           size="sm"
           :aria-label="t('header.notifications')"
+          :aria-expanded="showNotifications"
+          aria-haspopup="true"
           class="relative !h-9 !w-9 !gap-0 !px-0 [&_span]:hidden"
           :class="{ 'bg-(--bg-hover)': showNotifications }"
           @click="toggleNotifications"
@@ -170,11 +172,12 @@
       </AppButton>
     </div>
 
-    <!-- 移动端搜索遮罩 (Search Overlay) -->
+    <!-- 移动端搜索遮罩 (Search Overlay)，Esc 可关闭 -->
     <transition name="fade">
       <div
         v-if="showMobileSearch"
         class="absolute inset-0 z-50 flex items-center bg-(--bg-card) px-4 lg:hidden"
+        @keydown.esc="closeMobileSearch"
       >
         <div class="flex-1">
           <SearchInput
@@ -278,6 +281,25 @@ onClickOutside(notificationRef, () => {
   showNotifications.value = false;
 });
 
+// Esc 关闭通知下拉（关闭后焦点归还到铃铛按钮）
+const handleGlobalKeydown = (e) => {
+  if (e.key !== 'Escape') return;
+  if (showNotifications.value) {
+    e.preventDefault();
+    e.stopPropagation();
+    showNotifications.value = false;
+    notificationRef.value?.querySelector('button')?.focus();
+  } else if (showMobileSearch.value) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeMobileSearch();
+  }
+};
+
+onMounted(() => {
+  document.addEventListener('keydown', handleGlobalKeydown);
+});
+
 const toggleNotifications = () => {
   showNotifications.value = !showNotifications.value;
 };
@@ -296,5 +318,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopPolling();
+  document.removeEventListener('keydown', handleGlobalKeydown);
 });
 </script>

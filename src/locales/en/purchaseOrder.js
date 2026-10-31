@@ -38,6 +38,8 @@ export default {
   },
 
   detail: {
+    removeItemTitle: 'Remove Item',
+    removeItemMessage: 'Remove this item from the purchase order? This cannot be undone.',
     title: 'PO Detail',
     basicInfo: 'Basic Info',
     costInfo: 'Cost Info',
@@ -104,6 +106,7 @@ export default {
 
   toast: {
     createdWithoutItems: 'Purchase order created, but adding items failed. Check the details and continue',
+    quantityRuleViolation: '{name} quantity violates the ordering rule; suggested quantity {suggested}',
     noBindableSuggestionOrders: 'No bindable orders for the selected suggestion. Create one manually or wait for new confirmed orders.',
     shortageQtyRequired: 'Enter at least one closing quantity',
     shortageClosed: 'Outstanding quantity closed',
@@ -142,6 +145,12 @@ export default {
 
   // UI Copy
   ui: {
+    eyebrowDraftBuilder: 'Draft Builder',
+    eyebrowConfiguration: 'Configuration',
+    eyebrowProcurementMix: 'Procurement Mix',
+    eyebrowReceiptCapture: 'Receipt Capture',
+    eyebrowShortageClosure: 'Shortage Closure',
+    eyebrowQuantityGuardrail: 'Quantity Guardrail',
     receiptModalHint: 'Only submit quantities actually received this time. Purchases, orders and inventory projections advance automatically.',
     receiptQtyOverflow: 'Cannot exceed the remaining receivable quantity.',
     receiptNotePlaceholder: 'e.g. First arrival, carton damage checked',
@@ -149,6 +158,7 @@ export default {
     receiptSelectedQty: 'Filled quantity',
     receiptSubmitting: 'Submitting...',
     createHint: 'Set the cost strategy first, then add purchase items and linked orders.',
+    discardDraftConfirm: 'Discard the current purchase order draft? This cannot be undone.',
     configurationTitle: 'Purchasing Strategy & Fees',
     activeVariants: 'Selectable variants',
     selectedVariants: 'Selected variants',

@@ -1,5 +1,6 @@
 // 统计分析
 export default {
+  hotBadge: '热门',
 
   businessOverview: '业务总览',
   pendingOrders: '待处理订单',

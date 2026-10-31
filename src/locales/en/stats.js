@@ -1,5 +1,6 @@
 // Statistics
 export default {
+  hotBadge: 'Hot',
 
   businessOverview: 'Business Overview',
   pendingOrders: 'Pending Orders',

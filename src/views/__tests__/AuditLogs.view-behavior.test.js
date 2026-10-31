@@ -261,6 +261,8 @@ describe('AuditLogs view behavior', () => {
     );
 
     await wrapper.get('[data-testid="actor-input"]').setValue('u-admin');
+    // 操作者筛选为自由文本，组件内做了 300ms 防抖，须等待定时器触发
+    await new Promise((resolve) => setTimeout(resolve, 350));
     await flushPromises();
 
     expect(mocks.authFetch).toHaveBeenNthCalledWith(

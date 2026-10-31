@@ -4,6 +4,7 @@ export default {
   subtitle: '管理系统偏好设置、AI 配置及数据备份。',
   general: '常规设置',
   ai: {
+    removeModel: '移除模型',
     title: 'AI 配置',
     description: '配置 AI 助手使用的 API 密钥、模型及接口地址。',
     save: '保存 AI 设置',
@@ -138,6 +139,7 @@ export default {
   success: '保存成功',
   saveFailed: '保存失败',
   notifications: {
+  loadFailedSaveDisabled: '配置加载失败，保存已被禁用以防止覆盖服务端配置',
     title: '通知渠道',
     description: '配置企业微信、钉钉等 webhook 通知渠道，系统事件将自动推送到已启用的渠道。',
     wechatWork: '企业微信',

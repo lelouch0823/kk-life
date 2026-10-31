@@ -38,9 +38,13 @@
         <div
           v-for="item in notifications"
           :key="item.id"
-          class="group relative cursor-pointer p-4 transition-colors hover:bg-(--bg-hover)"
+          role="button"
+          tabindex="0"
+          class="group relative cursor-pointer p-4 transition-colors hover:bg-(--bg-hover) focus-visible:bg-(--bg-hover) focus:outline-none"
           :class="{ 'bg-(--color-primary-bg)': item.is_read === 0 }"
           @click="handleClick(item)"
+          @keydown.enter.prevent="handleClick(item)"
+          @keydown.space.prevent="handleClick(item)"
         >
           <div class="flex items-start gap-3">
             <!-- Icon based on type -->

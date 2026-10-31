@@ -256,13 +256,15 @@ const isAllSelected = computed(() => {
 });
 
 const deleteConfirmMessage = computed(() => {
+  // 文案含 {count} 占位符，必须传插值参数，否则用户看到字面 "{count}"
+  const base = t('trash.confirmDelete', { count: pendingDeleteIds.value.length });
   if (pendingDeleteIds.value.length > 1) {
-    return t('trash.confirmDelete');
+    return base;
   }
 
   const [pendingId] = pendingDeleteIds.value;
   const target = files.value.find((file) => file.id === pendingId);
-  return target?.name ? `${t('trash.confirmDelete')} (${target.name})` : t('trash.confirmDelete');
+  return target?.name ? `${base} (${target.name})` : base;
 });
 
 // Watch visibility to load data

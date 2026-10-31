@@ -70,6 +70,7 @@ export default {
   toast: {
     created: '盘点单已创建',
     updated: '盘点明细已保存',
+    invalidQty: '实盘数量不能为负数，请检查输入',
     adjusted: '库存调整完成',
     cancelled: '盘点单已取消',
     adjustFailed: '库存调整失败',

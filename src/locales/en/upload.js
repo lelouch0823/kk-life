@@ -1,5 +1,8 @@
 // Upload Related
 export default {
+  deleteFileTitle: 'Delete File',
+  deleteFileConfirm: 'This file is already on the server and cannot be recovered after deletion. Delete anyway?',
+  deleteFailed: 'Failed to delete the file; it has been kept',
   uploading: 'Uploading {count} files',
   complete: 'Upload Complete',
   finished: 'Finished',

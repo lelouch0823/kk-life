@@ -4,6 +4,7 @@ export default {
   subtitle: 'Manage preferences, AI config, and backups.',
   general: 'General',
   ai: {
+    removeModel: 'Remove Model',
     title: 'AI Configuration',
     description: 'Configure API keys, models, and endpoints for AI Assistant.',
     save: 'Save AI Settings',
@@ -135,6 +136,7 @@ export default {
     noFlags: 'No feature flags configured',
   },
   notifications: {
+  loadFailedSaveDisabled: 'Failed to load settings. Saving is disabled to protect server configuration',
     title: 'Notification Channels',
     description:
       'Configure WeCom, DingTalk and other webhook channels. System events are pushed to enabled channels automatically.',

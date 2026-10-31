@@ -90,6 +90,7 @@ export default {
     inventoryDashboard: 'Inventory',
     recentViews: 'Recent Views',
     clearRecent: 'Clear',
+    clearRecentConfirm: 'Clear all recent view records? This cannot be undone.',
   },
 
   // Views
@@ -247,6 +248,8 @@ export default {
 
   // AI Assistant
   ai: {
+    send: 'Send',
+    removeAttachment: 'Remove Attachment',
     actionPreview: {
       step2: 'Confirm Preview',
       confirmHint: 'Review the details below before creating.',
@@ -374,6 +377,12 @@ export default {
     allActions: 'All Actions',
     allResults: 'All Results',
     allSeverities: 'All Severities',
+    resultSuccess: 'Success',
+    resultDenied: 'Denied',
+    resultFailed: 'Failed',
+    severityNormal: 'Normal',
+    severityHigh: 'High',
+    severityCritical: 'Critical',
     time: 'Time',
     user: 'User',
     action: 'Action',
@@ -470,6 +479,7 @@ export default {
       consumerPlaceholder: 'Optional: replay a single consumer only',
       dryRun: 'Dry Run',
       execute: 'Execute Replay',
+      executeConfirm: 'Execute this replay? It will re-deliver the event and cause real side effects.',
       riskNote:
         'Dry Run only validates the affected scope and execution summary. Confirm the event, consumer, and latest result before executing replay.',
       lastResultTitle: 'Latest operation result',

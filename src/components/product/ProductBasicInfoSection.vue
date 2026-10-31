@@ -60,7 +60,7 @@
         v-model="form.spu"
         data-testid="product-form-spu"
         :label="t('product.form.spu')"
-        placeholder="e.g. SPU-0001"
+        :placeholder="t('product.form.spuPlaceholder', 'e.g. SPU-0001')"
         class="font-mono uppercase"
       />
       <AppInput

@@ -29,4 +29,5 @@ export default {
   prev: 'Previous',
   next: 'Next',
   close: 'Close',
+  preview: 'Preview',
 };

@@ -3,6 +3,8 @@ export default {
 
   fallbackName: 'Customer {id}',
   manage: {
+    edit: 'Edit',
+    removeTag: 'Remove Tag',
     createdHiddenByFilters: 'Customer created, but hidden by the current filters',
     title: 'Customers',
     subtitle: 'Manage customer profiles and view order history',

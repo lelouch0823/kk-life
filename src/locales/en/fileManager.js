@@ -1,5 +1,6 @@
 // File Management
 export default {
+  preview: 'Preview',
 
   selectFolder: 'Select folder {name}',
   title: 'Files',

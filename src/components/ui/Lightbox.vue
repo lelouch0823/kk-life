@@ -10,7 +10,12 @@
     >
       <div
         v-if="visible"
-        class="fixed inset-0 bg-(--color-overlay-dim) backdrop-blur-md"
+        ref="rootRef"
+        role="dialog"
+        aria-modal="true"
+        tabindex="-1"
+        :aria-label="currentFile?.name || t('gallery.preview')"
+        class="fixed inset-0 bg-(--color-overlay-dim) backdrop-blur-md focus:outline-none"
         :style="zIndexStyle"
         @click.self="$emit('close')"
         @wheel="handleWheel"
@@ -75,9 +80,10 @@
             <!-- Download Button -->
             <a
               v-if="currentFile"
+              ref="downloadLinkRef"
               :href="currentFile.url"
               download
-              class="flex items-center gap-2 rounded-full bg-(--bg-card)/15 px-4 py-2 text-sm font-medium text-(--text-inverse) backdrop-blur-md transition-colors hover:bg-(--bg-card)/25 focus-visible:outline-none"
+              class="flex items-center gap-2 rounded-full bg-(--bg-card)/15 px-4 py-2 text-sm font-medium text-(--text-inverse) backdrop-blur-md transition-colors hover:bg-(--bg-card)/25 focus-visible:ring-2 focus-visible:ring-(--text-inverse)/70 focus-visible:outline-none"
               :aria-label="t('gallery.download')"
             >
               <AppIcon name="arrow-down-tray" class="size-4" />
@@ -164,7 +170,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
+import { ref, computed, onUnmounted, watch, nextTick } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useModalStack } from '@/composables/useModalStack';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -193,8 +199,11 @@ const emit = defineEmits(['close', 'prev', 'next']);
 
 const { t } = useI18n();
 
+const rootRef = ref(null);
+const downloadLinkRef = ref(null);
+
 // SOTA: 使用 Modal 堆叠管理器，确保 Lightbox 始终显示在所有 Modal 之上
-const { generateModalId, register, unregister, getZIndex } = useModalStack();
+const { generateModalId, register, unregister, isTopModal, getZIndex } = useModalStack();
 const lightboxId = ref(generateModalId());
 
 // 动态计算 z-index 样式
@@ -281,17 +290,53 @@ const handleWheel = (e) => {
   }
 };
 
+// 与 Modal 一致的防护：仅栈顶响应、已被内层浮层消费的按键跳过、
+// 焦点位于可编辑元素时忽略旋转/缩放/切换类快捷键
+const isEditableTarget = (target) => {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.isContentEditable ||
+    ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+  );
+};
+
 const handleKeydown = (e) => {
-  if (!props.visible) return;
+  if (!props.visible || !isTopModal(lightboxId.value)) return;
+  if (e.defaultPrevented) return;
+
+  if (e.key !== 'Escape' && isEditableTarget(e.target)) return;
 
   switch (e.key) {
     case 'Escape':
-      // 灯箱已注册进弹窗栈（打开时为栈顶），此处消费按键并阻断冒泡，
-      // 避免下层的 Modal / 命令面板等键盘监听重复响应
+      // 灯箱为栈顶时消费按键并阻断冒泡，避免下层 Modal 重复响应
       e.preventDefault();
       e.stopPropagation();
       emit('close');
       break;
+    case 'Tab': {
+      // 焦点陷阱：Tab 在灯箱内循环，键盘用户不会"逃出"全屏灯箱
+      const root = rootRef.value;
+      if (!root) break;
+      const focusableEls = Array.from(
+        root.querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+      if (focusableEls.length === 0) {
+        e.preventDefault();
+        break;
+      }
+      const first = focusableEls[0];
+      const last = focusableEls[focusableEls.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+      break;
+    }
     case 'ArrowLeft':
       emit('prev');
       break;
@@ -341,9 +386,28 @@ const handleTouchEnd = (e) => {
   }
 };
 
-onMounted(() => {
-  document.addEventListener('keydown', handleKeydown);
-});
+// 仅在可见期间监听键盘，并管理焦点进出
+let previouslyFocusedElement = null;
+
+watch(
+  () => props.visible,
+  (visible) => {
+    if (visible) {
+      previouslyFocusedElement = document.activeElement;
+      document.addEventListener('keydown', handleKeydown);
+      nextTick(() => {
+        // 优先聚焦关闭按钮（toolbar 中最后一个稳定焦点目标）
+        (downloadLinkRef.value || rootRef.value)?.focus?.();
+      });
+    } else {
+      document.removeEventListener('keydown', handleKeydown);
+      if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === 'function') {
+        previouslyFocusedElement.focus();
+      }
+      previouslyFocusedElement = null;
+    }
+  }
+);
 
 onUnmounted(() => {
   document.removeEventListener('keydown', handleKeydown);

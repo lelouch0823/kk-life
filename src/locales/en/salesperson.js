@@ -1,5 +1,6 @@
 // Salesperson Management
 export default {
+  searchPlaceholder: 'Search salespersons',
   title: 'Sales Management',
   subtitle: 'Manage accounts and access permissions',
   permissionDenied: 'Permission Denied for Salesperson Management',
@@ -42,6 +43,7 @@ export default {
   activeStatus: 'Active Status',
   uuid: 'UUID',
   noAvailable: 'No salespersons available',
+  loadFailed: 'Failed to load salespersons, please refresh',
   selectPlaceholder: 'Select salesperson',
   createdHiddenByFilters: 'Salesperson created, but current filter settings are hiding this item',
   table: {

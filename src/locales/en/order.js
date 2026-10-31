@@ -347,6 +347,8 @@ export default {
     stockUnit: 'pcs',
     poUnit: 'PO',
     variantRequired: 'Please choose an orderable variant before submitting',
+    productLoadFailed: 'Failed to load product details, please retry',
+    orderTitle: 'Order {id}',
     unbind: 'Unlink',
     editProduct: 'Edit Product Details',
     locked: 'Locked. Unlink or edit in Product Catalog to change.',
@@ -417,7 +419,6 @@ export default {
 
   // Receivables
   receivables: {
-    orderCount: '{count} order(s)',
     title: 'Receivables',
     totalOutstanding: 'Total Outstanding',
     totalPaid: 'Total Paid',
@@ -507,6 +508,8 @@ export default {
     title: 'Print Orders',
     orderList: 'Order List',
     printTime: 'Printed at',
+    totalOrders: '{count} order(s) in total',
+    popupBlocked: 'Print window blocked by the browser. Allow pop-ups and try again.',
     orderNo: 'Order No.',
     productName: 'Product Name',
     status: 'Status',

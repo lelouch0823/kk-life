@@ -2,7 +2,7 @@
   <transition name="slide-up">
     <div
       v-if="hasItems"
-      class="ease-spring shadow-glass fixed right-6 bottom-6 z-[60] flex max-h-[500px] w-96 flex-col overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card)/90 backdrop-blur-md transition-[transform,opacity] duration-300"
+      class="ease-spring shadow-glass fixed right-6 bottom-6 z-[60] flex max-h-[500px] w-[min(24rem,calc(100vw-3rem))] flex-col overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card)/90 backdrop-blur-md transition-[transform,opacity] duration-300"
       :class="{ 'w-auto rounded-full': isMinimized }"
     >
       <!-- Header -->
@@ -91,7 +91,7 @@
       <transition name="expand">
         <div
           v-if="!isMinimized"
-          class="scrollbar-thin max-h-[300px] flex-1 overflow-y-auto bg-(--bg-page)/50"
+          class="max-h-[300px] flex-1 overflow-y-auto bg-(--bg-page)/50"
         >
           <transition-group name="list" tag="ul" class="space-y-2 p-2">
             <li

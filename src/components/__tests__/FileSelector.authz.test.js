@@ -53,7 +53,8 @@ describe('FileSelector authz behavior', () => {
 
     await flushPromises();
 
-    expect(authFetchMock).toHaveBeenNthCalledWith(2, API.FILES);
+    // 根目录列表现带 limit=100（后端分页上限），与 useFileManager F4 修复对齐
+    expect(authFetchMock).toHaveBeenNthCalledWith(2, `${API.FILES}?limit=100`);
     expect(wrapper.text()).toContain('root-file.pdf');
   });
 });

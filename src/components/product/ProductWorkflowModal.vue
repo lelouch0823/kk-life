@@ -217,7 +217,7 @@ const modalTitle = computed(() => {
   if (mode.value === 'edit_loading') {
     return t('product.workflow.preparing_edit_title', 'Preparing Edit');
   }
-  return t('product.manager.detail_title') || t('router.product_detail');
+  return t('product.manager.detail_title');
 });
 
 const normalizeProduct = (product) => {

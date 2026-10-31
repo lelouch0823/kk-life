@@ -1,6 +1,11 @@
 // Shared Spaces
 export default {
   spaceManager: {
+    removeFile: 'Remove File',
+    fileCount: '{count} file(s)',
+    viewCount: '{count} views',
+    viewsUnit: 'views',
+    publicBadge: 'Public',
     title: 'Shared Spaces',
     subtitle: 'Manage your shared spaces',
     create: 'New Space',
@@ -82,6 +87,7 @@ export default {
     saveSuccess: 'Save successful',
     saveFirst: 'Please save changes first',
     removeFileConfirm: 'Are you sure you want to remove this file?',
+  unsavedChangesConfirm: 'You have unsaved changes. Close anyway?',
     coverSet: 'Cover set, please save to apply',
     publicOn: 'Public',
     publicOff: 'Private',

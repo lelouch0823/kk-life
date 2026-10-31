@@ -141,7 +141,7 @@
                 <template #cell-name="{ row, index }">
                   <div class="flex items-center gap-2">
                     <span class="line-clamp-1 max-w-[200px] md:max-w-md">{{ row.name }}</span>
-                    <StatusBadge v-if="index < 3" variant="danger">Hot</StatusBadge>
+                    <StatusBadge v-if="index < 3" variant="danger">{{ t('stats.hotBadge') }}</StatusBadge>
                   </div>
                 </template>
                 <template #cell-type="{ row }">
@@ -170,7 +170,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onActivated, nextTick, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onActivated, onDeactivated, nextTick, onUnmounted } from 'vue';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
@@ -284,35 +284,64 @@ const loadStats = async () => {
   }
 };
 
-onMounted(() => {
-  loadStats();
+// keep-alive 失活（deactivated）不会触发 onUnmounted，setInterval 与
+// MutationObserver 若只挂在 onUnmounted 上，切走后仍会在后台每 5 分钟
+// 打重统计接口。改为 onActivated/onDeactivated 成对启停。
+let pollTimer = null;
+let themeObserver = null;
+
+const startBackgroundJobs = () => {
+  if (pollTimer) return;
   // P-L3：后台标签页暂停轮询，避免不可见时持续打重统计接口
-  const timer = setInterval(() => {
+  pollTimer = setInterval(() => {
     if (document.visibilityState === 'visible') {
       loadStats();
     }
   }, 300000);
-  onUnmounted(() => clearInterval(timer));
+
+  if (typeof window !== 'undefined' && !themeObserver) {
+    themeObserver = new MutationObserver((mutations) => {
+      mutations.forEach((mutation) => {
+        if (mutation.attributeName === 'class') {
+          configureChartDefaults();
+          createCharts();
+        }
+      });
+    });
+    themeObserver.observe(document.documentElement, { attributes: true });
+  }
+};
+
+const stopBackgroundJobs = () => {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  if (themeObserver) {
+    themeObserver.disconnect();
+    themeObserver = null;
+  }
+};
+
+onMounted(() => {
+  loadStats();
+  startBackgroundJobs();
 });
 
 onActivated(() => {
   if (!stats.value && !loading.value) {
     loadStats();
   }
+  startBackgroundJobs();
 });
 
-if (typeof window !== 'undefined') {
-  const observer = new MutationObserver((mutations) => {
-    mutations.forEach((mutation) => {
-      if (mutation.attributeName === 'class') {
-        configureChartDefaults();
-        createCharts();
-      }
-    });
-  });
-  observer.observe(document.documentElement, { attributes: true });
-  onUnmounted(() => observer.disconnect());
-}
+onDeactivated(() => {
+  stopBackgroundJobs();
+});
+
+onUnmounted(() => {
+  stopBackgroundJobs();
+});
 </script>
 
 <style scoped>

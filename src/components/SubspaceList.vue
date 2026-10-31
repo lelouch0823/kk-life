@@ -56,8 +56,12 @@
         <div
           v-for="sub in subspaces"
           :key="sub.id"
-          class="group cursor-pointer rounded-xl border border-(--border-color) bg-(--bg-card) p-4 transition-all hover:shadow-md"
+          role="button"
+          tabindex="0"
+          class="group cursor-pointer rounded-xl border border-(--border-color) bg-(--bg-card) p-4 transition-all hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary/40"
           @click="openSubspace(sub)"
+          @keydown.enter.prevent="openSubspace(sub)"
+          @keydown.space.prevent="openSubspace(sub)"
         >
           <div class="flex items-start gap-4">
             <!-- Cover Thumbnail -->

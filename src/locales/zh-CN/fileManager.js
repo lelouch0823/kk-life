@@ -1,5 +1,6 @@
 // 文件管理
 export default {
+  preview: '预览',
 
   selectFolder: '选择文件夹 {name}',
   title: '文件管理',

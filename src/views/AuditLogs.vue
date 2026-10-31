@@ -125,7 +125,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -159,15 +159,15 @@ const actionOptions = computed(() => [
 ]);
 const resultOptions = computed(() => [
   { value: '', label: t('auditLogs.allResults') },
-  { value: 'success', label: 'success' },
-  { value: 'denied', label: 'denied' },
-  { value: 'failed', label: 'failed' },
+  { value: 'success', label: t('auditLogs.resultSuccess') },
+  { value: 'denied', label: t('auditLogs.resultDenied') },
+  { value: 'failed', label: t('auditLogs.resultFailed') },
 ]);
 const severityOptions = computed(() => [
   { value: '', label: t('auditLogs.allSeverities') },
-  { value: 'normal', label: 'normal' },
-  { value: 'high', label: 'high' },
-  { value: 'critical', label: 'critical' },
+  { value: 'normal', label: t('auditLogs.severityNormal') },
+  { value: 'high', label: t('auditLogs.severityHigh') },
+  { value: 'critical', label: t('auditLogs.severityCritical') },
 ]);
 
 const columns = computed(() => [
@@ -257,9 +257,22 @@ watch(filterAction, () => {
   fetchLogs();
 });
 
-watch([filterResult, filterSeverity, filterActor], () => {
+// 结果/级别下拉立即生效；操作者是自由文本，防抖 300ms 避免逐字符请求
+watch([filterResult, filterSeverity], () => {
   pagination.value.page = 1;
   fetchLogs();
+});
+
+let actorFilterTimer = null;
+watch(filterActor, () => {
+  if (actorFilterTimer) clearTimeout(actorFilterTimer);
+  actorFilterTimer = setTimeout(() => {
+    pagination.value.page = 1;
+    fetchLogs();
+  }, 300);
+});
+onUnmounted(() => {
+  if (actorFilterTimer) clearTimeout(actorFilterTimer);
 });
 
 onMounted(() => {

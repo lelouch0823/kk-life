@@ -24,7 +24,7 @@
           </div>
           <div>
             <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
-              Quantity Guardrail
+              {{ t('purchaseOrder.ui.eyebrowQuantityGuardrail', 'Quantity Guardrail') }}
             </p>
             <h3 class="mt-1 text-base font-bold text-(--text-main)">
               {{ t('purchaseOrder.form.confirmShortageTitle') }}

@@ -18,12 +18,19 @@
       </div>
     </template>
 
-    <!-- Error State -->
+    <!-- Error State（带重试入口） -->
     <div
       v-else-if="error"
       class="rounded-2xl border border-(--color-danger-bg)/50 bg-(--color-danger-bg) p-4 text-center text-(--color-danger-text)"
     >
-      {{ error }}
+      <p>{{ error }}</p>
+      <AppButton
+        variant="secondary"
+        size="sm"
+        class="mt-3"
+        :text="t('common.action.retry')"
+        @click="() => fetchStats(selectedDays)"
+      />
     </div>
 
     <!-- Content -->
@@ -124,6 +131,7 @@
 <script setup>
 import { ref, onMounted, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAuth } from '@/composables/useAuth';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppStatCard from '@/components/ui/AppStatCard.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -158,6 +166,7 @@ const props = defineProps({
 });
 
 const { t } = useI18n();
+const { authFetchJson } = useAuth();
 const loading = ref(true);
 const chartLoading = ref(false);
 const error = ref('');
@@ -222,27 +231,39 @@ const chartOptions = computed(() => ({
   },
 }));
 
+// 请求序号守卫：快速切换 7/30 天时旧响应不得覆盖新响应
+let statsRequestId = 0;
+
 const fetchStats = async (days = 7) => {
+  const requestId = ++statsRequestId;
   try {
     const url = `${API.SPACE_STATS(props.spaceId)}?days=${days}`;
-    const response = await fetch(url);
-    const result = await response.json();
+    const result = await authFetchJson(url);
+    if (requestId !== statsRequestId) return;
     if (result.success) {
       stats.value = result.data;
+      error.value = '';
     } else {
-      error.value = result.message;
+      error.value = result.message || t('spaceAnalytics.loadFailed');
     }
   } catch (_e) {
+    if (requestId !== statsRequestId) return;
     error.value = t('spaceAnalytics.loadFailed');
   }
 };
 
+let chartRequestId = 0;
+
 const changeDays = async (days) => {
   if (days === selectedDays.value) return;
   selectedDays.value = days;
+  const requestId = ++chartRequestId;
   chartLoading.value = true;
   await fetchStats(days);
-  chartLoading.value = false;
+  // 仅当期间没有更新的切换时才收起图表 loading
+  if (requestId === chartRequestId) {
+    chartLoading.value = false;
+  }
 };
 
 // Watch for spaceId changes (when switching spaces)

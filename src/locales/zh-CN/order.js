@@ -330,6 +330,8 @@ export default {
     stockUnit: '件',
     poUnit: '单',
     variantRequired: '请选择一个可下单的商品规格后再提交',
+    productLoadFailed: '商品详情加载失败，请重试',
+    orderTitle: '订单 {id}',
     unbind: '解除关联',
     editProduct: '编辑商品详情',
     locked: '此字段已锁定，如需修改请解除商品关联或前往商品详情页。',
@@ -400,7 +402,6 @@ export default {
 
   // 应收账款
   receivables: {
-    orderCount: '{count} 单',
     title: '应收账款',
     totalOutstanding: '应收总额',
     totalPaid: '已收总额',
@@ -492,6 +493,8 @@ export default {
     title: '订单打印',
     orderList: '订单列表',
     printTime: '打印时间',
+    totalOrders: '共 {count} 个订单',
+    popupBlocked: '打印窗口被浏览器拦截，请允许弹出窗口后重试',
     orderNo: '订单编号',
     productName: '商品名称',
     status: '状态',

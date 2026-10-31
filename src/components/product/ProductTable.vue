@@ -98,7 +98,7 @@
         v-if="row.cost_price"
         class="text-xs text-(--text-muted) opacity-0 transition-opacity group-hover:opacity-100"
       >
-        CPP: ¥{{ row.cost_price }}
+        {{ t('product.table.cppLabel', { cost: row.cost_price }) }}
       </div>
     </template>
 

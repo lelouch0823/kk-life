@@ -31,11 +31,12 @@
         size="lg"
       />
 
-      <!-- 密码 -->
+      <!-- 密码：默认掩码显示，提供可见性切换（口令不得明文常驻屏幕） -->
       <div>
         <AppInput
           v-model="form.password"
-          type="text"
+          :type="showPassword ? 'text' : 'password'"
+          autocomplete="new-password"
           :label="t('salesperson.password')"
           :placeholder="
             isEditing ? t('salesperson.leaveBlankToKeep') : t('salesperson.passwordPlaceholder')
@@ -43,7 +44,23 @@
           :required="!isEditing"
           :hint="t('salesperson.passwordHint')"
           size="lg"
-        />
+        >
+          <template #append>
+            <AppButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              class="!h-6 !w-6 !px-0"
+              :aria-label="showPassword ? t('common.hide') : t('common.show')"
+              :aria-pressed="showPassword"
+              @click="showPassword = !showPassword"
+            >
+              <template #icon-left>
+                <AppIcon :name="showPassword ? 'eye-slash' : 'eye'" class="size-4" />
+              </template>
+            </AppButton>
+          </template>
+        </AppInput>
       </div>
 
       <!-- 状态 & 重置链接 (编辑模式) -->
@@ -106,6 +123,7 @@ import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 
 const props = defineProps({
@@ -133,6 +151,8 @@ const visible = computed({
 });
 
 const isEditing = computed(() => !!props.salesperson);
+
+const showPassword = ref(false);
 
 const form = ref({
   name: '',

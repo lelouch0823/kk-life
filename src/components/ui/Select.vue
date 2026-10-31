@@ -7,6 +7,7 @@
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="isOpen"
+      :aria-controls="`${triggerId}-listbox`"
       :disabled="disabled"
       v-bind="triggerAttrs"
       :aria-activedescendant="
@@ -14,7 +15,7 @@
       "
       class="focus-visible:border-primary focus-visible:ring-primary/10 focus:outline-none flex w-full items-center justify-between border border-(--border-color) bg-(--bg-card) text-left text-sm transition-all dark:bg-(--bg-muted)"
       :class="[
-        size === 'sm'
+        normalizedSize === 'sm'
           ? 'h-9 rounded-lg px-2 focus-visible:ring-2'
           : 'h-11 rounded-xl px-4 focus-visible:ring-4',
         !modelValue ? 'text-(--text-secondary)' : 'text-(--text-main)',
@@ -27,7 +28,7 @@
       <AppIcon
         name="chevron-down"
         class="shrink-0 text-(--text-secondary) transition-transform duration-200"
-        :class="[size === 'sm' ? 'size-3.5' : 'size-4', { 'rotate-180': isOpen }]"
+        :class="[normalizedSize === 'sm' ? 'size-3.5' : 'size-4', { 'rotate-180': isOpen }]"
       />
     </button>
 
@@ -46,42 +47,41 @@
           :id="`${triggerId}-listbox`"
           role="listbox"
           :data-select-id="triggerId"
-          class="fixed z-[9999] overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) shadow-lg focus:outline-none"
+          class="fixed z-[9999] overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) p-1 shadow-lg focus:outline-none"
           :style="dropdownStyle"
           :class="['max-h-60']"
         >
-          <div class="p-1">
-            <div
-              v-if="options.length === 0"
-              class="px-4 py-3 text-center text-sm text-(--text-secondary)"
-            >
-              {{ emptyText }}
-            </div>
-            <button
-              v-for="(option, index) in options"
-              v-else
-              :id="`${triggerId}-option-${index}`"
-              :key="option.value"
-              type="button"
-              role="option"
-              :aria-selected="modelValue === option.value"
-              class="flex w-full items-center justify-between rounded-md px-3 py-2 text-sm transition-colors hover:bg-(--bg-hover)"
-              :class="{
-                'bg-(--bg-muted) text-(--text-main)': modelValue === option.value,
-                'text-(--text-main)': modelValue !== option.value,
-                'bg-(--bg-hover)': highlightIndex === index,
-              }"
-              @click="select(option)"
-              @mouseenter="highlightIndex = index"
-            >
-              <span class="block flex-1 truncate text-left">{{ option.label }}</span>
-              <AppIcon
-                v-if="modelValue === option.value"
-                name="check"
-                class="text-primary ml-2 size-4 flex-shrink-0"
-              />
-            </button>
+          <!-- 选项必须是 listbox 的直接子元素（ARIA 归属），padding 提到 listbox 上 -->
+          <div
+            v-if="options.length === 0"
+            class="px-4 py-3 text-center text-sm text-(--text-secondary)"
+          >
+            {{ emptyText }}
           </div>
+          <button
+            v-for="(option, index) in options"
+            v-else
+            :id="`${triggerId}-option-${index}`"
+            :key="option.value"
+            type="button"
+            role="option"
+            :aria-selected="modelValue === option.value"
+            class="flex w-full items-center justify-between rounded-md px-3 py-2 text-sm transition-colors hover:bg-(--bg-hover)"
+            :class="{
+              'bg-(--bg-muted) text-(--text-main)': modelValue === option.value,
+              'text-(--text-main)': modelValue !== option.value,
+              'bg-(--bg-hover)': highlightIndex === index,
+            }"
+            @click="select(option)"
+            @mouseenter="highlightIndex = index"
+          >
+            <span class="block flex-1 truncate text-left">{{ option.label }}</span>
+            <AppIcon
+              v-if="modelValue === option.value"
+              name="check"
+              class="text-primary ml-2 size-4 flex-shrink-0"
+            />
+          </button>
         </div>
       </Transition>
     </Teleport>
@@ -128,7 +128,8 @@ const props = defineProps({
   },
   size: {
     type: String,
-    default: 'default',
+    default: 'default', // 历史值；'md' 为规范写法，内部统一归一化
+    validator: (v) => ['default', 'sm', 'md'].includes(v),
   },
   disabled: {
     type: Boolean,
@@ -142,6 +143,9 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['update:modelValue', 'change']);
+
+// 尺寸词汇表归一化：'default' 视作 'md'，与 AppInput/AppButton 的 sm|md|lg 对齐
+const normalizedSize = computed(() => (props.size === 'default' ? 'md' : props.size));
 
 const isOpen = ref(false);
 const highlightIndex = ref(-1);

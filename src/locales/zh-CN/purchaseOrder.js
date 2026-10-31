@@ -41,6 +41,8 @@ export default {
 
   // 详情
   detail: {
+    removeItemTitle: '移除商品',
+    removeItemMessage: '确定要从采购单移除该商品吗？此操作无法撤销。',
     title: '采购单详情',
     basicInfo: '基本信息',
     costInfo: '费用信息',
@@ -109,6 +111,7 @@ export default {
   // 提示
   toast: {
     createdWithoutItems: '采购单已创建，但明细添加失败，请检查详情后继续处理',
+    quantityRuleViolation: '{name} 数量不满足规则，建议数量 {suggested}',
     noBindableSuggestionOrders: '所选建议暂无可绑定订单，请改为手动建单或等待新的已确认订单。',
     shortageQtyRequired: '请至少填写一条关闭数量',
     shortageClosed: '待收数量已关闭',
@@ -149,6 +152,12 @@ export default {
 
   // UI 文案
   ui: {
+    eyebrowDraftBuilder: '草稿构建',
+    eyebrowConfiguration: '采购策略',
+    eyebrowProcurementMix: '采购配比',
+    eyebrowReceiptCapture: '到货登记',
+    eyebrowShortageClosure: '缺口关闭',
+    eyebrowQuantityGuardrail: '数量规则',
     receiptModalHint: '只提交本次实际到货数量，系统会自动推进采购、订单和库存投影。',
     receiptQtyOverflow: '不能超过当前剩余可收数量。',
     receiptNotePlaceholder: '例如：第一批到货、箱损复核完成',
@@ -156,6 +165,7 @@ export default {
     receiptSelectedQty: '已填数量',
     receiptSubmitting: '提交中...',
     createHint: '先设置成本策略，再补充采购商品和关联预定单。',
+    discardDraftConfirm: '确定要丢弃当前采购单草稿吗？此操作无法撤销。',
     configurationTitle: '采购策略与费用设置',
     activeVariants: '可选变体',
     selectedVariants: '已选变体',

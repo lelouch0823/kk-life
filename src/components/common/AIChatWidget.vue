@@ -125,6 +125,7 @@
                 type="button"
                 variant="danger"
                 size="sm"
+                :aria-label="t('ai.removeAttachment', '移除附件')"
                 class="absolute -top-2 -right-2 !h-5 !w-5 !rounded-full !px-0"
                 @click="attachedImage = null"
               >
@@ -183,6 +184,7 @@
                   type="submit"
                   variant="ghost"
                   size="sm"
+                  :aria-label="t('ai.send', '发送')"
                   class="absolute top-1.5 right-2 !h-8 !w-8 !px-0 text-primary hover:!bg-primary/10 hover:!text-primary"
                 >
                   <template #icon-left>

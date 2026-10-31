@@ -90,6 +90,7 @@ export default {
     inventoryDashboard: '库存预警',
     recentViews: '最近访问',
     clearRecent: '清空',
+    clearRecentConfirm: '确定要清空所有最近访问记录吗？此操作无法撤销。',
   },
 
   // 视图
@@ -246,6 +247,8 @@ export default {
 
   // AI 助手
   ai: {
+    send: '发送',
+    removeAttachment: '移除附件',
     actionPreview: {
       step2: '确认预览',
       confirmHint: '请确认以下信息后再创建。',
@@ -372,6 +375,12 @@ export default {
     allActions: '全部操作',
     allResults: '全部结果',
     allSeverities: '全部级别',
+    resultSuccess: '成功',
+    resultDenied: '已拒绝',
+    resultFailed: '失败',
+    severityNormal: '普通',
+    severityHigh: '高',
+    severityCritical: '严重',
     time: '时间',
     user: '操作用户',
     action: '操作类型',
@@ -462,6 +471,7 @@ export default {
       consumerPlaceholder: '可选：只重放指定 consumer',
       dryRun: 'Dry Run',
       execute: '执行 Replay',
+      executeConfirm: '确定要执行 Replay 吗？该操作会重新投递事件并产生真实副作用。',
       riskNote:
         'Dry Run 只验证命中范围和执行摘要；执行 Replay 前请确认事件、consumer 和最近结果都符合预期。',
       lastResultTitle: '最近一次操作结果',

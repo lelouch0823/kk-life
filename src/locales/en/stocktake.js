@@ -71,6 +71,7 @@ export default {
   toast: {
     created: 'Stocktake created',
     updated: 'Stocktake items saved',
+    invalidQty: 'Counted quantity cannot be negative',
     adjusted: 'Inventory adjusted',
     cancelled: 'Stocktake cancelled',
     adjustFailed: 'Inventory adjustment failed',

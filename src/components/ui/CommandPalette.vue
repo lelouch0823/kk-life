@@ -60,7 +60,7 @@
             <!-- 结果列表 -->
             <div
               ref="resultsContainer"
-              class="scrollbar-thin max-h-[50vh] overflow-y-auto overscroll-contain"
+              class="max-h-[50vh] overflow-y-auto overscroll-contain"
             >
               <!-- 空状态 -->
               <div

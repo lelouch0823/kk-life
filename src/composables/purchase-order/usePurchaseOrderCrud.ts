@@ -55,7 +55,7 @@ export function usePurchaseOrderCrud({
         addToast({ message: t('purchaseOrder.toast.createdFromOrders'), type: 'success' });
         return json.data as PurchaseOrder;
       } else {
-        addToast({ message: json.error || '', type: 'error' });
+        addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
         return null;
       }
     } catch (e: unknown) {
@@ -103,7 +103,7 @@ export function usePurchaseOrderCrud({
         });
         return true;
       } else {
-        addToast({ message: json.error || '', type: 'error' });
+        addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
         return false;
       }
     } catch (e: unknown) {
@@ -128,10 +128,11 @@ export function usePurchaseOrderCrud({
         addToast({ message: t('purchaseOrder.toast.allocated'), type: 'success' });
         return true;
       }
-      addToast({ message: json.error || '', type: 'error' });
+      addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return false;
     } catch (e: unknown) {
       console.error('allocateCosts failed:', e);
+      addToast({ message: e instanceof Error ? e.message : t('common.operationFailed'), type: 'error' });
       return false;
     }
   };

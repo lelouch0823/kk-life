@@ -42,7 +42,9 @@
         </div>
         <div>
           <h3 class="group-hover:text-primary font-semibold text-(--text-main)">{{ sub.name }}</h3>
-          <p class="mt-1 text-xs text-(--text-secondary)">{{ sub.fileCount }} items</p>
+          <p class="mt-1 text-xs text-(--text-secondary)">
+            {{ t('spaceManager.fileCount', { count: sub.fileCount }) }}
+          </p>
         </div>
         <div class="ml-auto">
           <AppIcon

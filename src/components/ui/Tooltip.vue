@@ -35,7 +35,7 @@
 </template>
 
 <script setup>
-import { ref, onUnmounted, computed, nextTick, useTemplateRef } from 'vue';
+import { ref, onUnmounted, computed, nextTick, watch, useTemplateRef } from 'vue';
 import { generateRandomId } from '@/utils/common';
 
 const props = defineProps({
@@ -152,8 +152,35 @@ const handleMouseLeave = () => hide();
 const handleFocus = () => show();
 const handleBlur = () => hide();
 
+// 显示期间跟踪 scroll/resize：键盘 focus 触发的 tooltip 在内容滚动后会悬空错位。
+// capture 捕获任意滚动容器的滚动；隐藏态不监听，避免开销。
+const handleViewportChange = () => {
+  if (isVisible.value) {
+    updatePosition();
+  }
+};
+
+const attachViewportListeners = () => {
+  window.addEventListener('scroll', handleViewportChange, { capture: true, passive: true });
+  window.addEventListener('resize', handleViewportChange, { passive: true });
+};
+
+const detachViewportListeners = () => {
+  window.removeEventListener('scroll', handleViewportChange, { capture: true });
+  window.removeEventListener('resize', handleViewportChange);
+};
+
+watch(isVisible, (visible) => {
+  if (visible) {
+    attachViewportListeners();
+  } else {
+    detachViewportListeners();
+  }
+});
+
 // Cleanup
 onUnmounted(() => {
   clearTimeout(timer);
+  detachViewportListeners();
 });
 </script>

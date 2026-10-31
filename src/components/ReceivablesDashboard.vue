@@ -11,6 +11,23 @@
     </div>
 
     <template v-else>
+      <!-- 加载失败：财务数据绝不能把失败伪装成"没有欠款" -->
+      <div
+        v-if="loadError"
+        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
+      >
+        <EmptyState
+          icon="exclamation-triangle"
+          :title="t('common.error.network_error')"
+          :description="loadError"
+        >
+          <template #action>
+            <AppButton variant="secondary" :text="t('common.action.retry')" @click="loadReceivables" />
+          </template>
+        </EmptyState>
+      </div>
+
+      <template v-else>
       <!-- 汇总卡片 -->
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
@@ -109,6 +126,7 @@
           {{ t('order.receivables.noDebtors') }}
         </div>
       </div>
+      </template>
     </template>
   </div>
 </template>
@@ -119,11 +137,14 @@ import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 import { formatReadableLabel } from '@/utils/event-display';
+import EmptyState from '@/components/ui/EmptyState.vue';
+import AppButton from '@/components/ui/AppButton.vue';
 
 const { t } = useI18n();
 const { authFetch } = useAuth();
 
 const loading = ref(true);
+const loadError = ref('');
 const summary = ref({
   orderCount: 0,
   totalQuantity: 0,
@@ -138,15 +159,18 @@ const summary = ref({
  */
 async function loadReceivables() {
   loading.value = true;
+  loadError.value = '';
   try {
     const res = await authFetch(API.MANAGE_RECEIVABLES);
     const data = await res.json();
 
     if (data.success) {
       summary.value = data.data;
+    } else {
+      loadError.value = data.message || t('common.loadFailed');
     }
-  } catch {
-    // 静默失败
+  } catch (err) {
+    loadError.value = err?.message || t('common.networkError');
   } finally {
     loading.value = false;
   }

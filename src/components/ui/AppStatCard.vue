@@ -2,14 +2,17 @@
   <div
     class="group relative overflow-hidden rounded-2xl border p-4 shadow-card transition-all duration-200"
     :data-tone="resolvedTone"
+    :role="clickable ? 'button' : undefined"
+    :tabindex="clickable ? 0 : undefined"
     :class="[
       variantClass,
       clickable
-        ? 'cursor-pointer hover:-translate-y-1 hover:shadow-lg active:scale-[0.98]'
+        ? 'cursor-pointer hover:-translate-y-1 hover:shadow-lg focus-visible:-translate-y-1 focus-visible:shadow-lg active:scale-[0.98]'
         : 'hover:-translate-y-0.5 hover:shadow-md',
       glow ? 'backdrop-blur-md' : '',
     ]"
     @click="clickable && $emit('click')"
+    @keydown="handleKeydown"
   >
     <!-- Background Blob (for glow mode) -->
     <div
@@ -77,7 +80,17 @@ const props = defineProps({
   glow: { type: Boolean, default: false },
 });
 
-defineEmits(['click']);
+const emit = defineEmits(['click']);
+
+// 可点击统计卡对键盘用户可用：Enter/Space 触发与点击一致的行为（对齐 AppCard）
+const handleKeydown = (e) => {
+  if (!props.clickable) return;
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    emit('click', e);
+  }
+};
+
 const resolvedTone = computed(() => normalizeTone(props.variant || 'neutral'));
 
 const formattedValue = computed(() => {

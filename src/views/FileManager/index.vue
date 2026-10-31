@@ -26,6 +26,7 @@
 
         <!-- Toolbar -->
         <FileManagerToolbar
+          ref="toolbarRef"
           v-model:view-mode="viewMode"
           :breadcrumbs="breadcrumbs"
           :current-folder="currentFolder"
@@ -146,6 +147,7 @@
                   @delete="handleDeleteFile"
                   @context-menu="(e, file) => openContextMenu(e, file, 'file')"
                   @toggle-select="toggleSelect"
+                  @preview="openPreview"
                 />
               </template>
               <template v-else>
@@ -202,6 +204,7 @@
                 @delete="handleDeleteFile"
                 @select="toggleSelect"
                 @context-menu="(e, file) => openContextMenu($event, file, 'file')"
+                @preview="openPreview"
               />
             </div>
 
@@ -274,6 +277,17 @@
       </div>
     </template>
   </ManagementListShell>
+
+    <!-- 文件预览灯箱：列表/网格视图点击行或卡片预览图片 -->
+    <Lightbox
+      :visible="lightboxVisible"
+      :current-file="previewFile"
+      :current-index="previewIndex"
+      :total="previewableFiles.length"
+      @close="lightboxVisible = false"
+      @prev="stepPreview(-1)"
+      @next="stepPreview(1)"
+    />
 </template>
 
 <script setup>
@@ -298,6 +312,32 @@ import FileCards from './FileCards.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import FileManagerToolbar from './FileManagerToolbar.vue';
+import Lightbox from '@/components/ui/Lightbox.vue';
+
+const toolbarRef = ref(null);
+
+// ===== 文件预览灯箱 =====
+// 预览集合仅图片；点击行/卡片打开，左右键在图片集合内循环切换
+const lightboxVisible = ref(false);
+const previewFile = ref(null);
+const previewableFiles = computed(() => displayedFiles.value.filter((file) => isImage(file)));
+const previewIndex = computed(() =>
+  previewFile.value ? previewableFiles.value.findIndex((f) => f.id === previewFile.value.id) : 0
+);
+
+const openPreview = (file) => {
+  if (!file || !isImage(file)) return;
+  previewFile.value = file;
+  lightboxVisible.value = true;
+};
+
+const stepPreview = (delta) => {
+  const list = previewableFiles.value;
+  if (list.length === 0) return;
+  const index = previewFile.value ? list.findIndex((f) => f.id === previewFile.value.id) : 0;
+  const next = (index + delta + list.length) % list.length;
+  previewFile.value = list[next];
+};
 import FileManagerModals from './FileManagerModals.vue';
 import TrashModal from './TrashModal.vue';
 import AppImage from '@/components/ui/AppImage.vue';
@@ -673,7 +713,8 @@ const openBackgroundContextMenu = (e) => {
     menuItems.unshift({
       label: t('fileManager.upload'),
       icon: Icons.upload,
-      action: () => document.querySelector('input[type=file]')?.click(),
+      // 通过 toolbar ref 精确触发，避免全局 querySelector 命中页面任意隐藏 input
+      action: () => toolbarRef.value?.triggerUpload?.('desktop'),
     });
   }
 

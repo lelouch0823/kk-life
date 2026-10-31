@@ -199,7 +199,13 @@ const updateField = (field, value) => {
       field === 'quantity'
         ? Math.max(1, Math.trunc(Number(value || 0) || 1))
         : field === 'unitPrice'
-          ? (value === '' || value === null ? null : Math.round(Number(value) * 100) / 100)
+          ? value === '' || value === null
+            ? null
+            : (() => {
+                const parsed = Math.round(Number(value) * 100) / 100;
+                // 与 OrderEditModal 的归一规则一致：负单价视为无效，按清空处理
+                return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+              })()
           : value,
   });
 };

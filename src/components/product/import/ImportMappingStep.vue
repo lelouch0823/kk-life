@@ -43,7 +43,9 @@
             {{ field.label }}
             <span v-if="field.required" class="text-danger">*</span>
           </span>
-          <span class="text-xs text-(--text-secondary)">Field: {{ field.key }}</span>
+          <span class="text-xs text-(--text-secondary)">
+            {{ t('product.import.fieldLabel', 'Field: {key}', { key: field.key }) }}
+          </span>
         </div>
         <div class="w-1/2">
           <Select

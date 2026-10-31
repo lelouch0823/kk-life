@@ -52,6 +52,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useTheme } from '@/composables/useTheme';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const props = defineProps({
@@ -59,7 +60,8 @@ const props = defineProps({
   onVerified: { type: Function, required: true },
 });
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const { isDark } = useTheme();
 
 const turnstileRef = ref(null);
 const error = ref('');
@@ -93,11 +95,16 @@ const initTurnstile = () => {
       sitekey: props.siteKey,
       callback: handleCallback,
       'error-callback': handleError,
-      theme: 'light',
-      language: 'zh-cn',
+      // 主题/语言跟随应用当前状态：en 用户不再看到中文验证组件，
+      // 暗色主题下不再出现亮色块
+      theme: isDark.value ? 'dark' : 'light',
+      language: locale.value === 'en-US' ? 'en' : 'zh-cn',
     });
   }
 };
+
+let turnstileCheckTimer = null;
+let turnstileCheckTimeout = null;
 
 onMounted(() => {
   // Check if Turnstile script is loaded
@@ -105,19 +112,27 @@ onMounted(() => {
     initTurnstile();
   } else {
     // Wait for script to load
-    const checkTurnstile = setInterval(() => {
+    turnstileCheckTimer = setInterval(() => {
       if (window.turnstile) {
-        clearInterval(checkTurnstile);
+        clearInterval(turnstileCheckTimer);
+        turnstileCheckTimer = null;
         initTurnstile();
       }
     }, 100);
 
     // Cleanup after 10 seconds
-    setTimeout(() => clearInterval(checkTurnstile), 10000);
+    turnstileCheckTimeout = setTimeout(() => {
+      if (turnstileCheckTimer) {
+        clearInterval(turnstileCheckTimer);
+        turnstileCheckTimer = null;
+      }
+    }, 10000);
   }
 });
 
 onUnmounted(() => {
+  if (turnstileCheckTimer) clearInterval(turnstileCheckTimer);
+  if (turnstileCheckTimeout) clearTimeout(turnstileCheckTimeout);
   if (window.turnstile && widgetId) {
     window.turnstile.remove(widgetId);
   }

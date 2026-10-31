@@ -6,7 +6,7 @@
     <div class="flex items-center justify-between gap-3">
       <!-- Breadcrumbs -->
       <div
-        class="scrollbar-thin flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto lg:max-w-2xl lg:gap-2"
+        class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto lg:max-w-2xl lg:gap-2"
         :class="{ 'hidden lg:flex': selectedCount > 0 }"
       >
         <AppButton
@@ -296,6 +296,8 @@ const triggerUpload = (target) => {
   const input = target === 'mobile' ? fileInputMobile.value : fileInput.value;
   input?.click();
 };
+
+defineExpose({ triggerUpload });
 
 const handleFileSelect = (e) => {
   if (e.target.files.length > 0) {

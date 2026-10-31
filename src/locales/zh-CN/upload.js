@@ -1,5 +1,8 @@
 // 上传相关
 export default {
+  deleteFileTitle: '删除文件',
+  deleteFileConfirm: '该文件已上传至服务器，删除后将无法恢复。确定要删除吗？',
+  deleteFailed: '文件删除失败，已保留文件',
   uploading: '正在上传 {count} 个文件',
   complete: '上传完成',
   finished: '完成',

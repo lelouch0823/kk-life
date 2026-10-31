@@ -66,6 +66,9 @@ const props = defineProps({
 
 defineEmits(['click']);
 
+const SURFACE_CLASSES =
+  'border border-(--border-color) bg-(--bg-card) text-(--text-main) hover:bg-(--bg-hover) focus-visible:ring-primary/20';
+
 const variantClasses = computed(() => {
   const variants = {
     primary:
@@ -78,10 +81,9 @@ const variantClasses = computed(() => {
     link: 'bg-transparent text-primary hover:underline p-0 h-auto',
     outline:
       'border border-(--border-color) bg-transparent text-(--text-secondary) hover:border-(--text-secondary) hover:text-(--text-main)',
-    white:
-      'border border-(--border-color) bg-(--bg-card) text-(--text-main) hover:bg-(--bg-hover) focus-visible:ring-primary/20',
-    surface:
-      'border border-(--border-color) bg-(--bg-card) text-(--text-main) hover:bg-(--bg-hover) focus-visible:ring-primary/20',
+    // white 为 surface 的历史别名，保持同一份样式避免漂移
+    white: SURFACE_CLASSES,
+    surface: SURFACE_CLASSES,
   };
   return variants[props.variant];
 });

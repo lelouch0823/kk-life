@@ -155,7 +155,10 @@ export function useOrderModals(
             if (fullOrder) {
                 viewingOrder.value = fullOrder;
                 // 记录最近访问
-                const title = fullOrder.name || (fullOrder.customerName as string) || `订单 ${fullOrder.id}`;
+                const title =
+                fullOrder.name ||
+                (fullOrder.customerName as string) ||
+                t('order.manage.orderTitle', '订单 {id}', { id: fullOrder.id });
                 addView('order', fullOrder.id, title);
                 return true;
             }

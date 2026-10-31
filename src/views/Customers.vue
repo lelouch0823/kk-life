@@ -496,7 +496,11 @@ const clearBatchSelection = () => {
   selectedIds.value = [];
 };
 
+// 请求序号守卫：快速翻页/搜索时旧响应不得覆盖新响应
+let customersRequestId = 0;
+
 const loadCustomers = async (params = {}) => {
+  const requestId = ++customersRequestId;
   loading.value = true;
   error.value = '';
   errorCode.value = null;
@@ -509,6 +513,7 @@ const loadCustomers = async (params = {}) => {
 
     const res = await authFetch(`${API.MANAGE_CUSTOMER}?${query}`);
     const result = await res.json();
+    if (requestId !== customersRequestId) return;
 
     if (result.success) {
       customers.value = result.data;
@@ -523,6 +528,7 @@ const loadCustomers = async (params = {}) => {
     error.value = result.error || result.message || t('common.loadFailed');
     addToast({ message: error.value, type: 'error' });
   } catch (_e) {
+    if (requestId !== customersRequestId) return;
     const code = classifyError(_e);
     errorCode.value = code;
     error.value = extractErrorMessage(_e, t('common.loadFailed'));
@@ -530,7 +536,9 @@ const loadCustomers = async (params = {}) => {
       addToast({ message: error.value, type: 'error' });
     }
   } finally {
-    loading.value = false;
+    if (requestId === customersRequestId) {
+      loading.value = false;
+    }
   }
 };
 
@@ -779,15 +787,28 @@ watch([showDetailPanel, viewingCustomer], ([isOpen, customer]) => {
   });
 });
 
-// 监听路由 query 中 id 参数变化，支持从最近访问跳转
+// 监听路由 query 中 id 参数变化，支持从最近访问跳转。
+// 目标客户不在当前页时先按搜索定位，静默无动作会让"点了没反应"。
 watch(
   () => route.query.id,
   async (newId) => {
-    if (newId && customers.value.length > 0) {
+    if (!newId) return;
+    if (customers.value.length > 0) {
       const customer = customers.value.find((c) => c.id === newId);
       if (customer) {
         openDetail(customer);
+        return;
       }
+    }
+    // 当前页找不到：尝试按 id 从服务端拉取该客户
+    try {
+      const res = await authFetch(`${API.MANAGE_CUSTOMER}/${newId}`);
+      const result = await res.json();
+      if (result.success && result.data) {
+        openDetail(result.data);
+      }
+    } catch (_err) {
+      // 拉取失败保持静默（页面仍有常规错误通道），不打断浏览
     }
   }
 );

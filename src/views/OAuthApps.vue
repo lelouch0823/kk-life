@@ -38,7 +38,7 @@
               <div class="flex items-center gap-2">
                 <h3 class="text-sm font-medium text-(--text-main)">{{ client.name }}</h3>
                 <StatusBadge :variant="client.enabled ? 'success' : 'neutral'" :outline="!client.enabled">
-                  {{ client.enabled ? t('oauth.enabled') : t('oauth.enabled') }}
+                  {{ client.enabled ? t('oauth.enabled') : t('oauth.disabled') }}
                 </StatusBadge>
               </div>
               <p v-if="client.description" class="mt-1 text-xs text-(--text-muted)">
@@ -281,6 +281,7 @@
         :title="t('oauth.deleteApp')"
         :message="t('oauth.deleteConfirm')"
         :confirm-text="t('common.confirm')"
+        :loading="deleting"
         @confirm="confirmDelete"
       />
 
@@ -291,6 +292,7 @@
         :title="t('oauth.actions.revokeTokens')"
         :message="t('oauth.actions.revokeTokensConfirm')"
         :confirm-text="t('common.confirm')"
+        :loading="revoking"
         @confirm="confirmRevoke"
       />
     </template>
@@ -302,7 +304,7 @@ import { ref, onMounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useClipboard } from '@/composables/useClipboard';
-import { request } from '@/utils/http-core';
+import { useAuth } from '@/composables/useAuth';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -316,6 +318,7 @@ import { formatDate } from '@/utils/formatters';
 
 const { t } = useI18n();
 const { addToast } = useToast();
+const { authFetchJson } = useAuth();
 
 const { copy: copyToClipboard } = useClipboard();
 const clients = ref([]);
@@ -328,6 +331,8 @@ const selectedClientId = ref(null);
 const saving = ref(false);
 const createdSecret = ref(null);
 const showDeleteConfirm = ref(false);
+const deleting = ref(false);
+const revoking = ref(false);
 const deleteTargetId = ref(null);
 const showRevokeConfirm = ref(false);
 
@@ -371,8 +376,7 @@ function openEditModal(client) {
 async function loadClients() {
   loading.value = true;
   try {
-    const res = await request('/api/manage/oauth/apps');
-    const data = await res.json();
+    const data = await authFetchJson('/api/manage/oauth/apps');
     clients.value = data.data || [];
   } catch (err) {
     addToast({ type: 'error', message: err.message });
@@ -399,7 +403,7 @@ async function saveClient() {
     };
 
     if (editingClient.value) {
-      await request(`/api/manage/oauth/apps/${editingClient.value.id}`, {
+      await authFetchJson(`/api/manage/oauth/apps/${editingClient.value.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -407,12 +411,11 @@ async function saveClient() {
       showFormModal.value = false;
       addToast({ type: 'success', message: t('oauth.form.save') });
     } else {
-      const res = await request('/api/manage/oauth/apps', {
+      const data = await authFetchJson('/api/manage/oauth/apps', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const data = await res.json();
       if (data.data?.clientSecret) {
         createdSecret.value = data.data.clientSecret;
       } else {
@@ -434,23 +437,25 @@ function deleteClient(id) {
 }
 
 async function confirmDelete() {
-  if (!deleteTargetId.value) return;
+  if (!deleteTargetId.value || deleting.value) return;
+  deleting.value = true;
   try {
-    await request(`/api/manage/oauth/apps/${deleteTargetId.value}`, { method: 'DELETE' });
+    await authFetchJson(`/api/manage/oauth/apps/${deleteTargetId.value}`, { method: 'DELETE' });
     addToast({ type: 'success', message: t('oauth.deleteApp') });
     showDeleteConfirm.value = false;
     deleteTargetId.value = null;
     await loadClients();
   } catch (err) {
     addToast({ type: 'error', message: err.message });
+  } finally {
+    deleting.value = false;
   }
 }
 
 async function viewTokens(client) {
   selectedClientId.value = client.id;
   try {
-    const res = await request(`/api/manage/oauth/apps/${client.id}/tokens`);
-    const data = await res.json();
+    const data = await authFetchJson(`/api/manage/oauth/apps/${client.id}/tokens`);
     tokens.value = data.data || [];
     showTokensModal.value = true;
   } catch (err) {
@@ -463,8 +468,10 @@ function revokeAllTokens() {
 }
 
 async function confirmRevoke() {
+  if (!selectedClientId.value || revoking.value) return;
+  revoking.value = true;
   try {
-    await request(`/api/manage/oauth/apps/${selectedClientId.value}/revoke-tokens`, {
+    await authFetchJson(`/api/manage/oauth/apps/${selectedClientId.value}/revoke-tokens`, {
       method: 'POST',
     });
     addToast({ type: 'success', message: t('oauth.actions.tokensRevoked') });
@@ -472,6 +479,8 @@ async function confirmRevoke() {
     tokens.value = [];
   } catch (err) {
     addToast({ type: 'error', message: err.message });
+  } finally {
+    revoking.value = false;
   }
 }
 

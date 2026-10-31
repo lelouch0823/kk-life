@@ -15,6 +15,7 @@ export default {
     config: 'Advanced Config',
     syncDirection: 'Sync Direction',
     enabled: 'Enabled',
+    disabled: 'Disabled',
     status: 'Status',
     lastSyncAt: 'Last Sync',
     lastSyncStatus: 'Sync Result',
@@ -115,6 +116,8 @@ export default {
     },
 
     form: {
+      nameRequired: 'Connection name is required',
+      baseUrlRequired: 'Base URL is required',
       namePlaceholder: 'Enter connection name',
       baseUrlPlaceholder: 'https://erp.example.com/api',
       apiKeyPlaceholder: 'Enter API Key',

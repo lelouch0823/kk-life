@@ -15,6 +15,7 @@ export default {
     config: '高级配置',
     syncDirection: '同步方向',
     enabled: '启用状态',
+    disabled: '已禁用',
     status: '状态',
     lastSyncAt: '最近同步',
     lastSyncStatus: '同步结果',
@@ -115,6 +116,8 @@ export default {
     },
 
     form: {
+      nameRequired: '请输入连接名称',
+      baseUrlRequired: '请输入 Base URL',
       namePlaceholder: '输入连接名称',
       baseUrlPlaceholder: 'https://erp.example.com/api',
       apiKeyPlaceholder: '输入 API Key',

@@ -28,7 +28,7 @@
             aria-modal="true"
             :aria-labelledby="labelledBy || (title ? modalTitleId : undefined)"
             :data-modal-surface="modalId"
-            class="animate-in flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-(--border-color) bg-(--color-modal-bg) shadow-2xl"
+            class="flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-(--border-color) bg-(--color-modal-bg) shadow-2xl"
             :class="sizeClass"
           >
             <!-- Header -->
@@ -51,7 +51,7 @@
             </div>
 
             <!-- Body -->
-            <div class="min-h-0 flex-1 overflow-y-auto p-6" :class="bodyClass">
+            <div data-modal-body class="min-h-0 flex-1 overflow-y-auto p-6" :class="bodyClass">
               <slot></slot>
             </div>
 
@@ -246,9 +246,20 @@ watch(
       register(modalId.value);
       syncBodyScrollLock();
       document.addEventListener('keydown', handleKeydown);
-      // 自动聚焦到第一个可交互元素
+      // 自动聚焦：优先聚焦 body 内容里第一个可交互元素（通常是表单字段），
+      // header 的关闭按钮排在 DOM 最前，直接取第一个会总是聚焦到"关闭"，
+      // 用户开弹窗后直接回车会误关弹窗
       nextTick(() => {
-        const focusableEls = getFocusableElements();
+        const modalEl = document.querySelector(`[data-modal-surface="${modalId.value}"]`);
+        const bodyEl = modalEl?.querySelector('[data-modal-body]');
+        const scope = bodyEl || modalEl;
+        const focusableEls = scope
+          ? Array.from(
+              scope.querySelectorAll(
+                'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+              )
+            )
+          : [];
         if (focusableEls.length > 0) {
           focusableEls[0].focus();
         }

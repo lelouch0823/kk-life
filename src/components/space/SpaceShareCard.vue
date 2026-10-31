@@ -67,7 +67,8 @@
         <div v-if="passwordEnabled" class="flex gap-2">
           <AppInput
             :model-value="password"
-            type="text"
+            type="password"
+            autocomplete="new-password"
             size="sm"
             :placeholder="t('spaceManager.setPassword')"
             @update:model-value="$emit('update:password', $event)"

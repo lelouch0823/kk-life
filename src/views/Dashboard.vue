@@ -23,7 +23,20 @@
           />
         </div>
 
-        <StatGroup v-if="dashboardLoading && !orderStats.todayCount" :columns="4">
+        <!-- 网络错误：明确区分"加载失败"与"空数据"，提供重试入口 -->
+        <div v-else-if="showRequestErrorState" class="mb-8">
+          <EmptyState
+            icon="exclamation-triangle"
+            :title="t('common.error.network_error')"
+            :description="dashboardError"
+          >
+            <template #action>
+              <AppButton variant="secondary" :text="t('common.action.retry')" @click="fetchDashboardData" />
+            </template>
+          </EmptyState>
+        </div>
+
+        <StatGroup v-else-if="dashboardLoading && !orderStats.todayCount" :columns="4">
           <Skeleton v-for="i in 4" :key="'sk-summary-' + i" template="stat-card" />
         </StatGroup>
         <StatGroup v-else :columns="4">
@@ -49,7 +62,7 @@
 
       <template #main>
         <div
-          v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN"
+          v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN && !showRequestErrorState"
           class="grid h-full grid-cols-1 gap-6 pb-8 lg:grid-cols-12"
         >
           <div class="lg:col-span-5">
@@ -448,6 +461,14 @@ const dashboardLoading = ref(true);
 const lastUpdatedTime = ref(new Date().toLocaleTimeString());
 const dashboardErrorCode = ref(null);
 const dashboardError = ref('');
+
+// 网络错误态：与空数据明确区分，独占渲染并给出重试入口
+const showRequestErrorState = computed(
+  () =>
+    !dashboardLoading.value &&
+    dashboardErrorCode.value !== null &&
+    dashboardErrorCode.value !== ErrorCode.FORBIDDEN
+);
 
 const recentFiles = ref([]);
 const recentShares = ref([]);

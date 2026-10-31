@@ -262,7 +262,11 @@ const navigateTo = (folderId, _folderObj = null) => {
 const loadFiles = async () => {
   loading.value = true;
   try {
-    const url = currentFolderId.value ? API.FOLDER_BY_ID(currentFolderId.value) : API.FILES;
+    // 根目录走分页列表接口：不带 limit 时后端默认 20 条，
+    // 第 21 个文件起在文件选择器里"消失"（与 useFileManager F4 同源问题）
+    const url = currentFolderId.value
+      ? API.FOLDER_BY_ID(currentFolderId.value)
+      : `${API.FILES}?limit=100`;
 
     const response = await authFetch(url);
     const result = await response.json();

@@ -14,7 +14,8 @@
       :aria-expanded="hasChildren ? expanded : undefined"
       :tabindex="selectedId === node.id || !selectedId ? 0 : -1"
       @click="$emit('select', node.id)"
-      @keydown.enter="$emit('select', node.id)"
+      @keydown.enter.prevent="$emit('select', node.id)"
+      @keydown.space.prevent="$emit('select', node.id)"
     >
       <!-- 展开/折叠按钮 -->
       <AppButton v-if="hasChildren" variant="ghost" size="sm" @click.stop="expanded = !expanded">

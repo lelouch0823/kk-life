@@ -39,12 +39,26 @@
       <div
         v-for="(opt, idx) in options"
         :key="idx"
+        :draggable="draggingEnabledIdx === idx"
         class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card transition-all"
+        :class="{ 'opacity-50': dragOverIdx === idx && dragFromIdx !== idx }"
+        @dragstart="handleDragStart(idx, $event)"
+        @dragover.prevent="dragOverIdx = idx"
+        @dragleave="dragOverIdx = null"
+        @drop.prevent="handleDrop(idx)"
+        @dragend="resetDragState"
       >
         <div class="flex items-start p-5 sm:p-6">
-          <!-- 拖拽把手图标 Placeholder -->
+          <!-- 拖拽把手：按下时才激活整卡 draggable，避免干扰输入框文本选择 -->
           <div
             class="mt-2 mr-3 flex shrink-0 cursor-grab text-(--text-muted) transition-colors hover:text-(--text-secondary) active:cursor-grabbing sm:mr-4"
+            :aria-label="t('product.form.dragToReorder', '拖拽排序')"
+            role="button"
+            tabindex="0"
+            @mousedown="draggingEnabledIdx = idx"
+            @mouseup="draggingEnabledIdx = null"
+            @keydown.enter.prevent="moveOption(idx, -1)"
+            @keydown.space.prevent="moveOption(idx, 1)"
           >
             <AppIcon name="bars-3" class="size-5" />
           </div>
@@ -251,12 +265,8 @@ const handleColorSelect = (_event, _opt) => {
   // to the metaMap when the "Add" button is clicked.
 };
 
-defineProps({
-  // form.options 数组（reactive 引用，直接修改）
-  options: { type: Array, required: true },
-});
-
-defineEmits([
+// 维度顺序影响变体生成顺序：原生 HTML5 拖拽 + 键盘兜底（Enter 上移 / Space 下移）
+const emit = defineEmits([
   'add-option', // 请求添加新维度
   'remove-option', // (idx) 请求删除维度
   'add-value', // (opt) 添加维度值
@@ -265,4 +275,47 @@ defineEmits([
   'batch-build', // 打开批量构建器
   'generate-variants', // 通知重新生成变体
 ]);
+
+const draggingEnabledIdx = ref(null);
+const dragFromIdx = ref(null);
+const dragOverIdx = ref(null);
+
+const resetDragState = () => {
+  draggingEnabledIdx.value = null;
+  dragFromIdx.value = null;
+  dragOverIdx.value = null;
+};
+
+const handleDragStart = (idx, event) => {
+  dragFromIdx.value = idx;
+  event.dataTransfer.effectAllowed = 'move';
+};
+
+const props = defineProps({
+  // form.options 数组（reactive 引用，直接修改；文件头已有 no-mutating-props 豁免）
+  options: { type: Array, required: true },
+});
+
+const handleDrop = (targetIdx) => {
+  const from = dragFromIdx.value;
+  if (from === null || from === targetIdx) {
+    resetDragState();
+    return;
+  }
+  const list = props.options;
+  const [moved] = list.splice(from, 1);
+  list.splice(targetIdx, 0, moved);
+  resetDragState();
+  emit('generate-variants');
+};
+
+const moveOption = (idx, delta) => {
+  const list = props.options;
+  const target = idx + delta;
+  if (target < 0 || target >= list.length) return;
+  const [moved] = list.splice(idx, 1);
+  list.splice(target, 0, moved);
+  emit('generate-variants');
+};
+
 </script>

@@ -15,6 +15,7 @@ export default {
     grantTypes: '授权类型',
     scopes: '权限范围',
     enabled: '启用状态',
+    disabled: '已禁用',
     createdAt: '创建时间',
 
     grantType: {

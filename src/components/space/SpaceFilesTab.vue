@@ -114,6 +114,7 @@
               v-if="canManage"
               variant="danger"
               size="sm"
+              :aria-label="t('spaceManager.removeFile', '移除文件')"
               class="!h-8 !w-8 rounded-full !px-0 shadow-sm hover:opacity-90 [&_span]:contents"
               @click.stop="$emit('remove', file.id)"
             >

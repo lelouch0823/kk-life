@@ -86,12 +86,8 @@ export function usePurchaseOrderPageLifecycle({
     selectedSuggestions.value = [];
   });
 
-  // 采购单创建弹窗关闭时清除草稿（创建成功或取消后表单已被重置）
-  watch(showCreateModal, (isOpen) => {
-    if (!isOpen && hasPoDraft.value) {
-      clearPoDraft();
-    }
-  });
+  // 草稿仅在创建成功（resetCreateDraftState）或用户显式"丢弃"时清除；
+  // 关闭抽屉不清除草稿，保留恢复机制本意（离开后可再次恢复）。
 
   // 把当前采购上下文同步到 AI：
   // 商品选择器优先，其次是显式商品详情，再其次是详情抽屉聚焦的变体，最后才回退到路由 query。

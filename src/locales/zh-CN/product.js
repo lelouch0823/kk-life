@@ -1,5 +1,9 @@
 // 商品模块
 export default {
+  dragToReorder: '拖拽排序',
+  selectPlaceholder: '选择商品',
+  spuPlaceholder: '如：SPU-0001',
+  variantDefault: '默认规格',
 
   fallbackName: '商品 {id}',
   manager: {
@@ -88,6 +92,7 @@ export default {
     variant_sync_no_changes: '规格同步完成，未检测到数量变动',
   },
   table: {
+    cppLabel: 'CPP: ¥{cost}',
     header: {
       product: '商品信息',
       price: '价格',
@@ -195,6 +200,7 @@ export default {
     },
   },
   import: {
+    fieldLabel: '字段：{key}',
     batch: '批次',
     importComplete: '导入完成！',
     importFailed: '导入失败',
@@ -383,6 +389,7 @@ export default {
     set_products_desc: '选择属于此分类的商品',
   },
   price_rules: {
+    save: '保存价格变更',
     title: '多级价格',
     subtitle: '管理零售价、批发价、VIP 价',
     no_variants: '请先添加商品变体',

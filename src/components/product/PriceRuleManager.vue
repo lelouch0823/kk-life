@@ -4,6 +4,19 @@
       <AppIcon name="spinner" class="text-primary size-8 animate-spin" />
     </div>
 
+    <!-- 保存操作栏：存在未保存变更（新增/改价/改期）时可用 -->
+    <div v-if="!loading && hasDirtyRules" class="flex justify-end">
+      <AppButton
+        variant="primary"
+        size="sm"
+        :loading="saving"
+        data-testid="price-rule-save"
+        @click="handleSave"
+      >
+        {{ t('product.price_rules.save', '保存价格变更') }}
+      </AppButton>
+    </div>
+
     <template v-else>
       <div v-if="variants.length === 0" class="py-4 text-center text-sm text-(--text-muted)">
         {{ t('product.price_rules.no_variants', '请先添加商品变体') }}
@@ -118,7 +131,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
@@ -151,7 +164,25 @@ const props = defineProps({
 const emit = defineEmits(['update']);
 
 const loading = ref(false);
+const saving = ref(false);
 const priceRules = ref({}); // { variantId: [rules] }
+
+// 是否存在未持久化的变更（新增行或被编辑过的规则）
+const hasDirtyRules = computed(() =>
+  Object.values(priceRules.value).some((rules) =>
+    rules.some((rule) => rule._dirty || rule.isNew)
+  )
+);
+
+const handleSave = async () => {
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    await saveChanges();
+  } finally {
+    saving.value = false;
+  }
+};
 
 // 加载价格规则
 const loadPriceRules = async () => {
@@ -306,11 +337,16 @@ const formatPrice = (price) => {
   return formatAmount(price || 0);
 };
 
-// 格式化日期为 input[type=date] 格式
+// 格式化日期为 input[type=date] 格式。
+// 必须按本地时区取年月日：toISOString() 走 UTC，东八区下会把
+// 当天生效的规则显示成前一天，再次保存造成日期漂移。
 const formatDateForInput = (timestamp) => {
   if (!timestamp) return '';
   const date = new Date(timestamp);
-  return date.toISOString().split('T')[0];
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 };
 
 // 获取价格类型标签

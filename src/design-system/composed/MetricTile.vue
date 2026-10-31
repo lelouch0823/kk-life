@@ -2,12 +2,15 @@
   <div
     class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 backdrop-blur-xl transition-all duration-300 sm:p-5"
     :data-tone="resolvedTone"
+    :role="clickable ? 'button' : undefined"
+    :tabindex="clickable ? 0 : undefined"
     :class="[
-      clickable ? 'cursor-pointer' : '',
+      clickable ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/30' : '',
       active ? 'ring-primary/20 ring-2' : '',
       flat ? 'shadow-none' : 'shadow-card hover:-translate-y-0.5 hover:shadow-md',
     ]"
     @click="clickable && $emit('click')"
+    @keydown="handleKeydown"
   >
     <div class="relative z-10 flex items-start justify-between">
       <div>
@@ -58,7 +61,16 @@ const props = defineProps({
   flat: { type: Boolean, default: false },
 });
 
-defineEmits(['click']);
+const emit = defineEmits(['click']);
+
+// 可点击指标卡对键盘用户可用：Enter/Space 触发与点击一致的行为（对齐 AppCard）
+const handleKeydown = (e) => {
+  if (!props.clickable) return;
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    emit('click', e);
+  }
+};
 
 const resolvedTone = computed(() => normalizeTone(props.tone || 'primary'));
 const iconWrapperClass = computed(() => getToneClasses(resolvedTone.value).iconSurface);

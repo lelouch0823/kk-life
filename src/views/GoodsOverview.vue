@@ -545,7 +545,8 @@ const handleBatchStatusChange = async (status) => {
 const handleBatchActivate = () => {
   if (batchStatusProcessing.value || selectedItems.value.length === 0) return;
 
-  const count = selectedItems.value.length;
+  // 确认弹窗数量必须等于实际提交的变体数：无规格行会被 filter 掉
+  const count = selectedItems.value.map((item) => item.variantId).filter(Boolean).length;
   batchConfirmData.value = {
     show: true,
     title: t('product.batch.activate'),
@@ -570,7 +571,8 @@ const handleBatchActivate = () => {
 const handleBatchDeactivate = () => {
   if (batchStatusProcessing.value || selectedItems.value.length === 0) return;
 
-  const count = selectedItems.value.length;
+  // 同上：确认数量与实际提交的变体数保持一致
+  const count = selectedItems.value.map((item) => item.variantId).filter(Boolean).length;
   batchConfirmData.value = {
     show: true,
     title: t('product.batch.deactivate'),

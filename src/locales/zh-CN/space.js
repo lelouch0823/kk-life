@@ -2,6 +2,11 @@
 export default {
   // spaceManager 主体
   spaceManager: {
+    removeFile: '移除文件',
+    fileCount: '{count} 个文件',
+    viewCount: '{count} views',
+    viewsUnit: '次浏览',
+    publicBadge: '公开',
     title: '共享空间',
     subtitle: '管理您的共享空间',
     create: '新建空间',
@@ -81,6 +86,7 @@ export default {
     saveToGenerate: '保存并公开后生成链接',
     saveSuccess: '保存成功',
     removeFileConfirm: '确定移除该文件？',
+  unsavedChangesConfirm: '当前有未保存的更改，确定要关闭吗？',
     coverSet: '已设为封面，请点击保存生效',
     publicOn: '已公开',
     publicOff: '私有',

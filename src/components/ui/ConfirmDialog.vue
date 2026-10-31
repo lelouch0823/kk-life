@@ -53,6 +53,7 @@
           <AppInput
             ref="inputField"
             v-model="inputValue"
+            :type="inputType"
             :placeholder="inputPlaceholder"
             class="mt-2"
             @keyup.enter="!isConfirmDisabled && handleConfirm()"

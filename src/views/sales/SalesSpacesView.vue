@@ -11,6 +11,22 @@
       <div v-for="i in 4" :key="i" class="h-48 animate-pulse rounded-2xl bg-(--bg-muted)"></div>
     </div>
 
+    <!-- 加载失败：与空状态区分并提供重试 -->
+    <div
+      v-else-if="spacesError"
+      class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-(--border-color) bg-(--bg-muted) px-6 py-16 text-center"
+    >
+      <div
+        class="mb-4 flex size-16 items-center justify-center rounded-2xl bg-(--bg-card) shadow-card"
+      >
+        <AppIcon name="exclamation-triangle" class="text-warning size-8" />
+      </div>
+      <h3 class="text-base font-semibold text-(--text-main)">
+        {{ t('salesSpaces.loadFailed') }}
+      </h3>
+      <AppButton variant="secondary" size="sm" class="mt-4" :text="t('common.action.retry')" @click="loadSpaces" />
+    </div>
+
     <!-- Empty State -->
     <div
       v-else-if="spaces.length === 0"
@@ -91,6 +107,7 @@ import { API } from '@/utils/constants';
 import { normalizeSalesSpace } from '@/utils/sales-space';
 import { formatReadableLabel } from '@/utils/event-display';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import AppButton from '@/components/ui/AppButton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 
 const { t } = useI18n();
@@ -103,6 +120,7 @@ const currentToken = computed(
   () => salesContext?.accessToken?.value || window.location.pathname.split('/')[2] || ''
 );
 let spacesRequestId = 0;
+const spacesError = ref(false);
 
 const getTemplateLabel = (key) => {
   const labels = {
@@ -125,6 +143,7 @@ const getSpaceHref = (space) => {
 
 const loadSpaces = async () => {
   const requestId = ++spacesRequestId;
+  spacesError.value = false;
   const token = currentToken.value;
   if (!token) {
     spaces.value = [];
@@ -141,11 +160,15 @@ const loadSpaces = async () => {
     if (requestId !== spacesRequestId) return false;
     if (data.success) {
       spaces.value = Array.isArray(data.data) ? data.data.map(normalizeSalesSpace) : [];
+      spacesError.value = false;
       return true;
     }
+    spacesError.value = true;
   } catch (_err) {
-    // Silent fail - empty state will show
+    // 失败与空数据必须可区分：错误态提供重试，空态引导创建
     if (requestId !== spacesRequestId) return false;
+    spacesError.value = true;
+    spaces.value = [];
   } finally {
     if (requestId === spacesRequestId) {
       loading.value = false;

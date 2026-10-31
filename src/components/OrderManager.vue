@@ -1,7 +1,7 @@
 <template>
   <ManagementListShell
     :title="t('order.manage.title')"
-    :description="t('order.manage.subtitle') || t('order.manage.title')"
+    :description="t('order.manage.subtitle')"
   >
     <div
       v-if="errorCode === ErrorCode.FORBIDDEN"

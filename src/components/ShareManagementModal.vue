@@ -215,17 +215,22 @@ const revokeShare = (item) => {
     message: t('common.cancelShareConfirm', { name: item.name }),
     type: 'danger',
     onConfirm: async () => {
-      const res = await authFetchJson(API.FOLDER_BY_ID(item.id), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isPublic: false, shareToken: null }),
-      });
+      try {
+        const res = await authFetchJson(API.FOLDER_BY_ID(item.id), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ isPublic: false, shareToken: null }),
+        });
 
-      if (res.success) {
-        success(t('common.shareRevoked'));
-        fetchShares();
-      } else {
-        error(res.message);
+        if (res.success) {
+          success(t('common.shareRevoked'));
+          fetchShares();
+        } else {
+          error(res.message || t('common.operationFailed'));
+        }
+      } catch (_err) {
+        // 网络异常必须反馈，否则确认框已关但分享"看起来没取消"
+        error(t('common.networkError'));
       }
     },
   });

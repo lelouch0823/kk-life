@@ -153,6 +153,7 @@
                 <img
                   v-if="form.PRINT_COMPANY_LOGO && !logoError"
                   :src="form.PRINT_COMPANY_LOGO"
+                  :alt="t('settings.printTemplate.companyLogo', '公司 Logo')"
                   class="h-8 w-8 rounded object-contain"
                   @error="logoError = true"
                 />

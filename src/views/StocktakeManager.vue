@@ -55,6 +55,7 @@
               size="sm"
               @click="
                 currentFilter = f.value;
+                currentPage = 1;
                 loadList();
               "
             >
@@ -65,6 +66,22 @@
           <!-- 加载中 -->
           <div v-if="loadingList" class="space-y-4">
             <Skeleton v-for="i in 5" :key="i" class="h-16 rounded-2xl" />
+          </div>
+
+          <!-- 加载失败：与空数据明确区分并提供重试 -->
+          <div
+            v-else-if="listError"
+            class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
+          >
+            <EmptyState
+              icon="exclamation-triangle"
+              :title="t('common.error.network_error')"
+              :description="listError"
+            >
+              <template #action>
+                <AppButton variant="secondary" :text="t('common.action.retry')" @click="loadList" />
+              </template>
+            </EmptyState>
           </div>
 
           <!-- 空状态 -->
@@ -370,6 +387,7 @@ const { authFetchJson } = useAuth();
 
 const stocktakes = ref([]);
 const loadingList = ref(false);
+const listError = ref('');
 const creating = ref(false);
 const currentPage = ref(1);
 const totalCount = ref(0);
@@ -378,7 +396,18 @@ const pageSize = 20;
 
 const totalPages = computed(() => Math.ceil(totalCount.value / pageSize) || 1);
 
+// 概览统计必须基于全量数据（服务端聚合），不能基于当前页 20 条 ——
+// 否则"盘点中/已调整/差异项"卡片会随翻页变化，与"总计"口径不一致
+const serverSummary = ref(null);
 const summary = computed(() => {
+  if (serverSummary.value) {
+    return {
+      total: serverSummary.value.total ?? 0,
+      counting: serverSummary.value.counting ?? 0,
+      adjusted: serverSummary.value.adjusted ?? 0,
+      diffItems: serverSummary.value.diffItems ?? 0,
+    };
+  }
   const items = stocktakes.value;
   return {
     total: totalCount.value,
@@ -441,6 +470,7 @@ const diffCount = computed(() => {
 
 async function loadList() {
   loadingList.value = true;
+  listError.value = '';
   try {
     const params = new URLSearchParams({
       page: String(currentPage.value),
@@ -451,9 +481,13 @@ async function loadList() {
     const resp = await authFetchJson(`${API.MANAGE_STOCKTAKES}?${params}`);
     stocktakes.value = resp.data || [];
     totalCount.value = resp.total || 0;
+    if (resp.summary) {
+      serverSummary.value = resp.summary;
+    }
   } catch (err) {
     console.error('加载盘点列表失败:', err);
-    addToast({ message: t('common.networkError'), type: 'error' });
+    stocktakes.value = [];
+    listError.value = err?.message || t('common.networkError');
   } finally {
     loadingList.value = false;
   }
@@ -500,9 +534,12 @@ async function openDetail(id) {
 
 function startEditing() {
   if (!selectedStocktake.value) return;
+  // 只预填已录入实盘的行；预填全部行会让"已点 X/Y"恒等于总数，进度失真
   const values = {};
   for (const item of selectedStocktake.value.items) {
-    values[item.id] = item.actualQty ?? item.systemQty;
+    if (item.actualQty != null) {
+      values[item.id] = item.actualQty;
+    }
   }
   editValues.value = values;
   isEditing.value = true;
@@ -512,12 +549,17 @@ async function handleSaveItems() {
   if (!selectedStocktake.value) return;
   saving.value = true;
   try {
-    const items = Object.entries(editValues.value)
-      .filter(([, qty]) => qty != null && qty !== '')
-      .map(([itemId, actualQty]) => ({
-        itemId,
-        actualQty: Number(actualQty),
-      }));
+    const entries = Object.entries(editValues.value).filter(([, qty]) => qty != null && qty !== '');
+    const items = entries.map(([itemId, actualQty]) => ({
+      itemId,
+      actualQty: Number(actualQty),
+    }));
+
+    // 实盘数量不可能为负：min 属性拦不住手输负数，提交前必须校验
+    if (items.some((item) => !Number.isFinite(item.actualQty) || item.actualQty < 0)) {
+      addToast({ message: t('stocktake.toast.invalidQty'), type: 'warning' });
+      return;
+    }
 
     if (items.length === 0) return;
 
@@ -594,16 +636,6 @@ async function confirmCancel() {
 }
 
 // ─── 工具函数 ───────────────────────────────────────────
-
-function statusClass(status) {
-  const map = {
-    draft: 'bg-(--color-muted-bg) text-secondary',
-    counting: 'bg-warning/10 text-warning',
-    adjusted: 'bg-success/10 text-success',
-    cancelled: 'bg-(--color-muted-bg) text-(--text-muted)',
-  };
-  return map[status] || map.draft;
-}
 
 function statusTone(status) {
   const map = { draft: 'muted', counting: 'warning', adjusted: 'success', cancelled: 'muted' };

@@ -35,8 +35,12 @@
       <div
         v-for="(file, index) in space.files"
         :key="file.id"
-        class="group relative mb-4 cursor-pointer break-inside-avoid overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) transition-all hover:border-(--border-hover) hover:shadow-lg"
+        role="button"
+        tabindex="0"
+        class="group relative mb-4 cursor-pointer break-inside-avoid overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) transition-all hover:border-(--border-hover) hover:shadow-lg focus-visible:ring-2 focus-visible:ring-primary/40"
         @click="openLightbox(index)"
+        @keydown.enter.prevent="openLightbox(index)"
+        @keydown.space.prevent="openLightbox(index)"
       >
         <!-- Image -->
         <AppImage
@@ -97,6 +101,7 @@
         variant="ghost"
         size="sm"
         class="absolute top-4 right-4 rounded-full bg-(--bg-card)/15 text-(--text-inverse) hover:!bg-(--bg-card)/25 hover:!text-(--text-inverse)"
+        :aria-label="t('gallery.close')"
         @click="lightbox.visible = false"
       >
         <AppIcon name="x-mark" class="size-6" />

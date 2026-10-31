@@ -206,6 +206,9 @@ export function useOrderBatch(
                 printWindow.onload = () => {
                     printWindow.print();
                 };
+            } else {
+                // 弹窗被浏览器拦截时必须给出引导，否则用户点击后毫无反应
+                addToast({ message: t('order.batch.popupBlocked', '打印窗口被浏览器拦截，请允许弹出窗口后重试'), type: 'warning' });
             }
         } catch (e: unknown) {
             console.error('Batch print error:', e);
@@ -251,7 +254,7 @@ export function useOrderBatch(
             </head>
             <body>
                 <h1>${t('order.print.orderList', '订单列表')}</h1>
-                <p class="meta">${t('order.print.printTime', '打印时间')}: ${formatDate(Date.now())} | ${`共 ${orders.length} 个订单`}</p>
+                <p class="meta">${t('order.print.printTime', '打印时间')}: ${formatDate(Date.now())} | ${t('order.print.totalOrders', '共 {count} 个订单', { count: orders.length })}</p>
                 <table>
                     <thead>
                         <tr>

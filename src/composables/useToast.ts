@@ -18,6 +18,11 @@ const toasts: Ref<Toast[]> = ref([]);
 // 同时展示的 toast 上限：批量操作失败风暴时避免无限堆叠遮挡屏幕
 const MAX_VISIBLE_TOASTS = 5;
 
+// 同 message+type 去重窗口：循环里连发的同一错误只提示一次，
+// 窗口过后允许再次提示（可能是新一次的真实失败）
+const DUPLICATE_SUPPRESS_MS = 1500;
+const recentToastAt = new Map<string, number>();
+
 // 非法/遗留类型归一化，保证 ToastContainer 的图标与语义色始终命中
 const VALID_TYPES = new Set(['success', 'error', 'warning', 'info']);
 const TYPE_ALIASES: Record<string, string> = {
@@ -51,6 +56,21 @@ export function useToast() {
       d = duration;
     }
     t = normalizeType(t);
+
+    // 短窗口内相同 message+type 去重，避免同一错误在循环里刷满整个面板
+    const dedupeKey = `${t}:${msg}`;
+    const now = Date.now();
+    const lastShownAt = recentToastAt.get(dedupeKey) ?? 0;
+    if (now - lastShownAt < DUPLICATE_SUPPRESS_MS) {
+      return '';
+    }
+    // 定期清理过期记录，防止 Map 无界增长
+    if (recentToastAt.size > 100) {
+      for (const [key, shownAt] of recentToastAt) {
+        if (now - shownAt >= DUPLICATE_SUPPRESS_MS) recentToastAt.delete(key);
+      }
+    }
+    recentToastAt.set(dedupeKey, now);
 
     const id = generateRandomId('toast');
     toasts.value.push({ id, message: msg, type: t });

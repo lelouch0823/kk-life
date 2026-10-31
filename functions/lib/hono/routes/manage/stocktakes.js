@@ -35,10 +35,13 @@ app.get('/', async (c) => {
 
   const repo = new StocktakeRepository(env.DB);
   const result = await repo.list({ status, page, limit });
+  // 全量概览统计：前端概览卡片基于该聚合，而非当前页数据
+  const summary = await repo.summary();
 
   return c.json({
     success: true,
     data: result.items,
+    summary,
     pagination: { page, limit, total: result.total, totalPages: Math.ceil(result.total / limit) },
   });
 });

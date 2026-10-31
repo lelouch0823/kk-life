@@ -12,6 +12,19 @@
     required-permission="audit:read"
     @retry="fetchEvents"
   />
+  <!-- 通用加载失败：与空数据区分并提供重试 -->
+  <div v-else-if="!loading && error" class="p-8">
+    <EmptyState
+      icon="exclamation-triangle"
+      :title="t('common.error.network_error')"
+      :description="error"
+    >
+      <template #action>
+        <AppButton variant="secondary" :text="t('common.action.retry')" @click="fetchEvents" />
+      </template>
+    </EmptyState>
+  </div>
+
   <ManagementListShell
     v-else
     :title="t('outboxOps.title', 'Outbox 运维')"
@@ -302,10 +315,21 @@
       </div>
     </template>
   </ManagementListShell>
+
+  <!-- 执行 Replay 确认 -->
+  <ConfirmDialog
+    v-model="showExecuteReplayConfirm"
+    type="warning"
+    :title="t('outboxOps.replay.execute', '执行 Replay')"
+    :message="t('outboxOps.replay.executeConfirm', '确定要执行 Replay 吗？该操作会重新投递事件并产生真实副作用。')"
+    :confirm-text="t('outboxOps.replay.execute', '执行 Replay')"
+    :cancel-text="t('common.cancel')"
+    @confirm="confirmExecuteReplay"
+  />
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useOutboxOps } from '@/composables/useOutboxOps';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
@@ -322,6 +346,8 @@ import OutboxEventTable from '@/components/outbox/OutboxEventTable.vue';
 import OutboxReplayPanel from '@/components/outbox/OutboxReplayPanel.vue';
 import { buildOutboxOpsMetrics } from '@/components/outbox/outboxOpsSummary';
 import { ErrorCode } from '@/utils/error-codes';
+import EmptyState from '@/components/ui/EmptyState.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import { formatConsumerStatus } from '@/utils/event-display';
 import { formatDate } from '@/utils/formatters';
 
@@ -369,6 +395,28 @@ const statusOptions = computed(() => [
 const hasActiveFilters = computed(() =>
   Boolean(filters.eventType || filters.consumerName || filters.status)
 );
+
+// 筛选输入需要触发机制：文本输入防抖 300ms，状态下拉立即生效
+let filterDebounceTimer = null;
+watch(
+  () => [filters.eventType, filters.consumerName],
+  () => {
+    if (filterDebounceTimer) clearTimeout(filterDebounceTimer);
+    filterDebounceTimer = setTimeout(() => {
+      fetchEvents();
+    }, 300);
+  }
+);
+watch(
+  () => filters.status,
+  () => {
+    if (filterDebounceTimer) clearTimeout(filterDebounceTimer);
+    fetchEvents();
+  }
+);
+onUnmounted(() => {
+  if (filterDebounceTimer) clearTimeout(filterDebounceTimer);
+});
 const healthMetrics = computed(() =>
   buildOutboxOpsMetrics(
     globalHealthEvents.value,
@@ -467,8 +515,20 @@ async function handleDryRun(payload) {
   await dryRunReplay(payload);
 }
 
+// 执行 Replay 是高危副作用操作，必须经确认弹窗（页面横幅也强调先 Dry Run）
+const showExecuteReplayConfirm = ref(false);
+let pendingReplayPayload = null;
+
 async function handleExecute(payload) {
-  await executeReplay(payload);
+  pendingReplayPayload = payload;
+  showExecuteReplayConfirm.value = true;
+}
+
+async function confirmExecuteReplay() {
+  if (replayLoading.value) return;
+  showExecuteReplayConfirm.value = false;
+  await executeReplay(pendingReplayPayload);
+  pendingReplayPayload = null;
 }
 
 function formatMetricValue(value) {

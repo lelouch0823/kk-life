@@ -36,6 +36,7 @@
             <AppButton
               variant="ghost"
               size="sm"
+              :aria-label="t('customer.manage.edit', '编辑')"
               class="rounded-full !h-8 !w-8 !px-0"
               @click.stop="$emit('edit', customer)"
             >

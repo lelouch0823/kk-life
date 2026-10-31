@@ -41,11 +41,23 @@
 
     <p v-if="hint" class="text-secondary mt-3 text-xs">{{ hint }}</p>
   </div>
+
+    <!-- 已上传文件删除确认（物理删除服务端文件） -->
+    <ConfirmDialog
+      v-model="showDeleteConfirm"
+      type="warning"
+      :title="t('upload.deleteFileTitle', '删除文件')"
+      :message="t('upload.deleteFileConfirm', '该文件已上传至服务器，删除后将无法恢复。确定要删除吗？')"
+      :confirm-text="t('common.delete')"
+      :cancel-text="t('common.cancel')"
+      @confirm="confirmRemoveFile"
+    />
 </template>
 
 <script setup>
 import { ref, computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import { useToast } from '@/composables/useToast';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { useDragSort } from '@/composables/useDragSort';
@@ -286,21 +298,49 @@ const handleFileSelect = async (e) => {
   e.target.value = '';
 };
 
-const removeFile = async (index) => {
-  const file = props.modelValue[index];
+// 已上传文件的移除 = 物理删除服务端文件（结合秒传去重可能删除共享素材），
+// 必须二次确认；本地未上传文件直接移除即可
+const showDeleteConfirm = ref(false);
+let pendingRemoveIndex = -1;
 
-  // 在非延迟模式下，且文件已上传，才物理删除
+const removeFile = (index) => {
+  const file = props.modelValue[index];
+  if (!file) return;
+
   if (!props.deferred && file.id && !file.isLocal) {
+    pendingRemoveIndex = index;
+    showDeleteConfirm.value = true;
+    return;
+  }
+
+  doRemoveFile(index);
+};
+
+const confirmRemoveFile = async () => {
+  showDeleteConfirm.value = false;
+  const index = pendingRemoveIndex;
+  pendingRemoveIndex = -1;
+  if (index < 0) return;
+
+  const file = props.modelValue[index];
+  if (file && !props.deferred && file.id && !file.isLocal) {
     try {
       await requestAuth(`${API.FILES}/${file.id}`, {
         method: 'DELETE',
       });
     } catch (e) {
       console.warn('Failed to delete file from server', e);
+      addToast({ message: t('upload.deleteFailed', '文件删除失败，已保留文件'), type: 'error' });
+      return;
     }
   }
+  doRemoveFile(index);
+};
 
-  if (file.isLocal && file.url.startsWith('blob:')) {
+const doRemoveFile = (index) => {
+  const file = props.modelValue[index];
+
+  if (file?.isLocal && file.url?.startsWith('blob:')) {
     URL.revokeObjectURL(file.url);
   }
 

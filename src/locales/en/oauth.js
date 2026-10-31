@@ -15,6 +15,7 @@ export default {
     grantTypes: 'Grant Types',
     scopes: 'Scopes',
     enabled: 'Enabled',
+    disabled: 'Disabled',
     createdAt: 'Created',
 
     grantType: {

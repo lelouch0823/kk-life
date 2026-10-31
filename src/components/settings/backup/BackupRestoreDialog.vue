@@ -1,11 +1,7 @@
 <template>
   <Modal
     :model-value="modelValue"
-    :title="
-      backup
-        ? t('settings.backup.restoreDialogTitle', 'Backup Restore Workspace')
-        : t('settings.backup.restoreDialogTitle', 'Backup Restore Workspace')
-    "
+    :title="t('settings.backup.restoreDialogTitle', 'Backup Restore Workspace')"
     size="xl"
     @update:model-value="emit('update:modelValue', $event)"
   >

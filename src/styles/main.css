@@ -72,6 +72,7 @@
 
   /* 阴影 token 注册为 Tailwind 工具类 */
   --shadow-card: var(--shadow-card);
+  --shadow-glass: var(--shadow-glass);
 }
 
 @layer base {

@@ -3,7 +3,7 @@
     <div
       v-if="modelValue"
       ref="menuRef"
-      class="shadow-glass fixed z-50 max-w-[240px] min-w-[160px] overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)/90 p-1 ring-1 ring-(--border-color)/40 backdrop-blur-md dark:bg-(--bg-card)/95"
+      class="shadow-glass fixed max-w-[240px] min-w-[160px] overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)/90 p-1 ring-1 ring-(--border-color)/40 backdrop-blur-md dark:bg-(--bg-card)/95"
       :style="menuStyle"
       role="menu"
       @contextmenu.prevent
@@ -39,17 +39,19 @@
     </div>
   </transition>
 
-  <!-- Overlay to close menu on click outside -->
+  <!-- Overlay to close menu on click outside（层级低于菜单本身、高于被压住的弹层遮罩） -->
   <div
     v-if="modelValue"
-    class="fixed inset-0 z-40 bg-transparent"
+    class="fixed inset-0 bg-transparent"
+    :style="{ zIndex: overlayZIndex }"
     @click="close"
     @contextmenu.prevent="close"
   ></div>
 </template>
 
 <script setup>
-import { computed, ref, nextTick, watch } from 'vue';
+import { computed, ref, nextTick, watch, onUnmounted } from 'vue';
+import { useModalStack } from '@/composables/useModalStack';
 
 const props = defineProps({
   modelValue: {
@@ -71,6 +73,30 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['update:modelValue', 'select']);
+
+// 接入弹窗栈：菜单与遮罩始终高于 Modal（基线 100），
+// 避免在 Modal 内打开的右键菜单被压在遮罩之下
+const { generateModalId, register, unregister, getZIndex } = useModalStack();
+const contextMenuId = ref(generateModalId());
+
+const menuZIndex = computed(() => getZIndex(contextMenuId.value));
+const overlayZIndex = computed(() => Math.max(1, menuZIndex.value - 1));
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (open) {
+      register(contextMenuId.value);
+    } else {
+      unregister(contextMenuId.value);
+    }
+  },
+  { immediate: true }
+);
+
+onUnmounted(() => {
+  unregister(contextMenuId.value);
+});
 
 const menuRef = ref(null);
 const itemRefs = ref([]);
@@ -147,6 +173,8 @@ const handleKeydown = (e) => {
     }
     case 'Escape': {
       e.preventDefault();
+      // 阻止冒泡到 document 上的 Modal 键盘监听，避免收起菜单时连带关闭底层弹窗
+      e.stopPropagation();
       close();
       break;
     }
@@ -170,6 +198,7 @@ const menuStyle = computed(() => {
     bottom: isBottomSide ? `${window.innerHeight - props.y}px` : 'auto',
     left: isRightSide ? 'auto' : `${props.x}px`,
     right: isRightSide ? `${window.innerWidth - props.x}px` : 'auto',
+    zIndex: menuZIndex.value,
   };
 });
 

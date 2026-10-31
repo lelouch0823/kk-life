@@ -4,7 +4,7 @@
     size="6xl"
     body-class="!p-0"
     @update:model-value="handleModalVisibility"
-    @close="$emit('close')"
+    @close="requestClose"
   >
     <div class="flex h-[90vh] min-h-0 flex-col overflow-hidden bg-(--bg-card) lg:flex-row">
       <!-- 移动端: 顶部标签栏 -->
@@ -33,7 +33,7 @@
         >
           {{ t('spaceManager.media') }}
         </AppButton>
-        <AppButton variant="ghost" size="sm" class="ml-2 !w-8 !px-0" @click="$emit('close')">
+        <AppButton variant="ghost" size="sm" class="ml-2 !w-8 !px-0" @click="requestClose">
           <template #icon-left>
             <AppIcon name="x-mark" class="size-5" />
           </template>
@@ -267,7 +267,7 @@
                 </template>
               </AppButton>
             </Tooltip>
-            <AppButton variant="ghost" size="sm" class="!h-8 !w-8 !px-0" @click="$emit('close')">
+            <AppButton variant="ghost" size="sm" class="!h-8 !w-8 !px-0" @click="requestClose">
               <template #icon-left>
                 <AppIcon name="x-mark" class="size-6" />
               </template>
@@ -329,6 +329,17 @@
       @confirm="handleConfirm"
     />
   </Modal>
+
+  <!-- 未保存更改确认 -->
+  <ConfirmDialog
+    v-model="showCloseConfirm"
+    type="warning"
+    :title="t('common.confirm')"
+    :message="t('space.unsavedChangesConfirm')"
+    :confirm-text="t('common.close', '关闭')"
+    :cancel-text="t('common.cancel')"
+    @confirm="discardAndClose"
+  />
 </template>
 
 <script setup>
@@ -338,6 +349,7 @@ import { useProducts } from '@/composables/useProducts';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { useAccessControl } from '@/composables/useAccessControl';
+import { useMediaQuery } from '@vueuse/core';
 import { ROUTES } from '@/utils/constants';
 import { openInNewTab } from '@/utils/browser';
 
@@ -374,8 +386,27 @@ const emit = defineEmits(['close', 'updated']);
 
 const handleModalVisibility = (visible) => {
   if (!visible) {
-    emit('close');
+    requestClose();
   }
+};
+
+// 未保存更改保护：初始化完成后对表单做基线快照，关闭时若发生变更
+// 则弹出确认，避免误触关闭丢掉整表单输入
+const formBaseline = ref('');
+const formDirty = computed(() => formBaseline.value !== '' && formBaseline.value !== JSON.stringify(form.value));
+const showCloseConfirm = ref(false);
+
+const requestClose = () => {
+  if (formDirty.value) {
+    showCloseConfirm.value = true;
+    return;
+  }
+  emit('close');
+};
+
+const discardAndClose = () => {
+  showCloseConfirm.value = false;
+  emit('close');
 };
 
 const { updateSpace, addFilesToSpace, removeFilesFromSpace, reorderSpaceFiles, loadSpace } =
@@ -392,7 +423,8 @@ const files = ref([]);
 const activeRightTab = ref('media');
 const passwordEnabled = ref(false);
 const mobileTab = ref('info');
-const isDesktop = ref(window.innerWidth >= 1024);
+// 响应式断点：窗口跨过 1024px 时布局必须跟随切换，静态 ref 会卡在初始值
+const isDesktop = useMediaQuery('(min-width: 1024px)');
 const boundProduct = ref(null);
 const canManageProducts = ref(true);
 const bindingState = ref('unbound');
@@ -543,6 +575,7 @@ const initData = async () => {
         sku: data.templateData?.sku || '',
       },
     };
+    formBaseline.value = JSON.stringify(form.value);
     files.value = data.files || [];
     passwordEnabled.value = !!data.password;
   }

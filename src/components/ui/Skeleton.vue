@@ -6,7 +6,7 @@
         v-if="!template"
         class="skeleton-shimmer rounded bg-(--bg-muted)"
         :class="[widthClass, heightClass, containerClass]"
-        :style="customStyle"
+        :style="[customStyle, heightStyle]"
       />
 
       <!-- Avatar Template -->
@@ -14,6 +14,7 @@
         v-else-if="template === 'avatar'"
         class="skeleton-shimmer rounded-full bg-(--bg-muted)"
         :class="avatarSizeClass"
+        :style="avatarSizeStyle"
       />
 
       <!-- Stat Card Template -->
@@ -75,26 +76,69 @@ const props = defineProps({
   containerClass: { type: String, default: '' },
 });
 
-const widthClass = computed(() => {
-  if (['full', '3/4', '2/3', '1/2', '1/3', '1/4'].includes(props.width)) {
-    return `w-${props.width}`;
-  }
-  return '';
-});
+// Tailwind v4 按源码字面量扫描生成 CSS，动态拼接 `w-${value}` 在生产构建中
+// 提取不到任何类名（参见 Modal.vue 中同类问题的注释）。此处必须用白名单映射，
+// 未收录的值回退到 inline style。
+const FRACTION_WIDTHS = {
+  full: 'w-full',
+  '3/4': 'w-3/4',
+  '2/3': 'w-2/3',
+  '1/2': 'w-1/2',
+  '1/3': 'w-1/3',
+  '1/4': 'w-1/4',
+};
+
+const FIXED_HEIGHTS = {
+  2: 'h-2',
+  3: 'h-3',
+  4: 'h-4',
+  5: 'h-5',
+  6: 'h-6',
+  8: 'h-8',
+  9: 'h-9',
+  10: 'h-10',
+  12: 'h-12',
+  16: 'h-16',
+  20: 'h-20',
+  24: 'h-24',
+  32: 'h-32',
+};
+
+const AVATAR_SIZES = {
+  8: 'size-8',
+  10: 'size-10',
+  12: 'size-12',
+  16: 'size-16',
+};
+
+const widthClass = computed(() => FRACTION_WIDTHS[props.width] || '');
 
 const customStyle = computed(() => {
-  if (!['full', '3/4', '2/3', '1/2', '1/3', '1/4'].includes(props.width)) {
+  if (!FRACTION_WIDTHS[props.width]) {
     return { width: props.width };
   }
   return {};
 });
 
 const heightClass = computed(() => {
-  return props.height ? `h-${props.height}` : 'h-4';
+  if (!props.height) return 'h-4';
+  return FIXED_HEIGHTS[props.height] || '';
+});
+
+const heightStyle = computed(() => {
+  if (!props.height || FIXED_HEIGHTS[props.height]) return {};
+  return { height: `${props.height}${/^\d+$/.test(String(props.height)) ? 'rem' : ''}` };
 });
 
 const avatarSizeClass = computed(() => {
-  return props.height ? `size-${props.height}` : 'size-10';
+  if (!props.height) return 'size-10';
+  return AVATAR_SIZES[props.height] || FIXED_HEIGHTS[props.height]?.replace('h-', 'size-') || '';
+});
+
+const avatarSizeStyle = computed(() => {
+  if (!props.height || AVATAR_SIZES[props.height] || FIXED_HEIGHTS[props.height]) return {};
+  const value = /^\d+$/.test(String(props.height)) ? `${props.height}rem` : props.height;
+  return { width: value, height: value };
 });
 </script>
 

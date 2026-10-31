@@ -30,7 +30,7 @@
 </template>
 
 <script setup>
-import { computed, useId } from 'vue';
+import { computed, useId, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
@@ -68,6 +68,11 @@ const sizeClass = computed(() =>
 );
 
 let debounceTimer = null;
+
+// 组件销毁后不再触发挂起的防抖搜索，避免向已离开的页面发请求
+onUnmounted(() => {
+  if (debounceTimer) clearTimeout(debounceTimer);
+});
 
 const handleInput = (e) => {
   const value = e.target.value;

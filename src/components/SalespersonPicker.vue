@@ -56,6 +56,7 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -88,6 +89,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue']);
 
 const { t } = useI18n();
+const { addToast } = useToast();
 const { authFetch } = useAuth();
 
 const showModal = ref(false);
@@ -118,6 +120,8 @@ const loadSalespersons = async () => {
     }
   } catch (err) {
     console.error('Load salespersons failed:', err);
+    // 失败时已选标签会静默消失（依赖列表映射名称），必须给出可感知的反馈
+    addToast({ message: t('salesperson.loadFailed'), type: 'error' });
   }
 };
 

@@ -10,7 +10,11 @@
     <div class="flex h-[60vh] flex-col md:h-[500px]">
       <!-- 搜索栏 -->
       <div class="border-b border-(--border-color) px-4 py-3">
-        <AppInput v-model="searchQuery" size="md">
+        <AppInput
+          v-model="searchQuery"
+          size="md"
+          :placeholder="t('salesperson.searchPlaceholder', '搜索销售员')"
+        >
           <template #prepend>
             <AppIcon name="magnifying-glass" class="size-4" />
           </template>

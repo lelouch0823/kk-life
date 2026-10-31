@@ -74,7 +74,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch, useSlots, useId, useTemplateRef } from 'vue';
+import { computed, ref, watch, useSlots, useId, useTemplateRef, onUnmounted } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 defineOptions({
@@ -128,6 +128,11 @@ const slots = useSlots();
 const internalError = ref('');
 const hasValidated = ref(false);
 let debounceTimer = null;
+
+// 组件销毁后不再触发挂起的防抖验证，避免向已离开的页面发事件
+onUnmounted(() => {
+  if (debounceTimer) clearTimeout(debounceTimer);
+});
 
 // 计算显示的错误信息（外部 error 优先）
 const displayError = computed(() => {

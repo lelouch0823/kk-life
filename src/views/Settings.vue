@@ -104,7 +104,7 @@ const navigationItems = computed(() => [
     id: 'watermark',
     label: t('settings.watermark.title', 'Watermark'),
     icon: 'photo',
-    badge: 'New',
+    badge: t('common.badgeNew', 'New'),
   },
   {
     id: 'printTemplate',
@@ -115,7 +115,7 @@ const navigationItems = computed(() => [
     id: 'notifications',
     label: t('settings.notifications.title', 'Notification Channels'),
     icon: 'bell',
-    badge: 'New',
+    badge: t('common.badgeNew', 'New'),
   },
   {
     id: 'webhooks',

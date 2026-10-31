@@ -8,13 +8,20 @@
       leave-from-class="opacity-100 scale-100"
       leave-to-class="opacity-0 scale-95"
     >
-      <div v-if="modelValue" class="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-8">
+      <div
+        v-if="modelValue"
+        class="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-8"
+        @keydown.esc="$emit('update:modelValue', false)"
+      >
         <div
           class="absolute inset-0 bg-(--color-overlay-dim) backdrop-blur-sm transition-opacity"
           @click="$emit('update:modelValue', false)"
         ></div>
         <AppCard
           padding="p-0"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="t('product.create.variants.image_upload', 'Product Variant Image Upload')"
           class="relative z-10 flex h-[85vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl shadow-2xl"
         >
           <!-- Header -->
@@ -37,6 +44,7 @@
             <AppButton
               variant="ghost"
               size="sm"
+              :aria-label="t('common.close')"
               class="text-(--text-secondary) hover:text-(--text-main) !h-10 !w-10 !gap-0 !px-0 [&_span]:hidden"
               @click="$emit('update:modelValue', false)"
             >

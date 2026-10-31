@@ -35,7 +35,7 @@
               </div>
             </div>
             <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="channels.wechat_work.enabled" type="checkbox" class="peer sr-only" />
+              <input v-model="channels.wechat_work.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.wechatWork', '企业微信')" />
               <div
                 class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
               />
@@ -69,7 +69,7 @@
               </div>
             </div>
             <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="channels.dingtalk.enabled" type="checkbox" class="peer sr-only" />
+              <input v-model="channels.dingtalk.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.dingtalk', '钉钉')" />
               <div
                 class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
               />
@@ -101,7 +101,7 @@
               </div>
             </div>
             <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="channels.feishu.enabled" type="checkbox" class="peer sr-only" />
+              <input v-model="channels.feishu.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.feishu', '飞书')" />
               <div
                 class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
               />
@@ -133,7 +133,7 @@
               </div>
             </div>
             <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="channels.generic.enabled" type="checkbox" class="peer sr-only" />
+              <input v-model="channels.generic.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.generic', '自定义 Webhook')" />
               <div
                 class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
               />
@@ -147,8 +147,11 @@
         </AppCard>
       </div>
 
-      <div class="mt-4 flex justify-end">
-        <AppButton variant="primary" :loading="saving" @click="saveSettings">
+      <div class="mt-4 flex items-center justify-end gap-3">
+        <span v-if="loadError" class="text-sm text-(--color-danger-text)">
+          {{ t('settings.notifications.loadFailedSaveDisabled', '配置加载失败，保存已被禁用以防止覆盖服务端配置') }}
+        </span>
+        <AppButton variant="primary" :loading="saving" :disabled="Boolean(loadError)" @click="saveSettings">
           {{ t('settings.save') }}
         </AppButton>
       </div>
@@ -189,7 +192,7 @@
               </div>
             </div>
             <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="emailConfig.enabled" type="checkbox" class="peer sr-only" />
+              <input v-model="emailConfig.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.emailTitle', '邮件通知')" />
               <div
                 class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
               />
@@ -270,8 +273,10 @@ const emailConfig = ref({
   enabled: false,
   from: '',
 });
+const loadError = ref('');
 
 async function loadSettings() {
+  loadError.value = '';
   try {
     const response = await authFetch('/api/manage/settings');
     const res = await response.json();
@@ -292,6 +297,9 @@ async function loadSettings() {
     }
   } catch (_err) {
     console.error('加载通知设置失败:', _err);
+    // 失败时界面停留在默认值，此时保存会把服务端已有 webhook 配置覆盖为空，
+    // 必须显式置错并禁用保存
+    loadError.value = t('common.loadFailed');
   }
 }
 

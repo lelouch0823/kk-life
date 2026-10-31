@@ -18,7 +18,7 @@
           </p>
         </div>
         <div class="ml-3 flex h-7 items-center">
-          <AppButton variant="ghost" size="sm" class="!px-2" @click="$emit('close')">
+          <AppButton variant="ghost" size="sm" :aria-label="t('common.close')" class="!px-2" @click="$emit('close')">
             <template #icon-left>
               <AppIcon name="x-mark" class="size-5" />
             </template>
@@ -237,7 +237,11 @@
                     {{ order.orderNo }} - {{ formatDate(order.createdAt) }}
                   </p>
                 </div>
-                <StatusBadge :status="order.status" class="ml-2 origin-right scale-90" />
+                <StatusBadge
+                  :variant="getStatusVariant(order.status)"
+                  :label="formatOrderStatusLabel(t, order.status)"
+                  class="ml-2 origin-right scale-90"
+                />
               </div>
             </div>
           </AppCard>
@@ -266,7 +270,11 @@
                     {{ order.orderNo }} - {{ formatDate(order.createdAt) }}
                   </p>
                 </div>
-                <StatusBadge :status="order.status" class="origin-right scale-90" />
+                <StatusBadge
+                  :variant="getStatusVariant(order.status)"
+                  :label="formatOrderStatusLabel(t, order.status)"
+                  class="origin-right scale-90"
+                />
               </div>
               <div
                 class="mt-2 flex gap-2 border-t border-(--border-color) pt-2 text-xs text-(--text-secondary)"
@@ -342,6 +350,7 @@
               <AppButton
                 variant="ghost"
                 size="sm"
+                :aria-label="t('customer.manage.removeTag', '移除标签')"
                 class="!px-1.5"
                 @click="handleRemoveTag(tag.name)"
               >
@@ -489,6 +498,8 @@ import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { formatDate, formatCurrency } from '@/utils/formatters';
+import { getStatusVariant } from '@/utils/status';
+import { formatOrderStatusLabel } from '@/utils/display-labels';
 import { API } from '@/utils/constants';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import MetricTile from '@/design-system/composed/MetricTile.vue';
@@ -796,17 +807,22 @@ const handleDelete = () => {
 const confirmDelete = async () => {
   if (!props.customer?.id) return;
 
-  const res = await authFetch(`${API.MANAGE_CUSTOMER}/${props.customer.id}`, {
-    method: 'DELETE',
-  });
-  const result = await res.json();
+  try {
+    const res = await authFetch(`${API.MANAGE_CUSTOMER}/${props.customer.id}`, {
+      method: 'DELETE',
+    });
+    const result = await res.json();
 
-  if (result.success) {
-    addToast({ message: t('common.deleteSuccess'), type: 'success' });
-    emit('close');
-    emit('refresh');
-  } else {
-    addToast({ message: result.message, type: 'error' });
+    if (result.success) {
+      addToast({ message: t('common.deleteSuccess'), type: 'success' });
+      emit('close');
+      emit('refresh');
+    } else {
+      addToast({ message: result.message || t('common.operationFailed'), type: 'error' });
+    }
+  } catch (err) {
+    // 网络异常不能无反馈：确认框已关闭但客户"看起来没删掉"
+    addToast({ message: err?.message || t('common.networkError'), type: 'error' });
   }
 };
 

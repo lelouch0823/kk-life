@@ -50,7 +50,13 @@
           </div>
         </div>
 
-        <div v-if="webhooks.length === 0" class="py-8 text-center">
+        <div v-if="webhooksError" class="py-8 text-center">
+          <AppIcon name="exclamation-triangle" class="text-warning mx-auto mb-2 size-8" />
+          <p class="text-sm text-(--color-danger-text)">{{ webhooksError }}</p>
+          <AppButton variant="secondary" size="sm" class="mt-3" :text="t('common.action.retry')" @click="loadWebhooks" />
+        </div>
+
+        <div v-else-if="webhooks.length === 0" class="py-8 text-center">
           <AppIcon name="globe-alt" class="mx-auto mb-2 size-8 text-(--text-tertiary)" />
           <p class="text-sm text-(--text-secondary)">
             {{ t('settings.webhooks.noWebhooks', '暂无 Webhook 配置') }}
@@ -99,6 +105,12 @@
         <div
           class="size-5 animate-spin rounded-full border-2 border-(--border-color) border-t-(--color-primary)"
         />
+      </div>
+
+      <div v-else-if="logsError" class="py-8 text-center">
+        <AppIcon name="exclamation-triangle" class="text-warning mx-auto mb-2 size-8" />
+        <p class="text-sm text-(--color-danger-text)">{{ logsError }}</p>
+        <AppButton variant="secondary" size="sm" class="mt-3" :text="t('common.action.retry')" @click="loadLogs" />
       </div>
 
       <div v-else-if="logs.length === 0" class="py-8 text-center">
@@ -231,20 +243,29 @@ function formatWebhookEventList(events = []) {
   return events.map((eventType) => formatDomainEventType(eventType)).join('、');
 }
 
+const webhooksError = ref('');
+const logsError = ref('');
+
 async function loadWebhooks() {
+  webhooksError.value = '';
   try {
     const response = await authFetch('/api/manage/webhooks');
     const res = await response.json();
     if (res.success) {
       webhooks.value = res.data || [];
+    } else {
+      // 失败与"暂无配置"必须可区分
+      webhooksError.value = res.error || res.message || t('common.loadFailed');
     }
   } catch (_err) {
     console.error('加载 Webhook 列表失败:', _err);
+    webhooksError.value = t('common.networkError');
   }
 }
 
 async function loadLogs() {
   logsLoading.value = true;
+  logsError.value = '';
   try {
     const params = new URLSearchParams();
     if (selectedWebhookId.value) {
@@ -261,9 +282,12 @@ async function loadLogs() {
     if (res.success) {
       logs.value = res.data?.items || [];
       logsTotal.value = res.data?.total || 0;
+    } else {
+      logsError.value = res.error || res.message || t('common.loadFailed');
     }
   } catch (_err) {
     console.error('加载投递日志失败:', _err);
+    logsError.value = t('common.networkError');
   } finally {
     logsLoading.value = false;
   }

@@ -230,7 +230,6 @@ watch(
   }
 );
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const stepClass = (index) => {
   if (currentStep.value > index) return 'text-success';
@@ -263,26 +262,49 @@ const fetchAllProducts = async () => {
 
 const isGenerationActive = (requestId) => requestId === generationRequestId && props.modelValue;
 
+// 限并发拉取详情：串行 N+1 在大表（上千商品）下不可用；
+// 并发池同时保留逐个失败检测与进度推进
+const DETAIL_CONCURRENCY = 5;
+
 const hydrateProducts = async (products, requestId) => {
-  const result = [];
+  const result = new Array(products.length);
   const total = products.length || 1;
-  for (let i = 0; i < products.length; i += 1) {
-    const base = products[i];
-    const detail = await loadProduct(base.id);
-    if (!isGenerationActive(requestId)) return null;
-    if (!detail) {
-      throw new Error(
-        t(
-          'product.exportModal.detail_load_failed',
-          { name: base?.name || base?.id || '-' },
-          `Failed to load full product details for export: ${base?.name || base?.id || '-'}`
-        )
-      );
+  let completed = 0;
+  let nextIndex = 0;
+  let firstFailure = null;
+
+  const worker = async () => {
+    while (firstFailure === null) {
+      const i = nextIndex;
+      if (i >= products.length) return;
+      nextIndex += 1;
+
+      const base = products[i];
+      const detail = await loadProduct(base.id);
+      if (!isGenerationActive(requestId)) return;
+      if (!detail) {
+        firstFailure = new Error(
+          t(
+            'product.exportModal.detail_load_failed',
+            { name: base?.name || base?.id || '-' },
+            `Failed to load full product details for export: ${base?.name || base?.id || '-'}`
+          )
+        );
+        return;
+      }
+      result[i] = detail;
+      completed += 1;
+      progress.value = 15 + Math.round((completed / total) * 55);
+      statusText.value = t('product.exportModal.loading_rows', { current: completed, total });
     }
-    result.push(detail);
-    progress.value = 15 + Math.round(((i + 1) / total) * 55);
-    statusText.value = t('product.exportModal.loading_rows', { current: i + 1, total });
-  }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(DETAIL_CONCURRENCY, products.length) }, () => worker())
+  );
+
+  if (firstFailure) throw firstFailure;
+  if (!isGenerationActive(requestId)) return null;
   return result;
 };
 
@@ -333,7 +355,6 @@ const handleGenerate = async () => {
     currentStep.value = 0;
     progress.value = 5;
     statusText.value = t('product.exportModal.step_prepare_detail', '正在拉取商品数据...');
-    await sleep(120);
     if (!isGenerationActive(requestId)) return;
     const products = await fetchAllProducts();
     if (!isGenerationActive(requestId)) return;
@@ -349,7 +370,6 @@ const handleGenerate = async () => {
 
     statusText.value = t('product.exportModal.step_render_detail', '正在生成文件...');
     progress.value = 85;
-    await sleep(120);
     if (!isGenerationActive(requestId)) return;
     const generatedFile = await createBlobFromRows(rows);
     if (!isGenerationActive(requestId)) return;

@@ -16,6 +16,8 @@
       'fixed inset-y-0 left-0 w-72',
       isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
     ]"
+    :inert="!isOpen && !isDesktop ? true : undefined"
+    @keydown.esc="closeSidebarOnMobile"
   >
     <!-- Logo -->
     <div
@@ -70,7 +72,7 @@
     </div>
 
     <!-- 菜单 -->
-    <nav class="scrollbar-thin flex-1 overflow-y-auto px-3 py-4">
+    <nav class="flex-1 overflow-y-auto px-3 py-4">
       <div class="mb-6">
         <transition name="fade">
           <div
@@ -171,6 +173,7 @@
 <script setup>
 import { computed, ref, onMounted, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
+import { useMediaQuery } from '@vueuse/core';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
@@ -248,6 +251,14 @@ const openSidebar = () => {
 
 const closeSidebar = () => {
   isOpen.value = false;
+};
+
+// 桌面端侧边栏常驻（lg:translate-x-0），inert 与 Esc 关闭只应作用于移动端抽屉
+const isDesktop = useMediaQuery('(min-width: 1024px)');
+const closeSidebarOnMobile = () => {
+  if (!isDesktop.value && isOpen.value) {
+    closeSidebar();
+  }
 };
 
 // 菜单点击：使用 router 导航并关闭侧边栏

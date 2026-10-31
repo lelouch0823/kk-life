@@ -10,7 +10,7 @@
       <div class="flex items-start justify-between gap-4">
         <div>
           <p class="text-xs font-semibold tracking-[0.18em] text-(--text-muted) uppercase">
-            Draft Builder
+            {{ t('purchaseOrder.ui.eyebrowDraftBuilder', 'Draft Builder') }}
           </p>
           <h2 class="mt-1 text-xl font-bold text-(--text-main)">
             {{ t('purchaseOrder.action.create') }}
@@ -30,7 +30,7 @@
         <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div>
             <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
-              Configuration
+              {{ t('purchaseOrder.ui.eyebrowConfiguration', 'Configuration') }}
             </p>
             <h3 class="mt-1 text-sm font-semibold text-(--text-main)">
               {{ t('purchaseOrder.ui.configurationTitle', '采购策略与费用设置') }}
@@ -140,7 +140,7 @@
           <template #leading>
             <div>
               <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
-                Procurement Mix
+                {{ t('purchaseOrder.ui.eyebrowProcurementMix', 'Procurement Mix') }}
               </p>
               <h3 class="mt-1 text-sm font-semibold text-(--text-main)">
                 {{ t('purchaseOrder.form.itemList', '采购商品') }}
@@ -294,7 +294,8 @@
         </AppButton>
         <AppButton
           data-testid="purchase-order-create-submit"
-          :disabled="poItems.length === 0"
+          :disabled="poItems.length === 0 || creating"
+          :loading="creating"
           @click="$emit('submit')"
         >
           {{ t('common.create', '创建') }}
@@ -328,6 +329,8 @@ const props = defineProps({
   poItems: { type: Array, default: () => [] },
   totalCreateQty: { type: Number, default: 0 },
   shortageItems: { type: Array, default: () => [] },
+  // 创建请求进行中：提交按钮据此禁用，防止双击产生重复采购单
+  creating: { type: Boolean, default: false },
   getFileUrl: { type: Function, required: true },
 });
 

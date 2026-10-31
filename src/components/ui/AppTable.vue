@@ -41,6 +41,7 @@
               <th
                 v-for="(col, colIndex) in normalizedColumns"
                 :key="col.key"
+                scope="col"
                 class="px-4 py-3.5 font-semibold whitespace-nowrap"
                 :class="[
                   col.headerClassList,
@@ -136,6 +137,7 @@
                     :tabindex="clickable ? 0 : undefined"
                     @click="handleRowClick(virtualRow.index)"
                     @keydown.enter.prevent="handleRowClick(virtualRow.index)"
+                    @keydown.space.prevent="handleRowClick(virtualRow.index)"
                   >
                     <table class="w-full text-left text-sm" :style="{ tableLayout }">
                       <tbody>
@@ -181,6 +183,7 @@
                 :tabindex="clickable ? 0 : undefined"
                 @click="$emit('row-click', row)"
                 @keydown.enter.prevent="clickable && $emit('row-click', row)"
+                @keydown.space.prevent="clickable && $emit('row-click', row)"
               >
                 <td
                   v-for="(col, colIndex) in normalizedColumns"

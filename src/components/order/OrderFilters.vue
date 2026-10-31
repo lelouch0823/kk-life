@@ -99,13 +99,13 @@
         />
       </div>
 
-      <!-- 搜索 -->
+      <!-- 搜索：本地防抖后再上抛，避免每敲一个字符触发一次 loadOrders -->
       <div class="min-w-0 basis-full lg:min-w-[12rem] lg:flex-1">
         <SearchInput
           :model-value="filters.search"
           :placeholder="t('common.searchPlaceholder')"
           size="sm"
-          @update:model-value="$emit('update:filters', { ...filters, search: $event })"
+          @update:model-value="onSearchInput"
           @search="$emit('search')"
         />
       </div>
@@ -156,7 +156,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useMobileDetect } from '@/composables/useMobileDetect';
 import SearchInput from '@/components/ui/SearchInput.vue';
@@ -210,7 +210,21 @@ const {
   },
 });
 
-defineEmits(['update:filters', 'search', 'export', 'create', 'show-stats']);
+const emit = defineEmits(['update:filters', 'search', 'export', 'create', 'show-stats']);
+
+// 搜索输入防抖：keydown 触发的 update:modelValue 每 300ms 合并一次上抛，
+// 减少逐键 loadOrders 请求（requestId 守卫已保证正确性，这里是减量）
+let searchDebounceTimer = null;
+const onSearchInput = (value) => {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => {
+    emit('update:filters', { ...filters, search: value });
+  }, 300);
+};
+
+onUnmounted(() => {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+});
 
 const { t } = useI18n();
 

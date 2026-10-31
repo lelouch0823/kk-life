@@ -14,7 +14,7 @@
           variant="ghost"
           size="sm"
           class="h-9 w-9 px-0"
-          aria-label="Close"
+          :aria-label="t('common.close')"
           @click="$emit('update:modelValue', false)"
         >
           <AppIcon name="x-mark" class="size-5" />
@@ -96,7 +96,7 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -123,10 +123,11 @@ const defaults = reactive({
   status: 'active',
 });
 
-const statusOptions = [
-  { value: 'active', label: 'active' },
-  { value: 'archived', label: 'archived' },
-];
+// 复用全局商品状态词汇表（product.filters.status.*），保证各处一致
+const statusOptions = computed(() => [
+  { value: 'active', label: t('product.filters.status.active') },
+  { value: 'archived', label: t('product.filters.status.archived') },
+]);
 
 const parseValues = (raw) => {
   const parts = String(raw || '')
@@ -152,10 +153,12 @@ function handleApply() {
   const sizes = parseValues(sizesInput.value);
   if (colors.length === 0) return;
 
+  // 维度名会写入商品数据（导出/打印可见），必须跟随当前语言，
+  // 否则英文用户会永久看到中文维度名
   const dimensions = [
-    { name: '颜色', values: colors },
-    ...(materials.length > 0 ? [{ name: '材质', values: materials }] : []),
-    ...(sizes.length > 0 ? [{ name: '尺码', values: sizes }] : []),
+    { name: t('ai.actionPreview.color'), values: colors },
+    ...(materials.length > 0 ? [{ name: t('ai.actionPreview.material'), values: materials }] : []),
+    ...(sizes.length > 0 ? [{ name: t('ai.actionPreview.size'), values: sizes }] : []),
   ];
 
   let matrix = [{}];
