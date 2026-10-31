@@ -3,6 +3,7 @@ import { safeJsonParse } from '../api/utils/json.js';
 import { hasChanges } from '../api/utils/result.js';
 import { buildSetClause } from '../api/utils/sql.js';
 import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { isUniqueConstraintError } from '../lib/db/errors.js';
 import { D1_MAX_IN_CLAUSE_SIZE, MS_PER_DAY } from '../api/utils/constants.js';
 import { chunkArray } from '../lib/db/batch.js';
@@ -117,8 +118,8 @@ export class CustomerRepository {
                 }
             }
             else {
-                whereClause += ' AND (name LIKE ? OR phone LIKE ? OR company LIKE ?)';
-                const term = `%${search}%`;
+                whereClause += ` AND (name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE} OR company LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+                const term = buildContainsPattern(search);
                 bindings.push(term, term, term);
             }
         }
@@ -133,7 +134,7 @@ export class CustomerRepository {
                 .prepare(`
                 SELECT * FROM customers
                 WHERE ${whereClause}
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, id DESC
                 LIMIT ? OFFSET ?
             `)
                 .bind(...bindings, safeLimit, offset)
@@ -167,9 +168,9 @@ export class CustomerRepository {
     async suggest(query, limit = 10) {
         if (!query || !query.trim())
             return [];
-        const term = `%${query.trim()}%`;
+        const term = buildContainsPattern(query.trim());
         const { results } = await this.db.prepare(`SELECT id, name, phone, company FROM customers
-       WHERE name LIKE ? OR phone LIKE ? OR company LIKE ?
+       WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE} OR company LIKE ? ${LIKE_ESCAPE_CLAUSE}
        ORDER BY name ASC LIMIT ?`).bind(term, term, term, limit).all();
         return results;
     }
@@ -446,7 +447,7 @@ export class CustomerRepository {
                 .bind(customerId)
                 .first(),
             this.db
-                .prepare('SELECT * FROM customer_communications WHERE customer_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+                .prepare('SELECT * FROM customer_communications WHERE customer_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?')
                 .bind(customerId, safeLimit, offset)
                 .all(),
         ]);

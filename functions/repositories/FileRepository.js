@@ -208,7 +208,7 @@ export class FileRepository {
       .first();
     const total = countResult?.total || 0;
 
-    const sql = `SELECT id, folder_id, name, original_name, mime_type, size, storage_key, content_hash, status, created_at FROM files${whereClause} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+    const sql = `SELECT id, folder_id, name, original_name, mime_type, size, storage_key, content_hash, status, created_at FROM files${whereClause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`;
     const listBindings = [...bindings, safeLimit, offset];
     const { results } = await this.db
       .prepare(sql)

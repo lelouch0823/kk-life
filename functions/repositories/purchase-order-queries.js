@@ -1,4 +1,5 @@
 import { parseRepoPagination } from '../api/utils/pagination.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import {
   normalizePurchaseOrderProgress,
   summarizePurchaseOrderItems,
@@ -161,8 +162,8 @@ export async function listPurchaseOrders({ db, filters = {} }) {
     params.push(status);
   }
   if (search) {
-    where += ' AND (po_no LIKE ? OR remark LIKE ?)';
-    const like = `%${String(search).trim()}%`;
+    where += ` AND (po_no LIKE ? ${LIKE_ESCAPE_CLAUSE} OR remark LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+    const like = buildContainsPattern(String(search).trim());
     params.push(like, like);
   }
 
@@ -202,7 +203,7 @@ export async function listPurchaseOrders({ db, filters = {} }) {
         GROUP BY po_id
       ) agg ON agg.po_id = po.id
       WHERE ${where}
-      ORDER BY po.created_at DESC
+      ORDER BY po.created_at DESC, po.id DESC
       LIMIT ? OFFSET ?
     `
       )

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { ProductRepository } from '../../../../../repositories/ProductRepository.js';
 import { parseJsonArray, parseJsonObject } from '../../../../../api/utils/json.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../../../../api/utils/like.js';
 import { withCache } from '../../../middleware/cache.js';
 import { requirePermission } from '../../../middleware/auth.js';
 import { parsePagination } from '../../../_shared/route-helpers.js';
@@ -137,10 +138,10 @@ app.get('/variants', withCache(30), async (c) => {
   if (keyword) {
     where += `
           AND (
-            p.name LIKE ? OR p.brand LIKE ? OR p.spu LIKE ? OR pv.sku LIKE ? OR pv.variant_code LIKE ?
+            p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.sku LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.variant_code LIKE ? ${LIKE_ESCAPE_CLAUSE}
           )
         `;
-    const like = `%${keyword}%`;
+    const like = buildContainsPattern(keyword);
     binds.push(like, like, like, like, like);
   }
 

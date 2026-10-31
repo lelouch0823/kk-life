@@ -3,6 +3,7 @@ import { zValidator } from '@hono/zod-validator';
 import { requirePermission } from '../../middleware/auth.js';
 import { withCache } from '../../middleware/cache.js';
 import { getFileUrl, generateId, MSG } from '../../../../_shared/utils.js';
+import { buildContainsPattern, buildPrefixPattern, LIKE_ESCAPE_CLAUSE } from '../../../../api/utils/like.js';
 import { FileRepository } from '../../../../repositories/FileRepository.js';
 import { FolderRepository } from '../../../../repositories/FolderRepository.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
@@ -150,13 +151,14 @@ app.get('/', zValidator('query', FileQuerySchema), withCache(30), async (c) => {
   sql += ' AND (is_deleted IS NULL OR is_deleted = 0)';
 
   if (search) {
-    sql += ' AND (name LIKE ? OR original_name LIKE ?)';
-    bindings.push(`%${search}%`, `%${search}%`);
+    sql += ` AND (name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR original_name LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+    const pattern = buildContainsPattern(search);
+    bindings.push(pattern, pattern);
   }
 
   if (type && type !== 'all') {
-    sql += ' AND mime_type LIKE ?';
-    bindings.push(`${type}/%`);
+    sql += ` AND mime_type LIKE ? ${LIKE_ESCAPE_CLAUSE}`;
+    bindings.push(buildPrefixPattern(type));
   }
 
   if (typeof isPublic === 'boolean') {

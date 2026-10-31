@@ -1,4 +1,5 @@
 import { expandOrderProcurementStatusFilter } from '../../api/utils/constants.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../api/utils/like.js';
 
 export const ORDER_LINE_STATUS_AGGREGATE_JOIN = `
       LEFT JOIN (
@@ -120,7 +121,7 @@ export function appendOrderDeliveryStatusFilter(whereClause, bindParams, deliver
 export function appendOrderProductSearchFilter(whereClause, bindParams, search) {
   if (!search) return whereClause;
 
-  const searchPattern = `%${search}%`;
+  const searchPattern = buildContainsPattern(search);
   bindParams.push(searchPattern, searchPattern, searchPattern);
-  return `${whereClause} AND (o.order_no LIKE ? OR o.current_data LIKE ? OR order_line_snapshot.snapshot_name LIKE ?)`;
+  return `${whereClause} AND (o.order_no LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.current_data LIKE ? ${LIKE_ESCAPE_CLAUSE} OR order_line_snapshot.snapshot_name LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
 }

@@ -1,4 +1,5 @@
 import { expandOrderProcurementStatusFilter } from '../../api/utils/constants.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../api/utils/like.js';
 
 export const ORDER_SUMMARY_PROJECTION_JOIN = `
       LEFT JOIN order_summary_projection order_summary ON order_summary.order_id = o.id
@@ -24,7 +25,7 @@ export const ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL = `
 `;
 
 export const ORDER_SUMMARY_PRODUCT_SEARCH_SQL = `
-    (o.order_no LIKE ? OR o.summary_name LIKE ? OR o.summary_brand LIKE ? OR o.summary_sku LIKE ? OR order_summary.snapshot_name LIKE ?)
+    (o.order_no LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.summary_name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.summary_brand LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.summary_sku LIKE ? ${LIKE_ESCAPE_CLAUSE} OR order_summary.snapshot_name LIKE ? ${LIKE_ESCAPE_CLAUSE})
 `;
 
 export function appendOrderSummaryProgressStatusFilter(whereClause, bindParams, procurementStatus) {
@@ -73,7 +74,7 @@ export function appendOrderSummaryDeliveryStatusFilter(whereClause, bindParams, 
 export function appendOrderSummaryProductSearchFilter(whereClause, bindParams, search) {
   if (!search) return whereClause;
 
-  const searchPattern = `%${search}%`;
+  const searchPattern = buildContainsPattern(search);
   bindParams.push(searchPattern, searchPattern, searchPattern, searchPattern, searchPattern);
   return `${whereClause} AND ${ORDER_SUMMARY_PRODUCT_SEARCH_SQL}`;
 }

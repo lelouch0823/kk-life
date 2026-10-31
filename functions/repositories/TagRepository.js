@@ -2,6 +2,8 @@
  * 标签仓库 (Tag Repository)
  * ===================================
  */
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
+
 export class TagRepository {
     db;
     now;
@@ -59,8 +61,8 @@ export class TagRepository {
     async suggest(query, limit = 10) {
         if (!query || !query.trim())
             return [];
-        const term = `%${query.trim()}%`;
-        const { results } = await this.db.prepare('SELECT id, name, color FROM tags WHERE name LIKE ? ORDER BY name ASC LIMIT ?').bind(term, limit).all();
+        const term = buildContainsPattern(query.trim());
+        const { results } = await this.db.prepare(`SELECT id, name, color FROM tags WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} ORDER BY name ASC LIMIT ?`).bind(term, limit).all();
         return results;
     }
 }

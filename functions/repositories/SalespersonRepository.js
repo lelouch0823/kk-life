@@ -3,6 +3,7 @@ import { MS_PER_DAY } from '../api/utils/constants.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { hasChanges } from '../api/utils/result.js';
 import { buildSetClause } from '../api/utils/sql.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 /**
  * 销售人员仓库
  * 处理销售人员的 CRUD、鉴权和密码管理
@@ -90,8 +91,8 @@ export class SalespersonRepository {
         let whereClause = '1=1';
         const bindings = [];
         if (search) {
-            whereClause += ' AND (s.name LIKE ? OR s.store LIKE ? OR s.phone LIKE ?)';
-            const term = `%${search}%`;
+            whereClause += ` AND (s.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR s.store LIKE ? ${LIKE_ESCAPE_CLAUSE} OR s.phone LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+            const term = buildContainsPattern(search);
             bindings.push(term, term, term);
         }
         const [countResult, listResult] = await Promise.all([
@@ -114,7 +115,7 @@ export class SalespersonRepository {
                     GROUP BY salesperson_id
                 ) oc ON oc.salesperson_id = s.id
                 WHERE ${whereClause}
-                ORDER BY s.created_at DESC
+                ORDER BY s.created_at DESC, s.id DESC
                 LIMIT ? OFFSET ?
             `)
                 .bind(...bindings, safeLimit, offset)

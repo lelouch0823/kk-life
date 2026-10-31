@@ -134,7 +134,9 @@ export class ErpSyncRepository {
       .first();
 
     const { results } = await this.db
-      .prepare(`SELECT * FROM erp_sync_logs ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+      .prepare(
+        `SELECT * FROM erp_sync_logs ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
+      )
       .bind(...params, limit, offset)
       .all();
 

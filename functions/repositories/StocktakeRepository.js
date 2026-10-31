@@ -159,7 +159,7 @@ export class StocktakeRepository {
       LEFT JOIN stocktake_items si ON si.stocktake_id = s.id
       ${whereClause}
       GROUP BY s.id
-      ORDER BY s.created_at DESC
+      ORDER BY s.created_at DESC, s.id DESC
       LIMIT ? OFFSET ?
     `
       )

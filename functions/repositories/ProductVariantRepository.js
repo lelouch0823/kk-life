@@ -3,6 +3,7 @@ import { parseJsonObject } from '../api/utils/json.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { hasChanges } from '../api/utils/result.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { buildVariantDisplayName } from '../lib/utils/variant-meta.js';
 import { D1_MAX_IN_CLAUSE_SIZE } from '../api/utils/constants.js';
 const normalizeAlertThreshold = (value, fallback = 10) => {
@@ -248,11 +249,11 @@ export class ProductVariantRepository {
         if (filters.search) {
             where += `
               AND (
-                p.name LIKE ? OR p.spu LIKE ? OR p.brand LIKE ? OR p.category LIKE ?
-                OR pv.sku LIKE ? OR pv.variant_code LIKE ? OR pv.barcode LIKE ? OR pv.supplier_sku LIKE ?
+                p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                OR pv.sku LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.variant_code LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.barcode LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.supplier_sku LIKE ? ${LIKE_ESCAPE_CLAUSE}
               )
             `;
-            const like = `%${String(filters.search).trim()}%`;
+            const like = buildContainsPattern(String(filters.search).trim());
             params.push(like, like, like, like, like, like, like, like);
         }
         const sql = `

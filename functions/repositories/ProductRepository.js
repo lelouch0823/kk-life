@@ -6,6 +6,7 @@ import { generateId } from '../api/utils/id.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 import { execute, query, queryFirst } from '../lib/db/query.js';
 import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { ProductProjectionRepository } from './ProductProjectionRepository.js';
 export class ProductRepository {
     /** 商品生命周期状态常量 */
@@ -109,8 +110,10 @@ export class ProductRepository {
                 }
             }
             else {
-                clauses.push('(p.name LIKE ? OR p.spu LIKE ? OR p.series LIKE ?)');
-                const term = `%${filters.search}%`;
+                clauses.push(
+                    `(p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+                );
+                const term = buildContainsPattern(filters.search);
                 params.push(term, term, term);
             }
         }
@@ -613,8 +616,10 @@ export class ProductRepository {
         const countParams = ['active'];
         const listParams = ['active'];
         if (options.search && options.search.trim()) {
-            const term = `%${options.search.trim()}%`;
-            conditions.push('(p.name LIKE ? OR p.brand LIKE ? OR p.spu LIKE ?)');
+            const term = buildContainsPattern(options.search.trim());
+            conditions.push(
+                `(p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+            );
             countParams.push(term, term, term);
             listParams.push(term, term, term);
         }
@@ -680,9 +685,9 @@ export class ProductRepository {
     async suggest(query, limit = 10) {
         if (!query || !query.trim())
             return [];
-        const term = `%${query.trim()}%`;
+        const term = buildContainsPattern(query.trim());
         const { results } = await this.db.prepare(`SELECT id, name, brand, spu FROM products
-             WHERE name LIKE ? OR brand LIKE ? OR spu LIKE ?
+             WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR brand LIKE ? ${LIKE_ESCAPE_CLAUSE} OR spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
              ORDER BY name ASC LIMIT ?`).bind(term, term, term, limit).all();
         return results;
     }

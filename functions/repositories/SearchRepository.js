@@ -6,6 +6,7 @@
  * 支持 FTS5 全文搜索，自动降级为 LIKE 模糊搜索。
  */
 import { sanitizeFts5Query, checkFtsTable } from '../api/utils/fts.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 
 /** 默认搜索结果条数 */
 const DEFAULT_LIMIT = 10;
@@ -62,7 +63,7 @@ export class SearchRepository {
    * @private
    */
   async _fallbackSearchFiles(query, limit) {
-    const pattern = `%${query}%`;
+    const pattern = buildContainsPattern(query);
     const { results } = await this.db
       .prepare(
         `
@@ -70,7 +71,7 @@ export class SearchRepository {
                    storage_key, folder_id, mime_type, is_public,
                    'file' AS result_type
             FROM files
-            WHERE name LIKE ? AND (is_deleted IS NULL OR is_deleted = 0)
+            WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} AND (is_deleted IS NULL OR is_deleted = 0)
             ORDER BY created_at DESC
             LIMIT ?
         `
@@ -111,14 +112,14 @@ export class SearchRepository {
     }
 
     // 降级为 LIKE
-    const pattern = `%${query}%`;
+    const pattern = buildContainsPattern(query);
     const { results } = await this.db
       .prepare(
         `
             SELECT id, name, spu, created_at,
                    'product' AS result_type
             FROM products
-            WHERE name LIKE ? OR spu LIKE ?
+            WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
             ORDER BY created_at DESC
             LIMIT ?
         `
@@ -161,7 +162,7 @@ export class SearchRepository {
     }
 
     // 降级为 LIKE
-    const pattern = `%${query}%`;
+    const pattern = buildContainsPattern(query);
     const { results } = await this.db
       .prepare(
         `
@@ -171,7 +172,7 @@ export class SearchRepository {
             FROM orders o
             LEFT JOIN customers c ON o.customer_id = c.id
             WHERE o.archived_at IS NULL
-              AND (o.order_no LIKE ? OR o.summary_name LIKE ?)
+              AND (o.order_no LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.summary_name LIKE ? ${LIKE_ESCAPE_CLAUSE})
             ORDER BY o.created_at DESC
             LIMIT ?
         `
@@ -212,14 +213,14 @@ export class SearchRepository {
     }
 
     // 降级为 LIKE
-    const pattern = `%${query}%`;
+    const pattern = buildContainsPattern(query);
     const { results } = await this.db
       .prepare(
         `
             SELECT id, name, phone, created_at,
                    'customer' AS result_type
             FROM customers
-            WHERE name LIKE ? OR phone LIKE ?
+            WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE}
             ORDER BY created_at DESC
             LIMIT ?
         `

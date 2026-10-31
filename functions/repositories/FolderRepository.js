@@ -7,6 +7,7 @@
 import { inClause, buildSetClause } from '../api/utils/sql.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { FOLDER_PATHS_CTE } from '../lib/db/trash-paths-cte.js';
 import { encodeSharePasswordForStorage } from '../api/utils/id.js';
 
@@ -381,8 +382,8 @@ export class FolderRepository {
     }
 
     if (search) {
-      conditions.push('f.name LIKE ?');
-      bindings.push(`%${search}%`);
+      conditions.push(`f.name LIKE ? ${LIKE_ESCAPE_CLAUSE}`);
+      bindings.push(buildContainsPattern(search));
     }
 
     const where = conditions.join(' AND ');

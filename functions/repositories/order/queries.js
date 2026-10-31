@@ -12,6 +12,7 @@ import { expandOrderStatusFilter } from '../../api/utils/constants.js';
 import { query, queryFirst } from '../../lib/db/query.js';
 import { ORDER_STATUS_PRIORITY_CASE } from '../../lib/db/order-sort-sql.js';
 import { checkFtsTable, sanitizeFts5Query } from '../../api/utils/fts.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../api/utils/like.js';
 import { mapOrderDetail, mapOrderListItem } from './helpers.js';
 import { ORDER_PAYLOADS_JOIN_SQL, ORDER_PAYLOADS_SELECT_SQL } from './payloads.js';
 import {
@@ -231,9 +232,8 @@ export async function listBySalesperson(
         params.push(`"${sanitized}"*`);
       }
     } else {
-      where +=
-        ' AND (o.order_no LIKE ? OR o.summary_name LIKE ? OR o.summary_brand LIKE ? OR o.summary_sku LIKE ?)';
-      const like = `%${search}%`;
+      where += ` AND (o.order_no LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.summary_name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.summary_brand LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.summary_sku LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+      const like = buildContainsPattern(search);
       params.push(like, like, like, like);
     }
   }

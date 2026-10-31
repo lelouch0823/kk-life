@@ -114,7 +114,7 @@ export class AuditLogRepository {
         .prepare(
           `SELECT ${AUDIT_LOG_COLUMNS}
            FROM audit_logs ${whereClause}
-           ORDER BY created_at DESC
+           ORDER BY created_at DESC, id DESC
            LIMIT ? OFFSET ?`
         )
         .bind(...bindings, pageSize, offset)
