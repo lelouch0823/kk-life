@@ -34,6 +34,7 @@ export default {
   cancel: 'Cancel',
   save: 'Save',
   discard: 'Discard Changes',
+  unsavedChangesMessage: 'You have unsaved changes. They will be lost if you close now.',
   keepEditing: 'Keep Editing',
   saving: 'Saving...',
   saveChanges: 'Save Changes',

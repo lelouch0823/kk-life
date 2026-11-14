@@ -125,6 +125,54 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     variants: [],
   });
 
+  // --- 脏状态基线：长表单误关（Esc/backdrop/X）丢失输入的保护数据源 ---
+  const formBaseline = ref('');
+  function snapshotForm(): string {
+    return JSON.stringify({
+      name: form.name,
+      description: form.description,
+      brand: form.brand,
+      series: form.series,
+      category: form.category,
+      currency: form.currency,
+      spu: form.spu,
+      slug: form.slug,
+      images: imageObjects.value.map((img) => img.id).filter(Boolean),
+      options: form.options.map((option) => ({
+        name: option.name,
+        values: [...option.values],
+        meta: option.metaMap ?? null,
+      })),
+      variants: form.variants.map((variant) => ({
+        id: variant.id ?? null,
+        sku: variant.sku ?? '',
+        price: variant.price ?? null,
+        cost_price: variant.cost_price ?? null,
+        stock_quantity: variant.stock_quantity ?? null,
+        alert_threshold: variant.alert_threshold ?? null,
+        status: variant.status ?? '',
+        options_values: variant.options_values ?? {},
+        image_id: variant.image_id ?? null,
+        barcode: variant.barcode ?? '',
+        supplier_sku: variant.supplier_sku ?? '',
+        images: Array.isArray(variant.images)
+          ? (variant.images as unknown as Array<Record<string, unknown> | string>).map(
+              (img) =>
+                (typeof img === 'string' ? img : img?.image_id ?? img?.id ?? null) as
+                  | string
+                  | null
+            )
+          : [],
+      })),
+    });
+  }
+  function resetFormBaseline(): void {
+    formBaseline.value = snapshotForm();
+  }
+  const formDirty = computed(
+    () => formBaseline.value !== '' && snapshotForm() !== formBaseline.value
+  );
+
   // --- 变体本地 key 辅助 ---
   const nextVariantLocalKey = createVariantLocalKeyFactory(variantLocalKeySeed);
   const ensureVariantLocalKeyWithFactory = (variant: ProductVariant = {} as ProductVariant) =>
@@ -249,6 +297,7 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
       id: id,
       url: `/file/${id}`,
     }));
+    resetFormBaseline();
   }
 
   function resetForm(): void {
@@ -268,6 +317,7 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     });
     imageObjects.value = [];
     variantLocalKeySeed.value = 0;
+    resetFormBaseline();
   }
 
   // --- 笛卡尔积生成变体 ---
@@ -410,6 +460,7 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     // 状态
     form,
     imageObjects,
+    formDirty,
     submitting,
     showVariantImageManager,
     showVariantBatchBuilder,

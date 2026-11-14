@@ -208,6 +208,7 @@ export default {
     success: '成功',
     failed: '失败',
     checkConsole: '查看控制台获取详细日志',
+    errorsTruncated: '仅显示前 50 条，完整明细见控制台',
     selectColumn: '选择对应列',
     upload_partial: '部分图片匹配失败',
     error_invalid_status: '存在不受支持的状态值，请修正后再导入',

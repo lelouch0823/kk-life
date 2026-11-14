@@ -137,9 +137,25 @@
       </template>
       <li v-else>{{ t('product.import.success', '成功') }}: {{ importResult.count }}</li>
       <li v-if="importResult.failed > 0" class="text-danger mt-1">
-        {{ t('product.import.failed', '失败') }}: {{ importResult.failed }} ({{ t('product.import.checkConsole', '查看控制台获取详细日志') }})
+        {{ t('product.import.failed', '失败') }}: {{ importResult.failed }}
       </li>
     </ul>
+
+    <!-- 失败明细：后端逐条错误（如缺少 price 字段）必须直接呈现，
+         否则部分失败时用户无法修正 Excel 重导 -->
+    <div
+      v-if="importResult.failed > 0 && Array.isArray(importResult.errors) && importResult.errors.length > 0"
+      class="border-danger/30 bg-(--color-danger-bg)/60 mt-2 max-h-48 overflow-y-auto rounded-md border p-2"
+    >
+      <ul class="text-danger space-y-1 text-xs">
+        <li v-for="(errorLine, index) in importResult.errors.slice(0, 50)" :key="index" class="break-all">
+          {{ errorLine }}
+        </li>
+      </ul>
+      <p v-if="importResult.errors.length > 50" class="text-danger/80 mt-1 text-xs">
+        {{ t('product.import.errorsTruncated', '仅显示前 50 条，完整明细见控制台') }}
+      </p>
+    </div>
   </div>
 
   <div

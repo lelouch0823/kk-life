@@ -214,6 +214,7 @@ export default {
     success: 'Succeeded',
     failed: 'Failed',
     checkConsole: 'Check the console for detailed logs',
+    errorsTruncated: 'Showing the first 50 errors; see the console for the full list',
     selectColumn: 'Select the matching column',
     upload_partial: 'Some images failed to match',
     error_invalid_status: 'Unsupported status value found. Fix it before importing',

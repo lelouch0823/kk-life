@@ -4,8 +4,20 @@
       <AppIcon name="spinner" class="text-primary size-8 animate-spin" />
     </div>
 
+    <!-- 加载失败态：空列表会被用户误解为"无规则"，随后的新增保存会
+         ON CONFLICT 覆盖既有价格（资金字段）。必须阻断编辑并给重试 -->
+    <div
+      v-else-if="loadFailed"
+      class="flex items-center justify-between rounded-lg border border-danger/30 bg-(--color-danger-bg) p-3"
+    >
+      <span class="text-sm text-(--color-danger-text)">
+        {{ t('product.price_rules.loadFailed', '价格规则加载失败，编辑可能覆盖现有规则，请重试') }}
+      </span>
+      <AppButton variant="outline" size="sm" :text="t('common.retry')" @click="loadPriceRules" />
+    </div>
+
     <!-- 保存操作栏：存在未保存变更（新增/改价/改期）时可用 -->
-    <div v-if="!loading && hasDirtyRules" class="flex justify-end">
+    <div v-if="!loading && !loadFailed && hasDirtyRules" class="flex justify-end">
       <AppButton
         variant="primary"
         size="sm"
@@ -17,7 +29,7 @@
       </AppButton>
     </div>
 
-    <template v-else>
+    <template v-else-if="!loadFailed">
       <div v-if="variants.length === 0" class="py-4 text-center text-sm text-(--text-muted)">
         {{ t('product.price_rules.no_variants', '请先添加商品变体') }}
       </div>
@@ -164,6 +176,7 @@ const props = defineProps({
 const emit = defineEmits(['update']);
 
 const loading = ref(false);
+const loadFailed = ref(false);
 const saving = ref(false);
 const priceRules = ref({}); // { variantId: [rules] }
 
@@ -175,6 +188,7 @@ const hasDirtyRules = computed(() =>
 );
 
 const handleSave = async () => {
+  if (loadFailed.value) return;
   if (saving.value) return;
   saving.value = true;
   try {
@@ -188,11 +202,14 @@ const handleSave = async () => {
 const loadPriceRules = async () => {
   if (!props.productId) return;
   loading.value = true;
+  loadFailed.value = false;
   try {
     const result = await authFetchJson(`/api/manage/products/${props.productId}/prices`);
     priceRules.value = result.data || {};
   } catch {
-    // 加载价格规则失败，静默处理
+    // 失败必须可见：静默空列表会让用户在"新增"时以
+    // ON CONFLICT DO UPDATE 覆盖看不见的既有价格规则
+    loadFailed.value = true;
   } finally {
     loading.value = false;
   }

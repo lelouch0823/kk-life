@@ -37,9 +37,16 @@ describe('locale key parity', () => {
   });
 
   it('新增的审计/事件展示/币种模块双侧对齐', () => {
-    for (const group of ['audit', 'eventDisplay', 'currency']) {
-      const zh = flattenKeys(zhCN[group] ?? {}, group);
-      const en = flattenKeys(enUS[group] ?? {}, group);
+    // currency 位于 common.currency 下（非顶层命名空间）
+    for (const [group, treeZh, treeEn] of [
+      ['audit', zhCN.audit, enUS.audit],
+      ['eventDisplay', zhCN.eventDisplay, enUS.eventDisplay],
+      ['currency', zhCN.common?.currency, enUS.common?.currency],
+    ]) {
+      const zh = flattenKeys(treeZh ?? {}, group);
+      const en = flattenKeys(treeEn ?? {}, group);
+      // 命名空间必须真实存在（防止 ?? {} 把断言空转掉）
+      expect(zh.length, `${group} 命名空间不应为空`).toBeGreaterThan(0);
       expect(new Set(zh)).toEqual(new Set(en));
     }
   });

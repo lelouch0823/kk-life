@@ -238,8 +238,9 @@ export function useOrders() {
 
         // 页码越界回收：删除末页最后一条等场景会让当前页 > totalPages，
         // 列表空白且分页器无高亮页码。仅在"返回空页且页码越界"时回调
-        // totalPages 页（数据非空说明页码仍有效， totalPages 可能只是滞后；
-        // 递归深度 1：totalPages ≤ 请求页，不会形成循环）
+        // totalPages 页（数据非空说明页码仍有效，totalPages 可能只是滞后）。
+        // 终止性：每层请求页严格递减且下限为 1，最多形成 page→1 的有界
+        // 递归链；真实场景（筛选后空结果 totalPages=1）只回环一次
         if (
           !append &&
           res.pagination &&

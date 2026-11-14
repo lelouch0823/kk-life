@@ -35,6 +35,7 @@ export default {
   cancel: '取消',
   save: '保存',
   discard: '放弃更改',
+  unsavedChangesMessage: '当前表单有未保存的修改，关闭后将丢失。',
   keepEditing: '继续编辑',
   saving: '保存中...',
   saveChanges: '保存更改',

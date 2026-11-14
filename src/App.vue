@@ -86,12 +86,14 @@ register(
   'Escape',
   () => {
     // Escape 的实际关闭逻辑由 Modal.vue 自行处理
-    // 此处仅用于在帮助弹窗中展示该快捷键
+    // 此处仅用于在帮助弹窗中展示该快捷键。
+    // 注意：绝不能设置 overrideDefault——本快捷键注册在 document 捕获阶段，
+    // preventDefault 会让 Modal 的 bubble 监听看到 defaultPrevented=true 而
+    // 直接跳过，导致所有弹窗的 Esc 关闭失效（运行时实测确认过该回归）
   },
   {
     description: t('keyboardShortcuts.shortcuts.closeModal'),
     category: 'general',
-    overrideDefault: true,
     i18nKey: 'keyboardShortcuts.shortcuts.closeModal',
   }
 );

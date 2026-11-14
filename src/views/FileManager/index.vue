@@ -672,15 +672,23 @@ const syncPermissions = () => {
 };
 
 // Lifecycle
+// keep-alive 首次进入时 onMounted 与 onActivated 都会触发，守卫避免
+// 根目录列表与权限接口双请求（对齐 Customers 的 activated 首跳模式）
+let fileManagerMounted = false;
+
 onMounted(() => {
+  fileManagerMounted = true;
   syncPermissions();
   loadFolderData();
   window.addEventListener('click', handleClickOutside);
 });
 
 onActivated(() => {
-  syncPermissions();
-  loadFolderData(currentFolder.value?.id);
+  if (!fileManagerMounted) {
+    syncPermissions();
+    loadFolderData(currentFolder.value?.id);
+  }
+  fileManagerMounted = false;
 });
 
 onUnmounted(() => {

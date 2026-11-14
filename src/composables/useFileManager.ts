@@ -1,4 +1,8 @@
 import { ref, computed, onScopeDispose } from 'vue';
+import { runBatched } from '@/utils/batch';
+
+/** 与后端 trash.js TRASH_BATCH_MAX_ITEMS(100)、file.js ids.max(100) 对齐 */
+const BATCH_MAX_ITEMS = 100;
 import { useToast } from './useToast';
 import { useAuth } from './useAuth';
 import { useI18n } from './useI18n';
@@ -400,21 +404,26 @@ export function useFileManager() {
     },
 
     batchDeleteFiles: async (ids: string[]): Promise<boolean> => {
+      // 后端 ids.max(100)：大批量选择须分批串行提交（中止于首个失败批）
+      let successMessage = '';
       try {
-        const res: ApiResponse = await authFetch(`${API.FILES}/batch/delete`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ids }),
-        }).then((r) => r.json());
-
-        if (res.success) {
-          toast.success(res.message || '');
-          loadFolderData(currentFolder.value?.id);
+        const ok = await runBatched(ids, BATCH_MAX_ITEMS, async (batch) => {
+          const res: ApiResponse = await authFetch(`${API.FILES}/batch/delete`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: batch }),
+          }).then((r) => r.json());
+          if (!res.success) {
+            setErrorState(res.message || '', 0, { setGlobal: false });
+            return false;
+          }
+          successMessage = res.message || successMessage;
           return true;
-        } else {
-          setErrorState(res.message || '', 0, { setGlobal: false });
-          return false;
-        }
+        });
+        if (!ok) return false;
+        toast.success(successMessage);
+        loadFolderData(currentFolder.value?.id);
+        return true;
       } catch (_e: unknown) {
         setErrorState(t('fileOps.deleteFailed'), 0, { setGlobal: false });
         return false;
@@ -422,21 +431,25 @@ export function useFileManager() {
     },
 
     batchMoveFiles: async (ids: string[], targetFolderId: string): Promise<boolean> => {
+      let successMessage = '';
       try {
-        const res: ApiResponse = await authFetch(`${API.FILES}/batch/move`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ids, targetFolderId }),
-        }).then((r) => r.json());
-
-        if (res.success) {
-          toast.success(res.message || '');
-          loadFolderData(currentFolder.value?.id);
+        const ok = await runBatched(ids, BATCH_MAX_ITEMS, async (batch) => {
+          const res: ApiResponse = await authFetch(`${API.FILES}/batch/move`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: batch, targetFolderId }),
+          }).then((r) => r.json());
+          if (!res.success) {
+            setErrorState(res.message || '', 0, { setGlobal: false });
+            return false;
+          }
+          successMessage = res.message || successMessage;
           return true;
-        } else {
-          setErrorState(res.message || '', 0, { setGlobal: false });
-          return false;
-        }
+        });
+        if (!ok) return false;
+        toast.success(successMessage);
+        loadFolderData(currentFolder.value?.id);
+        return true;
       } catch (_e: unknown) {
         setErrorState(t('fileOps.moveFailed'), 0, { setGlobal: false });
         return false;
@@ -477,20 +490,23 @@ export function useFileManager() {
         const fileIds = ids.filter((id: string) => files.value.find((f) => f.id === id && f.type === 'file'));
         const folderIds = ids.filter((id: string) => files.value.find((f) => f.id === id && f.type === 'folder'));
 
-        const res: ApiResponse = await authFetch(API.TRASH_RESTORE, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fileIds, folderIds }),
-        }).then((r) => r.json());
+        // 后端 trash schema 限制 fileIds/folderIds 各 max(100)：
+        // "全选"回收站（>100 条）单请求必 400，须分批串行
+        const ok = await runBatched(fileIds, BATCH_MAX_ITEMS, async (fileBatch, index) => {
+          const folderBatch = folderIds.slice(index * BATCH_MAX_ITEMS, (index + 1) * BATCH_MAX_ITEMS);
+          const res: ApiResponse = await authFetch(API.TRASH_RESTORE, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fileIds: fileBatch, folderIds: folderBatch }),
+          }).then((r) => r.json());
+          if (!res.success) toast.error(res.message || '');
+          return Boolean(res.success);
+        });
+        if (!ok) return false;
 
-        if (res.success) {
-          toast.success(t('trash.restoreSuccess', { count: ids.length }));
-          // 重新加载回收站
-          return true;
-        } else {
-          toast.error(res.message || '');
-          return false;
-        }
+        toast.success(t('trash.restoreSuccess', { count: ids.length }));
+        // 重新加载回收站
+        return true;
       } catch (_e: unknown) {
         toast.error(t('common.networkError'));
         return false;
@@ -502,19 +518,20 @@ export function useFileManager() {
         const fileIds = ids.filter((id: string) => files.value.find((f) => f.id === id && f.type === 'file'));
         const folderIds = ids.filter((id: string) => files.value.find((f) => f.id === id && f.type === 'folder'));
 
-        const res: ApiResponse = await authFetch(API.TRASH_DELETE, {
-          method: 'POST', // 或 DELETE with body
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fileIds, folderIds }),
-        }).then((r) => r.json());
+        const ok = await runBatched(fileIds, BATCH_MAX_ITEMS, async (fileBatch, index) => {
+          const folderBatch = folderIds.slice(index * BATCH_MAX_ITEMS, (index + 1) * BATCH_MAX_ITEMS);
+          const res: ApiResponse = await authFetch(API.TRASH_DELETE, {
+            method: 'POST', // 或 DELETE with body
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fileIds: fileBatch, folderIds: folderBatch }),
+          }).then((r) => r.json());
+          if (!res.success) toast.error(res.message || '');
+          return Boolean(res.success);
+        });
+        if (!ok) return false;
 
-        if (res.success) {
-          toast.success(t('trash.deleteSuccess', { count: ids.length }));
-          return true;
-        } else {
-          toast.error(res.message || '');
-          return false;
-        }
+        toast.success(t('trash.deleteSuccess', { count: ids.length }));
+        return true;
       } catch (_e: unknown) {
         toast.error(t('common.networkError'));
         return false;

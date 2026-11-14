@@ -40,6 +40,11 @@ export function useBatchDownload() {
       let successfulDownloads = 0;
 
       // 并行下载所有文件
+      // 重名防护：JSZip 同名路径后写覆盖前写，相机原始文件名/不同文件夹
+      // 同名会让 ZIP 静默丢文件——按序追加 (n) 后缀
+      const usedNames = new Set<string>();
+      const failedFiles: string[] = [];
+
       const promises = files.map(async (file) => {
         try {
           const response = await fetch(file.url);
@@ -47,19 +52,42 @@ export function useBatchDownload() {
             throw new Error(`HTTP ${response.status || 0}`);
           }
           const blob = await response.blob();
-          zip.file(file.name, blob);
+
+          const originalName = file.name || 'file';
+          let entryName = originalName;
+          let copyIndex = 1;
+          while (usedNames.has(entryName)) {
+            const dotIndex = originalName.lastIndexOf('.');
+            const stem = dotIndex > 0 ? originalName.slice(0, dotIndex) : originalName;
+            const ext = dotIndex > 0 ? originalName.slice(dotIndex) : '';
+            entryName = `${stem}(${copyIndex})${ext}`;
+            copyIndex += 1;
+          }
+          usedNames.add(entryName);
+          zip.file(entryName, blob);
           successfulDownloads++;
 
           completed++;
           downloadProgress.value = Math.floor((completed / files.length) * 50);
         } catch (_e) {
           console.error('Download failed for', file.name, _e);
+          failedFiles.push(file.name || 'file');
         }
       });
 
       await Promise.all(promises);
       if (successfulDownloads === 0) {
         throw new Error('No downloadable files');
+      }
+      // 部分失败必须可见：ZIP 已生成但缺文件是对外交付场景的数据完整性问题
+      if (failedFiles.length > 0) {
+        addToast({
+          message: t('batchDownload.partialFailure', {
+            failed: failedFiles.length,
+            names: failedFiles.slice(0, 3).join('、'),
+          }),
+          type: 'warning',
+        });
       }
 
       // 生成 ZIP

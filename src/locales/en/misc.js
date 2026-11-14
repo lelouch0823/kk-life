@@ -135,6 +135,7 @@ export default {
 
   // Batch Download
   batchDownload: {
+    partialFailure: '{failed} file(s) failed to download and were skipped: {names}…',
     started: 'Download started',
     failed: 'Batch download failed',
   },

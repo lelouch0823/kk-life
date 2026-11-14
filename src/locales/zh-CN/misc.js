@@ -135,6 +135,7 @@ export default {
 
   // 批量下载
   batchDownload: {
+    partialFailure: '{failed} 个文件下载失败，已跳过：{names}…',
     started: '下载已开始',
     failed: '打包下载失败',
   },

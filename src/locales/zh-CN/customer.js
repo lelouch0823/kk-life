@@ -33,6 +33,7 @@ export default {
     importCustomers: '导入客户',
   },
   import: {
+    tooManyRows: '单次最多导入 {max} 条，当前 {count} 条，请分批导入',
     clickToUpload: '点击选择文件上传',
     title: '导入客户',
     step1: '上传文件',

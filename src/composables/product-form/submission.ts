@@ -17,7 +17,8 @@ interface ProductVariant {
   alert_threshold?: number;
   status: string;
   options_values: Record<string, string>;
-  images?: string[];
+  /** 运行时为 image 对象（GET 行 / VIMM 输出）；历史遗留也可能出现字符串 id */
+  images?: Array<Record<string, unknown> | string>;
   _clientKey?: string;
   _incomplete?: boolean;
   [key: string]: unknown;
@@ -78,6 +79,64 @@ interface CreateProductFormSubmitHandlerOptions {
   isExistingVariantInEditMode: (editModeRef: { value: boolean }, variant: { id?: string }) => boolean;
   buildVariantSyncSummaryMessage: (sync: VariantSync, translate: unknown) => string;
   resolveActionErrorMessage: (error: unknown) => string;
+}
+
+/**
+ * 按 ProductVariantSchema 允许键白名单重建提交载荷。
+ *
+ * 编辑态的 form.variants 来自 GET /:id，携带后端富化字段
+ * （product_id/variant_signature/created_at/updated_at/on_hand/reserved/
+ * available_quantity/primaryImage/replenishment_quantity/replenishment_po_count）
+ * 与完整 images 仓库行（id/variant_id/sort_order/created_at）。后端
+ * ProductVariantSchema/VariantImageSchema 均为 .strict()，多余键直接 400——
+ * 禁止把表单变体 spread 进载荷。
+ *
+ * images 统一归一为 { image_id, is_primary }：VIMM 写入的
+ * {image_id, id, is_primary, sort_order} 与 GET 返回的完整行都收敛到该形状。
+ */
+export function buildVariantSubmissionPayload(
+  variant: ProductVariant,
+  options: { stripStockQuantity: boolean }
+): Record<string, unknown> {
+  const payloadVariant: Record<string, unknown> = {
+    price: Number(variant.price) || 0,
+    cost_price: Number(variant.cost_price) || 0,
+    barcode: String(variant.barcode || '').trim() || null,
+    supplier_sku: String(variant.supplier_sku || '').trim() || null,
+  };
+  if (variant.id) payloadVariant.id = variant.id;
+  const sku = String(variant.sku || '').trim();
+  if (sku) payloadVariant.sku = sku;
+  if (!options.stripStockQuantity) {
+    payloadVariant.stock_quantity = Number(variant.stock_quantity) || 0;
+  }
+  if (variant.alert_threshold !== undefined && variant.alert_threshold !== null) {
+    payloadVariant.alert_threshold = Number(variant.alert_threshold);
+  }
+  if (variant.status) payloadVariant.status = variant.status;
+  if (variant.options_values && Object.keys(variant.options_values).length > 0) {
+    payloadVariant.options_values = variant.options_values;
+  }
+  payloadVariant.image_id = variant.image_id ?? null;
+  if (Array.isArray(variant.images) && variant.images.length > 0) {
+    const normalizedImages = variant.images
+      .map((img) => {
+        if (typeof img === 'string') {
+          return img ? { image_id: img, is_primary: 0 } : null;
+        }
+        const imageId = img?.image_id ?? img?.id;
+        if (!imageId) return null;
+        return {
+          image_id: String(imageId),
+          is_primary: img?.is_primary !== undefined ? img.is_primary : 0,
+        };
+      })
+      .filter(Boolean);
+    if (normalizedImages.length > 0) {
+      payloadVariant.images = normalizedImages;
+    }
+  }
+  return payloadVariant;
 }
 
 export const createActionErrorMessageResolver = ({ t }: { t: (key: string, fallback?: string) => string }) => (error: unknown): string =>
@@ -187,18 +246,11 @@ export function createProductFormSubmitHandler({
               meta: option.metaMap?.[value] || undefined,
             })),
           })),
-        variants: form.variants.map((variant) => {
-          const { _clientKey, _incomplete, ...variantPayload } = variant;
-          const payloadVariant: Record<string, unknown> = {
-            ...variantPayload,
-            barcode: String(variant.barcode || '').trim() || null,
-            supplier_sku: String(variant.supplier_sku || '').trim() || null,
-          };
-          if (isExistingVariantInEditMode(editMode, variant)) {
-            delete payloadVariant.stock_quantity;
-          }
-          return payloadVariant;
-        }),
+        variants: form.variants.map((variant) =>
+          buildVariantSubmissionPayload(variant, {
+            stripStockQuantity: isExistingVariantInEditMode(editMode, variant),
+          })
+        ),
       };
 
       let response;

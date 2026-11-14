@@ -272,7 +272,10 @@ const handleBack = () => {
   const needsReset = workflow.handleBack({
     hasImageWorkflowState: imageUploadFiles.value.length > 0 || imageMatches.value.size > 0,
   });
-  if (needsReset) resetAll();
+  // needsReset 信号 = 从映射步骤返回上传步骤：必须重置文件态并回到 step 1。
+  // 此前只调 resetAll()（不含 currentStep 归位），页面停留在已清空的映射步骤，
+  // 「返回」永远回不到上传步骤
+  if (needsReset) resetFile();
 };
 
 const resetFile = () => {

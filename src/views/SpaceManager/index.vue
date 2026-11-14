@@ -326,7 +326,11 @@ watch(selectedSpace, (space) => {
   router.replace({ path: route.path, query: newQuery });
 });
 
+// keep-alive 首次进入 onMounted/onActivated 双触发守卫（对齐 Customers 模式）
+let spaceManagerMounted = false;
+
 onMounted(() => {
+  spaceManagerMounted = true;
   loadPermissions()
     .then(() => {
       canManageSpaces.value = hasPermission('spaces:manage');
@@ -336,12 +340,15 @@ onMounted(() => {
 });
 
 onActivated(() => {
-  loadPermissions()
-    .then(() => {
-      canManageSpaces.value = hasPermission('spaces:manage');
-    })
-    .catch(console.error);
-  loadSpaces();
+  if (!spaceManagerMounted) {
+    loadPermissions()
+      .then(() => {
+        canManageSpaces.value = hasPermission('spaces:manage');
+      })
+      .catch(console.error);
+    loadSpaces();
+  }
+  spaceManagerMounted = false;
 });
 </script>
 

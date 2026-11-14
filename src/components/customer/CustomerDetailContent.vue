@@ -616,19 +616,27 @@ const formatRecency = (days) => {
   return t('customer.detail.daysAgo', { days });
 };
 
+// 与下方 orders/tags/communications 相同：请求序号 + customer.id 双重校验，
+// 否则快速切换客户时旧客户的 RFM 分段/订单数会覆盖新客户头部
+let statsRequestId = 0;
 const loadStats = async () => {
   if (!props.customer?.id) return;
+  const requestId = ++statsRequestId;
+  const customerId = props.customer.id;
   loadingStats.value = true;
   try {
-    const res = await authFetch(API.MANAGE_CUSTOMER_STATS(props.customer.id));
+    const res = await authFetch(API.MANAGE_CUSTOMER_STATS(customerId));
     const result = await res.json();
+    if (requestId !== statsRequestId || props.customer?.id !== customerId) return;
     if (result.success) {
       stats.value = result.data;
     }
   } catch (_e) {
     // 静默失败，统计不影响主功能
   } finally {
-    loadingStats.value = false;
+    if (requestId === statsRequestId) {
+      loadingStats.value = false;
+    }
   }
 };
 

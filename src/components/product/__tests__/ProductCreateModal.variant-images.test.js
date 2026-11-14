@@ -83,6 +83,8 @@ describe('ProductCreateModal variant images integration', () => {
 
     await wrapper.find('form').trigger('submit.prevent');
 
+    // 契约：VariantImageSchema.strict() 只认 { image_id, is_primary }——
+    // sort_order 等本地字段必须在提交载荷中被剥离
     expect(mocks.updateProduct).toHaveBeenCalledWith(
       'prod_1',
       expect.objectContaining({
@@ -90,8 +92,8 @@ describe('ProductCreateModal variant images integration', () => {
           expect.objectContaining({
             id: 'v1',
             images: [
-              { image_id: 'img-2', is_primary: 1, sort_order: 0 },
-              { image_id: 'img-1', is_primary: 0, sort_order: 1 },
+              { image_id: 'img-2', is_primary: 1 },
+              { image_id: 'img-1', is_primary: 0 },
             ],
           }),
         ]),
@@ -148,7 +150,7 @@ describe('ProductCreateModal variant images integration', () => {
       expect.objectContaining({
         variants: expect.arrayContaining([
           expect.objectContaining({
-            images: [{ image_id: 'img-local', is_primary: 1, sort_order: 0 }],
+            images: [{ image_id: 'img-local', is_primary: 1 }],
           }),
         ]),
       })

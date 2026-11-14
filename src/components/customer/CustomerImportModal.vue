@@ -190,7 +190,11 @@ import { ref, computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import { API } from '@/utils/constants';
+
+// 与后端 functions/lib/hono/schemas/customer.js CUSTOMER_IMPORT_MAX_ROWS 对齐
+const CUSTOMER_IMPORT_MAX_ROWS = 1000;
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -355,6 +359,18 @@ const handleCancel = () => {
 
 const handleConfirmImport = async () => {
   if (importing.value || validRows.value.length === 0) return;
+  // 后端 ImportConfirmSchema 限制单次最多 1000 行（CUSTOMER_IMPORT_MAX_ROWS）：
+  // 超限时必然 400，提前给出分批指引，而不是让用户看到误导性失败后反复重试
+  if (validRows.value.length > CUSTOMER_IMPORT_MAX_ROWS) {
+    addToast({
+      message: t('customer.import.tooManyRows', '单次最多导入 {max} 条，当前 {count} 条，请分批导入', {
+        max: CUSTOMER_IMPORT_MAX_ROWS,
+        count: validRows.value.length,
+      }),
+      type: 'warning',
+    });
+    return;
+  }
   importing.value = true;
 
   try {
@@ -378,7 +394,9 @@ const handleConfirmImport = async () => {
     }
   } catch (e) {
     console.error('Import confirm error:', e);
-    addToast({ message: t('common.networkError'), type: 'error' });
+    // authFetch 对 4xx 抛 AppError（携带后端业务文案如"单次导入最多 1000 条"），
+    // 必须透出而不是吞成"网络错误"
+    addToast({ message: extractErrorMessage(e, t('common.networkError')), type: 'error' });
   } finally {
     importing.value = false;
   }

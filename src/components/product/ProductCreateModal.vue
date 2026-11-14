@@ -72,7 +72,7 @@
       <AppButton
         variant="secondary"
         :text="t('product.action.cancel')"
-        @click="$emit('update:modelValue', false)"
+        @click="requestClose"
       />
       <AppButton
         variant="primary"
@@ -95,7 +95,7 @@
       :model-value="modelValue"
       size="4xl"
       body-class="!p-0"
-      @update:model-value="$emit('update:modelValue', $event)"
+      @update:model-value="handleModalUpdate"
     >
       <template #header>
         <div class="flex flex-1 items-center justify-between gap-4">
@@ -107,7 +107,7 @@
             size="sm"
             class="!h-9 !w-9 !px-0"
             :aria-label="t('common.close')"
-            @click="$emit('update:modelValue', false)"
+            @click="requestClose"
           >
             <AppIcon name="x-mark" class="size-5" />
           </AppButton>
@@ -192,7 +192,7 @@
         <AppButton
           variant="secondary"
           :text="t('product.action.cancel')"
-          @click="$emit('update:modelValue', false)"
+          @click="requestClose"
         />
         <AppButton
           variant="primary"
@@ -241,6 +241,15 @@
         </div>
       </div>
     </Modal>
+
+  <ConfirmDialog
+    v-model="confirmData.show"
+    :title="confirmData.title"
+    :message="confirmData.message"
+    :type="confirmData.type"
+    :loading="confirmData.loading"
+    @confirm="handleConfirm"
+  />
   </template>
 
   <VariantImageManagerModal
@@ -273,6 +282,8 @@
 <script setup>
 import { computed, toRef, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useConfirmDialog } from '@/composables/useConfirmDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import { useProductForm } from '@/composables/useProductForm';
 import ImageUploader from '@/components/common/ImageUploader.vue';
 import VariantImageManagerModal from '@/components/product/VariantImageManagerModal.vue';
@@ -339,12 +350,38 @@ const {
   handleSubmit: submitForm,
   incompleteVariantCount,
   incompleteVariantsBannerMessage,
+  formDirty,
 } = useProductForm({
   editMode: toRef(props, 'editMode'),
   initialData: toRef(props, 'initialData'),
   modelValue: toRef(props, 'modelValue'),
   emit,
 });
+
+// 长表单脏数据关闭保护：Esc/backdrop/X/取消在有未保存修改时必须确认，
+// 否则多变体商品的整表输入一键丢失
+const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
+
+const requestClose = () => {
+  if (!formDirty.value || submitting.value) {
+    emit('update:modelValue', false);
+    return;
+  }
+  askConfirm({
+    title: t('common.discard'),
+    message: t('common.unsavedChangesMessage', '当前表单有未保存的修改，关闭后将丢失。'),
+    type: 'warning',
+    onConfirm: () => emit('update:modelValue', false),
+  });
+};
+
+const handleModalUpdate = (visible) => {
+  if (visible) {
+    emit('update:modelValue', true);
+    return;
+  }
+  requestClose();
+};
 
 const submitBlocked = computed(
   () =>

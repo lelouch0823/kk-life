@@ -34,6 +34,7 @@ export default {
     importCustomers: 'Import Customers',
   },
   import: {
+    tooManyRows: 'A single import is limited to {max} rows; got {count}. Please import in batches',
     clickToUpload: 'Click to choose a file to upload',
     title: 'Import Customers',
     step1: 'Upload File',

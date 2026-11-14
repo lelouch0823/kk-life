@@ -93,7 +93,9 @@
 
     <!-- Price Cell -->
     <template #cell-price="{ row }">
-      <div class="font-medium text-(--text-main)">¥{{ row.price }}</div>
+      <div class="font-medium text-(--text-main)">
+        {{ getCurrencySymbol(row.currency) }}{{ row.price }}
+      </div>
       <div
         v-if="row.cost_price"
         class="text-xs text-(--text-muted) opacity-0 transition-opacity group-hover:opacity-100"
@@ -208,6 +210,7 @@
 <script setup>
 import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { CURRENCY_SYMBOLS } from '@/constants/currency';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppTable from '@/components/ui/AppTable.vue';
@@ -223,6 +226,10 @@ import { formatProductStatusLabel } from '@/utils/display-labels';
 import { resolveDisplayStock, resolveAlertThreshold } from '@/utils/product-display';
 
 const { t } = useI18n();
+
+// 列表价格列跟随商品结算币种（详情页 ProductDetail 同款逻辑），
+// 非默认币种不再错误显示 ¥
+const getCurrencySymbol = (currencyCode) => CURRENCY_SYMBOLS[currencyCode] ?? CURRENCY_SYMBOLS.CNY;
 defineProps({
   products: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
