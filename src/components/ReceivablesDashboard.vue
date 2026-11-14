@@ -34,7 +34,7 @@
           <div class="text-sm text-(--text-secondary)">
             {{ t('order.receivables.totalOutstanding') }}
           </div>
-          <div class="text-danger mt-2 text-3xl font-bold">{{ summary.totalOutstanding }}</div>
+          <div class="text-danger mt-2 text-3xl font-bold">{{ formatCurrency(summary.totalOutstanding) }}</div>
           <div class="mt-1 text-xs text-(--text-secondary)">
             {{ summary.orderCount }} {{ t('order.receivables.orderCount') }}
           </div>
@@ -42,7 +42,7 @@
 
         <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
           <div class="text-sm text-(--text-secondary)">{{ t('order.receivables.totalPaid') }}</div>
-          <div class="text-success mt-2 text-3xl font-bold">{{ summary.totalPaid }}</div>
+          <div class="text-success mt-2 text-3xl font-bold">{{ formatCurrency(summary.totalPaid) }}</div>
         </div>
 
         <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
@@ -65,12 +65,15 @@
                 <div
                   class="h-full rounded-full transition-all duration-500"
                   :class="getAgingColor(bucket.label)"
-                  :style="{ width: getAgingPercent(bucket.totalPaid) + '%' }"
+                  :style="{ width: getAgingPercent(bucket.outstanding) + '%' }"
                 />
               </div>
             </div>
-            <div class="w-20 text-right text-sm font-medium">
-              {{ bucket.totalPaid }}
+            <div class="w-24 text-right">
+              <div class="text-sm font-medium">{{ formatCurrency(bucket.outstanding) }}</div>
+              <div class="text-xs text-(--text-muted)">
+                {{ t('order.receivables.paidShort', { amount: formatCurrency(bucket.totalPaid) }) }}
+              </div>
             </div>
             <div class="w-16 text-right text-xs text-(--text-secondary)">
               {{ t('receivables.orderCount', '{count} 单', { count: bucket.orderCount }) }}
@@ -115,7 +118,7 @@
                 </td>
                 <td class="px-4 py-3 text-right">{{ debtor.orderCount }}</td>
                 <td class="text-danger px-4 py-3 text-right font-medium">
-                  {{ debtor.outstanding }}
+                  {{ formatCurrency(debtor.outstanding) }}
                 </td>
               </tr>
             </tbody>
@@ -137,6 +140,7 @@ import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 import { formatReadableLabel } from '@/utils/event-display';
+import { formatCurrency } from '@/utils/formatters';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 
@@ -196,7 +200,7 @@ function getAgingColor(label) {
   const colors = {
     '0-30': 'bg-success',
     '31-60': 'bg-warning',
-    '61-90': 'bg-orange-500',
+    '61-90': 'bg-danger/75',
     '90+': 'bg-danger',
   };
   return colors[label] || 'bg-primary';
@@ -206,8 +210,8 @@ function getAgingColor(label) {
  * 计算账龄百分比
  */
 function getAgingPercent(amount) {
-  const maxAmount = Math.max(...summary.value.aging.map((b) => b.totalPaid), 1);
-  return Math.min(100, (amount / maxAmount) * 100);
+  const maxAmount = Math.max(...summary.value.aging.map((b) => Number(b.outstanding) || 0), 1);
+  return Math.min(100, ((Number(amount) || 0) / maxAmount) * 100);
 }
 
 onMounted(() => {

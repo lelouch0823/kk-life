@@ -62,8 +62,12 @@
 
           <div class="flex min-w-0 flex-col gap-1.5">
             <div
-              class="hover:text-primary flex min-w-0 cursor-pointer items-center gap-2 transition-colors"
+              role="button"
+              tabindex="0"
+              class="hover:text-primary flex min-w-0 cursor-pointer items-center gap-2 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
               @click="$emit('view-product-detail', item.product_id)"
+              @keydown.enter.prevent="$emit('view-product-detail', item.product_id)"
+              @keydown.space.prevent="$emit('view-product-detail', item.product_id)"
             >
               <span
                 class="line-clamp-1 min-w-0 text-sm font-medium break-all text-(--text-main)"

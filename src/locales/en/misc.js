@@ -11,6 +11,7 @@ export default {
     days30: '30 Days',
     permanent: 'Permanent',
     regenerate: 'Regenerate',
+  regenerateInvalidatesWarning: 'Regenerating will immediately invalidate the current share link. Links already shared will stop working. Continue?',
     generate: 'Generate Link',
     update: 'Update Link',
     directLink: 'Direct Link (Permanent)',
@@ -248,10 +249,13 @@ export default {
 
   // AI Assistant
   ai: {
+    resize: 'Resize panel',
+    attachedImage: 'Attached image',
     send: 'Send',
     removeAttachment: 'Remove Attachment',
     actionPreview: {
       step2: 'Confirm Preview',
+      step2Chip: 'Step 2 · Confirm Preview',
       confirmHint: 'Review the details below before creating.',
       confirmCreate: 'Confirm & Create',
       unitPrice: 'Unit price',
@@ -385,6 +389,7 @@ export default {
     severityCritical: 'Critical',
     time: 'Time',
     user: 'User',
+    userId: 'User ID (exact match)',
     action: 'Action',
     target: 'Target',
     result: 'Result',

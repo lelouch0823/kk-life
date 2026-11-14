@@ -6,7 +6,7 @@
     body-class="flex-1 overflow-y-auto p-4 lg:p-6"
     :z-index="zIndex"
     :close-on-backdrop="false"
-    @update:model-value="$emit('close')"
+    @update:model-value="requestClose"
   >
     <template #header>
       <div class="flex items-center gap-3">
@@ -74,7 +74,7 @@
         <OrderFormFields
           :model-value="form"
           :show-status="mode === 'admin'"
-          :statuses="statuses"
+          :statuses="editableStatuses"
           :salespersons="salespersons"
           :disabled-fields="disabledFields"
           :bound-product-variant="boundProductVariant"
@@ -112,13 +112,12 @@
     >
       <h3 class="mb-2 flex items-center gap-2 text-base font-bold text-(--text-main)">
         <AppIcon name="exclamation-triangle" class="text-danger size-4" />
-        {{ t('order.detail.dangerZone') || '危险区域 / Danger Zone' }}
+        {{ t('order.detail.dangerZone') }}
       </h3>
       <div class="sm:flex sm:items-center sm:justify-between">
         <p class="mb-4 text-sm text-(--text-secondary) sm:mb-0 sm:max-w-xl">
           {{
-            t('order.detail.dangerWarning') ||
-            '此操作不可逆。订单及其关联的客户信息、图片文件、留言和所有历史记录将被永久擦除。建议优先使用“作废”功能。'
+            t('order.detail.dangerWarning')
           }}
         </p>
         <AppButton
@@ -126,13 +125,13 @@
           class="w-full shrink-0 sm:w-auto"
           @click="$emit('delete-order')"
         >
-          {{ t('order.detail.deletePermanently') || '彻底删除订单' }}
+          {{ t('order.detail.deletePermanently') }}
         </AppButton>
       </div>
     </div>
 
     <template #footer>
-      <AppButton variant="outline" @click="$emit('close')">
+      <AppButton variant="outline" @click="requestClose">
         {{ t('common.cancel') }}
       </AppButton>
       <AppButton
@@ -159,6 +158,17 @@
       :input-placeholder="t('order.manage.editReasonPlaceholder')"
       @confirm="handleConfirmSave"
     />
+
+    <!-- 未保存更改确认：Esc/X/取消按钮在有改动时先确认，防止误触丢失全部编辑 -->
+    <ConfirmDialog
+      v-model="showUnsavedConfirm"
+      :title="t('order.manage.unsavedTitle')"
+      :message="t('order.manage.unsavedMessage')"
+      type="warning"
+      :confirm-text="t('common.discard')"
+      :cancel-text="t('common.keepEditing')"
+      @confirm="emit('close')"
+    />
   </Modal>
 </template>
 
@@ -179,6 +189,7 @@ import { useSalesToken } from '@/composables/useSalesToken';
 import { useToast } from '@/composables/useToast';
 import { parseJsonObject } from '@/utils/json.js';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
+import { canTransitionOrderStatus, getAllowedOrderTransitions } from '@/utils/order-state-machine';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
@@ -222,7 +233,7 @@ const { addToast } = useToast();
 
 // 已绑定商品的规格加载失败必须可感知（规格区被静默清空会误导编辑操作）
 const onProductFetchError = (message) => {
-  addToast(message || t('order.manage.productLoadFailed', '商品详情加载失败，请重试'), 'error');
+  addToast(message || t('order.binding.productLoadFailed'), 'error');
 };
 const editReason = ref('');
 const uploadedFiles = ref([]);
@@ -241,6 +252,18 @@ const confirmData = ref({
   type: 'warning',
   loading: false,
 });
+
+// 未保存更改确认：hasChanges 已计算字段/绑定/行/文件的全部差异，
+// Esc、X、取消按钮统一走 requestClose，避免误触直接丢弃编辑
+const showUnsavedConfirm = ref(false);
+const requestClose = () => {
+  if (hasChanges.value && !props.submitting) {
+    showUnsavedConfirm.value = true;
+    return;
+  }
+  showUnsavedConfirm.value = false;
+  emit('close');
+};
 
 // 表单数据
 const form = reactive({
@@ -541,6 +564,19 @@ const initialValues = ref({
 
 const initializedId = ref(null);
 const initialLineCount = computed(() => Number(initialValues.value.lineCount || 1));
+
+// 编辑弹窗的状态选项 = 订单当前持久化状态 + 其合法迁移目标。
+// 必须以 initialValues.status（订单真实状态）而非 form.status 为基准计算：
+// form 会被用户改动，若按它计算，"选一步、再选一步"会拼出后端必拒的越级迁移。
+// 越权/强制迁移走 OrderStatusChanger（含 admin:full 校验 + 理由确认）的专用通道。
+const editableStatuses = computed(() => {
+  if (props.mode !== 'admin') return props.statuses;
+  const current = initialValues.value.status;
+  if (!current) return props.statuses;
+  return Array.from(new Set([current, ...getAllowedOrderTransitions(current)])).filter((status) =>
+    props.statuses.includes(status)
+  );
+});
 const isInitiallyMultiline = computed(() => initialLineCount.value > 1);
 const showBindingSection = computed(() => props.mode === 'admin' || !isInitiallyMultiline.value);
 const effectiveLineMode = computed(
@@ -810,9 +846,18 @@ const handleSubmit = async () => {
     if (form.remark !== init.remark) updates.remark = form.remark;
     if (form.deadline !== init.deadline) updates.deadline = form.deadline;
 
-    // 移除状态更新逻辑，状态变更应使用 OrderStatusChanger 专用 API
+    // 状态变更随编辑一起提交（PATCH /:id 统一走后端状态机校验）。
+    // 选择器已按 initialValues.status 的合法迁移过滤，这里再用状态机兜底，
+    // 防止非法值绕过 UI 直接进入 updates；越权/强制迁移走 OrderStatusChanger。
     if (props.mode === 'admin' && form.status !== init.status) {
-      updates.status = form.status;
+      if (canTransitionOrderStatus(init.status, form.status)) {
+        updates.status = form.status;
+      } else {
+        addToast({
+          message: t('order.edit.invalidStatusTransition', '状态迁移不被允许，请使用列表内的状态切换'),
+          type: 'warning',
+        });
+      }
     }
     if (props.mode === 'admin' && form.salespersonId !== init.salespersonId) {
       updates.salespersonId = form.salespersonId;
@@ -838,7 +883,7 @@ const handleSubmit = async () => {
     const currentBinding = getCurrentBindingState();
     if (currentBinding.productId && !currentBinding.variantId) {
       // 确认弹窗已关闭，此处静默 return 会让"点击保存无反应"
-      addToast(t('order.manage.variantRequired', '请先选择商品规格'), 'warning');
+      addToast(t('order.binding.variantRequired'), 'warning');
       return;
     }
     if (currentBinding.productId !== init.productId) {

@@ -184,7 +184,7 @@
                       <AppButton
                         variant="ghost"
                         size="sm"
-                        class="p-1.5! opacity-0 group-hover:opacity-100"
+                        class="p-1.5! opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                         :title="t('common.edit')"
                         @click="openEditModal(row)"
                       >
@@ -267,6 +267,7 @@
       <CustomerForm
         v-if="showFormModal"
         :initial-data="editingCustomer"
+        :submitting="formSubmitting"
         @submit="handleFormSubmit"
         @cancel="showFormModal = false"
       />
@@ -404,6 +405,7 @@ import ManagementListShell from '@/design-system/patterns/ManagementListShell.vu
 import CustomerImportModal from '@/components/customer/CustomerImportModal.vue';
 import { ErrorCode, isAuthError } from '@/utils/error-codes';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
+import { triggerBlobDownload } from '@/utils/download';
 import { useRecentViews } from '@/composables/useRecentViews';
 import { formatCustomerSegmentLabel } from '@/utils/display-labels';
 
@@ -454,7 +456,7 @@ const segmentVariantMap = {
 const columns = [
   { key: 'selection', label: '', align: 'center', width: '48px', class: 'px-0' },
   { key: 'name', label: t('customer.form.name') },
-  { key: 'contact', label: t('customer.manage.searchPlaceholder') || 'Contact' },
+  { key: 'contact', label: t('customer.form.contact') },
   { key: 'company', label: t('customer.form.company') },
   { key: 'segment', label: t('customer.detail.segment'), width: '100px' },
   { key: 'tags', label: t('customer.form.tags') },
@@ -571,7 +573,13 @@ const openDetail = (customer) => {
   addRecentView('customer', customer.id, customer.name || t('customer.fallbackName', '客户 {id}', { id: customer.id }));
 };
 
+// 表单提交中标记：emit 是同步的，CustomerForm 内部自建 loading 只亮一帧；
+// 由父级驱动并在入口做重入保护，双击/慢网连点不会创建重复客户
+const formSubmitting = ref(false);
+
 const handleFormSubmit = async (formData) => {
+  if (formSubmitting.value) return;
+  formSubmitting.value = true;
   try {
     const url = editingId.value ? `${API.MANAGE_CUSTOMER}/${editingId.value}` : API.MANAGE_CUSTOMER;
 
@@ -619,10 +627,17 @@ const handleFormSubmit = async (formData) => {
         },
       });
     } else {
-      addToast({ message: result.message, type: 'error' });
+      addToast({
+        message: result.error || result.message || t('common.operationFailed'),
+        type: 'error',
+      });
     }
   } catch (_e) {
-    addToast({ message: t('common.networkError'), type: 'error' });
+    // 后端 4xx（重复手机号、校验失败等）会抛 AppError，
+    // 必须透出业务错误文案而不是一律显示"网络错误"
+    addToast({ message: extractErrorMessage(_e, t('common.networkError')), type: 'error' });
+  } finally {
+    formSubmitting.value = false;
   }
 };
 
@@ -682,20 +697,7 @@ const handleBatchExport = async () => {
     });
 
     const blob = await res.blob();
-    const downloadUrl = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = downloadUrl;
-
-    const disposition = res.headers.get('Content-Disposition');
-    const filenameMatch = disposition && disposition.match(/filename="?(.+)"?/);
-    link.download = filenameMatch
-      ? filenameMatch[1]
-      : `customers_${toDateShort()}.csv`;
-
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.URL.revokeObjectURL(downloadUrl);
+    triggerBlobDownload(blob, res.headers.get('Content-Disposition'), `customers_${toDateShort()}.csv`);
 
     addToast({ message: t('customer.manage.batchExportSuccess'), type: 'success' });
   } catch (e) {
@@ -720,20 +722,11 @@ const handleExport = async (format) => {
 
     const res = await authFetch(`${API.MANAGE_CUSTOMER_EXPORT}?${query}`);
     const blob = await res.blob();
-    const downloadUrl = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = downloadUrl;
-
-    const disposition = res.headers.get('Content-Disposition');
-    const filenameMatch = disposition && disposition.match(/filename="?(.+)"?/);
-    link.download = filenameMatch
-      ? filenameMatch[1]
-      : `customers_${toDateShort()}.${format}`;
-
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.URL.revokeObjectURL(downloadUrl);
+    triggerBlobDownload(
+      blob,
+      res.headers.get('Content-Disposition'),
+      `customers_${toDateShort()}.${format}`
+    );
 
     addToast({ message: t('customer.manage.batchExportSuccess'), type: 'success' });
   } catch (e) {
@@ -761,7 +754,14 @@ onMounted(() => {
   loadCustomers();
 });
 
+// keep-alive 下首次进入 onMounted 与 onActivated 都会触发，
+// 用 initialized 标志去重，避免重复请求
+let customersActivated = false;
 onActivated(() => {
+  if (!customersActivated) {
+    customersActivated = true;
+    return;
+  }
   loadCustomers();
 });
 

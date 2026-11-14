@@ -4,7 +4,7 @@
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <span class="bg-primary/12 text-primary rounded-full px-2.5 py-1 text-xs font-medium"
-            >Step 2 · {{ t('ai.actionPreview.step2', '确认预览') }}</span
+            >{{ t('ai.actionPreview.step2Chip', 'Step 2 · 确认预览') }}</span
           >
           <span
             class="rounded-full bg-(--bg-card) px-2.5 py-1 text-xs font-medium text-(--text-secondary)"

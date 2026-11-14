@@ -135,6 +135,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import FloatingSelectionBar from '@/design-system/composed/FloatingSelectionBar.vue';
 import { getStatusDotClass } from '@/design-system/toneContract';
+import { formatOrderStatusLabel } from '@/utils/display-labels';
 
 const props = defineProps({
   selectedCount: {
@@ -163,7 +164,10 @@ const showStatusDropdown = ref(false);
 const statusDropdownRef = ref(null);
 
 // 状态选项（带颜色标识）—— 颜色统一走 tone-contract，
-// 与 StatusBadge/StatusSelector/订单列表的状态点保持同一语义映射
+// 与 StatusBadge/StatusSelector/订单列表的状态点保持同一语义映射。
+// API（ORDER_FILTER_STATUSES）返回纯字符串数组，组件内默认列表为
+// {value,label} 对象：这里统一归一化，避免对字符串展开对象导致
+// value/label 均为 undefined（曾导致批量改状态菜单全空白）。
 const statusOptions = computed(() => {
   // 如果有从 API 返回的状态列表，使用它；否则使用默认列表
   const statusList =
@@ -172,19 +176,25 @@ const statusOptions = computed(() => {
       : [
           { value: 'pending', label: t('order.statuses.pending') },
           { value: 'confirmed', label: t('order.statuses.confirmed') },
+          { value: 'rejected', label: t('order.statuses.rejected') },
           { value: 'production', label: t('order.statuses.production') },
           { value: 'shipping', label: t('order.statuses.shipping') },
           { value: 'arrived', label: t('order.statuses.arrived') },
           { value: 'fulfilled', label: t('order.statuses.fulfilled') },
-          { value: 'delivered', label: t('order.statuses.delivered') },
           { value: 'void', label: t('order.statuses.void') },
         ];
 
-  return statusList.map((s) => ({
-    ...s,
-    colorClass: getStatusDotClass(s.value),
-    disabled: false,
-  }));
+  return statusList.map((s) => {
+    // 归一化：字符串项按状态值取本地化标签，对象项原样采用
+    const value = typeof s === 'string' ? s : s?.value;
+    const label = typeof s === 'string' ? formatOrderStatusLabel(t, s) : s?.label;
+    return {
+      value,
+      label,
+      colorClass: getStatusDotClass(value),
+      disabled: false,
+    };
+  });
 });
 
 const handleStatusSelect = (status) => {

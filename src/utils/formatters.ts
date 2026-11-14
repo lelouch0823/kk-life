@@ -19,7 +19,9 @@ export const formatSize = (bytes: number, t?: TranslateFn): string => {
   if (bytes === 0) return '0 B';
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  // 超大数值（≥1PB）会把索引推出数组边界，生成 formatters.units.undefined
+  // 这类 raw key 直接透给用户；钳制到最大单位
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
 
   const value = parseFloat((bytes / Math.pow(k, i)).toFixed(2));
   const unit = t ? t(`formatters.units.${sizes[i]}`) : sizes[i];
@@ -260,12 +262,14 @@ export const getChartBgColor = (index: number = 1, alpha: number = 0.1): string 
  */
 export function formatDateWithWeekday(dateString: string, t?: TranslateFn): string {
   if (!dateString) return '-';
-  const date = new Date(dateString);
+  // 'YYYY-MM-DD' 会被解析为 UTC 零点；星期必须取 UTC 日历日（getUTCDay）。
+  // 若用本地时区的 getDay()，UTC 以西时区会把星期显示成前一天
+  const date = new Date(`${dateString}T00:00:00Z`);
   if (isNaN(date.getTime())) return dateString;
 
   let dayStr: string;
   if (t) {
-    dayStr = t(`common.weekdays.${date.getDay()}`);
+    dayStr = t(`common.weekdays.${date.getUTCDay()}`);
   } else {
     // SOTA: Fallback to non-localized if t not available, but avoid hardcoded arrays
     return dateString;

@@ -489,6 +489,18 @@
       :loading="confirmData.loading"
       @confirm="handleConfirm"
     />
+
+    <!-- 删除客户：不可逆 + 级联，输入名称确认 -->
+    <DestructiveConfirmModal
+      v-model="showDeleteModal"
+      :title="t('common.delete')"
+      :description="t('customer.manage.deleteConfirm')"
+      :required-text="props.customer?.name || ''"
+      :require-text-label="t('customer.manage.typeNameToConfirm', { name: props.customer?.name || '' })"
+      :confirm-text="t('common.delete')"
+      :loading="deletingCustomer"
+      @confirm="confirmDeleteCustomer"
+    />
   </div>
 </template>
 
@@ -509,6 +521,7 @@ import AppInput from '@/components/ui/AppInput.vue';
 import Select from '@/components/ui/Select.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
+import DestructiveConfirmModal from '@/components/common/DestructiveConfirmModal.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -619,35 +632,49 @@ const loadStats = async () => {
   }
 };
 
+// 面板内快速切换客户时，旧客户的迟到响应会覆盖新客户的数据——
+// 每类懒加载用请求序号 + customer.id 双重校验丢弃过期结果
+let ordersRequestId = 0;
 const loadOrders = async () => {
   if (!props.customer?.id) return;
+  const requestId = ++ordersRequestId;
+  const customerId = props.customer.id;
   loadingOrders.value = true;
   try {
-    const res = await authFetch(API.MANAGE_CUSTOMER_ORDERS(props.customer.id));
+    const res = await authFetch(API.MANAGE_CUSTOMER_ORDERS(customerId));
     const result = await res.json();
+    if (requestId !== ordersRequestId || props.customer?.id !== customerId) return;
     if (result.success) {
       orders.value = result.data;
     }
   } catch (_e) {
     addToast({ message: t('common.loadFailed'), type: 'error' });
   } finally {
-    loadingOrders.value = false;
+    if (requestId === ordersRequestId) {
+      loadingOrders.value = false;
+    }
   }
 };
 
+let tagsRequestId = 0;
 const loadTags = async () => {
   if (!props.customer?.id) return;
+  const requestId = ++tagsRequestId;
+  const customerId = props.customer.id;
   loadingTags.value = true;
   try {
-    const res = await authFetch(API.MANAGE_CUSTOMER_TAGS(props.customer.id));
+    const res = await authFetch(API.MANAGE_CUSTOMER_TAGS(customerId));
     const result = await res.json();
+    if (requestId !== tagsRequestId || props.customer?.id !== customerId) return;
     if (result.success) {
       detailTags.value = result.data || [];
     }
   } catch (_e) {
     // 静默失败
   } finally {
-    loadingTags.value = false;
+    if (requestId === tagsRequestId) {
+      loadingTags.value = false;
+    }
   }
 };
 
@@ -676,12 +703,16 @@ const getCommTypeInfo = (type) => {
   return commTypeOptions.value.find((o) => o.value === type) || commTypeOptions.value[0];
 };
 
+let communicationsRequestId = 0;
 const loadCommunications = async () => {
   if (!props.customer?.id) return;
+  const requestId = ++communicationsRequestId;
+  const customerId = props.customer.id;
   loadingCommunications.value = true;
   try {
-    const res = await authFetch(API.MANAGE_CUSTOMER_COMMUNICATIONS(props.customer.id));
+    const res = await authFetch(API.MANAGE_CUSTOMER_COMMUNICATIONS(customerId));
     const result = await res.json();
+    if (requestId !== communicationsRequestId || props.customer?.id !== customerId) return;
     if (result.success) {
       communications.value = result.data || [];
       commTotal.value = result.pagination?.total || 0;
@@ -689,7 +720,9 @@ const loadCommunications = async () => {
   } catch (_e) {
     addToast({ message: t('common.loadFailed'), type: 'error' });
   } finally {
-    loadingCommunications.value = false;
+    if (requestId === communicationsRequestId) {
+      loadingCommunications.value = false;
+    }
   }
 };
 
@@ -718,22 +751,31 @@ const handleAddCommunication = async () => {
   }
 };
 
-const handleDeleteCommunication = async (commId) => {
-  try {
-    const res = await authFetch(API.MANAGE_CUSTOMER_COMMUNICATION(props.customer.id, commId), {
-      method: 'DELETE',
-    });
-    const result = await res.json();
-    if (result.success) {
-      communications.value = communications.value.filter((c) => c.id !== commId);
-      commTotal.value--;
-      addToast({ message: t('common.deleteSuccess'), type: 'success' });
-    } else {
-      addToast({ message: result.message || t('common.operationFailed'), type: 'error' });
-    }
-  } catch (_e) {
-    addToast({ message: t('common.networkError'), type: 'error' });
-  }
+// 沟通记录为永久删除，与其他删除操作一致走确认弹窗
+const handleDeleteCommunication = (commId) => {
+  askConfirm({
+    title: t('common.delete'),
+    message: t('customer.detail.deleteCommunicationConfirm'),
+    type: 'danger',
+    onConfirm: async () => {
+      try {
+        const res = await authFetch(
+          API.MANAGE_CUSTOMER_COMMUNICATION(props.customer.id, commId),
+          { method: 'DELETE' }
+        );
+        const result = await res.json();
+        if (result.success) {
+          communications.value = communications.value.filter((c) => c.id !== commId);
+          commTotal.value--;
+          addToast({ message: t('common.deleteSuccess'), type: 'success' });
+        } else {
+          addToast({ message: result.error || result.message || t('common.operationFailed'), type: 'error' });
+        }
+      } catch (_e) {
+        addToast({ message: t('common.networkError'), type: 'error' });
+      }
+    },
+  });
 };
 
 const handleAddTag = async () => {
@@ -772,6 +814,12 @@ const handleAddSuggestedTag = async (tagName) => {
     if (result.success) {
       await loadTags();
       emit('refresh');
+    } else {
+      // 失败必须可感知，静默会让用户以为标签已添加
+      addToast({
+        message: result.error || result.message || t('common.operationFailed'),
+        type: 'error',
+      });
     }
   } catch (_e) {
     addToast({ message: t('common.networkError'), type: 'error' });
@@ -795,13 +843,24 @@ const handleRemoveTag = async (tagName) => {
   }
 };
 
+// 客户删除不可逆且级联其数据，升级为输入名称确认的
+// DestructiveConfirmModal（与订单/商品删除同一强度）
+const showDeleteModal = ref(false);
+const deletingCustomer = ref(false);
+
 const handleDelete = () => {
-  askConfirm({
-    title: t('common.delete'),
-    message: t('customer.manage.deleteConfirm'),
-    type: 'danger',
-    onConfirm: confirmDelete,
-  });
+  showDeleteModal.value = true;
+};
+
+const confirmDeleteCustomer = async () => {
+  if (deletingCustomer.value) return;
+  deletingCustomer.value = true;
+  try {
+    await confirmDelete();
+    showDeleteModal.value = false;
+  } finally {
+    deletingCustomer.value = false;
+  }
 };
 
 const confirmDelete = async () => {

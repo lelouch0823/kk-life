@@ -143,7 +143,8 @@ export default {
     import: 'Import',
     export: 'Export',
     delete_confirm_message:
-      'Are you sure you want to delete this product? This action is irreversible.',
+      'Are you sure you want to delete this product? This action is irreversible and removes its variants and images.',
+    type_name_to_confirm: 'Type the product name "{name}" to confirm deletion',
     activate: 'Activate',
     archive: 'Archive',
     status_change_title: 'Status Change',
@@ -378,6 +379,8 @@ export default {
     download: 'Download File',
   },
   categoryTree: {
+    expand: 'Expand subcategories',
+    collapse: 'Collapse subcategories',
     title: 'Categories',
     add: 'Add Category',
     add_child: 'Add Subcategory',

@@ -136,6 +136,10 @@ export default {
   // 详情页
   detail: {
     title: '订单详情',
+    edit: {
+      // 编辑弹窗内直接改状态只允许顺序流转；越级/强制迁移走 OrderStatusChanger
+      invalidStatusTransition: '状态迁移不被允许，请使用列表内的状态切换',
+    },
     originalInfo: '原始信息',
     currentInfo: '当前信息',
     timeline: '操作记录',
@@ -269,6 +273,8 @@ export default {
     editReasonPlaceholder: '请填写修改原因（必填）',
     editReasonRequired: '修改信息时必须填写理由',
     saveChanges: '保存修改',
+    unsavedTitle: '有未保存的更改',
+    unsavedMessage: '订单修改尚未保存，关闭后将丢失这些更改。确定要离开吗？',
     statusNote: '状态备注',
     statusNotePlaceholder: '如：预计3天后到达门店',
     confirmStatusChange: '确认变更',
@@ -396,6 +402,7 @@ export default {
     totalPaid: '已付金额',
     outstanding: '待付金额',
     noPayments: '暂无付款记录',
+    loadFailed: '付款记录加载失败',
     outstandingWarning: '该订单尚有未付款项',
     amountExceeded: '付款金额超过订单剩余未付金额',
   },
@@ -413,6 +420,7 @@ export default {
       '61-90': '61-90天',
       '90+': '90天以上',
     },
+    paidShort: '已收 {amount}',
     topDebtors: '欠款客户排行',
     customer: '客户',
     company: '公司',
@@ -444,6 +452,7 @@ export default {
       initialUpload: '新建订单附件',
     },
     viewAll: '查看全部 {count} 条记录',
+    salespersonRole: '销售员',
     collapse: '收起',
   },
 
@@ -490,6 +499,9 @@ export default {
   // F5：列表达到上限后最早条目被移出时的提示
   listTruncatedHint: '已达列表显示上限，更早的订单请使用搜索定位',
   print: {
+    print: {
+      partialDetailLoaded: '有 {count} 个订单详情获取失败，仅打印其余订单',
+    },
     title: '订单打印',
     orderList: '订单列表',
     printTime: '打印时间',

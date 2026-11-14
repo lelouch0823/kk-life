@@ -1,5 +1,7 @@
 // 登录/认证
 export default {
+  showPassword: '显示密码',
+  hidePassword: '隐藏密码',
   loginTitle: '登录',
   welcome: '欢迎回来',
   subtitle: '登录以管理您的图片和文件',
@@ -19,4 +21,5 @@ export default {
   passwordAccessPlaceholder: '请输入访问密码',
   preparingWorkspace: '正在为您准备工作台...',
   verifying: '正在验证身份...',
+  turnstileLoadFailed: '人机验证加载失败，可直接尝试登录；若登录失败，请检查网络后刷新页面重试',
 };

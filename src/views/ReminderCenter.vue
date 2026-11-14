@@ -49,7 +49,33 @@
         </div>
       </div>
 
-      <div v-if="notificationsList.length === 0 && !isLoading">
+      <!-- 加载失败：错误态 + 重试，不与"没有提醒"的空状态混淆 -->
+      <div
+        v-if="!isPermissionDenied && loadErrorValue && notificationsList.length === 0"
+        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
+      >
+        <EmptyState
+          icon="exclamation-triangle"
+          :title="t('common.error.network_error')"
+          :description="loadErrorValue"
+        >
+          <template #action>
+            <AppButton
+              variant="secondary"
+              :text="t('common.action.retry')"
+              :disabled="isLoading"
+              @click="fetchNotifications"
+            />
+          </template>
+        </EmptyState>
+      </div>
+
+      <!-- 加载中骨架：首次进入时给出结构化占位，避免一片空白 -->
+      <div v-else-if="isLoading && notificationsList.length === 0" class="space-y-3">
+        <Skeleton v-for="i in 4" :key="i" class="h-24 rounded-2xl" />
+      </div>
+
+      <div v-else-if="notificationsList.length === 0">
         <EmptyState
           :title="t('reminders.emptyTitle', '当前没有待处理提醒')"
           :description="t('reminders.emptyDesc', '新的订单、通知或异常事件会在这里集中展示。')"
@@ -95,13 +121,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, unref } from 'vue';
+import { computed, onMounted, onActivated, unref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useNotifications } from '@/composables/useNotifications';
 import AppButton from '@/components/ui/AppButton.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
+import Skeleton from '@/components/ui/Skeleton.vue';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import { formatDate } from '@/utils/formatters';
 
@@ -110,6 +137,7 @@ const {
   notifications,
   unreadCount,
   loading,
+  loadError,
   permissionDenied,
   permissionDeniedReason,
   fetchNotifications,
@@ -121,11 +149,17 @@ const {
 const notificationsList = computed(() => unref(notifications) || []);
 const unreadCountValue = computed(() => Number(unref(unreadCount) || 0));
 const isLoading = computed(() => Boolean(unref(loading)));
+const loadErrorValue = computed(() => String(unref(loadError) || ''));
 const isPermissionDenied = computed(() => Boolean(unref(permissionDenied)));
 const permissionReason = computed(() => String(unref(permissionDeniedReason) || ''));
 
 onMounted(() => {
   setAdminMode();
+  fetchNotifications();
+});
+
+// keep-alive 下返回页面时重拉，避免展示陈旧的提醒列表
+onActivated(() => {
   fetchNotifications();
 });
 </script>

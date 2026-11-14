@@ -105,6 +105,7 @@ export default {
   },
 
   toast: {
+    unboundSkipped: '{count} orders without a bound product/variant were skipped',
     createdWithoutItems: 'Purchase order created, but adding items failed. Check the details and continue',
     quantityRuleViolation: '{name} quantity violates the ordering rule; suggested quantity {suggested}',
     noBindableSuggestionOrders: 'No bindable orders for the selected suggestion. Create one manually or wait for new confirmed orders.',

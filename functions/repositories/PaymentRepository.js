@@ -459,16 +459,32 @@ export class PaymentRepository {
            COALESCE(SUM(CASE WHEN o.created_at >= ? THEN paid.total_paid ELSE 0 END), 0) AS paid_0_30,
            COALESCE(SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN paid.total_paid ELSE 0 END), 0) AS paid_31_60,
            COALESCE(SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN paid.total_paid ELSE 0 END), 0) AS paid_61_90,
-           COALESCE(SUM(CASE WHEN o.created_at < ? THEN paid.total_paid ELSE 0 END), 0) AS paid_90_plus
+           COALESCE(SUM(CASE WHEN o.created_at < ? THEN paid.total_paid ELSE 0 END), 0) AS paid_90_plus,
+           COALESCE(SUM(CASE WHEN o.created_at >= ? THEN amt.order_amount ELSE 0 END), 0) AS amount_0_30,
+           COALESCE(SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN amt.order_amount ELSE 0 END), 0) AS amount_31_60,
+           COALESCE(SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN amt.order_amount ELSE 0 END), 0) AS amount_61_90,
+           COALESCE(SUM(CASE WHEN o.created_at < ? THEN amt.order_amount ELSE 0 END), 0) AS amount_90_plus
          FROM orders o
          LEFT JOIN (
            SELECT order_id, SUM(amount) AS total_paid
            FROM payments
            GROUP BY order_id
          ) paid ON paid.order_id = o.id
+         LEFT JOIN (
+           SELECT ol.order_id AS order_id, SUM(${ORDER_LINE_NET_AMOUNT_SQL}) AS order_amount
+           FROM order_lines ol
+           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
+           GROUP BY ol.order_id
+         ) amt ON amt.order_id = o.id
          ${whereClause}`
       )
       .bind(
+        nowTimestamp - 30 * dayMs,
+        nowTimestamp - 60 * dayMs,
+        nowTimestamp - 30 * dayMs,
+        nowTimestamp - 90 * dayMs,
+        nowTimestamp - 60 * dayMs,
+        nowTimestamp - 90 * dayMs,
         nowTimestamp - 30 * dayMs,
         nowTimestamp - 60 * dayMs,
         nowTimestamp - 30 * dayMs,
@@ -486,10 +502,34 @@ export class PaymentRepository {
       .first();
 
     return [
-      { label: '0-30', orderCount: row?.count_0_30 ?? 0, totalPaid: row?.paid_0_30 ?? 0 },
-      { label: '31-60', orderCount: row?.count_31_60 ?? 0, totalPaid: row?.paid_31_60 ?? 0 },
-      { label: '61-90', orderCount: row?.count_61_90 ?? 0, totalPaid: row?.paid_61_90 ?? 0 },
-      { label: '90+', orderCount: row?.count_90_plus ?? 0, totalPaid: row?.paid_90_plus ?? 0 },
+      {
+        label: '0-30',
+        orderCount: row?.count_0_30 ?? 0,
+        totalPaid: row?.paid_0_30 ?? 0,
+        totalAmount: row?.amount_0_30 ?? 0,
+        outstanding: (row?.amount_0_30 ?? 0) - (row?.paid_0_30 ?? 0),
+      },
+      {
+        label: '31-60',
+        orderCount: row?.count_31_60 ?? 0,
+        totalPaid: row?.paid_31_60 ?? 0,
+        totalAmount: row?.amount_31_60 ?? 0,
+        outstanding: (row?.amount_31_60 ?? 0) - (row?.paid_31_60 ?? 0),
+      },
+      {
+        label: '61-90',
+        orderCount: row?.count_61_90 ?? 0,
+        totalPaid: row?.paid_61_90 ?? 0,
+        totalAmount: row?.amount_61_90 ?? 0,
+        outstanding: (row?.amount_61_90 ?? 0) - (row?.paid_61_90 ?? 0),
+      },
+      {
+        label: '90+',
+        orderCount: row?.count_90_plus ?? 0,
+        totalPaid: row?.paid_90_plus ?? 0,
+        totalAmount: row?.amount_90_plus ?? 0,
+        outstanding: (row?.amount_90_plus ?? 0) - (row?.paid_90_plus ?? 0),
+      },
     ];
   }
 

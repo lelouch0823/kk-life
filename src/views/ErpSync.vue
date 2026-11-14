@@ -15,6 +15,22 @@
         <Skeleton v-for="i in 3" :key="i" class="h-28 rounded-2xl" />
       </div>
 
+      <!-- 加载失败：错误态 + 重试，不与空状态混淆 -->
+      <div
+        v-else-if="loadError"
+        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
+      >
+        <EmptyState
+          icon="cloud-arrow-up"
+          :title="t('common.error.network_error')"
+          :description="loadError"
+        >
+          <template #action>
+            <AppButton variant="secondary" :text="t('common.action.retry')" @click="loadConnections" />
+          </template>
+        </EmptyState>
+      </div>
+
       <!-- 空状态 -->
       <div
         v-else-if="connections.length === 0"
@@ -89,12 +105,22 @@
                 </template>
                 {{ t('erpSync.actions.sync') }}
               </AppButton>
-              <AppButton variant="outline" size="sm" @click="openEditModal(conn)">
+              <AppButton
+                variant="outline"
+                size="sm"
+                :aria-label="t('erpSync.actions.edit')"
+                @click="openEditModal(conn)"
+              >
                 <template #icon-left>
                   <AppIcon name="pencil" class="size-4" />
                 </template>
               </AppButton>
-              <AppButton variant="outline" size="sm" @click="viewLogs(conn.id)">
+              <AppButton
+                variant="outline"
+                size="sm"
+                :aria-label="t('erpSync.actions.viewLogs')"
+                @click="viewLogs(conn.id)"
+              >
                 <template #icon-left>
                   <AppIcon name="document-text" class="size-4" />
                 </template>
@@ -103,6 +129,7 @@
                 variant="outline"
                 size="sm"
                 class="text-danger"
+                :aria-label="t('erpSync.actions.delete')"
                 @click="deleteConnection(conn.id)"
               >
                 <template #icon-left>
@@ -309,6 +336,8 @@ const { authFetchJson } = useAuth();
 
 const connections = ref([]);
 const loading = ref(true);
+// 加载失败信息：非空时渲染错误态 + 重试，而非误显示为"还没有连接"的空状态
+const loadError = ref('');
 const syncingId = ref(null);
 const stats = ref({});
 const logs = ref([]);
@@ -373,7 +402,9 @@ function openEditModal(conn) {
     adapterType: conn.adapterType,
     baseUrl: conn.baseUrl,
     authType: conn.authType,
-    credentials: { apiKey: '', username: '', password: '', ...conn.credentials },
+    // 不回填 credentials：列表接口不应（也通常不会）返回密钥，
+    // 展开 conn.credentials 会把任何脱敏/回显值原样填进表单
+    credentials: { apiKey: '', username: '', password: '' },
     syncDirection: conn.syncDirection,
   };
   showFormModal.value = true;
@@ -381,6 +412,7 @@ function openEditModal(conn) {
 
 async function loadConnections() {
   loading.value = true;
+  loadError.value = '';
   try {
     const data = await authFetchJson('/api/manage/erp-sync/connections');
     connections.value = data.data || [];
@@ -389,7 +421,7 @@ async function loadConnections() {
       loadStats(conn.id);
     }
   } catch (err) {
-    addToast({ type: 'error', message: err.message });
+    loadError.value = err?.message || t('common.text.load_failed');
   } finally {
     loading.value = false;
   }

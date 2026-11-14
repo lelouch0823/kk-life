@@ -2,7 +2,7 @@
   <Modal
     :model-value="show"
     size="md"
-    :title="t('spaceManager.selectSalespersons') || '选择销售员'"
+    :title="t('spaceManager.selectSalespersons')"
     body-class="!p-0"
     @update:model-value="$emit('update:show', $event)"
     @close="$emit('close')"
@@ -34,7 +34,7 @@
           class="flex h-32 flex-col items-center justify-center py-8 text-(--text-muted)"
         >
           <AppIcon name="users" class="mb-2 size-8 opacity-50" />
-          <span class="text-sm">{{ t('salesperson.noAvailable') || '暂无销售员信息' }}</span>
+          <span class="text-sm">{{ t('salesperson.noAvailable') }}</span>
         </div>
 
         <!-- 数据列表 -->
@@ -96,18 +96,18 @@
     <template #footer>
       <ActionBar class="w-full border-none bg-transparent px-0 py-0 shadow-none">
         <div class="text-sm text-(--text-secondary)">
-          {{ t('common.selected') || '已选' }}:
+          {{ t('common.selected') }}:
           <span class="text-primary font-semibold">{{ localSelectedIds.length }}</span>
         </div>
         <div class="flex gap-3">
           <AppButton
             variant="secondary"
-            :text="t('common.cancel') || '取消'"
+            :text="t('common.cancel')"
             @click="handleCancel"
           />
           <AppButton
             variant="primary"
-            :text="t('common.confirm') || '确定'"
+            :text="t('common.confirm')"
             @click="handleConfirm"
           />
         </div>

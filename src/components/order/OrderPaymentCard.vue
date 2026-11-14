@@ -23,16 +23,20 @@
     <div class="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.orderAmount') }}</div>
-        <div class="text-primary mt-1 text-lg font-semibold">{{ summary.orderAmount }}</div>
+        <div class="text-primary mt-1 text-lg font-semibold">
+          {{ formatCurrency(summary.orderAmount) }}
+        </div>
       </div>
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.totalPaid') }}</div>
-        <div class="text-success mt-1 text-lg font-semibold">{{ summary.totalPaid }}</div>
+        <div class="text-success mt-1 text-lg font-semibold">
+          {{ formatCurrency(summary.totalPaid) }}
+        </div>
       </div>
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.refundable') }}</div>
         <div class="text-primary mt-1 text-lg font-semibold">
-          {{ Math.max(summary.paid - summary.refunded, 0) }}
+          {{ formatCurrency(Math.round((Number(summary.paid) - Number(summary.refunded)) * 100) / 100) }}
         </div>
       </div>
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
@@ -41,7 +45,7 @@
           class="mt-1 text-lg font-semibold"
           :class="summary.outstanding > 0 ? 'text-danger' : 'text-success'"
         >
-          {{ summary.outstanding }}
+          {{ formatCurrency(summary.outstanding) }}
         </div>
       </div>
     </div>
@@ -146,7 +150,7 @@
               class="font-medium"
               :class="payment.type === 'refund' || Number(payment.amount) < 0 ? 'text-danger' : 'text-primary'"
             >
-              {{ payment.amount }}
+              {{ formatCurrency(payment.amount) }}
             </span>
             <span
               v-if="payment.type === 'refund' || Number(payment.amount) < 0"
@@ -175,6 +179,17 @@
           {{ t('common.delete') }}
         </AppButton>
       </div>
+    </div>
+
+    <!-- 加载失败：必须与"暂无付款"区分，否则用户会重复录款 -->
+    <div
+      v-else-if="loadFailed"
+      class="flex items-center justify-between rounded-lg border border-danger/30 bg-(--color-danger-bg) px-3 py-2.5"
+    >
+      <span class="text-sm text-(--color-danger-text)">
+        {{ t('order.payment.loadFailed', '付款记录加载失败') }}
+      </span>
+      <AppButton variant="ghost" size="sm" :text="t('common.retry')" @click="loadPayments" />
     </div>
 
     <!-- 空状态 -->
@@ -208,7 +223,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import Select from '@/components/ui/Select.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
-import { formatDate } from '@/utils/formatters';
+import { formatDate, formatCurrency } from '@/utils/formatters';
 import { formatReadableLabel } from '@/utils/event-display';
 import { useConfirmDialog } from '@/composables/useConfirmDialog';
 
@@ -222,8 +237,17 @@ const emit = defineEmits(['payment-changed']);
 
 const { t } = useI18n();
 
-const { payments, summary, loading, adding, loadPayments, addPayment, refundPayment, deletePayment } =
-  usePayments(computed(() => props.orderId));
+const {
+  payments,
+  summary,
+  loading,
+  adding,
+  loadFailed,
+  loadPayments,
+  addPayment,
+  refundPayment,
+  deletePayment,
+} = usePayments(computed(() => props.orderId));
 
 const showAddForm = ref(false);
 const formMode = ref<'payment' | 'refund'>('payment');

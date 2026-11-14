@@ -179,20 +179,28 @@ const columns = computed(() => [
   },
 ]);
 
+// 翻页竞态守卫：快速连续翻页时丢弃过期响应
+let sharesRequestId = 0;
 const fetchShares = async () => {
+  const requestId = ++sharesRequestId;
   loading.value = true;
   try {
     const res = await authFetchJson(`${API.SHARES}?page=${page.value}&limit=20`);
 
+    if (requestId !== sharesRequestId) return;
     if (res.success) {
       shares.value = res.data;
-      total.value = res.pagination.total;
-      totalPages.value = res.pagination.totalPages;
+      total.value = res.pagination?.total ?? 0;
+      totalPages.value = res.pagination?.totalPages ?? 1;
     }
   } catch (_e) {
-    error(t('common.loadFailed'));
+    if (requestId === sharesRequestId) {
+      error(t('common.loadFailed'));
+    }
   } finally {
-    loading.value = false;
+    if (requestId === sharesRequestId) {
+      loading.value = false;
+    }
   }
 };
 

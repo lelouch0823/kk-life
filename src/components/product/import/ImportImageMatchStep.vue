@@ -17,7 +17,9 @@
 
     <!-- Dropzone -->
     <div
-      class="relative flex min-h-[180px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 transition-colors"
+      role="button"
+      tabindex="0"
+      class="relative flex min-h-[180px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
       :class="
         isDragOver
           ? 'border-primary bg-primary/10'
@@ -27,6 +29,8 @@
       @dragleave.prevent="isDragOver = false"
       @drop.prevent="handleDrop"
       @click="$refs.imageUploadInput.click()"
+      @keydown.enter.prevent="$refs.imageUploadInput.click()"
+      @keydown.space.prevent="$refs.imageUploadInput.click()"
     >
       <input
         ref="imageUploadInput"

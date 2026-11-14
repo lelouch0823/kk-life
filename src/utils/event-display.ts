@@ -3,88 +3,18 @@ type DisplayRow = {
   value: string;
 };
 
-const DOMAIN_EVENT_LABELS: Record<string, string> = {
-  admin_notification_created: '管理员通知已创建',
-  file_uploaded: '文件已上传',
-  inventory_received: '库存已入库',
-  inventory_receipt_reversed: '库存收货已冲销',
-  order_comment_created_by_admin: '管理员新增订单留言',
-  order_created_by_admin: '管理员创建订单',
-  order_deadline_reminder_due: '订单交期提醒',
-  order_deleted_by_admin: '管理员删除订单',
-  order_delivery_confirmed: '订单交付已确认',
-  order_pending_reminder_due: '待处理订单提醒',
-  order_procurement_progressed: '预定单采购进度已推进',
-  order_procurement_reversed: '预定单采购进度已回退',
-  order_read_by_admin: '管理员查看订单',
-  order_status_changed_by_admin: '管理员变更订单状态',
-  purchase_order_cost_allocated: '采购成本已分摊',
-  purchase_order_created: '采购单已创建',
-  purchase_order_created_from_orders: '采购单已由订单创建',
-  purchase_order_item_created: '采购单明细已新增',
-  purchase_order_item_deleted: '采购单明细已删除',
-  purchase_order_item_updated: '采购单明细已更新',
-  purchase_order_status_changed: '采购单状态已变更',
-  purchase_order_updated: '采购单已更新',
-  purchase_receipt_recorded: '采购收货已登记',
-  purchase_receipt_reversed: '采购收货已冲销',
-  salesperson_created: '销售已创建',
-  salesperson_deleted: '销售已删除',
-  salesperson_token_reset: '销售访问令牌已重置',
-  salesperson_updated: '销售已更新',
-  space_created: '空间已创建',
-  space_deleted: '空间已删除',
-  space_file_reordered: '空间文件顺序已调整',
-  space_subspace_created: '子空间已创建',
-  space_updated: '空间已更新',
-  tag_assigned_to_file: '文件标签已添加',
-  tag_created: '标签已创建',
-  tag_unassigned_from_file: '文件标签已移除',
-  v1_file_updated: '文件已更新',
-  v1_folder_updated: '文件夹已更新',
-  'webhook.test': 'Webhook 测试事件',
-};
+import { useI18n } from '@/composables/useI18n';
 
-const CONSUMER_LABELS: Record<string, string> = {
-  audit: '审计',
-  cache: '缓存',
-  notification: '通知',
-  webhook: 'Webhook',
-};
+// 标签映射已迁移到 locale（eventDisplay.*）；这里保留 i18n 查询 +
+// 可读化启发式回退。READABLE_TOKEN_LABELS（AI/API/ERP 等缩写）语言无关，
+// 保留在代码内
+const { t } = useI18n();
 
-const CONSUMER_STATUS_LABELS: Record<string, string> = {
-  failed: '失败',
-  pending: '待处理',
-  processing: '处理中',
-  published: '已完成',
-  skipped: '已跳过',
-};
-
-const BACKUP_ENVIRONMENT_LABELS: Record<string, string> = {
-  development: '开发环境',
-  dev: '开发环境',
-  local: '本地环境',
-  preview: '预览环境',
-  production: '生产环境',
-  prod: '生产环境',
-  staging: '预发布环境',
-  test: '测试环境',
-};
-
-const BACKUP_RESTORE_MODE_LABELS: Record<string, string> = {
-  dry_run: '试运行恢复',
-  dryRun: '试运行恢复',
-  restore: '正式恢复',
-  execute: '正式恢复',
-  validate: '恢复校验',
-};
-
-const BACKUP_RESTORE_STATUS_LABELS: Record<string, string> = {
-  blocked: '已阻止',
-  completed: '已完成',
-  failed: '失败',
-  success: '成功',
-};
+function lookupEventLabel(key: string): string | null {
+  // 与 audit-log 同理：不能用空串 fallback 探测缺失
+  const text = t(key);
+  return text && text !== key ? text : null;
+}
 
 function isBlank(value: unknown): boolean {
   return value === null || value === undefined || value === '';
@@ -169,19 +99,22 @@ export function formatSummaryValue(value: unknown): string {
 export function formatDomainEventType(eventType: unknown): string {
   const raw = String(eventType || '').trim();
   if (!raw) return '-';
-  return DOMAIN_EVENT_LABELS[raw] || formatReadableCode(raw.replace(/[-_.]?event$/i, ''), '事件');
+  return (
+    lookupEventLabel(`eventDisplay.domainEvents.${raw}`) ||
+    formatReadableCode(raw.replace(/[-_.]?event$/i, ''), t('eventDisplay.misc.eventSuffix', '事件'))
+  );
 }
 
 export function formatConsumerName(consumerName: unknown): string {
   const raw = String(consumerName || '').trim();
   if (!raw) return '-';
-  return CONSUMER_LABELS[raw] || formatReadableCode(raw);
+  return lookupEventLabel(`eventDisplay.consumers.${raw}`) || formatReadableCode(raw);
 }
 
 export function formatConsumerStatus(status: unknown): string {
   const raw = String(status || '').trim();
   if (!raw) return '-';
-  return CONSUMER_STATUS_LABELS[raw] || formatReadableCode(raw);
+  return lookupEventLabel(`eventDisplay.consumerStatuses.${raw}`) || formatReadableCode(raw);
 }
 
 export function formatConsumerJobLabel(job: Record<string, unknown> = {}): string {
@@ -191,19 +124,19 @@ export function formatConsumerJobLabel(job: Record<string, unknown> = {}): strin
 export function formatBackupRestoreEnvironment(environment: unknown): string {
   const raw = String(environment || '').trim();
   if (!raw) return '未知环境';
-  return BACKUP_ENVIRONMENT_LABELS[raw] || formatReadableCode(raw, '环境');
+  return lookupEventLabel(`eventDisplay.backupEnvironments.${raw}`) || formatReadableCode(raw, t('eventDisplay.misc.envSuffix', '环境'));
 }
 
 export function formatBackupRestoreMode(mode: unknown): string {
   const raw = String(mode || '').trim();
   if (!raw) return '-';
-  return BACKUP_RESTORE_MODE_LABELS[raw] || formatReadableCode(raw, '模式');
+  return lookupEventLabel(`eventDisplay.backupRestoreModes.${raw}`) || formatReadableCode(raw, t('eventDisplay.misc.modeSuffix', '模式'));
 }
 
 export function formatBackupRestoreStatus(status: unknown): string {
   const raw = String(status || '').trim();
   if (!raw) return '-';
-  return BACKUP_RESTORE_STATUS_LABELS[raw] || formatReadableCode(raw);
+  return lookupEventLabel(`eventDisplay.backupRestoreStatuses.${raw}`) || formatReadableCode(raw);
 }
 
 export function buildReplayResultSummaryRows(result: Record<string, unknown> | null = null): DisplayRow[] {

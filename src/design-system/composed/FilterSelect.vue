@@ -23,9 +23,10 @@ defineProps({
     type: Array,
     default: () => [],
   },
+  // 设计系统层不带语言：默认空串，由调用方传入本地化占位文案
   placeholder: {
     type: String,
-    default: 'Select...',
+    default: '',
   },
 });
 

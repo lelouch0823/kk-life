@@ -6,7 +6,9 @@
       :description="t('common.pageNotFoundDesc')"
     >
       <template #action>
-        <router-link to="/">
+        <!-- 该页只在已登录状态下渲染（未登录在路由守卫被送去 /login），
+             指向 dashboard 而非 /（/ 会再次被弹回登录页形成绕路） -->
+        <router-link to="/admin/dashboard">
           <AppButton variant="primary" :text="t('common.backHome')">
             <template #icon-left>
               <AppIcon name="home" class="size-4" />

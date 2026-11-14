@@ -1,5 +1,7 @@
 // Auth & Login
 export default {
+  showPassword: 'Show password',
+  hidePassword: 'Hide password',
   loginTitle: 'Login',
   welcome: 'Welcome Back',
   subtitle: 'Login to manage your images and files',
@@ -19,4 +21,6 @@ export default {
   passwordAccessPlaceholder: 'Enter access password',
   preparingWorkspace: 'Preparing your workspace...',
   verifying: 'Verifying identity...',
+  turnstileLoadFailed:
+    'Human verification failed to load. You can try signing in directly; if it fails, check your network and refresh.',
 };

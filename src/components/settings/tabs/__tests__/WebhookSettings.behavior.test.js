@@ -6,8 +6,22 @@ const mocks = vi.hoisted(() => ({
   addToast: vi.fn(),
 }));
 
+const EVENT_DISPLAY_LABELS = {
+  'eventDisplay.domainEvents.purchase_receipt_recorded': '采购收货已登记',
+  'eventDisplay.domainEvents.file_uploaded': '文件已上传',
+  'eventDisplay.domainEvents.purchase_order_created': '采购单已创建',
+  'eventDisplay.consumers.webhook': 'Webhook',
+  'eventDisplay.consumers.notification': '通知',
+  'eventDisplay.consumerStatuses.published': '已完成',
+  'eventDisplay.consumerStatuses.failed': '失败',
+  'eventDisplay.backupRestoreStatuses.completed': '已完成',
+  'eventDisplay.misc.eventSuffix': '事件',
+};
+
 vi.mock('@/composables/useI18n', () => ({
-  useI18n: () => ({ t: (key, fallback) => fallback || key }),
+  useI18n: () => ({
+    t: (key, fallback) => EVENT_DISPLAY_LABELS[key] ?? fallback ?? key,
+  }),
 }));
 
 vi.mock('@/composables/useToast', () => ({

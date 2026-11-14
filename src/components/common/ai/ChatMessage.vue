@@ -25,7 +25,7 @@
             <img
               v-else-if="part.type === 'image_url' && part.image_url?.url"
               :src="part.image_url.url"
-              alt="User attached image"
+              :alt="t('ai.attachedImage')"
               class="max-h-48 max-w-full rounded-lg border border-(--text-inverse)/30 object-contain shadow-sm"
             />
           </template>

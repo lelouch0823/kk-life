@@ -1,5 +1,6 @@
 // Command Palette
 export default {
+  title: 'Command Palette',
   placeholder: 'Search commands, pages, files...',
   noResults: 'No matching results',
   noResultsDesc: 'Try different keywords',

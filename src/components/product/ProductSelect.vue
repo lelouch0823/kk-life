@@ -175,7 +175,7 @@ const placeholderText = computed(() => {
   if (props.placeholder) return props.placeholder;
   return isSalesMode.value
     ? t('order.binding.salesSearchPlaceholder')
-    : t('product.filters.search_placeholder') || 'Search products...';
+    : t('product.filters.search_placeholder');
 });
 
 const handleSearch = async (query) => {

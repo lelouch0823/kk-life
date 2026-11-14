@@ -15,9 +15,14 @@
       <div ref="scrollContainerRef" class="relative flex-1 overflow-y-auto p-4 sm:p-6">
         <AppErrorBoundary @back="$router.push('/admin/dashboard')">
           <router-view v-slot="{ Component, route }">
+            <!-- key 必须用 path 而非 fullPath：本项目大量页面以 query
+                 驱动状态（OrderManager ?salesperson/?id、SpaceManager ?id、
+                 ProductManager ?edit 等，均有各自的 watch/immediate 消费）。
+                 用 fullPath 会导致任意 query 增删整页重建——列表重拉、
+                 滚动丢失、keep-alive 缓存被 query 变体挤爆 -->
             <transition name="slide-up" mode="out-in">
               <keep-alive :max="10">
-                <component :is="Component" :key="route.fullPath" />
+                <component :is="Component" :key="route.path" />
               </keep-alive>
             </transition>
           </router-view>

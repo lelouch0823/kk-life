@@ -1,61 +1,27 @@
 <template>
-  <Teleport to="body">
-    <Transition
-      enter-active-class="transition duration-200 ease-out"
-      enter-from-class="opacity-0 scale-95"
-      enter-to-class="opacity-100 scale-100"
-      leave-active-class="transition duration-150 ease-in"
-      leave-from-class="opacity-100 scale-100"
-      leave-to-class="opacity-0 scale-95"
-    >
-      <div
-        v-if="modelValue"
-        class="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-8"
-        @keydown.esc="$emit('update:modelValue', false)"
-      >
-        <div
-          class="absolute inset-0 bg-(--color-overlay-dim) backdrop-blur-sm transition-opacity"
-          @click="$emit('update:modelValue', false)"
-        ></div>
-        <AppCard
-          padding="p-0"
-          role="dialog"
-          aria-modal="true"
-          :aria-label="t('product.create.variants.image_upload', 'Product Variant Image Upload')"
-          class="relative z-10 flex h-[85vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl shadow-2xl"
-        >
-          <!-- Header -->
-          <div
-            class="flex items-center justify-between border-b border-(--border-color) bg-(--bg-card) px-6 py-4"
-          >
-            <div>
-              <h1 class="text-xl font-bold tracking-tight text-(--text-main)">
-                {{ t('product.create.variants.image_upload', 'Product Variant Image Upload') }}
-              </h1>
-              <p class="mt-1 text-sm text-(--text-secondary)">
-                {{
-                  t(
-                    'product.create.variants.image_manage',
-                    'Manage and organize visual assets for each SKU'
-                  )
-                }}
-              </p>
-            </div>
-            <AppButton
-              variant="ghost"
-              size="sm"
-              :aria-label="t('common.close')"
-              class="text-(--text-secondary) hover:text-(--text-main) !h-10 !w-10 !gap-0 !px-0 [&_span]:hidden"
-              @click="$emit('update:modelValue', false)"
-            >
-              <template #icon-left>
-                <AppIcon name="x-mark" class="size-6" />
-              </template>
-            </AppButton>
-          </div>
+  <!-- 统一走基础 Modal：动态 z-index（此前写死 z-50，从 ProductCreateModal
+       打开时被父弹窗 z>=100 的动态栈完全遮挡）、Esc 栈顶语义、焦点陷阱、
+       焦点归还与 body 滚动锁全部由 Modal 统一提供 -->
+  <Modal
+    :model-value="modelValue"
+    size="6xl"
+    :labelled-by="titleId"
+    body-class="!p-0 !overflow-hidden"
+    @update:model-value="$emit('update:modelValue', $event)"
+  >
+    <template #header>
+      <div>
+        <h3 :id="titleId" class="text-xl font-bold tracking-tight text-(--text-main)">
+          {{ t('product.create.variants.image_upload', 'Product Variant Image Upload') }}
+        </h3>
+        <p class="mt-1 text-sm text-(--text-secondary)">
+          {{ t('product.create.variants.image_manage', 'Manage and organize visual assets for each SKU') }}
+        </p>
+      </div>
+    </template>
 
           <!-- Main Content Area -->
-          <div class="flex flex-1 overflow-hidden">
+          <div class="flex h-[70vh] min-h-0 overflow-hidden">
             <!-- Sidebar -->
             <aside class="w-72 overflow-y-auto border-r border-(--border-color) bg-(--bg-muted)/30">
               <div class="p-4">
@@ -148,37 +114,34 @@
             </main>
           </div>
 
-          <!-- Footer -->
-          <div
-            class="flex items-center justify-between border-t border-(--border-color) bg-(--bg-card) px-6 py-4"
+    <template #footer>
+      <div class="flex w-full items-center justify-between">
+        <div class="flex items-center gap-2 text-(--text-secondary)">
+          <AppIcon name="information-circle" class="size-5" />
+          <span class="text-xs">{{
+            t('product.variants.image.auto_save', 'Changes are automatically saved to draft.')
+          }}</span>
+        </div>
+        <div class="flex gap-3">
+          <AppButton variant="ghost" @click="$emit('update:modelValue', false)">
+            {{ t('common.cancel', 'Cancel') }}
+          </AppButton>
+          <AppButton
+            class="shadow-primary/20 px-8 shadow-lg"
+            @click="$emit('update:modelValue', false)"
           >
-            <div class="flex items-center gap-2 text-(--text-secondary)">
-              <AppIcon name="information-circle" class="size-5" />
-              <span class="text-xs">{{
-                t('product.variants.image.auto_save', 'Changes are automatically saved to draft.')
-              }}</span>
-            </div>
-            <div class="flex gap-3">
-              <AppButton variant="ghost" @click="$emit('update:modelValue', false)">
-                {{ t('common.cancel', 'Cancel') }}
-              </AppButton>
-              <AppButton
-                class="shadow-primary/20 px-8 shadow-lg"
-                @click="$emit('update:modelValue', false)"
-              >
-                {{ t('common.saveChanges', 'Save Changes') }}
-              </AppButton>
-            </div>
-          </div>
-        </AppCard>
+            {{ t('common.saveChanges', 'Save Changes') }}
+          </AppButton>
+        </div>
       </div>
-    </Transition>
-  </Teleport>
+    </template>
+  </Modal>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, useId } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -186,6 +149,7 @@ import ImageUploader from '@/components/common/ImageUploader.vue';
 import { API } from '@/utils/constants';
 
 const { t } = useI18n();
+const titleId = useId();
 
 const props = defineProps({
   modelValue: Boolean,

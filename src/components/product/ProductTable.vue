@@ -177,7 +177,7 @@
           variant="ghost"
           size="sm"
           class="!h-8 !w-8 !px-0 text-primary hover:!bg-primary/10 hover:!text-primary"
-          :title="t('spaceManager.quickShare') || 'Share'"
+          :title="t('spaceManager.quickShare')"
           @click.stop="$emit('share', row)"
         >
           <AppIcon name="share" class="size-4" />
@@ -186,7 +186,7 @@
           variant="ghost"
           size="sm"
           class="!h-8 !w-8 !px-0 text-(--text-muted) hover:!bg-info-bg hover:!text-info"
-          :title="t('common.edit') || 'Edit'"
+          :title="t('common.edit')"
           @click.stop="$emit('edit', row)"
         >
           <AppIcon name="pencil-square" class="size-4" />
@@ -195,7 +195,7 @@
           variant="ghost"
           size="sm"
           class="!h-8 !w-8 !px-0 text-(--text-muted) hover:!bg-danger-bg hover:!text-danger"
-          :title="t('common.delete') || 'Delete'"
+          :title="t('common.delete')"
           @click.stop="$emit('delete', row)"
         >
           <AppIcon name="trash" class="size-4" />

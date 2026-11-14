@@ -52,7 +52,7 @@
           <!-- 拖拽把手：按下时才激活整卡 draggable，避免干扰输入框文本选择 -->
           <div
             class="mt-2 mr-3 flex shrink-0 cursor-grab text-(--text-muted) transition-colors hover:text-(--text-secondary) active:cursor-grabbing sm:mr-4"
-            :aria-label="t('product.form.dragToReorder', '拖拽排序')"
+            :aria-label="t('product.dragToReorder')"
             role="button"
             tabindex="0"
             @mousedown="draggingEnabledIdx = idx"

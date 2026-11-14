@@ -1,8 +1,10 @@
 // 文件管理
 export default {
+  moreActions: '更多操作',
   preview: '预览',
 
   selectFolder: '选择文件夹 {name}',
+  openFolder: '打开文件夹 {name}',
   title: '文件管理',
   permissionDenied: '文件管理权限不足',
   permissionDeniedDesc: '当前账号没有文件管理读取权限，请联系管理员分配 files:read。',

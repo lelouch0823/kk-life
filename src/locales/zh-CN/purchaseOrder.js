@@ -110,6 +110,7 @@ export default {
 
   // 提示
   toast: {
+    unboundSkipped: '{count} 个订单未绑定商品规格，已跳过',
     createdWithoutItems: '采购单已创建，但明细添加失败，请检查详情后继续处理',
     quantityRuleViolation: '{name} 数量不满足规则，建议数量 {suggested}',
     noBindableSuggestionOrders: '所选建议暂无可绑定订单，请改为手动建单或等待新的已确认订单。',

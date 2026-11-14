@@ -1,6 +1,6 @@
 <template>
   <div class="text-(--text-main)">
-    <DashboardShell :title="t('stats.statusOverview')" :description="t('ai.subtitle')">
+    <DashboardShell :title="t('stats.statusOverview')" :description="t('stats.subtitle')">
       <template #actions>
         <AppButton
           variant="outline"
@@ -171,6 +171,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onActivated, onDeactivated, nextTick, onUnmounted } from 'vue';
+import { useChartTheme } from '@/composables/useChartTheme';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
@@ -247,7 +248,13 @@ const chartRefs = {
 };
 
 const createCharts = () => {
-  createAllCharts(stats.value, chartRefs, t);
+  try {
+    createAllCharts(stats.value, chartRefs, t);
+  } catch (chartErr) {
+    // setTimeout 回调与主题 Observer 回调都在 try/catch 之外执行，
+    // 单张图表异常不能以未捕获异常的形式打断整个页面
+    console.warn('Charts failed to render:', chartErr);
+  }
 };
 
 const loadStats = async () => {
@@ -256,7 +263,8 @@ const loadStats = async () => {
   errorCode.value = null;
   try {
     const response = await authFetch(API.STATS);
-    if (!response.ok) throw new Error('API Request Failed');
+    // authFetch 对非 2xx 已抛 AppError；这里兜底仅防后端返回异常成功响应
+    if (!response.ok) throw new Error(t('common.error.requestFailed', '请求失败'));
 
     const json = await response.json();
     stats.value = json.data || json;
@@ -288,7 +296,11 @@ const loadStats = async () => {
 // MutationObserver 若只挂在 onUnmounted 上，切走后仍会在后台每 5 分钟
 // 打重统计接口。改为 onActivated/onDeactivated 成对启停。
 let pollTimer = null;
-let themeObserver = null;
+// 深/浅色切换 → 重建图表配色（与 Dashboard 共用 useChartTheme）
+const chartThemeWatcher = useChartTheme(() => {
+  configureChartDefaults();
+  createCharts();
+});
 
 const startBackgroundJobs = () => {
   if (pollTimer) return;
@@ -299,17 +311,7 @@ const startBackgroundJobs = () => {
     }
   }, 300000);
 
-  if (typeof window !== 'undefined' && !themeObserver) {
-    themeObserver = new MutationObserver((mutations) => {
-      mutations.forEach((mutation) => {
-        if (mutation.attributeName === 'class') {
-          configureChartDefaults();
-          createCharts();
-        }
-      });
-    });
-    themeObserver.observe(document.documentElement, { attributes: true });
-  }
+  chartThemeWatcher.start();
 };
 
 const stopBackgroundJobs = () => {
@@ -317,10 +319,7 @@ const stopBackgroundJobs = () => {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  if (themeObserver) {
-    themeObserver.disconnect();
-    themeObserver = null;
-  }
+  chartThemeWatcher.stop();
 };
 
 onMounted(() => {

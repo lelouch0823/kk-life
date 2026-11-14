@@ -28,7 +28,8 @@ describe('ChatMessage user multimodal rendering', () => {
     });
 
     expect(wrapper.text()).toContain('Analyze this image');
-    expect(wrapper.find('img[alt="User attached image"]').exists()).toBe(true);
+    // 附件图片 alt 已走 i18n（mock 的 t 对未知 key 返回 key 本身）
+    expect(wrapper.find('img[alt="ai.attachedImage"]').exists()).toBe(true);
   });
 
   it('renders unknown tool names as readable labels instead of raw function names', () => {

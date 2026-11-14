@@ -22,7 +22,9 @@
 
     --text-main: var(--color-gray-900);
     --text-secondary: var(--color-gray-500);
-    --text-muted: var(--color-gray-400);
+    /* gray-400 (#a8a29e) 在浅底上仅 2.5:1（WCAG AA 需 4.5:1），
+       提到 gray-500（4.8:1）保证时间戳/hint 等小字可读 */
+    --text-muted: var(--color-gray-500);
     --text-inverse: #ffffff;
 
     --color-overlay-blur: rgba(0, 0, 0, 0.5);

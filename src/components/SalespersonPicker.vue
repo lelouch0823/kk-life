@@ -38,7 +38,7 @@
       <span class="text-secondary">{{ placeholder || t('salesperson.selectPlaceholder') }}</span>
       <span class="text-primary flex items-center gap-2 text-xs font-medium">
         <AppIcon name="plus" class="size-4" />
-        {{ t('spaceManager.select') || '选择' }}
+        {{ t('spaceManager.select') }}
       </span>
     </AppButton>
 

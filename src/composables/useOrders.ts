@@ -109,20 +109,14 @@ interface Salesperson {
   store: string;
 }
 
-/** 状态筛选项 */
-interface StatusOption {
-  value: string;
-  label: string;
-}
-
 /** 订单列表 API 响应 */
 interface OrderListResponse {
   success: boolean;
   data: OrderListItem[];
   salespersons?: Salesperson[];
-  statuses?: StatusOption[];
-  procurementStatuses?: StatusOption[];
-  deliveryStatuses?: StatusOption[];
+  statuses?: string[];
+  procurementStatuses?: string[];
+  deliveryStatuses?: string[];
   pagination?: { page: number; limit: number; total: number; totalPages: number };
   message?: string;
 }
@@ -142,12 +136,15 @@ const sharedSalesResource = useResource<OrderListItem>('/api/sales/__shared__/or
   cache: false,
 });
 const salespersons = ref<Salesperson[]>([]);
-const statuses = ref<StatusOption[]>([]);
+// 后端 list 路由返回的是 ORDER_FILTER_STATUSES / ORDER_PROCUREMENT_STATUSES /
+// ORDER_DELIVERY_STATUSES 纯字符串数组（此前误标为 {value,label} 对象数组，
+// 导致 OrderBatchActions 按对象展开字符串产生全 undefined 的菜单项）
+const statuses = ref<string[]>([]);
 // F5：无限滚动超过 MAX_ITEMS 后最早的条目被移出列表——置位提示，
 // 避免"页脚显示共 N 条、实际看不到"的静默截断被当成丢数据
 const listTruncated = ref(false);
-const procurementStatuses = ref<StatusOption[]>([]);
-const deliveryStatuses = ref<StatusOption[]>([]);
+const procurementStatuses = ref<string[]>([]);
+const deliveryStatuses = ref<string[]>([]);
 let manageListRequestId = 0;
 let salesListRequestId = 0;
 
@@ -238,6 +235,23 @@ export function useOrders() {
 
         // Ensure totalPages is valid
         if (resource.pagination.totalPages < 1) resource.pagination.totalPages = 1;
+
+        // 页码越界回收：删除末页最后一条等场景会让当前页 > totalPages，
+        // 列表空白且分页器无高亮页码。仅在"返回空页且页码越界"时回调
+        // totalPages 页（数据非空说明页码仍有效， totalPages 可能只是滞后；
+        // 递归深度 1：totalPages ≤ 请求页，不会形成循环）
+        if (
+          !append &&
+          res.pagination &&
+          Array.isArray(res.data) &&
+          res.data.length === 0
+        ) {
+          const requestedPage = Number(params.page || resource.pagination.page);
+          const totalPages = Math.max(resource.pagination.totalPages, 1);
+          if (requestedPage > totalPages) {
+            return loadOrders({ ...params, page: totalPages }, append);
+          }
+        }
 
         return true;
       } else {
@@ -351,6 +365,25 @@ export function useOrders() {
 
       if (res.success) {
         addToast({ message: res.message || '', type: 'success' });
+        // 状态迁移会联动派生字段（采购/交付徽章、canDeliver 等），
+        // 仅改 status 会让行级徽章停留在旧值。静默回拉详情回写整行；
+        // 失败不影响主流程，乐观值保持
+        try {
+          const detailRes = await authFetch(API.MANAGE_ORDER_BY_ID(id)).then(
+            (r) => r.json() as Promise<ApiResponse>
+          );
+          if (detailRes?.success && detailRes.data) {
+            const currentIdx = resource.items.value.findIndex((item) => item.id === id);
+            if (currentIdx !== -1) {
+              resource.items.value[currentIdx] = {
+                ...resource.items.value[currentIdx],
+                ...(detailRes.data as Record<string, unknown>),
+              };
+            }
+          }
+        } catch {
+          /* 行级刷新失败：保持乐观值，翻页/刷新后会自然对齐 */
+        }
         return true;
       } else {
         // 回滚
@@ -611,28 +644,39 @@ export function useOrders() {
   /**
    * 批量操作订单
    * @param ids - 订单 ID 列表
-   * @param action - 操作类型
-   * @param reason - 操作理由 (可选)
-   * @returns 操作结果
+   * @param action - 操作类型（confirm/reject/void 直接映射目标状态；'status' 需显式传 value）
+   * @param options.value - action 为 'status' 时的目标状态（后端 BatchCreateOrderSchema.value）
+   * @param options.reason - 操作理由 (可选)
+   * @returns 是否全部成功；调用方应以布尔值而非返回数据判断成功
+   *   （后端批量响应只有 { success, message, warning? }，没有 data 字段）
    */
-  const batchAction = async (ids: string[], action: 'confirm' | 'reject' | 'void', reason: string = ''): Promise<unknown> => {
+  const batchAction = async (
+    ids: string[],
+    action: 'confirm' | 'reject' | 'void' | 'status',
+    options: { value?: string; reason?: string } = {}
+  ): Promise<boolean> => {
     try {
       const res = await authFetch(API.MANAGE_ORDER_BATCH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids, action, reason }),
+        body: JSON.stringify({ ids, action, value: options.value, reason: options.reason }),
       }).then(r => r.json() as Promise<ApiResponse>);
 
       if (res.success) {
         addToast({ message: res.message || '', type: 'success' });
-        return res.data;
-      } else {
-        addToast({ message: res.message || '', type: 'error' });
-        return null;
+        // B11：部分订单的库存预留同步失败时，后端返回 warning/syncFailures。
+        // 状态变更已生效，但必须以 warning 级别透出，否则对账差异无从察觉。
+        const warning = (res as { warning?: string }).warning;
+        if (warning) {
+          addToast({ message: warning, type: 'warning' });
+        }
+        return true;
       }
+      addToast({ message: res.message || '', type: 'error' });
+      return false;
     } catch (e: unknown) {
       addToast({ message: extractErrorMessage(e, t('common.networkError')), type: 'error' });
-      return null;
+      return false;
     }
   };
 

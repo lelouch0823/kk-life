@@ -33,12 +33,21 @@
 
     <!-- Content -->
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <!-- Tabs Header -->
-      <div class="shrink-0 border-b border-(--border-color) bg-(--bg-card) px-6">
+      <!-- Tabs Header：完整 tablist 语义 + 方向键循环 -->
+      <div
+        role="tablist"
+        :aria-label="t('spaceManager.tabs.files')"
+        class="shrink-0 border-b border-(--border-color) bg-(--bg-card) px-6"
+        @keydown.arrow-left.prevent="cycleTab(-1)"
+        @keydown.arrow-right.prevent="cycleTab(1)"
+      >
         <div class="flex space-x-6">
           <AppButton
             variant="link"
             size="sm"
+            role="tab"
+            :aria-selected="activeTab === 'files'"
+            :tabindex="activeTab === 'files' ? 0 : -1"
             class="rounded-none border-b-2 !px-1 !py-3 text-sm font-medium transition-colors duration-200"
             :class="
               activeTab === 'files'
@@ -54,6 +63,9 @@
           <AppButton
             variant="link"
             size="sm"
+            role="tab"
+            :aria-selected="activeTab === 'settings'"
+            :tabindex="activeTab === 'settings' ? 0 : -1"
             class="rounded-none border-b-2 !px-1 !py-3 text-sm font-medium transition-colors duration-200"
             :class="
               activeTab === 'settings'
@@ -67,6 +79,9 @@
           <AppButton
             variant="link"
             size="sm"
+            role="tab"
+            :aria-selected="activeTab === 'analytics'"
+            :tabindex="activeTab === 'analytics' ? 0 : -1"
             class="rounded-none border-b-2 !px-1 !py-3 text-sm font-medium transition-colors duration-200"
             :class="
               activeTab === 'analytics'
@@ -144,9 +159,10 @@
       v-model="showRemoveFileConfirm"
       type="warning"
       :title="t('common.confirm')"
-      :message="t('space.removeFileConfirm')"
+      :message="t('spaceManager.removeFileConfirm')"
       :confirm-text="t('common.confirm')"
       :cancel-text="t('common.cancel')"
+      :loading="removingFile"
       @confirm="confirmRemoveFile"
     />
 </template>
@@ -184,6 +200,14 @@ const { t } = useI18n();
 const spaceData = ref(null);
 const showFileSelector = ref(false);
 const activeTab = ref('files');
+
+// tablist 方向键循环：左/右在三个页签间移动焦点并切换
+const tabOrder = ['files', 'settings', 'analytics'];
+const cycleTab = (delta) => {
+  const currentIndex = tabOrder.indexOf(activeTab.value);
+  const nextIndex = (currentIndex + delta + tabOrder.length) % tabOrder.length;
+  activeTab.value = tabOrder[nextIndex];
+};
 const publishing = ref(false);
 let loadRequestId = 0;
 
@@ -294,15 +318,21 @@ const removeFile = (fileId) => {
   showRemoveFileConfirm.value = true;
 };
 
+const removingFile = ref(false);
 const confirmRemoveFile = async () => {
   const fileId = pendingRemoveFileId.value;
-  if (!fileId) return;
-  const removed = await removeFilesFromSpace(props.space.id, [fileId]);
-  showRemoveFileConfirm.value = false;
-  pendingRemoveFileId.value = null;
-  if (!removed) return;
-  await loadData();
-  emit('updated');
+  if (!fileId || removingFile.value) return;
+  removingFile.value = true;
+  try {
+    const removed = await removeFilesFromSpace(props.space.id, [fileId]);
+    showRemoveFileConfirm.value = false;
+    pendingRemoveFileId.value = null;
+    if (!removed) return;
+    await loadData();
+    emit('updated');
+  } finally {
+    removingFile.value = false;
+  }
 };
 
 const openPreview = () => {

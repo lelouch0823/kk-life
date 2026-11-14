@@ -5,6 +5,7 @@
     --color-primary-hover: #fdba74;
     --color-primary-light: #7c2d12;
     --color-primary-bg: rgba(234, 88, 12, 0.15);
+    --color-primary-text: #fdba74;
 
     --color-secondary: var(--color-gray-400);
     --color-secondary-hover: var(--color-gray-200);
@@ -40,12 +41,13 @@
 
     --text-main: #f1f5f9;
     --text-secondary: #94a3b8;
-    --text-muted: #64748b;
+    /* #64748b 在暖石色底 #1c1917 上仅 3.7:1，提到 slate-400（约 6.8:1） */
+    --text-muted: #94a3b8;
     --text-inverse: var(--color-gray-900);
 
     --color-overlay-blur: rgba(0, 0, 0, 0.7);
     --color-overlay-dim: rgba(0, 0, 0, 0.6);
-    --color-modal-bg: #11141d;
+    --color-modal-bg: #292524;
 
     --color-chart-grid: rgba(255, 255, 255, 0.05);
 

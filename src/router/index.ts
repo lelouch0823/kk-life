@@ -9,6 +9,7 @@ import { APP_NAME } from '@/utils/constants';
 
 // 懒加载组件
 const Login = () => import('@/views/Login.vue');
+const NotFound = () => import('@/views/NotFound.vue');
 const AdminLayout = () => import('@/layouts/AdminLayout.vue');
 const Gallery = () => import('@/views/Gallery.vue');
 const Space = () => import('@/views/Space.vue');
@@ -123,10 +124,29 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/FileNotFound.vue'),
         meta: { titleKey: 'common.fileNotFound' },
     },
-    // Catch-all
+    // Catch-all：已登录用户渲染 404 页（此前一律 redirect /login，
+    // 登录用户访问未知 URL 会被弹回 dashboard，永远看不到 404）；
+    // 未登录用户仍跳登录页
     {
         path: '/:pathMatch(.*)*',
-        redirect: '/login',
+        name: 'RootNotFound',
+        component: NotFound,
+        beforeEnter: async (_to, _from, next) => {
+            const { checkAuth, isAuthenticated } = useAuth();
+            if (!isAuthenticated.value) {
+                try {
+                    await checkAuth();
+                } catch {
+                    /* 忽略：未登录走 redirect */
+                }
+            }
+            if (isAuthenticated.value) {
+                next();
+            } else {
+                next('/login');
+            }
+        },
+        meta: { titleKey: 'common.pageNotFound' },
     },
 ];
 

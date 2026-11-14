@@ -79,7 +79,7 @@
             v-else-if="currentFile && isPdf(currentFile) && showPdfPreview"
             class="relative flex size-full flex-col bg-(--bg-card)"
           >
-            <iframe :src="currentFile.url" class="size-full border-0" title="PDF Preview"></iframe>
+            <iframe :src="currentFile.url" class="size-full border-0" :title="t('space.pdfPreview')"></iframe>
             <AppButton
               variant="ghost"
               size="sm"
@@ -135,7 +135,9 @@
             v-if="hasMultipleFiles"
             variant="white"
             size="sm"
-            class="bg-surface/80 text-secondary-text absolute top-1/2 left-4 hidden -translate-y-1/2 rounded-full opacity-0 shadow-md transition-opacity group-hover:opacity-100 lg:!flex"
+            class="bg-surface/80 text-secondary-text absolute top-1/2 left-4 hidden -translate-y-1/2 rounded-full opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 lg:!flex"
+            :aria-label="t('gallery.prevImage')"
+            :title="t('gallery.prevImage')"
             @click="prevImage"
           >
             <AppIcon name="chevron-left" class="size-5" />
@@ -144,7 +146,9 @@
             v-if="hasMultipleFiles"
             variant="white"
             size="sm"
-            class="absolute top-1/2 right-4 hidden -translate-y-1/2 rounded-full bg-(--bg-card)/80 text-(--text-secondary) opacity-0 shadow-md transition-opacity group-hover:opacity-100 lg:!flex"
+            class="absolute top-1/2 right-4 hidden -translate-y-1/2 rounded-full bg-(--bg-card)/80 text-(--text-secondary) opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 lg:!flex"
+            :aria-label="t('gallery.nextImage')"
+            :title="t('gallery.nextImage')"
             @click="nextImage"
           >
             <AppIcon name="chevron-right" class="size-5" />
@@ -231,7 +235,7 @@
           v-if="templateData.price && Number(templateData.price) > 0"
           class="flex items-baseline gap-1"
         >
-          <span class="text-sm font-medium text-(--text-secondary)">¥</span>
+          <span class="text-sm font-medium text-(--text-secondary)">{{ currencySymbol }}</span>
           <span class="text-3xl font-bold tracking-tight text-(--text-main)">{{
             formatPrice(templateData.price)
           }}</span>
@@ -246,7 +250,7 @@
             <AppIcon name="chat-bubble-left-right" class="size-5" />
           </div>
           <span class="text-sm font-semibold tracking-wide">{{
-            t('spacePublic.inquiryPrice') || 'Contact for Price'
+            t('spacePublic.inquiryPrice')
           }}</span>
         </div>
 
@@ -349,12 +353,12 @@
             t('spaceManager.price')
           }}</span>
           <div class="mt-0.5 flex items-baseline gap-0.5">
-            <span class="text-primary text-xs">¥</span>
+            <span class="text-primary text-xs">{{ currencySymbol }}</span>
             <span class="text-primary text-lg leading-none font-bold tracking-tight">{{
-              formatPrice(templateData.price).split('.')[0]
+              priceParts(templateData.price).int
             }}</span>
-            <span class="text-primary text-xs font-medium opacity-80"
-              >.{{ formatPrice(templateData.price).split('.')[1] }}</span
+            <span v-if="priceParts(templateData.price).dec" class="text-primary text-xs font-medium opacity-80"
+              >.{{ priceParts(templateData.price).dec }}</span
             >
           </div>
         </div>
@@ -509,10 +513,29 @@ const prevImage = () => {
   }
 };
 
-// 模板自行渲染货币符号，此处只输出数字部分，避免出现 "¥¥" 双符号
+// 模板自行渲染货币符号，此处只输出数字部分，避免出现双符号
 const formatPrice = (price) => {
-  const formatted = formatCurrency(price);
+  const formatted = formatCurrency(price, templateData.value.currency || 'CNY');
   return formatted.replace(/^[^\d.-]+/, '');
+};
+
+// 货币符号跟随商品模板的 currency 字段（此前硬编码 ¥，非 CNY 商品会显示错币种）
+const currencySymbol = computed(() => {
+  const currency = templateData.value.currency || 'CNY';
+  try {
+    const parts = new Intl.NumberFormat('zh-CN', { style: 'currency', currency }).formatToParts(1);
+    return parts.find((part) => part.type === 'currency')?.value ?? '¥';
+  } catch {
+    return '¥';
+  }
+});
+
+// 拆分整数/小数部分：无小数（如 JPY）时不渲染孤立的 "."
+const priceParts = (price) => {
+  const formatted = formatPrice(price);
+  const dotIndex = formatted.lastIndexOf('.');
+  if (dotIndex < 0) return { int: formatted, dec: '' };
+  return { int: formatted.slice(0, dotIndex), dec: formatted.slice(dotIndex + 1) };
 };
 
 // Touch Handling

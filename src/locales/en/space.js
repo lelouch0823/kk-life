@@ -29,6 +29,7 @@ export default {
     deleteSpace: 'Delete Space',
     deleteSpaceConfirm:
       'Are you sure you want to delete space "{name}"? This will not delete the actual files.',
+    typeNameToConfirm: 'Type the space name "{name}" to confirm deletion',
     nameLabel: 'Space Name',
     descLabel: 'Description',
     publicLabel: 'Public Share',
@@ -215,6 +216,7 @@ export default {
 
   // Space General
   space: {
+    pdfPreview: 'PDF Preview',
     collection: {
       subspaceCover: 'Subspace cover',
     },

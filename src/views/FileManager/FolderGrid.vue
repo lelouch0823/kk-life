@@ -7,13 +7,18 @@
     <div
       v-for="folder in folders"
       :key="folder.id"
-      class="group relative cursor-pointer rounded-2xl border p-3 transition-all hover:shadow-md active:scale-[0.98] sm:p-4"
+      role="button"
+      tabindex="0"
+      :aria-label="folder.name"
+      class="group relative cursor-pointer rounded-2xl border p-3 transition-all hover:shadow-md active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none sm:p-4"
       :class="[
         selectedIds.has(folder.id)
           ? 'border-primary bg-primary/10 ring-primary ring-1 dark:bg-primary/20'
           : 'border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)',
       ]"
       @click="$emit('navigate', folder.id)"
+      @keydown.enter.prevent="$emit('navigate', folder.id)"
+      @keydown.space.prevent="$emit('navigate', folder.id)"
       @contextmenu.prevent.stop="handleContextMenu($event, folder)"
     >
       <div class="flex flex-col items-center">
@@ -39,6 +44,7 @@
       <AppButton
         variant="white"
         size="sm"
+        :aria-label="t('fileManager.moreActions')"
         class="text-secondary absolute top-1.5 right-1.5 z-10 !h-9 !w-9 !px-0 shadow-sm sm:top-2 sm:right-2 sm:!h-9 sm:!w-9 lg:opacity-0 lg:group-hover:opacity-100"
         @click.stop="$emit('context-menu', $event, folder)"
       >

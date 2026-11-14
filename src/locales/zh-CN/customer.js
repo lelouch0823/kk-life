@@ -16,6 +16,7 @@ export default {
     createTitle: '新建客户',
     empty: '暂无客户数据',
     deleteConfirm: '确定要删除该客户吗？此操作不可恢复。',
+    typeNameToConfirm: '请输入客户名称 "{name}" 以确认删除',
     selectedCount: '已选择 {count} 项',
     cancelSelect: '取消选择',
     batchAddTag: '批量添加标签',

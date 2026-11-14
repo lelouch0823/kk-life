@@ -48,6 +48,10 @@ describe('SalesSpacesView lifecycle', () => {
         },
         stubs: {
           AppImage: true,
+          RouterLink: {
+            props: ['to'],
+            template: '<a :href="to"><slot /></a>',
+          },
         },
       },
     });
@@ -110,6 +114,12 @@ describe('SalesSpacesView lifecycle', () => {
             props: ['src'],
             template: '<img data-testid="space-cover" :src="src" />',
           },
+          // 空间卡片导航已改为 RouterLink（SPA 导航），无真实 router 的
+          // 测试环境用透传 stub 保持 <a href> 断言面
+          RouterLink: {
+            props: ['to'],
+            template: '<a :href="to"><slot /></a>',
+          },
         },
       },
     });
@@ -148,6 +158,10 @@ describe('SalesSpacesView lifecycle', () => {
         },
         stubs: {
           AppImage: true,
+          RouterLink: {
+            props: ['to'],
+            template: '<a :href="to"><slot /></a>',
+          },
         },
       },
     });

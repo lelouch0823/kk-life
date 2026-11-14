@@ -13,6 +13,7 @@
         :salespersons="salespersons"
         :statuses="createStatuses"
         :submit-progress="submitProgress"
+        :submit-handler="submitHandler"
         @submit="handleSubmit"
         @cancel="$emit('update:modelValue', false)"
       />
@@ -30,6 +31,8 @@ const props = defineProps({
   modelValue: Boolean,
   salespersons: { type: Array, default: () => [] },
   statuses: { type: Array, default: () => [] },
+  // 异步提交处理器：透传给 OrderForm，await 结果成功才清草稿
+  submitHandler: { type: Function, default: null },
 });
 
 const DEFAULT_CREATE_STATUSES = ['pending', 'confirmed', 'rejected', 'void'];

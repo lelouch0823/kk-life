@@ -22,7 +22,8 @@
             {{ t('purchaseOrder.selection.variantSubtitle', '仅显示 active 变体，可多选') }}
           </p>
         </div>
-        <AppButton variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
+        <AppButton
+      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
           <AppIcon name="x-mark" class="size-5" />
         </AppButton>
       </div>
@@ -115,13 +116,17 @@
             v-for="variant in sortedVariants"
             :key="variant.variant_id"
             :data-testid="`purchase-order-product-picker-row-${variant.variant_id}`"
-            class="group flex cursor-pointer items-center gap-3 rounded-2xl border p-3.5 transition-colors"
+            role="button"
+            tabindex="0"
+            class="group flex cursor-pointer items-center gap-3 rounded-2xl border p-3.5 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
             :class="
               isSelected(variant.variant_id)
                 ? 'border-primary bg-primary/5'
                 : 'border-(--border-subtle) bg-(--bg-card) hover:border-(--border-color) hover:bg-(--bg-hover)'
             "
             @click="toggleSelect(variant)"
+            @keydown.enter.prevent="toggleSelect(variant)"
+            @keydown.space.prevent="toggleSelect(variant)"
           >
             <div class="pt-0.5" @click.stop>
               <AppCheckbox
@@ -200,7 +205,8 @@
             {{ t('purchaseOrder.selection.selectedCount', { count: selectedCount }) }}
           </span>
         </template>
-        <AppButton variant="secondary" @click="$emit('close')">
+        <AppButton
+      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton

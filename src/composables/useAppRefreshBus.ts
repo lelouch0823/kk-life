@@ -35,6 +35,20 @@ export function useAppRefreshBus() {
 
     lastRefreshEvent.value = payload;
 
+    // 空 module = 全局刷新（Header 刷新按钮）：通知所有已注册的监听者。
+    // 每个监听者只触发一次，即使它订阅了多个 module。
+    if (!module) {
+      const notified = new Set<RefreshListener>();
+      for (const listeners of listenersByModule.values()) {
+        for (const listener of listeners) {
+          if (notified.has(listener)) continue;
+          notified.add(listener);
+          listener(payload);
+        }
+      }
+      return payload;
+    }
+
     const listeners = listenersByModule.get(module);
     if (!listeners || listeners.size === 0) return payload;
 
@@ -46,8 +60,9 @@ export function useAppRefreshBus() {
   };
 
   const subscribeModule = (module: string, handler: RefreshListener): (() => void) => {
+    // 空 module 合法：订阅全局刷新事件（publishRefresh({ module: '' }) 会通知所有监听者）
     const key = normalizeModuleKey(module);
-    if (!key || typeof handler !== 'function') {
+    if (typeof handler !== 'function') {
       return () => {};
     }
 

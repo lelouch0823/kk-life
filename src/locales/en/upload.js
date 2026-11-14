@@ -22,4 +22,6 @@ export default {
   compressFailed: 'Compression failed: {message}',
   compressionSaved: 'Compressed {percent}%',
   minimize: 'Minimize upload panel',
+  restore: 'Expand upload panel',
+  remove: 'Remove from list',
 };

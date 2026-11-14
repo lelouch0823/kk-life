@@ -145,7 +145,9 @@ const promptText = computed(() => {
   if (typeof props.action?.prompt === 'string' && props.action.prompt.trim())
     return props.action.prompt;
   return missingSlots.value.length > 0
-    ? t('common.ai.slotQuestion.fillFields', { fields: missingSlots.value.join('、') })
+    ? t('common.ai.slotQuestion.fillFields', {
+        fields: missingSlots.value.join(t('common.ai.slotQuestion.listSeparator')),
+      })
     : t('common.ai.slotQuestion.continueInfo');
 });
 

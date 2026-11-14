@@ -33,7 +33,7 @@
             :to="`/sales/${token}`"
             class="bg-primary inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium text-(--text-inverse) transition-all hover:bg-(--color-primary-hover) active:scale-95"
           >
-            {{ t('order.detail.backToList') || '返回列表' }}
+            {{ t('order.detail.backToList') }}
           </router-link>
         </template>
       </EmptyState>

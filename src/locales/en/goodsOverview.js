@@ -61,6 +61,9 @@ export default {
     deselectAll: 'Deselect All',
   },
   toast: {
+      exportEmpty: 'No data to export',
+      exportSuccess: 'Export successful',
+      exportFailed: 'Export failed',
     selectProductWithVariant: 'Please select a product with variants',
     poCreateFailed: 'Failed to create purchase order',
     poCreated: 'Purchase order created from selected items',

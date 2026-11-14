@@ -9,7 +9,7 @@
       </p>
     </div>
 
-    <form class="space-y-4" data-testid="submit-order-form" @submit.prevent="handleSubmit">
+    <form ref="formRootRef" class="space-y-4" data-testid="submit-order-form" @submit.prevent="handleSubmit">
       <!-- 草稿恢复提示 -->
       <div
         v-if="hasFormDraft"
@@ -150,7 +150,7 @@
           <template v-if="boundProductVariant">
             <div class="border-primary/20 bg-primary/5 mt-4 space-y-3 rounded-lg border p-4">
               <h5 class="text-primary text-sm font-medium">
-                {{ t('product.variant.title') || '商品规格' }}
+                {{ t('product.variant.title') }}
               </h5>
               <div class="grid [grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr))] gap-3">
                 <div
@@ -172,7 +172,7 @@
                   v-if="!hasEntries(boundProductVariant)"
                   class="[grid-column:1/-1] text-sm text-(--text-muted)"
                 >
-                  {{ t('product.variant.noSpecs') || '无规格信息' }}
+                  {{ t('product.variant.noSpecs') }}
                 </div>
               </div>
             </div>
@@ -335,10 +335,15 @@ const props = defineProps({
   disabledFields: { type: Array, default: () => [] },
   boundProductVariant: { type: Object, default: null }, // NEW
   submitError: { type: String, default: '' },
+  // 可选：异步提交处理器。提供时表单 await 其布尔结果，
+  // 成功才记录历史并清理草稿——否则提交失败时草稿已被清除，
+  // 用户关弹窗/刷新后未建成的订单内容全部丢失
+  submitHandler: { type: Function, default: null },
 });
 
 const emit = defineEmits(['submit', 'cancel']);
 
+const formRootRef = ref(null);
 const { t } = useI18n();
 const { addToast } = useToast();
 
@@ -528,8 +533,9 @@ const handleSubmit = async () => {
     } else {
       addToast({ message: t('order.form.pleaseComplete', '请完善必填信息'), type: 'warning' });
     }
-    // 平滑滚动到顶部方便用户修正信息
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    // 平滑滚动到顶部方便用户修正信息：
+    // 弹窗场景下 window 不是滚动容器，需要滚 modal body
+    scrollToTop();
     return;
   }
 
@@ -559,11 +565,31 @@ const handleSubmit = async () => {
       data.status = adminForm.status;
     }
 
-    await emit('submit', data);
-    saveHistory();
-    clearFormDraft();
+    if (props.submitHandler) {
+      const ok = await props.submitHandler(data);
+      if (ok) {
+        saveHistory();
+        clearFormDraft();
+      }
+      // 失败时保留草稿：用户可关弹窗/刷新后恢复继续编辑
+    } else {
+      emit('submit', data);
+      saveHistory();
+      clearFormDraft();
+    }
   } finally {
     setSubmitting(false);
+  }
+};
+
+// 滚动到表单顶部：优先滚动所在弹窗的 body 容器（data-modal-body），
+// 弹窗内 window.scrollTo 作用于背景页面，弹窗内容纹丝不动
+const scrollToTop = () => {
+  const modalBody = formRootRef.value?.closest('[data-modal-body]');
+  if (modalBody) {
+    modalBody.scrollTo({ top: 0, behavior: 'smooth' });
+  } else {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 };
 </script>

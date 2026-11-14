@@ -41,7 +41,7 @@
         </div>
         <div class="flex-1">
           <h3 class="text-sm font-semibold text-(--text-main)">
-            {{ t('spaceManager.publicLink') || '公开链接' }}
+            {{ t('spaceManager.publicLink') }}
           </h3>
           <p class="text-xs text-(--text-secondary)">
             {{ viewCount || 0 }} {{ t('spacePublic.views') }}

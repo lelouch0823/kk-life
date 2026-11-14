@@ -6,8 +6,12 @@
         <div
           v-for="file in files"
           :key="file.id"
-          class="aspect-square cursor-pointer overflow-hidden rounded-lg bg-(--bg-muted) transition-opacity hover:opacity-90"
+          role="button"
+          tabindex="0"
+          class="aspect-square cursor-pointer overflow-hidden rounded-lg bg-(--bg-muted) transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
           @click="$emit('preview', file)"
+          @keydown.enter.prevent="$emit('preview', file)"
+          @keydown.space.prevent="$emit('preview', file)"
         >
           <AppImage
             :src="file.url"

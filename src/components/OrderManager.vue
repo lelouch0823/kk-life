@@ -171,7 +171,7 @@
       v-model="showCreateModal"
       :salespersons="salespersons"
       :statuses="statuses"
-      @submit="handleCreateOrder"
+      :submit-handler="handleCreateOrder"
     />
 
     <!-- 订单详情弹窗 -->
@@ -720,6 +720,15 @@ const mobileInfiniteScroll = useInfiniteScroll(async () => {
   mobileInfiniteScroll.setCanLoadMore(pagination.page < pagination.totalPages);
 });
 
+// 筛选/搜索变化重置到第 1 页后必须复位无限滚动：
+// canLoadMore 一旦为 false，触发哨兵节点从 DOM 移除，
+// 不复位的话移动端永远停留在第 1 页且无分页控件可补救。
+// 顺带清理跨页选择，避免批量操作作用在已不可见的订单上。
+watch(filterState, () => {
+  mobileInfiniteScroll.reset();
+  selectedIds.value = [];
+}, { deep: true });
+
 // Wrappers to inject pagination
 const onEditSubmit = (payload) => handleEditSubmit(payload, pagination.page);
 
@@ -727,10 +736,11 @@ const onEditSubmit = (payload) => handleEditSubmit(payload, pagination.page);
 watch(
   () => route.query.salesperson,
   (newVal) => {
-    // 更新筛选状态
+    // 只更新筛选状态：filterState 的 deep watch 会统一触发
+    // handleFilterChange（重置回第 1 页）。此前在这里再显式
+    // refreshOrders() 会以"当前页码 + 新筛选"发出第二个请求与
+    // deep watch 竞态，深链可能落在筛选后为空的旧页上
     filterState.value.salesperson = newVal || '';
-    // 刷新订单列表
-    refreshOrders();
   }
 );
 

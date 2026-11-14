@@ -6,7 +6,11 @@
       <span
         v-if="hasCorrection"
         class="bg-warning-bg text-warning cursor-pointer rounded-full px-2 py-0.5 text-xs transition-colors hover:bg-warning hover:text-(--text-inverse)"
+        role="button"
+        tabindex="0"
         @click="$emit('viewCorrection')"
+        @keydown.enter.prevent="$emit('viewCorrection')"
+        @keydown.space.prevent="$emit('viewCorrection')"
       >
         {{ t('order.portal.viewCorrection') }}
       </span>

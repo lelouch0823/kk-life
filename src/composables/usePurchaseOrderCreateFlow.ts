@@ -9,6 +9,7 @@ import {
   getSelectedVariantIdsForPicker,
   getShortageItems,
   getTotalCreateQty,
+  normalizePoNumericValue,
 } from '@/utils/purchase-order-request';
 
 interface OrderDraft {
@@ -173,6 +174,15 @@ export function usePurchaseOrderCreateFlow({
 
     if (itemsToAdd.length === 0) return;
     const validItems = itemsToAdd.filter((item) => item.product_id && item.variant_id);
+    // 不可绑定项（未关联商品规格）必须显式告知被跳过，否则用户点确认
+    // 后界面毫无反应，会误以为功能坏了
+    const droppedCount = itemsToAdd.length - validItems.length;
+    if (droppedCount > 0) {
+      addToast({
+        type: 'warning',
+        message: t('purchaseOrder.toast.unboundSkipped', '{count} 个订单未绑定商品规格，已跳过', { count: droppedCount }),
+      });
+    }
     if (validItems.length === 0) return;
 
     if (pickerTarget.value === 'create') {
@@ -250,6 +260,26 @@ export function usePurchaseOrderCreateFlow({
     poItems.splice(index, 1);
   };
 
+  /**
+   * 创建主档载荷归一：运费/关税来自 AppInput（numeric 模式下空串仍为 ''），
+   * 后端 CreatePurchaseOrderSchema 要求 z.number() 且字段可选——
+   * 空串必须整体移除，数字字符串必须转为 Number，否则必 400
+   */
+  const normalizeCreatePoPayload = (form: CreateFormData): CreateFormData => {
+    // CreateFormData 的数值字段在运行时可能带 AppInput 的空串/字符串中间态，
+    // 归一时以 Record 视角处理，产出仍按 CreateFormData 契约返回
+    const payload: Record<string, unknown> = { ...form };
+    for (const key of ['estimated_shipping_cost', 'estimated_tariff_cost']) {
+      const raw = payload[key];
+      if (raw === '' || raw === null || raw === undefined) {
+        delete payload[key];
+        continue;
+      }
+      payload[key] = normalizePoNumericValue(raw, 0);
+    }
+    return payload as CreateFormData;
+  };
+
   // 创建进行中标记：Drawer 提交按钮据此禁用，防止双击创建重复采购单
   const creating = ref(false);
 
@@ -277,7 +307,7 @@ export function usePurchaseOrderCreateFlow({
     }
 
     creating.value = true;
-    const result = await createPO({ ...createForm });
+    const result = await createPO(normalizeCreatePoPayload(createForm));
     creating.value = false;
     if (!result) return;
 

@@ -233,22 +233,36 @@ const columns = computed(() => {
   return cols;
 });
 
+// 用 id 集合比较而非 length：selectedIds 是跨页共享状态，
+// 仅比较长度会在"第 1 页选满后翻到第 2 页"时误判为已全选，
+// 此时点全选会静默清掉第 1 页的选择
+const selectedOnPageCount = computed(
+  () => props.selectedIds.filter((id) => props.data.some((order) => order.id === id)).length
+);
+
 const isAllSelected = computed(() => {
-  return props.data.length > 0 && props.selectedIds.length === props.data.length;
+  return props.data.length > 0 && selectedOnPageCount.value === props.data.length;
 });
 
 const isPartialSelected = computed(() => {
-  return props.selectedIds.length > 0 && props.selectedIds.length < props.data.length;
+  return selectedOnPageCount.value > 0 && selectedOnPageCount.value < props.data.length;
 });
 
+// selectedIds 是跨页共享状态：全选/取消全选都必须以"当前页 ids"为操作集
+// 与既有选择做并集/差集，不能整表替换——否则翻页后点全选会静默丢弃
+// 其他页已勾选的订单
 const toggleSelectAll = (checked) => {
+  const pageIds = props.data.map((order) => order.id);
   if (checked) {
+    const merged = new Set(props.selectedIds);
+    for (const id of pageIds) merged.add(id);
+    emit('update:selectedIds', [...merged]);
+  } else {
+    const pageIdSet = new Set(pageIds);
     emit(
       'update:selectedIds',
-      props.data.map((order) => order.id)
+      props.selectedIds.filter((id) => !pageIdSet.has(id))
     );
-  } else {
-    emit('update:selectedIds', []);
   }
 };
 

@@ -361,8 +361,43 @@ describe('useOrders extra coverage', () => {
     await expect(addSalesComment('sales-token', 'sales-1', 'hi')).resolves.toBe(false);
     await expect(addSalesComment('sales-token', 'sales-1', 'hi')).resolves.toBe(true);
 
-    await expect(batchAction(['o-1'], 'confirm')).resolves.toBeNull();
-    await expect(batchAction(['o-1'], 'confirm')).resolves.toBeNull();
-    await expect(batchAction(['o-1'], 'confirm')).resolves.toEqual({ ok: true });
+    // 批量响应无 data 字段（后端仅返回 { success, message, warning? }），
+    // 成功必须以布尔值返回——调用方据此清空选中/刷新列表/关闭确认弹窗
+    await expect(batchAction(['o-1'], 'confirm')).resolves.toBe(false);
+    await expect(batchAction(['o-1'], 'confirm')).resolves.toBe(false);
+    await expect(batchAction(['o-1'], 'confirm')).resolves.toBe(true);
+  });
+
+  it('sends batch status via the value field and surfaces partial-sync warnings', async () => {
+    mocks.authFetch
+      .mockResolvedValueOnce({
+        json: async () => ({ success: true, message: 'batch ok' }),
+      })
+      .mockResolvedValueOnce({
+        json: async () => ({
+          success: true,
+          message: 'batch ok',
+          warning: '2 个订单的库存预留同步失败，请重试或人工核对',
+        }),
+      });
+
+    const { batchAction } = useOrders();
+
+    // 回归：批量变更状态必须把目标状态放进 value（后端
+    // assertValidBatchStatusAction 校验 value ∈ ORDER_STATUSES），
+    // 历史实现误放进 reason 导致 400，功能完全不可用
+    await expect(batchAction(['o-1', 'o-2'], 'status', { value: 'fulfilled' })).resolves.toBe(true);
+
+    // JSON 序列化会丢弃 undefined 字段，故 reason 不会出现在 body 中
+    const statusCall = mocks.authFetch.mock.calls[0];
+    const body = JSON.parse(statusCall[1].body);
+    expect(body).toEqual({ ids: ['o-1', 'o-2'], action: 'status', value: 'fulfilled' });
+
+    // B11：部分补偿失败（warning）必须以 warning 级别透出，不能只报成功
+    await expect(batchAction(['o-3'], 'confirm')).resolves.toBe(true);
+    expect(mocks.addToast).toHaveBeenLastCalledWith({
+      message: '2 个订单的库存预留同步失败，请重试或人工核对',
+      type: 'warning',
+    });
   });
 });

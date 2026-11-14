@@ -2,6 +2,7 @@
 export default {
   hotBadge: '热门',
 
+  subtitle: '销量、库存与流量的多维数据分析',
   businessOverview: '业务总览',
   pendingOrders: '待处理订单',
   fulfilledOrders: '已履约订单',

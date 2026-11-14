@@ -1,8 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 
+const EVENT_DISPLAY_LABELS = {
+  'eventDisplay.backupEnvironments.production': '生产环境',
+  'eventDisplay.backupEnvironments.development': '开发环境',
+  'eventDisplay.backupEnvironments.preview': '预览环境',
+  'eventDisplay.backupRestoreModes.dry_run': '试运行恢复',
+  'eventDisplay.backupRestoreModes.restore': '正式恢复',
+  'eventDisplay.backupRestoreModes.validate': '恢复校验',
+  'eventDisplay.backupRestoreStatuses.completed': '已完成',
+  'eventDisplay.misc.eventSuffix': '事件',
+  'eventDisplay.misc.envSuffix': '环境',
+  'eventDisplay.misc.modeSuffix': '模式',
+};
+
 vi.mock('@/composables/useI18n', () => ({
-  useI18n: () => ({ t: (key, fallback) => fallback || key }),
+  useI18n: () => ({
+    t: (key, fallback) => EVENT_DISPLAY_LABELS[key] ?? fallback ?? key,
+  }),
 }));
 
 describe('BackupRestoreDialog', () => {

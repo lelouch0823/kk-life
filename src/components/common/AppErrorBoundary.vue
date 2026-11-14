@@ -13,7 +13,7 @@
         <AppButton
           variant="outline"
           data-testid="back-action"
-          :text="t('order.detail.backToList') || '返回列表'"
+          :text="t('order.detail.backToList')"
           @click="$emit('back')"
         />
       </template>

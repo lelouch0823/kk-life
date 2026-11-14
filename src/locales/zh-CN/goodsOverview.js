@@ -60,6 +60,9 @@ export default {
     deselectAll: '取消全选',
   },
   toast: {
+      exportEmpty: '没有可导出的数据',
+      exportSuccess: '导出成功',
+      exportFailed: '导出失败',
     selectProductWithVariant: '请选择包含规格的商品',
     poCreateFailed: '生成采购单失败',
     poCreated: '已从选中商品生成采购单',

@@ -64,6 +64,8 @@ export default {
       redirectUriPlaceholder: '输入回调地址，按回车添加',
       save: '保存',
       cancel: '取消',
+      nameRequired: '请输入应用名称',
+      redirectUrisRequired: '请至少填写一个回调地址',
     },
 
     empty: '暂无 OAuth 应用',

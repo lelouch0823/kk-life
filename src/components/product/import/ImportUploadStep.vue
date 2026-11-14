@@ -47,7 +47,9 @@
         {{ t('product.import.step2_title', '第二步：上传文件') }}
       </h3>
       <div
-        class="relative flex min-h-[280px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 transition-colors"
+        role="button"
+        tabindex="0"
+        class="relative flex min-h-[280px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
         :class="
           isDragOver
             ? 'border-primary bg-primary/10'
@@ -57,6 +59,8 @@
         @dragleave.prevent="isDragOver = false"
         @drop.prevent="handleDrop"
         @click="$refs.fileInput.click()"
+        @keydown.enter.prevent="$refs.fileInput.click()"
+        @keydown.space.prevent="$refs.fileInput.click()"
       >
         <input
           ref="fileInput"

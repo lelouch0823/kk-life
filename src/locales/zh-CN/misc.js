@@ -11,6 +11,7 @@ export default {
     days30: '30天',
     permanent: '永久',
     regenerate: '重新生成',
+  regenerateInvalidatesWarning: '重新生成将使当前分享链接立即失效，已分发给他人的旧链接将无法访问。确定继续吗？',
     generate: '创建分享链接',
     update: '更新分享链接',
     directLink: '文件直链 (永久有效)',
@@ -247,10 +248,13 @@ export default {
 
   // AI 助手
   ai: {
+    resize: '调整面板大小',
+    attachedImage: '附件图片',
     send: '发送',
     removeAttachment: '移除附件',
     actionPreview: {
       step2: '确认预览',
+      step2Chip: 'Step 2 · 确认预览',
       confirmHint: '请确认以下信息后再创建。',
       confirmCreate: '确认创建',
       unitPrice: '单价',
@@ -383,6 +387,7 @@ export default {
     severityCritical: '严重',
     time: '时间',
     user: '操作用户',
+    userId: '用户 ID（精确匹配）',
     action: '操作类型',
     target: '目标对象',
     result: '结果',

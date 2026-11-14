@@ -71,6 +71,7 @@
             autocomplete="new-password"
             size="sm"
             :placeholder="t('spaceManager.setPassword')"
+            :aria-label="t('spaceManager.setPassword')"
             @update:model-value="$emit('update:password', $event)"
           />
         </div>

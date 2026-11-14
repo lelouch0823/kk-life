@@ -13,7 +13,9 @@
         :class="inputClass"
         role="combobox"
         aria-autocomplete="list"
+        aria-haspopup="listbox"
         :aria-expanded="showDropdown"
+        :aria-controls="showDropdown ? `${inputId}-listbox` : undefined"
         :aria-activedescendant="
           highlightedIndex >= 0 ? `${inputId}-opt-${highlightedIndex}` : undefined
         "
@@ -50,6 +52,8 @@
       >
         <div
           v-if="showDropdown && displaySuggestions.length > 0"
+          :id="`${inputId}-listbox`"
+          role="listbox"
           class="fixed z-[9999] overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) shadow-lg"
           :style="dropdownStyle"
         >
@@ -66,7 +70,7 @@
               :key="suggestion.value"
               type="button"
               role="option"
-              :aria-selected="index === highlightedIndex"
+              :aria-selected="suggestion.value === modelValue"
               class="w-full px-3 py-2 text-left text-sm text-(--text-main) transition-colors hover:bg-(--bg-hover)"
               :class="{
                 'bg-(--bg-muted)': index === highlightedIndex,

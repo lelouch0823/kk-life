@@ -80,6 +80,8 @@ const {
         'archive-box-x-mark',
         'chart-bar',
         'chart-pie',
+        'exclamation-triangle',
+        'clipboard-document-check',
       ].includes(v),
   },
   size: {
@@ -107,6 +109,10 @@ const appIconMap = {
   'archive-box-x-mark': 'archive-box-x-mark',
   'chart-bar': 'chart-bar',
   'chart-pie': 'chart-pie',
+  // 错误态图标：此前不在映射表中，所有错误态都被静默回退成"文件夹"，
+  // 用户会误以为内容为空
+  'exclamation-triangle': 'exclamation-triangle',
+  'clipboard-document-check': 'clipboard-document-check',
 };
 
 const appIconName = computed(() => appIconMap[icon] || 'folder');

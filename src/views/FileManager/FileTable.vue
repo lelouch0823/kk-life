@@ -12,17 +12,24 @@
     >
       <template #cell-name="{ row }">
         <div class="flex items-center gap-3">
-          <!-- Checkbox -->
+          <!-- Checkbox：自绘复选框必须暴露 checkbox 语义与键盘路径，
+               否则键盘用户完全无法多选文件 -->
           <div
-            class="flex size-5 shrink-0 items-center justify-center rounded border transition-colors"
+            role="checkbox"
+            tabindex="0"
+            :aria-checked="selectedIds.has(row.id)"
+            :aria-label="row.originalName || row.name"
+            class="flex size-5 shrink-0 items-center justify-center rounded border transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
             :class="[
               selectedIds.has(row.id)
                 ? 'border-primary bg-primary text-(--text-inverse)'
                 : 'border-(--border-color) bg-(--bg-card) group-hover:border-(--text-secondary)',
             ]"
             @click.stop="$emit('toggle', row)"
+            @keydown.enter.prevent="$emit('toggle', row)"
+            @keydown.space.prevent="$emit('toggle', row)"
           >
-            <AppIcon v-if="selectedIds.has(row.id)" name="check" class="size-3.5" />
+            <AppIcon v-if="selectedIds.has(row.id)" name="check" class="size-3.5" aria-hidden="true" />
           </div>
 
           <!-- Thumbnail -->
@@ -63,7 +70,7 @@
       </template>
 
       <template #cell-actions="{ row }">
-        <div class="flex justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+        <div class="flex justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           <AppButton
             variant="ghost"
             size="sm"

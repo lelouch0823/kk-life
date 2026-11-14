@@ -7,7 +7,13 @@
 
 import { ErrorCode } from './error-codes';
 import { AppError, isAppError } from './app-error';
+import { useI18n } from '@/composables/useI18n';
 import type { ApiResponse } from '@/utils/api-types';
+
+// 本模块抛出的 AppError.message 会直接进入 toast/错误 UI，
+// 兜底文案必须走 i18n（英文界面不能露出中文兜底）。
+// useI18n 的 t 闭包读取模块级 locale ref，在非组件上下文调用同样响应语言切换
+const { t } = useI18n();
 
 /**
  * addToast / showToast 回调函数类型
@@ -80,7 +86,11 @@ export async function parseApiResponse(response: Response): Promise<unknown> {
   const json = await response.json();
 
   if (!json.success) {
-    throw new AppError(json.error || json.message || '请求失败', response.status, json);
+    throw new AppError(
+      json.error || json.message || t('common.error.requestFailed', '请求失败'),
+      response.status,
+      json
+    );
   }
 
   return json;
@@ -98,7 +108,7 @@ export function withTimeout(promise: Promise<unknown>, ms: number = 30000): Prom
     promise,
     new Promise<never>((_, reject) => {
       setTimeout(() => {
-        const err = new AppError('请求超时', 0);
+        const err = new AppError(t('common.error.requestTimeout', '请求超时'), 0);
         err.code = 'TIMEOUT';
         reject(err);
       }, ms);
@@ -147,7 +157,7 @@ export async function apiAction<T = unknown>(
       onSuccess?.(data);
       return data;
     } else {
-      const errMsg = json.error || errorMessage || '操作失败';
+      const errMsg = json.error || errorMessage || t('common.operationFailed', '操作失败');
       if (showToast && addToast) {
         addToast({ message: errMsg, type: 'error' });
       }
@@ -158,7 +168,7 @@ export async function apiAction<T = unknown>(
     const err = e instanceof Error ? e : new Error(String(e));
     console.error(errorMessage || 'API call failed:', err);
     if (showToast && addToast) {
-      const errMsg = err.message || errorMessage || '操作失败';
+      const errMsg = err.message || errorMessage || t('common.operationFailed', '操作失败');
       addToast({ message: errMsg, type: 'error' });
     }
     onError?.(err);

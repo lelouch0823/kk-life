@@ -34,6 +34,7 @@
         <AppButton
           variant="ghost"
           size="sm"
+          :aria-label="t('common.close')"
           class="h-9 w-9 px-0"
           @click="$emit('close-shortage-confirm')"
         >

@@ -60,7 +60,7 @@
         v-model="form.spu"
         data-testid="product-form-spu"
         :label="t('product.form.spu')"
-        :placeholder="t('product.form.spuPlaceholder', 'e.g. SPU-0001')"
+        :placeholder="t('product.spuPlaceholder')"
         class="font-mono uppercase"
       />
       <AppInput
@@ -75,6 +75,7 @@
 <script setup>
 import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { getCurrencyLabel } from '@/constants/currency';
 import AppInput from '@/components/ui/AppInput.vue';
 import Select from '@/components/ui/Select.vue';
 
@@ -91,7 +92,7 @@ const props = defineProps({
 const currencySelectOptions = computed(() =>
   props.currencyOptions.map((c) => ({
     value: c.code,
-    label: `${c.symbol} ${c.code} - ${c.label}`,
+    label: `${c.symbol} ${c.code} - ${getCurrencyLabel(c.code)}`,
   }))
 );
 </script>

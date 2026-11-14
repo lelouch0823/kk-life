@@ -39,7 +39,12 @@
           :key="order.id"
           class="order-item group relative cursor-pointer overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card) p-3 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-md active:scale-[0.98]"
           :style="{ height: `${ITEM_HEIGHT - 12}px` }"
+          role="button"
+          tabindex="0"
+          :aria-label="order.orderNo || order.name"
           @click="$emit('view', order)"
+          @keydown.enter.prevent="$emit('view', order)"
+          @keydown.space.prevent="$emit('view', order)"
         >
           <!-- 状态 Badge (右上角) -->
           <div class="absolute top-3 right-3 z-10">
@@ -131,7 +136,7 @@
       class="flex items-center justify-center py-4 text-xs text-(--text-secondary)"
     >
       <AppIcon name="spinner" class="mr-2 size-4 animate-spin" />
-      {{ t('common.loadingMore') || '正在加载...' }}
+      {{ t('common.loadingMore') }}
     </div>
   </div>
 </template>

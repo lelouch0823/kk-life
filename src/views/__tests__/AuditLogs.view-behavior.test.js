@@ -28,6 +28,13 @@ vi.mock('@/composables/useI18n', () => ({
       if (key === 'auditLogs.details') return 'Details';
       if (key === 'auditLogs.pagination') return `Page ${arg.page} / ${arg.total}`;
       if (key === 'auditLogs.permissionDenied') return '审计日志权限不足';
+      // audit-log.ts 的 i18n 化标签（此前为模块内硬编码中文）
+      if (key === 'audit.actions.order.create') return '创建订单';
+      if (key === 'audit.actions.order.update') return '更新订单';
+      if (key === 'audit.targets.order') return '订单';
+      if (key === 'audit.misc.targetObject') return '目标对象';
+      if (key === 'audit.misc.valueSeparator') return '、';
+      if (key === 'audit.detailFields.note') return '备注';
       if (key === 'auditLogs.permissionDeniedDesc') return '当前账号缺少审计日志读取权限。';
       if (key === 'auditLogs.loadFailed') return '审计日志加载失败';
       if (key === 'auditLogs.loadFailedDesc') return '审计日志加载失败，请稍后重试。';

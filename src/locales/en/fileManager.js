@@ -1,8 +1,10 @@
 // File Management
 export default {
+  moreActions: 'More actions',
   preview: 'Preview',
 
   selectFolder: 'Select folder {name}',
+  openFolder: 'Open folder {name}',
   title: 'Files',
   permissionDenied: 'Permission Denied for File Management',
   permissionDeniedDesc:

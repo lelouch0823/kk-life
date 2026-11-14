@@ -49,6 +49,9 @@ export default {
     },
 
     actions: {
+      edit: '编辑连接',
+      viewLogs: '查看同步日志',
+      delete: '删除连接',
       test: '测试连接',
       testSuccess: '连接测试成功',
       testFailed: '连接测试失败',

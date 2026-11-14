@@ -82,31 +82,18 @@
       <p>{{ t('spacePublic.noContent') }}</p>
     </div>
 
-    <!-- Lightbox (Reusing same logic or component ideally, simplified here) -->
-    <div
-      v-if="lightbox.visible"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-(--color-overlay-dim) backdrop-blur-sm"
-      @click.self="lightbox.visible = false"
-    >
-      <AppImage
-        v-if="lightbox.file && isImage(lightbox.file)"
-        :src="lightbox.file.url"
-        :alt="lightbox.file.name || t('space.masonry.spaceImage', '空间图片')"
-        :blurhash="lightbox.file.blurhash"
-        fit="contain"
-        class="size-full max-h-screen max-w-screen p-4"
-        rounded="none"
-      />
-      <AppButton
-        variant="ghost"
-        size="sm"
-        class="absolute top-4 right-4 rounded-full bg-(--bg-card)/15 text-(--text-inverse) hover:!bg-(--bg-card)/25 hover:!text-(--text-inverse)"
-        :aria-label="t('gallery.close')"
-        @click="lightbox.visible = false"
-      >
-        <AppIcon name="x-mark" class="size-6" />
-      </AppButton>
-    </div>
+    <!-- 共享 Lightbox：Esc 栈顶语义、焦点陷阱/归还、body 滚动锁、
+         左右导航与缩放工具条全部由基础组件提供（此前自研灯箱缺
+         导航与滚动锁，行为与 Gallery/FileManager 不一致） -->
+    <Lightbox
+      :visible="lightbox.visible"
+      :current-file="lightbox.file"
+      :current-index="lightbox.index"
+      :total="space.files.length"
+      @close="closeLightbox"
+      @prev="prevFile"
+      @next="nextFile"
+    />
   </div>
 </template>
 
@@ -118,6 +105,7 @@ import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import Lightbox from '@/components/ui/Lightbox.vue';
 
 const props = defineProps({
   space: { type: Object, required: true },
@@ -126,12 +114,31 @@ const props = defineProps({
 const { t } = useI18n();
 
 const { downloading, downloadProgress, downloadAll } = useBatchDownload();
-const lightbox = ref({ visible: false, file: null });
+const lightbox = ref({ visible: false, file: null, index: 0 });
 
 const hasFiles = computed(() => props.space.files && props.space.files.length > 0);
 
 const openLightbox = (index) => {
-  lightbox.value = { visible: true, file: props.space.files[index] };
+  lightbox.value = { visible: true, file: props.space.files[index], index };
+};
+
+const closeLightbox = () => {
+  lightbox.value = { visible: false, file: null, index: 0 };
+};
+
+// 与 Gallery/Space 一致：到边界即停，不做循环绕回
+const prevFile = () => {
+  if (lightbox.value.index > 0) {
+    const index = lightbox.value.index - 1;
+    lightbox.value = { visible: true, file: props.space.files[index], index };
+  }
+};
+
+const nextFile = () => {
+  if (lightbox.value.index < props.space.files.length - 1) {
+    const index = lightbox.value.index + 1;
+    lightbox.value = { visible: true, file: props.space.files[index], index };
+  }
 };
 
 const handleDownloadAll = () => {

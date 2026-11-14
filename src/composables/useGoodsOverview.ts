@@ -10,6 +10,8 @@
 import { ref, reactive, computed, watch } from 'vue';
 import { API } from '@/utils/constants';
 import { useAuth } from '@/composables/useAuth';
+import { useToast } from '@/composables/useToast';
+import { triggerBlobDownload } from '@/utils/download';
 import { useI18n } from '@/composables/useI18n';
 import { handleApiError } from '@/utils/api-helpers';
 
@@ -76,6 +78,7 @@ interface POApiResponse {
 export function useGoodsOverview() {
     const { authFetch } = useAuth();
     const { t } = useI18n();
+    const { addToast } = useToast();
     const items = ref<GoodsOverviewItem[]>([]);
     const summary = ref<GoodsSummary | null>(null);
     const loading = ref<boolean>(false);
@@ -228,16 +231,32 @@ export function useGoodsOverview() {
     };
 
     /**
-     * 导出 CSV
+     * 导出 CSV：fetch 走 blob 下载，全程有 exporting 态与成败反馈
+     * （此前直接 <a> 触发，无任何 loading/toast，筛选无结果时静默下载空文件）
      */
-    const exportCSV = (): void => {
-        const queryStr = buildOverviewQuery();
-        const link = document.createElement('a');
-        link.href = queryStr ? `${API.MANAGE_GOODS_OVERVIEW_EXPORT}?${queryStr}` : API.MANAGE_GOODS_OVERVIEW_EXPORT;
-        link.download = '';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+    const isExportingCSV = ref<boolean>(false);
+    const exportCSV = async (): Promise<void> => {
+        if (isExportingCSV.value) return;
+        isExportingCSV.value = true;
+        try {
+            const queryStr = buildOverviewQuery();
+            const url = queryStr
+                ? `${API.MANAGE_GOODS_OVERVIEW_EXPORT}?${queryStr}`
+                : API.MANAGE_GOODS_OVERVIEW_EXPORT;
+            const res = await authFetch(url);
+            const blob = await res.blob();
+            if (blob.size === 0) {
+                addToast({ message: t('goodsOverview.toast.exportEmpty', '没有可导出的数据'), type: 'warning' });
+                return;
+            }
+            triggerBlobDownload(blob, res.headers.get('Content-Disposition'), 'goods-overview.csv');
+            addToast({ message: t('goodsOverview.toast.exportSuccess', '导出成功'), type: 'success' });
+        } catch (e: unknown) {
+            console.error('exportCSV failed:', e);
+            addToast({ message: t('goodsOverview.toast.exportFailed', '导出失败'), type: 'error' });
+        } finally {
+            isExportingCSV.value = false;
+        }
     };
 
     const isCreatingPO = ref<boolean>(false);
@@ -352,6 +371,7 @@ export function useGoodsOverview() {
         loadSummary,
         exportCSV,
         createPOFromSelected,
+        isExportingCSV,
         isCreatingPO,
         init,
     };

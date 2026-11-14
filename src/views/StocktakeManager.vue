@@ -245,6 +245,9 @@
             no-border
             row-key="id"
             :min-rows="5"
+            :row-class="
+              (row) => (row.difference != null && row.difference !== 0 ? 'bg-danger/5' : '')
+            "
           >
             <template #cell-product="{ row }">
               <div class="text-(--text-main)">
@@ -295,9 +298,6 @@
             <template #cell-notes="{ row }">
               <span class="text-secondary">{{ row.notes || '-' }}</span>
             </template>
-            <template #row="{ row }">
-              <tr :class="{ 'bg-danger/5': row.difference != null && row.difference !== 0 }" />
-            </template>
           </AppTable>
 
           <!-- 编辑操作栏 -->
@@ -330,7 +330,7 @@
               <template #icon-left>
                 <AppIcon name="pencil" class="size-4" />
               </template>
-              {{ t('stocktake.action.save') }}
+              {{ t('stocktake.action.startEntry') }}
             </AppButton>
           </div>
         </template>
@@ -342,7 +342,7 @@
       v-model="showAdjustConfirm"
       type="warning"
       :title="t('stocktake.confirm.adjustTitle')"
-      :message="t('stocktake.confirm.adjustMessage')"
+      :message="adjustConfirmMessage"
       :confirm-text="t('stocktake.action.confirmAdjust')"
       :loading="adjusting"
       @confirm="confirmAdjust"
@@ -360,11 +360,12 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onActivated } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import DashboardShell from '@/design-system/patterns/DashboardShell.vue';
 import StatGroup from '@/design-system/composed/StatGroup.vue';
 import MetricTile from '@/design-system/composed/MetricTile.vue';
@@ -466,6 +467,20 @@ const diffCount = computed(() => {
     .length;
 });
 
+// 调整库存确认文案：部分盘点也允许调整（后端只调整 actual_qty 非空的行，
+// 且幂等标记 adjusted_at），但必须让用户明确知道有多少项未盘、不会被调整，
+// 避免差异被静默固化
+const adjustConfirmMessage = computed(() => {
+  if (!selectedStocktake.value) return t('stocktake.confirm.adjustMessage');
+  const uncounted = selectedStocktake.value.items.length - countedCount.value;
+  if (uncounted <= 0) return t('stocktake.confirm.adjustMessage');
+  return t('stocktake.confirm.adjustPartialMessage', {
+    uncounted,
+    counted: countedCount.value,
+    total: selectedStocktake.value.items.length,
+  });
+});
+
 // ─── 加载列表 ───────────────────────────────────────────
 
 async function loadList() {
@@ -561,7 +576,12 @@ async function handleSaveItems() {
       return;
     }
 
-    if (items.length === 0) return;
+    if (items.length === 0) {
+      // 全部为空时不能静默返回：退出编辑态并提示，否则像"点了没反应"
+      isEditing.value = false;
+      addToast({ message: t('stocktake.toast.nothingCounted', '尚未填写任何实盘数量'), type: 'info' });
+      return;
+    }
 
     await authFetchJson(API.MANAGE_STOCKTAKE_ITEMS(selectedStocktake.value.id), {
       method: 'POST',
@@ -604,7 +624,8 @@ async function confirmAdjust() {
     await loadList();
   } catch (err) {
     console.error('调整库存失败:', err);
-    addToast({ message: t('stocktake.toast.adjustFailed'), type: 'error' });
+    // 透出后端业务错误（如"盘点调整正在执行中"），不能统一吞成固定文案
+    addToast({ message: extractErrorMessage(err, t('stocktake.toast.adjustFailed')), type: 'error' });
   } finally {
     adjusting.value = false;
   }
@@ -655,6 +676,11 @@ function formatVariantLabel(optionsValues) {
 // ─── 初始化 ─────────────────────────────────────────────
 
 onMounted(() => {
+  loadList();
+});
+
+// keep-alive 下返回页面时重拉列表，避免展示陈旧的盘点数据
+onActivated(() => {
   loadList();
 });
 </script>

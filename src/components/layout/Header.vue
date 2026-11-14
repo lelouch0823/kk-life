@@ -31,7 +31,8 @@
         </template>
       </AppButton>
 
-      <!-- 搜索框 (桌面端) -->
+      <!-- 搜索框 (桌面端)：全局入口，搜索跳转到文件管理页执行，
+           避免在其它页面输入后毫无反馈 -->
       <div class="hidden lg:block">
         <SearchInput
           v-model="searchQuery"
@@ -39,6 +40,7 @@
           size="sm"
           input-class="w-64 !bg-(--bg-page)"
           :debounce="300"
+          @search="handleGlobalSearch"
         />
       </div>
 
@@ -186,6 +188,7 @@
             :placeholder="t('header.searchPlaceholder')"
             input-class="!bg-(--bg-page)"
             :debounce="300"
+            @search="handleGlobalSearch"
             @clear="closeMobileSearch"
           />
         </div>
@@ -199,7 +202,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, nextTick, computed, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useSearch } from '@/composables/useSearch';
 import { useNotifications } from '@/composables/useNotifications';
@@ -218,14 +221,28 @@ import SearchInput from '@/components/ui/SearchInput.vue';
 defineEmits(['openSidebar']);
 
 const route = useRoute();
-// 从路由 meta 获取页面标题
-const viewTitle = computed(() => route.meta?.title || t('common.adminPanel', '管理后台'));
+// 页面标题来自路由 meta.titleKey（与 router 守卫设置 document.title 同源）；
+// meta.title 从未被赋值，读取它会让所有页面都显示"管理后台"
+const viewTitle = computed(() => {
+  const titleKey = route.meta?.titleKey;
+  return (titleKey && t(titleKey)) || t('common.adminPanel', '管理后台');
+});
 const { t, locale, setLocale } = useI18n();
 const isEnglish = computed(() => locale.value === 'en-US');
 const toggleLocale = () => {
   setLocale(isEnglish.value ? 'zh-CN' : 'en-US');
 };
 const { searchQuery } = useSearch();
+const router = useRouter();
+// 全局搜索入口：非文件管理页输入时跳转到文件管理页执行搜索，
+// 由 FileManager 读取 ?q= 应用筛选（此前输入无任何可见反馈）
+const handleGlobalSearch = (value) => {
+  if (!value) return;
+  if (route.path !== '/admin/files') {
+    closeMobileSearch();
+    router.push({ path: '/admin/files', query: { q: value } });
+  }
+};
 const {
   notifications,
   unreadCount,

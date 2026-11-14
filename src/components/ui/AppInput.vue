@@ -30,6 +30,7 @@
         :disabled="disabled"
         :required="required"
         :aria-invalid="hasError ? 'true' : 'false'"
+        :aria-describedby="hasError ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined"
         class="block w-full rounded-lg border bg-(--bg-card) text-(--text-main) placeholder-(--text-muted) transition-all duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/15 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
         :class="[inputClasses, stateClasses, textarea ? 'resize-y' : '']"
         @input="handleInput"
@@ -66,10 +67,14 @@
       </div>
     </div>
 
-    <!-- Error Message -->
-    <p v-if="hasError" role="alert" class="text-danger mt-1 text-xs">{{ displayError }}</p>
+    <!-- Error Message：通过 aria-describedby 关联控件，读屏用户聚焦输入框时能听到错误 -->
+    <p v-if="hasError" :id="`${inputId}-error`" role="alert" class="text-danger mt-1 text-xs">
+      {{ displayError }}
+    </p>
     <!-- Helper Text -->
-    <p v-else-if="hint" class="mt-1 text-xs text-(--text-muted)">{{ hint }}</p>
+    <p v-else-if="hint" :id="`${inputId}-hint`" class="mt-1 text-xs text-(--text-muted)">
+      {{ hint }}
+    </p>
   </div>
 </template>
 
@@ -89,6 +94,17 @@ const props = defineProps({
   label: { type: String, default: '' },
   id: { type: String, default: undefined },
   type: { type: String, default: 'text' },
+  /**
+   * 数字语义输入：update:modelValue 发射 Number 而非字符串。
+   *
+   * DOM input.value 恒为字符串，默认情况下 v-model 拿到的永远是字符串；
+   * 直接把字符串提交给 z.number() 后端校验必然 400。numeric 模式下：
+   * - 可解析为有限数字 → 发射 Number
+   * - 空串 → 发射 ''（调用方提交前应将 '' 归一为 undefined/0）
+   * - 非法中间态（如 "1e"）→ 保留原始字符串，避免打断输入，
+   *   由调用方提交校验兜底
+   */
+  numeric: { type: Boolean, default: false },
   /** 外部传入的错误信息（优先级最高） */
   error: { type: String, default: '' },
   hint: { type: String, default: '' },
@@ -123,6 +139,13 @@ const inputId = computed(() => props.id || uid);
 
 const inputEl = useTemplateRef('inputEl');
 const slots = useSlots();
+
+/** numeric 模式的发射值归一：数字优先，非法中间态保留原字符串 */
+function toNumericValue(raw) {
+  if (raw === '') return '';
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : raw;
+}
 
 // 验证状态
 const internalError = ref('');
@@ -189,7 +212,7 @@ function runValidation(value) {
 // 输入事件处理
 function handleInput(event) {
   const value = event.target.value;
-  emit('update:modelValue', value);
+  emit('update:modelValue', props.numeric ? toNumericValue(value) : value);
 
   // validateOnChange 模式下防抖验证
   if (props.validateOnChange && hasValidated.value) {

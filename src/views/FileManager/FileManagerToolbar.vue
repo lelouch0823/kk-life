@@ -53,6 +53,9 @@
           variant="primary"
           size="sm"
           class="size-9 !px-0 shadow-lg"
+          :disabled="!currentFolder"
+          :title="!currentFolder ? t('fileManager.selectFolderFirst') : t('fileManager.upload')"
+          :aria-label="t('fileManager.upload')"
           @click="triggerUpload('mobile')"
         >
           <template #icon-left>
@@ -154,11 +157,14 @@
       <!-- 桌面端上传按钮 -->
       <input ref="fileInput" type="file" multiple class="hidden" @change="handleFileSelect" />
       <div v-if="canWriteFiles" class="hidden lg:block">
-        <Tooltip :content="t('fileManager.upload')">
+        <Tooltip
+          :content="!currentFolder ? t('fileManager.selectFolderFirst') : t('fileManager.upload')"
+        >
           <AppButton
             variant="primary"
             size="md"
             class="size-10 !px-0 shadow-lg hover:-translate-y-0.5"
+            :disabled="!currentFolder"
             @click="triggerUpload('desktop')"
           >
             <template #icon-left>

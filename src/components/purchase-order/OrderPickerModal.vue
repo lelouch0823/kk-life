@@ -22,7 +22,8 @@
             {{ t('purchaseOrder.selection.orderSubtitle') }}
           </p>
         </div>
-        <AppButton variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
+        <AppButton
+      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
           <AppIcon name="x-mark" class="size-5" />
         </AppButton>
       </div>
@@ -103,13 +104,17 @@
           <div
             v-for="order in filteredOrders"
             :key="order.id"
-            class="group flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition-colors"
+            role="button"
+            tabindex="0"
+            class="group flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
             :class="
               isSelected(order.id)
                 ? 'border-primary bg-primary/5'
                 : 'border-(--border-subtle) bg-(--bg-card) hover:border-(--border-color) hover:bg-(--bg-hover)'
             "
             @click="viewOrder(order)"
+            @keydown.enter.prevent="viewOrder(order)"
+            @keydown.space.prevent="viewOrder(order)"
           >
             <div class="pt-0.5" @click.stop>
               <AppCheckbox :checked="isSelected(order.id)" @change="toggleSelect(order)" />
@@ -162,7 +167,8 @@
             {{ t('purchaseOrder.selection.selectedCount', { count: selected.length }) }}
           </span>
         </template>
-        <AppButton variant="secondary" @click="$emit('close')">
+        <AppButton
+      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton :disabled="selected.length === 0" @click="confirm">

@@ -56,6 +56,9 @@ export function usePayments(orderId: Ref<string | null>) {
   });
   const loading = ref(false);
   const adding = ref(false);
+  // 加载失败标记：付款记录拉取失败时卡片必须能区分"暂无付款"与
+  // "加载失败"，否则管理员会把失败空态当成无付款而重复录款
+  const loadFailed = ref(false);
 
   /**
    * 加载付款记录
@@ -71,9 +74,12 @@ export function usePayments(orderId: Ref<string | null>) {
       if (data.success) {
         payments.value = data.data.payments;
         summary.value = data.data.summary;
+        loadFailed.value = false;
+      } else {
+        loadFailed.value = true;
       }
     } catch {
-      // 静默失败，不影响订单详情展示
+      loadFailed.value = true;
     } finally {
       loading.value = false;
     }
@@ -183,6 +189,7 @@ export function usePayments(orderId: Ref<string | null>) {
     summary,
     loading,
     adding,
+    loadFailed,
     loadPayments,
     addPayment,
     refundPayment,

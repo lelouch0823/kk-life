@@ -49,6 +49,9 @@ export default {
     },
 
     actions: {
+      edit: 'Edit connection',
+      viewLogs: 'View sync logs',
+      delete: 'Delete connection',
       test: 'Test Connection',
       testSuccess: 'Connection test passed',
       testFailed: 'Connection test failed',

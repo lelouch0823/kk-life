@@ -1,7 +1,6 @@
 <template>
   <div class="flex min-h-screen flex-col bg-(--bg-page) font-sans text-(--text-main) antialiased">
     <!-- 加载状态 -->
-    <!-- 加载状态 -->
     <div v-if="loading" class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
       <div class="mb-8 flex items-end justify-between">
         <div class="space-y-4">
@@ -26,6 +25,7 @@
     <SpacePassword
       v-else-if="requiresPassword"
       :error="passwordError"
+      :loading="verifying"
       :on-submit="submitPassword"
     />
 
@@ -146,7 +146,7 @@ const loadSpace = async () => {
       space.value = null;
       requiresPassword.value = true;
     } else {
-      error.value = result.message || t('spacePublic.loadFailed');
+      error.value = result.error || result.message || t('spacePublic.loadFailed');
     }
   } catch (_e) {
     if (!isSpaceLoadActive(requestId, requestToken)) return;
@@ -163,7 +163,9 @@ const submitPassword = async (pwd) => {
   const requestToken = token.value;
   const requestId = ++passwordSubmitRequestId;
   passwordError.value = '';
-  loading.value = true;
+  // 只置 verifying（驱动密码表单内的行内 loading）；不能置 loading——
+  // 模板首个分支 v-if="loading" 是整页骨架屏，密码输错时会出现
+  // "表单 → 整页骨架闪一下 → 回到表单"的错乱过渡
   verifying.value = true;
 
   try {
@@ -183,14 +185,13 @@ const submitPassword = async (pwd) => {
       requiresPassword.value = false;
       passwordError.value = '';
     } else {
-      passwordError.value = result.message || t('gallery.passwordError');
+      passwordError.value = result.error || result.message || t('gallery.passwordError');
     }
   } catch (_e) {
     if (!isPasswordSubmitActive(requestId, requestToken)) return;
     passwordError.value = t('common.networkErrorRetry');
   } finally {
     if (isPasswordSubmitActive(requestId, requestToken)) {
-      loading.value = false;
       verifying.value = false;
     }
   }

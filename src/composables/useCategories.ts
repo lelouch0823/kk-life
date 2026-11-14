@@ -133,66 +133,6 @@ export function useCategories() {
   };
 
   /**
-   * 获取分类下的商品 ID 列表
-   */
-  const getCategoryProducts = async (categoryId: string): Promise<string[]> => {
-    try {
-      const res = await resource.rawRequest(`/${categoryId}/products`);
-      if (res.success) {
-        return (res.data as string[]) || [];
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  };
-
-  /**
-   * 设置分类下的商品
-   */
-  const setCategoryProducts = async (categoryId: string, productIds: string[]): Promise<boolean> => {
-    try {
-      const res = await resource.rawRequest(`/${categoryId}/products`, {
-        method: 'POST',
-        body: JSON.stringify({ product_ids: productIds }),
-      });
-      return res.success;
-    } catch {
-      return false;
-    }
-  };
-
-  /**
-   * 获取商品所属的分类 ID 列表
-   */
-  const getProductCategories = async (productId: string): Promise<string[]> => {
-    try {
-      const res = await resource.rawRequest(`/product/${productId}`);
-      if (res.success) {
-        return (res.data as string[]) || [];
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  };
-
-  /**
-   * 设置商品的分类
-   */
-  const setProductCategories = async (productId: string, categoryIds: string[]): Promise<boolean> => {
-    try {
-      const res = await resource.rawRequest(`/product/${productId}`, {
-        method: 'POST',
-        body: JSON.stringify({ category_ids: categoryIds }),
-      });
-      return res.success;
-    } catch {
-      return false;
-    }
-  };
-
-  /**
    * 构建分类选项列表（用于下拉选择器，带缩进）
    */
   const categoryOptions = computed(() => {
@@ -224,9 +164,5 @@ export function useCategories() {
     createCategory,
     updateCategory,
     deleteCategory,
-    getCategoryProducts,
-    setCategoryProducts,
-    getProductCategories,
-    setProductCategories,
   };
 }

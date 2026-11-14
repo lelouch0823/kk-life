@@ -55,7 +55,7 @@
             class="border-primary/20 bg-primary/5 mt-4 space-y-3 rounded-lg border p-4 md:col-span-2"
           >
             <h5 class="text-primary text-sm font-medium">
-              {{ t('product.variant.title') || '商品规格' }}
+              {{ t('product.variant.title') }}
             </h5>
             <div class="grid [grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr))] gap-3">
               <div
@@ -77,7 +77,7 @@
                 v-if="!hasEntries(boundProductVariant)"
                 class="[grid-column:1/-1] text-sm text-(--text-muted)"
               >
-                {{ t('product.variant.noSpecs') || '无规格信息' }}
+                {{ t('product.variant.noSpecs') }}
               </div>
             </div>
           </div>

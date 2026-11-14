@@ -1,8 +1,9 @@
-import { ref, watch } from 'vue';
+import { ref, watch, nextTick } from 'vue';
 import { DateUtils } from '@/utils/date';
 import { API } from '@/utils/constants';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
+import { triggerBlobDownload } from '@/utils/download';
 import { useAuth } from '@/composables/useAuth';
 import { toDateShort } from '@/utils/formatters';
 
@@ -26,8 +27,11 @@ export function useOrderFilters(loadOrders: (params: Record<string, unknown>) =>
     const exporting = ref<boolean>(false);
 
     // Watch filter changes (skip during initialization)
+    // isApplyingDashboardFilter：handleDashboardFilter 末尾显式触发一次请求，
+    // 用标志位抑制 deep watch 对同一次程序化变更再次触发（双请求）
+    let isApplyingDashboardFilter = false;
     watch(filterState, () => {
-        if (!isInitializing.value) {
+        if (!isInitializing.value && !isApplyingDashboardFilter) {
             handleFilterChange();
         }
     }, { deep: true });
@@ -76,7 +80,16 @@ export function useOrderFilters(loadOrders: (params: Record<string, unknown>) =>
             filterDateRange.value = { start: 0, end: 0 };
         }
 
-        handleFilterChange();
+        isApplyingDashboardFilter = true;
+        try {
+            handleFilterChange();
+        } finally {
+            // watch 回调在 nextTick 前的 pre-flush 中执行，晚于当前同步块，
+            // 因此在 nextTick 后复位标志
+            nextTick(() => {
+                isApplyingDashboardFilter = false;
+            });
+        }
     };
 
     const exportOrders = async (): Promise<void> => {
@@ -97,20 +110,11 @@ export function useOrderFilters(loadOrders: (params: Record<string, unknown>) =>
             const response = await authFetch(url);
 
             const blob = await response.blob();
-            const downloadUrl = window.URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = downloadUrl;
-
-            const disposition = response.headers.get('Content-Disposition');
-            const filenameMatch = disposition && disposition.match(/filename="?(.+)"?/);
-            link.download = filenameMatch
-                ? filenameMatch[1]
-                : `orders_${toDateShort()}.csv`;
-
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            window.URL.revokeObjectURL(downloadUrl);
+            triggerBlobDownload(
+                blob,
+                response.headers.get('Content-Disposition'),
+                `orders_${toDateShort()}.csv`
+            );
 
             addToast({ message: t('order.manage.exportSuccess'), type: 'success' });
         } catch (e: unknown) {

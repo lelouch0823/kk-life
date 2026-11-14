@@ -79,7 +79,7 @@
             <span>{{ t('fileManager.totalFiles', { count: displayedFiles.length }) }}</span>
             <span>{{ t('fileManager.totalFolders', { count: displayedSubfolders.length }) }}</span>
           </div>
-          <div v-if="displayedFiles.length > 0 && viewMode === 'list'" class="hidden lg:block">
+          <div v-if="displayedFiles.length > 0" class="hidden lg:block">
             <label class="text-secondary flex cursor-pointer items-center gap-2 hover:text-primary">
               <AppCheckbox
                 :checked="selectedIds.size === displayedFiles.length && displayedFiles.length > 0"
@@ -157,29 +157,50 @@
                   <div
                     v-for="file in displayedFiles"
                     :key="file.id"
-                    class="group relative cursor-pointer rounded-xl border p-4 transition-all hover:-translate-y-1 hover:shadow-md"
+                    role="checkbox"
+                    tabindex="0"
+                    :aria-checked="selectedIds.has(file.id)"
+                    :aria-label="file.originalName || file.name"
+                    class="group relative cursor-pointer rounded-xl border p-4 transition-all hover:-translate-y-1 hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
                     :class="[
                       selectedIds.has(file.id)
                         ? 'border-primary bg-primary/10 ring-primary ring-1 dark:bg-primary/20'
                         : 'border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)',
                     ]"
                     @click.stop="toggleSelect(file)"
+                    @keydown.enter.prevent="toggleSelect(file)"
+                    @keydown.space.prevent="toggleSelect(file)"
                     @dblclick="openInNewTab(file.url)"
                     @contextmenu.prevent.stop="openContextMenu($event, file, 'file')"
                   >
                     <div class="flex flex-col items-center">
-                      <AppImage
-                        v-if="isImage(file)"
-                        :src="file.url"
-                        :alt="file.name"
-                        class="mb-2 size-20 shadow-sm"
-                        fit="cover"
-                      />
-                      <div
-                        v-else
-                        class="mb-2 flex size-20 items-center justify-center rounded bg-(--bg-muted) text-sm font-bold text-(--text-secondary) uppercase"
-                      >
-                        {{ getFileExtension(file.name) }}
+                      <div class="relative">
+                        <AppImage
+                          v-if="isImage(file)"
+                          :src="file.url"
+                          :alt="file.name"
+                          class="mb-2 size-20 shadow-sm"
+                          fit="cover"
+                        />
+                        <div
+                          v-else
+                          class="mb-2 flex size-20 items-center justify-center rounded bg-(--bg-muted) text-sm font-bold text-(--text-secondary) uppercase"
+                        >
+                          {{ getFileExtension(file.name) }}
+                        </div>
+                        <!-- 显式预览入口：此前桌面网格仅能靠双击/右键打开，
+                             触控板与新用户难以发现 -->
+                        <AppButton
+                          v-if="isImage(file)"
+                          variant="white"
+                          size="sm"
+                          class="absolute right-1 bottom-3 !size-7 rounded-full !px-0 opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [&_span]:contents"
+                          :aria-label="t('fileManager.preview')"
+                          :title="t('fileManager.preview')"
+                          @click.stop="openPreview(file)"
+                        >
+                          <AppIcon name="eye" class="size-4" />
+                        </AppButton>
                       </div>
 
                       <div
@@ -209,7 +230,9 @@
             </div>
 
             <!-- F4：根目录分页加载（后端列表接口分页，子文件夹为全量语义不显示） -->
-            <div v-if="hasMoreRootFiles" class="mt-6 flex justify-center">
+            <div v-if="hasMoreRootFiles" class="mt-6 flex justify-center" @click.stop>
+              <!-- .stop：外层容器用 @click 清空选择实现"点空白取消"，
+                   加载更多按钮若让事件冒泡会把已勾选文件全部误清 -->
               <AppButton
                 variant="secondary"
                 :text="loadingMoreRootFiles ? t('common.loading') : t('common.loadMore')"
@@ -302,6 +325,7 @@ import {
   onWatcherCleanup,
   h,
 } from 'vue';
+import { useRoute } from 'vue-router';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -389,6 +413,23 @@ const {
 } = useFileManager();
 
 const { searchQuery, searchResults } = useSearch();
+const route = useRoute();
+
+// Header 全局搜索跳转入口：从 ?q= 恢复搜索词。
+// 无 ?q= 时归零共享搜索词——useSearch 是模块级状态，
+// 不清的话上次会话的残留词会悄悄过滤本次列表
+watch(
+  () => route?.query?.q,
+  (q) => {
+    // q 缺省（无参数或独立挂载）视为清空：归零共享搜索词，
+    // 避免上次会话的残留词悄悄过滤本次列表
+    const value = typeof q === 'string' ? q : '';
+    if (value !== searchQuery.value) {
+      searchQuery.value = value;
+    }
+  },
+  { immediate: true }
+);
 
 // Computed Data
 const displayedSubfolders = computed(() => {

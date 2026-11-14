@@ -64,6 +64,8 @@ export default {
       redirectUriPlaceholder: 'Enter redirect URI, press Enter to add',
       save: 'Save',
       cancel: 'Cancel',
+      nameRequired: 'Please enter the app name',
+      redirectUrisRequired: 'Please add at least one redirect URI',
     },
 
     empty: 'No OAuth apps',

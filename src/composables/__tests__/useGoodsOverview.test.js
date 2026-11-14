@@ -11,6 +11,11 @@ vi.mock('../useAuth', () => ({
   useAuth: () => ({ authFetch: mockAuthFetch }),
 }));
 
+const mockAddToast = vi.fn();
+vi.mock('../useToast', () => ({
+  useToast: () => ({ addToast: mockAddToast }),
+}));
+
 vi.mock('@/utils/constants', () => ({
   API: {
     MANAGE_GOODS_OVERVIEW: '/api/manage/goods-overview',
@@ -306,19 +311,24 @@ describe('useGoodsOverview composable', () => {
     expect(retryPayload.allocation_method).toBe('by_quantity');
   });
 
-  it('builds export url from current filters', () => {
+  it('builds export url from current filters and downloads via blob with feedback', async () => {
+    // watch(filters) 会先触发列表重载（需要 json），导出需要 blob
     mockAuthFetch.mockResolvedValue({
       json: () =>
         Promise.resolve({ success: true, data: [], filters: { categories: [], brands: [] } }),
+      blob: () => Promise.resolve(new Blob(['csv-data'])),
+      headers: { get: () => `attachment; filename="goods-overview.csv"` },
     });
-    const appendChild = vi.spyOn(document.body, 'appendChild').mockImplementation(() => {});
-    const removeChild = vi.spyOn(document.body, 'removeChild').mockImplementation(() => {});
     const click = vi.fn();
+    const appendChild = vi.spyOn(document.body, 'appendChild').mockImplementation(() => ({}));
+    const removeChild = vi.spyOn(document.body, 'removeChild').mockImplementation(() => {});
     const createElement = vi.spyOn(document, 'createElement').mockReturnValue({
       click,
       href: '',
       download: '',
     });
+    URL.createObjectURL = vi.fn(() => 'blob:mock');
+    URL.revokeObjectURL = vi.fn();
 
     const { filters, exportCSV } = useGoodsOverview();
     filters.category = 'tops';
@@ -326,17 +336,25 @@ describe('useGoodsOverview composable', () => {
     filters.shortageOnly = true;
     filters.sort = 'demand';
 
-    exportCSV();
+    await exportCSV();
 
-    const link = createElement.mock.results[0].value;
-    expect(createElement).toHaveBeenCalledWith('a');
-    expect(link.href).toBe(
+    // 筛选参数必须进入导出 URL（filters 变更会先触发列表请求，取导出那条）
+    const exportCall = mockAuthFetch.mock.calls.find(([u]) => String(u).includes('/export'));
+    expect(exportCall).toBeTruthy();
+    const [calledUrl] = exportCall;
+    expect(calledUrl).toBe(
       `${API.MANAGE_GOODS_OVERVIEW_EXPORT}?category=tops&brand=KK&shortageOnly=1&sort=demand`
     );
+    // 下载链路：blob → <a download> → 成功 toast（此前零反馈）
+    expect(createElement).toHaveBeenCalledWith('a');
     expect(click).toHaveBeenCalledTimes(1);
+    expect(mockAddToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'success' })
+    );
     appendChild.mockRestore();
     removeChild.mockRestore();
     createElement.mockRestore();
+    vi.restoreAllMocks();
   });
 
   it('blocks purchase-order creation when selected items have no shortage', async () => {

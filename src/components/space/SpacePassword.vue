@@ -19,8 +19,10 @@
             size="lg"
             class="mb-4"
             :placeholder="t('gallery.enterPassword')"
+            :aria-label="t('gallery.enterPassword')"
+            autocomplete="current-password"
           />
-          <AppButton type="submit" variant="primary" size="lg" block>
+          <AppButton type="submit" variant="primary" size="lg" block :loading="loading">
             {{ t('gallery.confirm') }}
           </AppButton>
         </form>
@@ -40,6 +42,8 @@ import AppInput from '@/components/ui/AppInput.vue';
 const props = defineProps({
   error: { type: String, default: '' },
   onSubmit: { type: Function, default: () => {} },
+  // 提交中状态由父级驱动（emit 同步返回，组件内自建状态拦不住连点）
+  loading: { type: Boolean, default: false },
 });
 
 const { t } = useI18n();

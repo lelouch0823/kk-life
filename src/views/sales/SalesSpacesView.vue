@@ -43,10 +43,12 @@
 
     <!-- Space Cards Grid -->
     <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-      <a
+      <!-- RouterLink 替代 <a>：原生跳转会让 SPA 状态全丢、Sales 认证/轮询
+           重启、白屏一闪；两者解析到同一路由，仅差是否整页 reload -->
+      <RouterLink
         v-for="space in spaces"
         :key="space.id"
-        :href="getSpaceHref(space)"
+        :to="getSpaceHref(space)"
         class="group overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card transition-all hover:-translate-y-[1px] hover:shadow-md active:translate-y-0"
       >
         <!-- Cover Image -->
@@ -94,7 +96,7 @@
             </span>
           </div>
         </div>
-      </a>
+      </RouterLink>
     </div>
   </div>
 </template>

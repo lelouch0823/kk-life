@@ -153,7 +153,7 @@
             </template>
             <template #cell-actions="{ row: file }">
               <div
-                class="flex justify-end gap-2 opacity-0 transition-opacity group-hover:opacity-100"
+                class="flex justify-end gap-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
               >
                 <AppButton
                   variant="ghost"

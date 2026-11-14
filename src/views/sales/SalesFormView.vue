@@ -42,6 +42,7 @@
       :disabled-fields="disabledFields"
       :bound-product-variant="boundProductVariant"
       :submit-error="submitError"
+      :submit-handler="handleSubmit"
       @submit="handleSubmit"
       @cancel="handleCancel"
     />

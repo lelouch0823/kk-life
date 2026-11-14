@@ -29,6 +29,7 @@ export default {
     copyLink: '复制访问链接',
     deleteSpace: '删除空间',
     deleteSpaceConfirm: '确定要删除空间 "{name}" 吗？此操作不会删除实际文件。',
+    typeNameToConfirm: '请输入空间名称 "{name}" 以确认删除',
     nameLabel: '空间名称',
     descLabel: '描述',
     publicLabel: '公开分享',
@@ -216,6 +217,7 @@ export default {
 
   // space (SpaceManager/index.vue 使用)
   space: {
+    pdfPreview: 'PDF 预览',
     collection: {
       subspaceCover: '子空间封面',
     },

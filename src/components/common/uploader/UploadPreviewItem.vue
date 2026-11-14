@@ -25,15 +25,24 @@
       v-if="!readonly"
       class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
     >
-      <!-- 替换按钮 -->
-      <label
-        class="flex size-8 cursor-pointer items-center justify-center rounded-full bg-(--bg-card)/90 text-(--text-main) transition-colors hover:bg-(--bg-card)"
+      <!-- 替换按钮：AppButton 基座 + 程序化点击隐藏 input，键盘可达 -->
+      <AppButton
+        variant="ghost"
+        size="sm"
+        class="!size-8 !rounded-full bg-(--bg-card)/90 text-(--text-main) hover:bg-(--bg-card)"
         :aria-label="t('common.replace', '替换图片')"
         :title="t('common.replace', '替换图片')"
+        @click="replaceInputEl?.click()"
       >
-        <input type="file" accept="image/*" class="hidden" @change="$emit('replace', $event)" />
+        <input
+          ref="replaceInputEl"
+          type="file"
+          accept="image/*"
+          class="hidden"
+          @change="$emit('replace', $event)"
+        />
         <AppIcon name="arrow-path" class="size-4" />
-      </label>
+      </AppButton>
       <!-- 删除按钮 -->
       <AppButton
         variant="danger"
@@ -67,12 +76,15 @@
 </template>
 
 <script setup>
+import { ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const { t } = useI18n();
+
+const replaceInputEl = ref(null);
 
 defineProps({
   file: { type: Object, required: true },

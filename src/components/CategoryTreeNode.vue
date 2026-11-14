@@ -1,7 +1,8 @@
 <template>
-  <div>
+  <div data-tree-node>
     <!-- 节点行 -->
     <div
+      ref="rowEl"
       class="group flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-left text-sm transition-colors"
       :class="
         selectedId === node.id
@@ -16,9 +17,17 @@
       @click="$emit('select', node.id)"
       @keydown.enter.prevent="$emit('select', node.id)"
       @keydown.space.prevent="$emit('select', node.id)"
+      @keydown="handleTreeKeydown"
     >
       <!-- 展开/折叠按钮 -->
-      <AppButton v-if="hasChildren" variant="ghost" size="sm" @click.stop="expanded = !expanded">
+      <AppButton
+        v-if="hasChildren"
+        variant="ghost"
+        size="sm"
+        :aria-label="expanded ? t('product.categoryTree.collapse') : t('product.categoryTree.expand')"
+        :aria-expanded="expanded"
+        @click.stop="expanded = !expanded"
+      >
         <AppIcon :name="expanded ? 'chevron-down' : 'chevron-right'" class="size-3.5" />
       </AppButton>
       <span v-else class="size-4.5 shrink-0" />
@@ -100,6 +109,51 @@ const props = defineProps({
 defineEmits(['select', 'edit', 'add-child', 'delete']);
 
 const expanded = ref(true);
+const rowEl = ref(null);
 
 const hasChildren = computed(() => props.node.children && props.node.children.length > 0);
+
+// ARIA tree 方向键导航：↑↓ 在可见节点间移动，→ 展开/下钻，← 折叠/回父级
+const focusTreeItem = (el) => {
+  if (!(el instanceof HTMLElement)) return;
+  el.tabIndex = 0;
+  el.focus();
+};
+
+const handleTreeKeydown = (e) => {
+  if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(e.key)) return;
+  const tree = rowEl.value?.closest('[role="tree"]');
+  if (!tree) return;
+  const items = [...tree.querySelectorAll('[role="treeitem"]')];
+  const idx = items.indexOf(rowEl.value);
+  if (idx < 0) return;
+
+  if (e.key === 'ArrowDown' && idx < items.length - 1) {
+    e.preventDefault();
+    focusTreeItem(items[idx + 1]);
+  } else if (e.key === 'ArrowUp' && idx > 0) {
+    e.preventDefault();
+    focusTreeItem(items[idx - 1]);
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    if (hasChildren.value && !expanded.value) {
+      expanded.value = true;
+    } else if (hasChildren.value && idx < items.length - 1) {
+      // 已展开：文档序的下一个 treeitem 即第一个可见子节点
+      focusTreeItem(items[idx + 1]);
+    }
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    if (hasChildren.value && expanded.value) {
+      expanded.value = false;
+    } else {
+      // 回到父节点行
+      const parentRow = rowEl.value
+        ?.closest('[data-tree-node]')
+        ?.parentElement?.closest('[data-tree-node]')
+        ?.querySelector(':scope > [role="treeitem"]');
+      focusTreeItem(parentRow);
+    }
+  }
+};
 </script>

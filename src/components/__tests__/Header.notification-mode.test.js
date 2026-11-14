@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ meta: { title: 'Dashboard' } }),
+  useRoute: () => ({ meta: { title: 'Dashboard' }, path: '/admin/dashboard', query: {} }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
 vi.mock('@/composables/useI18n', () => ({

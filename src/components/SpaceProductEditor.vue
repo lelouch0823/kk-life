@@ -179,7 +179,7 @@
           <div class="border-t border-(--border-color)">
             <div class="p-6 pt-4 pb-2">
               <label class="mb-2 block text-sm font-medium text-(--text-main)">{{
-                t('spaceManager.shareSettings') || '销售可见性设置'
+                t('spaceManager.shareSettings')
               }}</label>
               <SpaceVisibilitySelector
                 v-model="form.shareMode"
@@ -335,7 +335,7 @@
     v-model="showCloseConfirm"
     type="warning"
     :title="t('common.confirm')"
-    :message="t('space.unsavedChangesConfirm')"
+    :message="t('spaceManager.unsavedChangesConfirm')"
     :confirm-text="t('common.close', '关闭')"
     :cancel-text="t('common.cancel')"
     @confirm="discardAndClose"
@@ -599,6 +599,9 @@ const saveChanges = async () => {
       password: passwordEnabled.value ? form.value.password : null,
     });
     if (success) {
+      // 保存成功后同步基线，否则 formDirty 仍为 true，
+      // 关闭时会误报"有未保存更改"（requestClose 拦截）
+      formBaseline.value = JSON.stringify(form.value);
       emit('updated');
     }
   } finally {

@@ -23,26 +23,26 @@
       </div>
 
       <div class="space-y-2">
-        <label class="block text-sm font-medium text-(--text-main)">
-          {{ displayRequireTextLabel }}
-          <span
-            class="ml-1 rounded bg-(--bg-page) px-1 font-mono text-(--text-secondary) select-all"
-          >
-            {{ requiredText }}
-          </span>
-        </label>
+        <!-- label 通过 AppInput 的 label prop 关联（for/id），
+             点击可聚焦输入框，读屏器也能正确朗读 -->
         <AppInput
           ref="inputRef"
           v-model="inputValue"
           type="text"
           size="lg"
+          :label="displayRequireTextLabel"
           :placeholder="requiredText"
           class="[&_input]:font-mono"
           @keyup.enter="handleConfirm"
         />
+        <p class="text-sm text-(--text-secondary)">
+          <span class="mr-1">{{ t('common.requireTextLabel') }}</span>
+          <span class="rounded bg-(--bg-page) px-1 font-mono text-(--text-main) select-all">
+            {{ requiredText }}
+          </span>
+        </p>
       </div>
     </div>
-
     <template #footer>
       <ActionBar class="w-full border-none bg-transparent px-0 py-0 shadow-none">
         <AppButton
@@ -92,10 +92,10 @@ const inputRef = ref(null);
 const isValid = computed(() => inputValue.value === props.requiredText);
 
 const displayRequireTextLabel = computed(
-  () => props.requireTextLabel || t('common.requireTextLabel') || 'Please type:'
+  () => props.requireTextLabel || t('common.requireTextLabel')
 );
-const displayConfirmText = computed(() => props.confirmText || t('common.confirm') || 'Confirm');
-const displayCancelText = computed(() => props.cancelText || t('common.cancel') || 'Cancel');
+const displayConfirmText = computed(() => props.confirmText || t('common.confirm'));
+const displayCancelText = computed(() => props.cancelText || t('common.cancel'));
 
 watch(
   () => props.modelValue,

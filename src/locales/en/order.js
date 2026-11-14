@@ -136,6 +136,11 @@ export default {
   // Detail Page
   detail: {
     title: 'Order Details',
+    edit: {
+      // Status changes inside the edit modal are limited to in-flow transitions;
+      // forced/out-of-band moves belong to OrderStatusChanger
+      invalidStatusTransition: 'This status transition is not allowed. Use the status changer on the list instead.',
+    },
     originalInfo: 'Original Info',
     currentInfo: 'Current Info',
     timeline: 'Activities',
@@ -278,6 +283,8 @@ export default {
     editReasonPlaceholder: 'Reason for modification (Required)',
     editReasonRequired: 'Reason is required when modifying information',
     saveChanges: 'Save Changes',
+    unsavedTitle: 'Unsaved Changes',
+    unsavedMessage: 'Your edits to this order have not been saved and will be lost if you close now. Leave anyway?',
     statusNote: 'Status Note',
     statusNotePlaceholder: 'e.g., Arriving at store in 3 days',
     confirmStatusChange: 'Confirm Change',
@@ -413,6 +420,7 @@ export default {
     totalPaid: 'Total Paid',
     outstanding: 'Outstanding',
     noPayments: 'No payment records',
+    loadFailed: 'Failed to load payment records',
     outstandingWarning: 'This order has outstanding balance',
     amountExceeded: 'Payment amount exceeds remaining balance',
   },
@@ -430,6 +438,7 @@ export default {
       '61-90': '61-90 days',
       '90+': '90+ days',
     },
+    paidShort: 'Paid {amount}',
     topDebtors: 'Top Debtors',
     customer: 'Customer',
     company: 'Company',
@@ -461,6 +470,7 @@ export default {
       initialUpload: 'Initial attachment upload',
     },
     viewAll: 'View all {count} records',
+    salespersonRole: 'Salesperson',
     collapse: 'Collapse',
   },
 
@@ -505,6 +515,9 @@ export default {
     saveFailed: 'Failed to save logistics info',
   },
   print: {
+    print: {
+      partialDetailLoaded: 'Failed to fetch {count} order details; printing the rest only.',
+    },
     title: 'Print Orders',
     orderList: 'Order List',
     printTime: 'Printed at',

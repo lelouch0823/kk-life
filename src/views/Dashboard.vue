@@ -95,8 +95,12 @@
                   <div
                     v-for="order in orderStats.recentPendingOrders"
                     :key="order.id"
-                    class="group cursor-pointer border-l-2 border-transparent p-4 transition-all duration-200 hover:border-warning/50 hover:bg-(--bg-hover) hover:pl-5"
+                    role="button"
+                    tabindex="0"
+                    class="group cursor-pointer border-l-2 border-transparent p-4 transition-all duration-200 hover:border-warning/50 hover:bg-(--bg-hover) hover:pl-5 focus-visible:bg-(--bg-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
                     @click="viewOrder(order)"
+                    @keydown.enter.prevent="viewOrder(order)"
+                    @keydown.space.prevent="viewOrder(order)"
                   >
                     <div class="mb-1 flex items-start justify-between gap-3">
                       <span class="text-primary font-mono text-xs font-medium">
@@ -108,9 +112,6 @@
                     </div>
                     <div class="mb-2 text-xs text-(--text-secondary)">{{ order.name }}</div>
                     <div class="flex items-center gap-2">
-                      <div class="h-1 w-16 overflow-hidden rounded-full bg-(--bg-muted)">
-                        <div class="bg-warning h-full w-1/3"></div>
-                      </div>
                       <span class="text-xs font-bold tracking-wider text-(--text-muted) uppercase">
                         {{ t('dashboard.awaitingAction') }}
                       </span>
@@ -254,8 +255,8 @@
               <div v-else class="flex-1 overflow-auto bg-(--bg-muted)/20">
                 <ul class="divide-y divide-(--border-color)">
                   <li
-                    v-for="(file, index) in recentFiles"
-                    :key="index"
+                    v-for="file in recentFiles"
+                    :key="file.id ?? file.url ?? file.name"
                     class="flex items-center justify-between gap-3 p-4 transition-all duration-200 hover:bg-(--bg-hover)"
                   >
                     <div class="flex min-w-0 items-center gap-3 overflow-hidden">
@@ -416,6 +417,8 @@ import { useOrderDetailViewer } from '@/composables/useOrderDetailViewer';
 import { useClipboard } from '@/composables/useClipboard';
 import { useAI } from '@/composables/useAI';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { useChartTheme } from '@/composables/useChartTheme';
+import { configureChartDefaults } from '@/composables/useStatsCharts';
 import ShareManagementModal from '@/components/ShareManagementModal.vue';
 import ShareFolderModal from '@/components/ShareFolderModal.vue';
 import OrderWorkflowModal from '@/components/order/OrderWorkflowModal.vue';
@@ -693,6 +696,12 @@ const initCharts = () => {
   initStatusDistributionChart();
 };
 
+// 深/浅色切换 → 重置 Chart 全局默认配色并重建图表（与 Stats 页共用 useChartTheme）
+const chartThemeWatcher = useChartTheme(() => {
+  configureChartDefaults();
+  initCharts();
+});
+
 // 销售趋势折线图
 const initSalesTrendChart = () => {
   if (charts.salesTrendChart) {
@@ -758,9 +767,11 @@ onMounted(async () => {
   await fetchDashboardData();
   // 订阅 Header 刷新按钮事件
   unsubscribeRefresh = subscribeModule('', () => fetchDashboardData());
+  chartThemeWatcher.start();
 });
 
 onBeforeUnmount(() => {
+  chartThemeWatcher.stop();
   destroyCharts();
   unsubscribeRefresh?.();
 });

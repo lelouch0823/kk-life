@@ -163,7 +163,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted, onUnmounted, computed, provide } from 'vue';
+import { ref, watch, onMounted, onBeforeUnmount, onUnmounted, computed, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { usePushNotification } from '@/composables/usePushNotification';
@@ -305,6 +305,17 @@ provide('salesContext', {
 const showNotifications = ref(false);
 const notificationRef = ref(null);
 onClickOutside(notificationRef, () => (showNotifications.value = false));
+
+// Esc 关闭通知下拉并归还焦点（与 Header.vue 管理端行为一致）
+const handleNotificationsKeydown = (e) => {
+  if (e.key !== 'Escape' || !showNotifications.value) return;
+  e.preventDefault();
+  showNotifications.value = false;
+  const trigger = notificationRef.value?.querySelector?.('button');
+  if (trigger instanceof HTMLElement) trigger.focus();
+};
+onMounted(() => document.addEventListener('keydown', handleNotificationsKeydown));
+onBeforeUnmount(() => document.removeEventListener('keydown', handleNotificationsKeydown));
 const toggleNotifications = () => (showNotifications.value = !showNotifications.value);
 
 const handleNotificationNavigate = async (orderId) => {

@@ -60,8 +60,12 @@
             <div
               v-for="(file, index) in album.files"
               :key="file.id"
-              class="group relative aspect-square cursor-pointer overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-muted) shadow-sm transition-colors hover:border-(--border-hover) hover:shadow-md"
+              role="button"
+              tabindex="0"
+              class="group relative aspect-square cursor-pointer overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-muted) shadow-sm transition-colors hover:border-(--border-hover) hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
               @click="openFile(file, index)"
+              @keydown.enter.prevent="openFile(file, index)"
+              @keydown.space.prevent="openFile(file, index)"
             >
               <!-- 图片 -->
               <AppImage
@@ -209,7 +213,7 @@ const loadAlbum = async () => {
       requiresPassword.value = true;
       error.value = '';
     } else {
-      error.value = result.message || t('gallery.loadFailed');
+      error.value = result.error || result.message || t('gallery.loadFailed');
     }
   } catch (_e) {
     error.value = t('gallery.networkError');
@@ -242,7 +246,7 @@ const submitPassword = async (pwd) => {
       error.value = '';
     } else {
       requiresPassword.value = true;
-      passwordError.value = result.message || t('gallery.passwordError');
+      passwordError.value = result.error || result.message || t('gallery.passwordError');
     }
   } catch (_e) {
     passwordError.value = t('gallery.networkError');

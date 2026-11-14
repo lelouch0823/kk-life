@@ -14,7 +14,8 @@
     @close="$emit('close')"
   >
     <template #headerActions>
-      <AppButton variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
+      <AppButton
+      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
         <AppIcon name="x-mark" class="size-5" />
       </AppButton>
     </template>
@@ -115,7 +116,8 @@
             </span>
           </div>
         </template>
-        <AppButton variant="secondary" @click="$emit('close')">
+        <AppButton
+      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton

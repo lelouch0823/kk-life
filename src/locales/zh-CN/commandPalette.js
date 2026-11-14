@@ -1,5 +1,6 @@
 // 命令面板
 export default {
+  title: '命令面板',
   placeholder: '搜索命令、页面、文件...',
   noResults: '未找到匹配结果',
   noResultsDesc: '尝试不同的关键词',

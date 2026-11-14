@@ -15,6 +15,22 @@
         <Skeleton v-for="i in 3" :key="i" class="h-24 rounded-2xl" />
       </div>
 
+      <!-- 加载失败：错误态 + 重试，不与空状态混淆 -->
+      <div
+        v-else-if="loadError"
+        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
+      >
+        <EmptyState
+          icon="key"
+          :title="t('common.error.network_error')"
+          :description="loadError"
+        >
+          <template #action>
+            <AppButton variant="secondary" :text="t('common.action.retry')" @click="loadClients" />
+          </template>
+        </EmptyState>
+      </div>
+
       <!-- 空状态 -->
       <div
         v-else-if="clients.length === 0"
@@ -120,7 +136,9 @@
             </AppButton>
           </div>
         </template>
-        <table v-if="tokens.length > 0" class="w-full text-sm">
+        <!-- overflow 包裹：小屏下令牌表在 Modal 内横向滚动而不是撑破 -->
+        <div v-if="tokens.length > 0" class="-mx-2 overflow-x-auto px-2">
+        <table class="w-full text-sm">
           <thead>
             <tr class="border-b border-(--border-color) text-left text-xs text-(--text-muted)">
               <th class="pb-2 pr-3">{{ t('oauth.tokens.accessToken') }}</th>
@@ -150,6 +168,7 @@
             </tr>
           </tbody>
         </table>
+        </div>
         <div v-else class="py-8 text-center text-(--text-muted)">
           {{ t('oauth.tokens.noData') }}
         </div>
@@ -160,30 +179,25 @@
         v-model="showFormModal"
         :title="editingClient ? t('oauth.editApp') : t('oauth.addApp')"
         size="lg"
+        :closable="!createdSecret"
+        :close-on-backdrop="!createdSecret"
       >
         <div class="space-y-4">
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-              t('oauth.name')
-            }}</label>
-            <AppInput
-              v-model="form.name"
-              type="text"
-              :placeholder="t('oauth.form.namePlaceholder')"
-              size="sm"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-              t('oauth.description')
-            }}</label>
-            <AppInput
-              v-model="form.description"
-              type="text"
-              :placeholder="t('oauth.form.descriptionPlaceholder')"
-              size="sm"
-            />
-          </div>
+          <AppInput
+            v-model="form.name"
+            type="text"
+            :label="t('oauth.name')"
+            :placeholder="t('oauth.form.namePlaceholder')"
+            :error="formErrors.name"
+            size="sm"
+          />
+          <AppInput
+            v-model="form.description"
+            type="text"
+            :label="t('oauth.description')"
+            :placeholder="t('oauth.form.descriptionPlaceholder')"
+            size="sm"
+          />
           <div>
             <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
               t('oauth.redirectUris')
@@ -226,7 +240,7 @@
                 :key="scope"
                 class="flex items-center gap-1 text-sm text-(--text-main)"
               >
-                <input v-model="form.scopes" type="checkbox" :value="scope" class="rounded" />
+                <AppCheckbox v-model="form.scopes" :value="scope" />
                 {{ scope }}
               </label>
             </div>
@@ -309,6 +323,7 @@ import ManagementListShell from '@/design-system/patterns/ManagementListShell.vu
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 import Modal from '@/components/ui/Modal.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
@@ -323,6 +338,10 @@ const { authFetchJson } = useAuth();
 const { copy: copyToClipboard } = useClipboard();
 const clients = ref([]);
 const loading = ref(true);
+// 加载失败信息：非空时渲染错误态 + 重试，而非误显示为"暂无应用"的空状态
+const loadError = ref('');
+// 表单行内校验错误
+const formErrors = ref({ name: '' });
 const tokens = ref([]);
 const showTokensModal = ref(false);
 const showFormModal = ref(false);
@@ -375,21 +394,27 @@ function openEditModal(client) {
 
 async function loadClients() {
   loading.value = true;
+  loadError.value = '';
   try {
     const data = await authFetchJson('/api/manage/oauth/apps');
     clients.value = data.data || [];
   } catch (err) {
-    addToast({ type: 'error', message: err.message });
+    loadError.value = err?.message || t('common.text.load_failed');
   } finally {
     loading.value = false;
   }
 }
 
 async function saveClient() {
-  if (!form.value.name.trim()) return;
+  // 必填校验给出行内反馈：静默 return 会让用户以为按钮坏了
+  formErrors.value.name = '';
+  if (!form.value.name.trim()) {
+    formErrors.value.name = t('oauth.form.nameRequired');
+    return;
+  }
   const validUris = form.value.redirectUris.filter((u) => u.trim());
   if (validUris.length === 0) {
-    addToast({ type: 'error', message: t('oauth.redirectUris') });
+    addToast({ type: 'error', message: t('oauth.form.redirectUrisRequired') });
     return;
   }
 

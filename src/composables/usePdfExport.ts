@@ -66,7 +66,9 @@ export function usePdfExport() {
       await html2pdf()
         .set({
           margin: mergedOptions.margin,
-          filename: `${mergedOptions.filename}.pdf`,
+          // 在导出入口统一 sanitize：调用方传入的文件名可能来自单号/标题等
+          // 动态数据，非法字符在此兜底，不依赖每个调用方记得先处理
+          filename: `${sanitizeFilename(mergedOptions.filename)}.pdf`,
           image: { type: 'jpeg', quality: mergedOptions.imageQuality },
           html2canvas: { scale: mergedOptions.scale, useCORS: true, logging: false },
           jsPDF: {

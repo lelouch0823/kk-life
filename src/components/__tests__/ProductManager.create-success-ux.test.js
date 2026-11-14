@@ -204,19 +204,17 @@ describe('ProductManager create success UX', () => {
     });
   });
 
-  it('opens shared confirm dialog before deleting a product', async () => {
+  it('opens destructive confirm modal before deleting a product', async () => {
     const wrapper = createWrapper();
     const product = { id: 'p-delete', name: 'Delete Me' };
 
+    // 商品删除已升级为输入名称确认的 DestructiveConfirmModal（与订单删除同强度）
     wrapper.vm.handleDelete(product);
 
-    expect(wrapper.vm.confirmData.show).toBe(true);
-    expect(wrapper.vm.confirmData.type).toBe('danger');
-    expect(wrapper.vm.confirmData.onConfirm).toEqual(expect.any(Function));
+    expect(wrapper.vm.showDeleteModal).toBe(true);
+    expect(wrapper.vm.deleteTargetProduct).toEqual(product);
 
-    // b8a14fe6 弹窗错误兜底后，关闭逻辑收敛在 handleConfirm（仅成功路径
-    // 关闭）——直接调 onConfirm 不再关闭弹窗，走真实确认路径
-    await wrapper.vm.handleConfirm();
+    await wrapper.vm.confirmDeleteProduct();
 
     expect(mocks.deleteProduct).toHaveBeenCalledWith('p-delete');
     expect(mocks.loadProducts).toHaveBeenLastCalledWith(
@@ -225,6 +223,6 @@ describe('ProductManager create success UX', () => {
       },
       false
     );
-    expect(wrapper.vm.confirmData.show).toBe(false);
+    expect(wrapper.vm.showDeleteModal).toBe(false);
   });
 });

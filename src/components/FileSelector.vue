@@ -55,6 +55,25 @@
         <AppIcon name="spinner" class="text-primary size-8 animate-spin" />
       </div>
 
+      <!-- 加载失败：与空目录区分，提供重试 -->
+      <div
+        v-else-if="loadError"
+        class="flex h-full flex-col items-center justify-center pb-10 text-(--text-secondary)"
+      >
+        <div
+          class="mb-4 flex size-16 items-center justify-center rounded-full bg-(--color-danger-bg)"
+        >
+          <AppIcon name="exclamation-triangle" class="size-8 text-(--color-danger-text)" />
+        </div>
+        <p class="mb-4">{{ loadError }}</p>
+        <AppButton variant="outline" size="sm" @click="loadFiles">
+          <template #icon-left>
+            <AppIcon name="arrow-path" class="size-4" />
+          </template>
+          {{ t('common.retry') }}
+        </AppButton>
+      </div>
+
       <div v-else class="grid grid-cols-2 content-start gap-3 sm:grid-cols-3 md:grid-cols-4">
         <!-- 文件夹列表 -->
         <div
@@ -66,7 +85,12 @@
               ? 'border-primary ring-2 ring-(--color-primary-light)'
               : 'border-transparent'
           "
+          role="button"
+          tabindex="0"
+          :aria-label="t('fileManager.openFolder', { name: folder.name })"
           @click="navigateTo(folder.id, folder)"
+          @keydown.enter.prevent="navigateTo(folder.id, folder)"
+          @keydown.space.prevent="navigateTo(folder.id, folder)"
         >
           <AppButton
             type="button"
@@ -113,7 +137,13 @@
               ? 'border-primary ring-primary/20 ring-2'
               : 'border-transparent'
           "
+          role="checkbox"
+          tabindex="0"
+          :aria-checked="selectedIds.includes(file.id)"
+          :aria-label="file.originalName || file.name"
           @click="toggleSelect(file.id)"
+          @keydown.enter.prevent="toggleSelect(file.id)"
+          @keydown.space.prevent="toggleSelect(file.id)"
         >
           <!-- 图片预览 -->
           <AppImage
@@ -201,8 +231,12 @@ const currentFolderId = ref(null);
 const breadcrumbs = ref([]);
 const selectedIds = ref([]);
 const folderAccessDenied = ref(false);
+// 目录导航竞态守卫：快速连续切换文件夹时，只采纳最后一次请求的响应，
+// 避免慢目录的迟到响应覆盖新目录的数据（面包屑与列表错位）
+let loadRequestId = 0;
+// 加载失败信息：非空时展示错误态 + 重试，而不是把失败伪装成空目录
+const loadError = ref('');
 
-// 计算当前目录下的子文件夹
 // 计算当前目录下的子文件夹
 const currentFolders = computed(() => {
   // 确保类型一致性，parentId 为 null 或 'root' 时处理根目录
@@ -260,7 +294,9 @@ const navigateTo = (folderId, _folderObj = null) => {
 };
 
 const loadFiles = async () => {
+  const requestId = ++loadRequestId;
   loading.value = true;
+  loadError.value = '';
   try {
     // 根目录走分页列表接口：不带 limit 时后端默认 20 条，
     // 第 21 个文件起在文件选择器里"消失"（与 useFileManager F4 同源问题）
@@ -270,6 +306,9 @@ const loadFiles = async () => {
 
     const response = await authFetch(url);
     const result = await response.json();
+
+    // 响应返回时若用户已切到其它目录，丢弃本次结果
+    if (requestId !== loadRequestId) return;
 
     if (result.success) {
       // 文件夹详情接口返回结构: data: { ...folderInfo, files: [] }
@@ -282,8 +321,10 @@ const loadFiles = async () => {
       }
     } else {
       files.value = [];
+      loadError.value = result.error || t('common.loadFailed');
     }
   } catch (err) {
+    if (requestId !== loadRequestId) return;
     const message = err?.data?.error || err?.message || '';
     if (!folderAccessDenied.value || currentFolderId.value) {
       console.error(t('common.loadFailed'), err);
@@ -291,8 +332,11 @@ const loadFiles = async () => {
       console.error(t('common.loadFailed'), err);
     }
     files.value = [];
+    loadError.value = message || t('common.loadFailed');
   } finally {
-    loading.value = false;
+    if (requestId === loadRequestId) {
+      loading.value = false;
+    }
   }
 };
 

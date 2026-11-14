@@ -67,7 +67,7 @@
         </div>
         <div class="rounded-xl border border-(--border-color) bg-(--bg-card) px-3 py-2">
           <p class="text-xs text-(--text-secondary)">
-            {{ t('spaceManager.associatedLinks') || 'Associated Links' }}
+            {{ t('spaceManager.associatedLinks') }}
           </p>
           <p class="mt-1 text-lg font-semibold text-(--text-main)">{{ associatedSpaces.length }}</p>
         </div>
@@ -87,7 +87,7 @@
       <StatePanel class="shadow-sm">
         <div class="mb-4 flex items-center justify-between">
           <h3 class="font-bold text-(--text-main)">
-            {{ t('spaceManager.associatedLinks') || 'Associated Share Links' }}
+            {{ t('spaceManager.associatedLinks') }}
           </h3>
           <span class="rounded-full bg-(--bg-muted) px-2 py-0.5 text-xs text-(--text-secondary)">{{
             associatedSpaces.length
@@ -118,7 +118,7 @@
         >
           <AppIcon name="link" class="mb-2 size-10 opacity-20" />
           <span class="text-sm">{{
-            t('spaceManager.noAssociatedLinks') || 'No shared spaces linked to this product yet.'
+            t('spaceManager.noAssociatedLinks')
           }}</span>
         </div>
         <div v-else class="space-y-3">
@@ -446,7 +446,7 @@ const { t, locale: i18nLocale } = useI18n();
 const currentIndex = ref(0);
 
 const variantColumns = computed(() => [
-  { key: 'variant', label: t('product.table.variant.name', 'Variant') },
+  { key: 'variant', label: t('product.table.variant.variant_name') },
   { key: 'price', label: t('product.form.price', 'Price') },
   { key: 'stock', label: t('product.table.variant.stock', 'Stock') },
 ]);
@@ -620,7 +620,7 @@ const copyShareLink = async (space) => {
       return;
     }
     await copySpaceShareLink(sharePath, {
-      successMessage: t('spaces.copyUrlSuccess') || 'Link copied to clipboard!',
+      successMessage: t('spaces.copyUrlSuccess'),
     });
   } catch (_e) {
     addToast({ message: t('common.copyFailed'), type: 'error' });

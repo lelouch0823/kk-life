@@ -2,9 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useSpaces } from '../useSpaces';
 
 // Mock dependencies
-const mockAuthFetch = vi.fn();
-const mockAddToast = vi.fn();
-const mockT = vi.fn((key) => key);
+// mockT 必须 vi.hoisted：api-helpers 现在在模块顶层调用 useI18n()，
+// mock 工厂在 import 阶段就会执行，晚于本模块顶部的普通 const 声明
+const { mockAuthFetch, mockAddToast, mockT } = vi.hoisted(() => ({
+  mockAuthFetch: vi.fn(),
+  mockAddToast: vi.fn(),
+  mockT: vi.fn((key) => key),
+}));
 const mockResource = vi.hoisted(() => ({
   items: { value: [] },
   loading: { value: false },

@@ -39,7 +39,7 @@
           :placeholder="t('auditLogs.allSeverities')"
           size="sm"
         />
-        <AppInput v-model="filterActor" :placeholder="t('auditLogs.user')" size="sm" />
+        <AppInput v-model="filterActor" :placeholder="t('auditLogs.userId')" size="sm" />
       </div>
     </template>
     <template #actions>

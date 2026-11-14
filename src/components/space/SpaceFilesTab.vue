@@ -19,7 +19,7 @@
                 class="size-4 text-(--text-muted) transition-colors group-hover:text-(--text-primary)"
               />
             </template>
-            <span>{{ t('spaceManager.addFile') || 'Select Files' }}</span>
+            <span>{{ t('spaceManager.addFile') }}</span>
           </AppButton>
         </Tooltip>
 
@@ -34,7 +34,7 @@
             <template #icon-left>
               <AppIcon name="plus" class="size-4.5 transition-transform group-hover:scale-110" />
             </template>
-            <span>{{ t('common.upload') || 'Upload' }}</span>
+            <span>{{ t('common.upload') }}</span>
           </AppButton>
         </Tooltip>
 
@@ -96,7 +96,7 @@
             {{ file.name?.split('.').pop() }}
           </div>
           <div
-            class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100"
+            class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
           >
             <!-- Set as Cover Button -->
             <AppButton
@@ -105,6 +105,7 @@
               size="sm"
               class="!h-8 !w-8 rounded-full !px-0 shadow-sm [&_span]:contents"
               :title="t('spaceManager.setCover')"
+              :aria-label="t('spaceManager.setCover')"
               @click.stop="$emit('setCover', file.id)"
             >
               <AppIcon name="photo-solid" class="size-4" />

@@ -74,13 +74,22 @@ export function getExistingBrands(items: PurchaseOrderItem[] = []): string[] {
   return [...new Set(items.map((item) => item.brand).filter(Boolean))] as string[];
 }
 
+/**
+ * 归一数字字段：AppInput 即使带 numeric 也可能在非法中间态保留字符串，
+ * 提交载荷必须保证 quantity/unit_cost 是数字（后端 z.number() 校验）
+ */
+export function normalizePoNumericValue(value: unknown, fallback: number): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 /** 构建创建采购单的提交载荷 */
 export function buildCreatePurchaseItemsPayload(items: PurchaseOrderItem[] = []): Record<string, unknown>[] {
   return items.map((item) => ({
     product_id: item.product_id,
     variant_id: item.variant_id,
     pre_order_id: item.pre_order_id || null,
-    quantity: item.quantity || 1,
-    unit_cost: item.unit_cost || 0,
+    quantity: normalizePoNumericValue(item.quantity, 1) || 1,
+    unit_cost: normalizePoNumericValue(item.unit_cost, 0),
   }));
 }

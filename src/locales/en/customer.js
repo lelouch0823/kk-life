@@ -17,6 +17,7 @@ export default {
     createTitle: 'Create Customer',
     empty: 'No customer data',
     deleteConfirm: 'Are you sure you want to delete this customer? This cannot be undone.',
+    typeNameToConfirm: 'Type the customer name "{name}" to confirm deletion',
     selectedCount: '{count} selected',
     cancelSelect: 'Cancel',
     batchAddTag: 'Batch Add Tag',

@@ -1,5 +1,13 @@
 // Common Vocabulary
 export default {
+  actorSalesperson: 'Salesperson',
+  currency: {
+    CNY: 'Chinese Yuan',
+    USD: 'US Dollar',
+    EUR: 'Euro',
+    GBP: 'British Pound',
+    JPY: 'Japanese Yen',
+  },
   required: '{path} is required',
 
   selectAll: 'Select all',
@@ -25,6 +33,8 @@ export default {
   confirmMessageDefault: 'Are you sure you want to perform this action?',
   cancel: 'Cancel',
   save: 'Save',
+  discard: 'Discard Changes',
+  keepEditing: 'Keep Editing',
   saving: 'Saving...',
   saveChanges: 'Save Changes',
   delete: 'Delete',
@@ -201,6 +211,7 @@ export default {
       reselect: 'Reselect',
       replyHint: 'Reply with a number, name, or ID to select.',
       fillFields: 'Please fill in: {fields}',
+      listSeparator: ', ',
       continueInfo: 'Please continue providing the required information.',
     },
   },

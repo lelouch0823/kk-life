@@ -137,7 +137,8 @@ export default {
     cancel: '取消',
     import: '导入',
     export: '导出',
-    delete_confirm_message: '确定要删除该商品吗？此操作不可逆。',
+    delete_confirm_message: '确定要删除该商品吗？此操作不可逆，商品下的规格与图片将一并移除。',
+    type_name_to_confirm: '请输入商品名称 "{name}" 以确认删除',
     activate: '上架',
     archive: '归档',
     status_change_title: '状态变更',
@@ -371,6 +372,8 @@ export default {
     download: '下载文件',
   },
   categoryTree: {
+    expand: '展开子分类',
+    collapse: '折叠子分类',
     title: '商品分类',
     add: '添加分类',
     add_child: '添加子分类',

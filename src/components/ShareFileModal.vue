@@ -77,7 +77,6 @@
 
 <script setup>
 import { ref, computed } from 'vue';
-import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { useClipboard } from '@/composables/useClipboard';
 import { formatSize, getFileExtension, isImage } from '@/utils/formatters';
@@ -95,7 +94,9 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['update:modelValue']);
-const { success } = useToast();
+/** 复制成功态的重置时延：两秒足以让用户看到反馈，也不至于误导后续点击 */
+const COPY_STATE_RESET_MS = 2000;
+
 const { t } = useI18n();
 const { copy: clipboardCopy } = useClipboard();
 
@@ -130,9 +131,9 @@ const copyLink = async () => {
   if (!shareUrl.value) return;
   const ok = await clipboardCopy(shareUrl.value, { showToast: false });
   if (ok) {
+    // 内联"已复制"状态即上下文内反馈，不再叠加 toast 造成双重提示
     copied.value = true;
-    setTimeout(() => (copied.value = false), 2000);
-    success(t('share.linkCopied'));
+    setTimeout(() => (copied.value = false), COPY_STATE_RESET_MS);
   }
 };
 </script>

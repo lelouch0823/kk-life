@@ -1,14 +1,20 @@
 <template>
-  <label
+  <!-- 显式按钮触发隐藏 input：display:none 的 input 不进 tab 序，
+       label 包裹方案键盘用户无法触达，改为 button + 程序化点击 -->
+  <button
+    type="button"
     class="group flex aspect-square flex-col items-center justify-center rounded-lg border-2 border-dashed border-(--border-color) transition-colors"
     :class="
       disabled
         ? 'cursor-not-allowed opacity-50'
         : 'hover:border-primary hover:bg-(--bg-hover) cursor-pointer'
     "
-    :aria-disabled="disabled || undefined"
+    :disabled="disabled"
+    :aria-label="text"
+    @click="triggerSelect"
   >
     <input
+      ref="inputEl"
       type="file"
       multiple
       class="hidden"
@@ -19,10 +25,11 @@
     <span class="text-secondary mt-1 text-xs transition-colors group-hover:text-primary">{{
       text
     }}</span>
-  </label>
+  </button>
 </template>
 
 <script setup>
+import { ref } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 defineProps({
@@ -32,4 +39,10 @@ defineProps({
 });
 
 defineEmits(['select']);
+
+const inputEl = ref(null);
+
+const triggerSelect = () => {
+  inputEl.value?.click();
+};
 </script>

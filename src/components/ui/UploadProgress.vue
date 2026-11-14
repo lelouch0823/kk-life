@@ -50,9 +50,11 @@
           <button
             v-else
             class="rounded-full p-2 text-(--text-secondary) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main)"
+            :title="t('upload.restore')"
+            :aria-label="t('upload.restore')"
             @click.stop="toggleMinimize"
           >
-            <span class="text-xs font-bold">{{ overallProgress }}%</span>
+            <span class="text-xs font-bold" aria-hidden="true">{{ overallProgress }}%</span>
           </button>
 
           <!-- 🔧 NEW: 重试所有失败 -->
@@ -140,9 +142,11 @@
               <button
                 v-else-if="item.status !== 'success'"
                 class="absolute top-1/2 right-2 -translate-y-1/2 rounded-full border border-(--border-color) bg-(--bg-card) p-1.5 text-(--text-muted) opacity-0 shadow-sm transition-all group-hover:opacity-100 focus-visible:opacity-100 max-lg:opacity-100 hover:bg-(--color-danger-bg) hover:text-(--color-danger-text)"
+                :title="t('upload.remove')"
+                :aria-label="t('upload.remove')"
                 @click="removeFile(item.id)"
               >
-                <AppIcon name="x-mark" class="size-4" />
+                <AppIcon name="x-mark" class="size-4" aria-hidden="true" />
               </button>
             </li>
           </transition-group>

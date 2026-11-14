@@ -93,8 +93,9 @@ const { requestAuth } = useRequestAdapters();
 const isProcessing = ref(false);
 const processingStatus = ref('');
 
-const coverText = t('spaceManager.cover');
-const uploadText = t('common.addImage');
+// computed 保证运行时切换语言后按钮文案同步更新
+const coverText = computed(() => t('spaceManager.cover'));
+const uploadText = computed(() => t('common.addImage'));
 
 // 使用 computed 确保响应式同步
 const items = computed(() => props.modelValue);

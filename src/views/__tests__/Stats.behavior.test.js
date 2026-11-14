@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => {
     color: '',
     borderColor: '',
   };
+  // createAllCharts 复用 canvas 前会查同 canvas 上的存活实例
+  Chart.getChart = vi.fn(() => null);
 
   return {
     authFetch: vi.fn(),

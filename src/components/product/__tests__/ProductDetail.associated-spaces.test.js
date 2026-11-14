@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({
-    t: (_key, fallback) => fallback || '',
+    // spaces.copyUrlSuccess 现在只有 t() 一个来源（生产 t 缺 key 返回 raw key，
+    // 不存在空串）；mock 同步该 key 的真实文案
+    t: (key, fallback) =>
+      key === 'spaces.copyUrlSuccess' ? 'Link copied to clipboard!' : fallback || '',
   }),
 }));
 

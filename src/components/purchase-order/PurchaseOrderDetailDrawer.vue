@@ -17,6 +17,7 @@
           </h2>
         </div>
         <AppButton
+      :aria-label="t('common.close')"
           data-testid="purchase-order-detail-close"
           variant="ghost"
           size="sm"

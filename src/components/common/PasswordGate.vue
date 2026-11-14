@@ -18,6 +18,8 @@
             v-model="passwordInput"
             type="password"
             :placeholder="placeholder || t('auth.passwordAccessPlaceholder')"
+            :aria-label="placeholder || t('auth.passwordAccessPlaceholder')"
+            autocomplete="current-password"
             class="mb-4"
             autofocus
           />

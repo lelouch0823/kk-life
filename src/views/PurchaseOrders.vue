@@ -20,16 +20,22 @@
           <AppButton
             variant="secondary"
             :text="t('purchaseOrder.action.viewSuggestions')"
-            icon="light-bulb"
             @click="showSuggestions = true"
-          />
+          >
+            <template #icon-left>
+              <AppIcon name="light-bulb" class="size-4" />
+            </template>
+          </AppButton>
           <AppButton
             variant="primary"
             data-testid="purchase-order-open-create"
             :text="t('purchaseOrder.action.create')"
-            icon="plus"
             @click="showCreateModal = true"
-          />
+          >
+            <template #icon-left>
+              <AppIcon name="plus" class="size-4" />
+            </template>
+          </AppButton>
         </template>
 
         <template #content>
@@ -347,7 +353,7 @@ import { usePurchaseOrderSuggestionPresentation } from '@/composables/usePurchas
 import { useToast } from '@/composables/useToast';
 import { useFormDraft } from '@/composables/useFormDraft';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
-import { CURRENCY_OPTIONS } from '@/constants/currency';
+import { CURRENCY_OPTIONS, getCurrencyLabel } from '@/constants/currency';
 import { validateOrderQuantity } from '@/utils/purchase-order-constraints';
 import {
   getPurchaseOrderOutstandingQty,
@@ -376,6 +382,7 @@ import PurchaseOrderListTable from '@/components/purchase-order/PurchaseOrderLis
 import PurchaseOrderSuggestionsDrawer from '@/components/purchase-order/PurchaseOrderSuggestionsDrawer.vue';
 import PurchaseOrderSupportOverlays from '@/components/purchase-order/PurchaseOrderSupportOverlays.vue';
 import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import { ErrorCode } from '@/utils/error-codes';
@@ -522,7 +529,7 @@ const allocationMethodOptions = computed(() => [
 const currencyOptions = computed(() =>
   CURRENCY_OPTIONS.map((currency) => ({
     value: currency.code,
-    label: `${currency.code} · ${currency.label}`,
+    label: `${currency.code} · ${getCurrencyLabel(currency.code)}`,
   }))
 );
 

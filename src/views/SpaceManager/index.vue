@@ -60,8 +60,12 @@
         <div
           v-for="space in spaces"
           :key="space.id"
-          class="group cursor-pointer overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) transition-all hover:border-(--border-hover) hover:shadow-sm"
+          role="button"
+          tabindex="0"
+          class="group cursor-pointer overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) transition-all hover:border-(--border-hover) hover:shadow-sm focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
           @click="openSpaceDetail(space)"
+          @keydown.enter.prevent="openSpaceDetail(space)"
+          @keydown.space.prevent="openSpaceDetail(space)"
         >
           <div
             class="relative aspect-video overflow-hidden bg-gradient-to-br from-(--bg-muted) to-(--bg-page)"
@@ -262,12 +266,12 @@ const getTemplateLabel = (template) =>
 
 const getBindingStateLabel = (bindingState) => {
   const mapping = {
-    archived_product: t('spaceManager.bindingIssues.badges.archivedProduct') || '商品已归档',
-    archived_variant: t('spaceManager.bindingIssues.badges.archivedVariant') || '规格已归档',
-    missing_product: t('spaceManager.bindingIssues.badges.missingProduct') || '商品已失效',
-    missing_variant: t('spaceManager.bindingIssues.badges.missingVariant') || '规格已失效',
+    archived_product: t('spaceManager.bindingIssues.badges.archivedProduct'),
+    archived_variant: t('spaceManager.bindingIssues.badges.archivedVariant'),
+    missing_product: t('spaceManager.bindingIssues.badges.missingProduct'),
+    missing_variant: t('spaceManager.bindingIssues.badges.missingVariant'),
   };
-  return mapping[bindingState] || t('spaceManager.bindingIssues.badges.snapshot') || '绑定快照';
+  return mapping[bindingState] || t('spaceManager.bindingIssues.badges.snapshot');
 };
 
 const openSpaceDetail = (space) => {

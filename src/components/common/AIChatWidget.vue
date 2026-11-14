@@ -117,7 +117,7 @@
               >
                 <img
                   :src="attachedImage"
-                  alt="Attached"
+                  :alt="t('ai.attachedImage')"
                   class="max-h-full max-w-full object-cover"
                 />
               </div>
@@ -161,6 +161,7 @@
                   v-model="userInput"
                   :disabled="isStreamingLoading"
                   :placeholder="t('ai.placeholder')"
+                  :aria-label="t('ai.placeholder')"
                   class="[&_input]:rounded-xl [&_input]:border-none [&_input]:bg-(--bg-muted) [&_input]:py-3 [&_input]:pr-12"
                   @paste="onPaste"
                 />
@@ -201,6 +202,8 @@
             variant="ghost"
             size="sm"
             class="absolute right-0 bottom-0 z-10 !h-6 !w-6 cursor-se-resize items-end justify-end !px-0 text-(--text-secondary) opacity-50 transition-opacity hover:opacity-100"
+            :aria-label="t('ai.resize')"
+            :title="t('ai.resize')"
             @mousedown.prevent="startResize"
           >
             <template #icon-left>
@@ -224,6 +227,7 @@
 import { ref, nextTick, watch, computed, onUnmounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { useDraggable, useStorage, useWindowSize } from '@vueuse/core';
+import { useResponsive } from '@/composables/useResponsive';
 import { API as API_URLS } from '@/utils/constants';
 import ChatMessage from '@/components/common/ai/ChatMessage.vue';
 import AISuggestions from '@/components/common/ai/AISuggestions.vue';
@@ -251,7 +255,9 @@ const { addToast } = useToast();
 const { requestAuth } = useRequestAdapters();
 const route = useRoute();
 const { width: windowWidth, height: windowHeight } = useWindowSize();
-const isMobile = computed(() => windowWidth.value <= 768);
+// 移动判定统一走 useResponsive（与 Tailwind md 断点一致）：
+// 此前自建 <= 768 与全站 < 768 判定相反而行为割裂
+const { isMobile } = useResponsive();
 
 // 窗口尺寸与位置状态 (持久化)
 // 默认右上角对齐 (避开顶栏):

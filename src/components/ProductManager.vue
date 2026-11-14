@@ -135,11 +135,24 @@
     <!-- Export Modal -->
     <ProductExportModal v-model="showExportModal" :filters="filters" />
 
+    <!-- 删除商品：不可逆 + 级联，输入名称确认 -->
+    <DestructiveConfirmModal
+      v-model="showDeleteModal"
+      :title="t('common.delete')"
+      :description="t('product.action.delete_confirm_message', { name: deleteTargetProduct?.name || '' })"
+      :required-text="deleteTargetProduct?.name || ''"
+      :require-text-label="t('product.action.type_name_to_confirm', { name: deleteTargetProduct?.name || '' })"
+      :confirm-text="t('common.delete')"
+      :loading="deletingProduct"
+      @confirm="confirmDeleteProduct"
+    />
+
     <!-- Category Form Modal -->
     <CategoryFormModal
       v-model="showCategoryFormModal"
       :category="editingCategory"
       :parent-options="categoryTreeOptions"
+      :parent-submitting="categorySubmitting"
       @submit="handleCategoryFormSubmit"
     />
 
@@ -303,6 +316,7 @@ import ProductGrid from './product/ProductGrid.vue';
 import SpaceCreateModal from '@/components/SpaceCreateModal.vue';
 import CategoryTree from '@/components/CategoryTree.vue';
 import CategoryFormModal from '@/components/CategoryFormModal.vue';
+import DestructiveConfirmModal from '@/components/common/DestructiveConfirmModal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
@@ -353,6 +367,7 @@ const {
 } = useCategories();
 const selectedCategoryId = ref(null);
 const showCategoryFormModal = ref(false);
+const categorySubmitting = ref(false);
 const editingCategory = ref(null);
 const categoryFormParentId = ref(null);
 
@@ -418,6 +433,16 @@ const handleCategoryDelete = async (category) => {
 };
 
 const handleCategoryFormSubmit = async (payload) => {
+  if (categorySubmitting.value) return;
+  categorySubmitting.value = true;
+  try {
+    await doCategoryFormSubmit(payload);
+  } finally {
+    categorySubmitting.value = false;
+  }
+};
+
+const doCategoryFormSubmit = async (payload) => {
   let success = false;
   if (payload.id) {
     success = await updateCategory(payload.id, {
@@ -696,16 +721,29 @@ const handleModalSuccess = async (createdProduct = null) => {
   });
 };
 
+// 商品删除不可逆且级联变体/图片，升级为输入名称确认的
+// DestructiveConfirmModal（与订单删除同一强度）
+const showDeleteModal = ref(false);
+const deletingProduct = ref(false);
+const deleteTargetProduct = ref(null);
+
 const handleDelete = (product) => {
-  askConfirm({
-    title: t('common.delete'),
-    message: t('product.action.delete_confirm_message', { name: product.name }),
-    type: 'danger',
-    onConfirm: async () => {
-      await deleteProduct(product.id);
-      await reloadProducts();
-    },
-  });
+  deleteTargetProduct.value = product;
+  showDeleteModal.value = true;
+};
+
+const confirmDeleteProduct = async () => {
+  const product = deleteTargetProduct.value;
+  if (!product || deletingProduct.value) return;
+  deletingProduct.value = true;
+  try {
+    await deleteProduct(product.id);
+    showDeleteModal.value = false;
+    deleteTargetProduct.value = null;
+    await reloadProducts();
+  } finally {
+    deletingProduct.value = false;
+  }
 };
 
 const handleStatusChange = ({ product, status }) => {

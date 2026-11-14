@@ -132,6 +132,16 @@
       />
     </template>
   </Modal>
+
+  <ConfirmDialog
+    v-model="confirmData.show"
+    :title="confirmData.title"
+    :message="confirmData.message"
+    :type="confirmData.type"
+    :loading="confirmData.loading"
+    @confirm="handleConfirm"
+  />
+
 </template>
 
 <script setup>
@@ -142,6 +152,8 @@ import { useClipboard } from '@/composables/useClipboard';
 import { API, ROUTES } from '@/utils/constants';
 import { formatExpiry } from '@/utils/formatters';
 import { useI18n } from '@/composables/useI18n';
+import { useConfirmDialog } from '@/composables/useConfirmDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import Tooltip from '@/components/ui/Tooltip.vue';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -155,9 +167,13 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'updated']);
 
-const { success, error } = useToast();
+const { error } = useToast();
 const { authFetchJson } = useAuth();
+/** 复制成功态的重置时延：两秒足以让用户看到反馈，也不至于误导后续点击 */
+const COPY_STATE_RESET_MS = 2000;
+
 const { t } = useI18n();
+const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 const { copy: clipboardCopy } = useClipboard();
 
 const loading = ref(false);
@@ -188,6 +204,23 @@ const close = () => {
 };
 
 const generateLink = async () => {
+  if (!props.folder) return;
+
+  // 已有分享链接时重新生成会替换 shareToken：所有已分发的旧链接立即失效。
+  // 必须先确认，不能静默换链
+  if (props.folder.shareToken) {
+    askConfirm({
+      title: t('share.regenerate'),
+      message: t('share.regenerateInvalidatesWarning', '重新生成将使当前分享链接立即失效，已分发给他人的旧链接将无法访问。确定继续吗？'),
+      type: 'warning',
+      onConfirm: () => doGenerateLink(),
+    });
+    return;
+  }
+  await doGenerateLink();
+};
+
+const doGenerateLink = async () => {
   if (!props.folder) return;
   loading.value = true;
 
@@ -224,8 +257,7 @@ const copyLink = async () => {
   const ok = await clipboardCopy(shareUrl.value, { showToast: false });
   if (ok) {
     copied.value = true;
-    setTimeout(() => (copied.value = false), 2000);
-    success(t('share.linkCopied'));
+    setTimeout(() => (copied.value = false), COPY_STATE_RESET_MS);
   }
 };
 
@@ -234,8 +266,7 @@ const copyExistingLink = async () => {
   const ok = await clipboardCopy(existingShareUrl.value, { showToast: false });
   if (ok) {
     existingCopied.value = true;
-    setTimeout(() => (existingCopied.value = false), 2000);
-    success(t('share.linkCopied'));
+    setTimeout(() => (existingCopied.value = false), COPY_STATE_RESET_MS);
   }
 };
 

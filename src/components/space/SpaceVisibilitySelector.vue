@@ -63,8 +63,8 @@
         <div v-if="modelValue === 'selected'" class="mt-4 overflow-hidden">
           <SalespersonPicker
             :model-value="selectedSalespersons"
-            :label="t('spaceManager.selectSalespersons') || '选择可见销售员'"
-            :placeholder="t('spaceManager.selectSalespersonsPlaceholder') || '点击选择销售员'"
+            :label="t('spaceManager.selectSalespersons')"
+            :placeholder="t('spaceManager.selectSalespersonsPlaceholder')"
             @update:model-value="updateSalespersons"
           />
         </div>
@@ -114,11 +114,11 @@ const shareModes = computed(() => [
 const shareModeDescription = computed(() => {
   switch (props.modelValue) {
     case 'none':
-      return t('spaceManager.shareMode.noneDesc') || '不分享给任何销售';
+      return t('spaceManager.shareMode.noneDesc');
     case 'selected':
-      return t('spaceManager.shareMode.selectedDesc') || '仅特定销售可见';
+      return t('spaceManager.shareMode.selectedDesc');
     case 'all':
-      return t('spaceManager.shareMode.allDesc') || '所有销售均可见';
+      return t('spaceManager.shareMode.allDesc');
     default:
       return '';
   }

@@ -271,22 +271,32 @@ watch(
   }
 );
 
+// 触控板一次惯性手势会连续产生几十个 wheel 事件，直接逐事件翻页会
+// "嗖"地扫过几十张图。以累计位移 + 冷却时间双重节流
+const WHEEL_COOLDOWN_MS = 200;
+let lastWheelNavAt = 0;
+
 const handleWheel = (e) => {
   if (e.ctrlKey || e.metaKey) {
     // Zoom
     e.preventDefault();
     if (e.deltaY < 0) zoomIn();
     else zoomOut();
-  } else {
-    // Prevent background scroll
-    e.preventDefault();
+    return;
+  }
 
-    // Navigation
-    if (e.deltaY > 0) {
-      emit('next');
-    } else if (e.deltaY < 0) {
-      emit('prev');
-    }
+  // Prevent background scroll
+  e.preventDefault();
+
+  const now = Date.now();
+  if (now - lastWheelNavAt < WHEEL_COOLDOWN_MS) return;
+  lastWheelNavAt = now;
+
+  // Navigation
+  if (e.deltaY > 0) {
+    emit('next');
+  } else if (e.deltaY < 0) {
+    emit('prev');
   }
 };
 

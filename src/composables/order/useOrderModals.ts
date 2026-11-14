@@ -58,7 +58,7 @@ export function useOrderModals(
     let editRequestId = 0;
 
     // --- Create ---
-    const handleCreateOrder = async (data: Record<string, unknown>): Promise<void> => {
+    const handleCreateOrder = async (data: Record<string, unknown>): Promise<boolean> => {
         try {
             const res: OrderApiResponse = await authFetch(API.MANAGE_ORDERS, {
                 method: 'POST',
@@ -73,11 +73,13 @@ export function useOrderModals(
                 addToast({ message: t('order.manage.createSuccess') || '订单创建成功', type: 'success' });
                 showCreateModal.value = false;
                 refreshOrders(1);
-            } else {
-                addToast({ message: res.error || t('common.operationFailed'), type: 'error' });
+                return true;
             }
+            addToast({ message: res.error || t('common.operationFailed'), type: 'error' });
+            return false;
         } catch (_e: unknown) {
             addToast({ message: t('common.networkError'), type: 'error' });
+            return false;
         }
     };
 
@@ -158,7 +160,7 @@ export function useOrderModals(
                 const title =
                 fullOrder.name ||
                 (fullOrder.customerName as string) ||
-                t('order.manage.orderTitle', '订单 {id}', { id: fullOrder.id });
+                t('order.binding.orderTitle', { id: fullOrder.id });
                 addView('order', fullOrder.id, title);
                 return true;
             }

@@ -3,6 +3,8 @@ import { API } from '@/utils/constants';
 import { useAuth } from '@/composables/useAuth';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useI18n } from '@/composables/useI18n';
+import { useToast } from '@/composables/useToast';
+import { extractErrorMessage } from '@/utils/api-helpers';
 
 /** 通知项接口 */
 interface Notification {
@@ -30,6 +32,9 @@ interface NotificationsApiResponse {
 const notifications = ref<Notification[]>([]);
 const unreadCount = ref<number>(0);
 const loading = ref<boolean>(false);
+// 最近一次拉取失败信息（非 403）：供视图渲染错误态 + 重试，
+// 避免把故障静默呈现成"没有提醒"的空状态
+const loadError = ref<string>('');
 const initialized = ref<boolean>(false);
 const permissionDenied = ref<boolean>(false);
 const permissionDeniedReason = ref<string>('');
@@ -54,6 +59,7 @@ export function useNotifications() {
   const { authFetch } = useAuth();
   const { publishRefresh } = useAppRefreshBus();
   const { t } = useI18n();
+  const { addToast } = useToast();
   const ownerId = Symbol('notifications-poll-owner');
 
   const stopActivePolling = (): void => {
@@ -134,6 +140,7 @@ export function useNotifications() {
       if (result.success && result.data) {
         permissionDenied.value = false;
         permissionDeniedReason.value = '';
+        loadError.value = '';
         const newUnreadCount = result.data.unreadCount;
 
         // SOTA: 如果未读数量增加，说明有新消息，触发刷新信号
@@ -164,6 +171,7 @@ export function useNotifications() {
         return false;
       }
       console.error('Failed to fetch notifications', e);
+      loadError.value = extractErrorMessage(e, t('common.text.load_failed'));
     } finally {
       if (requestId === notificationRequestId) {
         loading.value = false;
@@ -186,8 +194,14 @@ export function useNotifications() {
       try {
         await authFetch(getReadApiUrl(id), { method: 'POST' });
       } catch (e: unknown) {
-        // Revert if failed (optional, usually ignore)
+        // 失败回滚乐观状态：否则 UI 显示已读而服务端仍是未读，用户会漏处理
+        item.is_read = 0;
+        unreadCount.value += 1;
         console.error('Failed to mark as read', e);
+        addToast({
+          message: extractErrorMessage(e, t('common.operationFailed')),
+          type: 'error',
+        });
       }
     }
   };
@@ -197,13 +211,23 @@ export function useNotifications() {
    */
   const markAllAsRead = async (): Promise<void> => {
     // 乐观更新
+    const previouslyUnread = notifications.value.filter((n) => n.is_read === 0);
     notifications.value.forEach((n) => (n.is_read = 1));
     unreadCount.value = 0;
 
     try {
       await authFetch(getReadApiUrl('all'), { method: 'POST' });
     } catch (e: unknown) {
+      // 失败回滚乐观状态
+      for (const item of previouslyUnread) {
+        item.is_read = 0;
+      }
+      unreadCount.value = previouslyUnread.length;
       console.error('Failed to mark all as read', e);
+      addToast({
+        message: extractErrorMessage(e, t('common.operationFailed')),
+        type: 'error',
+      });
     }
   };
 
@@ -275,6 +299,7 @@ export function useNotifications() {
     notifications,
     unreadCount,
     loading,
+    loadError,
     initialized,
     permissionDenied,
     permissionDeniedReason,

@@ -179,7 +179,7 @@
                 v-for="(row, index) in data"
                 :key="row[rowKey] || index"
                 class="group transition-colors hover:bg-(--bg-hover)/70"
-                :class="{ 'cursor-pointer': clickable }"
+                :class="[{ 'cursor-pointer': clickable }, resolveRowClass(row)]"
                 :tabindex="clickable ? 0 : undefined"
                 @click="$emit('row-click', row)"
                 @keydown.enter.prevent="clickable && $emit('row-click', row)"
@@ -300,6 +300,14 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  /**
+   * 行级 class：传函数（接收 row，返回 class 字符串）或固定字符串。
+   * 用于差异行高亮、选中/新建行定位等行级状态标记
+   */
+  rowClass: {
+    type: [Function, String],
+    default: null,
+  },
 });
 
 const emit = defineEmits(['row-click', 'sort-change']);
@@ -406,6 +414,11 @@ const normalizedColumns = computed(() =>
     };
   })
 );
+
+const resolveRowClass = (row) => {
+  if (!props.rowClass) return '';
+  return typeof props.rowClass === 'function' ? props.rowClass(row) || '' : props.rowClass;
+};
 
 const stageMode = computed(() => {
   if (props.loading) return 'loading';

@@ -1,5 +1,13 @@
 // 通用词汇
 export default {
+  actorSalesperson: '销售员',
+  currency: {
+    CNY: '人民币',
+    USD: '美元',
+    EUR: '欧元',
+    GBP: '英镑',
+    JPY: '日元',
+  },
   required: '{path}不能为空',
 
   selectAll: '全选',
@@ -26,6 +34,8 @@ export default {
   confirmMessageDefault: '您确定要执行此操作吗？',
   cancel: '取消',
   save: '保存',
+  discard: '放弃更改',
+  keepEditing: '继续编辑',
   saving: '保存中...',
   saveChanges: '保存更改',
   delete: '删除',
@@ -199,6 +209,7 @@ export default {
       reselect: '重新选择',
       replyHint: '回复序号、名称或 ID 即可选择。',
       fillFields: '请补充以下字段：{fields}',
+      listSeparator: '、',
       continueInfo: '请继续补充创建所需的信息。',
     },
   },

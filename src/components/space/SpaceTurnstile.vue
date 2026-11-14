@@ -50,7 +50,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, watch, onMounted, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useTheme } from '@/composables/useTheme';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -105,6 +105,14 @@ const initTurnstile = () => {
 
 let turnstileCheckTimer = null;
 let turnstileCheckTimeout = null;
+
+// 主题/语言切换后重渲染 widget：Turnstile 的 theme/language 仅在 render 时生效
+watch([isDark, locale], () => {
+  if (!window.turnstile || !turnstileRef.value || widgetId === null) return;
+  window.turnstile.remove(widgetId);
+  widgetId = null;
+  initTurnstile();
+});
 
 onMounted(() => {
   // Check if Turnstile script is loaded

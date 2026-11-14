@@ -1,6 +1,7 @@
 import { ref } from 'vue';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
+import { triggerBlobDownload } from '@/utils/download';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 import { escapeHtml } from '@/utils/html';
@@ -28,7 +29,11 @@ interface OrderWithStatus {
 
 export function useOrderBatch(
     refreshOrders: (page: number) => void,
-    batchAction: (ids: string[], action: string, reason?: string) => Promise<unknown>,
+    batchAction: (
+        ids: string[],
+        action: string,
+        options?: { value?: string; reason?: string },
+    ) => Promise<boolean>,
     changeStatus: (id: string, status: string) => Promise<boolean>,
     getOrder?: (id: string) => Promise<OrderWithStatus | null>,
 ) {
@@ -120,7 +125,10 @@ export function useOrderBatch(
                 confirmData.value.loading = true;
                 batchProcessing.value = true;
                 try {
-                    const result = await batchAction(selectedIds.value, 'status', status);
+                    // 'status' 必须通过 value 字段携带目标状态——后端
+                    // BatchCreateOrderSchema 校验 value ∈ ORDER_STATUSES，
+                    // 误放进 reason 会被 assertValidBatchStatusAction 400 拒绝
+                    const result = await batchAction(selectedIds.value, 'status', { value: status });
                     if (result) {
                         selectedIds.value = [];
                         await refreshOrders(paginationPage);
@@ -149,20 +157,11 @@ export function useOrderBatch(
             const response = await authFetch(url);
 
             const blob = await response.blob();
-            const downloadUrl = window.URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = downloadUrl;
-
-            const disposition = response.headers.get('Content-Disposition');
-            const filenameMatch = disposition && disposition.match(/filename="?(.+)"?/);
-            link.download = filenameMatch
-                ? filenameMatch[1]
-                : `orders_${toDateShort()}.csv`;
-
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            window.URL.revokeObjectURL(downloadUrl);
+            triggerBlobDownload(
+                blob,
+                response.headers.get('Content-Disposition'),
+                `orders_${toDateShort()}.csv`
+            );
 
             addToast({ message: t('order.manage.exportSuccess'), type: 'success' });
         } catch (e: unknown) {
@@ -181,18 +180,24 @@ export function useOrderBatch(
 
         batchProcessing.value = true;
         try {
-            // 获取选中订单的详情
-            const orders: OrderWithStatus[] = [];
+            // 并行拉取选中订单详情：此前逐单串行请求，大批量时按钮
+            // 长时间无进度假死。批量上限 100，Promise.all 可控
+            let orders: OrderWithStatus[] = [];
             if (getOrder) {
-                for (const id of selectedIds.value) {
-                    const order = await getOrder(id);
-                    if (order) orders.push(order);
-                }
+                const results = await Promise.all(selectedIds.value.map((id) => getOrder(id)));
+                orders = results.filter((order): order is OrderWithStatus => Boolean(order));
             }
 
             if (orders.length === 0) {
                 addToast({ message: t('common.loadFailed'), type: 'error' });
                 return;
+            }
+            if (orders.length < selectedIds.value.length) {
+                // 部分详情拉取失败：打印已取到的部分，失败数量必须可见
+                addToast({
+                    message: t('order.print.partialDetailLoaded', '有 {count} 个订单详情获取失败，仅打印其余订单', { count: selectedIds.value.length - orders.length }),
+                    type: 'warning',
+                });
             }
 
             // 生成打印内容
@@ -208,7 +213,7 @@ export function useOrderBatch(
                 };
             } else {
                 // 弹窗被浏览器拦截时必须给出引导，否则用户点击后毫无反应
-                addToast({ message: t('order.batch.popupBlocked', '打印窗口被浏览器拦截，请允许弹出窗口后重试'), type: 'warning' });
+                addToast({ message: t('order.print.popupBlocked'), type: 'warning' });
             }
         } catch (e: unknown) {
             console.error('Batch print error:', e);

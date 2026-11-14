@@ -33,6 +33,7 @@
               <AppButton
                 variant="ghost"
                 size="sm"
+                :aria-label="showPassword ? t('auth.hidePassword') : t('auth.showPassword')"
                 class="text-muted absolute top-1/2 right-3 min-h-11 min-w-11 -translate-y-1/2 !gap-0 rounded-lg !px-0 hover:bg-(--bg-hover) hover:text-primary focus-visible:ring-primary/30 [&_span]:hidden"
                 @click="showPassword = !showPassword"
               >
@@ -43,14 +44,6 @@
               </AppButton>
             </div>
           </div>
-
-          <!-- 记住我 -->
-          <label class="mb-6 flex cursor-pointer items-center gap-2 select-none">
-            <div class="relative">
-              <AppCheckbox v-model="rememberMe" />
-            </div>
-            <span class="text-secondary text-sm">{{ t('order.portal.rememberMe') }}</span>
-          </label>
 
           <!-- 登录按钮 -->
           <AppButton
@@ -91,7 +84,6 @@ import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
-import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 
 const props = defineProps({
   error: { type: String, default: '' },
@@ -101,7 +93,6 @@ const props = defineProps({
 const { t } = useI18n();
 
 const password = ref('');
-const rememberMe = ref(true);
 const showPassword = ref(false);
 const isSubmitting = ref(false);
 
@@ -110,7 +101,7 @@ const handleSubmit = async () => {
 
   isSubmitting.value = true;
   try {
-    await props.onSubmit(password.value, rememberMe.value);
+    await props.onSubmit(password.value);
   } finally {
     isSubmitting.value = false;
   }

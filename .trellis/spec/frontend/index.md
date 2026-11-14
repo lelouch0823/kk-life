@@ -15,8 +15,8 @@ This directory contains guidelines for frontend development. Fill in each file w
 | Guide | Description | Status |
 |-------|-------------|--------|
 | [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
-| [Component Guidelines](./component-guidelines.md) | Component patterns, props, composition | To fill |
-| [Hook Guidelines](./hook-guidelines.md) | Custom hooks, data fetching patterns | To fill |
+| [Component Guidelines](./component-guidelines.md) | Overlays/modal stack, double-submit, AppInput numeric, AppTable rowClass, charts, a11y minimums | Active (round-3 audit, 2026-11) |
+| [Hook Guidelines](./hook-guidelines.md) | useI18n missing-key semantics, authFetch contract, useToast durations, downloads, batch payloads | Active (round-3 audit, 2026-11) |
 | [State Management](./state-management.md) | Local state, global state, server state | To fill |
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
 | [Type Safety](./type-safety.md) | Type patterns, validation | To fill |

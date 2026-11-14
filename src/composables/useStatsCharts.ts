@@ -16,6 +16,17 @@ export const formatNumber = (num) => {
   return num?.toString() || '0';
 };
 
+/**
+ * 取出画布的 2D 上下文；若该 canvas 上已有存活图表（Chart.js 在 canvas 上
+ * 单实例独占），先销毁，否则第二次 new Chart 会抛
+ * "Canvas is already in use"，轮询/主题切换/手动刷新从此全部失效
+ */
+function acquireChartContext(canvas) {
+  if (!canvas) return null;
+  Chart.getChart(canvas)?.destroy();
+  return canvas.getContext('2d');
+}
+
 // --- Chart refs ---
 export function useStatsChartRefs() {
   return {
@@ -64,7 +75,7 @@ export function createAllCharts(stats, chartRefs, t) {
 
   // 1. Traffic Trend Chart
   if (chartRefs.trendChartRef.value) {
-    const ctx = chartRefs.trendChartRef.value.getContext('2d');
+    const ctx = acquireChartContext(chartRefs.trendChartRef.value);
     const dailyData = stats.traffic?.daily || {};
     const labels = Object.keys(dailyData);
     const data = Object.values(dailyData);
@@ -117,7 +128,7 @@ export function createAllCharts(stats, chartRefs, t) {
 
   // 2. File Type Chart (doughnut)
   if (chartRefs.typeChartRef.value) {
-    const ctx = chartRefs.typeChartRef.value.getContext('2d');
+    const ctx = acquireChartContext(chartRefs.typeChartRef.value);
     const fileTypes = stats.health?.fileTypes || [];
     const typeData = fileTypes.slice(0, 5).map((i) => ({ ...i }));
 
@@ -163,7 +174,7 @@ export function createAllCharts(stats, chartRefs, t) {
 
   // 3. Sales Trend (90 days)
   if (chartRefs.salesTrendChartRef.value && stats.charts?.salesTrend) {
-    const ctx = chartRefs.salesTrendChartRef.value.getContext('2d');
+    const ctx = acquireChartContext(chartRefs.salesTrendChartRef.value);
     const data = stats.charts.salesTrend;
 
     const gradient = ctx.createLinearGradient(0, 0, 0, 300);
@@ -209,7 +220,7 @@ export function createAllCharts(stats, chartRefs, t) {
 
   // 4. Top Products (horizontal bar)
   if (chartRefs.topProductsChartRef.value && stats.charts?.topProducts) {
-    const ctx = chartRefs.topProductsChartRef.value.getContext('2d');
+    const ctx = acquireChartContext(chartRefs.topProductsChartRef.value);
     const data = stats.charts.topProducts;
 
     instances.topProducts = new Chart(ctx, {
@@ -258,7 +269,7 @@ export function createAllCharts(stats, chartRefs, t) {
 
   // 5. Salesperson Performance (bar)
   if (chartRefs.salespersonChartRef.value && stats.charts?.salespersonStats) {
-    const ctx = chartRefs.salespersonChartRef.value.getContext('2d');
+    const ctx = acquireChartContext(chartRefs.salespersonChartRef.value);
     const data = stats.charts.salespersonStats;
 
     instances.salesperson = new Chart(ctx, {
@@ -293,7 +304,7 @@ export function createAllCharts(stats, chartRefs, t) {
 
   // 6. Profit Trend (Revenue + Cost + Profit)
   if (chartRefs.profitTrendChartRef.value && stats.charts?.profitTrend?.length) {
-    const ctx = chartRefs.profitTrendChartRef.value.getContext('2d');
+    const ctx = acquireChartContext(chartRefs.profitTrendChartRef.value);
     const data = stats.charts.profitTrend;
 
     instances.profitTrend = new Chart(ctx, {
@@ -355,7 +366,7 @@ export function createAllCharts(stats, chartRefs, t) {
 
   // 7. Profit by Product (horizontal bar)
   if (chartRefs.profitByProductChartRef.value && stats.charts?.profitByProduct?.length) {
-    const ctx = chartRefs.profitByProductChartRef.value.getContext('2d');
+    const ctx = acquireChartContext(chartRefs.profitByProductChartRef.value);
     const data = stats.charts.profitByProduct;
 
     instances.profitByProduct = new Chart(ctx, {

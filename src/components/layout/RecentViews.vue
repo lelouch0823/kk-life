@@ -34,9 +34,13 @@
         <div
           v-for="item in displayItems"
           :key="`${item.type}-${item.id}`"
-          class="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm transition-all duration-150 hover:bg-(--bg-hover)"
+          role="button"
+          tabindex="0"
+          class="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm transition-all duration-150 hover:bg-(--bg-hover) focus-visible:bg-(--bg-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
           :title="item.title"
           @click="navigateTo(item)"
+          @keydown.enter.prevent="navigateTo(item)"
+          @keydown.space.prevent="navigateTo(item)"
         >
           <AppIcon :name="getRecentViewIcon(item.type)" class="size-4 shrink-0 text-(--text-muted)" />
           <span

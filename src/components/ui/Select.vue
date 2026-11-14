@@ -50,6 +50,7 @@
           class="fixed z-[9999] overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) p-1 shadow-lg focus:outline-none"
           :style="dropdownStyle"
           :class="['max-h-60']"
+          @keydown.escape.prevent.stop="closeDropdownFromListbox"
         >
           <!-- 选项必须是 listbox 的直接子元素（ARIA 归属），padding 提到 listbox 上 -->
           <div
@@ -247,6 +248,16 @@ const handleKeydown = (event) => {
       }
       break;
     }
+    case ' ': {
+      // ARIA combobox 键盘约定：Space 打开下拉（与 Enter 等效），并阻止页面滚动
+      event.preventDefault();
+      if (!isOpen.value) {
+        toggle();
+      } else if (highlightIndex.value >= 0 && highlightIndex.value < optionCount) {
+        select(props.options[highlightIndex.value]);
+      }
+      break;
+    }
     case 'Escape': {
       if (isOpen.value) {
         event.preventDefault();
@@ -301,6 +312,15 @@ const close = () => {
     isOpen.value = false;
     highlightIndex.value = -1;
   }
+};
+
+// 焦点在 teleport 的选项按钮上时按 Esc：必须在此吞掉，
+// 否则会冒泡到 document 上的 Modal 键盘监听，连带关闭底层弹窗
+const closeDropdownFromListbox = () => {
+  close();
+  // 归还焦点到触发器，保持键盘闭环
+  const triggerEl = document.getElementById(`${triggerId}`);
+  if (triggerEl) triggerEl.focus();
 };
 
 const handleClickOutside = (event) => {

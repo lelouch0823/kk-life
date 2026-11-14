@@ -57,6 +57,7 @@
                   <template #append>
                     <AppButton
                       variant="ghost"
+                      :aria-label="showPassword ? t('auth.hidePassword') : t('auth.showPassword')"
                       class="hover:text-primary hover:bg-transparent !h-auto !p-1.5 text-(--text-muted)"
                       @click="showPassword = !showPassword"
                     >
@@ -70,7 +71,7 @@
               </div>
 
               <!-- Cloudflare Turnstile Widget -->
-              <div v-if="turnstileEnabled" class="mb-6">
+              <template v-if="turnstileEnabled">
                 <div
                   ref="turnstileContainer"
                   class="cf-turnstile"
@@ -78,7 +79,17 @@
                   data-callback="onTurnstileSuccess"
                   :data-theme="turnstileTheme"
                 ></div>
-              </div>
+                <!-- 人机验证脚本加载失败：明示原因并放行登录尝试，
+                     由后端校验兜底（此前仅 console.warn，按钮永久禁用且无提示） -->
+                <div
+                  v-if="turnstileLoadFailed"
+                  class="mt-2 flex items-center gap-2 rounded-lg bg-(--color-warning-bg) px-3 py-2 text-xs text-(--color-warning-text)"
+                >
+                  <AppIcon name="exclamation-triangle" class="size-3.5 shrink-0" />
+                  <span>{{ t('auth.turnstileLoadFailed') }}</span>
+                </div>
+                <div class="mb-6"></div>
+              </template>
 
               <!-- 错误提示 -->
               <div
@@ -96,18 +107,18 @@
                 block
                 size="lg"
                 :loading="loading"
-                :disabled="loading || (turnstileEnabled && !turnstileToken)"
+                :disabled="loading || (turnstileEnabled && !turnstileToken && !turnstileLoadFailed)"
                 :text="
                   loading
                     ? t('auth.loggingIn')
-                    : turnstileEnabled && !turnstileToken
-                      ? t('auth.verifying') || 'Verifying...'
+                    : turnstileEnabled && !turnstileToken && !turnstileLoadFailed
+                      ? t('auth.verifying')
                       : t('auth.loginButton')
                 "
               >
                 <template #icon-left>
                   <AppIcon
-                    v-if="!loading && (!turnstileEnabled || turnstileToken)"
+                    v-if="!loading && (!turnstileEnabled || turnstileToken || turnstileLoadFailed)"
                     name="arrow-left-on-rectangle"
                     class="size-5"
                   />
@@ -181,6 +192,9 @@ const turnstileContainer = ref(null);
 const turnstileEnabled = ref(false);
 const turnstileSiteKey = ref('');
 const turnstileTheme = ref('light');
+// Turnstile 脚本加载/渲染失败标记：放行登录尝试并由后端校验兜底，
+// 避免脚本被网络拦截时按钮永久禁用、用户无解释地卡在登录页
+const turnstileLoadFailed = ref(false);
 
 const detectTurnstileTheme = () => {
   if (typeof document === 'undefined') return 'light';
@@ -197,6 +211,13 @@ if (typeof window !== 'undefined') {
 // 登录成功后的检查已被移除，由路由守卫处理
 
 // 获取配置
+// redirect 参数完全受控于 URL，必须做同源路径白名单校验（防御纵深）：
+// 仅接受以单个 '/' 开头的站内路径，拒绝 '//evil.com'、'http://...' 等形式
+const sanitizeRedirect = (value) => {
+  const raw = typeof value === 'string' ? value : '';
+  return raw.startsWith('/') && !raw.startsWith('//') ? raw : '';
+};
+
 const handleLogin = async () => {
   if (loading.value || redirecting.value) return;
 
@@ -229,7 +250,7 @@ const handleLogin = async () => {
       // 平滑跳转
       setTimeout(() => {
         // 使用 router 跳转代替 window.location
-        router.push(router.currentRoute.value.query.redirect || '/admin');
+        router.push(sanitizeRedirect(router.currentRoute.value.query.redirect) || '/admin');
       }, 800);
     } else {
       loading.value = false; // Add this back if login fails
@@ -239,7 +260,7 @@ const handleLogin = async () => {
         turnstileToken.value = '';
       }
 
-      const msg = result.message || t('common.invalidCredentials');
+      const msg = result.error || result.message || t('common.invalidCredentials');
       error.value = msg;
       addToast({ message: msg, type: 'error' });
     }
@@ -267,14 +288,17 @@ const waitForTurnstile = () => {
           },
           'error-callback': () => {
             console.warn('Turnstile error');
+            turnstileLoadFailed.value = true;
           },
         });
       } catch (e) {
         console.error('Turnstile render error:', e);
+        turnstileLoadFailed.value = true;
       }
     } else if (attempts >= maxAttempts) {
       clearInterval(interval);
       console.warn('Turnstile load timeout');
+      turnstileLoadFailed.value = true;
     }
   }, 100);
 };

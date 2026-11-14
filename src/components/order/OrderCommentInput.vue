@@ -19,6 +19,7 @@
       <AppButton
         variant="primary"
         size="sm"
+        :aria-label="t('order.detail.sendComment')"
         :disabled="!text.trim() || loading"
         :loading="loading"
         class="shadow-primary/20 !size-10 shrink-0 rounded-full !gap-0 !px-0 shadow-lg [&_span]:hidden"

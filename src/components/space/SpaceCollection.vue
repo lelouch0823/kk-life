@@ -12,10 +12,17 @@
 
     <!-- Subspaces Grid -->
     <div class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-      <a
+      <!-- 内部路由走 RouterLink（避免整页 reload 打断销售端会话），
+           外部链接（如 shareUrl）保留原生 <a> -->
+      <component
+        :is="isInternalHref(getSubspaceHref(sub)) ? RouterLink : 'a'"
         v-for="sub in space.subspaces"
         :key="sub.id"
-        :href="getSubspaceHref(sub)"
+        v-bind="
+          isInternalHref(getSubspaceHref(sub))
+            ? { to: getSubspaceHref(sub) }
+            : { href: getSubspaceHref(sub) }
+        "
         class="group flex items-start gap-4 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-6 transition-all hover:shadow-lg"
       >
         <div
@@ -52,7 +59,7 @@
             class="group-hover:text-primary size-5 text-(--text-muted) transition-colors"
           />
         </div>
-      </a>
+      </component>
     </div>
 
     <!-- Empty State -->
@@ -66,6 +73,7 @@
 </template>
 
 <script setup>
+import { RouterLink } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -82,4 +90,7 @@ const props = defineProps({
 const { t } = useI18n();
 
 const getSubspaceCover = (subspace) => subspace?.coverImage || subspace?.coverUrl || '';
+
+// 同源相对路径 → SPA 内部路由；绝对/外部地址交给原生 <a>
+const isInternalHref = (href) => typeof href === 'string' && href.startsWith('/');
 </script>

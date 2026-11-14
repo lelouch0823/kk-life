@@ -26,6 +26,8 @@ import keyboardShortcuts from './keyboardShortcuts';
 import print from './print';
 import erpSync from './erpSync';
 import oauth from './oauth';
+import audit from './audit';
+import eventDisplay from './eventDisplay';
 
 export default {
   common,
@@ -87,4 +89,6 @@ export default {
   print,
   ...erpSync,
   ...oauth,
+  audit,
+  eventDisplay,
 };

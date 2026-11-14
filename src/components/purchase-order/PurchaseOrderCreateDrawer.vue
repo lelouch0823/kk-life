@@ -19,7 +19,8 @@
             {{ t('purchaseOrder.ui.createHint', '先设置成本策略，再补充采购商品和关联预定单。') }}
           </p>
         </div>
-        <AppButton variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
+        <AppButton
+      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
           <AppIcon name="x-mark" class="size-5" />
         </AppButton>
       </div>
@@ -95,7 +96,9 @@
               <AppInput
                 :model-value="createForm.estimated_shipping_cost"
                 type="number"
+                numeric
                 step="0.01"
+                min="0"
                 class="mt-2"
                 @update:model-value="updateCreateField('estimated_shipping_cost', $event)"
               />
@@ -110,7 +113,9 @@
               <AppInput
                 :model-value="createForm.estimated_tariff_cost"
                 type="number"
+                numeric
                 step="0.01"
+                min="0"
                 class="mt-2"
                 @update:model-value="updateCreateField('estimated_tariff_cost', $event)"
               />
@@ -224,6 +229,7 @@
               <AppInput
                 v-model="row.quantity"
                 type="number"
+                numeric
                 min="1"
                 class="w-20 text-center"
                 size="sm"
@@ -241,6 +247,7 @@
               <AppInput
                 v-model="row.unit_cost"
                 type="number"
+                numeric
                 step="0.01"
                 min="0"
                 class="w-24 text-right"
@@ -265,6 +272,7 @@
               <AppButton
                 variant="ghost"
                 size="sm"
+                :aria-label="t('purchaseOrder.form.removeItem')"
                 class="h-8 w-8 px-0"
                 @click="$emit('remove-item', index)"
               >
@@ -289,7 +297,8 @@
             </span>
           </div>
         </template>
-        <AppButton variant="secondary" @click="$emit('close')">
+        <AppButton
+      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton

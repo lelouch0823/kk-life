@@ -22,7 +22,7 @@
         <div
           class="bg-primary/90 absolute top-2 left-2 rounded-full px-2 py-0.5 text-xs text-(--text-inverse) shadow-sm backdrop-blur-sm"
         >
-          {{ t('product.text.image') || '商品图' }}
+          {{ t('product.text.image') }}
         </div>
       </div>
 
@@ -60,10 +60,11 @@
 
         <!-- 操作遮罩 -->
         <div
-          class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100"
+          class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
         >
           <AppButton
             :title="t('spaceManager.setCover')"
+            :aria-label="t('spaceManager.setCover')"
             variant="white"
             size="sm"
             class="!h-9 !w-9 rounded-full bg-(--bg-card)/90 !px-0 backdrop-blur-sm [&_span]:contents"

@@ -2,6 +2,7 @@
 export default {
   hotBadge: 'Hot',
 
+  subtitle: 'Multi-dimensional analytics for sales, inventory, and traffic',
   businessOverview: 'Business Overview',
   pendingOrders: 'Pending Orders',
   fulfilledOrders: 'Fulfilled Orders',

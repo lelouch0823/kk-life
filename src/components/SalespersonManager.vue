@@ -269,7 +269,7 @@ const confirmDelete = (person) => {
 
   askConfirm({
     title: t('common.delete'),
-    message: t('salesperson.deleteConfirm').replace('{name}', person.name),
+    message: t('salesperson.deleteConfirm', { name: person.name }),
     type: 'danger',
     onConfirm: async () => {
       const success = await deleteSalesperson(person.id);

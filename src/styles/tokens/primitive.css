@@ -17,6 +17,8 @@
     --color-primary-hover: #c2410c;
     --color-primary-light: #ffedd5;
     --color-primary-bg: #fff7ed;
+    /* 品牌色作文字用：#ec5b13 在浅底仅 3.5:1，色底文字用深一档保证可读 */
+    --color-primary-text: #c2410c;
 
     /* Functional */
     --color-success: #10b981;

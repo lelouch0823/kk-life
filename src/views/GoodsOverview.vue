@@ -15,7 +15,13 @@
         filters-variant="plain"
       >
         <template #actions>
-          <AppButton variant="secondary" :text="t('goodsOverview.export')" @click="exportCSV">
+          <AppButton
+            variant="secondary"
+            :text="t('goodsOverview.export')"
+            :loading="isExportingCSV"
+            :disabled="isExportingCSV"
+            @click="exportCSV"
+          >
             <template #icon-left>
               <AppIcon name="document-arrow-down" class="size-4" />
             </template>
@@ -476,6 +482,7 @@ const {
   isSelected,
   clearSelection,
   exportCSV,
+  isExportingCSV,
   createPOFromSelected,
   isCreatingPO,
   init,

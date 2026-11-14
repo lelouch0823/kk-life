@@ -84,7 +84,7 @@
                 variant="ghost"
                 size="sm"
                 class="text-primary hover:bg-primary/10 !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
-                :title="t('spaceManager.quickShare') || 'Share'"
+                :title="t('spaceManager.quickShare')"
                 @click.stop="$emit('share', product)"
               >
                 <template #icon-left>

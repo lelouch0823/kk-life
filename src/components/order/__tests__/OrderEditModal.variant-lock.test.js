@@ -169,14 +169,28 @@ describe('OrderEditModal variant locking on edit', () => {
     expect(wrapper.get('[data-testid="form-quantity"]').text()).toBe('7');
   });
 
-  it('uses canonical fulfillment statuses in its default admin status options', () => {
-    const wrapper = mountModal(baseOrder);
-    const statusOptions = wrapper.get('[data-testid="status-options"]').text();
+  it('limits edit-modal status options to state-machine legal transitions', () => {
+    // 编辑弹窗的状态选择器以订单持久化状态为基准，只提供合法迁移目标
+    // （越权/越级迁移走 OrderStatusChanger 的确认通道）——此前全量 8 个
+    // 状态平铺可选，选了非法迁移后保存会被后端 400 拒绝
+    const pendingWrapper = mountModal(baseOrder);
+    const pendingOptions = pendingWrapper.get('[data-testid="status-options"]').text();
 
-    expect(statusOptions).toContain('arrived');
-    expect(statusOptions).toContain('fulfilled');
-    expect(statusOptions).not.toContain('completed');
-    expect(statusOptions).not.toContain('delivered');
+    expect(pendingOptions).toContain('pending');
+    expect(pendingOptions).toContain('confirmed');
+    expect(pendingOptions).toContain('rejected');
+    expect(pendingOptions).toContain('void');
+    // pending 不能直接跳到 shipping/arrived/fulfilled
+    expect(pendingOptions).not.toContain('arrived');
+    expect(pendingOptions).not.toContain('fulfilled');
+    expect(pendingOptions).not.toContain('production');
+
+    // shipping 订单的合法目标包含 arrived/fulfilled
+    const shippingWrapper = mountModal({ ...baseOrder, status: 'shipping' });
+    const shippingOptions = shippingWrapper.get('[data-testid="status-options"]').text();
+    expect(shippingOptions).toContain('arrived');
+    expect(shippingOptions).toContain('fulfilled');
+    expect(shippingOptions).not.toContain('rejected');
   });
 
   it('falls back to line snapshot names when historical bound order lost current and original product names', () => {

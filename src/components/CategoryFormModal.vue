@@ -50,7 +50,8 @@
         <AppButton
           variant="primary"
           :text="isEditing ? t('product.action.save') : t('product.categoryTree.add')"
-          :loading="submitting"
+          :loading="parentSubmitting"
+          :disabled="parentSubmitting"
           @click="handleSubmit"
         />
       </div>
@@ -72,11 +73,13 @@ const props = defineProps({
   modelValue: { type: Boolean, required: true },
   category: { type: Object, default: null },
   parentOptions: { type: Array, required: true },
+  // 由父级驱动的提交状态：emit 是同步的，组件内自建的 loading
+  // 只会亮一帧就复位，无法拦截双击重复提交
+  parentSubmitting: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['update:modelValue', 'submit']);
 
-const submitting = ref(false);
 const isEditing = computed(() => !!props.category);
 const nameError = ref('');
 
@@ -111,23 +114,18 @@ watch(
   { immediate: true }
 );
 
-const handleSubmit = async () => {
+const handleSubmit = () => {
   if (!form.name.trim()) {
     // 提交失败要有可见反馈，不能静默返回
     nameError.value = t('common.required', { path: t('product.form.name') });
     return;
   }
   nameError.value = '';
-  submitting.value = true;
-  try {
-    emit('submit', {
-      id: props.category?.id,
-      name: form.name.trim(),
-      parent_id: form.parent_id,
-      sort_order: form.sort_order,
-    });
-  } finally {
-    submitting.value = false;
-  }
+  emit('submit', {
+    id: props.category?.id,
+    name: form.name.trim(),
+    parent_id: form.parent_id,
+    sort_order: form.sort_order,
+  });
 };
 </script>

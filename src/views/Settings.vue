@@ -19,7 +19,8 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 
 import SettingsLayout from '@/components/settings/SettingsLayout.vue';
@@ -32,8 +33,8 @@ import NotificationSettings from '@/components/settings/tabs/NotificationSetting
 import WebhookSettings from '@/components/settings/tabs/WebhookSettings.vue';
 
 const { t } = useI18n();
-
-const currentTab = ref('ai');
+const route = useRoute();
+const router = useRouter();
 
 const tabs = {
   ai: AISettings,
@@ -43,6 +44,19 @@ const tabs = {
   webhooks: WebhookSettings,
   backups: BackupSettings,
 };
+
+// 页签状态同步到 ?tab=：刷新/分享链接能恢复到对应页签。
+// route/router 可能缺省（独立挂载场景），做空值防御；
+// tabs 需先于 initialTab 声明（合法性校验依赖它）
+const initialTab =
+  typeof route?.query?.tab === 'string' && Object.hasOwn(tabs, route.query.tab)
+    ? route.query.tab
+    : 'ai';
+const currentTab = ref(initialTab);
+
+watch(currentTab, (tab) => {
+  router?.replace({ query: { ...route?.query, tab } });
+});
 
 // Computes dynamic title and description based on current tab
 const activeTitle = computed(() => {

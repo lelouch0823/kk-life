@@ -11,7 +11,7 @@
         <StatusBadge variant="success" class="!px-2 !py-0.5">
           +{{ formatNumber(stats.storage?.todayUploads) }}
         </StatusBadge>
-        <span>{{ t('dashboard.todayOrders') }}</span>
+        <span>{{ t('stats.todayUploads') }}</span>
       </template>
     </MetricTile>
 

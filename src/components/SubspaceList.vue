@@ -161,6 +161,18 @@
       :loading="confirmData.loading"
       @confirm="handleConfirm"
     />
+
+    <!-- 删除子空间：不可逆，输入名称确认 -->
+    <DestructiveConfirmModal
+      v-model="showDeleteModal"
+      :title="t('common.delete')"
+      :description="t('spaceManager.deleteSpaceConfirm', { name: deleteTargetSubspace?.name || '' })"
+      :required-text="deleteTargetSubspace?.name || ''"
+      :require-text-label="t('spaceManager.typeNameToConfirm', { name: deleteTargetSubspace?.name || '' })"
+      :confirm-text="t('common.delete')"
+      :loading="deletingSubspace"
+      @confirm="confirmDeleteSubspace"
+    />
   </div>
 </template>
 
@@ -173,6 +185,7 @@ import { useClipboard } from '@/composables/useClipboard';
 import Tooltip from '@/components/ui/Tooltip.vue';
 import SpaceCreateModal from '@/components/SpaceCreateModal.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
+import DestructiveConfirmModal from '@/components/common/DestructiveConfirmModal.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppButton from '@/components/ui/AppButton.vue';

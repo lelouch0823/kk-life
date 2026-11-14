@@ -38,8 +38,16 @@ const normalizeType = (type: string): string => {
   return TYPE_ALIASES[type] || 'info';
 };
 
+// 错误/警告类信息阅读成本更高，默认停留更久（成功类 3s 不变）
+const TYPE_DEFAULT_DURATIONS: Record<string, number> = {
+  error: 6000,
+  warning: 4000,
+  success: 3000,
+  info: 3000,
+};
+
 export function useToast() {
-  const showToast = (message: string | ShowToastOptions, type: string = 'success', duration: number = 3000): string => {
+  const showToast = (message: string | ShowToastOptions, type: string = 'success', duration?: number): string => {
     let msg: string;
     let t: string;
     let d: number;
@@ -49,11 +57,11 @@ export function useToast() {
       const opts = message as ShowToastOptions;
       msg = opts.message;
       t = opts.type || type;
-      d = opts.duration || duration;
+      d = opts.duration ?? duration ?? TYPE_DEFAULT_DURATIONS[normalizeType(opts.type || type)] ?? 3000;
     } else {
       msg = message as string;
       t = type;
-      d = duration;
+      d = duration ?? TYPE_DEFAULT_DURATIONS[normalizeType(type)] ?? 3000;
     }
     t = normalizeType(t);
 

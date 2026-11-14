@@ -34,7 +34,13 @@
               />
             </p>
           </div>
-          <AppButton variant="ghost" size="sm" class="!h-9 !w-9 !px-0" @click="closeModal">
+          <AppButton
+            variant="ghost"
+            size="sm"
+            :aria-label="t('common.close')"
+            class="!h-9 !w-9 !px-0"
+            @click="closeModal"
+          >
             <AppIcon name="x-mark" class="size-5" />
           </AppButton>
         </div>

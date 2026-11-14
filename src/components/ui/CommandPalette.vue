@@ -26,7 +26,7 @@
             v-if="isOpen"
             role="dialog"
             aria-modal="true"
-            :aria-label="t('commandPalette.placeholder')"
+            :aria-label="t('commandPalette.title')"
             class="w-full max-w-2xl overflow-hidden rounded-xl border border-(--border-color) bg-(--color-modal-bg) shadow-2xl"
             @keydown="handleKeydown"
           >
@@ -43,6 +43,7 @@
                 ref="searchInput"
                 v-model="query"
                 type="text"
+                :aria-label="t('commandPalette.placeholder')"
                 :placeholder="t('commandPalette.placeholder')"
                 class="flex-1 bg-transparent text-sm text-(--text-main) outline-none placeholder:opacity-50"
                 @keydown.down.prevent="moveDown"
@@ -292,6 +293,28 @@ const handleKeydown = (e) => {
     // 面板已注册为弹窗栈顶，仍需阻断冒泡，避免下层 Modal 的 document 监听重复关闭
     e.stopPropagation();
     close();
+    return;
+  }
+
+  // Tab 焦点陷阱：焦点逃出面板后再按 Esc 不会经过面板容器（面板关不掉），
+  // 且底层页面可被 Tab 触达——与 Modal.vue 的循环逻辑保持一致
+  if (e.key === 'Tab') {
+    const dialogEl = e.currentTarget;
+    const focusableEls = Array.from(
+      dialogEl.querySelectorAll(
+        'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+    );
+    if (focusableEls.length === 0) return;
+    const first = focusableEls[0];
+    const last = focusableEls.at(-1);
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
   }
 };
 

@@ -40,7 +40,7 @@
                   >({{
                     item.actorType === 'admin'
                       ? t('sidebar.admin')
-                      : t('salesperson.title').replace('管理', '')
+                      : t('order.timeline.salespersonRole')
                   }})</span
                 >
               </span>
@@ -187,7 +187,7 @@
               {{
                 item.actorType === 'admin'
                   ? t('sidebar.admin')
-                  : t('salesperson.title').replace('管理', '')
+                  : t('common.actorSalesperson', '销售员')
               }}
             </div>
           </div>

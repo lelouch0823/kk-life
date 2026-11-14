@@ -50,6 +50,7 @@ export default {
   action: {
     create: '新建盘点',
     save: '保存',
+    startEntry: '开始录入',
     adjust: '调整库存',
     cancel: '取消盘点',
     print: '打印报告',
@@ -62,12 +63,16 @@ export default {
   confirm: {
     adjustTitle: '确认调整库存',
     adjustMessage: '将根据盘点差异自动调整系统库存，此操作不可撤销。确定继续吗？',
+    // 部分盘点时的补充提示：未盘项不参与调整
+    adjustPartialMessage:
+      '将根据盘点差异自动调整系统库存，此操作不可撤销。注意：尚有 {uncounted} 项未盘点（已盘 {counted}/{total}），未盘项本次不会调整。确定继续吗？',
     cancelTitle: '取消盘点',
     cancelMessage: '确定取消此盘点单吗？取消后不可恢复。',
   },
 
   // 提示
   toast: {
+    nothingCounted: '尚未填写任何实盘数量，已退出编辑',
     created: '盘点单已创建',
     updated: '盘点明细已保存',
     invalidQty: '实盘数量不能为负数，请检查输入',
