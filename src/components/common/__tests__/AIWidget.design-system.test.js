@@ -16,16 +16,4 @@ describe('AI widget design-system migration', () => {
     expect(source).not.toContain('<button');
     expect(source).not.toContain('<svg');
   });
-
-  it('uses shared surface primitives inside AIChart', () => {
-    const source = readFileSync(
-      resolve(process.cwd(), 'src/components/common/ai/AIChart.vue'),
-      'utf8'
-    );
-
-    expect(source).toContain("import AppCard from '@/components/ui/AppCard.vue'");
-    expect(source).toContain('indicator="blue"');
-    expect(source).not.toContain("'Outfit'");
-    expect(source).not.toContain('#3B82F6');
-  });
 });

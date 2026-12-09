@@ -178,17 +178,29 @@ const displaySuggestions = computed(() => {
   return filteredSuggestions.value;
 });
 
-// 高亮匹配文本
+// 高亮匹配文本：先对原始文本按匹配分段，再对每段单独 escapeHtml，
+// 防止搜索 "a"/"amp" 时切碎已转义的 &amp; / &lt; 等 HTML 实体
 function highlightMatch(text) {
-  if (!inputValue.value || !props.filterMode) return escapeHtml(text);
+  const raw = String(text ?? '');
+  if (!inputValue.value || !props.filterMode) return escapeHtml(raw);
   const query = inputValue.value.trim();
-  if (!query) return escapeHtml(text);
-  const escapedQuery = escapeHtml(query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const regex = new RegExp(`(${escapedQuery})`, 'gi');
-  return escapeHtml(text).replace(
-    regex,
-    '<mark class="bg-primary/20 text-(--text-main) rounded-sm px-0.5">$1</mark>'
-  );
+  if (!query) return escapeHtml(raw);
+  const escapedPattern = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(escapedPattern, 'gi');
+  let result = '';
+  let lastIndex = 0;
+  for (const match of raw.matchAll(regex)) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) {
+      result += escapeHtml(raw.slice(lastIndex, start));
+    }
+    result += `<mark class="bg-primary/20 text-(--text-main) rounded-sm px-0.5">${escapeHtml(match[0])}</mark>`;
+    lastIndex = start + match[0].length;
+  }
+  if (lastIndex < raw.length) {
+    result += escapeHtml(raw.slice(lastIndex));
+  }
+  return result;
 }
 
 // 同步外部值

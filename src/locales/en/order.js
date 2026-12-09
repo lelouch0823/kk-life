@@ -136,11 +136,6 @@ export default {
   // Detail Page
   detail: {
     title: 'Order Details',
-    edit: {
-      // Status changes inside the edit modal are limited to in-flow transitions;
-      // forced/out-of-band moves belong to OrderStatusChanger
-      invalidStatusTransition: 'This status transition is not allowed. Use the status changer on the list instead.',
-    },
     originalInfo: 'Original Info',
     currentInfo: 'Current Info',
     timeline: 'Activities',
@@ -514,10 +509,14 @@ export default {
     saveSuccess: 'Logistics info updated',
     saveFailed: 'Failed to save logistics info',
   },
+  edit: {
+    // Status changes inside the edit modal are limited to in-flow transitions;
+    // forced/out-of-band moves belong to OrderStatusChanger
+    invalidStatusTransition:
+      'This status transition is not allowed. Use the status changer on the list instead.',
+  },
   print: {
-    print: {
-      partialDetailLoaded: 'Failed to fetch {count} order details; printing the rest only.',
-    },
+    partialDetailLoaded: 'Failed to fetch {count} order details; printing the rest only.',
     title: 'Print Orders',
     orderList: 'Order List',
     printTime: 'Printed at',

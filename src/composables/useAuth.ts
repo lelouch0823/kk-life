@@ -5,6 +5,31 @@
 import { ref, type Ref } from 'vue';
 import { API } from '@/utils/constants';
 import { request } from '@/utils/http-core';
+import { removeItem, storageRemove } from '@/utils/storage';
+import { runSessionCleanup } from '@/utils/session-cleanup';
+
+const DRAFT_STORAGE_PREFIX = 'kk-draft:';
+const RECENT_VIEWS_STORAGE_KEY = 'kk-recent-views';
+
+function clearPersistentSessionData(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const draftKeys: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(DRAFT_STORAGE_PREFIX)) {
+          draftKeys.push(key);
+        }
+      }
+      for (const key of draftKeys) {
+        removeItem(key);
+      }
+    }
+  } catch {
+    // 隐私模式或存储不可用时静默忽略
+  }
+  storageRemove(RECENT_VIEWS_STORAGE_KEY);
+}
 
 /** 用户信息接口 */
 interface UserInfo {
@@ -74,11 +99,19 @@ function mergeAbortSignals(signals: Array<AbortSignal | null | undefined>): {
  * @returns 认证相关的状态和方法
  */
 export function useAuth() {
+  const clearSessionState = (): void => {
+    isAuthenticated.value = false;
+    currentUser.value = null;
+    clearPersistentSessionData();
+    runSessionCleanup();
+  };
+
   /**
    * 检查登录状态
    * @returns 是否已登录
    */
   const checkAuth = async (): Promise<boolean> => {
+    const wasAuthenticated = isAuthenticated.value;
     try {
       isLoading.value = true;
       // 走 http-core 的 request() 以获得 30s 默认超时，
@@ -100,8 +133,12 @@ export function useAuth() {
       }
 
       // 认证失败
-      isAuthenticated.value = false;
-      currentUser.value = null;
+      if (wasAuthenticated) {
+        clearSessionState();
+      } else {
+        isAuthenticated.value = false;
+        currentUser.value = null;
+      }
       return false;
     } catch (error: unknown) {
       if (error instanceof Error && error.name === 'AbortError') {
@@ -117,8 +154,12 @@ export function useAuth() {
       if (status !== 401) {
         console.error('Auth check failed:', error);
       }
-      isAuthenticated.value = false;
-      currentUser.value = null;
+      if (wasAuthenticated || status === 401) {
+        clearSessionState();
+      } else {
+        isAuthenticated.value = false;
+        currentUser.value = null;
+      }
       return false;
     } finally {
       isLoading.value = false;
@@ -133,13 +174,13 @@ export function useAuth() {
    */
   const authFetch = async (url: string, options: RequestInit & { timeout?: number } = {}): Promise<Response> => {
     const { signal, cleanup } = mergeAbortSignals([options.signal, abortController.signal]);
+    // 统一用 Headers 合并请求头，避免 `{ ...options.headers }` 静默丢失 Headers 实例 / 元组数组
+    const headers = new Headers(options.headers);
     // 确保携带凭证 (Cookie) 并绑定 signal
-    const opts = {
+    const opts: RequestInit & { timeout?: number } = {
       ...options,
       credentials: 'include' as const,
-      headers: {
-        ...options.headers,
-      },
+      headers,
       signal,
     };
 
@@ -147,8 +188,7 @@ export function useAuth() {
       return await request(url, opts);
     } catch (error: unknown) {
       if (typeof error === 'object' && error !== null && 'status' in error && (error as Record<string, unknown>).status === 401) {
-        isAuthenticated.value = false;
-        currentUser.value = null;
+        clearSessionState();
       }
       if (error instanceof Error && error.name === 'AbortError') {
         console.debug(`Request to ${url} aborted`);
@@ -184,17 +224,16 @@ export function useAuth() {
       // 2. 重新初始化 controller 以便后续请求（如下次登录）可用
       abortController = new AbortController();
 
-      // 3. 发送退出请求（使用新的 signal，因为旧的已被中止）
-      await fetch(API.LOGOUT, {
+      // 3. 发送退出请求（走 http-core request 获得超时保护）
+      await request(API.LOGOUT, {
         method: 'POST',
         credentials: 'include',
-        signal: abortController.signal
+        signal: abortController.signal,
       });
     } catch (e) {
       console.error('Logout failed:', e);
     } finally {
-      isAuthenticated.value = false;
-      currentUser.value = null;
+      clearSessionState();
     }
   };
 

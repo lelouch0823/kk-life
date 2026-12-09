@@ -5,6 +5,7 @@ import { API } from '@/utils/constants';
 
 const mocks = vi.hoisted(() => ({
   authFetch: vi.fn(),
+  requestSales: vi.fn(),
   addToast: vi.fn(),
 }));
 
@@ -22,6 +23,10 @@ vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({ authFetch: mocks.authFetch }),
 }));
 
+vi.mock('@/composables/useRequestAdapters', () => ({
+  useRequestAdapters: () => ({ requestSales: mocks.requestSales }),
+}));
+
 vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ addToast: mocks.addToast }),
 }));
@@ -33,7 +38,8 @@ vi.mock('@/composables/useI18n', () => ({
 describe('sales module contract', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.authFetch.mockResolvedValue({
+    mocks.requestSales.mockResolvedValue({
+      status: 200,
       json: async () => ({ success: true, data: { id: 'o-1' } }),
     });
   });
@@ -60,16 +66,17 @@ describe('sales module contract', () => {
     await createSalesOrder(token, boundPayload);
     await createSalesOrder(token, unboundPayload);
 
-    expect(mocks.authFetch).toHaveBeenNthCalledWith(
+    expect(mocks.requestSales).toHaveBeenNthCalledWith(
       1,
       API.SALES_ORDER_CREATE(token),
       expect.objectContaining({
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
       })
     );
 
-    const firstBody = JSON.parse(mocks.authFetch.mock.calls[0][1].body);
+    const firstBody = JSON.parse(mocks.requestSales.mock.calls[0][1].body);
     expect(firstBody).toEqual({
       name: 'Bound Product',
       quantity: 2,
@@ -78,7 +85,7 @@ describe('sales module contract', () => {
       fileIds: ['f-1', 'f-2'],
     });
 
-    const secondBody = JSON.parse(mocks.authFetch.mock.calls[1][1].body);
+    const secondBody = JSON.parse(mocks.requestSales.mock.calls[1][1].body);
     expect(secondBody).toEqual({
       name: 'Manual Product',
       quantity: 1,
@@ -90,7 +97,8 @@ describe('sales module contract', () => {
   });
 
   it('returns server error details when sales create is rejected', async () => {
-    mocks.authFetch.mockResolvedValueOnce({
+    mocks.requestSales.mockResolvedValueOnce({
+      status: 422,
       json: async () => ({ success: false, error: 'variant must be in stock' }),
     });
 

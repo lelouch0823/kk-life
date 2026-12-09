@@ -3,7 +3,8 @@
  * @module composables/useRecentViews
  */
 import { ref, computed, type Ref, type ComputedRef } from 'vue';
-import { storageGet, storageSet } from '@/utils/storage';
+import { storageGet, storageRemove, storageSet } from '@/utils/storage';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 /** 访问记录类型 */
 export type RecentViewType = 'order' | 'product' | 'customer';
@@ -41,6 +42,16 @@ function saveViews(views: RecentView[]): void {
 }
 
 /**
+ * 清空最近访问记录与本地缓存（供登出 / 401 会话清理调用）
+ */
+export function resetRecentViewsState(): void {
+  recentViewsData.value = [];
+  storageRemove(STORAGE_KEY);
+}
+
+registerSessionCleanup(resetRecentViewsState);
+
+/**
  * 最近访问记录 composable
  * 模块级单例，所有组件共享同一份数据
  */
@@ -50,9 +61,9 @@ export function useRecentViews(): {
   removeView: (type: RecentViewType, id: string) => void;
   clearRecentViews: () => void;
 } {
-  /** 按时间排序的访问列表（最新在前） */
+  /** 按时间排序的访问列表（最新在前，浅拷贝避免在 computed 中原地变异响应式数组） */
   const recentViews = computed<RecentView[]>(() => {
-    return loadViews().sort((a, b) => b.timestamp - a.timestamp);
+    return [...loadViews()].sort((a, b) => b.timestamp - a.timestamp);
   });
 
   /**

@@ -79,4 +79,58 @@ describe('usePurchaseOrderCreateFlow', () => {
     expect(addToast).toHaveBeenCalled();
     expect(createFromOrders).not.toHaveBeenCalled();
   });
+
+  it('clears persisted purchase order draft after successful creation', async () => {
+    const createForm = reactive({
+      remark: '加急采购',
+      currency: 'USD',
+      estimated_shipping_cost: 50,
+      estimated_tariff_cost: 10,
+      allocation_method: 'by_value',
+    });
+    const poItems = reactive([
+      {
+        product_id: 'product-1',
+        variant_id: 'variant-1',
+        product_name: '商品A',
+        quantity: 2,
+        unit_cost: 100,
+        required_quantity: 2,
+      },
+    ]);
+    const clearPoDraft = vi.fn();
+    const createPO = vi.fn(async () => ({ id: 'po-101' }));
+    const addItems = vi.fn(async () => true);
+
+    const actions = usePurchaseOrderCreateFlow({
+      t,
+      addToast: vi.fn(),
+      createForm,
+      poItems,
+      pickerTarget: ref('create'),
+      detail: ref(null),
+      detailRequestId: ref(''),
+      showDetail: ref(false),
+      showCreateModal: ref(true),
+      showSuggestions: ref(false),
+      showShortageConfirm: ref(false),
+      selectedSuggestions: ref([]),
+      createPO,
+      createFromOrders: vi.fn(),
+      addItems,
+      removeItem: vi.fn(),
+      refreshPurchaseOrderViews: vi.fn(async () => {}),
+      validateOrderQuantity: () => ({ valid: true }),
+      clearPoDraft,
+    });
+
+    await actions.executeCreate();
+
+    expect(createPO).toHaveBeenCalledTimes(1);
+    expect(addItems).toHaveBeenCalledTimes(1);
+    expect(clearPoDraft).toHaveBeenCalledTimes(1);
+    expect(createForm.remark).toBe('');
+    expect(createForm.currency).toBe('CNY');
+    expect(poItems).toHaveLength(0);
+  });
 });

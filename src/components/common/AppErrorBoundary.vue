@@ -13,7 +13,7 @@
         <AppButton
           variant="outline"
           data-testid="back-action"
-          :text="t('order.detail.backToList')"
+          :text="backText || t('common.back', '返回')"
           @click="$emit('back')"
         />
       </template>
@@ -29,6 +29,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 
 const props = defineProps({
   resetKey: { type: [String, Number], default: '' },
+  backText: { type: String, default: '' },
 });
 
 const emit = defineEmits(['recover', 'error', 'back']);

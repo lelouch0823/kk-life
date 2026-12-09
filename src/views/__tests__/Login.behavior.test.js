@@ -105,6 +105,7 @@ describe('Login view behavior', () => {
 
   it('blocks submission when username or password is missing', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
       json: async () => ({ success: true, data: { enabled: false } }),
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -127,6 +128,7 @@ describe('Login view behavior', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
+        ok: true,
         json: async () => ({ success: true, data: { enabled: false } }),
       })
       .mockResolvedValueOnce({
@@ -150,9 +152,10 @@ describe('Login view behavior', () => {
       expect.objectContaining({
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
       })
     );
+    const loginHeaders = new Headers(fetchMock.mock.calls[1][1].headers);
+    expect(loginHeaders.get('Content-Type')).toBe('application/json');
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
       username: 'admin',
       password: 'secret',
@@ -175,10 +178,12 @@ describe('Login view behavior', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
+        ok: true,
         json: async () => ({ success: true, data: { enabled: true, siteKey: 'site-key-1' } }),
       })
       .mockResolvedValueOnce({
         ok: false,
+        status: 401,
         json: async () => ({ success: false, message: 'Bad credentials' }),
       });
     vi.stubGlobal('fetch', fetchMock);
@@ -208,6 +213,7 @@ describe('Login view behavior', () => {
     window.turnstile = turnstile;
 
     const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
       json: async () => ({ success: true, data: { enabled: true, siteKey: 'site-key-2' } }),
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -226,5 +232,36 @@ describe('Login view behavior', () => {
         callback: expect.any(Function),
       })
     );
+  });
+
+  it('cleans up window.onTurnstileSuccess, redirect timer, and turnstile poll interval on unmount', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, data: { enabled: true, siteKey: 'site-key-3' } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrapper = createWrapper();
+    await flushPromises();
+
+    expect(typeof window.onTurnstileSuccess).toBe('function');
+
+    const inputs = wrapper.findAll('input');
+    await inputs[0].setValue('admin');
+    await inputs[1].setValue('secret');
+    await wrapper.find('form').trigger('submit.prevent');
+    await flushPromises();
+
+    wrapper.unmount();
+
+    expect(window.onTurnstileSuccess).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(mocks.routerPush).not.toHaveBeenCalled();
   });
 });

@@ -28,7 +28,7 @@
           <input
             ref="fileInputRef"
             type="file"
-            accept=".xlsx,.xls,.csv"
+            accept=".xlsx,.csv"
             class="hidden"
             @change="handleFileSelect"
           />
@@ -192,6 +192,7 @@ import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { extractErrorMessage } from '@/utils/api-helpers';
 import { API } from '@/utils/constants';
+import { parseSpreadsheetFile } from '@/utils/spreadsheet';
 
 // 与后端 functions/lib/hono/schemas/customer.js CUSTOMER_IMPORT_MAX_ROWS 对齐
 const CUSTOMER_IMPORT_MAX_ROWS = 1000;
@@ -216,13 +217,6 @@ const parsedRows = ref([]);
 const importing = ref(false);
 const importResult = ref(null);
 
-// --- XLSX 动态加载 ---
-let _xlsx = null;
-async function getXLSX() {
-  if (!_xlsx) _xlsx = await import('xlsx');
-  return _xlsx;
-}
-
 // --- 计算属性 ---
 const previewRows = computed(() => parsedRows.value.slice(0, 10));
 
@@ -241,17 +235,13 @@ const parseFile = async (file) => {
   parsedRows.value = [];
   importResult.value = null;
 
-  if (!/\.(xlsx|xls|csv)$/i.test(file.name)) {
+  if (!/\.(xlsx|csv)$/i.test(file.name)) {
     parseError.value = t('customer.import.fileFormats');
     return;
   }
 
   try {
-    const XLSX = await getXLSX();
-    const data = await file.arrayBuffer();
-    const workbook = XLSX.read(data);
-    const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-    const jsonData = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
+    const jsonData = await parseSpreadsheetFile(file);
 
     if (jsonData.length < 2) {
       parseError.value = t('customer.import.noValidRows');

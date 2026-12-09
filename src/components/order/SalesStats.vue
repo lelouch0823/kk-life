@@ -98,6 +98,7 @@
 import { ref, onMounted, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
+import { request } from '@/utils/http-core';
 import AppButton from '@/components/ui/AppButton.vue';
 
 const props = defineProps({
@@ -141,7 +142,9 @@ const loadStats = async () => {
   loading.value = true;
   error.value = '';
   try {
-    const res = await fetch(API.SALES_STATS(props.token));
+    const res = await request(API.SALES_STATS(props.token), {
+      credentials: 'include',
+    });
     const result = await res.json();
     if (requestId !== statsRequestId) return false;
     if (result.success) {
@@ -153,7 +156,7 @@ const loadStats = async () => {
     }
   } catch (e) {
     if (requestId !== statsRequestId) return false;
-    error.value = e?.message || t('common.networkError');
+    error.value = e?.data?.error || e?.message || t('common.networkError');
     return false;
   } finally {
     if (requestId === statsRequestId) {

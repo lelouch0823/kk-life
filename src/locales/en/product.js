@@ -417,6 +417,7 @@ export default {
     save_failed: 'Failed to save price rules',
     delete_success: 'Price rule deleted',
     delete_failed: 'Failed to delete price rule',
+    loadFailed: 'Failed to load price rules. Editing may overwrite existing rules; please retry.',
     all_types_used: 'All price types have been added',
   },
   variantBatchBuilder: {

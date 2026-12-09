@@ -337,4 +337,140 @@ describe('useResource Composable Full Coverage', () => {
     expect(mockAddToast).toHaveBeenCalledWith({ message: 'delete failed', type: 'error' });
     await expect(resource.deleteItem(999)).resolves.toBe(false);
   });
+
+  it('guards loading state with request sequence when an older loadItems aborts after a newer one starts', async () => {
+    let rejectFirst;
+    let resolveSecond;
+
+    mockAuthFetch
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    const resource = useResource('/api/race-loading', { cache: false, retryCount: 0 });
+    const firstPromise = resource.loadItems({ page: 1 });
+    const secondPromise = resource.loadItems({ page: 2 });
+
+    expect(resource.loading.value).toBe(true);
+
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    rejectFirst(abortErr);
+    await firstPromise;
+
+    // 旧请求结束绝不能把新在途请求的 loading 置为 false
+    expect(resource.loading.value).toBe(true);
+
+    resolveSecond({
+      json: () => Promise.resolve({ success: true, data: [{ id: 'p2' }] }),
+    });
+    await expect(secondPromise).resolves.toBe(true);
+    expect(resource.loading.value).toBe(false);
+    expect(resource.items.value).toEqual([{ id: 'p2' }]);
+  });
+
+  it('includes effective pagination.page and pagination.limit in cache key', async () => {
+    mockAuthFetch
+      .mockResolvedValueOnce({
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: [{ id: 'page-1-item' }],
+            pagination: { page: 1, limit: 20, total: 40, totalPages: 2 },
+          }),
+      })
+      .mockResolvedValueOnce({
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: [{ id: 'page-2-item' }],
+            pagination: { page: 2, limit: 20, total: 40, totalPages: 2 },
+          }),
+      });
+
+    const resource = useResource('/api/pagination-cache-key');
+    await resource.loadItems();
+    expect(resource.items.value).toEqual([{ id: 'page-1-item' }]);
+
+    resource.pagination.page = 2;
+    await resource.loadItems();
+    expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    expect(resource.items.value).toEqual([{ id: 'page-2-item' }]);
+  });
+
+  it('preserves 4xx AppError messages in createItem, updateItem, and deleteItem', async () => {
+    const { AppError } = await import('@/utils/app-error');
+    const resource = useResource('/api/mutation-errors');
+    resource.items.value = [{ id: 1, name: 'orig' }];
+    resource.pagination.total = 1;
+
+    mockAuthFetch
+      .mockRejectedValueOnce(new AppError('SKU 已存在', 409, { error: 'SKU 已存在' }))
+      .mockRejectedValueOnce(new AppError('订单状态不可修改', 400, { error: '订单状态不可修改' }))
+      .mockRejectedValueOnce(new AppError('已被引用无法删除', 422, { error: '已被引用无法删除' }));
+
+    await expect(resource.createItem({ sku: 'DUP' })).resolves.toBeNull();
+    await expect(resource.updateItem(1, { name: 'x' })).resolves.toBe(false);
+    await expect(resource.deleteItem(1)).resolves.toBe(false);
+
+    expect(mockAddToast).toHaveBeenNthCalledWith(1, { message: 'SKU 已存在', type: 'error' });
+    expect(mockAddToast).toHaveBeenNthCalledWith(2, {
+      message: '订单状态不可修改',
+      type: 'error',
+    });
+    expect(mockAddToast).toHaveBeenNthCalledWith(3, {
+      message: '已被引用无法删除',
+      type: 'error',
+    });
+  });
+
+  it('preserves Headers instance passed into rawRequest', async () => {
+    mockAuthFetch.mockResolvedValueOnce({
+      json: () => Promise.resolve({ success: true }),
+    });
+
+    const resource = useResource('/api/raw-headers');
+    const headers = new Headers({ 'Idempotency-Key': 'idem-raw-1', 'X-Custom': 'yes' });
+    await resource.rawRequest('/action', { method: 'POST', headers });
+
+    const sentHeaders = new Headers(mockAuthFetch.mock.calls[0][1].headers);
+    expect(sentHeaders.get('Idempotency-Key')).toBe('idem-raw-1');
+    expect(sentHeaders.get('X-Custom')).toBe('yes');
+    expect(sentHeaders.get('Content-Type')).toBe('application/json');
+  });
+
+  it('keeps effective pagination.page and limit when params contain undefined or empty string overrides', async () => {
+    mockAuthFetch.mockResolvedValue({
+      json: () =>
+        Promise.resolve({
+          success: true,
+          data: [{ id: 'p2-item' }],
+          pagination: { page: 2, limit: 25, total: 50, totalPages: 2 },
+        }),
+    });
+
+    const resource = useResource('/api/param-spread-order');
+    resource.pagination.page = 2;
+    resource.pagination.limit = 25;
+
+    await resource.loadItems({ page: undefined, limit: '', status: 'pending' });
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    const requestedUrl = String(mockAuthFetch.mock.calls[0][0]);
+    expect(requestedUrl).toContain('page=2');
+    expect(requestedUrl).toContain('limit=25');
+    expect(requestedUrl).toContain('status=pending');
+
+    // 同等语义调用应命中同一缓存键（不重复发请求）
+    await resource.loadItems({ page: 2, limit: 25, status: 'pending' });
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+  });
 });

@@ -23,7 +23,7 @@ const ProductVariantSchema = z
     stock_quantity: z.number().int().nonnegative().optional(),
     alert_threshold: z.number().int().nonnegative().optional(),
     status: z.enum(['active', 'archived']).optional(),
-    options_values: z.record(z.string()).optional(),
+    options_values: z.record(z.string(), z.string()).optional(),
     image_id: z.string().nullable().optional(),
     images: z.array(VariantImageSchema).optional(),
     barcode: z.string().nullable().optional(),

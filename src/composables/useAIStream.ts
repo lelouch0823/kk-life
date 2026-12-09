@@ -1,4 +1,4 @@
-import { ref, computed, onScopeDispose } from 'vue';
+import { ref, computed, onScopeDispose, getCurrentScope } from 'vue';
 import { API as API_URLS } from '@/utils/constants';
 import { SSEParser } from '@/utils/streaming';
 import { useSmoothTypewriter } from '@/composables/useSmoothTypewriter';
@@ -65,7 +65,7 @@ export function createStreamSanitizer(options: StreamSanitizerOptions = {}): Str
             if (!incoming) return '';
 
             const merged = carry + incoming;
-            let cleaned = merged.replace(tagPattern, '');
+            const cleaned = merged.replace(tagPattern, '');
             if (cleaned.length <= carryLimit) {
                 carry = cleaned;
                 return '';
@@ -184,16 +184,20 @@ export function useAIStream() {
     const actionCard = ref<{ type: string; [key: string]: unknown } | null>(null);
     const sessionState = ref(createInitialAIChatSessionState());
 
-    // 请求取消控制器
+    // 请求取消控制器与请求序号：防止旧流被中止后在 finally 覆写新流的状态与 controller 引用
     let abortController: AbortController | null = null;
+    let activeStreamSeq = 0;
 
     // 组件卸载时自动取消请求
-    onScopeDispose(() => {
-        if (abortController) {
-            abortController.abort();
-            abortController = null;
-        }
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            activeStreamSeq += 1;
+            if (abortController) {
+                abortController.abort();
+                abortController = null;
+            }
+        });
+    }
 
     const {
         fullContent,
@@ -207,11 +211,13 @@ export function useAIStream() {
      * 发起流式 AI 请求
      */
     const stream = async ({ messages, context }: { messages: unknown[]; context: Record<string, unknown> }): Promise<void> => {
-        // 取消之前的请求
+        // 推进序号并取消之前的请求
+        const requestSeq = ++activeStreamSeq;
         if (abortController) {
             abortController.abort();
         }
-        abortController = new AbortController();
+        const currentController = new AbortController();
+        abortController = currentController;
 
         isLoading.value = true;
         isStreaming.value = false;
@@ -221,6 +227,7 @@ export function useAIStream() {
         resetTypewriter();
 
         const syncSessionState = (nextState: ReturnType<typeof createInitialAIChatSessionState>): void => {
+            if (requestSeq !== activeStreamSeq) return;
             sessionState.value = nextState;
             toolStatus.value = nextState.toolStatus as string;
             actionCard.value = nextState.actionState?.card ?? null;
@@ -231,8 +238,15 @@ export function useAIStream() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ messages, context }),
-                signal: abortController.signal
+                signal: currentController.signal,
+                // SSE 流式请求必须禁用 30s 默认超时，防止慢思考/多步工具调用被强杀
+                timeout: 0,
             });
+
+            if (requestSeq !== activeStreamSeq) {
+                response.body?.cancel?.().catch(() => {});
+                return;
+            }
 
             isLoading.value = false;
             isStreaming.value = true;
@@ -247,12 +261,20 @@ export function useAIStream() {
 
             while (true) {
                 const { done, value } = await reader.read();
+                if (requestSeq !== activeStreamSeq) {
+                    reader.cancel?.().catch(() => {});
+                    return;
+                }
                 if (done) break;
 
                 const chunk = decoder.decode(value, { stream: true });
                 const parsedEvents = parser.feed(chunk);
 
                 for (const event of parsedEvents) {
+                    if (requestSeq !== activeStreamSeq) {
+                        reader.cancel?.().catch(() => {});
+                        return;
+                    }
                     const handledActionEvent = reduceAIStreamEvent(event, {
                         actionCard: actionCard.value,
                         toolStatus: toolStatus.value,
@@ -326,6 +348,7 @@ export function useAIStream() {
                 }
             }
 
+            if (requestSeq !== activeStreamSeq) return;
             const finalSanitized = sanitizer.flush();
             if (finalSanitized) {
                 syncSessionState(reduceAIChatSessionEvent({ type: 'text_delta', data: { content: finalSanitized } }, sessionState.value));
@@ -333,6 +356,9 @@ export function useAIStream() {
             }
             syncSessionState(finalizeAIChatSessionState(sessionState.value));
         } catch (err) {
+            if (requestSeq !== activeStreamSeq) {
+                return;
+            }
             // 忽略用户主动取消的请求
             if ((err as Error).name === 'AbortError') {
                 // 用户主动取消，静默处理
@@ -344,10 +370,14 @@ export function useAIStream() {
             }
             throw err;
         } finally {
-            isLoading.value = false;
-            isStreaming.value = false;
-            toolStatus.value = '';
-            abortController = null;
+            if (requestSeq === activeStreamSeq) {
+                isLoading.value = false;
+                isStreaming.value = false;
+                toolStatus.value = '';
+            }
+            if (abortController === currentController) {
+                abortController = null;
+            }
         }
     };
 
@@ -355,6 +385,7 @@ export function useAIStream() {
      * 取消当前进行中的请求
      */
     const cancel = (): void => {
+        activeStreamSeq += 1;
         if (abortController) {
             abortController.abort();
             abortController = null;

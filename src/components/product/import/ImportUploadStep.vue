@@ -66,7 +66,7 @@
           ref="fileInput"
           data-testid="product-import-file-input"
           type="file"
-          accept=".xlsx, .xls, .csv"
+          accept=".xlsx, .csv"
           class="hidden"
           @change="handleFileSelect"
         />
@@ -103,6 +103,7 @@ import { ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import { triggerBlobDownload, writeSimpleExcelBlob } from '@/utils/spreadsheet';
 
 const emit = defineEmits(['file-selected']);
 const { t } = useI18n();
@@ -111,27 +112,26 @@ const isDragOver = ref(false);
 const fileInput = ref(null);
 
 // --- Template Download ---
-let _xlsx = null;
-async function getXLSX() {
-  if (!_xlsx) _xlsx = await import('xlsx');
-  return _xlsx;
-}
-
 const downloadTemplate = async () => {
-  const XLSX = await getXLSX();
-  const ws = XLSX.utils.json_to_sheet([
+  const blob = await writeSimpleExcelBlob(
+    [
+      ['name', 'sku', 'price', 'stock_quantity', 'image_url', 'description'],
+      [
+        'Example Product',
+        'SKU-001',
+        99.0,
+        100,
+        'https://example.com/img.jpg',
+        'Optional desc',
+      ],
+    ],
     {
-      name: 'Example Product',
-      sku: 'SKU-001',
-      price: 99.0,
-      stock_quantity: 100,
-      image_url: 'https://example.com/img.jpg',
-      description: 'Optional desc',
-    },
-  ]);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Products');
-  XLSX.writeFile(wb, 'product_template.xlsx');
+      sheetName: 'Products',
+      columnWidths: [20, 14, 12, 16, 28, 24],
+      stickyRowsCount: 1,
+    }
+  );
+  triggerBlobDownload(blob, 'product_template.xlsx');
 };
 
 const handleFileSelect = (e) => {

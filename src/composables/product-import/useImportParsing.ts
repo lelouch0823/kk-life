@@ -2,6 +2,7 @@ import { ref } from 'vue';
 import { hasEntries } from '@/utils/object-utils';
 import { formatSize } from '@/utils/formatters';
 import { extractInternalCodes } from '@/utils/import-match-keys';
+import { parseSpreadsheetFile } from '@/utils/spreadsheet';
 import {
   sanitizeMappedRow,
   isMeaningfulRow,
@@ -161,21 +162,13 @@ export function useImportParsing({ t, addToast, workflow }) {
   // --- File size formatter ---
   const formatFileSize = (bytes) => formatSize(bytes);
 
-  // --- XLSX lazy loader ---
-  let _xlsx = null;
-  async function getXLSX() {
-    if (!_xlsx) _xlsx = await import('xlsx');
-    return _xlsx;
-  }
-
   // --- Process File ---
   const processFile = async (file) => {
     if (!file) return;
-    const XLSX = await getXLSX();
     const requestId = workflow.getFileParseRequestId();
 
-    if (!/\.(xlsx|xls|csv)$/.test(file.name)) {
-      addToast({ message: 'Only Excel or CSV files are supported', type: 'error' });
+    if (!/\.(xlsx|csv)$/i.test(file.name)) {
+      addToast({ message: 'Only .xlsx or .csv files are supported', type: 'error' });
       return;
     }
 
@@ -183,13 +176,8 @@ export function useImportParsing({ t, addToast, workflow }) {
     fileSize.value = formatFileSize(file.size);
 
     try {
-      const data = await file.arrayBuffer();
+      const jsonData = await parseSpreadsheetFile(file);
       if (!workflow.isFileParseActive(requestId)) return;
-      const workbook = XLSX.read(data);
-      const firstSheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[firstSheetName];
-
-      const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
 
       if (jsonData.length === 0) throw new Error('Empty file');
 

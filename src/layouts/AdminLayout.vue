@@ -13,8 +13,8 @@
            因此 router 的 scrollBehavior 永远作用不到；切换路由时手动归零，
            避免上个列表页的滚动位置泄漏到新页面 -->
       <div ref="scrollContainerRef" class="relative flex-1 overflow-y-auto p-4 sm:p-6">
-        <AppErrorBoundary @back="$router.push('/admin/dashboard')">
-          <router-view v-slot="{ Component, route }">
+        <AppErrorBoundary :reset-key="route.fullPath" @back="$router.push('/admin/dashboard')">
+          <router-view v-slot="{ Component, route: currentRoute }">
             <!-- key 必须用 path 而非 fullPath：本项目大量页面以 query
                  驱动状态（OrderManager ?salesperson/?id、SpaceManager ?id、
                  ProductManager ?edit 等，均有各自的 watch/immediate 消费）。
@@ -22,7 +22,7 @@
                  滚动丢失、keep-alive 缓存被 query 变体挤爆 -->
             <transition name="slide-up" mode="out-in">
               <keep-alive :max="10">
-                <component :is="Component" :key="route.path" />
+                <component :is="Component" :key="currentRoute.path" />
               </keep-alive>
             </transition>
           </router-view>

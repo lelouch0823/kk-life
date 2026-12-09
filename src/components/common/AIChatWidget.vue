@@ -340,9 +340,14 @@ watch(
   { immediate: true }
 );
 
-// 从路由计算当前视图和标题
+// 从路由计算当前视图和标题（统一读取路由真实元字段 titleKey，次级兼容旧 title）
 const currentView = computed(() => inferCurrentView(route.path));
-const viewTitle = computed(() => route.meta?.title || document.title);
+const viewTitle = computed(() => {
+  if (route.meta?.titleKey) {
+    return t(route.meta.titleKey);
+  }
+  return route.meta?.title || document.title;
+});
 const currentEntityContext = computed(() =>
   inferAIEntityContext({
     view: currentView.value,
@@ -662,7 +667,19 @@ const generateReport = async () => {
     const safeHtml = sanitizeReportHtml(html);
     const blob = new Blob([safeHtml], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    openInNewTab(url);
+    const openedWindow = openInNewTab(url);
+
+    if (!openedWindow) {
+      URL.revokeObjectURL(url);
+      addToast({
+        message: t(
+          'ai.reportPopupBlocked',
+          '报告窗口被浏览器拦截，请允许弹出窗口后重试'
+        ),
+        type: 'warning',
+      });
+      return;
+    }
 
     // 延迟释放 URL
     setTimeout(() => URL.revokeObjectURL(url), 60000);

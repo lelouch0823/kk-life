@@ -85,6 +85,7 @@ interface UsePurchaseOrderCreateFlowOptions {
   removeItem: (poId: string, itemId: string) => Promise<boolean>;
   refreshPurchaseOrderViews: (poId?: string) => Promise<void>;
   validateOrderQuantity: (qty: number, rules: { moq: number; packSize: number; orderStep: number }) => { valid: boolean; suggestedQuantity?: number };
+  clearPoDraft?: () => void;
 }
 
 function buildOrderSelectionDraft(order: OrderData): OrderDraft {
@@ -128,6 +129,7 @@ export function usePurchaseOrderCreateFlow({
   removeItem,
   refreshPurchaseOrderViews,
   validateOrderQuantity,
+  clearPoDraft,
 }: UsePurchaseOrderCreateFlowOptions) {
   const createFlowSourceItems: ComputedRef<unknown[]> = computed(() =>
     getCreateFlowSourceItems({
@@ -159,6 +161,7 @@ export function usePurchaseOrderCreateFlow({
     createForm.estimated_tariff_cost = 0;
     createForm.allocation_method = 'by_quantity';
     poItems.splice(0, poItems.length);
+    clearPoDraft?.();
   };
 
   const handleOrdersSelected = async (orders: OrderData[]): Promise<void> => {

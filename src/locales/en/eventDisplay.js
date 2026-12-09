@@ -41,7 +41,9 @@ export default {
     tag_unassigned_from_file: 'File tag removed',
     v1_file_updated: 'File updated',
     v1_folder_updated: 'Folder updated',
-    'webhook.test': 'Webhook test event',
+    webhook: {
+      test: 'Webhook test event',
+    },
   },
   consumers: {
     audit: 'Audit',

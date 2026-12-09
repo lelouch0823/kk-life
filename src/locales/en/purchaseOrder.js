@@ -84,6 +84,7 @@ export default {
     confirmCreate: 'Confirm Create',
     itemsCount: 'items',
     totalQty: 'Total Qty',
+    removeItem: 'Remove item',
   },
 
   action: {

@@ -60,6 +60,8 @@ import SpaceTurnstile from '@/components/space/SpaceTurnstile.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import { API, APP_NAME } from '@/utils/constants';
+import { request } from '@/utils/http-core';
+import { isAppError } from '@/utils/app-error';
 
 // 懒加载不同模版组件
 const SpaceMasonry = defineAsyncComponent(() => import('@/components/space/SpaceMasonry.vue'));
@@ -132,7 +134,7 @@ const loadSpace = async () => {
   }
 
   try {
-    const response = await fetch(API.PUBLIC_SPACE(requestToken));
+    const response = await request(API.PUBLIC_SPACE(requestToken));
     const result = await response.json();
     if (!isSpaceLoadActive(requestId, requestToken)) return;
 
@@ -148,9 +150,21 @@ const loadSpace = async () => {
     } else {
       error.value = result.error || result.message || t('spacePublic.loadFailed');
     }
-  } catch (_e) {
+  } catch (err) {
     if (!isSpaceLoadActive(requestId, requestToken)) return;
-    error.value = t('common.networkErrorRetry');
+    if (isAppError(err)) {
+      const needsPassword = Boolean(err.data?.data?.requiresPassword || err.data?.requiresPassword);
+      if (needsPassword) {
+        space.value = null;
+        requiresPassword.value = true;
+      } else if (err.status > 0) {
+        error.value = err.data?.error || err.data?.message || err.message || t('spacePublic.loadFailed');
+      } else {
+        error.value = t('common.networkErrorRetry');
+      }
+    } else {
+      error.value = t('common.networkErrorRetry');
+    }
   } finally {
     if (isSpaceLoadActive(requestId, requestToken)) {
       loading.value = false;
@@ -170,7 +184,7 @@ const submitPassword = async (pwd) => {
 
   try {
     // 使用 POST 安全传递密码，后端直接返回完整数据
-    const response = await fetch(API.PUBLIC_SPACE(requestToken), {
+    const response = await request(API.PUBLIC_SPACE(requestToken), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: pwd }),
@@ -187,9 +201,13 @@ const submitPassword = async (pwd) => {
     } else {
       passwordError.value = result.error || result.message || t('gallery.passwordError');
     }
-  } catch (_e) {
+  } catch (err) {
     if (!isPasswordSubmitActive(requestId, requestToken)) return;
-    passwordError.value = t('common.networkErrorRetry');
+    if (isAppError(err) && err.status > 0) {
+      passwordError.value = err.data?.error || err.data?.message || err.message || t('gallery.passwordError');
+    } else {
+      passwordError.value = t('common.networkErrorRetry');
+    }
   } finally {
     if (isPasswordSubmitActive(requestId, requestToken)) {
       verifying.value = false;
@@ -200,7 +218,7 @@ const submitPassword = async (pwd) => {
 // Turnstile 验证回调
 const handleTurnstileVerified = async (token) => {
   // 后端验证 token
-  const response = await fetch(API.TURNSTILE_VERIFY, {
+  const response = await request(API.TURNSTILE_VERIFY, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token }),
@@ -239,7 +257,7 @@ watch(token, () => {
 onMounted(async () => {
   try {
     // 从 API 获取 Turnstile 配置
-    const configRes = await fetch(API.TURNSTILE_VERIFY);
+    const configRes = await request(API.TURNSTILE_VERIFY);
     const config = await configRes.json();
 
     if (config.success && config.data?.enabled) {

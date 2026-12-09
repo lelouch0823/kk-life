@@ -4,7 +4,7 @@ import {
   buildVariantDisplayName,
   getVariantAvailabilityState,
   isVariantSelectable,
-} from '../variant-meta.js';
+} from '../variant-meta';
 
 describe('variant-meta (frontend)', () => {
   it('normalizes option keys to color/material/size and builds ordered display name', () => {

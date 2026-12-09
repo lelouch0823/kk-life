@@ -49,6 +49,10 @@ class MockXMLHttpRequest {
     this.aborted = false;
     this.onload = null;
     this.onerror = null;
+    this.ontimeout = null;
+    this.onabort = null;
+    this.timeout = 0;
+    this.requestHeaders = {};
     mocks.xhrInstances.push(this);
   }
 
@@ -58,12 +62,17 @@ class MockXMLHttpRequest {
     this.async = async;
   }
 
+  setRequestHeader(name, value) {
+    this.requestHeaders[name] = value;
+  }
+
   send(body) {
     this.sentBody = body;
   }
 
   abort() {
     this.aborted = true;
+    this.onabort?.();
   }
 }
 
@@ -459,5 +468,59 @@ describe('useUploadQueue public behavior', () => {
         hash: 'hash-3',
       })
     );
+  });
+
+  it('cancels compressing items without starting XHR or leaking concurrency slots', async () => {
+    let resolveFirstCompress;
+    let firstCall = true;
+    mocks.compressImage.mockImplementation((file) => {
+      if (firstCall) {
+        firstCall = false;
+        return new Promise((resolve) => {
+          resolveFirstCompress = () =>
+            resolve({ file, hash: 'h-cancelled', originalHash: 'oh-cancelled' });
+        });
+      }
+      return Promise.resolve({ file, hash: 'h-next', originalHash: 'oh-next' });
+    });
+
+    const queueApi = useUploadQueue();
+    const img1 = new File(['one'], 'cancelled.jpg', { type: 'image/jpeg' });
+    const img2 = new File(['two'], 'second.jpg', { type: 'image/jpeg' });
+
+    queueApi.addFiles([img1], 'folder-1', { spaceId: 'sp-1' });
+    expect(queueApi.queue.value[0].status).toBe('compressing');
+
+    const cancelledId = queueApi.queue.value[0].id;
+    queueApi.removeFile(cancelledId);
+
+    // 压缩异步返回后绝不能继续发 XHR
+    resolveFirstCompress();
+    await flushPromises();
+    expect(mocks.xhrInstances).toHaveLength(0);
+
+    // 并发槽位已释放，后续文件可以正常触发上传
+    queueApi.addFiles([img2], 'folder-1', { spaceId: 'sp-1' });
+    await flushPromises();
+
+    expect(mocks.xhrInstances).toHaveLength(1);
+    expect(mocks.xhrInstances[0].timeout).toBeGreaterThan(0);
+    expect(mocks.xhrInstances[0].requestHeaders['Idempotency-Key']).toMatch(/^idem-/);
+  });
+
+  it('marks item as error and releases slot on XHR timeout', async () => {
+    const queueApi = useUploadQueue();
+    const img = new File(['one'], 'slow.jpg', { type: 'image/jpeg' });
+
+    queueApi.addFiles([img], 'folder-1', { spaceId: 'sp-1' });
+    await flushPromises();
+
+    const xhr = mocks.xhrInstances[0];
+    expect(xhr.timeout).toBeGreaterThan(0);
+    xhr.ontimeout?.();
+    await flushPromises();
+
+    expect(queueApi.queue.value[0].status).toBe('error');
+    expect(queueApi.isUploading.value).toBe(false);
   });
 });

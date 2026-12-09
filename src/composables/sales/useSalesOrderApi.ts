@@ -1,4 +1,4 @@
-import { useAuth } from '@/composables/useAuth';
+import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API, SALES_ORDER_PAGE_SIZE } from '@/utils/constants';
 
 const toQueryString = (params: Record<string, unknown> = {}): string => {
@@ -37,11 +37,14 @@ interface ApiResponse {
 }
 
 export function useSalesOrderApi() {
-  const { authFetch } = useAuth();
+  const { requestSales } = useRequestAdapters();
 
-  const request = async (url: string, options: RequestInit = {}): Promise<ApiResponse> => {
+  const request = async (url: string, options: RequestInit & { timeout?: number } = {}): Promise<ApiResponse> => {
     try {
-      const response = await authFetch(url, options);
+      const response = await requestSales(url, {
+        credentials: 'include',
+        ...options,
+      });
       const status = response?.status ?? 0;
       const payload: Record<string, unknown> = await response.json();
 
@@ -62,12 +65,22 @@ export function useSalesOrderApi() {
         status,
       };
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Network error';
+      const status =
+        typeof error === 'object' && error !== null && 'status' in error
+          ? Number((error as { status?: unknown }).status) || 0
+          : 0;
+      const payload =
+        typeof error === 'object' && error !== null && 'data' in error
+          ? (error as { data?: unknown }).data
+          : null;
+      const payloadMessage = toErrorMessage(payload, '');
+      const message =
+        payloadMessage || (error instanceof Error ? error.message : 'Network error');
       return {
         ok: false,
         data: null,
         error: message,
-        status: 0,
+        status,
       };
     }
   };

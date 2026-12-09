@@ -203,14 +203,28 @@ export function useOrderBatch(
             // 生成打印内容
             const printContent = generatePrintContent(orders);
 
-            // 打开新窗口并打印
+            // 打开新窗口并打印：必须在 document.write 之前绑定 onload，
+            // 并通过幂等守卫在 readyState 已 complete 时兜底触发，消除同步写入错失 onload 竞态
             const printWindow = openWritableNewTab();
             if (printWindow) {
+                let printed = false;
+                const triggerPrint = (): void => {
+                    if (printed) return;
+                    printed = true;
+                    try {
+                        printWindow.focus?.();
+                        printWindow.print();
+                    } catch (printErr) {
+                        console.error('Batch print trigger failed:', printErr);
+                    }
+                };
+                printWindow.onload = triggerPrint;
+                printWindow.document.open?.();
                 printWindow.document.write(printContent);
                 printWindow.document.close();
-                printWindow.onload = () => {
-                    printWindow.print();
-                };
+                if (printWindow.document.readyState === 'complete') {
+                    setTimeout(triggerPrint, 0);
+                }
             } else {
                 // 弹窗被浏览器拦截时必须给出引导，否则用户点击后毫无反应
                 addToast({ message: t('order.print.popupBlocked'), type: 'warning' });
@@ -243,7 +257,8 @@ export function useOrderBatch(
             <html>
             <head>
                 <meta charset="utf-8">
-                <title>${t('order.print.title', '订单打印')}</title>
+                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'">
+                <title>${escapeHtml(t('order.print.title', '订单打印'))}</title>
                 <style>
                     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 20px; }
                     h1 { font-size: 18px; margin-bottom: 16px; }

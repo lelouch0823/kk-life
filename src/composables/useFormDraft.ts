@@ -5,9 +5,13 @@
  * @file src/composables/useFormDraft.ts
  */
 
-import { ref, watch, onUnmounted, toRaw, type Ref } from 'vue';
+import { getCurrentScope, isRef, onScopeDispose, ref, toRaw, watch, type Ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
-import { getItem, setItem, removeItem } from '@/utils/storage';
+import { getItem, removeItem, setItem } from '@/utils/storage';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
+
+/** localStorage 草稿键前缀 */
+export const DRAFT_STORAGE_PREFIX = 'kk-draft:';
 
 /** 草稿快照结构 */
 interface DraftSnapshot<T> {
@@ -20,21 +24,30 @@ interface DraftSnapshot<T> {
 }
 
 /** useFormDraft 选项 */
-interface FormDraftOptions<T extends Record<string, unknown>> {
+export interface FormDraftOptions<T extends Record<string, unknown>> {
   /** 草稿唯一标识，如 'order-create', 'purchase-order-create' */
   key: string;
-  /** 需要监听的表单数据 (Ref 或 reactive) */
+  /** 需要监听的表单数据 (Ref、ComputedRef 或 reactive 对象) */
   data: Ref<T> | T;
   /** 防抖延迟 (ms)，默认 2000 */
   debounce?: number;
-  /** 需要排除的字段名列表（如文件上传等不可序列化数据） */
+  /** 需要排除的字段名或点分路径列表（如 'uploadedFiles'、'items.image'、'items.*.image'） */
   exclude?: string[];
   /** 快照版本号，变更后旧草稿自动失效，默认 1 */
   version?: number;
+  /**
+   * 显式恢复回调：用于组合/只读数据源逐字段回填响应式目标。
+   * 未提供时将直接向响应式目标逐字段/递归写回（不经 toRaw 绕过响应式代理）。
+   */
+  onRestore?: (snapshot: Record<string, unknown>) => void;
+  /**
+   * 自定义有效内容判断：返回 false 时不提示恢复，且自动保存会清除而非落盘默认/空草稿。
+   */
+  isMeaningful?: (snapshot: Record<string, unknown>) => boolean;
 }
 
 /** useFormDraft 返回值 */
-interface FormDraftResult {
+export interface FormDraftResult {
   /** 是否检测到可恢复的草稿 */
   hasDraft: Ref<boolean>;
   /** 草稿保存时间戳 */
@@ -51,14 +64,251 @@ interface FormDraftResult {
 
 const DRAFT_VERSION = 1;
 
-/**
- * 将 Ref 或 reactive 对象解包为普通对象
- */
-function unwrapData<T>(data: Ref<T> | T): T {
-  if (data && typeof data === 'object' && 'value' in (data as Record<string, unknown>)) {
-    return toRaw((data as Ref<T>).value) as T;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (value instanceof Date || value instanceof RegExp) return false;
+  if (typeof File !== 'undefined' && value instanceof File) return false;
+  if (typeof Blob !== 'undefined' && value instanceof Blob) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonSerializableBinary(value: unknown): boolean {
+  if (typeof File !== 'undefined' && value instanceof File) return true;
+  if (typeof Blob !== 'undefined' && value instanceof Blob) return true;
+  return false;
+}
+
+interface ExcludeMatcher {
+  keyNames: Set<string>;
+  paths: string[][];
+}
+
+function createExcludeMatcher(exclude: string[] = []): ExcludeMatcher {
+  const keyNames = new Set<string>();
+  const paths: string[][] = [];
+
+  for (const rawRule of exclude) {
+    const rule = typeof rawRule === 'string' ? rawRule.trim() : '';
+    if (!rule) continue;
+    if (rule.includes('.')) {
+      const segments = rule.split('.').filter(Boolean);
+      if (segments.length > 0) paths.push(segments);
+    } else {
+      keyNames.add(rule);
+    }
   }
-  return toRaw(data as T) as T;
+
+  return { keyNames, paths };
+}
+
+function matchPathRule(ruleSegments: string[], currentPath: string[]): boolean {
+  // 支持直接精确匹配（含 * 通配符）以及忽略数组索引段的简写路径（如 items.image 匹配 items.0.image）
+  const matchExact = (rule: string[], path: string[]): boolean => {
+    if (rule.length !== path.length) return false;
+    for (let i = 0; i < rule.length; i += 1) {
+      if (rule[i] !== '*' && rule[i] !== path[i]) return false;
+    }
+    return true;
+  };
+
+  if (matchExact(ruleSegments, currentPath)) return true;
+
+  const pathWithoutIndices = currentPath.filter((seg) => !/^\d+$/.test(seg));
+  if (pathWithoutIndices.length !== currentPath.length) {
+    return matchExact(ruleSegments, pathWithoutIndices);
+  }
+  return false;
+}
+
+function isExcludedPath(matcher: ExcludeMatcher, key: string, path: string[]): boolean {
+  if (matcher.keyNames.has(key)) return true;
+  for (const rule of matcher.paths) {
+    if (matchPathRule(rule, path)) return true;
+  }
+  return false;
+}
+
+/**
+ * 深拷贝并按排除规则递归过滤对象/数组（自动剔除函数、undefined、File/Blob 与循环引用）
+ */
+function sanitizeDraftValue(
+  value: unknown,
+  matcher: ExcludeMatcher,
+  path: string[] = [],
+  seen = new WeakSet<object>()
+): unknown {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+    return undefined;
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (isNonSerializableBinary(value)) {
+    return undefined;
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+
+  const rawValue = toRaw(value);
+  if (seen.has(rawValue)) {
+    return undefined;
+  }
+  seen.add(rawValue);
+
+  if (Array.isArray(rawValue)) {
+    const result: unknown[] = [];
+    for (let index = 0; index < rawValue.length; index += 1) {
+      const item = sanitizeDraftValue(rawValue[index], matcher, [...path, String(index)], seen);
+      if (item !== undefined) {
+        result.push(item);
+      }
+    }
+    return result;
+  }
+
+  if (isPlainObject(rawValue)) {
+    const result: Record<string, unknown> = {};
+    for (const key of Object.keys(rawValue)) {
+      const nextPath = [...path, key];
+      if (isExcludedPath(matcher, key, nextPath)) continue;
+      const sanitized = sanitizeDraftValue(rawValue[key], matcher, nextPath, seen);
+      if (sanitized !== undefined) {
+        result[key] = sanitized;
+      }
+    }
+    return result;
+  }
+
+  // 处理带 getter 的普通对象（如旧式 reactive({ get a() {...} })）
+  const fallbackObj: Record<string, unknown> = {};
+  for (const key of Object.keys(rawValue as Record<string, unknown>)) {
+    const nextPath = [...path, key];
+    if (isExcludedPath(matcher, key, nextPath)) continue;
+    const sanitized = sanitizeDraftValue(
+      (rawValue as Record<string, unknown>)[key],
+      matcher,
+      nextPath,
+      seen
+    );
+    if (sanitized !== undefined) {
+      fallbackObj[key] = sanitized;
+    }
+  }
+  return fallbackObj;
+}
+
+/**
+ * 检查快照对象是否包含至少一个非空有效值（支持递归检查嵌套对象/数组）
+ */
+function hasMeaningfulDraftContent(value: unknown): boolean {
+  if (value === null || value === undefined || value === '' || value === 0 || value === false) {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasMeaningfulDraftContent(item));
+  }
+  if (typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((entry) =>
+      hasMeaningfulDraftContent(entry)
+    );
+  }
+  return true;
+}
+
+/**
+ * 响应式安全回填：不经 toRaw() 破坏代理，且不向 getter-only 属性直接赋值
+ */
+function applySnapshotToReactiveTarget(
+  target: Record<string, unknown>,
+  snapshot: Record<string, unknown>,
+  matcher: ExcludeMatcher,
+  path: string[] = []
+): void {
+  const rawTarget = toRaw(target);
+
+  for (const key of Object.keys(snapshot)) {
+    const nextPath = [...path, key];
+    if (isExcludedPath(matcher, key, nextPath)) continue;
+
+    const nextValue = snapshot[key];
+    const descriptor = Object.getOwnPropertyDescriptor(rawTarget, key);
+    const isReadonlyGetter = Boolean(descriptor && !descriptor.writable && !descriptor.set);
+
+    if (isReadonlyGetter) {
+      const currentValue = target[key];
+      if (Array.isArray(currentValue) && Array.isArray(nextValue)) {
+        currentValue.splice(0, currentValue.length, ...nextValue);
+      } else if (
+        currentValue &&
+        typeof currentValue === 'object' &&
+        !Array.isArray(currentValue) &&
+        nextValue &&
+        typeof nextValue === 'object' &&
+        !Array.isArray(nextValue)
+      ) {
+        applySnapshotToReactiveTarget(
+          currentValue as Record<string, unknown>,
+          nextValue as Record<string, unknown>,
+          matcher,
+          nextPath
+        );
+      }
+      continue;
+    }
+
+    const currentValue = target[key];
+    if (Array.isArray(currentValue) && Array.isArray(nextValue)) {
+      currentValue.splice(0, currentValue.length, ...nextValue);
+    } else if (
+      currentValue &&
+      typeof currentValue === 'object' &&
+      !Array.isArray(currentValue) &&
+      nextValue &&
+      typeof nextValue === 'object' &&
+      !Array.isArray(nextValue)
+    ) {
+      applySnapshotToReactiveTarget(
+        currentValue as Record<string, unknown>,
+        nextValue as Record<string, unknown>,
+        matcher,
+        nextPath
+      );
+    } else {
+      target[key] = nextValue;
+    }
+  }
+}
+
+/**
+ * 清除 localStorage 中所有以 `kk-draft:` 开头的表单草稿（用于登出 / 401 会话清理）
+ */
+export function clearAllFormDrafts(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(DRAFT_STORAGE_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      removeItem(key);
+    }
+  } catch {
+    // 隐私模式或存储不可用时静默忽略
+  }
+}
+
+registerSessionCleanup(clearAllFormDrafts);
+
+/**
+ * 获取当前响应式目标对象（不调用 toRaw，保持 Vue 响应式代理）
+ */
+function getReactiveTarget<T extends Record<string, unknown>>(data: Ref<T> | T): T {
+  return isRef(data) ? data.value : data;
 }
 
 /**
@@ -78,9 +328,9 @@ function unwrapData<T>(data: Ref<T> | T): T {
 export function useFormDraft<T extends Record<string, unknown>>(
   options: FormDraftOptions<T>
 ): FormDraftResult {
-  const storageKey = `kk-draft:${options.key}`;
+  const storageKey = `${DRAFT_STORAGE_PREFIX}${options.key}`;
   const debounceMs = options.debounce ?? 2000;
-  const excludeKeys = new Set(options.exclude ?? []);
+  const excludeMatcher = createExcludeMatcher(options.exclude);
   const schemaVersion = options.version ?? DRAFT_VERSION;
 
   const hasDraft = ref(false) as Ref<boolean>;
@@ -90,21 +340,19 @@ export function useFormDraft<T extends Record<string, unknown>>(
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let isRestoring = false;
 
+  const checkMeaningful = (data: Record<string, unknown>): boolean => {
+    if (typeof options.isMeaningful === 'function') {
+      return Boolean(options.isMeaningful(data));
+    }
+    return hasMeaningfulDraftContent(data);
+  };
+
   /**
-   * 从当前表单数据构建快照，排除指定字段
+   * 从当前表单数据构建快照，递归排除指定字段与不可序列化数据
    */
   function buildSnapshot(): DraftSnapshot<Record<string, unknown>> {
-    const raw = unwrapData(options.data) || {};
-    const filtered: Record<string, unknown> = {};
-
-    for (const key of Object.keys(raw)) {
-      if (!excludeKeys.has(key)) {
-        const value = raw[key];
-        // 跳过 undefined 和函数，它们无法被 JSON 序列化
-        if (value === undefined || typeof value === 'function') continue;
-        filtered[key] = value;
-      }
-    }
+    const source = getReactiveTarget(options.data) || ({} as Record<string, unknown>);
+    const filtered = (sanitizeDraftValue(source, excludeMatcher) ?? {}) as Record<string, unknown>;
 
     return {
       version: schemaVersion,
@@ -114,11 +362,15 @@ export function useFormDraft<T extends Record<string, unknown>>(
   }
 
   /**
-   * 将快照写入 localStorage
+   * 将快照写入 localStorage；若快照退化为空/初始默认态，则清除而非落盘幽灵草稿
    */
   function saveDraft(): void {
     try {
       const snapshot = buildSnapshot();
+      if (!checkMeaningful(snapshot.data)) {
+        removeItem(storageKey);
+        return;
+      }
       setItem(storageKey, JSON.stringify(snapshot));
     } catch {
       // QuotaExceededError 或其他存储错误，静默处理
@@ -165,14 +417,23 @@ export function useFormDraft<T extends Record<string, unknown>>(
     const snapshot = draftData.value;
     if (!snapshot) return;
 
+    const safeSnapshot = (sanitizeDraftValue(snapshot, excludeMatcher) ?? {}) as Record<
+      string,
+      unknown
+    >;
+
     isRestoring = true;
     try {
-      const current = unwrapData(options.data) || {};
-      // 逐字段赋值，避免整体替换导致响应式丢失
-      for (const key of Object.keys(snapshot)) {
-        if (excludeKeys.has(key)) continue;
-        if (key in current || typeof current === 'object') {
-          (current as Record<string, unknown>)[key] = snapshot[key];
+      if (typeof options.onRestore === 'function') {
+        options.onRestore(safeSnapshot);
+      } else {
+        const current = getReactiveTarget(options.data);
+        if (current && typeof current === 'object') {
+          applySnapshotToReactiveTarget(
+            current as Record<string, unknown>,
+            safeSnapshot,
+            excludeMatcher
+          );
         }
       }
     } finally {
@@ -184,9 +445,10 @@ export function useFormDraft<T extends Record<string, unknown>>(
   }
 
   /**
-   * 清除 localStorage 中的草稿
+   * 清除 localStorage 中的草稿（先取消挂起防抖定时器，防止 2s 内被旧定时器写回复活）
    */
   function clearDraft(): void {
+    cleanup();
     try {
       removeItem(storageKey);
     } catch {
@@ -236,35 +498,31 @@ export function useFormDraft<T extends Record<string, unknown>>(
     if (snapshot.version !== schemaVersion) {
       clearDraft();
     } else {
-      // 检查数据是否有效（至少有一个非空字段）
-      const hasContent = Object.values(snapshot.data).some(
-        (v) => v !== null && v !== undefined && v !== '' && v !== 0 && v !== false
-      );
-      if (hasContent) {
+      const sanitized = (sanitizeDraftValue(snapshot.data, excludeMatcher) ?? {}) as Record<
+        string,
+        unknown
+      >;
+      // 检查数据是否有效（至少有一个非空/非默认字段）
+      if (checkMeaningful(sanitized)) {
         hasDraft.value = true;
         draftTimestamp.value = snapshot.timestamp;
-        draftData.value = snapshot.data;
+        draftData.value = sanitized;
       }
     }
   }
 
   // 监听数据变化，防抖自动保存
-  // 使用 deep: true 监听深层变化，避免 JSON.stringify 开销
   watch(
-    () => (options.data && 'value' in (options.data as Record<string, unknown>))
-      ? (options.data as Ref<T>).value
-      : options.data,
+    () => getReactiveTarget(options.data),
     () => {
       debouncedSave();
     },
     { deep: true }
   );
 
-  // 组件卸载时清理定时器
-  try {
-    onUnmounted(cleanup);
-  } catch {
-    // 在组件外调用时 onUnmounted 会抛出，忽略即可
+  // 仅在活动 effect scope 内注册清理，避免组件外调用产生 Vue 生命周期警告
+  if (getCurrentScope()) {
+    onScopeDispose(cleanup);
   }
 
   return {

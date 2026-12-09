@@ -41,7 +41,9 @@ export default {
   tag_unassigned_from_file: '文件标签已移除',
   v1_file_updated: '文件已更新',
   v1_folder_updated: '文件夹已更新',
-  'webhook.test': 'Webhook 测试事件',
+  webhook: {
+    test: 'Webhook 测试事件',
+  },
 },
   consumers: {
   audit: '审计',

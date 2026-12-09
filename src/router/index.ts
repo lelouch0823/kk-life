@@ -124,28 +124,11 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/FileNotFound.vue'),
         meta: { titleKey: 'common.fileNotFound' },
     },
-    // Catch-all：已登录用户渲染 404 页（此前一律 redirect /login，
-    // 登录用户访问未知 URL 会被弹回 dashboard，永远看不到 404）；
-    // 未登录用户仍跳登录页
+    // Catch-all：已登录用户渲染 404 页，未登录用户跳登录页（统一在 beforeEach 单次校验，避免重复 checkAuth）
     {
         path: '/:pathMatch(.*)*',
         name: 'RootNotFound',
         component: NotFound,
-        beforeEnter: async (_to, _from, next) => {
-            const { checkAuth, isAuthenticated } = useAuth();
-            if (!isAuthenticated.value) {
-                try {
-                    await checkAuth();
-                } catch {
-                    /* 忽略：未登录走 redirect */
-                }
-            }
-            if (isAuthenticated.value) {
-                next();
-            } else {
-                next('/login');
-            }
-        },
         meta: { titleKey: 'common.pageNotFound' },
     },
 ];
@@ -193,21 +176,30 @@ router.beforeEach(async (to, from, next) => {
         document.title = `${t(to.meta.titleKey as string)} | ${APP_NAME}`;
     }
 
+    const requiresAuth = to.matched.some(record => record.meta.requiresAuth);
+    const isGuestRoute = to.matched.some(record => record.meta.guest);
+    const isRootNotFound = to.name === 'RootNotFound';
+
+    // 仅在需要认证判断的路由（requiresAuth / guest / RootNotFound）上检查登录态，
+    // 彻底消除 /sales/:token/*、/gallery/:token、/space/:token 等公开/销售页每次导航阻塞请求 401
+    if (!requiresAuth && !isGuestRoute && !isRootNotFound) {
+        return next();
+    }
+
     const { checkAuth, isAuthenticated } = useAuth();
     const { can, clearPermissions } = useAccessControl();
 
-    // 检查认证状态 (如果尚未检查过)
-    // 这里可以优化：如果已经 isAuthenticated.value 为 true，是否还需要 checkAuth?
-    // 考虑到 session 可能过期，保持每次路由切换检查或者依赖后端 401 拦截是常见的两种策略
-    // 这里我们轻量化检查：如果已有状态，暂且信任；如果是首次加载，则完整检查
     let isAuth = isAuthenticated.value;
     if (!isAuth) {
-        // 尝试恢复会话
-        isAuth = await checkAuth();
+        try {
+            isAuth = await checkAuth();
+        } catch {
+            isAuth = false;
+        }
     }
 
     // 1. 需要认证的页面
-    if (to.matched.some(record => record.meta.requiresAuth)) {
+    if (requiresAuth) {
         if (!isAuth) {
             clearPermissions();
             next({
@@ -230,14 +222,22 @@ router.beforeEach(async (to, from, next) => {
         }
     }
     // 2. 仅访客页面 (如登录页)
-    else if (to.matched.some(record => record.meta.guest)) {
+    else if (isGuestRoute) {
         if (isAuth) {
             next({ path: getAdminFeaturePath('dashboard') });
         } else {
             next();
         }
     }
-    // 3. 其他页面
+    // 3. 根级 404：已登录展示 404，未登录跳登录页
+    else if (isRootNotFound) {
+        if (isAuth) {
+            next();
+        } else {
+            next('/login');
+        }
+    }
+    // 4. 其他页面
     else {
         next();
     }

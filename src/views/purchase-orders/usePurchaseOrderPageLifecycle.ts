@@ -27,8 +27,6 @@ export function usePurchaseOrderPageLifecycle({
   selectedSuggestions,
   detail,
   getDetailFocusedVariantId,
-  hasPoDraft,
-  clearPoDraft,
   resetCostModalState,
   resetReceiptModalState,
   resetReceiptReversalState,

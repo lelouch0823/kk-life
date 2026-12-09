@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { readSheet } from 'read-excel-file/universal-single-thread';
 import {
   buildCsvContent,
   buildExcelWorkbook,
+  exportExcelBuffer,
   EXPORT_COLUMNS,
   flattenProductsToVariantRows,
   normalizeProductExportFilters,
@@ -148,7 +150,7 @@ describe('product export utils', () => {
     });
   });
 
-  it('builds excel workbook with grouped headers', async () => {
+  it('builds excel workbook with grouped headers and serializes valid xlsx buffer', async () => {
     const wb = await buildExcelWorkbook(
       [{ product_id: 'p1', product_name: 'Test', stock_flag: 'LOW_STOCK' }],
       EXPORT_COLUMNS.slice(0, 2),
@@ -158,13 +160,23 @@ describe('product export utils', () => {
         filtersLabel: '-',
       }
     );
-    expect(wb.SheetNames).toContain('Product Variants');
-    const ws = wb.Sheets['Product Variants'];
-    expect(String(ws.A1.v)).toContain('Product Variant Export Report');
-    expect(String(ws.A2.v)).toContain('Generated At');
-    expect(ws.A3.v).toBe('Product');
-    expect(ws.A4.v).toBe('Product ID');
-    expect(ws.A1.s).toBeTruthy();
-    expect(ws.A4.s).toBeTruthy();
+    expect(wb.sheetName).toBe('Product Variants');
+    expect(wb.sheetOptions.sheet).toBe('Product Variants');
+    expect(wb.sheetOptions.stickyRowsCount).toBe(4);
+    expect(String(wb.sheetData[0][0].value)).toContain('Product Variant Export Report');
+    expect(wb.sheetData[0][0].columnSpan).toBe(2);
+    expect(wb.sheetData[0][0].backgroundColor).toBe('#0F172A');
+    expect(String(wb.sheetData[1][0].value)).toContain('Generated At');
+    expect(wb.sheetData[2][0].value).toBe('Product');
+    expect(wb.sheetData[2][0].columnSpan).toBe(2);
+    expect(wb.sheetData[3][0].value).toBe('Product ID');
+    expect(wb.sheetData[3][0].fontWeight).toBe('bold');
+
+    const buffer = await exportExcelBuffer(wb);
+    expect(buffer.byteLength).toBeGreaterThan(0);
+    const parsed = await readSheet(buffer);
+    expect(String(parsed[0][0])).toContain('Product Variant Export Report');
+    expect(parsed[3]).toEqual(['Product ID', 'Product Name']);
+    expect(parsed[4]).toEqual(['p1', 'Test']);
   });
 });

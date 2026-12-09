@@ -393,4 +393,34 @@ describe('Stats view behavior', () => {
     expect(wrapper.text()).not.toContain('Stats load failed');
     expect(mocks.addToast).toHaveBeenCalledWith({ message: 'Stats load error', type: 'error' });
   });
+
+  it('destroys created chart instances and clears pending render timers on unmount', async () => {
+    mocks.authFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: {
+          storage: { totalFiles: 10, totalSize: 1024, todayUploads: 1, largeFiles: [] },
+          traffic: { monthTotal: 100, daily: { '2026-04-01': 10 }, topSpaces: [] },
+          health: {
+            status: { normal: 10, blocked: 0, whitelisted: 0, liked: 0 },
+            fileTypes: [{ type: 'image/png', count: 5 }],
+          },
+        },
+      }),
+    });
+
+    const wrapper = createWrapper();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+
+    const createdInstances = mocks.Chart.mock.results.map((r) => r.value);
+    expect(createdInstances.length).toBeGreaterThan(0);
+
+    wrapper.unmount();
+
+    for (const instance of createdInstances) {
+      expect(instance.destroy).toHaveBeenCalled();
+    }
+  });
 });

@@ -9,6 +9,8 @@ const __dirname = dirname(__filename);
 
 import { VitePWA } from 'vite-plugin-pwa';
 
+export const pwaNavigateFallbackDenylist = [/^\/api\//, /^\/file\//];
+
 export const pwaRuntimeCaching = [
   {
     urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -81,20 +83,17 @@ export default defineConfig({
         ]
       },
       workbox: {
-        // P-H5：预缓存只收 entry + vue 核心依赖；路由级 chunk（xlsx/pdf/chart
-        // 等重库）走 runtimeCaching 的 StaleWhileRevalidate，避免首访用户
-        // 在登录页就后台下载全部 4.6MB 产物
+        // 仅预缓存主入口、核心 Vue 依赖与主样式（favicon / pwa 图标 / manifest 已由
+        // includeAssets 与 manifest 自动预缓存，不重复列举）；路由级重库 chunk
+        // （chart / excel / pdf）按需随导航加载。
+        // 严禁在 runtimeCaching 中缓存 /api/* 或 /file/*，且禁止导航回退劫持二者。
         globPatterns: [
           'index.html',
-          'manifest.webmanifest',
-          'assets/vue-vendor-*.js',
-          'assets/index-*.js',
-          'assets/index-*.css',
-          'registerSW.js',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'favicon.ico'
+          'js/vue-vendor-*.js',
+          'js/main-*.js',
+          'assets/main-*.css'
         ],
+        navigateFallbackDenylist: pwaNavigateFallbackDenylist,
         cleanupOutdatedCaches: true,
         runtimeCaching: pwaRuntimeCaching
       },
@@ -117,8 +116,10 @@ export default defineConfig({
         manualChunks: {
           'vue-vendor': ['vue', 'vue-router', '@vueuse/core'],
           'chart-vendor': ['chart.js', 'vue-chartjs', 'chartjs-adapter-date-fns'],
-          'xlsx-vendor': ['xlsx'],
-          'xlsx-style-vendor': ['xlsx-js-style'],
+          'excel-vendor': [
+            'write-excel-file/universal-single-thread',
+            'read-excel-file/universal-single-thread'
+          ],
           'pdf-vendor': ['html2pdf.js']
         },
         // 静态资源文件名

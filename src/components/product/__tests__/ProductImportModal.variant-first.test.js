@@ -6,8 +6,7 @@ const mocks = vi.hoisted(() => ({
   importProducts: vi.fn(),
   authFetch: vi.fn(),
   addToast: vi.fn(),
-  xlsxRead: vi.fn(),
-  sheetToJson: vi.fn(),
+  parseSpreadsheetFile: vi.fn(),
 }));
 
 vi.mock('@/composables/useProducts', () => ({
@@ -28,11 +27,8 @@ vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({ t: (k) => k }),
 }));
 
-vi.mock('xlsx', () => ({
-  read: mocks.xlsxRead,
-  utils: {
-    sheet_to_json: mocks.sheetToJson,
-  },
+vi.mock('@/utils/spreadsheet', () => ({
+  parseSpreadsheetFile: mocks.parseSpreadsheetFile,
 }));
 
 describe('ProductImportModal Variant-First Payload', () => {
@@ -42,16 +38,15 @@ describe('ProductImportModal Variant-First Payload', () => {
     mocks.authFetch.mockResolvedValue({
       json: async () => ({ success: true, result: { id: 'img-uploaded' } }),
     });
-    mocks.xlsxRead.mockReturnValue({
-      SheetNames: ['Sheet1'],
-      Sheets: {
-        Sheet1: {},
-      },
+    mocks.parseSpreadsheetFile.mockImplementation(async (file) => {
+      if (typeof file?.arrayBuffer === 'function') {
+        await file.arrayBuffer();
+      }
+      return [
+        ['商品名称', 'SKU'],
+        ['帽子', 'SKU-HAT'],
+      ];
     });
-    mocks.sheetToJson.mockReturnValue([
-      ['商品名称', 'SKU'],
-      ['帽子', 'SKU-HAT'],
-    ]);
   });
 
   it('groups rows by spu and sends variant-first payload', async () => {

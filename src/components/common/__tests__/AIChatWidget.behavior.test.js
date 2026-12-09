@@ -385,7 +385,10 @@ beforeEach(() => {
     'confirm',
     vi.fn(() => true)
   );
-  vi.stubGlobal('open', vi.fn());
+  vi.stubGlobal(
+    'open',
+    vi.fn(() => ({ opener: null }))
+  );
   vi.stubGlobal('Blob', Blob);
 
   const createObjectURL = vi.fn(() => 'blob:report');
@@ -573,5 +576,40 @@ describe('AIChatWidget behavior', () => {
     expect(rendered).toContain('Content-Security-Policy');
     expect(rendered).toContain('<style>');
     expect(rendered).toContain('<h1>报告</h1>');
+  });
+
+  it('warns user and revokes blob URL immediately when popup is blocked', async () => {
+    vi.stubGlobal(
+      'open',
+      vi.fn(() => null)
+    );
+
+    const wrapper = createWrapper();
+    await wrapper.vm.generateReport();
+    await flushPromises();
+
+    expect(globalThis.URL.createObjectURL).toHaveBeenCalledTimes(1);
+    expect(globalThis.URL.revokeObjectURL).toHaveBeenCalledWith('blob:report');
+    expect(mocks.addToast).toHaveBeenCalledWith({
+      message: '报告窗口被浏览器拦截，请允许弹出窗口后重试',
+      type: 'warning',
+    });
+    expect(mocks.addToast).not.toHaveBeenCalledWith({
+      message: 'ai.reportGenerated',
+      type: 'success',
+    });
+  });
+
+  it('resolves pageTitle from route.meta.titleKey when provided', async () => {
+    mocks.route.meta = { titleKey: 'router.orders' };
+    createWrapper();
+    await nextTick();
+
+    expect(mocks.setContext).toHaveBeenCalledWith({
+      path: '/orders',
+      pageTitle: 'router.orders',
+      selectedId: 'order-1',
+      selectedType: 'order',
+    });
   });
 });

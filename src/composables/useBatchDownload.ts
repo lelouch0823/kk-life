@@ -8,6 +8,7 @@ import { ref, type Ref } from 'vue';
 import type { JSZipMetadata } from 'jszip';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
+import { request } from '@/utils/http-core';
 
 interface DownloadFile {
   url: string;
@@ -47,10 +48,7 @@ export function useBatchDownload() {
 
       const promises = files.map(async (file) => {
         try {
-          const response = await fetch(file.url);
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status || 0}`);
-          }
+          const response = await request(file.url, { timeout: 60000 });
           const blob = await response.blob();
 
           const originalName = file.name || 'file';

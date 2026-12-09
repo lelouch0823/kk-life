@@ -132,6 +132,7 @@ describe('useAIStream behavior', () => {
       '/api/manage/ai/stream',
       expect.objectContaining({
         method: 'POST',
+        timeout: 0,
       })
     );
     expect(mocks.pushToTypewriter).toHaveBeenCalled();
@@ -247,5 +248,54 @@ describe('useAIStream behavior', () => {
     expect(api.isLoading.value).toBe(false);
     expect(api.isStreaming.value).toBe(false);
     expect(api.toolStatus.value).toBe('');
+  });
+
+  it('does not let an aborted older stream clobber loading/streaming state of a newer stream', async () => {
+    let rejectFirst;
+    let resolveSecond;
+    const signals = [];
+
+    mocks.requestAuth
+      .mockImplementationOnce((_url, options) => {
+        signals.push(options.signal);
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      })
+      .mockImplementationOnce((_url, options) => {
+        signals.push(options.signal);
+        return new Promise((resolve) => {
+          resolveSecond = resolve;
+        });
+      });
+
+    mocks.parserFeed.mockReturnValueOnce([{ type: 'text_delta', data: { content: '新回答' } }]);
+
+    const { api } = mountHarness();
+    const first = api.stream({ messages: [{ role: 'user', content: 'first' }], context: {} });
+    const second = api.stream({ messages: [{ role: 'user', content: 'second' }], context: {} });
+
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+    expect(api.isLoading.value).toBe(true);
+
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    rejectFirst(abortErr);
+    await first;
+
+    // 旧流 finally 绝不能重置新流的 loading 或清空 abortController
+    expect(api.isLoading.value).toBe(true);
+
+    resolveSecond({
+      body: {
+        getReader: () => createReader(['chunk-2']),
+      },
+    });
+    await second;
+
+    expect(api.fullContent.value).toContain('新回答');
+    expect(api.isLoading.value).toBe(false);
+    expect(api.isStreaming.value).toBe(false);
   });
 });

@@ -408,7 +408,16 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onActivated, onBeforeUnmount, computed, watch, nextTick } from 'vue';
+import {
+  ref,
+  onMounted,
+  onActivated,
+  onDeactivated,
+  onBeforeUnmount,
+  computed,
+  watch,
+  nextTick,
+} from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
@@ -762,23 +771,47 @@ const destroyCharts = () => {
 };
 
 let unsubscribeRefresh = null;
+let isDashboardDeactivated = false;
+
+const startDashboardSubscriptions = () => {
+  if (!unsubscribeRefresh) {
+    // 订阅 Header 刷新按钮事件
+    unsubscribeRefresh = subscribeModule('', () => fetchDashboardData());
+  }
+  chartThemeWatcher.start();
+};
+
+const stopDashboardSubscriptions = () => {
+  chartThemeWatcher.stop();
+  if (unsubscribeRefresh) {
+    unsubscribeRefresh();
+    unsubscribeRefresh = null;
+  }
+};
 
 onMounted(async () => {
+  isDashboardDeactivated = false;
+  startDashboardSubscriptions();
   await fetchDashboardData();
-  // 订阅 Header 刷新按钮事件
-  unsubscribeRefresh = subscribeModule('', () => fetchDashboardData());
-  chartThemeWatcher.start();
-});
-
-onBeforeUnmount(() => {
-  chartThemeWatcher.stop();
-  destroyCharts();
-  unsubscribeRefresh?.();
 });
 
 onActivated(() => {
-  // 避免与 onMounted 重复：仅在非首次激活时重新获取
-  if (!dashboardLoading.value) fetchDashboardData();
+  startDashboardSubscriptions();
+  // 避免与首次 onMounted 重复拉取：仅在从 keep-alive 失活恢复后重新获取
+  if (isDashboardDeactivated) {
+    isDashboardDeactivated = false;
+    if (!dashboardLoading.value) fetchDashboardData();
+  }
+});
+
+onDeactivated(() => {
+  isDashboardDeactivated = true;
+  stopDashboardSubscriptions();
+});
+
+onBeforeUnmount(() => {
+  stopDashboardSubscriptions();
+  destroyCharts();
 });
 
 watch([showDetailModal, viewingOrder], ([isOpen, order]) => {

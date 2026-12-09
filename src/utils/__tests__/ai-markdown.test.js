@@ -62,4 +62,42 @@ describe('ai markdown utils', () => {
     expect(fixIncompleteMarkdown('```js\nconst a = 1;')).toBe('```js\nconst a = 1;\n```');
     expect(fixIncompleteMarkdown('```js\nconst a = 1;\n```')).toBe('```js\nconst a = 1;\n```');
   });
+
+  it('preserves hyphenated order IDs, SKUs, and URLs without splitting into bullet lists', () => {
+    const html = renderMarkdown(
+      '查看订单 order-abc，编号 ORD-2026-001，官网 https://kk-life.com/api-v1，SKU: black-xl'
+    );
+
+    expect(html).not.toContain('<ul>');
+    expect(html).toContain('order-abc');
+    expect(html).toContain('ORD-2026-001');
+    expect(html).toContain('black-xl');
+    expect(html).toContain('href="https://kk-life.com/api-v1"');
+  });
+
+  it('preserves fenced code blocks, inline code, CLI flags, negative numbers, and horizontal rules', () => {
+    const markdown = [
+      '运行 `pnpm run build-prod --dry-run` 检查，变动 -5%',
+      '',
+      '```bash',
+      'curl -X POST https://kk-life.com/api-v1 --data order-abc',
+      '结论-代码块内不拆列表',
+      '```',
+      '',
+      '---',
+      '',
+      '-第一条紧凑中文',
+      '-第二条紧凑中文',
+    ].join('\n');
+
+    const html = renderMarkdown(markdown);
+
+    expect(html).toContain('<code>pnpm run build-prod --dry-run</code>');
+    expect(html).toContain('-5%');
+    expect(html).toContain('curl -X POST https://kk-life.com/api-v1 --data order-abc');
+    expect(html).toContain('结论-代码块内不拆列表');
+    expect(html).toContain('<hr>');
+    expect(html).toContain('<li>第一条紧凑中文</li>');
+    expect(html).toContain('<li>第二条紧凑中文</li>');
+  });
 });

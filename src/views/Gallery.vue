@@ -159,6 +159,8 @@ import AppButton from '@/components/ui/AppButton.vue';
 import PublicViewerShell from '@/design-system/patterns/PublicViewerShell.vue';
 import { API, APP_NAME } from '@/utils/constants';
 import { isImage } from '@/utils/formatters';
+import { request } from '@/utils/http-core';
+import { isAppError } from '@/utils/app-error';
 
 const { t } = useI18n();
 const { copy } = useClipboard();
@@ -199,7 +201,7 @@ const loadAlbum = async () => {
   }
 
   try {
-    const response = await fetch(API.PUBLIC_GALLERY(token.value));
+    const response = await request(API.PUBLIC_GALLERY(token.value));
     const result = await response.json();
     const needsPassword = Boolean(result?.data?.requiresPassword || result?.requiresPassword);
 
@@ -215,8 +217,21 @@ const loadAlbum = async () => {
     } else {
       error.value = result.error || result.message || t('gallery.loadFailed');
     }
-  } catch (_e) {
-    error.value = t('gallery.networkError');
+  } catch (err) {
+    if (isAppError(err)) {
+      const needsPassword = Boolean(err.data?.data?.requiresPassword || err.data?.requiresPassword);
+      if (needsPassword) {
+        album.value = null;
+        requiresPassword.value = true;
+        error.value = '';
+      } else if (err.status > 0) {
+        error.value = err.data?.error || err.data?.message || err.message || t('gallery.loadFailed');
+      } else {
+        error.value = t('gallery.networkError');
+      }
+    } else {
+      error.value = t('gallery.networkError');
+    }
   } finally {
     loading.value = false;
     verifying.value = false;
@@ -231,7 +246,7 @@ const submitPassword = async (pwd) => {
   passwordError.value = '';
   verifying.value = true;
   try {
-    const response = await fetch(API.PUBLIC_GALLERY(token.value), {
+    const response = await request(API.PUBLIC_GALLERY(token.value), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: pwd }),
@@ -248,8 +263,13 @@ const submitPassword = async (pwd) => {
       requiresPassword.value = true;
       passwordError.value = result.error || result.message || t('gallery.passwordError');
     }
-  } catch (_e) {
-    passwordError.value = t('gallery.networkError');
+  } catch (err) {
+    if (isAppError(err) && err.status > 0) {
+      requiresPassword.value = true;
+      passwordError.value = err.data?.error || err.data?.message || err.message || t('gallery.passwordError');
+    } else {
+      passwordError.value = t('gallery.networkError');
+    }
   } finally {
     verifying.value = false;
   }

@@ -409,6 +409,7 @@ export default {
     save_failed: '保存价格规则失败',
     delete_success: '价格规则已删除',
     delete_failed: '删除价格规则失败',
+    loadFailed: '价格规则加载失败，编辑可能覆盖现有规则，请重试',
     all_types_used: '已添加所有价格类型',
   },
   variantBatchBuilder: {

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useAuth } from '../useAuth';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 describe('useAuth Composable Full Coverage', () => {
   const { isAuthenticated, currentUser, isLoading } = useAuth();
@@ -148,7 +149,10 @@ describe('useAuth Composable Full Coverage', () => {
   it('authFetch merges caller and logout abort signals while preserving timeout options', async () => {
     vi.resetModules();
     let capturedOptions;
-    const requestMock = vi.fn((_url, options) => {
+    const requestMock = vi.fn((url, options) => {
+      if (url === '/api/v1/auth/logout') {
+        return Promise.resolve({ ok: true, json: vi.fn().mockResolvedValue({ success: true }) });
+      }
       capturedOptions = options;
       return new Promise((_resolve, reject) => {
         options.signal.addEventListener('abort', () => {
@@ -185,5 +189,88 @@ describe('useAuth Composable Full Coverage', () => {
 
     expect(capturedOptions.signal.aborted).toBe(true);
     await expect(pending).rejects.toThrow('Abort');
+  });
+
+  it('authFetch preserves Headers instances and tuple headers without dropping keys', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ success: true }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { authFetch } = useAuth();
+    const customHeaders = new Headers({
+      'Idempotency-Key': 'idem-explicit-123',
+      'X-Trace': 'trace-abc',
+    });
+
+    await authFetch('/api/manage/orders', {
+      method: 'POST',
+      headers: customHeaders,
+    });
+
+    const sentHeaders = new Headers(fetchMock.mock.calls[0][1].headers);
+    expect(sentHeaders.get('Idempotency-Key')).toBe('idem-explicit-123');
+    expect(sentHeaders.get('X-Trace')).toBe('trace-abc');
+  });
+
+  it('runs registered session cleanup handlers and clears drafts on 401 and logout', async () => {
+    const cleanupSpy = vi.fn();
+    const unregister = registerSessionCleanup(cleanupSpy);
+
+    const storageMap = {
+      'kk-draft:order-admin': JSON.stringify({ version: 1, timestamp: 1, data: { name: 'a' } }),
+      'kk-recent-views': JSON.stringify([{ type: 'order', id: '1', title: 'O1', timestamp: 1 }]),
+      'kk-theme': 'dark',
+    };
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (k) => storageMap[k] ?? null,
+      setItem: (k, v) => {
+        storageMap[k] = v;
+      },
+      removeItem: (k) => {
+        delete storageMap[k];
+      },
+      clear: () => {},
+      get length() {
+        return Object.keys(storageMap).length;
+      },
+      key: (i) => Object.keys(storageMap)[i] ?? null,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        json: vi.fn().mockResolvedValue({ error: 'Expired' }),
+      })
+    );
+
+    const { authFetch, logout } = useAuth();
+    isAuthenticated.value = true;
+
+    await expect(authFetch('/api/manage/orders')).rejects.toMatchObject({ status: 401 });
+    expect(cleanupSpy).toHaveBeenCalledTimes(1);
+    expect(storageMap['kk-draft:order-admin']).toBeUndefined();
+    expect(storageMap['kk-recent-views']).toBeUndefined();
+    expect(storageMap['kk-theme']).toBe('dark');
+
+    storageMap['kk-draft:purchase-order-create'] = '{"version":1}';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: vi.fn().mockResolvedValue({ success: true }),
+      })
+    );
+
+    await logout();
+    expect(cleanupSpy).toHaveBeenCalledTimes(2);
+    expect(storageMap['kk-draft:purchase-order-create']).toBeUndefined();
+    unregister();
   });
 });

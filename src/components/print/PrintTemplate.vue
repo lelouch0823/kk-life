@@ -191,7 +191,7 @@ const footerGeneratedText = computed(() =>
     border-top: 1px solid var(--border-color);
     padding-top: 6px;
     text-align: center;
-    font-size: var(--text-[10px]);
+    font-size: var(--text-2xs);
     color: var(--text-muted);
     background: white;
   }

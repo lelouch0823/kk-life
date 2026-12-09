@@ -341,6 +341,7 @@ export default {
     generateReport: 'Generate Full Report',
     generatingReport: 'Generating report...',
     reportGenerated: 'Report generated in new window',
+    reportPopupBlocked: 'Report window was blocked by the browser. Please allow pop-ups and try again.',
     reportError: 'Failed to generate report',
     toolNames: {
       getOrderStats: 'Order Stats',

@@ -4,6 +4,7 @@
  */
 import { ref, type Ref } from 'vue';
 import { useAuth } from '@/composables/useAuth';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 /** 打印模板原始设置（字符串值，与数据库存储一致） */
 interface PrintTemplateRawSettings {
@@ -40,6 +41,17 @@ const DEFAULT_SETTINGS: PrintTemplateRawSettings = {
 const printTemplateSettings: Ref<PrintTemplateRawSettings> = ref({ ...DEFAULT_SETTINGS });
 const isLoaded: Ref<boolean> = ref(false);
 const isLoading: Ref<boolean> = ref(false);
+
+/**
+ * 重置打印模板缓存（供登出 / 401 会话清理调用）
+ */
+export function resetPrintTemplateState(): void {
+  printTemplateSettings.value = { ...DEFAULT_SETTINGS };
+  isLoaded.value = false;
+  isLoading.value = false;
+}
+
+registerSessionCleanup(resetPrintTemplateState);
 
 export function usePrintTemplate() {
   const { authFetch } = useAuth();

@@ -30,6 +30,7 @@ describe('SalesStats lifecycle', () => {
     await wrapper.setProps({ token: 'sales-token-b' });
 
     resolvers[1]({
+      ok: true,
       json: async () => ({
         success: true,
         data: {
@@ -47,6 +48,7 @@ describe('SalesStats lifecycle', () => {
     expect(wrapper.text()).toContain('7');
 
     resolvers[0]({
+      ok: true,
       json: async () => ({
         success: true,
         data: {

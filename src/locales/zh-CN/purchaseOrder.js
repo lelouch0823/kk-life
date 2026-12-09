@@ -87,6 +87,7 @@ export default {
     confirmCreate: '确认创建',
     itemsCount: '件商品',
     totalQty: '总数量',
+    removeItem: '移除采购商品',
   },
 
   // 操作

@@ -70,4 +70,20 @@ describe('http-core request', () => {
       message: 'Caller aborted',
     });
   });
+
+  it('handles non-2xx responses whose JSON body is null without throwing TypeError', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 502,
+      statusText: 'Bad Gateway',
+      json: async () => null,
+    });
+
+    await expect(request('/api/manage/orders')).rejects.toMatchObject({
+      name: 'AppError',
+      status: 502,
+      message: 'Bad Gateway',
+      data: {},
+    });
+  });
 });

@@ -78,15 +78,24 @@ export async function request(
     const res = await fetch(url, fetchOptions);
 
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new AppError(data.error || data.message || res.statusText, res.status, data);
+      const parsed = await res.json().catch(() => null);
+      const data: Record<string, unknown> =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
+      const message =
+        (typeof data.error === 'string' && data.error) ||
+        (typeof data.message === 'string' && data.message) ||
+        res.statusText ||
+        `HTTP ${res.status}`;
+      throw new AppError(message, res.status, data);
     }
 
     return res;
   } catch (error: unknown) {
     // 将 AbortError（超时触发）转为更友好的错误格式
     if (error instanceof Error && error.name === 'AbortError' && didTimeout) {
-      const err = new AppError(_t ? _t('http.timeout', '请求超时') : '请求超时', 0);
+      const err = new AppError(_t ? _t('common.error.requestTimeout', '请求超时') : '请求超时', 0);
       err.code = 'TIMEOUT';
       throw err;
     }

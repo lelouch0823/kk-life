@@ -66,6 +66,7 @@ describe('Gallery view lifecycle', () => {
     const fetchMock = vi.fn((url, options) => {
       if (url === '/api/gallery/gallery-token' && (!options || options.method === undefined)) {
         return Promise.resolve({
+          ok: true,
           json: async () => ({
             success: true,
             data: { requiresPassword: true },
@@ -75,6 +76,7 @@ describe('Gallery view lifecycle', () => {
 
       if (url === '/api/gallery/gallery-token' && options?.method === 'POST') {
         return Promise.resolve({
+          ok: true,
           json: async () => ({
             success: true,
             data: {
@@ -105,11 +107,17 @@ describe('Gallery view lifecycle', () => {
     await wrapper.vm.submitPassword('secret');
     await flushPromises();
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/gallery/gallery-token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: 'secret' }),
-    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/gallery/gallery-token',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ password: 'secret' }),
+      })
+    );
+    const postCall = fetchMock.mock.calls.find(
+      ([url, opts]) => url === '/api/gallery/gallery-token' && opts?.method === 'POST'
+    );
+    expect(new Headers(postCall[1].headers).get('Content-Type')).toBe('application/json');
     expect(wrapper.vm.requiresPassword).toBe(false);
     expect(wrapper.vm.album).toEqual(
       expect.objectContaining({

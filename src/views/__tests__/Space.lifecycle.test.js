@@ -57,6 +57,7 @@ describe('Space view lifecycle', () => {
       vi.fn((url) => {
         if (url === '/api/turnstile/verify') {
           return Promise.resolve({
+            ok: true,
             json: async () => ({ success: true, data: { enabled: false } }),
           });
         }
@@ -65,6 +66,7 @@ describe('Space view lifecycle', () => {
           return new Promise((resolve) => {
             resolveSpaceA = () =>
               resolve({
+                ok: true,
                 json: async () => ({
                   success: true,
                   data: {
@@ -83,6 +85,7 @@ describe('Space view lifecycle', () => {
           return new Promise((resolve) => {
             resolveSpaceB = () =>
               resolve({
+                ok: true,
                 json: async () => ({
                   success: true,
                   data: {
@@ -125,12 +128,14 @@ describe('Space view lifecycle', () => {
       vi.fn((url) => {
         if (url === '/api/turnstile/verify') {
           return Promise.resolve({
+            ok: true,
             json: async () => ({ success: true, data: { enabled: false } }),
           });
         }
 
         if (url === '/api/space/token-a') {
           return Promise.resolve({
+            ok: true,
             json: async () => ({
               success: true,
               message: '该空间需要密码',
@@ -159,12 +164,14 @@ describe('Space view lifecycle', () => {
       vi.fn((url, options) => {
         if (url === '/api/turnstile/verify') {
           return Promise.resolve({
+            ok: true,
             json: async () => ({ success: true, data: { enabled: false } }),
           });
         }
 
         if (url === '/api/space/token-a' && (!options || options.method === undefined)) {
           return Promise.resolve({
+            ok: true,
             json: async () => ({
               success: true,
               message: '该空间需要密码',
@@ -177,6 +184,7 @@ describe('Space view lifecycle', () => {
           return new Promise((resolve) => {
             resolvePasswordSubmit = () =>
               resolve({
+                ok: true,
                 json: async () => ({
                   success: true,
                   data: {
@@ -193,6 +201,7 @@ describe('Space view lifecycle', () => {
 
         if (url === '/api/space/token-b' && (!options || options.method === undefined)) {
           return Promise.resolve({
+            ok: true,
             json: async () => ({
               success: true,
               data: {
@@ -236,12 +245,14 @@ describe('Space view lifecycle', () => {
     const fetchMock = vi.fn((url) => {
       if (url === '/api/turnstile/verify') {
         return Promise.resolve({
+          ok: true,
           json: async () => ({ success: true, data: { enabled: true, siteKey: 'site-key' } }),
         });
       }
 
       if (String(url).startsWith('/api/space/')) {
         return Promise.resolve({
+          ok: true,
           json: async () => ({
             success: true,
             data: {
@@ -284,12 +295,14 @@ describe('Space view lifecycle', () => {
       vi.fn((url) => {
         if (url === '/api/turnstile/verify') {
           return Promise.resolve({
+            ok: true,
             json: async () => ({ success: true, data: { enabled: false } }),
           });
         }
 
         if (url === '/api/space/token-a') {
           return Promise.resolve({
+            ok: true,
             json: async () => ({
               success: true,
               data: {

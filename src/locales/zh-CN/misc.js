@@ -339,6 +339,7 @@ export default {
     generateReport: '生成完整数据报告',
     generatingReport: '正在生成报告...',
     reportGenerated: '报告已生成，请查看新窗口',
+    reportPopupBlocked: '报告窗口被浏览器拦截，请允许弹出窗口后重试',
     reportError: '报告生成失败，请稀后再试',
     toolNames: {
       getOrderStats: '订单统计',

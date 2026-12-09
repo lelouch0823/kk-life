@@ -460,15 +460,11 @@ const poItems = reactive([]);
 const selectedSuggestions = ref([]);
 const detailRequestId = ref('');
 
-// 采购单草稿自动保存
-const poDraftDataSource = reactive({
-  get createForm() {
-    return createForm;
-  },
-  get items() {
-    return poItems;
-  },
-});
+// 采购单草稿自动保存：显式 onRestore 回填响应式状态，并递归排除图片/文件/客户 PII 字段
+const poDraftDataSource = computed(() => ({
+  createForm,
+  items: poItems,
+}));
 
 const {
   hasDraft: hasPoDraft,
@@ -479,7 +475,46 @@ const {
   key: 'purchase-order-create',
   data: poDraftDataSource,
   debounce: 2000,
-  exclude: ['image'],
+  exclude: [
+    'image',
+    'images',
+    'file',
+    'files',
+    'uploadedFiles',
+    'customer',
+    'customerId',
+    'customerName',
+    'customerPhone',
+    'customerEmail',
+    'customerAddress',
+    'phone',
+    'email',
+    'address',
+  ],
+  isMeaningful: (snapshot) => {
+    const f = snapshot?.createForm || {};
+    const items = Array.isArray(snapshot?.items) ? snapshot.items : [];
+    return (
+      items.length > 0 ||
+      Boolean(String(f.remark || '').trim()) ||
+      (Boolean(f.currency) && f.currency !== 'CNY') ||
+      (Boolean(f.allocation_method) && f.allocation_method !== 'by_quantity') ||
+      Number(f.estimated_shipping_cost || 0) > 0 ||
+      Number(f.estimated_tariff_cost || 0) > 0
+    );
+  },
+  onRestore: (snapshot) => {
+    if (snapshot?.createForm && typeof snapshot.createForm === 'object') {
+      for (const key of Object.keys(createForm)) {
+        if (Object.prototype.hasOwnProperty.call(snapshot.createForm, key)) {
+          createForm[key] = snapshot.createForm[key];
+        }
+      }
+    }
+    if (Array.isArray(snapshot?.items)) {
+      poItems.splice(0, poItems.length, ...snapshot.items);
+    }
+  },
 });
 
 // 恢复草稿
@@ -711,6 +746,7 @@ const {
   removeItem,
   refreshPurchaseOrderViews,
   validateOrderQuantity,
+  clearPoDraft,
 });
 
 // 详情抽屉需要的一组展示 helper 集中打包传入，避免子组件直接依赖页面外部实现。
@@ -786,8 +822,6 @@ usePurchaseOrderPageLifecycle({
   selectedSuggestions,
   detail,
   getDetailFocusedVariantId,
-  hasPoDraft,
-  clearPoDraft,
   resetCostModalState,
   resetReceiptModalState,
   resetReceiptReversalState,

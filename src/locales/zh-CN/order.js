@@ -136,10 +136,6 @@ export default {
   // 详情页
   detail: {
     title: '订单详情',
-    edit: {
-      // 编辑弹窗内直接改状态只允许顺序流转；越级/强制迁移走 OrderStatusChanger
-      invalidStatusTransition: '状态迁移不被允许，请使用列表内的状态切换',
-    },
     originalInfo: '原始信息',
     currentInfo: '当前信息',
     timeline: '操作记录',
@@ -496,12 +492,14 @@ export default {
     saveSuccess: '物流信息已更新',
     saveFailed: '保存物流信息失败',
   },
+  edit: {
+    // 编辑弹窗内直接改状态只允许顺序流转；越级/强制迁移走 OrderStatusChanger
+    invalidStatusTransition: '状态迁移不被允许，请使用列表内的状态切换',
+  },
   // F5：列表达到上限后最早条目被移出时的提示
   listTruncatedHint: '已达列表显示上限，更早的订单请使用搜索定位',
   print: {
-    print: {
-      partialDetailLoaded: '有 {count} 个订单详情获取失败，仅打印其余订单',
-    },
+    partialDetailLoaded: '有 {count} 个订单详情获取失败，仅打印其余订单',
     title: '订单打印',
     orderList: '订单列表',
     printTime: '打印时间',

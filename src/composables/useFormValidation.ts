@@ -133,45 +133,51 @@ export function useFormValidation(options: UseFormValidationOptions = {}): UseFo
    */
   function formatZodIssue(issue: ZodIssue): string {
     const path = issue.path.join('.') || t('validation.thisField', '此字段');
+    const rawIssue = issue as unknown as Record<string, unknown>;
+    const origin = (rawIssue.origin || rawIssue.type) as string | undefined;
 
     switch (issue.code) {
       case 'too_small':
-        if (issue.type === 'string') {
+        if (origin === 'string') {
           if (issue.minimum === 1) return t('validation.required', { path });
           return t('validation.minLength', { path, minimum: issue.minimum });
         }
-        if (issue.type === 'number') {
+        if (origin === 'number') {
           return t('validation.min', { path, minimum: issue.minimum });
         }
-        if (issue.type === 'array') {
+        if (origin === 'array') {
           return t('validation.minItems', { path, minimum: issue.minimum });
         }
         break;
       case 'too_big':
-        if (issue.type === 'string') {
+        if (origin === 'string') {
           return t('validation.maxLength', { path, maximum: issue.maximum });
         }
-        if (issue.type === 'number') {
+        if (origin === 'number') {
           return t('validation.max', { path, maximum: issue.maximum });
         }
-        if (issue.type === 'array') {
+        if (origin === 'array') {
           return t('validation.maxItems', { path, maximum: issue.maximum });
         }
         break;
       case 'invalid_type':
-        if (issue.received === 'undefined' || issue.received === 'null') {
+        if (
+          rawIssue.received === 'undefined' ||
+          rawIssue.received === 'null' ||
+          /received (undefined|null)\b/.test(issue.message || '')
+        ) {
           return t('validation.required', { path });
         }
         return t('validation.invalidType', { path });
-      case 'invalid_string':
-        if (issue.validation === 'email') {
+      case 'invalid_format':
+        if (rawIssue.format === 'email') {
           return t('validation.email', '请输入有效的邮箱地址');
         }
-        if (issue.validation === 'url') {
+        if (rawIssue.format === 'url') {
           return t('validation.url', '请输入有效的网址');
         }
         break;
-      case 'invalid_enum_value':
+      case 'invalid_value':
         return t('validation.invalidEnum', { path });
       case 'custom':
         return issue.message || t('validation.error', '验证失败');
@@ -189,8 +195,12 @@ export function useFormValidation(options: UseFormValidationOptions = {}): UseFo
     // 尝试从 schema 中提取字段级验证
     // 对于 ZodObject，我们单独验证该字段
     try {
-      // 获取 schema 的 shape
-      const shape = (schema as z.ZodObject<Record<string, ZodSchema>>)._def?.shape?.();
+      // 获取 schema 的 shape（兼容 Zod v4 与 v3）
+      const maybeObject = schema as unknown as {
+        shape?: Record<string, ZodSchema>;
+        _def?: { shape?: () => Record<string, ZodSchema> };
+      };
+      const shape = maybeObject.shape || maybeObject._def?.shape?.();
       if (shape && shape[field]) {
         const fieldSchema = shape[field];
         const result = fieldSchema.safeParse(value);
@@ -199,7 +209,7 @@ export function useFormValidation(options: UseFormValidationOptions = {}): UseFo
         }
       }
     } catch {
-      // schema 不是 ZodObject 或不支持 _def，忽略
+      // schema 不是 ZodObject 或不支持 shape，忽略
     }
 
     return null;

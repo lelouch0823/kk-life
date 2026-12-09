@@ -46,6 +46,26 @@ describe('run-mocha-tests-lib', () => {
     expect(files).toEqual(['/repo/test/alpha.js', '/repo/test/nested/gamma.js']);
   });
 
+  it('skips vitest-owned *.test.js files while keeping mocha-owned test basenames', async () => {
+    const readdirImpl = vi.fn(async () => [
+      makeDirent('api.test.js'),
+      makeDirent('hono-api.test.js'),
+      makeDirent('customers-real-api.test.js'),
+      makeDirent('manage-api.test.js'),
+    ]);
+    const readFileImpl = vi.fn(async () => "describe('suite', () => {})");
+
+    const files = await collectTestFiles('/repo/test', {
+      readdirImpl,
+      readFileImpl,
+      pathModule: {
+        join: (...parts) => parts.join('/'),
+      },
+    });
+
+    expect(files).toEqual(['/repo/test/api.test.js', '/repo/test/manage-api.test.js']);
+  });
+
   it('logs and exits cleanly when no mocha files are discovered', async () => {
     const consoleImpl = { log: vi.fn() };
     const processImpl = { exit: vi.fn(), exitCode: 0 };

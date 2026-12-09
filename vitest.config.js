@@ -35,7 +35,6 @@ export default defineConfig({
             'test/api.test.js',
             'test/manage-api.test.js',
             'test/manage-goods-overview.test.js',
-            'test/streaming.test.js',
             'test/v1-files-folders.test.js',
             'test/v1-users-webhooks.test.js'
         ],

@@ -397,15 +397,11 @@ const {
 
 const showLineEditor = computed(() => props.mode === 'admin');
 
-// 表单草稿自动保存（仅 admin 模式）
-const draftDataSource = reactive({
-  get form() {
-    return form;
-  },
-  get lines() {
-    return lines.value;
-  },
-});
+// 表单草稿自动保存：只监听业务表单与行数据，显式排除上传文件及潜在客户 PII 字段
+const draftDataSource = computed(() => ({
+  form,
+  lines: lines.value,
+}));
 
 const {
   hasDraft: hasFormDraft,
@@ -416,7 +412,61 @@ const {
   key: `order-${props.mode}`,
   data: draftDataSource,
   debounce: 2000,
-  exclude: ['uploadedFiles'],
+  exclude: [
+    'uploadedFiles',
+    'file',
+    'files',
+    'customer',
+    'customerId',
+    'customerName',
+    'customerPhone',
+    'customerEmail',
+    'customerAddress',
+    'phone',
+    'email',
+    'address',
+    'contact',
+  ],
+  isMeaningful: (snapshot) => {
+    const f = snapshot?.form || {};
+    const hasFormField = Object.entries(f).some(([key, val]) => {
+      if (key === 'quantity') return Number(val) > 1;
+      return val !== null && val !== undefined && String(val).trim() !== '';
+    });
+    if (hasFormField) return true;
+    const draftLines = Array.isArray(snapshot?.lines) ? snapshot.lines : [];
+    return draftLines.some((line) =>
+      Boolean(
+        line &&
+          (line.productId ||
+            line.variantId ||
+            String(line.name || '').trim() ||
+            String(line.brand || '').trim() ||
+            String(line.series || '').trim() ||
+            String(line.sku || '').trim() ||
+            String(line.size || '').trim() ||
+            String(line.color || '').trim() ||
+            String(line.material || '').trim() ||
+            Number(line.quantity || 1) > 1 ||
+            (line.unitPrice !== null && line.unitPrice !== undefined && line.unitPrice !== ''))
+      )
+    );
+  },
+  onRestore: (snapshot) => {
+    if (snapshot?.form && typeof snapshot.form === 'object') {
+      for (const key of Object.keys(form)) {
+        if (Object.prototype.hasOwnProperty.call(snapshot.form, key)) {
+          form[key] = snapshot.form[key];
+        }
+      }
+    }
+    if (Array.isArray(snapshot?.lines) && snapshot.lines.length > 0) {
+      setLines(snapshot.lines);
+      if (props.mode !== 'admin' && lines.value.length > 1) {
+        collapseLinesToSingleLine();
+      }
+    }
+  },
 });
 
 // 恢复草稿

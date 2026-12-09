@@ -152,6 +152,7 @@ import { useProducts } from '@/composables/useProducts';
 import {
   buildCsvContent,
   buildExcelWorkbook,
+  exportExcelBuffer,
   EXPORT_COLUMNS,
   flattenProductsToVariantRows,
   normalizeProductExportFilters,
@@ -308,12 +309,6 @@ const hydrateProducts = async (products, requestId) => {
   return result;
 };
 
-let _xlsxStyle = null;
-async function getXLSXStyle() {
-  if (!_xlsxStyle) _xlsxStyle = await import('xlsx-js-style');
-  return _xlsxStyle;
-}
-
 const createBlobFromRows = async (rows) => {
   const date = toDateShort();
   if (form.format === 'csv') {
@@ -334,8 +329,7 @@ const createBlobFromRows = async (rows) => {
         ? `search=${props.filters?.search || '-'}, status=${props.filters?.status || '-'}, brand=${props.filters?.brand || '-'}, category=${props.filters?.category || '-'}, hasStock=${props.filters?.hasStock || '-'}`
         : '-',
   });
-  const XLSXStyle = await getXLSXStyle();
-  const buffer = XLSXStyle.write(wb, { type: 'array', bookType: 'xlsx' });
+  const buffer = await exportExcelBuffer(wb);
   return {
     blob: new Blob([buffer], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

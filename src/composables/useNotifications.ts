@@ -5,6 +5,7 @@ import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { extractErrorMessage } from '@/utils/api-helpers';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 /** 通知项接口 */
 interface Notification {
@@ -50,6 +51,28 @@ const POLL_BACKOFF_MAX_MS = 5 * 60 * 1000;
 // 模式和 token 配置
 let currentMode: 'admin' | 'sales' = 'admin';
 let salesToken: string | null = null;
+
+/**
+ * 重置全局通知状态并停止轮询（供登出 / 401 会话清理调用）
+ */
+export function resetNotificationsState(): void {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+  pollingOwner = null;
+  consecutivePollFailures = 0;
+  notificationRequestId += 1;
+  notifications.value = [];
+  unreadCount.value = 0;
+  loading.value = false;
+  loadError.value = '';
+  initialized.value = false;
+  permissionDenied.value = false;
+  permissionDeniedReason.value = '';
+}
+
+registerSessionCleanup(resetNotificationsState);
 
 /**
  * 通知中心 Composable

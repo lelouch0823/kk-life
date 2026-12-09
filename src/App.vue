@@ -18,45 +18,62 @@
   <!-- PWA 安装提示 -->
   <PwaInstallPrompt />
 
-  <!-- 全局 AI 助手 -->
-  <AIChatWidget />
+  <!-- 管理端按需懒加载组件：未登录、登录页、公开分享页与销售端不下载/不挂载重型依赖 -->
+  <AIChatWidget v-if="isAdminAuthenticated" />
 
   <!-- 全局命令面板 (⌘K) -->
-  <CommandPalette />
+  <CommandPalette v-if="isAdminAuthenticated" />
 
   <!-- 全局键盘快捷键帮助弹窗 (?) -->
-  <KeyboardShortcutsHelp v-model="showShortcutsHelp" />
+  <KeyboardShortcutsHelp
+    v-if="isAdminAuthenticated && showShortcutsHelp"
+    v-model="showShortcutsHelp"
+  />
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue';
+import { useRoute } from 'vue-router';
 import ToastContainer from '@/components/ui/ToastContainer.vue';
 import UploadProgress from '@/components/ui/UploadProgress.vue';
 import ReloadPrompt from '@/components/ReloadPrompt.vue';
 import PwaInstallPrompt from '@/components/PwaInstallPrompt.vue';
-import AIChatWidget from '@/components/common/AIChatWidget.vue';
-import CommandPalette from '@/components/ui/CommandPalette.vue';
-import KeyboardShortcutsHelp from '@/components/ui/KeyboardShortcutsHelp.vue';
+import { useAuth } from '@/composables/useAuth';
 import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useCommandPalette } from '@/composables/useCommandPalette';
 import { useI18n } from '@/composables/useI18n';
 import { setHttpTranslator } from '@/utils/http-core';
 
+// 按需懒加载重型全局浮层（避免将 marked / dompurify / browser-image-compression 打入首屏主包）
+const AIChatWidget = defineAsyncComponent(() => import('@/components/common/AIChatWidget.vue'));
+const CommandPalette = defineAsyncComponent(() => import('@/components/ui/CommandPalette.vue'));
+const KeyboardShortcutsHelp = defineAsyncComponent(
+  () => import('@/components/ui/KeyboardShortcutsHelp.vue')
+);
+
+const route = useRoute();
+const { isAuthenticated } = useAuth();
 const { t } = useI18n();
 setHttpTranslator(t);
 const { register, unregister, attachListener, detachListener } = useKeyboardShortcuts();
 const { toggle: toggleCommandPalette } = useCommandPalette();
+
+// 仅在已认证管理端挂载 AI 助手、命令面板与快捷键帮助
+const isAdminAuthenticated = computed(
+  () => isAuthenticated.value && route.path.startsWith('/admin')
+);
 
 // 快捷键帮助弹窗状态
 const showShortcutsHelp = ref(false);
 
 // ---------- 注册默认快捷键 ----------
 
-// ? 键 - 显示/隐藏快捷键帮助
+// ? 键 - 显示/隐藏快捷键帮助（仅管理端生效）
 register(
   'help-toggle',
   '?',
   () => {
+    if (!isAdminAuthenticated.value) return;
     showShortcutsHelp.value = !showShortcutsHelp.value;
   },
   {
@@ -66,11 +83,12 @@ register(
   }
 );
 
-// Mod+K - 打开命令面板（与现有命令面板集成）
+// Mod+K - 打开命令面板（仅管理端生效）
 register(
   'command-palette',
   'Mod+k',
   () => {
+    if (!isAdminAuthenticated.value) return;
     toggleCommandPalette();
   },
   {

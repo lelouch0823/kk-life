@@ -1,5 +1,6 @@
 import { ref, type Ref } from 'vue';
 import { API } from '@/utils/constants';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 import { useAuth } from './useAuth';
 
 const permissions: Ref<string[]> = ref([]);
@@ -74,7 +75,11 @@ async function can(permission: string): Promise<boolean> {
 function clearPermissions(): void {
   permissions.value = [];
   permissionsLoaded.value = false;
+  permissionsLoading.value = false;
+  inflightLoad = null;
 }
+
+registerSessionCleanup(clearPermissions);
 
 export function useAccessControl() {
   return {

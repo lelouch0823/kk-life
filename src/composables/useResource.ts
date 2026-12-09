@@ -3,6 +3,9 @@ import { useAuth } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from './useI18n';
 import { ErrorCode, isAuthError } from '@/utils/error-codes';
+import { extractErrorMessage } from '@/utils/api-helpers';
+import { isAppError } from '@/utils/app-error';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 import type { ResourceItem, ApiResponse, PaginationMeta } from '@/utils/api-types';
 
 // Re-export from shared types
@@ -46,6 +49,15 @@ function evictOldCacheEntries(): void {
 }
 
 /**
+ * 清空全局资源缓存（用于登出 / 401 跨账号防串数据）
+ */
+export function clearAllResourceCache(): void {
+    resourceCache.clear();
+}
+
+registerSessionCleanup(clearAllResourceCache);
+
+/**
  * SOTA 统一资源管理 Composable
  * 支持：分页、加载状态、错误处理、AbortController、缓存、重试、乐观更新
  * @param apiEndpoint - 基础 API 路径
@@ -78,12 +90,13 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
         totalPages: 1,
     });
 
-    // 列表加载专用 controller：loadItems 开始时中止上一次列表请求
+    // 列表加载专用 controller 与请求序号：防止旧请求被 abort 后在 finally 覆写新请求的 loading 状态
     let abortController = new AbortController();
+    let activeLoadSeq = 0;
     // 变更类请求（create/update/delete/rawRequest）专用 controller：
     // 与列表加载彻底隔离，避免列表刷新中止在途变更（UI 回滚但服务端可能已成功）；
     // 仅在组件卸载时中止
-    let mutationAbortController = new AbortController();
+    const mutationAbortController = new AbortController();
 
     // 仅在存在活动 effect scope 时注册清理，避免在普通函数上下文触发 Vue 警告
     if (getCurrentScope()) {
@@ -94,11 +107,50 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
     }
 
     /**
-     * 生成缓存键
+     * 归一化查询参数（显式纳入实际生效的 page 与 limit，避免翻页/改每页数撞同一缓存键）
+     */
+    const normalizeQueryParams = (
+        params: Record<string, string | number | boolean> = {}
+    ): Record<string, string | number | boolean> => {
+        const merged: Record<string, string | number | boolean | undefined | null> = {
+            ...params,
+            page: params.page || pagination.page,
+            limit: params.limit || pagination.limit,
+        };
+        const clean: Record<string, string | number | boolean> = {};
+        for (const key of Object.keys(merged).sort()) {
+            const value = merged[key];
+            if (value !== undefined && value !== null && value !== '') {
+                clean[key] = value;
+            }
+        }
+        return clean;
+    };
+
+    /**
+     * 生成缓存键（基于实际生效的归一化参数）
      */
     const getCacheKey = (params: Record<string, string | number | boolean>): string => {
-        const key = `${apiEndpoint}?${JSON.stringify(params)}`;
-        return key;
+        const normalized = normalizeQueryParams(params);
+        return `${apiEndpoint}?${JSON.stringify(normalized)}`;
+    };
+
+    /**
+     * 提取变更请求失败提示：保留后端 4xx/5xx AppError 业务信息，原生网络异常回退为网络错误提示
+     */
+    const getMutationErrorMessage = (err: unknown): string => {
+        if (isAppError(err)) {
+            return extractErrorMessage(err, t('common.networkError'));
+        }
+        if (
+            err &&
+            typeof err === 'object' &&
+            (('status' in err && Number((err as { status?: unknown }).status) > 0) ||
+                ('data' in err && Boolean((err as { data?: unknown }).data)))
+        ) {
+            return extractErrorMessage(err, t('common.networkError'));
+        }
+        return t('common.networkError');
     };
 
     /**
@@ -179,20 +231,24 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
      * @param forceRefresh - 强制刷新跳过缓存
      */
     const loadItems = async (params: Record<string, string | number | boolean> = {}, forceRefresh: boolean = false): Promise<boolean> => {
-        // 取消之前的请求
-        abort();
-        abortController = new AbortController();
+        // 取消之前的请求并推进序号
+        const requestSeq = ++activeLoadSeq;
+        abortController.abort();
+        const currentController = new AbortController();
+        abortController = currentController;
 
         loading.value = true;
         error.value = null;
         errorCode.value = null;
 
-        const cacheKey = getCacheKey(params);
+        const cleanParams = normalizeQueryParams(params);
+        const cacheKey = getCacheKey(cleanParams);
 
         // 检查缓存
         if (!forceRefresh) {
             const cached = getFromCache(cacheKey);
             if (cached) {
+                if (requestSeq !== activeLoadSeq) return false;
                 items.value = cached.items as T[];
                 Object.assign(pagination, cached.pagination);
                 loading.value = false;
@@ -201,25 +257,24 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
         }
 
         try {
-            // 过滤掉 undefined 和 null 的参数
-            const cleanParams = Object.fromEntries(
-                Object.entries({
-                    page: params.page || pagination.page,
-                    limit: params.limit || pagination.limit,
-                    ...params,
-                }).filter(([_, v]) => v !== undefined && v !== null && v !== '')
+            const query = new URLSearchParams(
+                Object.entries(cleanParams).map(([k, v]) => [k, String(v)])
             );
 
-            const query = new URLSearchParams(cleanParams as Record<string, string>);
-
             const fetchFn = async (): Promise<ApiResponse> => {
+                if (requestSeq !== activeLoadSeq || currentController.signal.aborted) {
+                    const abortErr = new Error('Request superseded');
+                    abortErr.name = 'AbortError';
+                    throw abortErr;
+                }
                 const res = await authFetch(`${apiEndpoint}?${query.toString()}`, {
-                    signal: abortController.signal,
+                    signal: currentController.signal,
                 });
                 return res.json() as Promise<ApiResponse>;
             };
 
             const res = await retryWithBackoff(fetchFn);
+            if (requestSeq !== activeLoadSeq) return false;
             lastResponse.value = res;
 
             if (res.success) {
@@ -256,6 +311,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                 return false;
             }
         } catch (e: unknown) {
+            if (requestSeq !== activeLoadSeq) return false;
             const err = e as ErrorWithStatus;
             if (err.name === 'AbortError') {
                 console.debug('Request aborted');
@@ -283,7 +339,9 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
             }
             return false;
         } finally {
-            loading.value = false;
+            if (requestSeq === activeLoadSeq) {
+                loading.value = false;
+            }
         }
     };
 
@@ -312,7 +370,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
             const err = e as ErrorWithStatus;
             // 变更请求与列表加载隔离，仅会随组件卸载被中止：静默结束即可
             if (err.name === 'AbortError') return null;
-            addToast({ message: t('common.networkError'), type: 'error' });
+            addToast({ message: getMutationErrorMessage(e), type: 'error' });
             return null;
         }
     };
@@ -362,7 +420,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
             if (oldItem && idx !== -1) {
                 (items.value as Record<string, unknown>[])[idx] = oldItem;
             }
-            addToast({ message: t('common.networkError'), type: 'error' });
+            addToast({ message: getMutationErrorMessage(e), type: 'error' });
             return false;
         }
     };
@@ -408,7 +466,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
             // 3. 失败回滚
             items.value.splice(idx, 0, oldItem as T);
             pagination.total = oldTotal;
-            addToast({ message: t('common.networkError'), type: 'error' });
+            addToast({ message: getMutationErrorMessage(e), type: 'error' });
             return false;
         }
     };
@@ -417,6 +475,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
      * 取消正在进行的列表加载请求
      */
     const abort = (): void => {
+        activeLoadSeq += 1;
         abortController.abort();
     };
 
@@ -432,12 +491,13 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
      */
     const rawRequest = async (subPath: string, options: RequestInit = {}): Promise<ApiResponse> => {
         const url = subPath ? `${apiEndpoint}${subPath}` : apiEndpoint;
+        const headers = new Headers(options.headers);
+        if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
+            headers.set('Content-Type', 'application/json');
+        }
         const res = await authFetch(url, {
             ...options,
-            headers: {
-                'Content-Type': 'application/json',
-                ...(options.headers || {}),
-            },
+            headers,
             // rawRequest 常用于变更类操作（如状态变更），与列表加载隔离
             signal: mutationAbortController.signal
         });

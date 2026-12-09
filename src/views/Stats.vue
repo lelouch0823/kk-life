@@ -247,9 +247,28 @@ const chartRefs = {
   profitByProductChartRef,
 };
 
+let chartInstances = null;
+let chartRenderTimer = null;
+
+const clearChartRenderTimer = () => {
+  if (chartRenderTimer) {
+    clearTimeout(chartRenderTimer);
+    chartRenderTimer = null;
+  }
+};
+
+const destroyAllCharts = () => {
+  if (!chartInstances) return;
+  for (const instance of Object.values(chartInstances)) {
+    instance?.destroy?.();
+  }
+  chartInstances = null;
+};
+
 const createCharts = () => {
   try {
-    createAllCharts(stats.value, chartRefs, t);
+    destroyAllCharts();
+    chartInstances = createAllCharts(stats.value, chartRefs, t) || null;
   } catch (chartErr) {
     // setTimeout 回调与主题 Observer 回调都在 try/catch 之外执行，
     // 单张图表异常不能以未捕获异常的形式打断整个页面
@@ -271,7 +290,11 @@ const loadStats = async () => {
 
     await nextTick();
     try {
-      setTimeout(createCharts, 100);
+      clearChartRenderTimer();
+      chartRenderTimer = setTimeout(() => {
+        chartRenderTimer = null;
+        createCharts();
+      }, 100);
     } catch (chartErr) {
       console.warn('Charts failed to render:', chartErr);
     }
@@ -315,6 +338,7 @@ const startBackgroundJobs = () => {
 };
 
 const stopBackgroundJobs = () => {
+  clearChartRenderTimer();
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -340,6 +364,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   stopBackgroundJobs();
+  destroyAllCharts();
 });
 </script>
 

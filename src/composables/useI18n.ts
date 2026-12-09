@@ -82,20 +82,21 @@ export function useI18n() {
     // 当前语言 → zh-CN（基准语言兜底）→ 调用方兜底文案 → 原始路径。
     // 回退链保证英文包缺键时用户看到中文而不是 "settings.xxx.yyy"
     const value = resolve(messages[currentLocale.value], path) ?? resolve(messages['zh-CN'], path);
+    const template = value ?? fallback;
 
-    if (value === undefined) {
-      return fallback ?? path;
+    if (template === undefined) {
+      return path;
     }
 
-    // Simple interpolation: {count} -> 10
+    // Simple interpolation: {count} -> 10（三参 fallback 同样支持插值）
     if (Object.keys(params).length > 0) {
-      return value.replace(/{(\w+)}/g, (_, key: string) => {
+      return template.replace(/{(\w+)}/g, (_, key: string) => {
         const paramValue = params[key];
         return paramValue !== undefined ? String(paramValue) : `{${key}}`;
       });
     }
 
-    return value;
+    return template;
   };
 
   return {

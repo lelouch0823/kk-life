@@ -168,11 +168,13 @@
 </template>
 
 <script setup>
-import { ref, onBeforeMount, onMounted } from 'vue';
+import { ref, onBeforeMount, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
+import { request } from '@/utils/http-core';
+import { isAppError } from '@/utils/app-error';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -201,11 +203,16 @@ const detectTurnstileTheme = () => {
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
 };
 
-// Turnstile 回调
+let redirectTimer = null;
+let turnstilePollInterval = null;
+
+// Turnstile 回调（挂在当前组件引用上，卸载时仅清理自身回调避免误删后续挂载实例）
+const handleTurnstileSuccessCallback = (token) => {
+  turnstileToken.value = token;
+};
+
 if (typeof window !== 'undefined') {
-  window.onTurnstileSuccess = (token) => {
-    turnstileToken.value = token;
-  };
+  window.onTurnstileSuccess = handleTurnstileSuccessCallback;
 }
 
 // 登录成功后的检查已被移除，由路由守卫处理
@@ -216,6 +223,13 @@ if (typeof window !== 'undefined') {
 const sanitizeRedirect = (value) => {
   const raw = typeof value === 'string' ? value : '';
   return raw.startsWith('/') && !raw.startsWith('//') ? raw : '';
+};
+
+const resetTurnstileWidget = () => {
+  if (typeof window !== 'undefined' && window.turnstile && turnstileEnabled.value) {
+    window.turnstile.reset();
+    turnstileToken.value = '';
+  }
 };
 
 const handleLogin = async () => {
@@ -230,7 +244,7 @@ const handleLogin = async () => {
   error.value = '';
 
   try {
-    const response = await fetch(API.LOGIN, {
+    const response = await request(API.LOGIN, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -243,43 +257,53 @@ const handleLogin = async () => {
 
     const result = await response.json();
 
-    if (response.ok && result.success) {
+    if (result?.success) {
       redirecting.value = true;
       addToast({ message: t('auth.loginSuccess'), type: 'success' });
 
-      // 平滑跳转
-      setTimeout(() => {
+      // 平滑跳转（保存 timer 引用供 onUnmounted 清理）
+      if (redirectTimer) clearTimeout(redirectTimer);
+      redirectTimer = setTimeout(() => {
+        redirectTimer = null;
         // 使用 router 跳转代替 window.location
         router.push(sanitizeRedirect(router.currentRoute.value.query.redirect) || '/admin');
       }, 800);
     } else {
-      loading.value = false; // Add this back if login fails
-      // 刷新 Turnstile
-      if (window.turnstile && turnstileEnabled.value) {
-        window.turnstile.reset();
-        turnstileToken.value = '';
-      }
+      loading.value = false;
+      resetTurnstileWidget();
 
-      const msg = result.error || result.message || t('common.invalidCredentials');
+      const msg = result?.error || result?.message || t('common.invalidCredentials');
       error.value = msg;
       addToast({ message: msg, type: 'error' });
     }
   } catch (err) {
-    loading.value = false; // Add this back if login errors
+    loading.value = false;
+    resetTurnstileWidget();
     console.error('Login error:', err);
-    error.value = t('auth.loginFailed');
-    addToast({ message: t('auth.loginFailed'), type: 'error' });
+    if (isAppError(err) && err.status > 0) {
+      const msg = err.data?.error || err.data?.message || err.message || t('common.invalidCredentials');
+      error.value = msg;
+      addToast({ message: msg, type: 'error' });
+    } else {
+      error.value = t('auth.loginFailed');
+      addToast({ message: t('auth.loginFailed'), type: 'error' });
+    }
   }
 };
 
 // 轮询检查 Turnstile 是否加载完成
 const waitForTurnstile = () => {
+  if (turnstilePollInterval) {
+    clearInterval(turnstilePollInterval);
+    turnstilePollInterval = null;
+  }
   let attempts = 0;
   const maxAttempts = 50; // 5 seconds
-  const interval = setInterval(() => {
+  turnstilePollInterval = setInterval(() => {
     attempts++;
     if (window.turnstile && turnstileContainer.value) {
-      clearInterval(interval);
+      clearInterval(turnstilePollInterval);
+      turnstilePollInterval = null;
       try {
         window.turnstile.render(turnstileContainer.value, {
           sitekey: turnstileSiteKey.value,
@@ -296,7 +320,8 @@ const waitForTurnstile = () => {
         turnstileLoadFailed.value = true;
       }
     } else if (attempts >= maxAttempts) {
-      clearInterval(interval);
+      clearInterval(turnstilePollInterval);
+      turnstilePollInterval = null;
       console.warn('Turnstile load timeout');
       turnstileLoadFailed.value = true;
     }
@@ -304,9 +329,9 @@ const waitForTurnstile = () => {
 };
 
 onBeforeMount(async () => {
-  // 从 API 获取 Turnstile 配置
+  // 从 API 获取 Turnstile 配置（走 http-core request 享有 30s 超时保护）
   try {
-    const configRes = await fetch(API.TURNSTILE_VERIFY);
+    const configRes = await request(API.TURNSTILE_VERIFY);
     const config = await configRes.json();
     if (config.success && config.data?.enabled) {
       turnstileEnabled.value = true;
@@ -320,6 +345,20 @@ onBeforeMount(async () => {
 
 onMounted(() => {
   turnstileTheme.value = detectTurnstileTheme();
+});
+
+onUnmounted(() => {
+  if (redirectTimer) {
+    clearTimeout(redirectTimer);
+    redirectTimer = null;
+  }
+  if (turnstilePollInterval) {
+    clearInterval(turnstilePollInterval);
+    turnstilePollInterval = null;
+  }
+  if (typeof window !== 'undefined' && window.onTurnstileSuccess === handleTurnstileSuccessCallback) {
+    delete window.onTurnstileSuccess;
+  }
 });
 </script>
 

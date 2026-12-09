@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { reactive, ref } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 
 // 模拟 useI18n - 返回 key 作为翻译结果
 vi.mock('@/composables/useI18n', () => ({
@@ -12,7 +12,7 @@ vi.mock('@/composables/useI18n', () => ({
   }),
 }));
 
-import { useFormDraft } from '../useFormDraft';
+import { clearAllFormDrafts, useFormDraft } from '../useFormDraft';
 
 /**
  * useFormDraft 测试
@@ -381,5 +381,194 @@ describe('useFormDraft', () => {
 
     expect(savedA.data.name).toBe('更新A');
     expect(savedB.data.name).toBe('更新B');
+  });
+
+  // ---- P1 回归：getter-only 对象、onRestore 回调、响应式保留、嵌套排除与全量清理 ----
+
+  it('should not throw when restoring onto getter-only reactive wrapper and keep reactivity', async () => {
+    store['kk-draft:getter-wrapper'] = JSON.stringify({
+      version: 1,
+      timestamp: Date.now(),
+      data: {
+        form: { name: '恢复商品', remark: '备注内容' },
+        items: [{ sku: 'SKU-01', quantity: 3 }],
+      },
+    });
+
+    const form = reactive({ name: '', remark: '' });
+    const items = reactive<Array<{ sku: string; quantity: number }>>([]);
+    const wrapper = reactive({
+      get form() {
+        return form;
+      },
+      get items() {
+        return items;
+      },
+    });
+
+    const observedNames: string[] = [];
+    watch(
+      () => form.name,
+      (val) => observedNames.push(val)
+    );
+
+    const { hasDraft, restoreDraft } = useFormDraft({
+      key: 'getter-wrapper',
+      data: wrapper,
+    });
+
+    expect(hasDraft.value).toBe(true);
+    expect(() => restoreDraft()).not.toThrow();
+    await nextTick();
+
+    expect(form.name).toBe('恢复商品');
+    expect(form.remark).toBe('备注内容');
+    expect(items).toEqual([{ sku: 'SKU-01', quantity: 3 }]);
+    expect(observedNames).toEqual(['恢复商品']);
+  });
+
+  it('should support explicit onRestore callback with computed data source', async () => {
+    store['kk-draft:order-admin'] = JSON.stringify({
+      version: 1,
+      timestamp: Date.now(),
+      data: {
+        form: { name: '手袋', brand: 'KK', customerPhone: '13800138000' },
+        lines: [{ name: '手袋', sku: 'KK-001', quantity: 2 }],
+      },
+    });
+
+    const form = reactive({ name: '', brand: '' });
+    const lines = ref<Array<Record<string, unknown>>>([]);
+    const draftSource = computed(() => ({ form, lines: lines.value }));
+
+    const { hasDraft, restoreDraft } = useFormDraft({
+      key: 'order-admin',
+      data: draftSource,
+      exclude: ['customerPhone', 'uploadedFiles'],
+      onRestore: (snapshot) => {
+        const restoredForm = snapshot.form as Record<string, unknown> | undefined;
+        if (restoredForm) {
+          form.name = String(restoredForm.name ?? '');
+          form.brand = String(restoredForm.brand ?? '');
+        }
+        if (Array.isArray(snapshot.lines)) {
+          lines.value = snapshot.lines as Array<Record<string, unknown>>;
+        }
+      },
+    });
+
+    expect(hasDraft.value).toBe(true);
+    restoreDraft();
+
+    expect(form).toEqual({ name: '手袋', brand: 'KK' });
+    expect(lines.value).toEqual([{ name: '手袋', sku: 'KK-001', quantity: 2 }]);
+    expect(hasDraft.value).toBe(false);
+  });
+
+  it('should recursively exclude nested keys and dot-paths from saved snapshots', async () => {
+    const data = reactive({
+      form: {
+        name: '商品A',
+        customerPhone: '13900001111',
+        meta: { secret: 'hide-me', note: 'keep-me' },
+      },
+      items: [
+        { sku: 'A-1', image: 'https://cdn.example.com/a.jpg', uploadedFiles: [{ id: 'f1' }] },
+        { sku: 'A-2', image: 'https://cdn.example.com/b.jpg', uploadedFiles: [] },
+      ],
+    });
+
+    useFormDraft({
+      key: 'nested-exclude',
+      data,
+      debounce: 30,
+      exclude: ['image', 'uploadedFiles', 'form.customerPhone', 'form.meta.secret'],
+    });
+
+    data.form.name = '商品A-更新';
+    await waitReal(80);
+
+    const saved = JSON.parse(store['kk-draft:nested-exclude']);
+    expect(saved.data).toEqual({
+      form: {
+        name: '商品A-更新',
+        meta: { note: 'keep-me' },
+      },
+      items: [{ sku: 'A-1' }, { sku: 'A-2' }],
+    });
+  });
+
+  it('should clear all kk-draft:* entries via clearAllFormDrafts without touching other keys', () => {
+    store['kk-draft:order-admin'] = JSON.stringify({ version: 1, timestamp: 1, data: { name: '1' } });
+    store['kk-draft:purchase-order-create'] = JSON.stringify({
+      version: 1,
+      timestamp: 2,
+      data: { remark: '2' },
+    });
+    store['kk-theme'] = 'dark';
+
+    clearAllFormDrafts();
+
+    expect(store['kk-draft:order-admin']).toBeUndefined();
+    expect(store['kk-draft:purchase-order-create']).toBeUndefined();
+    expect(store['kk-theme']).toBe('dark');
+  });
+
+  it('cancels pending debounce timer in clearDraft so cleared draft does not resurrect', async () => {
+    const data = reactive({ name: '' });
+    const { clearDraft } = useFormDraft({ key: 'no-resurrect', data, debounce: 60 });
+
+    data.name = '刚编辑的内容';
+    await nextTick();
+    // 在防抖触发前立即清除草稿（如提交成功或点丢弃）
+    clearDraft();
+
+    await waitReal(120);
+    expect(store['kk-draft:no-resurrect']).toBeUndefined();
+  });
+
+  it('does not save ghost draft when reset back to default values with custom isMeaningful', async () => {
+    const createForm = reactive({
+      remark: '',
+      currency: 'CNY',
+      estimated_shipping_cost: 0,
+      estimated_tariff_cost: 0,
+      allocation_method: 'by_quantity',
+    });
+    const items = reactive<Array<{ sku: string }>>([]);
+    const draftSource = computed(() => ({ createForm, items }));
+
+    const { clearDraft } = useFormDraft({
+      key: 'po-ghost-check',
+      data: draftSource,
+      debounce: 40,
+      isMeaningful: (snapshot) => {
+        const f = (snapshot.createForm || {}) as Record<string, unknown>;
+        const list = Array.isArray(snapshot.items) ? snapshot.items : [];
+        return (
+          list.length > 0 ||
+          Boolean(String(f.remark || '').trim()) ||
+          (Boolean(f.currency) && f.currency !== 'CNY') ||
+          (Boolean(f.allocation_method) && f.allocation_method !== 'by_quantity') ||
+          Number(f.estimated_shipping_cost || 0) > 0 ||
+          Number(f.estimated_tariff_cost || 0) > 0
+        );
+      },
+    });
+
+    // 先编辑触发一次真实保存
+    createForm.remark = '供应商加急';
+    await waitReal(80);
+    expect(store['kk-draft:po-ghost-check']).toBeDefined();
+
+    // 建单成功后重置回默认值并 clearDraft，即使 deep watch 触发也不得落盘幽灵草稿
+    createForm.remark = '';
+    createForm.currency = 'CNY';
+    createForm.allocation_method = 'by_quantity';
+    items.splice(0, items.length);
+    clearDraft();
+
+    await waitReal(80);
+    expect(store['kk-draft:po-ghost-check']).toBeUndefined();
   });
 });

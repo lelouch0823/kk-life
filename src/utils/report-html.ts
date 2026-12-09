@@ -5,16 +5,27 @@
  */
 import DOMPurify from 'dompurify';
 
-// 纵深防御：注入 CSP meta，即使有漏网内容也无法执行脚本或发起外联请求
+// 纵深防御：注入 CSP meta，即使有漏网内容也无法执行脚本、发起外联请求或提交外链表单
+// 注意：按 CSP 规范 form-action 不回退 default-src，必须显式声明 form-action 'none'
 const CSP_META_TAG =
-  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data: https:">';
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data: https:; form-action \'none\'">';
 
-// 报告仅用于展示：脚本/内嵌对象/外部引用等危险标签一律剥除，结构与样式保留
-const FORBID_TAGS = ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base', 'link'];
+// 报告仅用于展示：脚本/内嵌对象/外部引用/表单等危险标签一律剥除，结构与样式保留
+const FORBID_TAGS = [
+  'script',
+  'iframe',
+  'frame',
+  'frameset',
+  'object',
+  'embed',
+  'base',
+  'link',
+  'form',
+];
 
 /**
  * 消毒完整 HTML 报告文档并注入 CSP meta
- * 保留 html/head/body/style 结构，剥除 script、on* 事件属性、javascript: URL 等
+ * 保留 html/head/body/style 结构，剥除 script、form、on* 事件属性、javascript: URL 等
  */
 export function sanitizeReportHtml(html: string): string {
   if (!html || typeof html !== 'string') return '';
