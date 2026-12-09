@@ -337,7 +337,9 @@ describe('OrderLineFulfillmentService', () => {
       String(statement.sql).includes('INSERT INTO order_line_allocations')
     );
     expect(allocationInsert).toBeTruthy();
-    expect(allocationInsert.sql).toContain("a2.status = 'active'");
+    expect(allocationInsert.sql).toContain("a.status = 'active'");
+    expect(allocationInsert.sql).not.toContain('a.order_line_id != ?');
+    expect(allocationInsert.sql).not.toContain('a2.');
     expect(allocationInsert.sql).toContain('ib.on_hand - ib.reserved');
     // 绑定顺序：id, lineId, variantId, quantity, ts, ts, ts, 谓词参数...
     expect(allocationInsert.params).toContain('line-1');
@@ -1215,5 +1217,456 @@ describe('OrderLineFulfillmentService', () => {
     await expect(
       service.unshipLine('order-1', 'line-1', { quantity: 3 }, { actorName: 'Admin' })
     ).rejects.toBeInstanceOf(BadRequestError);
+  });
+
+  describe('SQLite-backed P0/P1 concurrency & formula regressions', () => {
+    async function createSqliteD1() {
+      const { DatabaseSync } = await import('node:sqlite');
+      const sqlite = new DatabaseSync(':memory:');
+      sqlite.exec(`
+        CREATE TABLE orders (
+          id TEXT PRIMARY KEY,
+          order_no TEXT NOT NULL,
+          salesperson_id TEXT,
+          status TEXT NOT NULL,
+          delivery_status TEXT DEFAULT 'pending',
+          archived_at INTEGER,
+          updated_at INTEGER
+        );
+        CREATE TABLE order_lines (
+          id TEXT PRIMARY KEY,
+          order_id TEXT NOT NULL,
+          product_id TEXT,
+          variant_id TEXT,
+          ordered_qty INTEGER NOT NULL DEFAULT 0,
+          procured_qty INTEGER NOT NULL DEFAULT 0,
+          received_qty INTEGER NOT NULL DEFAULT 0,
+          reserved_qty INTEGER NOT NULL DEFAULT 0,
+          shipped_qty INTEGER NOT NULL DEFAULT 0,
+          cancelled_qty INTEGER NOT NULL DEFAULT 0,
+          display_status TEXT NOT NULL DEFAULT 'open',
+          updated_at INTEGER
+        );
+        CREATE TABLE inventory_balances (
+          variant_id TEXT PRIMARY KEY,
+          on_hand INTEGER NOT NULL DEFAULT 0,
+          reserved INTEGER NOT NULL DEFAULT 0,
+          available INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER
+        );
+        CREATE TABLE order_line_allocations (
+          id TEXT PRIMARY KEY,
+          order_line_id TEXT NOT NULL,
+          variant_id TEXT NOT NULL,
+          inventory_event_id TEXT,
+          allocated_qty INTEGER NOT NULL DEFAULT 0,
+          released_qty INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'active',
+          allocated_at INTEGER,
+          released_at INTEGER,
+          created_at INTEGER,
+          updated_at INTEGER
+        );
+        CREATE TABLE order_returns (
+          id TEXT PRIMARY KEY,
+          order_id TEXT NOT NULL,
+          order_line_id TEXT NOT NULL,
+          variant_id TEXT,
+          quantity INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'restocked',
+          reason TEXT,
+          note TEXT,
+          created_by TEXT,
+          created_at INTEGER,
+          updated_at INTEGER
+        );
+        CREATE TABLE order_shipments (
+          id TEXT PRIMARY KEY,
+          order_id TEXT NOT NULL,
+          order_line_id TEXT NOT NULL,
+          variant_id TEXT,
+          action_type TEXT NOT NULL,
+          quantity INTEGER NOT NULL,
+          actor_name TEXT,
+          note TEXT,
+          created_at INTEGER
+        );
+        CREATE TABLE product_variants (
+          id TEXT PRIMARY KEY,
+          stock_quantity INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER
+        );
+        CREATE TABLE inventory_ledger (
+          id TEXT PRIMARY KEY,
+          variant_id TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          quantity_delta INTEGER NOT NULL,
+          reference_type TEXT,
+          reference_id TEXT,
+          occurred_at INTEGER,
+          metadata TEXT,
+          created_at INTEGER
+        );
+        CREATE TABLE inventory_events (
+          id TEXT PRIMARY KEY,
+          variant_id TEXT NOT NULL,
+          order_line_id TEXT,
+          purchase_receipt_id TEXT,
+          event_type TEXT NOT NULL,
+          quantity_delta INTEGER NOT NULL,
+          source_type TEXT,
+          source_id TEXT,
+          metadata TEXT,
+          occurred_at INTEGER,
+          created_at INTEGER
+        );
+        CREATE TABLE domain_outbox (
+          id TEXT PRIMARY KEY,
+          command_id TEXT,
+          sequence_in_command INTEGER,
+          event_type TEXT,
+          event_version INTEGER,
+          aggregate_type TEXT,
+          aggregate_id TEXT,
+          correlation_id TEXT,
+          causation_id TEXT,
+          idempotency_key TEXT,
+          payload_json TEXT,
+          occurred_at INTEGER,
+          created_at INTEGER
+        );
+        CREATE TABLE outbox_consumer_jobs (
+          id TEXT PRIMARY KEY,
+          consumer_name TEXT,
+          event_id TEXT,
+          status TEXT,
+          attempt_count INTEGER,
+          available_at INTEGER,
+          leased_by TEXT,
+          leased_until INTEGER,
+          last_error TEXT,
+          processed_at INTEGER,
+          created_at INTEGER,
+          updated_at INTEGER
+        );
+      `);
+
+      const db = {
+        prepare(sql) {
+          const stmt = {
+            sql,
+            params: [],
+            bind(...params) {
+              stmt.params = params;
+              return stmt;
+            },
+            async first() {
+              const row = sqlite.prepare(sql).get(...stmt.params);
+              return row ?? null;
+            },
+            async all() {
+              const results = sqlite.prepare(sql).all(...stmt.params);
+              return { results };
+            },
+            async run() {
+              const info = sqlite.prepare(sql).run(...stmt.params);
+              return { meta: { changes: Number(info.changes || 0) } };
+            },
+          };
+          return stmt;
+        },
+        async batch(statements = []) {
+          sqlite.exec('BEGIN IMMEDIATE');
+          try {
+            const results = [];
+            for (const s of statements) {
+              const trimmed = s.sql.trim().toUpperCase();
+              if (trimmed.startsWith('SELECT')) {
+                const rows = sqlite.prepare(s.sql).all(...s.params);
+                results.push({ results: rows, meta: { changes: 0 } });
+              } else {
+                const info = sqlite.prepare(s.sql).run(...s.params);
+                results.push({ meta: { changes: Number(info.changes || 0) } });
+              }
+            }
+            sqlite.exec('COMMIT');
+            return results;
+          } catch (err) {
+            try {
+              sqlite.exec('ROLLBACK');
+            } catch {
+              // ignore rollback error
+            }
+            throw err;
+          }
+        },
+      };
+      return { sqlite, db };
+    }
+
+    it('P0: prevents repeated reserveLine calls on the same line from overselling available stock', async () => {
+      const { sqlite, db } = await createSqliteD1();
+      sqlite.exec(`
+        INSERT INTO orders (id, order_no, status, delivery_status, archived_at, updated_at)
+        VALUES ('o-1', 'SO-1', 'confirmed', 'pending', NULL, 1000);
+        INSERT INTO order_lines (id, order_id, product_id, variant_id, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty, cancelled_qty, display_status, updated_at)
+        VALUES ('l-1', 'o-1', 'p-1', 'v-1', 100, 0, 0, 0, 0, 0, 'open', 1000);
+        INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+        VALUES ('v-1', 5, 0, 5, 1000);
+      `);
+
+      const realService = new OrderLineFulfillmentService(db, {
+        now: () => 2000,
+        productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+        variantDemandProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+      });
+
+      await realService.reserveLine('o-1', 'l-1', { quantity: 5 }, { actorName: 'Admin' });
+      const afterFirst = sqlite
+        .prepare("SELECT SUM(allocated_qty - released_qty) AS total FROM order_line_allocations WHERE variant_id = 'v-1' AND status = 'active'")
+        .get();
+      expect(afterFirst.total).toBe(5);
+
+      await expect(
+        realService.reserveLine('o-1', 'l-1', { quantity: 5 }, { actorName: 'Admin' })
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      const afterSecond = sqlite
+        .prepare("SELECT SUM(allocated_qty - released_qty) AS total FROM order_line_allocations WHERE variant_id = 'v-1' AND status = 'active'")
+        .get();
+      const lineAfter = sqlite.prepare("SELECT reserved_qty FROM order_lines WHERE id = 'l-1'").get();
+      expect(afterSecond.total).toBe(5);
+      expect(lineAfter.reserved_qty).toBe(5);
+      sqlite.close();
+    });
+
+    it('P0: allows reserveLine when inventory_balances row does not exist yet but received_qty is ready', async () => {
+      const { sqlite, db } = await createSqliteD1();
+      sqlite.exec(`
+        INSERT INTO orders (id, order_no, status, delivery_status, archived_at, updated_at)
+        VALUES ('o-2', 'SO-2', 'confirmed', 'pending', NULL, 1000);
+        INSERT INTO order_lines (id, order_id, product_id, variant_id, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty, cancelled_qty, display_status, updated_at)
+        VALUES ('l-2', 'o-2', 'p-1', 'v-no-bal', 5, 5, 4, 0, 0, 0, 'ready', 1000);
+      `);
+
+      const realService = new OrderLineFulfillmentService(db, {
+        now: () => 2000,
+        productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+        variantDemandProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+      });
+
+      await realService.reserveLine('o-2', 'l-2', { quantity: 3 }, { actorName: 'Admin' });
+      await realService.reserveLine('o-2', 'l-2', { quantity: 1 }, { actorName: 'Admin' });
+      const lineAfter = sqlite.prepare("SELECT reserved_qty FROM order_lines WHERE id = 'l-2'").get();
+      expect(lineAfter.reserved_qty).toBe(4);
+      sqlite.close();
+    });
+
+    it('P0: cancelReturn rolls delivery_status back to delivered and blocks concurrent double stock deduction', async () => {
+      const { sqlite, db } = await createSqliteD1();
+      sqlite.exec(`
+        INSERT INTO orders (id, order_no, status, delivery_status, archived_at, updated_at)
+        VALUES ('o-3', 'SO-3', 'fulfilled', 'returned', NULL, 1000);
+        INSERT INTO order_lines (id, order_id, product_id, variant_id, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty, cancelled_qty, display_status, updated_at)
+        VALUES ('l-3', 'o-3', 'p-1', 'v-3', 2, 2, 2, 0, 2, 0, 'completed', 1000);
+        INSERT INTO product_variants (id, stock_quantity, updated_at) VALUES ('v-3', 10, 1000);
+        INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+        VALUES ('v-3', 10, 0, 10, 1000);
+        INSERT INTO order_returns (id, order_id, order_line_id, variant_id, quantity, status, reason, note, created_by, created_at, updated_at)
+        VALUES ('ret-1', 'o-3', 'l-3', 'v-3', 2, 'restocked', 'damage', '', 'Admin', 1000, 1000);
+      `);
+
+      const stockDeductionSpy = vi.fn(async ({ variantId, quantityDelta }) => ({
+        statements: [
+          db
+            .prepare('UPDATE inventory_balances SET on_hand = on_hand + ? WHERE variant_id = ?')
+            .bind(quantityDelta, variantId),
+        ],
+      }));
+
+      const realService = new OrderLineFulfillmentService(db, {
+        now: () => 2000,
+        inventoryService: { buildMutationStatements: stockDeductionSpy },
+        productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+        variantDemandProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+      });
+
+      // Capture pre-check snapshot for a concurrent second cancelReturn by running two overlapping calls
+      const firstResult = await realService.cancelReturn('o-3', 'l-3', 'ret-1', { actorName: 'Admin' });
+      expect(firstResult.action).toBe('return_cancel');
+
+      const orderAfter = sqlite.prepare("SELECT delivery_status FROM orders WHERE id = 'o-3'").get();
+      const balAfter = sqlite.prepare("SELECT on_hand FROM inventory_balances WHERE variant_id = 'v-3'").get();
+      const retAfter = sqlite.prepare("SELECT status FROM order_returns WHERE id = 'ret-1'").get();
+      expect(orderAfter.delivery_status).toBe('delivered');
+      expect(balAfter.on_hand).toBe(8);
+      expect(retAfter.status).toBe('cancelled');
+
+      // Simulate a stale concurrent batch that had already passed pre-check while return was still 'restocked'
+      const staleService = new OrderLineFulfillmentService(
+        {
+          prepare: (sql) => {
+            if (sql.includes('FROM order_returns') && sql.includes('WHERE id = ?')) {
+              return {
+                bind: () => ({
+                  first: async () => ({
+                    id: 'ret-1',
+                    order_id: 'o-3',
+                    order_line_id: 'l-3',
+                    variant_id: 'v-3',
+                    quantity: 2,
+                    status: 'restocked',
+                  }),
+                }),
+              };
+            }
+            if (sql.includes('FROM orders o') && sql.includes('JOIN order_lines ol')) {
+              return {
+                bind: () => ({
+                  first: async () => ({
+                    order_id: 'o-3',
+                    order_no: 'SO-3',
+                    salesperson_id: null,
+                    order_status: 'fulfilled',
+                    delivery_status: 'delivered',
+                    line_id: 'l-3',
+                    product_id: 'p-1',
+                    variant_id: 'v-3',
+                    ordered_qty: 2,
+                    procured_qty: 2,
+                    received_qty: 2,
+                    reserved_qty: 0,
+                    shipped_qty: 2,
+                    cancelled_qty: 0,
+                    display_status: 'completed',
+                  }),
+                }),
+              };
+            }
+            return db.prepare(sql);
+          },
+          batch: (stmts) => db.batch(stmts),
+        },
+        {
+          now: () => 3000,
+          inventoryService: { buildMutationStatements: stockDeductionSpy },
+          productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+          variantDemandProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+        }
+      );
+
+      await expect(
+        staleService.cancelReturn('o-3', 'l-3', 'ret-1', { actorName: 'Admin' })
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      const balFinal = sqlite.prepare("SELECT on_hand FROM inventory_balances WHERE variant_id = 'v-3'").get();
+      expect(balFinal.on_hand).toBe(8);
+      sqlite.close();
+    });
+
+    it('P1: returnLine enforces line return cap atomically inside batch even under concurrent partially_returned state', async () => {
+      const { sqlite, db } = await createSqliteD1();
+      sqlite.exec(`
+        INSERT INTO orders (id, order_no, status, delivery_status, archived_at, updated_at)
+        VALUES ('o-4', 'SO-4', 'fulfilled', 'partially_returned', NULL, 1000);
+        INSERT INTO order_lines (id, order_id, product_id, variant_id, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty, cancelled_qty, display_status, updated_at)
+        VALUES ('l-4', 'o-4', 'p-1', 'v-4', 4, 4, 4, 0, 4, 0, 'completed', 1000);
+        INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+        VALUES ('v-4', 0, 0, 0, 1000);
+        INSERT INTO order_returns (id, order_id, order_line_id, variant_id, quantity, status, reason, note, created_by, created_at, updated_at)
+        VALUES ('ret-init', 'o-4', 'l-4', 'v-4', 1, 'restocked', 'damage', '', 'Admin', 900, 900);
+      `);
+
+      const restockSpy = vi.fn(async ({ variantId, quantityDelta }) => ({
+        statements: [
+          db
+            .prepare('UPDATE inventory_balances SET on_hand = on_hand + ? WHERE variant_id = ?')
+            .bind(quantityDelta, variantId),
+        ],
+      }));
+
+      // Request A returns 2 (total returned becomes 3 < 4, delivery_status remains 'partially_returned')
+      const serviceA = new OrderLineFulfillmentService(db, {
+        now: () => 2000,
+        inventoryService: { buildMutationStatements: restockSpy },
+        productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+        variantDemandProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+      });
+      await serviceA.returnLine('o-4', 'l-4', { quantity: 2, reason: 'damage' }, { actorName: 'Admin' });
+
+      // Request B read stale returned_qty=1 before Request A committed; delivery_status is still 'partially_returned'
+      const serviceB = new OrderLineFulfillmentService(
+        {
+          prepare: (sql) => {
+            if (
+              sql.trim().startsWith('SELECT') &&
+              sql.includes('FROM order_returns') &&
+              sql.includes('WHERE order_line_id = ?')
+            ) {
+              return { bind: () => ({ first: async () => ({ returned_qty: 1 }) }) };
+            }
+            if (sql.trim().startsWith('SELECT') && sql.includes('FROM order_lines ol') && sql.includes('LEFT JOIN (')) {
+              return { bind: () => ({ first: async () => ({ shipped_qty: 4, returned_qty: 1 }) }) };
+            }
+            return db.prepare(sql);
+          },
+          batch: (stmts) => db.batch(stmts),
+        },
+        {
+          now: () => 2001,
+          inventoryService: { buildMutationStatements: restockSpy },
+          productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+          variantDemandProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+        }
+      );
+
+      // 3 + 2 > 4 => atomic INSERT..SELECT guard rejects with 409 and rolls back restock
+      await expect(
+        serviceB.returnLine('o-4', 'l-4', { quantity: 2, reason: 'damage' }, { actorName: 'Admin' })
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      const bal = sqlite.prepare("SELECT on_hand FROM inventory_balances WHERE variant_id = 'v-4'").get();
+      const totalRet = sqlite
+        .prepare("SELECT SUM(quantity) AS qty FROM order_returns WHERE order_line_id = 'l-4' AND status != 'cancelled'")
+        .get();
+      expect(bal.on_hand).toBe(2);
+      expect(totalRet.qty).toBe(3);
+      sqlite.close();
+    });
+
+    it('P1: guardActiveOrder blocks shipping on void/rejected orders while releaseLineAllocationsForTerminal still releases terminal allocations', async () => {
+      const { sqlite, db } = await createSqliteD1();
+      sqlite.exec(`
+        INSERT INTO orders (id, order_no, status, delivery_status, archived_at, updated_at)
+        VALUES ('o-5', 'SO-5', 'void', 'pending', NULL, 1000);
+        INSERT INTO order_lines (id, order_id, product_id, variant_id, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty, cancelled_qty, display_status, updated_at)
+        VALUES ('l-5', 'o-5', 'p-1', 'v-5', 5, 5, 5, 2, 0, 0, 'ready', 1000);
+        INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+        VALUES ('v-5', 5, 0, 5, 1000);
+        INSERT INTO order_line_allocations (id, order_line_id, variant_id, allocated_qty, released_qty, status, allocated_at, created_at, updated_at)
+        VALUES ('alloc-5', 'l-5', 'v-5', 2, 0, 'active', 900, 900, 900);
+      `);
+
+      const realService = new OrderLineFulfillmentService(db, {
+        now: () => 2000,
+        inventoryService: { buildMutationStatements: vi.fn(async () => ({ statements: [] })) },
+        productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+        variantDemandProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+      });
+
+      // shipLine against a void order must fail with 409 via guardActiveOrder
+      await expect(
+        realService.shipLine('o-5', 'l-5', { quantity: 1 }, { actorName: 'Admin' })
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      // Terminal cleanup must still release allocations on void orders
+      const released = await realService.releaseAllLineReservations('o-5', { actorName: 'Admin' });
+      expect(released).toHaveLength(1);
+      expect(released[0].released).toBe(true);
+      const allocAfter = sqlite.prepare("SELECT status, released_qty FROM order_line_allocations WHERE id = 'alloc-5'").get();
+      expect(allocAfter.status).toBe('released');
+      expect(allocAfter.released_qty).toBe(2);
+      sqlite.close();
+    });
   });
 });

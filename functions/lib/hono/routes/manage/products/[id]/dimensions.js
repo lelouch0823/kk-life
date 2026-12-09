@@ -25,6 +25,30 @@ const PRODUCT_DIMENSION_VALUE_CREATE_COMMAND_TYPE = 'product_dimension_value_cre
 const PRODUCT_DIMENSION_VALUE_ARCHIVE_COMMAND_TYPE = 'product_dimension_value_archive';
 const PRODUCT_DIMENSION_VALUE_RESTORE_COMMAND_TYPE = 'product_dimension_value_restore';
 
+function getSafeExecutionCtx(c) {
+  let executionCtx = null;
+  try {
+    executionCtx = c?.executionCtx || null;
+  } catch {
+    executionCtx = null;
+  }
+  if (!executionCtx || typeof executionCtx.waitUntil !== 'function') {
+    return null;
+  }
+  return {
+    waitUntil(promise) {
+      const guarded = Promise.resolve(promise).catch((err) => {
+        console.error('[products/dimensions] background waitUntil task failed:', err);
+      });
+      try {
+        executionCtx.waitUntil(guarded);
+      } catch {
+        // Ignore missing/closed executionCtx in non-Worker runtimes
+      }
+    },
+  };
+}
+
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -225,7 +249,7 @@ app.patch(
         const { ProductProjectionRefreshService } =
           await import('../../../../../../services/ProductProjectionRefreshService.js');
         const refreshService = new ProductProjectionRefreshService(env.DB);
-        await refreshService.refreshByProductId(productId, c.executionCtx);
+        await refreshService.refreshByProductId(productId, getSafeExecutionCtx(c));
 
         return { success: true, data: { dimension: archivedDimension, effect } };
       },

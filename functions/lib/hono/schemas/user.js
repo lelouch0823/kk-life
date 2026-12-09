@@ -22,7 +22,7 @@ export const CreateUserSchema = z.object({
   password: z.string().min(6).max(100),
   name: z.string().min(1).max(100),
   email: z.string().email().optional(),
-  role: z.enum(['admin', 'manager', 'sales', 'viewer', 'user']).default('user'),
+  role: z.enum(['admin', 'manager', 'sales', 'viewer', 'auditor', 'user']).default('user'),
   permissions: z.array(z.string()).optional(),
 });
 
@@ -33,7 +33,7 @@ export const UpdateUserSchema = z.object({
   name: z.string().min(1).max(100).optional(),
   email: z.string().email().optional(),
   password: z.string().min(6).max(100).optional(),
-  role: z.enum(['admin', 'manager', 'sales', 'viewer', 'user']).optional(),
+  role: z.enum(['admin', 'manager', 'sales', 'viewer', 'auditor', 'user']).optional(),
   permissions: z.array(z.string()).optional(),
 });
 
@@ -44,4 +44,5 @@ export const TokenSchema = z.object({
   username: z.string().min(1),
   password: z.string().min(1),
   expiresIn: z.number().int().min(60).max(604800).default(3600), // 1分钟到7天
+  turnstileToken: z.string().optional(),
 });

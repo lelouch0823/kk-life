@@ -18,6 +18,8 @@ const ALLOWED_UPDATE_COLUMNS = new Set([
 
 /** 查询字段列表（排除敏感信息） */
 const SELECT_FIELDS = 'id, username, name, email, role, permissions, created_at, updated_at';
+const DEFAULT_FIND_ALL_LIMIT = 500;
+const MAX_FIND_ALL_LIMIT = 1000;
 
 export class UserRepository {
   /**
@@ -107,12 +109,29 @@ export class UserRepository {
   }
 
   /**
-   * 获取全部用户列表
+   * 获取用户列表（带硬上限与偏移量，避免无界全表拉取）
+   * @param {Object} [options]
+   * @param {number} [options.limit=500] - 返回条数上限（硬上限 1000）
+   * @param {number} [options.offset=0] - 偏移量
    * @returns {Promise<Array>}
    */
-  async findAll() {
-    const { results } = await this.db.prepare(`SELECT ${SELECT_FIELDS} FROM users`).all();
-    return results;
+  async findAll({ limit = DEFAULT_FIND_ALL_LIMIT, offset = 0 } = {}) {
+    const parsedLimit = Number(limit);
+    const safeLimit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.min(Math.floor(parsedLimit), MAX_FIND_ALL_LIMIT)
+        : DEFAULT_FIND_ALL_LIMIT;
+    const parsedOffset = Number(offset);
+    const safeOffset =
+      Number.isFinite(parsedOffset) && parsedOffset > 0 ? Math.floor(parsedOffset) : 0;
+
+    const { results } = await this.db
+      .prepare(
+        `SELECT ${SELECT_FIELDS} FROM users ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
+      )
+      .bind(safeLimit, safeOffset)
+      .all();
+    return results || [];
   }
 
   /**

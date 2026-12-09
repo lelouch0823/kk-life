@@ -16,10 +16,72 @@ import {
   recordModelHealth,
   resolveModelOrder,
 } from './model-policy.js';
+import { parseBooleanFlag, parseNumberValue } from './config-schema.js';
 import { MSG } from '../api/utils/messages.js';
 import { classifyAIError } from './retry-manager.js';
 import { createStructuredAbortError } from './request-context.js';
 import { getRateLimitStatus } from '../utils/ai-utils.js';
+import { assertSafeExternalUrl } from '../lib/hono/_shared/url-security.js';
+import { serializeLogSafe } from './log-safe-serializer.js';
+
+async function cancelResponseBody(response) {
+  try {
+    await response?.body?.cancel?.();
+  } catch {
+    // 忽略已关闭或不可取消流的清理异常
+  }
+}
+
+function classifyUpstreamImageError(status, errorBody = '') {
+  if (status !== 400) return null;
+  const lower = String(errorBody || '').toLowerCase();
+  const hasImageMarker = [
+    'image',
+    'vision',
+    'multimodal',
+    'image_url',
+    'input_image',
+    'not support',
+    'not_supported',
+  ].some((keyword) => lower.includes(keyword));
+  if (!hasImageMarker) return null;
+
+  const hasFormatMarker = [
+    'data:image',
+    'base64',
+    'invalid image',
+    'invalid_image',
+    'invalid image_url',
+    'invalid_image_url',
+    'image_url.url',
+    'unsupported image format',
+    'unsupported_format',
+    'format not supported',
+  ].some((keyword) => lower.includes(keyword));
+  if (hasFormatMarker) return 'image_input_format';
+
+  const hasCapabilityMarker = [
+    'vision not supported',
+    'multimodal not supported',
+    'does not support image',
+    'model not support image',
+    'model does not support image',
+  ].some((keyword) => lower.includes(keyword));
+  if (hasCapabilityMarker) return 'model_capability';
+
+  return 'image_generic';
+}
+
+function createUpstreamError({ status, model, code, message, imageErrorKind = null }) {
+  const err = new Error(message || `AI API error (${status}) [model:${model}]`);
+  err.status = status;
+  err.model = model;
+  err.code = code || 'AI_UPSTREAM_ERROR';
+  if (imageErrorKind) {
+    err.imageErrorKind = imageErrorKind;
+  }
+  return err;
+}
 
 /**
  * Sleep with abort support
@@ -58,7 +120,7 @@ function throwIfAborted(signal) {
 }
 
 /**
- * Execute an AI request with abort support, retry, and model switching
+ * Execute an AI request with abort support, SSRF validation, retry, and model switching
  *
  * @param {Object} options
  * @param {Object} options.env - Environment variables
@@ -72,12 +134,41 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
   // Preflight abort check
   throwIfAborted(signal);
 
-  const { AI_API_KEY, AI_API_URL, AI_MODELS, AI_MODEL, AI_MODEL_SWITCH_THRESHOLD } = env;
-  const threshold = parseInt(AI_MODEL_SWITCH_THRESHOLD || '5', 10);
+  const { AI_API_KEY, AI_API_URL, AI_MODELS, AI_MODEL, AI_MODEL_SWITCH_THRESHOLD } = env || {};
+  const threshold = Math.max(1, Math.trunc(parseNumberValue(AI_MODEL_SWITCH_THRESHOLD, 5)));
   const healthWindow = parseHealthWindow(env?.AI_MODEL_HEALTH_WINDOW);
-  const retryAttempts = parseInt(env?.AI_RETRY_ATTEMPTS || '0', 10);
-  const retryBaseDelayMs = parseInt(env?.AI_RETRY_BASE_DELAY_MS || '0', 10);
-  const retryJitterMs = parseInt(env?.AI_RETRY_JITTER_MS || '0', 10);
+
+  // 对齐 config-schema 规范键名，同时兼容历史键名 AI_RETRY_ATTEMPTS / AI_RETRY_JITTER_MS
+  const rawMaxRetries = env?.AI_RETRY_MAX_RETRIES ?? env?.AI_RETRY_ATTEMPTS;
+  const retryAttempts = Math.max(0, Math.trunc(parseNumberValue(rawMaxRetries, 0)));
+  const retryBaseDelayMs = Math.max(0, parseNumberValue(env?.AI_RETRY_BASE_DELAY_MS, 0));
+  const retryBackoffMultiplier = Math.max(
+    1,
+    parseNumberValue(env?.AI_RETRY_BACKOFF_MULTIPLIER, 2)
+  );
+  const retryMaxDelayMs = Math.max(0, parseNumberValue(env?.AI_RETRY_MAX_DELAY_MS, 30000));
+  const retryEnableJitter =
+    env?.AI_RETRY_ENABLE_JITTER !== undefined
+      ? parseBooleanFlag(env.AI_RETRY_ENABLE_JITTER, false)
+      : false;
+  const explicitJitterMs = Math.max(0, parseNumberValue(env?.AI_RETRY_JITTER_MS, 0));
+
+  const computeRetryDelay = (attempt) => {
+    const exponential = retryBaseDelayMs * retryBackoffMultiplier ** attempt;
+    let jitter = 0;
+    if (retryEnableJitter) {
+      jitter =
+        explicitJitterMs > 0
+          ? explicitJitterMs
+          : retryBaseDelayMs > 0
+            ? Math.floor(Math.random() * Math.min(250, retryBaseDelayMs))
+            : 0;
+    } else if (explicitJitterMs > 0) {
+      jitter = explicitJitterMs;
+    }
+    const rawDelay = exponential + jitter;
+    return retryMaxDelayMs > 0 ? Math.min(rawDelay, retryMaxDelayMs) : rawDelay;
+  };
 
   // Parse model list
   const models = parseModels(AI_MODELS);
@@ -87,8 +178,14 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
   const orderedModels = resolveModelOrder(models, env);
 
   if (!AI_API_KEY || !AI_API_URL || orderedModels.length === 0) {
-    throw new Error(MSG.AI.CONFIG_MISSING);
+    const missingErr = new Error(MSG.AI.CONFIG_MISSING);
+    missingErr.code = 'AI_CONFIG_MISSING';
+    throw missingErr;
   }
+
+  const cleanApiUrl = String(AI_API_URL).trim().replace(/\/+$/, '');
+  // SSRF 防护：携带 API Key 发起任何出站请求前校验外部 URL 安全性
+  assertSafeExternalUrl(cleanApiUrl);
 
   // 递归深度保护：防止无限模型切换
   if (_depth >= orderedModels.length) {
@@ -107,7 +204,6 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
   }
 
   const currentModel = orderedModels[activeIndex];
-  const cleanApiUrl = AI_API_URL.replace(/\/+$/, '');
   let retryCount = 0;
 
   // Execute request
@@ -130,6 +226,17 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
           signal,
         });
 
+        // 拦截 3xx 重定向（配合 redirect: 'manual' 阻止经重定向跳往内网）
+        if (response.status >= 300 && response.status < 400) {
+          await cancelResponseBody(response);
+          throw createUpstreamError({
+            status: response.status,
+            model: currentModel,
+            code: 'AI_REDIRECT_BLOCKED',
+            message: `AI API redirect blocked (${response.status}) [model:${currentModel}]`,
+          });
+        }
+
         // Check if response is retryable error (5xx, 429)
         if (!response.ok) {
           const status = response.status;
@@ -140,11 +247,12 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
           if (status === 429) {
             const nextIndex = getNextAvailableModelIndex(orderedModels, activeIndex);
             if (nextIndex === -1 && attempt < retryAttempts) {
+              await cancelResponseBody(response);
               if (!encounteredRateLimit) {
                 markModelRateLimited(currentModel);
                 encounteredRateLimit = true;
               }
-              const delay = retryBaseDelayMs * 2 ** attempt + retryJitterMs;
+              const delay = computeRetryDelay(attempt);
               retryCount += 1;
               await sleep(delay, signal);
               attempt += 1;
@@ -153,7 +261,8 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
           }
 
           if (retryableStatuses.has(status) && attempt < retryAttempts) {
-            const delay = retryBaseDelayMs * 2 ** attempt + retryJitterMs;
+            await cancelResponseBody(response);
+            const delay = computeRetryDelay(attempt);
             retryCount += 1;
             await sleep(delay, signal);
             attempt += 1;
@@ -168,13 +277,17 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
           throw createStructuredAbortError(signal.reason || 'aborted');
         }
 
+        if (error?.code === 'AI_REDIRECT_BLOCKED') {
+          throw error;
+        }
+
         const classification = classifyAIError(error);
         if (!classification.retryable || attempt >= retryAttempts) {
           throw error;
         }
 
         // Calculate backoff delay
-        const delay = retryBaseDelayMs * 2 ** attempt + retryJitterMs;
+        const delay = computeRetryDelay(attempt);
         retryCount += 1;
 
         // Wait with abort support
@@ -200,6 +313,7 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
     markModelRateLimited(currentModel);
     const nextIndex = getNextAvailableModelIndex(orderedModels, activeIndex);
     if (nextIndex !== -1) {
+      await cancelResponseBody(response);
       // Check abort before model switch
       throwIfAborted(signal);
 
@@ -228,6 +342,7 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
     }
     const nextIndex = getNextAvailableModelIndex(orderedModels, activeIndex);
     if (nextIndex !== -1) {
+      await cancelResponseBody(response);
       // Check abort before model switch
       throwIfAborted(signal);
 
@@ -245,14 +360,40 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
       };
     }
 
-    const errorBody = await response.text();
-    throw new Error(`AI API error (429) [model:${currentModel}]: ${errorBody}`);
+    const errorBody = await response.text().catch(() => '');
+    console.error(
+      '[AI] Upstream 429 error:',
+      serializeLogSafe({
+        payload: { model: currentModel, status: 429, body: errorBody },
+        maxLength: 600,
+      }).serialized
+    );
+    throw createUpstreamError({
+      status: 429,
+      model: currentModel,
+      code: 'AI_UPSTREAM_RATE_LIMITED',
+      message: `AI API error (429) [model:${currentModel}]`,
+    });
   }
 
   // Non-OK response
   if (!response.ok) {
-    const errorBody = await response.text();
-    throw new Error(`AI API error (${response.status}) [model:${currentModel}]: ${errorBody}`);
+    const errorBody = await response.text().catch(() => '');
+    const imageErrorKind = classifyUpstreamImageError(response.status, errorBody);
+    console.error(
+      '[AI] Upstream API error:',
+      serializeLogSafe({
+        payload: { model: currentModel, status: response.status, body: errorBody },
+        maxLength: 600,
+      }).serialized
+    );
+    throw createUpstreamError({
+      status: response.status,
+      model: currentModel,
+      code: response.status === 400 ? 'AI_UPSTREAM_BAD_REQUEST' : 'AI_UPSTREAM_ERROR',
+      message: `AI API error (${response.status}) [model:${currentModel}]`,
+      imageErrorKind,
+    });
   }
 
   return {

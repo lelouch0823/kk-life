@@ -25,8 +25,8 @@ export function sanitizeAuditData(input) {
 
 function inferSourceApp(c) {
   const user = c?.get?.('user');
-  if (user?.type === 'sales') return 'sales-web';
-  if (user?.type === 'admin' || user?.role === 'admin') return 'admin-web';
+  if (user?.type === 'salesperson' || user?.type === 'sales') return 'sales-web';
+  if (user?.type === 'admin' || user?.type === 'user' || user?.role === 'admin') return 'admin-web';
   return 'unknown';
 }
 

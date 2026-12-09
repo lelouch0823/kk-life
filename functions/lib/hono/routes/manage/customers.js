@@ -1,6 +1,5 @@
 import { Hono } from 'hono';
-import { chunkArray } from '../../../../lib/db/batch.js';
-import { D1_MAX_IN_CLAUSE_SIZE } from '../../../../api/utils/constants.js';
+import { chunkArray, executeBatchChunks } from '../../../../lib/db/batch.js';
 import { zValidator } from '@hono/zod-validator';
 import { CustomerRepository } from '../../../../repositories/CustomerRepository.js';
 import { MSG } from '../../../../_shared/utils.js';
@@ -29,6 +28,12 @@ import {
 } from '../../schemas/customer.js';
 
 const app = new Hono();
+// D1 单条 SQL 绑定参数硬上限为 100：单列 IN 控制 <= 90，双列 VALUES (?, ?) 控制 <= 45（90 参数）
+const SAFE_D1_IN_CHUNK_SIZE = 90;
+const SAFE_D1_PAIR_CHUNK_SIZE = 45;
+// 对齐 CustomerRepository.list 的 maxLimit = 100，避免首轮 results.length < PAGE_LIMIT 提前终止分页
+const CUSTOMER_EXPORT_PAGE_LIMIT = 100;
+const CUSTOMER_EXPORT_MAX_PAGES = 1000;
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -135,7 +140,7 @@ app.post('/batch/tags', zValidator('json', BatchTagsSchema), async (c) => {
   }
 
   if (statements.length > 0) {
-    await env.DB.batch(statements);
+    await executeBatchChunks(env.DB, statements);
     successCount = statements.length;
   }
 
@@ -231,17 +236,25 @@ app.get('/export', async (c) => {
 
   try {
     const repo = new CustomerRepository(env.DB);
-    const PAGE_LIMIT = 500;
     let page = 1;
     let allCustomers = [];
 
-    // 分页加载全部客户
+    // 分页加载全部客户（与 CustomerRepository.list maxLimit=100 对齐）
     while (true) {
-      const { results } = await repo.list({ page, limit: PAGE_LIMIT, search });
+      const { results, pages } = await repo.list({
+        page,
+        limit: CUSTOMER_EXPORT_PAGE_LIMIT,
+        search,
+      });
       allCustomers.push(...results);
-      if (results.length < PAGE_LIMIT) break;
+      if (
+        results.length < CUSTOMER_EXPORT_PAGE_LIMIT ||
+        (Number.isFinite(pages) && pages > 0 && page >= pages)
+      ) {
+        break;
+      }
       page += 1;
-      if (page > 200) break; // 安全上限 100000 条
+      if (page > CUSTOMER_EXPORT_MAX_PAGES) break; // 安全上限 100000 条
     }
 
     // 批量获取 RFM 分段
@@ -294,14 +307,28 @@ app.get('/export', async (c) => {
     const filename = `customers_${date}`;
 
     if (format === 'xlsx') {
-      const XLSX = await import('xlsx');
-      const header = columns.map((col) => col.label);
-      const dataRows = rows.map((row) => columns.map((col) => row[col.key]));
-      const ws = XLSX.utils.aoa_to_sheet([header, ...dataRows]);
-      ws['!cols'] = columns.map((col) => ({ wch: Math.max(col.label.length * 2, 12) }));
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, '客户数据');
-      const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+      const { default: writeXlsxFile } = await import('write-excel-file/universal-single-thread');
+      const headerRow = columns.map((col) => ({
+        value: col.label,
+        type: String,
+        fontWeight: 'bold',
+        backgroundColor: '#E2E8F0',
+        textColor: '#0F172A',
+      }));
+      const dataRows = rows.map((row) =>
+        columns.map((col) => {
+          const val = row[col.key];
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            return { value: val, type: Number };
+          }
+          return { value: val === null || val === undefined ? '' : String(val), type: String };
+        })
+      );
+      const buffer = await writeXlsxFile([headerRow, ...dataRows], {
+        sheet: '客户数据',
+        columns: columns.map((col) => ({ width: Math.max(col.label.length * 2, 12) })),
+        stickyRowsCount: 1,
+      }).toArrayBuffer();
 
       return new Response(buffer, {
         headers: {
@@ -338,7 +365,6 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
   const user = c.get('user');
   const { rows } = c.req.valid('json');
 
-  const repo = new CustomerRepository(env.DB);
   const now = Date.now();
   let imported = 0;
   let skipped = 0;
@@ -350,8 +376,12 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
   const nameCompanyPairs = [
     ...new Set(
       rows
-        .filter((row) => row.name && row.company)
-        .map((row) => `${row.name}\u0000${row.company}`)
+        .map((row) => ({
+          name: String(row.name || '').trim(),
+          company: String(row.company || '').trim(),
+        }))
+        .filter((pair) => pair.name && pair.company)
+        .map((pair) => `${pair.name}\u0000${pair.company}`)
     ),
   ].map((combined) => {
     const [name, company] = combined.split('\u0000');
@@ -359,7 +389,7 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
   });
 
   const duplicatePhoneSet = new Set();
-  for (const phoneChunk of chunkArray(phones, D1_MAX_IN_CLAUSE_SIZE)) {
+  for (const phoneChunk of chunkArray(phones, SAFE_D1_IN_CHUNK_SIZE)) {
     if (phoneChunk.length === 0) continue;
     const placeholders = phoneChunk.map(() => '?').join(',');
     const { results } = await env.DB.prepare(
@@ -371,9 +401,10 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
   }
 
   const duplicatePairSet = new Set();
-  for (const pairChunk of chunkArray(nameCompanyPairs, D1_MAX_IN_CLAUSE_SIZE)) {
+  for (const pairChunk of chunkArray(nameCompanyPairs, SAFE_D1_PAIR_CHUNK_SIZE)) {
     if (pairChunk.length === 0) continue;
     // SQLite 3.15+ 行值语法：(name, company) IN (VALUES (?, ?), (?, ?))
+    // 每对绑定 2 个参数，单块上限 45 对（90 参数）严守 D1 100 参数上限
     const { results } = await env.DB.prepare(
       `SELECT name, company FROM customers
        WHERE company != ""
@@ -382,23 +413,36 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
       .bind(...pairChunk.flatMap((pair) => [pair.name, pair.company]))
       .all();
     for (const row of results || []) {
-      duplicatePairSet.add(`${String(row.name)}\u0000${String(row.company)}`);
+      const existingName = String(row.name || '').trim();
+      const existingCompany = String(row.company || '').trim();
+      if (existingName && existingCompany) {
+        duplicatePairSet.add(`${existingName}\u0000${existingCompany}`);
+      }
     }
   }
 
   for (const row of rows) {
-    // 重复判定与旧逻辑一致：先按 phone，再按 name+company
+    // 重复判定覆盖库内既有记录与同批已接纳行：先按 phone，再按 name+company
     const phoneKey = String(row.phone || '').trim();
+    const nameKey = String(row.name || '').trim();
+    const companyKey = String(row.company || '').trim();
+    const pairKey = nameKey && companyKey ? `${nameKey}\u0000${companyKey}` : '';
+
     if (phoneKey && duplicatePhoneSet.has(phoneKey)) {
       skipped += 1;
       continue;
     }
-    if (row.name && row.company) {
-      const pairKey = `${row.name}\u0000${row.company}`;
-      if (duplicatePairSet.has(pairKey)) {
-        skipped += 1;
-        continue;
-      }
+    if (pairKey && duplicatePairSet.has(pairKey)) {
+      skipped += 1;
+      continue;
+    }
+
+    // 批内去重：登记本批已接纳行的唯一键，避免同批重复行冲突或重复插入
+    if (phoneKey) {
+      duplicatePhoneSet.add(phoneKey);
+    }
+    if (pairKey) {
+      duplicatePairSet.add(pairKey);
     }
 
     const id = crypto.randomUUID();

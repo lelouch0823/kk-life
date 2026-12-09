@@ -24,4 +24,33 @@ describe('ai data masking and log serialization', () => {
     expect(result.truncated).toBe(true);
     expect(String(result.serialized).length).toBeLessThanOrEqual(80);
   });
+
+  it('handles circular references and masks inline secrets in strings', () => {
+    const obj = {
+      note: 'Authorization: Bearer secret_token_12345678 and sk-abc1234567890 and api_key=mysecret999',
+    };
+    obj.self = obj;
+
+    const masked = maskSensitiveData(obj);
+    expect(masked.self).toBe('[Circular]');
+    expect(masked.note).not.toContain('secret_token_12345678');
+    expect(masked.note).not.toContain('sk-abc1234567890');
+    expect(masked.note).not.toContain('mysecret999');
+    expect(masked.note).toContain('[REDACTED]');
+  });
+
+  it('safely serializes undefined, circular objects, and BigInt values', () => {
+    expect(serializeLogSafe({ payload: undefined })).toEqual({
+      serialized: 'undefined',
+      truncated: false,
+    });
+
+    const circular = { count: 42n, token: 'secret-val' };
+    circular.loop = circular;
+    const out = serializeLogSafe({ payload: circular });
+    expect(out.serialized).toContain('"count":"42"');
+    expect(out.serialized).toContain('"[Circular]"');
+    expect(out.serialized).toContain('"[REDACTED]"');
+    expect(out.serialized).not.toContain('secret-val');
+  });
 });

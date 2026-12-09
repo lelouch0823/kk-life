@@ -13,7 +13,7 @@
 
 import { generateId, now, sha256Hex } from './id.js';
 import { MSG } from './messages.js';
-import { getBlobByHash, createBlob, incrementRefCount } from './blob-utils.js';
+import { getBlobByHash, createBlob, incrementRefCount, decrementRefCount } from './blob-utils.js';
 import { FileRepository } from '../../repositories/FileRepository.js';
 
 // ============================================================
@@ -269,6 +269,8 @@ export async function storeFile(env, file, options = {}) {
   // ── 4. CAS 秒传检测 ──
   let storageKey;
   let isInstantUpload = false;
+  let claimedBlobRef = false;
+  let uploadedFallbackKey = false;
 
   if (contentHash) {
     const existingBlob = await getBlobByHash(env, contentHash);
@@ -280,6 +282,7 @@ export async function storeFile(env, file, options = {}) {
       if (claimed) {
         storageKey = contentHash;
         isInstantUpload = true;
+        claimedBlobRef = true;
       }
     }
   }
@@ -297,34 +300,81 @@ export async function storeFile(env, file, options = {}) {
 
     // 创建 blob 记录（用于 CAS 引用计数）。C-R8（C-F9）：并发上传同一新内容
     // 时本请求的 createBlob 会输给对手（ON CONFLICT DO NOTHING）——对手行
-    // 的 ref_count=1 只含对手的文件，此处必须 increment 补上本次引用
+    // 的 ref_count=1 只含对手的文件，此处必须 increment 补上本次引用并校验返回值；
+    // 若在冲突与 increment 之间该 blob 被并发清理删除（含 R2 对象），必须重新落盘
+    // R2 并重新建行/认领，防止新建出指向已删 R2 对象的悬空文件记录。
     if (contentHash) {
       const inserted = await createBlob(env, contentHash, fileSize, mimeType);
-      if (!inserted) {
-        await incrementRefCount(env, contentHash);
+      if (inserted) {
+        claimedBlobRef = true;
+      } else {
+        const incremented = await incrementRefCount(env, contentHash);
+        if (incremented) {
+          claimedBlobRef = true;
+        } else {
+          await env.R2_BUCKET.put(storageKey, fileBuffer || file, {
+            httpMetadata: { contentType: mimeType },
+          });
+          const reinserted = await createBlob(env, contentHash, fileSize, mimeType);
+          if (reinserted) {
+            claimedBlobRef = true;
+          } else {
+            const reclaimed = await incrementRefCount(env, contentHash);
+            if (!reclaimed) {
+              throw new Error('Failed to claim CAS blob reference after retry');
+            }
+            claimedBlobRef = true;
+          }
+        }
       }
+    } else {
+      uploadedFallbackKey = true;
     }
   }
 
-  // ── 6. 保存数据库记录 ──
+  // ── 6. 保存数据库记录（失败时补偿回滚 blob 引用或清理独占 fallback 对象）──
   const fileId = generateId();
   const timestamp = now();
 
-  // 使用 FileRepository.create
-  await fileRepo.create({
-    id: fileId,
-    folderId: folderId,
-    name: fileName, // 使用可能重命名后的名称
-    originalName: file.name || fileName, // 原始名称
-    storageKey: storageKey,
-    size: fileSize,
-    mimeType: mimeType,
-    contentHash: contentHash,
-    originalHash: normalizedOriginalHash || contentHash,
-    createdBy: createdBy,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-  });
+  try {
+    await fileRepo.create({
+      id: fileId,
+      folderId: folderId,
+      name: fileName, // 使用可能重命名后的名称
+      originalName: file.name || fileName, // 原始名称
+      storageKey: storageKey,
+      size: fileSize,
+      mimeType: mimeType,
+      contentHash: contentHash,
+      originalHash: normalizedOriginalHash || contentHash,
+      createdBy: createdBy,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+  } catch (createErr) {
+    if (claimedBlobRef && contentHash) {
+      try {
+        await decrementRefCount(env, contentHash);
+      } catch (rollbackErr) {
+        console.warn(
+          '[storeFile] Failed to rollback blob ref_count after fileRepo.create failure:',
+          contentHash,
+          rollbackErr?.message || rollbackErr
+        );
+      }
+    } else if (uploadedFallbackKey && env.R2_BUCKET && storageKey) {
+      try {
+        await env.R2_BUCKET.delete(storageKey);
+      } catch (rollbackErr) {
+        console.warn(
+          '[storeFile] Failed to cleanup fallback R2 object after fileRepo.create failure:',
+          storageKey,
+          rollbackErr?.message || rollbackErr
+        );
+      }
+    }
+    throw createErr;
+  }
 
   return {
     id: fileId,

@@ -248,4 +248,55 @@ describe('InventoryService', () => {
       })
     ).rejects.toBeInstanceOf(BadRequestError);
   });
+
+  it('P1: applyBatch groups statements per mutation so no 5-statement negative mutation splits across D1 batches', async () => {
+    const batchSizes = [];
+    const db = {
+      batch: vi.fn(async (statements) => {
+        batchSizes.push(statements.length);
+        return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+      }),
+      prepare: vi.fn((sql) => ({
+        sql,
+        bind: vi.fn((...params) => ({ sql, params })),
+      })),
+    };
+    const productProjectionRefreshService = {
+      refreshByVariantIds: vi.fn(async () => []),
+    };
+    service = new InventoryService(db, variantRepo, { productProjectionRefreshService });
+
+    // 21 negative mutations × 5 statements each = 105 statements -> must flush at 100 and 5 (never splitting a mutation)
+    const mutations = Array.from({ length: 21 }, (_, idx) => ({
+      type: 'manual_adjustment',
+      variantId: `var-${idx + 1}`,
+      quantityDelta: -1,
+    }));
+
+    await service.applyBatch(mutations);
+    expect(batchSizes).toEqual([100, 5]);
+  });
+
+  it('P1: maps malformed json from stock changes() assertion to 409 ConflictError', async () => {
+    const db = {
+      batch: vi.fn(async () => {
+        throw new Error('D1_ERROR: malformed JSON');
+      }),
+      prepare: vi.fn((sql) => ({
+        sql,
+        bind: vi.fn((...params) => ({ sql, params })),
+      })),
+    };
+    service = new InventoryService(db, variantRepo, {
+      productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => []) },
+    });
+
+    await expect(
+      service.applyMutation({
+        type: 'order_shipment',
+        variantId: 'var-1',
+        quantityDelta: -5,
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
 });

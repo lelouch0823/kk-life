@@ -1,5 +1,6 @@
-/** FTS5 表存在性缓存（模块级，跨 Repository 共享） */
+/** FTS5 表存在性缓存（模块级，跨 Repository 共享；false 结果仅短 TTL 缓存，异常不缓存） */
 const ftsCache = new Map();
+const FTS_FALSE_CACHE_TTL_MS = 30_000;
 
 /**
  * 清除 FTS5 缓存（测试用）
@@ -15,17 +16,27 @@ export function clearFtsCache() {
  * @returns {Promise<boolean>}
  */
 export async function checkFtsTable(db, tableName) {
-  if (ftsCache.has(tableName)) return ftsCache.get(tableName);
+  const now = Date.now();
+  const cached = ftsCache.get(tableName);
+  if (cached) {
+    if (cached.exists || cached.expiresAt > now) {
+      return cached.exists;
+    }
+    ftsCache.delete(tableName);
+  }
   try {
     const row = await db
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
       .bind(tableName)
       .first();
     const exists = !!row;
-    ftsCache.set(tableName, exists);
+    ftsCache.set(tableName, {
+      exists,
+      expiresAt: exists ? Infinity : now + FTS_FALSE_CACHE_TTL_MS,
+    });
     return exists;
   } catch {
-    ftsCache.set(tableName, false);
+    // 瞬态 D1 异常不缓存为 false，避免永久降级
     return false;
   }
 }

@@ -206,4 +206,73 @@ describe('manage backup restore routes', () => {
       })
     );
   });
+
+  it('lists backups with backup_ prefix and pagination traversal', async () => {
+    const app = createApp();
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        objects: [
+          { key: 'backup_2026-04-17.json.gz', size: 100, uploaded: new Date('2026-04-17T00:00:00.000Z') },
+        ],
+        truncated: true,
+        cursor: 'cur-2',
+      })
+      .mockResolvedValueOnce({
+        objects: [
+          { key: 'backup_2026-04-18.json.gz', size: 256, uploaded: new Date('2026-04-18T00:00:00.000Z') },
+        ],
+        truncated: false,
+      });
+
+    const res = await app.request(
+      'http://localhost/api/manage/backups',
+      { method: 'GET' },
+      { R2_BACKUP_BUCKET: { list } },
+      { waitUntil: vi.fn() }
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(list).toHaveBeenNthCalledWith(1, { prefix: 'backup_' });
+    expect(list).toHaveBeenNthCalledWith(2, { prefix: 'backup_', cursor: 'cur-2' });
+    expect(body.data.map((item) => item.name)).toEqual([
+      'backup_2026-04-18.json.gz',
+      'backup_2026-04-17.json.gz',
+    ]);
+  });
+
+  it('rejects path traversal filenames on DELETE and restore validation routes', async () => {
+    const app = createApp();
+    const deleteSpy = vi.fn();
+    const headSpy = vi.fn();
+    const env = { R2_BACKUP_BUCKET: { delete: deleteSpy, head: headSpy } };
+
+    const deleteTraversal = await app.request(
+      'http://localhost/api/manage/backups/..%2Fsecret.txt',
+      { method: 'DELETE' },
+      env,
+      { waitUntil: vi.fn() }
+    );
+    expect(deleteTraversal.status).toBe(400);
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    const deleteDoubleDot = await app.request(
+      'http://localhost/api/manage/backups/backup..evil.gz',
+      { method: 'DELETE' },
+      env,
+      { waitUntil: vi.fn() }
+    );
+    expect(deleteDoubleDot.status).toBe(400);
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    const validateBad = await app.request(
+      'http://localhost/api/manage/backups/bad..name/validate',
+      { method: 'POST' },
+      env,
+      { waitUntil: vi.fn() }
+    );
+    expect(validateBad.status).toBe(400);
+    expect(headSpy).not.toHaveBeenCalled();
+  });
 });

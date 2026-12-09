@@ -1,4 +1,5 @@
 import { generateId } from '../api/utils/id.js';
+import { serializeLogSafe } from './log-safe-serializer.js';
 
 export function createAITelemetryWriter({ db } = {}) {
   return {
@@ -47,7 +48,9 @@ export function createAITelemetryWriter({ db } = {}) {
             span.requestId,
             span.spanType,
             span.status || null,
-            span.detail ? JSON.stringify(span.detail) : null,
+            span.detail
+              ? serializeLogSafe({ payload: span.detail, maxLength: 4000 }).serialized
+              : null,
             span.durationMs ?? null,
             Number(span.createdAt || Date.now())
           )
@@ -91,7 +94,10 @@ export function createAITelemetryWriter({ db } = {}) {
         if (spans?.length) await this.writeSpans(spans);
         if (usageDaily) await this.writeUsageDaily(usageDaily);
       } catch (error) {
-        console.error('[AI TelemetryWriter] Failed to write telemetry:', error);
+        console.error(
+          '[AI TelemetryWriter] Failed to write telemetry:',
+          serializeLogSafe({ payload: error, maxLength: 500 }).serialized
+        );
       }
     },
   };

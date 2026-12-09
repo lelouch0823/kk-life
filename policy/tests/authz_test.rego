@@ -59,6 +59,16 @@ test_direct_audit_export_permission if {
   }
 }
 
+# Manager 角色可以读取空间（与 spaces:manage 一致）
+test_manager_allow_spaces_read if {
+  authz.allow with input as {
+    "subject": {"role": "manager"},
+    "action": "spaces:read",
+    "resource": {"type": "api_route"},
+    "context": {"method": "GET"}
+  }
+}
+
 # Manager 角色可以读取 webhooks
 test_manager_allow_webhooks_read if {
   authz.allow with input as {

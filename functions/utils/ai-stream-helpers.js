@@ -1,33 +1,22 @@
-import { parseJsonObject } from '../api/utils/json.js';
+import { AI_TOOLS } from '../api/utils/ai-prompts.js';
 
 /**
  * AI Stream Helpers
  * ===================
  *
  * 流式响应处理的辅助函数，包括：
- * - SSE 事件发送
- * - 文本格式工具调用解析
- * - 工具调用处理
+ * - 流式内容门控器 (ContentGate)
+ * - 文本格式工具调用解析 (extractToolCallsFromText)
  */
 
-const DEFAULT_TOOL_NAMES = [
-  'searchVariants',
-  'getOrderStats',
-  'getRecentPendingOrders',
-  'getCustomerStats',
-  'getSpaceStats',
-  'getSalespersonStats',
-  'getFileStats',
-  'searchOrders',
-  'searchProducts',
-  'searchCustomers',
-  'getOrderDetail',
-  'getProductDetail',
-  'getVariantDetail',
-  'getCustomerDetail',
-  'getGoodsOverviewSummary',
-  'getGoodsOverviewList',
-];
+const EXTRA_KNOWN_TOOL_NAMES = ['getCustomerOrders', 'getPurchaseSuggestions'];
+
+const DEFAULT_TOOL_NAMES = Array.from(
+  new Set([
+    ...AI_TOOLS.map((tool) => tool?.function?.name).filter(Boolean),
+    ...EXTRA_KNOWN_TOOL_NAMES,
+  ])
+);
 
 const DEFAULT_DANGER_TAGS = [
   'tools',
@@ -323,68 +312,4 @@ export function extractToolCallsFromText(content) {
   }
 
   return { cleanText, toolCalls };
-}
-
-/**
- * 创建 SSE 事件发送器
- * @param {WritableStreamDefaultController} controller - 流控制器
- * @param {TextEncoder} encoder - 文本编码器
- * @returns {Function} sendSSE 函数
- */
-export function createSSESender(controller, encoder) {
-  return (event, data) => {
-    try {
-      controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-    } catch (e) {
-      console.error('[SSE] Failed to send event:', event, e.message);
-    }
-  };
-}
-
-/**
- * 处理工具调用的辅助函数
- * @param {Array} toolCalls - 累积的工具调用信息
- * @param {Function} executeTool - 工具执行函数
- * @param {Function} sendSSE - SSE 发送函数
- * @param {string} toolResultMsg - 工具结果提示消息
- * @param {string|null} fullContent - 助手消息的完整内容（可选）
- * @returns {Array} 要添加到 messages 的新消息
- */
-export async function processToolCalls(
-  toolCalls,
-  executeTool,
-  sendSSE,
-  toolResultMsg,
-  fullContent = null
-) {
-  const newMessages = [];
-
-  for (const tc of toolCalls) {
-    if (!tc.name) continue;
-
-    // 通知客户端工具执行状态
-    sendSSE('tool_call', { name: tc.name, status: 'started' });
-
-    // 执行工具
-    const args = parseJsonObject(tc.arguments, {});
-    const result = await executeTool(tc.name, args);
-
-    sendSSE('tool_result', { name: tc.name, summary: toolResultMsg });
-
-    // 构造消息
-    newMessages.push({
-      role: 'assistant',
-      content: fullContent || null,
-      tool_calls: [
-        { id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.arguments } },
-      ],
-    });
-    newMessages.push({
-      role: 'tool',
-      tool_call_id: tc.id,
-      content: JSON.stringify(result),
-    });
-  }
-
-  return newMessages;
 }

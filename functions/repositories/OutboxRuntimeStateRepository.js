@@ -1,13 +1,15 @@
 import { execute } from '../lib/db/query.js';
 
 export const DEFAULT_OUTBOX_RUNTIME_SCOPE = 'default';
+// 适配最多 4 轮投递（含外部 Webhook 10s 超时窗口），防止运行中轮询被误判租约过期双跑
+export const DEFAULT_OUTBOX_RUNTIME_LEASE_MS = 120_000;
 
 export class OutboxRuntimeStateRepository {
   constructor(db, deps = {}) {
     this.db = db;
     this.now = deps.now || (() => Date.now());
     this.scope = deps.scope || DEFAULT_OUTBOX_RUNTIME_SCOPE;
-    this.leaseMs = deps.leaseMs || 15_000;
+    this.leaseMs = deps.leaseMs || DEFAULT_OUTBOX_RUNTIME_LEASE_MS;
     this.minRunIntervalMs = deps.minRunIntervalMs || 1_000;
   }
 

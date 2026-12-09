@@ -13,14 +13,19 @@ export const CreateFolderSchema = z.object({
 });
 
 /**
- * 文件夹更新 Schema
+ * 文件夹更新 Schema（Zod v4 中 .partial() 不会剥离字段 .default()，需显式声明不含 default 的可选字段）
  */
-export const UpdateFolderSchema = CreateFolderSchema.partial().extend({
+export const UpdateFolderSchema = z.object({
+  name: z.string().min(1, MSG.FOLDER.NAME_REQUIRED).max(100, MSG.FOLDER.NAME_TOO_LONG).optional(),
+  parentId: z.string().optional().nullable(),
+  description: z.string().max(500).optional(),
+  isPublic: z.boolean().optional(),
+  password: z.string().min(4).max(50).optional().nullable(),
   shareExpiresAt: z.number().optional().nullable(),
   // C-R5（F-7）：仅接受 null（撤销分享时清除令牌）——下次重新开启分享会生成
   // 新令牌，旧链接持有者无法凭旧 URL 恢复访问；非 null 值拒绝（令牌不可自定义）
   shareToken: z
-    .literal(null, { errorMap: () => ({ message: '分享令牌不可自定义，只能撤销（null）' }) })
+    .literal(null, { error: () => '分享令牌不可自定义，只能撤销（null）' })
     .optional(),
 });
 

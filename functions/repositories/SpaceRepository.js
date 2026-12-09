@@ -30,6 +30,40 @@ export class SpaceRepository {
     _nonExpiredSpaceWhereClause(alias = 's') {
         return `(${alias}.expires_at IS NULL OR ${alias}.expires_at >= ?)`;
     }
+    _salespersonSafeSpaceColumnsSQL(alias = 's') {
+        return `
+          ${alias}.id,
+          ${alias}.parent_id,
+          ${alias}.name,
+          ${alias}.description,
+          ${alias}.template,
+          ${alias}.template_data,
+          ${alias}.cover_file_id,
+          ${alias}.share_token,
+          ${alias}.is_public,
+          ${alias}.expires_at,
+          ${alias}.view_count,
+          ${alias}.download_count,
+          ${alias}.sort_order,
+          ${alias}.share_mode,
+          ${alias}.product_id,
+          ${alias}.variant_id,
+          ${alias}.created_at,
+          ${alias}.updated_at,
+          CASE WHEN ${alias}.password IS NOT NULL AND ${alias}.password != '' THEN 1 ELSE 0 END as has_password
+        `;
+    }
+    _stripSensitiveSpaceFields(row) {
+        if (!row || typeof row !== 'object')
+            return row;
+        if (!('password' in row))
+            return row;
+        const { password, ...safeRow } = row;
+        return {
+            ...safeRow,
+            has_password: safeRow.has_password !== undefined ? safeRow.has_password : (password ? 1 : 0),
+        };
+    }
     _productProjectionSQL() {
         return `
           p.id as p_bound_id,
@@ -180,6 +214,7 @@ export class SpaceRepository {
         SELECT f.* FROM files f
         JOIN space_files sf ON f.id = sf.file_id
         WHERE sf.space_id = ?
+          AND (f.is_deleted IS NULL OR f.is_deleted = 0)
         ORDER BY sf.sort_order ASC, f.created_at DESC
       `)
             .bind(id)
@@ -206,7 +241,8 @@ export class SpaceRepository {
         COALESCE(SUM(f.size), 0) as total_size
       FROM files f
       JOIN space_files sf ON f.id = sf.file_id
-      WHERE sf.space_id = ?`)
+      WHERE sf.space_id = ?
+        AND (f.is_deleted IS NULL OR f.is_deleted = 0)`)
             .bind(id)
             .first();
         // 从 space_access_logs 表聚合真实访问数据 (使用 SOTA +8 hours 修正)
@@ -361,7 +397,7 @@ export class SpaceRepository {
         const now = Date.now();
         const { results } = await this.db
             .prepare(`
-        SELECT s.*,
+        SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
             COALESCE(sf_count.file_count, 0) as file_count,
             f.storage_key as cover_storage_key,
             ${this._productProjectionSQL()},
@@ -382,7 +418,7 @@ export class SpaceRepository {
       `)
             .bind(parentId, now, salespersonId)
             .all();
-        return results;
+        return (results || []).map((row) => this._stripSensitiveSpaceFields(row));
     }
     /**
      * 创建子空间
@@ -440,7 +476,7 @@ export class SpaceRepository {
     async findAllForSalesperson(salespersonId) {
         const now = Date.now();
         const { results } = await this.db.prepare(`
-            SELECT s.*,
+            SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
                 COALESCE(sf_count.file_count, 0) as file_count,
                 f.storage_key as cover_storage_key,
                 ${this._productProjectionSQL()},
@@ -459,7 +495,7 @@ export class SpaceRepository {
               )
             ORDER BY s.updated_at DESC
         `).bind(now, salespersonId).all();
-        return results;
+        return (results || []).map((row) => this._stripSensitiveSpaceFields(row));
     }
     /**
      * 获取销售员可见的空间详情
@@ -470,7 +506,7 @@ export class SpaceRepository {
     async findByIdForSalesperson(spaceId, salespersonId) {
         const now = Date.now();
         const space = await this.db.prepare(`
-            SELECT s.*,
+            SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
                 f.storage_key as cover_storage_key,
                 ${this._productProjectionSQL()},
                 ${this._variantImageProjectionSQL()}
@@ -494,6 +530,6 @@ export class SpaceRepository {
             WHERE sf.space_id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)
             ORDER BY sf.section, sf.sort_order ASC, f.created_at DESC
         `).bind(spaceId).all();
-        return { ...space, files };
+        return { ...this._stripSensitiveSpaceFields(space), files };
     }
 }

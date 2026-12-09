@@ -47,6 +47,27 @@ describe('ProfitRepository purchase-order item joins', () => {
       expect(sql).toContain('poi.order_line_id = ol.id');
       expect(sql).toContain('poi.order_line_id IS NULL');
       expect(sql).toContain('modern_poi.order_line_id = ol.id');
+      expect(sql).toContain('LIMIT ?');
     }
+  });
+
+  it('enforces default and max hard LIMIT caps on cross-order profit queries', async () => {
+    const repo = new ProfitRepository({});
+
+    await repo.findOrderLinesForProfit('order-1');
+    await repo.findOrderLinesForProfitSummary();
+    await repo.findOrderLinesForProfitSummary({ limit: 999999 });
+    await repo.findOrderLinesForProfitByProduct({ limit: 250 });
+    await repo.findOrderLinesForProfitTrend(1000, { limit: 120000 });
+
+    // 单订单查询保持 params 不变并带硬上限
+    expect(mocks.query.mock.calls[0][1]).toContain('LIMIT 5000');
+    expect(mocks.query.mock.calls[0][2]).toEqual(['order-1']);
+
+    // 跨订单统计查询默认上限 10000、硬顶 50000
+    expect(mocks.query.mock.calls[1][2]).toEqual([10000]);
+    expect(mocks.query.mock.calls[2][2]).toEqual([50000]);
+    expect(mocks.query.mock.calls[3][2]).toEqual([250]);
+    expect(mocks.query.mock.calls[4][2]).toEqual([1000, 50000]);
   });
 });

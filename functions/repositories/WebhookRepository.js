@@ -2,6 +2,9 @@ import { parseJsonArray, parseJsonObject } from '../api/utils/json.js';
 import { generatePrefixedId } from '../_shared/utils.js';
 import { inClause } from '../api/utils/sql.js';
 
+// D1 单条 SQL 绑定参数硬上限为 100；本查询无固定参数，按 90 逐块独立查询留足安全余量
+const DELIVERY_STATE_QUERY_CHUNK_SIZE = 90;
+
 function rowToWebhook(row, { includeSecret = false } = {}) {
   if (!row) return null;
 
@@ -280,29 +283,32 @@ export class WebhookRepository {
       return new Map();
     }
 
-    const { results } = await this.db
-      .prepare(
-        `SELECT
-           delivery_key,
-           MAX(CASE WHEN success = 1 THEN 1 ELSE 0 END) AS has_success,
-           MAX(attempt_number) AS latest_attempt_number
-         FROM webhook_logs
-         WHERE delivery_key IN ${inClause(keys)}
-         GROUP BY delivery_key`
-      )
-      .bind(...keys)
-      .all();
+    const states = new Map();
+    for (let start = 0; start < keys.length; start += DELIVERY_STATE_QUERY_CHUNK_SIZE) {
+      const chunk = keys.slice(start, start + DELIVERY_STATE_QUERY_CHUNK_SIZE);
+      const { results } = await this.db
+        .prepare(
+          `SELECT
+             delivery_key,
+             MAX(CASE WHEN success = 1 THEN 1 ELSE 0 END) AS has_success,
+             MAX(attempt_number) AS latest_attempt_number
+           FROM webhook_logs
+           WHERE delivery_key IN ${inClause(chunk)}
+           GROUP BY delivery_key`
+        )
+        .bind(...chunk)
+        .all();
 
-    return new Map(
-      (results || []).map((row) => [
-        row.delivery_key,
-        {
+      for (const row of results || []) {
+        states.set(row.delivery_key, {
           deliveryKey: row.delivery_key,
           hasSuccess: Boolean(row.has_success),
           latestAttemptNumber: Number(row.latest_attempt_number || 0),
-        },
-      ])
-    );
+        });
+      }
+    }
+
+    return states;
   }
 }
 

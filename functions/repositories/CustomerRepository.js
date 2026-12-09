@@ -5,8 +5,10 @@ import { buildSetClause } from '../api/utils/sql.js';
 import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { isUniqueConstraintError } from '../lib/db/errors.js';
-import { D1_MAX_IN_CLAUSE_SIZE, MS_PER_DAY } from '../api/utils/constants.js';
+import { MS_PER_DAY } from '../api/utils/constants.js';
 import { chunkArray } from '../lib/db/batch.js';
+
+const SAFE_D1_IN_CHUNK_SIZE = 90;
 /**
  * 客户仓库
  * 处理客户的 CRUD 和数据转换
@@ -40,7 +42,7 @@ export class CustomerRepository {
             return [];
         // D1 绑定参数上限为 100，超过必须分块查询（批量导出接口允许上万个 id）
         const results = [];
-        for (const idChunk of chunkArray(ids, D1_MAX_IN_CLAUSE_SIZE)) {
+        for (const idChunk of chunkArray(ids, SAFE_D1_IN_CHUNK_SIZE)) {
             const placeholders = idChunk.map(() => '?').join(',');
             const { results: chunkResults } = await this.db
                 .prepare(`SELECT * FROM customers WHERE id IN (${placeholders})`)
@@ -336,7 +338,7 @@ export class CustomerRepository {
             return new Map();
         // 分块查询，避免超出 D1 绑定参数上限（导出路径会传入全量客户 id）
         const results = [];
-        for (const idChunk of chunkArray(ids, D1_MAX_IN_CLAUSE_SIZE)) {
+        for (const idChunk of chunkArray(ids, SAFE_D1_IN_CHUNK_SIZE)) {
             const placeholders = idChunk.map(() => '?').join(',');
             const { results: chunkResults } = await this.db
                 .prepare(`

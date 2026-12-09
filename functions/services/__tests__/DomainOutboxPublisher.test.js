@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { DomainOutboxPublisher } from '../DomainOutboxPublisher.js';
+import { DomainOutboxPublisher, publishAndSchedulePoll } from '../DomainOutboxPublisher.js';
 
 describe('DomainOutboxPublisher', () => {
   it('chunks large outbox publish batches into D1-safe sizes', async () => {
@@ -107,5 +107,100 @@ describe('DomainOutboxPublisher', () => {
     // Last pair targets uuid-51
     expect(rollbackStatements[98].params).toEqual(['uuid-51']);
     expect(rollbackStatements[99].params).toEqual(['uuid-51']);
+  });
+
+  it('includes sequence_in_command in default idempotency_key to prevent same-command same-aggregate collisions', async () => {
+    const uuid = vi.fn();
+    let seq = 0;
+    uuid.mockImplementation(() => `uuid-${++seq}`);
+    const db = {
+      prepare: vi.fn((sql) => {
+        const statement = {
+          sql,
+          bind: vi.fn((...params) => {
+            statement.params = params;
+            return statement;
+          }),
+        };
+        return statement;
+      }),
+      batch: vi.fn(async (statements = []) => statements.map(() => ({ meta: { changes: 1 } }))),
+    };
+    const publisher = new DomainOutboxPublisher(db, {
+      uuid,
+      now: () => 1710000000000,
+    });
+
+    const published = await publisher.publish(
+      [
+        {
+          event_type: 'order_line_fulfillment_updated',
+          aggregate_type: 'order',
+          aggregate_id: 'order-1',
+          payload: { order_line_id: 'line-1' },
+        },
+        {
+          event_type: 'order_line_fulfillment_updated',
+          aggregate_type: 'order',
+          aggregate_id: 'order-1',
+          payload: { order_line_id: 'line-2' },
+        },
+        {
+          event_type: 'order_line_fulfillment_updated',
+          aggregate_type: 'order',
+          aggregate_id: 'order-1',
+          idempotency_key: 'custom-explicit-key',
+          payload: { order_line_id: 'line-3' },
+        },
+      ],
+      { commandId: 'cmd-multi' }
+    );
+
+    expect(published[0].idempotency_key).toBe('cmd-multi:order_line_fulfillment_updated:order-1:1');
+    expect(published[1].idempotency_key).toBe('cmd-multi:order_line_fulfillment_updated:order-1:2');
+    expect(published[0].idempotency_key).not.toBe(published[1].idempotency_key);
+    expect(published[2].idempotency_key).toBe('custom-explicit-key');
+  });
+
+  it('publishAndSchedulePoll tolerates throwing executionCtx getters in non-Workers environments', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const db = {
+      prepare: vi.fn((sql) => {
+        const statement = {
+          sql,
+          bind: vi.fn((...params) => {
+            statement.params = params;
+            return statement;
+          }),
+        };
+        return statement;
+      }),
+      batch: vi.fn(async (statements = []) => statements.map(() => ({ meta: { changes: 1 } }))),
+    };
+    const c = {
+      env: { DB: db },
+      req: { url: 'https://kk.example.com/api/manage/orders' },
+      get executionCtx() {
+        throw new Error('This context has no ExecutionContext');
+      },
+    };
+
+    try {
+      const published = await publishAndSchedulePoll(c, {
+        events: [
+          {
+            event_type: 'customer_created',
+            aggregate_type: 'customer',
+            aggregate_id: 'cust-1',
+            payload: { customer_id: 'cust-1' },
+          },
+        ],
+        commandId: 'cmd-safe-waituntil',
+      });
+
+      expect(published).toHaveLength(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

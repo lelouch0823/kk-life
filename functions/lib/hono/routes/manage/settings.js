@@ -36,6 +36,74 @@ export const auditRouteDeclarations = declareAuditRoutes([
 ]);
 app.use('*', requirePermission('admin:full'));
 
+const MASKED_SECRET_PLACEHOLDER = '********';
+const SENSITIVE_SETTING_KEY_PATTERN =
+  /(?:^|_)(?:api_?key|secret|token|password|private_?key|credential)$/i;
+
+function isSensitiveSettingKey(key) {
+  return SENSITIVE_SETTING_KEY_PATTERN.test(String(key || '').trim());
+}
+
+function isAiApiUrlKey(key) {
+  return String(key || '').trim().toUpperCase() === 'AI_API_URL';
+}
+
+function assertSafeAiApiUrlIfApplicable(key, value) {
+  if (!isAiApiUrlKey(key)) return;
+  const normalized = normalizeApiBaseUrl(value);
+  if (normalized) {
+    assertSafeExternalUrl(normalized);
+  }
+}
+
+function sanitizeGroupedSettings(grouped) {
+  if (!grouped || typeof grouped !== 'object') return grouped;
+  const sanitized = {};
+  for (const [category, entries] of Object.entries(grouped)) {
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+      sanitized[category] = entries;
+      continue;
+    }
+    const nextCategory = {};
+    let categoryHasSensitiveKey = false;
+    let categoryHasSecret = false;
+    for (const [key, value] of Object.entries(entries)) {
+      if (isSensitiveSettingKey(key)) {
+        categoryHasSensitiveKey = true;
+        const hasValue = Boolean(String(value ?? '').trim());
+        if (hasValue) categoryHasSecret = true;
+        nextCategory[key] = hasValue ? MASKED_SECRET_PLACEHOLDER : '';
+      } else {
+        nextCategory[key] = value;
+      }
+    }
+    if (categoryHasSensitiveKey) {
+      nextCategory.hasSecret = categoryHasSecret;
+    }
+    sanitized[category] = nextCategory;
+  }
+  return sanitized;
+}
+
+async function resolveEffectiveAiApiKey(c, submittedApiKey) {
+  const trimmed = String(submittedApiKey || '').trim();
+  if (trimmed && trimmed !== MASKED_SECRET_PLACEHOLDER) {
+    return trimmed;
+  }
+  if (trimmed === MASKED_SECRET_PLACEHOLDER) {
+    try {
+      const repo = new SettingsRepository(c.env.DB);
+      const grouped = await repo.getAllGrouped();
+      const storedKey = String(grouped?.ai?.AI_API_KEY || '').trim();
+      if (storedKey) return storedKey;
+    } catch {
+      // 回退到环境变量
+    }
+    return String(c.env?.AI_API_KEY || '').trim();
+  }
+  return '';
+}
+
 function setSettingsNoStoreHeaders(c) {
   c.header('Cache-Control', 'private, no-store, max-age=0');
   c.header('Vary', 'Authorization, Cookie');
@@ -102,13 +170,13 @@ const extractModelIds = (payload) => {
   return [];
 };
 
-// 获取所有设置
+// 获取所有设置（敏感凭据统一脱敏，仅返回掩码与 hasSecret 标记）
 app.get('/', async (c) => {
   setSettingsNoStoreHeaders(c);
   const repo = new SettingsRepository(c.env.DB);
   const grouped = await repo.getAllGrouped();
 
-  // 如果数据库为空，尝试从环境变量读取默认值
+  // 如果数据库为空，尝试从环境变量读取默认值（同样脱敏）
   if (!grouped) {
     const aiDefaults = {
       ai: {
@@ -119,18 +187,28 @@ app.get('/', async (c) => {
         AI_MODEL_HEALTH_WINDOW: c.env.AI_MODEL_HEALTH_WINDOW || '20',
       },
     };
-    return c.json({ success: true, data: aiDefaults });
+    return c.json({ success: true, data: sanitizeGroupedSettings(aiDefaults) });
   }
 
-  return c.json({ success: true, data: grouped });
+  return c.json({ success: true, data: sanitizeGroupedSettings(grouped) });
 });
 
 // 批量更新或创建设置
 app.post('/batch', zValidator('json', BatchSettingsSchema), async (c) => {
   const { settings } = c.req.valid('json');
 
+  const effectiveSettings = [];
+  for (const item of settings) {
+    assertSafeAiApiUrlIfApplicable(item.key, item.value);
+    if (isSensitiveSettingKey(item.key) && String(item.value || '').trim() === MASKED_SECRET_PLACEHOLDER) {
+      // 前端未修改脱敏占位符时跳过覆写，保留已持久化的真实密钥
+      continue;
+    }
+    effectiveSettings.push(item);
+  }
+
   const repo = new SettingsRepository(c.env.DB);
-  const count = await repo.batchUpsert(settings);
+  const count = effectiveSettings.length > 0 ? await repo.batchUpsert(effectiveSettings) : 0;
   scheduleAuditEvent(c, {
     domain: 'settings',
     action: 'settings.batch_upsert',
@@ -138,7 +216,7 @@ app.post('/batch', zValidator('json', BatchSettingsSchema), async (c) => {
     severity: 'high',
     targetType: 'setting',
     summary: `Updated ${count} settings`,
-    metadata: { count, keys: settings.map((item) => item?.key).filter(Boolean) },
+    metadata: { count, keys: effectiveSettings.map((item) => item?.key).filter(Boolean) },
   });
 
   return c.json({ success: true, data: { count } });
@@ -149,8 +227,16 @@ app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
   const key = c.req.param('key');
   const { value, category, description } = c.req.valid('json');
 
-  const repo = new SettingsRepository(c.env.DB);
-  await repo.upsert(key, { value, category, description });
+  assertSafeAiApiUrlIfApplicable(key, value);
+
+  const isSensitive = isSensitiveSettingKey(key);
+  const isUnchangedPlaceholder =
+    isSensitive && String(value || '').trim() === MASKED_SECRET_PLACEHOLDER;
+
+  if (!isUnchangedPlaceholder) {
+    const repo = new SettingsRepository(c.env.DB);
+    await repo.upsert(key, { value, category, description });
+  }
   scheduleAuditEvent(c, {
     domain: 'settings',
     action: 'settings.update',
@@ -163,13 +249,27 @@ app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
     metadata: { category, description },
   });
 
-  return c.json({ success: true, data: { key, value } });
+  const hasSecretValue = Boolean(String(value ?? '').trim());
+  const safeResponseValue = isSensitive
+    ? hasSecretValue
+      ? MASKED_SECRET_PLACEHOLDER
+      : ''
+    : value;
+
+  return c.json({
+    success: true,
+    data: {
+      key,
+      value: safeResponseValue,
+      ...(isSensitive ? { hasSecret: hasSecretValue } : {}),
+    },
+  });
 });
 
 app.post('/ai/models', zValidator('json', AiModelSchema), async (c) => {
   const body = c.req.valid('json');
   const apiUrl = normalizeApiBaseUrl(body.apiUrl);
-  const apiKey = String(body.apiKey || '').trim();
+  const apiKey = await resolveEffectiveAiApiKey(c, body.apiKey);
   ensureRequiredAiConfig({ apiUrl, apiKey });
   assertSafeExternalUrl(apiUrl);
 
@@ -194,7 +294,7 @@ app.post('/ai/models', zValidator('json', AiModelSchema), async (c) => {
 app.post('/ai/test', zValidator('json', AiTestSchema), async (c) => {
   const body = c.req.valid('json');
   const apiUrl = normalizeApiBaseUrl(body.apiUrl);
-  const apiKey = String(body.apiKey || '').trim();
+  const apiKey = await resolveEffectiveAiApiKey(c, body.apiKey);
   const model = String(body.model || '').trim();
   ensureRequiredAiConfig({ apiUrl, apiKey });
   assertSafeExternalUrl(apiUrl);

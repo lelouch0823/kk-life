@@ -10,12 +10,15 @@
 
 import { success, error } from '../utils/response.js';
 import { isCronAuthorized } from '../utils/cron-auth.js';
-import { D1_CHUNK_SIZE } from '../utils/constants.js';
 import { chunkArray } from '../../lib/db/batch.js';
 import { VariantDemandProjectionRefreshService } from '../../services/VariantDemandProjectionRefreshService.js';
 import { VariantSnapshotProjectionRefreshService } from '../../services/VariantSnapshotProjectionRefreshService.js';
 import { ProductProjectionRefreshService } from '../../services/ProductProjectionRefreshService.js';
 import { SystemStatsProjectionRefreshService } from '../../services/SystemStatsProjectionRefreshService.js';
+
+// D1 单条 SQL 绑定参数硬上限为 100；部分投影刷新语句含固定参数（如 timestamp），
+// 控制单批 <= 90 避免 1 + 100 = 101 溢出崩溃
+const D1_CHUNK_SIZE = 90;
 
 export async function onRequest(context) {
   const { env, request } = context;

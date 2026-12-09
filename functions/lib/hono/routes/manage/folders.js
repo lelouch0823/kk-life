@@ -20,6 +20,7 @@ import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
 import { encodeSharePasswordForStorage } from '../../../../api/utils/id.js';
+import { storeFile } from '../../../../api/utils/file-utils.js';
 import {
   CreateFolderSchema,
   UpdateFolderSchema,
@@ -71,12 +72,31 @@ export const auditRouteDeclarations = declareAuditRoutes([
 ]);
 app.use('*', requirePermission('folders:read'));
 
+/**
+ * 文件夹响应白名单投影：严禁透传 password 列，仅返 hasPassword
+ */
 function toFolderListItem(folder) {
   return {
-    ...folder,
+    id: folder.id,
+    name: folder.name,
+    description: folder.description,
+    parent_id: folder.parent_id,
+    parentId: folder.parent_id,
+    share_token: folder.share_token,
+    shareToken: folder.share_token,
+    share_expires_at: folder.share_expires_at,
+    shareExpiresAt: folder.share_expires_at,
+    is_public: folder.is_public,
     isPublic: Boolean(folder.is_public),
+    is_system: folder.is_system,
+    isSystem: Boolean(folder.is_system),
+    hasPassword: Boolean(folder.password),
+    created_at: folder.created_at,
+    updated_at: folder.updated_at,
     createdAt: folder.created_at,
     updatedAt: folder.updated_at,
+    subfolder_count: folder.subfolder_count,
+    file_count: folder.file_count,
     subfolderCount: folder.subfolder_count,
     fileCount: folder.file_count,
   };
@@ -343,8 +363,7 @@ app.put(
     return c.json({
       success: true,
       data: {
-        ...updated,
-        isPublic: Boolean(updated.is_public),
+        ...toFolderListItem(updated),
         shareUrl: getShareUrl(updated.share_token),
       },
     });
@@ -448,8 +467,6 @@ app.put(
     });
   }
 );
-
-import { storeFile } from '../../../../api/utils/file-utils.js';
 
 /**
  * POST /api/manage/folders/:id/upload - 上传文件到文件夹

@@ -20,6 +20,12 @@ import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 
 const app = new Hono();
+function createSalespersonRepository(env) {
+  return new SalespersonRepository(env.DB, {
+    passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
+    legacyPasswordPepper: env.JWT_SECRET,
+  });
+}
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -73,7 +79,7 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', SalesLoginSchema
     return handleLoginFailure(c, username);
   }
 
-  const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+  const repo = createSalespersonRepository(env);
   const passwordMatches = await repo.verifyAndMigratePassword(
     salesperson.id,
     password,
@@ -140,7 +146,7 @@ app.post(
       }
       throw err;
     }
-    const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+    const repo = createSalespersonRepository(env);
     const salesperson = await repo.findByWechatOpenid(openid);
 
     if (!salesperson) {
@@ -196,7 +202,7 @@ app.post(
     const lockoutRes = await checkAndRespondLockout(c, accessToken);
     if (lockoutRes) return lockoutRes;
 
-    const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+    const repo = createSalespersonRepository(env);
     const salesperson = await requireEntity(
       repo.findByToken(accessToken),
       () => new NotFoundError(MSG.SALESPERSON.NOT_FOUND)

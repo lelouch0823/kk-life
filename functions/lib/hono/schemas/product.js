@@ -24,7 +24,7 @@ const ProductVariantSchema = z
     stock_quantity: z.number().int().nonnegative().optional(),
     alert_threshold: z.number().int().nonnegative().optional(),
     status: z.enum(['active', 'archived']).optional(),
-    options_values: z.record(z.string()).optional(),
+    options_values: z.record(z.string(), z.string()).optional(),
     image_id: z.string().nullable().optional(),
     images: z.array(VariantImageSchema).optional(),
     barcode: z.string().nullable().optional(),
@@ -76,7 +76,7 @@ export const CreateProductSchema = z
     currency: z.string().optional(),
     description: z.string().optional(),
     images: z.array(z.string()).optional(),
-    specifications: z.record(z.unknown()).optional(),
+    specifications: z.record(z.string(), z.unknown()).optional(),
     options: z.array(z.unknown()).optional(),
     variants: z.array(ProductVariantSchema).min(1, '至少需要一个变体'),
     dimensions: z.array(DimensionSchema).optional(),
@@ -98,7 +98,7 @@ export const UpdateProductSchema = z
     currency: z.string().optional(),
     description: z.string().optional(),
     images: z.array(z.string()).optional(),
-    specifications: z.record(z.unknown()).optional(),
+    specifications: z.record(z.string(), z.unknown()).optional(),
     options: z.array(z.unknown()).optional(),
     variants: z.array(ProductVariantSchema).optional(),
     dimensions: z.array(DimensionSchema).optional(),
@@ -206,7 +206,7 @@ export const BatchImportProductSchema = z
   .object({
     // ProductCatalogService.batchImport 实际消费 items + import_mode；
     // 显式定义真实契约并移除 passthrough，避免未知字段穿透验证边界
-    items: z.array(z.record(z.unknown())).min(1).max(500),
+    items: z.array(z.record(z.string(), z.unknown())).min(1).max(500),
     // 不加 default：导入模式的兜底归一化由服务层 normalizeImportMode 负责，
     // schema 保持校验后的 body 与原始请求一致（幂等指纹依赖这一稳定性）
     import_mode: z.enum(['safe_merge', 'replace']).optional(),

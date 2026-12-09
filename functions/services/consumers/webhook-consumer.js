@@ -5,11 +5,12 @@
  */
 import { WebhookDeliveryService } from '../WebhookDeliveryService.js';
 
-export async function webhookOutboxEvent({ db, event, state }) {
+export async function webhookOutboxEvent({ db, env, event, state }) {
+  const resolvedEnv = env || state?.env || {};
   const serviceKey = 'WebhookDeliveryService';
   const services = state?.services || {};
   if (!services[serviceKey]) {
-    services[serviceKey] = new WebhookDeliveryService(db, { env: state?.env || {} });
+    services[serviceKey] = new WebhookDeliveryService(db, { env: resolvedEnv });
     if (state) state.services = services;
   }
   const service = services[serviceKey];

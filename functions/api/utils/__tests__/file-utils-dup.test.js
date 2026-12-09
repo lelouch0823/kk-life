@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { storeFile } from '../file-utils.js';
-import * as blobUtils from '../blob-utils.js';
 
 const mocks = vi.hoisted(() => ({
   computedHash: 'a'.repeat(64),
   spoofedHash: 'b'.repeat(64),
   sha256Hex: vi.fn(async () => 'a'.repeat(64)),
+  getBlobByHash: vi.fn(),
+  createBlob: vi.fn(),
+  incrementRefCount: vi.fn(),
+  decrementRefCount: vi.fn(),
 }));
 
 // Mock dependencies
@@ -16,9 +19,10 @@ vi.mock('../id.js', () => ({
 }));
 
 vi.mock('../blob-utils.js', () => ({
-  getBlobByHash: vi.fn(),
-  createBlob: vi.fn(),
-  incrementRefCount: vi.fn(),
+  getBlobByHash: mocks.getBlobByHash,
+  createBlob: mocks.createBlob,
+  incrementRefCount: mocks.incrementRefCount,
+  decrementRefCount: mocks.decrementRefCount,
 }));
 
 // Mock FileRepository
@@ -41,7 +45,7 @@ describe('storeFile - Duplicate Handling', () => {
     DB: {
       prepare: vi.fn(), // Fallback
     },
-    R2_BUCKET: { put: vi.fn() },
+    R2_BUCKET: { put: vi.fn(), delete: vi.fn() },
     MAX_UPLOAD_SIZE: 1024 * 1024 * 10, // 10MB
   };
 
@@ -58,6 +62,11 @@ describe('storeFile - Duplicate Handling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.sha256Hex.mockResolvedValue(mocks.computedHash);
+    mocks.getBlobByHash.mockResolvedValue(null);
+    mocks.createBlob.mockResolvedValue(true);
+    mocks.incrementRefCount.mockResolvedValue(true);
+    mocks.decrementRefCount.mockResolvedValue(false);
+    mockCreate.mockResolvedValue({ id: 'file-id-123' });
   });
 
   it('Scenario A: Same Name + Same Hash -> Instant Upload (Duplicate)', async () => {
@@ -97,7 +106,7 @@ describe('storeFile - Duplicate Handling', () => {
     mockFindByNameInFolder.mockResolvedValueOnce(null);
 
     // Mock blob utils (new blob)
-    vi.spyOn(blobUtils, 'getBlobByHash').mockResolvedValue(null);
+    mocks.getBlobByHash.mockResolvedValue(null);
 
     const result = await storeFile(env, file, { folderId: 'root' });
 
@@ -114,7 +123,7 @@ describe('storeFile - Duplicate Handling', () => {
 
   it('Scenario C: New File -> Normal Upload', async () => {
     mockFindByNameInFolder.mockResolvedValue(null);
-    vi.spyOn(blobUtils, 'getBlobByHash').mockResolvedValue(null);
+    mocks.getBlobByHash.mockResolvedValue(null);
 
     const result = await storeFile(env, file, { folderId: 'root' });
 
@@ -139,7 +148,6 @@ describe('storeFile - Duplicate Handling', () => {
 
   it('rejects caller-provided contentHash values that do not match uploaded bytes', async () => {
     mockFindByNameInFolder.mockResolvedValue(null);
-    const getBlobSpy = vi.spyOn(blobUtils, 'getBlobByHash');
 
     await expect(
       storeFile(env, file, {
@@ -148,7 +156,7 @@ describe('storeFile - Duplicate Handling', () => {
       })
     ).rejects.toThrow('contentHash does not match file content');
 
-    expect(getBlobSpy).not.toHaveBeenCalled();
+    expect(mocks.getBlobByHash).not.toHaveBeenCalled();
     expect(env.R2_BUCKET.put).not.toHaveBeenCalled();
     expect(mockCreate).not.toHaveBeenCalled();
   });
@@ -163,5 +171,50 @@ describe('storeFile - Duplicate Handling', () => {
 
     expect(env.R2_BUCKET.put).not.toHaveBeenCalled();
     expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it('re-uploads to R2 and recreates blob when createBlob conflicts and incrementRefCount loses to concurrent delete', async () => {
+    mockFindByNameInFolder.mockResolvedValue(null);
+    mocks.getBlobByHash.mockResolvedValueOnce(null);
+    mocks.createBlob
+      .mockResolvedValueOnce(false) // conflict with about-to-be-deleted blob
+      .mockResolvedValueOnce(true); // re-created after re-upload
+    mocks.incrementRefCount.mockResolvedValueOnce(false); // concurrently deleted before increment
+
+    const result = await storeFile(env, file, { folderId: 'root' });
+
+    expect(result.id).toBe('file-id-123');
+    expect(result.storageKey).toBe(mocks.computedHash);
+    expect(env.R2_BUCKET.put).toHaveBeenCalledTimes(2);
+    expect(mocks.createBlob).toHaveBeenCalledTimes(2);
+    expect(mocks.incrementRefCount).toHaveBeenCalledTimes(1);
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('compensates blob ref_count via decrementRefCount when fileRepo.create fails on CAS upload', async () => {
+    mockFindByNameInFolder.mockResolvedValue(null);
+    mocks.getBlobByHash.mockResolvedValueOnce({ content_hash: mocks.computedHash });
+    mocks.incrementRefCount.mockResolvedValueOnce(true);
+    mockCreate.mockRejectedValueOnce(new Error('D1 constraint error'));
+
+    await expect(storeFile(env, file, { folderId: 'root' })).rejects.toThrow('D1 constraint error');
+
+    expect(mocks.decrementRefCount).toHaveBeenCalledTimes(1);
+    expect(mocks.decrementRefCount).toHaveBeenCalledWith(env, mocks.computedHash);
+  });
+
+  it('cleans up uploaded fallback R2 object when fileRepo.create fails without contentHash', async () => {
+    mockFindByNameInFolder.mockResolvedValue(null);
+    mocks.sha256Hex.mockRejectedValueOnce(new Error('crypto unavailable'));
+    mockCreate.mockRejectedValueOnce(new Error('D1 insert failed'));
+
+    await expect(storeFile(env, file, { folderId: 'root' })).rejects.toThrow('D1 insert failed');
+
+    expect(env.R2_BUCKET.put).toHaveBeenCalledTimes(1);
+    const uploadedKey = env.R2_BUCKET.put.mock.calls[0][0];
+    expect(uploadedKey).toMatch(/^fallback-/);
+    expect(env.R2_BUCKET.delete).toHaveBeenCalledTimes(1);
+    expect(env.R2_BUCKET.delete).toHaveBeenCalledWith(uploadedKey);
+    expect(mocks.decrementRefCount).not.toHaveBeenCalled();
   });
 });

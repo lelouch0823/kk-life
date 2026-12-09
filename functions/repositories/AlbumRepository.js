@@ -7,6 +7,16 @@ import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 import { buildSetClause } from '../api/utils/sql.js';
 
 export class AlbumRepository {
+  /** 允许通过 update() 修改的列名白名单 */
+  static ALLOWED_UPDATE_COLUMNS = new Set([
+    'name',
+    'description',
+    'is_public',
+    'share_token',
+    'cover_file_id',
+    'updated_at',
+  ]);
+
   /**
    * 构造函数
    * @param {D1Database} db - Cloudflare D1 数据库实例
@@ -35,6 +45,7 @@ export class AlbumRepository {
                     MIN(f.storage_key) as cover_key
                 FROM album_files af
                 JOIN files f ON f.id = af.file_id
+                  AND (f.is_deleted IS NULL OR f.is_deleted = 0)
                 GROUP BY af.album_id
             ) af_agg ON af_agg.album_id = a.id
             ORDER BY a.updated_at DESC
@@ -64,6 +75,7 @@ export class AlbumRepository {
             SELECT f.* FROM files f
             JOIN album_files af ON f.id = af.file_id
             WHERE af.album_id = ?
+              AND (f.is_deleted IS NULL OR f.is_deleted = 0)
             ORDER BY af.sort_order ASC, f.created_at DESC
         `
       )
@@ -109,7 +121,15 @@ export class AlbumRepository {
   async update(id, updates) {
     if (!updates || Object.keys(updates).length === 0) return false;
 
-    const updateData = { ...updates };
+    const filtered = {};
+    for (const [key, value] of Object.entries(updates)) {
+      if (AlbumRepository.ALLOWED_UPDATE_COLUMNS.has(key)) {
+        filtered[key] = value;
+      }
+    }
+    if (Object.keys(filtered).length === 0) return false;
+
+    const updateData = { ...filtered };
     updateData.updated_at = this.now();
     const { clause, values } = buildSetClause(updateData);
 

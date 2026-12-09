@@ -9,8 +9,11 @@
  */
 
 import { OrderTimelineRepository } from './OrderTimelineRepository.js';
+import { chunkArray } from '../lib/db/batch.js';
 import * as queries from './order/queries.js';
 import * as mutations from './order/mutations.js';
+
+const SAFE_IN_CHUNK_SIZE = 90;
 
 export class OrderRepository {
   /**
@@ -72,12 +75,18 @@ export class OrderRepository {
    */
   async findByIds(ids) {
     if (!ids || !Array.isArray(ids) || ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(',');
-    const stmt = this.db.prepare(
-      `SELECT id, order_no, salesperson_id, status FROM orders WHERE id IN (${placeholders})`
-    );
-    const result = await stmt.bind(...ids).all();
-    return result.results || [];
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    if (uniqueIds.length === 0) return [];
+    const results = [];
+    for (const idChunk of chunkArray(uniqueIds, SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = idChunk.map(() => '?').join(',');
+      const stmt = this.db.prepare(
+        `SELECT id, order_no, salesperson_id, status FROM orders WHERE id IN (${placeholders})`
+      );
+      const result = await stmt.bind(...idChunk).all();
+      results.push(...(result.results || []));
+    }
+    return results;
   }
 
   /**
@@ -124,21 +133,39 @@ export class OrderRepository {
    * @returns {Promise<Array>}
    */
   async exportForAdmin(options = {}) {
-    const conditions = ['o.archived_at IS NULL'];
-    const params = [];
+    const baseConditions = ['o.archived_at IS NULL'];
+    const baseParams = [];
 
     if (options.status) {
-      conditions.push('o.status = ?');
-      params.push(options.status);
+      baseConditions.push('o.status = ?');
+      baseParams.push(options.status);
     }
 
     if (options.ids && options.ids.length > 0) {
-      const placeholders = options.ids.map(() => '?').join(',');
-      conditions.push(`o.id IN (${placeholders})`);
-      params.push(...options.ids);
+      const uniqueIds = [...new Set(options.ids.filter(Boolean))];
+      if (uniqueIds.length === 0) return [];
+      const rows = [];
+      for (const idChunk of chunkArray(uniqueIds, SAFE_IN_CHUNK_SIZE)) {
+        const placeholders = idChunk.map(() => '?').join(',');
+        const whereClause = [...baseConditions, `o.id IN (${placeholders})`].join(' AND ');
+        const sql = `
+          SELECT o.id, o.order_no, o.status, o.created_at, o.updated_at,
+                 s.name as salesperson_name
+          FROM orders o
+          LEFT JOIN salespersons s ON s.id = o.salesperson_id
+          WHERE ${whereClause}
+          ORDER BY o.created_at DESC
+        `;
+        const result = await this.db
+          .prepare(sql)
+          .bind(...baseParams, ...idChunk)
+          .all();
+        rows.push(...(result.results || []));
+      }
+      return rows.sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
     }
 
-    const whereClause = conditions.join(' AND ');
+    const whereClause = baseConditions.join(' AND ');
     const sql = `
       SELECT o.id, o.order_no, o.status, o.created_at, o.updated_at,
              s.name as salesperson_name
@@ -149,7 +176,7 @@ export class OrderRepository {
     `;
     const result = await this.db
       .prepare(sql)
-      .bind(...params)
+      .bind(...baseParams)
       .all();
     return result.results || [];
   }
@@ -230,7 +257,7 @@ export class OrderRepository {
           delivered_by = ?,
           delivery_note = ?,
           updated_at = ?
-      WHERE id = ? AND archived_at IS NULL
+      WHERE id = ? AND archived_at IS NULL AND COALESCE(delivery_status, '') != 'delivered'
     `;
     const stmt = this.db.prepare(sql).bind(timestamp, deliveredBy, note, timestamp, id);
     const result = await stmt.run();

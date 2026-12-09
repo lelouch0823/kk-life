@@ -1,5 +1,7 @@
 import { chunkArray } from '../lib/db/batch.js';
-import { D1_CHUNK_SIZE } from '../api/utils/constants.js';
+
+// D1 单条 SQL 绑定参数硬上限为 100，保守按 90 分块
+const SAFE_D1_IN_CHUNK_SIZE = 90;
 
 /**
  * 商品投影表 Repository
@@ -33,7 +35,7 @@ export class ProductProjectionRepository {
     if (ids.length === 0) return new Map();
 
     const map = new Map();
-    for (const chunk of chunkArray(ids, D1_CHUNK_SIZE)) {
+    for (const chunk of chunkArray(ids, SAFE_D1_IN_CHUNK_SIZE)) {
       const placeholders = chunk.map(() => '?').join(',');
       const { results } = await this.db
         .prepare(`SELECT * FROM product_projection WHERE product_id IN (${placeholders})`)
@@ -62,7 +64,7 @@ export class ProductProjectionRepository {
     const ids = [...new Set(productIds.filter(Boolean))];
     if (ids.length === 0) return;
 
-    for (const chunk of chunkArray(ids, D1_CHUNK_SIZE)) {
+    for (const chunk of chunkArray(ids, SAFE_D1_IN_CHUNK_SIZE)) {
       const placeholders = chunk.map(() => '?').join(',');
       await this.db.batch([
         this.db
@@ -97,27 +99,30 @@ export class ProductProjectionRepository {
 
   /**
    * 全量刷新（用于初始迁移或数据修复）
+   * DELETE 与 INSERT 放入同一 batch 原子执行，避免对账期间并发读看到空投影
    */
   async refreshAll() {
-    await this.db.exec('DELETE FROM product_projection');
-    await this.db.exec(`
-            INSERT INTO product_projection (
-                product_id, min_price, min_cost_price, total_stock, total_available,
-                min_alert_threshold, active_variant_count, updated_at
-            )
-            SELECT
-                pv.product_id,
-                MIN(CASE WHEN pv.status = 'active' THEN pv.price END) AS min_price,
-                MIN(CASE WHEN pv.status = 'active' THEN COALESCE(pv.cost_price, 0) END) AS min_cost_price,
-                SUM(CASE WHEN pv.status = 'active' THEN COALESCE(ib.on_hand, pv.stock_quantity, 0) ELSE 0 END) AS total_stock,
-                SUM(CASE WHEN pv.status = 'active' THEN COALESCE(ib.available, pv.stock_quantity, 0) ELSE 0 END) AS total_available,
-                MIN(CASE WHEN pv.status = 'active' THEN COALESCE(pv.alert_threshold, 10) END) AS min_alert_threshold,
-                SUM(CASE WHEN pv.status = 'active' THEN 1 ELSE 0 END) AS active_variant_count,
-                unixepoch() * 1000
-            FROM product_variants pv
-            LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
-            GROUP BY pv.product_id
-        `);
+    await this.db.batch([
+      this.db.prepare('DELETE FROM product_projection'),
+      this.db.prepare(`
+        INSERT INTO product_projection (
+          product_id, min_price, min_cost_price, total_stock, total_available,
+          min_alert_threshold, active_variant_count, updated_at
+        )
+        SELECT
+          pv.product_id,
+          MIN(CASE WHEN pv.status = 'active' THEN pv.price END) AS min_price,
+          MIN(CASE WHEN pv.status = 'active' THEN COALESCE(pv.cost_price, 0) END) AS min_cost_price,
+          SUM(CASE WHEN pv.status = 'active' THEN COALESCE(ib.on_hand, pv.stock_quantity, 0) ELSE 0 END) AS total_stock,
+          SUM(CASE WHEN pv.status = 'active' THEN COALESCE(ib.available, pv.stock_quantity, 0) ELSE 0 END) AS total_available,
+          MIN(CASE WHEN pv.status = 'active' THEN COALESCE(pv.alert_threshold, 10) END) AS min_alert_threshold,
+          SUM(CASE WHEN pv.status = 'active' THEN 1 ELSE 0 END) AS active_variant_count,
+          unixepoch() * 1000
+        FROM product_variants pv
+        LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+        GROUP BY pv.product_id
+      `),
+    ]);
   }
 
   /**
@@ -130,7 +135,7 @@ export class ProductProjectionRepository {
 
     // 查找 variant 关联的 product_id
     const productIds = new Set();
-    for (const chunk of chunkArray(ids, D1_CHUNK_SIZE)) {
+    for (const chunk of chunkArray(ids, SAFE_D1_IN_CHUNK_SIZE)) {
       const placeholders = chunk.map(() => '?').join(',');
       const { results } = await this.db
         .prepare(`SELECT DISTINCT product_id FROM product_variants WHERE id IN (${placeholders})`)

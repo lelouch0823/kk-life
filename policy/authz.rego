@@ -10,7 +10,7 @@ role_permissions := {
     "files:read", "files:write", "files:delete",
     "notifications:read", "notifications:write",
     "folders:read", "folders:write", "folders:delete",
-    "spaces:manage",
+    "spaces:read", "spaces:manage",
     "products:manage",
     "orders:manage",
     "users:read",

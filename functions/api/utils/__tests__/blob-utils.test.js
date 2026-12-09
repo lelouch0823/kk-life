@@ -33,10 +33,15 @@ describe('Blob Utils', () => {
   });
 
   describe('createBlob', () => {
-    it('should create a blob record and increment ref_count if exists', async () => {
-      env.DB.run.mockResolvedValueOnce({ success: true });
-      await createBlob(env, 'hash1', 100, 'image/png');
+    it('should create a blob record and return true when inserted', async () => {
+      env.DB.run.mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
+      await expect(createBlob(env, 'hash1', 100, 'image/png')).resolves.toBe(true);
       expect(env.DB.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO blobs'));
+    });
+
+    it('returns false when hash is empty', async () => {
+      await expect(createBlob(env, '', 100, 'image/png')).resolves.toBe(false);
+      expect(env.DB.prepare).not.toHaveBeenCalled();
     });
   });
 
@@ -65,6 +70,11 @@ describe('Blob Utils', () => {
       // 认领失败（changes()=0）：调用方必须放弃秒传、走完整上传兜底（审查 B4）
       env.DB.run.mockResolvedValueOnce({ meta: { changes: 0 } });
       await expect(incrementRefCount(env, 'h1')).resolves.toBe(false);
+    });
+
+    it('returns false without querying DB when hash is empty', async () => {
+      await expect(incrementRefCount(env, null)).resolves.toBe(false);
+      expect(env.DB.prepare).not.toHaveBeenCalled();
     });
   });
 
@@ -146,6 +156,32 @@ describe('Blob Utils', () => {
     it('should return false if no hash provided', async () => {
       expect(await decrementRefCount(env, null)).toBe(false);
     });
+
+    it('guards decrement SQL with ref_count > 0 so tombstones never go negative', async () => {
+      env.DB.batch.mockResolvedValueOnce([
+        { success: true, meta: { changes: 0 } },
+        { results: [{ ref_count: 0, size: 100, mime_type: 'image/png' }] },
+      ]);
+      env.DB.run.mockResolvedValueOnce({ meta: { changes: 1 } });
+
+      await expect(decrementRefCount(env, 'hash-tombstone')).resolves.toBe(true);
+      expect(env.DB.prepare).toHaveBeenCalledWith(
+        expect.stringContaining('WHERE content_hash = ? AND ref_count > 0')
+      );
+    });
+
+    it('rethrows the original R2 error even when tombstone restoration also fails', async () => {
+      env.DB.batch.mockResolvedValueOnce([
+        { success: true },
+        { results: [{ ref_count: 0, size: 100, mime_type: 'image/png' }] },
+      ]);
+      env.DB.run
+        .mockResolvedValueOnce({ meta: { changes: 1 } })
+        .mockRejectedValueOnce(new Error('D1 tombstone write failed'));
+      env.R2_BUCKET.delete.mockRejectedValueOnce(new Error('R2 Primary Error'));
+
+      await expect(decrementRefCount(env, 'hash1')).rejects.toThrow('R2 Primary Error');
+    });
   });
 
   describe('createFileReference', () => {
@@ -165,9 +201,21 @@ describe('Blob Utils', () => {
 
   describe('uploadToBlobStorage', () => {
     it('should put to R2 and create blob', async () => {
+      env.DB.run.mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
       await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
       expect(env.R2_BUCKET.put).toHaveBeenCalledWith('h1', 'stream', expect.anything());
       expect(env.DB.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO blobs'));
+    });
+
+    it('increments ref_count when createBlob hits primary key conflict', async () => {
+      env.DB.run
+        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } })
+        .mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
+
+      await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
+      expect(env.DB.prepare).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE blobs SET ref_count = ref_count + 1')
+      );
     });
   });
 });

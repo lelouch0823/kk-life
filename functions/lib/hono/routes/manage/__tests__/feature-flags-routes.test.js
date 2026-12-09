@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   repoGetAllGrouped: vi.fn(),
   repoUpsert: vi.fn(),
   repoBatchUpsert: vi.fn(),
+  scheduleCacheScopeInvalidation: vi.fn(),
 }));
 
 vi.mock('../../../../../repositories/SettingsRepository.js', () => ({
@@ -21,6 +22,7 @@ vi.mock('../../../middleware/auth.js', () => ({
 
 vi.mock('../../../middleware/cache.js', () => ({
   withCache: () => async (_c, next) => await next(),
+  scheduleCacheScopeInvalidation: mocks.scheduleCacheScopeInvalidation,
 }));
 
 const { default: featureFlagsApp } = await import('../feature-flags.js');
@@ -60,10 +62,10 @@ describe('feature-flags routes', () => {
       expect(json.data).toEqual([]);
     });
 
-    it('returns flags from featureFlags category', async () => {
+    it('returns flags from featureFlags category and strips storage prefix', async () => {
       mocks.repoGetAllGrouped.mockResolvedValue({
         featureFlags: {
-          'new-order-flow': 'true',
+          'feature_flag:new-order-flow': 'true',
           'dark-mode': 'false',
         },
         ai: { AI_API_KEY: 'test' },
@@ -108,7 +110,32 @@ describe('feature-flags routes', () => {
       expect(res.status).toBe(200);
       expect(json.success).toBe(true);
       expect(json.data).toEqual({ key: 'new-order-flow', enabled: true, description: null });
-      expect(mocks.repoUpsert).toHaveBeenCalledWith('new-order-flow', {
+      expect(mocks.repoUpsert).toHaveBeenCalledWith('feature_flag:new-order-flow', {
+        value: 'true',
+        category: 'featureFlags',
+        description: null,
+      });
+      expect(mocks.scheduleCacheScopeInvalidation).toHaveBeenCalledWith(expect.anything(), [
+        'http://localhost/api/manage/feature-flags',
+      ]);
+    });
+
+    it('isolates feature flag storage keys with feature_flag: prefix to prevent overwriting AI_API_KEY', async () => {
+      mocks.repoUpsert.mockResolvedValue(undefined);
+
+      const res = await app.request(
+        '/api/manage/feature-flags/AI_API_KEY',
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true }),
+        },
+        ENV,
+        CTX
+      );
+
+      expect(res.status).toBe(200);
+      expect(mocks.repoUpsert).toHaveBeenCalledWith('feature_flag:AI_API_KEY', {
         value: 'true',
         category: 'featureFlags',
         description: null,
@@ -117,7 +144,7 @@ describe('feature-flags routes', () => {
 
     it('updates description only', async () => {
       mocks.repoGetAllGrouped.mockResolvedValue({
-        featureFlags: { 'new-order-flow': 'true' },
+        featureFlags: { 'feature_flag:new-order-flow': 'true' },
       });
       mocks.repoUpsert.mockResolvedValue(undefined);
 
@@ -135,7 +162,7 @@ describe('feature-flags routes', () => {
 
       expect(res.status).toBe(200);
       expect(json.data.description).toBe('New order flow');
-      expect(mocks.repoUpsert).toHaveBeenCalledWith('new-order-flow', {
+      expect(mocks.repoUpsert).toHaveBeenCalledWith('feature_flag:new-order-flow', {
         value: 'true',
         category: 'featureFlags',
         description: 'New order flow',
@@ -199,8 +226,16 @@ describe('feature-flags routes', () => {
       expect(res.status).toBe(200);
       expect(json.data.count).toBe(2);
       expect(mocks.repoBatchUpsert).toHaveBeenCalledWith([
-        { key: 'flag-a', value: 'true', category: 'featureFlags', description: null },
-        { key: 'flag-b', value: 'false', category: 'featureFlags', description: 'Test flag' },
+        { key: 'feature_flag:flag-a', value: 'true', category: 'featureFlags', description: null },
+        {
+          key: 'feature_flag:flag-b',
+          value: 'false',
+          category: 'featureFlags',
+          description: 'Test flag',
+        },
+      ]);
+      expect(mocks.scheduleCacheScopeInvalidation).toHaveBeenCalledWith(expect.anything(), [
+        'http://localhost/api/manage/feature-flags',
       ]);
     });
 

@@ -168,7 +168,8 @@ app.post('/:id/payments', zValidator('json', CreatePaymentSchema), async (c) => 
       }
       return { success: true, data: payment };
     },
-    onSuccess: async (payment) => {
+    onSuccess: async ({ data: payment } = {}) => {
+      if (!payment) return;
       await orderRepo.timelineRepo.addTimelineEntry(orderId, {
         actionType: 'comment',
         actorType: 'admin',
@@ -234,7 +235,8 @@ app.post('/:id/refunds', zValidator('json', CreateRefundSchema), async (c) => {
       }
       return { success: true, data: refund };
     },
-    onSuccess: async (refund) => {
+    onSuccess: async ({ data: refund } = {}) => {
+      if (!refund) return;
       await orderRepo.timelineRepo.addTimelineEntry(orderId, {
         actionType: 'comment',
         actorType: 'admin',

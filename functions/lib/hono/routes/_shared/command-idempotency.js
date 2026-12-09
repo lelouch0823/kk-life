@@ -9,7 +9,7 @@
  * orders/create.js）自此模块导入共享实现，避免模式漂移。
  */
 import { CommandIdempotencyRepository } from '../../../../repositories/CommandIdempotencyRepository.js';
-import { BadRequestError } from '../../errors.js';
+import { BadRequestError, ConflictError } from '../../errors.js';
 import {
   cleanupReservedCommand,
   parseStoredResponse,
@@ -138,6 +138,31 @@ export async function reserveCommandForRoute(
           commandIdempotencyRepo,
         };
       }
+      if (typeof commandIdempotencyRepo.claimFailedCommandForResume === 'function') {
+        const claimed = await commandIdempotencyRepo.claimFailedCommandForResume(
+          reservation.record?.command_id
+        );
+        if (!claimed) {
+          const latest =
+            typeof commandIdempotencyRepo.findByCommandId === 'function'
+              ? await commandIdempotencyRepo.findByCommandId(reservation.record?.command_id)
+              : null;
+          if (latest?.status === 'committed') {
+            return {
+              replay: replayReservedCommand(
+                { existing: true, record: latest },
+                requestFingerprint,
+                { mismatchMessage, inFlightMessage }
+              ),
+              resume: null,
+              failedReplay: null,
+              reservation: { ...reservation, record: latest },
+              commandIdempotencyRepo,
+            };
+          }
+          throw new ConflictError(inFlightMessage || '当前幂等键对应的命令仍在处理中');
+        }
+      }
       return {
         replay: null,
         resume: storedResponse,
@@ -227,9 +252,16 @@ export async function runIdempotentCommand(
 
   try {
     if (resume) {
-      await commandIdempotencyRepo
+      const finalizeResult = await commandIdempotencyRepo
         .buildFinalizeStatement(reservation.record?.command_id, resume)
         .run();
+      if (
+        finalizeResult?.meta &&
+        finalizeResult.meta.changes !== undefined &&
+        Number(finalizeResult.meta.changes) !== 1
+      ) {
+        throw new ConflictError(inFlightMessage || '幂等命令状态已变更，请重试');
+      }
       committed = true;
       if (typeof onSuccess === 'function') {
         await onSuccess(resume, { isResume: true });
@@ -238,9 +270,16 @@ export async function runIdempotentCommand(
     }
 
     responseBody = await execute({ reservation });
-    await commandIdempotencyRepo
+    const finalizeResult = await commandIdempotencyRepo
       .buildFinalizeStatement(reservation.record?.command_id, responseBody)
       .run();
+    if (
+      finalizeResult?.meta &&
+      finalizeResult.meta.changes !== undefined &&
+      Number(finalizeResult.meta.changes) !== 1
+    ) {
+      throw new ConflictError(inFlightMessage || '幂等命令状态已变更，请重试');
+    }
     committed = true;
 
     if (typeof onSuccess === 'function') {
@@ -254,6 +293,20 @@ export async function runIdempotentCommand(
       // 状态不降级为 failed——重试走 replay 返回缓存响应，不会重复 onSuccess
       console.error(`${commandType} onSuccess failed after commit:`, error);
       return c.json(responseBody ?? resume, successStatus);
+    }
+
+    if (resume) {
+      try {
+        await commandIdempotencyRepo
+          .buildFinalizeStatement(reservation.record?.command_id, resume, 'failed')
+          .run();
+      } catch (finalizeError) {
+        console.error(`${commandType} resume rollback to failed failed:`, finalizeError);
+      }
+      if (typeof mapDomainError === 'function') {
+        return mapDomainError(error);
+      }
+      throw error;
     }
 
     if (responseBody) {

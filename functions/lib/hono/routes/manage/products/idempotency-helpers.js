@@ -1,4 +1,5 @@
 import { scheduleProductCacheInvalidation } from './cache-helpers.js';
+import { ConflictError } from '../../../errors.js';
 import { getIdempotencyKey as _getIdempotencyKey } from '../../_shared/outbox-helpers.js';
 import {
   buildRequestFingerprint as _buildRequestFingerprint,
@@ -79,19 +80,31 @@ export async function runIdempotentCommand(
 ) {
   // 产品域特有：publish 在"提交响应"之前执行（缓存失效必须与命令提交同生共死），
   // resume 路径也需要重放 publish —— 因此保留本地实现，仅复用共享的预留协议
-  const { replay, resume, reservation, commandIdempotencyRepo } = await reserveProductCommand(c, {
-    commandType,
-    requestFingerprint,
-    mismatchMessage,
-    inFlightMessage,
-  });
+  const { replay, resume, failedReplay, reservation, commandIdempotencyRepo } =
+    await reserveProductCommand(c, {
+      commandType,
+      requestFingerprint,
+      mismatchMessage,
+      inFlightMessage,
+    });
 
   if (replay) {
     return c.json(replay, successStatus);
   }
 
+  if (failedReplay) {
+    return c.json(
+      {
+        success: false,
+        error: failedReplay.message || '命令执行失败',
+      },
+      Number(failedReplay.statusCode) || 500
+    );
+  }
+
   const ownsReservation = resolveReservationOwnership(reservation);
   let responseBody = null;
+  let committed = false;
 
   try {
     if (resume) {
@@ -102,9 +115,17 @@ export async function runIdempotentCommand(
           isResume: true,
         });
       }
-      await commandIdempotencyRepo
+      const finalizeResult = await commandIdempotencyRepo
         .buildFinalizeStatement(reservation.record?.command_id, resume)
         .run();
+      if (
+        finalizeResult?.meta &&
+        finalizeResult.meta.changes !== undefined &&
+        Number(finalizeResult.meta.changes) !== 1
+      ) {
+        throw new ConflictError(inFlightMessage || '幂等命令状态已变更，请重试');
+      }
+      committed = true;
       if (typeof onSuccess === 'function') {
         await onSuccess(resume, { isResume: true });
       }
@@ -119,9 +140,17 @@ export async function runIdempotentCommand(
         isResume: false,
       });
     }
-    await commandIdempotencyRepo
+    const finalizeResult = await commandIdempotencyRepo
       .buildFinalizeStatement(reservation.record?.command_id, responseBody)
       .run();
+    if (
+      finalizeResult?.meta &&
+      finalizeResult.meta.changes !== undefined &&
+      Number(finalizeResult.meta.changes) !== 1
+    ) {
+      throw new ConflictError(inFlightMessage || '幂等命令状态已变更，请重试');
+    }
+    committed = true;
 
     if (typeof onSuccess === 'function') {
       await onSuccess(responseBody, { isResume: false });
@@ -129,6 +158,25 @@ export async function runIdempotentCommand(
 
     return c.json(responseBody, successStatus);
   } catch (error) {
+    if (committed) {
+      console.error(`${commandType} onSuccess failed after commit:`, error);
+      return c.json(responseBody ?? resume, successStatus);
+    }
+
+    if (resume) {
+      try {
+        await commandIdempotencyRepo
+          .buildFinalizeStatement(reservation.record?.command_id, resume, 'failed')
+          .run();
+      } catch (finalizeError) {
+        console.error(`${commandType} resume rollback to failed failed:`, finalizeError);
+      }
+      if (typeof mapDomainError === 'function') {
+        return mapDomainError(error);
+      }
+      throw error;
+    }
+
     if (responseBody) {
       try {
         await commandIdempotencyRepo
@@ -140,14 +188,12 @@ export async function runIdempotentCommand(
       throw error;
     }
 
-    if (!resume) {
-      await cleanupReservedCommand({
-        commandIdempotencyRepo,
-        db: c.env.DB,
-        ownsReservation,
-        commandId: reservation.record?.command_id,
-      });
-    }
+    await cleanupReservedCommand({
+      commandIdempotencyRepo,
+      db: c.env.DB,
+      ownsReservation,
+      commandId: reservation.record?.command_id,
+    });
 
     if (typeof mapDomainError === 'function') {
       return mapDomainError(error);

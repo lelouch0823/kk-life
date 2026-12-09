@@ -8,7 +8,7 @@ name = "kk-life"
 compatibility_date = "2025-01-01"
 pages_build_output_dir = "./dist"
 
-# SOTA: nodejs_compat_v2 是最新的 Node.js 兼容模式
+# Node.js 兼容模式（compatibility_date >= 2024-09-23 起 nodejs_compat 默认启用 v2 行为）
 compatibility_flags = ["nodejs_compat"]
 
 # =============================================================================
@@ -88,6 +88,7 @@ AI_MODEL_SWITCH_THRESHOLD = "5"
 # =============================================================================
 [env.production.vars]
 ENVIRONMENT = "production"
+ALLOW_MISSING_IDEMPOTENCY_KEY = "false"
 COMPRESS_STATIC_ASSETS = "true"
 STORAGE_MODE = "single"
 STORAGE_PROVIDER = "r2"
@@ -139,11 +140,13 @@ bucket_name = "kk-life-backup"
 binding = "DB"
 database_name = "kk-life-db"
 database_id = "98401861-5d57-4cb8-b092-ba707f8257a3"
+migrations_dir = "migrations"
 
 # =============================================================================
 # 预览环境配置 (用于 PR 预览和集成测试)
 # =============================================================================
 [env.preview.vars]
+ENVIRONMENT = "preview"
 COMPRESS_STATIC_ASSETS = "false"
 STORAGE_MODE = "single"
 STORAGE_PROVIDER = "r2"

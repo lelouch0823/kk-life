@@ -1,20 +1,34 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const authMocks = vi.hoisted(() => ({
+  extractAdminAuthToken: vi.fn(),
   extractRequestToken: vi.fn(),
-  isAdminAuthenticated: vi.fn(),
+  isAdminUserContext: vi.fn(),
   verifyJWT: vi.fn(),
   verifyScopedAccessToken: vi.fn(),
+}));
+
+const authzMocks = vi.hoisted(() => ({
+  evaluateActionPermission: vi.fn(),
 }));
 
 vi.mock('../../api/utils/auth.js', async () => {
   const actual = await vi.importActual('../../api/utils/auth.js');
   return {
     ...actual,
+    extractAdminAuthToken: authMocks.extractAdminAuthToken,
     extractRequestToken: authMocks.extractRequestToken,
-    isAdminAuthenticated: authMocks.isAdminAuthenticated,
+    isAdminUserContext: authMocks.isAdminUserContext,
     verifyJWT: authMocks.verifyJWT,
     verifyScopedAccessToken: authMocks.verifyScopedAccessToken,
+  };
+});
+
+vi.mock('../../lib/authz/index.js', async () => {
+  const actual = await vi.importActual('../../lib/authz/index.js');
+  return {
+    ...actual,
+    evaluateActionPermission: authzMocks.evaluateActionPermission,
   };
 });
 
@@ -49,8 +63,18 @@ function createObject(overrides = {}) {
 }
 
 function createDb(fileRow, extra = {}) {
+  const seenSql = [];
   return {
+    seenSql,
     prepare: vi.fn((sql) => {
+      seenSql.push(sql);
+      if (sql.includes('order_files') || sql.includes('JOIN salespersons')) {
+        return {
+          bind: vi.fn(() => ({
+            first: vi.fn(async () => extra.salesRow || null),
+          })),
+        };
+      }
       if (sql.includes('FROM files')) {
         return {
           bind: vi.fn(() => ({
@@ -72,16 +96,16 @@ function createDb(fileRow, extra = {}) {
           })),
         };
       }
-      if (sql.includes('order_files')) {
-        return {
-          bind: vi.fn(() => ({
-            first: vi.fn(async () => extra.salesRow || null),
-          })),
-        };
-      }
       throw new Error(`Unexpected SQL: ${sql}`);
     }),
   };
+}
+
+function mockAuthorizedAdmin(user = { id: 'admin-1', type: 'admin', role: 'admin', permissions: [] }) {
+  authMocks.extractAdminAuthToken.mockReturnValue('admin-jwt');
+  authMocks.verifyJWT.mockResolvedValue(user);
+  authMocks.isAdminUserContext.mockReturnValue(true);
+  authzMocks.evaluateActionPermission.mockResolvedValue(true);
 }
 
 describe('file access extra coverage', () => {
@@ -134,13 +158,18 @@ describe('file access extra coverage', () => {
       shareType: 'gallery',
       shareToken: 'gallery-token',
     });
-    globalThis.fetch = vi.fn(
+    const fetchSpy = vi.fn(
       async () =>
         new Response('image-bytes', {
           status: 200,
-          headers: { 'Content-Type': 'image/jpeg', 'x-frame-options': 'deny' },
+          headers: {
+            'Content-Type': 'image/jpeg',
+            'Set-Cookie': 'evil=1',
+            'x-frame-options': 'deny',
+          },
         })
     );
+    globalThis.fetch = fetchSpy;
 
     const response = await onRequest({
       request: new Request('http://localhost/file/file-1?access=token', {
@@ -161,10 +190,158 @@ describe('file access extra coverage', () => {
     expect(response.headers.get('X-Cache')).toBe('MISS-EXTERNAL');
     expect(response.headers.get('Cache-Control')).toBe('private, max-age=900');
     expect(response.headers.get('Content-Type')).toBe('image/jpeg');
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(response.headers.get('X-Frame-Options')).toBe('SAMEORIGIN');
+    expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://cdn.example.com/hero.jpg',
+      expect.objectContaining({
+        method: 'GET',
+        redirect: 'manual',
+        signal: expect.anything(),
+      })
+    );
+  });
+
+  it('blocks SSRF private external URLs before calling fetch', async () => {
+    mockAuthorizedAdmin();
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy;
+
+    const response = await onRequest({
+      request: new Request('http://localhost/file/file-1'),
+      params: { id: 'file-1' },
+      env: {
+        DB: createDb(createFileRow({ storage_key: 'http://169.254.169.254/latest/meta-data/' })),
+        R2_BUCKET: { get: vi.fn() },
+      },
+      waitUntil: vi.fn(),
+    });
+
+    expect(response.status).toBe(400);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects external redirects and enforces attachment on dangerous external MIME with charset', async () => {
+    mockAuthorizedAdmin();
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'http://127.0.0.1/secret' },
+        })
+    );
+
+    const redirectRes = await onRequest({
+      request: new Request('http://localhost/file/file-1'),
+      params: { id: 'file-1' },
+      env: {
+        DB: createDb(createFileRow({ storage_key: 'https://cdn.example.com/redirect' })),
+        R2_BUCKET: { get: vi.fn() },
+      },
+      waitUntil: vi.fn(),
+    });
+    expect(redirectRes.status).toBe(502);
+
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response('<svg onload="alert(1)"></svg>', {
+          status: 200,
+          headers: { 'Content-Type': 'Image/SVG+XML; charset=utf-8' },
+        })
+    );
+    const svgRes = await onRequest({
+      request: new Request('http://localhost/file/file-1'),
+      params: { id: 'file-1' },
+      env: {
+        DB: createDb(createFileRow({ storage_key: 'https://cdn.example.com/a.svg' })),
+        R2_BUCKET: { get: vi.fn() },
+      },
+      waitUntil: vi.fn(),
+    });
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('Content-Disposition')).toBe('attachment');
+    expect(svgRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(svgRes.headers.get('Content-Security-Policy')).toContain('sandbox');
+  });
+
+  it('denies admin-type users lacking OPA files:read permission (e.g. auditor) with 403', async () => {
+    authMocks.extractAdminAuthToken.mockReturnValue('auditor-jwt');
+    authMocks.verifyJWT.mockResolvedValue({ id: 'u-auditor', type: 'user', role: 'auditor', permissions: [] });
+    authMocks.isAdminUserContext.mockReturnValue(true);
+    authzMocks.evaluateActionPermission.mockResolvedValue(false);
+
+    const response = await onRequest({
+      request: new Request('http://localhost/file/file-1'),
+      params: { id: 'file-1' },
+      env: {
+        DB: createDb(createFileRow()),
+        R2_BUCKET: { get: vi.fn(async () => createObject()) },
+      },
+      waitUntil: vi.fn(),
+    });
+
+    expect(response.status).toBe(403);
+    expect(authzMocks.evaluateActionPermission).toHaveBeenCalledWith({
+      user: expect.objectContaining({ role: 'auditor' }),
+      permission: 'files:read',
+    });
+  });
+
+  it('normalizes R2 Content-Type with charset before matching ATTACHMENT_ONLY_MIME_TYPES', async () => {
+    mockAuthorizedAdmin();
+    const response = await onRequest({
+      request: new Request('http://localhost/file/file-1'),
+      params: { id: 'file-1' },
+      env: {
+        DB: createDb(createFileRow({ mime_type: 'text/html; charset=utf-8' })),
+        R2_BUCKET: {
+          get: vi.fn(async () =>
+            createObject({
+              writeHttpMetadata(headers) {
+                headers.set('Content-Type', 'TEXT/HTML; charset=UTF-8');
+              },
+            })
+          ),
+        },
+      },
+      waitUntil: vi.fn(),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Disposition')).toBe('attachment');
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(response.headers.get('Content-Security-Policy')).toContain('sandbox');
+  });
+
+  it('checks salesperson is_active = 1 and covers shared spaces and active product images', async () => {
+    authMocks.extractAdminAuthToken.mockReturnValue(null);
+    authMocks.extractRequestToken.mockReturnValue('sales-jwt');
+    authMocks.verifyJWT.mockResolvedValue({ id: 'sp-1', type: 'salesperson' });
+    const db = createDb(createFileRow(), { salesRow: { '1': 1 } });
+
+    const response = await onRequest({
+      request: new Request('http://localhost/file/file-1', {
+        headers: { Cookie: 'sales_token=sales-jwt' },
+      }),
+      params: { id: 'file-1' },
+      env: {
+        DB: db,
+        R2_BUCKET: { get: vi.fn(async () => createObject()) },
+      },
+      waitUntil: vi.fn(),
+    });
+
+    expect(response.status).toBe(200);
+    const salesSql = db.seenSql.find((sql) => sql.includes('salespersons'));
+    expect(salesSql).toContain('sp.is_active = 1');
+    expect(salesSql).toContain('space_files');
+    expect(salesSql).toContain('variant_images');
   });
 
   it('returns 500 when R2 is not configured for local storage', async () => {
-    authMocks.isAdminAuthenticated.mockResolvedValue(true);
+    mockAuthorizedAdmin();
 
     const response = await onRequest({
       request: new Request('http://localhost/file/file-1'),
@@ -180,7 +357,7 @@ describe('file access extra coverage', () => {
   });
 
   it('returns 404 when R2 misses after authorization', async () => {
-    authMocks.isAdminAuthenticated.mockResolvedValue(true);
+    mockAuthorizedAdmin();
 
     const response = await onRequest({
       request: new Request('http://localhost/file/file-1'),
@@ -196,7 +373,7 @@ describe('file access extra coverage', () => {
   });
 
   it('applies attachment disposition and conditional request headers to not-modified R2 responses', async () => {
-    authMocks.isAdminAuthenticated.mockResolvedValue(true);
+    mockAuthorizedAdmin();
     const get = vi.fn(async () => ({
       httpEtag: '"etag"',
       writeHttpMetadata(headers) {
@@ -240,7 +417,7 @@ describe('file access extra coverage', () => {
   });
 
   it('returns partial content when R2 resolves a ranged object body', async () => {
-    authMocks.isAdminAuthenticated.mockResolvedValue(true);
+    mockAuthorizedAdmin();
 
     const response = await onRequest({
       request: new Request('http://localhost/file/file-1', {

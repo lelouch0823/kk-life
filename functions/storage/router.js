@@ -2,7 +2,7 @@
  * @fileoverview 智能存储路由器 - 根据规则选择最优存储
  * @module storage/router
  */
-import { safeJsonParse } from './_shared/utils.js';
+import { safeJsonParse } from '../api/utils/json.js';
 
 /**
  * @typedef {Object} RoutingRule

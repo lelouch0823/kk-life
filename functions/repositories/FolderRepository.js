@@ -330,6 +330,60 @@ export class FolderRepository {
   }
 
   /**
+   * 原子认领并递归物理删除回收站文件夹及其子树文件（仅当根文件夹处于 is_deleted = 1 时生效）。
+   *
+   * 在单次 D1 batch 事务内先以递归 CTE 原子删除子树 files 并 RETURNING 实删行，
+   * 再删除子树 folders：
+   * - 若根文件夹已被并发还原（is_deleted = 0）或已被另一并发请求删除，两条语句均命中 0 行；
+   * - 仅将本请求实际删除的文件行返回给上层，作为扣减 blobs.ref_count / 删除 R2 / 清理镜像的唯一认领凭证；
+   * - 仅绑定 1 个参数，不受 D1 100 绑定参数上限约束，且在 DELETE FROM folders 触发外键级联前先认领全部文件行。
+   *
+   * @param {string} folderId
+   * @returns {Promise<{ deletedFolder: boolean, deletedFiles: Array<{ id: string, content_hash: string|null, storage_key: string }> }>}
+   */
+  async deleteTrashedRecursiveReturning(folderId) {
+    if (!folderId) {
+      return { deletedFolder: false, deletedFiles: [] };
+    }
+
+    const deleteFilesStmt = this.db
+      .prepare(
+        `WITH RECURSIVE descendant_folders AS (
+           SELECT id FROM folders WHERE id = ? AND is_deleted = 1
+           UNION
+           SELECT f.id FROM folders f
+           JOIN descendant_folders df ON f.parent_id = df.id
+         )
+         DELETE FROM files
+         WHERE folder_id IN (SELECT id FROM descendant_folders)
+         RETURNING id, content_hash, storage_key`
+      )
+      .bind(folderId);
+
+    const deleteFoldersStmt = this.db
+      .prepare(
+        `WITH RECURSIVE descendant_folders AS (
+           SELECT id FROM folders WHERE id = ? AND is_deleted = 1
+           UNION
+           SELECT f.id FROM folders f
+           JOIN descendant_folders df ON f.parent_id = df.id
+         )
+         DELETE FROM folders
+         WHERE id IN (SELECT id FROM descendant_folders)
+         RETURNING id`
+      )
+      .bind(folderId);
+
+    const [filesResult, foldersResult] = await this.db.batch([deleteFilesStmt, deleteFoldersStmt]);
+    const deletedFiles = Array.isArray(filesResult?.results) ? filesResult.results : [];
+    const deletedFolder =
+      (Array.isArray(foldersResult?.results) && foldersResult.results.length > 0) ||
+      Number(foldersResult?.meta?.changes || 0) > 0;
+
+    return { deletedFolder, deletedFiles };
+  }
+
+  /**
    * 获取所有已分享的文件夹 (含分页)
    */
   async findShared({ page = 1, limit = 20 } = {}) {

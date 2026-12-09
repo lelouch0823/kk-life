@@ -113,15 +113,24 @@ export class RedundancyManager {
       );
     };
 
-    // 使用 context.waitUntil 确保后台任务完成
-    if (this.context && typeof this.context.waitUntil === 'function') {
-      this.context.waitUntil(mirrorTask());
-    } else {
+    // 使用 context.waitUntil 确保后台任务完成（带 try/catch + .catch() 兜底）
+    const guardedMirrorTask = Promise.resolve(mirrorTask()).catch((err) => {
+      console.error('Mirror task failed:', err);
+    });
+    let scheduled = false;
+    try {
+      if (this.context && typeof this.context.waitUntil === 'function') {
+        this.context.waitUntil(guardedMirrorTask);
+        scheduled = true;
+      }
+    } catch {
+      // context.waitUntil 不可用时降级记录警告
+    }
+    if (!scheduled) {
       // 如果没有 context (如测试环境)，则不等待但捕获错误
       console.warn(
         'RedundancyManager: No context provided for async mirror, task may be cancelled.'
       );
-      mirrorTask().catch((err) => console.error('Mirror task failed:', err));
     }
   }
 
@@ -266,7 +275,8 @@ export async function getFileWithFallback(env, fileId, request, metadata) {
           : Promise.reject(new Error('No provider'));
       });
 
-      const winner = await Promise.race(restPromises);
+      // 使用 Promise.any：首个成功镜像胜出，避免某个快速失败的镜像提前打断其他健康镜像
+      const winner = await Promise.any(restPromises);
       if (winner?.ok) return winner;
     } catch {
       // 所有镜像都失败

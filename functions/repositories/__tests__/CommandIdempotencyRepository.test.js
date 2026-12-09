@@ -184,6 +184,64 @@ describe('CommandIdempotencyRepository', () => {
     ]);
   });
 
+  it('P0: claimFailedCommandForResume atomically transitions failed -> in_flight so finalize converges to committed', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE command_idempotency (
+        id TEXT PRIMARY KEY,
+        command_type TEXT NOT NULL,
+        scope_key TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        command_id TEXT NOT NULL,
+        request_fingerprint TEXT NOT NULL,
+        response_json TEXT,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(command_type, scope_key, idempotency_key)
+      );
+    `);
+    const realDb = {
+      prepare(sql) {
+        const stmt = {
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+          async first() {
+            return sqlite.prepare(sql).get(...stmt.params) ?? null;
+          },
+          async run() {
+            const info = sqlite.prepare(sql).run(...stmt.params);
+            return { meta: { changes: Number(info.changes || 0) } };
+          },
+        };
+        return stmt;
+      },
+    };
+    const repo = new CommandIdempotencyRepository(realDb, { now: () => 1710000000000 });
+    const reserved = await repo.reserveCommand('order_create', 'scope-1', 'key-1', 'fp-1');
+    const cmdId = reserved.record.command_id;
+
+    // Simulate partial success marked failed
+    const failRes = await repo.buildFinalizeStatement(cmdId, { id: 'o-1' }, 'failed').run();
+    expect(failRes.meta.changes).toBe(1);
+
+    // First resume claims failed -> in_flight; concurrent second claim fails
+    expect(await repo.claimFailedCommandForResume(cmdId)).toBe(true);
+    expect(await repo.claimFailedCommandForResume(cmdId)).toBe(false);
+
+    // Now buildFinalizeStatement converges cleanly to committed (changes === 1)
+    const commitRes = await repo.buildFinalizeStatement(cmdId, { id: 'o-1' }, 'committed').run();
+    expect(commitRes.meta.changes).toBe(1);
+
+    const finalRow = await repo.findByCommandId(cmdId);
+    expect(finalRow.status).toBe('committed');
+    sqlite.close();
+  });
+
   it('takes over a stale in_flight record so the same key can re-execute after a crash', async () => {
     // Worker 在 reserve 之后、finalize 之前被杀：记录停留 in_flight，
     // 超过 stale 窗口后同键重试应原子接管（DELETE 谓词 + 重新预留）并重新执行

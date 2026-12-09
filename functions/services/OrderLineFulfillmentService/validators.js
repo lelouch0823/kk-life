@@ -109,7 +109,10 @@ export async function queryDerivedDeliveryStatus(db, orderId, addedReturnedQty) 
     .first();
 
   const shippedQty = toNonNegativeInt(row?.shipped_qty);
-  const returnedQty = toNonNegativeInt(row?.returned_qty) + toNonNegativeInt(addedReturnedQty);
+  const returnedQty = Math.max(
+    toNonNegativeInt(row?.returned_qty) + Math.trunc(Number(addedReturnedQty) || 0),
+    0
+  );
   if (shippedQty > 0 && returnedQty >= shippedQty) return 'returned';
   if (returnedQty > 0) return 'partially_returned';
   return 'delivered';

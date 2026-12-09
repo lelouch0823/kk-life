@@ -4,6 +4,7 @@ import { parseRepoPagination } from '../api/utils/pagination.js';
 import { hasChanges } from '../api/utils/result.js';
 import { buildSetClause } from '../api/utils/sql.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
+import { NotFoundError } from '../lib/hono/errors.js';
 /**
  * 销售人员仓库
  * 处理销售人员的 CRUD、鉴权和密码管理
@@ -11,21 +12,30 @@ import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 export class SalespersonRepository {
     db;
     jwtSecret;
+    passwordPepper;
+    legacyPasswordPepper;
     /**
      * 构造函数
      * @param db Cloudflare D1 数据库实例
-     * @param deps 依赖注入
-     * @param deps.jwtSecret JWT 密钥，用于密码哈希
-     * @param deps.now 时间戳函数，默认 Date.now
+     * @param deps 依赖注入（字符串时作为口令 pepper 向后兼容）
+     * @param deps.passwordPepper 主口令 pepper（PASSWORD_PEPPER || JWT_SECRET）
+     * @param deps.legacyPasswordPepper 历史回退 pepper（JWT_SECRET），仅用于校验平滑迁移
+     * @param deps.jwtSecret 向后兼容字段
      */
     constructor(db, deps = {}) {
         this.db = db;
-        // 向后兼容：支持直接传入 jwtSecret 字符串
+        // 向后兼容：支持直接传入字符串
         if (typeof deps === 'string') {
+            this.passwordPepper = deps;
+            this.legacyPasswordPepper = '';
             this.jwtSecret = deps;
         }
         else {
-            this.jwtSecret = deps.jwtSecret || '';
+            const primary = deps.passwordPepper || deps.jwtSecret || '';
+            const legacy = deps.legacyPasswordPepper || deps.jwtSecret || '';
+            this.passwordPepper = primary;
+            this.legacyPasswordPepper = legacy && legacy !== primary ? legacy : '';
+            this.jwtSecret = primary;
         }
     }
     /**
@@ -133,12 +143,14 @@ export class SalespersonRepository {
      * @returns 创建的销售人员信息
      */
     async create({ name, store, phone, password }) {
-        const id = generateId();
-        const accessToken = generateShareToken(12);
-        const passwordHash = await hashPassword(password, this.jwtSecret);
+        const passwordHash = await hashPassword(password, this.passwordPepper);
         const timestamp = now();
+        let id = '';
+        let accessToken = '';
         let retries = 3;
         while (retries > 0) {
+            id = generateId();
+            accessToken = generateShareToken(12);
             try {
                 await this.db
                     .prepare(`
@@ -184,7 +196,7 @@ export class SalespersonRepository {
             updateData.phone = data.phone || null;
         }
         if (data.password) {
-            const passwordHash = await hashPassword(data.password, this.jwtSecret);
+            const passwordHash = await hashPassword(data.password, this.passwordPepper);
             updateData.password_hash = passwordHash;
         }
         if (data.isActive !== undefined) {
@@ -233,7 +245,7 @@ export class SalespersonRepository {
             .bind(newToken, now(), id)
             .run();
         if (!hasChanges(result))
-            throw new Error('Salesperson not found');
+            throw new NotFoundError('Salesperson not found');
         return newToken;
     }
     /**
@@ -276,16 +288,27 @@ export class SalespersonRepository {
      * @returns 密码是否匹配
      */
     async verifyAndMigratePassword(salespersonId, password, encodedHash) {
-        const matches = await verifyPassword(password, encodedHash, this.jwtSecret);
-        if (!matches)
-            return false;
-        if (passwordHashNeedsMigration(encodedHash)) {
-            const upgradedHash = await hashPassword(password, this.jwtSecret);
-            await this.db.prepare('UPDATE salespersons SET password_hash = ?, updated_at = ? WHERE id = ?')
-                .bind(upgradedHash, now(), salespersonId)
-                .run();
+        const matchesPrimary = await verifyPassword(password, encodedHash, this.passwordPepper);
+        if (matchesPrimary) {
+            if (passwordHashNeedsMigration(encodedHash)) {
+                const upgradedHash = await hashPassword(password, this.passwordPepper);
+                await this.db.prepare('UPDATE salespersons SET password_hash = ?, updated_at = ? WHERE id = ?')
+                    .bind(upgradedHash, now(), salespersonId)
+                    .run();
+            }
+            return true;
         }
-        return true;
+        if (this.legacyPasswordPepper) {
+            const matchesLegacy = await verifyPassword(password, encodedHash, this.legacyPasswordPepper);
+            if (matchesLegacy) {
+                const upgradedHash = await hashPassword(password, this.passwordPepper);
+                await this.db.prepare('UPDATE salespersons SET password_hash = ?, updated_at = ? WHERE id = ?')
+                    .bind(upgradedHash, now(), salespersonId)
+                    .run();
+                return true;
+            }
+        }
+        return false;
     }
     /**
      * 获取销售业绩排行榜

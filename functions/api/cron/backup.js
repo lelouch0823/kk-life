@@ -18,7 +18,7 @@ export async function onRequest(context) {
 
   try {
     // 2. 执行备份
-    const { filename } = await performStreamingBackup(env);
+    const { filename, compressedSize, originalSize, tables } = await performStreamingBackup(env);
 
     // 3. 执行清理 (保留最近 7 个)
     const deletedCount = await cleanupOldBackups(env, 7);
@@ -26,6 +26,9 @@ export async function onRequest(context) {
     return success(
       {
         backup: filename,
+        size: compressedSize,
+        originalSize,
+        tables,
         cleanup: {
           deleted: deletedCount,
           keep: 7,

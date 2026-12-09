@@ -270,4 +270,36 @@ describe('UserRepository', () => {
       expect(result).toBe(false);
     });
   });
+
+  // ==========================================
+  // findAll（硬上限与向后兼容）
+  // ==========================================
+  describe('findAll', () => {
+    it('默认限制 500 条并兼容无参调用', async () => {
+      const stmt = createStatement({
+        all: vi.fn(async () => ({ results: [{ id: 'user-1', username: 'admin' }] })),
+      });
+      const db = { prepare: vi.fn(() => stmt) };
+      const repo = new UserRepository(db);
+
+      const result = await repo.findAll();
+
+      expect(result).toEqual([{ id: 'user-1', username: 'admin' }]);
+      expect(db.prepare.mock.calls[0][0]).toContain('LIMIT ? OFFSET ?');
+      expect(db.prepare.mock.calls[0][0]).not.toContain('password_hash');
+      expect(stmt.params).toEqual([500, 0]);
+    });
+
+    it('将超大 limit 钳制至硬上限 1000 并透传有效 offset', async () => {
+      const stmt = createStatement({ all: vi.fn(async () => ({ results: [] })) });
+      const db = { prepare: vi.fn(() => stmt) };
+      const repo = new UserRepository(db);
+
+      await repo.findAll({ limit: 99999, offset: 40 });
+      expect(stmt.params).toEqual([1000, 40]);
+
+      await repo.findAll({ limit: -10, offset: -5 });
+      expect(stmt.params).toEqual([500, 0]);
+    });
+  });
 });

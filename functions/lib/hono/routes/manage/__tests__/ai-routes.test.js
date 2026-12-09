@@ -639,6 +639,7 @@ describe('manage ai routes - variant tool integration', () => {
         }),
       },
       {
+        ENVIRONMENT: 'test',
         DB: createDbWithSettingsRows([]),
         AI_KV: { get: vi.fn(), put: vi.fn() },
         executionCtx: { waitUntil: vi.fn() },
@@ -716,5 +717,139 @@ describe('manage ai routes - variant tool integration', () => {
     expect(res.status).toBe(200);
     expect(text).toContain('"type":"tool_round_exhausted"');
     expect(text).toContain('当前请求过于复杂');
+  });
+
+  it('correlates ai_request_traces and ai_request_spans with identical request_id and sanitizes SSE errors', async () => {
+    const writtenRuns = [];
+    const trackingDb = {
+      prepare: vi.fn((sql) => {
+        let params = [];
+        const stmt = {
+          sql,
+          bind: vi.fn((...args) => {
+            params = args;
+            return stmt;
+          }),
+          all: vi.fn(async () => ({ results: [] })),
+          first: vi.fn(async () => null),
+          run: vi.fn(async () => {
+            writtenRuns.push({ sql, params });
+            return { success: true };
+          }),
+        };
+        return stmt;
+      }),
+      batch: vi.fn(async (stmts) => {
+        for (const s of stmts) {
+          await s.run();
+        }
+        return [];
+      }),
+    };
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    callAIStream.mockRejectedValueOnce(
+      Object.assign(new Error('UPSTREAM_SECRET_STACK_TRACE_sk-secret99999'), {
+        status: 500,
+        code: 'AI_UPSTREAM_ERROR',
+      })
+    );
+
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/ai/stream',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '查订单' }],
+          context: {},
+        }),
+      },
+      { DB: trackingDb }
+    );
+
+    const sseBody = await res.text();
+    expect(res.status).toBe(200);
+    expect(sseBody).toContain('event: error');
+    expect(sseBody).not.toContain('UPSTREAM_SECRET_STACK_TRACE');
+    expect(sseBody).not.toContain('sk-secret99999');
+
+    const traceWrite = writtenRuns.find((r) => r.sql.includes('INSERT INTO ai_request_traces'));
+    const spanWrites = writtenRuns.filter((r) => r.sql.includes('INSERT INTO ai_request_spans'));
+    expect(traceWrite).toBeDefined();
+    expect(traceWrite.params[9]).toBe('failed');
+    expect(spanWrites.length).toBeGreaterThanOrEqual(2);
+    expect(spanWrites.every((s) => s.params[1] === traceWrite.params[0])).toBe(true);
+    errSpy.mockRestore();
+  });
+
+  it('POST /chat honors multi-round AI_MAX_TOOL_ROUNDS and provides purchaseOrderService', async () => {
+    callAI
+      .mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_po_1',
+                  type: 'function',
+                  function: { name: 'getPurchaseSuggestions', arguments: '{}' },
+                },
+              ],
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_po_2',
+                  type: 'function',
+                  function: { name: 'getPurchaseStats', arguments: '{}' },
+                },
+              ],
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        choices: [{ message: { role: 'assistant', content: '两轮工具查询完成' } }],
+      });
+
+    executeAITool.mockResolvedValue({ items: [] });
+
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/ai/chat',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '查采购建议和采购统计' }],
+          context: {},
+        }),
+      },
+      { DB: createDbWithSettingsRows([{ category: 'ai', key: 'AI_MAX_TOOL_ROUNDS', value: '2' }]) }
+    );
+
+    expect(res.status).toBe(200);
+    const payload = await res.json();
+    expect(payload.data?.message?.content).toBe('两轮工具查询完成');
+    expect(callAI).toHaveBeenCalledTimes(3);
+    expect(executeAITool).toHaveBeenCalledWith(
+      'getPurchaseSuggestions',
+      {},
+      expect.objectContaining({
+        purchaseOrderService: expect.any(Object),
+      })
+    );
   });
 });

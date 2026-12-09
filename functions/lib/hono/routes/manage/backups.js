@@ -6,6 +6,15 @@ import { requireEntity } from '../../_shared/route-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { BackupRestoreService } from '../../../../services/BackupRestoreService.js';
+import { listAllBackupObjects } from '../../../../api/utils/backup-utils.js';
+
+const BACKUP_FILENAME_PATTERN = /^[a-zA-Z0-9_.-]+$/;
+
+function assertSafeBackupFilename(filename) {
+  if (!filename || !BACKUP_FILENAME_PATTERN.test(filename) || filename.includes('..')) {
+    throw new BadRequestError('无效的文件名');
+  }
+}
 
 const app = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -74,14 +83,14 @@ function buildRestoreAuditMetadata(result, extras = {}) {
 app.get('/', requirePermission('admin:full'), async (c) => {
   const { env } = c;
 
-  // 列出 R2_BACKUP_BUCKET 中的文件
-  const list = await env.R2_BACKUP_BUCKET.list();
+  // 列出 R2_BACKUP_BUCKET 中的备份文件（加 backup_ 前缀并分页遍历）
+  const objects = await listAllBackupObjects(env.R2_BACKUP_BUCKET, { prefix: 'backup_' });
 
-  const backups = list.objects
+  const backups = objects
     .map((obj) => ({
       name: obj.key,
       size: obj.size,
-      uploadedAt: obj.uploaded.toISOString(),
+      uploadedAt: obj.uploaded instanceof Date ? obj.uploaded.toISOString() : String(obj.uploaded || ''),
       key: obj.key,
     }))
     .sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
@@ -95,7 +104,7 @@ app.get('/', requirePermission('admin:full'), async (c) => {
 app.post('/', requirePermission('admin:full'), async (c) => {
   const { env } = c;
   const { performStreamingBackup } = await import('../../../../api/utils/backup-utils.js');
-  const { filename, key } = await performStreamingBackup(env);
+  const { filename, key, compressedSize, originalSize, tables } = await performStreamingBackup(env);
   scheduleAuditEvent(c, {
     domain: 'backups',
     action: 'backup.create',
@@ -105,6 +114,7 @@ app.post('/', requirePermission('admin:full'), async (c) => {
     targetId: key,
     target_label: filename,
     summary: `Created backup ${filename}`,
+    metadata: { size: compressedSize, originalSize, tables },
   });
 
   return c.json({
@@ -113,7 +123,9 @@ app.post('/', requirePermission('admin:full'), async (c) => {
     data: {
       filename,
       key,
-      size: 0,
+      size: Number(compressedSize || 0),
+      originalSize: Number(originalSize || 0),
+      tables: Number(tables || 0),
       note: 'Backup created successfully',
     },
   });
@@ -125,10 +137,7 @@ app.post('/', requirePermission('admin:full'), async (c) => {
 app.get('/:filename', requirePermission('admin:full'), async (c) => {
   const { env } = c;
   const filename = c.req.param('filename');
-  // 路径遍历防护：仅允许字母、数字、连字符、下划线、点号
-  if (!/^[a-zA-Z0-9_.-]+$/.test(filename) || filename.includes('..')) {
-    throw new BadRequestError('无效的文件名');
-  }
+  assertSafeBackupFilename(filename);
   const object = await requireEntity(
     env.R2_BACKUP_BUCKET.get(filename),
     () => new NotFoundError(MSG.COMMON.NOT_FOUND)
@@ -138,6 +147,7 @@ app.get('/:filename', requirePermission('admin:full'), async (c) => {
   object.writeHttpMetadata(headers);
   headers.set('etag', object.httpEtag);
   headers.set('Content-Disposition', `attachment; filename="${filename}"`);
+  headers.set('X-Content-Type-Options', 'nosniff');
 
   return new Response(object.body, { headers });
 });
@@ -147,6 +157,7 @@ app.get('/:filename', requirePermission('admin:full'), async (c) => {
  */
 app.post('/:filename/validate', requirePermission('admin:full'), async (c) => {
   const filename = c.req.param('filename');
+  assertSafeBackupFilename(filename);
   const service = new BackupRestoreService(c.env);
   const result = await service.validateBackup(filename);
 
@@ -170,6 +181,7 @@ app.post('/:filename/validate', requirePermission('admin:full'), async (c) => {
  */
 app.post('/:filename/dry-run', requirePermission('admin:full'), async (c) => {
   const filename = c.req.param('filename');
+  assertSafeBackupFilename(filename);
   const user = c.get('user');
   const service = new BackupRestoreService(c.env);
   const result = await service.dryRunRestore(filename, { requestedBy: user?.id || null });
@@ -194,6 +206,7 @@ app.post('/:filename/dry-run', requirePermission('admin:full'), async (c) => {
  */
 app.post('/:filename/restore', requirePermission('admin:full'), async (c) => {
   const filename = c.req.param('filename');
+  assertSafeBackupFilename(filename);
   const user = c.get('user');
   const service = new BackupRestoreService(c.env);
   const validation = await service.validateBackup(filename);
@@ -238,6 +251,7 @@ app.post('/:filename/restore', requirePermission('admin:full'), async (c) => {
 app.delete('/:filename', requirePermission('admin:full'), async (c) => {
   const { env } = c;
   const filename = c.req.param('filename');
+  assertSafeBackupFilename(filename);
   await env.R2_BACKUP_BUCKET.delete(filename);
   scheduleAuditEvent(c, {
     domain: 'backups',

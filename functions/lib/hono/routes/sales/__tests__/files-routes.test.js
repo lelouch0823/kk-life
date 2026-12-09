@@ -189,4 +189,38 @@ describe('sales files routes', () => {
     expect(prepare.mock.calls[0][0]).toContain('archived_at IS NULL');
     expect(mocks.storeFile).not.toHaveBeenCalled();
   });
+
+  it('returns 400 when file field is missing or not a File object', async () => {
+    const app = createApp();
+    const formData = new FormData();
+    formData.append('file', 'not-a-file-string');
+
+    const res = await app.request(
+      'http://localhost/api/sales/token-1/upload',
+      { method: 'POST', body: formData },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(400);
+    expect(mocks.storeFile).not.toHaveBeenCalled();
+  });
+
+  it('maps invalid contentHash or hash mismatch errors from storeFile to HTTP 400', async () => {
+    mocks.storeFile.mockRejectedValueOnce(new Error('Invalid contentHash'));
+    const app = createApp();
+    const formData = new FormData();
+    formData.append('file', new Blob(['hello'], { type: 'text/plain' }), 'a.txt');
+
+    const res = await app.request(
+      'http://localhost/api/sales/token-1/upload?contentHash=bad-hash',
+      { method: 'POST', body: formData },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe('Invalid contentHash');
+  });
 });

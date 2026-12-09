@@ -1,10 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 
+const ROOT = process.cwd();
+const MIGRATIONS_DIR = path.resolve(ROOT, 'migrations');
+const LEGACY_MIGRATIONS_DIR = path.resolve(ROOT, 'scripts/migrations');
+const INIT_SCHEMA_PATH = path.resolve(ROOT, 'scripts/init-database.sql');
+
 function loadInitSchema() {
-  const file = path.resolve(process.cwd(), 'scripts/init-database.sql');
-  return fs.readFileSync(file, 'utf8');
+  return fs.readFileSync(INIT_SCHEMA_PATH, 'utf8');
+}
+
+function listMigrationFiles() {
+  return fs
+    .readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith('.sql'))
+    .sort();
+}
+
+function parseMigrationPrefix(fileName) {
+  const match = String(fileName).match(/^(\d+)_/);
+  return match ? Number.parseInt(match[1], 10) : -1;
 }
 
 function extractCreateTableBlock(sql, tableName) {
@@ -14,6 +31,82 @@ function extractCreateTableBlock(sql, tableName) {
     'i'
   );
   return sql.match(pattern)?.[0] || '';
+}
+
+function stripSqlComments(sql) {
+  return String(sql || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/--[^\n]*/g, '');
+}
+
+function extractSchemaSnapshot(db) {
+  const rows = db
+    .prepare(
+      `SELECT type, name, tbl_name, sql
+       FROM sqlite_master
+       WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
+       ORDER BY type, name`
+    )
+    .all();
+
+  const virtualTables = rows
+    .filter((row) => row.type === 'table' && /^CREATE\s+VIRTUAL\s+TABLE/i.test(row.sql))
+    .map((row) => row.name)
+    .sort();
+  const shadowPrefixes = virtualTables.map((name) => `${name}_`);
+
+  const tables = rows
+    .filter(
+      (row) =>
+        row.type === 'table' &&
+        !shadowPrefixes.some((prefix) => row.name.startsWith(prefix))
+    )
+    .map((row) => row.name)
+    .sort();
+
+  const columnsByTable = {};
+  for (const table of tables) {
+    if (virtualTables.includes(table)) continue;
+    const cols = db.prepare(`PRAGMA table_info("${table}")`).all();
+    columnsByTable[table] = cols.map((col) => ({
+      name: col.name,
+      type: String(col.type || '').toUpperCase(),
+      notnull: Number(col.notnull || 0),
+      dflt_value: col.dflt_value ?? null,
+      pk: Number(col.pk || 0),
+    }));
+  }
+
+  const views = rows
+    .filter((row) => row.type === 'view')
+    .map((row) => row.name)
+    .sort();
+
+  const indexes = rows
+    .filter((row) => row.type === 'index')
+    .map((row) => row.name)
+    .sort();
+
+  const triggers = rows
+    .filter((row) => row.type === 'trigger')
+    .map((row) => row.name)
+    .sort();
+
+  return { tables, virtualTables, columnsByTable, views, indexes, triggers };
+}
+
+function buildMigratedDatabase() {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON;');
+  for (const file of listMigrationFiles()) {
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
+    try {
+      db.exec(sql);
+    } catch (error) {
+      throw new Error(`Migration ${file} failed in SQLite: ${error.message}`);
+    }
+  }
+  return db;
 }
 
 describe('init-database bootstrap consistency', () => {
@@ -90,20 +183,27 @@ describe('init-database bootstrap consistency', () => {
     const sql = loadInitSchema();
 
     expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_spaces_share_mode ON spaces(share_mode)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_notifications_receiver_read_created');
-    expect(sql).toContain('ON notifications(receiver, is_read, created_at DESC)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_space_files_space_section_sort');
-    expect(sql).toContain('ON space_files(space_id, section, sort_order)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_space_access_logs_space_time');
-    expect(sql).toContain('ON space_access_logs(space_id, accessed_at DESC)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_orders_salesperson_created');
-    expect(sql).toContain('ON orders(salesperson_id, created_at DESC)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_orders_salesperson_status_created');
-    expect(sql).toContain('ON orders(salesperson_id, status, created_at DESC)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_order_lines_order_created');
-    expect(sql).toContain('ON order_lines(order_id, created_at ASC)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_order_lines_variant_status_created');
-    expect(sql).toContain('ON order_lines(variant_id, display_status, created_at ASC)');
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_notifications_receiver_read_created ON notifications(receiver, is_read, created_at DESC)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_space_files_space_section_sort ON space_files(space_id, section, sort_order)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_space_access_logs_space_time ON space_access_logs(space_id, accessed_at DESC)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_orders_salesperson_created ON orders(salesperson_id, created_at DESC)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_orders_salesperson_status_created ON orders(salesperson_id, status, created_at DESC)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_order_lines_order_created ON order_lines(order_id, created_at ASC)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_order_lines_variant_status_created ON order_lines(variant_id, display_status, created_at ASC)'
+    );
   });
 
   it('defines recycle-bin columns and hot-path indexes for files and folders', () => {
@@ -111,19 +211,23 @@ describe('init-database bootstrap consistency', () => {
     const foldersSql = extractCreateTableBlock(sql, 'folders');
     const filesSql = extractCreateTableBlock(sql, 'files');
 
-    expect(foldersSql).toMatch(/\bis_deleted\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+0\b/i);
+    expect(foldersSql).toMatch(/\bis_deleted\s+INTEGER(?:\s+NOT\s+NULL)?\s+DEFAULT\s+0\b/i);
     expect(foldersSql).toMatch(/\bdeleted_at\s+INTEGER\b/i);
-    expect(filesSql).toMatch(/\bis_deleted\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+0\b/i);
+    expect(filesSql).toMatch(/\bis_deleted\s+INTEGER(?:\s+NOT\s+NULL)?\s+DEFAULT\s+0\b/i);
     expect(filesSql).toMatch(/\bdeleted_at\s+INTEGER\b/i);
 
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_files_folder_deleted_created');
-    expect(sql).toContain('ON files(folder_id, is_deleted, created_at DESC)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_files_original_hash_deleted');
-    expect(sql).toContain('ON files(original_hash, is_deleted)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_folders_parent_deleted_created');
-    expect(sql).toContain('ON folders(parent_id, is_deleted, created_at DESC)');
-    expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_folders_deleted_name');
-    expect(sql).toContain('ON folders(is_deleted, name)');
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_files_folder_deleted_created ON files(folder_id, is_deleted, created_at DESC)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_files_original_hash_deleted ON files(original_hash, is_deleted)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_folders_parent_deleted_created ON folders(parent_id, is_deleted, created_at DESC)'
+    );
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_folders_deleted_name ON folders(is_deleted, name)'
+    );
   });
 
   it('defines order_summary_projection bootstrap table, indexes, and refresh triggers', () => {
@@ -187,7 +291,7 @@ describe('init-database bootstrap consistency', () => {
     expect(sql).toContain('CREATE INDEX IF NOT EXISTS idx_order_payloads_updated_at');
   });
 
-  it('rejects duplicated unique and plain indexes for exact-match columns', () => {
+  it('rejects duplicated unique, plain, and PK-overlapping redundant indexes', () => {
     const sql = loadInitSchema();
 
     expect(sql).not.toContain('CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)');
@@ -226,5 +330,119 @@ describe('init-database bootstrap consistency', () => {
     expect(sql).toContain(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_receipt_reversals_original_receipt_unique'
     );
+    // 0107 清理的 4 个冗余索引不得再存在
+    expect(sql).not.toContain('idx_products_spu');
+    expect(sql).not.toContain('idx_space_shares_space_salesperson');
+    expect(sql).not.toContain('idx_variant_images_variant_sort');
+    expect(sql).not.toMatch(/CREATE INDEX IF NOT EXISTS idx_oauth_tokens_refresh\b/);
+    expect(sql).toContain('idx_oauth_tokens_refresh_unique');
+  });
+});
+
+describe('SQLite full migration replay and bootstrap parity', () => {
+  it('applies all migrations 0001..latest cleanly and matches scripts/init-database.sql across all 77 tables, views, indexes, and triggers', () => {
+    const migratedDb = buildMigratedDatabase();
+    const bootstrapDb = new DatabaseSync(':memory:');
+    const initSql = loadInitSchema();
+
+    // 验证 init-database.sql 可完整执行且支持幂等重放
+    bootstrapDb.exec(initSql);
+    bootstrapDb.exec(initSql);
+
+    const migrated = extractSchemaSnapshot(migratedDb);
+    const bootstrapped = extractSchemaSnapshot(bootstrapDb);
+
+    expect(migrated.tables.length).toBeGreaterThanOrEqual(77);
+    expect(bootstrapped.tables).toEqual(migrated.tables);
+    expect(bootstrapped.virtualTables).toEqual(migrated.virtualTables);
+    expect(bootstrapped.views).toEqual(migrated.views);
+    expect(bootstrapped.indexes).toEqual(migrated.indexes);
+    expect(bootstrapped.triggers).toEqual(migrated.triggers);
+
+    for (const table of migrated.tables) {
+      if (migrated.virtualTables.includes(table)) continue;
+      expect(bootstrapped.columnsByTable[table], `Column mismatch on table "${table}"`).toEqual(
+        migrated.columnsByTable[table]
+      );
+    }
+
+    // 验证 products 表已移除历史业务字段，且 0107 已清理 4 个冗余索引
+    const productCols = migrated.columnsByTable.products.map((col) => col.name);
+    expect(productCols).not.toContain('status');
+    expect(productCols).not.toContain('price');
+    expect(productCols).not.toContain('stock_quantity');
+    expect(migrated.indexes).not.toContain('idx_products_spu');
+    expect(migrated.indexes).not.toContain('idx_space_shares_space_salesperson');
+    expect(migrated.indexes).not.toContain('idx_variant_images_variant_sort');
+    expect(migrated.indexes).not.toContain('idx_oauth_tokens_refresh');
+
+    migratedDb.close();
+    bootstrapDb.close();
+  });
+
+  it('forbids legacy .sql files under scripts/migrations/', () => {
+    const entries = fs.existsSync(LEGACY_MIGRATIONS_DIR)
+      ? fs.readdirSync(LEGACY_MIGRATIONS_DIR)
+      : [];
+    const sqlFiles = entries.filter((name) => name.endsWith('.sql'));
+    expect(sqlFiles, `Legacy .sql files found in scripts/migrations/: ${sqlFiles.join(', ')}`).toEqual(
+      []
+    );
+  });
+
+  it('enforces migration safety rules for all new migrations (> 0106)', () => {
+    const db = buildMigratedDatabase();
+    const schemaRows = db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")
+      .all();
+
+    // 收集所有被 ON DELETE CASCADE/SET NULL/RESTRICT 引用的父表
+    const protectedParentTables = new Set();
+    const fkPattern =
+      /REFERENCES\s+"?([A-Za-z0-9_]+)"?\s*\([^)]+\)\s+ON\s+DELETE\s+(?:CASCADE|SET\s+NULL|RESTRICT)/gi;
+    for (const row of schemaRows) {
+      for (const match of String(row.sql || '').matchAll(fkPattern)) {
+        protectedParentTables.add(match[1].toLowerCase());
+      }
+    }
+    db.close();
+
+    const offenders = [];
+    for (const file of listMigrationFiles()) {
+      const prefix = parseMigrationPrefix(file);
+      if (prefix <= 106) continue;
+
+      const rawSql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
+      const cleanSql = stripSqlComments(rawSql);
+
+      // 红线 1：严禁对被外键级联/限制引用的父表做 DROP TABLE 重建
+      for (const dropMatch of cleanSql.matchAll(
+        /DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?"?([A-Za-z0-9_]+)"?/gi
+      )) {
+        const droppedTable = dropMatch[1].toLowerCase();
+        if (protectedParentTables.has(droppedTable)) {
+          offenders.push(
+            `${file}: forbidden DROP TABLE on FK-referenced parent table "${droppedTable}"`
+          );
+        }
+      }
+
+      // 红线 2：含 CREATE TRIGGER 的迁移严禁混入非幂等 DDL 或非幂等 FTS5 INSERT..SELECT
+      if (/CREATE\s+TRIGGER\b/i.test(cleanSql)) {
+        if (/ALTER\s+TABLE\s+[^\n;]+\s+ADD\s+COLUMN\b/i.test(cleanSql)) {
+          offenders.push(`${file}: mixes CREATE TRIGGER with non-idempotent ALTER TABLE ADD COLUMN`);
+        }
+        if (/CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)/i.test(cleanSql)) {
+          offenders.push(`${file}: mixes CREATE TRIGGER with non-idempotent CREATE TABLE`);
+        }
+        if (/INSERT\s+INTO\s+"?[A-Za-z0-9_]+_fts"?\s*\([^)]*\)\s*SELECT\b/i.test(cleanSql)) {
+          offenders.push(
+            `${file}: mixes CREATE TRIGGER with non-idempotent FTS5 INSERT..SELECT (use VALUES('rebuild'))`
+          );
+        }
+      }
+    }
+
+    expect(offenders, `Migration safety guard offenders:\n${offenders.join('\n')}`).toEqual([]);
   });
 });

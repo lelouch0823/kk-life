@@ -1,7 +1,6 @@
 import { OrderCreationService } from '../../../../../services/OrderCreationService.js';
 import { DomainOutboxPublisher } from '../../../../../services/DomainOutboxPublisher.js';
 import { runOutboxPoller } from '../../../../../api/cron/outbox.js';
-import { ensureOrderFolder, moveFilesToFolder } from '../../../../../api/utils/folder-utils.js';
 import { scheduleCacheInvalidation } from '../../../_shared/route-helpers.js';
 import { getManageOrderCacheUrls } from '../../_shared/cache-urls.js';
 import { isDuplicateOutboxIdempotencyError } from '../products/idempotency-helpers.js';
@@ -38,27 +37,41 @@ export async function publishOrderCreatedByAdmin(
     }
   }
 
-  c.executionCtx.waitUntil(
-    runOutboxPoller({
-      env,
-      requestUrl: c.req.url,
-      workerId: `order-create:${orderId}`,
-    })
-  );
+  const pollerPromise = Promise.resolve()
+    .then(() =>
+      runOutboxPoller({
+        env,
+        requestUrl: c.req.url,
+        workerId: `order-create:${orderId}`,
+      })
+    )
+    .catch((err) => {
+      console.error('[OrderCreate] Background outbox poller failed:', err?.message || err);
+    });
+  try {
+    c.executionCtx?.waitUntil(pollerPromise);
+  } catch {
+    // 非 Workers 环境无 executionCtx 时忽略，pollerPromise 已自带 catch 兜底
+  }
 }
 
 export async function completeManagedOrderCreateSideEffects(c, result = {}) {
   const { env } = c;
 
   // 异步失效订单列表缓存（路由层关注点）
-  scheduleCacheInvalidation(c, getManageOrderCacheUrls(c));
+  try {
+    scheduleCacheInvalidation(c, getManageOrderCacheUrls(c));
+  } catch (error) {
+    console.warn('Order cache invalidation skipped (managed create):', error?.message || error);
+  }
 
-  // 归档文件到订单目录（需要 env）
+  // 归档文件到订单目录：复用 OrderCreationService.archiveFiles 的暂存区校验，
+  // 仅搬移仍在上传暂存区（root/NULL）的文件，防止误搬已有归属目录的复用文件
   const fileIds = Array.isArray(result.fileIds) ? result.fileIds.filter(Boolean) : [];
   if (fileIds.length > 0) {
     try {
-      const orderFolderId = await ensureOrderFolder(env, result.orderNo);
-      await moveFilesToFolder(env, fileIds, orderFolderId);
+      const service = new OrderCreationService(env.DB);
+      await service.archiveFiles(env, fileIds, result.orderNo);
     } catch (error) {
       console.error('Order file archiving error (managed create):', error);
     }

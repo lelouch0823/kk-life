@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { MSG, generateId, getFileUrl, timestampToIso } from '../../../../_shared/utils.js';
+import { BadRequestError } from '../../errors.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
@@ -25,6 +26,9 @@ app.post('/upload', async (c) => {
   const { env } = c;
   const formData = await c.req.formData();
   const file = formData.get('file');
+  if (!file || !(file instanceof File)) {
+    throw new BadRequestError(MSG.COMMON?.UPLOAD_NO_FILE || 'No file uploaded');
+  }
   const orderId = c.req.query('orderId');
   const contentHash = c.req.query('contentHash');
   const originalHash = c.req.query('originalHash'); // 原始文件 hash (用于跨设备秒传)
@@ -45,12 +49,32 @@ app.post('/upload', async (c) => {
   }
 
   const { storeFile } = await import('../../../../api/utils/file-utils.js');
-  const result = await storeFile(env, file, {
-    contentHash,
-    originalHash, // 传递给存储逻辑
-    folderId,
-    createdBy: salesperson.id,
-  });
+  let result;
+  try {
+    result = await storeFile(env, file, {
+      contentHash,
+      originalHash, // 传递给存储逻辑
+      folderId,
+      createdBy: salesperson.id,
+    });
+  } catch (error) {
+    const message = String(error?.message || error || '');
+    const clientMessages = new Set(
+      [
+        'Invalid contentHash',
+        'Invalid originalHash',
+        'contentHash does not match file content',
+        MSG.FILE?.SELECT_FILE,
+        MSG.FILE?.DANGEROUS_TYPE,
+        MSG.FILE?.INVALID_TYPE,
+        MSG.FILE?.SIZE_LIMIT,
+      ].filter(Boolean)
+    );
+    if (clientMessages.has(message)) {
+      throw new BadRequestError(message);
+    }
+    throw error;
+  }
 
   if (orderId && result?.id) {
     const timestamp = Date.now();

@@ -8,18 +8,21 @@ describe('variant-meta dedup audit', () => {
   it('uses one shared implementation for frontend and backend wrappers', () => {
     const offenders = [];
     const sharedPath = path.join(ROOT, 'shared', 'utils', 'variant-meta.js');
-    const frontendPath = path.join(ROOT, 'src', 'utils', 'variant-meta.js');
+    const frontendTsPath = path.join(ROOT, 'src', 'utils', 'variant-meta.ts');
+    const frontendJsPath = path.join(ROOT, 'src', 'utils', 'variant-meta.js');
+    const frontendPath = fs.existsSync(frontendTsPath) ? frontendTsPath : frontendJsPath;
     const backendPath = path.join(ROOT, 'functions', 'lib', 'utils', 'variant-meta.js');
 
     if (!fs.existsSync(sharedPath)) {
       offenders.push('shared/utils/variant-meta.js: missing shared implementation');
     }
 
+    const frontendRel = path.relative(ROOT, frontendPath);
     const frontendSource = fs.readFileSync(frontendPath, 'utf8');
     const backendSource = fs.readFileSync(backendPath, 'utf8');
 
     if (frontendSource.includes('const OPTION_KEY_ALIASES =')) {
-      offenders.push('src/utils/variant-meta.js: still defines local implementation');
+      offenders.push(`${frontendRel}: still defines local implementation`);
     }
 
     if (backendSource.includes('const OPTION_KEY_ALIASES =')) {
@@ -27,7 +30,7 @@ describe('variant-meta dedup audit', () => {
     }
 
     if (!frontendSource.includes('../../shared/utils/variant-meta.js')) {
-      offenders.push('src/utils/variant-meta.js: missing shared re-export');
+      offenders.push(`${frontendRel}: missing shared re-export`);
     }
 
     if (!backendSource.includes('../../../shared/utils/variant-meta.js')) {

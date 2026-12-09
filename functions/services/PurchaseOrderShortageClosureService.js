@@ -24,6 +24,7 @@ import {
   resolveReservationOwnership,
   requirePurchaseOrder,
   requirePurchaseOrderItemForPo,
+  requireOrderLine,
 } from './order-procurement-shared.js';
 import { projectOrderLineStatus } from './OrderStatusProjectionService.js';
 
@@ -125,242 +126,6 @@ export class PurchaseOrderShortageClosureService {
       });
     }
 
-    const statements = [];
-    const orderStatements = [];
-    const orderLineTransitions = new Map();
-    const orderAggregateTransitions = new Map();
-    const results = [];
-    const changedOrderStatuses = [];
-    const changedOrderProgressions = [];
-    const guardedItemStatementIndexes = [];
-    const guardedOrderStatementIndexes = [];
-    const affectedVariantIds = new Set();
-    const seenItemIds = new Set();
-    const timestamp = this.now();
-
-    for (const entry of items) {
-      const normalizedEntry = normalizeClosureEntry(entry);
-      const purchaseOrderItemId = normalizedEntry.purchase_order_item_id;
-      const closeQty = normalizedEntry.close_qty;
-
-      if (!purchaseOrderItemId) throw new BadRequestError('purchase_order_item_id is required');
-      if (closeQty <= 0) throw new BadRequestError('close_qty must be greater than 0');
-      if (seenItemIds.has(purchaseOrderItemId)) {
-        throw new BadRequestError('同一条采购明细不能重复关闭待收');
-      }
-      seenItemIds.add(purchaseOrderItemId);
-
-      const poItem = await requirePurchaseOrderItemForPo(this.db, poId, purchaseOrderItemId);
-      if (poItem.variant_id) affectedVariantIds.add(poItem.variant_id);
-      const remainingReceivable = computePurchaseOrderRemainingReceivable(poItem);
-      if (closeQty > remainingReceivable) {
-        throw new BadRequestError(`关闭数量超过剩余待收数量: ${remainingReceivable}`);
-      }
-
-      const nextCancelledQty = toNonNegativeInt(poItem.cancelled_qty) + closeQty;
-      const displayStatus = projectPurchaseOrderItemStatus({
-        quantity: poItem.quantity,
-        received_qty: poItem.received_qty,
-        cancelled_qty: nextCancelledQty,
-      });
-      const remainingReceivableAfter = Math.max(remainingReceivable - closeQty, 0);
-
-      guardedItemStatementIndexes.push(statements.length);
-      statements.push(
-        buildPurchaseOrderItemCancelledQtyStatement(this.db, poId, poItem, {
-          nextCancelledQty,
-          nextDisplayStatus: displayStatus,
-          requiredRemainingQty: closeQty,
-        }),
-        buildPreviousWriteAssertionStatement(this.db)
-      );
-
-      if (poItem.pre_order_id) {
-        const compatibilityOrderLine = await this.resolveCompatibilityOrderLine(
-          poItem.pre_order_id,
-          {
-            productId: poItem.product_id || null,
-            variantId: poItem.variant_id || null,
-          }
-        );
-        if (!compatibilityOrderLine) {
-          throw new BadRequestError('关联订单缺少唯一可投影的订单行');
-        }
-
-        const existingLineTransition = orderLineTransitions.get(compatibilityOrderLine.id);
-        const currentLineState = existingLineTransition?.next || compatibilityOrderLine;
-        const nextLineState = {
-          ...currentLineState,
-          procured_qty: Math.max(
-            toNonNegativeInt(currentLineState.received_qty),
-            toNonNegativeInt(currentLineState.procured_qty) - closeQty
-          ),
-        };
-        nextLineState.display_status = projectOrderLineStatus(nextLineState);
-        orderLineTransitions.set(compatibilityOrderLine.id, {
-          current: existingLineTransition?.current || compatibilityOrderLine,
-          next: nextLineState,
-        });
-
-        const aggregateTransition = orderAggregateTransitions.get(poItem.pre_order_id) || {
-          current: await queryCompatibilityProcurementAggregate(this.db, poItem.pre_order_id),
-          next: await queryCompatibilityProcurementAggregate(this.db, poItem.pre_order_id),
-        };
-        const procuredDelta = Math.max(
-          toNonNegativeInt(currentLineState.procured_qty) -
-            toNonNegativeInt(nextLineState.procured_qty),
-          0
-        );
-        aggregateTransition.next = {
-          ...aggregateTransition.next,
-          procured_qty: Math.max(
-            toNonNegativeInt(aggregateTransition.next.procured_qty) - procuredDelta,
-            0
-          ),
-        };
-        orderAggregateTransitions.set(poItem.pre_order_id, aggregateTransition);
-      }
-
-      results.push({
-        purchase_order_item_id: purchaseOrderItemId,
-        close_qty: closeQty,
-        cancelled_qty_after: nextCancelledQty,
-        remaining_receivable_after: remainingReceivableAfter,
-        display_status: displayStatus,
-      });
-    }
-
-    for (const transition of orderLineTransitions.values()) {
-      guardedOrderStatementIndexes.push(orderStatements.length);
-      orderStatements.push(
-        buildOrderLineProjectionStatement(
-          this.db,
-          transition.next,
-          transition.current,
-          timestamp,
-          {
-            guardProjectionState: true,
-            guardActiveOrder: true,
-          }
-        ),
-        buildPreviousWriteAssertionStatement(this.db)
-      );
-    }
-
-    const orderNextProcurementStatuses = new Map();
-    for (const [orderId, transition] of orderAggregateTransitions.entries()) {
-      const previousStatus = projectCompatibilityProcurementStatus(transition.current);
-      const nextStatus = projectCompatibilityProcurementStatus(transition.next);
-      orderNextProcurementStatuses.set(orderId, nextStatus);
-      if (nextStatus === previousStatus) continue;
-
-      guardedOrderStatementIndexes.push(orderStatements.length);
-      orderStatements.push(
-        buildCompatibilityOrderProcurementStatusStatement(this.db, orderId, nextStatus, timestamp, {
-          excludeTerminalStatuses: true,
-          requireStatusChange: true,
-        }),
-        buildPreviousWriteAssertionStatement(this.db)
-      );
-      changedOrderStatuses.push({
-        orderId,
-        procurementStatus: nextStatus,
-      });
-    }
-
-    for (const transition of orderLineTransitions.values()) {
-      const orderId = transition.next.order_id || transition.current.order_id || null;
-      if (!orderId) continue;
-      changedOrderProgressions.push({
-        orderId,
-        orderLineId: transition.next.id,
-        orderLineDisplayStatus: transition.next.display_status,
-        procurementStatus:
-          orderNextProcurementStatuses.get(orderId) ||
-          projectCompatibilityProcurementStatus(orderAggregateTransitions.get(orderId)?.next || {}),
-      });
-    }
-
-    const response = {
-      purchase_order_id: poId,
-      closed_count: results.length,
-      items: results,
-      changedOrderStatuses,
-      changedOrderProgressions,
-    };
-
-    const finalizeStatements = buildFinalizeCommandStatements({
-      db: this.db,
-      commandIdempotencyRepo: this.commandIdempotencyRepo,
-      purchaseOrderId: poId,
-      timestamp: this.now(),
-      commandId: commandReservation.record?.command_id,
-      response,
-    });
-
-    // B-M5：短缺关闭是订单采购状态的实质变化，与冲销/收货一样在同一 batch
-    // 内写事务性发件箱，保证下游（通知/webhook/审计）至少一次可见
-    const commandId = commandReservation.record?.command_id || this.uuid();
-    const outboxEvents = [];
-    let sequenceInCommand = 1;
-    const pushShortageClosedEvent = (aggregateType, aggregateId, extraPayload) => {
-      outboxEvents.push({
-        id: this.uuid(),
-        command_id: commandId,
-        sequence_in_command: sequenceInCommand++,
-        event_type: 'order_procurement_shortage_closed',
-        event_version: 1,
-        aggregate_type: aggregateType,
-        aggregate_id: aggregateId,
-        correlation_id: commandId,
-        causation_id: commandId,
-        idempotency_key: `${commandId}:${aggregateId}:order_procurement_shortage_closed`,
-        payload_json: JSON.stringify({
-          purchase_order_id: poId,
-          closed_count: results.length,
-          close_qty_total: results.reduce((sum, item) => sum + item.close_qty, 0),
-          ...extraPayload,
-        }),
-        occurred_at: timestamp,
-      });
-    };
-
-    for (const orderId of orderAggregateTransitions.keys()) {
-      pushShortageClosedEvent('order', orderId, {
-        order_id: orderId,
-        order_procurement_status_after: orderNextProcurementStatuses.get(orderId) || null,
-      });
-    }
-    if (outboxEvents.length === 0) {
-      // 无关联订单（纯采购明细关闭）也要让下游可见
-      pushShortageClosedEvent('purchase_order', poId, {});
-    }
-
-    const outboxStatements = this.domainOutboxRepo.buildInsertStatements(
-      outboxEvents,
-      (event) => getDomainEventDefinition(event.event_type).consumers
-    );
-
-    const allStatements = statements.concat(orderStatements, outboxStatements, finalizeStatements);
-
-    // R10（发现 10）：语句数预算预检（与收货路径 countReceiptWriteStatements 对齐）——
-    // 短缺关闭的明细/关联订单语句全部进同一个 batch（整单原子性不可分块），
-    // 超过 D1 上限会让 db.batch 抛原始错误（500）。提交前按准确语句数拒绝
-    // 并引导分批提交，而非让用户拿到无法理解的 D1 报错
-    if (allStatements.length > D1_MAX_BATCH_SIZE) {
-      cleanupReservedCommand({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        db: this.db,
-        ownsReservation,
-        commandId: commandReservation.record?.command_id,
-      }).catch((cleanupError) => {
-        console.error('[ShortageClosure] reservation cleanup failed:', cleanupError);
-      });
-      throw new BadRequestError(
-        `单次关闭明细过多（产生 ${allStatements.length} 条写入语句，` +
-          `超出单事务上限 ${D1_MAX_BATCH_SIZE}），请减少单次关闭明细数后分批提交`
-      );
-    }
     let cleanedUpReservation = false;
     const cleanupReservation = async () => {
       if (cleanedUpReservation) return;
@@ -373,7 +138,253 @@ export class PurchaseOrderShortageClosureService {
       });
     };
 
+    const statements = [];
+    const orderStatements = [];
+    const orderLineTransitions = new Map();
+    const orderAggregateTransitions = new Map();
+    const results = [];
+    const changedOrderStatuses = [];
+    const changedOrderProgressions = [];
+    const guardedItemStatementIndexes = [];
+    const guardedOrderStatementIndexes = [];
+    const affectedVariantIds = new Set();
+    const seenItemIds = new Set();
+    const timestamp = this.now();
+    let response = null;
+
     try {
+      // batch 内首条语句守卫 PO 状态（与收货 C-L1 / 冲销 R5 对齐），防并发完结/取消穿透
+      statements.push(
+        this.db
+          .prepare(
+            "UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status IN ('ordered', 'shipping')"
+          )
+          .bind(timestamp, poId),
+        buildPreviousWriteAssertionStatement(this.db)
+      );
+
+      for (const entry of items) {
+        const normalizedEntry = normalizeClosureEntry(entry);
+        const purchaseOrderItemId = normalizedEntry.purchase_order_item_id;
+        const closeQty = normalizedEntry.close_qty;
+
+        if (!purchaseOrderItemId) throw new BadRequestError('purchase_order_item_id is required');
+        if (closeQty <= 0) throw new BadRequestError('close_qty must be greater than 0');
+        if (seenItemIds.has(purchaseOrderItemId)) {
+          throw new BadRequestError('同一条采购明细不能重复关闭待收');
+        }
+        seenItemIds.add(purchaseOrderItemId);
+
+        const poItem = await requirePurchaseOrderItemForPo(this.db, poId, purchaseOrderItemId);
+        if (poItem.variant_id) affectedVariantIds.add(poItem.variant_id);
+        const remainingReceivable = computePurchaseOrderRemainingReceivable(poItem);
+        if (closeQty > remainingReceivable) {
+          throw new BadRequestError(`关闭数量超过剩余待收数量: ${remainingReceivable}`);
+        }
+
+        const nextCancelledQty = toNonNegativeInt(poItem.cancelled_qty) + closeQty;
+        const displayStatus = projectPurchaseOrderItemStatus({
+          quantity: poItem.quantity,
+          received_qty: poItem.received_qty,
+          cancelled_qty: nextCancelledQty,
+        });
+        const remainingReceivableAfter = Math.max(remainingReceivable - closeQty, 0);
+
+        guardedItemStatementIndexes.push(statements.length);
+        statements.push(
+          buildPurchaseOrderItemCancelledQtyStatement(this.db, poId, poItem, {
+            nextCancelledQty,
+            nextDisplayStatus: displayStatus,
+            requiredRemainingQty: closeQty,
+          }),
+          buildPreviousWriteAssertionStatement(this.db)
+        );
+
+        if (poItem.pre_order_id) {
+          const compatibilityOrderLine = poItem.order_line_id
+            ? await requireOrderLine(this.db, poItem.pre_order_id, poItem.order_line_id)
+            : await this.resolveCompatibilityOrderLine(poItem.pre_order_id, {
+                productId: poItem.product_id || null,
+                variantId: poItem.variant_id || null,
+              });
+          if (!compatibilityOrderLine) {
+            throw new BadRequestError('关联订单缺少唯一可投影的订单行');
+          }
+
+          const existingLineTransition = orderLineTransitions.get(compatibilityOrderLine.id);
+          const currentLineState = existingLineTransition?.next || compatibilityOrderLine;
+          const nextLineState = {
+            ...currentLineState,
+            procured_qty: Math.max(
+              toNonNegativeInt(currentLineState.received_qty),
+              toNonNegativeInt(currentLineState.procured_qty) - closeQty
+            ),
+          };
+          nextLineState.display_status = projectOrderLineStatus(nextLineState);
+          orderLineTransitions.set(compatibilityOrderLine.id, {
+            current: existingLineTransition?.current || compatibilityOrderLine,
+            next: nextLineState,
+          });
+
+          const aggregateTransition = orderAggregateTransitions.get(poItem.pre_order_id) || {
+            current: await queryCompatibilityProcurementAggregate(this.db, poItem.pre_order_id),
+            next: await queryCompatibilityProcurementAggregate(this.db, poItem.pre_order_id),
+          };
+          const procuredDelta = Math.max(
+            toNonNegativeInt(currentLineState.procured_qty) -
+              toNonNegativeInt(nextLineState.procured_qty),
+            0
+          );
+          aggregateTransition.next = {
+            ...aggregateTransition.next,
+            procured_qty: Math.max(
+              toNonNegativeInt(aggregateTransition.next.procured_qty) - procuredDelta,
+              0
+            ),
+          };
+          orderAggregateTransitions.set(poItem.pre_order_id, aggregateTransition);
+        }
+
+        results.push({
+          purchase_order_item_id: purchaseOrderItemId,
+          close_qty: closeQty,
+          cancelled_qty_after: nextCancelledQty,
+          remaining_receivable_after: remainingReceivableAfter,
+          display_status: displayStatus,
+        });
+      }
+
+      for (const transition of orderLineTransitions.values()) {
+        guardedOrderStatementIndexes.push(orderStatements.length);
+        orderStatements.push(
+          buildOrderLineProjectionStatement(
+            this.db,
+            transition.next,
+            transition.current,
+            timestamp,
+            {
+              guardProjectionState: true,
+              guardActiveOrder: true,
+            }
+          ),
+          buildPreviousWriteAssertionStatement(this.db)
+        );
+      }
+
+      const orderNextProcurementStatuses = new Map();
+      for (const [orderId, transition] of orderAggregateTransitions.entries()) {
+        const previousStatus = projectCompatibilityProcurementStatus(transition.current);
+        const nextStatus = projectCompatibilityProcurementStatus(transition.next);
+        orderNextProcurementStatuses.set(orderId, nextStatus);
+        if (nextStatus === previousStatus) continue;
+
+        guardedOrderStatementIndexes.push(orderStatements.length);
+        orderStatements.push(
+          buildCompatibilityOrderProcurementStatusStatement(
+            this.db,
+            orderId,
+            nextStatus,
+            timestamp,
+            {
+              excludeTerminalStatuses: true,
+              requireStatusChange: true,
+            }
+          ),
+          buildPreviousWriteAssertionStatement(this.db)
+        );
+        changedOrderStatuses.push({
+          orderId,
+          procurementStatus: nextStatus,
+        });
+      }
+
+      for (const transition of orderLineTransitions.values()) {
+        const orderId = transition.next.order_id || transition.current.order_id || null;
+        if (!orderId) continue;
+        changedOrderProgressions.push({
+          orderId,
+          orderLineId: transition.next.id,
+          orderLineDisplayStatus: transition.next.display_status,
+          procurementStatus:
+            orderNextProcurementStatuses.get(orderId) ||
+            projectCompatibilityProcurementStatus(
+              orderAggregateTransitions.get(orderId)?.next || {}
+            ),
+        });
+      }
+
+      response = {
+        purchase_order_id: poId,
+        closed_count: results.length,
+        items: results,
+        changedOrderStatuses,
+        changedOrderProgressions,
+      };
+
+      const finalizeStatements = buildFinalizeCommandStatements({
+        db: this.db,
+        commandIdempotencyRepo: this.commandIdempotencyRepo,
+        purchaseOrderId: poId,
+        timestamp: this.now(),
+        commandId: commandReservation.record?.command_id,
+        response,
+      });
+
+      // B-M5：短缺关闭是订单采购状态的实质变化，与冲销/收货一样在同一 batch
+      // 内写事务性发件箱，保证下游（通知/webhook/审计）至少一次可见
+      const commandId = commandReservation.record?.command_id || this.uuid();
+      const outboxEvents = [];
+      let sequenceInCommand = 1;
+      const pushShortageClosedEvent = (aggregateType, aggregateId, extraPayload) => {
+        outboxEvents.push({
+          id: this.uuid(),
+          command_id: commandId,
+          sequence_in_command: sequenceInCommand++,
+          event_type: 'order_procurement_shortage_closed',
+          event_version: 1,
+          aggregate_type: aggregateType,
+          aggregate_id: aggregateId,
+          correlation_id: commandId,
+          causation_id: commandId,
+          idempotency_key: `${commandId}:${aggregateId}:order_procurement_shortage_closed`,
+          payload_json: JSON.stringify({
+            purchase_order_id: poId,
+            closed_count: results.length,
+            close_qty_total: results.reduce((sum, item) => sum + item.close_qty, 0),
+            ...extraPayload,
+          }),
+          occurred_at: timestamp,
+        });
+      };
+
+      for (const orderId of orderAggregateTransitions.keys()) {
+        pushShortageClosedEvent('order', orderId, {
+          order_id: orderId,
+          order_procurement_status_after: orderNextProcurementStatuses.get(orderId) || null,
+        });
+      }
+      if (outboxEvents.length === 0) {
+        // 无关联订单（纯采购明细关闭）也要让下游可见
+        pushShortageClosedEvent('purchase_order', poId, {});
+      }
+
+      const outboxStatements = this.domainOutboxRepo.buildInsertStatements(
+        outboxEvents,
+        (event) => getDomainEventDefinition(event.event_type).consumers
+      );
+
+      const allStatements = statements.concat(orderStatements, outboxStatements, finalizeStatements, [
+        buildPreviousWriteAssertionStatement(this.db),
+      ]);
+
+      // R10（发现 10）：语句数预算预检（与收货路径 countReceiptWriteStatements 对齐）
+      if (allStatements.length > D1_MAX_BATCH_SIZE) {
+        throw new BadRequestError(
+          `单次关闭明细过多（产生 ${allStatements.length} 条写入语句，` +
+            `超出单事务上限 ${D1_MAX_BATCH_SIZE}），请减少单次关闭明细数后分批提交`
+        );
+      }
+
       const batchResults = await this.db.batch(allStatements);
 
       const failedItemIndexes = [];
@@ -383,7 +394,6 @@ export class PurchaseOrderShortageClosureService {
         }
       }
       if (failedItemIndexes.length > 0) {
-        await cleanupReservation();
         throw new BadRequestError('采购单明细待收进度已变化，请刷新后重试');
       }
 
@@ -395,14 +405,12 @@ export class PurchaseOrderShortageClosureService {
         }
       }
       if (failedOrderIndexes.length > 0) {
-        await cleanupReservation();
         throw new BadRequestError('关联订单采购进度已变化，请刷新后重试');
       }
 
       const finalizeOffset = orderOffset + orderStatements.length + outboxStatements.length;
       for (let index = 0; index < finalizeStatements.length; index += 1) {
         if ((batchResults[finalizeOffset + index]?.meta?.changes || 0) !== 1) {
-          await cleanupReservation();
           throw new BadRequestError('关闭待收命令提交失败，请重试');
         }
       }
@@ -414,7 +422,14 @@ export class PurchaseOrderShortageClosureService {
       throw error;
     }
 
-    await this.variantDemandProjectionRefreshService.refreshByVariantIds([...affectedVariantIds]);
+    try {
+      await this.variantDemandProjectionRefreshService.refreshByVariantIds([...affectedVariantIds]);
+    } catch (refreshError) {
+      console.error(
+        '[ShortageClosure] Post-commit projection refresh failed (command stays committed):',
+        refreshError
+      );
+    }
 
     return response;
   }

@@ -1,4 +1,4 @@
-import { parseBooleanFlag } from './config-schema.js';
+import { parseBooleanFlag, parseModelList } from './config-schema.js';
 
 const MODEL_COOLDOWNS = new Map();
 const MODEL_HEALTH = new Map();
@@ -8,6 +8,15 @@ const DEFAULT_HEALTH_WINDOW = 20;
 const MIN_HEALTH_WINDOW = 5;
 const MAX_HEALTH_WINDOW = 200;
 const MAX_MODELS_IN_HEALTH_MAP = 100; // 健康状态 Map 最大模型数，防止无界增长
+const MAX_MODELS_IN_COOLDOWN_MAP = 100; // 冷却 Map 最大模型数，防止无界增长
+
+function pruneExpiredCooldowns(now = Date.now()) {
+  for (const [model, expiry] of MODEL_COOLDOWNS.entries()) {
+    if (now > expiry) {
+      MODEL_COOLDOWNS.delete(model);
+    }
+  }
+}
 
 export { parseBooleanFlag };
 
@@ -84,11 +93,7 @@ function rankFallbackModels(models) {
 }
 
 export function parseModels(modelsEnv) {
-  if (!modelsEnv) return [];
-  return String(modelsEnv)
-    .split(',')
-    .map((m) => m.trim())
-    .filter(Boolean);
+  return parseModelList(modelsEnv);
 }
 
 export function resolveModelOrder(models, env) {
@@ -108,8 +113,17 @@ export function isModelAvailable(modelName) {
 }
 
 export function markModelRateLimited(modelName) {
+  if (!modelName) return;
+  const now = Date.now();
+  pruneExpiredCooldowns(now);
+  if (!MODEL_COOLDOWNS.has(modelName) && MODEL_COOLDOWNS.size >= MAX_MODELS_IN_COOLDOWN_MAP) {
+    const oldestKey = MODEL_COOLDOWNS.keys().next().value;
+    if (oldestKey) {
+      MODEL_COOLDOWNS.delete(oldestKey);
+    }
+  }
   console.warn(`[AI] Marking model ${modelName} as rate-limited for ${COOLDOWN_DURATION / 1000}s`);
-  MODEL_COOLDOWNS.set(modelName, Date.now() + COOLDOWN_DURATION);
+  MODEL_COOLDOWNS.set(modelName, now + COOLDOWN_DURATION);
 }
 
 export function getNextAvailableModelIndex(models, currentIndex) {

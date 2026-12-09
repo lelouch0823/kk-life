@@ -7,6 +7,7 @@ const STOCK_EVENT_TYPES = new Set([
   'order_shipment',
   'order_unshipment',
   'order_return_restock',
+  'order_return_cancelled',
   'inventory_adjusted_reversal',
   'inventory_correction',
 ]);

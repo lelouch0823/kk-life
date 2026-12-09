@@ -269,5 +269,92 @@ describe('request-executor', () => {
         })
       ).rejects.toThrow('AI 配置缺失');
     });
+
+    it('blocks private/loopback AI_API_URL before invoking requestFn (SSRF guard)', async () => {
+      const requestFn = vi.fn();
+      await expect(
+        executeAIRequest({
+          env: createMockEnv({ AI_API_URL: 'http://127.0.0.1:8080/v1' }),
+          modelIndex: 0,
+          requestFn,
+        })
+      ).rejects.toThrow(/内网/);
+      expect(requestFn).not.toHaveBeenCalled();
+    });
+
+    it('cancels response body before retries, switches, and blocks 3xx redirects without leaking raw errorBody', async () => {
+      const cancelRetryBody = vi.fn().mockResolvedValue(undefined);
+      const retryRes = {
+        ok: false,
+        status: 503,
+        headers: new Headers(),
+        body: { cancel: cancelRetryBody },
+        text: vi.fn().mockResolvedValue('secret internal upstream trace sk-leak12345'),
+      };
+      const cancelSwitchBody = vi.fn().mockResolvedValue(undefined);
+      const lowQuotaRes = {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'modelscope-ratelimit-model-requests-remaining': '1' }),
+        body: { cancel: cancelSwitchBody },
+      };
+
+      const requestFn = vi
+        .fn()
+        .mockResolvedValueOnce(retryRes)
+        .mockResolvedValueOnce(lowQuotaRes)
+        .mockResolvedValueOnce(createOkResponse({ choices: [] }));
+
+      const res = await executeAIRequest({
+        env: createMockEnv({
+          AI_RETRY_ATTEMPTS: undefined,
+          AI_RETRY_MAX_RETRIES: '1',
+          AI_RETRY_BASE_DELAY_MS: '1',
+          AI_RETRY_ENABLE_JITTER: 'false',
+        }),
+        modelIndex: 0,
+        requestFn,
+      });
+
+      expect(res.model).toBe('model-b');
+      expect(cancelRetryBody).toHaveBeenCalledTimes(1);
+      expect(cancelSwitchBody).toHaveBeenCalledTimes(1);
+
+      // 3xx redirect blocked
+      const cancelRedirectBody = vi.fn().mockResolvedValue(undefined);
+      await expect(
+        executeAIRequest({
+          env: createMockEnv({ AI_RETRY_MAX_RETRIES: '0', AI_RETRY_ATTEMPTS: undefined }),
+          modelIndex: 0,
+          requestFn: vi.fn().mockResolvedValue({
+            ok: false,
+            status: 302,
+            headers: new Headers({ location: 'http://169.254.169.254/latest' }),
+            body: { cancel: cancelRedirectBody },
+          }),
+        })
+      ).rejects.toThrow(/redirect blocked/i);
+      expect(cancelRedirectBody).toHaveBeenCalledTimes(1);
+
+      // Non-OK upstream error does NOT leak raw errorBody in thrown Error.message
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await expect(
+        executeAIRequest({
+          env: createMockEnv({ AI_RETRY_MAX_RETRIES: '0', AI_RETRY_ATTEMPTS: undefined }),
+          modelIndex: 0,
+          requestFn: vi.fn().mockResolvedValue({
+            ok: false,
+            status: 500,
+            headers: new Headers(),
+            text: vi.fn().mockResolvedValue('INTERNAL_SECRET_UPSTREAM_BODY_XYZ'),
+          }),
+        })
+      ).rejects.toSatisfy(
+        (err) =>
+          err.message.includes('AI API error (500)') &&
+          !err.message.includes('INTERNAL_SECRET_UPSTREAM_BODY_XYZ')
+      );
+      errSpy.mockRestore();
+    });
   });
 });

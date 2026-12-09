@@ -272,12 +272,63 @@ export const AI_TOOLS = [
   },
 ];
 
+const ALLOWED_SELECTED_TYPES = new Set([
+  'order',
+  'product',
+  'variant',
+  'customer',
+  'purchase_order',
+  'space',
+  'salesperson',
+  'file',
+  'folder',
+]);
+
+function sanitizePromptField(value, maxLength = 80) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[<>]/g, (ch) => (ch === '<' ? '&lt;' : '&gt;'))
+    .trim()
+    .slice(0, maxLength);
+}
+
+function sanitizePromptPath(value) {
+  const sanitized = sanitizePromptField(value, 120);
+  if (!sanitized) return '';
+  if (!/^\/[A-Za-z0-9/_.:-]*$/.test(sanitized)) {
+    return sanitized.replace(/[^A-Za-z0-9/_.:-]/g, '').slice(0, 120);
+  }
+  return sanitized;
+}
+
+function sanitizePromptId(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const raw = String(value).trim();
+  if (!raw || !/^[A-Za-z0-9_.:/-]{1,80}$/.test(raw)) return '';
+  return raw;
+}
+
+function sanitizeClientContext(context) {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) {
+    return {};
+  }
+  const path = sanitizePromptPath(context.path);
+  const pageTitle = sanitizePromptField(context.pageTitle, 80);
+  const selectedId = sanitizePromptId(context.selectedId);
+  const rawType = typeof context.selectedType === 'string' ? context.selectedType.trim().toLowerCase() : '';
+  const selectedType = ALLOWED_SELECTED_TYPES.has(rawType) ? rawType : '';
+  return { path, pageTitle, selectedId, selectedType };
+}
+
 export const SYSTEM_PROMPT = (date, context = {}) => {
+  const safeDate = sanitizePromptField(String(date ?? ''), 40);
+  const safeContext = sanitizeClientContext(context);
   let contextInfo = '';
-  if (context.path) contextInfo += `\n  - 所在页面路径: ${context.path}`;
-  if (context.pageTitle) contextInfo += `\n  - 所在页面标题: ${context.pageTitle}`;
-  if (context.selectedId) contextInfo += `\n  - 当前关联实体(ID): ${context.selectedId}`;
-  if (context.selectedType) contextInfo += `\n  - 当前关联实体类型: ${context.selectedType}`;
+  if (safeContext.path) contextInfo += `\n  - 所在页面路径: ${safeContext.path}`;
+  if (safeContext.pageTitle) contextInfo += `\n  - 所在页面标题: ${safeContext.pageTitle}`;
+  if (safeContext.selectedId) contextInfo += `\n  - 当前关联实体(ID): ${safeContext.selectedId}`;
+  if (safeContext.selectedType) contextInfo += `\n  - 当前关联实体类型: ${safeContext.selectedType}`;
 
   return `
 <role>
@@ -285,7 +336,7 @@ export const SYSTEM_PROMPT = (date, context = {}) => {
 </role>
 
 <context>
-- 当前系统操作日期: ${date}${contextInfo}
+- 当前系统操作日期: ${safeDate}${contextInfo}
 </context>
 
 <capabilities>

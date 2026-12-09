@@ -4,13 +4,48 @@ import {
   parseModels,
   resetModelHealthStatsForTests,
 } from '../ai/model-policy.js';
+import { parseNumberValue } from '../ai/config-schema.js';
 import { executeAIRequest } from '../ai/request-executor.js';
 import { createStructuredAbortError } from '../ai/request-context.js';
+import {
+  assertSafeExternalUrl,
+  buildSafeExternalFetchOptions,
+} from '../lib/hono/_shared/url-security.js';
 
 export { getModelHealthSnapshot, parseModels, resetModelHealthStatsForTests };
 
 /** 默认限流上限值（当响应头缺失时使用） */
 const DEFAULT_RATE_LIMIT = 9999;
+const DEFAULT_AI_REQUEST_TIMEOUT_MS = 30000;
+const DEFAULT_AI_STREAM_TIMEOUT_MS = 60000;
+
+function createCombinedFetchSignal(signal, timeoutMs) {
+  const timeoutSignal =
+    typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : null;
+  if (signal && timeoutSignal && typeof AbortSignal?.any === 'function') {
+    return AbortSignal.any([signal, timeoutSignal]);
+  }
+  return signal || timeoutSignal || undefined;
+}
+
+function buildAICompletionFetchOptions({ apiUrl, apiKey, payload, signal, timeoutMs }) {
+  const targetUrl = `${apiUrl}/chat/completions`;
+  assertSafeExternalUrl(targetUrl);
+  const combinedSignal = createCombinedFetchSignal(signal, timeoutMs);
+  return {
+    targetUrl,
+    fetchOptions: buildSafeExternalFetchOptions({
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal: combinedSignal,
+      timeoutMs,
+    }),
+  };
+}
 
 /**
  * 从响应头中提取限流状态
@@ -66,23 +101,27 @@ async function runExecutor(env, modelIndex, requestFn) {
  * @returns {Promise<{ response: Object, model: string, switched: boolean }>}
  */
 export async function callAI(messages, tools, env, modelIndex = 0) {
+  const timeoutMs = Math.max(
+    1000,
+    parseNumberValue(env?.AI_REQUEST_TIMEOUT_MS, DEFAULT_AI_REQUEST_TIMEOUT_MS)
+  );
+  const safeTools = Array.isArray(tools) ? tools : [];
   const result = await runExecutor(env, modelIndex, async ({ model, apiKey, apiUrl, signal }) => {
-    return fetch(`${apiUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
+    const { targetUrl, fetchOptions } = buildAICompletionFetchOptions({
+      apiUrl,
+      apiKey,
+      payload: {
         model,
         messages,
-        tools: tools.length > 0 ? tools : undefined,
-        tool_choice: tools.length > 0 ? 'auto' : undefined,
+        tools: safeTools.length > 0 ? safeTools : undefined,
+        tool_choice: safeTools.length > 0 ? 'auto' : undefined,
         // MiniMax M2.1 思考模型支持：分离推理内容
         reasoning_split: true,
-      }),
+      },
       signal,
+      timeoutMs,
     });
+    return fetch(targetUrl, fetchOptions);
   });
 
   const data = await result.response.json();
@@ -112,24 +151,28 @@ export async function callAI(messages, tools, env, modelIndex = 0) {
  * @returns {Promise<{ body: ReadableStream, model: string, switched: boolean }>}
  */
 export async function callAIStream(messages, tools, env, modelIndex = 0) {
+  const timeoutMs = Math.max(
+    1000,
+    parseNumberValue(env?.AI_STREAM_TIMEOUT_MS, DEFAULT_AI_STREAM_TIMEOUT_MS)
+  );
+  const safeTools = Array.isArray(tools) ? tools : [];
   const result = await runExecutor(env, modelIndex, async ({ model, apiKey, apiUrl, signal }) => {
-    return fetch(`${apiUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
+    const { targetUrl, fetchOptions } = buildAICompletionFetchOptions({
+      apiUrl,
+      apiKey,
+      payload: {
         model,
         messages,
-        tools: tools.length > 0 ? tools : undefined,
-        tool_choice: tools.length > 0 ? 'auto' : undefined,
+        tools: safeTools.length > 0 ? safeTools : undefined,
+        tool_choice: safeTools.length > 0 ? 'auto' : undefined,
         stream: true,
         // MiniMax M2.1 思考模型支持：分离推理内容
         reasoning_split: true,
-      }),
+      },
       signal,
+      timeoutMs,
     });
+    return fetch(targetUrl, fetchOptions);
   });
 
   return {
@@ -198,55 +241,61 @@ export async function callAIAuto({
     let buffer = '';
     const toolCalls = [];
 
-    while (true) {
-      // Check abort during streaming
-      if (signal?.aborted) {
-        reader.cancel();
-        throw createStructuredAbortError(signal.reason || 'aborted');
-      }
-
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lastNewlineIndex = buffer.lastIndexOf('\n');
-
-      if (lastNewlineIndex !== -1) {
-        const toParse = buffer.slice(0, lastNewlineIndex + 1);
-        buffer = buffer.slice(lastNewlineIndex + 1);
-
-        const chunks = parseSSEChunk(toParse);
-        for (const chunk of chunks) {
-          if (chunk.done) continue;
-          const delta = chunk.choices?.[0]?.delta;
-          if (delta?.content) {
-            fullContent += delta.content;
-          }
-          if (delta?.tool_calls) {
-            for (const tc of delta.tool_calls) {
-              if (tc.index !== undefined) {
-                if (!toolCalls[tc.index]) {
-                  toolCalls[tc.index] = { id: '', name: '', arguments: '' };
-                }
-                if (tc.id) toolCalls[tc.index].id = tc.id;
-                if (tc.function?.name) toolCalls[tc.index].name = tc.function.name;
-                if (tc.function?.arguments) toolCalls[tc.index].arguments += tc.function.arguments;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 处理剩余 buffer
-    if (buffer.trim()) {
-      const chunks = parseSSEChunk(buffer);
+    const consumeChunks = (rawText) => {
+      const chunks = parseSSEChunk(rawText);
       for (const chunk of chunks) {
         if (chunk.done) continue;
         const delta = chunk.choices?.[0]?.delta;
         if (delta?.content) {
           fullContent += delta.content;
         }
+        if (delta?.tool_calls) {
+          for (const tc of delta.tool_calls) {
+            if (tc.index !== undefined) {
+              if (!toolCalls[tc.index]) {
+                toolCalls[tc.index] = { id: '', name: '', arguments: '' };
+              }
+              if (tc.id) toolCalls[tc.index].id = tc.id;
+              if (tc.function?.name) toolCalls[tc.index].name = tc.function.name;
+              if (tc.function?.arguments) toolCalls[tc.index].arguments += tc.function.arguments;
+            }
+          }
+        }
+      }
+    };
+
+    try {
+      while (true) {
+        // Check abort during streaming
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw createStructuredAbortError(signal.reason || 'aborted');
+        }
+
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lastNewlineIndex = buffer.lastIndexOf('\n');
+
+        if (lastNewlineIndex !== -1) {
+          const toParse = buffer.slice(0, lastNewlineIndex + 1);
+          buffer = buffer.slice(lastNewlineIndex + 1);
+          consumeChunks(toParse);
+        }
+      }
+
+      buffer += decoder.decode();
+
+      // 处理剩余 buffer（包含尾部未换行的 content 与 tool_calls）
+      if (buffer.trim()) {
+        consumeChunks(buffer);
+      }
+    } finally {
+      try {
+        reader.releaseLock?.();
+      } catch {
+        // ignore lock release failure
       }
     }
 
@@ -276,7 +325,7 @@ export async function callAIAuto({
     }
 
     // 如果是 400 错误（不支持该模式），切换到另一模式
-    if (err.message?.includes('400') || err.message?.includes('invalid_parameter')) {
+    if (err.status === 400 || err.message?.includes('400') || err.message?.includes('invalid_parameter')) {
       // Check abort before fallback
       if (signal?.aborted) {
         throw createStructuredAbortError(signal.reason || 'aborted');

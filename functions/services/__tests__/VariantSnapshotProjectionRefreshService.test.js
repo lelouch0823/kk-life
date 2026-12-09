@@ -91,4 +91,27 @@ describe('VariantSnapshotProjectionRefreshService', () => {
     expect(statements[0].params).toEqual(['var-1', 'var-2']);
     expect(statements[1].sql).toContain('INSERT INTO variant_snapshot_projection');
   });
+
+  it('chunks 185 variant ids into <= 90 batches so INSERT binds never exceed D1 100-param limit', async () => {
+    const db = createBatchDb();
+    const service = new VariantSnapshotProjectionRefreshService(db, {
+      now: () => 1710000001234,
+    });
+    const variantIds = Array.from({ length: 185 }, (_, index) => `var-${index + 1}`);
+
+    const result = await service.refreshByVariantIds(variantIds);
+
+    expect(result).toHaveLength(185);
+    expect(db.batch).toHaveBeenCalledTimes(3);
+
+    const chunkLengths = db.batch.mock.calls.map(([statements]) => {
+      expect(statements).toHaveLength(2);
+      // DELETE 与 INSERT 每条语句总绑定参数必须 <= 100（INSERT 含 1 个 timestamp + <= 90 个 variantId）
+      expect(statements[0].params.length).toBeLessThanOrEqual(90);
+      expect(statements[1].params.length).toBeLessThanOrEqual(91);
+      expect(statements[1].params[0]).toBe(1710000001234);
+      return statements[0].params.length;
+    });
+    expect(chunkLengths).toEqual([90, 90, 5]);
+  });
 });

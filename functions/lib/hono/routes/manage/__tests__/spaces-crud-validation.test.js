@@ -486,4 +486,40 @@ describe('manage spaces crud validation', () => {
       }),
     ]);
   });
+
+  it('never leaks stored password hash in PATCH / PUT space update responses', async () => {
+    mocks.findById
+      .mockResolvedValueOnce({
+        id: 'sp-1',
+        parent_id: null,
+        product_id: null,
+        variant_id: null,
+        password: 'pbkdf2$sha256$100000$old$hash',
+      })
+      .mockResolvedValueOnce({
+        id: 'sp-1',
+        name: 'Protected Space',
+        parent_id: null,
+        is_public: 1,
+        share_token: 'tok-1',
+        share_mode: 'all',
+        password: 'pbkdf2$sha256$100000$new$hash',
+      });
+
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/spaces/sp-1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Protected Space' }),
+      },
+      { DB: { prepare: vi.fn() }, JWT_SECRET: 'jwt-secret' },
+      { waitUntil: vi.fn() }
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data).not.toHaveProperty('password');
+    expect(body.data.hasPassword).toBe(true);
+  });
 });

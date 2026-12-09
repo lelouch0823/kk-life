@@ -1,5 +1,5 @@
 import { generateId } from '../api/utils/id.js';
-import { executeBatchChunks } from '../lib/db/batch.js';
+import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { ProductVariantRepository } from '../repositories/ProductVariantRepository.js';
 import { BadRequestError } from '../lib/hono/errors.js';
 import {
@@ -196,13 +196,27 @@ export class InventoryService {
     }
 
     if (typeof this.db?.prepare === 'function' && typeof this.db?.batch === 'function') {
-      const statements = [];
+      // 按完整 mutation 分组提交，绝不跨 D1 batch 块拆裂单条 4~5 语句库存变更
+      const statementGroups = [];
       for (const mutation of mutations) {
         const built = await this.buildMutationStatements(mutation);
-        statements.push(...built.statements);
+        if (built.statements.length > D1_MAX_BATCH_SIZE) {
+          throw new BadRequestError('单条库存变更超出单事务语句上限');
+        }
+        statementGroups.push(built.statements);
       }
       try {
-        await executeBatchChunks(this.db, statements);
+        let chunk = [];
+        for (const group of statementGroups) {
+          if (chunk.length > 0 && chunk.length + group.length > D1_MAX_BATCH_SIZE) {
+            await this.db.batch(chunk);
+            chunk = [];
+          }
+          chunk.push(...group);
+        }
+        if (chunk.length > 0) {
+          await this.db.batch(chunk);
+        }
       } catch (error) {
         throw normalizeInventoryWriteError(error, '库存不足，操作已回滚');
       }

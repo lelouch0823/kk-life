@@ -14,6 +14,7 @@ export const AIConfigSchema = {
   models: {
     primary: { type: 'string', default: '' },
     fallback: { type: 'array', itemType: 'string', default: [] },
+    dynamicFallbackEnabled: { type: 'boolean', default: false },
     healthWindow: { type: 'number', min: 5, max: 200, default: 20 },
     switchThreshold: { type: 'number', min: 1, max: 100, default: 5 },
   },
@@ -78,6 +79,7 @@ export const AIConfigKeyMap = {
   // 模型相关
   AI_MODEL: 'models.primary',
   AI_MODELS: 'models.fallback',
+  AI_DYNAMIC_FALLBACK_ENABLED: 'models.dynamicFallbackEnabled',
   AI_MODEL_HEALTH_WINDOW: 'models.healthWindow',
   AI_MODEL_SWITCH_THRESHOLD: 'models.switchThreshold',
 
@@ -119,20 +121,30 @@ export const AIConfigKeyMap = {
 };
 
 /**
+ * 根据配置路径获取 Schema 条目
+ * @param {string} path - 点分隔的配置路径，如 'models.healthWindow'
+ * @returns {Object|undefined} Schema 定义对象
+ */
+export function getConfigSchemaEntry(path) {
+  const parts = String(path || '').split('.');
+  let current = AIConfigSchema;
+
+  for (const part of parts) {
+    if (!current || !current[part]) return undefined;
+    current = current[part];
+  }
+
+  return current;
+}
+
+/**
  * 根据配置路径获取默认值
  * @param {string} path - 点分隔的配置路径，如 'models.healthWindow'
  * @returns {any} 默认值
  */
 export function getDefaultValue(path) {
-  const parts = path.split('.');
-  let current = AIConfigSchema;
-
-  for (const part of parts) {
-    if (!current[part]) return undefined;
-    current = current[part];
-  }
-
-  return current.default;
+  const entry = getConfigSchemaEntry(path);
+  return entry?.default;
 }
 
 /**
@@ -213,7 +225,9 @@ export function parseNumberValue(value, fallback = 0) {
  */
 export function parseModelList(value) {
   if (!value) return [];
-  if (Array.isArray(value)) return value.filter(Boolean);
+  if (Array.isArray(value)) {
+    return value.map((m) => String(m ?? '').trim()).filter(Boolean);
+  }
   return String(value)
     .split(',')
     .map((m) => m.trim())

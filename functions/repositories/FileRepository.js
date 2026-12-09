@@ -19,6 +19,7 @@ const ALLOWED_UPDATE_COLUMNS = new Set([
   'mime_type',
   'content_hash',
   'original_hash',
+  'is_public',
   'status',
   'metadata',
   'tags',
@@ -283,6 +284,47 @@ export class FileRepository {
         .bind(...idChunk)
         .run();
     }
+  }
+
+  /**
+   * 原子认领并物理删除单个回收站文件（仅限 is_deleted = 1），返回实删行凭证
+   * @param {string} id
+   * @returns {Promise<{ id: string, content_hash: string|null, storage_key: string }|null>}
+   */
+  async deleteTrashedReturning(id) {
+    if (!id) return null;
+    const { results } = await this.db
+      .prepare(
+        'DELETE FROM files WHERE id = ? AND is_deleted = 1 RETURNING id, content_hash, storage_key'
+      )
+      .bind(id)
+      .all();
+    return results?.[0] || null;
+  }
+
+  /**
+   * 按安全分块（<= 90 参数）原子认领并物理删除回收站文件（仅限 is_deleted = 1），
+   * 仅返回本请求实际删除的行作为 CAS 认领凭证，避免并发双扣共享 blob 或误删刚还原文件。
+   * @param {Array<string>} ids
+   * @returns {Promise<Array<{ id: string, content_hash: string|null, storage_key: string }>>}
+   */
+  async deleteTrashedBatchReturning(ids) {
+    const uniqueIds = [...new Set((ids || []).filter(Boolean))];
+    if (!uniqueIds.length) return [];
+
+    const deletedRows = [];
+    for (const idChunk of chunkArray(uniqueIds, 90)) {
+      const { results } = await this.db
+        .prepare(
+          `DELETE FROM files WHERE id IN ${inClause(idChunk)} AND is_deleted = 1 RETURNING id, content_hash, storage_key`
+        )
+        .bind(...idChunk)
+        .all();
+      if (Array.isArray(results) && results.length > 0) {
+        deletedRows.push(...results);
+      }
+    }
+    return deletedRows;
   }
 
   // --- 回收站相关 ---

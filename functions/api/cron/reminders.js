@@ -12,6 +12,10 @@ import { DomainOutboxPublisher } from '../../services/DomainOutboxPublisher.js';
 import { runOutboxPoller } from './outbox.js';
 import { inClause } from '../utils/sql.js';
 import { MS_PER_DAY } from '../utils/constants.js';
+import { chunkArray } from '../../lib/db/batch.js';
+
+// D1 单条 SQL 绑定参数上限 100，保守按 90 分块逐块查询
+const REMINDER_KEY_CHUNK_SIZE = 90;
 
 async function listExistingIdempotencyKeys(db, idempotencyKeys = []) {
   const keys = [...new Set((idempotencyKeys || []).filter(Boolean))];
@@ -19,16 +23,25 @@ async function listExistingIdempotencyKeys(db, idempotencyKeys = []) {
     return new Set();
   }
 
-  const { results } = await db
-    .prepare(
-      `SELECT idempotency_key
-     FROM domain_outbox
-     WHERE idempotency_key IN ${inClause(keys)}`
-    )
-    .bind(...keys)
-    .all();
+  const existingKeys = new Set();
+  for (const keyChunk of chunkArray(keys, REMINDER_KEY_CHUNK_SIZE)) {
+    const { results } = await db
+      .prepare(
+        `SELECT idempotency_key
+       FROM domain_outbox
+       WHERE idempotency_key IN ${inClause(keyChunk)}`
+      )
+      .bind(...keyChunk)
+      .all();
 
-  return new Set((results || []).map((row) => row.idempotency_key).filter(Boolean));
+    for (const row of results || []) {
+      if (row?.idempotency_key) {
+        existingKeys.add(row.idempotency_key);
+      }
+    }
+  }
+
+  return existingKeys;
 }
 
 function buildReminderEvent({

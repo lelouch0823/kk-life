@@ -9,13 +9,11 @@ const mocks = vi.hoisted(() => ({
   tagRemoveFromFile: vi.fn(),
   fileFindTrash: vi.fn(),
   fileRestoreBatch: vi.fn(),
-  fileDeleteBatch: vi.fn(),
+  fileDeleteTrashedBatchReturning: vi.fn(),
   folderFindTrash: vi.fn(),
   folderRestore: vi.fn(),
   folderFindById: vi.fn(),
-  folderGetAllFilesRecursive: vi.fn(async () => []),
-  folderDeleteRecursive: vi.fn(),
-  folderGetAllStorageKeysRecursive: vi.fn(),
+  folderDeleteTrashedRecursiveReturning: vi.fn(),
   backupDelete: vi.fn(),
   performStreamingBackup: vi.fn(),
   decrementRefCount: vi.fn(),
@@ -47,7 +45,7 @@ vi.mock('../../../../../repositories/FileRepository.js', () => ({
   FileRepository: vi.fn(() => ({
     findTrash: mocks.fileFindTrash,
     restoreBatch: mocks.fileRestoreBatch,
-    deleteBatch: mocks.fileDeleteBatch,
+    deleteTrashedBatchReturning: mocks.fileDeleteTrashedBatchReturning,
   })),
 }));
 
@@ -56,8 +54,7 @@ vi.mock('../../../../../repositories/FolderRepository.js', () => ({
     findTrash: mocks.folderFindTrash,
     restore: mocks.folderRestore,
     findById: mocks.folderFindById,
-    deleteRecursive: mocks.folderDeleteRecursive,
-    getAllFilesRecursive: mocks.folderGetAllFilesRecursive,
+    deleteTrashedRecursiveReturning: mocks.folderDeleteTrashedRecursiveReturning,
   })),
 }));
 
@@ -152,13 +149,14 @@ describe('manage ops support audit routes', () => {
     mocks.tagRemoveFromFile.mockResolvedValue(undefined);
     mocks.fileFindTrash.mockResolvedValue([]);
     mocks.fileRestoreBatch.mockResolvedValue(undefined);
-    mocks.fileDeleteBatch.mockResolvedValue(undefined);
+    mocks.fileDeleteTrashedBatchReturning.mockResolvedValue([]);
     mocks.folderFindTrash.mockResolvedValue([]);
     mocks.folderRestore.mockResolvedValue(undefined);
     mocks.folderFindById.mockResolvedValue({ id: 'folder-1' });
-    mocks.folderDeleteRecursive.mockResolvedValue(undefined);
-    mocks.folderGetAllFilesRecursive = mocks.folderGetAllFilesRecursive || vi.fn();
-    mocks.folderGetAllFilesRecursive.mockResolvedValue([]);
+    mocks.folderDeleteTrashedRecursiveReturning.mockResolvedValue({
+      deletedFolder: false,
+      deletedFiles: [],
+    });
     mocks.performStreamingBackup.mockResolvedValue({
       filename: 'backup-1.zip',
       key: 'backup-1.zip',
@@ -286,7 +284,14 @@ describe('manage ops support audit routes', () => {
     mocks.fileFindTrash.mockResolvedValue([
       { id: 'file-1', storage_key: 'storage-1', content_hash: null, deleted_at: 2 },
     ]);
+    mocks.fileDeleteTrashedBatchReturning.mockResolvedValue([
+      { id: 'file-1', storage_key: 'storage-1', content_hash: null },
+    ]);
     mocks.folderFindTrash.mockResolvedValue([{ id: 'folder-1', deleted_at: 1 }]);
+    mocks.folderDeleteTrashedRecursiveReturning.mockResolvedValue({
+      deletedFolder: true,
+      deletedFiles: [],
+    });
     const r2Delete = vi.fn(async () => undefined);
     const app = createApp('/api/manage/trash', trashApp);
     // B-M6 镜像清理与文件夹文件枚举需要 DB 句柄：提供最小链式 mock（无镜像数据）
@@ -311,7 +316,8 @@ describe('manage ops support audit routes', () => {
       { waitUntil: vi.fn() }
     );
     expect(res.status).toBe(200);
-    expect(mocks.fileDeleteBatch).toHaveBeenCalledWith(['file-1']);
+    expect(mocks.fileDeleteTrashedBatchReturning).toHaveBeenCalledWith(['file-1']);
+    expect(mocks.folderDeleteTrashedRecursiveReturning).toHaveBeenCalledWith('folder-1');
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({

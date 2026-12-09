@@ -150,4 +150,31 @@ describe('manage ai action routes', () => {
     expect(text).toContain('action_submitted');
     expect(text).toContain('module_refresh');
   });
+
+  it('streams action_denied cleanly without crashing /stream SSE', async () => {
+    advance.mockResolvedValueOnce({
+      kind: 'action_denied',
+      payload: { sessionId: 'act-deny-1', entityType: 'order', requiredPermission: 'orders:manage' },
+    });
+
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/ai/stream',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '帮我创建订单' }],
+          context: {},
+        }),
+      },
+      { DB: createDbWithSettingsRows([]) }
+    );
+
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    expect(text).toContain('event: action_denied');
+    expect(text).toContain('event: done');
+    expect(text).not.toContain('event: error');
+  });
 });

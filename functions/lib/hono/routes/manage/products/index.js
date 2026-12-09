@@ -78,18 +78,20 @@ app.get('/', withCache(60), async (c) => {
   const includeFilters = c.req.query('includeFilters') !== 'false';
 
   const repo = new ProductRepository(env.DB);
-  const result = await repo.search({
-    search,
-    category,
-    brand,
-    status,
-    hasStock,
-    sortBy,
-    sortOrder,
-    page,
-    limit,
-    includeFilters,
-  });
+  const result = await repo.search(
+    {
+      search,
+      category,
+      brand,
+      status,
+      hasStock,
+      sortBy,
+      sortOrder,
+      page,
+      limit,
+    },
+    { includeFilters }
+  );
   const items = (result.items || []).map((item) => ({
     ...item,
     primaryImage: Array.isArray(item.images) && item.images.length > 0 ? item.images[0] : null,

@@ -59,8 +59,8 @@ const CreateConnectionSchema = z
     adapterType: z.enum(['generic', 'rest', 'kingdee', 'yonyou', 'sap']),
     baseUrl: z.string().url('无效的 URL'),
     authType: z.enum(['api_key', 'oauth2', 'basic']).default('api_key'),
-    credentials: z.record(z.string()).default({}),
-    config: z.record(z.unknown()).default({}),
+    credentials: z.record(z.string(), z.string()).default({}),
+    config: z.record(z.string(), z.unknown()).default({}),
     syncDirection: z.enum(['push', 'pull', 'bidirectional']).default('bidirectional'),
   })
   .strict();
@@ -72,8 +72,8 @@ const UpdateConnectionSchema = z
     adapterType: z.enum(['generic', 'rest', 'kingdee', 'yonyou', 'sap']).optional(),
     baseUrl: z.string().url().optional(),
     authType: z.enum(['api_key', 'oauth2', 'basic']).optional(),
-    credentials: z.record(z.string()).optional(),
-    config: z.record(z.unknown()).optional(),
+    credentials: z.record(z.string(), z.string()).optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
     syncDirection: z.enum(['push', 'pull', 'bidirectional']).optional(),
     enabled: z.boolean().optional(),
   })

@@ -30,7 +30,6 @@ import {
   hasOrderLineFulfillmentProgress,
   isPreviousWriteAssertionError,
   normalizeGuardedOrderUpdateError,
-  executeGroupedBatchChunks,
   getUnreadOtherField,
   extractDeadlineDate,
   normalizeQuantity,
@@ -228,6 +227,7 @@ export async function updateComposite(
     forceStatusTransition = false,
     inventoryService = undefined,
     enforceSalesFileScope = false,
+    expectedUpdatedAt = undefined,
   }
 ) {
   await assertOrderIsActiveForMutation(db, id);
@@ -337,9 +337,18 @@ export async function updateComposite(
   // 状态守卫：涉及状态变更或行结构重写时，以读取到的状态基线做乐观锁
   //（C-H3）；纯字段编辑（备注/文件等）不依赖状态不变量，保持宽松
   const guardStatus = status !== undefined || hasExplicitLines;
-  const guardClause = guardStatus ? ' AND status = ?' : '';
+  const isCancelTransition = normalizedStatus === 'void' || normalizedStatus === 'rejected';
+  let guardClause = guardStatus ? ' AND status = ?' : '';
   if (guardStatus) {
     params.push(currentOrder?.status ?? null);
+  }
+  if (expectedUpdatedAt != null) {
+    guardClause += ' AND updated_at = ?';
+    params.push(Number(expectedUpdatedAt));
+  }
+  if (isCancelTransition) {
+    guardClause +=
+      ' AND NOT EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND COALESCE(ol.shipped_qty, 0) > 0)';
   }
   statements.push(
     db
@@ -465,6 +474,9 @@ export async function updateComposite(
         );
       }
     }
+    if (isPreviousWriteAssertionError(error) && expectedUpdatedAt != null) {
+      throw new ConflictError('订单已被其他用户修改，请刷新后重试（乐观并发冲突）');
+    }
     normalizeGuardedOrderUpdateError(error);
   }
   return { success: true };
@@ -502,13 +514,19 @@ export async function updateStatus(db, id, newStatus, actorType, options = {}) {
   // 注意：库存变更已迁移至行级命令 (lines.js)，此处不再处理 order-level stock delta
 
   // 状态更新与行进度重写合并到单个 batch，保证原子性：
-  // 若分开执行，中途崩溃会让 orders.status 与 order_lines 计数出现持久化不一致
+  // 若分开执行，中途崩溃会让 orders.status 与 order_lines 计数出现持久化不一致。
+  // 流转至 void/rejected 时在 SQL 层原子复核无已发货行，消除 shipLine + void 竞态。
+  const isCancelTransition =
+    normalizedNextStatus === 'void' || normalizedNextStatus === 'rejected';
+  const shippedGuardClause = isCancelTransition
+    ? ' AND NOT EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND COALESCE(ol.shipped_qty, 0) > 0)'
+    : '';
   const statusUpdateStatement = db
     .prepare(
       `
       UPDATE orders
       SET status = ?, ${updateField} = 1, updated_at = ?
-      WHERE id = ? AND status = ? AND archived_at IS NULL
+      WHERE id = ? AND status = ? AND archived_at IS NULL${shippedGuardClause}
       `
     )
     .bind(normalizedNextStatus, timestamp, id, currentOrder.status);
@@ -577,11 +595,23 @@ export async function updateFiles(db, orderId, fileIds) {
  */
 export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeline, options = {}) {
   const { forceStatusTransition = false } = options;
+  const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+  if (uniqueIds.length === 0) return;
+
+  // 单批硬上限：每个订单产生 3~4 条语句（UPDATE + 断言 + 行进度 + 可选时间轴），
+  // 超过 25 单会跨 D1 100 语句上限导致非原子部分提交并跳过后续 DemandService/Outbox。
+  const maxAtomicOrders = timeline ? Math.floor(D1_MAX_BATCH_SIZE / 4) : Math.floor(D1_MAX_BATCH_SIZE / 3);
+  if (uniqueIds.length > maxAtomicOrders) {
+    throw new BadRequestError(
+      `单次批量更新订单数量过多（${uniqueIds.length} 单，单事务上限 ${maxAtomicOrders} 单），请分批提交`
+    );
+  }
+
   const timestamp = now();
   const statementGroups = [];
   const normalizedNextStatus = normalizeOrderStatus(newStatus);
   const existingOrders = [];
-  for (const idChunk of chunkArray(ids)) {
+  for (const idChunk of chunkArray(uniqueIds, 90)) {
     const placeholders = idChunk.map(() => '?').join(',');
     const { results = [] } = await db
       .prepare(
@@ -596,9 +626,9 @@ export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeli
     throw new BadRequestError('订单已归档，请先恢复后再修改');
   }
   const orderMap = new Map((existingOrders || []).map((row) => [row.id, row]));
-  const orderLineStates = await prefetchOrderLineStates(db, ids);
+  const orderLineStates = await prefetchOrderLineStates(db, uniqueIds);
 
-  for (const id of ids) {
+  for (const id of uniqueIds) {
     await assertOrderStatusCompatibleWithLines(db, id, normalizedNextStatus, orderLineStates);
     const order = orderMap.get(id);
     if (order?.status) {
@@ -606,10 +636,15 @@ export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeli
     }
   }
 
-  for (const id of ids) {
+  const isCancelTransition =
+    normalizedNextStatus === 'void' || normalizedNextStatus === 'rejected';
+  const shippedGuardClause = isCancelTransition
+    ? ' AND NOT EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND COALESCE(ol.shipped_qty, 0) > 0)'
+    : '';
+
+  for (const id of uniqueIds) {
     const order = orderMap.get(id);
     const statements = [];
-    // 注意：库存变更已迁移至行级命令 (lines.js)，此处不再处理 order-level stock delta
     // WHERE status = ? 为乐观锁守卫：若状态已被并发修改则 changes=0，
     // 同批次的断言语句会失败并回滚，防止绕过状态机校验的非法跃迁
     statements.push(
@@ -617,7 +652,7 @@ export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeli
         .prepare(
           `
           UPDATE orders SET status = ?, unread_by_sales = 1, updated_at = ?
-          WHERE id = ? AND status = ? AND archived_at IS NULL
+          WHERE id = ? AND status = ? AND archived_at IS NULL${shippedGuardClause}
           `
         )
         .bind(normalizedNextStatus, timestamp, id, order?.status ?? null)
@@ -641,12 +676,15 @@ export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeli
     statementGroups.push(statements);
   }
 
+  const allStatements = statementGroups.flat();
+  assertSingleBatchAtomicity(allStatements.length, '批量更新订单状态');
+
   try {
-    await executeGroupedBatchChunks(db, statementGroups);
+    await db.batch(allStatements);
   } catch (error) {
-    // 批量路径的守卫失败既可能是并发修改状态，也可能是订单被归档，提示需要覆盖两种情形
+    // 批量路径的守卫失败既可能是并发修改状态，也可能是订单被归档或并发发货
     normalizeGuardedOrderUpdateError(error, {
-      message: '订单状态已变化或已归档，请刷新后重试',
+      message: '订单状态已变化、已归档或已发货，请刷新后重试',
     });
   }
 }

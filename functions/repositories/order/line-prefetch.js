@@ -7,7 +7,7 @@ export async function prefetchOrderLineStates(db, orderIds = []) {
   ];
   const states = new Map();
 
-  for (const idChunk of chunkArray(normalizedOrderIds)) {
+  for (const idChunk of chunkArray(normalizedOrderIds, 90)) {
     const { results = [] } = await db
       .prepare(
         `SELECT

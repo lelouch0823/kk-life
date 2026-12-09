@@ -98,4 +98,155 @@ describe('ErpSyncService safety limits', () => {
     );
     expect(erpRepo.createSyncLog).not.toHaveBeenCalled();
   });
+
+  it('uses getConnectionByIdWithSecrets for webhook verification and outbound testConnection', async () => {
+    const erpRepo = {
+      getConnectionById: vi.fn(async () => ({
+        id: 'conn-1',
+        enabled: true,
+        credentials: { apiKey: '***' },
+        config: {},
+      })),
+      getConnectionByIdWithSecrets: vi.fn(async () => ({
+        id: 'conn-1',
+        adapterType: 'rest',
+        baseUrl: 'https://erp.example.com',
+        authType: 'api_key',
+        enabled: true,
+        credentials: { apiKey: 'real-secret-token' },
+        config: { webhook_secret: 'real-webhook-secret' },
+      })),
+      createSyncLog: vi.fn(async () => 'log-1'),
+      getMappingByErpId: vi.fn(async () => null),
+      updateSyncLog: vi.fn(async () => undefined),
+    };
+    const service = new ErpSyncService({ erpRepo });
+    const rawBody = JSON.stringify({
+      entity_type: 'product',
+      entity_id: 'erp-product-1',
+      action: 'delete',
+    });
+    const signature = `sha256=${await service._computeHmacHex(rawBody, 'real-webhook-secret')}`;
+
+    const webhookResult = await service.handleWebhook('conn-1', rawBody, signature);
+    expect(webhookResult).toEqual({ success: true });
+    expect(erpRepo.getConnectionByIdWithSecrets).toHaveBeenCalledWith('conn-1');
+    expect(erpRepo.getConnectionById).not.toHaveBeenCalled();
+  });
+
+  it('reads productRepo.search().items with includeFilters: false and forwards { erpId } to push adapters', async () => {
+    const productRepo = {
+      search: vi
+        .fn()
+        .mockResolvedValueOnce({
+          items: [{ id: 'prod-1', name: 'Tee' }],
+          total: 1,
+        }),
+    };
+    const erpRepo = {
+      getMapping: vi.fn(async () => ({ id: 'map-1', erpId: 'remote-erp-42' })),
+      createSyncLog: vi.fn(async () => 'log-1'),
+      upsertMapping: vi.fn(async () => undefined),
+      updateSyncLog: vi.fn(async () => undefined),
+    };
+    const service = new ErpSyncService({ erpRepo, productRepo });
+    const adapter = {
+      pushProduct: vi.fn(async (entity, opts) => ({
+        erpId: opts?.erpId || 'new-erp-id',
+        erpCode: 'CODE-42',
+        data: { id: opts?.erpId, name: entity.name },
+      })),
+    };
+
+    const result = await service._pushEntities({ id: 'conn-1' }, adapter, 'product');
+
+    expect(productRepo.search).toHaveBeenCalledWith(
+      { limit: 100, page: 1, status: 'active' },
+      { includeFilters: false }
+    );
+    expect(adapter.pushProduct).toHaveBeenCalledWith(
+      { id: 'prod-1', name: 'Tee' },
+      { erpId: 'remote-erp-42' }
+    );
+    expect(erpRepo.createSyncLog).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'update', entityId: 'prod-1' })
+    );
+    expect(result).toEqual({ pushed: 1, failed: 0 });
+  });
+
+  it('releases erp_webhook_events dedupe record on failure so ERP retries are not swallowed', async () => {
+    const dedupeEvents = new Map();
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          params: [],
+          bind: vi.fn((...params) => {
+            stmt.params = params;
+            return stmt;
+          }),
+          run: vi.fn(async () => {
+            if (sql.includes('INSERT OR IGNORE INTO erp_webhook_events')) {
+              const [id, connectionId, eventKey] = stmt.params;
+              const composite = `${connectionId}:${eventKey}`;
+              if (dedupeEvents.has(composite)) {
+                return { meta: { changes: 0 } };
+              }
+              dedupeEvents.set(composite, id);
+              return { meta: { changes: 1 } };
+            }
+            if (sql.includes('DELETE FROM erp_webhook_events WHERE id = ?')) {
+              const [id] = stmt.params;
+              for (const [key, storedId] of dedupeEvents.entries()) {
+                if (storedId === id) dedupeEvents.delete(key);
+              }
+              return { meta: { changes: 1 } };
+            }
+            return { meta: { changes: 1 } };
+          }),
+        };
+        return stmt;
+      }),
+    };
+
+    const erpRepo = {
+      getConnectionByIdWithSecrets: vi.fn(async () => ({
+        id: 'conn-1',
+        enabled: true,
+        config: { webhook_secret: 'secret-1' },
+      })),
+      createSyncLog: vi.fn(async () => 'log-1'),
+      getMappingByErpId: vi.fn(async () => ({ localId: 'local-1' })),
+      updateSyncLog: vi.fn(async () => undefined),
+    };
+
+    const service = new ErpSyncService({ db, erpRepo });
+    // 第一次处理失败，第二次重试成功
+    service._updateLocalEntity = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('transient local write error'))
+      .mockResolvedValueOnce(undefined);
+
+    const rawBody = JSON.stringify({
+      event_id: 'evt-retry-1',
+      entity_type: 'product',
+      entity_id: 'erp-prod-1',
+      action: 'update',
+      data: { name: 'Updated' },
+    });
+    const signature = `sha256=${await service._computeHmacHex(rawBody, 'secret-1')}`;
+
+    await expect(service.handleWebhook('conn-1', rawBody, signature)).rejects.toThrow(
+      'transient local write error'
+    );
+    expect(dedupeEvents.size).toBe(0);
+
+    // ERP 重试同一 event_id 应被执行而不是返回 duplicate
+    const retryResult = await service.handleWebhook('conn-1', rawBody, signature);
+    expect(retryResult).toEqual({ success: true });
+    expect(dedupeEvents.size).toBe(1);
+
+    // 成功后再次重放应幂等去重
+    const duplicateResult = await service.handleWebhook('conn-1', rawBody, signature);
+    expect(duplicateResult).toEqual({ duplicate: true, event_key: 'evt-retry-1' });
+  });
 });

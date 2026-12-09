@@ -1141,4 +1141,88 @@ describe('sales routes resilience', () => {
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
   });
+
+  it('batch-prefetches variant_images with <= 90 chunking instead of N+1 queries on sales product detail', async () => {
+    mocks.productFindById.mockResolvedValue({
+      id: 'p-1',
+      name: 'Sales Tee',
+      status: 'active',
+      images: '[]',
+    });
+    const sellableVariants = Array.from({ length: 95 }, (_, index) => ({
+      id: `v-${index + 1}`,
+      product_id: 'p-1',
+      status: 'active',
+      sku: `SKU-${index + 1}`,
+      available_quantity: 5,
+      stock_quantity: 5,
+      options_values: { Color: `C${index + 1}` },
+      image_id: null,
+    }));
+    mocks.variantFindByProductId.mockResolvedValue(sellableVariants);
+    mocks.dimensionListByProduct.mockResolvedValue([]);
+
+    const variantImageBindLengths = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const statement = {
+          params: [],
+          bind: vi.fn((...params) => {
+            statement.params = params;
+            if (sql.includes('FROM variant_images')) {
+              variantImageBindLengths.push(params.length);
+            }
+            return statement;
+          }),
+          all: vi.fn(async () => {
+            if (sql.includes('FROM variant_images')) {
+              return {
+                results: statement.params.includes('v-1')
+                  ? [
+                      {
+                        id: 'vi-1',
+                        variant_id: 'v-1',
+                        image_id: 'sales-img-1',
+                        is_primary: 1,
+                        sort_order: 0,
+                      },
+                    ]
+                  : statement.params.includes('v-95')
+                    ? [
+                        {
+                          id: 'vi-95',
+                          variant_id: 'v-95',
+                          image_id: 'sales-img-95',
+                          is_primary: 0,
+                          sort_order: 0,
+                        },
+                      ]
+                    : [],
+              };
+            }
+            return { results: [] };
+          }),
+          first: vi.fn(async () => null),
+          run: vi.fn(async () => ({ meta: { changes: 1 } })),
+        };
+        return statement;
+      }),
+    };
+
+    const app = createProductsTestApp();
+    const res = await app.request(
+      'http://localhost/api/sales/token-1/products/p-1',
+      {},
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(200);
+    const payload = await res.json();
+    expect(payload.data.variants).toHaveLength(95);
+    expect(payload.data.variants[0].primaryImage).toBe('sales-img-1');
+    expect(payload.data.variants[94].primaryImage).toBe('sales-img-95');
+    expect(variantImageBindLengths).toEqual([90, 5]);
+    expect(mocks.variantImageListByVariant).not.toHaveBeenCalled();
+  });
 });

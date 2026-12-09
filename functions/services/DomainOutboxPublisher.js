@@ -16,20 +16,23 @@ export class DomainOutboxPublisher {
   normalizeEvent(event = {}, commandId, correlationId, sequenceInCommand) {
     const eventType = String(event.event_type || '').trim();
     const definition = getDomainEventDefinition(eventType);
+    const resolvedCommandId = event.command_id || commandId;
+    const resolvedSequence = event.sequence_in_command ?? sequenceInCommand;
+    const defaultIdempotencyKey = event.aggregate_id
+      ? `${resolvedCommandId}:${eventType}:${event.aggregate_id}:${resolvedSequence}`
+      : `${resolvedCommandId}:${eventType}:${resolvedSequence}`;
 
     return {
       id: event.id || this.uuid(),
-      command_id: event.command_id || commandId,
-      sequence_in_command: event.sequence_in_command || sequenceInCommand,
+      command_id: resolvedCommandId,
+      sequence_in_command: resolvedSequence,
       event_type: eventType,
       event_version: event.event_version || definition.version || 1,
       aggregate_type: event.aggregate_type,
       aggregate_id: event.aggregate_id,
       correlation_id: event.correlation_id || correlationId,
       causation_id: event.causation_id || correlationId,
-      idempotency_key:
-        event.idempotency_key ||
-        `${commandId}:${eventType}:${event.aggregate_id || sequenceInCommand}`,
+      idempotency_key: event.idempotency_key || defaultIdempotencyKey,
       payload_json: JSON.stringify(event.payload || {}),
       occurred_at: event.occurred_at || this.now(),
     };
@@ -114,14 +117,17 @@ export async function publishAndSchedulePoll(
 ) {
   const publisher = new DomainOutboxPublisher(c.env.DB);
   const published = await publisher.publish(events, { commandId, correlationId });
-  c.executionCtx?.waitUntil?.(
-    runOutboxPoller({
-      env: c.env,
-      requestUrl: c.req?.url || 'unknown://publish',
-      workerId: workerId || `outbox:${Date.now()}`,
-    }).catch((err) => {
-      console.error('[Outbox] Background poller failed:', err?.message || err);
-    })
-  );
+  const pollPromise = runOutboxPoller({
+    env: c.env,
+    requestUrl: c.req?.url || 'unknown://publish',
+    workerId: workerId || `outbox:${Date.now()}`,
+  }).catch((err) => {
+    console.error('[Outbox] Background poller failed:', err?.message || err);
+  });
+  try {
+    c.executionCtx?.waitUntil?.(pollPromise);
+  } catch {
+    // 非 Workers 环境（如未挂载 ExecutionContext 的测试上下文）忽略 waitUntil 绑定异常
+  }
   return published;
 }

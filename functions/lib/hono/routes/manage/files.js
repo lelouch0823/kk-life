@@ -20,7 +20,11 @@ import {
   InstantUploadSchema,
   UpdateFileSchema,
 } from '../../schemas/file.js';
-import { getBlobByHash, incrementRefCount } from '../../../../api/utils/blob-utils.js';
+import {
+  getBlobByHash,
+  incrementRefCount,
+  decrementRefCount,
+} from '../../../../api/utils/blob-utils.js';
 import { generateUniqueName } from '../../../../api/utils/file-utils.js';
 
 const app = new Hono();
@@ -117,10 +121,13 @@ function toFileDetail(file) {
 async function assertTargetFolderExists(db, targetFolderId) {
   if (!targetFolderId || targetFolderId === 'root') return;
   const folderRepo = new FolderRepository(db);
-  await requireEntity(
+  const folder = await requireEntity(
     folderRepo.findById(targetFolderId),
     () => new NotFoundError(MSG.FOLDER.NOT_FOUND)
   );
+  if (Number(folder.is_deleted) === 1) {
+    throw new NotFoundError(MSG.FOLDER.NOT_FOUND);
+  }
 }
 
 /**
@@ -240,6 +247,9 @@ app.post(
     const repo = new FileRepository(env.DB);
     const targetFolderId = folderId || 'root';
 
+    // 0. 若指定了目标目录，须先校验目录存在且未被软删除（避免外键报错前泄漏 ref_count 或落入回收站目录）
+    await assertTargetFolderExists(env.DB, targetFolderId);
+
     // 1. 定位同源文件（与 check-hash 同口径：全局按 original_hash，排除已删除行）
     const sourceFile = await repo.findByOriginalHash(original_hash);
     if (!sourceFile?.storage_key) {
@@ -280,24 +290,39 @@ app.post(
       return c.json({ success: true, data: { exists: false } });
     }
 
-    // 5. 在目标目录创建文件行（同名不同内容时自动重命名，与 storeFile 场景 B 一致）
-    const finalName = sameName ? await generateUniqueName(repo, targetFolderId, name) : name;
+    // 5. 在目标目录创建文件行（同名不同内容时自动重命名，与 storeFile 场景 B 一致）；
+    //    若建行失败，必须补偿 decrementRefCount 防止 blobs.ref_count 永久泄漏
+    let finalName;
     const fileId = generateId();
     const nowMs = Date.now();
-    await repo.create({
-      id: fileId,
-      folderId: targetFolderId,
-      name: finalName,
-      originalName: name,
-      storageKey: sourceFile.storage_key,
-      size: Number(blob.size) || Number(sourceFile.size) || 0,
-      mimeType: blob.mime_type || sourceFile.mime_type || 'application/octet-stream',
-      contentHash: sourceFile.storage_key,
-      originalHash: original_hash,
-      createdBy: user?.id || null,
-      createdAt: nowMs,
-      updatedAt: nowMs,
-    });
+    try {
+      finalName = sameName ? await generateUniqueName(repo, targetFolderId, name) : name;
+      await repo.create({
+        id: fileId,
+        folderId: targetFolderId,
+        name: finalName,
+        originalName: name,
+        storageKey: sourceFile.storage_key,
+        size: Number(blob.size) || Number(sourceFile.size) || 0,
+        mimeType: blob.mime_type || sourceFile.mime_type || 'application/octet-stream',
+        contentHash: sourceFile.storage_key,
+        originalHash: original_hash,
+        createdBy: user?.id || null,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      });
+    } catch (createErr) {
+      try {
+        await decrementRefCount(env, sourceFile.storage_key);
+      } catch (rollbackErr) {
+        console.warn(
+          '[Files] instant-upload failed to rollback blob ref_count:',
+          sourceFile.storage_key,
+          rollbackErr?.message || rollbackErr
+        );
+      }
+      throw createErr;
+    }
 
     await publishSingleDomainEventAndPoll(
       c,
@@ -457,6 +482,10 @@ app.put(
         if (hasConflict)
           throw new ConflictError(MSG.FILE.NAME_CONFLICT || '当前目录下已存在同名文件');
       }
+    }
+
+    if (data.folderId !== undefined) {
+      await assertTargetFolderExists(env.DB, data.folderId);
     }
 
     if (data.name !== undefined) updates.name = data.name.trim();

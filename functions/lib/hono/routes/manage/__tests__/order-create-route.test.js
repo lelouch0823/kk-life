@@ -129,6 +129,18 @@ describe('manage order create route', () => {
   });
 
   it('archives uploaded files into order folder after creating order', async () => {
+    const db = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          all: vi.fn(async () => ({
+            results: [
+              { id: 'file-1', folder_id: 'root' },
+              { id: 'file-2', folder_id: null },
+            ],
+          })),
+        })),
+      })),
+    };
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders',
@@ -142,7 +154,7 @@ describe('manage order create route', () => {
           fileIds: ['file-1', 'file-2'],
         }),
       },
-      { DB: {} },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
@@ -152,6 +164,44 @@ describe('manage order create route', () => {
     expect(mocks.moveFilesToFolder).toHaveBeenCalledWith(
       expect.anything(),
       ['file-1', 'file-2'],
+      'folder-order-1'
+    );
+  });
+
+  it('skips moving files that already belong to another folder during order creation', async () => {
+    const db = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          all: vi.fn(async () => ({
+            results: [
+              { id: 'file-staging', folder_id: 'root' },
+              { id: 'file-owned', folder_id: 'folder-existing' },
+            ],
+          })),
+        })),
+      })),
+    };
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/orders',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productName: 'Sample Product',
+          salespersonId: 'sales-1',
+          quantity: 1,
+          fileIds: ['file-staging', 'file-owned'],
+        }),
+      },
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(201);
+    expect(mocks.moveFilesToFolder).toHaveBeenCalledWith(
+      expect.anything(),
+      ['file-staging'],
       'folder-order-1'
     );
   });
@@ -584,6 +634,15 @@ describe('manage order create route', () => {
   it('continues order creation when file archiving fails', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.ensureOrderFolder.mockRejectedValueOnce(new Error('folder unavailable'));
+    const db = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          all: vi.fn(async () => ({
+            results: [{ id: 'file-1', folder_id: 'root' }],
+          })),
+        })),
+      })),
+    };
 
     try {
       const app = createApp();
@@ -599,7 +658,7 @@ describe('manage order create route', () => {
             fileIds: ['file-1'],
           }),
         },
-        { DB: {} },
+        { DB: db },
         { waitUntil: vi.fn() }
       );
 

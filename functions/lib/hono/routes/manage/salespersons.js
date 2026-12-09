@@ -17,6 +17,12 @@ import { getManageSalespersonCacheUrls } from '../_shared/cache-urls.js';
 import { CreateSalespersonSchema, UpdateSalespersonSchema } from '../../schemas/salesperson.js';
 
 const app = new Hono();
+function createSalespersonRepository(env) {
+  return new SalespersonRepository(env.DB, {
+    passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
+    legacyPasswordPepper: env.JWT_SECRET,
+  });
+}
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -74,7 +80,7 @@ app.get('/ranking', withCache(60), async (c) => {
   const validDays = [7, 30, 90].includes(days) ? days : undefined;
   const validSort = ['order_count', 'avg_monthly'].includes(sortBy) ? sortBy : 'order_count';
 
-  const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+  const repo = createSalespersonRepository(env);
   const ranking = await repo.getRanking({
     days: validDays,
     sortBy: validSort,
@@ -107,7 +113,7 @@ app.get('/', async (c) => {
   const { page, limit } = parsePagination(c, { limit: 50 });
   const search = c.req.query('search') || '';
 
-  const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+  const repo = createSalespersonRepository(env);
   const { results, total, pages } = await repo.list({ page, limit, search });
 
   return c.json({
@@ -142,7 +148,7 @@ app.post(
     const { env } = c;
     const body = c.req.valid('json');
 
-    const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+    const repo = createSalespersonRepository(env);
     const salesperson = await repo.create({
       name: body.name.trim(),
       store: body.store || null,
@@ -195,7 +201,7 @@ app.get('/:id', async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
-  const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+  const repo = createSalespersonRepository(env);
   const salesperson = await requireEntity(
     repo.findById(id),
     () => new NotFoundError(MSG.SALESPERSON.NOT_FOUND)
@@ -223,7 +229,7 @@ const updateHandler = async (c) => {
   const id = c.req.param('id');
   const body = c.req.valid('json');
 
-  const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+  const repo = createSalespersonRepository(env);
 
   // 更新基本信息
   const success = await repo.update(id, {
@@ -296,7 +302,7 @@ app.delete('/:id', requirePermission('users:write'), async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
-  const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+  const repo = createSalespersonRepository(env);
 
   // 检查是否有关联订单
   const hasOrders = await repo.hasOrders(id);
@@ -342,7 +348,7 @@ app.post('/:id/reset-token', requirePermission('users:write'), async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
-  const repo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+  const repo = createSalespersonRepository(env);
   const newToken = await repo.resetAccessToken(id);
 
   if (!newToken) {

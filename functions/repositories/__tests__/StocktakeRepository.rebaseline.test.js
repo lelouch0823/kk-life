@@ -132,9 +132,10 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
 
     expect(result).toEqual({ adjustedCount: 1, totalDelta: 0 });
     expect(inventoryService.buildMutationStatements).not.toHaveBeenCalled();
-    // 仅标记语句，无库存写入
-    expect(calls.batches[0]).toHaveLength(1);
+    // 仅标记语句 + changes()=1 断言，无库存写入
+    expect(calls.batches[0]).toHaveLength(2);
     expect(calls.batches[0][0].sql).toContain('UPDATE stocktake_items SET adjusted_at');
+    expect(calls.batches[0][1].sql).toContain('guard_ok');
   });
 
   it('posts rebased delta and records baseline in ledger metadata', async () => {
@@ -170,18 +171,19 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
     await repo.adjustInventory('st-1');
 
     const group = calls.batches[0];
-    // 语句组顺序：基线 CAS 守卫 → 断言 → 库存写入 → adjusted_at 标记
-    expect(group[0].sql).toContain(
+    // 语句组顺序：adjusted_at 项级认领守卫 → 断言 → 基线 CAS 守卫 → 断言 → 库存写入
+    expect(group[0].sql).toContain('UPDATE stocktake_items SET adjusted_at');
+    expect(group[0].sql).toContain('WHERE id = ? AND adjusted_at IS NULL');
+    expect(group[0].sql).toContain('system_qty = ?');
+    expect(group[0].params[1]).toBe(5);
+    expect(group[0].params[2]).toBe(-2);
+    expect(group[1].sql).toContain('guard_ok');
+    expect(group[2].sql).toContain(
       'UPDATE inventory_balances SET updated_at = updated_at WHERE variant_id = ? AND on_hand = ?'
     );
-    expect(group[0].params).toEqual(['var-1', 5]);
-    expect(group[1].sql).toContain('guard_ok');
-    expect(group[group.length - 1].sql).toContain('UPDATE stocktake_items SET adjusted_at');
-    // 标记回写过账基线与重算差额
-    const marker = group[group.length - 1];
-    expect(marker.sql).toContain('system_qty = ?');
-    expect(marker.params[1]).toBe(5);
-    expect(marker.params[2]).toBe(-2);
+    expect(group[2].params).toEqual(['var-1', 5]);
+    expect(group[3].sql).toContain('guard_ok');
+    expect(group[4].sql).toContain('UPDATE product_variants');
   });
 
   it('skips the baseline guard when no balance row exists (upsert creates from zero)', async () => {
@@ -196,9 +198,10 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
 
     expect(result).toEqual({ adjustedCount: 1, totalDelta: 4 });
     const group = calls.batches[0];
-    expect(group[0].sql).not.toContain('inventory_balances');
-    expect(group[0].sql).not.toContain('guard_ok');
-    expect(group[0].sql).toContain('UPDATE product_variants');
+    expect(group[0].sql).toContain('UPDATE stocktake_items SET adjusted_at');
+    expect(group[1].sql).toContain('guard_ok');
+    expect(group.some((s) => s.sql.includes('inventory_balances'))).toBe(false);
+    expect(group[2].sql).toContain('UPDATE product_variants');
   });
 
   it('rolls back the chunk and asks for retry when the baseline drifted mid-adjust', async () => {
@@ -317,5 +320,86 @@ describe('StocktakeRepository.create budget guard (R15.3)', () => {
 
     // 1（主表）+ 100（明细）> D1_MAX_BATCH_SIZE(100) → 拒绝而非跨块非原子
     await expect(repo.create({ notes: null })).rejects.toThrow(/变体数量过多/);
+  });
+
+  it('acquires adjusting_at lock before querying pendingItems and chunks >100 updateItems IN queries', async () => {
+    const orderLog = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          sql,
+          params: [],
+          bind: vi.fn((...p) => {
+            stmt.params = p;
+            return stmt;
+          }),
+          async run() {
+            if (sql.includes('SET adjusting_at = ?')) orderLog.push('claim_lock');
+            return { meta: { changes: 1 } };
+          },
+          async all() {
+            if (sql.includes('FROM stocktake_items si')) orderLog.push('query_pending');
+            return { results: [] };
+          },
+          async first() {
+            if (sql.includes('SELECT status, adjusting_at FROM stocktakes')) {
+              return { status: 'counting', adjusting_at: null };
+            }
+            return null;
+          },
+        };
+        return stmt;
+      }),
+      batch: vi.fn(async (s) => s.map(() => ({ meta: { changes: 1 } }))),
+    };
+    const repo = new StocktakeRepository(db, {
+      InventoryServiceFactory: () => buildInventoryServiceStub(),
+    });
+    await repo.adjustInventory('st-order');
+    expect(orderLog.indexOf('claim_lock')).toBe(0);
+    expect(orderLog.indexOf('query_pending')).toBe(1);
+
+    // updateItems > 100 items must chunk IN queries to <= 91 params (90 ids + 1 stocktakeId)
+    const manyUpdates = Array.from({ length: 120 }, (_, i) => ({
+      itemId: `si-${i + 1}`,
+      actualQty: 1,
+    }));
+    const bindLengths = [];
+    db.prepare = vi.fn((sql) => {
+      const stmt = {
+        bind: vi.fn((...p) => {
+          if (sql.includes('WHERE id IN')) bindLengths.push(p.length);
+          return stmt;
+        }),
+        all: vi.fn(async () => ({ results: [] })),
+        first: vi.fn(async () => ({ status: 'counting', adjusting_at: null })),
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+      };
+      return stmt;
+    });
+    await repo.updateItems('st-many', manyUpdates);
+    expect(bindLengths.length).toBeGreaterThanOrEqual(4);
+    expect(Math.max(...bindLengths)).toBeLessThanOrEqual(91);
+  });
+
+  it('releases adjusting_at claim when buildMutationStatements throws before batch execution', async () => {
+    const pendingItems = [
+      { item_id: 'si-1', variant_id: 'var-1', system_qty: 5, actual_qty: 3, difference: -2 },
+    ];
+    const { db, calls } = buildDb({ pendingItems, baselines: { 'var-1': 5 } });
+    const failingInventoryService = {
+      buildMutationStatements: vi.fn(async () => {
+        throw new Error('mutation builder exploded');
+      }),
+      refreshProjections: vi.fn(async () => []),
+    };
+    const repo = new StocktakeRepository(db, {
+      InventoryServiceFactory: () => failingInventoryService,
+    });
+
+    await expect(repo.adjustInventory('st-1')).rejects.toThrow('mutation builder exploded');
+
+    expect(db.batch).not.toHaveBeenCalled();
+    expect(calls.runs.some((r) => r.sql.includes('SET adjusting_at = NULL'))).toBe(true);
   });
 });

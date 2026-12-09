@@ -290,7 +290,11 @@ describe('PurchaseOrderShortageClosureService', () => {
     ).rejects.toBeInstanceOf(BadRequestError);
 
     expect(harness.db.batch).not.toHaveBeenCalled();
-    expect(harness.calls.runStatements).toHaveLength(0);
+    expect(
+      harness.calls.runStatements.some((statement) =>
+        statement.sql.includes('DELETE FROM command_idempotency')
+      )
+    ).toBe(true);
   });
 
   it('allows shortage closure only for ordered or shipping purchase orders', async () => {
@@ -353,6 +357,8 @@ describe('PurchaseOrderShortageClosureService', () => {
     const guardedHarness = createDbHarness({
       batchResultsQueue: [
         [
+          { meta: { changes: 1 } },
+          { meta: { changes: 1 } },
           { meta: { changes: 1 } },
           { meta: { changes: 1 } },
           { meta: { changes: 0 } },
@@ -455,6 +461,8 @@ describe('PurchaseOrderShortageClosureService', () => {
         [
           { meta: { changes: 1 } },
           { meta: { changes: 1 } },
+          { meta: { changes: 1 } },
+          { meta: { changes: 1 } },
           { meta: { changes: 0 } },
           { meta: { changes: 1 } },
           { meta: { changes: 1 } },
@@ -478,5 +486,86 @@ describe('PurchaseOrderShortageClosureService', () => {
         statement.sql.includes('DELETE FROM command_idempotency')
       )
     ).toBe(true);
+  });
+
+  it('guards PO status in-batch, prefers poItem.order_line_id, and asserts finalize write', async () => {
+    const multiLineHarness = createDbHarness({
+      purchaseOrderItems: {
+        'poi-multi': {
+          id: 'poi-multi',
+          po_id: 'po-1',
+          product_id: 'prod-1',
+          variant_id: 'var-1',
+          pre_order_id: 'order-1',
+          order_line_id: 'ol-2',
+          quantity: 5,
+          received_qty: 2,
+          cancelled_qty: 0,
+        },
+      },
+      orderLineRows: {
+        'order-1': [
+          {
+            id: 'ol-1',
+            order_id: 'order-1',
+            product_id: 'prod-1',
+            variant_id: 'var-1',
+            ordered_qty: 5,
+            procured_qty: 5,
+            received_qty: 2,
+            reserved_qty: 0,
+            shipped_qty: 0,
+            cancelled_qty: 0,
+          },
+          {
+            id: 'ol-2',
+            order_id: 'order-1',
+            product_id: 'prod-1',
+            variant_id: 'var-1',
+            ordered_qty: 5,
+            procured_qty: 5,
+            received_qty: 2,
+            reserved_qty: 0,
+            shipped_qty: 0,
+            cancelled_qty: 0,
+          },
+        ],
+      },
+    });
+    const origPrepare = multiLineHarness.db.prepare;
+    multiLineHarness.db.prepare = vi.fn((sql) => {
+      const stmt = origPrepare(sql);
+      if (sql.includes('FROM order_lines') && sql.includes('WHERE id = ? AND order_id = ?')) {
+        stmt.first = vi.fn(async () => ({
+          id: 'ol-2',
+          order_id: 'order-1',
+          product_id: 'prod-1',
+          variant_id: 'var-1',
+          ordered_qty: 5,
+          procured_qty: 5,
+          received_qty: 2,
+          reserved_qty: 0,
+          shipped_qty: 0,
+          cancelled_qty: 0,
+        }));
+      }
+      return stmt;
+    });
+    const multiLineService = new PurchaseOrderShortageClosureService(multiLineHarness.db, {
+      commandIdempotencyRepo: multiLineHarness.commandIdempotencyRepo,
+      variantDemandProjectionRefreshService: multiLineHarness.variantDemandProjectionRefreshService,
+      now: () => 1710000000000,
+    });
+
+    const res = await multiLineService.closeShortages('po-1', {
+      items: [{ purchase_order_item_id: 'poi-multi', close_qty: 3 }],
+    });
+
+    expect(res.closed_count).toBe(1);
+    const batch = multiLineHarness.calls.batchCalls[0];
+    expect(batch[0].sql).toContain("UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status IN ('ordered', 'shipping')");
+    expect(batch[1].sql).toContain('json_extract');
+    expect(batch[batch.length - 1].sql).toContain('json_extract');
+    expect(batch[batch.length - 2].sql).toContain('UPDATE command_idempotency');
   });
 });

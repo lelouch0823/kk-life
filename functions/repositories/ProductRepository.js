@@ -374,7 +374,7 @@ export class ProductRepository {
         const productsBySpu = new Map();
         if (normalizedSpus.length === 0)
             return productsBySpu;
-        for (const spuChunk of chunkArray(normalizedSpus, 100)) {
+        for (const spuChunk of chunkArray(normalizedSpus, 90)) {
             const placeholders = spuChunk.map(() => '?').join(', ');
             const result = await query(this.db, this._productSelectSQL(`p.spu IN (${placeholders})`), spuChunk, { label: 'product.findBySpuBatch' });
             for (const row of result.results || []) {

@@ -50,6 +50,33 @@ const memoryCounters = new Map();
 const SYNC_INTERVAL_MS = 10_000; // 每 10 秒同步一次到 KV
 const MEMORY_TTL_MS = 120_000; // 内存条目 2 分钟后过期
 const MAX_MEMORY_ENTRIES = 5000; // 内存条目硬上限，防止无界增长
+const MIN_KV_EXPIRATION_TTL_SECONDS = 60;
+
+function safeContextWaitUntil(c, promise, label = '[RateLimit]') {
+  const guarded = Promise.resolve(promise).catch((err) => {
+    console.error(`${label} KV sync error:`, err?.message || err);
+  });
+  try {
+    c?.executionCtx?.waitUntil(guarded);
+  } catch {
+    // 非 Workers 上下文缺失 executionCtx 时安全忽略
+  }
+}
+
+async function runWithExecutionCtxWaitUntil(executionCtx, promise, label = '[LoginLockout]') {
+  const guarded = Promise.resolve(promise).catch((err) => {
+    console.error(`${label} background write error:`, err?.message || err);
+  });
+  try {
+    if (executionCtx && typeof executionCtx.waitUntil === 'function') {
+      executionCtx.waitUntil(guarded);
+      return;
+    }
+  } catch {
+    // executionCtx.waitUntil 不可用时降级 await
+  }
+  await guarded;
+}
 
 function cleanupExpiredEntries(now) {
   for (const [key, entry] of memoryCounters) {
@@ -147,10 +174,10 @@ export async function rateLimitMiddleware(c, next) {
   // 6. 异步同步到 KV（不阻塞请求，定期同步减少 KV 写入）
   if (kv && now - entry.lastSync > SYNC_INTERVAL_MS) {
     entry.lastSync = now;
-    c.executionCtx.waitUntil(
-      kv.put(key, String(entry.count), { expirationTtl: 120 }).catch((err) => {
-        console.error('[RateLimit] KV sync error:', err.message);
-      })
+    safeContextWaitUntil(
+      c,
+      kv.put(key, String(entry.count), { expirationTtl: 120 }),
+      '[RateLimit]'
     );
   }
 
@@ -194,7 +221,7 @@ export function rateLimit(options = {}) {
                 return c.json({ success: false, error: 'Rate limit exceeded' }, 429);
               }
               await kv.put(key, String(kvCount + 1), {
-                expirationTtl: Math.ceil(window / 1000) * 2,
+                expirationTtl: Math.max(MIN_KV_EXPIRATION_TTL_SECONDS, Math.ceil(window / 1000) * 2),
               });
             } catch (err) {
               console.error('[RateLimit] KV fallback error:', err.message);
@@ -234,14 +261,13 @@ export function rateLimit(options = {}) {
     entry.count++;
     if (kv && now - entry.lastSync > SYNC_INTERVAL_MS) {
       entry.lastSync = now;
-      const putPromise = Promise.resolve(
-        kv.put(key, String(entry.count), { expirationTtl: Math.ceil(window / 1000) * 2 })
-      ).catch((err) => {
-        console.error('[RateLimit] KV sync error:', err.message);
-      });
-      if (c.executionCtx?.waitUntil) {
-        c.executionCtx.waitUntil(putPromise);
-      }
+      safeContextWaitUntil(
+        c,
+        kv.put(key, String(entry.count), {
+          expirationTtl: Math.max(MIN_KV_EXPIRATION_TTL_SECONDS, Math.ceil(window / 1000) * 2),
+        }),
+        '[RateLimit]'
+      );
     }
 
     return next();
@@ -350,16 +376,11 @@ export async function recordLoginFailure(kv, ip, username, executionCtx) {
 
     const newData = { attempts, lockedUntil, lastAttempt: now };
 
-    // 异步保存（不阻塞响应）
+    // 异步保存（不阻塞响应；waitUntil 必带 try/catch + .catch() 兜底）
     const savePromise = kv.put(key, JSON.stringify(newData), {
       expirationTtl: LOGIN_LOCKOUT_CONFIG.windowDuration + 60, // 额外 60 秒缓冲
     });
-
-    if (executionCtx?.waitUntil) {
-      executionCtx.waitUntil(savePromise);
-    } else {
-      await savePromise;
-    }
+    await runWithExecutionCtxWaitUntil(executionCtx, savePromise, '[LoginLockout]');
 
     if (lockedUntil) {
       return {
@@ -394,12 +415,7 @@ export async function clearLoginFailures(kv, ip, username, executionCtx) {
 
   try {
     const deletePromise = kv.delete(key);
-
-    if (executionCtx?.waitUntil) {
-      executionCtx.waitUntil(deletePromise);
-    } else {
-      await deletePromise;
-    }
+    await runWithExecutionCtxWaitUntil(executionCtx, deletePromise, '[LoginLockout]');
   } catch (err) {
     console.error('[LoginLockout] Clear error:', err.message);
   }

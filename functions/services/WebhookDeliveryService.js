@@ -9,6 +9,7 @@ import {
 
 function classifyStatusCode(statusCode) {
   if (statusCode >= 200 && statusCode < 300) return 'delivered';
+  if (statusCode === 408 || statusCode === 429) return 'retryable';
   if (statusCode >= 400 && statusCode < 500) return 'terminal';
   return 'retryable';
 }
@@ -85,22 +86,36 @@ export class WebhookDeliveryService {
 
   async deliverDomainEvent(event) {
     const endpoints = await this.webhookRepo.listActiveByEvent(event.event_type);
+    if (!endpoints || endpoints.length === 0) {
+      return {
+        shouldRetry: false,
+        deliveries: [],
+      };
+    }
+
     const deliveryStates =
       typeof this.webhookRepo.getDeliveryStates === 'function'
         ? await this.webhookRepo.getDeliveryStates(
             endpoints.map((endpoint) => `${event.event_id || event.id}:${endpoint.id}:v1`)
           )
         : null;
+    const useBatchDeliveryStates =
+      deliveryStates instanceof Map || typeof deliveryStates?.get === 'function';
+
     const deliveries = await runConcurrent(
       endpoints,
       async (endpoint) => {
         const deliveryKey = `${event.event_id || event.id}:${endpoint.id}:v1`;
-        const deliveryState = deliveryStates?.get?.(deliveryKey) || null;
+        const deliveryState = useBatchDeliveryStates
+          ? deliveryStates.get(deliveryKey) || null
+          : null;
 
-        if (
-          deliveryState?.hasSuccess ||
-          (await this.webhookRepo.hasSuccessfulDelivery?.(endpoint.id, deliveryKey))
-        ) {
+        // 批量预取成功时以批量结果为准，避免首次投递或未成功时穿透回退触发 N+1 查询
+        const alreadyDelivered = useBatchDeliveryStates
+          ? Boolean(deliveryState?.hasSuccess)
+          : Boolean(await this.webhookRepo.hasSuccessfulDelivery?.(endpoint.id, deliveryKey));
+
+        if (alreadyDelivered) {
           return {
             webhookId: endpoint.id,
             deliveryKey,
@@ -109,8 +124,8 @@ export class WebhookDeliveryService {
           };
         }
 
-        const latestAttempt = deliveryState
-          ? { attempt_number: deliveryState.latestAttemptNumber }
+        const latestAttempt = useBatchDeliveryStates
+          ? { attempt_number: deliveryState?.latestAttemptNumber || 0 }
           : await this.webhookRepo.getLatestAttempt?.(endpoint.id, deliveryKey);
         const attemptNumber = Number(latestAttempt?.attempt_number || 0) + 1;
         const payload = this.buildEnvelope(event);
@@ -150,11 +165,17 @@ export class WebhookDeliveryService {
         }
 
         const startedAt = this.now();
+        let urlValidationFailed = false;
 
         try {
-          assertSafeExternalUrl(endpoint.url, {
-            allowLocalhost: shouldAllowLocalhostWebhook(this.env),
-          });
+          try {
+            assertSafeExternalUrl(endpoint.url, {
+              allowLocalhost: shouldAllowLocalhostWebhook(this.env),
+            });
+          } catch (urlError) {
+            urlValidationFailed = true;
+            throw urlError;
+          }
           const response = await this.fetch(endpoint.url, {
             method: 'POST',
             headers,
@@ -198,7 +219,13 @@ export class WebhookDeliveryService {
           };
         } catch (error) {
           const durationMs = Math.max(this.now() - startedAt, 0);
-          const nextRetryAt = this.now() + 60_000;
+          // SSRF / 非法 URL 属于确定性配置错误，直接标记为 terminal 终止无意义重试
+          const isTerminalError =
+            urlValidationFailed ||
+            error?.name === 'BadRequestError' ||
+            Number(error?.statusCode) === 400;
+          const classification = isTerminalError ? 'terminal' : 'retryable';
+          const nextRetryAt = classification === 'retryable' ? this.now() + 60_000 : null;
 
           const attemptFailure = {
             webhookId: endpoint.id,
@@ -210,7 +237,7 @@ export class WebhookDeliveryService {
             durationMs,
             deliveryKey,
             attemptNumber,
-            classification: 'retryable',
+            classification,
             nextRetryAt,
             success: false,
           };
@@ -224,7 +251,7 @@ export class WebhookDeliveryService {
             webhookId: endpoint.id,
             deliveryKey,
             attemptNumber,
-            classification: 'retryable',
+            classification,
             success: false,
           };
         }

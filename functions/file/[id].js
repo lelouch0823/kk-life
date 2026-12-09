@@ -9,11 +9,17 @@
  */
 
 import {
+  extractAdminAuthToken,
   extractRequestToken,
-  isAdminAuthenticated,
+  isAdminUserContext,
   verifyJWT,
   verifyScopedAccessToken,
 } from '../api/utils/auth.js';
+import { evaluateActionPermission } from '../lib/authz/index.js';
+import {
+  assertSafeExternalUrl,
+  buildSafeExternalFetchOptions,
+} from '../lib/hono/_shared/url-security.js';
 
 const ATTACHMENT_ONLY_MIME_TYPES = new Set([
   'image/svg+xml',
@@ -24,7 +30,37 @@ const ATTACHMENT_ONLY_MIME_TYPES = new Set([
   'application/javascript',
   'text/javascript',
 ]);
+const SAFE_EXTERNAL_PROXY_HEADERS = [
+  'content-type',
+  'content-length',
+  'etag',
+  'last-modified',
+  'accept-ranges',
+  'content-range',
+];
 const PUBLIC_SHARE_FILE_TTL_SECONDS = 15 * 60;
+
+function normalizeMimeType(rawMime) {
+  return String(rawMime || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+}
+
+function applyFileSecurityHeaders(headers, fileRecord) {
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'SAMEORIGIN');
+
+  const headerMime = normalizeMimeType(headers.get('Content-Type'));
+  const recordMime = normalizeMimeType(fileRecord?.mime_type);
+  const isDangerous =
+    ATTACHMENT_ONLY_MIME_TYPES.has(headerMime) || ATTACHMENT_ONLY_MIME_TYPES.has(recordMime);
+
+  if (isDangerous) {
+    headers.set('Content-Disposition', 'attachment');
+    headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
+  }
+}
 
 async function loadFileRecord(env, fileId) {
   if (!env.DB) return null;
@@ -46,9 +82,11 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
     const payload = await verifyJWT(salesJwt, env);
     if (payload.type !== 'salesperson') return false;
 
+    const nowMs = Date.now();
     const match = await env.DB.prepare(
       `SELECT 1
        FROM files f
+       JOIN salespersons sp ON sp.id = ? AND sp.is_active = 1
        WHERE f.id = ?
          AND (
            f.created_by = ?
@@ -58,16 +96,80 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
              JOIN orders o ON o.id = of.order_id
              WHERE of.file_id = f.id
                AND o.salesperson_id = ?
+               AND o.archived_at IS NULL
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM spaces s
+             WHERE (s.expires_at IS NULL OR s.expires_at >= ?)
+               AND (
+                 s.share_mode = 'all'
+                 OR (s.share_mode = 'selected' AND EXISTS (
+                   SELECT 1
+                   FROM space_salesperson_shares sss
+                   WHERE sss.space_id = s.id
+                     AND sss.salesperson_id = ?
+                 ))
+               )
+               AND (
+                 s.cover_file_id = f.id
+                 OR EXISTS (
+                   SELECT 1
+                   FROM space_files sf
+                   WHERE sf.space_id = s.id
+                     AND sf.file_id = f.id
+                 )
+               )
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM variant_images vi
+             JOIN product_variants pv ON pv.id = vi.variant_id AND pv.status = 'active'
+             WHERE vi.image_id IN (f.id, f.storage_key)
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM product_variants pv
+             WHERE pv.status = 'active'
+               AND pv.image_id IN (f.id, f.storage_key)
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM products p
+             JOIN product_projection pp ON pp.product_id = p.id
+             WHERE COALESCE(pp.active_variant_count, 0) > 0
+               AND json_valid(p.images)
+               AND EXISTS (
+                 SELECT 1
+                 FROM json_each(p.images) je
+                 WHERE je.value IN (f.id, f.storage_key, '/file/' || f.storage_key, '/file/' || f.id)
+               )
            )
          )
        LIMIT 1`
     )
-      .bind(fileRecord.id, payload.id, payload.id)
+      .bind(payload.id, fileRecord.id, payload.id, payload.id, nowMs, payload.id)
       .first();
 
     return Boolean(match);
   } catch {
     return false;
+  }
+}
+
+async function resolveAdminFileAccess(request, env) {
+  try {
+    const token = extractAdminAuthToken(request);
+    if (!token) return null;
+    const user = await verifyJWT(token, env);
+    if (!isAdminUserContext(user)) return null;
+    const allowed = await evaluateActionPermission({ user, permission: 'files:read' });
+    if (!allowed) {
+      return { error: new Response('Forbidden', { status: 403 }) };
+    }
+    return { type: 'admin' };
+  } catch {
+    return null;
   }
 }
 
@@ -136,8 +238,9 @@ async function resolveFileAccess(context, fileId, fileRecord) {
     return { type: 'public_share' };
   }
 
-  if (await isAdminAuthenticated(request, env)) {
-    return { type: 'admin' };
+  const adminAccess = await resolveAdminFileAccess(request, env);
+  if (adminAccess) {
+    return adminAccess;
   }
 
   if (await isSalespersonAuthorizedForFile(env, request, fileRecord)) {
@@ -175,8 +278,14 @@ export async function onRequest(context) {
   // 2. 确定要查找的 key
   const storageKey = fileRecord.storage_key;
 
-  // 3.1 外链图片：直接代理（用于 seed/外部图床场景）
+  // 3.1 外链图片：经 SSRF 防护与响应头白名单代理（用于 seed/外部图床场景）
   if (/^https?:\/\//i.test(storageKey)) {
+    try {
+      assertSafeExternalUrl(storageKey);
+    } catch {
+      return new Response('Invalid external file URL', { status: 400 });
+    }
+
     try {
       // 构建请求头，防止被外部服务器（如 Cloudflare/Pexels）拦截导致断网 (internal error)
       const fetchHeaders = new Headers();
@@ -187,24 +296,44 @@ export async function onRequest(context) {
         request.headers.get('Accept') || 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
       );
 
-      const upstream = await fetch(storageKey, {
-        method: 'GET',
-        headers: fetchHeaders,
-        redirect: 'follow',
-      });
+      const upstream = await fetch(
+        storageKey,
+        buildSafeExternalFetchOptions({
+          method: 'GET',
+          headers: fetchHeaders,
+          timeoutMs: 10000,
+        })
+      );
+
+      if (upstream.status >= 300 && upstream.status < 400) {
+        upstream.body?.cancel?.().catch(() => {});
+        return new Response('External redirect not allowed', { status: 502 });
+      }
 
       if (!upstream.ok) {
+        upstream.body?.cancel?.().catch(() => {});
         console.warn(`获取外部图片失败: 状态码 ${upstream.status}, URL: ${storageKey}`);
         return new Response('获取外部文件失败', { status: upstream.status });
       }
 
-      const headers = new Headers(upstream.headers);
+      // 仅白名单转发安全响应头，禁止透传 Set-Cookie 等危险头且不剥离安全策略头
+      const headers = new Headers();
+      for (const headerName of SAFE_EXTERNAL_PROXY_HEADERS) {
+        const value = upstream.headers.get(headerName);
+        if (value) {
+          headers.set(headerName, value);
+        }
+      }
+      if (!headers.has('Content-Type')) {
+        headers.set('Content-Type', fileRecord?.mime_type || 'application/octet-stream');
+      }
+
+      applyFileSecurityHeaders(headers, fileRecord);
+      if (!headers.has('Content-Security-Policy')) {
+        headers.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'");
+      }
       applyFileCachePolicy(headers, access);
       headers.set('X-Cache', 'MISS-EXTERNAL');
-
-      // 移除可能导致浏览器阻止显示的跨域安全头
-      headers.delete('x-frame-options');
-      headers.delete('content-security-policy');
 
       return new Response(upstream.body, { status: upstream.status, headers });
     } catch (err) {
@@ -279,10 +408,7 @@ async function buildAndCacheResponse(object, fileRecord, access) {
     headers.set('Content-Type', fileRecord.mime_type);
   }
 
-  const effectiveMimeType = headers.get('Content-Type') || fileRecord?.mime_type || '';
-  if (ATTACHMENT_ONLY_MIME_TYPES.has(effectiveMimeType)) {
-    headers.set('Content-Disposition', 'attachment');
-  }
+  applyFileSecurityHeaders(headers, fileRecord);
 
   applyFileCachePolicy(headers, access);
 

@@ -259,4 +259,64 @@ describe('NotificationRepository legacy schema compatibility', () => {
       100
     );
   });
+
+  it('does not cache false when _checkColumnExists hits a transient D1 error and recovers on retry', async () => {
+    NotificationRepository.clearSchemaColumnCache();
+    let probeAttempts = 0;
+    const db = {
+      prepare(sql) {
+        return {
+          async first() {
+            if (String(sql).includes('SELECT receiver FROM notifications LIMIT 1')) {
+              probeAttempts += 1;
+              if (probeAttempts === 1) {
+                throw new Error('D1_ERROR: network timeout');
+              }
+              return { receiver: 'admin' };
+            }
+            return null;
+          },
+        };
+      },
+    };
+
+    const repo1 = new NotificationRepository(db);
+    await expect(repo1._checkColumnExists('receiver')).rejects.toThrow('network timeout');
+    expect(repo1.columnExistsCache.has('receiver')).toBe(false);
+    expect(NotificationRepository._schemaColumnCache.has('receiver')).toBe(false);
+
+    // 恢复后新实例再次探测应成功返回 true 并写入缓存
+    const repo2 = new NotificationRepository(db);
+    await expect(repo2._checkColumnExists('receiver')).resolves.toBe(true);
+    expect(NotificationRepository._schemaColumnCache.get('receiver')).toBe(true);
+    expect(probeAttempts).toBe(2);
+
+    // 清理以免影响后续用例
+    NotificationRepository.clearSchemaColumnCache();
+  });
+
+  it('caches false only for explicit missing-column errors', async () => {
+    NotificationRepository.clearSchemaColumnCache();
+    let probeAttempts = 0;
+    const db = {
+      prepare() {
+        return {
+          async first() {
+            probeAttempts += 1;
+            const err = new Error('no such column: receiver');
+            err.code = 'SQLITE_ERROR';
+            throw err;
+          },
+        };
+      },
+    };
+
+    const repo = new NotificationRepository(db);
+    await expect(repo._checkColumnExists('receiver')).resolves.toBe(false);
+    await expect(repo._checkColumnExists('receiver')).resolves.toBe(false);
+    expect(probeAttempts).toBe(1);
+    expect(NotificationRepository._schemaColumnCache.get('receiver')).toBe(false);
+
+    NotificationRepository.clearSchemaColumnCache();
+  });
 });

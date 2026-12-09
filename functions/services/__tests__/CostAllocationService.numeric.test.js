@@ -157,4 +157,187 @@ describe('CostAllocationService numeric invariants', () => {
     expect(updates[0].allocated_freight).toBeCloseTo(3, 6);
     expect(roundedSum(items, updates, 'allocated_freight')).toBe(15);
   });
+
+  it('P1: repeated re-allocation with existing stock does not double-count unit_cost and clearing freight/tariff to 0 works', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE purchase_order_items (
+        id TEXT PRIMARY KEY,
+        variant_id TEXT,
+        unit_cost REAL,
+        received_qty INTEGER,
+        allocated_freight REAL DEFAULT 0,
+        allocated_tariff REAL DEFAULT 0
+      );
+      CREATE TABLE product_variants (
+        id TEXT PRIMARY KEY,
+        stock_quantity INTEGER NOT NULL,
+        cost_price REAL NOT NULL,
+        updated_at INTEGER
+      );
+      INSERT INTO product_variants (id, stock_quantity, cost_price, updated_at)
+      VALUES ('v-1', 20, 100, 1000);
+      INSERT INTO purchase_order_items (id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff)
+      VALUES ('item-1', 'v-1', 100, 10, 0, 0);
+    `);
+    const realDb = {
+      prepare(sql) {
+        const stmt = {
+          sql,
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+        };
+        return stmt;
+      },
+      async batch(statements = []) {
+        sqlite.exec('BEGIN IMMEDIATE');
+        try {
+          for (const s of statements) {
+            sqlite.prepare(s.sql).run(...s.params);
+          }
+          sqlite.exec('COMMIT');
+        } catch (err) {
+          sqlite.exec('ROLLBACK');
+          throw err;
+        }
+        return statements.map(() => ({ meta: { changes: 1 } }));
+      },
+    };
+    let po = {
+      id: 'po-1',
+      status: 'completed',
+      allocation_method: 'by_quantity',
+      actual_shipping_cost: 200,
+      actual_tariff_cost: 0,
+    };
+    const repo = {
+      findById: vi.fn(async () => po),
+      getItemsForAllocation: vi.fn(async () =>
+        sqlite.prepare('SELECT * FROM purchase_order_items').all()
+      ),
+    };
+    const service = new CostAllocationService(realDb, { repo });
+
+    // Run 1: old 10@100 + new 10@(100+20) = 2200 / 20 = 110
+    await service.allocateCosts('po-1');
+    expect(sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-1'").get().cost_price).toBeCloseTo(110, 6);
+
+    // Run 2 (same params): MUST stay 110 (previously inflated to 160 -> 210!)
+    await service.allocateCosts('po-1');
+    expect(sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-1'").get().cost_price).toBeCloseTo(110, 6);
+
+    // Run 3 (clear freight & tariff back to 0): MUST clear old allocation and revert MAC to 100
+    po = { ...po, actual_shipping_cost: 0, actual_tariff_cost: 0 };
+    await service.allocateCosts('po-1');
+    const itemAfterClear = sqlite.prepare("SELECT allocated_freight, allocated_tariff FROM purchase_order_items WHERE id = 'item-1'").get();
+    expect(itemAfterClear.allocated_freight).toBe(0);
+    expect(itemAfterClear.allocated_tariff).toBe(0);
+    expect(sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-1'").get().cost_price).toBeCloseTo(100, 6);
+    sqlite.close();
+  });
+
+  it('P1: rejects cost allocation when statement count exceeds D1_MAX_BATCH_SIZE', async () => {
+    const items = Array.from({ length: 60 }, (_, i) => ({
+      id: `item-${i}`,
+      variant_id: `var-${i}`,
+      unit_cost: 10,
+      received_qty: 1,
+      allocated_freight: 0,
+      allocated_tariff: 0,
+    }));
+    const { service } = buildHarness({
+      po: {
+        status: 'completed',
+        allocation_method: 'by_quantity',
+        actual_shipping_cost: 60,
+        actual_tariff_cost: 0,
+      },
+      items,
+    });
+    await expect(service.allocateCosts('po-big')).rejects.toThrow(/超过单事务上限/);
+  });
+
+  it('P1: multi-line same-variant re-allocation does not inflate MAC when one line received 0 freight on first pass', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE purchase_order_items (
+        id TEXT PRIMARY KEY,
+        variant_id TEXT,
+        unit_cost REAL,
+        received_qty INTEGER,
+        allocated_freight REAL DEFAULT 0,
+        allocated_tariff REAL DEFAULT 0
+      );
+      CREATE TABLE product_variants (
+        id TEXT PRIMARY KEY,
+        stock_quantity INTEGER NOT NULL,
+        cost_price REAL NOT NULL,
+        updated_at INTEGER
+      );
+      -- Pre-existing stock: 10@100; PO adds 2 lines for v-1: line-1 (qty=10, unit_cost=100) and line-2 (qty=1, unit_cost=100)
+      -- Total stock_quantity = 21
+      INSERT INTO product_variants (id, stock_quantity, cost_price, updated_at)
+      VALUES ('v-1', 21, 100, 1000);
+      INSERT INTO purchase_order_items (id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff)
+      VALUES ('line-1', 'v-1', 100, 10, 0, 0), ('line-2', 'v-1', 100, 1, 0, 0);
+    `);
+    const realDb = {
+      prepare(sql) {
+        const stmt = {
+          sql,
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+        };
+        return stmt;
+      },
+      async batch(statements = []) {
+        sqlite.exec('BEGIN IMMEDIATE');
+        try {
+          for (const s of statements) {
+            sqlite.prepare(s.sql).run(...s.params);
+          }
+          sqlite.exec('COMMIT');
+        } catch (err) {
+          sqlite.exec('ROLLBACK');
+          throw err;
+        }
+        return statements.map(() => ({ meta: { changes: 1 } }));
+      },
+    };
+    const po = {
+      id: 'po-tiny',
+      status: 'completed',
+      allocation_method: 'by_quantity',
+      actual_shipping_cost: 0.01,
+      actual_tariff_cost: 0,
+    };
+    const repo = {
+      findById: vi.fn(async () => po),
+      getItemsForAllocation: vi.fn(async () =>
+        sqlite.prepare('SELECT * FROM purchase_order_items ORDER BY id ASC').all()
+      ),
+    };
+    const service = new CostAllocationService(realDb, { repo });
+
+    // First pass: 1 cent goes entirely to line-1 (qty=10); line-2 (qty=1) gets allocated_freight = 0
+    await service.allocateCosts('po-tiny');
+    const line2AfterFirst = sqlite.prepare("SELECT allocated_freight FROM purchase_order_items WHERE id = 'line-2'").get();
+    expect(line2AfterFirst.allocated_freight).toBe(0);
+    const costAfterFirst = sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-1'").get().cost_price;
+    expect(costAfterFirst).toBeCloseTo((10 * 100 + 11 * 100 + 0.01) / 21, 6);
+
+    // Second pass with same params: must stay identical (must NOT inflate by line-2's unit_cost * 1 = 100)
+    await service.allocateCosts('po-tiny');
+    const costAfterSecond = sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-1'").get().cost_price;
+    expect(costAfterSecond).toBeCloseTo(costAfterFirst, 6);
+    sqlite.close();
+  });
 });

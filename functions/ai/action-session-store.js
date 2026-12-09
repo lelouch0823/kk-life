@@ -71,6 +71,47 @@ export class D1ActionSessionStore {
       .first();
   }
 
+  async getSessionById(id, userId) {
+    if (!id || !userId) return null;
+    return this.db
+      .prepare(
+        `
+      SELECT *
+      FROM ai_action_sessions
+      WHERE id = ?
+        AND user_id = ?
+        AND status NOT IN ('completed', 'cancelled')
+        AND expires_at > ?
+      LIMIT 1
+    `
+      )
+      .bind(id, userId, Date.now())
+      .first();
+  }
+
+  /**
+   * 原子抢占 awaiting_confirmation 会话进入 submitting，防止并发双击重提
+   * @param {string} id - 会话 ID
+   * @returns {Promise<boolean>} 是否成功抢占
+   */
+  async claimForSubmission(id) {
+    const now = Date.now();
+    const result = await this.db
+      .prepare(
+        `
+      UPDATE ai_action_sessions
+      SET status = 'submitting',
+          updated_at = ?
+      WHERE id = ?
+        AND status = 'awaiting_confirmation'
+        AND expires_at > ?
+    `
+      )
+      .bind(now, id, now)
+      .run();
+    return Number(result?.meta?.changes ?? 0) === 1;
+  }
+
   async updateSession(id, patch = {}) {
     const updatedAt = Date.now();
     const nextStatus = patch.status || 'collecting';

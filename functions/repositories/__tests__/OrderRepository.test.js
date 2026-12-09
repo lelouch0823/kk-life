@@ -332,6 +332,7 @@ describe('OrderRepository', () => {
       expect(db.prepare.mock.calls[0][0]).toContain('UPDATE orders');
       expect(db.prepare.mock.calls[0][0]).toContain("delivery_status = 'delivered'");
       expect(db.prepare.mock.calls[0][0]).toContain('archived_at IS NULL');
+      expect(db.prepare.mock.calls[0][0]).toContain("COALESCE(delivery_status, '') != 'delivered'");
       expect(result.params).toEqual([
         1710000000000,
         'admin-1',
@@ -349,6 +350,33 @@ describe('OrderRepository', () => {
       await repo.markDelivered('order-1', { timestamp: 1710000000000 });
 
       expect(stmt.params).toEqual([1710000000000, null, '', 1710000000000, 'order-1']);
+    });
+  });
+
+  describe('D1 IN-clause chunking', () => {
+    it('chunks findByIds and exportForAdmin queries to <= 90 IDs per query', async () => {
+      const bindCounts = [];
+      const db = {
+        prepare: vi.fn(() => {
+          const stmt = {
+            bind: vi.fn((...params) => {
+              bindCounts.push(params.length);
+              return stmt;
+            }),
+            all: vi.fn(async () => ({ results: [] })),
+          };
+          return stmt;
+        }),
+      };
+      const repo = new OrderRepository(db);
+      const ids = Array.from({ length: 125 }, (_, i) => `order-${i + 1}`);
+
+      await repo.findByIds(ids);
+      expect(bindCounts).toEqual([90, 35]);
+
+      bindCounts.length = 0;
+      await repo.exportForAdmin({ status: 'confirmed', ids });
+      expect(bindCounts).toEqual([91, 36]);
     });
   });
 

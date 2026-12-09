@@ -52,13 +52,21 @@ export async function publishPurchaseOrderCacheEvent(
     }
   }
 
-  c.executionCtx.waitUntil(
-    runOutboxPoller({
-      env: c.env,
-      requestUrl: c.req.url,
-      workerId: `${eventType}:${poId}`,
-    })
-  );
+  try {
+    c.executionCtx?.waitUntil(
+      Promise.resolve(
+        runOutboxPoller({
+          env: c.env,
+          requestUrl: c.req.url,
+          workerId: `${eventType}:${poId}`,
+        })
+      ).catch((pollerError) => {
+        console.error(`[purchase-order] outbox poller failed (${eventType}):`, pollerError);
+      })
+    );
+  } catch {
+    // ignore missing executionCtx in non-worker environments
+  }
 }
 
 export async function requireDraftPurchaseOrder(repo, poId, actionLabel) {

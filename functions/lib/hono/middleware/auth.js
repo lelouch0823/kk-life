@@ -1,4 +1,10 @@
-import { verifyJWT, verifyApiKey, extractAdminAuthToken, MSG } from '../../../_shared/utils.js';
+import {
+  verifyJWT,
+  verifyApiKey,
+  extractAdminAuthToken,
+  extractRequestToken,
+  MSG,
+} from '../../../_shared/utils.js';
 import { evaluateUserPermission } from '../../authz/index.js';
 import { isLegacyJwtContext } from '../_shared/auth-context.js';
 import {
@@ -22,6 +28,7 @@ export const publicRoutes = [
   '/api/sales/wechat-login',
   '/api/manage/oauth/token',
   '/api/manage/oauth/revoke',
+  '/api/manage/oauth/userinfo',
 ];
 
 // Routes that are intentionally public by prefix, with path-boundary matching.
@@ -77,8 +84,11 @@ export async function authMiddleware(c, next) {
     );
   };
 
-  // 获取 Token（优先从 Authorization Header，其次从 Cookie）
-  let token = extractAdminAuthToken(c.req.raw, { preferBearer: true });
+  // 获取 Token（优先从 Authorization Header，其次从对应端 Cookie）
+  const isSalesRoute = path.startsWith('/api/sales/');
+  let token = isSalesRoute
+    ? extractRequestToken(c.req.raw, { cookieName: 'sales_token', preferBearer: true })
+    : extractAdminAuthToken(c.req.raw, { preferBearer: true });
 
   // 检查 API Key
   if (!token) {
@@ -139,6 +149,9 @@ export async function authMiddleware(c, next) {
         recordUnauthorizedAttempt('forbidden_token_type');
         return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
       }
+    } else if (isSalesRoute && payload.type !== 'salesperson') {
+      recordUnauthorizedAttempt('forbidden_token_type');
+      return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
     }
     c.set('user', payload);
     return next();

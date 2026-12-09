@@ -1,6 +1,8 @@
 // 认证工具模块 - 处理 API Key 和 JWT 认证
+import { parse as parseCookie } from 'cookie';
 import { parseJsonArray, safeJsonParse } from './json.js';
 import { assertProductionSecret } from './secret-guard.js';
+import { MSG } from './messages.js';
 import {
   base64UrlEncode,
   base64UrlDecode,
@@ -10,15 +12,38 @@ import {
 // 管理员认证 Cookie 名称
 export const ADMIN_AUTH_COOKIE = 'ADMIN_AUTH';
 
-// Global Cache for API Keys (Worker 内存缓存)
-let cachedApiKeys = null;
-let lastCacheUpdate = 0;
+// Global Cache for API Keys (Worker 内存缓存，按 key 独立存储 expiresAt 且设硬上限)
+const cachedApiKeys = new Map();
 const CACHE_TTL = 15 * 1000; // 15 seconds TTL - 安全敏感场景缩短缓存窗口
+const MAX_API_KEY_CACHE_ENTRIES = 1000;
 const DEFAULT_TURNSTILE_TIMEOUT_MS = 5000;
 
 function resetApiKeyCache() {
-  cachedApiKeys = null;
-  lastCacheUpdate = 0;
+  cachedApiKeys.clear();
+}
+
+function pruneExpiredApiKeyCache(now) {
+  for (const [key, entry] of cachedApiKeys.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      cachedApiKeys.delete(key);
+    }
+  }
+}
+
+function setCachedApiKey(apiKey, keyInfo, now) {
+  if (cachedApiKeys.size >= MAX_API_KEY_CACHE_ENTRIES) {
+    pruneExpiredApiKeyCache(now);
+    if (cachedApiKeys.size >= MAX_API_KEY_CACHE_ENTRIES) {
+      const oldestKey = cachedApiKeys.keys().next().value;
+      if (oldestKey !== undefined) {
+        cachedApiKeys.delete(oldestKey);
+      }
+    }
+  }
+  cachedApiKeys.set(apiKey, {
+    value: keyInfo,
+    expiresAt: now + CACHE_TTL,
+  });
 }
 
 /**
@@ -93,6 +118,7 @@ export async function generateScopedAccessToken(payload, env, expiresIn = 300) {
   if (!env?.JWT_SECRET) {
     throw new Error(MSG.AUTH.JWT_SECRET_MISSING);
   }
+  assertProductionSecret(env, 'JWT_SECRET', env.JWT_SECRET);
   const now = Math.floor(Date.now() / 1000);
   return SimpleJWT.encode(
     {
@@ -108,6 +134,7 @@ export async function verifyScopedAccessToken(token, env, expectedType = null) {
   if (!env?.JWT_SECRET) {
     throw new Error(MSG.AUTH.JWT_SECRET_MISSING);
   }
+  assertProductionSecret(env, 'JWT_SECRET', env.JWT_SECRET);
   const payload = await SimpleJWT.decode(token, env.JWT_SECRET);
   if (expectedType && payload?.type !== expectedType) {
     throw new Error(MSG.AUTH.FORBIDDEN);
@@ -207,53 +234,49 @@ export async function generateJWT(user, env, expiresIn = 3600) {
   return await SimpleJWT.encode(payload, env.JWT_SECRET);
 }
 
-// 获取单个有效 API Key (带内存缓存)
+// 获取单个有效 API Key (按 key 独立 TTL 内存缓存)
 async function getValidApiKey(apiKey, env) {
-  // 1. 检查内存缓存
+  // 1. 检查内存缓存（每条记录独立 expiresAt，持续流量不会给已吊销 Key 续命）
   const now = Date.now();
-  if (cachedApiKeys && now - lastCacheUpdate < CACHE_TTL && cachedApiKeys.has(apiKey)) {
-    return cachedApiKeys.get(apiKey);
+  const cached = cachedApiKeys.get(apiKey);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      return cached.value;
+    }
+    cachedApiKeys.delete(apiKey);
   }
 
   // 2. 尝试从 D1 数据库获取
-  try {
-    const row = await env.DB.prepare(
-      'SELECT * FROM api_keys WHERE key_value = ? AND disabled = 0 LIMIT 1'
-    )
-      .bind(apiKey)
-      .first();
+  if (env?.DB) {
+    try {
+      const row = await env.DB.prepare(
+        'SELECT * FROM api_keys WHERE key_value = ? AND disabled = 0 LIMIT 1'
+      )
+        .bind(apiKey)
+        .first();
 
-    if (row) {
-      const keyInfo = {
-        ...row,
-        key: row.key_value,
-      };
-      if (!cachedApiKeys || now - lastCacheUpdate >= CACHE_TTL) {
-        cachedApiKeys = new Map();
+      if (row) {
+        const keyInfo = {
+          ...row,
+          key: row.key_value,
+        };
+        setCachedApiKey(apiKey, keyInfo, now);
+        return keyInfo;
       }
-      cachedApiKeys.set(apiKey, keyInfo);
-      lastCacheUpdate = now;
-      return keyInfo;
+    } catch (error) {
+      console.error('Failed to get API keys from D1:', error);
     }
-
-    if (!cachedApiKeys || now - lastCacheUpdate >= CACHE_TTL) {
-      cachedApiKeys = new Map();
-      lastCacheUpdate = now;
-    }
-    return null;
-  } catch (error) {
-    console.error('Failed to get API keys from D1:', error);
   }
 
-  // 如果 KV/D1 中没有，使用环境变量中的默认 API Key（常量时间比较，防止时序侧信道）
-  const defaultApiKey = env.DEFAULT_API_KEY;
+  // 3. D1 未命中或查询失败时，检查环境变量中的默认 API Key（常量时间比较，防止时序侧信道）
+  const defaultApiKey = env?.DEFAULT_API_KEY;
   if (defaultApiKey && cryptoTimingSafeCompare(apiKey, defaultApiKey)) {
     return {
       id: 'default',
       key: defaultApiKey,
       name: 'Default API Key',
       permissions: [],
-      created_at: Date.now(),
+      created_at: now,
       disabled: 0,
     };
   }
@@ -310,9 +333,6 @@ export async function verifyTurnstile(token, secret, { remoteIp = null, expected
     return false;
   }
 }
-
-import { parse as parseCookie } from 'cookie';
-import { MSG } from './messages.js';
 
 function normalizeAuthToken(token) {
   if (typeof token !== 'string') return token;

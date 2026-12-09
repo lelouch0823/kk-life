@@ -350,4 +350,42 @@ describe('manage folders routes', () => {
       })
     );
   });
+
+  it('never leaks password hash in folder list or PUT responses and sets hasPassword', async () => {
+    mocks.findById
+      .mockResolvedValueOnce({
+        id: 'folder-1',
+        name: 'Secret Folder',
+        is_system: 0,
+        parent_id: 'root',
+        share_token: 'tok-1',
+        is_public: 1,
+        password: 'pbkdf2$sha256$100000$salt$hash',
+      })
+      .mockResolvedValueOnce({
+        id: 'folder-1',
+        name: 'Secret Folder Updated',
+        is_system: 0,
+        parent_id: 'root',
+        share_token: 'tok-1',
+        is_public: 1,
+        password: 'pbkdf2$sha256$100000$salt$hash',
+      });
+
+    const app = createApp();
+    const putRes = await app.request(
+      'http://localhost/api/manage/folders/folder-1',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Secret Folder Updated' }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(putRes.status).toBe(200);
+    const putBody = await putRes.json();
+    expect(putBody.data).not.toHaveProperty('password');
+    expect(putBody.data.hasPassword).toBe(true);
+  });
 });

@@ -262,4 +262,59 @@ describe('ProductVariantRepository behavior coverage', () => {
     expect(syncSpy).toHaveBeenNthCalledWith(2, 'product-1', [{ id: 'v1' }], []);
     expect(syncSpy).toHaveBeenNthCalledWith(3, 'product-2', [{ id: 'v2' }], []);
   });
+
+  it('chunks archive IN queries in syncVariantPlan so fixed params + IN ids never exceed 100', async () => {
+    const preparedStatements = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = createStatement(sql, { run: { success: true, meta: { changes: 1 } } });
+        preparedStatements.push(stmt);
+        return stmt;
+      }),
+      batch: vi.fn(async (statements = []) => statements.map(() => ({ success: true }))),
+    };
+    const repo = new ProductVariantRepository(db);
+    const existingRows = Array.from({ length: 105 }, (_, index) => ({
+      id: `var-old-${index + 1}`,
+      variant_signature: `{"idx":"${index + 1}"}`,
+      status: 'active',
+      stock_quantity: 0,
+    }));
+
+    const result = await repo.syncVariantPlan(
+      'prod-1',
+      [{ sku: 'SKU-NEW', price: 10, stock_quantity: 0, options_values: { idx: 'new' } }],
+      existingRows
+    );
+
+    expect(result.archivedCount).toBe(105);
+    const archiveStmts = preparedStatements.filter((stmt) =>
+      stmt.sql.includes("SET status = 'archived'")
+    );
+    expect(archiveStmts).toHaveLength(2);
+    // 每条归档语句绑定 2 个固定参数 (timestamp, productId) + <= 90 个变体 ID
+    expect(archiveStmts.map((stmt) => stmt.params.length)).toEqual([92, 17]);
+    expect(Math.max(...archiveStmts.map((stmt) => stmt.params.length))).toBeLessThanOrEqual(100);
+  });
+
+  it('chunks findByProductIds at <= 90 ids per query', async () => {
+    const bindLengths = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = createStatement(sql, { all: { results: [] } });
+        const origBind = stmt.bind;
+        stmt.bind = vi.fn((...params) => {
+          bindLengths.push(params.length);
+          return origBind(...params);
+        });
+        return stmt;
+      }),
+    };
+    const repo = new ProductVariantRepository(db);
+    const productIds = Array.from({ length: 105 }, (_, index) => `prod-${index + 1}`);
+
+    await repo.findByProductIds(productIds);
+
+    expect(bindLengths).toEqual([90, 15]);
+  });
 });

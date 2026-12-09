@@ -3,6 +3,8 @@ import {
   isAdminAuthenticated,
   authenticateAdmin,
   __resetApiKeyCacheForTest,
+  generateScopedAccessToken,
+  verifyScopedAccessToken,
   verifyTurnstile,
   verifyJWT,
   generateJWT,
@@ -87,6 +89,19 @@ describe('Auth Utils 100% Coverage Final', () => {
       const decoded = await verifyJWT(token, env);
       expect(decoded.permissions).toEqual([]);
     });
+
+    it('fails closed in production when scoped access tokens use a default or weak JWT_SECRET', async () => {
+      const prodEnv = {
+        ENVIRONMENT: 'production',
+        JWT_SECRET: 'dev-only-jwt-secret-change-in-production',
+      };
+      await expect(
+        generateScopedAccessToken({ sub: 'file-1', type: 'public_file_access' }, prodEnv, 60)
+      ).rejects.toThrow(/JWT_SECRET/);
+      await expect(
+        verifyScopedAccessToken('a.b.c', prodEnv, 'public_file_access')
+      ).rejects.toThrow(/JWT_SECRET/);
+    });
   });
 
   describe('API Key Operations', () => {
@@ -152,6 +167,35 @@ describe('Auth Utils 100% Coverage Final', () => {
       db.first.mockRejectedValue(new Error('DB Fail'));
       const res = await verifyApiKey('default-tk', env);
       expect(res.permissions).toEqual([]);
+    });
+
+    it('falls back to DEFAULT_API_KEY when D1 lookup returns null', async () => {
+      db.first.mockResolvedValueOnce(null);
+      const res = await verifyApiKey('default-tk', env);
+      expect(res.id).toBe('default');
+      expect(res.permissions).toEqual([]);
+    });
+
+    it('expires cached API keys independently per key without extending revoked keys on new key traffic', async () => {
+      let currentNow = 100000;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => currentNow);
+      try {
+        db.first.mockResolvedValueOnce({ id: 'k1', key_value: 'key-a', permissions: '[]', disabled: 0 });
+        await verifyApiKey('key-a', env);
+
+        // 10s 后访问 key-b，不应延长 key-a 的过期时间
+        currentNow += 10_000;
+        db.first.mockResolvedValueOnce({ id: 'k2', key_value: 'key-b', permissions: '[]', disabled: 0 });
+        await verifyApiKey('key-b', env);
+
+        // 再过 6s（距 key-a 入缓存已 16s > 15s TTL）：key-a 必须重新回源 D1（已吊销返回 null）
+        currentNow += 6_000;
+        db.first.mockResolvedValueOnce(null);
+        await expect(verifyApiKey('key-a', env)).rejects.toThrow(MSG.AUTH.API_KEY_INVALID);
+        expect(db.prepare).toHaveBeenCalledTimes(3);
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
 
     it('does not expose api key mutation helpers in module surface', async () => {

@@ -5,6 +5,7 @@ import {
   canTransitionOrderStatus,
   getAllowedOrderTransitions,
   assertOrderStatusTransition,
+  isHighRiskOrderStatus,
 } from '../order-state-machine.js';
 
 describe('order-state-machine', () => {
@@ -43,5 +44,12 @@ describe('order-state-machine', () => {
   it('keeps legacy delivered input compatible with fulfilled flow', () => {
     expect(canTransitionOrderStatus('confirmed', 'delivered')).toBe(true);
     expect(canTransitionOrderStatus('delivered', 'void')).toBe(true);
+  });
+
+  it('normalizes casing and whitespace in isHighRiskOrderStatus', () => {
+    expect(isHighRiskOrderStatus(' VOID ')).toBe(true);
+    expect(isHighRiskOrderStatus('Fulfilled')).toBe(true);
+    expect(isHighRiskOrderStatus('DELIVERED')).toBe(true);
+    expect(isHighRiskOrderStatus('pending')).toBe(false);
   });
 });

@@ -14,7 +14,16 @@ import { AlbumRepository } from '../../../../repositories/AlbumRepository.js';
 import { NotFoundError } from '../../errors.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
-import { withCache } from '../../middleware/cache.js';
+import { withCache, scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
+
+function scheduleAlbumsCacheInvalidation(c, albumId = null) {
+  const origin = new URL(c.req.url).origin;
+  const urls = [`${origin}/api/manage/albums`];
+  if (albumId) {
+    urls.push(`${origin}/api/manage/albums/${albumId}`);
+  }
+  scheduleCacheScopeInvalidation(c, urls);
+}
 
 const app = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -106,7 +115,12 @@ const CreateAlbumSchema = z.object({
   coverFileId: z.string().optional().nullable(),
 });
 
-const UpdateAlbumSchema = CreateAlbumSchema.partial();
+const UpdateAlbumSchema = z.object({
+  name: z.string().min(1).max(100).optional(),
+  description: z.string().max(500).optional(),
+  isPublic: z.boolean().optional(),
+  coverFileId: z.string().optional().nullable(),
+});
 
 const AlbumFilesSchema = z.object({
   fileIds: z.array(z.string()).min(1).max(100),
@@ -173,6 +187,7 @@ app.post(
       createdAt: nowMs,
       updatedAt: nowMs,
     });
+    scheduleAlbumsCacheInvalidation(c, albumId);
     scheduleAuditEvent(c, {
       domain: 'albums',
       action: 'album.create',
@@ -223,6 +238,7 @@ app.put(
     if (data.coverFileId !== undefined) updates.cover_file_id = data.coverFileId;
 
     await repo.update(albumId, updates);
+    scheduleAlbumsCacheInvalidation(c, albumId);
 
     const updated = await requireEntity(
       repo.findById(albumId),
@@ -264,6 +280,7 @@ app.delete('/:id', requirePermission('files:delete'), async (c) => {
   );
 
   await repo.delete(albumId);
+  scheduleAlbumsCacheInvalidation(c, albumId);
   scheduleAuditEvent(c, {
     domain: 'albums',
     action: 'album.delete',
@@ -296,6 +313,7 @@ app.post(
     );
 
     await repo.addFiles(albumId, fileIds);
+    scheduleAlbumsCacheInvalidation(c, albumId);
     scheduleAuditEvent(c, {
       domain: 'albums',
       action: 'album.file.add',
@@ -329,6 +347,7 @@ app.delete(
 
     const repo = new AlbumRepository(env.DB);
     await repo.removeFiles(albumId, fileIds);
+    scheduleAlbumsCacheInvalidation(c, albumId);
     scheduleAuditEvent(c, {
       domain: 'albums',
       action: 'album.file.remove',

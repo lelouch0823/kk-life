@@ -43,39 +43,128 @@ export class DomainOutboxDispatchService {
     const candidates = results || [];
     if (candidates.length === 0) return [];
 
+    const deadLetterError = `outbox job lease expired after ${OUTBOX_MAX_ATTEMPTS} attempts (dead_letter)`;
     const leasedUntil = nowTs + this.leaseMs;
-    const statements = candidates.map((job) =>
-      this.db
-        .prepare(
-          `UPDATE outbox_consumer_jobs
-         SET status = 'processing',
-             leased_by = ?,
-             leased_until = ?,
-             updated_at = ?
-         WHERE id = ?
-           AND consumer_name = ?
-           AND (
-             (status = 'pending' AND available_at <= ?)
-             OR (status = 'failed' AND available_at <= ? AND attempt_count < ${OUTBOX_MAX_ATTEMPTS})
-             OR (status = 'processing' AND COALESCE(leased_until, 0) < ?)
-           )`
-        )
-        .bind(workerId, leasedUntil, nowTs, job.id, consumerName, nowTs, nowTs, nowTs)
+    const candidateActions = candidates.map((job) => {
+      const isStaleProcessing = job.status === 'processing';
+      const nextAttemptCount = isStaleProcessing
+        ? Number(job.attempt_count || 0) + 1
+        : Number(job.attempt_count || 0);
+      const shouldDeadLetter = isStaleProcessing && nextAttemptCount >= OUTBOX_MAX_ATTEMPTS;
+
+      if (shouldDeadLetter) {
+        // 过期 processing 任务已耗尽最大重试次数：直接落入死信（符合 outbox_consumer_jobs
+        // status CHECK 约束：status='failed' 且 attempt_count >= OUTBOX_MAX_ATTEMPTS），
+        // 终结 OOM/超时毒丸任务的无限重认领死循环
+        return {
+          type: 'dead_letter',
+          job,
+          nextAttemptCount,
+          statement: this.db
+            .prepare(
+              `UPDATE outbox_consumer_jobs
+               SET status = 'failed',
+                   attempt_count = attempt_count + 1,
+                   available_at = ?,
+                   last_error = ?,
+                   leased_by = NULL,
+                   leased_until = NULL,
+                   updated_at = ?
+               WHERE id = ?
+                 AND consumer_name = ?
+                 AND status = 'processing'
+                 AND COALESCE(leased_until, 0) < ?
+                 AND attempt_count + 1 >= ${OUTBOX_MAX_ATTEMPTS}`
+            )
+            .bind(nowTs, deadLetterError, nowTs, job.id, consumerName, nowTs),
+        };
+      }
+
+      return {
+        type: 'claim',
+        job,
+        nextAttemptCount,
+        statement: this.db
+          .prepare(
+            `UPDATE outbox_consumer_jobs
+             SET status = 'processing',
+                 attempt_count = CASE
+                   WHEN status = 'processing' THEN attempt_count + 1
+                   ELSE attempt_count
+                 END,
+                 leased_by = ?,
+                 leased_until = ?,
+                 updated_at = ?
+             WHERE id = ?
+               AND consumer_name = ?
+               AND (
+                 (status = 'pending' AND available_at <= ?)
+                 OR (status = 'failed' AND available_at <= ? AND attempt_count < ${OUTBOX_MAX_ATTEMPTS})
+                 OR (
+                   status = 'processing'
+                   AND COALESCE(leased_until, 0) < ?
+                   AND attempt_count + 1 < ${OUTBOX_MAX_ATTEMPTS}
+                 )
+               )`
+          )
+          .bind(workerId, leasedUntil, nowTs, job.id, consumerName, nowTs, nowTs, nowTs),
+      };
+    });
+
+    const claimResults = await executeBatchChunks(
+      this.db,
+      candidateActions.map((action) => action.statement)
     );
 
-    const claimResults = await executeBatchChunks(this.db, statements);
-
-    return candidates
-      .filter((_, index) => (claimResults?.[index]?.meta?.changes || 0) === 1)
-      .map((job) => ({
-        ...job,
+    const claimed = [];
+    for (let index = 0; index < candidateActions.length; index += 1) {
+      if ((claimResults?.[index]?.meta?.changes || 0) !== 1) continue;
+      const action = candidateActions[index];
+      if (action.type === 'dead_letter') {
+        try {
+          await this.notifyDeadLetter(
+            { ...action.job, attempt_count: action.nextAttemptCount },
+            deadLetterError
+          );
+        } catch (notifyError) {
+          console.error('[outbox] dead-letter notification failed:', notifyError);
+        }
+        continue;
+      }
+      claimed.push({
+        ...action.job,
         status: 'processing',
+        attempt_count: action.nextAttemptCount,
         leased_by: workerId,
         leased_until: leasedUntil,
-      }));
+      });
+    }
+
+    return claimed;
   }
 
-  async markPublished(jobId, nowTs = this.now()) {
+  async markPublished(jobId, nowTs = this.now(), workerId = null) {
+    const resolvedJobId = typeof jobId === 'object' && jobId !== null ? jobId.id : jobId;
+    const resolvedWorkerId =
+      workerId ?? (typeof jobId === 'object' && jobId !== null ? jobId.leased_by : null);
+
+    if (resolvedWorkerId) {
+      return execute(
+        this.db,
+        `UPDATE outbox_consumer_jobs
+           SET status = 'published',
+               processed_at = ?,
+               leased_by = NULL,
+               leased_until = NULL,
+               updated_at = ?
+           WHERE id = ?
+             AND status = 'processing'
+             AND leased_by = ?`,
+        [nowTs, nowTs, resolvedJobId, resolvedWorkerId],
+        { label: 'outbox.markPublished' }
+      );
+    }
+
     return execute(
       this.db,
       `UPDATE outbox_consumer_jobs
@@ -85,19 +174,55 @@ export class DomainOutboxDispatchService {
              leased_until = NULL,
              updated_at = ?
          WHERE id = ?`,
-      [nowTs, nowTs, jobId],
+      [nowTs, nowTs, resolvedJobId],
       { label: 'outbox.markPublished' }
     );
   }
 
-  async markFailed(job, error, nowTs = this.now()) {
+  async markFailed(job, error, nowTs = this.now(), workerId = null) {
     const attemptCount = Number(job?.attempt_count || 0) + 1;
     const nextAvailableAt = nowTs + this.retryBackoffMs(attemptCount);
     const errorMessage = String(error?.message || error || 'unknown outbox consumer error');
+    const resolvedWorkerId = workerId ?? job?.leased_by ?? null;
 
-    // B-L4：任务耗尽全部重试（进入死信）时写入管理员通知，
-    // 避免持续失败的投递静默丢失，只能靠 7 天保留期销毁证据
-    if (attemptCount >= OUTBOX_MAX_ATTEMPTS) {
+    const result = resolvedWorkerId
+      ? await execute(
+          this.db,
+          `UPDATE outbox_consumer_jobs
+             SET status = 'failed',
+                 available_at = ?,
+                 last_error = ?,
+                 attempt_count = ?,
+                 leased_by = NULL,
+                 leased_until = NULL,
+                 updated_at = ?
+             WHERE id = ?
+               AND status = 'processing'
+               AND leased_by = ?`,
+          [nextAvailableAt, errorMessage, attemptCount, nowTs, job?.id, resolvedWorkerId],
+          { label: 'outbox.markFailed' }
+        )
+      : await execute(
+          this.db,
+          `UPDATE outbox_consumer_jobs
+             SET status = 'failed',
+                 available_at = ?,
+                 last_error = ?,
+                 attempt_count = ?,
+                 leased_by = NULL,
+                 leased_until = NULL,
+                 updated_at = ?
+             WHERE id = ?`,
+          [nextAvailableAt, errorMessage, attemptCount, nowTs, job?.id],
+          { label: 'outbox.markFailed' }
+        );
+
+    const updated =
+      result?.meta?.changes === undefined ? true : Number(result.meta.changes) > 0;
+
+    // B-L4：任务耗尽全部重试（进入死信）且本 Worker 确实持有租约完成状态落库时写入管理员通知，
+    // 避免超时旧 Worker 误报死信告警
+    if (updated && attemptCount >= OUTBOX_MAX_ATTEMPTS) {
       try {
         await this.notifyDeadLetter(job, errorMessage);
       } catch (notifyError) {
@@ -105,20 +230,7 @@ export class DomainOutboxDispatchService {
       }
     }
 
-    return execute(
-      this.db,
-      `UPDATE outbox_consumer_jobs
-         SET status = 'failed',
-             available_at = ?,
-             last_error = ?,
-             attempt_count = ?,
-             leased_by = NULL,
-             leased_until = NULL,
-             updated_at = ?
-         WHERE id = ?`,
-      [nextAvailableAt, errorMessage, attemptCount, nowTs, job?.id],
-      { label: 'outbox.markFailed' }
-    );
+    return result;
   }
 
   /**
@@ -147,7 +259,7 @@ export class DomainOutboxDispatchService {
          FROM outbox_consumer_jobs
          WHERE (status = 'pending' AND available_at <= ?)
             OR (status = 'failed' AND available_at <= ? AND attempt_count < ${OUTBOX_MAX_ATTEMPTS})
-            OR (status = 'processing' AND COALESCE(leased_until, 0) < ?)`,
+            OR (status = 'processing' AND COALESCE(leased_until, 0) < ? AND attempt_count < ${OUTBOX_MAX_ATTEMPTS})`,
       [nowTs, nowTs, nowTs],
       { label: 'outbox.countAvailableJobs' }
     );

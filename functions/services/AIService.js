@@ -14,10 +14,11 @@ import { ProductVariantRepository } from '../repositories/ProductVariantReposito
 import { CustomerRepository } from '../repositories/CustomerRepository.js';
 import { GoodsOverviewRepository } from '../repositories/GoodsOverviewRepository.js';
 import { PurchaseOrderRepository } from '../repositories/PurchaseOrderRepository.js';
+import { PurchaseOrderService } from './PurchaseOrderService.js';
 import { callAIStream, callAI, parseSSEChunk } from '../utils/ai-utils.js';
-import { detectInjectionSignals } from '../ai/conversation-service.js';
 import { runAIStreamEngine } from '../ai/stream-engine.js';
 import { createAIActionService } from '../ai/action-service.js';
+import { serializeLogSafe } from '../ai/log-safe-serializer.js';
 import {
   createAIRequestTelemetry,
   createAISpanRecord,
@@ -36,6 +37,20 @@ import {
 } from './ai-telemetry-helpers.js';
 import { filterAIToolsForUser } from '../utils/ai-tool-executor.js';
 
+function isAbortError(error, requestContext) {
+  return (
+    Boolean(requestContext?.signal?.aborted) ||
+    error?.name === 'AbortError' ||
+    error?.code === 'AI_REQUEST_ABORTED'
+  );
+}
+
+function normalizePositiveLimit(value, fallback) {
+  const parsed = Number.parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return parsed;
+}
+
 export class AIService {
   constructor(db, deps = {}) {
     this.db = db;
@@ -49,11 +64,12 @@ export class AIService {
       customerRepo: deps.customerRepo || new CustomerRepository(db),
       goodsOverviewRepo: deps.goodsOverviewRepo || new GoodsOverviewRepository(db),
       purchaseOrderRepo: deps.purchaseOrderRepo || new PurchaseOrderRepository(db),
+      purchaseOrderService: deps.purchaseOrderService || new PurchaseOrderService(db),
     };
   }
 
   /** @private 尝试处理 action */
-  async _tryHandleAction({ latestUserText, clientContext, user, c, runtimeEnv }) {
+  async _tryHandleAction({ latestUserText, clientContext, actionSessionId = null, user, c, runtimeEnv }) {
     const orderCreationService = new OrderCreationService(this.db);
     const actionService = createAIActionService();
     return actionService.handleTurn({
@@ -62,9 +78,10 @@ export class AIService {
       user,
       actionContext: {
         c,
-        env: { ...runtimeEnv, DB: this.db },
+        env: { ...(c?.env || {}), ...runtimeEnv, DB: this.db },
         user,
-        createManagedOrder: async (ctx, body, usr, options) => {
+        sessionId: actionSessionId,
+        createManagedOrder: async (ctx, body, usr, _options) => {
           const result = await orderCreationService.createManagedOrder(body, usr);
           if (Array.isArray(result?.fileIds) && result.fileIds.length > 0) {
             await orderCreationService.archiveFiles(
@@ -123,12 +140,13 @@ export class AIService {
     actionHandle,
     history,
     quotaDecision,
+    safetyDecision,
     telemetryWriter,
   }) {
     console.info(
       '[AI RequestTelemetry]',
-      JSON.stringify(
-        createAIRequestTelemetry({
+      serializeLogSafe({
+        payload: createAIRequestTelemetry({
           requestId,
           userId: user?.id || null,
           sessionId: actionHandle.actionResult?.payload?.sessionId || null,
@@ -139,8 +157,8 @@ export class AIService {
           actionKind: actionHandle.actionResult?.kind || null,
           entityType: actionHandle.actionResult?.payload?.entityType || null,
           finalStatus: 'action_handled',
-        })
-      )
+        }),
+      }).serialized
     );
     await this._writeTelemetry({
       telemetryWriter,
@@ -150,7 +168,79 @@ export class AIService {
       routeType,
       history,
       quotaDecision,
-      extra: { finalStatus: 'action_handled' },
+      extra: {
+        safetyDecision: safetyDecision || 'allow',
+        finalStatus: 'action_handled',
+      },
+    });
+  }
+
+  /** @private 记录失败或中止的 telemetry */
+  async _logFailureTelemetry({
+    err,
+    requestId,
+    user,
+    routeType,
+    visionFirst,
+    requestContext,
+    history,
+    quotaDecision,
+    safetyDecision,
+    telemetryWriter,
+    selectedModel = null,
+    retryCount = 0,
+    toolRounds = 0,
+  }) {
+    const aborted = isAbortError(err, requestContext);
+    const finalStatus = aborted ? 'aborted' : 'failed';
+    const cancellationReason = requestContext.getAbortReason() || (aborted ? err?.reason || 'aborted' : null);
+
+    requestContext.addSpan(
+      createAISpanRecord({
+        requestId,
+        spanType: aborted ? 'request_aborted' : 'request_error',
+        status: finalStatus,
+        detail: {
+          code: err?.code || null,
+          status: err?.status || null,
+          reason: cancellationReason,
+        },
+      })
+    );
+
+    console.info(
+      '[AI RequestTelemetry]',
+      serializeLogSafe({
+        payload: createAIRequestTelemetry({
+          requestId,
+          userId: user?.id || null,
+          routeType,
+          visionFirst,
+          selectedModel,
+          retryCount,
+          toolRounds,
+          cancellationReason,
+          finalStatus,
+        }),
+      }).serialized
+    );
+
+    await this._writeTelemetry({
+      telemetryWriter,
+      requestContext,
+      requestId,
+      user,
+      routeType,
+      history,
+      quotaDecision,
+      extra: {
+        selectedModel,
+        retryCount,
+        toolRounds,
+        safetyDecision: safetyDecision || 'allow',
+        cancellationReason,
+        finalStatus,
+      },
     });
   }
 
@@ -170,6 +260,7 @@ export class AIService {
     });
     const {
       history,
+      actionSessionId,
       requestContext,
       telemetryWriter,
       envWithSignal,
@@ -182,9 +273,13 @@ export class AIService {
     } = ctx;
 
     logInjectionTelemetry('chat.user_input', userSignals);
-    console.info('[AI Chat][InputModalities]', JSON.stringify(inputSummary));
+    console.info(
+      '[AI Chat][InputModalities]',
+      serializeLogSafe({ payload: inputSummary }).serialized
+    );
     requestContext.addSpan(
       createAISpanRecord({
+        requestId,
         spanType: 'request_start',
         status: 'started',
         detail: { routeType: 'chat' },
@@ -192,6 +287,19 @@ export class AIService {
     );
 
     if (safetyCheck.decision === 'block') {
+      await this._writeTelemetry({
+        telemetryWriter,
+        requestContext,
+        requestId,
+        user,
+        routeType: 'chat',
+        history,
+        quotaDecision,
+        extra: {
+          safetyDecision: safetyCheck.decision,
+          finalStatus: 'blocked',
+        },
+      });
       return { blocked: true, error: safetyCheck.reason };
     }
 
@@ -199,6 +307,7 @@ export class AIService {
     const actionHandle = await this._tryHandleAction({
       latestUserText: ctx.latestUserText,
       clientContext: ctx.clientContext,
+      actionSessionId,
       user,
       c,
       runtimeEnv,
@@ -213,6 +322,7 @@ export class AIService {
         actionHandle,
         history,
         quotaDecision,
+        safetyDecision: safetyCheck.decision,
         telemetryWriter,
       });
       return {
@@ -229,39 +339,23 @@ export class AIService {
     // 常规 AI 调用
     const tools =
       visionFirst || safetyCheck.disableTools ? [] : await filterAIToolsForUser(AI_TOOLS, user);
-    let response = await callAI(messages, tools, envWithSignal);
-    requestContext.addSpan(
-      createAISpanRecord({
-        requestId,
-        spanType: 'provider_call',
-        status: 'completed',
-        detail: { phase: 'initial', model: response?._meta?.model || null },
-      })
-    );
-    logModelUsageTelemetry('Chat', {
-      runtimeEnv: envWithSignal,
-      selectedModel: response?._meta?.model,
-      switched: response?._meta?.switched,
-      visionFirst,
-      toolsEnabled: !visionFirst && tools.length > 0,
-      phase: 'initial',
-    });
+    const maxToolRounds = normalizePositiveLimit(runtimeEnv.AI_MAX_TOOL_ROUNDS, 3);
+    const maxToolsPerRound = normalizePositiveLimit(runtimeEnv.AI_MAX_TOOLS_PER_ROUND, 8);
 
-    // 工具调用循环
-    if (response.choices[0].message.tool_calls) {
-      messages.push(response.choices[0].message);
-      await executeToolCalls(messages, response.choices[0].message.tool_calls, {
-        ...this.repos,
-        authzUser: user,
-        enforcePermissions: true,
-      });
-      response = await callAI(messages, [], envWithSignal);
+    let response = null;
+    let totalRetries = 0;
+    let toolRounds = 0;
+    const executedToolNames = [];
+
+    try {
+      response = await callAI(messages, tools, envWithSignal);
+      totalRetries += Number(response?._meta?.retryCount || 0);
       requestContext.addSpan(
         createAISpanRecord({
           requestId,
           spanType: 'provider_call',
           status: 'completed',
-          detail: { phase: 'post_tool', model: response?._meta?.model || null },
+          detail: { phase: 'initial', model: response?._meta?.model || null },
         })
       );
       logModelUsageTelemetry('Chat', {
@@ -269,26 +363,97 @@ export class AIService {
         selectedModel: response?._meta?.model,
         switched: response?._meta?.switched,
         visionFirst,
-        toolsEnabled: false,
-        phase: 'post_tool',
+        toolsEnabled: !visionFirst && tools.length > 0,
+        phase: 'initial',
       });
+
+      // 多轮工具调用循环（遵守 AI_MAX_TOOL_ROUNDS / AI_MAX_TOOLS_PER_ROUND 且在无工具时禁止执行）
+      while (
+        tools.length > 0 &&
+        toolRounds < maxToolRounds &&
+        Array.isArray(response?.choices?.[0]?.message?.tool_calls) &&
+        response.choices[0].message.tool_calls.length > 0
+      ) {
+        toolRounds += 1;
+        const assistantMessage = response.choices[0].message;
+        const roundCalls = assistantMessage.tool_calls.slice(0, maxToolsPerRound);
+        messages.push({
+          ...assistantMessage,
+          tool_calls: roundCalls,
+        });
+        await executeToolCalls(messages, roundCalls, {
+          ...this.repos,
+          authzUser: user,
+          enforcePermissions: true,
+        });
+        for (const tc of roundCalls) {
+          if (tc?.function?.name) executedToolNames.push(tc.function.name);
+        }
+        requestContext.addSpan(
+          createAISpanRecord({
+            requestId,
+            spanType: 'tool_round',
+            status: 'completed',
+            detail: { round: toolRounds, toolCount: roundCalls.length },
+          })
+        );
+
+        const nextTools = toolRounds < maxToolRounds ? tools : [];
+        response = await callAI(messages, nextTools, envWithSignal);
+        totalRetries += Number(response?._meta?.retryCount || 0);
+        requestContext.addSpan(
+          createAISpanRecord({
+            requestId,
+            spanType: 'provider_call',
+            status: 'completed',
+            detail: { phase: `post_tool_${toolRounds}`, model: response?._meta?.model || null },
+          })
+        );
+        logModelUsageTelemetry('Chat', {
+          runtimeEnv: envWithSignal,
+          selectedModel: response?._meta?.model,
+          switched: response?._meta?.switched,
+          visionFirst,
+          toolsEnabled: nextTools.length > 0,
+          phase: 'post_tool',
+        });
+      }
+    } catch (err) {
+      await this._logFailureTelemetry({
+        err,
+        requestId,
+        user,
+        routeType: 'chat',
+        visionFirst,
+        requestContext,
+        history,
+        quotaDecision,
+        safetyDecision: safetyCheck.decision,
+        telemetryWriter,
+        selectedModel: response?._meta?.model || null,
+        retryCount: totalRetries,
+        toolRounds,
+      });
+      throw err;
     }
 
     console.info(
       '[AI RequestTelemetry]',
-      JSON.stringify(
-        createAIRequestTelemetry({
+      serializeLogSafe({
+        payload: createAIRequestTelemetry({
           requestId,
           userId: user?.id || null,
           routeType: 'chat',
           visionFirst,
           selectedModel: response?._meta?.model || null,
           modelSwitched: Boolean(response?._meta?.switched),
-          retryCount: Number(response?._meta?.retryCount || 0),
+          retryCount: totalRetries,
+          toolRounds,
+          executedTools: executedToolNames,
           cancellationReason: requestContext.getAbortReason(),
           finalStatus: 'completed',
-        })
-      )
+        }),
+      }).serialized
     );
     await this._writeTelemetry({
       telemetryWriter,
@@ -300,18 +465,20 @@ export class AIService {
       quotaDecision,
       extra: {
         selectedModel: response?._meta?.model || null,
-        retryCount: Number(response?._meta?.retryCount || 0),
+        retryCount: totalRetries,
+        toolRounds,
+        safetyDecision: safetyCheck.decision,
         cancellationReason: requestContext.getAbortReason(),
         finalStatus: 'completed',
       },
     });
-    return { message: response.choices[0].message };
+    return { message: response?.choices?.[0]?.message || { role: 'assistant', content: '' } };
   }
 
   /**
    * 处理流式聊天请求
    * @param {Object} params - 请求参数
-   * @returns {Promise<void>}
+   * @returns {Promise<Object>}
    */
   async handleStream({ body, runtimeEnv, user, c, quotaDecision, emit }) {
     const ctx = await prepareAIRequest({
@@ -324,6 +491,7 @@ export class AIService {
     });
     const {
       history,
+      actionSessionId,
       requestContext,
       telemetryWriter,
       envWithSignal,
@@ -335,7 +503,10 @@ export class AIService {
     } = ctx;
 
     logInjectionTelemetry('stream.user_input', userSignals);
-    console.info('[AI Stream][InputModalities]', JSON.stringify(inputSummary));
+    console.info(
+      '[AI Stream][InputModalities]',
+      serializeLogSafe({ payload: inputSummary }).serialized
+    );
     requestContext.addSpan(
       createAISpanRecord({
         requestId,
@@ -346,6 +517,19 @@ export class AIService {
     );
 
     if (safetyCheck.decision === 'block') {
+      await this._writeTelemetry({
+        telemetryWriter,
+        requestContext,
+        requestId,
+        user,
+        routeType: 'stream',
+        history,
+        quotaDecision,
+        extra: {
+          safetyDecision: safetyCheck.decision,
+          finalStatus: 'blocked',
+        },
+      });
       return { blocked: true, error: safetyCheck.reason };
     }
 
@@ -353,6 +537,7 @@ export class AIService {
     const actionHandle = await this._tryHandleAction({
       latestUserText: ctx.latestUserText,
       clientContext: ctx.clientContext,
+      actionSessionId,
       user,
       c,
       runtimeEnv,
@@ -367,9 +552,12 @@ export class AIService {
         actionHandle,
         history,
         quotaDecision,
+        safetyDecision: safetyCheck.decision,
         telemetryWriter,
       });
-      await emit({ type: actionHandle.event.type, data: actionHandle.event.data || {} });
+      if (actionHandle.event?.type) {
+        await emit({ type: actionHandle.event.type, data: actionHandle.event.data || {} });
+      }
       if (actionHandle.refreshEvent) {
         await emit({
           type: actionHandle.refreshEvent.type,
@@ -388,107 +576,134 @@ export class AIService {
     });
     const tools =
       visionFirst || safetyCheck.disableTools ? [] : await filterAIToolsForUser(AI_TOOLS, user);
-    let messages = [...ctx.messages];
-    const streamResult = await callAIStream(messages, tools, envWithSignal);
-    requestContext.addSpan(
-      createAISpanRecord({
-        requestId,
-        spanType: 'provider_call',
-        status: 'completed',
-        detail: {
-          phase: 'initial',
-          model: streamResult.model || null,
-          retryCount: streamResult.retryCount || 0,
-        },
-      })
-    );
-    logModelUsageTelemetry('Stream', {
-      runtimeEnv: envWithSignal,
-      selectedModel: streamResult.model,
-      switched: streamResult.switched,
-      visionFirst,
-      toolsEnabled: !visionFirst && tools.length > 0,
-      phase: 'initial',
-    });
+    const messages = [...ctx.messages];
 
-    const gateEnabled = parseBooleanFlag(runtimeEnv.AI_STREAM_GATE_ENABLED, true);
-    const strictMode = parseBooleanFlag(runtimeEnv.AI_STREAM_GATE_STRICT_MODE, false);
-    const engineResult = await runAIStreamEngine({
-      initialResult: streamResult,
-      initialMessages: messages,
-      runtimeEnv: envWithSignal,
-      tools,
-      callAIStream,
-      parseSSEChunk,
-      emit: async (event) => {
-        await emit(event);
-      },
-      executeTool,
-      maxToolRounds: runtimeEnv.AI_MAX_TOOL_ROUNDS ?? 3,
-      maxToolsPerRound: runtimeEnv.AI_MAX_TOOLS_PER_ROUND ?? 8,
-      streamOptions: { gateEnabled, strictMode },
-      requestContext,
-    });
-    const { initialParsed } = engineResult;
-    const { toolCalls } = initialParsed;
-    const roundTelemetry = engineResult.roundTelemetry;
+    let streamResult = null;
+    let engineResult = null;
 
-    if (gateEnabled) {
-      const gateStats = initialParsed.gateStats || {};
-      console.info(
-        '[AI Stream][GateTelemetry]',
-        JSON.stringify({
-          blockedEvents: gateStats.blockedEvents || 0,
-          blockedChars: gateStats.blockedChars || 0,
-          recoveredEvents: gateStats.recoveredEvents || 0,
-          recoveredChars: gateStats.recoveredChars || 0,
-          suspectTransitions: gateStats.suspectTransitions || 0,
-          toolRounds: roundTelemetry.rounds || 0,
-          executedTools: roundTelemetry.executedTools || 0,
-          suspectedFalsePositive:
-            gateStats.blockedEvents > 0 &&
-            toolCalls.length === 0 &&
-            roundTelemetry.executedTools === 0,
+    try {
+      streamResult = await callAIStream(messages, tools, envWithSignal);
+      requestContext.addSpan(
+        createAISpanRecord({
+          requestId,
+          spanType: 'provider_call',
+          status: 'completed',
+          detail: {
+            phase: 'initial',
+            model: streamResult.model || null,
+            retryCount: streamResult.retryCount || 0,
+          },
         })
       );
-    }
+      logModelUsageTelemetry('Stream', {
+        runtimeEnv: envWithSignal,
+        selectedModel: streamResult.model,
+        switched: streamResult.switched,
+        visionFirst,
+        toolsEnabled: !visionFirst && tools.length > 0,
+        phase: 'initial',
+      });
 
-    console.info(
-      '[AI RequestTelemetry]',
-      JSON.stringify(
-        createAIRequestTelemetry({
-          requestId,
-          userId: user?.id || null,
-          routeType: 'stream',
-          visionFirst,
+      const gateEnabled = parseBooleanFlag(runtimeEnv.AI_STREAM_GATE_ENABLED, true);
+      const strictMode = parseBooleanFlag(runtimeEnv.AI_STREAM_GATE_STRICT_MODE, false);
+      engineResult = await runAIStreamEngine({
+        initialResult: streamResult,
+        initialMessages: messages,
+        runtimeEnv: envWithSignal,
+        tools,
+        callAIStream,
+        parseSSEChunk,
+        emit: async (event) => {
+          await emit(event);
+        },
+        executeTool,
+        maxToolRounds: normalizePositiveLimit(runtimeEnv.AI_MAX_TOOL_ROUNDS, 3),
+        maxToolsPerRound: normalizePositiveLimit(runtimeEnv.AI_MAX_TOOLS_PER_ROUND, 8),
+        streamOptions: { gateEnabled, strictMode },
+        requestContext,
+      });
+
+      const { initialParsed } = engineResult;
+      const { toolCalls } = initialParsed;
+      const roundTelemetry = engineResult.roundTelemetry;
+
+      if (gateEnabled) {
+        const gateStats = initialParsed.gateStats || {};
+        console.info(
+          '[AI Stream][GateTelemetry]',
+          serializeLogSafe({
+            payload: {
+              blockedEvents: gateStats.blockedEvents || 0,
+              blockedChars: gateStats.blockedChars || 0,
+              recoveredEvents: gateStats.recoveredEvents || 0,
+              recoveredChars: gateStats.recoveredChars || 0,
+              suspectTransitions: gateStats.suspectTransitions || 0,
+              toolRounds: roundTelemetry.rounds || 0,
+              executedTools: roundTelemetry.executedTools || 0,
+              suspectedFalsePositive:
+                gateStats.blockedEvents > 0 &&
+                toolCalls.length === 0 &&
+                roundTelemetry.executedTools === 0,
+            },
+          }).serialized
+        );
+      }
+
+      console.info(
+        '[AI RequestTelemetry]',
+        serializeLogSafe({
+          payload: createAIRequestTelemetry({
+            requestId,
+            userId: user?.id || null,
+            routeType: 'stream',
+            visionFirst,
+            selectedModel: streamResult.model || null,
+            modelSwitched: Boolean(streamResult.switched),
+            retryCount: Number(streamResult.retryCount || 0),
+            toolRounds: roundTelemetry.rounds || 0,
+            executedTools: roundTelemetry.executedTools > 0 ? ['tool_execution'] : [],
+            cancellationReason: requestContext.getAbortReason(),
+            finalStatus: 'completed',
+          }),
+        }).serialized
+      );
+      await this._writeTelemetry({
+        telemetryWriter,
+        requestContext,
+        requestId,
+        user,
+        routeType: 'stream',
+        history,
+        quotaDecision,
+        extra: {
           selectedModel: streamResult.model || null,
-          modelSwitched: Boolean(streamResult.switched),
           retryCount: Number(streamResult.retryCount || 0),
           toolRounds: roundTelemetry.rounds || 0,
-          executedTools: roundTelemetry.executedTools > 0 ? ['tool_execution'] : [],
+          safetyDecision: safetyCheck.decision,
           cancellationReason: requestContext.getAbortReason(),
           finalStatus: 'completed',
-        })
-      )
-    );
-    await this._writeTelemetry({
-      telemetryWriter,
-      requestContext,
-      requestId,
-      user,
-      routeType: 'stream',
-      history,
-      quotaDecision,
-      extra: {
-        selectedModel: streamResult.model || null,
-        retryCount: Number(streamResult.retryCount || 0),
-        toolRounds: roundTelemetry.rounds || 0,
-        cancellationReason: requestContext.getAbortReason(),
-        finalStatus: 'completed',
-      },
-    });
-    await emit({ type: 'done', data: {} });
-    return {};
+        },
+      });
+      await emit({ type: 'done', data: {} });
+      return {};
+    } catch (err) {
+      await this._logFailureTelemetry({
+        err,
+        requestId,
+        user,
+        routeType: 'stream',
+        visionFirst,
+        requestContext,
+        history,
+        quotaDecision,
+        safetyDecision: safetyCheck.decision,
+        telemetryWriter,
+        selectedModel: streamResult?.model || null,
+        retryCount: Number(streamResult?.retryCount || 0),
+        toolRounds: Number(engineResult?.roundTelemetry?.rounds || 0),
+      });
+      throw err;
+    }
   }
 }
 

@@ -569,4 +569,43 @@ describe('manage order detail update demand sync', () => {
       })
     );
   });
+
+  it('enforces expectedUpdatedAt at SQL WHERE layer and returns 409 on concurrent write', async () => {
+    mocks.orderFindById.mockResolvedValue({
+      id: 'o-1',
+      orderNo: 'SO-1',
+      status: 'pending',
+      quantity: 1,
+      variantId: null,
+      productId: null,
+      salespersonId: 'sp-1',
+      updatedAt: 1710000000000,
+      currentData: { name: 'A' },
+    });
+    const runSpy = vi.fn(async () => ({ meta: { changes: 0 } }));
+    const prepareSpy = vi.fn(() => ({
+      bind: vi.fn(() => ({ run: runSpy })),
+    }));
+
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/orders/o-1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          expectedUpdatedAt: 1710000000000,
+          updates: { remark: 'raced patch' },
+        }),
+      },
+      { DB: { prepare: prepareSpy }, executionCtx: { waitUntil: vi.fn() } },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(409);
+    expect(prepareSpy).toHaveBeenCalledWith(
+      expect.stringContaining('WHERE id = ? AND archived_at IS NULL AND updated_at = ?')
+    );
+    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
+  });
 });

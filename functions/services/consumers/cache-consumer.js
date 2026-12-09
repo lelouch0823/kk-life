@@ -48,13 +48,15 @@ async function resolveExpandedCacheUrls({ db, event, baseUrl, payload, state }) 
 // ─── 主入口 ───────────────────────────────────────────────
 
 export async function invalidateReceiptCaches({ db, env, event, baseUrl, state }) {
+  // 读模型刷新不依赖 baseUrl（仅需 D1），放在 baseUrl 校验之前确保无 baseUrl（如运维重放）也能刷新投影
+  await refreshReadModels({ db, event, state });
+
   if (!baseUrl) {
     console.warn('[cache-consumer] baseUrl is missing, skipping cache invalidation', {
       eventType: event?.event_type,
     });
     return;
   }
-  await refreshReadModels({ db, event, state });
 
   const payload = safeJsonParse(
     typeof event?.payload_json === 'string' ? event.payload_json || null : null,

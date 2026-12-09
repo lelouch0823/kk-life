@@ -6,7 +6,7 @@ import {
   mergeIncomingWithExisting,
 } from '../../../../../services/ProductCatalogService.js';
 import { ProductProjectionRefreshService } from '../../../../../services/ProductProjectionRefreshService.js';
-import { chunkArray } from '../../../../../lib/db/batch.js';
+import { chunkArray, executeBatchChunks } from '../../../../../lib/db/batch.js';
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../_shared/audit-route-contract.js';
 import {
@@ -18,6 +18,31 @@ import { BatchImportProductSchema, BatchVariantStatusSchema } from '../../../sch
 
 const app = new Hono();
 const PRODUCT_BATCH_IMPORT_COMMAND_TYPE = 'product_batch_import';
+const SAFE_D1_IN_CHUNK_SIZE = 90;
+
+function getSafeExecutionCtx(c) {
+  let executionCtx = null;
+  try {
+    executionCtx = c?.executionCtx || null;
+  } catch {
+    executionCtx = null;
+  }
+  if (!executionCtx || typeof executionCtx.waitUntil !== 'function') {
+    return null;
+  }
+  return {
+    waitUntil(promise) {
+      const guarded = Promise.resolve(promise).catch((err) => {
+        console.error('[products/batch] background waitUntil task failed:', err);
+      });
+      try {
+        executionCtx.waitUntil(guarded);
+      } catch {
+        // Ignore missing/closed executionCtx in non-Worker runtimes
+      }
+    },
+  };
+}
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -44,7 +69,7 @@ function buildBatchImportRequestFingerprint(body = {}) {
 async function findProductIdsByVariantIds(db, variantIds = []) {
   const productIds = new Set();
   const ids = [...new Set((variantIds || []).filter(Boolean))];
-  for (const chunk of chunkArray(ids, 100)) {
+  for (const chunk of chunkArray(ids, SAFE_D1_IN_CHUNK_SIZE)) {
     const placeholders = chunk.map(() => '?').join(',');
     const result = await db
       .prepare(
@@ -138,11 +163,11 @@ app.post('/status', zValidator('json', BatchVariantStatusSchema), async (c) => {
     );
   }
 
-  await env.DB.batch(statements);
+  await executeBatchChunks(env.DB, statements);
   const productIds = await findProductIdsByVariantIds(env.DB, variantIds);
   await new ProductProjectionRefreshService(env.DB).refreshByVariantIds(
     variantIds,
-    c.executionCtx,
+    getSafeExecutionCtx(c),
     { strict: true }
   );
 

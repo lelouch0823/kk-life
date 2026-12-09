@@ -10,6 +10,7 @@ vi.mock('../WebhookDeliveryService.js', () => ({
   })),
 }));
 
+import { WebhookDeliveryService } from '../WebhookDeliveryService.js';
 import { DOMAIN_OUTBOX_CONSUMERS } from '../DomainOutboxConsumers.js';
 
 describe('DomainOutboxConsumers webhooks', () => {
@@ -111,6 +112,30 @@ describe('DomainOutboxConsumers webhooks', () => {
         aggregate_type: 'file',
         aggregate_id: 'file-1',
       })
+    );
+  });
+
+  it('forwards explicit env to WebhookDeliveryService instead of defaulting to empty state.env', async () => {
+    const runtimeEnv = { ENVIRONMENT: 'development', ALLOW_LOCALHOST_WEBHOOKS: '1' };
+    const state = { services: {} };
+
+    await DOMAIN_OUTBOX_CONSUMERS.webhook({
+      db: { marker: 'db-1' },
+      env: runtimeEnv,
+      state,
+      event: {
+        id: 'job-webhook-env',
+        event_id: 'evt-env',
+        event_type: 'file_uploaded',
+        aggregate_type: 'file',
+        aggregate_id: 'file-env',
+        payload_json: '{}',
+      },
+    });
+
+    expect(WebhookDeliveryService).toHaveBeenCalledWith(
+      { marker: 'db-1' },
+      { env: runtimeEnv }
     );
   });
 });

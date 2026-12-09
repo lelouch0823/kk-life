@@ -11,6 +11,7 @@
 
 import { BadRequestError } from '../lib/hono/errors.js';
 import { toNumber } from '../api/utils/number.js';
+import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 
 function getReceivedAllocationQty(item = {}) {
   return Math.max(toNumber(item.received_qty), 0);
@@ -126,10 +127,15 @@ export class CostAllocationService {
     const shippingCost = po.actual_shipping_cost ?? po.estimated_shipping_cost ?? 0;
     const tariffCost = po.actual_tariff_cost ?? po.estimated_tariff_cost ?? 0;
 
-    if (shippingCost === 0 && tariffCost === 0) return;
-
     const items = await this.repo.getItemsForAllocation(poId);
     if (items.length === 0) return;
+
+    const hasPreviousAllocation = items.some(
+      (item) =>
+        getReceivedAllocationQty(item) > 0 &&
+        ((Number(item.allocated_freight) || 0) > 0 || (Number(item.allocated_tariff) || 0) > 0)
+    );
+    if (shippingCost === 0 && tariffCost === 0 && !hasPreviousAllocation) return;
 
     let allocations;
 
@@ -162,10 +168,11 @@ export class CostAllocationService {
     }
 
     // 记录本次分摊前各明细已有的分摊额（来自上一次分摊运行），
-    // 用于下方 MAC 重算时反解出"未含运费/关税"的存量成本
+    // 用于下方 MAC 重算时反解出"未含本次 PO 入库"的存量均价
     const previousAllocations = items.map((item) => ({
       id: item.id,
       variant_id: item.variant_id,
+      unit_cost: Number(item.unit_cost) || 0,
       allocated_freight: Number(item.allocated_freight) || 0,
       allocated_tariff: Number(item.allocated_tariff) || 0,
       receivedQty: getReceivedAllocationQty(item),
@@ -211,16 +218,22 @@ export class CostAllocationService {
 
     // 2. MAC 成本更新语句
     const macTimestamp = Date.now();
-    // 汇总每个变体此前已计入 cost_price 的分摊总额（上一次分摊运行的影响）
+    // 汇总每个变体此前已计入 cost_price 的完整落地成本（含 unit_cost + 上次分摊额）：
+    // 只要本采购单存在历史分摊（hasPreviousAllocation），所有已收货明细的 unit_cost 都已
+    // 在上次运行中计入 MAC——即使某行因运费极小恰好分得 0 也必须纳入反解，防止重分摊漏扣
+    // unit_cost * receivedQty 导致 MAC 虚高。
     const previousCostByVariant = new Map();
-    for (const prev of previousAllocations) {
-      if (!prev.variant_id || prev.receivedQty <= 0) continue;
-      const prevCost = (prev.allocated_freight + prev.allocated_tariff) * prev.receivedQty;
-      if (prevCost <= 0) continue;
-      previousCostByVariant.set(
-        prev.variant_id,
-        (previousCostByVariant.get(prev.variant_id) || 0) + prevCost
-      );
+    if (hasPreviousAllocation) {
+      for (const prev of previousAllocations) {
+        if (!prev.variant_id || prev.receivedQty <= 0) continue;
+        const prevCost =
+          (prev.unit_cost + prev.allocated_freight + prev.allocated_tariff) * prev.receivedQty;
+        if (prevCost <= 0) continue;
+        previousCostByVariant.set(
+          prev.variant_id,
+          (previousCostByVariant.get(prev.variant_id) || 0) + prevCost
+        );
+      }
     }
     for (const [variantId, input] of macInputsByVariant.entries()) {
       const safeArrivedQty = Math.max(0, Number(input.quantity) || 0);
@@ -258,8 +271,12 @@ export class CostAllocationService {
       );
     }
 
-    // 3. 原子执行所有语句
-    // batch 原子性保证要么全部成功要么全部失败，无需手动回滚
+    // 3. 原子执行所有语句（先做 D1 单 batch 上限预检，防运行时崩溃）
+    if (allStatements.length > D1_MAX_BATCH_SIZE) {
+      throw new BadRequestError(
+        `成本分摊包含 ${allStatements.length} 条写入语句，超过单事务上限 ${D1_MAX_BATCH_SIZE}，请拆分采购单明细后重试`
+      );
+    }
     if (allStatements.length > 0) {
       await this.db.batch(allStatements);
     }

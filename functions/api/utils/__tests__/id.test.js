@@ -64,15 +64,48 @@ describe('Backend ID and Utils', () => {
   });
 
   describe('Security Utils', () => {
-    it('hashPassword should generate a non-legacy hash record that verifies successfully', async () => {
+    it('hashPassword should generate a Workers-compatible 100000-iteration hash record that verifies successfully', async () => {
       const password = 'mypassword';
       const pepper = 'mysalt';
       const hash = await hashPassword(password, pepper);
 
-      expect(hash.startsWith('pbkdf2$sha256$')).toBe(true);
+      expect(hash.startsWith('pbkdf2$sha256$100000$')).toBe(true);
+      const iterations = Number(hash.split('$')[2]);
+      expect(iterations).toBeLessThanOrEqual(100000);
       await expect(verifyPassword(password, hash, pepper)).resolves.toBe(true);
       await expect(verifyPassword('wrong', hash, pepper)).resolves.toBe(false);
       expect(passwordHashNeedsMigration(hash)).toBe(false);
+    });
+
+    it('verifyPassword respects stored iteration count and flags >100000 records for migration', async () => {
+      const password = 'mypassword';
+      const pepper = 'mysalt';
+      const saltBytes = new Uint8Array(16).fill(7);
+      const encoder = new TextEncoder();
+      const keyMaterial = await crypto.subtle.importKey(
+        'raw',
+        encoder.encode(`${password}\u0000${pepper}`),
+        'PBKDF2',
+        false,
+        ['deriveBits']
+      );
+      const derived = new Uint8Array(
+        await crypto.subtle.deriveBits(
+          { name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations: 50000 },
+          keyMaterial,
+          256
+        )
+      );
+      const b64 = (bytes) =>
+        btoa(String.fromCharCode(...bytes))
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, '');
+      const customHash = `pbkdf2$sha256$50000$${b64(saltBytes)}$${b64(derived)}`;
+
+      await expect(verifyPassword(password, customHash, pepper)).resolves.toBe(true);
+      expect(passwordHashNeedsMigration(customHash)).toBe(false);
+      expect(passwordHashNeedsMigration(`pbkdf2$sha256$210000$${b64(saltBytes)}$${b64(derived)}`)).toBe(true);
     });
 
     it('verifyPassword should accept legacy sha256 hashes for migration', async () => {

@@ -1191,4 +1191,47 @@ describe('OrderProcurementDomainService', () => {
       )
     ).toBe(true);
   });
+
+  it('cleans up in_flight reservation when item validation fails after reserving command and appends finalize assertion', async () => {
+    const valFailHarness = createDbHarness();
+    const valFailService = new OrderProcurementDomainService(valFailHarness.db, {
+      purchaseReceiptRepo: valFailHarness.purchaseReceiptRepo,
+      inventoryService: valFailHarness.inventoryService,
+      commandIdempotencyRepo: valFailHarness.commandIdempotencyRepo,
+      domainOutboxRepo: valFailHarness.domainOutboxRepo,
+      now: () => 1710000000000,
+    });
+
+    await expect(
+      valFailService.recordPurchaseOrderReceipts(
+        'po-1',
+        { items: [{ purchase_order_item_id: 'poi-1', received_qty: 999 }] },
+        { idempotencyKey: 'idem-val-fail' }
+      )
+    ).rejects.toBeInstanceOf(BadRequestError);
+
+    expect(
+      valFailHarness.calls.runStatements.some((statement) =>
+        statement.sql.includes('DELETE FROM command_idempotency')
+      )
+    ).toBe(true);
+
+    // Valid receipt includes json_extract assertion right after finalize statement
+    const okHarness = createDbHarness();
+    const okService = new OrderProcurementDomainService(okHarness.db, {
+      purchaseReceiptRepo: okHarness.purchaseReceiptRepo,
+      inventoryService: okHarness.inventoryService,
+      commandIdempotencyRepo: okHarness.commandIdempotencyRepo,
+      domainOutboxRepo: okHarness.domainOutboxRepo,
+      now: () => 1710000000000,
+    });
+    await okService.recordPurchaseOrderReceipts(
+      'po-1',
+      { items: [{ purchase_order_item_id: 'poi-1', received_qty: 1 }] },
+      { idempotencyKey: 'idem-ok-assert' }
+    );
+    const stmts = okHarness.db.batch.mock.calls[0][0];
+    expect(stmts[stmts.length - 2].sql).toContain('UPDATE command_idempotency');
+    expect(stmts[stmts.length - 1].sql).toContain('json_extract');
+  });
 });

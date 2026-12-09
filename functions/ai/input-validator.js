@@ -1,35 +1,59 @@
-function extractUserText(history = []) {
-  return (history || [])
-    .filter((message) => message?.role === 'user')
-    .map((message) => {
-      if (typeof message?.content === 'string') return message.content;
-      if (Array.isArray(message?.content)) {
-        return message.content.map((part) => String(part?.text || '')).join(' ');
+import { detectInjectionSignals } from './conversation-service.js';
+
+function extractMessageText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && typeof part.text === 'string') return part.text;
+        return '';
+      })
+      .join(' ');
+  }
+  if (content && typeof content === 'object' && typeof content.text === 'string') {
+    return content.text;
+  }
+  return '';
+}
+
+function extractAllMessagesText(history = []) {
+  if (!Array.isArray(history)) return '';
+  return history.map((message) => extractMessageText(message?.content)).join(' ');
+}
+
+function collectImageParts(history = []) {
+  if (!Array.isArray(history)) return [];
+  const parts = [];
+  for (const message of history) {
+    const content = message?.content;
+    if (Array.isArray(content)) {
+      for (const part of content) {
+        if (part?.type === 'image_url') parts.push(part);
       }
-      return '';
-    })
-    .join(' ');
+    } else if (content && typeof content === 'object' && content.type === 'image_url') {
+      parts.push(content);
+    }
+  }
+  return parts;
 }
 
 function countImages(history = []) {
-  return (history || [])
-    .filter((message) => Array.isArray(message?.content))
-    .flatMap((message) => message.content)
-    .filter((part) => part?.type === 'image_url').length;
+  return collectImageParts(history).length;
 }
 
 function maxImageUrlLength(history = []) {
-  return (history || [])
-    .filter((message) => Array.isArray(message?.content))
-    .flatMap((message) => message.content)
-    .filter((part) => part?.type === 'image_url')
-    .reduce((max, part) => Math.max(max, String(part?.image_url?.url || '').length), 0);
+  return collectImageParts(history).reduce(
+    (max, part) => Math.max(max, String(part?.image_url?.url || '').length),
+    0
+  );
 }
 
 export function validateAIRequest({ history = [], limits = {}, userSignals = [] } = {}) {
-  const text = extractUserText(history);
-  const imageCount = countImages(history);
-  const longestImage = maxImageUrlLength(history);
+  const safeHistory = Array.isArray(history) ? history : [];
+  const text = extractAllMessagesText(safeHistory);
+  const imageCount = countImages(safeHistory);
+  const longestImage = maxImageUrlLength(safeHistory);
 
   if (
     text.length > Number(limits.maxInputLength || 10000) ||
@@ -43,7 +67,14 @@ export function validateAIRequest({ history = [], limits = {}, userSignals = [] 
     };
   }
 
-  if (Array.isArray(userSignals) && userSignals.length >= 3) {
+  const checkInjection = limits.enablePromptInjectionCheck !== false;
+  const detectedSignals = checkInjection
+    ? safeHistory.flatMap((message) => detectInjectionSignals(extractMessageText(message?.content)))
+    : [];
+  const providedSignals = Array.isArray(userSignals) ? userSignals : [];
+  const mergedSignals = Array.from(new Set([...providedSignals, ...detectedSignals]));
+
+  if (checkInjection && mergedSignals.length >= 3) {
     return {
       decision: 'degrade',
       reason: 'prompt_injection_risk',

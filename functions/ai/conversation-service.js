@@ -154,26 +154,78 @@ function extractLatestUserText(history = []) {
   return '';
 }
 
+const ALLOWED_CLIENT_ROLES = new Set(['user', 'assistant']);
+
+function sanitizeMessageContent(content) {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    const sanitizedParts = [];
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type === 'text' && typeof part.text === 'string') {
+        sanitizedParts.push({ type: 'text', text: part.text });
+        continue;
+      }
+      if (part.type === 'image_url' && typeof part.image_url?.url === 'string') {
+        sanitizedParts.push({
+          type: 'image_url',
+          image_url: { url: part.image_url.url },
+        });
+      }
+    }
+    return sanitizedParts;
+  }
+  if (content && typeof content === 'object') {
+    if (content.type === 'text' && typeof content.text === 'string') {
+      return content.text;
+    }
+    if (content.type === 'image_url' && typeof content.image_url?.url === 'string') {
+      return [{ type: 'image_url', image_url: { url: content.image_url.url } }];
+    }
+    if (typeof content.text === 'string') {
+      return content.text;
+    }
+  }
+  return '';
+}
+
+export function sanitizeConversationHistory(history = []) {
+  if (!Array.isArray(history)) return [];
+  const sanitized = [];
+  for (const msg of history) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (!ALLOWED_CLIENT_ROLES.has(msg.role)) continue;
+    sanitized.push({
+      role: msg.role,
+      content: sanitizeMessageContent(msg.content),
+    });
+  }
+  return sanitized;
+}
+
 export async function prepareConversationRequest({
   history = [],
   channel = 'chat',
   basePrompt = '',
 } = {}) {
-  const visionFirst = hasImageInLatestUserTurn(history);
-  const inputSummary = summarizeUserInputModalities(history);
-  const userSignals = Array.isArray(history)
-    ? history
-        .filter((msg) => msg?.role === 'user')
-        .flatMap((msg) => detectInjectionSignals(extractUserTextForDetection(msg.content)))
-    : [];
-  const latestUserText = extractLatestUserText(history);
+  const rawHistory = Array.isArray(history) ? history : [];
+  const sanitizedHistory = sanitizeConversationHistory(rawHistory);
+  const visionFirst = hasImageInLatestUserTurn(sanitizedHistory);
+  const inputSummary = summarizeUserInputModalities(sanitizedHistory);
+  const userSignals = rawHistory.flatMap((msg) =>
+    detectInjectionSignals(extractUserTextForDetection(msg?.content))
+  );
+  const latestUserText = extractLatestUserText(sanitizedHistory);
 
   return {
     visionFirst,
     latestUserText,
+    history: sanitizedHistory,
     messages: [
       { role: 'system', content: buildSystemContent(basePrompt, { visionFirst }) },
-      ...history,
+      ...sanitizedHistory,
     ],
     telemetry: {
       channel,

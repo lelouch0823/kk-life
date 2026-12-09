@@ -1,6 +1,7 @@
 import { SettingsRepository } from '../repositories/SettingsRepository.js';
 import {
   AIConfigKeyMap,
+  getConfigSchemaEntry,
   getDefaultValue,
   validateConfigValue,
   parseBooleanFlag,
@@ -39,7 +40,7 @@ export class AIConfigManager {
     }
 
     // 读取优先级: DB配置 > 环境变量 > 默认值
-    const dbValue = await this._getFromDB(dbKey);
+    const { value: dbValue, failed: dbFailed } = await this._getFromDBWithMeta(dbKey);
     const envValue = this.env[dbKey];
     const defaultValue = getDefaultValue(path);
 
@@ -48,7 +49,10 @@ export class AIConfigManager {
     // 类型转换
     value = this._coerceValue(path, value);
 
-    this.cache.set(dbKey, { value, ts: Date.now() });
+    // D1 瞬态异常时不写缓存，避免将降级值长时间固化
+    if (!dbFailed) {
+      this.cache.set(dbKey, { value, ts: Date.now() });
+    }
     return value;
   }
 
@@ -80,6 +84,7 @@ export class AIConfigManager {
       models: {
         primary: keyValues.AI_MODEL || '',
         fallback: parseModelList(keyValues.AI_MODELS),
+        dynamicFallbackEnabled: keyValues.AI_DYNAMIC_FALLBACK_ENABLED,
         healthWindow: keyValues.AI_MODEL_HEALTH_WINDOW,
         switchThreshold: keyValues.AI_MODEL_SWITCH_THRESHOLD,
       },
@@ -87,6 +92,7 @@ export class AIConfigManager {
         enabled: keyValues.AI_RATE_LIMIT_ENABLED,
         requestsPerMinute: keyValues.AI_RATE_LIMIT_RPM,
         tokensPerDay: keyValues.AI_RATE_LIMIT_TPD,
+        imageRequestsPerMinute: keyValues.AI_RATE_LIMIT_IMAGE_RPM,
       },
       streaming: {
         gateEnabled: keyValues.AI_STREAM_GATE_ENABLED,
@@ -113,6 +119,11 @@ export class AIConfigManager {
         enabled: keyValues.AI_TELEMETRY_ENABLED,
         sampleRate: keyValues.AI_TELEMETRY_SAMPLE_RATE,
         includeTokenUsage: keyValues.AI_TELEMETRY_INCLUDE_TOKEN_USAGE,
+      },
+      rollout: {
+        quotasEnabled: keyValues.AI_ROLLOUT_QUOTAS_ENABLED,
+        observabilityV2Enabled: keyValues.AI_ROLLOUT_OBSERVABILITY_V2_ENABLED,
+        safetyEnforcementEnabled: keyValues.AI_ROLLOUT_SAFETY_ENFORCEMENT_ENABLED,
       },
     };
 
@@ -200,54 +211,56 @@ export class AIConfigManager {
   }
 
   /**
-   * 从数据库获取配置值
+   * 从数据库获取配置值（含瞬态异常标记）
    * @private
    */
-  async _getFromDB(dbKey) {
+  async _getFromDBWithMeta(dbKey) {
     try {
       const setting = await this.settingsRepo.get(dbKey, 'ai');
-      return setting?.value;
+      return { value: setting?.value, failed: false };
     } catch (err) {
-      console.warn(`[AIConfigManager] Failed to get ${dbKey} from DB:`, err.message);
-      return undefined;
+      console.warn(`[AIConfigManager] Failed to get ${dbKey} from DB:`, err?.message || err);
+      return { value: undefined, failed: true };
     }
   }
 
   /**
-   * 根据路径类型强制转换值
+   * 从数据库获取配置值
+   * @private
+   */
+  async _getFromDB(dbKey) {
+    const { value } = await this._getFromDBWithMeta(dbKey);
+    return value;
+  }
+
+  /**
+   * 根据 Schema 定义强制转换配置值类型
    * @private
    */
   _coerceValue(path, value) {
-    const parts = path.split('.');
+    const schemaEntry = getConfigSchemaEntry(path);
+    const parts = String(path || '').split('.');
     const lastPart = parts[parts.length - 1];
 
-    // 根据键名后缀推断类型
-    if (lastPart.startsWith('enable') || lastPart === 'enabled' || lastPart.includes('Jitter')) {
-      return parseBooleanFlag(value);
+    if (schemaEntry?.type === 'boolean') {
+      return parseBooleanFlag(value, Boolean(schemaEntry.default));
     }
 
-    if (
-      lastPart.includes('Window') ||
-      lastPart.includes('Threshold') ||
-      lastPart.includes('Rounds') ||
-      lastPart.includes('Per') ||
-      lastPart.includes('Length') ||
-      lastPart.includes('Size') ||
-      lastPart.includes('Retries') ||
-      lastPart.includes('Delay') ||
-      lastPart.includes('lookahead') ||
-      lastPart.includes('Window')
-    ) {
-      return parseNumberValue(value);
+    if (schemaEntry?.type === 'number') {
+      const fallback = typeof schemaEntry.default === 'number' ? schemaEntry.default : 0;
+      const parsed = parseNumberValue(value, fallback);
+      if (lastPart === 'sampleRate') {
+        return Math.min(1, Math.max(0, parsed));
+      }
+      return parsed;
     }
 
-    if (lastPart === 'sampleRate') {
-      const parsed = parseNumberValue(value, 1.0);
-      return Math.min(1, Math.max(0, parsed));
-    }
-
-    if (lastPart === 'fallback' || lastPart === 'models') {
+    if (schemaEntry?.type === 'array' || lastPart === 'fallback' || lastPart === 'models') {
       return parseModelList(value);
+    }
+
+    if (schemaEntry?.type === 'string') {
+      return value === undefined || value === null ? '' : String(value);
     }
 
     return value;

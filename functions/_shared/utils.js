@@ -42,6 +42,7 @@ export {
   generateJWT,
   verifyJWT,
   ADMIN_AUTH_COOKIE,
+  extractRequestToken,
   extractAdminAuthToken,
   verifyTurnstile,
   timingSafeCompare,

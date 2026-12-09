@@ -4,6 +4,9 @@ import { Hono } from 'hono';
 const mocks = vi.hoisted(() => ({
   fileFindById: vi.fn(),
   fileFindByIds: vi.fn(),
+  fileFindByOriginalHash: vi.fn(),
+  fileFindByNameInFolder: vi.fn(),
+  fileCreate: vi.fn(),
   fileUpdate: vi.fn(),
   fileSoftDelete: vi.fn(),
   fileSoftDeleteBatch: vi.fn(),
@@ -11,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   fileCheckNameConflict: vi.fn(),
   fileFindConflictingNames: vi.fn(),
   folderFindById: vi.fn(),
+  getBlobByHash: vi.fn(),
+  incrementRefCount: vi.fn(),
+  decrementRefCount: vi.fn(),
   scheduleAuditEvent: vi.fn(),
   publishSingleDomainEventAndPoll: vi.fn(async () => []),
 }));
@@ -19,6 +25,9 @@ vi.mock('../../../../../repositories/FileRepository.js', () => ({
   FileRepository: vi.fn(() => ({
     findById: mocks.fileFindById,
     findByIds: mocks.fileFindByIds,
+    findByOriginalHash: mocks.fileFindByOriginalHash,
+    findByNameInFolder: mocks.fileFindByNameInFolder,
+    create: mocks.fileCreate,
     update: mocks.fileUpdate,
     softDelete: mocks.fileSoftDelete,
     softDeleteBatch: mocks.fileSoftDeleteBatch,
@@ -33,6 +42,12 @@ vi.mock('../../../../../repositories/FolderRepository.js', () => ({
   FolderRepository: vi.fn(() => ({
     findById: mocks.folderFindById,
   })),
+}));
+
+vi.mock('../../../../../api/utils/blob-utils.js', () => ({
+  getBlobByHash: mocks.getBlobByHash,
+  incrementRefCount: mocks.incrementRefCount,
+  decrementRefCount: mocks.decrementRefCount,
 }));
 
 vi.mock('../../../middleware/auth.js', () => ({
@@ -93,7 +108,28 @@ describe('manage files outbox routes', () => {
     mocks.fileMoveBatch.mockResolvedValue(undefined);
     mocks.fileCheckNameConflict.mockResolvedValue(false);
     mocks.fileFindConflictingNames.mockResolvedValue([]);
-    mocks.folderFindById.mockResolvedValue({ id: 'folder-target', name: 'Target Folder' });
+    mocks.fileFindByOriginalHash.mockResolvedValue({
+      id: 'source-file-1',
+      name: 'hero.jpg',
+      storage_key: 'hash-hero',
+      mime_type: 'image/jpeg',
+      size: 1024,
+    });
+    mocks.fileFindByNameInFolder.mockResolvedValue(null);
+    mocks.fileCreate.mockResolvedValue({ id: 'new-file-1' });
+    mocks.getBlobByHash.mockResolvedValue({
+      content_hash: 'hash-hero',
+      size: 1024,
+      mime_type: 'image/jpeg',
+      ref_count: 1,
+    });
+    mocks.incrementRefCount.mockResolvedValue(true);
+    mocks.decrementRefCount.mockResolvedValue(false);
+    mocks.folderFindById.mockResolvedValue({
+      id: 'folder-target',
+      name: 'Target Folder',
+      is_deleted: 0,
+    });
   });
 
   it('publishes file-updated outbox events when renaming through manage files', async () => {
@@ -208,5 +244,111 @@ describe('manage files outbox routes', () => {
       }),
       expect.any(String)
     );
+  });
+
+  it('rejects instant-upload with 404 when folderId does not exist or is soft-deleted without touching blob ref_count', async () => {
+    const app = createApp();
+
+    mocks.folderFindById.mockResolvedValueOnce(null);
+    const missingRes = await app.request(
+      'http://localhost/api/manage/files/instant-upload',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          original_hash: 'orig-hash-1',
+          folderId: 'folder-missing',
+          name: 'hero.jpg',
+        }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(missingRes.status).toBe(404);
+    expect(mocks.incrementRefCount).not.toHaveBeenCalled();
+    expect(mocks.fileCreate).not.toHaveBeenCalled();
+
+    mocks.folderFindById.mockResolvedValueOnce({
+      id: 'folder-trashed',
+      name: 'Trashed',
+      is_deleted: 1,
+    });
+    const trashedRes = await app.request(
+      'http://localhost/api/manage/files/instant-upload',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          original_hash: 'orig-hash-1',
+          folderId: 'folder-trashed',
+          name: 'hero.jpg',
+        }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(trashedRes.status).toBe(404);
+    expect(mocks.incrementRefCount).not.toHaveBeenCalled();
+    expect(mocks.fileCreate).not.toHaveBeenCalled();
+  });
+
+  it('compensates blob ref_count via decrementRefCount when instant-upload fails during fileRepo.create', async () => {
+    const app = createApp();
+    const env = { DB: {} };
+    mocks.fileCreate.mockRejectedValueOnce(new Error('D1 insert failure'));
+
+    const res = await app.request(
+      'http://localhost/api/manage/files/instant-upload',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          original_hash: 'orig-hash-1',
+          folderId: 'folder-target',
+          name: 'hero.jpg',
+        }),
+      },
+      env,
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(500);
+    expect(mocks.incrementRefCount).toHaveBeenCalledWith(env, 'hash-hero');
+    expect(mocks.decrementRefCount).toHaveBeenCalledTimes(1);
+    expect(mocks.decrementRefCount).toHaveBeenCalledWith(env, 'hash-hero');
+  });
+
+  it('forwards is_public updates to FileRepository.update and blocks moving into soft-deleted folders', async () => {
+    const app = createApp();
+
+    const updateRes = await app.request(
+      'http://localhost/api/manage/files/file-1',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isPublic: true }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(updateRes.status).toBe(200);
+    expect(mocks.fileUpdate).toHaveBeenCalledWith('file-1', { is_public: 1 });
+
+    mocks.folderFindById.mockResolvedValueOnce({
+      id: 'folder-trashed',
+      name: 'Trashed',
+      is_deleted: 1,
+    });
+    const moveRes = await app.request(
+      'http://localhost/api/manage/files/file-1',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderId: 'folder-trashed' }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(moveRes.status).toBe(404);
   });
 });

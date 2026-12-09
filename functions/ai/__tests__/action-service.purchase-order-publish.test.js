@@ -114,4 +114,38 @@ describe('publishPurchaseOrderCreatedFromAI', () => {
 
     expect(mocks.runOutboxPoller).not.toHaveBeenCalled();
   });
+
+  it('tolerates throwing c.executionCtx getter and catches background poller rejections', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.runOutboxPoller.mockRejectedValueOnce(new Error('poller transient error'));
+    const honoCtxWithoutExecutionCtx = {
+      req: { url: 'http://localhost/api/manage/ai' },
+      get executionCtx() {
+        throw new Error('This context has no ExecutionContext');
+      },
+    };
+
+    await expect(
+      publishPurchaseOrderCreatedFromAI(
+        {
+          env: { DB: {} },
+          c: honoCtxWithoutExecutionCtx,
+        },
+        {
+          sessionId: 'act-po-4',
+          created: { id: 'po-4' },
+          mode: 'manual',
+          items: [{ product_id: 'prod-1' }],
+        }
+      )
+    ).resolves.toBeUndefined();
+
+    // 等一拍微任务，确认 .catch() 已吸收异常
+    await Promise.resolve();
+    expect(errSpy).toHaveBeenCalledWith(
+      '[AI Action] Background task failed:',
+      expect.stringContaining('poller transient error')
+    );
+    errSpy.mockRestore();
+  });
 });

@@ -5,6 +5,7 @@ import {
   getModelHealthSnapshot,
   resetModelHealthStatsForTests,
 } from '../ai-utils.js';
+import { isModelAvailable, markModelRateLimited } from '../../ai/model-policy.js';
 
 const createJsonResponse = ({ ok = true, status = 200, payload = {}, headers = {} } = {}) => ({
   ok,
@@ -113,12 +114,12 @@ describe('ai-utils abort signal propagation', () => {
     resetModelHealthStatsForTests();
   });
 
-  it('passes AI_REQUEST_SIGNAL to fetch in callAI', async () => {
+  it('propagates AI_REQUEST_SIGNAL and enforces manual redirect + timeout in callAI', async () => {
     const controller = new AbortController();
-    let capturedSignal = null;
+    let capturedOptions = null;
 
-    const fetchMock = vi.fn().mockImplementation(async (url, options) => {
-      capturedSignal = options?.signal;
+    const fetchMock = vi.fn().mockImplementation(async (_url, options) => {
+      capturedOptions = options;
       return createJsonResponse({
         payload: { choices: [{ message: { role: 'assistant', content: 'ok' } }] },
       });
@@ -132,7 +133,11 @@ describe('ai-utils abort signal propagation', () => {
       AI_REQUEST_SIGNAL: controller.signal,
     });
 
-    expect(capturedSignal).toBe(controller.signal);
+    expect(capturedOptions?.redirect).toBe('manual');
+    expect(capturedOptions?.signal).toBeInstanceOf(AbortSignal);
+    expect(capturedOptions?.signal?.aborted).toBe(false);
+    controller.abort('client_disconnect');
+    expect(capturedOptions?.signal?.aborted).toBe(true);
   });
 
   it('throws immediately when signal is already aborted in callAI', async () => {
@@ -214,5 +219,63 @@ describe('ai-utils abort signal propagation', () => {
       code: 'AI_REQUEST_ABORTED',
       reason: 'client_disconnect',
     });
+  });
+
+  it('flushes trailing SSE buffer tool_calls without trailing newline in callAIAuto', async () => {
+    const encoder = new TextEncoder();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_end","function":{"name":"getOrderStats","arguments":"{}"}}]}}]}'
+              )
+            );
+            controller.close();
+          },
+        }),
+      })
+    );
+
+    const res = await callAIAuto({
+      messages: [{ role: 'user', content: 'stats' }],
+      env: {
+        AI_API_URL: 'https://api.example.com/v1',
+        AI_API_KEY: 'sk-test',
+        AI_MODELS: 'primary-model',
+      },
+    });
+
+    expect(res.toolCalls).toEqual([{ id: 'tc_end', name: 'getOrderStats', arguments: '{}' }]);
+  });
+
+  it('blocks private AI_API_URL in callAI before invoking fetch (SSRF guard)', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      callAI([{ role: 'user', content: 'ping' }], [], {
+        AI_API_URL: 'http://192.168.1.10:8080/v1',
+        AI_API_KEY: 'sk-test',
+        AI_MODELS: 'primary-model',
+      })
+    ).rejects.toThrow(/内网/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds MODEL_COOLDOWNS map size and evicts oldest entries under churn', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 0; i < 120; i += 1) {
+      markModelRateLimited(`model-churn-${i}`);
+    }
+    // 最早的模型已被硬上限（100）淘汰恢复可用，最新模型仍在冷却中
+    expect(isModelAvailable('model-churn-0')).toBe(true);
+    expect(isModelAvailable('model-churn-119')).toBe(false);
+    warnSpy.mockRestore();
   });
 });

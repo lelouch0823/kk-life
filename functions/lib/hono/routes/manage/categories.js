@@ -4,13 +4,18 @@ import { CategoryRepository } from '../../../../repositories/CategoryRepository.
 import { requirePermission } from '../../middleware/auth.js';
 import { generateId, now } from '../../../../_shared/utils.js';
 import { ConflictError, NotFoundError, BadRequestError } from '../../errors.js';
-import { withCache } from '../../middleware/cache.js';
+import { withCache, scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
 import {
   CreateCategorySchema,
   UpdateCategorySchema,
   SetCategoryProductsSchema,
   SetProductCategoriesSchema,
 } from '../../schemas/category.js';
+
+function scheduleCategoriesCacheInvalidation(c) {
+  const origin = new URL(c.req.url).origin;
+  scheduleCacheScopeInvalidation(c, [`${origin}/api/manage/categories`]);
+}
 
 const categoriesRoute = new Hono();
 categoriesRoute.use('*', requirePermission('products:manage'));
@@ -58,6 +63,7 @@ categoriesRoute.post('/', zValidator('json', CreateCategorySchema), async (c) =>
     sortOrder: sort_order,
     createdAt: now(),
   });
+  scheduleCategoriesCacheInvalidation(c);
 
   return c.json({ success: true, data: category });
 });
@@ -105,6 +111,7 @@ categoriesRoute.patch('/:id', zValidator('json', UpdateCategorySchema), async (c
   }
 
   const updated = await repo.findById(id);
+  scheduleCategoriesCacheInvalidation(c);
   return c.json({ success: true, data: updated });
 });
 
@@ -119,6 +126,7 @@ categoriesRoute.delete('/:id', async (c) => {
   }
 
   await repo.delete(id);
+  scheduleCategoriesCacheInvalidation(c);
   return c.json({ success: true });
 });
 
@@ -148,6 +156,7 @@ categoriesRoute.post('/:id/products', zValidator('json', SetCategoryProductsSche
   }
 
   await repo.setProducts(id, product_ids);
+  scheduleCategoriesCacheInvalidation(c);
   return c.json({ success: true });
 });
 
@@ -169,6 +178,7 @@ categoriesRoute.post(
     const repo = new CategoryRepository(c.env.DB);
 
     await repo.setCategoriesForProduct(productId, category_ids);
+    scheduleCategoriesCacheInvalidation(c);
     return c.json({ success: true });
   }
 );

@@ -11,6 +11,28 @@ export class SettingsRepository {
         this.db = db;
     }
     /**
+     * 获取单个设置项
+     * @param {string} key 设置键
+     * @param {string} [category] 可选分类过滤
+     * @returns {Promise<Object|null>} 匹配的系统设置行，无数据时返回 null
+     */
+    async get(key, category) {
+        if (!key)
+            return null;
+        if (category !== undefined && category !== null && category !== '') {
+            const row = await this.db
+                .prepare('SELECT * FROM SystemSettings WHERE "key" = ? AND category = ? LIMIT 1')
+                .bind(key, category)
+                .first();
+            return row || null;
+        }
+        const row = await this.db
+            .prepare('SELECT * FROM SystemSettings WHERE "key" = ? LIMIT 1')
+            .bind(key)
+            .first();
+        return row || null;
+    }
+    /**
      * 获取所有设置，按 category 分组返回
      * @returns 分组后的设置，无数据时返回 null
      */

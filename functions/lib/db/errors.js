@@ -13,7 +13,7 @@
  */
 export function isUniqueConstraintError(error) {
   const msg = String(error?.message || '').toLowerCase();
-  return msg.includes('unique constraint failed') || msg.includes('constraint failed');
+  return msg.includes('unique constraint failed');
 }
 
 /**

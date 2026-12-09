@@ -221,6 +221,19 @@ describe('FileRepository', () => {
     expect(db.prepare).not.toHaveBeenCalled();
   });
 
+  it('allows updating is_public through ALLOWED_UPDATE_COLUMNS', async () => {
+    const statement = createStatement('update-is-public');
+    const db = { prepare: vi.fn(() => statement) };
+    const repo = new FileRepository(db, { now: () => 555 });
+
+    await expect(repo.update('file-1', { is_public: 1 })).resolves.toBe(true);
+    expect(db.prepare).toHaveBeenCalledWith(
+      'UPDATE files SET is_public = ?, updated_at = ? WHERE id = ?'
+    );
+    expect(statement.bind).toHaveBeenCalledWith(1, 555, 'file-1');
+    expect(statement.run).toHaveBeenCalledTimes(1);
+  });
+
   it('moves files in chunked updates with current timestamp', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-04-18T08:00:00.000Z'));
@@ -416,5 +429,53 @@ describe('FileRepository', () => {
 
     expect(firstChunk.bind.mock.calls[0]).toHaveLength(98);
     expect(secondChunk.bind.mock.calls[0]).toEqual(['file-98']);
+  });
+
+  it('atomically deletes a single trashed file with RETURNING and skips empty id', async () => {
+    const statement = createStatement('delete-trashed-one', {
+      allResult: { results: [{ id: 'file-1', content_hash: 'h1', storage_key: 'h1' }] },
+    });
+    const db = { prepare: vi.fn(() => statement) };
+    const repo = new FileRepository(db);
+
+    await expect(repo.deleteTrashedReturning('')).resolves.toBeNull();
+    await expect(repo.deleteTrashedReturning('file-1')).resolves.toEqual({
+      id: 'file-1',
+      content_hash: 'h1',
+      storage_key: 'h1',
+    });
+    expect(db.prepare).toHaveBeenCalledWith(
+      'DELETE FROM files WHERE id = ? AND is_deleted = 1 RETURNING id, content_hash, storage_key'
+    );
+    expect(statement.bind).toHaveBeenCalledWith('file-1');
+  });
+
+  it('atomically deletes trashed files in <= 90 parameter chunks with RETURNING', async () => {
+    const firstChunk = createStatement('delete-trashed-chunk-1', {
+      allResult: { results: [{ id: 'file-0', content_hash: 'h0', storage_key: 'h0' }] },
+    });
+    const secondChunk = createStatement('delete-trashed-chunk-2', {
+      allResult: { results: [{ id: 'file-94', content_hash: null, storage_key: 'fb-94' }] },
+    });
+    const db = {
+      prepare: vi.fn().mockReturnValueOnce(firstChunk).mockReturnValueOnce(secondChunk),
+    };
+    const repo = new FileRepository(db);
+
+    await expect(repo.deleteTrashedBatchReturning([])).resolves.toEqual([]);
+
+    const ids = [
+      ...Array.from({ length: 95 }, (_, index) => `file-${index}`),
+      'file-0', // duplicate should be deduplicated
+    ];
+    await expect(repo.deleteTrashedBatchReturning(ids)).resolves.toEqual([
+      { id: 'file-0', content_hash: 'h0', storage_key: 'h0' },
+      { id: 'file-94', content_hash: null, storage_key: 'fb-94' },
+    ]);
+
+    expect(db.prepare).toHaveBeenCalledTimes(2);
+    expect(db.prepare.mock.calls[0][0]).toContain('AND is_deleted = 1 RETURNING id, content_hash, storage_key');
+    expect(firstChunk.bind.mock.calls[0]).toHaveLength(90);
+    expect(secondChunk.bind.mock.calls[0]).toHaveLength(5);
   });
 });

@@ -280,12 +280,183 @@ describe('WebhookDeliveryService', () => {
     expect(webhookRepo.logAttempt).toHaveBeenCalledWith(
       expect.objectContaining({
         webhookId: 'wh-private',
-        classification: 'retryable',
+        classification: 'terminal',
+        nextRetryAt: null,
         success: false,
         response: expect.stringContaining('内网地址'),
       })
     );
+    expect(result.shouldRetry).toBe(false);
+  });
+
+  it('treats malformed webhook URLs as terminal failures without scheduling retries', async () => {
+    const webhookRepo = createWebhookRepoStub({
+      listActiveByEvent: vi.fn(async () => [
+        {
+          id: 'wh-invalid-url',
+          url: 'not-a-valid-url',
+          events: ['purchase_receipt_recorded'],
+          secret: null,
+          headers: {},
+          enabled: true,
+        },
+      ]),
+    });
+    const fetchMock = vi.fn();
+    const service = new WebhookDeliveryService(
+      {},
+      {
+        webhookRepo,
+        fetch: fetchMock,
+        signPayload: vi.fn(async () => 'sig-1'),
+        now: () => 1710000022222,
+      }
+    );
+
+    const result = await service.deliverDomainEvent({
+      event_id: 'evt-invalid-url',
+      event_type: 'purchase_receipt_recorded',
+      aggregate_type: 'purchase_receipt',
+      aggregate_id: 'receipt-invalid-url',
+      payload_json: '{}',
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(webhookRepo.logAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webhookId: 'wh-invalid-url',
+        classification: 'terminal',
+        nextRetryAt: null,
+        success: false,
+      })
+    );
+    expect(result.shouldRetry).toBe(false);
+  });
+
+  it('classifies HTTP 429 and 408 responses as retryable failures', async () => {
+    const webhookRepo = createWebhookRepoStub({
+      listActiveByEvent: vi.fn(async () => [
+        {
+          id: 'wh-429',
+          url: 'https://example.com/rate-limited',
+          events: ['purchase_receipt_recorded'],
+          secret: null,
+          headers: {},
+          enabled: true,
+        },
+        {
+          id: 'wh-408',
+          url: 'https://example.com/timeout',
+          events: ['purchase_receipt_recorded'],
+          secret: null,
+          headers: {},
+          enabled: true,
+        },
+      ]),
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('too many requests', { status: 429 }))
+      .mockResolvedValueOnce(new Response('request timeout', { status: 408 }));
+    const service = new WebhookDeliveryService(
+      {},
+      {
+        webhookRepo,
+        fetch: fetchMock,
+        signPayload: vi.fn(async () => 'sig-1'),
+        now: () => 1710000022222,
+      }
+    );
+
+    const result = await service.deliverDomainEvent({
+      event_id: 'evt-retry-4xx',
+      event_type: 'purchase_receipt_recorded',
+      aggregate_type: 'purchase_receipt',
+      aggregate_id: 'receipt-retry-4xx',
+      payload_json: '{}',
+    });
+
     expect(result.shouldRetry).toBe(true);
+    expect(result.deliveries).toEqual([
+      expect.objectContaining({ webhookId: 'wh-429', classification: 'retryable', success: false }),
+      expect.objectContaining({ webhookId: 'wh-408', classification: 'retryable', success: false }),
+    ]);
+    expect(webhookRepo.logAttempt).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        webhookId: 'wh-429',
+        statusCode: 429,
+        classification: 'retryable',
+        nextRetryAt: 1710000082222,
+      })
+    );
+    expect(webhookRepo.logAttempt).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        webhookId: 'wh-408',
+        statusCode: 408,
+        classification: 'retryable',
+        nextRetryAt: 1710000082222,
+      })
+    );
+  });
+
+  it('does not fall back to N+1 per-endpoint queries when getDeliveryStates returns a batch map', async () => {
+    const webhookRepo = createWebhookRepoStub({
+      listActiveByEvent: vi.fn(async () => [
+        {
+          id: 'wh-first-try',
+          url: 'https://example.com/first',
+          events: ['purchase_receipt_recorded'],
+          secret: null,
+          headers: {},
+          enabled: true,
+        },
+        {
+          id: 'wh-prior-fail',
+          url: 'https://example.com/second',
+          events: ['purchase_receipt_recorded'],
+          secret: null,
+          headers: {},
+          enabled: true,
+        },
+      ]),
+      getDeliveryStates: vi.fn(
+        async () =>
+          new Map([
+            [
+              'evt-n1:wh-prior-fail:v1',
+              { deliveryKey: 'evt-n1:wh-prior-fail:v1', hasSuccess: false, latestAttemptNumber: 2 },
+            ],
+          ])
+      ),
+    });
+    const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }));
+    const service = new WebhookDeliveryService(
+      {},
+      {
+        webhookRepo,
+        fetch: fetchMock,
+        signPayload: vi.fn(async () => 'sig-1'),
+        now: () => 1710000022222,
+      }
+    );
+
+    const result = await service.deliverDomainEvent({
+      event_id: 'evt-n1',
+      event_type: 'purchase_receipt_recorded',
+      aggregate_type: 'purchase_receipt',
+      aggregate_id: 'receipt-n1',
+      payload_json: '{}',
+    });
+
+    expect(webhookRepo.getDeliveryStates).toHaveBeenCalledTimes(1);
+    expect(webhookRepo.hasSuccessfulDelivery).not.toHaveBeenCalled();
+    expect(webhookRepo.getLatestAttempt).not.toHaveBeenCalled();
+    expect(result.deliveries).toEqual([
+      expect.objectContaining({ webhookId: 'wh-first-try', attemptNumber: 1, success: true }),
+      expect.objectContaining({ webhookId: 'wh-prior-fail', attemptNumber: 3, success: true }),
+    ]);
   });
 
   it('allows loopback webhook URLs in development and test environments', async () => {

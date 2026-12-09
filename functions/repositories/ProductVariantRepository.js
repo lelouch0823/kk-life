@@ -5,7 +5,10 @@ import { hasChanges } from '../api/utils/result.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { buildVariantDisplayName } from '../lib/utils/variant-meta.js';
-import { D1_MAX_IN_CLAUSE_SIZE } from '../api/utils/constants.js';
+
+// D1 单条 SQL 绑定参数硬上限为 100；含固定参数（如 timestamp + productId）的 IN 查询
+// 统一按 90 分块，确保总绑定参数 <= 92 < 100
+const SAFE_D1_IN_CHUNK_SIZE = 90;
 const normalizeAlertThreshold = (value, fallback = 10) => {
     const numeric = Number(value);
     return Number.isFinite(numeric) ? numeric : fallback;
@@ -174,7 +177,7 @@ export class ProductVariantRepository {
         const rowsByProductId = new Map();
         if (normalizedIds.length === 0)
             return rowsByProductId;
-        for (const idChunk of chunkArray(normalizedIds, D1_MAX_IN_CLAUSE_SIZE)) {
+        for (const idChunk of chunkArray(normalizedIds, SAFE_D1_IN_CHUNK_SIZE)) {
             const placeholders = idChunk.map(() => '?').join(',');
             const result = await this.db.prepare(`
                 SELECT pv.*, ${VARIANT_INVENTORY_SELECT}
@@ -499,7 +502,7 @@ export class ProductVariantRepository {
         archivedCount = idsToArchive.length;
         if (idsToArchive.length > 0) {
             const archiveStatements = [];
-            for (const archiveIdChunk of chunkArray(idsToArchive, D1_MAX_IN_CLAUSE_SIZE)) {
+            for (const archiveIdChunk of chunkArray(idsToArchive, SAFE_D1_IN_CHUNK_SIZE)) {
                 const placeholders = archiveIdChunk.map(() => '?').join(',');
                 archiveStatements.push(this.db.prepare(`UPDATE product_variants
                          SET status = 'archived', updated_at = ?

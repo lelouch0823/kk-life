@@ -73,4 +73,22 @@ describe('D1ActionSessionStore', () => {
     expect(db.prepare).toHaveBeenCalledWith(expect.stringContaining('CASE WHEN'));
     expect(statement.run).toHaveBeenCalled();
   });
+
+  it('atomically claims awaiting_confirmation sessions for submission via CAS', async () => {
+    const { db, statement } = createDbMock();
+    const store = new D1ActionSessionStore(db);
+
+    const firstClaim = await store.claimForSubmission('act-cas-1');
+    expect(firstClaim).toBe(true);
+    expect(db.prepare).toHaveBeenCalledWith(
+      expect.stringContaining("status = 'submitting'")
+    );
+    expect(db.prepare).toHaveBeenCalledWith(
+      expect.stringContaining("AND status = 'awaiting_confirmation'")
+    );
+
+    statement.run.mockResolvedValueOnce({ success: true, meta: { changes: 0 } });
+    const secondClaim = await store.claimForSubmission('act-cas-1');
+    expect(secondClaim).toBe(false);
+  });
 });

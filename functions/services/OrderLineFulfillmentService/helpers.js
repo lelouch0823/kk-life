@@ -51,7 +51,13 @@ export function normalizeLedgerNote(value) {
   return String(value || '').trim();
 }
 
-export function buildGuardedLineProjectionStatement(db, line, nextLineState, timestamp) {
+export function buildGuardedLineProjectionStatement(
+  db,
+  line,
+  nextLineState,
+  timestamp,
+  { allowTerminalOrder = false } = {}
+) {
   return buildOrderLineProjectionStatement(
     db,
     {
@@ -65,7 +71,11 @@ export function buildGuardedLineProjectionStatement(db, line, nextLineState, tim
       order_id: line.order_id,
     },
     timestamp,
-    { guardProjectionState: true, guardActiveOrder: true }
+    {
+      guardProjectionState: true,
+      guardActiveOrder: !allowTerminalOrder,
+      guardUnarchivedOrder: allowTerminalOrder,
+    }
   );
 }
 

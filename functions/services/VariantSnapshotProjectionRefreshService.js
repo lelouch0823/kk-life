@@ -1,4 +1,8 @@
 import { inClause } from '../api/utils/sql.js';
+import { chunkArray } from '../lib/db/batch.js';
+
+// INSERT 语句除 IN (...) 外额外绑定 1 个 timestamp 参数，单块控制在 90 以内保证总绑定参数 <= 91 < D1 100 上限
+const VARIANT_SNAPSHOT_CHUNK_SIZE = 90;
 
 function buildProjectionInsertSql(filterSql = '') {
   return `
@@ -61,15 +65,17 @@ export class VariantSnapshotProjectionRefreshService {
     }
 
     const timestamp = this.now();
-    const placeholders = inClause(normalizedIds);
-    await this.db.batch([
-      this.db
-        .prepare(`DELETE FROM variant_snapshot_projection WHERE variant_id IN ${placeholders}`)
-        .bind(...normalizedIds),
-      this.db
-        .prepare(buildProjectionInsertSql(` AND ol.variant_id IN ${placeholders}`))
-        .bind(timestamp, ...normalizedIds),
-    ]);
+    for (const chunk of chunkArray(normalizedIds, VARIANT_SNAPSHOT_CHUNK_SIZE)) {
+      const placeholders = inClause(chunk);
+      await this.db.batch([
+        this.db
+          .prepare(`DELETE FROM variant_snapshot_projection WHERE variant_id IN ${placeholders}`)
+          .bind(...chunk),
+        this.db
+          .prepare(buildProjectionInsertSql(` AND ol.variant_id IN ${placeholders}`))
+          .bind(timestamp, ...chunk),
+      ]);
+    }
 
     return normalizedIds;
   }

@@ -15,9 +15,24 @@ import { generateId, now } from '../api/utils/id.js';
 import { parseJsonObject } from '../api/utils/json.js';
 import { executeBatchChunks } from '../lib/db/batch.js';
 import { isMissingColumnError, isUniqueConstraintError } from '../lib/db/errors.js';
+
+const ALLOWED_SCHEMA_COLUMNS = new Set([
+    'receiver',
+    'salesperson_id',
+    'order_id',
+    'source_consumer',
+    'source_event_id',
+    'dedupe_key',
+]);
+
 export class NotificationRepository {
     db;
     columnExistsCache = new Map();
+    static clearSchemaColumnCache() {
+        if (NotificationRepository._schemaColumnCache) {
+            NotificationRepository._schemaColumnCache.clear();
+        }
+    }
     /**
      * 构造函数
      * @param db Cloudflare D1 数据库实例 (env.DB)
@@ -215,6 +230,7 @@ export class NotificationRepository {
         catch (error) {
             if (!isMissingColumnError(error, ['receiver'])) {
                 console.warn('[NotificationRepository] listForAdmin column check failed:', error?.message);
+                throw error;
             }
             if (unreadOnly) {
                 sql += ` WHERE is_read = 0`;
@@ -308,6 +324,7 @@ export class NotificationRepository {
         catch (error) {
             if (!isMissingColumnError(error, ['receiver'])) {
                 console.warn('[NotificationRepository] _getLatestNotificationId check failed:', error?.message);
+                throw error;
             }
         }
         sql += ` ORDER BY created_at DESC LIMIT 1`;
@@ -319,6 +336,9 @@ export class NotificationRepository {
      * @private
      */
     async _checkColumnExists(columnName) {
+        if (!ALLOWED_SCHEMA_COLUMNS.has(columnName)) {
+            throw new Error(`Unsupported notifications column check: ${columnName}`);
+        }
         // P-M6：schema 探测结果提升为模块级缓存——每次请求 new repo 实例，
         // 实例级缓存等于每请求一次探测查询；schema 在运行期不变
         if (!NotificationRepository._schemaColumnCache) {
@@ -339,12 +359,15 @@ export class NotificationRepository {
             return true;
         }
         catch (error) {
-            if (!isMissingColumnError(error, [columnName])) {
-                console.warn('[NotificationRepository] _checkColumnExists unexpected error:', error?.message);
+            // 仅对明确“列不存在”语义缓存 false；D1 超时/网络抖动等瞬态异常绝不写入缓存，
+            // 避免单次抖动导致整个 Worker isolate 永久降级
+            if (isMissingColumnError(error, [columnName])) {
+                this.columnExistsCache.set(columnName, false);
+                NotificationRepository._schemaColumnCache.set(columnName, false);
+                return false;
             }
-            this.columnExistsCache.set(columnName, false);
-            NotificationRepository._schemaColumnCache.set(columnName, false);
-            return false;
+            console.warn('[NotificationRepository] _checkColumnExists unexpected error:', error?.message);
+            throw error;
         }
     }
     /**

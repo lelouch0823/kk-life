@@ -74,4 +74,21 @@ describe('order-line-shared', () => {
     expect(prepare).toHaveBeenCalledWith(expect.stringContaining('UPDATE order_lines'));
     expect(bind).toHaveBeenCalledWith(8, 8, 8, 5, 1, 0, 'ready', 123, 'line-1', 'order-1');
   });
+
+  it('excludes void and rejected orders when guardActiveOrder is enabled', () => {
+    const bind = vi.fn(() => ({ sql: 'bound' }));
+    const prepare = vi.fn(() => ({ bind }));
+
+    buildOrderLineProjectionStatement(
+      { prepare },
+      { id: 'line-1', order_id: 'order-1', display_status: 'ready' },
+      { id: 'line-1', order_id: 'order-1' },
+      123,
+      { guardActiveOrder: true }
+    );
+
+    const sql = prepare.mock.calls[0][0];
+    expect(sql).toContain('o.archived_at IS NULL');
+    expect(sql).toContain("o.status NOT IN ('void', 'rejected')");
+  });
 });

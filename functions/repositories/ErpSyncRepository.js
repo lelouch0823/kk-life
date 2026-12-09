@@ -23,7 +23,7 @@ export class ErpSyncRepository {
     const { results } = await this.db
       .prepare('SELECT * FROM erp_connections ORDER BY created_at DESC')
       .all();
-    return (results || []).map((row) => this._rowToConnection(row));
+    return (results || []).map((row) => this._rowToConnection(row, { includeSecrets: false }));
   }
 
   async getConnectionById(id) {
@@ -31,7 +31,21 @@ export class ErpSyncRepository {
       .prepare('SELECT * FROM erp_connections WHERE id = ?')
       .bind(id)
       .first();
-    return row ? this._rowToConnection(row) : null;
+    return row ? this._rowToConnection(row, { includeSecrets: false }) : null;
+  }
+
+  /**
+   * 内部专用：读取含完整敏感凭据与 webhook_secret 的连接配置
+   * 仅限 ErpSyncService 出站认证与 webhook 验签调用，严禁直接返回至 HTTP 响应
+   * @param {string} id
+   * @returns {Promise<Object|null>}
+   */
+  async getConnectionByIdWithSecrets(id) {
+    const row = await this.db
+      .prepare('SELECT * FROM erp_connections WHERE id = ?')
+      .bind(id)
+      .first();
+    return row ? this._rowToConnection(row, { includeSecrets: true }) : null;
   }
 
   async createConnection({
@@ -306,16 +320,23 @@ export class ErpSyncRepository {
   // 内部映射
   // ============================================
 
-  _rowToConnection(row) {
+  _rowToConnection(row, { includeSecrets = false } = {}) {
     if (!row) return null;
+    const rawCredentials = parseJsonObject(row.credentials, {});
+    const rawConfig = parseJsonObject(row.config, {});
+    const rawWebhookSecret = rawConfig?.webhook_secret ?? rawConfig?.webhookSecret;
+    const hasWebhookSecret = Boolean(
+      typeof rawWebhookSecret === 'string' ? rawWebhookSecret.trim() : rawWebhookSecret
+    );
     return {
       id: row.id,
       name: row.name,
       adapterType: row.adapter_type,
       baseUrl: row.base_url,
       authType: row.auth_type,
-      credentials: this._maskCredentials(parseJsonObject(row.credentials, {})),
-      config: parseJsonObject(row.config, {}),
+      credentials: includeSecrets ? rawCredentials : this._maskCredentials(rawCredentials),
+      config: includeSecrets ? rawConfig : this._sanitizeConfig(rawConfig),
+      hasWebhookSecret,
       syncDirection: row.sync_direction,
       enabled: Boolean(row.enabled),
       lastSyncAt: row.last_sync_at || null,
@@ -326,6 +347,19 @@ export class ErpSyncRepository {
       updatedBy: row.updated_by || null,
       updatedAt: row.updated_at,
     };
+  }
+
+  /**
+   * 脱敏配置对象中的 webhook_secret，防止只读响应回显明文密钥
+   * @param {Object} config
+   * @returns {Object}
+   */
+  _sanitizeConfig(config) {
+    if (!config || typeof config !== 'object') return config;
+    const sanitized = { ...config };
+    delete sanitized.webhook_secret;
+    delete sanitized.webhookSecret;
+    return sanitized;
   }
 
   /**

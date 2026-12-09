@@ -4,10 +4,30 @@ import { zValidator } from '@hono/zod-validator';
 import { BadRequestError, NotFoundError } from '../../errors.js';
 import { SettingsRepository } from '../../../../repositories/SettingsRepository.js';
 import { requirePermission } from '../../middleware/auth.js';
-import { withCache } from '../../middleware/cache.js';
+import { withCache, scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
 import { parseBooleanFlag } from '../../../../ai/config-schema.js';
 
 const CATEGORY = 'featureFlags';
+const FLAG_STORAGE_PREFIX = 'feature_flag:';
+
+function toFlagStorageKey(key) {
+  const normalized = String(key || '').trim();
+  return normalized.startsWith(FLAG_STORAGE_PREFIX)
+    ? normalized
+    : `${FLAG_STORAGE_PREFIX}${normalized}`;
+}
+
+function fromFlagStorageKey(storageKey) {
+  const normalized = String(storageKey || '').trim();
+  return normalized.startsWith(FLAG_STORAGE_PREFIX)
+    ? normalized.slice(FLAG_STORAGE_PREFIX.length)
+    : normalized;
+}
+
+function scheduleFeatureFlagsCacheInvalidation(c) {
+  const origin = new URL(c.req.url).origin;
+  scheduleCacheScopeInvalidation(c, [`${origin}/api/manage/feature-flags`]);
+}
 
 const app = new Hono();
 app.use('*', requirePermission('admin:full'));
@@ -52,13 +72,21 @@ app.get('/', withCache(30), async (c) => {
   const grouped = await repo.getAllGrouped();
   const flagsRaw = grouped?.[CATEGORY] || {};
 
-  const flags = Object.entries(flagsRaw).map(([key, value]) => ({
-    key,
-    enabled: parseBooleanFlag(value),
-    description: null,
-  }));
+  // 优先展示带 feature_flag: 前缀的规范键，同时兼容读取历史未加前缀的开关
+  const flagMap = new Map();
+  for (const [rawKey, value] of Object.entries(flagsRaw)) {
+    const publicKey = fromFlagStorageKey(rawKey);
+    const isPrefixed = rawKey.startsWith(FLAG_STORAGE_PREFIX);
+    if (!flagMap.has(publicKey) || isPrefixed) {
+      flagMap.set(publicKey, {
+        key: publicKey,
+        enabled: parseBooleanFlag(value),
+        description: null,
+      });
+    }
+  }
 
-  return c.json({ success: true, data: flags });
+  return c.json({ success: true, data: [...flagMap.values()] });
 });
 
 // 更新单个功能开关
@@ -68,6 +96,7 @@ app.patch('/:key', zValidator('json', UpdateFlagSchema), async (c) => {
     throw new BadRequestError('无效的 key 格式');
   }
   const key = keyParse.data.key;
+  const storageKey = toFlagStorageKey(key);
   const { enabled, description } = c.req.valid('json');
 
   if (enabled === undefined && description === undefined) {
@@ -82,18 +111,20 @@ app.patch('/:key', zValidator('json', UpdateFlagSchema), async (c) => {
     value = String(Boolean(enabled));
   } else {
     const grouped = await repo.getAllGrouped();
-    const current = grouped?.[CATEGORY]?.[key];
+    const categoryEntries = grouped?.[CATEGORY] || {};
+    const current = categoryEntries[storageKey] ?? categoryEntries[key];
     if (current === undefined) {
       throw new NotFoundError(`功能开关 "${key}" 不存在`);
     }
     value = current;
   }
 
-  await repo.upsert(key, {
+  await repo.upsert(storageKey, {
     value,
     category: CATEGORY,
     description: description ?? null,
   });
+  scheduleFeatureFlagsCacheInvalidation(c);
 
   return c.json({
     success: true,
@@ -107,13 +138,14 @@ app.post('/', zValidator('json', BatchCreateFlagsSchema), async (c) => {
 
   const repo = new SettingsRepository(c.env.DB);
   const settings = flags.map((f) => ({
-    key: f.key,
+    key: toFlagStorageKey(f.key),
     value: String(Boolean(f.enabled)),
     category: CATEGORY,
     description: f.description || null,
   }));
 
   await repo.batchUpsert(settings);
+  scheduleFeatureFlagsCacheInvalidation(c);
 
   return c.json({
     success: true,

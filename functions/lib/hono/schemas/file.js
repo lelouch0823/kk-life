@@ -12,7 +12,13 @@ export const CreateFileSchema = z.object({
   description: z.string().max(500).optional(),
 });
 
-export const UpdateFileSchema = CreateFileSchema.partial();
+export const UpdateFileSchema = z.object({
+  name: z.string().min(1, MSG.FILE.NAME_REQUIRED).max(255, MSG.FILE.NAME_TOO_LONG).optional(),
+  folderId: z.string().optional().nullable(),
+  isPublic: z.boolean().optional(),
+  tags: z.array(z.string().max(50)).max(10).optional(),
+  description: z.string().max(500).optional(),
+});
 
 export const FileQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

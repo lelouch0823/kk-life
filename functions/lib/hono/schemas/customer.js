@@ -15,8 +15,16 @@ export const CreateCustomerSchema = z.object({
   remark: z.string().max(2000).optional().default(''),
 });
 
-/** 更新客户 */
-export const UpdateCustomerSchema = CreateCustomerSchema.partial();
+/** 更新客户（不继承 CreateCustomerSchema 的 .default()，防止部分更新覆盖未传字段） */
+export const UpdateCustomerSchema = z.object({
+  name: z.string().min(1, MSG.COMMON.REQUIRED).max(100).optional(),
+  phone: z.string().max(30).optional(),
+  company: z.string().max(200).optional(),
+  email: z.string().email().max(200).optional().or(z.literal('')),
+  address: z.string().max(500).optional(),
+  tags: z.array(z.string()).optional(),
+  remark: z.string().max(2000).optional(),
+});
 
 /** 批量添加标签 */
 export const BatchTagsSchema = z

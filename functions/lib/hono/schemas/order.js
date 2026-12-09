@@ -70,7 +70,7 @@ export const BatchCreateOrderSchema = z
 // 更新订单（管理端 PATCH /:id）
 export const UpdateAdminOrderSchema = z
   .object({
-    updates: z.record(z.unknown()).optional(),
+    updates: z.record(z.string(), z.unknown()).optional(),
     reason: z.string().max(500).optional(),
     fileIds: z.array(z.string()).max(50).optional(),
     productId: z.string().nullable().optional(),

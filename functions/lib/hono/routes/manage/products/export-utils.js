@@ -212,163 +212,154 @@ export const buildCsvContent = (rows = [], columns = EXPORT_COLUMNS) => {
         .join('\n');
     return `\ufeff${header}\n${body}`;
 };
-const getGroupMerges = (columns, row = 0) => {
-    const merges = [];
+const buildGroupHeaderRow = (columns, style) => {
+    const row = new Array(columns.length).fill(null);
     let start = 0;
     while (start < columns.length) {
         const group = columns[start].group;
         let end = start;
         while (end + 1 < columns.length && columns[end + 1].group === group) {
-            end++;
+            end += 1;
         }
-        if (end > start) {
-            merges.push({ s: { r: row, c: start }, e: { r: row, c: end } });
-        }
+        const span = end - start + 1;
+        row[start] = {
+            value: group,
+            type: String,
+            ...style,
+            ...(span > 1 ? { columnSpan: span } : {}),
+        };
         start = end + 1;
     }
-    return merges;
+    return row;
 };
-const colToExcelName = (index) => {
-    let n = index + 1;
-    let name = '';
-    while (n > 0) {
-        const rem = (n - 1) % 26;
-        name = String.fromCharCode(65 + rem) + name;
-        n = Math.floor((n - 1) / 26);
-    }
-    return name;
-};
-let _xlsx = null;
-async function getXLSX() {
-    if (!_xlsx)
-        _xlsx = await import('xlsx-js-style');
-    return _xlsx;
-}
 export const buildExcelWorkbook = async (rows = [], columns = EXPORT_COLUMNS, meta = {}) => {
-    const XLSX = await getXLSX();
     const generatedAt = meta.generatedAt || new Date().toISOString();
     const scopeLabel = meta.scopeLabel || 'All products';
     const filtersLabel = meta.filtersLabel || '-';
-    const reportTitle = [`Product Variant Export Report (${rows.length} rows)`];
-    const reportMeta = [`Generated At: ${generatedAt} | Scope: ${scopeLabel} | Filters: ${filtersLabel}`];
-    const groupHeader = columns.map((col) => col.group);
-    const fieldHeader = columns.map((col) => col.label);
-    const dataRows = rows.map((row) => columns.map((col) => row[col.key]));
-    const sheetData = [reportTitle, reportMeta, groupHeader, fieldHeader, ...dataRows];
-    const ws = XLSX.utils.aoa_to_sheet(sheetData);
-    ws['!merges'] = [
-        { s: { r: 0, c: 0 }, e: { r: 0, c: columns.length - 1 } },
-        { s: { r: 1, c: 0 }, e: { r: 1, c: columns.length - 1 } },
-        ...getGroupMerges(columns, 2),
-    ];
-    ws['!cols'] = columns.map((col) => ({ wch: col.width || 14 }));
-    ws['!autofilter'] = { ref: `A4:${colToExcelName(columns.length - 1)}4` };
-    ws['!freeze'] = { xSplit: 0, ySplit: 4, topLeftCell: 'A5', activePane: 'bottomLeft', state: 'frozen' };
+    const colCount = Math.max(columns.length, 1);
+
     const titleStyle = {
-        font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 14 },
-        fill: { fgColor: { rgb: '0F172A' } },
-        alignment: { horizontal: 'left', vertical: 'center' },
+        fontWeight: 'bold',
+        textColor: '#FFFFFF',
+        fontSize: 14,
+        backgroundColor: '#0F172A',
+        align: 'left',
+        alignVertical: 'center',
     };
     const metaStyle = {
-        font: { color: { rgb: '334155' }, sz: 10 },
-        fill: { fgColor: { rgb: 'E2E8F0' } },
-        alignment: { horizontal: 'left', vertical: 'center' },
+        textColor: '#334155',
+        fontSize: 10,
+        backgroundColor: '#E2E8F0',
+        align: 'left',
+        alignVertical: 'center',
     };
     const groupHeaderStyle = {
-        font: { bold: true, color: { rgb: 'FFFFFF' } },
-        fill: { fgColor: { rgb: '1E40AF' } },
-        alignment: { horizontal: 'center', vertical: 'center' },
-        border: {
-            top: { style: 'thin', color: { rgb: 'CBD5E1' } },
-            bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
-            left: { style: 'thin', color: { rgb: 'CBD5E1' } },
-            right: { style: 'thin', color: { rgb: 'CBD5E1' } },
-        },
+        fontWeight: 'bold',
+        textColor: '#FFFFFF',
+        backgroundColor: '#1E40AF',
+        align: 'center',
+        alignVertical: 'center',
+        borderColor: '#CBD5E1',
+        borderStyle: 'thin',
     };
     const fieldHeaderStyle = {
-        font: { bold: true, color: { rgb: '1E3A8A' } },
-        fill: { fgColor: { rgb: 'E2E8F0' } },
-        alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
-        border: {
-            top: { style: 'thin', color: { rgb: 'CBD5E1' } },
-            bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
-            left: { style: 'thin', color: { rgb: 'CBD5E1' } },
-            right: { style: 'thin', color: { rgb: 'CBD5E1' } },
-        },
+        fontWeight: 'bold',
+        textColor: '#1E3A8A',
+        backgroundColor: '#E2E8F0',
+        align: 'center',
+        alignVertical: 'center',
+        wrap: true,
+        borderColor: '#CBD5E1',
+        borderStyle: 'thin',
     };
     const baseDataStyle = {
-        alignment: { vertical: 'center' },
-        border: {
-            top: { style: 'thin', color: { rgb: 'E2E8F0' } },
-            bottom: { style: 'thin', color: { rgb: 'E2E8F0' } },
-            left: { style: 'thin', color: { rgb: 'E2E8F0' } },
-            right: { style: 'thin', color: { rgb: 'E2E8F0' } },
-        },
+        alignVertical: 'center',
+        borderColor: '#E2E8F0',
+        borderStyle: 'thin',
     };
     const zebraStyle = {
         ...baseDataStyle,
-        fill: { fgColor: { rgb: 'F8FAFC' } },
+        backgroundColor: '#F8FAFC',
     };
     const lowStockStyle = {
         ...baseDataStyle,
-        fill: { fgColor: { rgb: 'FEF3C7' } },
-        font: { color: { rgb: '92400E' }, bold: true },
+        backgroundColor: '#FEF3C7',
+        textColor: '#92400E',
+        fontWeight: 'bold',
     };
     const outOfStockStyle = {
         ...baseDataStyle,
-        fill: { fgColor: { rgb: 'FEE2E2' } },
-        font: { color: { rgb: '991B1B' }, bold: true },
+        backgroundColor: '#FEE2E2',
+        textColor: '#991B1B',
+        fontWeight: 'bold',
     };
-    columns.forEach((_, colIndex) => {
-        const groupCellAddress = `${colToExcelName(colIndex)}3`;
-        if (ws[groupCellAddress])
-            ws[groupCellAddress].s = groupHeaderStyle;
-        const fieldCellAddress = `${colToExcelName(colIndex)}4`;
-        if (ws[fieldCellAddress])
-            ws[fieldCellAddress].s = fieldHeaderStyle;
-    });
-    if (ws.A1)
-        ws.A1.s = titleStyle;
-    if (ws.A2)
-        ws.A2.s = metaStyle;
+
+    const titleRow = new Array(colCount).fill(null);
+    titleRow[0] = {
+        value: `Product Variant Export Report (${rows.length} rows)`,
+        type: String,
+        ...titleStyle,
+        ...(colCount > 1 ? { columnSpan: colCount } : {}),
+    };
+
+    const metaRow = new Array(colCount).fill(null);
+    metaRow[0] = {
+        value: `Generated At: ${generatedAt} | Scope: ${scopeLabel} | Filters: ${filtersLabel}`,
+        type: String,
+        ...metaStyle,
+        ...(colCount > 1 ? { columnSpan: colCount } : {}),
+    };
+
+    const groupHeaderRow = buildGroupHeaderRow(columns, groupHeaderStyle);
+    const fieldHeaderRow = columns.map((col) => ({
+        value: col.label,
+        type: String,
+        ...fieldHeaderStyle,
+    }));
+
     const stockFlagIndex = columns.findIndex((col) => col.key === 'stock_flag');
-    const dataStartRow = 5;
-    for (let sheetRow = dataStartRow; sheetRow <= sheetData.length; sheetRow += 1) {
-        const dataIndex = sheetRow - dataStartRow;
-        const stockFlag = rows[dataIndex]?.stock_flag || '';
+    const dataRows = rows.map((row, dataIndex) => {
+        const stockFlag = row?.stock_flag || '';
         const evenRow = dataIndex % 2 === 1;
-        for (let colIndex = 0; colIndex < columns.length; colIndex += 1) {
-            const cellAddress = `${colToExcelName(colIndex)}${sheetRow}`;
-            const cell = ws[cellAddress];
-            if (!cell)
-                continue;
+        return columns.map((col, colIndex) => {
+            let cellStyle = evenRow ? zebraStyle : baseDataStyle;
             if (stockFlag === 'OUT_OF_STOCK' && colIndex === stockFlagIndex) {
-                cell.s = outOfStockStyle;
+                cellStyle = outOfStockStyle;
+            } else if (stockFlag === 'LOW_STOCK' && colIndex === stockFlagIndex) {
+                cellStyle = lowStockStyle;
             }
-            else if (stockFlag === 'LOW_STOCK' && colIndex === stockFlagIndex) {
-                cell.s = lowStockStyle;
+
+            const rawValue = row[col.key];
+            if (col.type === 'number' && typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+                return {
+                    value: rawValue,
+                    type: Number,
+                    format: '0.00',
+                    ...cellStyle,
+                };
             }
-            else {
-                cell.s = evenRow ? zebraStyle : baseDataStyle;
-            }
-        }
-    }
-    columns.forEach((col, colIndex) => {
-        for (let rowIndex = 4; rowIndex < sheetData.length; rowIndex++) {
-            const address = `${colToExcelName(colIndex)}${rowIndex + 1}`;
-            const cell = ws[address];
-            if (!cell)
-                continue;
-            if (col.type === 'number' && typeof cell.v === 'number') {
-                cell.t = 'n';
-                cell.z = '0.00';
-            }
-            if (String(col.key).includes('_at') && cell.v) {
-                cell.t = 's';
-            }
-        }
+            return {
+                value: rawValue === null || rawValue === undefined ? '' : String(rawValue),
+                type: String,
+                ...cellStyle,
+            };
+        });
     });
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Product Variants');
-    return wb;
+
+    const sheetData = [titleRow, metaRow, groupHeaderRow, fieldHeaderRow, ...dataRows];
+    const sheetOptions = {
+        sheet: 'Product Variants',
+        columns: columns.map((col) => ({ width: col.width || 14 })),
+        stickyRowsCount: 4,
+    };
+
+    return {
+        sheetName: 'Product Variants',
+        sheetData,
+        sheetOptions,
+    };
+};
+export const exportExcelBuffer = async (workbook) => {
+    const { default: writeXlsxFile } = await import('write-excel-file/universal-single-thread');
+    return writeXlsxFile(workbook.sheetData, workbook.sheetOptions).toArrayBuffer();
 };

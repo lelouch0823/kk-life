@@ -331,4 +331,48 @@ describe('storage redundancy', () => {
     expect(await response.text()).toBe('File not found in any storage');
     expect(warnSpy).toHaveBeenCalledWith('Fallback: r2 failed for file-404:', 'network down');
   });
+
+  it('resolves with a slower healthy mirror via Promise.any when an earlier mirror rejects fast', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.getFallbackChain.mockReturnValue(['r2', 's3', 'telegram']);
+    mocks.getStorageProvider.mockImplementation((_env, providerName) => {
+      if (providerName === 'r2') {
+        return {
+          getFile: vi.fn(async () => {
+            throw new Error('primary failed');
+          }),
+        };
+      }
+      if (providerName === 's3') {
+        return {
+          getFile: vi.fn(async () => new Response('s3 error', { status: 503 })),
+        };
+      }
+      if (providerName === 'telegram') {
+        return {
+          getFile: vi.fn(
+            () =>
+              new Promise((resolve) =>
+                setTimeout(() => resolve(new Response('telegram-ok', { status: 200 })), 15)
+              )
+          ),
+        };
+      }
+      return null;
+    });
+
+    const response = await getFileWithFallback(
+      {
+        STORAGE_FALLBACK_ENABLED: 'true',
+        STORAGE_FALLBACK_TIMEOUT: '200',
+      },
+      'file-race',
+      new Request('https://example.com/file'),
+      null
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('telegram-ok');
+    warnSpy.mockRestore();
+  });
 });

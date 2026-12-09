@@ -304,6 +304,60 @@ describe('WebhookRepository', () => {
     });
   });
 
+  it('chunks getDeliveryStates queries into <= 90 bound parameters per D1 statement', async () => {
+    const keys = Array.from({ length: 205 }, (_, index) => `evt-big:wh-${index + 1}:v1`);
+    const seedLogs = [
+      {
+        id: 'whlog-first',
+        webhook_id: 'wh-1',
+        delivery_key: keys[0],
+        success: 1,
+        attempt_number: 1,
+      },
+      {
+        id: 'whlog-mid',
+        webhook_id: 'wh-95',
+        delivery_key: keys[94],
+        success: 0,
+        attempt_number: 2,
+      },
+      {
+        id: 'whlog-last',
+        webhook_id: 'wh-205',
+        delivery_key: keys[204],
+        success: 1,
+        attempt_number: 4,
+      },
+    ];
+    const db = createWebhookDbStub([], seedLogs);
+    const repo = new WebhookRepository(db);
+
+    const states = await repo.getDeliveryStates([...keys, keys[0], null, '']);
+
+    const stateStatements = db.prepare.mock.results
+      .map((entry) => entry.value)
+      .filter((stmt) => stmt.sql.includes('GROUP BY delivery_key'));
+    expect(stateStatements).toHaveLength(3);
+    expect(stateStatements.map((stmt) => stmt.params.length)).toEqual([90, 90, 25]);
+    expect(Math.max(...stateStatements.map((stmt) => stmt.params.length))).toBeLessThanOrEqual(90);
+    expect(states.size).toBe(3);
+    expect(states.get(keys[0])).toEqual({
+      deliveryKey: keys[0],
+      hasSuccess: true,
+      latestAttemptNumber: 1,
+    });
+    expect(states.get(keys[94])).toEqual({
+      deliveryKey: keys[94],
+      hasSuccess: false,
+      latestAttemptNumber: 2,
+    });
+    expect(states.get(keys[204])).toEqual({
+      deliveryKey: keys[204],
+      hasSuccess: true,
+      latestAttemptNumber: 4,
+    });
+  });
+
   it('creates and updates manage webhook configs', async () => {
     const db = createWebhookDbStub();
     const repo = new WebhookRepository(db, {

@@ -3,6 +3,9 @@ import { Hono } from 'hono';
 
 const mocks = vi.hoisted(() => ({
   generateJWT: vi.fn(),
+  verifyJWT: vi.fn(),
+  extractAdminAuthToken: vi.fn(),
+  isAdminUserContext: vi.fn(),
   verifyTurnstile: vi.fn(),
   checkAndRespondLockout: vi.fn(),
   handleLoginFailure: vi.fn(),
@@ -13,6 +16,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../../../_shared/utils.js', () => ({
   generateJWT: mocks.generateJWT,
+  verifyJWT: mocks.verifyJWT,
+  extractAdminAuthToken: mocks.extractAdminAuthToken,
+  isAdminUserContext: mocks.isAdminUserContext,
   ADMIN_AUTH_COOKIE: 'ADMIN_AUTH',
   verifyTurnstile: mocks.verifyTurnstile,
   MSG: {
@@ -99,5 +105,81 @@ describe('v1 auth login Turnstile configuration', () => {
     expect(mocks.authenticateAdminUser).not.toHaveBeenCalled();
     expect(mocks.generateJWT).not.toHaveBeenCalled();
     expect(mocks.verifyTurnstile).not.toHaveBeenCalled();
+  });
+
+  it('enforces Turnstile on POST /api/v1/auth/token in production and when secret is configured', async () => {
+    const app = createApp();
+
+    const prodMissing = await app.request(
+      'https://example.com/api/v1/auth/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'correct-password' }),
+      },
+      { ENVIRONMENT: 'production', JWT_SECRET: 'secret', DB: {} }
+    );
+    expect(prodMissing.status).toBe(503);
+    expect(mocks.authenticateAdminUser).not.toHaveBeenCalled();
+
+    const missingClientToken = await app.request(
+      'https://example.com/api/v1/auth/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'correct-password' }),
+      },
+      { TURNSTILE_SECRET_KEY: 'ts-secret', JWT_SECRET: 'secret', DB: {} }
+    );
+    expect(missingClientToken.status).toBe(400);
+    expect(mocks.authenticateAdminUser).not.toHaveBeenCalled();
+
+    const okWithTurnstile = await app.request(
+      'https://example.com/api/v1/auth/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'admin',
+          password: 'correct-password',
+          turnstileToken: 'valid-ts',
+        }),
+      },
+      { TURNSTILE_SECRET_KEY: 'ts-secret', JWT_SECRET: 'secret', DB: {} }
+    );
+    expect(okWithTurnstile.status).toBe(200);
+    expect(mocks.verifyTurnstile).toHaveBeenCalledWith('valid-ts', 'ts-secret', expect.any(Object));
+  });
+
+  it('parses user from ADMIN_AUTH cookie before clearing it on POST /logout and records logout audit', async () => {
+    mocks.extractAdminAuthToken.mockReturnValue('valid-admin-jwt');
+    mocks.verifyJWT.mockResolvedValue({
+      id: 'admin-1',
+      name: 'Administrator',
+      type: 'admin',
+      role: 'admin',
+    });
+    mocks.isAdminUserContext.mockReturnValue(true);
+
+    const app = createApp();
+    const res = await app.request(
+      'https://example.com/api/v1/auth/logout',
+      {
+        method: 'POST',
+        headers: { Cookie: 'ADMIN_AUTH=valid-admin-jwt' },
+      },
+      { JWT_SECRET: 'secret', DB: {} }
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Set-Cookie')).toContain('Max-Age=0');
+    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: 'admin.auth.logout',
+        targetId: 'admin-1',
+        target_label: 'Administrator',
+      })
+    );
   });
 });

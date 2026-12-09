@@ -2,11 +2,12 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { CreateAdminOrderSchema, BatchCreateOrderSchema } from '../../../schemas/order.js';
 import { OrderRepository } from '../../../../../repositories/OrderRepository.js';
+import { chunkArray } from '../../../../../lib/db/batch.js';
 import { CommandIdempotencyRepository } from '../../../../../repositories/CommandIdempotencyRepository.js';
 import { canTransitionOrderStatus } from '../../../../../api/utils/order-state-machine.js';
 import { DemandService } from '../../../../../services/DemandService.js';
 import { MSG, ORDER_STATUSES } from '../../../../../_shared/utils.js';
-import { BadRequestError } from '../../../errors.js';
+import { BadRequestError, ConflictError } from '../../../errors.js';
 import { assertForceStatusTransitionAllowed } from './authz-helpers.js';
 import { isInsufficientStockError, isInvalidStatusTransitionError } from './error-helpers.js';
 import {
@@ -157,6 +158,33 @@ async function reserveOrderCreateCommand(c, { requestFingerprint }) {
 
     const storedResponse = parseStoredResponse(reservation.record?.response_json);
     if (reservation.record?.status === 'failed' && storedResponse) {
+      if (typeof commandIdempotencyRepo.claimFailedCommandForResume === 'function') {
+        const claimed = await commandIdempotencyRepo.claimFailedCommandForResume(
+          reservation.record?.command_id
+        );
+        if (!claimed) {
+          const latest =
+            typeof commandIdempotencyRepo.findByCommandId === 'function'
+              ? await commandIdempotencyRepo.findByCommandId(reservation.record?.command_id)
+              : null;
+          if (latest?.status === 'committed') {
+            return {
+              replay: replayReservedCommand(
+                { existing: true, record: latest },
+                requestFingerprint,
+                {
+                  mismatchMessage: '同一个幂等键不能提交不同的订单创建请求',
+                  inFlightMessage: '当前幂等键对应的订单创建命令仍在处理中',
+                }
+              ),
+              resume: null,
+              reservation: { ...reservation, record: latest },
+              commandIdempotencyRepo,
+            };
+          }
+          throw new ConflictError('当前幂等键对应的订单创建命令仍在处理中');
+        }
+      }
       return {
         replay: null,
         resume: storedResponse,
@@ -200,29 +228,51 @@ app.post('/', zValidator('json', CreateAdminOrderSchema), async (c) => {
   }
 
   if (resume) {
-    // R4（F4）：resume 必须补放失败时未完成的需求预留同步——订单行已建但
-    // inventory_balances.reserved 的 hold 可能缺失（demand sync 在 create 之后
-    // 失败）。partialResult.demandSyncedVariants 记录了已完成部分，按订单
-    // 当前行重建 transitions 后跳过已完成的 variant 逐个补执行
-    await replayMissingDemandSyncForResume(c.env.DB, resume);
-    await completeManagedOrderCreateSideEffects(c, resume, {
-      user: c.get('user'),
-      commandId: reservation.record?.command_id,
-      correlationId: reservation.record?.command_id,
-    });
-    await publishOrderCreatedByAdmin(c, {
-      orderId: resume.id,
-      orderNo: resume.orderNo,
-      salespersonId: body.salespersonId,
-      actorName: c.get('user')?.name || 'Admin',
-      commandId: reservation.record?.command_id,
-      correlationId: reservation.record?.command_id,
-    });
+    let resumeCommitted = false;
     const responseData = sanitizeOrderCreateResponse(resume);
-    await commandIdempotencyRepo
-      .buildFinalizeStatement(reservation.record?.command_id, responseData)
-      .run();
-    return c.json({ success: true, data: responseData }, 201);
+    try {
+      // R4（F4）：resume 必须补放失败时未完成的需求预留同步——订单行已建但
+      // inventory_balances.reserved 的 hold 可能缺失（demand sync 在 create 之后
+      // 失败）。partialResult.demandSyncedVariants 记录了已完成部分，按订单
+      // 当前行重建 transitions 后跳过已完成的 variant 逐个补执行
+      await replayMissingDemandSyncForResume(c.env.DB, resume);
+      await completeManagedOrderCreateSideEffects(c, resume, {
+        user: c.get('user'),
+        commandId: reservation.record?.command_id,
+        correlationId: reservation.record?.command_id,
+      });
+      await publishOrderCreatedByAdmin(c, {
+        orderId: resume.id,
+        orderNo: resume.orderNo,
+        salespersonId: body.salespersonId,
+        actorName: c.get('user')?.name || 'Admin',
+        commandId: reservation.record?.command_id,
+        correlationId: reservation.record?.command_id,
+      });
+      const finalizeResult = await commandIdempotencyRepo
+        .buildFinalizeStatement(reservation.record?.command_id, responseData)
+        .run();
+      if (
+        finalizeResult?.meta &&
+        finalizeResult.meta.changes !== undefined &&
+        Number(finalizeResult.meta.changes) !== 1
+      ) {
+        throw new ConflictError('当前幂等键对应的订单创建命令状态已变更，请重试');
+      }
+      resumeCommitted = true;
+      return c.json({ success: true, data: responseData }, 201);
+    } catch (error) {
+      if (!resumeCommitted) {
+        try {
+          await commandIdempotencyRepo
+            .buildFinalizeStatement(reservation.record?.command_id, resume, 'failed')
+            .run();
+        } catch (finalizeError) {
+          console.error('Order create resume rollback to failed failed:', finalizeError);
+        }
+      }
+      throw error;
+    }
   }
 
   const ownsReservation = resolveReservationOwnership(reservation);
@@ -241,9 +291,16 @@ app.post('/', zValidator('json', CreateAdminOrderSchema), async (c) => {
       correlationId: reservation.record?.command_id,
     });
     const responseData = sanitizeOrderCreateResponse(result);
-    await commandIdempotencyRepo
+    const finalizeResult = await commandIdempotencyRepo
       .buildFinalizeStatement(reservation.record?.command_id, responseData)
       .run();
+    if (
+      finalizeResult?.meta &&
+      finalizeResult.meta.changes !== undefined &&
+      Number(finalizeResult.meta.changes) !== 1
+    ) {
+      throw new ConflictError('当前幂等键对应的订单创建命令状态已变更，请重试');
+    }
   } catch (error) {
     const partialResult = result || error?.partialResult || null;
     if (partialResult) {
@@ -301,12 +358,16 @@ app.post('/batch', zValidator('json', BatchCreateOrderSchema), async (c) => {
     const actionLabel = MSG.ORDER.ACTIONS?.[normalizedStatus] || normalizedStatus;
     const updateReason = reason || `${MSG.ORDER.ACTIONS.BATCH_PREFIX}${actionLabel}`;
 
-    // 1. 先查询需要通知的订单信息
-    const { results: orders } = await env.DB.prepare(
-      `SELECT id, order_no, salesperson_id, status, archived_at FROM orders WHERE id IN (${normalizedIds.map(() => '?').join(',')})`
-    )
-      .bind(...normalizedIds)
-      .all();
+    // 1. 先查询需要通知的订单信息（逐块 <= 90 防 D1 100 参数上限）
+    const orders = [];
+    for (const idChunk of chunkArray(normalizedIds, 90)) {
+      const { results = [] } = await env.DB.prepare(
+        `SELECT id, order_no, salesperson_id, status, archived_at FROM orders WHERE id IN (${idChunk.map(() => '?').join(',')})`
+      )
+        .bind(...idChunk)
+        .all();
+      orders.push(...results);
+    }
     const archivedOrder = (orders || []).find((order) => order.archived_at);
     if (archivedOrder) {
       throw new BadRequestError('订单已归档，请先恢复后再修改');
@@ -429,13 +490,21 @@ app.post('/batch', zValidator('json', BatchCreateOrderSchema), async (c) => {
           },
         }))
       );
-      c.executionCtx.waitUntil(
-        runOutboxPoller({
-          env,
-          requestUrl: c.req.url,
-          workerId: `order-batch:${normalizedIds.join(',')}:${normalizedStatus}`,
-        })
-      );
+      try {
+        c.executionCtx?.waitUntil(
+          Promise.resolve(
+            runOutboxPoller({
+              env,
+              requestUrl: c.req.url,
+              workerId: `order-batch:${normalizedIds.join(',')}:${normalizedStatus}`,
+            })
+          ).catch((pollerError) => {
+            console.error('[order-batch] outbox poller failed:', pollerError);
+          })
+        );
+      } catch {
+        // ignore missing executionCtx in non-worker environments
+      }
     }
   }
   scheduleAuditEvent(c, {

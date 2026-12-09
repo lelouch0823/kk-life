@@ -520,13 +520,21 @@ app.patch('/:id/status', zValidator('json', UpdatePurchaseOrderStatusSchema), as
   }
 
   await publisher.publish(events);
-  c.executionCtx.waitUntil(
-    runOutboxPoller({
-      env: c.env,
-      requestUrl: c.req.url,
-      workerId: `purchase_order_status_changed:${c.req.param('id')}`,
-    })
-  );
+  try {
+    c.executionCtx?.waitUntil(
+      Promise.resolve(
+        runOutboxPoller({
+          env: c.env,
+          requestUrl: c.req.url,
+          workerId: `purchase_order_status_changed:${c.req.param('id')}`,
+        })
+      ).catch((pollerError) => {
+        console.error('[purchase-order] status change outbox poller failed:', pollerError);
+      })
+    );
+  } catch {
+    // ignore missing executionCtx in non-worker environments
+  }
   scheduleAuditEvent(c, {
     domain: 'purchase-orders',
     action: 'purchase_order.status.change',

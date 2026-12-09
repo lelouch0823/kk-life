@@ -43,11 +43,18 @@ export class ErpSyncService {
     this.orderRepo = orderRepo;
   }
 
+  async _getConnectionWithSecrets(connectionId) {
+    if (typeof this.erpRepo.getConnectionByIdWithSecrets === 'function') {
+      return this.erpRepo.getConnectionByIdWithSecrets(connectionId);
+    }
+    return this.erpRepo.getConnectionById(connectionId);
+  }
+
   /**
    * 测试 ERP 连接
    */
   async testConnection(connectionId) {
-    const connection = await this.erpRepo.getConnectionById(connectionId);
+    const connection = await this._getConnectionWithSecrets(connectionId);
     if (!connection) throw new Error('连接不存在');
     const adapter = ErpAdapterFactory.create(connection);
     return adapter.testConnection();
@@ -59,7 +66,7 @@ export class ErpSyncService {
    * @param {Object} opts - { entityTypes, direction }
    */
   async syncAll(connectionId, { entityTypes = ['product', 'customer', 'order'], direction } = {}) {
-    const connection = await this.erpRepo.getConnectionById(connectionId);
+    const connection = await this._getConnectionWithSecrets(connectionId);
     if (!connection) throw new Error('连接不存在');
     if (!connection.enabled) throw new Error('连接已禁用');
     // 审查发现 3：租约依赖 this.db——缺失时给出可诊断的错误而非 undefined 崩溃
@@ -147,7 +154,7 @@ export class ErpSyncService {
       // 审查发现 7：push 前查既有映射——已同步过的实体走更新，避免每次
       // 全量同步在对端 ERP 重复创建
       const existingMapping = await this.erpRepo.getMapping(connection.id, entityType, entity.id);
-      const mappedErpId = existingMapping?.erp_id || null;
+      const mappedErpId = existingMapping?.erpId || existingMapping?.erp_id || null;
 
       const logId = await this.erpRepo.createSyncLog({
         connectionId: connection.id,
@@ -276,13 +283,16 @@ export class ErpSyncService {
    * 通过 HMAC-SHA256 签名验证请求合法性
    */
   async handleWebhook(connectionId, rawBody, signature) {
-    const connection = await this.erpRepo.getConnectionById(connectionId);
+    const connection = await this._getConnectionWithSecrets(connectionId);
     if (!connection || !connection.enabled) {
       throw createWebhookError('连接不存在或已禁用', 404);
     }
 
     // 验证 HMAC-SHA256 签名
-    const webhookSecret = connection.webhookSecret || connection.config?.webhook_secret;
+    const webhookSecret =
+      connection.webhookSecret ||
+      connection.config?.webhook_secret ||
+      connection.config?.webhookSecret;
     if (!webhookSecret) {
       throw createWebhookError('连接未配置 webhook_secret，无法验证签名', 500);
     }
@@ -309,32 +319,36 @@ export class ErpSyncService {
     // 事件键优先取 payload.event_id，缺失时用请求体哈希（同内容重发=同键）。
     // 生产装配必须注入 db（审查发现 3：旧实现静默跳过=去重失效，ERP 重发
     // 同一事件会重复落库）；缺失时告警而非无声降级。
+    let dedupeEventId = null;
     if (!this.db || typeof this.db.prepare !== 'function') {
       console.warn('[ErpSync] webhook dedupe skipped: no db handle injected');
     } else {
       const eventKey =
         String(payload.event_id || '').trim() || (await hashSecret(`${connectionId}:${rawBody}`));
+      const candidateId = crypto.randomUUID();
       const dedupeResult = await this.db
         .prepare(
           'INSERT OR IGNORE INTO erp_webhook_events (id, connection_id, event_key, created_at) VALUES (?, ?, ?, ?)'
         )
-        .bind(crypto.randomUUID(), connectionId, eventKey, Date.now())
+        .bind(candidateId, connectionId, eventKey, Date.now())
         .run();
       if (Number(dedupeResult?.meta?.changes || 0) !== 1) {
         return { duplicate: true, event_key: eventKey };
       }
+      dedupeEventId = candidateId;
     }
 
-    const logId = await this.erpRepo.createSyncLog({
-      connectionId,
-      entityType: entity_type,
-      erpId: entity_id,
-      direction: 'pull',
-      action: action || 'update',
-      requestPayload: payload,
-    });
-
+    let logId = null;
     try {
+      logId = await this.erpRepo.createSyncLog({
+        connectionId,
+        entityType: entity_type,
+        erpId: entity_id,
+        direction: 'pull',
+        action: action || 'update',
+        requestPayload: payload,
+      });
+
       if (action === 'delete') {
         const mapping = await this.erpRepo.getMappingByErpId(connection.id, entity_type, entity_id);
         if (mapping) {
@@ -359,16 +373,33 @@ export class ErpSyncService {
       }
       return { success: true };
     } catch (err) {
-      await this.erpRepo.updateSyncLog(logId, { status: 'failed', errorMessage: err.message });
+      if (logId) {
+        try {
+          await this.erpRepo.updateSyncLog(logId, { status: 'failed', errorMessage: err.message });
+        } catch (logErr) {
+          console.error('[ErpSync] Failed to update webhook sync log:', logErr);
+        }
+      }
+      // 处理失败时释放去重占位，允许 ERP 重试投递不被静默吞掉
+      if (dedupeEventId && this.db && typeof this.db.prepare === 'function') {
+        try {
+          await this.db
+            .prepare('DELETE FROM erp_webhook_events WHERE id = ?')
+            .bind(dedupeEventId)
+            .run();
+        } catch (cleanupErr) {
+          console.error('[ErpSync] Failed to release webhook dedupe record:', cleanupErr);
+        }
+      }
       throw err;
     }
   }
 
   _getPushMethod(adapter, entityType) {
     const methods = {
-      product: (e) => adapter.pushProduct(e),
-      customer: (e) => adapter.pushCustomer(e),
-      order: (e) => adapter.pushOrder(e),
+      product: (e, options) => adapter.pushProduct(e, options),
+      customer: (e, options) => adapter.pushCustomer(e, options),
+      order: (e, options) => adapter.pushOrder(e, options),
     };
     return methods[entityType];
   }
@@ -385,8 +416,11 @@ export class ErpSyncService {
       if (!this.productRepo) throw new Error('productRepo 未注入，无法同步商品');
       const entities = [];
       for (let page = 1; page <= MAX_PAGES; page += 1) {
-        const result = await this.productRepo.search({ limit, page, status: 'active' });
-        const batch = result?.data || [];
+        const result = await this.productRepo.search(
+          { limit, page, status: 'active' },
+          { includeFilters: false }
+        );
+        const batch = Array.isArray(result?.items) ? result.items : result?.data || [];
         entities.push(...batch);
         if (batch.length < limit) break;
       }

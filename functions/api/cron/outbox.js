@@ -111,9 +111,11 @@ async function processOutboxJob({
   env,
   baseUrl,
   dispatchService,
-  nowTs,
+  workerId,
+  getNow,
   state,
 }) {
+  const ownerWorkerId = job?.leased_by || workerId || null;
   try {
     const consumer = DOMAIN_OUTBOX_CONSUMERS[consumerName];
     if (typeof consumer !== 'function') {
@@ -138,10 +140,26 @@ async function processOutboxJob({
       state,
     });
 
-    await dispatchService.markPublished(job.id, nowTs);
+    const result = await dispatchService.markPublished(job.id, getNow(), ownerWorkerId);
+    if (result?.meta && Number(result.meta.changes) === 0) {
+      console.warn('[outbox] markPublished skipped due to lost lease ownership', {
+        jobId: job.id,
+        consumerName,
+        workerId: ownerWorkerId,
+      });
+      return { published: 0, failed: 0 };
+    }
     return { published: 1, failed: 0 };
   } catch (jobError) {
-    await dispatchService.markFailed(job, jobError, nowTs);
+    const result = await dispatchService.markFailed(job, jobError, getNow(), ownerWorkerId);
+    if (result?.meta && Number(result.meta.changes) === 0) {
+      console.warn('[outbox] markFailed skipped due to lost lease ownership', {
+        jobId: job.id,
+        consumerName,
+        workerId: ownerWorkerId,
+      });
+      return { published: 0, failed: 0 };
+    }
     return { published: 0, failed: 1 };
   }
 }
@@ -150,13 +168,21 @@ export async function runOutboxPoller({
   env,
   requestUrl,
   workerId = null,
-  nowTs = Date.now(),
+  nowTs = undefined,
+  now = undefined,
   jobConcurrency = undefined,
   maxRounds = undefined,
   claimBatchSize = undefined,
   minRunIntervalMs = undefined,
   force = undefined,
 }) {
+  const getNow =
+    typeof now === 'function'
+      ? now
+      : nowTs !== undefined && nowTs !== null
+        ? () => nowTs
+        : () => Date.now();
+  const startTs = getNow();
   const isRequestPathRun = workerId != null;
   const resolvedForce = force ?? false;
   const resolvedJobConcurrency =
@@ -169,10 +195,10 @@ export async function runOutboxPoller({
   const dispatchService = new DomainOutboxDispatchService(env.DB);
   const runtimeStateRepo = new OutboxRuntimeStateRepository(env.DB);
   const baseUrl = new URL(requestUrl).origin;
-  const resolvedWorkerId = workerId || `cron:${nowTs}`;
+  const resolvedWorkerId = workerId || `cron:${startTs}`;
   const lease = await runtimeStateRepo.tryAcquire({
     workerId: resolvedWorkerId,
-    nowTs,
+    nowTs: startTs,
     force: resolvedForce,
     ...(resolvedMinRunIntervalMs === undefined
       ? {}
@@ -211,13 +237,16 @@ export async function runOutboxPoller({
 
   try {
     while (rounds < resolvedMaxRounds) {
+      // 每轮刷新当前时间戳，避免长耗时轮次后复用初始 nowTs 导致后续轮次租约/退避漂移
+      const roundNowTs = getNow();
       let roundClaimedCount = 0;
 
       for (const consumerName of ACTIVE_CONSUMERS) {
+        const claimNowTs = Math.max(roundNowTs, getNow());
         const jobs = await dispatchService.claimJobs(
           consumerName,
           resolvedWorkerId,
-          nowTs,
+          claimNowTs,
           resolvedClaimBatchSize
         );
         claimedCount += jobs.length;
@@ -226,7 +255,16 @@ export async function runOutboxPoller({
         const outcomes = await runConcurrent(
           jobs,
           (job) =>
-            processOutboxJob({ consumerName, job, env, baseUrl, dispatchService, nowTs, state }),
+            processOutboxJob({
+              consumerName,
+              job,
+              env,
+              baseUrl,
+              dispatchService,
+              workerId: resolvedWorkerId,
+              getNow,
+              state,
+            }),
           resolvedJobConcurrency
         );
         const consumerPublished = outcomes.reduce(
@@ -250,22 +288,24 @@ export async function runOutboxPoller({
       rounds += 1;
     }
 
+    const finishTs = getNow();
+
     // 保留策略清理：cron 路径每次执行；请求路径按低概率执行（避免热路径 DELETE 开销）。
     // 清理是尽力而为的维护任务，失败不中断轮询主流程
     let retention = null;
     if (!isRequestPathRun || Math.random() < REQUEST_PATH_CLEANUP_PROBABILITY) {
       try {
-        retention = await runOutboxRetentionCleanup(env.DB, nowTs, env);
+        retention = await runOutboxRetentionCleanup(env.DB, finishTs, env);
       } catch (cleanupError) {
         console.error('[OutboxRetention] Cleanup failed:', cleanupError?.message || cleanupError);
       }
     }
 
-    const backlog = await dispatchService.countAvailableJobs(nowTs);
+    const backlog = await dispatchService.countAvailableJobs(finishTs);
     await runtimeStateRepo.finishLease({
       scope: lease.scope,
       leaseToken: lease.leaseToken,
-      nowTs,
+      nowTs: finishTs,
       claimed: claimedCount,
       published: publishedCount,
       failed: failedCount,
@@ -287,7 +327,7 @@ export async function runOutboxPoller({
     await runtimeStateRepo.finishLease({
       scope: lease.scope,
       leaseToken: lease.leaseToken,
-      nowTs,
+      nowTs: getNow(),
       claimed: claimedCount,
       published: publishedCount,
       failed: failedCount,

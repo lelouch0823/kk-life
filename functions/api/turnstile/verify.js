@@ -6,9 +6,19 @@ import { success, error } from '../utils/response.js';
 import { MSG } from '../utils/messages.js';
 
 const rateLimitBuckets = new Map();
+const MAX_RATE_LIMIT_BUCKETS = 5000;
+const MIN_KV_EXPIRATION_TTL_SECONDS = 60;
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_RATE_LIMIT_MAX = 20;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+
+function cleanupExpiredRateLimitBuckets(now) {
+  for (const [key, bucket] of rateLimitBuckets.entries()) {
+    if (!bucket || bucket.resetAt <= now) {
+      rateLimitBuckets.delete(key);
+    }
+  }
+}
 
 export function __resetTurnstileRateLimitForTest() {
   rateLimitBuckets.clear();
@@ -51,7 +61,7 @@ async function checkRateLimit(request, env = {}) {
       const current = Number((await env.KV.get(kvKey)) || 0);
       if (current >= maxAttempts) return false;
       await env.KV.put(kvKey, String(current + 1), {
-        expirationTtl: Math.ceil(windowMs / 1000) + 1,
+        expirationTtl: Math.max(MIN_KV_EXPIRATION_TTL_SECONDS, Math.ceil(windowMs / 1000) + 1),
       });
       return true;
     } catch (err) {
@@ -59,8 +69,21 @@ async function checkRateLimit(request, env = {}) {
     }
   }
 
+  if (rateLimitBuckets.size > 1000) {
+    cleanupExpiredRateLimitBuckets(now);
+  }
+
   const bucket = rateLimitBuckets.get(ip);
   if (!bucket || bucket.resetAt <= now) {
+    if (!bucket && rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+      cleanupExpiredRateLimitBuckets(now);
+      if (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+        const oldestIp = rateLimitBuckets.keys().next().value;
+        if (oldestIp !== undefined) {
+          rateLimitBuckets.delete(oldestIp);
+        }
+      }
+    }
     rateLimitBuckets.set(ip, { count: 1, resetAt: now + windowMs });
     return true;
   }

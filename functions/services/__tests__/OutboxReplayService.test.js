@@ -188,4 +188,91 @@ describe('OutboxReplayService', () => {
       })
     ).rejects.toThrow(/not replayable|unsupported/i);
   });
+
+  it('passes baseUrl and shared state to consumers and syncs outbox_consumer_jobs to published on success', async () => {
+    const jobUpdates = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          sql,
+          params: [],
+          bind: vi.fn((...params) => {
+            stmt.params = params;
+            return stmt;
+          }),
+          run: vi.fn(async () => ({ success: true, meta: { changes: 1 } })),
+        };
+        jobUpdates.push(stmt);
+        return stmt;
+      }),
+    };
+    const repo = createReplayRepoStub({
+      findEventsByScope: vi.fn(async () => [
+        {
+          id: 'evt-replay-1',
+          event_type: 'purchase_receipt_recorded',
+          payload_json: '{"purchase_order_id":"po-1"}',
+        },
+      ]),
+    });
+    const consumers = {
+      cache: vi.fn(async () => ({})),
+    };
+    const service = new OutboxReplayService(db, {
+      env: { ENVIRONMENT: 'production' },
+      baseUrl: 'https://kk.example.com/api/manage/audit-replay/execute',
+      now: () => 1710000099999,
+      outboxReplayRepo: repo,
+      consumers,
+      eventCatalog: {
+        purchase_receipt_recorded: { consumers: ['cache'] },
+      },
+      auditRecorder: vi.fn(async () => {}),
+    });
+
+    await service.executeReplay({
+      scopeType: 'event',
+      scopeId: 'evt-replay-1',
+      consumerName: 'cache',
+      requestedBy: 'admin-1',
+    });
+
+    expect(consumers.cache).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseUrl: 'https://kk.example.com',
+        state: expect.objectContaining({
+          refreshedReadModels: expect.any(Set),
+          invalidatedScopes: expect.any(Set),
+        }),
+      })
+    );
+    expect(jobUpdates).toHaveLength(1);
+    expect(jobUpdates[0].sql).toContain('UPDATE outbox_consumer_jobs');
+    expect(jobUpdates[0].sql).toContain("SET status = 'published'");
+    expect(jobUpdates[0].params).toEqual([
+      1710000099999,
+      1710000099999,
+      'evt-replay-1',
+      'cache',
+    ]);
+
+    // Option-level baseUrl overrides constructor baseUrl; failure does not mark job published
+    consumers.cache.mockRejectedValueOnce(new Error('replay failed'));
+    await expect(
+      service.executeReplay({
+        scopeType: 'event',
+        scopeId: 'evt-replay-1',
+        consumerName: 'cache',
+        requestedBy: 'admin-1',
+        baseUrl: 'https://override.example.com/path',
+      })
+    ).rejects.toThrow('replay failed');
+
+    expect(consumers.cache).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        baseUrl: 'https://override.example.com',
+      })
+    );
+    expect(jobUpdates).toHaveLength(1);
+  });
 });

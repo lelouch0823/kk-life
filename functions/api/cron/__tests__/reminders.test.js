@@ -152,4 +152,48 @@ describe('cron reminders outbox publishing', () => {
     expect(response.status).toBe(200);
     expect(mocks.findApproachingDeadline).toHaveBeenCalledTimes(1);
   });
+
+  it('chunks > 90 idempotency keys across independent D1 queries to stay below 100 bind params', async () => {
+    const stalePending = Array.from({ length: 150 }, (_, index) => ({
+      id: `order-${index + 1}`,
+      order_no: `SO-${index + 1}`,
+    }));
+    mocks.findStalePending.mockResolvedValue(stalePending);
+    mocks.findApproachingDeadline.mockResolvedValue([]);
+
+    const bindCalls = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        if (!sql.includes('FROM domain_outbox')) {
+          throw new Error(`Unexpected SQL: ${sql}`);
+        }
+        return {
+          bind: vi.fn((...params) => {
+            bindCalls.push(params);
+            return {
+              all: vi.fn(async () => ({
+                // 模拟每个分块内命中首条已存在的幂等键
+                results: params.length > 0 ? [{ idempotency_key: params[0] }] : [],
+              })),
+            };
+          }),
+        };
+      }),
+    };
+
+    const response = await onRequest({
+      env: { DB: db, CRON_SECRET: 'secret' },
+      request: new Request('https://kk.example.com/api/cron/reminders', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer secret' },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(bindCalls.map((params) => params.length)).toEqual([90, 60]);
+    expect(Math.max(...bindCalls.map((params) => params.length))).toBeLessThanOrEqual(90);
+
+    expect(mocks.publish).toHaveBeenCalledTimes(1);
+    expect(mocks.publish.mock.calls[0][0]).toHaveLength(148);
+  });
 });

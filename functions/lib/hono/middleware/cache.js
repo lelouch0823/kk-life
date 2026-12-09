@@ -54,6 +54,17 @@ async function getActorDigest(c) {
   return hex.substring(0, 16);
 }
 
+function scheduleBackgroundTask(c, promise) {
+  const guarded = Promise.resolve(promise).catch((err) => {
+    console.error('[Cache] Background cache put failed:', err);
+  });
+  try {
+    c?.executionCtx?.waitUntil(guarded);
+  } catch {
+    // 非 Workers 环境或测试上下文缺失 executionCtx 时安全降级
+  }
+}
+
 export function withCache(ttlSeconds = 60, options = {}) {
   const { etagMode = 'off', condition = () => true } = options;
 
@@ -110,7 +121,7 @@ export function withCache(ttlSeconds = 60, options = {}) {
 
       // 保持原始响应对象作为最终返回值，仅克隆一份用于异步写缓存，
       // 避免在 Hono app.request() 场景下返回不可再次读取的 body。
-      c.executionCtx.waitUntil(cache.put(cacheKey, c.res.clone()));
+      scheduleBackgroundTask(c, cache.put(cacheKey, c.res.clone()));
     }
   };
 }
@@ -130,6 +141,22 @@ export async function invalidateCache(urls, env = null) {
 }
 
 /**
+ * 路由层安全缓存失效调度（封装 executionCtx try/catch 与 Promise.catch）
+ * @param {Object} c - Hono context
+ * @param {string|string[]} urls - 待失效 URL 或 URL 数组
+ */
+export function scheduleCacheScopeInvalidation(c, urls) {
+  const promise = Promise.resolve(invalidateCache(urls, c?.env)).catch((err) => {
+    console.error('[Cache] Background cache invalidation failed:', err);
+  });
+  try {
+    c?.executionCtx?.waitUntil(promise);
+  } catch {
+    // 非 Workers 上下文缺失 executionCtx 时安全降级
+  }
+}
+
+/**
  * 获取商品相关的缓存 URL 列表
  * @param {Object} c - Hono context
  * @returns {string[]}
@@ -144,38 +171,4 @@ export function getProductCacheUrls(c) {
     `${baseUrl}/api/manage/products/variants?page=1&limit=50`,
     `${baseUrl}/api/manage/products/variants?search=&page=1&limit=50`,
   ];
-}
-
-/**
- * 条件缓存中间件
- * 基于用户身份或其他条件决定是否缓存
- */
-export function conditionalCache(options = {}) {
-  const { ttl = 60, condition = () => true, varyBy = [] } = options;
-
-  return async (c, next) => {
-    if (c.req.method !== 'GET' || !condition(c)) {
-      return next();
-    }
-
-    // 构建包含 vary 参数的缓存键
-    const varyParams = varyBy.map((key) => `${key}=${c.req.query(key) || ''}`).join('&');
-    const cacheUrl = varyParams ? `${c.req.url}?_vary=${varyParams}` : c.req.url;
-
-    const cache = caches.default;
-    const cacheKey = new Request(cacheUrl);
-
-    const cached = await cache.match(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
-    await next();
-
-    if (c.res?.ok) {
-      const response = c.res.clone();
-      response.headers.set('Cache-Control', `private, max-age=${ttl}`);
-      c.executionCtx.waitUntil(cache.put(cacheKey, response));
-    }
-  };
 }

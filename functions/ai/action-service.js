@@ -19,6 +19,24 @@ import { DomainOutboxPublisher } from '../services/DomainOutboxPublisher.js';
 import { runOutboxPoller } from '../api/cron/outbox.js';
 import { scheduleProductCacheInvalidation } from '../services/_shared/cache-invalidation.js';
 import { evaluateActionPermission } from '../lib/authz/index.js';
+import { serializeLogSafe } from './log-safe-serializer.js';
+
+function safeWaitUntil(c, promise) {
+  const safePromise = Promise.resolve(promise).catch((err) => {
+    console.error(
+      '[AI Action] Background task failed:',
+      serializeLogSafe({ payload: err, maxLength: 500 }).serialized
+    );
+  });
+  try {
+    const executionCtx = c?.executionCtx;
+    if (typeof executionCtx?.waitUntil === 'function') {
+      executionCtx.waitUntil(safePromise);
+    }
+  } catch {
+    // Hono c.executionCtx 在无 ExecutionContext 场景下会抛错，安全忽略
+  }
+}
 
 function buildAIEventCommandId(prefix, sessionId) {
   const normalized = String(sessionId || '').trim();
@@ -37,7 +55,15 @@ function isDuplicateOutboxIdempotencyError(error) {
 export function detectExplicitConfirmation(text = '') {
   const normalized = String(text || '').trim();
   if (!normalized) return false;
-  return /^(确认|确定|提交|创建吧|就这样|可以创建了)$/.test(normalized);
+  return /^(确认|确认创建|确认提交|confirm)$/i.test(normalized);
+}
+
+export function detectExplicitCancellation(text = '') {
+  const normalized = String(text || '').trim();
+  if (!normalized) return false;
+  return /^(取消|撤销|放弃|算了|不要创建|取消创建|取消操作|停止创建|不用了|cancel)$/i.test(
+    normalized
+  );
 }
 
 export async function deriveContextActionSlots(context = {}, { productRepo, variantRepo }) {
@@ -109,7 +135,8 @@ export async function publishPurchaseOrderCreatedFromAI(
     }
   }
 
-  c?.executionCtx?.waitUntil?.(
+  safeWaitUntil(
+    c,
     runOutboxPoller({
       env,
       requestUrl: c?.req?.url || 'ai://action',
@@ -176,7 +203,8 @@ export async function publishOrderCreatedFromAI(
     }
   }
 
-  c?.executionCtx?.waitUntil?.(
+  safeWaitUntil(
+    c,
     runOutboxPoller({
       env,
       requestUrl: c?.req?.url || 'ai://action',
@@ -197,11 +225,12 @@ export function createActionOrchestrator({
   const variantRepo = new ProductVariantRepository(env.DB);
   const purchaseOrderRepo = new PurchaseOrderRepository(env.DB);
   const purchaseOrderService = new PurchaseOrderService(env.DB);
-  const salespersonRepo = new SalespersonRepository(env.DB, env.JWT_SECRET);
+  const salespersonRepo = new SalespersonRepository(env.DB, env.PASSWORD_PEPPER || env.JWT_SECRET);
 
   return new AIActionOrchestrator({
     sessionStore: new D1ActionSessionStore(env.DB),
     getActionAdapter,
+    slotEncryptionSecret: env.PASSWORD_PEPPER || env.JWT_SECRET || '',
     submitters: createActionSubmitters({
       customerRepo: {
         create: (payload) =>
@@ -253,6 +282,7 @@ export function createActionOrchestrator({
 export function createAIActionService(deps = {}) {
   const deriveSlots = deps.deriveContextActionSlots || deriveContextActionSlots;
   const detectConfirmation = deps.detectExplicitConfirmation || detectExplicitConfirmation;
+  const detectCancellation = deps.detectExplicitCancellation || detectExplicitCancellation;
   const createOrchestrator = deps.createActionOrchestrator || createActionOrchestrator;
   const publishPurchaseOrderCreated =
     deps.publishPurchaseOrderCreated || publishPurchaseOrderCreatedFromAI;
@@ -267,12 +297,18 @@ export function createAIActionService(deps = {}) {
     async handleTurn({ text = '', context = {}, user = null, actionContext = null } = {}) {
       const contextSlots = await deriveSlots(context, actionContext?.repos || {});
       const orchestrator = createOrchestrator(actionContext || {});
+      const sessionId =
+        String(
+          context?.actionSessionId || context?.sessionId || actionContext?.sessionId || ''
+        ).trim() || null;
       const actionResult = await orchestrator.advance({
         userId: user?.id || 'anonymous',
         user,
         text,
         slots: contextSlots,
         confirmation: detectConfirmation(text),
+        cancellation: detectCancellation(text),
+        sessionId,
       });
 
       if (!actionResult) {
@@ -285,16 +321,21 @@ export function createAIActionService(deps = {}) {
       }
 
       if (actionResult.kind === 'action_denied') {
+        const deniedPayload = {
+          ...actionResult.payload,
+          message: '当前账号没有执行该 AI 写操作的权限。',
+          successMessage: '当前账号没有执行该 AI 写操作的权限。',
+        };
         return {
           handled: true,
           actionResult: {
             kind: 'action_denied',
-            payload: {
-              ...actionResult.payload,
-              successMessage: '当前账号没有执行该 AI 写操作的权限。',
-            },
+            payload: deniedPayload,
           },
-          event: null,
+          event: {
+            type: 'action_denied',
+            data: deniedPayload,
+          },
           refreshEvent: null,
         };
       }

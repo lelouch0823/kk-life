@@ -290,4 +290,100 @@ describe('runAIStreamEngine', () => {
     // Should only call callAIStream once (initial), not for follow-up
     expect(callAIStream).toHaveBeenCalledTimes(1);
   });
+
+  it('does not extract or execute text tool calls when tools array is empty', async () => {
+    const emit = vi.fn();
+    const executeTool = vi.fn();
+    const callAIStream = vi.fn();
+
+    const result = await runAIStreamEngine({
+      initialResult: {
+        body: createReadable([
+          'data: {"choices":[{"delta":{"content":"准备查询 <tools {\\"name\\": \\"searchOrders\\", \\"arguments\\": {}}"}}]}\n\n',
+        ]),
+        model: 'model-a',
+        switched: false,
+      },
+      initialMessages: [],
+      runtimeEnv: {},
+      tools: [],
+      callAIStream,
+      emit,
+      executeTool,
+    });
+
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(callAIStream).not.toHaveBeenCalled();
+    expect(result.roundTelemetry.executedTools).toBe(0);
+  });
+
+  it('flushes trailing SSE buffer without a trailing newline including tool_calls', async () => {
+    const emit = vi.fn();
+    const executeTool = vi.fn().mockResolvedValue({ ok: true });
+    const callAIStream = vi.fn().mockResolvedValueOnce({
+      body: createReadable(['data: {"choices":[{"delta":{"content":"末尾无换行文本"}}]}']),
+      model: 'model-a',
+      switched: false,
+    });
+
+    const result = await runAIStreamEngine({
+      initialResult: {
+        body: createReadable([
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_tail","function":{"name":"searchVariants","arguments":"{}"}}]}}]}',
+        ]),
+        model: 'model-a',
+        switched: false,
+      },
+      initialMessages: [],
+      runtimeEnv: {},
+      tools: [{ type: 'function', function: { name: 'searchVariants' } }],
+      callAIStream,
+      emit,
+      executeTool,
+    });
+
+    expect(executeTool).toHaveBeenCalledWith('searchVariants', {});
+    expect(result.fullContent).toBe('末尾无换行文本');
+    expect(emit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'text_delta',
+        data: expect.objectContaining({ content: '末尾无换行文本' }),
+      })
+    );
+  });
+
+  it('preserves AbortError even if emit fails on a closed client stream', async () => {
+    const requestContext = createAIRequestContext({ userId: 'u-1', routeType: 'stream' });
+    const emit = vi.fn(async () => {
+      throw new Error('stream already closed');
+    });
+    const stream = {
+      getReader() {
+        return {
+          read: vi.fn(async () => {
+            requestContext.abort('client_disconnect');
+            throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+          }),
+          cancel: vi.fn(async () => {
+            throw new Error('reader already cancelled');
+          }),
+        };
+      },
+    };
+
+    await expect(
+      runAIStreamEngine({
+        initialResult: { body: stream, model: 'model-a', switched: false },
+        initialMessages: [],
+        runtimeEnv: {},
+        emit,
+        executeTool: vi.fn(),
+        requestContext,
+      })
+    ).rejects.toMatchObject({
+      name: 'AbortError',
+      code: 'AI_REQUEST_ABORTED',
+      reason: 'client_disconnect',
+    });
+  });
 });

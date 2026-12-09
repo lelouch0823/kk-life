@@ -18,6 +18,7 @@ export const POLICY_METADATA = {
         'folders:read',
         'folders:write',
         'folders:delete',
+        'spaces:read',
         'spaces:manage',
         'products:manage',
         'orders:manage',

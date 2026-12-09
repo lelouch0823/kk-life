@@ -1,7 +1,15 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { LoginSchema, TokenSchema } from '../../schemas/user.js';
-import { generateJWT, ADMIN_AUTH_COOKIE, verifyTurnstile, MSG } from '../../../../_shared/utils.js';
+import {
+  generateJWT,
+  verifyJWT,
+  extractAdminAuthToken,
+  isAdminUserContext,
+  ADMIN_AUTH_COOKIE,
+  verifyTurnstile,
+  MSG,
+} from '../../../../_shared/utils.js';
 import { normalizeUserContext } from '../../_shared/auth-context.js';
 import { loginRateLimitMiddleware } from '../../middleware/rateLimit.js';
 import {
@@ -45,18 +53,8 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-/**
- * POST /api/v1/auth/login - 用户登录
- */
-app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), async (c) => {
-  const { username, password, turnstileToken } = c.req.valid('json');
+async function verifyAdminTurnstileIfRequired(c, turnstileToken) {
   const { env } = c;
-
-  // 检查是否被锁定
-  const lockoutRes = await checkAndRespondLockout(c, username);
-  if (lockoutRes) return lockoutRes;
-
-  // Turnstile 验证（生产环境缺失服务端密钥时失败关闭）
   const turnstileSecret = String(env.TURNSTILE_SECRET_KEY || '').trim();
   if (isProductionEnv(env) && !turnstileSecret) {
     return c.json({ success: false, error: MSG.AUTH.VERIFY_ERROR }, 503);
@@ -73,6 +71,23 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
       return c.json({ success: false, error: MSG.AUTH.VERIFY_FAILED }, 400);
     }
   }
+  return null;
+}
+
+/**
+ * POST /api/v1/auth/login - 用户登录
+ */
+app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), async (c) => {
+  const { username, password, turnstileToken } = c.req.valid('json');
+  const { env } = c;
+
+  // 检查是否被锁定
+  const lockoutRes = await checkAndRespondLockout(c, username);
+  if (lockoutRes) return lockoutRes;
+
+  // Turnstile 验证（生产环境缺失服务端密钥时失败关闭）
+  const turnstileRes = await verifyAdminTurnstileIfRequired(c, turnstileToken);
+  if (turnstileRes) return turnstileRes;
 
   // 验证凭据
   if (!env.BASIC_USER || !env.BASIC_PASS) {
@@ -124,12 +139,16 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
  * POST /api/v1/auth/token - 生成 API Token
  */
 app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), async (c) => {
-  const { username, password, expiresIn } = c.req.valid('json');
+  const { username, password, expiresIn, turnstileToken } = c.req.valid('json');
   const { env } = c;
 
   // 检查是否被锁定
   const lockoutRes = await checkAndRespondLockout(c, username);
   if (lockoutRes) return lockoutRes;
+
+  // Turnstile 防护（与 /login 保持一致：生产缺密钥 fail-closed，配置密钥时强制校验）
+  const turnstileRes = await verifyAdminTurnstileIfRequired(c, turnstileToken);
+  if (turnstileRes) return turnstileRes;
 
   // SOTA: 使用提取的认证函数，消除重复逻辑
   const authenticatedUser = await authenticateAdminUser(env, username, password);
@@ -171,7 +190,22 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
 app.post('/logout', async (c) => {
   const isSecure = c.req.url.startsWith('https://');
   const cookie = `${ADMIN_AUTH_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${isSecure ? '; Secure' : ''}`;
-  const user = c.get('user');
+  let user = c.get('user');
+  // /logout 属于公开路由（保证过期会话也能清 Cookie），在清 Cookie 前尝试解析当前主体以记录登出审计
+  if (!user && c.env?.JWT_SECRET) {
+    const token = extractAdminAuthToken(c.req.raw, { preferBearer: true });
+    if (token) {
+      try {
+        const payload = await verifyJWT(token, c.env);
+        if (isAdminUserContext(payload)) {
+          user = payload;
+          c.set('user', user);
+        }
+      } catch {
+        // 令牌无效或已过期时仍允许清理 Cookie
+      }
+    }
+  }
   if (user) {
     scheduleAuditEvent(c, {
       domain: 'v1-auth',

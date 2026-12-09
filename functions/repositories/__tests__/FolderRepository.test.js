@@ -251,6 +251,51 @@ describe('FolderRepository', () => {
     expect(db.batch).not.toHaveBeenCalled();
   });
 
+  it('atomically deletes a trashed folder tree in one batch and returns claimed files', async () => {
+    const prepared = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = createStatement(sql);
+        prepared.push(stmt);
+        return stmt;
+      }),
+      batch: vi.fn(async () => [
+        {
+          results: [
+            { id: 'f-1', content_hash: 'h1', storage_key: 'h1' },
+            { id: 'f-2', content_hash: null, storage_key: 'fb-2' },
+          ],
+        },
+        { results: [{ id: 'folder-trash' }], meta: { changes: 1 } },
+      ]),
+    };
+    const repo = new FolderRepository(db);
+
+    await expect(repo.deleteTrashedRecursiveReturning('')).resolves.toEqual({
+      deletedFolder: false,
+      deletedFiles: [],
+    });
+    expect(db.batch).not.toHaveBeenCalled();
+
+    const result = await repo.deleteTrashedRecursiveReturning('folder-trash');
+    expect(result).toEqual({
+      deletedFolder: true,
+      deletedFiles: [
+        { id: 'f-1', content_hash: 'h1', storage_key: 'h1' },
+        { id: 'f-2', content_hash: null, storage_key: 'fb-2' },
+      ],
+    });
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    expect(prepared).toHaveLength(2);
+    expect(prepared[0].sql).toContain('WHERE id = ? AND is_deleted = 1');
+    expect(prepared[0].sql).toContain('DELETE FROM files');
+    expect(prepared[0].sql).toContain('RETURNING id, content_hash, storage_key');
+    expect(prepared[1].sql).toContain('WHERE id = ? AND is_deleted = 1');
+    expect(prepared[1].sql).toContain('DELETE FROM folders');
+    expect(prepared[0].bind).toHaveBeenCalledWith('folder-trash');
+    expect(prepared[1].bind).toHaveBeenCalledWith('folder-trash');
+  });
+
   it('paginates shared folders with sanitized limits', async () => {
     const countStatement = createStatement('shared-count', { firstResult: { total: 3 } });
     const listStatement = createStatement('shared-list', {

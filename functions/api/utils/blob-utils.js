@@ -28,6 +28,7 @@ export async function getBlobByHash(env, hash) {
  * @param {string} mimeType - MIME 类型
  */
 export async function createBlob(env, hash, size, mimeType) {
+  if (!hash) return false;
   const timestamp = now();
   // C-R8（C-F9）：并发上传同内容时 INSERT 撞主键会让后到者 500——
   // ON CONFLICT DO NOTHING 幂等化，由调用方按 inserted 布尔决定是否
@@ -54,6 +55,7 @@ export async function createBlob(env, hash, size, mimeType) {
  *   files 记录会指向已删除的 R2 对象（静默丢数据，审查 B4）
  */
 export async function incrementRefCount(env, hash) {
+  if (!hash) return false;
   const result = await env.DB.prepare(
     'UPDATE blobs SET ref_count = ref_count + 1 WHERE content_hash = ?'
   )
@@ -83,9 +85,10 @@ export async function incrementRefCount(env, hash) {
 export async function decrementRefCount(env, hash) {
   if (!hash) return false;
 
-  // 原子减少引用计数
+  // 原子减少引用计数（AND ref_count > 0 防止墓碑行重试或重复扣减把计数压成负数，
+  // 避免后续并发秒传 increment +1 后仍 <= 0 被误删）
   const updateStmt = env.DB.prepare(
-    'UPDATE blobs SET ref_count = ref_count - 1 WHERE content_hash = ?'
+    'UPDATE blobs SET ref_count = ref_count - 1 WHERE content_hash = ? AND ref_count > 0'
   ).bind(hash);
 
   // 查询更新后的引用计数（含 size/mime：R2 删除失败时据此重建墓碑行）
@@ -95,7 +98,7 @@ export async function decrementRefCount(env, hash) {
 
   // 使用 batch 保证原子性
   const [, selectResult] = await env.DB.batch([updateStmt, selectStmt]);
-  const blob = selectResult.results?.[0];
+  const blob = selectResult?.results?.[0];
 
   // 如果不存在（可能已被其他请求删除），直接返回
   if (!blob) return false;
@@ -121,12 +124,20 @@ export async function decrementRefCount(env, hash) {
         await env.R2_BUCKET.delete(hash);
       } catch (err) {
         const timestamp = now();
-        await env.DB.prepare(
-          `INSERT OR IGNORE INTO blobs (content_hash, size, mime_type, ref_count, created_at)
-           VALUES (?, ?, ?, 0, ?)`
-        )
-          .bind(hash, blob.size ?? 0, blob.mime_type ?? null, timestamp)
-          .run();
+        try {
+          await env.DB.prepare(
+            `INSERT OR IGNORE INTO blobs (content_hash, size, mime_type, ref_count, created_at)
+             VALUES (?, ?, ?, 0, ?)`
+          )
+            .bind(hash, blob.size ?? 0, blob.mime_type ?? null, timestamp)
+            .run();
+        } catch (tombstoneErr) {
+          console.error(
+            '[BlobUtils] Failed to restore tombstone row after R2 delete failure:',
+            hash,
+            tombstoneErr?.message || tombstoneErr
+          );
+        }
         throw err;
       }
     }
@@ -175,6 +186,9 @@ export async function uploadToBlobStorage(env, hash, stream, mimeType, size) {
     httpMetadata: { contentType: mimeType },
   });
 
-  // 创建 blob 记录
-  await createBlob(env, hash, size, mimeType);
+  // 创建 blob 记录；若并发撞主键则补增引用计数
+  const inserted = await createBlob(env, hash, size, mimeType);
+  if (!inserted) {
+    await incrementRefCount(env, hash);
+  }
 }

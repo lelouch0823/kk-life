@@ -31,10 +31,11 @@
  */
 import { ConflictError } from '../../lib/hono/errors.js';
 
-/** D1/SQLite CHECK 约束失败错误匹配（不同驱动文案可能带表名前缀） */
+/** D1/SQLite CHECK 约束或 changes() 断言失败错误匹配 */
 export function isInventoryConstraintError(error) {
   const message = String(error?.message || error);
-  return message.includes('CHECK constraint failed');
+  const lower = message.toLowerCase();
+  return message.includes('CHECK constraint failed') || lower.includes('malformed json');
 }
 
 /**

@@ -212,6 +212,7 @@ describe('SpaceRepository', () => {
       });
 
       expect(secondBind).toHaveBeenCalledWith('space-1');
+      expect(mockDb.prepare.mock.calls[1][0]).toContain('is_deleted = 0');
     });
 
     it('returns null when getWithFiles cannot find the space', async () => {
@@ -250,6 +251,7 @@ describe('SpaceRepository', () => {
       });
 
       expect(bindTrend).toHaveBeenCalledWith('space-1', 123);
+      expect(mockDb.prepare.mock.calls[1][0]).toContain('is_deleted = 0');
     });
 
     it('returns null when getStats cannot find the space', async () => {
@@ -302,9 +304,25 @@ describe('SpaceRepository', () => {
       const sql = mockPrepare.mock.calls[0][0];
       expect(sql).toContain('s.parent_id IS NULL');
       expect(sql).toContain('s.expires_at IS NULL OR s.expires_at >= ?');
+      expect(sql).not.toContain('SELECT s.*');
+      expect(sql).toContain('has_password');
       expect(mockBind).toHaveBeenCalledWith(Date.now(), 'sp-1');
 
       vi.useRealTimers();
+    });
+
+    it('strips password column from salesperson space rows even if returned by driver', async () => {
+      const mockAll = vi.fn().mockResolvedValue({
+        results: [{ id: 'space-1', name: 'Secret', password: 'hash-value' }],
+      });
+      const mockDb = {
+        prepare: vi.fn().mockReturnValue({ bind: vi.fn().mockReturnValue({ all: mockAll }) }),
+      };
+
+      const repo = new SpaceRepository(mockDb);
+      const rows = await repo.findAllForSalesperson('sp-1');
+      expect(rows[0]).not.toHaveProperty('password');
+      expect(rows[0].has_password).toBe(1);
     });
 
     it('filters expired spaces in salesperson detail queries at repository level', async () => {

@@ -85,4 +85,19 @@ describe('InventoryProjectionService', () => {
       available: 4,
     });
   });
+
+  it('deducts on-hand inventory when order_return_cancelled events are replayed from the ledger', () => {
+    const projection = projectInventoryBalances([
+      { event_type: 'purchase_received', quantity_delta: 5 },
+      { event_type: 'order_shipment', quantity_delta: -3 },
+      { event_type: 'order_return_restock', quantity_delta: 2 },
+      { event_type: 'order_return_cancelled', quantity_delta: -2 },
+    ]);
+
+    expect(projection).toEqual({
+      on_hand: 2,
+      reserved: 0,
+      available: 2,
+    });
+  });
 });

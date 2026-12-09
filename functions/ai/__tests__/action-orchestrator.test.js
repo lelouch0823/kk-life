@@ -1110,4 +1110,234 @@ describe('AIActionOrchestrator', () => {
       })
     );
   });
+
+  it('seals sensitive password slots with AES-GCM during collecting/awaiting_confirmation, unseals only for submit, and redacts on completion', async () => {
+    const storedSessions = new Map();
+    const statefulStore = {
+      getLatestActiveSession: vi.fn(async (uid) => {
+        const active = Array.from(storedSessions.values()).filter(
+          (s) => s.user_id === uid && !['completed', 'cancelled'].includes(s.status)
+        );
+        return active[active.length - 1] || null;
+      }),
+      getSessionById: vi.fn(async (id, uid) => {
+        const s = storedSessions.get(id);
+        return s && s.user_id === uid && !['completed', 'cancelled'].includes(s.status) ? s : null;
+      }),
+      createSession: vi.fn(async (payload) => {
+        const rec = {
+          id: payload.id,
+          user_id: payload.userId,
+          action_type: payload.actionType,
+          entity_type: payload.entityType,
+          status: payload.status || 'collecting',
+          slots_json: JSON.stringify(payload.slots || {}),
+          preview_json: payload.preview ? JSON.stringify(payload.preview) : null,
+        };
+        storedSessions.set(rec.id, rec);
+        return rec;
+      }),
+      updateSession: vi.fn(async (id, patch) => {
+        const rec = storedSessions.get(id);
+        if (rec) {
+          if (patch.status) rec.status = patch.status;
+          if (patch.slots !== undefined) rec.slots_json = JSON.stringify(patch.slots);
+          if (patch.preview !== undefined) rec.preview_json = JSON.stringify(patch.preview);
+        }
+        return patch;
+      }),
+      claimForSubmission: vi.fn(async (id) => {
+        const rec = storedSessions.get(id);
+        if (!rec || rec.status !== 'awaiting_confirmation') return false;
+        rec.status = 'submitting';
+        return true;
+      }),
+    };
+
+    submitters.create_salesperson = vi.fn(async () => ({ id: 'sp-9', label: '王五' }));
+    orchestrator = new AIActionOrchestrator({
+      sessionStore: statefulStore,
+      getActionAdapter,
+      submitters,
+      slotResolvers: {},
+      extractActionSlots,
+      slotEncryptionSecret: 'test-pepper-secret-for-aes-gcm',
+    });
+
+    // Turn 1: collecting（含 password 但缺 name）— 落库 slots_json 严禁明文密码
+    const turn1 = await orchestrator.advance({
+      userId: 'user-1',
+      text: '新建销售员，密码：PlainSecretPassword123，门店：上海店',
+    });
+    expect(turn1.kind).toBe('slot_request');
+    const recAfterTurn1 = storedSessions.get(turn1.payload.sessionId);
+    expect(recAfterTurn1.status).toBe('collecting');
+    expect(recAfterTurn1.slots_json).not.toContain('PlainSecretPassword123');
+    expect(JSON.parse(recAfterTurn1.slots_json).password).toMatch(/^enc:aes-gcm-v1:/);
+
+    // Turn 2: 补全 name -> awaiting_confirmation — slots_json 仍为密文，preview_json 脱敏为 [REDACTED]
+    const turn2 = await orchestrator.advance({
+      userId: 'user-1',
+      text: '王五',
+    });
+    expect(turn2.kind).toBe('action_preview');
+    expect(turn2.payload.summary.password).toBe('[REDACTED]');
+    const recAfterTurn2 = storedSessions.get(turn1.payload.sessionId);
+    expect(recAfterTurn2.status).toBe('awaiting_confirmation');
+    expect(recAfterTurn2.slots_json).not.toContain('PlainSecretPassword123');
+    expect(JSON.parse(recAfterTurn2.slots_json).password).toMatch(/^enc:aes-gcm-v1:/);
+    expect(recAfterTurn2.preview_json).not.toContain('PlainSecretPassword123');
+    expect(JSON.parse(recAfterTurn2.preview_json).summary.password).toBe('[REDACTED]');
+
+    // Turn 3: 确认提交 — 仅在提交 submitter 前解密，落库终态覆写为 [REDACTED]
+    const turn3 = await orchestrator.advance({
+      userId: 'user-1',
+      text: '确认',
+      confirmation: true,
+      sessionId: turn1.payload.sessionId,
+    });
+    expect(turn3.kind).toBe('action_submitted');
+    expect(submitters.create_salesperson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: '王五',
+        store: '上海店',
+        password: 'PlainSecretPassword123',
+      })
+    );
+    const recAfterTurn3 = storedSessions.get(turn1.payload.sessionId);
+    expect(recAfterTurn3.status).toBe('completed');
+    expect(recAfterTurn3.slots_json).not.toContain('PlainSecretPassword123');
+    expect(JSON.parse(recAfterTurn3.slots_json).password).toBe('[REDACTED]');
+  });
+
+  it('fails closed and refuses to persist plaintext password when encryption secret is missing', async () => {
+    orchestrator = new AIActionOrchestrator({
+      sessionStore,
+      getActionAdapter,
+      submitters: {
+        create_salesperson: vi.fn(),
+      },
+      slotResolvers: {},
+      extractActionSlots: () => ({ name: '王五', password: 'PlainSecretPassword123' }),
+      slotEncryptionSecret: '',
+    });
+
+    await expect(
+      orchestrator.advance({
+        userId: 'user-1',
+        text: '新建销售员 王五 密码 PlainSecretPassword123',
+      })
+    ).rejects.toMatchObject({ code: 'AI_ACTION_SECRET_MISSING' });
+
+    expect(sessionStore.createSession).not.toHaveBeenCalled();
+    expect(sessionStore.updateSession).not.toHaveBeenCalled();
+  });
+
+  it('prevents concurrent duplicate submissions using CAS claimForSubmission', async () => {
+    let claimed = false;
+    sessionStore.claimForSubmission = vi.fn(async () => {
+      if (claimed) return false;
+      claimed = true;
+      return true;
+    });
+    sessionStore.getSessionById = vi.fn(async () => ({
+      id: 'act-cas-1',
+      user_id: 'user-1',
+      action_type: 'create_customer',
+      entity_type: 'customer',
+      status: 'awaiting_confirmation',
+      slots_json: JSON.stringify({ name: 'Alice' }),
+      preview_json: JSON.stringify({ title: 'customer 创建预览' }),
+    }));
+
+    const [first, second] = await Promise.all([
+      orchestrator.advance({ userId: 'user-1', text: '确认', confirmation: true, sessionId: 'act-cas-1' }),
+      orchestrator.advance({ userId: 'user-1', text: '确认', confirmation: true, sessionId: 'act-cas-1' }),
+    ]);
+
+    expect(submitters.create_customer).toHaveBeenCalledTimes(1);
+    const kinds = [first.kind, second.kind].sort();
+    expect(kinds).toEqual(['action_conflict', 'action_submitted']);
+  });
+
+  it('supports explicit cancellation and cancels abandoned awaiting_confirmation sessions on unrelated chat', async () => {
+    sessionStore.getLatestActiveSession.mockResolvedValueOnce({
+      id: 'act-cancel-1',
+      user_id: 'user-1',
+      action_type: 'create_salesperson',
+      entity_type: 'salesperson',
+      status: 'awaiting_confirmation',
+      slots_json: JSON.stringify({ name: 'Bob', password: 'SecretPassword' }),
+      preview_json: JSON.stringify({ title: 'preview' }),
+    });
+
+    const cancelled = await orchestrator.advance({
+      userId: 'user-1',
+      text: '取消',
+      cancellation: true,
+    });
+
+    expect(cancelled.kind).toBe('action_cancelled');
+    expect(sessionStore.updateSession).toHaveBeenCalledWith(
+      'act-cancel-1',
+      expect.objectContaining({
+        status: 'cancelled',
+        slots: expect.objectContaining({ password: '[REDACTED]' }),
+      })
+    );
+
+    // Unrelated message cancels stale awaiting_confirmation session so a later "确认" won't fire it
+    sessionStore.getLatestActiveSession.mockResolvedValueOnce({
+      id: 'act-stale-1',
+      user_id: 'user-1',
+      action_type: 'create_customer',
+      entity_type: 'customer',
+      status: 'awaiting_confirmation',
+      slots_json: JSON.stringify({ name: 'Stale' }),
+      preview_json: JSON.stringify({ title: 'preview' }),
+    });
+
+    const passthrough = await orchestrator.advance({
+      userId: 'user-1',
+      text: '今天订单统计是多少？',
+      confirmation: false,
+    });
+    expect(passthrough).toBeNull();
+    expect(sessionStore.updateSession).toHaveBeenCalledWith(
+      'act-stale-1',
+      expect.objectContaining({ status: 'cancelled' })
+    );
+  });
+
+  it('cancels active session when permission is denied during resume', async () => {
+    orchestrator = new AIActionOrchestrator({
+      sessionStore,
+      getActionAdapter,
+      submitters,
+      canAccessAction: async () => false,
+    });
+    sessionStore.getLatestActiveSession.mockResolvedValueOnce({
+      id: 'act-denied-1',
+      user_id: 'user-1',
+      action_type: 'create_customer',
+      entity_type: 'customer',
+      status: 'awaiting_confirmation',
+      slots_json: JSON.stringify({ name: 'Denied' }),
+      preview_json: JSON.stringify({ title: 'preview' }),
+    });
+
+    const denied = await orchestrator.advance({
+      userId: 'user-1',
+      user: { id: 'user-1', role: 'viewer' },
+      text: '确认',
+      confirmation: true,
+    });
+
+    expect(denied.kind).toBe('action_denied');
+    expect(denied.payload.sessionId).toBe('act-denied-1');
+    expect(sessionStore.updateSession).toHaveBeenCalledWith(
+      'act-denied-1',
+      expect.objectContaining({ status: 'cancelled' })
+    );
+  });
 });

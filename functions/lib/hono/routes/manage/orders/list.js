@@ -20,7 +20,6 @@ import { parsePagination } from '../../../_shared/route-helpers.js';
 import { escapeCSV } from '../../../../../api/utils/csv.js';
 import { withCache } from '../../../middleware/cache.js';
 import { chunkArray } from '../../../../../lib/db/batch.js';
-import { D1_MAX_IN_CLAUSE_SIZE } from '../../../../../api/utils/constants.js';
 import {
   ORDER_LINE_PRIMARY_SNAPSHOT_JOIN,
   ORDER_LINE_STATUS_AGGREGATE_JOIN,
@@ -146,28 +145,51 @@ app.get('/export', async (c) => {
   const toDate = url.searchParams.get('to');
 
   // 支持按 ID 列表筛选（批量导出选中订单）
-  const ids = url.searchParams.getAll('ids').filter(Boolean);
+  const ids = [...new Set(url.searchParams.getAll('ids').filter(Boolean))];
+  const SAFE_IN_CHUNK_SIZE = 90;
 
-  let whereClause = 'o.archived_at IS NULL';
-  const bindParams = [];
+  let orders = [];
+  const selectSqlPrefix = `
+    SELECT
+      o.*,
+      order_line_agg.ordered_qty as line_ordered_qty,
+      order_line_agg.shipped_qty as line_shipped_qty,
+      order_line_agg.returned_qty as line_returned_qty,
+      order_line_agg.cancelled_qty as line_cancelled_qty,
+      order_line_snapshot.snapshot_name as snapshot_name,
+      s.name as salesperson_name,
+      s.store as salesperson_store
+    FROM orders o
+    ${ORDER_LINE_STATUS_AGGREGATE_JOIN}
+    ${ORDER_LINE_PRIMARY_SNAPSHOT_JOIN}
+    LEFT JOIN salespersons s ON o.salesperson_id = s.id
+  `;
 
-  // 如果指定了 IDs，优先使用 IDs 筛选
-  // 分块拼装 OR 组，避免 ids 数量超过 D1 绑定参数上限（100）导致 500
   if (ids.length > 0) {
-    const idGroups = chunkArray(ids, D1_MAX_IN_CLAUSE_SIZE)
-      .map((chunk) => `o.id IN (${chunk.map(() => '?').join(', ')})`)
-      .join(' OR ');
-    whereClause += ` AND (${idGroups})`;
-    bindParams.push(...ids);
-  }
+    // 逐块独立查询，严守 D1 单语句 100 绑定参数上限（<= 90）
+    for (const idChunk of chunkArray(ids, SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = idChunk.map(() => '?').join(', ');
+      const { results = [] } = await env.DB.prepare(
+        `${selectSqlPrefix}
+         WHERE o.archived_at IS NULL AND o.id IN (${placeholders})
+         ORDER BY o.created_at DESC`
+      )
+        .bind(...idChunk)
+        .all();
+      orders.push(...results);
+    }
+    orders = orders
+      .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
+      .slice(0, MAX_EXPORT_LIMIT);
+  } else {
+    let whereClause = 'o.archived_at IS NULL';
+    const bindParams = [];
 
-  if (salespersonId && ids.length === 0) {
-    whereClause += ' AND o.salesperson_id = ?';
-    bindParams.push(salespersonId);
-  }
+    if (salespersonId) {
+      whereClause += ' AND o.salesperson_id = ?';
+      bindParams.push(salespersonId);
+    }
 
-  // 当指定 IDs 时，跳过其他筛选条件（精确导出选中订单）
-  if (ids.length === 0) {
     const statusValues = expandOrderStatusFilter(status);
     if (statusValues.length === 1) {
       whereClause += ' AND o.status = ?';
@@ -196,30 +218,17 @@ app.get('/export', async (c) => {
       whereClause += ' AND o.created_at <= ?';
       bindParams.push(DateUtils.parseChinaDate(toDate) + 86400000);
     }
-  }
 
-  const { results: orders } = await env.DB.prepare(
-    `
-    SELECT
-      o.*,
-      order_line_agg.ordered_qty as line_ordered_qty,
-      order_line_agg.shipped_qty as line_shipped_qty,
-      order_line_agg.returned_qty as line_returned_qty,
-      order_line_agg.cancelled_qty as line_cancelled_qty,
-      order_line_snapshot.snapshot_name as snapshot_name,
-      s.name as salesperson_name,
-      s.store as salesperson_store
-    FROM orders o
-    ${ORDER_LINE_STATUS_AGGREGATE_JOIN}
-    ${ORDER_LINE_PRIMARY_SNAPSHOT_JOIN}
-    LEFT JOIN salespersons s ON o.salesperson_id = s.id
-    WHERE ${whereClause}
-    ORDER BY o.created_at DESC
-    LIMIT ${MAX_EXPORT_LIMIT}
-    `
-  )
-    .bind(...bindParams)
-    .all();
+    const { results = [] } = await env.DB.prepare(
+      `${selectSqlPrefix}
+       WHERE ${whereClause}
+       ORDER BY o.created_at DESC
+       LIMIT ${MAX_EXPORT_LIMIT}`
+    )
+      .bind(...bindParams)
+      .all();
+    orders = results;
+  }
 
   // CSV generation logic (concise)
   const columns = [

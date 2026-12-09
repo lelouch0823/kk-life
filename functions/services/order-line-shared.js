@@ -118,6 +118,7 @@ export function buildOrderLineProjectionStatement(
     guardProjectionState = false,
     expectedDisplayStatus = null,
     guardActiveOrder = false,
+    guardUnarchivedOrder = false,
   } = {}
 ) {
   const whereClauses = ['id = ? AND order_id = ?'];
@@ -176,6 +177,10 @@ export function buildOrderLineProjectionStatement(
   }
 
   if (guardActiveOrder) {
+    whereClauses.push(
+      "AND EXISTS (SELECT 1 FROM orders o WHERE o.id = order_lines.order_id AND o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected'))"
+    );
+  } else if (guardUnarchivedOrder) {
     whereClauses.push(
       'AND EXISTS (SELECT 1 FROM orders o WHERE o.id = order_lines.order_id AND o.archived_at IS NULL)'
     );

@@ -336,4 +336,83 @@ describe('manage webhooks routes', () => {
     expect(deleteRes.status).toBe(200);
     expect(mocks.remove).toHaveBeenCalledWith('wh-1');
   });
+
+  it('returns 400 when stored webhook log payload JSON is malformed on manual retry', async () => {
+    const app = createApp();
+    const db = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          first: vi.fn(async () => ({
+            id: 'log-bad-json',
+            webhook_id: 'wh-1',
+            event: 'purchase_receipt_recorded',
+            payload: '{invalid-json',
+            delivery_key: 'delivery-bad',
+            attempt_number: 1,
+          })),
+        })),
+      })),
+    };
+
+    const response = await app.request(
+      'http://localhost/api/manage/webhooks/logs/log-bad-json/retry',
+      { method: 'POST' },
+      { DB: db, ENVIRONMENT: 'production' },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(response.status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mocks.logAttempt).not.toHaveBeenCalled();
+  });
+
+  it('generates distinct deliveryKeys across repeated manual retries and classifies 429/408 as retryable', async () => {
+    const app = createApp();
+    const db = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          first: vi.fn(async () => ({
+            id: 'log-repeat',
+            webhook_id: 'wh-1',
+            event: 'purchase_receipt_recorded',
+            payload: JSON.stringify({
+              event_id: 'evt-1',
+              event_type: 'purchase_receipt_recorded',
+              event_version: 1,
+              payload: { ok: true },
+            }),
+            delivery_key: 'evt-1:wh-1:v1',
+            attempt_number: 1,
+          })),
+        })),
+      })),
+    };
+    fetch
+      .mockResolvedValueOnce(new Response('rate limited', { status: 429 }))
+      .mockResolvedValueOnce(new Response('timeout', { status: 408 }));
+
+    const first = await app.request(
+      'http://localhost/api/manage/webhooks/logs/log-repeat/retry',
+      { method: 'POST' },
+      { DB: db, ENVIRONMENT: 'production' },
+      { waitUntil: vi.fn() }
+    );
+    const second = await app.request(
+      'http://localhost/api/manage/webhooks/logs/log-repeat/retry',
+      { method: 'POST' },
+      { DB: db, ENVIRONMENT: 'production' },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(mocks.logAttempt).toHaveBeenCalledTimes(2);
+    const firstCall = mocks.logAttempt.mock.calls[0][0];
+    const secondCall = mocks.logAttempt.mock.calls[1][0];
+    expect(firstCall.deliveryKey).toMatch(/^evt-1:wh-1:v1:retry:\d+:[a-f0-9-]+$/i);
+    expect(secondCall.deliveryKey).toMatch(/^evt-1:wh-1:v1:retry:\d+:[a-f0-9-]+$/i);
+    expect(firstCall.deliveryKey).not.toBe(secondCall.deliveryKey);
+    expect(firstCall.classification).toBe('retryable');
+    expect(secondCall.classification).toBe('retryable');
+  });
 });

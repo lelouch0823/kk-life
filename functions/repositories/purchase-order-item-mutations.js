@@ -1,7 +1,10 @@
 import { hasChanges } from '../api/utils/result.js';
+import { BadRequestError } from '../lib/hono/errors.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 import { hydratePurchaseItemSnapshots } from './purchase-order-item-snapshots.js';
-import { D1_MAX_IN_CLAUSE_SIZE, D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
+import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
+
+const SAFE_IN_CHUNK_SIZE = 90;
 
 export async function addPurchaseOrderItems({ db, poId, items }) {
   if (!items || items.length === 0) return [];
@@ -21,6 +24,7 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
     const id = crypto.randomUUID();
     createdIds.push(id);
 
+    // 草稿状态守卫下沉到 SQL 谓词，消除并发推进到 ordered 后继续插入明细的窗口
     statements.push(
       db
         .prepare(
@@ -28,7 +32,10 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
         INSERT INTO purchase_order_items (
           id, po_id, product_id, variant_id, pre_order_id, order_line_id, quantity, unit_cost, snapshot_name, snapshot_sku, snapshot_specs, snapshot_image, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM purchase_orders po WHERE po.id = ? AND po.status = 'draft'
+        )
       `
         )
         .bind(
@@ -44,7 +51,8 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
           item.snapshot_sku || null,
           item.snapshot_specs || null,
           item.snapshot_image || null,
-          now
+          now,
+          poId
         )
     );
   }
@@ -53,13 +61,20 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
   try {
     // 这里分块的是语句数量（batch 容量），不是 IN 子句的绑定参数数量
     for (const chunk of chunkArray(statements, D1_MAX_BATCH_SIZE)) {
-      await executeBatchChunks(db, chunk);
+      const chunkResults = await executeBatchChunks(db, chunk);
+      const skipped = (chunkResults || []).some(
+        (res) => res?.meta && res.meta.changes !== undefined && Number(res.meta.changes) !== 1
+      );
+      if (skipped) {
+        insertedCount += chunk.length;
+        throw new BadRequestError('仅草稿状态允许添加采购明细');
+      }
       insertedCount += chunk.length;
     }
   } catch (error) {
     const insertedIds = createdIds.slice(0, insertedCount);
     if (insertedIds.length > 0) {
-      for (const idChunk of chunkArray(insertedIds, D1_MAX_IN_CLAUSE_SIZE)) {
+      for (const idChunk of chunkArray(insertedIds, SAFE_IN_CHUNK_SIZE)) {
         const placeholders = idChunk.map(() => '?').join(',');
         await db
           .prepare(`DELETE FROM purchase_order_items WHERE id IN (${placeholders})`)
@@ -71,13 +86,20 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
   }
 
   try {
-    await db
-      .prepare(`UPDATE purchase_orders SET updated_at = ? WHERE id = ?`)
+    const touchResult = await db
+      .prepare(`UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status = 'draft'`)
       .bind(now, poId)
       .run();
+    if (
+      touchResult?.meta &&
+      touchResult.meta.changes !== undefined &&
+      Number(touchResult.meta.changes) !== 1
+    ) {
+      throw new BadRequestError('仅草稿状态允许添加采购明细');
+    }
   } catch (error) {
     if (createdIds.length > 0) {
-      for (const idChunk of chunkArray(createdIds, D1_MAX_IN_CLAUSE_SIZE)) {
+      for (const idChunk of chunkArray(createdIds, SAFE_IN_CHUNK_SIZE)) {
         const placeholders = idChunk.map(() => '?').join(',');
         await db
           .prepare(`DELETE FROM purchase_order_items WHERE id IN (${placeholders})`)

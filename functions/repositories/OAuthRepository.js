@@ -1,5 +1,5 @@
 import { generatePrefixedId } from '../_shared/utils.js';
-import { parseJsonArray } from '../api/utils/json.js';
+import { parseJsonArray, safeJsonParse } from '../api/utils/json.js';
 import { buildSetClause } from '../api/utils/sql.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
 
@@ -27,6 +27,43 @@ function generateTokenValue(prefix) {
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
   return `${prefix}${hex}`;
+}
+
+function serializeAuthorizationCodeScopes(scopes = [], { codeChallenge = null, codeChallengeMethod = null } = {}) {
+  const normalizedScopes = Array.isArray(scopes) ? scopes : [];
+  if (!codeChallenge) {
+    return JSON.stringify(normalizedScopes);
+  }
+  return JSON.stringify({
+    scopes: normalizedScopes,
+    pkce: {
+      challenge: codeChallenge,
+      method: codeChallengeMethod || 'S256',
+    },
+  });
+}
+
+function parseAuthorizationCodeScopes(rawValue) {
+  const parsed = safeJsonParse(rawValue, []);
+  if (Array.isArray(parsed)) {
+    return {
+      scopes: parsed,
+      codeChallenge: null,
+      codeChallengeMethod: null,
+    };
+  }
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.scopes)) {
+    return {
+      scopes: parsed.scopes,
+      codeChallenge: typeof parsed.pkce?.challenge === 'string' ? parsed.pkce.challenge : null,
+      codeChallengeMethod: typeof parsed.pkce?.method === 'string' ? parsed.pkce.method : null,
+    };
+  }
+  return {
+    scopes: [],
+    codeChallenge: null,
+    codeChallengeMethod: null,
+  };
 }
 
 /**
@@ -140,40 +177,59 @@ export class OAuthRepository {
   // 授权码
   // ============================================
 
-  async createAuthorizationCode({ clientId, userId, redirectUri, scopes, expiresInMs = 600000 }) {
+  async createAuthorizationCode({
+    clientId,
+    userId,
+    redirectUri,
+    scopes,
+    codeChallenge = null,
+    codeChallengeMethod = null,
+    expiresInMs = 600000,
+  }) {
     const id = this.codeIdFactory();
-    const code = generatePrefixedId('code_');
+    const code = generateTokenValue('code_');
+    const codeHash = await hashSecret(code);
     const timestamp = this.now();
     const expiresAt = timestamp + expiresInMs;
+    const serializedScopes = serializeAuthorizationCodeScopes(scopes, {
+      codeChallenge,
+      codeChallengeMethod,
+    });
     await this.db
       .prepare(
         `INSERT INTO oauth_authorization_codes (id, code, client_id, user_id, redirect_uri, scopes, expires_at, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(id, code, clientId, userId, redirectUri, JSON.stringify(scopes), expiresAt, timestamp)
+      .bind(id, codeHash, clientId, userId, redirectUri, serializedScopes, expiresAt, timestamp)
       .run();
     return { code, expiresAt };
   }
 
   async consumeAuthorizationCode(code) {
-    // S-M2：原子消费——单条条件 UPDATE 按 changes() 判定归属，
-    // 两个并发提交同一 code 只有一个能成功（check-then-act 会被双花）
+    // S-M2：原子消费——授权码以 SHA-256 哈希存储（兼容迁移期存量明文），
+    // 单条条件 UPDATE 按 changes() 判定归属，两个并发提交同一 code 只有一个能成功
+    const codeHash = await hashSecret(code);
     const result = await this.db
-      .prepare('UPDATE oauth_authorization_codes SET used = 1 WHERE code = ? AND used = 0 AND expires_at > ?')
-      .bind(code, this.now())
+      .prepare(
+        'UPDATE oauth_authorization_codes SET used = 1 WHERE code IN (?, ?) AND used = 0 AND expires_at > ?'
+      )
+      .bind(codeHash, code, this.now())
       .run();
     if ((result?.meta?.changes || 0) !== 1) return null;
 
     const row = await this.db
-      .prepare('SELECT * FROM oauth_authorization_codes WHERE code = ?')
-      .bind(code)
+      .prepare('SELECT * FROM oauth_authorization_codes WHERE code IN (?, ?) LIMIT 1')
+      .bind(codeHash, code)
       .first();
     if (!row) return null;
+    const { scopes, codeChallenge, codeChallengeMethod } = parseAuthorizationCodeScopes(row.scopes);
     return {
       clientId: row.client_id,
       userId: row.user_id,
       redirectUri: row.redirect_uri,
-      scopes: parseJsonArray(row.scopes, []),
+      scopes,
+      codeChallenge,
+      codeChallengeMethod,
     };
   }
 
@@ -304,9 +360,9 @@ export class OAuthRepository {
 
     const revokeStatement = this.db
       .prepare(
-        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE refresh_token IN (?, ?) AND revoked = 0'
+        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE refresh_token IN (?, ?) AND client_id = ? AND revoked = 0'
       )
-      .bind(timestamp, hashed, rawRefreshToken);
+      .bind(timestamp, hashed, rawRefreshToken, clientId);
 
     // batch + changes() 断言守卫（与库存/资金写入同一模式）：条件吊销未命中
     // （并发轮换的败者，令牌已被赢家吊销）时 changes()=0，断言语句解析
@@ -342,25 +398,45 @@ export class OAuthRepository {
 
   /**
    * 检查 refresh token 是否为已吊销令牌（重用检测信号）。
-   * 命中时吊销该 client 全部令牌并返回 true。
+   * 仅当令牌归属当前调用 clientId（或未指定 clientId）时才吊销该 client 全部令牌，
+   * 防止 Client B 提交 Client A 的已吊销刷新令牌触发跨客户端 DoS。
    */
-  async detectAndContainRefreshTokenReuse(rawRefreshToken) {
+  async detectAndContainRefreshTokenReuse(rawRefreshToken, clientId = null) {
     const hashed = await hashSecret(rawRefreshToken);
     const row = await this.db
       .prepare('SELECT client_id FROM oauth_tokens WHERE refresh_token IN (?, ?) AND revoked = 1 LIMIT 1')
       .bind(hashed, rawRefreshToken)
       .first();
     if (!row) return false;
+    if (clientId && row.client_id !== clientId) {
+      return false;
+    }
     await this.revokeAllForClient(row.client_id);
     return true;
   }
 
-  async revokeToken(accessToken) {
-    // 兼容哈希行与迁移期存量明文行
-    const hashed = await hashSecret(accessToken);
+  async revokeToken(rawToken, clientId = null) {
+    // 兼容哈希行与迁移期存量明文行，同时支持吊销 access_token 与 refresh_token，并限定 client_id 归属
+    const hashed = await hashSecret(rawToken);
+    if (clientId) {
+      await this.db
+        .prepare(
+          `UPDATE oauth_tokens
+           SET revoked = 1, revoked_at = ?
+           WHERE client_id = ?
+             AND (access_token IN (?, ?) OR refresh_token IN (?, ?))`
+        )
+        .bind(this.now(), clientId, hashed, rawToken, hashed, rawToken)
+        .run();
+      return;
+    }
     await this.db
-      .prepare('UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE access_token IN (?, ?)')
-      .bind(this.now(), hashed, accessToken)
+      .prepare(
+        `UPDATE oauth_tokens
+         SET revoked = 1, revoked_at = ?
+         WHERE access_token IN (?, ?) OR refresh_token IN (?, ?)`
+      )
+      .bind(this.now(), hashed, rawToken, hashed, rawToken)
       .run();
   }
 

@@ -70,13 +70,21 @@ app.post('/:id/receipts', zValidator('json', PurchaseOrderReceiptSchema), async 
   const result = await domain.recordPurchaseOrderReceipts(poId, body, {
     idempotencyKey,
   });
-  c.executionCtx.waitUntil(
-    runOutboxPoller({
-      env: c.env,
-      requestUrl: c.req.url,
-      workerId: `request:${poId}:${idempotencyKey}`,
-    })
-  );
+  try {
+    c.executionCtx?.waitUntil(
+      Promise.resolve(
+        runOutboxPoller({
+          env: c.env,
+          requestUrl: c.req.url,
+          workerId: `request:${poId}:${idempotencyKey}`,
+        })
+      ).catch((pollerError) => {
+        console.error('[purchase-order] receipt outbox poller failed:', pollerError);
+      })
+    );
+  } catch {
+    // ignore missing executionCtx in non-worker environments
+  }
 
   return c.json({ success: true, data: result }, 201);
 });
@@ -115,13 +123,21 @@ app.post(
         reversalQty: result?.reversal_qty || null,
       },
     });
-    c.executionCtx.waitUntil(
-      runOutboxPoller({
-        env: c.env,
-        requestUrl: c.req.url,
-        workerId: `reversal:${poId}:${receiptId}:${idempotencyKey}`,
-      })
-    );
+    try {
+      c.executionCtx?.waitUntil(
+        Promise.resolve(
+          runOutboxPoller({
+            env: c.env,
+            requestUrl: c.req.url,
+            workerId: `reversal:${poId}:${receiptId}:${idempotencyKey}`,
+          })
+        ).catch((pollerError) => {
+          console.error('[purchase-order] reversal outbox poller failed:', pollerError);
+        })
+      );
+    } catch {
+      // ignore missing executionCtx in non-worker environments
+    }
 
     return c.json({ success: true, data: result }, 201);
   }
@@ -196,13 +212,21 @@ app.post('/:id/shortage-closures', zValidator('json', ShortageClosureSchema), as
     );
   }
   await publisher.publish(events);
-  c.executionCtx.waitUntil(
-    runOutboxPoller({
-      env: c.env,
-      requestUrl: c.req.url,
-      workerId: `purchase_order_shortage_closed:${poId}:${idempotencyKey}`,
-    })
-  );
+  try {
+    c.executionCtx?.waitUntil(
+      Promise.resolve(
+        runOutboxPoller({
+          env: c.env,
+          requestUrl: c.req.url,
+          workerId: `purchase_order_shortage_closed:${poId}:${idempotencyKey}`,
+        })
+      ).catch((pollerError) => {
+        console.error('[purchase-order] shortage closure outbox poller failed:', pollerError);
+      })
+    );
+  } catch {
+    // ignore missing executionCtx in non-worker environments
+  }
   scheduleAuditEvent(c, {
     domain: 'purchase-orders',
     action: 'purchase_order.shortage.close',

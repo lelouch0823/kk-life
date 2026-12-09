@@ -203,6 +203,20 @@ describe('manage core authz gates', () => {
     expect(res.status).toBe(403);
   });
 
+  it('allows manager role on spaces list (spaces:read aligned with spaces:manage)', async () => {
+    const app = new Hono();
+    withUser(app, { id: 'u-manager', type: 'user', role: 'manager', permissions: [] });
+    app.route('/api/manage/spaces', spacesApp);
+
+    const res = await app.request(
+      'http://localhost/api/manage/spaces',
+      { method: 'GET' },
+      { DB: createNotificationDbStub() },
+      { waitUntil: vi.fn() }
+    );
+    expect(res.status).toBe(200);
+  });
+
   it('denies spaces create when user only has read + files:write direct permissions', async () => {
     const app = new Hono();
     withUser(app, {

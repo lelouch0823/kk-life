@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   removeFiles: vi.fn(),
   scheduleAuditEvent: vi.fn(),
+  scheduleCacheScopeInvalidation: vi.fn(),
 }));
 
 vi.mock('../../../../../repositories/AlbumRepository.js', () => ({
@@ -28,6 +29,7 @@ vi.mock('../../../middleware/auth.js', () => ({
 
 vi.mock('../../../middleware/cache.js', () => ({
   withCache: () => async (_c, next) => next(),
+  scheduleCacheScopeInvalidation: mocks.scheduleCacheScopeInvalidation,
 }));
 
 vi.mock('../../../../../_shared/utils.js', () => ({
@@ -188,6 +190,10 @@ describe('manage albums routes extra coverage', () => {
         coverFileId: 'cover-1',
       })
     );
+    expect(mocks.scheduleCacheScopeInvalidation).toHaveBeenCalledWith(expect.anything(), [
+      'http://localhost/api/manage/albums',
+      'http://localhost/api/manage/albums/album-new',
+    ]);
   });
 
   it('adds a share token when a private album is made public', async () => {

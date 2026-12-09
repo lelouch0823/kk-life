@@ -480,4 +480,47 @@ describe('manage products batch route', () => {
       })
     );
   });
+
+  it('chunks > 100 variant status updates into D1-safe batches and <= 90 IN queries', async () => {
+    const selectBindLengths = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          sql,
+          params: [],
+          bind: vi.fn((...params) => {
+            stmt.params = params;
+            if (sql.includes('SELECT DISTINCT product_id')) {
+              selectBindLengths.push(params.length);
+            }
+            return stmt;
+          }),
+          all: vi.fn(async () => ({
+            results: [{ product_id: 'prod-batch-1' }],
+          })),
+        };
+        return stmt;
+      }),
+      batch: vi.fn(async (statements = []) => statements.map(() => ({ success: true }))),
+    };
+    const app = createApp();
+    const variantIds = Array.from({ length: 205 }, (_, index) => `var-${index + 1}`);
+
+    // 不传 executionCtx 同步验证安全兜底
+    const res = await app.request(
+      'http://localhost/api/manage/products/batch/status',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ variantIds, status: 'archived' }),
+      },
+      { DB: db }
+    );
+
+    expect(res.status).toBe(200);
+    expect(db.batch).toHaveBeenCalledTimes(3);
+    expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 100, 5]);
+    expect(selectBindLengths).toEqual([90, 90, 25]);
+    expect(Math.max(...selectBindLengths)).toBeLessThanOrEqual(90);
+  });
 });

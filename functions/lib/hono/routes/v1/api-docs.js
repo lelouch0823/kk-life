@@ -5,6 +5,7 @@
 
 import { Hono } from 'hono';
 import { zodSchemaToOpenAPI } from '../../utils/zod-to-openapi.js';
+import { isProductionEnv } from '../../../../api/utils/secret-guard.js';
 
 // 导入所有 Schema
 import {
@@ -325,12 +326,23 @@ function buildOpenAPISpec() {
  * 将 ZodObject 的可选字段转为 query parameters
  */
 function objectToQueryParams(schema) {
-  const shape = schema._def?.shape();
+  const shape =
+    schema?.shape && typeof schema.shape === 'object'
+      ? schema.shape
+      : typeof schema?._def?.shape === 'function'
+        ? schema._def.shape()
+        : null;
   if (!shape) return [];
 
   return Object.entries(shape).map(([key, value]) => {
-    const isOpt = value._def?.typeName === 'ZodOptional' || value._def?.typeName === 'ZodDefault';
-    const inner = isOpt && value._def.innerType ? value._def.innerType : value;
+    const def = value?.def || value?._zod?.def || value?._def;
+    const typeName = def?.type || def?.typeName;
+    const isOpt =
+      typeName === 'optional' ||
+      typeName === 'default' ||
+      typeName === 'ZodOptional' ||
+      typeName === 'ZodDefault';
+    const inner = isOpt && def?.innerType ? def.innerType : value;
     const converted = zodSchemaToOpenAPI(inner);
 
     return {
@@ -342,12 +354,35 @@ function objectToQueryParams(schema) {
   });
 }
 
+const SWAGGER_UI_VERSION = '5.17.14';
+const SWAGGER_UI_CSS_SRI =
+  'sha384-wxLW6kwyHktdDGr6Pv1zgm/VGJh99lfUbzSn6HNHBENZlCN7W602k9VkGdxuFvPn';
+const SWAGGER_UI_JS_SRI =
+  'sha384-wmyclcVGX/WhUkdkATwhaK1X1JtiNrr2EoYJ+diV3vj4v6OC5yCeSu+yW13SYJep';
+
+function isApiDocsDisabledInEnv(env = {}) {
+  return (
+    isProductionEnv(env) &&
+    String(env?.ENABLE_PUBLIC_API_DOCS || '')
+      .trim()
+      .toLowerCase() !== 'true'
+  );
+}
+
+// 生产环境默认关闭公开 API 文档（需显式配置 ENABLE_PUBLIC_API_DOCS="true" 开启）
+app.use('*', async (c, next) => {
+  if (isApiDocsDisabledInEnv(c.env)) {
+    return c.json({ success: false, error: 'Not Found' }, 404);
+  }
+  await next();
+});
+
 // OpenAPI JSON 端点
 app.get('/openapi.json', (c) => {
   return c.json(buildOpenAPISpec());
 });
 
-// Swagger UI 页面
+// Swagger UI 页面（锁定精确版本并启用 SRI 校验）
 app.get('/', (c) => {
   const html = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -355,7 +390,7 @@ app.get('/', (c) => {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>KK-Image API 文档</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@${SWAGGER_UI_VERSION}/swagger-ui.css" integrity="${SWAGGER_UI_CSS_SRI}" crossorigin="anonymous" referrerpolicy="no-referrer">
   <style>
     body { margin: 0; padding: 0; }
     .topbar { display: none; }
@@ -363,7 +398,7 @@ app.get('/', (c) => {
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@${SWAGGER_UI_VERSION}/swagger-ui-bundle.js" integrity="${SWAGGER_UI_JS_SRI}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script>
     SwaggerUIBundle({
       url: '/api/v1/api-docs/openapi.json',

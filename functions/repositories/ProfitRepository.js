@@ -10,6 +10,18 @@
 import { chinaDateExprAliased } from '../lib/db/date-sql.js';
 import { query } from '../lib/db/query.js';
 
+const DEFAULT_PROFIT_LINES_LIMIT = 10000;
+const MAX_PROFIT_LINES_LIMIT = 50000;
+const SINGLE_ORDER_PROFIT_LINES_LIMIT = 5000;
+
+function resolveProfitLinesLimit(limit) {
+  const numeric = Number(limit);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return DEFAULT_PROFIT_LINES_LIMIT;
+  }
+  return Math.min(Math.floor(numeric), MAX_PROFIT_LINES_LIMIT);
+}
+
 function purchaseOrderItemCostJoinClause() {
   return `LEFT JOIN (
         SELECT
@@ -83,6 +95,7 @@ export class ProfitRepository {
         -- R8（F8）：作废/驳回订单不计利润（与 OrderStatsRepository 口径对齐）
         AND o.status NOT IN ('void', 'rejected')
       ORDER BY ol.created_at ASC
+      LIMIT ${SINGLE_ORDER_PROFIT_LINES_LIMIT}
       `,
       [orderId],
       { label: 'profit.order.lines' }
@@ -116,6 +129,8 @@ export class ProfitRepository {
       whereClause += ' AND o.status = ?';
       params.push(filters.status);
     }
+    const safeLimit = resolveProfitLinesLimit(filters.limit);
+    params.push(safeLimit);
 
     const { results } = await query(
       this.db,
@@ -137,6 +152,8 @@ export class ProfitRepository {
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       ${purchaseOrderItemCostJoinClause()}
       WHERE ${whereClause}
+      ORDER BY o.created_at DESC, ol.id DESC
+      LIMIT ?
       `,
       params,
       { label: 'profit.summary.lines' }
@@ -163,6 +180,8 @@ export class ProfitRepository {
       whereClause += ' AND o.created_at <= ?';
       params.push(filters.endTimestamp);
     }
+    const safeLimit = resolveProfitLinesLimit(filters.limit);
+    params.push(safeLimit);
 
     const { results } = await query(
       this.db,
@@ -183,6 +202,8 @@ export class ProfitRepository {
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       ${purchaseOrderItemCostJoinClause()}
       WHERE ${whereClause}
+      ORDER BY o.created_at DESC, ol.id DESC
+      LIMIT ?
       `,
       params,
       { label: 'profit.byProduct.lines' }
@@ -193,9 +214,12 @@ export class ProfitRepository {
   /**
    * 查询利润趋势数据（按日）
    * @param {number} startTimestamp
+   * @param {Object} [options]
+   * @param {number} [options.limit]
    * @returns {Promise<Array>}
    */
-  async findOrderLinesForProfitTrend(startTimestamp) {
+  async findOrderLinesForProfitTrend(startTimestamp, options = {}) {
+    const safeLimit = resolveProfitLinesLimit(options?.limit);
     const { results } = await query(
       this.db,
       `
@@ -217,8 +241,10 @@ export class ProfitRepository {
       WHERE o.archived_at IS NULL
         AND o.status NOT IN ('void', 'rejected')
         AND o.created_at >= ?
+      ORDER BY o.created_at DESC, ol.id DESC
+      LIMIT ?
       `,
-      [startTimestamp],
+      [startTimestamp, safeLimit],
       { label: 'profit.trend.lines' }
     );
     return results || [];

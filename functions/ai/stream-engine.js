@@ -29,9 +29,17 @@ async function handleStreamAbort(error, reader, emit, requestContext) {
 
   const reason = getAbortReason(requestContext);
   if (typeof reader?.cancel === 'function') {
-    await reader.cancel(reason);
+    try {
+      await reader.cancel(reason);
+    } catch {
+      // 忽略已关闭流的取消错误，保留原始 AbortError 语义
+    }
   }
-  await emit({ type: 'cancellation', data: { reason } });
+  try {
+    await emit({ type: 'cancellation', data: { reason } });
+  } catch {
+    // 客户端连接已断开时 emit 失败不得掩盖 AbortError
+  }
   throw createStructuredAbortError(reason);
 }
 
@@ -44,6 +52,7 @@ async function processStreamToEvents(
     ContentGate = DefaultContentGate,
     streamOptions = {},
     requestContext = null,
+    allowTextToolCalls = true,
   } = {}
 ) {
   const reader = aiStream.getReader();
@@ -59,50 +68,71 @@ async function processStreamToEvents(
       })
     : null;
 
-  while (true) {
-    try {
-      throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
-      const { done, value } = await reader.read();
-      throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
-      if (done) break;
+  const consumeSSELine = async (line) => {
+    const chunks = parseSSEChunk(`${line}\n`);
+    for (const chunk of chunks) {
+      if (chunk.done) continue;
+      const delta = chunk.choices?.[0]?.delta;
+      if (!delta) continue;
 
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split('\n');
-      buffer = parts.pop() || '';
-
-      for (const part of parts) {
-        const chunks = parseSSEChunk(`${part}\n`);
-        for (const chunk of chunks) {
-          if (chunk.done) continue;
-          const delta = chunk.choices?.[0]?.delta;
-          if (!delta) continue;
-
-          if (delta.content) {
-            fullContent += delta.content;
-            if (!gate) {
-              await emit({ type: 'text_delta', data: { content: delta.content } });
-            } else {
-              const { safeText } = gate.push(delta.content);
-              if (safeText) {
-                await emit({ type: 'text_delta', data: { content: safeText } });
-              }
-            }
-          }
-
-          if (delta.tool_calls) {
-            for (const tc of delta.tool_calls) {
-              if (tc.index !== undefined) {
-                if (!toolCalls[tc.index]) toolCalls[tc.index] = { id: '', name: '', arguments: '' };
-                if (tc.id) toolCalls[tc.index].id = tc.id;
-                if (tc.function?.name) toolCalls[tc.index].name = tc.function.name;
-                if (tc.function?.arguments) toolCalls[tc.index].arguments += tc.function.arguments;
-              }
-            }
+      if (delta.content) {
+        fullContent += delta.content;
+        if (!gate) {
+          await emit({ type: 'text_delta', data: { content: delta.content } });
+        } else {
+          const { safeText } = gate.push(delta.content);
+          if (safeText) {
+            await emit({ type: 'text_delta', data: { content: safeText } });
           }
         }
       }
-    } catch (error) {
-      await handleStreamAbort(error, reader, emit, requestContext);
+
+      if (delta.tool_calls) {
+        for (const tc of delta.tool_calls) {
+          if (tc.index !== undefined) {
+            if (!toolCalls[tc.index]) toolCalls[tc.index] = { id: '', name: '', arguments: '' };
+            if (tc.id) toolCalls[tc.index].id = tc.id;
+            if (tc.function?.name) toolCalls[tc.index].name = tc.function.name;
+            if (tc.function?.arguments) toolCalls[tc.index].arguments += tc.function.arguments;
+          }
+        }
+      }
+    }
+  };
+
+  try {
+    while (true) {
+      try {
+        throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
+        const { done, value } = await reader.read();
+        throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n');
+        buffer = parts.pop() || '';
+
+        for (const part of parts) {
+          await consumeSSELine(part);
+        }
+      } catch (error) {
+        await handleStreamAbort(error, reader, emit, requestContext);
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const trailingPart of buffer.split('\n')) {
+        if (trailingPart.trim()) {
+          await consumeSSELine(trailingPart);
+        }
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock?.();
+    } catch {
+      // ignore lock release failure
     }
   }
 
@@ -113,12 +143,17 @@ async function processStreamToEvents(
     }
   }
 
-  if (toolCalls.length === 0 && fullContent) {
+  const normalizedToolCalls = toolCalls.filter(Boolean);
+  if (allowTextToolCalls && normalizedToolCalls.length === 0 && fullContent) {
     const extracted = extractToolCallsFromText(fullContent);
     if (extracted.toolCalls.length > 0) {
       toolCalls = extracted.toolCalls;
       fullContent = extracted.cleanText;
+    } else {
+      toolCalls = normalizedToolCalls;
     }
+  } else {
+    toolCalls = normalizedToolCalls;
   }
 
   return {
@@ -144,8 +179,11 @@ export async function runAIStreamEngine({
   streamOptions = {},
   requestContext = null,
 } = {}) {
+  const safeTools = Array.isArray(tools) ? tools : [];
+  const allowTools = safeTools.length > 0;
   const messages = Array.isArray(initialMessages) ? [...initialMessages] : [];
-  const initialStreamResult = initialResult || (await callAIStream(messages, tools, runtimeEnv));
+  const initialStreamResult =
+    initialResult || (await callAIStream(messages, safeTools, runtimeEnv));
 
   if (initialStreamResult?.switched) {
     await emit({
@@ -161,14 +199,15 @@ export async function runAIStreamEngine({
     ContentGate,
     streamOptions,
     requestContext,
+    allowTextToolCalls: allowTools,
   });
 
-  let pendingCalls = initialParsed.toolCalls;
+  let pendingCalls = allowTools ? initialParsed.toolCalls : [];
   let currentContent = initialParsed.fullContent;
   let round = 0;
   let executedTools = 0;
 
-  while (pendingCalls.length > 0 && round < maxToolRounds) {
+  while (allowTools && pendingCalls.length > 0 && round < maxToolRounds) {
     throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
     round += 1;
     const roundCalls = pendingCalls.filter((tc) => tc?.name).slice(0, maxToolsPerRound);
@@ -266,7 +305,7 @@ export async function runAIStreamEngine({
 
     currentContent = null;
     throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
-    const nextResult = await callAIStream(messages, tools, runtimeEnv);
+    const nextResult = await callAIStream(messages, safeTools, runtimeEnv);
     if (nextResult?.switched) {
       await emit({ type: 'model_switch', data: { model: nextResult.model, reason: 'rate_limit' } });
     }
@@ -278,6 +317,7 @@ export async function runAIStreamEngine({
       ContentGate,
       streamOptions,
       requestContext,
+      allowTextToolCalls: allowTools,
     });
     pendingCalls = parsed.toolCalls;
     currentContent = parsed.fullContent;

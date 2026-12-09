@@ -154,3 +154,153 @@ describe('OAuthRepository.rotateRefreshToken', () => {
     expect(rows).toHaveLength(1);
   });
 });
+
+describe('OAuthRepository security hardening (hashed codes, PKCE, scoped revoke & reuse)', () => {
+  it('stores authorization codes as SHA-256 hashes with optional PKCE metadata and consumes atomically', async () => {
+    const codeRows = [];
+    const db = {
+      prepare(sql) {
+        const stmt = {
+          sql,
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+          async run() {
+            if (sql.startsWith('INSERT INTO oauth_authorization_codes')) {
+              const [id, code, client_id, user_id, redirect_uri, scopes, expires_at, created_at] =
+                stmt.params;
+              codeRows.push({
+                id,
+                code,
+                client_id,
+                user_id,
+                redirect_uri,
+                scopes,
+                expires_at,
+                used: 0,
+                created_at,
+              });
+              return { success: true, meta: { changes: 1 } };
+            }
+            if (sql.startsWith('UPDATE oauth_authorization_codes SET used = 1')) {
+              const [codeHash, rawCode, nowTs] = stmt.params;
+              let changes = 0;
+              for (const row of codeRows) {
+                if (
+                  (row.code === codeHash || row.code === rawCode) &&
+                  row.used === 0 &&
+                  row.expires_at > nowTs
+                ) {
+                  row.used = 1;
+                  changes += 1;
+                }
+              }
+              return { success: true, meta: { changes } };
+            }
+            return { success: true, meta: { changes: 0 } };
+          },
+          async first() {
+            if (sql.startsWith('SELECT * FROM oauth_authorization_codes')) {
+              const [codeHash, rawCode] = stmt.params;
+              return codeRows.find((r) => r.code === codeHash || r.code === rawCode) || null;
+            }
+            return null;
+          },
+        };
+        return stmt;
+      },
+    };
+
+    const repo = buildRepo(db);
+    const { code } = await repo.createAuthorizationCode({
+      clientId: 'oc_1',
+      userId: 'u_1',
+      redirectUri: 'https://app.example.com/cb',
+      scopes: ['read'],
+      codeChallenge: 'challenge-value-123456789012345678901234567890123',
+      codeChallengeMethod: 'S256',
+    });
+
+    // 落库值必须是哈希而非明文授权码
+    expect(codeRows).toHaveLength(1);
+    expect(codeRows[0].code).not.toBe(code);
+    expect(codeRows[0].code).toBe(await hashSecret(code));
+
+    const consumed = await repo.consumeAuthorizationCode(code);
+    expect(consumed).toEqual({
+      clientId: 'oc_1',
+      userId: 'u_1',
+      redirectUri: 'https://app.example.com/cb',
+      scopes: ['read'],
+      codeChallenge: 'challenge-value-123456789012345678901234567890123',
+      codeChallengeMethod: 'S256',
+    });
+
+    // 重复消费返回 null
+    await expect(repo.consumeAuthorizationCode(code)).resolves.toBeNull();
+  });
+
+  it('scopes revokeToken to client_id and revokes both access_token and refresh_token', async () => {
+    const executed = [];
+    const db = {
+      prepare(sql) {
+        const stmt = {
+          sql,
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+          async run() {
+            executed.push({ sql, params: stmt.params });
+            return { success: true, meta: { changes: 1 } };
+          },
+        };
+        return stmt;
+      },
+    };
+    const repo = buildRepo(db);
+    await repo.revokeToken('ort_secret_refresh', 'oc_owner');
+
+    expect(executed).toHaveLength(1);
+    expect(executed[0].sql).toContain('WHERE client_id = ?');
+    expect(executed[0].sql).toContain('access_token IN (?, ?) OR refresh_token IN (?, ?)');
+    expect(executed[0].params[1]).toBe('oc_owner');
+  });
+
+  it('prevents cross-client DoS when client B submits client A revoked refresh token', async () => {
+    const revokedAllCalls = [];
+    const db = {
+      prepare(sql) {
+        const stmt = {
+          sql,
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+          async first() {
+            return { client_id: 'oc_victim' };
+          },
+          async run() {
+            revokedAllCalls.push({ sql, params: stmt.params });
+            return { success: true, meta: { changes: 1 } };
+          },
+        };
+        return stmt;
+      },
+    };
+    const repo = buildRepo(db);
+
+    const detected = await repo.detectAndContainRefreshTokenReuse('ort_revoked_victim', 'oc_attacker');
+    expect(detected).toBe(false);
+    expect(revokedAllCalls).toHaveLength(0);
+
+    const ownerDetected = await repo.detectAndContainRefreshTokenReuse('ort_revoked_victim', 'oc_victim');
+    expect(ownerDetected).toBe(true);
+    expect(revokedAllCalls).toHaveLength(1);
+    expect(revokedAllCalls[0].params).toEqual(['oc_victim']);
+  });
+});

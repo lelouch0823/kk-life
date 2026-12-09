@@ -33,8 +33,8 @@ export const CACHE_TTL_MEDIUM = 30;      // 低频变化数据（列表、分类
 export const CACHE_TTL_LONG = 60;        // 统计数据
 export const CACHE_TTL_STATIC = 120;     // 低频统计数据（设置、上传趋势）
 
-// JWT/Cookie 过期时间
-export const JWT_EXPIRY_SECONDS = 7 * SECONDS_PER_WEEK;
+// JWT/Cookie 过期时间（7 天）
+export const JWT_EXPIRY_SECONDS = 7 * SECONDS_PER_DAY;
 
 // 限流默认参数
 export const RATE_LIMIT_WINDOW_MS = 60_000;

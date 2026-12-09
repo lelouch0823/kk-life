@@ -103,11 +103,12 @@ export interface RfmSegmentData {
   segment: RfmSegment;
 }
 
-/** 客户标签 */
+/** 客户标签（对应 customer_tags 表真实列） */
 export interface CustomerTag {
   id: number;
-  name: string;
-  createdAt: number;
+  customer_id: string;
+  tag_name: string;
+  created_at: number;
 }
 
 /** 沟通记录类型 */
@@ -161,37 +162,37 @@ export type GroupedSettings = Record<string, Record<string, string>>;
 
 // ==================== 商品 (Product) ====================
 
-/** 商品状态 */
-export type ProductStatus = 'draft' | 'active' | 'archived';
+/** 商品状态（由 product_projection.active_variant_count 派生，products 表本身不含 status 列） */
+export type ProductStatus = 'active' | 'archived';
 
 /** 商品货币 */
 export type ProductCurrency = 'CNY' | 'USD' | 'EUR' | 'GBP' | 'JPY';
 
-/** 商品实体（数据库行） */
+/** 商品实体（数据库原始行，与 migrations/0043..0107 一致） */
 export interface ProductRow {
   id: string;
   name: string;
   spu: string | null;
+  product_code: string | null;
   slug: string | null;
   category: string | null;
   brand: string | null;
   series: string | null;
   currency: string;
-  description: string;
+  description: string | null;
   images: string;
   specifications: string;
   options: string;
-  status: ProductStatus;
-  product_code?: string;
   created_at: number;
   updated_at: number;
 }
 
-/** 商品实体（解析后） */
+/** 商品实体（解析与投影聚合后） */
 export interface Product extends Omit<ProductRow, 'images' | 'specifications' | 'options'> {
   images: string[];
   specifications: Record<string, unknown>;
   options: unknown[];
+  status?: ProductStatus;
   price?: number;
   cost_price?: number;
   stock_quantity?: number;
@@ -284,18 +285,22 @@ export interface UpdateResultMeta {
 /** 商品规格状态 */
 export type VariantStatus = 'active' | 'archived';
 
-/** 商品规格行（数据库原始行） */
+/** 商品规格行（数据库原始行，与 migrations/0037..0107 一致） */
 export interface ProductVariantRow {
   id: string;
   product_id: string;
   sku: string;
-  variant_code?: string;
+  variant_code: string | null;
   price: number;
   cost_price: number | null;
   stock_quantity: number;
   alert_threshold: number;
+  moq: number;
+  pack_size: number;
+  order_step: number;
+  suggested_purchase_price: number;
   options_values: string;
-  variant_signature: string;
+  variant_signature: string | null;
   image_id: string | null;
   status: VariantStatus;
   barcode: string | null;
@@ -424,7 +429,7 @@ export interface VariantCreateBatchResult {
 
 // ==================== 销售人员 (Salesperson) ====================
 
-/** 销售人员实体 */
+/** 销售人员实体（数据库原始行，与 migrations/0009..0107 一致） */
 export interface SalespersonRow {
   id: string;
   name: string;
@@ -432,6 +437,7 @@ export interface SalespersonRow {
   phone: string | null;
   access_token: string;
   password_hash: string;
+  plain_password: string | null;
   is_active: number;
   wechat_openid: string | null;
   last_login_at: number | null;

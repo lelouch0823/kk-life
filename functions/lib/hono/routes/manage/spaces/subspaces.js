@@ -43,7 +43,7 @@ const CreateSubspaceSchema = z.object({
   password: z.string().min(4).max(50).optional().nullable(),
   expiresAt: z.number().optional().nullable(),
   template: z.string().optional().default('gallery'),
-  templateData: z.record(z.any()).optional().default({}),
+  templateData: z.record(z.string(), z.any()).optional().default({}),
   productId: z.string().optional().nullable(),
   variantId: z.string().optional().nullable(),
   shareMode: z.enum(['none', 'all', 'selected']).optional().default('none'),

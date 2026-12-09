@@ -186,18 +186,42 @@ export class CommandIdempotencyRepository {
   }
 
   /**
-   * 构建命令终结语句（B15 守卫：仅 in_flight 可终结）。
-   *
-   * 不带状态条件的旧形态存在两个问题：
-   * 1. 执行超过 staleMs 的命令被接管重跑后，旧进程的 finalize 会命中
-   *    接管者新插入的记录吗？不会（command_id 不同）——但会静默 0 命中，
-   *    双执行的痕迹完全丢失；加上 status 条件后，调用方可通过
-   *    meta.changes === 0 感知"记录已被接管/已终结"并输出告警；
-   * 2. 已 committed 的记录理论上不可再被改写，状态条件在数据库层
-   *    固化这一不变量。
+   * 原子抢占 failed 记录的续跑权（failed → in_flight），防止并发重试重复 resume，
+   * 并让后续 buildFinalizeStatement（WHERE status = 'in_flight'）能够正确收敛为 committed。
+   * @returns {Promise<boolean>} 抢占成功返回 true
    */
-  buildFinalizeStatement(commandId, responseJson, status = 'committed') {
+  async claimFailedCommandForResume(commandId) {
+    if (!commandId) return false;
     const timestamp = this.now();
+    const result = await this.db
+      .prepare(
+        `UPDATE command_idempotency
+         SET status = 'in_flight',
+             updated_at = ?
+         WHERE command_id = ?
+           AND status = 'failed'`
+      )
+      .bind(timestamp, commandId)
+      .run();
+    return Number(result?.meta?.changes || 0) === 1;
+  }
+
+  async findByCommandId(commandId) {
+    if (!commandId) return null;
+    return this.db
+      .prepare('SELECT * FROM command_idempotency WHERE command_id = ?')
+      .bind(commandId)
+      .first();
+  }
+
+  /**
+   * 构建命令终结语句（B15 守卫：默认仅 in_flight 可终结，allowFromFailed 时允许 in_flight/failed）。
+   */
+  buildFinalizeStatement(commandId, responseJson, status = 'committed', options = {}) {
+    const timestamp = this.now();
+    const statusPredicate = options?.allowFromFailed
+      ? "status IN ('in_flight', 'failed')"
+      : "status = 'in_flight'";
 
     return this.db
       .prepare(
@@ -206,7 +230,7 @@ export class CommandIdempotencyRepository {
              status = ?,
              updated_at = ?
          WHERE command_id = ?
-           AND status = 'in_flight'`
+           AND ${statusPredicate}`
       )
       .bind(
         responseJson == null ? null : JSON.stringify(responseJson),

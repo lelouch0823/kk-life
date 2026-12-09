@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 
 import usersRoutes from '../users.js';
+import { CreateUserSchema, UpdateUserSchema } from '../../../schemas/user.js';
 
 const createApp = () => {
   const app = new Hono();
@@ -66,5 +67,17 @@ describe('v1 users permissions validation', () => {
     expect(body.success).toBe(false);
     expect(body.error).toContain('bad:action');
     expect(neverTouchDb.prepare).not.toHaveBeenCalled();
+  });
+
+  it('accepts auditor role in CreateUserSchema and UpdateUserSchema', () => {
+    expect(
+      CreateUserSchema.safeParse({
+        username: 'audit_user',
+        password: 'password123',
+        name: 'Audit User',
+        role: 'auditor',
+      }).success
+    ).toBe(true);
+    expect(UpdateUserSchema.safeParse({ role: 'auditor' }).success).toBe(true);
   });
 });

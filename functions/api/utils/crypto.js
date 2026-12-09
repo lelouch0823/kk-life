@@ -92,51 +92,6 @@ export function timingSafeCompare(a, b) {
   return timingSafeEqual(a, b);
 }
 
-// ==================== HMAC-SHA256 ====================
-
-/**
- * HMAC-SHA256 签名，返回 Uint8Array
- * @param {string|Uint8Array} key - 密钥
- * @param {string} data - 待签名数据
- * @returns {Promise<Uint8Array>}
- */
-export async function hmacSha256(key, data) {
-  const encoder = new TextEncoder();
-  const keyData = key instanceof Uint8Array ? key : encoder.encode(key);
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    keyData,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  return new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(data)));
-}
-
-/**
- * HMAC-SHA256，返回 hex 字符串
- * @param {string|Uint8Array} key
- * @param {string} data
- * @returns {Promise<string>}
- */
-export async function hmacSha256Hex(key, data) {
-  const bytes = await hmacSha256(key, data);
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-/**
- * HMAC-SHA256，返回 URL-safe Base64 字符串
- * @param {string} key
- * @param {string} data
- * @returns {Promise<string>}
- */
-export async function hmacSha256Base64Url(key, data) {
-  const bytes = await hmacSha256(key, data);
-  return bytesToBase64Url(bytes);
-}
-
 // ==================== SHA-256 ====================
 
 /**

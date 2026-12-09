@@ -109,11 +109,52 @@ describe('POST /api/oauth/token concurrent refresh rotation', () => {
         refresh_token: 'ort_route-refresh',
       })
     );
-    expect(mocks.detectAndContainRefreshTokenReuse).toHaveBeenCalledTimes(1);
+    expect(mocks.detectAndContainRefreshTokenReuse).not.toHaveBeenCalled();
+  });
+
+  it('rejects cross-client active refresh token without triggering reuse revocation', async () => {
+    mocks.getTokenByRefreshToken.mockResolvedValueOnce({
+      id: 'tok-other',
+      accessToken: 'oat_other',
+      refreshToken: 'ort_other',
+      clientId: 'oc_victim_app',
+      userId: 'user-2',
+      scopes: ['read'],
+      expiresAt: Date.now() + 3600000,
+      refreshExpiresAt: Date.now() + 86400000,
+      revoked: false,
+      createdAt: Date.now(),
+    });
+    const app = createApp();
+    const res = await postToken(app, {
+      grant_type: 'refresh_token',
+      client_id: 'oc_app',
+      client_secret: clientSecret,
+      refresh_token: 'ort_other',
+    });
+
+    expect(res.status).toBe(400);
+    expect(mocks.detectAndContainRefreshTokenReuse).not.toHaveBeenCalled();
+    expect(mocks.rotateRefreshToken).not.toHaveBeenCalled();
+  });
+
+  it('passes caller client_id to reuse detection when token is already revoked', async () => {
+    mocks.getTokenByRefreshToken.mockResolvedValueOnce(null);
+    mocks.detectAndContainRefreshTokenReuse.mockResolvedValueOnce(true);
+    const app = createApp();
+    const res = await postToken(app, {
+      grant_type: 'refresh_token',
+      client_id: 'oc_app',
+      client_secret: clientSecret,
+      refresh_token: 'ort_revoked',
+    });
+
+    expect(res.status).toBe(401);
+    expect(mocks.detectAndContainRefreshTokenReuse).toHaveBeenCalledWith('ort_revoked', 'oc_app');
   });
 
   it('maps a concurrent rotation assertion failure to the reuse-detection rejection (401)', async () => {
-    // 败者：changes() 断言失败（令牌已被并发赢家吊销）→ 走重用检测分支
+    // 败者：changes() 断言失败（令牌已被并发赢家吊销）→ 走重用检测分支（限定当前 client_id）
     mocks.rotateRefreshToken.mockRejectedValueOnce(
       new Error('Malformed JSON at position 0: JSON text malformed')
     );
@@ -134,8 +175,8 @@ describe('POST /api/oauth/token concurrent refresh rotation', () => {
         error_description: '刷新令牌已被使用或泄露，已吊销该应用全部令牌',
       })
     );
-    // 败者触发 token family 吊销（第一步重用检测 + 失败分支各一次）
-    expect(mocks.detectAndContainRefreshTokenReuse).toHaveBeenCalledTimes(2);
+    expect(mocks.detectAndContainRefreshTokenReuse).toHaveBeenCalledTimes(1);
+    expect(mocks.detectAndContainRefreshTokenReuse).toHaveBeenCalledWith('ort_old', 'oc_app');
   });
 
   it('rethrows non-assertion rotation failures without revoking the token family', async () => {
@@ -150,7 +191,7 @@ describe('POST /api/oauth/token concurrent refresh rotation', () => {
     });
 
     expect(res.status).toBe(500);
-    // 非并发冲突错误不触发令牌族吊销（只保留第一步重用检测的调用）
-    expect(mocks.detectAndContainRefreshTokenReuse).toHaveBeenCalledTimes(1);
+    // 非并发冲突错误不触发令牌族吊销
+    expect(mocks.detectAndContainRefreshTokenReuse).not.toHaveBeenCalled();
   });
 });

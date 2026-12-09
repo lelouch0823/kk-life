@@ -5,9 +5,49 @@ import { OAuthRepository, hashSecret } from '../../../../repositories/OAuthRepos
 import { isPreviousWriteAssertionError } from '../../../../services/order-procurement-shared.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { rateLimit } from '../../middleware/rateLimit.js';
-import { timingSafeCompare } from '../../../../api/utils/crypto.js';
+import { bytesToBase64Url, timingSafeCompare } from '../../../../api/utils/crypto.js';
+import { isProductionEnv } from '../../../../api/utils/secret-guard.js';
 
 const app = new Hono();
+
+const PKCE_VALUE_REGEX = /^[A-Za-z0-9._~-]{43,128}$/;
+
+export function isSafeOAuthRedirectUri(uriStr, { allowLocalhostHttp = true } = {}) {
+  try {
+    const parsed = new URL(uriStr);
+    if (parsed.protocol === 'https:') {
+      return Boolean(parsed.hostname);
+    }
+    if (allowLocalhostHttp && parsed.protocol === 'http:') {
+      const host = parsed.hostname.toLowerCase();
+      return host === 'localhost' || host === '127.0.0.1';
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function verifyPkceCodeVerifier(codeVerifier, codeChallenge, method = 'S256') {
+  if (!codeVerifier || !codeChallenge) return false;
+  if (method === 'plain') {
+    return timingSafeCompare(codeVerifier, codeChallenge);
+  }
+  if (method === 'S256') {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+    const computed = bytesToBase64Url(new Uint8Array(digest));
+    return timingSafeCompare(computed, codeChallenge);
+  }
+  return false;
+}
+
+const SafeRedirectUriSchema = z
+  .string()
+  .url('无效的回调地址')
+  .refine(
+    (uri) => isSafeOAuthRedirectUri(uri, { allowLocalhostHttp: true }),
+    '回调地址仅允许使用 https://（本地开发允许 http://localhost 或 http://127.0.0.1）'
+  );
 
 /** OAuth Token 端点专用限流：每分钟最多 20 次 */
 const oauthTokenRateLimit = rateLimit({
@@ -36,7 +76,7 @@ const CreateAppSchema = z
   .object({
     name: z.string().min(1, '应用名称不能为空').max(100),
     description: z.string().max(500).optional(),
-    redirectUris: z.array(z.string().url('无效的回调地址')).min(1, '至少需要一个回调地址'),
+    redirectUris: z.array(SafeRedirectUriSchema).min(1, '至少需要一个回调地址'),
     grantTypes: z
       .array(z.enum(['authorization_code', 'refresh_token']))
       .default(['authorization_code']),
@@ -48,7 +88,7 @@ const UpdateAppSchema = z
   .object({
     name: z.string().min(1).max(100).optional(),
     description: z.string().max(500).optional(),
-    redirectUris: z.array(z.string().url()).min(1).optional(),
+    redirectUris: z.array(SafeRedirectUriSchema).min(1).optional(),
     grantTypes: z.array(z.enum(['authorization_code', 'refresh_token'])).optional(),
     scopes: z.array(z.string()).optional(),
     enabled: z.boolean().optional(),
@@ -69,6 +109,15 @@ app.get('/apps', async (c) => {
  */
 app.post('/apps', zValidator('json', CreateAppSchema), async (c) => {
   const body = c.req.valid('json');
+  if (
+    isProductionEnv(c.env) &&
+    body.redirectUris.some((uri) => !isSafeOAuthRedirectUri(uri, { allowLocalhostHttp: false }))
+  ) {
+    return c.json(
+      { success: false, error: 'invalid_redirect_uri', error_description: '生产环境回调地址仅允许 https://' },
+      400
+    );
+  }
   const repo = new OAuthRepository(c.env.DB);
   const client = await repo.createClient({
     ...body,
@@ -92,6 +141,16 @@ app.get('/apps/:id', async (c) => {
  */
 app.put('/apps/:id', zValidator('json', UpdateAppSchema), async (c) => {
   const body = c.req.valid('json');
+  if (
+    Array.isArray(body.redirectUris) &&
+    isProductionEnv(c.env) &&
+    body.redirectUris.some((uri) => !isSafeOAuthRedirectUri(uri, { allowLocalhostHttp: false }))
+  ) {
+    return c.json(
+      { success: false, error: 'invalid_redirect_uri', error_description: '生产环境回调地址仅允许 https://' },
+      400
+    );
+  }
   const repo = new OAuthRepository(c.env.DB);
   const client = await repo.updateClient(c.req.param('id'), {
     ...body,
@@ -144,19 +203,23 @@ app.post('/apps/:id/revoke-tokens', async (c) => {
 const AuthorizeSchema = z
   .object({
     client_id: z.string().min(1),
-    redirect_uri: z.string().url(),
+    redirect_uri: SafeRedirectUriSchema,
     response_type: z.literal('code'),
     scope: z.string().optional(),
     state: z.string().optional(),
+    code_challenge: z.string().regex(PKCE_VALUE_REGEX, '无效的 code_challenge').optional(),
+    code_challenge_method: z.enum(['S256', 'plain']).optional(),
   })
   .strict();
 
 const AuthorizeQuerySchema = z.object({
   client_id: z.string().min(1),
-  redirect_uri: z.string().url(),
+  redirect_uri: SafeRedirectUriSchema,
   response_type: z.literal('code'),
   scope: z.string().optional(),
   state: z.string().optional(),
+  code_challenge: z.string().regex(PKCE_VALUE_REGEX, '无效的 code_challenge').optional(),
+  code_challenge_method: z.enum(['S256', 'plain']).optional(),
 });
 
 const RevokeSchema = z
@@ -171,10 +234,11 @@ const TokenSchema = z
   .object({
     grant_type: z.enum(['authorization_code', 'refresh_token']),
     code: z.string().optional(),
-    redirect_uri: z.string().url().optional(),
+    redirect_uri: SafeRedirectUriSchema.optional(),
     client_id: z.string().min(1),
     client_secret: z.string().min(1),
     refresh_token: z.string().optional(),
+    code_verifier: z.string().regex(PKCE_VALUE_REGEX, '无效的 code_verifier').optional(),
   })
   .strict();
 
@@ -182,8 +246,16 @@ const TokenSchema = z
  * GET /authorize - 授权页面（返回授权信息供前端展示）
  * 前端调用此接口获取应用信息，用户确认后调用 POST /authorize
  */
-app.get('/authorize', zValidator('query', AuthorizeQuerySchema), async (c) => {
-  const { client_id, redirect_uri, scope, state } = c.req.valid('query');
+app.get('/authorize', requirePermission('admin:full'), zValidator('query', AuthorizeQuerySchema), async (c) => {
+  const { client_id, redirect_uri, scope, state, code_challenge, code_challenge_method } =
+    c.req.valid('query');
+
+  if (code_challenge_method && !code_challenge) {
+    return c.json(
+      { success: false, error: 'invalid_request', error_description: '缺少 code_challenge' },
+      400
+    );
+  }
 
   const repo = new OAuthRepository(c.env.DB);
   const client = await repo.getClientByClientId(client_id);
@@ -221,6 +293,7 @@ app.get('/authorize', zValidator('query', AuthorizeQuerySchema), async (c) => {
       redirectUri: redirect_uri,
       scopes: requestedScopes,
       state: state || null,
+      ...(code_challenge ? { codeChallengeMethod: code_challenge_method || 'S256' } : {}),
     },
   });
 });
@@ -235,6 +308,13 @@ app.post('/authorize', requirePermission('admin:full'), zValidator('json', Autho
   const body = c.req.valid('json');
   const userId = c.get('user')?.id || c.get('user')?.sub;
   if (!userId) return c.json({ success: false, error: 'unauthorized' }, 401);
+
+  if (body.code_challenge_method && !body.code_challenge) {
+    return c.json(
+      { success: false, error: 'invalid_request', error_description: '缺少 code_challenge' },
+      400
+    );
+  }
 
   const repo = new OAuthRepository(c.env.DB);
   const client = await repo.getClientByClientId(body.client_id);
@@ -263,6 +343,8 @@ app.post('/authorize', requirePermission('admin:full'), zValidator('json', Autho
     userId,
     redirectUri: body.redirect_uri,
     scopes: requestedScopes,
+    codeChallenge: body.code_challenge || null,
+    codeChallengeMethod: body.code_challenge ? body.code_challenge_method || 'S256' : null,
   });
 
   return c.json({ success: true, data: { code, state: body.state || null } });
@@ -315,6 +397,25 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
         400
       );
     }
+    if (authCode.codeChallenge) {
+      if (!body.code_verifier) {
+        return c.json(
+          { success: false, error: 'invalid_grant', error_description: '缺少 PKCE code_verifier' },
+          400
+        );
+      }
+      const pkceValid = await verifyPkceCodeVerifier(
+        body.code_verifier,
+        authCode.codeChallenge,
+        authCode.codeChallengeMethod || 'S256'
+      );
+      if (!pkceValid) {
+        return c.json(
+          { success: false, error: 'invalid_grant', error_description: 'PKCE code_verifier 校验失败' },
+          400
+        );
+      }
+    }
 
     // 令牌原文仅在本次响应中出现一次，服务端只存哈希（S-M1/S-L8）
     const accessToken = repo.generateAccessTokenValue();
@@ -347,21 +448,31 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
       );
     }
 
-    // S-L7：已吊销令牌被再次提交视为泄露信号，吊销该 client 全部令牌
-    const reuseDetected = await repo.detectAndContainRefreshTokenReuse(body.refresh_token);
-    if (reuseDetected) {
-      return c.json(
-        {
-          success: false,
-          error: 'invalid_grant',
-          error_description: '刷新令牌已被使用或泄露，已吊销该应用全部令牌',
-        },
-        401
-      );
-    }
-
+    // 先查活跃令牌并校验 client_id 归属，防止跨客户端提交他人令牌触发误吊销 DoS
     const existingToken = await repo.getTokenByRefreshToken(body.refresh_token);
-    if (!existingToken || existingToken.clientId !== body.client_id) {
+    if (existingToken) {
+      if (existingToken.clientId !== body.client_id) {
+        return c.json(
+          { success: false, error: 'invalid_grant', error_description: '刷新令牌无效或已过期' },
+          400
+        );
+      }
+    } else {
+      // S-L7：仅当已吊销令牌归属当前 client_id 时才视为泄露信号并吊销该 client 全部令牌
+      const reuseDetected = await repo.detectAndContainRefreshTokenReuse(
+        body.refresh_token,
+        body.client_id
+      );
+      if (reuseDetected) {
+        return c.json(
+          {
+            success: false,
+            error: 'invalid_grant',
+            error_description: '刷新令牌已被使用或泄露，已吊销该应用全部令牌',
+          },
+          401
+        );
+      }
       return c.json(
         { success: false, error: 'invalid_grant', error_description: '刷新令牌无效或已过期' },
         400
@@ -384,12 +495,12 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
       });
     } catch (error) {
       // 并发轮换败者：changes() 断言失败意味着共享令牌已被赢家吊销，
-      // 属于"令牌已被使用"信号——走重用检测分支（吊销该 client 全部令牌），
+      // 属于"令牌已被使用"信号——走重用检测分支（限定当前 client_id），
       // 保证败者收到与重用一致的拒绝；其余错误原样上抛，不误伤令牌族
       if (!isPreviousWriteAssertionError(error)) {
         throw error;
       }
-      await repo.detectAndContainRefreshTokenReuse(body.refresh_token);
+      await repo.detectAndContainRefreshTokenReuse(body.refresh_token, body.client_id);
       return c.json(
         {
           success: false,
@@ -425,7 +536,7 @@ app.post('/revoke', zValidator('json', RevokeSchema), async (c) => {
     return c.json({ success: false, error: 'invalid_client' }, 400);
   }
 
-  await repo.revokeToken(token);
+  await repo.revokeToken(token, client_id);
   return c.json({ success: true });
 });
 
@@ -433,6 +544,7 @@ app.post('/revoke', zValidator('json', RevokeSchema), async (c) => {
  * GET /userinfo - 获取当前令牌用户信息（资源服务器示例）
  */
 app.get('/userinfo', async (c) => {
+  c.header('Cache-Control', 'private, no-store, max-age=0');
   const authHeader = c.req.header('Authorization');
   if (!authHeader?.startsWith('Bearer ')) {
     return c.json({ success: false, error: 'invalid_token' }, 401);

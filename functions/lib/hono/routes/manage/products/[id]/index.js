@@ -3,9 +3,9 @@ import { zValidator } from '@hono/zod-validator';
 import { ProductRepository } from '../../../../../../repositories/ProductRepository.js';
 import { ProductVariantRepository } from '../../../../../../repositories/ProductVariantRepository.js';
 import { ProductDimensionRepository } from '../../../../../../repositories/ProductDimensionRepository.js';
-import { VariantImageRepository } from '../../../../../../repositories/VariantImageRepository.js';
 import { VariantAuditRepository } from '../../../../../../repositories/VariantAuditRepository.js';
 import { PriceRuleRepository } from '../../../../../../repositories/PriceRuleRepository.js';
+import { chunkArray } from '../../../../../../lib/db/batch.js';
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
 import { NotFoundError, BadRequestError } from '../../../../errors.js';
@@ -31,6 +31,57 @@ const app = new Hono();
 const PRODUCT_ARCHIVE_COMMAND_TYPE = 'product_archive';
 const PRODUCT_UPDATE_COMMAND_TYPE = 'product_update';
 const PRODUCT_REPLACE_COMMAND_TYPE = 'product_replace';
+const VARIANT_IMAGES_CHUNK_SIZE = 90;
+
+function getSafeExecutionCtx(c) {
+  let executionCtx = null;
+  try {
+    executionCtx = c?.executionCtx || null;
+  } catch {
+    executionCtx = null;
+  }
+  if (!executionCtx || typeof executionCtx.waitUntil !== 'function') {
+    return null;
+  }
+  return {
+    waitUntil(promise) {
+      const guarded = Promise.resolve(promise).catch((err) => {
+        console.error('[products/:id] background waitUntil task failed:', err);
+      });
+      try {
+        executionCtx.waitUntil(guarded);
+      } catch {
+        // Ignore missing/closed executionCtx in non-Worker runtimes
+      }
+    },
+  };
+}
+
+async function loadVariantImagesMap(db, variantIds = []) {
+  const normalizedIds = [...new Set((variantIds || []).filter(Boolean))];
+  const map = new Map();
+  if (normalizedIds.length === 0) return map;
+
+  for (const idChunk of chunkArray(normalizedIds, VARIANT_IMAGES_CHUNK_SIZE)) {
+    const placeholders = idChunk.map(() => '?').join(',');
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM variant_images
+         WHERE variant_id IN (${placeholders})
+         ORDER BY is_primary DESC, sort_order ASC, created_at ASC`
+      )
+      .bind(...idChunk)
+      .all();
+    for (const row of results || []) {
+      const variantId = row?.variant_id;
+      if (!variantId) continue;
+      if (!map.has(variantId)) map.set(variantId, []);
+      map.get(variantId).push(row);
+    }
+  }
+
+  return map;
+}
 
 export const auditRouteDeclarations = declareAuditRoutes([
   {
@@ -95,7 +146,7 @@ async function refreshProductProjectionStrict(c, productId) {
   const { ProductProjectionRefreshService } =
     await import('../../../../../../services/ProductProjectionRefreshService.js');
   const refreshService = new ProductProjectionRefreshService(c.env.DB);
-  await refreshService.refreshByProductId(productId, c.executionCtx, { strict: true });
+  await refreshService.refreshByProductId(productId, getSafeExecutionCtx(c), { strict: true });
 }
 
 function buildProductArchiveStoredResponse({
@@ -157,38 +208,34 @@ app.get('/:id', async (c) => {
 
   const variantRepo = new ProductVariantRepository(env.DB);
   const dimensionRepo = new ProductDimensionRepository(env.DB);
-  const variantImageRepo = new VariantImageRepository(env.DB);
   const priceRuleRepo = new PriceRuleRepository(env.DB);
   const variants = await variantRepo.findByProductId(id);
-  const replenishmentMap = await loadVariantReplenishmentMap(
-    env.DB,
-    variants.map((variant) => variant.id)
-  );
-  const dimensions = await dimensionRepo.listByProduct(id);
-  const dimensionMap = await dimensionRepo.getDimensionMap(id);
-  const priceRulesMap = await priceRuleRepo.findByProductId(id);
-  product.variants = await Promise.all(
-    variants.map(async (variant) => {
-      const images = await variantImageRepo.listByVariant({
-        productId: id,
-        variantId: variant.id,
-      });
-      const primary = images.find((img) => Number(img.is_primary) === 1) || images[0] || null;
-      const replenishment = replenishmentMap.get(variant.id) || {
-        replenishment_quantity: 0,
-        replenishment_po_count: 0,
-      };
-      const priceRules = priceRulesMap.get(variant.id) || [];
-      return {
-        ...variant,
-        images,
-        primaryImage: primary?.image_id || variant.image_id || null,
-        replenishment_quantity: replenishment.replenishment_quantity,
-        replenishment_po_count: replenishment.replenishment_po_count,
-        price_rules: priceRules,
-      };
-    })
-  );
+  const variantIds = variants.map((variant) => variant.id);
+  const [replenishmentMap, variantImagesMap, dimensions, dimensionMap, priceRulesMap] =
+    await Promise.all([
+      loadVariantReplenishmentMap(env.DB, variantIds),
+      loadVariantImagesMap(env.DB, variantIds),
+      dimensionRepo.listByProduct(id),
+      dimensionRepo.getDimensionMap(id),
+      priceRuleRepo.findByProductId(id),
+    ]);
+  product.variants = variants.map((variant) => {
+    const images = variantImagesMap.get(variant.id) || [];
+    const primary = images.find((img) => Number(img.is_primary) === 1) || images[0] || null;
+    const replenishment = replenishmentMap.get(variant.id) || {
+      replenishment_quantity: 0,
+      replenishment_po_count: 0,
+    };
+    const priceRules = priceRulesMap.get(variant.id) || [];
+    return {
+      ...variant,
+      images,
+      primaryImage: primary?.image_id || variant.image_id || null,
+      replenishment_quantity: replenishment.replenishment_quantity,
+      replenishment_po_count: replenishment.replenishment_po_count,
+      price_rules: priceRules,
+    };
+  });
   product.dimensions = dimensions;
   product.dimension_map = dimensionMap;
 

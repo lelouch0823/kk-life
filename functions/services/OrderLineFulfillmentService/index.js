@@ -134,7 +134,9 @@ export class OrderLineFulfillmentService {
     });
 
     const statements = [
-      buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp),
+      buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp, {
+        allowTerminalOrder: true,
+      }),
       buildPreviousWriteAssertionStatement(this.db),
       ...activeAllocations.map((allocation) =>
         this.allocationRepo.buildReleaseStatement(allocation, getAllocationRemaining(allocation), {
@@ -179,6 +181,10 @@ export class OrderLineFulfillmentService {
 
     const inventory = await queryInventoryBalance(this.db, line.variant_id);
     const readyQuantity = getReadyLineQuantity(line);
+    const totalReadyQuantity = Math.max(
+      toNonNegativeInt(line.received_qty) - toNonNegativeInt(line.shipped_qty),
+      0
+    );
     const reserveCapacity = Math.max(readyQuantity, toNonNegativeInt(inventory.available));
     if (quantity > reserveCapacity) {
       throw new BadRequestError(`reserve quantity exceeds available stock: ${reserveCapacity}`);
@@ -192,15 +198,9 @@ export class OrderLineFulfillmentService {
     const statements = [
       buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp),
       buildPreviousWriteAssertionStatement(this.db),
-      // R6（F6）：容量仲裁下沉到 batch 内——INSERT..SELECT 的 WHERE 谓词在
-      // 语句执行时点汇总全部并发预留的承诺量（其他行的活跃 allocation +
-      // 本行已有的活跃 allocation + 本次请求），并以执行时点的池值
-      // MAX(本行 ready, available) 为上限。B1 单一写入者模型下行级命令不
-      // 触碰 inventory_balances（只读池值），两个并发 reserve(5) 在
-      // available=5 上只有第一个能命中插入，第二个 0 行 → runGuardedBatch
-      // 断言失败回滚（消除 batch 外预检的 TOCTOU 超订窗口）。
-      // 注意"本行已有承诺"计入上限两侧（等式两边同加）——本行的既有预留
-      // 不应挤占本行自己的追加预留容量。
+      // 容量仲裁下沉到 batch 内——左式统计该 variant_id 全部活跃 allocation + 本次请求，
+      // 右式取 MAX(本行累计可履约到货量, COALESCE(available, 0))，避免单行反复预留超卖，
+      // 并兼容尚未建立 inventory_balances 行的变体。
       this.db
         .prepare(
           `INSERT INTO order_line_allocations (
@@ -212,14 +212,17 @@ export class OrderLineFulfillmentService {
           WHERE (
             SELECT COALESCE(SUM(a.allocated_qty - a.released_qty), 0)
             FROM order_line_allocations a
-            WHERE a.variant_id = ? AND a.status = 'active' AND a.order_line_id != ?
-          ) + ? <= (
-            SELECT MAX(?, COALESCE(MAX(0, ib.on_hand - ib.reserved), 0))
-            FROM inventory_balances ib WHERE ib.variant_id = ?
-          ) + (
-            SELECT COALESCE(SUM(a2.allocated_qty - a2.released_qty), 0)
-            FROM order_line_allocations a2
-            WHERE a2.variant_id = ? AND a2.status = 'active' AND a2.order_line_id = ?
+            WHERE a.variant_id = ? AND a.status = 'active'
+          ) + ? <= MAX(
+            ?,
+            COALESCE(
+              (
+                SELECT MAX(0, ib.on_hand - ib.reserved)
+                FROM inventory_balances ib
+                WHERE ib.variant_id = ?
+              ),
+              0
+            )
           )`
         )
         .bind(
@@ -230,15 +233,10 @@ export class OrderLineFulfillmentService {
           timestamp,
           timestamp,
           timestamp,
-          // 谓词（全部在语句执行时点求值）：其他行承诺 + 本次请求
-          // ≤ MAX(本行 ready, 池 available) + 本行已有承诺
           line.variant_id,
-          lineId,
           quantity,
-          readyQuantity,
-          line.variant_id,
-          line.variant_id,
-          lineId
+          totalReadyQuantity,
+          line.variant_id
         ),
       // R6：INSERT..SELECT 0 行（容量仲裁拒绝）必须回滚——紧随 changes()=1
       // 断言，与第 1 条 guarded projection 的断言模式一致
@@ -588,12 +586,20 @@ export class OrderLineFulfillmentService {
         )
         .bind(nextOrderDeliveryStatus, timestamp, orderId, line.delivery_status),
       buildPreviousWriteAssertionStatement(this.db),
-      ...(restock?.statements || []),
       this.db
         .prepare(
           `INSERT INTO order_returns (
              id, order_id, order_line_id, variant_id, quantity, status, reason, note, created_by, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, 'restocked', ?, ?, ?, ?, ?)`
+           )
+           SELECT ?, ?, ?, ?, ?, 'restocked', ?, ?, ?, ?, ?
+           WHERE (
+             SELECT COALESCE(SUM(quantity), 0)
+             FROM order_returns
+             WHERE order_line_id = ? AND status != 'cancelled'
+           ) + ? <= COALESCE(
+             (SELECT shipped_qty FROM order_lines WHERE id = ? AND order_id = ?),
+             0
+           )`
         )
         .bind(
           returnId,
@@ -605,8 +611,14 @@ export class OrderLineFulfillmentService {
           payload?.note || '',
           options.actorName || null,
           timestamp,
-          timestamp
+          timestamp,
+          lineId,
+          quantity,
+          lineId,
+          orderId
         ),
+      buildPreviousWriteAssertionStatement(this.db),
+      ...(restock?.statements || []),
       buildOrderTouchStatement(this.db, orderId, timestamp),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
         order: line,
@@ -692,16 +704,17 @@ export class OrderLineFulfillmentService {
     const statements = [
       this.db
         .prepare(
+          "UPDATE order_returns SET status = 'cancelled', updated_at = ? WHERE id = ? AND order_id = ? AND order_line_id = ? AND status = 'restocked'"
+        )
+        .bind(timestamp, returnId, orderId, lineId),
+      buildPreviousWriteAssertionStatement(this.db),
+      this.db
+        .prepare(
           'UPDATE orders SET delivery_status = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL AND delivery_status = ?'
         )
         .bind(nextOrderDeliveryStatus, timestamp, orderId, line.delivery_status),
       buildPreviousWriteAssertionStatement(this.db),
       ...(reversal?.statements || []),
-      this.db
-        .prepare(
-          "UPDATE order_returns SET status = 'cancelled', updated_at = ? WHERE id = ? AND order_id = ? AND order_line_id = ? AND status = 'restocked'"
-        )
-        .bind(timestamp, returnId, orderId, lineId),
       buildOrderTouchStatement(this.db, orderId, timestamp),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
         order: line,

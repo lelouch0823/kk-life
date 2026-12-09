@@ -9,7 +9,7 @@ import { prepareConversationRequest } from '../ai/conversation-service.js';
 import { createAIRequestContext } from '../ai/request-context.js';
 import { createAITelemetryWriter } from '../ai/telemetry-writer.js';
 import { validateAIRequest } from '../ai/input-validator.js';
-import { createRequestId } from './ai-telemetry-helpers.js';
+import { parseBooleanFlag } from '../ai/config-schema.js';
 
 /**
  * 准备 AI 请求上下文
@@ -23,35 +23,55 @@ import { createRequestId } from './ai-telemetry-helpers.js';
  * @returns {Promise<Object>} 请求上下文对象
  */
 export async function prepareAIRequest({ body, runtimeEnv, user, c, routeType, db }) {
-  const { messages: history, context: clientContext = {} } = body;
+  const safeBody = body && typeof body === 'object' ? body : {};
+  const rawHistory = safeBody.messages;
+  const clientContext =
+    safeBody.context && typeof safeBody.context === 'object' && !Array.isArray(safeBody.context)
+      ? safeBody.context
+      : {};
+  const actionSessionId =
+    String(
+      safeBody.actionSessionId ||
+        safeBody.sessionId ||
+        clientContext.actionSessionId ||
+        clientContext.sessionId ||
+        ''
+    ).trim() || null;
+
   const requestContext = createAIRequestContext({
     userId: user?.id || null,
     routeType,
-    signal: c.req.raw.signal,
+    signal: c?.req?.raw?.signal,
   });
+  // 统一复用 requestContext.requestId，确保 ai_request_traces 与 ai_request_spans 100% 关联
+  const requestId = requestContext.requestId;
   const telemetryWriter = createAITelemetryWriter({ db });
   const envWithSignal = { ...runtimeEnv, AI_REQUEST_SIGNAL: requestContext.signal };
   const todayDate = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
   const prepared = await prepareConversationRequest({
-    history,
+    history: rawHistory,
     runtimeEnv: envWithSignal,
     channel: routeType,
     basePrompt: SYSTEM_PROMPT(todayDate, clientContext),
   });
-  const { visionFirst, latestUserText, messages, telemetry } = prepared;
-  const requestId = createRequestId();
+  const { visionFirst, latestUserText, messages, telemetry, history } = prepared;
   const safetyCheck = validateAIRequest({
-    history,
+    history: rawHistory,
     limits: {
       maxInputLength: Number(runtimeEnv.AI_MAX_INPUT_LENGTH || 10000),
       maxImageCount: 4,
       maxImageUrlLength: Number(runtimeEnv.AI_MAX_IMAGE_SIZE || 5000000),
+      enablePromptInjectionCheck: parseBooleanFlag(
+        runtimeEnv.AI_ENABLE_PROMPT_INJECTION_CHECK,
+        true
+      ),
     },
     userSignals: telemetry.userSignals,
   });
   return {
     history,
     clientContext,
+    actionSessionId,
     requestContext,
     telemetryWriter,
     envWithSignal,

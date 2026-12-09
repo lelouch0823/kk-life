@@ -338,9 +338,11 @@ export async function assertSalesScopedFileIds(db, fileIds, salespersonId, { ord
   const normalizedIds = [...new Set((Array.isArray(fileIds) ? fileIds : []).filter(Boolean))];
   if (!salespersonId || normalizedIds.length === 0) return;
 
-  const { results } = await db
-    .prepare(
-      `SELECT
+  const allRows = [];
+  for (const idChunk of chunkArray(normalizedIds, 90)) {
+    const { results } = await db
+      .prepare(
+        `SELECT
             f.id,
             f.created_by,
             EXISTS(
@@ -355,12 +357,14 @@ export async function assertSalesScopedFileIds(db, fileIds, salespersonId, { ord
                 AND of.order_id = ?
             ) as linked_to_target_order
          FROM files f
-         WHERE f.id IN ${inClause(normalizedIds)}`
-    )
-    .bind(orderId || '', ...normalizedIds)
-    .all();
+         WHERE f.id IN ${inClause(idChunk)}`
+      )
+      .bind(orderId || '', ...idChunk)
+      .all();
+    allRows.push(...(results || []));
+  }
 
-  const rowsById = new Map((results || []).map((row) => [row.id, row]));
+  const rowsById = new Map(allRows.map((row) => [row.id, row]));
   const invalidIds = normalizedIds.filter((fileId) => {
     const row = rowsById.get(fileId);
     if (!row) return true;

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createActionOrchestrator, createAIActionService } from '../action-service.js';
+import {
+  createActionOrchestrator,
+  createAIActionService,
+  detectExplicitCancellation,
+  detectExplicitConfirmation,
+} from '../action-service.js';
 import { salespersonActionAdapter } from '../adapters/salesperson.js';
 
 describe('createAIActionService', () => {
@@ -90,9 +95,26 @@ describe('createAIActionService', () => {
       expect.objectContaining({
         handled: true,
         actionResult: expect.objectContaining({ kind: 'action_denied' }),
+        event: expect.objectContaining({
+          type: 'action_denied',
+          data: expect.objectContaining({ entityType: 'order' }),
+        }),
         refreshEvent: null,
       })
     );
+  });
+
+  it('tightens explicit confirmation matching and supports explicit cancellation phrases', () => {
+    expect(detectExplicitConfirmation('确认')).toBe(true);
+    expect(detectExplicitConfirmation('确认创建')).toBe(true);
+    expect(detectExplicitConfirmation('confirm')).toBe(true);
+    expect(detectExplicitConfirmation('就这样')).toBe(false);
+    expect(detectExplicitConfirmation('确定')).toBe(false);
+    expect(detectExplicitConfirmation('创建吧')).toBe(false);
+
+    expect(detectExplicitCancellation('取消')).toBe(true);
+    expect(detectExplicitCancellation('取消创建')).toBe(true);
+    expect(detectExplicitCancellation('cancel')).toBe(true);
   });
 
   it('publishes purchase-order creation side effects after the action rail submits successfully', async () => {
@@ -379,5 +401,25 @@ describe('AI action authorization metadata', () => {
         { entityType: 'salesperson', actionType: 'create_salesperson' }
       )
     ).resolves.toBe(false);
+  });
+
+  it('wires PASSWORD_PEPPER || JWT_SECRET into orchestrator slotEncryptionSecret', () => {
+    const withPepper = createActionOrchestrator({
+      c: { req: { url: 'http://localhost/api/manage/ai' } },
+      env: { DB: {}, PASSWORD_PEPPER: 'pepper-1', JWT_SECRET: 'jwt-1' },
+      user: { id: 'admin', role: 'admin' },
+      createManagedOrder: vi.fn(),
+      createManagedProduct: vi.fn(),
+    });
+    expect(withPepper.slotEncryptionSecret).toBe('pepper-1');
+
+    const withJwtFallback = createActionOrchestrator({
+      c: { req: { url: 'http://localhost/api/manage/ai' } },
+      env: { DB: {}, JWT_SECRET: 'jwt-fallback' },
+      user: { id: 'admin', role: 'admin' },
+      createManagedOrder: vi.fn(),
+      createManagedProduct: vi.fn(),
+    });
+    expect(withJwtFallback.slotEncryptionSecret).toBe('jwt-fallback');
   });
 });

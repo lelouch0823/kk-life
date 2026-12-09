@@ -204,7 +204,7 @@ export class PurchaseOrderService {
       const linkedOrderIds = await this.repo.getLinkedOrderIds(poId);
       if (linkedOrderIds.length > 0) {
         const now = Date.now();
-        for (const orderIdChunk of chunkArray(linkedOrderIds, D1_MAX_IN_CLAUSE_SIZE)) {
+        for (const orderIdChunk of chunkArray(linkedOrderIds, 90)) {
           const stmts = orderIdChunk.map((orderId) =>
             this.db
               .prepare(
@@ -213,9 +213,17 @@ export class PurchaseOrderService {
                WHERE id = ?
                  AND archived_at IS NULL
                  AND status NOT IN ('fulfilled', 'delivered', 'void')
-                 AND COALESCE(procurement_status, 'none') = 'ordered'`
+                 AND COALESCE(procurement_status, 'none') = 'ordered'
+                 AND NOT EXISTS (
+                   SELECT 1
+                   FROM purchase_order_items poi
+                   JOIN purchase_orders po ON po.id = poi.po_id
+                   WHERE poi.pre_order_id = orders.id
+                     AND poi.po_id != ?
+                     AND po.status NOT IN ('draft', 'cancelled')
+                 )`
               )
-              .bind(now, orderId)
+              .bind(now, orderId, poId)
           );
           const results = await this.db.batch(stmts);
           const changedChunkIds = orderIdChunk.filter(
@@ -353,23 +361,47 @@ export class PurchaseOrderService {
     }
 
     await validatePurchaseOrderVariantItems(this.db, items);
-    await validatePurchaseOrderPreOrderBinding(this.db, items, { repo: this.repo });
 
-    const po = await this.repo.create(poData);
+    const preOrderIds = [
+      ...new Set(items.map((item) => item?.pre_order_id).filter(Boolean)),
+    ];
+    const lockRecords =
+      preOrderIds.length > 0
+        ? await acquireProcurementResourceLocks({
+            commandIdempotencyRepo: this.commandIdempotencyRepo,
+            resourceType: 'pre_order',
+            resourceIds: preOrderIds,
+            timestamp: Date.now(),
+            commandId: crypto.randomUUID(),
+          })
+        : [];
+
     try {
-      await this.repo.addItems(po.id, items);
-    } catch (error) {
-      if (typeof this.repo.deleteIfEmptyDraft === 'function') {
-        try {
-          await this.repo.deleteIfEmptyDraft(po.id);
-        } catch (cleanupError) {
-          console.error('Purchase-order draft cleanup failed:', cleanupError);
-        }
-      }
-      throw error;
-    }
+      await validatePurchaseOrderPreOrderBinding(this.db, items, { repo: this.repo });
 
-    return (await this.repo.findById(po.id)) || buildPurchaseOrderShell(po, items);
+      const po = await this.repo.create(poData);
+      try {
+        await this.repo.addItems(po.id, items);
+      } catch (error) {
+        if (typeof this.repo.deleteIfEmptyDraft === 'function') {
+          try {
+            await this.repo.deleteIfEmptyDraft(po.id);
+          } catch (cleanupError) {
+            console.error('Purchase-order draft cleanup failed:', cleanupError);
+          }
+        }
+        throw error;
+      }
+
+      return (await this.repo.findById(po.id)) || buildPurchaseOrderShell(po, items);
+    } finally {
+      if (lockRecords.length > 0) {
+        await releaseProcurementResourceLocks({
+          commandIdempotencyRepo: this.commandIdempotencyRepo,
+          lockRecords,
+        });
+      }
+    }
   }
 
   /**

@@ -1148,8 +1148,8 @@ describe('Order Mutations SQL Binding', () => {
       ).toBe(false);
     });
 
-    it('keeps batchUpdateStatus guarded order updates and assertions in the same D1 batch chunk', async () => {
-      const ids = Array.from({ length: 34 }, (_, index) => `o-${index + 1}`);
+    it('keeps batchUpdateStatus guarded order updates and assertions in one single atomic D1 batch', async () => {
+      const ids = Array.from({ length: 25 }, (_, index) => `o-${index + 1}`);
       const batchDb = createBatchAwareDb({
         allHandler: async (statement) => ({
           results: isOrderLinePrefetchSql(statement.sql)
@@ -1178,9 +1178,10 @@ describe('Order Mutations SQL Binding', () => {
         }),
       });
 
-      await batchUpdateStatus(batchDb, timelineRepo, ids, 'confirmed', null);
+      await batchUpdateStatus(batchDb, timelineRepo, ids, 'confirmed', { actionType: 'status_changed' });
 
-      expect(batchDb.batchCalls.length).toBeGreaterThan(1);
+      expect(batchDb.batchCalls).toHaveLength(1);
+      expect(batchDb.batchCalls[0].length).toBeLessThanOrEqual(100);
       for (const batch of batchDb.batchCalls) {
         batch.forEach((statement, index) => {
           const sql = String(statement?.sql || '');
@@ -1285,45 +1286,133 @@ describe('Order Mutations SQL Binding', () => {
   });
 
   describe('cutover guardrails', () => {
-    it('chunks large batch status updates and order lookups into D1-safe sizes', async () => {
-      const ids = Array.from({ length: 205 }, (_, index) => `o-${index + 1}`);
-      const batchDb = createBatchAwareDb({
-        allHandler: async (statement) => ({
-          results: isOrderLinePrefetchSql(statement.sql)
-            ? statement.params.map((orderId) => ({
-                order_id: orderId,
-                id: `line-${orderId}`,
-                ordered_qty: 1,
-                procured_qty: 0,
-                received_qty: 0,
-                reserved_qty: 0,
-                shipped_qty: 0,
-                cancelled_qty: 0,
-                line_count: 1,
-                total_ordered_qty: 1,
-                total_shipped_qty: 0,
-                total_cancelled_qty: 0,
-                row_num: 1,
-              }))
-            : statement.params.map((id) => ({
-                id,
-                status: 'pending',
-                variant_id: null,
-                quantity: 1,
-              })),
-        }),
-      });
+    it('rejects oversized batch status updates upfront to guarantee single-batch atomicity', async () => {
+      const ids = Array.from({ length: 34 }, (_, index) => `o-${index + 1}`);
+      const batchDb = createBatchAwareDb();
 
-      await batchUpdateStatus(batchDb, timelineRepo, ids, 'confirmed', null);
+      await expect(
+        batchUpdateStatus(batchDb, timelineRepo, ids, 'confirmed', null)
+      ).rejects.toThrow(/单次批量更新订单数量过多/);
 
-      expect(batchDb.allCalls).toHaveLength(6);
-      expect(Math.max(...batchDb.allCalls.map((call) => call.params.length))).toBeLessThanOrEqual(
-        100
-      );
-      expect(batchDb.batch).toHaveBeenCalledTimes(7);
-      expect(
-        Math.max(...batchDb.batchCalls.map((statements) => statements.length))
-      ).toBeLessThanOrEqual(100);
+      expect(batchDb.batch).not.toHaveBeenCalled();
+    });
+
+    it('enforces SQL NOT EXISTS guards on void status transition, archive, and deleteWithRelations', async () => {
+      const { DatabaseSync } = await import('node:sqlite');
+      const { archive, deleteWithRelations } = await import('../order/mutations-lifecycle.js');
+      const sqlite = new DatabaseSync(':memory:');
+      sqlite.exec(`
+        CREATE TABLE orders (
+          id TEXT PRIMARY KEY,
+          status TEXT NOT NULL,
+          unread_by_admin INTEGER DEFAULT 0,
+          unread_by_sales INTEGER DEFAULT 0,
+          archived_at INTEGER,
+          archived_by TEXT,
+          variant_id TEXT,
+          quantity INTEGER DEFAULT 1,
+          updated_at INTEGER
+        );
+        CREATE TABLE order_lines (
+          id TEXT PRIMARY KEY,
+          order_id TEXT NOT NULL,
+          ordered_qty INTEGER DEFAULT 1,
+          procured_qty INTEGER DEFAULT 0,
+          received_qty INTEGER DEFAULT 0,
+          reserved_qty INTEGER DEFAULT 0,
+          shipped_qty INTEGER DEFAULT 0,
+          cancelled_qty INTEGER DEFAULT 0,
+          display_status TEXT DEFAULT 'open',
+          created_at INTEGER DEFAULT 0,
+          updated_at INTEGER DEFAULT 0
+        );
+        CREATE TABLE order_line_allocations (
+          id TEXT PRIMARY KEY,
+          order_line_id TEXT NOT NULL,
+          allocated_qty INTEGER DEFAULT 0,
+          released_qty INTEGER DEFAULT 0,
+          status TEXT DEFAULT 'active'
+        );
+        CREATE TABLE payments (
+          id TEXT PRIMARY KEY,
+          order_id TEXT NOT NULL,
+          amount REAL NOT NULL
+        );
+        CREATE TABLE order_timeline (id TEXT PRIMARY KEY, order_id TEXT);
+        CREATE TABLE order_files (id TEXT PRIMARY KEY, order_id TEXT);
+        CREATE TABLE order_payloads (order_id TEXT PRIMARY KEY);
+        CREATE TABLE order_shipments (id TEXT PRIMARY KEY, order_id TEXT);
+        CREATE TABLE order_returns (id TEXT PRIMARY KEY, order_id TEXT);
+      `);
+      const realDb = {
+        prepare(sql) {
+          const stmt = {
+            sql,
+            params: [],
+            bind(...params) {
+              stmt.params = params;
+              return stmt;
+            },
+            async first() {
+              return sqlite.prepare(sql).get(...stmt.params) ?? null;
+            },
+            async all() {
+              return { results: sqlite.prepare(sql).all(...stmt.params) };
+            },
+            async run() {
+              const info = sqlite.prepare(sql).run(...stmt.params);
+              return { meta: { changes: Number(info.changes || 0) } };
+            },
+          };
+          return stmt;
+        },
+        async batch(statements = []) {
+          sqlite.exec('BEGIN IMMEDIATE');
+          try {
+            const results = [];
+            for (const s of statements) {
+              const upper = s.sql.trim().toUpperCase();
+              if (upper.startsWith('SELECT')) {
+                results.push({ results: sqlite.prepare(s.sql).all(...s.params), meta: { changes: 0 } });
+              } else {
+                const info = sqlite.prepare(s.sql).run(...s.params);
+                results.push({ meta: { changes: Number(info.changes || 0) } });
+              }
+            }
+            sqlite.exec('COMMIT');
+            return results;
+          } catch (err) {
+            try {
+              sqlite.exec('ROLLBACK');
+            } catch {
+              // ignore
+            }
+            throw err;
+          }
+        },
+      };
+
+      // 1. Archive blocked by SQL when order is in active reservation status or has active allocation
+      sqlite.exec(`
+        INSERT INTO orders (id, status, archived_at, updated_at) VALUES ('o-conf', 'confirmed', NULL, 100);
+        INSERT INTO orders (id, status, archived_at, updated_at) VALUES ('o-paid', 'void', NULL, 100);
+        INSERT INTO payments (id, order_id, amount) VALUES ('pay-1', 'o-paid', 50);
+        INSERT INTO orders (id, status, archived_at, updated_at) VALUES ('o-clean', 'void', NULL, 100);
+      `);
+
+      await expect(archive(realDb, 'o-conf', 'admin-1')).rejects.toMatchObject({ statusCode: 409 });
+      expect(sqlite.prepare("SELECT archived_at FROM orders WHERE id = 'o-conf'").get().archived_at).toBeNull();
+
+      // 2. deleteWithRelations blocked by SQL when payments exist (no child tables deleted)
+      await expect(deleteWithRelations(realDb, 'o-paid')).rejects.toMatchObject({ statusCode: 409 });
+      expect(sqlite.prepare("SELECT id FROM orders WHERE id = 'o-paid'").get()).toBeTruthy();
+
+      // 3. Clean void order can be archived and deleted
+      await expect(archive(realDb, 'o-clean', 'admin-1')).resolves.toMatchObject({ id: 'o-clean' });
+      await expect(deleteWithRelations(realDb, 'o-clean')).resolves.toBeUndefined();
+      expect(sqlite.prepare("SELECT id FROM orders WHERE id = 'o-clean'").get()).toBeUndefined();
+
+      sqlite.close();
     });
 
     it('does not keep direct product_variants stock update SQL in order mutations', () => {

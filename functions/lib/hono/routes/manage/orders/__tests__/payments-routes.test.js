@@ -113,11 +113,15 @@ describe('manage order payment routes', () => {
     mocks.paymentCreateIfWithinRemaining.mockResolvedValue({
       id: 'pay-1',
       amount: 150,
+      method: 'cash',
+      referenceNo: 'REF-001',
       type: 'payment',
     });
     mocks.paymentCreateRefundIfWithinPaid.mockResolvedValue({
       id: 'refund-1',
       amount: -30,
+      method: 'bank',
+      referenceNo: 'REF-R1',
       type: 'refund',
     });
     mocks.paymentDelete.mockResolvedValue(true);
@@ -158,12 +162,24 @@ describe('manage order payment routes', () => {
       })
     );
     expect(mocks.paymentCreate).not.toHaveBeenCalled();
-    // 资金类命令必须写审计与时间轴
+    // 资金类命令必须写审计与时间轴，且正确解构 { data: payment } 不含 undefined
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ action: 'order.payment.create' })
+      expect.objectContaining({
+        action: 'order.payment.create',
+        summary: 'Admin 收款 150 元（订单 SO-1）',
+        changes_json: {
+          after: { amount: 150, method: 'cash', referenceNo: 'REF-001' },
+        },
+        metadata: { paymentId: 'pay-1' },
+      })
     );
-    expect(mocks.orderAddTimelineEntry).toHaveBeenCalled();
+    expect(mocks.orderAddTimelineEntry).toHaveBeenCalledWith(
+      'order-1',
+      expect.objectContaining({
+        comment: '收款 150 元（cash，参考号 REF-001）',
+      })
+    );
   });
 
   it('rejects when the atomic payment insert detects a stale remaining balance', async () => {
@@ -220,9 +236,22 @@ describe('manage order payment routes', () => {
     expect(payload.data.amount).toBe(-30);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ action: 'order.payment.refund', severity: 'high' })
+      expect.objectContaining({
+        action: 'order.payment.refund',
+        severity: 'high',
+        summary: 'Admin 退款 30 元（订单 SO-1）',
+        changes_json: {
+          after: { amount: 30, method: 'bank', referenceNo: 'REF-R1' },
+        },
+        metadata: { paymentId: 'refund-1' },
+      })
     );
-    expect(mocks.orderAddTimelineEntry).toHaveBeenCalled();
+    expect(mocks.orderAddTimelineEntry).toHaveBeenCalledWith(
+      'order-1',
+      expect.objectContaining({
+        comment: '退款 30 元（bank，参考号 REF-R1）',
+      })
+    );
   });
 
   it('does not return payment data for archived orders', async () => {

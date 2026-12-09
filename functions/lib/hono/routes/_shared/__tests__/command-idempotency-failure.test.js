@@ -237,4 +237,33 @@ describe('runIdempotentCommand failure semantics', () => {
     });
     expect(response.body).toEqual({ success: true, data: { id: 'order-1' } });
   });
+
+  it('rejects resume when finalize affects 0 rows instead of silently succeeding', async () => {
+    mocks.reserveCommand.mockResolvedValue({
+      existing: true,
+      ownsReservation: false,
+      record: {
+        command_id: 'cmd-shared-1',
+        request_fingerprint: 'fp-5',
+        response_json: JSON.stringify({ success: true, data: { id: 'order-1' } }),
+        status: 'failed',
+      },
+    });
+    mocks.buildFinalizeStatement.mockReturnValueOnce({
+      run: vi.fn(async () => ({ meta: { changes: 0 } })),
+    });
+    const c = createContext({ idempotencyKey: 'key-resume-zero' });
+    const onSuccess = vi.fn(async () => {});
+
+    await expect(
+      runIdempotentCommand(c, {
+        commandType: 'order_create',
+        requestFingerprint: 'fp-5',
+        execute: vi.fn(),
+        onSuccess,
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
 });

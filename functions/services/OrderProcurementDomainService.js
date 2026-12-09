@@ -38,7 +38,7 @@ import {
   toNonNegativeInt,
 } from './purchase-order-projection.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
-const RECEIPT_FINALIZE_STATEMENT_COUNT = 2;
+const RECEIPT_FINALIZE_STATEMENT_COUNT = 5;
 const RECEIPT_BASE_EVENT_WRITE_COUNT =
   1 + getDomainEventDefinition('purchase_receipt_recorded').consumers.length;
 const RECEIPT_INVENTORY_EVENT_WRITE_COUNT =
@@ -231,97 +231,92 @@ export class OrderProcurementDomainService {
     const preparedReceipts = [];
     let receiptItemLocks = [];
     let sequenceInCommand = 1;
-
-    if (commandReservation.insertStatement) {
-      statements.push(commandReservation.insertStatement);
-    }
-
-    // C-L1：batch 内首条语句守卫 PO 状态——batch 外的 requirePurchaseOrder
-    // 是 check-then-act，并发把 PO 转为 completed/cancelled 后在途收货
-    // 仍会写入；条件 UPDATE + 断言让整个 batch 回滚
-    statements.push(
-      this.db
-        .prepare(
-          "UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status IN ('ordered', 'shipping')"
-        )
-        .bind(this.now(), poId),
-      buildPreviousWriteAssertionStatement(this.db)
-    );
-
-    for (const entry of items) {
-      const normalizedEntry = normalizeReceiptEntry(entry);
-      const purchaseOrderItemId = normalizedEntry.purchase_order_item_id;
-      const receivedQty = normalizedEntry.received_qty;
-      if (!purchaseOrderItemId) throw new BadRequestError('purchase_order_item_id is required');
-      if (receivedQty <= 0) throw new BadRequestError('received_qty must be greater than 0');
-
-      const poItem = await requirePurchaseOrderItemForPo(this.db, poId, purchaseOrderItemId);
-      const remainingReceivable = computeRemainingReceivable(poItem);
-      if (receivedQty > remainingReceivable) {
-        throw new BadRequestError(`收货数量超过剩余可收数量: ${remainingReceivable}`);
-      }
-
-      const compatibilityOrderLine = poItem.pre_order_id
-        ? poItem.order_line_id
-          ? await requireOrderLine(this.db, poItem.pre_order_id, poItem.order_line_id)
-          : await this.resolveCompatibilityOrderLine(poItem.pre_order_id, {
-              productId: poItem.product_id || null,
-              variantId: poItem.variant_id || null,
-            })
-        : null;
-      if (!compatibilityOrderLine && poItem.pre_order_id) {
-        throw new BadRequestError('关联订单缺少唯一可投影的订单行');
-      }
-
-      const nextReceived = toNonNegativeInt(poItem.received_qty) + receivedQty;
-      const displayStatus = projectPurchaseOrderItemStatus({
-        quantity: poItem.quantity,
-        received_qty: nextReceived,
-        cancelled_qty: poItem.cancelled_qty,
-      });
-
-      const purchaseItemStatement = buildPurchaseOrderItemReceivedQtyStatement(
-        this.db,
-        poId,
-        poItem,
-        {
-          nextReceivedQty: nextReceived,
-          nextDisplayStatus: displayStatus,
-          requiredRemainingQty: receivedQty,
-        }
-      );
-      purchaseItemGuardResultIndexes.push(statements.length);
-      statements.push(purchaseItemStatement);
-      statements.push(buildPreviousWriteAssertionStatement(this.db));
-      preparedReceipts.push({
-        normalizedEntry,
-        purchaseOrderItemId,
-        receivedQty,
-        poItem,
-        compatibilityOrderLineId: compatibilityOrderLine?.id || null,
-        nextReceived,
-        displayStatus,
-      });
-    }
-
-    if (
-      countReceiptWriteStatements(preparedReceipts, {
-        hasCommandInsert: Boolean(commandReservation.insertStatement),
-        lockReleaseCount: new Set(
-          preparedReceipts.map((prepared) => prepared.purchaseOrderItemId).filter(Boolean)
-        ).size,
-      }) > D1_MAX_BATCH_SIZE
-    ) {
-      await cleanupReservedCommand({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        db: this.db,
-        ownsReservation,
-        commandId: commandRecord.command_id,
-      });
-      throw new BadRequestError('本次收货包含的写入过多，请拆分后重试');
-    }
+    let response = null;
 
     try {
+      if (commandReservation.insertStatement) {
+        statements.push(commandReservation.insertStatement);
+      }
+
+      // C-L1：batch 内首条语句守卫 PO 状态——batch 外的 requirePurchaseOrder
+      // 是 check-then-act，并发把 PO 转为 completed/cancelled 后在途收货
+      // 仍会写入；条件 UPDATE + 断言让整个 batch 回滚
+      statements.push(
+        this.db
+          .prepare(
+            "UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status IN ('ordered', 'shipping')"
+          )
+          .bind(this.now(), poId),
+        buildPreviousWriteAssertionStatement(this.db)
+      );
+
+      for (const entry of items) {
+        const normalizedEntry = normalizeReceiptEntry(entry);
+        const purchaseOrderItemId = normalizedEntry.purchase_order_item_id;
+        const receivedQty = normalizedEntry.received_qty;
+        if (!purchaseOrderItemId) throw new BadRequestError('purchase_order_item_id is required');
+        if (receivedQty <= 0) throw new BadRequestError('received_qty must be greater than 0');
+
+        const poItem = await requirePurchaseOrderItemForPo(this.db, poId, purchaseOrderItemId);
+        const remainingReceivable = computeRemainingReceivable(poItem);
+        if (receivedQty > remainingReceivable) {
+          throw new BadRequestError(`收货数量超过剩余可收数量: ${remainingReceivable}`);
+        }
+
+        const compatibilityOrderLine = poItem.pre_order_id
+          ? poItem.order_line_id
+            ? await requireOrderLine(this.db, poItem.pre_order_id, poItem.order_line_id)
+            : await this.resolveCompatibilityOrderLine(poItem.pre_order_id, {
+                productId: poItem.product_id || null,
+                variantId: poItem.variant_id || null,
+              })
+          : null;
+        if (!compatibilityOrderLine && poItem.pre_order_id) {
+          throw new BadRequestError('关联订单缺少唯一可投影的订单行');
+        }
+
+        const nextReceived = toNonNegativeInt(poItem.received_qty) + receivedQty;
+        const displayStatus = projectPurchaseOrderItemStatus({
+          quantity: poItem.quantity,
+          received_qty: nextReceived,
+          cancelled_qty: poItem.cancelled_qty,
+        });
+
+        const purchaseItemStatement = buildPurchaseOrderItemReceivedQtyStatement(
+          this.db,
+          poId,
+          poItem,
+          {
+            nextReceivedQty: nextReceived,
+            nextDisplayStatus: displayStatus,
+            requiredRemainingQty: receivedQty,
+          }
+        );
+        purchaseItemGuardResultIndexes.push(statements.length);
+        statements.push(purchaseItemStatement);
+        statements.push(buildPreviousWriteAssertionStatement(this.db));
+        preparedReceipts.push({
+          normalizedEntry,
+          purchaseOrderItemId,
+          receivedQty,
+          poItem,
+          compatibilityOrderLineId: compatibilityOrderLine?.id || null,
+          nextReceived,
+          displayStatus,
+        });
+      }
+
+      if (
+        countReceiptWriteStatements(preparedReceipts, {
+          hasCommandInsert: Boolean(commandReservation.insertStatement),
+          lockReleaseCount: new Set(
+            preparedReceipts.map((prepared) => prepared.purchaseOrderItemId).filter(Boolean)
+          ).size,
+        }) > D1_MAX_BATCH_SIZE
+      ) {
+        throw new BadRequestError('本次收货包含的写入过多，请拆分后重试');
+      }
+
       receiptItemLocks = await acquireProcurementResourceLocks({
         commandIdempotencyRepo: this.commandIdempotencyRepo,
         resourceType: 'purchase_order_item',
@@ -329,17 +324,7 @@ export class OrderProcurementDomainService {
         timestamp,
         commandId: commandRecord.command_id,
       });
-    } catch (error) {
-      await cleanupReservedCommand({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        db: this.db,
-        ownsReservation,
-        commandId: commandRecord.command_id,
-      });
-      throw error;
-    }
 
-    try {
       for (const prepared of preparedReceipts) {
         const {
           normalizedEntry,
@@ -549,7 +534,7 @@ export class OrderProcurementDomainService {
         });
       }
 
-      const response = {
+      response = {
         purchase_order_id: poId,
         receipt_count: results.length,
         receipts: results,
@@ -574,7 +559,8 @@ export class OrderProcurementDomainService {
                 lockRecords: receiptItemLocks,
               })
             ),
-        })
+        }),
+        buildPreviousWriteAssertionStatement(this.db)
       );
 
       if (statements.length > D1_MAX_BATCH_SIZE) {
@@ -591,12 +577,6 @@ export class OrderProcurementDomainService {
       if (hasGuardMismatch || hasOrderProjectionGuardMismatch) {
         throw new BadRequestError('采购单明细收货进度已变化，请刷新后重试');
       }
-      // 提交（batch）已成功完成。投影刷新若在此处抛错会进入下面的 catch，
-      // 导致已提交的幂等记录被 cleanupReservedCommand 删除 —— 客户端用同一
-      // Idempotency-Key 重试就会重复收货。因此刷新失败只记录，不参与回滚：
-      // 需求投影会在下一次相关事件时自愈。
-      await this.refreshProjectionsAfterReceiptCommit(preparedReceipts);
-      return response;
     } catch (error) {
       // 释放锁失败不应吞掉原始错误，也不应跳过幂等预留的清理
       try {
@@ -618,6 +598,11 @@ export class OrderProcurementDomainService {
       }
       throw error;
     }
+
+    // 提交（batch）已成功完成。投影刷新若在此处抛错不得触发 cleanupReservedCommand，
+    // 否则客户端同键重试会重复收货。
+    await this.refreshProjectionsAfterReceiptCommit(preparedReceipts);
+    return response;
   }
 
   /**

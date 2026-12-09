@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DomainOutboxDispatchService } from '../DomainOutboxDispatchService.js';
+import {
+  DomainOutboxDispatchService,
+  OUTBOX_MAX_ATTEMPTS,
+} from '../DomainOutboxDispatchService.js';
 
 function createPreparedStatement(
   sql,
@@ -118,8 +121,96 @@ describe('DomainOutboxDispatchService', () => {
         leased_by: 'worker-2',
         leased_until: 1710000030000,
         status: 'processing',
+        attempt_count: 3,
       })
     );
+    expect(db.batch.mock.calls[0][0][0].sql).toContain(
+      "WHEN status = 'processing' THEN attempt_count + 1"
+    );
+  });
+
+  it('dead-letters stale processing jobs once reclaiming reaches OUTBOX_MAX_ATTEMPTS', async () => {
+    const db = createMockDb({
+      staleJobs: [
+        {
+          id: 'job-poison',
+          consumer_name: 'webhook',
+          event_id: 'evt-poison',
+          status: 'processing',
+          attempt_count: OUTBOX_MAX_ATTEMPTS - 1,
+          available_at: 1700000000000,
+          leased_by: 'crashed-worker',
+          leased_until: 1709999999999,
+          event_type: 'order_created_by_admin',
+          aggregate_type: 'order',
+          aggregate_id: 'order-1',
+          payload_json: '{}',
+        },
+      ],
+    });
+    const service = new DomainOutboxDispatchService(db, {
+      leaseMs: 30000,
+      now: () => 1710000000000,
+    });
+    const notifySpy = vi.spyOn(service, 'notifyDeadLetter').mockResolvedValue(undefined);
+
+    const claimed = await service.claimJobs('webhook', 'worker-next', 1710000000000, 10);
+
+    expect(claimed).toEqual([]);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const deadLetterStmt = db.batch.mock.calls[0][0][0];
+    expect(deadLetterStmt.sql).toContain("SET status = 'failed'");
+    expect(deadLetterStmt.sql).toContain('attempt_count = attempt_count + 1');
+    expect(deadLetterStmt.sql).toContain(`attempt_count + 1 >= ${OUTBOX_MAX_ATTEMPTS}`);
+    expect(deadLetterStmt.params[1]).toContain('dead_letter');
+    expect(notifySpy).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'job-poison', attempt_count: OUTBOX_MAX_ATTEMPTS }),
+      expect.stringContaining('dead_letter')
+    );
+  });
+
+  it('guards markPublished and markFailed with leased_by ownership to prevent stale worker overwrites', async () => {
+    const db = createMockDb();
+    db.prepare = vi.fn((sql) =>
+      createPreparedStatement(sql, {
+        runResult: { meta: { changes: 0 } },
+      })
+    );
+    const service = new DomainOutboxDispatchService(db, {
+      retryBackoffMs: (attemptCount) => attemptCount * 1000,
+      now: () => 1710000000000,
+    });
+    const notifySpy = vi.spyOn(service, 'notifyDeadLetter').mockResolvedValue(undefined);
+
+    const publishRes = await service.markPublished('job-1', 1710000000000, 'stale-worker');
+    const failRes = await service.markFailed(
+      {
+        id: 'job-2',
+        attempt_count: OUTBOX_MAX_ATTEMPTS - 1,
+        leased_by: 'stale-worker',
+      },
+      new Error('late timeout'),
+      1710000000000,
+      'stale-worker'
+    );
+
+    const preparedStatements = db.prepare.mock.results.map((entry) => entry.value);
+    const publishStmt = preparedStatements.find((stmt) =>
+      stmt.sql.includes("SET status = 'published'")
+    );
+    const failStmt = preparedStatements.find((stmt) => stmt.sql.includes("SET status = 'failed'"));
+
+    expect(publishStmt.sql).toContain("AND status = 'processing'");
+    expect(publishStmt.sql).toContain('AND leased_by = ?');
+    expect(publishStmt.params).toEqual([1710000000000, 1710000000000, 'job-1', 'stale-worker']);
+    expect(publishRes.meta.changes).toBe(0);
+
+    expect(failStmt.sql).toContain("AND status = 'processing'");
+    expect(failStmt.sql).toContain('AND leased_by = ?');
+    expect(failStmt.params.at(-1)).toBe('stale-worker');
+    expect(failRes.meta.changes).toBe(0);
+    // 租约已失守（changes = 0）时，旧 Worker 不得误发死信告警
+    expect(notifySpy).not.toHaveBeenCalled();
   });
 
   it('marks jobs published or failed with retry backoff', async () => {

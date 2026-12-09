@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   getAllSalespersonAccessTokens: vi.fn(async () => []),
   refreshSystemStats: vi.fn(async () => ({})),
   refreshVariantSnapshotByOrderId: vi.fn(async () => []),
+  refreshVariantSnapshotByVariantIds: vi.fn(async () => []),
   refreshVariantSnapshotAll: vi.fn(async () => []),
 }));
 
@@ -48,6 +49,7 @@ vi.mock('../SystemStatsProjectionRefreshService.js', () => ({
 vi.mock('../VariantSnapshotProjectionRefreshService.js', () => ({
   VariantSnapshotProjectionRefreshService: vi.fn(() => ({
     refreshByOrderId: mocks.refreshVariantSnapshotByOrderId,
+    refreshByVariantIds: mocks.refreshVariantSnapshotByVariantIds,
     refreshAll: mocks.refreshVariantSnapshotAll,
   })),
 }));
@@ -697,5 +699,100 @@ describe('DomainOutboxConsumers audit and cache', () => {
         'api:sales:sales-token-stale'
       ])
     );
+  });
+
+  it('refreshes read models even when baseUrl is missing while skipping cache invalidation', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await DOMAIN_OUTBOX_CONSUMERS.cache({
+        db: {},
+        event: {
+          id: 'evt-no-base-url',
+          event_type: 'order_status_changed_by_admin',
+          aggregate_type: 'order',
+          aggregate_id: 'order-no-base',
+          payload_json: JSON.stringify({
+            order_id: 'order-no-base',
+            status: 'confirmed',
+          }),
+        },
+        baseUrl: null,
+      });
+
+      expect(mocks.refreshSystemStats).toHaveBeenCalledWith('manage.dashboard.overview');
+      expect(mocks.refreshVariantSnapshotByOrderId).toHaveBeenCalledWith('order-no-base');
+      expect(mocks.invalidateCache).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('refreshes variant snapshots for order_status_changed_by_admin and order_status_changed_by_sales', async () => {
+    await DOMAIN_OUTBOX_CONSUMERS.cache({
+      db: {},
+      event: {
+        id: 'evt-status-sales',
+        event_type: 'order_status_changed_by_sales',
+        aggregate_type: 'order',
+        aggregate_id: 'order-status-sales',
+        payload_json: JSON.stringify({
+          order_id: 'order-status-sales',
+          status: 'void',
+        }),
+      },
+      baseUrl: 'https://kk.example.com',
+    });
+
+    expect(mocks.refreshVariantSnapshotByOrderId).toHaveBeenCalledWith('order-status-sales');
+  });
+
+  it('refreshes both previous/removed and current variants when order update payload carries variant diff metadata', async () => {
+    await DOMAIN_OUTBOX_CONSUMERS.cache({
+      db: {},
+      event: {
+        id: 'evt-order-edit-diff',
+        event_type: 'order_updated_by_admin',
+        aggregate_type: 'order',
+        aggregate_id: 'order-edit-1',
+        payload_json: JSON.stringify({
+          order_id: 'order-edit-1',
+          previousVariantIds: ['var-old-1'],
+          removedVariantIds: ['var-removed-2'],
+          before: { lines: [{ variantId: 'var-before-3' }] },
+          after: { lines: [{ variantId: 'var-new-4' }] },
+        }),
+      },
+      baseUrl: 'https://kk.example.com',
+    });
+
+    expect(mocks.refreshVariantSnapshotByVariantIds).toHaveBeenCalledWith([
+      'var-before-3',
+      'var-new-4',
+      'var-old-1',
+      'var-removed-2',
+    ]);
+    expect(mocks.refreshVariantSnapshotByOrderId).toHaveBeenCalledWith('order-edit-1');
+    expect(mocks.refreshVariantSnapshotAll).not.toHaveBeenCalled();
+  });
+
+  it('falls back to full variant snapshot refresh on order update when payload lacks variant diff metadata', async () => {
+    await DOMAIN_OUTBOX_CONSUMERS.cache({
+      db: {},
+      event: {
+        id: 'evt-order-edit-legacy',
+        event_type: 'order_updated_by_sales',
+        aggregate_type: 'order',
+        aggregate_id: 'order-edit-2',
+        payload_json: JSON.stringify({
+          order_id: 'order-edit-2',
+          change_count: 2,
+        }),
+      },
+      baseUrl: 'https://kk.example.com',
+    });
+
+    expect(mocks.refreshVariantSnapshotAll).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshVariantSnapshotByOrderId).not.toHaveBeenCalled();
   });
 });

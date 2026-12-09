@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   repoCreate: vi.fn(),
   repoUpdate: vi.fn(),
   repoDelete: vi.fn(),
+  scheduleCacheScopeInvalidation: vi.fn(),
 }));
 
 vi.mock('../../../../../repositories/CategoryRepository.js', () => ({
@@ -29,6 +30,7 @@ vi.mock('../../../middleware/auth.js', () => ({
 
 vi.mock('../../../middleware/cache.js', () => ({
   withCache: () => async (_c, next) => await next(),
+  scheduleCacheScopeInvalidation: mocks.scheduleCacheScopeInvalidation,
 }));
 
 vi.mock('../../../../../_shared/utils.js', async () => {
@@ -127,6 +129,9 @@ describe('manage categories routes', () => {
       expect(mocks.repoCreate).toHaveBeenCalledWith(
         expect.objectContaining({ name: '新品', id: 'cat-new' })
       );
+      expect(mocks.scheduleCacheScopeInvalidation).toHaveBeenCalledWith(expect.anything(), [
+        'http://localhost/api/manage/categories',
+      ]);
     });
 
     it('父分类不存在时返回 404', async () => {

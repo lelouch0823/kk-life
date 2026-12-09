@@ -863,6 +863,8 @@ describe('PurchaseOrderService variant dimension', () => {
     const db = {
       prepare: vi.fn((sql) => ({
         bind: vi.fn(() => ({
+          run: vi.fn(async () => ({ meta: { changes: 1 } })),
+          first: vi.fn(async () => null),
           all: vi.fn(async () => ({
             results: sql.includes('FROM product_variants')
               ? [
@@ -919,6 +921,8 @@ describe('PurchaseOrderService variant dimension', () => {
     const db = {
       prepare: vi.fn((sql) => ({
         bind: vi.fn(() => ({
+          run: vi.fn(async () => ({ meta: { changes: 1 } })),
+          first: vi.fn(async () => null),
           all: vi.fn(async () => ({
             results: sql.includes('FROM product_variants')
               ? [

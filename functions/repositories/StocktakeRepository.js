@@ -10,8 +10,11 @@
 
 import { generateId, now } from '../api/utils/id.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
-import { D1_MAX_BATCH_SIZE, D1_MAX_IN_CLAUSE_SIZE } from '../api/utils/constants.js';
+import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { BadRequestError } from '../lib/hono/errors.js';
+
+const SAFE_IN_CHUNK_SIZE = 90;
+const MAX_STOCKTAKE_ITEMS_LIMIT = 1000;
 
 // 盘点调整认领的 stale 窗口：持有进程崩溃后遗留的 adjusting_at 在该窗口后
 // 可被后续请求接管（与 command_idempotency 的 stale steal 语义一致）。
@@ -70,6 +73,7 @@ export class StocktakeRepository {
       LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
       WHERE pv.status = 'active'
       ORDER BY pv.created_at ASC
+      LIMIT ${D1_MAX_BATCH_SIZE}
     `
       )
       .bind()
@@ -241,6 +245,7 @@ export class StocktakeRepository {
       JOIN products p ON p.id = pv.product_id
       WHERE si.stocktake_id = ?
       ORDER BY p.name ASC, pv.sku ASC
+      LIMIT ${MAX_STOCKTAKE_ITEMS_LIMIT}
     `
       )
       .bind(id)
@@ -337,7 +342,7 @@ export class StocktakeRepository {
     // adjusted_at IS NULL 的项，改已调整项的差额不会重新过账
     const requestedItemIds = updates.map((u) => u?.itemId).filter(Boolean);
     const adjustedItemIds = new Set();
-    for (const idChunk of chunkArray(requestedItemIds, D1_MAX_IN_CLAUSE_SIZE)) {
+    for (const idChunk of chunkArray(requestedItemIds, SAFE_IN_CHUNK_SIZE)) {
       if (idChunk.length === 0) continue;
       const placeholders = idChunk.map(() => '?').join(',');
       const { results: adjustedRows = [] } = await this.db
@@ -357,18 +362,20 @@ export class StocktakeRepository {
       );
     }
 
-    // 批量获取所有需要更新的 item 的 system_qty，避免 N+1 查询
-    const itemIds = updates.map((u) => u.itemId).filter(Boolean);
-    const placeholders = itemIds.map(() => '?').join(',');
-    const { results: existingItems = [] } =
-      itemIds.length > 0
-        ? await this.db
-            .prepare(
-              `SELECT id, system_qty FROM stocktake_items WHERE id IN (${placeholders}) AND stocktake_id = ?`
-            )
-            .bind(...itemIds, stocktakeId)
-            .all()
-        : { results: [] };
+    // 批量获取所有需要更新的 item 的 system_qty（<= 90 分块，严守 D1 100 绑定参数上限）
+    const itemIds = [...new Set(updates.map((u) => u.itemId).filter(Boolean))];
+    const existingItems = [];
+    for (const idChunk of chunkArray(itemIds, SAFE_IN_CHUNK_SIZE)) {
+      if (idChunk.length === 0) continue;
+      const placeholders = idChunk.map(() => '?').join(',');
+      const { results = [] } = await this.db
+        .prepare(
+          `SELECT id, system_qty FROM stocktake_items WHERE id IN (${placeholders}) AND stocktake_id = ?`
+        )
+        .bind(...idChunk, stocktakeId)
+        .all();
+      existingItems.push(...results);
+    }
     const systemQtyMap = new Map(existingItems.map((item) => [item.id, item.system_qty]));
 
     const statements = [];
@@ -414,23 +421,7 @@ export class StocktakeRepository {
 
     const claimTimestamp = now();
 
-    // 只读取尚未调整的有差异明细：adjusted_at 是项级幂等标记（审查 B3），
-    // 上次运行中途失败的盘点单重试时，已提交块的项不会再次调整
-    const { results: pendingItems = [] } = await this.db
-      .prepare(
-        `
-      SELECT si.id AS item_id, si.variant_id, si.system_qty, si.actual_qty, si.difference
-      FROM stocktake_items si
-      WHERE si.stocktake_id = ? AND si.actual_qty IS NOT NULL AND si.difference != 0
-        AND si.adjusted_at IS NULL
-    `
-      )
-      .bind(stocktakeId)
-      .all();
-
-    // CAS 认领：status 为 counting 且无进行中的认领（或认领超时——上个
-    // 执行进程崩溃后允许接管）。status 在全部项完成后才置 'adjusted'，
-    // 中途失败保持 'counting'，如实反映"部分已调整、可断点续跑"
+    // 先获取 adjusting_at CAS 锁，再读取 pendingItems，消除并发超时窗口下的旧快照重读
     const claimResult = await this.db
       .prepare(
         `UPDATE stocktakes
@@ -462,99 +453,127 @@ export class StocktakeRepository {
       throw new Error('InventoryServiceFactory is required for inventory adjustment');
     }
 
+    let pendingItems = [];
+    try {
+      // 只读取尚未调整的有差异明细：adjusted_at 是项级幂等标记（审查 B3）
+      const { results = [] } = await this.db
+        .prepare(
+          `
+        SELECT si.id AS item_id, si.variant_id, si.system_qty, si.actual_qty, si.difference
+        FROM stocktake_items si
+        WHERE si.stocktake_id = ? AND si.actual_qty IS NOT NULL AND si.difference != 0
+          AND si.adjusted_at IS NULL
+        LIMIT ${MAX_STOCKTAKE_ITEMS_LIMIT}
+      `
+        )
+        .bind(stocktakeId)
+        .all();
+      pendingItems = results;
+    } catch (error) {
+      await this._clearAdjustingClaim(stocktakeId, claimTimestamp);
+      throw error;
+    }
+
     // R1 返回口径：adjustedCount = 本次实际处理的明细数、totalDelta =
     // 重基线后实际过账的差额绝对值合计（≠ 旧口径的快照差额合计）
     let processedItemCount = 0;
     let appliedDeltaTotal = 0;
 
     if (pendingItems.length > 0) {
-      // R1（审查发现 1）重基线：差额一律以"过账时点的当前 on_hand"计算，
-      // 而非创建盘点单时的快照——快照到实盘之间发生的销售/入库会让旧差额
-      // 双算（快照 10、销售 2、实盘 8 → 旧口径 -2 → 8-2=6，凭空亏 2）。
-      // 重基线后 delta = actual_qty - current_on_hand：上例 8-8=0，不再过账。
-      // 每项语句组 = 基线 CAS 守卫（on_hand 仍等于读到的基线时 touch 命中）
-      // + changes 断言 + manual_adjustment 语句组 + adjusted_at/system_qty/
-      // difference 标记，同 batch 原子提交；基线已变 → 守卫 0 命中 → 断言
-      // 失败整块回滚 → 重试自动按最新库存重基线。原快照值经 ledger metadata
-      // （snapshot_system_qty）保留审计。
       const variantIds = [
         ...new Set(pendingItems.map((item) => item.variant_id).filter(Boolean)),
       ];
       const baselineMap = new Map();
-      for (const idChunk of chunkArray(variantIds, D1_MAX_IN_CLAUSE_SIZE)) {
-        const placeholders = idChunk.map(() => '?').join(',');
-        const { results: baselineRows = [] } = await this.db
-          .prepare(
-            `SELECT variant_id, on_hand FROM inventory_balances WHERE variant_id IN (${placeholders})`
-          )
-          .bind(...idChunk)
-          .all();
-        for (const row of baselineRows || []) {
-          baselineMap.set(row.variant_id, Number(row.on_hand) || 0);
+      try {
+        for (const idChunk of chunkArray(variantIds, SAFE_IN_CHUNK_SIZE)) {
+          const placeholders = idChunk.map(() => '?').join(',');
+          const { results: baselineRows = [] } = await this.db
+            .prepare(
+              `SELECT variant_id, on_hand FROM inventory_balances WHERE variant_id IN (${placeholders})`
+            )
+            .bind(...idChunk)
+            .all();
+          for (const row of baselineRows || []) {
+            baselineMap.set(row.variant_id, Number(row.on_hand) || 0);
+          }
         }
+      } catch (error) {
+        await this._clearAdjustingClaim(stocktakeId, claimTimestamp);
+        throw error;
       }
 
       const itemGroups = [];
-      for (const item of pendingItems) {
-        const hasBaselineRow = baselineMap.has(item.variant_id);
-        const baselineOnHand = Math.max(0, baselineMap.get(item.variant_id) ?? 0);
-        const actualQty = Number(item.actual_qty) || 0;
-        const rebasedDelta = actualQty - baselineOnHand;
-        const rebasedDifference = rebasedDelta;
+      try {
+        for (const item of pendingItems) {
+          const hasBaselineRow = baselineMap.has(item.variant_id);
+          const baselineOnHand = Math.max(0, baselineMap.get(item.variant_id) ?? 0);
+          const actualQty = Number(item.actual_qty) || 0;
+          const rebasedDelta = actualQty - baselineOnHand;
+          const rebasedDifference = rebasedDelta;
 
-        // 差额明细标记（同一 batch）：把过账基线回写 system_qty、difference
-        // 重算为 actual - baseline，保证 UI 差额 = 过账口径
-        const markerStatement = this.db
-          .prepare(
-            'UPDATE stocktake_items SET adjusted_at = ?, system_qty = ?, difference = ? WHERE id = ? AND adjusted_at IS NULL'
-          )
-          .bind(claimTimestamp, baselineOnHand, rebasedDifference, item.item_id);
+          // 项级幂等认领置为每组首位：WHERE adjusted_at IS NULL + changes()=1 断言，
+          // 即使发生超时接管并发执行，已认领项也会立即回滚，绝不重复调账
+          const markerStatement = this.db
+            .prepare(
+              'UPDATE stocktake_items SET adjusted_at = ?, system_qty = ?, difference = ? WHERE id = ? AND adjusted_at IS NULL'
+            )
+            .bind(claimTimestamp, baselineOnHand, rebasedDifference, item.item_id);
+          const markerAssertionStatement = buildChangesAssertionStatement(this.db);
 
-        if (rebasedDelta === 0) {
-          // 重基线后账实相符：不再产生库存写入，只标记已处理
+          if (rebasedDelta === 0) {
+            // 重基线后账实相符：不再产生库存写入，只标记已处理
+            itemGroups.push({
+              item,
+              statements: [markerStatement, markerAssertionStatement],
+              variantWritten: false,
+            });
+            processedItemCount += 1;
+            continue;
+          }
+
+          const built = await inventoryService.buildMutationStatements({
+            type: 'manual_adjustment',
+            variantId: item.variant_id,
+            quantityDelta: rebasedDelta,
+            referenceType: 'stocktake',
+            referenceId: stocktakeId,
+            metadata: {
+              source: 'stocktake',
+              stocktakeId,
+              baseline_on_hand: baselineOnHand,
+              snapshot_system_qty: item.system_qty,
+            },
+          });
+
+          // R1 基线 CAS 守卫：余额行存在时才需要守卫（行不存在则 UPSERT 从
+          // 零建账，无"读后被改"的基线可言；0099 迁移已为全部变体回填）
+          const guardStatements = hasBaselineRow
+            ? [
+                this.db
+                  .prepare(
+                    'UPDATE inventory_balances SET updated_at = updated_at WHERE variant_id = ? AND on_hand = ?'
+                  )
+                  .bind(item.variant_id, baselineOnHand),
+                buildChangesAssertionStatement(this.db),
+              ]
+            : [];
+
           itemGroups.push({
             item,
-            statements: [markerStatement],
-            variantWritten: false,
+            statements: [
+              markerStatement,
+              markerAssertionStatement,
+              ...guardStatements,
+              ...built.statements,
+            ],
+            variantWritten: true,
           });
           processedItemCount += 1;
-          continue;
+          appliedDeltaTotal += Math.abs(rebasedDelta);
         }
-
-        const built = await inventoryService.buildMutationStatements({
-          type: 'manual_adjustment',
-          variantId: item.variant_id,
-          quantityDelta: rebasedDelta,
-          referenceType: 'stocktake',
-          referenceId: stocktakeId,
-          metadata: {
-            source: 'stocktake',
-            stocktakeId,
-            baseline_on_hand: baselineOnHand,
-            snapshot_system_qty: item.system_qty,
-          },
-        });
-
-        // R1 基线 CAS 守卫：余额行存在时才需要守卫（行不存在则 UPSERT 从
-        // 零建账，无"读后被改"的基线可言；0099 迁移已为全部变体回填）
-        const guardStatements = hasBaselineRow
-          ? [
-              this.db
-                .prepare(
-                  'UPDATE inventory_balances SET updated_at = updated_at WHERE variant_id = ? AND on_hand = ?'
-                )
-                .bind(item.variant_id, baselineOnHand),
-              buildChangesAssertionStatement(this.db),
-            ]
-          : [];
-
-        itemGroups.push({
-          item,
-          statements: [...guardStatements, ...built.statements, markerStatement],
-          variantWritten: true,
-        });
-        processedItemCount += 1;
-        appliedDeltaTotal += Math.abs(rebasedDelta);
+      } catch (error) {
+        await this._clearAdjustingClaim(stocktakeId, claimTimestamp);
+        throw error;
       }
 
       let appliedCount = 0;

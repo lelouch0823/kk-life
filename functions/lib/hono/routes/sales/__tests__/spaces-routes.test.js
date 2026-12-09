@@ -240,4 +240,51 @@ describe('sales spaces routes', () => {
       }),
     ]);
   });
+
+  it('never leaks space password hashes in sales list, detail, or subspaces responses', async () => {
+    mocks.findAllForSalesperson.mockResolvedValue([
+      {
+        id: 'space-secret-1',
+        name: '加密空间',
+        parent_id: null,
+        password: 'pbkdf2$sha256$100000$salt$hash',
+        template: 'gallery',
+        template_data: '{}',
+      },
+    ]);
+    mocks.findByIdForSalesperson.mockResolvedValue({
+      id: 'space-secret-1',
+      name: '加密空间',
+      password: 'pbkdf2$sha256$100000$salt$hash',
+      template: 'collection',
+      template_data: '{}',
+      files: [],
+    });
+    mocks.findSubspacesForSalesperson.mockResolvedValue([
+      {
+        id: 'sub-secret-1',
+        name: '加密子空间',
+        password: 'pbkdf2$sha256$100000$salt$hash',
+        template: 'gallery',
+        template_data: '{}',
+      },
+    ]);
+
+    const app = createApp();
+    const listRes = await app.request('http://localhost/api/sales/token-1/spaces', {}, { DB: {} });
+    const listBody = await listRes.json();
+    expect(listBody.data[0]).not.toHaveProperty('password');
+    expect(listBody.data[0].hasPassword).toBe(true);
+
+    const detailRes = await app.request(
+      'http://localhost/api/sales/token-1/spaces/space-secret-1',
+      {},
+      { DB: {} }
+    );
+    const detailBody = await detailRes.json();
+    expect(detailBody.data).not.toHaveProperty('password');
+    expect(detailBody.data.hasPassword).toBe(true);
+    expect(detailBody.data.subspaces[0]).not.toHaveProperty('password');
+    expect(detailBody.data.subspaces[0].hasPassword).toBe(true);
+  });
 });

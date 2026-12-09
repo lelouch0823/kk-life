@@ -462,4 +462,112 @@ describe('cron outbox poller', () => {
     expect(commandStatement.params).toEqual([1710000000000 - 3 * 24 * 60 * 60 * 1000]);
     expect(result.commandIdempotencyDeleted).toBe(2);
   });
+
+  it('refreshes Date.now() across poller rounds and passes worker lease ownership to markPublished/markFailed', async () => {
+    let currentTs = 1710000000000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => currentTs);
+
+    mocks.claimJobs.mockReset();
+    mocks.claimJobs
+      // Round 1: audit claims 1 job (which takes 25s), other 4 consumers empty
+      .mockResolvedValueOnce([
+        {
+          id: 'job-r1',
+          consumer_name: 'audit',
+          event_id: 'evt-r1',
+          event_type: 'purchase_receipt_recorded',
+          payload_json: '{}',
+          leased_by: 'cron:1710000000000',
+        },
+      ])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      // Round 2: audit claims 1 job (which takes 10s then fails), other 4 consumers empty
+      .mockResolvedValueOnce([
+        {
+          id: 'job-r2',
+          consumer_name: 'audit',
+          event_id: 'evt-r2',
+          event_type: 'purchase_receipt_recorded',
+          payload_json: '{}',
+          leased_by: 'cron:1710000000000',
+        },
+      ])
+      .mockResolvedValue([]);
+
+    mocks.auditConsumer
+      .mockImplementationOnce(async () => {
+        currentTs += 25_000;
+      })
+      .mockImplementationOnce(async () => {
+        currentTs += 10_000;
+        throw new Error('round 2 failure');
+      });
+
+    try {
+      const result = await runOutboxPoller({
+        env: { DB: {} },
+        requestUrl: 'https://kk.example.com/api/cron/outbox',
+        maxRounds: 3,
+      });
+
+      expect(result.rounds).toBe(2);
+      expect(result.published).toBe(1);
+      expect(result.failed).toBe(1);
+
+      // Round 1 audit claim at t0, Round 2 audit claim at t0 + 25_000
+      const auditClaimCalls = mocks.claimJobs.mock.calls.filter(([name]) => name === 'audit');
+      expect(auditClaimCalls[0][2]).toBe(1710000000000);
+      expect(auditClaimCalls[1][2]).toBe(1710000025000);
+
+      // markPublished / markFailed receive refreshed timestamps and workerId
+      expect(mocks.markPublished).toHaveBeenCalledWith(
+        'job-r1',
+        1710000025000,
+        'cron:1710000000000'
+      );
+      expect(mocks.markFailed).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-r2' }),
+        expect.any(Error),
+        1710000035000,
+        'cron:1710000000000'
+      );
+      expect(mocks.finishLease).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nowTs: 1710000035000,
+        })
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not count jobs whose lease ownership was lost before markPublished', async () => {
+    mocks.claimJobs.mockReset();
+    mocks.claimJobs
+      .mockResolvedValueOnce([
+        {
+          id: 'job-lost-lease',
+          consumer_name: 'audit',
+          event_id: 'evt-lost',
+          event_type: 'purchase_receipt_recorded',
+          payload_json: '{}',
+          leased_by: 'worker-old',
+        },
+      ])
+      .mockResolvedValue([]);
+    mocks.markPublished.mockResolvedValueOnce({ meta: { changes: 0 } });
+
+    const result = await runOutboxPoller({
+      env: { DB: {} },
+      requestUrl: 'https://kk.example.com/api/cron/outbox',
+      workerId: 'worker-old',
+    });
+
+    expect(result.claimed).toBe(1);
+    expect(result.published).toBe(0);
+    expect(result.failed).toBe(0);
+  });
 });

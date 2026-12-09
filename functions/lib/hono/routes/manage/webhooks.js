@@ -384,24 +384,46 @@ app.post('/logs/:logId/retry', requirePermission('webhooks:write'), async (c) =>
     throw new NotFoundError(MSG.WEBHOOK.NOT_FOUND);
   }
 
-  // 构建重试载荷
-  const payload = logEntry.payload
-    ? typeof logEntry.payload === 'string'
-      ? JSON.parse(logEntry.payload)
-      : logEntry.payload
-    : {
-        event_id: `retry_${Date.now()}`,
-        event_type: logEntry.event || 'webhook.test',
-        event_version: 1,
-        occurred_at: new Date().toISOString(),
-        aggregate: { type: 'retry', id: logId },
-        payload: { message: 'Retry delivery', original_log_id: logId },
-      };
+  // 构建重试载荷（对存储 JSON 增加异常保护，防止损坏载荷引发 500 或发送伪造载荷）
+  let payload;
+  if (logEntry.payload) {
+    if (typeof logEntry.payload === 'string') {
+      try {
+        const parsed = JSON.parse(logEntry.payload);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new BadRequestError('投递日志载荷格式无效，无法重试');
+        }
+        payload = parsed;
+      } catch (err) {
+        if (err instanceof BadRequestError) throw err;
+        throw new BadRequestError('投递日志载荷 JSON 解析失败，无法重试');
+      }
+    } else if (typeof logEntry.payload === 'object' && !Array.isArray(logEntry.payload)) {
+      payload = logEntry.payload;
+    } else {
+      throw new BadRequestError('投递日志载荷格式无效，无法重试');
+    }
+  } else {
+    payload = {
+      event_id: `retry_${Date.now()}`,
+      event_type: logEntry.event || 'webhook.test',
+      event_version: 1,
+      occurred_at: new Date().toISOString(),
+      aggregate: { type: 'retry', id: logId },
+      payload: { message: 'Retry delivery', original_log_id: logId },
+    };
+  }
+
+  // 每次手动重试生成独立 deliveryKey（时间戳 + 随机后缀），避免重复重试触发唯一索引冲突
+  const retryDeliveryKey = logEntry.delivery_key
+    ? `${logEntry.delivery_key}:retry:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`
+    : null;
 
   const headers = {
     'Content-Type': 'application/json',
     'User-Agent': 'kk-life-Webhook/2.0',
     'X-Webhook-Event': payload.event_type || logEntry.event || 'retry',
+    ...(retryDeliveryKey ? { 'X-Webhook-Delivery-Key': retryDeliveryKey } : {}),
     ...webhook.headers,
   };
 
@@ -424,6 +446,14 @@ app.post('/logs/:logId/retry', requirePermission('webhooks:write'), async (c) =>
   });
   const duration = Date.now() - startTime;
 
+  const retryClassification = response.ok
+    ? 'delivered'
+    : response.status === 408 || response.status === 429
+      ? 'retryable'
+      : response.status >= 400 && response.status < 500
+        ? 'terminal'
+        : 'retryable';
+
   // 记录重试日志
   await webhookRepo.logAttempt({
     webhookId: webhook.id,
@@ -431,15 +461,11 @@ app.post('/logs/:logId/retry', requirePermission('webhooks:write'), async (c) =>
     eventType: payload.event_type || logEntry.event || 'retry',
     payload,
     statusCode: response.status,
-    response: await response.text().catch(() => ''),
+    response: (await response.text().catch(() => '')).slice(0, 2000),
     durationMs: duration,
-    deliveryKey: logEntry.delivery_key ? `${logEntry.delivery_key}:retry` : null,
+    deliveryKey: retryDeliveryKey,
     attemptNumber: (logEntry.attempt_number || 1) + 1,
-    classification: response.ok
-      ? 'delivered'
-      : response.status >= 400 && response.status < 500
-        ? 'terminal'
-        : 'retryable',
+    classification: retryClassification,
     success: response.ok,
   });
 

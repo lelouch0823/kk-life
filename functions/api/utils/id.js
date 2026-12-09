@@ -80,7 +80,8 @@ export function timestampToIso(timestamp) {
 // ==================== 密码哈希 ====================
 
 const PASSWORD_HASH_VERSION = 'pbkdf2$sha256';
-const PASSWORD_ITERATIONS = 210000;
+// Cloudflare Workers workerd Web Crypto PBKDF2 硬上限为 100,000 次迭代，超出将抛 NotSupportedError
+const PASSWORD_ITERATIONS = 100000;
 const PASSWORD_SALT_BYTES = 16;
 const LEGACY_SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 
@@ -127,7 +128,8 @@ function parsePasswordHashRecord(encodedHash) {
 }
 
 export function passwordHashNeedsMigration(encodedHash) {
-  return !parsePasswordHashRecord(encodedHash);
+  const parsed = parsePasswordHashRecord(encodedHash);
+  return !parsed || parsed.iterations > PASSWORD_ITERATIONS;
 }
 
 /**

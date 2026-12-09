@@ -178,7 +178,9 @@ describe('SalespersonRepository', () => {
     });
   });
 
-  it('retries salesperson creation on transient unique constraint failures', async () => {
+  it('retries salesperson creation on transient unique constraint failures with regenerated id and token', async () => {
+    vi.mocked(generateId).mockReturnValueOnce('dup-id').mockReturnValueOnce('fresh-id');
+    vi.mocked(generateShareToken).mockReturnValueOnce('dup-token').mockReturnValueOnce('fresh-token');
     const statement = createStatement('create');
     statement.run
       .mockRejectedValueOnce(new Error('UNIQUE constraint failed: salespersons.access_token'))
@@ -187,10 +189,12 @@ describe('SalespersonRepository', () => {
     const repo = new SalespersonRepository(db, 'jwt-secret');
 
     await expect(repo.create({ name: 'Alice', password: 'secret' })).resolves.toMatchObject({
-      id: 'sales-1',
-      accessToken: 'share-token-1',
+      id: 'fresh-id',
+      accessToken: 'fresh-token',
     });
     expect(statement.run).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(generateId)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(generateShareToken)).toHaveBeenCalledTimes(2);
   });
 
   it('throws creation errors when retries are not allowed to recover', async () => {
@@ -288,8 +292,34 @@ describe('SalespersonRepository', () => {
     const repo = new SalespersonRepository(db, 'jwt-secret');
 
     await expect(repo.resetAccessToken('sales-1')).resolves.toBe('share-token-1');
-    await expect(repo.resetAccessToken('sales-404')).rejects.toThrow('Salesperson not found');
+    await expect(repo.resetAccessToken('sales-404')).rejects.toMatchObject({
+      message: 'Salesperson not found',
+      statusCode: 404,
+    });
     expect(resetOk.bind).toHaveBeenCalledWith('share-token-1', 1700000000000, 'sales-1');
+  });
+
+  it('uses PASSWORD_PEPPER as primary pepper and migrates legacy JWT_SECRET password hashes on login', async () => {
+    const actualId = await vi.importActual('../../api/utils/id.js');
+    vi.mocked(hashPassword).mockImplementation(actualId.hashPassword);
+    const legacyHash = await actualId.hashPassword('pass-123', 'old-jwt-secret');
+
+    const updateStmt = createStatement('migrate-password');
+    const db = { prepare: vi.fn(() => updateStmt) };
+    const repo = new SalespersonRepository(db, {
+      passwordPepper: 'new-dedicated-pepper',
+      legacyPasswordPepper: 'old-jwt-secret',
+    });
+
+    const ok = await repo.verifyAndMigratePassword('sales-1', 'pass-123', legacyHash);
+    expect(ok).toBe(true);
+    expect(db.prepare).toHaveBeenCalledWith(
+      'UPDATE salespersons SET password_hash = ?, updated_at = ? WHERE id = ?'
+    );
+    const [migratedHash] = updateStmt.bind.mock.calls[0];
+    await expect(actualId.verifyPassword('pass-123', migratedHash, 'new-dedicated-pepper')).resolves.toBe(
+      true
+    );
   });
 
   it('reports whether a salesperson has related orders', async () => {
