@@ -3,47 +3,18 @@
     <!-- Left: Gallery -->
     <div class="space-y-4 lg:col-span-7">
       <div
-        class="overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) p-1 shadow-card"
+        class="overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) p-1.5 shadow-card"
       >
-        <!-- Main Image -->
-        <div
-          class="relative aspect-square w-full overflow-hidden rounded-xl bg-(--bg-muted) sm:aspect-4/3 lg:aspect-video"
-        >
-          <AppImage
-            v-if="currentImage"
-            :src="currentImage"
-            :alt="product.name || 'Product image'"
-            fit="contain"
-            class="size-full transition-transform duration-500 motion-safe:hover:scale-105"
-          />
-          <div v-else class="flex size-full items-center justify-center text-(--text-secondary)">
-            <span class="text-sm">{{ t('product.text.no_images') }}</span>
-          </div>
-        </div>
-
-        <!-- Thumbnails -->
-        <div v-if="images.length > 1" class="scrollbar-hide flex gap-2 overflow-x-auto p-3">
-          <AppButton
-            v-for="(img, idx) in images"
-            :key="idx"
-            variant="ghost"
-            size="sm"
-            class="focus-visible:ring-primary/20 relative !h-16 !w-16 shrink-0 overflow-hidden rounded-lg border-2 !p-0 transition-all [&_span]:contents"
-            :class="
-              currentIndex === idx
-                ? 'border-primary ring-primary/20 opacity-100 ring-2'
-                : 'border-transparent opacity-60 hover:opacity-100'
-            "
-            @click="currentIndex = idx"
-          >
-            <AppImage
-              :src="img"
-              :alt="`${product.name || 'Product'} thumbnail ${idx + 1}`"
-              fit="cover"
-              class="size-full"
-            />
-          </AppButton>
-        </div>
+        <ProductImageGallery
+          v-model="currentIndex"
+          :images="images"
+          :title="product.name || ''"
+          aspect="landscape"
+          fit="contain"
+          frame-class="rounded-xl"
+          thumbnail-container-class="px-2 pb-2"
+          :empty-text="t('product.text.no_images')"
+        />
       </div>
 
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -414,8 +385,8 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { hasEntries } from '@/utils/object-utils';
 import StatePanel from '@/design-system/composed/StatePanel.vue';
+import ProductImageGallery from '@/design-system/composed/ProductImageGallery.vue';
 import AppButton from '@/components/ui/AppButton.vue';
-import AppImage from '@/components/ui/AppImage.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import AppTable from '@/components/ui/AppTable.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -472,7 +443,6 @@ const images = computed(() => {
   );
 });
 
-const currentImage = computed(() => images.value[currentIndex.value]);
 watch(images, (nextImages) => {
   if (!Array.isArray(nextImages) || nextImages.length === 0) {
     currentIndex.value = 0;

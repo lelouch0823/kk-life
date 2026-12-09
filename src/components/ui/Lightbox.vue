@@ -15,31 +15,46 @@
         aria-modal="true"
         tabindex="-1"
         :aria-label="currentFile?.name || t('gallery.preview')"
-        class="fixed inset-0 bg-(--color-overlay-dim) backdrop-blur-md focus:outline-none"
+        class="fixed inset-0 flex flex-col bg-(--color-overlay-dim) backdrop-blur-md focus:outline-none"
         :style="zIndexStyle"
         @click.self="$emit('close')"
         @wheel="handleWheel"
         @touchstart="handleTouchStart"
         @touchend="handleTouchEnd"
       >
-        <!-- Toolbar -->
+        <!-- Visually hidden polite status announcement for screen readers -->
+        <p class="sr-only" role="status" aria-live="polite">
+          {{ statusAnnouncement }}
+        </p>
+
+        <!-- Top Toolbar (Safe-Area Aware) -->
         <div
-          class="absolute top-0 right-0 left-0 z-10 flex items-center justify-between bg-(--color-overlay-dim) p-4 transition-colors"
+          class="relative z-10 flex shrink-0 items-center justify-between gap-3 bg-(--color-overlay-dim) px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 transition-colors"
         >
-          <div class="px-2 text-sm font-medium text-(--text-inverse) opacity-90">
-            {{ currentIndex + 1 }} / {{ total }}
+          <div class="flex min-w-0 items-center gap-3">
+            <span
+              class="shrink-0 rounded-full bg-(--bg-card)/15 px-3 py-1 font-mono text-xs font-medium text-(--text-inverse) backdrop-blur-md"
+            >
+              {{ currentIndex + 1 }} / {{ Math.max(total, 1) }}
+            </span>
+            <p
+              v-if="displayCaption"
+              class="hidden truncate text-sm font-medium text-(--text-inverse) opacity-90 sm:block"
+              :title="displayCaption"
+            >
+              {{ displayCaption }}
+            </p>
           </div>
 
-          <div class="flex items-center gap-4">
-            <!-- Zoom/Rotate Toolbar (Only for images) - Hidden on mobile -->
+          <div class="flex shrink-0 items-center gap-2 sm:gap-3">
+            <!-- Zoom / Rotate / Reset Toolbar (Only for images) -->
             <div
               v-if="isImage"
-              class="mr-4 hidden items-center gap-2 border-r border-(--bg-card)/20 pr-4 sm:flex"
+              class="hidden items-center gap-1.5 border-r border-(--bg-card)/20 pr-3 sm:flex"
             >
-              <!-- Rotate -->
               <AppButton
                 variant="ghost"
-                class="size-10 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-80 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
+                class="size-10 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-85 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
                 :aria-label="t('gallery.rotate')"
                 :title="t('gallery.rotate')"
                 @click.stop="rotate"
@@ -47,10 +62,9 @@
                 <AppIcon name="arrow-path" class="size-5" />
               </AppButton>
 
-              <!-- Zoom In -->
               <AppButton
                 variant="ghost"
-                class="size-10 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-80 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
+                class="size-10 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-85 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
                 :aria-label="t('gallery.zoomIn')"
                 :title="t('gallery.zoomIn')"
                 @click.stop="zoomIn"
@@ -58,10 +72,9 @@
                 <AppIcon name="magnifying-glass-plus" class="size-5" />
               </AppButton>
 
-              <!-- Zoom Out -->
               <AppButton
                 variant="ghost"
-                class="size-10 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-80 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
+                class="size-10 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-85 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
                 :aria-label="t('gallery.zoomOut')"
                 :title="t('gallery.zoomOut')"
                 @click.stop="zoomOut"
@@ -69,21 +82,44 @@
                 <AppIcon name="magnifying-glass-minus" class="size-5" />
               </AppButton>
 
-              <!-- Zoom indicator -->
+              <AppButton
+                v-if="isTransformed"
+                variant="ghost"
+                size="sm"
+                class="h-9 rounded-full bg-(--bg-card)/15 px-2.5 font-mono text-xs text-(--text-inverse) opacity-90 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
+                :aria-label="t('gallery.resetView', '重置视图')"
+                :title="t('gallery.resetView', '重置视图')"
+                @click.stop="resetTransform"
+              >
+                {{ Math.round(scale * 100) }}%
+              </AppButton>
               <span
-                class="min-w-12 text-center text-sm font-medium text-(--text-inverse) opacity-80"
+                v-else
+                class="min-w-12 text-center font-mono text-xs font-medium text-(--text-inverse) opacity-80"
               >
                 {{ Math.round(scale * 100) }}%
               </span>
             </div>
 
+            <!-- Mobile Reset View Pill when zoomed -->
+            <AppButton
+              v-if="isImage && isTransformed"
+              variant="ghost"
+              size="sm"
+              class="h-9 rounded-full bg-(--bg-card)/15 px-2.5 font-mono text-xs text-(--text-inverse) backdrop-blur-md hover:bg-(--bg-card)/25 sm:hidden"
+              :aria-label="t('gallery.resetView', '重置视图')"
+              @click.stop="resetTransform"
+            >
+              {{ Math.round(scale * 100) }}%
+            </AppButton>
+
             <!-- Download Button -->
             <a
-              v-if="currentFile"
+              v-if="showDownload && currentFile?.url"
               ref="downloadLinkRef"
               :href="currentFile.url"
               download
-              class="flex items-center gap-2 rounded-full bg-(--bg-card)/15 px-4 py-2 text-sm font-medium text-(--text-inverse) backdrop-blur-md transition-colors hover:bg-(--bg-card)/25 focus-visible:ring-2 focus-visible:ring-(--text-inverse)/70 focus-visible:outline-none"
+              class="flex h-10 items-center gap-2 rounded-full bg-(--bg-card)/15 px-3.5 text-sm font-medium text-(--text-inverse) backdrop-blur-md transition-colors hover:bg-(--bg-card)/25 focus-visible:ring-2 focus-visible:ring-(--text-inverse)/70 focus-visible:outline-none"
               :aria-label="t('gallery.download')"
             >
               <AppIcon name="arrow-down-tray" class="size-4" />
@@ -92,49 +128,62 @@
 
             <!-- Close Button -->
             <AppButton
+              ref="closeButtonRef"
               variant="ghost"
-              class="size-10 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-80 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
+              class="size-10 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-90 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100"
               :aria-label="t('gallery.close')"
-              @click="$emit('close')"
+              @click.stop="$emit('close')"
             >
               <AppIcon name="x-mark" class="size-6" />
             </AppButton>
           </div>
         </div>
 
-        <!-- Navigation Buttons -->
-        <AppButton
-          v-if="currentIndex > 0"
-          variant="ghost"
-          class="absolute top-1/2 left-4 z-10 hidden size-12 -translate-y-1/2 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-80 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100 sm:flex"
-          :aria-label="t('gallery.prev')"
-          @click="$emit('prev')"
-        >
-          <AppIcon name="chevron-left" class="size-6" />
-        </AppButton>
-        <AppButton
-          v-if="currentIndex < total - 1"
-          variant="ghost"
-          class="absolute top-1/2 right-4 z-10 hidden size-12 -translate-y-1/2 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-80 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100 sm:flex"
-          :aria-label="t('gallery.next')"
-          @click="$emit('next')"
-        >
-          <AppIcon name="chevron-right" class="size-6" />
-        </AppButton>
-
-        <!-- Content -->
+        <!-- Stage Area -->
         <div
-          class="absolute inset-0 flex items-center justify-center overflow-hidden p-4 py-20 sm:p-8 md:p-12"
+          class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-8 md:p-10"
           @click.self="$emit('close')"
         >
-          <!-- Image -->
+          <!-- Previous / Next Navigation Arrows -->
+          <AppButton
+            v-if="currentIndex > 0"
+            ref="prevButtonRef"
+            variant="ghost"
+            class="absolute top-1/2 left-4 z-10 hidden size-12 -translate-y-1/2 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-85 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100 sm:flex"
+            :aria-label="t('gallery.prev')"
+            @click.stop="handlePrevClick"
+          >
+            <AppIcon name="chevron-left" class="size-6" />
+          </AppButton>
+          <AppButton
+            v-if="currentIndex < total - 1"
+            ref="nextButtonRef"
+            variant="ghost"
+            class="absolute top-1/2 right-4 z-10 hidden size-12 -translate-y-1/2 rounded-full bg-(--bg-card)/15 text-(--text-inverse) opacity-85 backdrop-blur-md hover:bg-(--bg-card)/25 hover:opacity-100 sm:flex"
+            :aria-label="t('gallery.next')"
+            @click.stop="handleNextClick"
+          >
+            <AppIcon name="chevron-right" class="size-6" />
+          </AppButton>
+
+          <!-- Image (Supports double-click/double-tap zoom + pointer drag pan) -->
           <img
             v-if="isImage"
+            :key="currentFile?.url"
             :src="currentFile.url"
-            :alt="currentFile.name"
-            class="max-h-full max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-200"
-            :class="{ 'cursor-zoom-in': scale === 1, 'cursor-grab': scale > 1 }"
-            :style="{ transform: `scale(${scale}) rotate(${rotation}deg)` }"
+            :alt="currentFile.alt || currentFile.name || t('gallery.preview')"
+            draggable="false"
+            class="max-h-full max-w-full rounded-lg object-contain shadow-2xl select-none"
+            :class="[
+              isDragging ? 'cursor-grabbing transition-none' : 'transition-transform duration-200',
+              scale === 1 ? 'cursor-zoom-in' : 'cursor-grab',
+            ]"
+            :style="imageTransformStyle"
+            @dblclick.stop="toggleDoubleZoom"
+            @pointerdown="handleImagePointerDown"
+            @pointermove="handleImagePointerMove"
+            @pointerup="handleImagePointerUp"
+            @pointercancel="handleImagePointerUp"
           />
 
           <!-- PDF Viewer -->
@@ -157,12 +206,64 @@
           </div>
         </div>
 
-        <!-- Hint: 移动端显示 swipe, 桌面端显示 scroll -->
+        <!-- Bottom Chrome: Gallery Mode Thumbnail Filmstrip + Interaction Hint -->
         <div
-          class="absolute bottom-8 left-1/2 -translate-x-1/2 rounded-full bg-(--bg-card)/15 px-3 py-1 text-sm text-(--text-inverse) opacity-80 backdrop-blur-md"
+          class="relative z-10 shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+          @click.self="$emit('close')"
         >
-          <span class="hidden sm:inline">{{ t('gallery.scrollHint') }}</span>
-          <span class="sm:hidden">{{ t('gallery.swipeHint') }}</span>
+          <!-- Interactive Thumbnail Filmstrip (when files list has > 1 item) -->
+          <nav
+            v-if="hasFilmstrip"
+            ref="filmstripRef"
+            :aria-label="t('gallery.thumbnailsNav', '画廊缩略图导航')"
+            class="scrollbar-hide mx-auto mb-2.5 flex max-w-3xl items-center justify-start gap-2 overflow-x-auto overscroll-x-contain py-1 sm:justify-center"
+            @click.stop
+          >
+            <AppButton
+              v-for="(item, idx) in filmstripItems"
+              :key="item.id || `${item.url}-${idx}`"
+              :ref="(el) => setFilmstripItemRef(el, idx)"
+              variant="ghost"
+              size="sm"
+              :aria-label="t('gallery.jumpToImage', { index: idx + 1, total: filmstripItems.length })"
+              :aria-current="idx === currentIndex ? 'true' : undefined"
+              class="relative !size-14 shrink-0 overflow-hidden !rounded-lg !border-2 !p-0 transition-all duration-150 focus-visible:ring-2 focus-visible:ring-(--text-inverse)/70 [&_span]:contents"
+              :class="
+                idx === currentIndex
+                  ? 'scale-105 !border-(--text-inverse) opacity-100 ring-2 ring-(--text-inverse)/40'
+                  : '!border-transparent opacity-55 hover:opacity-90'
+              "
+              @click.stop="$emit('jump', idx)"
+            >
+              <img
+                v-if="isItemImage(item)"
+                :src="item.url"
+                :alt="item.alt || item.name || `${idx + 1}`"
+                loading="lazy"
+                class="size-full object-cover"
+              />
+              <div
+                v-else
+                class="flex size-full items-center justify-center bg-(--bg-card)/20 text-(--text-inverse)"
+              >
+                <AppIcon name="document" class="size-5" />
+              </div>
+            </AppButton>
+          </nav>
+
+          <!-- Gesture / Keyboard Hint Pill -->
+          <div class="flex justify-center">
+            <div
+              class="rounded-full bg-(--bg-card)/15 px-3.5 py-1 text-xs text-(--text-inverse) opacity-80 backdrop-blur-md"
+            >
+              <span class="hidden sm:inline">{{
+                t('gallery.galleryDesktopHint', '双击缩放 • 滚轮/方向键切换 • ESC 关闭')
+              }}</span>
+              <span class="sm:hidden">{{
+                t('gallery.galleryMobileHint', '双击放大 • 左右滑动切换 • 下滑关闭')
+              }}</span>
+            </div>
+          </div>
         </div>
       </div>
     </transition>
@@ -193,25 +294,46 @@ const props = defineProps({
     type: Number,
     default: 0,
   },
+  /** 可选完整画廊文件列表：>1 项时在底部渲染可直达跳转的缩略图胶片条 */
+  files: {
+    type: Array,
+    default: () => [],
+  },
+  /** 是否显示下载按钮（默认保留向后兼容） */
+  showDownload: {
+    type: Boolean,
+    default: true,
+  },
 });
 
-const emit = defineEmits(['close', 'prev', 'next']);
+const emit = defineEmits(['close', 'prev', 'next', 'jump']);
 
 const { t } = useI18n();
 
 const rootRef = ref(null);
 const downloadLinkRef = ref(null);
+const closeButtonRef = ref(null);
+const prevButtonRef = ref(null);
+const nextButtonRef = ref(null);
+const filmstripRef = ref(null);
+const filmstripItemRefs = new Map();
+
+const setFilmstripItemRef = (el, idx) => {
+  if (el) {
+    filmstripItemRefs.set(idx, el?.$el || el);
+  } else {
+    filmstripItemRefs.delete(idx);
+  }
+};
 
 // SOTA: 使用 Modal 堆叠管理器，确保 Lightbox 始终显示在所有 Modal 之上
 const { generateModalId, register, unregister, isTopModal, getZIndex } = useModalStack();
 const lightboxId = ref(generateModalId());
 
-// 动态计算 z-index 样式
 const zIndexStyle = computed(() => ({
   zIndex: getZIndex(lightboxId.value),
 }));
 
-// 注册/注销 Lightbox
 watch(
   () => props.visible,
   (visible) => {
@@ -228,17 +350,17 @@ onUnmounted(() => {
   unregister(lightboxId.value);
 });
 
-// 类型识别
-const isImage = computed(() => {
-  if (!props.currentFile) return false;
-  const f = props.currentFile;
-  // 优先检查显式的 type 字段，然后检查 mimeType，最后检查 URL 扩展名
+const isItemImage = (item) => {
+  if (!item) return false;
   return (
-    f.type === 'image' ||
-    f.mimeType?.startsWith('image/') ||
-    /\.(jpg|jpeg|png|gif|webp|svg|bmp|ico)(\?.*)?$/i.test(f.url || '')
+    item.type === 'image' ||
+    item.mimeType?.startsWith('image/') ||
+    /\.(jpg|jpeg|png|gif|webp|avif|svg|bmp|ico)(\?.*)?$/i.test(item.url || '')
   );
-});
+};
+
+// 类型识别
+const isImage = computed(() => isItemImage(props.currentFile));
 
 const isPdf = computed(() => {
   if (!props.currentFile) return false;
@@ -246,53 +368,177 @@ const isPdf = computed(() => {
   return f.type === 'pdf' || f.mimeType === 'application/pdf' || /\.pdf(\?.*)?$/i.test(f.url || '');
 });
 
-// Zoom & Rotate state
+const filmstripItems = computed(() => (Array.isArray(props.files) ? props.files : []));
+const hasFilmstrip = computed(() => filmstripItems.value.length > 1);
+const displayCaption = computed(
+  () => props.currentFile?.caption || props.currentFile?.name || ''
+);
+const statusAnnouncement = computed(() => {
+  if (!props.visible || props.total <= 0) return '';
+  return t('gallery.slideStatus', {
+    index: props.currentIndex + 1,
+    total: props.total,
+  });
+});
+
+// Zoom, Rotate & Pan state
 const scale = ref(1);
 const rotation = ref(0);
+const panX = ref(0);
+const panY = ref(0);
+const isDragging = ref(false);
+let dragStartX = 0;
+let dragStartY = 0;
+let dragOriginPanX = 0;
+let dragOriginPanY = 0;
+let activePointerId = null;
+
+const isTransformed = computed(
+  () => scale.value !== 1 || rotation.value !== 0 || panX.value !== 0 || panY.value !== 0
+);
+
+const imageTransformStyle = computed(() => ({
+  transform: `translate3d(${panX.value}px, ${panY.value}px, 0) scale(${scale.value}) rotate(${rotation.value}deg)`,
+}));
+
+const resetTransform = () => {
+  scale.value = 1;
+  rotation.value = 0;
+  panX.value = 0;
+  panY.value = 0;
+  isDragging.value = false;
+  activePointerId = null;
+};
 
 const zoomIn = () => {
-  if (scale.value < 3) scale.value += 0.5;
+  if (scale.value < 3) {
+    scale.value = Math.min(3, Number((scale.value + 0.5).toFixed(2)));
+  }
 };
 
 const zoomOut = () => {
-  if (scale.value > 0.5) scale.value -= 0.5;
+  if (scale.value > 0.5) {
+    scale.value = Math.max(0.5, Number((scale.value - 0.5).toFixed(2)));
+    if (scale.value <= 1) {
+      panX.value = 0;
+      panY.value = 0;
+    }
+  }
 };
 
 const rotate = () => {
   rotation.value = (rotation.value + 90) % 360;
 };
 
-// Reset state when file changes
+const toggleDoubleZoom = () => {
+  if (!isImage.value) return;
+  if (scale.value > 1) {
+    scale.value = 1;
+    panX.value = 0;
+    panY.value = 0;
+  } else {
+    scale.value = 2;
+  }
+};
+
+const handleImagePointerDown = (e) => {
+  if (!isImage.value || scale.value <= 1) return;
+  if (e.button !== undefined && e.button !== 0) return;
+  activePointerId = e.pointerId;
+  isDragging.value = true;
+  dragStartX = e.clientX;
+  dragStartY = e.clientY;
+  dragOriginPanX = panX.value;
+  dragOriginPanY = panY.value;
+  e.currentTarget?.setPointerCapture?.(e.pointerId);
+};
+
+const handleImagePointerMove = (e) => {
+  if (!isDragging.value || activePointerId !== e.pointerId) return;
+  panX.value = dragOriginPanX + (e.clientX - dragStartX);
+  panY.value = dragOriginPanY + (e.clientY - dragStartY);
+};
+
+const handleImagePointerUp = (e) => {
+  if (activePointerId !== null && e.pointerId !== activePointerId) return;
+  isDragging.value = false;
+  activePointerId = null;
+};
+
+// Reset transform when file changes or lightbox closes
 watch(
   () => props.currentFile,
   () => {
-    scale.value = 1;
-    rotation.value = 0;
+    resetTransform();
   }
 );
 
-// 触控板一次惯性手势会连续产生几十个 wheel 事件，直接逐事件翻页会
-// "嗖"地扫过几十张图。以冷却时间节流：冷却窗内的连续事件全部忽略
+watch(
+  () => props.visible,
+  (open) => {
+    if (!open) resetTransform();
+  }
+);
+
+// Keep active filmstrip thumbnail centered when index changes
+watch(
+  () => [props.visible, props.currentIndex],
+  async ([open, idx]) => {
+    if (!open || !hasFilmstrip.value) return;
+    await nextTick();
+    const targetEl = filmstripItemRefs.get(idx);
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      const reduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      targetEl.scrollIntoView({
+        behavior: reduced ? 'auto' : 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+  }
+);
+
+// Prev/Next buttons redirect focus gracefully when reaching start/end boundary
+const handlePrevClick = () => {
+  const reachingStart = props.currentIndex <= 1;
+  emit('prev');
+  if (reachingStart) {
+    nextTick(() => {
+      (nextButtonRef.value?.$el || closeButtonRef.value?.$el)?.focus?.();
+    });
+  }
+};
+
+const handleNextClick = () => {
+  const reachingEnd = props.currentIndex >= props.total - 2;
+  emit('next');
+  if (reachingEnd) {
+    nextTick(() => {
+      (prevButtonRef.value?.$el || closeButtonRef.value?.$el)?.focus?.();
+    });
+  }
+};
+
+// 触控板一次惯性手势冷却防连跳
 const WHEEL_COOLDOWN_MS = 200;
 let lastWheelNavAt = 0;
 
 const handleWheel = (e) => {
   if (e.ctrlKey || e.metaKey) {
-    // Zoom
     e.preventDefault();
     if (e.deltaY < 0) zoomIn();
     else zoomOut();
     return;
   }
 
-  // Prevent background scroll
   e.preventDefault();
 
   const now = Date.now();
   if (now - lastWheelNavAt < WHEEL_COOLDOWN_MS) return;
   lastWheelNavAt = now;
 
-  // Navigation
   if (e.deltaY > 0) {
     emit('next');
   } else if (e.deltaY < 0) {
@@ -300,8 +546,6 @@ const handleWheel = (e) => {
   }
 };
 
-// 与 Modal 一致的防护：仅栈顶响应、已被内层浮层消费的按键跳过、
-// 焦点位于可编辑元素时忽略旋转/缩放/切换类快捷键
 const isEditableTarget = (target) => {
   if (!(target instanceof HTMLElement)) return false;
   return (
@@ -318,13 +562,11 @@ const handleKeydown = (e) => {
 
   switch (e.key) {
     case 'Escape':
-      // 灯箱为栈顶时消费按键并阻断冒泡，避免下层 Modal 重复响应
       e.preventDefault();
       e.stopPropagation();
       emit('close');
       break;
     case 'Tab': {
-      // 焦点陷阱：Tab 在灯箱内循环，键盘用户不会"逃出"全屏灯箱
       const root = rootRef.value;
       if (!root) break;
       const focusableEls = Array.from(
@@ -361,6 +603,9 @@ const handleKeydown = (e) => {
     case '_':
       zoomOut();
       break;
+    case '0':
+      resetTransform();
+      break;
     case 'r':
     case 'R':
       rotate();
@@ -368,31 +613,51 @@ const handleKeydown = (e) => {
   }
 };
 
-// 触摸手势处理
+// 触摸手势：双击缩放、左右滑动切图、未放大时下滑关闭
 const touchStartX = ref(0);
 const touchStartY = ref(0);
+let lastTapTime = 0;
 
 const handleTouchStart = (e) => {
+  if (!e.touches?.[0]) return;
   touchStartX.value = e.touches[0].clientX;
   touchStartY.value = e.touches[0].clientY;
 };
 
 const handleTouchEnd = (e) => {
-  if (scale.value > 1) return; // 放大时不触发滑动切换
+  const changed = e.changedTouches?.[0];
+  if (!changed) return;
 
-  const touchEndX = e.changedTouches[0].clientX;
-  const touchEndY = e.changedTouches[0].clientY;
+  const deltaX = changed.clientX - touchStartX.value;
+  const deltaY = changed.clientY - touchStartY.value;
 
-  const deltaX = touchEndX - touchStartX.value;
-  const deltaY = touchEndY - touchStartY.value;
+  // 轻点双击缩放检测（仅针对图片节点）
+  if (Math.abs(deltaX) < 12 && Math.abs(deltaY) < 12 && e.target?.tagName === 'IMG') {
+    const now = Date.now();
+    if (now - lastTapTime < 280) {
+      lastTapTime = 0;
+      toggleDoubleZoom();
+      return;
+    }
+    lastTapTime = now;
+    return;
+  }
 
-  // 水平滑动 (阈值 50px)
+  if (scale.value > 1) return; // 放大时不触发滑动切换/关闭
+
+  // 水平滑动切换 (阈值 50px)
   if (Math.abs(deltaX) > 50 && Math.abs(deltaY) < 100) {
     if (deltaX > 0) {
       emit('prev');
     } else {
       emit('next');
     }
+    return;
+  }
+
+  // 下滑关闭画廊模式 (阈值 90px)
+  if (deltaY > 90 && Math.abs(deltaX) < 60) {
+    emit('close');
   }
 };
 
@@ -406,8 +671,7 @@ watch(
       previouslyFocusedElement = document.activeElement;
       document.addEventListener('keydown', handleKeydown);
       nextTick(() => {
-        // 优先聚焦关闭按钮（toolbar 中最后一个稳定焦点目标）
-        (downloadLinkRef.value || rootRef.value)?.focus?.();
+        (downloadLinkRef.value || closeButtonRef.value?.$el || rootRef.value)?.focus?.();
       });
     } else {
       document.removeEventListener('keydown', handleKeydown);

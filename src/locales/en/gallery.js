@@ -32,4 +32,12 @@ export default {
   prevImage: 'Previous image',
   nextImage: 'Next image',
   preview: 'Preview',
+  openGalleryMode: 'Open full-screen gallery mode',
+  galleryModeBadge: 'Gallery',
+  thumbnailsNav: 'Gallery thumbnails',
+  jumpToImage: 'Jump to image {index} of {total}',
+  slideStatus: 'Image {index} of {total}',
+  resetView: 'Reset view',
+  galleryDesktopHint: 'Double-click to zoom • Wheel/Arrows to browse • ESC to close',
+  galleryMobileHint: 'Double-tap to zoom • Swipe to browse • Swipe down to close',
 };

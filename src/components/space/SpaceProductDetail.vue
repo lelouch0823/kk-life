@@ -9,15 +9,26 @@
           @touchstart="handleTouchStart"
           @touchend="handleTouchEnd"
         >
-          <AppImage
+          <div
             v-if="currentFile && isImage(currentFile)"
-            :src="currentFile.url"
-            :alt="currentFile.name"
-            :blurhash="currentFile.blurhash"
-            fit="contain"
-            class="bg-surface size-full select-none"
-            rounded="none"
-          />
+            role="button"
+            tabindex="0"
+            :aria-label="t('gallery.openGalleryMode', '点击进入全屏画廊模式')"
+            data-testid="space-product-image-trigger"
+            class="size-full cursor-zoom-in focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--color-primary)"
+            @click="openSpaceGallery"
+            @keydown.enter.prevent="openSpaceGallery"
+            @keydown.space.prevent="openSpaceGallery"
+          >
+            <AppImage
+              :src="currentFile.url"
+              :alt="currentFile.name"
+              :blurhash="currentFile.blurhash"
+              fit="contain"
+              class="bg-surface size-full select-none"
+              rounded="none"
+            />
+          </div>
           <div
             v-else-if="currentFile && isPdf(currentFile) && !showPdfPreview"
             class="flex size-full flex-col items-center justify-center gap-6 bg-(--bg-muted) p-8 text-center"
@@ -152,6 +163,22 @@
             @click="nextImage"
           >
             <AppIcon name="chevron-right" class="size-5" />
+          </AppButton>
+
+          <!-- Expand to Fullscreen Gallery Button (Image files only) -->
+          <AppButton
+            v-if="currentFile && isImage(currentFile)"
+            variant="white"
+            size="sm"
+            :aria-label="t('gallery.openGalleryMode', '点击进入全屏画廊模式')"
+            data-testid="space-gallery-expand-btn"
+            class="absolute bottom-3 left-3 z-10 !h-8 !rounded-full bg-(--bg-card)/85 px-2.5 text-xs font-medium text-(--text-main) shadow-sm backdrop-blur-md transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100"
+            @click.stop="openSpaceGallery"
+          >
+            <template #icon-left>
+              <AppIcon name="arrows-pointing-out" class="size-3.5" />
+            </template>
+            <span>{{ t('gallery.galleryModeBadge', '画廊') }}</span>
           </AppButton>
 
           <!-- Mobile Indicators -->
@@ -391,6 +418,19 @@
         </AppButton>
       </div>
     </div>
+
+    <!-- 共享全屏画廊模式 Lightbox（仅浏览当前商品空间内的图片项并反向同步索引） -->
+    <Lightbox
+      :visible="galleryOpen"
+      :current-file="activeGalleryImage"
+      :current-index="galleryImageIndex"
+      :total="galleryImageFiles.length"
+      :files="galleryImageFiles"
+      @close="closeSpaceGallery"
+      @prev="prevGalleryImage"
+      @next="nextGalleryImage"
+      @jump="jumpGalleryImage"
+    />
   </div>
 </template>
 
@@ -403,6 +443,7 @@ import { useResponsive } from '@/composables/useResponsive';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import Lightbox from '@/components/ui/Lightbox.vue';
 
 const props = defineProps({
   space: { type: Object, required: true },
@@ -476,12 +517,63 @@ const getCoverIndex = () => {
   return 0;
 };
 const currentIndex = ref(getCoverIndex());
+const galleryOpen = ref(false);
+
+const galleryImageFiles = computed(() =>
+  displayFiles.value
+    .map((file, originalIndex) => ({
+      ...file,
+      type: 'image',
+      _originalIndex: originalIndex,
+    }))
+    .filter((file) => isImage(file))
+);
+
+const galleryImageIndex = computed(() => {
+  const idx = galleryImageFiles.value.findIndex((item) => item._originalIndex === currentIndex.value);
+  return idx >= 0 ? idx : 0;
+});
+
+const activeGalleryImage = computed(
+  () => galleryImageFiles.value[galleryImageIndex.value] || galleryImageFiles.value[0] || null
+);
+
+const openSpaceGallery = () => {
+  if (!currentFile.value || !isImage(currentFile.value) || galleryImageFiles.value.length === 0) {
+    return;
+  }
+  galleryOpen.value = true;
+};
+
+const closeSpaceGallery = () => {
+  galleryOpen.value = false;
+};
+
+const jumpGalleryImage = (imgIdx) => {
+  const target = galleryImageFiles.value[imgIdx];
+  if (!target) return;
+  showPdfPreview.value = false;
+  currentIndex.value = target._originalIndex;
+};
+
+const prevGalleryImage = () => {
+  if (galleryImageIndex.value > 0) {
+    jumpGalleryImage(galleryImageIndex.value - 1);
+  }
+};
+
+const nextGalleryImage = () => {
+  if (galleryImageIndex.value < galleryImageFiles.value.length - 1) {
+    jumpGalleryImage(galleryImageIndex.value + 1);
+  }
+};
 
 watch(
   () => [props.space?.id, props.space?.coverFileId, displayFiles.value.length],
   () => {
     currentIndex.value = getCoverIndex();
     showPdfPreview.value = false;
+    galleryOpen.value = false;
   }
 );
 

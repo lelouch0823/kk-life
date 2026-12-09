@@ -32,4 +32,12 @@ export default {
   prevImage: '上一张',
   nextImage: '下一张',
   preview: '预览',
+  openGalleryMode: '点击进入全屏画廊模式',
+  galleryModeBadge: '画廊',
+  thumbnailsNav: '画廊缩略图导航',
+  jumpToImage: '跳转到第 {index} / {total} 张',
+  slideStatus: '第 {index} 张，共 {total} 张',
+  resetView: '重置视图',
+  galleryDesktopHint: '双击缩放 • 滚轮/方向键切换 • ESC 关闭',
+  galleryMobileHint: '双击放大 • 左右滑动切换 • 下滑关闭',
 };

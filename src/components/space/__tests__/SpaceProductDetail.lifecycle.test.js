@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { DOMWrapper, mount } from '@vue/test-utils';
 import { ref } from 'vue';
 import SpaceProductDetail from '../SpaceProductDetail.vue';
 
@@ -20,6 +20,7 @@ vi.mock('@/composables/useBatchDownload', () => ({
 describe('SpaceProductDetail lifecycle', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    document.body.innerHTML = '';
   });
 
   const createSpace = ({ name, images, coverFileId = null }) => ({
@@ -145,5 +146,76 @@ describe('SpaceProductDetail lifecycle', () => {
     });
 
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('opens fullscreen gallery mode for image files, skips non-images, and syncs currentIndex back', async () => {
+    const wrapper = mount(SpaceProductDetail, {
+      attachTo: document.body,
+      props: {
+        space: {
+          id: 'space-mixed-gallery',
+          name: '混合媒体商品空间',
+          templateData: {
+            images: [],
+          },
+          files: [
+            {
+              id: 'img-1',
+              url: '/file/hero-1.jpg',
+              name: 'hero-1.jpg',
+              mimeType: 'image/jpeg',
+              size: 1024,
+            },
+            {
+              id: 'pdf-1',
+              url: '/file/spec-sheet.pdf',
+              name: 'spec-sheet.pdf',
+              mimeType: 'application/pdf',
+              size: 2048,
+            },
+            {
+              id: 'img-2',
+              url: '/file/detail-2.jpg',
+              name: 'detail-2.jpg',
+              mimeType: 'image/jpeg',
+              size: 1024,
+            },
+          ],
+          coverFileId: null,
+          viewCount: 0,
+          downloadCount: 0,
+        },
+      },
+      global: {
+        stubs: {
+          AppImage: true,
+          AppIcon: true,
+        },
+      },
+    });
+    const body = new DOMWrapper(document.body);
+
+    // 点击主图进入全屏画廊模式，仅包含 2 张图片（跳过中间的 PDF）
+    await wrapper.get('[data-testid="space-product-image-trigger"]').trigger('click');
+    const dialog = body.get('[role="dialog"]');
+    expect(dialog.text()).toContain('1 / 2');
+
+    // 在底部画廊缩略图胶片条中点击第 2 张图片，应将 SpaceProductDetail 的 currentIndex 精准同步到原始索引 2
+    const filmstripBtns = dialog.findAll('nav button');
+    expect(filmstripBtns).toHaveLength(2);
+    await filmstripBtns[1].trigger('click');
+    expect(wrapper.vm.currentIndex).toBe(2);
+    expect(dialog.text()).toContain('2 / 2');
+
+    // 切换商品空间时自动关闭画廊模式
+    await wrapper.setProps({
+      space: createSpace({
+        name: '切换后的新空间',
+        images: ['next-space.jpg'],
+      }),
+    });
+    expect(body.find('[role="dialog"]').exists()).toBe(false);
+
+    wrapper.unmount();
   });
 });
