@@ -1,18 +1,25 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { SalesLoginSchema, WechatLoginSchema, TokenAuthSchema } from '../../schemas/sales.js';
-import { MSG } from '../../../../_shared/utils.js';
+import { SalesLoginSchema, WechatLoginSchema } from '../../schemas/sales.js';
+import { MSG, extractRequestToken, verifyJWT } from '../../../../_shared/utils.js';
 import { SalespersonRepository } from '../../../../repositories/SalespersonRepository.js';
+import {
+  SalesSessionRepository,
+  hashSalesRefreshToken,
+} from '../../../../repositories/SalesSessionRepository.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { loginRateLimitMiddleware } from '../../middleware/rateLimit.js';
-import { NotFoundError, ForbiddenError } from '../../errors.js';
-import { requireEntity } from '../../_shared/route-helpers.js';
+import { salesOriginGuardMiddleware } from '../../middleware/sales-auth.js';
+import { ForbiddenError } from '../../errors.js';
 import {
+  SALES_REFRESH_COOKIE,
   checkAndRespondLockout,
   handleLoginFailure,
   clearFailures,
-  generateSalesToken,
-  SALES_COOKIE_MAX_AGE,
+  issueSalesSession,
+  rotateSalesSession,
+  clearSalesSessionCookies,
+  verifySalesTurnstileIfRequired,
   getClientIp,
   getUserAgent,
 } from '../../_shared/auth-helpers.js';
@@ -20,13 +27,32 @@ import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 
 const app = new Hono();
+
 function createSalespersonRepository(env) {
   return new SalespersonRepository(env.DB, {
     passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
     legacyPasswordPepper: env.JWT_SECRET,
   });
 }
+
+function scheduleSessionPrune(c) {
+  const promise = new SalesSessionRepository(c.env.DB).pruneExpired().catch(() => {});
+  try {
+    c.executionCtx?.waitUntil(promise);
+  } catch {
+    // 非 Workers 运行时或测试环境无 executionCtx 时忽略
+  }
+}
+
 export const auditRouteDeclarations = declareAuditRoutes([
+  {
+    method: 'POST',
+    path: '/auth/login',
+    domain: 'sales-auth',
+    action: 'sales.auth.login',
+    severity: 'high',
+    targetType: 'salesperson',
+  },
   {
     method: 'POST',
     path: '/login',
@@ -37,49 +63,64 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
   {
     method: 'POST',
+    path: '/auth/refresh',
+    domain: 'sales-auth',
+    action: 'sales.auth.refresh',
+    severity: 'normal',
+    targetType: 'sales_session',
+  },
+  {
+    method: 'POST',
+    path: '/auth/logout',
+    domain: 'sales-auth',
+    action: 'sales.auth.logout',
+    severity: 'normal',
+    targetType: 'sales_session',
+  },
+  {
+    method: 'POST',
     path: '/wechat-login',
     domain: 'sales-auth',
     action: 'sales.auth.wechat_login',
     severity: 'high',
     targetType: 'salesperson',
   },
-  {
-    method: 'POST',
-    path: '/:token/auth',
-    domain: 'sales-auth',
-    action: 'sales.auth.token_login',
-    severity: 'high',
-    targetType: 'salesperson',
-  },
 ]);
 
 /**
- * POST /login - 用户名密码登录
+ * 销售端账号密码登录处理器（无 URL Token、双 HttpOnly Cookie、防枚举、防重名误登）
  */
-app.post('/login', loginRateLimitMiddleware, zValidator('json', SalesLoginSchema), async (c) => {
-  const { username, password } = c.req.valid('json');
+const handlePasswordLogin = async (c) => {
+  const { username, password, turnstileToken } = c.req.valid('json');
   const { env } = c;
+  const normalizedIdentifier = username.trim();
 
-  // 检查是否被锁定
-  const lockoutRes = await checkAndRespondLockout(c, username);
+  // 1. 失败锁定检查
+  const lockoutRes = await checkAndRespondLockout(c, normalizedIdentifier);
   if (lockoutRes) return lockoutRes;
 
-  const salesperson = await env.DB.prepare(
-    `
-      SELECT id, name, store, phone, access_token, password_hash, is_active
-      FROM salespersons
-      WHERE (phone = ? OR name = ?) AND is_active = 1
-    `
-  )
-    .bind(username.trim(), username.trim())
-    .first();
+  // 2. Turnstile 人机校验（配置时强制校验，生产缺密钥 fail-closed）
+  const turnstileRes = await verifySalesTurnstileIfRequired(c, turnstileToken);
+  if (turnstileRes) return turnstileRes;
 
-  if (!salesperson) {
-    // 记录失败（用户不存在也计入，防止用户名枚举）
-    return handleLoginFailure(c, username);
+  // 3. 精确查找启用中的销售人员（优先手机号，重名拒绝模糊命中）
+  const repo = createSalespersonRepository(env);
+  const { salesperson, ambiguous } = await repo.findByLoginIdentifier(normalizedIdentifier);
+
+  if (ambiguous) {
+    return c.json(
+      {
+        success: false,
+        error: '检测到同名账号，请使用绑定的手机号登录',
+      },
+      400
+    );
   }
 
-  const repo = createSalespersonRepository(env);
+  if (!salesperson) {
+    return handleLoginFailure(c, normalizedIdentifier);
+  }
+
   const passwordMatches = await repo.verifyAndMigratePassword(
     salesperson.id,
     password,
@@ -87,19 +128,19 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', SalesLoginSchema
   );
 
   if (!passwordMatches) {
-    return handleLoginFailure(c, username);
+    return handleLoginFailure(c, normalizedIdentifier);
   }
 
-  // 登录成功，清除失败记录
-  await clearFailures(c, username);
+  await clearFailures(c, normalizedIdentifier);
 
-  // SOTA: 使用提取的辅助函数生成 JWT + Cookie
-  const token = await generateSalesToken(c, salesperson);
+  // 4. 签发 15 分钟 Access JWT + 14 天可轮换 Refresh Session（纯 HttpOnly Cookie）
+  const issued = await issueSalesSession(c, salesperson);
 
-  // 记录登录信息
   const ip = getClientIp(c);
   const userAgent = getUserAgent(c);
   await repo.recordLogin(salesperson.id, ip, userAgent);
+  scheduleSessionPrune(c);
+
   scheduleAuditEvent(c, {
     domain: 'sales-auth',
     action: 'sales.auth.login',
@@ -109,24 +150,166 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', SalesLoginSchema
     targetId: salesperson.id,
     target_label: salesperson.name,
     summary: `${salesperson.name} logged in`,
-    metadata: { loginType: 'password' },
+    metadata: {
+      loginType: 'password',
+      sessionId: issued.session.id,
+      deviceLabel: issued.session.deviceLabel,
+    },
   });
 
+  // Web 响应体不再明文回传 JWT 或静态 accessToken，杜绝 XSS 窃取面
   return c.json({
     success: true,
     data: {
       id: salesperson.id,
       name: salesperson.name,
       store: salesperson.store,
-      token: token,
-      accessToken: salesperson.access_token,
-      expiresIn: SALES_COOKIE_MAX_AGE,
+      phone: salesperson.phone,
+      sessionId: issued.session.id,
+      expiresIn: issued.expiresIn,
+    },
+  });
+};
+
+app.post('/auth/login', loginRateLimitMiddleware, zValidator('json', SalesLoginSchema), handlePasswordLogin);
+app.post('/login', loginRateLimitMiddleware, zValidator('json', SalesLoginSchema), handlePasswordLogin);
+
+/**
+ * POST /auth/refresh - 轮换 Refresh Token 并签发新短效 Access Cookie（含盗用重放家族熔断）
+ */
+app.post('/auth/refresh', salesOriginGuardMiddleware, async (c) => {
+  const rawRefreshToken = extractRequestToken(c.req.raw, {
+    cookieName: SALES_REFRESH_COOKIE,
+    includeBearer: false,
+  });
+
+  if (!rawRefreshToken) {
+    clearSalesSessionCookies(c);
+    return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
+  }
+
+  const rotated = await rotateSalesSession(c, rawRefreshToken);
+  if (!rotated.ok) {
+    const isReuse = rotated.reason === 'reuse_detected';
+    scheduleAuditEvent(c, {
+      domain: 'sales-auth',
+      action: isReuse ? 'sales.auth.refresh_reuse_detected' : 'sales.auth.refresh',
+      result: 'denied',
+      severity: isReuse ? 'critical' : 'normal',
+      targetType: 'sales_session',
+      targetId: rotated.sessionId || rotated.salespersonId || 'unknown',
+      target_label: rotated.familyId || rotated.salespersonId || 'refresh',
+      summary: isReuse
+        ? `Detected refresh token reuse; revoked session family ${rotated.familyId}`
+        : `Rejected sales refresh (${rotated.reason})`,
+      metadata: {
+        reason: rotated.reason,
+        familyId: rotated.familyId || null,
+        salespersonId: rotated.salespersonId || null,
+      },
+    });
+    return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
+  }
+
+  scheduleAuditEvent(c, {
+    domain: 'sales-auth',
+    action: 'sales.auth.refresh',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'sales_session',
+    targetId: rotated.session.id,
+    target_label: rotated.salesperson.name,
+    summary: `${rotated.salesperson.name} rotated sales session`,
+    metadata: {
+      salespersonId: rotated.salesperson.id,
+      familyId: rotated.session.familyId,
+    },
+  });
+
+  return c.json({
+    success: true,
+    data: {
+      ...rotated.salesperson,
+      sessionId: rotated.session.id,
+      expiresIn: rotated.expiresIn,
     },
   });
 });
 
 /**
- * POST /wechat-login - 微信登录
+ * POST /auth/logout - 退出当前设备会话并清理全部认证 Cookie
+ */
+app.post('/auth/logout', salesOriginGuardMiddleware, async (c) => {
+  const { env } = c;
+  const sessionRepo = new SalesSessionRepository(env.DB);
+  let targetSalespersonId = null;
+  let targetSessionId = null;
+  let targetLabel = 'salesperson';
+
+  // 优先解析 Access JWT 的 sid；若已过期则回退解析 Refresh Cookie 定位会话
+  const accessJwt = extractRequestToken(c.req.raw, {
+    cookieName: 'sales_token',
+    preferBearer: true,
+  });
+  if (accessJwt && env?.JWT_SECRET) {
+    try {
+      const payload = await verifyJWT(accessJwt, env);
+      if (payload?.type === 'salesperson' && payload.sid && payload.id) {
+        targetSalespersonId = payload.id;
+        targetSessionId = payload.sid;
+        targetLabel = payload.name || payload.id;
+        await sessionRepo.revokeById(payload.sid, payload.id, 'logout');
+      }
+    } catch {
+      // Access 过期时回退使用 Refresh Cookie 吊销
+    }
+  }
+
+  if (!targetSessionId) {
+    const rawRefreshToken = extractRequestToken(c.req.raw, {
+      cookieName: SALES_REFRESH_COOKIE,
+      includeBearer: false,
+    });
+    if (rawRefreshToken) {
+      try {
+        const hash = await hashSalesRefreshToken(
+          rawRefreshToken,
+          env?.PASSWORD_PEPPER || env?.JWT_SECRET || ''
+        );
+        const session = await sessionRepo.findByRefreshHash(hash);
+        if (session) {
+          targetSalespersonId = session.salesperson_id;
+          targetSessionId = session.id;
+          targetLabel = session.salesperson_id;
+          await sessionRepo.revokeById(session.id, session.salesperson_id, 'logout');
+        }
+      } catch {
+        // 清理 Cookie 始终放行
+      }
+    }
+  }
+
+  clearSalesSessionCookies(c);
+
+  if (targetSessionId || targetSalespersonId) {
+    scheduleAuditEvent(c, {
+      domain: 'sales-auth',
+      action: 'sales.auth.logout',
+      result: 'success',
+      severity: 'normal',
+      targetType: 'sales_session',
+      targetId: targetSessionId || targetSalespersonId,
+      target_label: targetLabel,
+      summary: `${targetLabel} logged out sales session`,
+      metadata: { salespersonId: targetSalespersonId, sessionId: targetSessionId },
+    });
+  }
+
+  return c.json({ success: true, message: '已安全退出登录' });
+});
+
+/**
+ * POST /wechat-login - 微信一键登录（同样签发有状态双令牌会话）
  */
 app.post(
   '/wechat-login',
@@ -146,6 +329,7 @@ app.post(
       }
       throw err;
     }
+
     const repo = createSalespersonRepository(env);
     const salesperson = await repo.findByWechatOpenid(openid);
 
@@ -157,13 +341,12 @@ app.post(
       throw new ForbiddenError(MSG.SALESPERSON.DISABLED);
     }
 
-    // SOTA: 使用提取的辅助函数生成 JWT + Cookie
-    const token = await generateSalesToken(c, salesperson);
-
-    // 记录登录信息
+    const issued = await issueSalesSession(c, salesperson);
     const ip = getClientIp(c);
     const userAgent = getUserAgent(c);
     await repo.recordLogin(salesperson.id, ip, userAgent);
+    scheduleSessionPrune(c);
+
     scheduleAuditEvent(c, {
       domain: 'sales-auth',
       action: 'sales.auth.wechat_login',
@@ -173,81 +356,21 @@ app.post(
       targetId: salesperson.id,
       target_label: salesperson.name,
       summary: `${salesperson.name} logged in with WeChat`,
+      metadata: { sessionId: issued.session.id },
     });
 
     return c.json({
       success: true,
       data: {
-        token,
-        user: { id: salesperson.id, name: salesperson.name, store: salesperson.store },
-        expiresIn: SALES_COOKIE_MAX_AGE,
-      },
-    });
-  }
-);
-
-/**
- * POST /:token/auth - 路径 Token 登录验证 (用于分享链接跳转)
- */
-app.post(
-  '/:token/auth',
-  loginRateLimitMiddleware,
-  zValidator('json', TokenAuthSchema),
-  async (c) => {
-    const accessToken = c.req.param('token');
-    const { password } = c.req.valid('json');
-    const { env } = c;
-
-    // 检查是否被锁定（使用 accessToken 作为用户标识）
-    const lockoutRes = await checkAndRespondLockout(c, accessToken);
-    if (lockoutRes) return lockoutRes;
-
-    const repo = createSalespersonRepository(env);
-    const salesperson = await requireEntity(
-      repo.findByToken(accessToken),
-      () => new NotFoundError(MSG.SALESPERSON.NOT_FOUND)
-    );
-    if (!salesperson.is_active) throw new ForbiddenError(MSG.SALESPERSON.DISABLED);
-
-    const passwordMatches = await repo.verifyAndMigratePassword(
-      salesperson.id,
-      password,
-      salesperson.password_hash
-    );
-
-    if (!passwordMatches) {
-      return handleLoginFailure(c, accessToken, MSG.SALESPERSON.INVALID_PASSWORD);
-    }
-
-    // 登录成功，清除失败记录
-    await clearFailures(c, accessToken);
-
-    // SOTA: 使用提取的辅助函数生成 JWT + Cookie
-    const token = await generateSalesToken(c, salesperson);
-
-    // 记录登录信息
-    const ip = getClientIp(c);
-    const userAgent = getUserAgent(c);
-    await repo.recordLogin(salesperson.id, ip, userAgent);
-    scheduleAuditEvent(c, {
-      domain: 'sales-auth',
-      action: 'sales.auth.token_login',
-      result: 'success',
-      severity: 'high',
-      targetType: 'salesperson',
-      targetId: salesperson.id,
-      target_label: salesperson.name,
-      summary: `${salesperson.name} authenticated via access token`,
-    });
-
-    return c.json({
-      success: true,
-      data: {
-        id: salesperson.id,
-        name: salesperson.name,
-        store: salesperson.store,
-        token: token,
-        expiresIn: SALES_COOKIE_MAX_AGE,
+        token: issued.accessToken,
+        user: {
+          id: salesperson.id,
+          name: salesperson.name,
+          store: salesperson.store,
+          phone: salesperson.phone,
+        },
+        sessionId: issued.session.id,
+        expiresIn: issued.expiresIn,
       },
     });
   }

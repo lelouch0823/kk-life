@@ -20,12 +20,29 @@ import {
 import { generateId, generateOrderNo, MSG, ORDER_STATUSES } from '../_shared/utils.js';
 import { BadRequestError } from '../lib/hono/errors.js';
 import { OrderRepository } from '../repositories/OrderRepository.js';
-import { normalizeUnitPrice } from '../repositories/order/mutation-helpers.js';
+import {
+  normalizeOptionalStockSnapshot,
+  normalizeUnitPrice,
+} from '../repositories/order/mutation-helpers.js';
 import {
   buildOrderDemandSyncTransitionsByLines,
 } from '../api/utils/order-demand-sync.js';
+import { chunkArray } from '../lib/db/batch.js';
+import { parseJsonArray } from '../api/utils/json.js';
 import { DemandService } from './DemandService.js';
 import { DomainOutboxPublisher } from './DomainOutboxPublisher.js';
+
+function resolveVariantAvailableQuantity(variant) {
+  if (!variant || typeof variant !== 'object') return null;
+  const raw =
+    variant.available_quantity ??
+    variant.available ??
+    variant.stock_quantity ??
+    variant.stockQuantity;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : null;
+}
 
 /** 销售端绑定快照覆盖的字段 */
 const SALES_BOUND_SNAPSHOT_FIELDS = Object.freeze([
@@ -130,6 +147,121 @@ export class OrderCreationService {
   }
 
   /**
+   * 批量解析多行绑定商品/变体的主图文件 ID（遵循 D1 IN <= 90 分块上限）
+   * @param {Array<{variantId?: string|null, productId?: string|null}>} lines
+   * @returns {Promise<Array<string|null>>} 与入参等长的主图 fileId 数组
+   */
+  async resolveBoundMainImageFileIds(lines = []) {
+    if (!Array.isArray(lines) || lines.length === 0) return [];
+    if (lines.length === 1) {
+      const [single] = lines;
+      return [
+        await this.resolveBoundMainImageFileId({
+          variantId: single?.variantId || null,
+          productId: single?.productId || null,
+        }),
+      ];
+    }
+
+    const variantIds = [...new Set(lines.map((l) => l?.variantId).filter(Boolean))];
+    const productIds = [...new Set(lines.map((l) => l?.productId).filter(Boolean))];
+    if (variantIds.length === 0 && productIds.length === 0) {
+      return lines.map(() => null);
+    }
+
+    try {
+      const variantPrimaryImageMap = new Map();
+      const variantFallbackImageMap = new Map();
+      const productFirstImageMap = new Map();
+
+      for (const chunk of chunkArray(variantIds, 80)) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        const [viRes, pvRes] = await Promise.all([
+          this.db
+            .prepare(
+              `SELECT variant_id, image_id
+               FROM variant_images
+               WHERE variant_id IN (${placeholders})
+               ORDER BY is_primary DESC, sort_order ASC, created_at ASC`
+            )
+            .bind(...chunk)
+            .all(),
+          this.db
+            .prepare(
+              `SELECT id, image_id
+               FROM product_variants
+               WHERE id IN (${placeholders}) AND image_id IS NOT NULL`
+            )
+            .bind(...chunk)
+            .all(),
+        ]);
+        for (const row of viRes?.results || []) {
+          if (row?.variant_id && row?.image_id && !variantPrimaryImageMap.has(row.variant_id)) {
+            variantPrimaryImageMap.set(row.variant_id, row.image_id);
+          }
+        }
+        for (const row of pvRes?.results || []) {
+          if (row?.id && row?.image_id) {
+            variantFallbackImageMap.set(row.id, row.image_id);
+          }
+        }
+      }
+
+      for (const chunk of chunkArray(productIds, 80)) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        const { results: prodRows } = await this.db
+          .prepare(`SELECT id, images FROM products WHERE id IN (${placeholders})`)
+          .bind(...chunk)
+          .all();
+        for (const row of prodRows || []) {
+          const images = parseJsonArray(row?.images, []);
+          if (row?.id && images.length > 0 && images[0]) {
+            productFirstImageMap.set(row.id, images[0]);
+          }
+        }
+      }
+
+      const candidates = lines.map((line) => {
+        const vId = line?.variantId || null;
+        const pId = line?.productId || null;
+        return (
+          (vId && variantPrimaryImageMap.get(vId)) ||
+          (vId && variantFallbackImageMap.get(vId)) ||
+          (pId && productFirstImageMap.get(pId)) ||
+          null
+        );
+      });
+
+      const uniqueCandidates = [...new Set(candidates.filter(Boolean))];
+      if (uniqueCandidates.length === 0) return candidates.map(() => null);
+
+      const validFileIds = new Set();
+      for (const chunk of chunkArray(uniqueCandidates, 80)) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        const { results: fileRows } = await this.db
+          .prepare(
+            `SELECT id FROM files
+             WHERE id IN (${placeholders})
+               AND (is_deleted IS NULL OR is_deleted = 0)`
+          )
+          .bind(...chunk)
+          .all();
+        for (const row of fileRows || []) {
+          if (row?.id) validFileIds.add(row.id);
+        }
+      }
+
+      return candidates.map((candidate) => (candidate && validFileIds.has(candidate) ? candidate : null));
+    } catch (error) {
+      console.warn(
+        '[OrderCreationService] batch main image resolution failed:',
+        error?.message || error
+      );
+      return lines.map(() => null);
+    }
+  }
+
+  /**
    * 规范化订单行数据
    * @param {Array} lines - 原始订单行数组
    * @returns {Array} 规范化后的订单行
@@ -142,6 +274,7 @@ export class OrderCreationService {
       if ((line.variantId ?? null) && unitPrice !== null) {
         throw new BadRequestError('绑定变体的行价格以变体售价为准，请勿提交 unitPrice');
       }
+      const stockSnapshot = normalizeOptionalStockSnapshot(line.stockSnapshot);
       return {
         name: String(line.name || '').trim(),
         brand: String(line.brand || '').trim(),
@@ -157,6 +290,7 @@ export class OrderCreationService {
         productId: line.productId || null,
         variantId: line.variantId ?? null,
         unitPrice,
+        ...(stockSnapshot !== null ? { stockSnapshot } : {}),
       };
     });
   }
@@ -305,6 +439,7 @@ export class OrderCreationService {
       if ((data.variantId ?? null) && fallbackUnitPrice !== null) {
         throw new BadRequestError('绑定变体的行价格以变体售价为准，请勿提交 unitPrice');
       }
+      const fallbackStockSnapshot = normalizeOptionalStockSnapshot(data.stockSnapshot);
       normalizedLines.push({
         name: String(data.name || '').trim(),
         brand: String(data.brand || '').trim(),
@@ -320,36 +455,110 @@ export class OrderCreationService {
         productId: data.productId || null,
         variantId: data.variantId ?? null,
         unitPrice: fallbackUnitPrice,
+        ...(fallbackStockSnapshot !== null ? { stockSnapshot: fallbackStockSnapshot } : {}),
       });
     }
-    const primaryLine = normalizedLines[0] || null;
-    const variantId = primaryLine ? (primaryLine.variantId ?? null) : (data.variantId ?? null);
 
-    const { snapshot, normalizedVariantId } = await this.validateAndBuildSnapshot(
-      primaryLine ? primaryLine.productId || null : data.productId || null,
-      variantId,
-      primaryLine || {
-        name: data.name,
-        brand: data.brand,
-        series: data.series,
-        sku: data.sku,
-        size: data.size,
-        color: data.color,
-        material: data.material,
-      }
-    );
+    let hydratedLines = [];
+    let bindingSnapshot;
+    let effectiveVariantId = null;
 
-    const totalQuantity =
-      normalizedLines.length > 0
-        ? normalizedLines.reduce((sum, line) => sum + line.quantity, 0)
-        : data.quantity;
+    if (normalizedLines.length === 1) {
+      const singleLine = normalizedLines[0];
+      // 销售预订单允许选择在售无货规格（allow_out_of_stock），保留 checkActive 拒绝已归档规格
+      const { binding, snapshot, normalizedVariantId } = await this.validateAndBuildSnapshot(
+        singleLine.productId || data.productId || null,
+        singleLine.variantId ?? data.variantId ?? null,
+        singleLine,
+        { variantSelectPolicy: 'allow_out_of_stock' }
+      );
+      const authoritativeStockSnapshot =
+        resolveVariantAvailableQuantity(binding?.variant) ??
+        normalizeOptionalStockSnapshot(singleLine.stockSnapshot);
+
+      hydratedLines = [
+        {
+          ...singleLine,
+          name: snapshot.name,
+          brand: snapshot.brand,
+          category: snapshot.category,
+          series: snapshot.series,
+          sku: snapshot.sku,
+          size: snapshot.size,
+          color: snapshot.color,
+          material: snapshot.material,
+          productId: binding?.normalizedProductId ?? singleLine.productId ?? null,
+          variantId: normalizedVariantId,
+          ...(authoritativeStockSnapshot !== null
+            ? { stockSnapshot: authoritativeStockSnapshot }
+            : {}),
+        },
+      ];
+      bindingSnapshot = snapshot;
+      effectiveVariantId = normalizedVariantId;
+    } else {
+      // 多商品预订袋合单：批量校验全部行（允许无货在售规格），2 条 IN 查询避免 N+1
+      const lineBindings = await validateProductVariantBindingsBatch(
+        this.db,
+        normalizedLines.map((line) => ({
+          productId: line.productId || null,
+          variantId: line.variantId ?? null,
+        })),
+        { checkActive: true, variantSelectPolicy: 'allow_out_of_stock' }
+      );
+
+      hydratedLines = normalizedLines.map((line, index) => {
+        const binding = lineBindings[index];
+        const snapshot = buildOrderBindingSnapshot({
+          product: binding?.product,
+          variant: binding?.variant,
+          fallback: line,
+        });
+        const authoritativeStockSnapshot =
+          resolveVariantAvailableQuantity(binding?.variant) ??
+          normalizeOptionalStockSnapshot(line.stockSnapshot);
+        return {
+          ...line,
+          name: snapshot.name,
+          brand: snapshot.brand,
+          category: snapshot.category,
+          series: snapshot.series,
+          sku: snapshot.sku,
+          size: snapshot.size,
+          color: snapshot.color,
+          material: snapshot.material,
+          deadline: line.deadline || String(data.deadline || '').trim(),
+          productId: binding?.normalizedProductId ?? line.productId ?? null,
+          variantId: binding?.normalizedVariantId ?? line.variantId ?? null,
+          ...(authoritativeStockSnapshot !== null
+            ? { stockSnapshot: authoritativeStockSnapshot }
+            : {}),
+        };
+      });
+
+      const primary = hydratedLines[0];
+      bindingSnapshot = {
+        name: primary.name,
+        brand: primary.brand,
+        category: primary.category,
+        series: primary.series,
+        sku: primary.sku,
+        size: primary.size,
+        color: primary.color,
+        material: primary.material,
+      };
+      effectiveVariantId = null;
+    }
+
+    const primaryLine = hydratedLines[0] || null;
+    const totalQuantity = hydratedLines.reduce((sum, line) => sum + line.quantity, 0);
 
     return {
-      normalizedLines,
+      normalizedLines: hydratedLines,
       primaryLine,
-      bindingSnapshot: snapshot,
+      bindingSnapshot,
       totalQuantity,
-      effectiveVariantId: normalizedVariantId,
+      effectiveVariantId,
     };
   }
 
@@ -398,12 +607,13 @@ export class OrderCreationService {
       }
     }
 
-    // 修改绑定时，重新验证并构建快照
+    // 修改绑定时，重新验证并构建快照（销售端预订单同样允许重绑至无货在售规格）
     if (hasBindingMutation) {
       const { snapshot, normalizedVariantId: nvid } = await this.validateAndBuildSnapshot(
         effectiveProductId,
         normalizedVariantId,
-        finalUpdates
+        finalUpdates,
+        { variantSelectPolicy: 'allow_out_of_stock' }
       );
       normalizedVariantId = nvid;
       for (const field of SALES_BOUND_SNAPSHOT_FIELDS) {

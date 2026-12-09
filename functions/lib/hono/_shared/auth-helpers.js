@@ -13,6 +13,7 @@ import {
   verifyPassword,
   passwordHashNeedsMigration,
   timingSafeCompare,
+  verifyTurnstile,
 } from '../../../_shared/utils.js';
 import { parseJsonArray } from '../../../api/utils/json.js';
 import {
@@ -24,12 +25,21 @@ import {
 } from '../middleware/rateLimit.js';
 import { setCookie } from 'hono/cookie';
 import { scheduleAuditEvent } from './audit-helpers.js';
+import {
+  SalesSessionRepository,
+  generateSalesRefreshToken,
+  hashSalesRefreshToken,
+} from '../../../repositories/SalesSessionRepository.js';
 
 // ============================
-// Cookie 常量
+// Cookie 常量（双令牌有状态会话）
 // ============================
 export const SALES_TOKEN_COOKIE = 'sales_token';
-export const SALES_COOKIE_MAX_AGE = 7 * 24 * 3600; // 7 天
+export const SALES_REFRESH_COOKIE = 'sales_refresh';
+export const SALES_ACCESS_MAX_AGE = 15 * 60; // 15 分钟短效 Access JWT
+export const SALES_REFRESH_MAX_AGE = 14 * 24 * 3600; // 14 天可轮换 Refresh Session
+/** @deprecated 向后兼容旧导出名，现指向短效 Access 生命周期 */
+export const SALES_COOKIE_MAX_AGE = SALES_ACCESS_MAX_AGE;
 
 /**
  * 获取请求的 IP 地址
@@ -171,35 +181,292 @@ export async function clearFailures(c, identifier) {
 }
 
 /**
- * 设置销售端 JWT Cookie
- * @param {Object} c - Hono context
- * @param {string} token - JWT token
+ * 根据 User-Agent 提炼人类可读设备标识（供活跃设备管理展示）
+ * @param {string} userAgent
+ * @returns {string}
  */
-function setSalesTokenCookie(c, token) {
+export function deriveDeviceLabel(userAgent = '') {
+  const ua = String(userAgent || '');
+  let os = 'Unknown Device';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let client = 'Browser';
+  if (/MicroMessenger/i.test(ua)) client = 'WeChat';
+  else if (/Edg\//i.test(ua)) client = 'Edge';
+  else if (/CriOS|Chrome\//i.test(ua)) client = 'Chrome';
+  else if (/Firefox|FxiOS/i.test(ua)) client = 'Firefox';
+  else if (/Safari\//i.test(ua)) client = 'Safari';
+
+  return `${os} · ${client}`;
+}
+
+/**
+ * 销售端 Turnstile 人机校验（配置了 TURNSTILE_SECRET_KEY 时强制校验；生产环境缺失密钥 fail-closed）
+ * @param {Object} c - Hono context
+ * @param {string} [turnstileToken]
+ * @returns {Promise<Response|null>}
+ */
+export async function verifySalesTurnstileIfRequired(c, turnstileToken) {
+  const { env } = c;
+  const turnstileSecret = String(env?.TURNSTILE_SECRET_KEY || '').trim();
+  if (isProductionEnv(env) && !turnstileSecret) {
+    return c.json({ success: false, error: MSG.AUTH.VERIFY_ERROR }, 503);
+  }
+  if (turnstileSecret) {
+    if (!turnstileToken) {
+      return c.json({ success: false, error: MSG.AUTH.VERIFY_FAILED }, 400);
+    }
+    const isValid = await verifyTurnstile(turnstileToken, turnstileSecret, {
+      remoteIp: c.req.header('CF-Connecting-IP') || null,
+      expectedHostname: c.req.header('Host') || null,
+    });
+    if (!isValid) {
+      return c.json({ success: false, error: MSG.AUTH.VERIFY_FAILED }, 400);
+    }
+  }
+  return null;
+}
+
+/**
+ * 设置销售端短效 Access JWT Cookie（Path=/ 覆盖 /api/sales 与私有商品图 /file/:id）
+ */
+function setSalesAccessCookie(c, token) {
   const isSecure = c.req.url.startsWith('https://');
   setCookie(c, SALES_TOKEN_COOKIE, token, {
     httpOnly: true,
     secure: isSecure,
     sameSite: 'Lax',
-    maxAge: SALES_COOKIE_MAX_AGE,
-    path: '/api/sales',
+    maxAge: SALES_ACCESS_MAX_AGE,
+    path: '/',
   });
 }
 
 /**
- * 生成销售端 JWT 并设置 Cookie
+ * 设置销售端高严格度 Refresh Cookie（SameSite=Strict 且仅限 /api/sales/auth 发送）
+ */
+function setSalesRefreshCookie(c, refreshToken) {
+  const isSecure = c.req.url.startsWith('https://');
+  setCookie(c, SALES_REFRESH_COOKIE, refreshToken, {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Strict',
+    maxAge: SALES_REFRESH_MAX_AGE,
+    path: '/api/sales/auth',
+  });
+}
+
+/**
+ * 清理全部销售端认证 Cookie（含历史 /api/sales 路径兜底）
+ */
+export function clearSalesSessionCookies(c) {
+  const isSecure = c.req.url.startsWith('https://');
+  setCookie(c, SALES_TOKEN_COOKIE, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Lax',
+    maxAge: 0,
+    path: '/',
+  });
+  setCookie(c, SALES_TOKEN_COOKIE, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Lax',
+    maxAge: 0,
+    path: '/api/sales',
+  });
+  setCookie(c, SALES_REFRESH_COOKIE, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Strict',
+    maxAge: 0,
+    path: '/api/sales/auth',
+  });
+}
+
+function resolveRefreshPepper(env) {
+  return env?.PASSWORD_PEPPER || env?.JWT_SECRET || '';
+}
+
+/**
+ * 签发全新的有状态销售端双令牌会话（Access JWT 15m + Refresh 哈希落 D1 14d）
  * @param {Object} c - Hono context
- * @param {Object} salesperson - 销售人员信息 { id, name }
- * @returns {Promise<string>} JWT token
+ * @param {Object} salesperson - { id, name, token_version }
+ * @returns {Promise<{ accessToken: string, session: Object, expiresIn: number }>}
+ */
+export async function issueSalesSession(c, salesperson) {
+  const { env } = c;
+  const tokenVersion = Number(salesperson.token_version ?? 1) || 1;
+  const ipAddress = getClientIp(c);
+  const userAgent = getUserAgent(c);
+  const deviceLabel = deriveDeviceLabel(userAgent);
+  const rawRefreshToken = generateSalesRefreshToken();
+  const refreshTokenHash = await hashSalesRefreshToken(rawRefreshToken, resolveRefreshPepper(env));
+  const expiresAt = Date.now() + SALES_REFRESH_MAX_AGE * 1000;
+
+  const sessionRepo = new SalesSessionRepository(env.DB);
+  const session = await sessionRepo.create({
+    salespersonId: salesperson.id,
+    refreshTokenHash,
+    tokenVersion,
+    deviceLabel,
+    userAgent,
+    ipAddress,
+    expiresAt,
+  });
+
+  const accessToken = await generateJWT(
+    {
+      id: salesperson.id,
+      name: salesperson.name,
+      type: 'salesperson',
+      sid: session.id,
+      ver: tokenVersion,
+    },
+    env,
+    SALES_ACCESS_MAX_AGE
+  );
+
+  setSalesAccessCookie(c, accessToken);
+  setSalesRefreshCookie(c, rawRefreshToken);
+
+  return {
+    accessToken,
+    session,
+    expiresIn: SALES_ACCESS_MAX_AGE,
+  };
+}
+
+/**
+ * 轮换销售端 Refresh 会话；若检测到已轮换或已吊销令牌被重放，立即按 family_id 整家族熔断
+ * @param {Object} c - Hono context
+ * @param {string} rawRefreshToken
+ */
+export async function rotateSalesSession(c, rawRefreshToken) {
+  const { env } = c;
+  const sessionRepo = new SalesSessionRepository(env.DB);
+  const refreshTokenHash = await hashSalesRefreshToken(rawRefreshToken, resolveRefreshPepper(env));
+  const existing = await sessionRepo.findByRefreshHash(refreshTokenHash);
+
+  if (!existing) {
+    clearSalesSessionCookies(c);
+    return { ok: false, reason: 'not_found' };
+  }
+
+  // 重放检测（Reuse Detection）：该令牌已被轮换或已被吊销，疑似窃取重放 → 整家族熔断
+  if (existing.rotated_at || existing.revoked_at) {
+    await sessionRepo.revokeFamily(existing.family_id, 'reuse_detected');
+    clearSalesSessionCookies(c);
+    return {
+      ok: false,
+      reason: 'reuse_detected',
+      salespersonId: existing.salesperson_id,
+      familyId: existing.family_id,
+      sessionId: existing.id,
+    };
+  }
+
+  if (Number(existing.expires_at) <= Date.now()) {
+    await sessionRepo.revokeById(existing.id, existing.salesperson_id, 'expired');
+    clearSalesSessionCookies(c);
+    return { ok: false, reason: 'expired', salespersonId: existing.salesperson_id };
+  }
+
+  const salesperson = await env.DB.prepare(
+    `SELECT id, name, store, phone, is_active, COALESCE(token_version, 1) AS token_version
+     FROM salespersons
+     WHERE id = ?
+     LIMIT 1`
+  )
+    .bind(existing.salesperson_id)
+    .first();
+
+  if (!salesperson || !salesperson.is_active) {
+    await sessionRepo.revokeFamily(existing.family_id, 'account_disabled');
+    clearSalesSessionCookies(c);
+    return { ok: false, reason: 'disabled', salespersonId: existing.salesperson_id };
+  }
+
+  const currentVersion = Number(salesperson.token_version || 1);
+  if (currentVersion !== Number(existing.token_version || 1)) {
+    await sessionRepo.revokeFamily(existing.family_id, 'version_mismatch');
+    clearSalesSessionCookies(c);
+    return { ok: false, reason: 'version_mismatch', salespersonId: salesperson.id };
+  }
+
+  const nextRawRefreshToken = generateSalesRefreshToken();
+  const nextRefreshTokenHash = await hashSalesRefreshToken(
+    nextRawRefreshToken,
+    resolveRefreshPepper(env)
+  );
+  const ipAddress = getClientIp(c);
+  const userAgent = getUserAgent(c);
+  const deviceLabel = deriveDeviceLabel(userAgent);
+  const nextExpiresAt = Date.now() + SALES_REFRESH_MAX_AGE * 1000;
+
+  const rotation = await sessionRepo.rotate({
+    previousSessionId: existing.id,
+    familyId: existing.family_id,
+    salespersonId: salesperson.id,
+    nextRefreshTokenHash,
+    tokenVersion: currentVersion,
+    deviceLabel,
+    userAgent,
+    ipAddress,
+    expiresAt: nextExpiresAt,
+  });
+
+  if (!rotation.rotated) {
+    await sessionRepo.revokeFamily(existing.family_id, 'reuse_detected');
+    clearSalesSessionCookies(c);
+    return {
+      ok: false,
+      reason: 'reuse_detected',
+      salespersonId: salesperson.id,
+      familyId: existing.family_id,
+      sessionId: existing.id,
+    };
+  }
+
+  const accessToken = await generateJWT(
+    {
+      id: salesperson.id,
+      name: salesperson.name,
+      type: 'salesperson',
+      sid: rotation.session.id,
+      ver: currentVersion,
+    },
+    env,
+    SALES_ACCESS_MAX_AGE
+  );
+
+  setSalesAccessCookie(c, accessToken);
+  setSalesRefreshCookie(c, nextRawRefreshToken);
+
+  return {
+    ok: true,
+    salesperson: {
+      id: salesperson.id,
+      name: salesperson.name,
+      store: salesperson.store,
+      phone: salesperson.phone,
+    },
+    session: rotation.session,
+    accessToken,
+    expiresIn: SALES_ACCESS_MAX_AGE,
+  };
+}
+
+/**
+ * 兼容导出：生成销售端会话并返回短效 Access JWT
  */
 export async function generateSalesToken(c, salesperson) {
-  const token = await generateJWT(
-    { id: salesperson.id, name: salesperson.name, type: 'salesperson' },
-    c.env,
-    SALES_COOKIE_MAX_AGE
-  );
-  setSalesTokenCookie(c, token);
-  return token;
+  const issued = await issueSalesSession(c, salesperson);
+  return issued.accessToken;
 }
 
 /**

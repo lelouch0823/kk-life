@@ -1,13 +1,9 @@
 import { z } from 'zod';
 
 export const SalesLoginSchema = z.object({
-  username: z.string().min(1, '请输入用户名'),
+  username: z.string().trim().min(1, '请输入手机号或账号'),
   password: z.string().min(1, '请输入密码'),
-});
-
-/** 路径 Token 登录 Schema */
-export const TokenAuthSchema = z.object({
-  password: z.string().min(1, '请输入密码'),
+  turnstileToken: z.string().optional(),
 });
 
 export const WechatLoginSchema = z.object({
@@ -18,35 +14,78 @@ export const BindWechatSchema = z.object({
   code: z.string().min(1, '缺少 code'),
 });
 
-export const CreateOrderSchema = z.object({
-  name: z.string().min(1, '产品名称必填'),
-  brand: z.string().optional().default(''),
-  series: z.string().optional().default(''),
-  sku: z.string().optional().default(''),
-  size: z.string().optional().default(''),
-  color: z.string().optional().default(''),
-  material: z.string().optional().default(''),
-  remark: z.string().optional().default(''),
+const SalesUnitPriceSchema = z.coerce
+  .number()
+  .min(0)
+  .max(99999999)
+  .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
+    message: '单价最多两位小数',
+  })
+  .nullable()
+  .optional();
+
+const SalesStockSnapshotSchema = z.coerce
+  .number()
+  .int()
+  .min(0)
+  .max(9999999)
+  .nullable()
+  .optional();
+
+/** 销售端多商品预订单明细行 */
+export const SalesOrderLineSchema = z.object({
+  name: z.string().trim().min(1, '产品名称必填').max(200),
+  brand: z.string().max(100).optional().default(''),
+  category: z.string().max(100).optional().default(''),
+  series: z.string().max(100).optional().default(''),
+  sku: z.string().max(100).optional().default(''),
+  size: z.string().max(50).optional().default(''),
+  color: z.string().max(50).optional().default(''),
+  material: z.string().max(100).optional().default(''),
+  remark: z.string().max(1000).optional().default(''),
   deadline: z.string().optional().default(''),
-  quantity: z.number().min(1, '数量至少为1').optional().default(1),
-  // R2（F2）：手工单（未绑定商品）的单价快照；绑定变体时业务层强制省略
-  unitPrice: z.coerce
-    .number()
-    .min(0)
-    .max(99999999)
-    .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
-      message: '单价最多两位小数',
-    })
-    .nullable()
-    .optional(),
-  fileIds: z.array(z.string()).optional().default([]),
+  quantity: z.coerce.number().int().min(1, '数量至少为1').max(99999).default(1),
+  unitPrice: SalesUnitPriceSchema,
   productId: z.string().nullable().optional(),
   variantId: z.string().nullable().optional(),
-  lines: z
-    .unknown()
-    .optional()
-    .refine((value) => value === undefined, '销售端暂不支持多商品明细'),
+  stockSnapshot: SalesStockSnapshotSchema,
 });
+
+export const CreateOrderSchema = z
+  .object({
+    name: z.string().optional().default(''),
+    brand: z.string().optional().default(''),
+    category: z.string().optional().default(''),
+    series: z.string().optional().default(''),
+    sku: z.string().optional().default(''),
+    size: z.string().optional().default(''),
+    color: z.string().optional().default(''),
+    material: z.string().optional().default(''),
+    remark: z.string().optional().default(''),
+    deadline: z.string().optional().default(''),
+    quantity: z.coerce.number().int().min(1, '数量至少为1').max(99999).optional().default(1),
+    // R2（F2）：手工单（未绑定商品）的单价快照；绑定变体时业务层强制省略
+    unitPrice: SalesUnitPriceSchema,
+    fileIds: z.array(z.string()).optional().default([]),
+    productId: z.string().nullable().optional(),
+    variantId: z.string().nullable().optional(),
+    stockSnapshot: SalesStockSnapshotSchema,
+    lines: z
+      .array(SalesOrderLineSchema)
+      .min(1, '至少包含一项预订商品')
+      .max(50, '单次最多提交50项预订商品')
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    const hasLines = Array.isArray(data.lines) && data.lines.length > 0;
+    if (!hasLines && !String(data.name || '').trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['name'],
+        message: '产品名称必填',
+      });
+    }
+  });
 
 export const AddCommentSchema = z.object({
   comment: z.string().min(1, '内容必填'),

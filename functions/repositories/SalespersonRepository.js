@@ -52,6 +52,79 @@ export class SalespersonRepository {
             .first();
     }
     /**
+     * 按登录标识查找启用中的销售人员：
+     * 1. 优先精确匹配 phone（唯一性最强）
+     * 2. 未命中时精确匹配 name；若存在多个重名激活账号则拒绝模糊命中，防止误登录他人账号
+     * @param identifier 手机号或姓名
+     * @returns {Promise<{ salesperson: Object|null, ambiguous: boolean }>}
+     */
+    async findByLoginIdentifier(identifier) {
+        const normalized = String(identifier || '').trim();
+        if (!normalized) {
+            return { salesperson: null, ambiguous: false };
+        }
+        const byPhone = await this.db
+            .prepare(`
+            SELECT id, name, store, phone, access_token, password_hash, is_active,
+                   COALESCE(token_version, 1) AS token_version
+            FROM salespersons
+            WHERE phone = ? AND is_active = 1
+            LIMIT 2
+        `)
+            .bind(normalized)
+            .all();
+        const phoneRows = byPhone.results || [];
+        if (phoneRows.length === 1) {
+            return { salesperson: phoneRows[0], ambiguous: false };
+        }
+        if (phoneRows.length > 1) {
+            return { salesperson: null, ambiguous: true };
+        }
+        const byName = await this.db
+            .prepare(`
+            SELECT id, name, store, phone, access_token, password_hash, is_active,
+                   COALESCE(token_version, 1) AS token_version
+            FROM salespersons
+            WHERE name = ? AND is_active = 1
+            LIMIT 2
+        `)
+            .bind(normalized)
+            .all();
+        const nameRows = byName.results || [];
+        if (nameRows.length === 1) {
+            return { salesperson: nameRows[0], ambiguous: false };
+        }
+        if (nameRows.length > 1) {
+            return { salesperson: null, ambiguous: true };
+        }
+        return { salesperson: null, ambiguous: false };
+    }
+    /**
+     * 递增 token_version 以毫秒级失效已签发的所有销售端会话
+     * @param id 销售人员 ID
+     * @returns {Promise<number|null>}
+     */
+    async bumpTokenVersion(id) {
+        const timestamp = now();
+        const result = await this.db
+            .prepare(`
+            UPDATE salespersons
+            SET token_version = COALESCE(token_version, 1) + 1,
+                updated_at = ?
+            WHERE id = ?
+        `)
+            .bind(timestamp, id)
+            .run();
+        if (!hasChanges(result)) {
+            return null;
+        }
+        const row = await this.db
+            .prepare('SELECT COALESCE(token_version, 1) AS token_version FROM salespersons WHERE id = ?')
+            .bind(id)
+            .first();
+        return row ? Number(row.token_version) : null;
+    }
+    /**
      * 根据 AccessToken 查找销售人员
      * @param token 访问令牌
      * @returns 销售人员对象，不存在时返回 null
@@ -195,6 +268,7 @@ export class SalespersonRepository {
         if (data.phone !== undefined) {
             updateData.phone = data.phone || null;
         }
+        const shouldBumpTokenVersion = Boolean(data.password) || data.isActive === false;
         if (data.password) {
             const passwordHash = await hashPassword(data.password, this.passwordPepper);
             updateData.password_hash = passwordHash;
@@ -206,9 +280,12 @@ export class SalespersonRepository {
             return false;
         updateData.updated_at = now();
         const { clause, values } = buildSetClause(updateData);
+        const versionClause = shouldBumpTokenVersion
+            ? ', token_version = COALESCE(token_version, 1) + 1'
+            : '';
         const result = await this.db
             .prepare(`
-            UPDATE salespersons SET ${clause} WHERE id = ?
+            UPDATE salespersons SET ${clause}${versionClause} WHERE id = ?
         `)
             .bind(...values, id)
             .run();
@@ -232,15 +309,19 @@ export class SalespersonRepository {
         return hasChanges(result);
     }
     /**
-     * 重置 Token
+     * 重置凭据并强制失效全部活跃会话（递增 token_version 并轮换内部 access_token）
      * @param id 销售人员 ID
-     * @returns 新的访问令牌
+     * @returns 新的内部访问令牌
      */
     async resetAccessToken(id) {
         const newToken = generateShareToken(12);
         const result = await this.db
             .prepare(`
-            UPDATE salespersons SET access_token = ?, updated_at = ? WHERE id = ?
+            UPDATE salespersons
+            SET access_token = ?,
+                token_version = COALESCE(token_version, 1) + 1,
+                updated_at = ?
+            WHERE id = ?
         `)
             .bind(newToken, now(), id)
             .run();

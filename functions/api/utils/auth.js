@@ -196,7 +196,7 @@ export async function verifyJWT(token, env) {
   try {
     const payload = await SimpleJWT.decode(token, env.JWT_SECRET);
 
-    return {
+    const normalized = {
       id: payload.sub,
       name: payload.name,
       role: payload.role || (payload.type === 'admin' ? 'admin' : null),
@@ -205,6 +205,13 @@ export async function verifyJWT(token, env) {
       iat: payload.iat,
       exp: payload.exp,
     };
+    if (typeof payload.sid === 'string' && payload.sid) {
+      normalized.sid = payload.sid;
+    }
+    if (payload.ver !== undefined && payload.ver !== null) {
+      normalized.ver = Number(payload.ver);
+    }
+    return normalized;
   } catch (error) {
     throw new Error(`${MSG.AUTH.JWT_FAILED}: ${error.message}`);
   }
@@ -230,6 +237,12 @@ export async function generateJWT(user, env, expiresIn = 3600) {
     iat: now,
     exp: now + expiresIn,
   };
+  if (typeof user.sid === 'string' && user.sid) {
+    payload.sid = user.sid;
+  }
+  if (user.ver !== undefined && user.ver !== null) {
+    payload.ver = Number(user.ver);
+  }
 
   return await SimpleJWT.encode(payload, env.JWT_SECRET);
 }

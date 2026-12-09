@@ -91,13 +91,50 @@ export class ProductRepository {
                 clauses.push('COALESCE(pp.active_variant_count, 0) = 0');
             }
         }
-        if (filters.category && !omit.includes('category')) {
+        const normalizeList = (single, multi) => {
+            const values = [];
+            if (Array.isArray(multi)) {
+                for (const item of multi) {
+                    const trimmed = String(item ?? '').trim();
+                    if (trimmed) values.push(trimmed);
+                }
+            }
+            if (Array.isArray(single)) {
+                for (const item of single) {
+                    const trimmed = String(item ?? '').trim();
+                    if (trimmed) values.push(trimmed);
+                }
+            } else if (single !== undefined && single !== null && String(single).trim() !== '') {
+                values.push(String(single).trim());
+            }
+            return [...new Set(values)].slice(0, 30);
+        };
+        const categories = normalizeList(filters.category, filters.categories);
+        if (categories.length === 1 && !omit.includes('category')) {
             clauses.push('p.category = ?');
-            params.push(filters.category);
+            params.push(categories[0]);
         }
-        if (filters.brand && !omit.includes('brand')) {
+        else if (categories.length > 1 && !omit.includes('category')) {
+            clauses.push(`p.category IN (${categories.map(() => '?').join(', ')})`);
+            params.push(...categories);
+        }
+        const brands = normalizeList(filters.brand, filters.brands);
+        if (brands.length === 1 && !omit.includes('brand')) {
             clauses.push('p.brand = ?');
-            params.push(filters.brand);
+            params.push(brands[0]);
+        }
+        else if (brands.length > 1 && !omit.includes('brand')) {
+            clauses.push(`p.brand IN (${brands.map(() => '?').join(', ')})`);
+            params.push(...brands);
+        }
+        const seriesList = normalizeList(filters.series, filters.seriesList);
+        if (seriesList.length === 1 && !omit.includes('series')) {
+            clauses.push('p.series = ?');
+            params.push(seriesList[0]);
+        }
+        else if (seriesList.length > 1 && !omit.includes('series')) {
+            clauses.push(`p.series IN (${seriesList.map(() => '?').join(', ')})`);
+            params.push(...seriesList);
         }
         if (filters.search && !omit.includes('search')) {
             // 优先使用 FTS5 全文搜索（O(logN)），不可用时降级为 LIKE（O(N)）
@@ -119,6 +156,9 @@ export class ProductRepository {
         }
         if (filters.hasStock === 'in_stock' && !omit.includes('hasStock')) {
             clauses.push('COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) > 0');
+        }
+        else if (filters.hasStock === 'low_stock' && !omit.includes('hasStock')) {
+            clauses.push('COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) > 0 AND COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) <= COALESCE(pp.min_alert_threshold, 10)');
         }
         else if (filters.hasStock === 'out_of_stock' && !omit.includes('hasStock')) {
             clauses.push('COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) <= 0');
@@ -159,6 +199,22 @@ export class ProductRepository {
             label: 'product.search.filters.categories',
         });
         return (result.results || []).map((row) => row.category).filter(Boolean);
+    }
+    async listAvailableSeries(filters = {}) {
+        const { clause, params } = await this.buildProductFilterClause(filters, { omit: ['series'] });
+        const sql = `
+            SELECT DISTINCT p.series AS series
+            FROM products p
+            LEFT JOIN product_projection pp ON pp.product_id = p.id
+            WHERE ${clause}
+              AND p.series IS NOT NULL
+              AND p.series != ''
+            ORDER BY p.series COLLATE NOCASE
+        `;
+        const result = await query(this.db, sql, params, {
+            label: 'product.search.filters.series',
+        });
+        return (result.results || []).map((row) => row.series).filter(Boolean);
     }
     /**
      * 创建商品
@@ -557,12 +613,14 @@ export class ProductRepository {
         let countResult;
         let brands = [];
         let categories = [];
+        let series = [];
         if (includeFilters) {
-            [results, countResult, brands, categories] = await Promise.all([
+            [results, countResult, brands, categories, series] = await Promise.all([
                 query(this.db, listQuery, params, { label: 'product.search.list' }),
                 queryFirst(this.db, countQuery, countParams, { label: 'product.search.count' }),
                 this.listAvailableBrands(filters),
                 this.listAvailableCategories(filters),
+                this.listAvailableSeries(filters),
             ]);
         }
         else {
@@ -577,10 +635,16 @@ export class ProductRepository {
             page: safePage,
             limit: safeLimit,
             totalPages: Math.ceil((countResult?.total || 0) / safeLimit),
-            filters: {
-                brands,
-                categories,
-            },
+            filters: includeFilters
+                ? {
+                    brands,
+                    categories,
+                    series,
+                }
+                : {
+                    brands: [],
+                    categories: [],
+                },
         };
     }
     _parseResult(item) {

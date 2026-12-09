@@ -850,7 +850,25 @@ CREATE TABLE IF NOT EXISTS salespersons (
     is_active INTEGER DEFAULT 1,            -- 是否启用 (0=禁用, 1=启用)
     created_at INTEGER NOT NULL,            -- 创建时间 (毫秒时间戳)
     updated_at INTEGER NOT NULL             -- 更新时间
-, wechat_openid TEXT, plain_password TEXT, last_login_at INTEGER, last_login_ip TEXT, last_login_device TEXT);
+, wechat_openid TEXT, plain_password TEXT, last_login_at INTEGER, last_login_ip TEXT, last_login_device TEXT, token_version INTEGER NOT NULL DEFAULT 1);
+
+CREATE TABLE IF NOT EXISTS sales_sessions (
+    id TEXT PRIMARY KEY,
+    family_id TEXT NOT NULL,
+    salesperson_id TEXT NOT NULL,
+    refresh_token_hash TEXT NOT NULL UNIQUE,
+    token_version INTEGER NOT NULL DEFAULT 1,
+    device_label TEXT,
+    user_agent TEXT,
+    ip_address TEXT,
+    expires_at INTEGER NOT NULL,
+    rotated_at INTEGER,
+    revoked_at INTEGER,
+    revoke_reason TEXT,
+    last_used_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (salesperson_id) REFERENCES salespersons(id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS space_access_logs (
   id TEXT PRIMARY KEY,
@@ -1406,6 +1424,9 @@ CREATE INDEX IF NOT EXISTS idx_purchase_receipts_purchase_order_item_id ON purch
 CREATE INDEX IF NOT EXISTS idx_purchase_receipts_variant_id ON purchase_receipts(variant_id);
 
 CREATE INDEX IF NOT EXISTS idx_salespersons_active ON salespersons(is_active);
+CREATE INDEX IF NOT EXISTS idx_sales_sessions_salesperson ON sales_sessions(salesperson_id, revoked_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_sales_sessions_family ON sales_sessions(family_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_sales_sessions_expires ON sales_sessions(expires_at);
 
 CREATE INDEX IF NOT EXISTS idx_space_access_logs_space ON space_access_logs(space_id);
 

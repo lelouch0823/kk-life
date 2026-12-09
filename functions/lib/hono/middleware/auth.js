@@ -24,6 +24,9 @@ export const publicRoutes = [
   '/api/v1/auth/check',
   '/api/v1/auth/logout',
   '/api/v1/auth/token',
+  '/api/sales/auth/login',
+  '/api/sales/auth/refresh',
+  '/api/sales/auth/logout',
   '/api/sales/login',
   '/api/sales/wechat-login',
   '/api/manage/oauth/token',
@@ -47,14 +50,8 @@ export async function authMiddleware(c, next) {
   const path = c.req.path;
   const method = c.req.method;
 
-  // 跳过公开路由（仅匹配 /api/sales/:token/auth，其中 token 为字母数字格式）
-  // 先做前缀匹配再走正则，避免对明显不匹配的路径执行正则
-  if (
-    isPublicRoute(path) ||
-    (path.startsWith('/api/sales/') &&
-      path.endsWith('/auth') &&
-      /^\/api\/sales\/[A-Za-z0-9]+\/auth$/.test(path))
-  ) {
+  // 跳过公开路由
+  if (isPublicRoute(path)) {
     return next();
   }
 

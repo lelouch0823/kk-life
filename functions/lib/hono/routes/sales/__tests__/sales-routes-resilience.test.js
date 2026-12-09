@@ -354,12 +354,69 @@ describe('sales routes resilience', () => {
     );
   });
 
-  it('rejects order creation when bound variant is out of stock under sales policy', async () => {
+  it('allows order creation when bound active variant is out of stock under sales pre-order policy', async () => {
     mocks.productVariantFindByIdAndProductId.mockResolvedValue({
       id: 'v-1',
       product_id: 'p-1',
       status: 'active',
+      sku: 'SKU-OOS-L',
       available_quantity: 0,
+      options_values: { 'dim-color': '曜石黑', 'dim-size': 'L' },
+    });
+    mocks.productFindById.mockResolvedValue({
+      id: 'p-1',
+      name: 'Atelier Wool Coat',
+      brand: 'Loro',
+      status: 'active',
+      images: '[]',
+      dimension_map: { 'dim-color': '颜色', 'dim-size': '尺码' },
+    });
+
+    const app = createOrdersTestApp();
+    const res = await app.request(
+      'http://localhost/api/sales/token-1/orders',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Atelier Wool Coat',
+          productId: 'p-1',
+          variantId: 'v-1',
+          quantity: 3,
+          fileIds: [],
+        }),
+      },
+      { DB: createDbMock() },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(201);
+    expect(mocks.orderCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        quantity: 3,
+        productId: 'p-1',
+        variantId: 'v-1',
+        data: expect.objectContaining({
+          stockSnapshot: 0,
+        }),
+        lines: [
+          expect.objectContaining({
+            productId: 'p-1',
+            variantId: 'v-1',
+            quantity: 3,
+            stockSnapshot: 0,
+          }),
+        ],
+      })
+    );
+  });
+
+  it('still rejects order creation when bound variant is archived under sales pre-order policy', async () => {
+    mocks.productVariantFindByIdAndProductId.mockResolvedValue({
+      id: 'v-archived',
+      product_id: 'p-1',
+      status: 'archived',
+      available_quantity: 10,
     });
     mocks.productFindById.mockResolvedValue({
       id: 'p-1',
@@ -374,9 +431,9 @@ describe('sales routes resilience', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: 'Shoes',
+          name: 'Archived Item',
           productId: 'p-1',
-          variantId: 'v-1',
+          variantId: 'v-archived',
           fileIds: [],
         }),
       },
@@ -386,8 +443,102 @@ describe('sales routes resilience', () => {
 
     expect(res.status).toBe(400);
     const payload = await res.json();
-    expect(payload.error).toContain('variant must be in stock');
+    expect(payload.error).toContain('variant must be active');
     expect(mocks.orderCreate).not.toHaveBeenCalled();
+  });
+
+  it('creates multi-line combined sales pre-order mixing in-stock and out-of-stock active variants with stockSnapshots', async () => {
+    mocks.dimensionGetMap.mockResolvedValue({ 'dim-color': '颜色', 'dim-size': '尺码' });
+    const multiDb = {
+      prepare: vi.fn((sql) => {
+        const makeExec = () => ({
+          all: vi.fn(async () => {
+            if (sql.includes('FROM products WHERE id IN')) {
+              return {
+                results: [
+                  { id: 'p-1', name: '羊绒大衣', brand: 'Loro', series: 'AW26', category: '外套', images: '[]' },
+                  { id: 'p-2', name: '真丝衬衫', brand: 'Celine', series: 'AW26', category: '上衣', images: '[]' },
+                ],
+              };
+            }
+            if (sql.includes('FROM product_variants pv')) {
+              return {
+                results: [
+                  {
+                    id: 'v-in',
+                    product_id: 'p-1',
+                    status: 'active',
+                    sku: 'SKU-IN-S',
+                    available_quantity: 12,
+                    options_values: JSON.stringify({ 'dim-color': '象牙白', 'dim-size': 'S' }),
+                  },
+                  {
+                    id: 'v-oos',
+                    product_id: 'p-2',
+                    status: 'active',
+                    sku: 'SKU-OOS-L',
+                    available_quantity: 0,
+                    options_values: JSON.stringify({ 'dim-color': '曜石黑', 'dim-size': 'L' }),
+                  },
+                ],
+              };
+            }
+            return { results: [] };
+          }),
+          first: vi.fn(async () => null),
+          run: vi.fn(async () => ({ success: true, meta: { changes: 1 } })),
+        });
+        return {
+          bind: vi.fn(() => makeExec()),
+          ...makeExec(),
+        };
+      }),
+    };
+
+    const app = createOrdersTestApp();
+    const res = await app.request(
+      'http://localhost/api/sales/token-1/orders',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          remark: '客户预订两款',
+          deadline: '2026-12-30',
+          fileIds: [],
+          lines: [
+            { name: '羊绒大衣', productId: 'p-1', variantId: 'v-in', quantity: 2, stockSnapshot: 12 },
+            { name: '真丝衬衫', productId: 'p-2', variantId: 'v-oos', quantity: 4, stockSnapshot: 0 },
+          ],
+        }),
+      },
+      { DB: multiDb },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(201);
+    expect(mocks.orderCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        quantity: 6,
+        productId: null,
+        variantId: null,
+        lines: [
+          expect.objectContaining({
+            productId: 'p-1',
+            variantId: 'v-in',
+            sku: 'SKU-IN-S',
+            quantity: 2,
+            stockSnapshot: 12,
+          }),
+          expect.objectContaining({
+            productId: 'p-2',
+            variantId: 'v-oos',
+            sku: 'SKU-OOS-L',
+            quantity: 4,
+            stockSnapshot: 0,
+          }),
+        ],
+      })
+    );
   });
 
   it('hydrates binding snapshot fields from variant options during salesperson create', async () => {
@@ -459,7 +610,7 @@ describe('sales routes resilience', () => {
     );
   });
 
-  it('rejects salesperson create when request payload includes unexpected lines', async () => {
+  it('rejects salesperson create when lines payload is empty or invalid', async () => {
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders',
@@ -471,10 +622,7 @@ describe('sales routes resilience', () => {
           quantity: 1,
           sku: 'SKU-HEADER',
           fileIds: [],
-          lines: [
-            { name: 'Line A', quantity: 2, sku: 'SKU-A' },
-            { name: 'Line B', quantity: 3, sku: 'SKU-B' },
-          ],
+          lines: [],
         }),
       },
       { DB: createDbMock() },
@@ -1023,7 +1171,7 @@ describe('sales routes resilience', () => {
     expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
   });
 
-  it('rejects salesperson patch when rebinding to an out-of-stock variant', async () => {
+  it('allows salesperson patch when rebinding to an out-of-stock active variant', async () => {
     mocks.orderFindByIdAndSalesperson.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -1035,12 +1183,14 @@ describe('sales routes resilience', () => {
     });
     mocks.productFindById.mockResolvedValue({
       id: 'p-1',
+      name: 'Wool Coat',
       status: 'active',
       images: '[]',
     });
     mocks.productVariantFindByIdAndProductId.mockResolvedValue({
       id: 'v-1',
       product_id: 'p-1',
+      sku: 'SKU-OOS-1',
       status: 'active',
       available_quantity: 0,
     });
@@ -1062,10 +1212,13 @@ describe('sales routes resilience', () => {
       { waitUntil: vi.fn() }
     );
 
-    expect(res.status).toBe(400);
-    const payload = await res.json();
-    expect(payload.error).toContain('variant must be in stock');
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        productId: 'p-1',
+        variantId: 'v-1',
+      })
+    );
   });
 
   it('passes null variantId to demand sync when salesperson unbinds a product', async () => {

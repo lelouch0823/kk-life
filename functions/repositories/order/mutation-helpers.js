@@ -160,6 +160,7 @@ const SNAPSHOT_SPEC_KEYS = [
   'series',
   'remark',
   'deadline',
+  'stockSnapshot',
 ];
 
 export function buildSnapshotSpecs(data) {
@@ -201,6 +202,13 @@ export function normalizeUnitPrice(value) {
   return Math.round(parsed * 100) / 100;
 }
 
+export function normalizeOptionalStockSnapshot(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return Math.trunc(parsed);
+}
+
 /** 绑定变体的行不允许携带 unitPrice（价格以变体售价为准） */
 export function assertLineUnitPriceRule(line) {
   if (line?.variantId && line?.unitPrice !== undefined && line.unitPrice !== null) {
@@ -211,28 +219,36 @@ export function assertLineUnitPriceRule(line) {
 export function normalizeCreateLine(line = {}, fallback = {}) {
   const effectiveVariantId = line.variantId ?? fallback.variantId ?? null;
   const effectiveUnitPrice = normalizeUnitPrice(line.unitPrice ?? fallback.unitPrice);
+  const stockSnapshot = normalizeOptionalStockSnapshot(
+    line.stockSnapshot ?? fallback.data?.stockSnapshot
+  );
   // R2：绑定变体的行价格以变体售价为准——携带 unitPrice 直接 400
   if (effectiveVariantId && effectiveUnitPrice !== null) {
     throw new BadRequestError('绑定变体的行价格以变体售价为准，请勿提交 unitPrice');
+  }
+  const lineData = {
+    name: normalizeSnapshotText(line.name ?? line.productName, fallback.data?.name || ''),
+    brand: normalizeSnapshotText(line.brand, fallback.data?.brand || ''),
+    category: normalizeSnapshotText(line.category, fallback.data?.category || ''),
+    series: normalizeSnapshotText(line.series, fallback.data?.series || ''),
+    sku: normalizeSnapshotText(line.sku, fallback.data?.sku || ''),
+    size: normalizeSnapshotText(line.size, fallback.data?.size || ''),
+    color: normalizeSnapshotText(line.color, fallback.data?.color || ''),
+    material: normalizeSnapshotText(line.material, fallback.data?.material || ''),
+    remark: normalizeSnapshotText(line.remark, fallback.data?.remark || ''),
+    deadline: normalizeSnapshotText(line.deadline, fallback.data?.deadline || ''),
+  };
+  if (stockSnapshot !== null) {
+    lineData.stockSnapshot = stockSnapshot;
   }
   return {
     productId: line.productId ?? fallback.productId ?? null,
     variantId: effectiveVariantId,
     unitPrice: effectiveUnitPrice,
+    stockSnapshot,
     mainImageId: line.mainImageId ?? fallback.mainImageId ?? null,
     quantity: normalizeQuantity(line.quantity ?? line.orderedQuantity ?? fallback.quantity ?? 1),
-    data: {
-      name: normalizeSnapshotText(line.name ?? line.productName, fallback.data?.name || ''),
-      brand: normalizeSnapshotText(line.brand, fallback.data?.brand || ''),
-      category: normalizeSnapshotText(line.category, fallback.data?.category || ''),
-      series: normalizeSnapshotText(line.series, fallback.data?.series || ''),
-      sku: normalizeSnapshotText(line.sku, fallback.data?.sku || ''),
-      size: normalizeSnapshotText(line.size, fallback.data?.size || ''),
-      color: normalizeSnapshotText(line.color, fallback.data?.color || ''),
-      material: normalizeSnapshotText(line.material, fallback.data?.material || ''),
-      remark: normalizeSnapshotText(line.remark, fallback.data?.remark || ''),
-      deadline: normalizeSnapshotText(line.deadline, fallback.data?.deadline || ''),
-    },
+    data: lineData,
   };
 }
 
@@ -271,6 +287,9 @@ export function serializeNormalizedLines(lines = []) {
     variantId: line.variantId,
     // R2：手工行单价快照随行序列化，编辑弹窗可回显
     unitPrice: line.unitPrice ?? null,
+    ...(line.stockSnapshot !== null && line.stockSnapshot !== undefined
+      ? { stockSnapshot: line.stockSnapshot }
+      : {}),
   }));
 }
 

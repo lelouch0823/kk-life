@@ -24,6 +24,300 @@ import { OrderTimelineRepository } from '../../../../repositories/OrderTimelineR
 import { OrderCreationService } from '../../../../services/OrderCreationService.js';
 import { maybeReleaseLineReservations } from '../../../../services/order-terminal-cleanup.js';
 import { runIdempotentCommand, buildRequestFingerprint } from '../_shared/command-idempotency.js';
+import { buildOrderDemandSyncTransitionsByLines } from '../../../../api/utils/order-demand-sync.js';
+import { chunkArray } from '../../../../lib/db/batch.js';
+import { parseJsonObject } from '../../../../api/utils/json.js';
+import { loadVariantReplenishmentMap } from '../_shared/variant-replenishment.js';
+
+const SAFE_IN_CHUNK_SIZE = 80;
+
+function parseOptionalNonNegativeInt(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : null;
+}
+
+function buildSpecSummaryFromObject(specs = {}, fallbackOptions = null, dimensionNameMap = null) {
+  const parts = [];
+  for (const key of ['color', 'size', 'material']) {
+    const val = String(specs?.[key] || '').trim();
+    if (val) parts.push(val);
+  }
+  if (parts.length > 0) return parts.join(' / ');
+  if (fallbackOptions && typeof fallbackOptions === 'object') {
+    const optParts = Object.entries(fallbackOptions)
+      .map(([rawKey, rawVal]) => {
+        const val = String(rawVal || '').trim();
+        if (!val) return '';
+        const dimName = dimensionNameMap?.get(rawKey);
+        return dimName ? `${dimName}:${val}` : val;
+      })
+      .filter(Boolean);
+    if (optParts.length > 0) return optParts.join(' / ');
+  }
+  return '';
+}
+
+/**
+ * 为销售端订单列表附加多商品摘要与实时现货快照（严格销售白名单，禁止暴露成本字段）
+ */
+async function enrichSalesOrderListItems(db, items = []) {
+  if (!db || !Array.isArray(items) || items.length === 0) return items;
+  const orderIds = [...new Set(items.map((item) => item?.id).filter(Boolean))];
+  if (orderIds.length === 0) return items;
+
+  try {
+    const linesByOrder = new Map();
+    const variantIds = new Set();
+
+    for (const chunk of chunkArray(orderIds, SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const { results } = await db
+        .prepare(
+          `SELECT id, order_id, product_id, variant_id, snapshot_name, snapshot_sku, snapshot_specs, ordered_qty
+           FROM order_lines
+           WHERE order_id IN (${placeholders})
+           ORDER BY created_at ASC`
+        )
+        .bind(...chunk)
+        .all();
+
+      for (const row of results || []) {
+        if (!row?.order_id) continue;
+        if (!linesByOrder.has(row.order_id)) linesByOrder.set(row.order_id, []);
+        linesByOrder.get(row.order_id).push(row);
+        if (row.variant_id) variantIds.add(row.variant_id);
+      }
+    }
+
+    if (linesByOrder.size === 0) return items;
+
+    const variantIdList = [...variantIds];
+    const variantStockMap = new Map();
+    for (const chunk of chunkArray(variantIdList, SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const { results } = await db
+        .prepare(
+          `SELECT pv.id,
+                  COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity
+           FROM product_variants pv
+           LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+           WHERE pv.id IN (${placeholders})`
+        )
+        .bind(...chunk)
+        .all();
+      for (const row of results || []) {
+        if (!row?.id) continue;
+        variantStockMap.set(row.id, Math.max(0, Math.trunc(Number(row.available_quantity || 0))));
+      }
+    }
+
+    const replenishmentMap = await loadVariantReplenishmentMap(db, variantIdList);
+
+    return items.map((item) => {
+      const orderLines = linesByOrder.get(item.id) || [];
+      if (orderLines.length === 0) {
+        return {
+          ...item,
+          lineCount: 1,
+          totalQuantity: Number(item.quantity || 1),
+          linePreviews: [],
+        };
+      }
+
+      const totalQuantity = orderLines.reduce(
+        (sum, row) => sum + Math.max(0, Number(row.ordered_qty || 0)),
+        0
+      );
+      const linePreviews = orderLines.slice(0, 3).map((row) => {
+        const specs = parseJsonObject(row.snapshot_specs, {});
+        const stockSnapshot = parseOptionalNonNegativeInt(specs?.stockSnapshot);
+        const currentAvailableStock =
+          row.variant_id && variantStockMap.has(row.variant_id)
+            ? variantStockMap.get(row.variant_id)
+            : null;
+        const replenishmentQuantity = row.variant_id
+          ? Number(replenishmentMap.get(row.variant_id)?.replenishment_quantity || 0)
+          : 0;
+        return {
+          id: row.id,
+          name: row.snapshot_name || '',
+          sku: row.snapshot_sku || '',
+          spec: buildSpecSummaryFromObject(specs),
+          quantity: Math.max(0, Number(row.ordered_qty || 0)),
+          productId: row.product_id || null,
+          variantId: row.variant_id || null,
+          stockSnapshot,
+          currentAvailableStock,
+          replenishmentQuantity,
+        };
+      });
+
+      const primaryPreview = linePreviews[0] || null;
+      return {
+        ...item,
+        lineCount: orderLines.length,
+        totalQuantity: totalQuantity || Number(item.quantity || 1),
+        linePreviews,
+        primaryStockSnapshot: primaryPreview?.stockSnapshot ?? null,
+        primaryCurrentStock: primaryPreview?.currentAvailableStock ?? null,
+      };
+    });
+  } catch {
+    return items;
+  }
+}
+
+/**
+ * 为销售端订单详情附加每行的 SKU、规格快照、下单时现货快照、实时现货与在途补货（严格销售白名单）
+ */
+async function enrichSalesOrderDetail(db, order) {
+  if (!db || !order || !Array.isArray(order.lines) || order.lines.length === 0) return order;
+
+  try {
+    const dbLineMap = new Map();
+    const { results: rawDbLines } = await db
+      .prepare(
+        `SELECT id, snapshot_sku, snapshot_specs, snapshot_image
+         FROM order_lines
+         WHERE order_id = ?`
+      )
+      .bind(order.id)
+      .all();
+    for (const row of rawDbLines || []) {
+      if (row?.id) dbLineMap.set(row.id, row);
+    }
+
+    const variantIds = [...new Set(order.lines.map((l) => l?.variantId).filter(Boolean))];
+    const productIds = [...new Set(order.lines.map((l) => l?.productId).filter(Boolean))];
+    const imageFileIds = new Set();
+
+    const variantInfoMap = new Map();
+    for (const chunk of chunkArray(variantIds, SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const { results } = await db
+        .prepare(
+          `SELECT pv.id, pv.sku, pv.status, pv.options_values,
+                  COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity
+           FROM product_variants pv
+           LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+           WHERE pv.id IN (${placeholders})`
+        )
+        .bind(...chunk)
+        .all();
+      for (const row of results || []) {
+        if (!row?.id) continue;
+        variantInfoMap.set(row.id, {
+          sku: row.sku || '',
+          status: row.status || null,
+          options: parseJsonObject(row.options_values, {}),
+          availableQuantity: Math.max(0, Math.trunc(Number(row.available_quantity || 0))),
+        });
+      }
+    }
+
+    const dimensionNameMap = new Map();
+    for (const chunk of chunkArray(productIds, SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const { results } = await db
+        .prepare(`SELECT id, name FROM product_dimensions WHERE product_id IN (${placeholders})`)
+        .bind(...chunk)
+        .all();
+      for (const row of results || []) {
+        if (row?.id) dimensionNameMap.set(row.id, String(row.name || '').trim());
+      }
+    }
+
+    const replenishmentMap = await loadVariantReplenishmentMap(db, variantIds);
+
+    for (const line of order.lines) {
+      const dbLine = dbLineMap.get(line.id);
+      const imgId = dbLine?.snapshot_image || line.snapshotImage || null;
+      if (imgId && !String(imgId).startsWith('/') && !String(imgId).startsWith('http')) {
+        imageFileIds.add(imgId);
+      }
+    }
+
+    const fileStorageKeyMap = new Map();
+    for (const chunk of chunkArray([...imageFileIds], SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const { results } = await db
+        .prepare(
+          `SELECT id, storage_key FROM files
+           WHERE id IN (${placeholders})
+             AND (is_deleted IS NULL OR is_deleted = 0)`
+        )
+        .bind(...chunk)
+        .all();
+      for (const row of results || []) {
+        if (row?.id && row?.storage_key) fileStorageKeyMap.set(row.id, row.storage_key);
+      }
+    }
+
+    const payloadLines = Array.isArray(order.currentData?.lines) ? order.currentData.lines : [];
+
+    const enrichedLines = order.lines.map((line, index) => {
+      const dbLine = dbLineMap.get(line.id);
+      const payloadLine = payloadLines[index] || {};
+      const parsedSpecs = parseJsonObject(dbLine?.snapshot_specs, {});
+      const liveVariant = line.variantId ? variantInfoMap.get(line.variantId) || null : null;
+      const mergedSpecs = {
+        brand: parsedSpecs.brand || payloadLine.brand || '',
+        series: parsedSpecs.series || payloadLine.series || '',
+        category: parsedSpecs.category || payloadLine.category || '',
+        color: parsedSpecs.color || payloadLine.color || '',
+        size: parsedSpecs.size || payloadLine.size || '',
+        material: parsedSpecs.material || payloadLine.material || '',
+        remark: parsedSpecs.remark || payloadLine.remark || '',
+        deadline: parsedSpecs.deadline || payloadLine.deadline || '',
+      };
+
+      const stockSnapshot =
+        parseOptionalNonNegativeInt(parsedSpecs.stockSnapshot) ??
+        parseOptionalNonNegativeInt(payloadLine.stockSnapshot);
+
+      const rawImg = dbLine?.snapshot_image || line.snapshotImage || null;
+      let snapshotImageUrl = null;
+      if (rawImg) {
+        if (String(rawImg).startsWith('/') || String(rawImg).startsWith('http')) {
+          snapshotImageUrl = String(rawImg);
+        } else if (fileStorageKeyMap.has(rawImg)) {
+          snapshotImageUrl = `/file/${fileStorageKeyMap.get(rawImg)}`;
+        }
+      }
+
+      const sku = dbLine?.snapshot_sku || payloadLine.sku || liveVariant?.sku || '';
+      const specSummary = buildSpecSummaryFromObject(
+        mergedSpecs,
+        liveVariant?.options,
+        dimensionNameMap
+      );
+      const replenishmentQuantity = line.variantId
+        ? Number(replenishmentMap.get(line.variantId)?.replenishment_quantity || 0)
+        : 0;
+
+      return {
+        ...line,
+        sku,
+        brand: mergedSpecs.brand,
+        specs: mergedSpecs,
+        specSummary,
+        stockSnapshot,
+        currentAvailableStock: liveVariant ? liveVariant.availableQuantity : null,
+        replenishmentQuantity,
+        variantStatus: liveVariant ? liveVariant.status : null,
+        snapshotImageUrl,
+      };
+    });
+
+    return {
+      ...order,
+      lines: enrichedLines,
+    };
+  } catch {
+    return order;
+  }
+}
 
 const app = new Hono();
 
@@ -90,9 +384,11 @@ app.get('/', withCache(20), async (c) => {
     limit,
   });
 
+  const enrichedItems = await enrichSalesOrderListItems(env.DB, result.items);
+
   return c.json({
     success: true,
-    data: result.items,
+    data: enrichedItems,
     pagination: {
       page: result.page,
       limit: result.limit,
@@ -116,6 +412,8 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
   // requireIdempotencyKey：缺键时按 ALLOW_MISSING_IDEMPOTENCY_KEY 开关语义拒绝/放行
   // （与 payments 一致）；三步执行（建单 → 需求同步 → 归档）非原子，重跑会产生重复订单
   let createdVariantId = null;
+  let createdLineCount = 1;
+  let createdTotalQuantity = 1;
   return runIdempotentCommand(c, {
     commandType: 'sales_order_create',
     scopeKey: `sales_order_create:${salesperson.id}`,
@@ -128,11 +426,52 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
       const orderId = generateId();
       const orderNo = generateOrderNo();
 
-      // 业务逻辑：规范化 + 绑定验证 + 快照构建
+      // 业务逻辑：规范化 + 批量/单行绑定验证（允许无货在售规格） + 快照构建
       const { normalizedLines, bindingSnapshot, totalQuantity, effectiveVariantId } =
         await service.prepareCreateOrder(salesperson, data);
       createdVariantId = effectiveVariantId;
+      createdLineCount = normalizedLines.length;
+      createdTotalQuantity = totalQuantity;
       const primaryLine = normalizedLines[0] || null;
+
+      // F6：批量/单行解析绑定商品主图，确保多商品预订袋每行与订单封面都有缩略图
+      const resolvedLineImageIds =
+        typeof service.resolveBoundMainImageFileIds === 'function'
+          ? await service.resolveBoundMainImageFileIds(normalizedLines)
+          : normalizedLines.length === 1 &&
+              typeof service.resolveBoundMainImageFileId === 'function'
+            ? [
+                await service.resolveBoundMainImageFileId({
+                  variantId: effectiveVariantId,
+                  productId: primaryLine?.productId || data.productId || null,
+                }),
+              ]
+            : normalizedLines.map(() => null);
+      const linesWithImages = normalizedLines.map((line, index) => ({
+        ...line,
+        mainImageId: resolvedLineImageIds[index] || null,
+      }));
+      const resolvedHeaderImageId =
+        data.fileIds[0] || resolvedLineImageIds.find(Boolean) || null;
+
+      const isSingleLine = linesWithImages.length === 1;
+      const headerData = {
+        name: bindingSnapshot.name,
+        size: bindingSnapshot.size,
+        color: bindingSnapshot.color,
+        material: bindingSnapshot.material,
+        remark: data.remark,
+        deadline: data.deadline,
+        brand: bindingSnapshot.brand,
+        category: bindingSnapshot.category,
+        series: bindingSnapshot.series,
+        sku: bindingSnapshot.sku,
+        ...(isSingleLine &&
+        primaryLine?.stockSnapshot !== null &&
+        primaryLine?.stockSnapshot !== undefined
+          ? { stockSnapshot: primaryLine.stockSnapshot }
+          : {}),
+      };
 
       // 1. 创建订单（事务）
       const createdOrder = await orderRepo.create({
@@ -140,37 +479,13 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
         orderNo,
         salespersonId: salesperson.id,
         enforceSalesFileScope: true,
-        data: {
-          name: bindingSnapshot.name,
-          size: bindingSnapshot.size,
-          color: bindingSnapshot.color,
-          material: bindingSnapshot.material,
-          remark: data.remark,
-          deadline: data.deadline,
-          brand: bindingSnapshot.brand,
-          category: bindingSnapshot.category,
-          series: bindingSnapshot.series,
-          sku: bindingSnapshot.sku,
-        },
+        data: headerData,
         quantity: totalQuantity,
-        // F6：绑定商品但未上传图片时回填商品/变体主图（与商品目录展示
-        // 口径一致），避免订单缩略图缺失；仅单行绑定订单回填
-        mainImageId:
-          data.fileIds[0] ||
-          (normalizedLines.length === 1
-            ? await service.resolveBoundMainImageFileId({
-                variantId: effectiveVariantId,
-                productId: primaryLine?.productId || data.productId || null,
-              })
-            : null) ||
-          null,
+        mainImageId: resolvedHeaderImageId,
         fileIds: data.fileIds,
-        productId:
-          normalizedLines.length === 1
-            ? primaryLine?.productId || data.productId || null
-            : data.productId || null,
-        variantId: normalizedLines.length === 1 ? effectiveVariantId : null,
-        lines: normalizedLines,
+        productId: isSingleLine ? primaryLine?.productId || data.productId || null : null,
+        variantId: isSingleLine ? effectiveVariantId : null,
+        lines: linesWithImages,
         timeline: {
           actionType: 'created',
           actorType: 'salesperson',
@@ -181,13 +496,23 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
       const persistedOrderId = createdOrder?.id || orderId;
       const persistedOrderNo = createdOrder?.orderNo || orderNo;
 
-      // 2. 需求同步
-      await service.syncDemand(
-        persistedOrderId,
-        'pending',
-        totalQuantity,
-        normalizedLines.length === 1 ? effectiveVariantId : null
-      );
+      // 2. 需求同步（单行沿用既有路径，多行逐行聚合同步）
+      if (isSingleLine) {
+        await service.syncDemand(persistedOrderId, 'pending', totalQuantity, effectiveVariantId);
+      } else {
+        const transitions = buildOrderDemandSyncTransitionsByLines({
+          orderId: persistedOrderId,
+          previousStatus: null,
+          nextStatus: 'pending',
+          previousLines: [],
+          nextLines: linesWithImages,
+          previousFallback: {},
+          nextFallback: { productId: null, variantId: null, quantity: totalQuantity },
+        });
+        for (const transition of transitions) {
+          await service.demandService.syncOrderTransition(transition);
+        }
+      }
 
       // 3. 文件归档
       await service.archiveFiles(env, data.fileIds, persistedOrderNo);
@@ -223,6 +548,8 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
           salespersonId: salesperson.id,
           productId: data.productId || null,
           variantId: createdVariantId,
+          lineCount: createdLineCount,
+          totalQuantity: createdTotalQuantity,
         },
       });
     },
@@ -245,11 +572,12 @@ app.get('/:id', async (c) => {
 
   const tplRepo = new OrderTimelineRepository(env.DB);
 
-  const [files, timeline, shipments, returns] = await Promise.all([
+  const [files, timeline, shipments, returns, enrichedOrder] = await Promise.all([
     orderRepo.getFiles(orderId),
     tplRepo.getTimeline(orderId),
     listOrderShipmentHistory(env.DB, orderId),
     listOrderReturnHistory(env.DB, orderId),
+    enrichSalesOrderDetail(env.DB, order),
   ]);
 
   // Mark as read
@@ -271,7 +599,7 @@ app.get('/:id', async (c) => {
   return c.json({
     success: true,
     data: {
-      ...order,
+      ...enrichedOrder,
       files,
       timeline,
       shipments,

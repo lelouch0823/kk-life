@@ -315,10 +315,15 @@ describe('file access extra coverage', () => {
     expect(response.headers.get('Content-Security-Policy')).toContain('sandbox');
   });
 
-  it('checks salesperson is_active = 1 and covers shared spaces and active product images', async () => {
+  it('checks salesperson active session, token_version, is_active = 1 and covers shared spaces and active product images', async () => {
     authMocks.extractAdminAuthToken.mockReturnValue(null);
     authMocks.extractRequestToken.mockReturnValue('sales-jwt');
-    authMocks.verifyJWT.mockResolvedValue({ id: 'sp-1', type: 'salesperson' });
+    authMocks.verifyJWT.mockResolvedValue({
+      id: 'sp-1',
+      type: 'salesperson',
+      sid: 'sess-1',
+      ver: 2,
+    });
     const db = createDb(createFileRow(), { salesRow: { '1': 1 } });
 
     const response = await onRequest({
@@ -336,8 +341,32 @@ describe('file access extra coverage', () => {
     expect(response.status).toBe(200);
     const salesSql = db.seenSql.find((sql) => sql.includes('salespersons'));
     expect(salesSql).toContain('sp.is_active = 1');
+    expect(salesSql).toContain('token_version');
+    expect(salesSql).toContain('sales_sessions');
     expect(salesSql).toContain('space_files');
     expect(salesSql).toContain('variant_images');
+  });
+
+  it('rejects legacy stateless salesperson JWT lacking sid or ver with 401', async () => {
+    authMocks.extractAdminAuthToken.mockReturnValue(null);
+    authMocks.extractRequestToken.mockReturnValue('legacy-sales-jwt');
+    authMocks.verifyJWT.mockResolvedValue({ id: 'sp-1', type: 'salesperson' });
+    const db = createDb(createFileRow(), { salesRow: { '1': 1 } });
+
+    const response = await onRequest({
+      request: new Request('http://localhost/file/file-1', {
+        headers: { Cookie: 'sales_token=legacy-sales-jwt' },
+      }),
+      params: { id: 'file-1' },
+      env: {
+        DB: db,
+        R2_BUCKET: { get: vi.fn(async () => createObject()) },
+      },
+      waitUntil: vi.fn(),
+    });
+
+    expect(response.status).toBe(401);
+    expect(db.seenSql.some((sql) => sql.includes('sales_sessions'))).toBe(false);
   });
 
   it('returns 500 when R2 is not configured for local storage', async () => {

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { salesAuthMiddleware } from '../middleware/sales-auth.js';
+import { salesAuthMiddleware, salesOriginGuardMiddleware } from '../middleware/sales-auth.js';
 
 import authRoutes from './sales/auth.js';
 import ordersRoutes from './sales/orders.js';
@@ -12,25 +12,46 @@ import productsRoutes from './sales/products.js';
 const app = new Hono();
 
 // ============================================
-// Public / Auth Routes
+// Public Auth Routes（无 URL Token）
+// POST /auth/login, /auth/refresh, /auth/logout, /login, /wechat-login
 // ============================================
-// 包含了 /login, /wechat-login, /:token/auth (POST)
 app.route('/', authRoutes);
 
 // ============================================
-// Protected Routes (requires JWT + Path Token)
+// Protected Sales Routes（显式按子前缀或单路由挂载有状态双令牌鉴权 + CSRF 守卫）
 // ============================================
-const protectedSales = new Hono();
-protectedSales.use('*', salesAuthMiddleware);
+const protectedOrders = new Hono();
+protectedOrders.use('*', salesOriginGuardMiddleware, salesAuthMiddleware);
+protectedOrders.route('/', ordersRoutes);
+app.route('/orders', protectedOrders);
 
-protectedSales.route('/orders', ordersRoutes);
-protectedSales.route('/', filesRoutes); // /upload
-protectedSales.route('/notifications', notificationsRoutes);
-protectedSales.route('/spaces', spacesRoutes);
-protectedSales.route('/products', productsRoutes);
-protectedSales.route('/', profileRoutes); // /auth (GET), /bind-wechat, /stats
+const protectedNotifications = new Hono();
+protectedNotifications.use('*', salesOriginGuardMiddleware, salesAuthMiddleware);
+protectedNotifications.route('/', notificationsRoutes);
+app.route('/notifications', protectedNotifications);
 
-// Mount protected routes under /:token
-app.route('/:token', protectedSales);
+const protectedSpaces = new Hono();
+protectedSpaces.use('*', salesOriginGuardMiddleware, salesAuthMiddleware);
+protectedSpaces.route('/', spacesRoutes);
+app.route('/spaces', protectedSpaces);
+
+const protectedProducts = new Hono();
+protectedProducts.use('*', salesOriginGuardMiddleware, salesAuthMiddleware);
+protectedProducts.route('/', productsRoutes);
+app.route('/products', protectedProducts);
+
+// 精确路径守卫：对 filesRoutes 与 profileRoutes 挂载有状态鉴权与 CSRF 守卫，
+// 同时避免拦截 /auth/login、/auth/refresh、/auth/logout、/login、/wechat-login
+app.use('/upload', salesOriginGuardMiddleware, salesAuthMiddleware);
+app.use('/auth', salesAuthMiddleware);
+app.use('/auth/me', salesAuthMiddleware);
+app.use('/auth/sessions', salesOriginGuardMiddleware, salesAuthMiddleware);
+app.use('/auth/sessions/*', salesOriginGuardMiddleware, salesAuthMiddleware);
+app.use('/auth/logout-all', salesOriginGuardMiddleware, salesAuthMiddleware);
+app.use('/bind-wechat', salesOriginGuardMiddleware, salesAuthMiddleware);
+app.use('/stats', salesAuthMiddleware);
+
+app.route('/', filesRoutes);
+app.route('/', profileRoutes);
 
 export default app;

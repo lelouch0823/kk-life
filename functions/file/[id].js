@@ -81,12 +81,24 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
   try {
     const payload = await verifyJWT(salesJwt, env);
     if (payload.type !== 'salesperson') return false;
+    if (!payload.sid) return false;
+    const tokenVersion = Number(payload.ver ?? 0);
+    if (!Number.isInteger(tokenVersion) || tokenVersion < 1) return false;
 
     const nowMs = Date.now();
     const match = await env.DB.prepare(
       `SELECT 1
        FROM files f
-       JOIN salespersons sp ON sp.id = ? AND sp.is_active = 1
+       JOIN salespersons sp
+         ON sp.id = ?
+        AND sp.is_active = 1
+        AND COALESCE(sp.token_version, 1) = ?
+       JOIN sales_sessions ss
+         ON ss.id = ?
+        AND ss.salesperson_id = sp.id
+        AND ss.revoked_at IS NULL
+        AND ss.rotated_at IS NULL
+        AND ss.expires_at > ?
        WHERE f.id = ?
          AND (
            f.created_by = ?
@@ -148,7 +160,17 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
          )
        LIMIT 1`
     )
-      .bind(payload.id, fileRecord.id, payload.id, payload.id, nowMs, payload.id)
+      .bind(
+        payload.id,
+        tokenVersion,
+        payload.sid,
+        nowMs,
+        fileRecord.id,
+        payload.id,
+        payload.id,
+        nowMs,
+        payload.id
+      )
       .first();
 
     return Boolean(match);

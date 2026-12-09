@@ -41,6 +41,9 @@ export async function validateProductVariantBinding(db, productId, variantId, op
   if (!product) {
     throw new BadRequestError('productId does not exist');
   }
+  if (checkActive && product.status === 'archived') {
+    throw new BadRequestError('product must be active');
+  }
   // products 表自迁移 0043 起不再包含 status 列，产品状态由变体级别管理
 
   const variantRepo = new ProductVariantRepository(db);
@@ -172,6 +175,9 @@ export async function validateProductVariantBindingsBatch(db, bindings = [], opt
     const product = productMap.get(productId);
     if (!product) {
       throw new BadRequestError('productId does not exist');
+    }
+    if (checkActive && product.status === 'archived') {
+      throw new BadRequestError('product must be active');
     }
 
     const variant = variantMap.get(variantId);

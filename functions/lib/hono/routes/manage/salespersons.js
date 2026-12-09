@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { SalespersonRepository } from '../../../../repositories/SalespersonRepository.js';
+import { SalesSessionRepository } from '../../../../repositories/SalesSessionRepository.js';
 import { MSG } from '../../../../_shared/utils.js';
 import { withCache } from '../../middleware/cache.js';
 import { NotFoundError, BadRequestError } from '../../errors.js';
@@ -22,6 +23,14 @@ function createSalespersonRepository(env) {
     passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
     legacyPasswordPepper: env.JWT_SECRET,
   });
+}
+
+async function revokeSalesSessionsIfSupported(env, salespersonId, reason) {
+  if (!env?.DB || typeof env.DB.prepare !== 'function') {
+    return 0;
+  }
+  const sessionRepo = new SalesSessionRepository(env.DB);
+  return sessionRepo.revokeAllForSalesperson(salespersonId, reason);
 }
 export const auditRouteDeclarations = declareAuditRoutes([
   {
@@ -244,6 +253,15 @@ const updateHandler = async (c) => {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
 
+  // 改密或禁用销售员时，除递增 token_version 外同步吊销 D1 活跃会话
+  if (body.password || body.isActive === false) {
+    await revokeSalesSessionsIfSupported(
+      env,
+      id,
+      body.isActive === false ? 'admin_disabled' : 'admin_password_reset'
+    );
+  }
+
   await publishSingleDomainEventAndPoll(
     c,
     {
@@ -342,7 +360,7 @@ app.delete('/:id', requirePermission('users:write'), async (c) => {
 });
 
 /**
- * POST /:id/reset-token - 重置访问令牌
+ * POST /:id/reset-token - 强制下线该销售员全部设备并轮换内部凭据版本
  */
 app.post('/:id/reset-token', requirePermission('users:write'), async (c) => {
   const { env } = c;
@@ -354,6 +372,8 @@ app.post('/:id/reset-token', requirePermission('users:write'), async (c) => {
   if (!newToken) {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
+
+  await revokeSalesSessionsIfSupported(env, id, 'admin_force_logout');
 
   await publishSingleDomainEventAndPoll(
     c,

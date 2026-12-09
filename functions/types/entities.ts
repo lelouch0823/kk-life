@@ -429,7 +429,7 @@ export interface VariantCreateBatchResult {
 
 // ==================== 销售人员 (Salesperson) ====================
 
-/** 销售人员实体（数据库原始行，与 migrations/0009..0107 一致） */
+/** 销售人员实体（数据库原始行，与 migrations/0009..0108 一致） */
 export interface SalespersonRow {
   id: string;
   name: string;
@@ -443,8 +443,27 @@ export interface SalespersonRow {
   last_login_at: number | null;
   last_login_ip: string | null;
   last_login_device: string | null;
+  token_version: number;
   created_at: number;
   updated_at: number;
+}
+
+/** 销售端有状态会话实体（Refresh 哈希 + 家族轮换） */
+export interface SalesSessionRow {
+  id: string;
+  family_id: string;
+  salesperson_id: string;
+  refresh_token_hash: string;
+  token_version: number;
+  device_label: string | null;
+  user_agent: string | null;
+  ip_address: string | null;
+  expires_at: number;
+  rotated_at: number | null;
+  revoked_at: number | null;
+  revoke_reason: string | null;
+  last_used_at: number;
+  created_at: number;
 }
 
 /** 创建销售人员参数 */
