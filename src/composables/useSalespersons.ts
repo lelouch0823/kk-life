@@ -47,10 +47,10 @@ export function useSalespersons() {
   };
 
   /**
-   * 复制访问链接（兼容 HTTP 环境）
+   * 复制统一的销售端无 Token 登录入口链接（兼容 HTTP 环境）
    */
-  const copyAccessLink = async (accessToken: string): Promise<boolean> => {
-    const url = `${window.location.origin}/sales/${accessToken}`;
+  const copyAccessLink = async (_accessToken?: string): Promise<boolean> => {
+    const url = `${window.location.origin}/sales`;
 
     try {
       // 优先尝试现代 API (需要 HTTPS 或 localhost)

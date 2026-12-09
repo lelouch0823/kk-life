@@ -63,7 +63,6 @@ describe('ProductSelect sales image rendering', () => {
     const wrapper = mount(ProductSelect, {
       props: {
         mode: 'sales',
-        token: 'sales-token',
       },
       global: {
         stubs: {
@@ -116,11 +115,10 @@ describe('ProductSelect sales image rendering', () => {
     expect(mocks.loadProducts).toHaveBeenNthCalledWith(2, { search: 'desk', limit: 10, page: 1 });
   });
 
-  it('reloads products when the sales token changes even if old results are still cached', async () => {
+  it('loads sales products without url token on focus and search input', async () => {
     const wrapper = mount(ProductSelect, {
       props: {
         mode: 'sales',
-        token: 'sales-token-a',
       },
       global: {
         stubs: {
@@ -130,21 +128,20 @@ describe('ProductSelect sales image rendering', () => {
       },
     });
 
-    await wrapper.find('input').trigger('focus');
+    const input = wrapper.find('input');
+    await input.trigger('focus');
     expect(mocks.loadSalesProducts).toHaveBeenCalledTimes(1);
-    expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith('sales-token-a', {
+    expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith({
       search: '',
       page: 1,
       limit: 12,
     });
 
-    wrapper.vm.isOpen = false;
-    await wrapper.setProps({ token: 'sales-token-b' });
-    await wrapper.find('input').trigger('focus');
+    await input.setValue('lamp');
 
     expect(mocks.loadSalesProducts).toHaveBeenCalledTimes(2);
-    expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith('sales-token-b', {
-      search: '',
+    expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith({
+      search: 'lamp',
       page: 1,
       limit: 12,
     });

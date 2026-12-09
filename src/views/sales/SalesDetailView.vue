@@ -30,7 +30,7 @@
       >
         <template #action>
           <router-link
-            :to="`/sales/${token}`"
+            to="/sales/orders"
             class="bg-primary inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium text-(--text-inverse) transition-all hover:bg-(--color-primary-hover) active:scale-95"
           >
             {{ t('order.detail.backToList') }}
@@ -45,7 +45,9 @@
 import { ref, computed, inject, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useOrders } from '@/composables/useOrders';
-import { useI18n } from '@/composables/useI18n'; // Assuming simple t function or similar
+import { useI18n } from '@/composables/useI18n';
+import { useToast } from '@/composables/useToast';
+import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
 import {
   resolveOrderProductName,
   resolveOrderQuantity,
@@ -59,9 +61,10 @@ import { extractErrorMessage } from '@/utils/api-helpers';
 
 const route = useRoute();
 const router = useRouter();
-const { t } = useI18n(); // You might need to adjust based on your useI18n implementation
+const { t } = useI18n();
+const { addToast } = useToast();
+const { addItem: addBagItem, clearBag } = useSalesPreorderBag();
 
-const token = computed(() => route.params.token);
 const orderId = computed(() => route.params.id);
 
 // We use useOrders locally for single order fetching,
@@ -89,7 +92,7 @@ const salesOrderEntry = computed(() => salesOrderMode.value || 'legacy');
 
 const fetchOrder = async () => {
   const requestId = ++detailRequestId;
-  if (!token.value || !orderId.value) {
+  if (!orderId.value) {
     order.value = null;
     detailError.value = '';
     loading.value = false;
@@ -99,7 +102,7 @@ const fetchOrder = async () => {
   loading.value = true;
   detailError.value = '';
   try {
-    const data = await getSalesOrder(token.value, orderId.value);
+    const data = await getSalesOrder(orderId.value);
     if (requestId !== detailRequestId) return false;
     if (data) {
       order.value = data;
@@ -121,7 +124,7 @@ const fetchOrder = async () => {
 };
 
 const handleBack = () => {
-  router.push(`/sales/${token.value}`);
+  router.push('/sales/orders');
 };
 
 const handleComment = async (comment) => {
@@ -130,7 +133,7 @@ const handleComment = async (comment) => {
   pendingComment.value = comment;
 
   try {
-    const success = await addSalesComment(token.value, order.value.id, comment);
+    const success = await addSalesComment(order.value.id, comment);
     if (success) {
       commentError.value = '';
       commentClearKey.value += 1;
@@ -150,8 +153,43 @@ const handleRefresh = async () => {
 };
 
 const handleDuplicate = (sourceOrder) => {
-  // Logic extracted from Sales.vue
-  const currentData = sourceOrder.currentData || {};
+  // 多商品绑定预订单：直接全部载入预订袋并跳转合单创建页
+  const boundLines = Array.isArray(sourceOrder?.lines)
+    ? sourceOrder.lines.filter((line) => line?.productId && line?.variantId)
+    : [];
+  if (boundLines.length > 1) {
+    clearBag();
+    for (const line of boundLines) {
+      addBagItem(
+        {
+          productId: line.productId,
+          variantId: line.variantId,
+          productName: line.snapshotName || resolveOrderProductName(sourceOrder),
+          brand: line.brand || line.specs?.brand || '',
+          series: line.specs?.series || '',
+          category: line.specs?.category || '',
+          sku: line.sku || '',
+          specLabel: line.specSummary || '',
+          color: line.specs?.color || '',
+          size: line.specs?.size || '',
+          material: line.specs?.material || '',
+          imageUrl: line.snapshotImageUrl || null,
+          availableStock: Number(line.currentAvailableStock ?? line.stockSnapshot ?? 0),
+          replenishmentQuantity: Number(line.replenishmentQuantity ?? 0),
+          preorderQty: Math.max(1, Number(line.orderedQuantity || 1)),
+          remark: line.specs?.remark || '',
+        },
+        'replace'
+      );
+    }
+    addToast({
+      message: t('sales.orders.duplicatedToBagToast', { count: boundLines.length }),
+      type: 'success',
+    });
+    router.push({ name: 'SalesCreate', query: { source: 'bag' } });
+    return;
+  }
+
   const prefillFiles = (sourceOrder.files || []).map((f) => ({
     id: f.id,
     name: f.name,
@@ -177,12 +215,12 @@ const handleDuplicate = (sourceOrder) => {
   // Use setter from context
   if (setPrefillData) {
     setPrefillData(prefill);
-    router.push(`/sales/${token.value}/create`);
+    router.push('/sales/create');
   }
 };
 
 watch(
-  [token, orderId],
+  orderId,
   () => {
     fetchOrder();
   },

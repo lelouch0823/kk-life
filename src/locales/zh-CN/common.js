@@ -42,6 +42,8 @@ export default {
   delete: '删除',
   edit: '编辑',
   add: '添加',
+  increase: '增加',
+  decrease: '减少',
   active: '正常',
   archived: '已归档',
   created: '创建成功',

@@ -54,10 +54,13 @@ describe('router auth guard', () => {
     await router.push('/space/space-token-1');
     expect(router.currentRoute.value.name).toBe('Space');
 
-    await router.push('/sales/sales-token-1');
+    await router.push('/sales');
+    expect(router.currentRoute.value.name).toBe('SalesCatalog');
+
+    await router.push('/sales/orders');
     expect(router.currentRoute.value.name).toBe('SalesList');
 
-    await router.push('/sales/sales-token-1/stats');
+    await router.push('/sales/stats');
     expect(router.currentRoute.value.name).toBe('SalesStats');
 
     expect(checkAuthMock).not.toHaveBeenCalled();

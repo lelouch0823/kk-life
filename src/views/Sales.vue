@@ -1,169 +1,149 @@
 <template>
   <div
-    class="min-h-screen bg-(--bg-page) font-sans text-(--text-main) antialiased"
+    class="sales-editorial-theme min-h-dvh bg-(--bg-page) font-sans text-(--text-main) antialiased"
     :data-sales-order-mode="salesOrderEntry"
   >
     <!-- 加载状态 -->
-    <div v-if="loading" class="flex min-h-[70vh] items-center justify-center bg-(--bg-page)">
+    <div v-if="loading" class="flex min-h-[70dvh] items-center justify-center bg-(--bg-page) px-4">
       <AsyncStatePanel state="loading" class="w-full max-w-md" />
     </div>
 
-    <!-- 登录页面 -->
+    <!-- 登录页面（全新 Editorial Ivory 账号密码登录，无 URL Token） -->
     <OrderLogin v-else-if="!isAuthenticated" :error="loginError" :on-submit="handleLogin" />
 
     <!-- 主应用 (已认证) -->
-    <div v-else>
-      <!-- 顶部导航 -->
+    <div v-else class="relative">
+      <!-- 次级页面统一 Editorial 顶栏（选品首页/搜索页/商品详情页/预订单页内置专属吸顶页眉） -->
       <header
-        class="sticky top-0 z-40 border-b border-(--border-color) bg-(--bg-card) transition-colors duration-200"
+        v-if="showShellHeader"
+        class="sticky top-0 z-40 border-b border-(--border-color) pt-[env(safe-area-inset-top)] backdrop-blur-md transition-shadow duration-200"
+        :class="shellScrolled ? 'shadow-sm' : ''"
+        style="background-color: var(--sales-frosted-nav)"
       >
-        <div class="mx-auto flex h-14 max-w-screen-xl items-center justify-between px-4 sm:px-6">
-          <div class="flex items-center gap-3">
-            <!-- List Page: Logo & User Info -->
-            <template v-if="isListPage || isSpacesPage">
-              <div
-                class="from-primary flex size-8 items-center justify-center rounded-lg bg-gradient-to-br to-(--color-gray-700)"
-              >
-                <AppIcon name="clipboard-document-list" class="size-4 text-(--text-inverse)" />
-              </div>
-              <div>
-                <h1 class="text-primary text-sm font-semibold">
-                  {{ isSpacesPage ? t('salesSpaces.title') : t('order.portal.myOrders') }}
-                </h1>
-                <p class="text-xs text-(--text-secondary)">{{ salesperson?.name }}</p>
-              </div>
-            </template>
-
-            <template v-else>
-              <AppButton
-                variant="secondary"
-                size="sm"
-                class="group !size-8 !p-0"
-                @click="router.push(`/sales/${accessToken}`)"
-              >
-                <template #icon-left>
-                  <AppIcon name="chevron-left" class="size-4" />
-                </template>
-              </AppButton>
-              <h1 class="text-primary text-sm font-semibold">{{ pageTitle }}</h1>
-            </template>
-          </div>
-          <div class="flex items-center gap-2">
-            <!-- 通知铃铛 -->
-            <div ref="notificationRef" class="relative">
-              <AppButton
-                variant="secondary"
-                size="sm"
-                class="relative !size-9 !p-0"
-                :class="{ 'bg-(--bg-hover)': showNotifications }"
-                :title="t('notification.title')"
-                @click="toggleNotifications"
-              >
-                <template #icon-left>
-                  <AppIcon name="bell" class="text-secondary size-5" />
-                </template>
-                <template #default>
-                  <!-- 红点 -->
-                  <span
-                    v-if="notificationUnreadCount > 0"
-                    class="bg-danger absolute top-1.5 right-1.5 size-2 rounded-full border border-(--bg-card)"
-                  ></span>
-                </template>
-              </AppButton>
-
-              <!-- 下拉弹窗 -->
-              <Transition
-                enter-active-class="transition duration-150 ease-out-expo"
-                enter-from-class="transform scale-[0.97] opacity-0"
-                enter-to-class="transform scale-100 opacity-100"
-                leave-active-class="transition duration-100"
-                leave-from-class="transform scale-100 opacity-100"
-                leave-to-class="transform scale-[0.98] opacity-0"
-              >
-                <div
-                  v-if="showNotifications"
-                  class="fixed inset-x-4 top-16 z-50 origin-top shadow-2xl sm:absolute sm:inset-auto sm:top-full sm:right-0 sm:mt-2 sm:w-96 sm:origin-top-right"
-                >
-                  <SalesNotificationList
-                    :close="() => (showNotifications = false)"
-                    :on-navigate="handleNotificationNavigate"
-                  />
-                </div>
-              </Transition>
-            </div>
-
-            <!-- Header Actions -->
-            <!-- 统计按钮 - 移动端只显示图标 -->
+        <div class="mx-auto flex h-14 max-w-screen-md items-center justify-between px-4 sm:px-6">
+          <div class="flex min-w-0 items-center gap-2.5">
             <AppButton
-              v-if="!isStatsPage && !isSpacesPage"
+              v-if="!isSpacesRoot"
               variant="ghost"
               size="sm"
-              class="!size-9 !p-0 sm:!size-auto sm:!px-3 sm:!py-2"
-              :title="t('salesStats.title')"
-              @click="router.push(`/sales/${accessToken}/stats`)"
+              :aria-label="t('common.back')"
+              class="sales-spring-press min-h-11 min-w-11 !size-10 !rounded-full !p-0 text-(--text-main)"
+              @click="handleShellBack"
             >
               <template #icon-left>
-                <AppIcon name="chart-bar" class="size-5 sm:size-4" />
-              </template>
-              <template #default>
-                <span class="hidden sm:inline">{{ t('salesStats.title') }}</span>
+                <AppIcon name="chevron-left" class="size-5" />
               </template>
             </AppButton>
+            <div class="min-w-0">
+              <h1 class="truncate text-base font-semibold text-(--text-main)">{{ pageTitle }}</h1>
+              <p v-if="salesperson?.name" class="truncate text-xs text-(--text-muted)">
+                {{ salesperson.store ? `${salesperson.store} · ${salesperson.name}` : salesperson.name }}
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5">
             <AppButton
-              v-if="!isSpacesPage"
+              variant="ghost"
+              size="sm"
+              class="sales-spring-press relative min-h-11 min-w-11 !size-10 !rounded-full !p-0 text-(--text-main)"
+              :aria-label="t('sales.bag.title', '预订袋')"
+              @click="openPreorderBag"
+            >
+              <template #icon-left>
+                <AppIcon name="shopping-bag" class="size-5" />
+              </template>
+              <template #default>
+                <span
+                  v-if="bagTotalQty > 0"
+                  :key="`shell-bag-${bagPulse}`"
+                  class="sales-editorial-mono sales-num-pop absolute top-1 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
+                  style="background-color: var(--sales-gold-deep)"
+                >
+                  {{ bagTotalQty > 99 ? '99+' : bagTotalQty }}
+                </span>
+              </template>
+            </AppButton>
+
+            <AppButton
+              variant="ghost"
+              size="sm"
+              class="relative min-h-11 min-w-11 !size-10 !p-0 text-(--text-main)"
+              :aria-label="t('notification.title')"
+              @click="toggleNotifications"
+            >
+              <template #icon-left>
+                <AppIcon name="bell" class="size-5" />
+              </template>
+              <template #default>
+                <span
+                  v-if="notificationUnreadCount > 0"
+                  class="absolute top-2 right-2 size-2 rounded-full border border-(--bg-page)"
+                  style="background-color: var(--sales-gold)"
+                />
+              </template>
+            </AppButton>
+
+            <AppButton
+              v-if="isSpacesRoot"
               variant="primary"
-              :text="t('sales.createOrder')"
+              size="sm"
               class="whitespace-nowrap"
-              @click="openCreateModal"
+              @click="router.push('/sales/create')"
             >
               <template #icon-left>
                 <AppIcon name="plus" class="size-4" />
               </template>
+              {{ t('sales.catalog.newPreOrder', '建新单') }}
             </AppButton>
           </div>
         </div>
       </header>
 
-      <!-- Content Area using Router View -->
+      <!-- 全局共享通知下拉浮层 -->
+      <Transition name="sales-popover">
+        <div
+          v-if="showNotifications"
+          ref="notificationRef"
+          class="fixed inset-x-4 top-16 z-50 mx-auto max-w-md shadow-2xl"
+        >
+          <SalesNotificationList
+            :close="() => (showNotifications = false)"
+            :on-navigate="handleNotificationNavigate"
+          />
+        </div>
+      </Transition>
+
+      <!-- 主内容区（保留共享 MobileSalesShell 契约，对列表页启用 keep-alive 以支持返回共享元素转场与滚动保活） -->
       <AppErrorBoundary :reset-key="route.fullPath" @recover="handleBoundaryRecover">
-        <MobileSalesShell :title="pageTitle" :description="salesDescription">
-          <router-view />
+        <MobileSalesShell
+          :title="pageTitle"
+          :description="salesDescription"
+          :hide-header="true"
+          :flush="isFlushPage"
+          :top-flush="isEditorialMobilePage"
+          :bottom-space="shellBottomSpace"
+          :max-width="isEditorialMobilePage ? 'lg' : 'xl'"
+        >
+          <router-view v-slot="{ Component }">
+            <keep-alive :include="['SalesCatalogView', 'SalesSearchView', 'SalesListView']">
+              <component :is="Component" />
+            </keep-alive>
+          </router-view>
         </MobileSalesShell>
       </AppErrorBoundary>
 
-      <!-- Bottom TabBar -->
-      <nav
-        class="fixed right-0 bottom-0 left-0 z-40 border-t border-(--border-color) bg-(--bg-card) pb-[env(safe-area-inset-bottom)]"
-      >
-        <div class="mx-auto flex h-14 max-w-screen-xl items-center justify-around">
-          <router-link
-            :to="`/sales/${accessToken}`"
-            class="flex flex-1 flex-col items-center justify-center gap-0.5 py-2 transition-colors"
-            :class="isOrderTab ? 'text-primary' : 'text-secondary'"
-          >
-            <AppIcon
-              name="clipboard-document-list"
-              class="size-5"
-              :stroke-width="isOrderTab ? '2.5' : '1.5'"
-            />
-            <span class="text-xs font-medium">{{ t('salesTab.orders') }}</span>
-          </router-link>
-          <router-link
-            :to="`/sales/${accessToken}/spaces`"
-            class="flex flex-1 flex-col items-center justify-center gap-0.5 py-2 transition-colors"
-            :class="isSpacesPage ? 'text-primary' : 'text-secondary'"
-          >
-            <AppIcon name="link" class="size-5" :stroke-width="isSpacesPage ? '2.5' : '1.5'" />
-            <span class="text-xs font-medium">{{ t('salesTab.spaces') }}</span>
-          </router-link>
-        </div>
-      </nav>
+      <!-- 底部 4 项简体中文磨砂暖白导航栏（主入口页面展示，沉浸详情与建单页隐藏以让位吸底主操作栏） -->
+      <SalesBottomNav v-if="showBottomNav" :items="bottomNavItems" />
+
+      <!-- 全局预订袋抽屉（全站任意页一键查看与统一建单） -->
+      <SalesPreorderBagDrawer />
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, watch, onMounted, onBeforeUnmount, onUnmounted, computed, provide } from 'vue';
+import { ref, onMounted, onBeforeUnmount, onUnmounted, computed, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { usePushNotification } from '@/composables/usePushNotification';
@@ -172,13 +152,19 @@ import { useSalesOrderStateMachine } from '@/composables/sales/useSalesOrderStat
 import { useNotifications } from '@/composables/useNotifications';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useSearchState } from '@/composables/useSearchState';
+import { onSalesSessionExpired } from '@/composables/useRequestAdapters';
+import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
+import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
+import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
 import OrderLogin from '@/components/order/OrderLogin.vue';
 import SalesNotificationList from '@/components/order/SalesNotificationList.vue';
+import SalesPreorderBagDrawer from '@/components/sales/SalesPreorderBagDrawer.vue';
 import AppErrorBoundary from '@/components/common/AppErrorBoundary.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import MobileSalesShell from '@/design-system/patterns/MobileSalesShell.vue';
+import SalesBottomNav from '@/design-system/composed/sales/SalesBottomNav.vue';
 import { resolveSalesOrderEntry, isSalesOrderV2Enabled } from '@/config/feature-flags';
 import { onClickOutside } from '@vueuse/core';
 
@@ -190,6 +176,8 @@ const {
   salesOrders: orders,
   checkSalesAuth,
   loginSales,
+  logoutSales,
+  logoutAllSales,
   loadSalesOrders,
   createSalesOrder,
   getSalesOrder,
@@ -207,33 +195,74 @@ const {
   stopPolling: stopNotificationPolling,
 } = useNotifications();
 const { subscribeModule } = useAppRefreshBus();
+const {
+  itemCount: bagItemCount,
+  totalPreorderQty: bagTotalQty,
+  lastAddedPulse: bagPulse,
+  setSalespersonScope: setBagScope,
+  openDrawer: openPreorderBag,
+} = useSalesPreorderBag();
+
 let stopSalesOrdersRefreshSubscription = null;
+let stopSessionExpiredSubscription = null;
 
-const accessToken = computed(() => route.params.token);
+// 路由态判定
+const normalizedPath = computed(() => route.path.replace(/\/+$/, '') || '/sales');
+const isCatalogPage = computed(() => normalizedPath.value === '/sales');
+const isSearchPage = computed(() => normalizedPath.value === '/sales/search');
+const isProductDetailPage = computed(() => normalizedPath.value.startsWith('/sales/products/'));
+const isCreatePage = computed(() => normalizedPath.value === '/sales/create');
+const isOrdersListPage = computed(() => normalizedPath.value === '/sales/orders');
+const isOrderDetailPage = computed(
+  () =>
+    normalizedPath.value.startsWith('/sales/orders/') ||
+    normalizedPath.value.startsWith('/sales/detail/')
+);
+const isStatsPage = computed(() => normalizedPath.value === '/sales/stats');
+const isSpacesRoot = computed(() => normalizedPath.value === '/sales/spaces');
+const isSpacesPage = computed(
+  () => isSpacesRoot.value || normalizedPath.value.startsWith('/sales/spaces/')
+);
 
-// Derived state for Header Actions
-const isStatsPage = computed(() => route.path.endsWith('/stats'));
-const isListPage = computed(
+// 主选品、搜索、详情、建单、预订单列表均有专属 Editorial 页眉
+const showShellHeader = computed(
   () =>
-    route.path === `/sales/${accessToken.value}` || route.path === `/sales/${accessToken.value}/`
+    !isCatalogPage.value &&
+    !isSearchPage.value &&
+    !isProductDetailPage.value &&
+    !isCreatePage.value &&
+    !isOrdersListPage.value
 );
-const isSpacesPage = computed(() => route.path.startsWith(`/sales/${accessToken.value}/spaces`));
-const isOrderTab = computed(
+
+const isFlushPage = computed(() => isProductDetailPage.value);
+const isEditorialMobilePage = computed(
   () =>
-    !isSpacesPage.value &&
-    (isListPage.value ||
-      route.path.includes('/create') ||
-      route.path.includes('/detail') ||
-      isStatsPage.value)
+    isCatalogPage.value ||
+    isSearchPage.value ||
+    isProductDetailPage.value ||
+    isCreatePage.value ||
+    isOrdersListPage.value
 );
+const { isScrolled: shellScrolled } = useSalesScrollChrome({ stuckThreshold: 8 });
+
+const showBottomNav = computed(
+  () => !isProductDetailPage.value && !isCreatePage.value
+);
+const shellBottomSpace = computed(() => {
+  if (isProductDetailPage.value || isCreatePage.value) return 'action';
+  return showBottomNav.value ? 'nav' : 'none';
+});
 
 const pageTitle = computed(() => {
-  if (isListPage.value) return t('order.portal.myOrders');
-  if (route.path.includes('/create')) return t('order.portal.newOrder');
-  if (route.path.includes('/detail')) return t('order.detail.title');
-  if (route.path.includes('/stats')) return t('salesStats.title');
+  if (isCatalogPage.value) return t('sales.nav.catalog', '选品');
+  if (isSearchPage.value) return t('sales.nav.search', '筛选');
+  if (isProductDetailPage.value) return t('sales.detail.pageTitle', '商品详情');
+  if (isOrdersListPage.value) return t('sales.orders.title', '我的预订单');
+  if (isCreatePage.value) return t('sales.preorder.title', '创建销售预订单');
+  if (isOrderDetailPage.value) return t('order.detail.title');
+  if (isStatsPage.value) return t('salesStats.title');
   if (isSpacesPage.value) return t('salesSpaces.title');
-  return '';
+  return 'kk-life';
 });
 
 const salesDescription = computed(() => salesperson.value?.name || '');
@@ -243,14 +272,60 @@ const salesOrderEntry = computed(() =>
   salesOrderV2Enabled.value ? resolveSalesOrderEntry() : 'legacy'
 );
 
+// 订单检索与状态过滤共享态
+const { searchQuery } = useSearchState();
+const orderStatusFilter = ref('');
+
+const pendingOrderCount = computed(() => {
+  const pendingFromLoaded = orders.value.filter((item) => item?.status === 'pending').length;
+  return pendingFromLoaded;
+});
+
+const bottomNavItems = computed(() => [
+  {
+    key: 'catalog',
+    to: '/sales',
+    icon: 'building-storefront',
+    label: t('sales.nav.catalog', '选品'),
+    active: isCatalogPage.value,
+  },
+  {
+    key: 'search',
+    to: '/sales/search',
+    icon: 'adjustments-horizontal',
+    label: t('sales.nav.filter', '筛选'),
+    active: isSearchPage.value,
+  },
+  {
+    key: 'orders',
+    to: '/sales/orders',
+    icon: 'shopping-bag',
+    label: t('sales.nav.preorders', '预订单'),
+    active: isOrdersListPage.value || isOrderDetailPage.value || isStatsPage.value,
+    badge: pendingOrderCount.value,
+  },
+  {
+    key: 'spaces',
+    to: '/sales/spaces',
+    icon: 'squares-2x2',
+    label: t('sales.nav.spaces', '空间'),
+    active: isSpacesPage.value,
+  },
+]);
+
 const salesOrderStateMachine = useSalesOrderStateMachine({
   loadOrders: async (payload = {}) => {
-    const { page = 1, append = false, search = searchQuery.value } = payload;
-    await loadSalesOrders(accessToken.value, page, append, search);
+    const {
+      page = 1,
+      append = false,
+      search = searchQuery.value,
+      status = orderStatusFilter.value,
+    } = payload;
+    await loadSalesOrders(page, append, search, status);
     return { ok: true, data: { orders: orders.value } };
   },
   createOrder: async (payload) => {
-    const result = await createSalesOrder(accessToken.value, payload);
+    const result = await createSalesOrder(payload);
     if (result === true) {
       return { ok: true, data: null };
     }
@@ -260,35 +335,86 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
   },
   loadDetail: async ({ id } = {}) => {
     if (!id) return { ok: false, error: t('common.loadFailed') };
-    const data = await getSalesOrder(accessToken.value, id);
+    const data = await getSalesOrder(id);
     return data ? { ok: true, data } : { ok: false, error: t('common.loadFailed') };
   },
   comment: async ({ id, comment } = {}) => {
     if (!id || !comment) return { ok: false, error: t('common.loadFailed') };
-    const ok = await addSalesComment(accessToken.value, id, comment);
+    const ok = await addSalesComment(id, comment);
     return ok ? { ok: true, data: null } : { ok: false, error: t('common.networkError') };
   },
 });
 
-// Auth State
+// Auth State（纯 HttpOnly 双令牌有状态会话）
 const loading = ref(true);
 const isAuthenticated = ref(false);
 const loginError = ref('');
 const salesperson = ref(null);
-const prefillData = ref(null); // Shared state for duplicating order
+const prefillData = ref(null);
 let authRequestId = 0;
 
-// 搜索状态（共享给子组件）
-const { searchQuery } = useSearchState();
+// Notifications Logic
+const showNotifications = ref(false);
+const notificationRef = ref(null);
+onClickOutside(notificationRef, () => (showNotifications.value = false));
 
-// Provide context to child views
+const handleNotificationsKeydown = (e) => {
+  if (e.key !== 'Escape' || !showNotifications.value) return;
+  e.preventDefault();
+  showNotifications.value = false;
+};
+onMounted(() => document.addEventListener('keydown', handleNotificationsKeydown));
+onBeforeUnmount(() => document.removeEventListener('keydown', handleNotificationsKeydown));
+
+const toggleNotifications = () => {
+  showNotifications.value = !showNotifications.value;
+};
+
+const handleNotificationNavigate = async (orderId) => {
+  showNotifications.value = false;
+  navigateSalesWithMotion(router, `/sales/orders/${orderId}`, 'forward');
+};
+
+const handleShellBack = () => {
+  if (isOrderDetailPage.value || isStatsPage.value) {
+    navigateSalesWithMotion(router, '/sales/orders', 'backward');
+    return;
+  }
+  if (isSpacesPage.value && !isSpacesRoot.value) {
+    navigateSalesWithMotion(router, '/sales/spaces', 'backward');
+    return;
+  }
+  navigateSalesWithMotion(router, '/sales', 'backward');
+};
+
+const resetToLoggedOutState = (message = '') => {
+  stopNotificationPolling();
+  setBagScope(null);
+  showNotifications.value = false;
+  isAuthenticated.value = false;
+  salesperson.value = null;
+  loginError.value = message;
+};
+
+const handleLogout = async () => {
+  await logoutSales();
+  resetToLoggedOutState('');
+  router.replace('/sales');
+};
+
+const handleLogoutAll = async () => {
+  await logoutAllSales();
+  resetToLoggedOutState('');
+  router.replace('/sales');
+};
+
+// Provide shared sales context to all child views
 provide('salesContext', {
   orders,
   loading: ordersLoading,
   salesperson,
-  accessToken,
-  loadOrders: (page, append, search = searchQuery.value) =>
-    salesOrderStateMachine.loadOrders({ page, append, search }),
+  loadOrders: (page = 1, append = false, search = searchQuery.value, status = orderStatusFilter.value) =>
+    salesOrderStateMachine.loadOrders({ page, append, search, status }),
   pagination: ordersPagination,
   listTruncated: ordersListTruncated,
   prefillData,
@@ -296,36 +422,22 @@ provide('salesContext', {
     prefillData.value = data;
   },
   searchQuery,
+  orderStatusFilter,
+  pendingOrderCount,
+  notificationUnreadCount,
+  toggleNotifications,
+  bagItemCount,
+  bagTotalQty,
+  bagPulse,
+  openPreorderBag,
+  logout: handleLogout,
+  logoutAll: handleLogoutAll,
+  handleSessionRevoked: () =>
+    resetToLoggedOutState(t('sales.login.sessionExpired', '当前会话已失效，请重新登录')),
   salesOrderMode: salesOrderEntry,
   salesOrderV2Enabled,
   salesOrderStateMachine,
 });
-
-// Notifications Logic
-const showNotifications = ref(false);
-const notificationRef = ref(null);
-onClickOutside(notificationRef, () => (showNotifications.value = false));
-
-// Esc 关闭通知下拉并归还焦点（与 Header.vue 管理端行为一致）
-const handleNotificationsKeydown = (e) => {
-  if (e.key !== 'Escape' || !showNotifications.value) return;
-  e.preventDefault();
-  showNotifications.value = false;
-  const trigger = notificationRef.value?.querySelector?.('button');
-  if (trigger instanceof HTMLElement) trigger.focus();
-};
-onMounted(() => document.addEventListener('keydown', handleNotificationsKeydown));
-onBeforeUnmount(() => document.removeEventListener('keydown', handleNotificationsKeydown));
-const toggleNotifications = () => (showNotifications.value = !showNotifications.value);
-
-const handleNotificationNavigate = async (orderId) => {
-  showNotifications.value = false;
-  router.push(`/sales/${accessToken.value}/detail/${orderId}`);
-};
-
-const openCreateModal = () => {
-  router.push(`/sales/${accessToken.value}/create`);
-};
 
 const handleBoundaryRecover = async () => {
   if (!isAuthenticated.value) {
@@ -335,63 +447,64 @@ const handleBoundaryRecover = async () => {
   await salesOrderStateMachine.retry('loadOrders');
 };
 
-const activateSalesNotificationMode = () => {
-  if (!accessToken.value) return;
-  setSalesMode(accessToken.value);
+const activateSalesNotificationMode = (salespersonId) => {
+  setSalesMode(salespersonId || 'sales-session');
   startNotificationPolling();
 };
 
 // Auth & Init
 const checkAuth = async () => {
   const requestId = ++authRequestId;
-  if (!accessToken.value) {
-    stopNotificationPolling();
-    if (requestId === authRequestId) {
-      loading.value = false;
-    }
-    return;
-  }
-  const data = await checkSalesAuth(accessToken.value);
+  const data = await checkSalesAuth();
   if (requestId !== authRequestId) return;
   if (data) {
     isAuthenticated.value = true;
     salesperson.value = data;
+    setBagScope(data.id);
     await salesOrderStateMachine.loadOrders();
     if (requestId !== authRequestId) return;
-    activateSalesNotificationMode();
+    activateSalesNotificationMode(data.id);
+  } else {
+    isAuthenticated.value = false;
+    salesperson.value = null;
+    setBagScope(null);
+    stopNotificationPolling();
   }
   if (requestId === authRequestId) {
     loading.value = false;
   }
 };
 
-const handleLogin = async (password) => {
+const handleLogin = async (credentials) => {
   const requestId = ++authRequestId;
   loginError.value = '';
-  const result = await loginSales(accessToken.value, password);
+  const username = typeof credentials === 'object' ? credentials.username : '';
+  const password = typeof credentials === 'object' ? credentials.password : String(credentials || '');
+  const turnstileToken = typeof credentials === 'object' ? credentials.turnstileToken : undefined;
+  const result = await loginSales(username, password, turnstileToken);
   if (requestId !== authRequestId) return;
   if (result.success) {
     isAuthenticated.value = true;
     salesperson.value = result.data;
+    setBagScope(result.data?.id || null);
     await salesOrderStateMachine.loadOrders();
     if (requestId !== authRequestId) return;
-    activateSalesNotificationMode();
+    activateSalesNotificationMode(result.data?.id);
+    requestPermission();
   } else {
     loginError.value = result.message;
   }
 };
 
-watch(accessToken, () => {
-  loading.value = true;
-  isAuthenticated.value = false;
-  salesperson.value = null;
-  stopNotificationPolling();
-  checkAuth();
-});
-
 onMounted(async () => {
+  stopSessionExpiredSubscription = onSalesSessionExpired(() => {
+    if (isAuthenticated.value) {
+      resetToLoggedOutState(t('sales.login.sessionExpired', '会话已过期或已在其他设备下线，请重新登录'));
+    }
+  });
+
   stopSalesOrdersRefreshSubscription = subscribeModule('salesOrders', async () => {
-    if (isAuthenticated.value && isListPage.value) {
+    if (isAuthenticated.value) {
       const prevFeedbackIds = new Set(
         orders.value.filter((o) => o.hasNewFeedback).map((o) => o.id)
       );
@@ -400,7 +513,7 @@ onMounted(async () => {
       orders.value.forEach((order) => {
         if (order.hasNewFeedback && !prevFeedbackIds.has(order.id)) {
           showOrderFeedbackNotification(order, () => {
-            router.push(`/sales/${accessToken.value}/detail/${order.id}`);
+            router.push(`/sales/orders/${order.id}`);
           });
         }
       });
@@ -417,5 +530,7 @@ onUnmounted(() => {
   stopNotificationPolling();
   stopSalesOrdersRefreshSubscription?.();
   stopSalesOrdersRefreshSubscription = null;
+  stopSessionExpiredSubscription?.();
+  stopSessionExpiredSubscription = null;
 });
 </script>

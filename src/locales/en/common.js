@@ -41,6 +41,8 @@ export default {
   delete: 'Delete',
   edit: 'Edit',
   add: 'Add',
+  increase: 'Increase',
+  decrease: 'Decrease',
   active: 'Active',
   archived: 'Archived',
   created: 'Created Successfully',

@@ -1,19 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  authFetch: vi.fn(),
+  requestSales: vi.fn(),
 }));
 
-vi.mock('@/composables/useAuth', () => ({
-  useAuth: () => ({
-    authFetch: mocks.authFetch,
+vi.mock('@/composables/useRequestAdapters', () => ({
+  useRequestAdapters: () => ({
+    requestSales: mocks.requestSales,
   }),
 }));
 
 vi.mock('@/utils/constants', () => ({
   API: {
-    SALES_PRODUCTS: (token) => `/api/sales/${token}/products`,
-    SALES_PRODUCT_DETAIL: (token, productId) => `/api/sales/${token}/products/${productId}`,
+    SALES_PRODUCTS: '/api/sales/products',
+    SALES_PRODUCT_DETAIL: (productId) => `/api/sales/products/${productId}`,
   },
 }));
 
@@ -25,12 +25,13 @@ describe('useSalesProducts', () => {
   });
 
   it('keeps state isolated between independent consumers', async () => {
-    mocks.authFetch
+    mocks.requestSales
       .mockResolvedValueOnce({
         json: vi.fn().mockResolvedValue({
           success: true,
           data: [{ id: 'prod-a' }],
           pagination: { total: 1, page: 1, limit: 12 },
+          filters: { brands: ['BrandA'], categories: ['CatA'], series: ['SerA'] },
         }),
       })
       .mockResolvedValueOnce({
@@ -49,12 +50,17 @@ describe('useSalesProducts', () => {
     expect(first.error).not.toBe(second.error);
     expect(first.meta).not.toBe(second.meta);
 
-    await first.loadSalesProducts('token-a', { search: 'desk' });
+    await first.loadSalesProducts({ search: 'desk', brands: ['BrandA'], includeFilters: true });
 
     expect(first.products.value).toEqual([{ id: 'prod-a' }]);
+    expect(first.filterOptions.value).toEqual({
+      brands: ['BrandA'],
+      categories: ['CatA'],
+      series: ['SerA'],
+    });
     expect(second.products.value).toEqual([]);
 
-    await second.loadSalesProducts('token-b', { search: 'chair' });
+    await second.loadSalesProducts({ search: 'chair' });
 
     expect(first.products.value).toEqual([{ id: 'prod-a' }]);
     expect(second.products.value).toEqual([{ id: 'prod-b' }]);
@@ -63,7 +69,7 @@ describe('useSalesProducts', () => {
   it('keeps only the latest search result when requests resolve out of order', async () => {
     let resolveFirst;
     let resolveSecond;
-    mocks.authFetch
+    mocks.requestSales
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -78,8 +84,8 @@ describe('useSalesProducts', () => {
       );
 
     const salesProducts = useSalesProducts();
-    const firstPending = salesProducts.loadSalesProducts('token-a', { search: 'desk' });
-    const secondPending = salesProducts.loadSalesProducts('token-a', { search: 'chair' });
+    const firstPending = salesProducts.loadSalesProducts({ search: 'desk' });
+    const secondPending = salesProducts.loadSalesProducts({ search: 'chair' });
 
     resolveSecond({
       json: vi.fn().mockResolvedValue({

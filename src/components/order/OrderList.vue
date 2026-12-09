@@ -99,7 +99,24 @@
                 {{ order.productName || t('order.form.productName') }}
               </h4>
 
-              <div class="flex items-end justify-between">
+              <!-- 多款/预订数量与实时现货摘要条 -->
+              <div class="mt-1 flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px]">
+                <span
+                  class="sales-editorial-mono inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-medium"
+                  style="background-color: var(--sales-gold-soft); color: var(--sales-gold-deep)"
+                >
+                  {{ formatOrderPreorderBadge(order) }}
+                </span>
+                <span
+                  v-if="formatOrderPreviewSubline(order)"
+                  class="min-w-0 truncate text-(--text-secondary)"
+                  :title="formatOrderPreviewSubline(order)"
+                >
+                  {{ formatOrderPreviewSubline(order) }}
+                </span>
+              </div>
+
+              <div class="mt-1 flex items-end justify-between">
                 <div
                   class="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-(--text-secondary)"
                 >
@@ -152,11 +169,8 @@ import AppImage from '@/components/ui/AppImage.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 
 // 常量：每个订单项的高度 (包含 margin)
-// Card Height (20*4 + 1.5*2) + Padding (12*2) = 80 + 24 = 104px content height
-// Border (2px) = 106px
-// Margin Bottom (12px) = 118px
-// Adjusting to fit strictly: let's use 108px content + 12px margin = 120px
-const ITEM_HEIGHT = 120; // Re-calibrated
+// Card Height (134px) + Margin Bottom (12px) = 146px（容纳多款商品摘要与预订/现货标签，不裁切）
+const ITEM_HEIGHT = 146;
 const BUFFER_SIZE = 5; // 上下各多渲染 5 个项目
 
 const props = defineProps({
@@ -170,6 +184,50 @@ const props = defineProps({
 defineEmits(['refresh', 'view']);
 
 const { t } = useI18n();
+
+const formatOrderPreorderBadge = (order) => {
+  const lineCount = Number(order?.lineCount || 1);
+  const totalQty = Number(order?.totalQuantity || order?.quantity || 1);
+  if (lineCount > 1) {
+    return t('sales.orders.multiLineBadge', { count: lineCount, total: totalQty });
+  }
+  return t('sales.orders.singleQtyBadge', { total: totalQty });
+};
+
+const formatOrderPreviewSubline = (order) => {
+  const previews = Array.isArray(order?.linePreviews) ? order.linePreviews : [];
+  if (previews.length > 1) {
+    const snippets = previews.slice(0, 2).map((line) => {
+      const label = line.spec ? `${line.name}(${line.spec})` : line.name;
+      return `${label} ×${line.quantity}`;
+    });
+    return snippets.join(' · ');
+  }
+  if (previews.length === 1) {
+    const [first] = previews;
+    const parts = [];
+    if (first.spec) parts.push(first.spec);
+    else if (first.sku) parts.push(first.sku);
+    if (first.stockSnapshot !== null && first.stockSnapshot !== undefined) {
+      parts.push(
+        first.stockSnapshot > 0
+          ? t('sales.orders.snapshotStockTag', { count: first.stockSnapshot })
+          : t('sales.orders.zeroStockPreorderTag', '无现货预订')
+      );
+    } else if (
+      first.currentAvailableStock !== null &&
+      first.currentAvailableStock !== undefined
+    ) {
+      parts.push(
+        first.currentAvailableStock > 0
+          ? t('sales.preorder.currentStockCount', { count: first.currentAvailableStock })
+          : t('sales.preorder.currentStockZero', '当前无现货（0 件）')
+      );
+    }
+    return parts.join(' · ');
+  }
+  return order?.sku || '';
+};
 
 // 虚拟滚动状态
 const containerRef = ref(null);

@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('vue-router', () => ({
   useRoute: () => ({
     params: {
-      token: 'sales-token-a',
       id: 'space-1',
     },
   }),
@@ -49,7 +48,7 @@ describe('SalesSpaceDetailView contract', () => {
       global: {
         provide: {
           salesContext: {
-            accessToken: ref('sales-token-a'),
+            salesperson: ref({ id: 'sp-1', name: 'Alice' }),
           },
         },
       },
@@ -57,9 +56,7 @@ describe('SalesSpaceDetailView contract', () => {
 
     await flushPromises();
 
-    expect(mocks.requestSales).toHaveBeenCalledWith('/api/sales/sales-token-a/spaces/space-1', {
-      token: 'sales-token-a',
-    });
+    expect(mocks.requestSales).toHaveBeenCalledWith('/api/sales/spaces/space-1');
   });
 
   it('renders document spaces through a dedicated document template', async () => {
@@ -82,7 +79,7 @@ describe('SalesSpaceDetailView contract', () => {
       global: {
         provide: {
           salesContext: {
-            accessToken: ref('sales-token-a'),
+            salesperson: ref({ id: 'sp-1', name: 'Alice' }),
           },
         },
         stubs: {

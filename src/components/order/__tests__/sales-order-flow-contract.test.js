@@ -11,8 +11,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mocks.push }),
-  useRoute: () => ({ params: { token: 'sales-token' } }),
+  useRouter: () => ({ push: mocks.push, back: vi.fn() }),
+  useRoute: () => ({ params: {}, query: {} }),
 }));
 
 vi.mock('@/composables/useOrders', () => ({
@@ -74,9 +74,9 @@ describe('sales order flow contract', () => {
     mocks.createSalesOrder.mockResolvedValue(true);
   });
 
-  it('uses in_stock_only policy in sales order entry', () => {
+  it('uses allow_out_of_stock policy in sales order entry so out-of-stock active variants can be pre-ordered', () => {
     const wrapper = mountView();
-    expect(wrapper.get('[data-testid="variant-policy"]').text()).toBe('in_stock_only');
+    expect(wrapper.get('[data-testid="variant-policy"]').text()).toBe('allow_out_of_stock');
   });
 
   it('keeps create payload structure for bound/unbound product modes', async () => {
@@ -87,7 +87,6 @@ describe('sales order flow contract', () => {
 
     expect(mocks.createSalesOrder).toHaveBeenNthCalledWith(
       1,
-      'sales-token',
       expect.objectContaining({
         name: 'Bound',
         quantity: 1,
@@ -95,13 +94,14 @@ describe('sales order flow contract', () => {
         variantId: 'v-200',
         fileIds: ['f-1'],
       }),
-      expect.any(Function)
+      expect.any(Function),
+      expect.any(String)
     );
 
     await wrapper.get('[data-testid="unbind-product"]').trigger('click');
     await wrapper.get('[data-testid="submit-unbound"]').trigger('click');
 
-    const secondPayload = mocks.createSalesOrder.mock.calls[1][1];
+    const secondPayload = mocks.createSalesOrder.mock.calls[1][0];
     expect(secondPayload).toEqual({
       name: 'Unbound',
       quantity: 1,

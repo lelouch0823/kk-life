@@ -1,10 +1,68 @@
 import { request } from '@/utils/http-core';
 import { useAuth } from '@/composables/useAuth';
+import { API } from '@/utils/constants';
 
 export interface RequestAdapterOptions extends Omit<RequestInit, 'headers'> {
   headers?: HeadersInit;
   timeout?: number;
   token?: string;
+  skipRefresh?: boolean;
+}
+
+const AUTH_NO_REFRESH_PATHS = [
+  API.SALES_LOGIN,
+  API.SALES_REFRESH,
+  API.SALES_LOGOUT,
+  '/api/sales/login',
+  '/api/sales/wechat-login',
+];
+
+let inflightSalesRefresh: Promise<boolean> | null = null;
+const salesSessionExpiredListeners = new Set<() => void>();
+
+export function onSalesSessionExpired(listener: () => void): () => void {
+  salesSessionExpiredListeners.add(listener);
+  return () => {
+    salesSessionExpiredListeners.delete(listener);
+  };
+}
+
+function notifySalesSessionExpired() {
+  for (const listener of salesSessionExpiredListeners) {
+    try {
+      listener();
+    } catch {
+      /* 单个监听器异常不影响广播 */
+    }
+  }
+}
+
+function shouldSkipRefreshForUrl(url: string): boolean {
+  return AUTH_NO_REFRESH_PATHS.some((path) => url.startsWith(path));
+}
+
+async function runSingleFlightSalesRefresh(): Promise<boolean> {
+  if (inflightSalesRefresh) {
+    return inflightSalesRefresh;
+  }
+
+  inflightSalesRefresh = (async () => {
+    try {
+      const response = await request(API.SALES_REFRESH, {
+        method: 'POST',
+        credentials: 'include',
+        headers: new Headers({ 'X-Requested-With': 'XMLHttpRequest' }),
+      });
+      const payload = await response.json().catch(() => null);
+      return Boolean(response.ok && payload?.success);
+    } catch {
+      return false;
+    } finally {
+      inflightSalesRefresh = null;
+    }
+  })();
+
+  return inflightSalesRefresh;
 }
 
 export function useRequestAdapters() {
@@ -15,7 +73,7 @@ export function useRequestAdapters() {
    * 共享 401 状态清空、全局会话清理、logout 联动中止与 Headers 实例安全合并。
    */
   const requestAuth = (url: string, options: RequestAdapterOptions = {}) => {
-    const { token: _unusedToken, ...rest } = options;
+    const { token: _unusedToken, skipRefresh: _unusedSkip, ...rest } = options;
     return authFetch(url, rest);
   };
 
@@ -23,24 +81,48 @@ export function useRequestAdapters() {
    * 公开接口请求适配器：不注入认证凭据，享有 http-core 默认超时保护
    */
   const requestPublic = (url: string, options: RequestAdapterOptions = {}) => {
-    const { token: _unusedToken, ...rest } = options;
+    const { token: _unusedToken, skipRefresh: _unusedSkip, ...rest } = options;
     return request(url, rest);
   };
 
   /**
-   * 销售端请求适配器：不耦合管理员 401 清理，使用 Headers 安全合并请求头
+   * 销售端有状态会话请求适配器：
+   * - 默认携带 HttpOnly Cookie（credentials: 'include'），不耦合管理员 401 清理；
+   * - 遇到 401 时触发单飞透明 Refresh Token 轮换并无感重试一次；
+   * - 刷新失败时广播会话失效事件，引导前端回退登录页。
    */
-  const requestSales = (url: string, options: RequestAdapterOptions = {}) => {
-    const { token = '', headers: inputHeaders, ...rest } = options;
-    const headers = new Headers(inputHeaders);
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
+  const requestSales = async (url: string, options: RequestAdapterOptions = {}) => {
+    const { token = '', headers: inputHeaders, skipRefresh = false, ...rest } = options;
 
-    return request(url, {
-      ...rest,
-      headers,
-    });
+    const buildInit = () => {
+      const headers = new Headers(inputHeaders);
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+      return {
+        credentials: 'include' as RequestCredentials,
+        ...rest,
+        headers,
+      };
+    };
+
+    try {
+      return await request(url, buildInit());
+    } catch (error: unknown) {
+      const status =
+        typeof error === 'object' && error !== null && 'status' in error
+          ? Number((error as { status?: unknown }).status) || 0
+          : 0;
+
+      if (status === 401 && !skipRefresh && !shouldSkipRefreshForUrl(url)) {
+        const refreshed = await runSingleFlightSalesRefresh();
+        if (refreshed) {
+          return await request(url, buildInit());
+        }
+        notifySalesSessionExpired();
+      }
+      throw error;
+    }
   };
 
   return {

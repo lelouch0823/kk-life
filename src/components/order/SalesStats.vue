@@ -95,20 +95,14 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed, watch } from 'vue';
+import { ref, onMounted, computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
-import { request } from '@/utils/http-core';
+import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import AppButton from '@/components/ui/AppButton.vue';
 
-const props = defineProps({
-  token: {
-    type: String,
-    required: true,
-  },
-});
-
 const { t } = useI18n();
+const { requestSales } = useRequestAdapters();
 const loading = ref(true);
 const error = ref('');
 const stats = ref({
@@ -134,15 +128,11 @@ const isEmptyStats = computed(
 
 const loadStats = async () => {
   const requestId = ++statsRequestId;
-  if (!props.token) {
-    loading.value = false;
-    return false;
-  }
 
   loading.value = true;
   error.value = '';
   try {
-    const res = await request(API.SALES_STATS(props.token), {
+    const res = await requestSales(API.SALES_STATS, {
       credentials: 'include',
     });
     const result = await res.json();
@@ -166,12 +156,4 @@ const loadStats = async () => {
 };
 
 onMounted(loadStats);
-
-// 监听 token 变化重新加载
-watch(
-  () => props.token,
-  (newToken) => {
-    if (newToken) loadStats();
-  }
-);
 </script>

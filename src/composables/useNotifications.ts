@@ -1,6 +1,7 @@
 import { ref, onScopeDispose, getCurrentScope } from 'vue';
 import { API } from '@/utils/constants';
 import { useAuth } from '@/composables/useAuth';
+import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
@@ -48,9 +49,9 @@ let notificationRequestId = 0;
 /** 轮询失败退避封顶（5 分钟） */
 const POLL_BACKOFF_MAX_MS = 5 * 60 * 1000;
 
-// 模式和 token 配置
+// 模式配置（销售端已切换为无 URL Token 的有状态会话）
 let currentMode: 'admin' | 'sales' = 'admin';
-let salesToken: string | null = null;
+let salesScopeKey: string | null = null;
 
 /**
  * 重置全局通知状态并停止轮询（供登出 / 401 会话清理调用）
@@ -80,6 +81,7 @@ registerSessionCleanup(resetNotificationsState);
  */
 export function useNotifications() {
   const { authFetch } = useAuth();
+  const { requestSales } = useRequestAdapters();
   const { publishRefresh } = useAppRefreshBus();
   const { t } = useI18n();
   const { addToast } = useToast();
@@ -96,15 +98,16 @@ export function useNotifications() {
 
   /**
    * 设置销售端模式
-   * @param token - 销售端访问 token
+   * @param scopeKey - 可选会话/销售员标识，用于在切换账号时重置通知状态
    */
-  const setSalesMode = (token: string): void => {
-    if (currentMode !== 'sales' || salesToken !== token) {
+  const setSalesMode = (scopeKey: string = 'sales-session'): void => {
+    const normalizedScope = String(scopeKey || 'sales-session');
+    if (currentMode !== 'sales' || salesScopeKey !== normalizedScope) {
       stopActivePolling();
     }
     notificationRequestId += 1;
     currentMode = 'sales';
-    salesToken = token;
+    salesScopeKey = normalizedScope;
     // 重置状态
     notifications.value = [];
     unreadCount.value = 0;
@@ -117,12 +120,12 @@ export function useNotifications() {
    * 设置管理端模式
    */
   const setAdminMode = (): void => {
-    if (currentMode !== 'admin' || salesToken !== null) {
+    if (currentMode !== 'admin' || salesScopeKey !== null) {
       stopActivePolling();
     }
     notificationRequestId += 1;
     currentMode = 'admin';
-    salesToken = null;
+    salesScopeKey = null;
     notifications.value = [];
     unreadCount.value = 0;
     initialized.value = false;
@@ -134,8 +137,8 @@ export function useNotifications() {
    * 获取当前模式的 API 端点
    */
   const getApiUrl = (): string => {
-    if (currentMode === 'sales' && salesToken) {
-      return API.SALES_NOTIFICATIONS(salesToken);
+    if (currentMode === 'sales') {
+      return API.SALES_NOTIFICATIONS;
     }
     return API.NOTIFICATIONS;
   };
@@ -144,10 +147,17 @@ export function useNotifications() {
    * 获取已读 API 端点
    */
   const getReadApiUrl = (id: string): string => {
-    if (currentMode === 'sales' && salesToken) {
-      return API.SALES_NOTIFICATIONS_READ(salesToken, id);
+    if (currentMode === 'sales') {
+      return API.SALES_NOTIFICATIONS_READ(id);
     }
     return API.NOTIFICATIONS_READ(id);
+  };
+
+  const fetchByMode = (url: string, options: RequestInit = {}) => {
+    if (currentMode === 'sales') {
+      return requestSales(url, options);
+    }
+    return authFetch(url, options);
   };
 
   const fetchNotifications = async (): Promise<boolean> => {
@@ -155,7 +165,7 @@ export function useNotifications() {
     const mode = currentMode;
     loading.value = true;
     try {
-      const res = await authFetch(getApiUrl());
+      const res = await fetchByMode(getApiUrl());
       const result: NotificationsApiResponse = await res.json();
       if (requestId !== notificationRequestId) {
         return false;
@@ -215,7 +225,7 @@ export function useNotifications() {
       unreadCount.value = Math.max(0, unreadCount.value - 1);
 
       try {
-        await authFetch(getReadApiUrl(id), { method: 'POST' });
+        await fetchByMode(getReadApiUrl(id), { method: 'POST' });
       } catch (e: unknown) {
         // 失败回滚乐观状态：否则 UI 显示已读而服务端仍是未读，用户会漏处理
         item.is_read = 0;
@@ -239,7 +249,7 @@ export function useNotifications() {
     unreadCount.value = 0;
 
     try {
-      await authFetch(getReadApiUrl('all'), { method: 'POST' });
+      await fetchByMode(getReadApiUrl('all'), { method: 'POST' });
     } catch (e: unknown) {
       // 失败回滚乐观状态
       for (const item of previouslyUnread) {

@@ -512,19 +512,22 @@ export function useOrders() {
   };
 
   /**
-   * 销售端: 验证并获取销售员信息
+   * 销售端: 验证并获取销售员信息（有状态双令牌 Cookie 鉴权）
    */
-  const checkSalesAuth = async (token: string): Promise<unknown> => {
-    if (!token) return null;
-    const result = await salesOrderApi.auth(token);
+  const checkSalesAuth = async (): Promise<unknown> => {
+    const result = await salesOrderApi.auth();
     return result.ok ? result.data : null;
   };
 
   /**
-   * 销售端: 登录
+   * 销售端: 账号密码登录（双 HttpOnly Cookie）
    */
-  const loginSales = async (token: string, password: string): Promise<{ success: boolean; data?: unknown; message?: string }> => {
-    const result = await salesOrderApi.login(token, password);
+  const loginSales = async (
+    username: string,
+    password: string,
+    turnstileToken?: string
+  ): Promise<{ success: boolean; data?: unknown; message?: string }> => {
+    const result = await salesOrderApi.login(username, password, turnstileToken);
     if (result.ok) {
       return { success: true, data: result.data };
     }
@@ -535,10 +538,53 @@ export function useOrders() {
   };
 
   /**
-   * 销售端: 加载订单列表
+   * 销售端: 退出当前设备会话
    */
-  const loadSalesOrders = async (token: string, page: number = 1, append: boolean = false, search: string = ''): Promise<boolean> => {
-    if (!token) return false;
+  const logoutSales = async (): Promise<boolean> => {
+    const result = await salesOrderApi.logout();
+    salesResource.items.value = [];
+    return result.ok;
+  };
+
+  /**
+   * 销售端: 一键下线全部设备
+   */
+  const logoutAllSales = async (): Promise<boolean> => {
+    const result = await salesOrderApi.logoutAll();
+    salesResource.items.value = [];
+    return result.ok;
+  };
+
+  /**
+   * 销售端: 获取活跃设备列表
+   */
+  const listSalesSessions = async (): Promise<unknown[]> => {
+    const result = await salesOrderApi.sessions();
+    return result.ok && Array.isArray(result.data) ? result.data : [];
+  };
+
+  /**
+   * 销售端: 远程下线指定设备
+   */
+  const revokeSalesSession = async (sid: string): Promise<{ ok: boolean; revokedSelf?: boolean }> => {
+    const result = await salesOrderApi.revokeSession(sid);
+    if (result.ok) {
+      const data = result.data as { revokedSelf?: boolean } | null;
+      return { ok: true, revokedSelf: Boolean(data?.revokedSelf) };
+    }
+    addToast({ message: result.error || t('common.networkError'), type: 'error' });
+    return { ok: false };
+  };
+
+  /**
+   * 销售端: 加载订单列表（支持状态筛选与搜索）
+   */
+  const loadSalesOrders = async (
+    page: number = 1,
+    append: boolean = false,
+    search: string = '',
+    status: string = ''
+  ): Promise<boolean> => {
     const requestId = ++salesListRequestId;
     if (!append) {
       salesResource.loading.value = true;
@@ -548,10 +594,11 @@ export function useOrders() {
 
     const MAX_ITEMS = 100; // 限制列表最大长度，防止 OOM
 
-    const result = await salesOrderApi.list(token, {
+    const result = await salesOrderApi.list({
       page,
       limit: SALES_ORDER_PAGE_SIZE,
       search,
+      status,
     });
     if (requestId !== salesListRequestId) {
       return false;
@@ -588,8 +635,8 @@ export function useOrders() {
   /**
    * 销售端: 获取详情并标记为已读
    */
-  const getSalesOrder = async (token: string, id: string): Promise<OrderDetail | null> => {
-    const result = await salesOrderApi.detail(token, id);
+  const getSalesOrder = async (id: string): Promise<OrderDetail | null> => {
+    const result = await salesOrderApi.detail(id);
     if (result.ok) {
       return result.data as OrderDetail;
     }
@@ -598,18 +645,21 @@ export function useOrders() {
   };
 
   /**
-   * 销售端: 创建订单 (先创建订单，再上传图片)
-   * @param token - 销售访问令牌
+   * 销售端: 创建订单
    * @param data - 订单数据
    * @param onProgress - 进度回调 (step, current, total)
+   * @param idempotencyKey - 可选幂等键（重试复用）
    */
-  const createSalesOrder = async (token: string, data: Record<string, unknown>, onProgress: (step: string, current: number, total: number) => void = () => {}): Promise<CreateOrderResult> => {
-    // OrderForm 已在提交前通过 ImageUploader 完成上传，直接使用 fileIds
+  const createSalesOrder = async (
+    data: Record<string, unknown>,
+    onProgress: (step: string, current: number, total: number) => void = () => {},
+    idempotencyKey?: string
+  ): Promise<CreateOrderResult> => {
     const { fileIds = [], ...orderData } = data;
     const payload = { ...orderData, fileIds };
 
     onProgress('creating', 0, 0);
-    const result = await salesOrderApi.create(token, payload as Record<string, unknown>);
+    const result = await salesOrderApi.create(payload as Record<string, unknown>, idempotencyKey);
 
     if (!result.ok) {
       const message = result.error || t('common.networkError');
@@ -632,10 +682,23 @@ export function useOrders() {
   /**
    * 销售端: 提交留言
    */
-  const addSalesComment = async (token: string, id: string, comment: string): Promise<boolean> => {
-    const result = await salesOrderApi.comment(token, id, comment);
+  const addSalesComment = async (id: string, comment: string): Promise<boolean> => {
+    const result = await salesOrderApi.comment(id, comment);
     if (result.ok) {
-      addToast({ message: t('common.saved') || 'Saved', type: 'success' });
+      addToast({ message: t('common.saved', 'Saved'), type: 'success' });
+      return true;
+    }
+    addToast({ message: result.error || t('common.networkError'), type: 'error' });
+    return false;
+  };
+
+  /**
+   * 销售端: 作废待审核订单
+   */
+  const voidSalesOrder = async (id: string): Promise<boolean> => {
+    const result = await salesOrderApi.voidOrder(id);
+    if (result.ok) {
+      addToast({ message: t('sales.orders.voidSuccess', '订单已作废'), type: 'success' });
       return true;
     }
     addToast({ message: result.error || t('common.networkError'), type: 'error' });
@@ -712,9 +775,14 @@ export function useOrders() {
     // 销售端方法
     checkSalesAuth,
     loginSales,
+    logoutSales,
+    logoutAllSales,
+    listSalesSessions,
+    revokeSalesSession,
     loadSalesOrders,
     getSalesOrder,
     createSalesOrder,
+    voidSalesOrder,
     addSalesComment,
   };
 }

@@ -181,8 +181,7 @@ const placeholderText = computed(() => {
 const handleSearch = async (query) => {
   const contextKey = currentContextKey.value;
   if (isSalesMode.value) {
-    if (!props.token) return;
-    await loadSalesProducts(props.token, { search: query, page: 1, limit: 12 });
+    await loadSalesProducts({ search: query, page: 1, limit: 12 });
   } else {
     const params = { search: query, limit: 10, page: 1 };
     if (props.statusFilter) params.status = props.statusFilter;
@@ -214,8 +213,8 @@ const handleInput = () => {
 };
 
 const retryLoad = async () => {
-  if (isSalesMode.value && props.token) {
-    const result = await retryLoadSalesProducts(props.token);
+  if (isSalesMode.value) {
+    const result = await retryLoadSalesProducts();
     if (!result.ok) {
       emit('load-error', result.error || t('common.loadFailed'));
     }

@@ -161,6 +161,7 @@
         v-if="showEditModal"
         :order="order"
         :mode="'sales'"
+        variant-select-policy="allow_out_of_stock"
         :submitting="submitting"
         @close="showEditModal = false"
         @submit="handleUpdate"
@@ -202,7 +203,6 @@ import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API } from '@/utils/constants';
-import { useSalesToken } from '@/composables/useSalesToken';
 import { useLightbox } from '@/composables/useLightbox';
 import { formatTimelineTime as formatTime } from '@/utils/formatters';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -280,19 +280,16 @@ const printViewRef = ref(null);
 const commentInputRef = ref(null);
 const markReadError = ref('');
 
-const { token: salesToken } = useSalesToken();
-
 // 确认弹窗状态
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 
 // 清除红点
 const markAsRead = async () => {
-  if (props.mode !== 'sales' || !props.order.hasNewFeedback || !salesToken.value) return;
+  if (props.mode !== 'sales' || !props.order.hasNewFeedback || !props.order?.id) return;
 
   try {
-    const response = await requestSales(API.SALES_ORDER_READ(salesToken.value, props.order.id), {
+    const response = await requestSales(API.SALES_ORDER_READ(props.order.id), {
       method: 'PATCH',
-      token: salesToken.value,
     });
     if (!response.ok) {
       markReadError.value = t('common.loadFailed');
@@ -406,11 +403,10 @@ const handleVoid = () => {
 };
 
 const executeVoid = async () => {
-  if (!salesToken.value) return;
+  if (!props.order?.id) return;
 
-  const res = await requestSales(API.SALES_ORDER_DETAIL(salesToken.value, props.order.id), {
+  const res = await requestSales(API.SALES_ORDER_DETAIL(props.order.id), {
     method: 'DELETE',
-    token: salesToken.value,
   });
   const result = await res.json();
 
@@ -424,7 +420,7 @@ const executeVoid = async () => {
 
 // 更新订单
 const handleUpdate = async (payload) => {
-  if (!salesToken.value) return;
+  if (!props.order?.id) return;
 
   const { updates, fileIds, reason, productId, variantId } = payload;
 
@@ -442,11 +438,10 @@ const handleUpdate = async (payload) => {
       requestBody.variantId = variantId;
     }
 
-    const res = await requestSales(API.SALES_ORDER_DETAIL(salesToken.value, props.order.id), {
+    const res = await requestSales(API.SALES_ORDER_DETAIL(props.order.id), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody),
-      token: salesToken.value,
     });
     const result = await res.json();
 

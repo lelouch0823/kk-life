@@ -11,7 +11,12 @@
     </div>
 
     <div v-else-if="error" class="flex min-h-[50vh] items-center justify-center px-4">
-      <EmptyState icon="search" :title="t('spacePublic.cannotLoad')" :description="error" />
+      <AsyncStatePanel
+        state="error"
+        :title="t('spacePublic.cannotLoad')"
+        :description="error"
+        @retry="loadSpaceDetail"
+      />
     </div>
 
     <component
@@ -24,14 +29,14 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API } from '@/utils/constants';
 import { normalizeSalesSpace } from '@/utils/sales-space';
 import Skeleton from '@/components/ui/Skeleton.vue';
-import EmptyState from '@/components/ui/EmptyState.vue';
+import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 
 const SpaceMasonry = defineAsyncComponent(() => import('@/components/space/SpaceMasonry.vue'));
 const SpaceProductDetail = defineAsyncComponent(
@@ -45,20 +50,15 @@ const SpaceDocument = defineAsyncComponent(() => import('@/components/space/Spac
 const { t } = useI18n();
 const { requestSales } = useRequestAdapters();
 const route = useRoute();
-const salesContext = inject('salesContext', null);
 
 const loading = ref(true);
 const error = ref('');
 const space = ref(null);
 let detailRequestId = 0;
 
-const currentToken = computed(
-  () => salesContext?.accessToken?.value || String(route.params.token || '')
-);
 const currentSpaceId = computed(() => String(route.params.id || ''));
-const isActiveDetailRequest = (requestId, requestToken, requestSpaceId) =>
+const isActiveDetailRequest = (requestId, requestSpaceId) =>
   requestId === detailRequestId &&
-  currentToken.value === requestToken &&
   currentSpaceId.value === requestSpaceId;
 
 const spaceComponentKey = computed(() => {
@@ -87,14 +87,13 @@ const spaceComponent = computed(() => {
   }
 });
 
-const getSubspaceHref = (subspace) => `/sales/${currentToken.value}/spaces/${subspace.id}`;
+const getSubspaceHref = (subspace) => `/sales/spaces/${subspace.id}`;
 
 const loadSpaceDetail = async () => {
-  const requestToken = currentToken.value;
   const requestSpaceId = currentSpaceId.value;
   const requestId = ++detailRequestId;
 
-  if (!requestToken || !requestSpaceId) {
+  if (!requestSpaceId) {
     error.value = t('spacePublic.invalidLink');
     loading.value = false;
     space.value = null;
@@ -105,11 +104,9 @@ const loadSpaceDetail = async () => {
   error.value = '';
 
   try {
-    const response = await requestSales(API.SALES_SPACE_DETAIL(requestToken, requestSpaceId), {
-      token: requestToken,
-    });
+    const response = await requestSales(API.SALES_SPACE_DETAIL(requestSpaceId));
     const result = await response.json();
-    if (!isActiveDetailRequest(requestId, requestToken, requestSpaceId)) return false;
+    if (!isActiveDetailRequest(requestId, requestSpaceId)) return false;
 
     if (result.success && result.data) {
       space.value = normalizeSalesSpace(result.data);
@@ -119,11 +116,11 @@ const loadSpaceDetail = async () => {
     space.value = null;
     error.value = result.error || result.message || t('spacePublic.loadFailed');
   } catch (_error) {
-    if (!isActiveDetailRequest(requestId, requestToken, requestSpaceId)) return false;
+    if (!isActiveDetailRequest(requestId, requestSpaceId)) return false;
     space.value = null;
     error.value = t('common.networkErrorRetry');
   } finally {
-    if (isActiveDetailRequest(requestId, requestToken, requestSpaceId)) {
+    if (isActiveDetailRequest(requestId, requestSpaceId)) {
       loading.value = false;
     }
   }
@@ -132,7 +129,7 @@ const loadSpaceDetail = async () => {
 };
 
 watch(
-  [currentToken, currentSpaceId],
+  currentSpaceId,
   () => {
     loadSpaceDetail();
   },

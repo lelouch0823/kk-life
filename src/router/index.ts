@@ -48,12 +48,30 @@ const routes: RouteRecordRaw[] = [
         meta: { titleKey: 'router.space_share' },
     },
     {
-        path: '/sales/:token',
-        component: Sales, // Sales.vue acts as layout
+        path: '/sales',
+        component: Sales, // Sales.vue acts as Editorial Ivory mobile sales layout
         meta: { titleKey: 'router.sales_portal' },
         children: [
             {
                 path: '',
+                name: 'SalesCatalog',
+                component: () => import('@/views/sales/SalesCatalogView.vue'),
+                meta: { titleKey: 'sales.nav.catalog' },
+            },
+            {
+                path: 'search',
+                name: 'SalesSearch',
+                component: () => import('@/views/sales/SalesSearchView.vue'),
+                meta: { titleKey: 'sales.nav.search' },
+            },
+            {
+                path: 'products/:id',
+                name: 'SalesProductDetail',
+                component: () => import('@/views/sales/SalesProductDetailView.vue'),
+                meta: { titleKey: 'sales.detail.pageTitle' },
+            },
+            {
+                path: 'orders',
                 name: 'SalesList',
                 component: () => import('@/views/sales/SalesListView.vue'),
                 meta: { titleKey: 'router.order_list' },
@@ -65,7 +83,8 @@ const routes: RouteRecordRaw[] = [
                 meta: { titleKey: 'router.new_order' },
             },
             {
-                path: 'detail/:id',
+                path: 'orders/:id',
+                alias: 'detail/:id',
                 name: 'SalesDetail',
                 component: () => import('@/views/sales/SalesDetailView.vue'),
                 meta: { titleKey: 'router.order_detail' },

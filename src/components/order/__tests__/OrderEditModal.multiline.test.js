@@ -286,19 +286,19 @@ describe('OrderEditModal multiline editing', () => {
     expect(wrapper.find('[data-testid="binding-section"]').exists()).toBe(false);
   });
 
-  it('passes sales mode and sales token through to product binding section', () => {
+  it('passes sales mode through to product binding section without legacy url token', () => {
     const wrapper = mountModal(
       singleLineManualOrder,
       {
         ProductBindingSection: {
-          props: ['mode', 'salesToken'],
-          template: '<div data-testid="binding-props">{{ mode }}|{{ salesToken }}</div>',
+          props: ['mode'],
+          template: '<div data-testid="binding-props">{{ mode }}</div>',
         },
       },
       { mode: 'sales' }
     );
 
-    expect(wrapper.get('[data-testid="binding-props"]').text()).toBe('sales|sales-token');
+    expect(wrapper.get('[data-testid="binding-props"]').text()).toBe('sales');
   });
 
   it('does not submit unchanged multiline lines when only remark changes', async () => {

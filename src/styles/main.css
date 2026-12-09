@@ -3,6 +3,7 @@
 @import './tokens/motion.css';
 @import './tokens/charts.css';
 @import './tokens/themes.css';
+@import './tokens/sales-editorial.css';
 @import 'tailwindcss';
 
 /* Enable class-based dark mode */

@@ -320,36 +320,35 @@ describe('useOrders extra coverage', () => {
       salesOrders,
     } = useOrders();
 
-    await expect(checkSalesAuth('')).resolves.toBeNull();
-    await expect(checkSalesAuth('token')).resolves.toBeNull();
-    await expect(checkSalesAuth('token')).resolves.toEqual({ token: 'tok' });
+    await expect(checkSalesAuth()).resolves.toBeNull();
+    await expect(checkSalesAuth()).resolves.toEqual({ token: 'tok' });
 
-    await expect(loginSales('token', 'pw')).resolves.toEqual({
+    await expect(loginSales('Alice', 'pw')).resolves.toEqual({
       success: false,
       message: 'bad login',
     });
-    await expect(loginSales('token', 'pw')).resolves.toEqual({
+    await expect(loginSales('Alice', 'pw')).resolves.toEqual({
       success: true,
       data: { token: 'jwt' },
     });
 
-    await expect(loadSalesOrders('sales-token', 1)).resolves.toBe(false);
-    await expect(loadSalesOrders('sales-token', 2, true)).resolves.toBe(true);
+    await expect(loadSalesOrders(1)).resolves.toBe(false);
+    await expect(loadSalesOrders(2, true)).resolves.toBe(true);
     expect(salesOrders.value).toHaveLength(100);
     expect(salesOrders.value[0].id).toBe('sales-2');
 
-    await expect(getSalesOrder('sales-token', 'sales-1')).resolves.toBeNull();
-    await expect(getSalesOrder('sales-token', 'sales-1')).resolves.toEqual({ id: 'sales-1' });
+    await expect(getSalesOrder('sales-1')).resolves.toBeNull();
+    await expect(getSalesOrder('sales-1')).resolves.toEqual({ id: 'sales-1' });
 
     await expect(
-      createSalesOrder('sales-token', { fileIds: ['f-1'], name: 'A' }, vi.fn())
+      createSalesOrder({ fileIds: ['f-1'], name: 'A' }, vi.fn())
     ).resolves.toEqual({
       ok: false,
       error: 'create fail',
     });
     const progress = vi.fn();
     await expect(
-      createSalesOrder('sales-token', { fileIds: ['f-1'], name: 'A' }, progress)
+      createSalesOrder({ fileIds: ['f-1'], name: 'A' }, progress)
     ).resolves.toEqual({
       ok: true,
       error: null,
@@ -358,8 +357,8 @@ describe('useOrders extra coverage', () => {
     expect(progress).toHaveBeenCalledWith('creating', 0, 0);
     expect(progress).toHaveBeenCalledWith('done', 0, 0);
 
-    await expect(addSalesComment('sales-token', 'sales-1', 'hi')).resolves.toBe(false);
-    await expect(addSalesComment('sales-token', 'sales-1', 'hi')).resolves.toBe(true);
+    await expect(addSalesComment('sales-1', 'hi')).resolves.toBe(false);
+    await expect(addSalesComment('sales-1', 'hi')).resolves.toBe(true);
 
     // 批量响应无 data 字段（后端仅返回 { success, message, warning? }），
     // 成功必须以布尔值返回——调用方据此清空选中/刷新列表/关闭确认弹窗

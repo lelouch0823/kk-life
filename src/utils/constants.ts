@@ -83,19 +83,25 @@ export const API = {
   PERMISSIONS_USER: '/api/v1/permissions/user',
   PERMISSIONS_CHECK: '/api/v1/permissions/check',
 
-  // 销售端订单 API (公开，Token 鉴权)
-  SALES_AUTH: (token: string) => `/api/sales/${token}/auth`,
-  SALES_ORDER_LIST: (token: string) => `/api/sales/${token}/orders`,
-  SALES_ORDER_CREATE: (token: string) => `/api/sales/${token}/orders`,
-  SALES_ORDER_DETAIL: (token: string, id: string | number) => `/api/sales/${token}/orders/${id}`,
-  SALES_ORDER_COMMENT: (token: string, id: string | number) => `/api/sales/${token}/orders/${id}/comment`,
-  SALES_ORDER_READ: (token: string, id: string | number) => `/api/sales/${token}/orders/${id}/read`,
-  SALES_UPLOAD: (token: string) => `/api/sales/${token}/upload`,
-  SALES_STATS: (token: string) => `/api/sales/${token}/stats`,
-  SALES_SPACES: (token: string) => `/api/sales/${token}/spaces`,
-  SALES_SPACE_DETAIL: (token: string, id: string | number) => `/api/sales/${token}/spaces/${id}`,
-  SALES_PRODUCTS: (token: string) => `/api/sales/${token}/products`,
-  SALES_PRODUCT_DETAIL: (token: string, id: string | number) => `/api/sales/${token}/products/${id}`,
+  // 销售端 API（无 URL Token，有状态双令牌 HttpOnly Cookie 鉴权）
+  SALES_AUTH: '/api/sales/auth/me',
+  SALES_LOGIN: '/api/sales/auth/login',
+  SALES_REFRESH: '/api/sales/auth/refresh',
+  SALES_LOGOUT: '/api/sales/auth/logout',
+  SALES_LOGOUT_ALL: '/api/sales/auth/logout-all',
+  SALES_SESSIONS: '/api/sales/auth/sessions',
+  SALES_SESSION_REVOKE: (sid: string) => `/api/sales/auth/sessions/${sid}`,
+  SALES_ORDER_LIST: '/api/sales/orders',
+  SALES_ORDER_CREATE: '/api/sales/orders',
+  SALES_ORDER_DETAIL: (id: string | number) => `/api/sales/orders/${id}`,
+  SALES_ORDER_COMMENT: (id: string | number) => `/api/sales/orders/${id}/comment`,
+  SALES_ORDER_READ: (id: string | number) => `/api/sales/orders/${id}/read`,
+  SALES_UPLOAD: '/api/sales/upload',
+  SALES_STATS: '/api/sales/stats',
+  SALES_SPACES: '/api/sales/spaces',
+  SALES_SPACE_DETAIL: (id: string | number) => `/api/sales/spaces/${id}`,
+  SALES_PRODUCTS: '/api/sales/products',
+  SALES_PRODUCT_DETAIL: (id: string | number) => `/api/sales/products/${id}`,
 
   // 管理端订单 API
   MANAGE_ORDERS: `/api/manage/orders`,
@@ -193,8 +199,8 @@ export const API = {
   FEATURE_FLAG_BY_KEY: (key: string) => `${API_PREFIX}/feature-flags/${key}`,
 
   // 销售端通知 API
-  SALES_NOTIFICATIONS: (token: string) => `/api/sales/${token}/notifications`,
-  SALES_NOTIFICATIONS_READ: (token: string, id: string | number) => `/api/sales/${token}/notifications/${id}/read`,
+  SALES_NOTIFICATIONS: '/api/sales/notifications',
+  SALES_NOTIFICATIONS_READ: (id: string | number) => `/api/sales/notifications/${id}/read`,
 
   // 销售人员管理 API
   SALESPERSON_BY_ID: (id: string | number) => `${API_PREFIX}/salespersons/${id}`,
@@ -210,7 +216,7 @@ export const ROUTES = {
   GALLERY: (token: string) => `/gallery/${token}`,
   SPACE: (token: string) => `/space/${token}`,
   FILE: (id: string | number) => `/file/${id}`,
-  SALES_PORTAL: (token: string) => `/sales/${token}`,
+  SALES_PORTAL: '/sales',
   ADMIN: '/admin',
 } as const;
 

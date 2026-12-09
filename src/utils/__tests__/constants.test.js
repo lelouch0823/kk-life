@@ -48,10 +48,15 @@ describe('constants', () => {
       expect(API.USER).toBe('/api/v1/auth/me');
     });
 
-    it('应包含销售端订单 API 端点函数', () => {
-      expect(API.SALES_ORDER_LIST('tk123')).toBe('/api/sales/tk123/orders');
-      expect(API.SALES_ORDER_CREATE('tk123')).toBe('/api/sales/tk123/orders');
-      expect(API.SALES_ORDER_DETAIL('tk123', 7)).toBe('/api/sales/tk123/orders/7');
+    it('应包含销售端无 Token API 端点', () => {
+      expect(API.SALES_LOGIN).toBe('/api/sales/auth/login');
+      expect(API.SALES_REFRESH).toBe('/api/sales/auth/refresh');
+      expect(API.SALES_LOGOUT).toBe('/api/sales/auth/logout');
+      expect(API.SALES_ORDER_LIST).toBe('/api/sales/orders');
+      expect(API.SALES_ORDER_CREATE).toBe('/api/sales/orders');
+      expect(API.SALES_ORDER_DETAIL(7)).toBe('/api/sales/orders/7');
+      expect(API.SALES_PRODUCTS).toBe('/api/sales/products');
+      expect(API.SALES_PRODUCT_DETAIL('p1')).toBe('/api/sales/products/p1');
     });
 
     it('应包含回收站端点', () => {
@@ -78,7 +83,7 @@ describe('constants', () => {
       expect(ROUTES.GALLERY('tok')).toBe('/gallery/tok');
       expect(ROUTES.SPACE('tok')).toBe('/space/tok');
       expect(ROUTES.FILE(1)).toBe('/file/1');
-      expect(ROUTES.SALES_PORTAL('tok')).toBe('/sales/tok');
+      expect(ROUTES.SALES_PORTAL).toBe('/sales');
       expect(ROUTES.ADMIN).toBe('/admin');
     });
   });

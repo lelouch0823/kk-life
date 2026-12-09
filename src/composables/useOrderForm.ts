@@ -8,7 +8,6 @@
 import { ref, reactive, computed, type Ref, type ComputedRef } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useRecentInputs } from '@/composables/useRecentInputs';
-import { useSalesToken } from '@/composables/useSalesToken';
 import { getTodayISOString } from '@/utils/common';
 import { API } from '@/utils/constants';
 
@@ -233,13 +232,12 @@ export function useOrderForm(options: OrderFormOptions = {}) {
   const colorSuggestions: ComputedRef<string[]> = computed(() => getRecent('color'));
   const materialSuggestions: ComputedRef<string[]> = computed(() => getRecent('material'));
 
-  const { token: salesToken } = useSalesToken();
   const uploadEndpoint: ComputedRef<string> = computed(() => {
     const isSales = options.isSalesMode !== false;
     if (!isSales) {
       return API.MANAGE_UPLOAD;
     }
-    return API.SALES_UPLOAD(salesToken.value || '');
+    return API.SALES_UPLOAD;
   });
   // F8：check-hash 只有管理端接口；销售端无对应端点，传空跳过预检查
   const checkHashEndpoint: ComputedRef<string> = computed(() =>

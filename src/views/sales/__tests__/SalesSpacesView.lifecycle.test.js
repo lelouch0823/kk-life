@@ -29,7 +29,7 @@ describe('SalesSpacesView lifecycle', () => {
     vi.clearAllMocks();
   });
 
-  it('keeps the latest token spaces when earlier requests resolve late', async () => {
+  it('keeps the latest salesperson session spaces when earlier requests resolve late', async () => {
     const resolvers = [];
     mocks.requestSales.mockImplementation(
       () =>
@@ -38,12 +38,12 @@ describe('SalesSpacesView lifecycle', () => {
         })
     );
 
-    const accessToken = ref('sales-token-a');
+    const salesperson = ref({ id: 'sp-a', name: 'Alice' });
     const wrapper = mount(SalesSpacesView, {
       global: {
         provide: {
           salesContext: {
-            accessToken,
+            salesperson,
           },
         },
         stubs: {
@@ -56,7 +56,7 @@ describe('SalesSpacesView lifecycle', () => {
       },
     });
 
-    accessToken.value = 'sales-token-b';
+    salesperson.value = { id: 'sp-b', name: 'Bob' };
     await flushPromises();
 
     expect(mocks.requestSales).toHaveBeenCalledTimes(2);
@@ -129,7 +129,7 @@ describe('SalesSpacesView lifecycle', () => {
     expect(wrapper.get('[data-testid="space-cover"]').attributes('src')).toBe(
       '/file/variant-main.jpg'
     );
-    expect(wrapper.get('a').attributes('href')).toBe('/sales/sales-token-a/spaces/space-product-1');
+    expect(wrapper.get('a').attributes('href')).toBe('/sales/spaces/space-product-1');
     expect(wrapper.text()).toContain('salesSpaces.fileCount:2');
   });
 
@@ -168,6 +168,6 @@ describe('SalesSpacesView lifecycle', () => {
 
     await flushPromises();
 
-    expect(wrapper.get('a').attributes('href')).toBe('/sales/sales-token-a/spaces/space-private-1');
+    expect(wrapper.get('a').attributes('href')).toBe('/sales/spaces/space-private-1');
   });
 });

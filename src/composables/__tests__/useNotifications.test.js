@@ -8,6 +8,10 @@ vi.mock('../useAuth', () => ({
   useAuth: () => ({ authFetch: mockAuthFetch }),
 }));
 
+vi.mock('../useRequestAdapters', () => ({
+  useRequestAdapters: () => ({ requestSales: mockAuthFetch }),
+}));
+
 describe('useNotifications authz handling', () => {
   beforeEach(() => {
     vi.clearAllMocks();

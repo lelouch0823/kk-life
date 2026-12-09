@@ -673,7 +673,7 @@ const hydrateBoundProduct = async (boundProduct) => {
 
   try {
     const fullProduct = isSalesMode.value
-      ? await loadSalesProduct(props.salesToken, productId)
+      ? await loadSalesProduct(productId)
       : await loadProduct(productId);
     if (requestId !== productDetailRequestId) return;
 
@@ -724,7 +724,7 @@ const handleProductSelect = async (product) => {
   try {
     const productId = product.id || product.productId;
     const fullProduct = isSalesMode.value
-      ? await loadSalesProduct(props.salesToken, productId)
+      ? await loadSalesProduct(productId)
       : await loadProduct(productId);
     if (requestId !== productDetailRequestId) return;
     if (!fullProduct) {

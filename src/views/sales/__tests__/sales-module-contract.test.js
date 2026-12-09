@@ -44,9 +44,8 @@ describe('sales module contract', () => {
     });
   });
 
-  it('sales create flow keeps payload compatibility', async () => {
+  it('sales create flow keeps payload compatibility without url token', async () => {
     const { createSalesOrder } = useOrders();
-    const token = 'sales-token';
 
     const boundPayload = {
       name: 'Bound Product',
@@ -63,16 +62,19 @@ describe('sales module contract', () => {
       fileIds: ['f-3'],
     };
 
-    await createSalesOrder(token, boundPayload);
-    await createSalesOrder(token, unboundPayload);
+    await createSalesOrder(boundPayload);
+    await createSalesOrder(unboundPayload);
 
     expect(mocks.requestSales).toHaveBeenNthCalledWith(
       1,
-      API.SALES_ORDER_CREATE(token),
+      API.SALES_ORDER_CREATE,
       expect.objectContaining({
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'Idempotency-Key': expect.any(String),
+        }),
       })
     );
 
@@ -103,7 +105,7 @@ describe('sales module contract', () => {
     });
 
     const { createSalesOrder } = useOrders();
-    const result = await createSalesOrder('sales-token', {
+    const result = await createSalesOrder({
       name: 'Bound Product',
       quantity: 1,
       productId: 'p-1',

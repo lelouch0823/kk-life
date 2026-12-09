@@ -5,7 +5,6 @@ import SalesDetailView from '../sales/SalesDetailView.vue';
 
 const routeState = reactive({
   params: {
-    token: 'sales-token',
     id: 'order-1',
   },
 });
@@ -68,7 +67,6 @@ describe('SalesDetailView lifecycle', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    routeState.params.token = 'sales-token';
     routeState.params.id = 'order-1';
     mocks.addSalesComment.mockResolvedValue(true);
   });
@@ -88,8 +86,8 @@ describe('SalesDetailView lifecycle', () => {
     await nextTick();
     await flushPromises();
 
-    expect(mocks.getSalesOrder).toHaveBeenNthCalledWith(1, 'sales-token', 'order-1');
-    expect(mocks.getSalesOrder).toHaveBeenNthCalledWith(2, 'sales-token', 'order-2');
+    expect(mocks.getSalesOrder).toHaveBeenNthCalledWith(1, 'order-1');
+    expect(mocks.getSalesOrder).toHaveBeenNthCalledWith(2, 'order-2');
     expect(wrapper.get('[data-testid="order-detail"]').text()).toBe('order-2');
   });
 

@@ -10,10 +10,6 @@ vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ addToast: vi.fn() }),
 }));
 
-vi.mock('@/composables/useSalesToken', () => ({
-  useSalesToken: () => ({ token: { value: 'sales-token' } }),
-}));
-
 vi.mock('@/composables/useLightbox', () => ({
   useLightbox: () => ({
     visible: false,
@@ -73,13 +69,18 @@ describe('OrderDetail recovery UX', () => {
     vi.clearAllMocks();
   });
 
-  it('shows recoverable warning when markAsRead fails', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network')));
+  it('shows recoverable warning when markAsRead fails on tokenless endpoint', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error('network'));
+    vi.stubGlobal('fetch', fetchMock);
 
     const wrapper = mountOrderDetail();
     await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="mark-read-warning"]').exists()).toBe(true);
     });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/sales/orders/o-1/read',
+      expect.objectContaining({ method: 'PATCH', credentials: 'include' })
+    );
     expect(wrapper.find('[data-testid="mark-read-retry"]').exists()).toBe(true);
   });
 

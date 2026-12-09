@@ -118,9 +118,7 @@ const salesContext = inject('salesContext');
 
 const spaces = ref([]);
 const loading = ref(true);
-const currentToken = computed(
-  () => salesContext?.accessToken?.value || window.location.pathname.split('/')[2] || ''
-);
+const currentSessionScope = computed(() => salesContext?.salesperson?.value?.id || 'active');
 let spacesRequestId = 0;
 const spacesError = ref(false);
 
@@ -140,24 +138,16 @@ const getCoverUrl = (space) => {
 };
 
 const getSpaceHref = (space) => {
-  return `/sales/${currentToken.value}/spaces/${space.id}`;
+  return `/sales/spaces/${space.id}`;
 };
 
 const loadSpaces = async () => {
   const requestId = ++spacesRequestId;
   spacesError.value = false;
-  const token = currentToken.value;
-  if (!token) {
-    spaces.value = [];
-    loading.value = false;
-    return false;
-  }
 
   loading.value = true;
   try {
-    const res = await requestSales(API.SALES_SPACES(token), {
-      token,
-    });
+    const res = await requestSales(API.SALES_SPACES);
     const data = await res.json();
     if (requestId !== spacesRequestId) return false;
     if (data.success) {
@@ -180,7 +170,7 @@ const loadSpaces = async () => {
 };
 
 watch(
-  currentToken,
+  currentSessionScope,
   () => {
     loadSpaces();
   },

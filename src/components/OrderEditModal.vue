@@ -33,7 +33,6 @@
           v-if="showBindingSection"
           :bound-product="boundProduct"
           :mode="mode"
-          :sales-token="salesTokenValue"
           :variant-select-policy="variantSelectPolicy"
           @select="handleProductSelect"
           @unbind="unbindProduct"
@@ -185,7 +184,6 @@ import {
 } from '@/utils/order-display';
 import { resolveSelectedVariantMainImageSrc } from '@/utils/product-image.js';
 import { ORDER_BOUND_SNAPSHOT_FIELDS } from '@/utils/order-binding-fields.js';
-import { useSalesToken } from '@/composables/useSalesToken';
 import { useToast } from '@/composables/useToast';
 import { parseJsonObject } from '@/utils/json.js';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
@@ -743,13 +741,10 @@ const hasChanges = computed(() => {
   return init.fileIds !== newIds;
 });
 
-const { token: salesToken } = useSalesToken();
-const salesTokenValue = computed(() => salesToken.value || '');
-
 const uploadEndpoint = computed(() => {
   const orderId = props.order?.id;
   if (props.mode === 'sales') {
-    const base = API.SALES_UPLOAD(salesTokenValue.value);
+    const base = API.SALES_UPLOAD;
     return orderId ? `${base}?orderId=${orderId}` : base;
   }
   return orderId ? `${API.MANAGE_UPLOAD}?orderId=${orderId}` : API.MANAGE_UPLOAD;

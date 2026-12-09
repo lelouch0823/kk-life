@@ -1,24 +1,66 @@
 import { ref } from 'vue';
-import { useAuth } from '@/composables/useAuth';
+import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import type { PaginationMeta } from '@/composables/useResource';
 import { API } from '@/utils/constants';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 
-/** 销售产品接口 */
-interface SalesProduct {
+/** 销售产品接口（白名单字段） */
+export interface SalesProduct {
   id: string;
   name: string;
   sku?: string;
-  price?: number;
-  image?: string;
+  spu?: string;
+  brand?: string;
+  series?: string;
+  category?: string;
+  description?: string;
+  images?: string[];
+  primaryImage?: string | null;
+  availableQuantity?: number;
+  replenishmentQuantity?: number;
+  variantCount?: number;
+  inStockVariantCount?: number;
+  colorSwatches?: string[];
+  singleVariant?: {
+    id: string;
+    sku?: string;
+    availableQuantity?: number;
+    replenishmentQuantity?: number;
+    specLabel?: string;
+  } | null;
+  variants?: Array<Record<string, unknown>>;
+  dimensions?: Array<Record<string, unknown>>;
+  dimension_map?: Record<string, string>;
+  specifications?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
+export interface SalesProductFiltersMeta {
+  brands: string[];
+  categories: string[];
+  series: string[];
+}
+
+export interface SalesProductQuery {
+  search?: string;
+  brands?: string[];
+  categories?: string[];
+  series?: string[];
+  stockState?: string;
+  sortBy?: string;
+  sortOrder?: string;
+  includeFilters?: boolean;
+  page?: number;
+  limit?: number;
+  append?: boolean;
+}
+
 /** 加载结果接口 */
-interface LoadResult {
+export interface LoadResult {
   ok: boolean;
   items: SalesProduct[];
   meta: PaginationMeta;
+  filters?: SalesProductFiltersMeta;
   error: string | null;
   stale?: boolean;
 }
@@ -26,51 +68,116 @@ interface LoadResult {
 /** API 响应结构 */
 interface SalesProductsApiResponse {
   success: boolean;
-  data?: SalesProduct[];
+  data?: SalesProduct[] | SalesProduct;
   pagination?: PaginationMeta;
+  filters?: SalesProductFiltersMeta;
   error?: string;
   message?: string;
   [key: string]: unknown;
 }
 
 export function useSalesProducts() {
-  const { authFetch } = useAuth();
+  const { requestSales } = useRequestAdapters();
   const products = ref<SalesProduct[]>([]);
   const loading = ref<boolean>(false);
+  const loadingMore = ref<boolean>(false);
   const error = ref<string | null>(null);
   const errorCode = ref<string | null>(null);
-  const meta = ref<PaginationMeta>({ total: 0, page: 1, limit: 12 });
-  const lastQuery = ref<Record<string, unknown>>({ search: '', page: 1, limit: 12 });
+  const meta = ref<PaginationMeta>({ total: 0, page: 1, limit: 12, totalPages: 1 });
+  const filterOptions = ref<SalesProductFiltersMeta>({ brands: [], categories: [], series: [] });
+  const lastQuery = ref<SalesProductQuery>({ search: '', page: 1, limit: 12 });
   let listRequestId = 0;
 
-  const loadSalesProducts = async (token: string, { search = '', page = 1, limit = 12 }: Record<string, unknown> = {}): Promise<LoadResult> => {
-    if (!token) return { items: [], meta: { total: 0, page: 1, limit: 12 }, ok: false, error: null };
+  const loadSalesProducts = async (params: SalesProductQuery = {}): Promise<LoadResult> => {
+    const {
+      search = '',
+      brands = [],
+      categories = [],
+      series = [],
+      stockState = '',
+      sortBy = '',
+      sortOrder = '',
+      includeFilters = false,
+      page = 1,
+      limit = 12,
+      append = false,
+    } = params;
+
     const requestId = ++listRequestId;
-    loading.value = true;
+    if (append) {
+      loadingMore.value = true;
+    } else {
+      loading.value = true;
+    }
     error.value = null;
     errorCode.value = null;
-    lastQuery.value = { search, page, limit };
+    lastQuery.value = {
+      search,
+      brands,
+      categories,
+      series,
+      stockState,
+      sortBy,
+      sortOrder,
+      includeFilters,
+      page,
+      limit,
+      append: false,
+    };
+
     try {
       const query = new URLSearchParams({
-        search: String(search || ''),
         page: String(page || 1),
         limit: String(limit || 12),
       });
-      const res: SalesProductsApiResponse = await authFetch(`${API.SALES_PRODUCTS(token)}?${query.toString()}`).then((r) => r.json());
+      if (String(search || '').trim()) query.set('search', String(search).trim());
+      if (brands.length > 0) query.set('brand', brands.join(','));
+      if (categories.length > 0) query.set('category', categories.join(','));
+      if (series.length > 0) query.set('series', series.join(','));
+      if (stockState) query.set('stockState', stockState);
+      if (sortBy) query.set('sortBy', sortBy);
+      if (sortOrder) query.set('sortOrder', sortOrder);
+      if (includeFilters) query.set('includeFilters', '1');
+
+      const res: SalesProductsApiResponse = await requestSales(
+        `${API.SALES_PRODUCTS}?${query.toString()}`
+      ).then((r) => r.json());
+
       if (requestId !== listRequestId) {
         return { ok: false, items: products.value, meta: meta.value, error: null, stale: true };
       }
+
       if (res.success) {
-        products.value = Array.isArray(res.data) ? res.data : [];
-        meta.value = res.pagination || { total: products.value.length, page: 1, limit: Number(limit || 12) };
-        return { ok: true, items: products.value, meta: meta.value, error: null };
+        const incoming = Array.isArray(res.data) ? res.data : [];
+        products.value = append ? [...products.value, ...incoming] : incoming;
+        meta.value = res.pagination || {
+          total: products.value.length,
+          page: Number(page || 1),
+          limit: Number(limit || 12),
+          totalPages: 1,
+        };
+        if (res.filters) {
+          filterOptions.value = {
+            brands: Array.isArray(res.filters.brands) ? res.filters.brands : [],
+            categories: Array.isArray(res.filters.categories) ? res.filters.categories : [],
+            series: Array.isArray(res.filters.series) ? res.filters.series : [],
+          };
+        }
+        return {
+          ok: true,
+          items: products.value,
+          meta: meta.value,
+          filters: filterOptions.value,
+          error: null,
+        };
       }
+
       error.value = res.error || res.message || 'Load products failed';
-      products.value = [];
+      if (!append) products.value = [];
       return {
         ok: false,
-        items: [],
-        meta: { total: 0, page: 1, limit: Number(limit || 12) },
+        items: products.value,
+        meta: { total: 0, page: 1, limit: Number(limit || 12), totalPages: 1 },
         error: error.value,
       };
     } catch (e: unknown) {
@@ -79,29 +186,39 @@ export function useSalesProducts() {
       }
       errorCode.value = classifyError(e);
       error.value = extractErrorMessage(e, 'Load products failed');
-      products.value = [];
+      if (!append) products.value = [];
       return {
         ok: false,
-        items: [],
-        meta: { total: 0, page: 1, limit: Number(limit || 12) },
+        items: products.value,
+        meta: { total: 0, page: 1, limit: Number(limit || 12), totalPages: 1 },
         error: error.value,
       };
     } finally {
       if (requestId === listRequestId) {
         loading.value = false;
+        loadingMore.value = false;
       }
     }
   };
 
-  const retryLoadSalesProducts = async (token: string): Promise<LoadResult> => loadSalesProducts(token, lastQuery.value);
+  const retryLoadSalesProducts = async (): Promise<LoadResult> =>
+    loadSalesProducts(lastQuery.value);
 
-  const loadSalesProduct = async (token: string, productId: string): Promise<SalesProduct | null> => {
-    if (!token || !productId) return null;
+  const loadSalesProduct = async (
+    productId: string,
+    { includeOutOfStock = false }: { includeOutOfStock?: boolean } = {}
+  ): Promise<SalesProduct | null> => {
+    if (!productId) return null;
     error.value = null;
     errorCode.value = null;
     try {
-      const res: SalesProductsApiResponse = await authFetch(API.SALES_PRODUCT_DETAIL(token, productId)).then((r) => r.json());
-      if (res.success && res.data && !Array.isArray(res.data)) return res.data as SalesProduct;
+      const suffix = includeOutOfStock ? '?includeOutOfStock=1' : '';
+      const res: SalesProductsApiResponse = await requestSales(
+        `${API.SALES_PRODUCT_DETAIL(productId)}${suffix}`
+      ).then((r) => r.json());
+      if (res.success && res.data && !Array.isArray(res.data)) {
+        return res.data as SalesProduct;
+      }
       error.value = res.error || res.message || 'Load product failed';
       return null;
     } catch (e: unknown) {
@@ -114,9 +231,11 @@ export function useSalesProducts() {
   return {
     products,
     loading,
+    loadingMore,
     error,
     errorCode,
     meta,
+    filterOptions,
     loadSalesProducts,
     retryLoadSalesProducts,
     loadSalesProduct,

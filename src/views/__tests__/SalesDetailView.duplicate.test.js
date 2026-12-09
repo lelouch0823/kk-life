@@ -20,7 +20,7 @@ vi.mock('@/composables/useI18n', () => ({
 }));
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { token: 'sales-token', id: 'order-1' } }),
+  useRoute: () => ({ params: { id: 'order-1' } }),
   useRouter: () => ({ push: mocks.routerPush }),
 }));
 
@@ -79,7 +79,7 @@ describe('SalesDetailView duplicate prefill', () => {
         quantity: 9,
       })
     );
-    expect(mocks.routerPush).toHaveBeenCalledWith('/sales/sales-token/create');
+    expect(mocks.routerPush).toHaveBeenCalledWith('/sales/create');
   });
 
   it('falls back to line snapshot name when duplicating a historical order without currentData name', async () => {

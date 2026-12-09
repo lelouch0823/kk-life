@@ -150,8 +150,8 @@ const emit = defineEmits(['update:modelValue', 'view-orders', 'copy']);
 const { t } = useI18n();
 
 const accessUrl = computed(() => {
-  if (!props.person?.accessToken) return '';
-  return `${window.location.origin}/sales/${props.person.accessToken}`;
+  if (!props.person) return '';
+  return `${window.location.origin}/sales`;
 });
 
 const close = () => {

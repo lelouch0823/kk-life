@@ -10,8 +10,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mocks.push }),
-  useRoute: () => ({ params: { token: 'sales-token' } }),
+  useRouter: () => ({ push: mocks.push, back: vi.fn() }),
+  useRoute: () => ({ params: {}, query: {} }),
 }));
 
 vi.mock('@/composables/useOrders', () => ({
@@ -86,7 +86,7 @@ describe('SalesFormView resilience', () => {
   it('shows inline product-fetch error with retry action', async () => {
     mocks.createSalesOrder.mockResolvedValue(true);
     const wrapper = mountView();
-    expect(wrapper.get('[data-testid="variant-policy"]').text()).toBe('in_stock_only');
+    expect(wrapper.get('[data-testid="variant-policy"]').text()).toBe('allow_out_of_stock');
 
     await wrapper.get('[data-testid="trigger-product-error"]').trigger('click');
 
@@ -118,9 +118,9 @@ describe('SalesFormView resilience', () => {
     expect(wrapper.find('[data-testid="submit-error"]').exists()).toBe(true);
     expect(mocks.push).not.toHaveBeenCalled();
     expect(mocks.createSalesOrder).toHaveBeenCalledWith(
-      'sales-token',
       expect.objectContaining({ name: 'Existing Product', fileIds: ['f-1'] }),
-      expect.any(Function)
+      expect.any(Function),
+      expect.any(String)
     );
   });
 

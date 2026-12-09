@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-6">
-    <!-- 标题 (仅销售端显示) -->
-    <div v-if="mode !== 'admin'" class="text-center">
+    <!-- 标题 (仅销售端且未外置顶栏时显示) -->
+    <div v-if="mode !== 'admin' && !hideHeader" class="text-center">
       <h2 class="text-primary text-xl font-bold">{{ title || t('order.portal.newOrder') }}</h2>
       <p v-if="subtitle" class="mt-1 text-sm text-(--text-secondary)">{{ subtitle }}</p>
       <p v-else-if="mode === 'sales'" class="mt-1 text-sm text-(--text-secondary)">
@@ -176,10 +176,46 @@
                 </div>
               </div>
             </div>
-            <div>
+            <div class="space-y-2">
+              <div
+                v-if="quantityStockContext"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border-color) bg-(--bg-muted) px-3 py-2 text-xs"
+              >
+                <span class="text-(--text-secondary)">
+                  {{ t('sales.preorder.liveStockRefLabel', '当前现货参考（只读）') }}
+                </span>
+                <div class="flex items-center gap-2">
+                  <span
+                    class="sales-editorial-mono font-semibold"
+                    :class="
+                      Number(quantityStockContext.available || 0) > 0
+                        ? 'text-(--color-success-text)'
+                        : 'text-(--color-warning-text)'
+                    "
+                  >
+                    {{
+                      Number(quantityStockContext.available || 0) > 0
+                        ? t('sales.preorder.stockUnitsCount', {
+                            count: Number(quantityStockContext.available || 0),
+                          })
+                        : t('sales.preorder.zeroUnitsShort', '0 件（无现货）')
+                    }}
+                  </span>
+                  <span
+                    v-if="Number(quantityStockContext.replenishment || 0) > 0"
+                    class="sales-editorial-mono text-[11px] text-(--text-muted)"
+                  >
+                    {{
+                      t('sales.detail.replenishing', {
+                        count: Number(quantityStockContext.replenishment || 0),
+                      })
+                    }}
+                  </span>
+                </div>
+              </div>
               <AppInput
                 :model-value="form.quantity"
-                :label="`${t('order.form.quantity')} *`"
+                :label="`${quantityLabel || t('order.form.quantity')} *`"
                 type="number"
                 inputmode="numeric"
                 min="1"
@@ -187,6 +223,16 @@
                 size="lg"
                 @update:model-value="form.quantity = Number($event || 0)"
               />
+              <p
+                v-if="quantityHint"
+                class="flex items-start gap-1.5 rounded-lg border border-(--border-subtle) bg-(--bg-page) px-3 py-2 text-xs leading-relaxed text-(--text-secondary)"
+              >
+                <AppIcon
+                  name="information-circle"
+                  class="mt-0.5 size-4 shrink-0 text-(--color-warning-text)"
+                />
+                <span>{{ quantityHint }}</span>
+              </p>
             </div>
           </template>
 
@@ -278,29 +324,50 @@
         {{ submitError }}
       </div>
 
-      <!-- 操作按钮 -->
+      <!-- 操作按钮（fixedActions 模式下固定吸底于视口，配合外层安全距绝不遮挡最后表单项） -->
       <div :class="actionBarClass">
-        <AppButton
-          type="button"
-          variant="secondary"
-          size="lg"
-          class="flex-1"
-          @click="$emit('cancel')"
-        >
-          {{ t('common.cancel') }}
-        </AppButton>
-        <AppButton
-          type="submit"
-          variant="primary"
-          size="lg"
-          :disabled="isSubmitting"
-          class="flex-1"
-        >
-          <template v-if="isSubmitting" #icon-left>
-            <AppIcon name="spinner" class="size-5 animate-spin" />
-          </template>
-          {{ progressText }}
-        </AppButton>
+        <div :class="fixedActions ? 'mx-auto w-full max-w-2xl space-y-2' : 'flex w-full gap-3'">
+          <div
+            v-if="fixedActions && (isSubmitting || (!isValid && hasAttemptedSubmit))"
+            class="flex items-center justify-between text-[11px]"
+            aria-live="polite"
+          >
+            <span v-if="isSubmitting" class="inline-flex items-center gap-1.5 text-(--text-secondary)">
+              <AppIcon name="spinner" class="size-3.5 animate-spin" />
+              {{ progressText }}
+            </span>
+            <span v-else class="text-(--color-warning-text)">
+              {{ missingRequirementHint }}
+            </span>
+          </div>
+
+          <div :class="fixedActions ? 'flex gap-3' : 'contents'">
+            <AppButton
+              type="button"
+              :variant="fixedActions ? 'surface' : 'secondary'"
+              size="lg"
+              :disabled="isSubmitting"
+              class="sales-spring-press flex-1"
+              :class="fixedActions ? '!h-11 !rounded-lg' : ''"
+              @click="$emit('cancel')"
+            >
+              {{ t('common.cancel') }}
+            </AppButton>
+            <AppButton
+              type="submit"
+              variant="primary"
+              size="lg"
+              :disabled="isSubmitting"
+              class="sales-spring-press flex-1"
+              :class="fixedActions ? '!h-11 !rounded-lg' : ''"
+            >
+              <template v-if="isSubmitting" #icon-left>
+                <AppIcon name="spinner" class="size-5 animate-spin" />
+              </template>
+              {{ progressText }}
+            </AppButton>
+          </div>
+        </div>
       </div>
     </form>
   </div>
@@ -339,11 +406,17 @@ const props = defineProps({
   // 成功才记录历史并清理草稿——否则提交失败时草稿已被清除，
   // 用户关弹窗/刷新后未建成的订单内容全部丢失
   submitHandler: { type: Function, default: null },
+  hideHeader: { type: Boolean, default: false },
+  fixedActions: { type: Boolean, default: false },
+  quantityLabel: { type: String, default: '' },
+  quantityHint: { type: String, default: '' },
+  quantityStockContext: { type: Object, default: null },
 });
 
 const emit = defineEmits(['submit', 'cancel']);
 
 const formRootRef = ref(null);
+const hasAttemptedSubmit = ref(false);
 const { t } = useI18n();
 const { addToast } = useToast();
 
@@ -483,9 +556,10 @@ const isValid = computed(() => {
   return true;
 });
 
-const actionBarClass = computed(
-  () =>
-    'sticky bottom-0 z-20 -mx-3 flex gap-3 border-t border-(--border-color) bg-(--bg-card) px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+const actionBarClass = computed(() =>
+  props.fixedActions
+    ? 'sales-fixed-bottom-bar px-4 pt-2.5 sm:px-6'
+    : 'sticky bottom-0 z-20 -mx-3 flex gap-3 border-t border-(--border-color) bg-(--bg-card) px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
 );
 
 const applyDefaultAdminSalesperson = (salespersons = props.salespersons) => {
@@ -557,7 +631,18 @@ function collapseLinesToSingleLine() {
   setLines([buildCurrentLineFromForm()]);
 }
 
+const missingRequirementHint = computed(() => {
+  if (uploadedFiles.value.length === 0) {
+    return t('order.form.pleaseUploadImage', '请至少上传一张商品图片');
+  }
+  if (!form.name && !lines.value.some((line) => String(line?.name || '').trim())) {
+    return t('order.form.pleaseEnterName', '请填写商品名称');
+  }
+  return t('sales.preorder.requiredFieldsHint', '请完善必填商品名称与有效数量后再提交');
+});
+
 const handleSubmit = async () => {
+  hasAttemptedSubmit.value = true;
   if (!isValid.value) {
     if (uploadedFiles.value.length === 0) {
       addToast({

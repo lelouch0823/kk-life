@@ -1,0 +1,226 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { ref } from 'vue';
+import SalesCatalogView from '../SalesCatalogView.vue';
+import SalesProductDetailView from '../SalesProductDetailView.vue';
+
+const mocks = vi.hoisted(() => ({
+  routerPush: vi.fn(),
+  routerBack: vi.fn(),
+  loadSalesProducts: vi.fn(),
+  loadSalesProduct: vi.fn(),
+}));
+
+const productsRef = ref([]);
+const loadingRef = ref(false);
+const loadingMoreRef = ref(false);
+const errorRef = ref('');
+const metaRef = ref({ total: 0, page: 1, limit: 12, totalPages: 1 });
+const filterOptionsRef = ref({ brands: [], categories: [], series: [] });
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: mocks.routerPush, back: mocks.routerBack }),
+  useRoute: () => ({ params: { id: 'prod-1' }, query: {} }),
+}));
+
+vi.mock('@/composables/useI18n', () => ({
+  useI18n: () => ({
+    t: (key, fallbackOrParams) => {
+      if (typeof fallbackOrParams === 'string') return fallbackOrParams;
+      if (fallbackOrParams && typeof fallbackOrParams === 'object' && 'count' in fallbackOrParams) {
+        return `${key}:${fallbackOrParams.count}`;
+      }
+      return key;
+    },
+  }),
+}));
+
+vi.mock('@/composables/useSalesProducts', () => ({
+  useSalesProducts: () => ({
+    products: productsRef,
+    loading: loadingRef,
+    loadingMore: loadingMoreRef,
+    error: errorRef,
+    meta: metaRef,
+    filterOptions: filterOptionsRef,
+    loadSalesProducts: mocks.loadSalesProducts,
+    loadSalesProduct: mocks.loadSalesProduct,
+  }),
+}));
+
+describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    productsRef.value = [
+      {
+        id: 'prod-1',
+        name: '羊绒大衣',
+        brand: 'Loro',
+        series: 'AW26',
+        category: '外套',
+        sku: 'SKU-COAT-01',
+        availableQuantity: 8,
+        replenishmentQuantity: 5,
+        colorSwatches: ['象牙白'],
+      },
+    ];
+    loadingRef.value = false;
+    loadingMoreRef.value = false;
+    errorRef.value = '';
+    metaRef.value = { total: 1, page: 1, limit: 12, totalPages: 1 };
+    filterOptionsRef.value = { brands: ['Loro'], categories: ['外套'], series: ['AW26'] };
+    mocks.loadSalesProducts.mockResolvedValue({ ok: true, items: productsRef.value });
+  });
+
+  it('loads catalog with filter facets, toggles low-stock quick filter, and navigates to detail / create', async () => {
+    const wrapper = mount(SalesCatalogView, {
+      global: {
+        provide: {
+          salesContext: {
+            salesperson: ref({ id: 'sp-1', name: '林顾问', store: '上海旗舰店' }),
+            notificationUnreadCount: ref(2),
+            toggleNotifications: vi.fn(),
+          },
+        },
+        stubs: {
+          'router-link': { props: ['to'], template: '<a :href="to"><slot /></a>' },
+          AppButton: {
+            emits: ['click'],
+            template:
+              '<button @click="$emit(\'click\', $event)"><slot name="icon-left" /><slot /><slot name="icon-right" /></button>',
+          },
+          AppIcon: true,
+          SearchInput: true,
+          AsyncStatePanel: true,
+          SalesFilterDrawer: true,
+          SalesFilterChip: {
+            props: ['label', 'active'],
+            emits: ['click'],
+            template:
+              '<button :data-chip="label" :data-active="active" @click="$emit(\'click\')">{{ label }}</button>',
+          },
+          SalesProductCard: {
+            props: ['product'],
+            template: `
+              <div>
+                <button data-testid="open-detail" @click="$emit('select', product)">detail</button>
+                <button data-testid="quick-preorder" @click="$emit('quick-order', product)">preorder</button>
+              </div>
+            `,
+          },
+        },
+      },
+    });
+
+    await flushPromises();
+    expect(mocks.loadSalesProducts).toHaveBeenCalledWith(
+      expect.objectContaining({
+        page: 1,
+        includeFilters: true,
+        stockState: 'all',
+      })
+    );
+
+    await wrapper.get('[data-chip="低库存预警"]').trigger('click');
+    await flushPromises();
+    expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stockState: 'low_stock',
+      })
+    );
+
+    await wrapper.get('[data-testid="open-detail"]').trigger('click');
+    expect(mocks.routerPush).toHaveBeenCalledWith({
+      name: 'SalesProductDetail',
+      params: { id: 'prod-1' },
+    });
+
+    await wrapper.get('[data-testid="quick-preorder"]').trigger('click');
+    expect(mocks.routerPush).toHaveBeenLastCalledWith({
+      name: 'SalesProductDetail',
+      params: { id: 'prod-1' },
+    });
+  });
+
+  it('loads product detail with variants, selects active variant, and routes to pre-order creation with productId & variantId', async () => {
+    mocks.loadSalesProduct.mockResolvedValue({
+      id: 'prod-1',
+      name: '真丝风衣',
+      brand: 'Atelier',
+      series: 'SS26',
+      spu: 'SPU-900',
+      images: ['/file/hero-1'],
+      dimensions: [
+        {
+          id: 'dim-color',
+          name: '颜色',
+          values: [{ value: '象牙白' }, { value: '曜石黑' }],
+        },
+        {
+          id: 'dim-size',
+          name: '尺码',
+          values: [{ value: 'S' }, { value: 'M' }],
+        },
+      ],
+      variants: [
+        {
+          id: 'var-1',
+          sku: 'SKU-IVORY-S',
+          status: 'active',
+          options_values: { 'dim-color': '象牙白', 'dim-size': 'S' },
+          available_quantity: 6,
+          replenishment_quantity: 10,
+        },
+        {
+          id: 'var-2',
+          sku: 'SKU-BLACK-M',
+          status: 'active',
+          options_values: { 'dim-color': '曜石黑', 'dim-size': 'M' },
+          available_quantity: 0,
+          replenishment_quantity: 0,
+        },
+      ],
+    });
+
+    const wrapper = mount(SalesProductDetailView, {
+      global: {
+        stubs: {
+          AppButton: {
+            props: ['disabled'],
+            emits: ['click'],
+            template:
+              '<button :disabled="disabled" @click="$emit(\'click\', $event)"><slot name="icon-left" /><slot /></button>',
+          },
+          AppIcon: true,
+          AsyncStatePanel: true,
+          Lightbox: true,
+          SalesColorSwatch: true,
+        },
+      },
+    });
+
+    await flushPromises();
+
+    expect(mocks.loadSalesProduct).toHaveBeenCalledWith('prod-1', { includeOutOfStock: true });
+    expect(wrapper.text()).toContain('真丝风衣');
+    expect(wrapper.text()).toContain('SKU-IVORY-S');
+    expect(wrapper.text()).toContain('sales.preorder.currentStockCount:6');
+    expect(wrapper.text()).toContain('sales.detail.replenishing:10');
+
+    // 点击底部“立即预订” CTA
+    const ctaBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('sales.detail.orderNowWithQty'));
+    expect(ctaBtn).toBeTruthy();
+    await ctaBtn.trigger('click');
+
+    expect(mocks.routerPush).toHaveBeenCalledWith({
+      name: 'SalesCreate',
+      query: {
+        productId: 'prod-1',
+        variantId: 'var-1',
+        qty: '1',
+      },
+    });
+  });
+});

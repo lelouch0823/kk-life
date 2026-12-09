@@ -127,8 +127,8 @@ describe('useSalespersons', () => {
 
     const salespersons = useSalespersons();
 
-    await expect(salespersons.copyAccessLink('token-1')).resolves.toBe(true);
-    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/sales/token-1`);
+    await expect(salespersons.copyAccessLink()).resolves.toBe(true);
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/sales`);
     expect(mocks.addToast).toHaveBeenCalledWith({
       message: 'salesperson.linkCopied',
       type: 'success',
