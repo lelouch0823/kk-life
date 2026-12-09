@@ -180,7 +180,7 @@ function getOperationId(pathStr, method) {
 /**
  * 收集所有需要生成的类型
  */
-function collectTypes(spec) {
+export function collectTypes(spec) {
   const types = new Map();
 
   for (const [pathStr, pathItem] of Object.entries(spec.paths || {})) {
@@ -222,7 +222,7 @@ function collectTypes(spec) {
 /**
  * 生成 types/index.ts
  */
-function generateTypesFile(types) {
+export function generateTypesFile(types) {
   const lines = ['// 自动生成的类型定义 - 请勿手动修改', '// 由 scripts/generate-sdk.js 生成', ''];
 
   for (const [name, { schema, description }] of types) {
@@ -242,7 +242,7 @@ function generateTypesFile(types) {
 /**
  * 生成 API 模块 (按 tag 分组)
  */
-function generateApiModules(spec, types) {
+export function generateApiModules(spec) {
   const tagGroups = new Map();
 
   for (const [pathStr, pathItem] of Object.entries(spec.paths || {})) {
@@ -264,7 +264,7 @@ function generateApiModules(spec, types) {
       `// 自动生成的 ${tag} API 模块 - 请勿手动修改`,
       '// 由 scripts/generate-sdk.js 生成',
       '',
-      "import type { ApiClient } from '../client.js';",
+      "import type { ApiClient, RequestOptions } from '../client.js';",
     ];
 
     // 收集此模块使用的类型
@@ -310,13 +310,14 @@ function generateApiModules(spec, types) {
       if (hasBody) {
         params.push(`body: ${generateTypeName(pathStr, method, 'body')}`);
       }
+      params.push(`options?: Pick<RequestOptions, 'headers' | 'idempotencyKey'>`);
 
       const paramStr = params.join(', ');
 
-      // 构建 URL
+      // 构建 URL：对所有路径参数执行 encodeURIComponent 防止路径穿越或特殊字符破坏路由
       let urlExpr;
       if (pathParams.length > 0) {
-        urlExpr = '`' + pathStr.replace(/\{(\w+)\}/g, '${$1}') + '`';
+        urlExpr = '`' + pathStr.replace(/\{(\w+)\}/g, '${encodeURIComponent($1)}') + '`';
       } else {
         urlExpr = `'${pathStr}'`;
       }
@@ -325,14 +326,14 @@ function generateApiModules(spec, types) {
 
       if (hasQuery && method === 'get') {
         lines.push(
-          `    return this.client.request('${method.toUpperCase()}', ${urlExpr}, { query: query as Record<string, unknown> });`
+          `    return this.client.request('${method.toUpperCase()}', ${urlExpr}, { ...options, query: query as Record<string, unknown> });`
         );
       } else if (hasBody) {
         lines.push(
-          `    return this.client.request('${method.toUpperCase()}', ${urlExpr}, { body });`
+          `    return this.client.request('${method.toUpperCase()}', ${urlExpr}, { ...options, body });`
         );
       } else {
-        lines.push(`    return this.client.request('${method.toUpperCase()}', ${urlExpr});`);
+        lines.push(`    return this.client.request('${method.toUpperCase()}', ${urlExpr}, options);`);
       }
 
       lines.push('  }');
@@ -366,7 +367,7 @@ function tagToModuleName(tag) {
 /**
  * 生成 client.ts
  */
-function generateClient() {
+export function generateClient() {
   return `// 自动生成的基础 HTTP 客户端 - 请勿手动修改
 // 由 scripts/generate-sdk.js 生成
 
@@ -397,15 +398,27 @@ export class ApiError extends Error {
 }
 
 /** 请求选项 */
-interface RequestOptions {
+export interface RequestOptions {
   body?: unknown;
   query?: Record<string, unknown>;
   headers?: Record<string, string>;
+  /** 幂等键（用于 POST/PATCH/PUT 请求去重；未传时变更请求自动生成） */
+  idempotencyKey?: string;
 }
 
 /** API 客户端接口 */
 export interface ApiClient {
   request(method: string, path: string, options?: RequestOptions): Promise<unknown>;
+}
+
+const MUTATION_METHODS = new Set(['POST', 'PATCH', 'PUT']);
+
+function createIdempotencyKey(): string {
+  const uuid =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : \`\${Date.now().toString(36)}-\${Math.random().toString(36).slice(2, 12)}\`;
+  return \`idem-\${uuid}\`;
 }
 
 /** HTTP 客户端实现 */
@@ -432,6 +445,7 @@ export class HttpClient implements ApiClient {
   }
 
   async request(method: string, path: string, options: RequestOptions = {}): Promise<unknown> {
+    const normalizedMethod = method.toUpperCase();
     const url = new URL(\`\${this.baseUrl}\${path}\`);
 
     if (options.query) {
@@ -442,38 +456,63 @@ export class HttpClient implements ApiClient {
       }
     }
 
+    const headers = new Headers(this.defaultHeaders);
+    if (options.headers) {
+      for (const [key, value] of Object.entries(options.headers)) {
+        headers.set(key, value);
+      }
+    }
+    if (options.idempotencyKey) {
+      headers.set('Idempotency-Key', options.idempotencyKey);
+    } else if (MUTATION_METHODS.has(normalizedMethod) && !headers.has('Idempotency-Key')) {
+      headers.set('Idempotency-Key', createIdempotencyKey());
+    }
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
     try {
       const response = await fetch(url.toString(), {
-        method: method.toUpperCase(),
-        headers: { ...this.defaultHeaders, ...options.headers },
-        body: options.body ? JSON.stringify(options.body) : undefined,
+        method: normalizedMethod,
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
         signal: controller.signal,
       });
 
       clearTimeout(timeoutId);
 
+      // 统一只消费一次响应体，避免 response.json() 失败后再调 response.text() 抛 TypeError
+      const rawText = await response.text();
+      const contentType = response.headers.get('content-type') || '';
+
       if (!response.ok) {
-        let errorBody;
-        try {
-          errorBody = await response.json();
-        } catch {
-          errorBody = await response.text();
+        let errorBody: unknown = rawText;
+        if (rawText.trim()) {
+          try {
+            errorBody = JSON.parse(rawText);
+          } catch {
+            errorBody = rawText;
+          }
         }
-        throw new ApiError(\`API 请求失败: \${response.status} \${response.statusText}\`, response.status, errorBody);
+        throw new ApiError(
+          \`API 请求失败: \${response.status} \${response.statusText}\`,
+          response.status,
+          errorBody,
+        );
       }
 
-      const contentType = response.headers.get('content-type');
-      if (contentType?.includes('application/json')) {
-        return response.json();
+      if (response.status === 204 || !rawText) {
+        return undefined;
       }
-      return response.text();
+
+      if (contentType.includes('application/json')) {
+        return JSON.parse(rawText);
+      }
+      return rawText;
     } catch (error) {
       clearTimeout(timeoutId);
       if (error instanceof ApiError) throw error;
-      if (error instanceof DOMException && error.name === 'AbortError') {
+      if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
         throw new ApiError(\`请求超时 (\${this.timeout}ms)\`, 408);
       }
       throw error;
@@ -496,13 +535,13 @@ export class HttpClient implements ApiClient {
 /**
  * 生成 index.ts (主入口)
  */
-function generateIndex(modules) {
+export function generateIndex(modules) {
   const lines = [
     '// 自动生成的 SDK 入口 - 请勿手动修改',
     '// 由 scripts/generate-sdk.js 生成',
     '',
     "export { HttpClient, ApiError } from './client.js';",
-    "export type { ClientConfig, ApiClient } from './client.js';",
+    "export type { ClientConfig, ApiClient, RequestOptions } from './client.js';",
     "export * from './types/index.js';",
     '',
   ];
@@ -545,6 +584,11 @@ function generateIndex(modules) {
   lines.push('  setToken(token: string): void {');
   lines.push('    this.client.setToken(token);');
   lines.push('  }');
+  lines.push('');
+  lines.push('  /** 更新 API Key */');
+  lines.push('  setApiKey(apiKey: string): void {');
+  lines.push('    this.client.setApiKey(apiKey);');
+  lines.push('  }');
   lines.push('}');
   lines.push('');
 
@@ -554,7 +598,7 @@ function generateIndex(modules) {
 /**
  * 生成 package.json
  */
-function generatePackageJson() {
+export function generatePackageJson() {
   return JSON.stringify(
     {
       name: '@kk-image/sdk',
@@ -573,7 +617,7 @@ function generatePackageJson() {
       scripts: {
         build: 'tsc',
         clean: 'rm -rf dist',
-        prepublish: 'pnpm build',
+        prepublishOnly: 'pnpm build',
       },
       devDependencies: {
         typescript: '^6.0.3',
@@ -588,7 +632,7 @@ function generatePackageJson() {
 /**
  * 生成 tsconfig.json
  */
-function generateTsConfig() {
+export function generateTsConfig() {
   return JSON.stringify(
     {
       compilerOptions: {
@@ -612,6 +656,50 @@ function generateTsConfig() {
     null,
     2
   );
+}
+
+/**
+ * 清理过期的 src/api/*.ts 文件，防止已下线的 OpenAPI Tag 残留死模块
+ */
+export function cleanStaleApiFiles(apiDir) {
+  if (!fs.existsSync(apiDir)) return [];
+  const removed = [];
+  for (const entry of fs.readdirSync(apiDir)) {
+    if (entry.endsWith('.ts')) {
+      fs.rmSync(path.join(apiDir, entry), { force: true });
+      removed.push(entry);
+    }
+  }
+  return removed;
+}
+
+/**
+ * 将 OpenAPI 规范完整写入目标 SDK 目录
+ */
+export function writeSdkToDir(spec, sdkDir = SDK_DIR) {
+  const types = collectTypes(spec);
+  const apiDir = path.join(sdkDir, 'src', 'api');
+  const typesDir = path.join(sdkDir, 'src', 'types');
+
+  fs.mkdirSync(apiDir, { recursive: true });
+  fs.mkdirSync(typesDir, { recursive: true });
+
+  // 生成前先清理过期 API 模块
+  cleanStaleApiFiles(apiDir);
+
+  fs.writeFileSync(path.join(sdkDir, 'src', 'client.ts'), generateClient());
+  fs.writeFileSync(path.join(typesDir, 'index.ts'), generateTypesFile(types));
+
+  const modules = generateApiModules(spec);
+  for (const [name, content] of Object.entries(modules)) {
+    fs.writeFileSync(path.join(apiDir, `${name}.ts`), content);
+  }
+
+  fs.writeFileSync(path.join(sdkDir, 'src', 'index.ts'), generateIndex(modules));
+  fs.writeFileSync(path.join(sdkDir, 'package.json'), generatePackageJson());
+  fs.writeFileSync(path.join(sdkDir, 'tsconfig.json'), generateTsConfig());
+
+  return { types, modules };
 }
 
 // ─── 主流程 ───────────────────────────────────────────────────────────────────
@@ -638,42 +726,17 @@ async function main() {
   log(`   端点数: ${Object.keys(spec.paths || {}).length}`);
   log('');
 
-  // 2. 收集类型
-  const types = collectTypes(spec);
-  log(`📦 收集到 ${types.size} 个类型定义`, 'cyan');
-
-  // 3. 生成文件
+  // 2. 生成文件（自动清理过期 src/api/*.ts）
   log('📝 生成 SDK 文件...', 'cyan');
-
-  // 确保目录存在
-  fs.mkdirSync(path.join(SDK_DIR, 'src', 'api'), { recursive: true });
-  fs.mkdirSync(path.join(SDK_DIR, 'src', 'types'), { recursive: true });
-
-  // client.ts
-  fs.writeFileSync(path.join(SDK_DIR, 'src', 'client.ts'), generateClient());
+  const { types, modules } = writeSdkToDir(spec, SDK_DIR);
+  log(`📦 收集到 ${types.size} 个类型定义`, 'cyan');
   log('   ✓ src/client.ts', 'green');
-
-  // types/index.ts
-  fs.writeFileSync(path.join(SDK_DIR, 'src', 'types', 'index.ts'), generateTypesFile(types));
   log('   ✓ src/types/index.ts', 'green');
-
-  // API 模块
-  const modules = generateApiModules(spec, types);
-  for (const [name, content] of Object.entries(modules)) {
-    fs.writeFileSync(path.join(SDK_DIR, 'src', 'api', `${name}.ts`), content);
+  for (const name of Object.keys(modules)) {
     log(`   ✓ src/api/${name}.ts`, 'green');
   }
-
-  // index.ts
-  fs.writeFileSync(path.join(SDK_DIR, 'src', 'index.ts'), generateIndex(modules));
   log('   ✓ src/index.ts', 'green');
-
-  // package.json
-  fs.writeFileSync(path.join(SDK_DIR, 'package.json'), generatePackageJson());
   log('   ✓ package.json', 'green');
-
-  // tsconfig.json
-  fs.writeFileSync(path.join(SDK_DIR, 'tsconfig.json'), generateTsConfig());
   log('   ✓ tsconfig.json', 'green');
 
   log('');
@@ -688,7 +751,10 @@ async function main() {
   log('     const files = await client.files.listFiles();');
 }
 
-main().catch((error) => {
-  log(`❌ 生成失败: ${error.message}`, 'red');
-  process.exit(1);
-});
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isMain) {
+  main().catch((error) => {
+    log(`❌ 生成失败: ${error.message}`, 'red');
+    process.exit(1);
+  });
+}

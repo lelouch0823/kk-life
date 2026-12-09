@@ -28,15 +28,27 @@ export class ApiError extends Error {
 }
 
 /** 请求选项 */
-interface RequestOptions {
+export interface RequestOptions {
   body?: unknown;
   query?: Record<string, unknown>;
   headers?: Record<string, string>;
+  /** 幂等键（用于 POST/PATCH/PUT 请求去重；未传时变更请求自动生成） */
+  idempotencyKey?: string;
 }
 
 /** API 客户端接口 */
 export interface ApiClient {
   request(method: string, path: string, options?: RequestOptions): Promise<unknown>;
+}
+
+const MUTATION_METHODS = new Set(['POST', 'PATCH', 'PUT']);
+
+function createIdempotencyKey(): string {
+  const uuid =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `idem-${uuid}`;
 }
 
 /** HTTP 客户端实现 */
@@ -63,6 +75,7 @@ export class HttpClient implements ApiClient {
   }
 
   async request(method: string, path: string, options: RequestOptions = {}): Promise<unknown> {
+    const normalizedMethod = method.toUpperCase();
     const url = new URL(`${this.baseUrl}${path}`);
 
     if (options.query) {
@@ -73,38 +86,63 @@ export class HttpClient implements ApiClient {
       }
     }
 
+    const headers = new Headers(this.defaultHeaders);
+    if (options.headers) {
+      for (const [key, value] of Object.entries(options.headers)) {
+        headers.set(key, value);
+      }
+    }
+    if (options.idempotencyKey) {
+      headers.set('Idempotency-Key', options.idempotencyKey);
+    } else if (MUTATION_METHODS.has(normalizedMethod) && !headers.has('Idempotency-Key')) {
+      headers.set('Idempotency-Key', createIdempotencyKey());
+    }
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
     try {
       const response = await fetch(url.toString(), {
-        method: method.toUpperCase(),
-        headers: { ...this.defaultHeaders, ...options.headers },
-        body: options.body ? JSON.stringify(options.body) : undefined,
+        method: normalizedMethod,
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
         signal: controller.signal,
       });
 
       clearTimeout(timeoutId);
 
+      // 统一只消费一次响应体，避免 response.json() 失败后再调 response.text() 抛 TypeError
+      const rawText = await response.text();
+      const contentType = response.headers.get('content-type') || '';
+
       if (!response.ok) {
-        let errorBody;
-        try {
-          errorBody = await response.json();
-        } catch {
-          errorBody = await response.text();
+        let errorBody: unknown = rawText;
+        if (rawText.trim()) {
+          try {
+            errorBody = JSON.parse(rawText);
+          } catch {
+            errorBody = rawText;
+          }
         }
-        throw new ApiError(`API 请求失败: ${response.status} ${response.statusText}`, response.status, errorBody);
+        throw new ApiError(
+          `API 请求失败: ${response.status} ${response.statusText}`,
+          response.status,
+          errorBody,
+        );
       }
 
-      const contentType = response.headers.get('content-type');
-      if (contentType?.includes('application/json')) {
-        return response.json();
+      if (response.status === 204 || !rawText) {
+        return undefined;
       }
-      return response.text();
+
+      if (contentType.includes('application/json')) {
+        return JSON.parse(rawText);
+      }
+      return rawText;
     } catch (error) {
       clearTimeout(timeoutId);
       if (error instanceof ApiError) throw error;
-      if (error instanceof DOMException && error.name === 'AbortError') {
+      if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
         throw new ApiError(`请求超时 (${this.timeout}ms)`, 408);
       }
       throw error;

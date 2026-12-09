@@ -2,7 +2,7 @@
 // 由 scripts/generate-sdk.js 生成
 
 export { HttpClient, ApiError } from './client.js';
-export type { ClientConfig, ApiClient } from './client.js';
+export type { ClientConfig, ApiClient, RequestOptions } from './client.js';
 export * from './types/index.js';
 
 export { FilesApi } from './api/files.js';
@@ -33,5 +33,10 @@ export class KKImageClient {
   /** 更新认证 Token */
   setToken(token: string): void {
     this.client.setToken(token);
+  }
+
+  /** 更新 API Key */
+  setApiKey(apiKey: string): void {
+    this.client.setApiKey(apiKey);
   }
 }
