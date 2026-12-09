@@ -1,4 +1,5 @@
 import js from "@eslint/js";
+import tseslint from "typescript-eslint";
 import vue from "eslint-plugin-vue";
 import betterTailwindcss from "eslint-plugin-better-tailwindcss";
 import prettier from "eslint-config-prettier";
@@ -172,6 +173,58 @@ export default [
         }
     },
 
+    // TypeScript 推荐配置（仅作用于 src/**/*.ts，保持 .vue SFC 与后端纯 .js 现有配置稳定）
+    ...tseslint.configs.recommended.map((config) => ({
+        ...config,
+        files: ["src/**/*.ts"]
+    })),
+
+    // TypeScript 规则（前端）
+    {
+        files: ["src/**/*.ts"],
+        languageOptions: {
+            globals: {
+                ...browserGlobals
+            }
+        },
+        rules: {
+            "no-unused-vars": "off",
+            "@typescript-eslint/no-unused-vars": ["warn", {
+                argsIgnorePattern: "^_",
+                varsIgnorePattern: "^_",
+                caughtErrorsIgnorePattern: "^_"
+            }],
+            "@typescript-eslint/no-explicit-any": "warn",
+            "prefer-const": "error",
+            "no-useless-escape": "error",
+            "no-restricted-syntax": [
+                "warn",
+                {
+                    selector: "Literal[value='material-symbols-outlined']",
+                    message: "Use AppIcon instead of Material Symbols in production UI."
+                },
+                {
+                    selector: "Literal[value='varinfo']",
+                    message: "Use semantic tokens instead of pseudo token values."
+                },
+                {
+                    selector: "Literal[value='varsuccess']",
+                    message: "Use semantic tokens instead of pseudo token values."
+                },
+                {
+                    selector: "Literal[value='vardanger']",
+                    message: "Use semantic tokens instead of pseudo token values."
+                },
+                {
+                    selector: "Literal[value='varwarning']",
+                    message: "Use semantic tokens instead of pseudo token values."
+                }
+            ],
+            "no-console": ["warn", { allow: ["warn", "error"] }],
+            "no-debugger": "warn"
+        }
+    },
+
     // JavaScript 规则（前端）
     {
         files: ["src/**/*.js", "src/**/*.vue"],
@@ -218,7 +271,14 @@ export default [
     },
 
     {
-        files: ["src/**/__tests__/**/*.js", "src/**/*.test.js", "src/**/*.spec.js"],
+        files: [
+            "src/**/__tests__/**/*.js",
+            "src/**/*.test.js",
+            "src/**/*.spec.js",
+            "src/**/__tests__/**/*.ts",
+            "src/**/*.test.ts",
+            "src/**/*.spec.ts"
+        ],
         languageOptions: {
             globals: {
                 ...browserGlobals,

@@ -64,11 +64,11 @@ describe('check-direct-protected-fetch', () => {
     expect(violations[0].file).toContain('src/composables/indirect.js');
   });
 
-  it('allows explicit exceptions like useAuth.js', async () => {
+  it('allows explicit exceptions like useAuth.ts', async () => {
     const rootDir = await createFixture();
     await writeFile(
       rootDir,
-      'src/composables/useAuth.js',
+      'src/composables/useAuth.ts',
       "export const call = () => fetch('/api/manage/auth-check')\n"
     );
 

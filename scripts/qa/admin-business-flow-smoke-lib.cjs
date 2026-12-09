@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const { chromium } = require('@playwright/test');
 
 function createSeed(prefix, options = {}) {
   const nowImpl = options.nowImpl || Date.now;

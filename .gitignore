@@ -113,6 +113,17 @@ tmp/
 *.tmp
 *.temp
 
+# Local databases & Python cache
+*.db
+*.db-shm
+*.db-wal
+lali.db
+__pycache__/
+*.pyc
+
+# Local AI agent settings
+.claude/settings.local.json
+
 # Test files
 test-auth.json
 test-*.json
@@ -162,10 +173,5 @@ Temporary Items
 # Wechat Mini Program
 miniprogram_npm/
 minisales/**/miniprogram_npm/
-
 project.private.config.json
 **/project.private.config.json
-
-# Wechat Mini Program
-miniprogram_npm/
-minisales/**/miniprogram_npm/

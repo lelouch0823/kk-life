@@ -1,185 +1,93 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const normalizePath = (filePath) => filePath.replace(/\\/g, '/');
+
+// 基础 UI 原语与设计系统壳层自身负责封装底层 HTML 控件，默认豁免
+const SHARED_EXEMPT_PREFIXES = ['src/components/ui/', 'src/design-system/'];
 
 const rules = [
   {
     id: 'no-raw-svg-in-remediated-web-files',
-    files: [
-      'src/views/Dashboard.vue',
-      'src/views/Stats.vue',
-      'src/views/GoodsOverview.vue',
-      'src/views/SpaceManager/index.vue',
-      'src/views/Login.vue',
-      'src/views/sales/SalesFormView.vue',
-      'src/components/SpaceProductEditor.vue',
-      'src/components/FileSelector.vue',
-      'src/components/SalespersonPicker.vue',
-      'src/components/common/AIChatWidget.vue',
-      'src/components/customer/CustomerCards.vue',
-      'src/components/SalespersonManager.vue',
-      'src/components/SpaceCreateModal.vue',
-      'src/components/salesperson/SalespersonSelectModal.vue',
-      'src/components/salesperson/SalespersonCards.vue',
-      'src/components/salesperson/SalespersonTable.vue',
-      'src/components/salesperson/SalespersonDetailModal.vue',
-      'src/components/salesperson/SalespersonForm.vue',
-      'src/components/settings/tabs/AISettings.vue',
-      'src/components/settings/tabs/BackupSettings.vue',
-      'src/components/settings/tabs/WatermarkSettings.vue',
-      'src/components/purchase-order/ProductPickerModal.vue',
-      'src/components/purchase-order/OrderPickerModal.vue',
-      'src/components/purchase-order/PurchaseOrderCreateDrawer.vue',
-      'src/components/purchase-order/PurchaseOrderDetailDrawer.vue',
-      'src/components/purchase-order/PurchaseOrderReceiptsPanel.vue',
-      'src/components/purchase-order/PurchaseOrderItemsPanel.vue',
-      'src/components/product/ProductCreateModal.vue',
-      'src/components/product/ProductTable.vue',
-      'src/components/product/ProductVariantTable.vue',
-      'src/components/product/VariantBatchBuilderModal.vue',
-      'src/components/space/SpaceMasonry.vue',
-      'src/components/space/SpaceMediaGrid.vue',
-      'src/components/space/SpaceProductDetail.vue',
-      'src/components/space/SpaceSettingsTab.vue',
-      'src/components/space/SpaceVisibilitySelector.vue',
-      'src/components/space/SpacePassword.vue',
-      'src/components/OrderStatusChanger.vue',
-    ],
     patterns: [/<svg\b/g],
+    // 仅豁免存量特例（矢量图/进度指示器）；任何新文件均自动纳管
+    exemptFiles: new Set([
+      'src/components/SpaceAnalytics.vue',
+      'src/components/common/uploader/UploadProcessingIndicator.vue',
+    ]),
   },
   {
     id: 'no-raw-buttons-in-remediated-web-files',
-    files: [
-      'src/views/Dashboard.vue',
-      'src/components/SpaceProductEditor.vue',
-      'src/components/SalespersonPicker.vue',
-      'src/components/common/AIChatWidget.vue',
-      'src/components/common/AppErrorBoundary.vue',
-      'src/components/SalespersonManager.vue',
-      'src/components/SpaceCreateModal.vue',
-      'src/components/SubspaceList.vue',
-      'src/components/SpaceAnalytics.vue',
-      'src/components/SpaceDetailModal.vue',
-      'src/components/ProductManager.vue',
-      'src/components/salesperson/SalespersonCards.vue',
-      'src/components/salesperson/SalespersonTable.vue',
-      'src/components/salesperson/SalespersonDetailModal.vue',
-      'src/components/salesperson/SalespersonSelectModal.vue',
-      'src/components/salesperson/SalespersonForm.vue',
-      'src/components/settings/tabs/AISettings.vue',
-      'src/components/settings/tabs/BackupSettings.vue',
-      'src/components/settings/SettingsSidebar.vue',
-      'src/components/purchase-order/ProductPickerModal.vue',
-      'src/components/purchase-order/OrderPickerModal.vue',
-      'src/components/purchase-order/PurchaseOrderCreateDrawer.vue',
-      'src/components/purchase-order/PurchaseOrderDetailDrawer.vue',
-      'src/components/purchase-order/PurchaseOrderDetailCost.vue',
-      'src/components/product/ProductCreateModal.vue',
-      'src/components/TagModal.vue',
-      'src/components/ReloadPrompt.vue',
-      'src/components/ShareManagementModal.vue',
-      'src/components/common/AsyncStatePanel.vue',
-      'src/components/common/PasswordGate.vue',
-      'src/components/common/NotificationList.vue',
-      'src/components/common/uploader/UploadPreviewItem.vue',
-      'src/components/common/ai/SlotQuestionCard.vue',
-      'src/components/common/ai/ActionPreviewCard.vue',
-      'src/components/common/ai/AISuggestions.vue',
-      'src/components/common/ai/ChatMessage.vue',
-      'src/components/customer/CustomerForm.vue',
-      'src/components/product/ProductBasicInfoSection.vue',
-      'src/components/product/ProductDetail.vue',
-      'src/components/product/ProductExportModal.vue',
-      'src/components/product/ProductGrid.vue',
-      'src/components/product/ProductImportModal.vue',
-      'src/components/product/ProductOptionsBuilder.vue',
-      'src/components/product/ProductWorkflowModal.vue',
-      'src/components/product/ProductTable.vue',
-      'src/components/product/ProductVariantTable.vue',
-      'src/components/product/ValueArchiveModal.vue',
-      'src/components/product/DimensionArchiveModal.vue',
-      'src/components/product/ProductSelect.vue',
-      'src/components/product/VariantImageManagerModal.vue',
-      'src/components/product/import/ImportUploadStep.vue',
-      'src/components/product/import/ImportMappingStep.vue',
-      'src/components/product/import/ImportPreviewStep.vue',
-      'src/components/product/VariantBatchBuilderModal.vue',
-      'src/components/space/SpaceFilesTab.vue',
-      'src/components/space/SpaceShareCard.vue',
-      'src/components/space/SpaceSettingsTab.vue',
-      'src/components/space/SpaceVisibilitySelector.vue',
-      'src/components/space/SpaceMediaGrid.vue',
-      'src/components/space/SpacePassword.vue',
-      'src/components/order/OrderBatchActions.vue',
-      'src/components/order/OrderFilters.vue',
-      'src/components/order/SalesStats.vue',
-      'src/components/order/OrderCommentInput.vue',
-      'src/components/order/OrderWorkflowModal.vue',
-      'src/components/order/OrderStatusHeader.vue',
-      'src/components/order/OrderDetail.vue',
-      'src/components/order/OrderTimeline.vue',
-      'src/components/order/OrderLineCommandPanel.vue',
-      'src/components/order/OrderCards.vue',
-      'src/components/order/ProductBindingSection.vue',
-      'src/components/order/OrderTable.vue',
-      'src/components/order/SalesNotificationList.vue',
-      'src/components/order/OrderLogin.vue',
-      'src/components/order/OrderForm.vue',
-      'src/components/OrderEditModal.vue',
-      'src/components/OrderStatusChanger.vue',
-      'src/components/layout/Header.vue',
-      'src/components/layout/Sidebar.vue',
-      'src/views/PurchaseOrders.vue',
-      'src/views/FileManager/FileManagerToolbar.vue',
-      'src/views/FileManager/FolderGrid.vue',
-      'src/views/FileManager/TrashModal.vue',
-    ],
     patterns: [/<button\b/g],
+    exemptFiles: new Set([
+      'src/components/common/uploader/UploadButton.vue',
+      'src/views/FileManager/FileCards.vue',
+    ]),
   },
   {
     id: 'no-raw-form-controls-in-remediated-web-files',
-    files: [
-      'src/components/salesperson/SalespersonSelectModal.vue',
-      'src/components/settings/tabs/AISettings.vue',
-      'src/components/settings/tabs/WatermarkSettings.vue',
-      'src/components/purchase-order/ProductPickerModal.vue',
-      'src/components/purchase-order/OrderPickerModal.vue',
-      'src/components/purchase-order/PurchaseOrderCreateDrawer.vue',
-      'src/components/product/ProductCreateModal.vue',
-      'src/components/product/ProductBasicInfoSection.vue',
-      'src/components/product/ProductExportModal.vue',
-      'src/components/product/DimensionArchiveModal.vue',
-      'src/components/product/ProductSelect.vue',
-      'src/components/product/ProductOptionsBuilder.vue',
-      'src/components/product/import/ImportMappingStep.vue',
-      'src/components/product/import/ImportPreviewStep.vue',
-      'src/components/product/ProductVariantTable.vue',
-      'src/components/order/OrderCommentInput.vue',
-      'src/components/order/OrderTable.vue',
-      'src/components/order/ProductBindingSection.vue',
-      'src/components/order/OrderLineCommandPanel.vue',
-      'src/components/order/OrderReturnDialog.vue',
-      'src/components/order/OrderForm.vue',
-      'src/components/OrderStatusChanger.vue',
-      'src/components/customer/CustomerForm.vue',
-      'src/components/ShareFolderModal.vue',
-      'src/components/ShareFileModal.vue',
-      'src/components/space/SpaceShareCard.vue',
-      'src/components/space/SpaceSettingsTab.vue',
-      'src/components/space/SpacePassword.vue',
-    ],
     patterns: [/<input\b/g, /<textarea\b/g, /<select\b/g],
+    // 豁免隐藏 file input 上传触发器及少量待迁存量文件
+    exemptFiles: new Set([
+      'src/components/SpaceProductEditor.vue',
+      'src/components/common/AIChatWidget.vue',
+      'src/components/common/uploader/UploadButton.vue',
+      'src/components/common/uploader/UploadPreviewItem.vue',
+      'src/components/customer/CustomerImportModal.vue',
+      'src/components/product/import/ImportImageMatchStep.vue',
+      'src/components/product/import/ImportUploadStep.vue',
+      'src/components/settings/tabs/NotificationSettings.vue',
+      'src/views/FileManager/FileManagerToolbar.vue',
+    ]),
   },
 ];
 
-const scanRule = (rootDir, rule) => {
+const listVueFilesRecursively = (rootDir, relativeDir = 'src') => {
+  const absoluteDir = path.resolve(rootDir, relativeDir);
+  if (!existsSync(absoluteDir)) {
+    return [];
+  }
+
+  const results = [];
+  const stack = [absoluteDir];
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const fullPath = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === '__tests__' || entry.name === '__mocks__') {
+          continue;
+        }
+        stack.push(fullPath);
+        continue;
+      }
+
+      if (entry.isFile() && entry.name.endsWith('.vue')) {
+        results.push(normalizePath(path.relative(rootDir, fullPath)));
+      }
+    }
+  }
+
+  return results.sort();
+};
+
+const isExemptFile = (relativeFile, rule) => {
+  if (SHARED_EXEMPT_PREFIXES.some((prefix) => relativeFile.startsWith(prefix))) {
+    return true;
+  }
+  return rule.exemptFiles.has(relativeFile);
+};
+
+const scanRule = (rootDir, vueFiles, rule) => {
   const violations = [];
-  for (const relativeFile of rule.files) {
-    const absoluteFile = path.resolve(rootDir, relativeFile);
-    if (!existsSync(absoluteFile)) {
+  for (const relativeFile of vueFiles) {
+    if (isExemptFile(relativeFile, rule)) {
       continue;
     }
 
+    const absoluteFile = path.resolve(rootDir, relativeFile);
     const source = readFileSync(absoluteFile, 'utf8');
     for (const pattern of rule.patterns) {
       const regex = new RegExp(pattern.source, pattern.flags);
@@ -200,7 +108,8 @@ const scanRule = (rootDir, rule) => {
 };
 
 export const runUiFoundationUsageCheck = (rootDir = process.cwd()) => {
-  const violations = rules.flatMap((rule) => scanRule(rootDir, rule));
+  const vueFiles = listVueFilesRecursively(rootDir, 'src');
+  const violations = rules.flatMap((rule) => scanRule(rootDir, vueFiles, rule));
 
   if (violations.length > 0) {
     console.error('UI foundation usage check failed:');

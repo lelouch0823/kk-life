@@ -94,7 +94,10 @@ const collectRuleFiles = (rootDir, rule) => {
 
     for (const nested of listFilesRecursively(rootDir, item)) {
       if (
-        (nested.endsWith('.vue') || nested.endsWith('.js') || nested.endsWith('.mjs')) &&
+        (nested.endsWith('.vue') ||
+          nested.endsWith('.js') ||
+          nested.endsWith('.mjs') ||
+          nested.endsWith('.ts')) &&
         !nested.includes('__tests__')
       ) {
         files.add(nested);

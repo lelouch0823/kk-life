@@ -149,7 +149,7 @@ describe('deploy-check helpers and runner', () => {
     expect(
       await mod.checkEnvironmentConfig({
         logger,
-        readFileSyncImpl: vi.fn(() => 'BASIC_USER\nTG_Bot_Token\nimg_url'),
+        readFileSyncImpl: vi.fn(() => 'BASIC_USER\nSTORAGE_PROVIDER\nbinding = "DB"'),
       })
     ).toBe(false);
 
@@ -225,12 +225,41 @@ describe('deploy-check helpers and runner', () => {
       clearTimeoutImpl: vi.fn(),
       readFileSyncImpl: vi.fn(
         () =>
-          'BASIC_USER\nBASIC_PASS\nTG_Bot_Token\nTG_Chat_ID\nimg_url\nWEBHOOKS_KV\nWEBHOOK_LOGS_KV'
+          'BASIC_USER\nBASIC_PASS\nSTORAGE_PROVIDER\nbinding = "DB"\nbinding = "R2_BUCKET"\nbinding = "KV"\nbinding = "AI_KV"'
       ),
     });
 
     expect(goodExit).toBe(0);
     expect(goodLines.join('\n')).toContain('开始 kk-life 部署验证');
+
+    const singleFailureExit = await mod.runDeployCheckCli({
+      config: mod.createConfig({
+        DEPLOY_URL: 'https://deploy.example',
+        API_BASE: 'https://deploy.example/api/v1',
+      }),
+      writeLine: vi.fn(),
+      fetchImpl: vi.fn(async (url) => {
+        if (url.endsWith('/health')) {
+          return { ok: false, status: 503 };
+        }
+        if (url.endsWith('/auth/token')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ success: true, data: { token: 'jwt' } }),
+          };
+        }
+        return { ok: true, status: 200 };
+      }),
+      setTimeoutImpl: vi.fn(() => 1),
+      clearTimeoutImpl: vi.fn(),
+      readFileSyncImpl: vi.fn(
+        () =>
+          'BASIC_USER\nBASIC_PASS\nSTORAGE_PROVIDER\nbinding = "DB"\nbinding = "R2_BUCKET"\nbinding = "KV"\nbinding = "AI_KV"'
+      ),
+    });
+
+    expect(singleFailureExit).toBe(1);
 
     const badExit = await mod.runDeployCheckCli({
       config: mod.createConfig({

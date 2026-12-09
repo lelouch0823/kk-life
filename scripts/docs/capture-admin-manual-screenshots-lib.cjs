@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const { chromium } = require('@playwright/test');
 
 const routes = [
   { file: '01-dashboard.png', path: '/admin/dashboard' },

@@ -70,4 +70,17 @@ describe('runUiTokenIntegrityCheck', () => {
 
     expect(runUiTokenIntegrityCheck(rootDir)).toBe(0);
   });
+
+  it('detects legacy token violations inside TypeScript files', () => {
+    makeFile(
+      rootDir,
+      'src/utils/legacy-theme.ts',
+      "export const brandColor = '#ec5b13';\n"
+    );
+
+    expect(runUiTokenIntegrityCheck(rootDir)).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('[ban-legacy-primary-hex] src/utils/legacy-theme.ts:1')
+    );
+  });
 });

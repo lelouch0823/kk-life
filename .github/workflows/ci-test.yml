@@ -1,37 +1,76 @@
 name: CI Test
 
 on:
+  push:
+    branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  verify:
+    name: Static Gates, Unit Tests, Build & Integration
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v3
-    - name: Set up Node.js
-      uses: actions/setup-node@v3
-      with:
-        node-version: '20'
-    - name: Install dependencies
-      run: npm install
-    - name: Install OPA
-      run: |
-        curl -L -o /usr/local/bin/opa https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static
-        chmod +x /usr/local/bin/opa
-        opa version
-    - name: Run authz policy tests
-      run: npm run authz:policy:test
-    - name: Build authz policy artifact
-      run: npm run authz:policy:build
-    - name: Check migration prefixes
-      run: npm run db:migrations:check-prefix
-    - name: Guard direct protected fetch regression
-      run: npm run qa:check-direct-protected-fetch
-    - name: Guard audit route coverage
-      run: npm run qa:check-audit-route-coverage
-    - name: Run audit regression tests
-      run: npm run test:audit
-    - name: Run tests
-      run: npm run ci-test
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install OPA
+        run: |
+          curl -fsSL -o /usr/local/bin/opa https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static
+          chmod +x /usr/local/bin/opa
+          opa version
+
+      # 1. Static & Policy Gates
+      - name: Run OPA policy tests and build artifact
+        run: |
+          pnpm authz:policy:test
+          pnpm authz:policy:build
+
+      - name: Run ESLint (JS / Vue / TS)
+        run: pnpm lint
+
+      - name: Run frontend TypeScript check
+        run: pnpm typecheck:frontend
+
+      - name: Run repository QA & schema gates
+        run: |
+          pnpm db:migrations:check-prefix
+          pnpm qa:check-design-system
+          pnpm qa:check-direct-protected-fetch
+          pnpm qa:check-audit-route-coverage
+
+      - name: Verify pure ESM backend runtime import
+        run: node --no-experimental-strip-types --input-type=module -e "import('./functions/lib/hono/app.js')"
+
+      # 2. Unit & Audit Tests
+      - name: Run unit tests (Vitest)
+        run: pnpm test:unit:run
+
+      - name: Run audit & authz regression tests
+        run: pnpm test:audit
+
+      # 3. Frontend Production Build
+      - name: Build frontend bundle
+        run: pnpm build
+
+      # 4. Integration Tests (Wrangler Pages Dev + Test Suite)
+      - name: Run integration tests
+        run: pnpm ci-test

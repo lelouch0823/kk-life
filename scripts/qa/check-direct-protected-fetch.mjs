@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 
 const SCAN_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.vue']);
 const DEFAULT_SRC_DIR = 'src';
-const DEFAULT_ALLOWLIST = new Set(['src/composables/useAuth.js']);
+const DEFAULT_ALLOWLIST = new Set(['src/composables/useAuth.ts']);
 const PROTECTED_PATTERNS = [
   /\/api\/manage\b/i,
   /\/api\/v1\/permissions\b/i,

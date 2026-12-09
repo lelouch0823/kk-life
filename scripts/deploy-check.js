@@ -240,7 +240,7 @@ export async function checkEnvironmentConfig(deps = {}) {
     const wranglerContent = readFileSyncImpl(wranglerPath, 'utf8');
     let configOk = true;
 
-    for (const configKey of ['BASIC_USER', 'BASIC_PASS', 'TG_Bot_Token', 'TG_Chat_ID']) {
+    for (const configKey of ['BASIC_USER', 'BASIC_PASS', 'STORAGE_PROVIDER']) {
       if (wranglerContent.includes(configKey)) {
         logger.success(`环境变量 ${configKey} 已配置`);
       } else {
@@ -249,11 +249,12 @@ export async function checkEnvironmentConfig(deps = {}) {
       }
     }
 
-    for (const namespace of ['img_url', 'WEBHOOKS_KV', 'WEBHOOK_LOGS_KV']) {
-      if (wranglerContent.includes(namespace)) {
-        logger.success(`KV 命名空间 ${namespace} 已配置`);
+    for (const binding of ['DB', 'R2_BUCKET', 'KV', 'AI_KV']) {
+      const bindingPattern = new RegExp(`binding\\s*=\\s*["']${binding}["']`);
+      if (bindingPattern.test(wranglerContent) || wranglerContent.includes(binding)) {
+        logger.success(`Cloudflare 绑定 ${binding} 已配置`);
       } else {
-        logger.warning(`KV 命名空间 ${namespace} 未找到`);
+        logger.warning(`Cloudflare 绑定 ${binding} 未找到`);
         configOk = false;
       }
     }
@@ -306,7 +307,7 @@ export async function runDeployCheckCli(options = {}) {
     await checkEnvironmentConfig({ ...options, config, logger });
 
     generateReport(logger.counters, { logger });
-    return logger.counters.failed > 2 ? 1 : 0;
+    return logger.counters.failed > 0 ? 1 : 0;
   } catch (error) {
     logger.error(`部署验证过程中发生错误: ${error.message}`);
     return 1;

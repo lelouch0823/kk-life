@@ -72,4 +72,27 @@ describe('runUiFoundationUsageCheck', () => {
       )
     );
   });
+
+  it('catches violations in newly added vue files while exempting ui primitives', () => {
+    makeFile(
+      rootDir,
+      'src/components/ui/AppButton.vue',
+      '<template><button><svg /></button></template>'
+    );
+    makeFile(
+      rootDir,
+      'src/views/BrandNewFeature.vue',
+      '<template><button>Click</button></template>'
+    );
+
+    expect(runUiFoundationUsageCheck(rootDir)).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '[no-raw-buttons-in-remediated-web-files] src/views/BrandNewFeature.vue:1 contains <button'
+      )
+    );
+    expect(console.error).not.toHaveBeenCalledWith(
+      expect.stringContaining('src/components/ui/AppButton.vue')
+    );
+  });
 });
