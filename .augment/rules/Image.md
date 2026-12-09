@@ -1,59 +1,22 @@
 ---
-type: "always_apply"---
-# kk-life 项目开发规范
+type: "always_apply"
+---
 
-## 项目概述
-kk-life 是一个基于 Cloudflare Pages 全栈架构的高性能企业级文件存储与业务管理平台。采用 Vue 3 + Tailwind CSS v4 + D1/R2 技术栈，提供订单管理、CRM、共享空间、CAS 文件存储等核心功能。
+# kk-life 项目开发规范（薄指针）
 
-## 技术栈规范
+本项目为 **`kk-life v2.0.0`**——基于 Cloudflare Pages / Functions（Hono）+ D1 + R2 + KV 的全栈业务管理平台（前端 Vue 3.5 + Vite 6 + Tailwind CSS v4，后端纯 ESM `.js` + Hono + OPA 鉴权）。
 
-### 前端技术栈
-- **Vue.js 3.5+** (`<script setup>`)
-- **Tailwind CSS v4** (样式引擎)
-- **Vite 6.x** (构建工具)
-- **VueUse** (组合式工具库)
+## 唯一真源（SSOT）
 
-### 后端技术栈 (Cloudflare Pages Functions)
-- **D1 Database** (核心业务数据：订单/客户/文件索引)
-- **R2 Storage** (物理文件存储)
-- **Cloudflare KV** (配置与缓存)
-- **Hono** (轻量级 Web 框架，部分 API 使用)
+所有项目架构、目录结构、开发与测试门禁命令、数据库与安全红线均统一维护于以下文档，修改代码前请先查阅：
 
-### 存储架构 (CAS)
-- **Files Table**: 存储逻辑文件名和目录结构
-- **Blobs Table**: 存储文件内容哈希 (SHA-256)
-- **R2 Bucket**: 以哈希值为 Key 存储物理文件，实现全局去重
+- **项目根入口**：[AGENTS.md](../../AGENTS.md)
+- **后端规范索引**：[.trellis/spec/backend/index.md](../../.trellis/spec/backend/index.md)
+- **前端规范索引**：[.trellis/spec/frontend/index.md](../../.trellis/spec/frontend/index.md)
+- **跨层思考清单**：[.trellis/spec/guides/index.md](../../.trellis/spec/guides/index.md)
 
-## 架构设计原则
+## 基础约定
 
-### 全栈边缘计算
-- 前后端逻辑均运行在 Cloudflare Edge Network
-- 数据库 (D1) 和存储 (R2) 紧密集成
-- 使用 Smart Placement 优化访问延迟
-
-### 模块化设计
-- `functions/api/manage`: 管理端 API (Admin Auth)
-- `functions/api/sales`: 销售端 API (Token Auth)
-- `functions/api/space`: 访客端 API (Share Token + Password)
-
-## 代码规范
-
-### 命名规范
-- 文件/目录：kebab-case (如 `order-list.vue`)
-- 变量/函数：camelCase
-- 组件名：PascalCase (如 `OrderTimeline.vue`)
-
-### 数据库交互
-- 使用 `db.prepare().bind().run()` 防止 SQL 注入
-- 批量插入使用 `db.batch()`
-- 读写分离逻辑由 D1 自动处理
-
-## 部署规范
-- **Production**: `npm run build` -> `dist/`
-- **Wrangler**: `pages_build_output_dir = "./dist"`
-- **Bindings**: 必须准确绑定 DB, R2_BUCKET, R2_BACKUP_BUCKET
-
-## 文档规范
-- 所有文档在 `docs/` 目录下维护
-- 保持 `project-summary.md` 和 `DATABASE_SCHEMA.md` 作为事实来源
-
+- **沟通与注释语言**：统一使用**简体中文**（`.trellis/spec/` 沿用其既有技术契约语言）。
+- **包管理器**：统一使用 `pnpm`，严禁混用 `npm install`。
+- **远端高危操作**：未经用户明确确认，禁止执行远端 D1 迁移、远端部署或云资源删除。

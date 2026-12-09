@@ -1,54 +1,33 @@
 # Quality Guidelines
 
-> Code quality standards for frontend development.
+> Executable frontend quality, security, and testing contracts for `src/`.
 
 ---
 
 ## Overview
 
-<!--
-Document your project's quality standards here.
+This document captures regression-tested frontend conventions enforced across Vue 3.5 SFCs, TypeScript composables/utilities, PWA service worker rules, and browser security boundaries. See [frontend/index.md](./index.md) for sibling guides on layout, components, hooks, state, and type safety.
 
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
--->
+### Mandatory Verification Gates
 
-(To be filled by the team)
+- `pnpm lint` (covers `.vue` and `.js` — does **not** parse `.ts`)
+- `pnpm typecheck:frontend` (`vue-tsc --noEmit -p tsconfig.json` — mandatory gate for `.ts`)
+- `pnpm test:unit:run`
+- `pnpm qa:check-design-system`
+- `pnpm qa:check-direct-protected-fetch`
+- `pnpm build`
 
----
+### Active Contracts
 
-## Forbidden Patterns
-
-<!-- Patterns that should never be used and why -->
-
-(To be filled by the team)
-
----
-
-## Required Patterns
-
-<!-- Patterns that must always be used -->
-
-(To be filled by the team)
-
----
-
-## Testing Requirements
-
-<!-- What level of testing is expected -->
-
-(To be filled by the team)
-
----
-
-## Code Review Checklist
-
-<!-- What reviewers should check -->
-
-(To be filled by the team)
+1. Automation Selectors On Composite Controls
+2. Vue SFC Syntax Must Match ESLint Support
+3. Audit Log Tables Render Display Fields
+4. Operational Event UI Renders Display Labels
+5. Chart.js Config Assembly Lives In Tested Helpers
+6. Auth Request Abort Signals Preserve Timeouts
+7. Protected APIs Use Auth Request Wrappers
+8. PWA Runtime Cache Excludes Private APIs
+9. New Tabs Use Noopener Protection
 
 ---
 

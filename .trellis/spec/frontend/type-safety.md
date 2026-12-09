@@ -1,54 +1,25 @@
 # Type Safety
 
-> Type safety patterns in this project.
+> TypeScript / JavaScript coexistence and type-check quality gates for `src/`.
 
 ---
 
 ## Overview
 
-<!--
-Document your project's type safety conventions here.
+The web frontend currently uses a **mixed `.ts` + plain-JS `.vue` SFC** model:
 
-Questions to answer:
-- What type system do you use?
-- How are types organized?
-- What validation library do you use?
-- How do you handle type inference?
--->
-
-(To be filled by the team)
+- Core modules under `src/composables/`, `src/utils/`, `src/config/`, `src/router/`, and `src/design-system/` are authored in TypeScript (`.ts`).
+- Vue SFCs (`*.vue`) do **not** currently declare `<script setup lang="ts">` because `pnpm lint` (ESLint) parses `.vue` scripts with the JavaScript parser.
+- Locale dictionaries (`src/locales/{zh-CN,en}/*.js`) remain JavaScript modules verified by `src/locales/__tests__/locale-parity.test.js`.
 
 ---
 
-## Type Organization
+## Type Organization & Boundaries
 
-<!-- Where types are defined, shared types vs local types -->
-
-(To be filled by the team)
-
----
-
-## Validation
-
-<!-- Runtime validation patterns (Zod, Yup, io-ts, etc.) -->
-
-(To be filled by the team)
-
----
-
-## Common Patterns
-
-<!-- Type utilities, generics, type guards -->
-
-(To be filled by the team)
-
----
-
-## Forbidden Patterns
-
-<!-- any, type assertions, etc. -->
-
-(To be filled by the team)
+- Place shared API DTOs, error shapes, domain helpers, and complex generic logic in `.ts` files under `src/utils/`, `src/config/`, or `src/composables/`.
+- Never create duplicate `foo.js` + `foo.ts` files for the same module.
+- Keep `shared/utils/` runtime-agnostic: never import frontend-only or backend-only (`functions/`) modules from `shared/utils/`.
+- Remember that `pnpm lint` currently skips `.ts` files — do **not** assume a clean `pnpm lint` run validated TypeScript code.
 
 ---
 

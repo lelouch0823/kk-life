@@ -1,54 +1,26 @@
 # State Management
 
-> How state is managed in this project.
+> How local, global, and server state are managed in `src/` without Pinia or Vuex.
 
 ---
 
 ## Overview
 
-<!--
-Document your project's state management conventions here.
+The frontend deliberately avoids Pinia/Vuex. State is split across four lightweight mechanisms using Vue 3 Composition API:
 
-Questions to answer:
-- What state management solution do you use?
-- How is local vs global state decided?
-- How do you handle server state?
-- What are the patterns for derived state?
--->
-
-(To be filled by the team)
+1. **Local component state**: `ref` / `reactive` / `computed` inside `<script setup>` for transient UI state (filters, modal visibility, form inputs).
+2. **Global singleton composables**: module-scoped reactive refs exposed via composables under `src/composables/` (`useAuth`, `useAccessControl`, `useI18n`, `useTheme`, `useToast`, `useNotifications`, `useUploadQueue`, `useAI`, `useRecentViews`, `useCommandPalette`, `useAppRefreshBus`).
+3. **Scoped portal state**: `provide('salesContext', ...)` / `inject(...)` for sales-portal sub-routes sharing token-scoped context.
+4. **Server / list state**: `src/composables/useResource.ts` for paginated lists with in-memory LRU caching, backoff retries, and read/write `AbortController` separation.
 
 ---
 
-## State Categories
+## Lifecycle & Keep-Alive Rules
 
-<!-- Local state, global state, server state, URL state -->
-
-(To be filled by the team)
-
----
-
-## When to Use Global State
-
-<!-- Criteria for promoting state to global -->
-
-(To be filled by the team)
-
----
-
-## Server State
-
-<!-- How server data is cached and synchronized -->
-
-(To be filled by the team)
-
----
-
-## Common Mistakes
-
-<!-- State management mistakes your team has made -->
-
-(To be filled by the team)
+- `src/layouts/AdminLayout.vue` caches visited admin pages via `<keep-alive :max="10">` keyed by `:key="route.path"`.
+- Any timer (`setInterval`), `MutationObserver`, or `useAppRefreshBus` subscription inside a kept-alive view **must** be started and stopped in paired `onActivated` / `onDeactivated` hooks (and guarded against duplicate initial fetches when `onMounted` and `onActivated` fire back-to-back).
+- Wrap async request cancellation cleanly: guard `finally` cleanup (`loading.value = false`, `isStreaming.value = false`, clearing `abortController`) by request sequence ID or current controller identity so an aborted older request cannot clobber a newer in-flight request's state.
+- Reset error boundaries on navigation by binding `:reset-key="route.fullPath"` on `AppErrorBoundary`.
 
 ---
 

@@ -334,15 +334,15 @@ Before finishing your code-spec update:
 
 ```
 Development Flow:
-  Learn something → $update-spec → Knowledge captured
+  Learn something → /trellis:update-spec → Knowledge captured
        ↑                                  ↓
-  $break-loop ←──────────────────── Future sessions benefit
+  /trellis:break-loop ←──────────────────── Future sessions benefit
   (deep bug analysis)
 ```
 
-- `$break-loop` - Analyzes bugs deeply, often reveals spec updates needed
-- `$update-spec` - Actually makes the updates
-- `$finish-work` - Reminds you to check if specs need updates
+- `/trellis:break-loop` - Analyzes bugs deeply, often reveals spec updates needed
+- `/trellis:update-spec` - Actually makes the updates
+- `/trellis:finish-work` - Reminds you to check if specs need updates
 
 ---
 

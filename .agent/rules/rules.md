@@ -2,57 +2,24 @@
 trigger: always_on
 ---
 
-# Project Context: KK-Image
+# kk-life 项目规则入口（薄指针）
 
-这是一个基于 Cloudflare Pages 全栈架构的高性能图床/文件存储系统。
+本项目为 **`kk-life v2.0.0`**——基于 Cloudflare Pages / Functions（Hono）+ D1 + R2 + KV 的全栈业务管理平台（覆盖商品/变体/库存/采购/订单与行级履约、客户管理、文件与共享空间、销售端、AI 助手、Durable Outbox 与操作审计），**不再是旧版匿名图床**。
 
-## 1. 核心原则 (Core Principals)
-- **语言**：永远使用 **中文** 进行交流和注释。
-- **SOTA (State of the Art)**：始终采用当前技术栈的最佳实践和最新特性。拒绝过时代码。
-- **代码质量**：代码必须模块化、可读、健壮且类型安全（尽可能）。
-- **优先复用**：编码时优先利用项目内已定义的公共工具类 (`src/utils`, `functions/api/utils`) 和公共 UI 组件。
+## 单一真源（SSOT）
 
-## 2. 技术栈规范 (Tech Stack)
+为避免多套 Agent 规则文件漂移，本文件仅作为入口指针，**所有架构事实、权威命令、门禁矩阵与工程红线一律以下列文档为唯一真源**：
 
-### 前端 (Frontend)
-- **框架**：Vue 3 + Vite (`<script setup>` 语法)。
-- **样式**：Tailwind CSS v4 (使用 `@tailwindcss/vite` 插件)。禁止手写原生 CSS，除非 Tailwind 无法实现。
-- **状态管理**：Vue Composition API (`ref`, `reactive`, `computed`) + Composables (`src/composables`).
-- **路由**：SPA 路由，页面位于 `src/pages/*.html`，构建时 flatten 到根目录。
-- **图标**：直接使用 SVG 图标（Heroicons 风格），避免引入庞大的图标库。
+1. **项目根规范**：[AGENTS.md](../../AGENTS.md) — 真实目录地图、按改动面必跑门禁、`pnpm` 与迁移口径、不可违背的工程红线与规范总索引。
+2. **场景级可执行契约**：
+   - 后端规范：[backend/index.md](../../.trellis/spec/backend/index.md)
+   - 前端规范：[frontend/index.md](../../.trellis/spec/frontend/index.md)
+   - 跨层与复用思考清单：[guides/index.md](../../.trellis/spec/guides/index.md)
+   - 开发阶段与任务流转：[workflow.md](../../.trellis/workflow.md)
 
-### 后端 (Backend / Cloudflare Functions)
-- **运行环境**：Cloudflare Workers (Node.js compat enabled).
-- **数据库**：Cloudflare D1 (SQLite)。
-    - **SOTA**: 批量插入/更新操作 **必须** 使用 `env.DB.batch()`.
-    - **Query**: 优先使用 `prepare().bind().run()/all()/first()`. 禁止直接拼接 SQL 字符串（防止 SQL 注入）。
-- **对象存储**：Cloudflare R2。使用 `env.R2_BUCKET` 绑定。
-- **键值存储**：Cloudflare KV。使用 `env.KV` 绑定。
-- **API 路径**：基于文件的路由 (`functions/api/v1/...` -> `/api/v1/...`).
+## 必须即时遵守的基础边界
 
-## 3. 编码行为准则 (Behavior Constraints)
-
-### A. 修改代码前
-- **必须** 先阅读相关文件，理解上下文。不要盲目修改。
-- 检查是否存在现有的工具函数（如 `getFileUrl`, `generateId`, `useToast`）。
-
-### B. 安全性 (Security)
-- **严禁硬编码**：永远不要在代码中硬编码密码、Token、Secret 或 API Key。必须使用环境变量 (`env.KEY`) 或 `context.env`.
-- **权限验证**：后端 API 必须校验用户权限。使用 `functions/utils/middleware.js` 提供的 context。
-
-### C. 错误处理 (Error Handling)
-- 前端：捕获 API 错误并使用 `useToast` (`addToast`) 显示友好的中文提示。
-- 后端：使用 `functions/api/utils/response.js` 中的 `error()` 辅助函数返回标准 JSON 错误格式。
-
-### D. 文件结构 (File Structure)
-- `src/components/`: 可复用的 Vue 组件。
-- `src/composables/`: 组合式函数 (Logic reuse)。
-- `functions/api/`: 后端 API 端点。
-- `functions/utils/`: 后端通用工具 (Middleware, ID 生成, 响应封装)。
-
-## 4. 特殊业务逻辑 (Specific Business Logic)
-- **Token**：Upload Token 用于 API 鉴权，JWT 用于管理后台鉴权。
-- **图片处理**：后端不处理图片压缩（由 R2/CDN 或前端处理），但支持 ModerateContent 审查。
-- **Shared Spaces**：共享空间逻辑在 `functions/api/manage/spaces` 和 `src/components/Space*.vue`.
-
-遵循以上规则，确保代码的高效、安全与一致性。
+- **语言边界**：与用户沟通、代码注释、产品与运维文档统一使用**简体中文**；`.trellis/spec/` 沿用其既有技术契约语言。
+- **修改前先读真源**：动手修改代码前，先阅读目标模块真实源码与对应 `.trellis/spec/` 契约；接口契约以 `functions/lib/hono/routes/` 与 `schemas/` 为准，数据库 Schema 以 `migrations/` 为准，管理端功能元数据以 `src/config/admin-features.ts` 为准。
+- **核心默认约束**：统一使用 `pnpm`；后端核心 API 收敛在 `functions/lib/hono/routes/`（纯 ESM `.js` + Zod + OPA + `AppError`/`c.json()`）；前端为单页应用（`index.html` → `src/main.ts`），图标统一使用 `AppIcon`，受保护接口走 `useAuth().authFetch`。
+- **高危操作确认**：严禁未经用户明确确认对远端环境执行数据库迁移、页面部署或资源删除操作。

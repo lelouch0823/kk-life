@@ -36,7 +36,7 @@ pnpm test
 
 ```bash
 pnpm build
-pnpm db:migrate:preview:raw
+pnpm db:migrate:preview
 pnpm deploy:preview
 ```
 
@@ -44,9 +44,11 @@ pnpm deploy:preview
 
 ```bash
 pnpm build
-pnpm db:migrate:prod:raw
+pnpm db:migrate:prod
 pnpm deploy:prod
 ```
+
+> 说明：远端 D1 迁移优先使用 `pnpm db:migrate:preview` / `pnpm db:migrate:prod`（经 `scripts/d1-safe-migrate.mjs` 提供自动重试与输出解析兜底）；`pnpm db:migrate:preview:raw` / `pnpm db:migrate:prod:raw` 仅作应急直连使用。
 
 ## 4. Pages 构建设置
 

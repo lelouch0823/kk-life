@@ -60,9 +60,11 @@ pnpm test:e2e
 
 ```bash
 pnpm db:migrate:local
-pnpm db:migrate:preview:raw
-pnpm db:migrate:prod:raw
+pnpm db:migrate:preview
+pnpm db:migrate:prod
 ```
+
+> 说明：远端 D1 迁移优先使用 `pnpm db:migrate:preview` / `pnpm db:migrate:prod`（经 `scripts/d1-safe-migrate.mjs` 做重试与解析兜底）；`*:raw` 变体仅作应急直连使用。
 
 ## 说明
 

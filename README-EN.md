@@ -41,9 +41,17 @@ Common commands:
 
 ```bash
 pnpm test:unit
+pnpm test:real-api
+pnpm test:real-api:blackbox
 pnpm test:real-api:full-chain
 pnpm build
 ```
+
+Notes:
+
+- `pnpm test:real-api` / `pnpm test:real-api:fast`: fast local regression; selected heavy sales chains use direct in-process transport for speed.
+- `pnpm test:real-api:blackbox`: high-fidelity local blackbox Worker / HTTP smoke run against `wrangler pages dev`.
+- `pnpm test:real-api:coverage:blackbox` and `pnpm test:real-api:full-chain:blackbox`: slower, closer to the local production deployment path.
 
 `pnpm dev:all` applies local D1 migrations first, then starts Vite and the local Pages worker.
 
@@ -59,9 +67,11 @@ Common commands:
 
 ```bash
 pnpm build
-pnpm db:migrate:prod:raw
+pnpm db:migrate:prod
 pnpm deploy:prod
 ```
+
+> Prefer `pnpm db:migrate:preview` / `pnpm db:migrate:prod` for remote D1 migrations (wrapped by `scripts/d1-safe-migrate.mjs` with retry and parser fallback); use `*:raw` only for emergency direct execution.
 
 See [docs/deployment/README.md](docs/deployment/README.md) for the full guide.
 

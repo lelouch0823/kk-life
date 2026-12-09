@@ -1,54 +1,29 @@
 # Quality Guidelines
 
-> Code quality standards for backend development.
+> Executable backend quality and cross-layer security contracts for `functions/`.
 
 ---
 
 ## Overview
 
-<!--
-Document your project's quality standards here.
+This document captures concrete, regression-tested backend engineering contracts discovered across audits and production fixes. For directory boundaries, D1 rules, error semantics, and logging/audit contracts, see the sibling guides in [backend/index.md](./index.md).
 
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
--->
+### Mandatory Verification Gates
 
-(To be filled by the team)
+- `pnpm lint`
+- `pnpm test:unit:run`
+- `pnpm db:migrations:check-prefix` (when touching `migrations/`)
+- `pnpm qa:check-audit-route-coverage` and `CI=1 pnpm test:audit` (when touching write routes, auth, or audit)
+- `node --no-experimental-strip-types --input-type=module -e "import('./functions/lib/hono/app.js')"` (when changing `functions/` exports or barrels)
 
----
+### Active Scenario Contracts
 
-## Forbidden Patterns
-
-<!-- Patterns that should never be used and why -->
-
-(To be filled by the team)
-
----
-
-## Required Patterns
-
-<!-- Patterns that must always be used -->
-
-(To be filled by the team)
-
----
-
-## Testing Requirements
-
-<!-- What level of testing is expected -->
-
-(To be filled by the team)
-
----
-
-## Code Review Checklist
-
-<!-- What reviewers should check -->
-
-(To be filled by the team)
+1. Cross-Layer Security And Partial Update Fixes (share password PBKDF2, webhook partial update, streaming backup)
+2. Product Delete Archives Active Variants
+3. Batch Product Import Refreshes Product Projection
+4. Product Projection Drives Product Status And Cache
+5. Backend External Boundary And Archived Data Hardening
+6. Runtime JS Module Loading And Public Share JSON Validation
 
 ---
 
