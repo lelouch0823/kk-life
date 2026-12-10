@@ -111,20 +111,19 @@ AI_MODELS = "minimaxai/minimax-m2.1"
 AI_MODEL_SWITCH_THRESHOLD = "5"
 
 # Turnstile 站点 Key (可公开)
-TURNSTILE_SITE_KEY = "0x4AAAAAACJfZho-HoWMjX2s"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGo_7NFhrEfmXhi4"
+
+# 允许的跨域来源（生产环境显式白名单）
+CORS_ORIGINS = "https://life.kaylaart.com,https://kk-life-32r.pages.dev"
 
 # 生产环境 KV 命名空间绑定
 [[env.production.kv_namespaces]]
-binding = "img_url"
-id = "7bedbd0e77b64e548b280114c38a5541"
-
-[[env.production.kv_namespaces]]
 binding = "KV"
-id = "bd08207a24304cdda4a2989d693fa05e"
+id = "2286642261a149b29d8dd755529b7f4b"
 
 [[env.production.kv_namespaces]]
 binding = "AI_KV"
-id = "bd08207a24304cdda4a2989d693fa05e"
+id = "2286642261a149b29d8dd755529b7f4b"
 
 # 生产环境 R2 存储桶绑定
 [[env.production.r2_buckets]]
@@ -139,7 +138,7 @@ bucket_name = "kk-life-backup"
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "kk-life-db"
-database_id = "98401861-5d57-4cb8-b092-ba707f8257a3"
+database_id = "bfd7eb68-12c5-4a4e-ad5b-baf03abfe296"
 migrations_dir = "migrations"
 
 # =============================================================================
@@ -181,17 +180,17 @@ AI_API_KEY = ""
 [[env.preview.d1_databases]]
 binding = "DB"
 database_name = "kk-life-db-test"
-database_id = "969b18c0-8c41-474b-8730-5141285fd259"
+database_id = "690592a1-a785-4c89-8acb-22a741ab3718"
 migrations_dir = "migrations"
 
 # 预览环境 KV 命名空间绑定
 [[env.preview.kv_namespaces]]
 binding = "KV"
-id = "bf021825476e44d890655a419424d28a"
+id = "a340bc51219c4e8cb7e9608d44928015"
 
 [[env.preview.kv_namespaces]]
 binding = "AI_KV"
-id = "bf021825476e44d890655a419424d28a"
+id = "a340bc51219c4e8cb7e9608d44928015"
 
 # 预览环境 R2 存储桶绑定
 [[env.preview.r2_buckets]]
@@ -220,14 +219,14 @@ bucket_name = "kk-life-backup"
 [[d1_databases]]
 binding = "DB"
 database_name = "kk-life-db"
-database_id = "98401861-5d57-4cb8-b092-ba707f8257a3"
+database_id = "bfd7eb68-12c5-4a4e-ad5b-baf03abfe296"
 migrations_dir = "migrations"
 
 # KV 命名空间 (本地开发 - wrangler 自动创建本地存储)
 [[kv_namespaces]]
 binding = "KV"
-id = "bd08207a24304cdda4a2989d693fa05e"
+id = "2286642261a149b29d8dd755529b7f4b"
 
 [[kv_namespaces]]
 binding = "AI_KV"
-id = "bd08207a24304cdda4a2989d693fa05e"
+id = "2286642261a149b29d8dd755529b7f4b"

@@ -24,7 +24,7 @@ vi.mock('@/composables/useI18n', () => ({
 vi.mock('@/composables/usePrintTemplate', () => ({
   usePrintTemplate: () => ({
     getSettingsParsed: () => ({
-      companyName: 'KK-Image',
+      companyName: 'kk-life',
       companyLogo: '',
       companyAddress: '',
       companyPhone: '',

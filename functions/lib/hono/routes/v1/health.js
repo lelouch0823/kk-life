@@ -54,7 +54,7 @@ app.get('/info', async (c) => {
     version: '2.0.0',
     framework: 'Hono',
     description: 'RESTful API for kk-life file management system',
-    documentation: 'https://github.com/x-dr/kk-image',
+    documentation: 'https://github.com/lelouch0823/kk-life',
     endpoints: {
       files: '/api/manage/files',
       folders: '/api/manage/folders',

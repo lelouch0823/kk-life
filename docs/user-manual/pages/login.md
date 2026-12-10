@@ -41,4 +41,4 @@
 ## 关联文档
 
 - [用户手册总览](../README.md)
-- [管理端使用手册（带截图）](/home/bjw/Code/KK-Image/docs/admin-manual/admin-console-guide.md)
+- [管理端使用手册（带截图）](../../admin-manual/admin-console-guide.md)

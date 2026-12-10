@@ -109,7 +109,7 @@ function createAdminBusinessFlowSmokeRunner(options = {}) {
   }
 
   async function importProductThroughUi(page, product) {
-    const tempDir = fsModule.mkdtempSync(pathModule.join(osModule.tmpdir(), 'kk-image-ui-smoke-'));
+    const tempDir = fsModule.mkdtempSync(pathModule.join(osModule.tmpdir(), 'kk-life-ui-smoke-'));
     const csvPath = pathModule.join(tempDir, 'product-import.csv');
     fsModule.writeFileSync(csvPath, createImportCsv(product), 'utf8');
 

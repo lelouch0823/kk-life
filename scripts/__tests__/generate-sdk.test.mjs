@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, HttpClient, KKImageClient } from '../../sdk/src/index.ts';
+import { ApiError, HttpClient, KKLifeClient } from '../../sdk/src/index.ts';
 import {
   generateApiModules,
   generateClient,
@@ -11,7 +11,7 @@ import {
   writeSdkToDir,
 } from '../generate-sdk.js';
 
-describe('SDK HttpClient & KKImageClient runtime behavior', () => {
+describe('SDK HttpClient & KKLifeClient runtime behavior', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
@@ -112,7 +112,7 @@ describe('SDK HttpClient & KKImageClient runtime behavior', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const sdk = new KKImageClient({ baseUrl: 'https://api.example.com/api' });
+    const sdk = new KKLifeClient({ baseUrl: 'https://api.example.com/api' });
     sdk.setToken('jwt-1');
     sdk.setApiKey('key-999');
 

@@ -34,6 +34,7 @@ export function createSafeMigrateRunner(options = {}) {
         cwd,
         encoding: 'utf8',
         shell: useShell,
+        maxBuffer: 64 * 1024 * 1024,
       });
 
       if (result.error) {
@@ -48,7 +49,7 @@ export function createSafeMigrateRunner(options = {}) {
       if (stdout) writeStdout(stdout);
       if (stderr) writeStderr(stderr);
 
-      if (result.status === 0) {
+      if (!result.error && result.status === 0) {
         return { ok: true, output };
       }
 
@@ -65,7 +66,7 @@ export function createSafeMigrateRunner(options = {}) {
         continue;
       }
 
-      return { ok: false, output, status: result.status ?? 1 };
+      return { ok: false, output, status: result.status || 1 };
     }
 
     return { ok: false, output: '', status: 1 };

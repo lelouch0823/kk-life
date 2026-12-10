@@ -1,7 +1,7 @@
 import { getPlatformProxy } from 'wrangler';
 import { onRequest } from '../../functions/api/[[route]].js';
 
-const DIRECT_PLATFORM_PROXY_PROMISE_KEY = '__kkImageDirectPlatformProxyPromise';
+const DIRECT_PLATFORM_PROXY_PROMISE_KEY = '__kkLifeDirectPlatformProxyPromise';
 const DIRECT_ENV_OVERRIDE_KEYS = [
   'BASIC_USER',
   'BASIC_PASS',
@@ -11,7 +11,7 @@ const DIRECT_ENV_OVERRIDE_KEYS = [
   'RUN_REAL_API_TESTS',
   'ALLOW_LOCALHOST_WEBHOOKS',
 ];
-const DIRECT_FALLBACK_CACHES_KEY = '__kkImageDirectFallbackCaches';
+const DIRECT_FALLBACK_CACHES_KEY = '__kkLifeDirectFallbackCaches';
 
 function getDirectBaseUrl() {
   const configured = String(process.env.REAL_API_BASE_URL || process.env.BASE_URL || '').trim();

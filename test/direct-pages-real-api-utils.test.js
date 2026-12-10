@@ -17,8 +17,8 @@ vi.mock('../functions/api/[[route]].js', () => ({
 describe('direct-pages-real-api utils', () => {
   beforeEach(() => {
     vi.resetModules();
-    delete globalThis.__kkImageDirectPlatformProxyPromise;
-    delete globalThis.__kkImageDirectFallbackCaches;
+    delete globalThis.__kkLifeDirectPlatformProxyPromise;
+    delete globalThis.__kkLifeDirectFallbackCaches;
     mocks.dispose.mockClear();
     mocks.getPlatformProxy.mockReset();
     mocks.onRequest.mockReset();

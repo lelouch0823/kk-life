@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * ╔══════════════════════════════════════════════════════════════╗
- * ║          KK-Image i18n 多语言完整性审计脚本 (SOTA)           ║
+ * ║           kk-life i18n 多语言完整性审计脚本 (SOTA)           ║
  * ╠══════════════════════════════════════════════════════════════╣
  * ║  功能:                                                       ║
  * ║  1. 静态键扫描 — t('a.b.c') 形式                             ║
@@ -455,7 +455,7 @@ export function printReport({
   log('');
   log(colors.cyan(`╔${'═'.repeat(58)}╗`));
   log(
-    `${colors.cyan('║')}  ${colors.bold('🌐 KK-Image i18n 完整性审计报告')}                       ${colors.cyan('║')}`
+    `${colors.cyan('║')}  ${colors.bold('🌐 kk-life i18n 完整性审计报告')}                        ${colors.cyan('║')}`
   );
   log(`${colors.cyan(`╚${'═'.repeat(58)}╝`)}`);
   log('');

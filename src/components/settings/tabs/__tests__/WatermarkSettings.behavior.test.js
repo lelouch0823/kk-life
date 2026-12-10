@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   watermarkSettings: {
     value: {
       WATERMARK_ENABLED: 'false',
-      WATERMARK_TEXT: 'KK-Image',
+      WATERMARK_TEXT: 'kk-life',
       WATERMARK_POSITION: 'bottom-right',
       WATERMARK_OPACITY: '0.4',
       WATERMARK_COLOR: '#ffffff',
@@ -42,7 +42,7 @@ describe('WatermarkSettings behavior', () => {
     vi.clearAllMocks();
     mocks.watermarkSettings.value = {
       WATERMARK_ENABLED: 'false',
-      WATERMARK_TEXT: 'KK-Image',
+      WATERMARK_TEXT: 'kk-life',
       WATERMARK_POSITION: 'bottom-right',
       WATERMARK_OPACITY: '0.4',
       WATERMARK_COLOR: '#ffffff',

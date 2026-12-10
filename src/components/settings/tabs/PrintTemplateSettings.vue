@@ -20,7 +20,7 @@
             <AppInput
               v-model="form.PRINT_COMPANY_NAME"
               type="text"
-              :placeholder="t('settings.printTemplate.companyNamePlaceholder', 'e.g. KK-Image')"
+              :placeholder="t('settings.printTemplate.companyNamePlaceholder', 'e.g. kk-life')"
             />
             <p class="text-secondary text-xs">
               {{ t('settings.printTemplate.companyNameDesc', 'Displayed in the document header.') }}

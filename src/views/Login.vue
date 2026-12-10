@@ -154,13 +154,13 @@
       <!-- 底部链接 -->
       <div class="text-secondary mt-8 text-center text-sm">
         <a
-          href="https://github.com/cf-pages/KK-Image"
+          href="https://github.com/lelouch0823/kk-life"
           target="_blank"
           rel="noopener noreferrer"
           class="hover:text-primary inline-flex items-center gap-1 transition-colors"
         >
           <AppIcon name="github" class="size-4" />
-          <span>KK-Image</span>
+          <span>kk-life</span>
         </a>
       </div>
     </div>

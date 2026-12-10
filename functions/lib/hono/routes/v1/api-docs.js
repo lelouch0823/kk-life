@@ -49,10 +49,10 @@ function buildOpenAPISpec() {
   return {
     openapi: '3.0.3',
     info: {
-      title: 'KK-Image 管理系统 API',
+      title: 'kk-life 管理系统 API',
       description: '全栈 Cloudflare 原生管理系统 - 产品、销售、订单与预订管理',
       version: '2.0.0',
-      contact: { name: 'KK-Image Team' },
+      contact: { name: 'kk-life Team' },
     },
     servers: [{ url: '/api', description: '当前服务器' }],
     tags: [
@@ -389,7 +389,7 @@ app.get('/', (c) => {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>KK-Image API 文档</title>
+  <title>kk-life API 文档</title>
   <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@${SWAGGER_UI_VERSION}/swagger-ui.css" integrity="${SWAGGER_UI_CSS_SRI}" crossorigin="anonymous" referrerpolicy="no-referrer">
   <style>
     body { margin: 0; padding: 0; }

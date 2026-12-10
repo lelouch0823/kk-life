@@ -1,7 +1,7 @@
 {
-  "name": "@kk-image/sdk",
+  "name": "@kk-life/sdk",
   "version": "0.1.0",
-  "description": "KK-Image API SDK - 自动生成的 TypeScript 客户端",
+  "description": "kk-life API SDK - 自动生成的 TypeScript 客户端",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

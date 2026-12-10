@@ -37,7 +37,7 @@ describe('light composables behavior', () => {
     const watermark = useWatermarkSettings();
     watermark.watermarkSettings.value = {
       WATERMARK_ENABLED: 'false',
-      WATERMARK_TEXT: 'KK-Image',
+      WATERMARK_TEXT: 'kk-life',
       WATERMARK_POSITION: 'bottom-right',
       WATERMARK_OPACITY: '0.4',
       WATERMARK_COLOR: '#ffffff',

@@ -63,7 +63,7 @@ function createTextResponse(status, text, headers = {}) {
 
 describe('manage-products-real-api utils', () => {
   afterEach(() => {
-    delete globalThis.__kkImageRealApiBearerTokenPromise;
+    delete globalThis.__kkLifeRealApiBearerTokenPromise;
     delete process.env.REAL_API_SALES_DIRECT;
     delete process.env.REAL_API_TRANSPORT;
     vi.unstubAllGlobals();

@@ -561,8 +561,8 @@ export function generateIndex(modules) {
   }
 
   lines.push('');
-  lines.push('/** KK-Image SDK 客户端 */');
-  lines.push('export class KKImageClient {');
+  lines.push('/** kk-life SDK 客户端 */');
+  lines.push('export class KKLifeClient {');
   lines.push('  private client: HttpClient;');
   lines.push('');
 
@@ -601,9 +601,9 @@ export function generateIndex(modules) {
 export function generatePackageJson() {
   return JSON.stringify(
     {
-      name: '@kk-image/sdk',
+      name: '@kk-life/sdk',
       version: '0.1.0',
-      description: 'KK-Image API SDK - 自动生成的 TypeScript 客户端',
+      description: 'kk-life API SDK - 自动生成的 TypeScript 客户端',
       type: 'module',
       main: 'dist/index.js',
       types: 'dist/index.d.ts',
@@ -716,7 +716,7 @@ async function main() {
     }
   }
 
-  log('🚀 KK-Image SDK 生成器', 'bold');
+  log('🚀 kk-life SDK 生成器', 'bold');
   log('');
 
   // 1. 获取规范
@@ -746,8 +746,8 @@ async function main() {
   log('  1. cd sdk && pnpm install   # 安装依赖');
   log('  2. pnpm sdk:build           # 编译 TypeScript');
   log('  3. 在项目中使用:');
-  log("     import { KKImageClient } from '@kk-image/sdk';");
-  log("     const client = new KKImageClient({ baseUrl: '...', token: '...' });");
+  log("     import { KKLifeClient } from '@kk-life/sdk';");
+  log("     const client = new KKLifeClient({ baseUrl: '...', token: '...' });");
   log('     const files = await client.files.listFiles();');
 }
 

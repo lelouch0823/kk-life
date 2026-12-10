@@ -229,6 +229,34 @@ describe('d1-safe-migrate', () => {
     );
   });
 
+  it('fails closed when spawnSync reports an error (e.g. ENOBUFS) even if status is 0 and configures large maxBuffer', async () => {
+    const mod = await importScript();
+    const spawnSync = vi.fn(() => ({
+      status: 0,
+      stdout: 'partial',
+      stderr: '',
+      error: Object.assign(new Error('spawnSync pnpm ENOBUFS'), { code: 'ENOBUFS' }),
+    }));
+    const runner = mod.createSafeMigrateRunner({
+      cwd: '/repo',
+      env: {},
+      spawnSync,
+      writeStdout: vi.fn(),
+      writeStderr: vi.fn(),
+      pnpmBin: 'pnpm',
+      useShell: false,
+    });
+
+    const result = runner.runWrangler(['d1', 'migrations', 'apply'], { retries: 0 });
+
+    expect(result).toEqual({ ok: false, output: 'partial\n', status: 1 });
+    expect(spawnSync).toHaveBeenCalledWith(
+      'pnpm',
+      ['wrangler', 'd1', 'migrations', 'apply'],
+      expect.objectContaining({ maxBuffer: 64 * 1024 * 1024 })
+    );
+  });
+
   it('aborts when fallback execute or mark-applied steps fail, and when the same migration loops again', async () => {
     const mod = await importScript();
 

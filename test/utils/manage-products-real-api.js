@@ -6,7 +6,7 @@ export const RUN_REAL_API_TESTS = process.env.RUN_REAL_API_TESTS === '1';
 const BASIC_USER = process.env.BASIC_USER || 'admin';
 const BASIC_PASS = process.env.BASIC_PASS || '123';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
-const BEARER_TOKEN_PROMISE_KEY = '__kkImageRealApiBearerTokenPromise';
+const BEARER_TOKEN_PROMISE_KEY = '__kkLifeRealApiBearerTokenPromise';
 const LOOPBACK_MID_REQUEST_RESTART_MESSAGE = 'Your worker restarted mid-request';
 export const REAL_API_RATE_LIMIT_BYPASS_HEADER = 'X-Test-Bypass-RateLimit';
 let REAL_API_ISOLATED_IP_COUNTER = 0;
