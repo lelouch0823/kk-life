@@ -222,10 +222,17 @@ export async function storeFile(env, file, options = {}) {
   let fileBuffer = null;
   if (normalizedInputHash || fileSize < 50 * 1024 * 1024) {
     try {
-      if (typeof crypto !== 'undefined' && typeof crypto.DigestStream === 'function') {
+      if (
+        typeof crypto !== 'undefined' &&
+        typeof crypto.DigestStream === 'function' &&
+        typeof file.stream === 'function'
+      ) {
         const digestStream = new crypto.DigestStream('SHA-256');
         await file.stream().pipeTo(digestStream);
-        contentHash = await sha256Hex(await digestStream.digest);
+        const rawDigest = await digestStream.digest;
+        contentHash = Array.from(new Uint8Array(rawDigest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
       } else {
         // Node 测试环境回退：一次性读取
         fileBuffer = await file.arrayBuffer();

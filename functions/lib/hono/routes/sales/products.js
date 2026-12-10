@@ -2,6 +2,11 @@ import { Hono } from 'hono';
 import { ProductRepository } from '../../../../repositories/ProductRepository.js';
 import { ProductVariantRepository } from '../../../../repositories/ProductVariantRepository.js';
 import { ProductDimensionRepository } from '../../../../repositories/ProductDimensionRepository.js';
+import {
+  VariantUpstreamCodeRepository,
+  toSalesUpstreamCodeDto,
+} from '../../../../repositories/VariantUpstreamCodeRepository.js';
+import { findMatchedUpstreamCode } from '../../../../../shared/utils/upstream-code-normalizer.js';
 import { parseJsonArray, parseJsonObject } from '../../../../api/utils/json.js';
 import { chunkArray } from '../../../../lib/db/batch.js';
 import { NotFoundError } from '../../errors.js';
@@ -21,6 +26,8 @@ const SALES_PRODUCT_FIELDS = [
   'brand',
   'series',
   'category',
+  'price',
+  'currency',
   'description',
   'images',
   'status',
@@ -30,6 +37,7 @@ const SALES_VARIANT_FIELDS = [
   'id',
   'product_id',
   'sku',
+  'price',
   'status',
   'options_values',
   'image_id',
@@ -124,6 +132,7 @@ async function loadSalesProductSummaries(db, productIds = []) {
                pv.id,
                pv.product_id,
                pv.sku,
+               pv.price,
                pv.options_values,
                COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity
              FROM product_variants pv
@@ -184,6 +193,7 @@ async function loadSalesProductSummaries(db, productIds = []) {
         replenishmentQuantity: 0,
         variantCount: 0,
         inStockVariantCount: 0,
+        price: null,
         sampleSku: '',
         fallbackSku: '',
         colorSwatches: [],
@@ -199,6 +209,10 @@ async function loadSalesProductSummaries(db, productIds = []) {
     }
 
     const entry = summaryMap.get(variant.product_id);
+    const variantPrice = Number(variant.price);
+    if (entry.price === null && Number.isFinite(variantPrice) && variantPrice > 0) {
+      entry.price = variantPrice;
+    }
     entry.variantCount += 1;
     entry.availableQuantity += available;
     entry.replenishmentQuantity += replenishment;
@@ -301,10 +315,15 @@ app.get(
     const result = await repo.search(searchParams, { includeFilters });
 
     const rawItems = result.items || [];
-    const summaryMap = await loadSalesProductSummaries(
-      env.DB,
-      rawItems.map((item) => item.id).filter(Boolean)
-    );
+  const [summaryMap, upstreamCodesByProduct] = await Promise.all([
+      loadSalesProductSummaries(
+        env.DB,
+        rawItems.map((item) => item.id).filter(Boolean)
+      ),
+      new VariantUpstreamCodeRepository(env.DB)
+        .listByProductIds(rawItems.map((item) => item.id).filter(Boolean))
+        .catch(() => new Map()),
+    ]);
 
     const items = rawItems.map((item) => {
       const images = parseJsonArray(item.images, []);
@@ -312,6 +331,27 @@ app.get(
       const fallbackAvailable = Number(
         item.available_quantity ?? item.stock_quantity ?? 0
       );
+      const upstreamRows = upstreamCodesByProduct.get(item.id) || [];
+      const primaryUpstreamCode =
+        upstreamRows.length > 0 ? toSalesUpstreamCodeDto(upstreamRows[0]) : null;
+      const matchedHit = search ? findMatchedUpstreamCode(upstreamRows, search) : null;
+      const matchedUpstreamCode = matchedHit
+        ? {
+            id: matchedHit.id,
+            code: matchedHit.code,
+            field: matchedHit.field,
+            index: matchedHit.index,
+            isFolded: matchedHit.isFolded,
+          }
+        : null;
+
+      const itemPrice = Number(item.price);
+      const resolvedPrice =
+        summary?.price ??
+        (Number.isFinite(itemPrice) && itemPrice > 0 ? itemPrice : null) ??
+        primaryUpstreamCode?.standard_price ??
+        null;
+
       return {
         id: item.id,
         name: item.name,
@@ -320,6 +360,8 @@ app.get(
         category: item.category || '',
         spu: item.spu || '',
         sku: summary?.sampleSku || item.spu || '',
+        price: resolvedPrice,
+        currency: item.currency || 'CNY',
         images,
         primaryImage: Array.isArray(images) && images.length > 0 ? images[0] : null,
         availableQuantity: summary ? summary.availableQuantity : fallbackAvailable,
@@ -328,6 +370,9 @@ app.get(
         inStockVariantCount: summary ? summary.inStockVariantCount : 0,
         colorSwatches: summary ? summary.colorSwatches : [],
         singleVariant: summary?.singleVariant || null,
+        upstreamCodeCount: upstreamRows.length,
+        primaryUpstreamCode,
+        matchedUpstreamCode,
       };
     });
 
@@ -372,6 +417,7 @@ app.get('/:id', withCache(30), async (c) => {
 
   const variantRepo = new ProductVariantRepository(env.DB);
   const dimensionRepo = new ProductDimensionRepository(env.DB);
+  const upstreamCodeRepo = new VariantUpstreamCodeRepository(env.DB);
 
   const rawVariants = await variantRepo.findByProductId(id);
   const variants = includeOutOfStock
@@ -379,11 +425,14 @@ app.get('/:id', withCache(30), async (c) => {
     : rawVariants.filter((variant) => isSellableSalesVariant(variant));
   const variantIds = variants.map((variant) => variant.id);
 
-  const [replenishmentMap, variantImagesMap, rawDimensions] = await Promise.all([
-    loadVariantReplenishmentMap(env.DB, variantIds),
-    loadVariantImagesMap(env.DB, variantIds),
-    dimensionRepo.listByProduct(id),
-  ]);
+  const [replenishmentMap, variantImagesMap, rawDimensions, upstreamCodesByVariant, productUpstreamMap] =
+    await Promise.all([
+      loadVariantReplenishmentMap(env.DB, variantIds),
+      loadVariantImagesMap(env.DB, variantIds),
+      dimensionRepo.listByProduct(id),
+      upstreamCodeRepo.listByVariantIds(variantIds).catch(() => new Map()),
+      upstreamCodeRepo.listByProductIds([id]).catch(() => new Map()),
+    ]);
   const dimensions = rawDimensions
     .filter((dimension) => dimension?.status !== 'archived')
     .map((dimension) => ({
@@ -403,6 +452,9 @@ app.get('/:id', withCache(30), async (c) => {
       replenishment_po_count: 0,
     };
     const availableQuantity = getAvailableQuantity(variant);
+    const variantUpstreamCodes = (upstreamCodesByVariant.get(variant.id) || []).map(
+      toSalesUpstreamCodeDto
+    );
     return {
       ...pickSalesFields(variant, SALES_VARIANT_FIELDS),
       images,
@@ -411,8 +463,10 @@ app.get('/:id', withCache(30), async (c) => {
       replenishment_po_count: replenishment.replenishment_po_count,
       available_quantity: availableQuantity,
       in_stock: availableQuantity > 0,
+      upstream_codes: variantUpstreamCodes,
     };
   });
+  safeProduct.upstream_codes = (productUpstreamMap.get(id) || []).map(toSalesUpstreamCodeDto);
   safeProduct.dimensions = dimensions;
   safeProduct.dimension_map = dimensionMap;
 

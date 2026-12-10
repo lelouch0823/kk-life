@@ -11,6 +11,26 @@ const VariantImageSchema = z
   .strict();
 
 /**
+ * 变体上游查货款号组 Schema（系统款号 × 供应商款号）
+ */
+export const VariantUpstreamCodeSchema = z
+  .object({
+    id: z.string().optional(),
+    system_code: z.string().trim().min(1, '系统款号必填').max(120),
+    supplier_code: z.string().trim().max(120).nullable().optional(),
+    supplier_name: z.string().trim().max(200).nullable().optional(),
+    year: z.union([z.string(), z.number()]).nullable().optional(),
+    currency: z.string().trim().max(10).nullable().optional(),
+    purchase_price: z.number().nonnegative().nullable().optional(),
+    standard_price: z.number().nonnegative().nullable().optional(),
+    is_primary: z.union([z.boolean(), z.number()]).optional(),
+    sort_order: z.number().int().optional(),
+    status: z.enum(['active', 'archived']).optional(),
+    remark: z.string().trim().max(500).nullable().optional(),
+  })
+  .strict();
+
+/**
  * 商品变体 Schema（创建/更新共用）
  * 注: sku 和 stock_quantity 在 schema 层允许省略，
  * 由下游 validateProductPayload 按场景校验是否必填。
@@ -29,6 +49,7 @@ const ProductVariantSchema = z
     images: z.array(VariantImageSchema).optional(),
     barcode: z.string().nullable().optional(),
     supplier_sku: z.string().nullable().optional(),
+    upstream_codes: z.array(VariantUpstreamCodeSchema).optional(),
   })
   .strict();
 

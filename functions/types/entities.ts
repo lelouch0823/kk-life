@@ -285,6 +285,47 @@ export interface UpdateResultMeta {
 /** 商品规格状态 */
 export type VariantStatus = 'active' | 'archived';
 
+/** 变体上游查货编码映射状态 */
+export type VariantUpstreamCodeStatus = 'active' | 'archived';
+
+/** 变体上游查货编码映射行（与 migrations/0109 一致） */
+export interface VariantUpstreamCodeRow {
+  id: string;
+  product_id: string;
+  variant_id: string;
+  system_code: string;
+  supplier_code: string | null;
+  system_code_norm: string;
+  supplier_code_norm: string | null;
+  supplier_name: string | null;
+  year: string | null;
+  currency: string | null;
+  purchase_price: number | null;
+  standard_price: number | null;
+  is_primary: number;
+  sort_order: number;
+  status: VariantUpstreamCodeStatus;
+  remark: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+/** 创建/同步变体上游查货编码参数 */
+export interface VariantUpstreamCodeInput {
+  id?: string;
+  system_code: string;
+  supplier_code?: string | null;
+  supplier_name?: string | null;
+  year?: string | null;
+  currency?: string | null;
+  purchase_price?: number | null;
+  standard_price?: number | null;
+  is_primary?: boolean | number;
+  sort_order?: number;
+  status?: VariantUpstreamCodeStatus;
+  remark?: string | null;
+}
+
 /** 商品规格行（数据库原始行，与 migrations/0037..0107 一致） */
 export interface ProductVariantRow {
   id: string;
@@ -315,6 +356,7 @@ export interface ProductVariant extends Omit<ProductVariantRow, 'options_values'
   on_hand?: number;
   reserved?: number;
   available_quantity?: number;
+  upstream_codes?: VariantUpstreamCodeRow[];
 }
 
 /** 创建商品规格参数 */
@@ -330,6 +372,7 @@ export interface CreateVariantData {
   status?: VariantStatus;
   barcode?: string | null;
   supplier_sku?: string | null;
+  upstream_codes?: VariantUpstreamCodeInput[];
 }
 
 /** 商品规格搜索过滤器 (AI) */
@@ -366,6 +409,7 @@ export interface SyncVariantPlan {
   status?: VariantStatus;
   barcode?: string | null;
   supplier_sku?: string | null;
+  upstream_codes?: VariantUpstreamCodeInput[];
 }
 
 /** 同步规格结果（带统计扩展） */

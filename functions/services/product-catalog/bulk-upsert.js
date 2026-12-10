@@ -5,6 +5,11 @@ import {
   IMPORT_MODE,
 } from './batch-import.js';
 import { buildSafeVariantSyncPayload, mergeIncomingWithExisting } from './variant-matching.js';
+import {
+  assertNoConflictingUpstreamCodes,
+  hasUpstreamCodesPayload,
+  syncCatalogVariantUpstreamCodes,
+} from './variant-upstream-codes.js';
 
 const formatImportItemName = (plan) =>
   String(plan?.normalizedItem?.spu || plan?.normalizedItem?.name || 'UNKNOWN');
@@ -48,9 +53,17 @@ async function rollbackFailedImportPlan({ db, plan, productRepo, variantRepo, di
   }
 }
 
-async function buildVariantSyncPlan({ plan, importMode, conflicts, syncDimensionsFromPayload }) {
+async function buildVariantSyncPlan({ db, plan, importMode, conflicts, syncDimensionsFromPayload }) {
   const normalizedItem = plan.normalizedItem;
   let normalizedVariants = normalizedItem.variants;
+
+  if (hasUpstreamCodesPayload(normalizedVariants)) {
+    await assertNoConflictingUpstreamCodes({
+      db,
+      variants: normalizedVariants,
+      excludeProductId: plan.productId,
+    });
+  }
 
   if (Array.isArray(normalizedItem.dimensions) && normalizedItem.dimensions.length > 0) {
     const dimensions = await syncDimensionsFromPayload(plan.productId, normalizedItem.dimensions, {
@@ -152,6 +165,7 @@ export async function executeBulkProductImportUpsert({
   for (const plan of productSuccessPlans) {
     try {
       const variantPlan = await buildVariantSyncPlan({
+        db,
         plan,
         importMode,
         conflicts,
@@ -180,6 +194,8 @@ export async function executeBulkProductImportUpsert({
   const failedVariantMap = new Map(
     (variantResult?.failures || []).map((entry) => [entry.itemKey, entry])
   );
+
+  const variantPlanByKey = new Map(variantPlans.map((vp) => [vp.itemKey, vp]));
 
   for (const plan of productSuccessPlans) {
     if (failedProductKeys.has(plan.itemKey)) continue;
@@ -211,6 +227,30 @@ export async function executeBulkProductImportUpsert({
       const itemLabel = formatImportItemName(plan);
       errors.push(`Failed to process item ${itemLabel}: Variant upsert did not return result`);
       continue;
+    }
+
+    const vp = variantPlanByKey.get(plan.itemKey);
+    if (vp && hasUpstreamCodesPayload(vp.variantsToSync) && typeof variantRepo?.findByProductId === 'function') {
+      try {
+        const persistedVariants = await variantRepo.findByProductId(plan.productId);
+        await syncCatalogVariantUpstreamCodes({
+          db,
+          productId: plan.productId,
+          inputVariants: vp.variantsToSync,
+          persistedVariants,
+        });
+      } catch (upstreamError) {
+        try {
+          await rollbackFailedImportPlan({ db, plan, productRepo, variantRepo, dimensionRepo });
+        } catch (rollbackError) {
+          console.error('Batch product upstream rollback failed:', rollbackError);
+        }
+        summary.failedProducts += 1;
+        updatedProductIds.delete(plan.productId);
+        const itemLabel = formatImportItemName(plan);
+        errors.push(`Failed to process item ${itemLabel}: ${upstreamError.message}`);
+        continue;
+      }
     }
 
     const stats = normalizeStats(successEntry.stats, successEntry.fallbackStats);

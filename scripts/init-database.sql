@@ -1041,6 +1041,27 @@ CREATE TABLE IF NOT EXISTS variant_snapshot_projection (
   updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS variant_upstream_codes (
+    id TEXT PRIMARY KEY,
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    variant_id TEXT NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
+    system_code TEXT NOT NULL,
+    supplier_code TEXT,
+    system_code_norm TEXT NOT NULL,
+    supplier_code_norm TEXT,
+    supplier_name TEXT,
+    year TEXT,
+    currency TEXT DEFAULT 'CNY',
+    purchase_price REAL,
+    standard_price REAL,
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'archived')),
+    remark TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS webhook_event_subscriptions (
   webhook_id TEXT NOT NULL,
   event_type TEXT NOT NULL,
@@ -1505,6 +1526,23 @@ CREATE INDEX IF NOT EXISTS idx_variants_id_product ON product_variants(id, produ
 CREATE INDEX IF NOT EXISTS idx_variants_product ON product_variants(product_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_variants_variant_code ON product_variants(variant_code);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vuc_active_system_code_unique
+    ON variant_upstream_codes(system_code)
+    WHERE status = 'active' AND TRIM(system_code) <> '';
+
+CREATE INDEX IF NOT EXISTS idx_vuc_product_active_order
+    ON variant_upstream_codes(product_id, status, is_primary DESC, year DESC, sort_order ASC);
+
+CREATE INDEX IF NOT EXISTS idx_vuc_variant_active_order
+    ON variant_upstream_codes(variant_id, status, is_primary DESC, year DESC, sort_order ASC);
+
+CREATE INDEX IF NOT EXISTS idx_vuc_system_code_norm
+    ON variant_upstream_codes(system_code_norm);
+
+CREATE INDEX IF NOT EXISTS idx_vuc_supplier_code_norm
+    ON variant_upstream_codes(supplier_code_norm)
+    WHERE supplier_code_norm IS NOT NULL AND supplier_code_norm <> '';
 
 CREATE INDEX IF NOT EXISTS idx_webhook_event_subscriptions_event ON webhook_event_subscriptions(event_type, webhook_id);
 

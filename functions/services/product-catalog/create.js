@@ -6,6 +6,10 @@ import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import { validateProductPayload } from '../_shared/product-schema.js';
 import { cleanupCreatedCatalogRecords } from './maintenance.js';
 import { syncCatalogVariantImages } from './variant-images.js';
+import {
+  assertNoConflictingUpstreamCodes,
+  syncCatalogVariantUpstreamCodes,
+} from './variant-upstream-codes.js';
 
 export async function executeProductCatalogCreate({
   db,
@@ -29,6 +33,11 @@ export async function executeProductCatalogCreate({
       throw new ConflictError('SPU already exists');
     }
   }
+
+  await assertNoConflictingUpstreamCodes({
+    db,
+    variants: body.variants,
+  });
 
   const created = {
     productId: null,
@@ -90,6 +99,13 @@ export async function executeProductCatalogCreate({
       persistedVariants: createdVariants,
       variantRepo,
       archiveLogLabel: 'product create',
+    });
+
+    await syncCatalogVariantUpstreamCodes({
+      db,
+      productId: product.id,
+      inputVariants: normalizedVariants,
+      persistedVariants: createdVariants,
     });
   } catch (error) {
     await cleanupCreatedCatalogRecords({ db, created });

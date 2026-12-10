@@ -10,11 +10,28 @@ export interface ProductOption {
   [key: string]: unknown;
 }
 
+export interface VariantUpstreamCodeFormItem {
+  id?: string;
+  system_code: string;
+  supplier_code?: string | null;
+  supplier_name?: string | null;
+  year?: string | number | null;
+  currency?: string | null;
+  purchase_price?: number | null;
+  standard_price?: number | null;
+  is_primary?: boolean | number;
+  sort_order?: number;
+  status?: 'active' | 'archived';
+  remark?: string | null;
+  [key: string]: unknown;
+}
+
 export interface ProductVariant {
   id?: string;
   sku: string;
   barcode?: string;
   supplier_sku?: string;
+  upstream_codes?: VariantUpstreamCodeFormItem[];
   price?: number;
   cost_price?: number;
   stock_quantity?: number;

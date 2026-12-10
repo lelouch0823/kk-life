@@ -19,6 +19,7 @@ interface ProductVariant {
   options_values: Record<string, string>;
   /** 运行时为 image 对象（GET 行 / VIMM 输出）；历史遗留也可能出现字符串 id */
   images?: Array<Record<string, unknown> | string>;
+  upstream_codes?: Array<Record<string, unknown>>;
   _clientKey?: string;
   _incomplete?: boolean;
   [key: string]: unknown;
@@ -135,6 +136,45 @@ export function buildVariantSubmissionPayload(
     if (normalizedImages.length > 0) {
       payloadVariant.images = normalizedImages;
     }
+  }
+  if (Array.isArray(variant.upstream_codes)) {
+    payloadVariant.upstream_codes = variant.upstream_codes
+      .filter((entry) => entry && String(entry.system_code || '').trim())
+      .map((entry, idx) => {
+        const cleanEntry: Record<string, unknown> = {
+          system_code: String(entry.system_code || '').trim(),
+          supplier_code: String(entry.supplier_code || '').trim() || null,
+          supplier_name: String(entry.supplier_name || '').trim() || null,
+          year: entry.year != null && String(entry.year).trim() !== '' ? String(entry.year).trim() : null,
+          currency: String(entry.currency || 'CNY').trim().toUpperCase(),
+          is_primary: Boolean(entry.is_primary === true || Number(entry.is_primary) === 1),
+          sort_order: Number.isFinite(Number(entry.sort_order)) ? Number(entry.sort_order) : idx,
+          status: entry.status === 'archived' ? 'archived' : 'active',
+          remark: String(entry.remark || '').trim() || null,
+        };
+        if (entry.id) cleanEntry.id = String(entry.id);
+        if (
+          entry.purchase_price !== undefined &&
+          entry.purchase_price !== null &&
+          entry.purchase_price !== '' &&
+          Number.isFinite(Number(entry.purchase_price))
+        ) {
+          cleanEntry.purchase_price = Number(entry.purchase_price);
+        } else {
+          cleanEntry.purchase_price = null;
+        }
+        if (
+          entry.standard_price !== undefined &&
+          entry.standard_price !== null &&
+          entry.standard_price !== '' &&
+          Number.isFinite(Number(entry.standard_price))
+        ) {
+          cleanEntry.standard_price = Number(entry.standard_price);
+        } else {
+          cleanEntry.standard_price = null;
+        }
+        return cleanEntry;
+      });
   }
   return payloadVariant;
 }

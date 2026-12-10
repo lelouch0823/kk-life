@@ -155,6 +155,7 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
         image_id: variant.image_id ?? null,
         barcode: variant.barcode ?? '',
         supplier_sku: variant.supplier_sku ?? '',
+        upstream_codes: Array.isArray(variant.upstream_codes) ? variant.upstream_codes : null,
         images: Array.isArray(variant.images)
           ? (variant.images as unknown as Array<Record<string, unknown> | string>).map(
               (img) =>
@@ -287,6 +288,9 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
           status: (variant.status as string) || 'active',
           barcode: (variant.barcode as string) || '',
           supplier_sku: (variant.supplier_sku as string) || '',
+          ...(Array.isArray(variant.upstream_codes)
+            ? { upstream_codes: variant.upstream_codes }
+            : {}),
           images: Array.isArray(variant.images) ? variant.images : [],
         } as ProductVariant, nextDimensionNames)
       ),

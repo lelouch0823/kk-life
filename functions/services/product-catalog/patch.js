@@ -11,6 +11,10 @@ import {
 } from './batch-import.js';
 import { loadVariantImageSnapshot, rollbackPatchedProduct } from './maintenance.js';
 import { syncCatalogVariantImages } from './variant-images.js';
+import {
+  assertNoConflictingUpstreamCodes,
+  syncCatalogVariantUpstreamCodes,
+} from './variant-upstream-codes.js';
 
 export async function executeProductCatalogPatch({
   db,
@@ -39,6 +43,14 @@ export async function executeProductCatalogPatch({
       allowGeneratedVariantSku: true,
     })
   );
+
+  if (nextBody.variants !== undefined) {
+    await assertNoConflictingUpstreamCodes({
+      db,
+      variants: nextBody.variants,
+      excludeProductId: productId,
+    });
+  }
 
   let existingDimensionsForVariantSync = null;
   if (fullReplace && nextBody.variants !== undefined && !Array.isArray(body.dimensions)) {
@@ -145,6 +157,13 @@ export async function executeProductCatalogPatch({
         persistedVariants: afterVariants,
         variantRepo,
         archiveLogLabel: 'product patch',
+      });
+
+      await syncCatalogVariantUpstreamCodes({
+        db,
+        productId,
+        inputVariants: nextBody.variants,
+        persistedVariants: afterVariants,
       });
 
       const events = variantRepo.buildAuditEvents(productId, beforeVariants, afterVariants);

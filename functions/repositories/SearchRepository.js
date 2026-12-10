@@ -7,6 +7,7 @@
  */
 import { sanitizeFts5Query, checkFtsTable } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
+import { normalizeLookupToken } from '../../shared/utils/upstream-code-normalizer.js';
 
 /** 默认搜索结果条数 */
 const DEFAULT_LIMIT = 10;
@@ -90,12 +91,32 @@ export class SearchRepository {
    */
   async searchProducts(query, { limit = DEFAULT_LIMIT } = {}) {
     const hasFts = await checkFtsTable(this.db, 'products_fts');
+    const hasUpstream = await checkFtsTable(this.db, 'variant_upstream_codes');
+    const normToken = hasUpstream ? normalizeLookupToken(query) : '';
+    const upstreamOrClause =
+      hasUpstream && normToken
+        ? ` OR EXISTS (
+              SELECT 1 FROM variant_upstream_codes vuc
+              WHERE vuc.product_id = p.id
+                AND vuc.status = 'active'
+                AND (
+                  vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                )
+            )`
+        : '';
+    const upstreamParams =
+      hasUpstream && normToken
+        ? [buildContainsPattern(normToken), buildContainsPattern(normToken)]
+        : [];
+
     if (hasFts) {
       const sanitized = sanitizeFts5Query(query);
       if (sanitized) {
-        const { results } = await this.db
-          .prepare(
-            `
+        if (!upstreamOrClause) {
+          const { results } = await this.db
+            .prepare(
+              `
                     SELECT p.id, p.name, p.spu, p.created_at,
                            'product' AS result_type
                     FROM products p
@@ -104,8 +125,24 @@ export class SearchRepository {
                     ORDER BY rank
                     LIMIT ?
                 `
+            )
+            .bind(`"${sanitized}"*`, limit)
+            .all();
+          return results;
+        }
+        const { results } = await this.db
+          .prepare(
+            `
+                    SELECT p.id, p.name, p.spu, p.created_at,
+                           'product' AS result_type
+                    FROM products p
+                    WHERE p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)
+                      ${upstreamOrClause}
+                    ORDER BY p.created_at DESC
+                    LIMIT ?
+                `
           )
-          .bind(`"${sanitized}"*`, limit)
+          .bind(`"${sanitized}"*`, ...upstreamParams, limit)
           .all();
         return results;
       }
@@ -116,15 +153,15 @@ export class SearchRepository {
     const { results } = await this.db
       .prepare(
         `
-            SELECT id, name, spu, created_at,
+            SELECT p.id, p.name, p.spu, p.created_at,
                    'product' AS result_type
-            FROM products
-            WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
-            ORDER BY created_at DESC
+            FROM products p
+            WHERE (p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE})${upstreamOrClause}
+            ORDER BY p.created_at DESC
             LIMIT ?
         `
       )
-      .bind(pattern, pattern, limit)
+      .bind(pattern, pattern, ...upstreamParams, limit)
       .all();
     return results;
   }

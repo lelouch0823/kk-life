@@ -58,13 +58,28 @@
       </template>
 
       <template #cell-supplierSku="{ row, index }">
-        <AppInput
-          :data-testid="`variant-supplier-sku-${index}`"
-          :model-value="row.supplier_sku || ''"
-          placeholder="Supplier SKU"
-          size="sm"
-          @update:model-value="(value) => updateVariantField(index, 'supplier_sku', value)"
-        />
+        <div class="space-y-1">
+          <AppInput
+            :data-testid="`variant-supplier-sku-${index}`"
+            :model-value="row.supplier_sku || ''"
+            placeholder="Supplier SKU"
+            size="sm"
+            @update:model-value="(value) => updateVariantField(index, 'supplier_sku', value)"
+          />
+          <AppButton
+            variant="ghost"
+            size="sm"
+            :data-testid="`variant-upstream-codes-btn-${index}`"
+            class="!h-6 !px-1.5 !text-[11px] text-(--text-secondary) hover:text-(--color-primary)"
+            @click="openUpstreamModal(indexSafe(index))"
+          >
+            {{
+              t('product.upstreamCodes.manageBtn', {
+                count: Array.isArray(row.upstream_codes) ? row.upstream_codes.length : 0,
+              })
+            }}
+          </AppButton>
+        </div>
       </template>
 
       <template #cell-price="{ row, index }">
@@ -187,11 +202,17 @@
         </AppButton>
       </template>
     </AppTable>
+
+    <VariantUpstreamCodesModal
+      v-model="upstreamModalOpen"
+      :codes="activeEditingUpstreamCodes"
+      @apply="applyUpstreamCodes"
+    />
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { formatVariantName } from '@/utils/product';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -199,6 +220,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppTable from '@/components/ui/AppTable.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
+import VariantUpstreamCodesModal from '@/components/product/VariantUpstreamCodesModal.vue';
 
 const { t } = useI18n();
 
@@ -284,6 +306,36 @@ const parseNumberInput = (rawValue) => {
   if (rawValue === '') return '';
   const numberValue = Number(rawValue);
   return Number.isFinite(numberValue) ? numberValue : rawValue;
+};
+
+const upstreamModalOpen = ref(false);
+const editingVariantIndex = ref(-1);
+
+const activeEditingUpstreamCodes = computed(() => {
+  const target = getVariants()[editingVariantIndex.value];
+  return Array.isArray(target?.upstream_codes) ? target.upstream_codes : [];
+});
+
+const openUpstreamModal = (index) => {
+  editingVariantIndex.value = index;
+  upstreamModalOpen.value = true;
+};
+
+const applyUpstreamCodes = (nextCodes) => {
+  const idx = editingVariantIndex.value;
+  if (idx < 0) return;
+  emitNextVariants((list) => {
+    if (!list[idx]) return list;
+    list[idx].upstream_codes = nextCodes;
+    const primary =
+      nextCodes.find((item) => item.is_primary) || nextCodes[0] || null;
+    if (primary && primary.supplier_code) {
+      list[idx].supplier_sku = primary.supplier_code;
+    } else if (nextCodes.length === 0) {
+      list[idx].supplier_sku = '';
+    }
+    return list;
+  });
 };
 
 </script>

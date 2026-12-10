@@ -5,6 +5,7 @@ import { ProductVariantRepository } from '../../../../../../repositories/Product
 import { ProductDimensionRepository } from '../../../../../../repositories/ProductDimensionRepository.js';
 import { VariantAuditRepository } from '../../../../../../repositories/VariantAuditRepository.js';
 import { PriceRuleRepository } from '../../../../../../repositories/PriceRuleRepository.js';
+import { VariantUpstreamCodeRepository } from '../../../../../../repositories/VariantUpstreamCodeRepository.js';
 import { chunkArray } from '../../../../../../lib/db/batch.js';
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
@@ -209,15 +210,17 @@ app.get('/:id', async (c) => {
   const variantRepo = new ProductVariantRepository(env.DB);
   const dimensionRepo = new ProductDimensionRepository(env.DB);
   const priceRuleRepo = new PriceRuleRepository(env.DB);
+  const upstreamCodeRepo = new VariantUpstreamCodeRepository(env.DB);
   const variants = await variantRepo.findByProductId(id);
   const variantIds = variants.map((variant) => variant.id);
-  const [replenishmentMap, variantImagesMap, dimensions, dimensionMap, priceRulesMap] =
+  const [replenishmentMap, variantImagesMap, dimensions, dimensionMap, priceRulesMap, upstreamCodesMap] =
     await Promise.all([
       loadVariantReplenishmentMap(env.DB, variantIds),
       loadVariantImagesMap(env.DB, variantIds),
       dimensionRepo.listByProduct(id),
       dimensionRepo.getDimensionMap(id),
       priceRuleRepo.findByProductId(id),
+      upstreamCodeRepo.listByVariantIds(variantIds, { includeArchived: true }),
     ]);
   product.variants = variants.map((variant) => {
     const images = variantImagesMap.get(variant.id) || [];
@@ -227,6 +230,7 @@ app.get('/:id', async (c) => {
       replenishment_po_count: 0,
     };
     const priceRules = priceRulesMap.get(variant.id) || [];
+    const upstreamCodes = upstreamCodesMap.get(variant.id) || [];
     return {
       ...variant,
       images,
@@ -234,6 +238,7 @@ app.get('/:id', async (c) => {
       replenishment_quantity: replenishment.replenishment_quantity,
       replenishment_po_count: replenishment.replenishment_po_count,
       price_rules: priceRules,
+      upstream_codes: upstreamCodes,
     };
   });
   product.dimensions = dimensions;

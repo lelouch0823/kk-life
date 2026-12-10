@@ -125,6 +125,10 @@ export const buildSafeVariantSyncPayload = (existingVariants, variantsToSync, co
       });
     });
 
+    if (Array.isArray(variant.upstream_codes)) {
+      merged.upstream_codes = variant.upstream_codes;
+    }
+
     return {
       ...merged,
       id: existing.id,

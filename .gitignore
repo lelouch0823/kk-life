@@ -175,3 +175,7 @@ miniprogram_npm/
 minisales/**/miniprogram_npm/
 project.private.config.json
 **/project.private.config.json
+
+# Local upstream inventory sheets & staging bundles (contain confidential supplier costs)
+/excel/
+/.upstream-import-out/

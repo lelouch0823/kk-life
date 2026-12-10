@@ -8,6 +8,10 @@ import { execute, query, queryFirst } from '../lib/db/query.js';
 import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { ProductProjectionRepository } from './ProductProjectionRepository.js';
+import { normalizeLookupToken } from '../../shared/utils/upstream-code-normalizer.js';
+
+const OPTIONAL_TABLE_FALSE_TTL_MS = 30_000;
+const optionalTableCacheByDb = new WeakMap();
 export class ProductRepository {
     /** 商品生命周期状态常量 */
     static VALID_STATUSES = Object.freeze(['active', 'archived']);
@@ -20,6 +24,40 @@ export class ProductRepository {
     db;
     constructor(db) {
         this.db = db;
+    }
+    async _hasOptionalTable(tableName) {
+        if (!this.db || typeof this.db !== 'object' || typeof this.db.prepare !== 'function') {
+            return false;
+        }
+        const now = Date.now();
+        let perDbCache = optionalTableCacheByDb.get(this.db);
+        if (!perDbCache) {
+            perDbCache = new Map();
+            optionalTableCacheByDb.set(this.db, perDbCache);
+        }
+        const cached = perDbCache.get(tableName);
+        if (cached) {
+            if (cached.exists || cached.expiresAt > now) {
+                return cached.exists;
+            }
+            perDbCache.delete(tableName);
+        }
+        try {
+            const row = await this.db
+                .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
+                .bind(tableName)
+                .first();
+            const exists = Boolean(row);
+            perDbCache.set(tableName, {
+                exists,
+                expiresAt: exists ? Infinity : now + OPTIONAL_TABLE_FALSE_TTL_MS,
+            });
+            return exists;
+        }
+        catch {
+            // 瞬态 D1 异常不写入 false 缓存，防止永久降级
+            return false;
+        }
     }
     static PRODUCT_CURRENCY_SET = new Set(['CNY', 'USD', 'EUR', 'GBP', 'JPY']);
     normalizeCurrency(value, { allowEmpty = true } = {}) {
@@ -137,21 +175,50 @@ export class ProductRepository {
             params.push(...seriesList);
         }
         if (filters.search && !omit.includes('search')) {
-            // 优先使用 FTS5 全文搜索（O(logN)），不可用时降级为 LIKE（O(N)）
-            const hasFts = await checkFtsTable(this.db, 'products_fts');
-            if (hasFts) {
-                const sanitized = sanitizeFts5Query(filters.search);
-                if (sanitized) {
-                    clauses.push('p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)');
-                    params.push(`"${sanitized}"*`);
+            const rawSearch = String(filters.search).trim();
+            if (rawSearch) {
+                // 联合匹配：FTS5/主表字段 + 活跃变体编码 + 上游归一化系统款号/供应商款号
+                const [hasFts, hasVariantsTable, hasUpstreamTable] = await Promise.all([
+                    checkFtsTable(this.db, 'products_fts'),
+                    this._hasOptionalTable('product_variants'),
+                    this._hasOptionalTable('variant_upstream_codes'),
+                ]);
+                const subClauses = [];
+                if (hasFts) {
+                    const sanitized = sanitizeFts5Query(rawSearch);
+                    if (sanitized) {
+                        subClauses.push('p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)');
+                        params.push(`"${sanitized}"*`);
+                    }
                 }
-            }
-            else {
-                clauses.push(
-                    `(p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE})`
-                );
-                const term = buildContainsPattern(filters.search);
-                params.push(term, term, term);
+                const term = buildContainsPattern(rawSearch);
+                if (!hasFts || subClauses.length === 0) {
+                    subClauses.push(
+                        `(p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+                    );
+                    params.push(term, term, term, term);
+                }
+                else {
+                    subClauses.push(
+                        `(p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+                    );
+                    params.push(term, term);
+                }
+                if (hasVariantsTable) {
+                    subClauses.push(
+                        `EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id AND pv.status = 'active' AND (pv.sku LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.variant_code LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.supplier_sku LIKE ? ${LIKE_ESCAPE_CLAUSE}))`
+                    );
+                    params.push(term, term, term);
+                }
+                const normToken = normalizeLookupToken(rawSearch);
+                if (hasUpstreamTable && normToken) {
+                    const normTerm = buildContainsPattern(normToken);
+                    subClauses.push(
+                        `EXISTS (SELECT 1 FROM variant_upstream_codes vuc WHERE vuc.product_id = p.id AND vuc.status = 'active' AND (vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}))`
+                    );
+                    params.push(normTerm, normTerm);
+                }
+                clauses.push(`(${subClauses.join(' OR ')})`);
             }
         }
         if (filters.hasStock === 'in_stock' && !omit.includes('hasStock')) {

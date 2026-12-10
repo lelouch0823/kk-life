@@ -4,6 +4,24 @@ import type { PaginationMeta } from '@/composables/useResource';
 import { API } from '@/utils/constants';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 
+/** 销售端脱敏上游查货款号项（绝不含供应商名称与采购价） */
+export interface SalesUpstreamCodeItem {
+  id: string;
+  system_code: string;
+  supplier_code: string;
+  year?: string | null;
+  standard_price?: number | null;
+  is_primary?: boolean;
+}
+
+export interface SalesMatchedUpstreamCode {
+  id: string | null;
+  code: string;
+  field: 'system_code' | 'supplier_code';
+  index: number;
+  isFolded: boolean;
+}
+
 /** 销售产品接口（白名单字段） */
 export interface SalesProduct {
   id: string;
@@ -13,6 +31,8 @@ export interface SalesProduct {
   brand?: string;
   series?: string;
   category?: string;
+  price?: number | null;
+  currency?: string;
   description?: string;
   images?: string[];
   primaryImage?: string | null;
@@ -28,6 +48,10 @@ export interface SalesProduct {
     replenishmentQuantity?: number;
     specLabel?: string;
   } | null;
+  upstreamCodeCount?: number;
+  primaryUpstreamCode?: SalesUpstreamCodeItem | null;
+  matchedUpstreamCode?: SalesMatchedUpstreamCode | null;
+  upstream_codes?: SalesUpstreamCodeItem[];
   variants?: Array<Record<string, unknown>>;
   dimensions?: Array<Record<string, unknown>>;
   dimension_map?: Record<string, string>;
