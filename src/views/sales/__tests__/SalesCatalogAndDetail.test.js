@@ -149,6 +149,8 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
       brand: 'Atelier',
       series: 'SS26',
       spu: 'SPU-900',
+      price: 1800,
+      currency: 'CNY',
       images: ['/file/hero-1'],
       dimensions: [
         {
@@ -166,6 +168,7 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
         {
           id: 'var-1',
           sku: 'SKU-IVORY-S',
+          price: 1800,
           status: 'active',
           options_values: { 'dim-color': '象牙白', 'dim-size': 'S' },
           available_quantity: 6,
@@ -203,6 +206,7 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
 
     expect(mocks.loadSalesProduct).toHaveBeenCalledWith('prod-1', { includeOutOfStock: true });
     expect(wrapper.text()).toContain('真丝风衣');
+    expect(wrapper.get('[data-testid="sales-detail-price"]').text()).toContain('1,800');
     expect(wrapper.text()).toContain('SKU-IVORY-S');
     expect(wrapper.text()).toContain('sales.preorder.currentStockCount:6');
     expect(wrapper.text()).toContain('sales.detail.replenishing:10');
@@ -222,5 +226,83 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
         qty: '1',
       },
     });
+  });
+
+  it('only navigates to SalesSearch on explicit submit in SalesCatalogView and clears catalog keyword', async () => {
+    const wrapper = mount(SalesCatalogView, {
+      global: {
+        provide: {
+          salesContext: {
+            salesperson: ref({ id: 'sp-1', name: '林顾问', store: '上海旗舰店' }),
+            notificationUnreadCount: ref(0),
+            toggleNotifications: vi.fn(),
+          },
+        },
+        stubs: {
+          'router-link': { props: ['to'], template: '<a :href="to"><slot /></a>' },
+          AppButton: {
+            props: ['type'],
+            emits: ['click'],
+            template:
+              '<button :type="type || \'button\'" @click="$emit(\'click\', $event)"><slot name="icon-left" /><slot /><slot name="icon-right" /></button>',
+          },
+          AppIcon: true,
+          SearchInput: {
+            props: ['modelValue'],
+            emits: ['update:modelValue', 'search', 'clear'],
+            template:
+              '<input data-testid="catalog-search-input" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value); $emit(\'search\', $event.target.value)" />',
+          },
+          AsyncStatePanel: true,
+          SalesFilterDrawer: true,
+          SalesFilterChip: true,
+          SalesProductCard: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    // 输入（含内部防抖触发 @search）不应擅自跳页打断输入法
+    await wrapper.get('[data-testid="catalog-search-input"]').setValue('羊绒');
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+
+    // 显式提交表单后才跳转搜索页并清空首页残留关键词
+    await wrapper.get('form[role="search"]').trigger('submit.prevent');
+    expect(mocks.routerPush).toHaveBeenCalledWith({
+      name: 'SalesSearch',
+      query: { q: '羊绒' },
+    });
+    expect(wrapper.get('[data-testid="catalog-search-input"]').element.value).toBe('');
+  });
+
+  it('shows noActiveVariant instead of syncingStock when product has no active variants', async () => {
+    mocks.loadSalesProduct.mockResolvedValue({
+      id: 'prod-1',
+      name: '绝版展示款',
+      variants: [],
+      dimensions: [],
+      images: [],
+    });
+
+    const wrapper = mount(SalesProductDetailView, {
+      global: {
+        stubs: {
+          AppButton: {
+            props: ['disabled'],
+            emits: ['click'],
+            template:
+              '<button :disabled="disabled" @click="$emit(\'click\', $event)"><slot name="icon-left" /><slot /></button>',
+          },
+          AppIcon: true,
+          AsyncStatePanel: true,
+          Lightbox: true,
+          SalesColorSwatch: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('当前暂无可选在售规格');
+    expect(wrapper.text()).not.toContain('同步实时库存中');
   });
 });

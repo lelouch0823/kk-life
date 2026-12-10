@@ -41,27 +41,35 @@
           :placeholder="t('order.logistics.trackingNoPlaceholder', '输入运单号')"
         />
       </div>
-      <AppButton variant="primary" size="sm" :loading="saving" @click="saveLogistics">
+      <AppButton
+        variant="primary"
+        size="sm"
+        :loading="saving"
+        :loading-text="t('common.saving', '保存中...')"
+        @click="saveLogistics"
+      >
         {{ t('common.save') }}
       </AppButton>
     </div>
 
     <!-- 无物流信息 -->
     <div v-if="!trackingNo && !showEditForm" class="py-4 text-center">
-      <AppIcon name="truck" class="mx-auto mb-2 size-8 text-(--text-tertiary)" />
+      <AppIcon name="truck" class="mx-auto mb-2 size-8 text-(--text-muted)" />
       <p class="text-sm text-(--text-secondary)">
         {{ t('order.logistics.noTracking', '暂无物流信息') }}
       </p>
-      <p v-if="mode === 'admin'" class="mt-1 text-xs text-(--text-tertiary)">
+      <p v-if="mode === 'admin'" class="mt-1 text-xs text-(--text-muted)">
         {{ t('order.logistics.clickToSet', '点击编辑按钮添加运单号') }}
       </p>
     </div>
 
     <!-- 物流轨迹时间线 -->
     <div v-if="trackingNo && !showEditForm">
-      <div class="mb-3 flex items-center gap-2">
-        <span class="text-secondary text-xs"> {{ carrierName }} · {{ trackingNo }} </span>
-        <AppButton variant="link" size="sm" @click="refreshTracking">
+      <div class="mb-3 flex flex-wrap items-center gap-2">
+        <span class="sales-editorial-mono text-xs text-(--text-secondary)">
+          {{ carrierName }} · {{ trackingNo }}
+        </span>
+        <AppButton v-if="mode === 'admin'" variant="link" size="sm" @click="refreshTracking">
           {{ t('common.refresh') }}
         </AppButton>
       </div>
@@ -108,10 +116,10 @@
             >
               {{ event.statusText }}
             </p>
-            <p class="mt-0.5 text-xs text-(--text-tertiary)">
+            <p class="mt-0.5 text-xs text-(--text-muted)">
               {{ event.description }}
             </p>
-            <div class="mt-1 flex items-center gap-2 text-xs text-(--text-tertiary)">
+            <div class="mt-1 flex items-center gap-2 text-xs text-(--text-muted)">
               <span>{{ formatDate(event.timestamp) }}</span>
               <span v-if="event.location">· {{ event.location }}</span>
             </div>
@@ -170,7 +178,8 @@ const carrierOptions = computed(() =>
 );
 
 async function loadTracking() {
-  if (!props.orderId) return;
+  // 销售端暂无独立物流查询接口，跳过管理端 /api/manage 接口避免 401 报错
+  if (!props.orderId || props.mode !== 'admin') return;
   loading.value = true;
   try {
     const response = await authFetch(`/api/manage/orders/${props.orderId}/logistics`);
@@ -239,6 +248,8 @@ watch(
 );
 
 onMounted(() => {
-  loadTracking();
+  if (props.mode === 'admin') {
+    loadTracking();
+  }
 });
 </script>

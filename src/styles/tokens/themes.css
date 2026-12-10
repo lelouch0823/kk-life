@@ -49,6 +49,15 @@
     --color-overlay-dim: rgba(0, 0, 0, 0.6);
     --color-modal-bg: #292524;
 
+    /* Lightbox 恒定暗幕语义 Token（与亮色一致，避免 Teleport 脱离主题时黑字黑底） */
+    --lightbox-backdrop: rgba(12, 11, 10, 0.94);
+    --lightbox-chrome-bg: rgba(12, 11, 10, 0.56);
+    --lightbox-pill-bg: rgba(250, 248, 245, 0.14);
+    --lightbox-pill-hover: rgba(250, 248, 245, 0.24);
+    --lightbox-ink: #faf8f5;
+    --lightbox-ink-muted: rgba(250, 248, 245, 0.78);
+    --lightbox-border: rgba(250, 248, 245, 0.22);
+
     --color-chart-grid: rgba(255, 255, 255, 0.05);
 
     /* 暗色模式专用阴影 - 更柔和，带色调 */

@@ -1,30 +1,54 @@
 <template>
   <div class="flex min-h-full flex-col">
-    <div v-if="loading" class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-      <div class="mb-8 space-y-4">
-        <Skeleton width="16rem" height="8" />
-        <Skeleton width="20rem" />
+    <Transition name="sales-panel-fade" mode="out-in">
+      <!-- 结构化骨架屏（与 Sales.vue flush 外壳协同，保持单一水平内边距） -->
+      <div
+        v-if="loading"
+        key="loading"
+        class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8"
+        aria-busy="true"
+      >
+        <div class="mb-6 space-y-3">
+          <div class="sales-skeleton-shimmer h-7 w-48 rounded-md" />
+          <div class="sales-skeleton-shimmer h-4 w-64 max-w-full rounded-md" />
+        </div>
+        <div class="grid grid-cols-2 gap-3.5 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
+          <div
+            v-for="i in 6"
+            :key="i"
+            class="sales-skeleton-shimmer aspect-[4/3] w-full rounded-xl"
+          />
+        </div>
       </div>
-      <div class="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-        <Skeleton v-for="i in 8" :key="i" container-class="aspect-square w-full rounded-xl" />
+
+      <!-- 错误态 -->
+      <div v-else-if="error" key="error" class="flex min-h-[50vh] items-center justify-center px-4">
+        <AsyncStatePanel
+          state="error"
+          :title="t('spacePublic.cannotLoad')"
+          :description="error"
+          @retry="loadSpaceDetail"
+        />
       </div>
-    </div>
 
-    <div v-else-if="error" class="flex min-h-[50vh] items-center justify-center px-4">
-      <AsyncStatePanel
-        state="error"
-        :title="t('spacePublic.cannotLoad')"
-        :description="error"
-        @retry="loadSpaceDetail"
-      />
-    </div>
+      <!-- 空间正文 -->
+      <div v-else-if="space" :key="`space-${space.id}`" class="min-w-0 flex-1">
+        <component
+          :is="spaceComponent"
+          :space="space"
+          :get-subspace-href="getSubspaceHref"
+        />
+      </div>
 
-    <component
-      :is="spaceComponent"
-      v-else-if="space"
-      :space="space"
-      :get-subspace-href="getSubspaceHref"
-    />
+      <!-- 兜底空态（避免既非 loading 也非 error 时出现空白屏） -->
+      <div v-else key="empty" class="flex min-h-[50vh] items-center justify-center px-4">
+        <AsyncStatePanel
+          state="empty"
+          :title="t('salesSpaces.empty')"
+          :description="t('salesSpaces.emptyDesc')"
+        />
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -35,7 +59,6 @@ import { useI18n } from '@/composables/useI18n';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API } from '@/utils/constants';
 import { normalizeSalesSpace } from '@/utils/sales-space';
-import Skeleton from '@/components/ui/Skeleton.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 
 const SpaceMasonry = defineAsyncComponent(() => import('@/components/space/SpaceMasonry.vue'));

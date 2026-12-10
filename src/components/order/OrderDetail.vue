@@ -2,10 +2,10 @@
   <div class="base-container">
     <!-- Screen View (网页模式) -->
     <div class="screen-view space-y-6">
-      <!-- 主要内容区域 Grid -->
+      <!-- 主要内容区域 Grid（移动端优先展示商品图/信息/预订明细，桌面端保持左 8 右 4 双栏） -->
       <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        <!-- 左侧：图片区域 (PC端占 8列) -->
-        <div class="order-last min-w-0 space-y-4 lg:order-first lg:col-span-8">
+        <!-- 左侧：图片与商品明细区域 (PC端占 8列) -->
+        <div class="min-w-0 space-y-4 lg:col-span-8">
           <!-- 商品图片 -->
           <OrderFileGrid :files="order.files" @preview="handlePreview" />
 
@@ -53,8 +53,8 @@
           <OrderStatusHeader
             :order-no="order.orderNo"
             :product-name="productName"
-            :status="order.status"
-            :procurement-status="progressStatus"
+            :status="normalizedOrderStatus"
+            :procurement-status="normalizedProgressStatus"
             :delivery-status="deliveryStatus"
             :can-confirm-delivery="canConfirmDelivery"
             :delivery-confirm-pending="deliveryConfirmPending"
@@ -187,12 +187,11 @@
       :current-file="currentFile"
       :current-index="currentIndex"
       :total="total"
-      :has-prev="hasPrev"
-      :has-next="hasNext"
+      :files="files"
       @close="close"
       @prev="prev"
       @next="next"
-      @download="download"
+      @jump="handleJump"
     />
   </div>
 </template>
@@ -235,6 +234,7 @@ import {
   resolveOrderProgressStatus,
   resolveOrderQuantity,
 } from '@/utils/order-display';
+import { PROCUREMENT_STATUS_OPTIONS } from '@/utils/procurement-status';
 
 const props = defineProps({
   order: { type: Object, required: true },
@@ -279,31 +279,39 @@ const submitting = ref(false);
 const printViewRef = ref(null);
 const commentInputRef = ref(null);
 const markReadError = ref('');
+const markedReadOrderIds = new Set();
+let markReadInFlight = false;
 
 // 确认弹窗状态
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 
-// 清除红点
-const markAsRead = async () => {
-  if (props.mode !== 'sales' || !props.order.hasNewFeedback || !props.order?.id) return;
+// 清除红点（按 orderId 去重，避免父级刷新或缓存命中时无限重挂载死循环）
+const markAsRead = async ({ force = false } = {}) => {
+  const targetOrderId = props.order?.id;
+  if (props.mode !== 'sales' || !props.order?.hasNewFeedback || !targetOrderId) return;
+  if (!force && (markedReadOrderIds.has(targetOrderId) || markReadInFlight)) return;
 
+  markReadInFlight = true;
   try {
-    const response = await requestSales(API.SALES_ORDER_READ(props.order.id), {
+    const response = await requestSales(API.SALES_ORDER_READ(targetOrderId), {
       method: 'PATCH',
     });
     if (!response.ok) {
       markReadError.value = t('common.loadFailed');
       return;
     }
+    markedReadOrderIds.add(targetOrderId);
     markReadError.value = '';
     emit('refresh');
   } catch (_e) {
     markReadError.value = t('common.networkError');
+  } finally {
+    markReadInFlight = false;
   }
 };
 
 const retryMarkAsRead = async () => {
-  await markAsRead();
+  await markAsRead({ force: true });
 };
 
 // 是否有有效的客户信息 (SOTA: 精确检查客户数据有效性)
@@ -321,8 +329,33 @@ const orderReturns = computed(() =>
   Array.isArray(props.order.returns) ? props.order.returns : []
 );
 const orderQuantity = computed(() => resolveOrderQuantity(props.order));
+const normalizedOrderStatus = computed(() => {
+  const raw = String(props.order?.status || '')
+    .trim()
+    .toLowerCase();
+  if (raw === 'completed') return 'fulfilled';
+  return raw || 'pending';
+});
 const progressStatus = computed(() => resolveOrderProgressStatus(props.order));
-const deliveryStatus = computed(() => resolveOrderDeliveryStatus(props.order));
+const normalizedProgressStatus = computed(() => {
+  const raw = String(progressStatus.value || '')
+    .trim()
+    .toLowerCase();
+  return PROCUREMENT_STATUS_OPTIONS.includes(raw) ? raw : 'none';
+});
+const VALID_DELIVERY_STATUSES = new Set([
+  'not_shipped',
+  'in_transit',
+  'delivered',
+  'partially_returned',
+  'returned',
+]);
+const deliveryStatus = computed(() => {
+  const raw = String(resolveOrderDeliveryStatus(props.order) || '')
+    .trim()
+    .toLowerCase();
+  return VALID_DELIVERY_STATUSES.has(raw) ? raw : 'not_shipped';
+});
 const multilineSummaryName = computed(() =>
   isMultilineOrder(props.order)
     ? t('order.detail.multilineSummary', { count: orderLines.value.length })
@@ -377,19 +410,23 @@ const {
   currentFile,
   currentIndex,
   total,
-  hasPrev,
-  hasNext,
   open,
   close,
   prev,
   next,
-  download,
 } = useLightbox(files);
 
 const handlePreview = (file) => {
   const index = files.value.findIndex((f) => f.id === file.id);
   if (index !== -1) {
     open(file, index);
+  }
+};
+
+const handleJump = (index) => {
+  const target = files.value[index];
+  if (target) {
+    open(target, index);
   }
 };
 
@@ -473,6 +510,16 @@ watch(
   () => props.commentClearKey,
   () => {
     commentInputRef.value?.clear?.();
+  }
+);
+
+watch(
+  () => props.order?.id,
+  (nextId, prevId) => {
+    if (nextId && nextId !== prevId) {
+      markReadError.value = '';
+      markAsRead();
+    }
   }
 );
 

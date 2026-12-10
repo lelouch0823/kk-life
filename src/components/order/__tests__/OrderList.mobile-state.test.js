@@ -60,4 +60,38 @@ describe('OrderList mobile state UX', () => {
 
     expect(wrapper.get('[data-testid="procurement-badge"]').text()).toBe('partially_received');
   });
+
+  it('normalizes order-level statuses so raw English Pending/Confirmed never leak into procurement or delivery badges', () => {
+    const wrapper = mountList(
+      {
+        orders: [
+          {
+            id: 'order-2',
+            orderNo: 'SO-2',
+            status: 'completed',
+            displayStatus: 'pending',
+            deliveryStatus: 'pending',
+            productName: 'Cashmere Coat',
+            createdAt: Date.now(),
+          },
+        ],
+      },
+      {
+        OrderListStatusStack: {
+          props: ['status', 'procurementStatus', 'deliveryStatus'],
+          template:
+            '<div data-testid="status-pair">{{ status }}|{{ procurementStatus }}|{{ deliveryStatus }}</div>',
+        },
+      }
+    );
+
+    expect(wrapper.get('[data-testid="status-pair"]').text()).toBe('fulfilled|none|not_shipped');
+  });
+
+  it('renders clear-filter CTA when filtered list is empty', async () => {
+    const wrapper = mountList({ orders: [], filtered: true });
+    const clearBtn = wrapper.get('[data-testid="order-list-clear-filter"]');
+    await clearBtn.trigger('click');
+    expect(wrapper.emitted('clear-filter')).toBeTruthy();
+  });
 });

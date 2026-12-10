@@ -30,4 +30,13 @@
     --color-overlay-blur: rgba(0, 0, 0, 0.5);
     --color-overlay-dim: rgba(0, 0, 0, 0.3);
     --color-modal-bg: #ffffff;
+
+    /* Lightbox 恒定暗幕语义 Token（亮暗双模均保持高对比度深色画廊舞台） */
+    --lightbox-backdrop: rgba(12, 11, 10, 0.94);
+    --lightbox-chrome-bg: rgba(12, 11, 10, 0.56);
+    --lightbox-pill-bg: rgba(250, 248, 245, 0.14);
+    --lightbox-pill-hover: rgba(250, 248, 245, 0.24);
+    --lightbox-ink: #faf8f5;
+    --lightbox-ink-muted: rgba(250, 248, 245, 0.78);
+    --lightbox-border: rgba(250, 248, 245, 0.22);
 }

@@ -1,9 +1,11 @@
 <template>
   <button
     type="button"
-    :aria-pressed="active"
+    :role="asTab ? 'tab' : undefined"
+    :aria-selected="asTab ? (active ? 'true' : 'false') : undefined"
+    :aria-pressed="asTab ? undefined : active ? 'true' : 'false'"
     :disabled="disabled"
-    class="sales-spring-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+    class="sales-spring-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
     :class="[
       shapeClass,
       sizeClass,
@@ -13,10 +15,27 @@
     ]"
     @click="$emit('click', $event)"
   >
-    <AppIcon v-if="showCheck && active" name="check" class="sales-chip-check size-3.5" stroke-width="2.2" />
+    <span
+      v-if="showCheck"
+      aria-hidden="true"
+      class="inline-flex size-3.5 shrink-0 items-center justify-center"
+    >
+      <AppIcon
+        v-if="active"
+        name="check"
+        class="sales-chip-check size-3.5"
+        stroke-width="2.2"
+      />
+      <span
+        v-else
+        class="size-1.5 rounded-full opacity-45"
+        style="background-color: var(--border-strong)"
+      />
+    </span>
     <span
       v-else-if="dot"
-      class="size-1.5 rounded-full transition-transform duration-200"
+      aria-hidden="true"
+      class="size-1.5 rounded-full motion-safe:transition-transform duration-200"
       :class="active ? 'scale-125' : 'scale-100'"
       :style="{ backgroundColor: active ? 'var(--text-inverse)' : 'var(--sales-gold)' }"
     />
@@ -44,6 +63,8 @@ const props = defineProps({
   showCheck: { type: Boolean, default: false },
   dot: { type: Boolean, default: false },
   uppercase: { type: Boolean, default: false },
+  /** 置入 role="tablist" 内时启用，自动输出 role="tab" 与 aria-selected */
+  asTab: { type: Boolean, default: false },
   count: { type: [Number, String], default: null },
   shape: { type: String, default: 'pill' }, // 'pill' | 'tile'
   size: { type: String, default: 'md' }, // 'sm' | 'md'
@@ -53,6 +74,8 @@ defineEmits(['click']);
 
 const shapeClass = computed(() => (props.shape === 'tile' ? 'rounded-lg' : 'rounded-full'));
 const sizeClass = computed(() =>
-  props.size === 'sm' ? 'min-h-8 px-3 py-1 text-xs font-medium' : 'min-h-10 px-4 py-1.5 text-xs font-medium'
+  props.size === 'sm'
+    ? 'min-h-11 px-3.5 py-2 text-xs font-medium'
+    : 'min-h-11 px-4 py-2 text-xs font-medium'
 );
 </script>

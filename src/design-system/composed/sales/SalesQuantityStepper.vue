@@ -1,30 +1,36 @@
 <template>
   <div
-    class="inline-flex items-center overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
+    class="inline-flex shrink-0 items-center rounded-lg border border-(--border-color) bg-(--bg-card)"
     role="group"
-    :aria-label="ariaLabel"
+    :aria-label="resolvedAriaLabel"
   >
     <button
       type="button"
       :disabled="disabled || modelValue <= min"
-      :aria-label="decreaseLabel"
-      class="sales-spring-press flex size-11 items-center justify-center text-(--text-main) hover:bg-(--bg-muted) disabled:cursor-not-allowed disabled:opacity-35"
+      :aria-label="resolvedDecreaseLabel"
+      class="sales-spring-press flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-l-[7px] text-(--text-main) hover:bg-(--bg-muted) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-35"
       @click="update(modelValue - 1)"
     >
       <AppIcon name="minus" class="size-4" />
     </button>
     <span
-      :key="modelValue"
-      class="sales-editorial-mono sales-num-pop min-w-11 px-2 text-center text-sm font-medium text-(--text-main)"
+      class="inline-flex min-w-11 items-center justify-center px-2 text-center text-sm font-medium text-(--text-main)"
       aria-live="polite"
+      aria-atomic="true"
     >
-      {{ modelValue }}
+      <span
+        :key="changeSeq"
+        class="sales-editorial-mono"
+        :class="{ 'sales-num-pop': changeSeq > 0 }"
+      >
+        {{ modelValue }}
+      </span>
     </span>
     <button
       type="button"
       :disabled="disabled || (max !== null && modelValue >= max)"
-      :aria-label="increaseLabel"
-      class="sales-spring-press flex size-11 items-center justify-center text-(--text-main) hover:bg-(--bg-muted) disabled:cursor-not-allowed disabled:opacity-35"
+      :aria-label="resolvedIncreaseLabel"
+      class="sales-spring-press flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-r-[7px] text-(--text-main) hover:bg-(--bg-muted) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-35"
       @click="update(modelValue + 1)"
     >
       <AppIcon name="plus" class="size-4" />
@@ -33,6 +39,8 @@
 </template>
 
 <script setup>
+import { computed, ref, watch } from 'vue';
+import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const props = defineProps({
@@ -40,12 +48,34 @@ const props = defineProps({
   min: { type: Number, default: 1 },
   max: { type: Number, default: null },
   disabled: { type: Boolean, default: false },
-  ariaLabel: { type: String, default: 'Quantity' },
-  decreaseLabel: { type: String, default: 'Decrease' },
-  increaseLabel: { type: String, default: 'Increase' },
+  ariaLabel: { type: String, default: '' },
+  decreaseLabel: { type: String, default: '' },
+  increaseLabel: { type: String, default: '' },
 });
 
 const emit = defineEmits(['update:modelValue']);
+const { t } = useI18n();
+
+const changeSeq = ref(0);
+
+watch(
+  () => props.modelValue,
+  (next, prev) => {
+    if (prev !== undefined && next !== prev) {
+      changeSeq.value += 1;
+    }
+  }
+);
+
+const resolvedAriaLabel = computed(
+  () => props.ariaLabel || t('sales.quantity.label', '数量')
+);
+const resolvedDecreaseLabel = computed(
+  () => props.decreaseLabel || t('sales.quantity.decrease', '减少数量')
+);
+const resolvedIncreaseLabel = computed(
+  () => props.increaseLabel || t('sales.quantity.increase', '增加数量')
+);
 
 const update = (next) => {
   const clampedMin = Math.max(props.min, next);

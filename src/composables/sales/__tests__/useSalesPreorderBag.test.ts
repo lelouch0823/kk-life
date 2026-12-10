@@ -158,4 +158,55 @@ describe('useSalesPreorderBag', () => {
       specLabel: '曜石黑 / L / 双面羊绒',
     });
   });
+
+  it('supports undo restoration, reference subtotal calculation, stale storage timestamp, and partial refresh failure count', async () => {
+    localStorage.setItem(
+      'kk_sales_preorder_bag_v1:sp-stale',
+      JSON.stringify([
+        {
+          productId: 'p-old',
+          variantId: 'v-old',
+          productName: '历史持久化款',
+          availableStock: 3,
+          preorderQty: 2,
+          unitPrice: 1200,
+          currency: 'CNY',
+        },
+      ])
+    );
+
+    const bag = useSalesPreorderBag();
+    bag.setSalespersonScope('sp-stale');
+    expect(bag.items.value[0]?.stockSyncedAt).toBe(0);
+    expect(bag.pricedItemCount.value).toBe(1);
+    expect(bag.estimatedSubtotal.value).toBe(2400);
+
+    const removed = bag.removeItem(makePreorderBagKey('p-old', 'v-old'));
+    expect(removed?.index).toBe(0);
+    expect(bag.itemCount.value).toBe(0);
+
+    expect(bag.restoreItem(removed?.item, removed?.index)).toBe(true);
+    expect(bag.itemCount.value).toBe(1);
+    expect(bag.items.value[0]?.productName).toBe('历史持久化款');
+
+    bag.addItem({
+      productId: 'p-fail',
+      variantId: 'v-fail',
+      productName: '拉取失败款',
+      preorderQty: 1,
+    });
+
+    await bag.refreshLiveStocks(async (pid) => {
+      if (pid === 'p-fail') return null;
+      return {
+        id: 'p-old',
+        name: '历史持久化款',
+        currency: 'CNY',
+        variants: [{ id: 'v-old', sku: 'OLD-1', price: 1500, available_quantity: 5 }],
+      };
+    });
+
+    expect(bag.lastRefreshFailedCount.value).toBe(1);
+    expect(bag.estimatedSubtotal.value).toBe(3000);
+  });
 });

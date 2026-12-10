@@ -7,7 +7,7 @@
           variant="ghost"
           size="sm"
           :aria-label="t('common.back')"
-          class="sales-spring-press min-h-11 min-w-11 !size-10 shrink-0 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
           @click="navigateSalesWithMotion(router, '/sales', 'backward')"
         >
           <template #icon-left>
@@ -16,13 +16,14 @@
         </AppButton>
       </template>
 
-      <div role="search" class="min-w-0 flex-1">
+      <div role="search" class="min-w-0 flex-1" @keydown.enter="handleExplicitEnter">
         <SearchInput
           v-model="keyword"
-          :placeholder="t('sales.search.placeholder', '搜索商品名、品牌、系列或 SKU 款号')"
-          input-class="!h-11 !rounded-lg !border-(--color-primary) !bg-(--bg-card) text-sm"
+          :placeholder="t('sales.search.placeholder', '搜索商品名、款号、系统款号或供应商款号')"
+          input-class="!h-11 !rounded-lg !border-(--border-hover) !bg-(--bg-card) text-sm"
           :debounce="300"
-          @search="handleSearch"
+          @search="handleDebouncedSearch"
+          @clear="handleClearKeyword"
         />
       </div>
 
@@ -32,7 +33,7 @@
             variant="ghost"
             size="sm"
             :aria-label="t('sales.bag.title', '预订袋')"
-            class="sales-spring-press relative min-h-11 min-w-11 !size-10 shrink-0 !rounded-full !p-0 text-(--text-main)"
+            class="sales-spring-press relative !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
             @click="openPreorderBag"
           >
             <template #icon-left>
@@ -53,10 +54,14 @@
           <AppButton
             variant="surface"
             size="md"
+            :aria-label="t('sales.filter.title', '多维筛选')"
             class="sales-spring-press !h-11 shrink-0 !rounded-lg !border-(--border-color) px-3"
             :class="activeFilterCount > 0 ? '!border-(--color-primary) !bg-(--bg-muted)' : ''"
             @click="filterDrawerOpen = true"
           >
+            <template #icon-left>
+              <AppIcon name="adjustments-horizontal" class="size-4" />
+            </template>
             <span class="flex items-center gap-1.5 text-xs font-medium">
               {{ t('sales.nav.filter', '筛选') }}
               <span
@@ -72,44 +77,124 @@
       </template>
     </SalesStickyHeader>
 
-    <!-- Quick Recent & Suggested Tags Strip -->
-    <div
-      v-if="suggestionTags.length > 0"
-      class="sales-editorial-scrollbar-none -mx-4 flex items-center gap-2 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0"
-    >
-      <SalesFilterChip
-        v-for="tag in suggestionTags"
-        :key="tag"
-        :label="tag"
-        :active="keyword.trim().toLowerCase() === tag.toLowerCase()"
-        size="sm"
-        @click="applySuggestionTag(tag)"
-      />
+    <!-- Grouped Recent Searches & Hot Brand/Series Suggestions -->
+    <div v-if="recentSearches.length > 0 || suggestedBrandTags.length > 0" class="space-y-2.5">
+      <!-- 最近搜索（带时钟图标与一键清空） -->
+      <div v-if="recentSearches.length > 0" class="space-y-1.5" data-testid="search-recent-section">
+        <div class="flex items-center justify-between gap-2">
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-(--text-muted)">
+            <AppIcon name="clock" class="size-3.5" />
+            <span>{{ t('sales.search.recentTitle', '最近搜索') }}</span>
+          </span>
+          <AppButton
+            variant="link"
+            size="sm"
+            data-testid="search-clear-recent"
+            class="!min-h-11 !px-1 !text-xs text-(--text-muted) hover:text-(--text-main)"
+            @click="clearRecentSearches"
+          >
+            {{ t('sales.search.clearRecent', '清空历史') }}
+          </AppButton>
+        </div>
+        <div
+          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-4 flex items-center gap-2 overflow-x-auto py-0.5 pr-8 pl-4 sm:mx-0 sm:pr-6 sm:pl-0"
+        >
+          <SalesFilterChip
+            v-for="term in recentSearches"
+            :key="`recent-${term}`"
+            :label="term"
+            :active="keyword.trim().toLowerCase() === term.toLowerCase()"
+            size="sm"
+            @click="applySuggestionTag(term)"
+          />
+        </div>
+      </div>
+
+      <!-- 热门品牌与系列 -->
+      <div v-if="suggestedBrandTags.length > 0" class="space-y-1.5" data-testid="search-suggested-section">
+        <span class="block text-[11px] font-medium text-(--text-muted)">
+          {{ t('sales.search.suggestedTitle', '热门品牌与系列') }}
+        </span>
+        <div
+          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-4 flex items-center gap-2 overflow-x-auto py-0.5 pr-8 pl-4 sm:mx-0 sm:pr-6 sm:pl-0"
+        >
+          <SalesFilterChip
+            v-for="tag in suggestedBrandTags"
+            :key="`sug-${tag}`"
+            :label="tag"
+            :active="keyword.trim().toLowerCase() === tag.toLowerCase()"
+            size="sm"
+            @click="applySuggestionTag(tag)"
+          />
+        </div>
+      </div>
     </div>
 
-    <!-- Results Meta & Sort Bar -->
+    <!-- Active Filter Summary & One-Tap Removable Chips -->
+    <Transition name="sales-fade">
+      <div
+        v-if="activeFilterTags.length > 0"
+        data-testid="search-active-filters"
+        class="space-y-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-3.5 py-2.5 text-xs"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-(--text-secondary)">
+            {{ t('sales.catalog.filteredSummary', { count: meta.total || products.length }) }}
+          </span>
+          <AppButton variant="link" size="sm" class="!min-h-11 !text-xs" @click="clearFiltersOnly">
+            {{ t('sales.filter.clearAll', '清除筛选') }}
+          </AppButton>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <SalesFilterChip
+            v-for="tag in activeFilterTags"
+            :key="tag.id"
+            :label="`${tag.label} ×`"
+            active
+            size="sm"
+            @click="removeActiveFilterTag(tag)"
+          />
+        </div>
+      </div>
+    </Transition>
+
+    <!-- Results Meta & Sort Bar (4 项与筛选抽屉一致 + roving tabindex + 44px 热区) -->
     <div
-      class="flex flex-wrap items-center justify-between gap-2 border-y border-(--border-color) py-2.5 text-xs"
+      class="flex flex-wrap items-center justify-between gap-2 border-y border-(--border-color) py-1 text-xs"
     >
-      <span class="text-(--text-secondary)">
+      <span
+        v-if="loading && products.length === 0"
+        data-testid="search-loading-meta"
+        class="text-(--text-muted)"
+      >
+        {{ t('sales.search.searching', '正在检索在售商品...') }}
+      </span>
+      <span v-else class="text-(--text-secondary)">
         {{ t('sales.search.foundCount', { count: meta.total || products.length }) }}
       </span>
 
-      <div class="flex items-center gap-4" role="tablist" :aria-label="t('sales.filter.sortBy', '排序方式')">
+      <div
+        class="sales-editorial-scrollbar-none flex items-center gap-3 overflow-x-auto"
+        role="tablist"
+        :aria-label="t('sales.filter.sortBy', '排序方式')"
+      >
         <AppButton
-          v-for="item in sortTabs"
+          v-for="(item, idx) in sortTabs"
           :key="item.value"
+          :ref="(el) => setSortTabRef(el, idx)"
           variant="link"
           size="sm"
           role="tab"
+          :tabindex="filters.sortBy === item.value ? 0 : -1"
           :aria-selected="filters.sortBy === item.value"
-          class="!min-h-8 !rounded-none !px-0 !text-xs !no-underline"
+          class="!min-h-11 !min-w-11 shrink-0 !rounded-none !px-1.5 !text-xs !no-underline"
           :class="
             filters.sortBy === item.value
               ? 'border-b-2 border-(--color-primary) font-semibold text-(--text-main)'
               : 'text-(--text-muted) hover:text-(--text-main)'
           "
           @click="selectSort(item.value)"
+          @keydown="handleSortTabKeydown($event, idx)"
         >
           {{ item.label }}
         </AppButton>
@@ -131,11 +216,12 @@
         :key="idx"
         class="flex gap-3.5 rounded-lg border border-(--border-color) bg-(--bg-card) p-3"
       >
-        <div class="aspect-[3/4] w-24 shrink-0 animate-pulse rounded-md bg-(--bg-muted)" />
+        <div class="sales-skeleton-shimmer aspect-[3/4] w-24 shrink-0 rounded-md" />
         <div class="flex-1 space-y-2.5 py-1">
-          <div class="h-3 w-24 animate-pulse rounded bg-(--bg-muted)" />
-          <div class="h-4 w-3/4 animate-pulse rounded bg-(--bg-muted)" />
-          <div class="h-3 w-28 animate-pulse rounded bg-(--bg-muted)" />
+          <div class="sales-skeleton-shimmer h-3 w-24 rounded" />
+          <div class="sales-skeleton-shimmer h-4 w-3/4 rounded" />
+          <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
+          <div class="sales-skeleton-shimmer h-4 w-20 rounded" />
         </div>
       </div>
     </div>
@@ -144,12 +230,12 @@
     <AsyncStatePanel
       v-else-if="!loading && products.length === 0"
       state="empty"
-      :title="t('sales.search.emptyTitle', '未找到匹配的可售商品')"
+      :title="t('sales.search.emptyTitle', '未找到匹配的在售商品')"
       :description="t('sales.search.emptyDesc', '尝试缩短款号关键词，或点击右上角调整筛选条件')"
     >
       <template #action>
-        <AppButton variant="surface" size="sm" @click="clearSearchAndFilters">
-          {{ t('sales.filter.reset', '重置筛选') }}
+        <AppButton variant="surface" size="sm" class="min-h-11 px-4" @click="clearSearchAndFilters">
+          {{ t('sales.filter.reset', '重置') }}
         </AppButton>
       </template>
     </AsyncStatePanel>
@@ -168,8 +254,10 @@
         layout="row"
         :highlight-query="keyword"
         :priority="index < 2"
-        :stagger-index="index"
+        :stagger-index="index % 12"
+        :bag-qty="getProductBagQty(product)"
         :quick-order-label="t('sales.catalog.quickAddBag', '+ 加预订')"
+        :select-variant-label="t('sales.catalog.selectVariant', '选规格')"
         :in-stock-label="t('sales.stock.inStock', '现货')"
         :replenishing-label="t('sales.stock.replenishing', '在途')"
         :out-of-stock-preorder-label="t('sales.stock.outOfStockPreorder', '无现货 · 可预订')"
@@ -184,7 +272,8 @@
           variant="surface"
           size="md"
           :loading="loadingMore"
-          class="!rounded-full px-6"
+          :loading-text="t('sales.common.loading', '加载中')"
+          class="sales-spring-press !min-h-11 !rounded-full px-6"
           @click="loadNextPage"
         >
           {{ t('sales.catalog.loadMore', '加载更多商品') }}
@@ -204,7 +293,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue';
+import { ref, reactive, computed, watch, onActivated, onDeactivated, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
@@ -235,6 +324,7 @@ const {
   totalPreorderQty: bagTotalQty,
   lastAddedPulse: bagPulse,
   addItem: addBagItem,
+  getItemQty: getBagItemQty,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
 
@@ -250,17 +340,34 @@ const {
 const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 10 });
 const isRefetching = computed(() => loading.value && products.value.length > 0);
 
-const keyword = ref(String(route.query.q || ''));
+const isViewActive = ref(true);
+const keyword = ref(String(route.query?.q || ''));
 const filterDrawerOpen = ref(false);
 const recentSearches = ref([]);
+const sortTabRefs = new Map();
+
+const setSortTabRef = (el, idx) => {
+  if (el) {
+    sortTabRefs.set(idx, el?.$el || el);
+  } else {
+    sortTabRefs.delete(idx);
+  }
+};
 
 const filters = reactive({
-  stockState: String(route.query.stockState || 'all'),
+  stockState: String(route.query?.stockState || 'all'),
   brands: [],
   categories: [],
   series: [],
-  sortBy: String(route.query.sortBy || ''),
+  sortBy: String(route.query?.sortBy || ''),
 });
+
+const isSearchRouteActive = () => {
+  if (!isViewActive.value) return false;
+  if (route.name) return route.name === 'SalesSearch';
+  if (route.path) return route.path.replace(/\/+$/, '') === '/sales/search';
+  return true;
+};
 
 const loadRecentSearches = () => {
   try {
@@ -284,19 +391,31 @@ const recordRecentSearch = (term) => {
   }
 };
 
-const suggestionTags = computed(() => {
+const clearRecentSearches = () => {
+  recentSearches.value = [];
+  try {
+    localStorage.removeItem(RECENT_SEARCH_STORAGE_KEY);
+  } catch {
+    /* 静默忽略 */
+  }
+};
+
+const suggestedBrandTags = computed(() => {
+  const recentSet = new Set(recentSearches.value.map((item) => item.toLowerCase()));
   const combined = [
-    ...recentSearches.value,
-    ...(filterOptions.value?.brands || []).slice(0, 3),
-    ...(filterOptions.value?.series || []).slice(0, 3),
+    ...(filterOptions.value?.brands || []).slice(0, 4),
+    ...(filterOptions.value?.series || []).slice(0, 4),
   ];
-  return [...new Set(combined)].slice(0, 8);
+  return [...new Set(combined)]
+    .filter((tag) => !recentSet.has(String(tag).toLowerCase()))
+    .slice(0, 8);
 });
 
 const sortTabs = computed(() => [
   { value: '', label: t('sales.sort.comprehensive', '综合') },
   { value: 'stock', label: t('sales.sort.stock', '库存优先') },
   { value: 'updatedAt', label: t('sales.sort.latest', '最新上架') },
+  { value: 'name', label: t('sales.sort.name', '名称排序') },
 ]);
 
 const activeFilterCount = computed(() => {
@@ -305,14 +424,84 @@ const activeFilterCount = computed(() => {
   count += filters.brands.length;
   count += filters.categories.length;
   count += filters.series.length;
+  if (filters.sortBy) count += 1;
   return count;
 });
+
+const activeFilterTags = computed(() => {
+  const tags = [];
+  if (filters.stockState === 'in_stock') {
+    tags.push({
+      id: 'stock:in_stock',
+      kind: 'stockState',
+      value: 'in_stock',
+      label: t('sales.filter.inStockOnly', '仅看现货'),
+    });
+  } else if (filters.stockState === 'low_stock') {
+    tags.push({
+      id: 'stock:low',
+      kind: 'stockState',
+      value: 'low_stock',
+      label: t('sales.filter.lowStock', '低库存预警'),
+    });
+  } else if (filters.stockState === 'out_of_stock') {
+    tags.push({
+      id: 'stock:out',
+      kind: 'stockState',
+      value: 'out_of_stock',
+      label: t('sales.filter.outOfStockPreorder', '无现货可预订'),
+    });
+  }
+  filters.categories.forEach((v) => tags.push({ id: `cat:${v}`, kind: 'categories', value: v, label: v }));
+  filters.brands.forEach((v) => tags.push({ id: `brand:${v}`, kind: 'brands', value: v, label: v }));
+  filters.series.forEach((v) => tags.push({ id: `series:${v}`, kind: 'series', value: v, label: v }));
+  if (filters.sortBy) {
+    const sortLabels = {
+      stock: t('sales.sort.stock', '库存优先'),
+      updatedAt: t('sales.sort.latest', '最新上架'),
+      name: t('sales.sort.name', '名称排序'),
+    };
+    tags.push({
+      id: `sort:${filters.sortBy}`,
+      kind: 'sortBy',
+      value: filters.sortBy,
+      label: sortLabels[filters.sortBy] || filters.sortBy,
+    });
+  }
+  return tags;
+});
+
+const getProductBagQty = (product) => {
+  if (!product?.id || !product?.singleVariant?.id) return 0;
+  return getBagItemQty(product.id, product.singleVariant.id);
+};
 
 const canLoadMore = computed(() => {
   const currentPage = Number(meta.value?.page || 1);
   const totalPages = Number(meta.value?.totalPages || 1);
   return currentPage < totalPages;
 });
+
+const syncRouteQuery = () => {
+  if (!isSearchRouteActive() || typeof router.replace !== 'function') return;
+  const nextQuery = {};
+  const trimmed = keyword.value.trim();
+  if (trimmed) nextQuery.q = trimmed;
+  if (filters.stockState && filters.stockState !== 'all') nextQuery.stockState = filters.stockState;
+  if (filters.sortBy) nextQuery.sortBy = filters.sortBy;
+
+  const currentQ = String(route.query?.q || '');
+  const currentStock = String(route.query?.stockState || 'all');
+  const currentSort = String(route.query?.sortBy || '');
+  if (
+    trimmed === currentQ &&
+    (filters.stockState || 'all') === currentStock &&
+    (filters.sortBy || '') === currentSort
+  ) {
+    return;
+  }
+  Promise.resolve(router.replace({ name: 'SalesSearch', query: nextQuery })).catch(() => {});
+};
 
 const fetchResults = async (page = 1, append = false) => {
   await loadSalesProducts({
@@ -329,20 +518,72 @@ const fetchResults = async (page = 1, append = false) => {
   });
 };
 
-const handleSearch = () => {
+// 防抖搜索仅触发查询与同步 URL，不向历史写入未敲完的拼音半成品
+const handleDebouncedSearch = () => {
+  syncRouteQuery();
+  fetchResults(1, false);
+};
+
+// 显式回车提交时才写入历史记录
+const handleExplicitEnter = (e) => {
+  if (e?.isComposing) return;
   const trimmed = keyword.value.trim();
   if (trimmed) recordRecentSearch(trimmed);
+  syncRouteQuery();
+};
+
+const handleClearKeyword = () => {
+  keyword.value = '';
+  syncRouteQuery();
   fetchResults(1, false);
 };
 
 const applySuggestionTag = (tag) => {
-  keyword.value = keyword.value.trim() === tag ? '' : tag;
-  handleSearch();
+  const nextVal = keyword.value.trim().toLowerCase() === String(tag).toLowerCase() ? '' : tag;
+  keyword.value = nextVal;
+  if (nextVal) recordRecentSearch(nextVal);
+  syncRouteQuery();
+  fetchResults(1, false);
 };
 
 const selectSort = (sortVal) => {
   if (filters.sortBy === sortVal) return;
   filters.sortBy = sortVal;
+  syncRouteQuery();
+  fetchResults(1, false);
+};
+
+const handleSortTabKeydown = (e, currentIdx) => {
+  const list = sortTabs.value;
+  if (!list.length) return;
+  let nextIdx = null;
+  if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % list.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + list.length) % list.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = list.length - 1;
+  if (nextIdx === null) return;
+  e.preventDefault();
+  selectSort(list[nextIdx].value);
+  sortTabRefs.get(nextIdx)?.focus?.();
+};
+
+const removeActiveFilterTag = (tag) => {
+  if (tag.kind === 'stockState') filters.stockState = 'all';
+  else if (tag.kind === 'sortBy') filters.sortBy = '';
+  else if (Array.isArray(filters[tag.kind])) {
+    filters[tag.kind] = filters[tag.kind].filter((item) => item !== tag.value);
+  }
+  syncRouteQuery();
+  fetchResults(1, false);
+};
+
+const clearFiltersOnly = () => {
+  filters.stockState = 'all';
+  filters.brands = [];
+  filters.categories = [];
+  filters.series = [];
+  filters.sortBy = '';
+  syncRouteQuery();
   fetchResults(1, false);
 };
 
@@ -352,6 +593,7 @@ const handleApplyFilters = (next) => {
   filters.categories = [...(next.categories || [])];
   filters.series = [...(next.series || [])];
   filters.sortBy = next.sortBy || '';
+  syncRouteQuery();
   fetchResults(1, false);
 };
 
@@ -362,6 +604,7 @@ const clearSearchAndFilters = () => {
   filters.categories = [];
   filters.series = [];
   filters.sortBy = '';
+  syncRouteQuery();
   fetchResults(1, false);
 };
 
@@ -371,7 +614,12 @@ const loadNextPage = () => {
 };
 
 const openProductDetail = (product) => {
-  navigateToProductDetail(router, product, route.fullPath || '/sales/search');
+  const searched = keyword.value.trim();
+  if (searched) recordRecentSearch(searched);
+  const matchedCode = product?.matchedUpstreamCode?.code || searched || undefined;
+  navigateToProductDetail(router, product, route.fullPath || '/sales/search', {
+    matchedCode,
+  });
 };
 
 const handleQuickPreOrder = (product) => {
@@ -404,21 +652,54 @@ const handleQuickPreOrder = (product) => {
     );
     return;
   }
-  navigateToProductDetail(router, product, route.fullPath || '/sales/search');
+  openProductDetail(product);
 };
 
+const syncFromIncomingRouteQuery = () => {
+  if (!isSearchRouteActive()) return;
+  const nextQ = String(route.query?.q || '');
+  const nextStock = String(route.query?.stockState || 'all');
+  const nextSort = String(route.query?.sortBy || '');
+  let changed = false;
+
+  if (route.query?.q !== undefined && nextQ !== keyword.value) {
+    keyword.value = nextQ;
+    if (nextQ.trim()) recordRecentSearch(nextQ.trim());
+    changed = true;
+  }
+  if (route.query?.stockState !== undefined && nextStock !== filters.stockState) {
+    filters.stockState = nextStock;
+    changed = true;
+  }
+  if (route.query?.sortBy !== undefined && nextSort !== filters.sortBy) {
+    filters.sortBy = nextSort;
+    changed = true;
+  }
+  if (changed) {
+    fetchResults(1, false);
+  }
+};
+
+// 严格守卫 keep-alive 失活态：离页去商品详情或其他 Tab 时绝不清空搜索词与结果
 watch(
-  () => route.query.q,
-  (nextQ) => {
-    const normalized = String(nextQ || '');
-    if (normalized !== keyword.value) {
-      keyword.value = normalized;
-      fetchResults(1, false);
-    }
+  () => [route.query?.q, route.query?.stockState, route.query?.sortBy],
+  () => {
+    if (!isSearchRouteActive()) return;
+    syncFromIncomingRouteQuery();
   }
 );
 
+onActivated(() => {
+  isViewActive.value = true;
+  syncFromIncomingRouteQuery();
+});
+
+onDeactivated(() => {
+  isViewActive.value = false;
+});
+
 onMounted(() => {
+  isViewActive.value = true;
   loadRecentSearches();
   if (keyword.value.trim()) {
     recordRecentSearch(keyword.value.trim());

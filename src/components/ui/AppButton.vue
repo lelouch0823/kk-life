@@ -1,8 +1,8 @@
 <template>
   <button
     :type="type"
-    class="relative inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-all duration-150 ease-out-expo focus-visible:ring-2 focus-visible:ring-offset-1 focus:outline-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
-    :class="[variantClasses, sizeClasses, { 'w-full': block }]"
+    class="items-center justify-center gap-2 rounded-lg font-medium transition-all duration-150 ease-out-expo focus-visible:ring-2 focus-visible:ring-offset-1 focus:outline-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
+    :class="[baseLayoutClasses, variantClasses, sizeClasses, { 'w-full': block }]"
     :disabled="disabled || loading"
     @click="$emit('click', $event)"
   >
@@ -23,8 +23,64 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, useAttrs } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+
+const POSITION_OVERRIDE_TOKENS = new Set([
+  'absolute',
+  '!absolute',
+  'fixed',
+  '!fixed',
+  'sticky',
+  '!sticky',
+  'static',
+  '!static',
+  'relative',
+  '!relative',
+]);
+
+const DISPLAY_OVERRIDE_TOKENS = new Set([
+  'hidden',
+  '!hidden',
+  'flex',
+  '!flex',
+  'inline-flex',
+  '!inline-flex',
+  'block',
+  '!block',
+  'inline-block',
+  '!inline-block',
+  'grid',
+  '!grid',
+  'inline-grid',
+  '!inline-grid',
+  'contents',
+  '!contents',
+]);
+
+function collectClassTokens(raw, out = new Set()) {
+  if (!raw) return out;
+  if (typeof raw === 'string') {
+    for (const token of raw.split(/\s+/)) {
+      if (token) out.add(token);
+    }
+    return out;
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      collectClassTokens(item, out);
+    }
+    return out;
+  }
+  if (typeof raw === 'object') {
+    for (const [key, enabled] of Object.entries(raw)) {
+      if (enabled) collectClassTokens(key, out);
+    }
+  }
+  return out;
+}
+
+const attrs = useAttrs();
 
 const props = defineProps({
   type: {
@@ -65,6 +121,23 @@ const props = defineProps({
 });
 
 defineEmits(['click']);
+
+// Tailwind v4 产出的 .relative/.inline-flex 在样式表中晚于 .absolute/.fixed/.hidden/.flex，
+// 仅在调用方未显式传入定位或显隐类时附加默认值，避免外层绝对定位/响应式隐藏被默认类静默覆盖。
+const baseLayoutClasses = computed(() => {
+  const callerTokens = collectClassTokens(attrs.class);
+  let hasPosition = false;
+  let hasDisplay = false;
+  for (const token of callerTokens) {
+    if (POSITION_OVERRIDE_TOKENS.has(token)) hasPosition = true;
+    if (DISPLAY_OVERRIDE_TOKENS.has(token)) hasDisplay = true;
+    if (hasPosition && hasDisplay) break;
+  }
+  return {
+    relative: !hasPosition,
+    'inline-flex': !hasDisplay,
+  };
+});
 
 const SURFACE_CLASSES =
   'border border-(--border-color) bg-(--bg-card) text-(--text-main) hover:bg-(--bg-hover) focus-visible:ring-primary/20';

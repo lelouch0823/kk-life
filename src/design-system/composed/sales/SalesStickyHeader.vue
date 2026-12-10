@@ -5,7 +5,7 @@
   >
     <header
       class="sales-sticky-header relative px-4 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2.5 sm:px-6"
-      :class="headerClass"
+      :class="{ 'is-bordered': bordered }"
     >
       <div class="flex min-h-11 items-center justify-between gap-2.5">
         <div v-if="$slots.left" class="flex shrink-0 items-center gap-1.5">
@@ -32,7 +32,7 @@
         role="progressbar"
         aria-valuemin="0"
         aria-valuemax="100"
-        aria-label="Loading"
+        :aria-label="t('sales.common.loading', '加载中')"
       >
         <div class="sales-refetch-indicator h-full w-2/5 rounded-full" />
       </div>
@@ -42,6 +42,7 @@
 
 <script setup>
 import { computed } from 'vue';
+import { useI18n } from '@/composables/useI18n';
 
 const props = defineProps({
   stuck: { type: Boolean, default: false },
@@ -50,8 +51,6 @@ const props = defineProps({
   align: { type: String, default: 'left' }, // 'left' | 'center'
 });
 
+const { t } = useI18n();
 const centerAlignClass = computed(() => (props.align === 'center' ? 'text-center' : 'text-left'));
-const headerClass = computed(() =>
-  props.bordered ? 'border-b border-(--border-color)' : ''
-);
 </script>

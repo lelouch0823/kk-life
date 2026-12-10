@@ -12,7 +12,7 @@
           variant="ghost"
           size="sm"
           :aria-label="t('common.back')"
-          class="sales-spring-press min-h-11 min-w-11 !size-10 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-main)"
           @click="handleCancel"
         >
           <template #icon-left>
@@ -33,20 +33,20 @@
       <template #right>
         <AppButton
           v-if="isBagMode"
-          variant="link"
+          variant="ghost"
           size="sm"
           :disabled="bagItemCount === 0 || bagRefreshingStock"
-          class="!text-xs text-(--text-secondary)"
+          class="sales-spring-press !min-h-11 !rounded-lg px-2.5 text-xs font-medium text-(--text-secondary)"
           @click="handleRefreshBagStocks"
         >
           {{ t('sales.bag.refreshStockShort', '刷新现货') }}
         </AppButton>
         <AppButton
           v-else
-          variant="link"
+          variant="ghost"
           size="sm"
           :disabled="!canResetForm"
-          class="!text-xs text-(--text-secondary)"
+          class="sales-spring-press !min-h-11 !rounded-lg px-2.5 text-xs font-medium text-(--text-secondary)"
           @click="handleResetAll"
         >
           {{ t('sales.filter.reset', '重置') }}
@@ -55,468 +55,545 @@
     </SalesStickyHeader>
 
     <!-- =================== 模式 A：预订袋多商品统一创建预订单 =================== -->
-    <template v-if="isBagMode">
-      <div v-if="bagItemCount === 0" class="py-10">
-        <AsyncStatePanel
-          state="empty"
-          :title="t('sales.bag.emptyTitle', '预订袋还没有商品')"
-          :description="t('sales.bag.emptyHint', '有现货和无现货的在售规格都可以加入预订袋，一次合并创建预订单')"
-        >
-          <template #action>
-            <div class="flex flex-wrap items-center justify-center gap-2.5">
-              <AppButton
-                variant="primary"
-                size="md"
-                @click="navigateSalesWithMotion(router, '/sales', 'backward')"
-              >
-                {{ t('sales.bag.goBrowse', '去选品目录看看') }}
-              </AppButton>
-              <AppButton
-                variant="surface"
-                size="md"
-                @click="router.replace('/sales/create')"
-              >
-                {{ t('sales.preorder.switchToSingle', '改用单品 / 自由填报') }}
-              </AppButton>
-            </div>
-          </template>
-        </AsyncStatePanel>
-      </div>
-
-      <form
-        v-else
-        class="space-y-4"
-        data-testid="bag-preorder-form"
-        @submit.prevent="handleSubmitBag"
-      >
-        <!-- 数量语义清晰说明横幅 -->
-        <div
-          class="flex items-start gap-2.5 rounded-lg border border-(--border-color) bg-(--bg-card) px-3.5 py-3 text-xs leading-relaxed text-(--text-secondary)"
-        >
-          <AppIcon
-            name="information-circle"
-            class="mt-0.5 size-4 shrink-0"
-            style="color: var(--sales-gold-deep)"
-          />
-          <p>
-            {{
-              t(
-                'sales.bag.quantityRuleNotice',
-                '下方填写的数量均为「本次需额外预订数量」（不含仓库现有现货），当前现货数已同步标出供参考。'
-              )
-            }}
-          </p>
+    <div v-if="isBagMode" key="bag-mode" class="space-y-4">
+        <div v-if="bagItemCount === 0" class="py-10">
+          <AsyncStatePanel
+            state="empty"
+            :title="t('sales.bag.emptyTitle', '预订袋还没有商品')"
+            :description="t('sales.bag.emptyHint', '有现货和无现货的在售规格都可以加入预订袋，一次合并创建预订单')"
+          >
+            <template #actions>
+              <div class="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+                <AppButton
+                  variant="primary"
+                  size="md"
+                  class="sales-spring-press !min-h-11 !rounded-lg px-4"
+                  @click="navigateSalesWithMotion(router, '/sales', 'backward')"
+                >
+                  {{ t('sales.bag.goBrowse', '去选品目录看看') }}
+                </AppButton>
+                <AppButton
+                  variant="surface"
+                  size="md"
+                  class="sales-spring-press !min-h-11 !rounded-lg px-4"
+                  @click="router.replace('/sales/create')"
+                >
+                  {{ t('sales.preorder.switchToSingle', '改用单品 / 自由填报') }}
+                </AppButton>
+              </div>
+            </template>
+          </AsyncStatePanel>
         </div>
 
-        <!-- 失效规格警告 -->
-        <div
-          v-if="bagHasUnavailable"
-          class="flex items-start gap-2 rounded-lg border border-(--border-danger) bg-(--color-danger-bg) px-3.5 py-2.5 text-xs text-(--color-danger-text)"
+        <form
+          v-else
+          class="space-y-5"
+          data-testid="bag-preorder-form"
+          @submit.prevent="handleSubmitBag"
         >
-          <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
-          <span>{{
-            t('sales.bag.unavailableWarning', '部分规格已下架或变更，提交预订单时将自动跳过，请先移除或重选。')
-          }}</span>
-        </div>
-
-        <!-- 多款商品清单 -->
-        <section class="space-y-3">
-          <div class="flex items-center justify-between px-0.5">
-            <h2 class="text-xs font-medium tracking-wide text-(--text-secondary)">
-              {{ t('sales.preorder.bagItemsHeader', { count: bagSubmittableItems.length, total: bagSubmittableTotalQty }) }}
-            </h2>
-            <AppButton
-              variant="link"
-              size="sm"
-              class="!text-xs font-medium"
+          <!-- 数量语义清晰说明横幅 -->
+          <div
+            class="flex items-start gap-2.5 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-3 text-xs leading-relaxed text-(--text-secondary)"
+          >
+            <AppIcon
+              name="information-circle"
+              class="mt-0.5 size-4 shrink-0"
               style="color: var(--sales-gold-deep)"
-              @click="navigateSalesWithMotion(router, '/sales', 'backward')"
-            >
-              + {{ t('sales.preorder.addMoreItems', '继续挑款') }}
-            </AppButton>
+            />
+            <p>
+              {{
+                t(
+                  'sales.bag.quantityRuleNotice',
+                  '下方填写的数量均为「本次需额外预订数量」（不含仓库现有现货），当前现货数已同步标出供参考。'
+                )
+              }}
+            </p>
           </div>
 
-          <article
-            v-for="item in bagItems"
-            :key="item.key"
-            class="rounded-xl border bg-(--bg-card) p-3.5 sm:p-4"
-            :class="
-              item.unavailable
-                ? 'border-(--border-danger) opacity-75'
-                : 'border-(--border-color)'
-            "
-            style="box-shadow: var(--shadow-card)"
-          >
-            <div class="flex gap-3">
-              <div
-                class="aspect-[3/4] w-16 shrink-0 overflow-hidden rounded-md border border-(--border-subtle)"
-                style="background-color: var(--sales-photo-bg)"
+          <!-- 误删撤销条 -->
+          <Transition name="sales-fade">
+            <div
+              v-if="bagUndoSnapshot"
+              class="flex items-center justify-between gap-2 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-2 text-xs"
+              style="box-shadow: var(--shadow-card)"
+              role="status"
+              aria-live="polite"
+            >
+              <span class="truncate text-(--text-main)">
+                {{ t('sales.bag.removedUndoToast', { name: bagUndoSnapshot.item.productName }) }}
+              </span>
+              <AppButton
+                variant="ghost"
+                size="sm"
+                class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-3 text-xs font-semibold"
+                style="color: var(--sales-gold-deep)"
+                @click="handleUndoRemoveBagItem"
               >
-                <img
-                  v-if="item.imageUrl"
-                  :src="item.imageUrl"
-                  :alt="item.productName"
-                  class="size-full object-cover"
-                />
-                <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
-                  <AppIcon name="photo" class="size-5 opacity-45" />
-                </div>
-              </div>
+                {{ t('sales.bag.undo', '撤销') }}
+              </AppButton>
+            </div>
+          </Transition>
 
-              <div class="min-w-0 flex-1 space-y-1.5">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="min-w-0">
-                    <p
-                      v-if="item.brand"
-                      class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
-                    >
-                      {{ item.brand }}
-                    </p>
-                    <h3 class="line-clamp-1 text-sm font-semibold text-(--text-main)">
-                      {{ item.productName }}
-                    </h3>
+          <!-- 失效规格警告 -->
+          <div
+            v-if="bagHasUnavailable"
+            class="flex items-start gap-2 rounded-xl border border-(--border-danger) bg-(--color-danger-bg) px-3.5 py-2.5 text-xs text-(--color-danger-text)"
+            role="alert"
+          >
+            <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
+            <span>{{
+              t('sales.bag.unavailableWarning', '部分规格已下架或变更，提交预订单时将自动跳过，请先移除或重选。')
+            }}</span>
+          </div>
+
+          <!-- 分步区块 01：多款商品清单 -->
+          <section class="space-y-3">
+            <div class="flex items-center justify-between gap-2 px-0.5">
+              <div class="flex min-w-0 items-center gap-2">
+                <span
+                  class="sales-editorial-mono inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+                  style="background-color: var(--sales-gold-soft); color: var(--sales-gold-deep)"
+                >
+                  01
+                </span>
+                <h2 class="truncate text-xs font-semibold tracking-wide text-(--text-main)">
+                  {{ t('sales.preorder.stepItems', '待预订商品清单') }}
+                  <span class="sales-editorial-mono ml-1 font-normal text-(--text-secondary)">
+                    ({{ bagSubmittableItems.length }} / {{ bagSubmittableTotalQty }})
+                  </span>
+                </h2>
+              </div>
+              <AppButton
+                variant="ghost"
+                size="sm"
+                class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-2.5 text-xs font-medium"
+                style="color: var(--sales-gold-deep)"
+                @click="navigateSalesWithMotion(router, '/sales', 'backward')"
+              >
+                + {{ t('sales.preorder.addMoreItems', '继续挑款') }}
+              </AppButton>
+            </div>
+
+            <TransitionGroup name="sales-bag-list" tag="div" class="relative space-y-3">
+              <article
+                v-for="item in bagItems"
+                :key="item.key"
+                class="rounded-xl border bg-(--bg-card) p-3.5 transition-colors sm:p-4"
+                :class="
+                  item.unavailable
+                    ? 'border-(--border-danger) opacity-75'
+                    : 'border-(--border-color)'
+                "
+                style="box-shadow: var(--shadow-card)"
+              >
+                <div class="flex gap-3">
+                  <div
+                    class="aspect-[3/4] w-16 shrink-0 overflow-hidden rounded-md border border-(--border-subtle)"
+                    style="background-color: var(--sales-photo-bg)"
+                  >
+                    <img
+                      v-if="item.imageUrl"
+                      :src="item.imageUrl"
+                      :alt="item.productName"
+                      class="size-full object-cover"
+                    />
+                    <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
+                      <AppIcon name="photo" class="size-5 opacity-45" />
+                    </div>
                   </div>
 
-                  <AppButton
-                    variant="ghost"
-                    size="sm"
-                    :aria-label="t('common.delete')"
-                    class="!size-8 shrink-0 !rounded-full !p-0 text-(--text-muted) hover:text-(--color-danger)"
-                    @click="removeBagItem(item.key)"
-                  >
-                    <template #icon-left>
-                      <AppIcon name="trash" class="size-4" />
-                    </template>
-                  </AppButton>
-                </div>
+                  <div class="min-w-0 flex-1 space-y-1.5">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="min-w-0 flex-1">
+                        <p
+                          v-if="item.brand"
+                          class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
+                        >
+                          {{ item.brand }}
+                        </p>
+                        <h3 class="line-clamp-1 text-sm font-semibold text-(--text-main)">
+                          {{ item.productName }}
+                        </h3>
+                      </div>
 
-                <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-(--text-secondary)">
-                  <span
-                    v-if="item.specLabel"
-                    class="rounded bg-(--bg-muted) px-1.5 py-0.5 font-medium text-(--text-main)"
-                  >
-                    {{ item.specLabel }}
-                  </span>
-                  <span v-if="item.sku" class="sales-editorial-mono text-(--text-muted)">
-                    {{ item.sku }}
-                  </span>
-                </div>
+                      <AppButton
+                        variant="ghost"
+                        size="sm"
+                        :aria-label="t('common.delete')"
+                        class="sales-spring-press -mt-1.5 -mr-1.5 min-h-11 min-w-11 !size-11 shrink-0 !rounded-full !p-0 text-(--text-muted) hover:text-(--color-danger-text)"
+                        @click="handleRemoveBagItem(item.key)"
+                      >
+                        <template #icon-left>
+                          <AppIcon name="trash" class="size-4" />
+                        </template>
+                      </AppButton>
+                    </div>
 
-                <!-- 只读当前现货参考 -->
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span
-                    v-if="item.unavailable"
-                    class="inline-flex items-center rounded-full border border-(--border-danger) bg-(--color-danger-bg) px-2 py-0.5 text-[11px] font-medium text-(--color-danger-text)"
-                  >
-                    {{ t('sales.bag.variantUnavailable', '该规格已下架') }}
-                  </span>
-                  <template v-else>
-                    <span
-                      class="sales-editorial-mono inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
-                      :class="
-                        item.availableStock > 0
-                          ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
-                          : 'border-(--border-warning) bg-(--color-warning-bg) text-(--color-warning-text)'
-                      "
-                    >
+                    <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-(--text-secondary)">
                       <span
-                        class="size-1.5 rounded-full"
-                        :class="
-                          item.availableStock > 0
-                            ? 'bg-(--color-success)'
-                            : 'bg-(--color-warning)'
-                        "
-                      />
+                        v-if="item.specLabel"
+                        class="rounded bg-(--bg-muted) px-1.5 py-0.5 font-medium text-(--text-main)"
+                      >
+                        {{ item.specLabel }}
+                      </span>
+                      <span v-if="item.sku" class="sales-editorial-mono text-(--text-muted)">
+                        {{ item.sku }}
+                      </span>
+                    </div>
+
+                    <!-- 只读当前现货参考 -->
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span
+                        v-if="item.unavailable"
+                        class="inline-flex items-center rounded-full border border-(--border-danger) bg-(--color-danger-bg) px-2 py-0.5 text-[11px] font-medium text-(--color-danger-text)"
+                      >
+                        {{ t('sales.bag.variantUnavailable', '该规格已下架') }}
+                      </span>
+                      <template v-else>
+                        <span
+                          class="sales-editorial-mono inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                          :class="
+                            item.availableStock > 0
+                              ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
+                              : 'border-(--border-warning) bg-(--color-warning-bg) text-(--color-warning-text)'
+                          "
+                        >
+                          <span
+                            class="size-1.5 rounded-full"
+                            :class="
+                              item.availableStock > 0
+                                ? 'bg-(--color-success)'
+                                : 'bg-(--color-warning)'
+                            "
+                          />
+                          {{
+                            item.availableStock > 0
+                              ? t('sales.preorder.currentStockCount', { count: item.availableStock })
+                              : t('sales.preorder.currentStockZero', '当前无现货（0 件）')
+                          }}
+                        </span>
+                        <span
+                          v-if="item.replenishmentQuantity > 0"
+                          class="sales-editorial-mono inline-flex items-center rounded-full border border-(--border-color) bg-(--bg-muted) px-2 py-0.5 text-[11px] text-(--text-secondary)"
+                        >
+                          {{ t('sales.detail.replenishing', { count: item.replenishmentQuantity }) }}
+                        </span>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 本次需额外预订数量调节 -->
+                <div
+                  class="mt-3 flex items-center justify-between gap-3 border-t border-(--border-subtle) pt-3"
+                >
+                  <div class="min-w-0">
+                    <p class="text-xs font-medium text-(--text-main)">
+                      {{ t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订') }}
+                    </p>
+                    <p class="mt-0.5 text-[11px] text-(--text-muted)">
                       {{
                         item.availableStock > 0
-                          ? t('sales.preorder.currentStockCount', { count: item.availableStock })
-                          : t('sales.preorder.currentStockZero', '当前无现货（0 件）')
+                          ? t('sales.preorder.extraQtyShortHintWithStock', {
+                              stock: item.availableStock,
+                            })
+                          : t('sales.preorder.extraQtyShortHintZeroStock', '无现货，全额进入预订需求')
                       }}
-                    </span>
-                    <span
-                      v-if="item.replenishmentQuantity > 0"
-                      class="sales-editorial-mono inline-flex items-center rounded-full border border-(--border-color) bg-(--bg-muted) px-2 py-0.5 text-[11px] text-(--text-secondary)"
-                    >
-                      {{ t('sales.detail.replenishing', { count: item.replenishmentQuantity }) }}
-                    </span>
-                  </template>
+                    </p>
+                  </div>
+
+                  <SalesQuantityStepper
+                    :model-value="item.preorderQty"
+                    :min="1"
+                    :max="99999"
+                    :disabled="Boolean(item.unavailable)"
+                    :aria-label="t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订')"
+                    :decrease-label="t('common.decrease', '减少')"
+                    :increase-label="t('common.increase', '增加')"
+                    @update:model-value="(val) => updateBagItemQty(item.key, val)"
+                  />
                 </div>
-              </div>
-            </div>
 
-            <!-- 本次需额外预订数量调节 -->
-            <div
-              class="mt-3 flex items-center justify-between gap-3 border-t border-(--border-subtle) pt-3"
-            >
-              <div class="min-w-0">
-                <p class="text-xs font-medium text-(--text-main)">
-                  {{ t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订') }}
-                </p>
-                <p class="mt-0.5 text-[11px] text-(--text-muted)">
-                  {{
-                    item.availableStock > 0
-                      ? t('sales.preorder.extraQtyShortHintWithStock', {
-                          stock: item.availableStock,
-                        })
-                      : t('sales.preorder.extraQtyShortHintZeroStock', '无现货，全额进入预订需求')
-                  }}
-                </p>
-              </div>
+                <!-- 单款可选备注（默认按需折叠减噪；聚焦保持 >=16px 防 iOS Safari 自动放大） -->
+                <div class="mt-2 border-t border-(--border-subtle)/60 pt-2">
+                  <div v-if="!isRemarkOpen(item)" class="flex justify-start">
+                    <AppButton
+                      variant="ghost"
+                      size="sm"
+                      class="sales-spring-press !min-h-11 -ml-2 !rounded-lg px-2 text-xs text-(--text-secondary)"
+                      @click="toggleRemarkOpen(item.key)"
+                    >
+                      <template #icon-left>
+                        <AppIcon name="pencil" class="size-3.5" />
+                      </template>
+                      {{ t('sales.preorder.addLineRemark', '添加单款备注') }}
+                    </AppButton>
+                  </div>
+                  <div v-else class="space-y-1.5 pt-1">
+                    <div class="flex items-center justify-between">
+                      <span class="text-[11px] font-medium text-(--text-secondary)">
+                        {{ t('sales.preorder.editLineRemark', '单款备注') }}
+                      </span>
+                      <AppButton
+                        v-if="!item.remark"
+                        variant="ghost"
+                        size="sm"
+                        class="!min-h-8 !rounded-md px-2 text-[11px] text-(--text-muted)"
+                        @click="toggleRemarkOpen(item.key)"
+                      >
+                        {{ t('sales.filter.collapse', '收起') }}
+                      </AppButton>
+                    </div>
+                    <AppInput
+                      :model-value="item.remark"
+                      :placeholder="t('sales.preorder.lineRemarkPlaceholder', '单款备注（可选，如客户特殊要求或包装说明）')"
+                      size="lg"
+                      @update:model-value="(val) => updateBagItemRemark(item.key, String(val ?? ''))"
+                    />
+                  </div>
+                </div>
+              </article>
+            </TransitionGroup>
+          </section>
 
-              <SalesQuantityStepper
-                :model-value="item.preorderQty"
-                :min="1"
-                :max="99999"
-                :disabled="Boolean(item.unavailable)"
-                :aria-label="t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订')"
-                :decrease-label="t('common.decrease', '减少')"
-                :increase-label="t('common.increase', '增加')"
-                @update:model-value="(val) => updateBagItemQty(item.key, val)"
-              />
-            </div>
-
-            <!-- 单款可选备注 -->
-            <div class="mt-2.5">
-              <AppInput
-                :model-value="item.remark"
-                :placeholder="t('sales.preorder.lineRemarkPlaceholder', '单款备注（可选，如客户特殊要求或包装说明）')"
-                size="sm"
-                @update:model-value="(val) => updateBagItemRemark(item.key, String(val ?? ''))"
-              />
-            </div>
-          </article>
-        </section>
-
-        <!-- 整单公共信息（期望到货日期、整单备注、可选补充图片） -->
-        <section class="space-y-4 rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5">
-          <h2 class="text-xs font-medium tracking-wide text-(--text-secondary)">
-            {{ t('sales.preorder.orderSharedFieldsTitle', '整单预订信息') }}
-          </h2>
-
-          <AppInput
-            v-model="bagOrderDeadline"
-            :label="t('order.form.expectedArrival')"
-            type="date"
-            :min="minDateString"
-            size="lg"
-          />
-
-          <AppInput
-            v-model="bagOrderRemark"
-            :label="t('order.form.remark')"
-            textarea
-            rows="3"
-            :placeholder="t('order.form.remarkPlaceholder')"
-            size="lg"
-          />
-
-          <ImageUploader
-            ref="bagUploaderRef"
-            v-model="bagUploadedFiles"
-            :label="t('sales.preorder.optionalRefImages', '补充参考图（可选）')"
-            :hint="t('sales.preorder.optionalRefImagesHint', '提交后系统将自动关联各商品主图，如有客户实拍或特殊要求可在此补充上传')"
-            :upload-endpoint="API.SALES_UPLOAD"
-            :check-hash-endpoint="API.SALES_CHECK_HASH"
-            :deferred="true"
-          />
-        </section>
-
-        <!-- 提交失败错误提示（保留预订袋内容，绝不丢失） -->
-        <div
-          v-if="submitError"
-          class="rounded-xl border border-(--color-danger-text)/20 bg-(--color-danger-bg)/40 px-3.5 py-2.5 text-sm text-(--text-main)"
-          role="alert"
-          data-testid="submit-error"
-        >
-          {{ submitError }}
-        </div>
-
-        <!-- 固定吸底提交栏（与安全距离配合，不遮挡内容） -->
-        <div class="sales-fixed-bottom-bar px-4 pt-2.5 sm:px-6">
-          <div class="mx-auto w-full max-w-2xl space-y-2">
-            <div class="flex items-center justify-between gap-2 text-[11px]">
-              <span class="truncate text-(--text-secondary)">
-                {{
-                  t('sales.bag.footerBreakdown', {
-                    count: bagSubmittableItems.length,
-                    total: bagSubmittableTotalQty,
-                  })
-                }}
-              </span>
+          <!-- 分步区块 02：整单公共信息（期望到货日期、整单备注、可选补充图片） -->
+          <section class="space-y-4 rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5">
+            <div class="flex items-center gap-2">
               <span
-                class="sales-editorial-mono shrink-0 font-medium"
-                style="color: var(--sales-gold-deep)"
+                class="sales-editorial-mono inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+                style="background-color: var(--sales-gold-soft); color: var(--sales-gold-deep)"
               >
-                {{
-                  t('sales.preorder.bagExtraTotalTag', {
-                    total: bagSubmittableTotalQty,
-                  })
-                }}
+                02
               </span>
-            </div>
-
-            <div class="flex gap-2.5">
-              <AppButton
-                type="button"
-                variant="surface"
-                size="lg"
-                :disabled="bagSubmitting"
-                class="sales-spring-press !h-11 shrink-0 !rounded-lg px-4"
-                @click="navigateSalesWithMotion(router, '/sales', 'backward')"
-              >
-                {{ t('sales.preorder.addMoreItems', '继续挑款') }}
-              </AppButton>
-
-              <AppButton
-                type="submit"
-                variant="primary"
-                size="lg"
-                :disabled="bagSubmitting || bagSubmittableItems.length === 0"
-                :loading="bagSubmitting"
-                class="sales-spring-press !h-11 flex-1 !rounded-lg"
-                data-testid="submit-bag-preorder"
-              >
-                {{
-                  bagSubmitting
-                    ? t('common.submitting', '提交中...')
-                    : t('sales.preorder.submitBagBtn', {
-                        count: bagSubmittableItems.length,
-                        total: bagSubmittableTotalQty,
-                      })
-                }}
-              </AppButton>
-            </div>
-          </div>
-        </div>
-      </form>
-    </template>
-
-    <!-- =================== 模式 B：单品 / 自由填报创建预订单 =================== -->
-    <template v-else>
-      <!-- 若预订袋已有商品，顶部提供一键切换合单入口 -->
-      <div
-        v-if="bagItemCount > 0"
-        class="flex items-center justify-between gap-3 rounded-lg border border-(--border-color) bg-(--bg-card) px-3.5 py-2.5 text-xs"
-      >
-        <span class="text-(--text-secondary)">
-          {{ t('sales.preorder.bagAvailableBanner', { count: bagItemCount, total: bagTotalQty }) }}
-        </span>
-        <AppButton
-          variant="link"
-          size="sm"
-          class="!text-xs font-medium shrink-0"
-          style="color: var(--sales-gold-deep)"
-          @click="router.replace({ name: 'SalesCreate', query: { source: 'bag' } })"
-        >
-          {{ t('sales.preorder.switchToBag', '改为预订袋合单') }} ›
-        </AppButton>
-      </div>
-
-      <!-- Editorial Locked Bound Product Snapshot Card (when preselected from Catalog / Product Detail) -->
-      <section
-        v-if="boundProduct && !showBindingEditor"
-        class="overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-muted)"
-        data-testid="locked-product-snapshot"
-      >
-        <div class="flex items-center justify-between border-b border-(--border-color) px-4 py-2.5 text-xs">
-          <span class="inline-flex items-center gap-1.5 font-medium text-(--text-secondary)">
-            <AppIcon name="lock-closed" class="size-3.5" />
-            {{ t('sales.preorder.lockedSnapshot', '已锁定商品规格快照') }}
-          </span>
-          <div class="flex items-center gap-3">
-            <AppButton
-              variant="link"
-              size="sm"
-              class="!text-xs font-medium text-(--text-secondary)"
-              @click="moveSingleBoundToBag"
-            >
-              + {{ t('sales.preorder.putIntoBagContinue', '放进预订袋继续挑') }}
-            </AppButton>
-            <AppButton
-              variant="link"
-              size="sm"
-              class="!text-xs font-medium"
-              style="color: var(--sales-gold-deep)"
-              @click="showBindingEditor = true"
-            >
-              {{ t('sales.preorder.changeSpec', '更换规格') }} ›
-            </AppButton>
-          </div>
-        </div>
-
-        <div class="flex gap-3.5 p-4">
-          <div
-            class="aspect-[3/4] w-20 shrink-0 overflow-hidden rounded-md border border-(--border-color)"
-            style="background-color: var(--sales-photo-bg)"
-          >
-            <img
-              v-if="boundProduct.mainImage"
-              :src="boundProduct.mainImage"
-              :alt="boundProduct.name"
-              class="size-full object-cover"
-            />
-            <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
-              <AppIcon name="photo" class="size-6 opacity-45" />
-            </div>
-          </div>
-
-          <div class="min-w-0 flex-1 space-y-2">
-            <div>
-              <p v-if="boundProduct.brand" class="text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase">
-                {{ boundProduct.brand }}
-              </p>
-              <h2 class="truncate text-sm font-semibold text-(--text-main)">
-                {{ boundProduct.name }}
+              <h2 class="text-xs font-semibold tracking-wide text-(--text-main)">
+                {{ t('sales.preorder.stepShared', '整单预订信息') }}
               </h2>
             </div>
 
-            <div v-if="boundProductVariant && Object.keys(boundProductVariant).length > 0" class="flex flex-wrap gap-1.5">
-              <span
-                v-for="(val, key) in boundProductVariant"
-                :key="key"
-                class="rounded border border-(--border-color) bg-(--bg-card) px-2 py-0.5 text-[11px] text-(--text-secondary)"
-              >
-                {{ val }}
-              </span>
-            </div>
+            <AppInput
+              v-model="bagOrderDeadline"
+              :label="t('order.form.expectedArrival')"
+              type="date"
+              :min="minDateString"
+              size="lg"
+            />
 
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <span class="sales-editorial-mono text-xs text-(--text-secondary)">
-                {{ boundProduct.sku }}
-              </span>
-              <span
-                v-if="boundAvailableQty !== null"
-                class="sales-editorial-mono inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
-                :class="
-                  boundAvailableQty > 0
-                    ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
-                    : 'border-(--border-warning) bg-(--color-warning-bg) text-(--color-warning-text)'
-                "
-              >
+            <AppInput
+              v-model="bagOrderRemark"
+              :label="t('order.form.remark')"
+              textarea
+              rows="3"
+              :placeholder="t('order.form.remarkPlaceholder')"
+              size="lg"
+            />
+
+            <ImageUploader
+              ref="bagUploaderRef"
+              v-model="bagUploadedFiles"
+              :label="t('sales.preorder.optionalRefImages', '补充参考图（可选）')"
+              :hint="t('sales.preorder.optionalRefImagesHint', '提交后系统将自动关联各商品主图，如有客户实拍或特殊要求可在此补充上传')"
+              :upload-endpoint="API.SALES_UPLOAD"
+              check-hash-endpoint=""
+              :deferred="true"
+            />
+          </section>
+
+          <!-- 提交失败错误提示（保留预订袋内容，绝不丢失；出错自动滚动并聚焦） -->
+          <div
+            v-if="submitError"
+            ref="bagSubmitErrorRef"
+            tabindex="-1"
+            class="sales-shake rounded-xl border border-(--border-danger) bg-(--color-danger-bg) px-3.5 py-2.5 text-sm text-(--color-danger-text) focus:outline-none"
+            role="alert"
+            data-testid="submit-error"
+          >
+            {{ submitError }}
+          </div>
+
+          <!-- 固定吸底提交栏（与安全距离配合，不遮挡内容） -->
+          <div class="sales-fixed-bottom-bar px-4 pt-2.5 sm:px-6">
+            <div class="mx-auto w-full max-w-2xl space-y-2">
+              <div class="flex items-center justify-between gap-2 text-[11px]" aria-live="polite">
+                <span v-if="bagSubmitting" class="inline-flex items-center gap-1.5 text-(--text-secondary)">
+                  <AppIcon name="spinner" class="size-3.5 animate-spin" />
+                  {{ bagProgressLabel }}
+                </span>
+                <span v-else class="sales-editorial-mono truncate text-(--text-secondary)">
+                  {{
+                    t('sales.bag.footerBreakdown', {
+                      count: bagSubmittableItems.length,
+                      total: bagSubmittableTotalQty,
+                    })
+                  }}
+                </span>
                 <span
-                  class="size-1.5 rounded-full"
-                  :class="boundAvailableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
-                />
-                {{
-                  boundAvailableQty > 0
-                    ? t('sales.preorder.currentStockCount', { count: boundAvailableQty })
-                    : t('sales.preorder.currentStockZero', '当前无现货（0 件）')
-                }}
-              </span>
+                  :key="`bag-extra-${bagSubmittableTotalQty}`"
+                  class="sales-editorial-mono sales-num-pop shrink-0 font-medium"
+                  style="color: var(--sales-gold-deep)"
+                >
+                  {{
+                    t('sales.preorder.bagExtraTotalTag', {
+                      total: bagSubmittableTotalQty,
+                    })
+                  }}
+                </span>
+              </div>
+
+              <div class="flex gap-2.5">
+                <AppButton
+                  type="button"
+                  variant="surface"
+                  size="md"
+                  :disabled="bagSubmitting"
+                  class="sales-spring-press !h-12 shrink-0 !rounded-lg px-3.5 text-sm whitespace-nowrap"
+                  @click="navigateSalesWithMotion(router, '/sales', 'backward')"
+                >
+                  {{ t('sales.preorder.addMoreItems', '继续挑款') }}
+                </AppButton>
+
+                <AppButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  :disabled="bagSubmitting || bagSubmittableItems.length === 0"
+                  :loading="bagSubmitting"
+                  :loading-text="bagProgressLabel"
+                  class="sales-spring-press !h-12 min-w-0 flex-1 !rounded-lg px-3 text-sm whitespace-nowrap"
+                  data-testid="submit-bag-preorder"
+                >
+                  {{
+                    t('sales.preorder.submitBagBtn', {
+                      count: bagSubmittableItems.length,
+                      total: bagSubmittableTotalQty,
+                    })
+                  }}
+                </AppButton>
+              </div>
             </div>
           </div>
-        </div>
-      </section>
+        </form>
+      </div>
 
-      <!-- Full Product Binding Selector (always mounted when unbound or switching specs; 允许无货在售规格预订) -->
-      <div v-else class="space-y-3">
-        <div class="rounded-lg border border-(--border-subtle) bg-(--bg-card) px-3.5 py-2.5">
-          <p class="text-xs font-medium text-(--text-secondary)">
-            {{ t('sales.preorder.bindingGuideAllowOos', '可选择任意在售商品规格（含当前无现货规格），填写本次需额外预订的数量即可提交。') }}
-          </p>
+      <!-- =================== 模式 B：单品 / 自由填报创建预订单 =================== -->
+      <div v-else key="single-mode" class="space-y-4">
+        <!-- 若预订袋已有商品，顶部提供一键切换合单入口 -->
+        <div
+          v-if="bagItemCount > 0"
+          class="flex items-center justify-between gap-2 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-2 text-xs"
+        >
+          <span class="text-(--text-secondary)">
+            {{ t('sales.preorder.bagAvailableBanner', { count: bagItemCount, total: bagTotalQty }) }}
+          </span>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-2.5 text-xs font-medium"
+            style="color: var(--sales-gold-deep)"
+            @click="router.replace({ name: 'SalesCreate', query: { source: 'bag' } })"
+          >
+            {{ t('sales.preorder.switchToBag', '改为预订袋合单') }} ›
+          </AppButton>
         </div>
 
+        <!-- Editorial Locked Bound Product Snapshot Card (when preselected from Catalog / Product Detail) -->
+        <section
+          v-if="boundProduct && !showBindingEditor"
+          class="overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted)"
+          data-testid="locked-product-snapshot"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-1 border-b border-(--border-color) px-4 py-1.5 text-xs">
+            <span class="inline-flex items-center gap-1.5 font-medium text-(--text-secondary)">
+              <AppIcon name="lock-closed" class="size-3.5" />
+              {{ t('sales.preorder.lockedSnapshot', '已锁定商品规格快照') }}
+            </span>
+            <div class="flex items-center gap-1">
+              <AppButton
+                variant="ghost"
+                size="sm"
+                class="sales-spring-press !min-h-11 !rounded-lg px-2 text-xs font-medium text-(--text-secondary)"
+                @click="moveSingleBoundToBag"
+              >
+                + {{ t('sales.preorder.putIntoBagContinue', '放进预订袋继续挑') }}
+              </AppButton>
+              <AppButton
+                variant="ghost"
+                size="sm"
+                class="sales-spring-press !min-h-11 !rounded-lg px-2 text-xs font-medium"
+                style="color: var(--sales-gold-deep)"
+                @click="showBindingEditor = true"
+              >
+                {{ t('sales.preorder.changeSpec', '更换规格') }} ›
+              </AppButton>
+            </div>
+          </div>
+
+          <div class="flex gap-3.5 p-4">
+            <div
+              class="aspect-[3/4] w-20 shrink-0 overflow-hidden rounded-md border border-(--border-color)"
+              style="background-color: var(--sales-photo-bg)"
+            >
+              <img
+                v-if="boundProduct.mainImage"
+                :src="boundProduct.mainImage"
+                :alt="boundProduct.name"
+                class="size-full object-cover"
+              />
+              <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
+                <AppIcon name="photo" class="size-6 opacity-45" />
+              </div>
+            </div>
+
+            <div class="min-w-0 flex-1 space-y-2">
+              <div>
+                <p v-if="boundProduct.brand" class="text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase">
+                  {{ boundProduct.brand }}
+                </p>
+                <h2 class="truncate text-sm font-semibold text-(--text-main)">
+                  {{ boundProduct.name }}
+                </h2>
+              </div>
+
+              <div v-if="boundProductVariant && Object.keys(boundProductVariant).length > 0" class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="(val, key) in boundProductVariant"
+                  :key="key"
+                  class="rounded border border-(--border-color) bg-(--bg-card) px-2 py-0.5 text-[11px] text-(--text-secondary)"
+                >
+                  {{ val }}
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <span class="sales-editorial-mono text-xs text-(--text-secondary)">
+                  {{ boundProduct.sku }}
+                </span>
+                <span
+                  v-if="boundAvailableQty !== null"
+                  class="sales-editorial-mono inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+                  :class="
+                    boundAvailableQty > 0
+                      ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
+                      : 'border-(--border-warning) bg-(--color-warning-bg) text-(--color-warning-text)'
+                  "
+                >
+                  <span
+                    class="size-1.5 rounded-full"
+                    :class="boundAvailableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
+                  />
+                  {{
+                    boundAvailableQty > 0
+                      ? t('sales.preorder.currentStockCount', { count: boundAvailableQty })
+                      : t('sales.preorder.currentStockZero', '当前无现货（0 件）')
+                  }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Full Product Binding Selector (允许无货在售规格预订) -->
         <ProductBindingSection
+          v-else
           :key="productBindingKey"
           mode="sales"
           :bound-product="boundProduct"
@@ -526,44 +603,47 @@
           @product-fetch-error="handleProductFetchError"
           @product-fetch-success="clearProductFetchError"
         />
-      </div>
 
-      <!-- Product Fetch Error Inline Retry -->
-      <div
-        v-if="productFetchError"
-        class="rounded-lg border border-(--border-danger) bg-(--color-danger-bg) p-3.5"
-        data-testid="product-fetch-error"
-      >
-        <p class="text-sm text-(--color-danger-text)">{{ productFetchError }}</p>
-        <AppButton
-          type="button"
-          variant="primary"
-          size="sm"
-          class="mt-2"
-          data-testid="product-fetch-retry"
-          @click="retryProductFetch"
+        <!-- Product Fetch Error Inline Retry -->
+        <div
+          v-if="productFetchError"
+          class="rounded-xl border border-(--border-danger) bg-(--color-danger-bg) p-3.5"
+          data-testid="product-fetch-error"
+          role="alert"
         >
-          {{ t('common.retry') }}
-        </AppButton>
-      </div>
+          <p class="text-sm text-(--color-danger-text)">{{ productFetchError }}</p>
+          <AppButton
+            type="button"
+            variant="primary"
+            size="sm"
+            class="sales-spring-press mt-2 !min-h-11 !rounded-lg px-4"
+            data-testid="product-fetch-retry"
+            @click="retryProductFetch"
+          >
+            {{ t('common.retry') }}
+          </AppButton>
+        </div>
 
-      <!-- Order Form (preserves full validation, image upload & snapshot locking contracts; 固定吸底双按钮) -->
-      <OrderForm
-        :prefill="formData"
-        :submit-progress="submitProgress"
-        :disabled-fields="disabledFields"
-        :bound-product-variant="boundProductVariant"
-        :submit-error="submitError"
-        :submit-handler="handleSubmit"
-        :hide-header="true"
-        :fixed-actions="true"
-        :quantity-label="singleQuantityLabel"
-        :quantity-hint="singleQuantityHint"
-        :quantity-stock-context="singleStockContext"
-        @submit="handleSubmit"
-        @cancel="handleCancel"
-      />
-    </template>
+        <!-- Order Form (保留完整校验/上传/快照锁契约；绑定锁定态折叠重复只读字段减噪) -->
+        <OrderForm
+          ref="orderFormRef"
+          :prefill="formData"
+          :submit-progress="submitProgress"
+          :disabled-fields="disabledFields"
+          :bound-product-variant="boundProductVariant"
+          :compact-bound-snapshot="Boolean(boundProduct && !showBindingEditor)"
+          :submit-error="submitError"
+          :submit-handler="handleSubmit"
+          :hide-header="true"
+          :fixed-actions="true"
+          :quantity-label="singleQuantityLabel"
+          :quantity-hint="singleQuantityHint"
+          :quantity-stock-context="singleStockContext"
+          @quantity-change="handleSingleQuantityChange"
+          @submit="handleSubmit"
+          @cancel="handleCancel"
+        />
+      </div>
 
     <!-- Idempotency & Inventory Reservation Trust Footer -->
     <div class="flex items-center justify-center gap-1.5 text-center text-[11px] text-(--text-muted)">
@@ -574,7 +654,7 @@
 </template>
 
 <script setup>
-import { ref, inject, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
+import { ref, reactive, inject, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useOrders } from '@/composables/useOrders';
 import { useSalesProducts } from '@/composables/useSalesProducts';
@@ -596,7 +676,10 @@ import { ORDER_BOUND_SNAPSHOT_FIELDS } from '@/utils/order-binding-fields.js';
 import { parseJsonObject } from '@/utils/json.js';
 import { resolveSalesImageUrl } from '@/utils/sales-editorial';
 import { createIdempotencyKey } from '@/utils/idempotency';
+import { getTodayISOString } from '@/utils/common';
 import { API } from '@/utils/constants';
+
+const BAG_DRAFT_STORAGE_KEY = 'kk_sales_bag_order_draft_v1';
 
 const router = useRouter();
 const route = useRoute();
@@ -608,6 +691,7 @@ const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 8 });
 const {
   items: bagItems,
   refreshingStock: bagRefreshingStock,
+  lastRefreshFailedCount: bagRefreshFailedCount,
   itemCount: bagItemCount,
   totalPreorderQty: bagTotalQty,
   hasUnavailableItems: bagHasUnavailable,
@@ -615,6 +699,7 @@ const {
   updateQty: updateBagItemQty,
   updateRemark: updateBagItemRemark,
   removeItem: removeBagItem,
+  restoreItem: restoreBagItem,
   clearBag,
   refreshLiveStocks: refreshBagLiveStocks,
   toOrderLinesPayload,
@@ -629,14 +714,22 @@ const {
 } = salesContext;
 const salesOrderEntry = computed(() => salesOrderMode.value || 'legacy');
 const isBagMode = computed(() => String(route.query?.source || '').trim() === 'bag');
-const minDateString = new Date().toISOString().slice(0, 10);
+// 使用本地日期而非 UTC toISOString()，避免中国时区凌晨 00:00-08:00 可选昨天
+const minDateString = computed(() => getTodayISOString());
 
 const submitProgress = ref({ step: '', current: 0, total: 0 });
 const bagOrderDeadline = ref('');
 const bagOrderRemark = ref('');
 const bagUploadedFiles = ref([]);
 const bagUploaderRef = ref(null);
+const bagSubmitErrorRef = ref(null);
 const bagSubmitting = ref(false);
+const singleSubmitting = ref(false);
+const orderFormRef = ref(null);
+const singleCurrentQuantity = ref(1);
+const expandedRemarkKeys = reactive({});
+const bagUndoSnapshot = ref(null);
+let bagUndoTimer = null;
 
 const COLOR_LABELS = ['color', 'colour', '颜色', '顏色'];
 const MATERIAL_LABELS = ['material', '材质', '材質'];
@@ -653,11 +746,20 @@ const submitError = ref('');
 const hydratingFromQuery = ref(false);
 const productBindingKey = ref(0);
 let currentIdempotencyKey = createIdempotencyKey();
+let hydrateRequestId = 0;
 
 const bagSubmittableItems = computed(() => bagItems.value.filter((item) => !item.unavailable));
 const bagSubmittableTotalQty = computed(() =>
   bagSubmittableItems.value.reduce((sum, item) => sum + Math.max(1, Number(item.preorderQty || 1)), 0)
 );
+
+const bagProgressLabel = computed(() => {
+  const { step, current, total } = submitProgress.value || {};
+  if (step === 'uploading') return t('order.form.stepUploading', { current, total });
+  if (step === 'linking') return t('order.form.stepLinking', '关联商品与图片...');
+  if (step === 'creating') return t('order.form.stepCreating', '正在创建预订单...');
+  return t('common.submitting', '提交中...');
+});
 
 const headerSubtitleText = computed(() => {
   if (isBagMode.value) {
@@ -702,9 +804,104 @@ const canResetForm = computed(() =>
   Boolean(boundProduct.value || Object.keys(formData.value || {}).length > 0 || submitError.value)
 );
 
+const isRemarkOpen = (item) => Boolean(item?.remark || expandedRemarkKeys[item?.key]);
+const toggleRemarkOpen = (key) => {
+  if (!key) return;
+  expandedRemarkKeys[key] = !expandedRemarkKeys[key];
+};
+
+// Bag 整单草稿持久化（继续挑款再返回时不丢失截止日期与整单备注）
+const persistBagOrderDraft = () => {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    if (!bagOrderDeadline.value && !bagOrderRemark.value.trim()) {
+      window.sessionStorage.removeItem(BAG_DRAFT_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(
+      BAG_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        deadline: bagOrderDeadline.value,
+        remark: bagOrderRemark.value,
+      })
+    );
+  } catch {
+    /* 忽略隐私模式配额限制 */
+  }
+};
+
+const restoreBagOrderDraft = () => {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    const raw = window.sessionStorage.getItem(BAG_DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = parseJsonObject(raw, null);
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.deadline && !bagOrderDeadline.value) bagOrderDeadline.value = String(parsed.deadline);
+      if (parsed.remark && !bagOrderRemark.value) bagOrderRemark.value = String(parsed.remark);
+    }
+  } catch {
+    /* 忽略损坏草稿 */
+  }
+};
+
+const clearBagOrderDraft = () => {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.removeItem(BAG_DRAFT_STORAGE_KEY);
+  } catch {
+    /* 忽略异常 */
+  }
+};
+
+watch([bagOrderDeadline, bagOrderRemark], persistBagOrderDraft);
+
+const focusBagErrorBanner = async () => {
+  await nextTick();
+  if (bagSubmitErrorRef.value && typeof bagSubmitErrorRef.value.scrollIntoView === 'function') {
+    bagSubmitErrorRef.value.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    bagSubmitErrorRef.value.focus?.({ preventScroll: true });
+  }
+};
+
+const clearBagUndo = () => {
+  if (bagUndoTimer) {
+    clearTimeout(bagUndoTimer);
+    bagUndoTimer = null;
+  }
+  bagUndoSnapshot.value = null;
+};
+
+const handleRemoveBagItem = (key) => {
+  const removed = removeBagItem(key);
+  if (!removed) return;
+  clearBagUndo();
+  bagUndoSnapshot.value = removed;
+  bagUndoTimer = setTimeout(() => {
+    bagUndoSnapshot.value = null;
+    bagUndoTimer = null;
+  }, 5000);
+};
+
+const handleUndoRemoveBagItem = () => {
+  if (!bagUndoSnapshot.value) return;
+  const { item, index } = bagUndoSnapshot.value;
+  clearBagUndo();
+  restoreBagItem(item, index);
+};
+
+const handleSingleQuantityChange = (qty) => {
+  const parsed = Number(qty);
+  if (Number.isFinite(parsed) && parsed >= 1) {
+    singleCurrentQuantity.value = Math.trunc(parsed);
+  }
+};
+
 const applyInitialPrefill = (data) => {
   if (!boundProduct.value) {
     formData.value = data ? { ...data } : {};
+    const qty = Number(data?.quantity);
+    singleCurrentQuantity.value = Number.isFinite(qty) && qty >= 1 ? Math.trunc(qty) : 1;
   }
 };
 
@@ -732,6 +929,13 @@ const handleProductSelect = (product) => {
     series: product.series,
     variantId: variant.id,
     mainImage: resolvedMainImage || null,
+    unitPrice:
+      variant.price !== undefined && variant.price !== null
+        ? Number(variant.price)
+        : product.price !== undefined && product.price !== null
+          ? Number(product.price)
+          : null,
+    currency: product.currency || 'CNY',
   };
   selectedProductId.value = product.id;
   boundAvailableQty.value =
@@ -808,7 +1012,13 @@ const moveSingleBoundToBag = () => {
   const specLabel = boundProductVariant.value
     ? Object.values(boundProductVariant.value).filter(Boolean).join(' / ')
     : '';
-  const qty = Math.max(1, Math.trunc(Number(formData.value?.quantity || 1)));
+  // 优先读取 OrderForm 当前实时编辑的数量，避免丢失用户改过的件数
+  const liveQty =
+    orderFormRef.value?.getCurrentQuantity?.() ??
+    singleCurrentQuantity.value ??
+    formData.value?.quantity ??
+    1;
+  const qty = Math.max(1, Math.trunc(Number(liveQty || 1)));
   const stock = boundAvailableQty.value ?? 0;
   const res = addBagItem({
     productId: boundProduct.value.id,
@@ -822,6 +1032,8 @@ const moveSingleBoundToBag = () => {
     size: formData.value?.size || '',
     material: formData.value?.material || '',
     imageUrl: boundProduct.value.mainImage || null,
+    unitPrice: boundProduct.value.unitPrice ?? null,
+    currency: boundProduct.value.currency || 'CNY',
     availableStock: stock,
     replenishmentQuantity: boundReplenishmentQty.value,
     preorderQty: qty,
@@ -838,12 +1050,25 @@ const moveSingleBoundToBag = () => {
 };
 
 const handleRefreshBagStocks = async () => {
-  await refreshBagLiveStocks(loadSalesProduct);
+  const ok = await refreshBagLiveStocks(loadSalesProduct);
+  if (!ok) return;
+  if (bagRefreshFailedCount.value > 0) {
+    addToast({
+      message: t('sales.bag.refreshPartialFailToast', '部分商品现货刷新失败，请稍后重试'),
+      type: 'warning',
+    });
+  } else {
+    addToast({
+      message: t('sales.bag.refreshedToast', '实时现货已同步'),
+      type: 'success',
+    });
+  }
 };
 
 const handleResetAll = () => {
   unbindProduct();
   formData.value = {};
+  singleCurrentQuantity.value = 1;
   submitError.value = '';
   productBindingKey.value += 1;
   addToast({ message: t('sales.preorder.resetDone', '已重置预订单表单'), type: 'info' });
@@ -864,7 +1089,10 @@ const retryProductFetch = () => {
 
 // 从选品页 / 商品详情页携带 query (?productId=&variantId=&qty=) 进入时自动锁定规格快照（含无货在售规格）
 const hydrateProductFromRouteQuery = async () => {
+  const reqId = ++hydrateRequestId;
   if (isBagMode.value) {
+    hydratingFromQuery.value = false;
+    restoreBagOrderDraft();
     if (bagItems.value.length > 0) {
       refreshBagLiveStocks(loadSalesProduct);
     }
@@ -873,15 +1101,22 @@ const hydrateProductFromRouteQuery = async () => {
   const qProductId = String(route.query?.productId || '').trim();
   const qVariantId = String(route.query?.variantId || '').trim();
   const qQty = Math.max(1, Math.trunc(Number(route.query?.qty || 1)));
-  if (!qProductId) return;
+  if (!qProductId) {
+    hydratingFromQuery.value = false;
+    return;
+  }
 
   hydratingFromQuery.value = true;
   let fullProduct = null;
   try {
     fullProduct = await loadSalesProduct(qProductId, { includeOutOfStock: true });
   } finally {
-    hydratingFromQuery.value = false;
+    if (reqId === hydrateRequestId) {
+      hydratingFromQuery.value = false;
+    }
   }
+  if (reqId !== hydrateRequestId) return;
+
   if (!fullProduct) {
     handleProductFetchError(t('common.loadFailed'));
     return;
@@ -902,6 +1137,7 @@ const hydrateProductFromRouteQuery = async () => {
     ...fullProduct,
     selectedVariant: targetVariant,
   });
+  singleCurrentQuantity.value = qQty;
   if (qQty > 1) {
     formData.value = {
       ...formData.value,
@@ -917,6 +1153,7 @@ const handleSubmitBag = async () => {
   const validLines = toOrderLinesPayload(bagOrderDeadline.value);
   if (validLines.length === 0) {
     submitError.value = t('sales.bag.noSubmittableItems', '预订袋中暂无可提交的在售规格');
+    await focusBagErrorBanner();
     return;
   }
 
@@ -925,8 +1162,14 @@ const handleSubmitBag = async () => {
     // 1. 如用户补充上传了参考图，先上传拿 fileIds
     let uploadedFileIds = [];
     if (bagUploaderRef.value && bagUploadedFiles.value.length > 0) {
+      submitProgress.value = { step: 'uploading', current: 0, total: bagUploadedFiles.value.length };
       const ok = await bagUploaderRef.value.uploadPendingFiles();
       if (!ok) {
+        submitError.value = t(
+          'sales.preorder.uploadFailedError',
+          '参考图上传失败，请检查网络后重试'
+        );
+        await focusBagErrorBanner();
         return;
       }
       await nextTick();
@@ -958,7 +1201,9 @@ const handleSubmitBag = async () => {
     submitProgress.value = { step: '', current: 0, total: 0 };
     const isSuccess = result === true || result?.ok === true;
     if (isSuccess) {
+      clearBagUndo();
       clearBag();
+      clearBagOrderDraft();
       bagOrderDeadline.value = '';
       bagOrderRemark.value = '';
       bagUploadedFiles.value = [];
@@ -974,12 +1219,15 @@ const handleSubmitBag = async () => {
     }
 
     submitError.value = result?.error || t('common.loadFailed');
+    await focusBagErrorBanner();
   } finally {
     bagSubmitting.value = false;
+    submitProgress.value = { step: '', current: 0, total: 0 };
   }
 };
 
 const handleSubmit = async (payload) => {
+  if (singleSubmitting.value) return false;
   submitError.value = '';
   const handleProgress = (step, current, total) => {
     submitProgress.value = { step, current, total };
@@ -998,24 +1246,34 @@ const handleSubmit = async (payload) => {
     }
   }
 
-  const result = await createSalesOrder(nextPayload, handleProgress, currentIdempotencyKey);
-  const isSuccess = result === true || result?.ok === true;
+  singleSubmitting.value = true;
+  try {
+    const result = await createSalesOrder(nextPayload, handleProgress, currentIdempotencyKey);
+    const isSuccess = result === true || result?.ok === true;
 
-  submitProgress.value = { step: '', current: 0, total: 0 };
+    submitProgress.value = { step: '', current: 0, total: 0 };
 
-  if (isSuccess) {
-    currentIdempotencyKey = createIdempotencyKey();
-    if (loadOrders) await loadOrders();
-    navigateSalesWithMotion(router, '/sales/orders', 'forward');
-    return true;
+    if (isSuccess) {
+      currentIdempotencyKey = createIdempotencyKey();
+      if (loadOrders) await loadOrders();
+      const createdId = result?.data?.id;
+      navigateSalesWithMotion(
+        router,
+        createdId ? `/sales/orders/${createdId}` : '/sales/orders',
+        'forward'
+      );
+      return true;
+    }
+
+    submitError.value = result?.error || t('common.loadFailed');
+    return false;
+  } finally {
+    singleSubmitting.value = false;
   }
-
-  submitError.value = result?.error || t('common.loadFailed');
-  return false;
 };
 
 const handleCancel = () => {
-  if (window.history.length > 1) {
+  if (typeof window !== 'undefined' && window.history.state?.back) {
     router.back();
   } else {
     navigateSalesWithMotion(router, '/sales', 'backward');
@@ -1023,7 +1281,7 @@ const handleCancel = () => {
 };
 
 watch(
-  () => [route.query?.source, route.query?.productId, route.query?.variantId],
+  () => [route.query?.source, route.query?.productId, route.query?.variantId, route.query?.qty],
   () => {
     submitError.value = '';
     currentIdempotencyKey = createIdempotencyKey();
@@ -1036,6 +1294,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  clearBagUndo();
   if (setPrefillData) setPrefillData(null);
 });
 </script>

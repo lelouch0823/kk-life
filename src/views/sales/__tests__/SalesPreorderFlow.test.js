@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { reactive, ref } from 'vue';
 import SalesProductDetailView from '@/views/sales/SalesProductDetailView.vue';
 import SalesFormView from '@/views/sales/SalesFormView.vue';
+import SalesPreorderBagDrawer from '@/components/sales/SalesPreorderBagDrawer.vue';
 import {
   _resetSalesPreorderBagForTest,
   useSalesPreorderBag,
@@ -70,6 +71,14 @@ vi.mock('@/composables/useI18n', () => ({
 }));
 
 describe('Sales pre-order flow: out-of-stock selection, extra-qty semantics & bag checkout', () => {
+  const mountedWrappers = [];
+
+  afterEach(() => {
+    while (mountedWrappers.length > 0) {
+      mountedWrappers.pop()?.unmount();
+    }
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -125,6 +134,7 @@ describe('Sales pre-order flow: out-of-stock selection, extra-qty semantics & ba
         },
       },
     });
+    mountedWrappers.push(wrapper);
     await flushPromises();
 
     // 默认选中现货款，展示“当前现货 12 件”与额外预订说明
@@ -221,6 +231,7 @@ describe('Sales pre-order flow: out-of-stock selection, extra-qty semantics & ba
         },
       },
     });
+    mountedWrappers.push(wrapper);
     await flushPromises();
 
     expect(wrapper.find('[data-testid="bag-preorder-form"]').exists()).toBe(true);
@@ -253,5 +264,52 @@ describe('Sales pre-order flow: out-of-stock selection, extra-qty semantics & ba
     );
     expect(bag.itemCount.value).toBe(0);
     expect(mocks.push).toHaveBeenCalledWith('/sales/orders/order-bag-1');
+  });
+
+  it('renders SalesPreorderBagDrawer as editorial bottom-sheet and supports inline undo after deleting an item', async () => {
+    const bag = useSalesPreorderBag();
+    bag.addItem({
+      productId: 'p-1',
+      variantId: 'v-1',
+      productName: '羊绒围巾',
+      sku: 'SCARF-01',
+      availableStock: 4,
+      preorderQty: 2,
+      unitPrice: 880,
+    });
+    bag.openDrawer();
+
+    const wrapper = mount(SalesPreorderBagDrawer, {
+      global: {
+        stubs: {
+          Modal: {
+            props: ['modelValue', 'placement', 'themeClass'],
+            template:
+              '<div v-if="modelValue" data-testid="bag-modal" :data-placement="placement" :data-theme="themeClass"><slot name="header" /><slot /><slot name="footer" /></div>',
+          },
+          ConfirmDialog: true,
+          AppIcon: true,
+        },
+      },
+    });
+    mountedWrappers.push(wrapper);
+    await flushPromises();
+
+    const modal = wrapper.get('[data-testid="bag-modal"]');
+    expect(modal.attributes('data-placement')).toBe('bottom-sheet');
+    expect(modal.attributes('data-theme')).toBe('sales-editorial-theme');
+
+    const deleteBtn = wrapper.find('button[aria-label="common.delete"]');
+    expect(deleteBtn.exists()).toBe(true);
+    await deleteBtn.trigger('click');
+    await flushPromises();
+
+    expect(bag.itemCount.value).toBe(0);
+    expect(wrapper.find('[data-testid="bag-undo-banner"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="bag-undo-btn"]').trigger('click');
+    await flushPromises();
+    expect(bag.itemCount.value).toBe(1);
+    expect(bag.items.value[0]?.productName).toBe('羊绒围巾');
   });
 });

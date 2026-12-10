@@ -11,3 +11,110 @@
     /* 交错动画延迟基数 */
     --stagger-base: 40ms;
 }
+
+/* ============================================================================
+ * 共享元素画廊转场（商品详情主图 <-> 全屏画廊 Lightbox）
+ * 原生 View Transitions API：高优先级浮层平滑形变 + 稳定背景层淡入淡出
+ * ============================================================================ */
+
+@keyframes gallery-vt-backdrop-in {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes gallery-vt-backdrop-out {
+    from {
+        opacity: 1;
+    }
+    to {
+        opacity: 0;
+    }
+}
+
+::view-transition-group(gallery-shared-image) {
+    animation-duration: 380ms;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+    z-index: 60;
+}
+
+::view-transition-old(gallery-shared-image),
+::view-transition-new(gallery-shared-image) {
+    width: 100%;
+    height: 100%;
+    object-position: center;
+    animation-duration: 380ms;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 开启画廊：源图保留 cover，目标全屏灯箱图使用 contain，避免非 3:4 图片在末帧突兀裁切跳变 */
+html:active-view-transition-type(gallery-open)::view-transition-old(gallery-shared-image),
+html[data-gallery-transition='open']::view-transition-old(gallery-shared-image) {
+    object-fit: cover;
+}
+
+html:active-view-transition-type(gallery-open)::view-transition-new(gallery-shared-image),
+html[data-gallery-transition='open']::view-transition-new(gallery-shared-image) {
+    object-fit: contain;
+}
+
+/* 关闭画廊：旧全屏图保持 contain，新缩回源图使用 cover */
+html:active-view-transition-type(gallery-close)::view-transition-old(gallery-shared-image),
+html[data-gallery-transition='close']::view-transition-old(gallery-shared-image) {
+    object-fit: contain;
+}
+
+html:active-view-transition-type(gallery-close)::view-transition-new(gallery-shared-image),
+html[data-gallery-transition='close']::view-transition-new(gallery-shared-image) {
+    object-fit: cover;
+}
+
+/* 开启画廊：底页保持稳态，仅暗色毛玻璃画廊层平滑浮现，共享主图凌驾其上飞行 */
+html:active-view-transition-type(gallery-open)::view-transition-old(root),
+html[data-gallery-transition='open']::view-transition-old(root) {
+    animation: none;
+    z-index: 1;
+}
+
+html:active-view-transition-type(gallery-open)::view-transition-new(root),
+html[data-gallery-transition='open']::view-transition-new(root) {
+    animation: gallery-vt-backdrop-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    z-index: 2;
+}
+
+/* 关闭画廊：目标底页保持稳态，画廊暗色层平滑淡出，共享主图精准缩回原位 */
+html:active-view-transition-type(gallery-close)::view-transition-group(gallery-shared-image),
+html[data-gallery-transition='close']::view-transition-group(gallery-shared-image) {
+    animation-duration: 340ms;
+}
+
+html:active-view-transition-type(gallery-close)::view-transition-old(gallery-shared-image),
+html:active-view-transition-type(gallery-close)::view-transition-new(gallery-shared-image),
+html[data-gallery-transition='close']::view-transition-old(gallery-shared-image),
+html[data-gallery-transition='close']::view-transition-new(gallery-shared-image) {
+    animation-duration: 340ms;
+}
+
+html:active-view-transition-type(gallery-close)::view-transition-new(root),
+html[data-gallery-transition='close']::view-transition-new(root) {
+    animation: none;
+    z-index: 1;
+}
+
+html:active-view-transition-type(gallery-close)::view-transition-old(root),
+html[data-gallery-transition='close']::view-transition-old(root) {
+    animation: gallery-vt-backdrop-out 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    z-index: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(gallery-shared-image),
+    ::view-transition-old(gallery-shared-image),
+    ::view-transition-new(gallery-shared-image) {
+        animation: none !important;
+    }
+}

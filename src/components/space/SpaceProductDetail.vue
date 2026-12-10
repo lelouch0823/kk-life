@@ -25,6 +25,9 @@
               :alt="currentFile.name"
               :blurhash="currentFile.blurhash"
               fit="contain"
+              :tight-contain="true"
+              :shared-transition-name="sourceTransitionName"
+              :shared-transition-source-id="sharedTransitionId"
               class="bg-surface size-full select-none"
               rounded="none"
             />
@@ -419,13 +422,15 @@
       </div>
     </div>
 
-    <!-- 共享全屏画廊模式 Lightbox（仅浏览当前商品空间内的图片项并反向同步索引） -->
+    <!-- 共享全屏画廊模式 Lightbox（仅浏览当前商品空间内的图片项并反向同步索引，支持共享元素转场） -->
     <Lightbox
       :visible="galleryOpen"
       :current-file="activeGalleryImage"
       :current-index="galleryImageIndex"
       :total="galleryImageFiles.length"
       :files="galleryImageFiles"
+      :shared-transition-name="targetTransitionName"
+      :disable-transition="isSharedTransitioning"
       @close="closeSpaceGallery"
       @prev="prevGalleryImage"
       @next="nextGalleryImage"
@@ -440,6 +445,7 @@ import { isImage, isPdf, formatSize, formatCurrency } from '@/utils/formatters';
 import { useBatchDownload } from '@/composables/useBatchDownload';
 import { useI18n } from '@/composables/useI18n';
 import { useResponsive } from '@/composables/useResponsive';
+import { useGallerySharedTransition } from '@/composables/useGallerySharedTransition';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -454,6 +460,15 @@ const showPdfPreview = ref(false);
 const { t } = useI18n();
 const { downloading, downloadProgress, downloadAll } = useBatchDownload();
 const { isDesktop } = useResponsive();
+const {
+  instanceId: sharedTransitionId,
+  isSharedTransitioning,
+  sourceTransitionName,
+  targetTransitionName,
+  runOpenTransition,
+  runCloseTransition,
+  cancelTransition,
+} = useGallerySharedTransition();
 
 const templateData = computed(() => props.space.templateData || {});
 
@@ -542,11 +557,16 @@ const openSpaceGallery = () => {
   if (!currentFile.value || !isImage(currentFile.value) || galleryImageFiles.value.length === 0) {
     return;
   }
-  galleryOpen.value = true;
+  return runOpenTransition(() => {
+    galleryOpen.value = true;
+  });
 };
 
 const closeSpaceGallery = () => {
-  galleryOpen.value = false;
+  if (!galleryOpen.value) return;
+  return runCloseTransition(() => {
+    galleryOpen.value = false;
+  });
 };
 
 const jumpGalleryImage = (imgIdx) => {
@@ -571,6 +591,7 @@ const nextGalleryImage = () => {
 watch(
   () => [props.space?.id, props.space?.coverFileId, displayFiles.value.length],
   () => {
+    cancelTransition();
     currentIndex.value = getCoverIndex();
     showPdfPreview.value = false;
     galleryOpen.value = false;

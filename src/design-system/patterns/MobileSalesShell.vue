@@ -1,8 +1,8 @@
 <template>
   <div class="min-h-dvh bg-(--bg-page) text-(--text-main)">
     <div
-      class="sales-sticky-parent mx-auto w-full px-4 sm:px-6"
-      :class="[maxWidthClass, topPaddingClass, bottomPaddingClass]"
+      class="sales-sticky-parent mx-auto w-full"
+      :class="[horizontalPaddingClass, maxWidthClass, topPaddingClass, bottomPaddingClass]"
     >
       <PageHeader v-if="!hideHeader && (title || description || $slots.actions)" :title="title" :description="description">
         <template v-if="$slots.actions" #actions><slot name="actions" /></template>
@@ -22,7 +22,9 @@ const props = defineProps({
   title: { type: String, default: '' },
   description: { type: String, default: '' },
   hideHeader: { type: Boolean, default: false },
+  /** 全出血模式（如空间详情页）：移除外层左右与顶部留白，避免与子视图双倍边距 */
   flush: { type: Boolean, default: false },
+  /** 仅移除顶部留白（保留左右安全边距，适用于内置 SalesStickyHeader 的编辑页） */
   topFlush: { type: Boolean, default: false },
   bottomSpace: { type: String, default: 'nav' }, // 'nav' | 'action' | 'none'
   maxWidth: { type: String, default: 'xl' },
@@ -34,11 +36,12 @@ const maxWidthClass = computed(() => {
   return 'max-w-screen-xl';
 });
 
+const horizontalPaddingClass = computed(() => (props.flush ? 'px-0' : 'px-4 sm:px-6'));
 const topPaddingClass = computed(() => (props.flush || props.topFlush ? 'pt-0' : 'pt-4'));
 
 const bottomPaddingClass = computed(() => {
   if (props.bottomSpace === 'action') return 'sales-pad-bottom-action';
-  if (props.bottomSpace === 'none') return 'pb-8';
+  if (props.bottomSpace === 'none') return props.flush ? 'pb-[env(safe-area-inset-bottom)]' : 'pb-8';
   return 'sales-pad-bottom-nav';
 });
 </script>

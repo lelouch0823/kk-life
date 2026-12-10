@@ -127,5 +127,74 @@ describe('useSalesTransition (shared element view transitions & fallbacks)', () 
     expect(capturedTypes).toEqual(['hero-back']);
     expect((router as unknown as { back: ReturnType<typeof vi.fn> }).back).toHaveBeenCalledTimes(1);
     expect(activeHeroProductId.value).toBeNull();
+    expect(document.documentElement.getAttribute('data-sales-transition')).toBeNull();
+  });
+
+  it('falls back to router.push instead of router.back when history.state.back is null (external direct link)', async () => {
+    const pushSpy = vi.fn().mockResolvedValue(undefined);
+    const backSpy = vi.fn();
+    const router = { push: pushSpy, back: backSpy } as never;
+
+    Object.defineProperty(window.history, 'length', { value: 5, configurable: true });
+    const originalStateDescriptor = Object.getOwnPropertyDescriptor(window.history, 'state');
+    Object.defineProperty(window.history, 'state', {
+      value: { back: null, current: '/sales/products/prod-9' },
+      configurable: true,
+    });
+
+    (document as unknown as { startViewTransition: unknown }).startViewTransition = vi.fn(
+      (opts: { update: () => Promise<void> }) => ({
+        finished: Promise.resolve().then(() => opts.update()),
+      })
+    );
+
+    try {
+      await navigateBackFromProductDetail(router, 'prod-9', '/sales');
+      expect(backSpy).not.toHaveBeenCalled();
+      expect(pushSpy).toHaveBeenCalledWith('/sales');
+    } finally {
+      if (originalStateDescriptor) {
+        Object.defineProperty(window.history, 'state', originalStateDescriptor);
+      } else {
+        Object.defineProperty(window.history, 'state', { value: null, configurable: true });
+      }
+    }
+  });
+
+  it('sets data-sales-transition during transition and cleans up safely even if startViewTransition throws', async () => {
+    const { activeHeroProductId, isTransitioning } = useSalesTransition();
+    let attrDuringUpdate: string | null = null;
+
+    (document as unknown as { startViewTransition: unknown }).startViewTransition = vi.fn(
+      (opts: { update: () => Promise<void> }) => {
+        attrDuringUpdate = document.documentElement.getAttribute('data-sales-transition');
+        return {
+          finished: Promise.resolve().then(() => opts.update()),
+        };
+      }
+    );
+
+    const router = { push: vi.fn().mockResolvedValue(undefined), back: vi.fn() } as never;
+    await navigateToProductDetail(router, { id: 'prod-11', name: 'Scarf' }, '/sales');
+
+    expect(attrDuringUpdate).toBe('hero-forward');
+    expect(document.documentElement.getAttribute('data-sales-transition')).toBeNull();
+    expect(activeHeroProductId.value).toBeNull();
+    expect(isTransitioning.value).toBe(false);
+
+    // 模拟底层 API 抛错：必须降级执行路由跳转并彻底重置状态，不能死锁
+    (document as unknown as { startViewTransition: unknown }).startViewTransition = vi.fn(() => {
+      throw new Error('transition failed');
+    });
+    const fallbackPush = vi.fn().mockResolvedValue(undefined);
+    await navigateToProductDetail({ push: fallbackPush, back: vi.fn() } as never, {
+      id: 'prod-12',
+      name: 'Belt',
+    });
+
+    expect(fallbackPush).toHaveBeenCalledTimes(1);
+    expect(activeHeroProductId.value).toBeNull();
+    expect(isTransitioning.value).toBe(false);
+    expect(document.documentElement.getAttribute('data-sales-transition')).toBeNull();
   });
 });

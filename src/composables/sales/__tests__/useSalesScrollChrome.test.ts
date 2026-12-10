@@ -47,4 +47,44 @@ describe('useSalesScrollChrome', () => {
     wrapper.unmount();
     expect(removeSpy).toHaveBeenCalledWith('scroll', expect.any(Function));
   });
+
+  it('applies hysteresis near threshold and supports dynamic enabled toggling', async () => {
+    const { ref } = await import('vue');
+    const enabled = ref(true);
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+
+    const Comp = defineComponent({
+      setup() {
+        return useSalesScrollChrome({ stuckThreshold: 12, stuckHysteresis: 6, enabled });
+      },
+      template: '<div :data-stuck="isScrolled" />',
+    });
+
+    const wrapper = mount(Comp);
+    Object.defineProperty(window, 'scrollY', { value: 20, writable: true, configurable: true });
+    window.dispatchEvent(new Event('scroll'));
+    expect(wrapper.vm.isScrolled).toBe(true);
+
+    // 滞回区间内（6 < y <= 12）不抖动回落
+    Object.defineProperty(window, 'scrollY', { value: 9, writable: true, configurable: true });
+    window.dispatchEvent(new Event('scroll'));
+    expect(wrapper.vm.isScrolled).toBe(true);
+
+    // 滚回滞回下限以下（<= 6）才恢复 false
+    Object.defineProperty(window, 'scrollY', { value: 5, writable: true, configurable: true });
+    window.dispatchEvent(new Event('scroll'));
+    expect(wrapper.vm.isScrolled).toBe(false);
+
+    // 禁用后立即卸载监听并复位状态
+    Object.defineProperty(window, 'scrollY', { value: 50, writable: true, configurable: true });
+    window.dispatchEvent(new Event('scroll'));
+    expect(wrapper.vm.isScrolled).toBe(true);
+
+    enabled.value = false;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.isScrolled).toBe(false);
+    expect(removeSpy).toHaveBeenCalledWith('scroll', expect.any(Function));
+
+    wrapper.unmount();
+  });
 });

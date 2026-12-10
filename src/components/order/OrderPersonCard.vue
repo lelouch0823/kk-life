@@ -22,7 +22,8 @@
       <a
         v-if="phone"
         :href="`tel:${phone}`"
-        class="hover:text-primary hover:bg-(--bg-hover) rounded-full p-2 text-(--text-secondary) transition-colors"
+        :aria-label="`${name} ${phone}`"
+        class="hover:text-primary hover:bg-(--bg-hover) flex size-11 shrink-0 items-center justify-center rounded-full text-(--text-secondary) transition-colors"
       >
         <AppIcon name="phone" class="size-4" />
       </a>
@@ -31,6 +32,8 @@
 </template>
 
 <script setup>
+import AppIcon from '@/components/ui/AppIcon.vue';
+
 defineProps({
   title: {
     type: String,

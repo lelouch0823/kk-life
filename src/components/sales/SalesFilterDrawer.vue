@@ -1,13 +1,19 @@
 <template>
   <Modal
     :model-value="modelValue"
+    placement="bottom-sheet"
+    theme-class="sales-editorial-theme"
     size="lg"
     body-class="!p-0"
+    :labelled-by="drawerTitleId"
     @update:model-value="$emit('update:modelValue', $event)"
   >
     <template #header>
-      <div>
-        <h3 class="sales-editorial-serif text-xl font-medium text-(--text-main)">
+      <div class="min-w-0">
+        <h3
+          :id="drawerTitleId"
+          class="sales-editorial-serif text-xl font-medium text-(--text-main)"
+        >
           {{ t('sales.filter.title', '多维筛选') }}
         </h3>
         <p class="mt-0.5 text-xs text-(--text-secondary)">
@@ -16,7 +22,29 @@
       </div>
     </template>
 
-    <div class="sales-editorial-theme space-y-6 bg-(--bg-page) p-5">
+    <div class="space-y-6 bg-(--bg-page) p-5">
+      <!-- 屏幕阅读器状态播报（清空草稿等反馈） -->
+      <span class="sr-only" role="status" aria-live="polite">{{ statusAnnouncement }}</span>
+
+      <Transition name="sales-fade">
+        <div
+          v-if="showClearDraftNotice"
+          data-testid="filter-clear-draft-notice"
+          class="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium"
+          style="
+            background-color: var(--sales-gold-soft);
+            color: var(--sales-gold-deep);
+            border-color: var(--sales-gold-border);
+          "
+        >
+          <span
+            class="size-1.5 shrink-0 rounded-full"
+            style="background-color: var(--sales-gold-deep)"
+          />
+          <span>{{ t('sales.filter.clearDraft', '已清空筛选条件，点击应用生效') }}</span>
+        </div>
+      </Transition>
+
       <!-- 1. 库存状态 -->
       <section class="sales-stagger-item space-y-2.5" style="--sales-stagger-idx: 0">
         <h4 class="text-xs font-medium tracking-wider text-(--text-secondary)">
@@ -79,7 +107,7 @@
 
       <!-- 3. 品牌 -->
       <section v-if="options.brands.length > 0" class="sales-stagger-item space-y-2.5" style="--sales-stagger-idx: 2">
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <h4 class="text-xs font-medium tracking-wider text-(--text-secondary)">
               {{ t('sales.filter.brand', '品牌') }}
@@ -96,7 +124,9 @@
             v-if="options.brands.length > 8"
             variant="link"
             size="sm"
-            class="!text-xs"
+            data-testid="filter-toggle-all-brands"
+            :aria-expanded="showAllBrands"
+            class="!min-h-11 !px-2 !text-xs"
             @click="showAllBrands = !showAllBrands"
           >
             {{
@@ -163,10 +193,11 @@
     </div>
 
     <template #footer>
-      <div class="sales-editorial-theme flex w-full items-center gap-3 pb-[env(safe-area-inset-bottom)]">
+      <div class="flex w-full items-center gap-3 pb-[env(safe-area-inset-bottom)]">
         <AppButton
           variant="surface"
           size="lg"
+          data-testid="filter-reset-btn"
           :disabled="activeCount === 0"
           class="sales-spring-press !h-12 !rounded-lg px-5"
           @click="handleReset"
@@ -180,6 +211,7 @@
         <AppButton
           variant="primary"
           size="lg"
+          data-testid="filter-apply-btn"
           class="sales-spring-press !h-12 flex-1 !rounded-lg"
           @click="handleApply"
         >
@@ -206,7 +238,7 @@
 </template>
 
 <script setup>
-import { reactive, ref, computed, watch } from 'vue';
+import { reactive, ref, computed, useId, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -237,8 +269,11 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'apply', 'reset']);
 const { t } = useI18n();
+const drawerTitleId = useId();
 
 const showAllBrands = ref(false);
+const statusAnnouncement = ref('');
+const showClearDraftNotice = ref(false);
 
 const draft = reactive({
   stockState: 'all',
@@ -256,12 +291,22 @@ const syncFromProps = () => {
   draft.sortBy = props.filters?.sortBy || '';
 };
 
+const hasHiddenSelectedBrand = () => {
+  const brandList = props.options?.brands || [];
+  if (brandList.length <= 8 || draft.brands.length === 0) return false;
+  const visibleSlice = new Set(brandList.slice(0, 8));
+  return draft.brands.some((brand) => !visibleSlice.has(brand));
+};
+
 watch(
   () => props.modelValue,
   (open) => {
     if (open) {
       syncFromProps();
-      showAllBrands.value = false;
+      statusAnnouncement.value = '';
+      showClearDraftNotice.value = false;
+      // 若已选品牌落在前 8 个折叠位之外，重开抽屉时自动展开使其可见
+      showAllBrands.value = hasHiddenSelectedBrand();
     }
   },
   { immediate: true }
@@ -310,21 +355,16 @@ const toggleSelection = (list, value) => {
   }
 };
 
+// 清空草稿留在抽屉内以便继续重选，底部主按钮高亮变更提示供用户一键应用
 const handleReset = () => {
   draft.stockState = 'all';
   draft.brands = [];
   draft.categories = [];
   draft.series = [];
   draft.sortBy = '';
+  statusAnnouncement.value = t('sales.filter.clearDraft', '已清空筛选条件，点击应用生效');
+  showClearDraftNotice.value = true;
   emit('reset');
-  emit('apply', {
-    stockState: 'all',
-    brands: [],
-    categories: [],
-    series: [],
-    sortBy: '',
-  });
-  emit('update:modelValue', false);
 };
 
 const handleApply = () => {

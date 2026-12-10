@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import OrderDetail from '@/components/order/OrderDetail.vue';
+import OrderLogisticsCard from '@/components/order/OrderLogisticsCard.vue';
 
 vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({ t: (key) => key }),
@@ -143,5 +144,40 @@ describe('OrderDetail recovery UX', () => {
     expect(infoPayload).toContain('Archive Size');
     expect(infoPayload).toContain('Archive Color');
     expect(infoPayload).toContain('Archive Material');
+  });
+
+  it('deduplicates markAsRead per orderId so parent refresh cannot trigger an infinite remount loop', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrapper = mountOrderDetail();
+    await flushPromises();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 即使 order prop 更新后 hasNewFeedback 仍为 true，同一 orderId 也不得重复发起 PATCH /read
+    await wrapper.setProps({ order: { ...baseOrder, hasNewFeedback: true } });
+    await flushPromises();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('OrderLogisticsCard skips admin /api/manage logistics fetch in sales mode', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrapper = mount(OrderLogisticsCard, {
+      props: {
+        orderId: 'o-sales-1',
+        mode: 'sales',
+        initialTrackingNo: 'SF123456',
+        initialCarrier: 'sf',
+      },
+      global: {
+        stubs: { AppIcon: true },
+      },
+    });
+    await flushPromises();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain('SF123456');
   });
 });

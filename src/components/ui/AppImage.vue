@@ -21,6 +21,7 @@
       ref="imageRef"
       :src="currentSrc"
       :alt="alt"
+      :data-gallery-source-img="sharedTransitionSourceId || undefined"
       :loading="nativeLoading"
       decoding="async"
       :class="imageClasses"
@@ -59,7 +60,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { useI18n } from '@/composables/useI18n';
 import { blurhashToDataURL, isBlurhashValid } from '@/utils/blurhash';
@@ -103,6 +104,12 @@ const props = defineProps({
   containerClass: { type: String, default: '' },
   /** 禁用过渡动画 */
   noTransition: { type: Boolean, default: false },
+  /** 共享元素 View Transition 名称（由调用方按快照阶段动态传入） */
+  sharedTransitionName: { type: String, default: '' },
+  /** 共享元素转场源图标识（供转场结束前等待解码定位） */
+  sharedTransitionSourceId: { type: String, default: '' },
+  /** contain 模式下使 img 盒模型贴合图片自然比例（避免共享转场携带空白留边） */
+  tightContain: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['load', 'error', 'retry']);
@@ -149,6 +156,7 @@ const containerClasses = computed(() => [
     'app-image--loaded': state.value === 'loaded',
     'app-image--error': state.value === 'error',
     'app-image--no-transition': props.noTransition,
+    'app-image--tight-contain': props.tightContain && props.fit === 'contain',
   },
 ]);
 
@@ -168,9 +176,15 @@ const imageClasses = computed(() => ['app-image__img', `app-image__img--fit-${pr
 const nativeLoading = computed(() => (props.lazy ? 'lazy' : 'eager'));
 
 // 图片样式
-const imageStyle = computed(() => ({
-  opacity: state.value === 'loaded' ? 1 : 0,
-}));
+const imageStyle = computed(() => {
+  const style = {
+    opacity: state.value === 'loaded' ? 1 : 0,
+  };
+  if (props.sharedTransitionName) {
+    style.viewTransitionName = props.sharedTransitionName;
+  }
+  return style;
+});
 
 // 占位符样式
 const placeholderStyle = computed(() => ({
@@ -212,6 +226,11 @@ watch(
   () => {
     state.value = 'idle';
     usingFallback.value = false;
+    nextTick(() => {
+      if (imageRef.value?.complete && imageRef.value?.naturalWidth > 0) {
+        state.value = 'loaded';
+      }
+    });
   }
 );
 
@@ -342,6 +361,19 @@ function handleRetry() {
 .app-image__img--fit-cover {
   object-fit: cover;
 }
+.app-image--tight-contain {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-image--tight-contain .app-image__img--fit-contain {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+}
+
 .app-image__img--fit-contain {
   object-fit: contain;
 }

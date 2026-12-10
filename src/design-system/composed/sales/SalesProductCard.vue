@@ -3,57 +3,85 @@
   <article
     v-if="layout === 'grid'"
     class="sales-card-surface sales-stagger-item group flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)"
+    :class="isHeroTransitioning ? '' : 'sales-card-cv-grid'"
     :style="{ '--sales-stagger-idx': staggerIndex }"
   >
+    <!-- 单一语义主交互区（图 + 文本合一，消除双 Tab 停靠点与缺焦点环问题） -->
     <div
       role="button"
       tabindex="0"
       :data-sales-card-id="product.id"
       :aria-label="product.name"
-      class="relative aspect-[3/4] w-full cursor-pointer overflow-hidden focus-visible:ring-2 focus-visible:ring-(--color-primary)/35 focus:outline-none"
-      :style="heroFrameStyle"
+      class="flex flex-1 cursor-pointer flex-col focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus-visible:ring-inset focus:outline-none"
       @click="$emit('select', product)"
       @keydown.enter.prevent="$emit('select', product)"
       @keydown.space.prevent="$emit('select', product)"
     >
-      <img
-        v-if="imageSrc"
-        :src="imageSrc"
-        :alt="product.name"
-        :fetchpriority="priority ? 'high' : undefined"
-        :loading="priority ? undefined : 'lazy'"
-        decoding="async"
-        class="size-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.045]"
-      />
-      <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
-        <AppIcon name="photo" class="size-10 opacity-45" />
-      </div>
-
-      <!-- Translucent Top-Left Inventory Capsule -->
       <div
-        class="sales-editorial-mono absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm"
-        :class="
-          availableQty <= 0 ? 'text-(--color-warning-text)' : 'text-(--text-main)'
-        "
-        style="background-color: var(--sales-frosted-pill)"
+        class="relative aspect-[3/4] w-full overflow-hidden"
+        :style="heroFrameStyle"
       >
+        <template v-if="imageSrc && !imageFailed">
+          <div
+            v-if="showImageSkeleton"
+            aria-hidden="true"
+            class="sales-skeleton-shimmer pointer-events-none absolute inset-0"
+          />
+          <img
+            ref="imgRef"
+            :src="imageSrc"
+            :alt="product.name"
+            :fetchpriority="priority ? 'high' : undefined"
+            :loading="priority ? undefined : 'lazy'"
+            decoding="async"
+            class="size-full object-cover"
+            :class="[
+              isHeroTransitioning
+                ? 'transition-none opacity-100'
+                : 'transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.045]',
+              hideImageUntilLoaded ? 'opacity-0' : 'opacity-100',
+            ]"
+            @load="handleImageLoad"
+            @error="handleImageError"
+          />
+        </template>
+        <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
+          <AppIcon name="photo" class="size-10 opacity-45" />
+        </div>
+
+        <!-- Translucent Top-Left Inventory Capsule -->
+        <div
+          class="sales-editorial-mono absolute top-2.5 left-2.5 inline-flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm"
+          :class="
+            availableQty <= 0 ? 'text-(--color-warning-text)' : 'text-(--text-main)'
+          "
+          style="background-color: var(--sales-frosted-pill)"
+        >
+          <span
+            class="size-1.5 shrink-0 rounded-full"
+            :class="availableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
+          />
+          <span class="truncate">{{ stockPillText }}</span>
+        </div>
+
+        <!-- 单变体已在袋微徽标 -->
         <span
-          class="size-1.5 shrink-0 rounded-full"
-          :class="availableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
-        />
-        <span>{{ stockPillText }}</span>
+          v-if="isSingleVariant && bagQty > 0"
+          :key="`card-bag-${bagQty}`"
+          data-testid="sales-card-bag-badge"
+          class="sales-editorial-mono sales-num-pop absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-sm"
+          style="
+            background-color: var(--sales-gold-soft);
+            color: var(--sales-gold-deep);
+            border-color: var(--sales-gold-border);
+          "
+        >
+          <AppIcon name="shopping-bag" class="size-3" />
+          <span>{{ t('sales.catalog.inBagCount', { count: bagQty }) }}</span>
+        </span>
       </div>
-    </div>
 
-    <div class="flex flex-1 flex-col justify-between gap-2.5 p-3">
-      <div
-        role="button"
-        tabindex="0"
-        class="cursor-pointer space-y-1 focus-visible:outline-none"
-        @click="$emit('select', product)"
-        @keydown.enter.prevent="$emit('select', product)"
-        @keydown.space.prevent="$emit('select', product)"
-      >
+      <div class="flex flex-1 flex-col space-y-1 px-3 pt-3 pb-2.5">
         <p
           v-if="eyebrowText"
           class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
@@ -66,16 +94,37 @@
             <span v-else>{{ seg.text }}</span>
           </template>
         </h3>
+        <div v-if="displayCode" class="flex min-w-0 items-center gap-1.5">
+          <span
+            data-testid="sales-card-sku"
+            class="sales-editorial-mono min-w-0 truncate text-[11px] text-(--text-muted)"
+            :title="displayCode"
+          >
+            {{ displayCode }}
+          </span>
+          <span
+            v-if="extraCodeGroupCount > 0"
+            data-testid="sales-card-more-codes"
+            :title="multiCodeBadgeText"
+            :aria-label="multiCodeBadgeText"
+            class="sales-editorial-mono shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium"
+            style="
+              background-color: var(--sales-gold-soft);
+              color: var(--sales-gold-deep);
+              border-color: var(--sales-gold-border);
+            "
+          >
+            {{ compactCodeCountText }}
+          </span>
+        </div>
         <p
-          v-if="displayCode"
-          class="sales-editorial-mono truncate text-[11px] text-(--text-muted)"
+          v-if="matchedUpstreamHint"
+          class="sales-editorial-mono truncate rounded border border-(--border-warning) bg-(--color-warning-bg)/45 px-1.5 py-0.5 text-[11px] font-medium text-(--color-warning-text)"
+          :title="matchedUpstreamHint"
         >
-          {{ displayCode }}
+          {{ matchedUpstreamHint }}
         </p>
-      </div>
-
-      <div class="flex items-center justify-between gap-2 pt-1">
-        <div class="flex min-w-0 items-center gap-1.5">
+        <div v-if="visibleColors.length > 0" class="flex items-center gap-1.5 pt-0.5">
           <SalesColorSwatch
             v-for="color in visibleColors"
             :key="color"
@@ -83,116 +132,268 @@
             size="sm"
           />
           <span
-            v-if="visibleColors.length === 0 && product.category"
-            class="truncate text-[11px] text-(--text-muted)"
+            v-if="extraColorCount > 0"
+            data-testid="sales-card-more-colors"
+            class="sales-editorial-mono text-[10px] font-medium text-(--text-muted)"
           >
-            {{ product.category }}
+            +{{ extraColorCount }}
           </span>
         </div>
-
-        <button
-          type="button"
-          class="sales-spring-press inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-(--border-hover) bg-(--bg-card) px-2.5 text-xs font-medium text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse) focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
-          @click.stop="$emit('quick-order', product)"
-        >
-          {{ quickOrderLabel }}
-        </button>
       </div>
+    </div>
+
+    <div class="flex items-center justify-between gap-2 border-t border-(--border-subtle) px-3 py-2">
+      <div class="min-w-0">
+        <div
+          v-if="formattedPrice"
+          data-testid="sales-card-price"
+          class="sales-editorial-mono flex items-baseline gap-0.5 text-(--text-main)"
+        >
+          <span class="text-[11px] font-medium text-(--text-secondary)">
+            {{ formattedPrice.symbol }}
+          </span>
+          <span class="text-base leading-none font-semibold tracking-[-0.015em]">
+            {{ formattedPrice.int }}
+          </span>
+          <span
+            v-if="formattedPrice.dec"
+            class="text-[11px] font-medium text-(--text-secondary)"
+          >
+            .{{ formattedPrice.dec }}
+          </span>
+        </div>
+        <span
+          v-else-if="product.category"
+          class="block truncate text-[11px] text-(--text-muted)"
+        >
+          {{ product.category }}
+        </span>
+      </div>
+
+      <button
+        type="button"
+        data-testid="sales-card-quick-action"
+        class="sales-spring-press inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
+        :class="
+          justAdded
+            ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
+            : 'border-(--border-hover) bg-(--bg-card) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
+        "
+        @click.stop="handleQuickOrderClick"
+      >
+        <AppIcon
+          v-if="justAdded"
+          name="check"
+          class="sales-chip-check size-3.5"
+        />
+        <span>{{ actionButtonText }}</span>
+      </button>
     </div>
   </article>
 
   <!-- Row Mode: High-Craft Horizontal Buyer Card (Screen 03) -->
   <article
     v-else
-    class="sales-card-surface sales-stagger-item group flex gap-3.5 rounded-lg border border-(--border-color) bg-(--bg-card) p-3 hover:border-(--border-hover)"
+    class="sales-card-surface sales-stagger-item group flex flex-col gap-2.5 rounded-lg border border-(--border-color) bg-(--bg-card) p-3 hover:border-(--border-hover)"
+    :class="isHeroTransitioning ? '' : 'sales-card-cv-row'"
     :style="{ '--sales-stagger-idx': staggerIndex }"
   >
+    <!-- 单一语义主交互区（封面图 + 信息体合一） -->
     <div
       role="button"
       tabindex="0"
       :data-sales-card-id="product.id"
       :aria-label="product.name"
-      class="relative aspect-[3/4] w-24 shrink-0 cursor-pointer overflow-hidden rounded-md focus-visible:ring-2 focus-visible:ring-(--color-primary)/35 focus:outline-none"
-      :style="heroFrameStyle"
+      class="flex cursor-pointer gap-3.5 rounded-md focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
       @click="$emit('select', product)"
       @keydown.enter.prevent="$emit('select', product)"
       @keydown.space.prevent="$emit('select', product)"
     >
-      <img
-        v-if="imageSrc"
-        :src="imageSrc"
-        :alt="product.name"
-        :fetchpriority="priority ? 'high' : undefined"
-        :loading="priority ? undefined : 'lazy'"
-        decoding="async"
-        class="size-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]"
-      />
-      <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
-        <AppIcon name="photo" class="size-7 opacity-45" />
-      </div>
-    </div>
-
-    <div class="flex min-w-0 flex-1 flex-col justify-between py-0.5">
       <div
-        role="button"
-        tabindex="0"
-        class="cursor-pointer space-y-1 focus-visible:outline-none"
-        @click="$emit('select', product)"
-        @keydown.enter.prevent="$emit('select', product)"
-        @keydown.space.prevent="$emit('select', product)"
+        class="relative aspect-[3/4] w-24 shrink-0 overflow-hidden rounded-md"
+        :style="heroFrameStyle"
       >
-        <p
-          v-if="eyebrowText"
-          class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
+        <template v-if="imageSrc && !imageFailed">
+          <div
+            v-if="showImageSkeleton"
+            aria-hidden="true"
+            class="sales-skeleton-shimmer pointer-events-none absolute inset-0"
+          />
+          <img
+            ref="imgRef"
+            :src="imageSrc"
+            :alt="product.name"
+            :fetchpriority="priority ? 'high' : undefined"
+            :loading="priority ? undefined : 'lazy'"
+            decoding="async"
+            class="size-full object-cover"
+            :class="[
+              isHeroTransitioning
+                ? 'transition-none opacity-100'
+                : 'transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.05]',
+              hideImageUntilLoaded ? 'opacity-0' : 'opacity-100',
+            ]"
+            @load="handleImageLoad"
+            @error="handleImageError"
+          />
+        </template>
+        <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
+          <AppIcon name="photo" class="size-7 opacity-45" />
+        </div>
+
+        <span
+          v-if="isSingleVariant && bagQty > 0"
+          :key="`row-bag-${bagQty}`"
+          data-testid="sales-card-bag-badge"
+          class="sales-editorial-mono sales-num-pop absolute right-1 bottom-1 inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium backdrop-blur-sm"
+          style="
+            background-color: var(--sales-gold-soft);
+            color: var(--sales-gold-deep);
+            border-color: var(--sales-gold-border);
+          "
         >
-          {{ eyebrowText }}
-        </p>
-        <h3 class="line-clamp-2 text-[15px] leading-snug font-semibold text-(--text-main)">
-          <template v-for="(seg, idx) in titleSegments" :key="idx">
-            <mark v-if="seg.highlighted" class="sales-editorial-mark">{{ seg.text }}</mark>
-            <span v-else>{{ seg.text }}</span>
-          </template>
-        </h3>
-        <p
-          v-if="displayCode"
-          class="sales-editorial-mono truncate text-xs text-(--text-muted)"
-        >
-          {{ displayCode }}
-        </p>
+          {{ bagQty }}
+        </span>
       </div>
 
-      <div class="mt-2 flex items-end justify-between gap-2">
-        <div class="min-w-0 space-y-1">
-          <div v-if="visibleColors.length > 0" class="flex items-center gap-1.5">
-            <SalesColorSwatch
-              v-for="color in visibleColors"
-              :key="color"
-              :label="color"
-              size="sm"
-            />
+      <div class="flex min-w-0 flex-1 flex-col justify-between gap-1.5 py-0.5">
+        <div class="space-y-1">
+          <p
+            v-if="eyebrowText"
+            class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
+          >
+            {{ eyebrowText }}
+          </p>
+          <h3 class="line-clamp-2 text-[15px] leading-snug font-semibold text-(--text-main)">
+            <template v-for="(seg, idx) in titleSegments" :key="idx">
+              <mark v-if="seg.highlighted" class="sales-editorial-mark">{{ seg.text }}</mark>
+              <span v-else>{{ seg.text }}</span>
+            </template>
+          </h3>
+          <div v-if="displayCode" class="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span
+              data-testid="sales-card-sku"
+              class="sales-editorial-mono min-w-0 truncate text-xs text-(--text-muted)"
+              :title="displayCode"
+            >
+              {{ displayCode }}
+            </span>
+            <span
+              v-if="extraCodeGroupCount > 0"
+              data-testid="sales-card-more-codes"
+              class="sales-editorial-mono shrink-0 rounded-full border px-2 py-0.5 text-[11px] leading-none font-medium"
+              style="
+                background-color: var(--sales-gold-soft);
+                color: var(--sales-gold-deep);
+                border-color: var(--sales-gold-border);
+              "
+            >
+              {{ multiCodeBadgeText }}
+            </span>
           </div>
-          <p class="sales-editorial-mono truncate text-xs" :class="stockToneClass">
-            {{ stockDetailText }}
+
+          <!-- 命中款号：移动端自然换行展示完整命中码，避免被硬截断 -->
+          <p
+            v-if="matchedUpstreamHint"
+            class="sales-editorial-mono line-clamp-2 break-all rounded border border-(--border-warning) bg-(--color-warning-bg)/45 px-2 py-0.5 text-[11px] leading-snug font-medium text-(--color-warning-text)"
+            :title="matchedUpstreamHint"
+          >
+            {{ matchedUpstreamHint }}
           </p>
         </div>
 
-        <button
-          type="button"
-          class="sales-spring-press inline-flex h-9 shrink-0 items-center justify-center rounded-md border border-(--border-hover) bg-(--bg-card) px-3 text-xs font-medium text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse) focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
-          @click.stop="$emit('quick-order', product)"
-        >
-          {{ quickOrderLabel }}
-        </button>
+        <!-- 独立实时库存 + 在途徽章行（与底部价格/按钮解耦，确保 390px 完整显示在途数量） -->
+        <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <span
+            class="sales-editorial-mono inline-flex items-center gap-1 text-[11px] font-medium"
+            :class="availableQty > 0 ? 'text-(--color-success-text)' : 'text-(--color-warning-text)'"
+          >
+            <span
+              class="size-1.5 shrink-0 rounded-full"
+              :class="availableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
+            />
+            <span>{{ rowPrimaryStockText }}</span>
+          </span>
+          <span
+            v-if="replenishmentQty > 0"
+            class="sales-editorial-mono inline-flex items-center rounded-full border border-(--border-warning) bg-(--color-warning-bg)/60 px-2 py-0.5 text-[10px] leading-none font-medium text-(--color-warning-text)"
+          >
+            {{ `${replenishingLabel} +${replenishmentQty}` }}
+          </span>
+        </div>
       </div>
+    </div>
+
+    <!-- 底部操作栏：价格 + 多色色点 + >=44px 快捷预订/选规格按钮 -->
+    <div class="flex items-center justify-between gap-2.5 border-t border-(--border-subtle) pt-2">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <div
+          v-if="formattedPrice"
+          data-testid="sales-card-price"
+          class="sales-editorial-mono flex items-baseline gap-0.5 text-(--text-main)"
+        >
+          <span class="text-xs font-medium text-(--text-secondary)">
+            {{ formattedPrice.symbol }}
+          </span>
+          <span class="text-[17px] leading-none font-semibold tracking-[-0.015em]">
+            {{ formattedPrice.int }}
+          </span>
+          <span
+            v-if="formattedPrice.dec"
+            class="text-xs font-medium text-(--text-secondary)"
+          >
+            .{{ formattedPrice.dec }}
+          </span>
+        </div>
+        <div v-if="visibleColors.length > 0" class="flex shrink-0 items-center gap-1">
+          <SalesColorSwatch
+            v-for="color in visibleColors"
+            :key="color"
+            :label="color"
+            size="sm"
+          />
+          <span
+            v-if="extraColorCount > 0"
+            data-testid="sales-card-more-colors"
+            class="sales-editorial-mono text-[10px] font-medium text-(--text-muted)"
+          >
+            +{{ extraColorCount }}
+          </span>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        data-testid="sales-card-quick-action"
+        class="sales-spring-press inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border px-3.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
+        :class="
+          justAdded
+            ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
+            : 'border-(--border-hover) bg-(--bg-card) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
+        "
+        @click.stop="handleQuickOrderClick"
+      >
+        <AppIcon
+          v-if="justAdded"
+          name="check"
+          class="sales-chip-check size-3.5"
+        />
+        <span>{{ actionButtonText }}</span>
+      </button>
     </div>
   </article>
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import SalesColorSwatch from './SalesColorSwatch.vue';
-import { resolveSalesImageUrl, splitHighlightSegments } from '@/utils/sales-editorial';
+import {
+  formatEditorialPrice,
+  resolveSalesImageUrl,
+  splitHighlightSegments,
+} from '@/utils/sales-editorial';
 import {
   SALES_HERO_TRANSITION_NAME,
   useSalesTransition,
@@ -204,7 +405,9 @@ const props = defineProps({
   highlightQuery: { type: String, default: '' },
   priority: { type: Boolean, default: false },
   staggerIndex: { type: Number, default: 0 },
+  bagQty: { type: Number, default: 0 },
   quickOrderLabel: { type: String, default: '+ 加预订' },
+  selectVariantLabel: { type: String, default: '' },
   inStockLabel: { type: String, default: '现货' },
   replenishingLabel: { type: String, default: '在途' },
   outOfStockPreorderLabel: { type: String, default: '无现货 · 可预订' },
@@ -212,12 +415,19 @@ const props = defineProps({
   unitLabel: { type: String, default: '件' },
 });
 
-defineEmits(['select', 'quick-order']);
+const emit = defineEmits(['select', 'quick-order']);
 
+const { t } = useI18n();
 const { activeHeroProductId } = useSalesTransition();
 const isHeroTransitioning = computed(
   () => Boolean(props.product?.id && activeHeroProductId.value === props.product.id)
 );
+
+const imgRef = ref(null);
+const imageLoaded = ref(false);
+const imageFailed = ref(false);
+const justAdded = ref(false);
+let addedFeedbackTimer = null;
 
 const heroFrameStyle = computed(() => {
   const style = { backgroundColor: 'var(--sales-photo-bg)' };
@@ -231,16 +441,114 @@ const imageSrc = computed(() =>
   resolveSalesImageUrl(props.product.primaryImage || props.product.images?.[0] || '')
 );
 
+const syncCachedImage = () => {
+  if (imgRef.value?.complete && imgRef.value?.naturalWidth > 0) {
+    imageLoaded.value = true;
+    imageFailed.value = false;
+  }
+};
+
+watch(
+  imageSrc,
+  () => {
+    imageLoaded.value = false;
+    imageFailed.value = false;
+    nextTick(syncCachedImage);
+  }
+);
+
+onMounted(syncCachedImage);
+
+const handleImageLoad = () => {
+  imageLoaded.value = true;
+  imageFailed.value = false;
+};
+
+const handleImageError = () => {
+  imageLoaded.value = false;
+  imageFailed.value = true;
+};
+
+const showImageSkeleton = computed(
+  () => Boolean(imageSrc.value) && !imageLoaded.value && !imageFailed.value && !isHeroTransitioning.value
+);
+
+const hideImageUntilLoaded = computed(
+  () => !imageLoaded.value && !props.priority && !isHeroTransitioning.value
+);
+
+const isSingleVariant = computed(() => Boolean(props.product?.singleVariant?.id));
+
+const resolvedSelectVariantLabel = computed(
+  () => props.selectVariantLabel || t('sales.catalog.selectVariant', '选规格')
+);
+
+const actionButtonText = computed(() => {
+  if (!isSingleVariant.value) {
+    return resolvedSelectVariantLabel.value;
+  }
+  return props.quickOrderLabel;
+});
+
+const handleQuickOrderClick = () => {
+  emit('quick-order', props.product);
+  if (isSingleVariant.value) {
+    justAdded.value = true;
+    clearTimeout(addedFeedbackTimer);
+    addedFeedbackTimer = setTimeout(() => {
+      justAdded.value = false;
+    }, 1200);
+  }
+};
+
+onBeforeUnmount(() => {
+  clearTimeout(addedFeedbackTimer);
+});
+
 const eyebrowText = computed(() => {
   const parts = [props.product.brand, props.product.series].filter(Boolean);
   return parts.join(' · ');
 });
 
-const displayCode = computed(() => props.product.sku || props.product.spu || '');
+const displayCode = computed(() => {
+  const primarySys = String(props.product.primaryUpstreamCode?.system_code || '').trim();
+  if (primarySys) return primarySys;
+  return String(props.product.sku || props.product.spu || '').trim();
+});
 
-const visibleColors = computed(() =>
-  Array.isArray(props.product.colorSwatches) ? props.product.colorSwatches.slice(0, 4) : []
+const formattedPrice = computed(() =>
+  formatEditorialPrice(
+    props.product.price ?? props.product.primaryUpstreamCode?.standard_price ?? null,
+    props.product.currency || 'CNY'
+  )
 );
+
+const totalCodeGroupCount = computed(() => Number(props.product.upstreamCodeCount || 0));
+const extraCodeGroupCount = computed(() => Math.max(0, totalCodeGroupCount.value - 1));
+
+const multiCodeBadgeText = computed(() =>
+  t('sales.upstreamCodes.cardCountBadge', { count: totalCodeGroupCount.value })
+);
+
+const compactCodeCountText = computed(() => `+${extraCodeGroupCount.value}`);
+
+const matchedUpstreamHint = computed(() => {
+  const hit = props.product.matchedUpstreamCode;
+  if (!hit?.code) return '';
+  if (extraCodeGroupCount.value > 0) {
+    return t('sales.upstreamCodes.cardMatchedMoreHint', {
+      code: hit.code,
+      count: extraCodeGroupCount.value,
+    });
+  }
+  return t('sales.upstreamCodes.cardMatchedHint', { code: hit.code });
+});
+
+const allColors = computed(() =>
+  Array.isArray(props.product.colorSwatches) ? props.product.colorSwatches : []
+);
+const visibleColors = computed(() => allColors.value.slice(0, 4));
+const extraColorCount = computed(() => Math.max(0, allColors.value.length - 4));
 
 const titleSegments = computed(() =>
   splitHighlightSegments(props.product.name || '', props.highlightQuery)
@@ -262,22 +570,24 @@ const stockPillText = computed(() => {
   return `${props.inStockLabel} ${availableQty.value}`;
 });
 
-const stockDetailText = computed(() => {
+const rowPrimaryStockText = computed(() => {
   if (availableQty.value <= 0) {
-    if (replenishmentQty.value > 0) {
-      return `${props.outOfStockShortLabel}（0 ${props.unitLabel}）· ${props.replenishingLabel} +${replenishmentQty.value}`;
-    }
-    return props.outOfStockPreorderLabel;
-  }
-  if (replenishmentQty.value > 0) {
-    return `${props.inStockLabel} ${availableQty.value} ${props.unitLabel} · ${props.replenishingLabel} +${replenishmentQty.value}`;
+    return replenishmentQty.value > 0
+      ? `${props.outOfStockShortLabel}（0 ${props.unitLabel}）`
+      : props.outOfStockPreorderLabel;
   }
   return `${props.inStockLabel} ${availableQty.value} ${props.unitLabel}`;
 });
-
-const stockToneClass = computed(() =>
-  availableQty.value <= 0 || replenishmentQty.value > 0
-    ? 'text-(--color-warning-text)'
-    : 'text-(--color-success-text)'
-);
 </script>
+
+<style scoped>
+.sales-card-cv-grid {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 340px;
+}
+
+.sales-card-cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 168px;
+}
+</style>

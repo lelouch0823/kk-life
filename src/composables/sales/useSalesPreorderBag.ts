@@ -20,6 +20,10 @@ export interface PreorderBagItem {
   size: string;
   material: string;
   imageUrl: string | null;
+  /** 可选公开零售参考单价（无价或非公开时为 null） */
+  unitPrice?: number | null;
+  /** 可选零售参考币种 */
+  currency?: string;
   /** 当前现货可售数（只读参考） */
   availableStock: number;
   /** 采购在途补货数（只读参考） */
@@ -47,6 +51,8 @@ export interface AddPreorderBagInput {
   size?: string;
   material?: string;
   imageUrl?: string | null;
+  unitPrice?: number | null;
+  currency?: string;
   availableStock?: number;
   replenishmentQuantity?: number;
   preorderQty?: number;
@@ -70,10 +76,16 @@ export interface SalesOrderLinePayload {
   stockSnapshot: number;
 }
 
+export interface RemovedBagItemSnapshot {
+  item: PreorderBagItem;
+  index: number;
+}
+
 // 模块级单例状态（与 useAuth / useNotifications 一致）
 const items = ref<PreorderBagItem[]>([]);
 const drawerOpen = ref(false);
 const refreshingStock = ref(false);
+const lastRefreshFailedCount = ref(0);
 const lastAddedPulse = ref(0);
 let currentScopeId: string | null = null;
 let refreshRequestId = 0;
@@ -94,6 +106,13 @@ function clampNonNegativeInt(value: unknown): number {
   return Math.trunc(num);
 }
 
+function normalizeOptionalPrice(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.round(num * 100) / 100;
+}
+
 function getStorageKey(scopeId: string | null): string | null {
   const clean = String(scopeId || '').trim();
   return clean ? `${STORAGE_PREFIX}${clean}` : null;
@@ -107,6 +126,7 @@ function normalizeStoredItem(raw: unknown): PreorderBagItem | null {
   const productName = String(obj.productName || '').trim();
   if (!productId || !variantId || !productName) return null;
 
+  const syncedAt = Number(obj.stockSyncedAt);
   return {
     key: makePreorderBagKey(productId, variantId),
     productId,
@@ -121,11 +141,14 @@ function normalizeStoredItem(raw: unknown): PreorderBagItem | null {
     size: String(obj.size || '').trim(),
     material: String(obj.material || '').trim(),
     imageUrl: obj.imageUrl ? String(obj.imageUrl) : null,
+    unitPrice: normalizeOptionalPrice(obj.unitPrice),
+    currency: String(obj.currency || 'CNY').trim().toUpperCase() || 'CNY',
     availableStock: clampNonNegativeInt(obj.availableStock),
     replenishmentQuantity: clampNonNegativeInt(obj.replenishmentQuantity),
     preorderQty: clampQty(obj.preorderQty, 1),
     remark: String(obj.remark || '').trim(),
-    stockSyncedAt: Number(obj.stockSyncedAt || Date.now()),
+    // 缺失时间戳时置 0，确保打开抽屉时能触发 30 秒过期实时现货刷新
+    stockSyncedAt: Number.isFinite(syncedAt) && syncedAt > 0 ? syncedAt : 0,
     unavailable: Boolean(obj.unavailable),
   };
 }
@@ -218,6 +241,23 @@ export function useSalesPreorderBag() {
   );
   const hasUnavailableItems = computed(() => items.value.some((item) => item.unavailable));
 
+  const pricedSubmittableItems = computed(() =>
+    items.value.filter(
+      (item) => !item.unavailable && typeof item.unitPrice === 'number' && item.unitPrice > 0
+    )
+  );
+  const pricedItemCount = computed(() => pricedSubmittableItems.value.length);
+  const subtotalCurrency = computed(
+    () => pricedSubmittableItems.value[0]?.currency || 'CNY'
+  );
+  const estimatedSubtotal = computed(() => {
+    const total = pricedSubmittableItems.value.reduce(
+      (sum, item) => sum + Number(item.unitPrice || 0) * clampQty(item.preorderQty, 1),
+      0
+    );
+    return Math.round(total * 100) / 100;
+  });
+
   const setSalespersonScope = (salespersonId: string | null) => {
     const normalized = salespersonId ? String(salespersonId).trim() : null;
     if (!normalized) {
@@ -225,6 +265,7 @@ export function useSalesPreorderBag() {
       items.value = [];
       drawerOpen.value = false;
       refreshingStock.value = false;
+      lastRefreshFailedCount.value = 0;
       return;
     }
     if (currentScopeId === normalized) return;
@@ -266,6 +307,14 @@ export function useSalesPreorderBag() {
         material:
           input.material !== undefined ? String(input.material || '').trim() : existing.material,
         imageUrl: input.imageUrl !== undefined ? input.imageUrl : existing.imageUrl,
+        unitPrice:
+          input.unitPrice !== undefined
+            ? normalizeOptionalPrice(input.unitPrice)
+            : existing.unitPrice ?? null,
+        currency:
+          input.currency !== undefined
+            ? String(input.currency || 'CNY').trim().toUpperCase() || 'CNY'
+            : existing.currency || 'CNY',
         availableStock:
           input.availableStock !== undefined
             ? clampNonNegativeInt(input.availableStock)
@@ -303,6 +352,8 @@ export function useSalesPreorderBag() {
       size: String(input.size || '').trim(),
       material: String(input.material || '').trim(),
       imageUrl: input.imageUrl || null,
+      unitPrice: normalizeOptionalPrice(input.unitPrice),
+      currency: String(input.currency || 'CNY').trim().toUpperCase() || 'CNY',
       availableStock: clampNonNegativeInt(input.availableStock),
       replenishmentQuantity: clampNonNegativeInt(input.replenishmentQuantity),
       preorderQty: deltaQty,
@@ -337,9 +388,25 @@ export function useSalesPreorderBag() {
     persistBag();
   };
 
-  const removeItem = (key: string) => {
+  const removeItem = (key: string): RemovedBagItemSnapshot | null => {
+    const index = items.value.findIndex((entry) => entry.key === key);
+    if (index < 0) return null;
+    const removed = items.value[index];
     items.value = items.value.filter((entry) => entry.key !== key);
     persistBag();
+    return { item: { ...removed }, index };
+  };
+
+  const restoreItem = (item: PreorderBagItem | null | undefined, index = 0): boolean => {
+    if (!item?.key || items.value.length >= MAX_BAG_ITEMS) return false;
+    if (items.value.some((entry) => entry.key === item.key)) return false;
+    const clampedIndex = Math.max(0, Math.min(index, items.value.length));
+    const next = [...items.value];
+    next.splice(clampedIndex, 0, { ...item });
+    items.value = next;
+    lastAddedPulse.value += 1;
+    persistBag();
+    return true;
   };
 
   const clearBag = () => {
@@ -374,10 +441,12 @@ export function useSalesPreorderBag() {
     if (items.value.length === 0 || typeof fetchProductDetail !== 'function') return false;
     const reqId = ++refreshRequestId;
     refreshingStock.value = true;
+    lastRefreshFailedCount.value = 0;
 
     try {
       const uniqueProductIds = [...new Set(items.value.map((item) => item.productId))];
       const detailMap = new Map<string, Record<string, unknown> | null>();
+      let failedCount = 0;
 
       // 分批并发 4 个请求同步实时现货，避免瞬时洪峰
       for (let i = 0; i < uniqueProductIds.length; i += 4) {
@@ -394,11 +463,14 @@ export function useSalesPreorderBag() {
         );
         if (reqId !== refreshRequestId) return false;
         for (const [pid, data] of results) {
+          if (!data) failedCount += 1;
           detailMap.set(pid, data);
         }
       }
 
       if (reqId !== refreshRequestId) return false;
+      lastRefreshFailedCount.value = failedCount;
+
       const now = Date.now();
       items.value = items.value.map((item) => {
         const product = detailMap.get(item.productId);
@@ -422,6 +494,13 @@ export function useSalesPreorderBag() {
           matched.image_id ||
           (Array.isArray(product.images) ? product.images[0] : null);
         const resolvedImg = rawImage ? resolveSalesImageUrl(String(rawImage)) : item.imageUrl;
+        const syncedPrice = normalizeOptionalPrice(
+          matched.price ?? product.price ?? item.unitPrice ?? null
+        );
+        const syncedCurrency =
+          String(product.currency || item.currency || 'CNY')
+            .trim()
+            .toUpperCase() || 'CNY';
 
         return {
           ...item,
@@ -435,6 +514,8 @@ export function useSalesPreorderBag() {
           material: spec.material || item.material,
           specLabel: spec.specLabel || item.specLabel,
           imageUrl: resolvedImg || item.imageUrl,
+          unitPrice: syncedPrice,
+          currency: syncedCurrency,
           availableStock: clampNonNegativeInt(
             matched.available_quantity ?? matched.stock_quantity ?? 0
           ),
@@ -476,17 +557,22 @@ export function useSalesPreorderBag() {
     items,
     drawerOpen,
     refreshingStock,
+    lastRefreshFailedCount,
     lastAddedPulse,
     itemCount,
     totalPreorderQty,
     inStockLineCount,
     outOfStockLineCount,
     hasUnavailableItems,
+    pricedItemCount,
+    estimatedSubtotal,
+    subtotalCurrency,
     setSalespersonScope,
     addItem,
     updateQty,
     updateRemark,
     removeItem,
+    restoreItem,
     clearBag,
     getItemQty,
     openDrawer,
@@ -502,6 +588,7 @@ export function _resetSalesPreorderBagForTest() {
   items.value = [];
   drawerOpen.value = false;
   refreshingStock.value = false;
+  lastRefreshFailedCount.value = 0;
   lastAddedPulse.value = 0;
   currentScopeId = null;
   refreshRequestId = 0;

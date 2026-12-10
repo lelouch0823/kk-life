@@ -5,10 +5,11 @@
     :closable="!loading"
     :close-on-backdrop="!loading"
     :labelled-by="titleId"
+    :theme-class="themeClass"
     body-class="!p-0"
     @update:model-value="handleModalUpdate"
   >
-    <div class="w-full transform overflow-hidden transition-all">
+    <div class="w-full overflow-hidden">
       <!-- 图标/背景装饰 -->
       <div
         :class="['relative flex h-20 items-center justify-center overflow-hidden', typeClasses.bg]"
@@ -119,6 +120,8 @@ const props = defineProps({
   },
   verifyText: { type: String, default: '' }, // If provided, confirm button disabled until input matches
   inputRequired: Boolean, // New: Require non-empty input
+  /** 透传至 Modal 的主题类（如 sales-editorial-theme） */
+  themeClass: { type: String, default: '' },
 });
 
 const emit = defineEmits(['update:modelValue', 'confirm', 'cancel']);

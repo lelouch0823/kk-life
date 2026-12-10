@@ -88,67 +88,72 @@
         </template>
 
         <template v-else>
-          <div>
-            <label class="text-primary mb-2 block text-sm font-medium">
-              {{ t('order.form.productName') }} <span class="text-(--color-danger-text)">*</span>
-            </label>
-            <AutocompleteInput
-              v-model="form.name"
-              :suggestions="nameSuggestions"
-              :placeholder="t('order.form.productNamePlaceholder')"
-              :label="t('order.form.recentInputs')"
-              :filter-mode="false"
-              input-class="h-11"
-              :disabled="isDisabled('name')"
-            />
-          </div>
-
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <template v-if="!compactBoundSnapshot || !boundProductVariant">
             <div>
               <label class="text-primary mb-2 block text-sm font-medium">
-                {{ t('order.form.brand') }}
+                {{ t('order.form.productName') }} <span class="text-(--color-danger-text)">*</span>
               </label>
               <AutocompleteInput
-                v-model="form.brand"
-                :suggestions="brandSuggestions"
-                :placeholder="t('order.form.brandPlaceholder')"
+                v-model="form.name"
+                :suggestions="nameSuggestions"
+                :placeholder="t('order.form.productNamePlaceholder')"
                 :label="t('order.form.recentInputs')"
                 :filter-mode="false"
                 input-class="h-11"
-                :disabled="isDisabled('brand')"
+                :disabled="isDisabled('name')"
               />
             </div>
-            <div>
-              <label class="text-primary mb-2 block text-sm font-medium">
-                {{ t('order.form.series') }}
-              </label>
-              <AutocompleteInput
-                v-model="form.series"
-                :suggestions="seriesSuggestions"
-                :placeholder="t('order.form.seriesPlaceholder')"
-                :label="t('order.form.recentInputs')"
-                :filter-mode="false"
-                input-class="h-11"
-                :disabled="isDisabled('series')"
-              />
-            </div>
-          </div>
 
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div :class="{ 'md:col-span-2': mode !== 'admin' }">
-              <AppInput
-                v-model="form.sku"
-                :label="t('order.form.sku')"
-                type="text"
-                :placeholder="t('order.form.skuPlaceholder')"
-                :disabled="isDisabled('sku')"
-                size="lg"
-              />
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label class="text-primary mb-2 block text-sm font-medium">
+                  {{ t('order.form.brand') }}
+                </label>
+                <AutocompleteInput
+                  v-model="form.brand"
+                  :suggestions="brandSuggestions"
+                  :placeholder="t('order.form.brandPlaceholder')"
+                  :label="t('order.form.recentInputs')"
+                  :filter-mode="false"
+                  input-class="h-11"
+                  :disabled="isDisabled('brand')"
+                />
+              </div>
+              <div>
+                <label class="text-primary mb-2 block text-sm font-medium">
+                  {{ t('order.form.series') }}
+                </label>
+                <AutocompleteInput
+                  v-model="form.series"
+                  :suggestions="seriesSuggestions"
+                  :placeholder="t('order.form.seriesPlaceholder')"
+                  :label="t('order.form.recentInputs')"
+                  :filter-mode="false"
+                  input-class="h-11"
+                  :disabled="isDisabled('series')"
+                />
+              </div>
             </div>
-          </div>
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div :class="{ 'md:col-span-2': mode !== 'admin' }">
+                <AppInput
+                  v-model="form.sku"
+                  :label="t('order.form.sku')"
+                  type="text"
+                  :placeholder="t('order.form.skuPlaceholder')"
+                  :disabled="isDisabled('sku')"
+                  size="lg"
+                />
+              </div>
+            </div>
+          </template>
 
           <template v-if="boundProductVariant">
-            <div class="border-primary/20 bg-primary/5 mt-4 space-y-3 rounded-lg border p-4">
+            <div
+              v-if="!compactBoundSnapshot"
+              class="border-primary/20 bg-primary/5 mt-4 space-y-3 rounded-lg border p-4"
+            >
               <h5 class="text-primary text-sm font-medium">
                 {{ t('product.variant.title') }}
               </h5>
@@ -218,10 +223,12 @@
                 :label="`${quantityLabel || t('order.form.quantity')} *`"
                 type="number"
                 inputmode="numeric"
+                numeric
                 min="1"
                 required
                 size="lg"
-                @update:model-value="form.quantity = Number($event || 0)"
+                @update:model-value="handleQuantityUpdate"
+                @blur="handleQuantityBlur"
               />
               <p
                 v-if="quantityHint"
@@ -253,10 +260,12 @@
                   :label="`${t('order.form.quantity')} *`"
                   type="number"
                   inputmode="numeric"
+                  numeric
                   min="1"
                   required
                   size="lg"
-                  @update:model-value="form.quantity = Number($event || 0)"
+                  @update:model-value="handleQuantityUpdate"
+                  @blur="handleQuantityBlur"
                 />
               </div>
             </div>
@@ -317,7 +326,9 @@
 
       <div
         v-if="submitError"
-        class="rounded-xl border border-(--color-danger-text)/20 bg-(--color-danger-bg)/40 px-3 py-2 text-sm text-(--text-main)"
+        ref="submitErrorEl"
+        tabindex="-1"
+        class="sales-shake rounded-xl border border-(--border-danger) bg-(--color-danger-bg) px-3.5 py-2.5 text-sm text-(--color-danger-text) focus:outline-none"
         role="alert"
         data-testid="submit-error"
       >
@@ -358,12 +369,11 @@
               variant="primary"
               size="lg"
               :disabled="isSubmitting"
+              :loading="isSubmitting"
+              :loading-text="progressText"
               class="sales-spring-press flex-1"
               :class="fixedActions ? '!h-11 !rounded-lg' : ''"
             >
-              <template v-if="isSubmitting" #icon-left>
-                <AppIcon name="spinner" class="size-5 animate-spin" />
-              </template>
               {{ progressText }}
             </AppButton>
           </div>
@@ -408,14 +418,16 @@ const props = defineProps({
   submitHandler: { type: Function, default: null },
   hideHeader: { type: Boolean, default: false },
   fixedActions: { type: Boolean, default: false },
+  compactBoundSnapshot: { type: Boolean, default: false },
   quantityLabel: { type: String, default: '' },
   quantityHint: { type: String, default: '' },
   quantityStockContext: { type: Object, default: null },
 });
 
-const emit = defineEmits(['submit', 'cancel']);
+const emit = defineEmits(['submit', 'cancel', 'quantity-change']);
 
 const formRootRef = ref(null);
+const submitErrorEl = ref(null);
 const hasAttemptedSubmit = ref(false);
 const { t } = useI18n();
 const { addToast } = useToast();
@@ -548,8 +560,41 @@ const handleRestoreFormDraft = () => {
   addToast({ message: t('formDraft.restored', '草稿已恢复'), type: 'success' });
 };
 
+const handleQuantityUpdate = (val) => {
+  if (val === '' || val === null || val === undefined) {
+    form.quantity = '';
+    return;
+  }
+  const parsed = Number(val);
+  if (Number.isFinite(parsed)) {
+    form.quantity = parsed;
+    if (parsed >= 1) {
+      emit('quantity-change', Math.trunc(parsed));
+    }
+  }
+};
+
+const handleQuantityBlur = () => {
+  const parsed = Number(form.quantity);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    form.quantity = 1;
+    emit('quantity-change', 1);
+    return;
+  }
+  const normalized = Math.trunc(parsed);
+  form.quantity = normalized;
+  emit('quantity-change', normalized);
+};
+
+const hasValidSingleQuantity = computed(() => {
+  if (showLineEditor.value) return true;
+  const parsed = Number(form.quantity);
+  return Number.isFinite(parsed) && parsed >= 1;
+});
+
 const isValid = computed(() => {
   if (!isFormValid.value) return false;
+  if (!hasValidSingleQuantity.value) return false;
   if (props.mode === 'admin') {
     if (!adminForm.salespersonId) return false;
   }
@@ -716,6 +761,25 @@ const handleSubmit = async () => {
     setSubmitting(false);
   }
 };
+
+watch(
+  () => props.submitError,
+  async (err) => {
+    if (!err) return;
+    await nextTick();
+    if (submitErrorEl.value && typeof submitErrorEl.value.scrollIntoView === 'function') {
+      submitErrorEl.value.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      submitErrorEl.value.focus?.({ preventScroll: true });
+    }
+  }
+);
+
+defineExpose({
+  getCurrentQuantity: () => {
+    const parsed = Number(form.quantity);
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.trunc(parsed) : 1;
+  },
+});
 
 // 滚动到表单顶部：优先滚动所在弹窗的 body 容器（data-modal-body），
 // 弹窗内 window.scrollTo 作用于背景页面，弹窗内容纹丝不动

@@ -40,4 +40,6 @@ export default {
   resetView: '重置视图',
   galleryDesktopHint: '双击缩放 • 滚轮/方向键切换 • ESC 关闭',
   galleryMobileHint: '双击放大 • 左右滑动切换 • 下滑关闭',
+  imageLoadFailed: '图片加载失败，请点击重试',
+  pinchOrDoubleTapHint: '双指缩放 / 双击放大 • 左右滑动切换 • 下滑关闭',
 };

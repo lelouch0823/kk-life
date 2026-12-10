@@ -15,12 +15,12 @@
         @click.self="handleBackdropClick"
       >
         <transition
-          enter-active-class="transition ease-out-expo duration-250"
-          enter-from-class="opacity-0 scale-[0.97] translate-y-3"
-          enter-to-class="opacity-100 scale-100 translate-y-0"
-          leave-active-class="transition duration-150"
-          leave-from-class="opacity-100 scale-100 translate-y-0"
-          leave-to-class="opacity-0 scale-[0.97] translate-y-2"
+          :enter-active-class="panelTransitionClasses.enterActive"
+          :enter-from-class="panelTransitionClasses.enterFrom"
+          :enter-to-class="panelTransitionClasses.enterTo"
+          :leave-active-class="panelTransitionClasses.leaveActive"
+          :leave-from-class="panelTransitionClasses.leaveFrom"
+          :leave-to-class="panelTransitionClasses.leaveTo"
         >
           <div
             v-if="modelValue"
@@ -28,13 +28,23 @@
             aria-modal="true"
             :aria-labelledby="labelledBy || (title ? modalTitleId : undefined)"
             :data-modal-surface="modalId"
-            class="flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-(--border-color) bg-(--color-modal-bg) shadow-2xl"
-            :class="sizeClass"
+            :data-modal-placement="placement"
+            class="flex w-full flex-col overflow-hidden border border-(--border-color) bg-(--color-modal-bg) text-(--text-main) shadow-2xl"
+            :class="[surfacePlacementClass, sizeClass]"
           >
+            <!-- Mobile Bottom-Sheet Grab Handle -->
+            <div
+              v-if="placement === 'bottom-sheet'"
+              aria-hidden="true"
+              class="flex justify-center pt-2.5 pb-1 sm:hidden"
+            >
+              <span class="h-1 w-10 rounded-full bg-(--border-strong)/60" />
+            </div>
+
             <!-- Header -->
             <div
               v-if="title || $slots.header"
-              class="flex items-center justify-between border-b border-(--border-color) px-6 py-4"
+              class="flex items-center justify-between gap-2 border-b border-(--border-color) px-5 py-3.5 sm:px-6 sm:py-4"
             >
               <slot name="header">
                 <h3 :id="modalTitleId" class="text-primary text-lg font-semibold">{{ title }}</h3>
@@ -43,7 +53,7 @@
                 v-if="closable"
                 type="button"
                 :aria-label="t('common.close')"
-                class="-mr-1 rounded-lg p-1 text-(--text-muted) transition-colors hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-primary/15 focus:outline-none"
+                class="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
                 @click="close"
               >
                 <AppIcon name="x-mark" class="size-5" />
@@ -51,14 +61,23 @@
             </div>
 
             <!-- Body -->
-            <div data-modal-body class="min-h-0 flex-1 overflow-y-auto p-6" :class="bodyClass">
+            <div
+              data-modal-body
+              class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6"
+              :class="bodyClass"
+            >
               <slot></slot>
             </div>
 
             <!-- Footer -->
             <div
               v-if="$slots.footer"
-              class="flex justify-end gap-3 border-t border-(--border-color) bg-(--bg-muted)/50 px-6 py-4"
+              class="flex justify-end gap-3 border-t border-(--border-color) bg-(--bg-muted)/50 px-5 py-3.5 sm:px-6 sm:py-4"
+              :class="
+                placement === 'bottom-sheet'
+                  ? 'pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-4'
+                  : ''
+              "
             >
               <slot name="footer"></slot>
             </div>
@@ -110,6 +129,17 @@ const props = defineProps({
     type: [Number, String],
     default: null,
   },
+  /** 对话框布局形态：center（默认居中）| bottom-sheet（移动端底部贴边抽屉，sm+ 自动居中） */
+  placement: {
+    type: String,
+    default: 'center',
+    validator: (v) => ['center', 'bottom-sheet'].includes(v),
+  },
+  /** 透传到 Teleport 根容器的主题类名（如 sales-editorial-theme） */
+  themeClass: {
+    type: String,
+    default: '',
+  },
 });
 
 const emit = defineEmits(['update:modelValue', 'close']);
@@ -139,14 +169,41 @@ const zStyle = computed(() => {
   return { zIndex: getZIndex(modalId.value) };
 });
 
-// 背景样式类（只有最顶层显示毛玻璃）
+// 背景样式类（只有最顶层显示毛玻璃；支持 placement 与 themeClass 透传）
 const backdropClass = computed(() => {
-  const base = 'fixed inset-0 flex items-center justify-center px-4 py-6 overflow-hidden';
-  // 最顶层添加毛玻璃效果
-  if (shouldShowBlur(modalId.value)) {
-    return `${base} backdrop-blur-sm`;
+  const layout =
+    props.placement === 'bottom-sheet'
+      ? 'fixed inset-0 flex items-end justify-center p-0 sm:items-center sm:px-4 sm:py-6 overflow-hidden'
+      : 'fixed inset-0 flex items-center justify-center px-4 py-6 overflow-hidden';
+  const blur = shouldShowBlur(modalId.value) ? 'backdrop-blur-sm' : '';
+  return [layout, blur, props.themeClass].filter(Boolean).join(' ');
+});
+
+const surfacePlacementClass = computed(() =>
+  props.placement === 'bottom-sheet'
+    ? 'max-h-[90svh] sm:max-h-[90vh] rounded-t-2xl rounded-b-none border-x-0 border-b-0 sm:rounded-2xl sm:border'
+    : 'max-h-[90vh] rounded-2xl'
+);
+
+const panelTransitionClasses = computed(() => {
+  if (props.placement === 'bottom-sheet') {
+    return {
+      enterActive: 'transition-[transform,opacity] ease-out-expo duration-300',
+      enterFrom: 'opacity-0 translate-y-full sm:translate-y-3 sm:scale-[0.97]',
+      enterTo: 'opacity-100 translate-y-0 sm:scale-100',
+      leaveActive: 'transition-[transform,opacity] ease-in duration-200',
+      leaveFrom: 'opacity-100 translate-y-0 sm:scale-100',
+      leaveTo: 'opacity-0 translate-y-full sm:translate-y-2 sm:scale-[0.97]',
+    };
   }
-  return base;
+  return {
+    enterActive: 'transition-[transform,opacity] ease-out-expo duration-250',
+    enterFrom: 'opacity-0 scale-[0.97] translate-y-3',
+    enterTo: 'opacity-100 scale-100 translate-y-0',
+    leaveActive: 'transition-[transform,opacity] duration-150',
+    leaveFrom: 'opacity-100 scale-100 translate-y-0',
+    leaveTo: 'opacity-0 scale-[0.97] translate-y-2',
+  };
 });
 
 // 背景色样式（使用 inline style 因为 Tailwind 无法解析 rgba CSS 变量）

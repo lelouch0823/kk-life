@@ -22,7 +22,7 @@
           variant="ghost"
           size="sm"
           :aria-label="t('sales.bag.title', '预订袋')"
-          class="sales-spring-press relative min-h-11 min-w-11 !size-10 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press relative min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-main)"
           @click="openPreorderBag"
         >
           <template #icon-left>
@@ -44,7 +44,7 @@
           variant="ghost"
           size="sm"
           :aria-label="t('notification.title')"
-          class="sales-spring-press relative min-h-11 min-w-11 !size-10 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press relative min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-main)"
           @click="toggleNotifications"
         >
           <template #icon-left>
@@ -53,7 +53,7 @@
           <template #default>
             <span
               v-if="notificationUnreadCount > 0"
-              class="absolute top-2 right-2 size-2 rounded-full border border-(--bg-page)"
+              class="absolute top-2.5 right-2.5 size-2 rounded-full border border-(--bg-page)"
               style="background-color: var(--sales-gold)"
             />
           </template>
@@ -62,7 +62,7 @@
         <AppButton
           variant="primary"
           size="sm"
-          class="sales-spring-press !h-10 !rounded-lg px-3.5 whitespace-nowrap"
+          class="sales-spring-press !min-h-11 !rounded-lg px-3.5 whitespace-nowrap"
           @click="navigateSalesWithMotion(router, '/sales/create', 'forward')"
         >
           <template #icon-left>
@@ -73,41 +73,89 @@
       </template>
     </SalesStickyHeader>
 
-    <!-- Compact 3-Column Editorial Summary Strip -->
+    <!-- Compact 3-Column Editorial Summary Strip + Stats Shortcut -->
     <section
-      class="sales-stagger-item grid grid-cols-3 divide-x divide-(--border-color) rounded-lg border border-(--border-color) bg-(--bg-card) py-3 text-center"
+      class="sales-stagger-item overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card)"
       style="box-shadow: var(--shadow-card); --sales-stagger-idx: 0"
     >
-      <div class="px-2">
-        <p class="text-[11px] text-(--text-secondary)">
-          {{ t('sales.orders.metricMonth', '本月累计') }}
-        </p>
-        <p class="sales-editorial-serif mt-0.5 text-xl font-medium text-(--text-main)">
-          {{ summaryMetrics.month }}
-        </p>
+      <div class="grid grid-cols-3 divide-x divide-(--border-color) py-3 text-center">
+        <div class="px-2">
+          <p class="text-[11px] text-(--text-secondary)">
+            {{ t('sales.orders.metricMonth', '本月累计') }}
+          </p>
+          <div class="mt-0.5 flex h-7 items-center justify-center">
+            <span
+              v-if="statsLoading"
+              class="sales-skeleton-shimmer inline-block h-5 w-10 rounded"
+            />
+            <p
+              v-else
+              :key="`metric-month-${summaryMetrics.month}`"
+              class="sales-editorial-serif sales-num-pop text-xl font-medium text-(--text-main) tabular-nums"
+            >
+              {{ summaryMetrics.month }}
+            </p>
+          </div>
+        </div>
+        <div class="px-2">
+          <p class="text-[11px] text-(--text-secondary)">
+            {{ t('sales.orders.metricPending', '待审核') }}
+          </p>
+          <div class="mt-0.5 flex h-7 items-center justify-center">
+            <span
+              v-if="statsLoading && summaryMetrics.pending === 0 && loading"
+              class="sales-skeleton-shimmer inline-block h-5 w-10 rounded"
+            />
+            <p
+              v-else
+              :key="`metric-pending-${summaryMetrics.pending}`"
+              class="sales-editorial-serif sales-num-pop text-xl font-medium tabular-nums"
+              style="color: var(--sales-gold-deep)"
+            >
+              {{ summaryMetrics.pending }}
+            </p>
+          </div>
+        </div>
+        <div class="px-2">
+          <p class="text-[11px] text-(--text-secondary)">
+            {{ t('sales.orders.metricTotal', '累计订单') }}
+          </p>
+          <div class="mt-0.5 flex h-7 items-center justify-center">
+            <span
+              v-if="statsLoading"
+              class="sales-skeleton-shimmer inline-block h-5 w-10 rounded"
+            />
+            <p
+              v-else
+              :key="`metric-total-${summaryMetrics.total}`"
+              class="sales-editorial-serif sales-num-pop text-xl font-medium text-(--text-main) tabular-nums"
+            >
+              {{ summaryMetrics.total }}
+            </p>
+          </div>
+        </div>
       </div>
-      <div class="px-2">
-        <p class="text-[11px] text-(--text-secondary)">
-          {{ t('sales.orders.metricPending', '待审核') }}
-        </p>
-        <p
-          class="sales-editorial-serif mt-0.5 text-xl font-medium"
-          style="color: var(--sales-gold-deep)"
+
+      <div class="flex items-center justify-end border-t border-(--border-subtle) bg-(--bg-muted)/35 px-3 py-1">
+        <AppButton
+          variant="ghost"
+          size="sm"
+          class="sales-spring-press !min-h-11 !rounded-lg px-2.5 text-xs font-medium text-(--text-secondary) hover:text-(--text-main)"
+          data-testid="orders-view-stats-btn"
+          @click="navigateSalesWithMotion(router, '/sales/stats', 'forward')"
         >
-          {{ summaryMetrics.pending }}
-        </p>
-      </div>
-      <div class="px-2">
-        <p class="text-[11px] text-(--text-secondary)">
-          {{ t('sales.orders.metricTotal', '累计订单') }}
-        </p>
-        <p class="sales-editorial-serif mt-0.5 text-xl font-medium text-(--text-main)">
-          {{ summaryMetrics.total }}
-        </p>
+          <template #icon-left>
+            <AppIcon name="chart-bar" class="size-4" style="color: var(--sales-gold-deep)" />
+          </template>
+          {{ t('sales.orders.viewStats', '业绩统计') }}
+          <template #icon-right>
+            <AppIcon name="chevron-right" class="size-3.5" />
+          </template>
+        </AppButton>
       </div>
     </section>
 
-    <!-- Search Bar -->
+    <!-- Search Bar + Status Filter Capsules -->
     <div class="space-y-3">
       <SearchInput
         v-model="searchQuery"
@@ -117,10 +165,10 @@
         @search="handleSearch"
       />
 
-      <!-- Status Filter Capsules -->
+      <!-- Status Filter Capsules (role="group" 匹配 aria-pressed 语义，热区 >=44px) -->
       <div
-        class="sales-editorial-scrollbar-none -mx-4 flex items-center gap-2 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0"
-        role="tablist"
+        class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-4 flex items-center gap-2 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0"
+        role="group"
         :aria-label="t('sales.orders.statusFilter', '订单状态筛选')"
       >
         <SalesFilterChip
@@ -128,10 +176,33 @@
           :key="tab.value"
           :label="tab.label"
           :active="activeStatus === tab.value"
-          size="sm"
+          size="md"
+          class="!min-h-11"
           @click="handleStatusSelect(tab.value)"
         />
       </div>
+
+      <!-- 已激活筛选条：明确反馈当前过滤范围并支持一键重置 -->
+      <Transition name="sales-fade">
+        <div
+          v-if="hasActiveFilter"
+          class="flex items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-xs"
+          data-testid="orders-active-filter-bar"
+        >
+          <span class="truncate text-(--text-secondary)">
+            {{ activeFilterCaption }}
+          </span>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-2.5 text-xs font-medium"
+            style="color: var(--sales-gold-deep)"
+            @click="handleClearFilters"
+          >
+            {{ t('sales.filter.clearAll', '清除筛选') }}
+          </AppButton>
+        </div>
+      </Transition>
     </div>
 
     <!-- Pull Indicator -->
@@ -165,8 +236,10 @@
         :error="listError"
         :is-pulling="isPulling"
         :loading-more="infiniteScroll.isLoading.value"
+        :filtered="hasActiveFilter"
         @refresh="handleRefresh"
         @view="handleViewOrder"
+        @clear-filter="handleClearFilters"
       />
     </div>
 
@@ -179,10 +252,10 @@
       ></div>
       <div
         v-else-if="orders.length > 0 && !infiniteScroll.canLoadMore.value"
-        class="py-4 text-center text-xs text-(--text-muted)"
+        class="sales-editorial-mono py-4 text-center text-xs text-(--text-muted)"
       >
         {{ t('common.total') }} {{ pagination?.total || orders.length }} {{ t('common.items') }}
-        <div v-if="listTruncated" class="mt-1 text-xs">
+        <div v-if="listTruncated" class="mt-1 font-sans text-xs">
           {{ t('order.listTruncatedHint') }}
         </div>
       </div>
@@ -191,7 +264,7 @@
 </template>
 
 <script setup>
-import { inject, computed, ref, onMounted, onActivated } from 'vue';
+import { inject, computed, ref, watch, onMounted, onActivated } from 'vue';
 import { useRouter } from 'vue-router';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
@@ -239,8 +312,27 @@ const listError = computed(() => salesOrderStateMachine?.error?.value || '');
 const displayedOrders = computed(() => orders.value);
 const isRefetching = computed(() => Boolean(loading.value && displayedOrders.value.length > 0));
 const activeStatus = computed(() => orderStatusFilter.value || '');
+const hasActiveFilter = computed(() =>
+  Boolean(activeStatus.value || String(searchQuery.value || '').trim())
+);
 
 const statsSnapshot = ref({ monthOrders: 0, totalOrders: 0 });
+const statsLoading = ref(true);
+// 仅在无状态/关键词过滤时刷新基准待审核数，避免切换到其他状态标签后顶部待审核瞬间归零
+const baselinePendingCount = ref(null);
+let statsRequestId = 0;
+
+watch(
+  [orders, loading, activeStatus, searchQuery],
+  () => {
+    if (!loading.value && !activeStatus.value && !String(searchQuery.value || '').trim()) {
+      baselinePendingCount.value = orders.value.filter(
+        (item) => String(item?.status || '').toLowerCase() === 'pending'
+      ).length;
+    }
+  },
+  { immediate: true }
+);
 
 const advisorCaption = computed(() => {
   if (!salesperson.value?.name) return '';
@@ -249,11 +341,19 @@ const advisorCaption = computed(() => {
     : salesperson.value.name;
 });
 
-const summaryMetrics = computed(() => ({
-  month: statsSnapshot.value.monthOrders || 0,
-  pending: orders.value.filter((item) => item?.status === 'pending').length,
-  total: statsSnapshot.value.totalOrders || pagination?.total || orders.value.length,
-}));
+const summaryMetrics = computed(() => {
+  const currentPending = orders.value.filter(
+    (item) => String(item?.status || '').toLowerCase() === 'pending'
+  ).length;
+  return {
+    month: statsSnapshot.value.monthOrders || 0,
+    pending:
+      hasActiveFilter.value && baselinePendingCount.value !== null
+        ? baselinePendingCount.value
+        : currentPending,
+    total: statsSnapshot.value.totalOrders || pagination?.total || orders.value.length,
+  };
+});
 
 const statusTabs = computed(() => [
   { value: '', label: t('sales.orders.statusAll', '全部') },
@@ -264,9 +364,23 @@ const statusTabs = computed(() => [
   { value: 'rejected', label: t('order.statuses.rejected', '已驳回') },
 ]);
 
+const activeFilterCaption = computed(() => {
+  const parts = [];
+  if (activeStatus.value) {
+    const matched = statusTabs.value.find((tab) => tab.value === activeStatus.value);
+    if (matched) parts.push(matched.label);
+  }
+  const q = String(searchQuery.value || '').trim();
+  if (q) parts.push(`“${q}”`);
+  const total = pagination?.total ?? orders.value.length;
+  return `${parts.join(' · ')}（${total}）`;
+});
+
 const fetchStatsSummary = async () => {
+  const reqId = ++statsRequestId;
   try {
     const res = await salesApi.stats();
+    if (reqId !== statsRequestId) return;
     if (res?.ok && res.data && typeof res.data === 'object') {
       statsSnapshot.value = {
         monthOrders: Number(res.data.monthOrders || 0),
@@ -275,6 +389,10 @@ const fetchStatsSummary = async () => {
     }
   } catch {
     /* 统计概览为辅助信息，失败时平滑回退到列表聚合值 */
+  } finally {
+    if (reqId === statsRequestId) {
+      statsLoading.value = false;
+    }
   }
 };
 
@@ -332,7 +450,18 @@ const handleSearch = async () => {
 
 const handleStatusSelect = async (statusVal) => {
   orderStatusFilter.value = statusVal;
-  await loadOrders(1, false, searchQuery.value.trim(), statusVal);
+  if (statusVal) {
+    await loadOrders(1, false, searchQuery.value.trim(), statusVal);
+  } else {
+    await loadOrders(1, false, searchQuery.value.trim());
+  }
+  infiniteScroll.setCanLoadMore(pagination?.page < pagination?.totalPages);
+};
+
+const handleClearFilters = async () => {
+  searchQuery.value = '';
+  orderStatusFilter.value = '';
+  await loadOrders(1, false, '');
   infiniteScroll.setCanLoadMore(pagination?.page < pagination?.totalPages);
 };
 

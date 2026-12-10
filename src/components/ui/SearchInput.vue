@@ -5,9 +5,11 @@
       :value="modelValue"
       type="text"
       :placeholder="placeholder"
-      class="block w-full rounded-lg border border-(--border-color) bg-(--bg-card) text-(--text-main) placeholder-(--text-muted) transition-all duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/15 focus:outline-none"
-      :class="[sizeClass, inputClass, { 'pr-8': clearable && modelValue }]"
+      class="block w-full rounded-lg border border-(--border-color) bg-(--bg-card) text-(--text-main) placeholder-(--text-muted) transition-colors duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary))/25 focus:outline-none"
+      :class="[sizeClass, inputClass, { 'pr-10': clearable && modelValue }]"
       @input="handleInput"
+      @compositionstart="handleCompositionStart"
+      @compositionend="handleCompositionEnd"
       @keydown="handleKeydown"
     />
     <!-- 搜索图标 -->
@@ -30,7 +32,7 @@
 </template>
 
 <script setup>
-import { computed, useId, onUnmounted } from 'vue';
+import { computed, ref, useId, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
@@ -68,16 +70,14 @@ const sizeClass = computed(() =>
 );
 
 let debounceTimer = null;
+const isComposing = ref(false);
 
 // 组件销毁后不再触发挂起的防抖搜索，避免向已离开的页面发请求
 onUnmounted(() => {
   if (debounceTimer) clearTimeout(debounceTimer);
 });
 
-const handleInput = (e) => {
-  const value = e.target.value;
-  emit('update:modelValue', value);
-
+const scheduleSearch = (value) => {
   if (props.debounce > 0) {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
@@ -88,14 +88,35 @@ const handleInput = (e) => {
   }
 };
 
+const handleCompositionStart = () => {
+  isComposing.value = true;
+  clearTimeout(debounceTimer);
+};
+
+const handleCompositionEnd = (e) => {
+  isComposing.value = false;
+  const value = e.target.value;
+  emit('update:modelValue', value);
+  scheduleSearch(value);
+};
+
+const handleInput = (e) => {
+  const value = e.target.value;
+  emit('update:modelValue', value);
+  if (isComposing.value || e.isComposing) return;
+  scheduleSearch(value);
+};
+
 const handleKeydown = (e) => {
-  if (e.key === 'Enter') {
+  if (e.key === 'Enter' && !isComposing.value && !e.isComposing) {
     clearTimeout(debounceTimer);
-    emit('search', props.modelValue);
+    emit('search', e.target?.value ?? props.modelValue);
   }
 };
 
 const clear = () => {
+  clearTimeout(debounceTimer);
+  isComposing.value = false;
   emit('update:modelValue', '');
   emit('search', '');
   emit('clear');

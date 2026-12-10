@@ -1,12 +1,13 @@
 /* ============================================================================
- * kk-life Sales Editorial Ivory Theme Tokens
- * Scoped exclusively to .sales-editorial-theme so admin light/dark themes
- * remain completely untouched while all shared primitives automatically inherit
- * the Editorial Ivory Luxury visual language.
+ * kk-life Sales Editorial Theme Tokens (Editorial Ivory Light + Obsidian Dark)
+ * Scoped to .sales-editorial-theme and html:has(.sales-editorial-theme) so:
+ * 1) Admin light/dark themes remain completely untouched outside /sales/*;
+ * 2) Body overscroll background and <Teleport to="body"> overlays (Modal,
+ *    ConfirmDialog, Toast) seamlessly share the active Editorial Light/Dark skin.
  * ============================================================================ */
 
 .sales-editorial-theme,
-.dark .sales-editorial-theme {
+html:has(.sales-editorial-theme) {
   color-scheme: light;
 
   /* Core Editorial Ivory Surface & Ink */
@@ -25,7 +26,7 @@
   --border-hover: #d8d0c4;
   --border-strong: #bdb4a6;
 
-  /* Primary Obsidian Ink & Champagne Gold Accent */
+  /* Primary Obsidian Ink & Secondary Warm Stone */
   --color-primary: #141413;
   --color-primary-hover: #2d2c2a;
   --color-primary-light: #efebe3;
@@ -36,18 +37,20 @@
 
   --text-main: #141413;
   --text-secondary: #524e49;
-  --text-muted: #76716a;
+  /* 加深至 #6c6760：在 --bg-muted (#f3f0ea) 上对比度 4.93:1，在 --bg-page 上 5.29:1 */
+  --text-muted: #6c6760;
   --text-inverse: #ffffff;
 
-  /* Editorial Functional Tones (low-saturation luxury palette) */
+  /* Editorial Functional Tones (WCAG AA >= 4.5:1 on both card and soft pill surfaces) */
   --color-success: #2f6f4e;
   --color-success-bg: #edf6f0;
   --color-success-text: #2f6f4e;
   --border-success: #cce5d5;
 
-  --color-warning: #9a6b26;
+  /* 加深至 #8c5f1d：在 --color-warning-bg 上 5.05:1，在 --bg-muted 上 4.90:1 */
+  --color-warning: #8c5f1d;
   --color-warning-bg: #fbf3e4;
-  --color-warning-text: #9a6b26;
+  --color-warning-text: #8c5f1d;
   --border-warning: #ebd8b4;
 
   --color-danger: #9e3a36;
@@ -60,14 +63,19 @@
   --color-info-text: #3d4f65;
   --border-info: #d5dfe9;
 
-  /* Champagne Gold & Editorial Accents */
+  /* Champagne Gold, Frosted Glass & Media Overlay Tokens */
   --sales-gold: #b8935a;
-  --sales-gold-deep: #8b6c39;
+  /* 加深至 #7e602f：在 --sales-gold-soft (#f7efe2) 上 5.11:1，白字在其上 5.83:1 */
+  --sales-gold-deep: #7e602f;
   --sales-gold-soft: #f7efe2;
   --sales-gold-border: #e5d4b6;
   --sales-frosted-nav: rgba(250, 248, 245, 0.92);
-  --sales-frosted-pill: rgba(255, 255, 255, 0.88);
+  --sales-frosted-pill: rgba(255, 255, 255, 0.9);
   --sales-photo-bg: #ece7df;
+  --sales-media-badge-bg: rgba(20, 18, 16, 0.74);
+  --sales-media-badge-ink: #faf8f5;
+  --sales-focus-ring: #141413;
+  --sales-header-clearance: 4.75rem;
 
   /* Whisper-soft Luxury Elevation */
   --shadow-card: 0 4px 20px rgba(20, 20, 19, 0.03);
@@ -75,38 +83,19 @@
   --shadow-glass: 0 -4px 24px rgba(20, 20, 19, 0.06);
   --color-overlay-blur: rgba(20, 20, 19, 0.42);
   --color-overlay-dim: rgba(20, 20, 19, 0.28);
+  --shimmer-from: rgba(20, 20, 19, 0.04);
+  --shimmer-to: rgba(20, 20, 19, 0.09);
 
-  /* Editorial Luxury Motion Curves */
+  /* Editorial Luxury Motion Scale & Curves (IACVT-safe fallback) */
+  --sales-dur-instant: 120ms;
+  --sales-dur-micro: 180ms;
+  --sales-dur-base: 260ms;
+  --sales-dur-hero: 380ms;
   --sales-ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
-  --sales-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --sales-ease-spring: linear(
-    0,
-    0.009,
-    0.035 2.1%,
-    0.141,
-    0.281 6.7%,
-    0.723 12.9%,
-    0.938 16.7%,
-    1.017,
-    1.077,
-    1.121,
-    1.149 24.3%,
-    1.159,
-    1.163,
-    1.161,
-    1.154 29.9%,
-    1.129 32.8%,
-    1.051 39.6%,
-    1.017 43.1%,
-    0.991,
-    0.977 51%,
-    0.974 53.8%,
-    0.975 57.1%,
-    0.997 69.8%,
-    1.003 76.9%,
-    1.004 83.8%,
-    1
-  );
+  --sales-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --sales-ease-spring-subtle: cubic-bezier(0.34, 1.26, 0.64, 1);
+  --sales-ease-spring-pop: cubic-bezier(0.34, 1.48, 0.64, 1);
+  --sales-ease-spring: var(--sales-ease-spring-subtle);
 
   /* Editorial Typography Stacks */
   --sales-font-serif: 'Newsreader', 'Songti SC', 'Noto Serif SC', Georgia, serif;
@@ -124,36 +113,135 @@
   --swatch-forest: #2e483c;
   --swatch-blush: #d9b6b0;
   --swatch-taupe: #8f8478;
+  --swatch-khaki: #b8a484;
+  --swatch-apricot: #e6c7a8;
+  --swatch-plum: #5d3f59;
+  --swatch-terracotta: #b55b3c;
 }
 
-.sales-editorial-serif {
-  font-family: var(--sales-font-serif);
+/* Editorial Obsidian Dark（完整暖炭黑 + 柔香槟金体系，全面满足 WCAG AA >= 4.5:1） */
+.dark .sales-editorial-theme,
+html.dark:has(.sales-editorial-theme) {
+  color-scheme: dark;
+
+  --bg-page: #121110;
+  --bg-card: #1b1917;
+  --bg-muted: #24211e;
+  --bg-hover: #2d2925;
+  --bg-active: #36312c;
+  --bg-secondary: #171513;
+  --bg-input: #24211e;
+  --color-modal-bg: #1b1917;
+
+  --border-color: #312d28;
+  --border-subtle: #25221e;
+  --border-hover: #47413a;
+  --border-strong: #686056;
+
+  --color-primary: #f2ede4;
+  --color-primary-hover: #dfd7c8;
+  --color-primary-light: #2d2925;
+  --color-primary-bg: #24211e;
+  --color-primary-text: #f5f2ec;
+  --color-secondary: #c7c1b8;
+  --color-secondary-hover: #f5f2ec;
+
+  --text-main: #f5f2ec;
+  --text-secondary: #c7c1b8;
+  --text-muted: #a39c92;
+  --text-inverse: #141311;
+
+  --color-success: #63c794;
+  --color-success-bg: #172b21;
+  --color-success-text: #7ad3a4;
+  --border-success: #274736;
+
+  --color-warning: #e5b869;
+  --color-warning-bg: #2e2415;
+  --color-warning-text: #e8be74;
+  --border-warning: #523f21;
+
+  --color-danger: #eb807a;
+  --color-danger-bg: #301a19;
+  --color-danger-text: #f0958f;
+  --border-danger: #572c2a;
+
+  --color-info: #8ab0d6;
+  --color-info-bg: #1a2430;
+  --color-info-text: #9cb8d8;
+  --border-info: #2d3f54;
+
+  --sales-gold: #c9a66b;
+  --sales-gold-deep: #dfc08a;
+  --sales-gold-soft: #2d251a;
+  --sales-gold-border: #4e3f28;
+  --sales-frosted-nav: rgba(18, 17, 16, 0.9);
+  --sales-frosted-pill: rgba(27, 25, 23, 0.88);
+  --sales-photo-bg: #221f1c;
+  --sales-media-badge-bg: rgba(20, 18, 16, 0.78);
+  --sales-media-badge-ink: #faf8f5;
+  --sales-focus-ring: #dfc08a;
+
+  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --shadow-card-hover: 0 12px 30px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-glass: 0 -4px 24px rgba(0, 0, 0, 0.45);
+  --color-overlay-blur: rgba(8, 7, 6, 0.72);
+  --color-overlay-dim: rgba(8, 7, 6, 0.56);
+  --shimmer-from: rgba(255, 255, 255, 0.05);
+  --shimmer-to: rgba(255, 255, 255, 0.11);
 }
 
-.sales-editorial-mono {
-  font-family: var(--sales-font-mono);
-  font-variant-numeric: tabular-nums;
+/* 渐进增强：仅支持 linear() 的浏览器覆写物理弹簧曲线，杜绝旧 WebView IACVT 失效 */
+@supports (animation-timing-function: linear(0, 1)) {
+  .sales-editorial-theme,
+  html:has(.sales-editorial-theme) {
+    --sales-ease-spring-subtle: linear(
+      0,
+      0.012 1.2%,
+      0.049 2.6%,
+      0.194 6.2%,
+      0.497 12.1%,
+      0.779 18.6%,
+      0.946 24.4%,
+      1.021 29.8%,
+      1.046 34.8%,
+      1.044 40%,
+      1.019 52%,
+      1.003 64%,
+      0.998 76%,
+      1
+    );
+    --sales-ease-spring-pop: linear(
+      0,
+      0.013 1.2%,
+      0.056 2.5%,
+      0.224 5.9%,
+      0.576 11.4%,
+      0.892 17.2%,
+      1.052 22.8%,
+      1.104 28.4%,
+      1.088 34.6%,
+      1.031 44.5%,
+      0.991 57.2%,
+      0.996 72.5%,
+      1.002 85%,
+      1
+    );
+    --sales-ease-spring: var(--sales-ease-spring-subtle);
+  }
 }
 
-.sales-editorial-mark {
-  background-color: var(--sales-gold-soft);
-  color: var(--text-main);
-  border-radius: 0.25rem;
-  padding: 0 0.25rem;
-}
-
-.sales-editorial-scrollbar-none {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.sales-editorial-scrollbar-none::-webkit-scrollbar {
-  display: none;
+html:has(.sales-editorial-theme) {
+  background-color: var(--bg-page);
+  scroll-padding-top: calc(var(--sales-header-clearance, 4.75rem) + env(safe-area-inset-top));
+  scroll-padding-bottom: calc(8.5rem + env(safe-area-inset-bottom));
 }
 
 /* ============================================================================
  * View Transitions API: Shared-Element Product Hero Morph & Directional Flow
- * Kept top-level/unscoped per View Transitions specification.
+ * Kept top-level/unscoped per View Transitions specification, and strictly
+ * scoped to sales transition types / data-sales-transition so admin routes
+ * remain unaffected.
  * ============================================================================ */
 
 .sales-bottom-nav-pinned {
@@ -185,7 +273,7 @@
   }
   to {
     opacity: 0;
-    transform: scale(0.982);
+    transform: scale(0.985);
   }
 }
 
@@ -207,14 +295,14 @@
   }
   to {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(12px);
   }
 }
 
 @keyframes sales-vt-hero-return-in {
   from {
     opacity: 0;
-    transform: scale(0.985);
+    transform: scale(0.988);
   }
   to {
     opacity: 1;
@@ -229,14 +317,14 @@
   }
   to {
     opacity: 0;
-    transform: translateX(-24px);
+    transform: translateX(-22px);
   }
 }
 
 @keyframes sales-vt-slide-in-right {
   from {
     opacity: 0;
-    transform: translateX(28px);
+    transform: translateX(26px);
   }
   to {
     opacity: 1;
@@ -251,14 +339,14 @@
   }
   to {
     opacity: 0;
-    transform: translateX(24px);
+    transform: translateX(22px);
   }
 }
 
 @keyframes sales-vt-slide-in-left {
   from {
     opacity: 0;
-    transform: translateX(-28px);
+    transform: translateX(-26px);
   }
   to {
     opacity: 1;
@@ -277,12 +365,33 @@
   }
 }
 
+@keyframes sales-vt-bottom-nav-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+@keyframes sales-vt-bottom-nav-in {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* Shared Product Hero Photo Morph (3:4 Lookbook Card <-> Full-Bleed Detail Gallery) */
 ::view-transition-group(sales-product-hero) {
-  animation-duration: 420ms;
+  animation-duration: 380ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   overflow: hidden;
-  border-radius: 0.75rem;
   z-index: 20;
 }
 
@@ -292,14 +401,14 @@
   width: 100%;
   object-fit: cover;
   object-position: center;
-  animation-duration: 420ms;
+  animation-duration: 380ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Keep Frosted Bottom Nav rock-steady above root during tab transitions */
+/* Keep Frosted Bottom Nav rock-steady during Tab<->Tab, smoothly slide when entering/leaving immersive routes */
 ::view-transition-group(sales-bottom-nav) {
   z-index: 30;
-  animation-duration: 240ms;
+  animation-duration: 220ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -308,64 +417,92 @@
   animation: none;
 }
 
-/* Root Default View Transition */
-::view-transition-old(root) {
-  animation: sales-vt-fade-out 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+::view-transition-old(sales-bottom-nav):only-child {
+  animation: sales-vt-bottom-nav-out 200ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
-::view-transition-new(root) {
-  animation: sales-vt-fade-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+::view-transition-new(sales-bottom-nav):only-child {
+  animation: sales-vt-bottom-nav-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Directional & Hero-Specific Root Transitions */
-html:active-view-transition-type(hero-forward)::view-transition-old(root) {
-  animation: sales-vt-hero-backdrop-out 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* Sales-Scoped Default Root View Transition */
+html[data-sales-transition]::view-transition-old(root) {
+  animation: sales-vt-fade-out 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(hero-forward)::view-transition-new(root) {
-  animation: sales-vt-hero-backdrop-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+html[data-sales-transition]::view-transition-new(root) {
+  animation: sales-vt-fade-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(hero-back)::view-transition-old(root) {
-  animation: sales-vt-hero-return-out 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* Directional & Hero-Specific Root Transitions (types + data-attr fallback for Safari 18.0-18.1 / Chrome 111-124) */
+html:active-view-transition-type(hero-forward)::view-transition-old(root),
+html[data-sales-transition='hero-forward']::view-transition-old(root) {
+  animation: sales-vt-hero-backdrop-out 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(hero-back)::view-transition-new(root) {
-  animation: sales-vt-hero-return-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+html:active-view-transition-type(hero-forward)::view-transition-new(root),
+html[data-sales-transition='hero-forward']::view-transition-new(root) {
+  animation: sales-vt-hero-backdrop-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(forward)::view-transition-old(root) {
-  animation: sales-vt-slide-out-left 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+html:active-view-transition-type(hero-back)::view-transition-old(root),
+html[data-sales-transition='hero-back']::view-transition-old(root) {
+  animation: sales-vt-hero-return-out 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(forward)::view-transition-new(root) {
-  animation: sales-vt-slide-in-right 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+html:active-view-transition-type(hero-back)::view-transition-new(root),
+html[data-sales-transition='hero-back']::view-transition-new(root) {
+  animation: sales-vt-hero-return-in 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(backward)::view-transition-old(root) {
-  animation: sales-vt-slide-out-right 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+html:active-view-transition-type(forward)::view-transition-old(root),
+html[data-sales-transition='forward']::view-transition-old(root) {
+  animation: sales-vt-slide-out-left 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(backward)::view-transition-new(root) {
-  animation: sales-vt-slide-in-left 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+html:active-view-transition-type(forward)::view-transition-new(root),
+html[data-sales-transition='forward']::view-transition-new(root) {
+  animation: sales-vt-slide-in-right 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(tab)::view-transition-old(root) {
-  animation: sales-vt-fade-out 160ms ease-out both;
+html:active-view-transition-type(backward)::view-transition-old(root),
+html[data-sales-transition='backward']::view-transition-old(root) {
+  animation: sales-vt-slide-out-right 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html:active-view-transition-type(tab)::view-transition-new(root) {
-  animation: sales-vt-tab-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+html:active-view-transition-type(backward)::view-transition-new(root),
+html[data-sales-transition='backward']::view-transition-new(root) {
+  animation: sales-vt-slide-in-left 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html:active-view-transition-type(tab)::view-transition-old(root),
+html[data-sales-transition='tab']::view-transition-old(root) {
+  animation: sales-vt-fade-out 150ms ease-out both;
+}
+
+html:active-view-transition-type(tab)::view-transition-new(root),
+html[data-sales-transition='tab']::view-transition-new(root) {
+  animation: sales-vt-tab-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
 }
 
 /* ============================================================================
- * Editorial Micro-Interactions (Compositor-Only + Reduced Motion Safe)
+ * Editorial Micro-Interactions, Transitions & Layout Primitives
+ * Placed inside @layer components so Tailwind v4 @layer utilities always
+ * compose cleanly without unlayered specificity conflicts.
  * ============================================================================ */
 
 @keyframes sales-editorial-rise {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -375,11 +512,11 @@ html:active-view-transition-type(tab)::view-transition-new(root) {
 
 @keyframes sales-num-pop {
   0% {
-    transform: scale(0.86);
-    opacity: 0.65;
+    transform: scale(0.88);
+    opacity: 0.72;
   }
-  60% {
-    transform: scale(1.08);
+  58% {
+    transform: scale(1.07);
     opacity: 1;
   }
   100% {
@@ -391,7 +528,7 @@ html:active-view-transition-type(tab)::view-transition-new(root) {
 @keyframes sales-chip-check-in {
   from {
     opacity: 0;
-    transform: scale(0.5);
+    transform: scale(0.55);
   }
   to {
     opacity: 1;
@@ -399,158 +536,29 @@ html:active-view-transition-type(tab)::view-transition-new(root) {
   }
 }
 
-.sales-card-surface {
-  box-shadow: var(--shadow-card);
-  transition:
-    transform 240ms var(--sales-ease-editorial),
-    border-color 200ms ease,
-    box-shadow 260ms var(--sales-ease-editorial);
-}
-
-.sales-card-surface:hover {
-  box-shadow: var(--shadow-card-hover);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .sales-card-surface:hover {
-    transform: translateY(-2px);
+@keyframes sales-shake-x {
+  0%,
+  100% {
+    transform: translateX(0);
   }
-
-  .sales-card-surface:active {
-    transform: scale(0.985);
+  22% {
+    transform: translateX(-5px);
   }
-
-  .sales-stagger-item {
-    animation: sales-editorial-rise 420ms var(--sales-ease-editorial) both;
-    animation-delay: calc(min(var(--sales-stagger-idx, 0), 8) * 38ms);
+  48% {
+    transform: translateX(4px);
   }
-
-  .sales-detail-stagger {
-    animation: sales-editorial-rise 440ms var(--sales-ease-editorial) both;
-    animation-delay: calc(var(--sales-detail-step, 0) * 65ms + 70ms);
-  }
-
-  .sales-num-pop {
-    animation: sales-num-pop 280ms var(--sales-ease-editorial) both;
-  }
-
-  .sales-chip-check {
-    animation: sales-chip-check-in 240ms var(--sales-ease-spring) both;
-  }
-
-  .sales-spring-press {
-    transition:
-      transform 280ms var(--sales-ease-spring),
-      background-color 180ms ease,
-      border-color 180ms ease,
-      color 180ms ease,
-      box-shadow 200ms ease;
-  }
-
-  .sales-spring-press:active:not(:disabled) {
-    transform: scale(0.95);
-  }
-
-  /* Vue Transition: Product Detail Gallery Photo Cross-Fade */
-  .sales-photo-fade-enter-active,
-  .sales-photo-fade-leave-active {
-    transition:
-      opacity 220ms var(--sales-ease-editorial),
-      transform 260ms var(--sales-ease-editorial);
-  }
-
-  .sales-photo-fade-enter-from {
-    opacity: 0;
-    transform: scale(1.02);
-  }
-
-  .sales-photo-fade-leave-to {
-    opacity: 0;
-    transform: scale(0.99);
-  }
-
-  /* Vue Transition: Notification Popover */
-  .sales-popover-enter-active,
-  .sales-popover-leave-active {
-    transition:
-      opacity 200ms var(--sales-ease-editorial),
-      transform 240ms var(--sales-ease-editorial);
-  }
-
-  .sales-popover-enter-from,
-  .sales-popover-leave-to {
-    opacity: 0;
-    transform: translateY(-8px) scale(0.97);
+  72% {
+    transform: translateX(-3px);
   }
 }
 
-/* ============================================================================
- * Scroll-State Sticky Chrome, Fixed Action Bars & Safe Viewport Clearance
- * Implements WCAG 2.4.11 scroll-padding + CSS scroll-state progressive enhancement
- * with universal .is-stuck fallback for Safari/Firefox.
- * ============================================================================ */
-
-html:has(.sales-editorial-theme) {
-  scroll-padding-top: calc(4.75rem + env(safe-area-inset-top));
-  scroll-padding-bottom: calc(8.5rem + env(safe-area-inset-bottom));
-}
-
-.sales-sticky-parent {
-  overflow-anchor: none;
-}
-
-.sales-sticky-header-wrap {
-  position: sticky;
-  top: 0;
-  z-index: 35;
-}
-
-.sales-sticky-header {
-  background-color: var(--bg-page);
-  border-bottom: 1px solid transparent;
-  transition:
-    background-color 220ms var(--sales-ease-editorial),
-    border-color 220ms ease,
-    box-shadow 260ms var(--sales-ease-editorial);
-}
-
-.sales-sticky-header-wrap.is-stuck .sales-sticky-header {
-  background-color: var(--sales-frosted-nav);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border-bottom-color: var(--border-color);
-  box-shadow: 0 6px 20px rgba(20, 20, 19, 0.045);
-}
-
-.sales-fixed-bottom-bar {
-  position: fixed;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 40;
-  border-top: 1px solid var(--border-color);
-  background-color: var(--sales-frosted-nav);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  box-shadow: var(--shadow-glass);
-  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
-}
-
-/* 精确安全距：杜绝页面底部内容被固定底部导航或双按钮操作栏遮挡 */
-.sales-pad-bottom-nav {
-  padding-bottom: calc(6.25rem + env(safe-area-inset-bottom));
-}
-
-.sales-pad-bottom-action {
-  padding-bottom: calc(9.25rem + env(safe-area-inset-bottom));
-}
-
-.sales-refetch-track {
-  background-color: var(--sales-gold-soft);
-}
-
-.sales-refetch-indicator {
-  background-color: var(--sales-gold-deep);
+@keyframes sales-shimmer-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
 }
 
 @keyframes sales-refetch-slide {
@@ -562,16 +570,417 @@ html:has(.sales-editorial-theme) {
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .sales-refetch-indicator {
-    animation: sales-refetch-slide 1.1s var(--sales-ease-editorial) infinite;
+@layer components {
+  .sales-editorial-serif {
+    font-family: var(--sales-font-serif);
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
+  .sales-editorial-mono {
+    font-family: var(--sales-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sales-editorial-mark {
+    background-color: var(--sales-gold-soft);
+    color: var(--text-main);
+    border-radius: 0.25rem;
+    padding: 0 0.25rem;
+  }
+
+  .sales-editorial-scrollbar-none {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .sales-editorial-scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Horizontal scroll affordance: subtle right fade + native scroll-snap */
+  .sales-scroll-fade-x {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent 100%);
+  }
+
+  .sales-tab-scroll {
+    scroll-snap-type: x proximity;
+    overscroll-behavior-x: contain;
+  }
+
+  .sales-tab-scroll > * {
+    scroll-snap-align: start;
+  }
+
+  /* Smooth CSS Grid accordion / collapsible reveal */
+  .sales-collapse-grid {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows var(--sales-dur-base) var(--sales-ease-editorial),
+      opacity var(--sales-dur-micro) ease;
+  }
+
+  .sales-collapse-grid > * {
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  .sales-collapse-grid.is-open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sales-collapse-grid {
+      transition: opacity var(--sales-dur-instant) ease;
+    }
+  }
+
+  /* Compositor-only warm stone skeleton shimmer */
+  .sales-skeleton-shimmer {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--bg-muted);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .sales-skeleton-shimmer::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--shimmer-to) 48%,
+        transparent 100%
+      );
+      transform: translateX(-100%);
+      animation: sales-shimmer-sweep 1.5s var(--sales-ease-editorial) infinite;
+    }
+  }
+
+  /* Card Surface & Interactive Press Feedback (compositor-only, zero double-scale with AppButton) */
+  .sales-card-surface {
+    box-shadow: var(--shadow-card);
+    transition:
+      transform var(--sales-dur-base) var(--sales-ease-editorial),
+      scale var(--sales-dur-micro) var(--sales-ease-spring-subtle),
+      border-color var(--sales-dur-micro) ease,
+      box-shadow var(--sales-dur-base) var(--sales-ease-editorial);
+  }
+
+  .sales-card-surface:hover {
+    box-shadow: var(--shadow-card-hover);
+  }
+
+  .sales-spring-press {
+    transition:
+      scale var(--sales-dur-base) var(--sales-ease-spring-subtle),
+      background-color var(--sales-dur-micro) ease,
+      border-color var(--sales-dur-micro) ease,
+      color var(--sales-dur-micro) ease,
+      box-shadow var(--sales-dur-micro) ease;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    @media (hover: hover) {
+      .sales-card-surface:hover {
+        transform: translateY(-2px);
+      }
+    }
+
+    .sales-card-surface:active {
+      scale: 0.985;
+    }
+
+    .sales-spring-press:active:not(:disabled) {
+      scale: 0.96;
+    }
+
+    /* Staggered entry: tightened cap (5 items * 30ms) & suppressed during active View Transitions
+       so <keep-alive> re-insertion never freezes snapshots at opacity: 0 */
+    .sales-stagger-item {
+      animation: sales-editorial-rise 320ms var(--sales-ease-editorial) both;
+      animation-delay: calc(min(var(--sales-stagger-idx, 0), 5) * 30ms);
+    }
+
+    .sales-detail-stagger {
+      animation: sales-editorial-rise 340ms var(--sales-ease-editorial) both;
+      animation-delay: calc(var(--sales-detail-step, 0) * 40ms + 24ms);
+    }
+
+    html[data-sales-transition] .sales-stagger-item,
+    html[data-sales-transition] .sales-detail-stagger {
+      animation: none;
+    }
+
+    .sales-enter-rise {
+      opacity: 1;
+      translate: 0 0;
+      transition:
+        opacity 280ms var(--sales-ease-editorial),
+        translate 300ms var(--sales-ease-editorial);
+    }
+
+    @starting-style {
+      .sales-enter-rise {
+        opacity: 0;
+        translate: 0 10px;
+      }
+    }
+
+    .sales-num-pop {
+      animation: sales-num-pop 260ms var(--sales-ease-spring-pop) both;
+    }
+
+    .sales-chip-check {
+      animation: sales-chip-check-in 220ms var(--sales-ease-spring-pop) both;
+    }
+
+    .sales-shake {
+      animation: sales-shake-x 320ms var(--sales-ease-editorial);
+    }
+  }
+
+  /* Vue Transitions: Unified Compositor-Only Set (with Reduced-Motion Fallbacks) */
+  .sales-fade-enter-active,
+  .sales-fade-leave-active {
+    transition: opacity var(--sales-dur-micro) var(--sales-ease-editorial);
+  }
+
+  .sales-fade-enter-from,
+  .sales-fade-leave-to {
+    opacity: 0;
+  }
+
+  .sales-panel-fade-enter-active,
+  .sales-panel-fade-leave-active {
+    transition: opacity var(--sales-dur-micro) var(--sales-ease-editorial);
+  }
+
+  .sales-panel-fade-enter-from,
+  .sales-panel-fade-leave-to {
+    opacity: 0;
+  }
+
+  .sales-popover-enter-active,
+  .sales-popover-leave-active {
+    transform-origin: top right;
+    transition: opacity var(--sales-dur-instant) ease;
+  }
+
+  .sales-popover-enter-from,
+  .sales-popover-leave-to {
+    opacity: 0;
+  }
+
+  .sales-photo-fade-enter-active,
+  .sales-photo-fade-leave-active {
+    transition: opacity var(--sales-dur-micro) var(--sales-ease-editorial);
+  }
+
+  .sales-photo-fade-enter-from,
+  .sales-photo-fade-leave-to {
+    opacity: 0;
+  }
+
+  .sales-list-enter-active,
+  .sales-list-leave-active,
+  .sales-bag-list-enter-active,
+  .sales-bag-list-leave-active {
+    transition: opacity var(--sales-dur-micro) var(--sales-ease-editorial);
+  }
+
+  .sales-list-enter-from,
+  .sales-list-leave-to,
+  .sales-bag-list-enter-from,
+  .sales-bag-list-leave-to {
+    opacity: 0;
+  }
+
+  .sales-bag-list-leave-active {
+    position: absolute;
+    width: 100%;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .sales-panel-fade-enter-active,
+    .sales-panel-fade-leave-active {
+      transition:
+        opacity var(--sales-dur-base) var(--sales-ease-editorial),
+        transform var(--sales-dur-base) var(--sales-ease-editorial);
+    }
+
+    .sales-panel-fade-enter-from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+
+    .sales-panel-fade-leave-to {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+
+    .sales-photo-fade-enter-active,
+    .sales-photo-fade-leave-active {
+      transition:
+        opacity 220ms var(--sales-ease-editorial),
+        transform 260ms var(--sales-ease-editorial);
+    }
+
+    .sales-photo-fade-enter-from {
+      opacity: 0;
+      transform: scale(1.02);
+    }
+
+    .sales-photo-fade-leave-to {
+      opacity: 0;
+      transform: scale(0.99);
+    }
+
+    .sales-popover-enter-active {
+      transition:
+        opacity 180ms var(--sales-ease-editorial),
+        transform 240ms var(--sales-ease-spring-subtle);
+    }
+
+    .sales-popover-leave-active {
+      transition:
+        opacity 140ms var(--sales-ease-exit),
+        transform 160ms var(--sales-ease-exit);
+    }
+
+    .sales-popover-enter-from,
+    .sales-popover-leave-to {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.96);
+    }
+
+    .sales-list-move,
+    .sales-bag-list-move {
+      transition: transform var(--sales-dur-base) var(--sales-ease-editorial);
+    }
+
+    .sales-list-enter-active,
+    .sales-list-leave-active,
+    .sales-bag-list-enter-active,
+    .sales-bag-list-leave-active {
+      transition:
+        opacity 220ms var(--sales-ease-editorial),
+        transform 240ms var(--sales-ease-editorial);
+    }
+
+    .sales-list-enter-from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+
+    .sales-list-leave-to {
+      opacity: 0;
+      transform: translateX(12px);
+    }
+
+    .sales-bag-list-enter-from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.985);
+    }
+
+    .sales-bag-list-leave-to {
+      opacity: 0;
+      transform: translateX(-14px) scale(0.98);
+    }
+  }
+
+  /* ============================================================================
+   * Scroll-State Sticky Chrome, Fixed Action Bars & Safe Viewport Clearance
+   * Implements CSS scroll-state(stuck: top) progressive enhancement alongside
+   * universal .is-stuck fallback for Safari/Firefox.
+   * ============================================================================ */
+
+  .sales-sticky-parent {
+    overflow-anchor: none;
+  }
+
+  .sales-sticky-header-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 35;
+  }
+
+  @supports (container-type: scroll-state) {
+    .sales-sticky-header-wrap {
+      container-type: scroll-state;
+      container-name: sales-sticky-header;
+    }
+  }
+
+  .sales-sticky-header {
+    background-color: var(--bg-page);
+    border-bottom: 1px solid transparent;
+    transition:
+      background-color 200ms var(--sales-ease-editorial),
+      border-color 200ms ease,
+      box-shadow 240ms var(--sales-ease-editorial);
+  }
+
+  .sales-sticky-header.is-bordered {
+    border-bottom-color: var(--border-color);
+  }
+
+  .sales-sticky-header-wrap.is-stuck .sales-sticky-header {
+    background-color: var(--sales-frosted-nav);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-bottom-color: var(--border-color);
+    box-shadow: 0 6px 20px rgba(20, 20, 19, 0.055);
+  }
+
+  @container sales-sticky-header scroll-state(stuck: top) {
+    .sales-sticky-header {
+      background-color: var(--sales-frosted-nav);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom-color: var(--border-color);
+      box-shadow: 0 6px 20px rgba(20, 20, 19, 0.055);
+    }
+  }
+
+  .sales-fixed-bottom-bar {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    border-top: 1px solid var(--border-color);
+    background-color: var(--sales-frosted-nav);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: var(--shadow-glass);
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  }
+
+  /* 精确安全距：杜绝页面底部内容被固定底部导航或双按钮操作栏遮挡 */
+  .sales-pad-bottom-nav {
+    padding-bottom: calc(6.25rem + env(safe-area-inset-bottom));
+  }
+
+  .sales-pad-bottom-action {
+    padding-bottom: calc(9.25rem + env(safe-area-inset-bottom));
+  }
+
+  .sales-refetch-track {
+    background-color: var(--sales-gold-soft);
+  }
+
+  .sales-refetch-indicator {
+    background-color: var(--sales-gold-deep);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .sales-refetch-indicator {
+      animation: sales-refetch-slide 1.1s var(--sales-ease-editorial) infinite;
+    }
   }
 }

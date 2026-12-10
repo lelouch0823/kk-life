@@ -61,4 +61,51 @@ describe('SalesListView search contract', () => {
 
     expect(loadOrders).toHaveBeenCalledWith(1, false, 'desk');
   });
+
+  it('preserves baseline pending count when switching to another status filter', async () => {
+    const orders = ref([
+      { id: 'o-1', status: 'pending' },
+      { id: 'o-2', status: 'pending' },
+      { id: 'o-3', status: 'fulfilled' },
+    ]);
+    const orderStatusFilter = ref('');
+    const loadOrders = vi.fn(async (_page, _append, _search, status) => {
+      if (status === 'fulfilled') {
+        orders.value = [{ id: 'o-3', status: 'fulfilled' }];
+      }
+    });
+
+    const wrapper = mount(SalesListView, {
+      global: {
+        provide: {
+          salesContext: {
+            orders,
+            loading: ref(false),
+            loadOrders,
+            pagination: { page: 1, totalPages: 1, total: 3 },
+            searchQuery: ref(''),
+            orderStatusFilter,
+            salesOrderMode: ref('refactor'),
+            salesOrderStateMachine: { error: ref('') },
+          },
+        },
+        stubs: {
+          OrderList: true,
+          AppIcon: true,
+          SearchInput: true,
+        },
+      },
+    });
+
+    await wrapper.vm.$nextTick();
+    const fulfilledBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('order.statuses.fulfilled'));
+    expect(fulfilledBtn).toBeTruthy();
+    await fulfilledBtn.trigger('click');
+    await Promise.resolve();
+
+    expect(wrapper.text()).toContain('2');
+    expect(wrapper.find('[data-testid="orders-active-filter-bar"]').exists()).toBe(true);
+  });
 });

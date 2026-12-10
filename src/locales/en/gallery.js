@@ -40,4 +40,6 @@ export default {
   resetView: 'Reset view',
   galleryDesktopHint: 'Double-click to zoom • Wheel/Arrows to browse • ESC to close',
   galleryMobileHint: 'Double-tap to zoom • Swipe to browse • Swipe down to close',
+  imageLoadFailed: 'Failed to load image. Tap to retry.',
+  pinchOrDoubleTapHint: 'Pinch or double-tap to zoom • Swipe to browse • Swipe down to close',
 };

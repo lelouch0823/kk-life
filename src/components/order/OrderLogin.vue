@@ -1,8 +1,10 @@
 <template>
-  <div class="sales-editorial-theme flex min-h-dvh flex-col justify-center bg-(--bg-page) px-5 py-10">
+  <div
+    class="sales-editorial-theme flex min-h-dvh flex-col justify-center bg-(--bg-page) px-5 pt-[max(2.5rem,env(safe-area-inset-top))] pb-[max(2.5rem,env(safe-area-inset-bottom))]"
+  >
     <div class="mx-auto w-full max-w-sm">
       <!-- Editorial Brand Masthead -->
-      <header class="mb-9 text-center">
+      <header class="sales-stagger-item mb-9 text-center" style="--sales-stagger-idx: 0">
         <p
           class="sales-editorial-mono mb-2 text-[11px] font-medium tracking-[0.22em] uppercase"
           style="color: var(--sales-gold-deep)"
@@ -13,14 +15,14 @@
           kk-life
         </h1>
         <p class="mt-2 text-sm text-(--text-secondary)">
-          {{ t('order.portal.loginSubtitle') }}
+          {{ t('sales.login.subtitle', '使用顾问账号与密码登录工作台') }}
         </p>
       </header>
 
-      <!-- Editorial Ivory Login Card -->
+      <!-- Editorial Ivory / Obsidian Login Card -->
       <section
-        class="rounded-xl border border-(--border-color) bg-(--bg-card) p-6 sm:p-7"
-        style="box-shadow: var(--shadow-card)"
+        class="sales-stagger-item rounded-xl border border-(--border-color) bg-(--bg-card) p-6 sm:p-7"
+        style="box-shadow: var(--shadow-card); --sales-stagger-idx: 1"
       >
         <form class="space-y-5" @submit.prevent="handleSubmit">
           <div>
@@ -35,13 +37,13 @@
               v-model="username"
               name="username"
               type="text"
+              size="lg"
               autocomplete="username"
               autocorrect="off"
               autocapitalize="none"
               spellcheck="false"
               enterkeyhint="next"
               :placeholder="t('sales.login.usernamePlaceholder', '请输入绑定手机号或顾问姓名')"
-              class="min-h-12"
             />
           </div>
 
@@ -58,16 +60,17 @@
                 v-model="password"
                 name="password"
                 :type="showPassword ? 'text' : 'password'"
+                size="lg"
                 autocomplete="current-password"
                 enterkeyhint="done"
                 :placeholder="t('auth.passwordPlaceholder')"
-                class="min-h-12 pr-12"
+                class="pr-12"
               />
               <AppButton
                 variant="ghost"
                 size="sm"
                 :aria-label="showPassword ? t('auth.hidePassword') : t('auth.showPassword')"
-                class="absolute top-1/2 right-1.5 min-h-11 min-w-11 -translate-y-1/2 !gap-0 rounded-lg !px-0 text-(--text-muted) hover:bg-(--bg-hover) hover:text-(--text-main) [&_span]:hidden"
+                class="sales-spring-press absolute top-1/2 right-1 !size-11 -translate-y-1/2 !gap-0 !rounded-lg !p-0 text-(--text-muted) hover:bg-(--bg-hover) hover:text-(--text-main) [&_span]:hidden"
                 @click="showPassword = !showPassword"
               >
                 <template #icon-left>
@@ -85,21 +88,24 @@
             :loading-text="t('auth.loggingIn')"
             size="lg"
             block
-            class="!h-12 !rounded-lg tracking-wide"
+            class="sales-spring-press !h-12 !rounded-lg tracking-wide"
           >
             {{ t('auth.loginButton') }}
           </AppButton>
 
           <!-- 错误提示 -->
-          <p
-            v-if="error"
-            class="animate-shake rounded-lg border border-(--border-danger) bg-(--color-danger-bg) px-3 py-2.5 text-center text-xs font-medium text-(--color-danger-text)"
-            role="alert"
-            aria-live="assertive"
-            data-testid="login-error"
-          >
-            {{ error }}
-          </p>
+          <Transition name="sales-panel-fade">
+            <p
+              v-if="error"
+              :key="`login-err-${errorAttempt}-${error}`"
+              class="sales-shake rounded-lg border border-(--border-danger) bg-(--color-danger-bg) px-3 py-2.5 text-center text-xs font-medium text-(--color-danger-text)"
+              role="alert"
+              aria-live="assertive"
+              data-testid="login-error"
+            >
+              {{ error }}
+            </p>
+          </Transition>
         </form>
 
         <div class="mt-5 flex items-center justify-center gap-1.5 border-t border-(--border-subtle) pt-4 text-[11px] text-(--text-muted)">
@@ -133,6 +139,7 @@ const username = ref('');
 const password = ref('');
 const showPassword = ref(false);
 const isSubmitting = ref(false);
+const errorAttempt = ref(0);
 
 const canSubmit = computed(() => Boolean(username.value.trim() && password.value));
 
@@ -140,6 +147,7 @@ const handleSubmit = async () => {
   if (!canSubmit.value || isSubmitting.value) return;
 
   isSubmitting.value = true;
+  errorAttempt.value += 1;
   try {
     await props.onSubmit({
       username: username.value.trim(),
@@ -150,21 +158,3 @@ const handleSubmit = async () => {
   }
 };
 </script>
-
-<style scoped>
-@keyframes shake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  25% {
-    transform: translateX(-4px);
-  }
-  75% {
-    transform: translateX(4px);
-  }
-}
-.animate-shake {
-  animation: shake 0.3s ease-in-out;
-}
-</style>

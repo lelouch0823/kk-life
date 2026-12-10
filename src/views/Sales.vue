@@ -3,147 +3,158 @@
     class="sales-editorial-theme min-h-dvh bg-(--bg-page) font-sans text-(--text-main) antialiased"
     :data-sales-order-mode="salesOrderEntry"
   >
-    <!-- 加载状态 -->
-    <div v-if="loading" class="flex min-h-[70dvh] items-center justify-center bg-(--bg-page) px-4">
-      <AsyncStatePanel state="loading" class="w-full max-w-md" />
-    </div>
+    <Transition name="sales-fade" mode="out-in">
+      <!-- 加载状态 -->
+      <div v-if="loading" key="sales-loading" class="flex min-h-[70dvh] items-center justify-center bg-(--bg-page) px-4">
+        <AsyncStatePanel state="loading" class="w-full max-w-md" />
+      </div>
 
-    <!-- 登录页面（全新 Editorial Ivory 账号密码登录，无 URL Token） -->
-    <OrderLogin v-else-if="!isAuthenticated" :error="loginError" :on-submit="handleLogin" />
+      <!-- 登录页面（全新 Editorial Ivory 账号密码登录，无 URL Token） -->
+      <OrderLogin v-else-if="!isAuthenticated" key="sales-login" :error="loginError" :on-submit="handleLogin" />
 
-    <!-- 主应用 (已认证) -->
-    <div v-else class="relative">
-      <!-- 次级页面统一 Editorial 顶栏（选品首页/搜索页/商品详情页/预订单页内置专属吸顶页眉） -->
-      <header
-        v-if="showShellHeader"
-        class="sticky top-0 z-40 border-b border-(--border-color) pt-[env(safe-area-inset-top)] backdrop-blur-md transition-shadow duration-200"
-        :class="shellScrolled ? 'shadow-sm' : ''"
-        style="background-color: var(--sales-frosted-nav)"
-      >
-        <div class="mx-auto flex h-14 max-w-screen-md items-center justify-between px-4 sm:px-6">
-          <div class="flex min-w-0 items-center gap-2.5">
-            <AppButton
-              v-if="!isSpacesRoot"
-              variant="ghost"
-              size="sm"
-              :aria-label="t('common.back')"
-              class="sales-spring-press min-h-11 min-w-11 !size-10 !rounded-full !p-0 text-(--text-main)"
-              @click="handleShellBack"
-            >
-              <template #icon-left>
-                <AppIcon name="chevron-left" class="size-5" />
-              </template>
-            </AppButton>
-            <div class="min-w-0">
-              <h1 class="truncate text-base font-semibold text-(--text-main)">{{ pageTitle }}</h1>
-              <p v-if="salesperson?.name" class="truncate text-xs text-(--text-muted)">
-                {{ salesperson.store ? `${salesperson.store} · ${salesperson.name}` : salesperson.name }}
-              </p>
+      <!-- 主应用 (已认证) -->
+      <div v-else key="sales-app" class="relative">
+        <!-- 次级页面统一 Editorial 顶栏（选品首页/搜索页/商品详情页/预订单页内置专属吸顶页眉） -->
+        <header
+          v-if="showShellHeader"
+          class="sticky top-0 z-40 border-b border-(--border-color) pt-[env(safe-area-inset-top)] backdrop-blur-md transition-shadow duration-200"
+          :class="shellScrolled ? 'shadow-sm' : ''"
+          style="background-color: var(--sales-frosted-nav)"
+        >
+          <div
+            class="mx-auto flex h-14 items-center justify-between px-4 sm:px-6"
+            :class="shellHeaderWidthClass"
+          >
+            <div class="flex min-w-0 items-center gap-2.5">
+              <AppButton
+                v-if="!isSpacesRoot"
+                variant="ghost"
+                size="sm"
+                :aria-label="t('common.back')"
+                class="sales-spring-press !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+                @click="handleShellBack"
+              >
+                <template #icon-left>
+                  <AppIcon name="chevron-left" class="size-5" />
+                </template>
+              </AppButton>
+              <div class="min-w-0">
+                <h1 class="sales-editorial-serif truncate text-lg font-medium text-(--text-main)">{{ pageTitle }}</h1>
+                <p v-if="salesperson?.name" class="truncate text-xs text-(--text-muted)">
+                  {{ salesperson.store ? `${salesperson.store} · ${salesperson.name}` : salesperson.name }}
+                </p>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1">
+              <AppButton
+                variant="ghost"
+                size="sm"
+                class="sales-spring-press relative !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+                :aria-label="t('sales.bag.title', '预订袋')"
+                @click="openPreorderBag"
+              >
+                <template #icon-left>
+                  <AppIcon name="shopping-bag" class="size-5" />
+                </template>
+                <template #default>
+                  <span
+                    v-if="bagTotalQty > 0"
+                    :key="`shell-bag-${bagPulse}`"
+                    class="sales-editorial-mono sales-num-pop absolute top-1 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
+                    style="background-color: var(--sales-gold-deep)"
+                  >
+                    {{ bagTotalQty > 99 ? '99+' : bagTotalQty }}
+                  </span>
+                </template>
+              </AppButton>
+
+              <AppButton
+                variant="ghost"
+                size="sm"
+                data-sales-notification-trigger="true"
+                aria-haspopup="dialog"
+                :aria-expanded="showNotifications ? 'true' : 'false'"
+                class="sales-spring-press relative !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+                :aria-label="t('notification.title')"
+                @click="toggleNotifications($event)"
+              >
+                <template #icon-left>
+                  <AppIcon name="bell" class="size-5" />
+                </template>
+                <template #default>
+                  <span
+                    v-if="notificationUnreadCount > 0"
+                    class="absolute top-2 right-2 size-2 rounded-full border border-(--bg-page)"
+                    style="background-color: var(--sales-gold)"
+                  />
+                </template>
+              </AppButton>
+
+              <AppButton
+                v-if="isSpacesRoot"
+                variant="primary"
+                size="sm"
+                class="sales-spring-press !min-h-11 !rounded-lg px-3.5 whitespace-nowrap"
+                @click="navigateSalesWithMotion(router, '/sales/create', 'forward')"
+              >
+                <template #icon-left>
+                  <AppIcon name="plus" class="size-4" />
+                </template>
+                {{ t('sales.catalog.newPreOrder', '建新单') }}
+              </AppButton>
             </div>
           </div>
+        </header>
 
-          <div class="flex items-center gap-1.5">
-            <AppButton
-              variant="ghost"
-              size="sm"
-              class="sales-spring-press relative min-h-11 min-w-11 !size-10 !rounded-full !p-0 text-(--text-main)"
-              :aria-label="t('sales.bag.title', '预订袋')"
-              @click="openPreorderBag"
-            >
-              <template #icon-left>
-                <AppIcon name="shopping-bag" class="size-5" />
-              </template>
-              <template #default>
-                <span
-                  v-if="bagTotalQty > 0"
-                  :key="`shell-bag-${bagPulse}`"
-                  class="sales-editorial-mono sales-num-pop absolute top-1 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
-                  style="background-color: var(--sales-gold-deep)"
-                >
-                  {{ bagTotalQty > 99 ? '99+' : bagTotalQty }}
-                </span>
-              </template>
-            </AppButton>
-
-            <AppButton
-              variant="ghost"
-              size="sm"
-              class="relative min-h-11 min-w-11 !size-10 !p-0 text-(--text-main)"
-              :aria-label="t('notification.title')"
-              @click="toggleNotifications"
-            >
-              <template #icon-left>
-                <AppIcon name="bell" class="size-5" />
-              </template>
-              <template #default>
-                <span
-                  v-if="notificationUnreadCount > 0"
-                  class="absolute top-2 right-2 size-2 rounded-full border border-(--bg-page)"
-                  style="background-color: var(--sales-gold)"
-                />
-              </template>
-            </AppButton>
-
-            <AppButton
-              v-if="isSpacesRoot"
-              variant="primary"
-              size="sm"
-              class="whitespace-nowrap"
-              @click="router.push('/sales/create')"
-            >
-              <template #icon-left>
-                <AppIcon name="plus" class="size-4" />
-              </template>
-              {{ t('sales.catalog.newPreOrder', '建新单') }}
-            </AppButton>
+        <!-- 全局共享通知下拉浮层 -->
+        <Transition name="sales-popover">
+          <div
+            v-if="showNotifications"
+            ref="notificationRef"
+            role="dialog"
+            :aria-label="t('notification.title')"
+            tabindex="-1"
+            class="fixed inset-x-4 top-[calc(4rem+env(safe-area-inset-top))] z-50 mx-auto max-w-md origin-top-right shadow-2xl focus:outline-none"
+          >
+            <SalesNotificationList
+              :close="closeNotifications"
+              :on-navigate="handleNotificationNavigate"
+            />
           </div>
-        </div>
-      </header>
+        </Transition>
 
-      <!-- 全局共享通知下拉浮层 -->
-      <Transition name="sales-popover">
-        <div
-          v-if="showNotifications"
-          ref="notificationRef"
-          class="fixed inset-x-4 top-16 z-50 mx-auto max-w-md shadow-2xl"
-        >
-          <SalesNotificationList
-            :close="() => (showNotifications = false)"
-            :on-navigate="handleNotificationNavigate"
-          />
-        </div>
-      </Transition>
+        <!-- 主内容区（保留共享 MobileSalesShell 契约，对列表页启用 keep-alive 以支持返回共享元素转场与滚动保活） -->
+        <AppErrorBoundary :reset-key="route.fullPath" @recover="handleBoundaryRecover">
+          <MobileSalesShell
+            :title="pageTitle"
+            :description="salesDescription"
+            :hide-header="true"
+            :flush="isFlushPage"
+            :top-flush="isEditorialMobilePage"
+            :bottom-space="shellBottomSpace"
+            :max-width="shellMaxWidth"
+          >
+            <router-view v-slot="{ Component }">
+              <keep-alive :include="['SalesCatalogView', 'SalesSearchView', 'SalesListView']">
+                <component :is="Component" />
+              </keep-alive>
+            </router-view>
+          </MobileSalesShell>
+        </AppErrorBoundary>
 
-      <!-- 主内容区（保留共享 MobileSalesShell 契约，对列表页启用 keep-alive 以支持返回共享元素转场与滚动保活） -->
-      <AppErrorBoundary :reset-key="route.fullPath" @recover="handleBoundaryRecover">
-        <MobileSalesShell
-          :title="pageTitle"
-          :description="salesDescription"
-          :hide-header="true"
-          :flush="isFlushPage"
-          :top-flush="isEditorialMobilePage"
-          :bottom-space="shellBottomSpace"
-          :max-width="isEditorialMobilePage ? 'lg' : 'xl'"
-        >
-          <router-view v-slot="{ Component }">
-            <keep-alive :include="['SalesCatalogView', 'SalesSearchView', 'SalesListView']">
-              <component :is="Component" />
-            </keep-alive>
-          </router-view>
-        </MobileSalesShell>
-      </AppErrorBoundary>
+        <!-- 底部 4 项简体中文磨砂暖白导航栏（主入口页面展示，沉浸详情、建单页与空间详情隐藏让位） -->
+        <SalesBottomNav v-if="showBottomNav" :items="bottomNavItems" />
 
-      <!-- 底部 4 项简体中文磨砂暖白导航栏（主入口页面展示，沉浸详情与建单页隐藏以让位吸底主操作栏） -->
-      <SalesBottomNav v-if="showBottomNav" :items="bottomNavItems" />
-
-      <!-- 全局预订袋抽屉（全站任意页一键查看与统一建单） -->
-      <SalesPreorderBagDrawer />
-    </div>
+        <!-- 全局预订袋抽屉（全站任意页一键查看与统一建单） -->
+        <SalesPreorderBagDrawer />
+      </div>
+    </Transition>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount, onUnmounted, computed, provide } from 'vue';
+import { ref, nextTick, onMounted, onBeforeUnmount, onUnmounted, computed, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { usePushNotification } from '@/composables/usePushNotification';
@@ -220,9 +231,8 @@ const isOrderDetailPage = computed(
 );
 const isStatsPage = computed(() => normalizedPath.value === '/sales/stats');
 const isSpacesRoot = computed(() => normalizedPath.value === '/sales/spaces');
-const isSpacesPage = computed(
-  () => isSpacesRoot.value || normalizedPath.value.startsWith('/sales/spaces/')
-);
+const isSpaceDetailPage = computed(() => normalizedPath.value.startsWith('/sales/spaces/'));
+const isSpacesPage = computed(() => isSpacesRoot.value || isSpaceDetailPage.value);
 
 // 主选品、搜索、详情、建单、预订单列表均有专属 Editorial 页眉
 const showShellHeader = computed(
@@ -234,7 +244,8 @@ const showShellHeader = computed(
     !isOrdersListPage.value
 );
 
-const isFlushPage = computed(() => isProductDetailPage.value);
+// 仅空间详情页全出血移除外层左右/顶部边距（避免 SpaceProductDetail 双倍留白）；商品详情页通过 topFlush 移除顶距并保留安全左右距
+const isFlushPage = computed(() => isSpaceDetailPage.value);
 const isEditorialMobilePage = computed(
   () =>
     isCatalogPage.value ||
@@ -243,13 +254,22 @@ const isEditorialMobilePage = computed(
     isCreatePage.value ||
     isOrdersListPage.value
 );
-const { isScrolled: shellScrolled } = useSalesScrollChrome({ stuckThreshold: 8 });
+const shellMaxWidth = computed(() => (isSpaceDetailPage.value ? 'xl' : 'lg'));
+const shellHeaderWidthClass = computed(() =>
+  isSpaceDetailPage.value ? 'max-w-screen-xl' : 'max-w-3xl'
+);
+const { isScrolled: shellScrolled } = useSalesScrollChrome({
+  stuckThreshold: 8,
+  enabled: showShellHeader,
+});
 
+// 沉浸详情、建单页与空间详情隐藏底部导航，让位页面专属吸底操作栏
 const showBottomNav = computed(
-  () => !isProductDetailPage.value && !isCreatePage.value
+  () => !isProductDetailPage.value && !isCreatePage.value && !isSpaceDetailPage.value
 );
 const shellBottomSpace = computed(() => {
   if (isProductDetailPage.value || isCreatePage.value) return 'action';
+  if (isSpaceDetailPage.value) return 'none';
   return showBottomNav.value ? 'nav' : 'none';
 });
 
@@ -356,22 +376,74 @@ let authRequestId = 0;
 // Notifications Logic
 const showNotifications = ref(false);
 const notificationRef = ref(null);
-onClickOutside(notificationRef, () => (showNotifications.value = false));
+let lastNotificationTrigger = null;
+
+const restoreNotificationFocus = () => {
+  const trigger = lastNotificationTrigger;
+  lastNotificationTrigger = null;
+  if (trigger && typeof trigger.focus === 'function' && trigger.isConnected) {
+    try {
+      trigger.focus({ preventScroll: true });
+    } catch {
+      trigger.focus();
+    }
+  }
+};
+
+const closeNotifications = ({ restoreFocus = true } = {}) => {
+  if (!showNotifications.value) return;
+  showNotifications.value = false;
+  if (restoreFocus) {
+    nextTick(restoreNotificationFocus);
+  } else {
+    lastNotificationTrigger = null;
+  }
+};
+
+const isNotificationTriggerTarget = (target) => {
+  if (!target || typeof target.closest !== 'function') return false;
+  if (target.closest('[data-sales-notification-trigger]')) return true;
+  const btn = target.closest('button');
+  return Boolean(btn && btn.getAttribute('aria-label') === t('notification.title'));
+};
+
+onClickOutside(
+  notificationRef,
+  (event) => {
+    if (isNotificationTriggerTarget(event?.target)) return;
+    closeNotifications({ restoreFocus: false });
+  },
+  { ignore: ['[data-sales-notification-trigger]'] }
+);
 
 const handleNotificationsKeydown = (e) => {
   if (e.key !== 'Escape' || !showNotifications.value) return;
   e.preventDefault();
-  showNotifications.value = false;
+  closeNotifications({ restoreFocus: true });
 };
 onMounted(() => document.addEventListener('keydown', handleNotificationsKeydown));
 onBeforeUnmount(() => document.removeEventListener('keydown', handleNotificationsKeydown));
 
-const toggleNotifications = () => {
-  showNotifications.value = !showNotifications.value;
+const toggleNotifications = (event) => {
+  if (showNotifications.value) {
+    closeNotifications({ restoreFocus: true });
+    return;
+  }
+  const trigger =
+    event?.currentTarget instanceof HTMLElement
+      ? event.currentTarget
+      : document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+  lastNotificationTrigger = trigger;
+  showNotifications.value = true;
+  nextTick(() => {
+    notificationRef.value?.focus?.({ preventScroll: true });
+  });
 };
 
 const handleNotificationNavigate = async (orderId) => {
-  showNotifications.value = false;
+  closeNotifications({ restoreFocus: false });
   navigateSalesWithMotion(router, `/sales/orders/${orderId}`, 'forward');
 };
 

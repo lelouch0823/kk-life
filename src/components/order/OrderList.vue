@@ -19,9 +19,31 @@
     <AsyncStatePanel
       v-else-if="!loading && !error && orders.length === 0"
       state="empty"
-      :title="t('order.portal.emptyOrders')"
-      :description="t('order.portal.emptyHint')"
-    />
+      :title="
+        filtered
+          ? t('sales.orders.filteredEmptyTitle', '当前筛选下暂无预订单')
+          : t('order.portal.emptyOrders')
+      "
+      :description="
+        filtered
+          ? t('sales.catalog.emptyDesc', '可尝试调整筛选条件或清空关键词后重新查找')
+          : t('order.portal.emptyHint')
+      "
+    >
+      <template v-if="filtered" #actions>
+        <div class="mt-2">
+          <AppButton
+            variant="surface"
+            size="md"
+            class="sales-spring-press !min-h-11 !rounded-lg px-4"
+            data-testid="order-list-clear-filter"
+            @click="$emit('clear-filter')"
+          >
+            {{ t('sales.orders.clearFilterShowAll', '清除筛选查看全部') }}
+          </AppButton>
+        </div>
+      </template>
+    </AsyncStatePanel>
 
     <!-- 虚拟滚动容器 -->
     <div
@@ -37,7 +59,7 @@
         <div
           v-for="order in visibleItems"
           :key="order.id"
-          class="order-item group relative cursor-pointer overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card) p-3 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-md active:scale-[0.98]"
+          class="order-item sales-card-surface group flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card) p-3 focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
           :style="{ height: `${ITEM_HEIGHT - 12}px` }"
           role="button"
           tabindex="0"
@@ -46,20 +68,39 @@
           @keydown.enter.prevent="$emit('view', order)"
           @keydown.space.prevent="$emit('view', order)"
         >
-          <!-- 状态 Badge (右上角) -->
-          <div class="absolute top-3 right-3 z-10">
+          <!-- 顶部独立状态行：单号与状态徽章分列两侧，彻底消除 390px 移动端徽章遮字 -->
+          <div class="flex items-center justify-between gap-2 border-b border-(--border-subtle) pb-2">
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span
+                class="sales-editorial-mono truncate text-xs tracking-wide text-(--text-secondary)"
+                :title="order.orderNo"
+              >
+                {{ order.orderNo }}
+              </span>
+              <!-- New Update Red Dot -->
+              <div v-if="order.hasNewFeedback" class="relative flex size-2 shrink-0">
+                <span
+                  class="bg-danger absolute inline-flex size-full rounded-full opacity-75 motion-safe:animate-ping"
+                />
+                <span class="bg-danger relative inline-flex size-2 rounded-full" />
+              </div>
+            </div>
+
             <OrderListStatusStack
-              :status="order.status"
-              :procurement-status="resolveOrderProgressStatus(order)"
-              :delivery-status="resolveOrderDeliveryStatus(order)"
+              class="shrink-0 !flex-row flex-wrap !items-center justify-end gap-1"
+              :status="normalizeOrderStatusForDisplay(order.status)"
+              :procurement-status="resolveSafeProgressStatus(order)"
+              :delivery-status="resolveSafeDeliveryStatus(order)"
               mode="list"
             />
           </div>
 
-          <div class="flex h-full gap-3">
+          <!-- 主内容行：主图 + 商品标题/预订摘要/底栏信息 -->
+          <div class="mt-2.5 flex min-h-0 flex-1 items-center gap-3">
             <!-- 主图 -->
             <div
-              class="size-20 shrink-0 overflow-hidden rounded-lg bg-(--bg-muted) ring-1 ring-(--border-color)/10"
+              class="size-[74px] shrink-0 overflow-hidden rounded-lg ring-1 ring-(--border-color)/20 sm:size-20"
+              style="background-color: var(--sales-photo-bg, var(--bg-muted))"
             >
               <AppImage
                 v-if="order.mainImage"
@@ -67,33 +108,18 @@
                 :alt="order.name || order.orderNo"
                 :blurhash="order.mainImageBlurhash"
                 fit="cover"
-                class="order-list-image size-full transition-transform duration-500 group-hover:scale-110"
+                class="order-list-image size-full transition-transform duration-300 group-hover:scale-105"
                 rounded="none"
               />
               <div v-else class="flex size-full items-center justify-center">
-                <AppIcon name="photo" class="size-8 text-(--text-muted)" />
+                <AppIcon name="photo" class="size-7 text-(--text-muted) opacity-55" />
               </div>
             </div>
 
             <!-- 信息 -->
-            <div class="flex min-w-0 flex-1 flex-col justify-between py-0.5">
-              <div class="flex items-center gap-2">
-                <span
-                  class="truncate font-mono text-xs tracking-wide text-(--text-secondary)"
-                  :title="order.orderNo"
-                  >{{ order.orderNo }}</span
-                >
-                <!-- New Update Red Dot -->
-                <div v-if="order.hasNewFeedback" class="relative flex size-2 shrink-0">
-                  <span
-                    class="bg-danger absolute inline-flex size-full animate-ping rounded-full opacity-75"
-                  ></span>
-                  <span class="bg-danger relative inline-flex size-2 rounded-full"></span>
-                </div>
-              </div>
-              <!-- 预留右侧 Badge 空间，防止文字重叠 -->
+            <div class="flex min-w-0 flex-1 flex-col justify-between self-stretch py-0.5">
               <h4
-                class="text-primary mt-0.5 truncate pr-16 text-sm leading-tight font-bold"
+                class="truncate text-sm leading-snug font-semibold text-(--text-main)"
                 :title="order.productName || t('order.form.productName')"
               >
                 {{ order.productName || t('order.form.productName') }}
@@ -116,24 +142,26 @@
                 </span>
               </div>
 
-              <div class="mt-1 flex items-end justify-between">
+              <div class="mt-1.5 flex items-center justify-between gap-2">
                 <div
                   class="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-(--text-secondary)"
                 >
-                  <AppIcon name="user" class="size-3.5 shrink-0 opacity-70" />
-                  <span
-                    class="min-w-0 flex-1 truncate"
-                    :title="order.customer?.name || t('common.unknown')"
-                    >{{ order.customer?.name || t('common.unknown') }}</span
-                  >
-                  <span class="shrink-0 text-(--border-color)">|</span>
-                  <span class="shrink-0">{{ formatRelativeTime(order.createdAt, t) }}</span>
+                  <template v-if="hasCustomerName(order)">
+                    <AppIcon name="user" class="size-3.5 shrink-0 opacity-70" />
+                    <span class="min-w-0 truncate" :title="order.customer.name">
+                      {{ order.customer.name }}
+                    </span>
+                    <span class="shrink-0 text-(--border-color)">|</span>
+                  </template>
+                  <span class="sales-editorial-mono shrink-0 text-[11px] text-(--text-muted)">
+                    {{ formatRelativeTime(order.createdAt, t) }}
+                  </span>
                 </div>
 
                 <!-- 箭头 -->
                 <AppIcon
-                  name="chevron-down"
-                  class="size-4 shrink-0 -rotate-90 text-(--text-muted) opacity-50 transition-transform group-hover:translate-x-1 group-hover:opacity-100"
+                  name="chevron-right"
+                  class="size-4 shrink-0 text-(--text-muted) opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100"
                 />
               </div>
             </div>
@@ -159,18 +187,21 @@
 </template>
 
 <script setup>
-import { ref, computed, toRef, onMounted, onUnmounted } from 'vue';
+import { ref, computed, toRef, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { formatRelativeTime } from '@/utils/formatters';
 import { resolveOrderDeliveryStatus, resolveOrderProgressStatus } from '@/utils/order-display';
+import { PROCUREMENT_STATUS_OPTIONS } from '@/utils/procurement-status';
 import OrderListStatusStack from '@/components/order/OrderListStatusStack.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import AppButton from '@/components/ui/AppButton.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 
-// 常量：每个订单项的高度 (包含 margin)
-// Card Height (134px) + Margin Bottom (12px) = 146px（容纳多款商品摘要与预订/现货标签，不裁切）
-const ITEM_HEIGHT = 146;
+// 常量：每个订单项的高度 (包含 12px 间距)
+// 顶部状态行 + 80px 缩略图内容区 + 内边距 = 152px，+ 12px margin = 164px
+const ITEM_HEIGHT = 164;
 const BUFFER_SIZE = 5; // 上下各多渲染 5 个项目
 
 const props = defineProps({
@@ -179,11 +210,44 @@ const props = defineProps({
   isPulling: Boolean,
   loadingMore: Boolean,
   error: { type: String, default: '' },
+  filtered: { type: Boolean, default: false },
 });
 
-defineEmits(['refresh', 'view']);
+defineEmits(['refresh', 'view', 'clear-filter']);
 
 const { t } = useI18n();
+
+const hasCustomerName = (order) => Boolean(String(order?.customer?.name || '').trim());
+
+const normalizeOrderStatusForDisplay = (status) => {
+  const raw = String(status || '')
+    .trim()
+    .toLowerCase();
+  if (raw === 'completed') return 'fulfilled';
+  return raw || 'pending';
+};
+
+const VALID_DELIVERY_STATUSES = new Set([
+  'not_shipped',
+  'in_transit',
+  'delivered',
+  'partially_returned',
+  'returned',
+]);
+
+const resolveSafeProgressStatus = (order) => {
+  const raw = String(resolveOrderProgressStatus(order) || '')
+    .trim()
+    .toLowerCase();
+  return PROCUREMENT_STATUS_OPTIONS.includes(raw) ? raw : 'none';
+};
+
+const resolveSafeDeliveryStatus = (order) => {
+  const raw = String(resolveOrderDeliveryStatus(order) || '')
+    .trim()
+    .toLowerCase();
+  return VALID_DELIVERY_STATUSES.has(raw) ? raw : 'not_shipped';
+};
 
 const formatOrderPreorderBadge = (order) => {
   const lineCount = Number(order?.lineCount || 1);
@@ -271,35 +335,35 @@ const handleResize = () => {
   containerHeight.value = window.innerHeight;
 };
 
-onMounted(() => {
+let listenersAttached = false;
+const attachListeners = () => {
+  if (listenersAttached) return;
+  listenersAttached = true;
   handleResize();
   handleScroll();
   window.addEventListener('scroll', handleScroll, { passive: true });
   window.addEventListener('resize', handleResize);
-});
+};
 
-onUnmounted(() => {
+const detachListeners = () => {
+  if (!listenersAttached) return;
+  listenersAttached = false;
   window.removeEventListener('scroll', handleScroll);
   window.removeEventListener('resize', handleResize);
-});
+};
+
+onMounted(attachListeners);
+onActivated(attachListeners);
+onDeactivated(detachListeners);
+onUnmounted(detachListeners);
 </script>
 
 <style scoped>
-.order-list {
-  /* 确保列表占据合适的空间 */
-}
-
-.virtual-scroll-container {
-  /* 容器必须有相对定位以支持绝对定位的内容 */
-}
-
 .virtual-scroll-content {
-  /* 内容区域使用 transform 进行偏移，性能更好 */
   will-change: transform;
 }
 
 .order-item {
-  /* 固定高度确保虚拟滚动计算正确 */
   box-sizing: border-box;
 }
 </style>

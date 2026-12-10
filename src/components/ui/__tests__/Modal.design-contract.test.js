@@ -139,4 +139,35 @@ describe('Modal design contract', () => {
 
     wrapper.unmount();
   });
+
+  it('supports bottom-sheet placement, themeClass passthrough, and >=44px close button', () => {
+    const wrapper = mount(Modal, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        title: 'Filter Sheet',
+        placement: 'bottom-sheet',
+        themeClass: 'sales-editorial-theme',
+      },
+      slots: {
+        default: '<div>Filters</div>',
+      },
+      global: {
+        stubs: { Teleport: { template: '<div><slot /></div>' } },
+      },
+    });
+
+    const backdrop = wrapper.get('.fixed');
+    expect(backdrop.classes()).toContain('sales-editorial-theme');
+    expect(backdrop.classes()).toContain('items-end');
+
+    const surface = wrapper.get('[data-modal-placement="bottom-sheet"]');
+    expect(surface.exists()).toBe(true);
+
+    const closeButton = wrapper.get('button');
+    expect(closeButton.classes()).toContain('min-h-11');
+    expect(closeButton.classes()).toContain('min-w-11');
+
+    wrapper.unmount();
+  });
 });

@@ -1,6 +1,10 @@
 import { nextTick, ref } from 'vue';
 import type { RouteLocationRaw, Router } from 'vue-router';
 import type { SalesProduct } from '@/composables/useSalesProducts';
+import {
+  registerGalleryTransitionPreemptor,
+  resetGallerySharedTransitionState,
+} from '@/composables/useGallerySharedTransition';
 
 export type SalesTransitionType =
   | 'hero-forward'
@@ -15,6 +19,7 @@ interface ViewTransitionLike {
   finished?: Promise<void>;
   ready?: Promise<void>;
   updateCallbackDone?: Promise<void>;
+  skipTransition?: () => void;
 }
 
 interface StartViewTransitionOptions {
@@ -34,6 +39,40 @@ const savedSourceScrollY = ref<number | null>(null);
 const isTransitioning = ref<boolean>(false);
 
 let transitionEpoch = 0;
+let activeViewTransition: ViewTransitionLike | null = null;
+
+function setDocumentSalesTransitionAttr(type: SalesTransitionType | null): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  if (type) {
+    document.documentElement.setAttribute('data-sales-transition', type);
+  } else {
+    document.documentElement.removeAttribute('data-sales-transition');
+  }
+}
+
+function skipActiveNativeTransition(): void {
+  const current = activeViewTransition;
+  activeViewTransition = null;
+  if (!current || typeof current.skipTransition !== 'function') return;
+  try {
+    current.skipTransition();
+  } catch {
+    /* 已结束转场安全忽略 */
+  }
+}
+
+/**
+ * 取消进行中的销售端路由转场（例如画廊灯箱抢占时，防止 sales-product-hero 与 gallery-shared-image 嵌套冲突）
+ */
+export function cancelActiveSalesTransition(): void {
+  transitionEpoch += 1;
+  skipActiveNativeTransition();
+  activeHeroProductId.value = null;
+  isTransitioning.value = false;
+  setDocumentSalesTransitionAttr(null);
+}
+
+registerGalleryTransitionPreemptor(cancelActiveSalesTransition);
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -49,6 +88,16 @@ export function canRunSalesViewTransition(): boolean {
     .startViewTransition === 'function';
 }
 
+function hasInAppHistoryBack(): boolean {
+  if (typeof window === 'undefined' || !window.history) return false;
+  const state = window.history.state;
+  // Vue Router 4 始终在 history.state 写入 back 字段（站外直达时为 null，避免 router.back() 跳出站外）
+  if (state && typeof state === 'object' && 'back' in state) {
+    return Boolean((state as { back?: unknown }).back);
+  }
+  return window.history.length > 1;
+}
+
 function invokeNativeViewTransition(
   update: () => void | Promise<void>,
   type: SalesTransitionType
@@ -61,7 +110,7 @@ function invokeNativeViewTransition(
       types: [type],
     });
   } catch {
-    // 兼容仅支持函数入参的 View Transitions 版本（Chrome 111–124 / Safari 18.0–18.1）
+    // 兼容仅支持函数入参的 View Transitions 版本（Chrome 111–124 / Safari 18.0–18.1），配合 data-sales-transition 生效
     return doc.startViewTransition(update);
   }
 }
@@ -141,33 +190,52 @@ export async function runSalesViewTransition(
     return;
   }
 
+  resetGallerySharedTransitionState();
+  skipActiveNativeTransition();
+
   const epoch = ++transitionEpoch;
   isTransitioning.value = true;
-
-  if (heroProductId) {
-    activeHeroProductId.value = heroProductId;
-    // 确保旧快照捕获前，发起转场的源元素已挂上唯一 view-transition-name
-    await nextTick();
-  }
-
-  const transition = invokeNativeViewTransition(async () => {
-    await updateFn();
-    await nextTick();
-    if (waitForHeroImage) {
-      await waitForHeroImageDecode();
-    }
-  }, type);
+  setDocumentSalesTransitionAttr(type);
 
   const cleanup = () => {
     if (epoch !== transitionEpoch) return;
+    activeViewTransition = null;
     activeHeroProductId.value = null;
     isTransitioning.value = false;
+    setDocumentSalesTransitionAttr(null);
     routeAccessibilityFocus(focusSelector);
   };
 
-  if (transition?.finished && typeof transition.finished.finally === 'function') {
-    await transition.finished.catch(() => {}).finally(cleanup);
-  } else {
+  let updateExecuted = false;
+  try {
+    if (heroProductId) {
+      activeHeroProductId.value = heroProductId;
+      // 确保旧快照捕获前，发起转场的源元素已挂上唯一 view-transition-name
+      await nextTick();
+      if (epoch !== transitionEpoch) return;
+    }
+
+    const transition = invokeNativeViewTransition(async () => {
+      if (epoch !== transitionEpoch) return;
+      updateExecuted = true;
+      await updateFn();
+      await nextTick();
+      if (waitForHeroImage) {
+        await waitForHeroImageDecode();
+      }
+    }, type);
+
+    activeViewTransition = transition;
+
+    if (transition?.finished && typeof transition.finished.catch === 'function') {
+      await transition.finished.catch(() => {});
+    }
+  } catch {
+    if (!updateExecuted && epoch === transitionEpoch) {
+      await updateFn();
+      await nextTick();
+    }
+  } finally {
     cleanup();
   }
 }
@@ -179,7 +247,8 @@ export async function runSalesViewTransition(
 export function navigateToProductDetail(
   router: Router,
   product: SalesProduct,
-  sourcePath?: string
+  sourcePath?: string,
+  extraQuery?: Record<string, string | undefined>
 ): Promise<void> | void {
   if (!product?.id) return;
 
@@ -191,10 +260,31 @@ export function navigateToProductDetail(
     savedSourceScrollY.value = window.scrollY;
   }
 
-  const target: RouteLocationRaw = {
-    name: 'SalesProductDetail',
-    params: { id: product.id },
-  };
+  const matchedCode =
+    extraQuery?.matchedCode ||
+    (product?.matchedUpstreamCode?.code ? String(product.matchedUpstreamCode.code) : undefined);
+
+  const queryPayload: Record<string, string> = {};
+  if (matchedCode) {
+    queryPayload.matchedCode = matchedCode;
+  }
+  if (extraQuery) {
+    for (const [k, v] of Object.entries(extraQuery)) {
+      if (v) queryPayload[k] = v;
+    }
+  }
+
+  const target: RouteLocationRaw =
+    Object.keys(queryPayload).length > 0
+      ? {
+          name: 'SalesProductDetail',
+          params: { id: product.id },
+          query: queryPayload,
+        }
+      : {
+          name: 'SalesProductDetail',
+          params: { id: product.id },
+        };
 
   // 不支持 View Transitions 或用户关闭动态效果时同步直推，保持零开销与单测兼容
   if (!canRunSalesViewTransition()) {
@@ -224,7 +314,7 @@ export function navigateBackFromProductDetail(
   productId: string | null | undefined,
   fallbackPath = '/sales'
 ): Promise<void> | void {
-  const canHistoryBack = typeof window !== 'undefined' && window.history.length > 1;
+  const canHistoryBack = hasInAppHistoryBack();
   const preferredPath = lastProductSourcePath.value || fallbackPath;
   const restoreY = savedSourceScrollY.value;
 
@@ -290,11 +380,10 @@ export function getSeedProduct(productId: string): SalesProduct | null {
 }
 
 export function clearSalesTransitionState(): void {
-  activeHeroProductId.value = null;
+  cancelActiveSalesTransition();
   seedProduct.value = null;
   lastProductSourcePath.value = null;
   savedSourceScrollY.value = null;
-  isTransitioning.value = false;
 }
 
 export function useSalesTransition() {
@@ -303,6 +392,7 @@ export function useSalesTransition() {
     seedProduct,
     isTransitioning,
     getSeedProduct,
+    cancelActiveSalesTransition,
     navigateToProductDetail,
     navigateBackFromProductDetail,
     navigateSalesWithMotion,

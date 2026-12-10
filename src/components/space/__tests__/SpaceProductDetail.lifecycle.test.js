@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { DOMWrapper, mount } from '@vue/test-utils';
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
+import { resetGallerySharedTransitionState } from '@/composables/useGallerySharedTransition';
 import SpaceProductDetail from '../SpaceProductDetail.vue';
 
 vi.mock('@/composables/useI18n', () => ({
@@ -19,6 +20,8 @@ vi.mock('@/composables/useBatchDownload', () => ({
 
 describe('SpaceProductDetail lifecycle', () => {
   afterEach(() => {
+    resetGallerySharedTransitionState();
+    delete document.startViewTransition;
     vi.restoreAllMocks();
     document.body.innerHTML = '';
   });
@@ -215,6 +218,51 @@ describe('SpaceProductDetail lifecycle', () => {
       }),
     });
     expect(body.find('[role="dialog"]').exists()).toBe(false);
+
+    wrapper.unmount();
+  });
+
+  it('triggers shared-element view transition when opening and closing space product gallery', async () => {
+    const calls = [];
+    document.startViewTransition = vi.fn((optionsOrCb) => {
+      const update = typeof optionsOrCb === 'function' ? optionsOrCb : optionsOrCb.update;
+      const types = typeof optionsOrCb === 'function' ? [] : optionsOrCb.types || [];
+      calls.push({
+        types,
+        attr: document.documentElement.getAttribute('data-gallery-transition'),
+      });
+      const updateDone = Promise.resolve(update());
+      return { updateCallbackDone: updateDone, finished: updateDone };
+    });
+
+    const wrapper = mount(SpaceProductDetail, {
+      attachTo: document.body,
+      props: {
+        space: createSpace({
+          name: '共享转场空间',
+          images: ['space-a.jpg', 'space-b.jpg'],
+        }),
+      },
+      global: {
+        stubs: {
+          AppIcon: true,
+        },
+      },
+    });
+    const body = new DOMWrapper(document.body);
+
+    await wrapper.get('[data-testid="space-product-image-trigger"]').trigger('click');
+    await flushPromises();
+
+    expect(calls[0]).toEqual({ types: ['gallery-open'], attr: 'open' });
+    expect(body.find('[role="dialog"]').exists()).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushPromises();
+
+    expect(calls.some((c) => c.types.includes('gallery-close'))).toBe(true);
+    expect(body.find('[role="dialog"]').exists()).toBe(false);
+    expect(document.documentElement.getAttribute('data-gallery-transition')).toBeNull();
 
     wrapper.unmount();
   });

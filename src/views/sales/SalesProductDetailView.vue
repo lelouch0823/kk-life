@@ -1,6 +1,6 @@
 <template>
   <div class="pb-4">
-    <!-- Fixed Scroll-Aware Top Navigation Bar (始终固定，不随页面滚走；滚过主图后平滑浮现商品标题与 SKU) -->
+    <!-- Fixed Scroll-Aware Top Navigation Bar (始终固定；滚过主图后平滑浮现商品标题与 SKU) -->
     <header
       class="fixed inset-x-0 top-0 z-40 pt-[env(safe-area-inset-top)] transition-all duration-200"
       :class="
@@ -19,11 +19,11 @@
           variant="surface"
           size="sm"
           :aria-label="t('common.back')"
-          class="sales-spring-press min-h-11 min-w-11 !size-10 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
+          class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
           :class="
             heroCollapsed || !product
               ? '!border-transparent !bg-transparent hover:!bg-(--bg-hover)'
-              : '!border-(--border-color)/80'
+              : '!border-(--border-hover) shadow-sm'
           "
           :style="
             heroCollapsed || !product ? undefined : { backgroundColor: 'var(--sales-frosted-pill)' }
@@ -41,8 +41,11 @@
           :class="heroCollapsed ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-1 opacity-0'"
         >
           <p class="truncate text-sm font-medium text-(--text-main)">{{ product.name }}</p>
-          <p v-if="activeSku" class="sales-editorial-mono truncate text-[11px] text-(--text-muted)">
-            {{ activeSku }}
+          <p
+            v-if="collapsedSubline"
+            class="sales-editorial-mono truncate text-[11px] text-(--text-muted)"
+          >
+            {{ collapsedSubline }}
           </p>
         </div>
 
@@ -51,11 +54,11 @@
             variant="surface"
             size="sm"
             :aria-label="t('sales.bag.title', '预订袋')"
-            class="sales-spring-press relative min-h-11 min-w-11 !size-10 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
+            class="sales-spring-press relative !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
             :class="
               heroCollapsed || !product
                 ? '!border-transparent !bg-transparent hover:!bg-(--bg-hover)'
-                : '!border-(--border-color)/80'
+                : '!border-(--border-hover) shadow-sm'
             "
             :style="
               heroCollapsed || !product
@@ -71,7 +74,7 @@
               <span
                 v-if="bagTotalQty > 0"
                 :key="`detail-bag-${bagPulse}`"
-                class="sales-editorial-mono sales-num-pop absolute top-0.5 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
+                class="sales-editorial-mono sales-num-pop absolute top-1 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
                 style="background-color: var(--sales-gold-deep)"
               >
                 {{ bagTotalQty > 99 ? '99+' : bagTotalQty }}
@@ -83,11 +86,11 @@
             variant="surface"
             size="sm"
             :aria-label="t('salesSpaces.title')"
-            class="sales-spring-press min-h-11 min-w-11 !size-10 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
+            class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
             :class="
               heroCollapsed || !product
                 ? '!border-transparent !bg-transparent hover:!bg-(--bg-hover)'
-                : '!border-(--border-color)/80'
+                : '!border-(--border-hover) shadow-sm'
             "
             :style="
               heroCollapsed || !product
@@ -108,31 +111,32 @@
         v-if="hydratingVariants"
         class="sales-refetch-track absolute right-0 bottom-0 left-0 h-[2px] overflow-hidden"
         role="progressbar"
-        aria-label="Loading variants"
+        :aria-label="t('sales.detail.loadingVariants', '加载商品规格中')"
       >
         <div class="sales-refetch-indicator h-full w-2/5 rounded-full" />
       </div>
     </header>
 
-    <!-- Loading State -->
-    <div v-if="loading" class="space-y-4 pt-16 pb-4">
-      <div class="aspect-[3/4] w-full animate-pulse rounded-lg bg-(--bg-muted)" />
+    <!-- Loading State (含安全区顶距，防刘海屏与 fixed header 重叠) -->
+    <div v-if="loading" class="space-y-4 pt-[calc(4rem+env(safe-area-inset-top))] pb-4">
+      <div class="sales-skeleton-shimmer aspect-[3/4] w-full rounded-lg sm:mx-auto sm:max-w-[440px]" />
       <div class="space-y-2.5 px-1">
-        <div class="h-3 w-28 animate-pulse rounded bg-(--bg-muted)" />
-        <div class="h-6 w-3/4 animate-pulse rounded bg-(--bg-muted)" />
-        <div class="h-4 w-1/2 animate-pulse rounded bg-(--bg-muted)" />
+        <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
+        <div class="sales-skeleton-shimmer h-6 w-3/4 rounded" />
+        <div class="sales-skeleton-shimmer h-7 w-32 rounded" />
+        <div class="sales-skeleton-shimmer h-4 w-1/2 rounded" />
       </div>
     </div>
 
-    <!-- Error State -->
-    <div v-else-if="error" class="pt-20 pb-12">
+    <!-- Error State (含安全区顶距) -->
+    <div v-else-if="error" class="pt-[calc(5rem+env(safe-area-inset-top))] pb-12">
       <AsyncStatePanel state="error" :description="error" @retry="fetchDetail" />
     </div>
 
     <!-- Product Detail Content (Screen 04) -->
     <div v-else-if="product" class="space-y-5">
-      <!-- 1. Full-Bleed Editorial Photo Gallery (Shared Component + Fullscreen Gallery Mode + Shared Element Morph) -->
-      <div class="-mx-4 sm:mx-0">
+      <!-- 1. Editorial Photo Gallery (移动端 full-bleed 3:4；桌面端限宽居中避免主图过高挤出首屏) -->
+      <div ref="heroGalleryWrapRef" class="-mx-4 sm:mx-auto sm:max-w-[440px] sm:pt-16">
         <ProductImageGallery
           v-model="activeImageIndex"
           :images="galleryImages"
@@ -163,6 +167,28 @@
         >
           {{ product.name }}
         </h1>
+
+        <!-- Editorial Retail Price Anchor (仅展示公开零售标价，绝不暴露进价/成本价) -->
+        <div
+          v-if="formattedRetailPrice"
+          :key="`price-${selectedVariant?.id || 'seed'}-${activeRetailPrice}`"
+          data-testid="sales-detail-price"
+          class="sales-num-pop flex items-baseline gap-0.5 pt-0.5 text-(--text-main)"
+        >
+          <span class="sales-editorial-mono text-base font-medium text-(--text-secondary)">
+            {{ formattedRetailPrice.symbol }}
+          </span>
+          <span class="sales-editorial-mono text-[28px] leading-none font-semibold tracking-[-0.02em] sm:text-[30px]">
+            {{ formattedRetailPrice.int }}
+          </span>
+          <span
+            v-if="formattedRetailPrice.dec"
+            class="sales-editorial-mono text-base font-medium text-(--text-secondary)"
+          >
+            .{{ formattedRetailPrice.dec }}
+          </span>
+        </div>
+
         <p class="sales-editorial-mono text-xs text-(--text-secondary)">
           <span v-if="product.spu">SPU: {{ product.spu }}</span>
           <span v-if="product.spu && activeSku"> · </span>
@@ -201,15 +227,21 @@
         </div>
       </section>
 
+      <!-- 2.5 Upstream System & Supplier Lookup Codes Card（默认 1 组 + 更多折叠 + 逐个单独复制） -->
+      <SalesUpstreamCodesCard
+        :codes="activeUpstreamCodes"
+        :matched-code="matchedCodeFromRoute"
+      />
+
       <!-- 3. Multi-Dimension Variant Selector Card -->
       <section
         v-if="hydratingVariants && dimensionRows.length === 0 && allVariants.length === 0"
         class="sales-detail-stagger space-y-3 rounded-lg border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
         style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
       >
-        <div class="h-3.5 w-24 animate-pulse rounded bg-(--bg-muted)" />
-        <div class="grid grid-cols-3 gap-2.5">
-          <div v-for="n in 3" :key="n" class="h-14 animate-pulse rounded-lg bg-(--bg-muted)" />
+        <div class="sales-skeleton-shimmer h-3.5 w-24 rounded" />
+        <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          <div v-for="n in 4" :key="n" class="sales-skeleton-shimmer h-15 rounded-lg" />
         </div>
       </section>
 
@@ -232,13 +264,14 @@
             </h2>
             <span
               v-if="!dim.isColor"
+              aria-hidden="true"
               class="sales-editorial-mono text-[10px] tracking-[0.1em] text-(--text-muted) uppercase"
             >
               LIVE INVENTORY
             </span>
           </div>
 
-          <!-- Color Dimension Pills with Swatch Dot (全量在售规格可选，包含无现货待预订规格) -->
+          <!-- Color Dimension Pills with Swatch Dot (>=44px 触控热区，全量在售规格可选) -->
           <div v-if="dim.isColor" class="flex flex-wrap gap-2">
             <AppButton
               v-for="opt in dim.options"
@@ -246,7 +279,7 @@
               variant="surface"
               size="sm"
               :aria-pressed="selectedOptions[dim.key] === opt.value"
-              class="sales-spring-press !h-10 !rounded-full px-3.5"
+              class="sales-spring-press !h-auto !min-h-11 !rounded-full px-3.5 py-2"
               :class="
                 selectedOptions[dim.key] === opt.value
                   ? '!border-(--color-primary) !bg-(--bg-muted) !font-semibold !text-(--text-main)'
@@ -267,15 +300,15 @@
             </AppButton>
           </div>
 
-          <!-- Size / Spec Matrix with Per-Variant Live Stock (无现货规格支持选中并预订) -->
-          <div v-else class="grid grid-cols-3 gap-2.5">
+          <!-- Size / Spec Matrix (移动端 2 列防挤压，内部显式垂直堆叠杜绝文案粘连) -->
+          <div v-else class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             <AppButton
               v-for="opt in dim.options"
               :key="opt.value"
               variant="surface"
               size="md"
               :aria-pressed="selectedOptions[dim.key] === opt.value"
-              class="sales-spring-press !h-auto !min-h-14 !flex-col !items-start !justify-center !gap-0.5 !rounded-lg !px-3 !py-2.5 text-left"
+              class="sales-variant-btn sales-spring-press !h-auto !min-h-15 !w-full !rounded-lg !px-3 !py-2.5 text-left"
               :class="
                 selectedOptions[dim.key] === opt.value
                   ? '!border-(--color-primary) !bg-(--color-primary) !text-(--text-inverse)'
@@ -285,26 +318,28 @@
               "
               @click="selectDimensionValue(dim.key, opt.value)"
             >
-              <span class="w-full truncate text-xs font-medium">
-                {{ opt.value }}
-              </span>
-              <span
-                class="sales-editorial-mono text-[11px]"
-                :class="
-                  selectedOptions[dim.key] === opt.value
-                    ? 'text-(--text-inverse)/85'
-                    : opt.available > 0
-                      ? 'text-(--color-success-text)'
-                      : 'text-(--color-warning-text)'
-                "
-              >
-                {{
-                  opt.available > 0
-                    ? `${t('sales.stock.inStock', '现货')} ${opt.available}`
-                    : opt.replenishment > 0
-                      ? `${t('sales.stock.outOfStockShort', '无现货')} · ${t('sales.stock.replenishing', '在途')} +${opt.replenishment}`
-                      : t('sales.stock.outOfStockPreorderShort', '无现货 · 可订')
-                }}
+              <span class="flex w-full min-w-0 flex-col items-start gap-1 text-left">
+                <span class="w-full truncate text-sm leading-tight font-semibold">
+                  {{ opt.value }}
+                </span>
+                <span
+                  class="sales-editorial-mono w-full truncate text-[11px] leading-tight"
+                  :class="
+                    selectedOptions[dim.key] === opt.value
+                      ? 'text-(--text-inverse)/85'
+                      : opt.available > 0
+                        ? 'text-(--color-success-text)'
+                        : 'text-(--color-warning-text)'
+                  "
+                >
+                  {{
+                    opt.available > 0
+                      ? `${t('sales.stock.inStock', '现货')} ${opt.available}`
+                      : opt.replenishment > 0
+                        ? `${t('sales.stock.outOfStockShort', '无现货')} · ${t('sales.stock.replenishing', '在途')} +${opt.replenishment}`
+                        : t('sales.stock.outOfStockPreorderShort', '无现货 · 可订')
+                  }}
+                </span>
               </span>
             </AppButton>
           </div>
@@ -314,8 +349,8 @@
       <!-- Fallback Single/Flat Variant Selector (when product has no dimensions metadata) -->
       <section
         v-else-if="allVariants.length > 0"
-        class="space-y-3 rounded-lg border border-(--border-color) bg-(--bg-card) p-4"
-        style="box-shadow: var(--shadow-card)"
+        class="sales-detail-stagger space-y-3 rounded-lg border border-(--border-color) bg-(--bg-card) p-4"
+        style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
       >
         <h2 class="text-xs font-medium text-(--text-secondary)">
           {{ t('sales.detail.selectVariantAll', '选择预订规格') }}
@@ -326,7 +361,8 @@
             :key="variant.id"
             variant="surface"
             size="md"
-            class="!h-auto !min-h-14 !flex-col !items-start !gap-0.5 !rounded-lg !px-3 !py-2.5"
+            :aria-pressed="selectedVariant?.id === variant.id"
+            class="sales-variant-btn sales-spring-press !h-auto !min-h-15 !w-full !rounded-lg !px-3 !py-2.5 text-left"
             :class="
               selectedVariant?.id === variant.id
                 ? '!border-(--color-primary) !bg-(--color-primary) !text-(--text-inverse)'
@@ -336,24 +372,26 @@
             "
             @click="selectedVariantId = variant.id"
           >
-            <span class="sales-editorial-mono w-full truncate text-xs font-medium">
-              {{ variant.sku || variant.id }}
-            </span>
-            <span
-              class="sales-editorial-mono text-[11px]"
-              :class="
-                selectedVariant?.id === variant.id
-                  ? 'opacity-85'
-                  : Number(variant.available_quantity || 0) > 0
-                    ? 'text-(--color-success-text)'
-                    : 'text-(--color-warning-text)'
-              "
-            >
-              {{
-                Number(variant.available_quantity || 0) > 0
-                  ? `${t('sales.stock.inStock', '现货')} ${variant.available_quantity}`
-                  : t('sales.stock.outOfStockPreorderShort', '无现货 · 可订')
-              }}
+            <span class="flex w-full min-w-0 flex-col items-start gap-1 text-left">
+              <span class="sales-editorial-mono w-full truncate text-xs leading-tight font-semibold">
+                {{ variant.sku || variant.id }}
+              </span>
+              <span
+                class="sales-editorial-mono w-full truncate text-[11px] leading-tight"
+                :class="
+                  selectedVariant?.id === variant.id
+                    ? 'opacity-85'
+                    : Number(variant.available_quantity || 0) > 0
+                      ? 'text-(--color-success-text)'
+                      : 'text-(--color-warning-text)'
+                "
+              >
+                {{
+                  Number(variant.available_quantity || 0) > 0
+                    ? `${t('sales.stock.inStock', '现货')} ${variant.available_quantity}`
+                    : t('sales.stock.outOfStockPreorderShort', '无现货 · 可订')
+                }}
+              </span>
             </span>
           </AppButton>
         </div>
@@ -369,7 +407,10 @@
           <h2 class="text-xs font-medium text-(--text-main)">
             {{ t('sales.detail.preorderQtyTitle', '预订数量设置') }}
           </h2>
-          <span class="sales-editorial-mono text-[10px] tracking-[0.1em] text-(--text-muted) uppercase">
+          <span
+            aria-hidden="true"
+            class="sales-editorial-mono text-[10px] tracking-[0.1em] text-(--text-muted) uppercase"
+          >
             EXTRA PRE-ORDER QTY
           </span>
         </div>
@@ -402,13 +443,13 @@
           <!-- 右：可填写「本次需额外预订数量」 -->
           <div class="flex flex-col items-end gap-1.5">
             <span class="text-xs font-medium text-(--text-main)">
-              {{ t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订') }}
+              {{ t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订数量') }}
             </span>
             <SalesQuantityStepper
               v-model="preorderQty"
               :min="1"
               :max="99999"
-              :aria-label="t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订')"
+              :aria-label="t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订数量')"
               :decrease-label="t('common.decrease', '减少')"
               :increase-label="t('common.increase', '增加')"
             />
@@ -443,18 +484,20 @@
           </p>
         </div>
 
-        <!-- 若该规格已在预订袋中，展示快速提示 -->
-        <div
-          v-if="selectedVariantBagQty > 0"
-          class="flex items-center justify-between gap-2 rounded-md border border-(--border-subtle) bg-(--bg-page) px-3 py-2 text-xs"
-        >
-          <span class="text-(--text-secondary)">
-            {{ t('sales.detail.alreadyInBagHint', { count: selectedVariantBagQty }) }}
-          </span>
-          <AppButton variant="link" size="sm" class="!text-xs" @click="openPreorderBag">
-            {{ t('sales.bag.viewBag', '查看预订袋') }}
-          </AppButton>
-        </div>
+        <!-- 若该规格已在预订袋中，平滑呈现快速入口 -->
+        <Transition name="sales-fade">
+          <div
+            v-if="selectedVariantBagQty > 0"
+            class="flex items-center justify-between gap-2 rounded-md border border-(--border-subtle) bg-(--bg-page) px-3 py-1.5 text-xs"
+          >
+            <span class="text-(--text-secondary)">
+              {{ t('sales.detail.alreadyInBagHint', { count: selectedVariantBagQty }) }}
+            </span>
+            <AppButton variant="link" size="sm" class="!min-h-11 !text-xs" @click="openPreorderBag">
+              {{ t('sales.bag.viewBag', '查看预订袋') }}
+            </AppButton>
+          </div>
+        </Transition>
       </section>
 
       <!-- 4. Architectural Specification Sheet -->
@@ -466,7 +509,10 @@
           <h2 class="text-xs font-medium text-(--text-main)">
             {{ t('sales.detail.specifications', '规格参数') }}
           </h2>
-          <span class="sales-editorial-mono text-[10px] tracking-[0.1em] text-(--text-muted) uppercase">
+          <span
+            aria-hidden="true"
+            class="sales-editorial-mono text-[10px] tracking-[0.1em] text-(--text-muted) uppercase"
+          >
             SPECIFICATION
           </span>
         </div>
@@ -489,7 +535,7 @@
         </p>
       </section>
 
-      <!-- 5. Sticky Bottom Action Bar（固定吸底 + 实时现货/额外预订双摘要 + 加入预订袋/立即预订双主按钮） -->
+      <!-- 5. Sticky Bottom Action Bar（固定吸底 + 实时现货/额外预订双摘要 + 加入预订袋瞬时勾号反馈） -->
       <div class="sales-fixed-bottom-bar px-4 pt-2.5">
         <div class="mx-auto max-w-3xl space-y-2">
           <div class="flex items-center justify-between gap-2 text-[11px]">
@@ -502,21 +548,14 @@
               :class="
                 hydratingVariants
                   ? 'text-(--text-muted)'
-                  : activeAvailableQty > 0
-                    ? 'text-(--color-success-text)'
-                    : 'text-(--color-warning-text)'
+                  : !selectedVariant
+                    ? 'text-(--text-muted)'
+                    : activeAvailableQty > 0
+                      ? 'text-(--color-success-text)'
+                      : 'text-(--color-warning-text)'
               "
             >
-              {{
-                hydratingVariants
-                  ? t('sales.detail.syncingStock', '同步实时库存中...')
-                  : activeAvailableQty > 0
-                    ? t('sales.detail.bottomBarWithStock', {
-                        stock: activeAvailableQty,
-                        qty: preorderQty,
-                      })
-                    : t('sales.detail.bottomBarZeroStock', { qty: preorderQty })
-              }}
+              {{ bottomBarStatusText }}
             </span>
           </div>
 
@@ -524,12 +563,23 @@
             <AppButton
               variant="surface"
               size="lg"
+              data-testid="detail-add-to-bag-btn"
               :disabled="!canCreatePreOrder"
               class="sales-spring-press !h-11 flex-1 !rounded-lg px-3 text-sm font-medium"
+              :class="
+                justAddedToBag
+                  ? '!border-(--border-success) !bg-(--color-success-bg) !text-(--color-success-text)'
+                  : ''
+              "
               @click="handleAddToBag"
             >
               <template #icon-left>
-                <AppIcon name="shopping-bag" class="size-4" />
+                <AppIcon
+                  v-if="justAddedToBag"
+                  name="check"
+                  class="sales-chip-check size-4"
+                />
+                <AppIcon v-else name="shopping-bag" class="size-4" />
               </template>
               <span>
                 {{
@@ -545,14 +595,11 @@
               size="lg"
               :disabled="!canCreatePreOrder"
               :loading="hydratingVariants && !selectedVariant"
+              :loading-text="t('sales.detail.syncingStock', '同步实时库存中...')"
               class="sales-spring-press !h-11 flex-1 !rounded-lg text-sm font-medium"
               @click="goCreatePreOrder"
             >
-              {{
-                canCreatePreOrder
-                  ? t('sales.detail.orderNowWithQty', { qty: preorderQty })
-                  : t('sales.detail.syncingStock', '同步实时库存中...')
-              }}
+              {{ primaryCtaLabel }}
             </AppButton>
           </div>
         </div>
@@ -562,7 +609,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch } from 'vue';
+import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
@@ -579,7 +626,7 @@ import {
   useSalesTransition,
 } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
-import { resolveSalesImageUrl } from '@/utils/sales-editorial';
+import { formatEditorialPrice, resolveSalesImageUrl } from '@/utils/sales-editorial';
 import { parseJsonObject } from '@/utils/json';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -587,6 +634,7 @@ import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import ProductImageGallery from '@/design-system/composed/ProductImageGallery.vue';
 import SalesColorSwatch from '@/design-system/composed/sales/SalesColorSwatch.vue';
 import SalesQuantityStepper from '@/design-system/composed/sales/SalesQuantityStepper.vue';
+import SalesUpstreamCodesCard from '@/components/sales/SalesUpstreamCodesCard.vue';
 
 const COLOR_KEYWORDS = ['color', 'colour', '颜色', '顏色', '色号'];
 
@@ -596,7 +644,7 @@ const { t } = useI18n();
 const { success: showSuccessToast, warning: showWarningToast } = useToast();
 const { loadSalesProduct, error } = useSalesProducts();
 const { activeHeroProductId } = useSalesTransition();
-const { heroCollapsed } = useSalesScrollChrome({ heroThreshold: 240 });
+const { heroCollapsed: scrollHeroCollapsed } = useSalesScrollChrome({ heroThreshold: 240 });
 const {
   totalPreorderQty: bagTotalQty,
   lastAddedPulse: bagPulse,
@@ -612,7 +660,44 @@ const selectedOptions = reactive({});
 const selectedVariantId = ref('');
 const preorderQty = ref(1);
 const activeImageIndex = ref(0);
+const justAddedToBag = ref(false);
+const heroGalleryWrapRef = ref(null);
+const observerHeroCollapsed = ref(null);
 let detailRequestId = 0;
+let addedFeedbackTimer = null;
+let heroObserver = null;
+
+// 优先通过 IntersectionObserver 按实际主图容器尺寸动态感知顶栏折叠，回退至滚动阈值
+const heroCollapsed = computed(() =>
+  observerHeroCollapsed.value !== null ? observerHeroCollapsed.value : scrollHeroCollapsed.value
+);
+
+const disconnectHeroObserver = () => {
+  if (heroObserver) {
+    heroObserver.disconnect();
+    heroObserver = null;
+  }
+};
+
+watch(heroGalleryWrapRef, (el) => {
+  disconnectHeroObserver();
+  if (!el || typeof IntersectionObserver !== 'function') {
+    observerHeroCollapsed.value = null;
+    return;
+  }
+  heroObserver = new IntersectionObserver(
+    (entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      observerHeroCollapsed.value = !entry.isIntersecting && entry.boundingClientRect.bottom <= 72;
+    },
+    {
+      rootMargin: '-64px 0px 0px 0px',
+      threshold: 0,
+    }
+  );
+  heroObserver.observe(el);
+});
 
 const productId = computed(() => String(route.params.id || ''));
 const isHeroTransitioning = computed(
@@ -748,6 +833,45 @@ const activeSku = computed(
   () => selectedVariant.value?.sku || product.value?.sku || ''
 );
 
+const activeUpstreamCodes = computed(() => {
+  if (Array.isArray(selectedVariant.value?.upstream_codes) && selectedVariant.value.upstream_codes.length > 0) {
+    return selectedVariant.value.upstream_codes;
+  }
+  if (Array.isArray(product.value?.upstream_codes) && product.value.upstream_codes.length > 0) {
+    return product.value.upstream_codes;
+  }
+  return [];
+});
+
+const activeRetailPrice = computed(() => {
+  const candidates = [
+    selectedVariant.value?.price,
+    product.value?.price,
+    activeUpstreamCodes.value[0]?.standard_price,
+  ];
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  return null;
+});
+
+const formattedRetailPrice = computed(() =>
+  formatEditorialPrice(activeRetailPrice.value, product.value?.currency || 'CNY')
+);
+
+const collapsedSubline = computed(() => {
+  const parts = [];
+  if (formattedRetailPrice.value) {
+    parts.push(formattedRetailPrice.value.fullText);
+  }
+  if (activeSku.value) {
+    parts.push(activeSku.value);
+  }
+  return parts.join(' · ');
+});
+
 const activeAvailableQty = computed(() => {
   if (selectedVariant.value) return Math.max(0, selectedVariant.value._available);
   if (normalizedVariants.value.length > 0) {
@@ -765,6 +889,34 @@ const activeReplenishmentQty = computed(() => {
 });
 
 const canCreatePreOrder = computed(() => Boolean(selectedVariant.value));
+
+const primaryCtaLabel = computed(() => {
+  if (canCreatePreOrder.value) {
+    return t('sales.detail.orderNowWithQty', { qty: preorderQty.value });
+  }
+  if (hydratingVariants.value) {
+    return t('sales.detail.syncingStock', '同步实时库存中...');
+  }
+  return t('sales.detail.noActiveVariant', '当前暂无可选在售规格');
+});
+
+const bottomBarStatusText = computed(() => {
+  if (hydratingVariants.value) {
+    return t('sales.detail.syncingStock', '同步实时库存中...');
+  }
+  if (!selectedVariant.value) {
+    return t('sales.detail.noActiveVariant', '当前暂无可选在售规格');
+  }
+  if (activeAvailableQty.value > 0) {
+    return t('sales.detail.bottomBarWithStock', {
+      stock: activeAvailableQty.value,
+      qty: preorderQty.value,
+    });
+  }
+  return t('sales.detail.bottomBarZeroStock', { qty: preorderQty.value });
+});
+
+const matchedCodeFromRoute = computed(() => String(route.query?.matchedCode || '').trim());
 
 const selectedVariantBagQty = computed(() => {
   if (!product.value?.id || !selectedVariant.value?.id) return 0;
@@ -797,6 +949,14 @@ const specificationRows = computed(() => {
   }
   return rows;
 });
+
+const resetSelectionState = () => {
+  Object.keys(selectedOptions).forEach((k) => delete selectedOptions[k]);
+  selectedVariantId.value = '';
+  preorderQty.value = 1;
+  justAddedToBag.value = false;
+  clearTimeout(addedFeedbackTimer);
+};
 
 const syncSelectionFromVariant = (variant) => {
   Object.keys(selectedOptions).forEach((k) => delete selectedOptions[k]);
@@ -836,7 +996,12 @@ const selectDimensionValue = (dimKey, val) => {
 
 const fetchDetail = async () => {
   const requestId = ++detailRequestId;
+  // 切换商品时立即清理上一款商品的规格选态与数量，避免 hydrate 期间底栏残留旧信息
+  resetSelectionState();
+  observerHeroCollapsed.value = null;
+
   if (!productId.value) {
+    product.value = null;
     loading.value = false;
     hydratingVariants.value = false;
     return;
@@ -850,6 +1015,7 @@ const fetchDetail = async () => {
     loading.value = false;
     hydratingVariants.value = true;
   } else {
+    product.value = null;
     loading.value = true;
     hydratingVariants.value = false;
   }
@@ -904,6 +1070,12 @@ const handleAddToBag = () => {
     showWarningToast(t('sales.bag.fullLimit', '预订袋最多可添加 50 项商品'));
     return;
   }
+  justAddedToBag.value = true;
+  clearTimeout(addedFeedbackTimer);
+  addedFeedbackTimer = setTimeout(() => {
+    justAddedToBag.value = false;
+  }, 1400);
+
   showSuccessToast(
     stock > 0
       ? t('sales.bag.addedWithStockToast', { stock, qty, total: res.item.preorderQty })
@@ -932,4 +1104,18 @@ watch(selectedVariantId, () => {
 });
 
 watch(productId, fetchDetail, { immediate: true });
+
+onBeforeUnmount(() => {
+  clearTimeout(addedFeedbackTimer);
+  disconnectHeroObserver();
+});
 </script>
+
+<style scoped>
+/* 穿透 AppButton 内置内容包装 span，使尺码名与库存两行垂直堆叠且不横向粘连 */
+.sales-variant-btn :deep(> span) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+</style>

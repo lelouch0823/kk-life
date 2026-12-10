@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import SalesDetailView from '../sales/SalesDetailView.vue';
+import {
+  _resetSalesPreorderBagForTest,
+  useSalesPreorderBag,
+} from '@/composables/sales/useSalesPreorderBag';
 
 const mocks = vi.hoisted(() => ({
   getSalesOrder: vi.fn(),
@@ -27,6 +31,8 @@ vi.mock('vue-router', () => ({
 describe('SalesDetailView duplicate prefill', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetSalesPreorderBagForTest();
+    useSalesPreorderBag().setSalespersonScope('sp-dup-test');
     mocks.addSalesComment.mockResolvedValue(true);
     mocks.getSalesOrder.mockResolvedValue({
       id: 'order-1',
@@ -189,5 +195,147 @@ describe('SalesDetailView duplicate prefill', () => {
         material: 'Archive Material',
       })
     );
+  });
+
+  it('preserves productId and variantId query params when duplicating a single bound-line order', async () => {
+    mocks.getSalesOrder.mockResolvedValueOnce({
+      id: 'order-1',
+      orderNo: 'SO-BOUND-1',
+      status: 'pending',
+      quantity: 3,
+      files: [],
+      lines: [
+        {
+          id: 'line-1',
+          productId: 'prod-9',
+          variantId: 'var-9',
+          snapshotName: 'Cashmere Coat',
+          orderedQuantity: 3,
+        },
+      ],
+    });
+
+    const wrapper = mount(SalesDetailView, {
+      global: {
+        provide: {
+          salesContext: {
+            loadOrders: vi.fn(),
+            setPrefillData: vi.fn(),
+            salesOrderMode: { value: 'line-level' },
+          },
+        },
+        stubs: {
+          'router-link': true,
+          OrderDetail: {
+            props: ['order'],
+            template: '<div data-testid="order-detail-stub" />',
+          },
+          EmptyState: true,
+          AsyncStatePanel: true,
+          AppIcon: true,
+        },
+      },
+    });
+
+    await flushPromises();
+    expect(wrapper.find('[data-testid="sales-detail-void"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="sales-detail-reorder"]').trigger('click');
+
+    expect(mocks.routerPush).toHaveBeenCalledWith({
+      name: 'SalesCreate',
+      query: {
+        productId: 'prod-9',
+        variantId: 'var-9',
+        qty: '3',
+      },
+    });
+  });
+
+  it('asks for confirmation before overwriting non-empty preorder bag on multiline duplicate and keeps OrderDetail mounted on silent refresh', async () => {
+    const bag = useSalesPreorderBag();
+    bag.addItem({
+      productId: 'existing-p',
+      variantId: 'existing-v',
+      productName: 'Existing Bag Item',
+      preorderQty: 1,
+    });
+
+    mocks.getSalesOrder.mockResolvedValue({
+      id: 'order-1',
+      orderNo: 'SO-MULTI-1',
+      status: 'confirmed',
+      quantity: 5,
+      files: [],
+      lines: [
+        {
+          id: 'l-1',
+          productId: 'p-1',
+          variantId: 'v-1',
+          snapshotName: 'Item One',
+          orderedQuantity: 2,
+        },
+        {
+          id: 'l-2',
+          productId: 'p-2',
+          variantId: 'v-2',
+          snapshotName: 'Item Two',
+          orderedQuantity: 3,
+        },
+      ],
+    });
+
+    const wrapper = mount(SalesDetailView, {
+      global: {
+        provide: {
+          salesContext: {
+            loadOrders: vi.fn(),
+            setPrefillData: vi.fn(),
+            salesOrderMode: { value: 'line-level' },
+          },
+        },
+        stubs: {
+          'router-link': true,
+          OrderDetail: {
+            props: ['order'],
+            emits: ['refresh'],
+            template:
+              '<button data-testid="trigger-refresh" @click="$emit(\'refresh\')">refresh</button>',
+          },
+          ConfirmDialog: {
+            props: ['modelValue', 'themeClass'],
+            emits: ['confirm', 'update:modelValue'],
+            template:
+              '<div v-if="modelValue" data-testid="dup-confirm" :data-theme="themeClass"><button data-testid="confirm-replace" @click="$emit(\'confirm\')">ok</button></div>',
+          },
+          EmptyState: true,
+          AsyncStatePanel: true,
+          AppIcon: true,
+        },
+      },
+    });
+
+    await flushPromises();
+    // 已确认订单不展示作废按钮
+    expect(wrapper.find('[data-testid="sales-detail-void"]').exists()).toBe(false);
+
+    // 静默刷新不卸载 OrderDetail
+    await wrapper.get('[data-testid="trigger-refresh"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="trigger-refresh"]').exists()).toBe(true);
+
+    // 预订袋非空时先弹 ConfirmDialog
+    await wrapper.get('[data-testid="sales-detail-reorder"]').trigger('click');
+    expect(wrapper.find('[data-testid="dup-confirm"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="dup-confirm"]').attributes('data-theme')).toBe(
+      'sales-editorial-theme'
+    );
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+
+    await wrapper.get('[data-testid="confirm-replace"]').trigger('click');
+    expect(bag.itemCount.value).toBe(2);
+    expect(mocks.routerPush).toHaveBeenCalledWith({
+      name: 'SalesCreate',
+      query: { source: 'bag' },
+    });
   });
 });

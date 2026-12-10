@@ -51,5 +51,43 @@ describe('SalesStats lifecycle', () => {
     expect(wrapper.text()).toContain('22');
     expect(wrapper.text()).toContain('11');
     expect(wrapper.text()).toContain('7');
+    expect(wrapper.text()).toContain('50%');
+  });
+
+  it('switches 7d / 14d / 30d trend periods and uses zero undefined --color-card-* tokens', async () => {
+    const monthlyTrend = Array.from({ length: 30 }, (_, idx) => ({
+      date: `2026-04-${String(idx + 1).padStart(2, '0')}`,
+      count: idx >= 23 ? 3 : 1,
+    }));
+    mocks.requestSales.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          totalOrders: 40,
+          completedOrders: 30,
+          monthOrders: 44,
+          monthlyTrend,
+        },
+      }),
+    });
+
+    const wrapper = mount(SalesStats);
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="stats-trend-chart"]').exists()).toBe(true);
+    expect(wrapper.html()).not.toContain('--color-card-');
+
+    await wrapper.get('[data-testid="stats-period-7"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="stats-period-7"]').attributes('aria-pressed')).toBe('true');
+    // 近 7 天每天 3 单 = 21
+    expect(wrapper.get('[data-testid="stats-trend-chart"]').text()).toContain('21');
+
+    await wrapper.get('[data-testid="stats-period-30"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="stats-period-30"]').attributes('aria-pressed')).toBe('true');
+    // 23 * 1 + 7 * 3 = 44
+    expect(wrapper.get('[data-testid="stats-trend-chart"]').text()).toContain('44');
   });
 });
