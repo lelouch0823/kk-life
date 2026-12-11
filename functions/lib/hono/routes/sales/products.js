@@ -26,8 +26,61 @@ import { NotFoundError } from '../../errors.js';
 import { withCache } from '../../middleware/cache.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { loadVariantReplenishmentMap } from '../_shared/variant-replenishment.js';
+import { VisualSearchService } from '../../../../services/visual-search/VisualSearchService.js';
 
 const app = new Hono();
+
+// 销售端以图搜图单账号频控（6 次/分，40 次/时；有界内存上限防泄漏 + KV 跨实例同步）
+const VISUAL_RATE_MAX_ENTRIES = 2000;
+const visualRateMemory = new Map();
+
+async function enforceVisualSearchPerUserRateLimit(c) {
+  const salespersonId = String(c.get('salesperson')?.id || 'anonymous');
+  const kv = c.env?.AI_KV || c.env?.KV || null;
+  const now = Date.now();
+  const minBucket = Math.floor(now / 60_000);
+  const hourBucket = Math.floor(now / 3_600_000);
+
+  const checks = [
+    { key: `vsearch:rl:m:${salespersonId}:${minBucket}`, limit: 6, ttl: 120, retryAfter: 60 },
+    { key: `vsearch:rl:h:${salespersonId}:${hourBucket}`, limit: 40, ttl: 3700, retryAfter: 600 },
+  ];
+
+  for (const check of checks) {
+    let count = 0;
+    if (kv) {
+      try {
+        count = Number.parseInt((await kv.get(check.key)) || '0', 10) || 0;
+      } catch {
+        count = visualRateMemory.get(check.key) || 0;
+      }
+    } else {
+      count = visualRateMemory.get(check.key) || 0;
+    }
+
+    if (count >= check.limit) {
+      return { allowed: false, retryAfter: check.retryAfter };
+    }
+
+    const nextCount = count + 1;
+    if (visualRateMemory.size >= VISUAL_RATE_MAX_ENTRIES) {
+      visualRateMemory.clear();
+    }
+    visualRateMemory.set(check.key, nextCount);
+    if (kv) {
+      const p = Promise.resolve(
+        kv.put(check.key, String(nextCount), { expirationTtl: check.ttl })
+      ).catch(() => {});
+      try {
+        c.executionCtx?.waitUntil(p);
+      } catch {
+        await p;
+      }
+    }
+  }
+
+  return { allowed: true, retryAfter: 0 };
+}
 
 // 销售端商品详情白名单：内部采购/成本/补货运营字段（cost_price、
 // suggested_purchase_price、alert_threshold、supplier_sku 等）严禁对销售端暴露
@@ -1076,6 +1129,158 @@ app.get(
     });
   }
 );
+
+/**
+ * GET /visual-search/status - 探测销售端以图搜图是否开启及当日额度状态（不暴露内部配额明细）
+ */
+app.get('/visual-search/status', async (c) => {
+  const svc = new VisualSearchService(c.env);
+  const status = await svc.getPublicStatus();
+  return c.json({ success: true, data: status });
+});
+
+/**
+ * POST /visual-search - 销售端拍照 / 以图搜图（multipart/form-data，支持叠加品类/品牌/系列/库存/价格二次筛选）
+ */
+app.post('/visual-search', async (c) => {
+  const rl = await enforceVisualSearchPerUserRateLimit(c);
+  if (!rl.allowed) {
+    c.header('Retry-After', String(rl.retryAfter));
+    return c.json(
+      {
+        success: false,
+        error: '拍照识款请求过于频繁，请稍后再试',
+        code: 'VISUAL_SEARCH_RATE_LIMITED',
+        retryAfterSeconds: rl.retryAfter,
+      },
+      429
+    );
+  }
+
+  let formData;
+  try {
+    formData = await c.req.formData();
+  } catch {
+    return c.json(
+      { success: false, error: '请使用 multipart/form-data 上传商品图片', code: 'INVALID_IMAGE' },
+      400
+    );
+  }
+
+  const imageEntry = formData.get('image');
+  if (!imageEntry || typeof imageEntry === 'string' || typeof imageEntry.arrayBuffer !== 'function') {
+    return c.json(
+      { success: false, error: '请上传要识别的商品图片', code: 'INVALID_IMAGE' },
+      400
+    );
+  }
+
+  const imageBytes = new Uint8Array(await imageEntry.arrayBuffer());
+  const readField = (key) => {
+    const val = formData.get(key);
+    return typeof val === 'string' ? val.trim() : '';
+  };
+
+  let minPrice = parseOptionalNonNegativePrice(readField('minPrice'));
+  let maxPrice = parseOptionalNonNegativePrice(readField('maxPrice'));
+  if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) {
+    [minPrice, maxPrice] = [maxPrice, minPrice];
+  }
+
+  const rawLimit = Number(readField('limit'));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(36, Math.floor(rawLimit)) : 24;
+
+  const filters = {
+    stockState: readField('stockState') || 'all',
+    brands: parseMultiQueryParam(readField('brand') || readField('brands')),
+    categories: parseMultiQueryParam(readField('category') || readField('categories')),
+    seriesList: parseMultiQueryParam(readField('series')),
+    ...(minPrice !== undefined ? { minPrice } : {}),
+    ...(maxPrice !== undefined ? { maxPrice } : {}),
+  };
+
+  let executionCtx = null;
+  try {
+    executionCtx = c.executionCtx;
+  } catch {
+    executionCtx = null;
+  }
+
+  const svc = new VisualSearchService(c.env);
+  let searchResult;
+  try {
+    searchResult = await svc.searchByImage({
+      imageBytes,
+      filters,
+      limit,
+      executionCtx,
+    });
+  } catch (err) {
+    if (err?.statusCode === 429 && err?.retryAfterSeconds) {
+      c.header('Retry-After', String(err.retryAfterSeconds));
+      return c.json(
+        {
+          success: false,
+          error: err.message,
+          code: err.code || 'VISUAL_SEARCH_QUOTA_EXCEEDED',
+          retryAfterSeconds: err.retryAfterSeconds,
+        },
+        429
+      );
+    }
+    throw err;
+  }
+
+  const productIds = searchResult.matches.map((m) => m.productRow.id).filter(Boolean);
+  const [summaryMap, upstreamCodesByProduct] = await Promise.all([
+    loadSalesProductSummaries(c.env.DB, productIds),
+    new VariantUpstreamCodeRepository(c.env.DB)
+      .listByProductIds(productIds)
+      .catch(() => new Map()),
+  ]);
+
+  const items = searchResult.matches.map(({ productRow, visualMatch }) => {
+    const images = parseJsonArray(productRow.images, []);
+    const summary = summaryMap.get(productRow.id);
+    const upstreamRows = upstreamCodesByProduct.get(productRow.id) || [];
+    const primaryUpstreamCode =
+      upstreamRows.length > 0 ? toSalesUpstreamCodeDto(upstreamRows[0]) : null;
+    const itemPrice = Number(productRow.price);
+    const resolvedPrice =
+      summary?.price ??
+      (Number.isFinite(itemPrice) && itemPrice > 0 ? itemPrice : null) ??
+      primaryUpstreamCode?.standard_price ??
+      null;
+
+    return {
+      id: productRow.id,
+      name: productRow.name,
+      brand: productRow.brand || '',
+      series: productRow.series || '',
+      category: productRow.category || '',
+      spu: productRow.spu || '',
+      sku: summary?.sampleSku || productRow.spu || '',
+      price: resolvedPrice,
+      currency: productRow.currency || 'CNY',
+      images,
+      primaryImage: Array.isArray(images) && images.length > 0 ? images[0] : null,
+      availableQuantity: summary
+        ? summary.availableQuantity
+        : Number(productRow.available_quantity || 0),
+      replenishmentQuantity: summary ? summary.replenishmentQuantity : 0,
+      variantCount: summary ? summary.variantCount : 0,
+      primaryUpstreamCode,
+      matchedUpstreamCode: null,
+      visualMatch,
+    };
+  });
+
+  return c.json({
+    success: true,
+    data: items,
+    meta: searchResult.meta,
+  });
+});
 
 /**
  * GET /:id - 销售端商品详情（含可选变体、实时可售与在途补货）

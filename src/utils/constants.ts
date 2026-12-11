@@ -102,6 +102,8 @@ export const API = {
   SALES_SPACE_DETAIL: (id: string | number) => `/api/sales/spaces/${id}`,
   SALES_PRODUCTS: '/api/sales/products',
   SALES_PRODUCT_SUGGEST: '/api/sales/products/suggest',
+  SALES_PRODUCT_VISUAL_SEARCH: '/api/sales/products/visual-search',
+  SALES_PRODUCT_VISUAL_SEARCH_STATUS: '/api/sales/products/visual-search/status',
   SALES_PRODUCT_DETAIL: (id: string | number) => `/api/sales/products/${id}`,
 
   // 管理端订单 API

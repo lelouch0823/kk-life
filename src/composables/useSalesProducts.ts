@@ -3,6 +3,7 @@ import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import type { PaginationMeta } from '@/composables/useResource';
 import { API } from '@/utils/constants';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
+import { isAppError } from '@/utils/app-error';
 import { isNonSellableBoutiqueCategory } from '../../shared/utils/category-taxonomy.js';
 
 /** 销售端脱敏上游查货款号项（绝不含供应商名称与采购价） */
@@ -52,6 +53,7 @@ export interface SalesProduct {
   upstreamCodeCount?: number;
   primaryUpstreamCode?: SalesUpstreamCodeItem | null;
   matchedUpstreamCode?: SalesMatchedUpstreamCode | null;
+  visualMatch?: SalesVisualMatchMeta | null;
   upstream_codes?: SalesUpstreamCodeItem[];
   variants?: Array<Record<string, unknown>>;
   dimensions?: Array<Record<string, unknown>>;
@@ -147,6 +149,40 @@ export interface LoadResult {
   stale?: boolean;
 }
 
+export interface SalesVisualMatchMeta {
+  similarity: number;
+  tier: 'high' | 'medium' | 'reference';
+  matchedFileId?: string | null;
+}
+
+export interface SalesVisualSearchStatus {
+  enabled: boolean;
+  available: boolean;
+  reason?: string;
+  indexedImageCount: number;
+  quotaRemainingRatio: number;
+  retryAfterSeconds?: number;
+}
+
+export interface SalesVisualSearchMeta {
+  cacheHit: boolean;
+  edgeCacheHit: boolean;
+  snapshotId: string;
+  indexedImages: number;
+  totalMatched: number;
+  latencyMs: number;
+}
+
+export interface SalesVisualSearchResult {
+  ok: boolean;
+  items: SalesProduct[];
+  meta: SalesVisualSearchMeta | null;
+  error: string | null;
+  errorCode: string | null;
+  retryAfterSeconds?: number;
+  stale?: boolean;
+}
+
 export interface SalesFilterPreviewResult {
   ok: boolean;
   total: number | null;
@@ -198,6 +234,7 @@ export function useSalesProducts() {
   const products = ref<SalesProduct[]>([]);
   const loading = ref<boolean>(false);
   const loadingMore = ref<boolean>(false);
+  const visualLoading = ref<boolean>(false);
   const error = ref<string | null>(null);
   const errorCode = ref<string | null>(null);
   const meta = ref<PaginationMeta>({ total: 0, page: 1, limit: 12, totalPages: 1 });
@@ -210,6 +247,7 @@ export function useSalesProducts() {
   let listRequestId = 0;
   let previewRequestId = 0;
   let suggestRequestId = 0;
+  let visualRequestId = 0;
 
   const loadSalesProducts = async (params: SalesProductQuery = {}): Promise<LoadResult> => {
     const {
@@ -507,10 +545,181 @@ export function useSalesProducts() {
     }
   };
 
+  /**
+   * 探测销售端以图搜图开关与当日零超额配额状态（异常静默降级为关闭，不阻塞目录与文本搜索）
+   */
+  const fetchSalesVisualSearchStatus = async (): Promise<SalesVisualSearchStatus> => {
+    try {
+      const res = await requestSales(API.SALES_PRODUCT_VISUAL_SEARCH_STATUS).then((r) => r.json());
+      if (res?.success && res?.data && typeof res.data === 'object') {
+        const data = res.data as Record<string, unknown>;
+        return {
+          enabled: Boolean(data.enabled),
+          available: Boolean(data.available),
+          ...(typeof data.reason === 'string' && data.reason ? { reason: data.reason } : {}),
+          indexedImageCount: Number(data.indexedImageCount || 0),
+          quotaRemainingRatio: Number(data.quotaRemainingRatio || 0),
+          ...(Number.isFinite(Number(data.retryAfterSeconds))
+            ? { retryAfterSeconds: Number(data.retryAfterSeconds) }
+            : {}),
+        };
+      }
+      return {
+        enabled: false,
+        available: false,
+        reason: 'VISUAL_SEARCH_DISABLED',
+        indexedImageCount: 0,
+        quotaRemainingRatio: 0,
+      };
+    } catch {
+      return {
+        enabled: false,
+        available: false,
+        reason: 'UNAVAILABLE',
+        indexedImageCount: 0,
+        quotaRemainingRatio: 0,
+      };
+    }
+  };
+
+  /**
+   * 销售端拍照 / 以图搜图（支持二次筛选联动，同图自动命中服务端 KV 向量缓存 0 AI 消耗）
+   */
+  const searchSalesProductsByImage = async (
+    imageBlob: Blob,
+    params: SalesProductQuery = {}
+  ): Promise<SalesVisualSearchResult> => {
+    const requestId = ++visualRequestId;
+    visualLoading.value = true;
+
+    const {
+      brands = [],
+      categories = [],
+      series = [],
+      stockState = 'all',
+      minPrice = null,
+      maxPrice = null,
+      limit = 24,
+    } = params;
+
+    try {
+      const formData = new FormData();
+      const mime = imageBlob.type || 'image/webp';
+      const ext = mime.includes('png') ? 'png' : mime.includes('jpeg') ? 'jpg' : 'webp';
+      formData.append('image', imageBlob, `visual-query.${ext}`);
+      formData.append('stockState', stockState || 'all');
+      if (brands.length > 0) formData.append('brand', brands.join(','));
+      if (categories.length > 0) formData.append('category', categories.join(','));
+      if (series.length > 0) formData.append('series', series.join(','));
+      if (minPrice !== null && minPrice !== undefined && Number.isFinite(Number(minPrice))) {
+        formData.append('minPrice', String(minPrice));
+      }
+      if (maxPrice !== null && maxPrice !== undefined && Number.isFinite(Number(maxPrice))) {
+        formData.append('maxPrice', String(maxPrice));
+      }
+      if (limit) formData.append('limit', String(limit));
+
+      const res = await requestSales(API.SALES_PRODUCT_VISUAL_SEARCH, {
+        method: 'POST',
+        body: formData,
+      }).then((r) => r.json());
+
+      if (requestId !== visualRequestId) {
+        return {
+          ok: false,
+          items: [],
+          meta: null,
+          error: null,
+          errorCode: null,
+          stale: true,
+        };
+      }
+
+      if (res?.success) {
+        const items = Array.isArray(res.data) ? (res.data as SalesProduct[]) : [];
+        const rawMeta = res.meta && typeof res.meta === 'object' ? res.meta : null;
+        const parsedMeta: SalesVisualSearchMeta | null = rawMeta
+          ? {
+              cacheHit: Boolean(rawMeta.cacheHit),
+              edgeCacheHit: Boolean(rawMeta.edgeCacheHit),
+              snapshotId: String(rawMeta.snapshotId || ''),
+              indexedImages: Number(rawMeta.indexedImages || 0),
+              totalMatched: Number(rawMeta.totalMatched ?? items.length),
+              latencyMs: Number(rawMeta.latencyMs || 0),
+            }
+          : null;
+        return {
+          ok: true,
+          items,
+          meta: parsedMeta,
+          error: null,
+          errorCode: null,
+        };
+      }
+
+      return {
+        ok: false,
+        items: [],
+        meta: null,
+        error: String(res?.error || res?.message || 'Visual search failed'),
+        errorCode: typeof res?.code === 'string' ? res.code : null,
+        ...(Number.isFinite(Number(res?.retryAfterSeconds))
+          ? { retryAfterSeconds: Number(res.retryAfterSeconds) }
+          : {}),
+      };
+    } catch (e: unknown) {
+      if (requestId !== visualRequestId) {
+        return {
+          ok: false,
+          items: [],
+          meta: null,
+          error: null,
+          errorCode: null,
+          stale: true,
+        };
+      }
+
+      let code: string | null = null;
+      let retryAfterSeconds: number | undefined;
+      if (isAppError(e)) {
+        const data = e.data || {};
+        if (typeof data.code === 'string' && data.code) {
+          code = data.code;
+        } else if (typeof e.code === 'string' && e.code) {
+          code = e.code;
+        } else if (
+          data.error &&
+          typeof data.error === 'object' &&
+          typeof (data.error as Record<string, unknown>).code === 'string'
+        ) {
+          code = String((data.error as Record<string, unknown>).code);
+        }
+        const parsedRetry = Number(data.retryAfterSeconds);
+        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
+          retryAfterSeconds = parsedRetry;
+        }
+      }
+
+      return {
+        ok: false,
+        items: [],
+        meta: null,
+        error: extractErrorMessage(e, 'Visual search failed'),
+        errorCode: code || classifyError(e),
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      };
+    } finally {
+      if (requestId === visualRequestId) {
+        visualLoading.value = false;
+      }
+    }
+  };
+
   return {
     products,
     loading,
     loadingMore,
+    visualLoading,
     error,
     errorCode,
     meta,
@@ -518,6 +727,8 @@ export function useSalesProducts() {
     loadSalesProducts,
     previewSalesFilterFacets,
     fetchSalesSearchSuggestions,
+    fetchSalesVisualSearchStatus,
+    searchSalesProductsByImage,
     retryLoadSalesProducts,
     loadSalesProduct,
   };

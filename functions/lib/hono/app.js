@@ -56,6 +56,7 @@ import manageFeatureFlagsRoutes from './routes/manage/feature-flags.js'; // NEW:
 import apiDocsRoutes from './routes/v1/api-docs.js'; // NEW: API 文档
 import manageErpSyncRoutes from './routes/manage/erp-sync.js'; // NEW: ERP 数据同步
 import manageOAuthRoutes from './routes/manage/oauth.js'; // NEW: OAuth2.0 授权
+import manageVisualSearchRoutes from './routes/manage/visual-search.js'; // NEW: 以图搜图索引运维
 
 export const app = new Hono();
 
@@ -162,6 +163,7 @@ app.route('/api/manage/receivables', manageReceivablesRoutes); // NEW: 应收账
 app.route('/api/manage/feature-flags', manageFeatureFlagsRoutes); // NEW: 功能开关
 app.route('/api/manage/erp-sync', manageErpSyncRoutes); // NEW: ERP 数据同步
 app.route('/api/manage/oauth', manageOAuthRoutes); // NEW: OAuth2.0 授权
+app.route('/api/manage/visual-search', manageVisualSearchRoutes); // NEW: 以图搜图索引运维
 app.route('/api/sales', salesRoutes);
 
 // ============================================

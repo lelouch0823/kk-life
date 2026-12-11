@@ -67,17 +67,30 @@
       </div>
 
       <div class="flex flex-1 flex-col space-y-1 px-2.5 pt-2.5 pb-2 @[165px]:px-3 @[165px]:pt-2.5 @[165px]:pb-2.5">
-        <!-- 统一正文首行库存状态微标（所有视口一致，彻底不遮挡商品主图） -->
-        <div
-          data-testid="sales-card-stock-status"
-          class="sales-editorial-mono flex items-center gap-1.5 text-[10px] leading-none font-medium"
-          :class="availableQty > 0 ? 'text-(--color-success-text)' : 'text-(--color-warning-text)'"
-        >
+        <!-- 统一正文首行库存状态微标 + 可选以图搜图相似度徽章（彻底不遮挡商品主图） -->
+        <div class="flex items-center justify-between gap-1.5">
+          <div
+            data-testid="sales-card-stock-status"
+            class="sales-editorial-mono flex min-w-0 items-center gap-1.5 text-[10px] leading-none font-medium"
+            :class="availableQty > 0 ? 'text-(--color-success-text)' : 'text-(--color-warning-text)'"
+          >
+            <span
+              class="size-1.5 shrink-0 rounded-full"
+              :class="availableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
+            />
+            <span class="truncate">{{ stockPillText }}</span>
+          </div>
           <span
-            class="size-1.5 shrink-0 rounded-full"
-            :class="availableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
-          />
-          <span class="truncate">{{ stockPillText }}</span>
+            v-if="visualMatchBadge"
+            data-testid="sales-card-visual-badge"
+            :data-tier="visualMatchBadge.tier"
+            :title="visualMatchBadge.title"
+            class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium whitespace-nowrap"
+            :class="visualMatchBadge.className"
+            :style="visualMatchBadge.style"
+          >
+            {{ visualMatchBadge.label }}
+          </span>
         </div>
         <p
           v-if="gridEyebrowPrimary"
@@ -258,12 +271,28 @@
 
       <div class="flex min-w-0 flex-1 flex-col justify-between gap-1.5 py-0.5">
         <div class="space-y-1">
-          <p
-            v-if="eyebrowText"
-            class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
+          <div
+            v-if="eyebrowText || visualMatchBadge"
+            class="flex items-center justify-between gap-2"
           >
-            {{ eyebrowText }}
-          </p>
+            <p
+              v-if="eyebrowText"
+              class="min-w-0 truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
+            >
+              {{ eyebrowText }}
+            </p>
+            <span
+              v-if="visualMatchBadge"
+              data-testid="sales-card-visual-badge"
+              :data-tier="visualMatchBadge.tier"
+              :title="visualMatchBadge.title"
+              class="shrink-0 rounded-full border px-2 py-0.5 text-[10px] leading-none font-medium whitespace-nowrap"
+              :class="visualMatchBadge.className"
+              :style="visualMatchBadge.style"
+            >
+              {{ visualMatchBadge.label }}
+            </span>
+          </div>
           <h3 class="line-clamp-2 text-[15px] leading-snug font-semibold text-(--text-main)">
             <template v-for="(seg, idx) in titleSegments" :key="idx">
               <mark v-if="seg.highlighted" class="sales-editorial-mark">{{ seg.text }}</mark>
@@ -561,6 +590,46 @@ const extraColorCount = computed(() => Math.max(0, allColors.value.length - 4));
 const titleSegments = computed(() =>
   splitHighlightSegments(props.product.name || '', props.highlightQuery)
 );
+
+const visualMatchBadge = computed(() => {
+  const vm = props.product?.visualMatch;
+  if (!vm || !vm.tier) return null;
+  const pct = Number.isFinite(Number(vm.similarity))
+    ? Math.round(Math.max(0, Math.min(1, Number(vm.similarity))) * 100)
+    : null;
+  if (vm.tier === 'high') {
+    const label = t('sales.visualSearch.tierHigh', '高度相似');
+    return {
+      tier: 'high',
+      label,
+      title: pct !== null ? `${label} · ${pct}%` : label,
+      className: '',
+      style: {
+        backgroundColor: 'var(--sales-gold-soft)',
+        color: 'var(--sales-gold-deep)',
+        borderColor: 'var(--sales-gold-border)',
+      },
+    };
+  }
+  if (vm.tier === 'medium') {
+    const label = t('sales.visualSearch.tierMedium', '同器型相似');
+    return {
+      tier: 'medium',
+      label,
+      title: pct !== null ? `${label} · ${pct}%` : label,
+      className: 'border-(--border-color) bg-(--bg-muted) text-(--text-main)',
+      style: undefined,
+    };
+  }
+  const label = t('sales.visualSearch.tierLow', '关联参考');
+  return {
+    tier: 'reference',
+    label,
+    title: pct !== null ? `${label} · ${pct}%` : label,
+    className: 'border-(--border-subtle) bg-(--bg-page) text-(--text-muted)',
+    style: undefined,
+  };
+});
 
 const availableQty = computed(() => Number(props.product.availableQuantity ?? 0));
 const replenishmentQty = computed(() => Number(props.product.replenishmentQuantity ?? 0));

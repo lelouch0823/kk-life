@@ -94,4 +94,12 @@ export const ignoredAuditRoutes = [
     classification: 'non_mutating_post',
     reason: 'external HMAC-verified ERP inbound webhook callback',
   }),
+  defineAuditRouteExclusion({
+    file: 'functions/lib/hono/routes/sales/products.js',
+    method: 'POST',
+    path: '/visual-search',
+    classification: 'non_mutating_post',
+    reason:
+      'non-mutating visual image search query using POST to carry multipart image payload; rate-limited and quota-guarded',
+  }),
 ];

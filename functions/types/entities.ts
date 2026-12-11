@@ -717,6 +717,47 @@ export interface SpaceWithFiles {
   files: Record<string, unknown>[];
 }
 
+// ==================== 以图搜图实体类型 ====================
+
+export type VisualEmbeddingStatus = 'pending' | 'ready' | 'failed' | 'deleted';
+
+/** 商品图像量化向量明细 */
+export interface ProductImageEmbedding {
+  file_id: string;
+  product_id: string;
+  is_primary: number;
+  content_hash: string;
+  model_id: string;
+  dimensions: number;
+  vector_int8: Uint8Array | ArrayBuffer | null;
+  status: VisualEmbeddingStatus;
+  error_message: string | null;
+  retry_count: number;
+  updated_at: number;
+}
+
+/** R2 二进制检索快照元数据 */
+export interface VisualSearchSnapshot {
+  snapshot_id: string;
+  r2_key: string;
+  model_id: string;
+  dimensions: number;
+  vector_count: number;
+  byte_size: number;
+  is_active: number;
+  created_at: number;
+}
+
+/** 以图搜图配额防超额账本 */
+export interface VisualSearchQuota {
+  quota_key: string;
+  scope: 'online' | 'backfill' | 'total';
+  used_calls: number;
+  used_neurons_est: number;
+  warned_80pct: number;
+  updated_at: number;
+}
+
 // ==================== 通用工具类型 ====================
 
 /** Set 子句构建结果 */

@@ -285,31 +285,31 @@ export const DOMAIN_EVENT_CATALOG = {
   },
   product_created: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_updated: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_replaced: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_archived: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_batch_imported: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_batch_active: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_batch_archived: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_dimension_created: {
     version: 1,
@@ -337,7 +337,7 @@ export const DOMAIN_EVENT_CATALOG = {
   },
   product_variant_image_created: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_variant_image_sorted: {
     version: 1,
@@ -345,11 +345,11 @@ export const DOMAIN_EVENT_CATALOG = {
   },
   product_variant_image_primary_changed: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
   product_variant_image_deleted: {
     version: 1,
-    consumers: ['cache'],
+    consumers: ['cache', 'visualIndex'],
   },
 };
 

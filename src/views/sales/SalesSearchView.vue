@@ -46,6 +46,27 @@
         </div>
 
         <AppButton
+          v-if="visualSearchEnabled"
+          type="button"
+          variant="surface"
+          size="sm"
+          data-testid="search-visual-trigger"
+          :aria-label="t('sales.visualSearch.triggerAria', '拍照或以图搜图')"
+          :title="t('sales.visualSearch.triggerLabel', '拍照识款')"
+          class="sales-spring-press !size-10 min-h-10 min-w-10 shrink-0 !rounded-full !border-(--border-hover) !p-0"
+          :class="
+            activeVisualMode
+              ? '!border-(--sales-gold-border) !bg-(--sales-gold-soft) text-(--sales-gold-deep)'
+              : 'text-(--text-main)'
+          "
+          @click="openVisualFilePicker()"
+        >
+          <template #icon-left>
+            <AppIcon name="camera" class="size-[18px]" />
+          </template>
+        </AppButton>
+
+        <AppButton
           v-if="showHeaderSubmitButton"
           type="submit"
           variant="primary"
@@ -274,9 +295,72 @@
     </Transition>
 
     <!-- ================================================================ -->
-    <!-- 状态 2：独立搜索发现态（参考图 3：历史搜索 + 猜你想搜 + 品类热选）  -->
+    <!-- 状态 2：独立搜索发现态（参考图 3：拍照识款入口 + 历史搜索 + 猜你想搜 + 品类热选）  -->
     <!-- ================================================================ -->
     <div v-if="isDiscoveryMode" data-testid="search-discovery-panel" class="space-y-5 pt-1">
+      <!-- 2.0 拍照 / 传图找同款（按开关显隐，不污染未开启环境） -->
+      <section
+        v-if="visualSearchEnabled"
+        data-testid="search-visual-discovery-card"
+        class="rounded-2xl border bg-(--bg-card) p-3.5 sm:p-4"
+        style="border-color: var(--sales-gold-border); box-shadow: var(--shadow-card)"
+      >
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex min-w-0 items-start gap-3">
+            <div
+              class="flex size-10 shrink-0 items-center justify-center rounded-xl border"
+              style="
+                background-color: var(--sales-gold-soft);
+                color: var(--sales-gold-deep);
+                border-color: var(--sales-gold-border);
+              "
+            >
+              <AppIcon name="camera" class="size-5" />
+            </div>
+            <div class="min-w-0">
+              <h2 class="text-sm font-semibold text-(--text-main)">
+                {{ t('sales.visualSearch.discoveryTitle', '拍照 / 传图找同款') }}
+              </h2>
+              <p class="mt-0.5 text-xs leading-relaxed text-(--text-secondary)">
+                {{
+                  t(
+                    'sales.visualSearch.discoveryDesc',
+                    '拍摄实物器皿或上传截图，自动框选去背景并精准匹配相似款'
+                  )
+                }}
+              </p>
+            </div>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-2">
+            <AppButton
+              variant="primary"
+              size="sm"
+              data-testid="visual-take-photo-btn"
+              class="sales-spring-press min-h-10 flex-1 !rounded-full px-3.5 text-xs font-medium sm:flex-none"
+              @click="openVisualFilePicker({ capture: 'environment' })"
+            >
+              <template #icon-left>
+                <AppIcon name="camera" class="size-4" />
+              </template>
+              {{ t('sales.visualSearch.takePhotoBtn', '拍照识款') }}
+            </AppButton>
+            <AppButton
+              variant="surface"
+              size="sm"
+              data-testid="visual-choose-album-btn"
+              class="sales-spring-press min-h-10 flex-1 !rounded-full !border-(--border-color) px-3.5 text-xs font-medium sm:flex-none"
+              @click="openVisualFilePicker({ capture: undefined })"
+            >
+              <template #icon-left>
+                <AppIcon name="photo" class="size-4" />
+              </template>
+              {{ t('sales.visualSearch.chooseAlbumBtn', '相册选图') }}
+            </AppButton>
+          </div>
+        </div>
+      </section>
+
       <!-- 2.1 历史搜索（右上角一键删除 + 超过 6 条可折叠展开） -->
       <section
         v-if="recentSearches.length > 0"
@@ -515,9 +599,91 @@
     </div>
 
     <!-- ================================================================ -->
-    <!-- 状态 3：搜索结果态（参考图 2：综合排序下拉 + 快捷条件 + 视图切换 + 筛选） -->
+    <!-- 状态 3：搜索结果态（含文本/筛选结果与以图搜图结果 + 二次筛选联动）  -->
     <!-- ================================================================ -->
     <template v-else>
+      <!-- 以图搜图顶部缩略图与快捷操作条 -->
+      <section
+        v-if="activeVisualMode"
+        data-testid="visual-search-banner"
+        class="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border bg-(--bg-card) p-3"
+        style="border-color: var(--sales-gold-border); box-shadow: var(--shadow-card)"
+      >
+        <div class="flex min-w-0 items-center gap-3">
+          <div
+            class="relative size-12 shrink-0 overflow-hidden rounded-lg border border-(--border-subtle) bg-(--bg-page)"
+          >
+            <img
+              v-if="activeVisualPreviewUrl"
+              :src="activeVisualPreviewUrl"
+              :alt="t('sales.visualSearch.cropPreviewAlt', '待识别商品预览')"
+              class="size-full object-cover"
+            />
+            <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
+              <AppIcon name="camera" class="size-5 opacity-60" />
+            </div>
+          </div>
+
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-xs font-semibold text-(--text-main)">
+                {{ t('sales.visualSearch.activeBannerTitle', '以图搜图结果') }}
+              </span>
+              <span
+                v-if="visualMeta?.cacheHit"
+                data-testid="visual-cache-hit-badge"
+                class="rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium"
+                style="
+                  background-color: var(--sales-gold-soft);
+                  color: var(--sales-gold-deep);
+                  border-color: var(--sales-gold-border);
+                "
+              >
+                {{ t('sales.visualSearch.cacheHitTag', '秒级缓存命中') }}
+              </span>
+            </div>
+            <p class="mt-0.5 truncate text-[11px] text-(--text-secondary)">
+              {{
+                visualLoading
+                  ? t('sales.visualSearch.recognizing', '识别中...')
+                  : t('sales.visualSearch.activeBannerSub', { count: displayedTotal })
+              }}
+            </p>
+          </div>
+        </div>
+
+        <div class="flex shrink-0 items-center gap-1.5">
+          <AppButton
+            v-if="activeVisualSourceFile"
+            variant="surface"
+            size="sm"
+            data-testid="visual-recrop-btn"
+            class="!h-8 !rounded-full !border-(--border-color) px-2.5 text-[11px]"
+            @click="reopenVisualCropModal"
+          >
+            {{ t('sales.visualSearch.recropBtn', '重框选') }}
+          </AppButton>
+          <AppButton
+            variant="surface"
+            size="sm"
+            data-testid="visual-change-btn"
+            class="!h-8 !rounded-full !border-(--border-color) px-2.5 text-[11px]"
+            @click="openVisualFilePicker()"
+          >
+            {{ t('sales.visualSearch.changePhotoBtn', '换图') }}
+          </AppButton>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            data-testid="visual-exit-btn"
+            class="!h-8 !rounded-full px-2 text-[11px] text-(--text-muted) hover:text-(--text-main)"
+            @click="exitVisualSearchMode()"
+          >
+            {{ t('sales.visualSearch.exitVisualBtn', '退出图搜') }}
+          </AppButton>
+        </div>
+      </section>
+
       <!-- 结果态顶部整合控台（综合 ▾ 下拉排序 + 快捷筛选 + 网格/列表切换 + 漏斗筛选） -->
       <div class="relative z-20 space-y-2">
         <div
@@ -527,6 +693,7 @@
           <!-- 左侧：综合 ▾ 排序下拉触发器 + 快捷状态胶囊 -->
           <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto sales-editorial-scrollbar-none">
             <AppButton
+              v-if="!activeVisualMode"
               ref="sortTriggerRef"
               variant="ghost"
               size="sm"
@@ -564,6 +731,7 @@
             </AppButton>
 
             <AppButton
+              v-if="!activeVisualMode"
               variant="ghost"
               size="sm"
               data-testid="search-quick-stock-sort"
@@ -676,14 +844,18 @@
       <!-- 结果计数 + 轻量单行已选条件条（移除冗余外露品类条与厚重边框卡片，品类/品牌/价格统一收口至「筛选」抽屉） -->
       <div class="flex items-center justify-between gap-2 text-xs">
         <span
-          v-if="(loading || pendingRealtimeSearch) && products.length === 0"
+          v-if="displayedLoading && displayedProducts.length === 0"
           data-testid="search-loading-meta"
           class="shrink-0 text-(--text-muted)"
         >
-          {{ t('sales.search.searching', '正在检索在售商品...') }}
+          {{
+            activeVisualMode
+              ? t('sales.visualSearch.recognizing', '识别中...')
+              : t('sales.search.searching', '正在检索在售商品...')
+          }}
         </span>
         <span v-else data-testid="search-result-meta" class="shrink-0 text-(--text-secondary)">
-          {{ t('sales.search.foundCount', { count: meta.total || products.length }) }}
+          {{ t('sales.search.foundCount', { count: displayedTotal }) }}
         </span>
 
         <div
@@ -716,20 +888,62 @@
         </div>
       </div>
 
+      <!-- 429 零超额配额熔断优雅回退面板 -->
+      <section
+        v-if="activeVisualMode && visualQuotaExceeded"
+        data-testid="visual-quota-fallback"
+        role="status"
+        class="flex flex-col items-center justify-center rounded-2xl border border-(--border-warning) bg-(--bg-card) px-5 py-8 text-center"
+        style="box-shadow: var(--shadow-card)"
+      >
+        <div
+          class="flex size-12 items-center justify-center rounded-full border border-(--border-warning) bg-(--color-warning-bg)/60 text-(--color-warning-text)"
+        >
+          <AppIcon name="shield-check" class="size-6" />
+        </div>
+        <h3 class="mt-3 text-base font-semibold text-(--text-main)">
+          {{ t('sales.visualSearch.quotaExceededTitle', '今日以图搜图免费额度已用完') }}
+        </h3>
+        <p class="mt-1.5 max-w-sm text-xs leading-relaxed text-(--text-secondary)">
+          {{
+            t(
+              'sales.visualSearch.quotaExceededDesc',
+              '已自动开启零超额保护，可先使用拼音或关键词搜索，明日自动恢复额度。'
+            )
+          }}
+        </p>
+        <AppButton
+          variant="primary"
+          size="md"
+          data-testid="visual-switch-to-text-btn"
+          class="sales-spring-press mt-5 !rounded-full px-5"
+          @click="switchFromVisualToTextSearch"
+        >
+          <template #icon-left>
+            <AppIcon name="magnifying-glass" class="size-4" />
+          </template>
+          {{ t('sales.visualSearch.switchToTextBtn', '改用文字/拼音搜索') }}
+        </AppButton>
+      </section>
+
       <!-- Error State -->
       <AsyncStatePanel
-        v-if="!loading && !pendingRealtimeSearch && error"
+        v-else-if="!displayedLoading && displayedError"
         state="error"
-        :description="error"
-        @retry="fetchResults(1, false)"
+        :description="displayedError"
+        @retry="activeVisualMode ? executeVisualSearch() : fetchResults(1, false)"
       />
 
       <!-- Loading Skeleton（精准匹配当前网格或列表布局，杜绝 CLS 与防抖空态闪现） -->
       <div
-        v-else-if="(loading || pendingRealtimeSearch) && products.length === 0"
+        v-else-if="displayedLoading && displayedProducts.length === 0"
         role="status"
         aria-busy="true"
-        :aria-label="t('sales.search.searching', '正在检索在售商品...')"
+        :aria-label="
+          activeVisualMode
+            ? t('sales.visualSearch.recognizing', '识别中...')
+            : t('sales.search.searching', '正在检索在售商品...')
+        "
         data-testid="search-loading-skeleton"
         :class="
           viewMode === 'grid'
@@ -780,19 +994,43 @@
 
       <!-- Empty State -->
       <AsyncStatePanel
-        v-else-if="!loading && !pendingRealtimeSearch && products.length === 0"
+        v-else-if="!displayedLoading && displayedProducts.length === 0"
         state="empty"
-        :title="t('sales.search.emptyTitle', '未找到匹配的在售商品')"
-        :description="t('sales.search.emptyDesc', '尝试拼音、简称或缩短款号，也可点击筛选调整条件')"
+        :title="
+          activeVisualMode
+            ? t('sales.visualSearch.emptyTitle', '未找到匹配的相似商品')
+            : t('sales.search.emptyTitle', '未找到匹配的在售商品')
+        "
+        :description="
+          activeVisualMode
+            ? t('sales.visualSearch.emptyDesc', '可尝试放大框选单件器皿主体，或清除部分筛选条件后重试。')
+            : t('sales.search.emptyDesc', '尝试拼音、简称或缩短款号，也可点击筛选调整条件')
+        "
       >
         <template #action>
-          <AppButton variant="surface" size="sm" class="min-h-11 px-4" @click="clearSearchAndFilters">
-            {{ t('sales.filter.reset', '清空选择') }}
-          </AppButton>
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            <AppButton
+              v-if="activeVisualMode && activeVisualSourceFile"
+              variant="primary"
+              size="sm"
+              class="min-h-11 px-4"
+              @click="reopenVisualCropModal"
+            >
+              {{ t('sales.visualSearch.recropBtn', '重框选') }}
+            </AppButton>
+            <AppButton
+              variant="surface"
+              size="sm"
+              class="min-h-11 px-4"
+              @click="activeVisualMode ? clearFiltersOnly() : clearSearchAndFilters()"
+            >
+              {{ t('sales.filter.reset', '清空选择') }}
+            </AppButton>
+          </div>
         </template>
       </AsyncStatePanel>
 
-      <!-- Responsive Product Results (支持双列网格与详情列表一键切换 + 拼音/中文高亮) -->
+      <!-- Responsive Product Results (支持双列网格与详情列表一键切换 + 拼音/中文高亮 / 相似度徽章) -->
       <section
         v-else
         class="space-y-3 transition-opacity duration-200"
@@ -809,11 +1047,11 @@
           "
         >
           <SalesProductCard
-            v-for="(product, index) in products"
+            v-for="(product, index) in displayedProducts"
             :key="product.id"
             :product="product"
             :layout="viewMode"
-            :highlight-query="effectiveQuery"
+            :highlight-query="activeVisualMode ? '' : effectiveQuery"
             :priority="index < 2"
             :stagger-index="index % 12"
             :bag-qty="getProductBagQty(product)"
@@ -830,7 +1068,7 @@
         </div>
 
         <div
-          v-if="loadingMore"
+          v-if="!activeVisualMode && loadingMore"
           aria-hidden="true"
           data-testid="search-loadmore-skeleton"
           :class="
@@ -859,7 +1097,7 @@
           </div>
         </div>
 
-        <div v-if="canLoadMore" class="flex justify-center pt-2">
+        <div v-if="displayedCanLoadMore" class="flex justify-center pt-2">
           <AppButton
             variant="surface"
             size="md"
@@ -879,9 +1117,23 @@
       v-model="filterDrawerOpen"
       :filters="filters"
       :options="filterOptions"
-      :result-count="meta.total || products.length"
-      :preview-facets="previewDrawerFacetsFn"
+      :result-count="displayedTotal"
+      :preview-facets="activeVisualMode ? null : previewDrawerFacetsFn"
       @apply="handleApplyFilters"
+    />
+
+    <!-- 隐藏式拍照/相册选择器 + 框选裁剪去背景弹窗 -->
+    <FilePickerTrigger
+      ref="visualFilePickerRef"
+      accept="image/jpeg,image/png,image/webp"
+      @select="handleVisualFileSelected"
+    />
+    <SalesVisualCropModal
+      v-model="visualCropModalOpen"
+      :file="pendingVisualFile"
+      :initial-crop="pendingVisualInitialCrop"
+      @confirm="handleVisualCropConfirmed"
+      @repick="openVisualFilePicker()"
     />
   </div>
 </template>
@@ -923,12 +1175,15 @@ import {
 } from '@/utils/sales-filter-query';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import FilePickerTrigger from '@/components/ui/FilePickerTrigger.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import SalesFilterChip from '@/design-system/composed/sales/SalesFilterChip.vue';
 import SalesProductCard from '@/design-system/composed/sales/SalesProductCard.vue';
 import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.vue';
 import SalesFilterDrawer from '@/components/sales/SalesFilterDrawer.vue';
+import SalesVisualCropModal from '@/components/sales/SalesVisualCropModal.vue';
+import { validateRawImageFile } from '@/utils/visual-search-image';
 
 const RECENT_SEARCH_STORAGE_KEY = 'kk_sales_recent_product_searches';
 const GUESS_HIDDEN_STORAGE_KEY = 'kk_sales_search_guess_hidden';
@@ -950,15 +1205,42 @@ const {
   products,
   loading,
   loadingMore,
+  visualLoading: visualSearchApiLoading = ref(false),
   error,
   meta,
   filterOptions,
   loadSalesProducts,
   previewSalesFilterFacets,
   fetchSalesSearchSuggestions,
+  fetchSalesVisualSearchStatus,
+  searchSalesProductsByImage,
 } = useSalesProducts();
 const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 10 });
-const isRefetching = computed(() => loading.value && products.value.length > 0);
+
+// 以图搜图（拍照/选图/框选/结果/429零超额保护）状态
+const visualSearchStatus = ref({ enabled: false, available: false });
+const visualSearchEnabled = computed(() => Boolean(visualSearchStatus.value?.enabled));
+const visualFilePickerRef = ref(null);
+const visualCropModalOpen = ref(false);
+const pendingVisualFile = ref(null);
+const pendingVisualInitialCrop = ref(null);
+
+const activeVisualMode = ref(false);
+const activeVisualBlob = ref(null);
+const activeVisualPreviewUrl = ref('');
+const activeVisualSourceFile = ref(null);
+const activeVisualCropRect = ref(null);
+const visualProducts = ref([]);
+const visualMeta = ref(null);
+const visualError = ref('');
+const visualQuotaExceeded = ref(false);
+const visualLoading = computed(() => Boolean(visualSearchApiLoading?.value));
+
+const isRefetching = computed(() =>
+  activeVisualMode.value
+    ? visualLoading.value && visualProducts.value.length > 0
+    : loading.value && products.value.length > 0
+);
 
 const initialRouteState = parseSalesFilterRouteQuery(route.query);
 const isViewActive = ref(true);
@@ -1023,8 +1305,34 @@ const activeFilterCount = computed(() => {
 });
 
 const isDiscoveryMode = computed(
-  () => !effectiveQuery.value && activeFilterCount.value === 0 && !browseAllActive.value
+  () =>
+    !activeVisualMode.value &&
+    !effectiveQuery.value &&
+    activeFilterCount.value === 0 &&
+    !browseAllActive.value
 );
+
+const displayedProducts = computed(() =>
+  activeVisualMode.value ? visualProducts.value : products.value
+);
+
+const displayedTotal = computed(() =>
+  activeVisualMode.value
+    ? (visualMeta.value?.totalMatched ?? visualProducts.value.length)
+    : (meta.value?.total || products.value.length)
+);
+
+const displayedLoading = computed(() =>
+  activeVisualMode.value
+    ? visualLoading.value
+    : Boolean(loading.value || pendingRealtimeSearch.value)
+);
+
+const displayedError = computed(() =>
+  activeVisualMode.value ? (visualQuotaExceeded.value ? '' : visualError.value) : error.value
+);
+
+const displayedCanLoadMore = computed(() => (activeVisualMode.value ? false : canLoadMore.value));
 
 const showLiveSuggestions = computed(
   () =>
@@ -1385,13 +1693,27 @@ const toggleQuickInStock = () => {
   filters.stockState = filters.stockState === 'in_stock' ? 'all' : 'in_stock';
   sortMenuOpen.value = false;
   syncRouteQuery();
+  if (activeVisualMode.value) {
+    executeVisualSearch();
+    return;
+  }
   fetchResults(1, false);
 };
 
-const openFilterDrawer = () => {
+const openFilterDrawer = async () => {
   sortMenuOpen.value = false;
   suggestPanelOpen.value = false;
   filterDrawerOpen.value = true;
+  if (
+    activeVisualMode.value &&
+    (filterOptions.value?.categories?.length || 0) === 0 &&
+    typeof previewSalesFilterFacets === 'function'
+  ) {
+    const res = await previewSalesFilterFacets({});
+    if (res?.ok && res.filters) {
+      filterOptions.value = res.filters;
+    }
+  }
 };
 
 const activeFilterTags = computed(() => {
@@ -1464,11 +1786,202 @@ const syncRouteQuery = () => {
   if (
     areSalesRouteQueriesEqual(nextQuery, route.query || {}) &&
     String(nextQuery.browse || '') === String(route.query?.browse || '') &&
-    !route.query?.focus
+    !route.query?.focus &&
+    !route.query?.visual
   ) {
     return;
   }
   Promise.resolve(router.replace({ name: 'SalesSearch', query: nextQuery })).catch(() => {});
+};
+
+// ---------------- 以图搜图（拍照 / 选图 / 粘贴 / 框选 / 二次筛选 / 429 回退） ----------------
+const revokeActiveVisualPreview = () => {
+  if (activeVisualPreviewUrl.value && activeVisualPreviewUrl.value.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(activeVisualPreviewUrl.value);
+    } catch {
+      /* 忽略环境无 revokeObjectURL */
+    }
+  }
+  activeVisualPreviewUrl.value = '';
+};
+
+const probeVisualSearchStatus = async () => {
+  if (typeof fetchSalesVisualSearchStatus !== 'function') return;
+  const status = await fetchSalesVisualSearchStatus();
+  if (status && typeof status === 'object') {
+    visualSearchStatus.value = status;
+  }
+};
+
+const openVisualFilePicker = (options = {}) => {
+  sortMenuOpen.value = false;
+  suggestPanelOpen.value = false;
+  visualFilePickerRef.value?.open?.(options);
+};
+
+const handleVisualFileSelected = (file) => {
+  const checked = validateRawImageFile(file);
+  if (!checked.ok) {
+    if (checked.reason === 'TOO_LARGE') {
+      showWarningToast(
+        t('sales.visualSearch.tooLarge', '所选图片体积过大，请选择 20MB 以内的照片')
+      );
+    } else {
+      showWarningToast(
+        t('sales.visualSearch.invalidType', '仅支持 JPG、PNG 或 WebP 格式图片')
+      );
+    }
+    return;
+  }
+  pendingVisualFile.value = file;
+  pendingVisualInitialCrop.value = null;
+  visualCropModalOpen.value = true;
+};
+
+const reopenVisualCropModal = () => {
+  if (!activeVisualSourceFile.value) return;
+  pendingVisualFile.value = activeVisualSourceFile.value;
+  pendingVisualInitialCrop.value = activeVisualCropRect.value
+    ? { ...activeVisualCropRect.value }
+    : null;
+  visualCropModalOpen.value = true;
+};
+
+const executeVisualSearch = async () => {
+  if (!activeVisualBlob.value || typeof searchSalesProductsByImage !== 'function') return;
+  visualError.value = '';
+  visualQuotaExceeded.value = false;
+
+  const res = await searchSalesProductsByImage(activeVisualBlob.value, {
+    brands: filters.brands,
+    categories: filters.categories,
+    series: filters.series,
+    stockState: filters.stockState,
+    minPrice: filters.minPrice,
+    maxPrice: filters.maxPrice,
+    limit: 24,
+  });
+
+  if (res?.stale) return;
+
+  if (res?.ok) {
+    visualProducts.value = Array.isArray(res.items) ? res.items : [];
+    visualMeta.value = res.meta || null;
+    visualError.value = '';
+    visualQuotaExceeded.value = false;
+    return;
+  }
+
+  visualProducts.value = [];
+  visualMeta.value = null;
+
+  if (res?.errorCode === 'VISUAL_SEARCH_QUOTA_EXCEEDED') {
+    visualQuotaExceeded.value = true;
+    visualError.value = '';
+    return;
+  }
+  if (res?.errorCode === 'VISUAL_SEARCH_RATE_LIMITED') {
+    const msg = t('sales.visualSearch.rateLimitedToast', '拍照识款过于频繁，请稍后再试');
+    showWarningToast(msg);
+    visualError.value = res.error || msg;
+    return;
+  }
+  if (
+    res?.errorCode === 'VISUAL_SEARCH_DISABLED' ||
+    res?.errorCode === 'VISUAL_SEARCH_INDEX_NOT_READY' ||
+    res?.errorCode === 'VISUAL_PROVIDER_NOT_CONFIGURED'
+  ) {
+    const msg = t(
+      'sales.visualSearch.unavailableToast',
+      '以图搜图服务暂未就绪，请先使用关键词或拼音搜索'
+    );
+    showWarningToast(msg);
+    visualError.value = res.error || msg;
+    return;
+  }
+  visualError.value =
+    res?.error || t('sales.visualSearch.compressFailed', '图片处理失败，请重新选图');
+};
+
+const handleVisualCropConfirmed = async (payload) => {
+  if (!payload?.blob) return;
+  visualCropModalOpen.value = false;
+  revokeActiveVisualPreview();
+  activeVisualMode.value = true;
+  activeVisualBlob.value = payload.blob;
+  activeVisualPreviewUrl.value = payload.previewUrl || '';
+  activeVisualSourceFile.value = pendingVisualFile.value;
+  activeVisualCropRect.value = payload.cropRect ? { ...payload.cropRect } : null;
+
+  // 进入图搜结果态时清空文本检索词，保留品类/品牌/库存/价格筛选条件以支持叠加过滤
+  clearSuggestTimer();
+  keyword.value = '';
+  liveTypingQuery.value = '';
+  liveSuggestions.value = [];
+  suggestPanelOpen.value = false;
+  pendingRealtimeSearch.value = false;
+  browseAllActive.value = false;
+  isInputFocused.value = false;
+  searchInputRef.value?.blur?.();
+  syncRouteQuery();
+  await executeVisualSearch();
+};
+
+const exitVisualSearchMode = ({ silent = false } = {}) => {
+  const wasVisual = activeVisualMode.value;
+  revokeActiveVisualPreview();
+  activeVisualMode.value = false;
+  activeVisualBlob.value = null;
+  activeVisualSourceFile.value = null;
+  activeVisualCropRect.value = null;
+  visualProducts.value = [];
+  visualMeta.value = null;
+  visualError.value = '';
+  visualQuotaExceeded.value = false;
+  if (!silent && wasVisual && !isDiscoveryMode.value) {
+    fetchResults(1, false);
+  }
+};
+
+const switchFromVisualToTextSearch = () => {
+  exitVisualSearchMode({ silent: true });
+  browseAllActive.value = false;
+  nextTick(() => {
+    searchInputRef.value?.focus?.();
+    isInputFocused.value = true;
+  });
+};
+
+// 桌面端快捷键粘贴图片（Ctrl+V / Cmd+V）一键拉起框选弹窗
+let pasteListenerBound = false;
+const handleWindowPaste = (event) => {
+  if (!isViewActive.value || !visualSearchEnabled.value || visualCropModalOpen.value) return;
+  const items = event?.clipboardData?.items;
+  if (!items || !items.length) return;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item && item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+      const file = item.getAsFile?.();
+      if (file) {
+        event.preventDefault();
+        handleVisualFileSelected(file);
+        return;
+      }
+    }
+  }
+};
+
+const bindPasteListener = () => {
+  if (pasteListenerBound || typeof window === 'undefined') return;
+  window.addEventListener('paste', handleWindowPaste);
+  pasteListenerBound = true;
+};
+
+const unbindPasteListener = () => {
+  if (!pasteListenerBound || typeof window === 'undefined') return;
+  window.removeEventListener('paste', handleWindowPaste);
+  pasteListenerBound = false;
 };
 
 const fetchResults = async (page = 1, append = false, overrideSearch = null) => {
@@ -1494,7 +2007,11 @@ const fetchResults = async (page = 1, append = false, overrideSearch = null) => 
 
 // 随每次按键及 IME 拼音未上屏阶段实时拉取拼音/品类联想候选
 const handleLiveInput = (val) => {
-  liveTypingQuery.value = String(val ?? '');
+  const nextVal = String(val ?? '');
+  if (activeVisualMode.value && nextVal.trim()) {
+    exitVisualSearchMode({ silent: true });
+  }
+  liveTypingQuery.value = nextVal;
   sortMenuOpen.value = false;
   pendingRealtimeSearch.value = Boolean(liveTypingQuery.value.trim());
   scheduleLiveSuggestions(liveTypingQuery.value);
@@ -1503,6 +2020,10 @@ const handleLiveInput = (val) => {
 // 防抖实时搜索：随文字输入（含拼音）自动刷新下方商品结果列表，但不污染历史记录
 const handleRealtimeSearch = (val) => {
   const current = String(val ?? keyword.value ?? '');
+  if (activeVisualMode.value && !current.trim()) return;
+  if (activeVisualMode.value && current.trim()) {
+    exitVisualSearchMode({ silent: true });
+  }
   liveTypingQuery.value = current;
   const trimmed = current.trim();
   if (!trimmed && activeFilterCount.value === 0 && !browseAllActive.value) {
@@ -1515,6 +2036,9 @@ const handleRealtimeSearch = (val) => {
 };
 
 const handleExplicitSubmit = () => {
+  if (activeVisualMode.value) {
+    exitVisualSearchMode({ silent: true });
+  }
   const trimmed = effectiveQuery.value;
   keyword.value = trimmed;
   liveTypingQuery.value = trimmed;
@@ -1693,6 +2217,10 @@ const removeActiveFilterTag = (tag) => {
     filters[tag.kind] = filters[tag.kind].filter((item) => item !== tag.value);
   }
   syncRouteQuery();
+  if (activeVisualMode.value) {
+    executeVisualSearch();
+    return;
+  }
   fetchResults(1, false);
 };
 
@@ -1706,6 +2234,10 @@ const clearFiltersOnly = () => {
   filters.minPrice = null;
   filters.maxPrice = null;
   syncRouteQuery();
+  if (activeVisualMode.value) {
+    executeVisualSearch();
+    return;
+  }
   fetchResults(1, false);
 };
 
@@ -1720,12 +2252,18 @@ const handleApplyFilters = (next) => {
   filters.maxPrice = next.maxPrice ?? null;
   isInputFocused.value = false;
   searchInputRef.value?.blur?.();
+  if (activeVisualMode.value) {
+    syncRouteQuery();
+    executeVisualSearch();
+    return;
+  }
   browseAllActive.value = true;
   syncRouteQuery();
   fetchResults(1, false);
 };
 
 const clearSearchAndFilters = () => {
+  exitVisualSearchMode({ silent: true });
   clearSuggestTimer();
   keyword.value = '';
   liveTypingQuery.value = '';
@@ -1861,9 +2399,9 @@ const syncFromIncomingRouteQuery = () => {
     changed = true;
   }
 
-  // 从选品页点搜索栏重新进入且无筛选词时，优雅回到发现态等待新搜索
+  // 从选品页点搜索栏或相机图标重新进入且无筛选词时，优雅回到发现态等待新搜索
   if (
-    route.query?.focus === '1' &&
+    (route.query?.focus === '1' || route.query?.visual === '1') &&
     route.query?.q === undefined &&
     parsed.filters.categories.length === 0 &&
     parsed.filters.brands.length === 0 &&
@@ -1873,6 +2411,7 @@ const syncFromIncomingRouteQuery = () => {
     parsed.filters.maxPrice === null &&
     !parsed.filters.sortBy
   ) {
+    exitVisualSearchMode({ silent: true });
     keyword.value = '';
     liveTypingQuery.value = '';
     liveSuggestions.value = [];
@@ -1887,6 +2426,9 @@ const syncFromIncomingRouteQuery = () => {
     filters.minPrice = null;
     filters.maxPrice = null;
     changed = false;
+    if (route.query?.visual === '1') {
+      syncRouteQuery();
+    }
   }
 
   if (changed) {
@@ -1911,6 +2453,7 @@ watch(
     route.query?.series,
     route.query?.browse,
     route.query?.focus,
+    route.query?.visual,
   ],
   () => {
     if (!isSearchRouteActive()) return;
@@ -1936,6 +2479,7 @@ const cancelKeepAliveRestoreRaf = () => {
 
 onActivated(() => {
   isViewActive.value = true;
+  bindPasteListener();
   syncFromIncomingRouteQuery();
   if (keepAliveRestored.value) {
     if (typeof requestAnimationFrame === 'function') {
@@ -1955,6 +2499,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   isViewActive.value = false;
+  unbindPasteListener();
   sortMenuOpen.value = false;
   clearSuggestTimer();
   cancelKeepAliveRestoreRaf();
@@ -1962,14 +2507,18 @@ onDeactivated(() => {
 });
 
 onBeforeUnmount(() => {
+  unbindPasteListener();
+  revokeActiveVisualPreview();
   clearSuggestTimer();
   cancelKeepAliveRestoreRaf();
 });
 
 onMounted(() => {
   isViewActive.value = true;
+  bindPasteListener();
   loadLocalPrefs();
   loadDiscoveryData();
+  probeVisualSearchStatus();
   if (keyword.value.trim()) {
     recordRecentSearch(keyword.value.trim());
   }

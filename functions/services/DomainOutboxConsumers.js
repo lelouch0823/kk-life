@@ -12,6 +12,7 @@ import { notifyOutboxEvent } from './consumers/notification-consumer.js';
 import { webhookOutboxEvent } from './consumers/webhook-consumer.js';
 import { channelNotifyOutboxEvent } from './consumers/channel-notify-consumer.js';
 import { emailNotifyOutboxEvent } from './consumers/email-consumer.js';
+import { markVisualIndexDirty } from './consumers/visual-index-consumer.js';
 
 export const DOMAIN_OUTBOX_CONSUMERS = {
   audit: auditOutboxEvent,
@@ -20,4 +21,5 @@ export const DOMAIN_OUTBOX_CONSUMERS = {
   webhook: webhookOutboxEvent,
   channelNotify: channelNotifyOutboxEvent,
   emailNotify: emailNotifyOutboxEvent,
+  visualIndex: markVisualIndexDirty,
 };

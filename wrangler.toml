@@ -69,6 +69,16 @@ AI_API_URL = "https://api-inference.modelscope.cn/v1/"
 AI_MODELS = "deepseek-ai/DeepSeek-V3.2,Qwen/Qwen3-Coder-480B-A35B-Instruct,Qwen/QwQ-32B"
 AI_MODEL_SWITCH_THRESHOLD = "5"
 
+# 销售端以图搜图配置（默认关闭灰度，严格零超额日熔断红线）
+VISUAL_SEARCH_ENABLED = "false"
+VISUAL_EMBEDDING_PROVIDER = "workers-ai"
+VISUAL_EMBEDDING_MODEL = "@cf/google/embeddinggemma-2"
+VISUAL_EMBEDDING_DIM = "512"
+VISUAL_SEARCH_NEURONS_PER_CALL = "25"
+VISUAL_SEARCH_DAILY_NEURON_CAP = "7500"
+VISUAL_SEARCH_DAILY_MAX_CALLS = "300"
+VISUAL_SEARCH_ONLINE_SHARE = "0.7"
+
 # =============================================================================
 # 生产环境配置
 # ⚠️ 敏感凭据必须通过以下方式设置：
@@ -110,6 +120,16 @@ AI_API_URL = "https://integrate.api.nvidia.com/v1"
 AI_MODELS = "minimaxai/minimax-m2.1"
 AI_MODEL_SWITCH_THRESHOLD = "5"
 
+# 销售端以图搜图配置（默认关闭灰度，标定单次 Neuron 并完成首版快照后再显式开启）
+VISUAL_SEARCH_ENABLED = "false"
+VISUAL_EMBEDDING_PROVIDER = "workers-ai"
+VISUAL_EMBEDDING_MODEL = "@cf/google/embeddinggemma-2"
+VISUAL_EMBEDDING_DIM = "512"
+VISUAL_SEARCH_NEURONS_PER_CALL = "25"
+VISUAL_SEARCH_DAILY_NEURON_CAP = "7500"
+VISUAL_SEARCH_DAILY_MAX_CALLS = "300"
+VISUAL_SEARCH_ONLINE_SHARE = "0.7"
+
 # Turnstile 站点 Key (可公开)
 TURNSTILE_SITE_KEY = "0x4AAAAAAGo_7NFhrEfmXhi4"
 
@@ -141,6 +161,10 @@ database_name = "kk-life-db"
 database_id = "bfd7eb68-12c5-4a4e-ad5b-baf03abfe296"
 migrations_dir = "migrations"
 
+# 生产环境 Workers AI 绑定（用于以图搜图零超额免费向量编码）
+[env.production.ai]
+binding = "AI"
+
 # =============================================================================
 # 预览环境配置 (用于 PR 预览和集成测试)
 # =============================================================================
@@ -164,6 +188,16 @@ disable_telemetry = "false"
 AI_API_URL = "https://api.openai.com/v1"
 AI_MODELS = "gpt-4o"
 AI_MODEL_SWITCH_THRESHOLD = "5"
+
+# 销售端以图搜图配置（预览环境默认关闭灰度）
+VISUAL_SEARCH_ENABLED = "false"
+VISUAL_EMBEDDING_PROVIDER = "workers-ai"
+VISUAL_EMBEDDING_MODEL = "@cf/google/embeddinggemma-2"
+VISUAL_EMBEDDING_DIM = "512"
+VISUAL_SEARCH_NEURONS_PER_CALL = "25"
+VISUAL_SEARCH_DAILY_NEURON_CAP = "7500"
+VISUAL_SEARCH_DAILY_MAX_CALLS = "300"
+VISUAL_SEARCH_ONLINE_SHARE = "0.7"
 
 # 非敏感默认值（所有敏感凭据统一通过 Cloudflare Dashboard Preview Secrets 注入，严禁在此写空串遮蔽 Dashboard Secret）
 BASIC_USER = "admin"
@@ -192,6 +226,10 @@ bucket_name = "kk-life-storage-test"
 [[env.preview.r2_buckets]]
 binding = "R2_BACKUP_BUCKET"
 bucket_name = "kk-life-backup-test"
+
+# 预览环境 Workers AI 绑定
+[env.preview.ai]
+binding = "AI"
 
 # =============================================================================
 # 顶层绑定 (本地开发默认使用)
@@ -222,3 +260,7 @@ id = "2286642261a149b29d8dd755529b7f4b"
 [[kv_namespaces]]
 binding = "AI_KV"
 id = "2286642261a149b29d8dd755529b7f4b"
+
+# Workers AI 绑定 (本地开发)
+[ai]
+binding = "AI"

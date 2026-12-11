@@ -1,0 +1,341 @@
+<template>
+  <Modal
+    :model-value="modelValue"
+    placement="bottom-sheet"
+    size="lg"
+    :title="t('sales.visualSearch.cropTitle', '框选商品主体识同款')"
+    body-class="!p-4 sm:!p-5"
+    @update:model-value="$emit('update:modelValue', $event)"
+  >
+    <div class="space-y-3.5" data-testid="visual-crop-modal">
+      <p class="text-xs leading-relaxed text-(--text-secondary)">
+        {{
+          t(
+            'sales.visualSearch.cropHint',
+            '拖动选框精准圈出单件器皿，可大幅减少桌面与展柜背景干扰，识别更准。'
+          )
+        }}
+      </p>
+
+      <!-- 框选画布容器 -->
+      <div
+        class="relative mx-auto flex max-h-[54vh] min-h-[240px] w-full items-center justify-center overflow-hidden rounded-xl bg-(--color-gray-900)/95 p-2 select-none"
+      >
+        <div
+          v-if="sourcePreviewUrl"
+          ref="stageRef"
+          class="relative inline-block max-h-[50vh] max-w-full touch-none"
+          data-testid="visual-crop-stage"
+        >
+          <img
+            :src="sourcePreviewUrl"
+            :alt="t('sales.visualSearch.cropPreviewAlt', '待识别商品预览')"
+            class="block max-h-[50vh] max-w-full rounded-lg object-contain pointer-events-none select-none"
+            draggable="false"
+          />
+
+          <!-- 四周半透明遮罩 -->
+          <div
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-x-0 top-0 bg-black/50"
+            :style="{ height: `${cropRect.y * 100}%` }"
+          />
+          <div
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-x-0 bottom-0 bg-black/50"
+            :style="{ height: `${(1 - cropRect.y - cropRect.h) * 100}%` }"
+          />
+          <div
+            aria-hidden="true"
+            class="pointer-events-none absolute left-0 bg-black/50"
+            :style="{
+              top: `${cropRect.y * 100}%`,
+              height: `${cropRect.h * 100}%`,
+              width: `${cropRect.x * 100}%`,
+            }"
+          />
+          <div
+            aria-hidden="true"
+            class="pointer-events-none absolute right-0 bg-black/50"
+            :style="{
+              top: `${cropRect.y * 100}%`,
+              height: `${cropRect.h * 100}%`,
+              width: `${(1 - cropRect.x - cropRect.w) * 100}%`,
+            }"
+          />
+
+          <!-- 可拖拽/缩放的暖金选框 -->
+          <div
+            data-testid="visual-crop-box"
+            class="absolute cursor-move border-2 border-(--sales-gold,var(--color-primary)) shadow-[0_0_0_1px_rgba(255,255,255,0.45)]"
+            :style="cropBoxStyle"
+            @pointerdown="startDrag($event, 'move')"
+          >
+            <!-- 三分参考线 -->
+            <span
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-white/30"
+            />
+            <span
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-white/30"
+            />
+            <span
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-white/30"
+            />
+            <span
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/30"
+            />
+
+            <!-- 四角缩放手柄（44px 触控热区） -->
+            <span
+              v-for="handle in HANDLES"
+              :key="handle.id"
+              :data-testid="`visual-crop-handle-${handle.id}`"
+              :class="handle.className"
+              @pointerdown.stop="startDrag($event, handle.id)"
+            >
+              <span
+                aria-hidden="true"
+                class="block size-3.5 rounded-full border-2 border-white bg-(--sales-gold,var(--color-primary)) shadow"
+              />
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 辅助操作条 -->
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <AppButton
+            variant="ghost"
+            size="sm"
+            data-testid="visual-crop-repick-btn"
+            @click="$emit('repick')"
+          >
+            <template #icon-left>
+              <AppIcon name="photo" class="size-4" />
+            </template>
+            {{ t('sales.visualSearch.repickImage', '重新选图') }}
+          </AppButton>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            data-testid="visual-crop-full-btn"
+            @click="selectFullImage"
+          >
+            {{ t('sales.visualSearch.selectFullImage', '全图识别') }}
+          </AppButton>
+        </div>
+
+        <span class="sales-editorial-mono text-[11px] text-(--text-muted)">
+          {{ t('sales.visualSearch.autoCompressTip', '自动压缩 ≤ 640px · 零原图留存') }}
+        </span>
+      </div>
+
+      <p v-if="localError" class="text-xs text-(--color-danger-text)">
+        {{ localError }}
+      </p>
+    </div>
+
+    <template #footer>
+      <div class="flex w-full items-center justify-end gap-2.5">
+        <AppButton
+          variant="secondary"
+          size="md"
+          :disabled="processing"
+          @click="$emit('update:modelValue', false)"
+        >
+          {{ t('common.cancel', '取消') }}
+        </AppButton>
+        <AppButton
+          variant="primary"
+          size="md"
+          :loading="processing"
+          :disabled="!file || processing"
+          data-testid="visual-crop-confirm-btn"
+          @click="confirmCrop"
+        >
+          <template #icon-left>
+            <AppIcon name="magnifying-glass" class="size-4" />
+          </template>
+          {{
+            processing
+              ? t('sales.visualSearch.recognizing', '识别中...')
+              : t('sales.visualSearch.confirmSearch', '确认识同款')
+          }}
+        </AppButton>
+      </div>
+    </template>
+  </Modal>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { useI18n } from '@/composables/useI18n';
+import Modal from '@/components/ui/Modal.vue';
+import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import {
+  cropAndCompressImageFile,
+  DEFAULT_SUBJECT_CROP,
+  FULL_IMAGE_CROP,
+  moveCropRect,
+  resizeCropRect,
+} from '@/utils/visual-search-image';
+
+const props = defineProps({
+  modelValue: {
+    type: Boolean,
+    default: false,
+  },
+  file: {
+    type: Object,
+    default: null,
+  },
+  initialCrop: {
+    type: Object,
+    default: null,
+  },
+});
+
+const emit = defineEmits(['update:modelValue', 'confirm', 'repick']);
+
+const { t } = useI18n();
+const stageRef = ref(null);
+const sourcePreviewUrl = ref('');
+const cropRect = ref({ ...DEFAULT_SUBJECT_CROP });
+const processing = ref(false);
+const localError = ref('');
+
+const HANDLES = [
+  {
+    id: 'nw',
+    className:
+      'absolute -top-5 -left-5 flex size-10 cursor-nwse-resize items-center justify-center',
+  },
+  {
+    id: 'ne',
+    className:
+      'absolute -top-5 -right-5 flex size-10 cursor-nesw-resize items-center justify-center',
+  },
+  {
+    id: 'sw',
+    className:
+      'absolute -bottom-5 -left-5 flex size-10 cursor-nesw-resize items-center justify-center',
+  },
+  {
+    id: 'se',
+    className:
+      'absolute -bottom-5 -right-5 flex size-10 cursor-nwse-resize items-center justify-center',
+  },
+];
+
+let dragState = null;
+
+const revokeSourcePreview = () => {
+  if (sourcePreviewUrl.value && sourcePreviewUrl.value.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(sourcePreviewUrl.value);
+    } catch {
+      // ignore
+    }
+  }
+  sourcePreviewUrl.value = '';
+};
+
+watch(
+  () => [props.file, props.modelValue],
+  ([nextFile, isOpen]) => {
+    localError.value = '';
+    if (!isOpen || !nextFile) {
+      if (!isOpen) revokeSourcePreview();
+      return;
+    }
+    revokeSourcePreview();
+    sourcePreviewUrl.value = URL.createObjectURL(nextFile);
+    cropRect.value = props.initialCrop
+      ? { ...props.initialCrop }
+      : { ...DEFAULT_SUBJECT_CROP };
+  },
+  { immediate: true }
+);
+
+const cropBoxStyle = computed(() => ({
+  left: `${cropRect.value.x * 100}%`,
+  top: `${cropRect.value.y * 100}%`,
+  width: `${cropRect.value.w * 100}%`,
+  height: `${cropRect.value.h * 100}%`,
+}));
+
+const onPointerMove = (event) => {
+  if (!dragState) return;
+  const dx = (event.clientX - dragState.startX) / dragState.stageWidth;
+  const dy = (event.clientY - dragState.startY) / dragState.stageHeight;
+  if (dragState.mode === 'move') {
+    cropRect.value = moveCropRect(dragState.originRect, dx, dy);
+  } else {
+    cropRect.value = resizeCropRect(dragState.originRect, dragState.mode, dx, dy);
+  }
+};
+
+const stopDrag = () => {
+  dragState = null;
+  window.removeEventListener('pointermove', onPointerMove);
+  window.removeEventListener('pointerup', stopDrag);
+  window.removeEventListener('pointercancel', stopDrag);
+};
+
+const startDrag = (event, mode) => {
+  const stage = stageRef.value;
+  if (!stage) return;
+  const rect = stage.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+
+  dragState = {
+    mode,
+    startX: event.clientX,
+    startY: event.clientY,
+    stageWidth: rect.width,
+    stageHeight: rect.height,
+    originRect: { ...cropRect.value },
+  };
+  try {
+    event.currentTarget?.setPointerCapture?.(event.pointerId);
+  } catch {
+    // ignore in non-pointer environments
+  }
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', stopDrag);
+  window.addEventListener('pointercancel', stopDrag);
+};
+
+const selectFullImage = () => {
+  cropRect.value = { ...FULL_IMAGE_CROP };
+};
+
+const confirmCrop = async () => {
+  if (!props.file || processing.value) return;
+  processing.value = true;
+  localError.value = '';
+  try {
+    const result = await cropAndCompressImageFile(props.file, cropRect.value);
+    emit('confirm', {
+      ...result,
+      cropRect: { ...cropRect.value },
+    });
+  } catch (err) {
+    localError.value =
+      err?.message || t('sales.visualSearch.compressFailed', '图片处理失败，请重试');
+  } finally {
+    processing.value = false;
+  }
+};
+
+onBeforeUnmount(() => {
+  stopDrag();
+  revokeSourcePreview();
+});
+</script>

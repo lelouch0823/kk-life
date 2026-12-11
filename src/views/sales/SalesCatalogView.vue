@@ -111,23 +111,48 @@
 
       <template #below>
         <div role="search" class="flex items-center gap-2">
-          <!-- 点击搜索栏直接跳转独立搜索页（参考移动端 SOTA 交互，自动聚焦并保留已选筛选条件） -->
-          <AppButton
-            type="button"
-            variant="ghost"
-            size="md"
-            data-testid="catalog-search-trigger"
-            :aria-label="t('sales.catalog.searchEntryAria', '打开搜索页查找商品')"
-            class="sales-spring-press !h-11 min-w-0 flex-1 !justify-start !gap-2.5 !rounded-full border border-(--border-color) !bg-(--bg-muted) !px-3.5 text-left font-normal text-(--text-muted) hover:!border-(--border-hover) hover:!bg-(--bg-muted)/90 hover:text-(--text-secondary) [&>span]:min-w-0 [&>span]:truncate"
-            @click="openDedicatedSearch"
+          <!-- 点击搜索栏直接跳转独立搜索页（右侧按开关内嵌拍照/以图搜图快捷入口，避免按钮嵌套） -->
+          <div
+            class="flex h-11 min-w-0 flex-1 items-center rounded-full border border-(--border-color) bg-(--bg-muted) transition-colors hover:border-(--border-hover)"
           >
-            <template #icon-left>
-              <AppIcon name="magnifying-glass" class="size-4 shrink-0 text-(--text-muted)" />
+            <AppButton
+              type="button"
+              variant="ghost"
+              size="md"
+              data-testid="catalog-search-trigger"
+              :aria-label="t('sales.catalog.searchEntryAria', '打开搜索页查找商品')"
+              class="sales-spring-press !h-full min-w-0 flex-1 !justify-start !gap-2.5 !rounded-full !border-0 !bg-transparent !px-3.5 text-left font-normal text-(--text-muted) hover:!bg-transparent hover:text-(--text-secondary) [&>span]:min-w-0 [&>span]:truncate"
+              @click="openDedicatedSearch"
+            >
+              <template #icon-left>
+                <AppIcon name="magnifying-glass" class="size-4 shrink-0 text-(--text-muted)" />
+              </template>
+              <span class="truncate text-[13px] sm:text-sm">
+                {{ t('sales.catalog.searchPlaceholder', '搜索品名、拼音、品牌或款号') }}
+              </span>
+            </AppButton>
+
+            <template v-if="visualSearchEnabled">
+              <span
+                aria-hidden="true"
+                class="h-4 w-px shrink-0 bg-(--border-color)"
+              />
+              <AppButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="catalog-visual-search-trigger"
+                :aria-label="t('sales.visualSearch.triggerAria', '拍照或以图搜图')"
+                :title="t('sales.visualSearch.triggerLabel', '拍照识款')"
+                class="sales-spring-press mr-1 !size-9 min-h-9 min-w-9 shrink-0 !rounded-full !p-0 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)"
+                @click="openDedicatedVisualSearch"
+              >
+                <template #icon-left>
+                  <AppIcon name="camera" class="size-[18px]" />
+                </template>
+              </AppButton>
             </template>
-            <span class="truncate text-[13px] sm:text-sm">
-              {{ t('sales.catalog.searchPlaceholder', '搜索品名、拼音、品牌或款号') }}
-            </span>
-          </AppButton>
+          </div>
 
           <AppButton
             type="button"
@@ -547,7 +572,19 @@ const {
   filterOptions,
   loadSalesProducts,
   previewSalesFilterFacets,
+  fetchSalesVisualSearchStatus,
 } = useSalesProducts();
+
+const visualSearchStatus = ref({ enabled: false, available: false });
+const visualSearchEnabled = computed(() => Boolean(visualSearchStatus.value?.enabled));
+
+const probeVisualSearchStatus = async () => {
+  if (typeof fetchSalesVisualSearchStatus !== 'function') return;
+  const status = await fetchSalesVisualSearchStatus();
+  if (status && typeof status === 'object') {
+    visualSearchStatus.value = status;
+  }
+};
 
 const previewDrawerFacetsFn = computed(() =>
   typeof previewSalesFilterFacets === 'function'
@@ -762,6 +799,15 @@ const openDedicatedSearch = () => {
   navigateSalesWithMotion(router, { name: 'SalesSearch', query }, 'forward');
 };
 
+// 点击搜索栏相机图标直达独立搜索页的以图搜图入口，透传已选筛选条件
+const openDedicatedVisualSearch = () => {
+  const query = {
+    ...buildSalesFilterRouteQuery('', filters),
+    visual: '1',
+  };
+  navigateSalesWithMotion(router, { name: 'SalesSearch', query }, 'forward');
+};
+
 const resetQuickFilters = () => {
   filters.stockState = 'all';
   filters.brands = [];
@@ -940,5 +986,6 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
   fetchCatalog(1, false);
+  probeVisualSearchStatus();
 });
 </script>

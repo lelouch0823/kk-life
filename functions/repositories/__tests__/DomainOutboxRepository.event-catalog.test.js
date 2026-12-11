@@ -89,7 +89,7 @@ describe('DomainOutboxRepository event catalog fan-out', () => {
       'notification',
     ]);
     expect(getDomainEventDefinition('file_uploaded').consumers).toEqual(['cache', 'webhook']);
-    expect(getDomainEventDefinition('product_updated').consumers).toEqual(['cache']);
+    expect(getDomainEventDefinition('product_updated').consumers).toEqual(['cache', 'visualIndex']);
     expect(getDomainEventDefinition('space_file_reordered').consumers).toEqual(['cache']);
   });
 });
