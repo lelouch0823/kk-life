@@ -171,13 +171,20 @@ export async function onRequestGet(context) {
 
   // 检查是否为已认证管理员：isAdminAuthenticated 会显式校验令牌类型，
   // 仅凭签名通过不足以判定——salesperson/public_file_access 等令牌
-  // 同样由 JWT_SECRET 签发，不能据此关闭 widget 下发
+  // 同样由 JWT_SECRET 签发，不能据此关闭 widget 下发。
+  // 未携带 ADMIN_AUTH Cookie 且无 Bearer 头时直接跳过鉴权，减少匿名登录页开销。
+  const cookieHeader = request.headers.get('Cookie') || '';
+  const authHeader = request.headers.get('Authorization') || '';
+  const hasAdminCredential =
+    cookieHeader.includes('ADMIN_AUTH=') || authHeader.startsWith('Bearer ');
   let isAdmin = false;
-  try {
-    const { isAdminAuthenticated } = await import('../utils/auth.js');
-    isAdmin = await isAdminAuthenticated(request, env);
-  } catch {
-    // 未登录或 token 无效
+  if (hasAdminCredential) {
+    try {
+      const { isAdminAuthenticated } = await import('../utils/auth.js');
+      isAdmin = await isAdminAuthenticated(request, env);
+    } catch {
+      // 未登录或 token 无效
+    }
   }
 
   const siteKey = env.TURNSTILE_SITE_KEY || '';

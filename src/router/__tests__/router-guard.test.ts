@@ -4,6 +4,7 @@ import { ref } from 'vue';
 const checkAuthMock = vi.fn();
 const canMock = vi.fn();
 const clearPermissionsMock = vi.fn();
+const prefetchTurnstileConfigMock = vi.fn();
 const isAuthenticated = ref(false);
 
 vi.mock('nprogress', () => ({
@@ -34,6 +35,10 @@ vi.mock('@/composables/useAccessControl', () => ({
   }),
 }));
 
+vi.mock('@/utils/turnstile', () => ({
+  prefetchTurnstileConfig: prefetchTurnstileConfigMock,
+}));
+
 describe('router auth guard', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -41,6 +46,7 @@ describe('router auth guard', () => {
     checkAuthMock.mockReset().mockResolvedValue(false);
     canMock.mockReset().mockResolvedValue(true);
     clearPermissionsMock.mockReset();
+    prefetchTurnstileConfigMock.mockReset().mockResolvedValue(null);
     isAuthenticated.value = false;
   });
 
@@ -103,5 +109,31 @@ describe('router auth guard', () => {
     expect(router.currentRoute.value.name).toBe('Login');
     expect(router.currentRoute.value.query.redirect).toBe('/admin/orders');
     expect(clearPermissionsMock).toHaveBeenCalledTimes(1);
+    expect(prefetchTurnstileConfigMock).toHaveBeenCalledTimes(1);
+    expect(checkAuthMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not block /login rendering on checkAuth, prefetches turnstile, and redirects in background if already authenticated', async () => {
+    let resolveAuth: (authed: boolean) => void = () => {};
+    checkAuthMock.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveAuth = resolve;
+        })
+    );
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/login');
+    await router.isReady();
+
+    expect(router.currentRoute.value.name).toBe('Login');
+    expect(prefetchTurnstileConfigMock).toHaveBeenCalledTimes(1);
+    expect(checkAuthMock).toHaveBeenCalledTimes(1);
+
+    isAuthenticated.value = true;
+    resolveAuth(true);
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.path).toBe('/admin/dashboard');
+    });
   });
 });

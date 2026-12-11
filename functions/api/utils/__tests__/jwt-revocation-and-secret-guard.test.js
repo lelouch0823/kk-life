@@ -14,6 +14,7 @@ import {
 import { assertProductionSecret, isRemoteProtectedEnv } from '../secret-guard.js';
 import { hashPassword } from '../id.js';
 import { authMiddleware } from '../../../lib/hono/middleware/auth.js';
+import { authenticateAdminUser } from '../../../lib/hono/_shared/auth-helpers.js';
 import authRoutes from '../../../lib/hono/routes/v1/auth.js';
 import userRoutes from '../../../lib/hono/routes/v1/users.js';
 import { onRequest as edgeMiddlewareChain } from '../../../_middleware.js';
@@ -177,6 +178,30 @@ describe('H-16: secret-guard protects both production and preview environments',
     expect(() =>
       assertProductionSecret({ ENVIRONMENT: 'preview' }, 'JWT_SECRET', strongSecret)
     ).not.toThrow();
+  });
+
+  it('enforces a minimum length of 10 characters for BASIC_PASS in production', async () => {
+    const baseEnv = {
+      ENVIRONMENT: 'production',
+      BASIC_USER: 'admin',
+      JWT_SECRET: 'production-strong-random-jwt-secret-key-0123456789',
+      PASSWORD_PEPPER: 'production-strong-random-pepper-key-0123456789',
+    };
+
+    await expect(
+      authenticateAdminUser({ ...baseEnv, BASIC_PASS: '123456789' }, 'admin', '123456789')
+    ).rejects.toThrow(/BASIC_PASS 未正确配置/);
+
+    const authenticated = await authenticateAdminUser(
+      { ...baseEnv, BASIC_PASS: 'Pass12345!' },
+      'admin',
+      'Pass12345!'
+    );
+    expect(authenticated).toMatchObject({
+      id: 'admin',
+      type: 'admin',
+      role: 'admin',
+    });
   });
 });
 

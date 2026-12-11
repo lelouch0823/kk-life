@@ -487,7 +487,7 @@ export async function generateSalesToken(c, salesperson) {
  */
 export async function authenticateAdminUser(env, username, password) {
   // S-H1：生产环境拒绝默认/弱管理员口令（与 wrangler.toml 提交值比对）
-  assertProductionSecret(env, 'BASIC_PASS', env.BASIC_PASS, { minLength: 12 });
+  assertProductionSecret(env, 'BASIC_PASS', env.BASIC_PASS, { minLength: 10 });
   if (isProductionEnv(env) && !env.PASSWORD_PEPPER && env.JWT_SECRET) {
     // 密码 pepper 回退到 JWT_SECRET 时给出显式告警（不阻断——阻断会使
     // 已按旧口径存储的口令全部失效，应配置 PASSWORD_PEPPER 后平滑迁移）

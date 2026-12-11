@@ -6,6 +6,7 @@ import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
 import { createAdminFeatureRoutes, getAdminFeaturePath } from '@/config/admin-features';
 import { APP_NAME } from '@/utils/constants';
+import { prefetchTurnstileConfig } from '@/utils/turnstile';
 
 // 懒加载组件
 const Login = () => import('@/views/Login.vue');
@@ -208,6 +209,30 @@ router.beforeEach(async (to, from, next) => {
     const { checkAuth, isAuthenticated } = useAuth();
     const { can, clearPermissions } = useAccessControl();
 
+    // 仅访客页面（/login）：不阻塞渲染等待 /api/v1/auth/me，提前并发预取 Turnstile 配置，
+    // 让登录表单与人机验证在首屏立即可用；若后台确认已登录再静默跳转后台首页
+    if (isGuestRoute) {
+        if (isAuthenticated.value) {
+            return next({ path: getAdminFeaturePath('dashboard') });
+        }
+        prefetchTurnstileConfig();
+        next();
+        const alreadyVerifiedUnauthenticated =
+            from.name === 'RootNotFound' || Boolean(to.query?.redirect);
+        if (!alreadyVerifiedUnauthenticated) {
+            void checkAuth()
+                .then((authed) => {
+                    if (authed && router.currentRoute.value.meta?.guest) {
+                        void router.replace({ path: getAdminFeaturePath('dashboard') });
+                    }
+                })
+                .catch(() => {
+                    // 未登录属于常规分支，静默留在登录页
+                });
+        }
+        return;
+    }
+
     let isAuth = isAuthenticated.value;
     if (!isAuth) {
         try {
@@ -240,15 +265,7 @@ router.beforeEach(async (to, from, next) => {
             next();
         }
     }
-    // 2. 仅访客页面 (如登录页)
-    else if (isGuestRoute) {
-        if (isAuth) {
-            next({ path: getAdminFeaturePath('dashboard') });
-        } else {
-            next();
-        }
-    }
-    // 3. 根级 404：已登录展示 404，未登录跳登录页
+    // 2. 根级 404：已登录展示 404，未登录跳登录页
     else if (isRootNotFound) {
         if (isAuth) {
             next();
@@ -256,7 +273,7 @@ router.beforeEach(async (to, from, next) => {
             next('/login');
         }
     }
-    // 4. 其他页面
+    // 3. 其他页面
     else {
         next();
     }

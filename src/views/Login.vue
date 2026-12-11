@@ -166,13 +166,14 @@
 </template>
 
 <script setup>
-import { ref, onBeforeMount, onMounted, onUnmounted } from 'vue';
+import { ref, nextTick, onBeforeMount, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
 import { request } from '@/utils/http-core';
 import { isAppError } from '@/utils/app-error';
+import { consumeTurnstileConfig } from '@/utils/turnstile';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -192,18 +193,23 @@ const turnstileToken = ref('');
 const turnstileContainer = ref(null);
 const turnstileEnabled = ref(false);
 const turnstileSiteKey = ref('');
-const turnstileTheme = ref('light');
-// Turnstile 脚本加载/渲染失败标记：放行登录尝试并由后端校验兜底，
-// 避免脚本被网络拦截时按钮永久禁用、用户无解释地卡在登录页
-const turnstileLoadFailed = ref(false);
-
 const detectTurnstileTheme = () => {
   if (typeof document === 'undefined') return 'light';
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
 };
 
+const turnstileTheme = ref(detectTurnstileTheme());
+// Turnstile 脚本加载/渲染失败标记：放行登录尝试并由后端校验兜底，
+// 避免脚本被网络拦截时按钮永久禁用、用户无解释地卡在登录页
+const turnstileLoadFailed = ref(false);
+
 let redirectTimer = null;
 let turnstilePollInterval = null;
+let turnstileWidgetId = null;
+let turnstileScriptEl = null;
+let turnstileScriptLoadHandler = null;
+let turnstileRendered = false;
+let isUnmounted = false;
 
 // Turnstile 回调（挂在当前组件引用上，卸载时仅清理自身回调避免误删后续挂载实例）
 const handleTurnstileSuccessCallback = (token) => {
@@ -226,7 +232,11 @@ const sanitizeRedirect = (value) => {
 
 const resetTurnstileWidget = () => {
   if (typeof window !== 'undefined' && window.turnstile && turnstileEnabled.value) {
-    window.turnstile.reset();
+    if (turnstileWidgetId !== null && turnstileWidgetId !== undefined) {
+      window.turnstile.reset(turnstileWidgetId);
+    } else {
+      window.turnstile.reset();
+    }
     turnstileToken.value = '';
   }
 };
@@ -290,52 +300,93 @@ const handleLogin = async () => {
   }
 };
 
-// 轮询检查 Turnstile 是否加载完成
-const waitForTurnstile = () => {
+const clearTurnstileWaiters = () => {
   if (turnstilePollInterval) {
     clearInterval(turnstilePollInterval);
     turnstilePollInterval = null;
   }
+  if (turnstileScriptEl && turnstileScriptLoadHandler) {
+    turnstileScriptEl.removeEventListener('load', turnstileScriptLoadHandler);
+    turnstileScriptEl = null;
+    turnstileScriptLoadHandler = null;
+  }
+};
+
+const tryRenderTurnstile = () => {
+  if (isUnmounted || turnstileRendered) return true;
+  if (typeof window === 'undefined' || !window.turnstile || !turnstileContainer.value) {
+    return false;
+  }
+  clearTurnstileWaiters();
+  turnstileRendered = true;
+  try {
+    turnstileWidgetId = window.turnstile.render(turnstileContainer.value, {
+      sitekey: turnstileSiteKey.value,
+      theme: turnstileTheme.value,
+      callback: (token) => {
+        turnstileToken.value = token;
+        turnstileLoadFailed.value = false;
+      },
+      'expired-callback': () => {
+        turnstileToken.value = '';
+        resetTurnstileWidget();
+      },
+      'error-callback': (code) => {
+        console.warn('Turnstile error:', code);
+        turnstileToken.value = '';
+        turnstileLoadFailed.value = true;
+      },
+    });
+  } catch (e) {
+    turnstileRendered = false;
+    console.error('Turnstile render error:', e);
+    turnstileLoadFailed.value = true;
+  }
+  return true;
+};
+
+// 立即尝试渲染 Turnstile，若脚本尚未就绪则通过 load 事件 + 50ms 轮询等待
+const waitForTurnstile = async () => {
+  clearTurnstileWaiters();
+  await nextTick();
+  if (tryRenderTurnstile()) return;
+
+  if (typeof document !== 'undefined') {
+    const scriptEl = document.querySelector(
+      'script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]'
+    );
+    if (scriptEl) {
+      turnstileScriptEl = scriptEl;
+      turnstileScriptLoadHandler = () => {
+        tryRenderTurnstile();
+      };
+      scriptEl.addEventListener('load', turnstileScriptLoadHandler, { once: true });
+    }
+  }
+
   let attempts = 0;
-  const maxAttempts = 50; // 5 seconds
+  const maxAttempts = 240; // 12 seconds（兼容弱网环境加载）
   turnstilePollInterval = setInterval(() => {
     attempts++;
-    if (window.turnstile && turnstileContainer.value) {
-      clearInterval(turnstilePollInterval);
-      turnstilePollInterval = null;
-      try {
-        window.turnstile.render(turnstileContainer.value, {
-          sitekey: turnstileSiteKey.value,
-          callback: (token) => {
-            turnstileToken.value = token;
-          },
-          'error-callback': () => {
-            console.warn('Turnstile error');
-            turnstileLoadFailed.value = true;
-          },
-        });
-      } catch (e) {
-        console.error('Turnstile render error:', e);
-        turnstileLoadFailed.value = true;
-      }
-    } else if (attempts >= maxAttempts) {
-      clearInterval(turnstilePollInterval);
-      turnstilePollInterval = null;
+    if (tryRenderTurnstile()) {
+      return;
+    }
+    if (attempts >= maxAttempts) {
+      clearTurnstileWaiters();
       console.warn('Turnstile load timeout');
       turnstileLoadFailed.value = true;
     }
-  }, 100);
+  }, 50);
 };
 
 onBeforeMount(async () => {
-  // 从 API 获取 Turnstile 配置（走 http-core request 享有 30s 超时保护）
+  // 优先消费路由守卫并发预取的 Turnstile 配置，消除串行等待
   try {
-    const configRes = await request(API.TURNSTILE_VERIFY);
-    const config = await configRes.json();
-    if (config.success && config.data?.enabled) {
+    const config = await consumeTurnstileConfig();
+    if (config?.enabled && config.siteKey) {
       turnstileEnabled.value = true;
-      turnstileSiteKey.value = config.data.siteKey;
-      waitForTurnstile();
+      turnstileSiteKey.value = config.siteKey;
+      void waitForTurnstile();
     }
   } catch {
     console.warn('Failed to load Turnstile config');
@@ -347,13 +398,25 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  isUnmounted = true;
   if (redirectTimer) {
     clearTimeout(redirectTimer);
     redirectTimer = null;
   }
-  if (turnstilePollInterval) {
-    clearInterval(turnstilePollInterval);
-    turnstilePollInterval = null;
+  clearTurnstileWaiters();
+  if (
+    typeof window !== 'undefined' &&
+    window.turnstile &&
+    typeof window.turnstile.remove === 'function' &&
+    turnstileWidgetId !== null &&
+    turnstileWidgetId !== undefined
+  ) {
+    try {
+      window.turnstile.remove(turnstileWidgetId);
+    } catch {
+      // 卸载阶段忽略已销毁容器的移除异常
+    }
+    turnstileWidgetId = null;
   }
   if (typeof window !== 'undefined' && window.onTurnstileSuccess === handleTurnstileSuccessCallback) {
     delete window.onTurnstileSuccess;

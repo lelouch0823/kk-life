@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import Login from '../Login.vue';
+import { resetTurnstileConfigPrefetch } from '@/utils/turnstile';
 
 const mocks = vi.hoisted(() => ({
   addToast: vi.fn(),
@@ -47,6 +48,7 @@ describe('Login view behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    resetTurnstileConfigPrefetch();
     mocks.currentRoute.value = { query: {} };
     document.documentElement.className = '';
     delete window.turnstile;
@@ -56,6 +58,7 @@ describe('Login view behavior', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    resetTurnstileConfigPrefetch();
     delete window.turnstile;
     delete window.onTurnstileSuccess;
   });
@@ -263,5 +266,43 @@ describe('Login view behavior', () => {
     expect(window.onTurnstileSuccess).toBeUndefined();
     await vi.advanceTimersByTimeAsync(10000);
     expect(mocks.routerPush).not.toHaveBeenCalled();
+  });
+
+  it('renders turnstile immediately without waiting for poll interval and removes widget on unmount', async () => {
+    const turnstile = {
+      render: vi.fn().mockReturnValue('widget-immediate-1'),
+      reset: vi.fn(),
+      remove: vi.fn(),
+    };
+    window.turnstile = turnstile;
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, data: { enabled: true, siteKey: 'site-key-fast' } }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrapper = createWrapper();
+    await flushPromises();
+
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
+    expect(turnstile.render).toHaveBeenCalledWith(
+      expect.any(HTMLDivElement),
+      expect.objectContaining({
+        sitekey: 'site-key-fast',
+        theme: 'light',
+        callback: expect.any(Function),
+        'expired-callback': expect.any(Function),
+        'error-callback': expect.any(Function),
+      })
+    );
+
+    const renderOptions = turnstile.render.mock.calls[0][1];
+    renderOptions.callback('fresh-token');
+    renderOptions['expired-callback']();
+    expect(turnstile.reset).toHaveBeenCalledWith('widget-immediate-1');
+
+    wrapper.unmount();
+    expect(turnstile.remove).toHaveBeenCalledWith('widget-immediate-1');
   });
 });
