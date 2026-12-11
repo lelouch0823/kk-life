@@ -12,10 +12,13 @@
     <!-- Icon Left -->
     <slot v-else name="icon-left" />
 
-    <!-- Content -->
-    <span :class="{ 'opacity-0': loading && !loadingText }">
-      <slot>{{ loadingText || text }}</slot>
-    </span>
+    <!-- Content（仅在存在有效文本或普通流子节点时包裹 span；纯绝对定位角标透传、纯图标按钮不渲染空节点，避免 flex gap-2 使图标偏移） -->
+    <template v-for="slotMode in [getDefaultSlotMode()]" :key="slotMode">
+      <span v-if="slotMode === 'wrapped'" :class="{ 'opacity-0': loading && !loadingText }">
+        <slot>{{ loadingText || text }}</slot>
+      </span>
+      <slot v-else-if="slotMode === 'overlay-only'" />
+    </template>
 
     <!-- Icon Right -->
     <slot v-if="!loading" name="icon-right" />
@@ -23,8 +26,10 @@
 </template>
 
 <script setup>
-import { computed, useAttrs } from 'vue';
+import { Comment, Fragment, Text, computed, useAttrs, useSlots } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+
+const OVERLAY_POSITION_TOKENS = new Set(['absolute', '!absolute', 'fixed', '!fixed']);
 
 const POSITION_OVERRIDE_TOKENS = new Set([
   'absolute',
@@ -81,6 +86,45 @@ function collectClassTokens(raw, out = new Set()) {
 }
 
 const attrs = useAttrs();
+const slots = useSlots();
+
+function flattenMeaningfulVNodes(nodes, out = []) {
+  if (!Array.isArray(nodes)) return out;
+  for (const vnode of nodes) {
+    if (!vnode || vnode.type === Comment) continue;
+    if (vnode.type === Fragment) {
+      flattenMeaningfulVNodes(vnode.children, out);
+      continue;
+    }
+    if (vnode.type === Text) {
+      if (typeof vnode.children === 'string' && vnode.children.trim().length > 0) {
+        out.push(vnode);
+      }
+      continue;
+    }
+    out.push(vnode);
+  }
+  return out;
+}
+
+function isOverlayPositionedVNode(vnode) {
+  if (!vnode || typeof vnode !== 'object' || vnode.type === Text) return false;
+  const classTokens = collectClassTokens(vnode.props?.class);
+  for (const token of classTokens) {
+    if (OVERLAY_POSITION_TOKENS.has(token)) return true;
+  }
+  const stylePos = vnode.props?.style?.position;
+  return stylePos === 'absolute' || stylePos === 'fixed';
+}
+
+function getDefaultSlotMode() {
+  if (props.loadingText || props.text) return 'wrapped';
+  if (!slots.default) return 'none';
+  const meaningful = flattenMeaningfulVNodes(slots.default());
+  if (meaningful.length === 0) return 'none';
+  if (meaningful.every(isOverlayPositionedVNode)) return 'overlay-only';
+  return 'wrapped';
+}
 
 const props = defineProps({
   type: {

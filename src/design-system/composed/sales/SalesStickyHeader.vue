@@ -1,10 +1,10 @@
 <template>
   <div
-    class="sales-sticky-header-wrap -mx-4 sm:-mx-6"
+    class="sales-sticky-header-wrap -mx-3 min-[360px]:-mx-4 sm:-mx-6"
     :class="{ 'is-stuck': stuck }"
   >
     <header
-      class="sales-sticky-header relative px-4 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2.5 sm:px-6"
+      class="sales-sticky-header relative px-3 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2.5 min-[360px]:px-4 sm:px-6"
       :class="{ 'is-bordered': bordered }"
     >
       <div class="flex min-h-11 items-center justify-between gap-2.5">

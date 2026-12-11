@@ -28,4 +28,50 @@ describe('AppButton design contract', () => {
     expect(floatingBtn.classes()).not.toContain('relative');
     expect(floatingBtn.classes()).not.toContain('inline-flex');
   });
+
+  it('omits empty wrapper spans for icon-only and overlay-badge buttons so icons stay optically centered', async () => {
+    const { h, ref } = await import('vue');
+
+    const iconOnly = mount(AppButton, {
+      slots: {
+        'icon-left': () => h('i', { class: 'test-icon' }),
+      },
+    });
+    expect(iconOnly.findAll('span')).toHaveLength(0);
+    expect(iconOnly.find('.test-icon').exists()).toBe(true);
+
+    const badgeCount = ref(0);
+    const badgeButton = mount({
+      components: { AppButton },
+      setup() {
+        return { badgeCount };
+      },
+      template: `
+        <AppButton>
+          <template #icon-left><i class="test-icon" /></template>
+          <span v-if="badgeCount > 0" class="absolute top-1 right-1 badge-dot">{{ badgeCount }}</span>
+        </AppButton>
+      `,
+    });
+    // 0 条时注释节点不生成空 span
+    expect(badgeButton.findAll('span')).toHaveLength(0);
+
+    // 有角标时直接透传绝对定位角标，不再包裹一层 static span 触发 flex gap
+    badgeCount.value = 3;
+    await badgeButton.vm.$nextTick();
+    const spans = badgeButton.findAll('span');
+    expect(spans).toHaveLength(1);
+    expect(spans[0].classes()).toContain('absolute');
+    expect(spans[0].text()).toBe('3');
+
+    // 普通文字按钮仍正常包裹 span
+    const textBtn = mount(AppButton, {
+      slots: {
+        'icon-left': () => h('i', { class: 'test-icon' }),
+        default: '确认',
+      },
+    });
+    expect(textBtn.findAll('span')).toHaveLength(1);
+    expect(textBtn.find('span').text()).toBe('确认');
+  });
 });

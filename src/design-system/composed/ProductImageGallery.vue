@@ -63,7 +63,6 @@
               :aria-label="t('gallery.openGalleryMode', '点击进入全屏画廊模式')"
               data-testid="gallery-slide-trigger"
               class="relative flex size-full cursor-zoom-in items-center justify-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--color-primary)"
-              :class="fit === 'contain' ? 'p-2' : ''"
               @click="openGallery(idx)"
               @keydown.enter.prevent="openGallery(idx)"
               @keydown.space.prevent="openGallery(idx)"
@@ -157,9 +156,9 @@
           <span class="hidden sm:inline">{{ t('gallery.galleryModeBadge', '画廊') }}</span>
         </AppButton>
 
-        <!-- 右下角：页码计数胶囊 -->
+        <!-- 右下角：页码计数胶囊（仅多图时展示，避免单图出现无意义的 1 / 1） -->
         <div
-          v-if="showCounter"
+          v-if="showCounter && normalizedImages.length > 1"
           class="pointer-events-none absolute right-2.5 bottom-2.5 z-10 rounded-full border border-(--border-color)/60 px-2.5 py-0.5 font-mono text-[11px] font-medium text-(--text-main) shadow-xs backdrop-blur-md"
           style="background-color: var(--sales-frosted-pill, var(--bg-card))"
           data-testid="gallery-counter"

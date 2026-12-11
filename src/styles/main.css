@@ -3,8 +3,8 @@
 @import './tokens/motion.css';
 @import './tokens/charts.css';
 @import './tokens/themes.css';
-@import './tokens/sales-editorial.css';
 @import 'tailwindcss';
+@import './tokens/sales-editorial.css';
 
 /* Enable class-based dark mode */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -116,32 +116,38 @@
     outline: none;
   }
 
-  /* 全局滚动条样式 (适配黑白主题) */
+  /* 全局滚动条样式 (适配黑白主题；标准属性优先，旧内核通过 @supports 兜底) */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-border-hover) transparent;
   }
 
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
+  @supports not (scrollbar-color: auto) {
+    * {
+      scrollbar-width: auto;
+    }
 
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
 
-  ::-webkit-scrollbar-thumb {
-    background-color: var(--color-border-hover);
-    border-radius: var(--radius-full);
-  }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
 
-  ::-webkit-scrollbar-thumb:hover {
-    background-color: var(--color-border-strong);
-  }
+    ::-webkit-scrollbar-thumb {
+      background-color: var(--color-border-hover);
+      border-radius: var(--radius-full);
+    }
 
-  ::-webkit-scrollbar-corner {
-    background: transparent;
+    ::-webkit-scrollbar-thumb:hover {
+      background-color: var(--color-border-strong);
+    }
+
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
   }
 }
 

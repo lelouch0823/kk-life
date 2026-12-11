@@ -5,7 +5,7 @@
     :aria-selected="asTab ? (active ? 'true' : 'false') : undefined"
     :aria-pressed="asTab ? undefined : active ? 'true' : 'false'"
     :disabled="disabled"
-    class="sales-spring-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+    class="sales-spring-press relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
     :class="[
       shapeClass,
       sizeClass,
@@ -75,7 +75,7 @@ defineEmits(['click']);
 const shapeClass = computed(() => (props.shape === 'tile' ? 'rounded-lg' : 'rounded-full'));
 const sizeClass = computed(() =>
   props.size === 'sm'
-    ? 'min-h-11 px-3.5 py-2 text-xs font-medium'
-    : 'min-h-11 px-4 py-2 text-xs font-medium'
+    ? "h-[34px] px-3.5 text-xs font-medium after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-['']"
+    : 'min-h-10 px-4 py-2 text-xs font-medium'
 );
 </script>

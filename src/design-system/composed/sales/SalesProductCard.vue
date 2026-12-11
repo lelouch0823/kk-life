@@ -18,7 +18,7 @@
       @keydown.space.prevent="$emit('select', product)"
     >
       <div
-        class="relative aspect-square w-full overflow-hidden p-1.5"
+        class="relative aspect-square w-full overflow-hidden border-b border-(--border-subtle) bg-(--bg-card)"
         :style="heroFrameStyle"
       >
         <template v-if="imageSrc && !imageFailed">
@@ -49,21 +49,6 @@
           <AppIcon name="photo" class="size-10 opacity-45" />
         </div>
 
-        <!-- Translucent Top-Left Inventory Capsule (宽卡显示于暖石留白角，窄卡 <180px 下沉至正文区免遮图) -->
-        <div
-          class="sales-editorial-mono absolute top-2 left-2 hidden max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium backdrop-blur-sm @[180px]:inline-flex"
-          :class="
-            availableQty <= 0 ? 'text-(--color-warning-text)' : 'text-(--text-main)'
-          "
-          style="background-color: var(--sales-frosted-pill)"
-        >
-          <span
-            class="size-1.5 shrink-0 rounded-full"
-            :class="availableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
-          />
-          <span class="truncate">{{ stockPillText }}</span>
-        </div>
-
         <!-- 单变体已在袋微徽标 -->
         <span
           v-if="isSingleVariant && bagQty > 0"
@@ -81,10 +66,11 @@
         </span>
       </div>
 
-      <div class="flex flex-1 flex-col space-y-1 px-2.5 pt-2.5 pb-2 @[165px]:px-3 @[165px]:pt-3 @[165px]:pb-2.5">
-        <!-- 窄屏卡片（<180px，如 320px~375px 双列）库存状态内联行，彻底释放主图四角 -->
+      <div class="flex flex-1 flex-col space-y-1 px-2.5 pt-2.5 pb-2 @[165px]:px-3 @[165px]:pt-2.5 @[165px]:pb-2.5">
+        <!-- 统一正文首行库存状态微标（所有视口一致，彻底不遮挡商品主图） -->
         <div
-          class="sales-editorial-mono flex items-center gap-1 text-[10px] font-medium @[180px]:hidden"
+          data-testid="sales-card-stock-status"
+          class="sales-editorial-mono flex items-center gap-1.5 text-[10px] leading-none font-medium"
           :class="availableQty > 0 ? 'text-(--color-success-text)' : 'text-(--color-warning-text)'"
         >
           <span
@@ -94,10 +80,13 @@
           <span class="truncate">{{ stockPillText }}</span>
         </div>
         <p
-          v-if="eyebrowText"
+          v-if="gridEyebrowPrimary"
+          data-testid="sales-card-eyebrow"
           class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
+          :title="eyebrowText"
         >
-          {{ eyebrowText }}
+          <span>{{ gridEyebrowPrimary }}</span>
+          <span v-if="gridEyebrowSeries" class="hidden @[220px]:inline"> · {{ gridEyebrowSeries }}</span>
         </p>
         <h3 class="line-clamp-2 text-sm leading-snug font-medium text-(--text-main)">
           <template v-for="(seg, idx) in titleSegments" :key="idx">
@@ -153,22 +142,22 @@
       </div>
     </div>
 
-    <div class="flex flex-col items-stretch gap-2 border-t border-(--border-subtle) px-2.5 py-2 @[165px]:flex-row @[165px]:items-center @[165px]:justify-between @[165px]:px-3">
+    <div class="flex items-center justify-between gap-1.5 border-t border-(--border-subtle) px-2.5 py-2 @[165px]:px-3">
       <div class="min-w-0">
         <div
           v-if="formattedPrice"
           data-testid="sales-card-price"
-          class="sales-editorial-mono flex min-w-0 items-baseline gap-0.5 truncate text-(--text-main)"
+          class="sales-editorial-mono flex shrink-0 items-baseline gap-[1px] whitespace-nowrap text-(--text-main)"
         >
           <span class="shrink-0 text-[11px] font-medium text-(--text-secondary)">
             {{ formattedPrice.symbol }}
           </span>
-          <span class="truncate text-[15px] leading-none font-semibold tracking-[-0.015em] @[165px]:text-base">
+          <span class="text-[14px] leading-none font-semibold tracking-[-0.025em] @[175px]:text-[15px]">
             {{ formattedPrice.int }}
           </span>
           <span
             v-if="formattedPrice.dec"
-            class="shrink-0 text-[11px] font-medium text-(--text-secondary)"
+            class="shrink-0 text-[10px] font-medium text-(--text-secondary)"
           >
             .{{ formattedPrice.dec }}
           </span>
@@ -184,18 +173,18 @@
       <button
         type="button"
         data-testid="sales-card-quick-action"
-        class="sales-spring-press inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none @[165px]:w-auto"
+        class="sales-spring-press relative inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2.5 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] @[175px]:px-3"
         :class="
           justAdded
             ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
-            : 'border-(--border-hover) bg-(--bg-card) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
+            : 'border-(--border-color) bg-(--bg-page) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
         "
         @click.stop="handleQuickOrderClick"
       >
         <AppIcon
           v-if="justAdded"
           name="check"
-          class="sales-chip-check size-3.5"
+          class="sales-chip-check size-3"
         />
         <span>{{ actionButtonText }}</span>
       </button>
@@ -221,7 +210,7 @@
       @keydown.space.prevent="$emit('select', product)"
     >
       <div
-        class="relative aspect-square w-20 shrink-0 overflow-hidden rounded-md p-1.5 @[340px]:w-24"
+        class="relative aspect-square w-20 shrink-0 overflow-hidden rounded-md border border-(--border-subtle) bg-(--bg-card) @[340px]:w-24"
         :style="heroFrameStyle"
       >
         <template v-if="imageSrc && !imageFailed">
@@ -376,11 +365,11 @@
       <button
         type="button"
         data-testid="sales-card-quick-action"
-        class="sales-spring-press inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border px-3.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
+        class="sales-spring-press relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
         :class="
           justAdded
             ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
-            : 'border-(--border-hover) bg-(--bg-card) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
+            : 'border-(--border-color) bg-(--bg-page) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
         "
         @click.stop="handleQuickOrderClick"
       >
@@ -441,11 +430,8 @@ const justAdded = ref(false);
 let addedFeedbackTimer = null;
 
 const heroFrameStyle = computed(() => {
-  const style = { backgroundColor: 'var(--sales-photo-bg)' };
-  if (isHeroTransitioning.value) {
-    style.viewTransitionName = SALES_HERO_TRANSITION_NAME;
-  }
-  return style;
+  if (!isHeroTransitioning.value) return undefined;
+  return { viewTransitionName: SALES_HERO_TRANSITION_NAME };
 });
 
 const imageSrc = computed(() =>
@@ -519,6 +505,17 @@ onBeforeUnmount(() => {
 const eyebrowText = computed(() => {
   const parts = [props.product.brand, props.product.series].filter(Boolean);
   return parts.join(' · ');
+});
+
+const gridEyebrowPrimary = computed(() =>
+  String(props.product.brand || props.product.series || '').trim()
+);
+
+const gridEyebrowSeries = computed(() => {
+  const brand = String(props.product.brand || '').trim();
+  const series = String(props.product.series || '').trim();
+  if (!brand || !series || brand.toLowerCase() === series.toLowerCase()) return '';
+  return series;
 });
 
 const displayCode = computed(() => {

@@ -176,3 +176,45 @@ export function expandStaticCategoryTokens(rawTokens = []) {
     recognized,
   };
 }
+
+/**
+ * 根据搜索关键词模糊匹配在售一级大类或二级细类，返回命中的细类/大类名称与 ID 列表（供搜索关键词展开品类与 product_categories 关联匹配）。
+ * 仅在关键词长度 >= 2 时启用，避免单字过宽匹配噪音。
+ *
+ * @param {string} rawKeyword
+ * @returns {{ names: string[], ids: string[] }}
+ */
+export function matchSellableCategoriesByKeyword(rawKeyword = '') {
+  const q = String(rawKeyword ?? '').trim().toLowerCase();
+  if (q.length < 2) return { names: [], ids: [] };
+  const names = new Set();
+  const ids = new Set();
+  for (const group of SELLABLE_CATEGORY_TREE) {
+    if (group.name.toLowerCase().includes(q)) {
+      names.add(group.name);
+      ids.add(group.id);
+      for (const child of group.children) {
+        names.add(child.name);
+        ids.add(child.id);
+      }
+      continue;
+    }
+    for (const child of group.children) {
+      if (child.name.toLowerCase().includes(q)) {
+        names.add(child.name);
+        ids.add(child.id);
+      }
+    }
+  }
+  return { names: [...names], ids: [...ids] };
+}
+
+/**
+ * 根据搜索关键词模糊匹配在售一级大类或二级细类，返回命中的细类/大类名称列表。
+ *
+ * @param {string} rawKeyword
+ * @returns {string[]}
+ */
+export function matchSellableCategoryNamesByKeyword(rawKeyword = '') {
+  return matchSellableCategoriesByKeyword(rawKeyword).names;
+}

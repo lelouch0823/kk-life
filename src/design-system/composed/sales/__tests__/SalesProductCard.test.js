@@ -51,7 +51,12 @@ describe('SalesProductCard', () => {
     expect(skuEl.text()).toBe('OQ6NU3470');
     expect(skuEl.text()).not.toContain('VSERVT1-DL');
     expect(wrapper.get('[data-testid="sales-card-more-codes"]').text()).toBe('+1');
-    expect(wrapper.get('[data-testid="sales-card-price"]').text()).toContain('1,500');
+    const priceEl = wrapper.get('[data-testid="sales-card-price"]');
+    expect(priceEl.text()).toContain('1,500');
+    expect(priceEl.classes()).toContain('whitespace-nowrap');
+    expect(priceEl.classes()).not.toContain('truncate');
+    expect(wrapper.get('[data-testid="sales-card-stock-status"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="sales-card-eyebrow"]').text()).toContain('ASTIER DE VILLATTE');
   });
 
   it('displays single primary system code and retail price cleanly in row layout and omits zero prices', () => {
@@ -143,7 +148,7 @@ describe('SalesProductCard', () => {
     const gridImg = gridWrapper.get('img');
     expect(gridImg.classes()).toContain('object-contain');
     expect(gridImg.element.parentElement.className).toContain('aspect-square');
-    expect(gridImg.element.parentElement.className).toContain('p-1.5');
+    expect(gridImg.element.parentElement.className).not.toContain('p-1.5');
 
     const rowWrapper = mount(SalesProductCard, {
       props: {
@@ -158,5 +163,6 @@ describe('SalesProductCard', () => {
     const rowImg = rowWrapper.get('img');
     expect(rowImg.classes()).toContain('object-contain');
     expect(rowImg.element.parentElement.className).toContain('aspect-square');
+    expect(rowImg.element.parentElement.className).not.toContain('p-1.5');
   });
 });

@@ -237,6 +237,14 @@ html:has(.sales-editorial-theme) {
   scroll-padding-bottom: calc(8.5rem + env(safe-area-inset-bottom));
 }
 
+html:has(.sales-bottom-nav-pinned) {
+  --pwa-prompt-bottom: calc(5.25rem + env(safe-area-inset-bottom));
+}
+
+html:has(.sales-fixed-bottom-bar) {
+  --pwa-prompt-bottom: calc(8.25rem + env(safe-area-inset-bottom));
+}
+
 /* ============================================================================
  * View Transitions API: Shared-Element Product Hero Morph & Directional Flow
  * Kept top-level/unscoped per View Transitions specification, and strictly
@@ -594,17 +602,42 @@ html[data-sales-transition='tab']::view-transition-new(root) {
 
   .sales-editorial-scrollbar-none::-webkit-scrollbar {
     display: none;
+    width: 0;
+    height: 0;
   }
 
-  /* Horizontal scroll affordance: right fade applies only when content overflows and is not at right end */
+  /* Horizontal scroll affordance: edge fades apply only where more content exists */
   .sales-scroll-fade-x.is-scrollable-right,
   .sales-scroll-fade-x[data-scroll-more-right='true'] {
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent 100%);
     mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent 100%);
   }
 
+  .sales-scroll-fade-x[data-scroll-more-left='true'] {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 1.25rem);
+    mask-image: linear-gradient(to right, transparent 0, #000 1.25rem);
+  }
+
+  .sales-scroll-fade-x[data-scroll-more-left='true'][data-scroll-more-right='true'] {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 1.25rem,
+      #000 calc(100% - 1.5rem),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 1.25rem,
+      #000 calc(100% - 1.5rem),
+      transparent 100%
+    );
+  }
+
   .sales-tab-scroll {
     scroll-snap-type: x proximity;
+    scroll-padding-inline: 1rem;
     overscroll-behavior-x: contain;
   }
 

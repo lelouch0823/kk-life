@@ -12,18 +12,10 @@
     >
       <div class="mx-auto flex h-14 max-w-3xl items-center justify-between gap-2 px-3 min-[360px]:px-4 sm:px-6 lg:max-w-5xl xl:max-w-6xl">
         <AppButton
-          variant="surface"
+          variant="ghost"
           size="sm"
           :aria-label="t('common.back')"
-          class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
-          :class="
-            heroCollapsed || !product
-              ? '!border-transparent !bg-transparent hover:!bg-(--bg-hover)'
-              : '!border-(--border-hover) shadow-sm'
-          "
-          :style="
-            heroCollapsed || !product ? undefined : { backgroundColor: 'var(--sales-frosted-pill)' }
-          "
+          class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover)"
           @click="handleBack"
         >
           <template #icon-left>
@@ -45,26 +37,16 @@
           </p>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1.5">
+        <div class="flex shrink-0 items-center gap-1">
           <AppButton
-            variant="surface"
+            variant="ghost"
             size="sm"
             :aria-label="t('sales.bag.title', '预订袋')"
-            class="sales-spring-press relative !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
-            :class="
-              heroCollapsed || !product
-                ? '!border-transparent !bg-transparent hover:!bg-(--bg-hover)'
-                : '!border-(--border-hover) shadow-sm'
-            "
-            :style="
-              heroCollapsed || !product
-                ? undefined
-                : { backgroundColor: 'var(--sales-frosted-pill)' }
-            "
+            class="sales-spring-press relative !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover)"
             @click="openPreorderBag"
           >
             <template #icon-left>
-              <AppIcon name="shopping-bag" class="size-4 text-(--text-main)" />
+              <AppIcon name="shopping-bag" class="size-5 text-(--text-main)" />
             </template>
             <template #default>
               <span
@@ -79,24 +61,15 @@
           </AppButton>
 
           <AppButton
-            variant="surface"
+            variant="ghost"
             size="sm"
             :aria-label="t('salesSpaces.title')"
-            class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 backdrop-blur-md transition-colors"
-            :class="
-              heroCollapsed || !product
-                ? '!border-transparent !bg-transparent hover:!bg-(--bg-hover)'
-                : '!border-(--border-hover) shadow-sm'
-            "
-            :style="
-              heroCollapsed || !product
-                ? undefined
-                : { backgroundColor: 'var(--sales-frosted-pill)' }
-            "
+            :title="t('salesSpaces.title')"
+            class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover)"
             @click="navigateSalesWithMotion(router, '/sales/spaces', 'forward')"
           >
             <template #icon-left>
-              <AppIcon name="share" class="size-4 text-(--text-main)" />
+              <AppIcon name="squares-2x2" class="size-5 text-(--text-main)" />
             </template>
           </AppButton>
         </div>
@@ -148,8 +121,9 @@
           :title="product.name"
           aspect="square"
           fit="contain"
-          frame-class="sm:rounded-xl sm:border sm:border-(--border-color)"
-          surface-bg-class="bg-(--sales-photo-bg)"
+          :show-expand-hint="false"
+          frame-class="border-b border-(--border-subtle) sm:rounded-xl sm:border sm:border-(--border-color)"
+          surface-bg-class="bg-(--bg-card)"
           :frame-style="heroFrameStyle"
           thumbnail-container-class="px-3 min-[360px]:px-4 sm:px-1.5"
           :hero-img-test-attr="true"
@@ -197,12 +171,6 @@
           </span>
         </div>
 
-        <p class="sales-editorial-mono text-xs text-(--text-secondary)">
-          <span v-if="product.spu">SPU: {{ product.spu }}</span>
-          <span v-if="product.spu && activeSku"> · </span>
-          <span v-if="activeSku">SKU: {{ activeSku }}</span>
-        </p>
-
         <!-- Low-Saturation Semantic Live Inventory Pills -->
         <div class="flex flex-wrap items-center gap-2 pt-1">
           <span
@@ -244,7 +212,7 @@
       <!-- 3. Multi-Dimension Variant Selector Card -->
       <section
         v-if="hydratingVariants && dimensionRows.length === 0 && allVariants.length === 0"
-        class="sales-detail-stagger space-y-3 rounded-lg border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
+        class="sales-detail-stagger space-y-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
         style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
       >
         <div class="sales-skeleton-shimmer h-3.5 w-24 rounded" />
@@ -255,7 +223,7 @@
 
       <section
         v-else-if="dimensionRows.length > 0"
-        class="sales-detail-stagger space-y-5 rounded-lg border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
+        class="sales-detail-stagger space-y-5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
         style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
       >
         <div
@@ -354,10 +322,10 @@
         </div>
       </section>
 
-      <!-- Fallback Single/Flat Variant Selector (when product has no dimensions metadata) -->
+      <!-- Fallback Flat Variant Selector (仅存在多个无维度变体需切换时展示，单变体不占冗余空间) -->
       <section
-        v-else-if="allVariants.length > 0"
-        class="sales-detail-stagger space-y-3 rounded-lg border border-(--border-color) bg-(--bg-card) p-4"
+        v-else-if="allVariants.length > 1"
+        class="sales-detail-stagger space-y-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-4"
         style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
       >
         <h2 class="text-xs font-medium text-(--text-secondary)">
@@ -408,7 +376,7 @@
       <!-- 3.5 Editorial Pre-Order Quantity Card（清晰区分「当前现货(只读)」与「本次需额外预订数量」） -->
       <section
         v-if="selectedVariant"
-        class="sales-detail-stagger space-y-3.5 rounded-lg border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
+        class="sales-detail-stagger space-y-3.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
         style="box-shadow: var(--shadow-card); --sales-detail-step: 1.5"
       >
         <div class="flex items-center justify-between gap-2">
@@ -464,19 +432,14 @@
           </div>
         </div>
 
-        <!-- 口语化数字含义说明，杜绝误填 -->
+        <!-- 口语化数字含义说明，保持克制中性色调避免整页警告色过载 -->
         <div
-          class="flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs leading-relaxed"
-          :class="
-            activeAvailableQty > 0
-              ? 'border-(--border-color) bg-(--bg-page) text-(--text-secondary)'
-              : 'border-(--border-warning) bg-(--color-warning-bg)/45 text-(--color-warning-text)'
-          "
+          class="flex items-start gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-page) px-3 py-2 text-xs leading-relaxed text-(--text-secondary)"
         >
           <AppIcon
             name="information-circle"
             class="mt-0.5 size-4 shrink-0"
-            :style="activeAvailableQty > 0 ? { color: 'var(--sales-gold-deep)' } : undefined"
+            style="color: var(--sales-gold-deep)"
           />
           <p>
             {{
@@ -510,7 +473,7 @@
 
       <!-- 4. Architectural Specification Sheet -->
       <section
-        class="sales-detail-stagger rounded-lg border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
+        class="sales-detail-stagger rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
         style="box-shadow: var(--shadow-card); --sales-detail-step: 2"
       >
         <div class="mb-3 flex items-center justify-between">
@@ -713,11 +676,8 @@ const isHeroTransitioning = computed(
   () => Boolean(productId.value && activeHeroProductId.value === productId.value)
 );
 const heroFrameStyle = computed(() => {
-  const style = { backgroundColor: 'var(--sales-photo-bg)' };
-  if (isHeroTransitioning.value) {
-    style.viewTransitionName = SALES_HERO_TRANSITION_NAME;
-  }
-  return style;
+  if (!isHeroTransitioning.value) return undefined;
+  return { viewTransitionName: SALES_HERO_TRANSITION_NAME };
 });
 
 const allVariants = computed(() =>

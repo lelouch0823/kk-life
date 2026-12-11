@@ -3,6 +3,7 @@ import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import type { PaginationMeta } from '@/composables/useResource';
 import { API } from '@/utils/constants';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
+import { isNonSellableBoutiqueCategory } from '../../shared/utils/category-taxonomy.js';
 
 /** 销售端脱敏上游查货款号项（绝不含供应商名称与采购价） */
 export interface SalesUpstreamCodeItem {
@@ -97,6 +98,13 @@ export interface LoadResult {
   stale?: boolean;
 }
 
+export interface SalesFilterPreviewResult {
+  ok: boolean;
+  total: number | null;
+  filters?: SalesProductFiltersMeta;
+  stale?: boolean;
+}
+
 /** API 响应结构 */
 interface SalesProductsApiResponse {
   success: boolean;
@@ -116,7 +124,7 @@ function normalizeCategoryGroupNodes(rawNodes: unknown): SalesCategoryGroupItem[
     const record = raw as Record<string, unknown>;
     const name = String(record.name ?? record.label ?? '').trim();
     const id = String(record.id ?? record.value ?? name).trim();
-    if (!name || id === 'cat_boutique_vm') continue;
+    if (!name || isNonSellableBoutiqueCategory(id) || isNonSellableBoutiqueCategory(name)) continue;
     const rawCount = Number(
       record.total_product_count ?? record.product_count ?? record.count ?? NaN
     );
@@ -151,6 +159,7 @@ export function useSalesProducts() {
   });
   const lastQuery = ref<SalesProductQuery>({ search: '', page: 1, limit: 12 });
   let listRequestId = 0;
+  let previewRequestId = 0;
 
   const loadSalesProducts = async (params: SalesProductQuery = {}): Promise<LoadResult> => {
     const {
@@ -273,6 +282,71 @@ export function useSalesProducts() {
   const retryLoadSalesProducts = async (): Promise<LoadResult> =>
     loadSalesProducts(lastQuery.value);
 
+  /**
+   * 轻量实时预览筛选结果总数与联动分面（facetsOnly=1），不干扰主列表状态
+   */
+  const previewSalesFilterFacets = async (
+    params: SalesProductQuery = {}
+  ): Promise<SalesFilterPreviewResult> => {
+    const requestId = ++previewRequestId;
+    const {
+      search = '',
+      brands = [],
+      categories = [],
+      series = [],
+      stockState = '',
+      sortBy = '',
+    } = params;
+
+    try {
+      const query = new URLSearchParams({
+        facetsOnly: '1',
+        includeFilters: '1',
+      });
+      if (String(search || '').trim()) query.set('search', String(search).trim());
+      if (brands.length > 0) query.set('brand', brands.join(','));
+      if (categories.length > 0) query.set('category', categories.join(','));
+      if (series.length > 0) query.set('series', series.join(','));
+      if (stockState) query.set('stockState', stockState);
+      if (sortBy) query.set('sortBy', sortBy);
+
+      const res: SalesProductsApiResponse = await requestSales(
+        `${API.SALES_PRODUCTS}?${query.toString()}`
+      ).then((r) => r.json());
+
+      if (requestId !== previewRequestId) {
+        return { ok: false, total: null, stale: true };
+      }
+
+      if (res.success) {
+        let parsedFilters: SalesProductFiltersMeta | undefined;
+        if (res.filters) {
+          const rawFilters = res.filters as unknown as Record<string, unknown>;
+          const normalizedGroups = normalizeCategoryGroupNodes(
+            rawFilters.categoryGroups ?? rawFilters.categoryTree
+          );
+          parsedFilters = {
+            brands: Array.isArray(res.filters.brands) ? res.filters.brands : [],
+            categories: Array.isArray(res.filters.categories) ? res.filters.categories : [],
+            ...(normalizedGroups.length > 0 ? { categoryGroups: normalizedGroups } : {}),
+            series: Array.isArray(res.filters.series) ? res.filters.series : [],
+          };
+        }
+        return {
+          ok: true,
+          total: Number(res.pagination?.total ?? 0),
+          ...(parsedFilters ? { filters: parsedFilters } : {}),
+        };
+      }
+      return { ok: false, total: null };
+    } catch {
+      if (requestId !== previewRequestId) {
+        return { ok: false, total: null, stale: true };
+      }
+      return { ok: false, total: null };
+    }
+  };
+
   const loadSalesProduct = async (
     productId: string,
     { includeOutOfStock = false }: { includeOutOfStock?: boolean } = {}
@@ -306,6 +380,7 @@ export function useSalesProducts() {
     meta,
     filterOptions,
     loadSalesProducts,
+    previewSalesFilterFacets,
     retryLoadSalesProducts,
     loadSalesProduct,
   };

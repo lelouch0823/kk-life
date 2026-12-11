@@ -9,6 +9,7 @@ import {
 import { findMatchedUpstreamCode } from '../../../../../shared/utils/upstream-code-normalizer.js';
 import {
   isNonSellableBoutiqueCategory,
+  NON_SELLABLE_CATEGORY_IDS,
   SELLABLE_CATEGORY_TREE,
 } from '../../../../../shared/utils/category-taxonomy.js';
 import { parseJsonArray, parseJsonObject } from '../../../../api/utils/json.js';
@@ -181,7 +182,7 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
         // categories 或 product_categories 表未就绪时，回退至单表 GROUP BY p.category 聚合
       }
 
-      if (!minorCounts || minorCounts.size === 0) {
+      if ((!minorCounts || minorCounts.size === 0) && (!majorCounts || majorCounts.size === 0)) {
         const { results: fallbackRows = [] } = await db
           .prepare(
             `SELECT p.category AS category_name, COUNT(DISTINCT p.id) AS product_count
@@ -194,8 +195,10 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
           .all();
 
         const minorIdByName = new Map();
+        const majorIdByName = new Map();
         const majorIdByMinorId = new Map();
         for (const group of SELLABLE_CATEGORY_TREE) {
+          majorIdByName.set(group.name, group.id);
           for (const child of group.children) {
             minorIdByName.set(child.name, child.id);
             majorIdByMinorId.set(child.id, group.id);
@@ -206,15 +209,23 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
         const fallbackMajor = new Map();
         for (const row of fallbackRows || []) {
           const count = Number(row?.product_count) || 0;
-          const minorId = minorIdByName.get(String(row?.category_name || '').trim());
-          if (!minorId || count <= 0) continue;
-          fallbackMinor.set(minorId, (fallbackMinor.get(minorId) || 0) + count);
-          const majorId = majorIdByMinorId.get(minorId);
-          if (majorId) {
-            fallbackMajor.set(majorId, (fallbackMajor.get(majorId) || 0) + count);
+          const catName = String(row?.category_name || '').trim();
+          if (!catName || count <= 0) continue;
+          const minorId = minorIdByName.get(catName);
+          if (minorId) {
+            fallbackMinor.set(minorId, (fallbackMinor.get(minorId) || 0) + count);
+            const majorId = majorIdByMinorId.get(minorId);
+            if (majorId) {
+              fallbackMajor.set(majorId, (fallbackMajor.get(majorId) || 0) + count);
+            }
+            continue;
+          }
+          const directMajorId = majorIdByName.get(catName);
+          if (directMajorId) {
+            fallbackMajor.set(directMajorId, (fallbackMajor.get(directMajorId) || 0) + count);
           }
         }
-        if (fallbackMinor.size > 0) {
+        if (fallbackMinor.size > 0 || fallbackMajor.size > 0) {
           minorCounts = fallbackMinor;
           majorCounts = fallbackMajor;
         }
@@ -225,13 +236,16 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
     }
   }
 
+  const hasAggregatedCounts =
+    (minorCounts && minorCounts.size > 0) || (majorCounts && majorCounts.size > 0);
+
   const groups = [];
   for (const group of SELLABLE_CATEGORY_TREE) {
-    if (minorCounts && minorCounts.size > 0) {
+    if (hasAggregatedCounts) {
       const children = [];
       let sumChildren = 0;
       for (const child of group.children) {
-        const childCount = minorCounts.get(child.id) || 0;
+        const childCount = minorCounts?.get(child.id) || 0;
         if (childCount <= 0) continue;
         sumChildren += childCount;
         children.push({
@@ -241,12 +255,13 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
           count: childCount,
         });
       }
-      if (children.length > 0) {
+      const groupCount = majorCounts?.get(group.id) || sumChildren;
+      if (children.length > 0 || groupCount > 0) {
         groups.push({
           id: group.id,
           name: group.name,
           sortOrder: group.sortOrder,
-          count: majorCounts?.get(group.id) || sumChildren,
+          count: groupCount,
           children,
         });
       }
@@ -424,7 +439,9 @@ app.get(
       !c.req.query('category') &&
       !c.req.query('series') &&
       !c.req.query('stockState') &&
-      !c.req.query('sortBy'),
+      !c.req.query('sortBy') &&
+      c.req.query('facetsOnly') !== '1' &&
+      c.req.query('facetsOnly') !== 'true',
   }),
   async (c) => {
     const { env } = c;
@@ -436,8 +453,12 @@ app.get(
     const rawStockState = String(c.req.query('stockState') || '').trim().toLowerCase();
     const rawSortBy = String(c.req.query('sortBy') || '').trim();
     const rawSortOrder = String(c.req.query('sortOrder') || '').trim().toLowerCase();
+    const facetsOnly =
+      c.req.query('facetsOnly') === '1' || c.req.query('facetsOnly') === 'true';
     const includeFilters =
-      c.req.query('includeFilters') === '1' || c.req.query('includeFilters') === 'true';
+      facetsOnly ||
+      c.req.query('includeFilters') === '1' ||
+      c.req.query('includeFilters') === 'true';
 
     let hasStock;
     if (rawStockState === 'all') {
@@ -476,7 +497,40 @@ app.get(
     }
 
     const repo = new ProductRepository(env.DB);
-    const result = await repo.search(searchParams, { includeFilters });
+    const effectiveSearchParams = facetsOnly ? { ...searchParams, page: 1, limit: 1 } : searchParams;
+    const result = await repo.search(
+      effectiveSearchParams,
+      facetsOnly ? { includeFilters: true, skipItems: true } : { includeFilters }
+    );
+
+    const resolvedTotal = Number(result.total || 0);
+    if (facetsOnly) {
+      const safeCategories = (
+        Array.isArray(result.filters?.categories) ? result.filters.categories : []
+      ).filter((cat) => !isNonSellableBoutiqueCategory(cat));
+      const categoryGroups = await buildSalesCategoryGroups(
+        env.DB,
+        repo,
+        searchParams,
+        safeCategories
+      );
+      return c.json({
+        success: true,
+        data: [],
+        pagination: {
+          page: 1,
+          limit: 0,
+          total: resolvedTotal,
+          totalPages: 0,
+        },
+        filters: {
+          brands: Array.isArray(result.filters?.brands) ? result.filters.brands : [],
+          categories: safeCategories,
+          series: Array.isArray(result.filters?.series) ? result.filters.series : [],
+          ...(categoryGroups.length > 0 ? { categoryGroups } : {}),
+        },
+      });
+    }
 
     const rawItems = result.items || [];
   const [summaryMap, upstreamCodesByProduct] = await Promise.all([
@@ -540,7 +594,6 @@ app.get(
       };
     });
 
-    const resolvedTotal = Number(result.total || 0);
     const responseBody = {
       success: true,
       data: items,
@@ -585,10 +638,27 @@ app.get('/:id', withCache(30), async (c) => {
 
   const repo = new ProductRepository(env.DB);
   const product = await repo.findById(id);
+  let hasNonSellableCategoryLink = false;
+  if (product && env.DB && typeof env.DB.prepare === 'function') {
+    try {
+      const vmLink = await env.DB
+        .prepare(
+          `SELECT 1 AS hit FROM product_categories
+           WHERE product_id = ? AND category_id IN (SELECT value FROM json_each(?))
+           LIMIT 1`
+        )
+        .bind(id, JSON.stringify(NON_SELLABLE_CATEGORY_IDS))
+        .first();
+      hasNonSellableCategoryLink = Boolean(vmLink?.hit);
+    } catch {
+      hasNonSellableCategoryLink = false;
+    }
+  }
   if (
     !product ||
     product.status !== 'active' ||
-    isNonSellableBoutiqueCategory(product.category)
+    isNonSellableBoutiqueCategory(product.category) ||
+    hasNonSellableCategoryLink
   ) {
     throw new NotFoundError('Product not found');
   }

@@ -431,4 +431,54 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
     ]);
     sqlite.close();
   });
+
+  it('supports facetsOnly=1 lightweight live preview without loading variant summaries and matches category keywords', async () => {
+    const { matchSellableCategoryNamesByKeyword } = await import(
+      '../../../../../../shared/utils/category-taxonomy.js'
+    );
+    expect(matchSellableCategoryNamesByKeyword('餐瓷')).toContain('深盘与汤盘');
+    expect(matchSellableCategoryNamesByKeyword('汤盘')).toEqual(['深盘与汤盘']);
+    expect(matchSellableCategoryNamesByKeyword('盘')).toEqual([]);
+
+    mocks.productSearch.mockResolvedValueOnce({
+      items: [{ id: 'p-ignored', name: 'Ignored' }],
+      total: 18,
+      page: 1,
+      limit: 1,
+      filters: {
+        brands: ['ASTIER DE VILLATTE'],
+        categories: ['深盘与汤盘'],
+        series: ['JOHN DERIAN'],
+      },
+    });
+
+    const db = createMockDb();
+    const app = createProductsApp();
+    const res = await app.request(
+      'http://localhost/api/sales/products?facetsOnly=1&category=%E6%B7%B1%E7%9B%98%E4%B8%8E%E6%B1%A4%E7%9B%98&stockState=in_stock',
+      {},
+      { DB: db }
+    );
+
+    expect(res.status).toBe(200);
+    expect(mocks.productSearch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        page: 1,
+        limit: 1,
+        category: '深盘与汤盘',
+        hasStock: 'in_stock',
+      }),
+      { includeFilters: true, skipItems: true }
+    );
+    const body = await res.json();
+    expect(body.data).toEqual([]);
+    expect(body.pagination.total).toBe(18);
+    expect(body.filters.brands).toEqual(['ASTIER DE VILLATTE']);
+    expect(body.filters.categoryGroups).toEqual([
+      expect.objectContaining({
+        id: 'cat_tableware',
+        name: '餐瓷与餐桌器皿',
+      }),
+    ]);
+  });
 });

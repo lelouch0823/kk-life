@@ -142,6 +142,8 @@ describe('ProductImageGallery', () => {
       images: ['/file/only-one'],
       title: '单图商品',
     });
+    // 单图隐藏无意义的 1 / 1 页码胶囊
+    expect(singleWrapper.find('[data-testid="gallery-counter"]').exists()).toBe(false);
     await singleWrapper.get('[data-testid="gallery-slide-trigger"]').trigger('keydown.enter');
     expect(body.find('[role="dialog"]').exists()).toBe(true);
   });

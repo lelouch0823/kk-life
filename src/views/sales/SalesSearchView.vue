@@ -20,7 +20,11 @@
         <SearchInput
           v-model="keyword"
           :placeholder="t('sales.search.placeholder', '搜索商品名、款号、系统款号或供应商款号')"
-          input-class="!h-11 !rounded-lg !border-(--border-hover) !bg-(--bg-card)"
+          :input-class="
+            keyword
+              ? '!h-11 !rounded-full !border-(--border-hover) !bg-(--bg-card) !pr-10 !pl-10 placeholder:text-[13px] sm:placeholder:text-sm'
+              : '!h-11 !rounded-full !border-(--border-hover) !bg-(--bg-card) !pr-4 !pl-10 placeholder:text-[13px] sm:placeholder:text-sm'
+          "
           :debounce="300"
           @search="handleDebouncedSearch"
           @clear="handleClearKeyword"
@@ -55,7 +59,7 @@
             variant="surface"
             size="md"
             :aria-label="t('sales.filter.title', '多维筛选')"
-            class="sales-spring-press !h-11 shrink-0 !rounded-lg !border-(--border-color) px-3"
+            class="sales-spring-press !h-11 shrink-0 !rounded-full !border-(--border-color) px-3.5"
             :class="activeFilterCount > 0 ? '!border-(--color-primary) !bg-(--bg-muted)' : ''"
             @click="filterDrawerOpen = true"
           >
@@ -75,12 +79,89 @@
           </AppButton>
         </div>
       </template>
+
+      <!-- 搜索框即时品类/品牌意图直达胶囊（敲品类或品牌名时一键转为精准结构化筛选） -->
+      <template v-if="searchIntentSuggestions.length > 0" #below>
+        <div
+          v-scroll-fade-x
+          data-testid="search-intent-strip"
+          class="sales-editorial-scrollbar-none sales-scroll-fade-x -mx-3 flex items-center gap-1.5 overflow-x-auto px-3 py-0.5 min-[360px]:-mx-4 min-[360px]:px-4 sm:mx-0 sm:px-0"
+        >
+          <SalesFilterChip
+            v-for="item in searchIntentSuggestions"
+            :key="item.id"
+            :label="formatIntentLabel(item)"
+            :count="item.count ?? null"
+            dot
+            size="sm"
+            class="!h-7 !border-(--sales-gold-border) !bg-(--sales-gold-soft)/75 !px-2.5 !text-[11px] !text-(--text-main)"
+            @click="applySearchIntent(item)"
+          />
+        </div>
+      </template>
     </SalesStickyHeader>
 
+    <!-- 外露一二级品类联动快捷筛选条（无需进抽屉即可一键按大类/二级细类叠加检索） -->
+    <div v-if="quickCategoryChips.length > 0" class="space-y-1.5">
+      <div
+        v-scroll-fade-x
+        data-testid="search-category-strip"
+        role="region"
+        :aria-label="t('sales.filter.categoryStripTitle', '按品类筛选')"
+        class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-1.5 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
+      >
+        <SalesFilterChip
+          :label="t('sales.filter.allCategories', '全部品类')"
+          :active="filters.categories.length === 0"
+          size="sm"
+          @click="clearCategoriesQuick"
+        />
+        <SalesFilterChip
+          v-for="cat in quickCategoryChips"
+          :key="cat.key"
+          :label="cat.label"
+          :count="cat.count ?? null"
+          :active="isQuickCategoryActive(cat)"
+          size="sm"
+          @click="selectQuickCategory(cat)"
+        />
+      </div>
+
+      <Transition name="sales-fade">
+        <div
+          v-if="activeMajorCategoryGroup"
+          v-scroll-fade-x
+          data-testid="search-subcategory-strip"
+          role="region"
+          :aria-label="t('sales.filter.subCategoriesAria', '二级细分品类')"
+          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-1.5 overflow-x-auto py-1 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
+        >
+          <SalesFilterChip
+            :label="t('sales.filter.allInGroupShort', { name: activeMajorCategoryGroup.name })"
+            :count="activeMajorCategoryGroup.count ?? null"
+            :active="filters.categories.includes(activeMajorCategoryGroup.name)"
+            size="sm"
+            class="!h-7 !px-3 !text-[11px]"
+            @click="selectSubMajorAll(activeMajorCategoryGroup)"
+          />
+          <SalesFilterChip
+            v-for="child in activeMajorCategoryGroup.children"
+            :key="child.id || child.name"
+            :label="child.name"
+            :count="child.count ?? null"
+            :active="filters.categories.includes(child.name)"
+            size="sm"
+            class="!h-7 !px-3 !text-[11px]"
+            @click="toggleSubCategory(activeMajorCategoryGroup, child.name)"
+          />
+        </div>
+      </Transition>
+    </div>
+
     <!-- Grouped Recent Searches & Hot Brand/Series Suggestions -->
-    <div v-if="recentSearches.length > 0 || suggestedBrandTags.length > 0" class="space-y-2.5">
+    <div v-if="recentSearches.length > 0 || showSuggestedBrandSection" class="space-y-2">
       <!-- 最近搜索（带时钟图标与一键清空） -->
-      <div v-if="recentSearches.length > 0" class="space-y-1.5" data-testid="search-recent-section">
+      <div v-if="recentSearches.length > 0" class="space-y-1" data-testid="search-recent-section">
         <div class="flex items-center justify-between gap-2">
           <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-(--text-muted)">
             <AppIcon name="clock" class="size-3.5" />
@@ -98,7 +179,7 @@
         </div>
         <div
           v-scroll-fade-x
-          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-0.5 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
+          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-1 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
         >
           <SalesFilterChip
             v-for="term in recentSearches"
@@ -111,14 +192,18 @@
         </div>
       </div>
 
-      <!-- 热门品牌与系列 -->
-      <div v-if="suggestedBrandTags.length > 0" class="space-y-1.5" data-testid="search-suggested-section">
+      <!-- 热门品牌与系列（空态或无结果时展示，有结果时主动让出首屏空间给商品列表） -->
+      <div
+        v-if="showSuggestedBrandSection"
+        class="space-y-1.5"
+        data-testid="search-suggested-section"
+      >
         <span class="block text-[11px] font-medium text-(--text-muted)">
           {{ t('sales.search.suggestedTitle', '热门品牌与系列') }}
         </span>
         <div
           v-scroll-fade-x
-          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-0.5 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
+          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-1.5 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
         >
           <SalesFilterChip
             v-for="tag in suggestedBrandTags"
@@ -137,26 +222,27 @@
       <div
         v-if="activeFilterTags.length > 0"
         data-testid="search-active-filters"
-        class="space-y-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-3.5 py-2.5 text-xs"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-xs"
       >
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-(--text-secondary)">
-            {{ t('sales.catalog.filteredSummary', { count: meta.total || products.length }) }}
-          </span>
-          <AppButton variant="link" size="sm" class="!min-h-11 !text-xs" @click="clearFiltersOnly">
-            {{ t('sales.filter.clearAll', '清除筛选') }}
-          </AppButton>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
           <SalesFilterChip
             v-for="tag in activeFilterTags"
             :key="tag.id"
             :label="`${tag.label} ×`"
             active
             size="sm"
+            class="!h-7 !px-2.5 !text-[11px]"
             @click="removeActiveFilterTag(tag)"
           />
         </div>
+        <AppButton
+          variant="link"
+          size="sm"
+          class="!min-h-11 shrink-0 !px-1 !text-xs"
+          @click="clearFiltersOnly"
+        >
+          {{ t('sales.filter.clearAll', '清除筛选') }}
+        </AppButton>
       </div>
     </Transition>
 
@@ -291,6 +377,7 @@
       :filters="filters"
       :options="filterOptions"
       :result-count="meta.total || products.length"
+      :preview-facets="previewDrawerFacetsFn"
       @apply="handleApplyFilters"
     />
   </div>
@@ -310,6 +397,17 @@ import {
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import { resolveSalesImageUrl } from '@/utils/sales-editorial';
+import {
+  applyCategoryIntentSelection,
+  areSalesRouteQueriesEqual,
+  buildSalesFilterRouteQuery,
+  buildSearchFilterIntentSuggestions,
+  filterSellableCategoryGroups,
+  parseSalesFilterRouteQuery,
+  resolveActiveMajorCategoryGroup,
+  toggleMajorCategorySelection,
+  toggleMinorCategorySelection,
+} from '@/utils/sales-filter-query';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
@@ -341,12 +439,14 @@ const {
   meta,
   filterOptions,
   loadSalesProducts,
+  previewSalesFilterFacets,
 } = useSalesProducts();
 const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 10 });
 const isRefetching = computed(() => loading.value && products.value.length > 0);
 
+const initialRouteState = parseSalesFilterRouteQuery(route.query);
 const isViewActive = ref(true);
-const keyword = ref(String(route.query?.q || ''));
+const keyword = ref(initialRouteState.keyword);
 const filterDrawerOpen = ref(false);
 const recentSearches = ref([]);
 const sortTabRefs = new Map();
@@ -360,12 +460,26 @@ const setSortTabRef = (el, idx) => {
 };
 
 const filters = reactive({
-  stockState: String(route.query?.stockState || 'all'),
-  brands: [],
-  categories: [],
-  series: [],
-  sortBy: String(route.query?.sortBy || ''),
+  stockState: initialRouteState.filters.stockState,
+  brands: [...initialRouteState.filters.brands],
+  categories: [...initialRouteState.filters.categories],
+  series: [...initialRouteState.filters.series],
+  sortBy: initialRouteState.filters.sortBy,
 });
+
+const previewDrawerFacetsFn = computed(() =>
+  typeof previewSalesFilterFacets === 'function'
+    ? (draftFilters) =>
+        previewSalesFilterFacets({
+          search: keyword.value.trim(),
+          brands: draftFilters.brands,
+          categories: draftFilters.categories,
+          series: draftFilters.series,
+          stockState: draftFilters.stockState,
+          sortBy: draftFilters.sortBy,
+        })
+    : null
+);
 
 const isSearchRouteActive = () => {
   if (!isViewActive.value) return false;
@@ -405,6 +519,106 @@ const clearRecentSearches = () => {
   }
 };
 
+const sellableCategoryGroups = computed(() =>
+  filterSellableCategoryGroups(filterOptions.value?.categoryGroups || [])
+);
+
+const quickCategoryChips = computed(() => {
+  if (sellableCategoryGroups.value.length > 0) {
+    return sellableCategoryGroups.value.map((group) => ({
+      key: group.id || group.name,
+      value: group.name,
+      label: group.name,
+      count: group.count,
+      group,
+    }));
+  }
+  const flat = Array.isArray(filterOptions.value?.categories)
+    ? filterOptions.value.categories
+    : [];
+  return flat.map((cat) => ({
+    key: cat,
+    value: cat,
+    label: cat,
+    group: null,
+  }));
+});
+
+const activeMajorCategoryGroup = computed(() =>
+  resolveActiveMajorCategoryGroup(filters.categories, sellableCategoryGroups.value)
+);
+
+const isQuickCategoryActive = (cat) => {
+  if (filters.categories.includes(cat.value)) return true;
+  if (cat.group && Array.isArray(cat.group.children)) {
+    return cat.group.children.some((child) => filters.categories.includes(child.name));
+  }
+  return false;
+};
+
+const clearCategoriesQuick = () => {
+  if (filters.categories.length === 0) return;
+  filters.categories = [];
+  syncRouteQuery();
+  fetchResults(1, false);
+};
+
+const selectQuickCategory = (cat) => {
+  const value = typeof cat === 'string' ? cat : cat?.value;
+  if (!value) return;
+  const group = typeof cat === 'object' ? cat?.group : null;
+  if (isQuickCategoryActive(typeof cat === 'object' ? cat : { value, group })) {
+    const childNames = new Set((group?.children || []).map((c) => c.name));
+    filters.categories = filters.categories.filter((c) => c !== value && !childNames.has(c));
+  } else {
+    filters.categories = [value];
+  }
+  syncRouteQuery();
+  fetchResults(1, false);
+};
+
+const selectSubMajorAll = (group) => {
+  filters.categories = toggleMajorCategorySelection(filters.categories, group);
+  syncRouteQuery();
+  fetchResults(1, false);
+};
+
+const toggleSubCategory = (group, childName) => {
+  filters.categories = toggleMinorCategorySelection(filters.categories, group, childName);
+  syncRouteQuery();
+  fetchResults(1, false);
+};
+
+const searchIntentSuggestions = computed(() =>
+  buildSearchFilterIntentSuggestions(keyword.value, filterOptions.value, filters)
+);
+
+const formatIntentLabel = (item) => {
+  const prefix =
+    item.kind === 'category'
+      ? t('sales.filter.intentCategoryPrefix', '筛选品类')
+      : t('sales.filter.intentBrandPrefix', '筛选品牌');
+  return `${prefix} · ${item.label}`;
+};
+
+const applySearchIntent = (item) => {
+  if (!item?.value) return;
+  if (item.kind === 'category') {
+    filters.categories = applyCategoryIntentSelection(
+      filters.categories,
+      item.value,
+      sellableCategoryGroups.value
+    );
+  } else if (item.kind === 'brand') {
+    if (!filters.brands.includes(item.value)) {
+      filters.brands = [...filters.brands, item.value];
+    }
+  }
+  keyword.value = '';
+  syncRouteQuery();
+  fetchResults(1, false);
+};
+
 const suggestedBrandTags = computed(() => {
   const recentSet = new Set(recentSearches.value.map((item) => item.toLowerCase()));
   const combined = [
@@ -431,6 +645,12 @@ const activeFilterCount = computed(() => {
   count += filters.series.length;
   if (filters.sortBy) count += 1;
   return count;
+});
+
+const showSuggestedBrandSection = computed(() => {
+  if (suggestedBrandTags.value.length === 0) return false;
+  const hasQuery = Boolean(keyword.value.trim()) || activeFilterCount.value > 0;
+  return !hasQuery || (!loading.value && products.value.length === 0);
 });
 
 const activeFilterTags = computed(() => {
@@ -489,20 +709,8 @@ const canLoadMore = computed(() => {
 
 const syncRouteQuery = () => {
   if (!isSearchRouteActive() || typeof router.replace !== 'function') return;
-  const nextQuery = {};
-  const trimmed = keyword.value.trim();
-  if (trimmed) nextQuery.q = trimmed;
-  if (filters.stockState && filters.stockState !== 'all') nextQuery.stockState = filters.stockState;
-  if (filters.sortBy) nextQuery.sortBy = filters.sortBy;
-
-  const currentQ = String(route.query?.q || '');
-  const currentStock = String(route.query?.stockState || 'all');
-  const currentSort = String(route.query?.sortBy || '');
-  if (
-    trimmed === currentQ &&
-    (filters.stockState || 'all') === currentStock &&
-    (filters.sortBy || '') === currentSort
-  ) {
+  const nextQuery = buildSalesFilterRouteQuery(keyword.value, filters);
+  if (areSalesRouteQueriesEqual(nextQuery, route.query || {})) {
     return;
   }
   Promise.resolve(router.replace({ name: 'SalesSearch', query: nextQuery })).catch(() => {});
@@ -660,24 +868,46 @@ const handleQuickPreOrder = (product) => {
   openProductDetail(product);
 };
 
+const arraysEqual = (a = [], b = []) =>
+  a.length === b.length && a.every((val, idx) => val === b[idx]);
+
 const syncFromIncomingRouteQuery = () => {
   if (!isSearchRouteActive()) return;
-  const nextQ = String(route.query?.q || '');
-  const nextStock = String(route.query?.stockState || 'all');
-  const nextSort = String(route.query?.sortBy || '');
+  const parsed = parseSalesFilterRouteQuery(route.query || {});
   let changed = false;
 
-  if (route.query?.q !== undefined && nextQ !== keyword.value) {
-    keyword.value = nextQ;
-    if (nextQ.trim()) recordRecentSearch(nextQ.trim());
+  if (route.query?.q !== undefined && parsed.keyword !== keyword.value) {
+    keyword.value = parsed.keyword;
+    if (parsed.keyword.trim()) recordRecentSearch(parsed.keyword.trim());
     changed = true;
   }
-  if (route.query?.stockState !== undefined && nextStock !== filters.stockState) {
-    filters.stockState = nextStock;
+  if (route.query?.stockState !== undefined && parsed.filters.stockState !== filters.stockState) {
+    filters.stockState = parsed.filters.stockState;
     changed = true;
   }
-  if (route.query?.sortBy !== undefined && nextSort !== filters.sortBy) {
-    filters.sortBy = nextSort;
+  if (route.query?.sortBy !== undefined && parsed.filters.sortBy !== filters.sortBy) {
+    filters.sortBy = parsed.filters.sortBy;
+    changed = true;
+  }
+  if (
+    (route.query?.category !== undefined || route.query?.categories !== undefined) &&
+    !arraysEqual(parsed.filters.categories, filters.categories)
+  ) {
+    filters.categories = [...parsed.filters.categories];
+    changed = true;
+  }
+  if (
+    (route.query?.brand !== undefined || route.query?.brands !== undefined) &&
+    !arraysEqual(parsed.filters.brands, filters.brands)
+  ) {
+    filters.brands = [...parsed.filters.brands];
+    changed = true;
+  }
+  if (
+    route.query?.series !== undefined &&
+    !arraysEqual(parsed.filters.series, filters.series)
+  ) {
+    filters.series = [...parsed.filters.series];
     changed = true;
   }
   if (changed) {
@@ -687,7 +917,16 @@ const syncFromIncomingRouteQuery = () => {
 
 // 严格守卫 keep-alive 失活态：离页去商品详情或其他 Tab 时绝不清空搜索词与结果
 watch(
-  () => [route.query?.q, route.query?.stockState, route.query?.sortBy],
+  () => [
+    route.query?.q,
+    route.query?.stockState,
+    route.query?.sortBy,
+    route.query?.category,
+    route.query?.categories,
+    route.query?.brand,
+    route.query?.brands,
+    route.query?.series,
+  ],
   () => {
     if (!isSearchRouteActive()) return;
     syncFromIncomingRouteQuery();

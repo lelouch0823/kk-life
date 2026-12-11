@@ -11,6 +11,7 @@ import { ProductProjectionRepository } from './ProductProjectionRepository.js';
 import { normalizeLookupToken } from '../../shared/utils/upstream-code-normalizer.js';
 import {
     expandStaticCategoryTokens,
+    matchSellableCategoriesByKeyword,
     NON_SELLABLE_CATEGORY_IDS,
     NON_SELLABLE_CATEGORY_NAMES,
 } from '../../shared/utils/category-taxonomy.js';
@@ -160,25 +161,30 @@ export class ProductRepository {
             ]);
 
             if (hasPopulatedCategories) {
-                const pcExclusion = hasProductCategories
-                    ? ' OR EXISTS (SELECT 1 FROM product_categories pc_ex WHERE pc_ex.product_id = p.id AND pc_ex.category_id = vt.id)'
-                    : '';
+                const vmTreeCte = `WITH RECURSIVE
+                    vm_seed(val) AS (SELECT value FROM json_each(?)),
+                    vm_tree(id, name) AS (
+                        SELECT val, val FROM vm_seed
+                        UNION
+                        SELECT c.id, c.name FROM categories c JOIN vm_seed s ON (c.id = s.val OR c.name = s.val)
+                        UNION
+                        SELECT child.id, child.name FROM categories child JOIN vm_tree parent ON child.parent_id = parent.id
+                    )`;
+                // 使用非相关 IN (WITH RECURSIVE ...) 让 SQLite 仅物化一次排除树，避免逐行重算递归 CTE
                 clauses.push(
-                    `NOT EXISTS (
-                        WITH RECURSIVE
-                            vm_seed(val) AS (SELECT value FROM json_each(?)),
-                            vm_tree(id, name) AS (
-                                SELECT val, val FROM vm_seed
-                                UNION
-                                SELECT c.id, c.name FROM categories c JOIN vm_seed s ON (c.id = s.val OR c.name = s.val)
-                                UNION
-                                SELECT child.id, child.name FROM categories child JOIN vm_tree parent ON child.parent_id = parent.id
-                            )
-                        SELECT 1 FROM vm_tree vt
-                        WHERE vt.name = p.category${pcExclusion}
-                    )`
+                    `(p.category IS NULL OR p.category NOT IN (${vmTreeCte} SELECT name FROM vm_tree))`
                 );
                 params.push(excludedSeedJson);
+                if (hasProductCategories) {
+                    clauses.push(
+                        `NOT EXISTS (
+                            SELECT 1 FROM product_categories pc_ex
+                            WHERE pc_ex.product_id = p.id
+                              AND pc_ex.category_id IN (${vmTreeCte} SELECT id FROM vm_tree)
+                        )`
+                    );
+                    params.push(excludedSeedJson);
+                }
             }
             else {
                 clauses.push(
@@ -224,26 +230,34 @@ export class ProductRepository {
                 ]);
 
                 if (hasPopulatedCategories) {
-                    // SQL 内联 WITH RECURSIVE + json_each(?)：无论勾选多少大类/细类均仅占 1 个绑定参数，零截断
-                    const pcMatch = hasProductCategoriesTable
-                        ? ' OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id = cs.id)'
-                        : '';
-                    clauses.push(
-                        `EXISTS (
-                            WITH RECURSIVE
-                                cat_seed(val) AS (SELECT value FROM json_each(?)),
-                                cat_sub(id, name) AS (
-                                    SELECT val, val FROM cat_seed
-                                    UNION
-                                    SELECT c.id, c.name FROM categories c JOIN cat_seed s ON (c.id = s.val OR c.name = s.val)
-                                    UNION
-                                    SELECT child.id, child.name FROM categories child JOIN cat_sub s ON child.parent_id = s.id
-                                )
-                            SELECT 1 FROM cat_sub cs
-                            WHERE cs.name = p.category${pcMatch}
-                        )`
-                    );
-                    params.push(JSON.stringify(categories));
+                    // 同时注入权威静态展开结果，保证即使 categories 表部分缺失或混有自定义品类也 100% 精准展开；
+                    // 使用非相关 IN (WITH RECURSIVE ...) 仅物化一次分类子树，仅占 1~2 个绑定参数且消除逐行重算瓶颈
+                    const categorySeedJson = JSON.stringify([
+                        ...new Set([...categories, ...staticProbe.names, ...staticProbe.ids]),
+                    ]);
+                    const catTreeCte = `WITH RECURSIVE
+                        cat_seed(val) AS (SELECT value FROM json_each(?)),
+                        cat_sub(id, name) AS (
+                            SELECT val, val FROM cat_seed
+                            UNION
+                            SELECT c.id, c.name FROM categories c JOIN cat_seed s ON (c.id = s.val OR c.name = s.val)
+                            UNION
+                            SELECT child.id, child.name FROM categories child JOIN cat_sub s ON child.parent_id = s.id
+                        )`;
+                    if (hasProductCategoriesTable) {
+                        clauses.push(
+                            `(p.category IN (${catTreeCte} SELECT name FROM cat_sub) OR EXISTS (
+                                SELECT 1 FROM product_categories pc
+                                WHERE pc.product_id = p.id
+                                  AND pc.category_id IN (${catTreeCte} SELECT id FROM cat_sub)
+                            ))`
+                        );
+                        params.push(categorySeedJson, categorySeedJson);
+                    }
+                    else {
+                        clauses.push(`p.category IN (${catTreeCte} SELECT name FROM cat_sub)`);
+                        params.push(categorySeedJson);
+                    }
                 }
                 else {
                     // 无 categories 表或空表时回退静态权威分类树，同样使用 json_each(?) 压缩为 1~2 个绑定参数
@@ -291,11 +305,12 @@ export class ProductRepository {
         if (filters.search && !omit.includes('search')) {
             const rawSearch = String(filters.search).trim();
             if (rawSearch) {
-                // 联合匹配：FTS5/主表字段 + 活跃变体编码 + 上游归一化系统款号/供应商款号
-                const [hasFts, hasVariantsTable, hasUpstreamTable] = await Promise.all([
+                // 联合匹配：FTS5/主表字段 + 品类语义展开(含多品类关联表) + 活跃变体编码 + 上游归一化系统款号/供应商款号
+                const [hasFts, hasVariantsTable, hasUpstreamTable, hasProductCategoriesTable] = await Promise.all([
                     checkFtsTable(this.db, 'products_fts'),
                     this._hasOptionalTable('product_variants'),
                     this._hasOptionalTable('variant_upstream_codes'),
+                    this._hasOptionalTable('product_categories'),
                 ]);
                 const subClauses = [];
                 if (hasFts) {
@@ -308,15 +323,26 @@ export class ProductRepository {
                 const term = buildContainsPattern(rawSearch);
                 if (!hasFts || subClauses.length === 0) {
                     subClauses.push(
-                        `(p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+                        `(p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
                     );
-                    params.push(term, term, term, term);
+                    params.push(term, term, term, term, term);
                 }
                 else {
                     subClauses.push(
-                        `(p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+                        `(p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
                     );
-                    params.push(term, term);
+                    params.push(term, term, term);
+                }
+                const matchedCategories = matchSellableCategoriesByKeyword(rawSearch);
+                if (matchedCategories.names.length > 0) {
+                    subClauses.push('p.category IN (SELECT value FROM json_each(?))');
+                    params.push(JSON.stringify(matchedCategories.names));
+                    if (hasProductCategoriesTable && matchedCategories.ids.length > 0) {
+                        subClauses.push(
+                            'EXISTS (SELECT 1 FROM product_categories pc_s WHERE pc_s.product_id = p.id AND pc_s.category_id IN (SELECT value FROM json_each(?)))'
+                        );
+                        params.push(JSON.stringify(matchedCategories.ids));
+                    }
                 }
                 if (hasVariantsTable) {
                     subClauses.push(
@@ -367,16 +393,48 @@ export class ProductRepository {
     }
     async listAvailableCategories(filters = {}) {
         const { clause, params } = await this.buildProductFilterClause(filters, { omit: ['category'] });
-        const sql = `
-            SELECT DISTINCT p.category AS category
-            FROM products p
-            LEFT JOIN product_projection pp ON pp.product_id = p.id
-            WHERE ${clause}
-              AND p.category IS NOT NULL
-              AND p.category != ''
-            ORDER BY p.category COLLATE NOCASE
-        `;
-        const result = await query(this.db, sql, params, {
+        const [hasPopulatedCategories, hasProductCategories] = await Promise.all([
+            this._hasPopulatedCategoriesTable(),
+            this._hasOptionalTable('product_categories'),
+        ]);
+        let sql;
+        let queryParams;
+        if (hasPopulatedCategories && hasProductCategories) {
+            sql = `
+                WITH matched_products AS (
+                    SELECT p.id, p.category
+                    FROM products p
+                    LEFT JOIN product_projection pp ON pp.product_id = p.id
+                    WHERE ${clause}
+                )
+                SELECT category FROM (
+                    SELECT mp.category AS category
+                    FROM matched_products mp
+                    WHERE mp.category IS NOT NULL AND mp.category != ''
+                    UNION
+                    SELECT c.name AS category
+                    FROM matched_products mp
+                    JOIN product_categories pc ON pc.product_id = mp.id
+                    JOIN categories c ON c.id = pc.category_id
+                    WHERE c.name IS NOT NULL AND c.name != ''
+                )
+                ORDER BY category COLLATE NOCASE
+            `;
+            queryParams = params;
+        }
+        else {
+            sql = `
+                SELECT DISTINCT p.category AS category
+                FROM products p
+                LEFT JOIN product_projection pp ON pp.product_id = p.id
+                WHERE ${clause}
+                  AND p.category IS NOT NULL
+                  AND p.category != ''
+                ORDER BY p.category COLLATE NOCASE
+            `;
+            queryParams = params;
+        }
+        const result = await query(this.db, sql, queryParams, {
             label: 'product.search.filters.categories',
         });
         return (result.results || []).map((row) => row.category).filter(Boolean);
@@ -774,7 +832,7 @@ export class ProductRepository {
      * @returns 搜索结果
      */
     async search(filters = {}, options = {}) {
-        const { includeFilters = true } = options;
+        const { includeFilters = true, skipItems = false } = options;
         const { page: safePage, limit: safeLimit, offset } = parseRepoPagination({ page: filters.page, limit: filters.limit }, { defaultPage: 1, defaultLimit: 20, maxLimit: 100 });
         const normalizedSortOrder = String(filters.sortOrder || '').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
         const requestedSortField = ProductRepository.PRODUCT_SORT_FIELDS[filters.sortBy || ''];
@@ -790,14 +848,16 @@ export class ProductRepository {
         }
         listQuery += ' LIMIT ? OFFSET ?';
         params.push(safeLimit, offset);
-        let results;
+        let results = { results: [] };
         let countResult;
         let brands = [];
         let categories = [];
         let series = [];
         if (includeFilters) {
             [results, countResult, brands, categories, series] = await Promise.all([
-                query(this.db, listQuery, params, { label: 'product.search.list' }),
+                skipItems
+                    ? Promise.resolve({ results: [] })
+                    : query(this.db, listQuery, params, { label: 'product.search.list' }),
                 queryFirst(this.db, countQuery, countParams, { label: 'product.search.count' }),
                 this.listAvailableBrands(filters),
                 this.listAvailableCategories(filters),
@@ -806,7 +866,9 @@ export class ProductRepository {
         }
         else {
             [results, countResult] = await Promise.all([
-                query(this.db, listQuery, params, { label: 'product.search.list' }),
+                skipItems
+                    ? Promise.resolve({ results: [] })
+                    : query(this.db, listQuery, params, { label: 'product.search.list' }),
                 queryFirst(this.db, countQuery, countParams, { label: 'product.search.count' }),
             ]);
         }

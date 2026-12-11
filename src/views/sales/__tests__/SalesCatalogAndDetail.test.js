@@ -194,7 +194,10 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
             template:
               '<button :disabled="disabled" @click="$emit(\'click\', $event)"><slot name="icon-left" /><slot /></button>',
           },
-          AppIcon: true,
+          AppIcon: {
+            props: ['name'],
+            template: '<i :data-icon-name="name" />',
+          },
           AsyncStatePanel: true,
           Lightbox: true,
           SalesColorSwatch: true,
@@ -207,6 +210,12 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
     expect(mocks.loadSalesProduct).toHaveBeenCalledWith('prod-1', { includeOutOfStock: true });
     expect(wrapper.text()).toContain('真丝风衣');
     expect(wrapper.get('[data-testid="sales-detail-price"]').text()).toContain('1,800');
+    expect(wrapper.text()).not.toContain('SPU: SPU-900');
+    expect(wrapper.text()).not.toContain('SKU: SKU-IVORY-S');
+    expect(wrapper.find('[data-testid="gallery-expand-btn"]').exists()).toBe(false);
+    // 顶部空间入口使用真实空间图标而非误导性的 share 图标
+    expect(wrapper.find('header [data-icon-name="squares-2x2"]').exists()).toBe(true);
+    expect(wrapper.find('header [data-icon-name="share"]').exists()).toBe(false);
     expect(wrapper.text()).toContain('SKU-IVORY-S');
     expect(wrapper.text()).toContain('sales.preorder.currentStockCount:6');
     expect(wrapper.text()).toContain('sales.detail.replenishing:10');
@@ -304,5 +313,55 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
 
     expect(wrapper.text()).toContain('当前暂无可选在售规格');
     expect(wrapper.text()).not.toContain('同步实时库存中');
+  });
+
+  it('keeps B1OCK Index masthead single-line, groups right controls inside utility capsule, and forwards notification trigger event', async () => {
+    const toggleNotifications = vi.fn();
+    const wrapper = mount(SalesCatalogView, {
+      global: {
+        provide: {
+          salesContext: {
+            salesperson: ref({ id: 'sp-1', name: '公用测试销售', store: '上海旗舰店' }),
+            notificationUnreadCount: ref(1),
+            toggleNotifications,
+          },
+        },
+        stubs: {
+          'router-link': {
+            props: ['to'],
+            template: '<a :href="to" v-bind="$attrs"><slot /></a>',
+          },
+          AppButton: {
+            emits: ['click'],
+            template:
+              '<button v-bind="$attrs" @click="$emit(\'click\', $event)"><slot name="icon-left" /><slot /><slot name="icon-right" /></button>',
+          },
+          AppIcon: true,
+          SearchInput: true,
+          AsyncStatePanel: true,
+          SalesFilterDrawer: true,
+          SalesFilterChip: true,
+          SalesProductCard: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    // 品牌标题锁定单行不折行
+    const heading = wrapper.get('[data-sales-list-heading="true"]');
+    expect(heading.text().replace(/\s+/g, ' ').trim()).toBe('B1OCK Index');
+    expect(heading.classes()).toContain('whitespace-nowrap');
+
+    // 右侧工具胶囊岛聚合预订袋、通知与顾问入口
+    const capsule = wrapper.get('[data-testid="catalog-utility-capsule"]');
+    expect(capsule.classes()).toContain('h-11');
+
+    const notificationBtn = capsule.get('[data-sales-notification-trigger="true"]');
+    await notificationBtn.trigger('click');
+    expect(toggleNotifications).toHaveBeenCalledTimes(1);
+    expect(toggleNotifications.mock.calls[0][0]).toBeInstanceOf(Event);
+
+    const advisorLink = capsule.get('a[href="/sales/stats"]');
+    expect(advisorLink.attributes('aria-label')).toBe('公用测试销售 · 上海旗舰店');
   });
 });

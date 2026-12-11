@@ -382,4 +382,13 @@ describe('frontend design token contracts', () => {
       });
     });
   });
+
+  it('imports sales-editorial.css after tailwindcss in main.css so @layer components beats @layer base scrollbar rules', () => {
+    const mainCss = readSource('src/styles/main.css');
+    const tailwindIdx = mainCss.indexOf("@import 'tailwindcss';");
+    const salesEditorialIdx = mainCss.indexOf("@import './tokens/sales-editorial.css';");
+
+    expect(tailwindIdx).toBeGreaterThan(-1);
+    expect(salesEditorialIdx).toBeGreaterThan(tailwindIdx);
+  });
 });

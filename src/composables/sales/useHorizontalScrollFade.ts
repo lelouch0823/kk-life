@@ -5,6 +5,13 @@ interface ScrollFadeElement extends HTMLElement {
 }
 
 function syncScrollFadeState(el: HTMLElement): void {
+  const hasMoreLeft = el.clientWidth > 0 && el.scrollLeft > 4;
+  if (hasMoreLeft) {
+    el.dataset.scrollMoreLeft = 'true';
+  } else {
+    delete el.dataset.scrollMoreLeft;
+  }
+
   const remainingRight = el.scrollWidth - el.clientWidth - el.scrollLeft;
   const hasMoreRight = el.clientWidth > 0 && remainingRight > 4;
   if (hasMoreRight) {
@@ -15,9 +22,9 @@ function syncScrollFadeState(el: HTMLElement): void {
 }
 
 /**
- * 横向滚动条动态右缘渐隐指令：
- * 仅当容器真实发生横向溢出且尚未滑到最右端时才挂载 data-scroll-more-right="true"，
- * 避免短列表或已滑到底时永久半透明裁切末尾胶囊/缩略图。
+ * 横向滚动条动态边缘渐隐指令：
+ * 仅当容器真实发生横向溢出且对应方向仍有更多内容时才挂载渐隐标记，
+ * 避免短列表或已滑到底时永久半透明裁切首尾胶囊/缩略图。
  */
 export const vScrollFadeX: Directive<ScrollFadeElement> = {
   mounted(el) {
@@ -46,6 +53,7 @@ export const vScrollFadeX: Directive<ScrollFadeElement> = {
       el.removeEventListener('scroll', update);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
+      delete el.dataset.scrollMoreLeft;
       delete el.dataset.scrollMoreRight;
     };
   },
