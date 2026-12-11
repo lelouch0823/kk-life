@@ -366,24 +366,24 @@ describe('ProductRepository', () => {
           category_id TEXT NOT NULL,
           PRIMARY KEY (product_id, category_id)
         );
-        INSERT INTO categories VALUES ('cat_tableware', '餐瓷与餐桌器皿', NULL, 10, 1);
-        INSERT INTO categories VALUES ('cat_tw_flat_plates', '平盘与甜品盘', 'cat_tableware', 110, 1);
-        INSERT INTO categories VALUES ('cat_homedecor', '花器与家居陈设', NULL, 20, 1);
-        INSERT INTO categories VALUES ('cat_hd_kintsugi', '金缮艺术孤品', 'cat_homedecor', 250, 1);
+        INSERT INTO categories VALUES ('cat_tableware', '餐桌器皿', NULL, 10, 1);
+        INSERT INTO categories VALUES ('cat_tw_dessert_plate', '甜品盘', 'cat_tableware', 115, 1);
+        INSERT INTO categories VALUES ('cat_homedecor', '家居陈设', NULL, 20, 1);
+        INSERT INTO categories VALUES ('cat_hd_kintsugi', '金缮孤品', 'cat_homedecor', 310, 1);
         INSERT INTO categories VALUES ('cat_boutique_vm', '专柜物料与试用装', NULL, 70, 1);
         INSERT INTO categories VALUES ('cat_vm_testers', '香水与香氛试用装', 'cat_boutique_vm', 710, 1);
 
-        -- p-plate: 主类在平盘
+        -- p-plate: 主类在甜品盘
         INSERT INTO products (id, name, spu, category, brand, series, created_at, updated_at)
-        VALUES ('p-plate', '阿德莱德甜品盘', 'ASPADL1', '平盘与甜品盘', 'ADV', 'Adélaïde', 1, 1);
+        VALUES ('p-plate', '阿德莱德甜品盘', 'ASPADL1', '甜品盘', 'ADV', 'Adélaïde', 1, 1);
         INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES ('p-plate', 1, 5);
-        INSERT INTO product_categories VALUES ('p-plate', 'cat_tw_flat_plates');
+        INSERT INTO product_categories VALUES ('p-plate', 'cat_tw_dessert_plate');
 
-        -- p-kintsugi: 主类在金缮艺术孤品，副分类双挂在 cat_tw_flat_plates
+        -- p-kintsugi: 主类在金缮孤品，副分类双挂在 cat_tw_dessert_plate
         INSERT INTO products (id, name, spu, category, brand, series, created_at, updated_at)
-        VALUES ('p-kintsugi', '金缮孤品 · 阿德莱德甜品盘', 'ASPADL1-JS1', '金缮艺术孤品', 'ADV', 'Adélaïde', 1, 1);
+        VALUES ('p-kintsugi', '金缮孤品 · 阿德莱德甜品盘', 'ASPADL1-JS1', '金缮孤品', 'ADV', 'Adélaïde', 1, 1);
         INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES ('p-kintsugi', 1, 1);
-        INSERT INTO product_categories VALUES ('p-kintsugi', 'cat_hd_kintsugi'), ('p-kintsugi', 'cat_tw_flat_plates');
+        INSERT INTO product_categories VALUES ('p-kintsugi', 'cat_hd_kintsugi'), ('p-kintsugi', 'cat_tw_dessert_plate');
 
         -- p-tester: 专柜试用装，必须被 excludeBoutiqueVm 排除
         INSERT INTO products (id, name, spu, category, brand, series, created_at, updated_at)
@@ -423,12 +423,12 @@ describe('ProductRepository', () => {
         status: 'active',
         excludeBoutiqueVm: true,
         categories: [
-          '餐瓷与餐桌器皿',
-          '花器与家居陈设',
-          '家居香氛与香器',
-          '香水与个人洗护',
-          '文具与艺术出版',
-          '配饰与织物包袋',
+          '餐桌器皿',
+          '家居陈设',
+          '家居香氛',
+          '香水洗护',
+          '文具出版',
+          '配饰织物',
         ],
         brand: 'ADV',
         seriesList: ['Adélaïde', 'Régence', 'John Derian', 'Simple'],

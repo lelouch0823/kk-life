@@ -120,7 +120,8 @@ export default defineConfig({
             'write-excel-file/universal-single-thread',
             'read-excel-file/universal-single-thread'
           ],
-          'pdf-vendor': ['html2pdf.js']
+          'pdf-vendor': ['html2pdf.js'],
+          'pinyin-vendor': ['pinyin-pro']
         },
         // 静态资源文件名
         assetFileNames: (assetInfo) => {

@@ -1,5 +1,6 @@
 import type { LocationQuery } from 'vue-router';
 import { isNonSellableBoutiqueCategory } from '../../shared/utils/category-taxonomy.js';
+import { matchTextWithPinyin } from '../../shared/utils/pinyin-match.js';
 import type {
   SalesCategoryGroupItem,
   SalesProductFiltersMeta,
@@ -11,6 +12,9 @@ export interface SalesFilterState {
   categories: string[];
   series: string[];
   sortBy: string;
+  sortOrder?: string;
+  minPrice?: number | null;
+  maxPrice?: number | null;
 }
 
 export interface SearchFilterIntentSuggestion {
@@ -23,7 +27,18 @@ export interface SearchFilterIntentSuggestion {
 }
 
 const VALID_STOCK_STATES = new Set(['all', 'in_stock', 'low_stock', 'out_of_stock']);
-const VALID_SORT_BY = new Set(['', 'stock', 'updatedAt', 'name']);
+const VALID_SORT_BY = new Set(['', 'stock', 'updatedAt', 'name', 'price']);
+const VALID_SORT_ORDER = new Set(['asc', 'desc']);
+
+function parseOptionalPriceParam(raw: unknown): number | null {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (first === undefined || first === null) return null;
+  const trimmed = String(first).trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num;
+}
 
 function normalizeMultiParam(raw: unknown): string[] {
   const parts: string[] = [];
@@ -57,6 +72,16 @@ export function parseSalesFilterRouteQuery(query: LocationQuery | Record<string,
   const sortCandidate = typeof rawSort === 'string' ? rawSort.trim() : '';
   const sortBy = VALID_SORT_BY.has(sortCandidate) ? sortCandidate : '';
 
+  const rawOrder = Array.isArray(query.sortOrder) ? query.sortOrder[0] : query.sortOrder;
+  const orderCandidate = typeof rawOrder === 'string' ? rawOrder.trim().toLowerCase() : '';
+  const sortOrder = sortBy && VALID_SORT_ORDER.has(orderCandidate) ? orderCandidate : '';
+
+  let minPrice = parseOptionalPriceParam(query.minPrice);
+  let maxPrice = parseOptionalPriceParam(query.maxPrice);
+  if (minPrice !== null && maxPrice !== null && minPrice > maxPrice) {
+    [minPrice, maxPrice] = [maxPrice, minPrice];
+  }
+
   return {
     keyword,
     filters: {
@@ -65,6 +90,9 @@ export function parseSalesFilterRouteQuery(query: LocationQuery | Record<string,
       categories: normalizeMultiParam(query.category ?? query.categories),
       series: normalizeMultiParam(query.series),
       sortBy,
+      sortOrder,
+      minPrice,
+      maxPrice,
     },
   };
 }
@@ -97,7 +125,19 @@ export function buildSalesFilterRouteQuery(
   const sortBy = String(filters.sortBy || '').trim();
   if (sortBy && VALID_SORT_BY.has(sortBy)) {
     nextQuery.sortBy = sortBy;
+    const sortOrder = String(filters.sortOrder || '').trim().toLowerCase();
+    if (sortOrder && VALID_SORT_ORDER.has(sortOrder)) {
+      nextQuery.sortOrder = sortOrder;
+    }
   }
+
+  let minPrice = parseOptionalPriceParam(filters.minPrice);
+  let maxPrice = parseOptionalPriceParam(filters.maxPrice);
+  if (minPrice !== null && maxPrice !== null && minPrice > maxPrice) {
+    [minPrice, maxPrice] = [maxPrice, minPrice];
+  }
+  if (minPrice !== null) nextQuery.minPrice = String(minPrice);
+  if (maxPrice !== null) nextQuery.maxPrice = String(maxPrice);
 
   return nextQuery;
 }
@@ -288,11 +328,11 @@ export function buildSearchFilterIntentSuggestions(
   const groups = filterSellableCategoryGroups(
     Array.isArray(options.categoryGroups) ? options.categoryGroups : []
   );
-  // 1. 先匹配二级细类（最精准，如搜「汤盘」「蜡烛」）
+  // 1. 先匹配二级细类（最精准，支持中文与拼音如「汤盘」「tp」「蜡烛」「lz」）
   for (const group of groups) {
     for (const child of group.children || []) {
       if (!child?.name || activeCatSet.has(child.name)) continue;
-      if (child.name.toLowerCase().includes(q)) {
+      if (matchTextWithPinyin(child.name, rawKeyword).matched) {
         pushUnique({
           id: `cat:${child.name}`,
           kind: 'category',
@@ -305,10 +345,10 @@ export function buildSearchFilterIntentSuggestions(
     }
   }
 
-  // 2. 再匹配一级大类（如搜「餐瓷」「香氛」）
+  // 2. 再匹配一级大类（如搜「餐瓷」「cc」「香氛」「xf」）
   for (const group of groups) {
     if (!group?.name || activeCatSet.has(group.name)) continue;
-    if (group.name.toLowerCase().includes(q)) {
+    if (matchTextWithPinyin(group.name, rawKeyword).matched) {
       pushUnique({
         id: `cat:${group.name}`,
         kind: 'category',
@@ -326,7 +366,7 @@ export function buildSearchFilterIntentSuggestions(
       : getUnmappedFlatCategories(options.categories || [], groups);
   for (const cat of flatCandidates) {
     if (!cat || activeCatSet.has(cat)) continue;
-    if (cat.toLowerCase().includes(q)) {
+    if (matchTextWithPinyin(cat, rawKeyword).matched) {
       pushUnique({
         id: `cat:${cat}`,
         kind: 'category',
@@ -339,7 +379,7 @@ export function buildSearchFilterIntentSuggestions(
   // 4. 匹配品牌（如搜「Astier」「Trudon」）
   for (const brand of options.brands || []) {
     if (!brand || activeBrandSet.has(brand)) continue;
-    if (brand.toLowerCase().includes(q)) {
+    if (matchTextWithPinyin(brand, rawKeyword).matched) {
       pushUnique({
         id: `brand:${brand}`,
         kind: 'brand',

@@ -285,50 +285,50 @@ function seedFullAuthoritativeCatalog(sqlite) {
   }
 
   // 3. 特殊边界商品：
-  // 3a. 跨大类多品类双挂商品（主类金缮艺术孤品，副类深盘与汤盘）
+  // 3a. 跨大类多品类双挂商品（主类金缮孤品，副类汤盘）
   addProduct({
     id: 'p-multi-kintsugi-soup',
     name: '金缮作品-阿德莱德高定款',
-    category: '金缮艺术孤品',
-    categoryIds: ['cat_hd_kintsugi', 'cat_tw_deep_plates'],
+    category: '金缮孤品',
+    categoryIds: ['cat_hd_kintsugi', 'cat_tw_soup_plate'],
     brand: 'ASTIER DE VILLATTE',
     series: 'KINTSUGI',
     available: 2,
   });
   registerExpected('cat_homedecor', 'cat_hd_kintsugi', 'p-multi-kintsugi-soup', 'low_stock');
-  registerExpected('cat_tableware', 'cat_tw_deep_plates', 'p-multi-kintsugi-soup', 'low_stock');
+  registerExpected('cat_tableware', 'cat_tw_soup_plate', 'p-multi-kintsugi-soup', 'low_stock');
 
-  // 3b. 跨大类多品类双挂商品（主类托盘，副类书写工具与桌面文具）
+  // 3b. 跨大类多品类双挂商品（主类托盘，副类书写笔）
   addProduct({
     id: 'p-multi-tray-stationery',
     name: '凯撒工艺收纳底座',
-    category: '托盘与大号服务盘',
-    categoryIds: ['cat_tw_platters', 'cat_st_writing'],
+    category: '托盘',
+    categoryIds: ['cat_tw_tray', 'cat_st_writing'],
     brand: 'ASTIER DE VILLATTE',
     series: 'DESK',
     available: 12,
   });
-  registerExpected('cat_tableware', 'cat_tw_platters', 'p-multi-tray-stationery', 'in_stock');
+  registerExpected('cat_tableware', 'cat_tw_tray', 'p-multi-tray-stationery', 'in_stock');
   registerExpected('cat_stationery', 'cat_st_writing', 'p-multi-tray-stationery', 'in_stock');
 
-  // 3c. 同大类双挂商品（主类平盘，副类杯碟）—— 验证大类 COUNT(DISTINCT) 不重复计数
+  // 3c. 同大类双挂商品（主类平盘，副类小碟）—— 验证大类 COUNT(DISTINCT) 不重复计数
   addProduct({
     id: 'p-multi-same-major',
     name: '组合餐瓷双用款',
-    category: '平盘与甜品盘',
-    categoryIds: ['cat_tw_flat_plates', 'cat_tw_saucers'],
+    category: '平盘',
+    categoryIds: ['cat_tw_flat_plate', 'cat_tw_small_dish'],
     brand: 'ASTIER DE VILLATTE',
     series: 'JOHN DERIAN',
     available: 20,
   });
-  registerExpected('cat_tableware', 'cat_tw_flat_plates', 'p-multi-same-major', 'in_stock');
-  registerExpected('cat_tableware', 'cat_tw_saucers', 'p-multi-same-major', 'in_stock');
+  registerExpected('cat_tableware', 'cat_tw_flat_plate', 'p-multi-same-major', 'in_stock');
+  registerExpected('cat_tableware', 'cat_tw_small_dish', 'p-multi-same-major', 'in_stock');
 
   // 3d. 直接归属一级大类的商品（无二级子细类）
   addProduct({
     id: 'p-direct-major',
     name: '餐桌礼盒总成',
-    category: '餐瓷与餐桌器皿',
+    category: '餐桌器皿',
     categoryIds: ['cat_tableware'],
     brand: 'ASTIER DE VILLATTE',
     series: 'GIFT',
@@ -351,8 +351,8 @@ function seedFullAuthoritativeCatalog(sqlite) {
   addProduct({
     id: 'p-archived-plate',
     name: '已停售平盘',
-    category: '平盘与甜品盘',
-    categoryIds: ['cat_tw_flat_plates'],
+    category: '平盘',
+    categoryIds: ['cat_tw_flat_plate'],
     available: 10,
     activeVariantCount: 0,
   });
@@ -380,8 +380,8 @@ function seedFullAuthoritativeCatalog(sqlite) {
   addProduct({
     id: 'p-vm-double-linked',
     name: '双挂试用装隔离验证',
-    category: '平盘与甜品盘',
-    categoryIds: ['cat_tw_flat_plates', 'cat_vm_testers'],
+    category: '平盘',
+    categoryIds: ['cat_tw_flat_plate', 'cat_vm_testers'],
     available: 5,
   });
 
@@ -412,7 +412,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
       expect(groupMeta.count).toBe(expectedIds.length);
 
       const byNameRes = await app.request(
-        `http://localhost/api/sales/products?stockState=all&limit=100&category=${encodeURIComponent(group.name)}`,
+        `http://localhost/api/sales/products?stockState=all&limit=150&category=${encodeURIComponent(group.name)}`,
         {},
         { DB }
       );
@@ -421,7 +421,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
       expect(byNameBody.data.map((p) => p.id).sort()).toEqual(expectedIds);
 
       const byIdRes = await app.request(
-        `http://localhost/api/sales/products?stockState=all&limit=100&category=${encodeURIComponent(group.id)}`,
+        `http://localhost/api/sales/products?stockState=all&limit=150&category=${encodeURIComponent(group.id)}`,
         {},
         { DB }
       );
@@ -442,7 +442,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     sqlite.close();
   });
 
-  it('filters ALL 30 sellable minor categories accurately by name, id, and facetsOnly=1 with zero cross-category leakage', async () => {
+  it('filters ALL 65 atomic sellable minor categories accurately by name, id, and facetsOnly=1 with zero cross-category leakage', async () => {
     const sqlite = new DatabaseSync(':memory:');
     const { expectedByMinor } = seedFullAuthoritativeCatalog(sqlite);
     const DB = wrapSqliteAsD1(sqlite);
@@ -456,7 +456,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     const baseBody = await baseRes.json();
     const groups = baseBody.filters.categoryGroups;
     const totalMinorCount = groups.reduce((acc, g) => acc + g.children.length, 0);
-    expect(totalMinorCount).toBe(30);
+    expect(totalMinorCount).toBe(65);
 
     for (const group of SELLABLE_CATEGORY_TREE) {
       const groupMeta = groups.find((g) => g.id === group.id);
@@ -602,14 +602,14 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     });
     const app = createApp();
 
-    // 1. 同大类双选细类（平盘与甜品盘 + 杯碟与小碟，注意 p-multi-same-major 去重）
+    // 1. 同大类双选原子细类（平盘 + 小碟，注意 p-multi-same-major 去重）
     const unionSameMajor = new Set([
-      ...expectedByMinor.get('cat_tw_flat_plates').all,
-      ...expectedByMinor.get('cat_tw_saucers').all,
+      ...expectedByMinor.get('cat_tw_flat_plate').all,
+      ...expectedByMinor.get('cat_tw_small_dish').all,
     ]);
     const r1 = await (
       await app.request(
-        `http://localhost/api/sales/products?stockState=all&limit=100&category=${encodeURIComponent('平盘与甜品盘,杯碟与小碟')}`,
+        `http://localhost/api/sales/products?stockState=all&limit=100&category=${encodeURIComponent('平盘,小碟')}`,
         {},
         { DB }
       )
@@ -617,15 +617,15 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     expect(r1.pagination.total).toBe(unionSameMajor.size);
     expect(r1.data.map((p) => p.id).sort()).toEqual([...unionSameMajor].sort());
 
-    // 2. 跨大类多选 + 自定义未入树品类（深盘与汤盘 + 香氛蜡烛与补充装 + 限定联名）
+    // 2. 跨大类多选 + 自定义未入树品类（汤盘 + 香氛蜡烛 + 限定联名）
     const unionCross = new Set([
-      ...expectedByMinor.get('cat_tw_deep_plates').all,
-      ...expectedByMinor.get('cat_fr_candles').all,
+      ...expectedByMinor.get('cat_tw_soup_plate').all,
+      ...expectedByMinor.get('cat_fr_candle').all,
       'p-custom-collab',
     ]);
     const r2 = await (
       await app.request(
-        `http://localhost/api/sales/products?stockState=all&limit=100&category=${encodeURIComponent('深盘与汤盘,香氛蜡烛与补充装,限定联名')}`,
+        `http://localhost/api/sales/products?stockState=all&limit=100&category=${encodeURIComponent('汤盘,香氛蜡烛,限定联名')}`,
         {},
         { DB }
       )
@@ -633,7 +633,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     expect(r2.pagination.total).toBe(unionCross.size);
     expect(r2.data.map((p) => p.id).sort()).toEqual([...unionCross].sort());
 
-    // 3. 单独筛选自定义未入树品类
+    // 3. 单独筛选自定义未入树品类 + 向后兼容旧复合分类书签（平盘与甜品盘 -> 餐盘+平盘+甜品盘）
     const rCustom = await (
       await app.request(
         `http://localhost/api/sales/products?stockState=all&limit=100&category=${encodeURIComponent('限定联名')}`,
@@ -643,10 +643,24 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     ).json();
     expect(rCustom.data.map((p) => p.id)).toEqual(['p-custom-collab']);
 
-    // 4. 品牌 + 品类 + 库存交叉筛选（TRUDON 仅在香氛大类下有货）
+    const rLegacy = await (
+      await app.request(
+        `http://localhost/api/sales/products?stockState=all&limit=100&category=${encodeURIComponent('平盘与甜品盘')}`,
+        {},
+        { DB }
+      )
+    ).json();
+    const expectedLegacy = new Set([
+      ...expectedByMinor.get('cat_tw_dinner_plate').all,
+      ...expectedByMinor.get('cat_tw_flat_plate').all,
+      ...expectedByMinor.get('cat_tw_dessert_plate').all,
+    ]);
+    expect(rLegacy.pagination.total).toBe(expectedLegacy.size);
+
+    // 4. 品牌 + 品类 + 库存交叉筛选（TRUDON 仅在家居香氛大类下有货）
     const rInter = await (
       await app.request(
-        `http://localhost/api/sales/products?stockState=in_stock&brand=TRUDON&category=${encodeURIComponent('家居香氛与香器')}&limit=100`,
+        `http://localhost/api/sales/products?stockState=in_stock&brand=TRUDON&category=${encodeURIComponent('家居香氛')}&limit=100`,
         {},
         { DB }
       )
@@ -656,7 +670,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     // 5. 极端全选 6 大类 + 品牌 + 系列 + 关键词：绑定参数远低于 D1 100 上限
     const allSix = SELLABLE_CATEGORY_TREE.map((g) => g.name).join(',');
     const rExtreme = await app.request(
-      `http://localhost/api/sales/products?stockState=in_stock&category=${encodeURIComponent(allSix)}&brand=ASTIER%20DE%20VILLATTE,TRUDON&series=JOHN%20DERIAN,SIGNATURE&search=${encodeURIComponent('餐瓷')}&includeFilters=1`,
+      `http://localhost/api/sales/products?stockState=in_stock&category=${encodeURIComponent(allSix)}&brand=ASTIER%20DE%20VILLATTE,TRUDON&series=JOHN%20DERIAN,SIGNATURE&search=${encodeURIComponent('餐桌')}&includeFilters=1`,
       {},
       { DB }
     );
@@ -675,7 +689,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     });
     const app = createApp();
 
-    // 1. 搜“汤盘”必须同时召回副类双挂在 cat_tw_deep_plates 的金缮作品（名称里不含“汤盘”）
+    // 1. 搜“汤盘”必须同时召回副类双挂在 cat_tw_soup_plate 的金缮作品（名称里不含“汤盘”）
     const soupRes = await (
       await app.request(
         `http://localhost/api/sales/products?stockState=all&limit=100&search=${encodeURIComponent('汤盘')}`,
@@ -685,12 +699,12 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     ).json();
     const soupIds = soupRes.data.map((p) => p.id);
     expect(soupIds).toContain('p-multi-kintsugi-soup');
-    expect(soupIds).toContain('p-in-cat_tw_deep_plates');
+    expect(soupIds).toContain('p-in-cat_tw_soup_plate');
 
-    // 2. 搜“桌面文具”必须同时召回副类双挂在 cat_st_writing 的凯撒工艺收纳底座（名称与主类均不含“桌面文具”）
+    // 2. 搜“书写笔”必须同时召回副类双挂在 cat_st_writing 的凯撒工艺收纳底座（名称与主类均不含“书写笔”）
     const deskRes = await (
       await app.request(
-        `http://localhost/api/sales/products?stockState=all&limit=100&search=${encodeURIComponent('桌面文具')}`,
+        `http://localhost/api/sales/products?stockState=all&limit=100&search=${encodeURIComponent('书写笔')}`,
         {},
         { DB }
       )
@@ -699,7 +713,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     expect(deskIds).toContain('p-multi-tray-stationery');
     expect(deskIds).toContain('p-in-cat_st_writing');
 
-    // 3. 搜大类关键词“香氛”召回 3 个香氛细类 + 家居香氛清洁（跨大类同名子细类），且不泄露试用装
+    // 3. 搜大类关键词“香氛”召回家居香氛下全部 7 个原子品类 + 香氛橡皮（跨大类同名子细类），且不泄露试用装
     const fragRes = await (
       await app.request(
         `http://localhost/api/sales/products?stockState=all&limit=100&search=${encodeURIComponent('香氛')}`,
@@ -708,21 +722,21 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
       )
     ).json();
     const fragIds = fragRes.data.map((p) => p.id);
-    expect(fragIds).toContain('p-in-cat_fr_candles');
-    expect(fragIds).toContain('p-in-cat_pc_home_clean');
+    expect(fragIds).toContain('p-in-cat_fr_candle');
+    expect(fragIds).toContain('p-in-cat_st_eraser');
     expect(fragIds).not.toContain('p-vm-cat_vm_testers');
 
     // 4. facetsOnly=1 必须跳过商品明细 SELECT p.* 查询
     preparedSqls.length = 0;
     const previewRes = await (
       await app.request(
-        `http://localhost/api/sales/products?stockState=all&facetsOnly=1&category=${encodeURIComponent('餐瓷与餐桌器皿')}`,
+        `http://localhost/api/sales/products?stockState=all&facetsOnly=1&category=${encodeURIComponent('餐桌器皿')}`,
         {},
         { DB }
       )
     ).json();
     expect(previewRes.data).toEqual([]);
-    expect(previewRes.pagination.total).toBeGreaterThan(30);
+    expect(previewRes.pagination.total).toBeGreaterThan(60);
     expect(preparedSqls.some((sql) => sql.includes('SELECT\n                p.*'))).toBe(false);
 
     sqlite.close();
@@ -758,7 +772,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     createCoreSchema(majorOnlySqlite);
     majorOnlySqlite.exec(`
       INSERT INTO products (id, name, category, created_at, updated_at) VALUES
-        ('m1', '大类直挂餐具', '餐瓷与餐桌器皿', 1, 1);
+        ('m1', '大类直挂餐具', '餐桌器皿', 1, 1);
       INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES
         ('m1', 1, 5);
     `);
@@ -771,7 +785,7 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
       )
     ).json();
     expect(mRes.filters.categoryGroups).toEqual([
-      expect.objectContaining({ id: 'cat_tableware', name: '餐瓷与餐桌器皿', count: 1 }),
+      expect.objectContaining({ id: 'cat_tableware', name: '餐桌器皿', count: 1 }),
     ]);
     majorOnlySqlite.close();
 
@@ -782,20 +796,230 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
       INSERT INTO categories (id, name, parent_id, sort_order, created_at) VALUES
         ('cat_custom_only', '自定义分组', NULL, 1, 1);
       INSERT INTO products (id, name, category, created_at, updated_at) VALUES
-        ('p1', '汤盘1', '深盘与汤盘', 1, 1),
-        ('p2', '平盘1', '平盘与甜品盘', 2, 2);
+        ('p1', '汤盘1', '汤盘', 1, 1),
+        ('p2', '平盘1', '平盘', 2, 2);
       INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES
         ('p1', 1, 5), ('p2', 1, 5);
     `);
     const partialDb = wrapSqliteAsD1(partialSqlite);
     const pRes = await (
       await app.request(
-        `http://localhost/api/sales/products?stockState=all&category=${encodeURIComponent('餐瓷与餐桌器皿')}`,
+        `http://localhost/api/sales/products?stockState=all&category=${encodeURIComponent('餐桌器皿')}`,
         {},
         { DB: partialDb }
       )
     ).json();
     expect(pRes.data.map((p) => p.id).sort()).toEqual(['p1', 'p2']);
     partialSqlite.close();
+  });
+
+  it('recalls CJK non-prefix substrings (e.g. 迷宫 -> 小号迷宫碟), multi-token queries, and brand keywords even when products_fts is active', async () => {
+    const { clearFtsCache } = await import('../../../../../api/utils/fts.js');
+    clearFtsCache();
+
+    const sqlite = new DatabaseSync(':memory:');
+    createCoreSchema(sqlite);
+    sqlite.exec(`
+      CREATE VIRTUAL TABLE products_fts USING fts5(
+        name,
+        spu,
+        description,
+        series,
+        content='products',
+        content_rowid='rowid'
+      );
+      INSERT INTO products (id, name, spu, category, brand, series, description, created_at, updated_at) VALUES
+        ('maze-1', '迷宫碟', 'ASCMZ1', '杯碟与小碟', 'ASTIER DE VILLATTE', 'Labyrinthe', '', 1, 1),
+        ('maze-2', '小号迷宫碟', 'ASCMZ2', '杯碟与小碟', 'ASTIER DE VILLATTE', 'Labyrinthe', '', 2, 2),
+        ('maze-3', '小号迷宫托盘', 'ASCMZ3', '托盘与大号服务盘', 'ASTIER DE VILLATTE', '', '', 3, 3),
+        ('other-1', '大号克劳丁汤盘', 'ASCCLD1', '深盘与汤盘', 'TRUDON', 'Claudine', '手工白陶', 4, 4);
+      INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES
+        ('maze-1', 1, 5), ('maze-2', 1, 5), ('maze-3', 1, 5), ('other-1', 1, 5);
+      INSERT INTO products_fts(products_fts) VALUES('rebuild');
+    `);
+
+    const DB = wrapSqliteAsD1(sqlite);
+    const app = createApp();
+
+    // 1. 搜“迷宫”：即使启用 unicode61 products_fts，也必须同时召回“迷宫碟”“小号迷宫碟”“小号迷宫托盘”
+    const mazeRes = await (
+      await app.request(
+        `http://localhost/api/sales/products?stockState=all&search=${encodeURIComponent('迷宫')}`,
+        {},
+        { DB }
+      )
+    ).json();
+    expect(mazeRes.data.map((p) => p.id).sort()).toEqual(['maze-1', 'maze-2', 'maze-3']);
+
+    // 2. 搜空格多词“小号 迷宫”：精准交集召回 2 款小号迷宫
+    const multiTokenRes = await (
+      await app.request(
+        `http://localhost/api/sales/products?stockState=all&search=${encodeURIComponent('小号 迷宫')}`,
+        {},
+        { DB }
+      )
+    ).json();
+    expect(multiTokenRes.data.map((p) => p.id).sort()).toEqual(['maze-2', 'maze-3']);
+
+    // 3. 搜品牌词“TRUDON”与中间中文子串“克劳丁”：均可命中 other-1
+    const brandRes = await (
+      await app.request(
+        `http://localhost/api/sales/products?stockState=all&search=${encodeURIComponent('TRUDON')}`,
+        {},
+        { DB }
+      )
+    ).json();
+    expect(brandRes.data.map((p) => p.id)).toEqual(['other-1']);
+
+    const midCjkRes = await (
+      await app.request(
+        `http://localhost/api/sales/products?stockState=all&search=${encodeURIComponent('克劳丁')}`,
+        {},
+        { DB }
+      )
+    ).json();
+    expect(midCjkRes.data.map((p) => p.id)).toEqual(['other-1']);
+
+    clearFtsCache();
+    sqlite.close();
+  });
+
+  it('supports Pinyin recall (full, initials, IME apostrophes, mixed CJK+pinyin), /suggest discovery + live autocomplete, price range filtering, and price asc/desc sorting', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    createCoreSchema(sqlite);
+    sqlite.exec(`
+      INSERT INTO categories (id, name, parent_id, sort_order, created_at) VALUES
+        ('cat_tableware', '餐桌器皿', NULL, 1, 1),
+        ('cat_tw_soup_plate', '汤盘', 'cat_tableware', 1, 1),
+        ('cat_tw_small_dish', '小碟', 'cat_tableware', 2, 1),
+        ('cat_tw_tray', '托盘', 'cat_tableware', 3, 1);
+      INSERT INTO products (id, name, spu, category, brand, series, images, created_at, updated_at) VALUES
+        ('maze-1', '迷宫碟', 'ASCMZ1', '小碟', 'ASTIER DE VILLATTE', 'Labyrinthe', '["img-1"]', 1, 10),
+        ('maze-2', '小号迷宫碟', 'ASCMZ2', '小碟', 'ASTIER DE VILLATTE', 'Labyrinthe', '["img-2"]', 2, 20),
+        ('maze-3', '小号迷宫托盘', 'ASCMZ3', '托盘', 'ASTIER DE VILLATTE', '', '["img-3"]', 3, 30),
+        ('claud-1', '大号克劳丁汤盘', 'ASCCLD1', '汤盘', 'ASTIER DE VILLATTE', 'Claudine', '["img-4"]', 4, 40),
+        ('unpriced-1', '特供无标价展示盘', 'ASCZERO', '汤盘', 'TRUDON', '', '[]', 5, 50);
+      INSERT INTO product_projection (product_id, min_price, active_variant_count, total_available) VALUES
+        ('maze-1', 600, 1, 8),
+        ('maze-2', 450, 1, 3),
+        ('maze-3', 1800, 1, 0),
+        ('claud-1', 1100, 1, 5),
+        ('unpriced-1', 0, 1, 2);
+      INSERT INTO product_categories (product_id, category_id) VALUES
+        ('maze-1', 'cat_tw_small_dish'),
+        ('maze-2', 'cat_tw_small_dish'),
+        ('maze-3', 'cat_tw_tray'),
+        ('claud-1', 'cat_tw_soup_plate'),
+        ('unpriced-1', 'cat_tw_soup_plate');
+    `);
+
+    const DB = wrapSqliteAsD1(sqlite);
+    const app = createApp();
+
+    // 1. 全拼 / 首字母 / IME 撇号拼音 / 中拼混输均能精准召回商品列表
+    const migongRes = await (
+      await app.request('http://localhost/api/sales/products?stockState=all&search=migong', {}, { DB })
+    ).json();
+    expect(migongRes.data.map((p) => p.id).sort()).toEqual(['maze-1', 'maze-2', 'maze-3']);
+
+    const imeMgRes = await (
+      await app.request(
+        `http://localhost/api/sales/products?stockState=all&search=${encodeURIComponent("m'g")}`,
+        {},
+        { DB }
+      )
+    ).json();
+    expect(imeMgRes.data.map((p) => p.id).sort()).toEqual(['maze-1', 'maze-2', 'maze-3']);
+
+    const kldRes = await (
+      await app.request('http://localhost/api/sales/products?stockState=all&search=kld', {}, { DB })
+    ).json();
+    expect(kldRes.data.map((p) => p.id)).toEqual(['claud-1']);
+
+    const mixedRes = await (
+      await app.request(
+        `http://localhost/api/sales/products?stockState=all&search=${encodeURIComponent('小号 mg')}`,
+        {},
+        { DB }
+      )
+    ).json();
+    expect(mixedRes.data.map((p) => p.id).sort()).toEqual(['maze-2', 'maze-3']);
+
+    // 2. /suggest 发现态（空 q）返回真实热词、在售大类与精选商品
+    const discRes = await (
+      await app.request('http://localhost/api/sales/products/suggest', {}, { DB })
+    ).json();
+    expect(discRes.success).toBe(true);
+    expect(discRes.data.mode).toBe('discovery');
+    expect(discRes.data.discovery.hotKeywords.length).toBeGreaterThan(0);
+    expect(discRes.data.discovery.categories[0].name).toBe('餐桌器皿');
+    expect(discRes.data.discovery.featuredProducts.length).toBeGreaterThan(0);
+
+    // 3. /suggest 实时拼音联想（含 IME 撇号 m'g、kld、品类首字母 tp）返回精确高亮下标
+    const suggestMg = await (
+      await app.request(
+        `http://localhost/api/sales/products/suggest?q=${encodeURIComponent("m'g")}`,
+        {},
+        { DB }
+      )
+    ).json();
+    expect(suggestMg.data.mode).toBe('suggest');
+    expect(suggestMg.data.totalMatched).toBe(3);
+    const mazeSuggestion = suggestMg.data.suggestions.find((s) => s.id === 'maze-2');
+    expect(mazeSuggestion).toMatchObject({
+      type: 'product',
+      text: '小号迷宫碟',
+      matchKind: 'pinyin',
+      matchIndices: [2, 3],
+    });
+
+    const suggestTp = await (
+      await app.request('http://localhost/api/sales/products/suggest?q=tp', {}, { DB })
+    ).json();
+    expect(
+      suggestTp.data.suggestions.some((s) => s.type === 'category' && s.text === '汤盘')
+    ).toBe(true);
+
+    // 4. 价格区间筛选（含自动纠正反向区间）与价格升降序排序（0 元无标价商品始终沉底）
+    const priceRangeRes = await (
+      await app.request(
+        'http://localhost/api/sales/products?stockState=all&minPrice=1200&maxPrice=500',
+        {},
+        { DB }
+      )
+    ).json();
+    expect(priceRangeRes.data.map((p) => p.id).sort()).toEqual(['claud-1', 'maze-1']);
+
+    const priceAscRes = await (
+      await app.request(
+        'http://localhost/api/sales/products?stockState=all&sortBy=price&sortOrder=asc',
+        {},
+        { DB }
+      )
+    ).json();
+    expect(priceAscRes.data.map((p) => p.id)).toEqual([
+      'maze-2',
+      'maze-1',
+      'claud-1',
+      'maze-3',
+      'unpriced-1',
+    ]);
+
+    const priceDescRes = await (
+      await app.request(
+        'http://localhost/api/sales/products?stockState=all&sortBy=price&sortOrder=desc',
+        {},
+        { DB }
+      )
+    ).json();
+    expect(priceDescRes.data.map((p) => p.id)).toEqual([
+      'maze-3',
+      'claud-1',
+      'maze-1',
+      'maze-2',
+      'unpriced-1',
+    ]);
+
+    sqlite.close();
   });
 });

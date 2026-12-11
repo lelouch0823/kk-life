@@ -6,12 +6,20 @@ import {
   VariantUpstreamCodeRepository,
   toSalesUpstreamCodeDto,
 } from '../../../../repositories/VariantUpstreamCodeRepository.js';
-import { findMatchedUpstreamCode } from '../../../../../shared/utils/upstream-code-normalizer.js';
+import {
+  findMatchedUpstreamCode,
+  normalizeLookupToken,
+} from '../../../../../shared/utils/upstream-code-normalizer.js';
 import {
   isNonSellableBoutiqueCategory,
   NON_SELLABLE_CATEGORY_IDS,
   SELLABLE_CATEGORY_TREE,
 } from '../../../../../shared/utils/category-taxonomy.js';
+import {
+  matchTextWithPinyin,
+  sanitizePinyinInput,
+} from '../../../../../shared/utils/pinyin-match.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../../../api/utils/like.js';
 import { parseJsonArray, parseJsonObject } from '../../../../api/utils/json.js';
 import { chunkArray } from '../../../../lib/db/batch.js';
 import { NotFoundError } from '../../errors.js';
@@ -52,7 +60,17 @@ const SALES_VARIANT_FIELDS = [
 const COLOR_DIMENSION_NAMES = new Set(['color', 'colour', '颜色', '顏色', '色号']);
 const SAFE_IN_CHUNK_SIZE = 80;
 const VARIANT_IMAGES_CHUNK_SIZE = 90;
-const ALLOWED_SALES_SORT_FIELDS = new Set(['stock', 'updatedAt', 'name']);
+const ALLOWED_SALES_SORT_FIELDS = new Set(['stock', 'updatedAt', 'name', 'price']);
+const SUGGEST_CANDIDATE_LIMIT = 4000;
+
+function parseOptionalNonNegativePrice(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return undefined;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+  return parsed;
+}
 
 async function loadVariantImagesMap(db, variantIds = []) {
   const normalizedIds = [...new Set((variantIds || []).filter(Boolean))];
@@ -239,6 +257,47 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
   const hasAggregatedCounts =
     (minorCounts && minorCounts.size > 0) || (majorCounts && majorCounts.size > 0);
 
+  // 收集数据库里存在商品计数但尚未出现在静态树中的在售子分类（同时兼容管理端自建子类与 0112 迁移前过渡期）
+  const knownChildIds = new Set(
+    SELLABLE_CATEGORY_TREE.flatMap((g) => (g.children || []).map((c) => c.id))
+  );
+  const extraChildrenByMajor = new Map();
+  if (hasAggregatedCounts && minorCounts && db && typeof db.prepare === 'function') {
+    const unknownMinorIds = [...minorCounts.keys()].filter(
+      (id) => !knownChildIds.has(id) && !isNonSellableBoutiqueCategory(id)
+    );
+    if (unknownMinorIds.length > 0) {
+      try {
+        const { results: extraRows = [] } = await db
+          .prepare(
+            `SELECT id, name, parent_id, sort_order
+             FROM categories
+             WHERE id IN (SELECT value FROM json_each(?))
+             ORDER BY sort_order ASC, name COLLATE NOCASE`
+          )
+          .bind(JSON.stringify(unknownMinorIds))
+          .all();
+        for (const row of extraRows) {
+          const parentId = row?.parent_id;
+          if (!parentId || isNonSellableBoutiqueCategory(parentId) || isNonSellableBoutiqueCategory(row.name)) {
+            continue;
+          }
+          const count = minorCounts.get(row.id) || 0;
+          if (count <= 0) continue;
+          if (!extraChildrenByMajor.has(parentId)) extraChildrenByMajor.set(parentId, []);
+          extraChildrenByMajor.get(parentId).push({
+            id: row.id,
+            name: row.name,
+            sortOrder: Number(row.sort_order) || 999,
+            count,
+          });
+        }
+      } catch {
+        /* 极简 mock DB 跳过动态子分类补充 */
+      }
+    }
+  }
+
   const groups = [];
   for (const group of SELLABLE_CATEGORY_TREE) {
     if (hasAggregatedCounts) {
@@ -254,6 +313,10 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
           sortOrder: child.sortOrder,
           count: childCount,
         });
+      }
+      for (const extraChild of extraChildrenByMajor.get(group.id) || []) {
+        sumChildren += extraChild.count;
+        children.push(extraChild);
       }
       const groupCount = majorCounts?.get(group.id) || sumChildren;
       if (children.length > 0 || groupCount > 0) {
@@ -440,6 +503,9 @@ app.get(
       !c.req.query('series') &&
       !c.req.query('stockState') &&
       !c.req.query('sortBy') &&
+      !c.req.query('sortOrder') &&
+      !c.req.query('minPrice') &&
+      !c.req.query('maxPrice') &&
       c.req.query('facetsOnly') !== '1' &&
       c.req.query('facetsOnly') !== 'true',
   }),
@@ -453,6 +519,11 @@ app.get(
     const rawStockState = String(c.req.query('stockState') || '').trim().toLowerCase();
     const rawSortBy = String(c.req.query('sortBy') || '').trim();
     const rawSortOrder = String(c.req.query('sortOrder') || '').trim().toLowerCase();
+    let minPrice = parseOptionalNonNegativePrice(c.req.query('minPrice'));
+    let maxPrice = parseOptionalNonNegativePrice(c.req.query('maxPrice'));
+    if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) {
+      [minPrice, maxPrice] = [maxPrice, minPrice];
+    }
     const facetsOnly =
       c.req.query('facetsOnly') === '1' || c.req.query('facetsOnly') === 'true';
     const includeFilters =
@@ -476,6 +547,8 @@ app.get(
       status: 'active',
       excludeBoutiqueVm: true,
       ...(hasStock ? { hasStock } : {}),
+      ...(minPrice !== undefined ? { minPrice } : {}),
+      ...(maxPrice !== undefined ? { maxPrice } : {}),
       page,
       limit,
     };
@@ -624,6 +697,383 @@ app.get(
     }
 
     return c.json(responseBody);
+  }
+);
+
+/**
+ * GET /suggest - 销售端实时搜索联想、拼音候选与搜索页发现态（必须注册在 /:id 之前）
+ * - 空 q：返回实时在售热门词、在售大类与精选推荐商品（驱动搜索发现态「猜你想搜 / 精选热选」）
+ * - 非空 q：返回品类直达、品牌直达与商品联想（支持中文子串、全拼/首字母/IME 未上屏拼音、款号实时命中及高亮下标）
+ */
+app.get(
+  '/suggest',
+  withCache(30, {
+    condition: (c) => !String(c.req.query('q') || '').trim(),
+  }),
+  async (c) => {
+    const { env } = c;
+    const rawQuery = String(c.req.query('q') || '').trim();
+    const cleanedQuery = sanitizePinyinInput(rawQuery);
+    const requestedLimit = Number(c.req.query('limit'));
+    const limit =
+      Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(Math.floor(requestedLimit), 16)
+        : 10;
+
+    const repo = new ProductRepository(env.DB);
+    const baseFilters = {
+      status: 'active',
+      excludeBoutiqueVm: true,
+    };
+
+    // 1. 发现态（空输入）：聚合真实在售大类、热门品牌/系列与精选带图在售单品
+    if (!cleanedQuery) {
+      const { clause, params } = await repo.buildProductFilterClause(baseFilters);
+      const [categoryGroups, brands, series, featuredRes] = await Promise.all([
+        buildSalesCategoryGroups(env.DB, repo, baseFilters, []),
+        repo.listAvailableBrands(baseFilters).catch(() => []),
+        repo.listAvailableSeries(baseFilters).catch(() => []),
+        env.DB && typeof env.DB.prepare === 'function'
+          ? env.DB
+              .prepare(
+                `SELECT
+                   p.id,
+                   p.name,
+                   p.brand,
+                   p.series,
+                   p.category,
+                   p.spu,
+                   p.images,
+                   p.currency,
+                   COALESCE(pp.min_price, 0) AS price,
+                   COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) AS available_quantity
+                 FROM products p
+                 LEFT JOIN product_projection pp ON pp.product_id = p.id
+                 WHERE ${clause}
+                 ORDER BY
+                   CASE WHEN COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) > 0 THEN 0 ELSE 1 END ASC,
+                   CASE WHEN p.images IS NOT NULL AND p.images != '[]' AND p.images != '' THEN 0 ELSE 1 END ASC,
+                   COALESCE(pp.total_available, 0) DESC,
+                   p.updated_at DESC
+                 LIMIT 12`
+              )
+              .bind(...params)
+              .all()
+              .catch(() => ({ results: [] }))
+          : Promise.resolve({ results: [] }),
+      ]);
+
+      const featuredRows = featuredRes?.results || [];
+      const featuredProducts = featuredRows.slice(0, 6).map((item) => {
+        const images = parseJsonArray(item.images, []);
+        const priceNum = Number(item.price);
+        return {
+          id: item.id,
+          name: item.name,
+          brand: item.brand || '',
+          series: item.series || '',
+          category: item.category || '',
+          sku: item.spu || '',
+          price: Number.isFinite(priceNum) && priceNum > 0 ? priceNum : null,
+          currency: item.currency || 'CNY',
+          primaryImage: Array.isArray(images) && images.length > 0 ? images[0] : null,
+          availableQuantity: Math.max(0, Number(item.available_quantity || 0)),
+        };
+      });
+
+      // 组织「猜你想搜」多源候选池（供前端按每页 8 条轮换「换一批」，均来自真实在售库数据）
+      const hotPool = [];
+      const seenHot = new Set();
+      const pushHot = (text, kind, extra = {}) => {
+        const normalized = String(text || '').trim();
+        if (!normalized) return;
+        const key = normalized.toLowerCase();
+        if (seenHot.has(key)) return;
+        seenHot.add(key);
+        hotPool.push({ text: normalized, kind, ...extra });
+      };
+
+      // 精选高热在售细类（按款数降序）
+      const sortedMinors = categoryGroups
+        .flatMap((g) => (g.children || []).map((child) => ({ ...child, parentName: g.name })))
+        .sort((a, b) => (b.count || 0) - (a.count || 0));
+      for (const minor of sortedMinors.slice(0, 6)) {
+        pushHot(minor.name, 'category', { count: minor.count, parentName: minor.parentName });
+      }
+      for (const brand of (brands || []).slice(0, 6)) {
+        pushHot(brand, 'brand');
+      }
+      for (const ser of (series || []).slice(0, 6)) {
+        pushHot(ser, 'keyword');
+      }
+      for (const prod of featuredRows.slice(0, 8)) {
+        if (prod?.name && prod.name.length <= 16) {
+          pushHot(prod.name, 'product', { id: prod.id });
+        }
+      }
+
+      return c.json({
+        success: true,
+        data: {
+          mode: 'discovery',
+          query: '',
+          suggestions: [],
+          totalMatched: 0,
+          discovery: {
+            hotKeywords: hotPool.slice(0, 24),
+            categories: categoryGroups.map((g) => ({
+              id: g.id,
+              name: g.name,
+              count: g.count || 0,
+              childrenCount: Array.isArray(g.children) ? g.children.length : 0,
+            })),
+            featuredProducts,
+          },
+        },
+      });
+    }
+
+    // 2. 实时输入联想态（支持中文子串、全拼/首字母/IME 未上屏拼音、品牌与款号联想）
+    const { clause, params } = await repo.buildProductFilterClause(baseFilters);
+    const normCodeToken = normalizeLookupToken(rawQuery);
+    const hasCodeDigit = /\d/.test(normCodeToken);
+    // 纯 1~2 位字母优先视作拼音缩写（如 mg / tp），仅 >=3 位或含数字时查款号子串，防止 2 字母随机撞款号抢占首位
+    const shouldQueryUpstreamCodes =
+      Boolean(normCodeToken) && (hasCodeDigit || normCodeToken.length >= 3);
+
+    const [candidateRes, categoryGroups, upstreamCodeHits] = await Promise.all([
+      env.DB && typeof env.DB.prepare === 'function'
+        ? env.DB
+            .prepare(
+              `SELECT
+                 p.id,
+                 p.name,
+                 p.brand,
+                 p.series,
+                 p.category,
+                 p.spu,
+                 p.product_code,
+                 p.images,
+                 p.currency,
+                 COALESCE(pp.min_price, 0) AS price,
+                 COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) AS available_quantity
+               FROM products p
+               LEFT JOIN product_projection pp ON pp.product_id = p.id
+               WHERE ${clause}
+               LIMIT ${SUGGEST_CANDIDATE_LIMIT}`
+            )
+            .bind(...params)
+            .all()
+            .catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
+      buildSalesCategoryGroups(env.DB, repo, baseFilters, []),
+      shouldQueryUpstreamCodes && env.DB && typeof env.DB.prepare === 'function'
+        ? env.DB
+            .prepare(
+              `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+               FROM variant_upstream_codes
+               WHERE status = 'active'
+                 AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+               LIMIT 30`
+            )
+            .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
+            .all()
+            .catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
+    ]);
+
+    const upstreamMatchByProduct = new Map();
+    for (const row of upstreamCodeHits?.results || []) {
+      if (!row?.product_id || upstreamMatchByProduct.has(row.product_id)) continue;
+      const sysNorm = String(row.system_code_norm || '');
+      const supNorm = String(row.supplier_code_norm || '');
+      const sysHit = sysNorm.includes(normCodeToken);
+      const matchedNorm = sysHit ? sysNorm : supNorm;
+      upstreamMatchByProduct.set(row.product_id, {
+        code: sysHit ? row.system_code || row.supplier_code : row.supplier_code || row.system_code,
+        isExact: matchedNorm === normCodeToken,
+        isPrefix: matchedNorm.startsWith(normCodeToken),
+      });
+    }
+
+    // 2a. 品类联想（匹配一二级在售品类树，带实时在售款数与高亮下标）
+    const categorySuggestions = [];
+    for (const group of categoryGroups) {
+      const majorMatch = matchTextWithPinyin(group.name, rawQuery);
+      if (majorMatch.matched) {
+        categorySuggestions.push({
+          type: 'category',
+          id: `cat:${group.name}`,
+          text: group.name,
+          value: group.name,
+          count: group.count || 0,
+          matchIndices: majorMatch.indices,
+          matchKind: majorMatch.kind,
+          _score: majorMatch.score + 5,
+        });
+      }
+      for (const child of group.children || []) {
+        const childMatch = matchTextWithPinyin(child.name, rawQuery);
+        if (childMatch.matched) {
+          categorySuggestions.push({
+            type: 'category',
+            id: `cat:${child.name}`,
+            text: child.name,
+            value: child.name,
+            parentName: group.name,
+            count: child.count || 0,
+            matchIndices: childMatch.indices,
+            matchKind: childMatch.kind,
+            _score: childMatch.score + 12,
+          });
+        }
+      }
+    }
+    categorySuggestions.sort((a, b) => b._score - a._score || (b.count || 0) - (a.count || 0));
+
+    // 2b. 品牌联想 & 商品实时联想
+    const brandMap = new Map();
+    const productMatches = [];
+    const lowerRaw = rawQuery.toLowerCase();
+    const tokens = cleanedQuery.split(/\s+/).filter(Boolean);
+
+    for (const row of candidateRes?.results || []) {
+      if (!row?.id) continue;
+
+      if (row.brand) {
+        const bKey = row.brand.toLowerCase();
+        if (!brandMap.has(bKey)) {
+          const bMatch = matchTextWithPinyin(row.brand, rawQuery);
+          brandMap.set(bKey, {
+            matched: bMatch.matched,
+            name: row.brand,
+            score: bMatch.score,
+            indices: bMatch.indices,
+            kind: bMatch.kind,
+            count: 1,
+          });
+        } else {
+          brandMap.get(bKey).count += 1;
+        }
+      }
+
+      const nameMatch = matchTextWithPinyin(row.name || '', rawQuery);
+      let bestScore = nameMatch.matched ? nameMatch.score + 30 : 0;
+      let matchIndices = nameMatch.matched ? nameMatch.indices : [];
+      let matchKind = nameMatch.matched ? nameMatch.kind : 'none';
+      let matchedCode = '';
+
+      const upstreamHit = upstreamMatchByProduct.get(row.id);
+      if (upstreamHit?.code) {
+        matchedCode = upstreamHit.code;
+        const codeScore = upstreamHit.isExact
+          ? 135
+          : hasCodeDigit
+            ? upstreamHit.isPrefix
+              ? 122
+              : 115
+            : upstreamHit.isPrefix
+              ? 96
+              : 74;
+        if (bestScore < codeScore) {
+          bestScore = codeScore;
+          matchKind = 'code';
+        }
+      } else if (
+        shouldQueryUpstreamCodes &&
+        ((row.spu && String(row.spu).toLowerCase().includes(lowerRaw)) ||
+          (row.product_code && String(row.product_code).toLowerCase().includes(lowerRaw)))
+      ) {
+        matchedCode = row.spu || row.product_code || '';
+        const codeScore = hasCodeDigit ? 114 : 74;
+        if (bestScore < codeScore) {
+          bestScore = codeScore;
+          matchKind = 'code';
+        }
+      }
+
+      if (bestScore === 0) {
+        const brandHit = matchTextWithPinyin(row.brand || '', rawQuery);
+        const seriesHit = matchTextWithPinyin(row.series || '', rawQuery);
+        const catHit = matchTextWithPinyin(row.category || '', rawQuery);
+        if (brandHit.matched) {
+          bestScore = brandHit.score;
+          matchKind = brandHit.kind;
+        } else if (seriesHit.matched) {
+          bestScore = seriesHit.score;
+          matchKind = seriesHit.kind;
+        } else if (catHit.matched) {
+          bestScore = catHit.score - 5;
+          matchKind = catHit.kind;
+        } else if (tokens.length >= 2) {
+          const combined = `${row.name || ''} ${row.brand || ''} ${row.series || ''} ${row.category || ''}`;
+          const combinedHit = matchTextWithPinyin(combined, rawQuery);
+          if (combinedHit.matched) {
+            bestScore = combinedHit.score;
+            matchKind = combinedHit.kind;
+          }
+        }
+      }
+
+      if (bestScore > 0) {
+        const images = parseJsonArray(row.images, []);
+        const priceNum = Number(row.price);
+        const availableQuantity = Math.max(0, Number(row.available_quantity || 0));
+        productMatches.push({
+          type: 'product',
+          id: row.id,
+          text: row.name,
+          brand: row.brand || '',
+          series: row.series || '',
+          category: row.category || '',
+          sku: matchedCode || row.spu || '',
+          matchedCode,
+          price: Number.isFinite(priceNum) && priceNum > 0 ? priceNum : null,
+          currency: row.currency || 'CNY',
+          primaryImage: Array.isArray(images) && images.length > 0 ? images[0] : null,
+          availableQuantity,
+          matchIndices,
+          matchKind,
+          _score: bestScore,
+        });
+      }
+    }
+
+    const brandSuggestions = [...brandMap.values()]
+      .filter((entry) => entry.matched)
+      .sort((a, b) => b.score - a.score || b.count - a.count)
+      .slice(0, 2)
+      .map((entry) => ({
+        type: 'brand',
+        id: `brand:${entry.name}`,
+        text: entry.name,
+        value: entry.name,
+        count: entry.count,
+        matchIndices: entry.indices,
+        matchKind: entry.kind,
+      }));
+
+    productMatches.sort(
+      (a, b) =>
+        b._score - a._score ||
+        (b.availableQuantity > 0 ? 1 : 0) - (a.availableQuantity > 0 ? 1 : 0) ||
+        String(a.text || '').length - String(b.text || '').length
+    );
+
+    const topCategories = categorySuggestions.slice(0, 2).map(({ _score, ...rest }) => rest);
+    const productSlots = Math.max(4, limit - topCategories.length - brandSuggestions.length);
+    const topProducts = productMatches.slice(0, productSlots).map(({ _score, ...rest }) => rest);
+
+    return c.json({
+      success: true,
+      data: {
+        mode: 'suggest',
+        query: rawQuery,
+        normalizedQuery: cleanedQuery,
+        totalMatched: productMatches.length,
+        suggestions: [...topCategories, ...brandSuggestions, ...topProducts],
+      },
+    });
   }
 );
 

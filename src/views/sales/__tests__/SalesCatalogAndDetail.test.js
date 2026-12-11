@@ -237,7 +237,7 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
     });
   });
 
-  it('only navigates to SalesSearch on explicit submit in SalesCatalogView and clears catalog keyword', async () => {
+  it('navigates immediately to SalesSearch with focus=1 when clicking the catalog search bar trigger', async () => {
     const wrapper = mount(SalesCatalogView, {
       global: {
         provide: {
@@ -256,12 +256,6 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
               '<button :type="type || \'button\'" @click="$emit(\'click\', $event)"><slot name="icon-left" /><slot /><slot name="icon-right" /></button>',
           },
           AppIcon: true,
-          SearchInput: {
-            props: ['modelValue'],
-            emits: ['update:modelValue', 'search', 'clear'],
-            template:
-              '<input data-testid="catalog-search-input" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value); $emit(\'search\', $event.target.value)" />',
-          },
           AsyncStatePanel: true,
           SalesFilterDrawer: true,
           SalesFilterChip: true,
@@ -271,17 +265,12 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
     });
     await flushPromises();
 
-    // 输入（含内部防抖触发 @search）不应擅自跳页打断输入法
-    await wrapper.get('[data-testid="catalog-search-input"]').setValue('羊绒');
-    expect(mocks.routerPush).not.toHaveBeenCalled();
-
-    // 显式提交表单后才跳转搜索页并清空首页残留关键词
-    await wrapper.get('form[role="search"]').trigger('submit.prevent');
+    // 点击选品页搜索栏入口应直接跳往独立搜索页并携带 focus=1 自动聚焦
+    await wrapper.get('[data-testid="catalog-search-trigger"]').trigger('click');
     expect(mocks.routerPush).toHaveBeenCalledWith({
       name: 'SalesSearch',
-      query: { q: '羊绒' },
+      query: { focus: '1' },
     });
-    expect(wrapper.get('[data-testid="catalog-search-input"]').element.value).toBe('');
   });
 
   it('shows noActiveVariant instead of syncingStock when product has no active variants', async () => {
@@ -363,5 +352,121 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
 
     const advisorLink = capsule.get('a[href="/sales/stats"]');
     expect(advisorLink.attributes('aria-label')).toBe('公用测试销售 · 上海旗舰店');
+  });
+
+  it('renders full architectural loading skeleton on cold detail load and avoids multi-variant skeleton flash on seeded single-variant hydration', async () => {
+    const { navigateToProductDetail, clearSalesTransitionState } = await import(
+      '@/composables/sales/useSalesTransition'
+    );
+    clearSalesTransitionState();
+
+    // 1. 冷加载态（无 seed 且接口 pending）应展示完整骨架屏（含查询款号、预订数量、规格与底栏）
+    let resolveColdDetail;
+    mocks.loadSalesProduct.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveColdDetail = resolve; })
+    );
+
+    const coldWrapper = mount(SalesProductDetailView, {
+      global: {
+        stubs: {
+          AppButton: true,
+          AppIcon: true,
+          AsyncStatePanel: true,
+          Lightbox: true,
+          SalesColorSwatch: true,
+        },
+      },
+    });
+    await flushPromises();
+    expect(coldWrapper.find('[data-testid="detail-loading-skeleton"]').exists()).toBe(true);
+    resolveColdDetail(null);
+    await flushPromises();
+    coldWrapper.unmount();
+
+    // 2. 从列表带 seed 进入单规格商品：首帧立即可见主图/款号与预订数量等高骨架，绝不闪现多规格骨架
+    clearSalesTransitionState();
+    const origVt = document.startViewTransition;
+    delete document.startViewTransition;
+    navigateToProductDetail(
+      { push: vi.fn() },
+      {
+        id: 'prod-1',
+        name: '小号阿德莱德汤盘',
+        brand: 'ASTIER DE VILLATTE',
+        price: 1100,
+        currency: 'CNY',
+        images: ['/file/hero-1'],
+        primaryImage: '/file/hero-1',
+        availableQuantity: 4,
+        variantCount: 1,
+        singleVariant: { id: 'var-1', sku: 'ASCADL1', availableQuantity: 4 },
+        primaryUpstreamCode: {
+          id: 'vuc-1',
+          system_code: '0P5MU1790',
+          supplier_code: 'ASCADL1',
+          year: '2025',
+          is_primary: true,
+        },
+      },
+      '/sales'
+    );
+    document.startViewTransition = origVt;
+
+    let resolveSeedDetail;
+    mocks.loadSalesProduct.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSeedDetail = resolve; })
+    );
+
+    const seededWrapper = mount(SalesProductDetailView, {
+      global: {
+        stubs: {
+          AppButton: {
+            props: ['disabled'],
+            emits: ['click'],
+            template: '<button :disabled="disabled"><slot name="icon-left" /><slot /></button>',
+          },
+          AppIcon: true,
+          AsyncStatePanel: true,
+          Lightbox: true,
+          SalesColorSwatch: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    // 首帧不显示冷加载整页骨架，直接展示预热后的系统款号/供应商款号与预订数量等高占位骨架
+    expect(seededWrapper.find('[data-testid="detail-loading-skeleton"]').exists()).toBe(false);
+    expect(seededWrapper.find('[data-testid="detail-qty-skeleton"]').exists()).toBe(true);
+    expect(seededWrapper.text()).toContain('0P5MU1790');
+    expect(seededWrapper.text()).toContain('ASCADL1');
+
+    resolveSeedDetail({
+      id: 'prod-1',
+      name: '小号阿德莱德汤盘',
+      brand: 'ASTIER DE VILLATTE',
+      price: 1100,
+      currency: 'CNY',
+      images: ['/file/hero-1'],
+      dimensions: [],
+      dimension_map: {},
+      upstream_codes: [
+        { id: 'vuc-1', system_code: '0P5MU1790', supplier_code: 'ASCADL1', year: '2025', is_primary: true },
+      ],
+      variants: [
+        {
+          id: 'var-1',
+          sku: 'ASCADL1',
+          price: 1100,
+          status: 'active',
+          available_quantity: 4,
+          replenishment_quantity: 0,
+          options_values: '{}',
+        },
+      ],
+    });
+    await flushPromises();
+    expect(seededWrapper.find('[data-testid="detail-qty-skeleton"]').exists()).toBe(false);
+    seededWrapper.unmount();
+    clearSalesTransitionState();
   });
 });

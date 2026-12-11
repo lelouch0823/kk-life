@@ -28,12 +28,14 @@
         <transition name="fade-slide">
           <span
             v-if="!isCollapsed"
-            class="ml-2.5 text-base font-semibold tracking-wide whitespace-nowrap text-(--text-main)"
-            >B<span class="text-primary">1</span>OCK<span
-              class="ml-1 font-normal italic text-(--text-secondary)"
-              >Index</span
-            ></span
+            class="ml-2.5 inline-flex items-baseline gap-1.5 text-base font-semibold tracking-wide whitespace-nowrap text-(--text-main)"
           >
+            <BrandLogo
+              variant="wordmark"
+              size="auto"
+              class="h-[0.76em] translate-y-[0.03em]"
+            /><span class="sr-only">B1OCK </span><span class="font-normal italic text-(--text-secondary)">Index</span>
+          </span>
         </transition>
       </div>
       <div class="flex items-center gap-1">

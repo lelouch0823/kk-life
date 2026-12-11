@@ -86,17 +86,94 @@
       </div>
     </header>
 
-    <!-- Loading State (含安全区顶距，防刘海屏与 fixed header 重叠；对齐 1:1 双栏骨架防 CLS) -->
+    <!-- Full-Fidelity Architectural Loading Skeleton (冷加载/刷新完整对齐主图、标题、查询款号、预订数量、规格参数与底栏，杜绝 CLS) -->
     <div
       v-if="loading"
-      class="space-y-4 pt-[calc(4rem+env(safe-area-inset-top))] pb-4 lg:grid lg:grid-cols-12 lg:gap-8 lg:space-y-0"
+      role="status"
+      aria-busy="true"
+      :aria-label="t('sales.common.loading', '加载中')"
+      data-testid="detail-loading-skeleton"
+      class="pt-[calc(3.5rem+env(safe-area-inset-top))] pb-4 lg:grid lg:grid-cols-12 lg:items-start lg:gap-8 lg:pt-[calc(4.5rem+env(safe-area-inset-top))]"
     >
-      <div class="sales-skeleton-shimmer aspect-square w-full rounded-lg lg:col-span-6 xl:col-span-5" />
-      <div class="space-y-2.5 px-1 lg:col-span-6 xl:col-span-7">
-        <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
-        <div class="sales-skeleton-shimmer h-6 w-3/4 rounded" />
-        <div class="sales-skeleton-shimmer h-7 w-32 rounded" />
-        <div class="sales-skeleton-shimmer h-4 w-1/2 rounded" />
+      <div
+        class="-mx-3 min-[360px]:-mx-4 sm:mx-0 lg:col-span-6 xl:col-span-5"
+      >
+        <div
+          class="sales-skeleton-shimmer aspect-square w-full border-b border-(--border-subtle) sm:rounded-xl sm:border sm:border-(--border-color)"
+        />
+      </div>
+
+      <div class="mt-5 space-y-5 lg:col-span-6 lg:mt-0 xl:col-span-7">
+        <!-- Header block skeleton -->
+        <div class="space-y-2.5">
+          <div class="sales-skeleton-shimmer h-3 w-32 rounded" />
+          <div class="sales-skeleton-shimmer h-7 w-4/5 rounded-md" />
+          <div class="sales-skeleton-shimmer h-8 w-28 rounded-md pt-0.5" />
+          <div class="flex gap-2 pt-1">
+            <div class="sales-skeleton-shimmer h-6 w-36 rounded-full" />
+          </div>
+        </div>
+
+        <!-- Upstream lookup codes card skeleton -->
+        <div class="overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card)">
+          <div class="flex items-center justify-between border-b border-(--border-subtle) px-4 py-3">
+            <div class="sales-skeleton-shimmer h-3.5 w-24 rounded" />
+            <div class="sales-skeleton-shimmer h-3 w-20 rounded" />
+          </div>
+          <div class="grid grid-cols-1 divide-y divide-(--border-subtle) sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+            <div v-for="n in 2" :key="`code-sk-${n}`" class="flex items-center justify-between gap-3 px-4 py-3.5">
+              <div class="space-y-2">
+                <div class="sales-skeleton-shimmer h-3 w-16 rounded" />
+                <div class="sales-skeleton-shimmer h-5 w-28 rounded" />
+              </div>
+              <div class="sales-skeleton-shimmer h-8 w-16 rounded-full" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Pre-order quantity card skeleton -->
+        <div class="space-y-3.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5">
+          <div class="flex items-center justify-between">
+            <div class="sales-skeleton-shimmer h-3.5 w-24 rounded" />
+            <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
+          </div>
+          <div class="flex items-center justify-between gap-3 rounded-lg bg-(--bg-muted) p-3.5">
+            <div class="space-y-2">
+              <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
+              <div class="sales-skeleton-shimmer h-5 w-20 rounded" />
+            </div>
+            <div class="sales-skeleton-shimmer h-10 w-28 rounded-lg" />
+          </div>
+          <div class="sales-skeleton-shimmer h-11 w-full rounded-lg" />
+        </div>
+
+        <!-- Specification sheet skeleton -->
+        <div class="space-y-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5">
+          <div class="flex items-center justify-between">
+            <div class="sales-skeleton-shimmer h-3.5 w-20 rounded" />
+            <div class="sales-skeleton-shimmer h-3 w-24 rounded" />
+          </div>
+          <div class="divide-y divide-(--border-subtle)">
+            <div v-for="n in 4" :key="`spec-sk-${n}`" class="flex items-center justify-between py-2.5">
+              <div class="sales-skeleton-shimmer h-3.5 w-16 rounded" />
+              <div class="sales-skeleton-shimmer h-3.5 w-28 rounded" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sticky bottom action bar skeleton -->
+      <div class="sales-fixed-bottom-bar px-3 pt-2.5 min-[360px]:px-4 sm:px-6">
+        <div class="mx-auto max-w-3xl space-y-2 lg:max-w-5xl xl:max-w-6xl">
+          <div class="flex items-center justify-between">
+            <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
+            <div class="sales-skeleton-shimmer h-3 w-24 rounded" />
+          </div>
+          <div class="flex items-center gap-2 sm:gap-2.5">
+            <div class="sales-skeleton-shimmer h-11 flex-1 rounded-lg" />
+            <div class="sales-skeleton-shimmer h-11 flex-1 rounded-lg" />
+          </div>
+        </div>
       </div>
     </div>
 
@@ -150,12 +227,13 @@
           {{ product.name }}
         </h1>
 
-        <!-- Editorial Retail Price Anchor (仅展示公开零售标价，绝不暴露进价/成本价) -->
+        <!-- Editorial Retail Price Anchor (仅展示公开零售标价，绝不暴露进价/成本价；按数值做 key 避免水合时无变化闪烁) -->
         <div
           v-if="formattedRetailPrice"
-          :key="`price-${selectedVariant?.id || 'seed'}-${activeRetailPrice}`"
+          :key="`price-${activeRetailPrice}`"
           data-testid="sales-detail-price"
-          class="sales-num-pop flex items-baseline gap-0.5 pt-0.5 text-(--text-main)"
+          class="flex items-baseline gap-0.5 pt-0.5 text-(--text-main)"
+          :class="{ 'sales-num-pop': enableNumPop }"
         >
           <span class="sales-editorial-mono text-base font-medium text-(--text-secondary)">
             {{ formattedRetailPrice.symbol }}
@@ -174,13 +252,14 @@
         <!-- Low-Saturation Semantic Live Inventory Pills -->
         <div class="flex flex-wrap items-center gap-2 pt-1">
           <span
-            :key="`avail-${selectedVariant?.id || 'seed'}-${activeAvailableQty}`"
-            class="sales-editorial-mono sales-num-pop inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
-            :class="
+            :key="`avail-${activeAvailableQty}`"
+            class="sales-editorial-mono inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
+            :class="[
+              enableNumPop ? 'sales-num-pop' : '',
               activeAvailableQty > 0
                 ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
-                : 'border-(--border-warning) bg-(--color-warning-bg) text-(--color-warning-text)'
-            "
+                : 'border-(--border-warning) bg-(--color-warning-bg) text-(--color-warning-text)',
+            ]"
           >
             <span
               class="size-1.5 rounded-full"
@@ -194,8 +273,9 @@
           </span>
           <span
             v-if="activeReplenishmentQty > 0"
-            :key="`rep-${selectedVariant?.id || 'seed'}-${activeReplenishmentQty}`"
-            class="sales-editorial-mono sales-num-pop inline-flex items-center gap-1.5 rounded-full border border-(--border-warning) bg-(--color-warning-bg) px-3 py-1 text-xs font-medium text-(--color-warning-text)"
+            :key="`rep-${activeReplenishmentQty}`"
+            class="sales-editorial-mono inline-flex items-center gap-1.5 rounded-full border border-(--border-warning) bg-(--color-warning-bg) px-3 py-1 text-xs font-medium text-(--color-warning-text)"
+            :class="{ 'sales-num-pop': enableNumPop }"
           >
             <span class="size-1.5 rounded-full bg-(--color-warning)" />
             {{ t('sales.detail.replenishing', { count: activeReplenishmentQty }) }}
@@ -209,9 +289,14 @@
         :matched-code="matchedCodeFromRoute"
       />
 
-      <!-- 3. Multi-Dimension Variant Selector Card -->
+      <!-- 3. Multi-Dimension Variant Selector Card（仅明确为多规格商品时在水合期展示规格骨架，单规格商品绝不闪现后塌陷） -->
       <section
-        v-if="hydratingVariants && dimensionRows.length === 0 && allVariants.length === 0"
+        v-if="
+          hydratingVariants &&
+          dimensionRows.length === 0 &&
+          allVariants.length === 0 &&
+          Number(product?.variantCount ?? 2) > 1
+        "
         class="sales-detail-stagger space-y-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
         style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
       >
@@ -346,7 +431,7 @@
                   ? '!border-(--border-color)'
                   : '!border-dashed !border-(--border-warning)'
             "
-            @click="selectedVariantId = variant.id"
+            @click="selectFlatVariant(variant.id)"
           >
             <span class="flex w-full min-w-0 flex-col items-start gap-1 text-left">
               <span class="sales-editorial-mono w-full truncate text-xs leading-tight font-semibold">
@@ -373,9 +458,30 @@
         </div>
       </section>
 
-      <!-- 3.5 Editorial Pre-Order Quantity Card（清晰区分「当前现货(只读)」与「本次需额外预订数量」） -->
+      <!-- 3.5 Editorial Pre-Order Quantity Card（水合期间先渲染等高骨架占位，就绪后原地平滑替换零 CLS） -->
       <section
-        v-if="selectedVariant"
+        v-if="hydratingVariants && !selectedVariant"
+        aria-hidden="true"
+        data-testid="detail-qty-skeleton"
+        class="space-y-3.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
+        style="box-shadow: var(--shadow-card)"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div class="sales-skeleton-shimmer h-3.5 w-24 rounded" />
+          <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
+        </div>
+        <div class="flex items-center justify-between gap-3 rounded-lg bg-(--bg-muted) p-3.5">
+          <div class="space-y-2">
+            <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
+            <div class="sales-skeleton-shimmer h-5 w-20 rounded" />
+          </div>
+          <div class="sales-skeleton-shimmer h-10 w-28 rounded-lg" />
+        </div>
+        <div class="sales-skeleton-shimmer h-11 w-full rounded-lg" />
+      </section>
+
+      <section
+        v-else-if="selectedVariant"
         class="sales-detail-stagger space-y-3.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
         style="box-shadow: var(--shadow-card); --sales-detail-step: 1.5"
       >
@@ -428,6 +534,7 @@
               :aria-label="t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订数量')"
               :decrease-label="t('common.decrease', '减少')"
               :increase-label="t('common.increase', '增加')"
+              @update:model-value="enableNumPop = true"
             />
           </div>
         </div>
@@ -515,17 +622,18 @@
               {{ selectedSpecSummary }}
             </span>
             <span
-              :key="`bar-stock-${selectedVariant?.id || 'seed'}-${activeAvailableQty}-${preorderQty}`"
-              class="sales-editorial-mono sales-num-pop shrink-0 font-medium"
-              :class="
+              :key="`bar-stock-${activeAvailableQty}-${preorderQty}`"
+              class="sales-editorial-mono shrink-0 font-medium"
+              :class="[
+                enableNumPop ? 'sales-num-pop' : '',
                 hydratingVariants
                   ? 'text-(--text-muted)'
                   : !selectedVariant
                     ? 'text-(--text-muted)'
                     : activeAvailableQty > 0
                       ? 'text-(--color-success-text)'
-                      : 'text-(--color-warning-text)'
-              "
+                      : 'text-(--color-warning-text)',
+              ]"
             >
               {{ bottomBarStatusText }}
             </span>
@@ -627,6 +735,7 @@ const {
 
 const loading = ref(true);
 const hydratingVariants = ref(false);
+const enableNumPop = ref(false);
 const product = ref(null);
 const selectedOptions = reactive({});
 const selectedVariantId = ref('');
@@ -809,6 +918,9 @@ const activeUpstreamCodes = computed(() => {
   if (Array.isArray(product.value?.upstream_codes) && product.value.upstream_codes.length > 0) {
     return product.value.upstream_codes;
   }
+  if (product.value?.primaryUpstreamCode?.system_code) {
+    return [product.value.primaryUpstreamCode];
+  }
   return [];
 });
 
@@ -939,7 +1051,13 @@ const syncSelectionFromVariant = (variant) => {
   }
 };
 
+const selectFlatVariant = (variantId) => {
+  enableNumPop.value = true;
+  selectedVariantId.value = variantId;
+};
+
 const selectDimensionValue = (dimKey, val) => {
+  enableNumPop.value = true;
   selectedOptions[dimKey] = val;
   // 无现货在售规格同样可直接精准选中，不再跳回其他有货组合
   const exactMatch = normalizedVariants.value.find((v) =>
@@ -967,6 +1085,7 @@ const fetchDetail = async () => {
   const requestId = ++detailRequestId;
   // 切换商品时立即清理上一款商品的规格选态与数量，避免 hydrate 期间底栏残留旧信息
   resetSelectionState();
+  enableNumPop.value = false;
   observerHeroCollapsed.value = null;
 
   if (!productId.value) {

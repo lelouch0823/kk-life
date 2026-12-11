@@ -391,4 +391,13 @@ describe('frontend design token contracts', () => {
     expect(tailwindIdx).toBeGreaterThan(-1);
     expect(salesEditorialIdx).toBeGreaterThan(tailwindIdx);
   });
+
+  it('uses @starting-style transitions instead of keyframe animations on sales stagger items so View Transition cleanup never replays opacity:0 flash', () => {
+    const salesCss = readSource('src/styles/tokens/sales-editorial.css');
+    expect(salesCss).not.toContain('@keyframes sales-editorial-rise');
+    expect(salesCss).toContain('@starting-style');
+    expect(salesCss).toContain("html[data-sales-transition] .sales-stagger-item");
+    expect(salesCss).toContain("[data-sales-keepalive-restored='true'] .sales-stagger-item");
+    expect(salesCss).toContain('transition: none !important;');
+  });
 });

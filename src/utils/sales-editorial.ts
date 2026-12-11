@@ -1,3 +1,9 @@
+import {
+  buildHighlightSegmentsFromIndices,
+  isPinyinCandidateQuery,
+  matchTextWithPinyin,
+} from '../../shared/utils/pinyin-match.js';
+
 /**
  * 销售端 Editorial Ivory / Obsidian 辅助工具（纯函数，无框架耦合）
  */
@@ -102,33 +108,67 @@ export interface HighlightSegment {
 }
 
 /**
- * 纯文本切分高亮（不拼接 HTML，彻底规避 XSS 风险）
+ * 纯文本切分高亮（支持中文多词子串 + 拼音全拼/首字母自动高亮，不拼接 HTML 彻底规避 XSS 风险）
  */
-export function splitHighlightSegments(text: string, query: string): HighlightSegment[] {
+export function splitHighlightSegments(
+  text: string,
+  query: string,
+  explicitIndices?: number[]
+): HighlightSegment[] {
   const source = String(text || '');
-  const keyword = String(query || '').trim();
   if (!source) return [];
+  if (Array.isArray(explicitIndices) && explicitIndices.length > 0) {
+    return buildHighlightSegmentsFromIndices(source, explicitIndices);
+  }
+
+  const keyword = String(query || '').trim();
   if (!keyword) return [{ text: source, highlighted: false }];
 
   const lowerSource = source.toLowerCase();
-  const lowerKeyword = keyword.toLowerCase();
+  const tokens = [
+    ...new Set(
+      keyword
+        .split(/\s+/)
+        .map((tk) => tk.trim().toLowerCase())
+        .filter(Boolean)
+    ),
+  ].sort((a, b) => b.length - a.length);
+  const patterns = tokens.length > 1 ? [keyword.toLowerCase(), ...tokens] : [keyword.toLowerCase()];
+
   const segments: HighlightSegment[] = [];
   let cursor = 0;
+  let anyDirectHit = false;
 
   while (cursor < source.length) {
-    const matchIndex = lowerSource.indexOf(lowerKeyword, cursor);
-    if (matchIndex === -1) {
+    let bestIdx = -1;
+    let bestLen = 0;
+    for (const pat of patterns) {
+      const idx = lowerSource.indexOf(pat, cursor);
+      if (idx !== -1 && (bestIdx === -1 || idx < bestIdx || (idx === bestIdx && pat.length > bestLen))) {
+        bestIdx = idx;
+        bestLen = pat.length;
+      }
+    }
+    if (bestIdx === -1) {
       segments.push({ text: source.slice(cursor), highlighted: false });
       break;
     }
-    if (matchIndex > cursor) {
-      segments.push({ text: source.slice(cursor, matchIndex), highlighted: false });
+    anyDirectHit = true;
+    if (bestIdx > cursor) {
+      segments.push({ text: source.slice(cursor, bestIdx), highlighted: false });
     }
     segments.push({
-      text: source.slice(matchIndex, matchIndex + keyword.length),
+      text: source.slice(bestIdx, bestIdx + bestLen),
       highlighted: true,
     });
-    cursor = matchIndex + keyword.length;
+    cursor = bestIdx + bestLen;
+  }
+
+  if (!anyDirectHit && isPinyinCandidateQuery(keyword)) {
+    const pyHit = matchTextWithPinyin(source, keyword);
+    if (pyHit.matched && pyHit.indices.length > 0) {
+      return buildHighlightSegmentsFromIndices(source, pyHit.indices);
+    }
   }
 
   return segments;

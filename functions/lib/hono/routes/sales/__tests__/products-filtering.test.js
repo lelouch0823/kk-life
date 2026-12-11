@@ -269,7 +269,7 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
       limit: 12,
       filters: {
         brands: ['ASTIER DE VILLATTE'],
-        categories: ['平盘与甜品盘', '香氛蜡烛与补充装', '香水与香氛试用装', '本地开发演示商品'],
+        categories: ['平盘', '香氛蜡烛', '香水与香氛试用装', '本地开发演示商品'],
         series: ['Adélaïde'],
       },
     });
@@ -288,19 +288,19 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
     );
 
     const body = await res.json();
-    expect(body.filters.categories).toEqual(['平盘与甜品盘', '香氛蜡烛与补充装']);
+    expect(body.filters.categories).toEqual(['平盘', '香氛蜡烛']);
     expect(body.filters.categoryGroups).toEqual([
       {
         id: 'cat_tableware',
-        name: '餐瓷与餐桌器皿',
+        name: '餐桌器皿',
         sortOrder: 10,
-        children: [{ id: 'cat_tw_flat_plates', name: '平盘与甜品盘', sortOrder: 110 }],
+        children: [{ id: 'cat_tw_flat_plate', name: '平盘', sortOrder: 110 }],
       },
       {
         id: 'cat_fragrance',
-        name: '家居香氛与香器',
+        name: '家居香氛',
         sortOrder: 30,
-        children: [{ id: 'cat_fr_candles', name: '香氛蜡烛与补充装', sortOrder: 310 }],
+        children: [{ id: 'cat_fr_candle', name: '香氛蜡烛', sortOrder: 310 }],
       },
     ]);
 
@@ -360,18 +360,18 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
         category_id TEXT NOT NULL,
         PRIMARY KEY (product_id, category_id)
       );
-      INSERT INTO categories VALUES ('cat_tableware', '餐瓷与餐桌器皿', NULL, 10, 1);
-      INSERT INTO categories VALUES ('cat_tw_flat_plates', '平盘与甜品盘', 'cat_tableware', 110, 1);
-      INSERT INTO categories VALUES ('cat_tw_platters', '托盘与大号服务盘', 'cat_tableware', 130, 1);
-      INSERT INTO categories VALUES ('cat_homedecor', '花器与家居陈设', NULL, 20, 1);
-      INSERT INTO categories VALUES ('cat_hd_kintsugi', '金缮艺术孤品', 'cat_homedecor', 250, 1);
+      INSERT INTO categories VALUES ('cat_tableware', '餐桌器皿', NULL, 10, 1);
+      INSERT INTO categories VALUES ('cat_tw_flat_plate', '平盘', 'cat_tableware', 110, 1);
+      INSERT INTO categories VALUES ('cat_tw_tray', '托盘', 'cat_tableware', 130, 1);
+      INSERT INTO categories VALUES ('cat_homedecor', '家居陈设', NULL, 20, 1);
+      INSERT INTO categories VALUES ('cat_hd_kintsugi', '金缮孤品', 'cat_homedecor', 310, 1);
 
-      INSERT INTO products (id, name, category, created_at, updated_at) VALUES ('p1', '盘1', '平盘与甜品盘', 1, 1);
-      INSERT INTO products (id, name, category, created_at, updated_at) VALUES ('p2', '金缮盘', '金缮艺术孤品', 1, 1);
+      INSERT INTO products (id, name, category, created_at, updated_at) VALUES ('p1', '盘1', '平盘', 1, 1);
+      INSERT INTO products (id, name, category, created_at, updated_at) VALUES ('p2', '金缮盘', '金缮孤品', 1, 1);
       INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES ('p1', 1, 2), ('p2', 1, 1);
-      -- p1 同时挂两个餐瓷子类（验证同大类去重 count=2 而非 3）；p2 主挂金缮，双挂平盘
-      INSERT INTO product_categories VALUES ('p1', 'cat_tw_flat_plates'), ('p1', 'cat_tw_platters');
-      INSERT INTO product_categories VALUES ('p2', 'cat_hd_kintsugi'), ('p2', 'cat_tw_flat_plates');
+      -- p1 同时挂两个餐桌器皿子类（验证同大类去重 count=2 而非 3）；p2 主挂金缮，双挂平盘
+      INSERT INTO product_categories VALUES ('p1', 'cat_tw_flat_plate'), ('p1', 'cat_tw_tray');
+      INSERT INTO product_categories VALUES ('p2', 'cat_hd_kintsugi'), ('p2', 'cat_tw_flat_plate');
     `);
 
     const executedSqls = [];
@@ -413,20 +413,20 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
     expect(body.filters.categoryGroups).toEqual([
       {
         id: 'cat_tableware',
-        name: '餐瓷与餐桌器皿',
+        name: '餐桌器皿',
         sortOrder: 10,
         count: 2,
         children: [
-          { id: 'cat_tw_flat_plates', name: '平盘与甜品盘', sortOrder: 110, count: 2 },
-          { id: 'cat_tw_platters', name: '托盘与大号服务盘', sortOrder: 130, count: 1 },
+          { id: 'cat_tw_flat_plate', name: '平盘', sortOrder: 110, count: 2 },
+          { id: 'cat_tw_tray', name: '托盘', sortOrder: 130, count: 1 },
         ],
       },
       {
         id: 'cat_homedecor',
-        name: '花器与家居陈设',
+        name: '家居陈设',
         sortOrder: 20,
         count: 1,
-        children: [{ id: 'cat_hd_kintsugi', name: '金缮艺术孤品', sortOrder: 250, count: 1 }],
+        children: [{ id: 'cat_hd_kintsugi', name: '金缮孤品', sortOrder: 310, count: 1 }],
       },
     ]);
     sqlite.close();
@@ -436,8 +436,8 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
     const { matchSellableCategoryNamesByKeyword } = await import(
       '../../../../../../shared/utils/category-taxonomy.js'
     );
-    expect(matchSellableCategoryNamesByKeyword('餐瓷')).toContain('深盘与汤盘');
-    expect(matchSellableCategoryNamesByKeyword('汤盘')).toEqual(['深盘与汤盘']);
+    expect(matchSellableCategoryNamesByKeyword('餐桌')).toContain('汤盘');
+    expect(matchSellableCategoryNamesByKeyword('汤盘')).toEqual(['汤盘']);
     expect(matchSellableCategoryNamesByKeyword('盘')).toEqual([]);
 
     mocks.productSearch.mockResolvedValueOnce({
@@ -447,7 +447,7 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
       limit: 1,
       filters: {
         brands: ['ASTIER DE VILLATTE'],
-        categories: ['深盘与汤盘'],
+        categories: ['汤盘'],
         series: ['JOHN DERIAN'],
       },
     });
@@ -455,7 +455,7 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
     const db = createMockDb();
     const app = createProductsApp();
     const res = await app.request(
-      'http://localhost/api/sales/products?facetsOnly=1&category=%E6%B7%B1%E7%9B%98%E4%B8%8E%E6%B1%A4%E7%9B%98&stockState=in_stock',
+      `http://localhost/api/sales/products?facetsOnly=1&category=${encodeURIComponent('汤盘')}&stockState=in_stock`,
       {},
       { DB: db }
     );
@@ -465,7 +465,7 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
       expect.objectContaining({
         page: 1,
         limit: 1,
-        category: '深盘与汤盘',
+        category: '汤盘',
         hasStock: 'in_stock',
       }),
       { includeFilters: true, skipItems: true }
@@ -477,7 +477,7 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
     expect(body.filters.categoryGroups).toEqual([
       expect.objectContaining({
         id: 'cat_tableware',
-        name: '餐瓷与餐桌器皿',
+        name: '餐桌器皿',
       }),
     ]);
   });

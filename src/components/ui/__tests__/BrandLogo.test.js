@@ -45,4 +45,20 @@ describe('BrandLogo', () => {
     expect(svg.attributes('role')).toBe('img');
     expect(svg.attributes('aria-label')).toBe('B1OCK Index 品牌标志');
   });
+
+  it('renders custom 1:1 B1OCK geometric SVG wordmark variant with currentColor fill and auto sizing', () => {
+    const wrapper = mount(BrandLogo, {
+      props: { variant: 'wordmark', size: 'auto', decorative: false, label: 'B1OCK' },
+    });
+    const svg = wrapper.find('svg');
+
+    expect(svg.exists()).toBe(true);
+    expect(svg.classes()).toContain('brand-logo--wordmark');
+    expect(svg.classes()).toContain('w-auto');
+    expect(svg.attributes('viewBox')).toBe('0 0 792 236');
+    expect(svg.attributes('role')).toBe('img');
+    expect(svg.attributes('aria-label')).toBe('B1OCK');
+    expect(wrapper.find('g.brand-logo__wordmark').exists()).toBe(true);
+    expect(wrapper.findAll('g.brand-logo__wordmark path')).toHaveLength(5);
+  });
 });

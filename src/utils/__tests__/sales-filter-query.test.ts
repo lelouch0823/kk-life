@@ -104,13 +104,13 @@ describe('sales-filter-query utils', () => {
 
     // 跨大类多选时应返回 null（不展开单个大类的子条）
     expect(
-      resolveActiveMajorCategoryGroup(['深盘与汤盘', '香氛蜡烛与补充装'], fullSellableGroups)
+      resolveActiveMajorCategoryGroup(['汤盘', '香氛蜡烛'], fullSellableGroups)
     ).toBeNull();
 
     // 跨大类意图直达应保留另一大类的已选条件
     expect(
-      applyCategoryIntentSelection(['餐瓷与餐桌器皿'], '香氛蜡烛与补充装', fullSellableGroups)
-    ).toEqual(['餐瓷与餐桌器皿', '香氛蜡烛与补充装']);
+      applyCategoryIntentSelection(['餐桌器皿'], '香氛蜡烛', fullSellableGroups)
+    ).toEqual(['餐桌器皿', '香氛蜡烛']);
   });
 
   it('filters out ALL non-sellable groups (boutique VM + dev seed), detects hybrid unmapped flat categories, and builds search intent suggestions', () => {
@@ -125,24 +125,24 @@ describe('sales-filter-query utils', () => {
     expect(safeGroups.map((g) => g.id)).not.toContain('cat_dev_seed');
 
     const unmapped = getUnmappedFlatCategories(
-      ['深盘与汤盘', '限定联名', '香水与香氛试用装', '本地开发演示商品'],
+      ['汤盘', '限定联名', '香水与香氛试用装', '本地开发演示商品'],
       fullSellableGroups
     );
     expect(unmapped).toEqual(['限定联名']);
 
     const options = {
       brands: ['ASTIER DE VILLATTE', 'TRUDON'],
-      categories: ['平盘与甜品盘', '深盘与汤盘', '限定联名', '香水与香氛试用装'],
+      categories: ['平盘', '汤盘', '限定联名', '香水与香氛试用装'],
       categoryGroups: fullSellableGroups,
       series: [],
     };
 
     const hits = buildSearchFilterIntentSuggestions('盘', options, {
-      categories: ['平盘与甜品盘'],
+      categories: ['平盘'],
       brands: [],
     });
-    expect(hits.some((h) => h.value === '深盘与汤盘')).toBe(true);
-    expect(hits.some((h) => h.value === '平盘与甜品盘')).toBe(false);
+    expect(hits.some((h) => h.value === '汤盘')).toBe(true);
+    expect(hits.some((h) => h.value === '平盘')).toBe(false);
 
     // 混合自定义品类也可被意图胶囊命中，且非卖品绝不命中
     expect(buildSearchFilterIntentSuggestions('限定', options, {})).toEqual([
@@ -153,5 +153,39 @@ describe('sales-filter-query utils', () => {
     expect(buildSearchFilterIntentSuggestions('trudon', options, {})).toEqual([
       expect.objectContaining({ kind: 'brand', value: 'TRUDON' }),
     ]);
+
+    // 拼音意图直达：输入 tp / zhb 同样命中单一原子中文品类
+    expect(
+      buildSearchFilterIntentSuggestions('tp', options, {}).some((h) => h.value === '汤盘')
+    ).toBe(true);
+    expect(
+      buildSearchFilterIntentSuggestions('zhb', options, {}).some((h) => h.value === '指环杯')
+    ).toBe(true);
+  });
+
+  it('round-trips minPrice, maxPrice, and sortOrder cleanly and auto-normalizes reversed price bounds', () => {
+    const query = buildSalesFilterRouteQuery('mg', {
+      stockState: 'in_stock',
+      sortBy: 'price',
+      sortOrder: 'asc',
+      minPrice: 1500,
+      maxPrice: 500,
+    });
+    expect(query).toEqual({
+      q: 'mg',
+      stockState: 'in_stock',
+      sortBy: 'price',
+      sortOrder: 'asc',
+      minPrice: '500',
+      maxPrice: '1500',
+    });
+
+    const parsed = parseSalesFilterRouteQuery(query);
+    expect(parsed.keyword).toBe('mg');
+    expect(parsed.filters.sortBy).toBe('price');
+    expect(parsed.filters.sortOrder).toBe('asc');
+    expect(parsed.filters.minPrice).toBe(500);
+    expect(parsed.filters.maxPrice).toBe(1500);
+    expect(areSalesRouteQueriesEqual(query, query)).toBe(true);
   });
 });

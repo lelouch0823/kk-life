@@ -507,17 +507,6 @@ html[data-sales-transition='tab']::view-transition-new(root) {
  * compose cleanly without unlayered specificity conflicts.
  * ============================================================================ */
 
-@keyframes sales-editorial-rise {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @keyframes sales-num-pop {
   0% {
     transform: scale(0.88);
@@ -732,21 +721,47 @@ html[data-sales-transition='tab']::view-transition-new(root) {
       scale: 0.96;
     }
 
-    /* Staggered entry: tightened cap (5 items * 30ms) & suppressed during active View Transitions
-       so <keep-alive> re-insertion never freezes snapshots at opacity: 0 */
+    /* Staggered entry via @starting-style transitions (NOT @keyframes):
+       Suppressing with transition: none during View Transitions or <keep-alive> restoration
+       NEVER replays from opacity: 0 when data-sales-transition is removed after transition.finished! */
     .sales-stagger-item {
-      animation: sales-editorial-rise 320ms var(--sales-ease-editorial) both;
-      animation-delay: calc(min(var(--sales-stagger-idx, 0), 5) * 30ms);
+      opacity: 1;
+      translate: 0 0;
+      transition:
+        opacity 260ms var(--sales-ease-editorial) calc(min(var(--sales-stagger-idx, 0), 5) * 28ms),
+        translate 280ms var(--sales-ease-editorial) calc(min(var(--sales-stagger-idx, 0), 5) * 28ms);
+    }
+
+    .sales-card-surface.sales-stagger-item {
+      transition:
+        transform var(--sales-dur-base) var(--sales-ease-editorial),
+        scale var(--sales-dur-micro) var(--sales-ease-spring-subtle),
+        border-color var(--sales-dur-micro) ease,
+        box-shadow var(--sales-dur-base) var(--sales-ease-editorial),
+        opacity 260ms var(--sales-ease-editorial) calc(min(var(--sales-stagger-idx, 0), 5) * 28ms),
+        translate 280ms var(--sales-ease-editorial) calc(min(var(--sales-stagger-idx, 0), 5) * 28ms);
     }
 
     .sales-detail-stagger {
-      animation: sales-editorial-rise 340ms var(--sales-ease-editorial) both;
-      animation-delay: calc(var(--sales-detail-step, 0) * 40ms + 24ms);
+      opacity: 1;
+      translate: 0 0;
+      transition:
+        opacity 280ms var(--sales-ease-editorial) calc(var(--sales-detail-step, 0) * 36ms + 16ms),
+        translate 300ms var(--sales-ease-editorial) calc(var(--sales-detail-step, 0) * 36ms + 16ms);
+    }
+
+    @starting-style {
+      .sales-stagger-item,
+      .sales-detail-stagger {
+        opacity: 0;
+        translate: 0 10px;
+      }
     }
 
     html[data-sales-transition] .sales-stagger-item,
-    html[data-sales-transition] .sales-detail-stagger {
-      animation: none;
+    html[data-sales-transition] .sales-detail-stagger,
+    [data-sales-keepalive-restored='true'] .sales-stagger-item {
+      transition: none !important;
     }
 
     .sales-enter-rise {

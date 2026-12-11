@@ -175,6 +175,15 @@ const router = createRouter({
     history: createWebHistory(),
     routes,
     scrollBehavior(to, from, savedPosition) {
+        // 销售端共享元素转场由 useSalesTransition 在新快照捕获前同步对齐滚动位，
+        // 避免 Vue Router 异步补滚覆盖快照后引发页面跳动闪烁
+        if (typeof document !== 'undefined') {
+            const activeSalesTransition =
+                document.documentElement?.getAttribute('data-sales-transition');
+            if (activeSalesTransition === 'hero-forward' || activeSalesTransition === 'hero-back') {
+                return false;
+            }
+        }
         if (savedPosition) {
             return savedPosition;
         } else {
@@ -188,7 +197,12 @@ nprogress.configure({ showSpinner: false });
 
 // 路由守卫
 router.beforeEach(async (to, from, next) => {
-    nprogress.start();
+    const isSalesViewTransition =
+        typeof document !== 'undefined' &&
+        document.documentElement?.hasAttribute('data-sales-transition');
+    if (!isSalesViewTransition) {
+        nprogress.start();
+    }
 
     // 设置页面标题
     const { t } = useI18n();

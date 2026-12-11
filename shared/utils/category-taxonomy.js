@@ -1,85 +1,120 @@
 /**
- * 权威商品二级分类树拓扑与辅助展开纯逻辑工具（7+1 一级大类 -> 34+1 二级细类）。
+ * 权威商品二级分类树拓扑与辅助展开纯逻辑工具（6+2 一级大类 -> 65+5 单一原子二级品类）。
  * 保持纯逻辑零运行时依赖，供前后端/仓储层共享分类展开、专柜物料隔离与分组筛选组装。
  */
 
 export const AUTHORITATIVE_CATEGORY_TREE = Object.freeze([
   {
     id: 'cat_tableware',
-    name: '餐瓷与餐桌器皿',
+    name: '餐桌器皿',
     sortOrder: 10,
     sellable: true,
     children: [
-      { id: 'cat_tw_flat_plates', name: '平盘与甜品盘', sortOrder: 110 },
-      { id: 'cat_tw_deep_plates', name: '深盘与汤盘', sortOrder: 120 },
-      { id: 'cat_tw_platters', name: '托盘与大号服务盘', sortOrder: 130 },
-      { id: 'cat_tw_stands', name: '高足盘与蛋糕架', sortOrder: 140 },
-      { id: 'cat_tw_bowls', name: '碗与沙拉碗', sortOrder: 150 },
-      { id: 'cat_tw_saucers', name: '杯碟与小碟', sortOrder: 160 },
-      { id: 'cat_tw_cups', name: '咖啡杯与茶杯', sortOrder: 170 },
+      { id: 'cat_tw_dinner_plate', name: '餐盘', sortOrder: 105 },
+      { id: 'cat_tw_flat_plate', name: '平盘', sortOrder: 110 },
+      { id: 'cat_tw_dessert_plate', name: '甜品盘', sortOrder: 115 },
+      { id: 'cat_tw_soup_plate', name: '汤盘', sortOrder: 120 },
+      { id: 'cat_tw_deep_plate', name: '深盘', sortOrder: 125 },
+      { id: 'cat_tw_tray', name: '托盘', sortOrder: 130 },
+      { id: 'cat_tw_serving_platter', name: '服务盘', sortOrder: 135 },
+      { id: 'cat_tw_cutting_board', name: '砧板', sortOrder: 138 },
+      { id: 'cat_tw_footed_plate', name: '高足盘', sortOrder: 140 },
+      { id: 'cat_tw_cake_stand', name: '蛋糕架', sortOrder: 145 },
+      { id: 'cat_tw_bowl', name: '餐碗', sortOrder: 150 },
+      { id: 'cat_tw_salad_bowl', name: '沙拉碗', sortOrder: 155 },
+      { id: 'cat_tw_small_dish', name: '小碟', sortOrder: 160 },
+      { id: 'cat_tw_saucer', name: '杯碟', sortOrder: 165 },
+      { id: 'cat_tw_tea_cup', name: '茶杯', sortOrder: 170 },
+      { id: 'cat_tw_coffee_cup', name: '咖啡杯', sortOrder: 172 },
+      { id: 'cat_tw_espresso_cup', name: '意式浓缩杯', sortOrder: 174 },
+      { id: 'cat_tw_chocolate_cup', name: '巧克力杯', sortOrder: 176 },
       { id: 'cat_tw_mugs', name: '马克杯', sortOrder: 180 },
-      { id: 'cat_tw_tumblers_stemware', name: '水杯与高脚酒杯', sortOrder: 190 },
-      { id: 'cat_tw_pots_pitchers', name: '茶壶、咖啡壶与水壶', sortOrder: 200 },
-      { id: 'cat_tw_tureens_acc', name: '汤盅、酱汁船与餐桌配件', sortOrder: 210 },
-      { id: 'cat_tw_cutlery', name: '刀叉勺与金属餐具', sortOrder: 220 },
+      { id: 'cat_tw_ring_cup', name: '指环杯', sortOrder: 185 },
+      { id: 'cat_tw_water_glass', name: '水杯', sortOrder: 190 },
+      { id: 'cat_tw_wine_glass', name: '高脚酒杯', sortOrder: 195 },
+      { id: 'cat_tw_pitcher', name: '水壶', sortOrder: 200 },
+      { id: 'cat_tw_teapot', name: '茶壶', sortOrder: 205 },
+      { id: 'cat_tw_coffee_pot', name: '咖啡壶', sortOrder: 208 },
+      { id: 'cat_tw_tureen', name: '汤盅', sortOrder: 210 },
+      { id: 'cat_tw_sauce_boat', name: '酱汁船', sortOrder: 215 },
+      { id: 'cat_tw_sugar_bowl', name: '糖罐', sortOrder: 220 },
+      { id: 'cat_tw_egg_cup', name: '蛋杯', sortOrder: 225 },
+      { id: 'cat_tw_chopstick_rest', name: '筷架', sortOrder: 230 },
+      { id: 'cat_tw_table_acc', name: '餐桌配件', sortOrder: 235 },
+      { id: 'cat_tw_cutlery', name: '刀叉勺', sortOrder: 290 },
     ],
   },
   {
     id: 'cat_homedecor',
-    name: '花器与家居陈设',
+    name: '家居陈设',
     sortOrder: 20,
     sellable: true,
     children: [
-      { id: 'cat_hd_vases', name: '花瓶与花器', sortOrder: 210 },
-      { id: 'cat_hd_lighting', name: '烛台与灯具照明', sortOrder: 220 },
-      { id: 'cat_hd_boxes', name: '储物盒、盖罐与烟灰缸', sortOrder: 230 },
-      { id: 'cat_hd_sculptures', name: '雕塑摆件、壁饰与家具', sortOrder: 240 },
-      { id: 'cat_hd_kintsugi', name: '金缮艺术孤品', sortOrder: 250 },
+      { id: 'cat_hd_vase', name: '花瓶', sortOrder: 210 },
+      { id: 'cat_hd_planter', name: '花盆', sortOrder: 215 },
+      { id: 'cat_hd_lamp', name: '灯具', sortOrder: 220 },
+      { id: 'cat_hd_candleholder', name: '烛台', sortOrder: 225 },
+      { id: 'cat_hd_lampshade', name: '灯罩', sortOrder: 230 },
+      { id: 'cat_hd_storage_box', name: '储物盒', sortOrder: 235 },
+      { id: 'cat_hd_jar', name: '盖罐', sortOrder: 240 },
+      { id: 'cat_hd_ashtray', name: '烟灰缸', sortOrder: 245 },
+      { id: 'cat_hd_sculpture', name: '雕塑摆件', sortOrder: 250 },
+      { id: 'cat_hd_wall_decor', name: '壁饰浮雕', sortOrder: 255 },
+      { id: 'cat_hd_furniture', name: '家居家具', sortOrder: 260 },
+      { id: 'cat_hd_kintsugi', name: '金缮孤品', sortOrder: 310 },
     ],
   },
   {
     id: 'cat_fragrance',
-    name: '家居香氛与香器',
+    name: '家居香氛',
     sortOrder: 30,
     sellable: true,
     children: [
-      { id: 'cat_fr_candles', name: '香氛蜡烛与补充装', sortOrder: 310 },
-      { id: 'cat_fr_incense', name: '世界线香与香氛礼盒', sortOrder: 320 },
-      { id: 'cat_fr_holders_acc', name: '香插、香炉与蜡烛配件', sortOrder: 330 },
+      { id: 'cat_fr_candle', name: '香氛蜡烛', sortOrder: 310 },
+      { id: 'cat_fr_candle_refill', name: '蜡烛补充装', sortOrder: 315 },
+      { id: 'cat_fr_world_incense', name: '世界线香', sortOrder: 320 },
+      { id: 'cat_fr_gift_set', name: '香氛礼盒', sortOrder: 325 },
+      { id: 'cat_fr_incense_holder', name: '线香插', sortOrder: 330 },
+      { id: 'cat_fr_censer', name: '香炉', sortOrder: 335 },
+      { id: 'cat_fr_candle_acc', name: '蜡烛配件', sortOrder: 340 },
     ],
   },
   {
     id: 'cat_perfume_care',
-    name: '香水与个人洗护',
+    name: '香水洗护',
     sortOrder: 40,
     sellable: true,
     children: [
-      { id: 'cat_pc_perfume', name: '香水与古龙水', sortOrder: 410 },
-      { id: 'cat_pc_body_bath', name: '手部身体洗护与皂碟', sortOrder: 420 },
-      { id: 'cat_pc_home_clean', name: '家居香氛清洁', sortOrder: 430 },
+      { id: 'cat_pc_eau_de_parfum', name: '香水', sortOrder: 410 },
+      { id: 'cat_pc_cologne', name: '古龙水', sortOrder: 415 },
+      { id: 'cat_pc_body_care', name: '身体洗护', sortOrder: 420 },
+      { id: 'cat_pc_soap_dish', name: '皂碟', sortOrder: 425 },
+      { id: 'cat_pc_home_clean', name: '家居清洁', sortOrder: 450 },
     ],
   },
   {
     id: 'cat_stationery',
-    name: '文具与艺术出版',
+    name: '文具出版',
     sortOrder: 50,
     sellable: true,
     children: [
-      { id: 'cat_st_notebooks', name: '笔记本与便签纸品', sortOrder: 510 },
-      { id: 'cat_st_cards', name: '艺术贺卡与明信片', sortOrder: 520 },
-      { id: 'cat_st_writing', name: '书写工具与桌面文具', sortOrder: 530 },
-      { id: 'cat_st_books', name: '艺术画册与品牌书刊', sortOrder: 540 },
+      { id: 'cat_st_notebook', name: '笔记本', sortOrder: 510 },
+      { id: 'cat_st_card', name: '艺术贺卡', sortOrder: 520 },
+      { id: 'cat_st_writing', name: '书写笔', sortOrder: 530 },
+      { id: 'cat_st_eraser', name: '香氛橡皮', sortOrder: 535 },
+      { id: 'cat_st_book', name: '艺术画册', sortOrder: 540 },
     ],
   },
   {
     id: 'cat_accessories',
-    name: '配饰与织物包袋',
+    name: '配饰织物',
     sortOrder: 60,
     sellable: true,
     children: [
-      { id: 'cat_ac_jewelry', name: '项链与首饰配饰', sortOrder: 610 },
-      { id: 'cat_ac_bags', name: '托特包与收纳包袋', sortOrder: 620 },
-      { id: 'cat_ac_textiles', name: '围裙与餐厨织物', sortOrder: 630 },
+      { id: 'cat_ac_necklace', name: '项链', sortOrder: 610 },
+      { id: 'cat_ac_bag', name: '包袋', sortOrder: 620 },
+      { id: 'cat_ac_apron', name: '围裙', sortOrder: 630 },
+      { id: 'cat_ac_tea_towel', name: '茶巾', sortOrder: 635 },
     ],
   },
   {
@@ -102,6 +137,54 @@ export const AUTHORITATIVE_CATEGORY_TREE = Object.freeze([
     children: [{ id: 'cat_dev_local_seed', name: '本地开发演示商品', sortOrder: 910 }],
   },
 ]);
+
+/**
+ * 兼容 0112 迁移前的旧大类/复合分类书签 URL 或未迁移远端库查询的别名展开表
+ */
+export const LEGACY_CATEGORY_ALIASES = Object.freeze({
+  餐瓷与餐桌器皿: ['cat_tableware'],
+  花器与家居陈设: ['cat_homedecor'],
+  家居香氛与香器: ['cat_fragrance'],
+  香水与个人洗护: ['cat_perfume_care'],
+  文具与艺术出版: ['cat_stationery'],
+  配饰与织物包袋: ['cat_accessories'],
+  平盘与甜品盘: ['cat_tw_dinner_plate', 'cat_tw_flat_plate', 'cat_tw_dessert_plate'],
+  深盘与汤盘: ['cat_tw_soup_plate', 'cat_tw_deep_plate'],
+  托盘与大号服务盘: ['cat_tw_tray', 'cat_tw_serving_platter', 'cat_tw_cutting_board'],
+  高足盘与蛋糕架: ['cat_tw_footed_plate', 'cat_tw_cake_stand'],
+  碗与沙拉碗: ['cat_tw_bowl', 'cat_tw_salad_bowl'],
+  杯碟与小碟: ['cat_tw_small_dish', 'cat_tw_saucer'],
+  咖啡杯与茶杯: ['cat_tw_tea_cup', 'cat_tw_coffee_cup', 'cat_tw_espresso_cup', 'cat_tw_chocolate_cup'],
+  水杯与高脚酒杯: ['cat_tw_water_glass', 'cat_tw_wine_glass'],
+  '茶壶、咖啡壶与水壶': ['cat_tw_pitcher', 'cat_tw_teapot', 'cat_tw_coffee_pot'],
+  '汤盅、酱汁船与餐桌配件': [
+    'cat_tw_tureen',
+    'cat_tw_sauce_boat',
+    'cat_tw_sugar_bowl',
+    'cat_tw_egg_cup',
+    'cat_tw_chopstick_rest',
+    'cat_tw_table_acc',
+  ],
+  刀叉勺与金属餐具: ['cat_tw_cutlery'],
+  花瓶与花器: ['cat_hd_vase', 'cat_hd_planter'],
+  烛台与灯具照明: ['cat_hd_lamp', 'cat_hd_candleholder', 'cat_hd_lampshade'],
+  '储物盒、盖罐与烟灰缸': ['cat_hd_storage_box', 'cat_hd_jar', 'cat_hd_ashtray'],
+  '雕塑摆件、壁饰与家具': ['cat_hd_sculpture', 'cat_hd_wall_decor', 'cat_hd_furniture'],
+  金缮艺术孤品: ['cat_hd_kintsugi'],
+  香氛蜡烛与补充装: ['cat_fr_candle', 'cat_fr_candle_refill'],
+  世界线香与香氛礼盒: ['cat_fr_world_incense', 'cat_fr_gift_set'],
+  '香插、香炉与蜡烛配件': ['cat_fr_incense_holder', 'cat_fr_censer', 'cat_fr_candle_acc'],
+  香水与古龙水: ['cat_pc_eau_de_parfum', 'cat_pc_cologne'],
+  手部身体洗护与皂碟: ['cat_pc_body_care', 'cat_pc_soap_dish'],
+  家居香氛清洁: ['cat_pc_home_clean'],
+  笔记本与便签纸品: ['cat_st_notebook'],
+  艺术贺卡与明信片: ['cat_st_card'],
+  书写工具与桌面文具: ['cat_st_writing', 'cat_st_eraser'],
+  艺术画册与品牌书刊: ['cat_st_book'],
+  项链与首饰配饰: ['cat_ac_necklace'],
+  托特包与收纳包袋: ['cat_ac_bag'],
+  围裙与餐厨织物: ['cat_ac_apron', 'cat_ac_tea_towel'],
+});
 
 export const SELLABLE_CATEGORY_TREE = Object.freeze(
   AUTHORITATIVE_CATEGORY_TREE.filter((group) => group.sellable)
@@ -128,7 +211,8 @@ export function isNonSellableBoutiqueCategory(categoryOrId) {
 }
 
 /**
- * 基于静态权威分类树展开输入的分类名或分类 ID（一级大类自动展开为自身 + 全部子细类的 names 与 ids）。
+ * 基于静态权威分类树展开输入的分类名或分类 ID（一级大类自动展开为自身 + 全部子细类的 names 与 ids；
+ * 同步向后兼容 0112 迁移前的旧复合分类名书签展开）。
  *
  * @param {string[]} rawTokens
  * @returns {{ names: string[], ids: string[], recognized: boolean }}
@@ -138,10 +222,22 @@ export function expandStaticCategoryTokens(rawTokens = []) {
   const ids = new Set();
   let recognized = false;
 
+  const expandedInputs = [];
   for (const raw of rawTokens) {
     const token = String(raw ?? '').trim();
     if (!token) continue;
+    expandedInputs.push(token);
+    const aliasTargets = LEGACY_CATEGORY_ALIASES[token];
+    if (Array.isArray(aliasTargets)) {
+      recognized = true;
+      names.add(token);
+      for (const target of aliasTargets) {
+        expandedInputs.push(target);
+      }
+    }
+  }
 
+  for (const token of expandedInputs) {
     let matched = false;
     for (const group of AUTHORITATIVE_CATEGORY_TREE) {
       if (token === group.id || token === group.name) {
@@ -178,7 +274,7 @@ export function expandStaticCategoryTokens(rawTokens = []) {
 }
 
 /**
- * 根据搜索关键词模糊匹配在售一级大类或二级细类，返回命中的细类/大类名称与 ID 列表（供搜索关键词展开品类与 product_categories 关联匹配）。
+ * 根据搜索关键词模糊匹配在售一级大类或原子二级品类，返回命中的细类/大类名称与 ID 列表（供搜索关键词展开品类与 product_categories 关联匹配）。
  * 仅在关键词长度 >= 2 时启用，避免单字过宽匹配噪音。
  *
  * @param {string} rawKeyword
@@ -210,7 +306,7 @@ export function matchSellableCategoriesByKeyword(rawKeyword = '') {
 }
 
 /**
- * 根据搜索关键词模糊匹配在售一级大类或二级细类，返回命中的细类/大类名称列表。
+ * 根据搜索关键词模糊匹配在售一级大类或原子二级品类，返回命中的细类/大类名称列表。
  *
  * @param {string} rawKeyword
  * @returns {string[]}

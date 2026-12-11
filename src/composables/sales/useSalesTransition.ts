@@ -295,6 +295,10 @@ export function navigateToProductDetail(
   return runSalesViewTransition(
     async () => {
       await router.push(target);
+      await nextTick();
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      }
     },
     {
       type: 'hero-forward',
@@ -335,9 +339,10 @@ export function navigateBackFromProductDetail(
         await router.push(preferredPath);
       }
       await nextTick();
-      if (typeof window !== 'undefined' && restoreY !== null && window.scrollY === 0 && restoreY > 0) {
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function' && restoreY !== null) {
         window.scrollTo({ top: restoreY, behavior: 'instant' as ScrollBehavior });
       }
+      await nextTick();
     },
     {
       type: 'hero-back',

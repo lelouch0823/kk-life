@@ -110,58 +110,53 @@ export class SearchRepository {
         ? [buildContainsPattern(normToken), buildContainsPattern(normToken)]
         : [];
 
+    const pattern = buildContainsPattern(query);
     if (hasFts) {
       const sanitized = sanitizeFts5Query(query);
       if (sanitized) {
-        if (!upstreamOrClause) {
-          const { results } = await this.db
-            .prepare(
-              `
-                    SELECT p.id, p.name, p.spu, p.created_at,
-                           'product' AS result_type
-                    FROM products p
-                    JOIN products_fts ON p.rowid = products_fts.rowid
-                    WHERE products_fts MATCH ?
-                    ORDER BY rank
-                    LIMIT ?
-                `
-            )
-            .bind(`"${sanitized}"*`, limit)
-            .all();
-          return results;
-        }
+        // FTS5 unicode61 对中文仅支持前缀词元匹配，联合 LIKE 确保非前缀中文子串（如搜「迷宫」命中「小号迷宫」）与品牌/系列不漏召回
         const { results } = await this.db
           .prepare(
             `
                     SELECT p.id, p.name, p.spu, p.created_at,
                            'product' AS result_type
                     FROM products p
-                    WHERE p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)
+                    WHERE (
+                      p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)
+                      OR p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                      OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                      OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                      OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
                       ${upstreamOrClause}
+                    )
                     ORDER BY p.created_at DESC
                     LIMIT ?
                 `
           )
-          .bind(`"${sanitized}"*`, ...upstreamParams, limit)
+          .bind(`"${sanitized}"*`, pattern, pattern, pattern, pattern, ...upstreamParams, limit)
           .all();
         return results;
       }
     }
 
     // 降级为 LIKE
-    const pattern = buildContainsPattern(query);
     const { results } = await this.db
       .prepare(
         `
             SELECT p.id, p.name, p.spu, p.created_at,
                    'product' AS result_type
             FROM products p
-            WHERE (p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE})${upstreamOrClause}
+            WHERE (
+              p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
+              OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
+              OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
+              OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            )${upstreamOrClause}
             ORDER BY p.created_at DESC
             LIMIT ?
         `
       )
-      .bind(pattern, pattern, ...upstreamParams, limit)
+      .bind(pattern, pattern, pattern, pattern, ...upstreamParams, limit)
       .all();
     return results;
   }

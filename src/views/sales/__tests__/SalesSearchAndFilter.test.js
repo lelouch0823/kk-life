@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   routerReplace: vi.fn().mockResolvedValue(undefined),
   loadSalesProducts: vi.fn(),
+  fetchSalesSearchSuggestions: vi.fn(),
 }));
 
 const mockRoute = reactive({
@@ -57,6 +58,7 @@ vi.mock('@/composables/useSalesProducts', () => ({
     meta: metaRef,
     filterOptions: filterOptionsRef,
     loadSalesProducts: mocks.loadSalesProducts,
+    fetchSalesSearchSuggestions: mocks.fetchSalesSearchSuggestions,
   }),
 }));
 
@@ -82,6 +84,31 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     errorRef.value = '';
     metaRef.value = { total: 1, page: 1, limit: 12, totalPages: 1 };
     mocks.loadSalesProducts.mockResolvedValue({ ok: true, items: productsRef.value });
+    mocks.fetchSalesSearchSuggestions.mockResolvedValue({
+      ok: true,
+      mode: 'discovery',
+      query: '',
+      totalMatched: 0,
+      suggestions: [],
+      discovery: {
+        hotKeywords: [
+          { text: '深盘与汤盘', kind: 'category', count: 95 },
+          { text: '迷宫碟', kind: 'product', id: 'maze-1' },
+          { text: 'ASTIER DE VILLATTE', kind: 'brand' },
+        ],
+        categories: [{ id: 'cat_tableware', name: '餐瓷与餐桌器皿', count: 420, childrenCount: 7 }],
+        featuredProducts: [
+          {
+            id: 'feat-1',
+            name: '大号克劳丁汤盘',
+            price: 1100,
+            currency: 'CNY',
+            primaryImage: 'img-1',
+            availableQuantity: 4,
+          },
+        ],
+      },
+    });
   });
 
   it('preserves keyword and search results when navigating away to ProductDetail under keep-alive', async () => {
@@ -110,7 +137,7 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     expect(wrapper.get('input').element.value).toBe('羊绒');
   });
 
-  it('shows searching placeholder instead of 0 count while loading, supports 4 sort tabs with ArrowRight, and clears recent history', async () => {
+  it('shows searching placeholder while loading, supports sort dropdown (price desc/asc/stock) with keyboard, and toggles grid/row layout', async () => {
     loadingRef.value = true;
     productsRef.value = [];
     metaRef.value = { total: 0, page: 1, limit: 12, totalPages: 1 };
@@ -130,21 +157,101 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     expect(wrapper.get('[data-testid="search-loading-meta"]').text()).toContain('正在检索在售商品');
     expect(wrapper.text()).not.toContain('sales.search.foundCount');
 
-    // 最近搜索区块存在并可一键清空
+    // 打开「综合 ▾」下拉菜单，选择「价格从低到高」
+    const sortTrigger = wrapper.get('[data-testid="search-sort-dropdown-trigger"]');
+    await sortTrigger.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="search-sort-dropdown-menu"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="sort-option-price-asc"]').trigger('click');
+    await flushPromises();
+    expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sortBy: 'price', sortOrder: 'asc' })
+    );
+    expect(wrapper.find('[data-testid="search-sort-dropdown-menu"]').exists()).toBe(false);
+
+    // 切换列表 / 双列网格视图
+    loadingRef.value = false;
+    productsRef.value = [{ id: 'prod-1', name: '迷宫碟', availableQuantity: 3 }];
+    await flushPromises();
+    expect(wrapper.get('[data-testid="search-results-container"]').attributes('data-layout')).toBe('row');
+    await wrapper.get('[data-testid="search-layout-toggle"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="search-results-container"]').attributes('data-layout')).toBe('grid');
+  });
+
+  it('renders Discovery Mode (history, guess-you-want, featured) on empty entry and triggers live Pinyin IME suggestions + real-time search while typing', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem('kk_sales_recent_product_searches', JSON.stringify(['迷宫碟', '汤盘']));
+    mockRoute.query = { focus: '1' };
+    mockRoute.fullPath = '/sales/search?focus=1';
+    productsRef.value = [];
+
+    const wrapper = mount(SalesSearchView, {
+      global: {
+        stubs: {
+          AppIcon: true,
+          AsyncStatePanel: true,
+          SalesProductCard: true,
+          SalesFilterDrawer: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    // 发现态：历史搜索可清空、猜你想搜可隐藏/展开、热选卡片可见
+    expect(wrapper.find('[data-testid="search-discovery-panel"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="search-recent-section"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-testid="search-guess-item"]').length).toBeGreaterThan(0);
+    expect(wrapper.findAll('[data-testid="search-featured-card"]')).toHaveLength(1);
+
+    await wrapper.get('[data-testid="search-toggle-guess-visibility"]').trigger('click');
+    expect(wrapper.find('[data-testid="search-guess-hidden-hint"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="search-toggle-guess-visibility"]').trigger('click');
+
     await wrapper.get('[data-testid="search-clear-recent"]').trigger('click');
     expect(wrapper.find('[data-testid="search-recent-section"]').exists()).toBe(false);
 
-    // 排序 tab 共 4 项（含名称排序），每项热区 >=44x44 并支持方向键切换
-    const tabs = wrapper.findAll('[role="tab"]');
-    expect(tabs).toHaveLength(4);
-    expect(tabs[0].classes()).toContain('!min-h-11');
-    expect(tabs[0].classes()).toContain('!min-w-11');
-    await tabs[0].trigger('keydown', { key: 'ArrowRight' });
+    // 模拟输入法 IME 拼音未上屏阶段（compositionstart + compositionupdate "m'g"）实时触发拼音联想 + 实时搜索
+    mocks.fetchSalesSearchSuggestions.mockResolvedValueOnce({
+      ok: true,
+      mode: 'suggest',
+      query: "m'g",
+      totalMatched: 2,
+      suggestions: [
+        {
+          type: 'product',
+          id: 'maze-2',
+          text: '小号迷宫碟',
+          brand: 'ASTIER DE VILLATTE',
+          price: 600,
+          matchKind: 'pinyin',
+          matchIndices: [2, 3],
+        },
+      ],
+    });
+
+    const inputEl = wrapper.get('input');
+    await inputEl.trigger('compositionstart');
+    inputEl.element.value = "m'g";
+    await inputEl.trigger('compositionupdate');
+
+    await vi.advanceTimersByTimeAsync(120);
+    await flushPromises();
+
+    expect(mocks.fetchSalesSearchSuggestions).toHaveBeenLastCalledWith("m'g", { limit: 10 });
+    const liveBox = wrapper.get('[data-testid="search-live-suggestions"]');
+    expect(liveBox.text()).toContain('小号迷宫碟');
+    expect(liveBox.find('mark').text()).toBe('迷宫');
+
+    // 180ms 后同时自动触发实时结果查询
+    await vi.advanceTimersByTimeAsync(100);
     await flushPromises();
     expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith(
-      expect.objectContaining({ sortBy: 'stock' })
+      expect.objectContaining({ search: "m'g" })
     );
+
+    vi.useRealTimers();
   });
 
   it('renders SalesFilterDrawer as bottom-sheet with editorial theme, aria-labelledby, auto-expanded hidden brand, and in-drawer reset', async () => {
@@ -176,7 +283,11 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     expect(dialog.closest('.sales-editorial-theme')).toBeTruthy();
     const labelledBy = dialog.getAttribute('aria-labelledby');
     expect(labelledBy).toBeTruthy();
-    expect(document.getElementById(labelledBy)?.textContent).toContain('多维筛选');
+    expect(document.getElementById(labelledBy)?.textContent).toContain('全部筛选');
+
+    // 左侧垂直维度栏与价格区间输入均可见
+    expect(dialog.querySelector('[data-testid="filter-left-rail"]')).toBeTruthy();
+    expect(dialog.querySelector('[data-testid="filter-price-section"]')).toBeTruthy();
 
     // 第 10 位品牌已被选中，重开抽屉应自动展开品牌列表使其可见
     expect(dialog.textContent).toContain('Brand-10');
@@ -200,6 +311,9 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
         categories: [],
         series: [],
         sortBy: '',
+        sortOrder: '',
+        minPrice: null,
+        maxPrice: null,
       },
     ]);
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([false]);
@@ -318,15 +432,15 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     await flushPromises();
 
     const dialog = document.body.querySelector('[role="dialog"]');
-    // 抽屉内快搜“蜡烛”应自动展开并过滤出香氛分组
+    // 抽屉内支持拼音快搜（输入“lz”应匹配并展开“香氛蜡烛与补充装”）
     const searchInput = dialog.querySelector('[data-testid="filter-drawer-search"] input');
-    searchInput.value = '蜡烛';
+    searchInput.value = 'lz';
     searchInput.dispatchEvent(new Event('input'));
     await flushPromises();
     expect(dialog.textContent).toContain('香氛蜡烛与补充装');
     expect(dialog.textContent).not.toContain('深盘与汤盘');
 
-    // 清空快搜并点选“深盘与汤盘”，触发 180ms 实时计数预估
+    // 清空快搜并点选“深盘与汤盘”与价格预设“¥500–1,500”，触发 180ms 实时计数预估
     searchInput.value = '';
     searchInput.dispatchEvent(new Event('input'));
     await flushPromises();
@@ -335,15 +449,20 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
       b.textContent.includes('深盘与汤盘')
     );
     deepPlateChip.click();
+    const pricePresetBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+      b.textContent.includes('¥500–1,500')
+    );
+    pricePresetBtn.click();
     await flushPromises();
 
-    // 顶部已选摘要条出现
+    // 顶部已选摘要条同时出现品类与价格区间标签
     expect(dialog.querySelector('[data-testid="filter-draft-summary"]')?.textContent).toContain('深盘与汤盘');
+    expect(dialog.querySelector('[data-testid="filter-draft-summary"]')?.textContent).toContain('priceTagRange');
 
     await vi.advanceTimersByTimeAsync(200);
     await flushPromises();
     expect(previewFacets).toHaveBeenCalledWith(
-      expect.objectContaining({ categories: ['深盘与汤盘'] })
+      expect.objectContaining({ categories: ['深盘与汤盘'], minPrice: 500, maxPrice: 1500 })
     );
     expect(dialog.querySelector('[data-testid="filter-apply-btn"]')?.textContent).toContain(
       'sales.filter.applyWithCount:{"count":7}'
@@ -353,19 +472,20 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     vi.useRealTimers();
   });
 
-  it('exposes hierarchical category quick-filter strips and search intent shortcuts in SalesSearchView with URL sync', async () => {
-    mockRoute.query = { q: '汤盘' };
+  it('keeps results header uncluttered without duplicate category strips and narrows categories cleanly via live Pinyin suggestion with URL sync', async () => {
+    vi.useFakeTimers();
+    mockRoute.query = { q: '汤盘', category: '餐桌器皿' };
     filterOptionsRef.value = {
       brands: ['ASTIER DE VILLATTE'],
-      categories: ['平盘与甜品盘', '深盘与汤盘'],
+      categories: ['平盘', '汤盘'],
       categoryGroups: [
         {
           id: 'cat_tableware',
-          name: '餐瓷与餐桌器皿',
+          name: '餐桌器皿',
           count: 25,
           children: [
-            { id: 'cat_tw_flat_plates', name: '平盘与甜品盘', count: 16 },
-            { id: 'cat_tw_deep_plates', name: '深盘与汤盘', count: 9 },
+            { id: 'cat_tw_flat_plate', name: '平盘', count: 16 },
+            { id: 'cat_tw_soup_plate', name: '汤盘', count: 9 },
           ],
         },
       ],
@@ -384,40 +504,47 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     });
     await flushPromises();
 
-    // 搜索关键词“汤盘”即时命中的品类意图直达条可见
-    const intentStrip = wrapper.get('[data-testid="search-intent-strip"]');
-    expect(intentStrip.text()).toContain('深盘与汤盘');
+    // 搜索结果页不重复渲染两排外露品类胶囊，品类统一收敛在「筛选」抽屉与单行已选标签条中
+    expect(wrapper.find('[data-testid="search-category-strip"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="search-subcategory-strip"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="search-active-filters"]').text()).toContain('餐桌器皿');
 
-    // 点击一级大类胶囊展开二级细类条并同步 URL category 参数
-    const catStrip = wrapper.get('[data-testid="search-category-strip"]');
-    const majorBtn = catStrip.findAll('button').find((b) => b.text().includes('餐瓷与餐桌器皿'));
-    await majorBtn.trigger('click');
+    // 输入拼音「tp」触发实时联想中的品类直达项，点击后应剥离父大类并精确收敛到 ['汤盘']
+    mocks.fetchSalesSearchSuggestions.mockResolvedValueOnce({
+      ok: true,
+      mode: 'suggest',
+      query: 'tp',
+      totalMatched: 9,
+      suggestions: [
+        {
+          type: 'category',
+          id: 'cat:汤盘',
+          text: '汤盘',
+          value: '汤盘',
+          parentName: '餐桌器皿',
+          count: 9,
+          matchIndices: [0, 1],
+          matchKind: 'pinyin',
+        },
+      ],
+    });
+    const input = wrapper.get('input');
+    await input.setValue('tp');
+    await vi.advanceTimersByTimeAsync(120);
     await flushPromises();
 
-    expect(wrapper.find('[data-testid="search-subcategory-strip"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="suggest-item-category"]').trigger('click');
+    await flushPromises();
+
     expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith(
-      expect.objectContaining({ categories: ['餐瓷与餐桌器皿'] })
+      expect.objectContaining({ search: '', categories: ['汤盘'] })
     );
     expect(mocks.routerReplace).toHaveBeenLastCalledWith({
       name: 'SalesSearch',
-      query: expect.objectContaining({ q: '汤盘', category: '餐瓷与餐桌器皿' }),
+      query: { category: '汤盘' },
     });
 
-    // 已选一级大类「餐瓷与餐桌器皿」时点击意图直达「深盘与汤盘」，必须剥离父大类，精确切换为 ['深盘与汤盘']
-    const intentBtn = wrapper
-      .get('[data-testid="search-intent-strip"]')
-      .findAll('button')
-      .find((b) => b.text().includes('深盘与汤盘'));
-    await intentBtn.trigger('click');
-    await flushPromises();
-
-    expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith(
-      expect.objectContaining({ search: '', categories: ['深盘与汤盘'] })
-    );
-    expect(mocks.routerReplace).toHaveBeenLastCalledWith({
-      name: 'SalesSearch',
-      query: { category: '深盘与汤盘' },
-    });
+    vi.useRealTimers();
   });
 
   it('renders all 6 sellable groups, blocks dev seed, and exposes hybrid unmapped flat categories in SalesFilterDrawer', async () => {
@@ -444,7 +571,7 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
         },
         options: {
           brands: ['ASTIER DE VILLATTE'],
-          categories: ['深盘与汤盘', '限定联名', '本地开发演示商品'],
+          categories: ['汤盘', '限定联名', '本地开发演示商品'],
           categoryGroups: fullGroups,
           series: [],
         },

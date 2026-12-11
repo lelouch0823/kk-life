@@ -12,8 +12,14 @@
         >
           {{ t('sales.login.eyebrow', 'PRIVATE CLIENTELING · SALES ATELIER') }}
         </p>
-        <h1 class="sales-editorial-serif text-4xl font-normal tracking-tight text-(--text-main)">
-          B1OCK <span class="italic">Index</span>
+        <h1
+          class="sales-editorial-serif inline-flex items-baseline justify-center gap-2 text-4xl font-normal tracking-tight text-(--text-main)"
+        >
+          <BrandLogo
+            variant="wordmark"
+            size="auto"
+            class="h-[0.72em] translate-y-[0.02em]"
+          /><span class="sr-only">B1OCK </span><span class="italic">Index</span>
         </h1>
         <p class="mt-2 text-sm text-(--text-secondary)">
           {{ t('sales.login.subtitle', '使用顾问账号与密码登录工作台') }}

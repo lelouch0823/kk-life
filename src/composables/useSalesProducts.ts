@@ -82,10 +82,59 @@ export interface SalesProductQuery {
   stockState?: string;
   sortBy?: string;
   sortOrder?: string;
+  minPrice?: number | null;
+  maxPrice?: number | null;
   includeFilters?: boolean;
   page?: number;
   limit?: number;
   append?: boolean;
+}
+
+export interface SalesSearchSuggestionItem {
+  type: 'category' | 'brand' | 'product';
+  id: string;
+  text: string;
+  value?: string;
+  parentName?: string;
+  brand?: string;
+  series?: string;
+  category?: string;
+  sku?: string;
+  matchedCode?: string;
+  price?: number | null;
+  currency?: string;
+  primaryImage?: string | null;
+  availableQuantity?: number;
+  count?: number;
+  matchIndices?: number[];
+  matchKind?: string;
+}
+
+export interface SalesSearchDiscoveryPayload {
+  hotKeywords: Array<{
+    text: string;
+    kind: 'category' | 'brand' | 'product' | 'keyword';
+    id?: string;
+    count?: number;
+    parentName?: string;
+  }>;
+  categories: Array<{
+    id: string;
+    name: string;
+    count: number;
+    childrenCount: number;
+  }>;
+  featuredProducts: SalesProduct[];
+}
+
+export interface SalesSearchSuggestResult {
+  ok: boolean;
+  mode: 'discovery' | 'suggest';
+  query: string;
+  totalMatched: number;
+  suggestions: SalesSearchSuggestionItem[];
+  discovery?: SalesSearchDiscoveryPayload;
+  stale?: boolean;
 }
 
 /** 加载结果接口 */
@@ -160,6 +209,7 @@ export function useSalesProducts() {
   const lastQuery = ref<SalesProductQuery>({ search: '', page: 1, limit: 12 });
   let listRequestId = 0;
   let previewRequestId = 0;
+  let suggestRequestId = 0;
 
   const loadSalesProducts = async (params: SalesProductQuery = {}): Promise<LoadResult> => {
     const {
@@ -170,6 +220,8 @@ export function useSalesProducts() {
       stockState = '',
       sortBy = '',
       sortOrder = '',
+      minPrice = null,
+      maxPrice = null,
       includeFilters = false,
       page = 1,
       limit = 12,
@@ -192,6 +244,8 @@ export function useSalesProducts() {
       stockState,
       sortBy,
       sortOrder,
+      minPrice,
+      maxPrice,
       includeFilters,
       page,
       limit,
@@ -210,6 +264,12 @@ export function useSalesProducts() {
       if (stockState) query.set('stockState', stockState);
       if (sortBy) query.set('sortBy', sortBy);
       if (sortOrder) query.set('sortOrder', sortOrder);
+      if (minPrice !== null && minPrice !== undefined && Number.isFinite(Number(minPrice))) {
+        query.set('minPrice', String(minPrice));
+      }
+      if (maxPrice !== null && maxPrice !== undefined && Number.isFinite(Number(maxPrice))) {
+        query.set('maxPrice', String(maxPrice));
+      }
       if (includeFilters) query.set('includeFilters', '1');
 
       const res: SalesProductsApiResponse = await requestSales(
@@ -296,6 +356,9 @@ export function useSalesProducts() {
       series = [],
       stockState = '',
       sortBy = '',
+      sortOrder = '',
+      minPrice = null,
+      maxPrice = null,
     } = params;
 
     try {
@@ -309,6 +372,13 @@ export function useSalesProducts() {
       if (series.length > 0) query.set('series', series.join(','));
       if (stockState) query.set('stockState', stockState);
       if (sortBy) query.set('sortBy', sortBy);
+      if (sortOrder) query.set('sortOrder', sortOrder);
+      if (minPrice !== null && minPrice !== undefined && Number.isFinite(Number(minPrice))) {
+        query.set('minPrice', String(minPrice));
+      }
+      if (maxPrice !== null && maxPrice !== undefined && Number.isFinite(Number(maxPrice))) {
+        query.set('maxPrice', String(maxPrice));
+      }
 
       const res: SalesProductsApiResponse = await requestSales(
         `${API.SALES_PRODUCTS}?${query.toString()}`
@@ -347,6 +417,72 @@ export function useSalesProducts() {
     }
   };
 
+  /**
+   * 销售端实时搜索联想（含全拼/首字母/IME 未上屏拼音）与发现态热词拉取，内置请求序号防竞态
+   */
+  const fetchSalesSearchSuggestions = async (
+    q: string = '',
+    { limit = 10 }: { limit?: number } = {}
+  ): Promise<SalesSearchSuggestResult> => {
+    const requestId = ++suggestRequestId;
+    const trimmed = String(q || '').trim();
+    try {
+      const query = new URLSearchParams({ limit: String(limit) });
+      if (trimmed) query.set('q', trimmed);
+
+      const res = await requestSales(`${API.SALES_PRODUCT_SUGGEST}?${query.toString()}`).then((r) =>
+        r.json()
+      );
+
+      if (requestId !== suggestRequestId) {
+        return {
+          ok: false,
+          mode: trimmed ? 'suggest' : 'discovery',
+          query: trimmed,
+          totalMatched: 0,
+          suggestions: [],
+          stale: true,
+        };
+      }
+
+      if (res?.success && res?.data) {
+        return {
+          ok: true,
+          mode: res.data.mode === 'suggest' ? 'suggest' : 'discovery',
+          query: String(res.data.query || trimmed),
+          totalMatched: Number(res.data.totalMatched || 0),
+          suggestions: Array.isArray(res.data.suggestions) ? res.data.suggestions : [],
+          ...(res.data.discovery ? { discovery: res.data.discovery } : {}),
+        };
+      }
+      return {
+        ok: false,
+        mode: trimmed ? 'suggest' : 'discovery',
+        query: trimmed,
+        totalMatched: 0,
+        suggestions: [],
+      };
+    } catch {
+      if (requestId !== suggestRequestId) {
+        return {
+          ok: false,
+          mode: trimmed ? 'suggest' : 'discovery',
+          query: trimmed,
+          totalMatched: 0,
+          suggestions: [],
+          stale: true,
+        };
+      }
+      return {
+        ok: false,
+        mode: trimmed ? 'suggest' : 'discovery',
+        query: trimmed,
+        totalMatched: 0,
+        suggestions: [],
+      };
+    }
+  };
+
   const loadSalesProduct = async (
     productId: string,
     { includeOutOfStock = false }: { includeOutOfStock?: boolean } = {}
@@ -381,6 +517,7 @@ export function useSalesProducts() {
     filterOptions,
     loadSalesProducts,
     previewSalesFilterFacets,
+    fetchSalesSearchSuggestions,
     retryLoadSalesProducts,
     loadSalesProduct,
   };

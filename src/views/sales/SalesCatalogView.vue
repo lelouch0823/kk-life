@@ -1,5 +1,8 @@
 <template>
-  <div class="space-y-4">
+  <div
+    class="space-y-4"
+    :data-sales-keepalive-restored="keepAliveRestored ? 'true' : undefined"
+  >
     <!-- Sticky Editorial Masthead + Search/Filter Bar (始终吸顶，滚屏后呈暖白磨砂玻璃与细加载条) -->
     <SalesStickyHeader :stuck="isScrolled" :loading="isRefetching">
       <div class="flex min-w-0 items-center gap-2">
@@ -12,9 +15,13 @@
           <h1
             tabindex="-1"
             data-sales-list-heading="true"
-            class="sales-editorial-serif shrink-0 whitespace-nowrap text-[20px] leading-none font-normal tracking-[-0.02em] text-(--text-main) focus:outline-none min-[380px]:text-[22px] sm:text-2xl"
+            class="sales-editorial-serif inline-flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[20px] leading-none font-normal tracking-[-0.02em] text-(--text-main) focus:outline-none min-[380px]:text-[22px] sm:text-2xl"
           >
-            B1OCK <span class="italic">Index</span>
+            <BrandLogo
+              variant="wordmark"
+              size="auto"
+              class="h-[0.72em] translate-y-[0.02em]"
+            /><span class="sr-only">B1OCK </span><span class="italic">Index</span>
           </h1>
           <span
             v-if="headerStoreLabel"
@@ -103,37 +110,24 @@
       </template>
 
       <template #below>
-        <form
-          role="search"
-          class="flex items-center gap-2"
-          @submit.prevent="handleExplicitSearchSubmit"
-        >
-          <div class="min-w-0 flex-1" @keydown.enter="handleSearchInputEnter">
-            <SearchInput
-              v-model="keyword"
-              :placeholder="t('sales.catalog.searchPlaceholder', '搜索品名、品牌、系列或 SKU')"
-              :input-class="
-                keyword
-                  ? '!h-11 !rounded-full !border-(--border-color) !bg-(--bg-muted) !pr-10 !pl-10 placeholder:text-[13px] sm:placeholder:text-sm'
-                  : '!h-11 !rounded-full !border-(--border-color) !bg-(--bg-muted) !pr-4 !pl-10 placeholder:text-[13px] sm:placeholder:text-sm'
-              "
-              :debounce="350"
-              @clear="handleSearchClear"
-            />
-          </div>
-
-          <Transition name="sales-fade">
-            <AppButton
-              v-if="hasPendingKeyword"
-              type="submit"
-              variant="primary"
-              size="md"
-              data-testid="catalog-search-submit"
-              class="sales-spring-press !h-11 shrink-0 !rounded-full px-4 text-xs font-medium"
-            >
-              {{ t('sales.catalog.searchSubmit', '搜索') }}
-            </AppButton>
-          </Transition>
+        <div role="search" class="flex items-center gap-2">
+          <!-- 点击搜索栏直接跳转独立搜索页（参考移动端 SOTA 交互，自动聚焦并保留已选筛选条件） -->
+          <AppButton
+            type="button"
+            variant="ghost"
+            size="md"
+            data-testid="catalog-search-trigger"
+            :aria-label="t('sales.catalog.searchEntryAria', '打开搜索页查找商品')"
+            class="sales-spring-press !h-11 min-w-0 flex-1 !justify-start !gap-2.5 !rounded-full border border-(--border-color) !bg-(--bg-muted) !px-3.5 text-left font-normal text-(--text-muted) hover:!border-(--border-hover) hover:!bg-(--bg-muted)/90 hover:text-(--text-secondary) [&>span]:min-w-0 [&>span]:truncate"
+            @click="openDedicatedSearch"
+          >
+            <template #icon-left>
+              <AppIcon name="magnifying-glass" class="size-4 shrink-0 text-(--text-muted)" />
+            </template>
+            <span class="truncate text-[13px] sm:text-sm">
+              {{ t('sales.catalog.searchPlaceholder', '搜索品名、拼音、品牌或款号') }}
+            </span>
+          </AppButton>
 
           <AppButton
             type="button"
@@ -141,11 +135,11 @@
             size="md"
             class="sales-spring-press !h-11 shrink-0 !rounded-full !border-(--border-color) px-4"
             :class="activeFilterCount > 0 ? '!border-(--color-primary) !bg-(--bg-muted)' : ''"
-            :aria-label="t('sales.filter.title', '多维筛选')"
+            :aria-label="t('sales.filter.title', '全部筛选')"
             @click="filterDrawerOpen = true"
           >
             <template #icon-left>
-              <AppIcon name="adjustments-horizontal" class="size-4" />
+              <AppIcon name="funnel" class="size-4" />
             </template>
             <span class="flex items-center gap-1.5 text-xs font-medium">
               {{ t('sales.nav.filter', '筛选') }}
@@ -158,28 +152,7 @@
               </span>
             </span>
           </AppButton>
-        </form>
-
-        <!-- 搜索栏即时品类/品牌直达意图条（输入关键词命中品类或品牌时一键转为结构化精准筛选） -->
-        <Transition name="sales-fade">
-          <div
-            v-if="searchIntentSuggestions.length > 0"
-            v-scroll-fade-x
-            data-testid="catalog-intent-strip"
-            class="sales-editorial-scrollbar-none sales-scroll-fade-x -mx-3 mt-2 flex items-center gap-1.5 overflow-x-auto px-3 py-0.5 min-[360px]:-mx-4 min-[360px]:px-4 sm:mx-0 sm:px-0"
-          >
-            <SalesFilterChip
-              v-for="item in searchIntentSuggestions"
-              :key="item.id"
-              :label="formatIntentLabel(item)"
-              :count="item.count ?? null"
-              dot
-              size="sm"
-              class="!h-7 !border-(--sales-gold-border) !bg-(--sales-gold-soft)/75 !px-2.5 !text-[11px] !text-(--text-main)"
-              @click="applySearchIntent(item)"
-            />
-          </div>
-        </Transition>
+        </div>
       </template>
     </SalesStickyHeader>
 
@@ -226,6 +199,14 @@
           size="sm"
           @click="selectQuickCategory(cat)"
         />
+        <template v-if="loading && quickCategoryChips.length === 0">
+          <div
+            v-for="idx in 3"
+            :key="`cat-chip-sk-${idx}`"
+            aria-hidden="true"
+            class="sales-skeleton-shimmer h-[34px] w-24 shrink-0 rounded-full"
+          />
+        </template>
       </div>
 
       <!-- 选中单一一级大类时原地平滑展开二级细类快捷条（免进抽屉 2 次点击直达任意细类） -->
@@ -297,7 +278,7 @@
               variant="link"
               size="sm"
               class="!min-h-11 !text-xs font-medium text-(--text-main)"
-              @click="navigateSalesWithMotion(router, '/sales/search', 'forward')"
+              @click="navigateSalesWithMotion(router, { name: 'SalesSearch', query: { browse: '1' } }, 'forward')"
             >
               <span>{{ t('sales.catalog.browseAll', '浏览全部在售') }}</span>
               <template #icon-right>
@@ -310,7 +291,12 @@
         <div
           class="relative aspect-square size-24 shrink-0 overflow-hidden rounded-lg border border-(--border-subtle) bg-(--bg-card) min-[380px]:size-28 sm:size-32"
         >
-          <template v-if="bannerImageSrc && !bannerImageFailed">
+          <div
+            v-if="loading && products.length === 0"
+            aria-hidden="true"
+            class="sales-skeleton-shimmer size-full"
+          />
+          <template v-else-if="bannerImageSrc && !bannerImageFailed">
             <div
               v-if="!bannerImageLoaded"
               aria-hidden="true"
@@ -373,25 +359,30 @@
       @retry="fetchCatalog(1, false)"
     />
 
-    <!-- Loading Skeleton Grid (8 项完整对齐 2 / 3 / 4 列 1:1 网格 + 还原底栏高度防 CLS) -->
+    <!-- Loading Skeleton Grid (8 项精确对齐 2 / 3 / 4 列新版无边主图 + 4 行正文 + 胶囊底栏，杜绝 CLS) -->
     <div
       v-else-if="loading && products.length === 0"
+      role="status"
+      aria-busy="true"
+      :aria-label="t('sales.common.loading', '加载中')"
+      data-testid="catalog-loading-skeleton"
       class="grid grid-cols-2 gap-2.5 min-[360px]:gap-3 sm:grid-cols-3 lg:grid-cols-4"
     >
       <div
         v-for="idx in 8"
         :key="idx"
-        class="overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
+        class="flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
       >
-        <div class="sales-skeleton-shimmer aspect-square" />
-        <div class="space-y-2 p-3">
-          <div class="sales-skeleton-shimmer h-2.5 w-16 rounded" />
+        <div class="sales-skeleton-shimmer aspect-square border-b border-(--border-subtle)" />
+        <div class="flex-1 space-y-2 px-2.5 pt-2.5 pb-2 sm:px-3">
+          <div class="sales-skeleton-shimmer h-2.5 w-16 rounded-full" />
+          <div class="sales-skeleton-shimmer h-2.5 w-24 rounded" />
           <div class="sales-skeleton-shimmer h-4 w-full rounded" />
           <div class="sales-skeleton-shimmer h-3 w-20 rounded" />
         </div>
-        <div class="flex items-center justify-between border-t border-(--border-subtle) px-3 py-2">
+        <div class="flex items-center justify-between border-t border-(--border-subtle) px-2.5 py-2 sm:px-3">
           <div class="sales-skeleton-shimmer h-5 w-14 rounded" />
-          <div class="sales-skeleton-shimmer h-10 w-16 rounded-md" />
+          <div class="sales-skeleton-shimmer h-8 w-16 rounded-full" />
         </div>
       </div>
     </div>
@@ -438,6 +429,31 @@
         />
       </div>
 
+      <!-- Load More Skeleton Cards -->
+      <div
+        v-if="loadingMore"
+        aria-hidden="true"
+        data-testid="catalog-loadmore-skeleton"
+        class="grid grid-cols-2 gap-2.5 min-[360px]:gap-3 sm:grid-cols-3 lg:grid-cols-4"
+      >
+        <div
+          v-for="idx in 4"
+          :key="`more-sk-${idx}`"
+          class="flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
+        >
+          <div class="sales-skeleton-shimmer aspect-square border-b border-(--border-subtle)" />
+          <div class="flex-1 space-y-2 px-2.5 pt-2.5 pb-2 sm:px-3">
+            <div class="sales-skeleton-shimmer h-2.5 w-16 rounded-full" />
+            <div class="sales-skeleton-shimmer h-4 w-full rounded" />
+            <div class="sales-skeleton-shimmer h-3 w-20 rounded" />
+          </div>
+          <div class="flex items-center justify-between border-t border-(--border-subtle) px-2.5 py-2 sm:px-3">
+            <div class="sales-skeleton-shimmer h-5 w-14 rounded" />
+            <div class="sales-skeleton-shimmer h-8 w-16 rounded-full" />
+          </div>
+        </div>
+      </div>
+
       <!-- Load More -->
       <div v-if="canLoadMore" class="flex justify-center pt-2">
         <AppButton
@@ -466,7 +482,18 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, inject, nextTick, onActivated, onMounted, watch } from 'vue';
+import {
+  ref,
+  reactive,
+  computed,
+  inject,
+  nextTick,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  watch,
+} from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
@@ -480,9 +507,7 @@ import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import { resolveSalesImageUrl } from '@/utils/sales-editorial';
 import {
-  applyCategoryIntentSelection,
   buildSalesFilterRouteQuery,
-  buildSearchFilterIntentSuggestions,
   filterSellableCategoryGroups,
   resolveActiveMajorCategoryGroup,
   toggleMajorCategorySelection,
@@ -491,7 +516,6 @@ import {
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import BrandLogo from '@/components/ui/BrandLogo.vue';
-import SearchInput from '@/components/ui/SearchInput.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import SalesFilterChip from '@/design-system/composed/sales/SalesFilterChip.vue';
 import SalesProductCard from '@/design-system/composed/sales/SalesProductCard.vue';
@@ -535,13 +559,15 @@ const previewDrawerFacetsFn = computed(() =>
           series: draftFilters.series,
           stockState: draftFilters.stockState,
           sortBy: draftFilters.sortBy,
+          sortOrder: draftFilters.sortOrder,
+          minPrice: draftFilters.minPrice,
+          maxPrice: draftFilters.maxPrice,
         })
     : null
 );
 const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 12 });
 const isRefetching = computed(() => loading.value && products.value.length > 0);
 
-const keyword = ref('');
 const filterDrawerOpen = ref(false);
 const bannerImgRef = ref(null);
 const bannerImageLoaded = ref(false);
@@ -553,9 +579,10 @@ const filters = reactive({
   categories: [],
   series: [],
   sortBy: '',
+  sortOrder: '',
+  minPrice: null,
+  maxPrice: null,
 });
-
-const hasPendingKeyword = computed(() => Boolean(keyword.value.trim()));
 
 const advisorDisplayName = computed(
   () => salesperson.value?.name || t('sales.catalog.advisorFallback', '顾问')
@@ -579,12 +606,17 @@ const advisorInitial = computed(() => {
   return name.slice(0, 1).toUpperCase();
 });
 
+const hasPriceFilter = computed(
+  () => filters.minPrice !== null || filters.maxPrice !== null
+);
+
 const activeFilterCount = computed(() => {
   let count = 0;
   if (filters.stockState && filters.stockState !== 'all') count += 1;
   count += filters.brands.length;
   count += filters.categories.length;
   count += filters.series.length;
+  if (hasPriceFilter.value) count += 1;
   if (filters.sortBy) count += 1;
   return count;
 });
@@ -622,17 +654,34 @@ const activeFilterTags = computed(() => {
   filters.categories.forEach((v) => tags.push({ id: `cat:${v}`, kind: 'categories', value: v, label: v }));
   filters.brands.forEach((v) => tags.push({ id: `brand:${v}`, kind: 'brands', value: v, label: v }));
   filters.series.forEach((v) => tags.push({ id: `series:${v}`, kind: 'series', value: v, label: v }));
+  if (hasPriceFilter.value) {
+    const label =
+      filters.minPrice !== null && filters.maxPrice !== null
+        ? t('sales.filter.priceTagRange', { min: filters.minPrice, max: filters.maxPrice })
+        : filters.minPrice !== null
+          ? t('sales.filter.priceTagMin', { min: filters.minPrice })
+          : t('sales.filter.priceTagMax', { max: filters.maxPrice });
+    tags.push({ id: 'price:range', kind: 'price', value: 'price', label });
+  }
   if (filters.sortBy) {
+    const sortKey =
+      filters.sortBy === 'price'
+        ? filters.sortOrder === 'asc'
+          ? 'price:asc'
+          : 'price:desc'
+        : filters.sortBy;
     const sortLabels = {
+      'price:desc': t('sales.sort.priceDesc', '价格从高到低'),
+      'price:asc': t('sales.sort.priceAsc', '价格从低到高'),
       stock: t('sales.sort.stock', '库存优先'),
       updatedAt: t('sales.sort.latest', '最新上架'),
       name: t('sales.sort.name', '名称排序'),
     };
     tags.push({
-      id: `sort:${filters.sortBy}`,
+      id: `sort:${sortKey}`,
       kind: 'sortBy',
-      value: filters.sortBy,
-      label: sortLabels[filters.sortBy] || filters.sortBy,
+      value: sortKey,
+      label: sortLabels[sortKey] || filters.sortBy,
     });
   }
   return tags;
@@ -640,8 +689,13 @@ const activeFilterTags = computed(() => {
 
 const removeActiveFilterTag = (tag) => {
   if (tag.kind === 'stockState') filters.stockState = 'all';
-  else if (tag.kind === 'sortBy') filters.sortBy = '';
-  else if (Array.isArray(filters[tag.kind])) {
+  else if (tag.kind === 'price') {
+    filters.minPrice = null;
+    filters.maxPrice = null;
+  } else if (tag.kind === 'sortBy') {
+    filters.sortBy = '';
+    filters.sortOrder = '';
+  } else if (Array.isArray(filters[tag.kind])) {
     filters[tag.kind] = filters[tag.kind].filter((item) => item !== tag.value);
   }
   fetchCatalog(1, false);
@@ -689,6 +743,9 @@ const fetchCatalog = async (page = 1, append = false) => {
     series: filters.series,
     stockState: filters.stockState,
     sortBy: filters.sortBy,
+    sortOrder: filters.sortOrder,
+    minPrice: filters.minPrice,
+    maxPrice: filters.maxPrice,
     includeFilters: true,
     page,
     limit: 12,
@@ -696,63 +753,24 @@ const fetchCatalog = async (page = 1, append = false) => {
   });
 };
 
-// 仅在显式回车或点击搜索按钮时跳转检索页，并透传当前已选品类/品牌/库存筛选，避免丢条件
-const handleExplicitSearchSubmit = () => {
-  const trimmed = keyword.value.trim();
-  if (!trimmed) return;
-  keyword.value = '';
-  navigateSalesWithMotion(
-    router,
-    { name: 'SalesSearch', query: buildSalesFilterRouteQuery(trimmed, filters) },
-    'forward'
-  );
-};
-
-const searchIntentSuggestions = computed(() =>
-  buildSearchFilterIntentSuggestions(keyword.value, filterOptions.value, filters)
-);
-
-const formatIntentLabel = (item) => {
-  const prefix =
-    item.kind === 'category'
-      ? t('sales.filter.intentCategoryPrefix', '筛选品类')
-      : t('sales.filter.intentBrandPrefix', '筛选品牌');
-  return `${prefix} · ${item.label}`;
-};
-
-const applySearchIntent = (item) => {
-  if (!item?.value) return;
-  if (item.kind === 'category') {
-    filters.categories = applyCategoryIntentSelection(
-      filters.categories,
-      item.value,
-      sellableCategoryGroups.value
-    );
-  } else if (item.kind === 'brand') {
-    if (!filters.brands.includes(item.value)) {
-      filters.brands = [...filters.brands, item.value];
-    }
-  }
-  keyword.value = '';
-  fetchCatalog(1, false);
-};
-
-const handleSearchInputEnter = (e) => {
-  if (e?.isComposing) return;
-  handleExplicitSearchSubmit();
-};
-
-const handleSearchClear = () => {
-  keyword.value = '';
+// 点击选品页搜索栏直接进入独立搜索页并自动聚焦，透传当前已选多维筛选条件
+const openDedicatedSearch = () => {
+  const query = {
+    ...buildSalesFilterRouteQuery('', filters),
+    focus: '1',
+  };
+  navigateSalesWithMotion(router, { name: 'SalesSearch', query }, 'forward');
 };
 
 const resetQuickFilters = () => {
-  keyword.value = '';
   filters.stockState = 'all';
   filters.brands = [];
   filters.categories = [];
   filters.series = [];
   filters.sortBy = '';
+  filters.sortOrder = '';
+  filters.minPrice = null;
+  filters.maxPrice = null;
   fetchCatalog(1, false);
 };
 
@@ -828,6 +846,9 @@ const handleApplyFilters = (next) => {
   filters.categories = [...(next.categories || [])];
   filters.series = [...(next.series || [])];
   filters.sortBy = next.sortBy || '';
+  filters.sortOrder = next.sortOrder || '';
+  filters.minPrice = next.minPrice ?? null;
+  filters.maxPrice = next.maxPrice ?? null;
   fetchCatalog(1, false);
 };
 
@@ -874,11 +895,47 @@ const handleQuickPreOrder = (product) => {
   navigateToProductDetail(router, product, '/sales');
 };
 
-onActivated(() => {
-  // 返回首页时清理可能残留的临时输入词，保持与全量/筛选列表一致
-  if (keyword.value) {
-    keyword.value = '';
+const keepAliveRestored = ref(false);
+let keepAliveRestoreRaf1 = null;
+let keepAliveRestoreRaf2 = null;
+
+const cancelKeepAliveRestoreRaf = () => {
+  if (typeof cancelAnimationFrame !== 'function') return;
+  if (keepAliveRestoreRaf1 !== null) {
+    cancelAnimationFrame(keepAliveRestoreRaf1);
+    keepAliveRestoreRaf1 = null;
   }
+  if (keepAliveRestoreRaf2 !== null) {
+    cancelAnimationFrame(keepAliveRestoreRaf2);
+    keepAliveRestoreRaf2 = null;
+  }
+};
+
+onDeactivated(() => {
+  cancelKeepAliveRestoreRaf();
+  keepAliveRestored.value = true;
+});
+
+onActivated(() => {
+  // 双 rAF 后解除 keepAliveRestored，确保原生侧滑返回也不重播卡片入场闪烁
+  if (keepAliveRestored.value) {
+    if (typeof requestAnimationFrame === 'function') {
+      cancelKeepAliveRestoreRaf();
+      keepAliveRestoreRaf1 = requestAnimationFrame(() => {
+        keepAliveRestoreRaf1 = null;
+        keepAliveRestoreRaf2 = requestAnimationFrame(() => {
+          keepAliveRestoreRaf2 = null;
+          keepAliveRestored.value = false;
+        });
+      });
+    } else {
+      keepAliveRestored.value = false;
+    }
+  }
+});
+
+onBeforeUnmount(() => {
+  cancelKeepAliveRestoreRaf();
 });
 
 onMounted(() => {

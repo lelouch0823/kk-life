@@ -14,7 +14,13 @@ import {
     matchSellableCategoriesByKeyword,
     NON_SELLABLE_CATEGORY_IDS,
     NON_SELLABLE_CATEGORY_NAMES,
+    SELLABLE_CATEGORY_TREE,
 } from '../../shared/utils/category-taxonomy.js';
+import {
+    isPinyinCandidateQuery,
+    matchTextWithPinyin,
+    sanitizePinyinInput,
+} from '../../shared/utils/pinyin-match.js';
 
 const OPTIONAL_TABLE_FALSE_TTL_MS = 30_000;
 const optionalTableCacheByDb = new WeakMap();
@@ -28,8 +34,101 @@ export class ProductRepository {
         name: 'p.name COLLATE NOCASE',
     });
     db;
+    _pinyinMatchCache;
     constructor(db) {
         this.db = db;
+        this._pinyinMatchCache = new Map();
+    }
+    /**
+     * 针对拼音/中拼混合检索词，在有界活跃商品集（LIMIT 4000）与在售品类树中执行精准连续拼音召回，
+     * 单次请求内经实例级短表缓存复用（上限 8 条），避免同请求内列表/计数/分面重复扫描。
+     */
+    async _resolvePinyinRecall(rawSearch, { status = 'active' } = {}) {
+        const cleaned = sanitizePinyinInput(rawSearch);
+        if (!cleaned || !isPinyinCandidateQuery(cleaned)) {
+            return { productIds: [], categoryNames: [], categoryIds: [] };
+        }
+        const cacheKey = `${status || 'any'}::${cleaned.toLowerCase()}`;
+        if (this._pinyinMatchCache.has(cacheKey)) {
+            return this._pinyinMatchCache.get(cacheKey);
+        }
+
+        // 1. 匹配在售一二级品类（支持如 tp -> 深盘与汤盘、lz -> 香氛蜡烛与补充装）
+        const matchedCatTokens = [];
+        for (const group of SELLABLE_CATEGORY_TREE) {
+            if (matchTextWithPinyin(group.name, cleaned).matched) {
+                matchedCatTokens.push(group.name);
+            }
+            for (const child of group.children || []) {
+                if (matchTextWithPinyin(child.name, cleaned).matched) {
+                    matchedCatTokens.push(child.name);
+                }
+            }
+        }
+        const expandedCats =
+            matchedCatTokens.length > 0
+                ? expandStaticCategoryTokens(matchedCatTokens)
+                : { names: [], ids: [] };
+
+        // 2. 有界活跃商品投影扫描（仅取 5 个短文本列，严格加硬 LIMIT 4000）
+        const scoredIds = [];
+        if (this.db && typeof this.db.prepare === 'function') {
+            try {
+                const statusCondition =
+                    status === 'active'
+                        ? 'COALESCE(pp.active_variant_count, 0) > 0'
+                        : status === 'archived'
+                          ? 'COALESCE(pp.active_variant_count, 0) = 0'
+                          : '1=1';
+                const { results: candidateRows = [] } = await this.db
+                    .prepare(
+                        `SELECT p.id, p.name, p.brand, p.series, p.category
+                         FROM products p
+                         LEFT JOIN product_projection pp ON pp.product_id = p.id
+                         WHERE ${statusCondition}
+                         LIMIT 4000`
+                    )
+                    .all();
+
+                const tokens = cleaned.split(/\s+/).filter(Boolean);
+                for (const row of candidateRows) {
+                    if (!row?.id) continue;
+                    const nameMatch = matchTextWithPinyin(row.name || '', cleaned);
+                    if (nameMatch.matched) {
+                        scoredIds.push({ id: row.id, score: nameMatch.score + 20 });
+                        continue;
+                    }
+                    const catMatch = matchTextWithPinyin(row.category || '', cleaned);
+                    if (catMatch.matched) {
+                        scoredIds.push({ id: row.id, score: catMatch.score });
+                        continue;
+                    }
+                    if (tokens.length >= 2) {
+                        const combined = `${row.name || ''} ${row.brand || ''} ${row.series || ''} ${row.category || ''}`;
+                        const combinedMatch = matchTextWithPinyin(combined, cleaned);
+                        if (combinedMatch.matched) {
+                            scoredIds.push({ id: row.id, score: combinedMatch.score });
+                        }
+                    }
+                }
+            }
+            catch {
+                // 极简 mock DB 或表缺失时优雅降级，不影响主 SQL LIKE / FTS5 查询
+            }
+        }
+
+        scoredIds.sort((a, b) => b.score - a.score);
+        const maxIds = cleaned.replace(/\s+/g, '').length <= 1 ? 250 : 2000;
+        const resolved = {
+            productIds: scoredIds.slice(0, maxIds).map((item) => item.id),
+            categoryNames: expandedCats.names,
+            categoryIds: expandedCats.ids,
+        };
+        if (this._pinyinMatchCache.size >= 8) {
+            this._pinyinMatchCache.clear();
+        }
+        this._pinyinMatchCache.set(cacheKey, resolved);
+        return resolved;
     }
     async _hasOptionalTable(tableName) {
         if (!this.db || typeof this.db !== 'object' || typeof this.db.prepare !== 'function') {
@@ -321,17 +420,24 @@ export class ProductRepository {
                     }
                 }
                 const term = buildContainsPattern(rawSearch);
-                if (!hasFts || subClauses.length === 0) {
-                    subClauses.push(
-                        `(p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+                // SQLite 默认 FTS5 unicode61 分词器不对中文分词，仅能匹配前缀词元（如搜「迷宫」会漏掉「小号迷宫碟」），
+                // 因此无论是否启用 products_fts，均保留全字段子串 LIKE 匹配（含 brand/series），并用 OR 联合 FTS5 全文命中
+                subClauses.push(
+                    `(p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+                );
+                params.push(term, term, term, term, term, term);
+                // 空格多词联合匹配（如「小号 迷宫」「阿德莱德 汤盘」），每个词元仅占 1 个绑定参数
+                const searchTokens = rawSearch.split(/\s+/).filter(Boolean).slice(0, 4);
+                if (searchTokens.length >= 2) {
+                    const concatExpr =
+                        "COALESCE(p.name, '') || ' ' || COALESCE(p.brand, '') || ' ' || COALESCE(p.series, '') || ' ' || COALESCE(p.category, '') || ' ' || COALESCE(p.spu, '') || ' ' || COALESCE(p.product_code, '')";
+                    const tokenClauses = searchTokens.map(
+                        () => `(${concatExpr} LIKE ? ${LIKE_ESCAPE_CLAUSE})`
                     );
-                    params.push(term, term, term, term, term);
-                }
-                else {
-                    subClauses.push(
-                        `(p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE})`
-                    );
-                    params.push(term, term, term);
+                    subClauses.push(`(${tokenClauses.join(' AND ')})`);
+                    for (const tk of searchTokens) {
+                        params.push(buildContainsPattern(tk));
+                    }
                 }
                 const matchedCategories = matchSellableCategoriesByKeyword(rawSearch);
                 if (matchedCategories.names.length > 0) {
@@ -358,7 +464,48 @@ export class ProductRepository {
                     );
                     params.push(normTerm, normTerm);
                 }
+                const cleanedPinyin = sanitizePinyinInput(rawSearch);
+                if (cleanedPinyin && isPinyinCandidateQuery(cleanedPinyin)) {
+                    const pinyinRecall = await this._resolvePinyinRecall(cleanedPinyin, {
+                        status: filters.status,
+                    });
+                    if (pinyinRecall.productIds.length > 0) {
+                        subClauses.push('p.id IN (SELECT value FROM json_each(?))');
+                        params.push(JSON.stringify(pinyinRecall.productIds));
+                    }
+                    if (pinyinRecall.categoryNames.length > 0) {
+                        subClauses.push('p.category IN (SELECT value FROM json_each(?))');
+                        params.push(JSON.stringify(pinyinRecall.categoryNames));
+                        if (hasProductCategoriesTable && pinyinRecall.categoryIds.length > 0) {
+                            subClauses.push(
+                                'EXISTS (SELECT 1 FROM product_categories pc_py WHERE pc_py.product_id = p.id AND pc_py.category_id IN (SELECT value FROM json_each(?)))'
+                            );
+                            params.push(JSON.stringify(pinyinRecall.categoryIds));
+                        }
+                    }
+                }
                 clauses.push(`(${subClauses.join(' OR ')})`);
+            }
+        }
+        if (!omit.includes('price')) {
+            const rawMin = filters.minPrice;
+            const rawMax = filters.maxPrice;
+            const hasMin = rawMin !== undefined && rawMin !== null && String(rawMin).trim() !== '';
+            const hasMax = rawMax !== undefined && rawMax !== null && String(rawMax).trim() !== '';
+            const parsedMin = hasMin ? Number(rawMin) : NaN;
+            const parsedMax = hasMax ? Number(rawMax) : NaN;
+            if (Number.isFinite(parsedMin) && parsedMin > 0) {
+                clauses.push('COALESCE(pp.min_price, 0) >= ?');
+                params.push(parsedMin);
+            }
+            if (Number.isFinite(parsedMax) && parsedMax >= 0) {
+                if (parsedMax === 0) {
+                    clauses.push('COALESCE(pp.min_price, 0) <= 0');
+                }
+                else {
+                    clauses.push('COALESCE(pp.min_price, 0) > 0 AND COALESCE(pp.min_price, 0) <= ?');
+                    params.push(parsedMax);
+                }
             }
         }
         if (filters.hasStock === 'in_stock' && !omit.includes('hasStock')) {
@@ -840,7 +987,11 @@ export class ProductRepository {
         let listQuery = this._productSelectSQL(clause);
         const countQuery = this._productCountSQL(clause);
         const countParams = [...params];
-        if (requestedSortField) {
+        if (filters.sortBy === 'price') {
+            // 按标价升/降序时始终将无标价（0）商品排在最后，避免 0 元未定价项霸占「价格从低到高」首位
+            listQuery += ` ORDER BY CASE WHEN COALESCE(pp.min_price, 0) > 0 THEN 0 ELSE 1 END ASC, COALESCE(pp.min_price, 0) ${normalizedSortOrder}, p.created_at DESC`;
+        }
+        else if (requestedSortField) {
             listQuery += ` ORDER BY ${requestedSortField} ${normalizedSortOrder}, p.created_at DESC`;
         }
         else {

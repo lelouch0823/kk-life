@@ -2,6 +2,7 @@
   <div
     class="min-h-[calc(100dvh-6rem)] space-y-4"
     :data-sales-order-mode="salesOrderEntry"
+    :data-sales-keepalive-restored="keepAliveRestored ? 'true' : undefined"
     @touchstart="handleTouchStart"
     @touchmove="handleTouchMove"
     @touchend="handleTouchEnd"
@@ -265,7 +266,16 @@
 </template>
 
 <script setup>
-import { inject, computed, ref, watch, onMounted, onActivated } from 'vue';
+import {
+  inject,
+  computed,
+  ref,
+  watch,
+  onMounted,
+  onActivated,
+  onDeactivated,
+  onBeforeUnmount,
+} from 'vue';
 import { useRouter } from 'vue-router';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
@@ -468,15 +478,53 @@ const handleClearFilters = async () => {
 };
 
 let hasMountedOnce = false;
+const keepAliveRestored = ref(false);
+let keepAliveRestoreRaf1 = null;
+let keepAliveRestoreRaf2 = null;
+
+const cancelKeepAliveRestoreRaf = () => {
+  if (typeof cancelAnimationFrame !== 'function') return;
+  if (keepAliveRestoreRaf1 !== null) {
+    cancelAnimationFrame(keepAliveRestoreRaf1);
+    keepAliveRestoreRaf1 = null;
+  }
+  if (keepAliveRestoreRaf2 !== null) {
+    cancelAnimationFrame(keepAliveRestoreRaf2);
+    keepAliveRestoreRaf2 = null;
+  }
+};
 
 onMounted(() => {
   hasMountedOnce = true;
   fetchStatsSummary();
 });
 
+onDeactivated(() => {
+  cancelKeepAliveRestoreRaf();
+  keepAliveRestored.value = true;
+});
+
 onActivated(() => {
   if (hasMountedOnce) {
     fetchStatsSummary();
   }
+  if (keepAliveRestored.value) {
+    if (typeof requestAnimationFrame === 'function') {
+      cancelKeepAliveRestoreRaf();
+      keepAliveRestoreRaf1 = requestAnimationFrame(() => {
+        keepAliveRestoreRaf1 = null;
+        keepAliveRestoreRaf2 = requestAnimationFrame(() => {
+          keepAliveRestoreRaf2 = null;
+          keepAliveRestored.value = false;
+        });
+      });
+    } else {
+      keepAliveRestored.value = false;
+    }
+  }
+});
+
+onBeforeUnmount(() => {
+  cancelKeepAliveRestoreRaf();
 });
 </script>
