@@ -104,7 +104,7 @@ export default {
     title: '打印模板',
     description: '配置打印文档和 PDF 导出的公司品牌与页面布局。',
     companyName: '公司名称',
-    companyNamePlaceholder: '如：某某贸易公司',
+    companyNamePlaceholder: '如：B1OCK Index',
     companyNameDesc: '显示在打印文档的页眉位置。',
     companyLogo: 'Logo 图片地址',
     companyLogoDesc: '公司 Logo 图片的 URL 地址，留空则不显示。',

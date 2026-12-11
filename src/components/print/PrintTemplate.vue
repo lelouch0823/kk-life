@@ -77,7 +77,7 @@ const settings = computed(() => {
 
 const footerGeneratedText = computed(() =>
   t('print.generatedBy', '由 {name} 系统生成 · {date}', {
-    name: settings.value.companyName || 'kk-life',
+    name: settings.value.companyName || 'B1OCK Index',
     date: formatDate(Date.now()),
   })
 );

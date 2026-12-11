@@ -48,7 +48,7 @@
               <label class="text-primary text-sm font-medium">{{
                 t('settings.watermark.text', 'Watermark Text')
               }}</label>
-              <AppInput v-model="form.WATERMARK_TEXT" type="text" placeholder="e.g. kk-life" />
+              <AppInput v-model="form.WATERMARK_TEXT" type="text" placeholder="e.g. B1OCK Index" />
             </div>
 
             <!-- Position -->
@@ -132,7 +132,7 @@ const { saving, saveSettings: batchSave } = useSettingsBatchSave(() => {
 
 const form = reactive({
   WATERMARK_ENABLED: 'false',
-  WATERMARK_TEXT: 'kk-life',
+  WATERMARK_TEXT: 'B1OCK Index',
   WATERMARK_POSITION: 'bottom-right',
   WATERMARK_OPACITY: '0.4',
   WATERMARK_COLOR: '#ffffff',

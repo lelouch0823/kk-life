@@ -4,7 +4,7 @@
  */
 
 // 应用名称 (用于页面标题等)
-export const APP_NAME: string = 'kk-life';
+export const APP_NAME: string = 'B1OCK Index';
 
 // 图片文件扩展名
 export const IMAGE_EXTENSIONS: string[] = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'ico'];

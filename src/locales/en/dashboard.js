@@ -47,7 +47,7 @@ export default {
   liveStatus: 'Live Status',
   lastUpdated: 'Last Updated',
   viewAllPending: 'View all pending orders',
-  footer: 'kk-life All Rights Reserved',
+  footer: 'B1OCK Index All Rights Reserved',
   permissionDenied: 'Permission Denied for Dashboard',
   permissionDeniedDesc:
     'Your account does not have dashboard read access. Please contact the admin.',

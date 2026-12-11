@@ -15,7 +15,7 @@ export default {
   loginSuccess: 'Login successful',
   loginFailed: 'Login failed, please try again later',
   logout: 'Logout',
-  copyright: '© {year} kk-life',
+  copyright: '© {year} B1OCK Index',
   passwordRequired: 'Password Required',
   passwordSubtitle: 'This content is password protected',
   passwordAccessPlaceholder: 'Enter access password',

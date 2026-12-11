@@ -1,6 +1,6 @@
-# kk-life
+# B1OCK Index
 
-kk-life 是一个基于 Cloudflare Pages / Functions、D1、R2 构建的业务管理平台，覆盖文件管理、共享空间、销售端下单、订单协同、商品与采购、库存与审计运维等能力。
+B1OCK Index 是一个基于 Cloudflare Pages / Functions、D1、R2 构建的货品图鉴与业务管理平台，覆盖货品款号检索、多源图鉴与共享空间、销售端选品下单、订单协同、采购、库存与审计运维等能力。
 
 [English](README-EN.md) | 中文
 

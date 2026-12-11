@@ -29,7 +29,7 @@ interface PrintTemplateParsedSettings {
 }
 
 const DEFAULT_SETTINGS: PrintTemplateRawSettings = {
-  PRINT_COMPANY_NAME: 'kk-life',
+  PRINT_COMPANY_NAME: 'B1OCK Index',
   PRINT_COMPANY_LOGO: '',
   PRINT_COMPANY_ADDRESS: '',
   PRINT_COMPANY_PHONE: '',

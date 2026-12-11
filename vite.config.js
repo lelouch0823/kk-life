@@ -53,9 +53,9 @@ export default defineConfig({
       registerType: 'prompt',
       includeAssets: ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
       manifest: {
-        name: 'kk-life 订单管理系统',
-        short_name: 'KK Order',
-        description: 'kk-life 订单管理系统 - 产品、销售、订单管理',
+        name: 'B1OCK Index',
+        short_name: 'B1OCK Index',
+        description: 'B1OCK Index - 货品图鉴、款号检索、销售选品与订单管理',
         theme_color: '#fafaf9',
         background_color: '#fafaf9',
         display: 'standalone',

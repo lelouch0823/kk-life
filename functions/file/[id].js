@@ -318,7 +318,7 @@ export async function onRequest(context) {
       // 构建请求头，防止被外部服务器（如 Cloudflare/Pexels）拦截导致断网 (internal error)
       const fetchHeaders = new Headers();
       const userAgent = request.headers.get('User-Agent');
-      fetchHeaders.set('User-Agent', userAgent || 'kk-life/2.0 (Cloudflare Worker)');
+      fetchHeaders.set('User-Agent', userAgent || 'B1OCK-Index/2.0 (Cloudflare Worker)');
       fetchHeaders.set(
         'Accept',
         request.headers.get('Accept') || 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'

@@ -1,6 +1,6 @@
-# kk-life
+# B1OCK Index
 
-kk-life is a Cloudflare-native business management platform built on Pages / Functions, D1, and R2. It combines file management, shared spaces, sales ordering, order collaboration, product and procurement workflows, inventory projection, and audit / outbox operations.
+B1OCK Index is a Cloudflare-native curated catalog and business management platform built on Pages / Functions, D1, and R2. It combines product code lookup, file management, shared spaces, sales ordering, order collaboration, procurement workflows, inventory projection, and audit / outbox operations.
 
 English | [中文](README.md)
 

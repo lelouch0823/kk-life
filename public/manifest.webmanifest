@@ -1,7 +1,7 @@
 {
-  "name": "kk-life 订单管理系统",
-  "short_name": "KK Order",
-  "description": "kk-life 订单管理系统 - 产品、销售、订单管理",
+  "name": "B1OCK Index",
+  "short_name": "B1OCK Index",
+  "description": "B1OCK Index - 货品图鉴、款号检索、销售选品与订单管理",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -105,7 +105,7 @@ export default {
     title: 'Print Template',
     description: 'Configure company branding and layout for printed documents and PDF exports.',
     companyName: 'Company Name',
-    companyNamePlaceholder: 'e.g. kk-life',
+    companyNamePlaceholder: 'e.g. B1OCK Index',
     companyNameDesc: 'Displayed in the document header.',
     companyLogo: 'Logo URL',
     companyLogoDesc: 'URL of the company logo image. Leave empty to hide.',

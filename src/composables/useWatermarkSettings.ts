@@ -22,7 +22,7 @@ interface WatermarkParsedSettings {
 // 全局缓存状态，避免每次组件挂载都重新请求
 const watermarkSettings: Ref<WatermarkRawSettings> = ref({
     WATERMARK_ENABLED: 'false',
-    WATERMARK_TEXT: 'kk-life',
+    WATERMARK_TEXT: 'B1OCK Index',
     WATERMARK_POSITION: 'bottom-right',
     WATERMARK_OPACITY: '0.4',
     WATERMARK_COLOR: '#ffffff',
@@ -53,7 +53,7 @@ export function useWatermarkSettings() {
                 const wm = json.data.watermark;
                 watermarkSettings.value = {
                     WATERMARK_ENABLED: wm.WATERMARK_ENABLED || 'false',
-                    WATERMARK_TEXT: wm.WATERMARK_TEXT || 'kk-life',
+                    WATERMARK_TEXT: wm.WATERMARK_TEXT || 'B1OCK Index',
                     WATERMARK_POSITION: wm.WATERMARK_POSITION || 'bottom-right',
                     WATERMARK_OPACITY: wm.WATERMARK_OPACITY || '0.4',
                     WATERMARK_COLOR: wm.WATERMARK_COLOR || '#ffffff',

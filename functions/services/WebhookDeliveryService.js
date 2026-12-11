@@ -154,7 +154,7 @@ export class WebhookDeliveryService {
         const body = JSON.stringify(payload);
         const headers = {
           'Content-Type': 'application/json',
-          'User-Agent': 'kk-life-OutboxWebhook/1.0',
+          'User-Agent': 'B1OCK-Index-OutboxWebhook/1.0',
           'X-Webhook-Event': payload.event_type,
           'X-Webhook-Delivery-Key': deliveryKey,
           ...(endpoint.headers || {}),

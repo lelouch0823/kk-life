@@ -158,7 +158,7 @@
           class="hover:text-primary inline-flex items-center gap-1 transition-colors"
         >
           <AppIcon name="github" class="size-4" />
-          <span>kk-life</span>
+          <span>B1OCK Index</span>
         </a>
       </div>
     </div>

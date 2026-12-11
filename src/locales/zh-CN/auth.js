@@ -15,7 +15,7 @@ export default {
   loginSuccess: '登录成功',
   loginFailed: '登录失败，请稍后重试',
   logout: '退出登录',
-  copyright: '© {year} kk-life',
+  copyright: '© {year} B1OCK Index',
   passwordRequired: '需要密码',
   passwordSubtitle: '此内容受密码保护',
   passwordAccessPlaceholder: '请输入访问密码',

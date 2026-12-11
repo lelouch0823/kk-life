@@ -283,7 +283,7 @@ const pageTitle = computed(() => {
   if (isOrderDetailPage.value) return t('order.detail.title');
   if (isStatsPage.value) return t('salesStats.title');
   if (isSpacesPage.value) return t('salesSpaces.title');
-  return 'kk-life';
+  return 'B1OCK Index';
 });
 
 const salesDescription = computed(() => salesperson.value?.name || '');

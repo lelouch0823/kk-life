@@ -22,7 +22,7 @@ export default {
   copyFailed: 'Copy failed',
   passwordError: 'Incorrect password',
   enterPasswordFirst: 'Please enter password',
-  poweredBy: 'Powered by kk-life',
+  poweredBy: 'Powered by B1OCK Index',
   zoomIn: 'Zoom In (+)',
   zoomOut: 'Zoom Out (-)',
   rotate: 'Rotate (R)',

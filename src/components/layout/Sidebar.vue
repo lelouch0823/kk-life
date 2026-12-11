@@ -28,8 +28,11 @@
         <transition name="fade-slide">
           <span
             v-if="!isCollapsed"
-            class="ml-3 text-lg font-semibold tracking-tight whitespace-nowrap text-(--text-main)"
-            >kk-life</span
+            class="ml-2.5 text-base font-semibold tracking-wide whitespace-nowrap text-(--text-main)"
+            >B<span class="text-primary">1</span>OCK<span
+              class="ml-1 font-normal italic text-(--text-secondary)"
+              >Index</span
+            ></span
           >
         </transition>
       </div>

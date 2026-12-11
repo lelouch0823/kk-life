@@ -1,8 +1,8 @@
 <view class="login-page">
   <view class="auth-card">
     <view class="brand">
-      <view class="brand__icon">S</view>
-      <text class="brand__title">销售助手</text>
+      <view class="brand__icon">B1</view>
+      <text class="brand__title">B1OCK Index</text>
       <text class="brand__subtitle">统一登录后可访问订单与资源</text>
     </view>
 

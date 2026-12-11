@@ -234,7 +234,7 @@ export default {
     reload: '立即刷新',
     close: '关闭',
     installTitle: '安装应用',
-    installDescription: '将 KK Order 添加到主屏幕，获得更好的使用体验',
+    installDescription: '将 B1OCK Index 添加到主屏幕，获得更好的使用体验',
     install: '安装',
     dismiss: '稍后再说',
   },

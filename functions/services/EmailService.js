@@ -38,7 +38,7 @@ function buildOrderConfirmationEmail(order = {}) {
   };
 
   return {
-    subject: `[kk-life] 订单 ${orderNo} 状态更新 - ${statusLabels[status] || status}`,
+    subject: `[B1OCK Index] 订单 ${orderNo} 状态更新 - ${statusLabels[status] || status}`,
     html: `
 <!DOCTYPE html>
 <html>

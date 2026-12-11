@@ -105,7 +105,7 @@ function buildTestPayload(webhook, user) {
       id: webhook.id,
     },
     payload: {
-      message: 'This is a test webhook from kk-life',
+      message: 'This is a test webhook from B1OCK Index',
       webhook: { id: webhook.id, url: webhook.url },
       actor: { id: user?.id || null, name: user?.name || null },
     },
@@ -260,7 +260,7 @@ app.post('/:id/test', requirePermission('webhooks:write'), async (c) => {
   const payload = buildTestPayload(webhook, user);
   const headers = {
     'Content-Type': 'application/json',
-    'User-Agent': 'kk-life-Webhook/2.0',
+    'User-Agent': 'B1OCK-Index-Webhook/2.0',
     'X-Webhook-Event': payload.event_type,
     ...webhook.headers,
   };
@@ -429,7 +429,7 @@ app.post('/logs/:logId/retry', requirePermission('webhooks:write'), async (c) =>
 
   const headers = {
     'Content-Type': 'application/json',
-    'User-Agent': 'kk-life-Webhook/2.0',
+    'User-Agent': 'B1OCK-Index-Webhook/2.0',
     'X-Webhook-Event': payload.event_type || logEntry.event || 'retry',
     ...(retryDeliveryKey ? { 'X-Webhook-Delivery-Key': retryDeliveryKey } : {}),
     ...webhook.headers,

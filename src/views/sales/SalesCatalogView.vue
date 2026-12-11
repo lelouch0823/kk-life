@@ -10,7 +10,7 @@
             data-sales-list-heading="true"
             class="sales-editorial-serif text-[26px] leading-tight font-normal tracking-tight text-(--text-main) focus:outline-none"
           >
-            kk-life
+            B1OCK <span class="italic">Index</span>
           </h1>
           <p class="mt-0.5 truncate text-xs text-(--text-secondary)">
             {{ headerSubtitle }}

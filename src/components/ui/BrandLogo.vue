@@ -19,57 +19,18 @@
       stroke-width="2"
     />
 
-    <g :transform="isTile ? 'translate(8 8) scale(0.8)' : undefined">
-      <!-- 左上和纸格与右上釉色格（严格贴合外框 3.5 圆角） -->
+    <g :transform="isTile ? 'translate(6.4 6.4) scale(0.84)' : undefined">
+      <!-- 东方一笔手书圆相（右上保留呼吸气口） -->
       <path
-        d="M17.5 14H32V36H14V17.5A3.5 3.5 0 0 1 17.5 14Z"
-        :class="leftPaneClass"
+        d="M68.48 41.62A29.2 29.2 0 1 1 57.28 17.59Q59.2 19.1 57.43 19.74A25.4 25.4 0 1 0 66.44 40.97Q67.6 39.8 68.48 41.62Z"
+        :class="inkFillClass"
       />
-      <path
-        d="M32 14H62.5A3.5 3.5 0 0 1 66 17.5V36H32Z"
-        :class="rightPaneClass"
-      />
-
-      <!-- 障子木格骨架 -->
-      <rect
-        x="14"
-        y="14"
-        width="52"
-        height="52"
-        rx="3.5"
-        :class="inkStrokeClass"
-        :stroke-width="isTile ? '3' : '2.6'"
-      />
-      <line
-        x1="32"
-        y1="14"
-        x2="32"
-        y2="66"
-        :class="inkStrokeClass"
-        :stroke-width="isTile ? '3.6' : '3.2'"
-      />
-      <line
-        x1="14"
-        y1="36"
-        x2="32"
-        y2="36"
-        :class="inkStrokeClass"
-        :stroke-width="isTile ? '2.5' : '2.2'"
-      />
-
-      <!-- 窗格内 K 字斜光与木梁 -->
-      <path
-        d="M34 40.5L57.5 19.5"
-        :class="accentStrokeClass"
-        :stroke-width="isTile ? '4.2' : '3.8'"
-        stroke-linecap="round"
-      />
-      <path
-        d="M40 36.5L58 60.5"
-        :class="inkStrokeClass"
-        :stroke-width="isTile ? '4.2' : '3.8'"
-        stroke-linecap="round"
-      />
+      <!-- 中央索引方柱（1 / I） -->
+      <rect x="36.5" y="21" width="6.2" height="38" rx="2.2" :class="accentFillClass" />
+      <!-- 右下沉默体块（Block） -->
+      <rect x="46.8" y="43.2" width="11.2" height="11.2" rx="2.2" :class="inkFillClass" />
+      <!-- 圆相气口处策展朱点 -->
+      <circle cx="62" cy="27" r="3" :class="accentFillClass" />
     </g>
   </svg>
 </template>
@@ -119,28 +80,16 @@ const rootClasses = computed(() => [
   SIZE_CLASSES[props.size] || SIZE_CLASSES.sm,
 ]);
 
-const inkStrokeClass = computed(() => {
-  if (props.variant === 'tile') return 'brand-logo__stroke-tile';
-  if (props.variant === 'monochrome') return 'brand-logo__stroke-mono';
-  return 'brand-logo__stroke-mark';
+const inkFillClass = computed(() => {
+  if (props.variant === 'tile') return 'brand-logo__ink-tile';
+  if (props.variant === 'monochrome') return 'brand-logo__fill-mono';
+  return 'brand-logo__ink-mark';
 });
 
-const accentStrokeClass = computed(() => {
+const accentFillClass = computed(() => {
   if (props.variant === 'tile') return 'brand-logo__accent-tile';
-  if (props.variant === 'monochrome') return 'brand-logo__stroke-mono';
+  if (props.variant === 'monochrome') return 'brand-logo__fill-mono';
   return 'brand-logo__accent-mark';
-});
-
-const leftPaneClass = computed(() => {
-  if (props.variant === 'tile') return 'brand-logo__pane-left-tile';
-  if (props.variant === 'monochrome') return 'brand-logo__pane-left-mono';
-  return 'brand-logo__pane-left-mark';
-});
-
-const rightPaneClass = computed(() => {
-  if (props.variant === 'tile') return 'brand-logo__pane-right-tile';
-  if (props.variant === 'monochrome') return 'brand-logo__pane-right-mono';
-  return 'brand-logo__pane-right-mark';
 });
 </script>
 
@@ -155,53 +104,23 @@ const rightPaneClass = computed(() => {
   stroke: var(--border-hover);
 }
 
-.brand-logo__stroke-tile {
-  stroke: var(--color-gray-50);
+.brand-logo__ink-tile {
+  fill: var(--color-gray-50);
 }
 
 .brand-logo__accent-tile {
-  stroke: var(--sales-gold, var(--color-primary));
-}
-
-.brand-logo__pane-left-tile {
-  fill: var(--color-gray-50);
-  fill-opacity: 0.12;
-}
-
-.brand-logo__pane-right-tile {
   fill: var(--sales-gold, var(--color-primary));
-  fill-opacity: 0.22;
 }
 
-.brand-logo__stroke-mark {
-  stroke: var(--text-main);
+.brand-logo__ink-mark {
+  fill: var(--text-main);
 }
 
 .brand-logo__accent-mark {
-  stroke: var(--sales-gold-deep, var(--color-primary));
+  fill: var(--sales-gold-deep, var(--color-primary));
 }
 
-.brand-logo__pane-left-mark {
-  fill: var(--text-main);
-  fill-opacity: 0.07;
-}
-
-.brand-logo__pane-right-mark {
-  fill: var(--sales-gold, var(--color-primary));
-  fill-opacity: 0.18;
-}
-
-.brand-logo__stroke-mono {
-  stroke: currentColor;
-}
-
-.brand-logo__pane-left-mono {
+.brand-logo__fill-mono {
   fill: currentColor;
-  fill-opacity: 0.08;
-}
-
-.brand-logo__pane-right-mono {
-  fill: currentColor;
-  fill-opacity: 0.16;
 }
 </style>

@@ -50,10 +50,10 @@ app.get('/', async (c) => {
  */
 app.get('/info', async (c) => {
   const apiInfo = {
-    name: 'kk-life API',
+    name: 'B1OCK Index API',
     version: '2.0.0',
     framework: 'Hono',
-    description: 'RESTful API for kk-life file management system',
+    description: 'RESTful API for B1OCK Index management system',
     documentation: 'https://github.com/lelouch0823/kk-life',
     endpoints: {
       files: '/api/manage/files',
