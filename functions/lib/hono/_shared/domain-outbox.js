@@ -67,16 +67,19 @@ export async function publishDomainEventsAndPoll(
   const publishedEvents = await publisher.publish(events, publishOptions);
 
   if (await shouldSchedulePoller(c, events, publishedEvents, publishOptions)) {
-    // 自带 catch，防止 poller 失败成为未处理拒绝
-    c.executionCtx.waitUntil(
-      runOutboxPoller({
-        env: c.env,
-        requestUrl: c.req.url,
-        workerId,
-      }).catch((err) => {
-        console.error('[Outbox] Background poller failed:', err?.message || err);
-      })
-    );
+    // 双层兜底：Promise 自带 catch，且 executionCtx.waitUntil 外包 try/catch 防止上下文缺失拖垮主请求
+    const pollPromise = runOutboxPoller({
+      env: c.env,
+      requestUrl: c.req.url,
+      workerId,
+    }).catch((err) => {
+      console.error('[Outbox] Background poller failed:', err?.message || err);
+    });
+    try {
+      c?.executionCtx?.waitUntil?.(pollPromise);
+    } catch {
+      // 非 Workers 上下文或 executionCtx getter 不可用时安全降级
+    }
   }
 
   return publishedEvents;

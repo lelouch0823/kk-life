@@ -135,10 +135,19 @@ export async function getAllSalespersonAccessTokens(db) {
 }
 
 /**
- * 异步调度缓存失效任务
+ * 异步调度缓存失效任务（双层兜底：Promise.catch + executionCtx try/catch）
  * @param {Object} c - Hono context
  * @param {string|string[]} urls - 待失效 URL
  */
 export function scheduleCacheInvalidation(c, urls) {
-  c.executionCtx.waitUntil(invalidateCache(urls, c.env));
+  const promise = Promise.resolve()
+    .then(() => invalidateCache(urls, c?.env))
+    .catch((err) => {
+      console.error('[Cache] Background cache invalidation failed:', err?.message || err);
+    });
+  try {
+    c?.executionCtx?.waitUntil?.(promise);
+  } catch {
+    // 非 Workers 上下文或 executionCtx 不可用时安全降级
+  }
 }

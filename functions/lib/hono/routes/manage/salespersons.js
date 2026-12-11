@@ -32,6 +32,22 @@ async function revokeSalesSessionsIfSupported(env, salespersonId, reason) {
   const sessionRepo = new SalesSessionRepository(env.DB);
   return sessionRepo.revokeAllForSalesperson(salespersonId, reason);
 }
+
+/**
+ * 销售员领域事件仅用于异步缓存刷新：主表已提交成功后若 Outbox 发布异常，
+ * 降级记录日志并依赖 scheduleCacheInvalidation，避免已入库请求返回 500 诱发重复提交。
+ */
+async function publishSalespersonCacheEventSafely(c, event, workerId) {
+  try {
+    await publishSingleDomainEventAndPoll(c, event, workerId);
+  } catch (err) {
+    console.error(
+      `[Salespersons] Outbox publish degraded for ${event?.event_type || 'unknown'}:`,
+      err?.message || err
+    );
+    scheduleCacheInvalidation(c, getManageSalespersonCacheUrls(c));
+  }
+}
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -168,7 +184,7 @@ app.post(
     // 异步失效销售员列表缓存
     scheduleCacheInvalidation(c, getManageSalespersonCacheUrls(c));
 
-    await publishSingleDomainEventAndPoll(
+    await publishSalespersonCacheEventSafely(
       c,
       {
         event_type: 'salesperson_created',
@@ -262,7 +278,7 @@ const updateHandler = async (c) => {
     );
   }
 
-  await publishSingleDomainEventAndPoll(
+  await publishSalespersonCacheEventSafely(
     c,
     {
       event_type: 'salesperson_updated',
@@ -333,7 +349,7 @@ app.delete('/:id', requirePermission('users:write'), async (c) => {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
 
-  await publishSingleDomainEventAndPoll(
+  await publishSalespersonCacheEventSafely(
     c,
     {
       event_type: 'salesperson_deleted',
@@ -375,7 +391,7 @@ app.post('/:id/reset-token', requirePermission('users:write'), async (c) => {
 
   await revokeSalesSessionsIfSupported(env, id, 'admin_force_logout');
 
-  await publishSingleDomainEventAndPoll(
+  await publishSalespersonCacheEventSafely(
     c,
     {
       event_type: 'salesperson_token_reset',

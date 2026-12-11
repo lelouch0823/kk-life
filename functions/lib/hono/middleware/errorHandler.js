@@ -76,6 +76,12 @@ export function errorHandler(err, c) {
           method: c.req.method,
           error_code: errorCode,
           status,
+          error_name: err?.name || 'Error',
+          ...(status >= 500 && err?.message
+            ? {
+                error_detail: String(err.message).replace(/\s+/g, ' ').trim().slice(0, 200),
+              }
+            : {}),
         },
         ip: auditContext.ip_address,
         user_agent: auditContext.user_agent,

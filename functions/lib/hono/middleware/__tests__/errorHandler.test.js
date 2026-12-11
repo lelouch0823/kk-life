@@ -34,6 +34,8 @@ describe('errorHandler audit coverage', () => {
     );
 
     expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body.error).toBe('Internal Server Error');
     expect(mocks.recordAuditEvent).toHaveBeenCalledWith(
       {},
       expect.objectContaining({
@@ -42,6 +44,8 @@ describe('errorHandler audit coverage', () => {
         metadata: expect.objectContaining({
           path: '/api/manage/audit-logs/export',
           method: 'GET',
+          error_name: 'Error',
+          error_detail: 'export failed',
         }),
       })
     );

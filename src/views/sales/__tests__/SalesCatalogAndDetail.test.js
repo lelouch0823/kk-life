@@ -336,10 +336,12 @@ describe('Editorial Ivory SalesCatalogView & SalesProductDetailView', () => {
     });
     await flushPromises();
 
-    // 品牌标题锁定单行不折行
+    // 品牌标题锁定单行不折行，且顶栏左侧不渲染圆形图形标志、仅保留 B1OCK Index 字标标题
     const heading = wrapper.get('[data-sales-list-heading="true"]');
     expect(heading.text().replace(/\s+/g, ' ').trim()).toBe('B1OCK Index');
     expect(heading.classes()).toContain('whitespace-nowrap');
+    expect(wrapper.find('.brand-logo--mark').exists()).toBe(false);
+    expect(heading.find('.brand-logo--wordmark').exists()).toBe(true);
 
     // 右侧工具胶囊岛聚合预订袋、通知与顾问入口
     const capsule = wrapper.get('[data-testid="catalog-utility-capsule"]');

@@ -90,4 +90,26 @@ describe('domain outbox helper', () => {
     expect(mocks.countAvailableJobs).not.toHaveBeenCalled();
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
   });
+
+  it('safely degrades when executionCtx getter throws instead of failing the request', async () => {
+    const c = {
+      env: { DB: { prepare: vi.fn(), batch: vi.fn() } },
+      req: { url: 'https://kk.example.com/api/manage/salespersons' },
+      get executionCtx() {
+        throw new Error('This context has no ExecutionContext');
+      },
+    };
+
+    const published = await publishDomainEventsAndPoll(c, [
+      {
+        event_type: 'salesperson_created',
+        aggregate_type: 'salesperson',
+        aggregate_id: 'sp-1',
+        payload: { salesperson_id: 'sp-1' },
+      },
+    ]);
+
+    expect(published).toHaveLength(1);
+    expect(mocks.publish).toHaveBeenCalledTimes(1);
+  });
 });

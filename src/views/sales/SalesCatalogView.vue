@@ -5,36 +5,29 @@
   >
     <!-- Sticky Editorial Masthead + Search/Filter Bar (始终吸顶，滚屏后呈暖白磨砂玻璃与细加载条) -->
     <SalesStickyHeader :stuck="isScrolled" :loading="isRefetching">
-      <div class="flex min-w-0 items-center gap-2">
-        <BrandLogo
-          variant="mark"
-          size="sm"
-          class="!size-7 shrink-0 min-[380px]:!size-8"
+      <div class="flex min-w-0 items-baseline gap-2">
+        <h1
+          tabindex="-1"
+          data-sales-list-heading="true"
+          class="sales-editorial-serif inline-flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[20px] leading-none font-normal tracking-[-0.02em] text-(--text-main) focus:outline-none min-[380px]:text-[22px] sm:text-2xl"
+        >
+          <BrandLogo
+            variant="wordmark"
+            size="auto"
+            class="h-[0.72em] translate-y-[0.02em]"
+          /><span class="sr-only">B1OCK </span><span class="italic">Index</span>
+        </h1>
+        <span
+          v-if="headerStoreLabel"
+          aria-hidden="true"
+          class="hidden h-3.5 w-px shrink-0 self-center bg-(--border-hover) md:inline-block"
         />
-        <div class="flex min-w-0 items-baseline gap-2">
-          <h1
-            tabindex="-1"
-            data-sales-list-heading="true"
-            class="sales-editorial-serif inline-flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[20px] leading-none font-normal tracking-[-0.02em] text-(--text-main) focus:outline-none min-[380px]:text-[22px] sm:text-2xl"
-          >
-            <BrandLogo
-              variant="wordmark"
-              size="auto"
-              class="h-[0.72em] translate-y-[0.02em]"
-            /><span class="sr-only">B1OCK </span><span class="italic">Index</span>
-          </h1>
-          <span
-            v-if="headerStoreLabel"
-            aria-hidden="true"
-            class="hidden h-3.5 w-px shrink-0 self-center bg-(--border-hover) md:inline-block"
-          />
-          <span
-            v-if="headerStoreLabel"
-            class="hidden truncate text-xs text-(--text-muted) md:inline"
-          >
-            {{ headerStoreLabel }}
-          </span>
-        </div>
+        <span
+          v-if="headerStoreLabel"
+          class="hidden truncate text-xs text-(--text-muted) md:inline"
+        >
+          {{ headerStoreLabel }}
+        </span>
       </div>
 
       <template #right>

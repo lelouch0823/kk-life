@@ -172,6 +172,29 @@ describe('manage salespersons routes', () => {
       );
     });
 
+    it('Outbox 缓存事件发布失败时优雅降级仍返回 201，避免诱发重复创建', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.publishSingleDomainEventAndPoll.mockRejectedValueOnce(new Error('D1 batch error'));
+
+      const res = await app.request(
+        '/api/manage/salespersons',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: '王五', password: 'pass123', store: '门店C' }),
+        },
+        ENV,
+        CTX
+      );
+      const json = await res.json();
+
+      expect(res.status).toBe(201);
+      expect(json.success).toBe(true);
+      expect(json.data.id).toBe('sp-new');
+      expect(mocks.scheduleAuditEvent).toHaveBeenCalledTimes(1);
+      errorSpy.mockRestore();
+    });
+
     it('缺少必填字段返回 400', async () => {
       const res = await app.request(
         '/api/manage/salespersons',
