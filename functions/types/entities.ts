@@ -37,17 +37,17 @@ export interface TagSuggestion {
 
 // ==================== 客户 (Customer) ====================
 
-/** 客户实体 */
+/** 客户实体（与 customers 表真实列可空性对齐） */
 export interface Customer {
   id: string;
   name: string;
-  phone: string;
-  company: string;
-  email: string;
-  address: string;
+  phone: string | null;
+  company: string | null;
+  email: string | null;
+  address: string | null;
   tags: string[];
-  remark: string;
-  created_by: string;
+  remark: string | null;
+  created_by: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -79,8 +79,8 @@ export interface UpdateCustomerData {
 export interface CustomerSuggestion {
   id: string;
   name: string;
-  phone: string;
-  company: string;
+  phone: string | null;
+  company: string | null;
 }
 
 /** 客户订单统计 */
@@ -111,8 +111,8 @@ export interface CustomerTag {
   created_at: number;
 }
 
-/** 沟通记录类型 */
-export type CommunicationType = 'note' | 'call' | 'email' | 'meeting' | 'wechat';
+/** 沟通记录类型（与 0087 CHECK 约束一致） */
+export type CommunicationType = 'note' | 'call' | 'email' | 'meeting' | 'wechat' | 'other';
 
 /** 沟通记录 */
 export interface Communication {
@@ -193,7 +193,7 @@ export type ProductStatus = 'active' | 'archived';
 /** 商品货币 */
 export type ProductCurrency = 'CNY' | 'USD' | 'EUR' | 'GBP' | 'JPY';
 
-/** 商品实体（数据库原始行，与 migrations/0043..0107 一致） */
+/** 商品实体（数据库原始行，与 migrations/0043..0117 一致） */
 export interface ProductRow {
   id: string;
   name: string;
@@ -203,11 +203,11 @@ export interface ProductRow {
   category: string | null;
   brand: string | null;
   series: string | null;
-  currency: string;
+  currency: string | null;
   description: string | null;
-  images: string;
-  specifications: string;
-  options: string;
+  images: string | null;
+  specifications: string | null;
+  options: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -351,24 +351,24 @@ export interface VariantUpstreamCodeInput {
   remark?: string | null;
 }
 
-/** 商品规格行（数据库原始行，与 migrations/0037..0107 一致） */
+/** 商品规格行（数据库原始行，与 migrations/0037..0117 一致） */
 export interface ProductVariantRow {
   id: string;
   product_id: string;
   sku: string;
   variant_code: string | null;
-  price: number;
+  price: number | null;
   cost_price: number | null;
-  stock_quantity: number;
-  alert_threshold: number;
+  stock_quantity: number | null;
+  alert_threshold: number | null;
   moq: number;
   pack_size: number;
   order_step: number;
   suggested_purchase_price: number;
-  options_values: string;
+  options_values: string | null;
   variant_signature: string | null;
   image_id: string | null;
-  status: VariantStatus;
+  status: VariantStatus | null;
   barcode: string | null;
   supplier_sku: string | null;
   created_at: number;
@@ -576,15 +576,15 @@ export type NotificationType = 'system' | 'order' | 'deadline' | string;
 /** 通知接收方 */
 export type NotificationReceiver = 'admin' | 'sales';
 
-/** 通知实体（数据库行） */
+/** 通知实体（数据库行，与 notifications 表真实列可空性对齐） */
 export interface NotificationRow {
   id: string;
   type: NotificationType;
   title: string;
-  content: string;
-  link: string;
-  is_read: number;
-  receiver: NotificationReceiver;
+  content: string | null;
+  link: string | null;
+  is_read: number | null;
+  receiver: NotificationReceiver | null;
   salesperson_id: string | null;
   order_id: string | null;
   metadata: string | null;
@@ -756,6 +756,512 @@ export interface VisualSearchQuota {
   used_neurons_est: number;
   warned_80pct: number;
   updated_at: number;
+}
+
+// ==================== 订单、履约与收付款 (Orders & Payments, 0001..0117) ====================
+
+export interface OrderRow {
+  id: string;
+  order_no: string;
+  salesperson_id: string;
+  customer_id: string | null;
+  product_id: string | null;
+  variant_id: string | null;
+  quantity: number | null;
+  original_data: string;
+  current_data: string;
+  status: string | null;
+  procurement_status: string;
+  fulfillment_status: string;
+  delivery_status: string;
+  delivered_at: number | null;
+  delivered_by: string | null;
+  delivery_note: string;
+  main_image_id: string | null;
+  has_new_feedback: number | null;
+  unread_by_admin: number | null;
+  unread_by_sales: number | null;
+  created_at: number;
+  updated_at: number;
+  summary_name: string | null;
+  summary_brand: string | null;
+  summary_sku: string | null;
+  deadline_date: string | null;
+  archived_at: number | null;
+  archived_by: string | null;
+}
+
+export interface OrderLineRow {
+  id: string;
+  order_id: string;
+  product_id: string | null;
+  variant_id: string | null;
+  snapshot_name: string;
+  snapshot_sku: string | null;
+  snapshot_specs: string | null;
+  snapshot_image: string | null;
+  ordered_qty: number;
+  procured_qty: number;
+  received_qty: number;
+  reserved_qty: number;
+  shipped_qty: number;
+  cancelled_qty: number;
+  display_status: string;
+  created_at: number;
+  updated_at: number;
+  unit_price: number | null;
+}
+
+export interface OrderReturnRow {
+  id: string;
+  order_id: string;
+  order_line_id: string;
+  variant_id: string | null;
+  quantity: number;
+  status: string;
+  reason: string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface OrderShipmentRow {
+  id: string;
+  order_id: string;
+  order_line_id: string;
+  variant_id: string | null;
+  action_type: string;
+  quantity: number;
+  note: string;
+  created_by: string | null;
+  created_at: number;
+}
+
+export interface OrderSummaryProjectionRow {
+  order_id: string;
+  snapshot_name: string | null;
+  display_status: string | null;
+  ordered_qty: number;
+  procured_qty: number;
+  received_qty: number;
+  shipped_qty: number;
+  returned_qty: number;
+  cancelled_qty: number;
+  effective_delivery_status: string;
+  updated_at: number;
+}
+
+export interface OrderPayloadRow {
+  order_id: string;
+  original_data: string;
+  current_data: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export type PaymentType = 'payment' | 'refund';
+export type PaymentMethod = 'cash' | 'bank' | 'wechat' | 'alipay' | 'other';
+
+export interface PaymentRow {
+  id: string;
+  order_id: string;
+  amount: number;
+  type: PaymentType;
+  method: PaymentMethod;
+  reference_no: string | null;
+  notes: string | null;
+  received_at: number;
+  created_by: string | null;
+}
+
+// ==================== 采购、库存与盘点 (Procurement, Inventory & Stocktake) ====================
+
+export interface PurchaseOrderRow {
+  id: string;
+  po_no: string;
+  status: string | null;
+  estimated_shipping_cost: number | null;
+  estimated_tariff_cost: number | null;
+  actual_shipping_cost: number | null;
+  actual_tariff_cost: number | null;
+  currency: string | null;
+  allocation_method: string | null;
+  remark: string | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
+
+export interface PurchaseOrderItemRow {
+  id: string;
+  po_id: string;
+  product_id: string;
+  pre_order_id: string | null;
+  quantity: number | null;
+  unit_cost: number | null;
+  allocated_freight: number | null;
+  allocated_tariff: number | null;
+  created_at: number;
+  variant_id: string | null;
+  received_qty: number;
+  cancelled_qty: number;
+  display_status: string;
+  snapshot_name: string | null;
+  snapshot_sku: string | null;
+  snapshot_specs: string | null;
+  snapshot_image: string | null;
+  order_line_id: string | null;
+}
+
+export interface PurchaseReceiptRow {
+  id: string;
+  purchase_order_id: string;
+  purchase_order_item_id: string | null;
+  product_id: string | null;
+  variant_id: string | null;
+  receipt_no: string | null;
+  received_qty: number;
+  note: string | null;
+  received_at: number;
+  created_at: number;
+  updated_at: number;
+  order_line_id: string | null;
+}
+
+export interface InventoryBalanceRow {
+  variant_id: string;
+  on_hand: number;
+  reserved: number;
+  available: number;
+  updated_at: number;
+}
+
+export interface InventoryEventRow {
+  id: string;
+  variant_id: string | null;
+  order_line_id: string | null;
+  purchase_receipt_id: string | null;
+  event_type: string;
+  quantity_delta: number;
+  source_type: string | null;
+  source_id: string | null;
+  metadata: string | null;
+  occurred_at: number;
+  created_at: number;
+}
+
+export interface InventoryLedgerRow {
+  id: string;
+  variant_id: string;
+  event_type: string;
+  quantity_delta: number;
+  reference_type: string | null;
+  reference_id: string | null;
+  occurred_at: number;
+  metadata: string | null;
+  created_at: number;
+}
+
+export interface StocktakeRow {
+  id: string;
+  status: string;
+  notes: string | null;
+  created_at: number;
+  completed_at: number | null;
+  created_by: string | null;
+  adjusting_at: number | null;
+}
+
+export interface StocktakeItemRow {
+  id: string;
+  stocktake_id: string;
+  variant_id: string;
+  system_qty: number;
+  actual_qty: number | null;
+  difference: number | null;
+  notes: string | null;
+  adjusted_at: number | null;
+}
+
+// ==================== 文件、目录、CAS、相册与变体图 (Files & Storage) ====================
+
+export interface FileRow {
+  id: string;
+  folder_id: string | null;
+  name: string;
+  original_name: string | null;
+  size: number | null;
+  mime_type: string | null;
+  storage_key: string;
+  created_at: number;
+  is_public: number | null;
+  created_by: string | null;
+  updated_at: number | null;
+  width: number | null;
+  height: number | null;
+  blurhash: string | null;
+  content_hash: string | null;
+  original_hash: string | null;
+  status: string | null;
+  is_deleted: number | null;
+  deleted_at: number | null;
+}
+
+export interface FolderRow {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  description: string | null;
+  share_token: string | null;
+  is_public: number | null;
+  password: string | null;
+  created_at: number;
+  updated_at: number;
+  share_expires_at: number | null;
+  created_by: string | null;
+  is_system: number | null;
+  is_deleted: number | null;
+  deleted_at: number | null;
+}
+
+export interface BlobRow {
+  content_hash: string;
+  size: number;
+  mime_type: string | null;
+  ref_count: number | null;
+  created_at: number;
+  gc_eligible_at: number | null;
+}
+
+export interface AlbumRow {
+  id: string;
+  name: string;
+  description: string | null;
+  share_token: string | null;
+  is_public: number | null;
+  cover_file_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface VariantImageRow {
+  id: string;
+  variant_id: string;
+  image_id: string;
+  sort_order: number;
+  is_primary: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PriceRuleRow {
+  id: string;
+  variant_id: string;
+  price_type: string;
+  price: number;
+  valid_from: number | null;
+  valid_to: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+// ==================== OAuth2、Outbox、幂等、审计、Webhook 与 ERP ====================
+
+export interface OAuthClientRow {
+  id: string;
+  client_id: string;
+  client_secret: string;
+  name: string;
+  description: string | null;
+  redirect_uris: string;
+  grant_types: string;
+  scopes: string;
+  enabled: number;
+  created_by: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface OAuthTokenRow {
+  id: string;
+  access_token: string;
+  refresh_token: string | null;
+  client_id: string;
+  user_id: string;
+  scopes: string;
+  expires_at: number;
+  refresh_expires_at: number | null;
+  revoked: number;
+  created_at: number;
+  revoked_at: number | null;
+}
+
+export interface OAuthAuthorizationCodeRow {
+  id: string;
+  code: string;
+  client_id: string;
+  user_id: string;
+  redirect_uri: string;
+  scopes: string;
+  expires_at: number;
+  used: number;
+  created_at: number;
+}
+
+export interface DomainOutboxRow {
+  id: string;
+  command_id: string;
+  sequence_in_command: number;
+  event_type: string;
+  event_version: number;
+  aggregate_type: string;
+  aggregate_id: string;
+  correlation_id: string;
+  causation_id: string | null;
+  idempotency_key: string;
+  payload_json: string;
+  occurred_at: number;
+  created_at: number;
+}
+
+export interface OutboxConsumerJobRow {
+  id: string;
+  consumer_name: string;
+  event_id: string;
+  status: string;
+  attempt_count: number;
+  available_at: number;
+  leased_by: string | null;
+  leased_until: number | null;
+  last_error: string | null;
+  processed_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CommandIdempotencyRow {
+  id: string;
+  command_type: string;
+  scope_key: string;
+  idempotency_key: string;
+  command_id: string;
+  request_fingerprint: string;
+  response_json: string | null;
+  status: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface EmailDeliveryLogRow {
+  event_id: string;
+  recipient: string | null;
+  status: string;
+  created_at: number;
+}
+
+export interface AuditLogRow {
+  id: string;
+  user_id: string | null;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  payload: string | null;
+  ip_address: string | null;
+  created_at: number;
+  actor_type: string | null;
+  actor_id: string | null;
+  actor_name: string | null;
+  actor_role: string | null;
+  source_app: string | null;
+  request_id: string | null;
+  trace_id: string | null;
+  domain: string | null;
+  result: string | null;
+  severity: string | null;
+  target_label: string | null;
+  summary: string | null;
+  changes_json: string | null;
+  metadata_json: string | null;
+  user_agent: string | null;
+}
+
+export interface WebhookRow {
+  id: string;
+  url: string;
+  events: string | null;
+  secret: string | null;
+  headers: string | null;
+  enabled: number | null;
+  created_by: string | null;
+  created_at: number;
+  updated_by: string | null;
+  updated_at: number | null;
+}
+
+export interface WebhookLogRow {
+  id: string;
+  webhook_id: string;
+  event: string;
+  payload: string | null;
+  status_code: number | null;
+  response: string | null;
+  duration_ms: number | null;
+  success: number | null;
+  created_at: number;
+  event_id: string | null;
+  delivery_key: string | null;
+  attempt_number: number | null;
+  classification: string | null;
+  next_retry_at: number | null;
+}
+
+export interface ErpConnectionRow {
+  id: string;
+  name: string;
+  adapter_type: string;
+  base_url: string;
+  auth_type: string;
+  credentials: string;
+  config: string;
+  sync_direction: string;
+  enabled: number;
+  last_sync_at: number | null;
+  last_sync_status: string | null;
+  last_error: string | null;
+  created_by: string | null;
+  created_at: number;
+  updated_by: string | null;
+  updated_at: number;
+}
+
+export interface ErpEntityMappingRow {
+  id: string;
+  connection_id: string;
+  entity_type: string;
+  local_id: string;
+  erp_id: string;
+  erp_code: string | null;
+  last_synced_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ErpSyncLogRow {
+  id: string;
+  connection_id: string;
+  entity_type: string;
+  entity_id: string | null;
+  erp_id: string | null;
+  direction: string;
+  action: string;
+  status: string;
+  request_payload: string | null;
+  response_payload: string | null;
+  error_message: string | null;
+  retry_count: number;
+  created_at: number;
+  completed_at: number | null;
 }
 
 // ==================== 通用工具类型 ====================

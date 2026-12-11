@@ -117,4 +117,22 @@ describe('query observability', () => {
     ]);
     expect(metrics.map((metric) => metric.operation)).toEqual(['query', 'queryFirst', 'execute']);
   });
+
+  it('rejects queries with more than 100 bind parameters before preparing/binding on D1', async () => {
+    const { db } = createMockDb();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exact100 = Array.from({ length: 100 }, (_, i) => i + 1);
+    const over100 = Array.from({ length: 101 }, (_, i) => i + 1);
+
+    db.prepare.mockImplementationOnce(() => {
+      const statement = createPreparedStatement();
+      statement.all.mockResolvedValue({ results: [], meta: { rows_read: 0, rows_written: 0 } });
+      return statement;
+    });
+
+    await expect(query(db, 'SELECT 1', exact100)).resolves.toMatchObject({ results: [] });
+    await expect(query(db, 'SELECT 1', over100)).rejects.toThrow(/101 > 100/);
+    expect(db.prepare).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
 });

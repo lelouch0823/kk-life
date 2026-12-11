@@ -376,6 +376,48 @@ describe('SQLite full migration replay and bootstrap parity', () => {
     expect(migrated.indexes).not.toContain('idx_variant_images_variant_sort');
     expect(migrated.indexes).not.toContain('idx_oauth_tokens_refresh');
 
+    // 验证 0114..0117 关键治理项已同步：新增列/表、16 个冗余前缀索引已清理、触发器与系统种子行就位
+    const oauthTokenCols = migrated.columnsByTable.oauth_tokens.map((col) => col.name);
+    const blobCols = migrated.columnsByTable.blobs.map((col) => col.name);
+    expect(oauthTokenCols).toContain('revoked_at');
+    expect(blobCols).toContain('gc_eligible_at');
+    expect(migrated.tables).toContain('email_delivery_logs');
+    expect(migrated.indexes).toContain('idx_files_storage_key_deleted');
+    expect(migrated.indexes).toContain('idx_visual_search_snapshots_single_active');
+    expect(migrated.indexes).toContain('idx_vuc_system_code_norm_active');
+    for (const droppedIndex of [
+      'idx_album_files_album',
+      'idx_files_original_hash',
+      'idx_files_folder',
+      'idx_folders_is_deleted',
+      'idx_folders_parent',
+      'idx_order_files_order',
+      'idx_order_lines_variant_id',
+      'idx_order_lines_order_id',
+      'idx_orders_status',
+      'idx_orders_salesperson',
+      'idx_product_categories_product',
+      'idx_product_dimension_values_dimension',
+      'idx_product_dimensions_product',
+      'idx_space_access_logs_space',
+      'idx_space_files_space',
+      'idx_variant_images_variant',
+    ]) {
+      expect(migrated.indexes).not.toContain(droppedIndex);
+    }
+    expect(migrated.triggers).toContain('trg_orders_variant_binding_insert');
+    expect(migrated.triggers).toContain('trg_orders_variant_binding_update');
+    expect(migrated.triggers).toContain('trg_payments_type_amount_sign_insert');
+    expect(migrated.triggers).toContain('trg_payments_type_amount_sign_update');
+    expect(migrated.triggers).toContain('trg_visual_search_quota_scope_insert');
+    expect(migrated.triggers).toContain('trg_visual_search_quota_scope_update');
+
+    const seedFolderIds = bootstrapDb
+      .prepare("SELECT id FROM folders WHERE id IN ('root', 'sys_root', 'sys_products') ORDER BY id")
+      .all()
+      .map((row) => row.id);
+    expect(seedFolderIds).toEqual(['root', 'sys_products', 'sys_root']);
+
     migratedDb.close();
     bootstrapDb.close();
   });

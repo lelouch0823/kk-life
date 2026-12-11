@@ -1,13 +1,13 @@
 -- ===========================================================================
--- kk-life 数据库初始化脚本 (与 migrations/0001..0107 终态 100% 对齐)
--- 权威真源：migrations/ 目录；本文件由 0001..0107 真实终态导出生成
--- 包含：77 张表（含 4 张 FTS5 虚表）、1 个视图、192 个显式索引、36 个触发器
+-- kk-life 数据库初始化脚本 (与 migrations/0001..0117 终态 100% 对齐)
+-- 权威真源：migrations/ 目录；本文件由 0001..0117 真实终态导出生成
+-- 包含：83 张表（含 4 张 FTS5 虚表）、1 个视图、209 个显式索引、42 个触发器
 -- ===========================================================================
 
 PRAGMA foreign_keys = ON;
 
 -- ===========================================================================
--- 1. 核心业务与系统表 (73 tables)
+-- 1. 核心业务与系统表 (79 tables)
 -- ===========================================================================
 
 CREATE TABLE IF NOT EXISTS ai_action_sessions (
@@ -103,7 +103,8 @@ CREATE TABLE IF NOT EXISTS blobs (
     size INTEGER NOT NULL,
     mime_type TEXT,
     ref_count INTEGER DEFAULT 1,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    gc_eligible_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS categories (
@@ -178,6 +179,13 @@ CREATE TABLE IF NOT EXISTS domain_outbox (
   idempotency_key TEXT NOT NULL,
   payload_json TEXT NOT NULL,
   occurred_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_delivery_logs (
+  event_id TEXT PRIMARY KEY,
+  recipient TEXT,
+  status TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
 
@@ -388,6 +396,7 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
   refresh_expires_at INTEGER,
   revoked INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+  revoked_at INTEGER,
   FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
 );
 
@@ -1180,22 +1189,26 @@ SELECT
     MIN(o.created_at) AS first_order_at,
     MAX(o.created_at) AS last_order_at
 FROM customers c
-LEFT JOIN orders o ON o.customer_id = c.id
+LEFT JOIN orders o ON o.customer_id = c.id AND o.archived_at IS NULL
 GROUP BY c.id;
 
 -- ===========================================================================
--- 4. 显式索引 (192 indexes)
+-- 4. 显式索引 (209 indexes)
 -- ===========================================================================
 
 CREATE INDEX IF NOT EXISTS idx_ai_action_sessions_user_updated ON ai_action_sessions(user_id, updated_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_ai_request_spans_created_at ON ai_request_spans(created_at);
+
 CREATE INDEX IF NOT EXISTS idx_ai_request_spans_request_id ON ai_request_spans(request_id, created_at);
 
-CREATE INDEX IF NOT EXISTS idx_album_files_album ON album_files(album_id);
+CREATE INDEX IF NOT EXISTS idx_ai_request_traces_created_at ON ai_request_traces(created_at);
 
 CREATE INDEX IF NOT EXISTS idx_album_files_file ON album_files(file_id);
 
 CREATE INDEX IF NOT EXISTS idx_albums_cover ON albums(cover_file_id);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_time ON audit_logs (actor_id, created_at DESC);
 
@@ -1208,6 +1221,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_result_severity_time ON audit_logs (re
 CREATE INDEX IF NOT EXISTS idx_audit_logs_target ON audit_logs(target_type, target_id);
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_blobs_gc_eligible ON blobs(gc_eligible_at) WHERE gc_eligible_at IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_blobs_ref_count ON blobs(ref_count);
 
@@ -1251,6 +1266,8 @@ CREATE INDEX IF NOT EXISTS idx_erp_sync_logs_status ON erp_sync_logs(status);
 
 CREATE INDEX IF NOT EXISTS idx_erp_webhook_events_created ON erp_webhook_events(created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_file_tags_tag_id ON file_tags(tag_id);
+
 CREATE INDEX IF NOT EXISTS idx_files_content_hash ON files(content_hash);
 
 CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at DESC);
@@ -1259,31 +1276,25 @@ CREATE INDEX IF NOT EXISTS idx_files_created_by ON files(created_by);
 
 CREATE INDEX IF NOT EXISTS idx_files_deleted_at ON files(deleted_at);
 
-CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
-
 CREATE INDEX IF NOT EXISTS idx_files_folder_deleted_created ON files(folder_id, is_deleted, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_files_is_deleted ON files(is_deleted);
 
 CREATE INDEX IF NOT EXISTS idx_files_mime_type ON files(mime_type);
 
-CREATE INDEX IF NOT EXISTS idx_files_original_hash ON files(original_hash);
-
 CREATE INDEX IF NOT EXISTS idx_files_original_hash_deleted ON files(original_hash, is_deleted);
 
 CREATE INDEX IF NOT EXISTS idx_files_status ON files(status);
+
+CREATE INDEX IF NOT EXISTS idx_files_storage_key_deleted ON files(storage_key, is_deleted);
 
 CREATE INDEX IF NOT EXISTS idx_folders_created_by ON folders(created_by);
 
 CREATE INDEX IF NOT EXISTS idx_folders_deleted_name ON folders(is_deleted, name);
 
-CREATE INDEX IF NOT EXISTS idx_folders_is_deleted ON folders(is_deleted);
-
-CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
-
 CREATE INDEX IF NOT EXISTS idx_folders_parent_deleted_created ON folders(parent_id, is_deleted, created_at DESC);
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_parent_name ON folders(ifnull(parent_id, 'root'), name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_parent_name ON folders(ifnull(parent_id, 'root'), name) WHERE is_deleted = 0;
 
 CREATE INDEX IF NOT EXISTS idx_inventory_balances_available ON inventory_balances(available DESC);
 
@@ -1317,6 +1328,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_source_dedupe ON notificatio
 
 CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_expires ON oauth_authorization_codes(expires_at);
 
+CREATE INDEX IF NOT EXISTS idx_oauth_authorization_codes_client_id ON oauth_authorization_codes(client_id);
+
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_client ON oauth_tokens(client_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_tokens_refresh_unique ON oauth_tokens(refresh_token) WHERE refresh_token IS NOT NULL;
@@ -1325,7 +1338,7 @@ CREATE INDEX IF NOT EXISTS idx_oauth_tokens_user ON oauth_tokens(user_id);
 
 CREATE INDEX IF NOT EXISTS idx_order_files_file ON order_files(file_id);
 
-CREATE INDEX IF NOT EXISTS idx_order_files_order ON order_files(order_id);
+CREATE INDEX IF NOT EXISTS idx_order_line_allocations_inventory_event_id ON order_line_allocations(inventory_event_id);
 
 CREATE INDEX IF NOT EXISTS idx_order_line_allocations_order_line_id ON order_line_allocations(order_line_id);
 
@@ -1337,9 +1350,7 @@ CREATE INDEX IF NOT EXISTS idx_order_lines_display_status ON order_lines(display
 
 CREATE INDEX IF NOT EXISTS idx_order_lines_order_created ON order_lines(order_id, created_at ASC);
 
-CREATE INDEX IF NOT EXISTS idx_order_lines_order_id ON order_lines(order_id);
-
-CREATE INDEX IF NOT EXISTS idx_order_lines_variant_id ON order_lines(variant_id);
+CREATE INDEX IF NOT EXISTS idx_order_lines_product_id ON order_lines(product_id);
 
 CREATE INDEX IF NOT EXISTS idx_order_lines_variant_status_created ON order_lines(variant_id, display_status, created_at ASC);
 
@@ -1385,19 +1396,17 @@ CREATE INDEX IF NOT EXISTS idx_orders_delivery_status ON orders(delivery_status)
 
 CREATE INDEX IF NOT EXISTS idx_orders_fulfillment_status ON orders(fulfillment_status);
 
+CREATE INDEX IF NOT EXISTS idx_orders_main_image_id ON orders(main_image_id);
+
 CREATE INDEX IF NOT EXISTS idx_orders_procurement_status ON orders(procurement_status);
 
 CREATE INDEX IF NOT EXISTS idx_orders_product_id ON orders(product_id);
 
-CREATE INDEX IF NOT EXISTS idx_orders_sales_list_sort ON orders( unread_by_sales DESC, CASE status WHEN 'pending' THEN 1 WHEN 'production' THEN 2 WHEN 'shipping' THEN 3 WHEN 'confirmed' THEN 4 WHEN 'arrived' THEN 5 WHEN 'fulfilled' THEN 6 WHEN 'delivered' THEN 6 WHEN 'rejected' THEN 7 WHEN 'void' THEN 99 ELSE 50 END, created_at DESC ) WHERE archived_at IS NULL;
-
-CREATE INDEX IF NOT EXISTS idx_orders_salesperson ON orders(salesperson_id);
+CREATE INDEX IF NOT EXISTS idx_orders_sales_list_sort ON orders( salesperson_id, unread_by_sales DESC, CASE status WHEN 'pending' THEN 1 WHEN 'production' THEN 2 WHEN 'shipping' THEN 3 WHEN 'confirmed' THEN 4 WHEN 'arrived' THEN 5 WHEN 'fulfilled' THEN 6 WHEN 'delivered' THEN 6 WHEN 'rejected' THEN 7 WHEN 'void' THEN 99 ELSE 50 END, created_at DESC ) WHERE archived_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_orders_salesperson_created ON orders(salesperson_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_orders_salesperson_status_created ON orders(salesperson_id, status, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 
 CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC);
 
@@ -1409,7 +1418,15 @@ CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_claim ON outbox_consumer_job
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_consumer_event ON outbox_consumer_jobs(consumer_name, event_id);
 
+CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_event_id ON outbox_consumer_jobs(event_id);
+
 CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_lease ON outbox_consumer_jobs(consumer_name, leased_until);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_status_available ON outbox_consumer_jobs(status, available_at);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_status_processed ON outbox_consumer_jobs(status, processed_at);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_status_updated ON outbox_consumer_jobs(status, updated_at);
 
 CREATE INDEX IF NOT EXISTS idx_outbox_replay_runs_scope ON outbox_replay_runs(scope_type, scope_id, created_at DESC);
 
@@ -1431,15 +1448,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_price_rules_variant_type ON price_rules(va
 
 CREATE INDEX IF NOT EXISTS idx_product_categories_category ON product_categories(category_id);
 
-CREATE INDEX IF NOT EXISTS idx_product_categories_product ON product_categories(product_id);
-
 CREATE INDEX IF NOT EXISTS idx_product_dimension_aliases_dimension ON product_dimension_aliases(dimension_id);
 
-CREATE INDEX IF NOT EXISTS idx_product_dimension_values_dimension ON product_dimension_values(dimension_id);
-
 CREATE INDEX IF NOT EXISTS idx_product_dimension_values_dimension_status ON product_dimension_values(dimension_id, status);
-
-CREATE INDEX IF NOT EXISTS idx_product_dimensions_product ON product_dimensions(product_id);
 
 CREATE INDEX IF NOT EXISTS idx_product_dimensions_product_status ON product_dimensions(product_id, status);
 
@@ -1477,6 +1488,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_receipt_reversals_original_receip
 
 CREATE INDEX IF NOT EXISTS idx_purchase_receipts_order_line_id ON purchase_receipts(order_line_id);
 
+CREATE INDEX IF NOT EXISTS idx_purchase_receipts_product_id ON purchase_receipts(product_id);
+
 CREATE INDEX IF NOT EXISTS idx_purchase_receipts_purchase_order_id ON purchase_receipts(purchase_order_id, received_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_purchase_receipts_purchase_order_item_id ON purchase_receipts(purchase_order_item_id);
@@ -1484,19 +1497,18 @@ CREATE INDEX IF NOT EXISTS idx_purchase_receipts_purchase_order_item_id ON purch
 CREATE INDEX IF NOT EXISTS idx_purchase_receipts_variant_id ON purchase_receipts(variant_id);
 
 CREATE INDEX IF NOT EXISTS idx_salespersons_active ON salespersons(is_active);
+CREATE INDEX IF NOT EXISTS idx_salespersons_name_active ON salespersons(name, is_active);
+CREATE INDEX IF NOT EXISTS idx_salespersons_phone_active ON salespersons(phone, is_active);
 CREATE INDEX IF NOT EXISTS idx_sales_sessions_salesperson ON sales_sessions(salesperson_id, revoked_at, expires_at);
 CREATE INDEX IF NOT EXISTS idx_sales_sessions_family ON sales_sessions(family_id, revoked_at);
 CREATE INDEX IF NOT EXISTS idx_sales_sessions_expires ON sales_sessions(expires_at);
-
-CREATE INDEX IF NOT EXISTS idx_space_access_logs_space ON space_access_logs(space_id);
+CREATE INDEX IF NOT EXISTS idx_sales_sessions_revoked_at ON sales_sessions(revoked_at) WHERE revoked_at IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_space_access_logs_space_time ON space_access_logs(space_id, accessed_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_space_access_logs_time ON space_access_logs(accessed_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_space_files_file ON space_files(file_id);
-
-CREATE INDEX IF NOT EXISTS idx_space_files_space ON space_files(space_id);
 
 CREATE INDEX IF NOT EXISTS idx_space_files_space_section_sort ON space_files(space_id, section, sort_order);
 
@@ -1554,8 +1566,6 @@ CREATE INDEX IF NOT EXISTS idx_variant_images_primary ON variant_images(variant_
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_variant_images_single_primary ON variant_images(variant_id) WHERE is_primary = 1;
 
-CREATE INDEX IF NOT EXISTS idx_variant_images_variant ON variant_images(variant_id);
-
 CREATE INDEX IF NOT EXISTS idx_variant_snapshot_projection_product_id ON variant_snapshot_projection(product_id);
 
 CREATE INDEX IF NOT EXISTS idx_variant_snapshot_projection_updated_at ON variant_snapshot_projection(updated_at DESC);
@@ -1579,6 +1589,10 @@ CREATE INDEX IF NOT EXISTS idx_vuc_variant_active_order
 CREATE INDEX IF NOT EXISTS idx_vuc_system_code_norm
     ON variant_upstream_codes(system_code_norm);
 
+CREATE INDEX IF NOT EXISTS idx_vuc_system_code_norm_active
+    ON variant_upstream_codes(system_code_norm)
+    WHERE status = 'active';
+
 CREATE INDEX IF NOT EXISTS idx_vuc_supplier_code_norm
     ON variant_upstream_codes(supplier_code_norm)
     WHERE supplier_code_norm IS NOT NULL AND supplier_code_norm <> '';
@@ -1589,6 +1603,8 @@ CREATE INDEX IF NOT EXISTS idx_pie_status_updated ON product_image_embeddings(st
 
 CREATE INDEX IF NOT EXISTS idx_vss_active ON visual_search_snapshots(is_active, created_at DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_visual_search_snapshots_single_active ON visual_search_snapshots(is_active) WHERE is_active = 1;
+
 CREATE INDEX IF NOT EXISTS idx_webhook_event_subscriptions_event ON webhook_event_subscriptions(event_type, webhook_id);
 
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_created ON webhook_logs(created_at DESC);
@@ -1597,10 +1613,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_logs_delivery_attempt ON webhook_l
 
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_delivery_key ON webhook_logs(delivery_key, webhook_id, success, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_webhook_logs_event_id ON webhook_logs(event_id);
+
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_webhook ON webhook_logs(webhook_id);
 
 -- ===========================================================================
--- 5. 触发器 (36 triggers)
+-- 5. 触发器 (42 triggers)
 -- ===========================================================================
 
 CREATE TRIGGER IF NOT EXISTS customers_fts_ad AFTER DELETE ON customers BEGIN
@@ -1670,7 +1688,6 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_order_summary_projection_order_lines_ad
 AFTER DELETE ON order_lines
 BEGIN
-  DELETE FROM order_summary_projection WHERE order_id = OLD.order_id;
   INSERT INTO order_summary_projection (
     order_id, snapshot_name, display_status, ordered_qty, procured_qty, received_qty,
     shipped_qty, returned_qty, cancelled_qty, effective_delivery_status, updated_at
@@ -1743,13 +1760,23 @@ BEGIN
     ) ranked_lines
     WHERE ranked_lines.row_num = 1
   ) line_snapshot ON line_snapshot.order_id = o.id
-  WHERE o.id = OLD.order_id;
+  WHERE o.id = OLD.order_id
+  ON CONFLICT(order_id) DO UPDATE SET
+    snapshot_name = excluded.snapshot_name,
+    display_status = excluded.display_status,
+    ordered_qty = excluded.ordered_qty,
+    procured_qty = excluded.procured_qty,
+    received_qty = excluded.received_qty,
+    shipped_qty = excluded.shipped_qty,
+    returned_qty = excluded.returned_qty,
+    cancelled_qty = excluded.cancelled_qty,
+    effective_delivery_status = excluded.effective_delivery_status,
+    updated_at = excluded.updated_at;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_order_summary_projection_order_lines_ai
 AFTER INSERT ON order_lines
 BEGIN
-  DELETE FROM order_summary_projection WHERE order_id = NEW.order_id;
   INSERT INTO order_summary_projection (
     order_id, snapshot_name, display_status, ordered_qty, procured_qty, received_qty,
     shipped_qty, returned_qty, cancelled_qty, effective_delivery_status, updated_at
@@ -1822,13 +1849,23 @@ BEGIN
     ) ranked_lines
     WHERE ranked_lines.row_num = 1
   ) line_snapshot ON line_snapshot.order_id = o.id
-  WHERE o.id = NEW.order_id;
+  WHERE o.id = NEW.order_id
+  ON CONFLICT(order_id) DO UPDATE SET
+    snapshot_name = excluded.snapshot_name,
+    display_status = excluded.display_status,
+    ordered_qty = excluded.ordered_qty,
+    procured_qty = excluded.procured_qty,
+    received_qty = excluded.received_qty,
+    shipped_qty = excluded.shipped_qty,
+    returned_qty = excluded.returned_qty,
+    cancelled_qty = excluded.cancelled_qty,
+    effective_delivery_status = excluded.effective_delivery_status,
+    updated_at = excluded.updated_at;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_order_summary_projection_order_lines_au
-AFTER UPDATE ON order_lines
+AFTER UPDATE OF order_id, snapshot_name, ordered_qty, procured_qty, received_qty, shipped_qty, cancelled_qty, created_at, id ON order_lines
 BEGIN
-  DELETE FROM order_summary_projection WHERE order_id IN (OLD.order_id, NEW.order_id);
   INSERT INTO order_summary_projection (
     order_id, snapshot_name, display_status, ordered_qty, procured_qty, received_qty,
     shipped_qty, returned_qty, cancelled_qty, effective_delivery_status, updated_at
@@ -1901,13 +1938,23 @@ BEGIN
     ) ranked_lines
     WHERE ranked_lines.row_num = 1
   ) line_snapshot ON line_snapshot.order_id = o.id
-  WHERE o.id IN (OLD.order_id, NEW.order_id);
+  WHERE o.id IN (OLD.order_id, NEW.order_id)
+  ON CONFLICT(order_id) DO UPDATE SET
+    snapshot_name = excluded.snapshot_name,
+    display_status = excluded.display_status,
+    ordered_qty = excluded.ordered_qty,
+    procured_qty = excluded.procured_qty,
+    received_qty = excluded.received_qty,
+    shipped_qty = excluded.shipped_qty,
+    returned_qty = excluded.returned_qty,
+    cancelled_qty = excluded.cancelled_qty,
+    effective_delivery_status = excluded.effective_delivery_status,
+    updated_at = excluded.updated_at;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_order_summary_projection_order_returns_ad
 AFTER DELETE ON order_returns
 BEGIN
-  DELETE FROM order_summary_projection WHERE order_id = OLD.order_id;
   INSERT INTO order_summary_projection (
     order_id, snapshot_name, display_status, ordered_qty, procured_qty, received_qty,
     shipped_qty, returned_qty, cancelled_qty, effective_delivery_status, updated_at
@@ -1980,13 +2027,23 @@ BEGIN
     ) ranked_lines
     WHERE ranked_lines.row_num = 1
   ) line_snapshot ON line_snapshot.order_id = o.id
-  WHERE o.id = OLD.order_id;
+  WHERE o.id = OLD.order_id
+  ON CONFLICT(order_id) DO UPDATE SET
+    snapshot_name = excluded.snapshot_name,
+    display_status = excluded.display_status,
+    ordered_qty = excluded.ordered_qty,
+    procured_qty = excluded.procured_qty,
+    received_qty = excluded.received_qty,
+    shipped_qty = excluded.shipped_qty,
+    returned_qty = excluded.returned_qty,
+    cancelled_qty = excluded.cancelled_qty,
+    effective_delivery_status = excluded.effective_delivery_status,
+    updated_at = excluded.updated_at;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_order_summary_projection_order_returns_ai
 AFTER INSERT ON order_returns
 BEGIN
-  DELETE FROM order_summary_projection WHERE order_id = NEW.order_id;
   INSERT INTO order_summary_projection (
     order_id, snapshot_name, display_status, ordered_qty, procured_qty, received_qty,
     shipped_qty, returned_qty, cancelled_qty, effective_delivery_status, updated_at
@@ -2059,13 +2116,23 @@ BEGIN
     ) ranked_lines
     WHERE ranked_lines.row_num = 1
   ) line_snapshot ON line_snapshot.order_id = o.id
-  WHERE o.id = NEW.order_id;
+  WHERE o.id = NEW.order_id
+  ON CONFLICT(order_id) DO UPDATE SET
+    snapshot_name = excluded.snapshot_name,
+    display_status = excluded.display_status,
+    ordered_qty = excluded.ordered_qty,
+    procured_qty = excluded.procured_qty,
+    received_qty = excluded.received_qty,
+    shipped_qty = excluded.shipped_qty,
+    returned_qty = excluded.returned_qty,
+    cancelled_qty = excluded.cancelled_qty,
+    effective_delivery_status = excluded.effective_delivery_status,
+    updated_at = excluded.updated_at;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_order_summary_projection_order_returns_au
-AFTER UPDATE ON order_returns
+AFTER UPDATE OF order_id, quantity, status ON order_returns
 BEGIN
-  DELETE FROM order_summary_projection WHERE order_id IN (OLD.order_id, NEW.order_id);
   INSERT INTO order_summary_projection (
     order_id, snapshot_name, display_status, ordered_qty, procured_qty, received_qty,
     shipped_qty, returned_qty, cancelled_qty, effective_delivery_status, updated_at
@@ -2138,13 +2205,23 @@ BEGIN
     ) ranked_lines
     WHERE ranked_lines.row_num = 1
   ) line_snapshot ON line_snapshot.order_id = o.id
-  WHERE o.id IN (OLD.order_id, NEW.order_id);
+  WHERE o.id IN (OLD.order_id, NEW.order_id)
+  ON CONFLICT(order_id) DO UPDATE SET
+    snapshot_name = excluded.snapshot_name,
+    display_status = excluded.display_status,
+    ordered_qty = excluded.ordered_qty,
+    procured_qty = excluded.procured_qty,
+    received_qty = excluded.received_qty,
+    shipped_qty = excluded.shipped_qty,
+    returned_qty = excluded.returned_qty,
+    cancelled_qty = excluded.cancelled_qty,
+    effective_delivery_status = excluded.effective_delivery_status,
+    updated_at = excluded.updated_at;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_order_summary_projection_orders_ai
 AFTER INSERT ON orders
 BEGIN
-  DELETE FROM order_summary_projection WHERE order_id = NEW.id;
   INSERT INTO order_summary_projection (
     order_id, snapshot_name, display_status, ordered_qty, procured_qty, received_qty,
     shipped_qty, returned_qty, cancelled_qty, effective_delivery_status, updated_at
@@ -2217,13 +2294,23 @@ BEGIN
     ) ranked_lines
     WHERE ranked_lines.row_num = 1
   ) line_snapshot ON line_snapshot.order_id = o.id
-  WHERE o.id = NEW.id;
+  WHERE o.id = NEW.id
+  ON CONFLICT(order_id) DO UPDATE SET
+    snapshot_name = excluded.snapshot_name,
+    display_status = excluded.display_status,
+    ordered_qty = excluded.ordered_qty,
+    procured_qty = excluded.procured_qty,
+    received_qty = excluded.received_qty,
+    shipped_qty = excluded.shipped_qty,
+    returned_qty = excluded.returned_qty,
+    cancelled_qty = excluded.cancelled_qty,
+    effective_delivery_status = excluded.effective_delivery_status,
+    updated_at = excluded.updated_at;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_order_summary_projection_orders_au
-AFTER UPDATE ON orders
+AFTER UPDATE OF delivery_status, delivered_at ON orders
 BEGIN
-  DELETE FROM order_summary_projection WHERE order_id = NEW.id;
   INSERT INTO order_summary_projection (
     order_id, snapshot_name, display_status, ordered_qty, procured_qty, received_qty,
     shipped_qty, returned_qty, cancelled_qty, effective_delivery_status, updated_at
@@ -2296,7 +2383,72 @@ BEGIN
     ) ranked_lines
     WHERE ranked_lines.row_num = 1
   ) line_snapshot ON line_snapshot.order_id = o.id
-  WHERE o.id = NEW.id;
+  WHERE o.id = NEW.id
+  ON CONFLICT(order_id) DO UPDATE SET
+    snapshot_name = excluded.snapshot_name,
+    display_status = excluded.display_status,
+    ordered_qty = excluded.ordered_qty,
+    procured_qty = excluded.procured_qty,
+    received_qty = excluded.received_qty,
+    shipped_qty = excluded.shipped_qty,
+    returned_qty = excluded.returned_qty,
+    cancelled_qty = excluded.cancelled_qty,
+    effective_delivery_status = excluded.effective_delivery_status,
+    updated_at = excluded.updated_at;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_orders_variant_binding_insert
+BEFORE INSERT ON orders
+FOR EACH ROW
+WHEN NEW.variant_id IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'orders.variant_id requires matching product_id')
+  WHERE NEW.product_id IS NULL;
+
+  SELECT RAISE(ABORT, 'orders.variant_id must belong to product_id')
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM product_variants pv
+    WHERE pv.id = NEW.variant_id
+      AND pv.product_id = NEW.product_id
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_orders_variant_binding_update
+BEFORE UPDATE OF product_id, variant_id ON orders
+FOR EACH ROW
+WHEN NEW.variant_id IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'orders.variant_id requires matching product_id')
+  WHERE NEW.product_id IS NULL;
+
+  SELECT RAISE(ABORT, 'orders.variant_id must belong to product_id')
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM product_variants pv
+    WHERE pv.id = NEW.variant_id
+      AND pv.product_id = NEW.product_id
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_payments_type_amount_sign_insert
+BEFORE INSERT ON payments
+FOR EACH ROW
+WHEN NEW.type IS NULL
+  OR NEW.amount IS NULL
+  OR NOT ((NEW.type = 'payment' AND NEW.amount > 0) OR (NEW.type = 'refund' AND NEW.amount < 0))
+BEGIN
+  SELECT RAISE(ABORT, 'payments.amount sign must match payments.type (payment > 0, refund < 0)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_payments_type_amount_sign_update
+BEFORE UPDATE OF type, amount ON payments
+FOR EACH ROW
+WHEN NEW.type IS NULL
+  OR NEW.amount IS NULL
+  OR NOT ((NEW.type = 'payment' AND NEW.amount > 0) OR (NEW.type = 'refund' AND NEW.amount < 0))
+BEGIN
+  SELECT RAISE(ABORT, 'payments.amount sign must match payments.type (payment > 0, refund < 0)');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_poi_variant_binding_insert
@@ -2411,7 +2563,7 @@ FOR EACH ROW
 WHEN NEW.is_primary = 1
 BEGIN
   UPDATE variant_images
-  SET is_primary = 0, updated_at = unixepoch()
+  SET is_primary = 0, updated_at = unixepoch() * 1000
   WHERE variant_id = NEW.variant_id
     AND is_primary = 1;
 END;
@@ -2427,7 +2579,7 @@ WHEN NOT EXISTS (
 )
 BEGIN
   UPDATE variant_images
-  SET is_primary = 1, updated_at = unixepoch()
+  SET is_primary = 1, updated_at = unixepoch() * 1000
   WHERE id = (
     SELECT vi.id
     FROM variant_images vi
@@ -2448,16 +2600,17 @@ WHEN NOT EXISTS (
 )
 BEGIN
   UPDATE variant_images
-  SET is_primary = 1, updated_at = unixepoch()
+  SET is_primary = 1, updated_at = unixepoch() * 1000
   WHERE id = NEW.id;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_variant_images_primary_repair_after_update
 AFTER UPDATE OF variant_id, is_primary ON variant_images
 FOR EACH ROW
+WHEN OLD.variant_id <> NEW.variant_id
 BEGIN
   UPDATE variant_images
-  SET is_primary = 1, updated_at = unixepoch()
+  SET is_primary = 1, updated_at = unixepoch() * 1000
   WHERE id = (
     SELECT vi.id
     FROM variant_images vi
@@ -2473,7 +2626,7 @@ BEGIN
   );
 
   UPDATE variant_images
-  SET is_primary = 1, updated_at = unixepoch()
+  SET is_primary = 1, updated_at = unixepoch() * 1000
   WHERE id = (
     SELECT vi.id
     FROM variant_images vi
@@ -2495,7 +2648,7 @@ FOR EACH ROW
 WHEN NEW.is_primary = 1
 BEGIN
   UPDATE variant_images
-  SET is_primary = 0, updated_at = unixepoch()
+  SET is_primary = 0, updated_at = unixepoch() * 1000
   WHERE variant_id = NEW.variant_id
     AND id <> NEW.id
     AND is_primary = 1;
@@ -2509,6 +2662,22 @@ BEGIN
     UPDATE product_variants
     SET variant_code = 'V' || UPPER(SUBSTR(REPLACE(NEW.id, '-', ''), 1, 12))
     WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_visual_search_quota_scope_insert
+BEFORE INSERT ON visual_search_quota
+FOR EACH ROW
+WHEN NEW.scope IS NULL OR NEW.scope NOT IN ('online', 'backfill', 'total')
+BEGIN
+  SELECT RAISE(ABORT, 'visual_search_quota.scope must be one of online, backfill, total');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_visual_search_quota_scope_update
+BEFORE UPDATE OF scope ON visual_search_quota
+FOR EACH ROW
+WHEN NEW.scope IS NULL OR NEW.scope NOT IN ('online', 'backfill', 'total')
+BEGIN
+  SELECT RAISE(ABORT, 'visual_search_quota.scope must be one of online, backfill, total');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_webhook_event_subscriptions_ad
@@ -2547,3 +2716,9 @@ END;
 
 INSERT OR IGNORE INTO folders (id, parent_id, name, description, share_token, is_public, created_at, updated_at)
 VALUES ('root', NULL, '根目录', '默认根目录', NULL, 0, strftime('%s', 'now') * 1000, strftime('%s', 'now') * 1000);
+
+INSERT OR IGNORE INTO folders (id, parent_id, name, created_at, updated_at, is_system)
+VALUES ('sys_root', NULL, '_System', 1735689600000, 1735689600000, 1);
+
+INSERT OR IGNORE INTO folders (id, parent_id, name, created_at, updated_at, is_system)
+VALUES ('sys_products', 'sys_root', 'Products', 1735689600000, 1735689600000, 1);

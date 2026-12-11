@@ -4,6 +4,9 @@ import {
   isForeignKeyError,
   isNotNullError,
   isMissingColumnError,
+  isPreviousWriteAssertionError,
+  isCheckConstraintError,
+  isBusyError,
 } from '../errors.js';
 
 describe('lib/db/errors', () => {
@@ -22,9 +25,38 @@ describe('lib/db/errors', () => {
     ).toBe(false);
   });
 
-  it('keeps helper classifications for foreign key, not null, and missing column errors', () => {
+  it('uses identifier boundary matching in isMissingColumnError to prevent substring false positives', () => {
+    expect(isMissingColumnError(new Error('no such column: foo'), ['foo'])).toBe(true);
+    expect(isMissingColumnError(new Error('D1_ERROR: no such column: orders.id'), ['id'])).toBe(
+      true
+    );
+    expect(isMissingColumnError(new Error('no such column: "receiver"'), ['receiver'])).toBe(true);
+    expect(isMissingColumnError(new Error('no such column: any_col'))).toBe(true);
+    // 边界回归：id 不得误命中 order_id / product_id / identity
+    expect(isMissingColumnError(new Error('no such column: order_id'), ['id'])).toBe(false);
+    expect(isMissingColumnError(new Error('no such column: product_id'), ['id'])).toBe(false);
+    expect(isMissingColumnError(new Error('no such column: identity'), ['id'])).toBe(false);
+    // 不得误命中前缀本身中的 "column"
+    expect(isMissingColumnError(new Error('no such column: foo'), ['column'])).toBe(false);
+    expect(isMissingColumnError(new Error('syntax error near foo'), ['foo'])).toBe(false);
+  });
+
+  it('classifies foreign key, not null, previous-write assertion, check constraint, and busy errors', () => {
     expect(isForeignKeyError(new Error('FOREIGN KEY constraint failed'))).toBe(true);
     expect(isNotNullError(new Error('NOT NULL constraint failed'))).toBe(true);
-    expect(isMissingColumnError(new Error('no such column: foo'), ['foo'])).toBe(true);
+
+    expect(isPreviousWriteAssertionError(new Error('D1_ERROR: malformed JSON'))).toBe(true);
+    expect(isPreviousWriteAssertionError('malformed json')).toBe(true);
+    expect(isPreviousWriteAssertionError(new Error('UNIQUE constraint failed'))).toBe(false);
+
+    expect(
+      isCheckConstraintError(new Error('D1_ERROR: CHECK constraint failed: on_hand >= 0'))
+    ).toBe(true);
+    expect(isCheckConstraintError(new Error('UNIQUE constraint failed'))).toBe(false);
+
+    expect(isBusyError(new Error('SQLITE_BUSY: database is locked'))).toBe(true);
+    expect(isBusyError(new Error('D1_ERROR: database is busy'))).toBe(true);
+    expect(isBusyError(new Error('database is locked'))).toBe(true);
+    expect(isBusyError(new Error('no such table: foo'))).toBe(false);
   });
 });

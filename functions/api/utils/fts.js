@@ -42,15 +42,19 @@ export async function checkFtsTable(db, tableName) {
 }
 
 /**
- * 转义 FTS5 特殊字符，防止 MATCH 注入
- * FTS5 特殊字符: " * ( ) ^ - + : OR AND NOT NEAR
+ * 清洗 FTS5 查询字符串，防止 MATCH 语法注入
+ *
+ * 1. 移除全部 FTS5 语法/标点符号（" * ^ ( ) - + : { } . @ / ' % [ ] \ ; , ! ? $ # & = < > | ~ `），
+ *    确保输出即使直接传入 MATCH 也不会产生语法错误；
+ * 2. 仅过滤全大写布尔/邻近运算符 OR / AND / NOT / NEAR（SQLite FTS5 仅全大写识别为运算符），
+ *    保留小写正常业务词（如法语 "or"=金色、英语 "and"/"not"/"near"）。
  * @param {string} input
  * @returns {string}
  */
 export function sanitizeFts5Query(input) {
   const sanitized = String(input || '')
-    .replace(/["*^()\-+:]/g, ' ')
-    .replace(/\b(OR|AND|NOT|NEAR)\b/gi, ' ')
+    .replace(/["*^()\-+:{}.@/'%[\]\\;,!?$#&=<>|~`]/g, ' ')
+    .replace(/\b(OR|AND|NOT|NEAR)\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return sanitized;

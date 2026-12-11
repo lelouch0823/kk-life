@@ -6,12 +6,18 @@
  */
 
 const SLOW_QUERY_THRESHOLD_MS = 100;
+const D1_MAX_BIND_PARAMS = 100;
 
 function truncateSql(sql) {
   return `${sql.substring(0, 100)}${sql.length > 100 ? '...' : ''}`;
 }
 
 function bindStatement(db, sql, bindings = []) {
+  if (Array.isArray(bindings) && bindings.length > D1_MAX_BIND_PARAMS) {
+    throw new RangeError(
+      `D1 bind parameter count exceeds limit (${bindings.length} > ${D1_MAX_BIND_PARAMS})`
+    );
+  }
   const statement = db.prepare(sql);
   return bindings.length > 0 ? statement.bind(...bindings) : statement;
 }
