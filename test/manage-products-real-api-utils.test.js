@@ -375,7 +375,7 @@ describe('manage-products-real-api utils', () => {
         flushWaitUntil: true,
         body: {
           username: 'admin',
-          password: '123',
+          password: '123456',
         },
       })
     );

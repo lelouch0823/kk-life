@@ -166,6 +166,26 @@ describe('DomainOutboxConsumers audit and cache', () => {
     );
   });
 
+  it('does not fabricate purchase receipt audit logs for order_procurement_progressed events (H-15)', async () => {
+    await DOMAIN_OUTBOX_CONSUMERS.audit({
+      db: { prepare: vi.fn() },
+      event: {
+        id: 'evt-prog-1',
+        event_type: 'order_procurement_progressed',
+        aggregate_type: 'order',
+        aggregate_id: 'o-1',
+        correlation_id: 'cmd-prog-1',
+        payload_json: JSON.stringify({
+          purchase_order_id: 'po-1',
+          order_id: 'o-1',
+          trigger: 'purchase_order_status_changed',
+        }),
+      },
+    });
+
+    expect(mocks.recordAuditEvent).not.toHaveBeenCalled();
+  });
+
   it('invalidates purchase-order, order, and goods-overview caches idempotently', async () => {
     await DOMAIN_OUTBOX_CONSUMERS.cache({
       event: {

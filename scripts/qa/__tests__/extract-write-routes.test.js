@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { extractWriteRoutesFromFile } from '../extract-write-routes.mjs';
+import {
+  extractWriteRoutesFromFile,
+  extractWriteRoutesFromSource,
+} from '../extract-write-routes.mjs';
 
 describe('extractWriteRoutesFromFile', () => {
   it('extracts representative write routes from admin order detail mutations', async () => {
@@ -51,5 +54,60 @@ describe('extractWriteRoutesFromFile', () => {
         expect.objectContaining({ method: 'PATCH', path: '/:id' }),
       ])
     );
+  });
+
+  it('extracts chained routes and single-string/multi-path .on() while ignoring comments and 1-arg .delete()', () => {
+    const source = `
+      // app.post('/commented-out', handler);
+      /* app.delete('/block-commented', handler); */
+      cacheMap.delete('/cache-key');
+      await repo.delete(id);
+      app.get('/chained', listHandler).post('/chained', createHandler).patch('/chained/:id', patchHandler);
+      router.on('POST', '/single-on', singleOnHandler);
+      router.on(['PUT', 'DELETE'], ['/multi-a', '/multi-b'], multiOnHandler);
+    `;
+
+    const routes = extractWriteRoutesFromSource(
+      source,
+      'functions/lib/hono/routes/manage/demo.js'
+    );
+
+    expect(routes).toEqual([
+      {
+        file: 'functions/lib/hono/routes/manage/demo.js',
+        method: 'POST',
+        path: '/chained',
+      },
+      {
+        file: 'functions/lib/hono/routes/manage/demo.js',
+        method: 'PATCH',
+        path: '/chained/:id',
+      },
+      {
+        file: 'functions/lib/hono/routes/manage/demo.js',
+        method: 'POST',
+        path: '/single-on',
+      },
+      {
+        file: 'functions/lib/hono/routes/manage/demo.js',
+        method: 'PUT',
+        path: '/multi-a',
+      },
+      {
+        file: 'functions/lib/hono/routes/manage/demo.js',
+        method: 'PUT',
+        path: '/multi-b',
+      },
+      {
+        file: 'functions/lib/hono/routes/manage/demo.js',
+        method: 'DELETE',
+        path: '/multi-a',
+      },
+      {
+        file: 'functions/lib/hono/routes/manage/demo.js',
+        method: 'DELETE',
+        path: '/multi-b',
+      },
+    ]);
   });
 });

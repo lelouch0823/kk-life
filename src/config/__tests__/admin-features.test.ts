@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import policyMetadata from '../../../policy/metadata.json';
 import {
   adminFeatures,
   createAdminFeatureRoutes,
@@ -73,6 +74,18 @@ describe('admin feature manifest', () => {
       key: 'customers',
       icon: 'users',
     });
+  });
+
+  it('only references permissions registered in policy/metadata.json', () => {
+    const allowedActions = new Set(policyMetadata.actions);
+
+    for (const feature of adminFeatures) {
+      if (feature.permission === null) continue;
+      expect(
+        allowedActions.has(feature.permission),
+        `Feature "${feature.key}" references unregistered permission "${feature.permission}"`
+      ).toBe(true);
+    }
   });
 
   it('does not mutate the shared feature list from consumers', () => {

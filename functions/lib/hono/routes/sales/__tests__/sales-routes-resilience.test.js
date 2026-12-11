@@ -316,6 +316,7 @@ describe('sales routes resilience', () => {
       {
         search: 'tee',
         status: 'active',
+        excludeBoutiqueVm: true,
         hasStock: 'in_stock',
         page: 1,
         limit: 12,

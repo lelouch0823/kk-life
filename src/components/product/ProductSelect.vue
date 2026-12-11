@@ -6,7 +6,7 @@
         v-model="searchQuery"
         class="bg-(--bg-muted)"
         :placeholder="placeholderText"
-        @focus="open"
+        @focus="handleFocus"
         @update:model-value="handleInput"
       >
         <template #prepend>
@@ -31,7 +31,7 @@
         v-if="
           isOpen && (items.length > 0 || loading || error || (searchQuery && items.length === 0))
         "
-        class="absolute z-50 mt-2 max-h-80 w-full overflow-y-auto rounded-xl border border-(--border-subtle) bg-(--bg-card)/90 p-1.5 shadow-xl ring-1 ring-(--border-color)/40 backdrop-blur-xl"
+        class="absolute z-50 mt-2 max-h-[min(18rem,45dvh)] w-full overflow-y-auto overscroll-contain rounded-xl border border-(--border-subtle) bg-(--bg-card)/95 p-1.5 shadow-xl ring-1 ring-(--border-color)/40 backdrop-blur-xl"
       >
         <div
           v-if="error"
@@ -64,7 +64,7 @@
             :key="product.id"
             role="option"
             :aria-selected="props.modelValue === product.id"
-            class="group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 transition-colors hover:bg-(--bg-hover)"
+            class="group flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-(--bg-hover)"
             @click="select(product)"
             @keydown.enter.prevent="select(product)"
             @keydown.space.prevent="select(product)"
@@ -72,13 +72,13 @@
           >
             <!-- Image -->
             <div
-              class="relative size-10 shrink-0 overflow-hidden rounded-md border border-(--border-color) bg-(--bg-muted)"
+              class="relative size-10 shrink-0 overflow-hidden rounded-md border border-(--border-color) bg-(--sales-photo-bg,var(--bg-muted)) p-0.5"
             >
               <AppImage
                 v-if="getMainImageSrc(product)"
                 :src="getMainImageSrc(product)"
                 :alt="product.name"
-                fit="cover"
+                fit="contain"
                 class="size-full"
               />
               <div v-else class="flex h-full items-center justify-center text-(--text-muted)">
@@ -197,6 +197,13 @@ const open = () => {
     (items.value.length === 0 || lastLoadedContextKey.value !== currentContextKey.value)
   ) {
     handleSearch('');
+  }
+};
+
+const handleFocus = () => {
+  open();
+  if (typeof window !== 'undefined' && window.innerWidth < 640) {
+    containerRef.value?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
   }
 };
 

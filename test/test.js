@@ -13,7 +13,7 @@ describeIfRealApi('kk-life Local Testing', function () {
       },
       body: JSON.stringify({
         username: process.env.BASIC_USER || 'admin',
-        password: process.env.BASIC_PASS || '123',
+        password: process.env.BASIC_PASS || '123456',
       }),
     });
 

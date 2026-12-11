@@ -87,13 +87,22 @@ export class ErpSyncRepository {
     id,
     { name, adapterType, baseUrl, authType, credentials, config, syncDirection, enabled, actorId }
   ) {
+    const current = await this.getConnectionByIdWithSecrets(id);
+    if (!current) return null;
+
     const dbUpdates = {};
     if (name !== undefined) dbUpdates.name = name;
     if (adapterType !== undefined) dbUpdates.adapter_type = adapterType;
     if (baseUrl !== undefined) dbUpdates.base_url = baseUrl;
     if (authType !== undefined) dbUpdates.auth_type = authType;
-    if (credentials !== undefined) dbUpdates.credentials = JSON.stringify(credentials);
-    if (config !== undefined) dbUpdates.config = JSON.stringify(config);
+    if (credentials !== undefined) {
+      const mergedCredentials = this._mergeCredentials(current.credentials, credentials);
+      dbUpdates.credentials = JSON.stringify(mergedCredentials);
+    }
+    if (config !== undefined) {
+      const mergedConfig = this._mergeConfig(current.config, config);
+      dbUpdates.config = JSON.stringify(mergedConfig);
+    }
     if (syncDirection !== undefined) dbUpdates.sync_direction = syncDirection;
     if (enabled !== undefined) dbUpdates.enabled = enabled ? 1 : 0;
     if (Object.keys(dbUpdates).length === 0) return this.getConnectionById(id);
@@ -105,6 +114,76 @@ export class ErpSyncRepository {
       .bind(...values, id)
       .run();
     return this.getConnectionById(id);
+  }
+
+  /**
+   * 合并更新凭据：忽略缺省、空串与脱敏占位符 '***'，防止编辑基础信息覆写已持久化密钥；
+   * 若调用方显式将某键设为 null，则允许删除该凭据键。
+   */
+  _mergeCredentials(currentCredentials = {}, incomingCredentials = {}) {
+    const base =
+      currentCredentials && typeof currentCredentials === 'object' ? { ...currentCredentials } : {};
+    if (!incomingCredentials || typeof incomingCredentials !== 'object') {
+      return base;
+    }
+    for (const [key, value] of Object.entries(incomingCredentials)) {
+      if (value === undefined) continue;
+      if (value === null) {
+        delete base[key];
+        continue;
+      }
+      if (typeof value === 'string') {
+        if (value.trim() === '' || value.trim() === '***') {
+          continue;
+        }
+        base[key] = value;
+      } else {
+        base[key] = value;
+      }
+    }
+    return base;
+  }
+
+  /**
+   * 合并更新配置：只读响应剥离了 webhook_secret / webhookSecret，
+   * 若更新载荷未显式传入新密钥（缺省、空串或 '***'），自动保留已保存的密钥；
+   * 仅当显式传入 null 时才清除 webhook_secret。
+   */
+  _mergeConfig(currentConfig = {}, incomingConfig = {}) {
+    const prev = currentConfig && typeof currentConfig === 'object' ? currentConfig : {};
+    if (!incomingConfig || typeof incomingConfig !== 'object') {
+      return { ...prev };
+    }
+    const next = { ...incomingConfig };
+    const explicitlyCleared =
+      incomingConfig.webhook_secret === null || incomingConfig.webhookSecret === null;
+
+    if (explicitlyCleared) {
+      delete next.webhook_secret;
+      delete next.webhookSecret;
+      return next;
+    }
+
+    const isPlaceholderOrEmpty = (val) =>
+      val === undefined || (typeof val === 'string' && (val.trim() === '' || val.trim() === '***'));
+
+    const hasNewSnake = !isPlaceholderOrEmpty(incomingConfig.webhook_secret);
+    const hasNewCamel = !isPlaceholderOrEmpty(incomingConfig.webhookSecret);
+
+    if (!hasNewSnake && !hasNewCamel) {
+      delete next.webhook_secret;
+      delete next.webhookSecret;
+      if (prev.webhook_secret) {
+        next.webhook_secret = prev.webhook_secret;
+      } else if (prev.webhookSecret) {
+        next.webhookSecret = prev.webhookSecret;
+      }
+    } else {
+      if (!hasNewSnake) delete next.webhook_secret;
+      if (!hasNewCamel) delete next.webhookSecret;
+    }
+
+    return next;
   }
 
   async deleteConnection(id) {

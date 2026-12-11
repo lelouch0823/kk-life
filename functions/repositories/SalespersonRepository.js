@@ -330,18 +330,18 @@ export class SalespersonRepository {
         return newToken;
     }
     /**
-     * 验证该用户是否有关联订单
+     * 验证该用户是否有关联订单（含已归档订单，用于物理删除前防止触发 orders 外键 RESTRICT 崩溃）
      * @param id 销售人员 ID
      * @returns 是否有订单
      */
     async hasOrders(id) {
         const result = await this.db
             .prepare(`
-            SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND salesperson_id = ?
+            SELECT COUNT(*) as count FROM orders WHERE salesperson_id = ?
         `)
             .bind(id)
             .first();
-        return result.count > 0;
+        return (result?.count ?? 0) > 0;
     }
     /**
      * 记录登录信息

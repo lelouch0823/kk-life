@@ -1,9 +1,9 @@
 <template>
   <div class="mx-auto max-w-7xl px-4 py-6 pb-20 sm:px-6 lg:px-8">
     <!-- Header -->
-    <div class="mb-8 flex items-end justify-between">
-      <div>
-        <h1 class="text-2xl font-bold text-(--text-main)">{{ space.name }}</h1>
+    <div class="mb-8 flex flex-wrap items-end justify-between gap-3">
+      <div class="min-w-0 flex-1">
+        <h1 class="break-words text-2xl font-bold text-(--text-main)">{{ space.name }}</h1>
         <p v-if="space.description" class="mt-2 text-(--text-secondary)">{{ space.description }}</p>
 
         <div class="mt-4 flex items-center gap-4 text-sm text-(--text-secondary)">

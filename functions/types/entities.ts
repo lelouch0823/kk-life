@@ -149,6 +149,31 @@ export interface UpsertSettingData {
   description?: string;
 }
 
+// ==================== 管理端用户与商品分类 (User & Category, 0110..0111) ====================
+
+/** 管理端用户实体（数据库原始行，与 migrations/0001..0110 一致） */
+export interface UserRow {
+  id: string;
+  username: string;
+  password_hash: string;
+  name: string | null;
+  email: string | null;
+  role: 'admin' | 'manager' | 'sales' | 'viewer' | 'auditor' | 'user' | string | null;
+  permissions: string | null;
+  created_at: number;
+  updated_at: number | null;
+  token_version: number;
+}
+
+/** 商品分类实体（数据库原始行，与 migrations/0085..0111 一致，同父级下 name 唯一） */
+export interface CategoryRow {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  sort_order: number;
+  created_at: number;
+}
+
 /** 批量设置参数 */
 export interface BatchSettingData {
   key: string;

@@ -1,6 +1,25 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { PaymentRepository } from '../PaymentRepository.js';
 import { ConflictError } from '../../lib/hono/errors.js';
+
+function wrapNodeSqliteAsD1(sqlite) {
+  return {
+    prepare(sql) {
+      const stmt = sqlite.prepare(sql);
+      const makeBound = (args = []) => ({
+        bind: (...nextArgs) => makeBound(nextArgs),
+        first: async () => stmt.get(...args) ?? null,
+        all: async () => ({ results: stmt.all(...args) }),
+        run: async () => {
+          const info = stmt.run(...args);
+          return { success: true, meta: { changes: Number(info.changes || 0) } };
+        },
+      });
+      return makeBound();
+    },
+  };
+}
 
 function createStatement(result = {}) {
   const statement = {
@@ -228,5 +247,74 @@ describe('PaymentRepository reference_no unique conflict mapping (审查 R1 / F1
     await expect(
       repo.createIfWithinRemaining({ orderId: 'order-1', amount: 10 })
     ).rejects.toThrow(/payments\.id/);
+  });
+});
+
+describe('PaymentRepository.getTopDebtors real SQLite verification (H-09)', () => {
+  it('includes zero-payment debtors and ranks multi-order debtors accurately without column alias shadowing', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT, company TEXT);
+      CREATE TABLE product_variants (id TEXT PRIMARY KEY, price REAL);
+      CREATE TABLE orders (id TEXT PRIMARY KEY, customer_id TEXT, status TEXT, archived_at INTEGER);
+      CREATE TABLE order_lines (
+        id TEXT PRIMARY KEY,
+        order_id TEXT,
+        variant_id TEXT,
+        ordered_qty INTEGER,
+        cancelled_qty INTEGER DEFAULT 0,
+        unit_price REAL
+      );
+      CREATE TABLE payments (id TEXT PRIMARY KEY, order_id TEXT, amount REAL);
+
+      INSERT INTO customers VALUES
+        ('cust_zero_paid', '零付款大客户', 'Zero Co'),
+        ('cust_multi', '多单部分付款客户', 'Multi Co'),
+        ('cust_settled', '已结清客户', 'Settled Co');
+
+      INSERT INTO orders VALUES
+        ('ord_z1', 'cust_zero_paid', 'confirmed', NULL),
+        ('ord_m1', 'cust_multi', 'confirmed', NULL),
+        ('ord_m2', 'cust_multi', 'confirmed', NULL),
+        ('ord_s1', 'cust_settled', 'fulfilled', NULL),
+        ('ord_archived', 'cust_settled', 'confirmed', 1700000000000);
+
+      INSERT INTO order_lines VALUES
+        ('ol_z1', 'ord_z1', NULL, 2, 0, 600),
+        ('ol_m1', 'ord_m1', NULL, 1, 0, 500),
+        ('ol_m2', 'ord_m2', NULL, 2, 0, 450),
+        ('ol_s1', 'ord_s1', NULL, 1, 0, 300),
+        ('ol_arch', 'ord_archived', NULL, 1, 0, 9999);
+
+      INSERT INTO payments VALUES
+        ('pay_m1', 'ord_m1', 500),
+        ('pay_m2', 'ord_m2', 100),
+        ('pay_s1', 'ord_s1', 300);
+    `);
+
+    const repo = new PaymentRepository(wrapNodeSqliteAsD1(sqlite));
+    const debtors = await repo.getTopDebtors(10);
+
+    expect(debtors).toEqual([
+      {
+        customerId: 'cust_zero_paid',
+        customerName: '零付款大客户',
+        customerCompany: 'Zero Co',
+        orderCount: 1,
+        totalAmount: 1200,
+        totalPaid: 0,
+        outstanding: 1200,
+      },
+      {
+        customerId: 'cust_multi',
+        customerName: '多单部分付款客户',
+        customerCompany: 'Multi Co',
+        orderCount: 2,
+        totalAmount: 1400,
+        totalPaid: 600,
+        outstanding: 800,
+      },
+    ]);
+    sqlite.close();
   });
 });

@@ -181,8 +181,8 @@ const backdropClass = computed(() => {
 
 const surfacePlacementClass = computed(() =>
   props.placement === 'bottom-sheet'
-    ? 'max-h-[90svh] sm:max-h-[90vh] rounded-t-2xl rounded-b-none border-x-0 border-b-0 sm:rounded-2xl sm:border'
-    : 'max-h-[90vh] rounded-2xl'
+    ? 'max-h-[90svh] sm:max-h-[90dvh] rounded-t-2xl rounded-b-none border-x-0 border-b-0 sm:rounded-2xl sm:border'
+    : 'max-h-[90dvh] rounded-2xl'
 );
 
 const panelTransitionClasses = computed(() => {

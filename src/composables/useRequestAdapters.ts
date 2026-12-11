@@ -1,4 +1,5 @@
 import { request } from '@/utils/http-core';
+import { injectIdempotencyKey } from '@/utils/idempotency';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 
@@ -94,8 +95,11 @@ export function useRequestAdapters() {
   const requestSales = async (url: string, options: RequestAdapterOptions = {}) => {
     const { token = '', headers: inputHeaders, skipRefresh = false, ...rest } = options;
 
+    // 首次发请求前固化变更命令的 Idempotency-Key，确保 401 刷新会话后重放时复用同一幂等键
+    const baseHeaders = injectIdempotencyKey(inputHeaders, rest.method);
+
     const buildInit = () => {
-      const headers = new Headers(inputHeaders);
+      const headers = new Headers(baseHeaders);
       if (token) {
         headers.set('Authorization', `Bearer ${token}`);
       }

@@ -1,11 +1,11 @@
 <template>
-  <div class="mx-auto w-full max-w-7xl px-4 py-8 pb-20 sm:px-6 lg:px-8">
+  <div class="mx-auto w-full max-w-7xl px-4 pt-8 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] sm:px-6 lg:px-8 lg:pb-12">
     <div class="flex w-full flex-col gap-8 lg:flex-row lg:gap-12">
       <!-- Left: Media Gallery -->
       <div class="w-full space-y-4 lg:w-2/3">
         <!-- Main Image -->
         <div
-          class="group relative aspect-video touch-pan-y overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-muted) shadow-sm"
+          class="group relative aspect-square touch-pan-y overflow-hidden rounded-2xl border border-(--border-color) bg-(--sales-photo-bg,var(--bg-muted)) p-2 shadow-sm sm:aspect-[4/3]"
           @touchstart="handleTouchStart"
           @touchend="handleTouchEnd"
         >
@@ -168,14 +168,14 @@
             <AppIcon name="chevron-right" class="size-5" />
           </AppButton>
 
-          <!-- Expand to Fullscreen Gallery Button (Image files only) -->
+          <!-- Expand to Fullscreen Gallery Button (Image files only, >=44px touch target) -->
           <AppButton
             v-if="currentFile && isImage(currentFile)"
             variant="white"
             size="sm"
             :aria-label="t('gallery.openGalleryMode', '点击进入全屏画廊模式')"
             data-testid="space-gallery-expand-btn"
-            class="absolute bottom-3 left-3 z-10 !h-8 !rounded-full bg-(--bg-card)/85 px-2.5 text-xs font-medium text-(--text-main) shadow-sm backdrop-blur-md transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100"
+            class="absolute bottom-3 left-3 z-10 !min-h-11 !min-w-11 !rounded-full bg-(--bg-card)/85 px-3.5 text-xs font-medium text-(--text-main) shadow-sm backdrop-blur-md transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100"
             @click.stop="openSpaceGallery"
           >
             <template #icon-left>
@@ -198,14 +198,14 @@
           </div>
         </div>
 
-        <!-- Thumbnails -->
-        <div v-if="hasMultipleFiles" class="scrollbar-hide flex gap-3 overflow-x-auto pb-2">
+        <!-- Thumbnails (预留内外边距防 ring-2 被 overflow-x-auto 削边) -->
+        <div v-if="hasMultipleFiles" class="scrollbar-hide flex gap-3 overflow-x-auto px-1.5 py-1.5">
           <AppButton
             v-for="(file, index) in displayFiles"
             :key="file.id"
             variant="ghost"
             size="sm"
-            class="relative !h-20 !w-20 flex-shrink-0 overflow-hidden rounded-lg border-2 !p-0 transition-all hover:opacity-80 active:scale-95 [&_span]:contents"
+            class="relative !h-20 !w-20 flex-shrink-0 overflow-hidden rounded-lg border-2 bg-(--sales-photo-bg,var(--bg-muted)) !p-1 transition-all hover:opacity-80 active:scale-95 [&_span]:contents"
             :class="
               currentIndex === index
                 ? 'border-primary ring-2 ring-primary/20'
@@ -221,7 +221,7 @@
               :src="file.url"
               :alt="file.name"
               :blurhash="file.blurhash"
-              fit="cover"
+              fit="contain"
               class="size-full"
               rounded="none"
             />
@@ -368,10 +368,10 @@
       </div>
     </div>
 
-    <!-- SOTA Mobile Sticky Bottom Bar -->
+    <!-- SOTA Mobile Sticky Bottom Bar (对齐销售端 .sales-fixed-bottom-bar z-30 层级与安全区) -->
     <div
       v-if="currentFile"
-      class="fixed right-0 bottom-0 left-0 z-50 flex items-center gap-3 border-t border-(--border-color) bg-(--bg-card) p-4 pb-[env(safe-area-inset-bottom,20px)] shadow-lg transition-transform duration-300 ease-in-out lg:hidden"
+      class="sales-fixed-bottom-bar fixed right-0 bottom-0 left-0 z-30 flex items-center gap-3 border-t border-(--border-color) bg-(--bg-card) px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,20px))] shadow-lg transition-transform duration-300 ease-in-out lg:hidden"
       :class="isScrolling ? 'translate-y-full' : 'translate-y-0'"
     >
       <div class="flex flex-1 items-center gap-2">

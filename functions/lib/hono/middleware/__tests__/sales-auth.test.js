@@ -186,6 +186,51 @@ describe('salesAuthMiddleware & salesOriginGuardMiddleware', () => {
     );
     expect(localProxyRes.status).toBe(200);
 
+    // 显式 development 环境下，局域网设备经 Vite 代理（192.168.x.x:3000 -> 127.0.0.1:8080）放行
+    const lanDevProxyRes = await app.request(
+      'http://127.0.0.1:8080/api/sales/mutate',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: 'sales_token=jwt-cookie',
+          Origin: 'http://192.168.50.201:3000',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+      },
+      { DB: { prepare: vi.fn() }, ENVIRONMENT: 'development' }
+    );
+    expect(lanDevProxyRes.status).toBe(200);
+
+    // 非 development 环境（含 preview / 未设置 / production）下局域网异源一律 403
+    const previewLanRes = await app.request(
+      'http://127.0.0.1:8080/api/sales/mutate',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: 'sales_token=jwt-cookie',
+          Origin: 'http://192.168.50.201:3000',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+      },
+      { DB: { prepare: vi.fn() }, ENVIRONMENT: 'preview' }
+    );
+    expect(previewLanRes.status).toBe(403);
+
+    // development 环境下外部非局域网域名依然 403
+    const devExternalOriginRes = await app.request(
+      'http://127.0.0.1:8080/api/sales/mutate',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: 'sales_token=jwt-cookie',
+          Origin: 'https://evil.example',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+      },
+      { DB: { prepare: vi.fn() }, ENVIRONMENT: 'development' }
+    );
+    expect(devExternalOriginRes.status).toBe(403);
+
     // 生产环境下即便是回环 origin 访问不同域名/或生产标志开启也一律拦截
     const prodCrossRes = await app.request(
       'https://app.kk-life.example/api/sales/mutate',

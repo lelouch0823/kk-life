@@ -5,11 +5,7 @@
       class="fixed bottom-4 left-4 right-4 z-50 mx-auto max-w-md rounded-2xl bg-(--bg-card) p-4 shadow-2xl ring-1 ring-(--border-color) sm:left-auto sm:right-4 sm:w-96"
     >
       <div class="flex items-start gap-3">
-        <div
-          class="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-xl bg-(--color-primary-bg)"
-        >
-          <AppIcon name="phone" class="h-6 w-6 text-primary" />
-        </div>
+        <BrandLogo variant="tile" size="md" class="shadow-sm" />
         <div class="flex-1">
           <h3 class="text-sm font-semibold text-(--text-main)">{{ t('pwa.installTitle') }}</h3>
           <p class="mt-1 text-xs text-(--text-muted)">{{ t('pwa.installDescription') }}</p>
@@ -44,6 +40,7 @@ import { useI18n } from '@/composables/useI18n';
 import { getItem, setItem, removeItem } from '@/utils/storage';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import BrandLogo from '@/components/ui/BrandLogo.vue';
 
 const { t } = useI18n();
 

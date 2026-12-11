@@ -70,4 +70,13 @@ describe('ProfitRepository purchase-order item joins', () => {
     expect(mocks.query.mock.calls[3][2]).toEqual([250]);
     expect(mocks.query.mock.calls[4][2]).toEqual([1000, 50000]);
   });
+
+  it('excludes draft and cancelled purchase orders from cost aggregation SQL (H-10)', async () => {
+    const repo = new ProfitRepository({});
+    await repo.findOrderLinesForProfit('order-1');
+    const [, sql] = mocks.query.mock.calls[0];
+    expect(sql).toContain('INNER JOIN purchase_orders po ON po.id = poi_raw.po_id');
+    expect(sql).toContain("po.status NOT IN ('draft', 'cancelled')");
+    expect(sql).toContain("modern_po.status NOT IN ('draft', 'cancelled')");
+  });
 });

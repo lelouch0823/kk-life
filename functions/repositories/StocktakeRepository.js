@@ -11,10 +11,15 @@
 import { generateId, now } from '../api/utils/id.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
-import { BadRequestError } from '../lib/hono/errors.js';
+import {
+  AppError,
+  BadRequestError,
+  ConflictError,
+  NotFoundError,
+} from '../lib/hono/errors.js';
 
 const SAFE_IN_CHUNK_SIZE = 90;
-const MAX_STOCKTAKE_ITEMS_LIMIT = 1000;
+const MAX_STOCKTAKE_ITEMS_LIMIT = 5000;
 
 // 盘点调整认领的 stale 窗口：持有进程崩溃后遗留的 adjusting_at 在该窗口后
 // 可被后续请求接管（与 command_idempotency 的 stale steal 语义一致）。
@@ -54,66 +59,232 @@ export class StocktakeRepository {
   // ─── 盘点单 CRUD ─────────────────────────────────────────
 
   /**
+   * 按可选筛选范围查询待盘点的活跃变体快照
+   * @private
+   */
+  async _queryActiveVariantsForCreate(filters = {}) {
+    const normalizedCategory =
+      typeof filters.category === 'string' ? filters.category.trim() : '';
+    const normalizedProductIds = Array.isArray(filters.productIds)
+      ? [...new Set(filters.productIds.map((v) => String(v || '').trim()).filter(Boolean))]
+      : [];
+    const normalizedVariantIds = Array.isArray(filters.variantIds)
+      ? [...new Set(filters.variantIds.map((v) => String(v || '').trim()).filter(Boolean))]
+      : [];
+
+    const hasScopeFilter =
+      Boolean(normalizedCategory) ||
+      normalizedProductIds.length > 0 ||
+      normalizedVariantIds.length > 0;
+
+    if (!hasScopeFilter) {
+      const { results = [] } = await this.db
+        .prepare(
+          `
+        SELECT
+          pv.id AS variant_id,
+          COALESCE(ib.on_hand, pv.stock_quantity, 0) AS system_qty
+        FROM product_variants pv
+        LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+        WHERE pv.status = 'active'
+        ORDER BY pv.created_at ASC, pv.id ASC
+        LIMIT ${MAX_STOCKTAKE_ITEMS_LIMIT + 1}
+      `
+        )
+        .bind()
+        .all();
+      return results;
+    }
+
+    const categoryNames = new Set();
+    const categoryIds = new Set();
+    if (normalizedCategory) {
+      categoryNames.add(normalizedCategory);
+      try {
+        const { results: catRows = [] } = await this.db
+          .prepare(
+            `SELECT id, name FROM categories
+             WHERE id = ? OR name = ?
+                OR parent_id IN (SELECT id FROM categories WHERE id = ? OR name = ?)`
+          )
+          .bind(
+            normalizedCategory,
+            normalizedCategory,
+            normalizedCategory,
+            normalizedCategory
+          )
+          .all();
+        for (const row of catRows || []) {
+          if (row?.id) categoryIds.add(row.id);
+          if (row?.name) categoryNames.add(row.name);
+        }
+      } catch {
+        // 兼容未初始化 categories 表的精简测试库，退化为直接匹配 products.category
+      }
+    }
+
+    let categoryMatchedProductIds = null;
+    if (normalizedCategory) {
+      const matchedIds = new Set();
+      const nameList = [...categoryNames];
+      for (const nameChunk of chunkArray(nameList, SAFE_IN_CHUNK_SIZE)) {
+        const placeholders = nameChunk.map(() => '?').join(',');
+        const { results: rows = [] } = await this.db
+          .prepare(`SELECT id FROM products WHERE category IN (${placeholders})`)
+          .bind(...nameChunk)
+          .all();
+        for (const row of rows || []) {
+          if (row?.id) matchedIds.add(row.id);
+        }
+      }
+      if (categoryIds.size > 0) {
+        try {
+          for (const catIdChunk of chunkArray([...categoryIds], SAFE_IN_CHUNK_SIZE)) {
+            const placeholders = catIdChunk.map(() => '?').join(',');
+            const { results: rows = [] } = await this.db
+              .prepare(
+                `SELECT DISTINCT product_id FROM product_categories WHERE category_id IN (${placeholders})`
+              )
+              .bind(...catIdChunk)
+              .all();
+            for (const row of rows || []) {
+              if (row?.product_id) matchedIds.add(row.product_id);
+            }
+          }
+        } catch {
+          // 兼容无 product_categories 表的测试环境
+        }
+      }
+      categoryMatchedProductIds = matchedIds;
+      if (categoryMatchedProductIds.size === 0) {
+        return [];
+      }
+    }
+
+    let effectiveProductIds = null;
+    if (normalizedProductIds.length > 0 && categoryMatchedProductIds) {
+      effectiveProductIds = normalizedProductIds.filter((pid) =>
+        categoryMatchedProductIds.has(pid)
+      );
+      if (effectiveProductIds.length === 0) return [];
+    } else if (normalizedProductIds.length > 0) {
+      effectiveProductIds = normalizedProductIds;
+    } else if (categoryMatchedProductIds) {
+      effectiveProductIds = [...categoryMatchedProductIds];
+    }
+
+    const effectiveProductIdSet = effectiveProductIds ? new Set(effectiveProductIds) : null;
+    const collected = [];
+    const seenVariantIds = new Set();
+
+    if (normalizedVariantIds.length > 0) {
+      for (const idChunk of chunkArray(normalizedVariantIds, SAFE_IN_CHUNK_SIZE)) {
+        const placeholders = idChunk.map(() => '?').join(',');
+        const { results: rows = [] } = await this.db
+          .prepare(
+            `SELECT
+               pv.id AS variant_id,
+               pv.product_id,
+               pv.created_at,
+               COALESCE(ib.on_hand, pv.stock_quantity, 0) AS system_qty
+             FROM product_variants pv
+             LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+             WHERE pv.status = 'active' AND pv.id IN (${placeholders})`
+          )
+          .bind(...idChunk)
+          .all();
+        for (const row of rows || []) {
+          if (!row?.variant_id || seenVariantIds.has(row.variant_id)) continue;
+          if (effectiveProductIdSet && !effectiveProductIdSet.has(row.product_id)) continue;
+          seenVariantIds.add(row.variant_id);
+          collected.push(row);
+        }
+      }
+    } else if (effectiveProductIds && effectiveProductIds.length > 0) {
+      for (const pidChunk of chunkArray(effectiveProductIds, SAFE_IN_CHUNK_SIZE)) {
+        const placeholders = pidChunk.map(() => '?').join(',');
+        const { results: rows = [] } = await this.db
+          .prepare(
+            `SELECT
+               pv.id AS variant_id,
+               pv.product_id,
+               pv.created_at,
+               COALESCE(ib.on_hand, pv.stock_quantity, 0) AS system_qty
+             FROM product_variants pv
+             LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+             WHERE pv.status = 'active' AND pv.product_id IN (${placeholders})`
+          )
+          .bind(...pidChunk)
+          .all();
+        for (const row of rows || []) {
+          if (!row?.variant_id || seenVariantIds.has(row.variant_id)) continue;
+          seenVariantIds.add(row.variant_id);
+          collected.push(row);
+        }
+      }
+    }
+
+    collected.sort((a, b) => {
+      const timeDiff = (Number(a.created_at) || 0) - (Number(b.created_at) || 0);
+      if (timeDiff !== 0) return timeDiff;
+      return String(a.variant_id).localeCompare(String(b.variant_id));
+    });
+
+    return collected;
+  }
+
+  /**
    * 创建盘点单并自动填充当前库存快照
-   * @param {Object} data - { notes, createdBy }
-   * @returns {Promise<Object>} 创建的盘点单（含 items）
+   * @param {Object} data - { notes, category, productIds, variantIds, createdBy }
+   * @returns {Promise<Object>} 创建的盘点单
    */
   async create(data = {}) {
     const id = generateId();
     const timestamp = now();
 
-    // 查询所有活跃变体的当前库存
-    const { results: variants = [] } = await this.db
-      .prepare(
-        `
-      SELECT
-        pv.id AS variant_id,
-        COALESCE(ib.on_hand, pv.stock_quantity, 0) AS system_qty
-      FROM product_variants pv
-      LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
-      WHERE pv.status = 'active'
-      ORDER BY pv.created_at ASC
-      LIMIT ${D1_MAX_BATCH_SIZE}
-    `
-      )
-      .bind()
-      .all();
+    const variants = await this._queryActiveVariantsForCreate(data);
 
-    // 批量构建 statements
-    const statements = [];
-
-    // R15.3（审查发现 17）：主表 + 每变体一条明细为 1 + N 条语句，超过
-    // D1 单 batch 上限会被 executeBatchChunks 拆成多个独立事务——中途失败
-    // 会留下"有主表、缺明细"的残缺盘点单。超限时直接拒绝，由用户分批处理。
-    if (variants.length + 1 > D1_MAX_BATCH_SIZE) {
+    if (variants.length > MAX_STOCKTAKE_ITEMS_LIMIT) {
       throw new BadRequestError(
-        `活跃变体数量过多（${variants.length} 个），无法一次性创建盘点单，请缩小盘点范围`
+        `活跃变体数量过多（超过 ${MAX_STOCKTAKE_ITEMS_LIMIT} 个上限），请按分类或商品缩小盘点范围`
       );
     }
 
-    // 插入盘点单主表
-    statements.push(
+    const headerStatement = this.db
+      .prepare(
+        `INSERT INTO stocktakes (id, status, notes, created_at, created_by)
+         VALUES (?, 'draft', ?, ?, ?)`
+      )
+      .bind(id, data.notes || null, timestamp, data.createdBy || null);
+
+    const itemStatements = variants.map((v) =>
       this.db
         .prepare(
-          `INSERT INTO stocktakes (id, status, notes, created_at, created_by)
-         VALUES (?, 'draft', ?, ?, ?)`
+          `INSERT INTO stocktake_items (id, stocktake_id, variant_id, system_qty)
+           VALUES (?, ?, ?, ?)`
         )
-        .bind(id, data.notes || null, timestamp, data.createdBy || null)
+        .bind(generateId(), id, v.variant_id, v.system_qty)
     );
 
-    // 插入盘点明细（每个活跃变体一行）
-    for (const v of variants) {
-      statements.push(
-        this.db
-          .prepare(
-            `INSERT INTO stocktake_items (id, stocktake_id, variant_id, system_qty)
-           VALUES (?, ?, ?, ?)`
-          )
-          .bind(generateId(), id, v.variant_id, v.system_qty)
-      );
+    if (itemStatements.length + 1 <= D1_MAX_BATCH_SIZE) {
+      await executeBatchChunks(this.db, [headerStatement, ...itemStatements]);
+    } else {
+      // 活跃变体 >= 100 时安全分块初始化快照：若后续任一明细块失败，补偿清理主表与半成品明细，杜绝残缺盘点单
+      await headerStatement.run();
+      try {
+        await executeBatchChunks(this.db, itemStatements, D1_MAX_BATCH_SIZE);
+      } catch (error) {
+        try {
+          await this.db.batch([
+            this.db.prepare('DELETE FROM stocktake_items WHERE stocktake_id = ?').bind(id),
+            this.db.prepare('DELETE FROM stocktakes WHERE id = ?').bind(id),
+          ]);
+        } catch (cleanupError) {
+          console.error('[StocktakeRepository.create] rollback cleanup failed:', cleanupError);
+        }
+        throw error;
+      }
     }
-
-    await executeBatchChunks(this.db, statements);
 
     return {
       id,
@@ -124,6 +295,27 @@ export class StocktakeRepository {
       completedAt: null,
       itemCount: variants.length,
     };
+  }
+
+  /**
+   * 查询盘点单中已发生库存调整或存在差异的关联商品 ID（供商品表面缓存失效使用）
+   * @param {string} stocktakeId
+   * @returns {Promise<string[]>}
+   */
+  async findAffectedProductIds(stocktakeId) {
+    if (!stocktakeId) return [];
+    const { results = [] } = await this.db
+      .prepare(
+        `SELECT DISTINCT pv.product_id
+         FROM stocktake_items si
+         JOIN product_variants pv ON pv.id = si.variant_id
+         WHERE si.stocktake_id = ?
+           AND (si.adjusted_at IS NOT NULL OR (si.difference IS NOT NULL AND si.difference != 0))
+         LIMIT ${MAX_STOCKTAKE_ITEMS_LIMIT}`
+      )
+      .bind(stocktakeId)
+      .all();
+    return [...new Set((results || []).map((row) => row?.product_id).filter(Boolean))];
   }
 
   /**
@@ -314,8 +506,11 @@ export class StocktakeRepository {
       .bind(stocktakeId)
       .first();
 
-    if (!stocktake || (stocktake.status !== 'draft' && stocktake.status !== 'counting')) {
-      throw new Error('盘点单状态不允许修改明细');
+    if (!stocktake) {
+      throw new NotFoundError('盘点单不存在');
+    }
+    if (stocktake.status !== 'draft' && stocktake.status !== 'counting') {
+      throw new ConflictError('盘点单状态不允许修改明细');
     }
 
     // R4（审查发现 4）：调整过账执行中拒绝修改明细——过账中的项可能已
@@ -327,7 +522,7 @@ export class StocktakeRepository {
       stocktake.adjusting_at != null &&
       Number(stocktake.adjusting_at) >= claimCutoff
     ) {
-      throw new Error('盘点调整正在执行中，无法修改明细');
+      throw new ConflictError('盘点调整正在执行中，无法修改明细');
     }
 
     // 如果是 draft 状态，自动切换到 counting
@@ -416,8 +611,8 @@ export class StocktakeRepository {
    * @param {Object} options - { adjustedBy }
    * @returns {Promise<{ adjustedCount: number, totalDelta: number }>}
    */
-  async adjustInventory(stocktakeId, options = {}) {
-    if (!stocktakeId) throw new Error('stocktakeId is required');
+  async adjustInventory(stocktakeId, _options = {}) {
+    if (!stocktakeId) throw new BadRequestError('stocktakeId is required');
 
     const claimTimestamp = now();
 
@@ -437,10 +632,10 @@ export class StocktakeRepository {
         .prepare('SELECT status FROM stocktakes WHERE id = ?')
         .bind(stocktakeId)
         .first();
-      if (!stocktake) throw new Error('盘点单不存在');
-      if (stocktake.status === 'adjusted') throw new Error('盘点单已完成调整');
-      if (stocktake.status !== 'counting') throw new Error('盘点单状态不允许调整库存');
-      throw new Error('盘点调整正在执行中，请稍后重试');
+      if (!stocktake) throw new NotFoundError('盘点单不存在');
+      if (stocktake.status === 'adjusted') throw new ConflictError('盘点单已完成调整');
+      if (stocktake.status !== 'counting') throw new ConflictError('盘点单状态不允许调整库存');
+      throw new ConflictError('盘点调整正在执行中，请稍后重试');
     }
 
     // 通过 DI 工厂函数创建 InventoryService，避免 Repository 直接依赖 Service
@@ -450,7 +645,7 @@ export class StocktakeRepository {
 
     if (!inventoryService) {
       await this._clearAdjustingClaim(stocktakeId, claimTimestamp);
-      throw new Error('InventoryServiceFactory is required for inventory adjustment');
+      throw new AppError('InventoryServiceFactory is required for inventory adjustment', 500);
     }
 
     let pendingItems = [];
@@ -607,7 +802,7 @@ export class StocktakeRepository {
         // 明确提示重试（重试会对剩余项重新读基线，不会拿旧基线硬过账）
         await this._clearAdjustingClaim(stocktakeId, claimTimestamp);
         const baselineDrifted = isChangesAssertionError(error);
-        throw new Error(
+        throw new ConflictError(
           `盘点调整部分完成（${appliedCount}/${itemGroups.length} 项）：` +
             (baselineDrifted
               ? '盘点调整期间库存已变动，请重试（重试将按最新库存重基线）。'
@@ -625,7 +820,7 @@ export class StocktakeRepository {
       .bind(now(), stocktakeId)
       .run();
     if (Number(finalizeResult?.meta?.changes || 0) !== 1) {
-      throw new Error('盘点单状态在调整过程中被并发修改，请核对明细后重试');
+      throw new ConflictError('盘点单状态在调整过程中被并发修改，请核对明细后重试');
     }
 
     return {
@@ -664,9 +859,9 @@ export class StocktakeRepository {
       .bind(id)
       .first();
 
-    if (!stocktake) throw new Error('盘点单不存在');
+    if (!stocktake) throw new NotFoundError('盘点单不存在');
     if (stocktake.status === 'adjusted') {
-      throw new Error('已调整的盘点单不能取消');
+      throw new ConflictError('已调整的盘点单不能取消');
     }
 
     const result = await this.db
@@ -686,20 +881,23 @@ export class StocktakeRepository {
         .prepare('SELECT status, adjusting_at FROM stocktakes WHERE id = ?')
         .bind(id)
         .first();
-      if (current?.status === 'adjusted') {
-        throw new Error('已调整的盘点单不能取消');
+      if (!current) {
+        throw new NotFoundError('盘点单不存在');
+      }
+      if (current.status === 'adjusted') {
+        throw new ConflictError('已调整的盘点单不能取消');
       }
       if (
-        current?.status === 'counting' &&
-        current?.adjusting_at != null &&
+        current.status === 'counting' &&
+        current.adjusting_at != null &&
         Number(current.adjusting_at) >= now() - ADJUST_CLAIM_STALE_MS
       ) {
-        throw new Error('盘点调整正在执行中，无法取消');
+        throw new ConflictError('盘点调整正在执行中，无法取消');
       }
-      if (current?.status === 'cancelled') {
+      if (current.status === 'cancelled') {
         return true;
       }
-      throw new Error('盘点单状态不允许取消');
+      throw new ConflictError('盘点单状态不允许取消');
     }
 
     return true;

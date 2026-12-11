@@ -212,10 +212,18 @@ export class OrderProcurementDomainService {
     const ownsReservation = resolveReservationOwnership(commandReservation);
 
     if (commandReservation?.existing) {
-      return replayReservedCommand(commandReservation, requestFingerprint, {
+      const replay = replayReservedCommand(commandReservation, requestFingerprint, {
         mismatchMessage: '同一个幂等键不能提交不同的收货请求',
         inFlightMessage: '当前幂等键对应的收货命令仍在处理中',
       });
+      if (replay && typeof replay === 'object') {
+        Object.defineProperty(replay, 'replayed', {
+          value: true,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      return replay;
     }
 
     const timestamp = this.now();

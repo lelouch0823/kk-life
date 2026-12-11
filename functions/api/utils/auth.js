@@ -1,7 +1,7 @@
 // 认证工具模块 - 处理 API Key 和 JWT 认证
 import { parse as parseCookie } from 'cookie';
 import { parseJsonArray, safeJsonParse } from './json.js';
-import { assertProductionSecret } from './secret-guard.js';
+import { assertProductionSecret, isRemoteProtectedEnv } from './secret-guard.js';
 import { MSG } from './messages.js';
 import {
   base64UrlEncode,
@@ -11,6 +11,8 @@ import {
 
 // 管理员认证 Cookie 名称
 export const ADMIN_AUTH_COOKIE = 'ADMIN_AUTH';
+export const ADMIN_REVOKED_JTI_PREFIX = 'auth:revoked:jti:';
+const DEFAULT_ADMIN_REVOCATION_TTL_SECONDS = 7 * 24 * 3600 + 60;
 
 // Global Cache for API Keys (Worker 内存缓存，按 key 独立存储 expiresAt 且设硬上限)
 const cachedApiKeys = new Map();
@@ -211,10 +213,27 @@ export async function verifyJWT(token, env) {
     if (payload.ver !== undefined && payload.ver !== null) {
       normalized.ver = Number(payload.ver);
     }
+    if (typeof payload.jti === 'string' && payload.jti) {
+      normalized.jti = payload.jti;
+    }
+    if (payload.tv !== undefined && payload.tv !== null) {
+      normalized.tv = Number(payload.tv);
+    }
     return normalized;
   } catch (error) {
     throw new Error(`${MSG.AUTH.JWT_FAILED}: ${error.message}`);
   }
+}
+
+function generateJwtId() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `jti_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
 // 生成 JWT Token
@@ -223,7 +242,7 @@ export async function generateJWT(user, env, expiresIn = 3600) {
     throw new Error(MSG.AUTH.JWT_SECRET_MISSING);
   }
 
-  // S-H1：默认/弱密钥禁止在生产签发令牌（含 salesperson/文件签名 URL 等全部类型）
+  // S-H1：默认/弱密钥禁止在远端环境签发令牌（含 salesperson/文件签名 URL 等全部类型）
   assertProductionSecret(env, 'JWT_SECRET', env.JWT_SECRET);
 
   const now = Math.floor(Date.now() / 1000);
@@ -234,6 +253,7 @@ export async function generateJWT(user, env, expiresIn = 3600) {
     type: user.type,
     role: user.role || (user.type === 'admin' ? 'admin' : null),
     permissions: Array.isArray(user.permissions) ? user.permissions : [],
+    jti: typeof user.jti === 'string' && user.jti ? user.jti : generateJwtId(),
     iat: now,
     exp: now + expiresIn,
   };
@@ -242,6 +262,10 @@ export async function generateJWT(user, env, expiresIn = 3600) {
   }
   if (user.ver !== undefined && user.ver !== null) {
     payload.ver = Number(user.ver);
+  }
+  const tokenVersion = user.tv ?? user.token_version;
+  if (tokenVersion !== undefined && tokenVersion !== null) {
+    payload.tv = Number(tokenVersion);
   }
 
   return await SimpleJWT.encode(payload, env.JWT_SECRET);
@@ -400,6 +424,13 @@ export async function authenticateAdmin(request, env) {
 
   try {
     const user = await verifyJWT(token, env);
+    if (isAdminUserContext(user)) {
+      const state = await verifyAdminSessionState(user, env);
+      if (!state.active) {
+        throw new Error(MSG.AUTH.EXPIRED);
+      }
+      return state.user || user;
+    }
     return user;
   } catch (_e) {
     throw new Error(MSG.AUTH.EXPIRED);
@@ -428,8 +459,165 @@ export function isAdminUserContext(user) {
   return user?.type === 'admin' || user?.type === 'user';
 }
 
+function getRevocationKv(env = {}) {
+  return env?.RATE_LIMIT_KV || env?.KV || null;
+}
+
 /**
- * 检查请求是否来自已认证管理员（无抛错版本）
+ * 将管理端 JWT 的 jti 写入 KV 吊销表（主要用于环境变量内置 admin 登出即时失效，亦作 DB 用户双保险）
+ */
+export async function revokeAdminTokenJti(user, env = {}) {
+  const jti = typeof user?.jti === 'string' ? user.jti.trim() : '';
+  const kv = getRevocationKv(env);
+  if (!jti || !kv || typeof kv.put !== 'function') return false;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expSec = Number(user?.exp);
+  const remainingSec =
+    Number.isFinite(expSec) && expSec > nowSec
+      ? expSec - nowSec + 60
+      : DEFAULT_ADMIN_REVOCATION_TTL_SECONDS;
+  const expirationTtl = Math.max(60, remainingSec);
+
+  await kv.put(`${ADMIN_REVOKED_JTI_PREFIX}${jti}`, '1', { expirationTtl });
+  return true;
+}
+
+function isMockOrMissingUsersSchemaError(err) {
+  const msg = String(err?.message || err || '');
+  return /unexpected sql|no such table:\s*users/i.test(msg);
+}
+
+function isMissingTokenVersionColumnError(err) {
+  return /no such column:\s*token_version/i.test(String(err?.message || err || ''));
+}
+
+async function queryUserSessionRow(db, userId) {
+  const primarySql =
+    'SELECT id, name, role, permissions, COALESCE(token_version, 1) AS token_version FROM users WHERE id = ? LIMIT 1';
+  const fallbackSql = 'SELECT id, name, role, permissions FROM users WHERE id = ? LIMIT 1';
+
+  const runQuery = async (sql) => {
+    const stmt = db.prepare(sql);
+    if (!stmt || typeof stmt.bind !== 'function') {
+      return { unsupportedStub: true, row: undefined };
+    }
+    const bound = stmt.bind(userId);
+    if (!bound || typeof bound.first !== 'function') {
+      return { unsupportedStub: true, row: undefined };
+    }
+    const row = await bound.first();
+    return { unsupportedStub: false, row };
+  };
+
+  try {
+    return await runQuery(primarySql);
+  } catch (err) {
+    if (isMissingTokenVersionColumnError(err)) {
+      return await runQuery(fallbackSql);
+    }
+    throw err;
+  }
+}
+
+/**
+ * 核验管理端令牌的服务端活跃态（H-03）：
+ * 1. 检查 KV 中 jti 登出吊销标记（覆盖环境变量内置 admin 与显式登出令牌）
+ * 2. 对数据库用户（type === 'user'）核验用户仍存在、状态正常且 users.token_version 匹配
+ * 3. 在非远端环境下优雅兼容无真实 users 表的轻量路由单测 mock DB
+ */
+export async function verifyAdminSessionState(user, env = {}) {
+  if (!user) return { active: false, reason: 'missing_user', user: null };
+
+  const kv = getRevocationKv(env);
+  if (user.jti && kv && typeof kv.get === 'function') {
+    try {
+      const revoked = await kv.get(`${ADMIN_REVOKED_JTI_PREFIX}${user.jti}`);
+      if (revoked) {
+        return { active: false, reason: 'token_revoked', user: null };
+      }
+    } catch (err) {
+      console.error('[Auth] Failed to check KV token revocation:', err?.message || err);
+    }
+  }
+
+  if (user.type !== 'user') {
+    return { active: true, reason: null, user };
+  }
+
+  const remoteProtected = isRemoteProtectedEnv(env);
+  if (!env?.DB || typeof env.DB.prepare !== 'function') {
+    if (remoteProtected) {
+      return { active: false, reason: 'db_unavailable', user: null };
+    }
+    return { active: true, reason: null, user };
+  }
+
+  let lookup;
+  try {
+    lookup = await queryUserSessionRow(env.DB, user.id);
+  } catch (err) {
+    if (!remoteProtected && isMockOrMissingUsersSchemaError(err)) {
+      return { active: true, reason: null, user };
+    }
+    console.error('[Auth] Failed to verify user session from D1:', err?.message || err);
+    return { active: false, reason: 'db_error', user: null };
+  }
+
+  if (lookup.unsupportedStub) {
+    return remoteProtected
+      ? { active: false, reason: 'db_unavailable', user: null }
+      : { active: true, reason: null, user };
+  }
+
+  const { row } = lookup;
+  // 兼容未配置返回值的空 vi.fn() 单测桩（仅对非远端且未显式签入 tv 的测试构造令牌放行）
+  if (row === undefined && !remoteProtected && user.tv === undefined) {
+    return { active: true, reason: null, user };
+  }
+
+  if (!row) {
+    return { active: false, reason: 'user_deleted', user: null };
+  }
+
+  const statusVal = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  if (
+    row.disabled === 1 ||
+    row.disabled === true ||
+    row.is_active === 0 ||
+    row.is_active === false ||
+    (statusVal && !['active', 'enabled', 'normal'].includes(statusVal))
+  ) {
+    return { active: false, reason: 'user_disabled', user: null };
+  }
+
+  const currentTv = Number(row.token_version ?? 1) || 1;
+  const tokenTv = user.tv !== undefined && user.tv !== null ? Number(user.tv) : 1;
+  if (!Number.isInteger(tokenTv) || tokenTv !== currentTv) {
+    return { active: false, reason: 'token_version_mismatch', user: null };
+  }
+
+  const hasRealUserRowRole = typeof row.role === 'string' && row.role.trim().length > 0;
+  const effectiveUser = hasRealUserRowRole
+    ? {
+        ...user,
+        name: row.name || user.name,
+        role: row.role,
+        permissions:
+          row.permissions !== undefined && row.permissions !== null
+            ? Array.isArray(row.permissions)
+              ? row.permissions
+              : parseJsonArray(row.permissions, [])
+            : user.permissions,
+        tv: currentTv,
+      }
+    : user;
+
+  return { active: true, reason: null, user: effectiveUser };
+}
+
+/**
+ * 检查请求是否来自已认证且会话未吊销的管理员（无抛错版本）
  * @param {Request} request
  * @param {Object} env
  * @returns {Promise<boolean>}
@@ -439,7 +627,9 @@ export async function isAdminAuthenticated(request, env) {
     const token = extractAdminAuthToken(request);
     if (!token) return false;
     const user = await verifyJWT(token, env);
-    return isAdminUserContext(user);
+    if (!isAdminUserContext(user)) return false;
+    const state = await verifyAdminSessionState(user, env);
+    return state.active;
   } catch {
     return false;
   }

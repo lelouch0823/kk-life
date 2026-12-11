@@ -50,12 +50,19 @@
 
     <!-- 分类 + SPU + Slug -->
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-      <AppInput
-        v-model="form.category"
-        data-testid="product-form-category"
-        :label="t('product.form.category')"
-        :placeholder="t('product.form.category_placeholder')"
-      />
+      <div>
+        <label class="mb-1.5 block text-xs font-medium text-(--text-secondary)">{{
+          t('product.form.category')
+        }}</label>
+        <Select
+          data-testid="product-form-category"
+          :model-value="form.category"
+          :options="productCategorySelectOptions"
+          :placeholder="t('product.form.category_placeholder')"
+          size="sm"
+          @update:model-value="form.category = $event"
+        />
+      </div>
       <AppInput
         v-model="form.spu"
         data-testid="product-form-spu"
@@ -73,14 +80,16 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, onMounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useCategories } from '@/composables/useCategories';
 import { getCurrencyLabel } from '@/constants/currency';
 import AppInput from '@/components/ui/AppInput.vue';
 import Select from '@/components/ui/Select.vue';
 
 // 使用组件内部的 i18n，不从父组件透传
 const { t } = useI18n();
+const { tree: categoryTree, categoryOptions, loadTree } = useCategories();
 
 const props = defineProps({
   // 共享的 reactive form 对象，直接修改无需 emit
@@ -95,4 +104,39 @@ const currencySelectOptions = computed(() =>
     label: `${c.symbol} ${c.code} - ${getCurrencyLabel(c.code)}`,
   }))
 );
+
+const productCategorySelectOptions = computed(() => {
+  const opts = [
+    {
+      value: '',
+      label: t('product.form.category_placeholder', '请选择分类'),
+    },
+  ];
+  const seenValues = new Set(['']);
+  for (const item of categoryOptions.value || []) {
+    const rawName = String(item.name ?? item.label ?? '').trim();
+    if (!rawName || seenValues.has(rawName)) continue;
+    seenValues.add(rawName);
+    const prefix = item.level > 0 ? `${'　'.repeat(item.level)}↳ ` : '';
+    opts.push({
+      value: rawName,
+      label: `${prefix}${rawName}`,
+    });
+  }
+  // 兼容历史自由文本分类值，确保编辑存量商品时不丢失原值
+  const currentCategory = String(props.form?.category || '').trim();
+  if (currentCategory && !seenValues.has(currentCategory)) {
+    opts.push({
+      value: currentCategory,
+      label: currentCategory,
+    });
+  }
+  return opts;
+});
+
+onMounted(() => {
+  if (!categoryTree.value || categoryTree.value.length === 0) {
+    void loadTree?.();
+  }
+});
 </script>

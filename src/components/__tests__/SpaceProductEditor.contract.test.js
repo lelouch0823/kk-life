@@ -706,6 +706,59 @@ describe('SpaceProductEditor contract', () => {
     expect(wrapper.vm.form.coverFileId).toBe('cover-2');
   });
 
+  it('preserves existing space password when saving unrelated fields with hasPassword: true', async () => {
+    mocks.loadSpace.mockResolvedValueOnce({
+      id: 'space-1',
+      name: 'Protected Space',
+      description: 'Desc',
+      isPublic: true,
+      hasPassword: true,
+      shareMode: 'none',
+      sharedSalespersons: [],
+      coverFileId: null,
+      productId: null,
+      variantId: null,
+      templateData: {},
+      files: [],
+    });
+    mocks.updateSpace.mockResolvedValueOnce(true);
+
+    const wrapper = mount(SpaceProductEditor, {
+      props: {
+        space: { id: 'space-1', shareToken: 'share-token' },
+      },
+      global: {
+        stubs: {
+          FileSelector: { template: '<div />' },
+          Tooltip: { template: '<div><slot /></div>' },
+          SpaceAnalytics: { template: '<div />' },
+          SpaceShareCard: { template: '<div />' },
+          SpaceVisibilitySelector: { template: '<div />' },
+          SpaceMediaGrid: { template: '<div />' },
+          ConfirmDialog: { template: '<div />' },
+          ProductBindingSection: { template: '<div />' },
+        },
+      },
+    });
+
+    await flushPromises();
+    expect(wrapper.vm.passwordEnabled).toBe(true);
+
+    wrapper.vm.form.name = 'Protected Space Renamed';
+    await wrapper.vm.saveChanges();
+
+    expect(mocks.updateSpace).toHaveBeenCalledTimes(1);
+    const submittedPayload = mocks.updateSpace.mock.calls[0][1];
+    expect(submittedPayload.name).toBe('Protected Space Renamed');
+    expect('password' in submittedPayload).toBe(false);
+
+    // Explicitly disabling password lock sends password: null to clear it
+    mocks.updateSpace.mockResolvedValueOnce(true);
+    wrapper.vm.handlePasswordEnabledChange(false);
+    await wrapper.vm.saveChanges();
+    expect(mocks.updateSpace.mock.calls[1][1].password).toBeNull();
+  });
+
   it('preserves unsaved form edits when upload refresh callbacks reload media', async () => {
     mocks.loadSpace
       .mockResolvedValueOnce({

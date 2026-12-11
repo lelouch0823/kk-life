@@ -45,22 +45,22 @@
       </template>
     </AsyncStatePanel>
 
-    <!-- 虚拟滚动容器 -->
+    <!-- 列表容器：中小单量（<=50）采用零裁切自然高度流；大单量走动态行高虚拟窗口且绝不锁死卡片高度 -->
     <div
       v-else-if="orders.length > 0"
       class="virtual-scroll-container"
-      :style="{ height: `${totalHeight}px`, position: 'relative' }"
+      :style="enableVirtualScroll ? { height: `${totalHeight}px`, position: 'relative' } : undefined"
     >
       <!-- 可见区域偏移容器 -->
       <div
         class="virtual-scroll-content space-y-3"
-        :style="{ transform: `translateY(${offsetTop}px)` }"
+        :style="enableVirtualScroll ? { transform: `translateY(${offsetTop}px)` } : undefined"
       >
         <div
           v-for="order in visibleItems"
           :key="order.id"
-          class="order-item sales-card-surface group flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card) p-3 focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
-          :style="{ height: `${ITEM_HEIGHT - 12}px` }"
+          :ref="(el) => setOrderItemRef(order.id, el)"
+          class="order-item sales-card-surface group flex cursor-pointer flex-col justify-between rounded-xl border border-(--border-color) bg-(--bg-card) p-3 focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
           role="button"
           tabindex="0"
           :aria-label="order.orderNo || order.name"
@@ -99,7 +99,7 @@
           <div class="mt-2.5 flex min-h-0 flex-1 items-center gap-3">
             <!-- 主图 -->
             <div
-              class="size-[74px] shrink-0 overflow-hidden rounded-lg ring-1 ring-(--border-color)/20 sm:size-20"
+              class="size-[74px] shrink-0 overflow-hidden rounded-lg p-1 ring-1 ring-(--border-color)/20 sm:size-20"
               style="background-color: var(--sales-photo-bg, var(--bg-muted))"
             >
               <AppImage
@@ -107,8 +107,8 @@
                 :src="order.mainImage"
                 :alt="order.name || order.orderNo"
                 :blurhash="order.mainImageBlurhash"
-                fit="cover"
-                class="order-list-image size-full transition-transform duration-300 group-hover:scale-105"
+                fit="contain"
+                class="order-list-image size-full transition-transform duration-300 group-hover:scale-[1.03]"
                 rounded="none"
               />
               <div v-else class="flex size-full items-center justify-center">
@@ -187,7 +187,16 @@
 </template>
 
 <script setup>
-import { ref, computed, toRef, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue';
+import {
+  ref,
+  reactive,
+  computed,
+  toRef,
+  onMounted,
+  onUnmounted,
+  onActivated,
+  onDeactivated,
+} from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { formatRelativeTime } from '@/utils/formatters';
 import { resolveOrderDeliveryStatus, resolveOrderProgressStatus } from '@/utils/order-display';
@@ -199,9 +208,10 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 
-// 常量：每个订单项的高度 (包含 12px 间距)
-// 顶部状态行 + 80px 缩略图内容区 + 内边距 = 152px，+ 12px margin = 164px
-const ITEM_HEIGHT = 164;
+// 动态高度虚拟列表参数：<=50 单走原生自然高度流，>50 单走动态实测高度 + 容器顶部偏移补偿
+const VIRTUAL_SCROLL_THRESHOLD = 50;
+const ESTIMATED_ITEM_HEIGHT = 168; // 预估单卡高度（含 12px 间距）
+const ITEM_GAP = 12;
 const BUFFER_SIZE = 5; // 上下各多渲染 5 个项目
 
 const props = defineProps({
@@ -293,46 +303,128 @@ const formatOrderPreviewSubline = (order) => {
   return order?.sku || '';
 };
 
-// 虚拟滚动状态
+// 虚拟滚动状态与实测行高缓存
 const containerRef = ref(null);
 const scrollTop = ref(0);
-const containerHeight = ref(0);
+const containerHeight = ref(800);
+const measuredHeights = reactive({});
+const observedElements = new Map();
+let cardResizeObserver = null;
 
 // 使用 toRef 确保响应式
 const ordersRef = toRef(props, 'orders');
+const enableVirtualScroll = computed(() => ordersRef.value.length > VIRTUAL_SCROLL_THRESHOLD);
+
+const ensureCardResizeObserver = () => {
+  if (cardResizeObserver || typeof ResizeObserver === 'undefined') return cardResizeObserver;
+  cardResizeObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const el = entry.target;
+      const orderId = el?.dataset?.virtualOrderId;
+      if (!orderId) continue;
+      const boxHeight = Math.ceil(el.getBoundingClientRect().height);
+      if (boxHeight > 0 && measuredHeights[orderId] !== boxHeight) {
+        measuredHeights[orderId] = boxHeight;
+      }
+    }
+  });
+  return cardResizeObserver;
+};
+
+const setOrderItemRef = (orderId, el) => {
+  if (!orderId) return;
+  const prevEl = observedElements.get(orderId);
+  if (prevEl && prevEl !== el) {
+    cardResizeObserver?.unobserve(prevEl);
+    observedElements.delete(orderId);
+  }
+  if (!el || !(el instanceof HTMLElement)) return;
+  el.dataset.virtualOrderId = String(orderId);
+  const measured = Math.ceil(el.getBoundingClientRect().height);
+  if (measured > 0 && measuredHeights[orderId] !== measured) {
+    measuredHeights[orderId] = measured;
+  }
+  if (enableVirtualScroll.value) {
+    const observer = ensureCardResizeObserver();
+    if (observer && prevEl !== el) {
+      observer.observe(el);
+      observedElements.set(orderId, el);
+    }
+  }
+};
+
+const layoutMetrics = computed(() => {
+  const list = ordersRef.value;
+  const count = list.length;
+  const offsets = new Array(count + 1);
+  offsets[0] = 0;
+  for (let i = 0; i < count; i += 1) {
+    const id = list[i]?.id;
+    const cardHeight = (id && measuredHeights[id]) ? measuredHeights[id] + ITEM_GAP : ESTIMATED_ITEM_HEIGHT;
+    offsets[i + 1] = offsets[i] + cardHeight;
+  }
+  const total = count > 0 ? Math.max(0, offsets[count] - ITEM_GAP) : 0;
+  return { offsets, total };
+});
+
+const findIndexAtOffset = (offsets, targetOffset) => {
+  let low = 0;
+  let high = Math.max(0, offsets.length - 2);
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (offsets[mid] <= targetOffset) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return low;
+};
 
 // 计算可见范围
 const visibleRange = computed(() => {
   const total = ordersRef.value.length;
   if (total === 0) return { start: 0, end: 0 };
+  if (!enableVirtualScroll.value) return { start: 0, end: total };
 
-  const startIdx = Math.max(0, Math.floor(scrollTop.value / ITEM_HEIGHT) - BUFFER_SIZE);
-  const visibleCount = Math.ceil(containerHeight.value / ITEM_HEIGHT);
-  const endIdx = Math.min(total, startIdx + visibleCount + BUFFER_SIZE * 2);
+  const { offsets } = layoutMetrics.value;
+  const firstVisible = findIndexAtOffset(offsets, scrollTop.value);
+  const lastVisible = findIndexAtOffset(offsets, scrollTop.value + Math.max(containerHeight.value, 400));
+  const startIdx = Math.max(0, firstVisible - BUFFER_SIZE);
+  const endIdx = Math.min(total, lastVisible + 1 + BUFFER_SIZE);
 
   return { start: startIdx, end: endIdx };
 });
 
 // 可见项目
 const visibleItems = computed(() => {
+  if (!enableVirtualScroll.value) return ordersRef.value;
   const { start, end } = visibleRange.value;
   return ordersRef.value.slice(start, end);
 });
 
 // 占位高度 (上方)
-const offsetTop = computed(() => visibleRange.value.start * ITEM_HEIGHT);
+const offsetTop = computed(() => {
+  if (!enableVirtualScroll.value) return 0;
+  return layoutMetrics.value.offsets[visibleRange.value.start] || 0;
+});
 
 // 总高度
-const totalHeight = computed(() => ordersRef.value.length * ITEM_HEIGHT);
+const totalHeight = computed(() => layoutMetrics.value.total);
 
-// 滚动处理
+// 滚动处理（扣除列表容器距页面顶部偏移，防止上方头部/搜索栏导致虚拟窗口起算行错位）
 const handleScroll = () => {
-  scrollTop.value = window.scrollY || document.documentElement.scrollTop;
+  const rawScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+  const containerTop = containerRef.value
+    ? containerRef.value.getBoundingClientRect().top + rawScrollY
+    : 0;
+  scrollTop.value = Math.max(0, rawScrollY - containerTop);
 };
 
 // 容器大小处理
 const handleResize = () => {
-  containerHeight.value = window.innerHeight;
+  containerHeight.value = window.innerHeight || 800;
+  handleScroll();
 };
 
 let listenersAttached = false;
@@ -350,6 +442,9 @@ const detachListeners = () => {
   listenersAttached = false;
   window.removeEventListener('scroll', handleScroll);
   window.removeEventListener('resize', handleResize);
+  cardResizeObserver?.disconnect();
+  cardResizeObserver = null;
+  observedElements.clear();
 };
 
 onMounted(attachListeners);

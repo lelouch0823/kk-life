@@ -70,7 +70,11 @@
             type="password"
             autocomplete="new-password"
             size="sm"
-            :placeholder="t('spaceManager.setPassword')"
+            :placeholder="
+              hasExistingPassword
+                ? t('spaceManager.keepExistingPassword', '已设置访问密码，留空保持不变')
+                : t('spaceManager.setPassword')
+            "
             :aria-label="t('spaceManager.setPassword')"
             @update:model-value="$emit('update:password', $event)"
           />
@@ -106,6 +110,10 @@ const props = defineProps({
   password: {
     type: String,
     default: '',
+  },
+  hasExistingPassword: {
+    type: Boolean,
+    default: false,
   },
 });
 

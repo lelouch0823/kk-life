@@ -31,7 +31,6 @@ describe('DomainOutboxRepository event catalog fan-out', () => {
       now: () => 1710000000000,
       uuid: vi
         .fn()
-        .mockReturnValueOnce('job-audit-1')
         .mockReturnValueOnce('job-cache-1')
         .mockReturnValueOnce('job-notification-1')
         .mockReturnValueOnce('job-webhook-1')
@@ -74,9 +73,8 @@ describe('DomainOutboxRepository event catalog fan-out', () => {
     const jobStatements = statements.filter((statement) =>
       statement.sql.includes('INSERT INTO outbox_consumer_jobs')
     );
-    expect(jobStatements).toHaveLength(6);
+    expect(jobStatements).toHaveLength(5);
     expect(jobStatements.map((statement) => statement.params[1])).toEqual([
-      'audit',
       'cache',
       'notification',
       'webhook',

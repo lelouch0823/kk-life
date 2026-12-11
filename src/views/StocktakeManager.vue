@@ -360,12 +360,13 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onActivated } from 'vue';
+import { ref, computed, watch, onMounted, onActivated } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 import { extractErrorMessage } from '@/utils/api-helpers';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import DashboardShell from '@/design-system/patterns/DashboardShell.vue';
 import StatGroup from '@/design-system/composed/StatGroup.vue';
 import MetricTile from '@/design-system/composed/MetricTile.vue';
@@ -455,6 +456,17 @@ const adjusting = ref(false);
 const cancelling = ref(false);
 const showAdjustConfirm = ref(false);
 const showCancelConfirm = ref(false);
+const createStocktakeIdem = createIdempotencyKeyTracker();
+const saveItemsIdem = createIdempotencyKeyTracker();
+const adjustStocktakeIdem = createIdempotencyKeyTracker();
+const cancelStocktakeIdem = createIdempotencyKeyTracker();
+
+watch(showAdjustConfirm, (open) => {
+  if (!open) adjustStocktakeIdem.reset();
+});
+watch(showCancelConfirm, (open) => {
+  if (!open) cancelStocktakeIdem.reset();
+});
 
 const countedCount = computed(() => {
   if (!selectedStocktake.value) return 0;
@@ -513,11 +525,17 @@ async function loadList() {
 async function handleCreate() {
   creating.value = true;
   try {
+    const payload = { notes: null };
+    const idempotencyKey = createStocktakeIdem.resolve({ action: 'create', payload });
     const resp = await authFetchJson(API.MANAGE_STOCKTAKES, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notes: null }),
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify(payload),
     });
+    createStocktakeIdem.reset();
     addToast({ message: t('stocktake.toast.created'), type: 'success' });
     await loadList();
     if (resp.data?.id) {
@@ -557,6 +575,7 @@ function startEditing() {
     }
   }
   editValues.value = values;
+  saveItemsIdem.reset();
   isEditing.value = true;
 }
 
@@ -583,11 +602,20 @@ async function handleSaveItems() {
       return;
     }
 
+    const idempotencyKey = saveItemsIdem.resolve({
+      action: 'saveItems',
+      stocktakeId: selectedStocktake.value.id,
+      items,
+    });
     await authFetchJson(API.MANAGE_STOCKTAKE_ITEMS(selectedStocktake.value.id), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
       body: JSON.stringify({ items }),
     });
+    saveItemsIdem.reset();
     addToast({ message: t('stocktake.toast.updated'), type: 'success' });
     isEditing.value = false;
 
@@ -615,9 +643,15 @@ async function confirmAdjust() {
   if (!selectedStocktake.value) return;
   adjusting.value = true;
   try {
+    const idempotencyKey = adjustStocktakeIdem.resolve({
+      action: 'adjust',
+      stocktakeId: selectedStocktake.value.id,
+    });
     await authFetchJson(API.MANAGE_STOCKTAKE_ADJUST(selectedStocktake.value.id), {
       method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
     });
+    adjustStocktakeIdem.reset();
     addToast({ message: t('stocktake.toast.adjusted'), type: 'success' });
     showAdjustConfirm.value = false;
     await openDetail(selectedStocktake.value.id);
@@ -641,9 +675,15 @@ async function confirmCancel() {
   if (!selectedStocktake.value) return;
   cancelling.value = true;
   try {
+    const idempotencyKey = cancelStocktakeIdem.resolve({
+      action: 'cancel',
+      stocktakeId: selectedStocktake.value.id,
+    });
     await authFetchJson(API.MANAGE_STOCKTAKE_CANCEL(selectedStocktake.value.id), {
       method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
     });
+    cancelStocktakeIdem.reset();
     addToast({ message: t('stocktake.toast.cancelled'), type: 'success' });
     showCancelConfirm.value = false;
     selectedStocktake.value = null;
@@ -675,12 +715,18 @@ function formatVariantLabel(optionsValues) {
 
 // ─── 初始化 ─────────────────────────────────────────────
 
+let skipInitialActivationLoad = true;
+
 onMounted(() => {
   loadList();
 });
 
-// keep-alive 下返回页面时重拉列表，避免展示陈旧的盘点数据
+// keep-alive 下返回页面时重拉列表，避免首次挂载 onMounted + onActivated 双重拉取
 onActivated(() => {
+  if (skipInitialActivationLoad) {
+    skipInitialActivationLoad = false;
+    return;
+  }
   loadList();
 });
 </script>

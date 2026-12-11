@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { StocktakeRepository } from '../StocktakeRepository.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../../lib/hono/errors.js';
 
 /**
  * 盘点调整重基线 + 并发守卫（审查发现 1 / 4 / 17）
@@ -216,7 +217,14 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
     const inventoryService = buildInventoryServiceStub();
     const repo = new StocktakeRepository(db, { InventoryServiceFactory: () => inventoryService });
 
-    await expect(repo.adjustInventory('st-1')).rejects.toThrow(/库存已变动，请重试/);
+    let caught = null;
+    try {
+      await repo.adjustInventory('st-1');
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ConflictError);
+    expect(caught.message).toMatch(/库存已变动，请重试/);
     // 释放认领，允许重试重基线
   });
 });
@@ -286,40 +294,129 @@ describe('StocktakeRepository concurrency guards (R4)', () => {
   });
 });
 
-describe('StocktakeRepository.create budget guard (R15.3)', () => {
-  it('rejects creation when the statement count exceeds the D1 batch limit', async () => {
-    const variants = Array.from({ length: 100 }, (_, index) => ({
+describe('StocktakeRepository.create chunked snapshot & scope filtering (H-11)', () => {
+  it('safely chunks snapshot creation when active variants >= 100 and cleans up header on mid-way failure', async () => {
+    const variants = Array.from({ length: 240 }, (_, index) => ({
       variant_id: `var-${index}`,
+      system_qty: 5,
     }));
-    const { db } = buildDb({});
-    // create() 先查询全部活跃变体
-    db.prepare = vi.fn((sql) => {
-      const statement = {
-        sql,
-        params: [],
-        bind: vi.fn(function bindStatement(...params) {
-          statement.params = params;
-          return statement;
-        }),
-        async all() {
-          if (sql.includes('FROM product_variants pv')) {
-            return { results: variants };
-          }
-          return { results: [] };
-        },
-        async run() {
-          return { meta: { changes: 1 } };
-        },
-        async first() {
-          return null;
-        },
-      };
-      return statement;
-    });
+    const runCalls = [];
+    const batchCalls = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const statement = {
+          sql,
+          params: [],
+          bind: vi.fn(function bindStatement(...params) {
+            statement.params = params;
+            return statement;
+          }),
+          async all() {
+            if (sql.includes('FROM product_variants pv')) {
+              return { results: variants };
+            }
+            return { results: [] };
+          },
+          async run() {
+            runCalls.push({ sql, params: statement.params });
+            return { meta: { changes: 1 } };
+          },
+          async first() {
+            return null;
+          },
+        };
+        return statement;
+      }),
+      batch: vi.fn(async (statements) => {
+        batchCalls.push(statements.map((s) => ({ sql: s.sql, params: s.params })));
+        return statements.map(() => ({ meta: { changes: 1 } }));
+      }),
+    };
     const repo = new StocktakeRepository(db);
 
-    // 1（主表）+ 100（明细）> D1_MAX_BATCH_SIZE(100) → 拒绝而非跨块非原子
-    await expect(repo.create({ notes: null })).rejects.toThrow(/变体数量过多/);
+    const created = await repo.create({ notes: '全量盘点' });
+    expect(created.itemCount).toBe(240);
+    expect(runCalls.some((r) => r.sql.includes('INSERT INTO stocktakes'))).toBe(true);
+    // 240 条明细拆分为 100 + 100 + 40 共 3 块
+    expect(batchCalls).toHaveLength(3);
+    expect(batchCalls.every((chunk) => chunk.length <= 100)).toBe(true);
+
+    // 模拟第 2 块失败时自动清理残缺主表与明细
+    let callIdx = 0;
+    const cleanupBatches = [];
+    db.batch = vi.fn(async (statements) => {
+      callIdx += 1;
+      if (callIdx === 2) {
+        throw new Error('D1 transient write error');
+      }
+      if (statements.some((s) => s.sql.includes('DELETE FROM stocktakes'))) {
+        cleanupBatches.push(statements.map((s) => s.sql));
+      }
+      return statements.map(() => ({ meta: { changes: 1 } }));
+    });
+
+    await expect(repo.create({ notes: '失败回滚' })).rejects.toThrow('D1 transient write error');
+    expect(cleanupBatches).toHaveLength(1);
+    expect(cleanupBatches[0][0]).toContain('DELETE FROM stocktake_items');
+    expect(cleanupBatches[0][1]).toContain('DELETE FROM stocktakes');
+  });
+
+  it('supports scope filtering by category, productIds, and variantIds and maps domain errors to AppError subclasses', async () => {
+    const queriedSql = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          sql,
+          params: [],
+          bind: vi.fn((...p) => {
+            stmt.params = p;
+            queriedSql.push({ sql, params: p });
+            return stmt;
+          }),
+          async all() {
+            if (sql.includes('FROM categories')) {
+              return {
+                results: [
+                  { id: 'cat_fragrance', name: '空间香氛' },
+                  { id: 'cat_frag_candle', name: '香氛蜡烛' },
+                ],
+              };
+            }
+            if (sql.includes('SELECT id FROM products WHERE category IN')) {
+              return { results: [{ id: 'p-1' }, { id: 'p-2' }] };
+            }
+            if (sql.includes('FROM product_variants pv') && sql.includes('pv.product_id IN')) {
+              return {
+                results: [
+                  { variant_id: 'v-1', product_id: 'p-1', created_at: 1, system_qty: 3 },
+                ],
+              };
+            }
+            return { results: [] };
+          },
+          async run() {
+            return { meta: { changes: 0 } };
+          },
+          async first() {
+            return null;
+          },
+        };
+        return stmt;
+      }),
+      batch: vi.fn(async (s) => s.map(() => ({ meta: { changes: 1 } }))),
+    };
+    const repo = new StocktakeRepository(db);
+    const scoped = await repo.create({ category: '空间香氛', productIds: ['p-1'] });
+    expect(scoped.itemCount).toBe(1);
+    expect(queriedSql.some((q) => q.sql.includes('pv.product_id IN'))).toBe(true);
+
+    // 验证不存在时抛 NotFoundError (404)，缺参数抛 BadRequestError (400)
+    await expect(repo.adjustInventory('')).rejects.toBeInstanceOf(BadRequestError);
+    await expect(repo.adjustInventory('missing')).rejects.toBeInstanceOf(NotFoundError);
+    await expect(repo.cancel('missing')).rejects.toBeInstanceOf(NotFoundError);
+    await expect(repo.updateItems('missing', [{ itemId: 'i1', actualQty: 1 }])).rejects.toBeInstanceOf(
+      NotFoundError
+    );
   });
 
   it('acquires adjusting_at lock before querying pendingItems and chunks >100 updateItems IN queries', async () => {

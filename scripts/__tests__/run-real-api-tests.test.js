@@ -66,7 +66,7 @@ describe('run-real-api-tests', () => {
       expect(env.REAL_API_BASE_URL).toBe('http://127.0.0.1:8080');
       expect(env.RUN_REAL_API_TESTS).toBe('1');
       expect(env.BASIC_USER).toBe('admin');
-      expect(env.BASIC_PASS).toBe('123');
+      expect(env.BASIC_PASS).toBe('123456');
       expect(env.JWT_SECRET).toBe('dev-secret-key-123');
       expect(env.CRON_SECRET).toBe('dev-secret');
       return { code: 0 };

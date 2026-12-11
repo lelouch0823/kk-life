@@ -378,6 +378,128 @@ describe('createAIActionService', () => {
 
     expect(sessionStore.updateSession).not.toHaveBeenCalled();
   });
+
+  it('records audit_logs events for action_submitted, action_denied, and execution failures', async () => {
+    const auditEvents = [];
+    const createAuditDb = () => ({
+      prepare(sql) {
+        if (sql.includes('INSERT INTO audit_logs')) {
+          return {
+            bind: (...args) => ({
+              run: async () => {
+                auditEvents.push({
+                  domain: args[9],
+                  action: args[10],
+                  result: args[11],
+                  severity: args[12],
+                  targetType: args[13],
+                  targetId: args[14],
+                });
+                return { success: true };
+              },
+            }),
+          };
+        }
+        return {
+          bind: () => ({ run: async () => ({ success: true }) }),
+        };
+      },
+    });
+
+    const submittedService = createAIActionService({
+      deriveContextActionSlots: vi.fn().mockResolvedValue({}),
+      detectExplicitConfirmation: vi.fn().mockReturnValue(true),
+      createActionOrchestrator: vi.fn(() => ({
+        advance: vi.fn().mockResolvedValue({
+          kind: 'action_submitted',
+          payload: {
+            sessionId: 'sess-submit-1',
+            entityType: 'salesperson',
+            targetModule: 'salespersons',
+            createdEntityId: 'sp-1',
+            createdEntityLabel: 'Alice',
+          },
+        }),
+      })),
+    });
+
+    await submittedService.handleTurn({
+      text: '确认',
+      context: {},
+      user: { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' },
+      actionContext: { env: { DB: createAuditDb() } },
+    });
+
+    expect(auditEvents).toContainEqual(
+      expect.objectContaining({
+        domain: 'ai-action',
+        action: 'ai.action.salesperson.create',
+        result: 'success',
+        severity: 'critical',
+        targetType: 'salesperson',
+        targetId: 'sp-1',
+      })
+    );
+
+    const deniedService = createAIActionService({
+      deriveContextActionSlots: vi.fn().mockResolvedValue({}),
+      detectExplicitConfirmation: vi.fn().mockReturnValue(false),
+      createActionOrchestrator: vi.fn(() => ({
+        advance: vi.fn().mockResolvedValue({
+          kind: 'action_denied',
+          payload: {
+            sessionId: 'sess-denied-1',
+            entityType: 'order',
+            requiredPermission: 'orders:manage',
+          },
+        }),
+      })),
+    });
+
+    await deniedService.handleTurn({
+      text: '帮我建单',
+      context: {},
+      user: { id: 'viewer-1', name: 'Viewer', role: 'viewer', type: 'user' },
+      actionContext: { env: { DB: createAuditDb() } },
+    });
+
+    expect(auditEvents).toContainEqual(
+      expect.objectContaining({
+        domain: 'ai-action',
+        action: 'ai.action.order.denied',
+        result: 'denied',
+        severity: 'high',
+        targetType: 'order',
+      })
+    );
+
+    const failingService = createAIActionService({
+      deriveContextActionSlots: vi.fn().mockResolvedValue({}),
+      detectExplicitConfirmation: vi.fn().mockReturnValue(true),
+      createActionOrchestrator: vi.fn(() => ({
+        advance: vi.fn().mockRejectedValue(new Error('downstream crash')),
+      })),
+    });
+
+    await expect(
+      failingService.handleTurn({
+        text: '确认',
+        context: { actionSessionId: 'sess-fail-1' },
+        user: { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' },
+        actionContext: { env: { DB: createAuditDb() } },
+      })
+    ).rejects.toThrow('downstream crash');
+
+    expect(auditEvents).toContainEqual(
+      expect.objectContaining({
+        domain: 'ai-action',
+        action: 'ai.action.failed',
+        result: 'failed',
+        severity: 'high',
+        targetId: 'sess-fail-1',
+      })
+    );
+  });
 });
 
 describe('AI action authorization metadata', () => {

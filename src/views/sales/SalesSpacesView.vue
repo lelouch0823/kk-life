@@ -16,7 +16,8 @@
     <!-- 多空间模板胶囊筛选（>4 个空间且存在多种模板时自动展示） -->
     <div
       v-if="showTemplateFilters"
-      class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-4 flex items-center gap-2 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0"
+      v-scroll-fade-x
+      class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-3 flex items-center gap-2 overflow-x-auto px-3 py-0.5 min-[360px]:-mx-4 min-[360px]:px-4 sm:mx-0 sm:px-0"
       role="group"
       :aria-label="t('salesSpaces.title')"
     >
@@ -33,11 +34,11 @@
     </div>
 
     <Transition name="sales-panel-fade" mode="out-in">
-      <!-- 结构化 16:9 匹配骨架屏（防 CLS 跳动） -->
+      <!-- 结构化匹配骨架屏（防 CLS 跳动） -->
       <div
         v-if="loading"
         key="loading"
-        class="grid grid-cols-1 gap-4 sm:grid-cols-2"
+        class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
         aria-busy="true"
       >
         <div
@@ -46,7 +47,7 @@
           class="overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card)"
           style="box-shadow: var(--shadow-card)"
         >
-          <div class="sales-skeleton-shimmer aspect-video w-full" />
+          <div class="sales-skeleton-shimmer aspect-square w-full sm:aspect-[4/3]" />
           <div class="space-y-2.5 p-4">
             <div class="sales-skeleton-shimmer h-4 w-2/3 rounded" />
             <div class="sales-skeleton-shimmer h-3 w-full rounded" />
@@ -81,7 +82,7 @@
       <div
         v-else
         :key="`grid-${activeTemplate}`"
-        class="grid grid-cols-1 gap-4 sm:grid-cols-2"
+        class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
       >
         <!-- RouterLink 保持 SPA 会话与单测契约，点击走方向性转场 -->
         <RouterLink
@@ -92,17 +93,17 @@
           :style="{ '--sales-stagger-idx': Math.min(idx, 5) }"
           @click="handleSpaceNavigate($event, space)"
         >
-          <!-- Cover Image -->
+          <!-- Cover Image (1:1 / 4:3 + contain 暖石衬底零裁切) -->
           <div
-            class="relative aspect-video overflow-hidden"
+            class="relative aspect-square overflow-hidden p-2 sm:aspect-[4/3]"
             style="background-color: var(--sales-photo-bg)"
           >
             <AppImage
               v-if="getCoverUrl(space)"
               :src="getCoverUrl(space)"
               :alt="space.name"
-              fit="cover"
-              class="size-full transition-transform duration-300 group-hover:scale-105"
+              fit="contain"
+              class="size-full transition-transform duration-300 group-hover:scale-[1.03]"
               rounded="none"
             />
             <div v-else class="flex size-full items-center justify-center">
@@ -163,6 +164,7 @@ import { routerKey } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
+import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import { API } from '@/utils/constants';
 import { normalizeSalesSpace } from '@/utils/sales-space';
 import { formatReadableLabel } from '@/utils/event-display';

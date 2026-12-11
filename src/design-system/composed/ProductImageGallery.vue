@@ -63,6 +63,7 @@
               :aria-label="t('gallery.openGalleryMode', '点击进入全屏画廊模式')"
               data-testid="gallery-slide-trigger"
               class="relative flex size-full cursor-zoom-in items-center justify-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--color-primary)"
+              :class="fit === 'contain' ? 'p-2' : ''"
               @click="openGallery(idx)"
               @keydown.enter.prevent="openGallery(idx)"
               @keydown.space.prevent="openGallery(idx)"
@@ -139,27 +140,27 @@
           </AppButton>
         </template>
 
-        <!-- 左下角：进入画廊模式显式操作胶囊（触屏常显、桌面端悬停/聚焦显现，触控热区 >=44px） -->
+        <!-- 左下角：进入画廊模式轻量操作钮（移动端紧凑纯图标圆钮减遮挡、桌面端显文案，触控热区 >=44px） -->
         <AppButton
           v-if="showExpandHint"
           variant="surface"
           size="sm"
           :aria-label="t('gallery.openGalleryMode', '点击进入全屏画廊模式')"
           data-testid="gallery-expand-btn"
-          class="product-gallery-expand-btn sales-spring-press absolute bottom-3 left-3 z-10 !min-h-11 !rounded-full !border-(--border-color)/75 !px-3.5 text-xs font-medium text-(--text-main) shadow-xs backdrop-blur-md transition-opacity duration-200"
+          class="product-gallery-expand-btn sales-spring-press absolute bottom-2.5 left-2.5 z-10 !size-11 !min-h-11 !min-w-11 !rounded-full !border-(--border-color)/75 !px-0 text-xs font-medium text-(--text-main) shadow-xs backdrop-blur-md transition-opacity duration-200 sm:!w-auto sm:!px-3.5"
           style="background-color: var(--sales-frosted-pill, var(--bg-card))"
           @click.stop="openGallery(activeIndex)"
         >
           <template #icon-left>
             <AppIcon name="arrows-pointing-out" class="size-3.5" />
           </template>
-          <span>{{ t('gallery.galleryModeBadge', '画廊') }}</span>
+          <span class="hidden sm:inline">{{ t('gallery.galleryModeBadge', '画廊') }}</span>
         </AppButton>
 
         <!-- 右下角：页码计数胶囊 -->
         <div
           v-if="showCounter"
-          class="pointer-events-none absolute right-3 bottom-3 z-10 rounded-full border border-(--border-color)/60 px-3 py-1 font-mono text-xs font-medium text-(--text-main) shadow-xs backdrop-blur-md"
+          class="pointer-events-none absolute right-2.5 bottom-2.5 z-10 rounded-full border border-(--border-color)/60 px-2.5 py-0.5 font-mono text-[11px] font-medium text-(--text-main) shadow-xs backdrop-blur-md"
           style="background-color: var(--sales-frosted-pill, var(--bg-card))"
           data-testid="gallery-counter"
         >
@@ -177,11 +178,12 @@
       </div>
     </div>
 
-    <!-- 缩略图导轨（多图时显示，自动居中跟随激活项，支持键盘与触控直达切换） -->
+    <!-- 缩略图导轨（多图时显示，预留充足内外边距防 scale/ring 被裁切，支持键盘与触控直达切换） -->
     <nav
       v-if="showThumbnails && normalizedImages.length > 1"
+      v-scroll-fade-x
       :aria-label="t('gallery.thumbnailsNav', '画廊缩略图导航')"
-      class="sales-scroll-fade-x sales-tab-scroll scrollbar-hide mt-3 flex items-center gap-2.5 overflow-x-auto overscroll-x-contain py-0.5"
+      class="sales-scroll-fade-x sales-tab-scroll scrollbar-hide mt-3 flex items-center gap-2.5 overflow-x-auto overscroll-x-contain px-1.5 py-1.5"
       :class="thumbnailContainerClass"
     >
       <AppButton
@@ -199,6 +201,7 @@
             ? 'scale-[1.03] !border-(--color-primary) opacity-100 ring-2 ring-(--color-primary)/25'
             : '!border-(--border-color) opacity-65 hover:opacity-100'
         "
+        style="background-color: var(--sales-photo-bg, var(--bg-muted))"
         @click="goToSlide(idx)"
       >
         <img
@@ -207,7 +210,7 @@
           :alt="item.alt"
           loading="lazy"
           decoding="async"
-          class="size-full object-cover"
+          class="size-full object-contain p-0.5"
           @error="markImageFailed(item.url)"
         />
         <span
@@ -242,6 +245,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useGallerySharedTransition } from '@/composables/useGallerySharedTransition';
+import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import Lightbox from '@/components/ui/Lightbox.vue';
@@ -284,7 +288,7 @@ const props = defineProps({
   },
   surfaceBgClass: {
     type: String,
-    default: 'bg-(--bg-muted)',
+    default: 'bg-(--sales-photo-bg,var(--bg-muted))',
   },
   thumbnailContainerClass: {
     type: String,

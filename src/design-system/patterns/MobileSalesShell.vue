@@ -32,11 +32,13 @@ const props = defineProps({
 
 const maxWidthClass = computed(() => {
   if (props.maxWidth === 'md') return 'max-w-lg';
-  if (props.maxWidth === 'lg') return 'max-w-3xl';
+  if (props.maxWidth === 'lg') return 'max-w-3xl lg:max-w-5xl xl:max-w-6xl';
   return 'max-w-screen-xl';
 });
 
-const horizontalPaddingClass = computed(() => (props.flush ? 'px-0' : 'px-4 sm:px-6'));
+const horizontalPaddingClass = computed(() =>
+  props.flush ? 'px-0' : 'px-3 min-[360px]:px-4 sm:px-6'
+);
 const topPaddingClass = computed(() => (props.flush || props.topFlush ? 'pt-0' : 'pt-4'));
 
 const bottomPaddingClass = computed(() => {

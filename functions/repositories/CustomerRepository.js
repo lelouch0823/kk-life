@@ -247,14 +247,14 @@ export class CustomerRepository {
         return hasChanges(result);
     }
     /**
-     * 检查是否有关联订单
+     * 检查是否有关联订单（含已归档订单，用于物理删除前防止触发 orders 外键约束崩溃）
      * @param id 客户 ID
      * @returns 是否有订单
      */
     async hasOrders(id) {
         const result = await this.db
             .prepare(`
-            SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND customer_id = ?
+            SELECT COUNT(*) as count FROM orders WHERE customer_id = ?
         `)
             .bind(id)
             .first();

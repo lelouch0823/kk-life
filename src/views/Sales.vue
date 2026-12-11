@@ -22,7 +22,7 @@
           style="background-color: var(--sales-frosted-nav)"
         >
           <div
-            class="mx-auto flex h-14 items-center justify-between px-4 sm:px-6"
+            class="mx-auto flex h-14 items-center justify-between px-3 min-[360px]:px-4 sm:px-6"
             :class="shellHeaderWidthClass"
           >
             <div class="flex min-w-0 items-center gap-2.5">
@@ -164,6 +164,7 @@ import { useNotifications } from '@/composables/useNotifications';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useSearchState } from '@/composables/useSearchState';
 import { onSalesSessionExpired } from '@/composables/useRequestAdapters';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
@@ -256,7 +257,7 @@ const isEditorialMobilePage = computed(
 );
 const shellMaxWidth = computed(() => (isSpaceDetailPage.value ? 'xl' : 'lg'));
 const shellHeaderWidthClass = computed(() =>
-  isSpaceDetailPage.value ? 'max-w-screen-xl' : 'max-w-3xl'
+  isSpaceDetailPage.value ? 'max-w-screen-xl' : 'max-w-3xl lg:max-w-5xl xl:max-w-6xl'
 );
 const { isScrolled: shellScrolled } = useSalesScrollChrome({
   stuckThreshold: 8,
@@ -333,6 +334,8 @@ const bottomNavItems = computed(() => [
   },
 ]);
 
+const createOrderIdem = createIdempotencyKeyTracker();
+
 const salesOrderStateMachine = useSalesOrderStateMachine({
   loadOrders: async (payload = {}) => {
     const {
@@ -345,13 +348,25 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
     return { ok: true, data: { orders: orders.value } };
   },
   createOrder: async (payload) => {
-    const result = await createSalesOrder(payload);
+    const explicitKey =
+      payload && typeof payload === 'object' && typeof payload.idempotencyKey === 'string'
+        ? payload.idempotencyKey
+        : undefined;
+    const orderPayload =
+      payload && typeof payload === 'object'
+        ? Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'idempotencyKey'))
+        : payload;
+    const idemKey = createOrderIdem.resolve(orderPayload, explicitKey);
+    const result = await createSalesOrder(orderPayload, undefined, idemKey);
     if (result === true) {
+      createOrderIdem.reset();
       return { ok: true, data: null };
     }
-    return result?.ok
-      ? { ok: true, data: result.data ?? null }
-      : { ok: false, error: result?.error || t('common.networkError') };
+    if (result?.ok) {
+      createOrderIdem.reset();
+      return { ok: true, data: result.data ?? null };
+    }
+    return { ok: false, error: result?.error || t('common.networkError') };
   },
   loadDetail: async ({ id } = {}) => {
     if (!id) return { ok: false, error: t('common.loadFailed') };

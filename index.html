@@ -6,9 +6,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <!-- 不禁用缩放：WCAG 1.4.4 要求允许文本放大 -->
     <title>kk-life | 订单管理系统</title>
-    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="icon" type="image/x-icon" sizes="any" href="/favicon.ico">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <link rel="mask-icon" href="/masked-icon.svg" color="#1c1917">
     <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#fafaf9">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="KK Order">
@@ -29,7 +32,7 @@
                 if (meta) {
                     meta.setAttribute(
                         'content',
-                        document.documentElement.classList.contains('dark') ? '#0c0a09' : '#3b82f6'
+                        document.documentElement.classList.contains('dark') ? '#0c0a09' : '#fafaf9'
                     );
                 }
             } catch (e) {

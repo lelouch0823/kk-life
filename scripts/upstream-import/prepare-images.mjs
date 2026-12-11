@@ -93,13 +93,33 @@ function main() {
   }
 
   fs.mkdirSync(outDir, { recursive: true });
+  const manifestPath = path.join(outDir, 'image-manifest.json');
+  const prevManifestEntries = fs.existsSync(manifestPath)
+    ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')).entries || {}
+    : {};
   const useUvPillow = hasCommand('uv');
 
   const manifestEntries = {};
-  if (useUvPillow && tasks.length > 0) {
+  const pendingTasks = [];
+  for (const t of tasks) {
+    const prev = prevManifestEntries[t.relPath];
+    if (
+      prev?.compressedPath &&
+      fs.existsSync(prev.compressedPath) &&
+      fs.statSync(prev.compressedPath).size > 0 &&
+      prev.sha256
+    ) {
+      manifestEntries[t.relPath] = prev;
+    } else {
+      pendingTasks.push(t);
+    }
+  }
+
+  if (useUvPillow && pendingTasks.length > 0) {
     const jobsPath = path.join(outDir, '_pillow_jobs.json');
-    const jobs = tasks.map((t, idx) => {
-      const safeName = `${String(idx + 1).padStart(4, '0')}_${path
+    const jobs = pendingTasks.map((t) => {
+      const relHash = crypto.createHash('sha1').update(t.relPath).digest('hex').slice(0, 10);
+      const safeName = `img_${relHash}_${path
         .basename(t.fileName, path.extname(t.fileName))
         .replace(/[^A-Za-z0-9_-]+/g, '_')
         .slice(0, 60)}.webp`;
@@ -201,10 +221,11 @@ with open(failed_path, 'w', encoding='utf-8') as f:
         sha256: sha256File(job.dest),
       };
     }
-  } else {
+  } else if (pendingTasks.length > 0) {
     // macOS 原生 sips 降级转码
-    tasks.forEach((t, idx) => {
-      const safeName = `${String(idx + 1).padStart(4, '0')}_${path
+    pendingTasks.forEach((t) => {
+      const relHash = crypto.createHash('sha1').update(t.relPath).digest('hex').slice(0, 10);
+      const safeName = `img_${relHash}_${path
         .basename(t.fileName, path.extname(t.fileName))
         .replace(/[^A-Za-z0-9_-]+/g, '_')
         .slice(0, 60)}.jpg`;
@@ -236,7 +257,6 @@ with open(failed_path, 'w', encoding='utf-8') as f:
   }
 
   const totalCompressed = Object.values(manifestEntries).reduce((s, item) => s + item.size, 0);
-  const manifestPath = path.join(outDir, 'image-manifest.json');
   fs.writeFileSync(
     manifestPath,
     JSON.stringify(

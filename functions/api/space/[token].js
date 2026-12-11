@@ -7,7 +7,14 @@
 
 import { success, error } from '../utils/response.js';
 import { MSG } from '../utils/messages.js';
-import { isAdminAuthenticated, generateScopedAccessToken } from '../utils/auth.js';
+import {
+  extractAdminAuthToken,
+  generateScopedAccessToken,
+  isAdminUserContext,
+  verifyAdminSessionState,
+  verifyJWT,
+} from '../utils/auth.js';
+import { evaluateActionPermission } from '../../lib/authz/index.js';
 import { verifySharePassword } from '../utils/id.js';
 import { getFileType } from '../utils/file-utils.js';
 import { parseJsonArray } from '../utils/json.js';
@@ -21,6 +28,29 @@ import {
 
 const PUBLIC_SHARE_FILE_TTL_SECONDS = 15 * 60;
 const PUBLIC_SHARE_CACHE_CONTROL = `public, max-age=${PUBLIC_SHARE_FILE_TTL_SECONDS}, stale-while-revalidate=0`;
+
+/**
+ * H-01 / H-03：仅当携带有效未吊销的管理端 JWT 且具备 OPA `spaces:read` 权限时，
+ * 才允许预览未公开空间及私有子空间（阻断 auditor 等无空间权限角色越权预览）。
+ */
+async function hasAdminSpaceReadAccess(request, env) {
+  try {
+    const token = extractAdminAuthToken(request);
+    if (!token) return false;
+    const user = await verifyJWT(token, env);
+    if (!isAdminUserContext(user)) return false;
+    const sessionState = await verifyAdminSessionState(user, env);
+    if (!sessionState.active) return false;
+    return Boolean(
+      await evaluateActionPermission({
+        user: sessionState.user || user,
+        permission: 'spaces:read',
+      })
+    );
+  } catch {
+    return false;
+  }
+}
 
 async function buildSignedFileUrl(env, fileRef, shareType, shareToken) {
   if (!env?.JWT_SECRET) {
@@ -303,9 +333,9 @@ export async function onRequestGet(context) {
       return error(MSG.SPACE.NOT_FOUND, 404);
     }
 
-    // 检查是否公开 (管理员可预览未公开空间)
-    const isAdmin = await isAdminAuthenticated(request, env);
-    if (!space.is_public && !isAdmin) {
+    // 检查是否公开 (仅具备 spaces:read 权限的活跃后台账号可预览未公开空间)
+    const canPreviewPrivateSpace = await hasAdminSpaceReadAccess(request, env);
+    if (!space.is_public && !canPreviewPrivateSpace) {
       return error(MSG.SPACE.PRIVATE, 403);
     }
 
@@ -321,11 +351,11 @@ export async function onRequestGet(context) {
 
     // 获取空间数据
     const fileUrlBuilder =
-      !isAdmin || space.is_public
+      !canPreviewPrivateSpace || space.is_public
         ? (fileRef) => buildSignedFileUrl(env, fileRef, 'space', space.share_token)
         : getFileUrl;
     const data = await getSpaceData(space, env, {
-      includePrivateSubspaces: isAdmin && !space.is_public,
+      includePrivateSubspaces: canPreviewPrivateSpace && !space.is_public,
       fileUrlBuilder,
     });
     // GET 请求增加访问记录
@@ -408,8 +438,8 @@ export async function onRequestPost(context) {
       return error(MSG.SPACE.NOT_FOUND, 404);
     }
 
-    const isAdmin = await isAdminAuthenticated(request, env);
-    if (!space.is_public && !isAdmin) {
+    const canPreviewPrivateSpace = await hasAdminSpaceReadAccess(request, env);
+    if (!space.is_public && !canPreviewPrivateSpace) {
       return error(MSG.SPACE.PRIVATE, 403);
     }
 
@@ -437,7 +467,7 @@ export async function onRequestPost(context) {
     // 密码正确，返回完整空间数据
     await clearPublicPasswordFailures(env, request, throttleIdentifier);
     const data = await getSpaceData(space, env, {
-      includePrivateSubspaces: isAdmin && !space.is_public,
+      includePrivateSubspaces: canPreviewPrivateSpace && !space.is_public,
       fileUrlBuilder: (fileRef) => buildSignedFileUrl(env, fileRef, 'space', space.share_token),
     });
     data.viewCount = (Number(space.view_count) || 0) + 1;

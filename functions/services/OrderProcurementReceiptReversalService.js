@@ -118,10 +118,18 @@ export class OrderProcurementReceiptReversalService {
     const ownsReservation = resolveReservationOwnership(reservation);
 
     if (reservation?.existing) {
-      return replayReservedCommand(reservation, requestFingerprint, {
+      const replay = replayReservedCommand(reservation, requestFingerprint, {
         mismatchMessage: '同一个幂等键不能提交不同的冲销请求',
         inFlightMessage: '当前幂等键对应的冲销命令仍在处理中',
       });
+      if (replay && typeof replay === 'object') {
+        Object.defineProperty(replay, 'replayed', {
+          value: true,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      return replay;
     }
 
     const commandRecord = reservation.record;

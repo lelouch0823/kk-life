@@ -204,6 +204,13 @@ app.put(
       throw new BadRequestError(MSG.COMMON.NO_UPDATE_FIELDS);
     }
 
+    // H-03：改密、改角色或变更直接权限时原子递增 token_version，使该用户所有已签发旧 JWT 即时作废
+    const shouldRevokeSessions =
+      Boolean(data.password) || data.role !== undefined || data.permissions !== undefined;
+    if (shouldRevokeSessions) {
+      updates.push('token_version = COALESCE(token_version, 1) + 1');
+    }
+
     updates.push('updated_at = ?');
     values.push(Date.now());
     values.push(id);
@@ -232,6 +239,7 @@ app.put(
         role: data.role,
         permissions: data.permissions,
         passwordChanged: Boolean(data.password),
+        sessionRevoked: shouldRevokeSessions,
       },
     });
 

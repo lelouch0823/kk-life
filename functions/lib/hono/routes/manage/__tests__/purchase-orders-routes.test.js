@@ -2055,9 +2055,72 @@ describe('manage purchase-orders routes', () => {
         idempotencyKey: 'receipt-key-1',
       }
     );
-    expect(mocks.scheduleAuditEvent).not.toHaveBeenCalled();
+    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        domain: 'purchase-orders',
+        action: 'purchase_order.receipt.create',
+        targetId: 'po-1',
+      })
+    );
     expect(mocks.scheduleCacheInvalidation).not.toHaveBeenCalled();
     expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips duplicate audit and outbox publish on idempotent replay for receipts, reversal, and shortage closure (H-15)', async () => {
+    const app = createApp();
+    const db = createDb();
+
+    const replayedReceipt = { purchase_order_id: 'po-1', receipts: [] };
+    Object.defineProperty(replayedReceipt, 'replayed', { value: true, enumerable: false });
+    mocks.domainRecordReceipts.mockResolvedValueOnce(replayedReceipt);
+
+    const r1 = await app.request(
+      'http://localhost/api/manage/purchase-orders/po-1/receipts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'replay-1' },
+        body: JSON.stringify({ items: [{ purchase_order_item_id: 'poi-1', received_qty: 2 }] }),
+      },
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+    expect(r1.status).toBe(201);
+
+    const replayedReversal = { purchase_order_id: 'po-1', reversal_id: 'rev-1', reversal_qty: 2 };
+    Object.defineProperty(replayedReversal, 'replayed', { value: true, enumerable: false });
+    mocks.reversalReverseReceipt.mockResolvedValueOnce(replayedReversal);
+
+    const r2 = await app.request(
+      'http://localhost/api/manage/purchase-orders/po-1/receipts/receipt-1/reversal',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'replay-2' },
+        body: JSON.stringify({ reason: 'dup' }),
+      },
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+    expect(r2.status).toBe(201);
+
+    const replayedShortage = { purchase_order_id: 'po-1', closed_count: 1, items: [] };
+    Object.defineProperty(replayedShortage, 'replayed', { value: true, enumerable: false });
+    mocks.shortageCloseShortages.mockResolvedValueOnce(replayedShortage);
+
+    const r3 = await app.request(
+      'http://localhost/api/manage/purchase-orders/po-1/shortage-closures',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'replay-3' },
+        body: JSON.stringify({ items: [{ purchase_order_item_id: 'poi-1', close_qty: 1 }] }),
+      },
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+    expect(r3.status).toBe(201);
+
+    expect(mocks.scheduleAuditEvent).not.toHaveBeenCalled();
+    expect(mocks.publish).not.toHaveBeenCalled();
   });
 
   it('derives an idempotency key when the header is absent', async () => {

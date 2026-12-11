@@ -1,10 +1,29 @@
 import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { defineComponent } from 'vue';
+import { computed, defineComponent, ref } from 'vue';
 import ProductBasicInfoSection from '../ProductBasicInfoSection.vue';
+
+const mockLoadTree = vi.fn();
 
 vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({ t: (_k, fallback) => fallback || '' }),
+}));
+
+vi.mock('@/composables/useCategories', () => ({
+  useCategories: () => ({
+    tree: ref([
+      {
+        id: 'cat_tableware',
+        name: '餐桌器皿',
+        children: [{ id: 'cat_tw_flat_plates', name: '平盘与甜品盘' }],
+      },
+    ]),
+    categoryOptions: computed(() => [
+      { value: 'cat_tableware', name: '餐桌器皿', label: '餐桌器皿', level: 0 },
+      { value: 'cat_tw_flat_plates', name: '平盘与甜品盘', label: '  平盘与甜品盘', level: 1 },
+    ]),
+    loadTree: mockLoadTree,
+  }),
 }));
 
 const AppInputStub = defineComponent({
@@ -14,11 +33,12 @@ const AppInputStub = defineComponent({
     size: { type: String, default: undefined },
   },
   emits: ['update:modelValue'],
-  template: `<input :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />`,
+  template: `<input v-bind="$attrs" :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />`,
 });
 
 const SelectStub = defineComponent({
   name: 'Select',
+  inheritAttrs: false,
   props: {
     modelValue: { type: [String, Number], default: '' },
     options: { type: Array, default: () => [] },
@@ -26,7 +46,7 @@ const SelectStub = defineComponent({
   emits: ['update:modelValue'],
   template: `
     <select
-      data-testid="currency-select"
+      v-bind="$attrs"
       :value="modelValue"
       @change="$emit('update:modelValue', $event.target.value)"
     >
@@ -38,13 +58,13 @@ const SelectStub = defineComponent({
 });
 
 describe('ProductBasicInfoSection contract', () => {
-  it('updates shared reactive form via AppInput v-model', async () => {
+  it('updates shared reactive form via AppInput v-model and hierarchical category Select', async () => {
     const form = {
       name: '',
       description: '',
       brand: '',
       series: '',
-      category: '',
+      category: '餐具/周边',
       currency: 'CNY',
       spu: '',
       slug: '',
@@ -63,14 +83,20 @@ describe('ProductBasicInfoSection contract', () => {
       },
     });
 
-    const inputs = wrapper.findAllComponents(AppInputStub);
-    await inputs[0].vm.$emit('update:modelValue', 'Test Product');
-    await inputs[2].vm.$emit('update:modelValue', 'Brand-X');
-    await inputs[5].vm.$emit('update:modelValue', 'SPU-001');
+    await wrapper.get('[data-testid="product-form-name"]').setValue('Test Product');
+    await wrapper.get('[data-testid="product-form-brand"]').setValue('Brand-X');
+    await wrapper.get('[data-testid="product-form-spu"]').setValue('SPU-001');
+
+    // 兼容历史自由文本分类并可切换至二级细类
+    const categorySelect = wrapper.get('[data-testid="product-form-category"]');
+    expect(categorySelect.text()).toContain('餐具/周边');
+    expect(categorySelect.text()).toContain('平盘与甜品盘');
+    await categorySelect.setValue('平盘与甜品盘');
 
     expect(form.name).toBe('Test Product');
     expect(form.brand).toBe('Brand-X');
     expect(form.spu).toBe('SPU-001');
+    expect(form.category).toBe('平盘与甜品盘');
   });
 
   it('updates currency through native select binding', async () => {

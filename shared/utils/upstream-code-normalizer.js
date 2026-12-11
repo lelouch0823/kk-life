@@ -5,8 +5,26 @@
 
 const KINTSUGI_SUPPLIER_KEYWORDS = ['杭州半未'];
 const KINTSUGI_CODE_SUFFIX_RE = /(?:^|[-_!！])JS(?:\d+|-\d+)?$/i;
+const KINTSUGI_NAME_PREFIX_RE = /^金缮作品/u;
 const LEGACY_P21_CODE_RE = /^P21\d{8,}/i;
 const EMBEDDED_FACTORY_CODE_IN_NAME_RE = /([A-Z]{3,}[A-Z0-9]{2,})\s*[-－]\s*AST\d+/i;
+/**
+ * 上游 ERP 内部系统款号模式（伯俊系统自动生成，不是品牌原厂编码）：
+ * 如 AST20000188、LS23113、0P5MU2040、OP5NU5520、OQ6NU2620、BQ0ADVM005U
+ */
+export const INTERNAL_SYSTEM_CODE_RE =
+  /^(?:AST\d{5,}|LS\d{4,}|(?:0P|OP|OQ)\d[A-Z0-9]{5,}|BQ0[A-Z0-9]+)$/i;
+
+/**
+ * 判断编码是否属于上游 ERP 内部系统款号（而非原厂编码）
+ *
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+export function isInternalSystemCode(raw) {
+  const normalized = cleanRawCodeText(raw).normalize('NFKC').trim().toUpperCase();
+  return Boolean(normalized) && INTERNAL_SYSTEM_CODE_RE.test(normalized);
+}
 
 /**
  * 经实测上游导出表（伯俊 ERP）验证的人工批次/供应商绕重后缀：
@@ -43,7 +61,7 @@ export function normalizeLookupToken(raw) {
 export function cleanRawCodeText(raw) {
   if (raw === null || raw === undefined) return '';
   return String(raw)
-    .replace(/[\u0000-\u001F\u007F]+/g, '')
+    .replace(/\p{Cc}+/gu, '')
     .trim();
 }
 
@@ -55,7 +73,7 @@ export function cleanRawCodeText(raw) {
  */
 export function isStandaloneKintsugiRow(row = {}) {
   const supplierName = String(row.supplierName ?? '').trim();
-  const supplierCode = cleanRawCodeText(row.supplierCode).normalize('NFKC');
+  const supplierCode = cleanRawCodeText(row.supplierCode).normalize('NFKC').replace(/[-－]+$/u, '');
   const productName = String(row.productName ?? '').trim();
 
   if (KINTSUGI_SUPPLIER_KEYWORDS.some((kw) => supplierName.includes(kw))) {
@@ -64,7 +82,8 @@ export function isStandaloneKintsugiRow(row = {}) {
   if (KINTSUGI_CODE_SUFFIX_RE.test(supplierCode)) {
     return true;
   }
-  if (productName.includes('金缮')) {
+  // CAT-BUG-01：仅品名以「金缮作品」开头才判为金缮修复孤品，严禁因品名中间含「金缮」（如 Sacai 金缮拼贴纹大盘、装饰勺金缮款）误判
+  if (KINTSUGI_NAME_PREFIX_RE.test(productName)) {
     return true;
   }
   return false;
@@ -84,6 +103,7 @@ export function isStandaloneKintsugiRow(row = {}) {
  *   isStandaloneKintsugi: boolean,
  *   extractedFromName: boolean,
  *   strippedDirtySuffix: boolean,
+ *   missingFactoryCode: boolean,
  *   needsManualReview: boolean,
  *   reviewReason: string | null
  * }}
@@ -95,20 +115,23 @@ export function extractCanonicalProductKey(row = {}) {
   const normalizedSupplierCode = rawSupplierCode.normalize('NFKC').trim().toUpperCase();
   const normalizedSystemCode = rawSystemCode.normalize('NFKC').trim().toUpperCase();
 
-  // 规则 1：金缮孤品硬隔离，保留其完整款号独立建档
+  // 规则 1：金缮孤品硬隔离，保留其完整款号独立建档（仅清理末尾孤立短横线）
   if (isStandaloneKintsugiRow(row)) {
-    const kintsugiSpu = normalizedSupplierCode || normalizedSystemCode;
+    const rawKintsugiSpu = normalizedSupplierCode || normalizedSystemCode;
+    const kintsugiSpu = rawKintsugiSpu.replace(/[-－]+$/u, '').trim() || rawKintsugiSpu;
     return {
       canonicalSpu: kintsugiSpu,
       isStandaloneKintsugi: true,
       extractedFromName: false,
-      strippedDirtySuffix: false,
+      strippedDirtySuffix: kintsugiSpu !== rawKintsugiSpu,
+      missingFactoryCode: !kintsugiSpu,
       needsManualReview: !kintsugiSpu,
       reviewReason: kintsugiSpu ? null : 'missing_kintsugi_code',
     };
   }
 
-  // 规则 2：早期 P2109... 临时供应商款号，尝试从品名（如 碗碟ASPCHO5-AST20000065）反提原厂款号
+  // 规则 2：早期 P2109... 临时供应商款号，尝试从品名（如 碗碟ASPCHO5-AST20000065）反提原厂款号；
+  // 若品名无原厂款号则标记 missingFactoryCode=true，后续导入流水线永久剔除不入库
   if (LEGACY_P21_CODE_RE.test(normalizedSupplierCode)) {
     const match = productName.normalize('NFKC').toUpperCase().match(EMBEDDED_FACTORY_CODE_IN_NAME_RE);
     if (match && match[1]) {
@@ -117,6 +140,7 @@ export function extractCanonicalProductKey(row = {}) {
         isStandaloneKintsugi: false,
         extractedFromName: true,
         strippedDirtySuffix: false,
+        missingFactoryCode: false,
         needsManualReview: false,
         reviewReason: null,
       };
@@ -127,32 +151,58 @@ export function extractCanonicalProductKey(row = {}) {
       isStandaloneKintsugi: false,
       extractedFromName: false,
       strippedDirtySuffix: false,
+      missingFactoryCode: true,
       needsManualReview: true,
       reviewReason: 'legacy_p21_code_without_embedded_spu',
     };
   }
 
-  // 规则 3：剥离上游人工追加的年份/供应商脏后缀
-  const baseSource = rawSupplierCode.trim().toUpperCase() || normalizedSystemCode;
-  if (!baseSource) {
+  // 规则 3：缺失供应商原厂款号，或供应商款号列被误填为上游内部系统款号（如 LS23113），
+  // 一律标记 missingFactoryCode=true，永久剔除不再入库
+  if (!normalizedSupplierCode) {
     return {
-      canonicalSpu: '',
+      canonicalSpu: normalizedSystemCode,
       isStandaloneKintsugi: false,
       extractedFromName: false,
       strippedDirtySuffix: false,
+      missingFactoryCode: true,
       needsManualReview: true,
-      reviewReason: 'empty_codes',
+      reviewReason: normalizedSystemCode ? 'missing_supplier_factory_code' : 'empty_codes',
     };
   }
 
-  const stripped = baseSource.replace(UPSTREAM_DIRTY_SUFFIX_RE, '').trim();
-  const canonicalSpu = (stripped || baseSource).normalize('NFKC').toUpperCase();
+  // 规则 4：剥离上游人工追加的年份/供应商脏后缀与末尾孤立短横线（CAT-BUG-02，如 TSSSRN160- / PLTALX3-）
+  const baseSource = rawSupplierCode.normalize('NFKC').trim().toUpperCase();
+  const trimmedSource = baseSource.replace(/[-－]+$/u, '').trim();
+  const stripped = trimmedSource
+    .replace(UPSTREAM_DIRTY_SUFFIX_RE, '')
+    .replace(/[-－]+$/u, '')
+    .trim();
+  const canonicalSpu = (stripped || trimmedSource || baseSource).normalize('NFKC').toUpperCase();
+
+  if (
+    INTERNAL_SYSTEM_CODE_RE.test(canonicalSpu) ||
+    (normalizedSystemCode &&
+      canonicalSpu === normalizedSystemCode &&
+      INTERNAL_SYSTEM_CODE_RE.test(normalizedSupplierCode))
+  ) {
+    return {
+      canonicalSpu,
+      isStandaloneKintsugi: false,
+      extractedFromName: false,
+      strippedDirtySuffix: canonicalSpu !== baseSource.normalize('NFKC').toUpperCase(),
+      missingFactoryCode: true,
+      needsManualReview: true,
+      reviewReason: 'supplier_code_is_internal_system_code',
+    };
+  }
 
   return {
     canonicalSpu,
     isStandaloneKintsugi: false,
     extractedFromName: false,
     strippedDirtySuffix: canonicalSpu !== baseSource.normalize('NFKC').toUpperCase(),
+    missingFactoryCode: false,
     needsManualReview: false,
     reviewReason: null,
   };
@@ -174,13 +224,21 @@ export function cleanProductDisplayName(rawName, canonicalSpu = '') {
 
   let cleaned = original
     // 剥离 ！ 或 ! 后面紧跟的英文款号尾巴（如 ！ENCDPH0-25 / !AST20000207）
-    .replace(/\s*[！!]\s*[A-Za-z0-9][A-Za-z0-9\-_!！]*$/u, '')
+    .replace(/\s*[！!]\s*[A-Za-z0-9][A-Za-z0-9\-_!！.]*$/u, '')
     // 剥离末尾 -AST20000065 / -LS24347 等上游内部单号尾巴
     .replace(/\s*[-－]\s*(?:AST|LS|OQ|OP|0P)\d[A-Za-z0-9]*$/iu, '')
+    // CAT-BUG-03：剥离末尾 -ADV20240501 等批次码尾巴
+    .replace(/\s*[-－]\s*ADV\d{6,10}$/iu, '')
+    // CAT-BUG-03：剥离香水容量+试用装+款号拼接尾巴，保留「（试用装）」语义供下游试用装识别与展示
+    .replace(/\s*[-－]\s*\d+(?:\.\d+)?\s*(?:ml|ML)?\s*(试用装)\s*[-－]\s*[A-Z]{3,}[A-Z0-9.]*$/iu, '（$1）')
+    // CAT-BUG-03：剥离末尾重复的香水容量+SPU 脏尾巴（如 -150-EDCGCH150 / -1.5-ECHMNT1.5）
+    .replace(/\s*[-－]\s*\d+(?:\.\d+)?\s*(?:ml|ML)?\s*[-－]\s*[A-Z]{3,}[A-Z0-9.]*$/iu, '')
     .trim();
 
   if (canonicalSpu) {
     const escaped = canonicalSpu.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // 剥离末尾直接以 -<canonicalSpu> 结尾的冗余款号尾巴
+    cleaned = cleaned.replace(new RegExp(`\\s*[-－]\\s*${escaped}$`, 'iu'), '').trim();
     // 若仅剩 "碗碟ASPCHO5" 这类前缀品名拼原厂款号，剥离末尾原厂款号保留中文主体
     const prefixConcatRe = new RegExp(`^([\\u4e00-\\u9fff][^A-Za-z0-9]*)${escaped}$`, 'iu');
     const m = cleaned.match(prefixConcatRe);
@@ -203,6 +261,8 @@ export function hasDirtyNameArtifacts(rawName) {
   if (!s) return true;
   if (/[！!][A-Za-z0-9]/.test(s)) return true;
   if (/(?:AST|LS)\d{4,}/i.test(s)) return true;
+  if (/[-－]ADV\d{6,10}$/i.test(s)) return true;
+  if (/[-－]\d+(?:\.\d+)?\s*(?:ml|ML)?(?:试用装)?\s*[-－][A-Z]{3,}[A-Z0-9.]*$/i.test(s)) return true;
   if (/[\u4e00-\u9fff][A-Z]{3,}[A-Z0-9]{2,}/u.test(s)) return true;
   return false;
 }

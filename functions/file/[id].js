@@ -12,6 +12,7 @@ import {
   extractAdminAuthToken,
   extractRequestToken,
   isAdminUserContext,
+  verifyAdminSessionState,
   verifyJWT,
   verifyScopedAccessToken,
 } from '../api/utils/auth.js';
@@ -185,7 +186,12 @@ async function resolveAdminFileAccess(request, env) {
     if (!token) return null;
     const user = await verifyJWT(token, env);
     if (!isAdminUserContext(user)) return null;
-    const allowed = await evaluateActionPermission({ user, permission: 'files:read' });
+    const sessionState = await verifyAdminSessionState(user, env);
+    if (!sessionState.active) return null;
+    const allowed = await evaluateActionPermission({
+      user: sessionState.user || user,
+      permission: 'files:read',
+    });
     if (!allowed) {
       return { error: new Response('Forbidden', { status: 403 }) };
     }

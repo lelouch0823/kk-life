@@ -4,10 +4,17 @@
 # ⚠️ 此文件不应提交到 Git！请确保 .gitignore 包含 .dev.vars*
 # =============================================================================
 
-# 管理员认证
+# 管理员认证与口令 Pepper
 BASIC_USER="admin"
 BASIC_PASS="your-local-password"
 JWT_SECRET="your-local-jwt-secret-change-me"
+PASSWORD_PEPPER="your-local-password-pepper-change-me"
+
+# 定时任务鉴权密钥 (Authorization: Bearer <CRON_SECRET>)
+CRON_SECRET="your-local-cron-secret-change-me"
+
+# 允许的跨域来源（多个用英文逗号分隔，开发环境留空默认放行）
+CORS_ORIGINS=""
 
 # Telegram 存储配置 (如使用)
 TG_Bot_Token=""

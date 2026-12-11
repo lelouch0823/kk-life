@@ -34,6 +34,7 @@ export default {
     descLabel: '描述',
     publicLabel: '公开分享',
     passwordLabel: '访问密码',
+    keepExistingPassword: '已设置访问密码，留空保持不变',
     savePublic: '保存并公开',
     private: '私有',
     public: '已公开',

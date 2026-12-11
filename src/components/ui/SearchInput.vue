@@ -66,7 +66,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'search', 'clear']);
 
 const sizeClass = computed(() =>
-  props.size === 'sm' ? 'h-9 pl-9 text-sm' : 'h-10 pl-9 text-sm'
+  props.size === 'sm' ? 'h-9 pl-9 text-base sm:text-sm' : 'h-10 pl-9 text-base sm:text-sm'
 );
 
 let debounceTimer = null;

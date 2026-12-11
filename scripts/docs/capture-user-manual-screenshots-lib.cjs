@@ -100,7 +100,7 @@ function createCaptureUserManualScreenshotsRunner(options = {}) {
   const screenshotDir =
     options.screenshotDir || pathModule.resolve(process.cwd(), 'docs/assets/user-manual');
   const adminUser = env.ADMIN_USER || 'admin';
-  const adminPass = env.ADMIN_PASS || '123';
+  const adminPass = env.ADMIN_PASS || '123456';
   const salesPassword = env.SALES_PASS || '123456';
   const resolveFixtures =
     options.resolveDocFixturesImpl ||

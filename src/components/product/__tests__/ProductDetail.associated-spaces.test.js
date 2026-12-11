@@ -394,4 +394,48 @@ describe('ProductDetail associated spaces', () => {
       })
     );
   });
+
+  it('renders dynamic specifications entries even when active variants exist', async () => {
+    mocks.loadProductSpaces.mockReset();
+    mocks.loadProductSpaces.mockResolvedValueOnce([]);
+
+    const wrapper = mount(ProductDetail, {
+      props: {
+        product: {
+          id: 'prod-adv-1',
+          name: '阿德莱德 小号汤盘',
+          category: '深盘与汤盘',
+          currency: 'CNY',
+          specifications: {
+            尺寸: '16 × 16 × 4.5 cm',
+            材质工艺: '巴黎手工黑陶 · 经典乳白釉',
+          },
+          variants: [
+            {
+              id: 'var-1',
+              sku: 'ASCADL1',
+              price: 980,
+              status: 'active',
+              available_quantity: 3,
+            },
+          ],
+        },
+      },
+      global: {
+        stubs: {
+          AppImage: { template: '<img />' },
+          StatusBadge: { template: '<span><slot /></span>' },
+          AppTable: { template: '<table />' },
+          AppIcon: { template: '<i />' },
+          PriceRuleManager: { template: '<div />' },
+          RouterLink: { template: '<a><slot /></a>' },
+        },
+      },
+    });
+
+    await flushPromises();
+    expect(wrapper.text()).toContain('16 × 16 × 4.5 cm');
+    expect(wrapper.text()).toContain('巴黎手工黑陶 · 经典乳白釉');
+    expect(wrapper.text()).toContain('深盘与汤盘');
+  });
 });

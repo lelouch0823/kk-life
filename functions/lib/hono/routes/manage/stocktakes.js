@@ -11,14 +11,61 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { StocktakeRepository } from '../../../../repositories/StocktakeRepository.js';
 import { InventoryService } from '../../../../services/InventoryService.js';
+import { scheduleProductCacheInvalidation } from '../../../../services/_shared/cache-invalidation.js';
 import { NotFoundError, BadRequestError } from '../../errors.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { parsePagination, requireEntity } from '../../_shared/route-helpers.js';
+import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
+import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import {
   CreateStocktakeSchema,
   UpdateStocktakeSchema,
   UpdateItemsSchema,
 } from '../../schemas/stocktake.js';
+
+export const auditRouteDeclarations = declareAuditRoutes([
+  {
+    method: 'POST',
+    path: '/',
+    domain: 'inventory',
+    action: 'stocktake.create',
+    severity: 'normal',
+    targetType: 'stocktake',
+  },
+  {
+    method: 'PATCH',
+    path: '/:id',
+    domain: 'inventory',
+    action: 'stocktake.update',
+    severity: 'normal',
+    targetType: 'stocktake',
+  },
+  {
+    method: 'POST',
+    path: '/:id/items',
+    domain: 'inventory',
+    action: 'stocktake.items.update',
+    severity: 'normal',
+    targetType: 'stocktake',
+  },
+  {
+    method: 'POST',
+    path: '/:id/adjust',
+    domain: 'inventory',
+    action: 'stocktake.adjust',
+    severity: 'high',
+    targetType: 'stocktake',
+    highRisk: true,
+  },
+  {
+    method: 'POST',
+    path: '/:id/cancel',
+    domain: 'inventory',
+    action: 'stocktake.cancel',
+    severity: 'normal',
+    targetType: 'stocktake',
+  },
+]);
 
 const app = new Hono();
 app.use('*', requirePermission('products:manage'));
@@ -49,7 +96,7 @@ app.get('/', async (c) => {
 // ─── 创建盘点单 ───────────────────────────────────────────
 
 /**
- * POST / - 创建盘点单（自动从当前库存填充明细）
+ * POST / - 创建盘点单（自动从当前库存填充明细，支持范围筛选与安全分块）
  */
 app.post('/', zValidator('json', CreateStocktakeSchema), async (c) => {
   const { env } = c;
@@ -58,7 +105,25 @@ app.post('/', zValidator('json', CreateStocktakeSchema), async (c) => {
   const repo = new StocktakeRepository(env.DB);
   const stocktake = await repo.create({
     notes: body.notes,
+    category: body.category,
+    productIds: body.productIds,
+    variantIds: body.variantIds,
     createdBy: c.get('user')?.id || c.get('user')?.sub || null,
+  });
+
+  scheduleAuditEvent(c, {
+    domain: 'inventory',
+    action: 'stocktake.create',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'stocktake',
+    targetId: stocktake.id,
+    target_label: stocktake.id,
+    summary: `Created stocktake ${stocktake.id} (${stocktake.itemCount} items)`,
+    after: {
+      itemCount: stocktake.itemCount,
+      category: body.category || null,
+    },
   });
 
   return c.json({ success: true, data: stocktake }, 201);
@@ -95,6 +160,17 @@ app.patch('/:id', zValidator('json', UpdateStocktakeSchema), async (c) => {
   const updated = await repo.update(id, { notes: body.notes });
   if (!updated) throw new BadRequestError('更新失败');
 
+  scheduleAuditEvent(c, {
+    domain: 'inventory',
+    action: 'stocktake.update',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'stocktake',
+    targetId: id,
+    target_label: id,
+    summary: `Updated stocktake ${id}`,
+  });
+
   return c.json({ success: true });
 });
 
@@ -112,6 +188,18 @@ app.post('/:id/items', zValidator('json', UpdateItemsSchema), async (c) => {
   await requireEntity(repo.findById(id), () => new NotFoundError('盘点单不存在'));
 
   const count = await repo.updateItems(id, body.items);
+
+  scheduleAuditEvent(c, {
+    domain: 'inventory',
+    action: 'stocktake.items.update',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'stocktake',
+    targetId: id,
+    target_label: id,
+    summary: `Updated ${count} items on stocktake ${id}`,
+    after: { updatedCount: count },
+  });
 
   return c.json({ success: true, data: { updatedCount: count } });
 });
@@ -134,6 +222,32 @@ app.post('/:id/adjust', async (c) => {
     adjustedBy: c.get('user')?.id || c.get('user')?.sub || null,
   });
 
+  if (result.adjustedCount > 0) {
+    try {
+      const affectedProductIds = await repo.findAffectedProductIds(id);
+      if (affectedProductIds.length > 0) {
+        await scheduleProductCacheInvalidation(c, {
+          eventType: 'product_updated',
+          productIds: affectedProductIds,
+        });
+      }
+    } catch (cacheError) {
+      console.error('[stocktakes/adjust] Failed to publish product cache invalidation:', cacheError);
+    }
+  }
+
+  scheduleAuditEvent(c, {
+    domain: 'inventory',
+    action: 'stocktake.adjust',
+    result: 'success',
+    severity: 'high',
+    targetType: 'stocktake',
+    targetId: id,
+    target_label: id,
+    summary: `Adjusted inventory for stocktake ${id} (${result.adjustedCount} items, delta ${result.totalDelta})`,
+    after: result,
+  });
+
   return c.json({ success: true, data: result });
 });
 
@@ -150,6 +264,17 @@ app.post('/:id/cancel', async (c) => {
   await requireEntity(repo.findById(id), () => new NotFoundError('盘点单不存在'));
 
   await repo.cancel(id);
+
+  scheduleAuditEvent(c, {
+    domain: 'inventory',
+    action: 'stocktake.cancel',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'stocktake',
+    targetId: id,
+    target_label: id,
+    summary: `Cancelled stocktake ${id}`,
+  });
 
   return c.json({ success: true });
 });

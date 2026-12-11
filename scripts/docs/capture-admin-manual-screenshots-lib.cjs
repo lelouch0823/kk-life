@@ -52,7 +52,7 @@ function createCaptureAdminManualScreenshotsRunner(options = {}) {
   const screenshotDir =
     options.screenshotDir || pathModule.resolve(process.cwd(), 'docs/assets/admin-manual');
   const username = env.ADMIN_USER || 'admin';
-  const password = env.ADMIN_PASS || '123';
+  const password = env.ADMIN_PASS || '123456';
   const routeList = options.routes || routes;
 
   async function main() {

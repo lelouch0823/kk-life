@@ -274,6 +274,40 @@
               <AppInput v-model="form.credentials.password" type="password" size="sm" />
             </div>
           </div>
+          <div v-if="form.authType === 'oauth2'" class="space-y-3">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="mb-1 block text-xs font-medium text-(--text-muted)">Client ID</label>
+                <AppInput
+                  v-model="form.credentials.clientId"
+                  type="text"
+                  :placeholder="t('erpSync.form.clientIdPlaceholder')"
+                  size="sm"
+                />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium text-(--text-muted)">Client Secret</label>
+                <AppInput
+                  v-model="form.credentials.clientSecret"
+                  type="password"
+                  :placeholder="t('erpSync.form.clientSecretPlaceholder')"
+                  size="sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium text-(--text-muted)">Token URL</label>
+              <AppInput
+                v-model="form.credentials.tokenUrl"
+                type="url"
+                :placeholder="t('erpSync.form.tokenUrlPlaceholder')"
+                size="sm"
+              />
+            </div>
+          </div>
+          <p v-if="editingConnection" class="text-xs text-(--text-muted)">
+            {{ t('erpSync.form.keepCredentialsHint') }}
+          </p>
           <div>
             <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
               t('erpSync.syncDirection')
@@ -349,12 +383,31 @@ const showDeleteConfirm = ref(false);
 const deleting = ref(false);
 const deleteTargetId = ref(null);
 
+function createEmptyCredentials() {
+  return {
+    apiKey: '',
+    username: '',
+    password: '',
+    clientId: '',
+    clientSecret: '',
+    tokenUrl: '',
+  };
+}
+
+function cloneConfig(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    return {};
+  }
+  return JSON.parse(JSON.stringify(config));
+}
+
 const form = ref({
   name: '',
   adapterType: 'generic',
   baseUrl: '',
   authType: 'api_key',
-  credentials: { apiKey: '', username: '', password: '' },
+  credentials: createEmptyCredentials(),
+  config: {},
   syncDirection: 'bidirectional',
 });
 
@@ -384,7 +437,8 @@ function resetForm() {
     adapterType: 'generic',
     baseUrl: '',
     authType: 'api_key',
-    credentials: { apiKey: '', username: '', password: '' },
+    credentials: createEmptyCredentials(),
+    config: {},
     syncDirection: 'bidirectional',
   };
   editingConnection.value = null;
@@ -398,14 +452,14 @@ function openCreateModal() {
 function openEditModal(conn) {
   editingConnection.value = conn;
   form.value = {
-    name: conn.name,
-    adapterType: conn.adapterType,
-    baseUrl: conn.baseUrl,
-    authType: conn.authType,
-    // 不回填 credentials：列表接口不应（也通常不会）返回密钥，
-    // 展开 conn.credentials 会把任何脱敏/回显值原样填进表单
-    credentials: { apiKey: '', username: '', password: '' },
-    syncDirection: conn.syncDirection,
+    name: conn.name || '',
+    adapterType: conn.adapterType || 'generic',
+    baseUrl: conn.baseUrl || '',
+    authType: conn.authType || 'api_key',
+    // 不回填 credentials：列表接口仅返回脱敏标记，保持空串输入，未改动时提交省略 credentials
+    credentials: createEmptyCredentials(),
+    config: cloneConfig(conn.config),
+    syncDirection: conn.syncDirection || 'bidirectional',
   };
   showFormModal.value = true;
 }
@@ -436,6 +490,23 @@ async function loadStats(connId) {
   }
 }
 
+function buildCleanCredentials(authType, rawCredentials = {}) {
+  const allowedKeysByAuthType = {
+    api_key: ['apiKey'],
+    basic: ['username', 'password'],
+    oauth2: ['clientId', 'clientSecret', 'tokenUrl'],
+  };
+  const allowedKeys = allowedKeysByAuthType[authType] || [];
+  const clean = {};
+  for (const key of allowedKeys) {
+    const val = typeof rawCredentials[key] === 'string' ? rawCredentials[key].trim() : '';
+    if (val && val !== '***') {
+      clean[key] = val;
+    }
+  }
+  return clean;
+}
+
 async function saveConnection() {
   // 必填校验：空名称/空地址直接拦截，避免保存出无法使用的连接
   if (!form.value.name.trim()) {
@@ -448,20 +519,27 @@ async function saveConnection() {
   }
   saving.value = true;
   try {
-    const body = { ...form.value };
-    if (body.authType !== 'api_key') delete body.credentials.apiKey;
-    if (body.authType !== 'basic') {
-      delete body.credentials.username;
-      delete body.credentials.password;
-    }
+    const cleanCredentials = buildCleanCredentials(form.value.authType, form.value.credentials);
+    const body = {
+      name: form.value.name.trim(),
+      adapterType: form.value.adapterType,
+      baseUrl: form.value.baseUrl.trim(),
+      authType: form.value.authType,
+      config: cloneConfig(form.value.config),
+      syncDirection: form.value.syncDirection,
+    };
 
     if (editingConnection.value) {
+      if (Object.keys(cleanCredentials).length > 0) {
+        body.credentials = cleanCredentials;
+      }
       await authFetchJson(`/api/manage/erp-sync/connections/${editingConnection.value.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
     } else {
+      body.credentials = cleanCredentials;
       await authFetchJson('/api/manage/erp-sync/connections', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

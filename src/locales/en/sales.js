@@ -57,6 +57,7 @@ export default {
     lowStock: 'Low Stock Alert',
     outOfStockPreorder: 'Out of Stock · Pre-Orderable',
     category: 'Category',
+    selectMajorCategory: 'All in Group',
     brand: 'Brand',
     series: 'Collection',
     sortBy: 'Sort By',

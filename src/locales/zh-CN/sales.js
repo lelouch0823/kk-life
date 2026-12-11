@@ -56,6 +56,7 @@ export default {
     lowStock: '低库存预警',
     outOfStockPreorder: '无现货可预订',
     category: '商品品类',
+    selectMajorCategory: '全部本类',
     brand: '品牌',
     series: '系列',
     sortBy: '排序方式',

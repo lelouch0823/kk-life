@@ -247,6 +247,7 @@ const {
   addPayment,
   refundPayment,
   deletePayment,
+  resetPaymentIdempotency,
 } = usePayments(computed(() => props.orderId));
 
 const showAddForm = ref(false);
@@ -318,6 +319,7 @@ function getMethodLabel(method) {
  * 取消添加
  */
 function cancelAdd() {
+  resetPaymentIdempotency?.();
   showAddForm.value = false;
   formMode.value = 'payment';
   form.value = {

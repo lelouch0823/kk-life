@@ -4,6 +4,9 @@ import { z } from 'zod';
 export const CreateStocktakeSchema = z
   .object({
     notes: z.string().max(500).optional().nullable(),
+    category: z.string().trim().min(1).max(120).optional().nullable(),
+    productIds: z.array(z.string().trim().min(1)).max(500).optional(),
+    variantIds: z.array(z.string().trim().min(1)).max(2000).optional(),
   })
   .strict();
 

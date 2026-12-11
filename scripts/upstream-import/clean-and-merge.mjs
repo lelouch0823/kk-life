@@ -183,6 +183,12 @@ async function main() {
     merged.reviewItems
   );
 
+  writeCsv(
+    path.join(outDir, 'excluded-missing-factory-code.csv'),
+    ['rowNumber', 'systemCode', 'supplierCode', 'supplierName', 'rawName', 'canonicalSpu', 'reason'],
+    merged.excludedItems
+  );
+
   if (imageDirs.length > 0) {
     writeCsv(
       path.join(outDir, 'missing-images.csv'),
@@ -204,13 +210,18 @@ async function main() {
     )
     .join('\n');
 
+  const excludedSummary = merged.excludedItems
+    .map((e) => `- \`${e.systemCode}\` / \`${e.supplierCode || '—'}\`（${e.rawName}，原因：\`${e.reason}\`）`)
+    .join('\n');
+
   const reportMd = [
     '# 上游商品款号清洗与归一化核对报告',
     '',
     `- **生成时间**：${new Date().toISOString()}`,
-    `- **原始行数**：${merged.stats.inputRows}`,
+    `- **原始行数**：${merged.stats.inputRows}（有效参与归并 ${merged.stats.activeInputRows} 行，永久剔除缺原厂编码 ${merged.stats.excludedMissingFactoryCodeCount} 行）`,
     `- **归一化后商品总数**：${merged.stats.mergedProductsTotal}（普通商品 ${merged.stats.regularProducts} + 独立金缮作品 ${merged.stats.kintsugiProducts}）`,
     `- **拥有多组款号的商品数**：${merged.stats.multiCodeProducts}`,
+    `- **已永久剔除（缺少原厂编码）**：${merged.stats.excludedMissingFactoryCodeCount} 行（详见 \`excluded-missing-factory-code.csv\`）`,
     `- **需人工复核行数**：${merged.stats.needsReviewCount}（详见 \`needs-review.csv\`）`,
     ...(args.images
       ? [
@@ -218,6 +229,10 @@ async function main() {
           `- **自动配图命中**：${imgMatch.stats.matchedProducts} 款商品（共需上传 ${imgMatch.stats.uniqueMatchedImagesToUpload} 张主副图），未命中 ${imgMatch.stats.unmatchedProducts} 款（详见 \`missing-images.csv\`）`,
         ]
       : []),
+    '',
+    '## 已永久剔除记录（缺少原厂编码）',
+    '',
+    excludedSummary || '_无_',
     '',
     '## 三码及以上归并抽样（前 10 款）',
     '',

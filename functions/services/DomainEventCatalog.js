@@ -101,7 +101,7 @@ export const DOMAIN_EVENT_CATALOG = {
   },
   purchase_receipt_recorded: {
     version: 1,
-    consumers: ['audit', 'cache', 'notification', 'webhook'],
+    consumers: ['cache', 'notification', 'webhook'],
   },
   inventory_received: {
     version: 1,
@@ -109,15 +109,15 @@ export const DOMAIN_EVENT_CATALOG = {
   },
   order_procurement_progressed: {
     version: 1,
-    consumers: ['audit', 'cache', 'notification', 'webhook'],
+    consumers: ['cache', 'notification', 'webhook'],
   },
   order_procurement_shortage_closed: {
     version: 1,
-    consumers: ['audit', 'cache', 'notification', 'webhook'],
+    consumers: ['cache', 'notification', 'webhook'],
   },
   purchase_receipt_reversed: {
     version: 1,
-    consumers: ['audit', 'cache', 'notification', 'webhook'],
+    consumers: ['cache', 'notification', 'webhook'],
   },
   inventory_receipt_reversed: {
     version: 1,
@@ -125,7 +125,7 @@ export const DOMAIN_EVENT_CATALOG = {
   },
   order_procurement_reversed: {
     version: 1,
-    consumers: ['audit', 'cache', 'notification', 'webhook'],
+    consumers: ['cache', 'notification', 'webhook'],
   },
   customer_created: {
     version: 1,

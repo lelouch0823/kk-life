@@ -55,14 +55,14 @@
             :href="file.url"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex items-center justify-center rounded-lg border border-(--border-subtle) px-3 py-2 text-xs font-medium text-(--text-main) transition-colors hover:bg-(--bg-muted)"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-(--border-subtle) px-3.5 py-2 text-xs font-medium text-(--text-main) transition-colors hover:bg-(--bg-muted)"
           >
             {{ t('spacePublic.openPreview') }}
           </a>
           <a
             :href="file.url"
             download
-            class="inline-flex items-center justify-center rounded-lg bg-primary px-3 py-2 text-xs font-medium text-(--text-inverse) transition-colors hover:bg-(--color-primary-hover)"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-primary px-3.5 py-2 text-xs font-medium text-(--text-inverse) transition-colors hover:bg-(--color-primary-hover)"
           >
             {{ t('spacePublic.download') }}
           </a>

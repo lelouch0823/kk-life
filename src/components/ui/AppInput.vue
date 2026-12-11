@@ -275,7 +275,7 @@ defineExpose({
 const inputClasses = computed(() => {
   const sizes = {
     sm: 'py-1 text-xs',
-    md: 'py-2 text-sm',
+    md: 'py-2 text-base sm:text-sm',
     lg: 'py-3 text-base',
   };
 

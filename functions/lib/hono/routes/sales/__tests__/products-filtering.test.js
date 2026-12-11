@@ -260,4 +260,175 @@ describe('sales products multi-dimension filtering & strict sales whitelist', ()
       { includeFilters: false }
     );
   });
+
+  it('excludes boutique VM non-sellable categories from sales filters/detail and emits hierarchical categoryGroups', async () => {
+    mocks.productSearch.mockResolvedValueOnce({
+      items: [],
+      total: 2,
+      page: 1,
+      limit: 12,
+      filters: {
+        brands: ['ASTIER DE VILLATTE'],
+        categories: ['平盘与甜品盘', '香氛蜡烛与补充装', '香水与香氛试用装', '本地开发演示商品'],
+        series: ['Adélaïde'],
+      },
+    });
+
+    const db = createMockDb();
+    const app = createProductsApp();
+    const res = await app.request(
+      'http://localhost/api/sales/products?includeFilters=1',
+      {},
+      { DB: db }
+    );
+    expect(res.status).toBe(200);
+    expect(mocks.productSearch).toHaveBeenCalledWith(
+      expect.objectContaining({ excludeBoutiqueVm: true }),
+      { includeFilters: true }
+    );
+
+    const body = await res.json();
+    expect(body.filters.categories).toEqual(['平盘与甜品盘', '香氛蜡烛与补充装']);
+    expect(body.filters.categoryGroups).toEqual([
+      {
+        id: 'cat_tableware',
+        name: '餐瓷与餐桌器皿',
+        sortOrder: 10,
+        children: [{ id: 'cat_tw_flat_plates', name: '平盘与甜品盘', sortOrder: 110 }],
+      },
+      {
+        id: 'cat_fragrance',
+        name: '家居香氛与香器',
+        sortOrder: 30,
+        children: [{ id: 'cat_fr_candles', name: '香氛蜡烛与补充装', sortOrder: 310 }],
+      },
+    ]);
+
+    // 专柜试用装详情页必须在销售端返回 404，严防猜 ID 下单非卖品
+    mocks.productFindById.mockResolvedValueOnce({
+      id: 'p-tester',
+      name: '【试用装】雅致之水',
+      category: '香水与香氛试用装',
+      status: 'active',
+    });
+    const detailRes = await app.request('http://localhost/api/sales/products/p-tester', {}, { DB: db });
+    expect(detailRes.status).toBe(404);
+  });
+
+  it('aggregates categoryGroups counts via SQL UNION + GROUP BY COUNT(DISTINCT product_id) without pulling raw rows (#42)', async () => {
+    const { ProductRepository: RealProductRepository } = await vi.importActual(
+      '../../../../../repositories/ProductRepository.js'
+    );
+    const { DatabaseSync } = await import('node:sqlite');
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE categories (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        parent_id TEXT,
+        sort_order INTEGER DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE products (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        spu TEXT,
+        product_code TEXT,
+        slug TEXT,
+        category TEXT,
+        brand TEXT,
+        series TEXT,
+        description TEXT,
+        images TEXT DEFAULT '[]',
+        specifications TEXT DEFAULT '{}',
+        options TEXT DEFAULT '[]',
+        currency TEXT DEFAULT 'CNY',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE product_projection (
+        product_id TEXT PRIMARY KEY,
+        min_price REAL DEFAULT 0,
+        min_cost_price REAL DEFAULT 0,
+        total_stock INTEGER DEFAULT 0,
+        total_available INTEGER DEFAULT 1,
+        min_alert_threshold INTEGER DEFAULT 10,
+        active_variant_count INTEGER DEFAULT 1
+      );
+      CREATE TABLE product_categories (
+        product_id TEXT NOT NULL,
+        category_id TEXT NOT NULL,
+        PRIMARY KEY (product_id, category_id)
+      );
+      INSERT INTO categories VALUES ('cat_tableware', '餐瓷与餐桌器皿', NULL, 10, 1);
+      INSERT INTO categories VALUES ('cat_tw_flat_plates', '平盘与甜品盘', 'cat_tableware', 110, 1);
+      INSERT INTO categories VALUES ('cat_tw_platters', '托盘与大号服务盘', 'cat_tableware', 130, 1);
+      INSERT INTO categories VALUES ('cat_homedecor', '花器与家居陈设', NULL, 20, 1);
+      INSERT INTO categories VALUES ('cat_hd_kintsugi', '金缮艺术孤品', 'cat_homedecor', 250, 1);
+
+      INSERT INTO products (id, name, category, created_at, updated_at) VALUES ('p1', '盘1', '平盘与甜品盘', 1, 1);
+      INSERT INTO products (id, name, category, created_at, updated_at) VALUES ('p2', '金缮盘', '金缮艺术孤品', 1, 1);
+      INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES ('p1', 1, 2), ('p2', 1, 1);
+      -- p1 同时挂两个餐瓷子类（验证同大类去重 count=2 而非 3）；p2 主挂金缮，双挂平盘
+      INSERT INTO product_categories VALUES ('p1', 'cat_tw_flat_plates'), ('p1', 'cat_tw_platters');
+      INSERT INTO product_categories VALUES ('p2', 'cat_hd_kintsugi'), ('p2', 'cat_tw_flat_plates');
+    `);
+
+    const executedSqls = [];
+    const realDb = {
+      prepare(sql) {
+        executedSqls.push(sql);
+        const stmt = {
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+          async all() {
+            return { results: sqlite.prepare(sql).all(...stmt.params) };
+          },
+          async first() {
+            return sqlite.prepare(sql).get(...stmt.params) || null;
+          },
+        };
+        return stmt;
+      },
+    };
+
+    const realRepo = new RealProductRepository(realDb);
+    const { ProductRepository: MockedRepo } = await import('../../../../../repositories/ProductRepository.js');
+    MockedRepo.mockImplementationOnce(() => realRepo);
+
+    const app = createProductsApp();
+    const res = await app.request(
+      'http://localhost/api/sales/products?includeFilters=1',
+      {},
+      { DB: realDb }
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(executedSqls.some((s) => s.includes('COUNT(DISTINCT product_id)'))).toBe(true);
+    expect(executedSqls.some((s) => s.includes('LIMIT 5000'))).toBe(false);
+    expect(body.filters.categoryGroups).toEqual([
+      {
+        id: 'cat_tableware',
+        name: '餐瓷与餐桌器皿',
+        sortOrder: 10,
+        count: 2,
+        children: [
+          { id: 'cat_tw_flat_plates', name: '平盘与甜品盘', sortOrder: 110, count: 2 },
+          { id: 'cat_tw_platters', name: '托盘与大号服务盘', sortOrder: 130, count: 1 },
+        ],
+      },
+      {
+        id: 'cat_homedecor',
+        name: '花器与家居陈设',
+        sortOrder: 20,
+        count: 1,
+        children: [{ id: 'cat_hd_kintsugi', name: '金缮艺术孤品', sortOrder: 250, count: 1 }],
+      },
+    ]);
+    sqlite.close();
+  });
 });

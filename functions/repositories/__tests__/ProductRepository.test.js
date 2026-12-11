@@ -308,5 +308,155 @@ describe('ProductRepository', () => {
 
       expect(result).toEqual({ clause: '1=1', params: [] });
     });
+
+    it('expands major category via WITH RECURSIVE + json_each and keeps bound params well under D1 100-variable ceiling even with 6 major categories + search + brand + multi-series (#42)', async () => {
+      const { DatabaseSync } = await import('node:sqlite');
+      const sqlite = new DatabaseSync(':memory:');
+      sqlite.exec(`
+        CREATE TABLE categories (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          parent_id TEXT,
+          sort_order INTEGER DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE products (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          spu TEXT,
+          product_code TEXT,
+          slug TEXT,
+          category TEXT,
+          brand TEXT,
+          series TEXT,
+          description TEXT,
+          images TEXT DEFAULT '[]',
+          specifications TEXT DEFAULT '{}',
+          options TEXT DEFAULT '[]',
+          currency TEXT DEFAULT 'CNY',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE product_projection (
+          product_id TEXT PRIMARY KEY,
+          min_price REAL DEFAULT 0,
+          min_cost_price REAL DEFAULT 0,
+          total_stock INTEGER DEFAULT 0,
+          total_available INTEGER DEFAULT 0,
+          min_alert_threshold INTEGER DEFAULT 10,
+          active_variant_count INTEGER DEFAULT 1
+        );
+        CREATE TABLE product_variants (
+          id TEXT PRIMARY KEY,
+          product_id TEXT NOT NULL,
+          sku TEXT,
+          variant_code TEXT,
+          supplier_sku TEXT,
+          status TEXT DEFAULT 'active'
+        );
+        CREATE TABLE variant_upstream_codes (
+          id TEXT PRIMARY KEY,
+          product_id TEXT NOT NULL,
+          system_code_norm TEXT,
+          supplier_code_norm TEXT,
+          status TEXT DEFAULT 'active'
+        );
+        CREATE TABLE product_categories (
+          product_id TEXT NOT NULL,
+          category_id TEXT NOT NULL,
+          PRIMARY KEY (product_id, category_id)
+        );
+        INSERT INTO categories VALUES ('cat_tableware', '餐瓷与餐桌器皿', NULL, 10, 1);
+        INSERT INTO categories VALUES ('cat_tw_flat_plates', '平盘与甜品盘', 'cat_tableware', 110, 1);
+        INSERT INTO categories VALUES ('cat_homedecor', '花器与家居陈设', NULL, 20, 1);
+        INSERT INTO categories VALUES ('cat_hd_kintsugi', '金缮艺术孤品', 'cat_homedecor', 250, 1);
+        INSERT INTO categories VALUES ('cat_boutique_vm', '专柜物料与试用装', NULL, 70, 1);
+        INSERT INTO categories VALUES ('cat_vm_testers', '香水与香氛试用装', 'cat_boutique_vm', 710, 1);
+
+        -- p-plate: 主类在平盘
+        INSERT INTO products (id, name, spu, category, brand, series, created_at, updated_at)
+        VALUES ('p-plate', '阿德莱德甜品盘', 'ASPADL1', '平盘与甜品盘', 'ADV', 'Adélaïde', 1, 1);
+        INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES ('p-plate', 1, 5);
+        INSERT INTO product_categories VALUES ('p-plate', 'cat_tw_flat_plates');
+
+        -- p-kintsugi: 主类在金缮艺术孤品，副分类双挂在 cat_tw_flat_plates
+        INSERT INTO products (id, name, spu, category, brand, series, created_at, updated_at)
+        VALUES ('p-kintsugi', '金缮孤品 · 阿德莱德甜品盘', 'ASPADL1-JS1', '金缮艺术孤品', 'ADV', 'Adélaïde', 1, 1);
+        INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES ('p-kintsugi', 1, 1);
+        INSERT INTO product_categories VALUES ('p-kintsugi', 'cat_hd_kintsugi'), ('p-kintsugi', 'cat_tw_flat_plates');
+
+        -- p-tester: 专柜试用装，必须被 excludeBoutiqueVm 排除
+        INSERT INTO products (id, name, spu, category, brand, series, created_at, updated_at)
+        VALUES ('p-tester', '【试用装】雅致之水', 'EDCCHC150T', '香水与香氛试用装', 'ADV', 'Adélaïde', 1, 1);
+        INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES ('p-tester', 1, 3);
+        INSERT INTO product_categories VALUES ('p-tester', 'cat_vm_testers');
+      `);
+
+      const boundVariableCounts = [];
+      const realDb = {
+        prepare(sql) {
+          const stmt = {
+            sql,
+            params: [],
+            bind(...params) {
+              stmt.params = params;
+              boundVariableCounts.push(params.length);
+              return stmt;
+            },
+            async all() {
+              return { results: sqlite.prepare(sql).all(...stmt.params) };
+            },
+            async first() {
+              return sqlite.prepare(sql).get(...stmt.params) || null;
+            },
+            async run() {
+              const r = sqlite.prepare(sql).run(...stmt.params);
+              return { meta: { changes: Number(r.changes || 0) } };
+            },
+          };
+          return stmt;
+        },
+      };
+
+      const repo = new ProductRepository(realDb);
+      const filterResult = await repo.buildProductFilterClause({
+        status: 'active',
+        excludeBoutiqueVm: true,
+        categories: [
+          '餐瓷与餐桌器皿',
+          '花器与家居陈设',
+          '家居香氛与香器',
+          '香水与个人洗护',
+          '文具与艺术出版',
+          '配饰与织物包袋',
+        ],
+        brand: 'ADV',
+        seriesList: ['Adélaïde', 'Régence', 'John Derian', 'Simple'],
+        search: '阿德莱德',
+        hasStock: 'in_stock',
+      });
+
+      expect(filterResult.clause).toContain('WITH RECURSIVE');
+      expect(filterResult.clause).toContain('json_each(?)');
+      // 6 大类全选 + excludeBoutiqueVm + search + 1 brand + 4 series + LIMIT/OFFSET (+2) 远低于 100 上限！
+      expect(filterResult.params.length + 2).toBeLessThanOrEqual(30);
+
+      // 真实执行 search() 验证 SQL 语法有效、双挂金缮孤品命中且专柜试用装被排除
+      const searchRes = await repo.search(
+        {
+          status: 'active',
+          excludeBoutiqueVm: true,
+          categories: ['餐瓷与餐桌器皿'],
+          brand: 'ADV',
+          seriesList: ['Adélaïde', 'Régence', 'John Derian'],
+          search: '甜品盘',
+        },
+        { includeFilters: true }
+      );
+
+      expect(searchRes.items.map((item) => item.id).sort()).toEqual(['p-kintsugi', 'p-plate']);
+      expect(Math.max(...boundVariableCounts)).toBeLessThanOrEqual(30);
+      sqlite.close();
+    });
   });
 });

@@ -46,8 +46,8 @@ STORAGE_FALLBACK_TIMEOUT = "3000"
 # -----------------------------------------------------------------------------
 # 开发环境默认凭据（仅用于本地开发，生产环境通过 Dashboard 设置）
 BASIC_USER = "admin"
-BASIC_PASS = "dev-only-password"
-JWT_SECRET = "dev-only-jwt-secret-change-in-production"
+BASIC_PASS = "123456"
+JWT_SECRET = "dev-secret-key-123"
 
 # -----------------------------------------------------------------------------
 # 🛡️ 功能开关（可选）
@@ -146,6 +146,7 @@ migrations_dir = "migrations"
 # =============================================================================
 [env.preview.vars]
 ENVIRONMENT = "preview"
+ALLOW_MISSING_IDEMPOTENCY_KEY = "false"
 COMPRESS_STATIC_ASSETS = "false"
 STORAGE_MODE = "single"
 STORAGE_PROVIDER = "r2"
@@ -164,17 +165,8 @@ AI_API_URL = "https://api.openai.com/v1"
 AI_MODELS = "gpt-4o"
 AI_MODEL_SWITCH_THRESHOLD = "5"
 
-# 预览环境凭据必须通过 Cloudflare Dashboard 设置，不在此硬编码
-# BASIC_USER, BASIC_PASS, JWT_SECRET
-TG_Bot_Token = ""
-TG_Chat_ID = ""
-S3_ENDPOINT = ""
-S3_BUCKET = ""
-S3_ACCESS_KEY_ID = ""
-S3_SECRET_ACCESS_KEY = ""
-ModerateContentApiKey = ""
-SENTRY_DSN = ""
-AI_API_KEY = ""
+# 非敏感默认值（所有敏感凭据统一通过 Cloudflare Dashboard Preview Secrets 注入，严禁在此写空串遮蔽 Dashboard Secret）
+BASIC_USER = "admin"
 
 # 预览环境 D1 数据库绑定
 [[env.preview.d1_databases]]

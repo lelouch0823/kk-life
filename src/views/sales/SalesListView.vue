@@ -160,14 +160,15 @@
       <SearchInput
         v-model="searchQuery"
         :placeholder="t('sales.orders.searchPlaceholder', '搜索单号、商品名称或 SKU')"
-        input-class="!h-11 !rounded-lg !border-(--border-color) !bg-(--bg-muted) text-sm"
+        input-class="!h-11 !rounded-lg !border-(--border-color) !bg-(--bg-muted)"
         :debounce="300"
         @search="handleSearch"
       />
 
       <!-- Status Filter Capsules (role="group" 匹配 aria-pressed 语义，热区 >=44px) -->
       <div
-        class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-4 flex items-center gap-2 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0"
+        v-scroll-fade-x
+        class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-3 flex items-center gap-2 overflow-x-auto px-3 py-0.5 min-[360px]:-mx-4 min-[360px]:px-4 sm:mx-0 sm:px-0"
         role="group"
         :aria-label="t('sales.orders.statusFilter', '订单状态筛选')"
       >
@@ -268,6 +269,7 @@ import { inject, computed, ref, watch, onMounted, onActivated } from 'vue';
 import { useRouter } from 'vue-router';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
+import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
 import { useI18n } from '@/composables/useI18n';
 import { usePullToRefresh } from '@/composables/usePullToRefresh';

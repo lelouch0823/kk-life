@@ -1,20 +1,16 @@
 <template>
   <div class="pb-4">
-    <!-- Fixed Scroll-Aware Top Navigation Bar (始终固定；滚过主图后平滑浮现商品标题与 SKU) -->
+    <!-- Fixed Scroll-Aware Top Navigation Bar (始终磨砂吸顶不遮主图；滚过主图后平滑浮现商品标题与 SKU) -->
     <header
-      class="fixed inset-x-0 top-0 z-40 pt-[env(safe-area-inset-top)] transition-all duration-200"
+      class="fixed inset-x-0 top-0 z-40 pt-[env(safe-area-inset-top)] backdrop-blur-md transition-all duration-200"
       :class="
         heroCollapsed || !product
-          ? 'border-b border-(--border-color) backdrop-blur-md shadow-xs'
-          : 'border-b border-transparent bg-transparent'
+          ? 'border-b border-(--border-color) shadow-xs'
+          : 'border-b border-(--border-subtle)/70'
       "
-      :style="
-        heroCollapsed || !product
-          ? { backgroundColor: 'var(--sales-frosted-nav)' }
-          : undefined
-      "
+      style="background-color: var(--sales-frosted-nav)"
     >
-      <div class="mx-auto flex h-14 max-w-3xl items-center justify-between gap-2 px-4 sm:px-6">
+      <div class="mx-auto flex h-14 max-w-3xl items-center justify-between gap-2 px-3 min-[360px]:px-4 sm:px-6 lg:max-w-5xl xl:max-w-6xl">
         <AppButton
           variant="surface"
           size="sm"
@@ -117,10 +113,13 @@
       </div>
     </header>
 
-    <!-- Loading State (含安全区顶距，防刘海屏与 fixed header 重叠) -->
-    <div v-if="loading" class="space-y-4 pt-[calc(4rem+env(safe-area-inset-top))] pb-4">
-      <div class="sales-skeleton-shimmer aspect-[3/4] w-full rounded-lg sm:mx-auto sm:max-w-[440px]" />
-      <div class="space-y-2.5 px-1">
+    <!-- Loading State (含安全区顶距，防刘海屏与 fixed header 重叠；对齐 1:1 双栏骨架防 CLS) -->
+    <div
+      v-if="loading"
+      class="space-y-4 pt-[calc(4rem+env(safe-area-inset-top))] pb-4 lg:grid lg:grid-cols-12 lg:gap-8 lg:space-y-0"
+    >
+      <div class="sales-skeleton-shimmer aspect-square w-full rounded-lg lg:col-span-6 xl:col-span-5" />
+      <div class="space-y-2.5 px-1 lg:col-span-6 xl:col-span-7">
         <div class="sales-skeleton-shimmer h-3 w-28 rounded" />
         <div class="sales-skeleton-shimmer h-6 w-3/4 rounded" />
         <div class="sales-skeleton-shimmer h-7 w-32 rounded" />
@@ -133,23 +132,32 @@
       <AsyncStatePanel state="error" :description="error" @retry="fetchDetail" />
     </div>
 
-    <!-- Product Detail Content (Screen 04) -->
-    <div v-else-if="product" class="space-y-5">
-      <!-- 1. Editorial Photo Gallery (移动端 full-bleed 3:4；桌面端限宽居中避免主图过高挤出首屏) -->
-      <div ref="heroGalleryWrapRef" class="-mx-4 sm:mx-auto sm:max-w-[440px] sm:pt-16">
+    <!-- Product Detail Content (Screen 04: 移动端单列安全顶距不压图；lg+ 左画廊 sticky 右规格双栏) -->
+    <div
+      v-else-if="product"
+      class="pt-[calc(3.5rem+env(safe-area-inset-top))] lg:grid lg:grid-cols-12 lg:items-start lg:gap-8 lg:pt-[calc(4.5rem+env(safe-area-inset-top))]"
+    >
+      <!-- 1. Editorial 1:1 Uncropped Photo Gallery -->
+      <div
+        ref="heroGalleryWrapRef"
+        class="-mx-3 min-[360px]:-mx-4 sm:mx-0 lg:sticky lg:top-[calc(4.5rem+env(safe-area-inset-top))] lg:col-span-6 xl:col-span-5"
+      >
         <ProductImageGallery
           v-model="activeImageIndex"
           :images="galleryImages"
           :title="product.name"
-          aspect="portrait"
-          fit="cover"
-          frame-class="sm:rounded-xl"
+          aspect="square"
+          fit="contain"
+          frame-class="sm:rounded-xl sm:border sm:border-(--border-color)"
+          surface-bg-class="bg-(--sales-photo-bg)"
           :frame-style="heroFrameStyle"
-          thumbnail-container-class="px-4 sm:px-0"
+          thumbnail-container-class="px-3 min-[360px]:px-4 sm:px-1.5"
           :hero-img-test-attr="true"
           :disable-track-scroll-anim="isHeroTransitioning"
         />
       </div>
+
+      <div class="mt-5 space-y-5 lg:col-span-6 lg:mt-0 xl:col-span-7">
 
       <!-- 2. Editorial Product Header Block (Strict Sales Whitelist: No Cost Price) -->
       <section class="sales-detail-stagger space-y-2.5" style="--sales-detail-step: 0">
@@ -521,10 +529,10 @@
           <div
             v-for="row in specificationRows"
             :key="row.label"
-            class="flex items-center justify-between gap-4 py-2.5"
+            class="flex items-start justify-between gap-4 py-2.5"
           >
             <dt class="shrink-0 text-(--text-secondary)">{{ row.label }}</dt>
-            <dd class="min-w-0 truncate text-right font-medium text-(--text-main)">
+            <dd class="min-w-0 break-words text-right font-medium text-(--text-main)">
               {{ row.value }}
             </dd>
           </div>
@@ -534,10 +542,11 @@
           {{ product.description }}
         </p>
       </section>
+      </div>
 
       <!-- 5. Sticky Bottom Action Bar（固定吸底 + 实时现货/额外预订双摘要 + 加入预订袋瞬时勾号反馈） -->
-      <div class="sales-fixed-bottom-bar px-4 pt-2.5">
-        <div class="mx-auto max-w-3xl space-y-2">
+      <div class="sales-fixed-bottom-bar px-3 pt-2.5 min-[360px]:px-4 sm:px-6">
+        <div class="mx-auto max-w-3xl space-y-2 lg:max-w-5xl xl:max-w-6xl">
           <div class="flex items-center justify-between gap-2 text-[11px]">
             <span class="truncate text-(--text-secondary)">
               {{ selectedSpecSummary }}
@@ -559,13 +568,13 @@
             </span>
           </div>
 
-          <div class="flex items-center gap-2.5">
+          <div class="flex items-center gap-2 sm:gap-2.5">
             <AppButton
               variant="surface"
               size="lg"
               data-testid="detail-add-to-bag-btn"
               :disabled="!canCreatePreOrder"
-              class="sales-spring-press !h-11 flex-1 !rounded-lg px-3 text-sm font-medium"
+              class="sales-spring-press !h-auto min-h-11 min-w-0 flex-1 !rounded-lg px-2.5 py-2 text-xs font-medium min-[380px]:px-3 min-[380px]:text-sm"
               :class="
                 justAddedToBag
                   ? '!border-(--border-success) !bg-(--color-success-bg) !text-(--color-success-text)'
@@ -577,11 +586,11 @@
                 <AppIcon
                   v-if="justAddedToBag"
                   name="check"
-                  class="sales-chip-check size-4"
+                  class="sales-chip-check size-4 shrink-0"
                 />
-                <AppIcon v-else name="shopping-bag" class="size-4" />
+                <AppIcon v-else name="shopping-bag" class="size-4 shrink-0" />
               </template>
-              <span>
+              <span class="truncate">
                 {{
                   selectedVariantBagQty > 0
                     ? t('sales.detail.addMoreToBag', { count: selectedVariantBagQty })
@@ -596,10 +605,10 @@
               :disabled="!canCreatePreOrder"
               :loading="hydratingVariants && !selectedVariant"
               :loading-text="t('sales.detail.syncingStock', '同步实时库存中...')"
-              class="sales-spring-press !h-11 flex-1 !rounded-lg text-sm font-medium"
+              class="sales-spring-press !h-auto min-h-11 min-w-0 flex-1 !rounded-lg px-2.5 py-2 text-xs font-medium min-[380px]:px-3 min-[380px]:text-sm"
               @click="goCreatePreOrder"
             >
-              {{ primaryCtaLabel }}
+              <span class="truncate">{{ primaryCtaLabel }}</span>
             </AppButton>
           </div>
         </div>

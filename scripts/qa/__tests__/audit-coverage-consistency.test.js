@@ -50,23 +50,30 @@ describe('audit coverage consistency helpers', () => {
     expect(legacyUsages).toEqual([]);
   });
 
-  it('tracks excluded write routes with explicit policy metadata', () => {
+  it('tracks excluded write routes with explicit file-scoped policy metadata and zero pending_audit debt', () => {
     expect(ignoredAuditRoutes.length).toBeGreaterThan(0);
+    expect(
+      ignoredAuditRoutes.filter((route) => route.classification === 'pending_audit')
+    ).toEqual([]);
     expect(ignoredAuditRoutes).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          key: 'POST /chat',
+          file: 'functions/lib/hono/routes/manage/ai.js',
+          key: 'functions/lib/hono/routes/manage/ai.js::POST /chat',
           reason: expect.stringContaining('non-mutating'),
           classification: 'non_mutating_post',
         }),
         expect.objectContaining({
-          key: 'POST /report',
+          file: 'functions/lib/hono/routes/manage/ai.js',
+          key: 'functions/lib/hono/routes/manage/ai.js::POST /report',
           reason: expect.stringContaining('non-mutating'),
           classification: 'non_mutating_post',
         }),
       ])
     );
-    expect(ignoredAuditRoutes.map((route) => route.key)).toContain('POST /check-hash');
+    expect(ignoredAuditRoutes.map((route) => route.key)).toContain(
+      'functions/lib/hono/routes/manage/files.js::POST /check-hash'
+    );
   });
 
   it('builds a machine-readable audit coverage report', { timeout: 60000 }, async () => {
@@ -83,7 +90,10 @@ describe('audit coverage consistency helpers', () => {
     expect(report.routeFileCount).toBeGreaterThan(0);
     expect(report.ignoredRoutes).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ key: 'POST /chat', classification: 'non_mutating_post' }),
+        expect.objectContaining({
+          key: 'functions/lib/hono/routes/manage/ai.js::POST /chat',
+          classification: 'non_mutating_post',
+        }),
       ])
     );
   });

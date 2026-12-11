@@ -3,14 +3,59 @@ import { zValidator } from '@hono/zod-validator';
 import { CategoryRepository } from '../../../../repositories/CategoryRepository.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { generateId, now } from '../../../../_shared/utils.js';
-import { ConflictError, NotFoundError, BadRequestError } from '../../errors.js';
+import { NotFoundError, BadRequestError } from '../../errors.js';
 import { withCache, scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
+import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
+import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import {
   CreateCategorySchema,
   UpdateCategorySchema,
   SetCategoryProductsSchema,
   SetProductCategoriesSchema,
 } from '../../schemas/category.js';
+
+export const auditRouteDeclarations = declareAuditRoutes([
+  {
+    method: 'POST',
+    path: '/',
+    domain: 'products',
+    action: 'category.create',
+    severity: 'normal',
+    targetType: 'category',
+  },
+  {
+    method: 'PATCH',
+    path: '/:id',
+    domain: 'products',
+    action: 'category.update',
+    severity: 'normal',
+    targetType: 'category',
+  },
+  {
+    method: 'DELETE',
+    path: '/:id',
+    domain: 'products',
+    action: 'category.delete',
+    severity: 'high',
+    targetType: 'category',
+  },
+  {
+    method: 'POST',
+    path: '/:id/products',
+    domain: 'products',
+    action: 'category.products.set',
+    severity: 'normal',
+    targetType: 'category',
+  },
+  {
+    method: 'POST',
+    path: '/product/:productId',
+    domain: 'products',
+    action: 'product.categories.set',
+    severity: 'normal',
+    targetType: 'product',
+  },
+]);
 
 function scheduleCategoriesCacheInvalidation(c) {
   const origin = new URL(c.req.url).origin;
@@ -20,13 +65,16 @@ function scheduleCategoriesCacheInvalidation(c) {
 const categoriesRoute = new Hono();
 categoriesRoute.use('*', requirePermission('products:manage'));
 
-// GET / - 获取所有分类（支持 ?mode=tree 返回树结构）
+// GET / - 获取所有分类（支持 ?mode=tree 返回带向上递归去重汇总计数的树结构）
 categoriesRoute.get('/', withCache(30), async (c) => {
   const repo = new CategoryRepository(c.env.DB);
   const mode = c.req.query('mode');
 
   if (mode === 'tree') {
-    const tree = await repo.getTree();
+    const tree =
+      typeof repo.getTreeWithCounts === 'function'
+        ? await repo.getTreeWithCounts()
+        : await repo.getTree();
     return c.json({ success: true, data: tree });
   }
 
@@ -64,6 +112,18 @@ categoriesRoute.post('/', zValidator('json', CreateCategorySchema), async (c) =>
     createdAt: now(),
   });
   scheduleCategoriesCacheInvalidation(c);
+
+  scheduleAuditEvent(c, {
+    domain: 'products',
+    action: 'category.create',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'category',
+    targetId: category.id,
+    target_label: category.name,
+    summary: `Created category ${category.name} (${category.id})`,
+    after: category,
+  });
 
   return c.json({ success: true, data: category });
 });
@@ -104,7 +164,7 @@ categoriesRoute.patch('/:id', zValidator('json', UpdateCategorySchema), async (c
       sortOrder: sort_order,
     });
   } catch (error) {
-    if (error.message.includes('不能将分类设为自己的子分类')) {
+    if (String(error?.message || '').includes('不能将分类设为')) {
       throw new BadRequestError(error.message);
     }
     throw error;
@@ -112,6 +172,20 @@ categoriesRoute.patch('/:id', zValidator('json', UpdateCategorySchema), async (c
 
   const updated = await repo.findById(id);
   scheduleCategoriesCacheInvalidation(c);
+
+  scheduleAuditEvent(c, {
+    domain: 'products',
+    action: 'category.update',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'category',
+    targetId: id,
+    target_label: updated?.name || existing.name,
+    summary: `Updated category ${updated?.name || id}`,
+    before: existing,
+    after: updated,
+  });
+
   return c.json({ success: true, data: updated });
 });
 
@@ -127,6 +201,19 @@ categoriesRoute.delete('/:id', async (c) => {
 
   await repo.delete(id);
   scheduleCategoriesCacheInvalidation(c);
+
+  scheduleAuditEvent(c, {
+    domain: 'products',
+    action: 'category.delete',
+    result: 'success',
+    severity: 'high',
+    targetType: 'category',
+    targetId: id,
+    target_label: existing.name,
+    summary: `Deleted category ${existing.name} (${id})`,
+    before: existing,
+  });
+
   return c.json({ success: true });
 });
 
@@ -157,6 +244,19 @@ categoriesRoute.post('/:id/products', zValidator('json', SetCategoryProductsSche
 
   await repo.setProducts(id, product_ids);
   scheduleCategoriesCacheInvalidation(c);
+
+  scheduleAuditEvent(c, {
+    domain: 'products',
+    action: 'category.products.set',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'category',
+    targetId: id,
+    target_label: existing.name,
+    summary: `Assigned ${product_ids.length} products to category ${existing.name}`,
+    after: { productCount: product_ids.length },
+  });
+
   return c.json({ success: true });
 });
 
@@ -179,6 +279,19 @@ categoriesRoute.post(
 
     await repo.setCategoriesForProduct(productId, category_ids);
     scheduleCategoriesCacheInvalidation(c);
+
+    scheduleAuditEvent(c, {
+      domain: 'products',
+      action: 'product.categories.set',
+      result: 'success',
+      severity: 'normal',
+      targetType: 'product',
+      targetId: productId,
+      target_label: productId,
+      summary: `Assigned ${category_ids.length} categories to product ${productId}`,
+      after: { categoryIds: category_ids },
+    });
+
     return c.json({ success: true });
   }
 );

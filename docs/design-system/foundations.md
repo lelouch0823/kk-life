@@ -4,13 +4,13 @@
 
 Current foundation layer lives in `src/components/ui`.
 
-Core contracts (32 components in `src/components/ui/`):
+Core contracts (33 components in `src/components/ui/`):
 
 **Controls**: `AppButton`, `AppInput`, `AppCheckbox`, `AppColorInput`, `AppSlider`, `Select`, `AutocompleteInput`, `SearchInput`, `AppFilterBar`
 
 **Display**: `AppCard`, `AppTable`, `AppTableCodeChip`, `AppTableStatusPill`, `AppTableTextStack`, `AppStatCard`, `StatusBadge`, `StatusSelector`
 
-**Media**: `AppIcon`, `AppImage`, `Lightbox`
+**Media**: `AppIcon`, `AppImage`, `BrandLogo`, `Lightbox`
 
 **Overlay**: `Modal`, `ConfirmDialog`, `ContextMenu`, `CommandPalette`
 

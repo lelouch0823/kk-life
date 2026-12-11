@@ -80,8 +80,12 @@
         </div>
       </section>
 
-      <!-- 2. 商品品类 -->
-      <section v-if="options.categories.length > 0" class="sales-stagger-item space-y-2.5" style="--sales-stagger-idx: 1">
+      <!-- 2. 商品品类（优先按一级大类 -> 二级细类分组平铺，向后兼容扁平 categories） -->
+      <section
+        v-if="categoryGroupsList.length > 0 || options.categories.length > 0"
+        class="sales-stagger-item space-y-3"
+        style="--sales-stagger-idx: 1"
+      >
         <div class="flex items-center justify-between">
           <h4 class="text-xs font-medium tracking-wider text-(--text-secondary)">
             {{ t('sales.filter.category', '商品品类') }}
@@ -94,7 +98,43 @@
             {{ t('sales.filter.selectedCount', { count: draft.categories.length }) }}
           </span>
         </div>
-        <div class="flex flex-wrap gap-2">
+
+        <div v-if="categoryGroupsList.length > 0" class="space-y-3.5">
+          <div
+            v-for="group in categoryGroupsList"
+            :key="group.id || group.name"
+            data-testid="filter-category-group"
+            class="space-y-2 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h5 class="text-xs font-semibold text-(--text-main)">
+                {{ group.name }}
+              </h5>
+              <SalesFilterChip
+                :label="t('sales.filter.selectMajorCategory', '全部本类')"
+                :count="group.count"
+                :active="draft.categories.includes(group.name)"
+                show-check
+                size="sm"
+                @click="toggleMajorCategory(group)"
+              />
+            </div>
+
+            <div v-if="group.children && group.children.length > 0" class="flex flex-wrap gap-1.5">
+              <SalesFilterChip
+                v-for="child in group.children"
+                :key="child.id || child.name"
+                :label="child.name"
+                :count="child.count"
+                :active="draft.categories.includes(child.name)"
+                size="sm"
+                @click="toggleMinorCategory(group, child.name)"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div v-else class="flex flex-wrap gap-2">
           <SalesFilterChip
             v-for="cat in options.categories"
             :key="cat"
@@ -193,13 +233,13 @@
     </div>
 
     <template #footer>
-      <div class="flex w-full items-center gap-3 pb-[env(safe-area-inset-bottom)]">
+      <div class="flex w-full items-center gap-2.5 pb-[env(safe-area-inset-bottom)] sm:gap-3">
         <AppButton
           variant="surface"
           size="lg"
           data-testid="filter-reset-btn"
           :disabled="activeCount === 0"
-          class="sales-spring-press !h-12 !rounded-lg px-5"
+          class="sales-spring-press !h-auto min-h-12 shrink-0 !rounded-lg px-4 py-2 sm:px-5"
           @click="handleReset"
         >
           {{
@@ -212,7 +252,7 @@
           variant="primary"
           size="lg"
           data-testid="filter-apply-btn"
-          class="sales-spring-press !h-12 flex-1 !rounded-lg"
+          class="sales-spring-press !h-auto min-h-12 min-w-0 flex-1 !rounded-lg py-2"
           @click="handleApply"
         >
           <span class="inline-flex items-center gap-1.5">
@@ -261,6 +301,7 @@ const props = defineProps({
     default: () => ({
       brands: [],
       categories: [],
+      categoryGroups: [],
       series: [],
     }),
   },
@@ -311,6 +352,41 @@ watch(
   },
   { immediate: true }
 );
+
+const categoryGroupsList = computed(() => {
+  const raw = props.options?.categoryGroups;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((group) => group && group.name && group.id !== 'cat_boutique_vm');
+});
+
+const toggleMajorCategory = (group) => {
+  if (!group?.name) return;
+  const childNames = new Set((group.children || []).map((child) => child?.name).filter(Boolean));
+  const majorIdx = draft.categories.indexOf(group.name);
+  if (majorIdx >= 0) {
+    draft.categories.splice(majorIdx, 1);
+    return;
+  }
+  // 选中一级大类时自动收拢旗下已单选的子细类，避免同组父子重复计数
+  for (let i = draft.categories.length - 1; i >= 0; i -= 1) {
+    if (childNames.has(draft.categories[i])) {
+      draft.categories.splice(i, 1);
+    }
+  }
+  draft.categories.push(group.name);
+};
+
+const toggleMinorCategory = (group, childName) => {
+  if (!childName) return;
+  // 点选具体二级细类时若父级大类处于整组选中态，先解除父级整选以精确收窄到细类
+  if (group?.name) {
+    const majorIdx = draft.categories.indexOf(group.name);
+    if (majorIdx >= 0) {
+      draft.categories.splice(majorIdx, 1);
+    }
+  }
+  toggleSelection(draft.categories, childName);
+};
 
 const displayedBrands = computed(() => {
   const list = props.options?.brands || [];

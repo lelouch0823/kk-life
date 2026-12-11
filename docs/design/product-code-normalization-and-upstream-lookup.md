@@ -188,13 +188,19 @@ CREATE INDEX IF NOT EXISTS idx_vuc_supplier_code_norm
      - `品名` 包含 `'金缮'`
    - 处理：设 `isStandaloneKintsugi = true`，保留原始 `供应商款号`（大写去首尾空格，如 `CVRSNPY2-JS1`；若同后缀偶发撞号则拼上游 `款号` 兜底）作为独立商品的 `canonicalSpu`，**绝不并入原款新品**。
 
-2. **规则 2：早期 `P21...` 临时号从品名反提原厂款号**
+2. **规则 2：早期 `P21...` 临时号从品名反提原厂款号（无法反提则永久剔除）**
    - 判定条件：`供应商款号` 匹配 `/^P21\d{8,}/i`（实测 31 行）。
    - 处理：尝试从 `品名` 匹配 `/([A-Z]{3,}[A-Z0-9]{2,})\s*[-－]\s*AST\d+/i`（例如从 `碗碟ASPCHO5-AST20000065` 提取出 `ASPCHO5`，实测可自动救回 29/31 行）；
-   - 若 `品名` 为纯中文（如 `鸭子烛台`）无法正则提取：保留该行独立 `canonicalSpu = 款号`（如 `AST20000188`），并标记 `needsManualReview = true`，输出至人工复核表由管理员一键确认归并（如归并至 `CHNCNR1`）。
+   - **永久剔除红线**：若 `品名` 为纯中文（如 `鸭子烛台` / `小号雏菊盘`，对应 `AST20000188` / `AST20000199`）无法提取原厂编码，则标记 `missingFactoryCode = true`，**由导入流水线直接剔除不入库，后续导入也不再加入**，仅写入 `excluded-missing-factory-code.csv` 留档。
 
-3. **规则 3：常规脏后缀剥离**
-   - 对非金缮行的 `供应商款号`（NFKC 归一 + 大写 Trim 后），剥离上游人工追加的年份与渠道后缀：
+3. **规则 3：缺失原厂编码或误填内部系统款号的记录永久剔除**
+   - 判定条件（非金缮记录满足任一即触发）：
+     - `供应商款号` 为空；
+     - `供应商款号` 实为上游 ERP 内部系统款号（匹配 `INTERNAL_SYSTEM_CODE_RE`：`AST\d{5,}`、`LS\d{4,}`、`(?:0P|OP|OQ)\d[A-Z0-9]{5,}`、`BQ0[A-Z0-9]+`，如 `LS23113`）。
+   - 处理：标记 `missingFactoryCode = true`，**自动从商品目录中剔除且以后不再导入**，归档至 `excluded-missing-factory-code.csv`。
+
+4. **规则 4：常规脏后缀剥离**
+   - 对非金缮且具备有效原厂编码的 `供应商款号`（NFKC 归一 + 大写 Trim 后），剥离上游人工追加的年份与渠道后缀：
      ```js
      // 仅剥离经实测验证的上游批次/供应商后缀，避免误伤型号自带的合法编码
      const DIRTY_SUFFIX_RE = /[-！!](?:22|222|23|24|25|26|27|1|2|DL|D|OLD|S)$/i;
@@ -373,7 +379,8 @@ flowchart LR
 
 - 读取上游导出表，按第 4 节规则输出：
   - `merged-catalog.json`：每个商品含唯一 `canonicalSpu`、优选干净 `name`、`brand`、`category`、`series`、基准 `price`，以及完整的 `upstream_codes[]` 数组；
-  - `merge-report.md` & `needs-review.csv`：列出所有 2~3 码合并明细、46 款独立金缮商品、以及约 2 条无法从品名自动提取原厂码的 `P21...` 待人工指定归并项。
+  - `excluded-missing-factory-code.csv`：记录所有因缺少原厂编码（无嵌入原厂码的 `P21...` 旧号、供应商款号为空或误填 `AST*`/`LS*` 等内部系统款号）而被永久剔除不入库的历史脏记录；
+  - `merge-report.md` & `needs-review.csv`：列出所有多码合并明细、独立金缮商品及剔除审计摘要。
 
 ### 7.2 Stage 2：图片包去重、转码压缩与主副图排序（`prepare-images`）
 

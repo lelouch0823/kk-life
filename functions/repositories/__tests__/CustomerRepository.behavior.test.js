@@ -164,5 +164,6 @@ describe('CustomerRepository behavior coverage', () => {
     await expect(repo.hasOrders('customer-1')).resolves.toBe(true);
     expect(deleteStatement.params).toEqual(['customer-1']);
     expect(orderStatement.params).toEqual(['customer-1']);
+    expect(db.prepare.mock.calls[1][0]).not.toContain('archived_at IS NULL');
   });
 });

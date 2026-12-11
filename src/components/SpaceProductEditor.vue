@@ -191,9 +191,12 @@
             <div class="px-6 pt-2 pb-6">
               <SpaceShareCard
                 v-model:is-public="form.isPublic"
-                v-model:password-enabled="passwordEnabled"
-                v-model:password="form.password"
+                :password-enabled="passwordEnabled"
+                :password="form.password"
+                :has-existing-password="hasExistingPassword && !passwordTouched"
                 :share-url="shareUrl"
+                @update:password-enabled="handlePasswordEnabledChange"
+                @update:password="handlePasswordInput"
               />
             </div>
           </div>
@@ -393,7 +396,14 @@ const handleModalVisibility = (visible) => {
 // 未保存更改保护：初始化完成后对表单做基线快照，关闭时若发生变更
 // 则弹出确认，避免误触关闭丢掉整表单输入
 const formBaseline = ref('');
-const formDirty = computed(() => formBaseline.value !== '' && formBaseline.value !== JSON.stringify(form.value));
+const snapshotEditorState = () =>
+  JSON.stringify({
+    form: form.value,
+    passwordEnabled: passwordEnabled.value,
+  });
+const formDirty = computed(
+  () => formBaseline.value !== '' && formBaseline.value !== snapshotEditorState()
+);
 const showCloseConfirm = ref(false);
 
 const requestClose = () => {
@@ -422,6 +432,8 @@ const saving = ref(false);
 const files = ref([]);
 const activeRightTab = ref('media');
 const passwordEnabled = ref(false);
+const hasExistingPassword = ref(false);
+const passwordTouched = ref(false);
 const mobileTab = ref('info');
 // 响应式断点：窗口跨过 1024px 时布局必须跟随切换，静态 ref 会卡在初始值
 const isDesktop = useMediaQuery('(min-width: 1024px)');
@@ -564,7 +576,7 @@ const initData = async () => {
         ? data.sharedSalespersons.map((sp) => sp.id)
         : [],
       coverFileId: data.coverFileId || null,
-      password: data.password || '',
+      password: '',
       productId: data.productId || null,
       variantId: data.variantId || null,
       templateData: {
@@ -575,10 +587,26 @@ const initData = async () => {
         sku: data.templateData?.sku || '',
       },
     };
-    formBaseline.value = JSON.stringify(form.value);
+    const existingHasPassword = Boolean(data.hasPassword ?? data.password);
+    hasExistingPassword.value = existingHasPassword;
+    passwordEnabled.value = existingHasPassword;
+    passwordTouched.value = false;
+    formBaseline.value = snapshotEditorState();
     files.value = data.files || [];
-    passwordEnabled.value = !!data.password;
   }
+};
+
+const handlePasswordEnabledChange = (enabled) => {
+  passwordEnabled.value = Boolean(enabled);
+  passwordTouched.value = true;
+  if (!enabled) {
+    form.value.password = '';
+  }
+};
+
+const handlePasswordInput = (val) => {
+  form.value.password = String(val ?? '');
+  passwordTouched.value = true;
 };
 
 const refreshMediaState = async () => {
@@ -594,14 +622,30 @@ const refreshMediaState = async () => {
 const saveChanges = async () => {
   saving.value = true;
   try {
-    const success = await updateSpace(props.space.id, {
-      ...form.value,
-      password: passwordEnabled.value ? form.value.password : null,
-    });
+    const payload = { ...form.value };
+    delete payload.password;
+
+    const trimmedPassword = String(form.value.password || '').trim();
+    if (!passwordEnabled.value) {
+      if (hasExistingPassword.value || passwordTouched.value) {
+        payload.password = null;
+      }
+    } else if (trimmedPassword !== '') {
+      payload.password = form.value.password;
+    }
+
+    const success = await updateSpace(props.space.id, payload);
     if (success) {
+      hasExistingPassword.value =
+        passwordEnabled.value && (hasExistingPassword.value || trimmedPassword !== '');
+      if (!hasExistingPassword.value) {
+        passwordEnabled.value = false;
+      }
+      form.value.password = '';
+      passwordTouched.value = false;
       // 保存成功后同步基线，否则 formDirty 仍为 true，
       // 关闭时会误报"有未保存更改"（requestClose 拦截）
-      formBaseline.value = JSON.stringify(form.value);
+      formBaseline.value = snapshotEditorState();
       emit('updated');
     }
   } finally {

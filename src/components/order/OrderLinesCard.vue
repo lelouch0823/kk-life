@@ -53,12 +53,13 @@
             <!-- 商品缩略图（销售端详情富展示） -->
             <div
               v-if="line.snapshotImageUrl"
-              class="aspect-[3/4] w-12 shrink-0 overflow-hidden rounded-md border border-(--border-color) bg-(--bg-muted)"
+              class="aspect-square size-12 shrink-0 overflow-hidden rounded-md border border-(--border-color) p-1"
+              style="background-color: var(--sales-photo-bg, var(--bg-muted))"
             >
               <img
                 :src="line.snapshotImageUrl"
                 :alt="line.snapshotName || t('order.form.productName')"
-                class="size-full object-cover"
+                class="size-full object-contain"
               />
             </div>
 

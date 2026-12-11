@@ -8,7 +8,11 @@
 
 import type { ApiResponse } from '../useResource';
 import { API } from '@/utils/constants';
-import { buildPurchaseOrderIdempotentJsonHeaders } from '@/utils/purchase-order-request';
+import {
+  buildPurchaseOrderIdempotentJsonHeaders,
+  createPurchaseOrderIdempotencyKey,
+} from '@/utils/purchase-order-request';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import { apiAction, type AddToastFn } from '@/utils/api-helpers';
 import type {
   AddItemsPayload,
@@ -27,16 +31,27 @@ export function usePurchaseOrderItems({
   addToast,
   t,
 }: PurchaseOrderItemsDeps) {
-  const addItems = async (poId: string, items: AddItemsPayload[]): Promise<boolean> => {
+  const addItemsIdem = createIdempotencyKeyTracker(createPurchaseOrderIdempotencyKey);
+  const receiptsIdem = createIdempotencyKeyTracker(createPurchaseOrderIdempotencyKey);
+  const reversalIdem = createIdempotencyKeyTracker(createPurchaseOrderIdempotencyKey);
+  const shortageIdem = createIdempotencyKeyTracker(createPurchaseOrderIdempotencyKey);
+
+  const addItems = async (
+    poId: string,
+    items: AddItemsPayload[],
+    options?: { idempotencyKey?: string }
+  ): Promise<boolean> => {
     try {
+      const idempotencyKey = addItemsIdem.resolve({ poId, items }, options?.idempotencyKey);
       const res = await authFetch(API.MANAGE_PURCHASE_ORDER_ITEMS(poId), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildPurchaseOrderIdempotentJsonHeaders({ idempotencyKey }),
         body: JSON.stringify({ items }),
       });
       const json = await res.json() as ApiResponse;
 
       if (json.success) {
+        addItemsIdem.reset();
         addToast({ message: t('purchaseOrder.toast.itemsAdded'), type: 'success' });
         return true;
       }
@@ -60,7 +75,7 @@ export function usePurchaseOrderItems({
 
       if (json.success) {
         addToast({
-          message: t('purchaseOrder.toast.itemUpdated') || '明细已更新',
+          message: t('purchaseOrder.toast.itemUpdated', '明细已更新'),
           type: 'success',
         });
         return true;
@@ -84,18 +99,24 @@ export function usePurchaseOrderItems({
     return result !== null;
   };
 
-  const recordReceipts = async (poId: string, payload: RecordReceiptsPayload): Promise<unknown> => {
+  const recordReceipts = async (
+    poId: string,
+    payload: RecordReceiptsPayload,
+    options?: { idempotencyKey?: string }
+  ): Promise<unknown> => {
     try {
+      const idempotencyKey = receiptsIdem.resolve({ poId, payload }, options?.idempotencyKey);
       const res = await authFetch(API.MANAGE_PURCHASE_ORDER_RECEIPTS(poId), {
         method: 'POST',
-        headers: buildPurchaseOrderIdempotentJsonHeaders(),
+        headers: buildPurchaseOrderIdempotentJsonHeaders({ idempotencyKey }),
         body: JSON.stringify(payload),
       });
       const json = await res.json() as ApiResponse;
 
       if (json.success) {
+        receiptsIdem.reset();
         addToast({
-          message: t('purchaseOrder.toast.receiptsRecorded') || '收货已登记',
+          message: t('purchaseOrder.toast.receiptsRecorded', '收货已登记'),
           type: 'success',
         });
         return json.data;
@@ -110,18 +131,28 @@ export function usePurchaseOrderItems({
     }
   };
 
-  const reverseReceipt = async (poId: string, receiptId: string, payload: Record<string, unknown> = {}): Promise<unknown> => {
+  const reverseReceipt = async (
+    poId: string,
+    receiptId: string,
+    payload: Record<string, unknown> = {},
+    options?: { idempotencyKey?: string }
+  ): Promise<unknown> => {
     try {
+      const idempotencyKey = reversalIdem.resolve(
+        { poId, receiptId, payload },
+        options?.idempotencyKey
+      );
       const res = await authFetch(API.MANAGE_PURCHASE_ORDER_RECEIPT_REVERSAL(poId, receiptId), {
         method: 'POST',
-        headers: buildPurchaseOrderIdempotentJsonHeaders(),
+        headers: buildPurchaseOrderIdempotentJsonHeaders({ idempotencyKey }),
         body: JSON.stringify(payload),
       });
       const json = await res.json() as ApiResponse;
 
       if (json.success) {
+        reversalIdem.reset();
         addToast({
-          message: t('purchaseOrder.toast.receiptReversed') || '收货冲销已提交',
+          message: t('purchaseOrder.toast.receiptReversed', '收货冲销已提交'),
           type: 'success',
         });
         return json.data;
@@ -136,18 +167,24 @@ export function usePurchaseOrderItems({
     }
   };
 
-  const closeShortages = async (poId: string, payload: CloseShortagesPayload): Promise<unknown> => {
+  const closeShortages = async (
+    poId: string,
+    payload: CloseShortagesPayload,
+    options?: { idempotencyKey?: string }
+  ): Promise<unknown> => {
     try {
+      const idempotencyKey = shortageIdem.resolve({ poId, payload }, options?.idempotencyKey);
       const res = await authFetch(API.MANAGE_PURCHASE_ORDER_SHORTAGE_CLOSURES(poId), {
         method: 'POST',
-        headers: buildPurchaseOrderIdempotentJsonHeaders(),
+        headers: buildPurchaseOrderIdempotentJsonHeaders({ idempotencyKey }),
         body: JSON.stringify(payload),
       });
       const json = await res.json() as ApiResponse;
 
       if (json.success) {
+        shortageIdem.reset();
         addToast({
-          message: t('purchaseOrder.toast.shortageClosed') || '待收数量已关闭',
+          message: t('purchaseOrder.toast.shortageClosed', '待收数量已关闭'),
           type: 'success',
         });
         return json.data;

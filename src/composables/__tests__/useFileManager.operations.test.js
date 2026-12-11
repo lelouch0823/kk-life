@@ -569,6 +569,43 @@ describe('useFileManager operations', () => {
     expect(toastError).toHaveBeenCalledWith('cannot empty trash');
   });
 
+  it('chunks mixed file and folder trash actions independently so pure-folder or folder-heavy batches are never dropped', async () => {
+    const folderItems = Array.from({ length: 120 }, (_, i) => ({
+      id: `folder-${i + 1}`,
+      type: 'folder',
+    }));
+    const fileItems = Array.from({ length: 10 }, (_, i) => ({
+      id: `file-${i + 1}`,
+      type: 'file',
+    }));
+
+    mockAuthFetch.mockResolvedValue({
+      json: () => Promise.resolve({ success: true }),
+    });
+
+    const store = useFileManager();
+    store.files.value = [...fileItems, ...folderItems];
+
+    const allIds = [...fileItems.map((f) => f.id), ...folderItems.map((d) => d.id)];
+    await expect(store.restoreTrashItems(allIds)).resolves.toBe(true);
+
+    expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(mockAuthFetch.mock.calls[0][1].body);
+    const secondBody = JSON.parse(mockAuthFetch.mock.calls[1][1].body);
+    expect(firstBody.fileIds).toHaveLength(10);
+    expect(firstBody.folderIds).toHaveLength(100);
+    expect(secondBody.fileIds).toHaveLength(0);
+    expect(secondBody.folderIds).toHaveLength(20);
+
+    mockAuthFetch.mockClear();
+    await expect(store.deleteTrashItems(['folder-1', 'folder-2'])).resolves.toBe(true);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mockAuthFetch.mock.calls[0][1].body)).toEqual({
+      fileIds: [],
+      folderIds: ['folder-1', 'folder-2'],
+    });
+  });
+
   it('re-exports formatter helpers for file presentation', () => {
     const store = useFileManager();
 

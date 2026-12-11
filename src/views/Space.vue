@@ -43,9 +43,13 @@
       <footer
         class="mt-auto border-t border-(--border-subtle) bg-(--bg-card) py-6 text-center text-xs text-(--text-muted)"
       >
-        <a href="/" class="transition-colors hover:text-(--text-secondary)">{{
-          t('gallery.poweredBy')
-        }}</a>
+        <a
+          href="/"
+          class="inline-flex items-center gap-1.5 transition-colors hover:text-(--text-secondary)"
+        >
+          <BrandLogo variant="mark" size="xs" />
+          <span>{{ t('gallery.poweredBy') }}</span>
+        </a>
       </footer>
     </template>
   </div>
@@ -59,6 +63,7 @@ import SpacePassword from '@/components/space/SpacePassword.vue';
 import SpaceTurnstile from '@/components/space/SpaceTurnstile.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
+import BrandLogo from '@/components/ui/BrandLogo.vue';
 import { API, APP_NAME } from '@/utils/constants';
 import { request } from '@/utils/http-core';
 import { isAppError } from '@/utils/app-error';

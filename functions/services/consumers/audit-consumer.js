@@ -5,7 +5,13 @@
  */
 import { recordAuditEvent } from '../../lib/hono/_shared/audit-helpers.js';
 import { safeJsonParse } from '../../api/utils/json.js';
-import { isOrderMutationEvent, resolveOrderId, resolvePurchaseOrderId } from './_shared.js';
+import {
+  isOrderMutationEvent,
+  isProcurementProgressOnlyEvent,
+  isShortageClosureDomainEvent,
+  resolveOrderId,
+  resolvePurchaseOrderId,
+} from './_shared.js';
 
 const INVENTORY_AUDIT_EVENTS = new Set(['inventory_received', 'inventory_receipt_reversed']);
 
@@ -39,12 +45,24 @@ function resolveAuditEventConfig(event, payload) {
     };
   }
 
+  // 订单采购进度派生事件（可能由改状态、关缺口或收货级联触发）：绝不可伪造为采购收货审计
+  if (isProcurementProgressOnlyEvent(event?.event_type)) {
+    return { skip: true };
+  }
+
   const purchaseOrderId =
     resolvePurchaseOrderId(event, payload) ||
     payload.order_id ||
     payload.orderId ||
     event.aggregate_id ||
     null;
+  if (isShortageClosureDomainEvent(event?.event_type)) {
+    return {
+      action: 'purchase_order.shortage.close',
+      severity: 'high',
+      purchaseOrderId,
+    };
+  }
   const isReversal = String(event?.event_type || '').includes('reversed');
 
   return {
@@ -60,6 +78,9 @@ export async function auditOutboxEvent({ db, event }) {
     {}
   );
   const auditConfig = resolveAuditEventConfig(event, payload);
+  if (auditConfig.skip) {
+    return;
+  }
 
   // 库存台账事件走独立的审计域，与采购单事件分开记录
   if (auditConfig.isInventory) {

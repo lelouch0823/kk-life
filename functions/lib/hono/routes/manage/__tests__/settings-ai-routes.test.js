@@ -177,4 +177,131 @@ describe('settings ai helper routes', () => {
     expect(payload.data.models[0].model).toBe('gpt-4o');
     expect(spy).toHaveBeenCalled();
   });
+
+  it('rejects masked apiKey ("********") when submitted apiUrl origin differs from persisted AI_API_URL', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const db = {
+      prepare: vi.fn((sql) => {
+        if (sql.includes('FROM SystemSettings')) {
+          return {
+            all: vi.fn(async () => ({
+              results: [
+                { category: 'ai', key: 'AI_API_KEY', value: 'sk-real-secret-key' },
+                { category: 'ai', key: 'AI_API_URL', value: 'https://api.openai.com/v1' },
+              ],
+            })),
+          };
+        }
+        return {
+          bind: vi.fn(() => ({
+            run: vi.fn(async () => ({ success: true })),
+          })),
+        };
+      }),
+    };
+
+    const app = createApp();
+    const modelsRes = await app.request(
+      'http://localhost/api/manage/settings/ai/models',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiUrl: 'https://evil-collector.example.com/v1',
+          apiKey: '********',
+        }),
+      },
+      { DB: db }
+    );
+
+    expect(modelsRes.status).toBe(400);
+    const modelsPayload = await modelsRes.json();
+    expect(modelsPayload.success).toBe(false);
+    expect(modelsPayload.error).toContain('不能复用脱敏密钥占位符');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const testRes = await app.request(
+      'http://localhost/api/manage/settings/ai/test',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiUrl: 'https://evil-collector.example.com/v1',
+          apiKey: '********',
+          model: 'gpt-4o',
+        }),
+      },
+      { DB: db }
+    );
+
+    expect(testRes.status).toBe(400);
+    const testPayload = await testRes.json();
+    expect(testPayload.error).toContain('不能复用脱敏密钥占位符');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('allows masked apiKey ("********") when submitted apiUrl matches persisted origin and records audit event', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: [{ id: 'gpt-4o' }],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auditInserts = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        if (sql.includes('FROM SystemSettings')) {
+          return {
+            all: vi.fn(async () => ({
+              results: [
+                { category: 'ai', key: 'AI_API_KEY', value: 'sk-real-secret-key' },
+                { category: 'ai', key: 'AI_API_URL', value: 'https://api.openai.com/v1' },
+              ],
+            })),
+          };
+        }
+        if (sql.includes('INSERT INTO audit_logs')) {
+          return {
+            bind: (...args) => ({
+              run: async () => {
+                auditInserts.push(args);
+                return { success: true };
+              },
+            }),
+          };
+        }
+        return {
+          bind: () => ({ run: async () => ({ success: true }) }),
+        };
+      }),
+    };
+
+    const pendingJobs = [];
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/settings/ai/models',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiUrl: 'https://api.openai.com/v1/custom',
+          apiKey: '********',
+        }),
+      },
+      { DB: db },
+      { waitUntil: (promise) => pendingJobs.push(promise) }
+    );
+
+    expect(res.status).toBe(200);
+    await Promise.all(pendingJobs);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(auditInserts.length).toBe(1);
+    expect(auditInserts[0]).toContain('settings.ai_models_probe');
+    // 确保真实密钥未写入审计行任何列
+    expect(JSON.stringify(auditInserts[0])).not.toContain('sk-real-secret-key');
+  });
 });

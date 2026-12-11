@@ -8,7 +8,7 @@
           :key="file.id"
           role="button"
           tabindex="0"
-          class="aspect-square cursor-pointer overflow-hidden rounded-lg bg-(--bg-muted) transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
+          class="aspect-square cursor-pointer overflow-hidden rounded-lg bg-(--sales-photo-bg,var(--bg-muted)) p-1 transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
           @click="$emit('preview', file)"
           @keydown.enter.prevent="$emit('preview', file)"
           @keydown.space.prevent="$emit('preview', file)"
@@ -17,7 +17,7 @@
             :src="file.url"
             :alt="file.name || t('order.files', '订单文件')"
             :blurhash="file.blurhash"
-            fit="cover"
+            fit="contain"
             class="size-full"
             rounded="none"
           />

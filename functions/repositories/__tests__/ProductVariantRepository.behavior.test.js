@@ -317,4 +317,47 @@ describe('ProductVariantRepository behavior coverage', () => {
 
     expect(bindLengths).toEqual([90, 15]);
   });
+
+  it('packs variant creation statements in <=24 atomic variant groups per batch without splitting any single variant (H-13)', async () => {
+    const batches = [];
+    const db = {
+      prepare: vi.fn((sql) => createStatement(sql)),
+      batch: vi.fn(async (statements = []) => {
+        batches.push(statements);
+        return statements.map(() => ({ success: true }));
+      }),
+    };
+    const repo = new ProductVariantRepository(db);
+
+    // 第 1 个变体库存 0（2 条语句），后 29 个变体库存 >0（各 4 条语句）：
+    // 旧按 100 语句平铺切块会把第 25 个变体的 4 条建账语句劈成 2+2 跨两个 batch；
+    // 新实现按原子组 <=24 组切块：第 1 块 24 个变体（2 + 23*4 = 94 条语句），第 2 块 6 个变体（24 条语句）
+    const variants = Array.from({ length: 30 }, (_, idx) => ({
+      id: `v-atomic-${idx + 1}`,
+      sku: `SKU-ATOMIC-${idx + 1}`,
+      price: 100,
+      stock_quantity: idx === 0 ? 0 : 5,
+      options_values: { idx: String(idx + 1) },
+    }));
+
+    await repo.createBatch('prod-atomic', variants);
+
+    expect(batches).toHaveLength(2);
+    expect(batches[0]).toHaveLength(94);
+    expect(batches[1]).toHaveLength(24);
+    // 验证每个 batch 中有库存变体的 product_variants / inventory_balances / inventory_ledger / inventory_events 严格成套
+    for (const batch of batches) {
+      const ledgerIds = batch
+        .filter((s) => s.sql.includes('INSERT INTO inventory_ledger'))
+        .map((s) => s.params[1]);
+      const eventIds = batch
+        .filter((s) => s.sql.includes('INSERT INTO inventory_events'))
+        .map((s) => s.params[1]);
+      const balancePositiveIds = batch
+        .filter((s) => s.sql.includes('INSERT INTO inventory_balances') && s.params[1] > 0)
+        .map((s) => s.params[0]);
+      expect(ledgerIds).toEqual(balancePositiveIds);
+      expect(eventIds).toEqual(balancePositiveIds);
+    }
+  });
 });

@@ -92,4 +92,50 @@ describe('ErpSyncRepository secret redaction & internal secret access', () => {
     });
     expect(internal.hasWebhookSecret).toBe(true);
   });
+
+  it('preserves existing secrets when updateConnection receives masked/empty credentials and stripped config', async () => {
+    let persistedRow = createConnectionRow();
+    const db = {
+      prepare: vi.fn((sql) => ({
+        bind: vi.fn((...args) => ({
+          first: vi.fn(async () => persistedRow),
+          run: vi.fn(async () => {
+            if (sql.startsWith('UPDATE erp_connections')) {
+              // buildSetClause sorts keys alphabetically: config, credentials, name, updated_at, updated_by
+              persistedRow = {
+                ...persistedRow,
+                config: args[0],
+                credentials: args[1],
+                name: args[2],
+              };
+            }
+            return { meta: { changes: 1 } };
+          }),
+        })),
+      })),
+    };
+
+    const repo = new ErpSyncRepository(db);
+    const updated = await repo.updateConnection('erp_1', {
+      name: 'Kingdee Prod Renamed',
+      credentials: { apiKey: '***', password: '' },
+      config: { maxPages: 50, requestTimeoutMs: 12000 },
+      actorId: 'admin-2',
+    });
+
+    expect(updated.name).toBe('Kingdee Prod Renamed');
+    expect(updated.hasWebhookSecret).toBe(true);
+    expect(updated.config).toEqual({ maxPages: 50, requestTimeoutMs: 12000 });
+
+    const internalAfter = await repo.getConnectionByIdWithSecrets('erp_1');
+    expect(internalAfter.credentials).toEqual({
+      apiKey: 'live-secret-api-key',
+      password: 'live-secret-password',
+    });
+    expect(internalAfter.config).toEqual({
+      webhook_secret: 'whsec_plaintext_secret',
+      maxPages: 50,
+      requestTimeoutMs: 12000,
+    });
+  });
 });

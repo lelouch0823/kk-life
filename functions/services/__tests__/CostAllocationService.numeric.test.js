@@ -237,6 +237,94 @@ describe('CostAllocationService numeric invariants', () => {
     expect(itemAfterClear.allocated_freight).toBe(0);
     expect(itemAfterClear.allocated_tariff).toBe(0);
     expect(sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-1'").get().cost_price).toBeCloseTo(100, 6);
+
+    // Run 4 (H-13: set freight back to 200 after clearing to 0): MUST NOT double-count unit_cost!
+    po = { ...po, actual_shipping_cost: 200, actual_tariff_cost: 0 };
+    await service.allocateCosts('po-1');
+    expect(sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-1'").get().cost_price).toBeCloseTo(110, 6);
+    sqlite.close();
+  });
+
+  it('H-13: zero-freight initial settlement still updates variant MAC from unit_cost and refreshes product projection', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE purchase_order_items (
+        id TEXT PRIMARY KEY,
+        product_id TEXT,
+        variant_id TEXT,
+        unit_cost REAL,
+        received_qty INTEGER,
+        allocated_freight REAL DEFAULT 0,
+        allocated_tariff REAL DEFAULT 0
+      );
+      CREATE TABLE product_variants (
+        id TEXT PRIMARY KEY,
+        stock_quantity INTEGER NOT NULL,
+        cost_price REAL NOT NULL,
+        updated_at INTEGER
+      );
+      -- Pre-existing stock: 10@100; PO arrives 10@200 with 0 freight/tariff => total stock 20, MAC must become 150
+      INSERT INTO product_variants (id, stock_quantity, cost_price, updated_at)
+      VALUES ('v-zero', 20, 100, 1000);
+      INSERT INTO purchase_order_items (id, product_id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff)
+      VALUES ('item-zero', 'prod-zero', 'v-zero', 200, 10, 0, 0);
+    `);
+    const realDb = {
+      prepare(sql) {
+        const stmt = {
+          sql,
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+        };
+        return stmt;
+      },
+      async batch(statements = []) {
+        sqlite.exec('BEGIN IMMEDIATE');
+        try {
+          for (const s of statements) {
+            sqlite.prepare(s.sql).run(...s.params);
+          }
+          sqlite.exec('COMMIT');
+        } catch (err) {
+          sqlite.exec('ROLLBACK');
+          throw err;
+        }
+        return statements.map(() => ({ meta: { changes: 1 } }));
+      },
+    };
+    const refreshByVariantIds = vi.fn(async () => {});
+    const repo = {
+      findById: vi.fn(async () => ({
+        id: 'po-zero',
+        status: 'completed',
+        allocation_method: 'by_quantity',
+        actual_shipping_cost: 0,
+        actual_tariff_cost: 0,
+      })),
+      getItemsForAllocation: vi.fn(async () =>
+        sqlite.prepare('SELECT * FROM purchase_order_items').all()
+      ),
+    };
+    const service = new CostAllocationService(realDb, {
+      repo,
+      productProjectionRefreshService: { refreshByVariantIds },
+    });
+
+    await service.allocateCosts('po-zero', { mode: 'initial' });
+    expect(
+      sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-zero'").get().cost_price
+    ).toBeCloseTo(150, 6);
+    expect(refreshByVariantIds).toHaveBeenCalledWith(['v-zero']);
+
+    // Re-running reallocate on 0 freight keeps MAC at 150 (does not double-count 200*10)
+    await service.allocateCosts('po-zero', { mode: 'reallocate' });
+    expect(
+      sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-zero'").get().cost_price
+    ).toBeCloseTo(150, 6);
     sqlite.close();
   });
 

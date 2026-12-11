@@ -92,6 +92,54 @@ describe('upstream-import pipeline core library', () => {
     expect(kintsugi.price).toBe(1980);
   });
 
+  it('permanently excludes rows missing an original factory code from the merged catalog', () => {
+    const rows = [
+      {
+        款号: 'OQ6NU2620',
+        供应商款号: 'TSCALX2-DL',
+        供应商: '北京本源栋梁服装有限公司',
+        品名: '亚历山大手握杯',
+        年份: '2026',
+        标准价: 700,
+        可用: '是',
+      },
+      {
+        款号: 'AST20000188',
+        供应商款号: 'P210914879130933-1',
+        供应商: 'ASTIER DE VILLATTE',
+        品名: '鸭子烛台',
+        年份: '2022',
+        标准价: 1000,
+        可用: '是',
+      },
+      {
+        款号: 'LS23113',
+        供应商款号: 'LS23113',
+        供应商: 'ASTIER DE VILLATTE',
+        品名: '盘子',
+        年份: '2023',
+        标准价: 800,
+        可用: '是',
+      },
+      {
+        款号: 'OQ6NU9999',
+        供应商款号: '',
+        供应商: 'ASTIER DE VILLATTE',
+        品名: '缺码测试件',
+        年份: '2026',
+        标准价: 500,
+        可用: '是',
+      },
+    ];
+
+    const { catalog, excludedItems, stats } = mergeUpstreamRows(rows);
+    expect(stats.inputRows).toBe(4);
+    expect(stats.activeInputRows).toBe(1);
+    expect(stats.excludedMissingFactoryCodeCount).toBe(3);
+    expect(catalog.map((p) => p.spu)).toEqual(['TSCALX2']);
+    expect(excludedItems.map((e) => e.systemCode)).toEqual(['AST20000188', 'LS23113', 'OQ6NU9999']);
+  });
+
   it('deduplicates 3x mirror folders keeping highest-resolution copy and orders primary front image first', () => {
     const fileEntries = [
       {
@@ -179,5 +227,73 @@ describe('upstream-import pipeline core library', () => {
     expect(res.matchedBySpu.get('ASCALX1')).toHaveLength(2);
     expect(res.matchedBySpu.get('ASCALX1')[0].fileName).toContain('_1.jpg');
     expect(res.matchedBySpu.get('ASCALX1')[0].is_primary).toBe(1);
+  });
+
+  it('matches official tester photos, compound underscore SPUs, trailing hyphens, and explicit tester fallback without false positives', () => {
+    const fileEntries = [
+      { relPath: 'BGEAOY10_TESTER.jpg', size: 120_000, sourcePriority: 2, sourceLabel: 'pack_3' },
+      { relPath: 'BGENAP1_TESTEUR.jpg', size: 118_000, sourcePriority: 2, sourceLabel: 'pack_3' },
+      { relPath: 'ENCABL1_T.jpg', size: 95_000, sourcePriority: 2, sourceLabel: 'pack_3' },
+      { relPath: 'MOUILLETTES_BOITE.jpg', size: 80_000, sourcePriority: 2, sourceLabel: 'pack_3' },
+      { relPath: 'PLTALX3.jpg', size: 110_000, sourcePriority: 2, sourceLabel: 'pack_3' },
+      { relPath: 'VSEARC1.png', size: 130_000, sourcePriority: 2, sourceLabel: 'pack_3' },
+      { relPath: 'EDPAL100.jpg', size: 140_000, sourcePriority: 2, sourceLabel: 'pack_3' },
+      { relPath: 'ORNVNS1.jpg', size: 150_000, sourcePriority: 0, sourceLabel: 'pack_1' },
+    ];
+
+    const res = indexAndMatchImagePack(fileEntries, [
+      { spu: 'BGEAOY10T', name: '青山香氛蜡烛 260g(试用装)', isStandaloneKintsugi: false },
+      { spu: 'BGENAP10T', name: '那不勒斯香氛蜡烛 260g(试用装)', isStandaloneKintsugi: false },
+      { spu: 'ENCABL1T', name: '巴尔蒂斯线香(试用装)', isStandaloneKintsugi: false },
+      { spu: 'ENCABL1', name: '巴尔蒂斯线香正装', isStandaloneKintsugi: false },
+      { spu: 'MOUILLETTES_BOITE', name: '非卖品_试香纸(盒装)', isStandaloneKintsugi: false },
+      { spu: 'PLTALX3-', name: '亚历山大椭圆大号餐盘', isStandaloneKintsugi: false },
+      { spu: 'VSEARC1-FM', name: '非卖品-大号阿奇博尔德花瓶', isStandaloneKintsugi: false },
+      { spu: 'EDPAL100T', name: '琥珀香水-100试用装', isStandaloneKintsugi: false },
+      { spu: 'ORNVNS10T', name: '大号维纳斯半身像', isStandaloneKintsugi: false },
+    ]);
+
+    expect(res.matchedBySpu.get('BGEAOY10T')?.[0]?.fileName).toBe('BGEAOY10_TESTER.jpg');
+    expect(res.matchedBySpu.get('BGENAP10T')?.[0]?.fileName).toBe('BGENAP1_TESTEUR.jpg');
+    expect(res.matchedBySpu.get('ENCABL1T')?.[0]?.fileName).toBe('ENCABL1_T.jpg');
+    // 试用装专属图绝不污染同款正装商品
+    expect(res.matchedBySpu.has('ENCABL1')).toBe(false);
+    expect(res.matchedBySpu.get('MOUILLETTES_BOITE')?.[0]?.fileName).toBe('MOUILLETTES_BOITE.jpg');
+    expect(res.matchedBySpu.get('PLTALX3-')?.[0]?.fileName).toBe('PLTALX3.jpg');
+    expect(res.matchedBySpu.get('VSEARC1-FM')?.[0]?.fileName).toBe('VSEARC1.png');
+    // 显式试用装无专属试用图时，回退至同款正装图
+    expect(res.matchedBySpu.get('EDPAL100T')?.[0]?.fileName).toBe('EDPAL100.jpg');
+    // 非试用装的 T 尾缀陶瓷大号款绝不误匹配到普通小号款
+    expect(res.matchedBySpu.has('ORNVNS10T')).toBe(false);
+  });
+
+  it('CAT-BUG-04: blocks allowZeroNorm cross-product image stealing when leading-zero distinct SPUs coexist', () => {
+    // 场景 A：只有 ASPPGG1.jpg，ASPPGG01 缺图且两者并存于 catalog -> ASPPGG01 绝不可偷 ASPPGG1.jpg
+    const res1 = indexAndMatchImagePack(
+      [
+        { relPath: 'ASPPGG1.jpg', size: 120_000, sourcePriority: 0, sourceLabel: 'pack_1' },
+        { relPath: 'SOLO1.jpg', size: 110_000, sourcePriority: 0, sourceLabel: 'pack_1' },
+      ],
+      [
+        { spu: 'ASPPGG1', name: 'Peggy 一号盘', isStandaloneKintsugi: false },
+        { spu: 'ASPPGG01', name: 'Peggy 零一号迷你碟', isStandaloneKintsugi: false },
+        { spu: 'SOLO01', name: '无并存冲突单款', isStandaloneKintsugi: false },
+      ]
+    );
+    expect(res1.matchedBySpu.get('ASPPGG1')?.[0]?.fileName).toBe('ASPPGG1.jpg');
+    expect(res1.matchedBySpu.has('ASPPGG01')).toBe(false);
+    // SOLO1 不在 catalog 中，SOLO01 仍允许合法前导零回退
+    expect(res1.matchedBySpu.get('SOLO01')?.[0]?.fileName).toBe('SOLO1.jpg');
+
+    // 场景 B（反向）：只有 ASPPGG01.jpg，ASPPGG1 缺图且两者并存 -> ASPPGG1 绝不可反偷 ASPPGG01.jpg
+    const res2 = indexAndMatchImagePack(
+      [{ relPath: 'ASPPGG01.jpg', size: 120_000, sourcePriority: 0, sourceLabel: 'pack_1' }],
+      [
+        { spu: 'ASPPGG1', name: 'Peggy 一号盘', isStandaloneKintsugi: false },
+        { spu: 'ASPPGG01', name: 'Peggy 零一号迷你碟', isStandaloneKintsugi: false },
+      ]
+    );
+    expect(res2.matchedBySpu.get('ASPPGG01')?.[0]?.fileName).toBe('ASPPGG01.jpg');
+    expect(res2.matchedBySpu.has('ASPPGG1')).toBe(false);
   });
 });

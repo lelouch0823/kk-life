@@ -34,7 +34,6 @@ export const auditRouteDeclarations = declareAuditRoutes([
     action: 'purchase_order.receipt.create',
     severity: 'high',
     targetType: 'purchase_order',
-    runtimeAssertionLevel: 'runtime',
   },
   {
     method: 'POST',
@@ -70,6 +69,22 @@ app.post('/:id/receipts', zValidator('json', PurchaseOrderReceiptSchema), async 
   const result = await domain.recordPurchaseOrderReceipts(poId, body, {
     idempotencyKey,
   });
+  if (!result?.replayed) {
+    scheduleAuditEvent(c, {
+      domain: 'purchase-orders',
+      action: 'purchase_order.receipt.create',
+      result: 'success',
+      severity: 'high',
+      targetType: 'purchase_order',
+      targetId: poId,
+      target_label: poId,
+      summary: `Recorded purchase receipts for purchase order ${poId}`,
+      metadata: {
+        receiptCount: Array.isArray(result?.receipts) ? result.receipts.length : body.items.length,
+        items: body.items,
+      },
+    });
+  }
   try {
     c.executionCtx?.waitUntil(
       Promise.resolve(
@@ -108,21 +123,23 @@ app.post(
     const result = await reversalService.reverseReceipt(poId, receiptId, body, {
       idempotencyKey,
     });
-    scheduleAuditEvent(c, {
-      domain: 'purchase-orders',
-      action: 'purchase_order.receipt.reverse',
-      result: 'success',
-      severity: 'critical',
-      targetType: 'purchase_order',
-      targetId: poId,
-      target_label: poId,
-      summary: `Reversed receipt ${receiptId} for purchase order ${poId}`,
-      metadata: {
-        receiptId,
-        reversalId: result?.reversal_id || null,
-        reversalQty: result?.reversal_qty || null,
-      },
-    });
+    if (!result?.replayed) {
+      scheduleAuditEvent(c, {
+        domain: 'purchase-orders',
+        action: 'purchase_order.receipt.reverse',
+        result: 'success',
+        severity: 'critical',
+        targetType: 'purchase_order',
+        targetId: poId,
+        target_label: poId,
+        summary: `Reversed receipt ${receiptId} for purchase order ${poId}`,
+        metadata: {
+          receiptId,
+          reversalId: result?.reversal_id || null,
+          reversalQty: result?.reversal_qty || null,
+        },
+      });
+    }
     try {
       c.executionCtx?.waitUntil(
         Promise.resolve(
@@ -159,59 +176,76 @@ app.post('/:id/shortage-closures', zValidator('json', ShortageClosureSchema), as
     idempotencyKey,
   });
 
-  const publisher = new DomainOutboxPublisher(c.env.DB);
-  const events = [
-    {
-      event_type: 'purchase_order_updated',
-      aggregate_type: 'purchase_order',
-      aggregate_id: poId,
-      payload: {
-        purchase_order_id: poId,
-        shortage_closed_count: result?.closed_count || 0,
-        shortage_closed_items: Array.isArray(result?.items) ? result.items.length : 0,
+  if (!result?.replayed) {
+    const publisher = new DomainOutboxPublisher(c.env.DB);
+    const events = [
+      {
+        event_type: 'purchase_order_updated',
+        aggregate_type: 'purchase_order',
+        aggregate_id: poId,
+        payload: {
+          purchase_order_id: poId,
+          shortage_closed_count: result?.closed_count || 0,
+          shortage_closed_items: Array.isArray(result?.items) ? result.items.length : 0,
+        },
       },
-    },
-  ];
-  if (
-    Array.isArray(result?.changedOrderProgressions) &&
-    result.changedOrderProgressions.length > 0
-  ) {
-    events.push(
-      ...result.changedOrderProgressions.map((progression) => ({
-        event_type: 'order_procurement_progressed',
-        aggregate_type: 'order',
-        aggregate_id: progression.orderId,
-        payload: {
-          purchase_order_id: poId,
-          order_id: progression.orderId,
-          order_line_id: progression.orderLineId,
-          order_line_display_status_after: progression.orderLineDisplayStatus,
-          procurement_status_after: progression.procurementStatus,
-          order_procurement_status_after: progression.procurementStatus,
-          trigger: 'purchase_order_shortage_closed',
-        },
-      }))
-    );
-  } else if (
-    Array.isArray(result?.changedOrderStatuses) &&
-    result.changedOrderStatuses.length > 0
-  ) {
-    events.push(
-      ...result.changedOrderStatuses.map(({ orderId, procurementStatus }) => ({
-        event_type: 'order_procurement_progressed',
-        aggregate_type: 'order',
-        aggregate_id: orderId,
-        payload: {
-          purchase_order_id: poId,
-          order_id: orderId,
-          procurement_status_after: procurementStatus,
-          order_procurement_status_after: procurementStatus,
-          trigger: 'purchase_order_shortage_closed',
-        },
-      }))
-    );
+    ];
+    if (
+      Array.isArray(result?.changedOrderProgressions) &&
+      result.changedOrderProgressions.length > 0
+    ) {
+      events.push(
+        ...result.changedOrderProgressions.map((progression) => ({
+          event_type: 'order_procurement_progressed',
+          aggregate_type: 'order',
+          aggregate_id: progression.orderId,
+          payload: {
+            purchase_order_id: poId,
+            order_id: progression.orderId,
+            order_line_id: progression.orderLineId,
+            order_line_display_status_after: progression.orderLineDisplayStatus,
+            procurement_status_after: progression.procurementStatus,
+            order_procurement_status_after: progression.procurementStatus,
+            trigger: 'purchase_order_shortage_closed',
+          },
+        }))
+      );
+    } else if (
+      Array.isArray(result?.changedOrderStatuses) &&
+      result.changedOrderStatuses.length > 0
+    ) {
+      events.push(
+        ...result.changedOrderStatuses.map(({ orderId, procurementStatus }) => ({
+          event_type: 'order_procurement_progressed',
+          aggregate_type: 'order',
+          aggregate_id: orderId,
+          payload: {
+            purchase_order_id: poId,
+            order_id: orderId,
+            procurement_status_after: procurementStatus,
+            order_procurement_status_after: procurementStatus,
+            trigger: 'purchase_order_shortage_closed',
+          },
+        }))
+      );
+    }
+    await publisher.publish(events);
+
+    scheduleAuditEvent(c, {
+      domain: 'purchase-orders',
+      action: 'purchase_order.shortage.close',
+      result: 'success',
+      severity: 'high',
+      targetType: 'purchase_order',
+      targetId: poId,
+      target_label: poId,
+      summary: `Closed purchase order shortages for ${poId}`,
+      metadata: {
+        closedCount: result?.closed_count || 0,
+        items: result?.items || [],
+      },
+    });
   }
-  await publisher.publish(events);
   try {
     c.executionCtx?.waitUntil(
       Promise.resolve(
@@ -227,20 +261,6 @@ app.post('/:id/shortage-closures', zValidator('json', ShortageClosureSchema), as
   } catch {
     // ignore missing executionCtx in non-worker environments
   }
-  scheduleAuditEvent(c, {
-    domain: 'purchase-orders',
-    action: 'purchase_order.shortage.close',
-    result: 'success',
-    severity: 'high',
-    targetType: 'purchase_order',
-    targetId: poId,
-    target_label: poId,
-    summary: `Closed purchase order shortages for ${poId}`,
-    metadata: {
-      closedCount: result?.closed_count || 0,
-      items: result?.items || [],
-    },
-  });
 
   return c.json({ success: true, data: result }, 201);
 });

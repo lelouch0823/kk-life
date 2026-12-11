@@ -9,6 +9,11 @@ import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { ProductProjectionRepository } from './ProductProjectionRepository.js';
 import { normalizeLookupToken } from '../../shared/utils/upstream-code-normalizer.js';
+import {
+    expandStaticCategoryTokens,
+    NON_SELLABLE_CATEGORY_IDS,
+    NON_SELLABLE_CATEGORY_NAMES,
+} from '../../shared/utils/category-taxonomy.js';
 
 const OPTIONAL_TABLE_FALSE_TTL_MS = 30_000;
 const optionalTableCacheByDb = new WeakMap();
@@ -118,6 +123,22 @@ export class ProductRepository {
             WHERE ${whereClause}
         `;
     }
+    async _hasPopulatedCategoriesTable() {
+        const hasTable = await this._hasOptionalTable('categories');
+        if (!hasTable) return false;
+        try {
+            const row = await queryFirst(
+                this.db,
+                'SELECT 1 AS ok FROM categories LIMIT 1',
+                [],
+                { label: 'product.filter.categories_non_empty' }
+            );
+            return Boolean(row);
+        }
+        catch {
+            return false;
+        }
+    }
     async buildProductFilterClause(filters = {}, { omit = [] } = {}) {
         const clauses = [];
         const params = [];
@@ -129,7 +150,50 @@ export class ProductRepository {
                 clauses.push('COALESCE(pp.active_variant_count, 0) = 0');
             }
         }
-        const normalizeList = (single, multi) => {
+        if (filters.excludeBoutiqueVm && !omit.includes('excludeBoutiqueVm')) {
+            const [hasPopulatedCategories, hasProductCategories] = await Promise.all([
+                this._hasPopulatedCategoriesTable(),
+                this._hasOptionalTable('product_categories'),
+            ]);
+            const excludedSeedJson = JSON.stringify([
+                ...new Set([...NON_SELLABLE_CATEGORY_IDS, ...NON_SELLABLE_CATEGORY_NAMES]),
+            ]);
+
+            if (hasPopulatedCategories) {
+                const pcExclusion = hasProductCategories
+                    ? ' OR EXISTS (SELECT 1 FROM product_categories pc_ex WHERE pc_ex.product_id = p.id AND pc_ex.category_id = vt.id)'
+                    : '';
+                clauses.push(
+                    `NOT EXISTS (
+                        WITH RECURSIVE
+                            vm_seed(val) AS (SELECT value FROM json_each(?)),
+                            vm_tree(id, name) AS (
+                                SELECT val, val FROM vm_seed
+                                UNION
+                                SELECT c.id, c.name FROM categories c JOIN vm_seed s ON (c.id = s.val OR c.name = s.val)
+                                UNION
+                                SELECT child.id, child.name FROM categories child JOIN vm_tree parent ON child.parent_id = parent.id
+                            )
+                        SELECT 1 FROM vm_tree vt
+                        WHERE vt.name = p.category${pcExclusion}
+                    )`
+                );
+                params.push(excludedSeedJson);
+            }
+            else {
+                clauses.push(
+                    '(p.category IS NULL OR p.category NOT IN (SELECT value FROM json_each(?)))'
+                );
+                params.push(JSON.stringify(NON_SELLABLE_CATEGORY_NAMES));
+                if (hasProductCategories) {
+                    clauses.push(
+                        'NOT EXISTS (SELECT 1 FROM product_categories pc_ex WHERE pc_ex.product_id = p.id AND pc_ex.category_id IN (SELECT value FROM json_each(?)))'
+                    );
+                    params.push(JSON.stringify(NON_SELLABLE_CATEGORY_IDS));
+                }
+            }
+        }
+        const normalizeList = (single, multi, maxItems = 30) => {
             const values = [];
             if (Array.isArray(multi)) {
                 for (const item of multi) {
@@ -145,16 +209,66 @@ export class ProductRepository {
             } else if (single !== undefined && single !== null && String(single).trim() !== '') {
                 values.push(String(single).trim());
             }
-            return [...new Set(values)].slice(0, 30);
+            return [...new Set(values)].slice(0, maxItems);
         };
-        const categories = normalizeList(filters.category, filters.categories);
-        if (categories.length === 1 && !omit.includes('category')) {
-            clauses.push('p.category = ?');
-            params.push(categories[0]);
-        }
-        else if (categories.length > 1 && !omit.includes('category')) {
-            clauses.push(`p.category IN (${categories.map(() => '?').join(', ')})`);
-            params.push(...categories);
+        const categories = normalizeList(filters.category, filters.categories, 100);
+        if (categories.length > 0 && !omit.includes('category')) {
+            const staticProbe = expandStaticCategoryTokens(categories);
+            const shouldExpandHierarchy =
+                staticProbe.recognized || categories.some((token) => token.startsWith('cat_'));
+
+            if (shouldExpandHierarchy) {
+                const [hasPopulatedCategories, hasProductCategoriesTable] = await Promise.all([
+                    this._hasPopulatedCategoriesTable(),
+                    this._hasOptionalTable('product_categories'),
+                ]);
+
+                if (hasPopulatedCategories) {
+                    // SQL 内联 WITH RECURSIVE + json_each(?)：无论勾选多少大类/细类均仅占 1 个绑定参数，零截断
+                    const pcMatch = hasProductCategoriesTable
+                        ? ' OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id = cs.id)'
+                        : '';
+                    clauses.push(
+                        `EXISTS (
+                            WITH RECURSIVE
+                                cat_seed(val) AS (SELECT value FROM json_each(?)),
+                                cat_sub(id, name) AS (
+                                    SELECT val, val FROM cat_seed
+                                    UNION
+                                    SELECT c.id, c.name FROM categories c JOIN cat_seed s ON (c.id = s.val OR c.name = s.val)
+                                    UNION
+                                    SELECT child.id, child.name FROM categories child JOIN cat_sub s ON child.parent_id = s.id
+                                )
+                            SELECT 1 FROM cat_sub cs
+                            WHERE cs.name = p.category${pcMatch}
+                        )`
+                    );
+                    params.push(JSON.stringify(categories));
+                }
+                else {
+                    // 无 categories 表或空表时回退静态权威分类树，同样使用 json_each(?) 压缩为 1~2 个绑定参数
+                    const targetNames = staticProbe.names.length > 0 ? staticProbe.names : categories;
+                    const targetIds = staticProbe.ids;
+                    if (hasProductCategoriesTable && targetIds.length > 0) {
+                        clauses.push(
+                            '(p.category IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id IN (SELECT value FROM json_each(?))))'
+                        );
+                        params.push(JSON.stringify(targetNames), JSON.stringify(targetIds));
+                    }
+                    else {
+                        clauses.push('p.category IN (SELECT value FROM json_each(?))');
+                        params.push(JSON.stringify(targetNames));
+                    }
+                }
+            }
+            else if (categories.length === 1) {
+                clauses.push('p.category = ?');
+                params.push(categories[0]);
+            }
+            else {
+                clauses.push(`p.category IN (${categories.map(() => '?').join(', ')})`);
+                params.push(...categories);
+            }
         }
         const brands = normalizeList(filters.brand, filters.brands);
         if (brands.length === 1 && !omit.includes('brand')) {

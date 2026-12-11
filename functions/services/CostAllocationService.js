@@ -12,6 +12,9 @@
 import { BadRequestError } from '../lib/hono/errors.js';
 import { toNumber } from '../api/utils/number.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
+import { ProductProjectionRefreshService } from './ProductProjectionRefreshService.js';
+
+const MAX_REMEMBERED_SETTLED_POS = 256;
 
 function getReceivedAllocationQty(item = {}) {
   return Math.max(toNumber(item.received_qty), 0);
@@ -108,34 +111,65 @@ export class CostAllocationService {
     this.db = db;
     this.repo = deps.repo;
     this.variantRepo = deps.variantRepo;
+    this.productProjectionRefreshService =
+      deps.productProjectionRefreshService || new ProductProjectionRefreshService(db);
+    this._settledPoIds = new Set();
+  }
+
+  _rememberSettledPo(poId) {
+    if (!poId) return;
+    if (this._settledPoIds.has(poId)) {
+      this._settledPoIds.delete(poId);
+    } else if (this._settledPoIds.size >= MAX_REMEMBERED_SETTLED_POS) {
+      const oldest = this._settledPoIds.values().next().value;
+      if (oldest !== undefined) this._settledPoIds.delete(oldest);
+    }
+    this._settledPoIds.add(poId);
   }
 
   /**
-   * 分摊运费和关税到各明细项
+   * 分摊运费和关税到各明细项，并同步更新变体移动加权平均成本（MAC）及商品投影。
    * 支持两种分摊方式：
    * - by_quantity: 按件数平均分摊
    * - by_value: 按商品入货金额比例分摊
    *
    * @param {string} poId
+   * @param {{ mode?: 'initial' | 'reallocate' }} [options]
+   *   - 'initial': 采购单从 arrived -> completed 首次结算（unit_cost 尚未计入 MAC）
+   *   - 'reallocate': 已结算采购单修改费用或手动重分摊（unit_cost + 旧分摊额已计入 MAC，须反解后重算）
    */
-  async allocateCosts(poId) {
+  async allocateCosts(poId, options = {}) {
     const po = await this.repo.findById(poId);
-    if (!po) return;
+    if (!po) return { allocated: false, variantIds: [], productIds: [] };
     requireCompletedPurchaseOrderForAllocation(po);
 
     // 优先使用实际费用，未填则使用预估费用
-    const shippingCost = po.actual_shipping_cost ?? po.estimated_shipping_cost ?? 0;
-    const tariffCost = po.actual_tariff_cost ?? po.estimated_tariff_cost ?? 0;
+    const shippingCost = Number(po.actual_shipping_cost ?? po.estimated_shipping_cost ?? 0) || 0;
+    const tariffCost = Number(po.actual_tariff_cost ?? po.estimated_tariff_cost ?? 0) || 0;
 
     const items = await this.repo.getItemsForAllocation(poId);
-    if (items.length === 0) return;
+    if (items.length === 0) return { allocated: false, variantIds: [], productIds: [] };
 
-    const hasPreviousAllocation = items.some(
+    const hasReceivedItems = items.some((item) => getReceivedAllocationQty(item) > 0);
+    if (!hasReceivedItems) {
+      return { allocated: false, variantIds: [], productIds: [] };
+    }
+
+    const hasStoredFreightOrTariff = items.some(
       (item) =>
         getReceivedAllocationQty(item) > 0 &&
         ((Number(item.allocated_freight) || 0) > 0 || (Number(item.allocated_tariff) || 0) > 0)
     );
-    if (shippingCost === 0 && tariffCost === 0 && !hasPreviousAllocation) return;
+    // 稳健判定本单 unit_cost 基数是否已计入过 MAC：
+    // 1. 显式传入 mode='initial'（唯一来自 arrived -> completed 首次状态流转）→ false；
+    // 2. 显式传入 mode='reallocate'（来自已 completed 采购单 PUT /:id 或 POST /:id/allocate）→ true；
+    // 3. 未传 mode（如直接调用服务单测）→ 任一明细已有非零分摊额，或本实例已对该 poId 完成过结算 → true。
+    const hasPreviousBaseApplied =
+      options.mode === 'initial'
+        ? false
+        : options.mode === 'reallocate'
+          ? true
+          : hasStoredFreightOrTariff || this._settledPoIds.has(poId);
 
     let allocations;
 
@@ -223,7 +257,7 @@ export class CostAllocationService {
     // 在上次运行中计入 MAC——即使某行因运费极小恰好分得 0 也必须纳入反解，防止重分摊漏扣
     // unit_cost * receivedQty 导致 MAC 虚高。
     const previousCostByVariant = new Map();
-    if (hasPreviousAllocation) {
+    if (hasPreviousBaseApplied) {
       for (const prev of previousAllocations) {
         if (!prev.variant_id || prev.receivedQty <= 0) continue;
         const prevCost =
@@ -280,6 +314,22 @@ export class CostAllocationService {
     if (allStatements.length > 0) {
       await this.db.batch(allStatements);
     }
+
+    this._rememberSettledPo(poId);
+
+    const affectedVariantIds = [...macInputsByVariant.keys()].filter(Boolean);
+    const affectedProductIds = [
+      ...new Set(items.map((item) => item?.product_id).filter(Boolean)),
+    ];
+    if (affectedVariantIds.length > 0 && this.productProjectionRefreshService) {
+      await this.productProjectionRefreshService.refreshByVariantIds(affectedVariantIds);
+    }
+
+    return {
+      allocated: allStatements.length > 0,
+      variantIds: affectedVariantIds,
+      productIds: affectedProductIds,
+    };
   }
 
   /**

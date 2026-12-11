@@ -2,17 +2,20 @@
   <div class="space-y-4">
     <!-- Sticky Editorial Masthead + Search/Filter Bar (始终吸顶，滚屏后呈暖白磨砂玻璃与细加载条) -->
     <SalesStickyHeader :stuck="isScrolled" :loading="isRefetching">
-      <div class="min-w-0">
-        <h1
-          tabindex="-1"
-          data-sales-list-heading="true"
-          class="sales-editorial-serif text-[26px] leading-tight font-normal tracking-tight text-(--text-main) focus:outline-none"
-        >
-          kk-life
-        </h1>
-        <p class="mt-0.5 truncate text-xs text-(--text-secondary)">
-          {{ headerSubtitle }}
-        </p>
+      <div class="flex min-w-0 items-center gap-2.5">
+        <BrandLogo variant="mark" size="sm" />
+        <div class="min-w-0">
+          <h1
+            tabindex="-1"
+            data-sales-list-heading="true"
+            class="sales-editorial-serif text-[26px] leading-tight font-normal tracking-tight text-(--text-main) focus:outline-none"
+          >
+            kk-life
+          </h1>
+          <p class="mt-0.5 truncate text-xs text-(--text-secondary)">
+            {{ headerSubtitle }}
+          </p>
+        </div>
       </div>
 
       <template #right>
@@ -59,14 +62,15 @@
 
         <router-link
           to="/sales/stats"
-          class="sales-spring-press inline-flex min-h-11 items-center gap-2 rounded-full border border-(--border-color) bg-(--bg-card) py-1 pr-3 pl-1.5 text-xs font-medium text-(--text-main) transition-colors hover:border-(--border-hover)"
+          :aria-label="salesperson?.name || t('sales.catalog.advisorFallback', '顾问')"
+          class="sales-spring-press inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full border border-(--border-color) bg-(--bg-card) p-1.5 text-xs font-medium text-(--text-main) transition-colors hover:border-(--border-hover) min-[380px]:py-1 min-[380px]:pr-3 min-[380px]:pl-1.5"
         >
           <span
-            class="flex size-7 items-center justify-center rounded-full bg-(--bg-muted) text-xs font-semibold text-(--text-main)"
+            class="flex size-7 shrink-0 items-center justify-center rounded-full bg-(--bg-muted) text-xs font-semibold text-(--text-main)"
           >
             {{ advisorInitial }}
           </span>
-          <span class="max-w-20 truncate tracking-wide uppercase">
+          <span class="hidden max-w-20 truncate tracking-wide uppercase min-[380px]:inline">
             {{ salesperson?.name || t('sales.catalog.advisorFallback', '顾问') }}
           </span>
         </router-link>
@@ -82,7 +86,7 @@
             <SearchInput
               v-model="keyword"
               :placeholder="t('sales.catalog.searchPlaceholder', '搜索品名、品牌、系列或 SKU')"
-              input-class="!h-11 !rounded-lg !border-(--border-color) !bg-(--bg-muted) text-sm"
+              input-class="!h-11 !rounded-lg !border-(--border-color) !bg-(--bg-muted)"
               :debounce="350"
               @clear="handleSearchClear"
             />
@@ -128,9 +132,10 @@
       </template>
     </SalesStickyHeader>
 
-    <!-- Horizontal Quick-Filter Strip (含右缘渐隐与滚动吸附提示) -->
+    <!-- Horizontal Quick-Filter Strip (含动态右缘渐隐 + 6 大在售一级大类胶囊快捷条) -->
     <div
-      class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-4 flex items-center gap-2 overflow-x-auto py-0.5 pr-8 pl-4 sm:mx-0 sm:pr-6 sm:pl-0"
+      v-scroll-fade-x
+      class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-0.5 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
       role="region"
       :aria-label="t('sales.catalog.quickFilters', '快捷筛选')"
     >
@@ -161,23 +166,23 @@
         @click="toggleStockQuick('out_of_stock')"
       />
       <SalesFilterChip
-        v-for="cat in filterOptions.categories"
-        :key="cat"
-        :label="cat"
-        :active="filters.categories.length === 1 && filters.categories[0] === cat"
+        v-for="cat in quickCategoryChips"
+        :key="cat.key"
+        :label="cat.label"
+        :active="filters.categories.length === 1 && filters.categories[0] === cat.value"
         size="sm"
-        @click="selectQuickCategory(cat)"
+        @click="selectQuickCategory(cat.value)"
       />
     </div>
 
-    <!-- Compact Editorial Curated Banner -->
+    <!-- Compact Editorial Curated Banner (右侧固定 1:1 零裁切暖石画框，杜绝随文案拉伸变形) -->
     <section
       v-if="showCuratedBanner"
       class="sales-stagger-item overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
       style="box-shadow: var(--shadow-card); --sales-stagger-idx: 0"
     >
-      <div class="grid grid-cols-12 items-stretch">
-        <div class="col-span-8 flex flex-col justify-between gap-3 p-4 sm:p-5">
+      <div class="flex items-center justify-between gap-3.5 p-3.5 min-[360px]:p-4 sm:p-5">
+        <div class="flex min-w-0 flex-1 flex-col justify-between gap-2.5">
           <div>
             <p
               class="sales-editorial-mono text-[10px] font-medium tracking-[0.14em] uppercase"
@@ -185,13 +190,13 @@
             >
               {{ t('sales.catalog.curatedEyebrow', 'CURATED CATALOG') }}
             </p>
-            <h2 class="sales-editorial-serif mt-1 text-xl leading-snug font-medium text-(--text-main)">
+            <h2 class="sales-editorial-serif mt-1 text-lg leading-snug font-medium text-(--text-main) min-[380px]:text-xl">
               {{ t('sales.catalog.curatedTitle', '当季在售精选图鉴') }}
             </h2>
             <div
               v-if="loading && products.length === 0"
               aria-hidden="true"
-              class="sales-skeleton-shimmer mt-1.5 h-3.5 w-40 rounded"
+              class="sales-skeleton-shimmer mt-1.5 h-3.5 w-36 rounded sm:w-44"
             />
             <p v-else class="mt-1 text-xs text-(--text-secondary)">
               {{
@@ -218,7 +223,7 @@
         </div>
 
         <div
-          class="relative col-span-4 min-h-32 overflow-hidden"
+          class="relative aspect-square size-24 shrink-0 overflow-hidden rounded-lg border border-(--border-subtle) p-1.5 min-[380px]:size-28 sm:size-32"
           style="background-color: var(--sales-photo-bg)"
         >
           <template v-if="bannerImageSrc && !bannerImageFailed">
@@ -233,7 +238,7 @@
               :alt="t('sales.catalog.curatedTitle', '当季在售精选图鉴')"
               fetchpriority="high"
               decoding="async"
-              class="size-full object-cover transition-opacity duration-300"
+              class="size-full object-contain transition-opacity duration-300"
               :class="bannerImageLoaded ? 'opacity-100' : 'opacity-0'"
               @load="bannerImageLoaded = true"
               @error="bannerImageFailed = true"
@@ -284,14 +289,17 @@
       @retry="fetchCatalog(1, false)"
     />
 
-    <!-- Loading Skeleton Grid (6 项完整对齐 2 列 / 3 列网格 + 还原底栏高度防 CLS) -->
-    <div v-else-if="loading && products.length === 0" class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+    <!-- Loading Skeleton Grid (8 项完整对齐 2 / 3 / 4 列 1:1 网格 + 还原底栏高度防 CLS) -->
+    <div
+      v-else-if="loading && products.length === 0"
+      class="grid grid-cols-2 gap-2.5 min-[360px]:gap-3 sm:grid-cols-3 lg:grid-cols-4"
+    >
       <div
-        v-for="idx in 6"
+        v-for="idx in 8"
         :key="idx"
         class="overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
       >
-        <div class="sales-skeleton-shimmer aspect-[3/4]" />
+        <div class="sales-skeleton-shimmer aspect-square" />
         <div class="space-y-2 p-3">
           <div class="sales-skeleton-shimmer h-2.5 w-16 rounded" />
           <div class="sales-skeleton-shimmer h-4 w-full rounded" />
@@ -318,14 +326,14 @@
       </template>
     </AsyncStatePanel>
 
-    <!-- 2-Column Editorial Product Grid -->
+    <!-- Multi-Viewport Responsive Editorial Product Grid (2 列 -> 3 列 -> 4 列) -->
     <section
       v-else
       class="space-y-4 transition-opacity duration-200"
       :class="isRefetching ? 'opacity-60' : 'opacity-100'"
       :aria-busy="isRefetching"
     >
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      <div class="grid grid-cols-2 gap-2.5 min-[360px]:gap-3 sm:grid-cols-3 lg:grid-cols-4">
         <SalesProductCard
           v-for="(product, index) in products"
           :key="product.id"
@@ -384,9 +392,11 @@ import {
   navigateToProductDetail,
 } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
+import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import { resolveSalesImageUrl } from '@/utils/sales-editorial';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import BrandLogo from '@/components/ui/BrandLogo.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import SalesFilterChip from '@/design-system/composed/sales/SalesFilterChip.vue';
@@ -600,6 +610,30 @@ const toggleStockQuick = (state) => {
   filters.stockState = filters.stockState === state ? 'all' : state;
   fetchCatalog(1, false);
 };
+
+// 快捷筛选条：优先展示 6 个在售一级大类胶囊（清爽不拥挤），无分组树时无缝回退至扁平分类列表
+const quickCategoryChips = computed(() => {
+  const groups = Array.isArray(filterOptions.value?.categoryGroups)
+    ? filterOptions.value.categoryGroups
+    : [];
+  if (groups.length > 0) {
+    return groups
+      .filter((group) => group?.name && group.id !== 'cat_boutique_vm')
+      .map((group) => ({
+        key: group.id || group.name,
+        value: group.name,
+        label: group.name,
+      }));
+  }
+  const flat = Array.isArray(filterOptions.value?.categories)
+    ? filterOptions.value.categories
+    : [];
+  return flat.map((cat) => ({
+    key: cat,
+    value: cat,
+    label: cat,
+  }));
+});
 
 const selectQuickCategory = (cat) => {
   if (filters.categories.length === 1 && filters.categories[0] === cat) {

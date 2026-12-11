@@ -458,7 +458,7 @@ describe('OrderProcurementDomainService', () => {
     expect(harness.calls.outboxConsumerMatrix).toEqual([
       {
         eventType: 'purchase_receipt_recorded',
-        consumers: ['audit', 'cache', 'notification', 'webhook'],
+        consumers: ['cache', 'notification', 'webhook'],
       },
       {
         eventType: 'inventory_received',
@@ -466,7 +466,7 @@ describe('OrderProcurementDomainService', () => {
       },
       {
         eventType: 'order_procurement_progressed',
-        consumers: ['audit', 'cache', 'notification', 'webhook'],
+        consumers: ['cache', 'notification', 'webhook'],
       },
     ]);
   });

@@ -20,7 +20,7 @@
         <SearchInput
           v-model="keyword"
           :placeholder="t('sales.search.placeholder', '搜索商品名、款号、系统款号或供应商款号')"
-          input-class="!h-11 !rounded-lg !border-(--border-hover) !bg-(--bg-card) text-sm"
+          input-class="!h-11 !rounded-lg !border-(--border-hover) !bg-(--bg-card)"
           :debounce="300"
           @search="handleDebouncedSearch"
           @clear="handleClearKeyword"
@@ -97,7 +97,8 @@
           </AppButton>
         </div>
         <div
-          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-4 flex items-center gap-2 overflow-x-auto py-0.5 pr-8 pl-4 sm:mx-0 sm:pr-6 sm:pl-0"
+          v-scroll-fade-x
+          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-0.5 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
         >
           <SalesFilterChip
             v-for="term in recentSearches"
@@ -116,7 +117,8 @@
           {{ t('sales.search.suggestedTitle', '热门品牌与系列') }}
         </span>
         <div
-          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-4 flex items-center gap-2 overflow-x-auto py-0.5 pr-8 pl-4 sm:mx-0 sm:pr-6 sm:pl-0"
+          v-scroll-fade-x
+          class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-0.5 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
         >
           <SalesFilterChip
             v-for="tag in suggestedBrandTags"
@@ -210,13 +212,13 @@
     />
 
     <!-- Loading Skeleton -->
-    <div v-else-if="loading && products.length === 0" class="space-y-3">
+    <div v-else-if="loading && products.length === 0" class="grid grid-cols-1 gap-3 md:grid-cols-2">
       <div
         v-for="idx in 4"
         :key="idx"
         class="flex gap-3.5 rounded-lg border border-(--border-color) bg-(--bg-card) p-3"
       >
-        <div class="sales-skeleton-shimmer aspect-[3/4] w-24 shrink-0 rounded-md" />
+        <div class="sales-skeleton-shimmer aspect-square w-20 shrink-0 rounded-md min-[360px]:w-24" />
         <div class="flex-1 space-y-2.5 py-1">
           <div class="sales-skeleton-shimmer h-3 w-24 rounded" />
           <div class="sales-skeleton-shimmer h-4 w-3/4 rounded" />
@@ -240,32 +242,34 @@
       </template>
     </AsyncStatePanel>
 
-    <!-- 1-Column Horizontal Buyer Product Cards -->
+    <!-- Responsive Horizontal Buyer Product Cards (手机单列，平板/桌面双列网格) -->
     <section
       v-else
       class="space-y-3 transition-opacity duration-200"
       :class="isRefetching ? 'opacity-60' : 'opacity-100'"
       :aria-busy="isRefetching"
     >
-      <SalesProductCard
-        v-for="(product, index) in products"
-        :key="product.id"
-        :product="product"
-        layout="row"
-        :highlight-query="keyword"
-        :priority="index < 2"
-        :stagger-index="index % 12"
-        :bag-qty="getProductBagQty(product)"
-        :quick-order-label="t('sales.catalog.quickAddBag', '+ 加预订')"
-        :select-variant-label="t('sales.catalog.selectVariant', '选规格')"
-        :in-stock-label="t('sales.stock.inStock', '现货')"
-        :replenishing-label="t('sales.stock.replenishing', '在途')"
-        :out-of-stock-preorder-label="t('sales.stock.outOfStockPreorder', '无现货 · 可预订')"
-        :out-of-stock-short-label="t('sales.stock.outOfStockShort', '无现货')"
-        :unit-label="t('sales.stock.unit', '件')"
-        @select="openProductDetail"
-        @quick-order="handleQuickPreOrder"
-      />
+      <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <SalesProductCard
+          v-for="(product, index) in products"
+          :key="product.id"
+          :product="product"
+          layout="row"
+          :highlight-query="keyword"
+          :priority="index < 2"
+          :stagger-index="index % 12"
+          :bag-qty="getProductBagQty(product)"
+          :quick-order-label="t('sales.catalog.quickAddBag', '+ 加预订')"
+          :select-variant-label="t('sales.catalog.selectVariant', '选规格')"
+          :in-stock-label="t('sales.stock.inStock', '现货')"
+          :replenishing-label="t('sales.stock.replenishing', '在途')"
+          :out-of-stock-preorder-label="t('sales.stock.outOfStockPreorder', '无现货 · 可预订')"
+          :out-of-stock-short-label="t('sales.stock.outOfStockShort', '无现货')"
+          :unit-label="t('sales.stock.unit', '件')"
+          @select="openProductDetail"
+          @quick-order="handleQuickPreOrder"
+        />
+      </div>
 
       <div v-if="canLoadMore" class="flex justify-center pt-2">
         <AppButton
@@ -304,6 +308,7 @@ import {
   navigateToProductDetail,
 } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
+import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import { resolveSalesImageUrl } from '@/utils/sales-editorial';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';

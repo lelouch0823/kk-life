@@ -128,4 +128,35 @@ describe('SalesProductCard', () => {
     expect(singleWrapper.text()).toContain('现货 5 件');
     expect(singleWrapper.text()).toContain('在途 +8');
   });
+
+  it('renders 1:1 aspect-square + object-contain uncropped frames and @container query hooks in both grid and row modes', () => {
+    const gridWrapper = mount(SalesProductCard, {
+      props: {
+        product: { ...baseProduct, primaryImage: '/file/plate-1' },
+        layout: 'grid',
+      },
+      global: {
+        stubs: { AppIcon: true, SalesColorSwatch: true },
+      },
+    });
+    expect(gridWrapper.get('article').classes()).toContain('sales-product-card-cq');
+    const gridImg = gridWrapper.get('img');
+    expect(gridImg.classes()).toContain('object-contain');
+    expect(gridImg.element.parentElement.className).toContain('aspect-square');
+    expect(gridImg.element.parentElement.className).toContain('p-1.5');
+
+    const rowWrapper = mount(SalesProductCard, {
+      props: {
+        product: { ...baseProduct, primaryImage: '/file/plate-1' },
+        layout: 'row',
+      },
+      global: {
+        stubs: { AppIcon: true, SalesColorSwatch: true },
+      },
+    });
+    expect(rowWrapper.get('article').classes()).toContain('sales-product-card-cq');
+    const rowImg = rowWrapper.get('img');
+    expect(rowImg.classes()).toContain('object-contain');
+    expect(rowImg.element.parentElement.className).toContain('aspect-square');
+  });
 });

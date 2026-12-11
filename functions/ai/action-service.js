@@ -19,7 +19,28 @@ import { DomainOutboxPublisher } from '../services/DomainOutboxPublisher.js';
 import { runOutboxPoller } from '../api/cron/outbox.js';
 import { scheduleProductCacheInvalidation } from '../services/_shared/cache-invalidation.js';
 import { evaluateActionPermission } from '../lib/authz/index.js';
+import { scheduleAuditEvent } from '../lib/hono/_shared/audit-helpers.js';
 import { serializeLogSafe } from './log-safe-serializer.js';
+
+function resolveActionAuditContext(actionContext, user) {
+  const c = actionContext?.c;
+  const db = c?.env?.DB || actionContext?.env?.DB;
+  if (!db) return null;
+
+  if (c && c.env?.DB && typeof c.get === 'function') {
+    return c;
+  }
+
+  return {
+    env: { ...(actionContext?.env || {}), ...(c?.env || {}), DB: db },
+    executionCtx: c?.executionCtx,
+    req: c?.req,
+    get(key) {
+      if (key === 'user') return c?.get?.('user') || user || null;
+      return c?.get?.(key) ?? null;
+    },
+  };
+}
 
 function safeWaitUntil(c, promise) {
   const safePromise = Promise.resolve(promise).catch((err) => {
@@ -295,21 +316,44 @@ export function createAIActionService(deps = {}) {
 
   return {
     async handleTurn({ text = '', context = {}, user = null, actionContext = null } = {}) {
-      const contextSlots = await deriveSlots(context, actionContext?.repos || {});
-      const orchestrator = createOrchestrator(actionContext || {});
+      const auditCtx = resolveActionAuditContext(actionContext, user);
       const sessionId =
         String(
           context?.actionSessionId || context?.sessionId || actionContext?.sessionId || ''
         ).trim() || null;
-      const actionResult = await orchestrator.advance({
-        userId: user?.id || 'anonymous',
-        user,
-        text,
-        slots: contextSlots,
-        confirmation: detectConfirmation(text),
-        cancellation: detectCancellation(text),
-        sessionId,
-      });
+
+      let actionResult;
+      try {
+        const contextSlots = await deriveSlots(context, actionContext?.repos || {});
+        const orchestrator = createOrchestrator(actionContext || {});
+        actionResult = await orchestrator.advance({
+          userId: user?.id || 'anonymous',
+          user,
+          text,
+          slots: contextSlots,
+          confirmation: detectConfirmation(text),
+          cancellation: detectCancellation(text),
+          sessionId,
+        });
+      } catch (error) {
+        if (auditCtx) {
+          await scheduleAuditEvent(auditCtx, {
+            domain: 'ai-action',
+            action: 'ai.action.failed',
+            result: 'failed',
+            severity: 'high',
+            targetType: 'ai_action',
+            targetId: sessionId,
+            summary: 'AI action execution failed',
+            metadata: {
+              sessionId,
+              errorCode: error?.code || error?.name || 'ERROR',
+              message: String(error?.message || '').slice(0, 200),
+            },
+          });
+        }
+        throw error;
+      }
 
       if (!actionResult) {
         return {
@@ -321,6 +365,23 @@ export function createAIActionService(deps = {}) {
       }
 
       if (actionResult.kind === 'action_denied') {
+        const entityType = actionResult.payload?.entityType || 'entity';
+        if (auditCtx) {
+          await scheduleAuditEvent(auditCtx, {
+            domain: 'ai-action',
+            action: `ai.action.${entityType}.denied`,
+            result: 'denied',
+            severity: 'high',
+            targetType: entityType,
+            targetId: actionResult.payload?.sessionId || sessionId,
+            summary: `Denied AI action create_${entityType}`,
+            metadata: {
+              sessionId: actionResult.payload?.sessionId || sessionId,
+              entityType,
+              requiredPermission: actionResult.payload?.requiredPermission || null,
+            },
+          });
+        }
         const deniedPayload = {
           ...actionResult.payload,
           message: '当前账号没有执行该 AI 写操作的权限。',
@@ -340,61 +401,104 @@ export function createAIActionService(deps = {}) {
         };
       }
 
-      if (
-        actionResult.kind === 'action_submitted' &&
-        actionResult.payload?.entityType === 'purchase_order' &&
-        actionResult.payload?.purchaseOrderCreated
-      ) {
-        await publishPurchaseOrderCreated(actionContext || {}, {
-          ...actionResult.payload.purchaseOrderCreated,
-          sessionId: actionResult.payload.sessionId || null,
-        });
-        const sessionStore = createSessionStore(actionContext || {});
-        if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
-          await sessionStore.updateSession(actionResult.payload.sessionId, {
-            status: 'completed',
-          });
-        }
-      }
-
-      if (
-        actionResult.kind === 'action_submitted' &&
-        actionResult.payload?.entityType === 'product' &&
-        actionResult.payload?.productCreated
-      ) {
-        await publishProductCreated(actionContext || {}, {
-          ...actionResult.payload.productCreated,
-          sessionId: actionResult.payload.sessionId || null,
-        });
-        const sessionStore = createSessionStore(actionContext || {});
-        if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
-          await sessionStore.updateSession(actionResult.payload.sessionId, {
-            status: 'completed',
-          });
-        }
-      }
-
-      if (
-        actionResult.kind === 'action_submitted' &&
-        actionResult.payload?.entityType === 'order' &&
-        actionResult.payload?.orderCreated
-      ) {
-        await publishOrderCreated(
-          {
-            ...(actionContext || {}),
-            user,
-          },
-          {
-            ...actionResult.payload.orderCreated,
+      try {
+        if (
+          actionResult.kind === 'action_submitted' &&
+          actionResult.payload?.entityType === 'purchase_order' &&
+          actionResult.payload?.purchaseOrderCreated
+        ) {
+          await publishPurchaseOrderCreated(actionContext || {}, {
+            ...actionResult.payload.purchaseOrderCreated,
             sessionId: actionResult.payload.sessionId || null,
+          });
+          const sessionStore = createSessionStore(actionContext || {});
+          if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
+            await sessionStore.updateSession(actionResult.payload.sessionId, {
+              status: 'completed',
+            });
           }
-        );
-        const sessionStore = createSessionStore(actionContext || {});
-        if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
-          await sessionStore.updateSession(actionResult.payload.sessionId, {
-            status: 'completed',
+        }
+
+        if (
+          actionResult.kind === 'action_submitted' &&
+          actionResult.payload?.entityType === 'product' &&
+          actionResult.payload?.productCreated
+        ) {
+          await publishProductCreated(actionContext || {}, {
+            ...actionResult.payload.productCreated,
+            sessionId: actionResult.payload.sessionId || null,
+          });
+          const sessionStore = createSessionStore(actionContext || {});
+          if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
+            await sessionStore.updateSession(actionResult.payload.sessionId, {
+              status: 'completed',
+            });
+          }
+        }
+
+        if (
+          actionResult.kind === 'action_submitted' &&
+          actionResult.payload?.entityType === 'order' &&
+          actionResult.payload?.orderCreated
+        ) {
+          await publishOrderCreated(
+            {
+              ...(actionContext || {}),
+              user,
+            },
+            {
+              ...actionResult.payload.orderCreated,
+              sessionId: actionResult.payload.sessionId || null,
+            }
+          );
+          const sessionStore = createSessionStore(actionContext || {});
+          if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
+            await sessionStore.updateSession(actionResult.payload.sessionId, {
+              status: 'completed',
+            });
+          }
+        }
+      } catch (effectError) {
+        if (auditCtx) {
+          await scheduleAuditEvent(auditCtx, {
+            domain: 'ai-action',
+            action: 'ai.action.failed',
+            result: 'failed',
+            severity: 'high',
+            targetType: actionResult.payload?.entityType || 'ai_action',
+            targetId: actionResult.payload?.createdEntityId || actionResult.payload?.sessionId || sessionId,
+            summary: 'AI action post-submit effect failed',
+            metadata: {
+              sessionId: actionResult.payload?.sessionId || sessionId,
+              entityType: actionResult.payload?.entityType || null,
+              createdEntityId: actionResult.payload?.createdEntityId || null,
+              errorCode: effectError?.code || effectError?.name || 'ERROR',
+            },
           });
         }
+        throw effectError;
+      }
+
+      if (actionResult.kind === 'action_submitted' && auditCtx) {
+        const entityType = actionResult.payload?.entityType || 'entity';
+        const createdId = actionResult.payload?.createdEntityId || null;
+        const createdLabel = actionResult.payload?.createdEntityLabel || createdId;
+        await scheduleAuditEvent(auditCtx, {
+          domain: 'ai-action',
+          action: `ai.action.${entityType}.create`,
+          result: 'success',
+          severity: entityType === 'salesperson' ? 'critical' : 'high',
+          targetType: entityType,
+          targetId: createdId,
+          target_label: createdLabel,
+          summary: `Created ${entityType} ${createdLabel || ''} via AI action`.trim(),
+          metadata: {
+            sessionId: actionResult.payload?.sessionId || sessionId,
+            entityType,
+            createdEntityId: createdId,
+            targetModule: actionResult.payload?.targetModule || null,
+          },
+        });
       }
 
       const refreshEvent =

@@ -353,6 +353,13 @@ app.patch('/:id/values/:valueId/archive', async (c) => {
       await ensureProductExists(productRepo, productId);
       const effect = await dimensionRepo.archiveVariantsByValue(productId, valueId);
       const value = await dimensionRepo.archiveValue(productId, valueId);
+
+      // 归档规格值会同步归档关联变体，必须先刷新 product_projection 再发缓存失效事件
+      const { ProductProjectionRefreshService } =
+        await import('../../../../../../services/ProductProjectionRefreshService.js');
+      const refreshService = new ProductProjectionRefreshService(env.DB);
+      await refreshService.refreshByProductId(productId, getSafeExecutionCtx(c));
+
       return { success: true, data: { value, effect } };
     },
     publish: async ({ reservation }) => {

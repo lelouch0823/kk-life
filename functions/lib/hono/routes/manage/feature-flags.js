@@ -6,6 +6,8 @@ import { SettingsRepository } from '../../../../repositories/SettingsRepository.
 import { requirePermission } from '../../middleware/auth.js';
 import { withCache, scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
 import { parseBooleanFlag } from '../../../../ai/config-schema.js';
+import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 
 const CATEGORY = 'featureFlags';
 const FLAG_STORAGE_PREFIX = 'feature_flag:';
@@ -30,6 +32,24 @@ function scheduleFeatureFlagsCacheInvalidation(c) {
 }
 
 const app = new Hono();
+export const auditRouteDeclarations = declareAuditRoutes([
+  {
+    method: 'PATCH',
+    path: '/:key',
+    domain: 'settings',
+    action: 'feature_flag.update',
+    severity: 'high',
+    targetType: 'feature_flag',
+  },
+  {
+    method: 'POST',
+    path: '/',
+    domain: 'settings',
+    action: 'feature_flag.batch_upsert',
+    severity: 'high',
+    targetType: 'feature_flag',
+  },
+]);
 app.use('*', requirePermission('admin:full'));
 
 const FlagKeySchema = z.object({
@@ -125,10 +145,26 @@ app.patch('/:key', zValidator('json', UpdateFlagSchema), async (c) => {
     description: description ?? null,
   });
   scheduleFeatureFlagsCacheInvalidation(c);
+  const resolvedEnabled = parseBooleanFlag(value);
+  scheduleAuditEvent(c, {
+    domain: 'settings',
+    action: 'feature_flag.update',
+    result: 'success',
+    severity: 'high',
+    targetType: 'feature_flag',
+    targetId: key,
+    target_label: key,
+    summary: `Updated feature flag ${key} (enabled=${resolvedEnabled})`,
+    metadata: {
+      key,
+      enabled: resolvedEnabled,
+      description: description ?? null,
+    },
+  });
 
   return c.json({
     success: true,
-    data: { key, enabled: parseBooleanFlag(value), description: description ?? null },
+    data: { key, enabled: resolvedEnabled, description: description ?? null },
   });
 });
 
@@ -146,6 +182,18 @@ app.post('/', zValidator('json', BatchCreateFlagsSchema), async (c) => {
 
   await repo.batchUpsert(settings);
   scheduleFeatureFlagsCacheInvalidation(c);
+  scheduleAuditEvent(c, {
+    domain: 'settings',
+    action: 'feature_flag.batch_upsert',
+    result: 'success',
+    severity: 'high',
+    targetType: 'feature_flag',
+    summary: `Batch upserted ${settings.length} feature flags`,
+    metadata: {
+      count: settings.length,
+      keys: flags.map((f) => f.key),
+    },
+  });
 
   return c.json({
     success: true,

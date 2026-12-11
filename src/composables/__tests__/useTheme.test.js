@@ -17,17 +17,27 @@ describe('useTheme Composable', () => {
     });
   });
 
-  it('toggleTheme should switch theme', () => {
-    const { isDark, toggleTheme } = useTheme();
-    isDark.value = false;
+  it('toggleTheme should switch theme and sync theme-color meta', () => {
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', 'theme-color');
+    document.head.appendChild(meta);
 
-    toggleTheme();
-    expect(isDark.value).toBe(true);
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    try {
+      const { isDark, toggleTheme } = useTheme();
+      isDark.value = false;
 
-    toggleTheme();
-    expect(isDark.value).toBe(false);
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
+      toggleTheme();
+      expect(isDark.value).toBe(true);
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+      expect(meta.getAttribute('content')).toBe('#0c0a09');
+
+      toggleTheme();
+      expect(isDark.value).toBe(false);
+      expect(document.documentElement.classList.contains('dark')).toBe(false);
+      expect(meta.getAttribute('content')).toBe('#fafaf9');
+    } finally {
+      meta.remove();
+    }
   });
 
   it('initTheme should load from localStorage', () => {

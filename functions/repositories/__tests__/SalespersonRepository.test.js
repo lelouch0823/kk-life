@@ -332,6 +332,7 @@ describe('SalespersonRepository', () => {
 
     await expect(repo.hasOrders('sales-1')).resolves.toBe(true);
     await expect(repo.hasOrders('sales-2')).resolves.toBe(false);
+    expect(db.prepare.mock.calls[0][0]).not.toContain('archived_at IS NULL');
   });
 
   it('records login metadata and forwards nullable device fields', async () => {

@@ -51,13 +51,13 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'prompt',
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
+      includeAssets: ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
       manifest: {
         name: 'kk-life 订单管理系统',
         short_name: 'KK Order',
         description: 'kk-life 订单管理系统 - 产品、销售、订单管理',
-        theme_color: '#3b82f6',
-        background_color: '#ffffff',
+        theme_color: '#fafaf9',
+        background_color: '#fafaf9',
         display: 'standalone',
         orientation: 'portrait',
         start_url: '/',
@@ -166,6 +166,7 @@ export default defineConfig({
 
   // 开发服务器配置
   server: {
+    host: '0.0.0.0',
     port: 3000,
     open: true,
     cors: true,
@@ -184,6 +185,7 @@ export default defineConfig({
 
   // 预览服务器配置
   preview: {
+    host: '0.0.0.0',
     port: 4173,
     open: true
   },

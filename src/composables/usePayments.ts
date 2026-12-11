@@ -7,12 +7,13 @@
  * @module composables/usePayments
  */
 
-import { ref, type Ref } from 'vue';
+import { ref, watch, type Ref } from 'vue';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
 import { useAuth } from '@/composables/useAuth';
 import { extractErrorMessage } from '@/utils/api-helpers';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 
 /** 付款记录接口 */
 export interface Payment {
@@ -59,6 +60,17 @@ export function usePayments(orderId: Ref<string | null>) {
   // 加载失败标记：付款记录拉取失败时卡片必须能区分"暂无付款"与
   // "加载失败"，否则管理员会把失败空态当成无付款而重复录款
   const loadFailed = ref(false);
+  const addPaymentIdem = createIdempotencyKeyTracker();
+  const refundPaymentIdem = createIdempotencyKeyTracker();
+
+  function resetPaymentIdempotency(): void {
+    addPaymentIdem.reset();
+    refundPaymentIdem.reset();
+  }
+
+  watch(orderId, () => {
+    resetPaymentIdempotency();
+  });
 
   /**
    * 加载付款记录
@@ -88,24 +100,35 @@ export function usePayments(orderId: Ref<string | null>) {
   /**
    * 添加付款记录
    */
-  async function addPayment(params: {
-    amount: number;
-    method: string;
-    referenceNo?: string;
-    notes?: string;
-  }): Promise<boolean> {
+  async function addPayment(
+    params: {
+      amount: number;
+      method: string;
+      referenceNo?: string;
+      notes?: string;
+    },
+    idempotencyKey?: string
+  ): Promise<boolean> {
     if (!orderId.value) return false;
 
+    const resolvedKey = addPaymentIdem.resolve(
+      { action: 'addPayment', orderId: orderId.value, params },
+      idempotencyKey
+    );
     adding.value = true;
     try {
       const res = await authFetch(API.MANAGE_ORDER_PAYMENTS(orderId.value), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': resolvedKey,
+        },
         body: JSON.stringify(params),
       });
       const data = await res.json();
 
       if (data.success) {
+        addPaymentIdem.reset();
         addToast({ message: t('order.payment.addSuccess'), type: 'success' });
         await loadPayments();
         return true;
@@ -124,24 +147,35 @@ export function usePayments(orderId: Ref<string | null>) {
   /**
    * 添加退款记录（负额入账，服务端按可退净额校验）
    */
-  async function refundPayment(params: {
-    amount: number;
-    method: string;
-    referenceNo?: string;
-    notes?: string;
-  }): Promise<boolean> {
+  async function refundPayment(
+    params: {
+      amount: number;
+      method: string;
+      referenceNo?: string;
+      notes?: string;
+    },
+    idempotencyKey?: string
+  ): Promise<boolean> {
     if (!orderId.value) return false;
 
+    const resolvedKey = refundPaymentIdem.resolve(
+      { action: 'refundPayment', orderId: orderId.value, params },
+      idempotencyKey
+    );
     adding.value = true;
     try {
       const res = await authFetch(API.MANAGE_ORDER_REFUNDS(orderId.value), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': resolvedKey,
+        },
         body: JSON.stringify(params),
       });
       const data = await res.json();
 
       if (data.success) {
+        refundPaymentIdem.reset();
         addToast({ message: t('order.payment.refundSuccess'), type: 'success' });
         await loadPayments();
         return true;
@@ -194,5 +228,6 @@ export function usePayments(orderId: Ref<string | null>) {
     addPayment,
     refundPayment,
     deletePayment,
+    resetPaymentIdempotency,
   };
 }

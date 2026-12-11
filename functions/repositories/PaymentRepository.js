@@ -545,7 +545,7 @@ export class PaymentRepository {
            SELECT
              o.id AS order_id,
              o.customer_id,
-             COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS total_amount
+             COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS order_total
            FROM orders o
            LEFT JOIN order_lines ol ON ol.order_id = o.id
            LEFT JOIN product_variants pv ON ol.variant_id = pv.id
@@ -557,18 +557,20 @@ export class PaymentRepository {
            c.name AS customer_name,
            c.company AS customer_company,
            COUNT(order_amounts.order_id) AS order_count,
-           COALESCE(SUM(order_amounts.total_amount), 0) AS total_amount,
-           COALESCE(SUM(paid.total_paid), 0) AS total_paid
+           COALESCE(SUM(order_amounts.order_total), 0) AS sum_total_amount,
+           COALESCE(SUM(paid.order_paid), 0) AS sum_total_paid,
+           COALESCE(SUM(order_amounts.order_total), 0) AS total_amount,
+           COALESCE(SUM(paid.order_paid), 0) AS total_paid
          FROM order_amounts
          JOIN customers c ON order_amounts.customer_id = c.id
          LEFT JOIN (
-           SELECT order_id, SUM(amount) AS total_paid
+           SELECT order_id, SUM(amount) AS order_paid
            FROM payments
            GROUP BY order_id
          ) paid ON paid.order_id = order_amounts.order_id
          GROUP BY c.id, c.name, c.company
-         HAVING total_paid < total_amount
-         ORDER BY (total_amount - total_paid) DESC
+         HAVING ROUND(COALESCE(SUM(paid.order_paid), 0), 2) < ROUND(COALESCE(SUM(order_amounts.order_total), 0), 2)
+         ORDER BY (COALESCE(SUM(order_amounts.order_total), 0) - COALESCE(SUM(paid.order_paid), 0)) DESC
          LIMIT ?`
       )
       .bind(limit)
@@ -579,9 +581,10 @@ export class PaymentRepository {
       customerName: row.customer_name,
       customerCompany: row.customer_company,
       orderCount: row.order_count,
-      totalAmount: row.total_amount,
-      totalPaid: row.total_paid,
-      outstanding: row.total_amount - row.total_paid,
+      totalAmount: row.sum_total_amount ?? row.total_amount,
+      totalPaid: row.sum_total_paid ?? row.total_paid,
+      outstanding:
+        (row.sum_total_amount ?? row.total_amount) - (row.sum_total_paid ?? row.total_paid),
     }));
   }
 }

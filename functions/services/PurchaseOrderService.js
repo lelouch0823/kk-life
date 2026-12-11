@@ -292,10 +292,11 @@ export class PurchaseOrderService {
       }
     }
 
-    // 4. 如果是结算完成，触发成本分摊
+    // 4. 如果是结算完成，触发首次成本分摊（即使 0 运费/0 关税也将 unit_cost 计入变体 MAC）
+    let allocationResult = null;
     if (newStatus === 'completed') {
       try {
-        await this.allocateCosts(poId);
+        allocationResult = await this.allocateCosts(poId, { mode: 'initial' });
       } catch (error) {
         await this.repo.updateStatusIfCurrent(poId, newStatus, po.status);
         throw error;
@@ -310,6 +311,7 @@ export class PurchaseOrderService {
       changedOrderIds,
       changedOrderStatuses,
       targetProcurementStatus: targetProcurementStatus || null,
+      allocatedProductIds: allocationResult?.productIds || [],
       stockUpdated,
       totalStockAdded,
     };
@@ -320,8 +322,9 @@ export class PurchaseOrderService {
   /**
    * 分摊运费和关税到各明细项（委托 CostAllocationService）
    * @param {string} poId
+   * @param {{ mode?: 'initial' | 'reallocate' }} [options]
    */
-  async allocateCosts(poId) {
+  async allocateCosts(poId, options = { mode: 'reallocate' }) {
     // 审查发现 6：分摊互斥——CostAllocationService 在 batch 外反解上一次
     // 分摊额，两个并发 allocate 会双重反解使 MAC 成本下偏；资源锁
     //（10 分钟 stale 接管自愈）保证同 PO 串行执行
@@ -334,7 +337,7 @@ export class PurchaseOrderService {
       commandId: crypto.randomUUID(),
     });
     try {
-      return await this.costAllocationService.allocateCosts(poId);
+      return await this.costAllocationService.allocateCosts(poId, options);
     } finally {
       await releaseProcurementResourceLocks({
         commandIdempotencyRepo: this.commandIdempotencyRepo,

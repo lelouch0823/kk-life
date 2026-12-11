@@ -31,7 +31,7 @@ export const onRequest = [
       return next();
     }
 
-    // 验证 JWT（isAdminAuthenticated 同时校验令牌类型，防止销售端/分享令牌进入管理后台）
+    // 验证 JWT（isAdminAuthenticated 同时校验令牌类型、KV jti 登出吊销与 users.token_version 实时状态）
     const isAdmin = await isAdminAuthenticated(request, env);
     if (isAdmin) {
       return next();

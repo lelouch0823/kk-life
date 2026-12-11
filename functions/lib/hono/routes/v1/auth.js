@@ -10,6 +10,7 @@ import {
   verifyTurnstile,
   MSG,
 } from '../../../../_shared/utils.js';
+import { revokeAdminTokenJti } from '../../../../api/utils/auth.js';
 import { normalizeUserContext } from '../../_shared/auth-context.js';
 import { loginRateLimitMiddleware } from '../../middleware/rateLimit.js';
 import {
@@ -207,6 +208,24 @@ app.post('/logout', async (c) => {
     }
   }
   if (user) {
+    // H-03：服务端即时吊销当前会话——DB 用户递增 token_version（并写 KV jti 双保险），
+    // 环境变量内置 admin 在 KV 写入 jti 吊销标记，防止登出后旧 7 天 JWT 继续通行
+    if (user.type === 'user' && typeof c.env?.DB?.prepare === 'function') {
+      try {
+        const stmt = c.env.DB.prepare(
+          'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
+        );
+        await stmt?.bind?.(Date.now(), user.id)?.run?.();
+      } catch (err) {
+        console.error('[Auth] Failed to bump user token_version on logout:', err?.message || err);
+      }
+    }
+    try {
+      await revokeAdminTokenJti(user, c.env);
+    } catch (err) {
+      console.error('[Auth] Failed to record KV token revocation on logout:', err?.message || err);
+    }
+
     scheduleAuditEvent(c, {
       domain: 'v1-auth',
       action: 'admin.auth.logout',

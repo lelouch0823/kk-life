@@ -8,11 +8,21 @@ export function normalizeAuditRouteMethod(method) {
     .toUpperCase();
 }
 
-export function normalizeAuditRouteKey({ method, path }) {
-  return `${normalizeAuditRouteMethod(method)} ${String(path || '').trim()}`;
+export function normalizeAuditRouteFile(file) {
+  return String(file || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '');
+}
+
+export function normalizeAuditRouteKey({ file, method, path } = {}) {
+  const routeKey = `${normalizeAuditRouteMethod(method)} ${String(path || '').trim()}`;
+  const normalizedFile = normalizeAuditRouteFile(file);
+  return normalizedFile ? `${normalizedFile}::${routeKey}` : routeKey;
 }
 
 export function declareAuditRoute(input = {}) {
+  const file = normalizeAuditRouteFile(input.file);
   const method = normalizeAuditRouteMethod(input.method);
   const path = String(input.path || '').trim();
   const domain = String(input.domain || '').trim();
@@ -44,6 +54,7 @@ export function declareAuditRoute(input = {}) {
   }
 
   return {
+    ...(file ? { file } : {}),
     method,
     path,
     domain,
@@ -58,7 +69,7 @@ export function declareAuditRoute(input = {}) {
     excludedReason: input.excludedReason || null,
     runtimeAssertionLevel,
     highRisk: Boolean(input.highRisk),
-    key: normalizeAuditRouteKey({ method, path }),
+    key: normalizeAuditRouteKey({ file, method, path }),
   };
 }
 

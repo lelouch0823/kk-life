@@ -5,6 +5,7 @@ import {
   extractRequestToken,
   MSG,
 } from '../../../_shared/utils.js';
+import { verifyAdminSessionState } from '../../../api/utils/auth.js';
 import { evaluateUserPermission } from '../../authz/index.js';
 import { isLegacyJwtContext } from '../_shared/auth-context.js';
 import {
@@ -145,6 +146,15 @@ export async function authMiddleware(c, next) {
       if (!adminTokenTypes.includes(tokenType)) {
         recordUnauthorizedAttempt('forbidden_token_type');
         return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+      }
+      if (tokenType === 'admin' || tokenType === 'user') {
+        const sessionState = await verifyAdminSessionState(payload, c.env);
+        if (!sessionState.active) {
+          recordUnauthorizedAttempt(sessionState.reason || 'revoked_jwt');
+          return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
+        }
+        c.set('user', sessionState.user || payload);
+        return next();
       }
     } else if (isSalesRoute && payload.type !== 'salesperson') {
       recordUnauthorizedAttempt('forbidden_token_type');

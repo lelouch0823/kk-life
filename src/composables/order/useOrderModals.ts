@@ -1,9 +1,10 @@
-import { ref, type Ref } from 'vue';
+import { ref, watch, type Ref } from 'vue';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
 import { useAuth } from '@/composables/useAuth';
 import { useRecentViews } from '@/composables/useRecentViews';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 
 /** 订单基础接口 */
 interface Order {
@@ -56,21 +57,37 @@ export function useOrderModals(
     const detailEditLoading = ref<boolean>(false);
     let detailRequestId = 0;
     let editRequestId = 0;
+    const createOrderIdem = createIdempotencyKeyTracker();
+
+    watch(showCreateModal, (open) => {
+        if (!open) {
+            createOrderIdem.reset();
+        }
+    });
 
     // --- Create ---
-    const handleCreateOrder = async (data: Record<string, unknown>): Promise<boolean> => {
+    const handleCreateOrder = async (
+        data: Record<string, unknown>,
+        idempotencyKey?: string
+    ): Promise<boolean> => {
         try {
+            const payload = {
+                productName: data.name, // Mapping
+                ...data,
+            };
+            const resolvedKey = createOrderIdem.resolve(payload, idempotencyKey);
             const res: OrderApiResponse = await authFetch(API.MANAGE_ORDERS, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    productName: data.name, // Mapping
-                    ...data,
-                }),
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Idempotency-Key': resolvedKey,
+                },
+                body: JSON.stringify(payload),
             }).then((r) => r.json());
 
             if (res.success) {
-                addToast({ message: t('order.manage.createSuccess') || '订单创建成功', type: 'success' });
+                createOrderIdem.reset();
+                addToast({ message: t('order.manage.createSuccess', '订单创建成功'), type: 'success' });
                 showCreateModal.value = false;
                 refreshOrders(1);
                 return true;

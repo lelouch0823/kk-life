@@ -69,6 +69,7 @@ export async function executeProductCatalogBatchImport({
   const errors = [];
   const conflicts = [];
   const updatedProductIds = new Set();
+  let nextRowIndex = 0;
 
   for (const chunk of chunkBatchImportItems(items)) {
     const existingState = await preloadBatchImportExistingState({
@@ -80,6 +81,7 @@ export async function executeProductCatalogBatchImport({
 
     const plans = [];
     for (const item of chunk) {
+      const rowIndex = nextRowIndex++;
       try {
         assertBatchItem(item);
         const normalizedItem = validateProductPayload(
@@ -90,6 +92,8 @@ export async function executeProductCatalogBatchImport({
           { requireVariants: true }
         );
         const spu = normalizeSpu(normalizedItem.spu);
+        const baseLabel = spu || normalizedItem.name;
+        const trackingKey = `row:${rowIndex}:${baseLabel}`;
         const existingProduct = spu ? existingState.productsBySpu.get(spu) || null : null;
 
         if (existingProduct) {
@@ -110,7 +114,9 @@ export async function executeProductCatalogBatchImport({
               : updateData;
 
           plans.push({
-            itemKey: spu || normalizedItem.name,
+            rowIndex,
+            itemKey: trackingKey,
+            legacyItemKey: baseLabel,
             normalizedItem,
             operation: 'updated',
             productId,
@@ -126,7 +132,9 @@ export async function executeProductCatalogBatchImport({
 
         const productId = generateId();
         plans.push({
-          itemKey: spu || normalizedItem.name,
+          rowIndex,
+          itemKey: trackingKey,
+          legacyItemKey: baseLabel,
           normalizedItem,
           operation: 'created',
           productId,

@@ -6,7 +6,7 @@
   "packageManager": "pnpm@12.14.0",
   "scripts": {
     "dev": "node node_modules/vite/bin/vite.js",
-    "dev:all": "concurrently -k -p \"[{name}]\" -n \"vite,cf\" -c \"cyan,blue\" \"node node_modules/vite/bin/vite.js\" \"pnpm db:migrate:local && wrangler pages dev http://localhost:3000 --binding BASIC_USER=admin --binding BASIC_PASS=123 --binding JWT_SECRET=dev-secret-key-123 --binding CRON_SECRET=dev-secret --port 8080\"",
+    "dev:all": "concurrently -k -p \"[{name}]\" -n \"vite,cf\" -c \"cyan,blue\" \"node node_modules/vite/bin/vite.js\" \"pnpm db:migrate:local && wrangler pages dev http://localhost:3000 --ip 0.0.0.0 --binding BASIC_USER=admin --binding BASIC_PASS=123456 --binding JWT_SECRET=dev-secret-key-123 --binding CRON_SECRET=dev-secret --port 8080\"",
     "build": "node node_modules/vite/bin/vite.js build",
     "preview": "node node_modules/vite/bin/vite.js preview",
     "lint": "eslint src functions scripts test",
@@ -36,7 +36,7 @@
     "authz:policy:build": "node scripts/policy/compile-opa.mjs",
     "authz:policy:watch": "node scripts/policy/watch-opa.mjs",
     "test:webhook": "node test/webhook-test.js",
-    "start": "pnpm db:migrate:local && wrangler pages dev dist --binding BASIC_USER=admin --binding BASIC_PASS=123 --binding JWT_SECRET=dev-secret-key-123 --binding CRON_SECRET=dev-secret --port 8080",
+    "start": "pnpm db:migrate:local && wrangler pages dev dist --ip 0.0.0.0 --binding BASIC_USER=admin --binding BASIC_PASS=123456 --binding JWT_SECRET=dev-secret-key-123 --binding CRON_SECRET=dev-secret --port 8080",
     "dev:full": "pnpm build && pnpm start",
     "dev:dist": "pnpm build && pnpm start",
     "deploy": "pnpm build && wrangler pages deploy dist",

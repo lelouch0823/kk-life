@@ -2,13 +2,43 @@ import { generateId, now } from '../api/utils/id.js';
 import { parseJsonObject } from '../api/utils/json.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { hasChanges } from '../api/utils/result.js';
-import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { chunkArray } from '../lib/db/batch.js';
+import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { buildVariantDisplayName } from '../lib/utils/variant-meta.js';
 
 // D1 单条 SQL 绑定参数硬上限为 100；含固定参数（如 timestamp + productId）的 IN 查询
 // 统一按 90 分块，确保总绑定参数 <= 92 < 100
 const SAFE_D1_IN_CHUNK_SIZE = 90;
+// 单变体建账最多包含 4 条语句（variant + balance + ledger + event），
+// 每块最多打包 24 个原子变体组（24 × 4 = 96 <= D1_MAX_BATCH_SIZE 100），严禁跨块劈裂同一变体
+const MAX_ATOMIC_VARIANT_GROUPS_PER_BATCH = 24;
+
+async function executeAtomicStatementGroups(
+    db,
+    statementGroups = [],
+    maxGroupsPerChunk = MAX_ATOMIC_VARIANT_GROUPS_PER_BATCH
+) {
+    let currentChunk = [];
+    let currentGroupCount = 0;
+    for (const group of statementGroups) {
+        if (!Array.isArray(group) || group.length === 0) continue;
+        if (
+            currentChunk.length > 0 &&
+            (currentChunk.length + group.length > D1_MAX_BATCH_SIZE ||
+                currentGroupCount >= maxGroupsPerChunk)
+        ) {
+            await db.batch(currentChunk);
+            currentChunk = [];
+            currentGroupCount = 0;
+        }
+        currentChunk.push(...group);
+        currentGroupCount += 1;
+    }
+    if (currentChunk.length > 0) {
+        await db.batch(currentChunk);
+    }
+}
 const normalizeAlertThreshold = (value, fallback = 10) => {
     const numeric = Number(value);
     return Number.isFinite(numeric) ? numeric : fallback;
@@ -106,33 +136,35 @@ export class ProductVariantRepository {
         if (!variantsData || variantsData.length === 0)
             return [];
         const timestamp = now();
-        const statements = [];
+        const statementGroups = [];
         const results = [];
         for (const v of variantsData) {
             const id = v.id || generateId();
             const sku = String(v.sku || '').trim() || this.buildFallbackVariantSku(id);
             const optionsValues = this.normalizeOptionsValues(v.options_values || {});
             const variantSignature = this.buildVariantSignature(optionsValues);
-            statements.push(this.db.prepare(`INSERT INTO product_variants (id, product_id, sku, price, cost_price, stock_quantity, alert_threshold, options_values, variant_signature, image_id, status, barcode, supplier_sku, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, productId, sku, Number(v.price) || 0, v.cost_price !== undefined && v.cost_price !== null ? Number(v.cost_price) : null, Number(v.stock_quantity) || 0, normalizeAlertThreshold(v.alert_threshold), JSON.stringify(optionsValues), variantSignature, v.image_id || null, v.status || 'active', this.normalizeExternalCode(v.barcode), this.normalizeExternalCode(v.supplier_sku), timestamp, timestamp));
-            // R2（审查发现 2）：新变体初始建账必须同时写台账——balances 初始
-            // 量与 ledger/event 初始行同 batch 提交，保证 Σledger = on_hand
-            // 从 0 起成立；initialStock 为 0 时不产生零值台账噪音
+            const variantGroup = [
+                this.db.prepare(`INSERT INTO product_variants (id, product_id, sku, price, cost_price, stock_quantity, alert_threshold, options_values, variant_signature, image_id, status, barcode, supplier_sku, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, productId, sku, Number(v.price) || 0, v.cost_price !== undefined && v.cost_price !== null ? Number(v.cost_price) : null, Number(v.stock_quantity) || 0, normalizeAlertThreshold(v.alert_threshold), JSON.stringify(optionsValues), variantSignature, v.image_id || null, v.status || 'active', this.normalizeExternalCode(v.barcode), this.normalizeExternalCode(v.supplier_sku), timestamp, timestamp),
+            ];
+            // R2（审查发现 2）& H-13：新变体初始建账的 4 条语句作为不可拆分原子组打包，
+            // 每块 <= 24 组（<= 96 语句），严禁跨 batch 劈裂同一变体余额与台账
             const initialStock = Math.max(Number(v.stock_quantity) || 0, 0);
-            statements.push(this.db.prepare(`INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+            variantGroup.push(this.db.prepare(`INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
                      VALUES (?, ?, 0, ?, ?)
                      ON CONFLICT(variant_id) DO UPDATE SET
                         on_hand = excluded.on_hand,
                         available = excluded.on_hand - inventory_balances.reserved,
                         updated_at = excluded.updated_at`).bind(id, initialStock, initialStock, timestamp));
             if (initialStock > 0) {
-                statements.push(...buildVariantInitLedgerStatements(this.db, {
+                variantGroup.push(...buildVariantInitLedgerStatements(this.db, {
                     variantId: id,
                     productId,
                     initialStock,
                     timestamp,
                 }));
             }
+            statementGroups.push(variantGroup);
             const stockQuantity = Number(v.stock_quantity) || 0;
             // 应用层计算 variant_code（与数据库 trigger trg_variants_generate_variant_code 一致）
             const variant_code = 'V' + id.replace(/-/g, '').toUpperCase().slice(0, 12);
@@ -152,7 +184,7 @@ export class ProductVariantRepository {
             });
         }
         try {
-            await executeBatchChunks(this.db, statements);
+            await executeAtomicStatementGroups(this.db, statementGroups);
         }
         catch (error) {
             this.wrapConstraintError(error);
@@ -418,6 +450,7 @@ export class ProductVariantRepository {
         // NOTE: We append this statement after retainedIds is finalized.
         // 2. Upsert each incoming variant
         // SQLite UPSERT syntax: INSERT INTO ... ON CONFLICT(id) DO UPDATE SET ...
+        const variantStatementGroups = [];
         const results = [];
         for (const v of incomingList) {
             const optionsValues = this.normalizeOptionsValues(v.options_values || {});
@@ -462,7 +495,8 @@ export class ProductVariantRepository {
             retainedIds.add(id);
             // 注意 ON CONFLICT UPDATE 的 SET 子句不含 stock_quantity：目录
             // 同步只维护商品属性，库存一律由带台账的业务事件推进（R2）
-            statements.push(this.db.prepare(`INSERT INTO product_variants (id, product_id, sku, price, cost_price, stock_quantity, alert_threshold, options_values, variant_signature, image_id, status, barcode, supplier_sku, created_at, updated_at)
+            const variantGroup = [
+                this.db.prepare(`INSERT INTO product_variants (id, product_id, sku, price, cost_price, stock_quantity, alert_threshold, options_values, variant_signature, image_id, status, barcode, supplier_sku, created_at, updated_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
                         sku = excluded.sku,
@@ -475,18 +509,18 @@ export class ProductVariantRepository {
                         status = excluded.status,
                         barcode = excluded.barcode,
                         supplier_sku = excluded.supplier_sku,
-                        updated_at = excluded.updated_at`).bind(id, productId, sku, Number(v.price) || 0, v.cost_price !== undefined && v.cost_price !== null ? Number(v.cost_price) : null, resolvedStockQuantity, normalizeAlertThreshold(v.alert_threshold), JSON.stringify(optionsValues), variantSignature, v.image_id || null, v.status || 'active', this.normalizeExternalCode(v.barcode), this.normalizeExternalCode(v.supplier_sku), timestamp, timestamp));
+                        updated_at = excluded.updated_at`).bind(id, productId, sku, Number(v.price) || 0, v.cost_price !== undefined && v.cost_price !== null ? Number(v.cost_price) : null, resolvedStockQuantity, normalizeAlertThreshold(v.alert_threshold), JSON.stringify(optionsValues), variantSignature, v.image_id || null, v.status || 'active', this.normalizeExternalCode(v.barcode), this.normalizeExternalCode(v.supplier_sku), timestamp, timestamp),
+            ];
             if (isNewVariant) {
-                // R2：新变体初始建账与 createBatch 同口径——balances 初始值 +
-                // ledger/events 初始行同 batch，Σledger = on_hand 从 0 起成立
-                statements.push(this.db.prepare(`INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+                // R2 & H-13：新变体初始建账与 createBatch 同口径——4 条建账语句置于同一原子组，绝不跨块劈裂
+                variantGroup.push(this.db.prepare(`INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
                          VALUES (?, ?, 0, ?, ?)
                          ON CONFLICT(variant_id) DO UPDATE SET
                             on_hand = excluded.on_hand,
                             available = MAX(0, excluded.on_hand - inventory_balances.reserved),
                             updated_at = excluded.updated_at`).bind(id, resolvedStockQuantity, resolvedStockQuantity, timestamp));
                 if (resolvedStockQuantity > 0) {
-                    statements.push(...buildVariantInitLedgerStatements(this.db, {
+                    variantGroup.push(...buildVariantInitLedgerStatements(this.db, {
                         variantId: id,
                         productId,
                         initialStock: resolvedStockQuantity,
@@ -494,25 +528,32 @@ export class ProductVariantRepository {
                     }));
                 }
             }
+            variantStatementGroups.push(variantGroup);
             results.push({ ...v, id, sku, product_id: productId });
         }
         const idsToArchive = resolvedExistingRows
             .filter((row) => row.status !== 'archived' && !retainedIds.has(row.id))
             .map((row) => row.id);
         archivedCount = idsToArchive.length;
+        const archiveGroups = [];
         if (idsToArchive.length > 0) {
-            const archiveStatements = [];
             for (const archiveIdChunk of chunkArray(idsToArchive, SAFE_D1_IN_CHUNK_SIZE)) {
                 const placeholders = archiveIdChunk.map(() => '?').join(',');
-                archiveStatements.push(this.db.prepare(`UPDATE product_variants
+                archiveGroups.push([
+                    this.db.prepare(`UPDATE product_variants
                          SET status = 'archived', updated_at = ?
-                         WHERE product_id = ? AND status <> 'archived' AND id IN (${placeholders})`).bind(timestamp, productId, ...archiveIdChunk));
+                         WHERE product_id = ? AND status <> 'archived' AND id IN (${placeholders})`).bind(timestamp, productId, ...archiveIdChunk),
+                ]);
             }
-            statements.unshift(...archiveStatements);
         }
-        if (!collectMode) {
+        const allGroups = [...archiveGroups, ...variantStatementGroups];
+        if (collectMode) {
+            for (const group of allGroups) {
+                statements.push(...group);
+            }
+        } else {
             try {
-                await executeBatchChunks(this.db, statements);
+                await executeAtomicStatementGroups(this.db, allGroups);
             }
             catch (error) {
                 this.wrapConstraintError(error);

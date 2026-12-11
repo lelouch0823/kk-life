@@ -243,4 +243,94 @@ describe('manage categories routes', () => {
       expect(res.status).toBe(404);
     });
   });
+
+  describe('CategoryRepository real SQLite behaviors (chunking, cycle guard, tree deduplicated counts)', () => {
+    it('chunks >100 setProducts statements, blocks ancestor cycles, and deduplicates dual-mounted products in getTreeWithCounts', async () => {
+      const { CategoryRepository: RealCategoryRepository } = await vi.importActual(
+        '../../../../../repositories/CategoryRepository.js'
+      );
+      const { DatabaseSync } = await import('node:sqlite');
+      const sqlite = new DatabaseSync(':memory:');
+      sqlite.exec(`
+        CREATE TABLE categories (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          parent_id TEXT,
+          sort_order INTEGER DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE products (
+          id TEXT PRIMARY KEY,
+          category TEXT
+        );
+        CREATE TABLE product_categories (
+          product_id TEXT NOT NULL,
+          category_id TEXT NOT NULL,
+          PRIMARY KEY (product_id, category_id)
+        );
+      `);
+
+      const batchSizes = [];
+      const db = {
+        prepare(sql) {
+          const stmt = {
+            sql,
+            params: [],
+            bind(...params) {
+              stmt.params = params;
+              return stmt;
+            },
+            async all() {
+              return { results: sqlite.prepare(sql).all(...stmt.params) };
+            },
+            async first() {
+              return sqlite.prepare(sql).get(...stmt.params) || null;
+            },
+            async run() {
+              const r = sqlite.prepare(sql).run(...stmt.params);
+              return { meta: { changes: Number(r.changes || 0) } };
+            },
+          };
+          return stmt;
+        },
+        async batch(statements = []) {
+          batchSizes.push(statements.length);
+          sqlite.exec('BEGIN IMMEDIATE');
+          try {
+            for (const s of statements) {
+              sqlite.prepare(s.sql).run(...s.params);
+            }
+            sqlite.exec('COMMIT');
+          } catch (err) {
+            sqlite.exec('ROLLBACK');
+            throw err;
+          }
+          return statements.map(() => ({ meta: { changes: 1 } }));
+        },
+      };
+
+      const realRepo = new RealCategoryRepository(db);
+      await realRepo.create({ id: 'cat-root', name: '餐瓷大类', parentId: null, sortOrder: 10, createdAt: 1 });
+      await realRepo.create({ id: 'cat-c1', name: '平盘', parentId: 'cat-root', sortOrder: 110, createdAt: 1 });
+      await realRepo.create({ id: 'cat-c2', name: '托盘', parentId: 'cat-root', sortOrder: 120, createdAt: 1 });
+
+      // 1. 祖先环拦截：cat-root -> cat-c1 -> cat-root 必须拒绝
+      await expect(realRepo.update('cat-root', { parentId: 'cat-c1' })).rejects.toThrow(
+        /不能将分类设为自身子孙节点的子分类/
+      );
+
+      // 2. >100 商品关联按 <=80 分块写入，绝不突破 D1 100 语句硬上限
+      const manyIds = Array.from({ length: 175 }, (_, i) => `p-${i + 1}`);
+      await realRepo.setProducts('cat-c1', manyIds);
+      expect(batchSizes).toEqual([80, 80, 15]);
+
+      // 3. p-1 同时双挂在 cat-c1 与 cat-c2 下，父大类 cat-root 的 product_count 必须按并集去重 (=175 而非 176)
+      await realRepo.setProducts('cat-c2', ['p-1']);
+      const tree = await realRepo.getTreeWithCounts();
+      expect(tree).toHaveLength(1);
+      expect(tree[0].id).toBe('cat-root');
+      expect(tree[0].product_count).toBe(175);
+      sqlite.close();
+    });
+  });
 });

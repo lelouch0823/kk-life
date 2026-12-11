@@ -90,12 +90,12 @@ export function extractCodesFromImageStem(stem) {
   const rawStem = String(stem || '').normalize('NFC').trim();
   const codes = new Set();
 
-  // 分支 A：检测日本官网图包命名（含下划线分隔的前缀描述 + 末尾 _款号_图序）
+  // 分支 A：检测日本官网图包命名（多段下划线前缀描述 + 款号 + 末尾 _图序，至少 3 段）
   if (rawStem.includes('_')) {
     const segs = rawStem.split('_').filter(Boolean);
-    const hasTrailingShotIdx = segs.length >= 2 && /^\d{1,2}$/.test(segs[segs.length - 1]);
-    const coreSegs = hasTrailingShotIdx ? segs.slice(0, -1) : segs;
-    if (coreSegs.length >= 2) {
+    const hasTrailingShotIdx = segs.length >= 3 && /^\d{1,2}$/.test(segs[segs.length - 1]);
+    if (hasTrailingShotIdx) {
+      const coreSegs = segs.slice(0, -1);
       const tail = coreSegs[coreSegs.length - 1];
       const prev = coreSegs[coreSegs.length - 2];
       if (
@@ -109,13 +109,27 @@ export function extractCodesFromImageStem(stem) {
       } else if (/^[A-Z]{3,}[A-Za-z0-9-]{1,24}$/.test(tail)) {
         codes.add(tail.toUpperCase());
       }
-    }
-    if (codes.size > 0) {
-      return { codes: [...codes], isCombo: false };
+      if (codes.size > 0) {
+        return { codes: [...codes], isCombo: false };
+      }
     }
   }
 
-  // 分支 B：法国原厂高清图包命名（款号在头部）
+  // 分支 A2：官方专属试用装图（*_TESTER / *_TESTEUR / *_T），仅绑定到对应 T 尾缀试用装款号，不污染正装商品
+  const testerMatch = rawStem.match(/^([A-Za-z0-9-]+)_(?:TESTER|TESTEUR|T)$/i);
+  if (testerMatch) {
+    const baseUpper = testerMatch[1].toUpperCase();
+    codes.add(rawStem.toUpperCase());
+    codes.add(`${baseUpper}T`);
+    // 法语官方 260g 蜡烛试用装部分图名省写了 10 的 0（如 BGENAP1_TESTEUR -> BGENAP10T）
+    const candleTesterShort = baseUpper.match(/^BGE([A-Z]{3})1$/);
+    if (candleTesterShort) {
+      codes.add(`BGE${candleTesterShort[1]}10T`);
+    }
+    return { codes: [...codes], isCombo: false };
+  }
+
+  // 分支 B：法国原厂高清图包及平铺官方图包命名（款号在头部）
   let base = rawStem.replace(/\s*-\s*\[.*$/u, '').trim();
   base = base.replace(/\s*\[\d+\]\s*$/u, '').trim();
   base = base.replace(/\s*\([^)]*\)\s*$/u, '').trim();
@@ -131,11 +145,12 @@ export function extractCodesFromImageStem(stem) {
     if (!token) continue;
     codes.add(token);
 
-    const noUnderscore = token.replace(/_[0-9A-Z-]+$/i, '');
-    if (noUnderscore) codes.add(noUnderscore);
+    // 仅剥离明确图序/内视图尾缀（如 _1 / _2 / _INTERIEUR），保留 MOUILLETTES_BOITE 等真实下划线款号
+    const noUnderscore = token.replace(/(?:_\d{1,2}|_INTERIEUR)$/i, '');
+    if (noUnderscore && noUnderscore !== token) codes.add(noUnderscore);
 
     const noShotSuffix = noUnderscore.replace(/-[1-9]$/i, '');
-    if (noShotSuffix) codes.add(noShotSuffix);
+    if (noShotSuffix && noShotSuffix !== noUnderscore) codes.add(noShotSuffix);
   }
 
   return { codes: [...codes], isCombo };
@@ -257,21 +272,79 @@ export function indexAndMatchImagePack(fileEntries = [], catalog = []) {
   const missingItems = [];
   const uniqueMatchedFiles = new Set();
 
-  for (const product of catalog) {
-    const spu = String(product.spu || '').trim().toUpperCase();
-    let chosenCandidates = [];
-    let chosenSource = null;
+  // CAT-BUG-04：记录目录中所有真实存在的独立 SPU（含去尾短横线形态），
+  // 严禁前导零异款对（如 ASPPGG01 vs ASPPGG1）在缺图时通过 allowZeroNorm 跨款误偷对方图片
+  const catalogSpuSet = new Set();
+  for (const item of catalog) {
+    const rawSpu = String(item?.spu || '').trim().toUpperCase();
+    if (!rawSpu) continue;
+    catalogSpuSet.add(rawSpu);
+    const noHyphen = rawSpu.replace(/-+$/, '');
+    if (noHyphen) catalogSpuSet.add(noHyphen);
+  }
 
+  const findInBuckets = (lookupKeys, allowZeroNorm, selfKeys = lookupKeys) => {
+    const selfKeySet = new Set(selfKeys);
     for (const level of priorityLevels) {
       const bucket = buckets.get(level);
-      const found =
-        bucket.exact.get(spu) ||
-        (!product.isStandaloneKintsugi ? bucket.zeroNorm.get(normalizeLeadingZeroCode(spu)) : null) ||
-        [];
-      if (found.length > 0) {
-        chosenCandidates = found;
-        chosenSource = found[0].sourceLabel;
-        break;
+      for (const key of lookupKeys) {
+        const exactHit = bucket.exact.get(key);
+        if (exactHit && exactHit.length > 0) {
+          return { candidates: exactHit, source: exactHit[0].sourceLabel };
+        }
+      }
+      if (allowZeroNorm) {
+        for (const key of lookupKeys) {
+          const zeroNormKey = normalizeLeadingZeroCode(key);
+          if (zeroNormKey && !selfKeySet.has(zeroNormKey) && catalogSpuSet.has(zeroNormKey)) {
+            continue;
+          }
+          const zeroHit = bucket.zeroNorm.get(zeroNormKey);
+          if (zeroHit && zeroHit.length > 0) {
+            const safeZeroHit = zeroHit.filter((img) => {
+              const { codes } = extractCodesFromImageStem(img.stem);
+              return !codes.some((code) => !selfKeySet.has(code) && catalogSpuSet.has(code));
+            });
+            if (safeZeroHit.length > 0) {
+              return { candidates: safeZeroHit, source: safeZeroHit[0].sourceLabel };
+            }
+          }
+        }
+      }
+    }
+    return { candidates: [], source: null };
+  };
+
+  for (const product of catalog) {
+    const spu = String(product.spu || '').trim().toUpperCase();
+    const isKintsugi = Boolean(product.isStandaloneKintsugi);
+
+    // 第一轮：精确款号 + 清理尾缀短横线（如 PLTALX3- / TSSSRN160-）及非卖品 -FM 标记
+    const primaryKeys = [spu];
+    const trimmedHyphen = spu.replace(/-+$/, '');
+    if (trimmedHyphen && trimmedHyphen !== spu) {
+      primaryKeys.push(trimmedHyphen);
+    }
+    if (!isKintsugi && spu.endsWith('-FM') && spu.length > 5) {
+      primaryKeys.push(spu.slice(0, -3));
+    }
+
+    let { candidates: chosenCandidates, source: chosenSource } = findInBuckets(
+      primaryKeys,
+      !isKintsugi
+    );
+
+    // 第二轮（严格限定显式「试用装/TESTER」商品）：若三包均无专属 _TESTER/_T 图，再回退到同款正装图
+    if (
+      chosenCandidates.length === 0 &&
+      !isKintsugi &&
+      /试用装|TESTER/i.test(String(product.name || ''))
+    ) {
+      const testerSkuMatch = trimmedHyphen.match(/^([A-Z]{3,}\d+)T$/);
+      if (testerSkuMatch) {
+        const fallback = findInBuckets([testerSkuMatch[1]], true);
+        chosenCandidates = fallback.candidates;
+        chosenSource = fallback.source;
       }
     }
 
@@ -342,6 +415,7 @@ export function indexAndMatchImagePack(fileEntries = [], catalog = []) {
 export function mergeUpstreamRows(rawRows = [], { collectionDict = new Map() } = {}) {
   const groups = new Map();
   const reviewItems = [];
+  const excludedItems = [];
 
   for (let idx = 0; idx < rawRows.length; idx += 1) {
     const row = rawRows[idx] || {};
@@ -356,6 +430,21 @@ export function mergeUpstreamRows(rawRows = [], { collectionDict = new Map() } =
       productName: rawName,
       supplierName,
     });
+
+    // 永久业务规则：缺少原厂编码的脏旧记录（如未嵌入原厂码的 P21 临时号、供应商款号误填内部系统款号 LS*/AST* 或为空）
+    // 一律剔除不入主档，仅输出到 excluded-missing-factory-code.csv 留档审计
+    if (keyInfo.missingFactoryCode) {
+      excludedItems.push({
+        rowNumber: idx + 2,
+        systemCode,
+        supplierCode,
+        supplierName,
+        rawName,
+        canonicalSpu: keyInfo.canonicalSpu,
+        reason: keyInfo.reviewReason || 'missing_factory_code',
+      });
+      continue;
+    }
 
     const groupKey = keyInfo.isStandaloneKintsugi
       ? `KINTSUGI::${keyInfo.canonicalSpu || systemCode}`
@@ -485,8 +574,11 @@ export function mergeUpstreamRows(rawRows = [], { collectionDict = new Map() } =
   return {
     catalog,
     reviewItems,
+    excludedItems,
     stats: {
       inputRows: rawRows.length,
+      activeInputRows: rawRows.length - excludedItems.length,
+      excludedMissingFactoryCodeCount: excludedItems.length,
       mergedProductsTotal: catalog.length,
       regularProducts: catalog.length - kintsugiCount,
       kintsugiProducts: kintsugiCount,

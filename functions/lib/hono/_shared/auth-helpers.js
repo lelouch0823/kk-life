@@ -118,11 +118,19 @@ export async function checkAndRespondLockout(c, identifier) {
  * @param {string} errorMsg - 错误消息
  * @returns {Promise<Response>}
  */
+function getSafeExecutionCtx(c) {
+  try {
+    return c?.executionCtx || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleLoginFailure(c, identifier, errorMsg = MSG.AUTH.INVALID_CREDENTIALS) {
   const kv = getKV(c.env);
   const ip = getClientIp(c);
 
-  const failureResult = await recordLoginFailure(kv, ip, identifier, c.executionCtx);
+  const failureResult = await recordLoginFailure(kv, ip, identifier, getSafeExecutionCtx(c));
   if (failureResult.unavailable) {
     return serviceUnavailableResponse(c, MSG.AUTH.VERIFY_FAILED);
   }
@@ -177,7 +185,7 @@ export async function clearFailures(c, identifier) {
   const kv = getKV(c.env);
   const ip = getClientIp(c);
   if (!kv) return;
-  await clearLoginFailures(kv, ip, identifier, c.executionCtx);
+  await clearLoginFailures(kv, ip, identifier, getSafeExecutionCtx(c));
 }
 
 /**
@@ -499,15 +507,28 @@ export async function authenticateAdminUser(env, username, password) {
       type: 'admin',
       role: 'admin',
       permissions: ['admin:full'],
+      tv: 1,
     };
   }
 
-  // 2. 查询数据库用户
-  const dbUser = await env.DB.prepare(
-    'SELECT id, password_hash, name, role, permissions FROM users WHERE username = ?'
-  )
-    .bind(username)
-    .first();
+  // 2. 查询数据库用户（读取 token_version 写入 JWT tv 声明，兼容未跑 0110 迁移的轻量测试表）
+  let dbUser;
+  try {
+    dbUser = await env.DB.prepare(
+      'SELECT id, password_hash, name, role, permissions, COALESCE(token_version, 1) AS token_version FROM users WHERE username = ?'
+    )
+      .bind(username)
+      .first();
+  } catch (err) {
+    if (!/no such column:\s*token_version/i.test(String(err?.message || err || ''))) {
+      throw err;
+    }
+    dbUser = await env.DB.prepare(
+      'SELECT id, password_hash, name, role, permissions FROM users WHERE username = ?'
+    )
+      .bind(username)
+      .first();
+  }
 
   if (!dbUser) return null;
 
@@ -530,6 +551,7 @@ export async function authenticateAdminUser(env, username, password) {
     type: 'user',
     role: dbUser.role,
     permissions: parseJsonArray(dbUser.permissions, []),
+    tv: Number(dbUser.token_version ?? 1) || 1,
   };
 }
 

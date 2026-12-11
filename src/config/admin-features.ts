@@ -159,7 +159,7 @@ export const adminFeatures = Object.freeze(
       name: 'Receivables',
       component: () => import('@/components/ReceivablesDashboard.vue'),
       titleKey: 'router.receivables',
-      permission: 'orders:read',
+      permission: 'orders:manage',
       icon: 'banknotes',
       labelKey: 'order.receivables.title',
       command: false,

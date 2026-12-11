@@ -24,15 +24,11 @@
       class="flex h-(--header-height) items-center justify-between border-b border-(--border-color) px-4"
     >
       <div class="flex items-center overflow-hidden">
-        <div
-          class="bg-primary text-(--text-inverse) flex size-8 shrink-0 items-center justify-center rounded-lg text-sm font-bold shadow-sm"
-        >
-          KK
-        </div>
+        <BrandLogo variant="tile" size="sm" :decorative="!isCollapsed" class="shadow-sm" />
         <transition name="fade-slide">
           <span
             v-if="!isCollapsed"
-            class="text-primary ml-3 text-lg font-bold tracking-tight whitespace-nowrap"
+            class="ml-3 text-lg font-semibold tracking-tight whitespace-nowrap text-(--text-main)"
             >kk-life</span
           >
         </transition>
@@ -185,6 +181,7 @@ import {
 } from '@/config/admin-features';
 import { getItem, setItem } from '@/utils/storage';
 import AppButton from '@/components/ui/AppButton.vue';
+import BrandLogo from '@/components/ui/BrandLogo.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import RecentViews from '@/components/layout/RecentViews.vue';

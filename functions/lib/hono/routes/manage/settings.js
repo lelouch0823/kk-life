@@ -33,6 +33,22 @@ export const auditRouteDeclarations = declareAuditRoutes([
     severity: 'high',
     targetType: 'setting',
   },
+  {
+    method: 'POST',
+    path: '/ai/models',
+    domain: 'settings',
+    action: 'settings.ai_models_probe',
+    severity: 'normal',
+    targetType: 'setting',
+  },
+  {
+    method: 'POST',
+    path: '/ai/test',
+    domain: 'settings',
+    action: 'settings.ai_test_probe',
+    severity: 'normal',
+    targetType: 'setting',
+  },
 ]);
 app.use('*', requirePermission('admin:full'));
 
@@ -85,23 +101,52 @@ function sanitizeGroupedSettings(grouped) {
   return sanitized;
 }
 
-async function resolveEffectiveAiApiKey(c, submittedApiKey) {
+function extractSafeOrigin(rawUrl) {
+  const normalized = normalizeApiBaseUrl(rawUrl);
+  if (!normalized) return null;
+  try {
+    return new URL(normalized).origin;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveEffectiveAiApiKey(c, submittedApiKey, submittedApiUrl) {
   const trimmed = String(submittedApiKey || '').trim();
   if (trimmed && trimmed !== MASKED_SECRET_PLACEHOLDER) {
-    return trimmed;
+    return { apiKey: trimmed, usedStoredSecret: false };
   }
   if (trimmed === MASKED_SECRET_PLACEHOLDER) {
+    let storedKey = '';
+    let storedApiUrl = null;
     try {
       const repo = new SettingsRepository(c.env.DB);
       const grouped = await repo.getAllGrouped();
-      const storedKey = String(grouped?.ai?.AI_API_KEY || '').trim();
-      if (storedKey) return storedKey;
+      storedKey = String(grouped?.ai?.AI_API_KEY || '').trim();
+      storedApiUrl = normalizeApiBaseUrl(grouped?.ai?.AI_API_URL);
     } catch {
       // 回退到环境变量
     }
-    return String(c.env?.AI_API_KEY || '').trim();
+
+    const effectiveKey = storedKey || String(c.env?.AI_API_KEY || '').trim();
+    if (!effectiveKey) {
+      return { apiKey: '', usedStoredSecret: false };
+    }
+
+    // H-02：复用已持久化/环境变量中的脱敏密钥时，必须强制校验提交的 apiUrl 与已保存 AI_API_URL 同源，
+    // 阻断通过提交 "********" + 外部域名将服务端明文 AI_API_KEY 外发窃取的攻击路径。
+    const configuredApiUrl = storedApiUrl || normalizeApiBaseUrl(c.env?.AI_API_URL);
+    const configuredOrigin = extractSafeOrigin(configuredApiUrl);
+    const submittedOrigin = extractSafeOrigin(submittedApiUrl);
+    if (!configuredOrigin || !submittedOrigin || submittedOrigin !== configuredOrigin) {
+      throw new BadRequestError(
+        '修改 AI 服务地址后不能复用脱敏密钥占位符，请重新填写完整的 AI_API_KEY'
+      );
+    }
+
+    return { apiKey: effectiveKey, usedStoredSecret: true };
   }
-  return '';
+  return { apiKey: '', usedStoredSecret: false };
 }
 
 function setSettingsNoStoreHeaders(c) {
@@ -269,9 +314,9 @@ app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
 app.post('/ai/models', zValidator('json', AiModelSchema), async (c) => {
   const body = c.req.valid('json');
   const apiUrl = normalizeApiBaseUrl(body.apiUrl);
-  const apiKey = await resolveEffectiveAiApiKey(c, body.apiKey);
-  ensureRequiredAiConfig({ apiUrl, apiKey });
   assertSafeExternalUrl(apiUrl);
+  const { apiKey, usedStoredSecret } = await resolveEffectiveAiApiKey(c, body.apiKey, apiUrl);
+  ensureRequiredAiConfig({ apiUrl, apiKey });
 
   const { response, data } = await fetchJsonWithAuth(`${apiUrl}/models`, apiKey, { method: 'GET' });
 
@@ -282,6 +327,22 @@ app.post('/ai/models', zValidator('json', AiModelSchema), async (c) => {
   }
 
   const models = extractModelIds(data);
+  scheduleAuditEvent(c, {
+    domain: 'settings',
+    action: 'settings.ai_models_probe',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'setting',
+    targetId: 'AI_API_URL',
+    target_label: extractSafeOrigin(apiUrl) || 'AI_API_URL',
+    summary: 'Probed AI models endpoint',
+    metadata: {
+      apiOrigin: extractSafeOrigin(apiUrl),
+      usedStoredSecret,
+      count: models.length,
+    },
+  });
+
   return c.json({
     success: true,
     data: {
@@ -294,10 +355,10 @@ app.post('/ai/models', zValidator('json', AiModelSchema), async (c) => {
 app.post('/ai/test', zValidator('json', AiTestSchema), async (c) => {
   const body = c.req.valid('json');
   const apiUrl = normalizeApiBaseUrl(body.apiUrl);
-  const apiKey = await resolveEffectiveAiApiKey(c, body.apiKey);
+  assertSafeExternalUrl(apiUrl);
+  const { apiKey, usedStoredSecret } = await resolveEffectiveAiApiKey(c, body.apiKey, apiUrl);
   const model = String(body.model || '').trim();
   ensureRequiredAiConfig({ apiUrl, apiKey });
-  assertSafeExternalUrl(apiUrl);
 
   const startedAt = Date.now();
   const modelListResult = await fetchJsonWithAuth(`${apiUrl}/models`, apiKey, { method: 'GET' });
@@ -328,6 +389,24 @@ app.post('/ai/test', zValidator('json', AiTestSchema), async (c) => {
     completionLatencyMs = Date.now() - completionStartedAt;
     completionOk = completionResult.response.ok;
   }
+
+  scheduleAuditEvent(c, {
+    domain: 'settings',
+    action: 'settings.ai_test_probe',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'setting',
+    targetId: 'AI_API_URL',
+    target_label: extractSafeOrigin(apiUrl) || 'AI_API_URL',
+    summary: 'Tested AI connectivity',
+    metadata: {
+      apiOrigin: extractSafeOrigin(apiUrl),
+      usedStoredSecret,
+      testedModel: testedModel || null,
+      completionEndpointOk: completionOk,
+      modelsCount: models.length,
+    },
+  });
 
   return c.json({
     success: true,

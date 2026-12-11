@@ -18,14 +18,14 @@
         <div class="flex gap-2.5 sm:gap-4">
           <div
             data-testid="bound-image-shell"
-            class="size-14 flex-shrink-0 overflow-hidden rounded-lg border border-(--border-subtle) bg-(--bg-muted) sm:size-20"
+            class="size-14 flex-shrink-0 overflow-hidden rounded-lg border border-(--border-subtle) bg-(--sales-photo-bg,var(--bg-muted)) p-1 sm:size-20"
           >
             <AppImage
               v-if="boundProduct.mainImage"
               :src="boundProduct.mainImage"
               :alt="boundProduct.name || t('product.binding.productImage', '商品图片')"
-              fit="cover"
-              class="size-full cursor-pointer object-cover transition-transform hover:scale-105"
+              fit="contain"
+              class="size-full cursor-pointer transition-transform hover:scale-[1.03]"
               @click="openLightbox"
             />
             <div v-else class="flex h-full items-center justify-center text-(--text-muted)">
@@ -136,7 +136,7 @@
               :key="option.value"
               variant="ghost"
               size="sm"
-              class="group !h-auto !min-w-0 !rounded-none !bg-transparent !p-0 shadow-none"
+              class="group !h-auto !min-h-11 !min-w-11 !rounded-lg !bg-transparent !p-1 shadow-none"
               :class="[
                 option.selectable ? '' : '!cursor-not-allowed !opacity-50',
                 isDimensionOptionSelected(dimension, option.value)

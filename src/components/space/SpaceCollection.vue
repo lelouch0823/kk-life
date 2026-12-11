@@ -26,10 +26,10 @@
         class="group flex items-start gap-4 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-6 transition-all hover:shadow-lg"
       >
         <div
-          class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-(--bg-muted) transition-colors"
+          class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-(--sales-photo-bg,var(--bg-muted)) transition-colors"
           :class="
             getSubspaceCover(sub)
-              ? 'border border-(--border-subtle)'
+              ? 'border border-(--border-subtle) p-1'
               : 'group-hover:bg-primary group-hover:text-(--text-inverse)'
           "
         >
@@ -37,8 +37,8 @@
             v-if="getSubspaceCover(sub)"
             :src="getSubspaceCover(sub)"
             :alt="sub.name || t('space.collection.subspaceCover', '子空间封面')"
-            class="size-full transition-transform group-hover:scale-110"
-            fit="cover"
+            class="size-full transition-transform group-hover:scale-105"
+            fit="contain"
             rounded="none"
           />
           <AppIcon

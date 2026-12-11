@@ -206,4 +206,58 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
 
     wrapper.unmount();
   });
+
+  it('renders hierarchical categoryGroups in SalesFilterDrawer and mutually deduplicates major vs minor selections', async () => {
+    const wrapper = mount(SalesFilterDrawer, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        filters: {
+          stockState: 'all',
+          brands: [],
+          categories: [],
+          series: [],
+          sortBy: '',
+        },
+        options: {
+          brands: ['ASTIER DE VILLATTE'],
+          categories: ['平盘与甜品盘', '深盘与汤盘'],
+          categoryGroups: [
+            {
+              id: 'cat_tableware',
+              name: '餐桌器皿',
+              count: 420,
+              children: [
+                { id: 'cat_tw_flat_plates', name: '平盘与甜品盘', count: 180 },
+                { id: 'cat_tw_deep_plates', name: '深盘与汤盘', count: 95 },
+              ],
+            },
+          ],
+          series: [],
+        },
+      },
+    });
+    await flushPromises();
+
+    const dialog = document.body.querySelector('[role="dialog"]');
+    const groups = dialog.querySelectorAll('[data-testid="filter-category-group"]');
+    expect(groups).toHaveLength(1);
+    expect(dialog.textContent).toContain('餐桌器皿');
+    expect(dialog.textContent).toContain('平盘与甜品盘');
+
+    // 先选二级细类“平盘与甜品盘”，再点“全部本类”应收拢为一级大类“餐桌器皿”
+    const findChipButton = (text) =>
+      Array.from(dialog.querySelectorAll('button')).find((btn) => btn.textContent.includes(text));
+
+    findChipButton('平盘与甜品盘').click();
+    await flushPromises();
+    findChipButton('全部本类').click();
+    await flushPromises();
+
+    dialog.querySelector('[data-testid="filter-apply-btn"]').click();
+    await flushPromises();
+
+    expect(wrapper.emitted('apply')?.[0]?.[0]?.categories).toEqual(['餐桌器皿']);
+    wrapper.unmount();
+  });
 });

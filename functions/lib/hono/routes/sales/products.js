@@ -7,6 +7,10 @@ import {
   toSalesUpstreamCodeDto,
 } from '../../../../repositories/VariantUpstreamCodeRepository.js';
 import { findMatchedUpstreamCode } from '../../../../../shared/utils/upstream-code-normalizer.js';
+import {
+  isNonSellableBoutiqueCategory,
+  SELLABLE_CATEGORY_TREE,
+} from '../../../../../shared/utils/category-taxonomy.js';
 import { parseJsonArray, parseJsonObject } from '../../../../api/utils/json.js';
 import { chunkArray } from '../../../../lib/db/batch.js';
 import { NotFoundError } from '../../errors.js';
@@ -107,6 +111,165 @@ function parseMultiQueryParam(raw = '') {
       .map((item) => item.trim())
       .filter(Boolean)
   )].slice(0, 20);
+}
+
+/**
+ * 构建销售端 6 大在售一级大类 -> 30 个在售二级细类分组筛选树（SQL UNION + GROUP BY 下推去重聚合，自动剔除专柜非卖品/试用装与空细类）
+ */
+async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCategories = []) {
+  const flatAvailableSet = new Set(
+    (Array.isArray(availableCategories) ? availableCategories : [])
+      .map((c) => String(c || '').trim())
+      .filter((c) => c && !isNonSellableBoutiqueCategory(c))
+  );
+
+  // 通过 SQL UNION 归一 (product_id, minor_id, major_id) 后在 D1 内 GROUP BY 聚合 COUNT(DISTINCT product_id)，
+  // 最多返回 <= 40 行聚合计数，零全表拉内存、零行数截断
+  let minorCounts = null;
+  let majorCounts = null;
+
+  if (db && typeof db.prepare === 'function' && typeof repo?.buildProductFilterClause === 'function') {
+    try {
+      const { clause, params } = await repo.buildProductFilterClause(baseFilters, {
+        omit: ['category'],
+      });
+
+      try {
+        const { results: aggRows = [] } = await db
+          .prepare(
+            `WITH matched_products AS (
+               SELECT p.id AS product_id, p.category AS category_name
+               FROM products p
+               LEFT JOIN product_projection pp ON pp.product_id = p.id
+               WHERE ${clause}
+             ),
+             normalized_pairs AS (
+               SELECT mp.product_id, c.id AS minor_id, COALESCE(c.parent_id, c.id) AS major_id
+               FROM matched_products mp
+               JOIN categories c ON c.name = mp.category_name
+               UNION
+               SELECT mp.product_id, c.id AS minor_id, COALESCE(c.parent_id, c.id) AS major_id
+               FROM matched_products mp
+               JOIN product_categories pc ON pc.product_id = mp.product_id
+               JOIN categories c ON c.id = pc.category_id
+             )
+             SELECT 'minor' AS level, minor_id AS category_id, COUNT(DISTINCT product_id) AS product_count
+             FROM normalized_pairs
+             GROUP BY minor_id
+             UNION ALL
+             SELECT 'major' AS level, major_id AS category_id, COUNT(DISTINCT product_id) AS product_count
+             FROM normalized_pairs
+             GROUP BY major_id`
+          )
+          .bind(...params)
+          .all();
+
+        if (Array.isArray(aggRows) && aggRows.length > 0) {
+          minorCounts = new Map();
+          majorCounts = new Map();
+          for (const row of aggRows) {
+            const count = Number(row?.product_count) || 0;
+            if (!row?.category_id || count <= 0) continue;
+            if (row.level === 'minor') {
+              minorCounts.set(row.category_id, count);
+            } else if (row.level === 'major') {
+              majorCounts.set(row.category_id, count);
+            }
+          }
+        }
+      } catch {
+        // categories 或 product_categories 表未就绪时，回退至单表 GROUP BY p.category 聚合
+      }
+
+      if (!minorCounts || minorCounts.size === 0) {
+        const { results: fallbackRows = [] } = await db
+          .prepare(
+            `SELECT p.category AS category_name, COUNT(DISTINCT p.id) AS product_count
+             FROM products p
+             LEFT JOIN product_projection pp ON pp.product_id = p.id
+             WHERE ${clause} AND p.category IS NOT NULL AND p.category != ''
+             GROUP BY p.category`
+          )
+          .bind(...params)
+          .all();
+
+        const minorIdByName = new Map();
+        const majorIdByMinorId = new Map();
+        for (const group of SELLABLE_CATEGORY_TREE) {
+          for (const child of group.children) {
+            minorIdByName.set(child.name, child.id);
+            majorIdByMinorId.set(child.id, group.id);
+          }
+        }
+
+        const fallbackMinor = new Map();
+        const fallbackMajor = new Map();
+        for (const row of fallbackRows || []) {
+          const count = Number(row?.product_count) || 0;
+          const minorId = minorIdByName.get(String(row?.category_name || '').trim());
+          if (!minorId || count <= 0) continue;
+          fallbackMinor.set(minorId, (fallbackMinor.get(minorId) || 0) + count);
+          const majorId = majorIdByMinorId.get(minorId);
+          if (majorId) {
+            fallbackMajor.set(majorId, (fallbackMajor.get(majorId) || 0) + count);
+          }
+        }
+        if (fallbackMinor.size > 0) {
+          minorCounts = fallbackMinor;
+          majorCounts = fallbackMajor;
+        }
+      }
+    } catch {
+      minorCounts = null;
+      majorCounts = null;
+    }
+  }
+
+  const groups = [];
+  for (const group of SELLABLE_CATEGORY_TREE) {
+    if (minorCounts && minorCounts.size > 0) {
+      const children = [];
+      let sumChildren = 0;
+      for (const child of group.children) {
+        const childCount = minorCounts.get(child.id) || 0;
+        if (childCount <= 0) continue;
+        sumChildren += childCount;
+        children.push({
+          id: child.id,
+          name: child.name,
+          sortOrder: child.sortOrder,
+          count: childCount,
+        });
+      }
+      if (children.length > 0) {
+        groups.push({
+          id: group.id,
+          name: group.name,
+          sortOrder: group.sortOrder,
+          count: majorCounts?.get(group.id) || sumChildren,
+          children,
+        });
+      }
+    } else if (flatAvailableSet.size > 0) {
+      const children = group.children
+        .filter((child) => flatAvailableSet.has(child.name) || flatAvailableSet.has(child.id))
+        .map((child) => ({
+          id: child.id,
+          name: child.name,
+          sortOrder: child.sortOrder,
+        }));
+      if (children.length > 0 || flatAvailableSet.has(group.name) || flatAvailableSet.has(group.id)) {
+        groups.push({
+          id: group.id,
+          name: group.name,
+          sortOrder: group.sortOrder,
+          children,
+        });
+      }
+    }
+  }
+
+  return groups;
 }
 
 /**
@@ -290,6 +453,7 @@ app.get(
     const searchParams = {
       search,
       status: 'active',
+      excludeBoutiqueVm: true,
       ...(hasStock ? { hasStock } : {}),
       page,
       limit,
@@ -389,10 +553,20 @@ app.get(
     };
 
     if (includeFilters && result.filters) {
+      const safeCategories = (
+        Array.isArray(result.filters.categories) ? result.filters.categories : []
+      ).filter((cat) => !isNonSellableBoutiqueCategory(cat));
+      const categoryGroups = await buildSalesCategoryGroups(
+        env.DB,
+        repo,
+        searchParams,
+        safeCategories
+      );
       responseBody.filters = {
         brands: Array.isArray(result.filters.brands) ? result.filters.brands : [],
-        categories: Array.isArray(result.filters.categories) ? result.filters.categories : [],
+        categories: safeCategories,
         series: Array.isArray(result.filters.series) ? result.filters.series : [],
+        ...(categoryGroups.length > 0 ? { categoryGroups } : {}),
       };
     }
 
@@ -411,7 +585,11 @@ app.get('/:id', withCache(30), async (c) => {
 
   const repo = new ProductRepository(env.DB);
   const product = await repo.findById(id);
-  if (!product || product.status !== 'active') {
+  if (
+    !product ||
+    product.status !== 'active' ||
+    isNonSellableBoutiqueCategory(product.category)
+  ) {
     throw new NotFoundError('Product not found');
   }
 

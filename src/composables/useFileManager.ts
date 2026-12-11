@@ -1,5 +1,5 @@
 import { ref, computed, onScopeDispose } from 'vue';
-import { runBatched } from '@/utils/batch';
+import { chunkArray, runBatched } from '@/utils/batch';
 
 /** 与后端 trash.js TRASH_BATCH_MAX_ITEMS(100)、file.js ids.max(100) 对齐 */
 const BATCH_MAX_ITEMS = 100;
@@ -491,18 +491,26 @@ export function useFileManager() {
         const folderIds = ids.filter((id: string) => files.value.find((f) => f.id === id && f.type === 'folder'));
 
         // 后端 trash schema 限制 fileIds/folderIds 各 max(100)：
-        // "全选"回收站（>100 条）单请求必 400，须分批串行
-        const ok = await runBatched(fileIds, BATCH_MAX_ITEMS, async (fileBatch, index) => {
-          const folderBatch = folderIds.slice(index * BATCH_MAX_ITEMS, (index + 1) * BATCH_MAX_ITEMS);
+        // 分别独立切块并按最大块数串行提交，防止纯文件夹或文件夹多于文件时漏提交
+        const fileChunks = chunkArray(fileIds, BATCH_MAX_ITEMS);
+        const folderChunks = chunkArray(folderIds, BATCH_MAX_ITEMS);
+        const totalBatches = Math.max(fileChunks.length, folderChunks.length);
+
+        for (let index = 0; index < totalBatches; index += 1) {
+          const fileBatch = fileChunks[index] ?? [];
+          const folderBatch = folderChunks[index] ?? [];
+          if (fileBatch.length === 0 && folderBatch.length === 0) continue;
+
           const res: ApiResponse = await authFetch(API.TRASH_RESTORE, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fileIds: fileBatch, folderIds: folderBatch }),
           }).then((r) => r.json());
-          if (!res.success) toast.error(res.message || '');
-          return Boolean(res.success);
-        });
-        if (!ok) return false;
+          if (!res.success) {
+            toast.error(res.message || '');
+            return false;
+          }
+        }
 
         toast.success(t('trash.restoreSuccess', { count: ids.length }));
         // 重新加载回收站
@@ -518,17 +526,25 @@ export function useFileManager() {
         const fileIds = ids.filter((id: string) => files.value.find((f) => f.id === id && f.type === 'file'));
         const folderIds = ids.filter((id: string) => files.value.find((f) => f.id === id && f.type === 'folder'));
 
-        const ok = await runBatched(fileIds, BATCH_MAX_ITEMS, async (fileBatch, index) => {
-          const folderBatch = folderIds.slice(index * BATCH_MAX_ITEMS, (index + 1) * BATCH_MAX_ITEMS);
+        const fileChunks = chunkArray(fileIds, BATCH_MAX_ITEMS);
+        const folderChunks = chunkArray(folderIds, BATCH_MAX_ITEMS);
+        const totalBatches = Math.max(fileChunks.length, folderChunks.length);
+
+        for (let index = 0; index < totalBatches; index += 1) {
+          const fileBatch = fileChunks[index] ?? [];
+          const folderBatch = folderChunks[index] ?? [];
+          if (fileBatch.length === 0 && folderBatch.length === 0) continue;
+
           const res: ApiResponse = await authFetch(API.TRASH_DELETE, {
             method: 'POST', // 或 DELETE with body
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fileIds: fileBatch, folderIds: folderBatch }),
           }).then((r) => r.json());
-          if (!res.success) toast.error(res.message || '');
-          return Boolean(res.success);
-        });
-        if (!ok) return false;
+          if (!res.success) {
+            toast.error(res.message || '');
+            return false;
+          }
+        }
 
         toast.success(t('trash.deleteSuccess', { count: ids.length }));
         return true;

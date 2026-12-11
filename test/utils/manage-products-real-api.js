@@ -4,7 +4,7 @@ import fetchMultipart from 'node-fetch';
 
 export const RUN_REAL_API_TESTS = process.env.RUN_REAL_API_TESTS === '1';
 const BASIC_USER = process.env.BASIC_USER || 'admin';
-const BASIC_PASS = process.env.BASIC_PASS || '123';
+const BASIC_PASS = process.env.BASIC_PASS || '123456';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 const BEARER_TOKEN_PROMISE_KEY = '__kkLifeRealApiBearerTokenPromise';
 const LOOPBACK_MID_REQUEST_RESTART_MESSAGE = 'Your worker restarted mid-request';

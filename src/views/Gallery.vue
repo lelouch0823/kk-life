@@ -125,9 +125,13 @@
         <footer
           class="border-t border-(--border-subtle) bg-(--bg-card) py-6 text-center text-xs text-(--text-muted)"
         >
-          <a href="/" class="transition-colors hover:text-(--text-secondary)">{{
-            t('gallery.poweredBy')
-          }}</a>
+          <a
+            href="/"
+            class="inline-flex items-center gap-1.5 transition-colors hover:text-(--text-secondary)"
+          >
+            <BrandLogo variant="mark" size="xs" />
+            <span>{{ t('gallery.poweredBy') }}</span>
+          </a>
         </footer>
       </PublicViewerShell>
     </template>
@@ -156,6 +160,7 @@ import PasswordGate from '@/components/common/PasswordGate.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppButton from '@/components/ui/AppButton.vue';
+import BrandLogo from '@/components/ui/BrandLogo.vue';
 import PublicViewerShell from '@/design-system/patterns/PublicViewerShell.vue';
 import { API, APP_NAME } from '@/utils/constants';
 import { isImage } from '@/utils/formatters';

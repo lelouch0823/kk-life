@@ -21,6 +21,23 @@ const resolveAuthStatus = (message) => {
 };
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const PRIVATE_LAN_IPV4_RE =
+  /^(?:10\.(?:\d{1,3}\.){2}\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})$/;
+const MDNS_LOCAL_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.local$/;
+
+function isPrivateLanHostname(hostname) {
+  const normalized = String(hostname || '').toLowerCase();
+  if (MDNS_LOCAL_HOST_RE.test(normalized)) {
+    return true;
+  }
+  if (!PRIVATE_LAN_IPV4_RE.test(normalized)) {
+    return false;
+  }
+  return normalized.split('.').every((octet) => {
+    const n = Number(octet);
+    return Number.isInteger(n) && n >= 0 && n <= 255;
+  });
+}
 
 function parseAllowedOrigins(env = {}) {
   return String(env?.CORS_ORIGINS || '')
@@ -31,17 +48,31 @@ function parseAllowedOrigins(env = {}) {
 
 /**
  * 本地开发 Vite 代理场景兼容：
- * 当 Vite（localhost:3000）使用 changeOrigin 代理到 Wrangler（127.0.0.1:8080）时，
- * 请求双端均处于本机回环地址且非生产环境，允许通过；任何外部站点或生产环境异源一律 403。
+ * 1. 当 Vite（localhost:3000）使用 changeOrigin 代理到 Wrangler（127.0.0.1:8080）时，
+ *    请求双端均处于本机回环地址且非生产环境，允许通过；
+ * 2. 仅当显式 ENVIRONMENT=development 时，额外放行局域网私有 IP / .local 来源经 Vite
+ *    代理到本机开发服务（如手机访问 http://192.168.x.x:3000 -> 127.0.0.1:8080）；
+ * 任何外部站点、preview 或 production 环境异源一律 403。
  */
 function isLocalLoopbackDevOriginPair(requestUrl, originUrl, env = {}) {
-  if (String(env?.ENVIRONMENT || '').toLowerCase() === 'production') {
+  const envName = String(env?.ENVIRONMENT || '').toLowerCase();
+  if (envName === 'production') {
     return false;
   }
-  return (
-    LOOPBACK_HOSTS.has(String(requestUrl.hostname || '').toLowerCase()) &&
-    LOOPBACK_HOSTS.has(String(originUrl.hostname || '').toLowerCase())
-  );
+  const reqHost = String(requestUrl.hostname || '').toLowerCase();
+  const originHost = String(originUrl.hostname || '').toLowerCase();
+  if (LOOPBACK_HOSTS.has(reqHost) && LOOPBACK_HOSTS.has(originHost)) {
+    return true;
+  }
+  if (
+    envName === 'development' &&
+    (originUrl.protocol === 'http:' || originUrl.protocol === 'https:')
+  ) {
+    const isReqLocal = LOOPBACK_HOSTS.has(reqHost) || isPrivateLanHostname(reqHost);
+    const isOriginLocal = LOOPBACK_HOSTS.has(originHost) || isPrivateLanHostname(originHost);
+    return isReqLocal && isOriginLocal;
+  }
+  return false;
 }
 
 /**

@@ -17,21 +17,36 @@ const KNOWN_DEFAULT_SECRETS = new Set([
   'dev-secret-key-123',
   'dev-secret',
   '123',
+  '123456',
 ]);
 
 /** 生产环境判定（兼容 NODE_ENV 命名） */
 export function isProductionEnv(env = {}) {
-  return String(env.ENVIRONMENT || env.NODE_ENV || '')
+  return (
+    String(env?.ENVIRONMENT || env?.NODE_ENV || '')
+      .trim()
+      .toLowerCase() === 'production'
+  );
+}
+
+/**
+ * 远端受保护环境判定（production + preview）：
+ * 远端 preview 同样暴露于公网 Pages 预览域名，禁止使用仓库默认或弱密钥。
+ * 本地开发（development / dev / test / 未显式设置）不受此限制。
+ */
+export function isRemoteProtectedEnv(env = {}) {
+  const normalized = String(env?.ENVIRONMENT || env?.NODE_ENV || '')
     .trim()
-    .toLowerCase() === 'production';
+    .toLowerCase();
+  return normalized === 'production' || normalized === 'preview';
 }
 
 /**
  * 判断密钥是否为不安全值（已知默认值或长度不足）。
- * 非 production 环境始终返回 false（本地开发允许默认值）。
+ * 非远端受保护环境（本地开发/单测）始终返回 false。
  */
 export function isUnsafeSecret(env, value, { minLength = 24 } = {}) {
-  if (!isProductionEnv(env)) return false;
+  if (!isRemoteProtectedEnv(env)) return false;
   const normalized = String(value ?? '').trim();
   if (!normalized) return true;
   if (normalized.length < minLength) return true;
@@ -39,15 +54,15 @@ export function isUnsafeSecret(env, value, { minLength = 24 } = {}) {
 }
 
 /**
- * 生产环境 fail-closed 校验：密钥缺失/默认/弱长度时抛错。
- * JWT 签发与校验路径调用，保证默认密钥无法在生产签出有效令牌。
+ * 远端环境（production / preview）fail-closed 校验：密钥缺失/默认/弱长度时抛错。
+ * JWT 签发与校验路径调用，保证默认密钥无法在远端环境签出有效令牌。
  */
 export function assertProductionSecret(env, name, value, options = {}) {
-  if (!isProductionEnv(env)) return;
+  if (!isRemoteProtectedEnv(env)) return;
   if (isUnsafeSecret(env, value, options)) {
     throw new Error(
       `[Security] ${name} 未正确配置（缺失、使用仓库默认值或强度不足）。` +
-        '生产环境必须通过 Cloudflare Dashboard 或 `wrangler pages secret put` 设置高熵密钥。'
+        '远端环境（production / preview）必须通过 Cloudflare Dashboard 或 `wrangler pages secret put` 设置高熵密钥。'
     );
   }
 }

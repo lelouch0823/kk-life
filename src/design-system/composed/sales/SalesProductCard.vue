@@ -1,8 +1,8 @@
 <template>
-  <!-- Grid Mode: Editorial 3:4 Lookbook Card (Screen 01) -->
+  <!-- Grid Mode: Editorial 1:1 Uncropped Card (Screen 01) -->
   <article
     v-if="layout === 'grid'"
-    class="sales-card-surface sales-stagger-item group flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)"
+    class="sales-product-card-cq sales-card-surface sales-stagger-item group flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)"
     :class="isHeroTransitioning ? '' : 'sales-card-cv-grid'"
     :style="{ '--sales-stagger-idx': staggerIndex }"
   >
@@ -18,7 +18,7 @@
       @keydown.space.prevent="$emit('select', product)"
     >
       <div
-        class="relative aspect-[3/4] w-full overflow-hidden"
+        class="relative aspect-square w-full overflow-hidden p-1.5"
         :style="heroFrameStyle"
       >
         <template v-if="imageSrc && !imageFailed">
@@ -34,11 +34,11 @@
             :fetchpriority="priority ? 'high' : undefined"
             :loading="priority ? undefined : 'lazy'"
             decoding="async"
-            class="size-full object-cover"
+            class="size-full object-contain"
             :class="[
               isHeroTransitioning
                 ? 'transition-none opacity-100'
-                : 'transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.045]',
+                : 'transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.03]',
               hideImageUntilLoaded ? 'opacity-0' : 'opacity-100',
             ]"
             @load="handleImageLoad"
@@ -49,9 +49,9 @@
           <AppIcon name="photo" class="size-10 opacity-45" />
         </div>
 
-        <!-- Translucent Top-Left Inventory Capsule -->
+        <!-- Translucent Top-Left Inventory Capsule (宽卡显示于暖石留白角，窄卡 <180px 下沉至正文区免遮图) -->
         <div
-          class="sales-editorial-mono absolute top-2.5 left-2.5 inline-flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm"
+          class="sales-editorial-mono absolute top-2 left-2 hidden max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium backdrop-blur-sm @[180px]:inline-flex"
           :class="
             availableQty <= 0 ? 'text-(--color-warning-text)' : 'text-(--text-main)'
           "
@@ -69,7 +69,7 @@
           v-if="isSingleVariant && bagQty > 0"
           :key="`card-bag-${bagQty}`"
           data-testid="sales-card-bag-badge"
-          class="sales-editorial-mono sales-num-pop absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-sm"
+          class="sales-editorial-mono sales-num-pop absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-sm"
           style="
             background-color: var(--sales-gold-soft);
             color: var(--sales-gold-deep);
@@ -81,7 +81,18 @@
         </span>
       </div>
 
-      <div class="flex flex-1 flex-col space-y-1 px-3 pt-3 pb-2.5">
+      <div class="flex flex-1 flex-col space-y-1 px-2.5 pt-2.5 pb-2 @[165px]:px-3 @[165px]:pt-3 @[165px]:pb-2.5">
+        <!-- 窄屏卡片（<180px，如 320px~375px 双列）库存状态内联行，彻底释放主图四角 -->
+        <div
+          class="sales-editorial-mono flex items-center gap-1 text-[10px] font-medium @[180px]:hidden"
+          :class="availableQty > 0 ? 'text-(--color-success-text)' : 'text-(--color-warning-text)'"
+        >
+          <span
+            class="size-1.5 shrink-0 rounded-full"
+            :class="availableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
+          />
+          <span class="truncate">{{ stockPillText }}</span>
+        </div>
         <p
           v-if="eyebrowText"
           class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
@@ -142,22 +153,22 @@
       </div>
     </div>
 
-    <div class="flex items-center justify-between gap-2 border-t border-(--border-subtle) px-3 py-2">
+    <div class="flex flex-col items-stretch gap-2 border-t border-(--border-subtle) px-2.5 py-2 @[165px]:flex-row @[165px]:items-center @[165px]:justify-between @[165px]:px-3">
       <div class="min-w-0">
         <div
           v-if="formattedPrice"
           data-testid="sales-card-price"
-          class="sales-editorial-mono flex items-baseline gap-0.5 text-(--text-main)"
+          class="sales-editorial-mono flex min-w-0 items-baseline gap-0.5 truncate text-(--text-main)"
         >
-          <span class="text-[11px] font-medium text-(--text-secondary)">
+          <span class="shrink-0 text-[11px] font-medium text-(--text-secondary)">
             {{ formattedPrice.symbol }}
           </span>
-          <span class="text-base leading-none font-semibold tracking-[-0.015em]">
+          <span class="truncate text-[15px] leading-none font-semibold tracking-[-0.015em] @[165px]:text-base">
             {{ formattedPrice.int }}
           </span>
           <span
             v-if="formattedPrice.dec"
-            class="text-[11px] font-medium text-(--text-secondary)"
+            class="shrink-0 text-[11px] font-medium text-(--text-secondary)"
           >
             .{{ formattedPrice.dec }}
           </span>
@@ -173,7 +184,7 @@
       <button
         type="button"
         data-testid="sales-card-quick-action"
-        class="sales-spring-press inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
+        class="sales-spring-press inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none @[165px]:w-auto"
         :class="
           justAdded
             ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
@@ -194,7 +205,7 @@
   <!-- Row Mode: High-Craft Horizontal Buyer Card (Screen 03) -->
   <article
     v-else
-    class="sales-card-surface sales-stagger-item group flex flex-col gap-2.5 rounded-lg border border-(--border-color) bg-(--bg-card) p-3 hover:border-(--border-hover)"
+    class="sales-product-card-cq sales-card-surface sales-stagger-item group flex flex-col gap-2.5 rounded-lg border border-(--border-color) bg-(--bg-card) p-3 hover:border-(--border-hover)"
     :class="isHeroTransitioning ? '' : 'sales-card-cv-row'"
     :style="{ '--sales-stagger-idx': staggerIndex }"
   >
@@ -204,13 +215,13 @@
       tabindex="0"
       :data-sales-card-id="product.id"
       :aria-label="product.name"
-      class="flex cursor-pointer gap-3.5 rounded-md focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
+      class="flex cursor-pointer gap-3 rounded-md focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none @[340px]:gap-3.5"
       @click="$emit('select', product)"
       @keydown.enter.prevent="$emit('select', product)"
       @keydown.space.prevent="$emit('select', product)"
     >
       <div
-        class="relative aspect-[3/4] w-24 shrink-0 overflow-hidden rounded-md"
+        class="relative aspect-square w-20 shrink-0 overflow-hidden rounded-md p-1.5 @[340px]:w-24"
         :style="heroFrameStyle"
       >
         <template v-if="imageSrc && !imageFailed">
@@ -226,11 +237,11 @@
             :fetchpriority="priority ? 'high' : undefined"
             :loading="priority ? undefined : 'lazy'"
             decoding="async"
-            class="size-full object-cover"
+            class="size-full object-contain"
             :class="[
               isHeroTransitioning
                 ? 'transition-none opacity-100'
-                : 'transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.05]',
+                : 'transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.03]',
               hideImageUntilLoaded ? 'opacity-0' : 'opacity-100',
             ]"
             @load="handleImageLoad"
@@ -581,13 +592,17 @@ const rowPrimaryStockText = computed(() => {
 </script>
 
 <style scoped>
+.sales-product-card-cq {
+  container-type: inline-size;
+}
+
 .sales-card-cv-grid {
   content-visibility: auto;
-  contain-intrinsic-size: auto 340px;
+  contain-intrinsic-size: auto 310px;
 }
 
 .sales-card-cv-row {
   content-visibility: auto;
-  contain-intrinsic-size: auto 168px;
+  contain-intrinsic-size: auto 156px;
 }
 </style>

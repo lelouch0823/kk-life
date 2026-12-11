@@ -34,6 +34,7 @@ export default {
     descLabel: 'Description',
     publicLabel: 'Public Share',
     passwordLabel: 'Access Password',
+    keepExistingPassword: 'Password configured; leave blank to keep unchanged',
     savePublic: 'Save and Publish',
     private: 'Private',
     public: 'Public',

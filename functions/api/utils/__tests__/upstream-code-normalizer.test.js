@@ -65,9 +65,38 @@ describe('upstream-code-normalizer', () => {
     expect(js1.canonicalSpu).toBe('CVRSNPY2-JS1');
     expect(js2.isStandaloneKintsugi).toBe(true);
     expect(js2.canonicalSpu).toBe('CPHEVA01-JS-1');
+
+    // CAT-BUG-01: mass-produced items containing "金缮" mid-name (Sacai pattern / spoon) are NOT standalone kintsugi
+    const sacai = extractCanonicalProductKey({
+      supplierCode: 'PLTSCA2D-DL',
+      systemCode: 'OQ6NU9001',
+      supplierName: '北京本源栋梁服装有限公司',
+      productName: 'SACAI 联名款-金缮拼贴纹圆形大浅盘',
+    });
+    expect(sacai.isStandaloneKintsugi).toBe(false);
+    expect(sacai.canonicalSpu).toBe('PLTSCA2D');
+
+    const spoon = extractCanonicalProductKey({
+      supplierCode: 'CLLGNT1',
+      systemCode: '0P5MU1100',
+      supplierName: 'ASTIER DE VILLATTE',
+      productName: '装饰勺金缮款',
+    });
+    expect(spoon.isStandaloneKintsugi).toBe(false);
+    expect(spoon.canonicalSpu).toBe('CLLGNT1');
+
+    // CAT-BUG-02: strips isolated trailing hyphens
+    const trailingHyphen = extractCanonicalProductKey({
+      supplierCode: 'TSSSRN160-',
+      systemCode: '0P5MU2200',
+      supplierName: 'ASTIER DE VILLATTE',
+      productName: '塞雷娜茶杯',
+    });
+    expect(trailingHyphen.canonicalSpu).toBe('TSSSRN160');
+    expect(trailingHyphen.strippedDirtySuffix).toBe(true);
   });
 
-  it('recovers embedded factory codes from P21 legacy rows and flags unrecoverable ones for review', () => {
+  it('recovers embedded factory codes from P21 legacy rows and marks missing factory codes for permanent exclusion', () => {
     const recovered = extractCanonicalProductKey({
       supplierCode: 'P210914900799435-1',
       systemCode: 'AST20000065',
@@ -75,23 +104,47 @@ describe('upstream-code-normalizer', () => {
     });
     expect(recovered.canonicalSpu).toBe('ASPCHO5');
     expect(recovered.extractedFromName).toBe(true);
+    expect(recovered.missingFactoryCode).toBe(false);
     expect(recovered.needsManualReview).toBe(false);
 
-    const needsReview = extractCanonicalProductKey({
+    const p21Missing = extractCanonicalProductKey({
       supplierCode: 'P210914879130933-1',
       systemCode: 'AST20000188',
       productName: '鸭子烛台',
     });
-    expect(needsReview.canonicalSpu).toBe('AST20000188');
-    expect(needsReview.needsManualReview).toBe(true);
+    expect(p21Missing.canonicalSpu).toBe('AST20000188');
+    expect(p21Missing.missingFactoryCode).toBe(true);
+    expect(p21Missing.needsManualReview).toBe(true);
+    expect(p21Missing.reviewReason).toBe('legacy_p21_code_without_embedded_spu');
+
+    const internalSysCode = extractCanonicalProductKey({
+      supplierCode: 'LS23113',
+      systemCode: 'LS23113',
+      productName: '盘子',
+    });
+    expect(internalSysCode.missingFactoryCode).toBe(true);
+    expect(internalSysCode.reviewReason).toBe('supplier_code_is_internal_system_code');
+
+    const emptySupplierCode = extractCanonicalProductKey({
+      supplierCode: '',
+      systemCode: 'OQ6NU9999',
+      productName: '无原厂编码旧商品',
+    });
+    expect(emptySupplierCode.missingFactoryCode).toBe(true);
+    expect(emptySupplierCode.reviewReason).toBe('missing_supplier_factory_code');
   });
 
-  it('cleans upstream dirty tails from product display names', () => {
+  it('cleans upstream dirty tails from product display names (including CAT-BUG-03 perfume capacity+SPU tails)', () => {
     expect(cleanProductDisplayName('海豚香插！ENCDPH0-25', 'ENCDPH0')).toBe('海豚香插');
     expect(cleanProductDisplayName('小心形盘-LS24347！CPBCOR1-25', 'CPBCOR1')).toBe('小心形盘');
     expect(cleanProductDisplayName('碗碟ASPCHO5-AST20000065', 'ASPCHO5')).toBe('碗碟');
+    expect(cleanProductDisplayName('宏伟小屋古龙水-150-EDCGCH150', 'EDCGCH150')).toBe('宏伟小屋古龙水');
+    expect(cleanProductDisplayName('芒特拉若利香水-1.5-ECHMNT1.5', 'ECHMNT1.5')).toBe('芒特拉若利香水');
+    expect(cleanProductDisplayName('时尚古龙水-150试用装-EDCCHC150T', 'EDCCHC150T')).toBe('时尚古龙水（试用装）');
+    expect(cleanProductDisplayName('亚历山大餐盘-ADV20240501', 'ASPALX3')).toBe('亚历山大餐盘');
     expect(hasDirtyNameArtifacts('亚历山大手握杯')).toBe(false);
     expect(hasDirtyNameArtifacts('海豚香插！ENCDPH0-25')).toBe(true);
+    expect(hasDirtyNameArtifacts('宏伟小屋古龙水-150-EDCGCH150')).toBe(true);
   });
 
   it('sorts upstream code groups deterministically and detects folded search hits', () => {

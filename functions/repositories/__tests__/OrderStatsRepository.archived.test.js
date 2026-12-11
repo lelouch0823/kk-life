@@ -54,4 +54,83 @@ describe('OrderStatsRepository archived order filtering', () => {
       expect(sql).toContain('archived_at IS NULL');
     }
   });
+
+  it('deducts cancelled_qty from cost and excludes draft/cancelled purchase orders in real SQLite (H-10)', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE orders (id TEXT PRIMARY KEY, status TEXT, created_at INTEGER, archived_at INTEGER);
+      CREATE TABLE product_variants (id TEXT PRIMARY KEY, price REAL, cost_price REAL);
+      CREATE TABLE order_lines (
+        id TEXT PRIMARY KEY,
+        order_id TEXT,
+        product_id TEXT,
+        variant_id TEXT,
+        snapshot_name TEXT,
+        ordered_qty INTEGER,
+        cancelled_qty INTEGER DEFAULT 0,
+        unit_price REAL
+      );
+      CREATE TABLE purchase_orders (id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE purchase_order_items (
+        id TEXT PRIMARY KEY,
+        po_id TEXT,
+        order_line_id TEXT,
+        pre_order_id TEXT,
+        product_id TEXT,
+        variant_id TEXT,
+        quantity INTEGER,
+        unit_cost REAL,
+        allocated_freight REAL DEFAULT 0,
+        allocated_tariff REAL DEFAULT 0
+      );
+
+      INSERT INTO product_variants VALUES ('v1', 200, 80);
+      INSERT INTO orders VALUES ('o1', 'confirmed', 1710000100000, NULL);
+      -- ordered 5, cancelled 2 => net qty = 3; revenue = 3 * 200 = 600
+      INSERT INTO order_lines VALUES ('ol1', 'o1', 'p1', 'v1', '阿德莱德餐盘', 5, 2, 200);
+
+      -- Draft & cancelled POs have bogus unit_cost 999 and must be ignored; ordered PO has unit_cost 90 + freight 10 = 100
+      INSERT INTO purchase_orders VALUES ('po_draft', 'draft'), ('po_cancel', 'cancelled'), ('po_valid', 'ordered');
+      INSERT INTO purchase_order_items VALUES
+        ('poi_d', 'po_draft', 'ol1', 'o1', 'p1', 'v1', 3, 999, 0, 0),
+        ('poi_c', 'po_cancel', 'ol1', 'o1', 'p1', 'v1', 3, 888, 0, 0),
+        ('poi_v', 'po_valid', 'ol1', 'o1', 'p1', 'v1', 3, 90, 10, 0);
+    `);
+
+    const d1 = {
+      prepare(sql) {
+        const stmt = sqlite.prepare(sql);
+        const bind = (...args) => ({
+          bind: (...next) => bind(...next),
+          first: async () => stmt.get(...args) ?? null,
+          all: async () => ({ results: stmt.all(...args) }),
+        });
+        return bind();
+      },
+    };
+
+    const repo = new OrderStatsRepository(d1);
+    const summary = await repo.getProfitSummary();
+    const byProduct = await repo.getProfitByProduct(5);
+
+    // Net qty 3 * unit cost 100 = 300; revenue = 600; profit = 300
+    expect(summary).toEqual(
+      expect.objectContaining({
+        totalRevenue: 600,
+        totalCost: 300,
+        totalProfit: 300,
+        margin: 50,
+      })
+    );
+    expect(byProduct).toEqual([
+      expect.objectContaining({
+        productName: '阿德莱德餐盘',
+        revenue: 600,
+        cost: 300,
+        profit: 300,
+      }),
+    ]);
+    sqlite.close();
+  });
 });

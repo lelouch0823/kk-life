@@ -984,7 +984,8 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT DEFAULT 'user',
     permissions TEXT, -- JSON 数组字符串
     created_at INTEGER NOT NULL,
-    updated_at INTEGER
+    updated_at INTEGER,
+    token_version INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS variant_audit_logs (
@@ -1175,6 +1176,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_blobs_ref_count ON blobs(ref_count);
 
 CREATE INDEX IF NOT EXISTS idx_categories_parent ON categories(parent_id, sort_order);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_parent_name ON categories(COALESCE(parent_id, ''), name);
 
 CREATE INDEX IF NOT EXISTS idx_command_idempotency_command_id ON command_idempotency(command_id);
 

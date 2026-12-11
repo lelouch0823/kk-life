@@ -79,6 +79,14 @@ export function isOrderMutationEvent(eventType) {
   );
 }
 
+export function isProcurementProgressOnlyEvent(eventType) {
+  return String(eventType || '').trim() === 'order_procurement_progressed';
+}
+
+export function isShortageClosureDomainEvent(eventType) {
+  return String(eventType || '').trim() === 'order_procurement_shortage_closed';
+}
+
 export function isReminderDomainEvent(eventType) {
   return eventType === 'order_pending_reminder_due' || eventType === 'order_deadline_reminder_due';
 }

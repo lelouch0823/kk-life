@@ -152,7 +152,7 @@
               <div class="flex gap-3">
                 <!-- 缩略图 -->
                 <div
-                  class="relative aspect-[3/4] w-16 shrink-0 cursor-pointer overflow-hidden rounded-md focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
+                  class="relative aspect-square size-16 shrink-0 cursor-pointer overflow-hidden rounded-md p-1 focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
                   style="background-color: var(--sales-photo-bg)"
                   role="button"
                   tabindex="0"
@@ -165,7 +165,7 @@
                     v-if="item.imageUrl"
                     :src="item.imageUrl"
                     :alt="item.productName"
-                    class="size-full object-cover"
+                    class="size-full object-contain"
                   />
                   <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
                     <AppIcon name="photo" class="size-5 opacity-45" />

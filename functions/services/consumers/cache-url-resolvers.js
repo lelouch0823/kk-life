@@ -226,6 +226,43 @@ export async function resolveInventoryUrls({ db, ctx, event, payload, state }) {
   return [...urls];
 }
 
+export async function resolvePurchaseOrderCostSurfaceUrls({ db, ctx, event, payload, state }) {
+  const purchaseOrderId = resolvePurchaseOrderId(event, payload);
+  const urls = new Set([
+    ...getPurchaseOrderCacheUrls(ctx, purchaseOrderId),
+    ...getOrderAnalyticsCacheUrls(ctx),
+  ]);
+
+  let productIds = asArray(payload.product_ids || payload.product_id);
+  if (productIds.length === 0 && purchaseOrderId && typeof db?.prepare === 'function') {
+    try {
+      const { results = [] } = await db
+        .prepare(
+          'SELECT DISTINCT product_id FROM purchase_order_items WHERE po_id = ? AND product_id IS NOT NULL LIMIT 500'
+        )
+        .bind(purchaseOrderId)
+        .all();
+      productIds = results.map((row) => row?.product_id).filter(Boolean);
+    } catch {
+      productIds = [];
+    }
+  }
+
+  if (productIds.length > 0) {
+    const salesTokens = await getMemoizedAllSalespersonAccessTokens(db, state);
+    for (const url of await collectProductSurfaceCacheUrls({
+      db,
+      ctx,
+      salesTokens,
+      productIds,
+    })) {
+      urls.add(url);
+    }
+  }
+
+  return [...urls];
+}
+
 // ─── 解析器注册表 ─────────────────────────────────────────
 
 export const CACHE_URL_RESOLVERS = [
@@ -237,6 +274,13 @@ export const CACHE_URL_RESOLVERS = [
   [(et) => et === 'notification_read_by_admin', resolveAdminNotificationUrls],
   [(et) => et === 'notification_read_by_sales', resolveSalesNotificationUrls],
   [(et) => String(et || '').startsWith('order_procurement_'), resolveProcurementUrls],
+  [
+    (et) =>
+      et === 'purchase_order_cost_allocated' ||
+      et === 'purchase_order_status_changed' ||
+      et === 'purchase_order_updated',
+    resolvePurchaseOrderCostSurfaceUrls,
+  ],
   [(et) => isTagCacheEvent(et), resolveTagUrls],
   [(et) => isManageFolderCacheEvent(et), resolveManageFolderUrls],
   [(et) => isManageFileCacheEvent(et), resolveManageFileUrls],

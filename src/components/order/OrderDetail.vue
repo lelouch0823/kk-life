@@ -131,7 +131,7 @@
         v-model="showCorrectionModal"
         :title="t('order.detail.correctionCompare')"
         size="md"
-        body-class="max-h-[60vh] overflow-y-auto space-y-4 p-4"
+        body-class="max-h-[60dvh] overflow-y-auto space-y-4 p-4"
       >
         <div
           v-for="correction in corrections"

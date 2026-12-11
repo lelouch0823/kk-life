@@ -59,9 +59,17 @@ export interface SalesProduct {
   [key: string]: unknown;
 }
 
+export interface SalesCategoryGroupItem {
+  id: string;
+  name: string;
+  count?: number;
+  children?: SalesCategoryGroupItem[];
+}
+
 export interface SalesProductFiltersMeta {
   brands: string[];
   categories: string[];
+  categoryGroups?: SalesCategoryGroupItem[];
   series: string[];
 }
 
@@ -100,6 +108,34 @@ interface SalesProductsApiResponse {
   [key: string]: unknown;
 }
 
+function normalizeCategoryGroupNodes(rawNodes: unknown): SalesCategoryGroupItem[] {
+  if (!Array.isArray(rawNodes)) return [];
+  const normalized: SalesCategoryGroupItem[] = [];
+  for (const raw of rawNodes) {
+    if (!raw || typeof raw !== 'object') continue;
+    const record = raw as Record<string, unknown>;
+    const name = String(record.name ?? record.label ?? '').trim();
+    const id = String(record.id ?? record.value ?? name).trim();
+    if (!name || id === 'cat_boutique_vm') continue;
+    const rawCount = Number(
+      record.total_product_count ?? record.product_count ?? record.count ?? NaN
+    );
+    const rawChildren = Array.isArray(record.children)
+      ? record.children
+      : Array.isArray(record.subcategories)
+        ? record.subcategories
+        : Array.isArray(record.items)
+          ? record.items
+          : [];
+    normalized.push({
+      id,
+      name,
+      ...(Number.isFinite(rawCount) && rawCount > 0 ? { count: rawCount } : {}),
+      children: normalizeCategoryGroupNodes(rawChildren),
+    });
+  }
+  return normalized;
+}
 export function useSalesProducts() {
   const { requestSales } = useRequestAdapters();
   const products = ref<SalesProduct[]>([]);
@@ -108,7 +144,11 @@ export function useSalesProducts() {
   const error = ref<string | null>(null);
   const errorCode = ref<string | null>(null);
   const meta = ref<PaginationMeta>({ total: 0, page: 1, limit: 12, totalPages: 1 });
-  const filterOptions = ref<SalesProductFiltersMeta>({ brands: [], categories: [], series: [] });
+  const filterOptions = ref<SalesProductFiltersMeta>({
+    brands: [],
+    categories: [],
+    series: [],
+  });
   const lastQuery = ref<SalesProductQuery>({ search: '', page: 1, limit: 12 });
   let listRequestId = 0;
 
@@ -181,9 +221,14 @@ export function useSalesProducts() {
           totalPages: 1,
         };
         if (res.filters) {
+          const rawFilters = res.filters as unknown as Record<string, unknown>;
+          const normalizedGroups = normalizeCategoryGroupNodes(
+            rawFilters.categoryGroups ?? rawFilters.categoryTree
+          );
           filterOptions.value = {
             brands: Array.isArray(res.filters.brands) ? res.filters.brands : [],
             categories: Array.isArray(res.filters.categories) ? res.filters.categories : [],
+            ...(normalizedGroups.length > 0 ? { categoryGroups: normalizedGroups } : {}),
             series: Array.isArray(res.filters.series) ? res.filters.series : [],
           };
         }

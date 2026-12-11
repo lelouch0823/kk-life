@@ -285,34 +285,23 @@
           </div>
         </div>
       </div>
-      <div v-else class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5 shadow-card">
+      <div
+        v-if="specRows.length > 0"
+        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5 shadow-card"
+      >
         <h3 class="mb-4 text-sm font-bold tracking-wider text-(--text-main) uppercase opacity-80">
           {{ t('product.form.specifications') }}
         </h3>
         <div class="space-y-3">
           <div
-            class="flex justify-between border-b border-(--border-color)/50 pb-2 text-sm last:border-0 last:pb-0"
+            v-for="row in specRows"
+            :key="row.key"
+            class="flex items-start justify-between gap-4 border-b border-(--border-color)/50 pb-2 text-sm last:border-0 last:pb-0"
           >
-            <span class="text-(--text-secondary)">{{ t('order.form.size') }}</span>
-            <span class="font-medium text-(--text-main)">{{ specs.size || '-' }}</span>
-          </div>
-          <div
-            class="flex justify-between border-b border-(--border-color)/50 pb-2 text-sm last:border-0 last:pb-0"
-          >
-            <span class="text-(--text-secondary)">{{ t('order.form.color') }}</span>
-            <span class="font-medium text-(--text-main)">{{ specs.color || '-' }}</span>
-          </div>
-          <div
-            class="flex justify-between border-b border-(--border-color)/50 pb-2 text-sm last:border-0 last:pb-0"
-          >
-            <span class="text-(--text-secondary)">{{ t('order.form.material') }}</span>
-            <span class="font-medium text-(--text-main)">{{ specs.material || '-' }}</span>
-          </div>
-          <div
-            class="flex justify-between border-b border-(--border-color)/50 pb-2 text-sm last:border-0 last:pb-0"
-          >
-            <span class="text-(--text-secondary)">{{ t('product.form.category') }}</span>
-            <span class="font-medium text-(--text-main)">{{ product.category || '-' }}</span>
+            <span class="shrink-0 text-(--text-secondary)">{{ row.label }}</span>
+            <span class="min-w-0 break-words text-right font-medium text-(--text-main)">{{
+              row.value
+            }}</span>
           </div>
         </div>
       </div>
@@ -480,6 +469,36 @@ const formatMoney = (value) => currencyFormatter.value.format(Number(value) || 0
 const specs = computed(() => {
   if (!props.product.specifications) return {};
   return parseJsonObject(props.product.specifications, {});
+});
+
+const LEGACY_SPEC_LABEL_KEYS = {
+  size: 'order.form.size',
+  color: 'order.form.color',
+  material: 'order.form.material',
+};
+
+const specRows = computed(() => {
+  const rows = [];
+  if (props.product.category) {
+    rows.push({
+      key: '__category__',
+      label: t('product.form.category'),
+      value: String(props.product.category),
+    });
+  }
+  for (const [rawKey, rawVal] of Object.entries(specs.value || {})) {
+    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') continue;
+    const normalizedKey = String(rawKey).trim();
+    const labelKey = LEGACY_SPEC_LABEL_KEYS[normalizedKey];
+    const displayValue =
+      typeof rawVal === 'object' ? JSON.stringify(rawVal) : String(rawVal).trim();
+    rows.push({
+      key: normalizedKey,
+      label: labelKey ? t(labelKey) : normalizedKey,
+      value: displayValue,
+    });
+  }
+  return rows;
 });
 
 const resolveVariantStock = (variant) =>

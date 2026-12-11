@@ -5,6 +5,7 @@
     <div class="mx-auto w-full max-w-sm">
       <!-- Editorial Brand Masthead -->
       <header class="sales-stagger-item mb-9 text-center" style="--sales-stagger-idx: 0">
+        <BrandLogo variant="mark" size="lg" class="mx-auto mb-4" />
         <p
           class="sales-editorial-mono mb-2 text-[11px] font-medium tracking-[0.22em] uppercase"
           style="color: var(--sales-gold-deep)"
@@ -127,6 +128,7 @@ import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import BrandLogo from '@/components/ui/BrandLogo.vue';
 
 const props = defineProps({
   error: { type: String, default: '' },

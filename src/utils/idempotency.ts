@@ -40,3 +40,55 @@ export function injectIdempotencyKey(
   }
   return base;
 }
+
+export interface IdempotencyKeyTracker {
+  /** 获取当前操作载荷对应的幂等键（同目标同载荷失败重试自动复用，载荷变更自动轮换） */
+  resolve(scopeAndPayload: unknown, explicitKey?: string): string;
+  /** 操作成功或弹窗/表单会话重置时清空缓存键，确保下次同参提交视为全新命令 */
+  reset(): void;
+}
+
+function stableSerialize(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableSerialize(item)).join(',')}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return `{${keys
+    .filter((key) => record[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${stableSerialize(record[key])}`)
+    .join(',')}}`;
+}
+
+/**
+ * 创建操作会话级幂等键追踪器：
+ * - 同一操作与请求体在失败后点击重试时稳定复用同一 Idempotency-Key；
+ * - 用户修改表单字段（请求体指纹变化）时自动轮换新键，避免后端 409 IDEMPOTENCY_KEY_CONFLICT；
+ * - 操作成功或弹窗关闭时调用 reset() 清空。
+ */
+export function createIdempotencyKeyTracker(
+  createKey: () => string = createIdempotencyKey
+): IdempotencyKeyTracker {
+  let activeFingerprint: string | null = null;
+  let activeKey: string | null = null;
+
+  return {
+    resolve(scopeAndPayload: unknown, explicitKey?: string): string {
+      if (explicitKey) return explicitKey;
+      const nextFingerprint = stableSerialize(scopeAndPayload);
+      if (activeKey && activeFingerprint === nextFingerprint) {
+        return activeKey;
+      }
+      activeFingerprint = nextFingerprint;
+      activeKey = createKey();
+      return activeKey;
+    },
+    reset(): void {
+      activeFingerprint = null;
+      activeKey = null;
+    },
+  };
+}

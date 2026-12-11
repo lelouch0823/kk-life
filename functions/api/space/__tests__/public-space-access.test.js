@@ -799,4 +799,121 @@ describe('public space access api', () => {
       }),
     ]);
   });
+
+  it('denies private space preview and hides private subspaces for authenticated users lacking spaces:read (e.g. auditor)', async () => {
+    const auditorToken = await generateJWT(
+      { id: 'auditor-1', name: 'Auditor', type: 'user', role: 'auditor' },
+      { JWT_SECRET: 'test-secret' }
+    );
+    const privateFirst = vi.fn().mockResolvedValue({
+      ...baseSpaceRecord,
+      password: null,
+      template: 'collection',
+      is_public: 0,
+    });
+    const batch = vi.fn().mockResolvedValue([]);
+
+    const privatePrepare = vi.fn((sql) => {
+      if (sql.includes('WHERE s.share_token = ?')) {
+        return { bind: () => ({ first: privateFirst }) };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    });
+
+    const deniedResponse = await onRequestGet({
+      env: { JWT_SECRET: 'test-secret', DB: { prepare: privatePrepare, batch } },
+      params: { token: 'share-token' },
+      request: new Request('http://localhost/api/space/share-token', {
+        headers: {
+          Authorization: `Bearer ${auditorToken}`,
+        },
+      }),
+    });
+
+    expect(deniedResponse.status).toBe(403);
+
+    // 公开父空间下：auditor 不应获得 includePrivateSubspaces: true，必须只查 is_public = 1 子空间
+    const publicFirst = vi.fn().mockResolvedValue({
+      ...baseSpaceRecord,
+      password: null,
+      template: 'collection',
+      is_public: 1,
+    });
+    const publicSubspacesAll = vi.fn().mockResolvedValue({ results: [] });
+    const publicPrepare = vi.fn((sql) => {
+      if (sql.includes('WHERE s.share_token = ?')) {
+        return { bind: () => ({ first: publicFirst }) };
+      }
+      if (sql.includes('FROM space_files sf')) {
+        return { bind: () => ({ all: vi.fn().mockResolvedValue({ results: [] }) }) };
+      }
+      if (sql.includes('WHERE s.parent_id = ? AND s.is_public = 1')) {
+        return { bind: () => ({ all: publicSubspacesAll }) };
+      }
+      if (sql.includes('INSERT INTO space_access_logs')) {
+        return { bind: (...args) => ({ sql, args }) };
+      }
+      if (sql.includes('UPDATE spaces SET view_count = view_count + 1')) {
+        return { bind: (...args) => ({ sql, args }) };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    });
+
+    const publicResponse = await onRequestGet({
+      env: { JWT_SECRET: 'test-secret', DB: { prepare: publicPrepare, batch } },
+      params: { token: 'share-token' },
+      request: new Request('http://localhost/api/space/share-token', {
+        headers: {
+          Authorization: `Bearer ${auditorToken}`,
+        },
+      }),
+    });
+
+    expect(publicResponse.status).toBe(200);
+    expect(publicSubspacesAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows manager role with spaces:read to preview private spaces', async () => {
+    const managerToken = await generateJWT(
+      { id: 'manager-1', name: 'Manager', type: 'user', role: 'manager' },
+      { JWT_SECRET: 'test-secret' }
+    );
+    const first = vi.fn().mockResolvedValue({
+      ...baseSpaceRecord,
+      password: null,
+      template: 'product',
+      is_public: 0,
+    });
+    const batch = vi.fn().mockResolvedValue([]);
+    const prepare = vi.fn((sql) => {
+      if (sql.includes('WHERE s.share_token = ?')) {
+        return { bind: () => ({ first }) };
+      }
+      if (sql.includes('FROM space_files sf')) {
+        return { bind: () => ({ all: vi.fn().mockResolvedValue({ results: [] }) }) };
+      }
+      if (sql.includes('WHERE s.parent_id = ?')) {
+        return { bind: () => ({ all: vi.fn().mockResolvedValue({ results: [] }) }) };
+      }
+      if (sql.includes('INSERT INTO space_access_logs')) {
+        return { bind: (...args) => ({ sql, args }) };
+      }
+      if (sql.includes('UPDATE spaces SET view_count = view_count + 1')) {
+        return { bind: (...args) => ({ sql, args }) };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    });
+
+    const response = await onRequestGet({
+      env: { JWT_SECRET: 'test-secret', DB: { prepare, batch } },
+      params: { token: 'share-token' },
+      request: new Request('http://localhost/api/space/share-token', {
+        headers: {
+          Authorization: `Bearer ${managerToken}`,
+        },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+  });
 });

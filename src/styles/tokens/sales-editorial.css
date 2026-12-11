@@ -387,7 +387,7 @@ html:has(.sales-editorial-theme) {
   }
 }
 
-/* Shared Product Hero Photo Morph (3:4 Lookbook Card <-> Full-Bleed Detail Gallery) */
+/* Shared Product Hero Photo Morph (1:1 Uncropped Card <-> 1:1 Detail Gallery) */
 ::view-transition-group(sales-product-hero) {
   animation-duration: 380ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
@@ -399,7 +399,7 @@ html:has(.sales-editorial-theme) {
 ::view-transition-new(sales-product-hero) {
   height: 100%;
   width: 100%;
-  object-fit: cover;
+  object-fit: contain;
   object-position: center;
   animation-duration: 380ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
@@ -596,8 +596,9 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     display: none;
   }
 
-  /* Horizontal scroll affordance: subtle right fade + native scroll-snap */
-  .sales-scroll-fade-x {
+  /* Horizontal scroll affordance: right fade applies only when content overflows and is not at right end */
+  .sales-scroll-fade-x.is-scrollable-right,
+  .sales-scroll-fade-x[data-scroll-more-right='true'] {
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent 100%);
     mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent 100%);
   }

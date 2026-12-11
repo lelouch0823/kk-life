@@ -7,9 +7,21 @@ import { BadRequestError, NotFoundError, ConflictError } from '../../../../error
 import { requireEntity } from '../../../../_shared/route-helpers.js';
 import { LogisticsService } from '../../../../../../services/LogisticsService.js';
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
+import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
 import { getAdminActor, assertOrderIsActiveForMutation } from './helpers.js';
 
 const app = new Hono();
+
+export const auditRouteDeclarations = declareAuditRoutes([
+  {
+    method: 'PATCH',
+    path: '/:id/logistics',
+    domain: 'orders',
+    action: 'order.logistics.update',
+    severity: 'normal',
+    targetType: 'order',
+  },
+]);
 
 /**
  * GET /:id/logistics - 获取订单物流轨迹

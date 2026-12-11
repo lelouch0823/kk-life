@@ -1,5 +1,5 @@
 <template>
-  <div class="mx-auto w-full max-w-2xl space-y-5 pb-6" :data-sales-order-mode="salesOrderEntry">
+  <div class="mx-auto w-full max-w-2xl space-y-5 pb-6 lg:max-w-3xl" :data-sales-order-mode="salesOrderEntry">
     <!-- Sticky Top Navigation Header (Screen 05: 固定吸顶，不随滚动消失) -->
     <SalesStickyHeader
       :stuck="isScrolled"
@@ -188,14 +188,14 @@
               >
                 <div class="flex gap-3">
                   <div
-                    class="aspect-[3/4] w-16 shrink-0 overflow-hidden rounded-md border border-(--border-subtle)"
+                    class="aspect-square size-16 shrink-0 overflow-hidden rounded-md border border-(--border-subtle) p-1"
                     style="background-color: var(--sales-photo-bg)"
                   >
                     <img
                       v-if="item.imageUrl"
                       :src="item.imageUrl"
                       :alt="item.productName"
-                      class="size-full object-cover"
+                      class="size-full object-contain"
                     />
                     <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
                       <AppIcon name="photo" class="size-5 opacity-45" />
@@ -338,7 +338,7 @@
                         v-if="!item.remark"
                         variant="ghost"
                         size="sm"
-                        class="!min-h-8 !rounded-md px-2 text-[11px] text-(--text-muted)"
+                        class="!min-h-11 !min-w-11 !rounded-md px-2 text-[11px] text-(--text-muted)"
                         @click="toggleRemarkOpen(item.key)"
                       >
                         {{ t('sales.filter.collapse', '收起') }}
@@ -411,8 +411,8 @@
           </div>
 
           <!-- 固定吸底提交栏（与安全距离配合，不遮挡内容） -->
-          <div class="sales-fixed-bottom-bar px-4 pt-2.5 sm:px-6">
-            <div class="mx-auto w-full max-w-2xl space-y-2">
+          <div class="sales-fixed-bottom-bar px-3 pt-2.5 min-[360px]:px-4 sm:px-6">
+            <div class="mx-auto w-full max-w-2xl space-y-2 lg:max-w-3xl">
               <div class="flex items-center justify-between gap-2 text-[11px]" aria-live="polite">
                 <span v-if="bagSubmitting" class="inline-flex items-center gap-1.5 text-(--text-secondary)">
                   <AppIcon name="spinner" class="size-3.5 animate-spin" />
@@ -439,13 +439,13 @@
                 </span>
               </div>
 
-              <div class="flex gap-2.5">
+              <div class="flex gap-2 sm:gap-2.5">
                 <AppButton
                   type="button"
                   variant="surface"
                   size="md"
                   :disabled="bagSubmitting"
-                  class="sales-spring-press !h-12 shrink-0 !rounded-lg px-3.5 text-sm whitespace-nowrap"
+                  class="sales-spring-press !h-auto min-h-12 shrink-0 !rounded-lg px-3 py-2 text-xs min-[380px]:px-3.5 min-[380px]:text-sm"
                   @click="navigateSalesWithMotion(router, '/sales', 'backward')"
                 >
                   {{ t('sales.preorder.addMoreItems', '继续挑款') }}
@@ -458,15 +458,17 @@
                   :disabled="bagSubmitting || bagSubmittableItems.length === 0"
                   :loading="bagSubmitting"
                   :loading-text="bagProgressLabel"
-                  class="sales-spring-press !h-12 min-w-0 flex-1 !rounded-lg px-3 text-sm whitespace-nowrap"
+                  class="sales-spring-press !h-auto min-h-12 min-w-0 flex-1 !rounded-lg px-2.5 py-2 text-xs min-[380px]:px-3 min-[380px]:text-sm"
                   data-testid="submit-bag-preorder"
                 >
-                  {{
-                    t('sales.preorder.submitBagBtn', {
-                      count: bagSubmittableItems.length,
-                      total: bagSubmittableTotalQty,
-                    })
-                  }}
+                  <span class="truncate">
+                    {{
+                      t('sales.preorder.submitBagBtn', {
+                        count: bagSubmittableItems.length,
+                        total: bagSubmittableTotalQty,
+                      })
+                    }}
+                  </span>
                 </AppButton>
               </div>
             </div>
@@ -506,7 +508,7 @@
               <AppIcon name="lock-closed" class="size-3.5" />
               {{ t('sales.preorder.lockedSnapshot', '已锁定商品规格快照') }}
             </span>
-            <div class="flex items-center gap-1">
+            <div class="flex flex-wrap items-center gap-1">
               <AppButton
                 variant="ghost"
                 size="sm"
@@ -529,14 +531,14 @@
 
           <div class="flex gap-3.5 p-4">
             <div
-              class="aspect-[3/4] w-20 shrink-0 overflow-hidden rounded-md border border-(--border-color)"
+              class="aspect-square size-20 shrink-0 overflow-hidden rounded-md border border-(--border-color) p-1.5"
               style="background-color: var(--sales-photo-bg)"
             >
               <img
                 v-if="boundProduct.mainImage"
                 :src="boundProduct.mainImage"
                 :alt="boundProduct.name"
-                class="size-full object-cover"
+                class="size-full object-contain"
               />
               <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
                 <AppIcon name="photo" class="size-6 opacity-45" />

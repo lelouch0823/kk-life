@@ -136,11 +136,12 @@ export function useCategories() {
    * 构建分类选项列表（用于下拉选择器，带缩进）
    */
   const categoryOptions = computed(() => {
-    const options: { value: string; label: string; level: number }[] = [];
+    const options: { value: string; name: string; label: string; level: number }[] = [];
     const walk = (nodes: CategoryNode[], level: number) => {
       for (const node of nodes) {
         options.push({
           value: node.id,
+          name: node.name,
           label: `${'  '.repeat(level)}${node.name}`,
           level,
         });

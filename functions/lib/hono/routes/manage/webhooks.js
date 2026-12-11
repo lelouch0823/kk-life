@@ -67,6 +67,14 @@ export const auditRouteDeclarations = declareAuditRoutes([
     targetType: 'webhook',
     runtimeAssertionLevel: 'runtime',
   },
+  {
+    method: 'POST',
+    path: '/logs/:logId/retry',
+    domain: 'webhooks',
+    action: 'webhook.retry',
+    severity: 'high',
+    targetType: 'webhook',
+  },
 ]);
 
 function getSupportedEvents() {

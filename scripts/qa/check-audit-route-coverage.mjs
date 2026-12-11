@@ -1,8 +1,11 @@
 import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { extractWriteRoutesFromFile, extractWriteRoutesFromTree } from './extract-write-routes.mjs';
-import { normalizeAuditRouteKey } from '../../functions/lib/hono/_shared/audit-route-contract.js';
+import {
+  normalizeAuditRouteFile,
+  normalizeAuditRouteKey,
+} from '../../functions/lib/hono/_shared/audit-route-contract.js';
 import { ignoredAuditRoutes } from '../../functions/lib/hono/_shared/audit-route-exclusions.js';
 const routeRoots = [
   'functions/lib/hono/routes/manage',
@@ -10,7 +13,11 @@ const routeRoots = [
   'functions/lib/hono/routes/v1',
 ];
 
-const ignoredRoutes = new Set(ignoredAuditRoutes.map((route) => route.key));
+const ignoredRoutes = new Set(ignoredAuditRoutes.map((route) => normalizeAuditRouteKey(route)));
+
+function toWorkspaceRelativeFile(file) {
+  return normalizeAuditRouteFile(relative(process.cwd(), resolve(file)));
+}
 
 export async function loadDeclarations(file) {
   const moduleUrl = pathToFileURL(resolve(file)).href;
@@ -61,13 +68,20 @@ export async function collectAuditCoverageViolations() {
   ).flat();
   const files = [...new Set(allRoutes.map((route) => route.file).filter(Boolean))].sort();
 
-  for (const file of files) {
+  for (const rawFile of files) {
+    const file = toWorkspaceRelativeFile(rawFile);
     const source = readFileSync(resolve(file), 'utf8');
     const discoveredRoutes = await extractWriteRoutesFromFile(file);
     const declarations = await loadDeclarations(file);
-    const discoveredKeys = new Set(discoveredRoutes.map((route) => normalizeAuditRouteKey(route)));
+    const discoveredKeys = new Set(
+      discoveredRoutes.map((route) =>
+        normalizeAuditRouteKey({ file, method: route.method, path: route.path })
+      )
+    );
     const declaredKeys = new Set(
-      declarations.map((route) => route.key || normalizeAuditRouteKey(route))
+      declarations.map((route) =>
+        normalizeAuditRouteKey({ file, method: route.method, path: route.path })
+      )
     );
     const scheduledActions = extractScheduledAuditPropertyLiterals(source, 'action');
     const scheduledDomains = extractScheduledAuditPropertyLiterals(source, 'domain');
@@ -75,12 +89,13 @@ export async function collectAuditCoverageViolations() {
     const scheduledSeverities = extractScheduledAuditPropertyLiterals(source, 'severity');
 
     for (const route of discoveredRoutes) {
-      const key = normalizeAuditRouteKey(route);
-      if (ignoredRoutes.has(key)) {
+      const scopedKey = normalizeAuditRouteKey({ file, method: route.method, path: route.path });
+      const shortKey = normalizeAuditRouteKey({ method: route.method, path: route.path });
+      if (ignoredRoutes.has(scopedKey)) {
         continue;
       }
-      if (!declaredKeys.has(key)) {
-        violations.push(`${file} missing declaration for ${key}`);
+      if (!declaredKeys.has(scopedKey)) {
+        violations.push(`${file} missing declaration for ${shortKey}`);
       }
     }
 
@@ -89,12 +104,20 @@ export async function collectAuditCoverageViolations() {
     );
 
     for (const declaration of declarations) {
-      const key = declaration.key || normalizeAuditRouteKey(declaration);
-      if (ignoredRoutes.has(key)) {
+      const scopedKey = normalizeAuditRouteKey({
+        file,
+        method: declaration.method,
+        path: declaration.path,
+      });
+      const shortKey = normalizeAuditRouteKey({
+        method: declaration.method,
+        path: declaration.path,
+      });
+      if (ignoredRoutes.has(scopedKey)) {
         continue;
       }
-      if (!discoveredKeys.has(key)) {
-        violations.push(`${file} has stale declaration for ${key}`);
+      if (!discoveredKeys.has(scopedKey)) {
+        violations.push(`${file} has stale declaration for ${shortKey}`);
       }
       if (declaration.runtimeAssertionLevel === 'runtime') {
         continue;

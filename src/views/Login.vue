@@ -10,10 +10,8 @@
         <!-- 头部 -->
         <div class="px-8 pt-10 pb-6 text-center">
           <!-- Logo -->
-          <div
-            class="bg-primary text-(--text-inverse) mx-auto mb-6 flex size-16 items-center justify-center rounded-2xl text-2xl font-bold shadow-lg"
-          >
-            KK
+          <div class="mx-auto mb-6 flex justify-center">
+            <BrandLogo variant="tile" size="xl" :decorative="false" class="rounded-[18px] shadow-lg" />
           </div>
           <h1 class="text-primary mb-2 text-2xl font-bold">{{ t('auth.welcome') }}</h1>
           <p class="text-sm text-(--text-secondary)">{{ t('auth.subtitle') }}</p>
@@ -178,6 +176,7 @@ import { isAppError } from '@/utils/app-error';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import BrandLogo from '@/components/ui/BrandLogo.vue';
 
 const { addToast } = useToast();
 const { t } = useI18n();

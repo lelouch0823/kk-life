@@ -500,24 +500,26 @@ export class OrderStatsRepository {
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       LEFT JOIN (
         SELECT
-          order_line_id,
-          pre_order_id,
-          product_id,
-          variant_id,
+          poi_raw.order_line_id,
+          poi_raw.pre_order_id,
+          poi_raw.product_id,
+          poi_raw.variant_id,
           CASE
-            WHEN COALESCE(SUM(quantity), 0) > 0 THEN SUM(quantity * COALESCE(unit_cost, 0)) / SUM(quantity)
-            ELSE MAX(unit_cost)
+            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.unit_cost, 0)) / SUM(poi_raw.quantity)
+            ELSE MAX(poi_raw.unit_cost)
           END AS unit_cost,
           CASE
-            WHEN COALESCE(SUM(quantity), 0) > 0 THEN SUM(quantity * COALESCE(allocated_freight, 0)) / SUM(quantity)
-            ELSE MAX(allocated_freight)
+            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.allocated_freight, 0)) / SUM(poi_raw.quantity)
+            ELSE MAX(poi_raw.allocated_freight)
           END AS allocated_freight,
           CASE
-            WHEN COALESCE(SUM(quantity), 0) > 0 THEN SUM(quantity * COALESCE(allocated_tariff, 0)) / SUM(quantity)
-            ELSE MAX(allocated_tariff)
+            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.allocated_tariff, 0)) / SUM(poi_raw.quantity)
+            ELSE MAX(poi_raw.allocated_tariff)
           END AS allocated_tariff
-        FROM purchase_order_items
-        GROUP BY order_line_id, pre_order_id, product_id, variant_id
+        FROM purchase_order_items poi_raw
+        INNER JOIN purchase_orders po ON po.id = poi_raw.po_id
+        WHERE po.status NOT IN ('draft', 'cancelled')
+        GROUP BY poi_raw.order_line_id, poi_raw.pre_order_id, poi_raw.product_id, poi_raw.variant_id
       ) poi ON (
         poi.order_line_id = ol.id
         OR (
@@ -528,7 +530,9 @@ export class OrderStatsRepository {
           AND NOT EXISTS (
             SELECT 1
             FROM purchase_order_items modern_poi
+            INNER JOIN purchase_orders modern_po ON modern_po.id = modern_poi.po_id
             WHERE modern_poi.order_line_id = ol.id
+              AND modern_po.status NOT IN ('draft', 'cancelled')
           )
         )
       )`;
@@ -557,7 +561,7 @@ export class OrderStatsRepository {
       `
       SELECT
         COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS total_revenue,
-        COALESCE(SUM(ol.ordered_qty * (${costExpr})), 0) AS total_cost,
+        COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS total_cost,
         COUNT(DISTINCT CASE
           WHEN (${costExpr}) > 0
           THEN o.id
@@ -600,7 +604,7 @@ export class OrderStatsRepository {
       SELECT
         ${chinaDateExprAliased('o')} AS date,
         COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS revenue,
-        COALESCE(SUM(ol.ordered_qty * (${costExpr})), 0) AS cost
+        COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS cost
       ${joinClause}
       WHERE o.archived_at IS NULL
         AND o.status NOT IN ('void', 'rejected')
@@ -638,7 +642,7 @@ export class OrderStatsRepository {
       SELECT
         ol.snapshot_name AS product_name,
         COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS revenue,
-        COALESCE(SUM(ol.ordered_qty * (${costExpr})), 0) AS cost,
+        COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS cost,
         COUNT(*) AS order_count
       ${joinClause}
       WHERE o.archived_at IS NULL
@@ -646,7 +650,10 @@ export class OrderStatsRepository {
         AND ol.snapshot_name IS NOT NULL
         AND ol.snapshot_name != ''
       GROUP BY ol.snapshot_name
-      ORDER BY (revenue - cost) DESC
+      ORDER BY (
+        COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) -
+        COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0)
+      ) DESC
       LIMIT ?
       `,
       [limit],

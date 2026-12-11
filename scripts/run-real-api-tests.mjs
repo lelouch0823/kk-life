@@ -182,7 +182,7 @@ export async function runRealApiCli(options = {}) {
     REAL_API_BASE_URL: env.REAL_API_BASE_URL || env.BASE_URL || 'http://127.0.0.1:8080',
     RUN_REAL_API_TESTS: env.RUN_REAL_API_TESTS || '1',
     BASIC_USER: env.BASIC_USER || 'admin',
-    BASIC_PASS: env.BASIC_PASS || '123',
+    BASIC_PASS: env.BASIC_PASS || '123456',
     JWT_SECRET: env.JWT_SECRET || 'dev-secret-key-123',
     CRON_SECRET: env.CRON_SECRET || 'dev-secret',
   };

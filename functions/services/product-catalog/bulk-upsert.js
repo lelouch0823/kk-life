@@ -1,3 +1,4 @@
+import { chunkArray } from '../../lib/db/batch.js';
 import { normalizeVariantDimensionKeys } from '../_shared/variant-normalizers.js';
 import {
   buildCatalogRollbackPayload,
@@ -24,15 +25,60 @@ const normalizeStats = (stats = {}, fallback = {}) => ({
   stockIgnoredCount: stats?.stockIgnoredCount ?? fallback.stockIgnoredCount ?? 0,
 });
 
+async function cleanupBatchInitInventoryEvents(db, productId, retainedVariantIds = null) {
+  if (!db || typeof db.prepare !== 'function' || !productId) return;
+  try {
+    if (!retainedVariantIds || retainedVariantIds.size === 0) {
+      await db
+        .prepare(
+          `DELETE FROM inventory_events
+           WHERE source_type = 'variant_init'
+             AND variant_id IN (SELECT id FROM product_variants WHERE product_id = ?)`
+        )
+        .bind(productId)
+        .run();
+      return;
+    }
+
+    const currentQuery = db
+      .prepare('SELECT id FROM product_variants WHERE product_id = ?')
+      .bind(productId);
+    if (typeof currentQuery?.all !== 'function') return;
+    const { results: currentRows = [] } = await currentQuery.all();
+    const transientVariantIds = (currentRows || [])
+      .map((row) => row?.id)
+      .filter((id) => id && !retainedVariantIds.has(id));
+    for (const idChunk of chunkArray(transientVariantIds, 90)) {
+      const placeholders = idChunk.map(() => '?').join(',');
+      await db
+        .prepare(
+          `DELETE FROM inventory_events
+           WHERE source_type = 'variant_init'
+             AND variant_id IN (${placeholders})`
+        )
+        .bind(...idChunk)
+        .run();
+    }
+  } catch {
+    // 兼容未建 inventory_events 表的轻量 mock 测试环境
+  }
+}
+
 async function rollbackFailedImportPlan({ db, plan, productRepo, variantRepo, dimensionRepo }) {
   if (!plan) return;
 
   if (plan.operation === 'created') {
+    await cleanupBatchInitInventoryEvents(db, plan.productId, null);
     await db.prepare('DELETE FROM products WHERE id = ?').bind(plan.productId).run();
     return;
   }
 
   if (plan.operation !== 'updated') return;
+
+  const retainedVariantIds = new Set(
+    (plan.existingVariantsSnapshot || []).map((v) => v?.id).filter(Boolean)
+  );
+  await cleanupBatchInitInventoryEvents(db, plan.productId, retainedVariantIds);
 
   if (plan.existingProductSnapshot && typeof productRepo?.updateWithMeta === 'function') {
     const rollbackProductData = buildProductRollbackPayload(plan.existingProductSnapshot);
@@ -93,7 +139,9 @@ async function buildVariantSyncPlan({ db, plan, importMode, conflicts, syncDimen
   const computedCreated = Math.max(incomingVariantCount - computedUpdated, 0);
 
   return {
+    rowIndex: plan.rowIndex,
     itemKey: plan.itemKey,
+    legacyItemKey: plan.legacyItemKey,
     productId: plan.productId,
     variantsToSync: nextVariantsToSync,
     existingVariants: existingVariants,
@@ -103,6 +151,44 @@ async function buildVariantSyncPlan({ db, plan, importMode, conflicts, syncDimen
       archivedCount: 0,
       reactivatedCount: 0,
     },
+  };
+}
+
+function buildPlanLookup(plans = []) {
+  const byRowIndex = new Map();
+  const byItemKey = new Map();
+  const byUniqueLegacyKey = new Map();
+  const ambiguousLegacyKeys = new Set();
+
+  for (const plan of plans) {
+    if (plan.rowIndex !== undefined && plan.rowIndex !== null) {
+      byRowIndex.set(plan.rowIndex, plan);
+    }
+    if (plan.itemKey) {
+      byItemKey.set(plan.itemKey, plan);
+    }
+    if (plan.legacyItemKey) {
+      if (ambiguousLegacyKeys.has(plan.legacyItemKey)) continue;
+      if (byUniqueLegacyKey.has(plan.legacyItemKey)) {
+        byUniqueLegacyKey.delete(plan.legacyItemKey);
+        ambiguousLegacyKeys.add(plan.legacyItemKey);
+      } else {
+        byUniqueLegacyKey.set(plan.legacyItemKey, plan);
+      }
+    }
+  }
+
+  return (entry = {}) => {
+    if (entry.rowIndex !== undefined && entry.rowIndex !== null && byRowIndex.has(entry.rowIndex)) {
+      return byRowIndex.get(entry.rowIndex);
+    }
+    if (entry.itemKey && byItemKey.has(entry.itemKey)) {
+      return byItemKey.get(entry.itemKey);
+    }
+    if (entry.itemKey && byUniqueLegacyKey.has(entry.itemKey)) {
+      return byUniqueLegacyKey.get(entry.itemKey);
+    }
+    return null;
   };
 }
 
@@ -125,6 +211,7 @@ export async function executeBulkProductImportUpsert({
 
   const productResult = await productRepo.bulkUpsertFromImport(
     plans.map((plan) => ({
+      rowIndex: plan.rowIndex,
       itemKey: plan.itemKey,
       operation: plan.operation,
       productId: plan.productId,
@@ -134,10 +221,10 @@ export async function executeBulkProductImportUpsert({
     }))
   );
 
-  const planByKey = new Map(plans.map((plan) => [plan.itemKey, plan]));
+  const resolvePlan = buildPlanLookup(plans);
   const failedProductKeys = new Set();
   for (const success of productResult?.successes || []) {
-    const plan = planByKey.get(success.itemKey);
+    const plan = resolvePlan(success);
     if (!plan) continue;
     const resolvedProductId = String(success.productId || '').trim();
     if (resolvedProductId && resolvedProductId !== plan.productId) {
@@ -147,7 +234,7 @@ export async function executeBulkProductImportUpsert({
     }
   }
   for (const failure of productResult?.failures || []) {
-    const plan = planByKey.get(failure.itemKey);
+    const plan = resolvePlan(failure);
     if (!plan) continue;
     failedProductKeys.add(plan.itemKey);
     summary.failedProducts += 1;
@@ -188,12 +275,21 @@ export async function executeBulkProductImportUpsert({
   if (variantPlans.length === 0) return;
 
   const variantResult = await variantRepo.bulkSyncFromImport(variantPlans);
-  const successfulVariantMap = new Map(
-    (variantResult?.successes || []).map((entry) => [entry.itemKey, entry])
-  );
-  const failedVariantMap = new Map(
-    (variantResult?.failures || []).map((entry) => [entry.itemKey, entry])
-  );
+  const resolveSuccessPlan = buildPlanLookup(productSuccessPlans);
+  const successfulVariantMap = new Map();
+  for (const entry of variantResult?.successes || []) {
+    const matchedPlan = resolveSuccessPlan(entry);
+    if (matchedPlan) {
+      successfulVariantMap.set(matchedPlan.itemKey, entry);
+    }
+  }
+  const failedVariantMap = new Map();
+  for (const entry of variantResult?.failures || []) {
+    const matchedPlan = resolveSuccessPlan(entry);
+    if (matchedPlan) {
+      failedVariantMap.set(matchedPlan.itemKey, entry);
+    }
+  }
 
   const variantPlanByKey = new Map(variantPlans.map((vp) => [vp.itemKey, vp]));
 

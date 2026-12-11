@@ -9,8 +9,64 @@ import { ErpSyncService } from '../../../../services/ErpSyncService.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { assertSafeExternalUrl } from '../../_shared/url-security.js';
+import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 
 const app = new Hono();
+
+export const auditRouteDeclarations = declareAuditRoutes([
+  {
+    method: 'POST',
+    path: '/connections/:id/webhook',
+    domain: 'erp-sync',
+    action: 'erp_connection.webhook',
+    severity: 'normal',
+    targetType: 'erp_connection',
+  },
+  {
+    method: 'POST',
+    path: '/connections',
+    domain: 'erp-sync',
+    action: 'erp_connection.create',
+    severity: 'critical',
+    targetType: 'erp_connection',
+    highRisk: true,
+  },
+  {
+    method: 'PUT',
+    path: '/connections/:id',
+    domain: 'erp-sync',
+    action: 'erp_connection.update',
+    severity: 'critical',
+    targetType: 'erp_connection',
+    highRisk: true,
+  },
+  {
+    method: 'DELETE',
+    path: '/connections/:id',
+    domain: 'erp-sync',
+    action: 'erp_connection.delete',
+    severity: 'critical',
+    targetType: 'erp_connection',
+    highRisk: true,
+  },
+  {
+    method: 'POST',
+    path: '/connections/:id/test',
+    domain: 'erp-sync',
+    action: 'erp_connection.test',
+    severity: 'normal',
+    targetType: 'erp_connection',
+  },
+  {
+    method: 'POST',
+    path: '/connections/:id/sync',
+    domain: 'erp-sync',
+    action: 'erp_connection.sync',
+    severity: 'high',
+    targetType: 'erp_connection',
+  },
+]);
 
 /**
  * 创建完整的 ErpSyncService 实例（注入所有必需仓库）
@@ -40,6 +96,16 @@ app.post('/connections/:id/webhook', async (c) => {
   const service = createErpSyncService(c.env.DB);
   try {
     const result = await service.handleWebhook(connectionId, rawBody, signature);
+    scheduleAuditEvent(c, {
+      domain: 'erp-sync',
+      action: 'erp_connection.webhook',
+      result: 'success',
+      severity: 'normal',
+      targetType: 'erp_connection',
+      targetId: connectionId,
+      summary: `Processed ERP webhook for connection ${connectionId}`,
+      metadata: { duplicate: Boolean(result?.duplicate) },
+    });
     return c.json({ success: true, data: result });
   } catch (err) {
     return c.json({ success: false, error: err.message }, Number(err?.statusCode || 400));
@@ -99,6 +165,17 @@ app.post('/connections', zValidator('json', CreateConnectionSchema), async (c) =
     ...body,
     actorId: c.get('user')?.id || c.get('user')?.sub,
   });
+  scheduleAuditEvent(c, {
+    domain: 'erp-sync',
+    action: 'erp_connection.create',
+    result: 'success',
+    severity: 'critical',
+    targetType: 'erp_connection',
+    targetId: connection?.id || null,
+    target_label: connection?.name || body.name,
+    summary: `Created ERP connection ${connection?.name || body.name}`,
+    metadata: { adapterType: body.adapterType, baseUrl: body.baseUrl },
+  });
   return c.json({ success: true, data: connection }, 201);
 });
 
@@ -116,14 +193,30 @@ app.get('/connections/:id', async (c) => {
  * PUT /connections/:id - 更新连接
  */
 app.put('/connections/:id', zValidator('json', UpdateConnectionSchema), async (c) => {
+  const id = c.req.param('id');
   const body = c.req.valid('json');
   if (body.baseUrl) assertSafeExternalUrl(body.baseUrl);
   const repo = new ErpSyncRepository(c.env.DB);
-  const connection = await repo.updateConnection(c.req.param('id'), {
+  const connection = await repo.updateConnection(id, {
     ...body,
     actorId: c.get('user')?.id || c.get('user')?.sub,
   });
   if (!connection) return c.json({ success: false, error: '连接不存在' }, 404);
+  scheduleAuditEvent(c, {
+    domain: 'erp-sync',
+    action: 'erp_connection.update',
+    result: 'success',
+    severity: 'critical',
+    targetType: 'erp_connection',
+    targetId: id,
+    target_label: connection.name || id,
+    summary: `Updated ERP connection ${connection.name || id}`,
+    metadata: {
+      updatedFields: Object.keys(body).filter((k) => k !== 'credentials' && k !== 'config'),
+      credentialsProvided: body.credentials !== undefined,
+      configProvided: body.config !== undefined,
+    },
+  });
   return c.json({ success: true, data: connection });
 });
 
@@ -131,8 +224,18 @@ app.put('/connections/:id', zValidator('json', UpdateConnectionSchema), async (c
  * DELETE /connections/:id - 删除连接
  */
 app.delete('/connections/:id', async (c) => {
+  const id = c.req.param('id');
   const repo = new ErpSyncRepository(c.env.DB);
-  await repo.deleteConnection(c.req.param('id'));
+  await repo.deleteConnection(id);
+  scheduleAuditEvent(c, {
+    domain: 'erp-sync',
+    action: 'erp_connection.delete',
+    result: 'success',
+    severity: 'critical',
+    targetType: 'erp_connection',
+    targetId: id,
+    summary: `Deleted ERP connection ${id}`,
+  });
   return c.json({ success: true });
 });
 
@@ -140,9 +243,19 @@ app.delete('/connections/:id', async (c) => {
  * POST /connections/:id/test - 测试连接
  */
 app.post('/connections/:id/test', async (c) => {
+  const id = c.req.param('id');
   const service = createErpSyncService(c.env.DB);
   try {
-    const result = await service.testConnection(c.req.param('id'));
+    const result = await service.testConnection(id);
+    scheduleAuditEvent(c, {
+      domain: 'erp-sync',
+      action: 'erp_connection.test',
+      result: result?.success === false ? 'failed' : 'success',
+      severity: 'normal',
+      targetType: 'erp_connection',
+      targetId: id,
+      summary: `Tested ERP connection ${id}`,
+    });
     return c.json({ success: true, data: result });
   } catch (err) {
     return c.json({ success: false, error: err.message }, 400);
@@ -166,10 +279,21 @@ const SyncSchema = z
  * POST /connections/:id/sync - 触发全量同步
  */
 app.post('/connections/:id/sync', zValidator('json', SyncSchema), async (c) => {
+  const id = c.req.param('id');
   const body = c.req.valid('json');
   const service = createErpSyncService(c.env.DB);
   try {
-    const result = await service.syncAll(c.req.param('id'), body);
+    const result = await service.syncAll(id, body);
+    scheduleAuditEvent(c, {
+      domain: 'erp-sync',
+      action: 'erp_connection.sync',
+      result: 'success',
+      severity: 'high',
+      targetType: 'erp_connection',
+      targetId: id,
+      summary: `Triggered ERP sync for connection ${id}`,
+      metadata: { entityTypes: body.entityTypes, direction: body.direction || null, status: result?.status },
+    });
     return c.json({ success: true, data: result });
   } catch (err) {
     return c.json({ success: false, error: err.message }, 400);

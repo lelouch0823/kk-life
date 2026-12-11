@@ -7,8 +7,79 @@ import { requirePermission } from '../../middleware/auth.js';
 import { rateLimit } from '../../middleware/rateLimit.js';
 import { bytesToBase64Url, timingSafeCompare } from '../../../../api/utils/crypto.js';
 import { isProductionEnv } from '../../../../api/utils/secret-guard.js';
+import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 
 const app = new Hono();
+
+export const auditRouteDeclarations = declareAuditRoutes([
+  {
+    method: 'POST',
+    path: '/apps',
+    domain: 'oauth',
+    action: 'oauth.app.create',
+    severity: 'high',
+    targetType: 'oauth_client',
+  },
+  {
+    method: 'PUT',
+    path: '/apps/:id',
+    domain: 'oauth',
+    action: 'oauth.app.update',
+    severity: 'high',
+    targetType: 'oauth_client',
+  },
+  {
+    method: 'DELETE',
+    path: '/apps/:id',
+    domain: 'oauth',
+    action: 'oauth.app.delete',
+    severity: 'critical',
+    targetType: 'oauth_client',
+    highRisk: true,
+  },
+  {
+    method: 'POST',
+    path: '/apps/:id/regenerate-secret',
+    domain: 'oauth',
+    action: 'oauth.app.regenerate_secret',
+    severity: 'critical',
+    targetType: 'oauth_client',
+    highRisk: true,
+  },
+  {
+    method: 'POST',
+    path: '/apps/:id/revoke-tokens',
+    domain: 'oauth',
+    action: 'oauth.app.revoke_tokens',
+    severity: 'high',
+    targetType: 'oauth_client',
+  },
+  {
+    method: 'POST',
+    path: '/authorize',
+    domain: 'oauth',
+    action: 'oauth.authorize',
+    severity: 'high',
+    targetType: 'oauth_client',
+  },
+  {
+    method: 'POST',
+    path: '/token',
+    domain: 'oauth',
+    action: 'oauth.token.exchange',
+    severity: 'normal',
+    targetType: 'oauth_client',
+  },
+  {
+    method: 'POST',
+    path: '/revoke',
+    domain: 'oauth',
+    action: 'oauth.token.revoke',
+    severity: 'normal',
+    targetType: 'oauth_client',
+  },
+]);
 
 const PKCE_VALUE_REGEX = /^[A-Za-z0-9._~-]{43,128}$/;
 
@@ -123,6 +194,22 @@ app.post('/apps', zValidator('json', CreateAppSchema), async (c) => {
     ...body,
     actorId: c.get('user')?.id || c.get('user')?.sub,
   });
+  scheduleAuditEvent(c, {
+    domain: 'oauth',
+    action: 'oauth.app.create',
+    result: 'success',
+    severity: 'high',
+    targetType: 'oauth_client',
+    targetId: client.id,
+    target_label: client.name,
+    summary: `Registered OAuth application ${client.name}`,
+    metadata: {
+      clientId: client.clientId,
+      grantTypes: client.grantTypes,
+      scopes: client.scopes,
+      redirectUris: client.redirectUris,
+    },
+  });
   return c.json({ success: true, data: client }, 201);
 });
 
@@ -152,11 +239,23 @@ app.put('/apps/:id', zValidator('json', UpdateAppSchema), async (c) => {
     );
   }
   const repo = new OAuthRepository(c.env.DB);
-  const client = await repo.updateClient(c.req.param('id'), {
+  const id = c.req.param('id');
+  const client = await repo.updateClient(id, {
     ...body,
     actorId: c.get('user')?.id || c.get('user')?.sub,
   });
   if (!client) return c.json({ success: false, error: '应用不存在' }, 404);
+  scheduleAuditEvent(c, {
+    domain: 'oauth',
+    action: 'oauth.app.update',
+    result: 'success',
+    severity: 'high',
+    targetType: 'oauth_client',
+    targetId: id,
+    target_label: client.name,
+    summary: `Updated OAuth application ${client.name}`,
+    metadata: body,
+  });
   return c.json({ success: true, data: client });
 });
 
@@ -165,7 +264,17 @@ app.put('/apps/:id', zValidator('json', UpdateAppSchema), async (c) => {
  */
 app.delete('/apps/:id', async (c) => {
   const repo = new OAuthRepository(c.env.DB);
-  await repo.deleteClient(c.req.param('id'));
+  const id = c.req.param('id');
+  await repo.deleteClient(id);
+  scheduleAuditEvent(c, {
+    domain: 'oauth',
+    action: 'oauth.app.delete',
+    result: 'success',
+    severity: 'critical',
+    targetType: 'oauth_client',
+    targetId: id,
+    summary: `Deleted OAuth application ${id}`,
+  });
   return c.json({ success: true });
 });
 
@@ -174,7 +283,17 @@ app.delete('/apps/:id', async (c) => {
  */
 app.post('/apps/:id/regenerate-secret', async (c) => {
   const repo = new OAuthRepository(c.env.DB);
-  const newSecret = await repo.regenerateSecret(c.req.param('id'));
+  const id = c.req.param('id');
+  const newSecret = await repo.regenerateSecret(id);
+  scheduleAuditEvent(c, {
+    domain: 'oauth',
+    action: 'oauth.app.regenerate_secret',
+    result: 'success',
+    severity: 'critical',
+    targetType: 'oauth_client',
+    targetId: id,
+    summary: `Regenerated client secret for OAuth application ${id}`,
+  });
   return c.json({ success: true, data: { clientSecret: newSecret } });
 });
 
@@ -192,7 +311,17 @@ app.get('/apps/:id/tokens', async (c) => {
  */
 app.post('/apps/:id/revoke-tokens', async (c) => {
   const repo = new OAuthRepository(c.env.DB);
-  await repo.revokeAllForClient(c.req.param('id'));
+  const id = c.req.param('id');
+  await repo.revokeAllForClient(id);
+  scheduleAuditEvent(c, {
+    domain: 'oauth',
+    action: 'oauth.app.revoke_tokens',
+    result: 'success',
+    severity: 'high',
+    targetType: 'oauth_client',
+    targetId: id,
+    summary: `Revoked all active OAuth tokens for application ${id}`,
+  });
   return c.json({ success: true });
 });
 
@@ -347,6 +476,23 @@ app.post('/authorize', requirePermission('admin:full'), zValidator('json', Autho
     codeChallengeMethod: body.code_challenge ? body.code_challenge_method || 'S256' : null,
   });
 
+  scheduleAuditEvent(c, {
+    domain: 'oauth',
+    action: 'oauth.authorize',
+    result: 'success',
+    severity: 'high',
+    targetType: 'oauth_client',
+    targetId: client.id || body.client_id,
+    target_label: client.name || body.client_id,
+    summary: `Issued OAuth authorization code for client ${body.client_id}`,
+    metadata: {
+      clientId: body.client_id,
+      redirectUri: body.redirect_uri,
+      scopes: requestedScopes,
+      pkceEnabled: Boolean(body.code_challenge),
+    },
+  });
+
   return c.json({ success: true, data: { code, state: body.state || null } });
 });
 
@@ -431,6 +577,23 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
       refreshToken,
     });
 
+    scheduleAuditEvent(c, {
+      domain: 'oauth',
+      action: 'oauth.token.exchange',
+      result: 'success',
+      severity: 'normal',
+      targetType: 'oauth_client',
+      targetId: client.id || body.client_id,
+      target_label: client.name || body.client_id,
+      summary: `Exchanged authorization_code for OAuth client ${body.client_id}`,
+      metadata: {
+        clientId: body.client_id,
+        grantType: 'authorization_code',
+        userId: authCode.userId,
+        scopes: token.scopes,
+      },
+    });
+
     return c.json({
       access_token: token.accessToken,
       token_type: 'Bearer',
@@ -512,6 +675,23 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
     }
     const token = rotation.token;
 
+    scheduleAuditEvent(c, {
+      domain: 'oauth',
+      action: 'oauth.token.exchange',
+      result: 'success',
+      severity: 'normal',
+      targetType: 'oauth_client',
+      targetId: client.id || body.client_id,
+      target_label: client.name || body.client_id,
+      summary: `Rotated refresh_token for OAuth client ${body.client_id}`,
+      metadata: {
+        clientId: body.client_id,
+        grantType: 'refresh_token',
+        userId: existingToken.userId,
+        scopes: token.scopes,
+      },
+    });
+
     return c.json({
       access_token: token.accessToken,
       token_type: 'Bearer',
@@ -537,6 +717,17 @@ app.post('/revoke', zValidator('json', RevokeSchema), async (c) => {
   }
 
   await repo.revokeToken(token, client_id);
+  scheduleAuditEvent(c, {
+    domain: 'oauth',
+    action: 'oauth.token.revoke',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'oauth_client',
+    targetId: client.id || client_id,
+    target_label: client.name || client_id,
+    summary: `Revoked OAuth token for client ${client_id}`,
+    metadata: { clientId: client_id },
+  });
   return c.json({ success: true });
 });
 
