@@ -53,6 +53,20 @@
 
             <div class="flex items-center gap-1">
               <AppButton
+                v-if="salesperson?.canAccessAdmin || unifiedCanAccessAdmin"
+                variant="ghost"
+                size="sm"
+                class="sales-spring-press !min-h-11 shrink-0 !rounded-full px-2.5 text-xs font-medium text-(--text-secondary) hover:text-(--text-main)"
+                :aria-label="t('sidebar.backToAdmin', '返回管理后台')"
+                @click="router.push('/admin/dashboard')"
+              >
+                <template #icon-left>
+                  <AppIcon name="squares-2x2" class="size-4" />
+                </template>
+                <span class="hidden sm:inline">{{ t('sidebar.backToAdmin', '管理后台') }}</span>
+              </AppButton>
+
+              <AppButton
                 variant="ghost"
                 size="sm"
                 class="sales-spring-press relative !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
@@ -153,6 +167,9 @@
 
         <!-- 全局预订袋抽屉（全站任意页一键查看与统一建单） -->
         <SalesPreorderBagDrawer />
+
+        <!-- 账号与设备安全中心 -->
+        <AccountSecurityModal v-model="showAccountSecurity" />
       </div>
     </Transition>
   </div>
@@ -162,6 +179,7 @@
 import { ref, nextTick, onMounted, onBeforeUnmount, onUnmounted, computed, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
+import { useAuth } from '@/composables/useAuth';
 import { usePushNotification } from '@/composables/usePushNotification';
 import { useOrders } from '@/composables/useOrders';
 import { useSalesOrderStateMachine } from '@/composables/sales/useSalesOrderStateMachine';
@@ -174,6 +192,7 @@ import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition'
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
 import OrderLogin from '@/components/order/OrderLogin.vue';
+import AccountSecurityModal from '@/components/AccountSecurityModal.vue';
 import SalesNotificationList from '@/components/order/SalesNotificationList.vue';
 import SalesPreorderBagDrawer from '@/components/sales/SalesPreorderBagDrawer.vue';
 import AppErrorBoundary from '@/components/common/AppErrorBoundary.vue';
@@ -204,6 +223,8 @@ const {
 } = useOrders();
 
 const { t } = useI18n();
+const { canAccessAdmin: unifiedCanAccessAdmin } = useAuth();
+const showAccountSecurity = ref(false);
 const { requestPermission, showOrderFeedbackNotification } = usePushNotification();
 const {
   unreadCount: notificationUnreadCount,
@@ -524,6 +545,10 @@ provide('salesContext', {
   openPreorderBag,
   logout: handleLogout,
   logoutAll: handleLogoutAll,
+  canAccessAdmin: computed(() => Boolean(salesperson.value?.canAccessAdmin || unifiedCanAccessAdmin.value)),
+  openAccountSecurity: () => {
+    showAccountSecurity.value = true;
+  },
   handleSessionRevoked: () =>
     resetToLoggedOutState(t('sales.login.sessionExpired', '当前会话已失效，请重新登录')),
   salesOrderMode: salesOrderEntry,

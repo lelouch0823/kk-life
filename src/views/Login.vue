@@ -168,6 +168,7 @@
 <script setup>
 import { ref, nextTick, onBeforeMount, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
+import { useAuth } from '@/composables/useAuth';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
@@ -179,6 +180,7 @@ import AppInput from '@/components/ui/AppInput.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import BrandLogo from '@/components/ui/BrandLogo.vue';
 
+const { hydrateAuthFromLogin } = useAuth();
 const { addToast } = useToast();
 const { t } = useI18n();
 const router = useRouter();
@@ -241,6 +243,24 @@ const resetTurnstileWidget = () => {
   }
 };
 
+const resolvePostLoginTarget = (loginData) => {
+  if (loginData?.mustChangePassword) {
+    return '/change-password';
+  }
+  const redirect = sanitizeRedirect(router.currentRoute.value.query.redirect);
+  const canAdmin = loginData?.capabilities?.canAccessAdmin ?? true;
+  const canSales = loginData?.capabilities?.canAccessSales ?? false;
+
+  if (redirect) {
+    if (redirect.startsWith('/admin') && canAdmin) return redirect;
+    if (redirect.startsWith('/sales') && canSales) return redirect;
+    if (!redirect.startsWith('/admin') && !redirect.startsWith('/sales') && redirect !== '/login') {
+      return redirect;
+    }
+  }
+  return loginData?.defaultHome || (canAdmin ? '/admin/dashboard' : canSales ? '/sales' : '/admin');
+};
+
 const handleLogin = async () => {
   if (loading.value || redirecting.value) return;
 
@@ -253,11 +273,12 @@ const handleLogin = async () => {
   error.value = '';
 
   try {
+    const trimmedIdentifier = username.value.trim();
     const response = await request(API.LOGIN, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        username: username.value,
+        username: trimmedIdentifier,
         password: password.value,
         turnstileToken: turnstileToken.value,
       }),
@@ -267,16 +288,18 @@ const handleLogin = async () => {
     const result = await response.json();
 
     if (result?.success) {
+      hydrateAuthFromLogin(result.data);
       redirecting.value = true;
       addToast({ message: t('auth.loginSuccess'), type: 'success' });
 
+      const targetPath = resolvePostLoginTarget(result.data);
       // 平滑跳转（保存 timer 引用供 onUnmounted 清理）
       if (redirectTimer) clearTimeout(redirectTimer);
       redirectTimer = setTimeout(() => {
         redirectTimer = null;
         // 使用 router 跳转代替 window.location
-        router.push(sanitizeRedirect(router.currentRoute.value.query.redirect) || '/admin');
-      }, 800);
+        router.push(targetPath);
+      }, 600);
     } else {
       loading.value = false;
       resetTurnstileWidget();

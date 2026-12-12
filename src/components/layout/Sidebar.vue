@@ -117,6 +117,49 @@
           </div>
         </transition>
         <AppButton
+          v-if="canAccessSales"
+          variant="ghost"
+          size="sm"
+          block
+          :title="isCollapsed ? t('sidebar.switchToSales', '切换至销售工作台') : ''"
+          :class="[
+            'text-secondary mb-1 !h-auto !justify-start !px-3 !py-2.5 text-sm font-medium hover:bg-(--bg-hover) hover:text-primary',
+            isCollapsed ? '!justify-center' : '',
+          ]"
+          @click="handleSwitchToSales"
+        >
+          <template #icon-left>
+            <AppIcon name="building-storefront" class="size-5 shrink-0" />
+          </template>
+          <transition name="fade-slide">
+            <span v-if="!isCollapsed" class="whitespace-nowrap">
+              {{ t('sidebar.switchToSales', '切换至销售工作台') }}
+            </span>
+          </transition>
+        </AppButton>
+
+        <AppButton
+          variant="ghost"
+          size="sm"
+          block
+          :title="isCollapsed ? t('sidebar.accountSecurity', '账号与设备安全') : ''"
+          :class="[
+            'text-secondary mb-1 !h-auto !justify-start !px-3 !py-2.5 text-sm font-medium hover:bg-(--bg-hover) hover:text-(--text-main)',
+            isCollapsed ? '!justify-center' : '',
+          ]"
+          @click="showSecurityModal = true"
+        >
+          <template #icon-left>
+            <AppIcon name="shield-check" class="size-5 shrink-0" />
+          </template>
+          <transition name="fade-slide">
+            <span v-if="!isCollapsed" class="whitespace-nowrap">
+              {{ t('sidebar.accountSecurity', '账号与设备安全') }}
+            </span>
+          </transition>
+        </AppButton>
+
+        <AppButton
           variant="ghost"
           size="sm"
           block
@@ -137,27 +180,40 @@
       </div>
     </nav>
 
-    <!-- 用户信息 -->
-    <div class="border-t border-(--border-color) p-4">
-      <div class="flex items-center gap-3" :class="isCollapsed ? 'justify-center' : ''">
-        <div
-          class="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-sm font-bold"
-        >
-          {{ currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : 'U' }}
-        </div>
-        <transition name="fade-slide">
-          <div v-if="!isCollapsed" class="min-w-0 flex-1">
-            <div class="truncate text-sm font-medium text-(--text-main)">
-              {{ currentUser?.name || t('sidebar.role') }}
-            </div>
-            <div class="text-(--text-muted) text-xs capitalize">
-              {{ currentUser?.role || t('sidebar.role') }}
-            </div>
+    <!-- 用户信息（点击打开账号与设备安全中心） -->
+    <div class="border-t border-(--border-color) p-3">
+      <AppButton
+        type="button"
+        variant="ghost"
+        block
+        class="!h-auto !w-full !rounded-xl !p-1.5 text-left hover:!bg-(--bg-hover)"
+        :class="isCollapsed ? '!justify-center' : '!justify-start'"
+        :title="t('sidebar.accountSecurity', '账号与设备安全')"
+        @click="showSecurityModal = true"
+      >
+        <div class="flex w-full items-center gap-3" :class="isCollapsed ? 'justify-center' : ''">
+          <div
+            class="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-sm font-bold"
+          >
+            {{ currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : 'U' }}
           </div>
-        </transition>
-      </div>
+          <transition name="fade-slide">
+            <div v-if="!isCollapsed" class="min-w-0 flex-1 text-left">
+              <div class="truncate text-sm font-medium text-(--text-main)">
+                {{ currentUser?.name || t('sidebar.role') }}
+              </div>
+              <div class="text-(--text-muted) text-xs capitalize">
+                {{ currentUser?.role || t('sidebar.role') }}
+              </div>
+            </div>
+          </transition>
+        </div>
+      </AppButton>
     </div>
   </aside>
+
+  <!-- 账号与设备安全中心 -->
+  <AccountSecurityModal v-model="showSecurityModal" />
 
   <!-- 退出确认弹窗 -->
   <ConfirmDialog
@@ -188,13 +244,20 @@ import { getItem, setItem } from '@/utils/storage';
 import AppButton from '@/components/ui/AppButton.vue';
 import BrandLogo from '@/components/ui/BrandLogo.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
+import AccountSecurityModal from '@/components/AccountSecurityModal.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import RecentViews from '@/components/layout/RecentViews.vue';
 
 const router = useRouter();
 const route = useRoute();
 const { t } = useI18n();
-const { logout, currentUser } = useAuth();
+const { logout, currentUser, canAccessSales } = useAuth();
+const showSecurityModal = ref(false);
+
+const handleSwitchToSales = () => {
+  isOpen.value = false;
+  router.push('/sales');
+};
 const { hasPermission, loadPermissions, permissionsLoaded, clearPermissions } = useAccessControl();
 const { addToast } = useToast();
 

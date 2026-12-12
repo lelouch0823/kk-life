@@ -49,6 +49,11 @@ async function runSingleFlightSalesRefresh(): Promise<boolean> {
 
   inflightSalesRefresh = (async () => {
     try {
+      // 优先使用全站统一 Refresh 通道（Single-Flight），兼容历史 sales_refresh 过渡会话
+      const { refreshSession } = useAuth();
+      const unifiedOk = await refreshSession();
+      if (unifiedOk) return true;
+
       const response = await request(API.SALES_REFRESH, {
         method: 'POST',
         credentials: 'include',

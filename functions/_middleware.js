@@ -40,7 +40,7 @@ export const onRequest = [
       return new Response(null, {
         status: 302,
         headers: {
-          Location: `${url.origin}/login?redirect=${redirectParam}`,
+          Location: `${url.origin}/login?redirect=${redirectParam}&from=edge`,
           'Set-Cookie': `${ADMIN_AUTH_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`,
         },
       });

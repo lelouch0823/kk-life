@@ -92,6 +92,11 @@ export default {
     recentViews: 'Recent Views',
     clearRecent: 'Clear',
     clearRecentConfirm: 'Clear all recent view records? This cannot be undone.',
+    switchToSales: 'Sales Workspace',
+    backToAdmin: 'Admin Console',
+    accountSecurity: 'Account Security',
+    members: 'Members',
+    stores: 'Stores',
   },
 
   // Views
@@ -232,6 +237,9 @@ export default {
   // Router
   router: {
     login: 'Login',
+    change_password: 'Change Password',
+    member_management: 'Members',
+    store_management: 'Stores',
     gallery_share: 'Gallery Share',
     space_share: 'Shared Space',
     sales_portal: 'Sales Portal',

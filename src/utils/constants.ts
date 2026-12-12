@@ -57,8 +57,16 @@ export const API = {
   PUBLIC_GALLERY: (token: string) => `/api/gallery/${token}`,
   PUBLIC_SPACE: (token: string) => `/api/space/${token}`,
 
-  // 销售员管理
+  // 销售员与统一成员/门店管理
   SALESPERSONS: `${API_PREFIX}/salespersons`,
+  MEMBERS: `${API_PREFIX}/members`,
+  MEMBER_BY_ID: (id: string | number) => `${API_PREFIX}/members/${id}`,
+  MEMBER_SESSIONS: (id: string | number) => `${API_PREFIX}/members/${id}/sessions`,
+  MEMBER_SESSION_REVOKE: (id: string | number, sid: string | number) =>
+    `${API_PREFIX}/members/${id}/sessions/${sid}`,
+  MEMBER_FORCE_LOGOUT: (id: string | number) => `${API_PREFIX}/members/${id}/force-logout`,
+  STORES: `${API_PREFIX}/stores`,
+  STORE_BY_ID: (id: string | number) => `${API_PREFIX}/stores/${id}`,
 
   // 统计
   STATS: `${API_PREFIX}/stats`,
@@ -75,9 +83,14 @@ export const API = {
   TRASH_DELETE: `${API_PREFIX}/trash/delete`, // Permanent delete specific items
   TRASH_EMPTY: `${API_PREFIX}/trash/empty`,
 
-  // 认证
+  // 认证（全站统一身份与会话管理）
   LOGIN: '/api/v1/auth/login',
+  AUTH_REFRESH: '/api/v1/auth/refresh',
   LOGOUT: '/api/v1/auth/logout',
+  AUTH_LOGOUT_ALL: '/api/v1/auth/logout-all',
+  AUTH_CHANGE_PASSWORD: '/api/v1/auth/change-password',
+  AUTH_SESSIONS: '/api/v1/auth/sessions',
+  AUTH_SESSION_REVOKE: (sid: string | number) => `/api/v1/auth/sessions/${sid}`,
   USER: '/api/v1/auth/me',
   PERMISSIONS: '/api/v1/permissions',
   PERMISSIONS_USER: '/api/v1/permissions/user',

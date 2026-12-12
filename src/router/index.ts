@@ -11,6 +11,7 @@ import { prefetchTurnstileConfig } from '@/utils/turnstile';
 
 // 懒加载组件
 const Login = () => import('@/views/Login.vue');
+const ChangePassword = () => import('@/views/ChangePassword.vue');
 const NotFound = () => import('@/views/NotFound.vue');
 const AdminLayout = () => import('@/layouts/AdminLayout.vue');
 const Gallery = () => import('@/views/Gallery.vue');
@@ -34,6 +35,16 @@ const routes: RouteRecordRaw[] = [
         meta: {
             guest: true, // 仅访客可见
             titleKey: 'router.login',
+        },
+    },
+    {
+        path: '/change-password',
+        name: 'ChangePassword',
+        component: ChangePassword,
+        meta: {
+            requiresAuth: true,
+            allowDuringPasswordChange: true,
+            titleKey: 'router.change_password',
         },
     },
     // Public Apps (Token Based)
@@ -221,24 +232,45 @@ router.beforeEach(async (to, from, next) => {
         return next();
     }
 
-    const { checkAuth, isAuthenticated } = useAuth();
+    const { checkAuth, isAuthenticated, currentUser, canAccessAdmin, canAccessSales, defaultHome, mustChangePassword } = useAuth();
     const { can, clearPermissions } = useAccessControl();
 
+    const resolveAuthenticatedHome = () => {
+        if (mustChangePassword?.value) return '/change-password';
+        if (defaultHome?.value && defaultHome.value !== '/login') return defaultHome.value;
+        return getAdminFeaturePath('dashboard');
+    };
+
     // 仅访客页面（/login）：不阻塞渲染等待 /api/v1/auth/me，提前并发预取 Turnstile 配置，
-    // 让登录表单与人机验证在首屏立即可用；若后台确认已登录再静默跳转后台首页
+    // 让登录表单与人机验证在首屏立即可用；若后台确认已登录再按角色静默分流到对应工作台
     if (isGuestRoute) {
         if (isAuthenticated.value) {
-            return next({ path: getAdminFeaturePath('dashboard') });
+            return next({ path: resolveAuthenticatedHome() });
         }
         prefetchTurnstileConfig();
         next();
         const alreadyVerifiedUnauthenticated =
-            from.name === 'RootNotFound' || Boolean(to.query?.redirect);
+            from.name === 'RootNotFound' ||
+            (Boolean(to.query?.redirect) && to.query?.from !== 'edge');
         if (!alreadyVerifiedUnauthenticated) {
             void checkAuth()
                 .then((authed) => {
                     if (authed && router.currentRoute.value.meta?.guest) {
-                        void router.replace({ path: getAdminFeaturePath('dashboard') });
+                        const rawRedirect =
+                            typeof to.query?.redirect === 'string' &&
+                            to.query.redirect.startsWith('/') &&
+                            !to.query.redirect.startsWith('//')
+                                ? to.query.redirect
+                                : '';
+                        const target =
+                            mustChangePassword?.value
+                                ? '/change-password'
+                                : rawRedirect &&
+                                    ((rawRedirect.startsWith('/admin') && canAccessAdmin?.value) ||
+                                      (rawRedirect.startsWith('/sales') && canAccessSales?.value))
+                                  ? rawRedirect
+                                  : resolveAuthenticatedHome();
+                        void router.replace({ path: target });
                     }
                 })
                 .catch(() => {
@@ -266,6 +298,20 @@ router.beforeEach(async (to, from, next) => {
                 query: { redirect: to.fullPath },
             });
         } else {
+            // 强制改密拦截：除 /change-password 外全部跳转至改密页
+            const allowDuringPasswordChange = to.matched.some(
+                (record) => record.meta.allowDuringPasswordChange
+            );
+            if (mustChangePassword?.value && !allowDuringPasswordChange) {
+                return next({ name: 'ChangePassword' });
+            }
+
+            // 门户隔离：访问 /admin* 但账号无管理后台入口（如纯 sales）温和跳回 /sales
+            const isAdminRoute = to.path === '/admin' || to.path.startsWith('/admin/');
+            if (isAdminRoute && currentUser?.value && canAccessAdmin && !canAccessAdmin.value) {
+                return next(canAccessSales?.value ? '/sales' : { name: FORBIDDEN_ROUTE_NAME });
+            }
+
             const requiredPermission = to.meta.permission as string | undefined;
             if (requiredPermission) {
                 const allowed = await can(requiredPermission);

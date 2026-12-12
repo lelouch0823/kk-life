@@ -92,6 +92,11 @@ export default {
     recentViews: '最近访问',
     clearRecent: '清空',
     clearRecentConfirm: '确定要清空所有最近访问记录吗？此操作无法撤销。',
+    switchToSales: '切换至销售工作台',
+    backToAdmin: '返回管理后台',
+    accountSecurity: '账号与设备安全',
+    members: '成员管理',
+    stores: '门店管理',
   },
 
   // 视图
@@ -231,6 +236,9 @@ export default {
   // 路由
   router: {
     login: '登录',
+    change_password: '修改密码',
+    member_management: '成员管理',
+    store_management: '门店管理',
     gallery_share: '相册分享',
     space_share: '共享空间',
     sales_portal: '销售门户',
