@@ -37,7 +37,7 @@ export function useCategories() {
     loading.value = true;
     error.value = null;
     try {
-      const res = await resource.rawRequest('');
+      const res = await resource.rawRequest('', { cache: 'no-store' });
       if (res.success) {
         categories.value = (res.data as CategoryNode[]) || [];
       } else {
@@ -57,7 +57,7 @@ export function useCategories() {
     loading.value = true;
     error.value = null;
     try {
-      const res = await resource.rawRequest('?mode=tree');
+      const res = await resource.rawRequest('?mode=tree', { cache: 'no-store' });
       if (res.success) {
         tree.value = (res.data as CategoryNode[]) || [];
       } else {

@@ -91,20 +91,14 @@
                 </template>
                 {{ t('erpSync.actions.test') }}
               </AppButton>
-              <AppButton
-                variant="outline"
+              <SyncRingButton
+                variant="surface"
                 size="sm"
-                :disabled="syncingId === conn.id"
+                :syncing="syncingId === conn.id"
+                :disabled="syncingId !== null && syncingId !== conn.id"
+                :label="t('erpSync.actions.sync')"
                 @click="triggerSync(conn.id)"
-              >
-                <template #icon-left>
-                  <AppIcon
-                    :name="syncingId === conn.id ? 'spinner' : 'arrow-path'"
-                    :class="['size-4', { 'animate-spin': syncingId === conn.id }]"
-                  />
-                </template>
-                {{ t('erpSync.actions.sync') }}
-              </AppButton>
+              />
               <AppButton
                 variant="outline"
                 size="sm"
@@ -355,6 +349,7 @@ import ManagementListShell from '@/design-system/patterns/ManagementListShell.vu
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import SyncRingButton from '@/components/ui/SyncRingButton.vue';
 import Select from '@/components/ui/Select.vue';
 import Modal from '@/components/ui/Modal.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';

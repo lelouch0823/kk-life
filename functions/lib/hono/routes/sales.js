@@ -8,6 +8,7 @@ import notificationsRoutes from './sales/notifications.js';
 import spacesRoutes from './sales/spaces.js';
 import profileRoutes from './sales/profile.js';
 import productsRoutes from './sales/products.js';
+import favoritesRoutes from './sales/favorites.js';
 
 const app = new Hono();
 
@@ -39,6 +40,11 @@ const protectedProducts = new Hono();
 protectedProducts.use('*', salesOriginGuardMiddleware, salesAuthMiddleware);
 protectedProducts.route('/', productsRoutes);
 app.route('/products', protectedProducts);
+
+const protectedFavorites = new Hono();
+protectedFavorites.use('*', salesOriginGuardMiddleware, salesAuthMiddleware);
+protectedFavorites.route('/', favoritesRoutes);
+app.route('/favorites', protectedFavorites);
 
 // 精确路径守卫：对 filesRoutes 与 profileRoutes 挂载有状态鉴权与 CSRF 守卫，
 // 同时避免拦截 /auth/login、/auth/refresh、/auth/logout、/login、/wechat-login

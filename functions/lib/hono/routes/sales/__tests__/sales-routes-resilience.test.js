@@ -318,6 +318,7 @@ describe('sales routes resilience', () => {
         status: 'active',
         excludeBoutiqueVm: true,
         hasStock: 'in_stock',
+        sortBy: 'recommended',
         page: 1,
         limit: 12,
       },

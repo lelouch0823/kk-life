@@ -1,11 +1,34 @@
 <template>
   <!-- Grid Mode: Editorial 1:1 Uncropped Card (Screen 01) -->
-  <article
+  <TiltSurface
     v-if="layout === 'grid'"
-    class="sales-product-card-cq sales-card-surface sales-stagger-item group flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)"
-    :class="isHeroTransitioning ? '' : 'sales-card-cv-grid'"
-    :style="{ '--sales-stagger-idx': staggerIndex }"
+    :active="!isHeroTransitioning"
+    :max-tilt="3"
+    class="relative rounded-lg"
   >
+    <!-- 独立浮层 Halo 粒子收藏按钮（位于 overflow-hidden 卡片外，火花与冲击波不被裁切且无按钮嵌套） -->
+    <BurstLikeButton
+      v-if="showFavorite"
+      data-testid="sales-card-favorite-btn"
+      size="sm"
+      variant="frosted"
+      :active="favorited"
+      :disabled="favoritePending"
+      :aria-label="
+        favorited
+          ? t('sales.favorites.unfavoriteAria', '取消收藏')
+          : t('sales.favorites.favoriteAria', '收藏商品')
+      "
+      class="!absolute top-2 right-2 z-20"
+      @click.stop="$emit('toggle-favorite', product)"
+    />
+
+    <article
+      class="sales-product-card-cq sales-card-surface sales-stagger-item group relative flex h-full flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)"
+      :class="isHeroTransitioning ? '' : 'sales-card-cv-grid'"
+      :style="{ '--sales-stagger-idx': staggerIndex }"
+    >
+
     <!-- 单一语义主交互区（图 + 文本合一，消除双 Tab 停靠点与缺焦点环问题） -->
     <div
       role="button"
@@ -52,9 +75,8 @@
         <!-- 单变体已在袋微徽标 -->
         <span
           v-if="isSingleVariant && bagQty > 0"
-          :key="`card-bag-${bagQty}`"
           data-testid="sales-card-bag-badge"
-          class="sales-editorial-mono sales-num-pop absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-sm"
+          class="sales-editorial-mono absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-sm"
           style="
             background-color: var(--sales-gold-soft);
             color: var(--sales-gold-deep);
@@ -62,7 +84,7 @@
           "
         >
           <AppIcon name="shopping-bag" class="size-3" />
-          <span>{{ t('sales.catalog.inBagCount', { count: bagQty }) }}</span>
+          <RollingNumber :value="t('sales.catalog.inBagCount', { count: bagQty })" compact />
         </span>
       </div>
 
@@ -192,7 +214,7 @@
             ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
             : 'border-(--border-color) bg-(--bg-page) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
         "
-        @click.stop="handleQuickOrderClick"
+        @click.stop="handleQuickOrderClick($event)"
       >
         <AppIcon
           v-if="justAdded"
@@ -202,7 +224,8 @@
         <span>{{ actionButtonText }}</span>
       </button>
     </div>
-  </article>
+    </article>
+  </TiltSurface>
 
   <!-- Row Mode: High-Craft Horizontal Buyer Card (Screen 03) -->
   <article
@@ -256,16 +279,15 @@
 
         <span
           v-if="isSingleVariant && bagQty > 0"
-          :key="`row-bag-${bagQty}`"
           data-testid="sales-card-bag-badge"
-          class="sales-editorial-mono sales-num-pop absolute right-1 bottom-1 inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium backdrop-blur-sm"
+          class="sales-editorial-mono absolute right-1 bottom-1 inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium backdrop-blur-sm"
           style="
             background-color: var(--sales-gold-soft);
             color: var(--sales-gold-deep);
             border-color: var(--sales-gold-border);
           "
         >
-          {{ bagQty }}
+          <RollingNumber :value="bagQty" compact />
         </span>
       </div>
 
@@ -391,24 +413,41 @@
         </div>
       </div>
 
-      <button
-        type="button"
-        data-testid="sales-card-quick-action"
-        class="sales-spring-press relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
-        :class="
-          justAdded
-            ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
-            : 'border-(--border-color) bg-(--bg-page) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
-        "
-        @click.stop="handleQuickOrderClick"
-      >
-        <AppIcon
-          v-if="justAdded"
-          name="check"
-          class="sales-chip-check size-3.5"
+      <div class="flex shrink-0 items-center gap-1.5">
+        <BurstLikeButton
+          v-if="showFavorite"
+          data-testid="sales-card-favorite-btn"
+          size="md"
+          variant="surface"
+          :active="favorited"
+          :disabled="favoritePending"
+          :aria-label="
+            favorited
+              ? t('sales.favorites.unfavoriteAria', '取消收藏')
+              : t('sales.favorites.favoriteAria', '收藏商品')
+          "
+          @click.stop="$emit('toggle-favorite', product)"
         />
-        <span>{{ actionButtonText }}</span>
-      </button>
+
+        <button
+          type="button"
+          data-testid="sales-card-quick-action"
+          class="sales-spring-press relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+          :class="
+            justAdded
+              ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
+              : 'border-(--border-color) bg-(--bg-page) text-(--text-main) hover:border-(--color-primary) hover:bg-(--color-primary) hover:text-(--text-inverse)'
+          "
+          @click.stop="handleQuickOrderClick($event)"
+        >
+          <AppIcon
+            v-if="justAdded"
+            name="check"
+            class="sales-chip-check size-3.5"
+          />
+          <span>{{ actionButtonText }}</span>
+        </button>
+      </div>
     </div>
   </article>
 </template>
@@ -417,6 +456,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import BurstLikeButton from '@/components/ui/BurstLikeButton.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
+import TiltSurface from '@/components/ui/TiltSurface.vue';
 import SalesColorSwatch from './SalesColorSwatch.vue';
 import {
   formatEditorialPrice,
@@ -435,6 +477,9 @@ const props = defineProps({
   priority: { type: Boolean, default: false },
   staggerIndex: { type: Number, default: 0 },
   bagQty: { type: Number, default: 0 },
+  showFavorite: { type: Boolean, default: false },
+  favorited: { type: Boolean, default: false },
+  favoritePending: { type: Boolean, default: false },
   quickOrderLabel: { type: String, default: '+ 加预订' },
   selectVariantLabel: { type: String, default: '' },
   inStockLabel: { type: String, default: '现货' },
@@ -444,7 +489,7 @@ const props = defineProps({
   unitLabel: { type: String, default: '件' },
 });
 
-const emit = defineEmits(['select', 'quick-order']);
+const emit = defineEmits(['select', 'quick-order', 'toggle-favorite']);
 
 const { t } = useI18n();
 const { activeHeroProductId } = useSalesTransition();
@@ -516,8 +561,8 @@ const actionButtonText = computed(() => {
   return props.quickOrderLabel;
 });
 
-const handleQuickOrderClick = () => {
-  emit('quick-order', props.product);
+const handleQuickOrderClick = (event) => {
+  emit('quick-order', props.product, event);
   if (isSingleVariant.value) {
     justAdded.value = true;
     clearTimeout(addedFeedbackTimer);

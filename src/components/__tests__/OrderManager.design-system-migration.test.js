@@ -104,8 +104,8 @@ describe('OrderManager design-system migration', () => {
       resolve(process.cwd(), 'src/components/order/SalesNotificationList.vue'),
       'utf8'
     );
-    const orderLogin = readFileSync(
-      resolve(process.cwd(), 'src/components/order/OrderLogin.vue'),
+    const unifiedLogin = readFileSync(
+      resolve(process.cwd(), 'src/views/Login.vue'),
       'utf8'
     );
     const orderReturnDialog = readFileSync(
@@ -122,8 +122,8 @@ describe('OrderManager design-system migration', () => {
     expect(notifications).toContain("import AppButton from '@/components/ui/AppButton.vue'");
     expect(notifications).not.toContain('<button');
 
-    expect(orderLogin).toContain("import AppButton from '@/components/ui/AppButton.vue'");
-    expect(orderLogin).not.toContain('<button');
+    expect(unifiedLogin).toContain("import AppButton from '@/components/ui/AppButton.vue'");
+    expect(unifiedLogin).not.toContain('<button');
 
     expect(orderReturnDialog).toContain("import Select from '@/components/ui/Select.vue'");
     expect(orderReturnDialog).not.toContain('<select');

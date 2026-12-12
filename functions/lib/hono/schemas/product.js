@@ -221,6 +221,26 @@ export const BatchVariantStatusSchema = z
   .strict();
 
 /**
+ * 批量变更商品状态 Schema (POST /batch/product-status)
+ */
+export const BatchProductStatusSchema = z
+  .object({
+    productIds: z.array(z.string().min(1)).min(1, '请选择至少一个商品').max(500),
+    status: z.enum(['active', 'archived'], { message: '状态值无效，仅支持 active 或 archived' }),
+  })
+  .strict();
+
+/**
+ * 批量变更商品分类 Schema (POST /batch/category)
+ */
+export const BatchProductCategorySchema = z
+  .object({
+    productIds: z.array(z.string().min(1)).min(1, '请选择至少一个商品').max(500),
+    categoryId: z.string().min(1).nullable(),
+  })
+  .strict();
+
+/**
  * 批量导入商品 Schema (POST /batch)
  */
 export const BatchImportProductSchema = z

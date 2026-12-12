@@ -35,6 +35,8 @@ describe('sales top-level router middleware isolation', () => {
       ['POST', '/api/sales/auth/logout-all'],
       ['POST', '/api/sales/upload'],
       ['GET', '/api/sales/products'],
+      ['GET', '/api/sales/favorites'],
+      ['GET', '/api/sales/favorites/summary'],
       ['GET', '/api/sales/orders'],
       ['GET', '/api/sales/stats'],
     ];

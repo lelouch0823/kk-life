@@ -3,13 +3,13 @@
     <!-- 节点行 -->
     <div
       ref="rowEl"
-      class="group flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-left text-sm transition-colors"
+      class="group flex w-full cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-left text-sm transition-colors"
       :class="
         selectedId === node.id
-          ? 'bg-(--color-primary-50) text-(--color-primary-700) font-medium'
-          : 'text-(--text-secondary) hover:bg-(--bg-muted)'
+          ? 'bg-(--color-primary-50) font-medium text-(--color-primary-700)'
+          : 'text-(--text-secondary) hover:bg-(--bg-hover)'
       "
-      :style="{ paddingLeft: `${level * 16 + 8}px` }"
+      :style="{ paddingLeft: `${level * 12 + 6}px` }"
       role="treeitem"
       :aria-selected="selectedId === node.id"
       :aria-expanded="hasChildren ? expanded : undefined"
@@ -24,33 +24,36 @@
         v-if="hasChildren"
         variant="ghost"
         size="sm"
+        class="!h-5 !w-5 shrink-0 !p-0"
         :aria-label="expanded ? t('product.categoryTree.collapse') : t('product.categoryTree.expand')"
         :aria-expanded="expanded"
         @click.stop="expanded = !expanded"
       >
         <AppIcon :name="expanded ? 'chevron-down' : 'chevron-right'" class="size-3.5" />
       </AppButton>
-      <span v-else class="size-4.5 shrink-0" />
+      <span v-else class="w-5 shrink-0" />
 
       <!-- 分类名称 -->
-      <span class="min-w-0 flex-1 truncate">{{ node.name }}</span>
+      <span class="min-w-0 flex-1 truncate" :title="node.name">{{ node.name }}</span>
 
-      <!-- 商品数量徽章 -->
+      <!-- 商品数量徽章（桌面悬停/聚焦时让位给操作按钮，避免窄侧栏挤压名称） -->
       <span
         v-if="node.product_count && node.product_count > 0"
-        class="shrink-0 rounded-full bg-(--bg-muted) px-1.5 py-0.5 text-xs text-(--text-muted)"
+        class="shrink-0 rounded-full bg-(--bg-muted) px-1.5 py-0.5 text-xs tabular-nums text-(--text-muted) lg:group-hover:hidden lg:group-focus-within:hidden"
       >
         {{ node.product_count }}
       </span>
 
-      <!-- 操作按钮（hover 显示） -->
+      <!-- 操作按钮（桌面 hover/focus 显示，窄屏常显） -->
       <div
-        class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
+        class="flex shrink-0 items-center gap-0.5 lg:hidden lg:group-hover:flex lg:group-focus-within:flex"
       >
         <AppButton
           variant="ghost"
           size="sm"
+          class="!h-6 !w-6 !p-0"
           :title="t('product.categoryTree.add_child')"
+          :aria-label="t('product.categoryTree.add_child')"
           @click.stop="$emit('add-child', node)"
         >
           <AppIcon name="plus" class="size-3.5" />
@@ -58,7 +61,9 @@
         <AppButton
           variant="ghost"
           size="sm"
+          class="!h-6 !w-6 !p-0"
           :title="t('product.categoryTree.edit')"
+          :aria-label="t('product.categoryTree.edit')"
           @click.stop="$emit('edit', node)"
         >
           <AppIcon name="pencil" class="size-3.5" />
@@ -66,8 +71,9 @@
         <AppButton
           variant="ghost"
           size="sm"
-          class="text-(--color-danger-500) hover:bg-(--color-danger-50)"
+          class="!h-6 !w-6 !p-0 text-(--color-danger-500) hover:bg-(--color-danger-50)"
           :title="t('product.categoryTree.delete')"
+          :aria-label="t('product.categoryTree.delete')"
           @click.stop="$emit('delete', node)"
         >
           <AppIcon name="trash" class="size-3.5" />
@@ -93,7 +99,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -108,10 +114,30 @@ const props = defineProps({
 
 defineEmits(['select', 'edit', 'add-child', 'delete']);
 
-const expanded = ref(true);
+const hasDescendantSelected = (children, targetId) => {
+  if (!targetId || !Array.isArray(children)) return false;
+  for (const child of children) {
+    if (child.id === targetId || hasDescendantSelected(child.children, targetId)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+// 默认折叠子分类，避免首屏树过长；若当前选中项位于子树内则自动展开路径
+const expanded = ref(hasDescendantSelected(props.node.children, props.selectedId));
 const rowEl = ref(null);
 
 const hasChildren = computed(() => props.node.children && props.node.children.length > 0);
+
+watch(
+  () => props.selectedId,
+  (nextId) => {
+    if (nextId && hasDescendantSelected(props.node.children, nextId)) {
+      expanded.value = true;
+    }
+  }
+);
 
 // ARIA tree 方向键导航：↑↓ 在可见节点间移动，→ 展开/下钻，← 折叠/回父级
 const focusTreeItem = (el) => {

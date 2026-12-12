@@ -6,6 +6,9 @@ const canMock = vi.fn();
 const clearPermissionsMock = vi.fn();
 const prefetchTurnstileConfigMock = vi.fn();
 const isAuthenticated = ref(false);
+const currentUser = ref<Record<string, unknown> | null>(null);
+const canAccessAdmin = ref(true);
+const canAccessSales = ref(true);
 
 vi.mock('nprogress', () => ({
   default: {
@@ -25,6 +28,9 @@ vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({
     checkAuth: checkAuthMock,
     isAuthenticated,
+    currentUser,
+    canAccessAdmin,
+    canAccessSales,
   }),
 }));
 
@@ -48,9 +54,12 @@ describe('router auth guard', () => {
     clearPermissionsMock.mockReset();
     prefetchTurnstileConfigMock.mockReset().mockResolvedValue(null);
     isAuthenticated.value = false;
+    currentUser.value = null;
+    canAccessAdmin.value = true;
+    canAccessSales.value = true;
   });
 
-  it('skips checkAuth completely on public gallery, space, and sales portal routes', async () => {
+  it('skips checkAuth completely on public gallery and space share routes', async () => {
     const { default: router } = await import('@/router/index');
 
     await router.push('/gallery/pub-token-1');
@@ -60,16 +69,39 @@ describe('router auth guard', () => {
     await router.push('/space/space-token-1');
     expect(router.currentRoute.value.name).toBe('Space');
 
+    expect(checkAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('redirects unauthenticated sales portal routes to unified /login with redirect query', async () => {
+    checkAuthMock.mockResolvedValue(false);
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/sales/orders');
+    await router.isReady();
+
+    expect(router.currentRoute.value.name).toBe('Login');
+    expect(router.currentRoute.value.query.redirect).toBe('/sales/orders');
+    expect(clearPermissionsMock).toHaveBeenCalledTimes(1);
+    expect(checkAuthMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows authenticated sales users into /sales routes and diverts non-sales users back to admin', async () => {
+    isAuthenticated.value = true;
+    currentUser.value = { id: 'u-sales', role: 'sales' };
+    canAccessSales.value = true;
+    canAccessAdmin.value = true;
+    const { default: router } = await import('@/router/index');
+
     await router.push('/sales');
+    await router.isReady();
     expect(router.currentRoute.value.name).toBe('SalesCatalog');
 
     await router.push('/sales/orders');
     expect(router.currentRoute.value.name).toBe('SalesList');
 
+    canAccessSales.value = false;
     await router.push('/sales/stats');
-    expect(router.currentRoute.value.name).toBe('SalesStats');
-
-    expect(checkAuthMock).not.toHaveBeenCalled();
+    expect(router.currentRoute.value.path).toBe('/admin/dashboard');
   });
 
   it('calls checkAuth once on RootNotFound (no duplicate beforeEnter check) and redirects guest to login', async () => {
@@ -135,5 +167,46 @@ describe('router auth guard', () => {
     await vi.waitFor(() => {
       expect(router.currentRoute.value.path).toBe('/admin/dashboard');
     });
+  });
+
+  it('redirects authenticated user from / to /admin/dashboard even when checkAuth resolves before Login chunk finishes loading', async () => {
+    checkAuthMock.mockImplementation(async () => {
+      isAuthenticated.value = true;
+      return true;
+    });
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/');
+    await router.isReady();
+
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.path).toBe('/admin/dashboard');
+    });
+    expect(checkAuthMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hijack navigation if user navigates away from /login before background checkAuth resolves', async () => {
+    let resolveAuth: (authed: boolean) => void = () => {};
+    checkAuthMock.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveAuth = resolve;
+        })
+    );
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/login');
+    await router.isReady();
+    expect(router.currentRoute.value.name).toBe('Login');
+
+    await router.push('/gallery/pub-token-2');
+    expect(router.currentRoute.value.name).toBe('Gallery');
+
+    isAuthenticated.value = true;
+    resolveAuth(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(router.currentRoute.value.name).toBe('Gallery');
   });
 });

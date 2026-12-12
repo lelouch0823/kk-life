@@ -56,13 +56,11 @@
               v-if="loading"
               class="sales-skeleton-shimmer inline-block h-7 w-14 rounded-md"
             />
-            <span
+            <RollingNumber
               v-else
-              :key="`total-${stats.totalOrders}`"
-              class="sales-editorial-serif sales-num-pop text-3xl leading-none font-medium text-(--text-main) tabular-nums"
-            >
-              {{ stats.totalOrders }}
-            </span>
+              :value="stats.totalOrders"
+              class="sales-editorial-serif text-3xl leading-none font-medium text-(--text-main) tabular-nums"
+            />
           </div>
         </article>
 
@@ -87,16 +85,15 @@
               class="sales-skeleton-shimmer inline-block h-7 w-14 rounded-md"
             />
             <template v-else>
-              <span
-                :key="`completed-${stats.completedOrders}`"
-                class="sales-editorial-serif sales-num-pop text-3xl leading-none font-medium text-(--color-success-text) tabular-nums"
-              >
-                {{ stats.completedOrders }}
-              </span>
+              <RollingNumber
+                :value="stats.completedOrders"
+                class="sales-editorial-serif text-3xl leading-none font-medium text-(--color-success-text) tabular-nums"
+              />
               <span
                 class="sales-editorial-mono rounded-full border border-(--border-success) bg-(--color-success-bg) px-2 py-0.5 text-[11px] font-medium text-(--color-success-text)"
               >
-                {{ t('sales.stats.completionRate', '完成率') }} {{ completionRate }}%
+                {{ t('sales.stats.completionRate', '完成率') }}
+                <RollingNumber :value="`${completionRate}%`" />
               </span>
             </template>
           </div>
@@ -118,14 +115,12 @@
                     v-if="loading"
                     class="sales-skeleton-shimmer inline-block h-7 w-16 rounded-md"
                   />
-                  <span
+                  <RollingNumber
                     v-else
-                    :key="`month-${stats.monthOrders}`"
-                    class="sales-editorial-serif sales-num-pop text-3xl leading-none font-medium tabular-nums"
+                    :value="stats.monthOrders"
+                    class="sales-editorial-serif text-3xl leading-none font-medium tabular-nums"
                     style="color: var(--sales-gold-deep)"
-                  >
-                    {{ stats.monthOrders }}
-                  </span>
+                  />
                 </div>
               </div>
 
@@ -267,6 +262,7 @@ import { API } from '@/utils/constants';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
 
 const { t } = useI18n();
 const { requestSales } = useRequestAdapters();

@@ -30,14 +30,11 @@
             <AppIcon name="shopping-bag" class="size-5" />
           </template>
           <template #default>
-            <span
-              v-if="bagTotalQty > 0"
-              :key="`orders-bag-${bagPulse}`"
-              class="sales-editorial-mono sales-num-pop absolute top-1 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
-              style="background-color: var(--sales-gold-deep)"
-            >
-              {{ bagTotalQty > 99 ? '99+' : bagTotalQty }}
-            </span>
+            <InteractiveBadge
+              :count="bagTotalQty"
+              :pulse="bagPulse"
+              class="pointer-events-none absolute top-1 right-0.5"
+            />
           </template>
         </AppButton>
 
@@ -91,10 +88,9 @@
             />
             <p
               v-else
-              :key="`metric-month-${summaryMetrics.month}`"
-              class="sales-editorial-serif sales-num-pop text-xl font-medium text-(--text-main) tabular-nums"
+              class="sales-editorial-serif text-xl font-medium text-(--text-main) tabular-nums"
             >
-              {{ summaryMetrics.month }}
+              <RollingNumber :value="summaryMetrics.month" />
             </p>
           </div>
         </div>
@@ -109,11 +105,10 @@
             />
             <p
               v-else
-              :key="`metric-pending-${summaryMetrics.pending}`"
-              class="sales-editorial-serif sales-num-pop text-xl font-medium tabular-nums"
+              class="sales-editorial-serif text-xl font-medium tabular-nums"
               style="color: var(--sales-gold-deep)"
             >
-              {{ summaryMetrics.pending }}
+              <RollingNumber :value="summaryMetrics.pending" />
             </p>
           </div>
         </div>
@@ -128,10 +123,9 @@
             />
             <p
               v-else
-              :key="`metric-total-${summaryMetrics.total}`"
-              class="sales-editorial-serif sales-num-pop text-xl font-medium text-(--text-main) tabular-nums"
+              class="sales-editorial-serif text-xl font-medium text-(--text-main) tabular-nums"
             >
-              {{ summaryMetrics.total }}
+              <RollingNumber :value="summaryMetrics.total" />
             </p>
           </div>
         </div>
@@ -289,6 +283,8 @@ import OrderList from '@/components/order/OrderList.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import InteractiveBadge from '@/components/ui/InteractiveBadge.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
 import SalesFilterChip from '@/design-system/composed/sales/SalesFilterChip.vue';
 import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.vue';
 

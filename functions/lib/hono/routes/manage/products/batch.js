@@ -6,7 +6,10 @@ import {
   mergeIncomingWithExisting,
 } from '../../../../../services/ProductCatalogService.js';
 import { ProductProjectionRefreshService } from '../../../../../services/ProductProjectionRefreshService.js';
+import { CategoryRepository } from '../../../../../repositories/CategoryRepository.js';
 import { chunkArray } from '../../../../../lib/db/batch.js';
+import { NotFoundError } from '../../../errors.js';
+import { scheduleCategoryCacheInvalidation } from './cache-helpers.js';
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../_shared/audit-route-contract.js';
 import {
@@ -14,7 +17,12 @@ import {
   publishProductCacheEvent,
   runIdempotentCommand,
 } from './idempotency-helpers.js';
-import { BatchImportProductSchema, BatchVariantStatusSchema } from '../../../schemas/product.js';
+import {
+  BatchImportProductSchema,
+  BatchProductCategorySchema,
+  BatchProductStatusSchema,
+  BatchVariantStatusSchema,
+} from '../../../schemas/product.js';
 
 const app = new Hono();
 const PRODUCT_BATCH_IMPORT_COMMAND_TYPE = 'product_batch_import';
@@ -60,10 +68,46 @@ export const auditRouteDeclarations = declareAuditRoutes([
     severity: 'high',
     targetType: 'product',
   },
+  {
+    method: 'POST',
+    path: '/product-status',
+    domain: 'products',
+    action: 'product.batch_status',
+    severity: 'high',
+    targetType: 'product',
+  },
+  {
+    method: 'POST',
+    path: '/category',
+    domain: 'products',
+    action: 'product.batch_category',
+    severity: 'normal',
+    targetType: 'product',
+  },
 ]);
 
 function buildBatchImportRequestFingerprint(body = {}) {
   return buildRequestFingerprint(body);
+}
+
+async function findExistingProductIds(db, productIds = []) {
+  const existing = [];
+  const seen = new Set();
+  const uniqueIds = [...new Set((productIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
+  for (const chunk of chunkArray(uniqueIds, SAFE_D1_IN_CHUNK_SIZE)) {
+    const placeholders = chunk.map(() => '?').join(',');
+    const result = await db
+      .prepare(`SELECT id FROM products WHERE id IN (${placeholders})`)
+      .bind(...chunk)
+      .all();
+    for (const row of result?.results || []) {
+      if (row?.id && !seen.has(row.id)) {
+        seen.add(row.id);
+        existing.push(row.id);
+      }
+    }
+  }
+  return existing;
 }
 
 async function findProductIdsByVariantIds(db, variantIds = []) {
@@ -210,6 +254,183 @@ app.post('/status', zValidator('json', BatchVariantStatusSchema), async (c) => {
     success: true,
     message: `成功${actionLabel} ${variantIds.length} 个商品规格`,
     data: { count: variantIds.length },
+  });
+});
+
+/**
+ * POST /batch/product-status - 按商品维度批量上架/下架
+ * 请求体: { productIds: string[], status: 'active' | 'archived' }
+ */
+app.post('/product-status', zValidator('json', BatchProductStatusSchema), async (c) => {
+  const { env } = c;
+  const { productIds, status } = c.req.valid('json');
+  const existingProductIds = await findExistingProductIds(env.DB, productIds);
+
+  if (existingProductIds.length === 0) {
+    throw new NotFoundError('未找到可操作的商品');
+  }
+
+  const now = Date.now();
+  const committedProductIds = [];
+
+  // 每个商品执行 2 条语句（更新变体状态 + touch 商品时间戳），每块最多 50 个商品确保 <= 100 语句
+  try {
+    for (const idChunk of chunkArray(existingProductIds, 50)) {
+      const chunkStatements = [];
+      for (const productId of idChunk) {
+        chunkStatements.push(
+          env.DB
+            .prepare('UPDATE product_variants SET status = ?, updated_at = ? WHERE product_id = ?')
+            .bind(status, now, productId),
+          env.DB.prepare('UPDATE products SET updated_at = ? WHERE id = ?').bind(now, productId)
+        );
+      }
+      await env.DB.batch(chunkStatements);
+      committedProductIds.push(...idChunk);
+    }
+  } catch (error) {
+    if (committedProductIds.length > 0) {
+      try {
+        await new ProductProjectionRefreshService(env.DB).refreshByProductIds(
+          committedProductIds,
+          getSafeExecutionCtx(c),
+          { strict: false }
+        );
+        await publishProductCacheEvent(c, `product_batch_${status}`, committedProductIds);
+      } catch (refreshError) {
+        console.error(
+          '[products/batch] partial batch product status projection refresh failed:',
+          refreshError
+        );
+      }
+    }
+    throw error;
+  }
+
+  // 先刷新投影再发布缓存失效事件
+  await new ProductProjectionRefreshService(env.DB).refreshByProductIds(
+    existingProductIds,
+    getSafeExecutionCtx(c),
+    { strict: true }
+  );
+  await publishProductCacheEvent(c, `product_batch_${status}`, existingProductIds);
+
+  const actionLabel = status === 'active' ? '上架' : '下架';
+  scheduleAuditEvent(c, {
+    domain: 'products',
+    action: 'product.batch_status',
+    result: 'success',
+    severity: 'high',
+    targetType: 'product',
+    summary: `Batch ${actionLabel} ${existingProductIds.length} products`,
+    metadata: {
+      count: existingProductIds.length,
+      requestedCount: productIds.length,
+      status,
+      productIds: existingProductIds,
+    },
+  });
+
+  return c.json({
+    success: true,
+    message: `成功${actionLabel} ${existingProductIds.length} 个商品`,
+    data: { count: existingProductIds.length },
+  });
+});
+
+/**
+ * POST /batch/category - 批量修改或清空商品分类
+ * 请求体: { productIds: string[], categoryId: string | null }
+ */
+app.post('/category', zValidator('json', BatchProductCategorySchema), async (c) => {
+  const { env } = c;
+  const { productIds, categoryId } = c.req.valid('json');
+
+  let targetCategory = null;
+  if (categoryId !== null) {
+    const categoryRepo = new CategoryRepository(env.DB);
+    targetCategory = await categoryRepo.findById(categoryId);
+    if (!targetCategory) {
+      throw new NotFoundError('目标分类不存在');
+    }
+  }
+
+  const existingProductIds = await findExistingProductIds(env.DB, productIds);
+  if (existingProductIds.length === 0) {
+    throw new NotFoundError('未找到可操作的商品');
+  }
+
+  const now = Date.now();
+  const targetCategoryName = targetCategory ? targetCategory.name : null;
+  const committedProductIds = [];
+
+  // 每个商品执行 2~3 条语句，每块最多 30 个商品确保 <= 90 语句（严格 <= 100）
+  try {
+    for (const idChunk of chunkArray(existingProductIds, 30)) {
+      const chunkStatements = [];
+      for (const productId of idChunk) {
+        chunkStatements.push(
+          env.DB
+            .prepare('UPDATE products SET category = ?, updated_at = ? WHERE id = ?')
+            .bind(targetCategoryName, now, productId),
+          env.DB.prepare('DELETE FROM product_categories WHERE product_id = ?').bind(productId)
+        );
+        if (targetCategory) {
+          chunkStatements.push(
+            env.DB
+              .prepare(
+                'INSERT OR IGNORE INTO product_categories (product_id, category_id) VALUES (?, ?)'
+              )
+              .bind(productId, targetCategory.id)
+          );
+        }
+      }
+      await env.DB.batch(chunkStatements);
+      committedProductIds.push(...idChunk);
+    }
+  } catch (error) {
+    if (committedProductIds.length > 0) {
+      try {
+        await publishProductCacheEvent(c, 'product_updated', committedProductIds);
+        await scheduleCategoryCacheInvalidation(c);
+      } catch (cacheError) {
+        console.error('[products/batch] partial batch category cache invalidation failed:', cacheError);
+      }
+    }
+    throw error;
+  }
+
+  await publishProductCacheEvent(c, 'product_updated', existingProductIds);
+  await scheduleCategoryCacheInvalidation(c);
+
+  scheduleAuditEvent(c, {
+    domain: 'products',
+    action: 'product.batch_category',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'product',
+    summary: targetCategory
+      ? `Batch assigned ${existingProductIds.length} products to category ${targetCategory.name}`
+      : `Batch cleared category for ${existingProductIds.length} products`,
+    metadata: {
+      count: existingProductIds.length,
+      requestedCount: productIds.length,
+      categoryId: targetCategory?.id || null,
+      categoryName: targetCategoryName,
+      productIds: existingProductIds,
+    },
+  });
+
+  return c.json({
+    success: true,
+    message: targetCategory
+      ? `已将 ${existingProductIds.length} 个商品移动至「${targetCategory.name}」`
+      : `已清除 ${existingProductIds.length} 个商品的分类`,
+    data: {
+      count: existingProductIds.length,
+      categoryId: targetCategory?.id || null,
+      categoryName: targetCategoryName,
+    },
   });
 });
 

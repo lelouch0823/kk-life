@@ -459,4 +459,251 @@ describe('ProductRepository', () => {
       sqlite.close();
     });
   });
+
+  describe('recommended default sort (sales category weights & admin isolation)', () => {
+    it('orders sales recommended results by category tier (ceramics highest, stationery/magazines lowest), then in-stock, has-image, created_at DESC, id DESC while leaving default admin sort unchanged', async () => {
+      const { DatabaseSync } = await import('node:sqlite');
+      const { getSalesRecommendedCategoryWeight } = await import(
+        '../../../shared/utils/category-taxonomy.js'
+      );
+
+      // 纯逻辑工具函数契约
+      expect(getSalesRecommendedCategoryWeight('平盘')).toBe(100);
+      expect(getSalesRecommendedCategoryWeight('平盘与甜品盘')).toBe(100);
+      expect(getSalesRecommendedCategoryWeight('手工白瓷')).toBe(100);
+      expect(getSalesRecommendedCategoryWeight('花瓶')).toBe(80);
+      expect(getSalesRecommendedCategoryWeight('香氛蜡烛')).toBe(60);
+      expect(getSalesRecommendedCategoryWeight('香水')).toBe(50);
+      expect(getSalesRecommendedCategoryWeight('围裙')).toBe(40);
+      expect(getSalesRecommendedCategoryWeight('未知联名')).toBe(30);
+      expect(getSalesRecommendedCategoryWeight('笔记本')).toBe(10);
+      expect(getSalesRecommendedCategoryWeight('艺术画册')).toBe(10);
+      expect(getSalesRecommendedCategoryWeight('独立杂志')).toBe(10);
+
+      const sqlite = new DatabaseSync(':memory:');
+      sqlite.exec(`
+        CREATE TABLE categories (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          parent_id TEXT,
+          sort_order INTEGER DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE products (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          spu TEXT,
+          product_code TEXT,
+          slug TEXT,
+          category TEXT,
+          brand TEXT,
+          series TEXT,
+          description TEXT,
+          images TEXT DEFAULT '[]',
+          specifications TEXT DEFAULT '{}',
+          options TEXT DEFAULT '[]',
+          currency TEXT DEFAULT 'CNY',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE product_projection (
+          product_id TEXT PRIMARY KEY,
+          min_price REAL DEFAULT 0,
+          min_cost_price REAL DEFAULT 0,
+          total_stock INTEGER DEFAULT 0,
+          total_available INTEGER DEFAULT 0,
+          min_alert_threshold INTEGER DEFAULT 10,
+          active_variant_count INTEGER DEFAULT 1
+        );
+        CREATE TABLE product_categories (
+          product_id TEXT NOT NULL,
+          category_id TEXT NOT NULL,
+          PRIMARY KEY (product_id, category_id)
+        );
+
+        INSERT INTO categories VALUES
+          ('cat_tableware', '餐桌器皿', NULL, 10, 1),
+          ('cat_tw_flat_plate', '平盘', 'cat_tableware', 110, 1),
+          ('cat_tw_custom_tea', '限量茶碗', 'cat_tableware', 299, 1),
+          ('cat_homedecor', '家居陈设', NULL, 20, 1),
+          ('cat_hd_vase', '花瓶', 'cat_homedecor', 210, 1),
+          ('cat_fragrance', '家居香氛', NULL, 30, 1),
+          ('cat_fr_candle', '香氛蜡烛', 'cat_fragrance', 310, 1),
+          ('cat_perfume_care', '香水洗护', NULL, 40, 1),
+          ('cat_pc_eau_de_parfum', '香水', 'cat_perfume_care', 410, 1),
+          ('cat_stationery', '文具出版', NULL, 50, 1),
+          ('cat_st_book', '艺术画册', 'cat_stationery', 540, 1),
+          ('cat_st_custom_mark', '定制书签', 'cat_stationery', 599, 1),
+          ('cat_accessories', '配饰织物', NULL, 60, 1),
+          ('cat_ac_apron', '围裙', 'cat_accessories', 630, 1);
+
+        -- 刻意给低权重品类更新的 created_at，验证权重绝对压制创建时间
+        INSERT INTO products (id, name, category, images, created_at, updated_at) VALUES
+          ('p-mag-newest', '巴黎艺术杂志', '独立杂志', '["img-mag"]', 9000, 9000),
+          ('p-book-new', '品牌艺术画册', '艺术画册', '["img-book"]', 8500, 8500),
+          ('p-bookmark', '压花书签', '定制书签', '["img-bm"]', 8400, 8400),
+          ('p-other', '限量联名盲盒', '限定联名', '["img-other"]', 8000, 8000),
+          ('p-acc', '亚麻围裙', '围裙', '["img-acc"]', 7500, 7500),
+          ('p-perfume', '白茶香水', '香水', '["img-pf"]', 7000, 7000),
+          ('p-fragrance', '圣日耳曼蜡烛', '香氛蜡烛', '["img-fr"]', 6500, 6500),
+          ('p-decor', '浮雕花瓶', '花瓶', '["img-hd"]', 6000, 6000),
+          -- 瓷器类（同权重 100 内验证：有库存+有图(新→旧) → 有库存+无图 → 无库存+有图 → 无库存+无图(id DESC)）
+          ('p-ceramic-dyn', '动态瓷器子类茶碗', '限量茶碗', '["img-c0"]', 5200, 5200),
+          ('p-ceramic-in-img-new', '阿德莱德平盘-新', '平盘', '["img-c1"]', 5000, 5000),
+          ('p-ceramic-in-img-old', '阿德莱德平盘-旧', '平盘', '["img-c2"]', 4000, 4000),
+          ('p-ceramic-in-noimg', '无图平盘', '平盘', '[]', 5900, 5900),
+          ('p-ceramic-oos-img', '缺货有图平盘', '平盘', '["img-c3"]', 5950, 5950),
+          ('p-ceramic-oos-noimg-b', '缺货无图B', '平盘', '[]', 3000, 3000),
+          ('p-ceramic-oos-noimg-a', '缺货无图A', '平盘', '[]', 3000, 3000);
+
+        INSERT INTO product_projection (product_id, active_variant_count, total_available, total_stock) VALUES
+          ('p-mag-newest', 1, 50, 50),
+          ('p-book-new', 1, 30, 30),
+          ('p-bookmark', 1, 20, 20),
+          ('p-other', 1, 10, 10),
+          ('p-acc', 1, 10, 10),
+          ('p-perfume', 1, 10, 10),
+          ('p-fragrance', 1, 10, 10),
+          ('p-decor', 1, 10, 10),
+          ('p-ceramic-dyn', 1, 3, 3),
+          ('p-ceramic-in-img-new', 1, 5, 5),
+          ('p-ceramic-in-img-old', 1, 5, 5),
+          ('p-ceramic-in-noimg', 1, 5, 5),
+          ('p-ceramic-oos-img', 1, 0, 0),
+          ('p-ceramic-oos-noimg-b', 1, 0, 0),
+          ('p-ceramic-oos-noimg-a', 1, 0, 0);
+      `);
+
+      const boundVariableCounts = [];
+      const realDb = {
+        prepare(sql) {
+          const stmt = {
+            params: [],
+            bind(...params) {
+              stmt.params = params;
+              boundVariableCounts.push(params.length);
+              return stmt;
+            },
+            async all() {
+              return { results: sqlite.prepare(sql).all(...stmt.params) };
+            },
+            async first() {
+              return sqlite.prepare(sql).get(...stmt.params) || null;
+            },
+          };
+          return stmt;
+        },
+      };
+
+      const repo = new ProductRepository(realDb);
+      const recommendedRes = await repo.search(
+        { status: 'active', sortBy: 'recommended', page: 1, limit: 50 },
+        { includeFilters: false }
+      );
+
+      expect(recommendedRes.items.map((item) => item.id)).toEqual([
+        // 100 瓷器类：有库存+有图（按 created_at DESC）
+        'p-ceramic-dyn',
+        'p-ceramic-in-img-new',
+        'p-ceramic-in-img-old',
+        // 100 瓷器类：有库存+无图
+        'p-ceramic-in-noimg',
+        // 100 瓷器类：无库存+有图
+        'p-ceramic-oos-img',
+        // 100 瓷器类：无库存+无图（同时间戳按 id DESC）
+        'p-ceramic-oos-noimg-b',
+        'p-ceramic-oos-noimg-a',
+        // 80 家居陈设
+        'p-decor',
+        // 60 家居香氛
+        'p-fragrance',
+        // 50 香水洗护
+        'p-perfume',
+        // 40 配饰织物
+        'p-acc',
+        // 30 其它自定义
+        'p-other',
+        // 10 杂志文具类（最末，内部按 created_at DESC）
+        'p-mag-newest',
+        'p-book-new',
+        'p-bookmark',
+      ]);
+
+      // 管理端不传 sortBy 时不受品类权重影响，仍严格按 created_at DESC, id DESC
+      const adminDefaultRes = await repo.search(
+        { status: 'active', page: 1, limit: 5 },
+        { includeFilters: false }
+      );
+      expect(adminDefaultRes.items.map((item) => item.id)).toEqual([
+        'p-mag-newest',
+        'p-book-new',
+        'p-bookmark',
+        'p-other',
+        'p-acc',
+      ]);
+
+      expect(Math.max(...boundVariableCounts)).toBeLessThanOrEqual(20);
+      sqlite.close();
+    });
+
+    it('falls back cleanly to static category weights when categories table does not exist', async () => {
+      const { DatabaseSync } = await import('node:sqlite');
+      const sqlite = new DatabaseSync(':memory:');
+      sqlite.exec(`
+        CREATE TABLE products (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          category TEXT,
+          images TEXT DEFAULT '[]',
+          specifications TEXT DEFAULT '{}',
+          options TEXT DEFAULT '[]',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE product_projection (
+          product_id TEXT PRIMARY KEY,
+          min_price REAL DEFAULT 0,
+          min_cost_price REAL DEFAULT 0,
+          total_stock INTEGER DEFAULT 0,
+          total_available INTEGER DEFAULT 0,
+          min_alert_threshold INTEGER DEFAULT 10,
+          active_variant_count INTEGER DEFAULT 1
+        );
+        INSERT INTO products (id, name, category, images, created_at, updated_at) VALUES
+          ('p-st', '旧别名画册', '艺术画册与品牌书刊', '["i1"]', 3000, 3000),
+          ('p-mid', '无分类商品', NULL, '["i2"]', 2000, 2000),
+          ('p-tw', '旧别名瓷盘', '平盘与甜品盘', '["i3"]', 1000, 1000);
+        INSERT INTO product_projection (product_id, active_variant_count, total_available) VALUES
+          ('p-st', 1, 5),
+          ('p-mid', 1, 5),
+          ('p-tw', 1, 5);
+      `);
+      const realDb = {
+        prepare(sql) {
+          const stmt = {
+            params: [],
+            bind(...params) {
+              stmt.params = params;
+              return stmt;
+            },
+            async all() {
+              return { results: sqlite.prepare(sql).all(...stmt.params) };
+            },
+            async first() {
+              return sqlite.prepare(sql).get(...stmt.params) || null;
+            },
+          };
+          return stmt;
+        },
+      };
+
+      const repo = new ProductRepository(realDb);
+      const res = await repo.search(
+        { status: 'active', sortBy: 'recommended', page: 1, limit: 10 },
+        { includeFilters: false }
+      );
+      expect(res.items.map((i) => i.id)).toEqual(['p-tw', 'p-mid', 'p-st']);
+      sqlite.close();
+    });
+  });
 });

@@ -14,6 +14,9 @@ import {
     matchSellableCategoriesByKeyword,
     NON_SELLABLE_CATEGORY_IDS,
     NON_SELLABLE_CATEGORY_NAMES,
+    SALES_RECOMMENDED_CATEGORY_TIERS,
+    SALES_RECOMMENDED_DEFAULT_WEIGHT,
+    SALES_RECOMMENDED_MAJOR_WEIGHTS,
     SELLABLE_CATEGORY_TREE,
 } from '../../shared/utils/category-taxonomy.js';
 import {
@@ -972,6 +975,52 @@ export class ProductRepository {
         const result = await queryFirst(this.db, this._productSelectSQL('p.id = ?'), [id], { label: 'product.findById' });
         return this._parseResult(result);
     }
+    async _buildRecommendedOrderByClause() {
+        const [hasPopulatedCategories, hasProductCategories] = await Promise.all([
+            this._hasPopulatedCategoriesTable(),
+            this._hasOptionalTable('product_categories'),
+        ]);
+        const majorWeightCase = (colExpr) =>
+            `CASE ${colExpr}
+                WHEN 'cat_tableware' THEN ${SALES_RECOMMENDED_MAJOR_WEIGHTS.cat_tableware}
+                WHEN 'cat_homedecor' THEN ${SALES_RECOMMENDED_MAJOR_WEIGHTS.cat_homedecor}
+                WHEN 'cat_fragrance' THEN ${SALES_RECOMMENDED_MAJOR_WEIGHTS.cat_fragrance}
+                WHEN 'cat_perfume_care' THEN ${SALES_RECOMMENDED_MAJOR_WEIGHTS.cat_perfume_care}
+                WHEN 'cat_accessories' THEN ${SALES_RECOMMENDED_MAJOR_WEIGHTS.cat_accessories}
+                WHEN 'cat_stationery' THEN ${SALES_RECOMMENDED_MAJOR_WEIGHTS.cat_stationery}
+                ELSE NULL
+            END`;
+
+        const orderParams = [];
+        const staticWhenClauses = SALES_RECOMMENDED_CATEGORY_TIERS.map((tier) => {
+            orderParams.push(JSON.stringify(tier.tokens));
+            if (tier.majorId === 'cat_tableware') {
+                return `WHEN p.category IN (SELECT value FROM json_each(?)) OR p.category LIKE '%瓷%' THEN ${tier.weight}`;
+            }
+            if (tier.majorId === 'cat_stationery') {
+                return `WHEN p.category IN (SELECT value FROM json_each(?)) OR p.category LIKE '%杂志%' OR p.category LIKE '%文具%' OR p.category LIKE '%书刊%' OR p.category LIKE '%画册%' THEN ${tier.weight}`;
+            }
+            return `WHEN p.category IN (SELECT value FROM json_each(?)) THEN ${tier.weight}`;
+        });
+        const staticWeightCase = `CASE ${staticWhenClauses.join(' ')} ELSE ${SALES_RECOMMENDED_DEFAULT_WEIGHT} END`;
+
+        let weightExpr = staticWeightCase;
+        if (hasPopulatedCategories) {
+            const coalesceCandidates = [
+                `(SELECT ${majorWeightCase('COALESCE(c_w.parent_id, c_w.id)')} FROM categories c_w WHERE c_w.name = p.category OR c_w.id = p.category LIMIT 1)`,
+            ];
+            if (hasProductCategories) {
+                coalesceCandidates.push(
+                    `CASE WHEN p.category IS NULL OR TRIM(p.category) = '' THEN (SELECT MAX(${majorWeightCase('COALESCE(c_pc.parent_id, c_pc.id)')}) FROM product_categories pc_w JOIN categories c_pc ON c_pc.id = pc_w.category_id WHERE pc_w.product_id = p.id) ELSE NULL END`
+                );
+            }
+            coalesceCandidates.push(staticWeightCase);
+            weightExpr = `COALESCE(${coalesceCandidates.join(', ')})`;
+        }
+
+        const clause = ` ORDER BY ${weightExpr} DESC, CASE WHEN COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) > 0 THEN 0 ELSE 1 END ASC, CASE WHEN p.images IS NOT NULL AND TRIM(p.images) != '' AND TRIM(p.images) != '[]' THEN 0 ELSE 1 END ASC, p.created_at DESC, p.id DESC`;
+        return { clause, params: orderParams };
+    }
     /**
      * 根据条件搜索
      * @param filters 搜索过滤器
@@ -987,18 +1036,25 @@ export class ProductRepository {
         let listQuery = this._productSelectSQL(clause);
         const countQuery = this._productCountSQL(clause);
         const countParams = [...params];
-        if (filters.sortBy === 'price') {
-            // 按标价升/降序时始终将无标价（0）商品排在最后，避免 0 元未定价项霸占「价格从低到高」首位
-            listQuery += ` ORDER BY CASE WHEN COALESCE(pp.min_price, 0) > 0 THEN 0 ELSE 1 END ASC, COALESCE(pp.min_price, 0) ${normalizedSortOrder}, p.created_at DESC`;
+        if (!skipItems) {
+            if (filters.sortBy === 'recommended') {
+                const recommendedOrder = await this._buildRecommendedOrderByClause();
+                listQuery += recommendedOrder.clause;
+                params.push(...recommendedOrder.params);
+            }
+            else if (filters.sortBy === 'price') {
+                // 按标价升/降序时始终将无标价（0）商品排在最后，避免 0 元未定价项霸占「价格从低到高」首位
+                listQuery += ` ORDER BY CASE WHEN COALESCE(pp.min_price, 0) > 0 THEN 0 ELSE 1 END ASC, COALESCE(pp.min_price, 0) ${normalizedSortOrder}, p.created_at DESC, p.id DESC`;
+            }
+            else if (requestedSortField) {
+                listQuery += ` ORDER BY ${requestedSortField} ${normalizedSortOrder}, p.created_at DESC, p.id DESC`;
+            }
+            else {
+                listQuery += ' ORDER BY p.created_at DESC, p.id DESC';
+            }
+            listQuery += ' LIMIT ? OFFSET ?';
+            params.push(safeLimit, offset);
         }
-        else if (requestedSortField) {
-            listQuery += ` ORDER BY ${requestedSortField} ${normalizedSortOrder}, p.created_at DESC`;
-        }
-        else {
-            listQuery += ' ORDER BY p.created_at DESC';
-        }
-        listQuery += ' LIMIT ? OFFSET ?';
-        params.push(safeLimit, offset);
         let results = { results: [] };
         let countResult;
         let brands = [];

@@ -2,6 +2,9 @@
     /* 动效 token 系统 - 四级过渡 */
     --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
     --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+    --ease-spring-soft: cubic-bezier(0.34, 1.26, 0.64, 1);
+    --ease-spring-snappy: cubic-bezier(0.34, 1.48, 0.64, 1);
+    --ease-spring-bouncy: cubic-bezier(0.34, 1.6, 0.64, 1);
 
     --transition-fast: 100ms var(--ease-in-out);      /* 微交互：按钮 hover、焦点环 */
     --transition-base: 150ms var(--ease-in-out);      /* 标准：折叠、切换 */
@@ -489,5 +492,131 @@ progress.kk-progress-ring.is-error {
         opacity: 0.16;
         animation: kk-studio-matrix-pulse 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
         animation-delay: calc(var(--kk-cell-d, 0) * 110ms);
+    }
+}
+
+/* ============================================================================
+ * 高光微交互 keyframes（源自 Halo One Light & UI Moments，统一语义 Token 与 GPU 合成器）
+ * ============================================================================ */
+
+@keyframes kk-heart-pop {
+    0% {
+        transform: scale(0.75);
+    }
+    40% {
+        transform: scale(1.32);
+    }
+    70% {
+        transform: scale(0.92);
+    }
+    100% {
+        transform: scale(1);
+    }
+}
+
+@keyframes kk-burst-ring {
+    0% {
+        transform: scale(0.65);
+        opacity: 0.85;
+    }
+    100% {
+        transform: scale(1.7);
+        opacity: 0;
+    }
+}
+
+@keyframes kk-burst-particle {
+    0% {
+        transform: translate(0, 0) scale(0.35);
+        opacity: 1;
+    }
+    55% {
+        opacity: 0.95;
+    }
+    100% {
+        transform: translate(var(--tx, 0px), var(--ty, -16px)) scale(0);
+        opacity: 0;
+    }
+}
+
+@keyframes kk-badge-bounce {
+    0% {
+        transform: scale(0.68) translateY(2px);
+    }
+    45% {
+        transform: scale(1.24) translateY(-3px);
+    }
+    75% {
+        transform: scale(0.95) translateY(0);
+    }
+    100% {
+        transform: scale(1) translateY(0);
+    }
+}
+
+@keyframes kk-badge-ripple {
+    0% {
+        transform: scale(0.85);
+        opacity: 0.78;
+    }
+    100% {
+        transform: scale(1.85);
+        opacity: 0;
+    }
+}
+
+@keyframes kk-qty-roll-up {
+    0% {
+        opacity: 0;
+        transform: translateY(55%) scale(0.88);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes kk-qty-roll-down {
+    0% {
+        opacity: 0;
+        transform: translateY(-55%) scale(0.88);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes kk-sync-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@keyframes kk-bag-catch {
+    0% {
+        transform: scale(1, 1) translateY(0);
+    }
+    30% {
+        transform: scale(1.18, 0.86) translateY(2px);
+    }
+    62% {
+        transform: scale(0.94, 1.09) translateY(-2px);
+    }
+    82% {
+        transform: scale(1.03, 0.98) translateY(0);
+    }
+    100% {
+        transform: scale(1, 1) translateY(0);
+    }
+}
+
+.kk-bag-catching {
+    animation: kk-bag-catch 400ms var(--ease-spring-snappy, cubic-bezier(0.34, 1.48, 0.64, 1));
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .kk-bag-catching {
+        animation: none !important;
     }
 }

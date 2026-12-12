@@ -442,25 +442,25 @@
                   <AppIcon name="spinner" class="size-3.5 animate-spin" />
                   {{ bagProgressLabel }}
                 </span>
-                <span v-else class="sales-editorial-mono truncate text-(--text-secondary)">
-                  {{
+                <RollingNumber
+                  v-else
+                  :value="
                     t('sales.bag.footerBreakdown', {
                       count: bagSubmittableItems.length,
                       total: bagSubmittableTotalQty,
                     })
-                  }}
-                </span>
-                <span
-                  :key="`bag-extra-${bagSubmittableTotalQty}`"
-                  class="sales-editorial-mono sales-num-pop shrink-0 font-medium"
-                  style="color: var(--sales-gold-deep)"
-                >
-                  {{
+                  "
+                  class="sales-editorial-mono truncate text-(--text-secondary)"
+                />
+                <RollingNumber
+                  :value="
                     t('sales.preorder.bagExtraTotalTag', {
                       total: bagSubmittableTotalQty,
                     })
-                  }}
-                </span>
+                  "
+                  class="sales-editorial-mono shrink-0 font-medium"
+                  style="color: var(--sales-gold-deep)"
+                />
               </div>
 
               <div class="flex gap-2 sm:gap-2.5">
@@ -691,6 +691,7 @@ import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import Select from '@/components/ui/Select.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';

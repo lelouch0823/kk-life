@@ -288,6 +288,45 @@ export function useProducts() {
         return res;
     };
 
+    const batchUpdateProductStatus = async (productIds: string[], status: 'active' | 'archived'): Promise<ApiResponse> => {
+        const res = await resource.rawRequest('/batch/product-status', {
+            method: 'POST',
+            body: JSON.stringify({ productIds, status }),
+        });
+        if (res?.success) resource.clearCache();
+        return res;
+    };
+
+    const batchUpdateProductCategory = async (productIds: string[], categoryId: string | null): Promise<ApiResponse> => {
+        const res = await resource.rawRequest('/batch/category', {
+            method: 'POST',
+            body: JSON.stringify({ productIds, categoryId }),
+        });
+        if (res?.success) resource.clearCache();
+        return res;
+    };
+
+    const suggestProducts = async (q: string = '', limit: number = 10): Promise<ApiResponse> => {
+        const params = new URLSearchParams({ limit: String(limit) });
+        if (q.trim()) params.set('q', q.trim());
+        return resource.rawRequest(`/suggest?${params.toString()}`, {
+            method: 'GET',
+        });
+    };
+
+    const getVisualSearchStatus = async (): Promise<ApiResponse> => {
+        return resource.rawRequest('/visual-search/status', {
+            method: 'GET',
+        });
+    };
+
+    const searchProductsByImage = async (formData: FormData): Promise<ApiResponse> => {
+        return resource.rawRequest('/visual-search', {
+            method: 'POST',
+            body: formData,
+        });
+    };
+
     return {
         products: resource.items,
         loading: resource.loading,
@@ -317,5 +356,10 @@ export function useProducts() {
         createProductWithMeta,
         updateProductWithMeta,
         updateProductStatus,
+        batchUpdateProductStatus,
+        batchUpdateProductCategory,
+        suggestProducts,
+        getVisualSearchStatus,
+        searchProductsByImage,
     };
 }

@@ -473,4 +473,25 @@ describe('useResource Composable Full Coverage', () => {
     await resource.loadItems({ page: 2, limit: 25, status: 'pending' });
     expect(mockAuthFetch).toHaveBeenCalledTimes(1);
   });
+
+  it('bypasses browser HTTP cache with cache: no-store on forceRefresh or after clearCache', async () => {
+    mockAuthFetch.mockResolvedValue({
+      json: () => Promise.resolve({ success: true, data: [{ id: 'p-1', status: 'archived' }] }),
+    });
+
+    const resource = useResource('/api/products-cache-bypass');
+
+    await resource.loadItems({ page: 1 }, true);
+    expect(mockAuthFetch).toHaveBeenLastCalledWith(
+      expect.stringContaining('/api/products-cache-bypass?'),
+      expect.objectContaining({ cache: 'no-store' })
+    );
+
+    resource.clearCache();
+    await resource.loadItems({ page: 1 }, false);
+    expect(mockAuthFetch).toHaveBeenLastCalledWith(
+      expect.stringContaining('/api/products-cache-bypass?'),
+      expect.objectContaining({ cache: 'no-store' })
+    );
+  });
 });

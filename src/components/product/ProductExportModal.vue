@@ -57,7 +57,22 @@
         <h4 class="text-sm font-semibold text-(--text-main)">
           {{ t('product.exportModal.scope', '导出范围') }}
         </h4>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div
+          class="grid grid-cols-1 gap-3"
+          :class="selectedIds.length > 0 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'"
+        >
+          <AppCard
+            v-if="selectedIds.length > 0"
+            clickable
+            :selected="form.scope === 'selected'"
+            padding="p-4"
+            class="text-left"
+            :class="{ 'pointer-events-none opacity-60': isGenerating }"
+            data-testid="export-scope-selected"
+            @click="!isGenerating && (form.scope = 'selected')"
+          >
+            {{ t('product.exportModal.scope_selected', { count: selectedIds.length }) }}
+          </AppCard>
           <AppCard
             clickable
             :selected="form.scope === 'all'"
@@ -161,6 +176,8 @@ import {
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   filters: { type: Object, default: () => ({ search: '', status: '' }) },
+  selectedIds: { type: Array, default: () => [] },
+  defaultScope: { type: String, default: 'all' },
 });
 
 const emit = defineEmits(['update:modelValue']);
@@ -212,10 +229,25 @@ const invalidateGeneration = () => {
 watch(
   () => props.modelValue,
   (visible) => {
-    if (!visible) {
-      invalidateGeneration();
-      resetState();
+    if (visible) {
+      if (props.defaultScope === 'selected' && props.selectedIds.length > 0) {
+        form.scope = 'selected';
+      }
+      return;
     }
+    invalidateGeneration();
+    resetState();
+  }
+);
+
+watch(
+  () => JSON.stringify(props.selectedIds),
+  () => {
+    if (form.scope !== 'selected') return;
+    if (props.selectedIds.length === 0) {
+      form.scope = 'all';
+    }
+    invalidateReadyDownload();
   }
 );
 
@@ -239,6 +271,10 @@ const stepClass = (index) => {
 };
 
 const fetchAllProducts = async () => {
+  if (form.scope === 'selected' && props.selectedIds.length > 0) {
+    return props.selectedIds.map((id) => ({ id }));
+  }
+
   const filterParams = normalizeProductExportFilters(form.scope, props.filters);
 
   const all = [];
@@ -321,9 +357,11 @@ const createBlobFromRows = async (rows) => {
   const wb = await buildExcelWorkbook(rows, EXPORT_COLUMNS, {
     generatedAt: formatDate(Date.now()),
     scopeLabel:
-      form.scope === 'filtered'
-        ? t('product.exportModal.scope_filtered', '当前筛选结果')
-        : t('product.exportModal.scope_all', '全部商品'),
+      form.scope === 'selected'
+        ? t('product.exportModal.scope_selected', { count: props.selectedIds.length })
+        : form.scope === 'filtered'
+          ? t('product.exportModal.scope_filtered', '当前筛选结果')
+          : t('product.exportModal.scope_all', '全部商品'),
     filtersLabel:
       form.scope === 'filtered'
         ? `search=${props.filters?.search || '-'}, status=${props.filters?.status || '-'}, brand=${props.filters?.brand || '-'}, category=${props.filters?.category || '-'}, hasStock=${props.filters?.hasStock || '-'}`
@@ -359,7 +397,9 @@ const handleGenerate = async () => {
     if (!isGenerationActive(requestId) || !detailProducts) return;
     const rows = flattenProductsToVariantRows(
       detailProducts,
-      normalizeProductExportFilters(form.scope, props.filters)
+      form.scope === 'selected'
+        ? {}
+        : normalizeProductExportFilters(form.scope, props.filters)
     );
 
     statusText.value = t('product.exportModal.step_render_detail', '正在生成文件...');

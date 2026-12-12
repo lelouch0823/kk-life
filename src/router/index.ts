@@ -64,7 +64,10 @@ const routes: RouteRecordRaw[] = [
     {
         path: '/sales',
         component: Sales, // Sales.vue acts as Editorial Ivory mobile sales layout
-        meta: { titleKey: 'router.sales_portal' },
+        meta: {
+            requiresAuth: true, // 统一经 /login 认证
+            titleKey: 'router.sales_portal',
+        },
         children: [
             {
                 path: '',
@@ -77,6 +80,12 @@ const routes: RouteRecordRaw[] = [
                 name: 'SalesSearch',
                 component: () => import('@/views/sales/SalesSearchView.vue'),
                 meta: { titleKey: 'sales.nav.search' },
+            },
+            {
+                path: 'favorites',
+                name: 'SalesFavorites',
+                component: () => import('@/views/sales/SalesFavoritesView.vue'),
+                meta: { titleKey: 'sales.nav.favorites' },
             },
             {
                 path: 'products/:id',
@@ -212,8 +221,13 @@ const router = createRouter({
 // NProgress 配置
 nprogress.configure({ showSpinner: false });
 
+// 单调递增导航序号：用于追踪 guest 路由后台 checkAuth 完成时是否仍属于同一次导航，
+// 防止初始加载或懒加载 Login.vue 期间 router.currentRoute 仍停留在 START_LOCATION/旧路由导致漏跳
+let activeNavigationSeq = 0;
+
 // 路由守卫
 router.beforeEach(async (to, from, next) => {
+    const navSeq = ++activeNavigationSeq;
     const isSalesViewTransition =
         typeof document !== 'undefined' &&
         document.documentElement?.hasAttribute('data-sales-transition');
@@ -232,7 +246,7 @@ router.beforeEach(async (to, from, next) => {
     const isRootNotFound = to.name === 'RootNotFound';
 
     // 仅在需要认证判断的路由（requiresAuth / guest / RootNotFound）上检查登录态，
-    // 彻底消除 /sales/:token/*、/gallery/:token、/space/:token 等公开/销售页每次导航阻塞请求 401
+    // 消除 /gallery/:token、/space/:token 等公开分享页每次导航阻塞请求 401
     if (!requiresAuth && !isGuestRoute && !isRootNotFound) {
         return next();
     }
@@ -246,25 +260,29 @@ router.beforeEach(async (to, from, next) => {
         return getAdminFeaturePath('dashboard');
     };
 
+    const resolveGuestAuthenticatedTarget = () => {
+        const rawRedirect =
+            typeof to.query?.redirect === 'string' &&
+            to.query.redirect.startsWith('/') &&
+            !to.query.redirect.startsWith('//')
+                ? to.query.redirect
+                : '';
+        if (mustChangePassword?.value) return '/change-password';
+        if (
+            rawRedirect &&
+            ((rawRedirect.startsWith('/admin') && canAccessAdmin?.value) ||
+              (rawRedirect.startsWith('/sales') && canAccessSales?.value))
+        ) {
+            return rawRedirect;
+        }
+        return resolveAuthenticatedHome();
+    };
+
     // 仅访客页面（/login）：不阻塞渲染等待 /api/v1/auth/me，提前并发预取 Turnstile 配置，
     // 让登录表单与人机验证在首屏立即可用；若后台确认已登录再按角色静默分流到对应工作台
     if (isGuestRoute) {
         if (isAuthenticated.value) {
-            const rawRedirect =
-                typeof to.query?.redirect === 'string' &&
-                to.query.redirect.startsWith('/') &&
-                !to.query.redirect.startsWith('//')
-                    ? to.query.redirect
-                    : '';
-            const target =
-                mustChangePassword?.value
-                    ? '/change-password'
-                    : rawRedirect &&
-                        ((rawRedirect.startsWith('/admin') && canAccessAdmin?.value) ||
-                          (rawRedirect.startsWith('/sales') && canAccessSales?.value))
-                      ? rawRedirect
-                      : resolveAuthenticatedHome();
-            return next(target);
+            return next(resolveGuestAuthenticatedTarget());
         }
         prefetchTurnstileConfig();
         next();
@@ -274,22 +292,10 @@ router.beforeEach(async (to, from, next) => {
         if (!alreadyVerifiedUnauthenticated) {
             void checkAuth()
                 .then((authed) => {
-                    if (authed && router.currentRoute.value.meta?.guest) {
-                        const rawRedirect =
-                            typeof to.query?.redirect === 'string' &&
-                            to.query.redirect.startsWith('/') &&
-                            !to.query.redirect.startsWith('//')
-                                ? to.query.redirect
-                                : '';
-                        const target =
-                            mustChangePassword?.value
-                                ? '/change-password'
-                                : rawRedirect &&
-                                    ((rawRedirect.startsWith('/admin') && canAccessAdmin?.value) ||
-                                      (rawRedirect.startsWith('/sales') && canAccessSales?.value))
-                                  ? rawRedirect
-                                  : resolveAuthenticatedHome();
-                        void router.replace(target);
+                    // 仅当本次导航仍是最新活跃导航（含 Login.vue 异步加载尚未提交的窗口）时才分流；
+                    // 若期间已发起新的路由跳转，则绝不覆盖用户的新目标。
+                    if (authed && activeNavigationSeq === navSeq) {
+                        void router.replace(resolveGuestAuthenticatedTarget());
                     }
                 })
                 .catch(() => {
@@ -325,10 +331,19 @@ router.beforeEach(async (to, from, next) => {
                 return next({ name: 'ChangePassword' });
             }
 
-            // 门户隔离：访问 /admin* 但账号无管理后台入口（如纯 sales）温和跳回 /sales
+            // 门户隔离：访问 /admin* 但账号无管理后台入口（如纯 sales）温和跳回 /sales；
+            // 访问 /sales* 但账号无销售端入口时温和跳回管理后台首页
             const isAdminRoute = to.path === '/admin' || to.path.startsWith('/admin/');
             if (isAdminRoute && currentUser?.value && canAccessAdmin && !canAccessAdmin.value) {
                 return next(canAccessSales?.value ? '/sales' : { name: FORBIDDEN_ROUTE_NAME });
+            }
+            const isSalesRoute = to.path === '/sales' || to.path.startsWith('/sales/');
+            if (isSalesRoute && currentUser?.value && canAccessSales && !canAccessSales.value) {
+                return next(
+                    canAccessAdmin?.value
+                        ? getAdminFeaturePath('dashboard')
+                        : { name: FORBIDDEN_ROUTE_NAME }
+                );
             }
 
             const requiredPermission = to.meta.permission as string | undefined;

@@ -22,6 +22,30 @@
     <template #footer>
       <slot name="footer" />
     </template>
+    <!-- Custom Header for Selection -->
+    <template #header-selection>
+      <div class="flex items-center justify-center">
+        <AppCheckbox
+          :checked="isAllSelected"
+          :indeterminate="isPartialSelected"
+          :aria-label="t('common.selectAll', '全选')"
+          data-testid="product-select-all"
+          @change="toggleSelectAll"
+        />
+      </div>
+    </template>
+
+    <!-- Selection Cell -->
+    <template #cell-selection="{ row }">
+      <div class="flex items-center justify-center" @click.stop>
+        <AppCheckbox
+          :checked="isSelected(row.id)"
+          :aria-label="t('common.selectRow', '选择该行')"
+          :data-testid="`product-select-${row.id}`"
+          @change="toggleSelect(row.id)"
+        />
+      </div>
+    </template>
     <!-- Product Info Cell -->
     <template #cell-product="{ row }">
       <div class="flex items-center gap-4">
@@ -50,15 +74,38 @@
         </div>
         <div class="min-w-0 flex-1 text-left">
           <div class="truncate font-medium text-(--text-main)" :title="row.name">
-            {{ row.name }}
+            <template v-for="(seg, idx) in getHighlightSegments(row.name)" :key="idx">
+              <mark
+                v-if="seg.highlighted"
+                class="bg-primary/15 rounded px-0.5 font-semibold text-(--text-main)"
+              >
+                {{ seg.text }}
+              </mark>
+              <span v-else>{{ seg.text }}</span>
+            </template>
           </div>
-          <div class="mt-0.5 flex min-w-0 flex-wrap gap-2 text-xs text-(--text-secondary)">
+          <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-(--text-secondary)">
             <span
               v-if="row.brand"
               class="max-w-[9rem] truncate rounded-md bg-(--bg-muted) px-1.5 py-0.5 text-(--text-secondary)"
               :title="row.brand"
-              >{{ row.brand }}</span
             >
+              <template v-for="(seg, idx) in getHighlightSegments(row.brand)" :key="idx">
+                <mark
+                  v-if="seg.highlighted"
+                  class="bg-primary/15 rounded px-0.5 font-semibold text-(--text-main)"
+                >
+                  {{ seg.text }}
+                </mark>
+                <span v-else>{{ seg.text }}</span>
+              </template>
+            </span>
+            <span
+              v-if="formatVisualScore(row)"
+              class="bg-primary/12 text-primary shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+            >
+              {{ formatVisualScore(row) }}
+            </span>
             <!-- Mobile Category fallback -->
             <span
               v-if="row.category && !isLargeScreen"
@@ -132,9 +179,9 @@
     </template>
 
     <!-- Updated At Cell -->
-    <template #cell-updatedAt="{ value }">
+    <template #cell-updatedAt="{ row, value }">
       <span class="text-xs text-(--text-secondary)">
-        {{ formatRelativeTime(value, t) }}
+        {{ formatRelativeTime(resolveUpdatedAt(row, value), t) }}
       </span>
     </template>
 
@@ -143,36 +190,30 @@
       <div
         class="flex items-center justify-center gap-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
       >
-        <!-- Status toggle button -->
+        <!-- Status toggle icon button: 上架 / 下架 -->
         <AppButton
-          v-if="row.status === 'draft'"
+          v-if="row.status === 'active'"
           variant="ghost"
           size="sm"
-          class="!h-8 !px-2 text-xs text-success hover:!bg-success-bg hover:!text-success"
-          :title="t('product.action.activate')"
-          @click.stop="$emit('status-change', { product: row, status: 'active' })"
-        >
-          {{ t('product.action.activate') }}
-        </AppButton>
-        <AppButton
-          v-else-if="row.status === 'active'"
-          variant="ghost"
-          size="sm"
-          class="!h-8 !px-2 text-xs text-warning hover:!bg-warning-bg hover:!text-warning"
-          :title="t('product.action.archive')"
+          class="!h-8 !w-8 !px-0 text-warning hover:!bg-warning-bg hover:!text-warning"
+          :title="t('product.action.deactivate')"
+          :aria-label="t('product.action.deactivate')"
+          data-testid="product-action-deactivate"
           @click.stop="$emit('status-change', { product: row, status: 'archived' })"
         >
-          {{ t('product.action.archive') }}
+          <AppIcon name="arrow-down-circle" class="size-4" />
         </AppButton>
         <AppButton
-          v-else-if="row.status === 'archived'"
+          v-else-if="row.status === 'archived' || row.status === 'draft'"
           variant="ghost"
           size="sm"
-          class="!h-8 !px-2 text-xs text-success hover:!bg-success-bg hover:!text-success"
+          class="!h-8 !w-8 !px-0 text-success hover:!bg-success-bg hover:!text-success"
           :title="t('product.action.activate')"
+          :aria-label="t('product.action.activate')"
+          data-testid="product-action-activate"
           @click.stop="$emit('status-change', { product: row, status: 'active' })"
         >
-          {{ t('product.action.activate') }}
+          <AppIcon name="arrow-up-circle" class="size-4" />
         </AppButton>
 
         <AppButton
@@ -180,6 +221,7 @@
           size="sm"
           class="!h-8 !w-8 !px-0 text-primary hover:!bg-primary/10 hover:!text-primary"
           :title="t('spaceManager.quickShare')"
+          :aria-label="t('spaceManager.quickShare')"
           @click.stop="$emit('share', row)"
         >
           <AppIcon name="share" class="size-4" />
@@ -189,6 +231,7 @@
           size="sm"
           class="!h-8 !w-8 !px-0 text-(--text-muted) hover:!bg-info-bg hover:!text-info"
           :title="t('common.edit')"
+          :aria-label="t('common.edit')"
           @click.stop="$emit('edit', row)"
         >
           <AppIcon name="pencil-square" class="size-4" />
@@ -198,6 +241,7 @@
           size="sm"
           class="!h-8 !w-8 !px-0 text-(--text-muted) hover:!bg-danger-bg hover:!text-danger"
           :title="t('common.delete')"
+          :aria-label="t('common.delete')"
           @click.stop="$emit('delete', row)"
         >
           <AppIcon name="trash" class="size-4" />
@@ -212,6 +256,7 @@ import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { CURRENCY_SYMBOLS } from '@/constants/currency';
 import AppButton from '@/components/ui/AppButton.vue';
+import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppTable from '@/components/ui/AppTable.vue';
 import AppImage from '@/components/ui/AppImage.vue';
@@ -224,78 +269,169 @@ import { resolvePrimaryProductImageSrc } from './image-resolver';
 import { getProductStatusVariant } from '@/utils/product-status';
 import { formatProductStatusLabel } from '@/utils/display-labels';
 import { resolveDisplayStock, resolveAlertThreshold } from '@/utils/product-display';
+import {
+  buildHighlightSegmentsFromIndices,
+  matchTextWithPinyin,
+} from '../../../shared/utils/pinyin-match.js';
 
 const { t } = useI18n();
 
 // 列表价格列跟随商品结算币种（详情页 ProductDetail 同款逻辑），
 // 非默认币种不再错误显示 ¥
 const getCurrencySymbol = (currencyCode) => CURRENCY_SYMBOLS[currencyCode] ?? CURRENCY_SYMBOLS.CNY;
-defineProps({
+const props = defineProps({
   products: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
   rowClass: { type: Function, default: () => '' },
   sortBy: { type: String, default: '' },
   sortOrder: { type: String, default: '' },
+  selectable: { type: Boolean, default: false },
+  selectedIds: { type: Array, default: () => [] },
+  searchQuery: { type: String, default: '' },
 });
-defineEmits(['edit', 'delete', 'view', 'share', 'sort-change', 'status-change']);
+const emit = defineEmits([
+  'edit',
+  'delete',
+  'view',
+  'share',
+  'sort-change',
+  'status-change',
+  'update:selectedIds',
+]);
 
 const breakpoints = useBreakpoints(breakpointsTailwind);
 const isLargeScreen = breakpoints.greater('lg');
 
-const columns = computed(() => [
-  { key: 'product', label: t('product.table.header.product'), align: 'left', width: '300px' },
-  {
-    key: 'spu',
-    label: t('product.form.spu'),
-    kind: 'identifier',
-    align: 'center',
-    width: '180px',
-    maxWidth: '180px',
-    headerClass: 'hidden md:table-cell',
-    cellClass: 'hidden md:table-cell',
-  },
-  {
-    key: 'category',
-    label: t('product.table.header.category'),
-    align: 'center',
-    width: '160px',
-    maxWidth: '160px',
-    headerClass: 'hidden lg:table-cell',
-    cellClass: 'hidden lg:table-cell',
-    nowrap: true,
-  },
-  { key: 'price', label: t('product.table.header.price'), align: 'center', sortable: true },
-  {
-    key: 'stock',
-    label: t('product.table.header.stock'),
-    kind: 'numeric',
-    align: 'center',
-    sortable: true,
-  },
-  {
-    key: 'status',
-    label: t('product.table.header.status'),
-    kind: 'status',
-    align: 'center',
-    width: '96px',
-    maxWidth: '96px',
-  },
-  {
-    key: 'updatedAt',
-    label: t('common.updated'),
-    kind: 'datetime',
-    align: 'center',
-    headerClass: 'hidden xl:table-cell',
-    cellClass: 'hidden xl:table-cell',
-  },
-  { key: 'actions', label: t('product.table.header.actions'), align: 'center', width: '100px' },
-]);
+const columns = computed(() => {
+  const cols = [
+    { key: 'product', label: t('product.table.header.product'), align: 'left', width: '320px' },
+    {
+      key: 'spu',
+      label: t('product.form.spu'),
+      kind: 'identifier',
+      align: 'center',
+      width: '168px',
+      maxWidth: '168px',
+      headerClass: 'hidden md:table-cell',
+      cellClass: 'hidden md:table-cell',
+    },
+    {
+      key: 'category',
+      label: t('product.table.header.category'),
+      align: 'center',
+      width: '148px',
+      maxWidth: '148px',
+      headerClass: 'hidden lg:table-cell',
+      cellClass: 'hidden lg:table-cell',
+      nowrap: true,
+    },
+    { key: 'price', label: t('product.table.header.price'), align: 'center', sortable: true },
+    {
+      key: 'stock',
+      label: t('product.table.header.stock'),
+      kind: 'numeric',
+      align: 'center',
+      sortable: true,
+    },
+    {
+      key: 'status',
+      label: t('product.table.header.status'),
+      kind: 'status',
+      align: 'center',
+      width: '96px',
+      maxWidth: '96px',
+    },
+    {
+      key: 'updatedAt',
+      label: t('product.table.header.updated'),
+      kind: 'datetime',
+      align: 'center',
+      headerClass: 'hidden xl:table-cell',
+      cellClass: 'hidden xl:table-cell',
+    },
+    { key: 'actions', label: t('product.table.header.actions'), align: 'center', width: '160px' },
+  ];
+
+  if (props.selectable) {
+    cols.unshift({
+      key: 'selection',
+      label: '',
+      align: 'center',
+      width: '48px',
+      headerClass: 'px-0',
+      cellClass: 'px-0',
+    });
+  }
+
+  return cols;
+});
+
+// 跨页多选安全：仅基于当前页数据计算全选/半选状态，合并/差集更新，避免翻页清空其他页已选项
+const selectedOnPageCount = computed(
+  () => props.selectedIds.filter((id) => props.products.some((product) => product.id === id)).length
+);
+
+const isAllSelected = computed(
+  () => props.products.length > 0 && selectedOnPageCount.value === props.products.length
+);
+
+const isPartialSelected = computed(
+  () => selectedOnPageCount.value > 0 && selectedOnPageCount.value < props.products.length
+);
+
+const toggleSelectAll = (checked) => {
+  const pageIds = props.products.map((product) => product.id);
+  if (checked) {
+    const merged = new Set(props.selectedIds);
+    for (const id of pageIds) merged.add(id);
+    emit('update:selectedIds', [...merged]);
+  } else {
+    const pageIdSet = new Set(pageIds);
+    emit(
+      'update:selectedIds',
+      props.selectedIds.filter((id) => !pageIdSet.has(id))
+    );
+  }
+};
+
+const isSelected = (id) => props.selectedIds.includes(id);
+
+const toggleSelect = (id) => {
+  const next = [...props.selectedIds];
+  const idx = next.indexOf(id);
+  if (idx === -1) {
+    next.push(id);
+  } else {
+    next.splice(idx, 1);
+  }
+  emit('update:selectedIds', next);
+};
 
 // Note: For AppTable data access, we use slot scopes which give us `row`.
 // So key names in `columns` correspond to slots like `#cell-spu`.
 // Column `key` is mostly for slot naming.
 
 const getMainImageSrc = (product) => resolvePrimaryProductImageSrc(product);
+
+const resolveUpdatedAt = (row, value) => row?.updated_at ?? value ?? row?.updatedAt ?? row?.created_at ?? null;
+
+const getHighlightSegments = (rawText) => {
+  const source = String(rawText || '');
+  const q = String(props.searchQuery || '').trim();
+  if (!source || !q) return [{ text: source, highlighted: false }];
+  const hit = matchTextWithPinyin(source, q);
+  if (hit.matched && hit.indices.length > 0) {
+    return buildHighlightSegmentsFromIndices(source, hit.indices);
+  }
+  return [{ text: source, highlighted: false }];
+};
+
+const formatVisualScore = (row) => {
+  const score = Number(row?.visualMatch?.score);
+  if (!Number.isFinite(score) || score <= 0) return '';
+  const pct = score <= 1 ? Math.round(score * 100) : Math.round(score);
+  return t('product.search.visualSimilarity', { score: pct });
+};
 
 const getStockColor = (p) => {
   const qty = resolveDisplayStock(p);

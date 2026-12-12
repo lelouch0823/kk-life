@@ -67,7 +67,8 @@
                         : 'text-(--sales-gold-deep,var(--color-primary))'
                   "
                 >
-                  {{ task.indeterminate && task.status === 'active' ? '···' : `${task.progress}%` }}
+                  <template v-if="task.indeterminate && task.status === 'active'">···</template>
+                  <RollingNumber v-else :value="`${task.progress}%`" compact />
                 </span>
                 <AppButton
                   variant="ghost"
@@ -136,6 +137,7 @@ import { useDownloadProgress } from '@/composables/useDownloadProgress';
 import { useUploadQueue } from '@/composables/useUploadQueue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
 
 const route = useRoute();
 const { t } = useI18n();

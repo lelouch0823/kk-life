@@ -83,22 +83,21 @@
           v-if="!showHeaderSubmitButton"
           variant="ghost"
           size="sm"
+          data-sales-bag-target="true"
           :aria-label="t('sales.bag.title', '预订袋')"
           class="sales-spring-press relative !size-10 min-h-10 min-w-10 shrink-0 !rounded-full !p-0 text-(--text-main)"
+          :class="{ 'kk-bag-catching': bagCatching }"
           @click="openPreorderBag"
         >
           <template #icon-left>
             <AppIcon name="shopping-bag" class="size-5" />
           </template>
           <template #default>
-            <span
-              v-if="bagTotalQty > 0"
-              :key="`search-bag-${bagPulse}`"
-              class="sales-editorial-mono sales-num-pop absolute top-0.5 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
-              style="background-color: var(--sales-gold-deep)"
-            >
-              {{ bagTotalQty > 99 ? '99+' : bagTotalQty }}
-            </span>
+            <InteractiveBadge
+              :count="displayBagTotalQty"
+              :pulse="bagCatchPulse"
+              class="pointer-events-none absolute top-0.5 right-0.5"
+            />
           </template>
         </AppButton>
       </template>
@@ -1101,6 +1100,9 @@
             :priority="index < 2"
             :stagger-index="index % 12"
             :bag-qty="getProductBagQty(product)"
+            show-favorite
+            :favorited="isFavorited(product.id)"
+            :favorite-pending="isProductPending(product.id)"
             :quick-order-label="t('sales.catalog.quickAddBag', '+ 加预订')"
             :select-variant-label="t('sales.catalog.selectVariant', '选规格')"
             :in-stock-label="t('sales.stock.inStock', '现货')"
@@ -1110,6 +1112,7 @@
             :unit-label="t('sales.stock.unit', '件')"
             @select="openProductDetail"
             @quick-order="handleQuickPreOrder"
+            @toggle-favorite="handleToggleFavorite"
           />
         </div>
 
@@ -1201,6 +1204,8 @@ import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useSalesProducts } from '@/composables/useSalesProducts';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
+import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
+import { useSalesFavorites } from '@/composables/sales/useSalesFavorites';
 import {
   navigateSalesWithMotion,
   navigateToProductDetail,
@@ -1221,6 +1226,7 @@ import {
 } from '@/utils/sales-filter-query';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import InteractiveBadge from '@/components/ui/InteractiveBadge.vue';
 import FilePickerTrigger from '@/components/ui/FilePickerTrigger.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
@@ -1238,14 +1244,43 @@ const SEARCH_LAYOUT_STORAGE_KEY = 'kk_sales_search_view_layout';
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
-const { success: showSuccessToast, warning: showWarningToast } = useToast();
+const {
+  addToast,
+  success: showSuccessToast,
+  warning: showWarningToast,
+} = useToast();
 const {
   totalPreorderQty: bagTotalQty,
-  lastAddedPulse: bagPulse,
   addItem: addBagItem,
   getItemQty: getBagItemQty,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
+const {
+  bagCatching,
+  bagCatchPulse,
+  resolveDisplayBagQty,
+  launchFlyToBag,
+} = useSalesFlyToBag();
+const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
+const {
+  isFavorited,
+  isProductPending,
+  toggleFavorite,
+} = useSalesFavorites();
+
+const handleToggleFavorite = async (product) => {
+  const res = await toggleFavorite(product);
+  if (!res.ok) {
+    if (res.error) addToast({ message: res.error, type: 'error' });
+    return;
+  }
+  addToast({
+    message: res.favorited
+      ? t('sales.favorites.addedToast', '已加入收藏')
+      : t('sales.favorites.removedToast', '已取消收藏'),
+    type: res.favorited ? 'success' : 'info',
+  });
+};
 
 const {
   products,
@@ -2342,9 +2377,10 @@ const openProductDetail = (product) => {
   });
 };
 
-const handleQuickPreOrder = (product) => {
+const handleQuickPreOrder = (product, sourceEvent) => {
   if (product.singleVariant?.id) {
     const stock = Number(product.singleVariant.availableQuantity ?? product.availableQuantity ?? 0);
+    const thumbUrl = resolveSalesImageUrl(product.primaryImage || product.images?.[0] || '') || null;
     const res = addBagItem({
       productId: product.id,
       variantId: product.singleVariant.id,
@@ -2354,7 +2390,7 @@ const handleQuickPreOrder = (product) => {
       category: product.category || '',
       sku: product.singleVariant.sku || product.sku || '',
       specLabel: product.singleVariant.specLabel || '',
-      imageUrl: resolveSalesImageUrl(product.primaryImage || product.images?.[0] || '') || null,
+      imageUrl: thumbUrl,
       availableStock: stock,
       replenishmentQuantity: Number(
         product.singleVariant.replenishmentQuantity ?? product.replenishmentQuantity ?? 0
@@ -2365,6 +2401,7 @@ const handleQuickPreOrder = (product) => {
       showWarningToast(t('sales.bag.fullLimit', '预订袋最多可添加 50 项商品'));
       return;
     }
+    launchFlyToBag({ sourceEvent, imageUrl: thumbUrl, qty: 1 });
     showSuccessToast(
       stock > 0
         ? t('sales.bag.addedWithStockToast', { stock, qty: 1, total: res.item.preorderQty })

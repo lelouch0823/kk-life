@@ -23,7 +23,7 @@
               }}
             </span>
             <span class="text-xs text-(--text-secondary)">
-              {{ completedCount }} / {{ queue.length }} {{ t('upload.finished') }}
+              <RollingNumber :value="completedCount" /> / <RollingNumber :value="queue.length" /> {{ t('upload.finished') }}
               <!-- 🔧 NEW: 速度和剩余时间 -->
               <template v-if="isUploading && totalSpeed > 0">
                 · {{ formatSpeed(totalSpeed) }}
@@ -54,7 +54,9 @@
             :aria-label="t('upload.restore')"
             @click.stop="toggleMinimize"
           >
-            <span class="text-xs font-bold" aria-hidden="true">{{ overallProgress }}%</span>
+            <span class="text-xs font-bold" aria-hidden="true">
+              <RollingNumber :value="`${overallProgress}%`" compact />
+            </span>
           </button>
 
           <!-- 🔧 NEW: 重试所有失败 -->
@@ -162,6 +164,7 @@ import { useUploadQueue } from '@/composables/useUploadQueue';
 import { useI18n } from '@/composables/useI18n';
 import { formatDuration } from '@/utils/formatters';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
 
 const { t } = useI18n();
 

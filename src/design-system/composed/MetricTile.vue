@@ -18,7 +18,7 @@
         <div
           class="mt-1.5 text-2xl font-semibold tracking-tight text-(--text-main) font-mono tabular-nums sm:mt-2 sm:text-3xl"
         >
-          <slot name="value">{{ value }}</slot>
+          <slot name="value"><RollingNumber :value="value" /></slot>
         </div>
       </div>
       <div
@@ -36,7 +36,7 @@
       v-if="$slots.meta || meta"
       class="relative z-10 mt-2 flex items-center gap-2 text-xs font-medium text-(--text-secondary)"
     >
-      <slot name="meta">{{ meta }}</slot>
+      <slot name="meta"><RollingNumber :value="meta" /></slot>
     </div>
     <div
       class="absolute -top-4 -right-4 z-0 size-20 rounded-full opacity-0 blur-2xl transition-opacity duration-300 group-hover:opacity-40"
@@ -48,6 +48,7 @@
 <script setup>
 import { computed } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
 import { getToneClasses, normalizeTone } from '@/design-system/toneContract';
 
 const props = defineProps({

@@ -38,25 +38,39 @@
         </div>
 
         <div class="flex shrink-0 items-center gap-1">
+          <BurstLikeButton
+            v-if="product"
+            data-testid="detail-favorite-btn"
+            size="lg"
+            variant="ghost"
+            :active="isCurrentProductFavorited"
+            :disabled="isProductPending(product.id)"
+            :aria-label="
+              isCurrentProductFavorited
+                ? t('sales.favorites.unfavoriteAria', '取消收藏')
+                : t('sales.favorites.favoriteAria', '收藏商品')
+            "
+            @click="handleDetailFavoriteClick"
+          />
+
           <AppButton
             variant="ghost"
             size="sm"
+            data-sales-bag-target="true"
             :aria-label="t('sales.bag.title', '预订袋')"
             class="sales-spring-press relative !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover)"
+            :class="{ 'kk-bag-catching': bagCatching }"
             @click="openPreorderBag"
           >
             <template #icon-left>
               <AppIcon name="shopping-bag" class="size-5 text-(--text-main)" />
             </template>
             <template #default>
-              <span
-                v-if="bagTotalQty > 0"
-                :key="`detail-bag-${bagPulse}`"
-                class="sales-editorial-mono sales-num-pop absolute top-1 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
-                style="background-color: var(--sales-gold-deep)"
-              >
-                {{ bagTotalQty > 99 ? '99+' : bagTotalQty }}
-              </span>
+              <InteractiveBadge
+                :count="displayBagTotalQty"
+                :pulse="bagCatchPulse"
+                class="pointer-events-none absolute top-1 right-0.5"
+              />
             </template>
           </AppButton>
 
@@ -228,35 +242,31 @@
           {{ product.name }}
         </h1>
 
-        <!-- Editorial Retail Price Anchor (仅展示公开零售标价，绝不暴露进价/成本价；按数值做 key 避免水合时无变化闪烁) -->
+        <!-- Editorial Retail Price Anchor (仅展示公开零售标价，绝不暴露进价/成本价；机械滚轮数字变动) -->
         <div
           v-if="formattedRetailPrice"
-          :key="`price-${activeRetailPrice}`"
           data-testid="sales-detail-price"
           class="flex items-baseline gap-0.5 pt-0.5 text-(--text-main)"
-          :class="{ 'sales-num-pop': enableNumPop }"
         >
           <span class="sales-editorial-mono text-base font-medium text-(--text-secondary)">
             {{ formattedRetailPrice.symbol }}
           </span>
-          <span class="sales-editorial-mono text-[28px] leading-none font-semibold tracking-[-0.02em] sm:text-[30px]">
-            {{ formattedRetailPrice.int }}
-          </span>
-          <span
+          <RollingNumber
+            :value="formattedRetailPrice.int"
+            class="sales-editorial-mono text-[28px] leading-none font-semibold tracking-[-0.02em] sm:text-[30px]"
+          />
+          <RollingNumber
             v-if="formattedRetailPrice.dec"
+            :value="`.${formattedRetailPrice.dec}`"
             class="sales-editorial-mono text-base font-medium text-(--text-secondary)"
-          >
-            .{{ formattedRetailPrice.dec }}
-          </span>
+          />
         </div>
 
         <!-- Low-Saturation Semantic Live Inventory Pills -->
         <div class="flex flex-wrap items-center gap-2 pt-1">
           <span
-            :key="`avail-${activeAvailableQty}`"
             class="sales-editorial-mono inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
             :class="[
-              enableNumPop ? 'sales-num-pop' : '',
               activeAvailableQty > 0
                 ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
                 : 'border-(--border-warning) bg-(--color-warning-bg) text-(--color-warning-text)',
@@ -266,20 +276,20 @@
               class="size-1.5 rounded-full"
               :class="activeAvailableQty > 0 ? 'bg-(--color-success)' : 'bg-(--color-warning)'"
             />
-            {{
-              activeAvailableQty > 0
-                ? t('sales.preorder.currentStockCount', { count: activeAvailableQty })
-                : t('sales.detail.zeroStockPreorderable', '当前无现货（0 件）· 支持预订')
-            }}
+            <RollingNumber
+              :value="
+                activeAvailableQty > 0
+                  ? t('sales.preorder.currentStockCount', { count: activeAvailableQty })
+                  : t('sales.detail.zeroStockPreorderable', '当前无现货（0 件）· 支持预订')
+              "
+            />
           </span>
           <span
             v-if="activeReplenishmentQty > 0"
-            :key="`rep-${activeReplenishmentQty}`"
             class="sales-editorial-mono inline-flex items-center gap-1.5 rounded-full border border-(--border-warning) bg-(--color-warning-bg) px-3 py-1 text-xs font-medium text-(--color-warning-text)"
-            :class="{ 'sales-num-pop': enableNumPop }"
           >
             <span class="size-1.5 rounded-full bg-(--color-warning)" />
-            {{ t('sales.detail.replenishing', { count: activeReplenishmentQty }) }}
+            <RollingNumber :value="t('sales.detail.replenishing', { count: activeReplenishmentQty })" />
           </span>
         </div>
       </section>
@@ -680,10 +690,8 @@
               {{ selectedSpecSummary }}
             </span>
             <span
-              :key="`bar-stock-${activeAvailableQty}-${preorderQty}`"
               class="sales-editorial-mono shrink-0 font-medium"
               :class="[
-                enableNumPop ? 'sales-num-pop' : '',
                 hydratingVariants
                   ? 'text-(--text-muted)'
                   : !selectedVariant
@@ -693,7 +701,7 @@
                       : 'text-(--color-warning-text)',
               ]"
             >
-              {{ bottomBarStatusText }}
+              <RollingNumber :value="bottomBarStatusText" />
             </span>
           </div>
 
@@ -756,6 +764,8 @@ import {
   extractVariantSpecFields,
   useSalesPreorderBag,
 } from '@/composables/sales/useSalesPreorderBag';
+import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
+import { useSalesFavorites } from '@/composables/sales/useSalesFavorites';
 import {
   SALES_HERO_TRANSITION_NAME,
   getSeedProduct,
@@ -768,6 +778,9 @@ import { formatEditorialPrice, resolveSalesImageUrl } from '@/utils/sales-editor
 import { parseJsonObject } from '@/utils/json';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import BurstLikeButton from '@/components/ui/BurstLikeButton.vue';
+import InteractiveBadge from '@/components/ui/InteractiveBadge.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import ProductImageGallery from '@/design-system/composed/ProductImageGallery.vue';
 import SalesColorSwatch from '@/design-system/composed/sales/SalesColorSwatch.vue';
@@ -781,17 +794,51 @@ const router = useRouter();
 const salesContext = inject('salesContext', {});
 const activeSalesStoreId = salesContext?.activeSalesStoreId || ref(null);
 const { t } = useI18n();
-const { success: showSuccessToast, warning: showWarningToast } = useToast();
+const {
+  addToast,
+  success: showSuccessToast,
+  warning: showWarningToast,
+} = useToast();
 const { loadSalesProduct, error } = useSalesProducts();
 const { activeHeroProductId } = useSalesTransition();
 const { heroCollapsed: scrollHeroCollapsed } = useSalesScrollChrome({ heroThreshold: 240 });
 const {
   totalPreorderQty: bagTotalQty,
-  lastAddedPulse: bagPulse,
   addItem: addBagItem,
   getItemQty: getBagItemQty,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
+const {
+  bagCatching,
+  bagCatchPulse,
+  resolveDisplayBagQty,
+  launchFlyToBag,
+} = useSalesFlyToBag();
+const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
+const {
+  isFavorited,
+  isProductPending,
+  toggleFavorite,
+} = useSalesFavorites();
+
+const isCurrentProductFavorited = computed(() =>
+  Boolean(product.value?.id && isFavorited(product.value.id))
+);
+
+const handleDetailFavoriteClick = async () => {
+  if (!product.value?.id) return;
+  const res = await toggleFavorite(product.value);
+  if (!res.ok) {
+    if (res.error) addToast({ message: res.error, type: 'error' });
+    return;
+  }
+  addToast({
+    message: res.favorited
+      ? t('sales.favorites.addedToast', '已加入收藏')
+      : t('sales.favorites.removedToast', '已取消收藏'),
+    type: res.favorited ? 'success' : 'info',
+  });
+};
 
 const loading = ref(true);
 const hydratingVariants = ref(false);
@@ -1211,7 +1258,7 @@ const handleBack = () => {
   navigateBackFromProductDetail(router, productId.value, '/sales');
 };
 
-const handleAddToBag = () => {
+const handleAddToBag = (sourceEvent) => {
   if (!product.value || !selectedVariant.value) return;
   const spec = extractVariantSpecFields(
     selectedVariant.value._options,
@@ -1240,6 +1287,7 @@ const handleAddToBag = () => {
     showWarningToast(t('sales.bag.fullLimit', '预订袋最多可添加 50 项商品'));
     return;
   }
+  launchFlyToBag({ sourceEvent, imageUrl: activeImageUrl.value || null, qty });
   justAddedToBag.value = true;
   clearTimeout(addedFeedbackTimer);
   addedFeedbackTimer = setTimeout(() => {

@@ -93,6 +93,8 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
     // 列表加载专用 controller 与请求序号：防止旧请求被 abort 后在 finally 覆写新请求的 loading 状态
     let abortController = new AbortController();
     let activeLoadSeq = 0;
+    // 写操作触发 clearCache 后，下一次列表拉取必须绕过浏览器 HTTP 缓存直连服务端
+    let bypassBrowserCacheNext = false;
     // 变更类请求（create/update/delete/rawRequest）专用 controller：
     // 与列表加载彻底隔离，避免列表刷新中止在途变更（UI 回滚但服务端可能已成功）；
     // 仅在组件卸载时中止
@@ -182,6 +184,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
      * 清空当前资源的所有缓存
      */
     const clearCache = (): void => {
+        bypassBrowserCacheNext = true;
         const prefix = apiEndpoint;
         for (const key of resourceCache.keys()) {
             if (key.startsWith(prefix)) {
@@ -261,15 +264,22 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                 Object.entries(cleanParams).map(([k, v]) => [k, String(v)])
             );
 
+            const shouldBypassBrowserCache = forceRefresh || bypassBrowserCacheNext;
+            bypassBrowserCacheNext = false;
+
             const fetchFn = async (): Promise<ApiResponse> => {
                 if (requestSeq !== activeLoadSeq || currentController.signal.aborted) {
                     const abortErr = new Error('Request superseded');
                     abortErr.name = 'AbortError';
                     throw abortErr;
                 }
-                const res = await authFetch(`${apiEndpoint}?${query.toString()}`, {
+                const fetchOptions: RequestInit = {
                     signal: currentController.signal,
-                });
+                };
+                if (shouldBypassBrowserCache) {
+                    fetchOptions.cache = 'no-store';
+                }
+                const res = await authFetch(`${apiEndpoint}?${query.toString()}`, fetchOptions);
                 return res.json() as Promise<ApiResponse>;
             };
 

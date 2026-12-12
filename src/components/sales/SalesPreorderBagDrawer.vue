@@ -16,9 +16,10 @@
           </h3>
           <p class="mt-0.5 truncate text-xs text-(--text-secondary)">
             <template v-if="itemCount > 0">
-              <span :key="`bag-head-${itemCount}-${totalPreorderQty}`" class="sales-editorial-mono sales-num-pop inline-block">
-                {{ t('sales.bag.summary', { count: itemCount, total: totalPreorderQty }) }}
-              </span>
+              <RollingNumber
+                :value="t('sales.bag.summary', { count: itemCount, total: totalPreorderQty })"
+                class="sales-editorial-mono inline-block"
+              />
             </template>
             <template v-else>
               {{ t('sales.bag.emptySubtitle', '将需要预订的商品规格加入此处，统一创建预订单') }}
@@ -26,21 +27,16 @@
           </p>
         </div>
 
-        <AppButton
+        <SyncRingButton
           v-if="itemCount > 0"
           variant="ghost"
-          size="sm"
-          :loading="refreshingStock"
-          :loading-text="t('sales.bag.refreshStock', '刷新现货')"
+          size="md"
+          :syncing="refreshingStock"
+          :label="t('sales.bag.refreshStock', '刷新现货')"
           :aria-label="t('sales.bag.refreshStock', '刷新实时现货')"
-          class="sales-spring-press !min-h-11 !min-w-11 shrink-0 !rounded-full px-3 text-xs text-(--text-secondary)"
+          hide-label-on-mobile
           @click="handleRefreshStocks"
-        >
-          <template #icon-left>
-            <AppIcon name="arrow-path" class="size-4" />
-          </template>
-          <span class="hidden sm:inline">{{ t('sales.bag.refreshStock', '刷新现货') }}</span>
-        </AppButton>
+        />
       </div>
     </template>
 
@@ -307,19 +303,17 @@
     <template v-if="itemCount > 0" #footer>
       <div class="w-full space-y-2.5 pb-[env(safe-area-inset-bottom)]">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-(--text-secondary)">
-          <span
-            :key="`bag-foot-${itemCount}-${totalPreorderQty}`"
-            class="sales-editorial-mono sales-num-pop"
-          >
-            {{ t('sales.bag.footerBreakdown', { count: itemCount, total: totalPreorderQty }) }}
-          </span>
+          <RollingNumber
+            :value="t('sales.bag.footerBreakdown', { count: itemCount, total: totalPreorderQty })"
+            class="sales-editorial-mono"
+          />
           <span
             v-if="formattedSubtotal"
-            :key="`bag-subtotal-${formattedSubtotal}`"
-            class="sales-editorial-mono sales-num-pop font-semibold"
+            class="sales-editorial-mono font-semibold"
             style="color: var(--sales-gold-deep)"
           >
-            {{ t('sales.bag.estimatedSubtotal', '参考标价合计') }} {{ formattedSubtotal }}
+            {{ t('sales.bag.estimatedSubtotal', '参考标价合计') }}
+            <RollingNumber :value="formattedSubtotal" class="ml-0.5" />
           </span>
           <span
             v-else-if="inStockLineCount > 0 && outOfStockLineCount > 0"
@@ -353,16 +347,10 @@
             data-testid="bag-proceed-create"
             @click="handleProceedCreate"
           >
-            <span
-              :key="`bag-cta-${submittableTotalQty}`"
-              class="sales-editorial-mono sales-num-pop inline-block truncate"
-            >
-              {{
-                t('sales.bag.createUnifiedPreOrder', {
-                  total: submittableTotalQty,
-                })
-              }}
-            </span>
+            <RollingNumber
+              :value="t('sales.bag.createUnifiedPreOrder', { total: submittableTotalQty })"
+              class="sales-editorial-mono inline-block truncate"
+            />
           </AppButton>
         </div>
       </div>
@@ -393,6 +381,8 @@ import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
+import SyncRingButton from '@/components/ui/SyncRingButton.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import SalesQuantityStepper from '@/design-system/composed/sales/SalesQuantityStepper.vue';
 

@@ -1,19 +1,20 @@
 <template>
   <Teleport to="body">
     <div
-      class="pointer-events-none fixed top-4 right-4 z-[11000] flex flex-col gap-2"
+      class="pointer-events-none fixed top-4 right-4 z-[11000] flex flex-col items-end gap-2.5"
       aria-live="polite"
       aria-atomic="false"
     >
-      <transition-group name="toast-slide">
+      <transition-group name="kk-toast-stack">
         <div
-          v-for="toast in toasts"
+          v-for="(toast, index) in toasts"
           :key="toast.id"
-          class="pointer-events-auto flex w-full max-w-xs items-center rounded-xl border border-(--border-color) bg-(--bg-card)/95 p-3.5 shadow-lg backdrop-blur-sm"
+          class="kk-toast-item pointer-events-auto flex w-full max-w-xs items-center rounded-2xl border border-(--border-color) bg-(--bg-card)/95 px-3.5 py-3 shadow-lg backdrop-blur-md"
+          :style="{ '--toast-depth': Math.min(index, 3) }"
           :role="toast.type === 'error' ? 'alert' : 'status'"
         >
           <div
-            class="inline-flex size-8 flex-shrink-0 items-center justify-center rounded-lg"
+            class="kk-toast-badge inline-flex size-8 shrink-0 items-center justify-center rounded-full"
             :class="{
               'bg-(--color-success-bg) text-(--color-success-text)': toast.type === 'success',
               'bg-(--color-danger-bg) text-(--color-danger-text)': toast.type === 'error',
@@ -21,27 +22,23 @@
               'bg-(--color-info-bg) text-(--color-info-text)': toast.type === 'info',
             }"
           >
-            <!-- Success Icon -->
             <AppIcon v-if="toast.type === 'success'" name="check-circle-solid" class="size-5" />
-            <!-- Error Icon -->
             <AppIcon v-else-if="toast.type === 'error'" name="x-circle-solid" class="size-5" />
-            <!-- Warning Icon (Exclamation) -->
             <AppIcon
               v-else-if="toast.type === 'warning'"
               name="exclamation-triangle-solid"
               class="size-5"
             />
-            <!-- Info Icon -->
             <AppIcon v-else-if="toast.type === 'info'" name="information-circle" class="size-5" />
           </div>
-          <div class="ml-3 text-sm font-normal text-(--text-main)">{{ toast.message }}</div>
+          <div class="ml-3 text-sm leading-snug font-medium text-(--text-main)">{{ toast.message }}</div>
           <button
             type="button"
-            class="-m-1 ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-transparent text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main)"
+            class="-m-1 ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-transparent text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main)"
             @click="removeToast(toast.id)"
           >
             <span class="sr-only">{{ t('common.close') }}</span>
-            <AppIcon name="x-mark" class="size-5" />
+            <AppIcon name="x-mark" class="size-4" />
           </button>
         </div>
       </transition-group>
@@ -59,25 +56,55 @@ const { t } = useI18n();
 </script>
 
 <style scoped>
-.toast-slide-enter-active {
-  transition: all 300ms cubic-bezier(0.16, 1, 0.3, 1);
+.kk-toast-item {
+  transform-origin: top right;
+  transition:
+    transform 280ms var(--ease-spring-snappy, cubic-bezier(0.34, 1.48, 0.64, 1)),
+    box-shadow 220ms ease;
 }
 
-.toast-slide-leave-active {
-  transition: all 200ms ease-in;
+.kk-toast-item:hover {
+  transform: translateY(-1px) scale(1.01);
 }
 
-.toast-slide-enter-from {
+.kk-toast-badge {
+  animation: kk-heart-pop 420ms var(--ease-spring-bouncy, cubic-bezier(0.34, 1.6, 0.64, 1));
+}
+
+.kk-toast-stack-enter-active {
+  transition:
+    transform 380ms var(--ease-spring-snappy, cubic-bezier(0.34, 1.48, 0.64, 1)),
+    opacity 240ms ease;
+}
+
+.kk-toast-stack-leave-active {
+  transition:
+    transform 220ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 180ms ease;
+}
+
+.kk-toast-stack-enter-from {
   opacity: 0;
-  transform: translateX(100%) scale(0.95);
+  transform: translateY(-14px) translateX(24px) scale(0.92);
 }
 
-.toast-slide-leave-to {
+.kk-toast-stack-leave-to {
   opacity: 0;
-  transform: translateX(100%) scale(0.95);
+  transform: translateX(36px) scale(0.94);
 }
 
-.toast-slide-move {
-  transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1);
+.kk-toast-stack-move {
+  transition: transform 340ms var(--ease-spring-snappy, cubic-bezier(0.34, 1.48, 0.64, 1));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kk-toast-item,
+  .kk-toast-badge,
+  .kk-toast-stack-enter-active,
+  .kk-toast-stack-leave-active,
+  .kk-toast-stack-move {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 </style>

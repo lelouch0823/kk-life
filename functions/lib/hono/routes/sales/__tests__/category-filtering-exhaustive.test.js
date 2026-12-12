@@ -1020,6 +1020,36 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
       'unpriced-1',
     ]);
 
+    // 5. 默认综合推荐排序：瓷器类（餐桌器皿）最高，内部按 有库存 → 有图 → created_at DESC；香氛居中；杂志/文具类最低排最末
+    sqlite.exec(`
+      INSERT INTO categories (id, name, parent_id, sort_order, created_at) VALUES
+        ('cat_fragrance', '家居香氛', NULL, 30, 1),
+        ('cat_fr_candle', '香氛蜡烛', 'cat_fragrance', 310, 1),
+        ('cat_stationery', '文具出版', NULL, 50, 1),
+        ('cat_st_book', '艺术画册', 'cat_stationery', 540, 1);
+      INSERT INTO products (id, name, spu, category, brand, series, images, created_at, updated_at) VALUES
+        ('candle-newest', '圣日耳曼香氛蜡烛', 'CND-001', '香氛蜡烛', 'TRUDON', 'SIGNATURE', '["img-cnd"]', 888888, 888888),
+        ('stationery-newest', '巴黎手绘艺术杂志', 'MAG-001', '艺术画册', 'ASTIER DE VILLATTE', 'EDITION', '["img-mag"]', 999999, 999999);
+      INSERT INTO product_projection (product_id, min_price, total_stock, total_available, active_variant_count) VALUES
+        ('candle-newest', 780, 10, 10, 1),
+        ('stationery-newest', 320, 20, 20, 1);
+      INSERT INTO product_categories VALUES
+        ('candle-newest', 'cat_fr_candle'),
+        ('stationery-newest', 'cat_st_book');
+    `);
+    const recommendedDefaultRes = await (
+      await app.request('http://localhost/api/sales/products?stockState=all', {}, { DB })
+    ).json();
+    expect(recommendedDefaultRes.data.map((p) => p.id)).toEqual([
+      'claud-1', // 瓷器 100 · 有货有图 · created_at 4
+      'maze-2', // 瓷器 100 · 有货有图 · created_at 2
+      'maze-1', // 瓷器 100 · 有货有图 · created_at 1
+      'unpriced-1', // 瓷器 100 · 有货无图 · created_at 5
+      'maze-3', // 瓷器 100 · 无货有图 · created_at 3
+      'candle-newest', // 香氛 60 · 最新也排在瓷器后
+      'stationery-newest', // 杂志文具 10 · 权重最低排最末
+    ]);
+
     sqlite.close();
   });
 });

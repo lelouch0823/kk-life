@@ -1363,6 +1363,14 @@ export interface StoreInventoryTransferRow {
   cancelled_at: number | null;
 }
 
+export interface SalesFavoriteRow {
+  id: string;
+  salesperson_id: string;
+  product_id: string;
+  created_at: number;
+  updated_at: number;
+}
+
 // ==================== 通用工具类型 ====================
 
 /** Set 子句构建结果 */

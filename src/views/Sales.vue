@@ -4,18 +4,15 @@
     :data-sales-order-mode="salesOrderEntry"
   >
     <Transition name="sales-fade" mode="out-in">
-      <!-- 销售端首屏启封加载：象牙画册扉页翻叠，无白框割裂感 -->
+      <!-- 销售端首屏启封加载（未认证态统一由路由守卫与过期回调导向 /login） -->
       <div
-        v-if="loading"
+        v-if="loading || !isAuthenticated"
         key="sales-loading"
         data-testid="sales-loading-stage"
         class="flex min-h-dvh items-center justify-center bg-(--bg-page) px-4"
       >
         <AppLoadingStage variant="editorial" />
       </div>
-
-      <!-- 登录页面（全新 Editorial Ivory 账号密码登录，无 URL Token） -->
-      <OrderLogin v-else-if="!isAuthenticated" key="sales-login" :error="loginError" :on-submit="handleLogin" />
 
       <!-- 主应用 (已认证) -->
       <div v-else key="sales-app" class="relative">
@@ -73,7 +70,9 @@
               <AppButton
                 variant="ghost"
                 size="sm"
+                data-sales-bag-target="true"
                 class="sales-spring-press relative !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+                :class="{ 'kk-bag-catching': bagCatching }"
                 :aria-label="t('sales.bag.title', '预订袋')"
                 @click="openPreorderBag"
               >
@@ -81,14 +80,11 @@
                   <AppIcon name="shopping-bag" class="size-5" />
                 </template>
                 <template #default>
-                  <span
-                    v-if="bagTotalQty > 0"
-                    :key="`shell-bag-${bagPulse}`"
-                    class="sales-editorial-mono sales-num-pop absolute top-1 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
-                    style="background-color: var(--sales-gold-deep)"
-                  >
-                    {{ bagTotalQty > 99 ? '99+' : bagTotalQty }}
-                  </span>
+                  <InteractiveBadge
+                    :count="displayBagTotalQty"
+                    :pulse="bagCatchPulse"
+                    class="pointer-events-none absolute top-1 right-0.5"
+                  />
                 </template>
               </AppButton>
 
@@ -159,18 +155,21 @@
             :max-width="shellMaxWidth"
           >
             <router-view v-slot="{ Component }">
-              <keep-alive :include="['SalesCatalogView', 'SalesSearchView', 'SalesListView']">
+              <keep-alive :include="['SalesCatalogView', 'SalesSearchView', 'SalesFavoritesView', 'SalesListView']">
                 <component :is="Component" />
               </keep-alive>
             </router-view>
           </MobileSalesShell>
         </AppErrorBoundary>
 
-        <!-- 底部 4 项简体中文磨砂暖白导航栏（主入口页面展示，沉浸详情、建单页与空间详情隐藏让位） -->
+        <!-- 底部 5 项简体中文磨砂暖白导航栏（主入口页面展示，沉浸详情、建单页与空间详情隐藏让位） -->
         <SalesBottomNav v-if="showBottomNav" :items="bottomNavItems" />
 
         <!-- 全局预订袋抽屉（全站任意页一键查看与统一建单） -->
         <SalesPreorderBagDrawer />
+
+        <!-- 全局抛物线飞入预订袋动画叠加层 -->
+        <SalesFlyToBagOverlay />
 
         <!-- 账号与设备安全中心 -->
         <AccountSecurityModal v-model="showAccountSecurity" />
@@ -195,14 +194,17 @@ import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
-import OrderLogin from '@/components/order/OrderLogin.vue';
+import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
+import { useSalesFavorites } from '@/composables/sales/useSalesFavorites';
 import AccountSecurityModal from '@/components/AccountSecurityModal.vue';
 import SalesNotificationList from '@/components/order/SalesNotificationList.vue';
 import SalesPreorderBagDrawer from '@/components/sales/SalesPreorderBagDrawer.vue';
+import SalesFlyToBagOverlay from '@/components/sales/SalesFlyToBagOverlay.vue';
 import AppErrorBoundary from '@/components/common/AppErrorBoundary.vue';
 import AppLoadingStage from '@/components/ui/AppLoadingStage.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import InteractiveBadge from '@/components/ui/InteractiveBadge.vue';
 import MobileSalesShell from '@/design-system/patterns/MobileSalesShell.vue';
 import SalesBottomNav from '@/design-system/composed/sales/SalesBottomNav.vue';
 import { resolveSalesOrderEntry, isSalesOrderV2Enabled } from '@/config/feature-flags';
@@ -215,7 +217,6 @@ const {
   salesLoading: ordersLoading,
   salesOrders: orders,
   checkSalesAuth,
-  loginSales,
   logoutSales,
   logoutAllSales,
   loadSalesOrders,
@@ -232,6 +233,7 @@ const {
   currentUser: unifiedUser,
   mustChangePassword: unifiedMustChangePassword,
   checkAuth: checkUnifiedAuth,
+  clearSessionState: clearUnifiedSessionState,
   logout: unifiedLogout,
   logoutAll: unifiedLogoutAll,
 } = useAuth();
@@ -251,6 +253,17 @@ const {
   setSalespersonScope: setBagScope,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
+const {
+  bagCatching,
+  bagCatchPulse,
+  resolveDisplayBagQty,
+  flushFlights,
+} = useSalesFlyToBag();
+const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
+const {
+  totalCount: favoriteTotalCount,
+  setSalespersonScope: setFavoritesScope,
+} = useSalesFavorites();
 
 let stopSalesOrdersRefreshSubscription = null;
 let stopSessionExpiredSubscription = null;
@@ -259,6 +272,7 @@ let stopSessionExpiredSubscription = null;
 const normalizedPath = computed(() => route.path.replace(/\/+$/, '') || '/sales');
 const isCatalogPage = computed(() => normalizedPath.value === '/sales');
 const isSearchPage = computed(() => normalizedPath.value === '/sales/search');
+const isFavoritesPage = computed(() => normalizedPath.value === '/sales/favorites');
 const isProductDetailPage = computed(() => normalizedPath.value.startsWith('/sales/products/'));
 const isCreatePage = computed(() => normalizedPath.value === '/sales/create');
 const isOrdersListPage = computed(() => normalizedPath.value === '/sales/orders');
@@ -272,11 +286,12 @@ const isSpacesRoot = computed(() => normalizedPath.value === '/sales/spaces');
 const isSpaceDetailPage = computed(() => normalizedPath.value.startsWith('/sales/spaces/'));
 const isSpacesPage = computed(() => isSpacesRoot.value || isSpaceDetailPage.value);
 
-// 主选品、搜索、详情、建单、预订单列表均有专属 Editorial 页眉
+// 主选品、搜索、收藏、详情、建单、预订单列表均有专属 Editorial 页眉
 const showShellHeader = computed(
   () =>
     !isCatalogPage.value &&
     !isSearchPage.value &&
+    !isFavoritesPage.value &&
     !isProductDetailPage.value &&
     !isCreatePage.value &&
     !isOrdersListPage.value
@@ -288,6 +303,7 @@ const isEditorialMobilePage = computed(
   () =>
     isCatalogPage.value ||
     isSearchPage.value ||
+    isFavoritesPage.value ||
     isProductDetailPage.value ||
     isCreatePage.value ||
     isOrdersListPage.value
@@ -314,6 +330,7 @@ const shellBottomSpace = computed(() => {
 const pageTitle = computed(() => {
   if (isCatalogPage.value) return t('sales.nav.catalog', '选品');
   if (isSearchPage.value) return t('sales.nav.search', '筛选');
+  if (isFavoritesPage.value) return t('sales.favorites.title', '我的收藏');
   if (isProductDetailPage.value) return t('sales.detail.pageTitle', '商品详情');
   if (isOrdersListPage.value) return t('sales.orders.title', '我的预订单');
   if (isCreatePage.value) return t('sales.preorder.title', '创建销售预订单');
@@ -353,6 +370,14 @@ const bottomNavItems = computed(() => [
     icon: 'adjustments-horizontal',
     label: t('sales.nav.filter', '筛选'),
     active: isSearchPage.value,
+  },
+  {
+    key: 'favorites',
+    to: '/sales/favorites',
+    icon: 'heart',
+    label: t('sales.nav.favorites', '收藏'),
+    active: isFavoritesPage.value,
+    badge: favoriteTotalCount.value,
   },
   {
     key: 'orders',
@@ -417,10 +442,9 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
   },
 });
 
-// Auth State（纯 HttpOnly 双令牌有状态会话）
+// Auth State（纯 HttpOnly 双令牌有状态会话，登录入口统一收敛至 /login）
 const loading = ref(true);
 const isAuthenticated = ref(false);
-const loginError = ref('');
 const salesperson = ref(null);
 const prefillData = ref(null);
 const activeSalesStoreId = ref(null);
@@ -567,25 +591,38 @@ const handleShellBack = () => {
   navigateSalesWithMotion(router, '/sales', 'backward');
 };
 
-const resetToLoggedOutState = (message = '') => {
+const resetToLoggedOutState = () => {
   stopNotificationPolling();
+  flushFlights();
   setBagScope(null);
+  setFavoritesScope(null);
   showNotifications.value = false;
   isAuthenticated.value = false;
   salesperson.value = null;
-  loginError.value = message;
+};
+
+const redirectToUnifiedLogin = async ({ expired = false, preserveRedirect = true } = {}) => {
+  resetToLoggedOutState();
+  // 同步清理统一会话内存态，避免跳转 /login 时被 guest 守卫误判为已登录而反弹回 /sales 形成循环
+  clearUnifiedSessionState?.();
+  const query = {};
+  if (preserveRedirect && route.fullPath?.startsWith('/sales')) {
+    query.redirect = route.fullPath;
+  }
+  if (expired) {
+    query.reason = 'expired';
+  }
+  await router.replace(Object.keys(query).length > 0 ? { path: '/login', query } : '/login');
 };
 
 const handleLogout = async () => {
   await Promise.allSettled([logoutSales(), unifiedLogout()]);
-  resetToLoggedOutState('');
-  router.replace('/sales');
+  await redirectToUnifiedLogin({ expired: false, preserveRedirect: false });
 };
 
 const handleLogoutAll = async () => {
   await Promise.allSettled([logoutAllSales(), unifiedLogoutAll()]);
-  resetToLoggedOutState('');
-  router.replace('/sales');
+  await redirectToUnifiedLogin({ expired: false, preserveRedirect: false });
 };
 
 // Provide shared sales context to all child views
@@ -614,14 +651,16 @@ provide('salesContext', {
   bagTotalQty,
   bagPulse,
   openPreorderBag,
+  favoriteTotalCount,
   logout: handleLogout,
   logoutAll: handleLogoutAll,
   canAccessAdmin: computed(() => Boolean(salesperson.value?.canAccessAdmin || unifiedCanAccessAdmin.value)),
   openAccountSecurity: () => {
     showAccountSecurity.value = true;
   },
-  handleSessionRevoked: () =>
-    resetToLoggedOutState(t('sales.login.sessionExpired', '当前会话已失效，请重新登录')),
+  handleSessionRevoked: () => {
+    void redirectToUnifiedLogin({ expired: true });
+  },
   salesOrderMode: salesOrderEntry,
   salesOrderV2Enabled,
   salesOrderStateMachine,
@@ -649,6 +688,7 @@ const checkAuth = async () => {
     isAuthenticated.value = true;
     salesperson.value = data;
     setBagScope(data.id);
+    setFavoritesScope(data.id);
     if (!unifiedUser.value) {
       void checkUnifiedAuth().catch(() => {});
     }
@@ -656,57 +696,27 @@ const checkAuth = async () => {
     if (requestId !== authRequestId) return;
     activateSalesNotificationMode(data.id);
   } else {
-    isAuthenticated.value = false;
-    salesperson.value = null;
-    setBagScope(null);
-    stopNotificationPolling();
+    resetToLoggedOutState();
     if (unifiedMustChangePassword?.value) {
-      // 保持加载扉页直至懒加载 /change-password 路由切换完成，避免短暂闪现登录表单
+      // 保持加载扉页直至懒加载 /change-password 路由切换完成
       await router.replace('/change-password');
       if (requestId === authRequestId && router.currentRoute.value.path.startsWith('/sales')) {
         loading.value = false;
       }
       return;
     }
+    await redirectToUnifiedLogin({ expired: false });
+    return;
   }
   if (requestId === authRequestId) {
     loading.value = false;
   }
 };
 
-const handleLogin = async (credentials) => {
-  const requestId = ++authRequestId;
-  loginError.value = '';
-  const username = typeof credentials === 'object' ? credentials.username : '';
-  const password = typeof credentials === 'object' ? credentials.password : String(credentials || '');
-  const turnstileToken = typeof credentials === 'object' ? credentials.turnstileToken : undefined;
-  const result = await loginSales(username, password, turnstileToken);
-  if (requestId !== authRequestId) return false;
-  if (result.success) {
-    if (result.data?.mustChangePassword) {
-      await checkUnifiedAuth().catch(() => {});
-      await router.replace('/change-password');
-      return true;
-    }
-    isAuthenticated.value = true;
-    salesperson.value = result.data;
-    setBagScope(result.data?.id || null);
-    void checkUnifiedAuth().catch(() => {});
-    await salesOrderStateMachine.loadOrders();
-    if (requestId !== authRequestId) return true;
-    activateSalesNotificationMode(result.data?.id);
-    requestPermission();
-    return true;
-  } else {
-    loginError.value = result.message;
-    return false;
-  }
-};
-
 onMounted(async () => {
   stopSessionExpiredSubscription = onSalesSessionExpired(() => {
     if (isAuthenticated.value) {
-      resetToLoggedOutState(t('sales.login.sessionExpired', '会话已过期或已在其他设备下线，请重新登录'));
+      void redirectToUnifiedLogin({ expired: true });
     }
   });
 

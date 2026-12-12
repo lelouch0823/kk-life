@@ -1,6 +1,7 @@
 <template>
   <div
-    class="inline-flex shrink-0 items-center rounded-lg border border-(--border-color) bg-(--bg-card)"
+    class="kk-qty-stepper inline-flex shrink-0 items-center rounded-lg border border-(--border-color) bg-(--bg-card)"
+    :class="{ 'is-nudged-up': nudgeDir === 'up', 'is-nudged-down': nudgeDir === 'down' }"
     role="group"
     :aria-label="resolvedAriaLabel"
   >
@@ -18,13 +19,7 @@
       aria-live="polite"
       aria-atomic="true"
     >
-      <span
-        :key="changeSeq"
-        class="sales-editorial-mono"
-        :class="{ 'sales-num-pop': changeSeq > 0 }"
-      >
-        {{ modelValue }}
-      </span>
+      <RollingNumber :value="modelValue" class="sales-editorial-mono" />
     </span>
     <button
       type="button"
@@ -39,9 +34,10 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import RollingNumber from '@/components/ui/RollingNumber.vue';
 
 const props = defineProps({
   modelValue: { type: Number, default: 1 },
@@ -56,16 +52,25 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue']);
 const { t } = useI18n();
 
-const changeSeq = ref(0);
+const nudgeDir = ref('');
+let nudgeTimer = null;
 
 watch(
   () => props.modelValue,
   (next, prev) => {
     if (prev !== undefined && next !== prev) {
-      changeSeq.value += 1;
+      nudgeDir.value = next > prev ? 'up' : 'down';
+      clearTimeout(nudgeTimer);
+      nudgeTimer = setTimeout(() => {
+        nudgeDir.value = '';
+      }, 220);
     }
   }
 );
+
+onBeforeUnmount(() => {
+  clearTimeout(nudgeTimer);
+});
 
 const resolvedAriaLabel = computed(
   () => props.ariaLabel || t('sales.quantity.label', '数量')
@@ -83,3 +88,24 @@ const update = (next) => {
   emit('update:modelValue', clamped);
 };
 </script>
+
+<style scoped>
+.kk-qty-stepper {
+  transition: transform 220ms var(--ease-spring-snappy, cubic-bezier(0.34, 1.48, 0.64, 1));
+}
+
+.kk-qty-stepper.is-nudged-up {
+  transform: translateX(1.5px);
+}
+
+.kk-qty-stepper.is-nudged-down {
+  transform: translateX(-1.5px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kk-qty-stepper {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+</style>

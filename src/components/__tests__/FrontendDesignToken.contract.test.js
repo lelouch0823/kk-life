@@ -117,7 +117,7 @@ describe('frontend design token contracts', () => {
         forbidden: ['hover:bg-black/5', 'dark:hover:bg-white/10'],
       },
       {
-        file: 'src/components/order/OrderLogin.vue',
+        file: 'src/views/Login.vue',
         forbidden: ['hover:bg-black/5'],
       },
       {

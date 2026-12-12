@@ -109,20 +109,13 @@
         </Transition>
       </div>
 
-      <!-- 主题切换按钮 -->
-      <AppButton
-        variant="white"
-        size="sm"
+      <!-- 日月形变主题切换开关 -->
+      <ThemeSwitch
+        :is-dark="isDark"
         :aria-label="isDark ? t('header.lightMode') : t('header.darkMode')"
-        class="!h-9 !w-9 !gap-0 !px-0 [&_span]:hidden"
         :title="isDark ? t('header.lightMode') : t('header.darkMode')"
-        @click="toggleTheme"
-      >
-        <template #icon-left>
-          <AppIcon v-if="isDark" name="sun" class="text-secondary size-5" />
-          <AppIcon v-else name="moon" class="text-secondary size-5" />
-        </template>
-      </AppButton>
+        @toggle="toggleTheme"
+      />
 
       <!-- 语言切换按钮（中/英） -->
       <AppButton
@@ -217,6 +210,7 @@ import { useToast } from '@/composables/useToast';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
+import ThemeSwitch from '@/components/ui/ThemeSwitch.vue';
 
 defineEmits(['openSidebar']);
 

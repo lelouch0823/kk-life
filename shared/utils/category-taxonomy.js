@@ -190,6 +190,90 @@ export const SELLABLE_CATEGORY_TREE = Object.freeze(
   AUTHORITATIVE_CATEGORY_TREE.filter((group) => group.sellable)
 );
 
+/**
+ * 销售端「综合推荐」默认排序的一级大类权重（数值越大越靠前）：
+ * - 瓷器类（餐桌器皿）权重最大
+ * - 杂志文具类（文具出版）权重最小（低于其余所有在售与未归类商品）
+ */
+export const SALES_RECOMMENDED_MAJOR_WEIGHTS = Object.freeze({
+  cat_tableware: 100,
+  cat_homedecor: 80,
+  cat_fragrance: 60,
+  cat_perfume_care: 50,
+  cat_accessories: 40,
+  cat_stationery: 10,
+});
+
+export const SALES_RECOMMENDED_DEFAULT_WEIGHT = 30;
+
+const MAJOR_ID_BY_CATEGORY_TOKEN = (() => {
+  const map = new Map();
+  for (const group of AUTHORITATIVE_CATEGORY_TREE) {
+    map.set(group.id, group.id);
+    map.set(group.name, group.id);
+    for (const child of group.children || []) {
+      map.set(child.id, group.id);
+      map.set(child.name, group.id);
+    }
+  }
+  for (const [aliasName, targets] of Object.entries(LEGACY_CATEGORY_ALIASES)) {
+    for (const target of targets || []) {
+      const resolvedMajor = map.get(target);
+      if (resolvedMajor) {
+        map.set(aliasName, resolvedMajor);
+        break;
+      }
+    }
+  }
+  return map;
+})();
+
+/**
+ * 按权重降序组织的销售端综合推荐分类桶（每桶含对应一级大类、所有原子子类及历史旧别名），
+ * 供后端 SQL 参数化 json_each(?) 直接消费，零硬编码重复维护。
+ */
+export const SALES_RECOMMENDED_CATEGORY_TIERS = Object.freeze(
+  Object.entries(SALES_RECOMMENDED_MAJOR_WEIGHTS)
+    .sort(([, weightA], [, weightB]) => weightB - weightA)
+    .map(([majorId, weight]) => {
+      const tokens = [];
+      for (const [token, mappedMajorId] of MAJOR_ID_BY_CATEGORY_TOKEN.entries()) {
+        if (mappedMajorId === majorId) {
+          tokens.push(token);
+        }
+      }
+      return Object.freeze({
+        majorId,
+        weight,
+        tokens: Object.freeze(tokens),
+      });
+    })
+);
+
+/**
+ * 计算单个分类名或分类 ID 在销售端「综合推荐」排序中的权重（瓷器最大 100，杂志文具最小 10）。
+ *
+ * @param {string|null|undefined} categoryOrId
+ * @returns {number}
+ */
+export function getSalesRecommendedCategoryWeight(categoryOrId) {
+  const normalized = String(categoryOrId ?? '').trim();
+  if (!normalized) return SALES_RECOMMENDED_DEFAULT_WEIGHT;
+
+  const majorId = MAJOR_ID_BY_CATEGORY_TOKEN.get(normalized);
+  if (majorId && Object.prototype.hasOwnProperty.call(SALES_RECOMMENDED_MAJOR_WEIGHTS, majorId)) {
+    return SALES_RECOMMENDED_MAJOR_WEIGHTS[majorId];
+  }
+
+  if (normalized.includes('瓷')) {
+    return SALES_RECOMMENDED_MAJOR_WEIGHTS.cat_tableware;
+  }
+  if (/杂志|文具|书刊|画册/.test(normalized)) {
+    return SALES_RECOMMENDED_MAJOR_WEIGHTS.cat_stationery;
+  }
+  return SALES_RECOMMENDED_DEFAULT_WEIGHT;
+}
+
 const NON_SELLABLE_GROUPS = AUTHORITATIVE_CATEGORY_TREE.filter((group) => !group.sellable);
 
 export const NON_SELLABLE_CATEGORY_IDS = Object.freeze([

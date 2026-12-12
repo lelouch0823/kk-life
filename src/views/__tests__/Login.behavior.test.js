@@ -305,4 +305,53 @@ describe('Login view behavior', () => {
     wrapper.unmount();
     expect(turnstile.remove).toHaveBeenCalledWith('widget-immediate-1');
   });
+
+  it('exposes accessible alert error region, shows session expired notice, and unlocks submit on Turnstile error', async () => {
+    mocks.currentRoute.value = { query: { redirect: '/sales/orders', reason: 'expired' } };
+    let capturedOptions = null;
+    window.turnstile = {
+      render: vi.fn((_el, options) => {
+        capturedOptions = options;
+        return 'widget-err-1';
+      }),
+      reset: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, data: { enabled: true, siteKey: 'site-key-err' } }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ success: false, error: 'Invalid credentials' }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrapper = createWrapper();
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="login-session-notice"]').exists()).toBe(true);
+    expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeDefined();
+
+    capturedOptions['error-callback']('300010');
+    await flushPromises();
+    expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeUndefined();
+
+    const inputs = wrapper.findAll('input');
+    await inputs[0].setValue('sales1');
+    await inputs[1].setValue('wrong');
+    await wrapper.find('form').trigger('submit.prevent');
+    await flushPromises();
+
+    const alert = wrapper.find('[data-testid="login-error"]');
+    expect(alert.exists()).toBe(true);
+    expect(alert.attributes('role')).toBe('alert');
+    expect(alert.attributes('aria-live')).toBe('assertive');
+
+    wrapper.unmount();
+  });
 });

@@ -116,11 +116,6 @@ const mountSales = () =>
   mount(Sales, {
     global: {
       stubs: {
-        OrderLogin: {
-          props: ['error', 'onSubmit'],
-          template:
-            '<div data-testid="order-login"><span data-testid="login-error">{{ error }}</span><button data-testid="trigger-login" @click="onSubmit({ username: \'Bob\', password: \'secret\' })">login</button></div>',
-        },
         SalesNotificationList: true,
         SalesBottomNav: true,
         AppErrorBoundary: { template: '<div><slot /></div>' },
@@ -144,50 +139,37 @@ describe('Sales notification mode & stateful session lifecycle', () => {
     mocks.checkSalesAuth.mockResolvedValue({ id: 'sp-1', name: 'Alice' });
   });
 
-  it('activates notifications for authenticated salesperson and falls back to login on session expiration', async () => {
+  it('activates notifications for authenticated salesperson and redirects to unified /login on session expiration', async () => {
     const wrapper = mountSales();
     await flushPromises();
 
     expect(mocks.setSalesMode).toHaveBeenCalledWith('sp-1');
     expect(mocks.startNotificationPolling).toHaveBeenCalledTimes(1);
-    expect(wrapper.find('[data-testid="order-login"]').exists()).toBe(false);
 
     // 模拟单飞 refresh 失败触发全局会话过期事件
     mocks.sessionExpiredHandler?.();
     await flushPromises();
 
     expect(mocks.stopNotificationPolling).toHaveBeenCalled();
-    expect(wrapper.find('[data-testid="order-login"]').exists()).toBe(true);
-    expect(wrapper.get('[data-testid="login-error"]').text()).toBeTruthy();
+    expect(mocks.routerReplace).toHaveBeenCalledWith({
+      path: '/login',
+      query: { redirect: '/sales/stats', reason: 'expired' },
+    });
 
     wrapper.unmount();
   });
 
-  it('does not let stale checkAuth overwrite a newer interactive login result', async () => {
-    let resolveInitialAuth;
-    mocks.checkSalesAuth.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveInitialAuth = resolve;
-        })
-    );
-    mocks.loginSales.mockResolvedValueOnce({
-      success: true,
-      data: { id: 'sp-b', name: 'Bob' },
-    });
+  it('redirects to unified /login when initial checkSalesAuth returns null', async () => {
+    mocks.checkSalesAuth.mockResolvedValueOnce(null);
 
     const wrapper = mountSales();
     await flushPromises();
 
-    // 仍在等待 checkAuth 时通过登录态推进（直接模拟晚返回的旧响应）
-    resolveInitialAuth(null);
-    await flushPromises();
-
-    await wrapper.get('[data-testid="trigger-login"]').trigger('click');
-    await flushPromises();
-
-    expect(mocks.setSalesMode).toHaveBeenLastCalledWith('sp-b');
-    expect(wrapper.find('[data-testid="order-login"]').exists()).toBe(false);
+    expect(mocks.stopNotificationPolling).toHaveBeenCalled();
+    expect(mocks.routerReplace).toHaveBeenCalledWith({
+      path: '/login',
+      query: { redirect: '/sales/stats' },
+    });
 
     wrapper.unmount();
   });

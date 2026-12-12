@@ -126,6 +126,9 @@ export const API = {
   SALES_PRODUCT_VISUAL_SEARCH: '/api/sales/products/visual-search',
   SALES_PRODUCT_VISUAL_SEARCH_STATUS: '/api/sales/products/visual-search/status',
   SALES_PRODUCT_DETAIL: (id: string | number) => `/api/sales/products/${id}`,
+  SALES_FAVORITES: '/api/sales/favorites',
+  SALES_FAVORITES_SUMMARY: '/api/sales/favorites/summary',
+  SALES_FAVORITE_BY_PRODUCT: (productId: string | number) => `/api/sales/favorites/${productId}`,
 
   // 管理端订单 API
   MANAGE_ORDERS: `/api/manage/orders`,

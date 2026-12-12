@@ -74,7 +74,7 @@ function shouldPollImmediately(eventType) {
     return (
       definition.consumers.includes('notification') ||
       definition.consumers.includes('webhook') ||
-      (definition.consumers.length === 1 && definition.consumers[0] === 'cache')
+      definition.consumers.includes('cache')
     );
   } catch {
     return false;

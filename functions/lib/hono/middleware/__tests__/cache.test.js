@@ -146,4 +146,34 @@ describe('cache middleware helpers', () => {
 
     expect(waitUntil).toHaveBeenCalledTimes(1);
   });
+
+  it('prevents browser private caching on API responses while keeping edge cache TTL', async () => {
+    const app = new Hono();
+    const waitUntil = vi.fn();
+    let storedEdgeResponse = null;
+    globalThis.caches.default.put = vi.fn(async (_key, res) => {
+      storedEdgeResponse = res;
+    });
+    app.get('/products', withCache(60), (c) => c.json({ success: true, items: ['a'] }));
+
+    const missRes = await app.request(
+      'https://example.com/products',
+      undefined,
+      {},
+      { waitUntil, passThroughOnException: vi.fn() }
+    );
+
+    expect(missRes.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
+    expect(storedEdgeResponse?.headers.get('Cache-Control')).toBe('private, max-age=60');
+
+    globalThis.caches.default.match = vi.fn(async () => storedEdgeResponse.clone());
+    const hitRes = await app.request(
+      'https://example.com/products',
+      undefined,
+      {},
+      { waitUntil, passThroughOnException: vi.fn() }
+    );
+    expect(hitRes.headers.get('X-Cache')).toBe('HIT');
+    expect(hitRes.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
+  });
 });

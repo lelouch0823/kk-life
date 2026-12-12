@@ -973,6 +973,17 @@ CREATE TABLE IF NOT EXISTS store_inventory_balances (
     FOREIGN KEY (variant_id) REFERENCES product_variants(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS sales_favorites (
+    id TEXT PRIMARY KEY,
+    salesperson_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (salesperson_id) REFERENCES salespersons(id) ON DELETE CASCADE,
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+    UNIQUE(salesperson_id, product_id)
+);
+
 CREATE TABLE IF NOT EXISTS store_inventory_transfers (
     id TEXT PRIMARY KEY,
     transfer_no TEXT NOT NULL UNIQUE,
@@ -1726,6 +1737,9 @@ CREATE INDEX IF NOT EXISTS idx_webhook_logs_delivery_key ON webhook_logs(deliver
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_event_id ON webhook_logs(event_id);
 
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_webhook ON webhook_logs(webhook_id);
+
+CREATE INDEX IF NOT EXISTS idx_sales_favorites_salesperson_created ON sales_favorites(salesperson_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sales_favorites_product ON sales_favorites(product_id);
 
 CREATE INDEX IF NOT EXISTS idx_store_inv_variant_onhand ON store_inventory_balances(variant_id, on_hand DESC);
 CREATE INDEX IF NOT EXISTS idx_store_inv_store_updated ON store_inventory_balances(store_id, updated_at DESC);

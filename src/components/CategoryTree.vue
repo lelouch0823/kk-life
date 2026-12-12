@@ -1,37 +1,57 @@
 <template>
   <div class="category-tree">
-    <!-- 头部：标题 + 添加按钮 -->
-    <div class="mb-3 flex items-center justify-between">
-      <h3 class="text-sm font-semibold text-(--text-main)">
+    <!-- 头部：标题 + 添加/收起按钮 -->
+    <div class="mb-2.5 flex items-center justify-between gap-1 px-1">
+      <h3 class="truncate text-sm font-semibold text-(--text-main)">
         {{ t('product.categoryTree.title') }}
       </h3>
-      <AppButton
-        variant="ghost"
-        size="sm"
-        :title="t('product.categoryTree.add')"
-        @click="$emit('add')"
-      >
-        <AppIcon name="plus" class="size-4" />
-      </AppButton>
+      <div class="flex shrink-0 items-center gap-0.5">
+        <AppButton
+          variant="ghost"
+          size="sm"
+          class="!h-7 !w-7 !p-0"
+          :title="t('product.categoryTree.add')"
+          :aria-label="t('product.categoryTree.add')"
+          @click="$emit('add')"
+        >
+          <AppIcon name="plus" class="size-4" />
+        </AppButton>
+        <AppButton
+          v-if="collapsible"
+          variant="ghost"
+          size="sm"
+          class="!h-7 !w-7 !p-0 hidden text-(--text-muted) lg:inline-flex"
+          :title="t('product.categoryTree.collapsePanel')"
+          :aria-label="t('product.categoryTree.collapsePanel')"
+          data-testid="category-sidebar-collapse"
+          @click="$emit('collapse')"
+        >
+          <AppIcon name="chevron-double-left" class="size-4" />
+        </AppButton>
+      </div>
     </div>
 
     <!-- 全部商品选项 -->
     <AppButton
       variant="ghost"
       block
-      class="mb-1 justify-start"
+      size="sm"
+      class="mb-1 !justify-between !px-2 !py-1.5"
       :class="
-        selectedId === null ? 'bg-(--color-primary-50) text-(--color-primary-700) font-medium' : ''
+        selectedId === null ? 'bg-(--color-primary-50) font-medium text-(--color-primary-700)' : ''
       "
-      :text="t('product.categoryTree.all')"
       @click="$emit('select', null)"
     >
-      <template #icon-left>
+      <span class="flex min-w-0 items-center gap-2">
         <AppIcon name="squares-2x2" class="size-4 shrink-0" />
-      </template>
-      <template v-if="totalProductCount > 0" #icon-right>
-        <span class="text-xs text-(--text-muted)">{{ totalProductCount }}</span>
-      </template>
+        <span class="truncate">{{ t('product.categoryTree.all') }}</span>
+      </span>
+      <span
+        v-if="totalProductCount > 0"
+        class="shrink-0 rounded-full bg-(--bg-muted) px-1.5 py-0.5 text-xs tabular-nums text-(--text-muted)"
+      >
+        {{ totalProductCount }}
+      </span>
     </AppButton>
 
     <!-- 树节点列表（role=tree 使 treeitem 的 ARIA 层级有效） -->
@@ -68,7 +88,8 @@ defineProps({
   nodes: { type: Array, required: true },
   selectedId: { type: String, default: null },
   totalProductCount: { type: Number, default: 0 },
+  collapsible: { type: Boolean, default: false },
 });
 
-defineEmits(['select', 'edit', 'add-child', 'delete', 'add']);
+defineEmits(['select', 'edit', 'add-child', 'delete', 'add', 'collapse']);
 </script>

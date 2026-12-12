@@ -5,7 +5,10 @@ const mocks = vi.hoisted(() => ({
   batchImport: vi.fn(),
   scheduleAuditEvent: vi.fn(),
   scheduleProductCacheInvalidation: vi.fn(async () => []),
+  scheduleCategoryCacheInvalidation: vi.fn(async () => undefined),
   refreshProductProjectionByVariantIds: vi.fn(async () => undefined),
+  refreshProductProjectionByProductIds: vi.fn(async () => undefined),
+  categoryFindById: vi.fn(),
   commandReserve: vi.fn(),
   commandBuildDeleteStatement: vi.fn(),
   commandDeleteRun: vi.fn(async () => ({ meta: { changes: 1 } })),
@@ -25,6 +28,13 @@ vi.mock('../../../../../../services/ProductCatalogService.js', () => ({
 vi.mock('../../../../../../services/ProductProjectionRefreshService.js', () => ({
   ProductProjectionRefreshService: vi.fn(() => ({
     refreshByVariantIds: mocks.refreshProductProjectionByVariantIds,
+    refreshByProductIds: mocks.refreshProductProjectionByProductIds,
+  })),
+}));
+
+vi.mock('../../../../../../repositories/CategoryRepository.js', () => ({
+  CategoryRepository: vi.fn(() => ({
+    findById: mocks.categoryFindById,
   })),
 }));
 
@@ -38,6 +48,7 @@ vi.mock('../../../../_shared/audit-helpers.js', async () => {
 
 vi.mock('../cache-helpers.js', () => ({
   scheduleProductCacheInvalidation: mocks.scheduleProductCacheInvalidation,
+  scheduleCategoryCacheInvalidation: mocks.scheduleCategoryCacheInvalidation,
 }));
 
 vi.mock('../../../../../../repositories/CommandIdempotencyRepository.js', () => ({
@@ -522,5 +533,133 @@ describe('manage products batch route', () => {
     expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 100, 5]);
     expect(selectBindLengths).toEqual([90, 90, 25]);
     expect(Math.max(...selectBindLengths)).toBeLessThanOrEqual(90);
+  });
+
+  it('batch updates product status with D1-safe chunks, projection refresh, and audit log', async () => {
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          sql,
+          params: [],
+          bind: vi.fn((...params) => {
+            stmt.params = params;
+            return stmt;
+          }),
+          all: vi.fn(async () => ({
+            results: stmt.params.map((id) => ({ id })),
+          })),
+        };
+        return stmt;
+      }),
+      batch: vi.fn(async (statements = []) => statements.map(() => ({ success: true }))),
+    };
+    const app = createApp();
+    const productIds = Array.from({ length: 55 }, (_, i) => `prod-${i + 1}`);
+
+    const res = await app.request(
+      'http://localhost/api/manage/products/batch/product-status',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productIds, status: 'archived' }),
+      },
+      { DB: db }
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.data.count).toBe(55);
+    // 55 个商品：50 * 2 = 100 语句 + 5 * 2 = 10 语句，确保单批 <= 100
+    expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 10]);
+    expect(mocks.refreshProductProjectionByProductIds).toHaveBeenCalledWith(
+      productIds,
+      null,
+      { strict: true }
+    );
+    expect(mocks.scheduleProductCacheInvalidation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        eventType: 'product_batch_archived',
+        productIds,
+      }),
+      expect.anything()
+    );
+    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: 'product.batch_status',
+        result: 'success',
+        metadata: expect.objectContaining({ count: 55, status: 'archived' }),
+      })
+    );
+  });
+
+  it('batch updates product category and invalidates product & category caches', async () => {
+    mocks.categoryFindById.mockResolvedValueOnce({ id: 'cat-1', name: '家居陈设' });
+    const executedSqls = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          sql,
+          params: [],
+          bind: vi.fn((...params) => {
+            stmt.params = params;
+            return stmt;
+          }),
+          all: vi.fn(async () => ({
+            results: [{ id: 'p-1' }, { id: 'p-2' }],
+          })),
+        };
+        return stmt;
+      }),
+      batch: vi.fn(async (statements = []) => {
+        for (const s of statements) executedSqls.push(s.sql);
+        return statements.map(() => ({ success: true }));
+      }),
+    };
+    const app = createApp();
+
+    const res = await app.request(
+      'http://localhost/api/manage/products/batch/category',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productIds: ['p-1', 'p-2'], categoryId: 'cat-1' }),
+      },
+      { DB: db }
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.data).toEqual({ count: 2, categoryId: 'cat-1', categoryName: '家居陈设' });
+    expect(executedSqls.filter((s) => s.includes('UPDATE products SET category'))).toHaveLength(2);
+    expect(executedSqls.filter((s) => s.includes('INSERT OR IGNORE INTO product_categories'))).toHaveLength(2);
+    expect(mocks.scheduleCategoryCacheInvalidation).toHaveBeenCalledTimes(1);
+    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: 'product.batch_category',
+        result: 'success',
+      })
+    );
+  });
+
+  it('returns 404 when target category does not exist on batch category update', async () => {
+    mocks.categoryFindById.mockResolvedValueOnce(null);
+    const app = createApp();
+
+    const res = await app.request(
+      'http://localhost/api/manage/products/batch/category',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productIds: ['p-1'], categoryId: 'missing-cat' }),
+      },
+      { DB: {} }
+    );
+
+    expect(res.status).toBe(404);
   });
 });

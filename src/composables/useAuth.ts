@@ -559,6 +559,7 @@ export function useAuth() {
     checkAuth,
     refreshSession,
     hydrateAuthFromLogin,
+    clearSessionState,
     authFetch,
     authFetchJson,
     changePassword,

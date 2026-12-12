@@ -20,22 +20,14 @@
         </div>
 
         <div class="flex shrink-0 flex-wrap items-center gap-2">
-          <AppButton
+          <SyncRingButton
             variant="ghost"
-            size="sm"
+            size="md"
+            :syncing="sessionsLoading"
+            :disabled="busyGlobal"
             :aria-label="t('sales.sessions.refresh', '刷新设备列表')"
-            :disabled="sessionsLoading || busyGlobal"
-            class="sales-spring-press min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-secondary)"
             @click="loadSessions"
-          >
-            <template #icon-left>
-              <AppIcon
-                name="arrow-path"
-                class="size-4"
-                :class="{ 'animate-spin': sessionsLoading }"
-              />
-            </template>
-          </AppButton>
+          />
           <AppButton
             v-if="salesContext?.openAccountSecurity"
             variant="surface"
@@ -184,6 +176,7 @@ import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import SyncRingButton from '@/components/ui/SyncRingButton.vue';
 
 const { t } = useI18n();
 const { addToast } = useToast();

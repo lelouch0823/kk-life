@@ -322,4 +322,48 @@ describe('ProductExportModal filter forwarding', () => {
     expect(wrapper.vm.readyToDownload).toBe(false);
     expect(wrapper.vm.generatedBlob).toBe(null);
   });
+
+  it('exports only selected product ids when scope is selected without querying full list', async () => {
+    mocks.loadProduct.mockImplementation(async (id) => ({
+      id,
+      name: `Selected ${id}`,
+      variants: [{ id: `v-${id}`, sku: `SKU-${id}`, status: 'active', available_quantity: 3 }],
+    }));
+
+    const wrapper = mount(ProductExportModal, {
+      props: {
+        modelValue: false,
+        filters: {},
+        selectedIds: ['p-sel-1', 'p-sel-2'],
+        defaultScope: 'selected',
+      },
+      global: {
+        stubs: {
+          Modal: {
+            props: ['modelValue', 'title', 'size'],
+            template: '<div><slot /><slot name="footer" /></div>',
+          },
+          AppIcon: true,
+        },
+      },
+    });
+
+    await wrapper.setProps({ modelValue: true });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.form.scope).toBe('selected');
+
+    wrapper.vm.form.format = 'csv';
+    await wrapper.find('[data-testid="export-generate"]').trigger('click');
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+
+    expect(mocks.listProductsForExport).not.toHaveBeenCalled();
+    expect(mocks.loadProduct).toHaveBeenCalledWith('p-sel-1');
+    expect(mocks.loadProduct).toHaveBeenCalledWith('p-sel-2');
+    expect(wrapper.vm.readyToDownload).toBe(true);
+    vi.useRealTimers();
+    const csv = await readBlobText(wrapper.vm.generatedBlob);
+    expect(csv).toContain('SKU-p-sel-1');
+    expect(csv).toContain('SKU-p-sel-2');
+  });
 });
