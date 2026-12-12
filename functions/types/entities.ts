@@ -1334,6 +1334,35 @@ export interface ErpSyncLogRow {
   completed_at: number | null;
 }
 
+export interface StoreInventoryBalanceRow {
+  store_id: string;
+  variant_id: string;
+  on_hand: number;
+  updated_at: number;
+}
+
+export interface StoreInventoryTransferRow {
+  id: string;
+  transfer_no: string;
+  from_store_id: string;
+  to_store_id: string;
+  variant_id: string;
+  quantity: number;
+  status: 'requested' | 'approved' | 'in_transit' | 'received' | 'cancelled';
+  note: string | null;
+  requested_by: string | null;
+  approved_by: string | null;
+  dispatched_by: string | null;
+  received_by: string | null;
+  cancelled_by: string | null;
+  cancel_reason: string | null;
+  created_at: number;
+  updated_at: number;
+  dispatched_at: number | null;
+  received_at: number | null;
+  cancelled_at: number | null;
+}
+
 // ==================== 通用工具类型 ====================
 
 /** Set 子句构建结果 */
