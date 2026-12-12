@@ -1,5 +1,5 @@
 export async function onRequest(context) {
-  // Rewrite request to serve space.html for any /space/* path
+  // Rewrite /space/* requests to SPA root index.html
   const url = new URL(context.request.url);
-  return context.env.ASSETS.fetch(new URL('/space.html', url));
+  return context.env.ASSETS.fetch(new URL('/index.html', url));
 }

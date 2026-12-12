@@ -9,48 +9,23 @@ const __dirname = dirname(__filename);
 
 import { VitePWA } from 'vite-plugin-pwa';
 
+export const pwaSelfDestroying = true;
+export const pwaInjectRegister = false;
 export const pwaNavigateFallbackDenylist = [/^\/api\//, /^\/file\//];
 
-export const pwaRuntimeCaching = [
-  {
-    urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-    handler: 'CacheFirst',
-    options: {
-      cacheName: 'google-fonts-cache',
-      expiration: {
-        maxEntries: 10,
-        maxAgeSeconds: 60 * 60 * 24 * 365
-      },
-      cacheableResponse: {
-        statuses: [0, 200]
-      }
-    }
-  },
-  {
-    urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-    handler: 'CacheFirst',
-    options: {
-      cacheName: 'gstatic-fonts-cache',
-      expiration: {
-        maxEntries: 10,
-        maxAgeSeconds: 60 * 60 * 24 * 365
-      },
-      cacheableResponse: {
-        statuses: [0, 200]
-      }
-    }
-  }
-  // 注意：/file/ 路由需要管理员 cookie / 销售 JWT / 分享 token 鉴权，
-  // 禁止添加任何运行时缓存规则——缓存会让登出/换账号后仍可读到旧内容，
-  // 且权限回收或文件删除后 SWR 会先回 stale 响应。
-];
+// 禁用 PWA 运行时缓存：线上强依赖实时 D1/R2/API，且 /api 与 /file 均含鉴权数据
+export const pwaRuntimeCaching = [];
 
 export default defineConfig({
   plugins: [
     vue(),
     tailwindcss(),
     VitePWA({
-      registerType: 'prompt',
+      // 方案 A：生成自毁版 /sw.js（skipWaiting -> unregister -> 清理历史 Workbox 缓存）
+      // 以自动解救已注册旧 SW 的存量浏览器；同时关闭 registerSW 注入，新访客不再注册 SW。
+      // manifest.webmanifest 仍正常输出，桌面安装与图标不受影响。
+      selfDestroying: pwaSelfDestroying,
+      injectRegister: pwaInjectRegister,
       includeAssets: ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
       manifest: {
         name: 'B1OCK Index',
@@ -83,16 +58,6 @@ export default defineConfig({
         ]
       },
       workbox: {
-        // 仅预缓存主入口、核心 Vue 依赖与主样式（favicon / pwa 图标 / manifest 已由
-        // includeAssets 与 manifest 自动预缓存，不重复列举）；路由级重库 chunk
-        // （chart / excel / pdf）按需随导航加载。
-        // 严禁在 runtimeCaching 中缓存 /api/* 或 /file/*，且禁止导航回退劫持二者。
-        globPatterns: [
-          'index.html',
-          'js/vue-vendor-*.js',
-          'js/main-*.js',
-          'assets/main-*.css'
-        ],
         navigateFallbackDenylist: pwaNavigateFallbackDenylist,
         cleanupOutdatedCaches: true,
         runtimeCaching: pwaRuntimeCaching

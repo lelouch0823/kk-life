@@ -6,6 +6,7 @@ import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
 import { createAdminFeatureRoutes, getAdminFeaturePath } from '@/config/admin-features';
 import { APP_NAME } from '@/utils/constants';
+import { isChunkLoadError, recoverFromChunkError } from '@/utils/chunk-recovery';
 import { prefetchTurnstileConfig } from '@/utils/turnstile';
 
 // 懒加载组件
@@ -295,6 +296,15 @@ router.beforeEach(async (to, from, next) => {
 
 router.afterEach(() => {
     nprogress.done();
+});
+
+router.onError((error, to) => {
+    // 路由懒加载失败时必须收口进度条，避免顶部进度条假死；
+    // 若为发版导致的旧 chunk 失效，自动重载到最新入口。
+    nprogress.done();
+    if (isChunkLoadError(error)) {
+        recoverFromChunkError(to?.fullPath);
+    }
 });
 
 export default router;

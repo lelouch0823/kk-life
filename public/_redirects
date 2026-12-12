@@ -1,1 +1,11 @@
-/* /index.html 200
+# 显式仅将 SPA 页面路径重写到 /（Cloudflare Pages 要求通配规则指向 / 而非 /index.html，
+# 否则会被判定为无限循环规则并忽略；静态路径置顶以获得最佳匹配性能）；
+# 搭配 public/404.html 后，发版后失效的旧版 /js/*、/assets/* 将直接返回 404，
+# 避免被重写成 200 text/html 并触发错误缓存。
+/login / 200
+/admin / 200
+/sales / 200
+/admin/* / 200
+/sales/* / 200
+/gallery/* / 200
+/space/* / 200
