@@ -569,17 +569,19 @@ const handleLogin = async (credentials) => {
   const password = typeof credentials === 'object' ? credentials.password : String(credentials || '');
   const turnstileToken = typeof credentials === 'object' ? credentials.turnstileToken : undefined;
   const result = await loginSales(username, password, turnstileToken);
-  if (requestId !== authRequestId) return;
+  if (requestId !== authRequestId) return false;
   if (result.success) {
     isAuthenticated.value = true;
     salesperson.value = result.data;
     setBagScope(result.data?.id || null);
     await salesOrderStateMachine.loadOrders();
-    if (requestId !== authRequestId) return;
+    if (requestId !== authRequestId) return true;
     activateSalesNotificationMode(result.data?.id);
     requestPermission();
+    return true;
   } else {
     loginError.value = result.message;
+    return false;
   }
 };
 

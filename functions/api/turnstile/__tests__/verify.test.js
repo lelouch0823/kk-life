@@ -138,6 +138,17 @@ describe('turnstile verify GET config', () => {
     expect(config).toMatchObject({ isAdmin: true, enabled: false, siteKey: null });
   });
 
+  it('keeps the widget enabled for scope=login even when an admin cookie is present', async () => {
+    const token = await generateJWT({ id: 'admin-1', name: 'Admin', type: 'admin' }, env);
+    const req = new Request('https://example.com/api/turnstile/verify?scope=login', {
+      headers: { Cookie: `ADMIN_AUTH=${token}` },
+    });
+    const response = await onRequestGet({ request: req, env });
+    const config = (await response.json()).data;
+
+    expect(config).toMatchObject({ enabled: true, siteKey: 'site-key', isAdmin: false });
+  });
+
   it('treats a legacy type-less token as non-admin', async () => {
     const token = await generateJWT({ id: 'legacy-1', name: 'Legacy', type: undefined }, env);
     const response = await onRequestGet({ request: getRequest(token), env });

@@ -168,15 +168,19 @@ export async function onRequestPost(context) {
  */
 export async function onRequestGet(context) {
   const { env, request } = context;
+  const scope = new URL(request.url).searchParams.get('scope');
+  const isLoginScope = scope === 'login';
 
   // 检查是否为已认证管理员：isAdminAuthenticated 会显式校验令牌类型，
   // 仅凭签名通过不足以判定——salesperson/public_file_access 等令牌
   // 同样由 JWT_SECRET 签发，不能据此关闭 widget 下发。
+  // 登录页（scope=login，如 /sales 与 /login）后端登录接口始终强制校验 Turnstile，
+  // 即使同浏览器已带 ADMIN_AUTH Cookie 也不可跳过，避免管理员测试销售登录时误拒。
   // 未携带 ADMIN_AUTH Cookie 且无 Bearer 头时直接跳过鉴权，减少匿名登录页开销。
   const cookieHeader = request.headers.get('Cookie') || '';
   const authHeader = request.headers.get('Authorization') || '';
   const hasAdminCredential =
-    cookieHeader.includes('ADMIN_AUTH=') || authHeader.startsWith('Bearer ');
+    !isLoginScope && (cookieHeader.includes('ADMIN_AUTH=') || authHeader.startsWith('Bearer '));
   let isAdmin = false;
   if (hasAdminCredential) {
     try {
@@ -189,8 +193,8 @@ export async function onRequestGet(context) {
 
   const siteKey = env.TURNSTILE_SITE_KEY || '';
   const configEnabled = !!siteKey && !!env.TURNSTILE_SECRET_KEY;
-  // 管理员跳过 Turnstile
-  const enabled = configEnabled && !isAdmin;
+  // 非登录页（如公开空间预览）管理员跳过 Turnstile；登录页按后端配置强制下发
+  const enabled = isLoginScope ? configEnabled : configEnabled && !isAdmin;
 
   return success({
     enabled,
