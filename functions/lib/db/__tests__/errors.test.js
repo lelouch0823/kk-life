@@ -7,6 +7,7 @@ import {
   isPreviousWriteAssertionError,
   isCheckConstraintError,
   isBusyError,
+  isD1QuotaExceededError,
 } from '../errors.js';
 
 describe('lib/db/errors', () => {
@@ -58,5 +59,23 @@ describe('lib/db/errors', () => {
     expect(isBusyError(new Error('D1_ERROR: database is busy'))).toBe(true);
     expect(isBusyError(new Error('database is locked'))).toBe(true);
     expect(isBusyError(new Error('no such table: foo'))).toBe(false);
+  });
+
+  it('detects Cloudflare D1 quota exceeded errors without matching generic errors', () => {
+    expect(
+      isD1QuotaExceededError(
+        new Error(
+          "D1_ERROR: Your account has exceeded D1's free tier daily row write limit. Upgrade to a paid plan or wait until tomorrow (midnight UTC) to continue."
+        )
+      )
+    ).toBe(true);
+    expect(
+      isD1QuotaExceededError(
+        new Error("D1_ERROR: Your account has exceeded D1's free tier daily row read limit.")
+      )
+    ).toBe(true);
+    expect(isD1QuotaExceededError(new Error('D1_ERROR: quota exceeded'))).toBe(true);
+    expect(isD1QuotaExceededError(new Error('D1_ERROR: UNIQUE constraint failed'))).toBe(false);
+    expect(isD1QuotaExceededError(new Error('network timeout'))).toBe(false);
   });
 });

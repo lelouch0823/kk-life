@@ -181,6 +181,30 @@ describe('sales auth routes (stateful dual-token, tokenless)', () => {
     );
   });
 
+  it('degrades recordLogin failure after session issuance without turning login into 500', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.recordLogin.mockRejectedValueOnce(
+      new Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit.")
+    );
+    const app = createApp();
+
+    const response = await app.request(
+      'http://localhost/api/sales/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'Alice', password: '123456' }),
+      },
+      { DB: {}, JWT_SECRET: 'secret' }
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.success).toBe(true);
+    expect(body.data.sessionId).toBe('sess-1');
+    errorSpy.mockRestore();
+  });
+
   it('rejects ambiguous duplicate salesperson names with 400 guidance', async () => {
     mocks.findByLoginIdentifier.mockResolvedValueOnce({ salesperson: null, ambiguous: true });
     const app = createApp();

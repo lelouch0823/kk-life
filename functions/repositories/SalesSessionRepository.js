@@ -247,17 +247,24 @@ export class SalesSessionRepository {
     return hasChanges(result);
   }
 
-  async revokeAllForSalesperson(salespersonId, reason = 'logout_all', timestamp = now()) {
-    if (!salespersonId) return false;
-    const result = await this.db
+  buildRevokeAllForSalespersonStatement(salespersonId, reason = 'logout_all', timestamp = now()) {
+    return this.db
       .prepare(
         `UPDATE sales_sessions
          SET revoked_at = ?, revoke_reason = ?
          WHERE salesperson_id = ?
            AND revoked_at IS NULL`
       )
-      .bind(timestamp, reason, salespersonId)
-      .run();
+      .bind(timestamp, reason, salespersonId);
+  }
+
+  async revokeAllForSalesperson(salespersonId, reason = 'logout_all', timestamp = now()) {
+    if (!salespersonId) return false;
+    const result = await this.buildRevokeAllForSalespersonStatement(
+      salespersonId,
+      reason,
+      timestamp
+    ).run();
     return hasChanges(result);
   }
 

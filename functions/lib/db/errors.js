@@ -100,3 +100,18 @@ export function isBusyError(error) {
     msg.includes('database is busy')
   );
 }
+
+/**
+ * 判断是否为 Cloudflare D1 配额超限错误（如免费版每日行写入/行读取上限）
+ * @param {unknown} error - 捕获的异常
+ * @returns {boolean}
+ */
+export function isD1QuotaExceededError(error) {
+  const msg = normalizeErrorMessage(error);
+  return (
+    msg.includes("exceeded d1's free tier") ||
+    msg.includes('daily row write limit') ||
+    msg.includes('daily row read limit') ||
+    (msg.includes('d1_error') && msg.includes('quota'))
+  );
+}

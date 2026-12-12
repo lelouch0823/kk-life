@@ -767,6 +767,18 @@ describe('Wave 3 real SQLite regression suite (files, CAS GC, spaces, auth, audi
     await sessionRepo.pruneExpired(now, { limit: 100 });
     expect(db.sqlite.prepare('SELECT id FROM sales_sessions').all()).toEqual([{ id: 'sess-active' }]);
 
+    // SalespersonRepository 改密时同 batch 原子递增 token_version 并吊销活跃会话
+    await expect(spRepo.update('sp-sec', { password: 'new-password-123' })).resolves.toBe(true);
+    const updatedSp = db.sqlite
+      .prepare('SELECT token_version FROM salespersons WHERE id = ?')
+      .get('sp-sec');
+    expect(updatedSp.token_version).toBe(2);
+    const revokedSess = db.sqlite
+      .prepare('SELECT revoked_at, revoke_reason FROM sales_sessions WHERE id = ?')
+      .get('sess-active');
+    expect(revokedSess.revoked_at).not.toBeNull();
+    expect(revokedSess.revoke_reason).toBe('admin_password_reset');
+
     // gallery/[token] 与 space/[token] 500 脱敏不泄露敏感内部错误消息
     const brokenDb = {
       prepare: () => {

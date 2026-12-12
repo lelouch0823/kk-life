@@ -1,7 +1,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { SalespersonRepository } from '../../../../repositories/SalespersonRepository.js';
-import { SalesSessionRepository } from '../../../../repositories/SalesSessionRepository.js';
 import { MSG } from '../../../../_shared/utils.js';
 import { withCache } from '../../middleware/cache.js';
 import { NotFoundError, BadRequestError } from '../../errors.js';
@@ -23,30 +22,6 @@ function createSalespersonRepository(env) {
     passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
     legacyPasswordPepper: env.JWT_SECRET,
   });
-}
-
-async function revokeSalesSessionsIfSupported(env, salespersonId, reason) {
-  if (!env?.DB || typeof env.DB.prepare !== 'function') {
-    return 0;
-  }
-  const sessionRepo = new SalesSessionRepository(env.DB);
-  return sessionRepo.revokeAllForSalesperson(salespersonId, reason);
-}
-
-/**
- * 销售员领域事件仅用于异步缓存刷新：主表已提交成功后若 Outbox 发布异常，
- * 降级记录日志并依赖 scheduleCacheInvalidation，避免已入库请求返回 500 诱发重复提交。
- */
-async function publishSalespersonCacheEventSafely(c, event, workerId) {
-  try {
-    await publishSingleDomainEventAndPoll(c, event, workerId);
-  } catch (err) {
-    console.error(
-      `[Salespersons] Outbox publish degraded for ${event?.event_type || 'unknown'}:`,
-      err?.message || err
-    );
-    scheduleCacheInvalidation(c, getManageSalespersonCacheUrls(c));
-  }
 }
 export const auditRouteDeclarations = declareAuditRoutes([
   {
@@ -184,7 +159,7 @@ app.post(
     // 异步失效销售员列表缓存
     scheduleCacheInvalidation(c, getManageSalespersonCacheUrls(c));
 
-    await publishSalespersonCacheEventSafely(
+    await publishSingleDomainEventAndPoll(
       c,
       {
         event_type: 'salesperson_created',
@@ -194,7 +169,8 @@ app.post(
           salesperson_id: salesperson.id,
         },
       },
-      `salesperson-create:${salesperson.id}`
+      `salesperson-create:${salesperson.id}`,
+      { fallbackCacheUrls: () => getManageSalespersonCacheUrls(c) }
     );
     scheduleAuditEvent(c, {
       domain: 'salespersons',
@@ -256,7 +232,7 @@ const updateHandler = async (c) => {
 
   const repo = createSalespersonRepository(env);
 
-  // 更新基本信息
+  // 更新基本信息（改密或禁用时在仓库层同 batch 原子递增 token_version 并吊销活跃会话）
   const success = await repo.update(id, {
     name: body.name,
     store: body.store,
@@ -269,16 +245,7 @@ const updateHandler = async (c) => {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
 
-  // 改密或禁用销售员时，除递增 token_version 外同步吊销 D1 活跃会话
-  if (body.password || body.isActive === false) {
-    await revokeSalesSessionsIfSupported(
-      env,
-      id,
-      body.isActive === false ? 'admin_disabled' : 'admin_password_reset'
-    );
-  }
-
-  await publishSalespersonCacheEventSafely(
+  await publishSingleDomainEventAndPoll(
     c,
     {
       event_type: 'salesperson_updated',
@@ -288,7 +255,8 @@ const updateHandler = async (c) => {
         salesperson_id: id,
       },
     },
-    `salesperson-update:${id}`
+    `salesperson-update:${id}`,
+    { fallbackCacheUrls: () => getManageSalespersonCacheUrls(c) }
   );
   scheduleAuditEvent(c, {
     domain: 'salespersons',
@@ -349,7 +317,7 @@ app.delete('/:id', requirePermission('users:write'), async (c) => {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
 
-  await publishSalespersonCacheEventSafely(
+  await publishSingleDomainEventAndPoll(
     c,
     {
       event_type: 'salesperson_deleted',
@@ -359,7 +327,8 @@ app.delete('/:id', requirePermission('users:write'), async (c) => {
         salesperson_id: id,
       },
     },
-    `salesperson-delete:${id}`
+    `salesperson-delete:${id}`,
+    { fallbackCacheUrls: () => getManageSalespersonCacheUrls(c) }
   );
   scheduleAuditEvent(c, {
     domain: 'salespersons',
@@ -383,15 +352,14 @@ app.post('/:id/reset-token', requirePermission('users:write'), async (c) => {
   const id = c.req.param('id');
 
   const repo = createSalespersonRepository(env);
+  // 仓库层同 batch 原子轮换凭据、递增 token_version 并吊销 D1 活跃会话
   const newToken = await repo.resetAccessToken(id);
 
   if (!newToken) {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
 
-  await revokeSalesSessionsIfSupported(env, id, 'admin_force_logout');
-
-  await publishSalespersonCacheEventSafely(
+  await publishSingleDomainEventAndPoll(
     c,
     {
       event_type: 'salesperson_token_reset',
@@ -401,7 +369,8 @@ app.post('/:id/reset-token', requirePermission('users:write'), async (c) => {
         salesperson_id: id,
       },
     },
-    `salesperson-token-reset:${id}`
+    `salesperson-token-reset:${id}`,
+    { fallbackCacheUrls: () => getManageSalespersonCacheUrls(c) }
   );
   scheduleAuditEvent(c, {
     domain: 'salespersons',

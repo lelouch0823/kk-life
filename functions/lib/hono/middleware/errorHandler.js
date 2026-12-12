@@ -1,4 +1,5 @@
 import { AppError } from '../errors.js';
+import { isD1QuotaExceededError } from '../../db/errors.js';
 import {
   getAuditScheduler,
   getRequestAuditContext,
@@ -46,13 +47,21 @@ export function errorHandler(err, c) {
     RateLimitError: 429,
   };
 
-  const status = err.statusCode || statusMap[err.name] || 500;
+  const isD1QuotaError = isD1QuotaExceededError(err);
+  const status = isD1QuotaError ? 503 : err.statusCode || statusMap[err.name] || 500;
   // AppError 体系的 message 是面向客户端的业务文案；其余未预期异常一律隐藏细节，
   // 防止内部错误信息（如驱动层异常文本）泄露给调用方。
   const isAppError = err instanceof AppError || err.statusCode || statusMap[err.name];
-  const message =
-    status >= 500 && !isAppError ? 'Internal Server Error' : err.message || 'Internal Server Error';
-  const errorCode = isAppError ? err.code || err.name : 'INTERNAL_ERROR';
+  const message = isD1QuotaError
+    ? '数据库读写额度已达上限，请升级 Cloudflare D1 套餐或等待次日 00:00 UTC 重置后再试'
+    : status >= 500 && !isAppError
+      ? 'Internal Server Error'
+      : err.message || 'Internal Server Error';
+  const errorCode = isD1QuotaError
+    ? 'D1_QUOTA_EXCEEDED'
+    : isAppError
+      ? err.code || err.name
+      : 'INTERNAL_ERROR';
 
   if (shouldAuditRequest(c.req.method, c.req.path) && c.env?.DB && !c.get('auditFailureRecorded')) {
     const auditContext = getRequestAuditContext(c);

@@ -172,10 +172,7 @@ describe('manage salespersons routes', () => {
       );
     });
 
-    it('Outbox 缓存事件发布失败时优雅降级仍返回 201，避免诱发重复创建', async () => {
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      mocks.publishSingleDomainEventAndPoll.mockRejectedValueOnce(new Error('D1 batch error'));
-
+    it('发布纯缓存事件时统一传递 fallbackCacheUrls 交由共享 Outbox 降级', async () => {
       const res = await app.request(
         '/api/manage/salespersons',
         {
@@ -191,8 +188,18 @@ describe('manage salespersons routes', () => {
       expect(res.status).toBe(201);
       expect(json.success).toBe(true);
       expect(json.data.id).toBe('sp-new');
+      expect(mocks.publishSingleDomainEventAndPoll).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          event_type: 'salesperson_created',
+          aggregate_id: 'sp-new',
+        }),
+        'salesperson-create:sp-new',
+        expect.objectContaining({
+          fallbackCacheUrls: expect.any(Function),
+        })
+      );
       expect(mocks.scheduleAuditEvent).toHaveBeenCalledTimes(1);
-      errorSpy.mockRestore();
     });
 
     it('缺少必填字段返回 400', async () => {

@@ -5,6 +5,7 @@ import { hasChanges } from '../api/utils/result.js';
 import { buildSetClause } from '../api/utils/sql.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { NotFoundError } from '../lib/hono/errors.js';
+import { SalesSessionRepository } from './SalesSessionRepository.js';
 
 /** 安全列投影（排除 password_hash、plain_password、access_token 等敏感列） */
 const SALESPERSON_SAFE_COLUMNS = `
@@ -275,12 +276,13 @@ export class SalespersonRepository {
         };
     }
     /**
-     * 更新销售人员信息
+     * 更新销售人员信息（改密或禁用时同 batch 原子递增 token_version 并吊销活跃会话）
      * @param id 销售人员 ID
      * @param data 更新数据
+     * @param options 可选配置
      * @returns 是否成功
      */
-    async update(id, data) {
+    async update(id, data, options = {}) {
         const updateData = {};
         if (data.name !== undefined) {
             updateData.name = data.name.trim();
@@ -301,17 +303,34 @@ export class SalespersonRepository {
         }
         if (Object.keys(updateData).length === 0)
             return false;
-        updateData.updated_at = now();
+        const timestamp = now();
+        updateData.updated_at = timestamp;
         const { clause, values } = buildSetClause(updateData);
         const versionClause = shouldBumpTokenVersion
             ? ', token_version = COALESCE(token_version, 1) + 1'
             : '';
-        const result = await this.db
+        const updateStatement = this.db
             .prepare(`
             UPDATE salespersons SET ${clause}${versionClause} WHERE id = ?
         `)
-            .bind(...values, id)
-            .run();
+            .bind(...values, id);
+        const shouldRevokeSessions = shouldBumpTokenVersion && options.revokeSessions !== false;
+        let result;
+        if (shouldRevokeSessions && typeof this.db.batch === 'function') {
+            const revokeReason =
+                options.revokeReason ||
+                (data.isActive === false ? 'admin_disabled' : 'admin_password_reset');
+            const sessionRepo = new SalesSessionRepository(this.db);
+            const revokeStatement = sessionRepo.buildRevokeAllForSalespersonStatement(
+                id,
+                revokeReason,
+                timestamp
+            );
+            const [updateResult] = await this.db.batch([updateStatement, revokeStatement]);
+            result = updateResult;
+        } else {
+            result = await updateStatement.run();
+        }
         if (hasChanges(result))
             return true;
         const existing = await this.db.prepare('SELECT id FROM salespersons WHERE id = ?').bind(id).first();
@@ -332,13 +351,15 @@ export class SalespersonRepository {
         return hasChanges(result);
     }
     /**
-     * 重置凭据并强制失效全部活跃会话（递增 token_version 并轮换内部 access_token）
+     * 重置凭据并强制失效全部活跃会话（同 batch 原子递增 token_version、轮换内部 access_token 并吊销活跃会话）
      * @param id 销售人员 ID
+     * @param options 可选配置
      * @returns 新的内部访问令牌
      */
-    async resetAccessToken(id) {
+    async resetAccessToken(id, options = {}) {
         const newToken = generateShareToken(12);
-        const result = await this.db
+        const timestamp = now();
+        const resetStatement = this.db
             .prepare(`
             UPDATE salespersons
             SET access_token = ?,
@@ -346,8 +367,22 @@ export class SalespersonRepository {
                 updated_at = ?
             WHERE id = ?
         `)
-            .bind(newToken, now(), id)
-            .run();
+            .bind(newToken, timestamp, id);
+        const shouldRevokeSessions = options.revokeSessions !== false;
+        let result;
+        if (shouldRevokeSessions && typeof this.db.batch === 'function') {
+            const revokeReason = options.revokeReason || 'admin_force_logout';
+            const sessionRepo = new SalesSessionRepository(this.db);
+            const revokeStatement = sessionRepo.buildRevokeAllForSalespersonStatement(
+                id,
+                revokeReason,
+                timestamp
+            );
+            const [resetResult] = await this.db.batch([resetStatement, revokeStatement]);
+            result = resetResult;
+        } else {
+            result = await resetStatement.run();
+        }
         if (!hasChanges(result))
             throw new NotFoundError('Salesperson not found');
         return newToken;

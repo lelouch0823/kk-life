@@ -25,6 +25,7 @@ import {
 } from '../../_shared/auth-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { runBestEffortSideEffect } from '../../_shared/route-helpers.js';
 
 const app = new Hono();
 
@@ -138,7 +139,9 @@ const handlePasswordLogin = async (c) => {
 
   const ip = getClientIp(c);
   const userAgent = getUserAgent(c);
-  await repo.recordLogin(salesperson.id, ip, userAgent);
+  await runBestEffortSideEffect('sales-auth.recordLogin', () =>
+    repo.recordLogin(salesperson.id, ip, userAgent)
+  );
   scheduleSessionPrune(c);
 
   scheduleAuditEvent(c, {
@@ -344,7 +347,9 @@ app.post(
     const issued = await issueSalesSession(c, salesperson);
     const ip = getClientIp(c);
     const userAgent = getUserAgent(c);
-    await repo.recordLogin(salesperson.id, ip, userAgent);
+    await runBestEffortSideEffect('sales-auth.wechatRecordLogin', () =>
+      repo.recordLogin(salesperson.id, ip, userAgent)
+    );
     scheduleSessionPrune(c);
 
     scheduleAuditEvent(c, {

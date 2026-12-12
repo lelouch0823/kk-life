@@ -184,3 +184,35 @@ export function scheduleCacheInvalidation(c, urls) {
     // 非 Workers 上下文或 executionCtx 不可用时安全降级
   }
 }
+
+/**
+ * 执行弱一致/非关键后置副作用（如登录时间打点、辅助清理等）：
+ * 主业务已提交成功后，此类副作用失败仅记录结构化日志并执行可选降级，
+ * 绝不把已提交成功的请求反手变成 500 诱发重复提交。
+ * 强一致核心业务或安全状态写入严禁使用此封装（应使用同 batch 原子提交）。
+ *
+ * @template T
+ * @param {string} label - 副作用标识（便于日志定位）
+ * @param {() => Promise<T> | T} task - 待执行副作用
+ * @param {{ fallback?: (error: unknown) => Promise<void> | void }} [options]
+ * @returns {Promise<{ ok: true, value: T } | { ok: false, error: unknown }>}
+ */
+export async function runBestEffortSideEffect(label, task, { fallback = null } = {}) {
+  try {
+    const value = await task();
+    return { ok: true, value };
+  } catch (error) {
+    console.error(`[BestEffort:${label}] Side effect degraded:`, error?.message || error);
+    if (typeof fallback === 'function') {
+      try {
+        await fallback(error);
+      } catch (fallbackError) {
+        console.error(
+          `[BestEffort:${label}] Fallback also failed:`,
+          fallbackError?.message || fallbackError
+        );
+      }
+    }
+    return { ok: false, error };
+  }
+}

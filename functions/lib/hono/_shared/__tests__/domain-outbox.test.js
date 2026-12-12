@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(async (events) => events),
   countAvailableJobs: vi.fn(async () => 1),
   runOutboxPoller: vi.fn(async () => ({ claimed: 0, published: 0, failed: 0 })),
+  scheduleCacheInvalidation: vi.fn(),
 }));
 
 vi.mock('../../../../services/DomainOutboxPublisher.js', () => ({
@@ -22,7 +23,19 @@ vi.mock('../../../../api/cron/outbox.js', () => ({
   runOutboxPoller: mocks.runOutboxPoller,
 }));
 
-import { publishDomainEventsAndPoll } from '../domain-outbox.js';
+vi.mock('../route-helpers.js', async () => {
+  const actual = await vi.importActual('../route-helpers.js');
+  return {
+    ...actual,
+    scheduleCacheInvalidation: (...args) => mocks.scheduleCacheInvalidation(...args),
+  };
+});
+
+import {
+  isCacheOnlyDomainEvent,
+  publishDomainEventsAndPoll,
+  publishSingleDomainEventAndPoll,
+} from '../domain-outbox.js';
 
 function createContext() {
   return {
@@ -111,5 +124,71 @@ describe('domain outbox helper', () => {
 
     expect(published).toHaveLength(1);
     expect(mocks.publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies pure cache-only domain events strictly via DomainEventCatalog', () => {
+    expect(isCacheOnlyDomainEvent('salesperson_created')).toBe(true);
+    expect(isCacheOnlyDomainEvent('customer_updated')).toBe(true);
+    expect(isCacheOnlyDomainEvent('folder_updated')).toBe(true);
+    expect(isCacheOnlyDomainEvent('order_created_by_admin')).toBe(false);
+    expect(isCacheOnlyDomainEvent('file_uploaded')).toBe(false);
+    expect(isCacheOnlyDomainEvent('product_created')).toBe(false);
+    expect(isCacheOnlyDomainEvent('non_existent_event')).toBe(false);
+  });
+
+  it('degrades cache-only event publish failures uniformly and triggers fallback cache invalidation', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const c = createContext();
+    mocks.publish.mockRejectedValueOnce(new Error('D1 daily row write limit'));
+
+    const published = await publishSingleDomainEventAndPoll(
+      c,
+      {
+        event_type: 'salesperson_updated',
+        aggregate_type: 'salesperson',
+        aggregate_id: 'sp-1',
+        payload: { salesperson_id: 'sp-1' },
+      },
+      'salesperson-update:sp-1',
+      {
+        fallbackCacheUrls: () => ['https://kk.example.com/api/manage/salespersons/ranking'],
+      }
+    );
+
+    expect(published).toEqual([]);
+    // 辅助参数不得透传给 DomainOutboxPublisher.publish
+    expect(mocks.publish).toHaveBeenCalledWith(
+      [expect.objectContaining({ event_type: 'salesperson_updated' })],
+      undefined
+    );
+    expect(mocks.scheduleCacheInvalidation).toHaveBeenCalledWith(c, [
+      'https://kk.example.com/api/manage/salespersons/ranking',
+    ]);
+    expect(mocks.runOutboxPoller).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it('rethrows publish failures for events with durable non-cache consumers or mixed batches', async () => {
+    const c = createContext();
+    mocks.publish.mockRejectedValueOnce(new Error('D1 write failed'));
+
+    await expect(
+      publishDomainEventsAndPoll(c, [
+        {
+          event_type: 'salesperson_updated',
+          aggregate_type: 'salesperson',
+          aggregate_id: 'sp-1',
+          payload: { salesperson_id: 'sp-1' },
+        },
+        {
+          event_type: 'file_uploaded',
+          aggregate_type: 'file',
+          aggregate_id: 'file-1',
+          payload: { file_id: 'file-1' },
+        },
+      ])
+    ).rejects.toThrow('D1 write failed');
+
+    expect(mocks.scheduleCacheInvalidation).not.toHaveBeenCalled();
   });
 });

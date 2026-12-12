@@ -247,6 +247,54 @@ describe('SalespersonRepository', () => {
     );
   });
 
+  it('atomically batches salesperson update and session revocation when db.batch is available', async () => {
+    const updateStmt = createStatement('update');
+    const revokeStmt = createStatement('revoke');
+    const db = {
+      prepare: vi.fn().mockReturnValueOnce(updateStmt).mockReturnValueOnce(revokeStmt),
+      batch: vi.fn(async () => [
+        { success: true, meta: { changes: 1 } },
+        { success: true, meta: { changes: 2 } },
+      ]),
+    };
+    const repo = new SalespersonRepository(db, 'jwt-secret');
+
+    await expect(
+      repo.update('sales-1', { password: 'new-password', isActive: true })
+    ).resolves.toBe(true);
+
+    expect(db.batch).toHaveBeenCalledWith([updateStmt, revokeStmt]);
+    expect(updateStmt.run).not.toHaveBeenCalled();
+    expect(revokeStmt.bind).toHaveBeenCalledWith(1700000000000, 'admin_password_reset', 'sales-1');
+
+    // 普通字段更新（不改密也不禁用）不触发会话吊销
+    const plainUpdateStmt = createStatement('plain-update');
+    db.prepare.mockReturnValueOnce(plainUpdateStmt);
+    db.batch.mockClear();
+
+    await expect(repo.update('sales-1', { name: 'Bob' })).resolves.toBe(true);
+    expect(db.batch).not.toHaveBeenCalled();
+    expect(plainUpdateStmt.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('atomically batches access token reset and session revocation when db.batch is available', async () => {
+    const resetStmt = createStatement('reset');
+    const revokeStmt = createStatement('revoke');
+    const db = {
+      prepare: vi.fn().mockReturnValueOnce(resetStmt).mockReturnValueOnce(revokeStmt),
+      batch: vi.fn(async () => [
+        { success: true, meta: { changes: 1 } },
+        { success: true, meta: { changes: 1 } },
+      ]),
+    };
+    const repo = new SalespersonRepository(db, 'jwt-secret');
+
+    await expect(repo.resetAccessToken('sales-1')).resolves.toBe('share-token-1');
+    expect(db.batch).toHaveBeenCalledWith([resetStmt, revokeStmt]);
+    expect(resetStmt.run).not.toHaveBeenCalled();
+    expect(revokeStmt.bind).toHaveBeenCalledWith(1700000000000, 'admin_force_logout', 'sales-1');
+  });
+
   it('returns false when update is a no-op and record is missing', async () => {
     const updateStatement = createStatement('update', {
       runResult: { success: true, meta: { changes: 0 } },
