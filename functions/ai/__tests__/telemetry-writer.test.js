@@ -45,4 +45,54 @@ describe('ai telemetry writer', () => {
       true
     );
   });
+
+  it('chunks > 100 spans via executeBatchChunks and isolates trace/spans failures from usageDaily', async () => {
+    const batchSizes = [];
+    const usageRuns = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          sql,
+          params: [],
+          bind: vi.fn((...params) => {
+            stmt.params = params;
+            return stmt;
+          }),
+          run: vi.fn(async () => {
+            if (sql.includes('INSERT INTO ai_request_traces')) {
+              throw new Error('trace insert failed');
+            }
+            if (sql.includes('INSERT INTO ai_request_usage_daily')) {
+              usageRuns.push(stmt.params);
+            }
+            return { success: true };
+          }),
+        };
+        return stmt;
+      }),
+      batch: vi.fn(async (statements = []) => {
+        batchSizes.push(statements.length);
+        return statements.map(() => ({ success: true }));
+      }),
+    };
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const writer = createAITelemetryWriter({ db });
+    const spans = Array.from({ length: 135 }, (_, index) => ({
+      requestId: 'req-chunk',
+      spanType: `step_${index}`,
+      status: 'completed',
+    }));
+
+    await writer.writeAll({
+      trace: { requestId: 'req-chunk', traceId: 'trace-chunk' },
+      spans,
+      usageDaily: { userId: 'u-2', usageDate: '2026-12-12', requestCount: 1, estimatedTokens: 256 },
+    });
+
+    expect(batchSizes).toEqual([100, 35]);
+    expect(usageRuns).toEqual([['2026-12-12', 'u-2', 1, 256]]);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
 });

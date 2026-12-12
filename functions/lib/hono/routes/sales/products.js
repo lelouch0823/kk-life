@@ -134,9 +134,11 @@ async function loadVariantImagesMap(db, variantIds = []) {
     const placeholders = idChunk.map(() => '?').join(',');
     const { results } = await db
       .prepare(
-        `SELECT * FROM variant_images
-         WHERE variant_id IN (${placeholders})
-         ORDER BY is_primary DESC, sort_order ASC, created_at ASC`
+        `SELECT vi.*
+         FROM variant_images vi
+         JOIN files f ON f.id = vi.image_id AND COALESCE(f.is_deleted, 0) = 0
+         WHERE vi.variant_id IN (${placeholders})
+         ORDER BY vi.is_primary DESC, vi.sort_order ASC, vi.created_at ASC`
       )
       .bind(...idChunk)
       .all();

@@ -120,17 +120,17 @@ describe('ProductDimensionRepository', () => {
   it('mergeKeepByDimensionRemoval should archive deduped active variants', async () => {
     db.prepare.mockImplementation((sql) => {
       const stmt = createPreparedStatement(sql);
-      if (
-        sql.includes("SELECT * FROM product_variants WHERE product_id = ? AND status = 'active'")
-      ) {
+      if (sql.includes('SELECT * FROM product_variants WHERE product_id = ?')) {
         stmt.all.mockResolvedValue({
           results: [
             {
               id: 'v1',
+              status: 'active',
               options_values: JSON.stringify({ 'dim-color': 'Red', 'dim-size': 'S' }),
             },
             {
               id: 'v2',
+              status: 'active',
               options_values: JSON.stringify({ 'dim-color': 'Blue', 'dim-size': 'S' }),
             },
           ],
@@ -145,8 +145,9 @@ describe('ProductDimensionRepository', () => {
     expect(db.batch).toHaveBeenCalledTimes(1);
     const statements = db.batch.mock.calls[0][0];
     expect(statements).toHaveLength(2);
-    const archiveStmt = statements.find((item) => item.sql.includes("SET status = 'archived'"));
-    expect(archiveStmt).toBeTruthy();
+    // 先归档待去重行，再更新保留行签名
+    expect(statements[0].sql).toContain("SET status = 'archived'");
+    expect(statements[1].sql).toContain('SET options_values = ?, variant_signature = ?');
   });
 
   it('restoreSnapshot should restore dimensions/values and archive extras', async () => {
@@ -281,7 +282,7 @@ describe('ProductDimensionRepository', () => {
     );
   });
 
-  it('archiveDimension should cascade active values under the archived dimension', async () => {
+  it('archiveDimension should cascade active values under the archived dimension in a 2-statement single batch', async () => {
     db.prepare.mockImplementation((sql) => {
       const stmt = createPreparedStatement(sql);
       if (sql.trim() === 'SELECT * FROM product_dimensions WHERE id = ? AND product_id = ?') {
@@ -292,15 +293,6 @@ describe('ProductDimensionRepository', () => {
           status: 'active',
         });
       }
-      if (
-        sql.includes(
-          "SELECT id FROM product_dimension_values WHERE dimension_id = ? AND status = 'active'"
-        )
-      ) {
-        stmt.all.mockResolvedValue({
-          results: [{ id: 'val-red' }, { id: 'val-blue' }],
-        });
-      }
       return stmt;
     });
 
@@ -308,16 +300,11 @@ describe('ProductDimensionRepository', () => {
 
     expect(db.batch).toHaveBeenCalledTimes(1);
     const statements = db.batch.mock.calls[0][0];
-    expect(
-      statements.some((stmt) =>
-        stmt.sql.includes("UPDATE product_dimensions SET status = 'archived'")
-      )
-    ).toBe(true);
-    expect(
-      statements.filter((stmt) =>
-        stmt.sql.includes("UPDATE product_dimension_values SET status = 'archived'")
-      )
-    ).toHaveLength(2);
+    expect(statements).toHaveLength(2);
+    expect(statements[0].sql).toContain("UPDATE product_dimensions SET status = 'archived'");
+    expect(statements[1].sql).toContain(
+      "UPDATE product_dimension_values SET status = 'archived', updated_at = ? WHERE dimension_id = ? AND status = 'active'"
+    );
   });
 
   it('restoreValue should reject values whose parent dimension is archived', async () => {
@@ -412,12 +399,11 @@ describe('ProductDimensionRepository', () => {
   it('mergeKeepByDimensionRemoval chunks large variant rewrites into D1-safe sizes', async () => {
     db.prepare.mockImplementation((sql) => {
       const stmt = createPreparedStatement(sql);
-      if (
-        sql.includes("SELECT * FROM product_variants WHERE product_id = ? AND status = 'active'")
-      ) {
+      if (sql.includes('SELECT * FROM product_variants WHERE product_id = ?')) {
         stmt.all.mockResolvedValue({
           results: Array.from({ length: 120 }, (_, index) => ({
             id: `v${index + 1}`,
+            status: 'active',
             options_values: JSON.stringify({
               'dim-color': `Color ${index + 1}`,
               'dim-size': `Size ${index + 1}`,

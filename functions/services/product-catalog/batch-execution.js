@@ -80,6 +80,7 @@ export async function executeProductCatalogBatchImport({
     });
 
     const plans = [];
+    const seenNewSpusInChunk = new Set();
     for (const item of chunk) {
       const rowIndex = nextRowIndex++;
       try {
@@ -128,6 +129,14 @@ export async function executeProductCatalogBatchImport({
           });
           updatedProductIds.add(productId);
           continue;
+        }
+
+        // 防同批重复新 SPU 撞 UNIQUE(spu) 导致整个 100 商品 chunk 连坐回滚
+        if (spu) {
+          if (seenNewSpusInChunk.has(spu)) {
+            throw new Error(`Duplicate SPU in batch payload: ${spu}`);
+          }
+          seenNewSpusInChunk.add(spu);
         }
 
         const productId = generateId();

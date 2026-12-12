@@ -5,8 +5,9 @@ import { ProductVariantRepository } from '../../../../../../repositories/Product
 import { PriceRuleRepository } from '../../../../../../repositories/PriceRuleRepository.js';
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
-import { NotFoundError } from '../../../../errors.js';
+import { BadRequestError, NotFoundError } from '../../../../errors.js';
 import { UpsertPriceRulesSchema } from '../../../../schemas/product.js';
+import { publishProductCacheEvent } from '../idempotency-helpers.js';
 
 const app = new Hono();
 
@@ -72,12 +73,20 @@ app.post('/:id/prices', zValidator('json', UpsertPriceRulesSchema), async (c) =>
   const variantRepo = new ProductVariantRepository(env.DB);
   const priceRuleRepo = new PriceRuleRepository(env.DB);
 
-  // 验证所有 variantId 属于该商品
-  for (const rule of body.rules) {
-    await variantRepo.assertBelongsToProduct(rule.variantId, productId);
+  // 批量校验所有 variantId 归属当前商品（消除 N+1）
+  const requestedVariantIds = [...new Set(body.rules.map((rule) => String(rule.variantId)))];
+  const ownedVariantIds = await variantRepo.findExistingIdsByProduct(
+    requestedVariantIds,
+    productId
+  );
+  const invalidVariantId = requestedVariantIds.find((id) => !ownedVariantIds.has(id));
+  if (invalidVariantId) {
+    throw new BadRequestError('Variant does not belong to product');
   }
 
   const results = await priceRuleRepo.upsertBatch(body.rules);
+
+  await publishProductCacheEvent(c, 'product_updated', [productId]);
 
   scheduleAuditEvent(c, {
     domain: 'products',
@@ -115,6 +124,8 @@ app.delete('/:id/prices/:ruleId', async (c) => {
   if (!deleted) {
     throw new NotFoundError('Price rule not found');
   }
+
+  await publishProductCacheEvent(c, 'product_updated', [productId]);
 
   scheduleAuditEvent(c, {
     domain: 'products',

@@ -20,6 +20,7 @@ import {
 import {
   expandStaticCategoryTokens,
   isNonSellableBoutiqueCategory,
+  NON_SELLABLE_CATEGORY_IDS,
   NON_SELLABLE_CATEGORY_NAMES,
 } from '../../../shared/utils/category-taxonomy.js';
 import { chunkArray } from '../../lib/db/batch.js';
@@ -317,16 +318,20 @@ export class VisualSearchService {
    */
   async _hydrateAndFilterCandidates(rawMatches, filters = {}) {
     if (!this.db || rawMatches.length === 0) return [];
-    const matchById = new Map(rawMatches.map((m) => [m.productId, m]));
     const candidateIdsJson = JSON.stringify(rawMatches.map((m) => m.productId));
 
     const where = ['p.id IN (SELECT value FROM json_each(?))', 'pp.active_variant_count > 0'];
     const params = [candidateIdsJson];
 
-    // 强隔离专柜非卖品与演示类
-    const nonSellablePh = NON_SELLABLE_CATEGORY_NAMES.map(() => '?').join(',');
-    where.push(`COALESCE(p.category, '') NOT IN (${nonSellablePh})`);
-    params.push(...NON_SELLABLE_CATEGORY_NAMES);
+    // 强隔离专柜非卖品与演示类（主分类字段 + 多对多 product_categories 双重隔离，json_each 压缩为固定 2 参数）
+    const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
+    const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
+    where.push("COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))");
+    params.push(nonSellableNamesJson);
+    where.push(
+      'NOT EXISTS (SELECT 1 FROM product_categories pc_ex WHERE pc_ex.product_id = p.id AND pc_ex.category_id IN (SELECT value FROM json_each(?)))'
+    );
+    params.push(nonSellableIdsJson);
 
     // 库存态过滤（视觉搜图默认全在售 all，避免拍到门店样品无现货时搜不到）
     const stockState = String(filters.stockState || 'all').trim().toLowerCase();
@@ -340,32 +345,32 @@ export class VisualSearchService {
       );
     }
 
-    // 品牌叠加筛选
+    // 品牌叠加筛选（json_each 单参数）
     const brands = Array.isArray(filters.brands) ? filters.brands.filter(Boolean) : [];
     if (brands.length > 0) {
-      where.push(`p.brand IN (${brands.map(() => '?').join(',')})`);
-      params.push(...brands);
+      where.push('p.brand IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify(brands));
     }
 
-    // 系列叠加筛选
+    // 系列叠加筛选（json_each 单参数）
     const seriesList = Array.isArray(filters.seriesList) ? filters.seriesList.filter(Boolean) : [];
     if (seriesList.length > 0) {
-      where.push(`p.series IN (${seriesList.map(() => '?').join(',')})`);
-      params.push(...seriesList);
+      where.push('p.series IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify(seriesList));
     }
 
-    // 品类叠加筛选（复用权威品类树展开 + 多对多 product_categories）
+    // 品类叠加筛选（复用权威品类树展开 + 多对多 product_categories，json_each 最多占 2 参数）
     const categories = Array.isArray(filters.categories) ? filters.categories.filter(Boolean) : [];
     if (categories.length > 0) {
       const expanded = expandStaticCategoryTokens(categories);
       const nameList = expanded.names.length > 0 ? expanded.names : categories;
-      const catOr = [`p.category IN (${nameList.map(() => '?').join(',')})`];
-      params.push(...nameList);
+      const catOr = ['p.category IN (SELECT value FROM json_each(?))'];
+      params.push(JSON.stringify(nameList));
       if (expanded.ids.length > 0) {
         catOr.push(
-          `EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id IN (${expanded.ids.map(() => '?').join(',')}))`
+          'EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id IN (SELECT value FROM json_each(?)))'
         );
-        params.push(...expanded.ids);
+        params.push(JSON.stringify(expanded.ids));
       }
       where.push(`(${catOr.join(' OR ')})`);
     }
@@ -418,7 +423,8 @@ export class VisualSearchService {
     if (!this.db) return { enqueued: 0, pruned: 0, invalidated: 0 };
     const nowMs = this.now();
     const safeProductLimit = Math.max(1, Math.min(5000, Number(limit) || 3000));
-    const nonSellablePh = NON_SELLABLE_CATEGORY_NAMES.map(() => '?').join(',');
+    const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
+    const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
 
     // 1. 离线 SQL 换图对账：标记已不在任何在售商品中或已软删的孤儿嵌入为 deleted
     const pruneRes = await this.db
@@ -444,11 +450,17 @@ export class VisualSearchService {
                WHERE json_valid(p.images)
                  AND j.value = product_image_embeddings.file_id
                  AND pp.active_variant_count > 0
-                 AND COALESCE(p.category, '') NOT IN (${nonSellablePh})
+                 AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
+                 AND NOT EXISTS (
+                   SELECT 1
+                   FROM product_categories pc_ex
+                   WHERE pc_ex.product_id = p.id
+                     AND pc_ex.category_id IN (SELECT value FROM json_each(?))
+                 )
              )
            )`
       )
-      .bind(nowMs, ...NON_SELLABLE_CATEGORY_NAMES)
+      .bind(nowMs, nonSellableNamesJson, nonSellableIdsJson)
       .run();
     const pruned = Number(pruneRes?.meta?.changes || 0);
 
@@ -493,7 +505,13 @@ export class VisualSearchService {
            FROM products p
            JOIN product_projection pp ON pp.product_id = p.id
            WHERE pp.active_variant_count > 0
-             AND COALESCE(p.category, '') NOT IN (${nonSellablePh})
+             AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (
+               SELECT 1
+               FROM product_categories pc_ex
+               WHERE pc_ex.product_id = p.id
+                 AND pc_ex.category_id IN (SELECT value FROM json_each(?))
+             )
              AND p.images IS NOT NULL
              AND p.images <> '[]'
            ORDER BY p.updated_at DESC
@@ -507,7 +525,7 @@ export class VisualSearchService {
            AND LOWER(f.storage_key) NOT LIKE 'https://%'
          GROUP BY p.id, j.value`
       )
-      .bind(...NON_SELLABLE_CATEGORY_NAMES, safeProductLimit)
+      .bind(nonSellableNamesJson, nonSellableIdsJson, safeProductLimit)
       .all();
 
     const byFileId = new Map();

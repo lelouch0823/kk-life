@@ -198,7 +198,7 @@ export class GoodsOverviewRepository {
       LEFT JOIN product_variants pv ON pv.id = vdp.variant_id
       LEFT JOIN products p ON p.id = COALESCE(pv.product_id, demand_snapshot.product_id)
       LEFT JOIN inventory_balances ib ON ib.variant_id = vdp.variant_id
-      LEFT JOIN files fv ON fv.id = pv.image_id
+      LEFT JOIN files fv ON fv.id = pv.image_id AND COALESCE(fv.is_deleted, 0) = 0
       ${COST_JOIN_SQL}
       WHERE ${whereClause}
       GROUP BY vdp.variant_id

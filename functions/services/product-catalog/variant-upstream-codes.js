@@ -1,6 +1,6 @@
 import { VariantUpstreamCodeRepository } from '../../repositories/VariantUpstreamCodeRepository.js';
 import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
-import { cleanRawCodeText } from '../../../shared/utils/upstream-code-normalizer.js';
+import { cleanRawCodeText, normalizeLookupToken } from '../../../shared/utils/upstream-code-normalizer.js';
 
 const normalizeString = (value) => String(value ?? '').trim();
 
@@ -58,16 +58,16 @@ export async function assertNoConflictingUpstreamCodes({
       if (!entry || entry.status === 'archived') continue;
       const code = cleanRawCodeText(entry.system_code).normalize('NFKC').trim();
       if (!code) continue;
-      const upper = code.toUpperCase();
-      if (seenInSameVariant.has(upper)) continue;
-      seenInSameVariant.add(upper);
+      const normKey = normalizeLookupToken(code);
+      if (!normKey || seenInSameVariant.has(normKey)) continue;
+      seenInSameVariant.add(normKey);
 
-      if (seenAcrossVariants.has(upper)) {
+      if (seenAcrossVariants.has(normKey)) {
         throw new BadRequestError(
           `同一商品不同规格间不能绑定相同的上游系统款号: ${code}`
         );
       }
-      seenAcrossVariants.set(upper, vIdx);
+      seenAcrossVariants.set(normKey, vIdx);
       activeSystemCodes.push(code);
     }
   }

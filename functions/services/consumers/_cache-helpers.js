@@ -4,7 +4,10 @@
  * 事件类型分类和 DB 查询辅助函数，仅供 cache-consumer.js 使用。
  */
 import { inClause } from '../../api/utils/sql.js';
+import { chunkArray } from '../../lib/db/batch.js';
 import { asArray } from './_shared.js';
+
+const CACHE_QUERY_CHUNK_SIZE = 90;
 
 // ─── 事件类型分类 ─────────────────────────────────────────
 
@@ -114,27 +117,28 @@ export async function findAffectedSpaceBindingsByProductIds(db, productIds = [])
     };
   }
 
-  const placeholders = normalizedProductIds.map(() => '?').join(', ');
-  const { results } = await db
-    .prepare(
-      `
-        SELECT id, parent_id
-        FROM spaces
-        WHERE product_id IN (${placeholders})
-      `
-    )
-    .bind(...normalizedProductIds)
-    .all();
-
   const spaceIds = new Set();
   const parentIds = new Set();
 
-  for (const row of results || []) {
-    if (row?.id) {
-      spaceIds.add(row.id);
-    }
-    if (row?.parent_id) {
-      parentIds.add(row.parent_id);
+  for (const idChunk of chunkArray(normalizedProductIds, CACHE_QUERY_CHUNK_SIZE)) {
+    const { results } = await db
+      .prepare(
+        `
+        SELECT id, parent_id
+        FROM spaces
+        WHERE product_id IN ${inClause(idChunk)}
+      `
+      )
+      .bind(...idChunk)
+      .all();
+
+    for (const row of results || []) {
+      if (row?.id) {
+        spaceIds.add(row.id);
+      }
+      if (row?.parent_id) {
+        parentIds.add(row.parent_id);
+      }
     }
   }
 
@@ -150,19 +154,28 @@ export async function findProductIdsByVariantIds(db, variantIds = []) {
     return [];
   }
 
-  const { results } = await db
-    .prepare(
-      `
+  const productIds = new Set();
+  for (const idChunk of chunkArray(normalizedVariantIds, CACHE_QUERY_CHUNK_SIZE)) {
+    const { results } = await db
+      .prepare(
+        `
       SELECT DISTINCT product_id
       FROM product_variants
-      WHERE id IN ${inClause(normalizedVariantIds)}
+      WHERE id IN ${inClause(idChunk)}
         AND product_id IS NOT NULL
     `
-    )
-    .bind(...normalizedVariantIds)
-    .all();
+      )
+      .bind(...idChunk)
+      .all();
 
-  return [...new Set((results || []).map((row) => row?.product_id).filter(Boolean))];
+    for (const row of results || []) {
+      if (row?.product_id) {
+        productIds.add(row.product_id);
+      }
+    }
+  }
+
+  return [...productIds];
 }
 
 export async function findReceiptBindingsByIds(db, receiptIds = []) {
@@ -171,18 +184,30 @@ export async function findReceiptBindingsByIds(db, receiptIds = []) {
     return [];
   }
 
-  const { results } = await db
-    .prepare(
-      `
+  const rows = [];
+  const seen = new Set();
+  for (const idChunk of chunkArray(normalizedReceiptIds, CACHE_QUERY_CHUNK_SIZE)) {
+    const { results } = await db
+      .prepare(
+        `
       SELECT DISTINCT product_id, variant_id
       FROM purchase_receipts
-      WHERE id IN ${inClause(normalizedReceiptIds)}
+      WHERE id IN ${inClause(idChunk)}
     `
-    )
-    .bind(...normalizedReceiptIds)
-    .all();
+      )
+      .bind(...idChunk)
+      .all();
 
-  return results || [];
+    for (const row of results || []) {
+      const key = `${row?.product_id || ''}:${row?.variant_id || ''}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        rows.push(row);
+      }
+    }
+  }
+
+  return rows;
 }
 
 export async function findOrderBindingsByIds(db, orderIds = []) {
@@ -191,19 +216,31 @@ export async function findOrderBindingsByIds(db, orderIds = []) {
     return [];
   }
 
-  const { results } = await db
-    .prepare(
-      `
+  const rows = [];
+  const seen = new Set();
+  for (const idChunk of chunkArray(normalizedOrderIds, CACHE_QUERY_CHUNK_SIZE)) {
+    const { results } = await db
+      .prepare(
+        `
       SELECT DISTINCT product_id, variant_id
       FROM orders
-      WHERE id IN ${inClause(normalizedOrderIds)}
+      WHERE id IN ${inClause(idChunk)}
         AND archived_at IS NULL
     `
-    )
-    .bind(...normalizedOrderIds)
-    .all();
+      )
+      .bind(...idChunk)
+      .all();
 
-  return results || [];
+    for (const row of results || []) {
+      const key = `${row?.product_id || ''}:${row?.variant_id || ''}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        rows.push(row);
+      }
+    }
+  }
+
+  return rows;
 }
 
 export async function resolveOrderAffectedProductIds(db, event, payload = {}) {

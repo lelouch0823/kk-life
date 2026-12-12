@@ -17,7 +17,7 @@ export class SearchRepository {
    * @param {import('../types/database.js').D1Database} db
    * @param {object} [deps={}] - 依赖注入
    */
-  constructor(db, deps = {}) {
+  constructor(db, _deps = {}) {
     this.db = db;
   }
 
@@ -29,8 +29,12 @@ export class SearchRepository {
    * @returns {Promise<Array>}
    */
   async searchFiles(query, { limit = DEFAULT_LIMIT } = {}) {
-    const sanitized = sanitizeFts5Query(query);
-    if (!sanitized) return [];
+    const rawQuery = String(query || '').trim();
+    if (!rawQuery) return [];
+    const sanitized = sanitizeFts5Query(rawQuery);
+    if (!sanitized) {
+      return this._fallbackSearchFiles(rawQuery, limit);
+    }
 
     try {
       const { results } = await this.db
@@ -52,7 +56,7 @@ export class SearchRepository {
     } catch (err) {
       // FTS 查询失败，降级为 LIKE
       console.warn('[SearchRepository] FTS search failed, falling back to LIKE:', err.message);
-      return this._fallbackSearchFiles(query, limit);
+      return this._fallbackSearchFiles(rawQuery, limit);
     }
   }
 
@@ -83,15 +87,18 @@ export class SearchRepository {
   }
 
   /**
-   * 搜索商品（FTS5 全文搜索，降级为 LIKE）
+   * 搜索商品（FTS5 全文搜索，失败时降级为 LIKE，并过滤已归档商品）
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10]
    * @returns {Promise<Array>}
    */
   async searchProducts(query, { limit = DEFAULT_LIMIT } = {}) {
-    const hasFts = await checkFtsTable(this.db, 'products_fts');
-    const hasUpstream = await checkFtsTable(this.db, 'variant_upstream_codes');
+    const [hasFts, hasUpstream, hasProjection] = await Promise.all([
+      checkFtsTable(this.db, 'products_fts'),
+      checkFtsTable(this.db, 'variant_upstream_codes'),
+      checkFtsTable(this.db, 'product_projection'),
+    ]);
     const normToken = hasUpstream ? normalizeLookupToken(query) : '';
     const upstreamOrClause =
       hasUpstream && normToken
@@ -109,19 +116,23 @@ export class SearchRepository {
       hasUpstream && normToken
         ? [buildContainsPattern(normToken), buildContainsPattern(normToken)]
         : [];
+    const activeJoin = hasProjection ? 'JOIN product_projection pp ON pp.product_id = p.id' : '';
+    const activeFilter = hasProjection ? 'pp.active_variant_count > 0 AND ' : '';
 
     const pattern = buildContainsPattern(query);
     if (hasFts) {
       const sanitized = sanitizeFts5Query(query);
       if (sanitized) {
-        // FTS5 unicode61 对中文仅支持前缀词元匹配，联合 LIKE 确保非前缀中文子串（如搜「迷宫」命中「小号迷宫」）与品牌/系列不漏召回
-        const { results } = await this.db
-          .prepare(
-            `
+        try {
+          // FTS5 unicode61 对中文仅支持前缀词元匹配，联合 LIKE 确保非前缀中文子串（如搜「迷宫」命中「小号迷宫」）与品牌/系列不漏召回
+          const { results } = await this.db
+            .prepare(
+              `
                     SELECT p.id, p.name, p.spu, p.created_at,
                            'product' AS result_type
                     FROM products p
-                    WHERE (
+                    ${activeJoin}
+                    WHERE ${activeFilter}(
                       p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)
                       OR p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
                       OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
@@ -132,10 +143,16 @@ export class SearchRepository {
                     ORDER BY p.created_at DESC
                     LIMIT ?
                 `
-          )
-          .bind(`"${sanitized}"*`, pattern, pattern, pattern, pattern, ...upstreamParams, limit)
-          .all();
-        return results;
+            )
+            .bind(`"${sanitized}"*`, pattern, pattern, pattern, pattern, ...upstreamParams, limit)
+            .all();
+          return results;
+        } catch (err) {
+          console.warn(
+            '[SearchRepository] Product FTS search failed, falling back to LIKE:',
+            err.message
+          );
+        }
       }
     }
 
@@ -146,12 +163,14 @@ export class SearchRepository {
             SELECT p.id, p.name, p.spu, p.created_at,
                    'product' AS result_type
             FROM products p
-            WHERE (
+            ${activeJoin}
+            WHERE ${activeFilter}(
               p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
               OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
               OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
               OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
-            )${upstreamOrClause}
+              ${upstreamOrClause}
+            )
             ORDER BY p.created_at DESC
             LIMIT ?
         `
@@ -162,7 +181,7 @@ export class SearchRepository {
   }
 
   /**
-   * 搜索订单（FTS5 全文搜索，降级为 LIKE）
+   * 搜索订单（FTS5 全文搜索，失败时降级为 LIKE）
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10]
@@ -173,9 +192,10 @@ export class SearchRepository {
     if (hasFts) {
       const sanitized = sanitizeFts5Query(query);
       if (sanitized) {
-        const { results } = await this.db
-          .prepare(
-            `
+        try {
+          const { results } = await this.db
+            .prepare(
+              `
                     SELECT o.id, o.order_no, o.status, o.created_at,
                            c.name AS customer_name,
                            'order' AS result_type
@@ -186,10 +206,16 @@ export class SearchRepository {
                     ORDER BY o.created_at DESC
                     LIMIT ?
                 `
-          )
-          .bind(`"${sanitized}"*`, limit)
-          .all();
-        return results;
+            )
+            .bind(`"${sanitized}"*`, limit)
+            .all();
+          return results;
+        } catch (err) {
+          console.warn(
+            '[SearchRepository] Order FTS search failed, falling back to LIKE:',
+            err.message
+          );
+        }
       }
     }
 
@@ -215,7 +241,7 @@ export class SearchRepository {
   }
 
   /**
-   * 搜索客户（FTS5 全文搜索，降级为 LIKE）
+   * 搜索客户（FTS5 全文搜索，失败时降级为 LIKE）
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10]
@@ -226,9 +252,10 @@ export class SearchRepository {
     if (hasFts) {
       const sanitized = sanitizeFts5Query(query);
       if (sanitized) {
-        const { results } = await this.db
-          .prepare(
-            `
+        try {
+          const { results } = await this.db
+            .prepare(
+              `
                     SELECT c.id, c.name, c.phone, c.created_at,
                            'customer' AS result_type
                     FROM customers c
@@ -237,10 +264,16 @@ export class SearchRepository {
                     ORDER BY rank
                     LIMIT ?
                 `
-          )
-          .bind(`"${sanitized}"*`, limit)
-          .all();
-        return results;
+            )
+            .bind(`"${sanitized}"*`, limit)
+            .all();
+          return results;
+        } catch (err) {
+          console.warn(
+            '[SearchRepository] Customer FTS search failed, falling back to LIKE:',
+            err.message
+          );
+        }
       }
     }
 

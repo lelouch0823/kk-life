@@ -4,12 +4,8 @@
  * 处理审计日志的查询和导出
  */
 
-const AUDIT_LOG_COLUMNS = `
-  id, user_id, actor_type, actor_id, actor_name, actor_role,
-  source_app, request_id, trace_id, domain, action, result, severity,
-  target_type, target_id, target_label, summary, payload,
-  changes_json, metadata_json, ip_address, user_agent, created_at
-`;
+const AUDIT_LOG_COLUMNS =
+  'id, user_id, actor_type, actor_id, actor_name, actor_role, source_app, request_id, trace_id, domain, action, result, severity, target_type, target_id, target_label, summary, payload, changes_json, metadata_json, ip_address, user_agent, created_at';
 
 /**
  * @typedef {Object} AuditLogFilters
@@ -80,13 +76,21 @@ export class AuditLogRepository {
       conditions.push('target_id = ?');
       bindings.push(filters.targetId);
     }
-    if (filters.start) {
+    if (filters.start !== undefined && filters.start !== null && filters.start !== '') {
+      const startTs = Number(filters.start);
+      if (!Number.isFinite(startTs)) {
+        throw new RangeError('Invalid start timestamp');
+      }
       conditions.push('created_at >= ?');
-      bindings.push(Number(filters.start));
+      bindings.push(startTs);
     }
-    if (filters.end) {
+    if (filters.end !== undefined && filters.end !== null && filters.end !== '') {
+      const endTs = Number(filters.end);
+      if (!Number.isFinite(endTs)) {
+        throw new RangeError('Invalid end timestamp');
+      }
       conditions.push('created_at <= ?');
-      bindings.push(Number(filters.end));
+      bindings.push(endTs);
     }
 
     return {
@@ -151,7 +155,7 @@ export class AuditLogRepository {
       .prepare(
         `SELECT ${AUDIT_LOG_COLUMNS}
          FROM audit_logs ${whereClause}
-         ORDER BY created_at DESC
+         ORDER BY created_at DESC, id DESC
          LIMIT ?`
       )
       .bind(...bindings, limit)

@@ -231,18 +231,36 @@ app.patch(
       inFlightMessage: '当前幂等键对应的商品规格维度归档命令仍在处理中',
       execute: async () => {
         await ensureProductExists(productRepo, productId);
+        let archivedDimension = null;
         let effect = null;
-        if (mode === 'merge_keep') {
-          effect = await dimensionRepo.mergeKeepByDimensionRemoval(productId, dimensionId);
+        if (typeof dimensionRepo.archiveDimensionWithVariants === 'function') {
+          const archived = await dimensionRepo.archiveDimensionWithVariants(
+            productId,
+            dimensionId,
+            mode
+          );
+          archivedDimension = archived.dimension;
+          effect = archived.effect;
         } else {
-          effect = {
-            archivedVariants: await dimensionRepo.archiveVariantsByDimension(
-              productId,
-              dimensionId
-            ),
-          };
+          // 兼容精简 mock：先确认维度归属，再改写变体
+          if (typeof dimensionRepo.findDimension === 'function') {
+            const targetDim = await dimensionRepo.findDimension(productId, dimensionId);
+            if (!targetDim) {
+              throw new NotFoundError('dimension not found');
+            }
+          }
+          if (mode === 'merge_keep') {
+            effect = await dimensionRepo.mergeKeepByDimensionRemoval(productId, dimensionId);
+          } else {
+            effect = {
+              archivedVariants: await dimensionRepo.archiveVariantsByDimension(
+                productId,
+                dimensionId
+              ),
+            };
+          }
+          archivedDimension = await dimensionRepo.archiveDimension(productId, dimensionId);
         }
-        const archivedDimension = await dimensionRepo.archiveDimension(productId, dimensionId);
 
         // 刷新商品投影表：投影是最终一致的派生数据，刷新失败不应让已完成的
         // 归档操作报错（失败会被记录并通过后续事件重试），保持拆分前的非严格模式

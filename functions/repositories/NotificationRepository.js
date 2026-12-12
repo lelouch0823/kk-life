@@ -204,39 +204,53 @@ export class NotificationRepository {
     // 查询通知 (READ)
     // ========================================
     /**
+     * 解析当前 notifications 表可用列（兼容旧表结构）
+     * @private
+     */
+    async _resolveSelectColumns() {
+        const hasReceiver = await this._checkColumnExists('receiver');
+        let hasOrderId = false;
+        try {
+            hasOrderId = await this._checkColumnExists('order_id');
+        }
+        catch (error) {
+            if (!isMissingColumnError(error, ['order_id'])) {
+                console.warn('[NotificationRepository] _resolveSelectColumns order_id check failed:', error?.message);
+                throw error;
+            }
+        }
+        const columns = ['id', 'type', 'title', 'content', 'is_read', 'metadata', 'link', 'created_at'];
+        if (hasReceiver) {
+            columns.push('receiver');
+        }
+        if (hasOrderId) {
+            columns.push('order_id');
+        }
+        return {
+            selectColumns: columns.join(', '),
+            hasReceiver,
+            hasOrderId,
+        };
+    }
+    /**
      * 获取管理端通知列表
      * @param options 查询选项
      * @returns 通知列表和未读数量
      */
     async listForAdmin({ unreadOnly = false, limit = 20 } = {}) {
-        // 基础查询 - 只使用所有表版本都存在的核心列
-        let sql = `SELECT id, type, title, content, is_read, metadata, link, created_at FROM notifications`;
+        const { selectColumns, hasReceiver } = await this._resolveSelectColumns();
+        let sql = `SELECT ${selectColumns} FROM notifications`;
         const params = [];
-        // 尝试使用 receiver 字段过滤，如果不存在则读取全部
-        try {
-            const hasReceiver = await this._checkColumnExists('receiver');
-            if (hasReceiver) {
-                sql += ` WHERE receiver = 'admin'`;
-                if (unreadOnly) {
-                    sql += ` AND is_read = 0`;
-                }
-            }
-            else {
-                if (unreadOnly) {
-                    sql += ` WHERE is_read = 0`;
-                }
-            }
-        }
-        catch (error) {
-            if (!isMissingColumnError(error, ['receiver'])) {
-                console.warn('[NotificationRepository] listForAdmin column check failed:', error?.message);
-                throw error;
-            }
+        if (hasReceiver) {
+            sql += ` WHERE receiver = 'admin'`;
             if (unreadOnly) {
-                sql += ` WHERE is_read = 0`;
+                sql += ` AND is_read = 0`;
             }
         }
-        sql += ` ORDER BY is_read ASC, created_at DESC LIMIT ?`;
+        else if (unreadOnly) {
+            sql += ` WHERE is_read = 0`;
+        }
+        sql += ` ORDER BY is_read ASC, created_at DESC, id DESC LIMIT ?`;
         params.push(limit);
         const [{ results }, unreadCount] = await Promise.all([
             this.db.prepare(sql).bind(...params).all(),
@@ -253,8 +267,8 @@ export class NotificationRepository {
      * @returns 轮询结果
      */
     async pollForAdmin({ lastId = null, limit = 5 } = {}) {
-        // 并行获取未读数量和最新通知 ID
-        const [unreadCount, latestId] = await Promise.all([
+        const [{ selectColumns, hasReceiver }, unreadCount, latestId] = await Promise.all([
+            this._resolveSelectColumns(),
             this._getAdminUnreadCount(true),
             this._getLatestNotificationId(),
         ]);
@@ -262,50 +276,48 @@ export class NotificationRepository {
         if (lastId && latestId && lastId === latestId) {
             return { unreadCount, latestId, newNotifications: [] };
         }
+        const adminWhereClause = hasReceiver ? ` WHERE receiver = 'admin'` : '';
+        const queryLatestAdminNotifications = async () => {
+            const { results } = await this.db
+                .prepare(`SELECT ${selectColumns} FROM notifications${adminWhereClause} ORDER BY created_at DESC, id DESC LIMIT ?`)
+                .bind(limit)
+                .all();
+            return (results || []).map(this._mapNotification);
+        };
         // 获取 lastId 之后的新通知（如果提供了 lastId）
         let newNotifications = [];
         if (lastId) {
             try {
-                let newSql = `SELECT id, type, title, content, is_read, metadata, link, created_at FROM notifications`;
-                const conditions = [];
-                const params = [];
-                try {
-                    const hasReceiver = await this._checkColumnExists('receiver');
+                const cursorSql = hasReceiver
+                    ? `SELECT created_at, id FROM notifications WHERE id = ? AND receiver = 'admin' LIMIT 1`
+                    : `SELECT created_at, id FROM notifications WHERE id = ? LIMIT 1`;
+                const cursorRow = await this.db.prepare(cursorSql).bind(lastId).first();
+                if (!cursorRow) {
+                    newNotifications = await queryLatestAdminNotifications();
+                }
+                else {
+                    const conditions = [];
+                    const params = [];
                     if (hasReceiver) {
                         conditions.push(`receiver = 'admin'`);
                     }
+                    // 复合游标 (created_at, id)，防止同毫秒多条通知漏推送
+                    conditions.push(`(created_at > ? OR (created_at = ? AND id > ?))`);
+                    params.push(cursorRow.created_at, cursorRow.created_at, cursorRow.id);
+                    const newSql = `SELECT ${selectColumns} FROM notifications WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`;
+                    params.push(limit);
+                    const { results } = await this.db.prepare(newSql).bind(...params).all();
+                    newNotifications = (results || []).map(this._mapNotification);
                 }
-                catch (error) {
-                    if (!isMissingColumnError(error, ['receiver'])) {
-                        console.warn('[NotificationRepository] pollForAdmin receiver check failed:', error?.message);
-                    }
-                }
-                conditions.push(`created_at > (SELECT created_at FROM notifications WHERE id = ?)`);
-                params.push(lastId);
-                if (conditions.length > 0) {
-                    newSql += ` WHERE ${conditions.join(' AND ')}`;
-                }
-                newSql += ` ORDER BY created_at DESC LIMIT ?`;
-                params.push(limit);
-                const { results } = await this.db.prepare(newSql).bind(...params).all();
-                newNotifications = results.map(this._mapNotification);
             }
             catch (error) {
                 console.warn('[NotificationRepository] pollForAdmin query failed:', error?.message);
-                const { results } = await this.db
-                    .prepare(`SELECT id, type, title, content, is_read, metadata, link, created_at FROM notifications ORDER BY created_at DESC LIMIT ?`)
-                    .bind(limit)
-                    .all();
-                newNotifications = results.map(this._mapNotification);
+                newNotifications = await queryLatestAdminNotifications();
             }
         }
         else {
-            // 首次轮询，返回最新通知
-            const { results } = await this.db
-                .prepare(`SELECT id, type, title, content, is_read, metadata, link, created_at FROM notifications ORDER BY created_at DESC LIMIT ?`)
-                .bind(limit)
-                .all();
-            newNotifications = results.map(this._mapNotification);
+            // 首次轮询，仅返回管理端最新通知
+            newNotifications = await queryLatestAdminNotifications();
         }
         return { unreadCount, latestId, newNotifications };
     }
@@ -327,7 +339,7 @@ export class NotificationRepository {
                 throw error;
             }
         }
-        sql += ` ORDER BY created_at DESC LIMIT 1`;
+        sql += ` ORDER BY created_at DESC, id DESC LIMIT 1`;
         const latestRow = await this.db.prepare(sql).first();
         return latestRow?.id || null;
     }
@@ -400,18 +412,20 @@ export class NotificationRepository {
      */
     async listForSalesperson(salespersonId, { unreadOnly = false, limit = 20 } = {}) {
         // 检查是否有销售端相关字段
-        const hasReceiver = await this._checkColumnExists('receiver');
-        const hasSalespersonId = await this._checkColumnExists('salesperson_id');
+        const [{ selectColumns, hasReceiver }, hasSalespersonId] = await Promise.all([
+            this._resolveSelectColumns(),
+            this._checkColumnExists('salesperson_id'),
+        ]);
         // 如果缺少必要字段，返回空列表
         if (!hasReceiver || !hasSalespersonId) {
             return { list: [], unreadCount: 0 };
         }
-        let sql = `SELECT id, type, title, content, is_read, metadata, link, created_at FROM notifications WHERE receiver = 'sales' AND salesperson_id = ?`;
+        let sql = `SELECT ${selectColumns} FROM notifications WHERE receiver = 'sales' AND salesperson_id = ?`;
         const params = [salespersonId];
         if (unreadOnly) {
             sql += ` AND is_read = 0`;
         }
-        sql += ` ORDER BY is_read ASC, created_at DESC LIMIT ?`;
+        sql += ` ORDER BY is_read ASC, created_at DESC, id DESC LIMIT ?`;
         params.push(limit);
         const [{ results }, unreadCount] = await Promise.all([
             this.db.prepare(sql).bind(...params).all(),

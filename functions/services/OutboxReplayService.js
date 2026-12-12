@@ -1,10 +1,12 @@
 import { recordAuditEvent } from '../lib/hono/_shared/audit-helpers.js';
+import { ConflictError } from '../lib/hono/errors.js';
 import { DOMAIN_OUTBOX_CONSUMERS } from './DomainOutboxConsumers.js';
 import { DOMAIN_EVENT_CATALOG } from './DomainEventCatalog.js';
 import { OutboxReplayRepository } from '../repositories/OutboxReplayRepository.js';
 import { createPollerState } from './consumers/_shared.js';
 
 const REPLAYABLE_CONSUMERS = new Set(['audit', 'cache', 'notification', 'webhook', 'emailNotify']);
+const DEFAULT_REPLAY_LEASE_MS = 60_000;
 
 function normalizeBaseUrl(rawUrl) {
   if (!rawUrl) return null;
@@ -23,6 +25,7 @@ export class OutboxReplayService {
     this.env = deps.env || {};
     this.baseUrl = normalizeBaseUrl(deps.baseUrl || null);
     this.now = deps.now || (() => Date.now());
+    this.leaseMs = Number.isFinite(deps.leaseMs) ? deps.leaseMs : DEFAULT_REPLAY_LEASE_MS;
     this.outboxReplayRepo = deps.outboxReplayRepo || new OutboxReplayRepository(db);
     this.consumers = deps.consumers || DOMAIN_OUTBOX_CONSUMERS;
     this.eventCatalog = deps.eventCatalog || DOMAIN_EVENT_CATALOG;
@@ -40,25 +43,120 @@ export class OutboxReplayService {
     );
   }
 
-  async syncReplayedConsumerJob(eventId, consumerName) {
+  /**
+   * 对目标 `(event_id, consumer_name)` 原子 CAS 抢占重放租约，拒绝正处于未过期 `processing` 态的任务，
+   * 防止定时 Poller 或并发重放同时执行消费者（如 `emailNotify` 重复发信）。
+   */
+  async claimConsumerJobForReplay(eventId, consumerName, leaseOwner) {
     if (!this.db || typeof this.db.prepare !== 'function' || !eventId || !consumerName) {
+      return { claimed: false, hasJobRow: false };
+    }
+    const nowTs = this.now();
+    const leasedUntil = nowTs + this.leaseMs;
+    const stmt = this.db.prepare(
+      `UPDATE outbox_consumer_jobs
+       SET status = 'processing',
+           leased_by = ?,
+           leased_until = ?,
+           updated_at = ?
+       WHERE event_id = ?
+         AND consumer_name = ?
+         AND NOT (status = 'processing' AND COALESCE(leased_until, 0) > ?)`
+    );
+    if (!stmt || typeof stmt.bind !== 'function') {
+      return { claimed: false, hasJobRow: false };
+    }
+    const bound = stmt.bind(leaseOwner, leasedUntil, nowTs, eventId, consumerName, nowTs);
+    if (!bound || typeof bound.run !== 'function') {
+      return { claimed: false, hasJobRow: false };
+    }
+    const res = await bound.run();
+    if (Number(res?.meta?.changes || 0) === 1) {
+      return { claimed: true, hasJobRow: true };
+    }
+
+    // 未命中更新：检查是否因存在未过期的 processing 租约而被拒绝
+    const checkStmt = this.db.prepare(
+      `SELECT status, leased_by, leased_until
+       FROM outbox_consumer_jobs
+       WHERE event_id = ? AND consumer_name = ?`
+    );
+    const existingRow =
+      checkStmt && typeof checkStmt.bind === 'function'
+        ? await checkStmt.bind(eventId, consumerName).first?.()
+        : null;
+    if (
+      existingRow &&
+      existingRow.status === 'processing' &&
+      Number(existingRow.leased_until || 0) > nowTs
+    ) {
+      throw new ConflictError(
+        `Outbox consumer job (${eventId}, ${consumerName}) is currently processing`
+      );
+    }
+
+    return { claimed: false, hasJobRow: Boolean(existingRow) };
+  }
+
+  async releaseReplayedConsumerJobOnFailure(eventId, consumerName, leaseOwner, errorMessage) {
+    if (!this.db || typeof this.db.prepare !== 'function' || !eventId || !consumerName || !leaseOwner) {
       return null;
     }
     const timestamp = this.now();
     const stmt = this.db.prepare(
       `UPDATE outbox_consumer_jobs
-       SET status = 'published',
-           processed_at = ?,
+       SET status = 'failed',
            leased_by = NULL,
            leased_until = NULL,
-           last_error = NULL,
+           last_error = ?,
            updated_at = ?
        WHERE event_id = ?
          AND consumer_name = ?
-         AND status != 'published'`
+         AND leased_by = ?`
     );
     if (!stmt || typeof stmt.bind !== 'function') return null;
-    const bound = stmt.bind(timestamp, timestamp, eventId, consumerName);
+    const bound = stmt.bind(
+      String(errorMessage || 'replay failed').slice(0, 500),
+      timestamp,
+      eventId,
+      consumerName,
+      leaseOwner
+    );
+    if (!bound || typeof bound.run !== 'function') return null;
+    return bound.run();
+  }
+
+  async syncReplayedConsumerJob(eventId, consumerName, leaseOwner = null) {
+    if (!this.db || typeof this.db.prepare !== 'function' || !eventId || !consumerName) {
+      return null;
+    }
+    const timestamp = this.now();
+    const sql = leaseOwner
+      ? `UPDATE outbox_consumer_jobs
+         SET status = 'published',
+             processed_at = ?,
+             leased_by = NULL,
+             leased_until = NULL,
+             last_error = NULL,
+             updated_at = ?
+         WHERE event_id = ?
+           AND consumer_name = ?
+           AND (leased_by = ? OR status != 'published')`
+      : `UPDATE outbox_consumer_jobs
+         SET status = 'published',
+             processed_at = ?,
+             leased_by = NULL,
+             leased_until = NULL,
+             last_error = NULL,
+             updated_at = ?
+         WHERE event_id = ?
+           AND consumer_name = ?
+           AND status != 'published'`;
+    const stmt = this.db.prepare(sql);
+    if (!stmt || typeof stmt.bind !== 'function') return null;
+    const bound = leaseOwner
+      ? stmt.bind(timestamp, timestamp, eventId, consumerName, leaseOwner)
+      : stmt.bind(timestamp, timestamp, eventId, consumerName);
     if (!bound || typeof bound.run !== 'function') return null;
     return bound.run();
   }
@@ -150,22 +248,50 @@ export class OutboxReplayService {
             throw new Error(`unknown outbox consumer: ${resolvedConsumerName}`);
           }
 
-          await consumer({
-            db: this.db,
-            env: this.env,
-            event,
-            baseUrl: resolvedBaseUrl,
-            state,
-            replay: {
-              runId: run.id,
-              requestedBy,
-              mode: 'operator_replay',
-              dryRun: false,
-              consumerName: resolvedConsumerName,
-            },
-          });
+          const targetEventId = event.id || event.event_id;
+          const leaseOwner = `replay:${run.id}:${resolvedConsumerName}`;
+          const leaseResult = await this.claimConsumerJobForReplay(
+            targetEventId,
+            resolvedConsumerName,
+            leaseOwner
+          );
 
-          await this.syncReplayedConsumerJob(event.id || event.event_id, resolvedConsumerName);
+          try {
+            await consumer({
+              db: this.db,
+              env: this.env,
+              event,
+              baseUrl: resolvedBaseUrl,
+              state,
+              replay: {
+                runId: run.id,
+                requestedBy,
+                mode: 'operator_replay',
+                dryRun: false,
+                consumerName: resolvedConsumerName,
+              },
+            });
+          } catch (consumerError) {
+            if (leaseResult.claimed) {
+              try {
+                await this.releaseReplayedConsumerJobOnFailure(
+                  targetEventId,
+                  resolvedConsumerName,
+                  leaseOwner,
+                  consumerError?.message || consumerError
+                );
+              } catch (releaseError) {
+                console.error('[OutboxReplay] failed to release replay lease:', releaseError);
+              }
+            }
+            throw consumerError;
+          }
+
+          await this.syncReplayedConsumerJob(
+            targetEventId,
+            resolvedConsumerName,
+            leaseResult.claimed ? leaseOwner : null
+          );
 
           replayedCount += 1;
           await this.auditRecorder(this.db, {

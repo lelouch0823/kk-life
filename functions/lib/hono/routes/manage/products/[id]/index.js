@@ -9,7 +9,7 @@ import { VariantUpstreamCodeRepository } from '../../../../../../repositories/Va
 import { chunkArray } from '../../../../../../lib/db/batch.js';
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
-import { NotFoundError, BadRequestError } from '../../../../errors.js';
+import { NotFoundError, BadRequestError, ConflictError } from '../../../../errors.js';
 import { requirePermission } from '../../../../middleware/auth.js';
 import { ProductCatalogService } from '../../../../../../services/ProductCatalogService.js';
 import { loadVariantReplenishmentMap } from '../../../_shared/variant-replenishment.js';
@@ -67,9 +67,11 @@ async function loadVariantImagesMap(db, variantIds = []) {
     const placeholders = idChunk.map(() => '?').join(',');
     const { results } = await db
       .prepare(
-        `SELECT * FROM variant_images
-         WHERE variant_id IN (${placeholders})
-         ORDER BY is_primary DESC, sort_order ASC, created_at ASC`
+        `SELECT vi.*
+         FROM variant_images vi
+         JOIN files f ON f.id = vi.image_id AND COALESCE(f.is_deleted, 0) = 0
+         WHERE vi.variant_id IN (${placeholders})
+         ORDER BY vi.is_primary DESC, vi.sort_order ASC, vi.created_at ASC`
       )
       .bind(...idChunk)
       .all();
@@ -421,58 +423,83 @@ app.delete('/:id', async (c) => {
   const { env } = c;
   const id = c.req.param('id');
   const requestFingerprint = buildProductArchiveRequestFingerprint(id);
-  const { replay, resume, reservation, commandIdempotencyRepo } =
+  const { replay, resume, failedReplay, reservation, commandIdempotencyRepo } =
     await reserveProductArchiveCommand(c, { requestFingerprint });
 
   if (replay) {
     return c.json(getProductArchivePublicResponse(replay));
   }
 
-  const repo = new ProductRepository(env.DB);
-  await ensureProductExists(repo, id);
-  const auditRepo = new VariantAuditRepository(env.DB);
-  if (resume) {
-    const storedArchive = normalizeProductArchiveStoredResponse(resume, id);
-    if (
-      !storedArchive?.variantAuditPersisted &&
-      Array.isArray(storedArchive?.variantAuditEvents) &&
-      storedArchive.variantAuditEvents.length > 0
-    ) {
-      await auditRepo.createBatch(storedArchive.variantAuditEvents);
-      storedArchive.variantAuditPersisted = true;
-    }
-    await refreshProductProjectionStrict(c, storedArchive?.productId || id);
-    await publishProductArchivedCacheEvent(c, storedArchive?.productId || id, {
-      commandId: reservation.record?.command_id,
-      correlationId: reservation.record?.command_id,
-    });
-    await commandIdempotencyRepo
-      .buildFinalizeStatement(reservation.record?.command_id, storedArchive)
-      .run();
-    scheduleAuditEvent(c, {
-      domain: 'products',
-      action: 'product.archive',
-      result: 'success',
-      severity: 'critical',
-      targetType: 'product',
-      targetId: id,
-      target_label: id,
-      summary: `Archived product ${id}`,
-      metadata: {
-        variantCount: Array.isArray(storedArchive?.variantAuditEvents)
-          ? storedArchive.variantAuditEvents.length
-          : 0,
+  if (failedReplay) {
+    return c.json(
+      {
+        success: false,
+        error: failedReplay.message || '命令执行失败',
       },
-    });
-    return c.json(getProductArchivePublicResponse(storedArchive));
+      Number(failedReplay.statusCode) || 500
+    );
   }
 
-  const now = Date.now();
+  const repo = new ProductRepository(env.DB);
+  const auditRepo = new VariantAuditRepository(env.DB);
   const variantRepo = new ProductVariantRepository(env.DB);
   const ownsReservation = resolveReservationOwnership(reservation);
+  const resumedState = resume ? normalizeProductArchiveStoredResponse(resume, id) : null;
   let archiveState = null;
+  let committed = false;
+
+  const assertFinalized = (finalizeResult) => {
+    if (
+      finalizeResult?.meta &&
+      finalizeResult.meta.changes !== undefined &&
+      Number(finalizeResult.meta.changes) !== 1
+    ) {
+      throw new ConflictError('当前幂等键对应的商品归档命令状态已变更，请重试');
+    }
+  };
 
   try {
+    await ensureProductExists(repo, id);
+
+    if (resumedState) {
+      if (
+        !resumedState?.variantAuditPersisted &&
+        Array.isArray(resumedState?.variantAuditEvents) &&
+        resumedState.variantAuditEvents.length > 0
+      ) {
+        await auditRepo.createBatch(resumedState.variantAuditEvents);
+        resumedState.variantAuditPersisted = true;
+      }
+      await refreshProductProjectionStrict(c, resumedState?.productId || id);
+      await publishProductArchivedCacheEvent(c, resumedState?.productId || id, {
+        commandId: reservation.record?.command_id,
+        correlationId: reservation.record?.command_id,
+      });
+      const finalizeResult = await commandIdempotencyRepo
+        .buildFinalizeStatement(reservation.record?.command_id, resumedState)
+        .run();
+      assertFinalized(finalizeResult);
+      committed = true;
+
+      scheduleAuditEvent(c, {
+        domain: 'products',
+        action: 'product.archive',
+        result: 'success',
+        severity: 'critical',
+        targetType: 'product',
+        targetId: id,
+        target_label: id,
+        summary: `Archived product ${id}`,
+        metadata: {
+          variantCount: Array.isArray(resumedState?.variantAuditEvents)
+            ? resumedState.variantAuditEvents.length
+            : 0,
+        },
+      });
+      return c.json(getProductArchivePublicResponse(resumedState));
+    }
+
+    const now = Date.now();
     const beforeVariants = await variantRepo.findByProductId(id);
     const result = await env.DB.prepare(
       `UPDATE product_variants SET status = 'archived', updated_at = ? WHERE product_id = ?`
@@ -512,9 +539,11 @@ app.delete('/:id', async (c) => {
       commandId: reservation.record?.command_id,
       correlationId: reservation.record?.command_id,
     });
-    await commandIdempotencyRepo
+    const finalizeResult = await commandIdempotencyRepo
       .buildFinalizeStatement(reservation.record?.command_id, archiveState)
       .run();
+    assertFinalized(finalizeResult);
+    committed = true;
 
     scheduleAuditEvent(c, {
       domain: 'products',
@@ -529,10 +558,21 @@ app.delete('/:id', async (c) => {
     });
     return c.json(archiveState.response);
   } catch (error) {
-    if (archiveState) {
+    if (committed) {
+      console.error('Product archive post-commit side effect failed:', error);
+      return c.json(
+        getProductArchivePublicResponse(archiveState || resumedState) || {
+          success: true,
+          message: 'Product variants archived',
+        }
+      );
+    }
+
+    const stateToPersistFailed = archiveState || resumedState;
+    if (stateToPersistFailed) {
       try {
         await commandIdempotencyRepo
-          .buildFinalizeStatement(reservation.record?.command_id, archiveState, 'failed')
+          .buildFinalizeStatement(reservation.record?.command_id, stateToPersistFailed, 'failed')
           .run();
       } catch (finalizeError) {
         console.error('Product archive idempotency finalize failed:', finalizeError);

@@ -9,10 +9,15 @@ import {
   hasVariantOptionSelections,
   PRODUCT_MUTABLE_FIELDS,
 } from './batch-import.js';
-import { loadVariantImageSnapshot, rollbackPatchedProduct } from './maintenance.js';
+import {
+  loadVariantImageSnapshot,
+  loadVariantUpstreamCodesSnapshot,
+  rollbackPatchedProduct,
+} from './maintenance.js';
 import { syncCatalogVariantImages } from './variant-images.js';
 import {
   assertNoConflictingUpstreamCodes,
+  hasUpstreamCodesPayload,
   syncCatalogVariantUpstreamCodes,
 } from './variant-upstream-codes.js';
 
@@ -78,6 +83,7 @@ export async function executeProductCatalogPatch({
   let result = { success: true, changes: 0 };
   let beforeVariants = null;
   let beforeVariantImages = new Map();
+  let beforeVariantUpstreamCodes = null;
   let afterVariants = null;
   let productUpdated = false;
 
@@ -103,6 +109,12 @@ export async function executeProductCatalogPatch({
         variants: beforeVariants,
         variantRepo,
       });
+      if (hasUpstreamCodesPayload(nextBody.variants)) {
+        beforeVariantUpstreamCodes = await loadVariantUpstreamCodesSnapshot({
+          db,
+          variants: beforeVariants,
+        });
+      }
 
       const dimensions =
         syncedDimensions ||
@@ -186,6 +198,7 @@ export async function executeProductCatalogPatch({
           didSyncVariants,
           beforeVariants,
           beforeVariantImages,
+          beforeVariantUpstreamCodes,
           afterVariants,
         });
       } catch (rollbackError) {

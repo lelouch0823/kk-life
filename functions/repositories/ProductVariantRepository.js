@@ -339,29 +339,75 @@ export class ProductVariantRepository {
         }
         return variant;
     }
+    async findExistingIdsByProduct(variantIds = [], productId) {
+        const normalizedIds = [
+            ...new Set((Array.isArray(variantIds) ? variantIds : [])
+                .map((id) => String(id || '').trim())
+                .filter(Boolean)),
+        ];
+        const ownedIds = new Set();
+        if (normalizedIds.length === 0 || !productId) {
+            return ownedIds;
+        }
+        // 固定参数 product_id 占 1 位，IN 列表每块 <= 90 严守 D1 100 绑定参数上限
+        for (let i = 0; i < normalizedIds.length; i += 90) {
+            const chunk = normalizedIds.slice(i, i + 90);
+            const placeholders = chunk.map(() => '?').join(',');
+            const { results } = await this.db
+                .prepare(`SELECT id FROM product_variants WHERE product_id = ? AND id IN (${placeholders})`)
+                .bind(productId, ...chunk)
+                .all();
+            for (const row of results || []) {
+                if (row?.id) {
+                    ownedIds.add(String(row.id));
+                }
+            }
+        }
+        return ownedIds;
+    }
     async updateMovingAverageCost(variantId, newlyArrivedQuantity, totalArrivedCost) {
         const safeArrivedQty = Math.max(0, Number(newlyArrivedQuantity) || 0);
         if (!variantId || safeArrivedQty <= 0)
             return false;
-        const row = await this.db
-            .prepare('SELECT stock_quantity, cost_price FROM product_variants WHERE id = ?')
-            .bind(variantId)
-            .first();
-        if (!row)
-            return false;
-        const currentStockQty = Math.max(0, Number(row.stock_quantity) || 0);
-        const currentCost = Number(row.cost_price) || 0;
-        const safeArrivedCost = Number(totalArrivedCost) || 0;
-        const preArrivalQty = Math.max(currentStockQty - safeArrivedQty, 0);
-        const denominator = preArrivalQty + safeArrivedQty;
-        if (denominator <= 0)
-            return false;
-        const nextCost = ((preArrivalQty * currentCost) + safeArrivedCost) / denominator;
-        const result = await this.db
-            .prepare('UPDATE product_variants SET cost_price = ?, updated_at = ? WHERE id = ?')
-            .bind(nextCost, now(), variantId)
-            .run();
-        return hasChanges(result);
+        const maxAttempts = 3;
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+            const row = await this.db
+                .prepare(`
+                    SELECT
+                        COALESCE(ib.on_hand, pv.stock_quantity, 0) AS stock_quantity,
+                        pv.cost_price,
+                        pv.updated_at
+                    FROM product_variants pv
+                    LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+                    WHERE pv.id = ?
+                `)
+                .bind(variantId)
+                .first();
+            if (!row)
+                return false;
+            const currentStockQty = Math.max(0, Number(row.stock_quantity) || 0);
+            const currentCost = Number(row.cost_price) || 0;
+            const safeArrivedCost = Number(totalArrivedCost) || 0;
+            const preArrivalQty = Math.max(currentStockQty - safeArrivedQty, 0);
+            const denominator = preArrivalQty + safeArrivedQty;
+            if (denominator <= 0)
+                return false;
+            const nextCost = ((preArrivalQty * currentCost) + safeArrivedCost) / denominator;
+            const nextUpdatedAt = Math.max(now(), Number(row.updated_at || 0) + 1);
+            const result = row.updated_at !== undefined && row.updated_at !== null
+                ? await this.db
+                    .prepare('UPDATE product_variants SET cost_price = ?, updated_at = ? WHERE id = ? AND updated_at = ?')
+                    .bind(nextCost, nextUpdatedAt, variantId, row.updated_at)
+                    .run()
+                : await this.db
+                    .prepare('UPDATE product_variants SET cost_price = ?, updated_at = ? WHERE id = ?')
+                    .bind(nextCost, nextUpdatedAt, variantId)
+                    .run();
+            if (hasChanges(result)) {
+                return true;
+            }
+        }
+        return false;
     }
     buildAuditEvents(productId, beforeVariants = [], afterVariants = []) {
         const beforeMap = new Map((beforeVariants || []).map((variant) => [variant.id, variant]));

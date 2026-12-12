@@ -1,6 +1,83 @@
 import { generatePrefixedId } from '../_shared/utils.js';
 import { parseJsonObject } from '../api/utils/json.js';
-import { buildSetClause } from '../api/utils/sql.js';
+import { buildSetClause, inClause } from '../api/utils/sql.js';
+import { assertProductionSecret, isRemoteProtectedEnv } from '../api/utils/secret-guard.js';
+import { chunkArray } from '../lib/db/batch.js';
+
+export const ERP_SEALED_PREFIX = 'enc:aes-gcm-v1:';
+const ERP_KEY_DERIVATION_CONTEXT = 'kk-life:erp-sync:aes-gcm-v1:';
+const DEV_FALLBACK_ERP_SECRET = 'kk-life-dev-only-erp-encryption-key';
+const MAX_SYNC_LOGS_LIMIT = 200;
+const DEFAULT_MAPPINGS_LIMIT = 500;
+const MAX_MAPPINGS_LIMIT = 1000;
+const MAPPING_QUERY_CHUNK_SIZE = 90;
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function isSealedErpSecretValue(value) {
+  return typeof value === 'string' && value.startsWith(ERP_SEALED_PREFIX);
+}
+
+async function deriveErpAesKey(secret) {
+  const normalized = String(secret || '').trim();
+  if (!normalized) {
+    const err = new Error('Missing encryption secret for ERP credentials');
+    err.code = 'ERP_ENCRYPTION_SECRET_MISSING';
+    throw err;
+  }
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${ERP_KEY_DERIVATION_CONTEXT}${normalized}`)
+  );
+  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, [
+    'encrypt',
+    'decrypt',
+  ]);
+}
+
+async function sealErpSecretString(plaintext, secret) {
+  if (isSealedErpSecretValue(plaintext)) return plaintext;
+  const key = await deriveErpAesKey(secret);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(String(plaintext));
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+  return `${ERP_SEALED_PREFIX}${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(ciphertext))}`;
+}
+
+async function unsealErpSecretString(sealedValue, secret) {
+  if (!isSealedErpSecretValue(sealedValue)) return sealedValue;
+  const body = sealedValue.slice(ERP_SEALED_PREFIX.length);
+  const separator = body.indexOf(':');
+  if (separator <= 0) {
+    const err = new Error('Malformed sealed ERP secret payload');
+    err.code = 'ERP_SEALED_SECRET_INVALID';
+    throw err;
+  }
+  const iv = base64ToBytes(body.slice(0, separator));
+  const ciphertext = base64ToBytes(body.slice(separator + 1));
+  const key = await deriveErpAesKey(secret);
+  const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+  return new TextDecoder().decode(decrypted);
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
 
 /**
  * ERP 同步数据访问层
@@ -9,10 +86,86 @@ import { buildSetClause } from '../api/utils/sql.js';
 export class ErpSyncRepository {
   constructor(db, deps = {}) {
     this.db = db;
+    this.env = deps.env || {};
+    this.encryptionSecret = deps.encryptionSecret ?? deps.secret ?? null;
+    this.requireEncryptionSecret = Boolean(deps.requireEncryptionSecret);
     this.now = deps.now || (() => Date.now());
     this.idFactory = deps.idFactory || (() => generatePrefixedId('erp_'));
     this.logIdFactory = deps.logIdFactory || (() => generatePrefixedId('erpl_'));
     this.mappingIdFactory = deps.mappingIdFactory || (() => generatePrefixedId('erpm_'));
+  }
+
+  _resolveEncryptionSecret() {
+    const explicit = String(
+      this.encryptionSecret ||
+        this.env?.ERP_ENCRYPTION_SECRET ||
+        this.env?.PASSWORD_PEPPER ||
+        this.env?.JWT_SECRET ||
+        ''
+    ).trim();
+
+    if (isRemoteProtectedEnv(this.env)) {
+      assertProductionSecret(
+        this.env,
+        'ERP_ENCRYPTION_SECRET / PASSWORD_PEPPER / JWT_SECRET',
+        explicit
+      );
+      return explicit;
+    }
+
+    if (this.requireEncryptionSecret && !explicit) {
+      const err = new Error('Missing encryption secret for ERP credentials');
+      err.code = 'ERP_ENCRYPTION_SECRET_MISSING';
+      throw err;
+    }
+
+    return explicit || DEV_FALLBACK_ERP_SECRET;
+  }
+
+  async _encryptCredentialsPayload(credentials = {}) {
+    const normalized = isPlainObject(credentials) ? credentials : {};
+    const secret = this._resolveEncryptionSecret();
+    return sealErpSecretString(JSON.stringify(normalized), secret);
+  }
+
+  async _decryptCredentialsPayload(rawCredentials) {
+    if (typeof rawCredentials === 'string' && isSealedErpSecretValue(rawCredentials)) {
+      const secret = this._resolveEncryptionSecret();
+      const plainJson = await unsealErpSecretString(rawCredentials, secret);
+      return parseJsonObject(plainJson, {});
+    }
+    // 兼容历史明文 JSON 凭据读取
+    return parseJsonObject(rawCredentials, {});
+  }
+
+  async _encryptConfigPayload(config = {}) {
+    const normalized = isPlainObject(config) ? { ...config } : {};
+    const secret = this._resolveEncryptionSecret();
+    if (typeof normalized.webhook_secret === 'string' && normalized.webhook_secret.trim() !== '') {
+      normalized.webhook_secret = await sealErpSecretString(normalized.webhook_secret, secret);
+    }
+    if (typeof normalized.webhookSecret === 'string' && normalized.webhookSecret.trim() !== '') {
+      normalized.webhookSecret = await sealErpSecretString(normalized.webhookSecret, secret);
+    }
+    return JSON.stringify(normalized);
+  }
+
+  async _decryptConfigSecrets(rawConfig = {}) {
+    if (!isPlainObject(rawConfig)) return rawConfig;
+    const result = { ...rawConfig };
+    const hasSealedSnake = isSealedErpSecretValue(result.webhook_secret);
+    const hasSealedCamel = isSealedErpSecretValue(result.webhookSecret);
+    if (!hasSealedSnake && !hasSealedCamel) {
+      return result;
+    }
+    const secret = this._resolveEncryptionSecret();
+    if (hasSealedSnake) {
+      result.webhook_secret = await unsealErpSecretString(result.webhook_secret, secret);
+    }
+    if (hasSealedCamel) {
+      result.webhookSecret = await unsealErpSecretString(result.webhookSecret, secret);
+    }
+    return result;
   }
 
   // ============================================
@@ -21,9 +174,11 @@ export class ErpSyncRepository {
 
   async listConnections() {
     const { results } = await this.db
-      .prepare('SELECT * FROM erp_connections ORDER BY created_at DESC')
+      .prepare('SELECT * FROM erp_connections ORDER BY created_at DESC LIMIT 200')
       .all();
-    return (results || []).map((row) => this._rowToConnection(row, { includeSecrets: false }));
+    return Promise.all(
+      (results || []).map((row) => this._rowToConnection(row, { includeSecrets: false }))
+    );
   }
 
   async getConnectionById(id) {
@@ -60,6 +215,8 @@ export class ErpSyncRepository {
   }) {
     const id = this.idFactory();
     const timestamp = this.now();
+    const encryptedCredentials = await this._encryptCredentialsPayload(credentials);
+    const encryptedConfig = await this._encryptConfigPayload(config);
     await this.db
       .prepare(
         `INSERT INTO erp_connections (id, name, adapter_type, base_url, auth_type, credentials, config, sync_direction, created_by, created_at, updated_by, updated_at)
@@ -71,8 +228,8 @@ export class ErpSyncRepository {
         adapterType,
         baseUrl,
         authType,
-        JSON.stringify(credentials),
-        JSON.stringify(config),
+        encryptedCredentials,
+        encryptedConfig,
         syncDirection,
         actorId,
         timestamp,
@@ -97,11 +254,11 @@ export class ErpSyncRepository {
     if (authType !== undefined) dbUpdates.auth_type = authType;
     if (credentials !== undefined) {
       const mergedCredentials = this._mergeCredentials(current.credentials, credentials);
-      dbUpdates.credentials = JSON.stringify(mergedCredentials);
+      dbUpdates.credentials = await this._encryptCredentialsPayload(mergedCredentials);
     }
     if (config !== undefined) {
       const mergedConfig = this._mergeConfig(current.config, config);
-      dbUpdates.config = JSON.stringify(mergedConfig);
+      dbUpdates.config = await this._encryptConfigPayload(mergedConfig);
     }
     if (syncDirection !== undefined) dbUpdates.sync_direction = syncDirection;
     if (enabled !== undefined) dbUpdates.enabled = enabled ? 1 : 0;
@@ -117,13 +274,12 @@ export class ErpSyncRepository {
   }
 
   /**
-   * 合并更新凭据：忽略缺省、空串与脱敏占位符 '***'，防止编辑基础信息覆写已持久化密钥；
+   * 递归合并更新凭据：忽略缺省、空串与脱敏占位符 '***'，防止编辑基础信息覆写已持久化密钥；
    * 若调用方显式将某键设为 null，则允许删除该凭据键。
    */
   _mergeCredentials(currentCredentials = {}, incomingCredentials = {}) {
-    const base =
-      currentCredentials && typeof currentCredentials === 'object' ? { ...currentCredentials } : {};
-    if (!incomingCredentials || typeof incomingCredentials !== 'object') {
+    const base = isPlainObject(currentCredentials) ? { ...currentCredentials } : {};
+    if (!isPlainObject(incomingCredentials)) {
       return base;
     }
     for (const [key, value] of Object.entries(incomingCredentials)) {
@@ -137,6 +293,8 @@ export class ErpSyncRepository {
           continue;
         }
         base[key] = value;
+      } else if (isPlainObject(value)) {
+        base[key] = this._mergeCredentials(isPlainObject(base[key]) ? base[key] : {}, value);
       } else {
         base[key] = value;
       }
@@ -204,6 +362,8 @@ export class ErpSyncRepository {
   // ============================================
 
   async listSyncLogs({ connectionId, entityType, status, page = 1, limit = 20 } = {}) {
+    const safePage = Math.max(1, Math.floor(Number(page) || 1));
+    const safeLimit = Math.max(1, Math.min(MAX_SYNC_LOGS_LIMIT, Math.floor(Number(limit) || 20)));
     const conditions = [];
     const params = [];
     if (connectionId) {
@@ -219,7 +379,7 @@ export class ErpSyncRepository {
       params.push(status);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const offset = (page - 1) * limit;
+    const offset = (safePage - 1) * safeLimit;
 
     const countRow = await this.db
       .prepare(`SELECT COUNT(*) as total FROM erp_sync_logs ${where}`)
@@ -230,14 +390,14 @@ export class ErpSyncRepository {
       .prepare(
         `SELECT * FROM erp_sync_logs ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
       )
-      .bind(...params, limit, offset)
+      .bind(...params, safeLimit, offset)
       .all();
 
     return {
       data: (results || []).map((row) => this._rowToSyncLog(row)),
       total: countRow?.total || 0,
-      page,
-      limit,
+      page: safePage,
+      limit: safeLimit,
     };
   }
 
@@ -272,9 +432,13 @@ export class ErpSyncRepository {
     return id;
   }
 
-  async updateSyncLog(id, { status, responsePayload, errorMessage, completedAt }) {
+  async updateSyncLog(id, { status, entityId, responsePayload, errorMessage, completedAt }) {
     const updates = ['status = ?'];
     const values = [status];
+    if (entityId !== undefined) {
+      updates.push('entity_id = ?');
+      values.push(entityId || null);
+    }
     if (responsePayload !== undefined) {
       updates.push('response_payload = ?');
       values.push(JSON.stringify(responsePayload));
@@ -328,23 +492,65 @@ export class ErpSyncRepository {
     return row ? this._rowToMapping(row) : null;
   }
 
+  async getMappingsByLocalIds(connectionId, entityType, localIds = []) {
+    const uniqueIds = [...new Set((localIds || []).filter(Boolean).map(String))];
+    const map = new Map();
+    if (uniqueIds.length === 0) return map;
+
+    for (const idChunk of chunkArray(uniqueIds, MAPPING_QUERY_CHUNK_SIZE)) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT * FROM erp_entity_mappings
+           WHERE connection_id = ? AND entity_type = ? AND local_id IN ${inClause(idChunk)}`
+        )
+        .bind(connectionId, entityType, ...idChunk)
+        .all();
+      for (const row of results || []) {
+        const mapped = this._rowToMapping(row);
+        if (mapped?.localId) {
+          map.set(mapped.localId, mapped);
+        }
+      }
+    }
+    return map;
+  }
+
+  async getMappingsByErpIds(connectionId, entityType, erpIds = []) {
+    const uniqueIds = [...new Set((erpIds || []).filter(Boolean).map(String))];
+    const map = new Map();
+    if (uniqueIds.length === 0) return map;
+
+    for (const idChunk of chunkArray(uniqueIds, MAPPING_QUERY_CHUNK_SIZE)) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT * FROM erp_entity_mappings
+           WHERE connection_id = ? AND entity_type = ? AND erp_id IN ${inClause(idChunk)}`
+        )
+        .bind(connectionId, entityType, ...idChunk)
+        .all();
+      for (const row of results || []) {
+        const mapped = this._rowToMapping(row);
+        if (mapped?.erpId) {
+          map.set(mapped.erpId, mapped);
+        }
+      }
+    }
+    return map;
+  }
+
   async upsertMapping({ connectionId, entityType, localId, erpId, erpCode }) {
     const timestamp = this.now();
-    const existing = await this.getMapping(connectionId, entityType, localId);
-    if (existing) {
-      await this.db
-        .prepare(
-          'UPDATE erp_entity_mappings SET erp_id = ?, erp_code = ?, last_synced_at = ?, updated_at = ? WHERE id = ?'
-        )
-        .bind(erpId, erpCode || null, timestamp, timestamp, existing.id)
-        .run();
-      return this.getMapping(connectionId, entityType, localId);
-    }
     const id = this.mappingIdFactory();
-    await this.db
+    const row = await this.db
       .prepare(
         `INSERT INTO erp_entity_mappings (id, connection_id, entity_type, local_id, erp_id, erp_code, last_synced_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(connection_id, entity_type, local_id) DO UPDATE SET
+           erp_id = excluded.erp_id,
+           erp_code = excluded.erp_code,
+           last_synced_at = excluded.last_synced_at,
+           updated_at = excluded.updated_at
+         RETURNING *`
       )
       .bind(
         id,
@@ -357,16 +563,26 @@ export class ErpSyncRepository {
         timestamp,
         timestamp
       )
-      .run();
+      .first();
+    if (row) return this._rowToMapping(row);
     return this.getMapping(connectionId, entityType, localId);
   }
 
-  async listMappings(connectionId, entityType) {
+  async listMappings(connectionId, entityType, { page = 1, limit = DEFAULT_MAPPINGS_LIMIT } = {}) {
+    const safePage = Math.max(1, Math.floor(Number(page) || 1));
+    const safeLimit = Math.max(
+      1,
+      Math.min(MAX_MAPPINGS_LIMIT, Math.floor(Number(limit) || DEFAULT_MAPPINGS_LIMIT))
+    );
+    const offset = (safePage - 1) * safeLimit;
     const { results } = await this.db
       .prepare(
-        'SELECT * FROM erp_entity_mappings WHERE connection_id = ? AND entity_type = ? ORDER BY updated_at DESC'
+        `SELECT * FROM erp_entity_mappings
+         WHERE connection_id = ? AND entity_type = ?
+         ORDER BY updated_at DESC, id DESC
+         LIMIT ? OFFSET ?`
       )
-      .bind(connectionId, entityType)
+      .bind(connectionId, entityType, safeLimit, offset)
       .all();
     return (results || []).map((row) => this._rowToMapping(row));
   }
@@ -399,14 +615,17 @@ export class ErpSyncRepository {
   // 内部映射
   // ============================================
 
-  _rowToConnection(row, { includeSecrets = false } = {}) {
+  async _rowToConnection(row, { includeSecrets = false } = {}) {
     if (!row) return null;
-    const rawCredentials = parseJsonObject(row.credentials, {});
+    const rawCredentials = await this._decryptCredentialsPayload(row.credentials);
     const rawConfig = parseJsonObject(row.config, {});
     const rawWebhookSecret = rawConfig?.webhook_secret ?? rawConfig?.webhookSecret;
     const hasWebhookSecret = Boolean(
       typeof rawWebhookSecret === 'string' ? rawWebhookSecret.trim() : rawWebhookSecret
     );
+    const config = includeSecrets
+      ? await this._decryptConfigSecrets(rawConfig)
+      : this._sanitizeConfig(rawConfig);
     return {
       id: row.id,
       name: row.name,
@@ -414,7 +633,7 @@ export class ErpSyncRepository {
       baseUrl: row.base_url,
       authType: row.auth_type,
       credentials: includeSecrets ? rawCredentials : this._maskCredentials(rawCredentials),
-      config: includeSecrets ? rawConfig : this._sanitizeConfig(rawConfig),
+      config,
       hasWebhookSecret,
       syncDirection: row.sync_direction,
       enabled: Boolean(row.enabled),
@@ -442,21 +661,29 @@ export class ErpSyncRepository {
   }
 
   /**
-   * 掩盖敏感凭据值，防止 API 响应泄露
-   * @param {Object} credentials
-   * @returns {Object}
+   * 递归掩盖敏感凭据值（覆盖嵌套对象与数组），防止 API 响应泄露
+   * @param {unknown} credentials
+   * @returns {unknown}
    */
   _maskCredentials(credentials) {
-    if (!credentials || typeof credentials !== 'object') return credentials;
-    const masked = {};
-    for (const [key, value] of Object.entries(credentials)) {
-      if (typeof value === 'string' && value.length > 0) {
-        masked[key] = '***';
-      } else {
-        masked[key] = value;
-      }
+    if (credentials === null || credentials === undefined) return credentials;
+    if (typeof credentials === 'string') {
+      return credentials.length > 0 ? '***' : '';
     }
-    return masked;
+    if (typeof credentials === 'number') {
+      return '***';
+    }
+    if (Array.isArray(credentials)) {
+      return credentials.map((item) => this._maskCredentials(item));
+    }
+    if (typeof credentials === 'object') {
+      const masked = {};
+      for (const [key, value] of Object.entries(credentials)) {
+        masked[key] = this._maskCredentials(value);
+      }
+      return masked;
+    }
+    return credentials;
   }
 
   _rowToSyncLog(row) {

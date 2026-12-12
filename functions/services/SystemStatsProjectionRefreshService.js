@@ -149,7 +149,9 @@ export class SystemStatsProjectionRefreshService {
         .prepare(
           `
         SELECT COUNT(*) as count FROM folders
-        WHERE is_public = 1 AND (share_expires_at IS NULL OR share_expires_at > ?)
+        WHERE is_public = 1
+          AND (is_deleted = 0 OR is_deleted IS NULL)
+          AND (share_expires_at IS NULL OR share_expires_at > ?)
       `
         )
         .bind(now)
@@ -165,7 +167,18 @@ export class SystemStatsProjectionRefreshService {
           url: getFileUrl(file.storage_key),
         }))
       ),
-      this.folderRepo.findShared({ limit: 5 }).then((result) => result.items),
+      this.folderRepo.findShared({ limit: 5 }).then((result) =>
+        (result?.items || []).map((folder) => {
+          if (!folder || typeof folder !== 'object') return folder;
+          const { password, ...rest } = folder;
+          const hasPassword = Boolean(folder.has_password ?? folder.hasPassword ?? password);
+          return {
+            ...rest,
+            has_password: hasPassword ? 1 : 0,
+            hasPassword,
+          };
+        })
+      ),
       this.orderStatsRepo.getSalesTrend(thirtyDaysAgo),
       this.orderStatsRepo.getStatusDistribution(),
       this.orderStatsRepo.getProfitSummary(),

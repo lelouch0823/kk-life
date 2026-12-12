@@ -23,68 +23,109 @@ export async function syncProductCatalogDimensions({
       .map((item) => [normalizeDimensionName(item?.name), item])
       .filter(([key]) => key)
   );
-  const syncedDimensionIds = new Set();
 
+  // replaceMissing 模式：先计算将被保留的维度 ID，优先归档移出维度再创建/激活新维度，避免 3 维度触发器必败
+  const plannedKeepIds = new Set();
+  const plannedEntries = [];
   for (let index = 0; index < incomingDimensions.length; index += 1) {
     const incoming = incomingDimensions[index] || {};
     const name = String(incoming.name || '').trim();
     if (!name) continue;
 
-    let dimension = null;
     const incomingId = String(incoming.id || '').trim();
+    let matchedId = null;
     if (incomingId && existingById.has(incomingId)) {
-      dimension = await dimensionRepo.updateDimension(productId, incomingId, {
+      matchedId = incomingId;
+    } else {
+      const matchedDimension = existingByName.get(normalizeDimensionName(name));
+      if (matchedDimension?.id) {
+        matchedId = matchedDimension.id;
+      }
+    }
+    if (matchedId) {
+      plannedKeepIds.add(matchedId);
+    }
+    plannedEntries.push({ incoming, name, index, matchedId });
+  }
+
+  if (replaceMissing) {
+    for (const dimension of existing) {
+      const dimensionId = String(dimension?.id || '').trim();
+      if (!dimensionId || plannedKeepIds.has(dimensionId) || dimension?.status === 'archived') {
+        continue;
+      }
+      for (const value of dimension.values || []) {
+        const valueId = String(value?.id || '').trim();
+        if (!valueId || value?.status === 'archived') continue;
+        await dimensionRepo.archiveValue(productId, valueId);
+      }
+      await dimensionRepo.archiveDimension(productId, dimensionId);
+    }
+  }
+
+  for (const { incoming, name, index, matchedId } of plannedEntries) {
+    let dimension = null;
+    if (matchedId) {
+      dimension = await dimensionRepo.updateDimension(productId, matchedId, {
         name,
         sort_order: index,
       });
     } else {
-      const matchedDimension = existingByName.get(normalizeDimensionName(name));
-      if (matchedDimension?.id) {
-        dimension = await dimensionRepo.updateDimension(productId, matchedDimension.id, {
-          name,
-          sort_order: index,
-        });
-      }
-    }
-
-    if (!dimension) {
       dimension = await dimensionRepo.createDimension(productId, {
         name,
         sort_order: index,
       });
     }
-    syncedDimensionIds.add(dimension.id);
 
     const current = existingById.get(dimension.id) || { values: [] };
-    const existingValuesMap = new Map((current.values || []).map((item) => [item.value, item]));
+    const existingValuesMap = new Map();
+    for (const item of current.values || []) {
+      const normalizedKey = normalizeDimensionName(item?.value);
+      if (normalizedKey && !existingValuesMap.has(normalizedKey)) {
+        existingValuesMap.set(normalizedKey, item);
+      }
+    }
     const incomingVals = (incoming.values || [])
       .map((value) => (typeof value === 'string' ? { value } : value))
       .filter((value) => value.value);
-    const incomingValueLabels = new Set();
+    const incomingValueKeys = new Set();
 
     for (const item of incomingVals) {
       const valueLabel = String(item.value).trim();
-      if (!valueLabel) continue;
-      incomingValueLabels.add(valueLabel);
+      const valueKey = normalizeDimensionName(valueLabel);
+      if (!valueLabel || !valueKey) continue;
+      incomingValueKeys.add(valueKey);
       const shouldSyncMeta = hasOwnMeta(item);
 
-      if (!existingValuesMap.has(valueLabel)) {
+      if (!existingValuesMap.has(valueKey)) {
         const payload = { value: valueLabel };
         if (shouldSyncMeta) payload.meta = item.meta;
         const createdValue = await dimensionRepo.addValue(productId, dimension.id, payload);
-        existingValuesMap.set(valueLabel, {
+        existingValuesMap.set(valueKey, {
           id: createdValue?.id,
           value: valueLabel,
+          status: 'active',
           meta: shouldSyncMeta ? normalizeMeta(item.meta) : null,
         });
-      } else if (shouldSyncMeta) {
-        const existingRec = existingValuesMap.get(valueLabel);
-        const newMetaStr = normalizeMeta(item.meta);
-        const oldMetaStr = existingRec.meta || null;
+      } else {
+        const existingRec = existingValuesMap.get(valueKey);
+        // 若同名规格值处于 archived 状态，先恢复为 active，避免永久滞留归档态
+        if (
+          existingRec.status === 'archived' &&
+          existingRec.id &&
+          typeof dimensionRepo.restoreValue === 'function'
+        ) {
+          await dimensionRepo.restoreValue(productId, existingRec.id);
+          existingRec.status = 'active';
+        }
+        if (shouldSyncMeta) {
+          const newMetaStr = normalizeMeta(item.meta);
+          const oldMetaStr = existingRec.meta || null;
 
-        if (newMetaStr !== oldMetaStr && existingRec.id) {
-          await dimensionRepo.updateValueMeta(productId, dimension.id, existingRec.id, item.meta);
-          existingRec.meta = newMetaStr;
+          if (newMetaStr !== oldMetaStr && existingRec.id) {
+            await dimensionRepo.updateValueMeta(productId, dimension.id, existingRec.id, item.meta);
+            existingRec.meta = newMetaStr;
+          }
         }
       }
     }
@@ -92,27 +133,11 @@ export async function syncProductCatalogDimensions({
     if (replaceMissing) {
       for (const existingValue of current.values || []) {
         const valueId = String(existingValue?.id || '').trim();
-        const valueLabel = String(existingValue?.value || '').trim();
-        if (!valueId || !valueLabel || existingValue?.status === 'archived') continue;
-        if (incomingValueLabels.has(valueLabel)) continue;
+        const valueKey = normalizeDimensionName(existingValue?.value);
+        if (!valueId || !valueKey || existingValue?.status === 'archived') continue;
+        if (incomingValueKeys.has(valueKey)) continue;
         await dimensionRepo.archiveValue(productId, valueId);
       }
-    }
-  }
-
-  if (replaceMissing) {
-    for (const dimension of existing) {
-      const dimensionId = String(dimension?.id || '').trim();
-      if (!dimensionId || syncedDimensionIds.has(dimensionId) || dimension?.status === 'archived')
-        continue;
-
-      for (const value of dimension.values || []) {
-        const valueId = String(value?.id || '').trim();
-        if (!valueId || value?.status === 'archived') continue;
-        await dimensionRepo.archiveValue(productId, valueId);
-      }
-
-      await dimensionRepo.archiveDimension(productId, dimensionId);
     }
   }
 

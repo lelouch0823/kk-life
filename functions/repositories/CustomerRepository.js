@@ -6,9 +6,25 @@ import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { isUniqueConstraintError } from '../lib/db/errors.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
-import { chunkArray } from '../lib/db/batch.js';
+import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 
 const SAFE_D1_IN_CHUNK_SIZE = 90;
+const SAFE_D1_TAG_PAIR_BATCH_CUSTOMERS = 50;
+
+function normalizeTagList(tags) {
+    if (!Array.isArray(tags))
+        return [];
+    const unique = [];
+    const seen = new Set();
+    for (const raw of tags) {
+        const normalized = String(raw ?? '').trim();
+        if (!normalized || seen.has(normalized))
+            continue;
+        seen.add(normalized);
+        unique.push(normalized);
+    }
+    return unique;
+}
 /**
  * 客户仓库
  * 处理客户的 CRUD 和数据转换
@@ -101,48 +117,94 @@ export class CustomerRepository {
         return customer;
     }
     /**
+     * 构造将 customer_tags 单一真源同步回 customers.tags JSON 列的参数化语句
+     * @private
+     */
+    _buildSyncCustomerTagsJsonStatement(customerId, timestamp) {
+        return this.db
+            .prepare(`
+            UPDATE customers
+            SET tags = COALESCE(
+                (SELECT json_group_array(tag_name)
+                 FROM (
+                     SELECT tag_name
+                     FROM customer_tags
+                     WHERE customer_id = ?
+                     ORDER BY created_at ASC, id ASC
+                 )),
+                '[]'
+            ),
+            updated_at = ?
+            WHERE id = ?
+        `)
+            .bind(customerId, timestamp, customerId);
+    }
+    /**
      * 获取客户列表 (分页)
      * @param params 分页和搜索参数
      * @returns 分页结果
      */
     async list({ page = 1, limit = 20, search = '' }) {
         const { limit: safeLimit, offset } = parseRepoPagination({ page, limit }, { defaultPage: 1, defaultLimit: 20, maxLimit: 100 });
-        let whereClause = '1=1';
-        const bindings = [];
-        if (search) {
-            // 优先使用 FTS5 全文搜索（O(logN)），不可用时降级为 LIKE（O(N)）
-            const hasFts = await checkFtsTable(this.db, 'customers_fts');
-            if (hasFts) {
-                const sanitized = sanitizeFts5Query(search);
-                if (sanitized) {
-                    whereClause += ` AND rowid IN (SELECT rowid FROM customers_fts WHERE customers_fts MATCH ?)`;
-                    bindings.push(`"${sanitized}"*`);
-                }
-            }
-            else {
-                whereClause += ` AND (name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE} OR company LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
-                const term = buildContainsPattern(search);
-                bindings.push(term, term, term);
-            }
-        }
-        const [countResult, listResult] = await Promise.all([
-            this.db
-                .prepare(`
+        const trimmedSearch = typeof search === 'string' ? search.trim() : '';
+
+        const executeQuery = async (whereClause, bindings) => {
+            return Promise.all([
+                this.db
+                    .prepare(`
                 SELECT COUNT(*) as total FROM customers WHERE ${whereClause}
             `)
-                .bind(...bindings)
-                .first(),
-            this.db
-                .prepare(`
+                    .bind(...bindings)
+                    .first(),
+                this.db
+                    .prepare(`
                 SELECT * FROM customers
                 WHERE ${whereClause}
                 ORDER BY created_at DESC, id DESC
                 LIMIT ? OFFSET ?
             `)
-                .bind(...bindings, safeLimit, offset)
-                .all(),
-        ]);
-        const results = listResult.results.map((c) => {
+                    .bind(...bindings, safeLimit, offset)
+                    .all(),
+            ]);
+        };
+
+        const executeLikeQuery = async () => {
+            const term = buildContainsPattern(trimmedSearch);
+            return executeQuery(
+                `1=1 AND (name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE} OR company LIKE ? ${LIKE_ESCAPE_CLAUSE})`,
+                [term, term, term]
+            );
+        };
+
+        let countResult;
+        let listResult;
+
+        if (trimmedSearch) {
+            const hasFts = await checkFtsTable(this.db, 'customers_fts');
+            const sanitized = hasFts ? sanitizeFts5Query(trimmedSearch) : '';
+            if (hasFts && sanitized) {
+                const term = buildContainsPattern(trimmedSearch);
+                try {
+                    // FTS5 联合 LIKE：兼顾全文索引与中文子串/手机尾号匹配，FTS 异常时自动降级纯 LIKE
+                    [countResult, listResult] = await executeQuery(
+                        `1=1 AND (rowid IN (SELECT rowid FROM customers_fts WHERE customers_fts MATCH ?) OR name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE} OR company LIKE ? ${LIKE_ESCAPE_CLAUSE})`,
+                        [`"${sanitized}"*`, term, term, term]
+                    );
+                }
+                catch {
+                    [countResult, listResult] = await executeLikeQuery();
+                }
+            }
+            else {
+                // FTS 不可用或 sanitized 为空（纯符号/保留词如 "---"/"OR"）时直接走 LIKE，绝不丢弃筛选条件
+                [countResult, listResult] = await executeLikeQuery();
+            }
+        }
+        else {
+            [countResult, listResult] = await executeQuery('1=1', []);
+        }
+
+        const results = (listResult?.results || []).map((c) => {
             let tags = [];
             if (c.tags) {
                 const parsedTags = safeJsonParse(c.tags, c.tags);
@@ -184,18 +246,35 @@ export class CustomerRepository {
     async create(data) {
         const id = crypto.randomUUID();
         const now = Date.now();
-        const tags = data.tags ? JSON.stringify(data.tags) : '[]';
-        await this.db
+        const normalizedTags = normalizeTagList(data.tags);
+        const tags = JSON.stringify(normalizedTags);
+        const insertCustomerStmt = this.db
             .prepare(`
             INSERT INTO customers (id, name, phone, company, email, address, tags, remark, created_by, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
-            .bind(id, data.name, data.phone || '', data.company || '', data.email || '', data.address || '', tags, data.remark || '', data.createdBy || 'admin', now, now)
-            .run();
+            .bind(id, data.name, data.phone || '', data.company || '', data.email || '', data.address || '', tags, data.remark || '', data.createdBy || 'admin', now, now);
+        if (normalizedTags.length === 0) {
+            await insertCustomerStmt.run();
+        }
+        else {
+            const tagStatements = normalizedTags.map((tagName) => this.db
+                .prepare('INSERT OR IGNORE INTO customer_tags (customer_id, tag_name, created_at) VALUES (?, ?, ?)')
+                .bind(id, tagName, now));
+            if (typeof this.db.batch === 'function') {
+                await executeBatchChunks(this.db, [insertCustomerStmt, ...tagStatements]);
+            }
+            else {
+                await insertCustomerStmt.run();
+                for (const stmt of tagStatements) {
+                    await stmt.run();
+                }
+            }
+        }
         return {
             id,
             ...data,
-            tags: data.tags || [],
+            tags: normalizedTags,
             created_at: now,
             updated_at: now,
         };
@@ -214,23 +293,51 @@ export class CustomerRepository {
                 updateData[field] = data[field];
             }
         });
-        if (data.tags !== undefined) {
-            updateData.tags = JSON.stringify(data.tags);
+        const hasTagsUpdate = data.tags !== undefined;
+        const normalizedTags = hasTagsUpdate ? normalizeTagList(data.tags) : [];
+        if (hasTagsUpdate) {
+            updateData.tags = JSON.stringify(normalizedTags);
         }
         if (Object.keys(updateData).length === 0)
             return false;
-        updateData.updated_at = Date.now();
+        const now = Date.now();
+        updateData.updated_at = now;
         const { clause, values } = buildSetClause(updateData);
-        const result = await this.db
-            .prepare(`
+        if (!hasTagsUpdate) {
+            const result = await this.db
+                .prepare(`
             UPDATE customers SET ${clause} WHERE id = ?
         `)
-            .bind(...values, id)
-            .run();
-        if (hasChanges(result))
-            return true;
+                .bind(...values, id)
+                .run();
+            if (hasChanges(result))
+                return true;
+            const existing = await this.db.prepare('SELECT id FROM customers WHERE id = ?').bind(id).first();
+            return Boolean(existing);
+        }
         const existing = await this.db.prepare('SELECT id FROM customers WHERE id = ?').bind(id).first();
-        return Boolean(existing);
+        if (!existing)
+            return false;
+        const statements = [
+            this.db
+                .prepare(`
+            UPDATE customers SET ${clause} WHERE id = ?
+        `)
+                .bind(...values, id),
+            this.db.prepare('DELETE FROM customer_tags WHERE customer_id = ?').bind(id),
+            ...normalizedTags.map((tagName) => this.db
+                .prepare('INSERT OR IGNORE INTO customer_tags (customer_id, tag_name, created_at) VALUES (?, ?, ?)')
+                .bind(id, tagName, now)),
+        ];
+        if (typeof this.db.batch === 'function') {
+            await executeBatchChunks(this.db, statements);
+        }
+        else {
+            for (const stmt of statements) {
+                await stmt.run();
+            }
+        }
+        return true;
     }
     /**
      * 删除客户
@@ -388,39 +495,117 @@ export class CustomerRepository {
         return results.map((r) => ({ id: r.id, name: r.tag_name, createdAt: r.created_at }));
     }
     /**
-     * 添加标签
+     * 添加标签（以 customer_tags 为单一真源，同 batch 同步 customers.tags）
      * @param customerId 客户 ID
      * @param tagName 标签名称
      * @returns 新标签，已存在时返回 null
      */
     async addTag(customerId, tagName) {
+        const normalizedTag = String(tagName ?? '').trim();
+        if (!normalizedTag)
+            return null;
         const now = Date.now();
+        const insertStmt = this.db
+            .prepare('INSERT OR IGNORE INTO customer_tags (customer_id, tag_name, created_at) VALUES (?, ?, ?)')
+            .bind(customerId, normalizedTag, now);
+        const syncStmt = this._buildSyncCustomerTagsJsonStatement(customerId, now);
+        if (typeof this.db.batch === 'function') {
+            const batchResults = await this.db.batch([insertStmt, syncStmt]);
+            if (!hasChanges(batchResults?.[0])) {
+                return null;
+            }
+            return { customer_id: customerId, tag_name: normalizedTag, created_at: now };
+        }
         try {
-            await this.db
-                .prepare('INSERT INTO customer_tags (customer_id, tag_name, created_at) VALUES (?, ?, ?)')
-                .bind(customerId, tagName, now)
-                .run();
-            return { customer_id: customerId, tag_name: tagName, created_at: now };
+            const result = await insertStmt.run();
+            await syncStmt.run();
+            if (!hasChanges(result)) {
+                return null;
+            }
+            return { customer_id: customerId, tag_name: normalizedTag, created_at: now };
         }
         catch (e) {
-            // UNIQUE 约束冲突 → 标签已存在，忽略
             if (isUniqueConstraintError(e))
                 return null;
             throw e;
         }
     }
     /**
-     * 删除标签
+     * 批量为客户添加标签（以 customer_tags INSERT OR IGNORE 消除并发覆盖写，并同 batch 同步 customers.tags）
+     * @param customerIds 客户 ID 列表
+     * @param tagName 标签名称
+     * @returns 实际新增标签的客户数量
+     */
+    async addTagBatch(customerIds = [], tagName = '') {
+        const normalizedTag = String(tagName ?? '').trim();
+        const uniqueIds = [...new Set((Array.isArray(customerIds) ? customerIds : []).map((id) => String(id || '').trim()).filter(Boolean))];
+        if (!normalizedTag || uniqueIds.length === 0) {
+            return { count: 0 };
+        }
+        const existingIds = [];
+        for (const idChunk of chunkArray(uniqueIds, SAFE_D1_IN_CHUNK_SIZE)) {
+            const placeholders = idChunk.map(() => '?').join(',');
+            const { results } = await this.db
+                .prepare(`SELECT id FROM customers WHERE id IN (${placeholders})`)
+                .bind(...idChunk)
+                .all();
+            for (const row of results || []) {
+                if (row?.id)
+                    existingIds.push(row.id);
+            }
+        }
+        if (existingIds.length === 0) {
+            return { count: 0 };
+        }
+        const now = Date.now();
+        let addedCount = 0;
+        // 每客户 2 条语句打包进同一批次（最多 50 客户 = 100 语句），避免跨 batch 拆裂单客户同步
+        for (const customerChunk of chunkArray(existingIds, SAFE_D1_TAG_PAIR_BATCH_CUSTOMERS)) {
+            const statements = [];
+            for (const customerId of customerChunk) {
+                statements.push(this.db
+                    .prepare('INSERT OR IGNORE INTO customer_tags (customer_id, tag_name, created_at) VALUES (?, ?, ?)')
+                    .bind(customerId, normalizedTag, now), this._buildSyncCustomerTagsJsonStatement(customerId, now));
+            }
+            if (typeof this.db.batch === 'function') {
+                const batchResults = await this.db.batch(statements);
+                for (let idx = 0; idx < statements.length; idx += 2) {
+                    if (hasChanges(batchResults?.[idx])) {
+                        addedCount += 1;
+                    }
+                }
+            }
+            else {
+                for (let idx = 0; idx < statements.length; idx += 2) {
+                    const insertRes = await statements[idx].run();
+                    await statements[idx + 1].run();
+                    if (hasChanges(insertRes)) {
+                        addedCount += 1;
+                    }
+                }
+            }
+        }
+        return { count: addedCount };
+    }
+    /**
+     * 删除标签（以 customer_tags 为单一真源，同 batch 同步 customers.tags）
      * @param customerId 客户 ID
      * @param tagName 标签名称
      * @returns 是否成功删除
      */
     async removeTag(customerId, tagName) {
-        const result = await this.db
+        const now = Date.now();
+        const deleteStmt = this.db
             .prepare('DELETE FROM customer_tags WHERE customer_id = ? AND tag_name = ?')
-            .bind(customerId, tagName)
-            .run();
-        return result.meta.changes > 0;
+            .bind(customerId, tagName);
+        const syncStmt = this._buildSyncCustomerTagsJsonStatement(customerId, now);
+        if (typeof this.db.batch === 'function') {
+            const batchResults = await this.db.batch([deleteStmt, syncStmt]);
+            return Number(batchResults?.[0]?.meta?.changes || 0) > 0;
+        }
+        const result = await deleteStmt.run();
+        await syncStmt.run();
+        return Number(result?.meta?.changes || 0) > 0;
     }
     /**
      * 获取所有客户使用过的标签列表（去重）

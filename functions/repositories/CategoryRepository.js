@@ -1,7 +1,9 @@
-import { buildSetClause } from '../api/utils/sql.js';
-import { executeBatchChunks } from '../lib/db/batch.js';
+import { buildSetClause, inClause } from '../api/utils/sql.js';
+import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 
 const SAFE_CATEGORY_BATCH_CHUNK_SIZE = 80;
+const SAFE_CATEGORY_IN_CHUNK_SIZE = 90;
+const ATOMIC_CATEGORY_REPLACE_LIMIT = 99;
 const MAX_CATEGORY_ANCESTOR_DEPTH = 32;
 
 /**
@@ -43,76 +45,116 @@ export class CategoryRepository {
     const flat = await this.findAll();
     if (flat.length === 0) return [];
 
-    const directProductsByCatId = new Map();
-    const idByName = new Map();
-    for (const cat of flat) {
-      directProductsByCatId.set(cat.id, new Set());
-      if (cat.name && !idByName.has(cat.name)) {
-        idByName.set(cat.name, cat.id);
-      }
-    }
+    // 下推 SQL 聚合计算 direct_product_count 与去重后的子树 product_count，避免全量拉表进内存
+    const loadAggregatedCounts = async (includeLegacyProductCategory) => {
+      const directLinksCte = includeLegacyProductCategory
+        ? `
+          first_cat_by_name(name, id) AS (
+            SELECT name, id
+            FROM (
+              SELECT name, id,
+                     ROW_NUMBER() OVER (PARTITION BY name ORDER BY sort_order ASC, name ASC, id ASC) AS rn
+              FROM categories
+            )
+            WHERE rn = 1
+          ),
+          direct_links(category_id, product_id) AS (
+            SELECT pc.category_id, pc.product_id
+            FROM product_categories pc
+            UNION
+            SELECT fcn.id, p.id
+            FROM products p
+            JOIN first_cat_by_name fcn ON fcn.name = TRIM(p.category)
+            WHERE p.category IS NOT NULL AND TRIM(p.category) != ''
+          )`
+        : `
+          direct_links(category_id, product_id) AS (
+            SELECT pc.category_id, pc.product_id
+            FROM product_categories pc
+          )`;
 
-    try {
-      const { results: linkRows = [] } = await this.db
-        .prepare('SELECT category_id, product_id FROM product_categories')
-        .all();
-      for (const row of linkRows || []) {
-        if (row?.category_id && row?.product_id && directProductsByCatId.has(row.category_id)) {
-          directProductsByCatId.get(row.category_id).add(row.product_id);
-        }
-      }
-    } catch {
-      // 兼容精简 mock 测试库：回退到 getProductCounts 数值汇总
-      const counts = await this.getProductCounts();
-      const tree = this._buildTree(flat);
-      const attachNumericCounts = (node) => {
-        let sum = Number(counts.get(node.id) || 0);
-        node.direct_product_count = sum;
-        for (const child of node.children || []) {
-          sum += attachNumericCounts(child);
-        }
-        node.product_count = sum;
-        return sum;
-      };
-      for (const root of tree) attachNumericCounts(root);
-      return tree;
-    }
-
-    try {
-      const { results: prodRows = [] } = await this.db
+      const { results = [] } = await this.db
         .prepare(
-          "SELECT id AS product_id, category FROM products WHERE category IS NOT NULL AND category != ''"
+          `WITH RECURSIVE
+             cat_closure(ancestor_id, descendant_id, depth) AS (
+               SELECT id, id, 0 FROM categories
+               UNION ALL
+               SELECT cc.ancestor_id, c.id, cc.depth + 1
+               FROM cat_closure cc
+               JOIN categories c ON c.parent_id = cc.descendant_id
+               WHERE cc.depth < ${MAX_CATEGORY_ANCESTOR_DEPTH}
+             ),
+             ${directLinksCte},
+             direct_counts AS (
+               SELECT category_id, COUNT(DISTINCT product_id) AS direct_product_count
+               FROM direct_links
+               GROUP BY category_id
+             ),
+             subtree_counts AS (
+               SELECT cc.ancestor_id AS category_id, COUNT(DISTINCT dl.product_id) AS product_count
+               FROM cat_closure cc
+               JOIN direct_links dl ON dl.category_id = cc.descendant_id
+               GROUP BY cc.ancestor_id
+             )
+           SELECT c.id,
+                  COALESCE(dc.direct_product_count, 0) AS direct_product_count,
+                  COALESCE(sc.product_count, 0) AS product_count
+           FROM categories c
+           LEFT JOIN direct_counts dc ON dc.category_id = c.id
+           LEFT JOIN subtree_counts sc ON sc.category_id = c.id`
         )
         .all();
-      for (const row of prodRows || []) {
-        const matchedCatId = idByName.get(String(row?.category || '').trim());
-        if (matchedCatId && row?.product_id && directProductsByCatId.has(matchedCatId)) {
-          directProductsByCatId.get(matchedCatId).add(row.product_id);
-        }
+
+      const map = new Map();
+      for (const row of results || []) {
+        if (!row?.id) continue;
+        map.set(row.id, {
+          direct: Number(row.direct_product_count || 0),
+          total: Number(row.product_count || 0),
+        });
       }
+      return map;
+    };
+
+    let countMap = null;
+    try {
+      countMap = await loadAggregatedCounts(true);
     } catch {
-      // 兼容未建 products 表的单元测试库
+      try {
+        countMap = await loadAggregatedCounts(false);
+      } catch {
+        countMap = null;
+      }
     }
 
     const tree = this._buildTree(flat);
-    const aggregateSubtreeProducts = (node) => {
-      const directSet = directProductsByCatId.get(node.id) || new Set();
-      const merged = new Set(directSet);
-      for (const child of node.children || []) {
-        const childSet = aggregateSubtreeProducts(child);
-        for (const pid of childSet) {
-          merged.add(pid);
+    if (countMap) {
+      const attachCounts = (node) => {
+        const entry = countMap.get(node.id) || { direct: 0, total: 0 };
+        node.direct_product_count = entry.direct;
+        node.product_count = entry.total;
+        for (const child of node.children || []) {
+          attachCounts(child);
         }
+      };
+      for (const root of tree) {
+        attachCounts(root);
       }
-      node.direct_product_count = directSet.size;
-      node.product_count = merged.size;
-      return merged;
-    };
-
-    for (const root of tree) {
-      aggregateSubtreeProducts(root);
+      return tree;
     }
 
+    // 兼容精简 mock 测试库：回退到 getProductCounts 数值汇总
+    const counts = await this.getProductCounts();
+    const attachNumericCounts = (node) => {
+      let sum = Number(counts.get(node.id) || 0);
+      node.direct_product_count = sum;
+      for (const child of node.children || []) {
+        sum += attachNumericCounts(child);
+      }
+      node.product_count = sum;
+      return sum;
+    };
+    for (const root of tree) attachNumericCounts(root);
     return tree;
   }
 
@@ -194,12 +236,17 @@ export class CategoryRepository {
    * @returns {Promise<boolean>}
    */
   async update(id, updates) {
-    // 防止循环引用：不能将自己或自己的子孙节点设为父分类
-    if (updates.parentId !== undefined && updates.parentId !== null && updates.parentId !== '') {
-      if (updates.parentId === id) {
+    const hasParentUpdate = updates.parentId !== undefined;
+    const normalizedParentId = hasParentUpdate
+      ? String(updates.parentId ?? '').trim() || null
+      : undefined;
+
+    // 防止循环引用与超深度链路：不能将自己或自己的子孙节点设为父分类
+    if (normalizedParentId !== undefined && normalizedParentId !== null) {
+      if (normalizedParentId === id) {
         throw new Error('不能将分类设为自己的子分类');
       }
-      let cursorId = updates.parentId;
+      let cursorId = normalizedParentId;
       const visited = new Set([id]);
       for (let depth = 0; cursorId && depth < MAX_CATEGORY_ANCESTOR_DEPTH; depth += 1) {
         if (visited.has(cursorId)) {
@@ -209,11 +256,14 @@ export class CategoryRepository {
         const parentRow = await this.findById(cursorId);
         cursorId = parentRow?.parent_id || null;
       }
+      if (cursorId) {
+        throw new Error('分类层级超过上限或存在循环引用');
+      }
     }
 
     const dbUpdates = {};
     if (updates.name !== undefined) dbUpdates.name = updates.name;
-    if (updates.parentId !== undefined) dbUpdates.parent_id = updates.parentId;
+    if (hasParentUpdate) dbUpdates.parent_id = normalizedParentId;
     if (updates.sortOrder !== undefined) dbUpdates.sort_order = updates.sortOrder;
 
     if (Object.keys(dbUpdates).length === 0) return false;
@@ -264,53 +314,111 @@ export class CategoryRepository {
   }
 
   /**
-   * 设置分类下的商品（全量替换）
+   * 设置分类下的商品（<= 99 项单 batch 原子替换；> 99 项增量 diff：先 INSERT OR IGNORE 新增再分块 DELETE 移除）
    * @param {string} categoryId
    * @param {string[]} productIds
    */
   async setProducts(categoryId, productIds) {
-    // 先删除旧关联
-    await this.db
-      .prepare('DELETE FROM product_categories WHERE category_id = ?')
-      .bind(categoryId)
-      .run();
-
-    // 去重并按 <= 80 语句分块批量插入新关联，防止超 D1 100 语句 batch 上限崩溃
     const uniqueProductIds = [...new Set((productIds || []).filter(Boolean))];
-    if (uniqueProductIds.length === 0) return;
+    if (uniqueProductIds.length === 0) {
+      await this.db
+        .prepare('DELETE FROM product_categories WHERE category_id = ?')
+        .bind(categoryId)
+        .run();
+      return;
+    }
 
-    const stmts = uniqueProductIds.map((productId) =>
-      this.db
-        .prepare('INSERT INTO product_categories (product_id, category_id) VALUES (?, ?)')
-        .bind(productId, categoryId)
-    );
+    if (uniqueProductIds.length <= ATOMIC_CATEGORY_REPLACE_LIMIT) {
+      const stmts = [
+        this.db.prepare('DELETE FROM product_categories WHERE category_id = ?').bind(categoryId),
+        ...uniqueProductIds.map((productId) =>
+          this.db
+            .prepare('INSERT INTO product_categories (product_id, category_id) VALUES (?, ?)')
+            .bind(productId, categoryId)
+        ),
+      ];
+      await this.db.batch(stmts);
+      return;
+    }
 
-    await executeBatchChunks(this.db, stmts, SAFE_CATEGORY_BATCH_CHUNK_SIZE);
+    const currentIds = await this.getProductIds(categoryId);
+    const currentSet = new Set(currentIds);
+    const targetSet = new Set(uniqueProductIds);
+
+    const toInsert = uniqueProductIds.filter((id) => !currentSet.has(id));
+    const toDelete = currentIds.filter((id) => !targetSet.has(id));
+
+    if (toInsert.length > 0) {
+      const insertStmts = toInsert.map((productId) =>
+        this.db
+          .prepare('INSERT OR IGNORE INTO product_categories (product_id, category_id) VALUES (?, ?)')
+          .bind(productId, categoryId)
+      );
+      await executeBatchChunks(this.db, insertStmts, SAFE_CATEGORY_BATCH_CHUNK_SIZE);
+    }
+
+    for (const deleteChunk of chunkArray(toDelete, SAFE_CATEGORY_IN_CHUNK_SIZE)) {
+      await this.db
+        .prepare(
+          `DELETE FROM product_categories WHERE category_id = ? AND product_id IN ${inClause(deleteChunk)}`
+        )
+        .bind(categoryId, ...deleteChunk)
+        .run();
+    }
   }
 
   /**
-   * 设置商品的分类（全量替换）
+   * 设置商品的分类（<= 99 项单 batch 原子替换；> 99 项增量 diff：先 INSERT OR IGNORE 新增再分块 DELETE 移除）
    * @param {string} productId
    * @param {string[]} categoryIds
    */
   async setCategoriesForProduct(productId, categoryIds) {
-    // 先删除旧关联
-    await this.db
-      .prepare('DELETE FROM product_categories WHERE product_id = ?')
-      .bind(productId)
-      .run();
-
-    // 去重并按 <= 80 语句分块批量插入新关联
     const uniqueCategoryIds = [...new Set((categoryIds || []).filter(Boolean))];
-    if (uniqueCategoryIds.length === 0) return;
+    if (uniqueCategoryIds.length === 0) {
+      await this.db
+        .prepare('DELETE FROM product_categories WHERE product_id = ?')
+        .bind(productId)
+        .run();
+      return;
+    }
 
-    const stmts = uniqueCategoryIds.map((categoryId) =>
-      this.db
-        .prepare('INSERT INTO product_categories (product_id, category_id) VALUES (?, ?)')
-        .bind(productId, categoryId)
-    );
+    if (uniqueCategoryIds.length <= ATOMIC_CATEGORY_REPLACE_LIMIT) {
+      const stmts = [
+        this.db.prepare('DELETE FROM product_categories WHERE product_id = ?').bind(productId),
+        ...uniqueCategoryIds.map((categoryId) =>
+          this.db
+            .prepare('INSERT INTO product_categories (product_id, category_id) VALUES (?, ?)')
+            .bind(productId, categoryId)
+        ),
+      ];
+      await this.db.batch(stmts);
+      return;
+    }
 
-    await executeBatchChunks(this.db, stmts, SAFE_CATEGORY_BATCH_CHUNK_SIZE);
+    const currentIds = await this.getCategoryIdsByProduct(productId);
+    const currentSet = new Set(currentIds);
+    const targetSet = new Set(uniqueCategoryIds);
+
+    const toInsert = uniqueCategoryIds.filter((id) => !currentSet.has(id));
+    const toDelete = currentIds.filter((id) => !targetSet.has(id));
+
+    if (toInsert.length > 0) {
+      const insertStmts = toInsert.map((categoryId) =>
+        this.db
+          .prepare('INSERT OR IGNORE INTO product_categories (product_id, category_id) VALUES (?, ?)')
+          .bind(productId, categoryId)
+      );
+      await executeBatchChunks(this.db, insertStmts, SAFE_CATEGORY_BATCH_CHUNK_SIZE);
+    }
+
+    for (const deleteChunk of chunkArray(toDelete, SAFE_CATEGORY_IN_CHUNK_SIZE)) {
+      await this.db
+        .prepare(
+          `DELETE FROM product_categories WHERE product_id = ? AND category_id IN ${inClause(deleteChunk)}`
+        )
+        .bind(productId, ...deleteChunk)
+        .run();
+    }
   }
 
   /**

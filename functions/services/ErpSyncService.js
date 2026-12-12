@@ -150,10 +150,22 @@ export class ErpSyncService {
     let pushed = 0;
     let failed = 0;
 
+    // 批量预加载实体映射，消除循环内逐条 getMapping 的 N+1 查询
+    let mappingByLocalId = null;
+    if (entities.length > 0 && typeof this.erpRepo.getMappingsByLocalIds === 'function') {
+      mappingByLocalId = await this.erpRepo.getMappingsByLocalIds(
+        connection.id,
+        entityType,
+        entities.map((e) => e.id).filter(Boolean)
+      );
+    }
+
     for (const entity of entities) {
       // 审查发现 7：push 前查既有映射——已同步过的实体走更新，避免每次
       // 全量同步在对端 ERP 重复创建
-      const existingMapping = await this.erpRepo.getMapping(connection.id, entityType, entity.id);
+      const existingMapping = mappingByLocalId
+        ? mappingByLocalId.get(String(entity.id)) || null
+        : await this.erpRepo.getMapping(connection.id, entityType, entity.id);
       const mappedErpId = existingMapping?.erpId || existingMapping?.erp_id || null;
 
       const logId = await this.erpRepo.createSyncLog({
@@ -169,13 +181,16 @@ export class ErpSyncService {
         const pushMethod = this._getPushMethod(adapter, entityType);
         const result = await pushMethod(entity, { erpId: mappedErpId });
 
-        await this.erpRepo.upsertMapping({
+        const savedMapping = await this.erpRepo.upsertMapping({
           connectionId: connection.id,
           entityType,
           localId: entity.id,
           erpId: result.erpId,
           erpCode: result.erpCode,
         });
+        if (mappingByLocalId && savedMapping) {
+          mappingByLocalId.set(String(entity.id), savedMapping);
+        }
 
         await this.erpRepo.updateSyncLog(logId, {
           status: 'success',
@@ -211,6 +226,13 @@ export class ErpSyncService {
       const { items, hasMore: more } = await adapter.listRemote(entityType, { limit: 50, page });
       hasMore = more;
 
+      // 按页批量预加载远程 ERP 实体映射，消除 N+1
+      let mappingByErpId = null;
+      if (Array.isArray(items) && items.length > 0 && typeof this.erpRepo.getMappingsByErpIds === 'function') {
+        const erpIds = items.map((item) => String(item.id || item.erp_id)).filter(Boolean);
+        mappingByErpId = await this.erpRepo.getMappingsByErpIds(connection.id, entityType, erpIds);
+      }
+
       for (const remoteEntity of items) {
         const erpId = String(remoteEntity.id || remoteEntity.erp_id);
         const logId = await this.erpRepo.createSyncLog({
@@ -223,11 +245,9 @@ export class ErpSyncService {
         });
 
         try {
-          const existingMapping = await this.erpRepo.getMappingByErpId(
-            connection.id,
-            entityType,
-            erpId
-          );
+          const existingMapping = mappingByErpId
+            ? mappingByErpId.get(erpId) || null
+            : await this.erpRepo.getMappingByErpId(connection.id, entityType, erpId);
           if (existingMapping) {
             // 已存在映射 -> 更新本地
             await this._updateLocalEntity(entityType, existingMapping.localId, remoteEntity);
@@ -239,13 +259,16 @@ export class ErpSyncService {
           } else {
             // 新实体 -> 创建本地
             const localId = await this._createLocalEntity(entityType, remoteEntity);
-            await this.erpRepo.upsertMapping({
+            const savedMapping = await this.erpRepo.upsertMapping({
               connectionId: connection.id,
               entityType,
               localId,
               erpId,
               erpCode: remoteEntity.code,
             });
+            if (mappingByErpId && savedMapping) {
+              mappingByErpId.set(erpId, savedMapping);
+            }
             await this.erpRepo.updateSyncLog(logId, { status: 'success', entityId: localId });
             pulled++;
           }

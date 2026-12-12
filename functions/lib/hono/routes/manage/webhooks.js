@@ -119,7 +119,7 @@ function buildTestPayload(webhook, user) {
 function maskWebhookSecret(webhook) {
   if (!webhook || typeof webhook !== 'object') return webhook;
   const { secret, ...rest } = webhook;
-  return { ...rest, hasSecret: Boolean(secret) };
+  return { ...rest, hasSecret: webhook.hasSecret ?? Boolean(secret) };
 }
 
 app.get('/', requirePermission('webhooks:read'), async (c) => {
@@ -283,31 +283,34 @@ app.post('/:id/test', requirePermission('webhooks:write'), async (c) => {
     ...buildSafeExternalFetchOptions({ timeoutMs: 10000 }),
   });
   const duration = Date.now() - startTime;
+  const responseOk = response.ok;
+  const responseStatus = response.status;
+  await response.body?.cancel?.().catch(() => {});
 
   scheduleAuditEvent(c, {
     domain: 'webhooks',
     action: 'webhook.test',
-    result: response.ok ? 'success' : 'failure',
+    result: responseOk ? 'success' : 'failure',
     severity: 'high',
     targetType: 'webhook',
     targetId: webhook.id,
     target_label: webhook.url,
     summary: `Tested webhook ${webhook.url}`,
     metadata: {
-      status: response.status,
+      status: responseStatus,
       duration,
     },
   });
 
   return c.json(
     {
-      success: response.ok,
+      success: responseOk,
       data: {
-        status: response.status,
+        status: responseStatus,
         duration,
       },
     },
-    response.ok ? 200 : 502
+    responseOk ? 200 : 502
   );
 });
 

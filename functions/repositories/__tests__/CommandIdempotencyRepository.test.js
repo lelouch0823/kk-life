@@ -21,7 +21,7 @@ function createMockDb({ existingRows = [], stealChanges = 1 } = {}) {
   const rowsByKey = new Map(
     existingRows.map((row) => [`${row.command_type}:${row.scope_key}:${row.idempotency_key}`, row])
   );
-  const calls = { stealDeletes: [], inserts: [] };
+  const calls = { stealUpdates: [], inserts: [] };
 
   return {
     rowsByKey,
@@ -82,22 +82,37 @@ function createMockDb({ existingRows = [], stealChanges = 1 } = {}) {
         return statement;
       }
 
-      if (sql.includes("status = 'in_flight'") && sql.includes('DELETE FROM command_idempotency')) {
+      if (sql.includes('UPDATE command_idempotency') && sql.includes('AND request_fingerprint = ?')) {
         const statement = createPreparedStatement(sql);
         statement.bind = vi.fn((...params) => {
           statement.params = params;
           statement.run = vi.fn(async () => {
-            calls.stealDeletes.push(params);
-            const [commandType, scopeKey, idempotencyKey, staleBefore] = params;
+            calls.stealUpdates.push(params);
+            const [
+              nextCommandId,
+              timestamp,
+              commandType,
+              scopeKey,
+              idempotencyKey,
+              staleBefore,
+              requestFingerprint,
+            ] = params;
             const key = `${commandType}:${scopeKey}:${idempotencyKey}`;
             const row = rowsByKey.get(key);
             if (
               stealChanges === 1 &&
               row &&
               row.status === 'in_flight' &&
-              Number(row.updated_at) < Number(staleBefore)
+              Number(row.updated_at) < Number(staleBefore) &&
+              row.request_fingerprint === requestFingerprint
             ) {
-              rowsByKey.delete(key);
+              rowsByKey.set(key, {
+                ...row,
+                command_id: nextCommandId,
+                response_json: null,
+                status: 'in_flight',
+                updated_at: timestamp,
+              });
               return { success: true, meta: { changes: 1 } };
             }
             return { success: true, meta: { changes: 0 } };
@@ -273,15 +288,47 @@ describe('CommandIdempotencyRepository', () => {
       'fp-1'
     );
 
-    expect(db.calls.stealDeletes).toHaveLength(1);
-    // DELETE 带时间戳谓词（status='in_flight' AND updated_at < staleBefore）
-    expect(db.calls.stealDeletes[0][3]).toBe(1710000000000 - 10 * 60 * 1000);
+    expect(db.calls.stealUpdates).toHaveLength(1);
+    // 原子 UPDATE 带时间戳与指纹谓词（status='in_flight' AND updated_at < staleBefore AND request_fingerprint = ?）
+    expect(db.calls.stealUpdates[0][5]).toBe(1710000000000 - 10 * 60 * 1000);
+    expect(db.calls.stealUpdates[0][6]).toBe('fp-1');
     expect(result.existing).toBe(false);
     expect(result.ownsReservation).toBe(true);
     expect(result.record).toEqual(
       expect.objectContaining({ command_id: 'cmd-new', status: 'in_flight' })
     );
     expect(db.rowsByKey.size).toBe(1);
+  });
+
+  it('refuses to take over a stale in_flight record when request_fingerprint differs', async () => {
+    const staleRow = {
+      id: 'cmd-row-stale-mismatch',
+      command_type: 'order_line_ship',
+      scope_key: 'order_line_ship:admin-1',
+      idempotency_key: 'idem-stale-mismatch',
+      command_id: 'cmd-dead',
+      request_fingerprint: 'fp-original',
+      response_json: null,
+      status: 'in_flight',
+      created_at: 1709990000000,
+      updated_at: 1709990000000,
+    };
+    const db = createMockDb({ existingRows: [staleRow] });
+    const repo = new CommandIdempotencyRepository(db, {
+      now: () => 1710000000000,
+    });
+
+    const result = await repo.reserveCommand(
+      'order_line_ship',
+      'order_line_ship:admin-1',
+      'idem-stale-mismatch',
+      'fp-different'
+    );
+
+    expect(db.calls.stealUpdates).toHaveLength(0);
+    expect(result.existing).toBe(true);
+    expect(result.ownsReservation).toBe(false);
+    expect(result.record?.request_fingerprint).toBe('fp-original');
   });
 
   it('does not take over a fresh in_flight record and keeps reporting it as existing', async () => {
@@ -313,7 +360,7 @@ describe('CommandIdempotencyRepository', () => {
     expect(result.ownsReservation).toBe(false);
     expect(result.record?.command_id).toBe('cmd-live');
     // 未超窗口：不发起接管
-    expect(db.calls.stealDeletes).toHaveLength(0);
+    expect(db.calls.stealUpdates).toHaveLength(0);
   });
 
   it('falls back to the existing reservation when the stale steal loses a concurrent race', async () => {
@@ -342,7 +389,7 @@ describe('CommandIdempotencyRepository', () => {
       'fp-1'
     );
 
-    expect(db.calls.stealDeletes).toHaveLength(1);
+    expect(db.calls.stealUpdates).toHaveLength(1);
     expect(result.existing).toBe(true);
     expect(result.ownsReservation).toBe(false);
   });
@@ -374,7 +421,7 @@ describe('CommandIdempotencyRepository', () => {
 
     expect(result.existing).toBe(true);
     expect(result.record?.status).toBe('committed');
-    expect(db.calls.stealDeletes).toHaveLength(0);
+    expect(db.calls.stealUpdates).toHaveLength(0);
   });
 
   it('migration 0055 command idempotency status check includes failed', () => {

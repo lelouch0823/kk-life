@@ -48,14 +48,18 @@ export async function preloadBatchImportExistingState({
     variantsByProductId = new Map(entries.map(([productId, rows]) => [productId, rows || []]));
   }
 
-  const dimensionsByProductId = new Map();
+  let dimensionsByProductId = new Map();
   if (productIds.length > 0) {
-    await Promise.all(
-      productIds.map(async (productId) => {
-        const snapshot = await dimensionRepo.listByProduct(productId);
-        dimensionsByProductId.set(productId, snapshot || []);
-      })
-    );
+    if (typeof dimensionRepo?.listByProductIds === 'function') {
+      dimensionsByProductId = await dimensionRepo.listByProductIds(productIds);
+    } else {
+      await Promise.all(
+        productIds.map(async (productId) => {
+          const snapshot = await dimensionRepo.listByProduct(productId);
+          dimensionsByProductId.set(productId, snapshot || []);
+        })
+      );
+    }
   }
 
   return {

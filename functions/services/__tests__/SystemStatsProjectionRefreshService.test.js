@@ -114,7 +114,9 @@ describe('SystemStatsProjectionRefreshService', () => {
       ]),
     };
     const folderRepo = {
-      findShared: vi.fn(async () => ({ items: [{ id: 'share-1' }] })),
+      findShared: vi.fn(async () => ({
+        items: [{ id: 'share-1', password: 'hashed-secret-value' }],
+      })),
     };
     const db = {
       prepare: vi.fn(() => ({
@@ -143,7 +145,13 @@ describe('SystemStatsProjectionRefreshService', () => {
           pendingCount: 5,
           activeSharesCount: 6,
           recentPendingOrders: [{ id: 'o-1' }],
-          recentShares: [{ id: 'share-1' }],
+          recentShares: [
+            {
+              id: 'share-1',
+              has_password: 1,
+              hasPassword: true,
+            },
+          ],
         }),
       }),
       1710000000000

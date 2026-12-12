@@ -266,4 +266,30 @@ describe('manage audit log routes', () => {
       })
     );
   });
+
+  it('rejects non-numeric start or end timestamps with 400 before hitting D1', async () => {
+    const db = createDb();
+    const app = new Hono();
+    app.onError((err, c) =>
+      c.json({ success: false, error: err.message }, Number(err?.statusCode || 500))
+    );
+    app.route('/api/manage/audit-logs', auditLogsApp);
+
+    const resStart = await app.request(
+      'http://localhost/api/manage/audit-logs?start=not-a-timestamp',
+      { method: 'GET' },
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+    expect(resStart.status).toBe(400);
+
+    const resEnd = await app.request(
+      'http://localhost/api/manage/audit-logs/export?end=NaN',
+      { method: 'GET' },
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+    expect(resEnd.status).toBe(400);
+    expect(db.prepare).not.toHaveBeenCalled();
+  });
 });

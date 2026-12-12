@@ -12,7 +12,10 @@ import {
   decodeVisualSnapshot,
   encodeVisualSnapshot,
 } from '../../../shared/utils/visual-vector.js';
-import { NON_SELLABLE_CATEGORY_NAMES } from '../../../shared/utils/category-taxonomy.js';
+import {
+  NON_SELLABLE_CATEGORY_IDS,
+  NON_SELLABLE_CATEGORY_NAMES,
+} from '../../../shared/utils/category-taxonomy.js';
 import { VISUAL_SNAPSHOT_R2_PREFIX } from './config.js';
 
 const SNAPSHOT_RETAIN_COUNT = 3;
@@ -140,7 +143,8 @@ export class R2VisualIndexStore {
    */
   async countPublishableEmbeddings({ modelId, dimensions }) {
     if (!this.db) return 0;
-    const nonSellablePlaceholders = NON_SELLABLE_CATEGORY_NAMES.map(() => '?').join(',');
+    const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
+    const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
     const row = await this.db
       .prepare(
         `SELECT COUNT(*) AS cnt
@@ -157,11 +161,17 @@ export class R2VisualIndexStore {
              AND pie.vector_int8 IS NOT NULL
              AND json_valid(p.images)
              AND pp.active_variant_count > 0
-             AND COALESCE(p.category, '') NOT IN (${nonSellablePlaceholders})
+             AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (
+               SELECT 1
+               FROM product_categories pc_ex
+               WHERE pc_ex.product_id = p.id
+                 AND pc_ex.category_id IN (SELECT value FROM json_each(?))
+             )
            GROUP BY p.id, pie.file_id
          )`
       )
-      .bind(modelId, dimensions, ...NON_SELLABLE_CATEGORY_NAMES)
+      .bind(modelId, dimensions, nonSellableNamesJson, nonSellableIdsJson)
       .first();
     return Number(row?.cnt || 0);
   }
@@ -180,7 +190,8 @@ export class R2VisualIndexStore {
       throw new Error('DB and R2_BUCKET are required to publish visual search snapshot');
     }
 
-    const nonSellablePlaceholders = NON_SELLABLE_CATEGORY_NAMES.map(() => '?').join(',');
+    const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
+    const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
     const { results } = await this.db
       .prepare(
         `SELECT p.id AS product_id,
@@ -198,11 +209,17 @@ export class R2VisualIndexStore {
            AND pie.vector_int8 IS NOT NULL
            AND json_valid(p.images)
            AND pp.active_variant_count > 0
-           AND COALESCE(p.category, '') NOT IN (${nonSellablePlaceholders})
+           AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
+           AND NOT EXISTS (
+             SELECT 1
+             FROM product_categories pc_ex
+             WHERE pc_ex.product_id = p.id
+               AND pc_ex.category_id IN (SELECT value FROM json_each(?))
+           )
          GROUP BY p.id, pie.file_id
          ORDER BY p.id ASC, is_primary DESC, pie.file_id ASC`
       )
-      .bind(modelId, dimensions, ...NON_SELLABLE_CATEGORY_NAMES)
+      .bind(modelId, dimensions, nonSellableNamesJson, nonSellableIdsJson)
       .all();
 
     const rows = [];

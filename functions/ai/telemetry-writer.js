@@ -1,4 +1,5 @@
 import { generateId } from '../api/utils/id.js';
+import { executeBatchChunks } from '../lib/db/batch.js';
 import { serializeLogSafe } from './log-safe-serializer.js';
 
 export function createAITelemetryWriter({ db } = {}) {
@@ -56,7 +57,7 @@ export function createAITelemetryWriter({ db } = {}) {
           )
       );
       if (typeof db.batch === 'function') {
-        await db.batch(statements);
+        await executeBatchChunks(db, statements);
       } else {
         for (const stmt of statements) {
           await stmt.run();
@@ -89,15 +90,35 @@ export function createAITelemetryWriter({ db } = {}) {
     },
 
     async writeAll({ trace = null, spans = [], usageDaily = null } = {}) {
-      try {
-        if (trace) await this.writeTrace(trace);
-        if (spans?.length) await this.writeSpans(spans);
-        if (usageDaily) await this.writeUsageDaily(usageDaily);
-      } catch (error) {
-        console.error(
-          '[AI TelemetryWriter] Failed to write telemetry:',
-          serializeLogSafe({ payload: error, maxLength: 500 }).serialized
-        );
+      if (trace) {
+        try {
+          await this.writeTrace(trace);
+        } catch (error) {
+          console.error(
+            '[AI TelemetryWriter] Failed to write trace:',
+            serializeLogSafe({ payload: error, maxLength: 500 }).serialized
+          );
+        }
+      }
+      if (spans?.length) {
+        try {
+          await this.writeSpans(spans);
+        } catch (error) {
+          console.error(
+            '[AI TelemetryWriter] Failed to write spans:',
+            serializeLogSafe({ payload: error, maxLength: 500 }).serialized
+          );
+        }
+      }
+      if (usageDaily) {
+        try {
+          await this.writeUsageDaily(usageDaily);
+        } catch (error) {
+          console.error(
+            '[AI TelemetryWriter] Failed to write usageDaily:',
+            serializeLogSafe({ payload: error, maxLength: 500 }).serialized
+          );
+        }
       }
     },
   };

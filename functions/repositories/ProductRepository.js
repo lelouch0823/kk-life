@@ -379,8 +379,8 @@ export class ProductRepository {
                 params.push(categories[0]);
             }
             else {
-                clauses.push(`p.category IN (${categories.map(() => '?').join(', ')})`);
-                params.push(...categories);
+                clauses.push('p.category IN (SELECT value FROM json_each(?))');
+                params.push(JSON.stringify(categories));
             }
         }
         const brands = normalizeList(filters.brand, filters.brands);
@@ -389,8 +389,8 @@ export class ProductRepository {
             params.push(brands[0]);
         }
         else if (brands.length > 1 && !omit.includes('brand')) {
-            clauses.push(`p.brand IN (${brands.map(() => '?').join(', ')})`);
-            params.push(...brands);
+            clauses.push('p.brand IN (SELECT value FROM json_each(?))');
+            params.push(JSON.stringify(brands));
         }
         const seriesList = normalizeList(filters.series, filters.seriesList);
         if (seriesList.length === 1 && !omit.includes('series')) {
@@ -398,8 +398,8 @@ export class ProductRepository {
             params.push(seriesList[0]);
         }
         else if (seriesList.length > 1 && !omit.includes('series')) {
-            clauses.push(`p.series IN (${seriesList.map(() => '?').join(', ')})`);
-            params.push(...seriesList);
+            clauses.push('p.series IN (SELECT value FROM json_each(?))');
+            params.push(JSON.stringify(seriesList));
         }
         if (filters.search && !omit.includes('search')) {
             const rawSearch = String(filters.search).trim();
@@ -1098,7 +1098,7 @@ export class ProductRepository {
                 p.images AS product_images,
                 pv.sku AS variant_sku,
                 pv.variant_code,
-                pv.options AS variant_options,
+                pv.options_values AS variant_options,
                 pv.cost_price,
                 pv.stock_quantity,
                 COALESCE(ib.available, pv.stock_quantity, 0) AS available_quantity,

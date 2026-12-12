@@ -136,13 +136,7 @@ export const buildSafeVariantSyncPayload = (existingVariants, variantsToSync, co
   });
 };
 
-export const buildVariantMatchKey = (variant) => {
-  const variantCode = String(variant?.variant_code || '').trim();
-  if (variantCode) return `code:${variantCode}`;
-
-  const sku = String(variant?.sku || '').trim();
-  if (sku) return `sku:${sku}`;
-
+const buildVariantOptionsSignatureKey = (variant) => {
   const optionsValues =
     variant?.options_values && typeof variant.options_values === 'object'
       ? variant.options_values
@@ -157,6 +151,16 @@ export const buildVariantMatchKey = (variant) => {
   return `sig:${signature}`;
 };
 
+export const buildVariantMatchKey = (variant) => {
+  const variantCode = String(variant?.variant_code || '').trim();
+  if (variantCode) return `code:${variantCode}`;
+
+  const sku = String(variant?.sku || '').trim();
+  if (sku) return `sku:${sku}`;
+
+  return buildVariantOptionsSignatureKey(variant);
+};
+
 export const mergeIncomingWithExisting = (
   existingVariants,
   incomingVariants,
@@ -169,7 +173,7 @@ export const mergeIncomingWithExisting = (
   existingVariants.forEach((variant) => {
     const code = String(variant?.variant_code || '').trim();
     const sku = String(variant?.sku || '').trim();
-    const signature = buildVariantMatchKey(variant);
+    const signature = buildVariantOptionsSignatureKey(variant);
 
     appendLookup(existingByCode, code ? `code:${code}` : null, variant);
     appendLookup(existingBySku, sku ? `sku:${sku}` : null, variant);
@@ -191,9 +195,9 @@ export const mergeIncomingWithExisting = (
       existing = pickUnmatchedVariant(existingBySku, `sku:${incomingSku}`, matchedExistingIds);
     }
 
-    const incomingKey = buildVariantMatchKey(incoming);
-    if (!existing && incomingKey?.startsWith('sig:')) {
-      existing = pickUnmatchedVariant(existingBySignature, incomingKey, matchedExistingIds);
+    const incomingSignature = buildVariantOptionsSignatureKey(incoming);
+    if (!existing && incomingSignature) {
+      existing = pickUnmatchedVariant(existingBySignature, incomingSignature, matchedExistingIds);
     }
 
     if (existing) {

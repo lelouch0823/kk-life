@@ -1,10 +1,14 @@
-import { chunkArray } from '../../lib/db/batch.js';
+import { VariantUpstreamCodeRepository } from '../../repositories/VariantUpstreamCodeRepository.js';
 import { normalizeVariantDimensionKeys } from '../_shared/variant-normalizers.js';
 import {
   buildCatalogRollbackPayload,
   buildProductRollbackPayload,
   IMPORT_MODE,
 } from './batch-import.js';
+import {
+  cleanupTransientCreatedVariants,
+  loadVariantUpstreamCodesSnapshot,
+} from './maintenance.js';
 import { buildSafeVariantSyncPayload, mergeIncomingWithExisting } from './variant-matching.js';
 import {
   assertNoConflictingUpstreamCodes,
@@ -25,50 +29,34 @@ const normalizeStats = (stats = {}, fallback = {}) => ({
   stockIgnoredCount: stats?.stockIgnoredCount ?? fallback.stockIgnoredCount ?? 0,
 });
 
-async function cleanupBatchInitInventoryEvents(db, productId, retainedVariantIds = null) {
+async function cleanupBatchInitInventoryEvents(db, productId) {
   if (!db || typeof db.prepare !== 'function' || !productId) return;
   try {
-    if (!retainedVariantIds || retainedVariantIds.size === 0) {
-      await db
-        .prepare(
-          `DELETE FROM inventory_events
-           WHERE source_type = 'variant_init'
-             AND variant_id IN (SELECT id FROM product_variants WHERE product_id = ?)`
-        )
-        .bind(productId)
-        .run();
-      return;
-    }
-
-    const currentQuery = db
-      .prepare('SELECT id FROM product_variants WHERE product_id = ?')
-      .bind(productId);
-    if (typeof currentQuery?.all !== 'function') return;
-    const { results: currentRows = [] } = await currentQuery.all();
-    const transientVariantIds = (currentRows || [])
-      .map((row) => row?.id)
-      .filter((id) => id && !retainedVariantIds.has(id));
-    for (const idChunk of chunkArray(transientVariantIds, 90)) {
-      const placeholders = idChunk.map(() => '?').join(',');
-      await db
-        .prepare(
-          `DELETE FROM inventory_events
-           WHERE source_type = 'variant_init'
-             AND variant_id IN (${placeholders})`
-        )
-        .bind(...idChunk)
-        .run();
-    }
+    await db
+      .prepare(
+        `DELETE FROM inventory_events
+         WHERE source_type = 'variant_init'
+           AND variant_id IN (SELECT id FROM product_variants WHERE product_id = ?)`
+      )
+      .bind(productId)
+      .run();
   } catch {
     // 兼容未建 inventory_events 表的轻量 mock 测试环境
   }
 }
 
-async function rollbackFailedImportPlan({ db, plan, productRepo, variantRepo, dimensionRepo }) {
+async function rollbackFailedImportPlan({
+  db,
+  plan,
+  productRepo,
+  variantRepo,
+  dimensionRepo,
+  beforeUpstreamCodesSnapshot = null,
+}) {
   if (!plan) return;
 
   if (plan.operation === 'created') {
-    await cleanupBatchInitInventoryEvents(db, plan.productId, null);
+    await cleanupBatchInitInventoryEvents(db, plan.productId);
     await db.prepare('DELETE FROM products WHERE id = ?').bind(plan.productId).run();
     return;
   }
@@ -78,7 +66,6 @@ async function rollbackFailedImportPlan({ db, plan, productRepo, variantRepo, di
   const retainedVariantIds = new Set(
     (plan.existingVariantsSnapshot || []).map((v) => v?.id).filter(Boolean)
   );
-  await cleanupBatchInitInventoryEvents(db, plan.productId, retainedVariantIds);
 
   if (plan.existingProductSnapshot && typeof productRepo?.updateWithMeta === 'function') {
     const rollbackProductData = buildProductRollbackPayload(plan.existingProductSnapshot);
@@ -96,6 +83,27 @@ async function rollbackFailedImportPlan({ db, plan, productRepo, variantRepo, di
       plan.productId,
       buildCatalogRollbackPayload(plan.existingVariantsSnapshot)
     );
+  }
+
+  // 彻底清理本批临时新建变体及其 variant_init 库存事件/余额/台账/上游码，避免余额与事件账实分离
+  await cleanupTransientCreatedVariants({
+    db,
+    productId: plan.productId,
+    retainedVariantIds,
+  });
+
+  if (
+    beforeUpstreamCodesSnapshot instanceof Map &&
+    beforeUpstreamCodesSnapshot.size > 0 &&
+    db &&
+    typeof db.prepare === 'function'
+  ) {
+    const upstreamRepo = new VariantUpstreamCodeRepository(db);
+    const entries = [...beforeUpstreamCodesSnapshot.entries()].map(([variantId, upstreamCodes]) => ({
+      variantId,
+      upstreamCodes: Array.isArray(upstreamCodes) ? upstreamCodes : [],
+    }));
+    await upstreamRepo.syncForProductVariants(plan.productId, entries);
   }
 }
 
@@ -327,7 +335,14 @@ export async function executeBulkProductImportUpsert({
 
     const vp = variantPlanByKey.get(plan.itemKey);
     if (vp && hasUpstreamCodesPayload(vp.variantsToSync) && typeof variantRepo?.findByProductId === 'function') {
+      let beforeUpstreamCodesSnapshot = null;
       try {
+        if (plan.operation === 'updated' && Array.isArray(plan.existingVariantsSnapshot)) {
+          beforeUpstreamCodesSnapshot = await loadVariantUpstreamCodesSnapshot({
+            db,
+            variants: plan.existingVariantsSnapshot,
+          });
+        }
         const persistedVariants = await variantRepo.findByProductId(plan.productId);
         await syncCatalogVariantUpstreamCodes({
           db,
@@ -337,7 +352,14 @@ export async function executeBulkProductImportUpsert({
         });
       } catch (upstreamError) {
         try {
-          await rollbackFailedImportPlan({ db, plan, productRepo, variantRepo, dimensionRepo });
+          await rollbackFailedImportPlan({
+            db,
+            plan,
+            productRepo,
+            variantRepo,
+            dimensionRepo,
+            beforeUpstreamCodesSnapshot,
+          });
         } catch (rollbackError) {
           console.error('Batch product upstream rollback failed:', rollbackError);
         }

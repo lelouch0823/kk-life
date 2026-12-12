@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { safeJsonParse } from '../../../../api/utils/json.js';
 import { escapeCSV } from '../../../../api/utils/csv.js';
+import { AuditLogRepository } from '../../../../repositories/AuditLogRepository.js';
+import { BadRequestError } from '../../errors.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
@@ -23,7 +25,22 @@ function normalizeRow(row) {
   };
 }
 
-function buildAuditLogFilters(c) {
+function parseOptionalTimestamp(rawValue, fieldName) {
+  if (rawValue === undefined || rawValue === null) {
+    return undefined;
+  }
+  const trimmed = String(rawValue).trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric)) {
+    throw new BadRequestError(`Invalid ${fieldName} timestamp`);
+  }
+  return numeric;
+}
+
+function parseAuditLogFilters(c) {
   const userId = c.req.query('userId');
   const actorId = c.req.query('actorId');
   const actorType = c.req.query('actorType');
@@ -33,60 +50,24 @@ function buildAuditLogFilters(c) {
   const severity = c.req.query('severity');
   const targetType = c.req.query('targetType');
   const targetId = c.req.query('targetId');
-  const start = c.req.query('start');
-  const end = c.req.query('end');
-  const conditions = [];
-  const bindings = [];
-
-  if (userId) {
-    conditions.push('user_id = ?');
-    bindings.push(userId);
-  }
-  if (actorId) {
-    conditions.push('actor_id = ?');
-    bindings.push(actorId);
-  }
-  if (actorType) {
-    conditions.push('actor_type = ?');
-    bindings.push(actorType);
-  }
-  if (action) {
-    conditions.push('action = ?');
-    bindings.push(action);
-  }
-  if (domain) {
-    conditions.push('domain = ?');
-    bindings.push(domain);
-  }
-  if (result) {
-    conditions.push('result = ?');
-    bindings.push(result);
-  }
-  if (severity) {
-    conditions.push('severity = ?');
-    bindings.push(severity);
-  }
-  if (targetType) {
-    conditions.push('target_type = ?');
-    bindings.push(targetType);
-  }
-  if (targetId) {
-    conditions.push('target_id = ?');
-    bindings.push(targetId);
-  }
-  if (start) {
-    conditions.push('created_at >= ?');
-    bindings.push(Number(start));
-  }
-  if (end) {
-    conditions.push('created_at <= ?');
-    bindings.push(Number(end));
-  }
+  const start = parseOptionalTimestamp(c.req.query('start'), 'start');
+  const end = parseOptionalTimestamp(c.req.query('end'), 'end');
 
   return {
-    whereClause: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '',
-    bindings,
-    filters: {
+    repoFilters: {
+      userId: userId || undefined,
+      actorId: actorId || undefined,
+      actorType: actorType || undefined,
+      action: action || undefined,
+      domain: domain || undefined,
+      result: result || undefined,
+      severity: severity || undefined,
+      targetType: targetType || undefined,
+      targetId: targetId || undefined,
+      start,
+      end,
+    },
+    auditFilters: {
       userId: userId || null,
       actorId: actorId || null,
       actorType: actorType || null,
@@ -96,8 +77,8 @@ function buildAuditLogFilters(c) {
       severity: severity || null,
       targetType: targetType || null,
       targetId: targetId || null,
-      start: start || null,
-      end: end || null,
+      start: start ?? null,
+      end: end ?? null,
     },
   };
 }
@@ -130,25 +111,11 @@ function buildAuditCsv(rows = []) {
  */
 app.get('/', requirePermission('audit:read'), async (c) => {
   const { env } = c;
-  const { page, limit, offset } = parsePagination(c, { page: 1, limit: 50 });
-  const { whereClause, bindings, filters } = buildAuditLogFilters(c);
+  const { page, limit } = parsePagination(c, { page: 1, limit: 50 });
+  const { repoFilters, auditFilters } = parseAuditLogFilters(c);
 
-  // 查询总数
-  const countResult = await env.DB.prepare(
-    `SELECT COUNT(*) as total FROM audit_logs ${whereClause}`
-  )
-    .bind(...bindings)
-    .first();
-
-  // 查询分页数据
-  const { results } = await env.DB.prepare(
-    `SELECT id, user_id, actor_type, actor_id, actor_name, actor_role, source_app, request_id, trace_id, domain, action, result, severity, target_type, target_id, target_label, summary, payload, changes_json, metadata_json, ip_address, user_agent, created_at
-       FROM audit_logs ${whereClause}
-       ORDER BY created_at DESC
-       LIMIT ? OFFSET ?`
-  )
-    .bind(...bindings, limit, offset)
-    .all();
+  const repo = new AuditLogRepository(env.DB);
+  const { results, total } = await repo.list(repoFilters, { page, pageSize: limit });
 
   scheduleAuditEvent(c, {
     domain: 'audit-logs',
@@ -157,7 +124,7 @@ app.get('/', requirePermission('audit:read'), async (c) => {
     severity: 'normal',
     targetType: 'audit_log',
     summary: `Read audit logs page ${page}`,
-    metadata: { ...filters, page, limit, count: (results || []).length },
+    metadata: { ...auditFilters, page, limit, count: (results || []).length },
   });
 
   return c.json({
@@ -166,8 +133,8 @@ app.get('/', requirePermission('audit:read'), async (c) => {
     pagination: {
       page,
       limit,
-      total: countResult?.total || 0,
-      totalPages: Math.ceil((countResult?.total || 0) / limit),
+      total,
+      totalPages: Math.ceil(total / limit),
     },
   });
 });
@@ -178,9 +145,8 @@ app.get('/', requirePermission('audit:read'), async (c) => {
 app.get('/actions', requirePermission('audit:read'), async (c) => {
   const { env } = c;
 
-  const { results } = await env.DB.prepare(
-    'SELECT DISTINCT action FROM audit_logs ORDER BY action'
-  ).all();
+  const repo = new AuditLogRepository(env.DB);
+  const actions = await repo.getDistinctActions();
 
   scheduleAuditEvent(c, {
     domain: 'audit-logs',
@@ -188,13 +154,13 @@ app.get('/actions', requirePermission('audit:read'), async (c) => {
     result: 'success',
     severity: 'normal',
     targetType: 'audit_log',
-    summary: `Read ${results.length} audit actions`,
-    metadata: { count: results.length },
+    summary: `Read ${actions.length} audit actions`,
+    metadata: { count: actions.length },
   });
 
   return c.json({
     success: true,
-    data: results.map((r) => r.action),
+    data: actions,
   });
 });
 
@@ -203,15 +169,9 @@ app.get('/export', requirePermission('audit:export'), async (c) => {
   const format = String(c.req.query('format') || 'json')
     .trim()
     .toLowerCase();
-  const { whereClause, bindings, filters } = buildAuditLogFilters(c);
-  const { results } = await env.DB.prepare(
-    `SELECT id, user_id, actor_type, actor_id, actor_name, actor_role, source_app, request_id, trace_id, domain, action, result, severity, target_type, target_id, target_label, summary, payload, changes_json, metadata_json, ip_address, user_agent, created_at
-       FROM audit_logs ${whereClause}
-       ORDER BY created_at DESC
-       LIMIT ?`
-  )
-    .bind(...bindings, EXPORT_LIMIT)
-    .all();
+  const { repoFilters, auditFilters } = parseAuditLogFilters(c);
+  const repo = new AuditLogRepository(env.DB);
+  const results = await repo.export(repoFilters, EXPORT_LIMIT);
 
   const normalizedRows = (results || []).map(normalizeRow);
   scheduleAuditEvent(c, {
@@ -221,14 +181,14 @@ app.get('/export', requirePermission('audit:export'), async (c) => {
     severity: 'high',
     targetType: 'audit_log',
     summary: `Exported ${normalizedRows.length} audit logs`,
-    metadata: { ...filters, format, count: normalizedRows.length },
+    metadata: { ...auditFilters, format, count: normalizedRows.length },
   });
   const alertService = new AuditAlertService(env.DB);
   await alertService.createAlert({
     alertType: 'audit.export',
     severity: 'high',
     summary: `Exported ${normalizedRows.length} audit logs`,
-    metadata: { ...filters, format, count: normalizedRows.length },
+    metadata: { ...auditFilters, format, count: normalizedRows.length },
   });
 
   const timestamp = Date.now();

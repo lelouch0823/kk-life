@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { chunkArray, executeBatchChunks } from '../../../../lib/db/batch.js';
+import { chunkArray } from '../../../../lib/db/batch.js';
 import { zValidator } from '@hono/zod-validator';
 import { CustomerRepository } from '../../../../repositories/CustomerRepository.js';
 import { MSG } from '../../../../_shared/utils.js';
@@ -174,31 +174,7 @@ app.post('/batch/tags', zValidator('json', BatchTagsSchema), async (c) => {
 
   const repo = new CustomerRepository(env.DB);
   const normalizedTag = tag.trim();
-  let successCount = 0;
-
-  // 批量查询所有目标客户，避免 N+1
-  const customers = await repo.findByIds(ids);
-
-  // 使用事务批量更新
-  const statements = [];
-  for (const customer of customers) {
-    const existingTags = Array.isArray(customer.tags) ? customer.tags : [];
-    if (existingTags.includes(normalizedTag)) continue;
-
-    const newTags = [...existingTags, normalizedTag];
-    statements.push(
-      env.DB.prepare('UPDATE customers SET tags = ?, updated_at = ? WHERE id = ?').bind(
-        JSON.stringify(newTags),
-        Date.now(),
-        customer.id
-      )
-    );
-  }
-
-  if (statements.length > 0) {
-    await executeBatchChunks(env.DB, statements);
-    successCount = statements.length;
-  }
+  const { count: successCount } = await repo.addTagBatch(ids, normalizedTag);
 
   scheduleCacheInvalidation(c, getManageCustomerCacheUrls(c));
   scheduleAuditEvent(c, {
@@ -424,7 +400,7 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
   const now = Date.now();
   let imported = 0;
   let skipped = 0;
-  const statements = [];
+  const statementGroups = [];
 
   // 重复检测一次批量完成：对本批出现的 phone / (name, company) 候选键做分块 IN 查询，
   // 避免旧行为（每行最多 2 次串行 SELECT）在千行导入时产生上千次数据库往返
@@ -449,7 +425,7 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
     if (phoneChunk.length === 0) continue;
     const placeholders = phoneChunk.map(() => '?').join(',');
     const { results } = await env.DB.prepare(
-      `SELECT phone FROM customers WHERE phone IN (${placeholders}) AND phone != ""`
+      `SELECT phone FROM customers WHERE phone IN (${placeholders}) AND phone != ''`
     )
       .bind(...phoneChunk)
       .all();
@@ -463,7 +439,7 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
     // 每对绑定 2 个参数，单块上限 45 对（90 参数）严守 D1 100 参数上限
     const { results } = await env.DB.prepare(
       `SELECT name, company FROM customers
-       WHERE company != ""
+       WHERE company != ''
          AND (name, company) IN (VALUES ${pairChunk.map(() => '(?, ?)').join(',')})`
     )
       .bind(...pairChunk.flatMap((pair) => [pair.name, pair.company]))
@@ -502,8 +478,15 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
     }
 
     const id = crypto.randomUUID();
-    const tags = JSON.stringify(row.tags || []);
-    statements.push(
+    const normalizedTags = [
+      ...new Set(
+        (Array.isArray(row.tags) ? row.tags : [])
+          .map((item) => String(item ?? '').trim())
+          .filter(Boolean)
+      ),
+    ];
+    const tags = JSON.stringify(normalizedTags);
+    const group = [
       env.DB.prepare(
         `INSERT INTO customers (id, name, phone, company, email, address, tags, remark, created_by, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -519,17 +502,36 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
         user.name || 'admin',
         now,
         now
-      )
-    );
+      ),
+      ...normalizedTags.map((tagName) =>
+        env.DB.prepare(
+          'INSERT OR IGNORE INTO customer_tags (customer_id, tag_name, created_at) VALUES (?, ?, ?)'
+        ).bind(id, tagName, now)
+      ),
+    ];
+    statementGroups.push(group);
     imported += 1;
   }
 
-  if (statements.length > 0) {
-    // 分批执行，每批最多 50 条
+  if (statementGroups.length > 0) {
+    // 分批执行，确保单客户（主表 + customer_tags）不跨块拆裂且每批不超过 D1 100 语句上限
     const BATCH_SIZE = 50;
-    for (let i = 0; i < statements.length; i += BATCH_SIZE) {
-      const batch = statements.slice(i, i + BATCH_SIZE);
-      await env.DB.batch(batch);
+    let currentBatch = [];
+    for (const group of statementGroups) {
+      if (currentBatch.length > 0 && currentBatch.length + group.length > BATCH_SIZE) {
+        await env.DB.batch(currentBatch);
+        currentBatch = [];
+      }
+      if (group.length > 100) {
+        for (const chunk of chunkArray(group, 100)) {
+          await env.DB.batch(chunk);
+        }
+      } else {
+        currentBatch.push(...group);
+      }
+    }
+    if (currentBatch.length > 0) {
+      await env.DB.batch(currentBatch);
     }
   }
 

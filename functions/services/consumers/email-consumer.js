@@ -38,6 +38,12 @@ async function resolveCustomerEmailByOrder(db, payload) {
   }
 }
 
+function isMissingDeliveryLogTableError(error) {
+  return String(error?.message || '')
+    .toLowerCase()
+    .includes('no such table');
+}
+
 export async function emailNotifyOutboxEvent({ db, env, event, state }) {
   const eventType = event?.event_type;
   if (!EMAIL_NOTIFY_EVENTS.has(eventType)) return null;
@@ -58,6 +64,28 @@ export async function emailNotifyOutboxEvent({ db, env, event, state }) {
   }
   if (!customerEmail) return null;
 
+  const eventId = String(event?.id || event?.event_id || '').trim();
+  let claimedDeliveryLog = false;
+  if (eventId && db && typeof db.prepare === 'function') {
+    try {
+      const claimRes = await db
+        .prepare(
+          `INSERT OR IGNORE INTO email_delivery_logs (event_id, recipient, status, created_at)
+           VALUES (?, ?, 'sending', ?)`
+        )
+        .bind(eventId, customerEmail, Date.now())
+        .run();
+      if (Number(claimRes?.meta?.changes ?? 0) !== 1) {
+        return { skipped: true, duplicate: true, eventId };
+      }
+      claimedDeliveryLog = true;
+    } catch (error) {
+      if (!isMissingDeliveryLogTableError(error)) {
+        throw error;
+      }
+    }
+  }
+
   const serviceKey = 'EmailService';
   const services = state?.services || {};
   if (!services[serviceKey]) {
@@ -72,5 +100,34 @@ export async function emailNotifyOutboxEvent({ db, env, event, state }) {
     createdAt: event?.occurred_at || Date.now(),
   };
 
-  return emailService.sendOrderConfirmation(customerEmail, order);
+  try {
+    const result = await emailService.sendOrderConfirmation(customerEmail, order);
+    if (claimedDeliveryLog) {
+      try {
+        await db
+          .prepare("UPDATE email_delivery_logs SET status = 'sent' WHERE event_id = ?")
+          .bind(eventId)
+          .run();
+      } catch (markErr) {
+        console.warn('[EmailConsumer] Failed to finalize email_delivery_logs:', markErr?.message || markErr);
+      }
+    }
+    return result;
+  } catch (sendError) {
+    // 发信真正失败时释放 sending 占位，允许后续重试或人工重放
+    if (claimedDeliveryLog) {
+      try {
+        await db
+          .prepare("DELETE FROM email_delivery_logs WHERE event_id = ? AND status = 'sending'")
+          .bind(eventId)
+          .run();
+      } catch (releaseErr) {
+        console.error(
+          '[EmailConsumer] Failed to release email_delivery_logs slot:',
+          releaseErr?.message || releaseErr
+        );
+      }
+    }
+    throw sendError;
+  }
 }

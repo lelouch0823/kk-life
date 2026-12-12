@@ -94,8 +94,8 @@ export class CommandIdempotencyRepository {
 
     if (!ownsReservation) {
       // in_flight 孤儿记录自愈：持有进程崩溃后记录永远停在 in_flight，
-      // 同键重试会被"仍在处理中"永久阻塞。超过 stale 窗口的记录原子接管
-      // （时间戳谓词 DELETE + 重新预留），接管成功则由调用方重新执行命令
+      // 同键重试会被"仍在处理中"永久阻塞。超过 stale 窗口且请求指纹一致的记录
+      // 通过单条原子 UPDATE 接管，接管成功则由调用方重新执行命令
       const takenOver = await this.takeOverStaleInFlightCommand({
         commandType,
         scopeKey,
@@ -104,22 +104,73 @@ export class CommandIdempotencyRepository {
         persisted,
       });
       if (takenOver) return takenOver;
+
+      // 若触发过接管竞争且未胜出，重读最新记录避免返回接管前的陈旧快照
+      const refreshed = await this.db
+        .prepare(
+          `SELECT * FROM command_idempotency
+           WHERE command_type = ? AND scope_key = ? AND idempotency_key = ?`
+        )
+        .bind(commandType, scopeKey, idempotencyKey)
+        .first();
+      return {
+        existing: true,
+        record: refreshed || persisted || record,
+        insertStatement: null,
+        ownsReservation: false,
+      };
     }
 
     return {
-      existing: !ownsReservation,
+      existing: false,
       record: persisted || record,
       insertStatement: null,
-      ownsReservation,
+      ownsReservation: true,
     };
   }
 
   /**
-   * 尝试接管超过 stale 窗口的 in_flight 记录。
-   * 参照 buildStealStaleLockStatement（资源锁自愈）：单条带时间戳谓词的
-   * DELETE（仅命中仍处于 in_flight 且 updated_at 早于 staleBefore 的记录，
-   * changes()=1 即取得所有权）后重新预留；谓词在 DB 内重新校验，
-   * 与并发接管者之间由 changes() 仲裁，不会双接管。
+   * 构建单条原子接管超时 in_flight 命令记录的 UPDATE 语句（强校验 request_fingerprint 一致，
+   * 杜绝不同载荷复用超时幂等键绕过指纹校验，且避免 DELETE+INSERT 非原子窗口）。
+   */
+  buildTakeOverStaleInFlightStatement({
+    commandType,
+    scopeKey,
+    idempotencyKey,
+    staleBefore,
+    requestFingerprint,
+    nextCommandId,
+    timestamp,
+  }) {
+    return this.db
+      .prepare(
+        `UPDATE command_idempotency
+         SET command_id = ?,
+             response_json = NULL,
+             status = 'in_flight',
+             updated_at = ?
+         WHERE command_type = ?
+           AND scope_key = ?
+           AND idempotency_key = ?
+           AND status = 'in_flight'
+           AND updated_at < ?
+           AND request_fingerprint = ?`
+      )
+      .bind(
+        nextCommandId,
+        timestamp,
+        commandType,
+        scopeKey,
+        idempotencyKey,
+        staleBefore,
+        requestFingerprint
+      );
+  }
+
+  /**
+   * 尝试接管超过 stale 窗口且指纹匹配的 in_flight 记录。
+   * 单条带 `AND status = 'in_flight' AND updated_at < ? AND request_fingerprint = ?`
+   * 条件的原子 UPDATE 由 changes() = 1 仲裁唯一胜出者，彻底消除 DELETE+INSERT 竞态。
    * @returns {Promise<Object|null>} 接管成功返回新的预留结果，否则 null
    */
   async takeOverStaleInFlightCommand({
@@ -133,28 +184,33 @@ export class CommandIdempotencyRepository {
     if (
       !persisted ||
       persisted.status !== 'in_flight' ||
-      Number(persisted.updated_at || 0) >= staleBefore
+      Number(persisted.updated_at || 0) >= staleBefore ||
+      persisted.request_fingerprint !== record.request_fingerprint
     ) {
       return null;
     }
 
-    const stealResult = await this.buildStealStaleLockStatement({
+    const takeoverResult = await this.buildTakeOverStaleInFlightStatement({
       commandType,
       scopeKey,
       idempotencyKey,
       staleBefore,
+      requestFingerprint: record.request_fingerprint,
+      nextCommandId: record.command_id,
+      timestamp: record.updated_at,
     }).run();
-    if (Number(stealResult?.meta?.changes || 0) !== 1) return null;
-
-    const reinsertResult = await this.buildInsertStatement(record).run();
-    if (Number(reinsertResult?.meta?.changes || 0) !== 1) return null;
+    if (Number(takeoverResult?.meta?.changes || 0) !== 1) return null;
 
     console.warn(
       `[CommandIdempotency] Took over stale in_flight command (type=${commandType}, key=${idempotencyKey}, staleBefore=${staleBefore})`
     );
     return {
       existing: false,
-      record,
+      record: {
+        ...record,
+        id: persisted.id || record.id,
+        created_at: persisted.created_at ?? record.created_at,
+      },
       insertStatement: null,
       ownsReservation: true,
     };

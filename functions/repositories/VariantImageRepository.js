@@ -1,6 +1,10 @@
 import { generateId, now } from '../api/utils/id.js';
-import { executeBatchChunks } from '../lib/db/batch.js';
+import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
+import { ConflictError } from '../lib/hono/errors.js';
 import { ProductVariantRepository } from './ProductVariantRepository.js';
+
+export const MAX_VARIANT_IMAGES = 49;
+const MAX_SORT_ORDER_RETRY = 3;
 
 const isVariantImageLinkConflictError = (error) => {
   const message = String(error?.message || error || '').toLowerCase();
@@ -10,6 +14,23 @@ const isVariantImageLinkConflictError = (error) => {
     message.includes('variant_images.image_id')
   );
 };
+
+const isVariantImageSortOrderConflictError = (error) => {
+  const message = String(error?.message || error || '').toLowerCase();
+  return (
+    message.includes('unique constraint failed') &&
+    message.includes('variant_images.variant_id') &&
+    message.includes('variant_images.sort_order')
+  );
+};
+
+function buildChangesAssertionStatement(db, expectedChanges = 1) {
+  return db
+    .prepare(
+      "SELECT json_extract(CASE WHEN changes() = ? THEN '{}' ELSE 'not-json' END, '$') AS guard_ok"
+    )
+    .bind(expectedChanges);
+}
 
 export class VariantImageRepository {
   constructor(db, productVariantRepository = null) {
@@ -32,43 +53,72 @@ export class VariantImageRepository {
       throw new Error('Image already linked to variant');
     }
 
-    const timestamp = now();
-    const sortRow = await this.db
-      .prepare('SELECT MAX(sort_order) as max_sort_order FROM variant_images WHERE variant_id = ?')
+    const countRow = await this.db
+      .prepare('SELECT COUNT(*) AS total FROM variant_images WHERE variant_id = ?')
       .bind(variantId)
       .first();
-    const sortOrder = Number(sortRow?.max_sort_order ?? -1) + 1;
-    const shouldBePrimary = Boolean(isPrimary) || sortOrder === 0;
-    const id = generateId();
-
-    const insertStatement = this.db
-      .prepare(
-        `INSERT INTO variant_images (id, variant_id, image_id, sort_order, is_primary, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(id, variantId, imageId, sortOrder, shouldBePrimary ? 1 : 0, timestamp, timestamp);
-
-    try {
-      if (shouldBePrimary) {
-        await executeBatchChunks(this.db, [
-          this.db
-            .prepare(
-              'UPDATE variant_images SET is_primary = 0, updated_at = ? WHERE variant_id = ?'
-            )
-            .bind(timestamp, variantId),
-          insertStatement,
-        ]);
-      } else {
-        await insertStatement.run();
-      }
-    } catch (error) {
-      if (isVariantImageLinkConflictError(error)) {
-        throw new Error('Image already linked to variant');
-      }
-      throw error;
+    if (Number(countRow?.total || 0) >= MAX_VARIANT_IMAGES) {
+      throw new Error(`A variant can have at most ${MAX_VARIANT_IMAGES} images`);
     }
 
-    return await this.db.prepare('SELECT * FROM variant_images WHERE id = ?').bind(id).first();
+    const explicitPrimary = Boolean(isPrimary);
+    for (let attempt = 0; attempt < MAX_SORT_ORDER_RETRY; attempt += 1) {
+      const timestamp = now();
+      const id = generateId();
+      const insertStatement = this.db
+        .prepare(
+          `INSERT INTO variant_images (id, variant_id, image_id, sort_order, is_primary, created_at, updated_at)
+                   VALUES (
+                     ?,
+                     ?,
+                     ?,
+                     COALESCE((SELECT MAX(sort_order) FROM variant_images WHERE variant_id = ?), -1) + 1,
+                     CASE
+                       WHEN ? = 1 THEN 1
+                       WHEN NOT EXISTS (SELECT 1 FROM variant_images WHERE variant_id = ? AND is_primary = 1) THEN 1
+                       ELSE 0
+                     END,
+                     ?,
+                     ?
+                   )`
+        )
+        .bind(
+          id,
+          variantId,
+          imageId,
+          variantId,
+          explicitPrimary ? 1 : 0,
+          variantId,
+          timestamp,
+          timestamp
+        );
+
+      try {
+        if (explicitPrimary) {
+          await this.db.batch([
+            this.db
+              .prepare(
+                'UPDATE variant_images SET is_primary = 0, updated_at = ? WHERE variant_id = ?'
+              )
+              .bind(timestamp, variantId),
+            insertStatement,
+          ]);
+        } else {
+          await insertStatement.run();
+        }
+        return await this.db.prepare('SELECT * FROM variant_images WHERE id = ?').bind(id).first();
+      } catch (error) {
+        if (isVariantImageLinkConflictError(error)) {
+          throw new Error('Image already linked to variant');
+        }
+        if (isVariantImageSortOrderConflictError(error) && attempt < MAX_SORT_ORDER_RETRY - 1) {
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    throw new ConflictError('Concurrent variant image update conflict, please retry');
   }
 
   normalizeIncomingImages(images = []) {
@@ -110,11 +160,14 @@ export class VariantImageRepository {
     await this.productVariantRepository.assertBelongsToProduct(variantId, productId);
     const timestamp = now();
     const normalizedImages = this.normalizeIncomingImages(images);
-    const statements = [];
+    if (normalizedImages.length > MAX_VARIANT_IMAGES) {
+      throw new Error(`A variant can have at most ${MAX_VARIANT_IMAGES} images`);
+    }
 
-    statements.push(
-      this.db.prepare('DELETE FROM variant_images WHERE variant_id = ?').bind(variantId)
-    );
+    // 单变体图片上限 <= 49，DELETE + INSERT 合计 <= 50 语句，始终单 db.batch 原子提交
+    const statements = [
+      this.db.prepare('DELETE FROM variant_images WHERE variant_id = ?').bind(variantId),
+    ];
 
     normalizedImages.forEach((image) => {
       const id = generateId();
@@ -136,9 +189,7 @@ export class VariantImageRepository {
       );
     });
 
-    if (statements.length > 0) {
-      await executeBatchChunks(this.db, statements);
-    }
+    await this.db.batch(statements);
   }
 
   async setPrimary({ productId, variantId, imageId }) {
@@ -153,7 +204,6 @@ export class VariantImageRepository {
     }
 
     const timestamp = now();
-
     const statements = [
       this.db
         .prepare('UPDATE variant_images SET is_primary = 0, updated_at = ? WHERE variant_id = ?')
@@ -165,9 +215,17 @@ export class VariantImageRepository {
                      WHERE variant_id = ? AND image_id = ?`
         )
         .bind(timestamp, variantId, imageId),
+      buildChangesAssertionStatement(this.db, 1),
     ];
 
-    await executeBatchChunks(this.db, statements);
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      if (isPreviousWriteAssertionError(error)) {
+        throw new ConflictError('Variant image was modified concurrently, please retry');
+      }
+      throw error;
+    }
   }
 
   async sortImages({ productId, variantId, imageIds }) {
@@ -187,36 +245,51 @@ export class VariantImageRepository {
     if (!isCompleteUniqueMatch) {
       throw new Error('imageIds must include each variant image exactly once');
     }
+    if (requestedImageIds.length === 0) {
+      return;
+    }
+    if (requestedImageIds.length > MAX_VARIANT_IMAGES) {
+      throw new Error(`A variant can have at most ${MAX_VARIANT_IMAGES} images`);
+    }
 
     const timestamp = now();
     const sortRow = await this.db
       .prepare('SELECT MAX(sort_order) as max_sort_order FROM variant_images WHERE variant_id = ?')
       .bind(variantId)
       .first();
-    const tempBase = Number(sortRow?.max_sort_order ?? -1) + imageIds.length + 1;
+    const tempOffset = Math.max(Number(sortRow?.max_sort_order ?? 0), 0) + requestedImageIds.length + 10;
 
-    const statements = imageIds.map((imageId, index) =>
+    // 1 条整体平移 + 1 条总数断言 + N 条最终排序 + N 条 changes() = 1 断言，N <= 49 时恒 <= 100 语句单 batch 原子提交
+    const statements = [
       this.db
         .prepare(
-          `UPDATE variant_images
-                     SET sort_order = ?, updated_at = ?
-                     WHERE variant_id = ? AND image_id = ?`
+          'UPDATE variant_images SET sort_order = sort_order + ?, updated_at = ? WHERE variant_id = ?'
         )
-        .bind(tempBase + index, timestamp, variantId, imageId)
-    );
+        .bind(tempOffset, timestamp, variantId),
+      buildChangesAssertionStatement(this.db, requestedImageIds.length),
+    ];
 
-    statements.push(
-      ...imageIds.map((imageId, index) =>
+    requestedImageIds.forEach((imageId, index) => {
+      statements.push(
         this.db
           .prepare(
             `UPDATE variant_images
                      SET sort_order = ?, updated_at = ?
                      WHERE variant_id = ? AND image_id = ?`
           )
-          .bind(index, timestamp, variantId, imageId)
-      )
-    );
-    await executeBatchChunks(this.db, statements);
+          .bind(index, timestamp, variantId, imageId),
+        buildChangesAssertionStatement(this.db, 1)
+      );
+    });
+
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      if (isPreviousWriteAssertionError(error)) {
+        throw new ConflictError('Variant images changed concurrently during sorting, please retry');
+      }
+      throw error;
+    }
   }
 
   async deleteImage({ productId, variantId, imageId }) {
@@ -260,7 +333,7 @@ export class VariantImageRepository {
       );
     }
 
-    await executeBatchChunks(this.db, statements);
+    await this.db.batch(statements);
     return true;
   }
 
@@ -268,9 +341,11 @@ export class VariantImageRepository {
     await this.productVariantRepository.assertBelongsToProduct(variantId, productId);
     const { results } = await this.db
       .prepare(
-        `SELECT * FROM variant_images
-                 WHERE variant_id = ?
-                 ORDER BY is_primary DESC, sort_order ASC, created_at ASC`
+        `SELECT vi.*
+         FROM variant_images vi
+         JOIN files f ON f.id = vi.image_id AND COALESCE(f.is_deleted, 0) = 0
+         WHERE vi.variant_id = ?
+         ORDER BY vi.is_primary DESC, vi.sort_order ASC, vi.created_at ASC`
       )
       .bind(variantId)
       .all();

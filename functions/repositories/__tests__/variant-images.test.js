@@ -74,15 +74,15 @@ describe('VariantImageRepository', () => {
     expect(db.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO variant_images'));
   });
 
-  it('promotes the first image to primary even when isPrimary is omitted', async () => {
+  it('promotes the first image to primary via inline SQL when isPrimary is omitted', async () => {
     db.prepare.mockImplementation((sql) => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('FROM product_variants')) {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
       } else if (sql.includes('WHERE variant_id = ? AND image_id = ?')) {
         stmt.first.mockResolvedValue(null);
-      } else if (sql.includes('MAX(sort_order)')) {
-        stmt.first.mockResolvedValue({ max_sort_order: null });
+      } else if (sql.includes('SELECT COUNT(*) AS total')) {
+        stmt.first.mockResolvedValue({ total: 0 });
       } else if (sql.includes('INSERT INTO variant_images')) {
         stmt.run.mockResolvedValue({ meta: { changes: 1 } });
       } else if (sql.includes('SELECT * FROM variant_images')) {
@@ -108,7 +108,8 @@ describe('VariantImageRepository', () => {
     const insertStatement = db.prepare.mock.results.find((entry) =>
       entry.value.sql.includes('INSERT INTO variant_images')
     )?.value;
-    expect(insertStatement?.params[4]).toBe(1);
+    expect(insertStatement?.sql).toContain('COALESCE((SELECT MAX(sort_order)');
+    expect(insertStatement?.sql).toContain('WHEN NOT EXISTS');
   });
 
   it('rejects duplicate image links for the same variant', async () => {
@@ -181,6 +182,49 @@ describe('VariantImageRepository', () => {
     expect(batched[1].params[4]).toBe(1);
   });
 
+  it('retries addImage when concurrent insert hits sort_order uniqueness conflict', async () => {
+    let insertAttempts = 0;
+    db.prepare.mockImplementation((sql) => {
+      const stmt = createPreparedStatement(sql);
+      if (sql.includes('FROM product_variants')) {
+        stmt.first.mockResolvedValue({ id: 'variant_1' });
+      } else if (sql.includes('WHERE variant_id = ? AND image_id = ?')) {
+        stmt.first.mockResolvedValue(null);
+      } else if (sql.includes('SELECT COUNT(*) AS total')) {
+        stmt.first.mockResolvedValue({ total: 2 });
+      } else if (sql.includes('INSERT INTO variant_images')) {
+        stmt.run.mockImplementation(async () => {
+          insertAttempts += 1;
+          if (insertAttempts === 1) {
+            throw new Error(
+              'D1_ERROR: UNIQUE constraint failed: variant_images.variant_id, variant_images.sort_order'
+            );
+          }
+          return { meta: { changes: 1 } };
+        });
+      } else if (sql.includes('SELECT * FROM variant_images WHERE id = ?')) {
+        stmt.first.mockResolvedValue({
+          id: 'vi_retry',
+          variant_id: 'variant_1',
+          image_id: 'file_retry',
+          sort_order: 3,
+          is_primary: 0,
+        });
+      }
+      return stmt;
+    });
+
+    const created = await repo.addImage({
+      productId: 'product_1',
+      variantId: 'variant_1',
+      imageId: 'file_retry',
+      isPrimary: false,
+    });
+
+    expect(insertAttempts).toBe(2);
+    expect(created.image_id).toBe('file_retry');
+  });
+
   it('normalizes database uniqueness conflicts into duplicate-link errors', async () => {
     db.prepare.mockImplementation((sql) => {
       const stmt = createPreparedStatement(sql);
@@ -188,8 +232,8 @@ describe('VariantImageRepository', () => {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
       } else if (sql.includes('WHERE variant_id = ? AND image_id = ?')) {
         stmt.first.mockResolvedValue(null);
-      } else if (sql.includes('MAX(sort_order)')) {
-        stmt.first.mockResolvedValue({ max_sort_order: 4 });
+      } else if (sql.includes('SELECT COUNT(*) AS total')) {
+        stmt.first.mockResolvedValue({ total: 4 });
       } else if (sql.includes('INSERT INTO variant_images')) {
         stmt.run.mockRejectedValue(
           new Error(
@@ -283,13 +327,15 @@ describe('VariantImageRepository', () => {
 
     expect(db.batch).toHaveBeenCalledTimes(1);
     const updates = db.batch.mock.calls[0][0];
-    expect(updates).toHaveLength(6);
-    expect(updates[0].params.slice(0, 2)).toEqual([6, expect.any(Number)]);
-    expect(updates[1].params.slice(0, 2)).toEqual([7, expect.any(Number)]);
-    expect(updates[2].params.slice(0, 2)).toEqual([8, expect.any(Number)]);
-    expect(updates[3].params.slice(0, 2)).toEqual([0, expect.any(Number)]);
-    expect(updates[4].params.slice(0, 2)).toEqual([1, expect.any(Number)]);
-    expect(updates[5].params.slice(0, 2)).toEqual([2, expect.any(Number)]);
+    // 1 shift + 1 shift count assert + 3 * (update + changes()=1 assert) = 8 statements
+    expect(updates).toHaveLength(8);
+    expect(updates[0].sql).toContain('SET sort_order = sort_order + ?');
+    expect(updates[1].sql).toContain('changes() = ?');
+    expect(updates[1].params).toEqual([3]);
+    expect(updates[2].params.slice(0, 1)).toEqual([0]);
+    expect(updates[3].sql).toContain('changes() = ?');
+    expect(updates[4].params.slice(0, 1)).toEqual([1]);
+    expect(updates[6].params.slice(0, 1)).toEqual([2]);
   });
 
   it('rejects sortImages when the requested ids are not a full unique match for the variant', async () => {
@@ -464,43 +510,44 @@ describe('VariantImageRepository', () => {
     expect(batched[3].params.slice(1, 5)).toEqual(['variant_1', 'img-3', 2, 0]);
   });
 
-  it('chunks large syncImages writes into D1-safe batches', async () => {
+  it('enforces max 49 images per variant so syncImages stays single-batch atomic', async () => {
     db.prepare.mockImplementation((sql) => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('FROM product_variants')) {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
-      } else if (
-        sql.includes('DELETE FROM variant_images') ||
-        sql.includes('INSERT INTO variant_images')
-      ) {
-        stmt.run.mockResolvedValue({ meta: { changes: 1 } });
       }
       return stmt;
     });
 
+    await expect(
+      repo.syncImages(
+        'product_1',
+        'variant_1',
+        Array.from({ length: 50 }, (_, index) => ({ image_id: `img-${index}` }))
+      )
+    ).rejects.toThrow('at most 49 images');
+
     await repo.syncImages(
       'product_1',
       'variant_1',
-      Array.from({ length: 205 }, (_, index) => ({ image_id: `img-${index}` }))
+      Array.from({ length: 49 }, (_, index) => ({ image_id: `img-${index}` }))
     );
 
-    expect(db.batch).toHaveBeenCalledTimes(3);
-    expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 100, 6]);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    expect(db.batch.mock.calls[0][0]).toHaveLength(50);
   });
 
-  it('chunks large sortImages reorder writes into D1-safe batches', async () => {
+  it('enforces max 49 images per variant in sortImages and commits atomically with changes() guards', async () => {
     db.prepare.mockImplementation((sql) => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('FROM product_variants')) {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
       } else if (sql.includes('SELECT image_id FROM variant_images')) {
         stmt.all.mockResolvedValue({
-          results: Array.from({ length: 60 }, (_, index) => ({ image_id: `file_${index}` })),
+          results: Array.from({ length: 49 }, (_, index) => ({ image_id: `file_${index}` })),
         });
       } else if (sql.includes('MAX(sort_order)')) {
-        stmt.first.mockResolvedValue({ max_sort_order: 2 });
-      } else if (sql.includes('UPDATE variant_images')) {
-        stmt.run.mockResolvedValue({ meta: { changes: 1 } });
+        stmt.first.mockResolvedValue({ max_sort_order: 48 });
       }
       statements.push(stmt);
       return stmt;
@@ -509,10 +556,10 @@ describe('VariantImageRepository', () => {
     await repo.sortImages({
       productId: 'product_1',
       variantId: 'variant_1',
-      imageIds: Array.from({ length: 60 }, (_, index) => `file_${index}`),
+      imageIds: Array.from({ length: 49 }, (_, index) => `file_${index}`),
     });
 
-    expect(db.batch).toHaveBeenCalledTimes(2);
-    expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 20]);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    expect(db.batch.mock.calls[0][0]).toHaveLength(100);
   });
 });

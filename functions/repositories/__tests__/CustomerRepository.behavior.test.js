@@ -104,11 +104,18 @@ describe('CustomerRepository behavior coverage', () => {
   it('creates customers with default field fallbacks and serialized tags', async () => {
     vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue('customer-new');
 
-    const insertStatement = createStatement('INSERT INTO customers', {
+    const insertCustomerStatement = createStatement('INSERT INTO customers', {
+      run: { success: true, meta: { changes: 1 } },
+    });
+    const insertTagStatement = createStatement('INSERT OR IGNORE INTO customer_tags', {
       run: { success: true, meta: { changes: 1 } },
     });
     const db = {
-      prepare: vi.fn().mockReturnValue(insertStatement),
+      prepare: vi
+        .fn()
+        .mockReturnValueOnce(insertCustomerStatement)
+        .mockReturnValueOnce(insertTagStatement),
+      batch: vi.fn(async (statements) => statements.map(() => ({ success: true, meta: { changes: 1 } }))),
     };
 
     const repo = new CustomerRepository(db);
@@ -126,7 +133,7 @@ describe('CustomerRepository behavior coverage', () => {
       updated_at: Date.now(),
     });
 
-    expect(insertStatement.params).toEqual([
+    expect(insertCustomerStatement.params).toEqual([
       'customer-new',
       'Alice',
       '',
@@ -139,6 +146,8 @@ describe('CustomerRepository behavior coverage', () => {
       Date.now(),
       Date.now(),
     ]);
+    expect(insertTagStatement.params).toEqual(['customer-new', 'vip', Date.now()]);
+    expect(db.batch).toHaveBeenCalledTimes(1);
   });
 
   it('returns false when update receives no mutable fields', async () => {

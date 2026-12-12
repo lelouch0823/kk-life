@@ -172,6 +172,7 @@ export class StatsRepository {
                 COALESCE(SUM(size), 0) as size
             FROM files
             WHERE created_at >= ?
+              AND (is_deleted = 0 OR is_deleted IS NULL)
             GROUP BY date
             ORDER BY date DESC
         `
@@ -190,7 +191,9 @@ export class StatsRepository {
     const { results } = await this.db
       .prepare(
         `SELECT id, name, size, mime_type as type, storage_key, created_at as timestamp
-             FROM files ORDER BY created_at DESC LIMIT ?`
+             FROM files
+             WHERE (is_deleted = 0 OR is_deleted IS NULL)
+             ORDER BY created_at DESC LIMIT ?`
       )
       .bind(limit)
       .all();

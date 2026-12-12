@@ -75,10 +75,11 @@ export const auditRouteDeclarations = declareAuditRoutes([
  * @param {D1Database} db
  * @returns {ErpSyncService}
  */
-function createErpSyncService(db) {
+function createErpSyncService(env) {
+  const db = env?.DB;
   return new ErpSyncService({
     db,
-    erpRepo: new ErpSyncRepository(db),
+    erpRepo: new ErpSyncRepository(db, { env }),
     productRepo: new ProductRepository(db),
     customerRepo: new CustomerRepository(db),
     orderRepo: new OrderRepository(db),
@@ -93,7 +94,7 @@ app.post('/connections/:id/webhook', async (c) => {
   const connectionId = c.req.param('id');
   const signature = c.req.header('X-Webhook-Signature') || '';
   const rawBody = await c.req.text();
-  const service = createErpSyncService(c.env.DB);
+  const service = createErpSyncService(c.env);
   try {
     const result = await service.handleWebhook(connectionId, rawBody, signature);
     scheduleAuditEvent(c, {
@@ -149,7 +150,7 @@ const UpdateConnectionSchema = z
  * GET /connections - 列出所有 ERP 连接
  */
 app.get('/connections', async (c) => {
-  const repo = new ErpSyncRepository(c.env.DB);
+  const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const connections = await repo.listConnections();
   return c.json({ success: true, data: connections });
 });
@@ -160,7 +161,7 @@ app.get('/connections', async (c) => {
 app.post('/connections', zValidator('json', CreateConnectionSchema), async (c) => {
   const body = c.req.valid('json');
   assertSafeExternalUrl(body.baseUrl);
-  const repo = new ErpSyncRepository(c.env.DB);
+  const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const connection = await repo.createConnection({
     ...body,
     actorId: c.get('user')?.id || c.get('user')?.sub,
@@ -183,7 +184,7 @@ app.post('/connections', zValidator('json', CreateConnectionSchema), async (c) =
  * GET /connections/:id - 获取连接详情
  */
 app.get('/connections/:id', async (c) => {
-  const repo = new ErpSyncRepository(c.env.DB);
+  const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const connection = await repo.getConnectionById(c.req.param('id'));
   if (!connection) return c.json({ success: false, error: '连接不存在' }, 404);
   return c.json({ success: true, data: connection });
@@ -196,7 +197,7 @@ app.put('/connections/:id', zValidator('json', UpdateConnectionSchema), async (c
   const id = c.req.param('id');
   const body = c.req.valid('json');
   if (body.baseUrl) assertSafeExternalUrl(body.baseUrl);
-  const repo = new ErpSyncRepository(c.env.DB);
+  const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const connection = await repo.updateConnection(id, {
     ...body,
     actorId: c.get('user')?.id || c.get('user')?.sub,
@@ -225,7 +226,7 @@ app.put('/connections/:id', zValidator('json', UpdateConnectionSchema), async (c
  */
 app.delete('/connections/:id', async (c) => {
   const id = c.req.param('id');
-  const repo = new ErpSyncRepository(c.env.DB);
+  const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   await repo.deleteConnection(id);
   scheduleAuditEvent(c, {
     domain: 'erp-sync',
@@ -244,7 +245,7 @@ app.delete('/connections/:id', async (c) => {
  */
 app.post('/connections/:id/test', async (c) => {
   const id = c.req.param('id');
-  const service = createErpSyncService(c.env.DB);
+  const service = createErpSyncService(c.env);
   try {
     const result = await service.testConnection(id);
     scheduleAuditEvent(c, {
@@ -281,7 +282,7 @@ const SyncSchema = z
 app.post('/connections/:id/sync', zValidator('json', SyncSchema), async (c) => {
   const id = c.req.param('id');
   const body = c.req.valid('json');
-  const service = createErpSyncService(c.env.DB);
+  const service = createErpSyncService(c.env);
   try {
     const result = await service.syncAll(id, body);
     scheduleAuditEvent(c, {
@@ -312,7 +313,7 @@ app.get('/logs', async (c) => {
   const connectionId = c.req.query('connectionId');
   const entityType = c.req.query('entityType');
   const status = c.req.query('status');
-  const repo = new ErpSyncRepository(c.env.DB);
+  const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const result = await repo.listSyncLogs({ connectionId, entityType, status, page, limit });
   return c.json({ success: true, data: result.data, total: result.total, page, limit });
 });
@@ -321,7 +322,7 @@ app.get('/logs', async (c) => {
  * GET /connections/:id/stats - 连接同步统计
  */
 app.get('/connections/:id/stats', async (c) => {
-  const repo = new ErpSyncRepository(c.env.DB);
+  const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const stats = await repo.getSyncStats(c.req.param('id'));
   return c.json({ success: true, data: stats });
 });
@@ -335,8 +336,9 @@ app.get('/connections/:id/stats', async (c) => {
  */
 app.get('/connections/:id/mappings', async (c) => {
   const entityType = c.req.query('entityType') || 'product';
-  const repo = new ErpSyncRepository(c.env.DB);
-  const mappings = await repo.listMappings(c.req.param('id'), entityType);
+  const { page, limit } = parsePagination(c);
+  const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
+  const mappings = await repo.listMappings(c.req.param('id'), entityType, { page, limit });
   return c.json({ success: true, data: mappings });
 });
 

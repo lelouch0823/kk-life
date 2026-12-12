@@ -6,7 +6,7 @@ import {
   mergeIncomingWithExisting,
 } from '../../../../../services/ProductCatalogService.js';
 import { ProductProjectionRefreshService } from '../../../../../services/ProductProjectionRefreshService.js';
-import { chunkArray, executeBatchChunks } from '../../../../../lib/db/batch.js';
+import { chunkArray } from '../../../../../lib/db/batch.js';
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../_shared/audit-route-contract.js';
 import {
@@ -151,19 +151,40 @@ app.post('/status', zValidator('json', BatchVariantStatusSchema), async (c) => {
 
   const now = Date.now();
 
-  // 批量更新变体状态
-  const statements = [];
-  for (const variantId of variantIds) {
-    statements.push(
-      env.DB.prepare('UPDATE product_variants SET status = ?, updated_at = ? WHERE id = ?').bind(
-        status,
-        now,
-        variantId
-      )
-    );
+  // 按 <= 100 语句分块更新变体状态，追踪已提交块：后块失败时补刷前块投影防止投影陈旧
+  const committedVariantIds = [];
+  try {
+    for (const idChunk of chunkArray(variantIds, 100)) {
+      const chunkStatements = idChunk.map((variantId) =>
+        env.DB
+          .prepare('UPDATE product_variants SET status = ?, updated_at = ? WHERE id = ?')
+          .bind(status, now, variantId)
+      );
+      await env.DB.batch(chunkStatements);
+      committedVariantIds.push(...idChunk);
+    }
+  } catch (error) {
+    if (committedVariantIds.length > 0) {
+      try {
+        await new ProductProjectionRefreshService(env.DB).refreshByVariantIds(
+          committedVariantIds,
+          getSafeExecutionCtx(c),
+          { strict: false }
+        );
+        const committedProductIds = await findProductIdsByVariantIds(env.DB, committedVariantIds);
+        if (committedProductIds.length > 0) {
+          await publishProductCacheEvent(c, `product_batch_${status}`, committedProductIds);
+        }
+      } catch (refreshError) {
+        console.error(
+          '[products/batch] partial batch status projection refresh failed:',
+          refreshError
+        );
+      }
+    }
+    throw error;
   }
 
-  await executeBatchChunks(env.DB, statements);
   const productIds = await findProductIdsByVariantIds(env.DB, variantIds);
   await new ProductProjectionRefreshService(env.DB).refreshByVariantIds(
     variantIds,

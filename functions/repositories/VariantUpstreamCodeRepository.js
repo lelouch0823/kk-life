@@ -1,5 +1,7 @@
 import { generateId } from '../api/utils/id.js';
+import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { ConflictError } from '../lib/hono/errors.js';
 import {
   cleanRawCodeText,
   normalizeLookupToken,
@@ -54,8 +56,8 @@ function toNullableNonNegativeNumber(value) {
 export function normalizeUpstreamCodeInputs(items = []) {
   if (!Array.isArray(items)) return [];
 
-  const seenSystemCodes = new Set();
-  const prepared = [];
+  // 同变体内按规范化 system_code_norm 去重，若同一规范码同时出现 active 与 archived 则优先保留 active
+  const preparedByNorm = new Map();
 
   for (let i = 0; i < items.length; i += 1) {
     const raw = items[i];
@@ -65,14 +67,11 @@ export function normalizeUpstreamCodeInputs(items = []) {
     if (!systemCode) continue;
 
     const systemCodeUpper = systemCode.normalize('NFKC').trim();
-    const dedupeKey = systemCodeUpper.toUpperCase();
-    if (seenSystemCodes.has(dedupeKey)) continue;
-    seenSystemCodes.add(dedupeKey);
+    const systemCodeNorm = normalizeLookupToken(systemCodeUpper);
+    if (!systemCodeNorm) continue;
 
     const supplierCodeRaw = cleanRawCodeText(raw.supplier_code ?? raw.supplierCode);
     const supplierCode = supplierCodeRaw || null;
-    const systemCodeNorm = normalizeLookupToken(systemCodeUpper);
-    if (!systemCodeNorm) continue;
     const supplierCodeNorm = supplierCode ? normalizeLookupToken(supplierCode) || null : null;
 
     const rawCurrency = String(raw.currency ?? 'CNY').trim().toUpperCase();
@@ -80,7 +79,7 @@ export function normalizeUpstreamCodeInputs(items = []) {
     const status = raw.status === 'archived' ? 'archived' : 'active';
     const yearStr = cleanRawCodeText(raw.year);
 
-    prepared.push({
+    const entry = {
       id: cleanRawCodeText(raw.id) || null,
       system_code: systemCodeUpper,
       supplier_code: supplierCode,
@@ -91,18 +90,23 @@ export function normalizeUpstreamCodeInputs(items = []) {
       currency,
       purchase_price: toNullableNonNegativeNumber(raw.purchase_price ?? raw.purchasePrice),
       standard_price: toNullableNonNegativeNumber(raw.standard_price ?? raw.standardPrice),
-      is_primary: raw.is_primary === true || Number(raw.is_primary) === 1 ? 1 : 0,
+      is_primary: status === 'active' && (raw.is_primary === true || Number(raw.is_primary) === 1) ? 1 : 0,
       sort_order: Number.isFinite(Number(raw.sort_order)) ? Number(raw.sort_order) : i,
       status,
       remark: cleanRawCodeText(raw.remark) || null,
-    });
+    };
+
+    const existing = preparedByNorm.get(systemCodeNorm);
+    if (!existing || (existing.status === 'archived' && entry.status === 'active')) {
+      preparedByNorm.set(systemCodeNorm, entry);
+    }
   }
 
-  const sorted = sortUpstreamCodeRecords(prepared);
+  const sorted = sortUpstreamCodeRecords([...preparedByNorm.values()]);
 
-  // 确保 active 记录中有且仅有 1 条 is_primary = 1
+  // 严格保证同变体 active 记录中有且仅有 1 条 is_primary = 1，archived 记录恒为 0
   let primaryAssigned = false;
-  return sorted.map((entry, idx) => {
+  const normalized = sorted.map((entry, idx) => {
     let isPrimary = 0;
     if (entry.status === 'active') {
       if (!primaryAssigned && entry.is_primary === 1) {
@@ -115,15 +119,16 @@ export function normalizeUpstreamCodeInputs(items = []) {
       is_primary: isPrimary,
       sort_order: idx,
     };
-  }).map((entry, idx, arr) => {
-    if (!primaryAssigned && entry.status === 'active') {
-      const firstActiveIdx = arr.findIndex((item) => item.status === 'active');
-      if (idx === firstActiveIdx) {
-        return { ...entry, is_primary: 1 };
-      }
-    }
-    return entry;
   });
+
+  if (!primaryAssigned) {
+    const firstActiveIdx = normalized.findIndex((item) => item.status === 'active');
+    if (firstActiveIdx !== -1) {
+      normalized[firstActiveIdx] = { ...normalized[firstActiveIdx], is_primary: 1 };
+    }
+  }
+
+  return normalized;
 }
 
 export class VariantUpstreamCodeRepository {
@@ -225,50 +230,60 @@ export class VariantUpstreamCodeRepository {
   }
 
   /**
-   * 检查活跃 system_code 是否已被其他商品或变体占用（用于写入前返回明确 409 ConflictError）
+   * 检查活跃 system_code（按规范化码 system_code_norm 严格比对）是否已被其他商品或变体占用
    *
    * @param {string[]} systemCodes
-   * @param {{ excludeProductId?: string | null, excludeVariantId?: string | null }} [options]
-   * @returns {Promise<Array<{ system_code: string, product_id: string, variant_id: string }>>}
+   * @param {{ excludeProductId?: string | null, excludeVariantId?: string | null, excludeVariantIds?: string[] }} [options]
+   * @returns {Promise<Array<{ system_code: string, system_code_norm: string, product_id: string, variant_id: string }>>}
    */
   async findConflictingSystemCodes(
     systemCodes = [],
-    { excludeProductId = null, excludeVariantId = null } = {}
+    { excludeProductId = null, excludeVariantId = null, excludeVariantIds = [] } = {}
   ) {
-    const normalizedCodes = [
+    const normalizedNorms = [
       ...new Set(
         (systemCodes || [])
-          .map((c) => cleanRawCodeText(c).normalize('NFKC').trim())
+          .map((c) => normalizeLookupToken(cleanRawCodeText(c)))
           .filter(Boolean)
       ),
     ];
-    if (!this.db || normalizedCodes.length === 0) return [];
+    if (!this.db || normalizedNorms.length === 0) return [];
+
+    const excludedVariantIdSet = new Set(
+      [excludeVariantId, ...(Array.isArray(excludeVariantIds) ? excludeVariantIds : [])].filter(
+        Boolean
+      )
+    );
 
     const conflicts = [];
     try {
-      for (const codeChunk of chunkArray(normalizedCodes, SAFE_IN_CHUNK_SIZE)) {
-        const placeholders = codeChunk.map(() => '?').join(', ');
+      for (const normChunk of chunkArray(normalizedNorms, SAFE_IN_CHUNK_SIZE)) {
+        const placeholders = normChunk.map(() => '?').join(', ');
         const extraClauses = [];
-        const bindArgs = [...codeChunk];
+        const bindArgs = [...normChunk];
         if (excludeProductId) {
           extraClauses.push('AND product_id != ?');
           bindArgs.push(excludeProductId);
         }
-        if (excludeVariantId) {
+        if (excludeVariantId && excludedVariantIdSet.size === 1) {
           extraClauses.push('AND variant_id != ?');
           bindArgs.push(excludeVariantId);
         }
         const { results } = await this.db
           .prepare(
-            `SELECT system_code, product_id, variant_id
+            `SELECT system_code, system_code_norm, product_id, variant_id
              FROM variant_upstream_codes
              WHERE status = 'active'
-               AND system_code IN (${placeholders})
+               AND system_code_norm IN (${placeholders})
                ${extraClauses.join(' ')}`
           )
           .bind(...bindArgs)
           .all();
-        conflicts.push(...(results || []));
+
+        for (const row of results || []) {
+          if (excludedVariantIdSet.has(row?.variant_id)) continue;
+          conflicts.push(row);
+        }
       }
     } catch (error) {
       if (isMissingUpstreamTableError(error)) {
@@ -280,21 +295,86 @@ export class VariantUpstreamCodeRepository {
   }
 
   /**
+   * 批量查询目标变体当前已归属的上游款号 ID 集合，防止客户端传入他变体主键引发冲突
+   *
+   * @param {string[]} variantIds
+   * @returns {Promise<Map<string, Set<string>>>}
+   */
+  async _loadOwnedIdsByVariantIds(variantIds = []) {
+    const uniqueIds = [...new Set((variantIds || []).filter(Boolean))];
+    const ownedMap = new Map();
+    if (!this.db || uniqueIds.length === 0) return ownedMap;
+
+    for (const idChunk of chunkArray(uniqueIds, SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = idChunk.map(() => '?').join(', ');
+      const { results } = await this.db
+        .prepare(
+          `SELECT id, variant_id
+           FROM variant_upstream_codes
+           WHERE variant_id IN (${placeholders})`
+        )
+        .bind(...idChunk)
+        .all();
+      for (const row of results || []) {
+        if (!row?.variant_id || !row?.id) continue;
+        if (!ownedMap.has(row.variant_id)) {
+          ownedMap.set(row.variant_id, new Set());
+        }
+        ownedMap.get(row.variant_id).add(row.id);
+      }
+    }
+    return ownedMap;
+  }
+
+  /**
    * 构建单个变体同步上游款号的 D1 statements（并同步回写主款号至 product_variants.supplier_sku）
    *
    * @param {string} productId
    * @param {string} variantId
    * @param {Array<Record<string, any>>} items
    * @param {number} [timestamp=Date.now()]
+   * @param {{ allowedIds?: Set<string> | null, includeDelete?: boolean, normalizedItems?: Array<Record<string, any>> }} [options]
    */
-  buildReplaceStatementsForVariant(productId, variantId, items = [], timestamp = Date.now()) {
-    const normalized = normalizeUpstreamCodeInputs(items);
-    const statements = [
-      this.db.prepare('DELETE FROM variant_upstream_codes WHERE variant_id = ?').bind(variantId),
-    ];
+  buildReplaceStatementsForVariant(
+    productId,
+    variantId,
+    items = [],
+    timestamp = Date.now(),
+    { allowedIds = null, includeDelete = true, normalizedItems = null } = {}
+  ) {
+    const baseNormalized = Array.isArray(normalizedItems)
+      ? normalizedItems
+      : normalizeUpstreamCodeInputs(items);
+    const statements = [];
+    if (includeDelete) {
+      statements.push(
+        this.db.prepare('DELETE FROM variant_upstream_codes WHERE variant_id = ?').bind(variantId)
+      );
+    }
 
-    for (const item of normalized) {
-      const id = item.id || `vuc_${generateId()}`;
+    // 二次校验单变体单主码不变式
+    let activePrimaryCount = 0;
+    const usedIds = new Set();
+    const normalized = [];
+
+    for (const item of baseNormalized) {
+      if (item.status === 'active' && item.is_primary === 1) {
+        activePrimaryCount += 1;
+        if (activePrimaryCount > 1) {
+          throw new ConflictError(`变体 ${variantId} 仅允许存在 1 条活跃主上游款号`);
+        }
+      }
+      const canReuseId =
+        Boolean(item.id) &&
+        allowedIds instanceof Set &&
+        allowedIds.has(item.id) &&
+        !usedIds.has(item.id);
+      const id = canReuseId ? item.id : `vuc_${generateId()}`;
+      usedIds.add(id);
+
+      const finalItem = { ...item, id };
+      normalized.push(finalItem);
+
       statements.push(
         this.db
           .prepare(
@@ -309,19 +389,19 @@ export class VariantUpstreamCodeRepository {
             id,
             productId,
             variantId,
-            item.system_code,
-            item.supplier_code,
-            item.system_code_norm,
-            item.supplier_code_norm,
-            item.supplier_name,
-            item.year,
-            item.currency,
-            item.purchase_price,
-            item.standard_price,
-            item.is_primary,
-            item.sort_order,
-            item.status,
-            item.remark,
+            finalItem.system_code,
+            finalItem.supplier_code,
+            finalItem.system_code_norm,
+            finalItem.supplier_code_norm,
+            finalItem.supplier_name,
+            finalItem.year,
+            finalItem.currency,
+            finalItem.purchase_price,
+            finalItem.standard_price,
+            finalItem.is_primary,
+            finalItem.sort_order,
+            finalItem.status,
+            finalItem.remark,
             timestamp,
             timestamp
           )
@@ -352,45 +432,147 @@ export class VariantUpstreamCodeRepository {
    * @param {number} [timestamp=Date.now()]
    */
   async replaceForVariant(productId, variantId, items = [], timestamp = Date.now()) {
-    const { statements, normalized } = this.buildReplaceStatementsForVariant(
+    const resultMap = await this.syncForProductVariants(
       productId,
-      variantId,
-      items,
+      [{ variantId, upstreamCodes: items }],
       timestamp
     );
-    await executeBatchChunks(this.db, statements, D1_SAFE_BATCH_CHUNK_SIZE);
-    return normalized;
+    return resultMap.get(variantId) || [];
   }
 
   /**
    * 批量同步一个商品下多个变体的上游款号列表（仅处理显式传入了 Array.isArray(v.upstream_codes) 的变体）
+   *
+   * 原子性与防冲突策略：
+   * 1. 写入前在应用层严格校验跨变体及库内活跃 `system_code_norm` 唯一性与单变体单主码；
+   * 2. 校验入参 `item.id` 必须归属当前目标变体，否则重新生成主键；
+   * 3. 先统一清理全部目标 `variant_id` 旧记录（避免同商品变体互换款号撞唯一索引），再按单变体原子组打包写入（严禁跨 80 语句块劈裂单变体）。
    *
    * @param {string} productId
    * @param {Array<{ variantId: string, upstreamCodes?: Array<Record<string, any>> }>} variantEntries
    * @param {number} [timestamp=Date.now()]
    */
   async syncForProductVariants(productId, variantEntries = [], timestamp = Date.now()) {
-    const targetEntries = (variantEntries || []).filter(
-      (entry) => entry?.variantId && Array.isArray(entry.upstreamCodes)
-    );
-    if (targetEntries.length === 0) return new Map();
+    // 若同一次同步重复出现同一 variantId，以最后一条为准，避免重复插入
+    const dedupedByVariant = new Map();
+    for (const entry of variantEntries || []) {
+      if (entry?.variantId && Array.isArray(entry.upstreamCodes)) {
+        dedupedByVariant.set(entry.variantId, entry.upstreamCodes);
+      }
+    }
+    if (dedupedByVariant.size === 0) return new Map();
+
+    const targetVariantIds = [...dedupedByVariant.keys()];
+
+    // 1. 归一化全部变体入参并校验批内跨变体 system_code_norm 唯一性
+    const normalizedByVariant = new Map();
+    const seenActiveNormAcrossVariants = new Map();
+    const allActiveSystemCodes = [];
+
+    for (const [variantId, upstreamCodes] of dedupedByVariant.entries()) {
+      const normalized = normalizeUpstreamCodeInputs(upstreamCodes);
+      normalizedByVariant.set(variantId, normalized);
+
+      for (const item of normalized) {
+        if (item.status !== 'active') continue;
+        const ownerVariant = seenActiveNormAcrossVariants.get(item.system_code_norm);
+        if (ownerVariant && ownerVariant !== variantId) {
+          throw new ConflictError(
+            `同一商品不同规格间不能绑定相同的上游系统款号（规范化冲突）: ${item.system_code}`
+          );
+        }
+        seenActiveNormAcrossVariants.set(item.system_code_norm, variantId);
+        allActiveSystemCodes.push(item.system_code);
+      }
+    }
+
+    // 2. 写入前检查库内其他变体/商品是否存在活跃 system_code_norm 冲突（拒绝于 DELETE 之前，防止丢数）
+    if (allActiveSystemCodes.length > 0) {
+      const dbConflicts = await this.findConflictingSystemCodes(allActiveSystemCodes, {
+        excludeVariantIds: targetVariantIds,
+      });
+      if (dbConflicts.length > 0) {
+        const sampleCodes = [...new Set(dbConflicts.map((c) => c.system_code))]
+          .slice(0, 5)
+          .join(', ');
+        throw new ConflictError(`系统款号已被其他商品或规格绑定: ${sampleCodes}`);
+      }
+    }
+
+    // 3. 查询目标变体已归属的 ID 集合（校验 item.id 归属）
+    const ownedIdsByVariant = await this._loadOwnedIdsByVariantIds(targetVariantIds);
+
+    // 4. 构建统一分块 DELETE 语句与按单变体分组的写入语句
+    const deleteStatements = chunkArray(targetVariantIds, SAFE_IN_CHUNK_SIZE).map((idChunk) => {
+      const placeholders = idChunk.map(() => '?').join(', ');
+      return this.db
+        .prepare(`DELETE FROM variant_upstream_codes WHERE variant_id IN (${placeholders})`)
+        .bind(...idChunk);
+    });
 
     const resultByVariant = new Map();
-    const allStatements = [];
-    for (const entry of targetEntries) {
+    const variantWriteGroups = [];
+    let totalWriteStatements = 0;
+
+    for (const [variantId, normalizedItems] of normalizedByVariant.entries()) {
       const { statements, normalized } = this.buildReplaceStatementsForVariant(
         productId,
-        entry.variantId,
-        entry.upstreamCodes,
-        timestamp
+        variantId,
+        normalizedItems,
+        timestamp,
+        {
+          allowedIds: ownedIdsByVariant.get(variantId) || null,
+          includeDelete: false,
+          normalizedItems,
+        }
       );
-      resultByVariant.set(entry.variantId, normalized);
-      allStatements.push(...statements);
+      resultByVariant.set(variantId, normalized);
+      if (statements.length > 0) {
+        variantWriteGroups.push(statements);
+        totalWriteStatements += statements.length;
+      }
     }
 
-    if (allStatements.length > 0) {
-      await executeBatchChunks(this.db, allStatements, D1_SAFE_BATCH_CHUNK_SIZE);
+    // 5. 若全量 DELETE + 写入可落入单批安全上限（<= 80），直接单次 db.batch 原子提交；
+    //    否则先统一分块 DELETE 全部目标变体，再按单变体原子组打包提交，绝不劈裂单个变体。
+    if (deleteStatements.length + totalWriteStatements <= D1_SAFE_BATCH_CHUNK_SIZE) {
+      const singleBatch = [...deleteStatements, ...variantWriteGroups.flat()];
+      if (singleBatch.length > 0) {
+        await this.db.batch(singleBatch);
+      }
+      return resultByVariant;
     }
+
+    if (deleteStatements.length > 0) {
+      await executeBatchChunks(this.db, deleteStatements, D1_SAFE_BATCH_CHUNK_SIZE);
+    }
+
+    let currentBatch = [];
+    for (const group of variantWriteGroups) {
+      if (group.length > D1_SAFE_BATCH_CHUNK_SIZE) {
+        if (currentBatch.length > 0) {
+          await this.db.batch(currentBatch);
+          currentBatch = [];
+        }
+        if (group.length <= D1_MAX_BATCH_SIZE) {
+          await this.db.batch(group);
+        } else {
+          await executeBatchChunks(this.db, group, D1_SAFE_BATCH_CHUNK_SIZE);
+        }
+        continue;
+      }
+
+      if (currentBatch.length + group.length > D1_SAFE_BATCH_CHUNK_SIZE) {
+        await this.db.batch(currentBatch);
+        currentBatch = [];
+      }
+      currentBatch.push(...group);
+    }
+
+    if (currentBatch.length > 0) {
+      await this.db.batch(currentBatch);
+    }
+
     return resultByVariant;
   }
 }

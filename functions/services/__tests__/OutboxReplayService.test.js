@@ -246,17 +246,18 @@ describe('OutboxReplayService', () => {
         }),
       })
     );
-    expect(jobUpdates).toHaveLength(1);
-    expect(jobUpdates[0].sql).toContain('UPDATE outbox_consumer_jobs');
-    expect(jobUpdates[0].sql).toContain("SET status = 'published'");
-    expect(jobUpdates[0].params).toEqual([
+    expect(jobUpdates).toHaveLength(2);
+    expect(jobUpdates[0].sql).toContain("SET status = 'processing'");
+    expect(jobUpdates[1].sql).toContain('UPDATE outbox_consumer_jobs');
+    expect(jobUpdates[1].sql).toContain("SET status = 'published'");
+    expect(jobUpdates[1].params.slice(0, 4)).toEqual([
       1710000099999,
       1710000099999,
       'evt-replay-1',
       'cache',
     ]);
 
-    // Option-level baseUrl overrides constructor baseUrl; failure does not mark job published
+    // Option-level baseUrl overrides constructor baseUrl; failure releases lease to failed instead of published
     consumers.cache.mockRejectedValueOnce(new Error('replay failed'));
     await expect(
       service.executeReplay({
@@ -273,6 +274,7 @@ describe('OutboxReplayService', () => {
         baseUrl: 'https://override.example.com',
       })
     );
-    expect(jobUpdates).toHaveLength(1);
+    expect(jobUpdates.filter((u) => u.sql.includes("SET status = 'published'"))).toHaveLength(1);
+    expect(jobUpdates.at(-1).sql).toContain("SET status = 'failed'");
   });
 });

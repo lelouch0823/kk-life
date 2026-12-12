@@ -52,7 +52,11 @@ export class SystemStatsRepository {
     ]);
 
     const fileCountResult = await this.db
-      .prepare('SELECT COUNT(*) as count FROM space_files')
+      .prepare(
+        `SELECT COUNT(*) as count
+         FROM space_files sf
+         JOIN files f ON f.id = sf.file_id AND (f.is_deleted = 0 OR f.is_deleted IS NULL)`
+      )
       .first();
 
     return {
@@ -134,7 +138,9 @@ export class SystemStatsRepository {
    * @returns {Promise<Object>}
    */
   async getFolderStats() {
-    const totalResult = await this.db.prepare('SELECT COUNT(*) as count FROM folders').first();
+    const totalResult = await this.db
+      .prepare('SELECT COUNT(*) as count FROM folders WHERE (is_deleted = 0 OR is_deleted IS NULL)')
+      .first();
 
     return {
       total: totalResult?.count || 0,

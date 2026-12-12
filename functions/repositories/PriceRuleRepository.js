@@ -12,7 +12,7 @@ export class PriceRuleRepository {
    * @param {D1Database} db - Cloudflare D1 数据库实例
    * @param {object} [deps={}] - 依赖注入
    */
-  constructor(db, deps = {}) {
+  constructor(db, _deps = {}) {
     this.db = db;
   }
 
@@ -121,7 +121,8 @@ export class PriceRuleRepository {
   async upsert(variantId, priceType, price, validFrom = null, validTo = null) {
     const id = generateId();
     const timestamp = now();
-    await this.db
+    const numericPrice = Number(price);
+    const persisted = await this.db
       .prepare(
         `INSERT INTO price_rules (id, variant_id, price_type, price, valid_from, valid_to, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -129,15 +130,19 @@ export class PriceRuleRepository {
                     price = excluded.price,
                     valid_from = excluded.valid_from,
                     valid_to = excluded.valid_to,
-                    updated_at = excluded.updated_at`
+                    updated_at = excluded.updated_at
+                 RETURNING *`
       )
-      .bind(id, variantId, priceType, Number(price), validFrom, validTo, timestamp, timestamp)
-      .run();
+      .bind(id, variantId, priceType, numericPrice, validFrom, validTo, timestamp, timestamp)
+      .first();
+    if (persisted) {
+      return persisted;
+    }
     return {
       id,
       variant_id: variantId,
       price_type: priceType,
-      price: Number(price),
+      price: numericPrice,
       valid_from: validFrom,
       valid_to: validTo,
       updated_at: timestamp,
@@ -150,12 +155,13 @@ export class PriceRuleRepository {
    * @returns {Promise<object[]>}
    */
   async upsertBatch(rules = []) {
-    const results = [];
+    const fallbackResults = [];
     const timestamp = now();
     const statements = [];
 
     for (const rule of rules) {
       const id = generateId();
+      const numericPrice = Number(rule.price);
       statements.push(
         this.db
           .prepare(
@@ -165,34 +171,40 @@ export class PriceRuleRepository {
                             price = excluded.price,
                             valid_from = excluded.valid_from,
                             valid_to = excluded.valid_to,
-                            updated_at = excluded.updated_at`
+                            updated_at = excluded.updated_at
+                         RETURNING *`
           )
           .bind(
             id,
             rule.variantId,
             rule.priceType,
-            Number(rule.price),
+            numericPrice,
             rule.validFrom ?? null,
             rule.validTo ?? null,
             timestamp,
             timestamp
           )
       );
-      results.push({
+      fallbackResults.push({
         id,
         variant_id: rule.variantId,
         price_type: rule.priceType,
-        price: Number(rule.price),
+        price: numericPrice,
         valid_from: rule.validFrom ?? null,
         valid_to: rule.validTo ?? null,
         updated_at: timestamp,
       });
     }
 
-    if (statements.length > 0) {
-      await executeBatchChunks(this.db, statements);
+    if (statements.length === 0) {
+      return [];
     }
-    return results;
+
+    const batchResults = await executeBatchChunks(this.db, statements);
+    return fallbackResults.map((fallback, index) => {
+      const persisted = batchResults?.[index]?.results?.[0];
+      return persisted || fallback;
+    });
   }
 
   /**

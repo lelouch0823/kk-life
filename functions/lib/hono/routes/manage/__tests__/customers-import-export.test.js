@@ -33,13 +33,20 @@ vi.mock('../../../_shared/route-helpers.js', async () => {
   };
 });
 
-vi.mock('../../../../../repositories/CustomerRepository.js', () => ({
-  CustomerRepository: vi.fn(() => ({
-    list: mocks.customerList,
-    findByIds: mocks.customerFindByIds,
-    getBatchRfmSegments: mocks.customerGetBatchRfmSegments,
-  })),
-}));
+vi.mock('../../../../../repositories/CustomerRepository.js', async () => {
+  const actual = await vi.importActual('../../../../../repositories/CustomerRepository.js');
+  return {
+    CustomerRepository: vi.fn((db) => {
+      const realRepo = new actual.CustomerRepository(db);
+      return {
+        list: mocks.customerList,
+        findByIds: mocks.customerFindByIds,
+        getBatchRfmSegments: mocks.customerGetBatchRfmSegments,
+        addTagBatch: (...args) => realRepo.addTagBatch(...args),
+      };
+    }),
+  };
+});
 
 import customersApp from '../customers.js';
 
@@ -266,9 +273,6 @@ describe('manage customers export pagination & import deduplication', () => {
 
   it('chunks POST /batch/tags updates into <= 100 D1 batch statements', async () => {
     const ids = Array.from({ length: 150 }, (_, index) => `cust-${index + 1}`);
-    mocks.customerFindByIds.mockResolvedValue(
-      ids.map((id) => ({ id, tags: [] }))
-    );
 
     const db = {
       prepare: vi.fn((sql) => {
@@ -278,6 +282,12 @@ describe('manage customers export pagination & import deduplication', () => {
           bind: vi.fn((...params) => {
             stmt.params = params;
             return stmt;
+          }),
+          all: vi.fn(async () => {
+            if (sql.includes('SELECT id FROM customers WHERE id IN')) {
+              return { results: stmt.params.map((id) => ({ id })) };
+            }
+            return { results: [] };
           }),
         };
         return stmt;
@@ -299,7 +309,10 @@ describe('manage customers export pagination & import deduplication', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(db.batch).toHaveBeenCalledTimes(2);
-    expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 50]);
+    // 150 客户 × 2 语句（INSERT OR IGNORE customer_tags + 同步 customers.tags）= 300 语句 -> 3 批各 100 语句
+    expect(db.batch).toHaveBeenCalledTimes(3);
+    expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 100, 100]);
+    const body = await res.json();
+    expect(body.data).toEqual({ count: 150 });
   });
 });
