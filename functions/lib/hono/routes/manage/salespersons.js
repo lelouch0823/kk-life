@@ -29,6 +29,10 @@ function createSalespersonRepository(env) {
   });
 }
 
+function isSchemaMissingError(err) {
+  return /no such (table|column)/i.test(String(err?.message || ''));
+}
+
 async function assertLinkedUserPhoneAvailable(env, salespersonId, phone) {
   const normalizedPhone = String(phone || '').trim();
   if (!normalizedPhone || !env?.DB || typeof env.DB.prepare !== 'function') return;
@@ -37,14 +41,20 @@ async function assertLinkedUserPhoneAvailable(env, salespersonId, phone) {
     link = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
       .bind(salespersonId)
       .first();
-  } catch {
-    return;
+  } catch (err) {
+    if (isSchemaMissingError(err)) return;
+    throw err;
   }
   if (!link?.user_id) return;
-  const dup = await env.DB.prepare('SELECT id FROM users WHERE phone = ? AND id != ? LIMIT 1')
-    .bind(normalizedPhone, link.user_id)
-    .first()
-    .catch(() => null);
+  let dup = null;
+  try {
+    dup = await env.DB.prepare('SELECT id FROM users WHERE phone = ? AND id != ? LIMIT 1')
+      .bind(normalizedPhone, link.user_id)
+      .first();
+  } catch (err) {
+    if (isSchemaMissingError(err)) return;
+    throw err;
+  }
   if (dup) {
     throw new ConflictError('手机号已被其他成员使用');
   }
@@ -60,8 +70,9 @@ async function syncLinkedUnifiedUser(env, salespersonId, changes = {}) {
     link = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
       .bind(salespersonId)
       .first();
-  } catch {
-    return; // 兼容不含 user_id 列的旧 mock 库
+  } catch (err) {
+    if (isSchemaMissingError(err)) return; // 兼容不含 user_id 列的旧 mock 库
+    throw err;
   }
   const userId = link?.user_id;
   if (!userId) return;

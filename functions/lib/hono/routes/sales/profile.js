@@ -320,14 +320,18 @@ app.post('/bind-wechat', zValidator('json', BindWechatSchema), async (c) => {
         if (!isSchemaMissing(err)) throw err;
       }
 
-      const existingSalesperson = await env.DB.prepare(
-        'SELECT id FROM salespersons WHERE wechat_openid = ? AND id != ? LIMIT 1'
-      )
-        .bind(openid, salesperson.id)
-        .first()
-        .catch(() => null);
-      if (existingSalesperson) {
-        throw new ConflictError('该微信已绑定其他销售账号');
+      try {
+        const existingSalesperson = await env.DB.prepare(
+          'SELECT id FROM salespersons WHERE wechat_openid = ? AND id != ? LIMIT 1'
+        )
+          .bind(openid, salesperson.id)
+          .first();
+        if (existingSalesperson) {
+          throw new ConflictError('该微信已绑定其他销售账号');
+        }
+      } catch (err) {
+        if (err instanceof ConflictError) throw err;
+        if (!isSchemaMissing(err)) throw err;
       }
 
       // 2. 同步写入 users.wechat_openid（唯一冲突返回 409，不静默吞错）

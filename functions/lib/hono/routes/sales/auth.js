@@ -268,10 +268,14 @@ const handlePasswordLogin = async (c) => {
 
   // 已迁入统一 users 表的销售员严禁经旧 salespersons.password_hash 登录（防止按显示名命中历史残留旧密码）
   if (env?.DB && typeof env.DB.prepare === 'function') {
-    const linkRow = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
-      .bind(salesperson.id)
-      .first()
-      .catch(() => null);
+    let linkRow = null;
+    try {
+      linkRow = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+        .bind(salesperson.id)
+        .first();
+    } catch (err) {
+      if (!isUnifiedSchemaMissingError(err)) throw err;
+    }
     if (linkRow?.user_id) {
       return handleLoginFailure(c, normalizedIdentifier);
     }
@@ -601,10 +605,14 @@ app.post(
 
     // 若该销售员已迁入统一 users 表，仅允许经 users.wechat_openid 认证，阻断旧表残留 openid 越权登录
     if (env?.DB && typeof env.DB.prepare === 'function') {
-      const linkRow = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
-        .bind(salesperson.id)
-        .first()
-        .catch(() => null);
+      let linkRow = null;
+      try {
+        linkRow = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+          .bind(salesperson.id)
+          .first();
+      } catch (err) {
+        if (!isUnifiedSchemaMissingError(err)) throw err;
+      }
       if (linkRow?.user_id) {
         return c.json({ success: true, data: { needBind: true, openid } });
       }

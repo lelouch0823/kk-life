@@ -661,8 +661,11 @@ const checkAuth = async () => {
     setBagScope(null);
     stopNotificationPolling();
     if (unifiedMustChangePassword?.value) {
-      loading.value = false;
+      // 保持加载扉页直至懒加载 /change-password 路由切换完成，避免短暂闪现登录表单
       await router.replace('/change-password');
+      if (requestId === authRequestId && router.currentRoute.value.path.startsWith('/sales')) {
+        loading.value = false;
+      }
       return;
     }
   }
