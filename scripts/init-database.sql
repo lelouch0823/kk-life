@@ -600,7 +600,7 @@ CREATE TABLE IF NOT EXISTS orders (
     unread_by_admin INTEGER DEFAULT 1,
     unread_by_sales INTEGER DEFAULT 0,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL, summary_name TEXT, summary_brand TEXT, summary_sku TEXT, deadline_date TEXT, archived_at INTEGER, archived_by TEXT,
+    updated_at INTEGER NOT NULL, summary_name TEXT, summary_brand TEXT, summary_sku TEXT, deadline_date TEXT, archived_at INTEGER, archived_by TEXT, store_id TEXT REFERENCES stores(id) ON DELETE SET NULL, store_name_snapshot TEXT,
     FOREIGN KEY (salesperson_id) REFERENCES salespersons(id) ON DELETE RESTRICT,
     FOREIGN KEY (customer_id) REFERENCES customers(id),
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL,
@@ -859,7 +859,7 @@ CREATE TABLE IF NOT EXISTS salespersons (
     is_active INTEGER DEFAULT 1,            -- 是否启用 (0=禁用, 1=启用)
     created_at INTEGER NOT NULL,            -- 创建时间 (毫秒时间戳)
     updated_at INTEGER NOT NULL             -- 更新时间
-, wechat_openid TEXT, plain_password TEXT, last_login_at INTEGER, last_login_ip TEXT, last_login_device TEXT, token_version INTEGER NOT NULL DEFAULT 1);
+, wechat_openid TEXT, plain_password TEXT, last_login_at INTEGER, last_login_ip TEXT, last_login_device TEXT, token_version INTEGER NOT NULL DEFAULT 1, user_id TEXT REFERENCES users(id) ON DELETE RESTRICT, store_id TEXT REFERENCES stores(id) ON DELETE SET NULL);
 
 CREATE TABLE IF NOT EXISTS sales_sessions (
     id TEXT PRIMARY KEY,
@@ -963,6 +963,26 @@ CREATE TABLE IF NOT EXISTS storage_mirrors (
     FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS stores (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL UNIQUE,
+    region TEXT,
+    address TEXT,
+    phone TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    has_local_inventory INTEGER NOT NULL DEFAULT 0,
+    allow_cross_store_inventory_view INTEGER,
+    share_inventory_to_peers INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK (is_active IN (0, 1)),
+    CHECK (has_local_inventory IN (0, 1)),
+    CHECK (allow_cross_store_inventory_view IS NULL OR allow_cross_store_inventory_view IN (0, 1)),
+    CHECK (share_inventory_to_peers IN (0, 1))
+);
+
 CREATE TABLE IF NOT EXISTS system_stats_projection (
   scope TEXT PRIMARY KEY,
   payload_json TEXT NOT NULL,
@@ -984,6 +1004,49 @@ CREATE TABLE IF NOT EXISTS tags (
     created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user_role_assignments (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN (
+        'admin',
+        'manager',
+        'store_manager',
+        'sales',
+        'viewer',
+        'auditor',
+        'user'
+    )),
+    scope_type TEXT NOT NULL DEFAULT 'global' CHECK(scope_type IN ('global', 'store')),
+    scope_id TEXT NOT NULL DEFAULT '*',
+    granted_by TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE(user_id, role, scope_type, scope_id),
+    CHECK (
+        (scope_type = 'global' AND scope_id = '*') OR
+        (scope_type = 'store' AND TRIM(scope_id) != '' AND scope_id != '*')
+    ),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    id TEXT PRIMARY KEY,
+    family_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    refresh_token_hash TEXT NOT NULL UNIQUE,
+    token_version INTEGER NOT NULL DEFAULT 1,
+    client_surface TEXT NOT NULL DEFAULT 'web',
+    device_label TEXT,
+    user_agent TEXT,
+    ip_address TEXT,
+    expires_at INTEGER NOT NULL,
+    rotated_at INTEGER,
+    revoked_at INTEGER,
+    revoke_reason TEXT,
+    last_used_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
@@ -994,7 +1057,16 @@ CREATE TABLE IF NOT EXISTS users (
     permissions TEXT, -- JSON 数组字符串
     created_at INTEGER NOT NULL,
     updated_at INTEGER,
-    token_version INTEGER NOT NULL DEFAULT 1
+    token_version INTEGER NOT NULL DEFAULT 1,
+    phone TEXT,
+    primary_store_id TEXT REFERENCES stores(id) ON DELETE SET NULL,
+    store TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    wechat_openid TEXT,
+    last_login_at INTEGER,
+    last_login_ip TEXT,
+    last_login_device TEXT
 );
 
 CREATE TABLE IF NOT EXISTS variant_audit_logs (
@@ -1616,6 +1688,36 @@ CREATE INDEX IF NOT EXISTS idx_webhook_logs_delivery_key ON webhook_logs(deliver
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_event_id ON webhook_logs(event_id);
 
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_webhook ON webhook_logs(webhook_id);
+
+CREATE INDEX IF NOT EXISTS idx_stores_active_sort ON stores(is_active, sort_order ASC, name ASC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_unique ON users(phone) WHERE phone IS NOT NULL AND TRIM(phone) != '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_wechat_openid_unique ON users(wechat_openid) WHERE wechat_openid IS NOT NULL AND TRIM(wechat_openid) != '';
+
+CREATE INDEX IF NOT EXISTS idx_users_active_created ON users(is_active, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_users_primary_store ON users(primary_store_id) WHERE primary_store_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ura_user_id ON user_role_assignments(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_ura_scope_role ON user_role_assignments(scope_type, scope_id, role, user_id);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id, revoked_at, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_family ON user_sessions(family_id, revoked_at);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_revoked_at ON user_sessions(revoked_at) WHERE revoked_at IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_salespersons_user_id_unique ON salespersons(user_id) WHERE user_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_salespersons_store_id ON salespersons(store_id) WHERE store_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_orders_store_created ON orders(store_id, created_at DESC) WHERE archived_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_orders_store_status_created ON orders(store_id, status, created_at DESC) WHERE archived_at IS NULL;
 
 -- ===========================================================================
 -- 5. 触发器 (42 triggers)
@@ -2708,6 +2810,77 @@ BEGIN
     je.value
   FROM json_each(CASE WHEN json_valid(NEW.events) THEN NEW.events ELSE '[]' END) je
   WHERE je.type = 'text';
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_stores_sync_name_to_users_and_salespersons
+AFTER UPDATE OF name ON stores
+FOR EACH ROW
+WHEN COALESCE(OLD.name, '') != COALESCE(NEW.name, '')
+BEGIN
+    UPDATE users
+    SET store = NEW.name,
+        updated_at = COALESCE(NEW.updated_at, unixepoch() * 1000)
+    WHERE primary_store_id = NEW.id;
+
+    UPDATE salespersons
+    SET store = NEW.name,
+        updated_at = COALESCE(NEW.updated_at, unixepoch() * 1000)
+    WHERE store_id = NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_users_sync_salesperson_projection
+AFTER UPDATE OF username, name, primary_store_id, store, phone, is_active ON users
+FOR EACH ROW
+BEGIN
+    UPDATE salespersons
+    SET name = COALESCE(NULLIF(TRIM(NEW.name), ''), NEW.username),
+        store_id = NEW.primary_store_id,
+        store = NEW.store,
+        phone = NEW.phone,
+        is_active = CASE
+            WHEN NEW.is_active = 1
+                 AND EXISTS (
+                     SELECT 1 FROM user_role_assignments ura
+                     WHERE ura.user_id = NEW.id AND ura.role = 'sales'
+                 )
+              THEN 1
+            ELSE 0
+        END,
+        updated_at = COALESCE(NEW.updated_at, unixepoch() * 1000)
+    WHERE user_id = NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ura_sync_salesperson_active_ai
+AFTER INSERT ON user_role_assignments
+FOR EACH ROW
+WHEN NEW.role = 'sales'
+BEGIN
+    UPDATE salespersons
+    SET is_active = COALESCE(
+            (SELECT CASE WHEN u.is_active = 1 THEN 1 ELSE 0 END FROM users u WHERE u.id = NEW.user_id),
+            0
+        ),
+        updated_at = unixepoch() * 1000
+    WHERE user_id = NEW.user_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ura_sync_salesperson_active_ad
+AFTER DELETE ON user_role_assignments
+FOR EACH ROW
+WHEN OLD.role = 'sales'
+BEGIN
+    UPDATE salespersons
+    SET is_active = CASE
+            WHEN EXISTS (
+                SELECT 1 FROM user_role_assignments ura
+                WHERE ura.user_id = OLD.user_id AND ura.role = 'sales'
+            )
+                 AND COALESCE((SELECT u.is_active FROM users u WHERE u.id = OLD.user_id), 0) = 1
+              THEN 1
+            ELSE 0
+        END,
+        updated_at = unixepoch() * 1000
+    WHERE user_id = OLD.user_id;
 END;
 
 -- ===========================================================================

@@ -149,20 +149,86 @@ export interface UpsertSettingData {
   description?: string;
 }
 
-// ==================== 管理端用户与商品分类 (User & Category, 0110..0111) ====================
+// ==================== 门店、统一用户身份与 Scoped RBAC (0118..0119) ====================
 
-/** 管理端用户实体（数据库原始行，与 migrations/0001..0110 一致） */
+/** 门店实体（stores 表，与 migrations/0118 一致） */
+export interface StoreRow {
+  id: string;
+  code: string;
+  name: string;
+  region: string | null;
+  address: string | null;
+  phone: string | null;
+  is_active: number;
+  has_local_inventory: number;
+  allow_cross_store_inventory_view: number | null;
+  share_inventory_to_peers: number;
+  sort_order: number;
+  created_at: number;
+  updated_at: number;
+}
+
+/** 支持的全部角色枚举 */
+export type MemberRole =
+  | 'admin'
+  | 'manager'
+  | 'store_manager'
+  | 'sales'
+  | 'viewer'
+  | 'auditor'
+  | 'user';
+
+/** 统一用户实体（数据库原始行，与 migrations/0001..0118 一致） */
 export interface UserRow {
   id: string;
   username: string;
   password_hash: string;
   name: string | null;
   email: string | null;
-  role: 'admin' | 'manager' | 'sales' | 'viewer' | 'auditor' | 'user' | string | null;
+  role: MemberRole | string | null;
   permissions: string | null;
   created_at: number;
   updated_at: number | null;
   token_version: number;
+  phone: string | null;
+  primary_store_id: string | null;
+  store: string | null;
+  is_active: number;
+  must_change_password: number;
+  wechat_openid: string | null;
+  last_login_at: number | null;
+  last_login_ip: string | null;
+  last_login_device: string | null;
+}
+
+/** Scoped RBAC 角色作用域授权行（user_role_assignments 表） */
+export interface UserRoleAssignmentRow {
+  id: string;
+  user_id: string;
+  role: MemberRole;
+  scope_type: 'global' | 'store';
+  scope_id: string;
+  granted_by: string | null;
+  created_at: number;
+}
+
+/** 全站统一有状态会话实体（user_sessions 表，Refresh 哈希 + 家族轮换） */
+export interface UserSessionRow {
+  id: string;
+  family_id: string;
+  user_id: string;
+  refresh_token_hash: string;
+  token_version: number;
+  client_surface: string;
+  device_label: string | null;
+  user_agent: string | null;
+  ip_address: string | null;
+  expires_at: number;
+  rotated_at: number | null;
+  revoked_at: number | null;
+  revoke_reason: string | null;
+  last_used_at: number;
+  created_at: number;
 }
 
 /** 商品分类实体（数据库原始行，与 migrations/0085..0111 一致，同父级下 name 唯一） */
@@ -498,7 +564,7 @@ export interface VariantCreateBatchResult {
 
 // ==================== 销售人员 (Salesperson) ====================
 
-/** 销售人员实体（数据库原始行，与 migrations/0009..0108 一致） */
+/** 销售人员实体（外键锚点与单向投影表，与 migrations/0009..0118 一致） */
 export interface SalespersonRow {
   id: string;
   name: string;
@@ -513,6 +579,8 @@ export interface SalespersonRow {
   last_login_ip: string | null;
   last_login_device: string | null;
   token_version: number;
+  user_id: string | null;
+  store_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -789,6 +857,8 @@ export interface OrderRow {
   deadline_date: string | null;
   archived_at: number | null;
   archived_by: string | null;
+  store_id: string | null;
+  store_name_snapshot: string | null;
 }
 
 export interface OrderLineRow {
