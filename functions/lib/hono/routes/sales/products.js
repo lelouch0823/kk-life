@@ -27,6 +27,7 @@ import { withCache } from '../../middleware/cache.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { loadVariantReplenishmentMap } from '../_shared/variant-replenishment.js';
 import { VisualSearchService } from '../../../../services/visual-search/VisualSearchService.js';
+import { StoreInventoryService } from '../../../../services/StoreInventoryService.js';
 
 const app = new Hono();
 
@@ -1330,14 +1331,35 @@ app.get('/:id', withCache(30), async (c) => {
     : rawVariants.filter((variant) => isSellableSalesVariant(variant));
   const variantIds = variants.map((variant) => variant.id);
 
-  const [replenishmentMap, variantImagesMap, rawDimensions, upstreamCodesByVariant, productUpstreamMap] =
-    await Promise.all([
-      loadVariantReplenishmentMap(env.DB, variantIds),
-      loadVariantImagesMap(env.DB, variantIds),
-      dimensionRepo.listByProduct(id),
-      upstreamCodeRepo.listByVariantIds(variantIds).catch(() => new Map()),
-      upstreamCodeRepo.listByProductIds([id]).catch(() => new Map()),
-    ]);
+  const salesperson = c.get('salesperson');
+  const dataScope = c.get('dataScope') || null;
+  const activeStoreId = c.req.query('storeId') || salesperson?.storeId || null;
+
+  const [
+    replenishmentMap,
+    variantImagesMap,
+    rawDimensions,
+    upstreamCodesByVariant,
+    productUpstreamMap,
+    storeInventoryByVariant,
+  ] = await Promise.all([
+    loadVariantReplenishmentMap(env.DB, variantIds),
+    loadVariantImagesMap(env.DB, variantIds),
+    dimensionRepo.listByProduct(id),
+    upstreamCodeRepo.listByVariantIds(variantIds).catch(() => new Map()),
+    upstreamCodeRepo.listByProductIds([id]).catch(() => new Map()),
+    new StoreInventoryService(env.DB)
+      .resolveVisibleStoreInventory(variantIds, {
+        scope: dataScope,
+        viewerStoreIds: salesperson?.salesStoreIds?.length
+          ? salesperson.salesStoreIds
+          : salesperson?.storeId
+            ? [salesperson.storeId]
+            : [],
+        activeStoreId,
+      })
+      .catch(() => ({})),
+  ]);
   const dimensions = rawDimensions
     .filter((dimension) => dimension?.status !== 'archived')
     .map((dimension) => ({
@@ -1369,6 +1391,11 @@ app.get('/:id', withCache(30), async (c) => {
       available_quantity: availableQuantity,
       in_stock: availableQuantity > 0,
       upstream_codes: variantUpstreamCodes,
+      store_inventory: storeInventoryByVariant[variant.id] || {
+        visibilityMode: 'off',
+        ownStores: [],
+        peerStores: [],
+      },
     };
   });
   safeProduct.upstream_codes = (productUpstreamMap.get(id) || []).map(toSalesUpstreamCodeDto);

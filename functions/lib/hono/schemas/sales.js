@@ -67,6 +67,7 @@ export const CreateOrderSchema = z
     // R2（F2）：手工单（未绑定商品）的单价快照；绑定变体时业务层强制省略
     unitPrice: SalesUnitPriceSchema,
     fileIds: z.array(z.string()).optional().default([]),
+    storeId: z.string().trim().max(80).nullable().optional(),
     productId: z.string().nullable().optional(),
     variantId: z.string().nullable().optional(),
     stockSnapshot: SalesStockSnapshotSchema,

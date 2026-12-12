@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { StoreRepository } from '../../../../repositories/StoreRepository.js';
+import { StoreInventoryService } from '../../../../services/StoreInventoryService.js';
 import { NotFoundError } from '../../errors.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import {
@@ -10,7 +11,12 @@ import {
 import { requirePermission } from '../../middleware/auth.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
-import { CreateStoreSchema, UpdateStoreSchema } from '../../schemas/store.js';
+import {
+  CreateStoreSchema,
+  UpdateStoreSchema,
+  AdjustStoreInventorySchema,
+  UpdateCrossStoreVisibilitySchema,
+} from '../../schemas/store.js';
 
 const app = new Hono();
 
@@ -22,6 +28,22 @@ export const auditRouteDeclarations = declareAuditRoutes([
     action: 'store.create',
     severity: 'high',
     targetType: 'store',
+  },
+  {
+    method: 'PUT',
+    path: '/inventory/policy',
+    domain: 'stores',
+    action: 'store.inventory_policy.update',
+    severity: 'high',
+    targetType: 'setting',
+  },
+  {
+    method: 'POST',
+    path: '/:id/inventory',
+    domain: 'stores',
+    action: 'store.inventory.adjust',
+    severity: 'high',
+    targetType: 'store_inventory',
   },
   {
     method: 'PUT',
@@ -54,6 +76,76 @@ app.use('*', requirePermission('stores:read'));
 function getScope(c) {
   return c.get('dataScope') || resolveDataScope(c.get('user'));
 }
+
+/**
+ * GET /inventory/policy - 查询全局跨店库存可见性动态策略
+ */
+app.get('/inventory/policy', async (c) => {
+  const service = new StoreInventoryService(c.env.DB);
+  const visibilityMode = await service.getGlobalVisibilityMode();
+  return c.json({
+    success: true,
+    data: { visibilityMode },
+  });
+});
+
+/**
+ * PUT /inventory/policy - 动态切换全局跨店库存可见性（off / availability_only / exact_quantity）
+ */
+app.put(
+  '/inventory/policy',
+  requirePermission('stores:manage'),
+  zValidator('json', UpdateCrossStoreVisibilitySchema),
+  async (c) => {
+    const { visibilityMode } = c.req.valid('json');
+    const service = new StoreInventoryService(c.env.DB);
+    const updated = await service.setGlobalVisibilityMode(visibilityMode);
+
+    scheduleAuditEvent(c, {
+      domain: 'stores',
+      action: 'store.inventory_policy.update',
+      result: 'success',
+      severity: 'high',
+      targetType: 'setting',
+      targetId: 'inventory.cross_store_visibility_mode',
+      summary: `Updated cross-store inventory visibility mode to ${updated}`,
+      metadata: { visibilityMode: updated },
+    });
+
+    return c.json({
+      success: true,
+      data: { visibilityMode: updated },
+    });
+  }
+);
+
+/**
+ * GET /inventory/visibility - 按当前登录用户作用域查询指定规格的可见门店现货
+ */
+app.get('/inventory/visibility', async (c) => {
+  const scope = getScope(c);
+  const rawIds = String(c.req.query('variantIds') || '');
+  const variantIds = rawIds
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 80);
+  const activeStoreId = c.req.query('storeId') || null;
+
+  const service = new StoreInventoryService(c.env.DB);
+  const [globalMode, variants] = await Promise.all([
+    service.getGlobalVisibilityMode(),
+    service.resolveVisibleStoreInventory(variantIds, { scope, activeStoreId }),
+  ]);
+
+  return c.json({
+    success: true,
+    data: {
+      globalMode,
+      variants,
+    },
+  });
+});
 
 /**
  * GET / - 获取门店列表（按当前用户作用域过滤）
@@ -95,6 +187,75 @@ app.get('/', async (c) => {
     },
   });
 });
+
+/**
+ * GET /:id/inventory - 查看指定门店本地现货库存
+ */
+app.get('/:id/inventory', async (c) => {
+  const id = c.req.param('id');
+  const scope = getScope(c);
+  const { page, limit } = parsePagination(c, { limit: 50 });
+  const search = c.req.query('search') || '';
+  const onlyInStock = c.req.query('onlyInStock') === '1' || c.req.query('onlyInStock') === 'true';
+
+  const service = new StoreInventoryService(c.env.DB);
+  const { store, results, total, pages } = await service.listStoreInventory(id, {
+    page,
+    limit,
+    search,
+    onlyInStock,
+    scope,
+  });
+
+  return c.json({
+    success: true,
+    data: results,
+    store,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: pages,
+    },
+  });
+});
+
+/**
+ * POST /:id/inventory - 调整指定门店本地现货库存（总部或本店店长可用，原子防负库存）
+ */
+app.post(
+  '/:id/inventory',
+  requirePermission('orders:manage'),
+  zValidator('json', AdjustStoreInventorySchema),
+  async (c) => {
+    const id = c.req.param('id');
+    const body = c.req.valid('json');
+    const scope = getScope(c);
+
+    const service = new StoreInventoryService(c.env.DB);
+    const updated = await service.adjustStoreInventory(id, body.variantId, body, { scope });
+
+    scheduleAuditEvent(c, {
+      domain: 'stores',
+      action: 'store.inventory.adjust',
+      result: 'success',
+      severity: 'high',
+      targetType: 'store_inventory',
+      targetId: `${id}:${body.variantId}`,
+      summary: `Adjusted store ${id} inventory for variant ${body.variantId} (${body.mode}: ${body.quantity} -> ${updated.onHand})`,
+      metadata: {
+        storeId: id,
+        variantId: body.variantId,
+        mode: body.mode,
+        quantity: body.quantity,
+        onHand: updated.onHand,
+        note: body.note || null,
+      },
+    });
+
+    return c.json({ success: true, data: updated });
+  }
+);
 
 /**
  * GET /:id - 获取单个门店详情

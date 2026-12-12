@@ -36,3 +36,28 @@ export const UpdateStoreSchema = z.object({
   shareInventoryToPeers: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(9999).optional(),
 });
+
+export const AdjustStoreInventorySchema = z.object({
+  variantId: z.string().trim().min(1, '商品规格 ID 不能为空'),
+  mode: z.enum(['set', 'delta']).default('set'),
+  quantity: z.coerce.number().int().min(-999999).max(999999),
+  note: z.string().trim().max(200).optional(),
+});
+
+export const UpdateCrossStoreVisibilitySchema = z.object({
+  visibilityMode: z.enum(['off', 'availability_only', 'exact_quantity']),
+});
+
+export const CreateStoreTransferSchema = z.object({
+  fromStoreId: z.string().trim().min(1, '请选择调出门店'),
+  toStoreId: z.string().trim().min(1, '请选择调入门店'),
+  variantId: z.string().trim().min(1, '请选择商品规格'),
+  quantity: z.coerce.number().int().min(1, '调拨数量至少为 1').max(99999),
+  note: z.string().trim().max(300).nullable().optional(),
+});
+
+export const CancelStoreTransferSchema = z
+  .object({
+    reason: z.string().trim().max(300).nullable().optional(),
+  })
+  .optional();

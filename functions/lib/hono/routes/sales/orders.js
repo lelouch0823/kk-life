@@ -478,11 +478,30 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
           : {}),
       };
 
+      // 校验跨店销售员提交的归属门店（严格限于其授权门店集合，单店自动锁定主门店）
+      let resolvedOrderStoreId = salesperson.storeId || null;
+      const requestedStoreId = data.storeId ? String(data.storeId).trim() : '';
+      if (requestedStoreId) {
+        const allowedStoreIds = Array.isArray(salesperson.salesStoreIds)
+          ? salesperson.salesStoreIds
+          : [];
+        const isGlobalAdminUser = Boolean(c.get('dataScope')?.isGlobalAdmin);
+        if (
+          !isGlobalAdminUser &&
+          allowedStoreIds.length > 0 &&
+          !allowedStoreIds.includes(requestedStoreId)
+        ) {
+          throw new ForbiddenError('无权代表未授权门店创建订单');
+        }
+        resolvedOrderStoreId = requestedStoreId;
+      }
+
       // 1. 创建订单（事务）
       const createdOrder = await orderRepo.create({
         id: orderId,
         orderNo,
         salespersonId: salesperson.id,
+        storeId: resolvedOrderStoreId,
         enforceSalesFileScope: true,
         data: headerData,
         quantity: totalQuantity,
