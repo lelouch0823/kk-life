@@ -391,7 +391,7 @@ crud.on(
         description: updated.description ?? '',
         isPublic: Boolean(updated.is_public),
         is_public: updated.is_public,
-        hasPassword: Boolean(updated.password),
+        hasPassword: Boolean(updated.has_password ?? updated.password),
         shareToken: updated.share_token ?? null,
         share_token: updated.share_token ?? null,
         shareUrl: getShareUrl(updated.share_token, 'space'),

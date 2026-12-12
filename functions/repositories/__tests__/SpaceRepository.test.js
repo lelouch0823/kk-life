@@ -91,7 +91,8 @@ describe('SpaceRepository', () => {
       const result = await repo.findByProductId(productId);
 
       // Assert
-      expect(mockPrepare).toHaveBeenCalledWith(expect.stringContaining('SELECT s.*'));
+      expect(mockPrepare).toHaveBeenCalledWith(expect.not.stringContaining('SELECT s.*'));
+      expect(mockPrepare).toHaveBeenCalledWith(expect.stringContaining('has_password'));
       expect(mockPrepare).toHaveBeenCalledWith(expect.stringContaining('WHERE s.product_id = ?'));
       expect(mockPrepare).toHaveBeenCalledWith(expect.stringContaining('AND s.parent_id IS NULL'));
       expect(mockBind).toHaveBeenCalledWith(productId, expect.any(Number), 200);

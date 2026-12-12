@@ -50,7 +50,7 @@ function createWebhookDbStub(seedRows = [], seedLogs = []) {
         return { results: [] };
       }),
       first: vi.fn(async () => {
-        if (normalizedSql.includes('SELECT * FROM webhooks WHERE id = ?')) {
+        if (normalizedSql.includes('FROM webhooks WHERE id = ?')) {
           const [id] = statement.params;
           return rows.find((row) => row.id === id) || null;
         }

@@ -172,9 +172,15 @@ export class ErpSyncRepository {
   // ERP 连接管理
   // ============================================
 
+  _erpConnectionSelectColumns() {
+    return 'id, name, adapter_type, base_url, auth_type, credentials, config, sync_direction, enabled, last_sync_at, last_sync_status, last_error, created_by, created_at, updated_by, updated_at';
+  }
+
   async listConnections() {
     const { results } = await this.db
-      .prepare('SELECT * FROM erp_connections ORDER BY created_at DESC LIMIT 200')
+      .prepare(
+        `SELECT ${this._erpConnectionSelectColumns()} FROM erp_connections ORDER BY created_at DESC LIMIT 200`
+      )
       .all();
     return Promise.all(
       (results || []).map((row) => this._rowToConnection(row, { includeSecrets: false }))
@@ -183,7 +189,7 @@ export class ErpSyncRepository {
 
   async getConnectionById(id) {
     const row = await this.db
-      .prepare('SELECT * FROM erp_connections WHERE id = ?')
+      .prepare(`SELECT ${this._erpConnectionSelectColumns()} FROM erp_connections WHERE id = ?`)
       .bind(id)
       .first();
     return row ? this._rowToConnection(row, { includeSecrets: false }) : null;
@@ -197,7 +203,7 @@ export class ErpSyncRepository {
    */
   async getConnectionByIdWithSecrets(id) {
     const row = await this.db
-      .prepare('SELECT * FROM erp_connections WHERE id = ?')
+      .prepare(`SELECT ${this._erpConnectionSelectColumns()} FROM erp_connections WHERE id = ?`)
       .bind(id)
       .first();
     return row ? this._rowToConnection(row, { includeSecrets: true }) : null;

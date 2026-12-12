@@ -52,6 +52,7 @@
     "db:migrate:prod:raw": "wrangler d1 migrations apply DB --env production --remote",
     "db:migrations:check-prefix": "node scripts/check-migration-prefixes.mjs",
     "qa:check-direct-protected-fetch": "node scripts/qa/check-direct-protected-fetch.mjs",
+    "qa:check-db-guardrails": "node scripts/qa/check-db-coding-guardrails.mjs",
     "qa:check-audit-route-coverage": "node scripts/qa/check-audit-route-coverage.mjs",
     "qa:check-audit-route-coverage:json": "node scripts/qa/check-audit-route-coverage.mjs --json",
     "qa:check-ui-token-integrity": "node scripts/qa/check-ui-token-integrity.mjs",

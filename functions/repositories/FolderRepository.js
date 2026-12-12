@@ -194,7 +194,10 @@ export class FolderRepository {
    * @returns {Promise<Object|null>}
    */
   async findByIdWithPassword(id) {
-    const result = await this.db.prepare('SELECT * FROM folders WHERE id = ?').bind(id).first();
+    const result = await this.db
+      .prepare(`SELECT ${FOLDER_SAFE_COLUMNS}, password FROM folders WHERE id = ?`)
+      .bind(id)
+      .first();
     return result || null;
   }
 

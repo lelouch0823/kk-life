@@ -99,7 +99,10 @@ async function loadGalleryMetadata(env, shareToken) {
   // 不清 share_token/is_public，缺少过滤会让客户在冷静期内继续拉取全部照片。
   const folder = await env.DB.prepare(
     `
-      SELECT * FROM folders WHERE share_token = ? AND is_deleted = 0
+      SELECT id, parent_id, name, description, share_token, is_public, password,
+             share_expires_at, created_at, updated_at, is_deleted
+      FROM folders
+      WHERE share_token = ? AND is_deleted = 0
     `
   )
     .bind(shareToken)

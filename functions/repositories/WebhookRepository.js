@@ -5,6 +5,17 @@ import { inClause } from '../api/utils/sql.js';
 // D1 单条 SQL 绑定参数硬上限为 100；本查询无固定参数，按 90 逐块独立查询留足安全余量
 const DELIVERY_STATE_QUERY_CHUNK_SIZE = 90;
 
+const WEBHOOK_SAFE_COLUMNS = `
+  id, url, events, headers, enabled, created_by, created_at, updated_by, updated_at,
+  CASE WHEN secret IS NOT NULL AND secret != '' THEN 1 ELSE 0 END AS has_secret
+`;
+
+const WEBHOOK_WITH_SECRET_COLUMNS =
+  'id, url, events, secret, headers, enabled, created_by, created_at, updated_by, updated_at';
+
+const WEBHOOK_WITH_SECRET_COLUMNS_W =
+  'w.id, w.url, w.events, w.secret, w.headers, w.enabled, w.created_by, w.created_at, w.updated_by, w.updated_at';
+
 function rowToWebhook(row, { includeSecret = false } = {}) {
   if (!row) return null;
 
@@ -13,7 +24,7 @@ function rowToWebhook(row, { includeSecret = false } = {}) {
     url: row.url,
     events: parseJsonArray(row.events, []),
     ...(includeSecret ? { secret: row.secret || null } : {}),
-    hasSecret: Boolean(row.secret),
+    hasSecret: row.has_secret !== undefined ? Boolean(row.has_secret) : Boolean(row.secret),
     headers: parseJsonObject(row.headers, {}),
     enabled: Boolean(row.enabled),
     createdBy: row.created_by || null,
@@ -34,7 +45,7 @@ export class WebhookRepository {
   async listActiveByEvent(eventType) {
     const { results } = await this.db
       .prepare(
-        `SELECT w.*
+        `SELECT ${WEBHOOK_WITH_SECRET_COLUMNS_W}
          FROM webhook_event_subscriptions wes
          JOIN webhooks w ON w.id = wes.webhook_id
          WHERE wes.event_type = ?
@@ -49,20 +60,26 @@ export class WebhookRepository {
 
   async listAll() {
     const { results } = await this.db
-      .prepare('SELECT * FROM webhooks ORDER BY created_at DESC')
+      .prepare(`SELECT ${WEBHOOK_SAFE_COLUMNS} FROM webhooks ORDER BY created_at DESC`)
       .all();
 
     return (results || []).map((row) => rowToWebhook(row));
   }
 
   async getById(id) {
-    const row = await this.db.prepare('SELECT * FROM webhooks WHERE id = ?').bind(id).first();
+    const row = await this.db
+      .prepare(`SELECT ${WEBHOOK_SAFE_COLUMNS} FROM webhooks WHERE id = ?`)
+      .bind(id)
+      .first();
 
     return rowToWebhook(row);
   }
 
   async getByIdWithSecret(id) {
-    const row = await this.db.prepare('SELECT * FROM webhooks WHERE id = ?').bind(id).first();
+    const row = await this.db
+      .prepare(`SELECT ${WEBHOOK_WITH_SECRET_COLUMNS} FROM webhooks WHERE id = ?`)
+      .bind(id)
+      .first();
     return rowToWebhook(row, { includeSecret: true });
   }
 

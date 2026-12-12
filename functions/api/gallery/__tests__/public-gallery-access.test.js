@@ -6,7 +6,7 @@ import { hashPassword } from '../../utils/id.js';
 function createDb({ password = 'secret' } = {}) {
   return {
     prepare: vi.fn((sql) => {
-      if (sql.includes('SELECT * FROM folders WHERE share_token = ?')) {
+      if (sql.includes('FROM folders') && sql.includes('WHERE share_token = ?')) {
         return {
           bind: vi.fn(() => ({
             first: vi.fn(async () => ({
@@ -242,7 +242,7 @@ describe('public gallery access api', () => {
     const db = {
       prepare: vi.fn((sql) => {
         seenSql.push(sql);
-        if (sql.includes('SELECT * FROM folders WHERE share_token = ?')) {
+        if (sql.includes('FROM folders') && sql.includes('WHERE share_token = ?')) {
           return {
             bind: vi.fn(() => ({
               first: vi.fn(async () => null),
@@ -271,7 +271,7 @@ describe('public gallery access api', () => {
     const db = {
       prepare: vi.fn((sql) => {
         seenSql.push(sql);
-        if (sql.includes('SELECT * FROM folders WHERE share_token = ?')) {
+        if (sql.includes('FROM folders') && sql.includes('WHERE share_token = ?')) {
           return {
             bind: vi.fn(() => ({
               first: vi.fn(async () => ({

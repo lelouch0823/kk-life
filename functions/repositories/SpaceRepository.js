@@ -160,7 +160,7 @@ export class SpaceRepository {
         const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_LIST_LIMIT, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db
             .prepare(`
-        SELECT s.*,
+        SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
           COALESCE(sf_count.file_count, 0) as file_count,
           f.storage_key as cover_storage_key,
           ${this._productProjectionSQL()},
@@ -186,7 +186,7 @@ export class SpaceRepository {
         const safeLimit = normalizeBoundedLimit(limit, 200, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db
             .prepare(`
-        SELECT s.*,
+        SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
           COALESCE(sf_count.file_count, 0) as file_count,
           f.storage_key as cover_storage_key,
           ${this._productProjectionSQL()},
@@ -211,7 +211,7 @@ export class SpaceRepository {
      */
     async findById(id) {
         return await this.db.prepare(`
-            SELECT s.*,
+            SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
               f.storage_key as cover_storage_key,
               ${this._variantImageProjectionSQL()},
               ${this._productProjectionSQL()}
@@ -412,7 +412,7 @@ export class SpaceRepository {
         const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_LIST_LIMIT, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db
             .prepare(`
-        SELECT s.*,
+        SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
             COALESCE(sf_count.file_count, 0) as file_count,
             f.storage_key as cover_storage_key,
             ${this._productProjectionSQL()},
