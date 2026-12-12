@@ -196,6 +196,11 @@ export default {
     orderNowWithQty: 'Pre-Order Now ({qty})',
     createPreOrderWithSpec: 'Create Pre-Order with Spec',
     outOfStockCannotOrder: 'Selected specification is out of stock',
+    ownStoreStockLabel: 'Store Stock',
+    peerStoreStockLabel: 'Peer Stores In Stock',
+    storeStockExactPill: '{name} ({count})',
+    storeStockZeroPill: '{name} Out of Stock',
+    storeStockAvailablePill: '{name} · In Stock',
   },
   preorder: {
     title: 'Create Sales Pre-Order',
@@ -244,6 +249,7 @@ export default {
     editLineRemark: 'Note Added',
     uploadFailedError: 'Reference photo upload failed. Please check network and retry.',
     bagDraftRestored: 'Restored unsaved order note and deadline',
+    orderStoreLabel: 'Order Store',
   },
   orders: {
     title: 'My Pre-Orders',

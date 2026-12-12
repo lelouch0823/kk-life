@@ -121,6 +121,18 @@ export const salesAuthMiddleware = async (c, next) => {
 
     salesperson.salesStoreIds = cap.salesStoreIds;
     salesperson.canAccessAdmin = cap.canAccessAdmin;
+    if (Array.isArray(unifiedUser.stores)) {
+      const allowedSet = Array.isArray(cap.salesStoreIds) ? new Set(cap.salesStoreIds) : null;
+      salesperson.salesStores = unifiedUser.stores
+        .filter((s) => s?.id && (!allowedSet || allowedSet.has(s.id)))
+        .map((s) => ({
+          id: s.id,
+          name: s.name || s.id,
+          code: s.code || '',
+        }));
+    } else {
+      salesperson.salesStores = [];
+    }
     c.set('salesperson', salesperson);
     c.set('dataScope', unifiedUser.dataScope || resolveDataScope(unifiedUser));
     await next();

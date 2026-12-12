@@ -54,6 +54,30 @@
       </template>
     </SalesStickyHeader>
 
+    <!-- 跨店销售：多门店归属切换栏（仅对绑定 ≥ 2 家门店的销售/全局角色展示） -->
+    <div
+      v-if="salesStoreOptions.length > 1"
+      data-testid="sales-order-store-switcher"
+      class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-2.5"
+    >
+      <div class="flex items-center gap-2 text-xs font-medium text-(--text-main)">
+        <AppIcon
+          name="building-storefront"
+          class="size-4 shrink-0"
+          style="color: var(--sales-gold-deep)"
+        />
+        <span>{{ t('sales.preorder.orderStoreLabel', '下单归属门店') }}</span>
+      </div>
+      <div class="w-full sm:w-56">
+        <Select
+          :model-value="activeSalesStoreId || ''"
+          :options="salesStoreOptions"
+          size="sm"
+          @update:model-value="handleStoreChange"
+        />
+      </div>
+    </div>
+
     <!-- =================== 模式 A：预订袋多商品统一创建预订单 =================== -->
     <div v-if="isBagMode" key="bag-mode" class="space-y-4">
         <div v-if="bagItemCount === 0" class="py-10">
@@ -668,6 +692,7 @@ import { useToast } from '@/composables/useToast';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import Select from '@/components/ui/Select.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import ImageUploader from '@/components/common/ImageUploader.vue';
 import OrderForm from '@/components/order/OrderForm.vue';
@@ -713,7 +738,19 @@ const {
   setPrefillData = () => {},
   loadOrders = async () => {},
   salesOrderMode = ref('legacy'),
+  salesStores = ref([]),
+  activeSalesStoreId = ref(null),
+  setActiveSalesStoreId = () => {},
 } = salesContext;
+const salesStoreOptions = computed(() =>
+  (salesStores.value || []).map((st) => ({
+    value: st.id,
+    label: st.code ? `${st.name} (${st.code})` : st.name,
+  }))
+);
+const handleStoreChange = (val) => {
+  setActiveSalesStoreId(val);
+};
 const salesOrderEntry = computed(() => salesOrderMode.value || 'legacy');
 const isBagMode = computed(() => String(route.query?.source || '').trim() === 'bag');
 // 使用本地日期而非 UTC toISOString()，避免中国时区凌晨 00:00-08:00 可选昨天
@@ -1190,6 +1227,7 @@ const handleSubmitBag = async () => {
       remark: bagOrderRemark.value.trim(),
       fileIds: uploadedFileIds,
       lines: validLines,
+      ...(activeSalesStoreId.value ? { storeId: activeSalesStoreId.value } : {}),
     };
 
     const result = await createSalesOrder(
@@ -1235,7 +1273,10 @@ const handleSubmit = async (payload) => {
     submitProgress.value = { step, current, total };
   };
 
-  const nextPayload = { ...payload };
+  const nextPayload = {
+    ...payload,
+    ...(activeSalesStoreId.value ? { storeId: activeSalesStoreId.value } : {}),
+  };
   if (selectedProductId.value) {
     if (!boundProduct.value?.variantId) {
       addToast({ message: t('order.binding.variantRequired'), type: 'error' });

@@ -195,6 +195,11 @@ export default {
     orderNowWithQty: '立即预订 ({qty} 件)',
     createPreOrderWithSpec: '以此规格创建预订单',
     outOfStockCannotOrder: '当前所选规格暂无可售库存',
+    ownStoreStockLabel: '本店现货',
+    peerStoreStockLabel: '兄弟门店有货',
+    storeStockExactPill: '{name} {count} 件',
+    storeStockZeroPill: '{name} 无现货',
+    storeStockAvailablePill: '{name} · 有货',
   },
   preorder: {
     title: '创建销售预订单',
@@ -242,6 +247,7 @@ export default {
     editLineRemark: '已填备注',
     uploadFailedError: '参考图上传失败，请检查网络后重试',
     bagDraftRestored: '已恢复未提交的整单备注与到货日期',
+    orderStoreLabel: '下单归属门店',
   },
   orders: {
     title: '我的预订单',

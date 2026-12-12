@@ -24,6 +24,20 @@ export interface SalesMatchedUpstreamCode {
   isFolded: boolean;
 }
 
+export interface SalesVariantStoreStockEntry {
+  storeId: string;
+  storeName: string;
+  storeCode?: string;
+  inStock: boolean;
+  onHand?: number;
+}
+
+export interface SalesVariantStoreInventory {
+  visibilityMode: 'off' | 'availability_only' | 'exact_quantity';
+  ownStores: SalesVariantStoreStockEntry[];
+  peerStores: SalesVariantStoreStockEntry[];
+}
+
 /** 销售产品接口（白名单字段） */
 export interface SalesProduct {
   id: string;
@@ -523,13 +537,20 @@ export function useSalesProducts() {
 
   const loadSalesProduct = async (
     productId: string,
-    { includeOutOfStock = false }: { includeOutOfStock?: boolean } = {}
+    {
+      includeOutOfStock = false,
+      storeId = null,
+    }: { includeOutOfStock?: boolean; storeId?: string | null } = {}
   ): Promise<SalesProduct | null> => {
     if (!productId) return null;
     error.value = null;
     errorCode.value = null;
     try {
-      const suffix = includeOutOfStock ? '?includeOutOfStock=1' : '';
+      const query = new URLSearchParams();
+      if (includeOutOfStock) query.set('includeOutOfStock', '1');
+      if (storeId) query.set('storeId', storeId);
+      const qs = query.toString();
+      const suffix = qs ? `?${qs}` : '';
       const res: SalesProductsApiResponse = await requestSales(
         `${API.SALES_PRODUCT_DETAIL(productId)}${suffix}`
       ).then((r) => r.json());

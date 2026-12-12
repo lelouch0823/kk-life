@@ -46,7 +46,11 @@
               <div class="min-w-0">
                 <h1 class="sales-editorial-serif truncate text-lg font-medium text-(--text-main)">{{ pageTitle }}</h1>
                 <p v-if="salesperson?.name" class="truncate text-xs text-(--text-muted)">
-                  {{ salesperson.store ? `${salesperson.store} · ${salesperson.name}` : salesperson.name }}
+                  {{
+                    activeSalesStore?.name || salesperson.store
+                      ? `${activeSalesStore?.name || salesperson.store} · ${salesperson.name}`
+                      : salesperson.name
+                  }}
                 </p>
               </div>
             </div>
@@ -176,7 +180,7 @@
 </template>
 
 <script setup>
-import { ref, nextTick, onMounted, onBeforeUnmount, onUnmounted, computed, provide } from 'vue';
+import { ref, nextTick, onMounted, onBeforeUnmount, onUnmounted, computed, provide, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
@@ -223,7 +227,7 @@ const {
 } = useOrders();
 
 const { t } = useI18n();
-const { canAccessAdmin: unifiedCanAccessAdmin } = useAuth();
+const { canAccessAdmin: unifiedCanAccessAdmin, currentUser: unifiedUser } = useAuth();
 const showAccountSecurity = ref(false);
 const { requestPermission, showOrderFeedbackNotification } = usePushNotification();
 const {
@@ -412,7 +416,61 @@ const isAuthenticated = ref(false);
 const loginError = ref('');
 const salesperson = ref(null);
 const prefillData = ref(null);
+const activeSalesStoreId = ref(null);
 let authRequestId = 0;
+
+const salesStores = computed(() => {
+  const fromProfile = Array.isArray(salesperson.value?.salesStores)
+    ? salesperson.value.salesStores
+    : [];
+  if (fromProfile.length > 0) return fromProfile;
+  const fromUnified = Array.isArray(unifiedUser.value?.stores) ? unifiedUser.value.stores : [];
+  if (fromUnified.length > 0) return fromUnified;
+  if (salesperson.value?.storeId && salesperson.value?.store) {
+    return [{ id: salesperson.value.storeId, name: salesperson.value.store, code: '' }];
+  }
+  return [];
+});
+
+const activeSalesStore = computed(() => {
+  if (!activeSalesStoreId.value) return salesStores.value[0] || null;
+  return (
+    salesStores.value.find((s) => s.id === activeSalesStoreId.value) ||
+    salesStores.value[0] ||
+    null
+  );
+});
+
+const setActiveSalesStoreId = (storeId) => {
+  const normalized = String(storeId || '').trim() || null;
+  if (!normalized) {
+    activeSalesStoreId.value = salesStores.value[0]?.id || null;
+    return;
+  }
+  if (salesStores.value.some((s) => s.id === normalized)) {
+    activeSalesStoreId.value = normalized;
+  }
+};
+
+watch(
+  [salesperson, salesStores],
+  () => {
+    const stores = salesStores.value;
+    if (stores.length === 0) {
+      activeSalesStoreId.value = salesperson.value?.storeId || null;
+      return;
+    }
+    if (activeSalesStoreId.value && stores.some((s) => s.id === activeSalesStoreId.value)) {
+      return;
+    }
+    const preferred =
+      salesperson.value?.storeId && stores.some((s) => s.id === salesperson.value.storeId)
+        ? salesperson.value.storeId
+        : stores[0].id;
+    activeSalesStoreId.value = preferred;
+  },
+  { immediate: true }
+);
 
 // Notifications Logic
 const showNotifications = ref(false);
@@ -526,6 +584,10 @@ provide('salesContext', {
   orders,
   loading: ordersLoading,
   salesperson,
+  salesStores,
+  activeSalesStoreId,
+  activeSalesStore,
+  setActiveSalesStoreId,
   loadOrders: (page = 1, append = false, search = searchQuery.value, status = orderStatusFilter.value) =>
     salesOrderStateMachine.loadOrders({ page, append, search, status }),
   pagination: ordersPagination,

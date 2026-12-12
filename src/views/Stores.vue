@@ -4,18 +4,31 @@
     :description="t('member.storesSubtitle', '维护多门店组织架构，以及各门店独立库存与跨店库存可见性动态开关')"
   >
     <template #actions>
-      <AppButton
-        v-if="canManageStores"
-        variant="primary"
-        size="sm"
-        class="!min-h-10 shadow-sm"
-        @click="openCreateModal"
-      >
-        <template #icon-left>
-          <AppIcon name="plus" class="size-4" />
-        </template>
-        {{ t('member.storeCreate', '新建门店') }}
-      </AppButton>
+      <div class="flex flex-wrap items-center gap-2">
+        <AppButton
+          variant="white"
+          size="sm"
+          class="!min-h-10"
+          @click="showTransfersModal = true"
+        >
+          <template #icon-left>
+            <AppIcon name="arrows-right-left" class="size-4" />
+          </template>
+          {{ t('member.transfersBtn', '门店调拨') }}
+        </AppButton>
+        <AppButton
+          v-if="canManageStores"
+          variant="primary"
+          size="sm"
+          class="!min-h-10 shadow-sm"
+          @click="openCreateModal"
+        >
+          <template #icon-left>
+            <AppIcon name="plus" class="size-4" />
+          </template>
+          {{ t('member.storeCreate', '新建门店') }}
+        </AppButton>
+      </div>
     </template>
 
     <template #filters>
@@ -38,6 +51,46 @@
       </div>
 
       <template v-else>
+        <!-- 全局跨店库存可见性动态开关条 -->
+        <div class="border-b border-(--border-color) bg-(--bg-muted)/50 px-4 py-3.5 sm:px-5">
+          <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <AppIcon
+                  :name="visibilityMode === 'off' ? 'eye-slash' : 'eye'"
+                  class="size-4 shrink-0 text-primary"
+                />
+                <span class="text-sm font-semibold text-(--text-main)">
+                  {{ t('member.globalVisibilityTitle', '全局跨店库存可见性开关') }}
+                </span>
+                <span
+                  v-if="!canManageStores"
+                  class="rounded-full bg-(--bg-card) px-2 py-0.5 text-[11px] font-medium text-(--text-secondary)"
+                >
+                  {{ currentVisibilityLabel }}
+                </span>
+              </div>
+              <p class="mt-0.5 text-xs text-(--text-muted)">
+                {{ currentVisibilityDesc }}
+              </p>
+            </div>
+
+            <div v-if="canManageStores" class="flex flex-wrap items-center gap-1.5">
+              <AppButton
+                v-for="opt in visibilityModeOptions"
+                :key="opt.value"
+                :variant="visibilityMode === opt.value ? 'primary' : 'white'"
+                size="sm"
+                class="!min-h-9 text-xs"
+                :disabled="policySaving || policyLoading"
+                @click="handleChangeVisibilityMode(opt.value)"
+              >
+                {{ opt.label }}
+              </AppButton>
+            </div>
+          </div>
+        </div>
+
         <!-- 桌面端表格 (lg+) -->
         <div class="hidden lg:block">
           <AppTable
@@ -110,11 +163,20 @@
             </template>
 
             <template #cell-actions="{ row }">
-              <div v-if="canManageStores" class="flex items-center justify-end gap-1">
-                <AppButton variant="ghost" size="sm" @click="openEditModal(row)">
+              <div class="flex items-center justify-end gap-1">
+                <AppButton
+                  v-if="row.hasLocalInventory"
+                  variant="ghost"
+                  size="sm"
+                  @click="openInventoryModal(row)"
+                >
+                  {{ t('member.storeInventoryBtn', '门店现货') }}
+                </AppButton>
+                <AppButton v-if="canManageStores" variant="ghost" size="sm" @click="openEditModal(row)">
                   {{ t('member.actionEdit', '编辑') }}
                 </AppButton>
                 <AppButton
+                  v-if="canManageStores"
                   variant="ghost"
                   size="sm"
                   class="text-(--color-danger-text)"
@@ -186,11 +248,27 @@
                 <span>{{ t('member.storeStatsOrders', '{count} 笔订单', { count: store.orderCount || 0 }) }}</span>
               </div>
 
-              <div v-if="canManageStores" class="mt-3 grid grid-cols-2 gap-2">
+              <div
+                v-if="canManageStores || store.hasLocalInventory"
+                class="mt-3 flex flex-wrap gap-2"
+              >
                 <AppButton
+                  v-if="store.hasLocalInventory"
                   variant="white"
                   size="sm"
-                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  class="min-w-0 flex-1 !min-h-11 !rounded-xl text-xs font-medium"
+                  @click="openInventoryModal(store)"
+                >
+                  <template #icon-left>
+                    <AppIcon name="cube" class="size-4" />
+                  </template>
+                  {{ t('member.storeInventoryBtn', '门店现货') }}
+                </AppButton>
+                <AppButton
+                  v-if="canManageStores"
+                  variant="white"
+                  size="sm"
+                  class="min-w-0 flex-1 !min-h-11 !rounded-xl text-xs font-medium"
                   @click="openEditModal(store)"
                 >
                   <template #icon-left>
@@ -199,9 +277,10 @@
                   {{ t('member.actionEdit', '编辑') }}
                 </AppButton>
                 <AppButton
+                  v-if="canManageStores"
                   variant="white"
                   size="sm"
-                  class="!min-h-11 !rounded-xl text-xs font-medium text-(--color-danger-text)"
+                  class="min-w-0 flex-1 !min-h-11 !rounded-xl text-xs font-medium text-(--color-danger-text)"
                   @click="confirmDelete(store)"
                 >
                   <template #icon-left>
@@ -301,6 +380,18 @@
         </form>
       </Modal>
 
+      <StoreInventoryModal
+        v-model="showInventoryModal"
+        :store="activeInventoryStore"
+        :can-manage-inventory="canManageOrders"
+      />
+
+      <StoreTransfersModal
+        v-model="showTransfersModal"
+        :stores="stores"
+        :can-operate-transfers="canManageOrders"
+      />
+
       <ConfirmDialog
         v-model="deleteConfirm.show"
         type="danger"
@@ -322,6 +413,7 @@
 <script setup>
 import { computed, onActivated, onMounted, reactive, ref } from 'vue';
 import { useStores } from '@/composables/useStores';
+import { useStoreInventory } from '@/composables/useStoreInventory';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
 import { ErrorCode } from '@/utils/error-codes';
@@ -336,15 +428,70 @@ import Select from '@/components/ui/Select.vue';
 import Modal from '@/components/ui/Modal.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
+import StoreInventoryModal from '@/components/store/StoreInventoryModal.vue';
+import StoreTransfersModal from '@/components/store/StoreTransfersModal.vue';
 
 const { t } = useI18n();
 const { hasPermission } = useAccessControl();
 const { stores, loading, error, errorCode, loadStores, createStore, updateStore, deleteStore } =
   useStores();
+const {
+  visibilityMode,
+  policyLoading,
+  policySaving,
+  loadVisibilityPolicy,
+  updateVisibilityPolicy,
+} = useStoreInventory();
 
 const canManageStores = computed(() => hasPermission('stores:manage'));
+const canManageOrders = computed(() => hasPermission('orders:manage'));
 const searchQuery = ref('');
+const showInventoryModal = ref(false);
+const activeInventoryStore = ref(null);
+const showTransfersModal = ref(false);
 let initialized = false;
+
+const visibilityModeOptions = computed(() => [
+  {
+    value: 'off',
+    label: t('member.visibilityModeOff', '严格隔离'),
+    desc: t('member.visibilityModeOffDesc', '门店仅可见本店与总部公共库存，无法看到其他门店现货'),
+  },
+  {
+    value: 'availability_only',
+    label: t('member.visibilityModeAvailability', '仅示有货门店'),
+    desc: t(
+      'member.visibilityModeAvailabilityDesc',
+      '销售端可看到哪些兄弟门店有现货以方便联系调货，隐藏具体件数'
+    ),
+  },
+  {
+    value: 'exact_quantity',
+    label: t('member.visibilityModeExact', '显示精确件数'),
+    desc: t(
+      'member.visibilityModeExactDesc',
+      '销售端可实时查看兄弟门店的具体现货件数，便于快速协同调拨'
+    ),
+  },
+]);
+
+const currentVisibilityOption = computed(
+  () =>
+    visibilityModeOptions.value.find((opt) => opt.value === visibilityMode.value) ||
+    visibilityModeOptions.value[0]
+);
+const currentVisibilityLabel = computed(() => currentVisibilityOption.value.label);
+const currentVisibilityDesc = computed(() => currentVisibilityOption.value.desc);
+
+const handleChangeVisibilityMode = async (mode) => {
+  if (policySaving.value || visibilityMode.value === mode) return;
+  await updateVisibilityPolicy(mode);
+};
+
+const openInventoryModal = (store) => {
+  activeInventoryStore.value = store;
+  showInventoryModal.value = true;
+};
 
 const tableColumns = computed(() => [
   { key: 'store', label: t('member.storeName', '门店名称') },
@@ -478,11 +625,11 @@ const executeDelete = async () => {
 
 onMounted(async () => {
   initialized = true;
-  await reloadStores();
+  await Promise.all([reloadStores(), loadVisibilityPolicy()]);
 });
 
 onActivated(() => {
   if (!initialized) return;
-  void reloadStores();
+  void Promise.all([reloadStores(), loadVisibilityPolicy()]);
 });
 </script>

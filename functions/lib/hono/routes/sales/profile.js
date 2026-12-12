@@ -39,16 +39,46 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-const renderMe = (c) => {
+const renderMe = async (c) => {
   const salesperson = c.get('salesperson');
+  let salesStores = Array.isArray(salesperson.salesStores) ? salesperson.salesStores : [];
+
+  // 全局角色（salesStoreIds === null）在销售端支持按活跃门店切换服务门店
+  if (
+    salesStores.length === 0 &&
+    salesperson.isUnifiedUser &&
+    salesperson.salesStoreIds === null &&
+    c.env?.DB &&
+    typeof c.env.DB.prepare === 'function'
+  ) {
+    try {
+      const { results = [] } = await c.env.DB.prepare(
+        `SELECT id, name, code FROM stores WHERE is_active = 1 ORDER BY sort_order ASC, name ASC LIMIT 100`
+      ).all();
+      salesStores = results.map((s) => ({
+        id: s.id,
+        name: s.name,
+        code: s.code || '',
+      }));
+    } catch {
+      salesStores = [];
+    }
+  }
+
   return c.json({
     success: true,
     data: {
       id: salesperson.id,
       name: salesperson.name,
       store: salesperson.store,
+      storeId: salesperson.storeId || null,
       phone: salesperson.phone,
       sessionId: salesperson.sessionId || null,
+      canAccessAdmin: Boolean(salesperson.canAccessAdmin),
+      ...(salesperson.salesStoreIds !== undefined
+        ? { salesStoreIds: salesperson.salesStoreIds }
+        : {}),
+      ...(salesStores.length > 0 ? { salesStores } : {}),
     },
   });
 };

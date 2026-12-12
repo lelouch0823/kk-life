@@ -541,6 +541,62 @@
           </div>
         </div>
 
+        <!-- 门店本地现货与兄弟门店跨店可见提示（按全局三档策略与门店授权裁剪） -->
+        <div
+          v-if="hasStoreInventoryHint"
+          data-testid="sales-store-inventory-card"
+          class="space-y-2 rounded-lg border border-(--border-subtle) bg-(--bg-page) px-3.5 py-2.5 text-xs"
+        >
+          <div v-if="selectedOwnStores.length > 0" class="flex flex-wrap items-center gap-1.5">
+            <span class="inline-flex items-center gap-1 font-medium text-(--text-main)">
+              <AppIcon name="building-storefront" class="size-3.5 text-(--text-secondary)" />
+              {{ t('sales.detail.ownStoreStockLabel', '本店现货') }}
+            </span>
+            <span
+              v-for="st in selectedOwnStores"
+              :key="`own-${st.storeId}`"
+              class="sales-editorial-mono inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
+              :class="
+                st.inStock
+                  ? 'bg-(--color-success-bg) text-(--color-success-text)'
+                  : 'bg-(--bg-muted) text-(--text-muted)'
+              "
+            >
+              {{
+                st.inStock
+                  ? t('sales.detail.storeStockExactPill', '{name} {count} 件', {
+                      name: st.storeName,
+                      count: st.onHand,
+                    })
+                  : t('sales.detail.storeStockZeroPill', '{name} 无现货', { name: st.storeName })
+              }}
+            </span>
+          </div>
+
+          <div v-if="selectedPeerStores.length > 0" class="flex flex-wrap items-center gap-1.5">
+            <span class="inline-flex items-center gap-1 font-medium text-(--text-secondary)">
+              <AppIcon name="arrows-right-left" class="size-3.5" style="color: var(--sales-gold-deep)" />
+              {{ t('sales.detail.peerStoreStockLabel', '兄弟门店有货') }}
+            </span>
+            <span
+              v-for="peer in selectedPeerStores"
+              :key="`peer-${peer.storeId}`"
+              class="sales-editorial-mono inline-flex items-center rounded-full border border-(--border-color) bg-(--bg-card) px-2 py-0.5 text-[11px] font-medium text-(--text-main)"
+            >
+              {{
+                peer.onHand !== undefined && peer.onHand !== null
+                  ? t('sales.detail.storeStockExactPill', '{name} {count} 件', {
+                      name: peer.storeName,
+                      count: peer.onHand,
+                    })
+                  : t('sales.detail.storeStockAvailablePill', '{name} · 有货', {
+                      name: peer.storeName,
+                    })
+              }}
+            </span>
+          </div>
+        </div>
+
         <!-- 口语化数字含义说明，保持克制中性色调避免整页警告色过载 -->
         <div
           class="flex items-start gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-page) px-3 py-2 text-xs leading-relaxed text-(--text-secondary)"
@@ -691,7 +747,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, inject, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
@@ -722,6 +778,8 @@ const COLOR_KEYWORDS = ['color', 'colour', '颜色', '顏色', '色号'];
 
 const route = useRoute();
 const router = useRouter();
+const salesContext = inject('salesContext', {});
+const activeSalesStoreId = salesContext?.activeSalesStoreId || ref(null);
 const { t } = useI18n();
 const { success: showSuccessToast, warning: showWarningToast } = useToast();
 const { loadSalesProduct, error } = useSalesProducts();
@@ -975,6 +1033,21 @@ const activeReplenishmentQty = computed(() => {
   return Math.max(0, Number(product.value?.replenishmentQuantity ?? 0));
 });
 
+const selectedStoreInventory = computed(() => selectedVariant.value?.store_inventory || null);
+const selectedOwnStores = computed(() =>
+  Array.isArray(selectedStoreInventory.value?.ownStores)
+    ? selectedStoreInventory.value.ownStores
+    : []
+);
+const selectedPeerStores = computed(() =>
+  Array.isArray(selectedStoreInventory.value?.peerStores)
+    ? selectedStoreInventory.value.peerStores
+    : []
+);
+const hasStoreInventoryHint = computed(
+  () => selectedOwnStores.value.length > 0 || selectedPeerStores.value.length > 0
+);
+
 const canCreatePreOrder = computed(() => Boolean(selectedVariant.value));
 
 const primaryCtaLabel = computed(() => {
@@ -1114,7 +1187,10 @@ const fetchDetail = async () => {
     hydratingVariants.value = false;
   }
 
-  const data = await loadSalesProduct(productId.value, { includeOutOfStock: true });
+  const data = await loadSalesProduct(productId.value, {
+    includeOutOfStock: true,
+    ...(activeSalesStoreId?.value ? { storeId: activeSalesStoreId.value } : {}),
+  });
   if (requestId !== detailRequestId) return;
   if (data) {
     product.value = data;
@@ -1197,7 +1273,11 @@ watch(selectedVariantId, () => {
   preorderQty.value = 1;
 });
 
-watch(productId, fetchDetail, { immediate: true });
+watch(
+  [productId, () => activeSalesStoreId?.value || null],
+  fetchDetail,
+  { immediate: true }
+);
 
 onBeforeUnmount(() => {
   clearTimeout(addedFeedbackTimer);
