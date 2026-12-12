@@ -271,6 +271,40 @@ export class AuthSessionService {
     return this._hydrateUserProfile(userRow);
   }
 
+  /**
+   * 判断登录标识是否已归属统一 users 表（用于阻断密码错误时回退旧 salespersons 表）
+   */
+  async hasUnifiedUserForIdentifier(identifier) {
+    const normalized = String(identifier || '').trim();
+    if (!normalized) return false;
+    const row = await this._findUserByLoginIdentifier(normalized);
+    return Boolean(row);
+  }
+
+  /**
+   * 按微信 OpenID 认证统一账号（禁用账号显式抛出 ForbiddenError）
+   */
+  async authenticateByWechatOpenid(openid) {
+    const normalized = String(openid || '').trim();
+    if (!normalized) return null;
+    const userRow = await this.db
+      .prepare(
+        `SELECT id, username, password_hash, name, email, phone, primary_store_id, store,
+                role, permissions, is_active, must_change_password,
+                COALESCE(token_version, 1) AS token_version, wechat_openid
+         FROM users
+         WHERE wechat_openid = ?
+         LIMIT 1`
+      )
+      .bind(normalized)
+      .first();
+    if (!userRow) return null;
+    if (!userRow.is_active) {
+      throw new ForbiddenError('账户已被禁用，请联系管理员');
+    }
+    return this._hydrateUserProfile(userRow);
+  }
+
   async recordLoginBestEffort(userId, ipAddress, userAgent) {
     const timestamp = this.now();
     await this.db

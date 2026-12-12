@@ -159,11 +159,20 @@ function variantColorSummary(variant = {}) {
   return [color, size].filter(Boolean).join(' / ');
 }
 
-export async function resolveSalespersonSlot(rawValue, _slots = {}, { salespersonRepo } = {}) {
+export async function resolveSalespersonSlot(
+  rawValue,
+  _slots = {},
+  { salespersonRepo, storeIds = null } = {}
+) {
   const query = String(rawValue || '').trim();
   if (!query || !salespersonRepo?.list) return rawValue;
 
-  const result = await salespersonRepo.list({ page: 1, limit: 10, search: query });
+  const result = await salespersonRepo.list({
+    page: 1,
+    limit: 10,
+    search: query,
+    ...(Array.isArray(storeIds) ? { storeIds } : {}),
+  });
   const items = Array.isArray(result?.results) ? result.results : [];
   if (items.length === 1) return items[0].id;
   if (items.length > 1) {

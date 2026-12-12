@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { OutboxReplayService } from '../../../../services/OutboxReplayService.js';
 import { requirePermission } from '../../middleware/auth.js';
+import { evaluateActionPermission } from '../../../../lib/authz/index.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { ForbiddenError } from '../../errors.js';
@@ -29,14 +30,6 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-function assertReplayExecuteAdmin(user = {}) {
-  if (user?.role === 'admin' || user?.type === 'admin') {
-    return;
-  }
-
-  throw new ForbiddenError('仅管理员可以执行重放');
-}
-
 app.post('/dry-run', requirePermission('audit:read'), async (c) => {
   const service = new OutboxReplayService(c.env.DB, { env: c.env });
   const user = c.get('user') || {};
@@ -63,10 +56,13 @@ app.post('/dry-run', requirePermission('audit:read'), async (c) => {
   return c.json({ success: true, data: result });
 });
 
-app.post('/execute', requirePermission('audit:read'), async (c) => {
+app.post('/execute', requirePermission('admin:full'), async (c) => {
   const service = new OutboxReplayService(c.env.DB, { env: c.env });
   const user = c.get('user') || {};
-  assertReplayExecuteAdmin(user);
+  const allowed = await evaluateActionPermission({ user, permission: 'admin:full' });
+  if (!allowed) {
+    throw new ForbiddenError('仅管理员可以执行重放');
+  }
   const body = await c.req.json();
   const result = await service.executeReplay({
     scopeType: body.scopeType,

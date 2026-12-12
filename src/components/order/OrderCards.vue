@@ -53,10 +53,12 @@
             </div>
             <div
               class="mt-1.5 truncate text-xs font-medium text-(--text-secondary)"
-              :title="`${order.salesperson?.name || ''} ${order.salesperson?.store ? '· ' + order.salesperson?.store : ''}`"
+              :title="`${order.salespersonName || order.salesperson?.name || ''} ${order.store || order.salesperson?.store ? '· ' + (order.store || order.salesperson?.store) : ''}`"
             >
-              {{ order.salesperson?.name }}
-              <template v-if="order.salesperson?.store">· {{ order.salesperson?.store }}</template>
+              {{ order.salespersonName || order.salesperson?.name }}
+              <template v-if="order.store || order.salesperson?.store">
+                · {{ order.store || order.salesperson?.store }}
+              </template>
             </div>
             <div
               class="mt-1 truncate font-mono text-xs text-(--text-secondary)/60 select-all"

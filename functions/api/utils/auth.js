@@ -70,7 +70,7 @@ class SimpleJWT {
   /**
    * 解码并验证 JWT Token（异步方法）
    */
-  static async decode(token, secret) {
+  static async decode(token, secret, { ignoreExpiration = false } = {}) {
     const parts = token.split('.');
     if (parts.length !== 3) {
       throw new Error(MSG.AUTH.JWT_INVALID);
@@ -90,8 +90,8 @@ class SimpleJWT {
       throw new Error(MSG.AUTH.JWT_INVALID);
     }
 
-    // 检查过期时间
-    if (payload.exp && Date.now() / 1000 > payload.exp) {
+    // 检查过期时间（登出吊销等显式场景可跳过过期检查，但签名仍强校验）
+    if (!ignoreExpiration && payload.exp && Date.now() / 1000 > payload.exp) {
       throw new Error(MSG.AUTH.JWT_EXPIRED);
     }
 
@@ -184,7 +184,7 @@ export async function verifyApiKey(apiKey, env) {
 }
 
 // 验证 JWT Token
-export async function verifyJWT(token, env) {
+export async function verifyJWT(token, env, options = {}) {
   if (!token) {
     throw new Error(MSG.AUTH.JWT_REQUIRED);
   }
@@ -198,7 +198,9 @@ export async function verifyJWT(token, env) {
   assertProductionSecret(env, 'JWT_SECRET', env.JWT_SECRET);
 
   try {
-    const payload = await SimpleJWT.decode(token, env.JWT_SECRET);
+    const payload = await SimpleJWT.decode(token, env.JWT_SECRET, {
+      ignoreExpiration: Boolean(options?.ignoreExpiration),
+    });
 
     const normalized = {
       id: payload.sub,

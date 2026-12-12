@@ -202,8 +202,12 @@
               <div class="truncate text-sm font-medium text-(--text-main)">
                 {{ currentUser?.name || t('sidebar.role') }}
               </div>
-              <div class="text-(--text-muted) text-xs capitalize">
-                {{ currentUser?.role || t('sidebar.role') }}
+              <div class="text-(--text-muted) text-xs">
+                {{
+                  currentUser?.role
+                    ? t(`member.roleLabels.${currentUser.role}`, currentUser.role)
+                    : t('sidebar.role')
+                }}
               </div>
             </div>
           </transition>

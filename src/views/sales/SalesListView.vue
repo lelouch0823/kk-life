@@ -308,6 +308,7 @@ const {
   orders = ref([]),
   loading = ref(false),
   salesperson = ref(null),
+  activeSalesStore = ref(null),
   loadOrders = async () => {},
   pagination = { page: 1, totalPages: 1, total: 0 },
   listTruncated = ref(false),
@@ -348,8 +349,9 @@ watch(
 
 const advisorCaption = computed(() => {
   if (!salesperson.value?.name) return '';
-  return salesperson.value.store
-    ? `${salesperson.value.store} · ${salesperson.value.name}`
+  const storeName = String(activeSalesStore?.value?.name || salesperson.value.store || '').trim();
+  return storeName
+    ? `${storeName} · ${salesperson.value.name}`
     : salesperson.value.name;
 });
 

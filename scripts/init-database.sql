@@ -2938,3 +2938,12 @@ VALUES ('sys_root', NULL, '_System', 1735689600000, 1735689600000, 1);
 
 INSERT OR IGNORE INTO folders (id, parent_id, name, created_at, updated_at, is_system)
 VALUES ('sys_products', 'sys_root', 'Products', 1735689600000, 1735689600000, 1);
+
+INSERT OR IGNORE INTO SystemSettings ("key", "value", "category", "description", "updatedAt")
+VALUES (
+    'inventory.cross_store_visibility_mode',
+    'off',
+    'inventory',
+    '跨店库存可见性模式：off(严格隔离) | availability_only(仅显示有货门店) | exact_quantity(显示精确现货件数)',
+    strftime('%s', 'now')
+);

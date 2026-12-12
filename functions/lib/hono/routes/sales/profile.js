@@ -13,7 +13,8 @@ import { ADMIN_AUTH_COOKIE } from '../../../../_shared/utils.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { withCache } from '../../middleware/cache.js';
 import { clearSalesSessionCookies } from '../../_shared/auth-helpers.js';
-import { NotFoundError } from '../../errors.js';
+import { NotFoundError, ConflictError } from '../../errors.js';
+import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 
@@ -48,8 +49,7 @@ export const auditRouteDeclarations = declareAuditRoutes([
 
 function clearUnifiedAndSalesCookies(c) {
   clearSalesSessionCookies(c);
-  const secure =
-    String(c.env?.ENVIRONMENT || c.env?.NODE_ENV || '').toLowerCase() === 'production';
+  const secure = String(c.req.url || '').startsWith('https://');
   setCookie(c, UNIFIED_ACCESS_COOKIE, '', {
     path: '/',
     httpOnly: true,
@@ -78,8 +78,8 @@ const renderMe = async (c) => {
   const dataScope = c.get('dataScope') || null;
   let salesStores = Array.isArray(salesperson.salesStores) ? [...salesperson.salesStores] : [];
 
-  // 1. 全局管理角色（admin/manager）切入销售端时返回全部启用门店以支持按门店开单
-  const isGlobalSales = Boolean(salesperson.isGlobalSales || dataScope?.mode === 'global');
+  // 1. 全局写管理角色（admin/manager）切入销售端时返回全部启用门店以支持按门店开单（与 sales/orders.js 对齐）
+  const isGlobalSales = Boolean(salesperson.isGlobalSales || dataScope?.isGlobalWrite);
   if (
     salesStores.length === 0 &&
     salesperson.isUnifiedUser &&
@@ -246,7 +246,19 @@ app.post('/auth/logout-all', async (c) => {
             'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
           ).bind(nowMs, salesperson.userId),
           userSessionRepo.buildRevokeAllForUserStatement(salesperson.userId, 'sales_logout_all', nowMs),
-        ])
+        ]),
+        env.DB.prepare(
+          'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
+        )
+          .bind(nowMs, salesperson.userId)
+          .run()
+          .catch(() => {}),
+        env.DB.prepare(
+          'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
+        )
+          .bind(salesperson.userId)
+          .run()
+          .catch(() => {})
       );
     }
     await Promise.all(ops);
@@ -291,6 +303,47 @@ app.post('/bind-wechat', zValidator('json', BindWechatSchema), async (c) => {
       passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
       legacyPasswordPepper: env.JWT_SECRET,
     });
+    const isSchemaMissing = (err) => /no such (table|column)/i.test(String(err?.message || ''));
+    if (env?.DB && typeof env.DB.prepare === 'function') {
+      // 1. 统一查重：严禁绑定已被其他 users 账号或其他销售员占用的微信 OpenID
+      try {
+        const existingUser = await env.DB.prepare(
+          'SELECT id FROM users WHERE wechat_openid = ? AND (? IS NULL OR id != ?) LIMIT 1'
+        )
+          .bind(openid, salesperson?.userId || null, salesperson?.userId || null)
+          .first();
+        if (existingUser) {
+          throw new ConflictError('该微信已绑定其他成员账号');
+        }
+      } catch (err) {
+        if (err instanceof ConflictError) throw err;
+        if (!isSchemaMissing(err)) throw err;
+      }
+
+      const existingSalesperson = await env.DB.prepare(
+        'SELECT id FROM salespersons WHERE wechat_openid = ? AND id != ? LIMIT 1'
+      )
+        .bind(openid, salesperson.id)
+        .first()
+        .catch(() => null);
+      if (existingSalesperson) {
+        throw new ConflictError('该微信已绑定其他销售账号');
+      }
+
+      // 2. 同步写入 users.wechat_openid（唯一冲突返回 409，不静默吞错）
+      if (salesperson?.userId) {
+        try {
+          await env.DB.prepare('UPDATE users SET wechat_openid = ?, updated_at = ? WHERE id = ?')
+            .bind(openid, Date.now(), salesperson.userId)
+            .run();
+        } catch (err) {
+          if (isUniqueConstraintError(err)) {
+            throw new ConflictError('该微信已绑定其他成员账号');
+          }
+          if (!isSchemaMissing(err)) throw err;
+        }
+      }
+    }
     await repo.updateWechatOpenid(salesperson.id, openid);
     scheduleAuditEvent(c, {
       domain: 'sales-profile',

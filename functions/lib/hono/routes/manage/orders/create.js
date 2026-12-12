@@ -261,7 +261,7 @@ async function reserveOrderCreateCommand(c, { requestFingerprint }) {
  */
 app.post('/', zValidator('json', CreateAdminOrderSchema), async (c) => {
   const body = c.req.valid('json');
-  await assertSalespersonInRequestScope(c, body.salespersonId);
+  const scopedStoreId = await assertSalespersonInRequestScope(c, body.salespersonId);
   const requestFingerprint = buildOrderCreateRequestFingerprint(body);
   const { replay, resume, reservation, commandIdempotencyRepo } = await reserveOrderCreateCommand(
     c,
@@ -324,7 +324,8 @@ app.post('/', zValidator('json', CreateAdminOrderSchema), async (c) => {
   let result = null;
 
   try {
-    result = await createManagedOrder(c, body, c.get('user'), {
+    const createPayload = scopedStoreId ? { ...body, storeId: scopedStoreId } : body;
+    result = await createManagedOrder(c, createPayload, c.get('user'), {
       skipOrderCreatedEvent: true,
     });
     await publishOrderCreatedByAdmin(c, {

@@ -18,6 +18,8 @@ import { PurchaseOrderService } from './PurchaseOrderService.js';
 import { callAIStream, callAI, parseSSEChunk } from '../utils/ai-utils.js';
 import { runAIStreamEngine } from '../ai/stream-engine.js';
 import { createAIActionService } from '../ai/action-service.js';
+import { resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+import { assertSalespersonInRequestScope } from '../lib/hono/routes/manage/orders/authz-helpers.js';
 import { serializeLogSafe } from '../ai/log-safe-serializer.js';
 import {
   createAIRequestTelemetry,
@@ -82,7 +84,19 @@ export class AIService {
         user,
         sessionId: actionSessionId,
         createManagedOrder: async (ctx, body, usr, _options) => {
-          const result = await orderCreationService.createManagedOrder(body, usr);
+          const scopeCtx = typeof ctx?.get === 'function' ? ctx : typeof c?.get === 'function' ? c : null;
+          let scopedStoreId = null;
+          if (body?.salespersonId) {
+            scopedStoreId = await assertSalespersonInRequestScope(
+              scopeCtx || {
+                get: (k) => (k === 'user' ? usr : null),
+                env: { ...runtimeEnv, DB: this.db },
+              },
+              body.salespersonId
+            );
+          }
+          const orderPayload = scopedStoreId ? { ...body, storeId: scopedStoreId } : body;
+          const result = await orderCreationService.createManagedOrder(orderPayload, usr);
           if (Array.isArray(result?.fileIds) && result.fileIds.length > 0) {
             await orderCreationService.archiveFiles(
               ctx?.env || c?.env || { ...runtimeEnv, DB: this.db },
@@ -384,6 +398,7 @@ export class AIService {
         await executeToolCalls(messages, roundCalls, {
           ...this.repos,
           authzUser: user,
+          dataScope: c?.get?.('dataScope') || resolveDataScope(user),
           enforcePermissions: true,
         });
         for (const tc of roundCalls) {
@@ -572,6 +587,7 @@ export class AIService {
     const executeTool = createStreamToolExecutor({
       ...this.repos,
       authzUser: user,
+      dataScope: c?.get?.('dataScope') || resolveDataScope(user),
       enforcePermissions: true,
     });
     const tools =

@@ -40,6 +40,74 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 const USER_SELECT_FIELDS = 'id, username, name, email, role, permissions, created_at, updated_at';
+const GLOBAL_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'viewer', 'auditor', 'user']);
+
+function isMissingSchemaError(err) {
+  return /no such (table|column)/i.test(String(err?.message || ''));
+}
+
+async function hasTable(db, tableName) {
+  try {
+    const row = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+      .bind(tableName)
+      .first();
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
+async function isActiveGlobalAdmin(db, userId, fallbackRole = null) {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT 1 FROM user_role_assignments ura
+         JOIN users u ON u.id = ura.user_id
+         WHERE ura.user_id = ? AND ura.role = 'admin' AND ura.scope_type = 'global'
+           AND COALESCE(u.is_active, 1) = 1
+         LIMIT 1`
+      )
+      .bind(userId)
+      .first();
+    return Boolean(row);
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+    return fallbackRole === 'admin';
+  }
+}
+
+async function assertAnotherActiveAdminExists(db, excludingUserId, message) {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT COUNT(DISTINCT u.id) AS cnt
+         FROM users u
+         LEFT JOIN user_role_assignments ura
+           ON ura.user_id = u.id AND ura.role = 'admin' AND ura.scope_type = 'global'
+         WHERE u.id != ?
+           AND COALESCE(u.is_active, 1) = 1
+           AND (ura.user_id IS NOT NULL OR u.role = 'admin')`
+      )
+      .bind(excludingUserId)
+      .first();
+    if (Number(row?.cnt || 0) < 1) {
+      throw new BadRequestError(message);
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+    if (!isMissingSchemaError(err)) throw err;
+    // 兼容不含 user_role_assignments / is_active 的旧测试表结构
+    const fallback = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE id != ? AND role = 'admin'")
+      .bind(excludingUserId)
+      .first()
+      .catch(() => null);
+    if (fallback && Number(fallback.cnt || 0) < 1) {
+      throw new BadRequestError(message);
+    }
+  }
+}
 
 function toSafeUser(user) {
   return {
@@ -134,23 +202,45 @@ app.post('/', requirePermission('admin:full'), zValidator('json', CreateUserSche
   const passwordHash = await hashPassword(data.password, pepper);
   const nowMs = Date.now();
   const permissions = JSON.stringify(data.permissions || []);
+  const role = data.role || 'user';
+  const currentUser = c.get('user');
+  const hasAssignmentsTable = await hasTable(env.DB, 'user_role_assignments');
+
+  if (hasAssignmentsTable && (role === 'store_manager' || role === 'sales')) {
+    throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口创建');
+  }
 
   try {
-    await env.DB.prepare(
+    const insertUserStmt = env.DB.prepare(
       `INSERT INTO users (id, username, password_hash, name, email, role, permissions, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(
-        id,
-        data.username,
-        passwordHash,
-        data.name || null,
-        data.email || null,
-        data.role || 'user',
-        permissions,
-        nowMs
-      )
-      .run();
+    ).bind(
+      id,
+      data.username,
+      passwordHash,
+      data.name || null,
+      data.email || null,
+      role,
+      permissions,
+      nowMs
+    );
+
+    if (
+      hasAssignmentsTable &&
+      GLOBAL_ASSIGNMENT_ROLES.has(role) &&
+      typeof env.DB.batch === 'function'
+    ) {
+      const assignmentId = `ura_${generateId().replace(/-/g, '').slice(0, 16)}`;
+      await env.DB.batch([
+        insertUserStmt,
+        env.DB.prepare(
+          `INSERT INTO user_role_assignments (id, user_id, role, scope_type, scope_id, granted_by, created_at)
+           VALUES (?, ?, ?, 'global', '*', ?, ?)`
+        ).bind(assignmentId, id, role, currentUser?.id || 'system', nowMs),
+      ]);
+    } else {
+      await insertUserStmt.run();
+    }
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       throw new ConflictError(MSG.USER.EXISTS);
@@ -200,10 +290,30 @@ app.put(
     const { env } = c;
     assertKnownPermissions(data.permissions);
 
-    await requireEntity(
-      env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(id).first(),
+    const existingUser = await requireEntity(
+      env.DB.prepare('SELECT id, role FROM users WHERE id = ?').bind(id).first(),
       () => new NotFoundError(MSG.USER.NOT_FOUND)
     );
+
+    const currentUser = c.get('user');
+    const hasAssignmentsTable = await hasTable(env.DB, 'user_role_assignments');
+    if (
+      hasAssignmentsTable &&
+      (data.role === 'store_manager' || data.role === 'sales')
+    ) {
+      throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口更新');
+    }
+
+    if (data.role !== undefined && data.role !== 'admin') {
+      const currentlyAdmin = await isActiveGlobalAdmin(env.DB, id, existingUser.role);
+      if (currentlyAdmin) {
+        await assertAnotherActiveAdminExists(
+          env.DB,
+          id,
+          '系统至少需要保留一位启用的超级管理员，无法降权最后一位管理员'
+        );
+      }
+    }
 
     const updates = [];
     const values = [];
@@ -240,17 +350,81 @@ app.put(
     const updateUserStmt = env.DB.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).bind(
       ...values
     );
-    if (shouldRevokeSessions && typeof env.DB.batch === 'function') {
-      // 同一事务批原子递增 token_version 并吊销该用户的 OAuth 令牌与未用授权码
-      await env.DB.batch([
-        updateUserStmt,
-        env.DB.prepare(
-          'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
-        ).bind(nowMs, id),
-        env.DB.prepare(
-          'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
-        ).bind(id),
-      ]);
+    const shouldSyncRoleAssignments = hasAssignmentsTable && data.role !== undefined;
+    if ((shouldRevokeSessions || shouldSyncRoleAssignments) && typeof env.DB.batch === 'function') {
+      const batchStmts = [updateUserStmt];
+      if (shouldSyncRoleAssignments) {
+        // 同步刷新 user_role_assignments，防止旧 global admin 授权残留导致降权静默失效
+        batchStmts.push(
+          env.DB.prepare('DELETE FROM user_role_assignments WHERE user_id = ?').bind(id)
+        );
+        if (GLOBAL_ASSIGNMENT_ROLES.has(data.role)) {
+          const assignmentId = `ura_${generateId().replace(/-/g, '').slice(0, 16)}`;
+          batchStmts.push(
+            env.DB.prepare(
+              `INSERT INTO user_role_assignments (id, user_id, role, scope_type, scope_id, granted_by, created_at)
+               VALUES (?, ?, ?, 'global', '*', ?, ?)`
+            ).bind(assignmentId, id, data.role, currentUser?.id || 'system', nowMs)
+          );
+        }
+      }
+      if (shouldRevokeSessions) {
+        // 同一事务批原子递增 token_version 并吊销 OAuth、统一会话与关联销售会话
+        batchStmts.push(
+          env.DB.prepare(
+            'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
+          ).bind(nowMs, id),
+          env.DB.prepare(
+            'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
+          ).bind(id)
+        );
+        if (await hasTable(env.DB, 'user_sessions')) {
+          batchStmts.push(
+            env.DB.prepare(
+              `UPDATE user_sessions
+               SET revoked_at = ?, revoke_reason = 'user_updated'
+               WHERE user_id = ? AND revoked_at IS NULL`
+            ).bind(nowMs, id)
+          );
+        }
+        if (await hasTable(env.DB, 'salespersons')) {
+          const linkedSalesperson = await env.DB.prepare(
+            'SELECT id FROM salespersons WHERE user_id = ? LIMIT 1'
+          )
+            .bind(id)
+            .first()
+            .catch(() => null);
+          if (linkedSalesperson?.id) {
+            if (data.password) {
+              // 统一改密时同步作废旧 salespersons.password_hash，避免旧口令哈希残留
+              batchStmts.push(
+                env.DB.prepare(
+                  `UPDATE salespersons
+                   SET password_hash = '__delegated_to_users__', plain_password = NULL,
+                       token_version = COALESCE(token_version, 1) + 1, updated_at = ?
+                   WHERE id = ?`
+                ).bind(nowMs, linkedSalesperson.id)
+              );
+            } else {
+              batchStmts.push(
+                env.DB.prepare(
+                  'UPDATE salespersons SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
+                ).bind(nowMs, linkedSalesperson.id)
+              );
+            }
+            if (await hasTable(env.DB, 'sales_sessions')) {
+              batchStmts.push(
+                env.DB.prepare(
+                  `UPDATE sales_sessions
+                   SET revoked_at = ?, revoke_reason = 'user_updated'
+                   WHERE salesperson_id = ? AND revoked_at IS NULL`
+                ).bind(nowMs, linkedSalesperson.id)
+              );
+            }
+          }
+        }
+      }
+      await env.DB.batch(batchStmts);
     } else {
       await updateUserStmt.run();
     }
@@ -298,24 +472,72 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
     throw new BadRequestError(MSG.USER.CANNOT_DELETE_SELF);
   }
 
-  await requireEntity(
-    env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(id).first(),
+  const targetUser = await requireEntity(
+    env.DB.prepare('SELECT id, role FROM users WHERE id = ?').bind(id).first(),
     () => new NotFoundError(MSG.USER.NOT_FOUND)
   );
+
+  if (await isActiveGlobalAdmin(env.DB, id, targetUser.role)) {
+    await assertAnotherActiveAdminExists(
+      env.DB,
+      id,
+      '系统至少需要保留一位启用的超级管理员，无法删除最后一位管理员'
+    );
+  }
+
+  let linkedSalespersonId = null;
+  if (await hasTable(env.DB, 'salespersons')) {
+    const sp = await env.DB.prepare('SELECT id FROM salespersons WHERE user_id = ? LIMIT 1')
+      .bind(id)
+      .first()
+      .catch(() => null);
+    if (sp?.id) {
+      const hasOrder = await env.DB.prepare(
+        'SELECT 1 FROM orders WHERE salesperson_id = ? LIMIT 1'
+      )
+        .bind(sp.id)
+        .first()
+        .catch(() => null);
+      if (hasOrder) {
+        throw new BadRequestError('该成员名下存在历史订单，无法删除，请改为禁用账号');
+      }
+      linkedSalespersonId = sp.id;
+    }
+  }
 
   const nowMs = Date.now();
   const deleteUserStmt = env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id);
   if (typeof env.DB.batch === 'function') {
-    // 删除用户同时在同一事务批吊销其 OAuth 令牌并作废未用授权码，防止孤儿令牌继续通行
-    await env.DB.batch([
+    // 删除用户同时在同一事务批吊销其 OAuth 令牌、统一会话并清理无单销售锚点，防止外键 500 与孤儿令牌
+    const batchStmts = [
       env.DB.prepare(
         'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
       ).bind(nowMs, id),
       env.DB.prepare(
         'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
       ).bind(id),
-      deleteUserStmt,
-    ]);
+    ];
+    if (await hasTable(env.DB, 'user_sessions')) {
+      batchStmts.push(
+        env.DB.prepare(
+          `UPDATE user_sessions SET revoked_at = ?, revoke_reason = 'user_deleted' WHERE user_id = ? AND revoked_at IS NULL`
+        ).bind(nowMs, id)
+      );
+    }
+    if (linkedSalespersonId) {
+      if (await hasTable(env.DB, 'sales_sessions')) {
+        batchStmts.push(
+          env.DB.prepare('DELETE FROM sales_sessions WHERE salesperson_id = ?').bind(
+            linkedSalespersonId
+          )
+        );
+      }
+      batchStmts.push(
+        env.DB.prepare('DELETE FROM salespersons WHERE id = ?').bind(linkedSalespersonId)
+      );
+    }
+    batchStmts.push(deleteUserStmt);
+    await env.DB.batch(batchStmts);
   } else {
     await deleteUserStmt.run();
   }

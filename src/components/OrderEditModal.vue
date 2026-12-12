@@ -104,9 +104,9 @@
       </div>
     </div>
 
-    <!-- Danger Zone (Admin Only) -->
+    <!-- Danger Zone (Admin Full Only) -->
     <div
-      v-if="mode === 'admin'"
+      v-if="mode === 'admin' && canDeleteOrder"
       class="border-danger/30 bg-danger/5 mt-8 rounded-2xl border p-4 sm:p-5"
     >
       <h3 class="mb-2 flex items-center gap-2 text-base font-bold text-(--text-main)">
@@ -174,6 +174,7 @@
 <script setup>
 import { ref, reactive, computed, watch, nextTick } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAccessControl } from '@/composables/useAccessControl';
 import { API } from '@/utils/constants';
 import { getStatusBadgeClass } from '@/utils/status';
 import { generateRandomId } from '@/utils/common';
@@ -228,6 +229,8 @@ const emit = defineEmits(['close', 'submit', 'delete-order']);
 
 const { t } = useI18n();
 const { addToast } = useToast();
+const { hasPermission } = useAccessControl();
+const canDeleteOrder = computed(() => hasPermission('admin:full'));
 
 // 已绑定商品的规格加载失败必须可感知（规格区被静默清空会误导编辑操作）
 const onProductFetchError = (message) => {

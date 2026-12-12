@@ -37,6 +37,16 @@
             </template>
           </AppButton>
           <AppButton
+            v-if="salesContext?.openAccountSecurity"
+            variant="surface"
+            size="sm"
+            :disabled="busyGlobal"
+            class="sales-spring-press !min-h-11 !rounded-lg px-3.5"
+            @click="salesContext.openAccountSecurity()"
+          >
+            {{ t('auth.tabChangePassword', '修改密码') }}
+          </AppButton>
+          <AppButton
             variant="surface"
             size="sm"
             :loading="loggingOut"

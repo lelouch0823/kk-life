@@ -12,7 +12,7 @@ role_permissions := {
     "notifications:read", "notifications:write",
     "folders:read", "folders:write", "folders:delete",
     "spaces:read", "spaces:manage",
-    "products:read", "products:manage",
+    "products:manage",
     "orders:manage",
     "users:read",
     "stores:read",
@@ -25,7 +25,6 @@ role_permissions := {
     "files:read",
     "notifications:read", "notifications:write",
     "spaces:read",
-    "products:read",
     "orders:manage",
     "users:read", "users:write",
     "stores:read",
@@ -40,7 +39,6 @@ role_permissions := {
     "files:read",
     "notifications:read",
     "spaces:read",
-    "products:read",
     "users:read",
     "stores:read",
     "stats:read"
@@ -88,8 +86,7 @@ scope_matches(assignment) if {
 }
 
 # 委派成员管理防提权守卫：
-# 1. store_manager 执行 users:write 时，仅允许操作纯 {"sales"} 角色成员（严禁碰 admin/manager/store_manager 等）
-# 2. manager 执行 users:write 时，严禁授予或修改 admin 角色
+# store_manager 执行 users:write 时，仅允许操作纯 {"sales"} 角色成员（严禁碰 admin/manager/store_manager 等）
 delegated_target_roles_safe(_, action) if {
   action != "users:write"
 }

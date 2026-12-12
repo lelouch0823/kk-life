@@ -230,6 +230,8 @@ const { t } = useI18n();
 const {
   canAccessAdmin: unifiedCanAccessAdmin,
   currentUser: unifiedUser,
+  mustChangePassword: unifiedMustChangePassword,
+  checkAuth: checkUnifiedAuth,
   logout: unifiedLogout,
   logoutAll: unifiedLogoutAll,
 } = useAuth();
@@ -647,6 +649,9 @@ const checkAuth = async () => {
     isAuthenticated.value = true;
     salesperson.value = data;
     setBagScope(data.id);
+    if (!unifiedUser.value) {
+      void checkUnifiedAuth().catch(() => {});
+    }
     await salesOrderStateMachine.loadOrders();
     if (requestId !== authRequestId) return;
     activateSalesNotificationMode(data.id);
@@ -655,6 +660,11 @@ const checkAuth = async () => {
     salesperson.value = null;
     setBagScope(null);
     stopNotificationPolling();
+    if (unifiedMustChangePassword?.value) {
+      loading.value = false;
+      await router.replace('/change-password');
+      return;
+    }
   }
   if (requestId === authRequestId) {
     loading.value = false;
@@ -670,9 +680,15 @@ const handleLogin = async (credentials) => {
   const result = await loginSales(username, password, turnstileToken);
   if (requestId !== authRequestId) return false;
   if (result.success) {
+    if (result.data?.mustChangePassword) {
+      await checkUnifiedAuth().catch(() => {});
+      await router.replace('/change-password');
+      return true;
+    }
     isAuthenticated.value = true;
     salesperson.value = result.data;
     setBagScope(result.data?.id || null);
+    void checkUnifiedAuth().catch(() => {});
     await salesOrderStateMachine.loadOrders();
     if (requestId !== authRequestId) return true;
     activateSalesNotificationMode(result.data?.id);

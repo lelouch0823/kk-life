@@ -170,9 +170,16 @@ export function createActionSubmitters(deps = {}) {
     },
 
     async create_salesperson(slots = {}) {
+      const payload = pickDefined(slots, ['name', 'store', 'phone', 'password']);
+      if (deps.memberSalespersonCreator?.create) {
+        const created = await deps.memberSalespersonCreator.create(payload);
+        return {
+          id: created.id,
+          label: created.name || payload.name || created.id,
+        };
+      }
       if (!deps.salespersonRepo?.create)
         throw new Error('Salesperson create dependency is unavailable');
-      const payload = pickDefined(slots, ['name', 'store', 'phone', 'password']);
       const created = await deps.salespersonRepo.create(payload);
       return {
         id: created.id,

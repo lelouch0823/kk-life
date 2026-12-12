@@ -149,6 +149,7 @@
                   {{ t('member.ordersCount', '{count} 单', { count: row.orderCount || 0 }) }}
                 </AppButton>
                 <AppButton
+                  v-if="canWriteTargetMember(row) || isSelfMember(row)"
                   variant="ghost"
                   size="sm"
                   class="!h-7 !px-2 text-xs text-(--text-secondary)"
@@ -159,6 +160,13 @@
                   </template>
                   {{ t('member.devicesCount', '{count} 台在线', { count: row.activeSessionCount || 0 }) }}
                 </AppButton>
+                <span
+                  v-else
+                  class="inline-flex h-7 items-center gap-1 px-2 text-xs text-(--text-muted)"
+                >
+                  <AppIcon name="device-phone-mobile" class="size-3.5" />
+                  {{ t('member.devicesCount', '{count} 台在线', { count: row.activeSessionCount || 0 }) }}
+                </span>
               </div>
             </template>
 
@@ -385,7 +393,7 @@
         :member="sessionsMember"
         :sessions="memberSessions"
         :loading="loadingSessions"
-        :can-manage="canWriteMembers"
+        :can-manage="canManageSessionsTarget"
         :revoking-id="revokingSessionId"
         :forcing-all="forcingLogoutAll"
         @revoke="handleRevokeSession"
@@ -400,6 +408,7 @@
       >
         <div v-if="actionSheetMember" class="space-y-2">
           <AppButton
+            v-if="canWriteTargetMember(actionSheetMember) || isSelfMember(actionSheetMember)"
             variant="white"
             block
             class="!min-h-11 !justify-start"
@@ -490,6 +499,7 @@ import { useStores } from '@/composables/useStores';
 import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
+import { useToast } from '@/composables/useToast';
 import { ErrorCode } from '@/utils/error-codes';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import AppTable from '@/components/ui/AppTable.vue';
@@ -507,6 +517,7 @@ import MemberSessionsModal from '@/components/member/MemberSessionsModal.vue';
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
+const { addToast } = useToast();
 const { currentUser } = useAuth();
 const { hasPermission } = useAccessControl();
 const {
@@ -701,16 +712,22 @@ const memberSessions = ref([]);
 const loadingSessions = ref(false);
 const revokingSessionId = ref('');
 const forcingLogoutAll = ref(false);
+const canManageSessionsTarget = computed(() => canWriteTargetMember(sessionsMember.value));
 
 const openSessionsModal = async (member) => {
+  if (!canWriteTargetMember(member) && !isSelfMember(member)) {
+    return;
+  }
   sessionsMember.value = member;
   memberSessions.value = [];
   showSessionsModal.value = true;
   loadingSessions.value = true;
   try {
     memberSessions.value = await listMemberSessions(member.id);
-  } catch {
+  } catch (err) {
     memberSessions.value = [];
+    const msg = err?.data?.error || err?.message || t('common.loadFailed', '加载失败');
+    addToast({ message: msg, type: 'error' });
   } finally {
     loadingSessions.value = false;
   }

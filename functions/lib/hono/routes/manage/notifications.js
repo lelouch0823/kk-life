@@ -8,6 +8,8 @@ import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
+import { ForbiddenError } from '../../errors.js';
+import { getRequestDataScope } from './orders/authz-helpers.js';
 import { CreateNotificationSchema } from '../../schemas/notification.js';
 
 const app = new Hono();
@@ -35,11 +37,19 @@ export const auditRouteDeclarations = declareAuditRoutes([
  */
 app.get('/', requirePermission('notifications:read'), withCache(15), async (c) => {
   const { env } = c;
+  const scope = getRequestDataScope(c);
+  if (scope.mode === 'none') {
+    return c.json({ success: true, data: { list: [], unreadCount: 0 } });
+  }
   const { limit } = parsePagination(c);
   const unreadOnly = c.req.query('unread_only') === 'true';
 
   const notifyRepo = new NotificationRepository(env.DB);
-  const result = await notifyRepo.listForAdmin({ unreadOnly, limit });
+  const result = await notifyRepo.listForAdmin({
+    unreadOnly,
+    limit,
+    ...(scope.mode === 'stores' ? { storeIds: scope.storeIds } : {}),
+  });
   return c.json({ success: true, data: result });
 });
 
@@ -49,10 +59,20 @@ app.get('/', requirePermission('notifications:read'), withCache(15), async (c) =
  */
 app.get('/poll', requirePermission('notifications:read'), async (c) => {
   const { env } = c;
+  const scope = getRequestDataScope(c);
+  if (scope.mode === 'none') {
+    return c.json({
+      success: true,
+      data: { unreadCount: 0, latestId: null, newNotifications: [] },
+    });
+  }
   const lastId = c.req.query('last_id') || null;
 
   const notifyRepo = new NotificationRepository(env.DB);
-  const { unreadCount, latestId, newNotifications } = await notifyRepo.pollForAdmin({ lastId });
+  const { unreadCount, latestId, newNotifications } = await notifyRepo.pollForAdmin({
+    lastId,
+    ...(scope.mode === 'stores' ? { storeIds: scope.storeIds } : {}),
+  });
 
   return c.json({
     success: true,
@@ -72,6 +92,10 @@ app.post(
   requirePermission('notifications:write'),
   zValidator('json', CreateNotificationSchema),
   async (c) => {
+    const scope = getRequestDataScope(c);
+    if (!scope.isGlobalWrite) {
+      throw new ForbiddenError('仅总部管理人员可创建管理端全局通知');
+    }
     const { type, title, content, link, metadata, orderId } = c.req.valid('json');
 
     await publishSingleDomainEventAndPoll(
@@ -113,12 +137,23 @@ app.post(
 app.post('/:id/read', requirePermission('notifications:write'), async (c) => {
   const notificationId = c.req.param('id');
   const { env } = c;
+  const scope = getRequestDataScope(c);
+  if (scope.mode === 'none') {
+    throw new ForbiddenError('无权管理通知状态');
+  }
 
   const notifyRepo = new NotificationRepository(env.DB);
+  const isStoreScoped = scope.mode === 'stores';
 
-  // 特殊 ID 'all' 处理全部已读
+  // 特殊 ID 'all' 处理全部已读（门店店长仅限标记其管辖门店订单相关通知）
   if (notificationId === 'all') {
-    await notifyRepo.markAllAsReadForAdmin();
+    if (isStoreScoped) {
+      await notifyRepo.markAllAsReadForAdmin({ storeIds: scope.storeIds });
+    } else {
+      await notifyRepo.markAllAsReadForAdmin();
+    }
+  } else if (isStoreScoped) {
+    await notifyRepo.markAsReadForAdmin(notificationId, { storeIds: scope.storeIds });
   } else {
     await notifyRepo.markAsReadForAdmin(notificationId);
   }

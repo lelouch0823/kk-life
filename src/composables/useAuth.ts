@@ -410,6 +410,7 @@ export function useAuth() {
     url: string,
     options: RequestInit & { timeout?: number; skipRefresh?: boolean } = {}
   ): Promise<Response> => {
+    const startEpoch = authEpoch;
     const { skipRefresh = false, ...rawOptions } = options;
     const { signal, cleanup } = mergeAbortSignals([rawOptions.signal, abortController.signal]);
     const headers = new Headers(rawOptions.headers);
@@ -442,14 +443,16 @@ export function useAuth() {
             try {
               return await request(url, buildOpts());
             } catch (retryError: unknown) {
-              if (getErrorStatus(retryError) === 401) {
+              if (getErrorStatus(retryError) === 401 && startEpoch === authEpoch) {
                 clearSessionState();
               }
               throw retryError;
             }
           }
         }
-        clearSessionState();
+        if (startEpoch === authEpoch) {
+          clearSessionState();
+        }
       }
       throw error;
     } finally {

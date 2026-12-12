@@ -15,6 +15,9 @@ import { ProductVariantRepository } from '../repositories/ProductVariantReposito
 import { PurchaseOrderRepository } from '../repositories/PurchaseOrderRepository.js';
 import { PurchaseOrderService } from '../services/PurchaseOrderService.js';
 import { SalespersonRepository } from '../repositories/SalespersonRepository.js';
+import { MemberService } from '../services/MemberService.js';
+import { resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+import { BadRequestError, ForbiddenError } from '../lib/hono/errors.js';
 import { DomainOutboxPublisher } from '../services/DomainOutboxPublisher.js';
 import { runOutboxPoller } from '../api/cron/outbox.js';
 import { scheduleProductCacheInvalidation } from '../services/_shared/cache-invalidation.js';
@@ -247,6 +250,61 @@ export function createActionOrchestrator({
   const purchaseOrderRepo = new PurchaseOrderRepository(env.DB);
   const purchaseOrderService = new PurchaseOrderService(env.DB);
   const salespersonRepo = new SalespersonRepository(env.DB, env.PASSWORD_PEPPER || env.JWT_SECRET);
+  const dataScope = c?.get?.('dataScope') || resolveDataScope(user);
+  const scopedStoreIds = dataScope?.mode === 'stores' ? dataScope.storeIds || [] : null;
+
+  const createUnifiedSalespersonViaMemberService = async (payload = {}) => {
+    const memberService = new MemberService(env.DB, {
+      passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
+      legacyPasswordPepper: env.JWT_SECRET,
+    });
+    let targetStoreId = null;
+    const requestedStore = String(payload.store || '').trim();
+
+    if (requestedStore) {
+      const matched = await env.DB.prepare(
+        `SELECT id, name FROM stores WHERE is_active = 1 AND (id = ? OR name = ? OR code = ?) LIMIT 1`
+      )
+        .bind(requestedStore, requestedStore, requestedStore)
+        .first();
+      if (!matched) {
+        throw new BadRequestError(`未找到启用中的门店「${requestedStore}」，请先确认门店名称`);
+      }
+      targetStoreId = matched.id;
+    } else if (scopedStoreIds && scopedStoreIds.length === 1) {
+      targetStoreId = scopedStoreIds[0];
+    } else {
+      throw new BadRequestError('创建销售成员必须明确指定归属门店');
+    }
+
+    if (scopedStoreIds && !scopedStoreIds.includes(targetStoreId)) {
+      throw new ForbiddenError('门店店长只能在本管辖门店内创建销售成员');
+    }
+
+    const baseUsername =
+      String(payload.phone || '')
+        .replace(/[^a-zA-Z0-9_]/g, '')
+        .trim() ||
+      `sales_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+
+    const created = await memberService.createMember(
+      {
+        username: baseUsername.length >= 3 ? baseUsername : `sales_${baseUsername}`,
+        password: payload.password,
+        name: payload.name,
+        phone: payload.phone || null,
+        primaryStoreId: targetStoreId,
+        isActive: true,
+        mustChangePassword: true,
+        assignments: [{ role: 'sales', scopeType: 'store', scopeId: targetStoreId }],
+      },
+      { actor: user, scope: dataScope }
+    );
+    return {
+      id: created?.id,
+      name: created?.name || payload.name,
+    };
+  };
 
   return new AIActionOrchestrator({
     sessionStore: new D1ActionSessionStore(env.DB),
@@ -257,12 +315,15 @@ export function createActionOrchestrator({
         create: (payload) =>
           customerRepo.create({
             ...payload,
-            createdBy: user?.name || user?.id || 'AI',
+            createdBy: user?.id || user?.name || 'AI',
           }),
       },
       purchaseOrderRepo,
       purchaseOrderService,
       salespersonRepo,
+      memberSalespersonCreator: {
+        create: createUnifiedSalespersonViaMemberService,
+      },
       orderService: {
         create: (payload) =>
           createManagedOrder(c, payload, user, {
@@ -279,7 +340,7 @@ export function createActionOrchestrator({
     slotResolvers: {
       order: {
         salespersonId: async (rawValue, slots) =>
-          resolveSalespersonSlot(rawValue, slots, { salespersonRepo }),
+          resolveSalespersonSlot(rawValue, slots, { salespersonRepo, storeIds: scopedStoreIds }),
         productId: async (rawValue, slots) =>
           resolveOrderProductSlot(rawValue, slots, { productRepo }),
         variantId: async (rawValue, slots) =>
@@ -292,9 +353,14 @@ export function createActionOrchestrator({
     extractActionSlots,
     canAccessAction: async (subject, adapter) => {
       if (!adapter?.requiredPermission) return false;
+      const scope = resolveDataScope(subject);
+      if (scope.mode === 'none') return false;
+      const resource =
+        adapter.actionType === 'create_salesperson' ? { target_roles: ['sales'] } : {};
       return evaluateActionPermission({
         user: subject,
         permission: adapter.requiredPermission,
+        resource,
       });
     },
   });

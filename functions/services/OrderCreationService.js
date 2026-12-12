@@ -777,6 +777,7 @@ export class OrderCreationService {
       orderNo,
       salespersonId: body.salespersonId,
       customerId: body.customerId || null,
+      ...(body.storeId ? { storeId: body.storeId } : {}),
       data: {
         name: boundSnapshot.name,
         brand: boundSnapshot.brand,

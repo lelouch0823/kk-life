@@ -176,11 +176,14 @@ export async function onRequestGet(context) {
   // 同样由 JWT_SECRET 签发，不能据此关闭 widget 下发。
   // 登录页（scope=login，如 /sales 与 /login）后端登录接口始终强制校验 Turnstile，
   // 即使同浏览器已带 ADMIN_AUTH Cookie 也不可跳过，避免管理员测试销售登录时误拒。
-  // 未携带 ADMIN_AUTH Cookie 且无 Bearer 头时直接跳过鉴权，减少匿名登录页开销。
+  // 未携带管理端认证 Cookie（kk_access / ADMIN_AUTH）且无 Bearer 头时直接跳过鉴权，减少匿名登录页开销。
   const cookieHeader = request.headers.get('Cookie') || '';
   const authHeader = request.headers.get('Authorization') || '';
   const hasAdminCredential =
-    !isLoginScope && (cookieHeader.includes('ADMIN_AUTH=') || authHeader.startsWith('Bearer '));
+    !isLoginScope &&
+    (cookieHeader.includes('kk_access=') ||
+      cookieHeader.includes('ADMIN_AUTH=') ||
+      authHeader.startsWith('Bearer '));
   let isAdmin = false;
   if (hasAdminCredential) {
     try {

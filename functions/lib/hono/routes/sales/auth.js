@@ -101,6 +101,67 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
+function isUnifiedSchemaMissingError(err) {
+  const msg = String(err?.message || '');
+  return /no such (table|column)/i.test(msg);
+}
+
+function isHttpsRequest(c) {
+  return String(c.req.url || '').startsWith('https://');
+}
+
+function clearUnifiedCookies(c) {
+  const secure = isHttpsRequest(c);
+  setCookie(c, UNIFIED_ACCESS_COOKIE, '', {
+    path: '/',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+  setCookie(c, UNIFIED_REFRESH_COOKIE, '', {
+    path: '/api/v1/auth',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+  setCookie(c, ADMIN_AUTH_COOKIE, '', {
+    path: '/',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+}
+
+function setUnifiedSessionCookies(c, issuedUnified) {
+  const secure = isHttpsRequest(c);
+  // 签发统一会话时同步清理历史独立销售端与旧版管理端 Cookie，防止 15 分钟刷新切回旧账号
+  clearSalesSessionCookies(c);
+  setCookie(c, ADMIN_AUTH_COOKIE, '', {
+    path: '/',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+  setCookie(c, UNIFIED_ACCESS_COOKIE, issuedUnified.accessToken, {
+    path: '/',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: UNIFIED_ACCESS_MAX_AGE,
+  });
+  setCookie(c, UNIFIED_REFRESH_COOKIE, issuedUnified.refreshToken, {
+    path: '/api/v1/auth',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: UNIFIED_REFRESH_MAX_AGE,
+  });
+}
+
 /**
  * 销售端账号密码登录处理器（无 URL Token、双 HttpOnly Cookie、防枚举、防重名误登）
  */
@@ -119,6 +180,7 @@ const handlePasswordLogin = async (c) => {
 
   // 3. 优先尝试统一身份认证（支持 /admin/members 创建的统一销售账号、多门店与用户名登录）
   if (env?.DB && typeof env.DB.prepare === 'function') {
+    let unifiedAccountExists = false;
     try {
       const authService = new AuthSessionService(env);
       const unifiedUser = await authService.authenticateByPassword(normalizedIdentifier, password);
@@ -136,22 +198,10 @@ const handlePasswordLogin = async (c) => {
           userAgent: getUserAgent(c),
           ipAddress: getClientIp(c),
         });
-        const secure =
-          String(env.ENVIRONMENT || env.NODE_ENV || '').toLowerCase() === 'production';
-        setCookie(c, UNIFIED_ACCESS_COOKIE, issuedUnified.accessToken, {
-          path: '/',
-          httpOnly: true,
-          secure,
-          sameSite: 'Strict',
-          maxAge: UNIFIED_ACCESS_MAX_AGE,
-        });
-        setCookie(c, UNIFIED_REFRESH_COOKIE, issuedUnified.refreshToken, {
-          path: '/api/v1/auth',
-          httpOnly: true,
-          secure,
-          sameSite: 'Strict',
-          maxAge: UNIFIED_REFRESH_MAX_AGE,
-        });
+        setUnifiedSessionCookies(c, issuedUnified);
+        await runBestEffortSideEffect('sales-auth.recordUnifiedLogin', () =>
+          authService.recordLoginBestEffort(unifiedUser.id, getClientIp(c), getUserAgent(c))
+        );
         scheduleAuditEvent(c, {
           domain: 'sales-auth',
           action: 'sales.auth.login',
@@ -174,7 +224,7 @@ const handlePasswordLogin = async (c) => {
             store: unifiedUser.store || null,
             storeId: unifiedUser.primaryStoreId || null,
             phone: unifiedUser.phone || null,
-            canAccessAdmin: Boolean(unifiedUser.canAccessAdmin),
+            canAccessAdmin: Boolean(unifiedUser.capabilities?.canAccessAdmin ?? unifiedUser.canAccessAdmin),
             mustChangePassword: Boolean(unifiedUser.mustChangePassword),
             salesStores: unifiedUser.salesStores || [],
             sessionId: issuedUnified.session.id,
@@ -182,8 +232,19 @@ const handlePasswordLogin = async (c) => {
           },
         });
       }
-    } catch {
-      // 非统一表结构（旧 mock 测试库）回退至传统 SalespersonRepository 路径
+      unifiedAccountExists = await authService.hasUnifiedUserForIdentifier(normalizedIdentifier);
+    } catch (err) {
+      if (err instanceof ForbiddenError || err?.statusCode === 403) {
+        return c.json({ success: false, error: err.message || MSG.SALESPERSON.DISABLED }, 403);
+      }
+      if (!isUnifiedSchemaMissingError(err)) {
+        throw err;
+      }
+      // 仅在缺少统一用户表（旧 mock 测试库）时回退至传统 SalespersonRepository 路径
+    }
+    if (unifiedAccountExists) {
+      // 账号已归属统一 users 表但口令不匹配，严禁回退旧 salespersons 表以免命中历史残留口令哈希
+      return handleLoginFailure(c, normalizedIdentifier);
     }
   }
 
@@ -203,6 +264,17 @@ const handlePasswordLogin = async (c) => {
 
   if (!salesperson) {
     return handleLoginFailure(c, normalizedIdentifier);
+  }
+
+  // 已迁入统一 users 表的销售员严禁经旧 salespersons.password_hash 登录（防止按显示名命中历史残留旧密码）
+  if (env?.DB && typeof env.DB.prepare === 'function') {
+    const linkRow = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+      .bind(salesperson.id)
+      .first()
+      .catch(() => null);
+    if (linkRow?.user_id) {
+      return handleLoginFailure(c, normalizedIdentifier);
+    }
   }
 
   const passwordMatches = await repo.verifyAndMigratePassword(
@@ -382,7 +454,8 @@ app.post('/auth/logout', salesOriginGuardMiddleware, async (c) => {
     let revokedUnified = false;
     if (unifiedAccess && env?.JWT_SECRET) {
       try {
-        const uPayload = await verifyJWT(unifiedAccess, env);
+        // 登出吊销允许已过期的签名合法 Access JWT 提取 sid，解决 kk_refresh Path=/api/v1/auth 未携带的问题
+        const uPayload = await verifyJWT(unifiedAccess, env, { ignoreExpiration: true });
         if (uPayload?.sid && (uPayload.id || uPayload.sub)) {
           await new UserSessionRepository(env.DB).revokeById(
             uPayload.sid,
@@ -395,7 +468,7 @@ app.post('/auth/logout', salesOriginGuardMiddleware, async (c) => {
           targetLabel = targetLabel === 'salesperson' ? uPayload.name || uPayload.id : targetLabel;
         }
       } catch {
-        // Access 过期时回退使用 kk_refresh 吊销
+        // 签名非法时回退使用 kk_refresh 吊销
       }
     }
     if (!revokedUnified && unifiedRefresh) {
@@ -416,28 +489,7 @@ app.post('/auth/logout', salesOriginGuardMiddleware, async (c) => {
   }
 
   clearSalesSessionCookies(c);
-  const secure = String(env?.ENVIRONMENT || env?.NODE_ENV || '').toLowerCase() === 'production';
-  setCookie(c, UNIFIED_ACCESS_COOKIE, '', {
-    path: '/',
-    httpOnly: true,
-    secure,
-    sameSite: 'Strict',
-    maxAge: 0,
-  });
-  setCookie(c, UNIFIED_REFRESH_COOKIE, '', {
-    path: '/api/v1/auth',
-    httpOnly: true,
-    secure,
-    sameSite: 'Strict',
-    maxAge: 0,
-  });
-  setCookie(c, ADMIN_AUTH_COOKIE, '', {
-    path: '/',
-    httpOnly: true,
-    secure,
-    sameSite: 'Strict',
-    maxAge: 0,
-  });
+  clearUnifiedCookies(c);
 
   if (targetSessionId || targetSalespersonId) {
     scheduleAuditEvent(c, {
@@ -478,11 +530,84 @@ app.post(
       throw err;
     }
 
+    // 优先尝试统一身份微信登录（同步 users.wechat_openid 与统一双令牌会话）
+    if (env?.DB && typeof env.DB.prepare === 'function') {
+      try {
+        const authService = new AuthSessionService(env);
+        const unifiedUser = await authService.authenticateByWechatOpenid(openid);
+        if (unifiedUser) {
+          const canSales = await evaluateActionPermission({
+            user: unifiedUser,
+            permission: 'portal:sales',
+          });
+          if (!canSales) {
+            throw new ForbiddenError(MSG.AUTH.FORBIDDEN);
+          }
+          const issuedUnified = await authService.issueSession(unifiedUser, {
+            clientSurface: 'sales_wechat',
+            userAgent: getUserAgent(c),
+            ipAddress: getClientIp(c),
+          });
+          setUnifiedSessionCookies(c, issuedUnified);
+          await runBestEffortSideEffect('sales-auth.wechatUnifiedRecordLogin', () =>
+            authService.recordLoginBestEffort(unifiedUser.id, getClientIp(c), getUserAgent(c))
+          );
+          scheduleAuditEvent(c, {
+            domain: 'sales-auth',
+            action: 'sales.auth.wechat_login',
+            result: 'success',
+            severity: 'high',
+            targetType: 'salesperson',
+            targetId: unifiedUser.id,
+            target_label: unifiedUser.name,
+            summary: `${unifiedUser.name} logged in with WeChat (unified)`,
+            metadata: { sessionId: issuedUnified.session.id, loginType: 'wechat_unified' },
+          });
+          return c.json({
+            success: true,
+            data: {
+              token: issuedUnified.accessToken,
+              user: {
+                id: unifiedUser.id,
+                name: unifiedUser.name,
+                store: unifiedUser.store || null,
+                storeId: unifiedUser.primaryStoreId || null,
+                phone: unifiedUser.phone || null,
+                canAccessAdmin: Boolean(unifiedUser.capabilities?.canAccessAdmin ?? unifiedUser.canAccessAdmin),
+                mustChangePassword: Boolean(unifiedUser.mustChangePassword),
+                salesStores: unifiedUser.salesStores || [],
+              },
+              sessionId: issuedUnified.session.id,
+              expiresIn: issuedUnified.expiresIn,
+            },
+          });
+        }
+      } catch (err) {
+        if (err instanceof ForbiddenError || err?.statusCode === 403) {
+          throw err;
+        }
+        if (!isUnifiedSchemaMissingError(err)) {
+          throw err;
+        }
+      }
+    }
+
     const repo = createSalespersonRepository(env);
     const salesperson = await repo.findByWechatOpenid(openid);
 
     if (!salesperson) {
       return c.json({ success: true, data: { needBind: true, openid } });
+    }
+
+    // 若该销售员已迁入统一 users 表，仅允许经 users.wechat_openid 认证，阻断旧表残留 openid 越权登录
+    if (env?.DB && typeof env.DB.prepare === 'function') {
+      const linkRow = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+        .bind(salesperson.id)
+        .first()
+        .catch(() => null);
+      if (linkRow?.user_id) {
+        return c.json({ success: true, data: { needBind: true, openid } });
+      }
     }
 
     if (!salesperson.is_active) {

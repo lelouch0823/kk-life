@@ -9,6 +9,7 @@ import {
 import { OrderStatsRepository } from '../../../../repositories/OrderStatsRepository.js';
 import { OrderRepository } from '../../../../repositories/OrderRepository.js';
 import { getChinaDayStart } from '../../../../_shared/utils.js';
+import { ForbiddenError } from '../../errors.js';
 import { getRequestDataScope } from './orders/authz-helpers.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -47,6 +48,9 @@ function stripProfitFromDashboard(payload) {
  */
 app.get('/overview', withCache(20), async (c) => {
   const scope = getRequestDataScope(c);
+  if (scope.mode === 'none') {
+    throw new ForbiddenError('无权访问仪表盘统计数据');
+  }
 
   if (scope.mode === 'stores') {
     const todayStart = getChinaDayStart();

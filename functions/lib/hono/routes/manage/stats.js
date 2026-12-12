@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { requirePermission } from '../../middleware/auth.js';
 import { withCache } from '../../middleware/cache.js';
 import { getChinaDayStart } from '../../../../_shared/utils.js';
+import { ForbiddenError } from '../../errors.js';
 import { StatsRepository } from '../../../../repositories/StatsRepository.js';
 import { OrderStatsRepository } from '../../../../repositories/OrderStatsRepository.js';
 import { SystemStatsProjectionRepository } from '../../../../repositories/SystemStatsProjectionRepository.js';
@@ -50,6 +51,9 @@ function stripProfitFromStats(payload) {
  */
 app.get('/', requirePermission('stats:read'), withCache(60), async (c) => {
   const scope = getRequestDataScope(c);
+  if (scope.mode === 'none') {
+    throw new ForbiddenError('无权访问统计数据');
+  }
 
   if (scope.mode === 'stores') {
     const todayStart = getChinaDayStart();
@@ -81,6 +85,10 @@ app.get('/', requirePermission('stats:read'), withCache(60), async (c) => {
  * GET /api/manage/stats/uploads - 上传统计（按日期）
  */
 app.get('/uploads', requirePermission('stats:read'), withCache(120), async (c) => {
+  const scope = getRequestDataScope(c);
+  if (scope.mode !== 'global') {
+    throw new ForbiddenError('仅总部管理人员可查看全站上传统计');
+  }
   const { env } = c;
   const days = Math.max(1, Math.min(365, parseInt(c.req.query('days') || '30', 10) || 30));
 

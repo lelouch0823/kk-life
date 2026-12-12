@@ -232,29 +232,53 @@ export class NotificationRepository {
             hasOrderId,
         };
     }
+    _buildAdminStoreClause(storeIds = null) {
+        if (!Array.isArray(storeIds)) {
+            return { empty: false, clause: '', bindings: [] };
+        }
+        const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 80);
+        if (scoped.length === 0) {
+            return { empty: true, clause: ' AND 1=0', bindings: [] };
+        }
+        const placeholders = scoped.map(() => '?').join(', ');
+        return {
+            empty: false,
+            clause: ` AND EXISTS (SELECT 1 FROM orders o WHERE o.id = notifications.order_id AND o.archived_at IS NULL AND o.store_id IN (${placeholders}))`,
+            bindings: scoped,
+        };
+    }
+
     /**
      * 获取管理端通知列表
      * @param options 查询选项
      * @returns 通知列表和未读数量
      */
-    async listForAdmin({ unreadOnly = false, limit = 20 } = {}) {
+    async listForAdmin({ unreadOnly = false, limit = 20, storeIds = null } = {}) {
+        const storeFilter = this._buildAdminStoreClause(storeIds);
+        if (storeFilter.empty) {
+            return { list: [], unreadCount: 0 };
+        }
         const { selectColumns, hasReceiver } = await this._resolveSelectColumns();
-        let sql = `SELECT ${selectColumns} FROM notifications`;
+        const conditions = [];
         const params = [];
         if (hasReceiver) {
-            sql += ` WHERE receiver = 'admin'`;
-            if (unreadOnly) {
-                sql += ` AND is_read = 0`;
-            }
+            conditions.push(`receiver = 'admin'`);
         }
-        else if (unreadOnly) {
-            sql += ` WHERE is_read = 0`;
+        if (unreadOnly) {
+            conditions.push(`is_read = 0`);
         }
+        let sql = `SELECT ${selectColumns} FROM notifications`;
+        if (conditions.length > 0) {
+            sql += ` WHERE ${conditions.join(' AND ')}${storeFilter.clause}`;
+        } else if (storeFilter.clause) {
+            sql += ` WHERE 1=1${storeFilter.clause}`;
+        }
+        params.push(...storeFilter.bindings);
         sql += ` ORDER BY is_read ASC, created_at DESC, id DESC LIMIT ?`;
         params.push(limit);
         const [{ results }, unreadCount] = await Promise.all([
             this.db.prepare(sql).bind(...params).all(),
-            this._getAdminUnreadCount(unreadOnly),
+            this._getAdminUnreadCount(unreadOnly, storeIds),
         ]);
         return {
             list: results.map(this._mapNotification),
@@ -266,21 +290,29 @@ export class NotificationRepository {
      * @param options 轮询选项
      * @returns 轮询结果
      */
-    async pollForAdmin({ lastId = null, limit = 5 } = {}) {
+    async pollForAdmin({ lastId = null, limit = 5, storeIds = null } = {}) {
+        const storeFilter = this._buildAdminStoreClause(storeIds);
+        if (storeFilter.empty) {
+            return { unreadCount: 0, latestId: null, newNotifications: [] };
+        }
         const [{ selectColumns, hasReceiver }, unreadCount, latestId] = await Promise.all([
             this._resolveSelectColumns(),
-            this._getAdminUnreadCount(true),
-            this._getLatestNotificationId(),
+            this._getAdminUnreadCount(true, storeIds),
+            this._getLatestNotificationId(storeIds),
         ]);
         // 如果提供了 lastId 且与最新相同，说明无新通知
         if (lastId && latestId && lastId === latestId) {
             return { unreadCount, latestId, newNotifications: [] };
         }
-        const adminWhereClause = hasReceiver ? ` WHERE receiver = 'admin'` : '';
+        const baseWhere = hasReceiver
+            ? ` WHERE receiver = 'admin'${storeFilter.clause}`
+            : storeFilter.clause
+              ? ` WHERE 1=1${storeFilter.clause}`
+              : '';
         const queryLatestAdminNotifications = async () => {
             const { results } = await this.db
-                .prepare(`SELECT ${selectColumns} FROM notifications${adminWhereClause} ORDER BY created_at DESC, id DESC LIMIT ?`)
-                .bind(limit)
+                .prepare(`SELECT ${selectColumns} FROM notifications${baseWhere} ORDER BY created_at DESC, id DESC LIMIT ?`)
+                .bind(...storeFilter.bindings, limit)
                 .all();
             return (results || []).map(this._mapNotification);
         };
@@ -289,9 +321,9 @@ export class NotificationRepository {
         if (lastId) {
             try {
                 const cursorSql = hasReceiver
-                    ? `SELECT created_at, id FROM notifications WHERE id = ? AND receiver = 'admin' LIMIT 1`
-                    : `SELECT created_at, id FROM notifications WHERE id = ? LIMIT 1`;
-                const cursorRow = await this.db.prepare(cursorSql).bind(lastId).first();
+                    ? `SELECT created_at, id FROM notifications WHERE id = ? AND receiver = 'admin'${storeFilter.clause} LIMIT 1`
+                    : `SELECT created_at, id FROM notifications WHERE id = ?${storeFilter.clause} LIMIT 1`;
+                const cursorRow = await this.db.prepare(cursorSql).bind(lastId, ...storeFilter.bindings).first();
                 if (!cursorRow) {
                     newNotifications = await queryLatestAdminNotifications();
                 }
@@ -304,8 +336,8 @@ export class NotificationRepository {
                     // 复合游标 (created_at, id)，防止同毫秒多条通知漏推送
                     conditions.push(`(created_at > ? OR (created_at = ? AND id > ?))`);
                     params.push(cursorRow.created_at, cursorRow.created_at, cursorRow.id);
-                    const newSql = `SELECT ${selectColumns} FROM notifications WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`;
-                    params.push(limit);
+                    const newSql = `SELECT ${selectColumns} FROM notifications WHERE ${conditions.join(' AND ')}${storeFilter.clause} ORDER BY created_at DESC, id DESC LIMIT ?`;
+                    params.push(...storeFilter.bindings, limit);
                     const { results } = await this.db.prepare(newSql).bind(...params).all();
                     newNotifications = (results || []).map(this._mapNotification);
                 }
@@ -325,12 +357,16 @@ export class NotificationRepository {
      * 获取最新通知 ID
      * @private
      */
-    async _getLatestNotificationId() {
+    async _getLatestNotificationId(storeIds = null) {
+        const storeFilter = this._buildAdminStoreClause(storeIds);
+        if (storeFilter.empty) return null;
         let sql = `SELECT id FROM notifications`;
+        let hasWhere = false;
         try {
             const hasReceiver = await this._checkColumnExists('receiver');
             if (hasReceiver) {
                 sql += ` WHERE receiver = 'admin'`;
+                hasWhere = true;
             }
         }
         catch (error) {
@@ -339,8 +375,12 @@ export class NotificationRepository {
                 throw error;
             }
         }
+        if (storeFilter.clause) {
+            sql += hasWhere ? storeFilter.clause : ` WHERE 1=1${storeFilter.clause}`;
+        }
         sql += ` ORDER BY created_at DESC, id DESC LIMIT 1`;
-        const latestRow = await this.db.prepare(sql).first();
+        const stmt = this.db.prepare(sql);
+        const latestRow = storeFilter.bindings.length > 0 ? await stmt.bind(...storeFilter.bindings).first() : await stmt.first();
         return latestRow?.id || null;
     }
     /**
@@ -386,15 +426,19 @@ export class NotificationRepository {
      * 获取管理员未读通知数量
      * @private
      */
-    async _getAdminUnreadCount(unreadOnly) {
+    async _getAdminUnreadCount(unreadOnly, storeIds = null) {
         if (!unreadOnly)
+            return 0;
+        const storeFilter = this._buildAdminStoreClause(storeIds);
+        if (storeFilter.empty)
             return 0;
         try {
             const hasReceiver = await this._checkColumnExists('receiver');
             const sql = hasReceiver
-                ? `SELECT COUNT(*) as count FROM notifications WHERE receiver = 'admin' AND is_read = 0`
-                : `SELECT COUNT(*) as count FROM notifications WHERE is_read = 0`;
-            const result = await this.db.prepare(sql).first();
+                ? `SELECT COUNT(*) as count FROM notifications WHERE receiver = 'admin' AND is_read = 0${storeFilter.clause}`
+                : `SELECT COUNT(*) as count FROM notifications WHERE is_read = 0${storeFilter.clause}`;
+            const stmt = this.db.prepare(sql);
+            const result = storeFilter.bindings.length > 0 ? await stmt.bind(...storeFilter.bindings).first() : await stmt.first();
             return result?.count || 0;
         }
         catch (error) {
@@ -464,15 +508,23 @@ export class NotificationRepository {
      * 标记管理端单个通知为已读
      * @param id 通知 ID
      */
-    async markAsReadForAdmin(id) {
+    async markAsReadForAdmin(id, { storeIds = null } = {}) {
+        const storeFilter = this._buildAdminStoreClause(storeIds);
+        if (storeFilter.empty) return;
         try {
-            await this.db.prepare(`UPDATE notifications SET is_read = 1 WHERE id = ? AND receiver = 'admin'`).bind(id).run();
+            await this.db
+                .prepare(`UPDATE notifications SET is_read = 1 WHERE id = ? AND receiver = 'admin'${storeFilter.clause}`)
+                .bind(id, ...storeFilter.bindings)
+                .run();
         }
         catch (error) {
             if (!isMissingColumnError(error, ['receiver'])) {
                 throw error;
             }
-            await this.db.prepare(`UPDATE notifications SET is_read = 1 WHERE id = ?`).bind(id).run();
+            await this.db
+                .prepare(`UPDATE notifications SET is_read = 1 WHERE id = ?${storeFilter.clause}`)
+                .bind(id, ...storeFilter.bindings)
+                .run();
         }
     }
     /**
@@ -493,15 +545,27 @@ export class NotificationRepository {
     /**
      * 标记管理端所有通知为已读
      */
-    async markAllAsReadForAdmin() {
+    async markAllAsReadForAdmin({ storeIds = null } = {}) {
+        const storeFilter = this._buildAdminStoreClause(storeIds);
+        if (storeFilter.empty) return;
         try {
-            await this.db.prepare(`UPDATE notifications SET is_read = 1 WHERE receiver = 'admin' AND is_read = 0`).run();
+            const stmt = this.db.prepare(`UPDATE notifications SET is_read = 1 WHERE receiver = 'admin' AND is_read = 0${storeFilter.clause}`);
+            if (storeFilter.bindings.length > 0) {
+                await stmt.bind(...storeFilter.bindings).run();
+            } else {
+                await stmt.run();
+            }
         }
         catch (error) {
             if (!isMissingColumnError(error, ['receiver'])) {
                 throw error;
             }
-            await this.db.prepare(`UPDATE notifications SET is_read = 1 WHERE is_read = 0`).run();
+            const stmt = this.db.prepare(`UPDATE notifications SET is_read = 1 WHERE is_read = 0${storeFilter.clause}`);
+            if (storeFilter.bindings.length > 0) {
+                await stmt.bind(...storeFilter.bindings).run();
+            } else {
+                await stmt.run();
+            }
         }
     }
     /**

@@ -22,8 +22,8 @@ export default {
   login: {
     eyebrow: 'PRIVATE CLIENTELING · SALES ATELIER',
     subtitle: 'Sign in with your advisor account and password',
-    usernameLabel: 'Phone or Advisor Name',
-    usernamePlaceholder: 'Enter registered phone or advisor name',
+    usernameLabel: 'Username, Phone or Advisor Name',
+    usernamePlaceholder: 'Enter username, phone or advisor name',
     securityNote: 'Dual-token encrypted session · Live device protection',
     sessionExpired: 'Your session expired or was revoked. Please sign in again.',
   },

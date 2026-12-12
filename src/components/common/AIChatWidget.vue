@@ -237,6 +237,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAuth } from '@/composables/useAuth';
 import { useAI } from '@/composables/useAI';
 import { useAIChatSession } from '@/composables/useAIChatSession';
 import { useAIStream } from '@/composables/useAIStream';
@@ -250,7 +251,13 @@ import AIChatActionPanel from '@/components/common/ai/AIChatActionPanel.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 
 const { isOpen, close, context, setContext } = useAI();
+const { currentUser } = useAuth();
 const { t } = useI18n();
+const canGenerateReport = computed(() => {
+  const cap = currentUser.value?.capabilities;
+  if (!cap) return true;
+  return Boolean((cap.isGlobalAdmin || cap.isGlobalManager) && cap.canViewCost);
+});
 const { addToast } = useToast();
 const { requestAuth } = useRequestAdapters();
 const route = useRoute();
@@ -497,6 +504,7 @@ const shouldAutoFollow = ref(true);
 
 // 判断特定消息是否应显示报告按钮
 const shouldShowReportButtonForMessage = (msg, index) => {
+  if (!canGenerateReport.value) return false;
   // 正在流式传输时不显示
   if (isAIStreaming.value || isStreamingLoading.value) return false;
   // 必须是 assistant 消息
@@ -647,6 +655,7 @@ const sendMessage = async () => {
  * 生成并打开完整 HTML 报告
  */
 const generateReport = async () => {
+  if (!canGenerateReport.value) return;
   isGeneratingReport.value = true;
 
   try {

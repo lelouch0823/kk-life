@@ -5,6 +5,14 @@
 import { DateUtils } from '../api/utils/date.js';
 import { buildVariantDisplayName } from '../lib/utils/variant-meta.js';
 import { evaluateActionPermission } from '../lib/authz/index.js';
+import { resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+
+const GLOBAL_ONLY_AI_TOOLS = new Set([
+  'getCustomerStats',
+  'getSpaceStats',
+  'getSalespersonStats',
+  'getFileStats',
+]);
 
 const AI_TOOL_PERMISSIONS = Object.freeze({
   getOrderStats: 'stats:read',
@@ -79,7 +87,17 @@ export function getAIToolRequiredPermission(name) {
 export async function canUseAITool(name, user) {
   const permission = getAIToolRequiredPermission(name);
   if (!permission) return false;
-  return evaluateActionPermission({ user, permission });
+  const allowed = await evaluateActionPermission({ user, permission });
+  if (!allowed) return false;
+  if (
+    user &&
+    (user.role || user.type || (Array.isArray(user.assignments) && user.assignments.length > 0))
+  ) {
+    const scope = resolveDataScope(user);
+    if (scope.mode === 'none') return false;
+    if (scope.mode === 'stores' && GLOBAL_ONLY_AI_TOOLS.has(name)) return false;
+  }
+  return true;
 }
 
 export async function filterAIToolsForUser(tools = [], user = null) {
@@ -108,6 +126,16 @@ export async function executeAITool(name, args, repos) {
     }
   }
 
+  const dataScope =
+    repos?.dataScope ||
+    (repos?.enforcePermissions && repos?.authzUser ? resolveDataScope(repos.authzUser) : null);
+  if (dataScope?.mode === 'none') {
+    return { error: true, message: 'AI tool scope denied' };
+  }
+  const scopedStoreIds = dataScope?.mode === 'stores' ? dataScope.storeIds || [] : null;
+  const actorCreators =
+    scopedStoreIds && repos?.authzUser?.id ? [String(repos.authzUser.id).trim()].filter(Boolean) : [];
+
   const {
     orderStatsRepo,
     systemStatsRepo,
@@ -128,10 +156,29 @@ export async function executeAITool(name, args, repos) {
         const todayStart = DateUtils.getChinaDayStart();
         const weekStart = todayStart - 6 * 24 * 60 * 60 * 1000;
         const monthStart = todayStart - 29 * 24 * 60 * 60 * 1000;
-        return await orderStatsRepo.getAdminStats(todayStart, weekStart, monthStart);
+        return scopedStoreIds
+          ? await orderStatsRepo.getAdminStats(todayStart, weekStart, monthStart, {
+              storeIds: scopedStoreIds,
+            })
+          : await orderStatsRepo.getAdminStats(todayStart, weekStart, monthStart);
       }
       case 'getRecentPendingOrders': {
         const limit = parseLimit(args.limit, 5, 20);
+        if (scopedStoreIds) {
+          const res = await orderRepo.listForAdmin({
+            status: 'pending',
+            storeIds: scopedStoreIds,
+            limit,
+            page: 1,
+          });
+          return withPagingMeta({
+            items: res.items || [],
+            total: res.total || 0,
+            limit,
+            page: 1,
+            scope: { status: 'pending', storeIds: scopedStoreIds },
+          });
+        }
         const [items, totalPending] = await Promise.all([
           orderStatsRepo.getRecentPending(limit),
           orderStatsRepo.countByStatus('pending'),
@@ -147,27 +194,39 @@ export async function executeAITool(name, args, repos) {
 
       // --- 客户统计 ---
       case 'getCustomerStats':
+        if (scopedStoreIds) {
+          return { error: true, message: '仅总部管理人员可查询全站客户统计' };
+        }
         return await systemStatsRepo.getCustomerStats();
 
       // --- 共享空间 ---
       case 'getSpaceStats':
+        if (scopedStoreIds) {
+          return { error: true, message: '仅总部管理人员可查询全站空间统计' };
+        }
         return await systemStatsRepo.getSpaceStats();
 
       // --- 销售人员 ---
       case 'getSalespersonStats':
+        if (scopedStoreIds) {
+          return { error: true, message: '仅总部管理人员可查询全员销售统计' };
+        }
         return await systemStatsRepo.getSalespersonStats();
 
       // --- 文件存储 ---
       case 'getFileStats':
+        if (scopedStoreIds) {
+          return { error: true, message: '仅总部管理人员可查询全站存储统计' };
+        }
         return await systemStatsRepo.getFileStats();
 
       // --- 具体业务数据搜索 ---
       case 'searchOrders': {
         const limit = parseLimit(args.limit, 10, 20);
-        // 注意：由于 AI 没有登录上下文，我们在管理端搜索，无需 salespersonId
         const res = await orderRepo.listForAdmin({
           search: args.search,
           status: args.status,
+          ...(scopedStoreIds ? { storeIds: scopedStoreIds } : {}),
           limit: limit,
           page: 1,
         });
@@ -179,6 +238,7 @@ export async function executeAITool(name, args, repos) {
           scope: {
             status: args.status || null,
             search: args.search || '',
+            ...(scopedStoreIds ? { storeIds: scopedStoreIds } : {}),
           },
         });
       }
@@ -237,6 +297,9 @@ export async function executeAITool(name, args, repos) {
         const limit = parseLimit(args.limit, 10, 20);
         const res = await customerRepo.list({
           search: args.search,
+          ...(scopedStoreIds
+            ? { storeIds: scopedStoreIds, createdByIdentifiers: actorCreators }
+            : {}),
           limit: limit,
           page: 1,
         });
@@ -247,6 +310,7 @@ export async function executeAITool(name, args, repos) {
           page: 1,
           scope: {
             search: args.search || '',
+            ...(scopedStoreIds ? { storeIds: scopedStoreIds } : {}),
           },
         });
       }
@@ -256,6 +320,12 @@ export async function executeAITool(name, args, repos) {
         if (!args.id) return { error: true, message: 'Missing order ID' };
         const dt = await orderRepo.findById(args.id);
         if (!dt) return { error: true, message: 'Order not found' };
+        if (scopedStoreIds) {
+          const orderStoreId = dt.storeId || dt.store_id || null;
+          if (!orderStoreId || !scopedStoreIds.includes(orderStoreId)) {
+            return { error: true, message: '无权查看其他门店的订单详情' };
+          }
+        }
         const timeline = await orderTimelineRepo.getTimeline(args.id);
         return { detail: dt, timeline: timeline.slice(0, 10) }; // 只返回最近10条日志防 token 超限
       }
@@ -305,13 +375,29 @@ export async function executeAITool(name, args, repos) {
       case 'getCustomerDetail': {
         if (!args.id) return { error: true, message: 'Missing customer ID' };
         const dt = await customerRepo.findById(args.id);
-        return dt || { error: true, message: 'Customer not found' };
+        if (!dt) return { error: true, message: 'Customer not found' };
+        if (scopedStoreIds) {
+          const createdMatch = actorCreators.includes(String(dt.created_by || '').trim());
+          if (!createdMatch) {
+            const scopedOrders = await orderRepo.listForAdmin({
+              customerId: args.id,
+              storeIds: scopedStoreIds,
+              limit: 1,
+              page: 1,
+            });
+            if (!Array.isArray(scopedOrders?.items) || scopedOrders.items.length === 0) {
+              return { error: true, message: '无权查看其他门店的客户详情' };
+            }
+          }
+        }
+        return dt;
       }
       case 'getCustomerOrders': {
         if (!args.customerId) return { error: true, message: 'Missing customer ID' };
         const limit = parseLimit(args.limit, 10, 20);
         const res = await orderRepo.listForAdmin({
           customerId: args.customerId,
+          ...(scopedStoreIds ? { storeIds: scopedStoreIds } : {}),
           limit,
           page: 1,
         });
@@ -322,6 +408,7 @@ export async function executeAITool(name, args, repos) {
           page: 1,
           scope: {
             customerId: args.customerId,
+            ...(scopedStoreIds ? { storeIds: scopedStoreIds } : {}),
           },
         });
       }

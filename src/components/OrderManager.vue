@@ -73,7 +73,7 @@
                 :procurement-status="resolveOrderProgressStatus(order)"
                 :delivery-status="resolveOrderDeliveryStatus(order)"
                 :loading="statusChanging[order.id]"
-                :permissions="currentUser?.permissions || []"
+                :permissions="effectivePermissions"
                 :can-deliver="order.canDeliver"
                 mode="manage"
                 :on-status-change="(e) => handleStatusChange(order, e)"
@@ -126,7 +126,7 @@
                 :procurement-status="resolveOrderProgressStatus(order)"
                 :delivery-status="resolveOrderDeliveryStatus(order)"
                 :loading="statusChanging[order.id]"
-                :permissions="currentUser?.permissions || []"
+                :permissions="effectivePermissions"
                 :can-deliver="order.canDeliver"
                 mode="manage"
                 :on-status-change="(e) => handleStatusChange(order, e)"
@@ -204,6 +204,7 @@
       :salespersons="salespersons"
       @close="closeEditModal"
       @submit="onEditSubmit"
+      @delete-order="handleDeleteFromEdit"
     />
     <!-- Confirm Dialog -->
     <ConfirmDialog
@@ -284,6 +285,7 @@ import {
   onMounted,
   onUnmounted,
   onActivated,
+  computed,
   watch,
   reactive,
   ref,
@@ -320,6 +322,7 @@ const DestructiveConfirmModal = defineAsyncComponent(
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import { useAuth } from '@/composables/useAuth';
+import { useAccessControl } from '@/composables/useAccessControl';
 import { useToast } from '@/composables/useToast';
 import { API } from '@/utils/constants';
 import { resolveOrderDeliveryStatus, resolveOrderProgressStatus } from '@/utils/order-display';
@@ -353,6 +356,20 @@ const {
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetchJson, currentUser } = useAuth();
+const { permissions: accessPermissions } = useAccessControl();
+const effectivePermissions = computed(() => {
+  const merged = new Set([
+    ...(Array.isArray(accessPermissions.value) ? accessPermissions.value : []),
+    ...(Array.isArray(currentUser.value?.permissions) ? currentUser.value.permissions : []),
+  ]);
+  return [...merged];
+});
+const handleDeleteFromEdit = () => {
+  if (!editingOrder.value) return;
+  viewingOrder.value = editingOrder.value;
+  showEditModal.value = false;
+  showDeleteModal.value = true;
+};
 const route = useRoute();
 const router = useRouter();
 const { setContext } = useAI();

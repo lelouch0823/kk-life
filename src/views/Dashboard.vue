@@ -39,7 +39,7 @@
         <StatGroup v-else-if="dashboardLoading && !orderStats.todayCount" :columns="4">
           <Skeleton v-for="i in 4" :key="'sk-summary-' + i" template="stat-card" />
         </StatGroup>
-        <StatGroup v-else :columns="4">
+        <StatGroup v-else :columns="summaryCardColumns">
           <AppStatCard
             v-for="card in summaryCards"
             :key="card.key"
@@ -65,7 +65,7 @@
           v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN && !showRequestErrorState"
           class="grid h-full grid-cols-1 gap-6 pb-8 lg:grid-cols-12"
         >
-          <div class="lg:col-span-5">
+          <div :class="isStoreScoped ? 'lg:col-span-12' : 'lg:col-span-5'">
             <SurfaceSection
               class="flex h-full min-h-[300px] flex-col sm:min-h-[400px]"
               body-class="flex flex-1 flex-col p-0"
@@ -110,7 +110,9 @@
                         {{ formatRelativeTime(order.createdAt, t) }}
                       </StatusBadge>
                     </div>
-                    <div class="mb-2 text-xs text-(--text-secondary)">{{ order.name }}</div>
+                    <div class="mb-2 text-xs text-(--text-secondary)">
+                      {{ order.name || order.productName }}
+                    </div>
                     <div class="flex items-center gap-2">
                       <span class="text-xs font-bold tracking-wider text-(--text-muted) uppercase">
                         {{ t('dashboard.awaitingAction') }}
@@ -144,7 +146,7 @@
             </SurfaceSection>
           </div>
 
-          <div class="flex flex-col gap-6 lg:col-span-7">
+          <div v-if="!isStoreScoped" class="flex flex-col gap-6 lg:col-span-7">
             <SurfaceSection
               class="flex min-h-[300px] flex-col"
               body-class="flex flex-1 flex-col p-0"
@@ -514,64 +516,76 @@ const formatProfitValue = (num) => {
   return formatCurrencyCompact(num);
 };
 
-const summaryCards = computed(() => [
-  {
-    key: 'today',
-    label: t('dashboard.todayOrders'),
-    value: orderStats.value.todayCount,
-    variant: 'info',
-    icon: 'clock',
-    footer: t('dashboard.liveStatus'),
-    meta: '',
-    metaClass: '',
-  },
-  {
-    key: 'pending',
-    label: t('dashboard.pendingOrders'),
-    value: orderStats.value.pendingCount,
-    variant: 'danger',
-    icon: 'exclamation-circle',
-    footer: t('dashboard.actionNeeded'),
-    meta: '',
-    metaClass: '',
-  },
-  {
-    key: 'week',
-    label: t('dashboard.weekOrders'),
-    value: orderStats.value.weekCount || 0,
-    variant: 'success',
-    icon: 'chart-bar',
-    footer: weekTrend.value === 0 ? t('dashboard.trendSame') : '',
-    meta:
-      weekTrend.value === 0
-        ? ''
-        : `${weekTrend.value > 0 ? '↑' : '↓'} ${Math.abs(weekTrend.value)}%`,
-    metaClass: weekTrend.value > 0 ? 'text-success' : 'text-danger',
-  },
-  {
-    key: 'shares',
-    label: t('dashboard.activeShares'),
-    value: orderStats.value.activeSharesCount || 0,
-    variant: 'primary',
-    icon: 'share',
-    footer: t('dashboard.acrossProjects'),
-    meta: '',
-    metaClass: '',
-  },
-  {
-    key: 'profit',
-    label: t('dashboard.totalProfit'),
-    value:
-      orderStats.value.profit?.totalProfit != null
-        ? formatProfitValue(orderStats.value.profit.totalProfit)
-        : '-',
-    variant: (orderStats.value.profit?.totalProfit ?? 0) >= 0 ? 'success' : 'danger',
-    icon: 'banknotes',
-    footer: t('dashboard.profitMargin'),
-    meta: orderStats.value.profit?.margin != null ? `${orderStats.value.profit.margin}%` : '',
-    metaClass: (orderStats.value.profit?.margin ?? 0) >= 0 ? 'text-success' : 'text-danger',
-  },
-]);
+const isStoreScoped = computed(() => Array.isArray(orderStats.value?.scopedStores));
+
+const summaryCards = computed(() => {
+  const cards = [
+    {
+      key: 'today',
+      label: t('dashboard.todayOrders'),
+      value: orderStats.value.todayCount ?? 0,
+      variant: 'info',
+      icon: 'clock',
+      footer: t('dashboard.liveStatus'),
+      meta: '',
+      metaClass: '',
+    },
+    {
+      key: 'pending',
+      label: t('dashboard.pendingOrders'),
+      value: orderStats.value.pendingCount ?? 0,
+      variant: 'danger',
+      icon: 'exclamation-circle',
+      footer: t('dashboard.actionNeeded'),
+      meta: '',
+      metaClass: '',
+    },
+    {
+      key: 'week',
+      label: t('dashboard.weekOrders'),
+      value: orderStats.value.weekCount || 0,
+      variant: 'success',
+      icon: 'chart-bar',
+      footer: isStoreScoped.value
+        ? t('dashboard.liveStatus')
+        : weekTrend.value === 0
+          ? t('dashboard.trendSame')
+          : '',
+      meta:
+        isStoreScoped.value || weekTrend.value === 0
+          ? ''
+          : `${weekTrend.value > 0 ? '↑' : '↓'} ${Math.abs(weekTrend.value)}%`,
+      metaClass: weekTrend.value > 0 ? 'text-success' : 'text-danger',
+    },
+  ];
+  if (!isStoreScoped.value) {
+    cards.push({
+      key: 'shares',
+      label: t('dashboard.activeShares'),
+      value: orderStats.value.activeSharesCount || 0,
+      variant: 'primary',
+      icon: 'share',
+      footer: t('dashboard.acrossProjects'),
+      meta: '',
+      metaClass: '',
+    });
+  }
+  if (orderStats.value.profit && orderStats.value.profit.totalProfit != null) {
+    cards.push({
+      key: 'profit',
+      label: t('dashboard.totalProfit'),
+      value: formatProfitValue(orderStats.value.profit.totalProfit),
+      variant: (orderStats.value.profit?.totalProfit ?? 0) >= 0 ? 'success' : 'danger',
+      icon: 'banknotes',
+      footer: t('dashboard.profitMargin'),
+      meta: orderStats.value.profit?.margin != null ? `${orderStats.value.profit.margin}%` : '',
+      metaClass: (orderStats.value.profit?.margin ?? 0) >= 0 ? 'text-success' : 'text-danger',
+    });
+  }
+  return cards;
+});
+
+const summaryCardColumns = computed(() => Math.min(4, Math.max(3, summaryCards.value.length)));
 
 const showShareManager = ref(false);
 const showEditShare = ref(false);
@@ -596,18 +610,55 @@ const _fetchDashboardData = async () => {
     dashboardError.value = '';
     const res = await authFetchJson(API.MANAGE_DASHBOARD_OVERVIEW);
     if (res.success && res.data) {
-      orderStats.value = res.data;
+      if (Array.isArray(res.data.scopedStores)) {
+        const scopedStats = res.data.stats || {};
+        const distMap = scopedStats.statusDistribution || {};
+        const recentPending = (res.data.recentPendingOrders || []).map((order) => ({
+          ...order,
+          name: order.name || order.productName || '',
+        }));
+        orderStats.value = {
+          todayCount: Number(scopedStats.today || 0),
+          pendingCount: Number(distMap.pending || 0),
+          weekCount: Number(scopedStats.week || 0),
+          lastWeekCount: 0,
+          activeSharesCount: 0,
+          profit: null,
+          scopedStores: res.data.scopedStores,
+          recentPendingOrders: recentPending,
+        };
+        recentFiles.value = [];
+        recentShares.value = [];
+        const chartsPayload = {
+          salesTrend: (scopedStats.recentTrend || []).map((row) => ({
+            date: row.date,
+            orderCount: Number(row.count || 0),
+          })),
+          statusDistribution: Object.entries(distMap)
+            .map(([status, count]) => ({ status, count: Number(count || 0) }))
+            .filter((item) => item.count > 0),
+        };
+        await updateCharts(chartsPayload);
+      } else {
+        orderStats.value = {
+          ...res.data,
+          recentPendingOrders: (res.data.recentPendingOrders || []).map((order) => ({
+            ...order,
+            name: order.name || order.productName || '',
+          })),
+        };
 
-      // Update Lists
-      if (res.data.recentFiles) {
-        recentFiles.value = res.data.recentFiles;
-      }
-      if (res.data.recentShares) {
-        recentShares.value = res.data.recentShares;
-      }
+        // Update Lists
+        if (res.data.recentFiles) {
+          recentFiles.value = res.data.recentFiles;
+        }
+        if (res.data.recentShares) {
+          recentShares.value = res.data.recentShares;
+        }
 
-      if (res.data.charts) {
-        await updateCharts(res.data.charts);
+        if (res.data.charts) {
+          await updateCharts(res.data.charts);
+        }
       }
 
       lastUpdatedTime.value = new Date().toLocaleTimeString();

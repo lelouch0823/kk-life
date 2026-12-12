@@ -552,6 +552,7 @@ const { success: showSuccessToast, warning: showWarningToast } = useToast();
 const salesContext = inject('salesContext', {});
 
 const salesperson = computed(() => salesContext?.salesperson?.value || null);
+const activeSalesStore = computed(() => salesContext?.activeSalesStore?.value || null);
 const notificationUnreadCount = computed(() => salesContext?.notificationUnreadCount?.value || 0);
 const toggleNotifications = (event) => salesContext?.toggleNotifications?.(event);
 const {
@@ -625,7 +626,7 @@ const advisorDisplayName = computed(
 );
 
 const headerStoreLabel = computed(() => {
-  const store = String(salesperson.value?.store || '').trim();
+  const store = String(activeSalesStore.value?.name || salesperson.value?.store || '').trim();
   const name = String(salesperson.value?.name || '').trim();
   if (!store || store === name) return '';
   return store;

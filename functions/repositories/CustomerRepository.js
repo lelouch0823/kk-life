@@ -144,20 +144,46 @@ export class CustomerRepository {
      * @param params 分页和搜索参数
      * @returns 分页结果
      */
-    async list({ page = 1, limit = 20, search = '', storeIds = null }) {
-        if (Array.isArray(storeIds) && storeIds.length === 0) {
+    _buildStoreScopeFilter(storeIds = null, createdByIdentifiers = [], alias = 'customers') {
+        if (!Array.isArray(storeIds)) {
+            return { empty: false, clause: '', bindings: [] };
+        }
+        const scopedStores = [...new Set(storeIds.filter(Boolean))].slice(0, 70);
+        const creators = [...new Set((createdByIdentifiers || []).map((v) => String(v || '').trim()).filter(Boolean))].slice(0, 5);
+        if (scopedStores.length === 0 && creators.length === 0) {
+            return { empty: true, clause: ' AND 1=0', bindings: [] };
+        }
+        const conditions = [];
+        const bindings = [];
+        if (creators.length > 0) {
+            conditions.push(`${alias}.created_by IN (${creators.map(() => '?').join(', ')})`);
+            bindings.push(...creators);
+        }
+        if (scopedStores.length > 0) {
+            conditions.push(
+                `EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = ${alias}.id AND o.archived_at IS NULL AND o.store_id IN (${scopedStores.map(() => '?').join(', ')}))`
+            );
+            bindings.push(...scopedStores);
+        }
+        return {
+            empty: false,
+            clause: ` AND (${conditions.join(' OR ')})`,
+            bindings,
+        };
+    }
+
+    async list({ page = 1, limit = 20, search = '', storeIds = null, createdByIdentifiers = [] }) {
+        if (Array.isArray(storeIds) && storeIds.length === 0 && (!createdByIdentifiers || createdByIdentifiers.length === 0)) {
             return { results: [], total: 0, pages: 0 };
         }
         const { limit: safeLimit, offset } = parseRepoPagination({ page, limit }, { defaultPage: 1, defaultLimit: 20, maxLimit: 100 });
         const trimmedSearch = typeof search === 'string' ? search.trim() : '';
-        const scopedStores = Array.isArray(storeIds)
-            ? [...new Set(storeIds.filter(Boolean))].slice(0, 80)
-            : null;
-        const storeFilterClause =
-            scopedStores && scopedStores.length > 0
-                ? ` AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = customers.id AND o.archived_at IS NULL AND o.store_id IN (${scopedStores.map(() => '?').join(', ')}))`
-                : '';
-        const storeBindings = scopedStores && scopedStores.length > 0 ? scopedStores : [];
+        const scopeFilter = this._buildStoreScopeFilter(storeIds, createdByIdentifiers, 'customers');
+        if (scopeFilter.empty) {
+            return { results: [], total: 0, pages: 0 };
+        }
+        const storeFilterClause = scopeFilter.clause;
+        const storeBindings = scopeFilter.bindings;
 
         const executeQuery = async (whereClause, bindings) => {
             const fullWhere = `${whereClause}${storeFilterClause}`;
@@ -242,13 +268,19 @@ export class CustomerRepository {
      * @param limit 最大返回条数
      * @returns 客户建议列表
      */
-    async suggest(query, limit = 10) {
+    async suggest(query, limit = 10, { storeIds = null, createdByIdentifiers = [] } = {}) {
         if (!query || !query.trim())
             return [];
+        const scopeFilter = this._buildStoreScopeFilter(storeIds, createdByIdentifiers, 'customers');
+        if (scopeFilter.empty)
+            return [];
         const term = buildContainsPattern(query.trim());
-        const { results } = await this.db.prepare(`SELECT id, name, phone, company FROM customers
-       WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE} OR company LIKE ? ${LIKE_ESCAPE_CLAUSE}
-       ORDER BY name ASC LIMIT ?`).bind(term, term, term, limit).all();
+        const { results } = await this.db
+            .prepare(`SELECT id, name, phone, company FROM customers
+       WHERE (name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE} OR company LIKE ? ${LIKE_ESCAPE_CLAUSE})${scopeFilter.clause}
+       ORDER BY name ASC LIMIT ?`)
+            .bind(term, term, term, ...scopeFilter.bindings, limit)
+            .all();
         return results;
     }
     /**
@@ -624,9 +656,24 @@ export class CustomerRepository {
      * 获取所有客户使用过的标签列表（去重）
      * @returns 标签列表（含使用次数）
      */
-    async getAllTags() {
+    async getAllTags({ storeIds = null, createdByIdentifiers = [] } = {}) {
+        if (!Array.isArray(storeIds)) {
+            const { results } = await this.db
+                .prepare('SELECT DISTINCT tag_name, COUNT(*) as usage_count FROM customer_tags GROUP BY tag_name ORDER BY usage_count DESC')
+                .all();
+            return results.map((r) => ({ name: r.tag_name, usageCount: r.usage_count }));
+        }
+        const scopeFilter = this._buildStoreScopeFilter(storeIds, createdByIdentifiers, 'c');
+        if (scopeFilter.empty)
+            return [];
         const { results } = await this.db
-            .prepare('SELECT DISTINCT tag_name, COUNT(*) as usage_count FROM customer_tags GROUP BY tag_name ORDER BY usage_count DESC')
+            .prepare(`SELECT ct.tag_name, COUNT(*) as usage_count
+             FROM customer_tags ct
+             JOIN customers c ON c.id = ct.customer_id
+             WHERE 1=1${scopeFilter.clause}
+             GROUP BY ct.tag_name
+             ORDER BY usage_count DESC`)
+            .bind(...scopeFilter.bindings)
             .all();
         return results.map((r) => ({ name: r.tag_name, usageCount: r.usage_count }));
     }

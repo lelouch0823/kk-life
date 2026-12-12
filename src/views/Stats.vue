@@ -47,6 +47,62 @@
           <AppButton variant="primary" class="mt-2" :text="t('stats.retry')" @click="loadStats" />
         </div>
 
+        <div v-else-if="stats && isStoreScoped" class="grid gap-6">
+          <StatGroup :columns="4">
+            <MetricTile
+              :label="t('dashboard.todayOrders')"
+              :value="formatNumber(stats.orders?.today)"
+              icon="clock"
+              tone="info"
+              flat
+            />
+            <MetricTile
+              :label="t('dashboard.weekOrders')"
+              :value="formatNumber(stats.orders?.week)"
+              icon="chart-bar"
+              tone="success"
+              flat
+            />
+            <MetricTile
+              :label="t('order.dashboard.monthOrders', '本月订单')"
+              :value="formatNumber(stats.orders?.month)"
+              icon="clipboard-document-list"
+              tone="primary"
+              flat
+            />
+            <MetricTile
+              :label="t('dashboard.pendingOrders')"
+              :value="formatNumber(stats.orders?.statusDistribution?.pending)"
+              icon="exclamation-circle"
+              tone="warning"
+              flat
+            />
+          </StatGroup>
+
+          <SurfaceSection
+            :title="t('dashboard.orderStatusDistribution', '订单状态分布')"
+            body-class="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6"
+          >
+            <MetricTile
+              v-for="item in scopedStatusCards"
+              :key="item.status"
+              :label="item.label"
+              :value="formatNumber(item.count)"
+              :icon="item.icon"
+              :tone="item.tone"
+              flat
+            />
+          </SurfaceSection>
+
+          <SurfaceSection :title="t('order.dashboard.orderTrend', '订单趋势')">
+            <div class="h-72">
+              <canvas :ref="setSalesTrendChartRef" />
+            </div>
+          </SurfaceSection>
+
+          <SalesRanking />
+        </div>
+
         <div v-else-if="stats" class="grid gap-6">
           <StatsMetricSections
             :stats="stats"
@@ -185,11 +241,13 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import MetricTile from '@/design-system/composed/MetricTile.vue';
+import StatGroup from '@/design-system/composed/StatGroup.vue';
 import SurfaceSection from '@/design-system/composed/SurfaceSection.vue';
 import DashboardShell from '@/design-system/patterns/DashboardShell.vue';
 import StatsMetricSections from '@/views/stats/StatsMetricSections.vue';
 import StatsTrafficSection from '@/views/stats/StatsTrafficSection.vue';
 import StatsSalesSection from '@/views/stats/StatsSalesSection.vue';
+import SalesRanking from '@/views/stats/SalesRanking.vue';
 import { ErrorCode, isAuthError } from '@/utils/error-codes';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { formatFileTypeLabel } from '@/utils/display-labels';
@@ -276,6 +334,26 @@ const createCharts = () => {
   }
 };
 
+const isStoreScoped = computed(() => Array.isArray(stats.value?.scopedStores));
+
+const scopedStatusCards = computed(() => {
+  const dist = stats.value?.orders?.statusDistribution || {};
+  return [
+    { status: 'pending', label: t('order.statuses.pending', '待处理'), count: dist.pending || 0, icon: 'clock', tone: 'warning' },
+    { status: 'confirmed', label: t('order.statuses.confirmed', '已确认'), count: dist.confirmed || 0, icon: 'check-circle', tone: 'info' },
+    { status: 'production', label: t('order.statuses.production', '生产中'), count: dist.production || 0, icon: 'cog-8-tooth', tone: 'primary' },
+    { status: 'shipping', label: t('order.statuses.shipping', '配送中'), count: dist.shipping || 0, icon: 'truck', tone: 'info' },
+    { status: 'arrived', label: t('order.statuses.arrived', '已到货'), count: dist.arrived || 0, icon: 'inbox', tone: 'primary' },
+    {
+      status: 'fulfilled',
+      label: t('order.statuses.fulfilled', '已完成'),
+      count: Number(dist.fulfilled || 0) + Number(dist.delivered || 0),
+      icon: 'check-circle',
+      tone: 'success',
+    },
+  ];
+});
+
 const loadStats = async () => {
   loading.value = true;
   error.value = '';
@@ -286,7 +364,20 @@ const loadStats = async () => {
     if (!response.ok) throw new Error(t('common.error.requestFailed', '请求失败'));
 
     const json = await response.json();
-    stats.value = json.data || json;
+    const raw = json.data || json;
+    if (Array.isArray(raw?.scopedStores)) {
+      stats.value = {
+        ...raw,
+        charts: {
+          salesTrend: (raw.orders?.recentTrend || []).map((row) => ({
+            date: row.date,
+            orderCount: Number(row.count || 0),
+          })),
+        },
+      };
+    } else {
+      stats.value = raw;
+    }
 
     await nextTick();
     try {

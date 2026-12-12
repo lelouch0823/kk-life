@@ -72,7 +72,8 @@ async function getActorDigest(c) {
       : Array.isArray(dataScope?.salesStoreIds) && dataScope.salesStoreIds.length > 0
         ? `:sales:${[...dataScope.salesStoreIds].sort().join(',')}`
         : '';
-  const hex = await sha256Hex(`${identity}${scopePart}${salesStoresPart}`);
+  const costPart = dataScope?.canViewCost ? ':cost' : '';
+  const hex = await sha256Hex(`${identity}${scopePart}${costPart}${salesStoresPart}`);
   return hex.substring(0, 16);
 }
 

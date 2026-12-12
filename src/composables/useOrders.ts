@@ -5,6 +5,7 @@
 import { ref } from 'vue';
 import { useResource, type ApiResponse } from './useResource';
 import { useAuth } from './useAuth';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 import { useToast } from './useToast';
 import { useI18n } from './useI18n';
 import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
@@ -148,6 +149,18 @@ const deliveryStatuses = ref<string[]>([]);
 let manageListRequestId = 0;
 let salesListRequestId = 0;
 
+registerSessionCleanup(() => {
+  manageListRequestId += 1;
+  salesListRequestId += 1;
+  sharedResource.items.value = [];
+  sharedSalesResource.items.value = [];
+  salespersons.value = [];
+  statuses.value = [];
+  procurementStatuses.value = [];
+  deliveryStatuses.value = [];
+  listTruncated.value = false;
+});
+
 export function useOrders() {
   const { authFetch } = useAuth();
   const salesOrderApi = useSalesOrderApi();
@@ -214,8 +227,8 @@ export function useOrders() {
           listTruncated.value = false;
         }
 
-        // 提取额外数据（元数据几乎不随分页变化，仅在缺失时加载）
-        if (res.salespersons && salespersons.value.length === 0) {
+        // 每次加载均以服务端按当前门店作用域返回的 salespersons 为准，避免跨账号残留旧数据
+        if (Array.isArray(res.salespersons)) {
           salespersons.value = res.salespersons;
         }
         if (res.statuses && statuses.value.length === 0) {

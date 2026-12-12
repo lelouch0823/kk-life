@@ -488,8 +488,10 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
             : salesperson.storeId
               ? [salesperson.storeId]
               : [];
-        const isGlobalAdminUser = Boolean(c.get('dataScope')?.isGlobalAdmin);
-        if (!isGlobalAdminUser && !allowedStoreIds.includes(requestedStoreId)) {
+        const isGlobalSalesWriter = Boolean(
+          salesperson.isGlobalSales || c.get('dataScope')?.isGlobalWrite
+        );
+        if (!isGlobalSalesWriter && !allowedStoreIds.includes(requestedStoreId)) {
           throw new ForbiddenError('无权代表未授权门店创建订单');
         }
         resolvedOrderStoreId = requestedStoreId;

@@ -36,7 +36,7 @@
               for="sales-login-username"
               class="mb-2 block text-xs font-medium tracking-wide text-(--text-secondary)"
             >
-              {{ t('sales.login.usernameLabel', '手机号或顾问姓名') }}
+              {{ t('sales.login.usernameLabel', '用户名、手机号或顾问姓名') }}
             </label>
             <AppInput
               id="sales-login-username"
@@ -49,7 +49,7 @@
               autocapitalize="none"
               spellcheck="false"
               enterkeyhint="next"
-              :placeholder="t('sales.login.usernamePlaceholder', '请输入绑定手机号或顾问姓名')"
+              :placeholder="t('sales.login.usernamePlaceholder', '请输入用户名、手机号或顾问姓名')"
             />
           </div>
 

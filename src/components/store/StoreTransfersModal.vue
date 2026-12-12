@@ -450,11 +450,14 @@ watch(
       await Promise.all([reloadTransfers(), loadTransferPeers()]);
       if (localInventoryStores.value.length >= 2) {
         const ownFirst = localInventoryStores.value.find((s) => managedStoreIdSet.value.has(s.id));
-        const otherFirst = localInventoryStores.value.find(
-          (s) => s.id !== (ownFirst?.id || localInventoryStores.value[0].id)
-        );
-        createForm.fromStoreId = otherFirst?.id || localInventoryStores.value[0].id;
-        createForm.toStoreId = ownFirst?.id || localInventoryStores.value[1].id;
+        if (ownFirst) {
+          const otherFirst = localInventoryStores.value.find((s) => s.id !== ownFirst.id);
+          createForm.fromStoreId = otherFirst?.id || localInventoryStores.value[0].id;
+          createForm.toStoreId = ownFirst.id;
+        } else {
+          createForm.fromStoreId = localInventoryStores.value[0].id;
+          createForm.toStoreId = localInventoryStores.value[1].id;
+        }
       }
     }
   }

@@ -25,9 +25,9 @@ export async function assertForceStatusTransitionAllowed(c, user, reason) {
  * 获取当前请求的数据作用域；在绕过 authMiddleware 的孤立单测中回退为全局作用域。
  */
 export function getRequestDataScope(c) {
-  const existing = c.get('dataScope');
+  const existing = typeof c?.get === 'function' ? c.get('dataScope') : null;
   if (existing) return existing;
-  const user = c.get('user');
+  const user = typeof c?.get === 'function' ? c.get('user') : null;
   if (
     user &&
     (user.role || user.type || (Array.isArray(user.assignments) && user.assignments.length > 0))
@@ -40,6 +40,8 @@ export function getRequestDataScope(c) {
     canViewCost: true,
     isGlobalAdmin: true,
     isGlobalManager: false,
+    isGlobalWrite: true,
+    hasGlobalReadScope: true,
     isStoreManager: false,
     salesStoreIds: [],
   };
@@ -61,7 +63,7 @@ export function assertOrderInRequestScope(c, order) {
  */
 export async function assertSalespersonInRequestScope(c, salespersonId) {
   const scope = getRequestDataScope(c);
-  if (scope.mode === 'global') return;
+  if (scope.mode === 'global') return null;
   if (scope.mode === 'none') {
     throw new ForbiddenError('无权为其他门店创建或调整订单');
   }
@@ -69,7 +71,7 @@ export async function assertSalespersonInRequestScope(c, salespersonId) {
     throw new ForbiddenError('无权在当前门店作用域下指定该销售人员');
   }
   const sp = await c.env.DB.prepare(
-    `SELECT sp.id, COALESCE(sp.store_id, u.primary_store_id) AS store_id
+    `SELECT sp.id, sp.user_id, COALESCE(sp.store_id, u.primary_store_id) AS store_id
      FROM salespersons sp
      LEFT JOIN users u ON u.id = sp.user_id
      WHERE sp.id = ?
@@ -77,8 +79,25 @@ export async function assertSalespersonInRequestScope(c, salespersonId) {
   )
     .bind(salespersonId)
     .first();
-  if (!sp || !sp.store_id) {
+  if (!sp) {
     throw new ForbiddenError('所选销售人员未归属当前管辖门店');
   }
-  assertStoreInScope(scope, sp.store_id, '无权为其他门店的销售人员创建或调整订单');
+  const allowedStores = new Set(scope.storeIds || []);
+  if (sp.store_id && allowedStores.has(sp.store_id)) {
+    return sp.store_id;
+  }
+  if (sp.user_id && allowedStores.size > 0) {
+    const scoped = [...allowedStores].slice(0, 50);
+    const hit = await c.env.DB.prepare(
+      `SELECT scope_id FROM user_role_assignments
+       WHERE user_id = ? AND role = 'sales' AND scope_type = 'store' AND scope_id IN (${scoped.map(() => '?').join(', ')})
+       ORDER BY created_at ASC, id ASC
+       LIMIT 1`
+    )
+      .bind(sp.user_id, ...scoped)
+      .first()
+      .catch(() => null);
+    if (hit?.scope_id) return hit.scope_id;
+  }
+  throw new ForbiddenError('无权为其他门店的销售人员创建或调整订单');
 }

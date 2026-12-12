@@ -193,10 +193,21 @@ export class SalespersonRepository {
      * @param params 分页与搜索参数
      * @returns 分页结果
      */
-    async list({ page = 1, limit = 50, search = '' }) {
+    async list({ page = 1, limit = 50, search = '', storeIds = null }) {
         const { limit: safeLimit, offset } = parseRepoPagination({ page, limit }, { defaultPage: 1, defaultLimit: 50, maxLimit: 100 });
+        if (Array.isArray(storeIds) && storeIds.length === 0) {
+            return { results: [], total: 0, pages: 0 };
+        }
         let whereClause = '1=1';
         const bindings = [];
+        if (Array.isArray(storeIds) && storeIds.length > 0) {
+            const placeholders = storeIds.map(() => '?').join(', ');
+            whereClause += ` AND (s.store_id IN (${placeholders}) OR EXISTS (
+                SELECT 1 FROM user_role_assignments ura
+                WHERE ura.user_id = s.user_id AND ura.scope_type = 'store' AND ura.scope_id IN (${placeholders})
+            ))`;
+            bindings.push(...storeIds, ...storeIds);
+        }
         if (search) {
             whereClause += ` AND (s.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR s.store LIKE ? ${LIKE_ESCAPE_CLAUSE} OR s.phone LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
             const term = buildContainsPattern(search);
@@ -454,15 +465,31 @@ export class SalespersonRepository {
      * @param params 排行参数
      * @returns 排行数据
      */
-    async getRanking({ days, sortBy = 'order_count', limit = 20 } = {}) {
+    async getRanking({ days, sortBy = 'order_count', limit = 20, storeIds = null } = {}) {
         const safeLimit = Math.max(1, Math.min(100, limit || 20));
-        // 构建时间过滤条件
+        if (Array.isArray(storeIds) && storeIds.length === 0) {
+            return [];
+        }
+        // 构建时间与门店过滤条件
         let timeFilter = '';
-        const bindings = [];
+        let orderStoreFilter = '';
+        let salespersonStoreFilter = '';
+        const orderBindings = [];
+        const salespersonBindings = [];
         if (days && [7, 30, 90].includes(days)) {
             const cutoff = Date.now() - days * MS_PER_DAY;
             timeFilter = 'AND o.created_at >= ?';
-            bindings.push(cutoff);
+            orderBindings.push(cutoff);
+        }
+        if (Array.isArray(storeIds) && storeIds.length > 0) {
+            const placeholders = storeIds.map(() => '?').join(', ');
+            orderStoreFilter = `AND o.store_id IN (${placeholders})`;
+            orderBindings.push(...storeIds);
+            salespersonStoreFilter = `AND (s.store_id IN (${placeholders}) OR EXISTS (
+              SELECT 1 FROM user_role_assignments ura
+              WHERE ura.user_id = s.user_id AND ura.scope_type = 'store' AND ura.scope_id IN (${placeholders})
+            ))`;
+            salespersonBindings.push(...storeIds, ...storeIds);
         }
         // 排序字段映射
         const sortColumn = sortBy === 'avg_monthly' ? 'avg_monthly' : 'order_count';
@@ -485,16 +512,16 @@ export class SalespersonRepository {
       LEFT JOIN (
         SELECT salesperson_id, COUNT(*) AS order_count
         FROM orders o
-        WHERE o.archived_at IS NULL ${timeFilter}
+        WHERE o.archived_at IS NULL ${timeFilter} ${orderStoreFilter}
         GROUP BY salesperson_id
       ) oc ON oc.salesperson_id = s.id
-      WHERE s.is_active = 1
+      WHERE s.is_active = 1 ${salespersonStoreFilter}
       ORDER BY ${sortColumn} DESC, s.name ASC
       LIMIT ?
     `;
         const result = await this.db
             .prepare(sql)
-            .bind(...bindings, safeLimit)
+            .bind(...orderBindings, ...salespersonBindings, safeLimit)
             .all();
         return result.results || [];
     }

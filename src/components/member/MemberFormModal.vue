@@ -221,6 +221,7 @@ const roleOptions = computed(() => [
   { value: 'admin', label: t('member.roleLabels.admin', '超级管理员') },
   { value: 'viewer', label: t('member.roleLabels.viewer', '只读观察者') },
   { value: 'auditor', label: t('member.roleLabels.auditor', '安全审计员') },
+  { value: 'user', label: t('member.roleLabels.user', '普通成员') },
 ]);
 
 const availableStores = computed(() => (props.stores || []).filter((s) => s && s.isActive !== false));
@@ -375,12 +376,14 @@ const buildAssignmentsPayload = () => {
 const handleSubmit = () => {
   if (!canSubmit.value || props.submitting) return;
   const assignments = buildAssignmentsPayload();
+  const activeManagedIds = needsManagedStoreSelection.value ? managedStoreIds.value : [];
+  const activeSalesIds = needsSalesStoreSelection.value ? salesStoreIds.value : [];
   const primaryStoreId =
     (props.member?.primaryStoreId &&
-    (managedStoreIds.value.includes(props.member.primaryStoreId) ||
-      salesStoreIds.value.includes(props.member.primaryStoreId))
+    (activeManagedIds.includes(props.member.primaryStoreId) ||
+      activeSalesIds.includes(props.member.primaryStoreId))
       ? props.member.primaryStoreId
-      : managedStoreIds.value[0] || salesStoreIds.value[0]) || null;
+      : activeManagedIds[0] || activeSalesIds[0]) || null;
   const payload = {
     name: form.name.trim(),
     username: form.username.trim() || undefined,

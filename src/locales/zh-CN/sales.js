@@ -21,8 +21,8 @@ export default {
   login: {
     eyebrow: 'PRIVATE CLIENTELING · SALES ATELIER',
     subtitle: '使用顾问账号与密码登录工作台',
-    usernameLabel: '手机号或顾问姓名',
-    usernamePlaceholder: '请输入绑定手机号或顾问姓名',
+    usernameLabel: '用户名、手机号或顾问姓名',
+    usernamePlaceholder: '请输入用户名、手机号或顾问姓名',
     securityNote: '双令牌加密会话 · 实时设备风控保护',
     sessionExpired: '会话已过期或已在其他设备下线，请重新登录',
   },

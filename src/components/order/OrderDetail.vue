@@ -44,7 +44,7 @@
             v-if="(mode === 'admin' || !mode) && order.salesperson"
             :title="t('order.detail.submittedBy')"
             :name="order.salesperson.name"
-            :subtitle="order.salesperson.store"
+            :subtitle="order.storeNameSnapshot || order.salesperson.store"
             :phone="order.salesperson.phone"
             avatar-class="bg-primary-bg text-primary"
           />

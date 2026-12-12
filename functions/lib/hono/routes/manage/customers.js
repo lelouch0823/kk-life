@@ -4,14 +4,17 @@ import { zValidator } from '@hono/zod-validator';
 import { CustomerRepository } from '../../../../repositories/CustomerRepository.js';
 import { MSG } from '../../../../_shared/utils.js';
 import { withCache } from '../../middleware/cache.js';
-import { NotFoundError, BadRequestError, ForbiddenError } from '../../errors.js';
+import { AppError, NotFoundError, BadRequestError, ForbiddenError } from '../../errors.js';
 import {
   parsePagination,
   requireEntity,
   scheduleCacheInvalidation,
 } from '../../_shared/route-helpers.js';
 import { requirePermission } from '../../middleware/auth.js';
-import { resolveRequestStoreFilter } from './orders/authz-helpers.js';
+import {
+  getRequestDataScope,
+  resolveRequestStoreFilter,
+} from './orders/authz-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
@@ -36,21 +39,28 @@ const SAFE_D1_PAIR_CHUNK_SIZE = 45;
 const CUSTOMER_EXPORT_PAGE_LIMIT = 100;
 const CUSTOMER_EXPORT_MAX_PAGES = 1000;
 
+function getActorCreatorIdentifiers(c) {
+  // 严禁纳入非唯一的显示名 user.name，防止同名店长/总部人员触发跨店客户越权
+  const userId = String(c.get('user')?.id || '').trim();
+  return userId ? [userId] : [];
+}
+
 async function assertCustomerInRequestScope(c, customerId) {
   const storeIds = resolveRequestStoreFilter(c);
   if (storeIds === null) return;
   if (!Array.isArray(storeIds) || storeIds.length === 0) {
     throw new ForbiddenError('无权访问客户数据');
   }
-  const actorId = c.get('user')?.id || null;
+  const creators = getActorCreatorIdentifiers(c);
   const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
   const placeholders = scoped.map(() => '?').join(', ');
+  const creatorClause =
+    creators.length > 0 ? `c.created_by IN (${creators.map(() => '?').join(', ')}) OR ` : '';
   const hit = await c.env.DB.prepare(
     `SELECT 1 FROM customers c
      WHERE c.id = ?
        AND (
-         (? IS NOT NULL AND c.created_by = ?)
-         OR EXISTS (
+         ${creatorClause}EXISTS (
            SELECT 1 FROM orders o
            WHERE o.customer_id = c.id
              AND o.archived_at IS NULL
@@ -59,7 +69,7 @@ async function assertCustomerInRequestScope(c, customerId) {
        )
      LIMIT 1`
   )
-    .bind(customerId, actorId, actorId, ...scoped)
+    .bind(customerId, ...creators, ...scoped)
     .first();
   if (!hit) {
     throw new ForbiddenError('无权访问其他门店的客户数据');
@@ -70,19 +80,20 @@ async function filterCustomerIdsInRequestScope(c, ids = []) {
   const storeIds = resolveRequestStoreFilter(c);
   if (storeIds === null) return ids;
   if (!Array.isArray(storeIds) || storeIds.length === 0 || ids.length === 0) return [];
-  const actorId = c.get('user')?.id || null;
+  const creators = getActorCreatorIdentifiers(c);
   const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 40);
   const storePlaceholders = scoped.map(() => '?').join(', ');
+  const creatorClause =
+    creators.length > 0 ? `c.created_by IN (${creators.map(() => '?').join(', ')}) OR ` : '';
   const allowedIds = new Set();
-  const maxIdChunk = Math.max(1, 90 - scoped.length - 2);
+  const maxIdChunk = Math.max(1, 90 - scoped.length - creators.length);
   for (const idChunk of chunkArray(ids, maxIdChunk)) {
     const idPlaceholders = idChunk.map(() => '?').join(', ');
     const { results = [] } = await c.env.DB.prepare(
       `SELECT c.id FROM customers c
        WHERE c.id IN (${idPlaceholders})
          AND (
-           (? IS NOT NULL AND c.created_by = ?)
-           OR EXISTS (
+           ${creatorClause}EXISTS (
              SELECT 1 FROM orders o
              WHERE o.customer_id = c.id
                AND o.archived_at IS NULL
@@ -90,7 +101,7 @@ async function filterCustomerIdsInRequestScope(c, ids = []) {
            )
          )`
     )
-      .bind(...idChunk, actorId, actorId, ...scoped)
+      .bind(...idChunk, ...creators, ...scoped)
       .all();
     for (const row of results) {
       if (row?.id) allowedIds.add(row.id);
@@ -192,11 +203,14 @@ app.get('/', async (c) => {
   const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId'));
 
   const repo = new CustomerRepository(env.DB);
+  const creators = effectiveStoreIds !== null ? getActorCreatorIdentifiers(c) : [];
   const { results, total, pages } = await repo.list({
     page,
     limit,
     search,
-    ...(effectiveStoreIds !== null ? { storeIds: effectiveStoreIds } : {}),
+    ...(effectiveStoreIds !== null
+      ? { storeIds: effectiveStoreIds, createdByIdentifiers: creators }
+      : {}),
   });
 
   // 批量获取 RFM 分段
@@ -341,9 +355,10 @@ app.get('/export', async (c) => {
     .toLowerCase();
   const search = c.req.query('search') || '';
 
+  const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId') || null);
+  const creators = effectiveStoreIds !== null ? getActorCreatorIdentifiers(c) : [];
   try {
     const repo = new CustomerRepository(env.DB);
-    const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId') || null);
     let page = 1;
     let allCustomers = [];
 
@@ -353,7 +368,9 @@ app.get('/export', async (c) => {
         page,
         limit: CUSTOMER_EXPORT_PAGE_LIMIT,
         search,
-        ...(effectiveStoreIds !== null ? { storeIds: effectiveStoreIds } : {}),
+        ...(effectiveStoreIds !== null
+          ? { storeIds: effectiveStoreIds, createdByIdentifiers: creators }
+          : {}),
       });
       allCustomers.push(...results);
       if (
@@ -461,6 +478,7 @@ app.get('/export', async (c) => {
       },
     });
   } catch (error) {
+    if (error instanceof AppError) throw error;
     console.error('Customer export failed:', error);
     return c.json({ success: false, error: error?.message || '导出失败' }, 500);
   }
@@ -576,7 +594,7 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
         row.address || '',
         tags,
         row.remark || '',
-        user.name || 'admin',
+        user?.id || user?.name || 'admin',
         now,
         now
       ),
@@ -636,8 +654,14 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
  */
 app.get('/tags', async (c) => {
   const { env } = c;
+  const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId') || null);
+  const creators = effectiveStoreIds !== null ? getActorCreatorIdentifiers(c) : [];
   const repo = new CustomerRepository(env.DB);
-  const tags = await repo.getAllTags();
+  const tags = await repo.getAllTags(
+    effectiveStoreIds !== null
+      ? { storeIds: effectiveStoreIds, createdByIdentifiers: creators }
+      : {}
+  );
 
   return c.json({ success: true, data: tags });
 });
@@ -649,13 +673,21 @@ app.get('/suggest', async (c) => {
   const { env } = c;
   const q = c.req.query('q') || '';
   const limit = Math.min(Number(c.req.query('limit')) || 10, 20);
+  const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId') || null);
+  const creators = effectiveStoreIds !== null ? getActorCreatorIdentifiers(c) : [];
 
   if (!q.trim()) {
     return c.json({ success: true, data: [] });
   }
 
   const repo = new CustomerRepository(env.DB);
-  const data = await repo.suggest(q, limit);
+  const data = await repo.suggest(
+    q,
+    limit,
+    effectiveStoreIds !== null
+      ? { storeIds: effectiveStoreIds, createdByIdentifiers: creators }
+      : {}
+  );
 
   return c.json({ success: true, data });
 });
@@ -668,10 +700,13 @@ app.post('/', zValidator('json', CreateCustomerSchema), async (c) => {
   const user = c.get('user');
   const body = c.req.valid('json');
 
+  const scope = getRequestDataScope(c);
+  const createdByValue =
+    scope.mode === 'stores' ? user?.id || user?.name || 'admin' : user?.name || user?.id || 'admin';
   const repo = new CustomerRepository(env.DB);
   const customer = await repo.create({
     ...body,
-    createdBy: user.name,
+    createdBy: createdByValue,
   });
 
   await publishSingleDomainEventAndPoll(
@@ -954,6 +989,7 @@ app.delete('/:id/communications/:commId', async (c) => {
   const customerId = c.req.param('id');
   const commId = c.req.param('commId');
 
+  await assertCustomerInRequestScope(c, customerId);
   const repo = new CustomerRepository(env.DB);
   // 带客户范围约束的删除：防止跨客户按 id 误删/越权删除
   const deleted = await repo.deleteCommunicationScoped(customerId, commId);
@@ -980,6 +1016,7 @@ app.get('/:id/tags', async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
+  await assertCustomerInRequestScope(c, id);
   const repo = new CustomerRepository(env.DB);
   const tags = await repo.getTags(id);
 
@@ -1027,6 +1064,7 @@ app.delete('/:id/tags/:tagName', async (c) => {
   const id = c.req.param('id');
   const tagName = decodeURIComponent(c.req.param('tagName'));
 
+  await assertCustomerInRequestScope(c, id);
   const repo = new CustomerRepository(env.DB);
   const deleted = await repo.removeTag(id, tagName);
 

@@ -264,7 +264,7 @@ router.beforeEach(async (to, from, next) => {
                           (rawRedirect.startsWith('/sales') && canAccessSales?.value))
                       ? rawRedirect
                       : resolveAuthenticatedHome();
-            return next({ path: target });
+            return next(target);
         }
         prefetchTurnstileConfig();
         next();
@@ -289,7 +289,7 @@ router.beforeEach(async (to, from, next) => {
                                       (rawRedirect.startsWith('/sales') && canAccessSales?.value))
                                   ? rawRedirect
                                   : resolveAuthenticatedHome();
-                        void router.replace({ path: target });
+                        void router.replace(target);
                     }
                 })
                 .catch(() => {

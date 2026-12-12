@@ -94,9 +94,13 @@ async function hasAdminSpaceReadAccess(request, env) {
     if (!isAdminUserContext(user)) return false;
     const sessionState = await verifyAdminSessionState(user, env);
     if (!sessionState.active) return false;
+    const effectiveUser = sessionState.user || user;
+    if (effectiveUser?.mustChangePassword || user?.mcp === 1) {
+      return false;
+    }
     return Boolean(
       await evaluateActionPermission({
-        user: sessionState.user || user,
+        user: effectiveUser,
         permission: 'spaces:read',
       })
     );

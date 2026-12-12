@@ -128,6 +128,21 @@ export function useRequestAdapters() {
         typeof error === 'object' && error !== null && 'status' in error
           ? Number((error as { status?: unknown }).status) || 0
           : 0;
+      const code =
+        typeof error === 'object' && error !== null
+          ? String(
+              (error as { code?: unknown; data?: { code?: unknown } }).code ||
+                (error as { data?: { code?: unknown } }).data?.code ||
+                ''
+            )
+          : '';
+
+      if (status === 403 && code === 'PASSWORD_CHANGE_REQUIRED') {
+        await useAuth()
+          .checkAuth()
+          .catch(() => {});
+        throw error;
+      }
 
       if (status === 401 && !skipRefresh && !shouldSkipRefreshForUrl(url)) {
         const refreshed = await runSingleFlightSalesRefresh();

@@ -1,9 +1,14 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { SalespersonRepository } from '../../../../repositories/SalespersonRepository.js';
-import { MSG } from '../../../../_shared/utils.js';
+import { MSG, hashPassword } from '../../../../_shared/utils.js';
 import { withCache } from '../../middleware/cache.js';
-import { NotFoundError, BadRequestError } from '../../errors.js';
+import { NotFoundError, BadRequestError, ConflictError } from '../../errors.js';
+import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
+import {
+  assertSalespersonInRequestScope,
+  resolveRequestStoreFilter,
+} from './orders/authz-helpers.js';
 import {
   parsePagination,
   requireEntity,
@@ -22,6 +27,125 @@ function createSalespersonRepository(env) {
     passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
     legacyPasswordPepper: env.JWT_SECRET,
   });
+}
+
+async function assertLinkedUserPhoneAvailable(env, salespersonId, phone) {
+  const normalizedPhone = String(phone || '').trim();
+  if (!normalizedPhone || !env?.DB || typeof env.DB.prepare !== 'function') return;
+  let link = null;
+  try {
+    link = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+      .bind(salespersonId)
+      .first();
+  } catch {
+    return;
+  }
+  if (!link?.user_id) return;
+  const dup = await env.DB.prepare('SELECT id FROM users WHERE phone = ? AND id != ? LIMIT 1')
+    .bind(normalizedPhone, link.user_id)
+    .first()
+    .catch(() => null);
+  if (dup) {
+    throw new ConflictError('手机号已被其他成员使用');
+  }
+}
+
+/**
+ * 历史销售员兼容写操作同步到统一 users / user_sessions 表，防止禁用/改密/踢下线后统一会话继续存活
+ */
+async function syncLinkedUnifiedUser(env, salespersonId, changes = {}) {
+  if (!env?.DB || typeof env.DB.prepare !== 'function') return;
+  let link = null;
+  try {
+    link = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+      .bind(salespersonId)
+      .first();
+  } catch {
+    return; // 兼容不含 user_id 列的旧 mock 库
+  }
+  const userId = link?.user_id;
+  if (!userId) return;
+
+  const nowMs = Date.now();
+  const sets = [];
+  const params = [];
+  if (changes.name !== undefined) {
+    sets.push('name = ?');
+    params.push(changes.name);
+  }
+  if (changes.store !== undefined) {
+    sets.push('store = ?');
+    params.push(changes.store || null);
+  }
+  if (changes.phone !== undefined) {
+    sets.push('phone = ?');
+    params.push(changes.phone || null);
+  }
+  if (changes.isActive !== undefined) {
+    sets.push('is_active = ?');
+    params.push(changes.isActive ? 1 : 0);
+  }
+  if (changes.password) {
+    const pepper = env.PASSWORD_PEPPER || env.JWT_SECRET;
+    sets.push('password_hash = ?');
+    params.push(await hashPassword(changes.password, pepper));
+  }
+  const mustRevoke =
+    Boolean(changes.revokeSessions) ||
+    Boolean(changes.password) ||
+    changes.isActive === false;
+  if (mustRevoke) {
+    sets.push('token_version = COALESCE(token_version, 1) + 1');
+  }
+  if (sets.length === 0) return;
+
+  sets.push('updated_at = ?');
+  params.push(nowMs, userId);
+
+  const coreStmts = [
+    env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...params),
+  ];
+  if (mustRevoke) {
+    coreStmts.push(
+      env.DB.prepare(
+        `UPDATE user_sessions SET revoked_at = ?, revoke_reason = ? WHERE user_id = ? AND revoked_at IS NULL`
+      ).bind(nowMs, changes.revokeReason || 'salesperson_updated', userId)
+    );
+  }
+
+  try {
+    if (typeof env.DB.batch === 'function') {
+      await env.DB.batch(coreStmts);
+    } else {
+      for (const stmt of coreStmts) {
+        await stmt.run();
+      }
+    }
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      throw new ConflictError('手机号或账号信息与其他成员冲突');
+    }
+    throw err;
+  }
+
+  if (mustRevoke) {
+    // OAuth 令牌吊销在缺少 oauth_* 表的最小测试库中安全跳过，其余异常不吞
+    const isMissingTable = (err) => /no such table/i.test(String(err?.message || ''));
+    try {
+      await env.DB.prepare(
+        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
+      )
+        .bind(nowMs, userId)
+        .run();
+      await env.DB.prepare(
+        'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
+      )
+        .bind(userId)
+        .run();
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
+  }
 }
 export const auditRouteDeclarations = declareAuditRoutes([
   {
@@ -80,11 +204,13 @@ app.get('/ranking', withCache(60), async (c) => {
   const validDays = [7, 30, 90].includes(days) ? days : undefined;
   const validSort = ['order_count', 'avg_monthly'].includes(sortBy) ? sortBy : 'order_count';
 
+  const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId') || null);
   const repo = createSalespersonRepository(env);
   const ranking = await repo.getRanking({
     days: validDays,
     sortBy: validSort,
     limit,
+    ...(effectiveStoreIds ? { storeIds: effectiveStoreIds } : {}),
   });
 
   return c.json({
@@ -113,8 +239,14 @@ app.get('/', async (c) => {
   const { page, limit } = parsePagination(c, { limit: 50 });
   const search = c.req.query('search') || '';
 
+  const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId') || null);
   const repo = createSalespersonRepository(env);
-  const { results, total, pages } = await repo.list({ page, limit, search });
+  const { results, total, pages } = await repo.list({
+    page,
+    limit,
+    search,
+    ...(effectiveStoreIds ? { storeIds: effectiveStoreIds } : {}),
+  });
 
   return c.json({
     success: true,
@@ -202,6 +334,8 @@ app.get('/:id', async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
+  await assertSalespersonInRequestScope(c, id);
+
   const repo = createSalespersonRepository(env);
   const salesperson = await requireEntity(
     repo.findById(id),
@@ -230,6 +364,10 @@ const updateHandler = async (c) => {
   const id = c.req.param('id');
   const body = c.req.valid('json');
 
+  if (body.phone !== undefined) {
+    await assertLinkedUserPhoneAvailable(env, id, body.phone);
+  }
+
   const repo = createSalespersonRepository(env);
 
   // 更新基本信息（改密或禁用时在仓库层同 batch 原子递增 token_version 并吊销活跃会话）
@@ -244,6 +382,15 @@ const updateHandler = async (c) => {
   if (!success) {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
+
+  await syncLinkedUnifiedUser(env, id, {
+    name: body.name,
+    store: body.store,
+    phone: body.phone,
+    password: body.password,
+    isActive: body.isActive,
+    revokeReason: body.isActive === false ? 'salesperson_disabled' : 'salesperson_password_changed',
+  });
 
   await publishSingleDomainEventAndPoll(
     c,
@@ -358,6 +505,11 @@ app.post('/:id/reset-token', requirePermission('admin:full'), async (c) => {
   if (!newToken) {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
+
+  await syncLinkedUnifiedUser(env, id, {
+    revokeSessions: true,
+    revokeReason: 'salesperson_token_reset',
+  });
 
   await publishSingleDomainEventAndPoll(
     c,
