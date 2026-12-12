@@ -34,8 +34,11 @@ export function collectActionsFromSource(content) {
 }
 
 function collectRouteActions() {
-  const routesDir = path.resolve(process.cwd(), 'functions/lib/hono/routes');
-  const files = walkJsFiles(routesDir);
+  const dirs = [
+    path.resolve(process.cwd(), 'functions/lib/hono/routes'),
+    path.resolve(process.cwd(), 'functions/lib/hono/middleware'),
+  ];
+  const files = dirs.flatMap((dir) => walkJsFiles(dir));
 
   const actions = new Set();
   for (const file of files) {

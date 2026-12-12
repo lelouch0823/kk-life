@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
+import { setCookie, getCookie } from 'hono/cookie';
 import { zValidator } from '@hono/zod-validator';
+import { z } from 'zod';
 import { LoginSchema, TokenSchema } from '../../schemas/user.js';
+import { ChangeOwnPasswordSchema } from '../../schemas/member.js';
 import {
   generateJWT,
   verifyJWT,
@@ -12,7 +15,8 @@ import {
 } from '../../../../_shared/utils.js';
 import { revokeAdminTokenJti, verifyAdminSessionState } from '../../../../api/utils/auth.js';
 import { normalizeUserContext } from '../../_shared/auth-context.js';
-import { loginRateLimitMiddleware } from '../../middleware/rateLimit.js';
+import { deriveUserCapabilities } from '../../_shared/data-scope.js';
+import { loginRateLimitMiddleware, resolveRequestIp } from '../../middleware/rateLimit.js';
 import {
   checkAndRespondLockout,
   handleLoginFailure,
@@ -21,10 +25,165 @@ import {
 } from '../../_shared/auth-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { runBestEffortSideEffect } from '../../_shared/route-helpers.js';
+import {
+  AuthSessionService,
+  UNIFIED_ACCESS_COOKIE,
+  UNIFIED_REFRESH_COOKIE,
+  UNIFIED_ACCESS_MAX_AGE,
+  UNIFIED_REFRESH_MAX_AGE,
+} from '../../../../services/AuthSessionService.js';
+import { MemberService } from '../../../../services/MemberService.js';
+import { UserSessionRepository } from '../../../../repositories/UserSessionRepository.js';
+import { getWeChatOpenid } from '../../../../services/WeChatService.js';
+import { BadRequestError, UnauthorizedError } from '../../errors.js';
 
 const app = new Hono();
+
+const RefreshBodySchema = z
+  .object({
+    refreshToken: z.string().min(10).max(512).optional(),
+  })
+  .optional();
+
+const WechatCodeSchema = z.object({
+  code: z.string().trim().min(1, '微信授权码不能为空').max(256),
+});
+
 function isProductionEnv(env = {}) {
   return String(env.ENVIRONMENT || env.NODE_ENV || '').toLowerCase() === 'production';
+}
+
+function deriveClientDeviceLabel(userAgent = '') {
+  const ua = String(userAgent || '');
+  let os = 'Unknown Device';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let client = 'Browser';
+  if (/MicroMessenger/i.test(ua)) client = 'WeChat';
+  else if (/Edg\//i.test(ua)) client = 'Edge';
+  else if (/CriOS|Chrome\//i.test(ua)) client = 'Chrome';
+  else if (/Firefox|FxiOS/i.test(ua)) client = 'Firefox';
+  else if (/Safari\//i.test(ua)) client = 'Safari';
+
+  return `${os} · ${client}`;
+}
+
+function getClientMeta(c) {
+  const userAgent = c.req.header('User-Agent') || '';
+  const ipAddress = resolveRequestIp(c.req);
+  const clientSurface = /MicroMessenger/i.test(userAgent) ? 'wechat' : 'web';
+  return {
+    userAgent,
+    ipAddress,
+    clientSurface,
+    deviceLabel: deriveClientDeviceLabel(userAgent),
+  };
+}
+
+function hasUnifiedDbRuntime(env) {
+  return Boolean(
+    env?.DB &&
+      typeof env.DB.prepare === 'function' &&
+      typeof env.DB.batch === 'function' &&
+      !(env.DB.storage instanceof Map)
+  );
+}
+
+function setUnifiedSessionCookies(c, { accessToken, refreshToken }) {
+  const isSecure = c.req.url.startsWith('https://');
+  setCookie(c, UNIFIED_ACCESS_COOKIE, accessToken, {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Lax',
+    maxAge: UNIFIED_ACCESS_MAX_AGE,
+    path: '/',
+  });
+  if (refreshToken) {
+    setCookie(c, UNIFIED_REFRESH_COOKIE, refreshToken, {
+      httpOnly: true,
+      secure: isSecure,
+      sameSite: 'Strict',
+      maxAge: UNIFIED_REFRESH_MAX_AGE,
+      path: '/api/v1/auth',
+    });
+  }
+  // 清理历史双端旧 Cookie，完成单会话统一收敛
+  setCookie(c, ADMIN_AUTH_COOKIE, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Lax',
+    maxAge: 0,
+    path: '/',
+  });
+  setCookie(c, 'sales_token', '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Lax',
+    maxAge: 0,
+    path: '/',
+  });
+  setCookie(c, 'sales_refresh', '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Strict',
+    maxAge: 0,
+    path: '/api/sales/auth',
+  });
+}
+
+function clearAllAuthCookies(c) {
+  const isSecure = c.req.url.startsWith('https://');
+  setCookie(c, UNIFIED_ACCESS_COOKIE, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Lax',
+    maxAge: 0,
+    path: '/',
+  });
+  setCookie(c, UNIFIED_REFRESH_COOKIE, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Strict',
+    maxAge: 0,
+    path: '/api/v1/auth',
+  });
+  setCookie(c, ADMIN_AUTH_COOKIE, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Lax',
+    maxAge: 0,
+    path: '/',
+  });
+  setCookie(c, 'sales_token', '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Lax',
+    maxAge: 0,
+    path: '/',
+  });
+  setCookie(c, 'sales_refresh', '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'Strict',
+    maxAge: 0,
+    path: '/api/sales/auth',
+  });
+}
+
+function scheduleSessionPrune(c) {
+  if (!hasUnifiedDbRuntime(c.env)) return;
+  const promise = new UserSessionRepository(c.env.DB).pruneExpired().catch(() => {});
+  try {
+    c.executionCtx?.waitUntil(promise);
+  } catch {
+    // 非 Workers 运行时忽略
+  }
 }
 
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -35,6 +194,14 @@ export const auditRouteDeclarations = declareAuditRoutes([
     action: 'admin.auth.login',
     severity: 'high',
     targetType: 'user',
+  },
+  {
+    method: 'POST',
+    path: '/refresh',
+    domain: 'v1-auth',
+    action: 'auth.session.refresh',
+    severity: 'normal',
+    targetType: 'user_session',
   },
   {
     method: 'POST',
@@ -50,6 +217,46 @@ export const auditRouteDeclarations = declareAuditRoutes([
     domain: 'v1-auth',
     action: 'admin.auth.logout',
     severity: 'normal',
+    targetType: 'user',
+  },
+  {
+    method: 'POST',
+    path: '/logout-all',
+    domain: 'v1-auth',
+    action: 'auth.logout_all',
+    severity: 'high',
+    targetType: 'user',
+  },
+  {
+    method: 'POST',
+    path: '/change-password',
+    domain: 'v1-auth',
+    action: 'auth.password.change',
+    severity: 'high',
+    targetType: 'user',
+  },
+  {
+    method: 'DELETE',
+    path: '/sessions/:sid',
+    domain: 'v1-auth',
+    action: 'auth.session.revoke',
+    severity: 'normal',
+    targetType: 'user_session',
+  },
+  {
+    method: 'POST',
+    path: '/wechat-login',
+    domain: 'v1-auth',
+    action: 'auth.wechat_login',
+    severity: 'high',
+    targetType: 'user',
+  },
+  {
+    method: 'POST',
+    path: '/bind-wechat',
+    domain: 'v1-auth',
+    action: 'auth.bind_wechat',
+    severity: 'high',
     targetType: 'user',
   },
 ]);
@@ -75,39 +282,122 @@ async function verifyAdminTurnstileIfRequired(c, turnstileToken) {
   return null;
 }
 
+function buildUnifiedAuthPayload(userProfile, { sessionId = null, expiresIn = UNIFIED_ACCESS_MAX_AGE } = {}) {
+  return {
+    user: {
+      id: userProfile.id,
+      username: userProfile.username || null,
+      name: userProfile.name,
+      email: userProfile.email || null,
+      phone: userProfile.phone || null,
+      primaryStoreId: userProfile.primaryStoreId || null,
+      store: userProfile.store || null,
+      role: userProfile.role,
+      roles: userProfile.roles || (userProfile.role ? [userProfile.role] : []),
+      assignments: userProfile.assignments || [],
+      permissions: userProfile.permissions || [],
+      type: userProfile.type || 'user',
+      mustChangePassword: Boolean(userProfile.mustChangePassword),
+    },
+    capabilities: userProfile.capabilities,
+    assignments: userProfile.assignments || [],
+    managedStores: userProfile.managedStores || [],
+    salesStores: userProfile.salesStores || [],
+    defaultHome: userProfile.defaultHome || '/admin/dashboard',
+    mustChangePassword: Boolean(userProfile.mustChangePassword),
+    sessionId: sessionId || userProfile.sessionId || null,
+    expiresIn,
+  };
+}
+
 /**
- * POST /api/v1/auth/login - 用户登录
+ * POST /api/v1/auth/login - 全站统一登录（管理员/店长/销售/审计/观察者单一入口）
  */
 app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), async (c) => {
-  const { username, password, turnstileToken } = c.req.valid('json');
+  const body = c.req.valid('json');
+  const identifier = (body.identifier || body.username || '').trim();
+  const { password, turnstileToken } = body;
   const { env } = c;
 
-  // 检查是否被锁定
-  const lockoutRes = await checkAndRespondLockout(c, username);
+  // 1. 检查是否被锁定
+  const lockoutRes = await checkAndRespondLockout(c, identifier);
   if (lockoutRes) return lockoutRes;
 
-  // Turnstile 验证（生产环境缺失服务端密钥时失败关闭）
+  // 2. Turnstile 验证（生产环境缺失服务端密钥时失败关闭）
   const turnstileRes = await verifyAdminTurnstileIfRequired(c, turnstileToken);
   if (turnstileRes) return turnstileRes;
 
-  // 验证凭据
+  // 3. 统一双令牌会话认证（具备完整 D1 运行时）
+  if (hasUnifiedDbRuntime(env)) {
+    const authService = new AuthSessionService(env);
+    let userProfile = null;
+    try {
+      userProfile = await authService.authenticateByPassword(identifier, password);
+    } catch (err) {
+      if (err?.statusCode === 403) {
+        return c.json({ success: false, error: err.message }, 403);
+      }
+      throw err;
+    }
+
+    if (!userProfile) {
+      return handleLoginFailure(c, identifier);
+    }
+
+    await clearFailures(c, identifier);
+
+    const clientMeta = getClientMeta(c);
+    const issued = await authService.issueSession(userProfile, clientMeta);
+
+    await runBestEffortSideEffect('auth.recordLogin', () =>
+      authService.recordLoginBestEffort(userProfile.id, clientMeta.ipAddress, clientMeta.deviceLabel)
+    );
+    scheduleSessionPrune(c);
+
+    scheduleAuditEvent(c, {
+      domain: 'v1-auth',
+      action: 'admin.auth.login',
+      result: 'success',
+      severity: 'high',
+      targetType: 'user',
+      targetId: userProfile.id,
+      target_label: userProfile.name,
+      summary: `${userProfile.name} logged in via unified auth`,
+      metadata: {
+        roles: userProfile.roles,
+        sessionId: issued.session.id,
+        deviceLabel: clientMeta.deviceLabel,
+      },
+    });
+
+    setUnifiedSessionCookies(c, {
+      accessToken: issued.accessToken,
+      refreshToken: issued.refreshToken,
+    });
+
+    return c.json({
+      success: true,
+      data: buildUnifiedAuthPayload(issued.user, {
+        sessionId: issued.session.id,
+        expiresIn: issued.expiresIn,
+      }),
+    });
+  }
+
+  // 4. 轻量无真实 DB 的单元测试回退路径（保持向后兼容）
   if (!env.BASIC_USER || !env.BASIC_PASS) {
     return c.json({ success: false, error: MSG.AUTH.UNCONFIGURED }, 503);
   }
 
-  // SOTA: 使用提取的认证函数，消除重复逻辑
-  const authenticatedUser = await authenticateAdminUser(env, username, password);
-
+  const authenticatedUser = await authenticateAdminUser(env, identifier, password);
   if (!authenticatedUser) {
-    return handleLoginFailure(c, username);
+    return handleLoginFailure(c, identifier);
   }
 
-  // 登录成功，清除失败记录
-  await clearFailures(c, username);
+  await clearFailures(c, identifier);
 
-  // 生成 JWT
   const user = authenticatedUser;
-  const expiresIn = 7 * 24 * 60 * 60; // 7 天
+  const expiresIn = 7 * 24 * 60 * 60;
   const token = await generateJWT(user, env, expiresIn);
   scheduleAuditEvent(c, {
     domain: 'v1-auth',
@@ -120,7 +410,6 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
     summary: `${user.name} logged in`,
   });
 
-  // 设置 Cookie（本地开发时不使用 Secure）
   const isSecure = c.req.url.startsWith('https://');
   const cookie = `${ADMIN_AUTH_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${expiresIn}; SameSite=Lax${isSecure ? '; Secure' : ''}`;
 
@@ -137,32 +426,116 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
 });
 
 /**
- * POST /api/v1/auth/token - 生成 API Token
+ * POST /api/v1/auth/refresh - 原子轮换双令牌会话（重放检测触发整家族熔断）
+ */
+app.post('/refresh', async (c) => {
+  if (!hasUnifiedDbRuntime(c.env)) {
+    throw new UnauthorizedError(MSG.AUTH.EXPIRED);
+  }
+
+  let bodyToken = null;
+  try {
+    const raw = await c.req.json();
+    const parsed = RefreshBodySchema.safeParse(raw);
+    if (parsed.success && parsed.data?.refreshToken) {
+      bodyToken = parsed.data.refreshToken;
+    }
+  } catch {
+    // 空 body 属于浏览器 Cookie 刷新常规路径
+  }
+
+  const refreshToken = getCookie(c, UNIFIED_REFRESH_COOKIE) || bodyToken;
+  if (!refreshToken) {
+    clearAllAuthCookies(c);
+    return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
+  }
+
+  const authService = new AuthSessionService(c.env);
+  const clientMeta = getClientMeta(c);
+  const result = await authService.rotateSession(refreshToken, clientMeta);
+
+  if (!result.ok) {
+    clearAllAuthCookies(c);
+    if (result.reason === 'reuse_detected') {
+      scheduleAuditEvent(c, {
+        domain: 'v1-auth',
+        action: 'auth.session.refresh',
+        result: 'denied',
+        severity: 'critical',
+        targetType: 'user_session',
+        targetId: result.sessionId || result.familyId || 'unknown',
+        summary: `Detected refresh token reuse for user ${result.userId}; family revoked`,
+        metadata: {
+          reason: result.reason,
+          familyId: result.familyId,
+          userId: result.userId,
+        },
+      });
+    }
+    return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
+  }
+
+  setUnifiedSessionCookies(c, {
+    accessToken: result.accessToken,
+    refreshToken: result.refreshToken,
+  });
+
+  scheduleAuditEvent(c, {
+    domain: 'v1-auth',
+    action: 'auth.session.refresh',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'user_session',
+    targetId: result.session.id,
+    target_label: result.user.name,
+    summary: `${result.user.name} rotated auth session`,
+  });
+
+  return c.json({
+    success: true,
+    data: buildUnifiedAuthPayload(result.user, {
+      sessionId: result.session.id,
+      expiresIn: result.expiresIn,
+    }),
+  });
+});
+
+/**
+ * POST /api/v1/auth/token - 生成 API Token（保留脚本/CLI 兼容）
  */
 app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), async (c) => {
   const { username, password, expiresIn, turnstileToken } = c.req.valid('json');
   const { env } = c;
 
-  // 检查是否被锁定
   const lockoutRes = await checkAndRespondLockout(c, username);
   if (lockoutRes) return lockoutRes;
 
-  // Turnstile 防护（与 /login 保持一致：生产缺密钥 fail-closed，配置密钥时强制校验）
   const turnstileRes = await verifyAdminTurnstileIfRequired(c, turnstileToken);
   if (turnstileRes) return turnstileRes;
 
-  // SOTA: 使用提取的认证函数，消除重复逻辑
-  const authenticatedUser = await authenticateAdminUser(env, username, password);
+  let authenticatedUser = null;
+  if (hasUnifiedDbRuntime(env)) {
+    const authService = new AuthSessionService(env);
+    authenticatedUser = await authService.authenticateByPassword(username, password);
+  } else {
+    authenticatedUser = await authenticateAdminUser(env, username, password);
+  }
 
   if (!authenticatedUser) {
     return handleLoginFailure(c, username);
   }
 
-  // 登录成功，清除失败记录
   await clearFailures(c, username);
 
   const user = authenticatedUser;
-  const token = await generateJWT(user, env, expiresIn);
+  const token = await generateJWT(
+    {
+      ...user,
+      tv: user.tokenVersion ?? user.tv ?? user.token_version ?? 1,
+    },
+    env,
+    expiresIn
+  );
   scheduleAuditEvent(c, {
     domain: 'v1-auth',
     action: 'admin.auth.token',
@@ -186,14 +559,10 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
 });
 
 /**
- * POST /api/v1/auth/logout - 登出
+ * POST /api/v1/auth/logout - 登出当前设备（仅吊销当前会话，不影响其他设备）
  */
 app.post('/logout', async (c) => {
-  const isSecure = c.req.url.startsWith('https://');
-  const cookie = `${ADMIN_AUTH_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${isSecure ? '; Secure' : ''}`;
   let user = c.get('user');
-  // /logout 属于公开路由（保证过期会话也能清 Cookie），在清 Cookie 前先核验会话仍处于活跃态，
-  // 防止攻击者重放已吊销旧 JWT 反复递增 token_version 踢下新会话（DoS）
   if (!user && c.env?.JWT_SECRET) {
     const token = extractAdminAuthToken(c.req.raw, { preferBearer: true });
     if (token) {
@@ -211,10 +580,16 @@ app.post('/logout', async (c) => {
       }
     }
   }
+
   if (user) {
-    // H-03：服务端即时吊销当前会话——DB 用户带 token_version CAS 递增（防旧令牌并发重放踢人），
-    // 环境变量内置 admin 在 KV 写入 jti 吊销标记，防止登出后旧 7 天 JWT 继续通行
-    if (user.type === 'user' && typeof c.env?.DB?.prepare === 'function') {
+    const sessionId = user.sessionId || user.sid || null;
+    if (sessionId && hasUnifiedDbRuntime(c.env)) {
+      try {
+        await new UserSessionRepository(c.env.DB).revokeById(sessionId, user.id, 'user_logout');
+      } catch (err) {
+        console.error('[Auth] Failed to revoke unified session on logout:', err?.message || err);
+      }
+    } else if (user.type === 'user' && typeof c.env?.DB?.prepare === 'function') {
       try {
         const expectedTv = Number(user.tv ?? 1) || 1;
         const stmt = c.env.DB.prepare(
@@ -225,6 +600,7 @@ app.post('/logout', async (c) => {
         console.error('[Auth] Failed to bump user token_version on logout:', err?.message || err);
       }
     }
+
     try {
       await revokeAdminTokenJti(user, c.env);
     } catch (err) {
@@ -243,16 +619,283 @@ app.post('/logout', async (c) => {
     });
   }
 
-  return c.json(
-    {
-      success: true,
-      message: 'Logged out successfully',
-    },
-    200,
-    {
-      'Set-Cookie': cookie,
-    }
+  clearAllAuthCookies(c);
+  return c.json({
+    success: true,
+    message: 'Logged out successfully',
+  });
+});
+
+/**
+ * POST /api/v1/auth/logout-all - 全设备退出登录
+ */
+app.post('/logout-all', async (c) => {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ success: false, error: MSG.AUTH.REQUIRED }, 401);
+  }
+
+  if (hasUnifiedDbRuntime(c.env)) {
+    const nowMs = Date.now();
+    const sessionRepo = new UserSessionRepository(c.env.DB);
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
+      ).bind(nowMs, user.id),
+      sessionRepo.buildRevokeAllForUserStatement(user.id, 'user_logout_all', nowMs),
+    ]);
+  }
+  await revokeAdminTokenJti(user, c.env).catch(() => {});
+
+  scheduleAuditEvent(c, {
+    domain: 'v1-auth',
+    action: 'auth.logout_all',
+    result: 'success',
+    severity: 'high',
+    targetType: 'user',
+    targetId: user.id,
+    target_label: user.name,
+    summary: `${user.name} logged out all devices`,
+  });
+
+  clearAllAuthCookies(c);
+  return c.json({ success: true, message: '已退出全部登录设备' });
+});
+
+/**
+ * POST /api/v1/auth/change-password - 自助改密（保留当前设备会话，自动吊销其他设备并重签无 mcp 标记的 kk_access）
+ */
+app.post('/change-password', zValidator('json', ChangeOwnPasswordSchema), async (c) => {
+  const user = c.get('user');
+  if (!user || user.type !== 'user') {
+    return c.json({ success: false, error: MSG.AUTH.REQUIRED }, 401);
+  }
+  if (!hasUnifiedDbRuntime(c.env)) {
+    throw new BadRequestError('当前运行环境不支持自助改密');
+  }
+
+  const { currentPassword, newPassword } = c.req.valid('json');
+  const currentSessionId = user.sessionId || user.sid || null;
+  const memberService = new MemberService(c.env.DB, {
+    passwordPepper: c.env.PASSWORD_PEPPER || c.env.JWT_SECRET,
+    legacyPasswordPepper: c.env.JWT_SECRET,
+  });
+
+  const { tokenVersion } = await memberService.changeOwnPassword(user.id, {
+    currentPassword,
+    newPassword,
+    currentSessionId,
+  });
+
+  // 为当前设备重签去除 mcp 标记的新 Access Token（保证改密后无需重登）
+  if (currentSessionId) {
+    const authService = new AuthSessionService(c.env);
+    const refreshedAccess = await authService.signAccessJwt(
+      {
+        ...user,
+        tokenVersion,
+        mustChangePassword: false,
+      },
+      currentSessionId
+    );
+    setUnifiedSessionCookies(c, { accessToken: refreshedAccess });
+  }
+
+  scheduleAuditEvent(c, {
+    domain: 'v1-auth',
+    action: 'auth.password.change',
+    result: 'success',
+    severity: 'high',
+    targetType: 'user',
+    targetId: user.id,
+    target_label: user.name,
+    summary: `${user.name} changed own password`,
+  });
+
+  return c.json({
+    success: true,
+    message: '密码修改成功，其他设备已自动下线',
+  });
+});
+
+/**
+ * GET /api/v1/auth/sessions - 查看本人活跃设备列表
+ */
+app.get('/sessions', async (c) => {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ success: false, error: MSG.AUTH.REQUIRED }, 401);
+  }
+  if (!hasUnifiedDbRuntime(c.env)) {
+    return c.json({ success: true, data: [] });
+  }
+
+  const sessions = await new UserSessionRepository(c.env.DB).listActiveByUser(user.id);
+  const currentSid = user.sessionId || user.sid || null;
+  return c.json({
+    success: true,
+    data: sessions.map((s) => ({
+      id: s.id,
+      clientSurface: s.client_surface,
+      deviceLabel: s.device_label,
+      ipAddress: s.ip_address,
+      lastUsedAt: s.last_used_at,
+      createdAt: s.created_at,
+      expiresAt: s.expires_at,
+      isCurrent: Boolean(currentSid && currentSid === s.id),
+    })),
+  });
+});
+
+/**
+ * DELETE /api/v1/auth/sessions/:sid - 本人踢下线指定设备
+ */
+app.delete('/sessions/:sid', async (c) => {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ success: false, error: MSG.AUTH.REQUIRED }, 401);
+  }
+  const sid = c.req.param('sid');
+  const revoked = await new UserSessionRepository(c.env.DB).revokeById(
+    sid,
+    user.id,
+    'user_revoke_session'
   );
+  if (!revoked) {
+    return c.json({ success: false, error: '会话不存在或已下线' }, 404);
+  }
+
+  scheduleAuditEvent(c, {
+    domain: 'v1-auth',
+    action: 'auth.session.revoke',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'user_session',
+    targetId: sid,
+    target_label: user.name,
+    summary: `${user.name} revoked own session ${sid}`,
+  });
+
+  if (sid === (user.sessionId || user.sid)) {
+    clearAllAuthCookies(c);
+  }
+
+  return c.json({ success: true, message: '设备已下线' });
+});
+
+/**
+ * POST /api/v1/auth/wechat-login - 统一微信登录
+ */
+app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCodeSchema), async (c) => {
+  if (!hasUnifiedDbRuntime(c.env)) {
+    return c.json({ success: false, error: MSG.AUTH.UNCONFIGURED }, 503);
+  }
+
+  const { code } = c.req.valid('json');
+  const openid = await getWeChatOpenid(code, c.env);
+  if (!openid) {
+    return c.json({ success: false, error: '微信登录校验失败' }, 401);
+  }
+
+  const userRow = await c.env.DB.prepare(
+    `SELECT id, username, name, email, phone, primary_store_id, store,
+            role, permissions, is_active, must_change_password,
+            COALESCE(token_version, 1) AS token_version
+     FROM users
+     WHERE wechat_openid = ?
+     LIMIT 1`
+  )
+    .bind(openid)
+    .first();
+
+  if (!userRow) {
+    return c.json({ success: false, error: '当前微信尚未绑定任何成员账号' }, 401);
+  }
+  if (!userRow.is_active) {
+    return c.json({ success: false, error: '账户已被禁用，请联系管理员' }, 403);
+  }
+
+  const authService = new AuthSessionService(c.env);
+  const userProfile = await authService._hydrateUserProfile(userRow);
+  const clientMeta = getClientMeta(c);
+  const issued = await authService.issueSession(userProfile, {
+    ...clientMeta,
+    clientSurface: 'wechat',
+  });
+
+  await runBestEffortSideEffect('auth.recordLogin', () =>
+    authService.recordLoginBestEffort(userProfile.id, clientMeta.ipAddress, clientMeta.deviceLabel)
+  );
+
+  scheduleAuditEvent(c, {
+    domain: 'v1-auth',
+    action: 'auth.wechat_login',
+    result: 'success',
+    severity: 'high',
+    targetType: 'user',
+    targetId: userProfile.id,
+    target_label: userProfile.name,
+    summary: `${userProfile.name} logged in via WeChat`,
+  });
+
+  setUnifiedSessionCookies(c, {
+    accessToken: issued.accessToken,
+    refreshToken: issued.refreshToken,
+  });
+
+  return c.json({
+    success: true,
+    data: {
+      ...buildUnifiedAuthPayload(issued.user, {
+        sessionId: issued.session.id,
+        expiresIn: issued.expiresIn,
+      }),
+      accessToken: issued.accessToken,
+      refreshToken: issued.refreshToken,
+    },
+  });
+});
+
+/**
+ * POST /api/v1/auth/bind-wechat - 绑定当前账号至微信 OpenID
+ */
+app.post('/bind-wechat', zValidator('json', WechatCodeSchema), async (c) => {
+  const user = c.get('user');
+  if (!user || user.type !== 'user') {
+    return c.json({ success: false, error: MSG.AUTH.REQUIRED }, 401);
+  }
+
+  const { code } = c.req.valid('json');
+  const openid = await getWeChatOpenid(code, c.env);
+  if (!openid) {
+    return c.json({ success: false, error: '微信授权校验失败' }, 400);
+  }
+
+  const occupied = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE wechat_openid = ? AND id != ? LIMIT 1'
+  )
+    .bind(openid, user.id)
+    .first();
+  if (occupied) {
+    return c.json({ success: false, error: '该微信号已绑定其他账号' }, 409);
+  }
+
+  await c.env.DB.prepare('UPDATE users SET wechat_openid = ?, updated_at = ? WHERE id = ?')
+    .bind(openid, Date.now(), user.id)
+    .run();
+
+  scheduleAuditEvent(c, {
+    domain: 'v1-auth',
+    action: 'auth.bind_wechat',
+    result: 'success',
+    severity: 'high',
+    targetType: 'user',
+    targetId: user.id,
+    target_label: user.name,
+    summary: `${user.name} bound WeChat account`,
+  });
+
+  return c.json({ success: true, message: '微信绑定成功' });
 });
 
 /**
@@ -260,8 +903,16 @@ app.post('/logout', async (c) => {
  */
 app.get('/check', async (c) => {
   const { env } = c;
-
-  const isAuthConfigured = !!(env.BASIC_USER && env.BASIC_PASS);
+  let hasDbAdmin = false;
+  if (hasUnifiedDbRuntime(env)) {
+    try {
+      const row = await env.DB.prepare('SELECT 1 FROM users WHERE is_active = 1 LIMIT 1').first();
+      hasDbAdmin = Boolean(row);
+    } catch {
+      hasDbAdmin = false;
+    }
+  }
+  const isAuthConfigured = hasDbAdmin || !!(env.BASIC_USER && env.BASIC_PASS);
 
   return c.json({
     success: true,
@@ -273,7 +924,7 @@ app.get('/check', async (c) => {
 });
 
 /**
- * GET /api/v1/auth/me - 获取当前用户信息
+ * GET /api/v1/auth/me - 获取当前用户完整身份、角色作用域、门户能力与可切门店
  */
 app.get('/me', async (c) => {
   const rawUser = c.get('user');
@@ -281,16 +932,52 @@ app.get('/me', async (c) => {
   if (!rawUser) {
     return c.json({ success: false, error: MSG.AUTH.REQUIRED }, 401);
   }
+
   const user = normalizeUserContext(rawUser);
+  const cap = deriveUserCapabilities(user);
+  const assignments = Array.isArray(rawUser.assignments) ? rawUser.assignments : cap.assignments;
+
+  const managedStores = Array.isArray(rawUser.managedStores)
+    ? rawUser.managedStores
+    : assignments
+        .filter((a) => a.role === 'store_manager' && a.scope_type === 'store')
+        .map((a) => ({ id: a.scope_id, name: a.storeName || a.scope_id, code: a.storeCode || null }));
+
+  const salesStores = Array.isArray(rawUser.salesStores)
+    ? rawUser.salesStores
+    : assignments
+        .filter((a) => a.role === 'sales' && a.scope_type === 'store')
+        .map((a) => ({ id: a.scope_id, name: a.storeName || a.scope_id, code: a.storeCode || null }));
 
   return c.json({
     success: true,
     data: {
       id: user.id,
+      username: rawUser.username || null,
       name: user.name,
+      email: rawUser.email || null,
+      phone: rawUser.phone || null,
+      primaryStoreId: rawUser.primaryStoreId || null,
+      store: rawUser.store || null,
       type: user.type,
       role: user.role,
+      roles: cap.roles,
+      assignments,
       permissions: user.permissions,
+      capabilities: {
+        canAccessAdmin: cap.canAccessAdmin,
+        canAccessSales: cap.canAccessSales,
+        hasSalesRole: cap.hasSalesRole,
+        isGlobalAdmin: cap.isGlobalAdmin,
+        isGlobalManager: cap.isGlobalManager,
+        isStoreManager: cap.isStoreManager,
+        canViewCost: cap.canViewCost,
+      },
+      managedStores,
+      salesStores,
+      defaultHome: cap.defaultHome,
+      mustChangePassword: Boolean(rawUser.mustChangePassword),
+      sessionId: rawUser.sessionId || rawUser.sid || null,
     },
   });
 });

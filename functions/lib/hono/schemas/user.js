@@ -2,13 +2,19 @@ import { z } from 'zod';
 import { MSG } from '../../../_shared/utils.js';
 
 /**
- * 用户登录 Schema
+ * 用户登录 Schema（支持统一 identifier 或兼容旧 username 字段）
  */
-export const LoginSchema = z.object({
-  username: z.string().min(1, MSG.USER.NAME_REQUIRED).max(50),
-  password: z.string().min(1, MSG.USER.PASSWORD_REQUIRED).max(100),
-  turnstileToken: z.string().optional(),
-});
+export const LoginSchema = z
+  .object({
+    identifier: z.string().trim().min(1, MSG.USER.NAME_REQUIRED).max(80).optional(),
+    username: z.string().trim().min(1, MSG.USER.NAME_REQUIRED).max(80).optional(),
+    password: z.string().min(1, MSG.USER.PASSWORD_REQUIRED).max(100),
+    turnstileToken: z.string().optional(),
+  })
+  .refine((data) => Boolean((data.identifier || data.username || '').trim()), {
+    message: MSG.USER.NAME_REQUIRED,
+    path: ['username'],
+  });
 
 /**
  * 用户创建 Schema

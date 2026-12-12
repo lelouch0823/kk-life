@@ -9,8 +9,10 @@ import {
   timingSafeCompare as cryptoTimingSafeCompare,
 } from './crypto.js';
 
-// 管理员认证 Cookie 名称
+// 管理员认证 Cookie 名称（保留历史 ADMIN_AUTH 过渡兼容）
 export const ADMIN_AUTH_COOKIE = 'ADMIN_AUTH';
+export const UNIFIED_ACCESS_COOKIE = 'kk_access';
+export const UNIFIED_REFRESH_COOKIE = 'kk_refresh';
 export const ADMIN_REVOKED_JTI_PREFIX = 'auth:revoked:jti:';
 const DEFAULT_ADMIN_REVOCATION_TTL_SECONDS = 7 * 24 * 3600 + 60;
 
@@ -219,6 +221,9 @@ export async function verifyJWT(token, env) {
     if (payload.tv !== undefined && payload.tv !== null) {
       normalized.tv = Number(payload.tv);
     }
+    if (payload.mcp !== undefined && payload.mcp !== null) {
+      normalized.mcp = Number(payload.mcp) ? 1 : 0;
+    }
     return normalized;
   } catch (error) {
     throw new Error(`${MSG.AUTH.JWT_FAILED}: ${error.message}`);
@@ -266,6 +271,9 @@ export async function generateJWT(user, env, expiresIn = 3600) {
   const tokenVersion = user.tv ?? user.token_version;
   if (tokenVersion !== undefined && tokenVersion !== null) {
     payload.tv = Number(tokenVersion);
+  }
+  if (user.mcp || user.mustChangePassword) {
+    payload.mcp = 1;
   }
 
   return await SimpleJWT.encode(payload, env.JWT_SECRET);
@@ -386,11 +394,22 @@ function readBearerToken(request) {
 
 export function extractRequestToken(
   request,
-  { cookieName = null, preferBearer = false, includeBearer = true } = {}
+  { cookieName = null, cookieNames = null, preferBearer = false, includeBearer = true } = {}
 ) {
-  const cookieToken = cookieName
-    ? normalizeAuthToken(parseCookie(request.headers.get('Cookie') || '')[cookieName])
-    : null;
+  const cookies = parseCookie(request.headers.get('Cookie') || '');
+  let cookieToken = null;
+  const candidateNames = Array.isArray(cookieNames)
+    ? cookieNames
+    : cookieName
+      ? [cookieName]
+      : [];
+  for (const name of candidateNames) {
+    const value = normalizeAuthToken(cookies[name]);
+    if (value) {
+      cookieToken = value;
+      break;
+    }
+  }
   const bearerToken = includeBearer ? readBearerToken(request) : null;
   if (preferBearer) {
     return bearerToken || cookieToken;
@@ -398,12 +417,23 @@ export function extractRequestToken(
   return cookieToken || bearerToken;
 }
 
+export function extractUnifiedAccessToken(
+  request,
+  { preferBearer = false, includeBearer = true } = {}
+) {
+  return extractRequestToken(request, {
+    cookieName: UNIFIED_ACCESS_COOKIE,
+    preferBearer,
+    includeBearer,
+  });
+}
+
 export function extractAdminAuthToken(
   request,
   { preferBearer = false, includeBearer = true } = {}
 ) {
   return extractRequestToken(request, {
-    cookieName: ADMIN_AUTH_COOKIE,
+    cookieNames: [UNIFIED_ACCESS_COOKIE, ADMIN_AUTH_COOKIE],
     preferBearer,
     includeBearer,
   });
@@ -485,15 +515,74 @@ export async function revokeAdminTokenJti(user, env = {}) {
 
 function isMockOrMissingUsersSchemaError(err) {
   const msg = String(err?.message || err || '');
-  return /unexpected sql|no such table:\s*users/i.test(msg);
+  return /unexpected sql|no such table:\s*(users|user_sessions|user_role_assignments)/i.test(msg);
 }
 
 function isMissingTokenVersionColumnError(err) {
-  return /no such column:\s*token_version/i.test(String(err?.message || err || ''));
+  return /no such column:\s*(token_version|is_active|must_change_password|primary_store_id|store|phone|username)/i.test(
+    String(err?.message || err || '')
+  );
+}
+
+async function queryUnifiedUserSession(db, user) {
+  const stmt = db.prepare(
+    `SELECT
+       u.id, u.username, u.name, u.email, u.phone, u.primary_store_id, u.store,
+       u.role, u.permissions, u.is_active, u.must_change_password,
+       COALESCE(u.token_version, 1) AS token_version,
+       us.id AS session_id,
+       us.family_id AS session_family_id,
+       us.revoked_at AS session_revoked_at,
+       us.rotated_at AS session_rotated_at,
+       us.expires_at AS session_expires_at
+     FROM users u
+     LEFT JOIN user_sessions us
+       ON us.id = ? AND us.user_id = u.id
+     WHERE u.id = ?
+     LIMIT 1`
+  );
+  if (!stmt || typeof stmt.bind !== 'function') {
+    return { unsupportedStub: true, row: undefined };
+  }
+  const bound = stmt.bind(user.sid, user.id);
+  if (!bound || typeof bound.first !== 'function') {
+    return { unsupportedStub: true, row: undefined };
+  }
+  const row = await bound.first();
+  return { unsupportedStub: false, row };
+}
+
+async function queryUserAssignmentsOptional(db, userId) {
+  try {
+    const stmt = db.prepare(
+      `SELECT ura.role, ura.scope_type, ura.scope_id,
+              st.name AS store_name, st.code AS store_code
+       FROM user_role_assignments ura
+       LEFT JOIN stores st ON ura.scope_type = 'store' AND st.id = ura.scope_id
+       WHERE ura.user_id = ?
+       ORDER BY ura.created_at ASC, ura.id ASC`
+    );
+    if (!stmt || typeof stmt.bind !== 'function') return null;
+    const bound = stmt.bind(userId);
+    if (!bound || typeof bound.all !== 'function') return null;
+    const res = await bound.all();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    return rows.map((row) => ({
+      role: row.role,
+      scope_type: row.scope_type,
+      scope_id: row.scope_id,
+      storeName: row.store_name || null,
+      storeCode: row.store_code || null,
+    }));
+  } catch {
+    return null;
+  }
 }
 
 async function queryUserSessionRow(db, userId) {
   const primarySql =
+    'SELECT id, username, name, email, phone, primary_store_id, store, role, permissions, is_active, must_change_password, COALESCE(token_version, 1) AS token_version FROM users WHERE id = ? LIMIT 1';
+  const midSql =
     'SELECT id, name, role, permissions, COALESCE(token_version, 1) AS token_version FROM users WHERE id = ? LIMIT 1';
   const fallbackSql = 'SELECT id, name, role, permissions FROM users WHERE id = ? LIMIT 1';
 
@@ -514,17 +603,25 @@ async function queryUserSessionRow(db, userId) {
     return await runQuery(primarySql);
   } catch (err) {
     if (isMissingTokenVersionColumnError(err)) {
-      return await runQuery(fallbackSql);
+      try {
+        return await runQuery(midSql);
+      } catch (err2) {
+        if (isMissingTokenVersionColumnError(err2)) {
+          return await runQuery(fallbackSql);
+        }
+        throw err2;
+      }
     }
     throw err;
   }
 }
 
 /**
- * 核验管理端令牌的服务端活跃态（H-03）：
+ * 核验管理端/统一会话令牌的服务端活跃态（H-03 + SOTA v3.0）：
  * 1. 检查 KV 中 jti 登出吊销标记（覆盖环境变量内置 admin 与显式登出令牌）
- * 2. 对数据库用户（type === 'user'）核验用户仍存在、状态正常且 users.token_version 匹配
- * 3. 在非远端环境下优雅兼容无真实 users 表的轻量路由单测 mock DB
+ * 2. 对携带 sid 的统一用户令牌（kk_access），单次 JOIN 核验 users + user_sessions 活跃态与 assignments
+ * 3. 对历史无 sid 的数据库用户令牌（ADMIN_AUTH），核验 users 活跃态、token_version 并尝试加载 assignments
+ * 4. 在非远端环境下优雅兼容无真实 users 表的轻量路由单测 mock DB
  */
 export async function verifyAdminSessionState(user, env = {}) {
   if (!user) return { active: false, reason: 'missing_user', user: null };
@@ -555,6 +652,78 @@ export async function verifyAdminSessionState(user, env = {}) {
       return { active: false, reason: 'db_unavailable', user: null };
     }
     return { active: true, reason: null, user };
+  }
+
+  // SOTA v3.0：携带 sid 的统一双令牌会话走单次 JOIN（users + user_sessions）
+  if (user.sid) {
+    let unifiedLookup = null;
+    try {
+      unifiedLookup = await queryUnifiedUserSession(env.DB, user);
+    } catch (err) {
+      if (!remoteProtected && isMockOrMissingUsersSchemaError(err)) {
+        unifiedLookup = null;
+      } else {
+        console.error('[Auth] Failed to verify unified user session from D1:', err?.message || err);
+        return { active: false, reason: 'db_error', user: null };
+      }
+    }
+
+    if (unifiedLookup && !unifiedLookup.unsupportedStub) {
+      const { row } = unifiedLookup;
+      if (row === undefined && !remoteProtected && user.tv === undefined && user.ver === undefined) {
+        return { active: true, reason: null, user };
+      }
+      if (!row) {
+        return { active: false, reason: 'user_deleted', user: null };
+      }
+      if (row.is_active === 0 || row.is_active === false) {
+        return { active: false, reason: 'user_disabled', user: null };
+      }
+      const currentTv = Number(row.token_version ?? 1) || 1;
+      const tokenTv = Number(user.tv ?? user.ver ?? 0);
+      if (!Number.isInteger(tokenTv) || tokenTv !== currentTv) {
+        return { active: false, reason: 'token_version_mismatch', user: null };
+      }
+      if (
+        !row.session_id ||
+        row.session_revoked_at !== null ||
+        row.session_rotated_at !== null ||
+        Number(row.session_expires_at || 0) <= Date.now()
+      ) {
+        return { active: false, reason: 'session_inactive', user: null };
+      }
+
+      const assignments = (await queryUserAssignmentsOptional(env.DB, row.id)) || [];
+      const permissions =
+        row.permissions !== undefined && row.permissions !== null
+          ? Array.isArray(row.permissions)
+            ? row.permissions
+            : parseJsonArray(row.permissions, [])
+          : user.permissions;
+
+      const effectiveUser = {
+        ...user,
+        id: row.id,
+        username: row.username || user.username,
+        name: row.name || row.username || user.name,
+        email: row.email ?? null,
+        phone: row.phone ?? null,
+        primaryStoreId: row.primary_store_id ?? null,
+        store: row.store ?? null,
+        role: row.role || user.role,
+        assignments,
+        permissions,
+        type: 'user',
+        isActive: true,
+        mustChangePassword: Boolean(row.must_change_password),
+        tokenVersion: currentTv,
+        tv: currentTv,
+        ver: currentTv,
+        sid: row.session_id,
+        sessionId: row.session_id,
+      };
+      return { active: true, reason: null, user: effectiveUser };
+    }
   }
 
   let lookup;
@@ -601,18 +770,27 @@ export async function verifyAdminSessionState(user, env = {}) {
     return { active: false, reason: 'token_version_mismatch', user: null };
   }
 
+  const assignments = await queryUserAssignmentsOptional(env.DB, row.id);
   const hasRealUserRowRole = typeof row.role === 'string' && row.role.trim().length > 0;
   const effectiveUser = hasRealUserRowRole
     ? {
         ...user,
+        username: row.username ?? user.username,
         name: row.name || user.name,
+        email: row.email ?? null,
+        phone: row.phone ?? null,
+        primaryStoreId: row.primary_store_id ?? null,
+        store: row.store ?? null,
         role: row.role,
+        ...(Array.isArray(assignments) && assignments.length > 0 ? { assignments } : {}),
         permissions:
           row.permissions !== undefined && row.permissions !== null
             ? Array.isArray(row.permissions)
               ? row.permissions
               : parseJsonArray(row.permissions, [])
             : user.permissions,
+        mustChangePassword: Boolean(row.must_change_password),
+        tokenVersion: currentTv,
         tv: currentTv,
       }
     : user;
@@ -621,20 +799,36 @@ export async function verifyAdminSessionState(user, env = {}) {
 }
 
 /**
- * 检查请求是否来自已认证且会话未吊销的管理员（无抛错版本）
+ * 解析 Edge 页面路由鉴权状态（供 functions/_middleware.js 使用）
+ */
+export async function resolveEdgePageAuth(request, env) {
+  try {
+    const token = extractAdminAuthToken(request);
+    if (!token) return { authenticated: false, user: null };
+    const user = await verifyJWT(token, env);
+    if (!isAdminUserContext(user)) return { authenticated: false, user: null };
+    const state = await verifyAdminSessionState(user, env);
+    if (!state.active || !state.user) return { authenticated: false, user: null };
+    return { authenticated: true, user: state.user };
+  } catch {
+    return { authenticated: false, user: null };
+  }
+}
+
+/**
+ * 检查请求是否来自已认证且会话未吊销的管理端用户（无抛错版本）
  * @param {Request} request
  * @param {Object} env
  * @returns {Promise<boolean>}
  */
 export async function isAdminAuthenticated(request, env) {
-  try {
-    const token = extractAdminAuthToken(request);
-    if (!token) return false;
-    const user = await verifyJWT(token, env);
-    if (!isAdminUserContext(user)) return false;
-    const state = await verifyAdminSessionState(user, env);
-    return state.active;
-  } catch {
-    return false;
+  const resolved = await resolveEdgePageAuth(request, env);
+  if (!resolved.authenticated || !resolved.user) return false;
+  const u = resolved.user;
+  if (u.type === 'admin') return true;
+  const assignments = Array.isArray(u.assignments) ? u.assignments : [];
+  if (assignments.length > 0) {
+    return assignments.some((a) => a.role && a.role !== 'sales');
   }
+  return u.role !== 'sales';
 }

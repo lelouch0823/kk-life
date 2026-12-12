@@ -5,9 +5,13 @@ import {
   extractRequestToken,
   MSG,
 } from '../../../_shared/utils.js';
-import { verifyAdminSessionState } from '../../../api/utils/auth.js';
-import { evaluateUserPermission } from '../../authz/index.js';
+import {
+  UNIFIED_ACCESS_COOKIE,
+  verifyAdminSessionState,
+} from '../../../api/utils/auth.js';
+import { evaluateScopedPermission, evaluateUserPermission } from '../../authz/index.js';
 import { isLegacyJwtContext } from '../_shared/auth-context.js';
+import { resolveDataScope } from '../_shared/data-scope.js';
 import {
   getAuditScheduler,
   getRequestAuditContext,
@@ -22,9 +26,11 @@ import {
  */
 export const publicRoutes = [
   '/api/v1/auth/login',
+  '/api/v1/auth/refresh',
   '/api/v1/auth/check',
   '/api/v1/auth/logout',
   '/api/v1/auth/token',
+  '/api/v1/auth/wechat-login',
   '/api/sales/auth/login',
   '/api/sales/auth/refresh',
   '/api/sales/auth/logout',
@@ -34,6 +40,16 @@ export const publicRoutes = [
   '/api/manage/oauth/revoke',
   '/api/manage/oauth/userinfo',
 ];
+
+// 处于 must_change_password 强制改密态时仅允许访问的白名单接口
+const PASSWORD_CHANGE_ALLOWED_PATHS = new Set([
+  '/api/v1/auth/me',
+  '/api/v1/auth/change-password',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/logout-all',
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/check',
+]);
 
 // Routes that are intentionally public by prefix, with path-boundary matching.
 const publicRoutePrefixes = ['/api/v1/health', '/api/v1/api-docs', '/api/gallery', '/api/space'];
@@ -45,7 +61,7 @@ function isPublicRoute(path) {
 }
 
 /**
- * JWT 认证中间件
+ * JWT / 统一会话认证中间件
  */
 export async function authMiddleware(c, next) {
   const path = c.req.path;
@@ -82,10 +98,13 @@ export async function authMiddleware(c, next) {
     );
   };
 
-  // 获取 Token（优先从 Authorization Header，其次从对应端 Cookie）
+  // 获取 Token（优先 Authorization Bearer，其次统一 Cookie kk_access，最后历史过渡 Cookie）
   const isSalesRoute = path.startsWith('/api/sales/');
   let token = isSalesRoute
-    ? extractRequestToken(c.req.raw, { cookieName: 'sales_token', preferBearer: true })
+    ? extractRequestToken(c.req.raw, {
+        cookieNames: [UNIFIED_ACCESS_COOKIE, 'sales_token'],
+        preferBearer: true,
+      })
     : extractAdminAuthToken(c.req.raw, { preferBearer: true });
 
   // 检查 API Key
@@ -96,6 +115,7 @@ export async function authMiddleware(c, next) {
         // 验证 API Key (支持 D1 和 DEFAULT_API_KEY)
         const user = await verifyApiKey(apiKey, c.env);
         c.set('user', user);
+        c.set('dataScope', resolveDataScope(user));
         return next();
       } catch (err) {
         console.error('API Key Verification Failed:', err);
@@ -136,31 +156,75 @@ export async function authMiddleware(c, next) {
         401
       );
     }
-    // 防御纵深：管理端与 V1 端点仅接受管理类令牌。
-    // 同一 JWT_SECRET 也会签发销售端（salesperson）与公开分享（public_file_access）令牌，
-    // 仅靠 OPA 权限校验兜底，一旦某个 manage 端点漏配 requirePermission 即成越权入口。
-    // type 缺失视为遗留 'jwt'（由 isLegacyJwtContext 决定去留）。
+
+    const tokenType = payload.type || 'jwt';
+
+    // 统一身份（admin / user）核验服务端活跃态与强制改密守卫
+    if (tokenType === 'admin' || tokenType === 'user') {
+      const sessionState = await verifyAdminSessionState(payload, c.env);
+      if (!sessionState.active) {
+        recordUnauthorizedAttempt(sessionState.reason || 'revoked_jwt');
+        return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
+      }
+      const effectiveUser = sessionState.user || payload;
+      const dataScope = resolveDataScope(effectiveUser);
+      c.set('user', effectiveUser);
+      c.set('dataScope', dataScope);
+
+      // 强制改密拦截：首次登录/被重置密码时仅放行 /api/v1/auth/{me,change-password,logout*}
+      const mustChange = Boolean(effectiveUser.mustChangePassword || payload.mcp === 1);
+      if (mustChange && !PASSWORD_CHANGE_ALLOWED_PATHS.has(path)) {
+        return c.json(
+          {
+            success: false,
+            code: 'PASSWORD_CHANGE_REQUIRED',
+            error: '首次登录或密码已被重置，请先修改密码',
+          },
+          403
+        );
+      }
+
+      // 门户隔离（防御纵深）：
+      // 1. /api/manage/* 必须具备 portal:admin（纯 sales 账号零管理后台入口）
+      if (path.startsWith('/api/manage/')) {
+        const canEnterAdmin = await checkPermission(c, effectiveUser, 'portal:admin');
+        if (!canEnterAdmin) {
+          recordUnauthorizedAttempt('forbidden_portal_admin');
+          return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+        }
+      }
+
+      // 2. /api/sales/* 仅允许统一落库身份（type === 'user'）且具备 portal:sales；
+      // 历史环境变量孤立令牌（type === 'admin'）禁止跨入销售端
+      if (isSalesRoute) {
+        if (tokenType !== 'user') {
+          recordUnauthorizedAttempt('forbidden_token_type');
+          return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+        }
+        const canEnterSales = await checkPermission(c, effectiveUser, 'portal:sales');
+        if (!canEnterSales) {
+          recordUnauthorizedAttempt('forbidden_portal_sales');
+          return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+        }
+      }
+
+      return next();
+    }
+
+    // 非统一令牌（历史 salesperson / api_key / jwt）按命名空间做防御纵深隔离
     if (path.startsWith('/api/manage/') || path.startsWith('/api/v1/')) {
-      const tokenType = payload.type || 'jwt';
       const adminTokenTypes = ['admin', 'user', 'api_key', 'jwt'];
       if (!adminTokenTypes.includes(tokenType)) {
         recordUnauthorizedAttempt('forbidden_token_type');
         return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
       }
-      if (tokenType === 'admin' || tokenType === 'user') {
-        const sessionState = await verifyAdminSessionState(payload, c.env);
-        if (!sessionState.active) {
-          recordUnauthorizedAttempt(sessionState.reason || 'revoked_jwt');
-          return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
-        }
-        c.set('user', sessionState.user || payload);
-        return next();
-      }
-    } else if (isSalesRoute && payload.type !== 'salesperson') {
+    } else if (isSalesRoute && tokenType !== 'salesperson') {
       recordUnauthorizedAttempt('forbidden_token_type');
       return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
     }
+
     c.set('user', payload);
+    c.set('dataScope', resolveDataScope(payload));
     return next();
   } catch (err) {
     console.error('JWT Verification Failed:', err);
@@ -247,7 +311,16 @@ export function requirePermission(permission) {
   };
 }
 
-export async function checkPermission(c, user, permission) {
+export async function checkPermission(c, user, permission, resource = null) {
+  if (resource) {
+    return evaluateScopedPermission({
+      user,
+      permission,
+      resource,
+      path: c.req.path,
+      method: c.req.method,
+    });
+  }
   return evaluateUserPermission({
     user,
     permission,

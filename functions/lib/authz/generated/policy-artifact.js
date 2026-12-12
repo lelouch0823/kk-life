@@ -14,6 +14,7 @@ export const POLICY_METADATA = {
       "label": "总部运营",
       "scope": "global",
       "permissions": [
+        "portal:admin",
         "files:read",
         "files:write",
         "files:delete",
@@ -27,6 +28,7 @@ export const POLICY_METADATA = {
         "products:manage",
         "orders:manage",
         "users:read",
+        "stores:read",
         "webhooks:read",
         "stats:read"
       ]
@@ -35,6 +37,7 @@ export const POLICY_METADATA = {
       "label": "门店店长",
       "scope": "store",
       "permissions": [
+        "portal:admin",
         "files:read",
         "notifications:read",
         "notifications:write",
@@ -42,22 +45,27 @@ export const POLICY_METADATA = {
         "orders:manage",
         "users:read",
         "users:write",
+        "stores:read",
         "stats:read"
       ]
     },
     "sales": {
       "label": "销售顾问",
       "scope": "store",
-      "permissions": []
+      "permissions": [
+        "portal:sales"
+      ]
     },
     "viewer": {
       "label": "只读观察者",
       "scope": "global",
       "permissions": [
+        "portal:admin",
         "files:read",
         "notifications:read",
         "spaces:read",
         "users:read",
+        "stores:read",
         "stats:read"
       ]
     },
@@ -65,6 +73,7 @@ export const POLICY_METADATA = {
       "label": "安全审计员",
       "scope": "global",
       "permissions": [
+        "portal:admin",
         "audit:read",
         "audit:export"
       ]
@@ -73,6 +82,7 @@ export const POLICY_METADATA = {
       "label": "普通成员",
       "scope": "global",
       "permissions": [
+        "portal:admin",
         "files:read",
         "notifications:read",
         "spaces:read"
@@ -80,6 +90,8 @@ export const POLICY_METADATA = {
     }
   },
   "actions": [
+    "portal:admin",
+    "portal:sales",
     "files:read",
     "files:write",
     "files:delete",
@@ -94,6 +106,8 @@ export const POLICY_METADATA = {
     "orders:manage",
     "users:read",
     "users:write",
+    "stores:read",
+    "stores:manage",
     "webhooks:read",
     "webhooks:write",
     "stats:read",
@@ -102,6 +116,8 @@ export const POLICY_METADATA = {
     "admin:full"
   ],
   "actionLabels": {
+    "portal:admin": "访问管理后台",
+    "portal:sales": "访问销售工作台",
     "files:read": "读取文件",
     "files:write": "创建/编辑文件",
     "files:delete": "删除文件",
@@ -112,6 +128,8 @@ export const POLICY_METADATA = {
     "folders:delete": "删除文件夹",
     "users:read": "查看成员",
     "users:write": "管理成员",
+    "stores:read": "查看门店",
+    "stores:manage": "管理门店",
     "webhooks:read": "查看 Webhooks",
     "webhooks:write": "管理 Webhooks",
     "stats:read": "查看统计",

@@ -12,6 +12,7 @@ import {
   extractAdminAuthToken,
   extractRequestToken,
   isAdminUserContext,
+  UNIFIED_ACCESS_COOKIE,
   verifyAdminSessionState,
   verifyJWT,
   verifyScopedAccessToken,
@@ -100,7 +101,105 @@ async function loadFileRecord(env, fileId) {
 }
 
 async function isSalespersonAuthorizedForFile(env, request, fileRecord, matchBy = 'id') {
+  const unifiedJwt = extractRequestToken(request, { cookieName: UNIFIED_ACCESS_COOKIE });
   const salesJwt = extractRequestToken(request, { cookieName: 'sales_token' });
+  const nowMs = Date.now();
+  const fileMatchPredicate =
+    matchBy === 'storage_key'
+      ? 'f.storage_key = ? AND f.is_deleted = 0'
+      : 'f.id = ? AND f.is_deleted = 0';
+  const fileMatchValue = matchBy === 'storage_key' ? fileRecord.storage_key : fileRecord.id;
+
+  // 1. 优先核验统一身份（kk_access）具备 portal:sales 的成员
+  if (unifiedJwt) {
+    try {
+      const payload = await verifyJWT(unifiedJwt, env);
+      if (isAdminUserContext(payload)) {
+        const sessionState = await verifyAdminSessionState(payload, env);
+        const effectiveUser = sessionState.active ? sessionState.user : null;
+        if (effectiveUser) {
+          const canSales = await evaluateActionPermission({
+            user: effectiveUser,
+            permission: 'portal:sales',
+          });
+          if (canSales) {
+            const match = await env.DB.prepare(
+              `SELECT 1
+               FROM files f
+               WHERE ${fileMatchPredicate}
+                 AND (
+                   f.created_by = ?
+                   OR EXISTS (
+                     SELECT 1
+                     FROM order_files of
+                     JOIN orders o ON o.id = of.order_id
+                     WHERE of.file_id = f.id
+                       AND o.salesperson_id = ?
+                       AND o.archived_at IS NULL
+                   )
+                   OR EXISTS (
+                     SELECT 1
+                     FROM spaces s
+                     WHERE (s.expires_at IS NULL OR s.expires_at >= ?)
+                       AND (
+                         s.share_mode = 'all'
+                         OR (s.share_mode = 'selected' AND EXISTS (
+                           SELECT 1
+                           FROM space_salesperson_shares sss
+                           WHERE sss.space_id = s.id
+                             AND sss.salesperson_id = ?
+                         ))
+                       )
+                       AND (
+                         s.cover_file_id = f.id
+                         OR EXISTS (
+                           SELECT 1
+                           FROM space_files sf
+                           WHERE sf.space_id = s.id
+                             AND sf.file_id = f.id
+                         )
+                       )
+                   )
+                   OR EXISTS (
+                     SELECT 1
+                     FROM variant_images vi
+                     JOIN product_variants pv ON pv.id = vi.variant_id AND pv.status = 'active'
+                     WHERE vi.image_id IN (f.id, f.storage_key)
+                   )
+                   OR EXISTS (
+                     SELECT 1
+                     FROM product_variants pv
+                     WHERE pv.status = 'active'
+                       AND pv.image_id IN (f.id, f.storage_key)
+                   )
+                   OR EXISTS (
+                     SELECT 1
+                     FROM products p
+                     JOIN product_projection pp ON pp.product_id = p.id
+                     WHERE COALESCE(pp.active_variant_count, 0) > 0
+                       AND p.images IS NOT NULL
+                       AND (instr(p.images, f.storage_key) > 0 OR instr(p.images, f.id) > 0)
+                       AND json_valid(p.images)
+                       AND EXISTS (
+                         SELECT 1
+                         FROM json_each(p.images) je
+                         WHERE je.value IN (f.id, f.storage_key, '/file/' || f.storage_key, '/file/' || f.id)
+                       )
+                   )
+                 )
+               LIMIT 1`
+            )
+              .bind(fileMatchValue, effectiveUser.id, effectiveUser.id, nowMs, effectiveUser.id)
+              .first();
+            if (match) return true;
+          }
+        }
+      }
+    } catch {
+      // 回退检查历史 sales_token
+    }
+  }
+
   if (!salesJwt) return false;
 
   try {
@@ -109,15 +208,6 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord, matchBy 
     if (!payload.sid) return false;
     const tokenVersion = Number(payload.ver ?? 0);
     if (!Number.isInteger(tokenVersion) || tokenVersion < 1) return false;
-
-    const nowMs = Date.now();
-    // 当按 storage_key 访问时，基于 WHERE f.storage_key = ? AND f.is_deleted = 0 扫描全部活跃副本，
-    // 任意一条满足权限即放行，消除 LIMIT 1 随机择行导致的 401 误拒
-    const fileMatchPredicate =
-      matchBy === 'storage_key'
-        ? 'f.storage_key = ? AND f.is_deleted = 0'
-        : 'f.id = ? AND f.is_deleted = 0';
-    const fileMatchValue = matchBy === 'storage_key' ? fileRecord.storage_key : fileRecord.id;
 
     const match = await env.DB.prepare(
       `SELECT 1
@@ -222,11 +312,20 @@ async function resolveAdminFileAccess(request, env) {
     if (!isAdminUserContext(user)) return null;
     const sessionState = await verifyAdminSessionState(user, env);
     if (!sessionState.active) return null;
+    const effectiveUser = sessionState.user || user;
     const allowed = await evaluateActionPermission({
-      user: sessionState.user || user,
+      user: effectiveUser,
       permission: 'files:read',
     });
     if (!allowed) {
+      // 若为纯销售统一身份，交由 isSalespersonAuthorizedForFile 校验销售域文件权限
+      const canSales = await evaluateActionPermission({
+        user: effectiveUser,
+        permission: 'portal:sales',
+      });
+      if (canSales) {
+        return null;
+      }
       return { error: new Response('Forbidden', { status: 403 }) };
     }
     return { type: 'admin' };

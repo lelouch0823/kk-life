@@ -5,6 +5,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { CORS_MAX_AGE } from '../../_shared/utils.js';
 
 import { authMiddleware } from './middleware/auth.js';
+import { csrfOriginGuardMiddleware } from './middleware/csrf.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { traceIdMiddleware } from './middleware/traceId.js';
@@ -31,6 +32,8 @@ import manageSharesRoutes from './routes/manage/shares.js';
 import manageUtilsRoutes from './routes/manage/utils.js';
 import manageCustomersRoutes from './routes/manage/customers.js';
 import manageSalespersonsRoutes from './routes/manage/salespersons.js';
+import manageMembersRoutes from './routes/manage/members.js';
+import manageStoresRoutes from './routes/manage/stores.js';
 import manageUploadRoutes from './routes/manage/upload.js';
 import manageBackupsRoutes from './routes/manage/backups.js';
 import manageSettingsRoutes from './routes/manage/settings.js';
@@ -111,10 +114,10 @@ app.use('/api/*', rateLimitMiddleware);
 // 认证中间件配置
 // ============================================
 
-app.use('/api/v1/*', authMiddleware);
-app.use('/api/manage/*', authMiddleware);
+app.use('/api/v1/*', csrfOriginGuardMiddleware, authMiddleware);
+app.use('/api/manage/*', csrfOriginGuardMiddleware, authMiddleware);
 // 注意：/api/sales/login 和 wechat-login 在 authMiddleware 内部通过 publicRoutes 排除
-app.use('/api/sales/*', authMiddleware);
+app.use('/api/sales/*', csrfOriginGuardMiddleware, authMiddleware);
 
 app.route('/api/v1/auth', authRoutes);
 app.route('/api/v1/health', healthRoutes);
@@ -140,6 +143,8 @@ app.route('/api/manage/shares', manageSharesRoutes);
 app.route('/api/manage/utils', manageUtilsRoutes);
 app.route('/api/manage/customers', manageCustomersRoutes);
 app.route('/api/manage/salespersons', manageSalespersonsRoutes);
+app.route('/api/manage/members', manageMembersRoutes);
+app.route('/api/manage/stores', manageStoresRoutes);
 app.route('/api/manage/upload', manageUploadRoutes);
 app.route('/api/manage/backups', manageBackupsRoutes);
 app.route('/api/manage/settings', manageSettingsRoutes);

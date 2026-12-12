@@ -1,7 +1,10 @@
 import { MSG } from '../../../_shared/utils.js';
 import { authenticateSalesperson } from '../../../api/utils/salesperson-auth.js';
+import { checkPermission } from './auth.js';
+import { csrfOriginGuardMiddleware } from './csrf.js';
+import { deriveUserCapabilities, resolveDataScope } from '../_shared/data-scope.js';
 
-const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+export { csrfOriginGuardMiddleware as salesOriginGuardMiddleware };
 
 const resolveAuthStatus = (message) => {
   if (message === MSG.SALESPERSON.NOT_FOUND) return 401;
@@ -20,114 +23,110 @@ const resolveAuthStatus = (message) => {
   return null;
 };
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-const PRIVATE_LAN_IPV4_RE =
-  /^(?:10\.(?:\d{1,3}\.){2}\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})$/;
-const MDNS_LOCAL_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.local$/;
+async function ensureSalespersonAnchorForUnifiedUser(db, user) {
+  const existing = await db
+    .prepare(
+      `SELECT id, name, store, phone, is_active, COALESCE(token_version, 1) AS token_version, store_id
+       FROM salespersons
+       WHERE user_id = ? OR id = ?
+       LIMIT 1`
+    )
+    .bind(user.id, user.id)
+    .first();
 
-function isPrivateLanHostname(hostname) {
-  const normalized = String(hostname || '').toLowerCase();
-  if (MDNS_LOCAL_HOST_RE.test(normalized)) {
-    return true;
+  if (existing) {
+    return {
+      id: existing.id,
+      userId: user.id,
+      name: user.name || existing.name,
+      store: user.store || existing.store || null,
+      storeId: user.primaryStoreId || existing.store_id || null,
+      phone: user.phone || existing.phone || null,
+      is_active: 1,
+      token_version: Number(user.tokenVersion || user.tv || existing.token_version || 1),
+      sessionId: user.sessionId || user.sid || null,
+      isUnifiedUser: true,
+    };
   }
-  if (!PRIVATE_LAN_IPV4_RE.test(normalized)) {
-    return false;
-  }
-  return normalized.split('.').every((octet) => {
-    const n = Number(octet);
-    return Number.isInteger(n) && n >= 0 && n <= 255;
-  });
-}
 
-function parseAllowedOrigins(env = {}) {
-  return String(env?.CORS_ORIGINS || '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
+  // 全局超管/多角色用户切入销售端时，若尚未有 salespersons 外键锚点行，惰性补齐（支持下单 FK）
+  const nowMs = Date.now();
+  try {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO salespersons (
+           id, name, store, phone, access_token, password_hash, plain_password,
+           is_active, token_version, user_id, store_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, '__delegated_to_users__', NULL, 1, 1, ?, ?, ?, ?)`
+      )
+      .bind(
+        user.id,
+        user.name || user.username || 'Sales',
+        user.store || null,
+        user.phone || null,
+        user.id,
+        user.id,
+        user.primaryStoreId || null,
+        nowMs,
+        nowMs
+      )
+      .run();
+  } catch {
+    // 非迁移态 mock DB 忽略惰性锚点创建失败
+  }
+
+  return {
+    id: user.id,
+    userId: user.id,
+    name: user.name || user.username || 'Sales',
+    store: user.store || null,
+    storeId: user.primaryStoreId || null,
+    phone: user.phone || null,
+    is_active: 1,
+    token_version: Number(user.tokenVersion || user.tv || 1),
+    sessionId: user.sessionId || user.sid || null,
+    isUnifiedUser: true,
+  };
 }
 
 /**
- * 本地开发 Vite 代理场景兼容：
- * 1. 当 Vite（localhost:3000）使用 changeOrigin 代理到 Wrangler（127.0.0.1:8080）时，
- *    请求双端均处于本机回环地址且非生产环境，允许通过；
- * 2. 仅当显式 ENVIRONMENT=development 时，额外放行局域网私有 IP / .local 来源经 Vite
- *    代理到本机开发服务（如手机访问 http://192.168.x.x:3000 -> 127.0.0.1:8080）；
- * 任何外部站点、preview 或 production 环境异源一律 403。
- */
-function isLocalLoopbackDevOriginPair(requestUrl, originUrl, env = {}) {
-  const envName = String(env?.ENVIRONMENT || '').toLowerCase();
-  if (envName === 'production') {
-    return false;
-  }
-  const reqHost = String(requestUrl.hostname || '').toLowerCase();
-  const originHost = String(originUrl.hostname || '').toLowerCase();
-  if (LOOPBACK_HOSTS.has(reqHost) && LOOPBACK_HOSTS.has(originHost)) {
-    return true;
-  }
-  if (
-    envName === 'development' &&
-    (originUrl.protocol === 'http:' || originUrl.protocol === 'https:')
-  ) {
-    const isReqLocal = LOOPBACK_HOSTS.has(reqHost) || isPrivateLanHostname(reqHost);
-    const isOriginLocal = LOOPBACK_HOSTS.has(originHost) || isPrivateLanHostname(originHost);
-    return isReqLocal && isOriginLocal;
-  }
-  return false;
-}
-
-/**
- * 销售端写请求 CSRF 同源守卫：
- * 仅作用于基于 Cookie 的状态变更请求（POST/PUT/PATCH/DELETE）；
- * 校验 Origin 或 Sec-Fetch-Site，阻断跨站伪造写请求。
- */
-export const salesOriginGuardMiddleware = async (c, next) => {
-  const method = String(c.req.method || 'GET').toUpperCase();
-  if (SAFE_HTTP_METHODS.has(method)) {
-    return next();
-  }
-
-  // 非 Cookie 场景（显式 Authorization Bearer，如小程序/脚本）不受浏览器 Cookie CSRF 影响
-  const authHeader = c.req.header('Authorization') || '';
-  if (authHeader.startsWith('Bearer ')) {
-    return next();
-  }
-
-  const secFetchSite = String(c.req.header('Sec-Fetch-Site') || '').toLowerCase();
-  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'same-site' && secFetchSite !== 'none') {
-    return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
-  }
-
-  const origin = c.req.header('Origin');
-  if (origin) {
-    try {
-      const requestUrl = new URL(c.req.url);
-      const originUrl = new URL(origin);
-      const requestOrigin = requestUrl.origin;
-      const allowedOrigins = parseAllowedOrigins(c.env);
-      if (
-        origin !== requestOrigin &&
-        !allowedOrigins.includes(origin) &&
-        !isLocalLoopbackDevOriginPair(requestUrl, originUrl, c.env)
-      ) {
-        return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
-      }
-    } catch {
-      return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
-    }
-  }
-
-  return next();
-};
-
-/**
- * 销售人员有状态会话鉴权中间件（彻底摆脱路径 :token）
+ * 销售端有状态会话鉴权中间件（SOTA v3.0 统一身份 + 历史 sales_token 平滑兼容）
  *
- * 职责：
- * 1. 验证短效 Access JWT（HttpOnly Cookie 或 Bearer）
- * 2. 核验 D1 中销售员启用态、token_version 与活跃 sales_sessions 记录
- * 3. 将销售人员与当前 sessionId 存入 context
+ * 1. 若前置 authMiddleware 已解析出统一身份（type === 'user' / 'admin'），经 OPA 校验 portal:sales 后直接派生 salesperson 上下文；
+ * 2. 否则兼容历史独立 sales_token（type === 'salesperson'）路径，确保存量单测与平滑迁移无回归。
  */
 export const salesAuthMiddleware = async (c, next) => {
+  const unifiedUser = c.get('user');
+  if (unifiedUser && (unifiedUser.type === 'user' || unifiedUser.type === 'admin')) {
+    const allowed = await checkPermission(c, unifiedUser, 'portal:sales');
+    if (!allowed) {
+      return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+    }
+
+    const cap = deriveUserCapabilities(unifiedUser);
+    const salesperson = c.env?.DB
+      ? await ensureSalespersonAnchorForUnifiedUser(c.env.DB, unifiedUser)
+      : {
+          id: unifiedUser.id,
+          userId: unifiedUser.id,
+          name: unifiedUser.name || unifiedUser.username || 'Sales',
+          store: unifiedUser.store || null,
+          storeId: unifiedUser.primaryStoreId || null,
+          phone: unifiedUser.phone || null,
+          is_active: 1,
+          token_version: Number(unifiedUser.tokenVersion || unifiedUser.tv || 1),
+          sessionId: unifiedUser.sessionId || unifiedUser.sid || null,
+          isUnifiedUser: true,
+        };
+
+    salesperson.salesStoreIds = cap.salesStoreIds;
+    salesperson.canAccessAdmin = cap.canAccessAdmin;
+    c.set('salesperson', salesperson);
+    c.set('dataScope', unifiedUser.dataScope || resolveDataScope(unifiedUser));
+    await next();
+    return;
+  }
+
   let salesperson = null;
   try {
     salesperson = await authenticateSalesperson(c.req.raw, c.env);

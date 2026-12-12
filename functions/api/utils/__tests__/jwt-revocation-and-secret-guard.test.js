@@ -129,9 +129,9 @@ function createBootstrappedEnv(overrides = {}) {
 
 function extractTokenFromSetCookie(response) {
   const cookieHeader = response.headers.get('Set-Cookie') || '';
-  const match = cookieHeader.match(new RegExp(`${ADMIN_AUTH_COOKIE}=([^;]+)`));
+  const match = cookieHeader.match(new RegExp(`(?:kk_access|${ADMIN_AUTH_COOKIE})=([^;]+)`));
   if (!match || !match[1]) {
-    throw new Error(`Missing ${ADMIN_AUTH_COOKIE} in Set-Cookie: ${cookieHeader}`);
+    throw new Error(`Missing kk_access/${ADMIN_AUTH_COOKIE} in Set-Cookie: ${cookieHeader}`);
   }
   return match[1];
 }
@@ -279,7 +279,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     });
     expect(fileOk.status).toBe(200);
 
-    // 2. 调用 POST /api/v1/auth/logout 登出 -> users.token_version 递增至 2，旧 JWT 全入口立即失效
+    // 2. 调用 POST /api/v1/auth/logout 单设备登出 -> 吊销当前 user_sessions 行与 jti，旧 JWT 全入口立即失效（不影响其他设备）
     const logoutRes = await app.request(
       'http://localhost/api/v1/auth/logout',
       {
@@ -290,8 +290,10 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     );
     expect(logoutRes.status).toBe(200);
     expect(
-      sqlite.prepare('SELECT token_version FROM users WHERE id = ?').get('usr_mgr_1').token_version
-    ).toBe(2);
+      sqlite
+        .prepare('SELECT revoked_at FROM user_sessions WHERE id = ?')
+        .get(decodedV1.sid).revoked_at
+    ).not.toBeNull();
 
     const apiAfterLogout = await app.request(
       'http://localhost/api/manage/protected',
@@ -319,7 +321,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     });
     expect(fileAfterLogout.status).toBe(401);
 
-    // 3. 重新通过 /api/v1/auth/token 拿到 tv=2 的新 JWT，随后管理员将其角色降级为 viewer -> token_version 升至 3，tv=2 立即失效
+    // 3. 重新通过 /api/v1/auth/token 拿到 tv=1 的新 JWT，随后管理员将其角色降级为 viewer -> token_version 升至 2，tv=1 立即失效
     const reloginRes = await app.request(
       'http://localhost/api/v1/auth/token',
       {
@@ -331,7 +333,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     );
     expect(reloginRes.status).toBe(200);
     const tokenV2 = (await reloginRes.json()).data.token;
-    expect((await verifyJWT(tokenV2, env)).tv).toBe(2);
+    expect((await verifyJWT(tokenV2, env)).tv).toBe(1);
 
     const rootAdminToken = await generateJWT(
       { id: 'admin', name: 'admin', type: 'admin', role: 'admin', tv: 1 },
@@ -353,7 +355,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     expect(roleChangeRes.status).toBe(200);
     expect(
       sqlite.prepare('SELECT token_version FROM users WHERE id = ?').get('usr_mgr_1').token_version
-    ).toBe(3);
+    ).toBe(2);
 
     const apiAfterRoleChange = await app.request(
       'http://localhost/api/manage/protected',
@@ -362,7 +364,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     );
     expect(apiAfterRoleChange.status).toBe(401);
 
-    // 4. 再次登录拿到 tv=3 的 Cookie JWT，管理员重置该账号密码 -> token_version 升至 4，tv=3 立即失效
+    // 4. 再次登录拿到 tv=2 的 Cookie JWT，管理员重置该账号密码 -> token_version 升至 3，tv=2 立即失效
     const loginV3Res = await app.request(
       'http://localhost/api/v1/auth/login',
       {
@@ -374,7 +376,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     );
     expect(loginV3Res.status).toBe(200);
     const tokenV3 = extractTokenFromSetCookie(loginV3Res);
-    expect((await verifyJWT(tokenV3, env)).tv).toBe(3);
+    expect((await verifyJWT(tokenV3, env)).tv).toBe(2);
 
     const passwordChangeRes = await app.request(
       'http://localhost/api/v1/users/usr_mgr_1',
@@ -391,7 +393,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     expect(passwordChangeRes.status).toBe(200);
     expect(
       sqlite.prepare('SELECT token_version FROM users WHERE id = ?').get('usr_mgr_1').token_version
-    ).toBe(4);
+    ).toBe(3);
 
     const apiAfterPasswordChange = await app.request(
       'http://localhost/api/manage/protected',
@@ -400,7 +402,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     );
     expect(apiAfterPasswordChange.status).toBe(401);
 
-    // 5. 使用新密码登录拿到 tv=4 的 JWT，管理员删除该账号 -> 旧 JWT 立即 401 失效
+    // 5. 使用新密码登录拿到 tv=3 的 JWT，管理员删除该账号 -> 旧 JWT 立即 401 失效
     const loginV4Res = await app.request(
       'http://localhost/api/v1/auth/login',
       {
@@ -412,7 +414,7 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     );
     expect(loginV4Res.status).toBe(200);
     const tokenV4 = extractTokenFromSetCookie(loginV4Res);
-    expect((await verifyJWT(tokenV4, env)).tv).toBe(4);
+    expect((await verifyJWT(tokenV4, env)).tv).toBe(3);
 
     const deleteRes = await app.request(
       'http://localhost/api/v1/users/usr_mgr_1',
