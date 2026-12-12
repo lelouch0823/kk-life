@@ -381,6 +381,91 @@ describe('Wave 2B: Unified Auth, Stores, Members, CSRF & Scoped RBAC Routes (rea
     );
     expect(legitCreateRes.status).toBe(201);
 
+    // 店长尝试给本店销售注入直授 permissions（垂直提权）-> 403
+    const permEscalateRes = await app.request(
+      'https://app.example.com/api/manage/members',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: buildCookieHeader(mgrCookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({
+          username: 'rogue_perm_sales',
+          name: '直授提权销售',
+          password: 'Password123',
+          primaryStoreId: storeA.id,
+          assignments: [{ role: 'sales', scopeType: 'store', scopeId: storeA.id }],
+          permissions: ['admin:full', 'portal:admin'],
+        }),
+      },
+      env
+    );
+    expect(permEscalateRes.status).toBe(403);
+
+    // 店长尝试把新建成员 primaryStoreId 指向他店 -> 403
+    const primarySpoofRes = await app.request(
+      'https://app.example.com/api/manage/members',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: buildCookieHeader(mgrCookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({
+          username: 'rogue_primary_sales',
+          name: '主店越界销售',
+          password: 'Password123',
+          primaryStoreId: storeB.id,
+          assignments: [{ role: 'sales', scopeType: 'store', scopeId: storeA.id }],
+        }),
+      },
+      env
+    );
+    expect(primarySpoofRes.status).toBe(403);
+
+    // 活跃设备列表接口应完整返回非空设备字段（camelCase 映射正确）
+    const sessionsRes = await app.request(
+      'https://app.example.com/api/v1/auth/sessions',
+      {
+        headers: { Cookie: buildCookieHeader(mgrCookies) },
+      },
+      env
+    );
+    expect(sessionsRes.status).toBe(200);
+    const sessionsBody = await sessionsRes.json();
+    expect(sessionsBody.data.length).toBeGreaterThanOrEqual(1);
+    expect(sessionsBody.data[0].clientSurface).toBe('web');
+    expect(sessionsBody.data[0].createdAt).toBeTruthy();
+
+    // Access 缺失/过期时调用 /api/v1/auth/logout，仍须通过 kk_refresh 吊销 D1 会话
+    const expiredLogoutRes = await app.request(
+      'https://app.example.com/api/v1/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: `kk_refresh=${mgrCookies.kk_refresh}`,
+          Origin: 'https://app.example.com',
+        },
+      },
+      env
+    );
+    expect(expiredLogoutRes.status).toBe(200);
+    const refreshAfterExpiredLogout = await app.request(
+      'https://app.example.com/api/v1/auth/refresh',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: `kk_refresh=${mgrCookies.kk_refresh}`,
+          Origin: 'https://app.example.com',
+        },
+      },
+      env
+    );
+    expect(refreshAfterExpiredLogout.status).toBe(401);
+
     // 7. Refresh Token 原子轮换 + 重放攻击家族熔断
     const firstRefresh = adminCookies.kk_refresh;
     const rotatedRes = await app.request(

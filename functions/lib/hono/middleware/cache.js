@@ -34,12 +34,19 @@ function normalizeAcceptHeader(accept) {
 
 function createCacheRequest(url, accept = 'application/json', { generation = null, actorDigest = null } = {}) {
   const headers = { Accept: normalizeAcceptHeader(accept) };
-  // P-H1：代际号入键——失效 = 递增代际，无需逐 URL delete
-  if (generation != null) headers['X-Cache-Gen'] = generation;
-  // S-L6：身份摘要入键——Cache API 为 colo 级共享，键不含身份时
-  // 按用户过滤的 GET 一旦上缓存即成跨用户泄露
-  if (actorDigest) headers['X-Cache-Actor'] = actorDigest;
-  return new Request(normalizeCacheUrl(url), {
+  // Cloudflare Cache API 仅按 Request URL 区分缓存键，自定义请求头会被边缘忽略；
+  // 必须将代际号 (__cg) 与身份作用域摘要 (__ca) 编码进合成缓存键 URL 参数，防止跨用户/跨门店串读。
+  const normalizedUrl = new URL(normalizeCacheUrl(url));
+  if (generation != null) {
+    headers['X-Cache-Gen'] = String(generation);
+    normalizedUrl.searchParams.set('__cg', String(generation));
+  }
+  if (actorDigest) {
+    headers['X-Cache-Actor'] = actorDigest;
+    normalizedUrl.searchParams.set('__ca', actorDigest);
+  }
+  normalizedUrl.searchParams.sort();
+  return new Request(normalizedUrl.toString(), {
     method: 'GET',
     headers,
   });
@@ -48,7 +55,8 @@ function createCacheRequest(url, accept = 'application/json', { generation = nul
 /** 认证主体摘要（无主体时返回 null，键退化为全局共享） */
 async function getActorDigest(c) {
   const user = typeof c?.get === 'function' ? c.get('user') : null;
-  const identity = user?.id || user?.sub || null;
+  const salesperson = typeof c?.get === 'function' ? c.get('salesperson') : null;
+  const identity = user?.id || user?.sub || (salesperson?.id ? `sp:${salesperson.id}` : null);
   if (!identity) return null;
   const dataScope = typeof c?.get === 'function' ? c.get('dataScope') : null;
   const scopePart =
@@ -57,7 +65,14 @@ async function getActorDigest(c) {
       : dataScope?.mode
         ? `:${dataScope.mode}`
         : '';
-  const hex = await sha256Hex(`${identity}${scopePart}`);
+  const salesStoresPart = Array.isArray(salesperson?.salesStoreIds)
+    ? `:sales:${[...salesperson.salesStoreIds].sort().join(',')}`
+    : salesperson?.storeId
+      ? `:sales:${salesperson.storeId}`
+      : Array.isArray(dataScope?.salesStoreIds) && dataScope.salesStoreIds.length > 0
+        ? `:sales:${[...dataScope.salesStoreIds].sort().join(',')}`
+        : '';
+  const hex = await sha256Hex(`${identity}${scopePart}${salesStoresPart}`);
   return hex.substring(0, 16);
 }
 

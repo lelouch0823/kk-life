@@ -235,12 +235,12 @@ app.get('/:id/sessions', async (c) => {
     success: true,
     data: sessions.map((s) => ({
       id: s.id,
-      clientSurface: s.client_surface,
-      deviceLabel: s.device_label,
-      ipAddress: s.ip_address,
-      lastUsedAt: s.last_used_at,
-      createdAt: s.created_at,
-      expiresAt: s.expires_at,
+      clientSurface: s.clientSurface ?? s.client_surface ?? 'web',
+      deviceLabel: s.deviceLabel ?? s.device_label ?? null,
+      ipAddress: s.ipAddress ?? s.ip_address ?? null,
+      lastUsedAt: s.lastUsedAt ?? s.last_used_at ?? null,
+      createdAt: s.createdAt ?? s.created_at ?? null,
+      expiresAt: s.expiresAt ?? s.expires_at ?? null,
       isCurrent: actor?.id === id && (actor?.sessionId === s.id || actor?.sid === s.id),
     })),
   });

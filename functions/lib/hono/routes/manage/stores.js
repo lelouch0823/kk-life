@@ -9,6 +9,7 @@ import {
   resolveDataScope,
 } from '../../_shared/data-scope.js';
 import { requirePermission } from '../../middleware/auth.js';
+import { scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import {
@@ -77,6 +78,15 @@ function getScope(c) {
   return c.get('dataScope') || resolveDataScope(c.get('user'));
 }
 
+function invalidateSalesProductsCache(c) {
+  try {
+    const origin = new URL(c.req.url).origin;
+    scheduleCacheScopeInvalidation(c, [`${origin}/api/sales/products`]);
+  } catch {
+    // 非标准 URL 场景忽略
+  }
+}
+
 /**
  * GET /inventory/policy - 查询全局跨店库存可见性动态策略
  */
@@ -100,6 +110,7 @@ app.put(
     const { visibilityMode } = c.req.valid('json');
     const service = new StoreInventoryService(c.env.DB);
     const updated = await service.setGlobalVisibilityMode(visibilityMode);
+    invalidateSalesProductsCache(c);
 
     scheduleAuditEvent(c, {
       domain: 'stores',
@@ -135,7 +146,11 @@ app.get('/inventory/visibility', async (c) => {
   const service = new StoreInventoryService(c.env.DB);
   const [globalMode, variants] = await Promise.all([
     service.getGlobalVisibilityMode(),
-    service.resolveVisibleStoreInventory(variantIds, { scope, activeStoreId }),
+    service.resolveVisibleStoreInventory(variantIds, {
+      scope,
+      activeStoreId,
+      strictActiveStore: true,
+    }),
   ]);
 
   return c.json({
@@ -234,6 +249,7 @@ app.post(
 
     const service = new StoreInventoryService(c.env.DB);
     const updated = await service.adjustStoreInventory(id, body.variantId, body, { scope });
+    invalidateSalesProductsCache(c);
 
     scheduleAuditEvent(c, {
       domain: 'stores',
@@ -308,6 +324,7 @@ const handleUpdateStore = async (c) => {
   const body = c.req.valid('json');
   const repo = new StoreRepository(c.env.DB);
   const store = await repo.update(id, body);
+  invalidateSalesProductsCache(c);
 
   scheduleAuditEvent(c, {
     domain: 'stores',

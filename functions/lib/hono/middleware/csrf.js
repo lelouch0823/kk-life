@@ -83,33 +83,33 @@ export const csrfOriginGuardMiddleware = async (c, next) => {
     return next();
   }
 
-  // 非 Cookie 场景（显式 Authorization Bearer 或 X-API-Key）不受浏览器 Cookie CSRF 影响
+  // 非 Cookie 场景（显式非空 Authorization Bearer 或非空 X-API-Key）不受浏览器 Cookie CSRF 影响
   const authHeader = c.req.header('Authorization') || '';
-  if (authHeader.startsWith('Bearer ') || c.req.header('X-API-Key')) {
+  const hasNonEmptyBearer = authHeader.startsWith('Bearer ') && authHeader.slice(7).trim().length > 0;
+  const hasApiKey = Boolean(String(c.req.header('X-API-Key') || '').trim());
+  if (hasNonEmptyBearer || hasApiKey) {
     return next();
   }
 
   const secFetchSite = String(c.req.header('Sec-Fetch-Site') || '').toLowerCase();
-  if (
-    secFetchSite &&
-    secFetchSite !== 'same-origin' &&
-    secFetchSite !== 'same-site' &&
-    secFetchSite !== 'none'
-  ) {
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
     return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
   }
 
   const origin = c.req.header('Origin');
-  if (origin) {
+  const referer = c.req.header('Referer');
+  const sourceHeader = origin || referer;
+  if (sourceHeader) {
     try {
       const requestUrl = new URL(c.req.url);
-      const originUrl = new URL(origin);
+      const sourceUrl = new URL(sourceHeader);
       const requestOrigin = requestUrl.origin;
+      const sourceOrigin = sourceUrl.origin;
       const allowedOrigins = parseAllowedOrigins(c.env);
       if (
-        origin !== requestOrigin &&
-        !allowedOrigins.includes(origin) &&
-        !isLocalLoopbackDevOriginPair(requestUrl, originUrl, c.env)
+        sourceOrigin !== requestOrigin &&
+        !allowedOrigins.includes(sourceOrigin) &&
+        !isLocalLoopbackDevOriginPair(requestUrl, sourceUrl, c.env)
       ) {
         return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
       }

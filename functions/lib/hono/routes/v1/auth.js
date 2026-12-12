@@ -34,7 +34,11 @@ import {
   UNIFIED_REFRESH_MAX_AGE,
 } from '../../../../services/AuthSessionService.js';
 import { MemberService } from '../../../../services/MemberService.js';
-import { UserSessionRepository } from '../../../../repositories/UserSessionRepository.js';
+import {
+  UserSessionRepository,
+  hashUserRefreshToken,
+} from '../../../../repositories/UserSessionRepository.js';
+import { hashSalesRefreshToken } from '../../../../repositories/SalesSessionRepository.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { BadRequestError, UnauthorizedError } from '../../errors.js';
 
@@ -528,6 +532,16 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
   await clearFailures(c, username);
 
   const user = authenticatedUser;
+  if (user.mustChangePassword) {
+    return c.json(
+      {
+        success: false,
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        error: '首次登录或密码已被重置，请先修改密码后再签发访问令牌',
+      },
+      403
+    );
+  }
   const token = await generateJWT(
     {
       ...user,
@@ -581,7 +595,41 @@ app.post('/logout', async (c) => {
     }
   }
 
-  if (user) {
+  let revokedViaRefresh = false;
+  if (!user && hasUnifiedDbRuntime(c.env)) {
+    // Access JWT 已过期（>15m）或缺失时，回退通过 kk_refresh Cookie 哈希反查并吊销 D1 会话
+    const rawRefresh = getCookie(c, UNIFIED_REFRESH_COOKIE);
+    if (rawRefresh) {
+      try {
+        const pepper = c.env?.PASSWORD_PEPPER || c.env?.JWT_SECRET || '';
+        const sessionRepo = new UserSessionRepository(c.env.DB);
+        const primaryHash = await hashUserRefreshToken(rawRefresh, pepper);
+        let session = await sessionRepo.findByRefreshHash(primaryHash);
+        if (!session && pepper) {
+          const legacySalesHash = await hashSalesRefreshToken(rawRefresh, pepper);
+          session = await sessionRepo.findByRefreshHash(legacySalesHash);
+        }
+        if (session) {
+          await sessionRepo.revokeById(session.id, session.user_id, 'user_logout');
+          revokedViaRefresh = true;
+          scheduleAuditEvent(c, {
+            domain: 'v1-auth',
+            action: 'admin.auth.logout',
+            result: 'success',
+            severity: 'normal',
+            targetType: 'user',
+            targetId: session.user_id,
+            target_label: session.user_id,
+            summary: `User ${session.user_id} logged out via refresh session`,
+          });
+        }
+      } catch (err) {
+        console.error('[Auth] Failed to revoke refresh session on logout:', err?.message || err);
+      }
+    }
+  }
+
+  if (user && !revokedViaRefresh) {
     const sessionId = user.sessionId || user.sid || null;
     if (sessionId && hasUnifiedDbRuntime(c.env)) {
       try {
@@ -644,6 +692,37 @@ app.post('/logout-all', async (c) => {
       ).bind(nowMs, user.id),
       sessionRepo.buildRevokeAllForUserStatement(user.id, 'user_logout_all', nowMs),
     ]);
+    // 同步吊销历史 sales_sessions 与 OAuth 令牌，避免旧通道幽灵会话残留
+    for (const stmt of [
+      () =>
+        c.env.DB.prepare(
+          `UPDATE salespersons SET token_version = COALESCE(token_version, 1) + 1, updated_at = ?
+           WHERE user_id = ? OR id = ?`
+        )
+          .bind(nowMs, user.id, user.id)
+          .run(),
+      () =>
+        c.env.DB.prepare(
+          `UPDATE sales_sessions SET revoked_at = ?, revoke_reason = 'user_logout_all'
+           WHERE salesperson_id IN (SELECT id FROM salespersons WHERE user_id = ? OR id = ?)
+             AND revoked_at IS NULL`
+        )
+          .bind(nowMs, user.id, user.id)
+          .run(),
+      () =>
+        c.env.DB.prepare(
+          'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
+        )
+          .bind(nowMs, user.id)
+          .run(),
+      () => c.env.DB.prepare('DELETE FROM oauth_authorization_codes WHERE user_id = ?').bind(user.id).run(),
+    ]) {
+      try {
+        await stmt();
+      } catch {
+        // 兼容轻量测试库
+      }
+    }
   }
   await revokeAdminTokenJti(user, c.env).catch(() => {});
 
@@ -736,12 +815,12 @@ app.get('/sessions', async (c) => {
     success: true,
     data: sessions.map((s) => ({
       id: s.id,
-      clientSurface: s.client_surface,
-      deviceLabel: s.device_label,
-      ipAddress: s.ip_address,
-      lastUsedAt: s.last_used_at,
-      createdAt: s.created_at,
-      expiresAt: s.expires_at,
+      clientSurface: s.clientSurface ?? s.client_surface ?? 'web',
+      deviceLabel: s.deviceLabel ?? s.device_label ?? null,
+      ipAddress: s.ipAddress ?? s.ip_address ?? null,
+      lastUsedAt: s.lastUsedAt ?? s.last_used_at ?? null,
+      createdAt: s.createdAt ?? s.created_at ?? null,
+      expiresAt: s.expiresAt ?? s.expires_at ?? null,
       isCurrent: Boolean(currentSid && currentSid === s.id),
     })),
   });
@@ -792,7 +871,16 @@ app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCod
   }
 
   const { code } = c.req.valid('json');
-  const openid = await getWeChatOpenid(code, c.env);
+  let openid = null;
+  try {
+    const wxData = await getWeChatOpenid(c.env, code);
+    openid = wxData?.openid || null;
+  } catch (err) {
+    if (err?.message === '微信登录未配置') {
+      return c.json({ success: false, error: '微信登录未配置' }, 503);
+    }
+    throw err;
+  }
   if (!openid) {
     return c.json({ success: false, error: '微信登录校验失败' }, 401);
   }
@@ -866,7 +954,16 @@ app.post('/bind-wechat', zValidator('json', WechatCodeSchema), async (c) => {
   }
 
   const { code } = c.req.valid('json');
-  const openid = await getWeChatOpenid(code, c.env);
+  let openid = null;
+  try {
+    const wxData = await getWeChatOpenid(c.env, code);
+    openid = wxData?.openid || null;
+  } catch (err) {
+    if (err?.message === '微信登录未配置') {
+      return c.json({ success: false, error: '微信登录未配置' }, 503);
+    }
+    throw err;
+  }
   if (!openid) {
     return c.json({ success: false, error: '微信授权校验失败' }, 400);
   }

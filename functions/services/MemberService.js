@@ -17,6 +17,7 @@ import {
   deriveUserCapabilities,
   resolveEffectiveStoreFilter,
 } from '../lib/hono/_shared/data-scope.js';
+import { findUnknownPolicyActions } from '../lib/authz/index.js';
 import { StoreRepository } from '../repositories/StoreRepository.js';
 import { UserSessionRepository } from '../repositories/UserSessionRepository.js';
 
@@ -187,8 +188,30 @@ export class MemberService {
     return storeMap;
   }
 
-  _assertDelegatedAdminBoundary({ actor, scope, existingAssignments = null, nextAssignments = null }) {
+  _assertDelegatedAdminBoundary({
+    actor,
+    scope,
+    existingAssignments = null,
+    nextAssignments = null,
+    permissionsInput = undefined,
+    primaryStoreId = undefined,
+  }) {
     const actorCap = deriveUserCapabilities(actor);
+
+    // 直授细粒度权限仅允许全局超级管理员配置，且须通过已知策略动作白名单校验
+    if (permissionsInput !== undefined) {
+      if (!actorCap.isGlobalAdmin) {
+        throw new ForbiddenError('仅超级管理员可配置成员直授权限');
+      }
+      if (!Array.isArray(permissionsInput)) {
+        throw new BadRequestError('直授权限必须为字符串数组');
+      }
+      const unknown = findUnknownPolicyActions(permissionsInput);
+      if (unknown.length > 0) {
+        throw new BadRequestError(`包含未注册的权限动作：${unknown.join(', ')}`);
+      }
+    }
+
     if (actorCap.isGlobalAdmin) return;
 
     // 非超管严禁授予或操作包含 admin 角色的成员
@@ -199,10 +222,20 @@ export class MemberService {
       throw new ForbiddenError('仅超级管理员可授予超级管理员角色');
     }
 
-    if (scope?.mode === 'global') return;
+    // 仅全局总部运营（manager）具备跨店成员写管理边界；绝不因兼任 viewer/auditor 放行跨店写
+    if (actorCap.isGlobalManager) return;
 
-    if (!scope || scope.mode !== 'stores' || !Array.isArray(scope.storeIds) || scope.storeIds.length === 0) {
+    if (
+      !scope ||
+      scope.mode !== 'stores' ||
+      !Array.isArray(scope.storeIds) ||
+      scope.storeIds.length === 0
+    ) {
       throw new ForbiddenError('无权管理成员');
+    }
+
+    if (primaryStoreId) {
+      assertStoreInScope(scope, primaryStoreId, '无权将成员主归属门店设置为非管辖门店');
     }
 
     // 门店店长委派防提权铁律：仅允许管理归属自己管辖门店的纯 sales 成员
@@ -229,6 +262,57 @@ export class MemberService {
         nextAssignments,
         '门店店长仅允许为成员分配本店销售顾问角色'
       );
+    }
+  }
+
+  /**
+   * 同步吊销历史 salespersons 密码/会话与 OAuth 令牌（消除旧通道幽灵会话与旧口令残留）
+   */
+  async _revokeAuxiliaryCredentialsBestEffort(userId, reason, timestamp) {
+    const ops = [
+      () =>
+        this.db
+          .prepare(
+            `UPDATE salespersons
+             SET token_version = COALESCE(token_version, 1) + 1,
+                 password_hash = ?,
+                 plain_password = NULL,
+                 updated_at = ?
+             WHERE user_id = ? OR id = ?`
+          )
+          .bind(DELEGATED_SALESPERSON_PASSWORD_SENTINEL, timestamp, userId, userId)
+          .run(),
+      () =>
+        this.db
+          .prepare(
+            `UPDATE sales_sessions
+             SET revoked_at = ?, revoke_reason = ?
+             WHERE salesperson_id IN (SELECT id FROM salespersons WHERE user_id = ? OR id = ?)
+               AND revoked_at IS NULL`
+          )
+          .bind(timestamp, reason, userId, userId)
+          .run(),
+      () =>
+        this.db
+          .prepare(
+            `UPDATE oauth_tokens
+             SET revoked = 1, revoked_at = ?
+             WHERE user_id = ? AND revoked = 0`
+          )
+          .bind(timestamp, userId)
+          .run(),
+      () =>
+        this.db
+          .prepare('DELETE FROM oauth_authorization_codes WHERE user_id = ?')
+          .bind(userId)
+          .run(),
+    ];
+    for (const runOp of ops) {
+      try {
+        await runOp();
+      } catch {
+        // 兼容未含 OAuth/旧会话表的轻量单元测试 DB
+      }
     }
   }
 
@@ -459,15 +543,18 @@ export class MemberService {
 
     const assignments = normalizeAssignmentsInput(rawAssignments, primaryStoreId);
 
-    // 校验委派管理防提权与门店范围
+    const firstStoreAssignment = assignments.find((a) => a.scope_type === 'store');
+    const resolvedPrimaryStoreId = primaryStoreId || firstStoreAssignment?.scope_id || null;
+
+    // 校验委派管理防提权、直授权限白名单与主门店范围
     this._assertDelegatedAdminBoundary({
       actor,
       scope,
       nextAssignments: assignments,
+      permissionsInput: input.permissions,
+      primaryStoreId: resolvedPrimaryStoreId,
     });
 
-    const firstStoreAssignment = assignments.find((a) => a.scope_type === 'store');
-    const resolvedPrimaryStoreId = primaryStoreId || firstStoreAssignment?.scope_id || null;
     const storeMap = await this._validateReferencedStores(assignments, resolvedPrimaryStoreId);
     const resolvedStoreName = resolvedPrimaryStoreId
       ? storeMap.get(resolvedPrimaryStoreId)?.name || null
@@ -613,12 +700,20 @@ export class MemberService {
       nextAssignments = normalizeAssignmentsInput(rawNext, nextPrimaryStoreId);
     }
 
-    // 委派管理与防提权守卫
+    const firstStoreAssignment = nextAssignments.find((a) => a.scope_type === 'store');
+    const resolvedPrimaryStoreId =
+      input.primaryStoreId !== undefined
+        ? nextPrimaryStoreId
+        : existingRow.primary_store_id || firstStoreAssignment?.scope_id || null;
+
+    // 委派管理与防提权守卫（含直授权限与主门店范围）
     this._assertDelegatedAdminBoundary({
       actor,
       scope,
       existingAssignments,
       nextAssignments: hasAssignmentsUpdate ? nextAssignments : null,
+      permissionsInput: input.permissions,
+      primaryStoreId: input.primaryStoreId !== undefined ? resolvedPrimaryStoreId : undefined,
     });
 
     const wasActiveGlobalAdmin =
@@ -637,12 +732,6 @@ export class MemberService {
         throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
       }
     }
-
-    const firstStoreAssignment = nextAssignments.find((a) => a.scope_type === 'store');
-    const resolvedPrimaryStoreId =
-      input.primaryStoreId !== undefined
-        ? nextPrimaryStoreId
-        : existingRow.primary_store_id || firstStoreAssignment?.scope_id || null;
 
     const storeMap = await this._validateReferencedStores(nextAssignments, resolvedPrimaryStoreId);
 
@@ -787,6 +876,15 @@ export class MemberService {
       throw err;
     }
 
+    if (shouldInvalidateSessions) {
+      const reason = !nextIsActive
+        ? 'admin_disabled'
+        : passwordChanged
+          ? 'admin_password_reset'
+          : 'admin_role_changed';
+      await this._revokeAuxiliaryCredentialsBestEffort(id, reason, timestamp);
+    }
+
     return this.getMemberById(id, { scope });
   }
 
@@ -860,6 +958,7 @@ export class MemberService {
         .bind(timestamp, id),
       this.sessionRepo.buildRevokeAllForUserStatement(id, reason, timestamp),
     ]);
+    await this._revokeAuxiliaryCredentialsBestEffort(id, reason, timestamp);
     return true;
   }
 
@@ -973,6 +1072,7 @@ export class MemberService {
     }
 
     await this.db.batch(statements);
+    await this._revokeAuxiliaryCredentialsBestEffort(userId, 'self_password_changed', timestamp);
     return { tokenVersion: nextTokenVersion };
   }
 }

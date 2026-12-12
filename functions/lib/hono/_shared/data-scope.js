@@ -99,16 +99,16 @@ export function deriveUserCapabilities(user) {
     assignments.some((a) => COST_VISIBLE_ROLES.has(a.role) && a.scope_type === 'global') ||
     directPermissions.includes('products:manage');
 
-  const managedStoreIds =
-    isGlobalAdmin || isGlobalManager || hasGlobalReadScope
-      ? null // null 代表全局（全部门店）
-      : [
-          ...new Set(
-            assignments
-              .filter((a) => a.role === 'store_manager' && a.scope_type === 'store')
-              .map((a) => a.scope_id)
-          ),
-        ];
+  const isGlobalWrite = isGlobalAdmin || isGlobalManager;
+  const managedStoreIds = isGlobalWrite
+    ? null // null 代表全局管理（全部门店可写）
+    : [
+        ...new Set(
+          assignments
+            .filter((a) => a.role === 'store_manager' && a.scope_type === 'store')
+            .map((a) => a.scope_id)
+        ),
+      ];
 
   const salesStoreIds = [
     ...new Set(
@@ -133,6 +133,8 @@ export function deriveUserCapabilities(user) {
     hasSalesRole,
     isGlobalAdmin,
     isGlobalManager,
+    isGlobalWrite,
+    hasGlobalReadScope,
     isStoreManager,
     canViewCost,
     managedStoreIds,
@@ -143,31 +145,50 @@ export function deriveUserCapabilities(user) {
 
 /**
  * 解析当前请求的行级数据作用域（ScopeContext）
+ * - 严格区分全局写权限（admin/manager）与全局只读权限（viewer/auditor）：
+ *   若用户兼任 store_manager(A店) + viewer(global)，默认写作用域仍严格锁定在 A 店，防止跨店写提权！
  * - mode === 'global'：全局访问（storeIds === null）
  * - mode === 'stores'：仅限 storeIds 内门店（如门店店长/多店督导）
  * - mode === 'none'：无管理端数据作用域（fail-closed）
  */
-export function resolveDataScope(user) {
+export function resolveDataScope(user, { access = 'write' } = {}) {
   const cap = deriveUserCapabilities(user);
-  if (cap.isGlobalAdmin || cap.isGlobalManager || cap.managedStoreIds === null) {
+  if (cap.isGlobalWrite) {
     return {
       mode: 'global',
       storeIds: null,
       canViewCost: cap.canViewCost,
       isGlobalAdmin: cap.isGlobalAdmin,
       isGlobalManager: cap.isGlobalManager,
+      isGlobalWrite: true,
+      hasGlobalReadScope: true,
       isStoreManager: cap.isStoreManager,
       salesStoreIds: cap.salesStoreIds,
     };
   }
-  if (cap.managedStoreIds.length > 0) {
+  if (cap.managedStoreIds.length > 0 && !(access === 'read' && cap.hasGlobalReadScope)) {
     return {
       mode: 'stores',
       storeIds: cap.managedStoreIds,
       canViewCost: cap.canViewCost,
       isGlobalAdmin: false,
       isGlobalManager: false,
+      isGlobalWrite: false,
+      hasGlobalReadScope: cap.hasGlobalReadScope,
       isStoreManager: true,
+      salesStoreIds: cap.salesStoreIds,
+    };
+  }
+  if (cap.hasGlobalReadScope) {
+    return {
+      mode: 'global',
+      storeIds: null,
+      canViewCost: cap.canViewCost,
+      isGlobalAdmin: false,
+      isGlobalManager: false,
+      isGlobalWrite: false,
+      hasGlobalReadScope: true,
+      isStoreManager: cap.isStoreManager,
       salesStoreIds: cap.salesStoreIds,
     };
   }
@@ -177,6 +198,8 @@ export function resolveDataScope(user) {
     canViewCost: false,
     isGlobalAdmin: false,
     isGlobalManager: false,
+    isGlobalWrite: false,
+    hasGlobalReadScope: false,
     isStoreManager: false,
     salesStoreIds: cap.salesStoreIds,
   };

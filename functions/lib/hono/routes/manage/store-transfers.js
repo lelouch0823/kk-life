@@ -4,6 +4,7 @@ import { StoreInventoryService } from '../../../../services/StoreInventoryServic
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { resolveDataScope } from '../../_shared/data-scope.js';
 import { requirePermission } from '../../middleware/auth.js';
+import { scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import {
@@ -137,6 +138,11 @@ app.post('/:id/approve', requirePermission('orders:manage'), async (c) => {
 
 app.post('/:id/dispatch', requirePermission('orders:manage'), async (c) => {
   const transfer = await runTransferTransition(c, 'dispatch');
+  try {
+    scheduleCacheScopeInvalidation(c, [`${new URL(c.req.url).origin}/api/sales/products`]);
+  } catch {
+    // 忽略非标准 URL
+  }
   scheduleAuditEvent(c, {
     domain: 'store-transfers',
     action: 'store_transfer.dispatch',
@@ -152,6 +158,11 @@ app.post('/:id/dispatch', requirePermission('orders:manage'), async (c) => {
 
 app.post('/:id/receive', requirePermission('orders:manage'), async (c) => {
   const transfer = await runTransferTransition(c, 'receive');
+  try {
+    scheduleCacheScopeInvalidation(c, [`${new URL(c.req.url).origin}/api/sales/products`]);
+  } catch {
+    // 忽略非标准 URL
+  }
   scheduleAuditEvent(c, {
     domain: 'store-transfers',
     action: 'store_transfer.receive',
@@ -176,6 +187,11 @@ app.post('/:id/cancel', requirePermission('orders:manage'), async (c) => {
     // 无 body 时忽略
   }
   const transfer = await runTransferTransition(c, 'cancel', cancelReason);
+  try {
+    scheduleCacheScopeInvalidation(c, [`${new URL(c.req.url).origin}/api/sales/products`]);
+  } catch {
+    // 忽略非标准 URL
+  }
   scheduleAuditEvent(c, {
     domain: 'store-transfers',
     action: 'store_transfer.cancel',

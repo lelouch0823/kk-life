@@ -316,7 +316,9 @@ export async function checkPermission(c, user, permission, resource = null) {
     return evaluateScopedPermission({
       user,
       permission,
-      resource,
+      storeId: resource.storeId ?? resource.store_id ?? null,
+      targetRoles: resource.targetRoles ?? resource.target_roles ?? null,
+      resourceType: resource.resourceType ?? resource.type ?? 'api_route',
       path: c.req.path,
       method: c.req.method,
     });

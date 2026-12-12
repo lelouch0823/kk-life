@@ -387,5 +387,47 @@ describe('Wave 6B: Store Local Inventory, 3-Tier Cross-Store Visibility & Atomic
       .first();
     expect(savedOrder.store_id).toBe(storeB.id);
     expect(savedOrder.store_name_snapshot).toBe('上海静安');
+
+    // 9. 安全回归：A店销售伪造 ?storeId=storeB 查询跨店商品库存，绝不能泄露 storeB 精确件数（策略切回 off 验证）
+    await req('/api/manage/stores/inventory/policy', {
+      method: 'PUT',
+      cookies: adminCookies,
+      body: { visibilityMode: 'off' },
+    });
+    const spoofVisRes = await req(
+      `/api/sales/products/prod_1?includeOutOfStock=1&storeId=${storeB.id}`,
+      { cookies: salesACookies }
+    );
+    expect(spoofVisRes.status).toBe(200);
+    const spoofVisBody = await spoofVisRes.json();
+    const spoofVarInv = spoofVisBody.data.variants[0].store_inventory;
+    expect(spoofVarInv.ownStores.map((s) => s.storeId)).toEqual([storeA.id]);
+    expect(spoofVarInv.peerStores).toEqual([]);
+
+    // 管理端 /inventory/visibility 传入未授权 storeId 应直接 403
+    const mgrSpoofVisRes = await req(
+      `/api/manage/stores/inventory/visibility?variantIds=var_1&storeId=${storeB.id}`,
+      { cookies: mgrACookies }
+    );
+    expect(mgrSpoofVisRes.status).toBe(403);
+
+    // 10. 安全回归：在途调拨单禁止调入方单边取消（仅调出方或总部可取消）
+    const trf3Res = await req('/api/manage/store-transfers', {
+      method: 'POST',
+      cookies: adminCookies,
+      body: { fromStoreId: storeB.id, toStoreId: storeA.id, variantId: 'var_1', quantity: 1 },
+    });
+    expect(trf3Res.status).toBe(201);
+    const trf3 = (await trf3Res.json()).data;
+    await req(`/api/manage/store-transfers/${trf3.id}/dispatch`, {
+      method: 'POST',
+      cookies: adminCookies,
+    });
+    const toStoreCancelRes = await req(`/api/manage/store-transfers/${trf3.id}/cancel`, {
+      method: 'POST',
+      cookies: mgrACookies,
+      body: { reason: '调入方试图单边取消在途单' },
+    });
+    expect(toStoreCancelRes.status).toBe(403);
   });
 });

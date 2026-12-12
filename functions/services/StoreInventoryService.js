@@ -122,7 +122,13 @@ export class StoreInventoryService {
    */
   async resolveVisibleStoreInventory(
     variantIds = [],
-    { scope = null, viewerStoreIds = null, activeStoreId = null, globalMode = null } = {}
+    {
+      scope = null,
+      viewerStoreIds = null,
+      activeStoreId = null,
+      globalMode = null,
+      strictActiveStore = false,
+    } = {}
   ) {
     const uniqueVariantIds = [...new Set((variantIds || []).filter(Boolean))];
     const result = {};
@@ -134,6 +140,33 @@ export class StoreInventoryService {
       };
     }
     if (uniqueVariantIds.length === 0) return result;
+
+    const isGlobal = scope?.mode === 'global';
+    const ownStoreIdSet = new Set();
+    if (!isGlobal) {
+      for (const sid of viewerStoreIds || []) {
+        if (sid) ownStoreIdSet.add(sid);
+      }
+      for (const sid of scope?.storeIds || []) {
+        if (sid) ownStoreIdSet.add(sid);
+      }
+      for (const sid of scope?.salesStoreIds || []) {
+        if (sid) ownStoreIdSet.add(sid);
+      }
+      // 严禁将未授权的外部 activeStoreId 加入 ownStoreIdSet（防跨店库存 IDOR 泄露）
+      if (activeStoreId && !ownStoreIdSet.has(activeStoreId)) {
+        if (strictActiveStore) {
+          throw new ForbiddenError('无权按未授权门店视角查询跨店库存');
+        }
+      }
+    }
+
+    if (!isGlobal && scope?.mode === 'none' && ownStoreIdSet.size === 0) {
+      if (strictActiveStore) {
+        throw new ForbiddenError('无权查看门店库存');
+      }
+      return result;
+    }
 
     const effectiveGlobalMode =
       globalMode !== null && globalMode !== undefined
@@ -151,28 +184,15 @@ export class StoreInventoryService {
       .all();
 
     const storeById = new Map(allStores.map((s) => [s.id, s]));
-    const isGlobal = scope?.mode === 'global';
 
-    const ownStoreIdSet = new Set();
-    if (!isGlobal) {
-      for (const sid of viewerStoreIds || []) {
-        if (sid) ownStoreIdSet.add(sid);
-      }
-      for (const sid of scope?.storeIds || []) {
-        if (sid) ownStoreIdSet.add(sid);
-      }
-      for (const sid of scope?.salesStoreIds || []) {
-        if (sid) ownStoreIdSet.add(sid);
-      }
-      if (activeStoreId) ownStoreIdSet.add(activeStoreId);
-    }
-
-    // 计算当前查看方的有效跨店可见性模式
+    // 计算当前查看方的有效跨店可见性模式（锚点门店必须是已授权门店）
     let effectivePeerMode = 'off';
     if (isGlobal) {
       effectivePeerMode = 'exact_quantity';
     } else {
-      const anchorStoreId = activeStoreId || [...ownStoreIdSet][0] || null;
+      const authorizedActiveStoreId =
+        activeStoreId && ownStoreIdSet.has(activeStoreId) ? activeStoreId : null;
+      const anchorStoreId = authorizedActiveStoreId || [...ownStoreIdSet][0] || null;
       const anchorStore = anchorStoreId ? storeById.get(anchorStoreId) : null;
       if (anchorStore && anchorStore.allow_cross_store_inventory_view === 0) {
         effectivePeerMode = 'off';
@@ -562,6 +582,9 @@ export class StoreInventoryService {
     if (!fromStore.hasLocalInventory) {
       throw new BadRequestError('调出门店未启用独立现货库存，无法调出');
     }
+    if (!toStore.hasLocalInventory) {
+      throw new BadRequestError('调入门店未启用独立现货库存，无法接收调拨');
+    }
     if (!variant) throw new NotFoundError('商品规格不存在');
 
     const id = `trf_${generateId().replace(/-/g, '').slice(0, 16)}`;
@@ -687,11 +710,16 @@ export class StoreInventoryService {
 
     if (action === 'cancel') {
       if (scope?.mode === 'stores') {
-        const allowed =
-          scope.storeIds.includes(existing.fromStoreId) ||
-          scope.storeIds.includes(existing.toStoreId);
-        if (!allowed) {
-          throw new ForbiddenError('无权取消与所辖门店无关的调拨单');
+        if (existing.status === 'in_transit') {
+          // 在途调拨单已扣减调出门店库存，仅允许调出门店或总部取消回滚，防止调入方单边退账
+          assertStoreInScope(scope, existing.fromStoreId, '在途调拨单仅允许调出门店或总部取消');
+        } else {
+          const allowed =
+            scope.storeIds.includes(existing.fromStoreId) ||
+            scope.storeIds.includes(existing.toStoreId);
+          if (!allowed) {
+            throw new ForbiddenError('无权取消与所辖门店无关的调拨单');
+          }
         }
       } else if (!scope || scope.mode === 'none') {
         throw new ForbiddenError('无权取消调拨单');

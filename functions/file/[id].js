@@ -117,7 +117,7 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord, matchBy 
       if (isAdminUserContext(payload)) {
         const sessionState = await verifyAdminSessionState(payload, env);
         const effectiveUser = sessionState.active ? sessionState.user : null;
-        if (effectiveUser) {
+        if (effectiveUser && !effectiveUser.mustChangePassword && payload.mcp !== 1) {
           const canSales = await evaluateActionPermission({
             user: effectiveUser,
             permission: 'portal:sales',
@@ -313,6 +313,9 @@ async function resolveAdminFileAccess(request, env) {
     const sessionState = await verifyAdminSessionState(user, env);
     if (!sessionState.active) return null;
     const effectiveUser = sessionState.user || user;
+    if (effectiveUser.mustChangePassword || user.mcp === 1) {
+      return { error: new Response('Password change required', { status: 403 }) };
+    }
     const allowed = await evaluateActionPermission({
       user: effectiveUser,
       permission: 'files:read',

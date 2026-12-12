@@ -6,6 +6,7 @@ import {
   now,
 } from '../api/utils/id.js';
 import { timingSafeCompare } from '../api/utils/crypto.js';
+import { assertProductionSecret } from '../api/utils/secret-guard.js';
 import { parseJsonArray } from '../api/utils/json.js';
 import { generateJWT } from '../api/utils/auth.js';
 import { ForbiddenError } from '../lib/hono/errors.js';
@@ -18,6 +19,7 @@ import {
   generateUserRefreshToken,
   hashUserRefreshToken,
 } from '../repositories/UserSessionRepository.js';
+import { hashSalesRefreshToken } from '../repositories/SalesSessionRepository.js';
 
 export const UNIFIED_ACCESS_COOKIE = 'kk_access';
 export const UNIFIED_REFRESH_COOKIE = 'kk_refresh';
@@ -185,6 +187,9 @@ export class AuthSessionService {
     const basicPass = String(this.env?.BASIC_PASS || '');
     if (!basicUser || !basicPass) return null;
 
+    // 生产/预发环境对首次引导口令强制 fail-closed 弱密钥拦截
+    assertProductionSecret(this.env, 'BASIC_PASS', basicPass, { minLength: 10 });
+
     if (!timingSafeCompare(String(identifier || '').trim(), basicUser)) return null;
     if (!timingSafeCompare(String(password || ''), basicPass)) return null;
 
@@ -335,7 +340,12 @@ export class AuthSessionService {
   ) {
     const { primary: pepper } = resolvePasswordPeppers(this.env);
     const refreshTokenHash = await hashUserRefreshToken(rawRefreshToken, pepper);
-    const existing = await this.sessionRepo.findByRefreshHash(refreshTokenHash);
+    let existing = await this.sessionRepo.findByRefreshHash(refreshTokenHash);
+    // 兼容由 0118 从 sales_sessions 迁入的存量会话（旧域前缀 sales-refresh:v1:），轮换后自动升级为 user-refresh:v1:
+    if (!existing && pepper) {
+      const legacySalesHash = await hashSalesRefreshToken(rawRefreshToken, pepper);
+      existing = await this.sessionRepo.findByRefreshHash(legacySalesHash);
+    }
 
     if (!existing) {
       return { ok: false, reason: 'not_found' };

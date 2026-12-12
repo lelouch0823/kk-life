@@ -37,11 +37,12 @@ export const onRequest = [
     if (!auth.authenticated || !auth.user) {
       // 保留 kk_refresh（Path=/api/v1/auth），供 /login 页面执行无感刷新后自动回跳
       const redirectParam = encodeURIComponent(`${pathname}${url.search || ''}`);
+      const secureFlag = url.protocol === 'https:' ? '; Secure' : '';
       return new Response(null, {
         status: 302,
         headers: {
           Location: `${url.origin}/login?redirect=${redirectParam}&from=edge`,
-          'Set-Cookie': `${ADMIN_AUTH_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`,
+          'Set-Cookie': `${ADMIN_AUTH_COOKIE}=; Path=/; Max-Age=0; HttpOnly${secureFlag}; SameSite=Strict`,
         },
       });
     }
