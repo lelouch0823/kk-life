@@ -1,0 +1,334 @@
+<template>
+  <Modal
+    :model-value="modelValue"
+    :title="isEdit ? t('member.edit', '编辑成员') : isDelegatedStoreManager ? t('member.createSales', '新增本店销售') : t('member.create', '新建成员')"
+    size="lg"
+    @update:model-value="$emit('update:modelValue', $event)"
+  >
+    <form class="space-y-5" @submit.prevent="handleSubmit">
+      <div
+        v-if="isDelegatedStoreManager"
+        class="flex items-start gap-2 rounded-xl border border-(--border-color) bg-(--color-info-bg) px-3.5 py-2.5 text-xs text-(--color-info-text)"
+      >
+        <AppIcon name="information-circle" class="mt-0.5 size-4 shrink-0" />
+        <span>
+          {{
+            t(
+              'member.storeManagerDelegatedHint',
+              '您当前为门店店长，仅可为所辖门店创建与维护销售顾问账号。'
+            )
+          }}
+        </span>
+      </div>
+
+      <!-- 基础信息 -->
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <AppInput
+          v-model="form.name"
+          :label="t('member.name', '姓名')"
+          :placeholder="t('member.namePlaceholder', '请输入成员真实姓名')"
+          required
+        />
+        <AppInput
+          v-model="form.phone"
+          :label="t('member.phone', '手机号')"
+          :placeholder="t('member.phonePlaceholder', '可用于直接登录（选填）')"
+        />
+        <AppInput
+          v-model="form.username"
+          :label="t('member.username', '登录账号')"
+          :placeholder="t('member.usernamePlaceholder', '留空则默认使用手机号或姓名')"
+        />
+        <AppInput
+          v-model="form.password"
+          :label="t('member.password', '登录密码')"
+          type="password"
+          :required="!isEdit"
+          :placeholder="
+            isEdit
+              ? t('member.passwordPlaceholderEdit', '留空表示不修改密码')
+              : t('member.passwordPlaceholderCreate', '至少 6 位初始密码')
+          "
+        />
+      </div>
+
+      <!-- 角色与门户授权（仅非委派店长显示完整角色矩阵） -->
+      <div v-if="!isDelegatedStoreManager" class="space-y-2.5">
+        <label class="block text-sm font-medium text-(--text-main)">
+          {{ t('member.rolesLabel', '角色与门户授权') }}
+        </label>
+        <div class="flex flex-wrap gap-2">
+          <AppButton
+            v-for="roleOption in roleOptions"
+            :key="roleOption.value"
+            type="button"
+            size="sm"
+            :variant="selectedRoles.includes(roleOption.value) ? 'primary' : 'white'"
+            class="!min-h-10 !rounded-xl"
+            @click="toggleRole(roleOption.value)"
+          >
+            {{ roleOption.label }}
+          </AppButton>
+        </div>
+      </div>
+
+      <!-- 门店绑定（当包含 store_manager / sales 或委派店长时展示） -->
+      <div v-if="needsStoreSelection" class="space-y-2.5">
+        <label class="block text-sm font-medium text-(--text-main)">
+          {{ t('member.storesLabel', '绑定门店范围') }}
+        </label>
+        <div v-if="availableStores.length > 0" class="flex flex-wrap gap-2">
+          <AppButton
+            v-for="store in availableStores"
+            :key="store.id"
+            type="button"
+            size="sm"
+            :variant="selectedStoreIds.includes(store.id) ? 'primary' : 'white'"
+            class="!min-h-10 !rounded-xl"
+            @click="toggleStore(store.id)"
+          >
+            <template #icon-left>
+              <AppIcon name="building-storefront" class="size-4" />
+            </template>
+            {{ store.name }}
+          </AppButton>
+        </div>
+        <div
+          v-else
+          class="rounded-xl border border-dashed border-(--border-color) px-3.5 py-2.5 text-xs text-(--text-muted)"
+        >
+          {{ t('member.storeEmpty', '暂无门店记录，请先在「门店管理」中新建门店') }}
+        </div>
+      </div>
+
+      <!-- 实时登录体验预览 -->
+      <div
+        class="rounded-xl border border-(--border-color) bg-(--bg-muted) px-3.5 py-3 text-xs leading-relaxed"
+      >
+        <div class="mb-1 flex items-center gap-1.5 font-semibold text-(--text-main)">
+          <AppIcon name="sparkles" class="size-4 text-primary" />
+          <span>{{ t('member.portalPreviewTitle', '登录体验预览') }}</span>
+        </div>
+        <p class="text-(--text-secondary)">{{ portalPreviewText }}</p>
+      </div>
+
+      <!-- 安全与状态选项 -->
+      <div class="flex flex-wrap items-center gap-5 pt-1">
+        <label class="inline-flex cursor-pointer items-center gap-2 text-sm text-(--text-main)">
+          <AppCheckbox v-model="form.mustChangePassword" />
+          <span>{{ t('member.mustChangePassword', '首次登录强制修改密码') }}</span>
+        </label>
+
+        <label
+          v-if="isEdit"
+          class="inline-flex cursor-pointer items-center gap-2 text-sm text-(--text-main)"
+        >
+          <AppCheckbox v-model="form.isActive" />
+          <span>{{ t('member.statusActive', '启用中') }}</span>
+        </label>
+      </div>
+
+      <div class="flex justify-end gap-2 border-t border-(--border-color) pt-4">
+        <AppButton type="button" variant="ghost" @click="$emit('update:modelValue', false)">
+          {{ t('common.cancel', '取消') }}
+        </AppButton>
+        <AppButton
+          type="submit"
+          variant="primary"
+          :loading="submitting"
+          :disabled="submitting || !canSubmit"
+        >
+          {{ t('common.save', '保存') }}
+        </AppButton>
+      </div>
+    </form>
+  </Modal>
+</template>
+
+<script setup>
+import { computed, reactive, ref, watch } from 'vue';
+import { useI18n } from '@/composables/useI18n';
+import Modal from '@/components/ui/Modal.vue';
+import AppInput from '@/components/ui/AppInput.vue';
+import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import AppCheckbox from '@/components/ui/AppCheckbox.vue';
+
+const props = defineProps({
+  modelValue: { type: Boolean, default: false },
+  member: { type: Object, default: null },
+  stores: { type: Array, default: () => [] },
+  isDelegatedStoreManager: { type: Boolean, default: false },
+  submitting: { type: Boolean, default: false },
+});
+
+const emit = defineEmits(['update:modelValue', 'submit']);
+
+const { t } = useI18n();
+
+const isEdit = computed(() => Boolean(props.member?.id));
+
+const form = reactive({
+  name: '',
+  username: '',
+  phone: '',
+  email: '',
+  password: '',
+  isActive: true,
+  mustChangePassword: true,
+});
+
+const selectedRoles = ref(['sales']);
+const selectedStoreIds = ref([]);
+
+const roleOptions = computed(() => [
+  { value: 'sales', label: t('member.roleLabels.sales', '销售顾问') },
+  { value: 'store_manager', label: t('member.roleLabels.store_manager', '门店店长') },
+  { value: 'manager', label: t('member.roleLabels.manager', '总部运营') },
+  { value: 'admin', label: t('member.roleLabels.admin', '超级管理员') },
+  { value: 'viewer', label: t('member.roleLabels.viewer', '只读观察者') },
+  { value: 'auditor', label: t('member.roleLabels.auditor', '安全审计员') },
+]);
+
+const availableStores = computed(() => (props.stores || []).filter((s) => s && s.isActive !== false));
+
+const needsStoreSelection = computed(
+  () =>
+    props.isDelegatedStoreManager ||
+    selectedRoles.value.includes('sales') ||
+    selectedRoles.value.includes('store_manager')
+);
+
+const portalPreviewText = computed(() => {
+  const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
+  if (roles.length === 0) return t('member.portalPreviewNone', '请至少选择一个角色');
+  const hasAdminPortal = roles.some((r) => r !== 'sales');
+  const hasSalesPortal = roles.includes('sales') || roles.includes('admin');
+  if (hasAdminPortal && hasSalesPortal) {
+    return t(
+      'member.portalPreviewDual',
+      '双端可切：登录后默认进入管理后台，可在侧边栏一键切换至销售工作台'
+    );
+  }
+  if (hasAdminPortal) {
+    return t('member.portalPreviewAdmin', '仅管理后台：登录后进入管理后台，按角色作用域隔离门店数据');
+  }
+  return t(
+    'member.portalPreviewSales',
+    '仅销售工作台：登录后直达移动端选品与开单工作台，零管理后台入口'
+  );
+});
+
+const canSubmit = computed(() => {
+  if (!form.name.trim()) return false;
+  if (!isEdit.value && form.password.length < 6) return false;
+  if (isEdit.value && form.password && form.password.length < 6) return false;
+  const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
+  if (roles.length === 0) return false;
+  if (
+    (props.isDelegatedStoreManager || roles.includes('store_manager')) &&
+    selectedStoreIds.value.length === 0
+  ) {
+    return false;
+  }
+  return true;
+});
+
+const toggleRole = (role) => {
+  if (selectedRoles.value.includes(role)) {
+    selectedRoles.value = selectedRoles.value.filter((r) => r !== role);
+  } else {
+    selectedRoles.value = [...selectedRoles.value, role];
+  }
+};
+
+const toggleStore = (storeId) => {
+  if (selectedStoreIds.value.includes(storeId)) {
+    selectedStoreIds.value = selectedStoreIds.value.filter((id) => id !== storeId);
+  } else {
+    selectedStoreIds.value = [...selectedStoreIds.value, storeId];
+  }
+};
+
+watch(
+  () => [props.modelValue, props.member, props.stores],
+  ([open]) => {
+    if (!open) return;
+    if (props.member) {
+      form.name = props.member.name || '';
+      form.username = props.member.username || '';
+      form.phone = props.member.phone || '';
+      form.email = props.member.email || '';
+      form.password = '';
+      form.isActive = props.member.isActive !== false;
+      form.mustChangePassword = Boolean(props.member.mustChangePassword);
+      const assignments = Array.isArray(props.member.assignments) ? props.member.assignments : [];
+      selectedRoles.value =
+        assignments.length > 0
+          ? [...new Set(assignments.map((a) => a.role))]
+          : [props.member.role || 'sales'];
+      const storeIds = [
+        ...new Set(
+          assignments.filter((a) => a.scope_type === 'store' && a.scope_id).map((a) => a.scope_id)
+        ),
+      ];
+      if (storeIds.length === 0 && props.member.primaryStoreId) {
+        storeIds.push(props.member.primaryStoreId);
+      }
+      selectedStoreIds.value = storeIds;
+    } else {
+      form.name = '';
+      form.username = '';
+      form.phone = '';
+      form.email = '';
+      form.password = '';
+      form.isActive = true;
+      form.mustChangePassword = true;
+      selectedRoles.value = ['sales'];
+      selectedStoreIds.value =
+        availableStores.value.length === 1 ? [availableStores.value[0].id] : [];
+    }
+  },
+  { immediate: true }
+);
+
+const buildAssignmentsPayload = () => {
+  const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
+  const list = [];
+  for (const role of roles) {
+    if (role === 'store_manager' || role === 'sales') {
+      if (selectedStoreIds.value.length > 0) {
+        for (const storeId of selectedStoreIds.value) {
+          list.push({ role, scopeType: 'store', scopeId: storeId });
+        }
+      } else if (role === 'sales') {
+        list.push({ role: 'sales', scopeType: 'global', scopeId: '*' });
+      }
+    } else {
+      list.push({ role, scopeType: 'global', scopeId: '*' });
+    }
+  }
+  return list;
+};
+
+const handleSubmit = () => {
+  if (!canSubmit.value || props.submitting) return;
+  const assignments = buildAssignmentsPayload();
+  const payload = {
+    name: form.name.trim(),
+    username: form.username.trim() || undefined,
+    phone: form.phone.trim() || null,
+    email: form.email.trim() || null,
+    primaryStoreId: selectedStoreIds.value[0] || null,
+    assignments,
+    mustChangePassword: form.mustChangePassword,
+  };
+  if (form.password) {
+    payload.password = form.password;
+  }
+  if (isEdit.value) {
+    payload.isActive = form.isActive;
+  }
+  emit('submit', payload);
+};
+</script>

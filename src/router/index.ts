@@ -133,6 +133,10 @@ const routes: RouteRecordRaw[] = [
                 path: '', // /admin
                 redirect: getAdminFeaturePath('dashboard'),
             },
+            {
+                path: 'salespersons', // 旧路由平滑重定向至成员管理（预筛销售）
+                redirect: { path: '/admin/members', query: { role: 'sales' } },
+            },
             ...adminFeatureRoutes,
             {
                 path: 'forbidden',

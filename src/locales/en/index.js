@@ -10,6 +10,7 @@ import spaceModule from './space';
 import order from './order';
 import product from './product';
 import salesperson from './salesperson';
+import member from './member';
 import settings from './settings';
 import gallery from './gallery';
 import customer from './customer';
@@ -43,6 +44,7 @@ export default {
   receivables: order.receivables,
   product,
   salesperson,
+  member,
   settings,
   customer,
   auth,

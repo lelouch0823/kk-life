@@ -1,0 +1,816 @@
+<template>
+  <ManagementListShell
+    :title="t('member.title', '成员管理')"
+    :description="t('member.subtitle', '统一管理总部运营、门店店长、一线销售与审计人员')"
+  >
+    <template #actions>
+      <div class="flex flex-wrap items-center gap-2">
+        <AppButton variant="white" size="sm" class="!min-h-10" @click="copyUnifiedLoginUrl">
+          <template #icon-left>
+            <AppIcon name="link" class="size-4" />
+          </template>
+          {{ t('member.copyLoginUrl', '复制登录入口') }}
+        </AppButton>
+        <AppButton
+          v-if="canWriteMembers"
+          variant="primary"
+          size="sm"
+          class="!min-h-10 shadow-sm"
+          @click="openCreateModal"
+        >
+          <template #icon-left>
+            <AppIcon name="plus" class="size-4" />
+          </template>
+          {{ isDelegatedStoreManager ? t('member.createSales', '新增本店销售') : t('member.create', '新建成员') }}
+        </AppButton>
+      </div>
+    </template>
+
+    <template #filters>
+      <div class="flex w-full flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <!-- 角色快捷分段筛选 -->
+        <div class="flex flex-wrap items-center gap-1.5">
+          <AppButton
+            v-for="tab in roleFilterTabs"
+            :key="tab.value"
+            size="sm"
+            :variant="roleFilter === tab.value ? 'primary' : 'white'"
+            class="!min-h-9 !rounded-full !px-3.5 text-xs"
+            @click="selectRoleFilter(tab.value)"
+          >
+            {{ tab.label }}
+          </AppButton>
+        </div>
+
+        <!-- 门店下拉与搜索 -->
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div v-if="storeSelectOptions.length > 2" class="w-full sm:w-44">
+            <Select
+              v-model="storeFilter"
+              :options="storeSelectOptions"
+              size="sm"
+              @update:model-value="handleFilterChange"
+            />
+          </div>
+          <SearchInput
+            v-model="searchQuery"
+            :placeholder="t('member.searchPlaceholder', '搜索姓名、账号、手机号或门店')"
+            class="w-full sm:w-64"
+            @search="handleFilterChange"
+          />
+        </div>
+      </div>
+    </template>
+
+    <template #content>
+      <div v-if="errorCode === ErrorCode.FORBIDDEN" class="p-2 sm:p-4">
+        <PermissionDeniedState
+          :title="t('member.permissionDenied', '无权查看成员列表')"
+          :description="error || t('member.permissionDeniedDesc', '您当前的角色没有查看成员管理的权限')"
+          required-permission="users:read"
+          @retry="reloadMembers()"
+        />
+      </div>
+
+      <template v-else>
+        <!-- 桌面端表格视图 (lg+) -->
+        <div class="hidden lg:block">
+          <AppTable
+            :columns="tableColumns"
+            :data="members"
+            :loading="loading"
+            :empty-text="t('member.empty', '暂无匹配的成员记录')"
+          >
+            <template #cell-member="{ row }">
+              <div class="flex items-center gap-3">
+                <div
+                  class="flex size-9 shrink-0 items-center justify-center rounded-full bg-(--color-primary-bg) text-sm font-semibold text-primary"
+                >
+                  {{ getInitial(row.name) }}
+                </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate font-medium text-(--text-main)">{{ row.name }}</span>
+                    <span
+                      v-if="row.mustChangePassword"
+                      class="inline-flex rounded-full bg-(--color-warning-bg) px-2 py-0.5 text-[11px] font-medium text-(--color-warning-text)"
+                    >
+                      {{ t('member.mustChangePasswordBadge', '待改密') }}
+                    </span>
+                  </div>
+                  <div class="mt-0.5 text-xs text-(--text-muted)">
+                    <span>@{{ row.username }}</span>
+                    <span v-if="row.phone" class="ml-2">{{ row.phone }}</span>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <template #cell-roles="{ row }">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span
+                  v-for="role in row.roles"
+                  :key="role"
+                  class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+                  :class="getRoleBadgeClass(role)"
+                >
+                  {{ getRoleLabel(role) }}
+                </span>
+                <span
+                  v-for="storeName in getMemberStoreNames(row)"
+                  :key="storeName"
+                  class="inline-flex items-center gap-1 rounded-full border border-(--border-color) bg-(--bg-muted) px-2 py-0.5 text-xs text-(--text-secondary)"
+                >
+                  <AppIcon name="building-storefront" class="size-3" />
+                  {{ storeName }}
+                </span>
+              </div>
+            </template>
+
+            <template #cell-activity="{ row }">
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <AppButton
+                  v-if="row.capabilities?.hasSalesRole || row.orderCount > 0"
+                  variant="ghost"
+                  size="sm"
+                  class="!h-7 !px-2 text-xs text-primary"
+                  @click="goToMemberOrders(row)"
+                >
+                  {{ t('member.ordersCount', '{count} 单', { count: row.orderCount || 0 }) }}
+                </AppButton>
+                <AppButton
+                  variant="ghost"
+                  size="sm"
+                  class="!h-7 !px-2 text-xs text-(--text-secondary)"
+                  @click="openSessionsModal(row)"
+                >
+                  <template #icon-left>
+                    <AppIcon name="device-phone-mobile" class="size-3.5" />
+                  </template>
+                  {{ t('member.devicesCount', '{count} 台在线', { count: row.activeSessionCount || 0 }) }}
+                </AppButton>
+              </div>
+            </template>
+
+            <template #cell-status="{ row }">
+              <span
+                class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                :class="
+                  row.isActive
+                    ? 'bg-(--color-success-bg) text-(--color-success-text)'
+                    : 'bg-(--bg-muted) text-(--text-muted)'
+                "
+              >
+                <span
+                  class="size-1.5 rounded-full"
+                  :class="row.isActive ? 'bg-(--color-success-text)' : 'bg-(--text-muted)'"
+                />
+                {{ row.isActive ? t('member.statusActive', '启用中') : t('member.statusDisabled', '已停用') }}
+              </span>
+            </template>
+
+            <template #cell-actions="{ row }">
+              <div class="flex items-center justify-end gap-1">
+                <AppButton
+                  v-if="canWriteMembers"
+                  variant="ghost"
+                  size="sm"
+                  @click="openEditModal(row)"
+                >
+                  {{ t('member.actionEdit', '编辑') }}
+                </AppButton>
+                <AppButton
+                  variant="ghost"
+                  size="sm"
+                  @click="openSessionsModal(row)"
+                >
+                  {{ t('member.actionDevices', '设备') }}
+                </AppButton>
+                <AppButton
+                  v-if="canWriteMembers"
+                  variant="ghost"
+                  size="sm"
+                  :aria-label="t('member.actionMore', '更多')"
+                  @click="openActionSheet(row)"
+                >
+                  <template #icon-left>
+                    <AppIcon name="ellipsis-horizontal" class="size-4" />
+                  </template>
+                </AppButton>
+              </div>
+            </template>
+          </AppTable>
+        </div>
+
+        <!-- 移动端单层平面列表 (<lg)：彻底告别卡片套卡片，采用通栏 divide-y + 44px 带文字高辨识操作栏 -->
+        <div class="lg:hidden">
+          <div
+            v-if="loading && members.length === 0"
+            class="flex items-center justify-center py-12 text-sm text-(--text-muted)"
+          >
+            <AppIcon name="spinner" class="mr-2 size-4 animate-spin" />
+            {{ t('common.loading', '加载中...') }}
+          </div>
+
+          <div
+            v-else-if="members.length === 0"
+            class="py-12 text-center text-sm text-(--text-muted)"
+          >
+            {{ t('member.empty', '暂无匹配的成员记录') }}
+          </div>
+
+          <div v-else class="divide-y divide-(--border-color)">
+            <div v-for="member in members" :key="member.id" class="px-4 py-4">
+              <div class="flex items-start gap-3">
+                <div
+                  class="flex size-10 shrink-0 items-center justify-center rounded-full bg-(--color-primary-bg) text-sm font-bold text-primary"
+                >
+                  {{ getInitial(member.name) }}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="truncate text-base font-semibold text-(--text-main)">
+                      {{ member.name }}
+                    </span>
+                    <span
+                      class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      :class="
+                        member.isActive
+                          ? 'bg-(--color-success-bg) text-(--color-success-text)'
+                          : 'bg-(--bg-muted) text-(--text-muted)'
+                      "
+                    >
+                      {{
+                        member.isActive
+                          ? t('member.statusActive', '启用中')
+                          : t('member.statusDisabled', '已停用')
+                      }}
+                    </span>
+                    <span
+                      v-if="member.mustChangePassword"
+                      class="inline-flex rounded-full bg-(--color-warning-bg) px-2 py-0.5 text-[11px] font-medium text-(--color-warning-text)"
+                    >
+                      {{ t('member.mustChangePasswordBadge', '待改密') }}
+                    </span>
+                  </div>
+
+                  <!-- 角色与门店徽章 -->
+                  <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span
+                      v-for="role in member.roles"
+                      :key="role"
+                      class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      :class="getRoleBadgeClass(role)"
+                    >
+                      {{ getRoleLabel(role) }}
+                    </span>
+                    <span
+                      v-for="storeName in getMemberStoreNames(member)"
+                      :key="storeName"
+                      class="inline-flex items-center gap-1 rounded-full border border-(--border-color) bg-(--bg-muted) px-2 py-0.5 text-[11px] text-(--text-secondary)"
+                    >
+                      <AppIcon name="building-storefront" class="size-3" />
+                      {{ storeName }}
+                    </span>
+                  </div>
+
+                  <!-- 账号、手机号与活跃统计 -->
+                  <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-(--text-muted)">
+                    <span>@{{ member.username }}</span>
+                    <span v-if="member.phone">{{ member.phone }}</span>
+                    <span v-if="member.capabilities?.hasSalesRole || member.orderCount > 0">
+                      {{ t('member.ordersCount', '{count} 单', { count: member.orderCount || 0 }) }}
+                    </span>
+                    <span>
+                      {{ t('member.devicesCount', '{count} 台在线', { count: member.activeSessionCount || 0 }) }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 44px 高辨识移动端底部操作行 -->
+              <div class="mt-3 grid grid-cols-3 gap-2">
+                <AppButton
+                  v-if="canWriteMembers"
+                  variant="white"
+                  size="sm"
+                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  @click="openEditModal(member)"
+                >
+                  <template #icon-left>
+                    <AppIcon name="pencil" class="size-4" />
+                  </template>
+                  {{ t('member.actionEdit', '编辑') }}
+                </AppButton>
+
+                <AppButton
+                  v-if="member.capabilities?.hasSalesRole || member.orderCount > 0"
+                  variant="white"
+                  size="sm"
+                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  @click="goToMemberOrders(member)"
+                >
+                  <template #icon-left>
+                    <AppIcon name="clipboard-document-list" class="size-4" />
+                  </template>
+                  {{ t('member.actionOrders', '订单') }}
+                </AppButton>
+                <AppButton
+                  v-else
+                  variant="white"
+                  size="sm"
+                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  @click="openSessionsModal(member)"
+                >
+                  <template #icon-left>
+                    <AppIcon name="device-phone-mobile" class="size-4" />
+                  </template>
+                  {{ t('member.actionDevices', '设备') }}
+                </AppButton>
+
+                <AppButton
+                  variant="white"
+                  size="sm"
+                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  @click="openActionSheet(member)"
+                >
+                  <template #icon-left>
+                    <AppIcon name="ellipsis-horizontal" class="size-4" />
+                  </template>
+                  {{ t('member.actionMore', '更多') }}
+                </AppButton>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 分页 -->
+        <div
+          v-if="pagination.totalPages > 1"
+          class="border-t border-(--border-color)/70 px-4 py-4"
+        >
+          <Pagination
+            v-model:current-page="currentPage"
+            :total-pages="pagination.totalPages"
+            @change="handlePageChange"
+          />
+        </div>
+      </template>
+
+      <!-- 新建 / 编辑成员弹窗 -->
+      <MemberFormModal
+        v-model="showFormModal"
+        :member="editingMember"
+        :stores="stores"
+        :is-delegated-store-manager="isDelegatedStoreManager"
+        :submitting="submitting"
+        @submit="handleFormSubmit"
+      />
+
+      <!-- 活跃设备管理弹窗 -->
+      <MemberSessionsModal
+        v-model="showSessionsModal"
+        :member="sessionsMember"
+        :sessions="memberSessions"
+        :loading="loadingSessions"
+        :can-manage="canWriteMembers"
+        :revoking-id="revokingSessionId"
+        :forcing-all="forcingLogoutAll"
+        @revoke="handleRevokeSession"
+        @force-logout="requestForceLogout(sessionsMember)"
+      />
+
+      <!-- 更多操作底部抽屉式弹窗 -->
+      <Modal
+        v-model="showActionSheet"
+        :title="actionSheetMember ? `${actionSheetMember.name} · ${t('member.moreActionsTitle', '更多操作')}` : t('member.moreActionsTitle', '更多操作')"
+        size="sm"
+      >
+        <div v-if="actionSheetMember" class="space-y-2">
+          <AppButton
+            variant="white"
+            block
+            class="!min-h-11 !justify-start"
+            @click="openSessionsFromSheet"
+          >
+            <template #icon-left>
+              <AppIcon name="device-phone-mobile" class="size-4" />
+            </template>
+            {{ t('member.sessionsTitle', '在线设备管理') }}
+          </AppButton>
+
+          <AppButton
+            v-if="actionSheetMember.capabilities?.hasSalesRole || actionSheetMember.orderCount > 0"
+            variant="white"
+            block
+            class="!min-h-11 !justify-start"
+            @click="goToOrdersFromSheet"
+          >
+            <template #icon-left>
+              <AppIcon name="clipboard-document-list" class="size-4" />
+            </template>
+            {{ t('member.actionOrders', '订单') }}
+          </AppButton>
+
+          <AppButton
+            v-if="canWriteMembers"
+            variant="white"
+            block
+            class="!min-h-11 !justify-start text-(--color-warning-text)"
+            @click="forceLogoutFromSheet"
+          >
+            <template #icon-left>
+              <AppIcon name="arrow-right-on-rectangle" class="size-4" />
+            </template>
+            {{ t('member.actionForceLogout', '强制全部下线') }}
+          </AppButton>
+
+          <AppButton
+            v-if="canWriteMembers"
+            variant="white"
+            block
+            class="!min-h-11 !justify-start"
+            @click="toggleActiveFromSheet"
+          >
+            <template #icon-left>
+              <AppIcon :name="actionSheetMember.isActive ? 'pause-circle' : 'check-circle'" class="size-4" />
+            </template>
+            {{
+              actionSheetMember.isActive
+                ? t('member.actionDisable', '停用账户')
+                : t('member.actionEnable', '启用账户')
+            }}
+          </AppButton>
+
+          <AppButton
+            v-if="canWriteMembers"
+            variant="danger"
+            block
+            class="!min-h-11 !justify-start"
+            @click="deleteFromSheet"
+          >
+            <template #icon-left>
+              <AppIcon name="trash" class="size-4" />
+            </template>
+            {{ t('member.actionDelete', '删除账户') }}
+          </AppButton>
+        </div>
+      </Modal>
+
+      <!-- 二次确认弹窗 -->
+      <ConfirmDialog
+        v-model="confirmState.show"
+        :title="confirmState.title"
+        :message="confirmState.message"
+        :type="confirmState.type"
+        :loading="confirmState.loading"
+        @confirm="executeConfirmAction"
+      />
+    </template>
+  </ManagementListShell>
+</template>
+
+<script setup>
+import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { useMembers } from '@/composables/useMembers';
+import { useStores } from '@/composables/useStores';
+import { useAuth } from '@/composables/useAuth';
+import { useAccessControl } from '@/composables/useAccessControl';
+import { useI18n } from '@/composables/useI18n';
+import { ErrorCode } from '@/utils/error-codes';
+import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
+import AppTable from '@/components/ui/AppTable.vue';
+import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import SearchInput from '@/components/ui/SearchInput.vue';
+import Select from '@/components/ui/Select.vue';
+import Pagination from '@/components/ui/Pagination.vue';
+import Modal from '@/components/ui/Modal.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
+import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
+import MemberFormModal from '@/components/member/MemberFormModal.vue';
+import MemberSessionsModal from '@/components/member/MemberSessionsModal.vue';
+
+const route = useRoute();
+const router = useRouter();
+const { t } = useI18n();
+const { currentUser } = useAuth();
+const { hasPermission } = useAccessControl();
+const {
+  members,
+  loading,
+  error,
+  errorCode,
+  pagination,
+  loadMembers,
+  createMember,
+  updateMember,
+  deleteMember,
+  listMemberSessions,
+  revokeMemberSession,
+  forceLogoutMember,
+  copyUnifiedLoginUrl,
+} = useMembers();
+const { stores, loadStores } = useStores();
+
+const canWriteMembers = computed(() => hasPermission('users:write'));
+const isDelegatedStoreManager = computed(() => {
+  const cap = currentUser.value?.capabilities;
+  return Boolean(cap?.isStoreManager && !cap?.isGlobalAdmin && !cap?.isGlobalManager);
+});
+
+const roleFilter = ref('all');
+const storeFilter = ref('all');
+const searchQuery = ref('');
+const currentPage = ref(1);
+let initialized = false;
+
+const roleFilterTabs = computed(() => [
+  { value: 'all', label: t('member.allRoles', '全部成员') },
+  { value: 'sales', label: t('member.roleSales', '销售顾问') },
+  { value: 'ops', label: t('member.roleOps', '运营与店长') },
+  { value: 'audit', label: t('member.roleAudit', '审计与观察') },
+]);
+
+const storeSelectOptions = computed(() => [
+  { value: 'all', label: t('member.allStores', '全部门店') },
+  ...(stores.value || []).map((s) => ({ value: s.id, label: s.name })),
+]);
+
+const tableColumns = computed(() => [
+  { key: 'member', label: t('member.colMember', '成员') },
+  { key: 'roles', label: t('member.colRolesAndStores', '角色与门店') },
+  { key: 'activity', label: t('member.colActivity', '订单 / 设备') },
+  { key: 'status', label: t('member.colStatus', '状态') },
+  { key: 'actions', label: t('member.colActions', '操作'), align: 'right' },
+]);
+
+const getInitial = (name) => {
+  const text = String(name || 'U').trim();
+  return text ? text.charAt(0).toUpperCase() : 'U';
+};
+
+const getRoleLabel = (role) => {
+  const map = {
+    admin: t('member.roleLabels.admin', '超级管理员'),
+    manager: t('member.roleLabels.manager', '总部运营'),
+    store_manager: t('member.roleLabels.store_manager', '门店店长'),
+    sales: t('member.roleLabels.sales', '销售顾问'),
+    viewer: t('member.roleLabels.viewer', '只读观察者'),
+    auditor: t('member.roleLabels.auditor', '安全审计员'),
+    user: t('member.roleLabels.user', '普通成员'),
+  };
+  return map[role] || role;
+};
+
+const getRoleBadgeClass = (role) => {
+  switch (role) {
+    case 'admin':
+      return 'bg-(--color-danger-bg) text-(--color-danger-text)';
+    case 'manager':
+    case 'store_manager':
+      return 'bg-(--color-primary-bg) text-primary';
+    case 'sales':
+      return 'bg-(--color-success-bg) text-(--color-success-text)';
+    case 'auditor':
+    case 'viewer':
+      return 'bg-(--color-info-bg) text-(--color-info-text)';
+    default:
+      return 'bg-(--bg-muted) text-(--text-secondary)';
+  }
+};
+
+const getMemberStoreNames = (member) => {
+  const names = new Set();
+  for (const a of member?.assignments || []) {
+    if (a.scope_type === 'store' && a.storeName) {
+      names.add(a.storeName);
+    }
+  }
+  if (names.size === 0 && member?.store) {
+    names.add(member.store);
+  }
+  return [...names];
+};
+
+const reloadMembers = async () => {
+  await loadMembers({
+    page: currentPage.value,
+    limit: 50,
+    search: searchQuery.value,
+    role: roleFilter.value,
+    storeId: storeFilter.value,
+  });
+};
+
+const applyRouteQuery = () => {
+  const qRole = typeof route.query.role === 'string' ? route.query.role : '';
+  if (['all', 'sales', 'ops', 'audit'].includes(qRole)) {
+    roleFilter.value = qRole;
+  }
+};
+
+const selectRoleFilter = (val) => {
+  roleFilter.value = val;
+  currentPage.value = 1;
+  void reloadMembers();
+};
+
+const handleFilterChange = () => {
+  currentPage.value = 1;
+  void reloadMembers();
+};
+
+const handlePageChange = (page) => {
+  currentPage.value = page;
+  void reloadMembers();
+};
+
+// 新建/编辑弹窗
+const showFormModal = ref(false);
+const editingMember = ref(null);
+const submitting = ref(false);
+
+const openCreateModal = () => {
+  editingMember.value = null;
+  showFormModal.value = true;
+};
+
+const openEditModal = (member) => {
+  editingMember.value = member;
+  showFormModal.value = true;
+};
+
+const handleFormSubmit = async (payload) => {
+  submitting.value = true;
+  try {
+    const saved = editingMember.value?.id
+      ? await updateMember(editingMember.value.id, payload)
+      : await createMember(payload);
+    if (saved) {
+      showFormModal.value = false;
+      await reloadMembers();
+    }
+  } finally {
+    submitting.value = false;
+  }
+};
+
+// 设备管理弹窗
+const showSessionsModal = ref(false);
+const sessionsMember = ref(null);
+const memberSessions = ref([]);
+const loadingSessions = ref(false);
+const revokingSessionId = ref('');
+const forcingLogoutAll = ref(false);
+
+const openSessionsModal = async (member) => {
+  sessionsMember.value = member;
+  showSessionsModal.value = true;
+  loadingSessions.value = true;
+  try {
+    memberSessions.value = await listMemberSessions(member.id);
+  } finally {
+    loadingSessions.value = false;
+  }
+};
+
+const handleRevokeSession = async (sid) => {
+  if (!sessionsMember.value) return;
+  revokingSessionId.value = sid;
+  try {
+    const ok = await revokeMemberSession(sessionsMember.value.id, sid);
+    if (ok) {
+      memberSessions.value = memberSessions.value.filter((s) => s.id !== sid);
+      await reloadMembers();
+    }
+  } finally {
+    revokingSessionId.value = '';
+  }
+};
+
+// 更多操作 Action Sheet
+const showActionSheet = ref(false);
+const actionSheetMember = ref(null);
+
+const openActionSheet = (member) => {
+  actionSheetMember.value = member;
+  showActionSheet.value = true;
+};
+
+const goToMemberOrders = (member) => {
+  router.push({ path: '/admin/orders', query: { salesperson: member.id } });
+};
+
+const openSessionsFromSheet = () => {
+  const target = actionSheetMember.value;
+  showActionSheet.value = false;
+  if (target) void openSessionsModal(target);
+};
+
+const goToOrdersFromSheet = () => {
+  const target = actionSheetMember.value;
+  showActionSheet.value = false;
+  if (target) goToMemberOrders(target);
+};
+
+// 二次确认
+const confirmState = reactive({
+  show: false,
+  title: '',
+  message: '',
+  type: 'danger',
+  loading: false,
+  action: null,
+});
+
+const requestForceLogout = (member) => {
+  if (!member) return;
+  confirmState.title = t('member.forceLogoutConfirmTitle', '强制全部设备下线');
+  confirmState.message = t(
+    'member.forceLogoutConfirmMessage',
+    '将立即吊销「{name}」在所有设备上的登录会话，对方需重新登录。',
+    { name: member.name }
+  );
+  confirmState.type = 'warning';
+  confirmState.action = async () => {
+    forcingLogoutAll.value = true;
+    try {
+      const ok = await forceLogoutMember(member.id);
+      if (ok) {
+        memberSessions.value = [];
+        showSessionsModal.value = false;
+        await reloadMembers();
+      }
+    } finally {
+      forcingLogoutAll.value = false;
+    }
+  };
+  confirmState.show = true;
+};
+
+const forceLogoutFromSheet = () => {
+  const target = actionSheetMember.value;
+  showActionSheet.value = false;
+  requestForceLogout(target);
+};
+
+const toggleActiveFromSheet = async () => {
+  const target = actionSheetMember.value;
+  showActionSheet.value = false;
+  if (!target) return;
+  const saved = await updateMember(target.id, { isActive: !target.isActive });
+  if (saved) await reloadMembers();
+};
+
+const deleteFromSheet = () => {
+  const target = actionSheetMember.value;
+  showActionSheet.value = false;
+  if (!target) return;
+  confirmState.title = t('member.deleteConfirmTitle', '确认删除成员');
+  confirmState.message = t(
+    'member.deleteConfirmMessage',
+    '确定要删除成员「{name}」吗？有关联历史订单的成员请改为停用。',
+    { name: target.name }
+  );
+  confirmState.type = 'danger';
+  confirmState.action = async () => {
+    const ok = await deleteMember(target.id);
+    if (ok) await reloadMembers();
+  };
+  confirmState.show = true;
+};
+
+const executeConfirmAction = async () => {
+  if (typeof confirmState.action !== 'function') return;
+  confirmState.loading = true;
+  try {
+    await confirmState.action();
+    confirmState.show = false;
+  } finally {
+    confirmState.loading = false;
+  }
+};
+
+watch(
+  () => route.query.role,
+  () => {
+    if (route.path === '/admin/members') {
+      applyRouteQuery();
+      void reloadMembers();
+    }
+  }
+);
+
+onMounted(async () => {
+  applyRouteQuery();
+  initialized = true;
+  await Promise.all([loadStores({ limit: 100 }), reloadMembers()]);
+});
+
+onActivated(() => {
+  if (!initialized) return;
+  void reloadMembers();
+});
+</script>
