@@ -136,8 +136,18 @@ export class OrderRepository {
    * @returns {Promise<Array>}
    */
   async exportForAdmin(options = {}) {
+    if (Array.isArray(options.storeIds) && options.storeIds.length === 0) {
+      return [];
+    }
     const baseConditions = ['o.archived_at IS NULL'];
     const baseParams = [];
+
+    if (Array.isArray(options.storeIds)) {
+      const scopedStores = [...new Set(options.storeIds.filter(Boolean))].slice(0, 80);
+      if (scopedStores.length === 0) return [];
+      baseConditions.push(`o.store_id IN (${scopedStores.map(() => '?').join(', ')})`);
+      baseParams.push(...scopedStores);
+    }
 
     if (options.status) {
       baseConditions.push('o.status = ?');

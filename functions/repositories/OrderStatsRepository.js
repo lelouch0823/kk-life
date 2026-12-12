@@ -207,7 +207,35 @@ export class OrderStatsRepository {
    * @param {number} weekStart
    * @param {number} monthStart
    */
-  async getAdminStats(todayStart, weekStart, monthStart) {
+  async getAdminStats(todayStart, weekStart, monthStart, { storeIds = null } = {}) {
+    if (Array.isArray(storeIds) && storeIds.length === 0) {
+      return {
+        today: 0,
+        week: 0,
+        month: 0,
+        statusDistribution: {},
+        deliveryStatusDistribution: {},
+        awaitingDelivery: 0,
+        delivered: 0,
+        partiallyReturned: 0,
+        returned: 0,
+        recentTrend: [],
+      };
+    }
+
+    const scopedStores = Array.isArray(storeIds)
+      ? [...new Set(storeIds.filter(Boolean))].slice(0, 80)
+      : null;
+    const storeClausePlain =
+      scopedStores && scopedStores.length > 0
+        ? ` AND store_id IN (${scopedStores.map(() => '?').join(', ')})`
+        : '';
+    const storeClauseAliased =
+      scopedStores && scopedStores.length > 0
+        ? ` AND o.store_id IN (${scopedStores.map(() => '?').join(', ')})`
+        : '';
+    const storeBindings = scopedStores && scopedStores.length > 0 ? scopedStores : [];
+
     const [
       todayResult,
       weekResult,
@@ -219,30 +247,30 @@ export class OrderStatsRepository {
     ] = await Promise.all([
       this.runQueryFirst(
         `
-                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?
+                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?${storeClausePlain}
             `,
-        [todayStart],
+        [todayStart, ...storeBindings],
         'order.stats.admin.today'
       ),
       this.runQueryFirst(
         `
-                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?
+                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?${storeClausePlain}
             `,
-        [weekStart],
+        [weekStart, ...storeBindings],
         'order.stats.admin.week'
       ),
       this.runQueryFirst(
         `
-                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?
+                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?${storeClausePlain}
             `,
-        [monthStart],
+        [monthStart, ...storeBindings],
         'order.stats.admin.month'
       ),
       this.runQuery(
         `
-                SELECT status, COUNT(*) as count FROM orders WHERE archived_at IS NULL GROUP BY status
+                SELECT status, COUNT(*) as count FROM orders WHERE archived_at IS NULL${storeClausePlain} GROUP BY status
             `,
-        [],
+        [...storeBindings],
         'order.stats.admin.statusDistribution'
       ),
       this.runQuery(
@@ -250,10 +278,10 @@ export class OrderStatsRepository {
                 SELECT ${ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL} as status, COUNT(*) as count
                 FROM orders o
                 ${ORDER_SUMMARY_PROJECTION_JOIN}
-                WHERE o.archived_at IS NULL
+                WHERE o.archived_at IS NULL${storeClauseAliased}
                 GROUP BY ${ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL}
             `,
-        [],
+        [...storeBindings],
         'order.stats.admin.deliveryStatusDistribution'
       ),
       this.runQueryFirst(
@@ -265,22 +293,22 @@ export class OrderStatsRepository {
                       ${ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL} AS effective_delivery_status
                     FROM orders o
                     ${ORDER_SUMMARY_PROJECTION_JOIN}
-                    WHERE o.archived_at IS NULL
+                    WHERE o.archived_at IS NULL${storeClauseAliased}
                 )
                 WHERE normalized_status IN ('fulfilled', 'delivered')
                   AND effective_delivery_status = 'in_transit'
             `,
-        [],
+        [...storeBindings],
         'order.stats.admin.awaitingDelivery'
       ),
       this.runQuery(
         `
                 SELECT ${chinaDateExpr()} as date, COUNT(*) as count
                 FROM orders
-                WHERE archived_at IS NULL AND created_at >= ?
+                WHERE archived_at IS NULL AND created_at >= ?${storeClausePlain}
                 GROUP BY date ORDER BY date
             `,
-        [monthStart],
+        [monthStart, ...storeBindings],
         'order.stats.admin.recentTrend'
       ),
     ]);

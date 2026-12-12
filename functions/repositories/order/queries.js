@@ -68,7 +68,7 @@ async function findOrderDetailById(db, id, { activeOnly = false, label = 'order.
     db,
     `
       SELECT
-             o.id, o.order_no, o.salesperson_id, o.customer_id, o.product_id, o.variant_id, o.quantity,
+             o.id, o.order_no, o.salesperson_id, o.customer_id, o.store_id, o.store_name_snapshot, o.product_id, o.variant_id, o.quantity,
              ${ORDER_PAYLOADS_SELECT_SQL},
              o.status, o.procurement_status, o.fulfillment_status, o.delivery_status,
              o.delivered_at, o.delivered_by, o.delivery_note,
@@ -118,7 +118,7 @@ export async function findByIdAndSalesperson(db, id, salespersonId) {
     db,
     `
       SELECT
-             o.id, o.order_no, o.salesperson_id, o.customer_id, o.product_id, o.variant_id, o.quantity,
+             o.id, o.order_no, o.salesperson_id, o.customer_id, o.store_id, o.store_name_snapshot, o.product_id, o.variant_id, o.quantity,
              ${ORDER_PAYLOADS_SELECT_SQL},
              o.status, o.procurement_status, o.fulfillment_status, o.delivery_status,
              o.delivered_at, o.delivered_by, o.delivery_note,
@@ -309,6 +309,7 @@ export async function listForAdmin(
     endTime,
     includeArchived = false,
     archivedOnly = false,
+    storeIds = null,
     page = 1,
     limit = 20,
   } = {}
@@ -319,8 +320,27 @@ export async function listForAdmin(
     offset,
   } = parseRepoPagination({ page, limit }, { defaultPage: 1, defaultLimit: 20, maxLimit: 100 });
 
+  if (Array.isArray(storeIds) && storeIds.length === 0) {
+    return {
+      items: [],
+      total: 0,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: 0,
+    };
+  }
+
   let whereClause = '1=1';
   const bindParams = [];
+
+  if (Array.isArray(storeIds)) {
+    const scopedStores = [...new Set(storeIds.filter(Boolean))].slice(0, 80);
+    if (scopedStores.length === 0) {
+      return { items: [], total: 0, page: safePage, limit: safeLimit, totalPages: 0 };
+    }
+    whereClause += ` AND o.store_id IN (${scopedStores.map(() => '?').join(', ')})`;
+    bindParams.push(...scopedStores);
+  }
 
   // 归档过滤：默认只显示未归档订单
   if (archivedOnly) {
@@ -396,7 +416,7 @@ export async function listForAdmin(
 
   const listSql = `
       SELECT
-          o.id, o.order_no, o.salesperson_id, o.summary_name, o.summary_brand, o.summary_sku, o.status, o.procurement_status, o.fulfillment_status, o.delivery_status, o.product_id, o.variant_id, o.quantity,
+          o.id, o.order_no, o.salesperson_id, o.store_id, o.store_name_snapshot, o.summary_name, o.summary_brand, o.summary_sku, o.status, o.procurement_status, o.fulfillment_status, o.delivery_status, o.product_id, o.variant_id, o.quantity,
           o.archived_at, o.archived_by,
           order_summary.display_status as display_status,
           order_summary.ordered_qty as line_ordered_qty,
@@ -429,7 +449,8 @@ export async function listForAdmin(
     items: results.map((order) => ({
       ...mapOrderListItem(order),
       salespersonName: order.salesperson_name,
-      store: order.salesperson_store,
+      storeId: order.store_id || null,
+      store: order.store_name_snapshot || order.salesperson_store || null,
     })),
     total: countResult.total,
     page: safePage,

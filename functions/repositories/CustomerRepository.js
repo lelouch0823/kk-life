@@ -144,26 +144,39 @@ export class CustomerRepository {
      * @param params 分页和搜索参数
      * @returns 分页结果
      */
-    async list({ page = 1, limit = 20, search = '' }) {
+    async list({ page = 1, limit = 20, search = '', storeIds = null }) {
+        if (Array.isArray(storeIds) && storeIds.length === 0) {
+            return { results: [], total: 0, pages: 0 };
+        }
         const { limit: safeLimit, offset } = parseRepoPagination({ page, limit }, { defaultPage: 1, defaultLimit: 20, maxLimit: 100 });
         const trimmedSearch = typeof search === 'string' ? search.trim() : '';
+        const scopedStores = Array.isArray(storeIds)
+            ? [...new Set(storeIds.filter(Boolean))].slice(0, 80)
+            : null;
+        const storeFilterClause =
+            scopedStores && scopedStores.length > 0
+                ? ` AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = customers.id AND o.archived_at IS NULL AND o.store_id IN (${scopedStores.map(() => '?').join(', ')}))`
+                : '';
+        const storeBindings = scopedStores && scopedStores.length > 0 ? scopedStores : [];
 
         const executeQuery = async (whereClause, bindings) => {
+            const fullWhere = `${whereClause}${storeFilterClause}`;
+            const fullBindings = [...bindings, ...storeBindings];
             return Promise.all([
                 this.db
                     .prepare(`
-                SELECT COUNT(*) as total FROM customers WHERE ${whereClause}
+                SELECT COUNT(*) as total FROM customers WHERE ${fullWhere}
             `)
-                    .bind(...bindings)
+                    .bind(...fullBindings)
                     .first(),
                 this.db
                     .prepare(`
                 SELECT * FROM customers
-                WHERE ${whereClause}
+                WHERE ${fullWhere}
                 ORDER BY created_at DESC, id DESC
                 LIMIT ? OFFSET ?
             `)
-                    .bind(...bindings, safeLimit, offset)
+                    .bind(...fullBindings, safeLimit, offset)
                     .all(),
             ]);
         };

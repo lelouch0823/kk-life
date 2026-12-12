@@ -21,6 +21,7 @@ import { escapeCSV } from '../../../../../api/utils/csv.js';
 import { withCache } from '../../../middleware/cache.js';
 import { chunkArray } from '../../../../../lib/db/batch.js';
 import { BadRequestError } from '../../../errors.js';
+import { resolveRequestStoreFilter } from './authz-helpers.js';
 import {
   ORDER_SUMMARY_PROJECTION_JOIN,
   appendOrderSummaryDeliveryStatusFilter,
@@ -42,6 +43,7 @@ app.get('/', async (c) => {
   const { env } = c;
   const { page, limit } = parsePagination(c);
   const salespersonId = c.req.query('salesperson');
+  const requestedStoreId = c.req.query('storeId');
   const status = c.req.query('status');
   const procurementStatus = c.req.query('procurementStatus');
   const deliveryStatus = c.req.query('deliveryStatus');
@@ -51,10 +53,22 @@ app.get('/', async (c) => {
   const includeArchived = c.req.query('includeArchived') === 'true';
   const archivedOnly = c.req.query('archivedOnly') === 'true';
 
+  const effectiveStoreIds = resolveRequestStoreFilter(c, requestedStoreId);
+
+  const salespersonsQuery =
+    Array.isArray(effectiveStoreIds) && effectiveStoreIds.length > 0
+      ? env.DB.prepare(
+          `SELECT id, name, store FROM salespersons WHERE is_active = 1 AND store_id IN (${effectiveStoreIds.map(() => '?').join(', ')}) ORDER BY name`
+        ).bind(...effectiveStoreIds)
+      : env.DB.prepare(
+          'SELECT id, name, store FROM salespersons WHERE is_active = 1 ORDER BY name'
+        );
+
   const orderRepo = new OrderRepository(env.DB);
   const [result, { results: salespersons }] = await Promise.all([
     orderRepo.listForAdmin({
       salespersonId,
+      storeIds: effectiveStoreIds,
       status: normalizeOrderStatusFilter(status),
       procurementStatus: normalizeOrderProcurementStatus(procurementStatus),
       deliveryStatus: normalizeOrderDeliveryStatusFilter(deliveryStatus),
@@ -66,9 +80,9 @@ app.get('/', async (c) => {
       page,
       limit,
     }),
-    env.DB.prepare(
-      'SELECT id, name, store FROM salespersons WHERE is_active = 1 ORDER BY name'
-    ).all(),
+    Array.isArray(effectiveStoreIds) && effectiveStoreIds.length === 0
+      ? Promise.resolve({ results: [] })
+      : salespersonsQuery.all(),
   ]);
 
   return c.json({
@@ -96,12 +110,15 @@ app.get('/', async (c) => {
  */
 app.get('/stats', withCache(20), async (c) => {
   const { env } = c;
+  const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId'));
   const statsRepo = new OrderStatsRepository(env.DB);
   const todayStart = getChinaDayStart();
   const weekStart = todayStart - 6 * 24 * 60 * 60 * 1000;
   const monthStart = todayStart - 29 * 24 * 60 * 60 * 1000;
 
-  const stats = await statsRepo.getAdminStats(todayStart, weekStart, monthStart);
+  const stats = await statsRepo.getAdminStats(todayStart, weekStart, monthStart, {
+    storeIds: effectiveStoreIds,
+  });
 
   const trendMap = new Map();
   stats.recentTrend.forEach((row) => trendMap.set(row.date, row.count));
@@ -139,6 +156,8 @@ app.get('/export', async (c) => {
   const { env } = c;
   const url = new URL(c.req.url);
   const salespersonId = url.searchParams.get('salesperson');
+  const requestedStoreId = url.searchParams.get('storeId');
+  const effectiveStoreIds = resolveRequestStoreFilter(c, requestedStoreId);
   const status = url.searchParams.get('status');
   const procurementStatus = url.searchParams.get('procurementStatus');
   const deliveryStatus = url.searchParams.get('deliveryStatus');
@@ -172,6 +191,7 @@ app.get('/export', async (c) => {
 
   if (ids.length > 0) {
     // 逐块独立查询，严守 D1 单语句 100 绑定参数上限（<= 90）
+    const allowedStoreSet = Array.isArray(effectiveStoreIds) ? new Set(effectiveStoreIds) : null;
     for (const idChunk of chunkArray(ids, SAFE_IN_CHUNK_SIZE)) {
       const placeholders = idChunk.map(() => '?').join(', ');
       const { results = [] } = await env.DB.prepare(
@@ -181,7 +201,9 @@ app.get('/export', async (c) => {
       )
         .bind(...idChunk)
         .all();
-      orders.push(...results);
+      orders.push(
+        ...(allowedStoreSet ? results.filter((r) => allowedStoreSet.has(r.store_id)) : results)
+      );
     }
     orders = orders
       .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
@@ -189,6 +211,16 @@ app.get('/export', async (c) => {
   } else {
     let whereClause = 'o.archived_at IS NULL';
     const bindParams = [];
+
+    if (Array.isArray(effectiveStoreIds)) {
+      if (effectiveStoreIds.length === 0) {
+        whereClause += ' AND 1=0';
+      } else {
+        const scoped = effectiveStoreIds.slice(0, 80);
+        whereClause += ` AND o.store_id IN (${scoped.map(() => '?').join(', ')})`;
+        bindParams.push(...scoped);
+      }
+    }
 
     if (salespersonId) {
       whereClause += ' AND o.salesperson_id = ?';

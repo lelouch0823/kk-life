@@ -71,9 +71,11 @@ export async function create(
     orderNo,
     salespersonId,
     customerId = null,
+    storeId = null,
+    storeNameSnapshot = null,
     data,
     status = 'pending',
-    mainImageId,
+    mainImageId = null,
     quantity = 1,
     fileIds = [],
     timeline,
@@ -87,6 +89,8 @@ export async function create(
   if (enforceSalesFileScope) {
     await assertSalesScopedFileIds(db, fileIds, salespersonId);
   }
+  const normalizedStoreId = storeId ? String(storeId).trim() : null;
+  const normalizedStoreName = storeNameSnapshot ? String(storeNameSnapshot).trim() : null;
   const normalizedLines = buildCreateLines({
     lines,
     data,
@@ -109,13 +113,38 @@ export async function create(
   const { summaryName, summaryBrand, summarySku } = deriveOrderSummaryFields(primaryLine.data);
   const batchStatements = [];
 
-  // 1. 插入订单
+  // 1. 单语句原子插入订单并固化不可变 store_id + store_name_snapshot（零额外 D1 往返）
   batchStatements.push(
     db
       .prepare(
         `
-        INSERT INTO orders (id, order_no, salesperson_id, customer_id, original_data, current_data, status, main_image_id, quantity, summary_name, summary_brand, summary_sku, unread_by_admin, unread_by_sales, deadline_date, created_at, updated_at, product_id, variant_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)
+        INSERT INTO orders (
+          id, order_no, salesperson_id, customer_id, original_data, current_data, status,
+          main_image_id, quantity, summary_name, summary_brand, summary_sku,
+          unread_by_admin, unread_by_sales, deadline_date, created_at, updated_at,
+          product_id, variant_id, store_id, store_name_snapshot
+        )
+        VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?,
+          COALESCE(
+            ?,
+            (SELECT COALESCE(sp.store_id, u.primary_store_id)
+             FROM salespersons sp
+             LEFT JOIN users u ON u.id = COALESCE(sp.user_id, sp.id)
+             WHERE sp.id = ?
+             LIMIT 1)
+          ),
+          COALESCE(
+            ?,
+            (SELECT st_explicit.name FROM stores st_explicit WHERE st_explicit.id = ? LIMIT 1),
+            (SELECT COALESCE(st.name, sp.store, u.store)
+             FROM salespersons sp
+             LEFT JOIN users u ON u.id = COALESCE(sp.user_id, sp.id)
+             LEFT JOIN stores st ON st.id = COALESCE(sp.store_id, u.primary_store_id)
+             WHERE sp.id = ?
+             LIMIT 1)
+          )
+        )
         `
       )
       .bind(
@@ -135,7 +164,12 @@ export async function create(
         timestamp,
         timestamp,
         normalizedLines.length === 1 ? primaryLine.productId : null,
-        normalizedLines.length === 1 ? primaryLine.variantId : null
+        normalizedLines.length === 1 ? primaryLine.variantId : null,
+        normalizedStoreId,
+        salespersonId ?? null,
+        normalizedStoreName,
+        normalizedStoreId,
+        salespersonId ?? null
       )
   );
 

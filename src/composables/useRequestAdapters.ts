@@ -49,20 +49,26 @@ async function runSingleFlightSalesRefresh(): Promise<boolean> {
 
   inflightSalesRefresh = (async () => {
     try {
-      // 优先使用全站统一 Refresh 通道（Single-Flight），兼容历史 sales_refresh 过渡会话
-      const { refreshSession } = useAuth();
-      const unifiedOk = await refreshSession();
-      if (unifiedOk) return true;
+      try {
+        const response = await request(API.SALES_REFRESH, {
+          method: 'POST',
+          credentials: 'include',
+          headers: new Headers({ 'X-Requested-With': 'XMLHttpRequest' }),
+        });
+        const payload = await response.json().catch(() => null);
+        if (response.ok && payload?.success) {
+          return true;
+        }
+      } catch {
+        // 历史 sales_refresh 不可用时回退至全站统一 Refresh 通道
+      }
 
-      const response = await request(API.SALES_REFRESH, {
-        method: 'POST',
-        credentials: 'include',
-        headers: new Headers({ 'X-Requested-With': 'XMLHttpRequest' }),
-      });
-      const payload = await response.json().catch(() => null);
-      return Boolean(response.ok && payload?.success);
-    } catch {
-      return false;
+      try {
+        const { refreshSession } = useAuth();
+        return await refreshSession();
+      } catch {
+        return false;
+      }
     } finally {
       inflightSalesRefresh = null;
     }

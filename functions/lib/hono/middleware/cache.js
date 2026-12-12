@@ -50,7 +50,14 @@ async function getActorDigest(c) {
   const user = typeof c?.get === 'function' ? c.get('user') : null;
   const identity = user?.id || user?.sub || null;
   if (!identity) return null;
-  const hex = await sha256Hex(String(identity));
+  const dataScope = typeof c?.get === 'function' ? c.get('dataScope') : null;
+  const scopePart =
+    dataScope?.mode === 'stores'
+      ? `:stores:${[...(dataScope.storeIds || [])].sort().join(',')}`
+      : dataScope?.mode
+        ? `:${dataScope.mode}`
+        : '';
+  const hex = await sha256Hex(`${identity}${scopePart}`);
   return hex.substring(0, 16);
 }
 
@@ -69,8 +76,8 @@ export function withCache(ttlSeconds = 60, options = {}) {
   const { etagMode = 'off', condition = () => true } = options;
 
   return async (c, next) => {
-    // 仅缓存 GET 请求
-    if (c.req.method !== 'GET' || !condition(c)) {
+    // 仅缓存 GET 请求；非 Workers 运行时无 caches.default 时透明跳过
+    if (c.req.method !== 'GET' || !condition(c) || typeof caches === 'undefined' || !caches?.default) {
       return next();
     }
 

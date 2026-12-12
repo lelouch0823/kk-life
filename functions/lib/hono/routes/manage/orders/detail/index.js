@@ -5,8 +5,8 @@ import { MSG } from '../../../../../../_shared/utils.js';
 import { NotFoundError } from '../../../../errors.js';
 import { requireEntity } from '../../../../_shared/route-helpers.js';
 import { ProfitService } from '../../../../../../services/ProfitService.js';
-import { DomainOutboxPublisher } from '../../../../../../services/DomainOutboxPublisher.js';
 import { publishSingleDomainEventAndPoll } from '../../../../_shared/domain-outbox.js';
+import { assertOrderInRequestScope, getRequestDataScope } from '../authz-helpers.js';
 import {
   listOrderReturnHistory,
   listOrderShipmentHistory,
@@ -33,6 +33,9 @@ app.get('/:id', async (c) => {
     repo.findActiveById(id),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
+
+  const scope = getRequestDataScope(c);
 
   // SOTA: 获取关联的文件和时间轴
   const { OrderTimelineRepository } =
@@ -51,7 +54,8 @@ app.get('/:id', async (c) => {
       paymentRepo.findByOrder(id),
       paymentRepo.getTotalPaid(id),
       paymentRepo.getOrderAmount(id),
-      profitService.calculateOrderProfit(id),
+      // 后端级成本字段脱敏：无成本查看权限（如 store_manager / viewer）绝不下发毛利与采购成本
+      scope.canViewCost ? profitService.calculateOrderProfit(id) : Promise.resolve(null),
     ]);
 
   // 计算付款汇总

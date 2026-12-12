@@ -11,6 +11,7 @@ import {
   scheduleCacheInvalidation,
 } from '../../_shared/route-helpers.js';
 import { requirePermission } from '../../middleware/auth.js';
+import { resolveRequestStoreFilter } from './orders/authz-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
@@ -125,9 +126,15 @@ app.get('/', async (c) => {
   const { env } = c;
   const { page, limit } = parsePagination(c);
   const search = c.req.query('search') || '';
+  const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId'));
 
   const repo = new CustomerRepository(env.DB);
-  const { results, total, pages } = await repo.list({ page, limit, search });
+  const { results, total, pages } = await repo.list({
+    page,
+    limit,
+    search,
+    ...(effectiveStoreIds !== null ? { storeIds: effectiveStoreIds } : {}),
+  });
 
   // 批量获取 RFM 分段
   const ids = results.map((c) => c.id);

@@ -302,6 +302,8 @@ export function mapOrderDetail(order) {
     orderNo: order.order_no,
     salespersonId: order.salesperson_id,
     customerId: order.customer_id,
+    storeId: order.store_id || null,
+    storeNameSnapshot: order.store_name_snapshot || null,
     productId: order.product_id,
     variantId: order.variant_id,
     customer: order.customer_name
