@@ -121,6 +121,8 @@ const isLoading: Ref<boolean> = ref(true);
 
 // Single-Flight 刷新锁：并发 401 共享同一个 refresh Promise
 let activeRefreshPromise: Promise<boolean> | null = null;
+// 会话代际号（Epoch）：每次登录水合/登出/清空会话单调递增，阻断过期 checkAuth/refresh 覆盖新会话或复活已登出态
+let authEpoch = 0;
 
 // 全局 AbortController，用于管理所有认证相关的请求
 let abortController = new AbortController();
@@ -267,6 +269,8 @@ const salesStores = computed<StoreSummary[]>(() => currentUser.value?.salesStore
  */
 export function useAuth() {
   const clearSessionState = (): void => {
+    authEpoch += 1;
+    activeRefreshPromise = null;
     isAuthenticated.value = false;
     currentUser.value = null;
     clearPersistentSessionData();
@@ -276,6 +280,8 @@ export function useAuth() {
   const hydrateAuthFromLogin = (payload: AuthApiResponse['data'] | UserInfo | null | undefined): UserInfo | null => {
     const normalized = normalizeHydratedUser(payload);
     if (!normalized) return null;
+    authEpoch += 1;
+    activeRefreshPromise = null;
     isAuthenticated.value = true;
     currentUser.value = normalized;
     isLoading.value = false;
@@ -290,7 +296,8 @@ export function useAuth() {
       return activeRefreshPromise;
     }
 
-    activeRefreshPromise = (async () => {
+    const startEpoch = authEpoch;
+    const promise = (async () => {
       try {
         const response = await request(API.AUTH_REFRESH, {
           method: 'POST',
@@ -299,6 +306,9 @@ export function useAuth() {
           signal: abortController.signal,
         });
         const payload: AuthApiResponse = await response.json().catch(() => ({ success: false }));
+        if (startEpoch !== authEpoch) {
+          return false;
+        }
         if (response.ok && payload?.success) {
           const normalized = normalizeHydratedUser(payload.data);
           if (normalized) {
@@ -311,18 +321,22 @@ export function useAuth() {
       } catch {
         return false;
       } finally {
-        activeRefreshPromise = null;
+        if (activeRefreshPromise === promise) {
+          activeRefreshPromise = null;
+        }
       }
     })();
 
-    return activeRefreshPromise;
+    activeRefreshPromise = promise;
+    return promise;
   };
 
   /**
-   * 检查登录状态（Access 过期时自动走 Single-Flight 刷新一次）
+   * 检查登录状态（Access 过期时自动走 Single-Flight 刷新一次；带 Epoch 守卫防登录/登出并发覆写）
    * @returns 是否已登录
    */
   const checkAuth = async (): Promise<boolean> => {
+    const startEpoch = authEpoch;
     const wasAuthenticated = isAuthenticated.value;
     try {
       isLoading.value = true;
@@ -336,6 +350,9 @@ export function useAuth() {
       });
 
       const result: AuthApiResponse = await response.json();
+      if (startEpoch !== authEpoch) {
+        return isAuthenticated.value;
+      }
       if (result.success) {
         isAuthenticated.value = true;
         currentUser.value = normalizeHydratedUser(result.data) ?? null;
@@ -350,12 +367,18 @@ export function useAuth() {
       }
       return false;
     } catch (error: unknown) {
+      if (startEpoch !== authEpoch) {
+        return isAuthenticated.value;
+      }
       if (error instanceof Error && error.name === 'AbortError') {
         return false;
       }
       const status = getErrorStatus(error);
       if (status === 401) {
         const refreshed = await refreshSession();
+        if (startEpoch !== authEpoch) {
+          return isAuthenticated.value;
+        }
         if (refreshed) {
           return true;
         }
@@ -363,6 +386,9 @@ export function useAuth() {
         console.error('Auth check failed:', error);
       }
 
+      if (startEpoch !== authEpoch) {
+        return isAuthenticated.value;
+      }
       if (wasAuthenticated || status === 401) {
         clearSessionState();
       } else {
@@ -371,7 +397,9 @@ export function useAuth() {
       }
       return false;
     } finally {
-      isLoading.value = false;
+      if (startEpoch === authEpoch) {
+        isLoading.value = false;
+      }
     }
   };
 

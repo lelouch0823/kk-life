@@ -139,6 +139,16 @@
         </div>
 
         <div
+          v-else-if="sessionsError"
+          class="flex items-center justify-between gap-2 rounded-lg border border-(--border-danger) bg-(--color-danger-bg) px-3 py-2 text-xs text-(--color-danger-text)"
+        >
+          <span>{{ sessionsError }}</span>
+          <AppButton variant="ghost" size="sm" @click="loadSessions">
+            {{ t('common.retry', '重试') }}
+          </AppButton>
+        </div>
+
+        <div
           v-else-if="sessions.length === 0"
           class="rounded-xl border border-dashed border-(--border-color) py-8 text-center text-sm text-(--text-muted)"
         >
@@ -225,7 +235,7 @@ const emit = defineEmits(['update:modelValue']);
 const router = useRouter();
 const { t } = useI18n();
 const { addToast } = useToast();
-const { changePassword, listOwnSessions, revokeOwnSession, logoutAll } = useAuth();
+const { currentUser, changePassword, listOwnSessions, revokeOwnSession, logoutAll } = useAuth();
 
 const activeTab = ref(props.initialTab);
 const currentPassword = ref('');
@@ -235,9 +245,11 @@ const passwordError = ref('');
 const savingPassword = ref(false);
 
 const sessions = ref([]);
+const sessionsError = ref('');
 const loadingSessions = ref(false);
 const revokingId = ref('');
 const loggingOutAll = ref(false);
+let sessionsReqId = 0;
 
 const formatTime = (ts) => {
   if (!ts) return '-';
@@ -249,13 +261,21 @@ const formatTime = (ts) => {
 };
 
 const loadSessions = async () => {
+  const reqId = ++sessionsReqId;
   loadingSessions.value = true;
+  sessionsError.value = '';
   try {
-    sessions.value = await listOwnSessions();
+    const list = await listOwnSessions();
+    if (reqId !== sessionsReqId) return;
+    sessions.value = list;
   } catch (err) {
+    if (reqId !== sessionsReqId) return;
     console.error('Failed to load sessions:', err);
+    sessionsError.value = t('common.loadFailed', '加载失败');
   } finally {
-    loadingSessions.value = false;
+    if (reqId === sessionsReqId) {
+      loadingSessions.value = false;
+    }
   }
 };
 
@@ -263,6 +283,14 @@ const switchToSessions = () => {
   activeTab.value = 'sessions';
   void loadSessions();
 };
+
+watch(
+  () => currentUser.value?.id,
+  () => {
+    sessions.value = [];
+    sessionsError.value = '';
+  }
+);
 
 watch(
   () => props.modelValue,
@@ -273,6 +301,7 @@ watch(
       newPassword.value = '';
       confirmPassword.value = '';
       passwordError.value = '';
+      sessionsError.value = '';
       if (activeTab.value === 'sessions') {
         void loadSessions();
       }

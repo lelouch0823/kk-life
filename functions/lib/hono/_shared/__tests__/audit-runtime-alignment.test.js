@@ -176,6 +176,8 @@ describe('audit runtime alignment', () => {
   it('matches manage order batch update runtime event to its declaration', async () => {
     vi.doMock('../../routes/manage/orders/authz-helpers.js', () => ({
       assertForceStatusTransitionAllowed: vi.fn(async () => {}),
+      assertOrderInRequestScope: vi.fn(() => {}),
+      assertSalespersonInRequestScope: vi.fn(async () => {}),
     }));
     vi.doMock('../../../../../repositories/OrderRepository.js', () => ({
       OrderRepository: vi.fn(() => ({

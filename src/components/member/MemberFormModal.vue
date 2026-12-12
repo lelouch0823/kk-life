@@ -72,20 +72,52 @@
         </div>
       </div>
 
-      <!-- 门店绑定（当包含 store_manager / sales 或委派店长时展示） -->
-      <div v-if="needsStoreSelection" class="space-y-2.5">
+      <!-- 门店绑定：按 store_manager 与 sales 独立维护门店集合，防止跨店多角色编辑时静默权限扩散 -->
+      <div v-if="needsManagedStoreSelection" class="space-y-2.5">
         <label class="block text-sm font-medium text-(--text-main)">
-          {{ t('member.storesLabel', '绑定门店范围') }}
+          {{ t('member.managedStoresLabel', '管辖门店（店长作用域）') }}
         </label>
         <div v-if="availableStores.length > 0" class="flex flex-wrap gap-2">
           <AppButton
             v-for="store in availableStores"
-            :key="store.id"
+            :key="`mgr-${store.id}`"
             type="button"
             size="sm"
-            :variant="selectedStoreIds.includes(store.id) ? 'primary' : 'white'"
+            :variant="managedStoreIds.includes(store.id) ? 'primary' : 'white'"
             class="!min-h-10 !rounded-xl"
-            @click="toggleStore(store.id)"
+            @click="toggleManagedStore(store.id)"
+          >
+            <template #icon-left>
+              <AppIcon name="building-storefront" class="size-4" />
+            </template>
+            {{ store.name }}
+          </AppButton>
+        </div>
+        <div
+          v-else
+          class="rounded-xl border border-dashed border-(--border-color) px-3.5 py-2.5 text-xs text-(--text-muted)"
+        >
+          {{ t('member.storeEmpty', '暂无门店记录，请先在「门店管理」中新建门店') }}
+        </div>
+      </div>
+
+      <div v-if="needsSalesStoreSelection" class="space-y-2.5">
+        <label class="block text-sm font-medium text-(--text-main)">
+          {{
+            needsManagedStoreSelection
+              ? t('member.salesStoresLabel', '销售门店（开单作用域）')
+              : t('member.storesLabel', '绑定门店范围')
+          }}
+        </label>
+        <div v-if="availableStores.length > 0" class="flex flex-wrap gap-2">
+          <AppButton
+            v-for="store in availableStores"
+            :key="`sales-${store.id}`"
+            type="button"
+            size="sm"
+            :variant="salesStoreIds.includes(store.id) ? 'primary' : 'white'"
+            class="!min-h-10 !rounded-xl"
+            @click="toggleSalesStore(store.id)"
           >
             <template #icon-left>
               <AppIcon name="building-storefront" class="size-4" />
@@ -179,7 +211,8 @@ const form = reactive({
 });
 
 const selectedRoles = ref(['sales']);
-const selectedStoreIds = ref([]);
+const managedStoreIds = ref([]);
+const salesStoreIds = ref([]);
 
 const roleOptions = computed(() => [
   { value: 'sales', label: t('member.roleLabels.sales', '销售顾问') },
@@ -192,11 +225,11 @@ const roleOptions = computed(() => [
 
 const availableStores = computed(() => (props.stores || []).filter((s) => s && s.isActive !== false));
 
-const needsStoreSelection = computed(
-  () =>
-    props.isDelegatedStoreManager ||
-    selectedRoles.value.includes('sales') ||
-    selectedRoles.value.includes('store_manager')
+const needsManagedStoreSelection = computed(
+  () => !props.isDelegatedStoreManager && selectedRoles.value.includes('store_manager')
+);
+const needsSalesStoreSelection = computed(
+  () => props.isDelegatedStoreManager || selectedRoles.value.includes('sales')
 );
 
 const portalPreviewText = computed(() => {
@@ -221,14 +254,15 @@ const portalPreviewText = computed(() => {
 
 const canSubmit = computed(() => {
   if (!form.name.trim()) return false;
-  if (!isEdit.value && form.password.length < 6) return false;
-  if (isEdit.value && form.password && form.password.length < 6) return false;
+  if (form.username.trim() && form.username.trim().length < 2) return false;
+  if (!isEdit.value && (form.password.length < 6 || form.password.length > 100)) return false;
+  if (isEdit.value && form.password && (form.password.length < 6 || form.password.length > 100)) {
+    return false;
+  }
   const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
   if (roles.length === 0) return false;
-  if (
-    (props.isDelegatedStoreManager || roles.includes('store_manager')) &&
-    selectedStoreIds.value.length === 0
-  ) {
+  if (props.isDelegatedStoreManager && salesStoreIds.value.length === 0) return false;
+  if (!props.isDelegatedStoreManager && roles.includes('store_manager') && managedStoreIds.value.length === 0) {
     return false;
   }
   return true;
@@ -242,16 +276,24 @@ const toggleRole = (role) => {
   }
 };
 
-const toggleStore = (storeId) => {
-  if (selectedStoreIds.value.includes(storeId)) {
-    selectedStoreIds.value = selectedStoreIds.value.filter((id) => id !== storeId);
+const toggleManagedStore = (storeId) => {
+  if (managedStoreIds.value.includes(storeId)) {
+    managedStoreIds.value = managedStoreIds.value.filter((id) => id !== storeId);
   } else {
-    selectedStoreIds.value = [...selectedStoreIds.value, storeId];
+    managedStoreIds.value = [...managedStoreIds.value, storeId];
+  }
+};
+
+const toggleSalesStore = (storeId) => {
+  if (salesStoreIds.value.includes(storeId)) {
+    salesStoreIds.value = salesStoreIds.value.filter((id) => id !== storeId);
+  } else {
+    salesStoreIds.value = [...salesStoreIds.value, storeId];
   }
 };
 
 watch(
-  () => [props.modelValue, props.member, props.stores],
+  () => [props.modelValue, props.member],
   ([open]) => {
     if (!open) return;
     if (props.member) {
@@ -267,15 +309,29 @@ watch(
         assignments.length > 0
           ? [...new Set(assignments.map((a) => a.role))]
           : [props.member.role || 'sales'];
-      const storeIds = [
+      managedStoreIds.value = [
         ...new Set(
-          assignments.filter((a) => a.scope_type === 'store' && a.scope_id).map((a) => a.scope_id)
+          assignments
+            .filter((a) => a.role === 'store_manager' && a.scope_type === 'store' && a.scope_id)
+            .map((a) => a.scope_id)
         ),
       ];
-      if (storeIds.length === 0 && props.member.primaryStoreId) {
-        storeIds.push(props.member.primaryStoreId);
+      const existingSalesStores = [
+        ...new Set(
+          assignments
+            .filter((a) => a.role === 'sales' && a.scope_type === 'store' && a.scope_id)
+            .map((a) => a.scope_id)
+        ),
+      ];
+      if (
+        existingSalesStores.length === 0 &&
+        selectedRoles.value.includes('sales') &&
+        props.member.primaryStoreId &&
+        managedStoreIds.value.length === 0
+      ) {
+        existingSalesStores.push(props.member.primaryStoreId);
       }
-      selectedStoreIds.value = storeIds;
+      salesStoreIds.value = existingSalesStores;
     } else {
       form.name = '';
       form.username = '';
@@ -285,7 +341,8 @@ watch(
       form.isActive = true;
       form.mustChangePassword = true;
       selectedRoles.value = ['sales'];
-      selectedStoreIds.value =
+      managedStoreIds.value = [];
+      salesStoreIds.value =
         availableStores.value.length === 1 ? [availableStores.value[0].id] : [];
     }
   },
@@ -296,12 +353,16 @@ const buildAssignmentsPayload = () => {
   const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
   const list = [];
   for (const role of roles) {
-    if (role === 'store_manager' || role === 'sales') {
-      if (selectedStoreIds.value.length > 0) {
-        for (const storeId of selectedStoreIds.value) {
-          list.push({ role, scopeType: 'store', scopeId: storeId });
+    if (role === 'store_manager') {
+      for (const storeId of managedStoreIds.value) {
+        list.push({ role: 'store_manager', scopeType: 'store', scopeId: storeId });
+      }
+    } else if (role === 'sales') {
+      if (salesStoreIds.value.length > 0) {
+        for (const storeId of salesStoreIds.value) {
+          list.push({ role: 'sales', scopeType: 'store', scopeId: storeId });
         }
-      } else if (role === 'sales') {
+      } else {
         list.push({ role: 'sales', scopeType: 'global', scopeId: '*' });
       }
     } else {
@@ -314,12 +375,18 @@ const buildAssignmentsPayload = () => {
 const handleSubmit = () => {
   if (!canSubmit.value || props.submitting) return;
   const assignments = buildAssignmentsPayload();
+  const primaryStoreId =
+    (props.member?.primaryStoreId &&
+    (managedStoreIds.value.includes(props.member.primaryStoreId) ||
+      salesStoreIds.value.includes(props.member.primaryStoreId))
+      ? props.member.primaryStoreId
+      : managedStoreIds.value[0] || salesStoreIds.value[0]) || null;
   const payload = {
     name: form.name.trim(),
     username: form.username.trim() || undefined,
     phone: form.phone.trim() || null,
     email: form.email.trim() || null,
-    primaryStoreId: selectedStoreIds.value[0] || null,
+    primaryStoreId,
     assignments,
     mustChangePassword: form.mustChangePassword,
   };

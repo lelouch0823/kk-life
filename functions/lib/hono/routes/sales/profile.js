@@ -1,8 +1,15 @@
 import { Hono } from 'hono';
+import { setCookie } from 'hono/cookie';
 import { zValidator } from '@hono/zod-validator';
 import { BindWechatSchema } from '../../schemas/sales.js';
 import { SalespersonRepository } from '../../../../repositories/SalespersonRepository.js';
 import { SalesSessionRepository } from '../../../../repositories/SalesSessionRepository.js';
+import { UserSessionRepository } from '../../../../repositories/UserSessionRepository.js';
+import {
+  UNIFIED_ACCESS_COOKIE,
+  UNIFIED_REFRESH_COOKIE,
+} from '../../../../services/AuthSessionService.js';
+import { ADMIN_AUTH_COOKIE } from '../../../../_shared/utils.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { withCache } from '../../middleware/cache.js';
 import { clearSalesSessionCookies } from '../../_shared/auth-helpers.js';
@@ -39,15 +46,44 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
+function clearUnifiedAndSalesCookies(c) {
+  clearSalesSessionCookies(c);
+  const secure =
+    String(c.env?.ENVIRONMENT || c.env?.NODE_ENV || '').toLowerCase() === 'production';
+  setCookie(c, UNIFIED_ACCESS_COOKIE, '', {
+    path: '/',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+  setCookie(c, UNIFIED_REFRESH_COOKIE, '', {
+    path: '/api/v1/auth',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+  setCookie(c, ADMIN_AUTH_COOKIE, '', {
+    path: '/',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+}
+
 const renderMe = async (c) => {
   const salesperson = c.get('salesperson');
-  let salesStores = Array.isArray(salesperson.salesStores) ? salesperson.salesStores : [];
+  const dataScope = c.get('dataScope') || null;
+  let salesStores = Array.isArray(salesperson.salesStores) ? [...salesperson.salesStores] : [];
 
-  // 全局角色（salesStoreIds === null）在销售端支持按活跃门店切换服务门店
+  // 1. 全局管理角色（admin/manager）切入销售端时返回全部启用门店以支持按门店开单
+  const isGlobalSales = Boolean(salesperson.isGlobalSales || dataScope?.mode === 'global');
   if (
     salesStores.length === 0 &&
     salesperson.isUnifiedUser &&
-    salesperson.salesStoreIds === null &&
+    isGlobalSales &&
     c.env?.DB &&
     typeof c.env.DB.prepare === 'function'
   ) {
@@ -62,6 +98,28 @@ const renderMe = async (c) => {
       }));
     } catch {
       salesStores = [];
+    }
+  } else if (
+    salesStores.length > 0 &&
+    salesStores.some((s) => !s.name || s.name === s.id) &&
+    c.env?.DB &&
+    typeof c.env.DB.prepare === 'function'
+  ) {
+    // 2. 若仅带 storeId 未水合门店名/编码，从 stores 表补齐
+    try {
+      const ids = salesStores.map((s) => s.id).slice(0, 50);
+      const { results = [] } = await c.env.DB.prepare(
+        `SELECT id, name, code FROM stores WHERE is_active = 1 AND id IN (${ids.map(() => '?').join(', ')})`
+      )
+        .bind(...ids)
+        .all();
+      const map = new Map(results.map((r) => [r.id, r]));
+      salesStores = salesStores.map((s) => {
+        const hit = map.get(s.id);
+        return hit ? { id: hit.id, name: hit.name, code: hit.code || '' } : s;
+      });
+    } catch {
+      // 保留现有列表
     }
   }
 
@@ -94,6 +152,17 @@ app.get('/auth', renderMe);
  */
 app.get('/auth/sessions', async (c) => {
   const salesperson = c.get('salesperson');
+  if (salesperson?.isUnifiedUser && salesperson.userId) {
+    const userSessionRepo = new UserSessionRepository(c.env.DB);
+    const sessions = await userSessionRepo.listActiveByUser(salesperson.userId);
+    return c.json({
+      success: true,
+      data: sessions.map((item) => ({
+        ...item,
+        isCurrent: item.id === salesperson.sessionId,
+      })),
+    });
+  }
   const sessionRepo = new SalesSessionRepository(c.env.DB);
   const sessions = await sessionRepo.listActiveBySalesperson(salesperson.id);
   return c.json({
@@ -111,8 +180,17 @@ app.get('/auth/sessions', async (c) => {
 app.delete('/auth/sessions/:sid', async (c) => {
     const salesperson = c.get('salesperson');
     const targetSid = c.req.param('sid');
-    const sessionRepo = new SalesSessionRepository(c.env.DB);
-    const revoked = await sessionRepo.revokeById(targetSid, salesperson.id, 'manual_revoke');
+    let revoked = false;
+    if (salesperson?.isUnifiedUser && salesperson.userId) {
+      revoked = await new UserSessionRepository(c.env.DB).revokeById(
+        targetSid,
+        salesperson.userId,
+        'manual_revoke'
+      );
+    } else {
+      const sessionRepo = new SalesSessionRepository(c.env.DB);
+      revoked = await sessionRepo.revokeById(targetSid, salesperson.id, 'manual_revoke');
+    }
 
     if (!revoked) {
       throw new NotFoundError('会话不存在或已下线');
@@ -120,7 +198,7 @@ app.delete('/auth/sessions/:sid', async (c) => {
 
     const revokedSelf = targetSid === salesperson.sessionId;
     if (revokedSelf) {
-      clearSalesSessionCookies(c);
+      clearUnifiedAndSalesCookies(c);
     }
 
     scheduleAuditEvent(c, {
@@ -155,12 +233,25 @@ app.post('/auth/logout-all', async (c) => {
     });
     const sessionRepo = new SalesSessionRepository(env.DB);
 
-    await Promise.all([
-      salespersonRepo.bumpTokenVersion(salesperson.id),
-      sessionRepo.revokeAllForSalesperson(salesperson.id, 'logout_all'),
-    ]);
+    const ops = [
+      salespersonRepo.bumpTokenVersion(salesperson.id).catch(() => {}),
+      sessionRepo.revokeAllForSalesperson(salesperson.id, 'logout_all').catch(() => {}),
+    ];
+    if (salesperson?.isUnifiedUser && salesperson.userId) {
+      const nowMs = Date.now();
+      const userSessionRepo = new UserSessionRepository(env.DB);
+      ops.push(
+        env.DB.batch([
+          env.DB.prepare(
+            'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
+          ).bind(nowMs, salesperson.userId),
+          userSessionRepo.buildRevokeAllForUserStatement(salesperson.userId, 'sales_logout_all', nowMs),
+        ])
+      );
+    }
+    await Promise.all(ops);
 
-    clearSalesSessionCookies(c);
+    clearUnifiedAndSalesCookies(c);
 
     scheduleAuditEvent(c, {
       domain: 'sales-auth',

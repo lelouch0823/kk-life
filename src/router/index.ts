@@ -1,3 +1,4 @@
+import { watch } from 'vue';
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 import nprogress from 'nprogress';
 import 'nprogress/nprogress.css';
@@ -249,7 +250,21 @@ router.beforeEach(async (to, from, next) => {
     // 让登录表单与人机验证在首屏立即可用；若后台确认已登录再按角色静默分流到对应工作台
     if (isGuestRoute) {
         if (isAuthenticated.value) {
-            return next({ path: resolveAuthenticatedHome() });
+            const rawRedirect =
+                typeof to.query?.redirect === 'string' &&
+                to.query.redirect.startsWith('/') &&
+                !to.query.redirect.startsWith('//')
+                    ? to.query.redirect
+                    : '';
+            const target =
+                mustChangePassword?.value
+                    ? '/change-password'
+                    : rawRedirect &&
+                        ((rawRedirect.startsWith('/admin') && canAccessAdmin?.value) ||
+                          (rawRedirect.startsWith('/sales') && canAccessSales?.value))
+                      ? rawRedirect
+                      : resolveAuthenticatedHome();
+            return next({ path: target });
         }
         prefetchTurnstileConfig();
         next();
@@ -356,5 +371,15 @@ router.onError((error, to) => {
         recoverFromChunkError(to?.fullPath);
     }
 });
+
+// 运行中若后端返回 403 PASSWORD_CHANGE_REQUIRED 触发 mustChangePassword 变 true，立即自动导流至改密页
+const { mustChangePassword: globalMustChangePassword } = useAuth();
+if (globalMustChangePassword) {
+    watch(globalMustChangePassword, (required) => {
+        if (required && router.currentRoute.value.name !== 'ChangePassword') {
+            void router.replace({ name: 'ChangePassword' });
+        }
+    });
+}
 
 export default router;

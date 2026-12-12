@@ -121,18 +121,31 @@ export const salesAuthMiddleware = async (c, next) => {
 
     salesperson.salesStoreIds = cap.salesStoreIds;
     salesperson.canAccessAdmin = cap.canAccessAdmin;
-    if (Array.isArray(unifiedUser.stores)) {
-      const allowedSet = Array.isArray(cap.salesStoreIds) ? new Set(cap.salesStoreIds) : null;
-      salesperson.salesStores = unifiedUser.stores
-        .filter((s) => s?.id && (!allowedSet || allowedSet.has(s.id)))
-        .map((s) => ({
-          id: s.id,
-          name: s.name || s.id,
-          code: s.code || '',
-        }));
-    } else {
-      salesperson.salesStores = [];
+    salesperson.isGlobalSales = Boolean(cap.isGlobalAdmin || cap.isGlobalManager);
+    const derivedStoreMap = new Map();
+    if (Array.isArray(unifiedUser.assignments)) {
+      for (const a of unifiedUser.assignments) {
+        if (a?.role === 'sales' && a?.scope_type === 'store' && a?.scope_id) {
+          derivedStoreMap.set(a.scope_id, {
+            id: a.scope_id,
+            name: a.storeName || a.store_name || a.scope_id,
+            code: a.storeCode || a.store_code || '',
+          });
+        }
+      }
     }
+    if (Array.isArray(unifiedUser.salesStores)) {
+      for (const s of unifiedUser.salesStores) {
+        if (s?.id && !derivedStoreMap.has(s.id)) {
+          derivedStoreMap.set(s.id, {
+            id: s.id,
+            name: s.name || s.id,
+            code: s.code || '',
+          });
+        }
+      }
+    }
+    salesperson.salesStores = Array.from(derivedStoreMap.values());
     c.set('salesperson', salesperson);
     c.set('dataScope', unifiedUser.dataScope || resolveDataScope(unifiedUser));
     await next();

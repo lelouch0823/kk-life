@@ -67,6 +67,8 @@ export const API = {
   MEMBER_FORCE_LOGOUT: (id: string | number) => `${API_PREFIX}/members/${id}/force-logout`,
   STORES: `${API_PREFIX}/stores`,
   STORE_BY_ID: (id: string | number) => `${API_PREFIX}/stores/${id}`,
+  STORE_TRANSFER_PEERS: `${API_PREFIX}/stores/transfer-peers`,
+  STORE_VARIANTS_SEARCH: `${API_PREFIX}/stores/variants/search`,
   STORE_INVENTORY_POLICY: `${API_PREFIX}/stores/inventory/policy`,
   STORE_INVENTORY_VISIBILITY: `${API_PREFIX}/stores/inventory/visibility`,
   STORE_INVENTORY: (id: string | number) => `${API_PREFIX}/stores/${id}/inventory`,

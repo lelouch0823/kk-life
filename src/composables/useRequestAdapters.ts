@@ -85,8 +85,8 @@ export function useRequestAdapters() {
    * 共享 401 状态清空、全局会话清理、logout 联动中止与 Headers 实例安全合并。
    */
   const requestAuth = (url: string, options: RequestAdapterOptions = {}) => {
-    const { token: _unusedToken, skipRefresh: _unusedSkip, ...rest } = options;
-    return authFetch(url, rest);
+    const { token: _unusedToken, skipRefresh, ...rest } = options;
+    return authFetch(url, { ...rest, ...(skipRefresh !== undefined ? { skipRefresh } : {}) });
   };
 
   /**
@@ -132,7 +132,18 @@ export function useRequestAdapters() {
       if (status === 401 && !skipRefresh && !shouldSkipRefreshForUrl(url)) {
         const refreshed = await runSingleFlightSalesRefresh();
         if (refreshed) {
-          return await request(url, buildInit());
+          try {
+            return await request(url, buildInit());
+          } catch (retryError: unknown) {
+            const retryStatus =
+              typeof retryError === 'object' && retryError !== null && 'status' in retryError
+                ? Number((retryError as { status?: unknown }).status) || 0
+                : 0;
+            if (retryStatus === 401) {
+              notifySalesSessionExpired();
+            }
+            throw retryError;
+          }
         }
         notifySalesSessionExpired();
       }

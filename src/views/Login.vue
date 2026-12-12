@@ -47,7 +47,6 @@
                   :placeholder="t('auth.passwordPlaceholder')"
                   required
                   autocomplete="current-password"
-                  @keyup.enter="handleLogin"
                 >
                   <template #prepend>
                     <AppIcon name="lock-closed" class="size-5" />

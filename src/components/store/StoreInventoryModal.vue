@@ -80,6 +80,14 @@
           </AppButton>
         </div>
 
+        <div
+          v-if="variantSearchError || variantSearchFeedback"
+          class="text-xs"
+          :class="variantSearchError ? 'text-(--color-danger-text)' : 'text-(--text-muted)'"
+        >
+          {{ variantSearchError || variantSearchFeedback }}
+        </div>
+
         <div v-if="variantSelectOptions.length > 0">
           <label class="mb-1 block text-xs font-medium text-(--text-secondary)">
             {{ t('member.storeInventorySelectVariant', '选择商品规格') }}
@@ -128,6 +136,9 @@
             </AppButton>
           </div>
         </form>
+        <p v-if="adjustFormError" class="text-xs text-(--color-danger-text)">
+          {{ adjustFormError }}
+        </p>
       </div>
 
       <!-- 错误提示 -->
@@ -248,6 +259,7 @@ const {
   inventoryItems,
   inventoryLoading,
   inventoryError,
+  variantSearchError,
   loadStoreInventory,
   adjustStoreInventory,
   searchVariantOptions,
@@ -259,6 +271,8 @@ const showAdjustPanel = ref(false);
 const variantSearchKeyword = ref('');
 const searchingVariants = ref(false);
 const searchedVariants = ref([]);
+const variantSearchFeedback = ref('');
+const adjustFormError = ref('');
 const adjustSubmitting = ref(false);
 const quickBusyId = ref('');
 
@@ -312,11 +326,17 @@ const toggleAdjustPanel = () => {
 const handleSearchVariants = async () => {
   if (!variantSearchKeyword.value.trim() || searchingVariants.value) return;
   searchingVariants.value = true;
+  variantSearchFeedback.value = '';
   try {
     const results = await searchVariantOptions(variantSearchKeyword.value);
     searchedVariants.value = results;
-    if (results.length > 0 && !adjustForm.variantId) {
+    if (results.length > 0) {
       adjustForm.variantId = results[0].variantId;
+    } else if (!variantSearchError.value) {
+      variantSearchFeedback.value = t(
+        'member.storeInventoryNoVariantFound',
+        '未找到匹配的商品规格，请更换商品名或 SKU 重试'
+      );
     }
   } finally {
     searchingVariants.value = false;
@@ -350,8 +370,19 @@ const handleQuickDelta = async (item, delta) => {
 
 const handleSubmitAdjust = async () => {
   if (!props.store?.id || !adjustForm.variantId || adjustSubmitting.value) return;
+  adjustFormError.value = '';
   const qty = Math.trunc(Number(adjustForm.quantity));
-  if (!Number.isFinite(qty)) return;
+  if (
+    !Number.isFinite(qty) ||
+    (adjustForm.mode === 'set' && qty < 0) ||
+    (adjustForm.mode === 'delta' && qty === 0)
+  ) {
+    adjustFormError.value = t(
+      'member.storeInventoryInvalidQty',
+      '请输入有效整数数量（盘点需 ≥ 0，增量调整不能为 0）'
+    );
+    return;
+  }
   adjustSubmitting.value = true;
   try {
     const updated = await adjustStoreInventory(props.store.id, {

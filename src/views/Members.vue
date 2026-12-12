@@ -73,6 +73,16 @@
       </div>
 
       <template v-else>
+        <div
+          v-if="error"
+          class="flex items-center justify-between gap-2 border-b border-(--border-danger) bg-(--color-danger-bg) px-4 py-2.5 text-xs text-(--color-danger-text)"
+        >
+          <span>{{ error }}</span>
+          <AppButton variant="ghost" size="sm" @click="reloadMembers()">
+            {{ t('common.retry', '重试') }}
+          </AppButton>
+        </div>
+
         <!-- 桌面端表格视图 (lg+) -->
         <div class="hidden lg:block">
           <AppTable
@@ -172,7 +182,7 @@
             <template #cell-actions="{ row }">
               <div class="flex items-center justify-end gap-1">
                 <AppButton
-                  v-if="canWriteMembers"
+                  v-if="canWriteTargetMember(row)"
                   variant="ghost"
                   size="sm"
                   @click="openEditModal(row)"
@@ -180,6 +190,7 @@
                   {{ t('member.actionEdit', '编辑') }}
                 </AppButton>
                 <AppButton
+                  v-if="canWriteTargetMember(row) || isSelfMember(row)"
                   variant="ghost"
                   size="sm"
                   @click="openSessionsModal(row)"
@@ -187,14 +198,14 @@
                   {{ t('member.actionDevices', '设备') }}
                 </AppButton>
                 <AppButton
-                  v-if="canWriteMembers"
+                  v-if="canWriteTargetMember(row)"
                   variant="ghost"
                   size="sm"
                   :aria-label="t('member.actionMore', '更多')"
                   @click="openActionSheet(row)"
                 >
                   <template #icon-left>
-                    <AppIcon name="ellipsis-horizontal" class="size-4" />
+                    <AppIcon name="ellipsis-vertical" class="size-4" />
                   </template>
                 </AppButton>
               </div>
@@ -289,12 +300,12 @@
               </div>
 
               <!-- 44px 高辨识移动端底部操作行 -->
-              <div class="mt-3 grid grid-cols-3 gap-2">
+              <div class="mt-3 flex gap-2">
                 <AppButton
-                  v-if="canWriteMembers"
+                  v-if="canWriteTargetMember(member)"
                   variant="white"
                   size="sm"
-                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  class="min-w-0 flex-1 !min-h-11 !rounded-xl text-xs font-medium"
                   @click="openEditModal(member)"
                 >
                   <template #icon-left>
@@ -307,7 +318,7 @@
                   v-if="member.capabilities?.hasSalesRole || member.orderCount > 0"
                   variant="white"
                   size="sm"
-                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  class="min-w-0 flex-1 !min-h-11 !rounded-xl text-xs font-medium"
                   @click="goToMemberOrders(member)"
                 >
                   <template #icon-left>
@@ -316,26 +327,27 @@
                   {{ t('member.actionOrders', '订单') }}
                 </AppButton>
                 <AppButton
-                  v-else
+                  v-else-if="canWriteTargetMember(member) || isSelfMember(member)"
                   variant="white"
                   size="sm"
-                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  class="min-w-0 flex-1 !min-h-11 !rounded-xl text-xs font-medium"
                   @click="openSessionsModal(member)"
                 >
                   <template #icon-left>
-                    <AppIcon name="device-phone-mobile" class="size-4" />
+                    <AppIcon name="lock-closed" class="size-4" />
                   </template>
                   {{ t('member.actionDevices', '设备') }}
                 </AppButton>
 
                 <AppButton
+                  v-if="canWriteTargetMember(member) || isSelfMember(member)"
                   variant="white"
                   size="sm"
-                  class="!min-h-11 !rounded-xl text-xs font-medium"
+                  class="min-w-0 flex-1 !min-h-11 !rounded-xl text-xs font-medium"
                   @click="openActionSheet(member)"
                 >
                   <template #icon-left>
-                    <AppIcon name="ellipsis-horizontal" class="size-4" />
+                    <AppIcon name="ellipsis-vertical" class="size-4" />
                   </template>
                   {{ t('member.actionMore', '更多') }}
                 </AppButton>
@@ -413,7 +425,7 @@
           </AppButton>
 
           <AppButton
-            v-if="canWriteMembers"
+            v-if="canWriteTargetMember(actionSheetMember)"
             variant="white"
             block
             class="!min-h-11 !justify-start text-(--color-warning-text)"
@@ -426,14 +438,14 @@
           </AppButton>
 
           <AppButton
-            v-if="canWriteMembers"
+            v-if="canWriteTargetMember(actionSheetMember) && !isSelfMember(actionSheetMember)"
             variant="white"
             block
             class="!min-h-11 !justify-start"
             @click="toggleActiveFromSheet"
           >
             <template #icon-left>
-              <AppIcon :name="actionSheetMember.isActive ? 'pause-circle' : 'check-circle'" class="size-4" />
+              <AppIcon :name="actionSheetMember.isActive ? 'no-symbol' : 'check-circle'" class="size-4" />
             </template>
             {{
               actionSheetMember.isActive
@@ -443,7 +455,7 @@
           </AppButton>
 
           <AppButton
-            v-if="canWriteMembers"
+            v-if="canWriteTargetMember(actionSheetMember) && !isSelfMember(actionSheetMember)"
             variant="danger"
             block
             class="!min-h-11 !justify-start"
@@ -520,11 +532,36 @@ const isDelegatedStoreManager = computed(() => {
   return Boolean(cap?.isStoreManager && !cap?.isGlobalAdmin && !cap?.isGlobalManager);
 });
 
+const isSelfMember = (member) => Boolean(member?.id && currentUser.value?.id === member.id);
+
+const canWriteTargetMember = (member) => {
+  if (!canWriteMembers.value || !member) return false;
+  const cap = currentUser.value?.capabilities;
+  if (cap?.isGlobalAdmin) return true;
+  const targetAssignments = Array.isArray(member.assignments) ? member.assignments : [];
+  if (targetAssignments.some((a) => a.role === 'admin') || member.role === 'admin') {
+    return false;
+  }
+  if (cap?.isGlobalManager) return true;
+  if (isDelegatedStoreManager.value) {
+    if (isSelfMember(member)) return false;
+    const managedIds = new Set(
+      (currentUser.value?.managedStores || []).map((s) => s?.id).filter(Boolean)
+    );
+    return (
+      targetAssignments.length > 0 &&
+      targetAssignments.every(
+        (a) => a.role === 'sales' && a.scope_type === 'store' && managedIds.has(a.scope_id)
+      )
+    );
+  }
+  return false;
+};
+
 const roleFilter = ref('all');
 const storeFilter = ref('all');
 const searchQuery = ref('');
 const currentPage = ref(1);
-let initialized = false;
 
 const roleFilterTabs = computed(() => [
   { value: 'all', label: t('member.allRoles', '全部成员') },
@@ -667,10 +704,13 @@ const forcingLogoutAll = ref(false);
 
 const openSessionsModal = async (member) => {
   sessionsMember.value = member;
+  memberSessions.value = [];
   showSessionsModal.value = true;
   loadingSessions.value = true;
   try {
     memberSessions.value = await listMemberSessions(member.id);
+  } catch {
+    memberSessions.value = [];
   } finally {
     loadingSessions.value = false;
   }
@@ -803,14 +843,18 @@ watch(
   }
 );
 
+let skipFirstActivated = true;
+
 onMounted(async () => {
   applyRouteQuery();
-  initialized = true;
   await Promise.all([loadStores({ limit: 100 }), reloadMembers()]);
 });
 
 onActivated(() => {
-  if (!initialized) return;
+  if (skipFirstActivated) {
+    skipFirstActivated = false;
+    return;
+  }
   void reloadMembers();
 });
 </script>

@@ -51,6 +51,16 @@
       </div>
 
       <template v-else>
+        <div
+          v-if="error"
+          class="flex items-center justify-between gap-2 border-b border-(--border-danger) bg-(--color-danger-bg) px-4 py-2.5 text-xs text-(--color-danger-text)"
+        >
+          <span>{{ error }}</span>
+          <AppButton variant="ghost" size="sm" @click="reloadStores()">
+            {{ t('common.retry', '重试') }}
+          </AppButton>
+        </div>
+
         <!-- 全局跨店库存可见性动态开关条 -->
         <div class="border-b border-(--border-color) bg-(--bg-muted)/50 px-4 py-3.5 sm:px-5">
           <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -449,7 +459,7 @@ const searchQuery = ref('');
 const showInventoryModal = ref(false);
 const activeInventoryStore = ref(null);
 const showTransfersModal = ref(false);
-let initialized = false;
+let skipFirstActivated = true;
 
 const visibilityModeOptions = computed(() => [
   {
@@ -624,12 +634,14 @@ const executeDelete = async () => {
 };
 
 onMounted(async () => {
-  initialized = true;
   await Promise.all([reloadStores(), loadVisibilityPolicy()]);
 });
 
 onActivated(() => {
-  if (!initialized) return;
+  if (skipFirstActivated) {
+    skipFirstActivated = false;
+    return;
+  }
   void Promise.all([reloadStores(), loadVisibilityPolicy()]);
 });
 </script>

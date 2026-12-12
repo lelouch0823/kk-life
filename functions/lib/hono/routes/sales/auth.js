@@ -1,12 +1,25 @@
 import { Hono } from 'hono';
+import { setCookie, getCookie } from 'hono/cookie';
 import { zValidator } from '@hono/zod-validator';
 import { SalesLoginSchema, WechatLoginSchema } from '../../schemas/sales.js';
-import { MSG, extractRequestToken, verifyJWT } from '../../../../_shared/utils.js';
+import { MSG, ADMIN_AUTH_COOKIE, extractRequestToken, verifyJWT } from '../../../../_shared/utils.js';
 import { SalespersonRepository } from '../../../../repositories/SalespersonRepository.js';
 import {
   SalesSessionRepository,
   hashSalesRefreshToken,
 } from '../../../../repositories/SalesSessionRepository.js';
+import {
+  UserSessionRepository,
+  hashUserRefreshToken,
+} from '../../../../repositories/UserSessionRepository.js';
+import {
+  AuthSessionService,
+  UNIFIED_ACCESS_COOKIE,
+  UNIFIED_REFRESH_COOKIE,
+  UNIFIED_ACCESS_MAX_AGE,
+  UNIFIED_REFRESH_MAX_AGE,
+} from '../../../../services/AuthSessionService.js';
+import { evaluateActionPermission } from '../../../../lib/authz/index.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { loginRateLimitMiddleware } from '../../middleware/rateLimit.js';
 import { salesOriginGuardMiddleware } from '../../middleware/sales-auth.js';
@@ -104,7 +117,77 @@ const handlePasswordLogin = async (c) => {
   const turnstileRes = await verifySalesTurnstileIfRequired(c, turnstileToken);
   if (turnstileRes) return turnstileRes;
 
-  // 3. 精确查找启用中的销售人员（优先手机号，重名拒绝模糊命中）
+  // 3. 优先尝试统一身份认证（支持 /admin/members 创建的统一销售账号、多门店与用户名登录）
+  if (env?.DB && typeof env.DB.prepare === 'function') {
+    try {
+      const authService = new AuthSessionService(env);
+      const unifiedUser = await authService.authenticateByPassword(normalizedIdentifier, password);
+      if (unifiedUser) {
+        const canSales = await evaluateActionPermission({
+          user: unifiedUser,
+          permission: 'portal:sales',
+        });
+        if (!canSales) {
+          return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+        }
+        await clearFailures(c, normalizedIdentifier);
+        const issuedUnified = await authService.issueSession(unifiedUser, {
+          clientSurface: 'sales_web',
+          userAgent: getUserAgent(c),
+          ipAddress: getClientIp(c),
+        });
+        const secure =
+          String(env.ENVIRONMENT || env.NODE_ENV || '').toLowerCase() === 'production';
+        setCookie(c, UNIFIED_ACCESS_COOKIE, issuedUnified.accessToken, {
+          path: '/',
+          httpOnly: true,
+          secure,
+          sameSite: 'Strict',
+          maxAge: UNIFIED_ACCESS_MAX_AGE,
+        });
+        setCookie(c, UNIFIED_REFRESH_COOKIE, issuedUnified.refreshToken, {
+          path: '/api/v1/auth',
+          httpOnly: true,
+          secure,
+          sameSite: 'Strict',
+          maxAge: UNIFIED_REFRESH_MAX_AGE,
+        });
+        scheduleAuditEvent(c, {
+          domain: 'sales-auth',
+          action: 'sales.auth.login',
+          result: 'success',
+          severity: 'high',
+          targetType: 'salesperson',
+          targetId: unifiedUser.id,
+          target_label: unifiedUser.name,
+          summary: `${unifiedUser.name} logged in (unified)`,
+          metadata: {
+            loginType: 'password_unified',
+            sessionId: issuedUnified.session.id,
+          },
+        });
+        return c.json({
+          success: true,
+          data: {
+            id: unifiedUser.id,
+            name: unifiedUser.name,
+            store: unifiedUser.store || null,
+            storeId: unifiedUser.primaryStoreId || null,
+            phone: unifiedUser.phone || null,
+            canAccessAdmin: Boolean(unifiedUser.canAccessAdmin),
+            mustChangePassword: Boolean(unifiedUser.mustChangePassword),
+            salesStores: unifiedUser.salesStores || [],
+            sessionId: issuedUnified.session.id,
+            expiresIn: issuedUnified.expiresIn,
+          },
+        });
+      }
+    } catch {
+      // 非统一表结构（旧 mock 测试库）回退至传统 SalespersonRepository 路径
+    }
+  }
+
+  // 4. 回退精确查找历史独立销售人员（优先手机号，重名拒绝模糊命中）
   const repo = createSalespersonRepository(env);
   const { salesperson, ambiguous } = await repo.findByLoginIdentifier(normalizedIdentifier);
 
@@ -292,7 +375,69 @@ app.post('/auth/logout', salesOriginGuardMiddleware, async (c) => {
     }
   }
 
+  // 同步吊销统一身份会话（kk_access / kk_refresh）并清理全部 Cookie，防止退出后刷新复活
+  if (env?.DB && typeof env.DB.prepare === 'function') {
+    const unifiedAccess = getCookie(c, UNIFIED_ACCESS_COOKIE);
+    const unifiedRefresh = getCookie(c, UNIFIED_REFRESH_COOKIE);
+    let revokedUnified = false;
+    if (unifiedAccess && env?.JWT_SECRET) {
+      try {
+        const uPayload = await verifyJWT(unifiedAccess, env);
+        if (uPayload?.sid && (uPayload.id || uPayload.sub)) {
+          await new UserSessionRepository(env.DB).revokeById(
+            uPayload.sid,
+            uPayload.id || uPayload.sub,
+            'sales_logout'
+          );
+          revokedUnified = true;
+          targetSalespersonId = targetSalespersonId || uPayload.id || uPayload.sub;
+          targetSessionId = targetSessionId || uPayload.sid;
+          targetLabel = targetLabel === 'salesperson' ? uPayload.name || uPayload.id : targetLabel;
+        }
+      } catch {
+        // Access 过期时回退使用 kk_refresh 吊销
+      }
+    }
+    if (!revokedUnified && unifiedRefresh) {
+      try {
+        const pepper = env?.PASSWORD_PEPPER || env?.JWT_SECRET || '';
+        const uHash = await hashUserRefreshToken(unifiedRefresh, pepper);
+        const uRepo = new UserSessionRepository(env.DB);
+        const uSession = await uRepo.findByRefreshHash(uHash);
+        if (uSession) {
+          await uRepo.revokeById(uSession.id, uSession.user_id, 'sales_logout');
+          targetSalespersonId = targetSalespersonId || uSession.user_id;
+          targetSessionId = targetSessionId || uSession.id;
+        }
+      } catch {
+        // 清理 Cookie 始终放行
+      }
+    }
+  }
+
   clearSalesSessionCookies(c);
+  const secure = String(env?.ENVIRONMENT || env?.NODE_ENV || '').toLowerCase() === 'production';
+  setCookie(c, UNIFIED_ACCESS_COOKIE, '', {
+    path: '/',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+  setCookie(c, UNIFIED_REFRESH_COOKIE, '', {
+    path: '/api/v1/auth',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
+  setCookie(c, ADMIN_AUTH_COOKIE, '', {
+    path: '/',
+    httpOnly: true,
+    secure,
+    sameSite: 'Strict',
+    maxAge: 0,
+  });
 
   if (targetSessionId || targetSalespersonId) {
     scheduleAuditEvent(c, {

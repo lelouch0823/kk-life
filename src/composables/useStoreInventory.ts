@@ -108,6 +108,14 @@ export function useStoreInventory() {
     totalPages: 1,
   });
 
+  const transferPeers: Ref<
+    Array<{ id: string; code: string; name: string; region?: string | null; hasLocalInventory: boolean }>
+  > = ref([]);
+  const variantSearchError = ref('');
+
+  let inventoryReqId = 0;
+  let transfersReqId = 0;
+
   const loadVisibilityPolicy = async (): Promise<CrossStoreVisibilityMode> => {
     policyLoading.value = true;
     try {
@@ -165,6 +173,7 @@ export function useStoreInventory() {
     params: { page?: number; limit?: number; search?: string; onlyInStock?: boolean } = {}
   ): Promise<StoreInventoryItem[]> => {
     if (!storeId) return [];
+    const reqId = ++inventoryReqId;
     inventoryLoading.value = true;
     inventoryError.value = '';
     inventoryErrorCode.value = null;
@@ -180,18 +189,22 @@ export function useStoreInventory() {
         data?: StoreInventoryItem[];
         pagination?: { page: number; limit: number; total: number; totalPages: number };
       }>(`${API.STORE_INVENTORY(storeId)}${qs ? `?${qs}` : ''}`);
+      if (reqId !== inventoryReqId) return inventoryItems.value;
       inventoryItems.value = Array.isArray(res?.data) ? res.data : [];
       if (res?.pagination) {
         inventoryPagination.value = res.pagination;
       }
       return inventoryItems.value;
     } catch (err: unknown) {
+      if (reqId !== inventoryReqId) return inventoryItems.value;
       inventoryErrorCode.value = classifyError(err);
       inventoryError.value =
         (isAppError(err) && (err.data?.error || err.message)) || t('common.loadFailed', '加载失败');
       return [];
     } finally {
-      inventoryLoading.value = false;
+      if (reqId === inventoryReqId) {
+        inventoryLoading.value = false;
+      }
     }
   };
 
@@ -228,6 +241,7 @@ export function useStoreInventory() {
   const loadTransfers = async (
     params: { storeId?: string; status?: string; page?: number; limit?: number } = {}
   ): Promise<StoreTransferItem[]> => {
+    const reqId = ++transfersReqId;
     transfersLoading.value = true;
     transfersError.value = '';
     try {
@@ -242,17 +256,40 @@ export function useStoreInventory() {
         data?: StoreTransferItem[];
         pagination?: { page: number; limit: number; total: number; totalPages: number };
       }>(`${API.STORE_TRANSFERS}${qs ? `?${qs}` : ''}`);
+      if (reqId !== transfersReqId) return transfers.value;
       transfers.value = Array.isArray(res?.data) ? res.data : [];
       if (res?.pagination) {
         transfersPagination.value = res.pagination;
       }
       return transfers.value;
     } catch (err: unknown) {
+      if (reqId !== transfersReqId) return transfers.value;
       transfersError.value =
         (isAppError(err) && (err.data?.error || err.message)) || t('common.loadFailed', '加载失败');
       return [];
     } finally {
-      transfersLoading.value = false;
+      if (reqId === transfersReqId) {
+        transfersLoading.value = false;
+      }
+    }
+  };
+
+  const loadTransferPeers = async () => {
+    try {
+      const res = await authFetchJson<{
+        success: boolean;
+        data?: Array<{
+          id: string;
+          code: string;
+          name: string;
+          region?: string | null;
+          hasLocalInventory: boolean;
+        }>;
+      }>(API.STORE_TRANSFER_PEERS);
+      transferPeers.value = Array.isArray(res?.data) ? res.data : [];
+      return transferPeers.value;
+    } catch {
+      return transferPeers.value;
     }
   };
 
@@ -320,56 +357,25 @@ export function useStoreInventory() {
   };
 
   /**
-   * 按商品名或 SKU 搜索可调拨/可盘点的商品规格（从管理端商品列表 + 详情拉取前若干候选）
+   * 通过门店专用脱敏规格接口按商品名或 SKU 检索规格（单次 SQL，无成本字段，店长可用）
    */
   const searchVariantOptions = async (keyword: string): Promise<StoreVariantOption[]> => {
     const trimmed = keyword.trim();
+    variantSearchError.value = '';
     if (!trimmed) return [];
     try {
       const query = new URLSearchParams({
         search: trimmed,
-        limit: '8',
-        page: '1',
+        limit: '25',
       });
       const res = await authFetchJson<{
         success: boolean;
-        data?: Array<{ id: string; name?: string; sku?: string }>;
-      }>(`${API.MANAGE_PRODUCTS}?${query.toString()}`);
-      const products = Array.isArray(res?.data) ? res.data.slice(0, 6) : [];
-      if (products.length === 0) return [];
-
-      const details = await Promise.all(
-        products.map((p) =>
-          authFetchJson<{
-            success: boolean;
-            data?: {
-              id: string;
-              name?: string;
-              variants?: Array<{ id: string; sku?: string; status?: string }>;
-            };
-          }>(API.MANAGE_PRODUCT_BY_ID(p.id)).catch(() => null)
-        )
-      );
-
-      const options: StoreVariantOption[] = [];
-      for (const detail of details) {
-        const prod = detail?.data;
-        if (!prod || !Array.isArray(prod.variants)) continue;
-        for (const variant of prod.variants) {
-          if (!variant?.id || variant.status === 'archived') continue;
-          const sku = String(variant.sku || variant.id);
-          const productName = String(prod.name || '');
-          options.push({
-            variantId: variant.id,
-            productId: prod.id,
-            productName,
-            sku,
-            label: `${productName} · ${sku}`,
-          });
-        }
-      }
-      return options;
-    } catch {
+        data?: StoreVariantOption[];
+      }>(`${API.STORE_VARIANTS_SEARCH}?${query.toString()}`);
+      return Array.isArray(res?.data) ? res.data : [];
+    } catch (err: unknown) {
+      variantSearchError.value =
+        (isAppError(err) && (err.data?.error || err.message)) || t('common.loadFailed', '加载失败');
       return [];
     }
   };
@@ -387,11 +393,14 @@ export function useStoreInventory() {
     transfersLoading,
     transfersError,
     transfersPagination,
+    transferPeers,
+    variantSearchError,
     loadVisibilityPolicy,
     updateVisibilityPolicy,
     loadStoreInventory,
     adjustStoreInventory,
     loadTransfers,
+    loadTransferPeers,
     createTransfer,
     transitionTransfer,
     searchVariantOptions,

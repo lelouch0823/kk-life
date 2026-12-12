@@ -227,7 +227,12 @@ const {
 } = useOrders();
 
 const { t } = useI18n();
-const { canAccessAdmin: unifiedCanAccessAdmin, currentUser: unifiedUser } = useAuth();
+const {
+  canAccessAdmin: unifiedCanAccessAdmin,
+  currentUser: unifiedUser,
+  logout: unifiedLogout,
+  logoutAll: unifiedLogoutAll,
+} = useAuth();
 const showAccountSecurity = ref(false);
 const { requestPermission, showOrderFeedbackNotification } = usePushNotification();
 const {
@@ -424,7 +429,9 @@ const salesStores = computed(() => {
     ? salesperson.value.salesStores
     : [];
   if (fromProfile.length > 0) return fromProfile;
-  const fromUnified = Array.isArray(unifiedUser.value?.stores) ? unifiedUser.value.stores : [];
+  const fromUnified = Array.isArray(unifiedUser.value?.salesStores)
+    ? unifiedUser.value.salesStores
+    : [];
   if (fromUnified.length > 0) return fromUnified;
   if (salesperson.value?.storeId && salesperson.value?.store) {
     return [{ id: salesperson.value.storeId, name: salesperson.value.store, code: '' }];
@@ -568,13 +575,13 @@ const resetToLoggedOutState = (message = '') => {
 };
 
 const handleLogout = async () => {
-  await logoutSales();
+  await Promise.allSettled([logoutSales(), unifiedLogout()]);
   resetToLoggedOutState('');
   router.replace('/sales');
 };
 
 const handleLogoutAll = async () => {
-  await logoutAllSales();
+  await Promise.allSettled([logoutAllSales(), unifiedLogoutAll()]);
   resetToLoggedOutState('');
   router.replace('/sales');
 };

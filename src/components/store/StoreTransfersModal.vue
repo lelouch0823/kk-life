@@ -211,7 +211,7 @@
 
           <div v-if="canOperateTransfers" class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
             <AppButton
-              v-if="item.status === 'requested'"
+              v-if="item.status === 'requested' && canOperateFromStore(item)"
               variant="primary"
               size="sm"
               :loading="busyTransferId === item.id"
@@ -221,7 +221,7 @@
               {{ t('member.transferActionApprove', '审批通过') }}
             </AppButton>
             <AppButton
-              v-if="item.status === 'approved'"
+              v-if="item.status === 'approved' && canOperateFromStore(item)"
               variant="primary"
               size="sm"
               :loading="busyTransferId === item.id"
@@ -231,7 +231,7 @@
               {{ t('member.transferActionDispatch', '确认调出') }}
             </AppButton>
             <AppButton
-              v-if="item.status === 'in_transit'"
+              v-if="item.status === 'in_transit' && canOperateToStore(item)"
               variant="primary"
               size="sm"
               :loading="busyTransferId === item.id"
@@ -241,7 +241,7 @@
               {{ t('member.transferActionReceive', '确认签收') }}
             </AppButton>
             <AppButton
-              v-if="item.status === 'requested' || item.status === 'approved' || item.status === 'in_transit'"
+              v-if="canCancelTransfer(item)"
               variant="ghost"
               size="sm"
               class="text-(--color-danger-text)"
@@ -263,6 +263,7 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
+import { useAuth } from '@/composables/useAuth';
 import { useStoreInventory } from '@/composables/useStoreInventory';
 import { useI18n } from '@/composables/useI18n';
 import Modal from '@/components/ui/Modal.vue';
@@ -280,15 +281,42 @@ const props = defineProps({
 defineEmits(['update:modelValue']);
 
 const { t } = useI18n();
+const { currentUser } = useAuth();
 const {
   transfers,
   transfersLoading,
   transfersError,
+  transferPeers,
   loadTransfers,
+  loadTransferPeers,
   createTransfer,
   transitionTransfer,
   searchVariantOptions,
 } = useStoreInventory();
+
+const isGlobalWriteUser = computed(() => {
+  const cap = currentUser.value?.capabilities;
+  return Boolean(cap?.isGlobalAdmin || cap?.isGlobalManager);
+});
+
+const managedStoreIdSet = computed(
+  () => new Set((currentUser.value?.managedStores || []).map((s) => s?.id).filter(Boolean))
+);
+
+const canOperateFromStore = (item) =>
+  isGlobalWriteUser.value || managedStoreIdSet.value.has(item?.fromStoreId);
+
+const canOperateToStore = (item) =>
+  isGlobalWriteUser.value || managedStoreIdSet.value.has(item?.toStoreId);
+
+const canCancelTransfer = (item) => {
+  if (!item) return false;
+  if (item.status === 'in_transit') return canOperateFromStore(item);
+  if (item.status === 'requested' || item.status === 'approved') {
+    return canOperateFromStore(item) || canOperateToStore(item);
+  }
+  return false;
+};
 
 const statusFilter = ref('');
 const showCreateForm = ref(false);
@@ -306,9 +334,13 @@ const createForm = reactive({
   note: '',
 });
 
-const localInventoryStores = computed(() =>
-  (props.stores || []).filter((s) => s?.isActive !== false && Boolean(s?.hasLocalInventory))
-);
+const localInventoryStores = computed(() => {
+  const source =
+    Array.isArray(transferPeers.value) && transferPeers.value.length > 0
+      ? transferPeers.value
+      : props.stores || [];
+  return source.filter((s) => s?.isActive !== false && Boolean(s?.hasLocalInventory));
+});
 
 const storeSelectOptions = computed(() =>
   localInventoryStores.value.map((s) => ({
@@ -412,14 +444,18 @@ const handleAction = async (id, action) => {
 
 watch(
   () => props.modelValue,
-  (open) => {
+  async (open) => {
     if (open) {
       showCreateForm.value = false;
+      await Promise.all([reloadTransfers(), loadTransferPeers()]);
       if (localInventoryStores.value.length >= 2) {
-        createForm.fromStoreId = localInventoryStores.value[0].id;
-        createForm.toStoreId = localInventoryStores.value[1].id;
+        const ownFirst = localInventoryStores.value.find((s) => managedStoreIdSet.value.has(s.id));
+        const otherFirst = localInventoryStores.value.find(
+          (s) => s.id !== (ownFirst?.id || localInventoryStores.value[0].id)
+        );
+        createForm.fromStoreId = otherFirst?.id || localInventoryStores.value[0].id;
+        createForm.toStoreId = ownFirst?.id || localInventoryStores.value[1].id;
       }
-      void reloadTransfers();
     }
   }
 );
