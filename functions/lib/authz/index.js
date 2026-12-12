@@ -19,33 +19,77 @@ export function findUnknownPolicyActions(actions = []) {
   return [...new Set(actions.filter((action) => !POLICY_ACTION_SET.has(action)))];
 }
 
-export function buildAuthzInput({ user, permission, path, method }) {
+export function buildAuthzInput({
+  user,
+  permission,
+  path = null,
+  method = null,
+  resource = null,
+}) {
+  const subject = {
+    id: user?.id ?? null,
+    type: user?.type ?? null,
+    role: user?.role ?? (user?.type === 'admin' ? 'admin' : null),
+    permissions: Array.isArray(user?.permissions) ? user.permissions : [],
+  };
+  if (Array.isArray(user?.assignments) && user.assignments.length > 0) {
+    subject.assignments = user.assignments;
+  }
+
+  const normalizedResource = {
+    type: resource?.type || 'api_route',
+    path: path || null,
+    ...(resource?.store_id ? { store_id: resource.store_id } : {}),
+    ...(Array.isArray(resource?.target_roles) ? { target_roles: resource.target_roles } : {}),
+  };
+
   return {
-    subject: {
-      id: user?.id ?? null,
-      type: user?.type ?? null,
-      role: user?.role ?? (user?.type === 'admin' ? 'admin' : null),
-      permissions: Array.isArray(user?.permissions) ? user.permissions : [],
-    },
+    subject,
     action: permission,
-    resource: {
-      type: 'api_route',
-      path: path || null,
-    },
+    resource: normalizedResource,
     context: {
       method: method || null,
     },
   };
 }
 
-export async function evaluateUserPermission({ user, permission, path, method }) {
+export async function evaluateUserPermission({
+  user,
+  permission,
+  path = null,
+  method = null,
+  resource = null,
+}) {
   const input = buildAuthzInput({
     user,
     permission,
     path,
     method,
+    resource,
   });
   return evaluatePermission({ input });
+}
+
+export async function evaluateScopedPermission({
+  user,
+  permission,
+  storeId = null,
+  targetRoles = null,
+  resourceType = 'api_route',
+  path = null,
+  method = null,
+}) {
+  return evaluateUserPermission({
+    user,
+    permission,
+    path,
+    method,
+    resource: {
+      type: resourceType,
+      ...(storeId ? { store_id: storeId } : {}),
+      ...(Array.isArray(targetRoles) ? { target_roles: targetRoles } : {}),
+    },
+  });
 }
 
 export async function evaluateActionPermission({ user, permission }) {

@@ -1,13 +1,15 @@
 {
   "roles": {
     "admin": {
-      "label": "管理员",
+      "label": "超级管理员",
+      "scope": "global",
       "permissions": [
         "admin:full"
       ]
     },
     "manager": {
-      "label": "经理",
+      "label": "总部运营",
+      "scope": "global",
       "permissions": [
         "files:read",
         "files:write",
@@ -26,21 +28,28 @@
         "stats:read"
       ]
     },
-    "sales": {
-      "label": "销售",
+    "store_manager": {
+      "label": "门店店长",
+      "scope": "store",
       "permissions": [
         "files:read",
-        "files:write",
         "notifications:read",
         "notifications:write",
         "spaces:read",
-        "spaces:manage",
         "orders:manage",
-        "users:read"
+        "users:read",
+        "users:write",
+        "stats:read"
       ]
     },
+    "sales": {
+      "label": "销售顾问",
+      "scope": "store",
+      "permissions": []
+    },
     "viewer": {
-      "label": "访客",
+      "label": "只读观察者",
+      "scope": "global",
       "permissions": [
         "files:read",
         "notifications:read",
@@ -50,14 +59,16 @@
       ]
     },
     "auditor": {
-      "label": "审计员",
+      "label": "安全审计员",
+      "scope": "global",
       "permissions": [
         "audit:read",
         "audit:export"
       ]
     },
     "user": {
-      "label": "普通用户",
+      "label": "普通成员",
+      "scope": "global",
       "permissions": [
         "files:read",
         "notifications:read",
@@ -96,8 +107,8 @@
     "folders:read": "读取文件夹",
     "folders:write": "创建/编辑文件夹",
     "folders:delete": "删除文件夹",
-    "users:read": "查看用户",
-    "users:write": "管理用户",
+    "users:read": "查看成员",
+    "users:write": "管理成员",
     "webhooks:read": "查看 Webhooks",
     "webhooks:write": "管理 Webhooks",
     "stats:read": "查看统计",
