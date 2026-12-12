@@ -1,0 +1,978 @@
+import { generateId, hashPassword, verifyPassword, now } from '../api/utils/id.js';
+import { parseJsonArray } from '../api/utils/json.js';
+import { parseRepoPagination } from '../api/utils/pagination.js';
+import { buildSetClause, inClause } from '../api/utils/sql.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
+import { isUniqueConstraintError } from '../lib/db/errors.js';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '../lib/hono/errors.js';
+import {
+  VALID_ROLES,
+  assertStoreInScope,
+  derivePrimaryRole,
+  deriveUserCapabilities,
+  resolveEffectiveStoreFilter,
+} from '../lib/hono/_shared/data-scope.js';
+import { StoreRepository } from '../repositories/StoreRepository.js';
+import { UserSessionRepository } from '../repositories/UserSessionRepository.js';
+
+const DELEGATED_SALESPERSON_PASSWORD_SENTINEL = '__delegated_to_users__';
+
+function normalizeAssignmentsInput(rawAssignments = [], fallbackStoreId = null) {
+  if (!Array.isArray(rawAssignments) || rawAssignments.length === 0) {
+    throw new BadRequestError('至少需要为成员分配一个角色');
+  }
+
+  const deduped = new Map();
+  for (const item of rawAssignments) {
+    const role = String(item?.role || '').trim();
+    if (!VALID_ROLES.has(role)) {
+      throw new BadRequestError(`不支持的角色类型: ${role}`);
+    }
+    const rawScopeType = item?.scopeType ?? item?.scope_type;
+    const rawScopeId = item?.scopeId ?? item?.scope_id;
+    let scopeType = rawScopeType === 'store' ? 'store' : 'global';
+    let scopeId = scopeType === 'store' ? String(rawScopeId || '').trim() : '*';
+
+    if (role === 'store_manager') {
+      scopeType = 'store';
+      scopeId = scopeId && scopeId !== '*' ? scopeId : String(fallbackStoreId || '').trim();
+      if (!scopeId) {
+        throw new BadRequestError('门店店长角色必须绑定具体门店');
+      }
+    } else if (role === 'sales') {
+      if (scopeType === 'store' || (rawScopeId && rawScopeId !== '*')) {
+        scopeType = 'store';
+        scopeId = String(rawScopeId || fallbackStoreId || '').trim();
+        if (!scopeId) {
+          throw new BadRequestError('门店作用域销售角色必须指定门店');
+        }
+      } else if (fallbackStoreId) {
+        scopeType = 'store';
+        scopeId = String(fallbackStoreId).trim();
+      } else {
+        scopeType = 'global';
+        scopeId = '*';
+      }
+    } else {
+      // admin / manager / viewer / auditor / user 均为全局作用域
+      scopeType = 'global';
+      scopeId = '*';
+    }
+
+    const key = `${role}:${scopeType}:${scopeId}`;
+    deduped.set(key, { role, scope_type: scopeType, scope_id: scopeId });
+  }
+
+  return [...deduped.values()];
+}
+
+/**
+ * 统一成员领域服务（users + user_role_assignments + salespersons 锚点 + user_sessions）
+ */
+export class MemberService {
+  db;
+  passwordPepper;
+  legacyPasswordPepper;
+  storeRepo;
+  sessionRepo;
+  now;
+
+  constructor(db, deps = {}) {
+    this.db = db;
+    this.passwordPepper = deps.passwordPepper || deps.jwtSecret || '';
+    const legacy = deps.legacyPasswordPepper || deps.jwtSecret || '';
+    this.legacyPasswordPepper = legacy && legacy !== this.passwordPepper ? legacy : '';
+    this.storeRepo = deps.storeRepo || new StoreRepository(db, { now: deps.now });
+    this.sessionRepo = deps.sessionRepo || new UserSessionRepository(db, { now: deps.now });
+    this.now = deps.now || now;
+  }
+
+  async _loadAssignmentsByUserIds(userIds = []) {
+    const uniqueIds = [...new Set((userIds || []).filter(Boolean))];
+    const byUser = new Map();
+    if (uniqueIds.length === 0) return byUser;
+
+    for (let i = 0; i < uniqueIds.length; i += 90) {
+      const chunk = uniqueIds.slice(i, i + 90);
+      const { results = [] } = await this.db
+        .prepare(
+          `SELECT ura.id, ura.user_id, ura.role, ura.scope_type, ura.scope_id,
+                  st.name AS store_name, st.code AS store_code
+           FROM user_role_assignments ura
+           LEFT JOIN stores st ON ura.scope_type = 'store' AND st.id = ura.scope_id
+           WHERE ura.user_id IN ${inClause(chunk)}
+           ORDER BY ura.created_at ASC, ura.id ASC`
+        )
+        .bind(...chunk)
+        .all();
+
+      for (const row of results) {
+        if (!byUser.has(row.user_id)) byUser.set(row.user_id, []);
+        byUser.get(row.user_id).push({
+          id: row.id,
+          role: row.role,
+          scope_type: row.scope_type,
+          scope_id: row.scope_id,
+          scopeType: row.scope_type,
+          scopeId: row.scope_id,
+          storeName: row.store_name || null,
+          storeCode: row.store_code || null,
+        });
+      }
+    }
+    return byUser;
+  }
+
+  async _loadOrderCountsByUserIds(userIds = []) {
+    const uniqueIds = [...new Set((userIds || []).filter(Boolean))];
+    const counts = new Map();
+    if (uniqueIds.length === 0) return counts;
+
+    for (let i = 0; i < uniqueIds.length; i += 90) {
+      const chunk = uniqueIds.slice(i, i + 90);
+      const { results = [] } = await this.db
+        .prepare(
+          `SELECT salesperson_id, COUNT(*) AS cnt
+           FROM orders
+           WHERE archived_at IS NULL AND salesperson_id IN ${inClause(chunk)}
+           GROUP BY salesperson_id`
+        )
+        .bind(...chunk)
+        .all();
+      for (const row of results) {
+        counts.set(row.salesperson_id, Number(row.cnt || 0));
+      }
+    }
+    return counts;
+  }
+
+  async _countOtherActiveGlobalAdmins(excludeUserId) {
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT u.id) AS cnt
+         FROM users u
+         JOIN user_role_assignments ura ON ura.user_id = u.id
+         WHERE ura.role = 'admin'
+           AND ura.scope_type = 'global'
+           AND u.is_active = 1
+           AND u.id != ?`
+      )
+      .bind(excludeUserId)
+      .first();
+    return Number(row?.cnt || 0);
+  }
+
+  async _validateReferencedStores(assignments = [], primaryStoreId = null) {
+    const storeIds = new Set();
+    if (primaryStoreId) storeIds.add(primaryStoreId);
+    for (const a of assignments) {
+      if (a.scope_type === 'store' && a.scope_id) {
+        storeIds.add(a.scope_id);
+      }
+    }
+    if (storeIds.size === 0) return new Map();
+
+    const stores = await this.storeRepo.findByIds([...storeIds]);
+    const storeMap = new Map(stores.map((s) => [s.id, s]));
+    for (const id of storeIds) {
+      if (!storeMap.has(id)) {
+        throw new BadRequestError(`指定的门店不存在: ${id}`);
+      }
+    }
+    return storeMap;
+  }
+
+  _assertDelegatedAdminBoundary({ actor, scope, existingAssignments = null, nextAssignments = null }) {
+    const actorCap = deriveUserCapabilities(actor);
+    if (actorCap.isGlobalAdmin) return;
+
+    // 非超管严禁授予或操作包含 admin 角色的成员
+    if (existingAssignments?.some((a) => a.role === 'admin')) {
+      throw new ForbiddenError('无权修改超级管理员账户');
+    }
+    if (nextAssignments?.some((a) => a.role === 'admin')) {
+      throw new ForbiddenError('仅超级管理员可授予超级管理员角色');
+    }
+
+    if (scope?.mode === 'global') return;
+
+    if (!scope || scope.mode !== 'stores' || !Array.isArray(scope.storeIds) || scope.storeIds.length === 0) {
+      throw new ForbiddenError('无权管理成员');
+    }
+
+    // 门店店长委派防提权铁律：仅允许管理归属自己管辖门店的纯 sales 成员
+    const validatePureScopedSales = (assignments, errMsg) => {
+      if (!assignments || assignments.length === 0) {
+        throw new ForbiddenError(errMsg);
+      }
+      for (const a of assignments) {
+        if (a.role !== 'sales' || a.scope_type !== 'store') {
+          throw new ForbiddenError(errMsg);
+        }
+        assertStoreInScope(scope, a.scope_id, '无权跨门店管理其他门店的成员');
+      }
+    };
+
+    if (existingAssignments) {
+      validatePureScopedSales(
+        existingAssignments,
+        '门店店长仅允许管理本店销售顾问，无权操作其他角色成员'
+      );
+    }
+    if (nextAssignments) {
+      validatePureScopedSales(
+        nextAssignments,
+        '门店店长仅允许为成员分配本店销售顾问角色'
+      );
+    }
+  }
+
+  _formatMemberDto(row, assignments = [], { orderCount = 0, activeSessionCount = 0 } = {}) {
+    const permissions = parseJsonArray(row.permissions, []);
+    const cap = deriveUserCapabilities({
+      id: row.id,
+      role: row.role,
+      permissions,
+      assignments,
+    });
+
+    return {
+      id: row.id,
+      username: row.username,
+      name: row.name || row.username,
+      email: row.email || null,
+      phone: row.phone || null,
+      primaryStoreId: row.primary_store_id || null,
+      store: row.store || null,
+      role: cap.primaryRole,
+      roles: cap.roles,
+      assignments,
+      permissions,
+      capabilities: {
+        canAccessAdmin: cap.canAccessAdmin,
+        canAccessSales: cap.canAccessSales,
+        hasSalesRole: cap.hasSalesRole,
+        canViewCost: cap.canViewCost,
+      },
+      isActive: Boolean(row.is_active),
+      mustChangePassword: Boolean(row.must_change_password),
+      orderCount,
+      activeSessionCount,
+      lastLoginAt: row.last_login_at || null,
+      lastLoginIp: row.last_login_ip || null,
+      lastLoginDevice: row.last_login_device || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at || row.created_at,
+    };
+  }
+
+  async listMembers({
+    scope,
+    page = 1,
+    limit = 50,
+    search = '',
+    role = '',
+    storeId = '',
+    isActive = undefined,
+  } = {}) {
+    const effectiveStoreIds = resolveEffectiveStoreFilter(scope, storeId);
+    const { limit: safeLimit, offset } = parseRepoPagination(
+      { page, limit },
+      { defaultPage: 1, defaultLimit: 50, maxLimit: 100 }
+    );
+
+    const conditions = ['1=1'];
+    const bindings = [];
+
+    if (Array.isArray(effectiveStoreIds)) {
+      if (effectiveStoreIds.length === 0) {
+        return { results: [], total: 0, pages: 0 };
+      }
+      const scoped = effectiveStoreIds.slice(0, 80);
+      conditions.push(
+        `EXISTS (
+           SELECT 1 FROM user_role_assignments ura_scope
+           WHERE ura_scope.user_id = u.id
+             AND ura_scope.scope_type = 'store'
+             AND ura_scope.scope_id IN ${inClause(scoped)}
+         )`
+      );
+      bindings.push(...scoped);
+    }
+
+    const normalizedRole = String(role || '').trim();
+    if (normalizedRole) {
+      if (normalizedRole === 'ops') {
+        conditions.push(
+          `EXISTS (
+             SELECT 1 FROM user_role_assignments ura_r
+             WHERE ura_r.user_id = u.id AND ura_r.role IN ('admin', 'manager', 'store_manager')
+           )`
+        );
+      } else if (normalizedRole === 'audit') {
+        conditions.push(
+          `EXISTS (
+             SELECT 1 FROM user_role_assignments ura_r
+             WHERE ura_r.user_id = u.id AND ura_r.role IN ('auditor', 'viewer')
+           )`
+        );
+      } else if (VALID_ROLES.has(normalizedRole)) {
+        conditions.push(
+          `EXISTS (
+             SELECT 1 FROM user_role_assignments ura_r
+             WHERE ura_r.user_id = u.id AND ura_r.role = ?
+           )`
+        );
+        bindings.push(normalizedRole);
+      }
+    }
+
+    if (isActive !== undefined && isActive !== null && isActive !== '') {
+      const flag = isActive === true || isActive === 'true' || isActive === '1' || isActive === 1;
+      conditions.push('u.is_active = ?');
+      bindings.push(flag ? 1 : 0);
+    }
+
+    const trimmedSearch = String(search || '').trim();
+    if (trimmedSearch) {
+      conditions.push(
+        `(u.username LIKE ? ${LIKE_ESCAPE_CLAUSE}
+          OR COALESCE(u.name, '') LIKE ? ${LIKE_ESCAPE_CLAUSE}
+          OR COALESCE(u.phone, '') LIKE ? ${LIKE_ESCAPE_CLAUSE}
+          OR COALESCE(u.store, '') LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+      );
+      const pattern = buildContainsPattern(trimmedSearch);
+      bindings.push(pattern, pattern, pattern, pattern);
+    }
+
+    const whereClause = conditions.join(' AND ');
+
+    const [countRow, listRows] = await Promise.all([
+      this.db
+        .prepare(`SELECT COUNT(*) AS total FROM users u WHERE ${whereClause}`)
+        .bind(...bindings)
+        .first(),
+      this.db
+        .prepare(
+          `SELECT u.id, u.username, u.name, u.email, u.phone,
+                  u.primary_store_id, u.store, u.role, u.permissions,
+                  u.is_active, u.must_change_password, u.token_version,
+                  u.last_login_at, u.last_login_ip, u.last_login_device,
+                  u.created_at, u.updated_at
+           FROM users u
+           WHERE ${whereClause}
+           ORDER BY u.is_active DESC, u.created_at DESC, u.id DESC
+           LIMIT ? OFFSET ?`
+        )
+        .bind(...bindings, safeLimit, offset)
+        .all(),
+    ]);
+
+    const rows = listRows?.results || [];
+    const userIds = rows.map((r) => r.id);
+    const [assignmentsByUser, orderCounts, sessionCounts] = await Promise.all([
+      this._loadAssignmentsByUserIds(userIds),
+      this._loadOrderCountsByUserIds(userIds),
+      this.sessionRepo.countActiveByUserIds(userIds),
+    ]);
+
+    const total = Number(countRow?.total || 0);
+    return {
+      results: rows.map((row) =>
+        this._formatMemberDto(row, assignmentsByUser.get(row.id) || [], {
+          orderCount: orderCounts.get(row.id) || 0,
+          activeSessionCount: sessionCounts.get(row.id) || 0,
+        })
+      ),
+      total,
+      pages: Math.ceil(total / safeLimit),
+    };
+  }
+
+  async getMemberById(id, { scope }) {
+    const row = await this.db
+      .prepare(
+        `SELECT id, username, name, email, phone,
+                primary_store_id, store, role, permissions,
+                is_active, must_change_password, token_version,
+                last_login_at, last_login_ip, last_login_device,
+                created_at, updated_at
+         FROM users WHERE id = ? LIMIT 1`
+      )
+      .bind(id)
+      .first();
+
+    if (!row) {
+      throw new NotFoundError('成员不存在');
+    }
+
+    const [assignmentsByUser, orderCounts, sessionCounts] = await Promise.all([
+      this._loadAssignmentsByUserIds([id]),
+      this._loadOrderCountsByUserIds([id]),
+      this.sessionRepo.countActiveByUserIds([id]),
+    ]);
+    const assignments = assignmentsByUser.get(id) || [];
+
+    if (scope?.mode === 'stores') {
+      const inScope = assignments.some(
+        (a) => a.scope_type === 'store' && scope.storeIds.includes(a.scope_id)
+      );
+      if (!inScope) {
+        throw new ForbiddenError('无权查看其他门店成员');
+      }
+    } else if (!scope || scope.mode === 'none') {
+      throw new ForbiddenError('无权查看成员信息');
+    }
+
+    return this._formatMemberDto(row, assignments, {
+      orderCount: orderCounts.get(id) || 0,
+      activeSessionCount: sessionCounts.get(id) || 0,
+    });
+  }
+
+  async createMember(input, { actor, scope }) {
+    const name = String(input.name || '').trim();
+    const phone = input.phone ? String(input.phone).trim() : null;
+    const username = String(input.username || phone || name).trim();
+    if (!name) throw new BadRequestError('姓名不能为空');
+    if (!username) throw new BadRequestError('登录账号不能为空');
+    if (!input.password || String(input.password).length < 6) {
+      throw new BadRequestError('登录密码至少需要 6 位');
+    }
+
+    const primaryStoreId = input.primaryStoreId ? String(input.primaryStoreId).trim() : null;
+    const rawAssignments =
+      Array.isArray(input.assignments) && input.assignments.length > 0
+        ? input.assignments
+        : Array.isArray(input.roles) && input.roles.length > 0
+          ? input.roles.map((r) => ({
+              role: r,
+              scopeType: r === 'sales' || r === 'store_manager' ? 'store' : 'global',
+              scopeId: r === 'sales' || r === 'store_manager' ? primaryStoreId : '*',
+            }))
+          : [{ role: 'sales', scopeType: primaryStoreId ? 'store' : 'global', scopeId: primaryStoreId || '*' }];
+
+    const assignments = normalizeAssignmentsInput(rawAssignments, primaryStoreId);
+
+    // 校验委派管理防提权与门店范围
+    this._assertDelegatedAdminBoundary({
+      actor,
+      scope,
+      nextAssignments: assignments,
+    });
+
+    const firstStoreAssignment = assignments.find((a) => a.scope_type === 'store');
+    const resolvedPrimaryStoreId = primaryStoreId || firstStoreAssignment?.scope_id || null;
+    const storeMap = await this._validateReferencedStores(assignments, resolvedPrimaryStoreId);
+    const resolvedStoreName = resolvedPrimaryStoreId
+      ? storeMap.get(resolvedPrimaryStoreId)?.name || null
+      : input.store
+        ? String(input.store).trim()
+        : null;
+
+    const id = generateId();
+    const timestamp = this.now();
+    const primaryRole = derivePrimaryRole(assignments);
+    const permissionsJson = JSON.stringify(
+      Array.isArray(input.permissions) ? input.permissions : []
+    );
+    const passwordHash = await hashPassword(String(input.password), this.passwordPepper);
+    const isActive = input.isActive === false ? 0 : 1;
+    const mustChangePassword = input.mustChangePassword ? 1 : 0;
+
+    const statements = [
+      this.db
+        .prepare(
+          `INSERT INTO users (
+             id, username, password_hash, name, email, role, permissions,
+             created_at, updated_at, token_version,
+             phone, primary_store_id, store, is_active, must_change_password
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          id,
+          username,
+          passwordHash,
+          name,
+          input.email ? String(input.email).trim() : null,
+          primaryRole,
+          permissionsJson,
+          timestamp,
+          timestamp,
+          phone,
+          resolvedPrimaryStoreId,
+          resolvedStoreName,
+          isActive,
+          mustChangePassword
+        ),
+    ];
+
+    for (const a of assignments) {
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO user_role_assignments (
+               id, user_id, role, scope_type, scope_id, granted_by, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            `ura_${generateId().replace(/-/g, '').slice(0, 16)}`,
+            id,
+            a.role,
+            a.scope_type,
+            a.scope_id,
+            actor?.id || null,
+            timestamp
+          )
+      );
+    }
+
+    const hasSalesRole = assignments.some((a) => a.role === 'sales');
+    if (hasSalesRole) {
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO salespersons (
+               id, name, store, phone, access_token, password_hash, plain_password,
+               is_active, token_version, user_id, store_id, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?)`
+          )
+          .bind(
+            id,
+            name,
+            resolvedStoreName,
+            phone,
+            id,
+            DELEGATED_SALESPERSON_PASSWORD_SENTINEL,
+            isActive,
+            id,
+            resolvedPrimaryStoreId,
+            timestamp,
+            timestamp
+          )
+      );
+    }
+
+    try {
+      await this.db.batch(statements);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new ConflictError('登录账号或手机号已被其他成员占用');
+      }
+      throw err;
+    }
+
+    return this.getMemberById(id, { scope });
+  }
+
+  async updateMember(id, input, { actor, scope }) {
+    const existingRow = await this.db
+      .prepare(
+        `SELECT id, username, name, email, phone, primary_store_id, store,
+                role, permissions, is_active, must_change_password, token_version
+         FROM users WHERE id = ? LIMIT 1`
+      )
+      .bind(id)
+      .first();
+
+    if (!existingRow) {
+      throw new NotFoundError('成员不存在');
+    }
+
+    const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
+
+    const hasAssignmentsUpdate =
+      input.assignments !== undefined || input.roles !== undefined;
+    const nextPrimaryStoreId =
+      input.primaryStoreId !== undefined
+        ? input.primaryStoreId
+          ? String(input.primaryStoreId).trim()
+          : null
+        : existingRow.primary_store_id;
+
+    let nextAssignments = existingAssignments.map((a) => ({
+      role: a.role,
+      scope_type: a.scope_type,
+      scope_id: a.scope_id,
+    }));
+
+    if (hasAssignmentsUpdate) {
+      const rawNext =
+        input.assignments !== undefined
+          ? input.assignments
+          : (input.roles || []).map((r) => ({
+              role: r,
+              scopeType: r === 'sales' || r === 'store_manager' ? 'store' : 'global',
+              scopeId: r === 'sales' || r === 'store_manager' ? nextPrimaryStoreId : '*',
+            }));
+      nextAssignments = normalizeAssignmentsInput(rawNext, nextPrimaryStoreId);
+    }
+
+    // 委派管理与防提权守卫
+    this._assertDelegatedAdminBoundary({
+      actor,
+      scope,
+      existingAssignments,
+      nextAssignments: hasAssignmentsUpdate ? nextAssignments : null,
+    });
+
+    const wasActiveGlobalAdmin =
+      Boolean(existingRow.is_active) &&
+      existingAssignments.some((a) => a.role === 'admin' && a.scope_type === 'global');
+    const nextIsActive =
+      input.isActive !== undefined ? Boolean(input.isActive) : Boolean(existingRow.is_active);
+    const willBeActiveGlobalAdmin =
+      nextIsActive &&
+      nextAssignments.some((a) => a.role === 'admin' && a.scope_type === 'global');
+
+    // Last Active Admin 防锁死守卫
+    if (wasActiveGlobalAdmin && !willBeActiveGlobalAdmin) {
+      const otherAdmins = await this._countOtherActiveGlobalAdmins(id);
+      if (otherAdmins < 1) {
+        throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+      }
+    }
+
+    const firstStoreAssignment = nextAssignments.find((a) => a.scope_type === 'store');
+    const resolvedPrimaryStoreId =
+      input.primaryStoreId !== undefined
+        ? nextPrimaryStoreId
+        : existingRow.primary_store_id || firstStoreAssignment?.scope_id || null;
+
+    const storeMap = await this._validateReferencedStores(nextAssignments, resolvedPrimaryStoreId);
+
+    const updateData = {};
+    if (input.name !== undefined) updateData.name = String(input.name).trim();
+    if (input.username !== undefined) updateData.username = String(input.username).trim();
+    if (input.email !== undefined) {
+      updateData.email = input.email ? String(input.email).trim() : null;
+    }
+    if (input.phone !== undefined) {
+      updateData.phone = input.phone ? String(input.phone).trim() : null;
+    }
+    if (input.primaryStoreId !== undefined || hasAssignmentsUpdate) {
+      updateData.primary_store_id = resolvedPrimaryStoreId;
+      updateData.store = resolvedPrimaryStoreId
+        ? storeMap.get(resolvedPrimaryStoreId)?.name || null
+        : input.store !== undefined
+          ? input.store
+            ? String(input.store).trim()
+            : null
+          : existingRow.store;
+    } else if (input.store !== undefined) {
+      updateData.store = input.store ? String(input.store).trim() : null;
+    }
+
+    if (input.isActive !== undefined) {
+      updateData.is_active = nextIsActive ? 1 : 0;
+    }
+    if (input.mustChangePassword !== undefined) {
+      updateData.must_change_password = input.mustChangePassword ? 1 : 0;
+    }
+    if (input.permissions !== undefined) {
+      updateData.permissions = JSON.stringify(
+        Array.isArray(input.permissions) ? input.permissions : []
+      );
+    }
+
+    let passwordChanged = false;
+    if (input.password) {
+      if (String(input.password).length < 6) {
+        throw new BadRequestError('登录密码至少需要 6 位');
+      }
+      updateData.password_hash = await hashPassword(String(input.password), this.passwordPepper);
+      passwordChanged = true;
+    }
+
+    if (hasAssignmentsUpdate) {
+      updateData.role = derivePrimaryRole(nextAssignments);
+    }
+
+    const timestamp = this.now();
+    updateData.updated_at = timestamp;
+
+    const shouldInvalidateSessions =
+      passwordChanged ||
+      !nextIsActive ||
+      hasAssignmentsUpdate ||
+      input.permissions !== undefined;
+
+    const { clause, values } = buildSetClause(updateData);
+    const versionClause = shouldInvalidateSessions
+      ? ', token_version = COALESCE(token_version, 1) + 1'
+      : '';
+
+    const statements = [
+      this.db
+        .prepare(`UPDATE users SET ${clause}${versionClause} WHERE id = ?`)
+        .bind(...values, id),
+    ];
+
+    if (hasAssignmentsUpdate) {
+      statements.push(
+        this.db.prepare('DELETE FROM user_role_assignments WHERE user_id = ?').bind(id)
+      );
+      for (const a of nextAssignments) {
+        statements.push(
+          this.db
+            .prepare(
+              `INSERT INTO user_role_assignments (
+                 id, user_id, role, scope_type, scope_id, granted_by, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              `ura_${generateId().replace(/-/g, '').slice(0, 16)}`,
+              id,
+              a.role,
+              a.scope_type,
+              a.scope_id,
+              actor?.id || null,
+              timestamp
+            )
+        );
+      }
+
+      // 新增 sales 角色时确保存在外键锚点行（已存在则由 0119 触发器自动同步激活）
+      if (nextAssignments.some((a) => a.role === 'sales')) {
+        const displayName = updateData.name || existingRow.name || existingRow.username;
+        const displayStore =
+          updateData.store !== undefined ? updateData.store : existingRow.store;
+        const displayPhone =
+          updateData.phone !== undefined ? updateData.phone : existingRow.phone;
+        statements.push(
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO salespersons (
+                 id, name, store, phone, access_token, password_hash, plain_password,
+                 is_active, token_version, user_id, store_id, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?)`
+            )
+            .bind(
+              id,
+              displayName,
+              displayStore,
+              displayPhone,
+              id,
+              DELEGATED_SALESPERSON_PASSWORD_SENTINEL,
+              nextIsActive ? 1 : 0,
+              id,
+              resolvedPrimaryStoreId,
+              timestamp,
+              timestamp
+            )
+        );
+      }
+    }
+
+    if (shouldInvalidateSessions) {
+      const reason = !nextIsActive
+        ? 'admin_disabled'
+        : passwordChanged
+          ? 'admin_password_reset'
+          : 'admin_role_changed';
+      statements.push(this.sessionRepo.buildRevokeAllForUserStatement(id, reason, timestamp));
+    }
+
+    try {
+      await this.db.batch(statements);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new ConflictError('登录账号或手机号已被其他成员占用');
+      }
+      throw err;
+    }
+
+    return this.getMemberById(id, { scope });
+  }
+
+  async deleteMember(id, { actor, scope }) {
+    if (actor?.id && actor.id === id) {
+      throw new BadRequestError('不能删除当前正在登录的本人账户');
+    }
+
+    const existingRow = await this.db
+      .prepare('SELECT id, is_active FROM users WHERE id = ? LIMIT 1')
+      .bind(id)
+      .first();
+    if (!existingRow) {
+      throw new NotFoundError('成员不存在');
+    }
+
+    const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
+    this._assertDelegatedAdminBoundary({
+      actor,
+      scope,
+      existingAssignments,
+    });
+
+    const isActiveGlobalAdmin =
+      Boolean(existingRow.is_active) &&
+      existingAssignments.some((a) => a.role === 'admin' && a.scope_type === 'global');
+    if (isActiveGlobalAdmin) {
+      const otherAdmins = await this._countOtherActiveGlobalAdmins(id);
+      if (otherAdmins < 1) {
+        throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+      }
+    }
+
+    const orderRow = await this.db
+      .prepare('SELECT 1 FROM orders WHERE salesperson_id = ? LIMIT 1')
+      .bind(id)
+      .first();
+    if (orderRow) {
+      throw new BadRequestError('该成员有关联历史订单，无法删除，请改为禁用账户');
+    }
+
+    await this.db.batch([
+      this.db.prepare('DELETE FROM salespersons WHERE user_id = ? OR id = ?').bind(id, id),
+      this.db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+    ]);
+    return true;
+  }
+
+  async forceLogoutMember(id, { actor, scope, reason = 'admin_force_logout' }) {
+    const existingRow = await this.db
+      .prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+      .bind(id)
+      .first();
+    if (!existingRow) {
+      throw new NotFoundError('成员不存在');
+    }
+
+    const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
+    this._assertDelegatedAdminBoundary({
+      actor,
+      scope,
+      existingAssignments,
+    });
+
+    const timestamp = this.now();
+    await this.db.batch([
+      this.db
+        .prepare(
+          'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
+        )
+        .bind(timestamp, id),
+      this.sessionRepo.buildRevokeAllForUserStatement(id, reason, timestamp),
+    ]);
+    return true;
+  }
+
+  async listMemberSessions(id, { actor, scope }) {
+    const existingRow = await this.db
+      .prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+      .bind(id)
+      .first();
+    if (!existingRow) {
+      throw new NotFoundError('成员不存在');
+    }
+
+    if (actor?.id !== id) {
+      const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
+      this._assertDelegatedAdminBoundary({ actor, scope, existingAssignments });
+    }
+
+    return this.sessionRepo.listActiveByUser(id);
+  }
+
+  async revokeMemberSession(id, sessionId, { actor, scope }) {
+    if (actor?.id !== id) {
+      const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
+      this._assertDelegatedAdminBoundary({ actor, scope, existingAssignments });
+    }
+    const revoked = await this.sessionRepo.revokeById(sessionId, id, 'admin_revoke_session');
+    if (!revoked) {
+      throw new NotFoundError('会话不存在或已下线');
+    }
+    return true;
+  }
+
+  /**
+   * 成员本人自助改密：校验原密码后，同 batch 递增 token_version、清除 must_change_password、
+   * 保留当前设备会话并踢下线其他全部设备。
+   */
+  async changeOwnPassword(userId, { currentPassword, newPassword, currentSessionId = null }) {
+    if (!newPassword || String(newPassword).length < 6) {
+      throw new BadRequestError('新密码长度至少为 6 位');
+    }
+    if (currentPassword === newPassword) {
+      throw new BadRequestError('新密码不能与原密码相同');
+    }
+
+    const row = await this.db
+      .prepare(
+        `SELECT id, password_hash, is_active, COALESCE(token_version, 1) AS token_version
+         FROM users WHERE id = ? LIMIT 1`
+      )
+      .bind(userId)
+      .first();
+
+    if (!row || !row.is_active) {
+      throw new NotFoundError('用户不存在或已被禁用');
+    }
+
+    let matched = await verifyPassword(
+      String(currentPassword || ''),
+      row.password_hash,
+      this.passwordPepper
+    );
+    if (!matched && this.legacyPasswordPepper) {
+      matched = await verifyPassword(
+        String(currentPassword || ''),
+        row.password_hash,
+        this.legacyPasswordPepper
+      );
+    }
+    if (!matched) {
+      throw new BadRequestError('原密码错误');
+    }
+
+    const nextHash = await hashPassword(String(newPassword), this.passwordPepper);
+    const nextTokenVersion = Number(row.token_version || 1) + 1;
+    const timestamp = this.now();
+
+    const statements = [
+      this.db
+        .prepare(
+          `UPDATE users
+           SET password_hash = ?,
+               must_change_password = 0,
+               token_version = ?,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(nextHash, nextTokenVersion, timestamp, userId),
+    ];
+
+    if (currentSessionId) {
+      statements.push(
+        this.sessionRepo.buildBumpSessionTokenVersionStatement(
+          currentSessionId,
+          userId,
+          nextTokenVersion,
+          timestamp
+        )
+      );
+      statements.push(
+        this.sessionRepo.buildRevokeOtherSessionsStatement(
+          userId,
+          currentSessionId,
+          'self_password_changed',
+          timestamp
+        )
+      );
+    } else {
+      statements.push(
+        this.sessionRepo.buildRevokeAllForUserStatement(userId, 'self_password_changed', timestamp)
+      );
+    }
+
+    await this.db.batch(statements);
+    return { tokenVersion: nextTokenVersion };
+  }
+}
