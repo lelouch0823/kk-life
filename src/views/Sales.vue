@@ -4,9 +4,14 @@
     :data-sales-order-mode="salesOrderEntry"
   >
     <Transition name="sales-fade" mode="out-in">
-      <!-- 加载状态 -->
-      <div v-if="loading" key="sales-loading" class="flex min-h-[70dvh] items-center justify-center bg-(--bg-page) px-4">
-        <AsyncStatePanel state="loading" class="w-full max-w-md" />
+      <!-- 销售端首屏启封加载：象牙画册扉页翻叠，无白框割裂感 -->
+      <div
+        v-if="loading"
+        key="sales-loading"
+        data-testid="sales-loading-stage"
+        class="flex min-h-dvh items-center justify-center bg-(--bg-page) px-4"
+      >
+        <AppLoadingStage variant="editorial" />
       </div>
 
       <!-- 登录页面（全新 Editorial Ivory 账号密码登录，无 URL Token） -->
@@ -172,7 +177,7 @@ import OrderLogin from '@/components/order/OrderLogin.vue';
 import SalesNotificationList from '@/components/order/SalesNotificationList.vue';
 import SalesPreorderBagDrawer from '@/components/sales/SalesPreorderBagDrawer.vue';
 import AppErrorBoundary from '@/components/common/AppErrorBoundary.vue';
-import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
+import AppLoadingStage from '@/components/ui/AppLoadingStage.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import MobileSalesShell from '@/design-system/patterns/MobileSalesShell.vue';

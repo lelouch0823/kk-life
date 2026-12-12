@@ -12,6 +12,12 @@
   <!-- 全局上传进度面板 -->
   <UploadProgress />
 
+  <!-- 全局下载与导出进度浮卡（销售端与管理端共用） -->
+  <DownloadProgressPanel />
+
+  <!-- 路由切页延时律动微胶囊（超过 260ms 时柔和显现） -->
+  <RouteLoadingPill />
+
   <!-- PWA 更新提示 -->
   <ReloadPrompt />
 
@@ -36,6 +42,8 @@ import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue
 import { useRoute } from 'vue-router';
 import ToastContainer from '@/components/ui/ToastContainer.vue';
 import UploadProgress from '@/components/ui/UploadProgress.vue';
+import DownloadProgressPanel from '@/components/ui/DownloadProgressPanel.vue';
+import RouteLoadingPill from '@/components/ui/RouteLoadingPill.vue';
 import ReloadPrompt from '@/components/ReloadPrompt.vue';
 import PwaInstallPrompt from '@/components/PwaInstallPrompt.vue';
 import { useAuth } from '@/composables/useAuth';

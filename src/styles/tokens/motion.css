@@ -118,3 +118,376 @@ html[data-gallery-transition='close']::view-transition-old(root) {
         animation: none !important;
     }
 }
+
+/* ============================================================================
+ * 统一加载与下载任务动效原语（全端通用：销售端 Editorial + 管理端 Studio）
+ * 遵循 Modern Web Guidance：纯 CSS 合成器动效 + 原生 <progress> 语义进度环 +
+ * 分场景 prefers-reduced-motion 降级 + forced-colors 无障碍兜底
+ * ============================================================================ */
+
+@property --kk-ring-progress {
+    syntax: '<number>';
+    inherits: true;
+    initial-value: 0;
+}
+
+@keyframes kk-beam-glide {
+    0% {
+        transform: translateX(-115%);
+    }
+    100% {
+        transform: translateX(245%);
+    }
+}
+
+@keyframes kk-header-beam-primary {
+    0% {
+        transform: translateX(-120%);
+    }
+    100% {
+        transform: translateX(290%);
+    }
+}
+
+@keyframes kk-header-beam-secondary {
+    0% {
+        transform: translateX(-220%);
+    }
+    100% {
+        transform: translateX(460%);
+    }
+}
+
+@keyframes kk-rhythm-wave {
+    0%,
+    100% {
+        transform: scaleY(0.32);
+        opacity: 0.4;
+    }
+    45% {
+        transform: scaleY(1);
+        opacity: 1;
+    }
+}
+
+@keyframes kk-studio-matrix-pulse {
+    0%,
+    100% {
+        opacity: 0.16;
+        transform: scale(0.84);
+    }
+    45% {
+        opacity: 0.92;
+        transform: scale(1.04);
+    }
+}
+
+@keyframes kk-dl-sheen {
+    0% {
+        transform: translateX(-120%);
+    }
+    100% {
+        transform: translateX(180%);
+    }
+}
+
+@keyframes kk-dl-bob {
+    0%,
+    100% {
+        transform: translateY(-1.5px);
+        opacity: 0.72;
+    }
+    55% {
+        transform: translateY(2px);
+        opacity: 1;
+    }
+}
+
+@keyframes kk-check-pop {
+    0% {
+        transform: scale(0.55);
+        opacity: 0;
+    }
+    100% {
+        transform: scale(1);
+        opacity: 1;
+    }
+}
+
+@keyframes kk-ring-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* 原生 <progress> 纯 CSS 环形进度（0 内联 SVG，支持 determinate 与 indeterminate） */
+progress.kk-progress-ring {
+    --kk-ring-size: 44px;
+    --kk-ring-thickness: 2.5px;
+    --kk-ring-track: var(--border-color);
+    --kk-ring-fill: var(--sales-gold, var(--color-primary));
+    appearance: none;
+    width: var(--kk-ring-size);
+    height: var(--kk-ring-size);
+    border-radius: 9999px;
+    background: conic-gradient(
+        var(--kk-ring-fill) calc(var(--kk-ring-progress, 0) * 1%),
+        var(--kk-ring-track) 0
+    );
+    transition: --kk-ring-progress 0s ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    progress.kk-progress-ring {
+        transition-duration: 280ms;
+    }
+}
+
+@supports (background-clip: border-area) {
+    progress.kk-progress-ring {
+        background-clip: border-area;
+        border: var(--kk-ring-thickness) solid transparent;
+        background-origin: border-box;
+    }
+}
+
+@supports not (background-clip: border-area) {
+    progress.kk-progress-ring {
+        border: 0;
+        mask-image: radial-gradient(
+            farthest-side,
+            transparent calc(100% - var(--kk-ring-thickness)),
+            #000 calc(100% - var(--kk-ring-thickness) + 0.5px)
+        );
+        -webkit-mask-image: radial-gradient(
+            farthest-side,
+            transparent calc(100% - var(--kk-ring-thickness)),
+            #000 calc(100% - var(--kk-ring-thickness) + 0.5px)
+        );
+    }
+}
+
+progress.kk-progress-ring::-webkit-progress-bar {
+    display: none;
+    background: none;
+}
+
+progress.kk-progress-ring::-webkit-progress-value {
+    display: none;
+    background: none;
+}
+
+progress.kk-progress-ring::-moz-progress-bar {
+    display: none;
+    background: none;
+}
+
+progress.kk-progress-ring.is-indeterminate {
+    background: conic-gradient(
+        from 0deg,
+        var(--kk-ring-fill) 0% 34%,
+        transparent 34% 100%
+    ),
+    var(--kk-ring-track);
+    animation: kk-ring-spin 1.15s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    progress.kk-progress-ring.is-indeterminate {
+        animation-duration: 5s;
+    }
+}
+
+progress.kk-progress-ring.is-done {
+    --kk-ring-fill: var(--color-success);
+}
+
+progress.kk-progress-ring.is-error {
+    --kk-ring-fill: var(--color-danger);
+}
+
+@media (forced-colors: active) {
+    progress.kk-progress-ring {
+        forced-color-adjust: none;
+        --kk-ring-fill: CanvasText;
+        --kk-ring-track: Canvas;
+    }
+}
+
+/* 下载 / 导出流光进度轨道 */
+.kk-progress-fill {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(
+        90deg,
+        var(--sales-gold-deep, var(--color-primary)),
+        var(--sales-gold, var(--color-primary-hover, var(--color-primary)))
+    );
+    transition: width 260ms var(--ease-out-expo);
+}
+
+.kk-progress-fill.is-done {
+    background: var(--color-success);
+}
+
+.kk-progress-fill.is-error {
+    background: var(--color-danger);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .kk-progress-fill:not(.is-done):not(.is-error)::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+            112deg,
+            transparent 24%,
+            rgba(255, 255, 255, 0.42) 50%,
+            transparent 76%
+        );
+        transform: translateX(-120%);
+        animation: kk-dl-sheen 1.25s linear infinite;
+    }
+
+    .kk-dl-arrow-bob {
+        animation: kk-dl-bob 1.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+
+    .kk-check-pop {
+        animation: kk-check-pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+    }
+}
+
+/* 三段律动条（替代生硬转圈 spinner） */
+.kk-rhythm-bars {
+    display: inline-flex;
+    align-items: center;
+    gap: 2.5px;
+    height: 14px;
+}
+
+.kk-rhythm-bars > span {
+    width: 2px;
+    height: 11px;
+    border-radius: 9999px;
+    background-color: var(--sales-gold, var(--color-primary));
+    opacity: 0.7;
+    transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .kk-rhythm-bars > span {
+        animation: kk-rhythm-wave 1.05s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+
+    .kk-rhythm-bars > span:nth-child(2) {
+        animation-delay: 140ms;
+    }
+
+    .kk-rhythm-bars > span:nth-child(3) {
+        animation-delay: 280ms;
+    }
+}
+
+/* 刊头 / 舞台下方的流动细线 */
+.kk-editorial-rule {
+    position: relative;
+    height: 1.5px;
+    width: 132px;
+    overflow: hidden;
+    border-radius: 9999px;
+    background-color: var(--border-color);
+}
+
+.kk-editorial-rule::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 52%;
+    border-radius: 9999px;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--sales-gold, var(--color-primary)) 50%,
+        transparent 100%
+    );
+    transform: translateX(46%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .kk-editorial-rule::after {
+        transform: translateX(-115%);
+        animation: kk-beam-glide 1.65s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+}
+
+/* 吸顶双峰流光细线 */
+.kk-header-beam {
+    position: relative;
+    height: 2px;
+    width: 100%;
+    overflow: hidden;
+    background-color: var(--sales-gold-soft, var(--bg-muted));
+}
+
+.kk-header-beam::before,
+.kk-header-beam::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    border-radius: 9999px;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--sales-gold-deep, var(--color-primary)) 55%,
+        transparent 100%
+    );
+}
+
+.kk-header-beam::before {
+    width: 42%;
+    transform: translateX(65%);
+}
+
+.kk-header-beam::after {
+    width: 24%;
+    opacity: 0.6;
+    transform: translateX(150%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .kk-header-beam::before {
+        transform: translateX(-120%);
+        animation: kk-header-beam-primary 1.45s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+
+    .kk-header-beam::after {
+        transform: translateX(-220%);
+        animation: kk-header-beam-secondary 1.45s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+}
+
+/* 管理端 3x3 精密索引矩阵 */
+.kk-studio-matrix {
+    display: grid;
+    grid-template-columns: repeat(3, 9px);
+    gap: 5px;
+}
+
+.kk-studio-matrix > span {
+    width: 9px;
+    height: 9px;
+    border-radius: 2.5px;
+    background-color: var(--color-primary);
+    opacity: 0.38;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .kk-studio-matrix > span {
+        opacity: 0.16;
+        animation: kk-studio-matrix-pulse 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+        animation-delay: calc(var(--kk-cell-d, 0) * 110ms);
+    }
+}

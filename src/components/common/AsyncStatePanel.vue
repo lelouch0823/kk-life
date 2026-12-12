@@ -1,11 +1,35 @@
 <template>
   <div
     v-if="isLoading"
-    class="flex min-h-[12rem] flex-col items-center justify-center gap-3 rounded-2xl border border-(--border-color) bg-(--bg-card) p-6 text-center"
+    class="flex min-h-[12rem] flex-col items-center justify-center gap-3.5 rounded-2xl border border-(--border-color) bg-(--bg-card) p-6 text-center"
+    role="status"
+    aria-live="polite"
     data-testid="async-loading"
   >
-    <AppIcon name="spinner" class="text-primary size-8 animate-spin" />
-    <p class="text-sm text-(--text-secondary)">{{ loadingText }}</p>
+    <div
+      class="rounded-xl border border-(--border-color) bg-(--bg-page) p-3 shadow-xs"
+      aria-hidden="true"
+    >
+      <div class="kk-studio-matrix">
+        <span style="--kk-cell-d: 0" />
+        <span style="--kk-cell-d: 1" />
+        <span style="--kk-cell-d: 2" />
+        <span style="--kk-cell-d: 1" />
+        <span style="--kk-cell-d: 2" />
+        <span style="--kk-cell-d: 3" />
+        <span style="--kk-cell-d: 2" />
+        <span style="--kk-cell-d: 3" />
+        <span style="--kk-cell-d: 4" />
+      </div>
+    </div>
+    <div class="flex items-center gap-2 text-sm text-(--text-secondary)">
+      <span>{{ loadingText }}</span>
+      <span class="kk-rhythm-bars scale-90" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+    </div>
   </div>
 
   <div
@@ -38,7 +62,6 @@
 import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
-import AppIcon from '@/components/ui/AppIcon.vue';
 
 const props = defineProps({
   state: { type: String, default: 'ready' },

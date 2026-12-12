@@ -389,9 +389,12 @@
       <div
         v-for="idx in 8"
         :key="idx"
+        :style="{ '--sales-skeleton-idx': idx - 1 }"
         class="flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
       >
-        <div class="sales-skeleton-shimmer aspect-square border-b border-(--border-subtle)" />
+        <div
+          class="sales-skeleton-shimmer sales-skeleton-frame aspect-square border-b border-(--border-subtle)"
+        />
         <div class="flex-1 space-y-2 px-2.5 pt-2.5 pb-2 sm:px-3">
           <div class="sales-skeleton-shimmer h-2.5 w-16 rounded-full" />
           <div class="sales-skeleton-shimmer h-2.5 w-24 rounded" />
@@ -423,7 +426,7 @@
     <section
       v-else
       class="space-y-4 transition-opacity duration-200"
-      :class="isRefetching ? 'opacity-60' : 'opacity-100'"
+      :class="isRefetching ? 'opacity-75' : 'opacity-100'"
       :aria-busy="isRefetching"
     >
       <div class="grid grid-cols-2 gap-2.5 min-[360px]:gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -457,9 +460,12 @@
         <div
           v-for="idx in 4"
           :key="`more-sk-${idx}`"
+          :style="{ '--sales-skeleton-idx': idx - 1 }"
           class="flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
         >
-          <div class="sales-skeleton-shimmer aspect-square border-b border-(--border-subtle)" />
+          <div
+            class="sales-skeleton-shimmer sales-skeleton-frame aspect-square border-b border-(--border-subtle)"
+          />
           <div class="flex-1 space-y-2 px-2.5 pt-2.5 pb-2 sm:px-3">
             <div class="sales-skeleton-shimmer h-2.5 w-16 rounded-full" />
             <div class="sales-skeleton-shimmer h-4 w-full rounded" />

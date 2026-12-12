@@ -12,6 +12,14 @@ import { API } from '@/utils/constants';
 import { useAuth } from '@/composables/useAuth';
 import { useToast } from '@/composables/useToast';
 import { triggerBlobDownload } from '@/utils/download';
+import {
+    completeDownloadTask,
+    dismissDownloadTask,
+    failDownloadTask,
+    readResponseBlobWithProgress,
+    startDownloadTask,
+    updateDownloadTask,
+} from '@/composables/useDownloadProgress';
 import { useI18n } from '@/composables/useI18n';
 import { handleApiError } from '@/utils/api-helpers';
 
@@ -238,21 +246,52 @@ export function useGoodsOverview() {
     const exportCSV = async (): Promise<void> => {
         if (isExportingCSV.value) return;
         isExportingCSV.value = true;
+        const fallbackName = 'goods-overview.csv';
+        const taskId = startDownloadTask({
+            kind: 'excel',
+            title: t('downloadTask.excelGoodsTitle', '正在导出货品总览'),
+            subtitle: t('downloadTask.excelQuerying', '正在拉取筛选范围内的明细数据'),
+            progress: 18,
+            indeterminate: true,
+            stage: 'preparing',
+        });
+
         try {
             const queryStr = buildOverviewQuery();
             const url = queryStr
                 ? `${API.MANAGE_GOODS_OVERVIEW_EXPORT}?${queryStr}`
                 : API.MANAGE_GOODS_OVERVIEW_EXPORT;
             const res = await authFetch(url);
-            const blob = await res.blob();
+            updateDownloadTask(taskId, {
+                progress: 58,
+                indeterminate: false,
+                stage: 'packaging',
+                subtitle: t('downloadTask.excelSaving', '正在写入并触发浏览器保存'),
+            });
+            const blob = await readResponseBlobWithProgress(res, (pct) => {
+                updateDownloadTask(taskId, {
+                    progress: Math.max(58, Math.min(96, 58 + Math.round(pct * 0.38))),
+                    indeterminate: false,
+                    stage: 'packaging',
+                });
+            });
             if (blob.size === 0) {
+                dismissDownloadTask(taskId);
                 addToast({ message: t('goodsOverview.toast.exportEmpty', '没有可导出的数据'), type: 'warning' });
                 return;
             }
-            triggerBlobDownload(blob, res.headers.get('Content-Disposition'), 'goods-overview.csv');
+            const usedName = triggerBlobDownload(blob, res.headers.get('Content-Disposition'), fallbackName);
+            completeDownloadTask(taskId, {
+                title: t('downloadTask.excelDoneTitle', '报表已生成并开始下载'),
+                subtitle: usedName || fallbackName,
+            });
             addToast({ message: t('goodsOverview.toast.exportSuccess', '导出成功'), type: 'success' });
         } catch (e: unknown) {
             console.error('exportCSV failed:', e);
+            failDownloadTask(taskId, {
+                title: t('goodsOverview.toast.exportFailed', '导出失败'),
+                subtitle: fallbackName,
+            });
             addToast({ message: t('goodsOverview.toast.exportFailed', '导出失败'), type: 'error' });
         } finally {
             isExportingCSV.value = false;

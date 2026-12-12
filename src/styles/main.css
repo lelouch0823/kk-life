@@ -171,19 +171,26 @@
   }
 }
 
-/* NProgress 进度条样式覆盖 */
+/* NProgress 进度条样式覆盖：全端流光渐变（销售端自动切为香槟金，管理端为主色柔光） */
 #nprogress .bar {
-  background: var(--color-primary) !important;
-  height: 2px !important;
+  background: linear-gradient(
+    90deg,
+    var(--sales-gold-deep, var(--color-primary)) 0%,
+    var(--sales-gold, var(--color-primary-hover, var(--color-primary))) 70%,
+    var(--sales-gold-deep, var(--color-primary)) 100%
+  ) !important;
+  height: 2.5px !important;
 }
 
 #nprogress .peg {
-  box-shadow: 0 0 10px var(--color-primary), 0 0 5px var(--color-primary) !important;
+  box-shadow:
+    0 0 12px var(--sales-gold, var(--color-primary)),
+    0 0 5px var(--sales-gold, var(--color-primary)) !important;
 }
 
 #nprogress .spinner-icon {
-  border-top-color: var(--color-primary) !important;
-  border-left-color: var(--color-primary) !important;
+  border-top-color: var(--sales-gold, var(--color-primary)) !important;
+  border-left-color: var(--sales-gold, var(--color-primary)) !important;
 }
 
 /* 动画工具类 */

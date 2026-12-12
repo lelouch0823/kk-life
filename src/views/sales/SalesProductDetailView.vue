@@ -75,14 +75,15 @@
         </div>
       </div>
 
-      <!-- 后台同步变体实时库存进度条 -->
+      <!-- 后台同步变体实时库存双峰流光线 -->
       <div
         v-if="hydratingVariants"
         class="sales-refetch-track absolute right-0 bottom-0 left-0 h-[2px] overflow-hidden"
         role="progressbar"
         :aria-label="t('sales.detail.loadingVariants', '加载商品规格中')"
       >
-        <div class="sales-refetch-indicator h-full w-2/5 rounded-full" />
+        <div class="sales-refetch-indicator absolute inset-y-0 left-0 w-2/5 rounded-full" />
+        <div class="sales-refetch-indicator-echo absolute inset-y-0 left-0 w-1/4 rounded-full" />
       </div>
     </header>
 
@@ -99,7 +100,7 @@
         class="-mx-3 min-[360px]:-mx-4 sm:mx-0 lg:col-span-6 xl:col-span-5"
       >
         <div
-          class="sales-skeleton-shimmer aspect-square w-full border-b border-(--border-subtle) sm:rounded-xl sm:border sm:border-(--border-color)"
+          class="sales-skeleton-shimmer sales-skeleton-frame aspect-square w-full border-b border-(--border-subtle) sm:rounded-xl sm:border sm:border-(--border-color)"
         />
       </div>
 

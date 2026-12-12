@@ -406,6 +406,13 @@ import CustomerImportModal from '@/components/customer/CustomerImportModal.vue';
 import { ErrorCode, isAuthError } from '@/utils/error-codes';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { triggerBlobDownload } from '@/utils/download';
+import {
+  completeDownloadTask,
+  failDownloadTask,
+  readResponseBlobWithProgress,
+  startDownloadTask,
+  updateDownloadTask,
+} from '@/composables/useDownloadProgress';
 import { useRecentViews } from '@/composables/useRecentViews';
 import { formatCustomerSegmentLabel } from '@/utils/display-labels';
 
@@ -689,6 +696,16 @@ const handleBatchExport = async () => {
   if (batchExporting.value || selectedIds.value.length === 0) return;
 
   batchExporting.value = true;
+  const fallbackName = `customers_${toDateShort()}.csv`;
+  const taskId = startDownloadTask({
+    kind: 'excel',
+    title: t('downloadTask.excelCustomersTitle', '正在导出客户数据'),
+    subtitle: t('downloadTask.excelQuerying', '正在拉取筛选范围内的明细数据'),
+    progress: 18,
+    indeterminate: true,
+    stage: 'preparing',
+  });
+
   try {
     const res = await authFetch(API.MANAGE_CUSTOMER_BATCH_EXPORT, {
       method: 'POST',
@@ -696,12 +713,32 @@ const handleBatchExport = async () => {
       body: JSON.stringify({ ids: selectedIds.value }),
     });
 
-    const blob = await res.blob();
-    triggerBlobDownload(blob, res.headers.get('Content-Disposition'), `customers_${toDateShort()}.csv`);
+    updateDownloadTask(taskId, {
+      progress: 58,
+      indeterminate: false,
+      stage: 'packaging',
+      subtitle: t('downloadTask.excelSaving', '正在写入并触发浏览器保存'),
+    });
+    const blob = await readResponseBlobWithProgress(res, (pct) => {
+      updateDownloadTask(taskId, {
+        progress: Math.max(58, Math.min(96, 58 + Math.round(pct * 0.38))),
+        indeterminate: false,
+        stage: 'packaging',
+      });
+    });
+    const usedName = triggerBlobDownload(blob, res.headers.get('Content-Disposition'), fallbackName);
 
+    completeDownloadTask(taskId, {
+      title: t('downloadTask.excelDoneTitle', '报表已生成并开始下载'),
+      subtitle: usedName || fallbackName,
+    });
     addToast({ message: t('customer.manage.batchExportSuccess'), type: 'success' });
   } catch (e) {
     console.error('Batch export error:', e);
+    failDownloadTask(taskId, {
+      title: t('customer.manage.batchExportFailed', '导出失败'),
+      subtitle: fallbackName,
+    });
     addToast({ message: t('customer.manage.batchExportFailed'), type: 'error' });
   } finally {
     batchExporting.value = false;
@@ -715,22 +752,51 @@ const handleExport = async (format) => {
   showExportDropdown.value = false;
   if (exporting.value) return;
   exporting.value = true;
+  const fallbackName = `customers_${toDateShort()}.${format}`;
+  const taskId = startDownloadTask({
+    kind: 'excel',
+    title: t('downloadTask.excelCustomersTitle', '正在导出客户数据'),
+    subtitle: t('downloadTask.excelQuerying', '正在拉取筛选范围内的明细数据'),
+    progress: 18,
+    indeterminate: true,
+    stage: 'preparing',
+  });
 
   try {
     const query = new URLSearchParams({ format });
     if (searchQuery.value) query.set('search', searchQuery.value);
 
     const res = await authFetch(`${API.MANAGE_CUSTOMER_EXPORT}?${query}`);
-    const blob = await res.blob();
-    triggerBlobDownload(
+    updateDownloadTask(taskId, {
+      progress: 58,
+      indeterminate: false,
+      stage: 'packaging',
+      subtitle: t('downloadTask.excelSaving', '正在写入并触发浏览器保存'),
+    });
+    const blob = await readResponseBlobWithProgress(res, (pct) => {
+      updateDownloadTask(taskId, {
+        progress: Math.max(58, Math.min(96, 58 + Math.round(pct * 0.38))),
+        indeterminate: false,
+        stage: 'packaging',
+      });
+    });
+    const usedName = triggerBlobDownload(
       blob,
       res.headers.get('Content-Disposition'),
-      `customers_${toDateShort()}.${format}`
+      fallbackName
     );
 
+    completeDownloadTask(taskId, {
+      title: t('downloadTask.excelDoneTitle', '报表已生成并开始下载'),
+      subtitle: usedName || fallbackName,
+    });
     addToast({ message: t('customer.manage.batchExportSuccess'), type: 'success' });
   } catch (e) {
     console.error('Export error:', e);
+    failDownloadTask(taskId, {
+      title: t('customer.manage.batchExportFailed', '导出失败'),
+      subtitle: fallbackName,
+    });
     addToast({ message: t('customer.manage.batchExportFailed'), type: 'error' });
   } finally {
     exporting.value = false;

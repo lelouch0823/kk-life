@@ -69,6 +69,8 @@ export default {
   fileOps: misc.fileOps,
   uploadQueue: misc.uploadQueue,
   batchDownload: misc.batchDownload,
+  downloadTask: misc.downloadTask,
+  loadingStage: misc.loadingStage,
   notification: misc.notification,
   search: misc.search,
   router: misc.router,

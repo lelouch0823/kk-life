@@ -140,6 +140,44 @@ export default {
     failed: '打包下载失败',
   },
 
+  // 全局下载与导出任务进度浮卡
+  downloadTask: {
+    preparing: '准备中',
+    fetching: '拉取中',
+    generating: '生成中',
+    packaging: '打包中',
+    done: '已完成',
+    error: '失败',
+    stepFetch: '拉取素材',
+    stepPackage: '封装打包',
+    stepSave: '触发保存',
+    stepQuery: '汇总数据',
+    stepBuild: '生成文件',
+    zipTitle: '正在打包图鉴素材',
+    zipPreparing: '正在初始化素材下载队列',
+    zipPackaging: '正在压缩封装 ZIP 归档',
+    zipDoneTitle: '素材包已开始保存',
+    excelOrdersTitle: '正在导出订单报表',
+    excelCustomersTitle: '正在导出客户数据',
+    excelGoodsTitle: '正在导出货品总览',
+    excelDoneTitle: '报表已生成并开始下载',
+    excelQuerying: '正在拉取筛选范围内的明细数据',
+    excelSaving: '正在写入并触发浏览器保存',
+    failedTitle: '导出或下载未完成',
+    dismiss: '关闭下载提示',
+  },
+
+  // 加载过渡舞台与切页提示
+  loadingStage: {
+    editorialBoot: '正在展开当季选品图鉴',
+    studioBoot: '正在同步工作台数据',
+    routeSales: '正在切换图鉴页面',
+    routeAdmin: '正在载入页面',
+    refetchingCatalog: '正在同步最新图鉴',
+    refetchingDetail: '正在同步实时库存与规格',
+    visualScanning: '正在解析廓形与材质特征…',
+  },
+
   // 通知
   notification: {
     markAsRead: '标记为已读',

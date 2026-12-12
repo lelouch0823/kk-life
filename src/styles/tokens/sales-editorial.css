@@ -85,6 +85,10 @@ html:has(.sales-editorial-theme) {
   --color-overlay-dim: rgba(20, 20, 19, 0.28);
   --shimmer-from: rgba(20, 20, 19, 0.04);
   --shimmer-to: rgba(20, 20, 19, 0.09);
+  --sales-shimmer-mid: rgba(184, 147, 90, 0.13);
+  --sales-shimmer-hi: rgba(255, 255, 255, 0.72);
+  --sales-accent-glow: rgba(184, 147, 90, 0.24);
+  --sales-crop-mark: rgba(184, 147, 90, 0.26);
 
   /* Editorial Luxury Motion Scale & Curves (IACVT-safe fallback) */
   --sales-dur-instant: 120ms;
@@ -158,6 +162,10 @@ html.dark:has(.sales-editorial-theme) {
 
   --color-warning: #e5b869;
   --color-warning-bg: #2e2415;
+  --sales-shimmer-mid: rgba(212, 176, 120, 0.14);
+  --sales-shimmer-hi: rgba(255, 250, 240, 0.08);
+  --sales-accent-glow: rgba(212, 176, 120, 0.28);
+  --sales-crop-mark: rgba(212, 176, 120, 0.24);
   --color-warning-text: #e8be74;
   --border-warning: #523f21;
 
@@ -551,10 +559,67 @@ html[data-sales-transition='tab']::view-transition-new(root) {
 
 @keyframes sales-shimmer-sweep {
   from {
-    transform: translateX(-100%);
+    transform: translateX(-110%);
   }
   to {
-    transform: translateX(100%);
+    transform: translateX(120%);
+  }
+}
+
+@keyframes sales-atelier-crop-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.52;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes sales-atelier-page-flip {
+  0% {
+    transform: perspective(260px) rotateY(0deg) translateZ(0);
+    opacity: 0.96;
+  }
+  38% {
+    transform: perspective(260px) rotateY(-145deg) translateZ(2px);
+    opacity: 0.38;
+  }
+  55% {
+    transform: perspective(260px) rotateY(-145deg) translateZ(2px);
+    opacity: 0.24;
+  }
+  100% {
+    transform: perspective(260px) rotateY(0deg) translateZ(0);
+    opacity: 0.96;
+  }
+}
+
+@keyframes sales-optical-sweep {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(310%);
+    opacity: 0.4;
+  }
+}
+
+@keyframes sales-reticle-lock {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.58;
+  }
+  50% {
+    transform: scale(0.93);
+    opacity: 1;
   }
 }
 
@@ -660,26 +725,179 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     }
   }
 
-  /* Compositor-only warm stone skeleton shimmer */
+  /* Compositor-only 112deg warm champagne diagonal shimmer + staggered wave */
   .sales-skeleton-shimmer {
     position: relative;
     overflow: hidden;
     background-color: var(--bg-muted);
   }
 
+  /* 样片主图骨架四角极细画册裁切角标（纯 CSS 多重背景，零额外 DOM） */
+  .sales-skeleton-frame {
+    background-image:
+      linear-gradient(var(--sales-crop-mark), var(--sales-crop-mark)),
+      linear-gradient(var(--sales-crop-mark), var(--sales-crop-mark)),
+      linear-gradient(var(--sales-crop-mark), var(--sales-crop-mark)),
+      linear-gradient(var(--sales-crop-mark), var(--sales-crop-mark)),
+      linear-gradient(var(--sales-crop-mark), var(--sales-crop-mark)),
+      linear-gradient(var(--sales-crop-mark), var(--sales-crop-mark)),
+      linear-gradient(var(--sales-crop-mark), var(--sales-crop-mark)),
+      linear-gradient(var(--sales-crop-mark), var(--sales-crop-mark));
+    background-repeat: no-repeat;
+    background-size:
+      12px 1px,
+      1px 12px,
+      12px 1px,
+      1px 12px,
+      12px 1px,
+      1px 12px,
+      12px 1px,
+      1px 12px;
+    background-position:
+      12px 12px,
+      12px 12px,
+      calc(100% - 12px) 12px,
+      calc(100% - 12px) 12px,
+      12px calc(100% - 12px),
+      12px calc(100% - 12px),
+      calc(100% - 12px) calc(100% - 12px),
+      calc(100% - 12px) calc(100% - 12px);
+  }
+
   @media (prefers-reduced-motion: no-preference) {
     .sales-skeleton-shimmer::after {
       content: '';
       position: absolute;
-      inset: 0;
+      inset: -20%;
       background: linear-gradient(
-        90deg,
-        transparent 0%,
-        var(--shimmer-to) 48%,
-        transparent 100%
+        112deg,
+        transparent 28%,
+        var(--sales-shimmer-mid) 46%,
+        var(--sales-shimmer-hi) 52%,
+        var(--sales-shimmer-mid) 58%,
+        transparent 76%
       );
-      transform: translateX(-100%);
-      animation: sales-shimmer-sweep 1.5s var(--sales-ease-editorial) infinite;
+      transform: translateX(-110%);
+      animation: sales-shimmer-sweep 1.75s var(--sales-ease-editorial) infinite;
+      animation-delay: calc(var(--sales-skeleton-idx, 0) * 75ms);
+    }
+  }
+
+  /* 销售端首屏：画册扉页翻叠 + 四角香槟金裁切角标 */
+  .sales-atelier-frame {
+    position: relative;
+    width: 72px;
+    height: 86px;
+  }
+
+  .sales-atelier-corner {
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    border-color: var(--sales-gold);
+    opacity: 0.85;
+  }
+
+  .sales-atelier-corner.is-tl {
+    top: 0;
+    left: 0;
+    border-top: 1.5px solid;
+    border-left: 1.5px solid;
+  }
+
+  .sales-atelier-corner.is-tr {
+    top: 0;
+    right: 0;
+    border-top: 1.5px solid;
+    border-right: 1.5px solid;
+  }
+
+  .sales-atelier-corner.is-bl {
+    bottom: 0;
+    left: 0;
+    border-bottom: 1.5px solid;
+    border-left: 1.5px solid;
+  }
+
+  .sales-atelier-corner.is-br {
+    right: 0;
+    bottom: 0;
+    border-right: 1.5px solid;
+    border-bottom: 1.5px solid;
+  }
+
+  .sales-atelier-sheet {
+    position: absolute;
+    inset: 12px 14px;
+    border-radius: 3px;
+    border: 1px solid var(--border-hover);
+    background-color: var(--bg-card);
+    box-shadow: 0 6px 18px rgba(20, 20, 19, 0.07);
+    transform-origin: left center;
+  }
+
+  .sales-atelier-sheet.is-back {
+    opacity: 0.55;
+    transform: translate(4px, 4px);
+  }
+
+  .sales-atelier-gold-bar {
+    position: absolute;
+    top: 10px;
+    left: 8px;
+    width: 18px;
+    height: 2px;
+    border-radius: 9999px;
+    background-color: var(--sales-gold);
+  }
+
+  .sales-atelier-line {
+    position: absolute;
+    left: 8px;
+    height: 1.5px;
+    border-radius: 9999px;
+    background-color: var(--border-hover);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .sales-atelier-corner {
+      animation: sales-atelier-crop-breathe 2.4s var(--sales-ease-editorial) infinite;
+    }
+
+    .sales-atelier-sheet.is-flipping {
+      animation: sales-atelier-page-flip 2.2s var(--sales-ease-editorial) infinite;
+    }
+  }
+
+  /* 以图搜图：香槟金光学扫描光幕 + 取景角标 */
+  .sales-visual-scan-beam {
+    position: absolute;
+    right: 0;
+    left: 0;
+    height: 44%;
+    background: linear-gradient(
+      180deg,
+      transparent 0%,
+      var(--sales-accent-glow) 80%,
+      var(--sales-gold) 98%,
+      transparent 100%
+    );
+    opacity: 0.72;
+  }
+
+  .sales-visual-reticle {
+    position: absolute;
+    inset: 4px;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .sales-visual-scan-beam {
+      animation: sales-optical-sweep 1.75s var(--sales-ease-editorial) infinite;
+    }
+
+    .sales-visual-reticle {
+      animation: sales-reticle-lock 1.75s var(--sales-ease-editorial) infinite;
     }
   }
 
@@ -1024,12 +1242,29 @@ html[data-sales-transition='tab']::view-transition-new(root) {
   }
 
   .sales-refetch-indicator {
-    background-color: var(--sales-gold-deep);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--sales-gold-deep) 52%,
+      var(--sales-gold) 78%,
+      transparent 100%
+    );
   }
 
   @media (prefers-reduced-motion: no-preference) {
     .sales-refetch-indicator {
-      animation: sales-refetch-slide 1.1s var(--sales-ease-editorial) infinite;
+      animation: kk-header-beam-primary 1.45s var(--sales-ease-editorial) infinite;
+    }
+
+    .sales-refetch-indicator-echo {
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--sales-gold) 50%,
+        transparent 100%
+      );
+      opacity: 0.65;
+      animation: kk-header-beam-secondary 1.45s var(--sales-ease-editorial) infinite;
     }
   }
 }

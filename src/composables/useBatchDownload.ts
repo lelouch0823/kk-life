@@ -2,12 +2,18 @@
  * 批量下载 Composable
  * @module composables/useBatchDownload
  *
- * 客户端打包下载多个文件为 ZIP
+ * 客户端打包下载多个文件为 ZIP，同时联动全局精装下载进度浮卡。
  */
 import { ref, type Ref } from 'vue';
 import type { JSZipMetadata } from 'jszip';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
+import {
+  completeDownloadTask,
+  failDownloadTask,
+  startDownloadTask,
+  updateDownloadTask,
+} from '@/composables/useDownloadProgress';
 import { request } from '@/utils/http-core';
 
 interface DownloadFile {
@@ -32,6 +38,14 @@ export function useBatchDownload() {
 
     downloading.value = true;
     downloadProgress.value = 0;
+
+    const taskId = startDownloadTask({
+      kind: 'zip',
+      title: t('downloadTask.zipTitle', '正在打包图鉴素材'),
+      subtitle: `0 / ${files.length} · ${t('downloadTask.zipPreparing', '正在初始化素材下载队列')}`,
+      progress: 3,
+      stage: 'preparing',
+    });
 
     try {
       // P-L2：按需动态加载 jszip（97KB），访客打开分享页不再强制下载
@@ -66,7 +80,13 @@ export function useBatchDownload() {
           successfulDownloads++;
 
           completed++;
-          downloadProgress.value = Math.floor((completed / files.length) * 50);
+          const nextPct = Math.floor((completed / files.length) * 50);
+          downloadProgress.value = nextPct;
+          updateDownloadTask(taskId, {
+            progress: Math.max(5, nextPct),
+            stage: 'fetching',
+            subtitle: `${completed} / ${files.length} · ${entryName}`,
+          });
         } catch (_e) {
           console.error('Download failed for', file.name, _e);
           failedFiles.push(file.name || 'file');
@@ -88,11 +108,23 @@ export function useBatchDownload() {
         });
       }
 
+      updateDownloadTask(taskId, {
+        title: t('downloadTask.zipPackaging', '正在压缩封装 ZIP 归档'),
+        subtitle: `${successfulDownloads} / ${files.length} · ${zipName}.zip`,
+        progress: 52,
+        stage: 'packaging',
+      });
+
       // 生成 ZIP
       const content = await zip.generateAsync(
         { type: 'blob' },
         (metadata: JSZipMetadata) => {
-          downloadProgress.value = 50 + Math.floor(metadata.percent / 2);
+          const nextPct = 50 + Math.floor(metadata.percent / 2);
+          downloadProgress.value = nextPct;
+          updateDownloadTask(taskId, {
+            progress: Math.min(99, nextPct),
+            stage: 'packaging',
+          });
         }
       );
 
@@ -106,8 +138,16 @@ export function useBatchDownload() {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
+      completeDownloadTask(taskId, {
+        title: t('downloadTask.zipDoneTitle', '素材包已开始保存'),
+        subtitle: `${zipName}.zip · ${successfulDownloads} 份文件`,
+      });
       addToast({ message: t('batchDownload.started'), type: 'success' });
     } catch (_e) {
+      failDownloadTask(taskId, {
+        title: t('batchDownload.failed', '打包下载失败'),
+        subtitle: `${zipName}.zip`,
+      });
       addToast({ message: t('batchDownload.failed'), type: 'error' });
     } finally {
       downloading.value = false;

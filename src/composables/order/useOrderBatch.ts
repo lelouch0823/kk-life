@@ -2,6 +2,13 @@ import { ref } from 'vue';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { triggerBlobDownload } from '@/utils/download';
+import {
+    completeDownloadTask,
+    failDownloadTask,
+    readResponseBlobWithProgress,
+    startDownloadTask,
+    updateDownloadTask,
+} from '@/composables/useDownloadProgress';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 import { escapeHtml } from '@/utils/html';
@@ -149,6 +156,16 @@ export function useOrderBatch(
         if (batchExporting.value || selectedIds.value.length === 0) return;
 
         batchExporting.value = true;
+        const fallbackName = `orders_${toDateShort()}.csv`;
+        const taskId = startDownloadTask({
+            kind: 'excel',
+            title: t('downloadTask.excelOrdersTitle', '正在导出订单报表'),
+            subtitle: t('downloadTask.excelQuerying', '正在拉取筛选范围内的明细数据'),
+            progress: 18,
+            indeterminate: true,
+            stage: 'preparing',
+        });
+
         try {
             const params = new URLSearchParams();
             selectedIds.value.forEach(id => params.append('ids', id));
@@ -156,16 +173,37 @@ export function useOrderBatch(
             const url = `${API.MANAGE_ORDER_EXPORT}?${params.toString()}`;
             const response = await authFetch(url);
 
-            const blob = await response.blob();
-            triggerBlobDownload(
+            updateDownloadTask(taskId, {
+                progress: 55,
+                indeterminate: false,
+                stage: 'packaging',
+                subtitle: t('downloadTask.excelSaving', '正在写入并触发浏览器保存'),
+            });
+
+            const blob = await readResponseBlobWithProgress(response, (pct) => {
+                updateDownloadTask(taskId, {
+                    progress: Math.max(55, Math.min(96, 55 + Math.round(pct * 0.41))),
+                    indeterminate: false,
+                    stage: 'packaging',
+                });
+            });
+            const usedName = triggerBlobDownload(
                 blob,
                 response.headers.get('Content-Disposition'),
-                `orders_${toDateShort()}.csv`
+                fallbackName
             );
 
+            completeDownloadTask(taskId, {
+                title: t('downloadTask.excelDoneTitle', '报表已生成并开始下载'),
+                subtitle: usedName || fallbackName,
+            });
             addToast({ message: t('order.manage.exportSuccess'), type: 'success' });
         } catch (e: unknown) {
             console.error('Batch export error:', e);
+            failDownloadTask(taskId, {
+                title: t('order.manage.exportFailed', '导出失败'),
+                subtitle: fallbackName,
+            });
             addToast({ message: t('order.manage.exportFailed'), type: 'error' });
         } finally {
             batchExporting.value = false;

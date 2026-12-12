@@ -119,11 +119,15 @@
           class="flex items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-muted)/55 px-3.5 py-2 text-[11px]"
         >
           <span class="inline-flex items-center gap-1.5 font-medium text-(--text-secondary)">
-            <AppIcon
+            <span
               v-if="suggestLoading"
-              name="spinner"
-              class="size-3 animate-spin text-(--sales-gold-deep)"
-            />
+              class="kk-rhythm-bars scale-90"
+              aria-hidden="true"
+            >
+              <span />
+              <span />
+              <span />
+            </span>
             <AppIcon
               v-else
               name="sparkles"
@@ -622,6 +626,33 @@
             <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
               <AppIcon name="camera" class="size-5 opacity-60" />
             </div>
+            <!-- 以图搜图识别中：香槟金光学扫描光幕 + 取景角标 -->
+            <div
+              v-if="visualLoading"
+              data-testid="visual-optical-scanner"
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-0"
+            >
+              <div class="sales-visual-scan-beam" />
+              <div class="sales-visual-reticle">
+                <span
+                  class="absolute top-0 left-0 size-2.5 border-t-2 border-l-2"
+                  style="border-color: var(--sales-gold)"
+                />
+                <span
+                  class="absolute top-0 right-0 size-2.5 border-t-2 border-r-2"
+                  style="border-color: var(--sales-gold)"
+                />
+                <span
+                  class="absolute bottom-0 left-0 size-2.5 border-b-2 border-l-2"
+                  style="border-color: var(--sales-gold)"
+                />
+                <span
+                  class="absolute right-0 bottom-0 size-2.5 border-r-2 border-b-2"
+                  style="border-color: var(--sales-gold)"
+                />
+              </div>
+            </div>
           </div>
 
           <div class="min-w-0">
@@ -630,7 +661,16 @@
                 {{ t('sales.visualSearch.activeBannerTitle', '以图搜图结果') }}
               </span>
               <span
-                v-if="visualMeta?.cacheHit"
+                v-if="visualLoading"
+                class="kk-rhythm-bars scale-90"
+                aria-hidden="true"
+              >
+                <span />
+                <span />
+                <span />
+              </span>
+              <span
+                v-else-if="visualMeta?.cacheHit"
                 data-testid="visual-cache-hit-badge"
                 class="rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium"
                 style="
@@ -645,7 +685,7 @@
             <p class="mt-0.5 truncate text-[11px] text-(--text-secondary)">
               {{
                 visualLoading
-                  ? t('sales.visualSearch.recognizing', '识别中...')
+                  ? t('loadingStage.visualScanning', '正在解析廓形与材质特征…')
                   : t('sales.visualSearch.activeBannerSub', { count: displayedTotal })
               }}
             </p>
@@ -955,9 +995,12 @@
           <div
             v-for="idx in 6"
             :key="`grid-sk-${idx}`"
+            :style="{ '--sales-skeleton-idx': idx - 1 }"
             class="flex flex-col overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
           >
-            <div class="sales-skeleton-shimmer aspect-square border-b border-(--border-subtle)" />
+            <div
+              class="sales-skeleton-shimmer sales-skeleton-frame aspect-square border-b border-(--border-subtle)"
+            />
             <div class="flex-1 space-y-2 px-2.5 pt-2.5 pb-2 sm:px-3">
               <div class="sales-skeleton-shimmer h-2.5 w-16 rounded-full" />
               <div class="sales-skeleton-shimmer h-4 w-full rounded" />
@@ -973,10 +1016,13 @@
           <div
             v-for="idx in 6"
             :key="`row-sk-${idx}`"
+            :style="{ '--sales-skeleton-idx': idx - 1 }"
             class="flex flex-col gap-2.5 rounded-lg border border-(--border-color) bg-(--bg-card) p-3"
           >
             <div class="flex gap-3">
-              <div class="sales-skeleton-shimmer aspect-square w-20 shrink-0 rounded-md min-[360px]:w-24" />
+              <div
+                class="sales-skeleton-shimmer sales-skeleton-frame aspect-square w-20 shrink-0 rounded-md min-[360px]:w-24"
+              />
               <div class="flex-1 space-y-2 py-0.5">
                 <div class="sales-skeleton-shimmer h-2.5 w-24 rounded" />
                 <div class="sales-skeleton-shimmer h-4 w-4/5 rounded" />
@@ -1034,7 +1080,7 @@
       <section
         v-else
         class="space-y-3 transition-opacity duration-200"
-        :class="isRefetching ? 'opacity-60' : 'opacity-100'"
+        :class="isRefetching ? 'opacity-75' : 'opacity-100'"
         :aria-busy="isRefetching"
       >
         <div

@@ -140,6 +140,44 @@ export default {
     failed: 'Batch download failed',
   },
 
+  // Global Download & Export Progress Panel
+  downloadTask: {
+    preparing: 'Preparing',
+    fetching: 'Fetching',
+    generating: 'Generating',
+    packaging: 'Packaging',
+    done: 'Done',
+    error: 'Failed',
+    stepFetch: 'Fetch files',
+    stepPackage: 'Package archive',
+    stepSave: 'Save file',
+    stepQuery: 'Query data',
+    stepBuild: 'Build file',
+    zipTitle: 'Packaging media archive',
+    zipPreparing: 'Initializing download queue',
+    zipPackaging: 'Compressing ZIP archive',
+    zipDoneTitle: 'Archive download started',
+    excelOrdersTitle: 'Exporting orders report',
+    excelCustomersTitle: 'Exporting customer list',
+    excelGoodsTitle: 'Exporting goods overview',
+    excelDoneTitle: 'Export ready and downloading',
+    excelQuerying: 'Fetching filtered records',
+    excelSaving: 'Writing file and saving',
+    failedTitle: 'Download or export failed',
+    dismiss: 'Dismiss download status',
+  },
+
+  // Loading Stage & Route Transition Pill
+  loadingStage: {
+    editorialBoot: 'Curating seasonal lookbook',
+    studioBoot: 'Syncing workspace data',
+    routeSales: 'Opening catalog view',
+    routeAdmin: 'Loading view',
+    refetchingCatalog: 'Updating catalog',
+    refetchingDetail: 'Syncing live stock & variants',
+    visualScanning: 'Analyzing silhouette & texture…',
+  },
+
   // Notifications
   notification: {
     markAsRead: 'Mark as read',

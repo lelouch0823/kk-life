@@ -25,32 +25,87 @@
         <slot name="below" />
       </div>
 
-      <!-- 后台刷新/筛选重载细进度条：保留已有内容同时给予明确加载反馈 -->
+      <!-- 后台刷新/筛选重载双峰香槟金流光线：保留已有内容同时给予活体加载反馈 -->
       <div
         v-if="loading"
         class="sales-refetch-track absolute right-0 bottom-0 left-0 h-[2px] overflow-hidden"
         role="progressbar"
         aria-valuemin="0"
         aria-valuemax="100"
-        :aria-label="t('sales.common.loading', '加载中')"
+        :aria-label="resolvedLoadingLabel"
       >
-        <div class="sales-refetch-indicator h-full w-2/5 rounded-full" />
+        <div class="sales-refetch-indicator absolute inset-y-0 left-0 w-2/5 rounded-full" />
+        <div class="sales-refetch-indicator-echo absolute inset-y-0 left-0 w-1/4 rounded-full" />
       </div>
+
+      <!-- 超过 260ms 慢响应时柔和浮现的毛玻璃律动微胶囊，快请求零闪烁 -->
+      <Transition name="fade">
+        <div
+          v-if="showSlowPill"
+          role="status"
+          aria-live="polite"
+          data-testid="sales-header-loading-pill"
+          class="pointer-events-none absolute top-full left-1/2 z-30 mt-2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-(--border-hover) px-3 py-1 text-[11px] font-medium text-(--text-main) shadow-md backdrop-blur-md"
+          style="background-color: var(--sales-frosted-pill)"
+        >
+          <span class="kk-rhythm-bars" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+          <span class="whitespace-nowrap">{{ resolvedLoadingLabel }}</span>
+        </div>
+      </Transition>
     </header>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+
+const SLOW_PILL_DELAY_MS = 260;
 
 const props = defineProps({
   stuck: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
+  loadingLabel: { type: String, default: '' },
   bordered: { type: Boolean, default: false },
   align: { type: String, default: 'left' }, // 'left' | 'center'
 });
 
 const { t } = useI18n();
 const centerAlignClass = computed(() => (props.align === 'center' ? 'text-center' : 'text-left'));
+const resolvedLoadingLabel = computed(
+  () => props.loadingLabel || t('loadingStage.refetchingCatalog', '正在同步最新图鉴')
+);
+
+const showSlowPill = ref(false);
+let slowPillTimer = null;
+
+const clearSlowPillTimer = () => {
+  if (slowPillTimer) {
+    clearTimeout(slowPillTimer);
+    slowPillTimer = null;
+  }
+};
+
+watch(
+  () => props.loading,
+  (isLoading) => {
+    clearSlowPillTimer();
+    if (!isLoading) {
+      showSlowPill.value = false;
+      return;
+    }
+    slowPillTimer = setTimeout(() => {
+      showSlowPill.value = true;
+    }, SLOW_PILL_DELAY_MS);
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(() => {
+  clearSlowPillTimer();
+});
 </script>
