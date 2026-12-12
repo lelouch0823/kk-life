@@ -283,10 +283,11 @@
         </div>
       </section>
 
-      <!-- 2.5 Upstream System & Supplier Lookup Codes Card（默认 1 组 + 更多折叠 + 逐个单独复制） -->
+      <!-- 2.5 Upstream System & Supplier Lookup Codes Card（默认 1 组 + 更多折叠 + 逐个单独复制；未录入库存系统款号时回退展示原厂款号） -->
       <SalesUpstreamCodesCard
         :codes="activeUpstreamCodes"
         :matched-code="matchedCodeFromRoute"
+        :fallback-supplier-code="fallbackSupplierCode"
       />
 
       <!-- 3. Multi-Dimension Variant Selector Card（仅明确为多规格商品时在水合期展示规格骨架，单规格商品绝不闪现后塌陷） -->
@@ -923,6 +924,10 @@ const activeUpstreamCodes = computed(() => {
   }
   return [];
 });
+
+const fallbackSupplierCode = computed(() =>
+  String(product.value?.spu || activeSku.value || '').trim()
+);
 
 const activeRetailPrice = computed(() => {
   const candidates = [

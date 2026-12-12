@@ -24,7 +24,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { normalizeLookupToken } from '../../shared/utils/upstream-code-normalizer.js';
 
 const DEFAULT_PLAN_PATH =
   '/Users/bjw/.gemini/antigravity/brain/f0665991-9e47-4928-b39f-ad90d065abf6/scratch/catalog_governance_final.json';
@@ -323,8 +322,6 @@ function buildGovernanceStatementGroups({ plan, isLocal, skipBucketB, nowMs }) {
     const price = Number(item.price) || 0;
     const moq = Number.isInteger(item.moq) && item.moq > 0 ? item.moq : 1;
     const multiples = Number.isInteger(item.multiples) && item.multiples > 0 ? item.multiples : 1;
-    const spuNorm = normalizeLookupToken(spu);
-    const vucId = `vuc_${deterministicUuid(`vuc:${spu}:${spu}`)}`;
 
     const stmts = [
       `INSERT INTO products (id, name, spu, product_code, slug, category, brand, series, description, images, specifications, options, created_at, updated_at, currency) VALUES (${sqlVal(productId)}, ${sqlVal(item.name)}, ${sqlVal(spu)}, ${sqlVal(productCode)}, NULL, ${sqlVal(item.minorCategoryName)}, ${sqlVal(item.brand || 'ASTIER DE VILLATTE')}, ${sqlVal(item.series || null)}, ${sqlVal(item.description || '')}, ${sqlVal(JSON.stringify(fileIds))}, ${sqlVal(JSON.stringify(item.specifications || {}))}, '[]', ${nowMs}, ${nowMs}, 'CNY') ON CONFLICT(spu) DO UPDATE SET name = excluded.name, category = excluded.category, brand = excluded.brand, series = excluded.series, description = excluded.description, images = excluded.images, specifications = excluded.specifications, updated_at = excluded.updated_at;`,
@@ -350,10 +347,7 @@ function buildGovernanceStatementGroups({ plan, isLocal, skipBucketB, nowMs }) {
       );
     }
 
-    stmts.push(
-      `INSERT INTO variant_upstream_codes (id, product_id, variant_id, system_code, supplier_code, system_code_norm, supplier_code_norm, supplier_name, year, currency, purchase_price, standard_price, is_primary, sort_order, status, remark, created_at, updated_at) SELECT ${sqlVal(vucId)}, p.id, pv.id, ${sqlVal(spu)}, ${sqlVal(spu)}, ${sqlVal(spuNorm)}, ${sqlVal(spuNorm)}, 'ASTIER DE VILLATTE', '2026', 'CNY', NULL, ${sqlVal(price > 0 ? price : null)}, 1, 0, 'active', 'Official Sept 09 Catalog', ${nowMs}, ${nowMs} FROM products p JOIN product_variants pv ON pv.product_id = p.id AND pv.sku = ${sqlVal(spu)} WHERE p.spu = ${sqlVal(spu)} AND NOT EXISTS (SELECT 1 FROM variant_upstream_codes existing WHERE existing.system_code = ${sqlVal(spu)} AND existing.status = 'active' AND existing.id != ${sqlVal(vucId)}) ON CONFLICT(id) DO UPDATE SET standard_price = excluded.standard_price, status = 'active', updated_at = excluded.updated_at;`
-    );
-
+    // 官方目录独有新品尚未在库存系统建档，严禁将原厂 spu 冒充为 system_code 写入 variant_upstream_codes
     stmts.push(
       `INSERT INTO product_projection (product_id, min_price, min_cost_price, total_stock, total_available, min_alert_threshold, active_variant_count, updated_at) SELECT id, ${sqlVal(price)}, 0, 0, 0, 5, 1, ${nowMs} FROM products WHERE spu = ${sqlVal(spu)} ON CONFLICT(product_id) DO UPDATE SET min_price = excluded.min_price, active_variant_count = 1, updated_at = excluded.updated_at;`
     );
@@ -361,8 +355,9 @@ function buildGovernanceStatementGroups({ plan, isLocal, skipBucketB, nowMs }) {
     groups.push(stmts);
   }
 
-  // 8. 按活跃 files 全表精准校准 blobs.ref_count（修复历史 ON CONFLICT DO NOTHING 漏增隐患）并重建 FTS5
+  // 8. 清理官方目录独有新品遗留的占位系统款号，按活跃 files 校准 blobs.ref_count 并重建 FTS5
   groups.push([
+    `DELETE FROM variant_upstream_codes WHERE remark = 'Official Sept 09 Catalog' AND system_code = supplier_code;`,
     `UPDATE blobs SET ref_count = (SELECT COUNT(*) FROM files f WHERE f.content_hash = blobs.content_hash AND COALESCE(f.is_deleted, 0) = 0) WHERE ref_count != (SELECT COUNT(*) FROM files f WHERE f.content_hash = blobs.content_hash AND COALESCE(f.is_deleted, 0) = 0);`,
     `INSERT INTO products_fts(products_fts) VALUES('rebuild');`,
     `INSERT INTO files_fts(files_fts) VALUES('rebuild');`,

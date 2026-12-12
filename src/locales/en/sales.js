@@ -339,6 +339,7 @@ export default {
     cardCountBadge: '{count} code sets',
     cardMatchedHint: 'Matched {code}',
     cardMatchedMoreHint: 'Matched {code} · View {count} more',
+    unregisteredSystemCode: 'Not registered',
     emptyCode: '—',
   },
   visualSearch: {

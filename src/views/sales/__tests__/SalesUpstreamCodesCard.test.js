@@ -129,4 +129,38 @@ describe('SalesUpstreamCodesCard', () => {
     expect(wrapper.find('[data-testid="upstream-codes-folded-panel"]').exists()).toBe(false);
     expect(wrapper.text()).toContain('NEW-SYS-1');
   });
+
+  it('shows unregistered system code and copyable fallback supplier code when codes list is empty', async () => {
+    const wrapper = mount(SalesUpstreamCodesCard, {
+      props: {
+        codes: [],
+        fallbackSupplierCode: 'MEDAILLON4',
+        matchedCode: 'medaillon4',
+      },
+    });
+
+    expect(wrapper.find('[data-testid="sales-upstream-codes-card"]').exists()).toBe(true);
+    const sysBtn = wrapper.get('[data-testid="copy-system-code-0"]');
+    const supBtn = wrapper.get('[data-testid="copy-supplier-code-0"]');
+
+    expect(sysBtn.attributes('disabled')).toBeDefined();
+    expect(sysBtn.text()).toContain('未录入');
+    expect(sysBtn.text()).not.toContain('MEDAILLON4');
+
+    expect(supBtn.attributes('disabled')).toBeUndefined();
+    expect(supBtn.text()).toContain('MEDAILLON4');
+    await supBtn.trigger('click');
+    expect(writeTextMock).toHaveBeenLastCalledWith('MEDAILLON4');
+  });
+
+  it('renders nothing when both codes and fallbackSupplierCode are empty', () => {
+    const wrapper = mount(SalesUpstreamCodesCard, {
+      props: {
+        codes: [],
+        fallbackSupplierCode: '',
+      },
+    });
+
+    expect(wrapper.find('[data-testid="sales-upstream-codes-card"]').exists()).toBe(false);
+  });
 });

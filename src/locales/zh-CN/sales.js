@@ -337,6 +337,7 @@ export default {
     cardCountBadge: '共 {count} 组款号',
     cardMatchedHint: '命中款号 {code}',
     cardMatchedMoreHint: '命中款号 {code} · 查看其余 {count} 组',
+    unregisteredSystemCode: '未录入',
     emptyCode: '—',
   },
   visualSearch: {

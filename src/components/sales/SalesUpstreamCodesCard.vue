@@ -80,7 +80,7 @@
           :data-testid="cell.testId"
           :aria-label="cell.ariaLabel"
           class="upstream-code-btn group !flex !h-auto !min-h-[64px] !w-full !rounded-none !border-0 !px-4 !py-3 text-left transition-colors duration-150 active:!scale-100"
-          :class="getCellSurfaceClass(cell.btnKey, cell.isMatched)"
+          :class="getCellSurfaceClass(cell.btnKey, cell.isMatched, cell.disabled)"
           @click="cell.code && handleCopy(cell.code, cell.btnKey)"
         >
           <span class="min-w-0 flex-1 text-left">
@@ -97,11 +97,15 @@
               </span>
             </span>
             <span
-              class="sales-editorial-mono mt-1.5 block truncate text-[17px] leading-tight font-semibold tracking-[0.02em] sm:text-[18px]"
-              :class="cell.code ? 'text-(--text-main)' : 'text-(--text-muted)'"
+              class="mt-1.5 block truncate leading-tight"
+              :class="
+                cell.code
+                  ? 'sales-editorial-mono text-[17px] font-semibold tracking-[0.02em] text-(--text-main) sm:text-[18px]'
+                  : 'text-sm font-medium text-(--text-muted)'
+              "
               :title="cell.code || undefined"
             >
-              {{ cell.code || t('sales.upstreamCodes.emptyCode', '—') }}
+              {{ cell.code || cell.emptyText || t('sales.upstreamCodes.emptyCode', '—') }}
             </span>
           </span>
 
@@ -164,7 +168,7 @@
                 :data-testid="cell.testId"
                 :aria-label="cell.ariaLabel"
                 class="upstream-code-btn group !flex !h-auto !min-h-[60px] !w-full !rounded-none !border-0 !px-4 !py-3 text-left transition-colors duration-150 active:!scale-100"
-                :class="getCellSurfaceClass(cell.btnKey, cell.isMatched)"
+                :class="getCellSurfaceClass(cell.btnKey, cell.isMatched, cell.disabled)"
                 @click="cell.code && handleCopy(cell.code, cell.btnKey)"
               >
                 <span class="min-w-0 flex-1 text-left">
@@ -181,11 +185,15 @@
                     </span>
                   </span>
                   <span
-                    class="sales-editorial-mono mt-1.5 block truncate text-[16px] leading-tight font-semibold tracking-[0.02em] sm:text-[17px]"
-                    :class="cell.code ? 'text-(--text-main)' : 'text-(--text-muted)'"
+                    class="mt-1.5 block truncate leading-tight"
+                    :class="
+                      cell.code
+                        ? 'sales-editorial-mono text-[16px] font-semibold tracking-[0.02em] text-(--text-main) sm:text-[17px]'
+                        : 'text-sm font-medium text-(--text-muted)'
+                    "
                     :title="cell.code || undefined"
                   >
-                    {{ cell.code || t('sales.upstreamCodes.emptyCode', '—') }}
+                    {{ cell.code || cell.emptyText || t('sales.upstreamCodes.emptyCode', '—') }}
                   </span>
                 </span>
 
@@ -262,6 +270,10 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  fallbackSupplierCode: {
+    type: String,
+    default: '',
+  },
 });
 
 const { t } = useI18n();
@@ -279,14 +291,14 @@ const matchedNorm = computed(() => normalizeLookupToken(props.matchedCode));
 const normalizedCodes = computed(() => {
   const list = Array.isArray(props.codes) ? props.codes : [];
   const qNorm = matchedNorm.value;
-  return list
-    .filter((item) => item && String(item.system_code || '').trim())
+  const mapped = list
+    .filter((item) => item && (String(item.system_code || '').trim() || String(item.supplier_code || '').trim()))
     .map((item, idx) => {
       const sys = String(item.system_code || '').trim();
       const sup = String(item.supplier_code || '').trim();
       const sysNorm = normalizeLookupToken(sys);
       const supNorm = normalizeLookupToken(sup);
-      const key = item.id || `${sys}-${idx}`;
+      const key = item.id || `${sys || sup}-${idx}`;
       return {
         key,
         sysKey: `${key}:sys`,
@@ -305,6 +317,27 @@ const normalizedCodes = computed(() => {
         isSupplierMatched: Boolean(qNorm && supNorm && supNorm.includes(qNorm)),
       };
     });
+
+  if (mapped.length > 0) return mapped;
+
+  const fallbackSup = String(props.fallbackSupplierCode || '').trim();
+  if (!fallbackSup) return [];
+
+  const supNorm = normalizeLookupToken(fallbackSup);
+  const key = `fallback:${fallbackSup}`;
+  return [
+    {
+      key,
+      sysKey: `${key}:sys`,
+      supKey: `${key}:sup`,
+      system_code: '',
+      supplier_code: fallbackSup,
+      year: '',
+      standard_price: null,
+      isSystemMatched: false,
+      isSupplierMatched: Boolean(qNorm && supNorm && supNorm.includes(qNorm)),
+    },
+  ];
 });
 
 const codesSignature = computed(() =>
@@ -324,6 +357,7 @@ const buildGroupCells = (entry, globalIdx) => {
   const sysLabel = t('sales.upstreamCodes.systemCodeLabel', '系统款号');
   const supLabel = t('sales.upstreamCodes.supplierCodeLabel', '供应商款号');
   const copyLabel = t('sales.upstreamCodes.copy', '复制');
+  const unregisteredLabel = t('sales.upstreamCodes.unregisteredSystemCode', '未录入');
 
   return [
     {
@@ -331,16 +365,20 @@ const buildGroupCells = (entry, globalIdx) => {
       testId: `copy-system-code-${globalIdx}`,
       label: sysLabel,
       code: entry.system_code,
+      emptyText: unregisteredLabel,
       isPrimary: true,
       isMatched: entry.isSystemMatched,
-      disabled: false,
-      ariaLabel: `${sysLabel} ${entry.system_code} ${copyLabel}`,
+      disabled: !entry.system_code,
+      ariaLabel: entry.system_code
+        ? `${sysLabel} ${entry.system_code} ${copyLabel}`
+        : `${sysLabel} ${unregisteredLabel}`,
     },
     {
       btnKey: entry.supKey,
       testId: `copy-supplier-code-${globalIdx}`,
       label: supLabel,
       code: entry.supplier_code,
+      emptyText: t('sales.upstreamCodes.emptyCode', '—'),
       isPrimary: false,
       isMatched: entry.isSupplierMatched,
       disabled: !entry.supplier_code,
@@ -369,7 +407,10 @@ watch(
   { immediate: true }
 );
 
-const getCellSurfaceClass = (btnKey, isMatched) => {
+const getCellSurfaceClass = (btnKey, isMatched, disabled = false) => {
+  if (disabled) {
+    return '!bg-(--bg-page)/40 disabled:!cursor-default disabled:!opacity-100';
+  }
   if (copiedKey.value === btnKey) {
     return '!bg-(--color-success-bg)/50 shadow-[inset_3px_0_0_0_var(--color-success)]';
   }
