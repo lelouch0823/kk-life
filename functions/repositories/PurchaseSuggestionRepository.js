@@ -78,24 +78,24 @@ export class PurchaseSuggestionRepository {
           NULL AS variant_code,
           COALESCE(
             MAX(ol.snapshot_name),
-            MAX(json_extract(o.current_data, '$.name')),
-            MAX(json_extract(o.original_data, '$.name')),
+            MAX(CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.name') END),
+            MAX(CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.name') END),
             '-'
           ) AS product_name,
           COALESCE(
             MAX(ol.snapshot_sku),
-            MAX(json_extract(o.current_data, '$.sku')),
-            MAX(json_extract(o.current_data, '$.variant_sku')),
-            MAX(json_extract(o.current_data, '$.spu')),
-            MAX(json_extract(o.original_data, '$.sku')),
-            MAX(json_extract(o.original_data, '$.variant_sku')),
-            MAX(json_extract(o.original_data, '$.spu')),
+            MAX(CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.sku') END),
+            MAX(CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.variant_sku') END),
+            MAX(CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.spu') END),
+            MAX(CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.sku') END),
+            MAX(CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.variant_sku') END),
+            MAX(CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.spu') END),
             '-'
           ) AS sku,
           COALESCE(
-            MAX(json_extract(ol.snapshot_specs, '$.brand')),
-            MAX(json_extract(o.current_data, '$.brand')),
-            MAX(json_extract(o.original_data, '$.brand')),
+            MAX(CASE WHEN json_valid(ol.snapshot_specs) THEN json_extract(ol.snapshot_specs, '$.brand') END),
+            MAX(CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.brand') END),
+            MAX(CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.brand') END),
             ''
           ) AS brand,
           0 AS cost_price,

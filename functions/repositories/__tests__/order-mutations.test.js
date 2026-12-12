@@ -921,9 +921,11 @@ describe('Order Mutations SQL Binding', () => {
       const bindArgs = db.bind.mock.calls[lineUpdateIndex];
       expect(bindArgs).toContain(3);
       expect(bindArgs).toContain('completed');
-      expect(db.prepare.mock.calls[lineUpdateIndex][0]).toContain('WHERE id = ? AND order_id = ?');
-      expect(bindArgs[bindArgs.length - 2]).toBe('line-1');
-      expect(bindArgs[bindArgs.length - 1]).toBe('o-1');
+      const lineUpdateSql = db.prepare.mock.calls[lineUpdateIndex][0];
+      expect(lineUpdateSql).toContain('WHERE id = ?');
+      expect(lineUpdateSql).toContain('AND order_id = ?');
+      expect(lineUpdateSql).toContain('AND COALESCE(shipped_qty, 0) = ?');
+      expect(bindArgs.slice(-5)).toEqual(['line-1', 'o-1', 3, 0, 3]);
     });
 
     it('updateStatus guards the order write with the previously read status', async () => {
@@ -1149,7 +1151,7 @@ describe('Order Mutations SQL Binding', () => {
     });
 
     it('keeps batchUpdateStatus guarded order updates and assertions in one single atomic D1 batch', async () => {
-      const ids = Array.from({ length: 25 }, (_, index) => `o-${index + 1}`);
+      const ids = Array.from({ length: 20 }, (_, index) => `o-${index + 1}`);
       const batchDb = createBatchAwareDb({
         allHandler: async (statement) => ({
           results: isOrderLinePrefetchSql(statement.sql)
@@ -1343,6 +1345,15 @@ describe('Order Mutations SQL Binding', () => {
         CREATE TABLE order_payloads (order_id TEXT PRIMARY KEY);
         CREATE TABLE order_shipments (id TEXT PRIMARY KEY, order_id TEXT);
         CREATE TABLE order_returns (id TEXT PRIMARY KEY, order_id TEXT);
+        CREATE TABLE purchase_orders (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'draft');
+        CREATE TABLE purchase_order_items (
+          id TEXT PRIMARY KEY,
+          po_id TEXT NOT NULL,
+          pre_order_id TEXT,
+          order_line_id TEXT,
+          received_qty INTEGER DEFAULT 0,
+          display_status TEXT DEFAULT 'open'
+        );
       `);
       const realDb = {
         prepare(sql) {

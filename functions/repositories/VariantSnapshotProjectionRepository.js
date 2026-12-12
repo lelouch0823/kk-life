@@ -20,14 +20,21 @@ function normalizeRow(row) {
   };
 }
 
+const DEFAULT_PROJECTION_LIST_LIMIT = 5000;
+const MAX_PROJECTION_LIST_LIMIT = 10000;
+
 export class VariantSnapshotProjectionRepository {
   constructor(db) {
     this.db = db;
   }
 
-  async listAll() {
+  async listAll({ limit = DEFAULT_PROJECTION_LIST_LIMIT } = {}) {
+    const safeLimit = Math.min(
+      Math.max(1, Math.trunc(Number(limit) || DEFAULT_PROJECTION_LIST_LIMIT)),
+      MAX_PROJECTION_LIST_LIMIT
+    );
     const { results } = await this.db
-      .prepare('SELECT * FROM variant_snapshot_projection ORDER BY updated_at DESC')
+      .prepare(`SELECT * FROM variant_snapshot_projection ORDER BY updated_at DESC LIMIT ${safeLimit}`)
       .all();
 
     return (results || []).map(normalizeRow);

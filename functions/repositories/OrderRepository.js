@@ -15,6 +15,9 @@ import * as mutations from './order/mutations.js';
 
 const SAFE_IN_CHUNK_SIZE = 90;
 
+const DEFAULT_ADMIN_EXPORT_LIMIT = 5000;
+const MAX_ADMIN_EXPORT_LIMIT = 10000;
+
 export class OrderRepository {
   /**
    * 构造函数
@@ -113,8 +116,8 @@ export class OrderRepository {
   }
 
   /** @see queries.findStalePending */
-  async findStalePending(thresholdTimestamp) {
-    return queries.findStalePending(this.db, thresholdTimestamp);
+  async findStalePending(thresholdTimestamp, options) {
+    return queries.findStalePending(this.db, thresholdTimestamp, options);
   }
 
   /** @see queries.findApproachingDeadline */
@@ -165,6 +168,10 @@ export class OrderRepository {
       return rows.sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
     }
 
+    const safeLimit = Math.min(
+      Math.max(1, Math.trunc(Number(options.limit) || DEFAULT_ADMIN_EXPORT_LIMIT)),
+      MAX_ADMIN_EXPORT_LIMIT
+    );
     const whereClause = baseConditions.join(' AND ');
     const sql = `
       SELECT o.id, o.order_no, o.status, o.created_at, o.updated_at,
@@ -173,10 +180,11 @@ export class OrderRepository {
       LEFT JOIN salespersons s ON s.id = o.salesperson_id
       WHERE ${whereClause}
       ORDER BY o.created_at DESC
+      LIMIT ?
     `;
     const result = await this.db
       .prepare(sql)
-      .bind(...baseParams)
+      .bind(...baseParams, safeLimit)
       .all();
     return result.results || [];
   }
@@ -250,6 +258,7 @@ export class OrderRepository {
    * @param {{ timestamp: number, deliveredBy?: string, note?: string }} options
    */
   async markDelivered(id, { timestamp, deliveredBy = null, note = '' } = {}) {
+    // P2-11：下沉状态、交付态与全量发货条件至 SQL WHERE，防并发退货/撤销发货/作废被穿透覆盖为 delivered
     const sql = `
       UPDATE orders
       SET delivery_status = 'delivered',
@@ -257,7 +266,15 @@ export class OrderRepository {
           delivered_by = ?,
           delivery_note = ?,
           updated_at = ?
-      WHERE id = ? AND archived_at IS NULL AND COALESCE(delivery_status, '') != 'delivered'
+      WHERE id = ?
+        AND archived_at IS NULL
+        AND status IN ('fulfilled', 'delivered')
+        AND COALESCE(delivery_status, '') NOT IN ('delivered', 'returned', 'partially_returned')
+        AND NOT EXISTS (
+          SELECT 1 FROM order_lines ol
+          WHERE ol.order_id = orders.id
+            AND COALESCE(ol.shipped_qty, 0) < MAX(COALESCE(ol.ordered_qty, 0) - COALESCE(ol.cancelled_qty, 0), 0)
+        )
     `;
     const stmt = this.db.prepare(sql).bind(timestamp, deliveredBy, note, timestamp, id);
     const result = await stmt.run();

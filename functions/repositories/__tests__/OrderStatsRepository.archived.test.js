@@ -80,6 +80,9 @@ describe('OrderStatsRepository archived order filtering', () => {
         product_id TEXT,
         variant_id TEXT,
         quantity INTEGER,
+        received_qty INTEGER DEFAULT 0,
+        cancelled_qty INTEGER DEFAULT 0,
+        display_status TEXT DEFAULT 'open',
         unit_cost REAL,
         allocated_freight REAL DEFAULT 0,
         allocated_tariff REAL DEFAULT 0
@@ -92,7 +95,7 @@ describe('OrderStatsRepository archived order filtering', () => {
 
       -- Draft & cancelled POs have bogus unit_cost 999 and must be ignored; ordered PO has unit_cost 90 + freight 10 = 100
       INSERT INTO purchase_orders VALUES ('po_draft', 'draft'), ('po_cancel', 'cancelled'), ('po_valid', 'ordered');
-      INSERT INTO purchase_order_items VALUES
+      INSERT INTO purchase_order_items (id, po_id, order_line_id, pre_order_id, product_id, variant_id, quantity, unit_cost, allocated_freight, allocated_tariff) VALUES
         ('poi_d', 'po_draft', 'ol1', 'o1', 'p1', 'v1', 3, 999, 0, 0),
         ('poi_c', 'po_cancel', 'ol1', 'o1', 'p1', 'v1', 3, 888, 0, 0),
         ('poi_v', 'po_valid', 'ol1', 'o1', 'p1', 'v1', 3, 90, 10, 0);

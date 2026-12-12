@@ -9,10 +9,7 @@ import {
   validateProductVariantBindingsBatch,
 } from '../api/utils/validation.js';
 import { buildOrderBindingSnapshot } from '../api/utils/order-binding-snapshot.js';
-import {
-  syncOrderDemandTransitions,
-  syncOrderDemandTransitionsByLines,
-} from '../api/utils/order-demand-sync.js';
+import { syncOrderDemandTransitions } from '../api/utils/order-demand-sync.js';
 import {
   canTransitionOrderStatus,
   normalizeOrderStatus,
@@ -375,19 +372,26 @@ export class OrderCreationService {
    * @returns {Promise<{success: boolean, count: number, movedCount: number, skippedFileIds?: string[], error?: string}>}
    */
   async archiveFiles(env, fileIds, orderNo) {
-    const ids = Array.isArray(fileIds) ? fileIds.filter(Boolean) : [];
+    const ids = [...new Set((Array.isArray(fileIds) ? fileIds : []).filter(Boolean))];
     if (ids.length === 0) return { success: true, count: 0, movedCount: 0 };
 
     try {
       const { ensureOrderFolder, moveFilesToFolder } = await import('../api/utils/folder-utils.js');
 
-      // 分拣：暂存区（root/NULL）的文件可搬移；已有归属目录的不动
-      const placeholders = ids.map(() => '?').join(',');
-      const { results: fileRows = [] } = await env.DB.prepare(
-        `SELECT id, folder_id FROM files WHERE id IN (${placeholders})`
-      )
-        .bind(...ids)
-        .all();
+      // 分拣：按 90 分块（防 D1 100 绑定参数上限）并过滤软删除文件；
+      // 暂存区（root/NULL）的文件可搬移；已有归属目录的不动。
+      const fileRows = [];
+      for (const idChunk of chunkArray(ids, 90)) {
+        const placeholders = idChunk.map(() => '?').join(',');
+        const { results = [] } = await env.DB.prepare(
+          `SELECT id, folder_id FROM files
+           WHERE id IN (${placeholders})
+             AND (is_deleted IS NULL OR is_deleted = 0)`
+        )
+          .bind(...idChunk)
+          .all();
+        fileRows.push(...results);
+      }
       const movableIds = [];
       const skippedFileIds = [];
       for (const row of fileRows) {
@@ -802,16 +806,20 @@ export class OrderCreationService {
     });
     const persistedOrderId = createdOrder?.id || orderId;
     const persistedOrderNo = createdOrder?.orderNo || orderNo;
+    const demandSyncedVariants = [];
+    const demandSyncedKeys = [];
     const partialResult = {
       id: persistedOrderId,
       orderNo: persistedOrderNo,
       salespersonId: body.salespersonId,
       fileIds: Array.isArray(body.fileIds) ? body.fileIds.filter(Boolean) : [],
+      demandSyncedVariants,
+      demandSyncedKeys,
+      orderStatus: nextStatus,
     };
 
-    // 同步需求变更（R4/F4：逐 transition 执行并记录已完成的 variant——
-    // 失败时 partialResult 携带进度，幂等 resume 分支据此只补放缺失的
-    // 预留同步，而不是错误地整体跳过）
+    // 同步需求变更（R4/F4 & P1-7：循环前即初始化进度数组与 orderStatus，逐 transition
+    // 写入已完成项，确保中途抛错时 partialResult 始终携带准确进度，同变体多行 resume 不漏补放）
     try {
       const persistedOrderDetail =
         typeof orderRepo.findById === 'function' ? await orderRepo.findById(persistedOrderId) : null;
@@ -836,13 +844,15 @@ export class OrderCreationService {
           quantity: totalQuantity,
         },
       });
-      const demandSyncedVariants = [];
-      for (const transition of transitions) {
+      for (let index = 0; index < transitions.length; index += 1) {
+        const transition = transitions[index];
         await this.demandService.syncOrderTransition(transition);
+        const syncKey = transition.orderLineId
+          ? `line:${transition.orderLineId}`
+          : `idx:${index}:${transition.variantId || ''}:${transition.quantity || 0}`;
+        demandSyncedKeys.push(syncKey);
         if (transition.variantId) demandSyncedVariants.push(transition.variantId);
       }
-      partialResult.demandSyncedVariants = demandSyncedVariants;
-      partialResult.orderStatus = nextStatus;
     } catch (error) {
       console.error('Order demand sync failed (managed create):', error);
       throw attachPartialResult(error, partialResult);

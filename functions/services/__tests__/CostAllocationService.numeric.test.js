@@ -328,7 +328,7 @@ describe('CostAllocationService numeric invariants', () => {
     sqlite.close();
   });
 
-  it('P1: rejects cost allocation when statement count exceeds D1_MAX_BATCH_SIZE', async () => {
+  it('P0-4: safely chunks >50 distinct variants across <=100-statement batches without failing settlement', async () => {
     const items = Array.from({ length: 60 }, (_, i) => ({
       id: `item-${i}`,
       variant_id: `var-${i}`,
@@ -337,16 +337,50 @@ describe('CostAllocationService numeric invariants', () => {
       allocated_freight: 0,
       allocated_tariff: 0,
     }));
-    const { service } = buildHarness({
-      po: {
+    const batchSizes = [];
+    const updates = [];
+    const db = {
+      prepare: vi.fn((sql) => ({
+        sql,
+        bind: vi.fn((...params) => ({ sql, params })),
+      })),
+      batch: vi.fn(async (statements) => {
+        batchSizes.push(statements.length);
+        for (const statement of statements) {
+          if (statement.sql.includes('UPDATE purchase_order_items')) {
+            const [allocatedFreight, allocatedTariff, id] = statement.params;
+            updates.push({
+              id,
+              allocated_freight: allocatedFreight,
+              allocated_tariff: allocatedTariff,
+            });
+          }
+        }
+        return statements.map(() => ({ meta: { changes: 1 } }));
+      }),
+    };
+    const repo = {
+      findById: vi.fn(async () => ({
         status: 'completed',
         allocation_method: 'by_quantity',
         actual_shipping_cost: 60,
         actual_tariff_cost: 0,
-      },
-      items,
+      })),
+      getItemsForAllocation: vi.fn(async () => items),
+    };
+    const service = new CostAllocationService(db, {
+      repo,
+      productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
     });
-    await expect(service.allocateCosts('po-big')).rejects.toThrow(/超过单事务上限/);
+
+    const result = await service.allocateCosts('po-big', { mode: 'initial' });
+    expect(result.allocated).toBe(true);
+    expect(result.variantIds).toHaveLength(60);
+    expect(updates).toHaveLength(60);
+    expect(roundedSum(items, updates, 'allocated_freight')).toBe(60);
+    // 60 个变体 × 2 条语句 = 120 语句 -> 按变体原子组切分为 100 + 20（另加 1 条 settled 标记）
+    expect(batchSizes.slice(0, 2)).toEqual([100, 20]);
+    expect(batchSizes.every((size) => size <= 100)).toBe(true);
   });
 
   it('P1: multi-line same-variant re-allocation does not inflate MAC when one line received 0 freight on first pass', async () => {

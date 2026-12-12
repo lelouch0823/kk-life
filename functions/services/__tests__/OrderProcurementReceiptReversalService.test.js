@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BadRequestError } from '../../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import { OrderProcurementReceiptReversalService } from '../OrderProcurementReceiptReversalService.js';
 
 function createDbHarness({
@@ -756,7 +756,7 @@ describe('OrderProcurementReceiptReversalService', () => {
           idempotencyKey: 'idem-1',
         }
       )
-    ).rejects.toBeInstanceOf(BadRequestError);
+    ).rejects.toBeInstanceOf(ConflictError);
   });
 
   it('still emits reversal outbox events when the original receipt has no variant inventory mutation', async () => {
@@ -901,7 +901,7 @@ describe('OrderProcurementReceiptReversalService', () => {
           idempotencyKey: 'idem-1',
         }
       )
-    ).rejects.toBeInstanceOf(BadRequestError);
+    ).rejects.toBeInstanceOf(ConflictError);
 
     expect(lockedHarness.purchaseReceiptRepo.createReversalInsertStatement).not.toHaveBeenCalled();
     expect(lockedHarness.inventoryService.buildMutationStatements).not.toHaveBeenCalled();

@@ -74,12 +74,12 @@ class WorkflowDb {
 
         if (
           sql.includes('INSERT INTO inventory_balances') &&
-          sql.includes('reserved = MAX(inventory_balances.reserved + ?, 0)')
+          sql.includes('MAX(COALESCE(inventory_balances.reserved, 0) + ?, 0)')
         ) {
           // 需求预留钳位释放 UPSERT（共享构建器形态）：reserved 钳位到 0、
           // on_hand 不变、available 重算；无行时以 0 基线钳位
           const [variantId] = stmt.params;
-          const reservedDelta = Number(stmt.params[4] || 0);
+          const reservedDelta = Number(stmt.params[stmt.params.length - 1] || 0);
           const current = db.state.balances.get(variantId) || { on_hand: 0, reserved: 0 };
           const next = {
             on_hand: current.on_hand,
@@ -92,43 +92,24 @@ class WorkflowDb {
 
         if (
           sql.includes('INSERT INTO inventory_balances') &&
-          sql.includes('on_hand = inventory_balances.on_hand + ?')
+          sql.includes('on_hand = COALESCE(inventory_balances.on_hand, 0) + ?')
         ) {
-          // 模拟真实 UPSERT：无行时取 VALUES 基线，有行时应用相对增量
-          // （迁移 0099 后语句形态，语义与共享构建器一致）
-          const [variantId, insertOnHand, insertReserved, _insertAvailable] = stmt.params;
-          const [onHandDelta, reservedDelta] = stmt.params.slice(5, 7);
+          // 模拟真实 UPSERT：无行时取 variant.stock_quantity + insertOnHandOffset 基线，有行时应用相对增量
+          const variantId = stmt.params[0];
+          const insertOnHandOffset = Number(stmt.params[2] || 0);
+          const insertReserved = Number(stmt.params[3] || 0);
+          const onHandDelta = Number(stmt.params[8] || 0);
+          const reservedDelta = Number(stmt.params[9] || 0);
+          const variant = db.state.variants.get(variantId);
           const current = db.state.balances.get(variantId) || null;
           const next = current
             ? {
-                on_hand: current.on_hand + Number(onHandDelta || 0),
-                reserved: current.reserved + Number(reservedDelta || 0),
+                on_hand: current.on_hand + onHandDelta,
+                reserved: current.reserved + reservedDelta,
               }
             : {
-                on_hand: Number(insertOnHand || 0),
-                reserved: Number(insertReserved || 0),
-              };
-          next.available = Math.max(next.on_hand - next.reserved, 0);
-          db.state.balances.set(variantId, next);
-          return { meta: { changes: 1 } };
-        }
-
-        if (
-          sql.includes('INSERT INTO inventory_balances') &&
-          sql.includes('reserved = inventory_balances.reserved + ?')
-        ) {
-          // 订单级预留 UPSERT（共享构建器形态）：相对增量 + available 钳制重算
-          const [variantId, insertOnHand, insertReserved, _insertAvailable] = stmt.params;
-          const [onHandDelta, reservedDelta] = stmt.params.slice(5, 7);
-          const current = db.state.balances.get(variantId) || null;
-          const next = current
-            ? {
-                on_hand: current.on_hand + Number(onHandDelta || 0),
-                reserved: current.reserved + Number(reservedDelta || 0),
-              }
-            : {
-                on_hand: Number(insertOnHand || 0),
-                reserved: Number(insertReserved || 0),
+                on_hand: Number(variant?.stock_quantity || 0) + insertOnHandOffset,
+                reserved: insertReserved,
               };
           next.available = Math.max(next.on_hand - next.reserved, 0);
           db.state.balances.set(variantId, next);

@@ -34,13 +34,14 @@ export function appendOrderSummaryProgressStatusFilter(whereClause, bindParams, 
 
   if (statusValues.length === 1) {
     bindParams.push(statusValues[0], statusValues[0]);
-    return `${whereClause} AND (COALESCE(order_summary.display_status, '') = ? OR COALESCE(o.procurement_status, 'none') = ?)`;
+    return `${whereClause} AND (order_summary.display_status = ? OR (order_summary.display_status IS NULL AND COALESCE(o.procurement_status, 'none') = ?))`;
   }
 
+  const placeholders = statusValues.map(() => '?').join(', ');
   bindParams.push(...statusValues, ...statusValues);
   return `${whereClause} AND (
-        COALESCE(order_summary.display_status, '') IN (${statusValues.map(() => '?').join(', ')})
-        OR COALESCE(o.procurement_status, 'none') IN (${statusValues.map(() => '?').join(', ')})
+        order_summary.display_status IN (${placeholders})
+        OR (order_summary.display_status IS NULL AND COALESCE(o.procurement_status, 'none') IN (${placeholders}))
     )`;
 }
 

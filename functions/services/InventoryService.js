@@ -23,7 +23,6 @@ const VALID_MUTATION_TYPES = new Set([
   'order_shipment',
   'order_unshipment',
   'order_return_restock',
-  'order_return_cancelled',
 ]);
 export { appendInventoryLedgerEvent, projectInventoryBalances };
 
@@ -118,6 +117,7 @@ export class InventoryService {
           onHandDelta: mutation.quantityDelta,
           reservedDelta: 0,
           timestamp,
+          variantStockAlreadyApplied: true,
         }),
         this.db
           .prepare(

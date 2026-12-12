@@ -10,6 +10,11 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { PurchaseOrderRepository } from '../../../../../repositories/PurchaseOrderRepository.js';
+import { CommandIdempotencyRepository } from '../../../../../repositories/CommandIdempotencyRepository.js';
+import {
+  acquireProcurementResourceLocks,
+  releaseProcurementResourceLocks,
+} from '../../../../../services/order-procurement-resource-locks.js';
 import {
   validatePurchaseOrderPreOrderBinding,
   validatePurchaseOrderUnitCost,
@@ -88,9 +93,40 @@ app.post('/:id/items', zValidator('json', AddPurchaseOrderItemsSchema), async (c
     throw new BadRequestError('请提供至少一条明细项');
   }
   await validatePurchaseOrderVariantItems(c.env.DB, body.items);
-  await validatePurchaseOrderPreOrderBinding(c.env.DB, body.items, { currentPoId: poId, repo });
 
-  const ids = await repo.addItems(poId, body.items);
+  const preOrderIds = [
+    ...new Set(body.items.map((item) => item?.pre_order_id).filter(Boolean)),
+  ];
+  const commandIdempotencyRepo =
+    preOrderIds.length > 0 ? new CommandIdempotencyRepository(c.env.DB) : null;
+  const lockRecords =
+    preOrderIds.length > 0 &&
+    typeof commandIdempotencyRepo?.buildInsertStatement === 'function'
+      ? await acquireProcurementResourceLocks({
+          commandIdempotencyRepo,
+          resourceType: 'pre_order',
+          resourceIds: preOrderIds,
+          timestamp: Date.now(),
+          commandId: crypto.randomUUID(),
+        })
+      : [];
+
+  let ids;
+  try {
+    await validatePurchaseOrderPreOrderBinding(c.env.DB, body.items, { currentPoId: poId, repo });
+    ids = await repo.addItems(poId, body.items);
+  } finally {
+    if (lockRecords.length > 0) {
+      try {
+        await releaseProcurementResourceLocks({
+          commandIdempotencyRepo,
+          lockRecords,
+        });
+      } catch (releaseError) {
+        console.error('[purchase-order] Failed to release pre_order locks on addItems:', releaseError);
+      }
+    }
+  }
 
   await publishPurchaseOrderCacheEvent(c, {
     eventType: 'purchase_order_item_created',

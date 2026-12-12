@@ -50,15 +50,27 @@ function createApp() {
   return app;
 }
 
-function createDb() {
+function createDb({ firstResult = null } = {}) {
+  const batchCalls = [];
   return {
+    batchCalls,
     prepare: vi.fn((sql) => ({
       sql,
-      bind: vi.fn(() => ({
+      bind: vi.fn((...params) => ({
+        sql,
+        params,
         run: mocks.updateRun,
-        first: vi.fn(async () => null),
+        first: vi.fn(async () => firstResult),
       })),
     })),
+    batch: vi.fn(async (statements) => {
+      batchCalls.push(statements);
+      const firstResultObj = await mocks.updateRun();
+      if (Number(firstResultObj?.meta?.changes || 0) !== 1) {
+        throw new Error('malformed json');
+      }
+      return [firstResultObj, { results: [{ ok: 1 }] }, { meta: { changes: 1 } }];
+    }),
   };
 }
 
@@ -71,14 +83,40 @@ describe('manage order logistics route', () => {
       currentData: {},
       trackingNo: '',
       carrier: 'express',
+      updatedAt: 1710000000000,
     });
     mocks.updateRun.mockResolvedValue({ meta: { changes: 1 } });
+  });
+
+  it('atomically updates orders and order_payloads in a single DB batch on success', async () => {
+    const app = createApp();
+    const db = createDb();
+
+    const res = await app.request(
+      '/api/manage/orders/order-1/logistics',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trackingNo: 'T-100', carrier: 'express' }),
+      },
+      { DB: db }
+    );
+
+    expect(res.status).toBe(200);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const batchSqls = db.batchCalls[0].map((stmt) => stmt.sql);
+    expect(batchSqls[0]).toContain('UPDATE orders SET current_data = ?');
+    expect(batchSqls[0]).toContain('updated_at = ?');
+    expect(batchSqls[1]).toContain('changes() = 1');
+    expect(batchSqls[2]).toContain('order_payloads');
+    expect(mocks.timelineAdd).toHaveBeenCalledTimes(1);
+    expect(mocks.scheduleAuditEvent).toHaveBeenCalledTimes(1);
   });
 
   it('does not write timeline or audit when the active-order logistics update is stale', async () => {
     mocks.updateRun.mockResolvedValueOnce({ meta: { changes: 0 } });
     const app = createApp();
-    const db = createDb();
+    const db = createDb({ firstResult: null });
 
     const res = await app.request(
       '/api/manage/orders/order-1/logistics',
@@ -102,15 +140,8 @@ describe('manage order logistics route', () => {
   it('reports 400 when the order is archived (R9 distinguishes CAS loss from archive)', async () => {
     mocks.updateRun.mockResolvedValueOnce({ meta: { changes: 0 } });
     const app = createApp();
-    const db = createDb();
     // fresh 查询返回已归档 → 400 归档文案
-    db.prepare = vi.fn((sql) => ({
-      sql,
-      bind: vi.fn(() => ({
-        run: mocks.updateRun,
-        first: vi.fn(async () => ({ archived_at: 123 })),
-      })),
-    }));
+    const db = createDb({ firstResult: { archived_at: 123 } });
 
     const res = await app.request(
       '/api/manage/orders/order-1/logistics',

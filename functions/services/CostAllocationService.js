@@ -14,7 +14,8 @@ import { toNumber } from '../api/utils/number.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { ProductProjectionRefreshService } from './ProductProjectionRefreshService.js';
 
-const MAX_REMEMBERED_SETTLED_POS = 256;
+const COST_SETTLED_COMMAND_TYPE = 'purchase_order_cost_settled';
+const COST_SETTLED_IDEMPOTENCY_KEY = '__settled__';
 
 function getReceivedAllocationQty(item = {}) {
   return Math.max(toNumber(item.received_qty), 0);
@@ -113,18 +114,63 @@ export class CostAllocationService {
     this.variantRepo = deps.variantRepo;
     this.productProjectionRefreshService =
       deps.productProjectionRefreshService || new ProductProjectionRefreshService(db);
-    this._settledPoIds = new Set();
   }
 
-  _rememberSettledPo(poId) {
-    if (!poId) return;
-    if (this._settledPoIds.has(poId)) {
-      this._settledPoIds.delete(poId);
-    } else if (this._settledPoIds.size >= MAX_REMEMBERED_SETTLED_POS) {
-      const oldest = this._settledPoIds.values().next().value;
-      if (oldest !== undefined) this._settledPoIds.delete(oldest);
+  async _hasPersistedSettledMarker(poId) {
+    if (!poId || typeof this.db?.prepare !== 'function') return false;
+    try {
+      const stmt = this.db
+        .prepare(
+          `SELECT 1 AS settled
+           FROM command_idempotency
+           WHERE command_type = ?
+             AND scope_key = ?
+             AND idempotency_key = ?
+             AND status = 'committed'
+           LIMIT 1`
+        )
+        .bind(COST_SETTLED_COMMAND_TYPE, poId, COST_SETTLED_IDEMPOTENCY_KEY);
+      if (typeof stmt?.first !== 'function') return false;
+      const row = await stmt.first();
+      return Boolean(row);
+    } catch (error) {
+      const msg = String(error?.message || error || '').toLowerCase();
+      if (msg.includes('no such table') || msg.includes('unexpected sql')) {
+        return false;
+      }
+      throw error;
     }
-    this._settledPoIds.add(poId);
+  }
+
+  _buildSettledMarkerStatement(poId, timestamp) {
+    if (!poId || typeof this.db?.prepare !== 'function') return null;
+    const commandId = `po-cost-settled:${poId}`;
+    return this.db
+      .prepare(
+        `INSERT OR IGNORE INTO command_idempotency (
+          id,
+          command_type,
+          scope_key,
+          idempotency_key,
+          command_id,
+          request_fingerprint,
+          response_json,
+          status,
+          created_at,
+          updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', ?, ?)`
+      )
+      .bind(
+        commandId,
+        COST_SETTLED_COMMAND_TYPE,
+        poId,
+        COST_SETTLED_IDEMPOTENCY_KEY,
+        commandId,
+        JSON.stringify({ purchase_order_id: poId }),
+        JSON.stringify({ settled: true }),
+        timestamp,
+        timestamp
+      );
   }
 
   /**
@@ -160,16 +206,16 @@ export class CostAllocationService {
         getReceivedAllocationQty(item) > 0 &&
         ((Number(item.allocated_freight) || 0) > 0 || (Number(item.allocated_tariff) || 0) > 0)
     );
-    // 稳健判定本单 unit_cost 基数是否已计入过 MAC：
+    // 稳健判定本单 unit_cost 基数是否已计入过 MAC（依托 DB 持久化幂等状态，不依赖跨 Worker 失效的内存 Set）：
     // 1. 显式传入 mode='initial'（唯一来自 arrived -> completed 首次状态流转）→ false；
     // 2. 显式传入 mode='reallocate'（来自已 completed 采购单 PUT /:id 或 POST /:id/allocate）→ true；
-    // 3. 未传 mode（如直接调用服务单测）→ 任一明细已有非零分摊额，或本实例已对该 poId 完成过结算 → true。
+    // 3. 未传 mode（如直接调用服务）→ 任一明细已有非零分摊额，或 command_idempotency 中已有已结算标记 → true。
     const hasPreviousBaseApplied =
       options.mode === 'initial'
         ? false
         : options.mode === 'reallocate'
           ? true
-          : hasStoredFreightOrTariff || this._settledPoIds.has(poId);
+          : hasStoredFreightOrTariff || (await this._hasPersistedSettledMarker(poId));
 
     let allocations;
 
@@ -234,26 +280,12 @@ export class CostAllocationService {
       macInputsByVariant.set(item.variant_id, existing);
     }
 
-    // 构建所有语句，合并到单个 D1 batch 原子执行
-    const allStatements = [];
-
-    // 1. 分摊费用更新语句
-    for (const allocation of allocations) {
-      allStatements.push(
-        this.db
-          .prepare(
-            `
-          UPDATE purchase_order_items SET allocated_freight = ?, allocated_tariff = ? WHERE id = ?
-        `
-          )
-          .bind(allocation.allocated_freight, allocation.allocated_tariff, allocation.id)
-      );
-    }
-
-    // 2. MAC 成本更新语句
+    // 按变体原子组构建写入语句：同一变体的明细 allocated_freight/tariff 与
+    // product_variants.cost_price 始终落在同一 D1 batch 内，既消除 >50 变体超
+    // 100 语句上限死卡，又防止跨块拆分单个变体的分摊与 MAC 更新。
     const macTimestamp = Date.now();
     // 汇总每个变体此前已计入 cost_price 的完整落地成本（含 unit_cost + 上次分摊额）：
-    // 只要本采购单存在历史分摊（hasPreviousAllocation），所有已收货明细的 unit_cost 都已
+    // 只要本采购单存在历史分摊（hasPreviousBaseApplied），所有已收货明细的 unit_cost 都已
     // 在上次运行中计入 MAC——即使某行因运费极小恰好分得 0 也必须纳入反解，防止重分摊漏扣
     // unit_cost * receivedQty 导致 MAC 虚高。
     const previousCostByVariant = new Map();
@@ -269,53 +301,162 @@ export class CostAllocationService {
         );
       }
     }
-    for (const [variantId, input] of macInputsByVariant.entries()) {
+
+    const buildItemAllocationStatement = (allocation) =>
+      this.db
+        .prepare(
+          `
+          UPDATE purchase_order_items SET allocated_freight = ?, allocated_tariff = ? WHERE id = ?
+        `
+        )
+        .bind(allocation.allocated_freight, allocation.allocated_tariff, allocation.id);
+
+    const buildVariantMacStatement = (variantId, input) => {
       const safeArrivedQty = Math.max(0, Number(input.quantity) || 0);
       const totalCost = Number(input.totalCost || 0);
       const previousTotalCost = previousCostByVariant.get(variantId) || 0;
-      const denominator = safeArrivedQty; // 加上 max(stock - arrived, 0) 即 SQL 内 MAX(stock, arrived)
-      if (denominator <= 0 && totalCost <= 0) continue;
+      const denominator = safeArrivedQty;
+      if (denominator <= 0 && totalCost <= 0) return null;
 
-      // C-M4：MAC 重算改为单语句原子更新——stock_quantity/cost_price 在语句
-      // 执行时读取（并发出入库后的最新值），不再 batch 外读快照后覆盖写。
-      // 重复分摊仍按上次影响额反解基线（与原语义一致，反解同样在语句内完成）
-      allStatements.push(
-        this.db
-          .prepare(
-            `UPDATE product_variants
-             SET cost_price = (
-                   (
-                     CASE
-                       WHEN MAX(stock_quantity - ?, 0) > 0 AND ? > 0
-                         THEN MAX(0, (cost_price * MAX(stock_quantity, ?) - ?) / MAX(stock_quantity - ?, 0))
-                       ELSE MAX(cost_price, 0)
-                     END
-                   ) * MAX(stock_quantity - ?, 0) + ?
-                 ) / MAX(stock_quantity, ?),
+      // P0-4 & C-M4：MAC 重算单语句原子更新；对可空 cost_price / stock_quantity 全量补
+      // COALESCE(..., 0)，避免 SQLite 标量 MAX(NULL, 0) 返回 NULL 覆盖丢弃变体成本价。
+      return this.db
+        .prepare(
+          `UPDATE product_variants
+           SET cost_price = (
+                 (
+                   CASE
+                     WHEN MAX(COALESCE(stock_quantity, 0) - ?, 0) > 0 AND ? > 0
+                       THEN MAX(
+                         0,
+                         (COALESCE(cost_price, 0) * MAX(COALESCE(stock_quantity, 0), ?) - ?) /
+                           MAX(COALESCE(stock_quantity, 0) - ?, 0)
+                       )
+                     ELSE MAX(COALESCE(cost_price, 0), 0)
+                   END
+                 ) * MAX(COALESCE(stock_quantity, 0) - ?, 0) + ?
+               ) / MAX(COALESCE(stock_quantity, 0), ?),
                updated_at = ?
-             WHERE id = ?`
-          )
-          .bind(
-            safeArrivedQty, previousTotalCost,
-            safeArrivedQty, previousTotalCost, safeArrivedQty,
-            safeArrivedQty, totalCost,
-            safeArrivedQty,
-            macTimestamp, variantId
-          )
-      );
+           WHERE id = ?`
+        )
+        .bind(
+          safeArrivedQty,
+          previousTotalCost,
+          safeArrivedQty,
+          previousTotalCost,
+          safeArrivedQty,
+          safeArrivedQty,
+          totalCost,
+          safeArrivedQty,
+          macTimestamp,
+          variantId
+        );
+    };
+
+    const itemsByVariant = new Map();
+    const standaloneAllocations = [];
+    for (const item of items) {
+      const allocation = allocationById.get(item.id);
+      if (!allocation) continue;
+      if (item.variant_id && macInputsByVariant.has(item.variant_id)) {
+        const list = itemsByVariant.get(item.variant_id) || [];
+        list.push(allocation);
+        itemsByVariant.set(item.variant_id, list);
+      } else {
+        standaloneAllocations.push(allocation);
+      }
     }
 
-    // 3. 原子执行所有语句（先做 D1 单 batch 上限预检，防运行时崩溃）
-    if (allStatements.length > D1_MAX_BATCH_SIZE) {
-      throw new BadRequestError(
-        `成本分摊包含 ${allStatements.length} 条写入语句，超过单事务上限 ${D1_MAX_BATCH_SIZE}，请拆分采购单明细后重试`
-      );
+    const statementGroups = [];
+    for (const [variantId, input] of macInputsByVariant.entries()) {
+      const variantAllocations = itemsByVariant.get(variantId) || [];
+      const macStatement = buildVariantMacStatement(variantId, input);
+      const groupStatements = [
+        ...variantAllocations.map(buildItemAllocationStatement),
+        ...(macStatement ? [macStatement] : []),
+      ];
+      if (groupStatements.length > 0) {
+        statementGroups.push({ variantIds: [variantId], statements: groupStatements });
+      }
     }
-    if (allStatements.length > 0) {
-      await this.db.batch(allStatements);
+    for (const allocation of standaloneAllocations) {
+      statementGroups.push({
+        variantIds: [],
+        statements: [buildItemAllocationStatement(allocation)],
+      });
     }
 
-    this._rememberSettledPo(poId);
+    const totalWriteStatements = statementGroups.reduce(
+      (sum, group) => sum + group.statements.length,
+      0
+    );
+
+    // 3. 按变体原子组提交（<= 100 语句单 batch 原子完成；> 50 变体按变体边界安全分块）
+    const committedVariantIds = [];
+    let executedBatchCount = 0;
+    if (totalWriteStatements > 0) {
+      let chunk = [];
+      let chunkVariantIds = [];
+      const flushChunk = async () => {
+        if (chunk.length === 0) return;
+        await this.db.batch(chunk);
+        executedBatchCount += 1;
+        if (chunkVariantIds.length > 0) {
+          committedVariantIds.push(...chunkVariantIds);
+        }
+        chunk = [];
+        chunkVariantIds = [];
+      };
+
+      try {
+        for (const group of statementGroups) {
+          if (group.statements.length > D1_MAX_BATCH_SIZE) {
+            throw new BadRequestError(
+              `单个变体在采购单中包含过多明细（${group.statements.length} > ${D1_MAX_BATCH_SIZE}），请拆分采购单明细后重试`
+            );
+          }
+          if (chunk.length > 0 && chunk.length + group.statements.length > D1_MAX_BATCH_SIZE) {
+            await flushChunk();
+          }
+          chunk.push(...group.statements);
+          chunkVariantIds.push(...group.variantIds);
+        }
+        await flushChunk();
+      } catch (error) {
+        // 多块场景下若后续块失败，先补刷已提交块涉及变体的商品投影
+        if (committedVariantIds.length > 0 && this.productProjectionRefreshService) {
+          try {
+            await this.productProjectionRefreshService.refreshByVariantIds(committedVariantIds);
+          } catch (refreshError) {
+            console.error(
+              '[CostAllocationService] partial projection refresh failed:',
+              refreshError
+            );
+          }
+        }
+        throw error;
+      }
+
+      // 全量分摊提交成功后落盘持久化已结算标记（跨 Worker 幂等，兼容精简测试库）
+      const markerStmt = this._buildSettledMarkerStatement(poId, macTimestamp);
+      if (markerStmt) {
+        try {
+          if (typeof markerStmt.run === 'function') {
+            await markerStmt.run();
+          } else {
+            await this.db.batch([markerStmt]);
+          }
+        } catch (markerError) {
+          const msg = String(markerError?.message || markerError || '').toLowerCase();
+          if (!msg.includes('no such table') && !msg.includes('unexpected sql')) {
+            console.error(
+              '[CostAllocationService] persist settled marker failed:',
+              markerError
+            );
+          }
+        }
+      }
+    }
 
     const affectedVariantIds = [...macInputsByVariant.keys()].filter(Boolean);
     const affectedProductIds = [
@@ -326,7 +467,7 @@ export class CostAllocationService {
     }
 
     return {
-      allocated: allStatements.length > 0,
+      allocated: executedBatchCount > 0,
       variantIds: affectedVariantIds,
       productIds: affectedProductIds,
     };

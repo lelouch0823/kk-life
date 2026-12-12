@@ -119,6 +119,7 @@ export function buildOrderLineProjectionStatement(
     expectedDisplayStatus = null,
     guardActiveOrder = false,
     guardUnarchivedOrder = false,
+    guardUnshippedOrder = false,
   } = {}
 ) {
   const whereClauses = ['id = ? AND order_id = ?'];
@@ -176,7 +177,22 @@ export function buildOrderLineProjectionStatement(
     );
   }
 
-  if (guardActiveOrder) {
+  if (guardUnshippedOrder) {
+    whereClauses.push(
+      `AND EXISTS (
+         SELECT 1 FROM orders o
+         WHERE o.id = order_lines.order_id
+           AND o.archived_at IS NULL
+           AND o.status NOT IN ('void', 'rejected', 'delivered')
+           AND COALESCE(o.delivery_status, '') NOT IN ('delivered', 'partially_returned', 'returned')
+       )`,
+      `AND ? >= COALESCE(
+         (SELECT SUM(r.quantity) FROM order_returns r WHERE r.order_line_id = order_lines.id AND r.status != 'cancelled'),
+         0
+       )`
+    );
+    params.push(toNonNegativeInt(nextOrderLine.shipped_qty));
+  } else if (guardActiveOrder) {
     whereClauses.push(
       "AND EXISTS (SELECT 1 FROM orders o WHERE o.id = order_lines.order_id AND o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected'))"
     );

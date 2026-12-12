@@ -2,6 +2,9 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { LogisticsUpdateSchema } from '../../../../schemas/order.js';
 import { OrderRepository } from '../../../../../../repositories/OrderRepository.js';
+import { buildPreviousWriteAssertionStatement } from '../../../../../../repositories/order/mutation-helpers.js';
+import { createOrderPayloadUpsertStatement } from '../../../../../../repositories/order/payloads.js';
+import { isPreviousWriteAssertionError } from '../../../../../../lib/db/errors.js';
 import { MSG } from '../../../../../../_shared/utils.js';
 import { BadRequestError, NotFoundError, ConflictError } from '../../../../errors.js';
 import { requireEntity } from '../../../../_shared/route-helpers.js';
@@ -79,19 +82,40 @@ app.patch('/:id/logistics', zValidator('json', LogisticsUpdateSchema), async (c)
   currentData.trackingNo = trackingNo;
   currentData.carrier = carrier;
 
-  const updateResult = await env.DB.prepare(
-    'UPDATE orders SET current_data = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL AND updated_at = ?'
-  )
-    .bind(JSON.stringify(currentData), Date.now(), id, Number(order.updatedAt) || Number(order.updated_at) || 0)
-    .run();
-  if ((updateResult?.meta?.changes || 0) !== 1) {
-    const fresh = await env.DB.prepare('SELECT archived_at FROM orders WHERE id = ?')
-      .bind(id)
-      .first();
-    if (fresh?.archived_at) {
-      throw new BadRequestError('订单已归档，请先恢复后再修改');
+  const timestamp = Date.now();
+  const serializedCurrentData = JSON.stringify(currentData);
+  const expectedUpdatedAt = Number(order.updatedAt) || Number(order.updated_at) || 0;
+  const statements = [
+    env.DB.prepare(
+      'UPDATE orders SET current_data = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL AND updated_at = ?'
+    ).bind(serializedCurrentData, timestamp, id, expectedUpdatedAt),
+    buildPreviousWriteAssertionStatement(env.DB),
+    createOrderPayloadUpsertStatement(env.DB, {
+      orderId: id,
+      originalData: order.originalData || currentData,
+      currentData: serializedCurrentData,
+      createdAt: Number(order.createdAt) || Number(order.created_at) || timestamp,
+      updatedAt: timestamp,
+    }),
+  ];
+
+  try {
+    const batchResults = await env.DB.batch(statements);
+    const updateChanges = batchResults?.[0]?.meta?.changes;
+    if (updateChanges !== undefined && Number(updateChanges) !== 1) {
+      throw new Error('malformed json');
     }
-    throw new ConflictError('订单已被并发修改，请刷新后重试');
+  } catch (error) {
+    if (isPreviousWriteAssertionError(error)) {
+      const fresh = await env.DB.prepare('SELECT archived_at FROM orders WHERE id = ?')
+        .bind(id)
+        .first();
+      if (fresh?.archived_at) {
+        throw new BadRequestError('订单已归档，请先恢复后再修改');
+      }
+      throw new ConflictError('订单已被并发修改，请刷新后重试');
+    }
+    throw error;
   }
 
   // 记录到时间轴

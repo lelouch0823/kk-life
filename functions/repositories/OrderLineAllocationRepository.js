@@ -165,7 +165,8 @@ export class OrderLineAllocationRepository {
                ELSE 'active'
              END,
              updated_at = ?
-         WHERE id = ?`
+         WHERE id = ?
+           AND status = 'active'`
       )
       .bind(
         releaseQty,
@@ -176,5 +177,23 @@ export class OrderLineAllocationRepository {
         options.updated_at ?? timestamp,
         allocation.id
       );
+  }
+
+  /**
+   * 批量整行释放活跃 allocation（避免单行超 ~90 条活跃 allocation 突破 D1 100 语句上限）
+   */
+  buildReleaseAllByOrderLineStatement(orderLineId, options = {}) {
+    const timestamp = options.now ?? options.released_at ?? Date.now();
+    return this.db
+      .prepare(
+        `UPDATE order_line_allocations
+         SET released_qty = COALESCE(allocated_qty, 0),
+             released_at = ?,
+             status = 'released',
+             updated_at = ?
+         WHERE order_line_id = ?
+           AND status = 'active'`
+      )
+      .bind(timestamp, options.updated_at ?? timestamp, orderLineId);
   }
 }

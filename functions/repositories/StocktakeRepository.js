@@ -10,6 +10,7 @@
 
 import { generateId, now } from '../api/utils/id.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import {
   AppError,
@@ -26,6 +27,12 @@ const MAX_STOCKTAKE_ITEMS_LIMIT = 5000;
 // cancel/updateItems 的并发守卫（审查发现 4）使用同一阈值。
 const ADJUST_CLAIM_STALE_MS = 10 * 60 * 1000;
 
+function isNoSuchTableError(error) {
+  return String(error?.message || error)
+    .toLowerCase()
+    .includes('no such table');
+}
+
 /**
  * changes() 断言语句：与前一条 UPDATE/UPSERT 组对使用，前一条 0 命中时
  * json_extract 解析 'not-json' 抛 "malformed JSON" 使整个 batch 回滚。
@@ -37,12 +44,6 @@ function buildChangesAssertionStatement(db) {
   return db.prepare(
     "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$') AS guard_ok"
   );
-}
-
-function isChangesAssertionError(error) {
-  return String(error?.message || error)
-    .toLowerCase()
-    .includes('malformed json');
 }
 
 export class StocktakeRepository {
@@ -118,7 +119,10 @@ export class StocktakeRepository {
           if (row?.id) categoryIds.add(row.id);
           if (row?.name) categoryNames.add(row.name);
         }
-      } catch {
+      } catch (error) {
+        if (!isNoSuchTableError(error)) {
+          throw error;
+        }
         // 兼容未初始化 categories 表的精简测试库，退化为直接匹配 products.category
       }
     }
@@ -151,7 +155,10 @@ export class StocktakeRepository {
               if (row?.product_id) matchedIds.add(row.product_id);
             }
           }
-        } catch {
+        } catch (error) {
+          if (!isNoSuchTableError(error)) {
+            throw error;
+          }
           // 兼容无 product_categories 表的测试环境
         }
       }
@@ -517,11 +524,7 @@ export class StocktakeRepository {
     // 按"旧差额"写入库存并标记 adjusted_at，随后改数既不会二次过账，
     // 也会让明细差额与实际过账口径背离
     const claimCutoff = now() - ADJUST_CLAIM_STALE_MS;
-    if (
-      stocktake.status === 'counting' &&
-      stocktake.adjusting_at != null &&
-      Number(stocktake.adjusting_at) >= claimCutoff
-    ) {
+    if (stocktake.adjusting_at != null && Number(stocktake.adjusting_at) >= claimCutoff) {
       throw new ConflictError('盘点调整正在执行中，无法修改明细');
     }
 
@@ -573,7 +576,8 @@ export class StocktakeRepository {
     }
     const systemQtyMap = new Map(existingItems.map((item) => [item.id, item.system_qty]));
 
-    const statements = [];
+    const statementGroups = [];
+    const writeClaimCutoff = now() - ADJUST_CLAIM_STALE_MS;
     for (const update of updates) {
       const actualQty = Number(update.actualQty);
       if (!Number.isFinite(actualQty)) continue;
@@ -591,18 +595,48 @@ export class StocktakeRepository {
         values.push(update.notes);
       }
 
-      statements.push(
+      statementGroups.push([
         this.db
           .prepare(
-            `UPDATE stocktake_items SET ${setClauses.join(', ')} WHERE id = ? AND stocktake_id = ?`
+            `UPDATE stocktake_items
+             SET ${setClauses.join(', ')}
+             WHERE id = ?
+               AND stocktake_id = ?
+               AND adjusted_at IS NULL
+               AND EXISTS (
+                 SELECT 1 FROM stocktakes s
+                 WHERE s.id = stocktake_items.stocktake_id
+                   AND s.status IN ('draft', 'counting')
+                   AND (s.adjusting_at IS NULL OR s.adjusting_at < ?)
+               )`
           )
-          .bind(...values, update.itemId, stocktakeId)
-      );
+          .bind(...values, update.itemId, stocktakeId, writeClaimCutoff),
+        buildChangesAssertionStatement(this.db),
+      ]);
     }
 
-    if (statements.length === 0) return 0;
-    await executeBatchChunks(this.db, statements);
-    return statements.length;
+    if (statementGroups.length === 0) return 0;
+
+    // 按 [UPDATE, changes()=1 断言] 原子组打包，严禁跨 100 语句边界拆裂
+    try {
+      let chunk = [];
+      for (const group of statementGroups) {
+        if (chunk.length > 0 && chunk.length + group.length > D1_MAX_BATCH_SIZE) {
+          await this.db.batch(chunk);
+          chunk = [];
+        }
+        chunk.push(...group);
+      }
+      if (chunk.length > 0) {
+        await this.db.batch(chunk);
+      }
+    } catch (error) {
+      if (isPreviousWriteAssertionError(error)) {
+        throw new ConflictError('盘点单状态或明细已被并发修改（正在调整或已完成过账），请刷新后重试');
+      }
+      throw error;
+    }
+    return statementGroups.length;
   }
 
   /**
@@ -684,12 +718,22 @@ export class StocktakeRepository {
           const placeholders = idChunk.map(() => '?').join(',');
           const { results: baselineRows = [] } = await this.db
             .prepare(
-              `SELECT variant_id, on_hand FROM inventory_balances WHERE variant_id IN (${placeholders})`
+              `SELECT
+                 pv.id AS variant_id,
+                 CASE WHEN ib.variant_id IS NOT NULL THEN 1 ELSE 0 END AS has_balance_row,
+                 COALESCE(ib.on_hand, pv.stock_quantity, 0) AS on_hand
+               FROM product_variants pv
+               LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+               WHERE pv.id IN (${placeholders})`
             )
             .bind(...idChunk)
             .all();
           for (const row of baselineRows || []) {
-            baselineMap.set(row.variant_id, Number(row.on_hand) || 0);
+            baselineMap.set(row.variant_id, {
+              onHand: Number(row.on_hand) || 0,
+              hasBalanceRow:
+                row.has_balance_row === undefined ? true : Boolean(row.has_balance_row),
+            });
           }
         }
       } catch (error) {
@@ -700,8 +744,9 @@ export class StocktakeRepository {
       const itemGroups = [];
       try {
         for (const item of pendingItems) {
-          const hasBaselineRow = baselineMap.has(item.variant_id);
-          const baselineOnHand = Math.max(0, baselineMap.get(item.variant_id) ?? 0);
+          const baselineEntry = baselineMap.get(item.variant_id);
+          const hasBaselineRow = Boolean(baselineEntry?.hasBalanceRow);
+          const baselineOnHand = Math.max(0, baselineEntry?.onHand ?? 0);
           const actualQty = Number(item.actual_qty) || 0;
           const rebasedDelta = actualQty - baselineOnHand;
           const rebasedDifference = rebasedDelta;
@@ -772,15 +817,21 @@ export class StocktakeRepository {
       }
 
       let appliedCount = 0;
+      const appliedVariantIds = [];
       try {
         let chunk = [];
         let chunkItemCount = 0;
+        let chunkVariantIds = [];
         const flushChunk = async () => {
           if (chunk.length === 0) return;
           await this.db.batch(chunk);
           appliedCount += chunkItemCount;
+          if (chunkVariantIds.length > 0) {
+            appliedVariantIds.push(...chunkVariantIds);
+          }
           chunk = [];
           chunkItemCount = 0;
+          chunkVariantIds = [];
         };
         for (const group of itemGroups) {
           if (chunk.length + group.statements.length > D1_MAX_BATCH_SIZE) {
@@ -788,20 +839,29 @@ export class StocktakeRepository {
           }
           chunk.push(...group.statements);
           chunkItemCount += 1;
+          if (group.variantWritten && group.item.variant_id) {
+            chunkVariantIds.push(group.item.variant_id);
+          }
         }
         await flushChunk();
-        await inventoryService.refreshProjections(
-          itemGroups
-            .filter((group) => group.variantWritten)
-            .map((group) => group.item.variant_id)
-            .filter(Boolean)
-        );
+        await inventoryService.refreshProjections(appliedVariantIds);
       } catch (error) {
+        // 已提交块的库存已生效：先补刷已提交变体的商品投影，避免读模型滞后
+        if (appliedVariantIds.length > 0) {
+          try {
+            await inventoryService.refreshProjections(appliedVariantIds);
+          } catch (refreshError) {
+            console.error(
+              '[StocktakeRepository.adjustInventory] partial projection refresh failed:',
+              refreshError
+            );
+          }
+        }
         // 不回滚已完成项（项级标记保证幂等）：释放认领，重试从剩余项续跑。
         // R1：基线 CAS 断言失败（"malformed json"）= 调整期间库存已变动，
         // 明确提示重试（重试会对剩余项重新读基线，不会拿旧基线硬过账）
         await this._clearAdjustingClaim(stocktakeId, claimTimestamp);
-        const baselineDrifted = isChangesAssertionError(error);
+        const baselineDrifted = isPreviousWriteAssertionError(error);
         throw new ConflictError(
           `盘点调整部分完成（${appliedCount}/${itemGroups.length} 项）：` +
             (baselineDrifted
@@ -812,12 +872,12 @@ export class StocktakeRepository {
       }
     }
 
-    // 全部项已应用（或本就无待调整项）：才把状态推进到 adjusted
+    // 全部项已应用（或本就无待调整项）：仅在仍持有本次 adjusting_at 认领时推进到 adjusted
     const finalizeResult = await this.db
       .prepare(
-        "UPDATE stocktakes SET status = 'adjusted', completed_at = ?, adjusting_at = NULL WHERE id = ? AND status = 'counting'"
+        "UPDATE stocktakes SET status = 'adjusted', completed_at = ?, adjusting_at = NULL WHERE id = ? AND status = 'counting' AND adjusting_at = ?"
       )
-      .bind(now(), stocktakeId)
+      .bind(now(), stocktakeId, claimTimestamp)
       .run();
     if (Number(finalizeResult?.meta?.changes || 0) !== 1) {
       throw new ConflictError('盘点单状态在调整过程中被并发修改，请核对明细后重试');

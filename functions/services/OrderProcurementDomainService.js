@@ -1,4 +1,4 @@
-import { BadRequestError } from '../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
 import { CommandIdempotencyRepository } from '../repositories/CommandIdempotencyRepository.js';
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
 import { PurchaseReceiptRepository } from '../repositories/PurchaseReceiptRepository.js';
@@ -60,12 +60,15 @@ function countReceiptWriteStatements(
 ) {
   return preparedReceipts.reduce(
     (total, prepared) => {
+      // 每条明细固定写入：PO 明细更新 + 断言 + 收货记录插入（3 条）+ 基础 outbox 事件
       let nextTotal = total + 3 + RECEIPT_BASE_EVENT_WRITE_COUNT;
 
+      // 关联订单行：order_line 投影更新 + 断言 + order 采购状态更新 + 断言（4 条）+ 订单进度 outbox 事件
       if (prepared.compatibilityOrderLineId && prepared.poItem?.pre_order_id) {
-        nextTotal += 2 + RECEIPT_ORDER_EVENT_WRITE_COUNT;
+        nextTotal += 4 + RECEIPT_ORDER_EVENT_WRITE_COUNT;
       }
 
+      // 变体库存：product_variants + inventory_balances + inventory_ledger + inventory_events（4 条）+ 库存 outbox 事件
       if (prepared.poItem?.variant_id) {
         nextTotal += 4 + RECEIPT_INVENTORY_EVENT_WRITE_COUNT;
       }
@@ -258,12 +261,17 @@ export class OrderProcurementDomainService {
         buildPreviousWriteAssertionStatement(this.db)
       );
 
+      const seenItemIds = new Set();
       for (const entry of items) {
         const normalizedEntry = normalizeReceiptEntry(entry);
         const purchaseOrderItemId = normalizedEntry.purchase_order_item_id;
         const receivedQty = normalizedEntry.received_qty;
         if (!purchaseOrderItemId) throw new BadRequestError('purchase_order_item_id is required');
         if (receivedQty <= 0) throw new BadRequestError('received_qty must be greater than 0');
+        if (seenItemIds.has(purchaseOrderItemId)) {
+          throw new BadRequestError('同一条采购明细不能在单次收货请求中重复提交');
+        }
+        seenItemIds.add(purchaseOrderItemId);
 
         const poItem = await requirePurchaseOrderItemForPo(this.db, poId, purchaseOrderItemId);
         const remainingReceivable = computeRemainingReceivable(poItem);
@@ -583,7 +591,7 @@ export class OrderProcurementDomainService {
         (resultIndex) => (writeResults?.[resultIndex]?.meta?.changes || 0) !== 1
       );
       if (hasGuardMismatch || hasOrderProjectionGuardMismatch) {
-        throw new BadRequestError('采购单明细收货进度已变化，请刷新后重试');
+        throw new ConflictError('采购单明细收货进度已变化，请刷新后重试');
       }
     } catch (error) {
       // 释放锁失败不应吞掉原始错误，也不应跳过幂等预留的清理
@@ -602,7 +610,7 @@ export class OrderProcurementDomainService {
         commandId: commandRecord.command_id,
       });
       if (isPreviousWriteAssertionError(error)) {
-        throw new BadRequestError('采购单明细收货进度已变化，请刷新后重试');
+        throw new ConflictError('采购单明细收货进度已变化，请刷新后重试');
       }
       throw error;
     }

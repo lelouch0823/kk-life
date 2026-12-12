@@ -78,7 +78,7 @@ async function findOrderDetailById(db, id, { activeOnly = false, label = 'order.
              c.name as customer_name, c.company as customer_company, c.phone as customer_phone
       FROM orders o
       ${ORDER_PAYLOADS_JOIN_SQL}
-      LEFT JOIN files f ON o.main_image_id = f.id
+      LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
       LEFT JOIN customers c ON o.customer_id = c.id
       WHERE o.id = ?${activeOnly ? ' AND o.archived_at IS NULL' : ''}
       `,
@@ -128,7 +128,7 @@ export async function findByIdAndSalesperson(db, id, salespersonId) {
              c.name as customer_name, c.company as customer_company, c.phone as customer_phone
       FROM orders o
       ${ORDER_PAYLOADS_JOIN_SQL}
-      LEFT JOIN files f ON o.main_image_id = f.id
+      LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
       LEFT JOIN customers c ON o.customer_id = c.id
       WHERE o.id = ? AND o.salesperson_id = ? AND o.archived_at IS NULL
       `,
@@ -151,15 +151,20 @@ export async function findByIdAndSalesperson(db, id, salespersonId) {
  * @param {number} thresholdTimestamp
  * @returns {Promise<Array<Object>>}
  */
-export async function findStalePending(db, thresholdTimestamp) {
+export async function findStalePending(db, thresholdTimestamp, { limit = 500 } = {}) {
+  const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 2000);
   const { results } = await query(
     db,
     `
       SELECT o.id, o.order_no, o.salesperson_id, o.status, o.created_at
       FROM orders o
-      WHERE o.status = 'pending' AND o.created_at < ?
+      WHERE o.status = 'pending'
+        AND o.archived_at IS NULL
+        AND o.created_at < ?
+      ORDER BY o.created_at ASC
+      LIMIT ?
       `,
-    [thresholdTimestamp],
+    [thresholdTimestamp, safeLimit],
     { label: 'order.findStalePending' }
   );
 
@@ -263,7 +268,7 @@ export async function listBySalesperson(
           ${ORDER_STATUS_PRIORITY_CASE} as status_priority
       FROM orders o
       ${ORDER_SUMMARY_PROJECTION_JOIN}
-      LEFT JOIN files f ON o.main_image_id = f.id
+      LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
       ${where}
       ORDER BY
           o.unread_by_sales DESC,
@@ -407,7 +412,7 @@ export async function listForAdmin(
       FROM orders o
       ${ORDER_SUMMARY_PROJECTION_JOIN}
       LEFT JOIN salespersons s ON o.salesperson_id = s.id
-      LEFT JOIN files f ON o.main_image_id = f.id
+      LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
       WHERE ${whereClause}
       ORDER BY
           o.unread_by_admin DESC,
@@ -447,6 +452,7 @@ export async function getFiles(db, orderId) {
       FROM order_files of
       JOIN files f ON of.file_id = f.id
       WHERE of.order_id = ?
+        AND (f.is_deleted IS NULL OR f.is_deleted = 0)
       ORDER BY of.sort_order ASC, f.created_at ASC
       `,
     [orderId],

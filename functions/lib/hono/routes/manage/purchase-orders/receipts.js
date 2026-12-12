@@ -26,6 +26,18 @@ import { getIdempotencyKey } from './helpers.js';
 
 const app = new Hono();
 
+async function requirePurchaseOrderExists(db, poId) {
+  const repo = new PurchaseOrderRepository(db);
+  if (typeof repo.existsById === 'function') {
+    const exists = await repo.existsById(poId);
+    if (!exists) {
+      throw new NotFoundError('采购单不存在');
+    }
+    return { id: poId };
+  }
+  return requireEntity(repo.findById(poId), () => new NotFoundError('采购单不存在'));
+}
+
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -62,8 +74,7 @@ app.post('/:id/receipts', zValidator('json', PurchaseOrderReceiptSchema), async 
   const body = c.req.valid('json');
   const idempotencyKey = getIdempotencyKey(c);
 
-  const repo = new PurchaseOrderRepository(c.env.DB);
-  await requireEntity(repo.findById(poId), () => new NotFoundError('采购单不存在'));
+  await requirePurchaseOrderExists(c.env.DB, poId);
 
   const domain = new OrderProcurementDomainService(c.env.DB);
   const result = await domain.recordPurchaseOrderReceipts(poId, body, {
@@ -116,8 +127,7 @@ app.post(
     const body = c.req.valid('json');
     const idempotencyKey = getIdempotencyKey(c);
 
-    const repo = new PurchaseOrderRepository(c.env.DB);
-    await requireEntity(repo.findById(poId), () => new NotFoundError('采购单不存在'));
+    await requirePurchaseOrderExists(c.env.DB, poId);
 
     const reversalService = new OrderProcurementReceiptReversalService(c.env.DB);
     const result = await reversalService.reverseReceipt(poId, receiptId, body, {
@@ -168,8 +178,7 @@ app.post('/:id/shortage-closures', zValidator('json', ShortageClosureSchema), as
   const body = c.req.valid('json');
   const idempotencyKey = getIdempotencyKey(c);
 
-  const repo = new PurchaseOrderRepository(c.env.DB);
-  await requireEntity(repo.findById(poId), () => new NotFoundError('采购单不存在'));
+  await requirePurchaseOrderExists(c.env.DB, poId);
 
   const shortageClosureService = new PurchaseOrderShortageClosureService(c.env.DB);
   const result = await shortageClosureService.closeShortages(poId, body, {

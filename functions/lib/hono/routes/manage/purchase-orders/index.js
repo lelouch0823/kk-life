@@ -13,10 +13,6 @@ import { zValidator } from '@hono/zod-validator';
 import { PurchaseOrderRepository } from '../../../../../repositories/PurchaseOrderRepository.js';
 import { PurchaseOrderService } from '../../../../../services/PurchaseOrderService.js';
 import { DomainOutboxPublisher } from '../../../../../services/DomainOutboxPublisher.js';
-import {
-  validatePurchaseOrderPreOrderBinding,
-  validatePurchaseOrderVariantItems,
-} from '../../../../../services/purchase-order-item-validation.js';
 import { NotFoundError, ConflictError } from '../../../errors.js';
 import { withCache } from '../../../middleware/cache.js';
 import { requirePermission } from '../../../middleware/auth.js';
@@ -188,53 +184,61 @@ app.post('/', zValidator('json', CreatePurchaseOrderSchema), async (c) => {
   }
 
   if (resume) {
-    await publishPurchaseOrderCacheEvent(c, {
-      eventType: 'purchase_order_created',
-      poId: resume.id,
-      payload: {
-        item_count: Array.isArray(body.items) ? body.items.length : 0,
-      },
-      commandId: reservation.record?.command_id,
-      correlationId: reservation.record?.command_id,
-    });
-    await commandIdempotencyRepo
-      .buildFinalizeStatement(reservation.record?.command_id, resume)
-      .run();
-    return c.json({ success: true, data: resume }, 201);
+    // P0-6：resume 前必须强校验 DB 中采购单确实存在，杜绝历史空草稿被删后触发幻影 201 提交；
+    // 且全流程包入 try/catch，失败时回退为 failed，避免 command_idempotency 永久卡死在 in_flight。
+    const persistedPo = resume?.id ? await repo.findById(resume.id) : null;
+    if (persistedPo) {
+      const resumePayload = { ...resume, ...persistedPo };
+      try {
+        await publishPurchaseOrderCacheEvent(c, {
+          eventType: 'purchase_order_created',
+          poId: resumePayload.id,
+          payload: {
+            item_count: Array.isArray(body.items) ? body.items.length : 0,
+          },
+          commandId: reservation.record?.command_id,
+          correlationId: reservation.record?.command_id,
+        });
+        await commandIdempotencyRepo
+          .buildFinalizeStatement(reservation.record?.command_id, resumePayload)
+          .run();
+        return c.json({ success: true, data: resumePayload }, 201);
+      } catch (resumeError) {
+        try {
+          await commandIdempotencyRepo
+            .buildFinalizeStatement(reservation.record?.command_id, resumePayload, 'failed')
+            .run();
+        } catch (finalizeError) {
+          console.error('Purchase-order create resume finalize failed:', finalizeError);
+        }
+        throw resumeError;
+      }
+    }
   }
 
-  const ownsReservation = resolveReservationOwnership(reservation);
+  const ownsReservation = resolveReservationOwnership(reservation) || Boolean(resume);
+  const service = new PurchaseOrderService(c.env.DB);
   let createdPo = null;
   let fullPo = null;
 
   try {
-    if (body.items && body.items.length > 0) {
-      await validatePurchaseOrderVariantItems(c.env.DB, body.items);
-      await validatePurchaseOrderPreOrderBinding(c.env.DB, body.items);
-    }
-
-    createdPo = await repo.create({
+    const poData = {
       remark: body.remark,
       currency: body.currency,
       allocation_method: body.allocation_method,
       estimated_shipping_cost: body.estimated_shipping_cost,
       estimated_tariff_cost: body.estimated_tariff_cost,
-    });
+    };
 
-    // 如果同时传入了明细项，一并添加
     if (body.items && body.items.length > 0) {
-      try {
-        await repo.addItems(createdPo.id, body.items);
-      } catch (error) {
-        if (typeof repo.deleteIfEmptyDraft === 'function') {
-          try {
-            await repo.deleteIfEmptyDraft(createdPo.id);
-          } catch (cleanupError) {
-            console.error('Purchase-order route draft cleanup failed:', cleanupError);
-          }
-        }
-        throw error;
-      }
+      // P1-9 & P0-6：带明细建单统一走 PurchaseOrderService.createManual，获取 pre_order 资源锁；
+      // 若 addItems 失败且空草稿已删除，createdPo 保持 null，catch 走 cleanupReservedCommand 杜绝幻影建单。
+      fullPo = await service.createManual(poData, body.items);
+      createdPo = fullPo;
+    } else {
+      createdPo = await repo.create(poData);
+      fullPo =
+        (await repo.findById(createdPo.id)) || buildCreatedPurchaseOrderShell(createdPo, body.items);
     }
 
     await publishPurchaseOrderCacheEvent(c, {
@@ -247,8 +251,6 @@ app.post('/', zValidator('json', CreatePurchaseOrderSchema), async (c) => {
       correlationId: reservation.record?.command_id,
     });
 
-    fullPo =
-      (await repo.findById(createdPo.id)) || buildCreatedPurchaseOrderShell(createdPo, body.items);
     await commandIdempotencyRepo
       .buildFinalizeStatement(reservation.record?.command_id, fullPo)
       .run();
@@ -266,19 +268,26 @@ app.post('/', zValidator('json', CreatePurchaseOrderSchema), async (c) => {
     });
     return c.json({ success: true, data: fullPo }, 201);
   } catch (error) {
-    if (createdPo) {
-      const failedPayload =
-        fullPo ||
-        (await repo.findById(createdPo.id)) ||
-        buildCreatedPurchaseOrderShell(createdPo, body.items);
+    const candidatePo = createdPo || error?.createdPo || null;
+    let persistedOnFailure = null;
+    if (candidatePo?.id) {
+      try {
+        persistedOnFailure = fullPo || (await repo.findById(candidatePo.id));
+      } catch {
+        persistedOnFailure = fullPo || null;
+      }
+    }
+
+    if (persistedOnFailure) {
       try {
         await commandIdempotencyRepo
-          .buildFinalizeStatement(reservation.record?.command_id, failedPayload, 'failed')
+          .buildFinalizeStatement(reservation.record?.command_id, persistedOnFailure, 'failed')
           .run();
       } catch (finalizeError) {
         console.error('Purchase-order create idempotency finalize failed:', finalizeError);
       }
     } else {
+      createdPo = null;
       await cleanupReservedCommand({
         commandIdempotencyRepo,
         db: c.env.DB,
@@ -313,22 +322,38 @@ app.post('/from-orders', zValidator('json', CreateFromOrdersSchema), async (c) =
   }
 
   if (resume) {
-    await publishPurchaseOrderCacheEvent(c, {
-      eventType: 'purchase_order_created_from_orders',
-      poId: resume.id,
-      payload: {
-        order_ids: orderIds,
-      },
-      commandId: reservation.record?.command_id,
-      correlationId: reservation.record?.command_id,
-    });
-    await commandIdempotencyRepo
-      .buildFinalizeStatement(reservation.record?.command_id, resume)
-      .run();
-    return c.json({ success: true, data: resume }, 201);
+    const repo = new PurchaseOrderRepository(c.env.DB);
+    const persistedPo = resume?.id ? await repo.findById(resume.id) : null;
+    if (persistedPo) {
+      const resumePayload = { ...resume, ...persistedPo };
+      try {
+        await publishPurchaseOrderCacheEvent(c, {
+          eventType: 'purchase_order_created_from_orders',
+          poId: resumePayload.id,
+          payload: {
+            order_ids: orderIds,
+          },
+          commandId: reservation.record?.command_id,
+          correlationId: reservation.record?.command_id,
+        });
+        await commandIdempotencyRepo
+          .buildFinalizeStatement(reservation.record?.command_id, resumePayload)
+          .run();
+        return c.json({ success: true, data: resumePayload }, 201);
+      } catch (resumeError) {
+        try {
+          await commandIdempotencyRepo
+            .buildFinalizeStatement(reservation.record?.command_id, resumePayload, 'failed')
+            .run();
+        } catch (finalizeError) {
+          console.error('Purchase-order from-orders resume finalize failed:', finalizeError);
+        }
+        throw resumeError;
+      }
+    }
   }
 
-  const ownsReservation = resolveReservationOwnership(reservation);
+  const ownsReservation = resolveReservationOwnership(reservation) || Boolean(resume);
   let po = null;
 
   try {
@@ -397,14 +422,19 @@ app.put('/:id', zValidator('json', UpdatePurchaseOrderSchema), async (c) => {
     () => new NotFoundError('采购单不存在')
   );
 
-  // F12：乐观并发控制——expectedUpdatedAt 与库中 updated_at 不匹配则 409。
-  // null/缺省 = 不启用（旧客户端兼容）
+  // F12 & P1-13：乐观并发控制——expectedUpdatedAt 下沉到 SQL WHERE updated_at = ?
   const { expectedUpdatedAt, ...updates } = body;
   if (expectedUpdatedAt != null && Number(currentPo.updated_at || 0) !== Number(expectedUpdatedAt)) {
     throw new ConflictError('采购单已被其他用户修改，请刷新后重试（乐观并发冲突）');
   }
 
-  const updated = await repo.update(c.req.param('id'), updates);
+  const updated =
+    expectedUpdatedAt != null
+      ? await repo.update(c.req.param('id'), updates, { expectedUpdatedAt })
+      : await repo.update(c.req.param('id'), updates);
+  if (!updated && expectedUpdatedAt != null) {
+    throw new ConflictError('采购单已被其他用户修改，请刷新后重试（乐观并发冲突）');
+  }
   requireMutationSuccess(updated, '未找到采购单或无有效字段更新');
 
   let po = await requireEntity(
@@ -570,6 +600,7 @@ app.post('/:id/allocate', async (c) => {
   const po = await requireCompletedPurchaseOrder(repo, poId, '执行成本分摊');
   const service = new PurchaseOrderService(c.env.DB);
   await service.allocateCosts(poId);
+  const updatedPo = (await repo.findById(poId)) || po;
 
   await publishPurchaseOrderCacheEvent(c, {
     eventType: 'purchase_order_cost_allocated',
@@ -587,7 +618,7 @@ app.post('/:id/allocate', async (c) => {
     summary: `Allocated costs for purchase order ${poId}`,
   });
 
-  return c.json({ success: true, data: po });
+  return c.json({ success: true, data: updatedPo });
 });
 
 export default app;

@@ -1,4 +1,6 @@
 import { BadRequestError } from '../../lib/hono/errors.js';
+import { D1_MAX_BATCH_SIZE } from '../../api/utils/constants.js';
+import { chunkArray } from '../../lib/db/batch.js';
 import { DomainOutboxRepository } from '../../repositories/DomainOutboxRepository.js';
 import { OrderLineAllocationRepository } from '../../repositories/OrderLineAllocationRepository.js';
 import { toNonNegativeInt } from '../../api/utils/number.js';
@@ -27,17 +29,73 @@ import {
   assertUnshipAllowed,
   assertReturnAllowed,
   queryReturnedQuantity,
-  queryDerivedDeliveryStatus,
   queryOrderReturn,
 } from './validators.js';
 
 import {
   buildNextLineState,
   buildOrderTouchStatement,
+  buildOrderDeliveryStatusRecomputeStatement,
   buildShipmentLedgerStatement,
   buildOutboxStatements,
   buildCommandResult,
 } from './statement-builders.js';
+
+const ALLOCATION_BATCH_COLLAPSE_THRESHOLD = 80;
+const SAFE_ALLOCATION_ID_CHUNK_SIZE = 90;
+
+function buildBatchSafeAllocationReleaseStatements(
+  db,
+  allocationRepo,
+  releasePlan,
+  timestamp,
+  reservedSlotCount
+) {
+  if (releasePlan.length === 0) return [];
+  if (releasePlan.length + reservedSlotCount <= D1_MAX_BATCH_SIZE) {
+    return releasePlan.map(({ allocation, releaseQty }) =>
+      allocationRepo.buildReleaseStatement(allocation, releaseQty, {
+        now: timestamp,
+        updated_at: timestamp,
+      })
+    );
+  }
+
+  const fullReleaseIds = [];
+  const partialStatements = [];
+  for (const { allocation, releaseQty, releasable } of releasePlan) {
+    if (releaseQty >= releasable) {
+      fullReleaseIds.push(allocation.id);
+    } else {
+      partialStatements.push(
+        allocationRepo.buildReleaseStatement(allocation, releaseQty, {
+          now: timestamp,
+          updated_at: timestamp,
+        })
+      );
+    }
+  }
+
+  const statements = [];
+  for (const idChunk of chunkArray(fullReleaseIds, SAFE_ALLOCATION_ID_CHUNK_SIZE)) {
+    const placeholders = idChunk.map(() => '?').join(',');
+    statements.push(
+      db
+        .prepare(
+          `UPDATE order_line_allocations
+           SET released_qty = COALESCE(allocated_qty, 0),
+               released_at = ?,
+               status = 'released',
+               updated_at = ?
+           WHERE status = 'active'
+             AND id IN (${placeholders})`
+        )
+        .bind(timestamp, timestamp, ...idChunk)
+    );
+  }
+  statements.push(...partialStatements);
+  return statements;
+}
 
 export class OrderLineFulfillmentService {
   constructor(db, deps = {}) {
@@ -133,17 +191,28 @@ export class OrderLineFulfillmentService {
       reserved_qty: Math.max(currentReserved - quantityToRelease, 0),
     });
 
+    const releaseStatements =
+      activeAllocations.length > ALLOCATION_BATCH_COLLAPSE_THRESHOLD &&
+      typeof this.allocationRepo.buildReleaseAllByOrderLineStatement === 'function'
+        ? [
+            this.allocationRepo.buildReleaseAllByOrderLineStatement(lineId, {
+              now: timestamp,
+              updated_at: timestamp,
+            }),
+          ]
+        : activeAllocations.map((allocation) =>
+            this.allocationRepo.buildReleaseStatement(allocation, getAllocationRemaining(allocation), {
+              now: timestamp,
+              updated_at: timestamp,
+            })
+          );
+
     const statements = [
       buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp, {
         allowTerminalOrder: true,
       }),
       buildPreviousWriteAssertionStatement(this.db),
-      ...activeAllocations.map((allocation) =>
-        this.allocationRepo.buildReleaseStatement(allocation, getAllocationRemaining(allocation), {
-          now: timestamp,
-          updated_at: timestamp,
-        })
-      ),
+      ...releaseStatements,
       buildOrderTouchStatement(this.db, orderId, timestamp),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
         order: line,
@@ -181,10 +250,6 @@ export class OrderLineFulfillmentService {
 
     const inventory = await queryInventoryBalance(this.db, line.variant_id);
     const readyQuantity = getReadyLineQuantity(line);
-    const totalReadyQuantity = Math.max(
-      toNonNegativeInt(line.received_qty) - toNonNegativeInt(line.shipped_qty),
-      0
-    );
     const reserveCapacity = Math.max(readyQuantity, toNonNegativeInt(inventory.available));
     if (quantity > reserveCapacity) {
       throw new BadRequestError(`reserve quantity exceeds available stock: ${reserveCapacity}`);
@@ -198,9 +263,10 @@ export class OrderLineFulfillmentService {
     const statements = [
       buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp),
       buildPreviousWriteAssertionStatement(this.db),
-      // 容量仲裁下沉到 batch 内——左式统计该 variant_id 全部活跃 allocation + 本次请求，
-      // 右式取 MAX(本行累计可履约到货量, COALESCE(available, 0))，避免单行反复预留超卖，
-      // 并兼容尚未建立 inventory_balances 行的变体。
+      // 容量仲裁下沉到 batch 内——左右式统一按 variant_id 作用域对齐：
+      // 左式统计该 variant_id 全部活跃 allocation + 本次请求，
+      // 右式取 MAX(该 variant_id 全部未归档活跃订单行在途可履约就绪量之和, COALESCE(available, 0))，
+      // 既防止单行/多行超卖，又避免同变体多行各自到货在 available=0 时互锁误拒。
       this.db
         .prepare(
           `INSERT INTO order_line_allocations (
@@ -214,7 +280,17 @@ export class OrderLineFulfillmentService {
             FROM order_line_allocations a
             WHERE a.variant_id = ? AND a.status = 'active'
           ) + ? <= MAX(
-            ?,
+            COALESCE(
+              (
+                SELECT SUM(MAX(COALESCE(ol.received_qty, 0) - COALESCE(ol.shipped_qty, 0), 0))
+                FROM order_lines ol
+                JOIN orders o ON o.id = ol.order_id
+                WHERE ol.variant_id = ?
+                  AND o.archived_at IS NULL
+                  AND o.status NOT IN ('void', 'rejected')
+              ),
+              0
+            ),
             COALESCE(
               (
                 SELECT MAX(0, ib.on_hand - ib.reserved)
@@ -235,7 +311,7 @@ export class OrderLineFulfillmentService {
           timestamp,
           line.variant_id,
           quantity,
-          totalReadyQuantity,
+          line.variant_id,
           line.variant_id
         ),
       // R6：INSERT..SELECT 0 行（容量仲裁拒绝）必须回滚——紧随 changes()=1
@@ -294,7 +370,7 @@ export class OrderLineFulfillmentService {
     const nextLineState = buildNextLineState(line, {
       reserved_qty: Math.max(currentReserved - quantity, 0),
     });
-    const releaseStatements = [];
+    const releasePlan = [];
     let remainingToRelease = quantity;
 
     for (const allocation of activeAllocations) {
@@ -303,30 +379,34 @@ export class OrderLineFulfillmentService {
       if (releasable <= 0) continue;
 
       const releaseQty = Math.min(releasable, remainingToRelease);
-      releaseStatements.push(
-        this.allocationRepo.buildReleaseStatement(allocation, releaseQty, {
-          now: timestamp,
-          updated_at: timestamp,
-        })
-      );
+      releasePlan.push({ allocation, releaseQty, releasable });
       remainingToRelease -= releaseQty;
     }
+
+    const outboxStatements = buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
+      order: line,
+      orderId,
+      lineId,
+      action: 'release',
+      quantity,
+      nextLineState,
+      timestamp,
+      actorName: options.actorName || null,
+    });
+    const releaseStatements = buildBatchSafeAllocationReleaseStatements(
+      this.db,
+      this.allocationRepo,
+      releasePlan,
+      timestamp,
+      3 + outboxStatements.length
+    );
 
     const statements = [
       buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp),
       buildPreviousWriteAssertionStatement(this.db),
       ...releaseStatements,
       buildOrderTouchStatement(this.db, orderId, timestamp),
-      ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
-        order: line,
-        orderId,
-        lineId,
-        action: 'release',
-        quantity,
-        nextLineState,
-        timestamp,
-        actorName: options.actorName || null,
-      }),
+      ...outboxStatements,
     ];
 
     await runGuardedBatch(this.db, statements, 'order line was modified concurrently');
@@ -370,7 +450,7 @@ export class OrderLineFulfillmentService {
       reserved_qty: Math.max(currentReserved - reservedConsumed, 0),
       shipped_qty: toNonNegativeInt(line.shipped_qty) + quantity,
     });
-    const sideEffectStatements = [];
+    const allocationReleasePlan = [];
 
     if (reservedConsumed > 0) {
       const activeAllocations = await this.allocationRepo.listActiveByOrderLine(lineId);
@@ -382,12 +462,7 @@ export class OrderLineFulfillmentService {
         if (releasable <= 0) continue;
 
         const releaseQty = Math.min(releasable, remainingToRelease);
-        sideEffectStatements.push(
-          this.allocationRepo.buildReleaseStatement(allocation, releaseQty, {
-            now: timestamp,
-            updated_at: timestamp,
-          })
-        );
+        allocationReleasePlan.push({ allocation, releaseQty, releasable });
         remainingToRelease -= releaseQty;
         releasedTotal += releaseQty;
       }
@@ -425,7 +500,26 @@ export class OrderLineFulfillmentService {
       },
     });
 
-    sideEffectStatements.push(
+    const outboxStatements = buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
+      order: line,
+      orderId,
+      lineId,
+      action: 'ship',
+      quantity,
+      nextLineState,
+      timestamp,
+      actorName: options.actorName || null,
+    });
+    const fixedStatementsCount =
+      2 + 1 + (shipment?.statements?.length || 0) + 1 + outboxStatements.length;
+    const sideEffectStatements = [
+      ...buildBatchSafeAllocationReleaseStatements(
+        this.db,
+        this.allocationRepo,
+        allocationReleasePlan,
+        timestamp,
+        fixedStatementsCount
+      ),
       buildShipmentLedgerStatement(this.db, this.uuid, {
         orderId,
         lineId,
@@ -438,17 +532,8 @@ export class OrderLineFulfillmentService {
       }),
       ...(shipment?.statements || []),
       buildOrderTouchStatement(this.db, orderId, timestamp),
-      ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
-        order: line,
-        orderId,
-        lineId,
-        action: 'ship',
-        quantity,
-        nextLineState,
-        timestamp,
-        actorName: options.actorName || null,
-      })
-    );
+      ...outboxStatements,
+    ];
 
     await runGuardedBatch(
       this.db,
@@ -480,6 +565,13 @@ export class OrderLineFulfillmentService {
     if (quantity > currentShipped) {
       throw new BadRequestError(`unship quantity exceeds shipped quantity: ${currentShipped}`);
     }
+    const returnedQty = await queryReturnedQuantity(this.db, lineId);
+    const unshippableQty = Math.max(currentShipped - returnedQty, 0);
+    if (quantity > unshippableQty) {
+      throw new BadRequestError(
+        `unship quantity exceeds unreturned shipped quantity: ${unshippableQty}`
+      );
+    }
 
     const inventory = await queryInventoryBalance(this.db, line.variant_id);
     const timestamp = this.now();
@@ -502,7 +594,9 @@ export class OrderLineFulfillmentService {
     });
 
     const statements = [
-      buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp),
+      buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp, {
+        guardUnship: true,
+      }),
       buildPreviousWriteAssertionStatement(this.db),
       buildShipmentLedgerStatement(this.db, this.uuid, {
         orderId,
@@ -561,7 +655,6 @@ export class OrderLineFulfillmentService {
     const nextReturnedQty = returnedQty + quantity;
     const nextLineState = buildNextLineState(line);
     const returnId = this.uuid();
-    const nextOrderDeliveryStatus = await queryDerivedDeliveryStatus(this.db, orderId, quantity);
 
     const restock = await this.inventoryService.buildMutationStatements({
       type: 'order_return_restock',
@@ -582,17 +675,21 @@ export class OrderLineFulfillmentService {
     const statements = [
       this.db
         .prepare(
-          'UPDATE orders SET delivery_status = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL AND delivery_status = ?'
-        )
-        .bind(nextOrderDeliveryStatus, timestamp, orderId, line.delivery_status),
-      buildPreviousWriteAssertionStatement(this.db),
-      this.db
-        .prepare(
           `INSERT INTO order_returns (
              id, order_id, order_line_id, variant_id, quantity, status, reason, note, created_by, created_at, updated_at
            )
            SELECT ?, ?, ?, ?, ?, 'restocked', ?, ?, ?, ?, ?
-           WHERE (
+           WHERE EXISTS (
+             SELECT 1
+             FROM orders o
+             WHERE o.id = ?
+               AND o.archived_at IS NULL
+               AND (
+                 o.status = 'fulfilled'
+                 OR o.delivery_status IN ('delivered', 'partially_returned', 'returned')
+               )
+           )
+           AND (
              SELECT COALESCE(SUM(quantity), 0)
              FROM order_returns
              WHERE order_line_id = ? AND status != 'cancelled'
@@ -612,14 +709,16 @@ export class OrderLineFulfillmentService {
           options.actorName || null,
           timestamp,
           timestamp,
+          orderId,
           lineId,
           quantity,
           lineId,
           orderId
         ),
       buildPreviousWriteAssertionStatement(this.db),
+      buildOrderDeliveryStatusRecomputeStatement(this.db, orderId, timestamp),
+      buildPreviousWriteAssertionStatement(this.db),
       ...(restock?.statements || []),
-      buildOrderTouchStatement(this.db, orderId, timestamp),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
         order: line,
         orderId,
@@ -683,10 +782,9 @@ export class OrderLineFulfillmentService {
       0
     );
     const nextLineState = buildNextLineState(line);
-    const nextOrderDeliveryStatus = await queryDerivedDeliveryStatus(this.db, orderId, -quantity);
 
     const reversal = await this.inventoryService.buildMutationStatements({
-      type: 'order_return_cancelled',
+      type: 'inventory_adjusted_reversal',
       variantId: line.variant_id,
       quantityDelta: -quantity,
       orderId,
@@ -704,18 +802,23 @@ export class OrderLineFulfillmentService {
     const statements = [
       this.db
         .prepare(
-          "UPDATE order_returns SET status = 'cancelled', updated_at = ? WHERE id = ? AND order_id = ? AND order_line_id = ? AND status = 'restocked'"
+          `UPDATE order_returns
+           SET status = 'cancelled', updated_at = ?
+           WHERE id = ?
+             AND order_id = ?
+             AND order_line_id = ?
+             AND status = 'restocked'
+             AND EXISTS (
+               SELECT 1 FROM orders o
+               WHERE o.id = order_returns.order_id
+                 AND o.archived_at IS NULL
+             )`
         )
         .bind(timestamp, returnId, orderId, lineId),
       buildPreviousWriteAssertionStatement(this.db),
-      this.db
-        .prepare(
-          'UPDATE orders SET delivery_status = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL AND delivery_status = ?'
-        )
-        .bind(nextOrderDeliveryStatus, timestamp, orderId, line.delivery_status),
+      buildOrderDeliveryStatusRecomputeStatement(this.db, orderId, timestamp),
       buildPreviousWriteAssertionStatement(this.db),
       ...(reversal?.statements || []),
-      buildOrderTouchStatement(this.db, orderId, timestamp),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
         order: line,
         orderId,

@@ -340,8 +340,11 @@ describe('manage order list routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(db.prepare.mock.calls[0][0]).toContain('order_line_snapshot.snapshot_name LIKE ?');
+    expect(db.prepare.mock.calls[0][0]).toContain('order_summary_projection');
+    expect(db.prepare.mock.calls[0][0]).toContain('order_summary.snapshot_name LIKE ?');
     expect(exportStmt.bind).toHaveBeenCalledWith(
+      '%Snapshot Chair%',
+      '%Snapshot Chair%',
       '%Snapshot Chair%',
       '%Snapshot Chair%',
       '%Snapshot Chair%'
@@ -384,8 +387,9 @@ describe('manage order list routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(db.prepare.mock.calls[0][0]).toContain('partially_returned');
-    expect(exportStmt.bind).toHaveBeenCalledWith('partially_returned');
+    expect(db.prepare.mock.calls[0][0]).toContain('order_summary_projection');
+    expect(db.prepare.mock.calls[0][0]).toContain('effective_delivery_status');
+    expect(exportStmt.bind).toHaveBeenCalledWith('partially_returned', 'partially_returned');
 
     const csv = await res.text();
     expect(csv).toContain('履约状态');

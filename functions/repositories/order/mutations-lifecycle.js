@@ -9,7 +9,7 @@
 
 import { now } from '../../api/utils/id.js';
 import { ORDER_RESERVATION_ACTIVE_STATUSES } from '../../api/utils/constants.js';
-import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../../lib/hono/errors.js';
 import {
   buildPreviousWriteAssertionStatement,
   getUnreadSelfField,
@@ -128,7 +128,8 @@ export async function restore(db, id) {
 
 /**
  * 彻底删除订单及其关联数据 (Cascading Delete)
- * 在同一 D1 batch 首位原子复核：无活跃订单预留状态、无行级预留/发货、无活跃 allocation、无 payments 流水
+ * 在同一 D1 batch 首位原子复核：无活跃订单预留状态、无行级预留/发货、无活跃 allocation、
+ * 无 payments 流水、无活跃采购明细、无发/退货凭证；目标不存在时准确返回 404 NotFoundError。
  * @param {D1Database} db
  * @param {string} id
  */
@@ -156,6 +157,26 @@ export async function deleteWithRelations(db, id) {
            AND NOT EXISTS (
              SELECT 1 FROM payments p
              WHERE p.order_id = orders.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM purchase_order_items poi
+             JOIN purchase_orders po ON po.id = poi.po_id
+             WHERE (
+               poi.pre_order_id = orders.id
+               OR poi.order_line_id IN (SELECT id FROM order_lines ol2 WHERE ol2.order_id = orders.id)
+             )
+               AND (
+                 (po.status != 'cancelled' AND COALESCE(poi.display_status, 'open') != 'cancelled')
+                 OR COALESCE(poi.received_qty, 0) > 0
+               )
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM order_shipments os
+             WHERE os.order_id = orders.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM order_returns r
+             WHERE r.order_id = orders.id
            )`
       )
       .bind(timestamp, id, ...RESERVATION_ACTIVE_STATUS_LIST),
@@ -178,8 +199,16 @@ export async function deleteWithRelations(db, id) {
     await db.batch(statements);
   } catch (error) {
     if (isPreviousWriteAssertionError(error)) {
+      const existing = await db
+        .prepare('SELECT id FROM orders WHERE id = ?')
+        .bind(id)
+        .first()
+        .catch(() => null);
+      if (!existing) {
+        throw new NotFoundError(`订单不存在: ${id}`);
+      }
       throw new ConflictError(
-        '订单存在收款/退款流水、活跃预留或发货记录，无法彻底删除，请刷新后重试'
+        '订单存在收款/退款流水、活跃采购明细、活跃预留或发退货凭证，无法彻底删除，请刷新后重试'
       );
     }
     throw error;

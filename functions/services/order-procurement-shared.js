@@ -1,4 +1,5 @@
 import { BadRequestError, NotFoundError } from '../lib/hono/errors.js';
+import { isPreviousWriteAssertionError as isDbPreviousWriteAssertionError } from '../lib/db/errors.js';
 import { toNonNegativeInt } from './purchase-order-projection.js';
 
 export { buildOrderLineProjectionStatement, queryInventoryBalance } from './order-line-shared.js';
@@ -318,9 +319,7 @@ export function buildPreviousWriteAssertionStatement(db) {
 }
 
 export function isPreviousWriteAssertionError(error) {
-  return String(error?.message || error)
-    .toLowerCase()
-    .includes('malformed json');
+  return isDbPreviousWriteAssertionError(error);
 }
 
 export async function requireOrderLine(db, orderId, orderLineId) {

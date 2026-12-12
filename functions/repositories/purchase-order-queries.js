@@ -30,7 +30,10 @@ export async function findPurchaseOrderDetail({ db, id }) {
       COALESCE(poi.snapshot_sku, ols.snapshot_sku) AS snapshot_sku,
       COALESCE(poi.snapshot_specs, ols.snapshot_specs) AS snapshot_specs,
       COALESCE(poi.snapshot_image, ols.snapshot_image) AS snapshot_image,
-      COALESCE(json_extract(poi.snapshot_specs, '$.brand'), json_extract(ols.snapshot_specs, '$.brand')) AS snapshot_brand,
+      COALESCE(
+        CASE WHEN json_valid(poi.snapshot_specs) THEN json_extract(poi.snapshot_specs, '$.brand') END,
+        CASE WHEN json_valid(ols.snapshot_specs) THEN json_extract(ols.snapshot_specs, '$.brand') END
+      ) AS snapshot_brand,
       COALESCE(pr.receipt_count, 0) AS receipt_count,
       pr.last_received_at AS last_received_at
     FROM purchase_order_items poi
@@ -47,6 +50,11 @@ export async function findPurchaseOrderDetail({ db, id }) {
         MAX(snapshot_specs) AS snapshot_specs,
         MAX(snapshot_image) AS snapshot_image
       FROM order_lines
+      WHERE order_id IN (
+        SELECT pre_order_id
+        FROM purchase_order_items
+        WHERE po_id = ? AND pre_order_id IS NOT NULL
+      )
       GROUP BY order_id, product_id, variant_id
     ) ols ON ols.order_id = poi.pre_order_id
       AND ols.product_id = poi.product_id
@@ -57,13 +65,14 @@ export async function findPurchaseOrderDetail({ db, id }) {
         COUNT(*) AS receipt_count,
         MAX(received_at) AS last_received_at
       FROM purchase_receipts
+      WHERE purchase_order_id = ?
       GROUP BY purchase_order_item_id
     ) pr ON pr.purchase_order_item_id = poi.id
     WHERE poi.po_id = ?
     ORDER BY poi.created_at ASC
   `
       )
-      .bind(id)
+      .bind(id, id, id)
       .all(),
     db
       .prepare(
@@ -80,7 +89,10 @@ export async function findPurchaseOrderDetail({ db, id }) {
       COALESCE(poi_item.snapshot_sku, ol.snapshot_sku) AS snapshot_sku,
       COALESCE(poi_item.snapshot_specs, ol.snapshot_specs) AS snapshot_specs,
       COALESCE(poi_item.snapshot_image, ol.snapshot_image) AS snapshot_image,
-      COALESCE(json_extract(poi_item.snapshot_specs, '$.brand'), json_extract(ol.snapshot_specs, '$.brand')) AS snapshot_brand,
+      COALESCE(
+        CASE WHEN json_valid(poi_item.snapshot_specs) THEN json_extract(poi_item.snapshot_specs, '$.brand') END,
+        CASE WHEN json_valid(ol.snapshot_specs) THEN json_extract(ol.snapshot_specs, '$.brand') END
+      ) AS snapshot_brand,
       COALESCE(rr.reversed_qty, 0) AS reversed_qty,
       COALESCE(rr.reversal_count, 0) AS reversal_count,
       rr.last_reversed_at AS last_reversed_at
@@ -96,13 +108,14 @@ export async function findPurchaseOrderDetail({ db, id }) {
         COUNT(*) AS reversal_count,
         MAX(created_at) AS last_reversed_at
       FROM purchase_receipt_reversals
+      WHERE purchase_order_id = ?
       GROUP BY original_receipt_id
     ) rr ON rr.original_receipt_id = pr.id
     WHERE pr.purchase_order_id = ?
     ORDER BY pr.received_at DESC, pr.created_at DESC
   `
       )
-      .bind(id)
+      .bind(id, id)
       .all(),
   ]);
 
@@ -176,6 +189,26 @@ export async function listPurchaseOrders({ db, filters = {} }) {
     db
       .prepare(
         `
+      WITH paged_po AS (
+        SELECT *
+        FROM purchase_orders
+        WHERE ${where}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ? OFFSET ?
+      ),
+      agg AS (
+        SELECT
+          po_id,
+          COUNT(*) AS item_count,
+          COALESCE(SUM(quantity), 0) AS ordered_qty,
+          COALESCE(SUM(received_qty), 0) AS received_qty,
+          COALESCE(SUM(cancelled_qty), 0) AS cancelled_qty,
+          COALESCE(SUM(MAX(quantity - received_qty - cancelled_qty, 0)), 0) AS outstanding_qty,
+          COALESCE(SUM(quantity * unit_cost), 0) AS total_goods_cost
+        FROM purchase_order_items
+        WHERE po_id IN (SELECT id FROM paged_po)
+        GROUP BY po_id
+      )
       SELECT po.*,
         COALESCE(agg.item_count, 0) AS item_count,
         COALESCE(agg.ordered_qty, 0) AS ordered_qty,
@@ -189,22 +222,9 @@ export async function listPurchaseOrders({ db, filters = {} }) {
           WHEN COALESCE(agg.received_qty, 0) > 0 THEN 'partially_received'
           ELSE 'open'
         END AS display_status
-      FROM purchase_orders po
-      LEFT JOIN (
-        SELECT
-          po_id,
-          COUNT(*) AS item_count,
-          COALESCE(SUM(quantity), 0) AS ordered_qty,
-          COALESCE(SUM(received_qty), 0) AS received_qty,
-          COALESCE(SUM(cancelled_qty), 0) AS cancelled_qty,
-          COALESCE(SUM(MAX(quantity - received_qty - cancelled_qty, 0)), 0) AS outstanding_qty,
-          COALESCE(SUM(quantity * unit_cost), 0) AS total_goods_cost
-        FROM purchase_order_items
-        GROUP BY po_id
-      ) agg ON agg.po_id = po.id
-      WHERE ${where}
+      FROM paged_po po
+      LEFT JOIN agg ON agg.po_id = po.id
       ORDER BY po.created_at DESC, po.id DESC
-      LIMIT ? OFFSET ?
     `
       )
       .bind(...params, safeLimit, offset)
@@ -232,12 +252,17 @@ export async function getPurchaseOrderItemsForAllocation({ db, poId }) {
     LEFT JOIN (
       SELECT product_id, MIN(COALESCE(cost_price, 0)) AS min_cost_price
       FROM product_variants
+      WHERE product_id IN (
+        SELECT DISTINCT product_id
+        FROM purchase_order_items
+        WHERE po_id = ? AND product_id IS NOT NULL
+      )
       GROUP BY product_id
     ) vagg ON vagg.product_id = p.id
     WHERE poi.po_id = ?
   `
     )
-    .bind(poId)
+    .bind(poId, poId)
     .all();
   return results;
 }
@@ -248,27 +273,27 @@ export async function getPurchaseOrderStats({ db }) {
       `
     SELECT
       COUNT(*) AS total,
-      COUNT(CASE WHEN status = 'draft' THEN 1 END) AS draft_count,
-      COUNT(CASE WHEN status = 'ordered' THEN 1 END) AS ordered_count,
-      COUNT(CASE WHEN status = 'shipping' THEN 1 END) AS shipping_count,
-      COUNT(CASE WHEN status = 'arrived' THEN 1 END) AS arrived_count,
-      COUNT(CASE WHEN status = 'completed' THEN 1 END) AS completed_count,
-      -- R11（发现 12）：明细聚合 JOIN 采购单并排除 draft/cancelled——
-      -- 草稿/已取消单的量不属于采购统计口径（列表页 per-PO 聚合同口径）
-      COALESCE((SELECT SUM(poi.quantity) FROM purchase_order_items poi
-        JOIN purchase_orders po2 ON po2.id = poi.po_id
-        WHERE po2.status NOT IN ('draft', 'cancelled')), 0) AS ordered_qty,
-      COALESCE((SELECT SUM(poi.received_qty) FROM purchase_order_items poi
-        JOIN purchase_orders po2 ON po2.id = poi.po_id
-        WHERE po2.status NOT IN ('draft', 'cancelled')), 0) AS received_qty,
-      COALESCE((SELECT SUM(poi.cancelled_qty) FROM purchase_order_items poi
-        JOIN purchase_orders po2 ON po2.id = poi.po_id
-        WHERE po2.status NOT IN ('draft', 'cancelled')), 0) AS cancelled_qty,
-      COALESCE((SELECT SUM(MAX(poi.quantity - poi.received_qty - poi.cancelled_qty, 0))
-        FROM purchase_order_items poi
-        JOIN purchase_orders po2 ON po2.id = poi.po_id
-        WHERE po2.status NOT IN ('draft', 'cancelled')), 0) AS outstanding_qty
-    FROM purchase_orders
+      COUNT(CASE WHEN po.status = 'draft' THEN 1 END) AS draft_count,
+      COUNT(CASE WHEN po.status = 'ordered' THEN 1 END) AS ordered_count,
+      COUNT(CASE WHEN po.status = 'shipping' THEN 1 END) AS shipping_count,
+      COUNT(CASE WHEN po.status = 'arrived' THEN 1 END) AS arrived_count,
+      COUNT(CASE WHEN po.status = 'completed' THEN 1 END) AS completed_count,
+      -- R11（发现 12）& P2-11：单次聚合排除 draft/cancelled 的采购明细（消除 4 次重复全扫）
+      COALESCE(MAX(item_stats.ordered_qty), 0) AS ordered_qty,
+      COALESCE(MAX(item_stats.received_qty), 0) AS received_qty,
+      COALESCE(MAX(item_stats.cancelled_qty), 0) AS cancelled_qty,
+      COALESCE(MAX(item_stats.outstanding_qty), 0) AS outstanding_qty
+    FROM purchase_orders po
+    LEFT JOIN (
+      SELECT
+        COALESCE(SUM(poi.quantity), 0) AS ordered_qty,
+        COALESCE(SUM(poi.received_qty), 0) AS received_qty,
+        COALESCE(SUM(poi.cancelled_qty), 0) AS cancelled_qty,
+        COALESCE(SUM(MAX(poi.quantity - poi.received_qty - poi.cancelled_qty, 0)), 0) AS outstanding_qty
+      FROM purchase_order_items poi
+      JOIN purchase_orders po2 ON po2.id = poi.po_id
+      WHERE po2.status NOT IN ('draft', 'cancelled')
+    ) item_stats ON 1 = 1
   `
     )
     .first();

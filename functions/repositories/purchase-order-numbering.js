@@ -10,15 +10,16 @@ export async function generatePurchaseOrderNo(db) {
   const day = now.toLocaleString('en-US', { timeZone: 'Asia/Shanghai', day: '2-digit' });
   const prefix = `PO-${year}${month}${day}`;
 
+  // 使用 >= / < 范围查询命中 purchase_orders(po_no) BINARY 唯一索引（ASCII '-'=45, '.'=46）
   const latest = await db
     .prepare(
       `SELECT po_no
        FROM purchase_orders
-       WHERE po_no LIKE ?
+       WHERE po_no >= ? AND po_no < ?
        ORDER BY CAST(SUBSTR(po_no, LENGTH(?) + 2) AS INTEGER) DESC, po_no DESC
        LIMIT 1`
     )
-    .bind(`${prefix}-%`, prefix)
+    .bind(`${prefix}-`, `${prefix}.`, prefix)
     .first();
 
   const seq =

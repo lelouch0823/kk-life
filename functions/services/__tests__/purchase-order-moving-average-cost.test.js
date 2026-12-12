@@ -16,7 +16,7 @@ function createDbForVariantRow(variantRow) {
 
   const db = {
     prepare: vi.fn((sql) => {
-      if (sql.includes('SELECT stock_quantity, cost_price FROM product_variants')) {
+      if (sql.includes('FROM product_variants') && sql.includes('cost_price')) {
         return selectStmt;
       }
       if (sql.includes('UPDATE product_variants SET cost_price = ?, updated_at = ? WHERE id = ?')) {

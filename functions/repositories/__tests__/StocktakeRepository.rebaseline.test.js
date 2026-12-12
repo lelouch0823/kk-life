@@ -50,12 +50,13 @@ function buildDb({
           if (sql.includes('FROM stocktake_items si')) {
             return { results: pendingItems };
           }
-          if (sql.includes('FROM inventory_balances')) {
+          if (sql.includes('FROM inventory_balances') || sql.includes('LEFT JOIN inventory_balances')) {
             const ids = statement.params || [];
             return {
               results: ids
                 .map((variantId) => ({
                   variant_id: variantId,
+                  has_balance_row: baselines[variantId] !== undefined ? 1 : 0,
                   on_hand: baselines[variantId] ?? 0,
                 }))
                 .filter((row) => baselines[row.variant_id] !== undefined),

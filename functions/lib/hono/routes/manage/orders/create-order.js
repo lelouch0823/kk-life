@@ -108,5 +108,12 @@ export async function createManagedOrder(c, body, user = c.get('user'), options 
     orderNo: result.orderNo,
     salespersonId: result.salespersonId,
     fileIds: Array.isArray(result.fileIds) ? result.fileIds.filter(Boolean) : [],
+    ...(Array.isArray(result.demandSyncedVariants)
+      ? { demandSyncedVariants: result.demandSyncedVariants }
+      : {}),
+    ...(Array.isArray(result.demandSyncedKeys)
+      ? { demandSyncedKeys: result.demandSyncedKeys }
+      : {}),
+    ...(result.orderStatus !== undefined ? { orderStatus: result.orderStatus } : {}),
   };
 }

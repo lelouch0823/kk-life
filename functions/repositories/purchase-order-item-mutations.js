@@ -76,10 +76,16 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
     if (insertedIds.length > 0) {
       for (const idChunk of chunkArray(insertedIds, SAFE_IN_CHUNK_SIZE)) {
         const placeholders = idChunk.map(() => '?').join(',');
-        await db
-          .prepare(`DELETE FROM purchase_order_items WHERE id IN (${placeholders})`)
-          .bind(...idChunk)
-          .run();
+        try {
+          await db
+            .prepare(
+              `DELETE FROM purchase_order_items WHERE id IN (${placeholders}) AND COALESCE(received_qty, 0) = 0 AND COALESCE(cancelled_qty, 0) = 0`
+            )
+            .bind(...idChunk)
+            .run();
+        } catch (cleanupError) {
+          console.error('[addPurchaseOrderItems] rollback cleanup failed:', cleanupError);
+        }
       }
     }
     throw error;
@@ -101,10 +107,16 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
     if (createdIds.length > 0) {
       for (const idChunk of chunkArray(createdIds, SAFE_IN_CHUNK_SIZE)) {
         const placeholders = idChunk.map(() => '?').join(',');
-        await db
-          .prepare(`DELETE FROM purchase_order_items WHERE id IN (${placeholders})`)
-          .bind(...idChunk)
-          .run();
+        try {
+          await db
+            .prepare(
+              `DELETE FROM purchase_order_items WHERE id IN (${placeholders}) AND COALESCE(received_qty, 0) = 0 AND COALESCE(cancelled_qty, 0) = 0`
+            )
+            .bind(...idChunk)
+            .run();
+        } catch (cleanupError) {
+          console.error('[addPurchaseOrderItems] touch rollback cleanup failed:', cleanupError);
+        }
       }
     }
     throw error;
@@ -127,7 +139,9 @@ export async function removePurchaseOrderItem({ db, poIdOrItemId, itemIdMaybe })
     ? [
         db.prepare(sql).bind(...params),
         db
-          .prepare(`UPDATE purchase_orders SET updated_at = ? WHERE id = ?`)
+          .prepare(
+            `UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status = 'draft' AND changes() > 0`
+          )
           .bind(Date.now(), poIdOrItemId),
       ]
     : [db.prepare(sql).bind(...params)];
@@ -172,7 +186,11 @@ export async function updatePurchaseOrderItem({ db, poIdOrItemId, itemIdOrUpdate
   const statements = scoped
     ? [
         db.prepare(`UPDATE purchase_order_items SET ${fields.join(', ')} ${where}`).bind(...values),
-        db.prepare(`UPDATE purchase_orders SET updated_at = ? WHERE id = ?`).bind(Date.now(), poId),
+        db
+          .prepare(
+            `UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status = 'draft' AND changes() > 0`
+          )
+          .bind(Date.now(), poId),
       ]
     : [db.prepare(`UPDATE purchase_order_items SET ${fields.join(', ')} ${where}`).bind(...values)];
   const [result] = scoped ? await executeBatchChunks(db, statements) : [await statements[0].run()];

@@ -1,4 +1,4 @@
-import { BadRequestError } from '../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { CommandIdempotencyRepository } from '../repositories/CommandIdempotencyRepository.js';
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
@@ -234,10 +234,17 @@ export class PurchaseOrderShortageClosureService {
             next: nextLineState,
           });
 
-          const aggregateTransition = orderAggregateTransitions.get(poItem.pre_order_id) || {
-            current: await queryCompatibilityProcurementAggregate(this.db, poItem.pre_order_id),
-            next: await queryCompatibilityProcurementAggregate(this.db, poItem.pre_order_id),
-          };
+          let aggregateTransition = orderAggregateTransitions.get(poItem.pre_order_id);
+          if (!aggregateTransition) {
+            const currentAggregate = await queryCompatibilityProcurementAggregate(
+              this.db,
+              poItem.pre_order_id
+            );
+            aggregateTransition = {
+              current: currentAggregate,
+              next: { ...currentAggregate },
+            };
+          }
           const procuredDelta = Math.max(
             toNonNegativeInt(currentLineState.procured_qty) -
               toNonNegativeInt(nextLineState.procured_qty),
@@ -280,11 +287,43 @@ export class PurchaseOrderShortageClosureService {
       }
 
       const orderNextProcurementStatuses = new Map();
+      const conditionalResetEntries = [];
       for (const [orderId, transition] of orderAggregateTransitions.entries()) {
         const previousStatus = projectCompatibilityProcurementStatus(transition.current);
         const nextStatus = projectCompatibilityProcurementStatus(transition.next);
         orderNextProcurementStatuses.set(orderId, nextStatus);
-        if (nextStatus === previousStatus) continue;
+        if (nextStatus === previousStatus) {
+          // PurchaseOrderService.updateStatus('ordered') 不写 order_lines.procured_qty，
+          // 当未收货采购单整单短缺关闭（nextStatus === 'none'）且该订单已无任何未收完的活跃
+          // 采购明细时，将滞留在 'ordered' 的订单采购状态回退为 'none'。
+          if (nextStatus === 'none') {
+            conditionalResetEntries.push({
+              orderId,
+              orderStatementIndex: orderStatements.length,
+            });
+            orderStatements.push(
+              this.db
+                .prepare(
+                  `UPDATE orders
+                   SET procurement_status = 'none', updated_at = ?
+                   WHERE id = ?
+                     AND archived_at IS NULL
+                     AND status NOT IN ('fulfilled', 'delivered', 'void')
+                     AND COALESCE(procurement_status, 'none') = 'ordered'
+                     AND NOT EXISTS (
+                       SELECT 1
+                       FROM purchase_order_items poi
+                       JOIN purchase_orders po ON po.id = poi.po_id
+                       WHERE poi.pre_order_id = orders.id
+                         AND po.status NOT IN ('draft', 'cancelled')
+                         AND MAX(COALESCE(poi.quantity, 0) - COALESCE(poi.received_qty, 0) - COALESCE(poi.cancelled_qty, 0), 0) > 0
+                     )`
+                )
+                .bind(timestamp, orderId)
+            );
+          }
+          continue;
+        }
 
         guardedOrderStatementIndexes.push(orderStatements.length);
         orderStatements.push(
@@ -402,7 +441,7 @@ export class PurchaseOrderShortageClosureService {
         }
       }
       if (failedItemIndexes.length > 0) {
-        throw new BadRequestError('采购单明细待收进度已变化，请刷新后重试');
+        throw new ConflictError('采购单明细待收进度已变化，请刷新后重试');
       }
 
       const orderOffset = statements.length;
@@ -413,19 +452,28 @@ export class PurchaseOrderShortageClosureService {
         }
       }
       if (failedOrderIndexes.length > 0) {
-        throw new BadRequestError('关联订单采购进度已变化，请刷新后重试');
+        throw new ConflictError('关联订单采购进度已变化，请刷新后重试');
+      }
+
+      for (const entry of conditionalResetEntries) {
+        if ((batchResults[orderOffset + entry.orderStatementIndex]?.meta?.changes || 0) === 1) {
+          changedOrderStatuses.push({
+            orderId: entry.orderId,
+            procurementStatus: 'none',
+          });
+        }
       }
 
       const finalizeOffset = orderOffset + orderStatements.length + outboxStatements.length;
       for (let index = 0; index < finalizeStatements.length; index += 1) {
         if ((batchResults[finalizeOffset + index]?.meta?.changes || 0) !== 1) {
-          throw new BadRequestError('关闭待收命令提交失败，请重试');
+          throw new ConflictError('关闭待收命令提交失败，请重试');
         }
       }
     } catch (error) {
       await cleanupReservation();
       if (isPreviousWriteAssertionError(error)) {
-        throw new BadRequestError('采购单明细待收进度已变化，请刷新后重试');
+        throw new ConflictError('采购单明细待收进度已变化，请刷新后重试');
       }
       throw error;
     }

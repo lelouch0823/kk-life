@@ -298,7 +298,11 @@ export class PurchaseOrderService {
       try {
         allocationResult = await this.allocateCosts(poId, { mode: 'initial' });
       } catch (error) {
-        await this.repo.updateStatusIfCurrent(poId, newStatus, po.status);
+        try {
+          await this.repo.updateStatusIfCurrent(poId, newStatus, po.status);
+        } catch (rollbackError) {
+          console.error('[PurchaseOrderService] status rollback after allocation failed:', rollbackError);
+        }
         throw error;
       }
     }
@@ -339,10 +343,14 @@ export class PurchaseOrderService {
     try {
       return await this.costAllocationService.allocateCosts(poId, options);
     } finally {
-      await releaseProcurementResourceLocks({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        lockRecords,
-      });
+      try {
+        await releaseProcurementResourceLocks({
+          commandIdempotencyRepo: this.commandIdempotencyRepo,
+          lockRecords,
+        });
+      } catch (releaseError) {
+        console.error('[PurchaseOrderService] Failed to release allocate lock:', releaseError);
+      }
     }
   }
 
@@ -388,8 +396,14 @@ export class PurchaseOrderService {
       } catch (error) {
         if (typeof this.repo.deleteIfEmptyDraft === 'function') {
           try {
-            await this.repo.deleteIfEmptyDraft(po.id);
+            const deleted = await this.repo.deleteIfEmptyDraft(po.id);
+            if (!deleted && error && typeof error === 'object') {
+              error.createdPo = po;
+            }
           } catch (cleanupError) {
+            if (error && typeof error === 'object') {
+              error.createdPo = po;
+            }
             console.error('Purchase-order draft cleanup failed:', cleanupError);
           }
         }
@@ -399,10 +413,14 @@ export class PurchaseOrderService {
       return (await this.repo.findById(po.id)) || buildPurchaseOrderShell(po, items);
     } finally {
       if (lockRecords.length > 0) {
-        await releaseProcurementResourceLocks({
-          commandIdempotencyRepo: this.commandIdempotencyRepo,
-          lockRecords,
-        });
+        try {
+          await releaseProcurementResourceLocks({
+            commandIdempotencyRepo: this.commandIdempotencyRepo,
+            lockRecords,
+          });
+        } catch (releaseError) {
+          console.error('[PurchaseOrderService] Failed to release pre_order locks:', releaseError);
+        }
       }
     }
   }
@@ -535,18 +553,18 @@ export class PurchaseOrderService {
     }
 
     // 4. 返回完整的采购单
-    const result = (await this.repo.findById(po.id)) || buildPurchaseOrderShell(po, items);
-    await releaseProcurementResourceLocks({
-      commandIdempotencyRepo: this.commandIdempotencyRepo,
-      lockRecords,
-    });
-    return result;
-    } catch (error) {
-      await releaseProcurementResourceLocks({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        lockRecords,
-      });
-      throw error;
+    return (await this.repo.findById(po.id)) || buildPurchaseOrderShell(po, items);
+    } finally {
+      if (lockRecords.length > 0) {
+        try {
+          await releaseProcurementResourceLocks({
+            commandIdempotencyRepo: this.commandIdempotencyRepo,
+            lockRecords,
+          });
+        } catch (releaseError) {
+          console.error('[PurchaseOrderService] Failed to release pre_order locks:', releaseError);
+        }
+      }
     }
   }
 

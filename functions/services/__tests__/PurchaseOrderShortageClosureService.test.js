@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BadRequestError } from '../../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import { PurchaseOrderShortageClosureService } from '../PurchaseOrderShortageClosureService.js';
 
 function createDbHarness({
@@ -385,7 +385,7 @@ describe('PurchaseOrderShortageClosureService', () => {
           idempotencyKey: 'shortage-key-2',
         }
       )
-    ).rejects.toBeInstanceOf(BadRequestError);
+    ).rejects.toBeInstanceOf(ConflictError);
 
     expect(guardedHarness.db.batch).toHaveBeenCalledTimes(1);
     expect(

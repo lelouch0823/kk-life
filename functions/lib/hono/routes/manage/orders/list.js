@@ -20,16 +20,18 @@ import { parsePagination } from '../../../_shared/route-helpers.js';
 import { escapeCSV } from '../../../../../api/utils/csv.js';
 import { withCache } from '../../../middleware/cache.js';
 import { chunkArray } from '../../../../../lib/db/batch.js';
+import { BadRequestError } from '../../../errors.js';
 import {
-  ORDER_LINE_PRIMARY_SNAPSHOT_JOIN,
-  ORDER_LINE_STATUS_AGGREGATE_JOIN,
-  appendOrderDeliveryStatusFilter,
-  appendOrderProductSearchFilter,
-  appendOrderProgressStatusFilter,
-} from '../../../../../repositories/order/sql.js';
+  ORDER_SUMMARY_PROJECTION_JOIN,
+  appendOrderSummaryDeliveryStatusFilter,
+  appendOrderSummaryProductSearchFilter,
+  appendOrderSummaryProgressStatusFilter,
+} from '../../../../../repositories/order/summary-projection.js';
 
 /** 导出订单的最大行数 */
 const MAX_EXPORT_LIMIT = 10_000;
+/** 单次按勾选 ID 列表导出的最大条数 */
+const MAX_EXPORT_IDS = 1_000;
 
 const app = new Hono();
 
@@ -146,22 +148,25 @@ app.get('/export', async (c) => {
 
   // 支持按 ID 列表筛选（批量导出选中订单）
   const ids = [...new Set(url.searchParams.getAll('ids').filter(Boolean))];
+  if (ids.length > MAX_EXPORT_IDS) {
+    throw new BadRequestError(`单次按勾选导出最多支持 ${MAX_EXPORT_IDS} 条订单`);
+  }
   const SAFE_IN_CHUNK_SIZE = 90;
 
   let orders = [];
   const selectSqlPrefix = `
     SELECT
       o.*,
-      order_line_agg.ordered_qty as line_ordered_qty,
-      order_line_agg.shipped_qty as line_shipped_qty,
-      order_line_agg.returned_qty as line_returned_qty,
-      order_line_agg.cancelled_qty as line_cancelled_qty,
-      order_line_snapshot.snapshot_name as snapshot_name,
+      order_summary.display_status as display_status,
+      order_summary.ordered_qty as line_ordered_qty,
+      order_summary.shipped_qty as line_shipped_qty,
+      order_summary.returned_qty as line_returned_qty,
+      order_summary.cancelled_qty as line_cancelled_qty,
+      order_summary.snapshot_name as snapshot_name,
       s.name as salesperson_name,
       s.store as salesperson_store
     FROM orders o
-    ${ORDER_LINE_STATUS_AGGREGATE_JOIN}
-    ${ORDER_LINE_PRIMARY_SNAPSHOT_JOIN}
+    ${ORDER_SUMMARY_PROJECTION_JOIN}
     LEFT JOIN salespersons s ON o.salesperson_id = s.id
   `;
 
@@ -198,17 +203,17 @@ app.get('/export', async (c) => {
       whereClause += ` AND o.status IN (${statusValues.map(() => '?').join(', ')})`;
       bindParams.push(...statusValues);
     }
-    whereClause = appendOrderProgressStatusFilter(
+    whereClause = appendOrderSummaryProgressStatusFilter(
       whereClause,
       bindParams,
       normalizeOrderProcurementStatus(procurementStatus)
     );
-    whereClause = appendOrderDeliveryStatusFilter(
+    whereClause = appendOrderSummaryDeliveryStatusFilter(
       whereClause,
       bindParams,
       normalizeOrderDeliveryStatusFilter(deliveryStatus)
     );
-    whereClause = appendOrderProductSearchFilter(whereClause, bindParams, search);
+    whereClause = appendOrderSummaryProductSearchFilter(whereClause, bindParams, search);
 
     if (fromDate) {
       whereClause += ' AND o.created_at >= ?';

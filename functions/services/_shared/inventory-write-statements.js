@@ -30,12 +30,25 @@
  * normalizeInventoryWriteError / runGuardedBatch 映射为 ConflictError。
  */
 import { ConflictError } from '../../lib/hono/errors.js';
+import { isCheckConstraintError, isPreviousWriteAssertionError } from '../../lib/db/errors.js';
 
-/** D1/SQLite CHECK 约束或 changes() 断言失败错误匹配 */
+/**
+ * 仅匹配库存余额约束（inventory_balances CHECK）或 changes() 断言失败（malformed json）。
+ * 严禁吞噬其他表（如 inventory_events.event_type）的 CHECK 约束错误。
+ */
 export function isInventoryConstraintError(error) {
-  const message = String(error?.message || error);
-  const lower = message.toLowerCase();
-  return message.includes('CHECK constraint failed') || lower.includes('malformed json');
+  if (isPreviousWriteAssertionError(error)) {
+    return true;
+  }
+  if (!isCheckConstraintError(error)) {
+    return false;
+  }
+  const lower = String(error?.message || error).toLowerCase();
+  return (
+    lower.includes('inventory_balances') ||
+    lower.includes('on_hand') ||
+    lower.includes('reserved')
+  );
 }
 
 /**
@@ -67,7 +80,7 @@ export function buildVariantStockDeltaStatement(db, { variantId, quantityDelta, 
       statement: db
         .prepare(
           `UPDATE product_variants
-           SET stock_quantity = stock_quantity + ?, updated_at = ?
+           SET stock_quantity = COALESCE(stock_quantity, 0) + ?, updated_at = ?
            WHERE id = ?`
         )
         .bind(quantityDelta, timestamp, variantId),
@@ -78,8 +91,8 @@ export function buildVariantStockDeltaStatement(db, { variantId, quantityDelta, 
     statement: db
       .prepare(
         `UPDATE product_variants
-         SET stock_quantity = stock_quantity + ?, updated_at = ?
-         WHERE id = ? AND stock_quantity + ? >= 0`
+         SET stock_quantity = COALESCE(stock_quantity, 0) + ?, updated_at = ?
+         WHERE id = ? AND COALESCE(stock_quantity, 0) + ? >= 0`
       )
       .bind(quantityDelta, timestamp, variantId, quantityDelta),
   };
@@ -104,22 +117,39 @@ export function buildBalanceDeltaUpsertStatement(db, {
   onHandDelta,
   reservedDelta,
   timestamp,
+  variantStockAlreadyApplied = false,
 }) {
+  // 若 inventory_balances 意外缺行，INSERT 分支优先以 product_variants.stock_quantity 为初始在手基线：
+  // - 当调用方（InventoryService）已在同 batch 前序更新 product_variants.stock_quantity 时，不再重复叠加 onHandDelta；
+  // - 否则（如 DemandService 或独立调用）在 pv.stock_quantity 基础上叠加 onHandDelta。
+  const insertOnHandOffset = variantStockAlreadyApplied ? 0 : onHandDelta;
   return db
     .prepare(
       `INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
-       VALUES (?, ?, ?, ?, ?)
+       VALUES (
+         ?,
+         COALESCE((SELECT COALESCE(pv.stock_quantity, 0) FROM product_variants pv WHERE pv.id = ?), 0) + ?,
+         ?,
+         MAX(
+           (COALESCE((SELECT COALESCE(pv.stock_quantity, 0) FROM product_variants pv WHERE pv.id = ?), 0) + ?) - ?,
+           0
+         ),
+         ?
+       )
        ON CONFLICT(variant_id) DO UPDATE SET
-         on_hand = inventory_balances.on_hand + ?,
-         reserved = inventory_balances.reserved + ?,
-         available = MAX((inventory_balances.on_hand + ?) - (inventory_balances.reserved + ?), 0),
+         on_hand = COALESCE(inventory_balances.on_hand, 0) + ?,
+         reserved = COALESCE(inventory_balances.reserved, 0) + ?,
+         available = MAX((COALESCE(inventory_balances.on_hand, 0) + ?) - (COALESCE(inventory_balances.reserved, 0) + ?), 0),
          updated_at = excluded.updated_at`
     )
     .bind(
       variantId,
-      onHandDelta,
+      variantId,
+      insertOnHandOffset,
       reservedDelta,
-      Math.max(onHandDelta - reservedDelta, 0),
+      variantId,
+      insertOnHandOffset,
+      reservedDelta,
       timestamp,
       onHandDelta,
       reservedDelta,
@@ -150,13 +180,31 @@ export function buildBalanceReservedClampedReleaseStatement(db, {
   return db
     .prepare(
       `INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
-       VALUES (?, 0, MAX(0 + ?, 0), MAX(0 - MAX(0 + ?, 0), 0), ?)
+       VALUES (
+         ?,
+         COALESCE((SELECT MAX(COALESCE(pv.stock_quantity, 0), 0) FROM product_variants pv WHERE pv.id = ?), 0),
+         MAX(0 + ?, 0),
+         MAX(
+           COALESCE((SELECT MAX(COALESCE(pv.stock_quantity, 0), 0) FROM product_variants pv WHERE pv.id = ?), 0) - MAX(0 + ?, 0),
+           0
+         ),
+         ?
+       )
        ON CONFLICT(variant_id) DO UPDATE SET
-         reserved = MAX(inventory_balances.reserved + ?, 0),
-         available = MAX(inventory_balances.on_hand - MAX(inventory_balances.reserved + ?, 0), 0),
+         reserved = MAX(COALESCE(inventory_balances.reserved, 0) + ?, 0),
+         available = MAX(COALESCE(inventory_balances.on_hand, 0) - MAX(COALESCE(inventory_balances.reserved, 0) + ?, 0), 0),
          updated_at = excluded.updated_at`
     )
-    .bind(variantId, reservedDelta, reservedDelta, timestamp, reservedDelta, reservedDelta);
+    .bind(
+      variantId,
+      variantId,
+      reservedDelta,
+      variantId,
+      reservedDelta,
+      timestamp,
+      reservedDelta,
+      reservedDelta
+    );
 }
 
 /**

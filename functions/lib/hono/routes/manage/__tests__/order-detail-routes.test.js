@@ -1019,6 +1019,42 @@ describe('manage order detail routes', () => {
       ],
     });
 
+    const bindingDb = {
+      prepare: vi.fn((sql) => ({
+        bind: vi.fn((...params) => ({
+          all: vi.fn(async () => {
+            if (sql.includes('FROM products')) {
+              return {
+                results: params.map((id) => ({
+                  id,
+                  name: 'P',
+                  brand: 'B',
+                  series: 'S',
+                  status: 'active',
+                  specifications: {},
+                  dimension_map: {},
+                })),
+              };
+            }
+            if (sql.includes('FROM product_variants')) {
+              return {
+                results: params.map((id) => ({
+                  id,
+                  product_id: 'p-1',
+                  sku: 'SKU-A',
+                  status: 'active',
+                  stock_quantity: 10,
+                  available_quantity: 10,
+                })),
+              };
+            }
+            return { results: [] };
+          }),
+          first: vi.fn(async () => null),
+        })),
+      })),
+    };
+
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1',
@@ -1040,7 +1076,7 @@ describe('manage order detail routes', () => {
           reason: 'collapse to one line',
         }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: bindingDb },
       { waitUntil: vi.fn() }
     );
 

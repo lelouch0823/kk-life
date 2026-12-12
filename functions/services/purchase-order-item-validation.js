@@ -107,7 +107,7 @@ export async function validatePurchaseOrderPreOrderBinding(
     const { results } = await db
       .prepare(
         `
-      SELECT id, order_no, status, product_id, variant_id
+      SELECT id, order_no, status, product_id, variant_id, quantity
       FROM orders
       WHERE id IN (${placeholders})
         AND archived_at IS NULL

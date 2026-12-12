@@ -52,6 +52,19 @@ export class PurchaseOrderRepository {
   // ─── 主表 CRUD ─────────────────────────────────────────
 
   /**
+   * 轻量存在性检查（仅查询主键 id，避免加载明细与收货聚合）
+   * @param {string} id
+   * @returns {Promise<boolean>}
+   */
+  async existsById(id) {
+    const row = await this.db
+      .prepare('SELECT id FROM purchase_orders WHERE id = ?')
+      .bind(id)
+      .first();
+    return Boolean(row?.id);
+  }
+
+  /**
    * 创建采购单
    * @param {Object} data - { remark, currency, allocation_method, estimated_shipping_cost, estimated_tariff_cost }
    * @returns {Promise<Object>} 创建的采购单
@@ -130,9 +143,9 @@ export class PurchaseOrderRepository {
   }
 
   /**
-   * 更新采购单基本信息
+   * 更新采购单基本信息（支持将 expectedUpdatedAt 乐观锁下沉至 SQL WHERE）
    */
-  async update(id, updates) {
+  async update(id, updates, options = {}) {
     const allowedFields = [
       'remark',
       'currency',
@@ -144,7 +157,7 @@ export class PurchaseOrderRepository {
     ];
 
     const updateData = {};
-    for (const [key, value] of Object.entries(updates)) {
+    for (const [key, value] of Object.entries(updates || {})) {
       if (allowedFields.includes(key)) {
         updateData[key] = value;
       }
@@ -152,12 +165,22 @@ export class PurchaseOrderRepository {
 
     if (Object.keys(updateData).length === 0) return false;
 
+    const expectedUpdatedAt =
+      options?.expectedUpdatedAt ?? updates?.expectedUpdatedAt ?? null;
+
     updateData.updated_at = Date.now();
     const { clause, values } = buildSetClause(updateData);
 
+    const whereClauses = ['id = ?'];
+    const whereParams = [id];
+    if (expectedUpdatedAt != null) {
+      whereClauses.push('updated_at = ?');
+      whereParams.push(Number(expectedUpdatedAt));
+    }
+
     const result = await this.db
-      .prepare(`UPDATE purchase_orders SET ${clause} WHERE id = ?`)
-      .bind(...values, id)
+      .prepare(`UPDATE purchase_orders SET ${clause} WHERE ${whereClauses.join(' AND ')}`)
+      .bind(...values, ...whereParams)
       .run();
 
     return hasChanges(result);
@@ -183,7 +206,8 @@ export class PurchaseOrderRepository {
 
   /**
    * CAS 方式更新采购单状态
-   * 仅当当前状态匹配时更新成功，用于防并发重复流转
+   * 仅当当前状态及业务不变量（cancelled 无已收货 / arrived 无待收）同时满足时更新成功，
+   * 消除并发收货/冲销与状态流转之间的 check-then-act 竞态。
    */
   async updateStatusIfCurrent(id, currentStatus, nextStatus) {
     const extra =
@@ -198,9 +222,21 @@ export class PurchaseOrderRepository {
         ? [nextStatus, now, now, id, currentStatus]
         : [nextStatus, now, id, currentStatus];
 
+    const guardClauses = [];
+    if (nextStatus === 'cancelled') {
+      guardClauses.push(
+        'AND NOT EXISTS (SELECT 1 FROM purchase_order_items poi WHERE poi.po_id = purchase_orders.id AND COALESCE(poi.received_qty, 0) > 0)'
+      );
+    } else if (nextStatus === 'arrived' && currentStatus !== 'completed') {
+      guardClauses.push(
+        'AND NOT EXISTS (SELECT 1 FROM purchase_order_items poi WHERE poi.po_id = purchase_orders.id AND MAX(COALESCE(poi.quantity, 0) - COALESCE(poi.received_qty, 0) - COALESCE(poi.cancelled_qty, 0), 0) > 0)'
+      );
+    }
+
+    const guardSql = guardClauses.length > 0 ? ` ${guardClauses.join(' ')}` : '';
     const result = await this.db
       .prepare(
-        `UPDATE purchase_orders SET status = ?, updated_at = ?${extra} WHERE id = ? AND status = ?`
+        `UPDATE purchase_orders SET status = ?, updated_at = ?${extra} WHERE id = ? AND status = ?${guardSql}`
       )
       .bind(...params)
       .run();

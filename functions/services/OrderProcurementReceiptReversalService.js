@@ -1,8 +1,9 @@
-import { BadRequestError, NotFoundError } from '../lib/hono/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/hono/errors.js';
 import { CommandIdempotencyRepository } from '../repositories/CommandIdempotencyRepository.js';
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
 import { PurchaseReceiptRepository } from '../repositories/PurchaseReceiptRepository.js';
 import { InventoryService } from './InventoryService.js';
+import { normalizeInventoryWriteError } from './_shared/inventory-write-statements.js';
 import { getDomainEventDefinition } from './DomainEventCatalog.js';
 import { projectOrderLineStatus } from './OrderStatusProjectionService.js';
 import { VariantDemandProjectionRefreshService } from './VariantDemandProjectionRefreshService.js';
@@ -249,10 +250,14 @@ export class OrderProcurementReceiptReversalService {
           receiptOrderLineId
         );
         orderLine.display_status = projectOrderLineStatus(orderLine);
-        const nextOrderLineReceivedQty = Math.max(
-          toNonNegativeInt(orderLine.received_qty) - reversalQty,
-          0
-        );
+        const currentOrderLineReceivedQty = toNonNegativeInt(orderLine.received_qty);
+        const currentOrderLineShippedQty = toNonNegativeInt(orderLine.shipped_qty);
+        const nextOrderLineReceivedQty = Math.max(currentOrderLineReceivedQty - reversalQty, 0);
+        if (nextOrderLineReceivedQty < currentOrderLineShippedQty) {
+          throw new BadRequestError(
+            `关联订单行已发货 ${currentOrderLineShippedQty} 件，冲销后已到货数量不能小于已发货数量`
+          );
+        }
         const nextOrderLine = {
           ...orderLine,
           received_qty: nextOrderLineReceivedQty,
@@ -426,7 +431,7 @@ export class OrderProcurementReceiptReversalService {
         (index) => (batchResults?.[index]?.meta?.changes || 0) !== 1
       );
       if (hasGuardMismatches) {
-        throw new BadRequestError('采购单收货进度已变化，请刷新后重试');
+        throw new ConflictError('采购单收货进度已变化，请刷新后重试');
       }
     } catch (error) {
       try {
@@ -447,9 +452,9 @@ export class OrderProcurementReceiptReversalService {
         throw new BadRequestError('原始收货记录已冲销，不能重复冲销');
       }
       if (isPreviousWriteAssertionError(error)) {
-        throw new BadRequestError('采购单收货进度已变化，请刷新后重试');
+        throw new ConflictError('采购单收货进度已变化，请刷新后重试');
       }
-      throw error;
+      throw normalizeInventoryWriteError(error, '当前库存不足，无法执行收货冲销');
     }
 
     try {

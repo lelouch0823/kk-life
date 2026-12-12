@@ -11,7 +11,7 @@
 import { generateId, now } from '../api/utils/id.js';
 import { ORDER_LINE_NET_AMOUNT_SQL } from '../api/utils/order-amount-sql.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
-import { ConflictError } from '../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
 
 /**
  * (order_id, reference_no) 部分唯一索引（0101）冲突 → 409，
@@ -203,13 +203,27 @@ export class PaymentRepository {
       ? this.db
           .prepare(
             `DELETE FROM payments WHERE id = ? AND order_id = ?
-             AND (
+             AND EXISTS (
+               SELECT 1 FROM orders o WHERE o.id = ? AND o.archived_at IS NULL
+             )
+             AND ROUND((
                SELECT COALESCE(SUM(p2.amount), 0) FROM payments p2
                WHERE p2.order_id = ? AND p2.id != ?
-             ) >= 0`
+             ), 2) >= 0`
           )
-          .bind(id, orderId, orderId, id)
-      : this.db.prepare('DELETE FROM payments WHERE id = ?').bind(id);
+          .bind(id, orderId, orderId, orderId, id)
+      : this.db
+          .prepare(
+            `DELETE FROM payments WHERE id = ?
+             AND EXISTS (
+               SELECT 1 FROM orders o WHERE o.id = payments.order_id AND o.archived_at IS NULL
+             )
+             AND ROUND((
+               SELECT COALESCE(SUM(p2.amount), 0) FROM payments p2
+               WHERE p2.order_id = payments.order_id AND p2.id != payments.id
+             ), 2) >= 0`
+          )
+          .bind(id);
     const result = await statement.run();
 
     if (result.meta?.changes > 0) {
@@ -219,13 +233,20 @@ export class PaymentRepository {
       return false;
     }
 
-    // changes=0：行不存在 → false（404）；行存在但守卫拒绝 → 409
+    // changes=0：区分行不存在（404）、订单已归档（400）与净额守卫拒绝（409）
     const existing = await this.db
       .prepare('SELECT id FROM payments WHERE id = ? AND order_id = ?')
       .bind(id, orderId)
       .first();
     if (!existing) {
       return false;
+    }
+    const order = await this.db
+      .prepare('SELECT archived_at FROM orders WHERE id = ?')
+      .bind(orderId)
+      .first();
+    if (order?.archived_at) {
+      throw new BadRequestError('订单已归档，请先恢复后再操作');
     }
     throw new ConflictError('删除该收款将使订单净已付为负，无法执行；请先删除关联退款记录');
   }
@@ -244,9 +265,13 @@ export class PaymentRepository {
     notes = null,
     createdBy = null,
   }) {
+    const numericAmount = Number(amount);
+    const refundAmount = Number.isFinite(numericAmount) ? -Math.abs(numericAmount) : 0;
+    if (!Number.isFinite(refundAmount) || refundAmount >= 0) {
+      throw new BadRequestError('退款金额必须大于 0');
+    }
     const id = generateId();
     const timestamp = now();
-    const refundAmount = -Math.abs(Number(amount) || 0);
     // R1：(order_id, reference_no) 唯一冲突映射 409，不再裸 500
     const result = await runGuardedPaymentInsert(async () =>
       this.db
@@ -254,7 +279,7 @@ export class PaymentRepository {
           `INSERT INTO payments (id, order_id, amount, type, method, reference_no, notes, received_at, created_by)
          SELECT ?, ?, ?, 'refund', ?, ?, ?, ?, ?
          WHERE EXISTS (
-           SELECT 1 FROM orders o WHERE o.id = ?
+           SELECT 1 FROM orders o WHERE o.id = ? AND o.archived_at IS NULL
          ) AND EXISTS (
            SELECT 1
            FROM (
@@ -365,142 +390,107 @@ export class PaymentRepository {
    */
   async getReceivablesSummary(options = {}) {
     const { customerId, salespersonId } = options;
-
-    // 1. 获取所有有效订单的总金额和已付金额
-    let whereClause = "WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')";
-    const params = [];
-
-    if (customerId) {
-      whereClause += ' AND o.customer_id = ?';
-      params.push(customerId);
-    }
-    if (salespersonId) {
-      whereClause += ' AND o.salesperson_id = ?';
-      params.push(salespersonId);
-    }
-
-    const summary = await this.db
-      .prepare(
-        `WITH order_amounts AS (
-           SELECT
-             o.id AS order_id,
-             COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS total_amount
-           FROM orders o
-           LEFT JOIN order_lines ol ON ol.order_id = o.id
-           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
-           ${whereClause}
-           GROUP BY o.id
-         )
-         SELECT
-           COUNT(*) AS order_count,
-           COALESCE(SUM(order_amounts.total_amount), 0) AS total_amount,
-           COALESCE(SUM(paid.total_paid), 0) AS total_paid
-         FROM order_amounts
-         LEFT JOIN (
-           SELECT order_id, SUM(amount) AS total_paid
-           FROM payments
-           GROUP BY order_id
-         ) paid ON paid.order_id = order_amounts.order_id`
-      )
-      .bind(...params)
-      .first();
-
-    // 2. 获取账龄分析
-    const aging = await this.getAgingAnalysis(options);
-
-    const totalAmount = Number(summary?.total_amount) || 0;
-    const totalPaid = summary?.total_paid ?? 0;
-
-    return {
-      orderCount: summary?.order_count ?? 0,
-      totalAmount,
-      totalPaid,
-      totalOutstanding: totalAmount - totalPaid,
-      aging,
-    };
-  }
-
-  /**
-   * 获取应收账款账龄分析
-   * 将未付款的订单按创建时间分桶：0-30天、31-60天、61-90天、90天以上
-   * @param {Object} [options]
-   * @param {string} [options.customerId] - 按客户筛选
-   * @param {string} [options.salespersonId] - 按销售员筛选
-   * @returns {Promise<Object>}
-   */
-  async getAgingAnalysis(options = {}) {
-    const { customerId, salespersonId } = options;
     const nowTimestamp = now();
     const dayMs = MS_PER_DAY;
+    const t30 = nowTimestamp - 30 * dayMs;
+    const t60 = nowTimestamp - 60 * dayMs;
+    const t90 = nowTimestamp - 90 * dayMs;
 
+    // 单次 CTE 扫描同时产出总览汇总与 4 档账龄分桶，且将 orders 筛选下推到 order_lines/payments 子查询
     let whereClause = "WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')";
-    const params = [
-      nowTimestamp - 30 * dayMs,
-      nowTimestamp - 60 * dayMs,
-      nowTimestamp - 90 * dayMs,
-    ];
+    const filterParams = [];
 
     if (customerId) {
       whereClause += ' AND o.customer_id = ?';
-      params.push(customerId);
+      filterParams.push(customerId);
     }
     if (salespersonId) {
       whereClause += ' AND o.salesperson_id = ?';
-      params.push(salespersonId);
+      filterParams.push(salespersonId);
     }
 
     const row = await this.db
       .prepare(
-        `SELECT
-           SUM(CASE WHEN o.created_at >= ? THEN 1 ELSE 0 END) AS count_0_30,
-           SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN 1 ELSE 0 END) AS count_31_60,
-           SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN 1 ELSE 0 END) AS count_61_90,
-           SUM(CASE WHEN o.created_at < ? THEN 1 ELSE 0 END) AS count_90_plus,
-           COALESCE(SUM(CASE WHEN o.created_at >= ? THEN paid.total_paid ELSE 0 END), 0) AS paid_0_30,
-           COALESCE(SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN paid.total_paid ELSE 0 END), 0) AS paid_31_60,
-           COALESCE(SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN paid.total_paid ELSE 0 END), 0) AS paid_61_90,
-           COALESCE(SUM(CASE WHEN o.created_at < ? THEN paid.total_paid ELSE 0 END), 0) AS paid_90_plus,
-           COALESCE(SUM(CASE WHEN o.created_at >= ? THEN amt.order_amount ELSE 0 END), 0) AS amount_0_30,
-           COALESCE(SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN amt.order_amount ELSE 0 END), 0) AS amount_31_60,
-           COALESCE(SUM(CASE WHEN o.created_at >= ? AND o.created_at < ? THEN amt.order_amount ELSE 0 END), 0) AS amount_61_90,
-           COALESCE(SUM(CASE WHEN o.created_at < ? THEN amt.order_amount ELSE 0 END), 0) AS amount_90_plus
-         FROM orders o
-         LEFT JOIN (
-           SELECT order_id, SUM(amount) AS total_paid
-           FROM payments
-           GROUP BY order_id
-         ) paid ON paid.order_id = o.id
-         LEFT JOIN (
-           SELECT ol.order_id AS order_id, SUM(${ORDER_LINE_NET_AMOUNT_SQL}) AS order_amount
-           FROM order_lines ol
+        `WITH filtered_orders AS (
+           SELECT o.id, o.created_at
+           FROM orders o
+           ${whereClause}
+         ),
+         order_amounts AS (
+           SELECT
+             fo.id AS order_id,
+             fo.created_at,
+             COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS total_amount
+           FROM filtered_orders fo
+           LEFT JOIN order_lines ol ON ol.order_id = fo.id
            LEFT JOIN product_variants pv ON ol.variant_id = pv.id
-           GROUP BY ol.order_id
-         ) amt ON amt.order_id = o.id
-         ${whereClause}`
+           GROUP BY fo.id, fo.created_at
+         ),
+         order_payments AS (
+           SELECT p.order_id, SUM(p.amount) AS total_paid
+           FROM payments p
+           WHERE p.order_id IN (SELECT id FROM filtered_orders)
+           GROUP BY p.order_id
+         )
+         SELECT
+           COUNT(*) AS order_count,
+           COALESCE(SUM(oa.total_amount), 0) AS total_amount,
+           COALESCE(SUM(op.total_paid), 0) AS total_paid,
+           SUM(CASE WHEN oa.created_at >= ? THEN 1 ELSE 0 END) AS count_0_30,
+           SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN 1 ELSE 0 END) AS count_31_60,
+           SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN 1 ELSE 0 END) AS count_61_90,
+           SUM(CASE WHEN oa.created_at < ? THEN 1 ELSE 0 END) AS count_90_plus,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? THEN op.total_paid ELSE 0 END), 0) AS paid_0_30,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_31_60,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_61_90,
+           COALESCE(SUM(CASE WHEN oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_90_plus,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? THEN oa.total_amount ELSE 0 END), 0) AS amount_0_30,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN oa.total_amount ELSE 0 END), 0) AS amount_31_60,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN oa.total_amount ELSE 0 END), 0) AS amount_61_90,
+           COALESCE(SUM(CASE WHEN oa.created_at < ? THEN oa.total_amount ELSE 0 END), 0) AS amount_90_plus
+         FROM order_amounts oa
+         LEFT JOIN order_payments op ON op.order_id = oa.order_id`
       )
       .bind(
-        nowTimestamp - 30 * dayMs,
-        nowTimestamp - 60 * dayMs,
-        nowTimestamp - 30 * dayMs,
-        nowTimestamp - 90 * dayMs,
-        nowTimestamp - 60 * dayMs,
-        nowTimestamp - 90 * dayMs,
-        nowTimestamp - 30 * dayMs,
-        nowTimestamp - 60 * dayMs,
-        nowTimestamp - 30 * dayMs,
-        nowTimestamp - 90 * dayMs,
-        nowTimestamp - 60 * dayMs,
-        nowTimestamp - 90 * dayMs,
-        nowTimestamp - 30 * dayMs,
-        nowTimestamp - 60 * dayMs,
-        nowTimestamp - 30 * dayMs,
-        nowTimestamp - 90 * dayMs,
-        nowTimestamp - 60 * dayMs,
-        nowTimestamp - 90 * dayMs,
-        ...params.slice(3)
+        ...filterParams,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90
       )
       .first();
 
+    const totalAmount = Number(row?.total_amount) || 0;
+    const totalPaid = row?.total_paid ?? 0;
+
+    return {
+      orderCount: row?.order_count ?? 0,
+      totalAmount,
+      totalPaid,
+      totalOutstanding: totalAmount - totalPaid,
+      aging: this._mapAgingBuckets(row),
+    };
+  }
+
+  /**
+   * 将账龄查询单行结果映射为 4 个分桶数组
+   * @private
+   */
+  _mapAgingBuckets(row) {
     return [
       {
         label: '0-30',
@@ -534,6 +524,99 @@ export class PaymentRepository {
   }
 
   /**
+   * 获取应收账款账龄分析
+   * 将未付款的订单按创建时间分桶：0-30天、31-60天、61-90天、90天以上
+   * @param {Object} [options]
+   * @param {string} [options.customerId] - 按客户筛选
+   * @param {string} [options.salespersonId] - 按销售员筛选
+   * @returns {Promise<Array<Object>>}
+   */
+  async getAgingAnalysis(options = {}) {
+    const { customerId, salespersonId } = options;
+    const nowTimestamp = now();
+    const dayMs = MS_PER_DAY;
+    const t30 = nowTimestamp - 30 * dayMs;
+    const t60 = nowTimestamp - 60 * dayMs;
+    const t90 = nowTimestamp - 90 * dayMs;
+
+    let whereClause = "WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')";
+    const filterParams = [];
+
+    if (customerId) {
+      whereClause += ' AND o.customer_id = ?';
+      filterParams.push(customerId);
+    }
+    if (salespersonId) {
+      whereClause += ' AND o.salesperson_id = ?';
+      filterParams.push(salespersonId);
+    }
+
+    const row = await this.db
+      .prepare(
+        `WITH filtered_orders AS (
+           SELECT o.id, o.created_at
+           FROM orders o
+           ${whereClause}
+         ),
+         order_amounts AS (
+           SELECT
+             fo.id AS order_id,
+             fo.created_at,
+             COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS order_amount
+           FROM filtered_orders fo
+           LEFT JOIN order_lines ol ON ol.order_id = fo.id
+           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
+           GROUP BY fo.id, fo.created_at
+         ),
+         order_payments AS (
+           SELECT p.order_id, SUM(p.amount) AS total_paid
+           FROM payments p
+           WHERE p.order_id IN (SELECT id FROM filtered_orders)
+           GROUP BY p.order_id
+         )
+         SELECT
+           SUM(CASE WHEN oa.created_at >= ? THEN 1 ELSE 0 END) AS count_0_30,
+           SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN 1 ELSE 0 END) AS count_31_60,
+           SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN 1 ELSE 0 END) AS count_61_90,
+           SUM(CASE WHEN oa.created_at < ? THEN 1 ELSE 0 END) AS count_90_plus,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? THEN op.total_paid ELSE 0 END), 0) AS paid_0_30,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_31_60,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_61_90,
+           COALESCE(SUM(CASE WHEN oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_90_plus,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? THEN oa.order_amount ELSE 0 END), 0) AS amount_0_30,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN oa.order_amount ELSE 0 END), 0) AS amount_31_60,
+           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN oa.order_amount ELSE 0 END), 0) AS amount_61_90,
+           COALESCE(SUM(CASE WHEN oa.created_at < ? THEN oa.order_amount ELSE 0 END), 0) AS amount_90_plus
+         FROM order_amounts oa
+         LEFT JOIN order_payments op ON op.order_id = oa.order_id`
+      )
+      .bind(
+        ...filterParams,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90
+      )
+      .first();
+
+    return this._mapAgingBuckets(row);
+  }
+
+  /**
    * 获取欠款最多的客户列表
    * @param {number} [limit=10] - 返回数量
    * @returns {Promise<Array<Object>>}
@@ -551,6 +634,12 @@ export class PaymentRepository {
            LEFT JOIN product_variants pv ON ol.variant_id = pv.id
            WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')
            GROUP BY o.id, o.customer_id
+         ),
+         paid AS (
+           SELECT order_id, SUM(amount) AS order_paid
+           FROM payments
+           WHERE order_id IN (SELECT order_id FROM order_amounts)
+           GROUP BY order_id
          )
          SELECT
            c.id AS customer_id,
@@ -563,11 +652,7 @@ export class PaymentRepository {
            COALESCE(SUM(paid.order_paid), 0) AS total_paid
          FROM order_amounts
          JOIN customers c ON order_amounts.customer_id = c.id
-         LEFT JOIN (
-           SELECT order_id, SUM(amount) AS order_paid
-           FROM payments
-           GROUP BY order_id
-         ) paid ON paid.order_id = order_amounts.order_id
+         LEFT JOIN paid ON paid.order_id = order_amounts.order_id
          GROUP BY c.id, c.name, c.company
          HAVING ROUND(COALESCE(SUM(paid.order_paid), 0), 2) < ROUND(COALESCE(SUM(order_amounts.order_total), 0), 2)
          ORDER BY (COALESCE(SUM(order_amounts.order_total), 0) - COALESCE(SUM(paid.order_paid), 0)) DESC

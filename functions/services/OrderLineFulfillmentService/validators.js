@@ -100,12 +100,13 @@ export async function queryDerivedDeliveryStatus(db, orderId, addedReturnedQty) 
                order_line_id,
                COALESCE(SUM(quantity), 0) AS returned_qty
            FROM order_returns
-           WHERE status != 'cancelled'
+           WHERE order_id = ?
+             AND status != 'cancelled'
            GROUP BY order_line_id
        ) orq ON orq.order_line_id = ol.id
        WHERE ol.order_id = ?`
     )
-    .bind(orderId)
+    .bind(orderId, orderId)
     .first();
 
   const shippedQty = toNonNegativeInt(row?.shipped_qty);

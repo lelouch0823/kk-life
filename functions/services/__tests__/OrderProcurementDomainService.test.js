@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BadRequestError } from '../../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import { projectOrderLineStatus } from '../OrderStatusProjectionService.js';
 
 import { OrderProcurementDomainService } from '../OrderProcurementDomainService.js';
@@ -984,7 +984,7 @@ describe('OrderProcurementDomainService', () => {
           idempotencyKey: 'idem-1',
         }
       )
-    ).rejects.toBeInstanceOf(BadRequestError);
+    ).rejects.toBeInstanceOf(ConflictError);
 
     expect(concurrentHarness.db.batch).toHaveBeenCalledTimes(1);
     expect(
@@ -1026,7 +1026,7 @@ describe('OrderProcurementDomainService', () => {
           idempotencyKey: 'idem-1',
         }
       )
-    ).rejects.toBeInstanceOf(BadRequestError);
+    ).rejects.toBeInstanceOf(ConflictError);
 
     expect(lockedHarness.purchaseReceiptRepo.createInsertStatement).not.toHaveBeenCalled();
     expect(lockedHarness.inventoryService.buildMutationStatements).not.toHaveBeenCalled();

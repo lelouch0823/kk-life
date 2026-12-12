@@ -49,12 +49,19 @@ function buildRefreshSelectSql(filterClause = '') {
     `;
 }
 
+const DEFAULT_DEMAND_PROJECTION_LIMIT = 5000;
+const MAX_DEMAND_PROJECTION_LIMIT = 10000;
+
 export class VariantDemandProjectionRepository {
   constructor(db) {
     this.db = db;
   }
 
-  async listAll() {
+  async listAll({ limit = DEFAULT_DEMAND_PROJECTION_LIMIT } = {}) {
+    const safeLimit = Math.min(
+      Math.max(1, Math.trunc(Number(limit) || DEFAULT_DEMAND_PROJECTION_LIMIT)),
+      MAX_DEMAND_PROJECTION_LIMIT
+    );
     const statement = this.db.prepare(`
             SELECT
                 vdp.variant_id,
@@ -69,6 +76,7 @@ export class VariantDemandProjectionRepository {
             FROM variant_demand_projection vdp
             WHERE vdp.total_demand > 0
             ORDER BY vdp.total_demand DESC, vdp.variant_id ASC
+            LIMIT ${safeLimit}
         `);
     const runner = typeof statement?.all === 'function' ? statement : statement.bind();
     const { results = [] } = await runner.all();

@@ -123,13 +123,13 @@ describe('PaymentRepository receivable amounts', () => {
     await repo.getReceivablesSummary();
 
     const sql = db.prepare.mock.calls[0][0];
+    expect(db.prepare).toHaveBeenCalledTimes(1);
+    expect(sql).toContain('filtered_orders');
     expect(sql).toContain('order_amounts');
     expect(sql).toContain('total_amount');
+    expect(sql).toContain('count_0_30');
     expect(sql).toContain('o.archived_at IS NULL');
     expect(sql).not.toContain('SUM(o.quantity)');
-
-    const agingSql = db.prepare.mock.calls[1][0];
-    expect(agingSql).toContain('o.archived_at IS NULL');
   });
 
   it('uses monetary totals instead of order quantity for top debtors', async () => {
@@ -165,11 +165,13 @@ describe('PaymentRepository delete net guard (审查 R1 / F1)', () => {
 
     const { sql, statement } = statements[0];
     expect(sql).toContain('DELETE FROM payments WHERE id = ? AND order_id = ?');
-    // R1：删除后剩余净额 >= 0 的条件子查询
+    expect(sql).toContain('o.archived_at IS NULL');
+    // R1：删除后剩余净额 ROUND(..., 2) >= 0 的条件子查询
+    expect(sql).toContain('ROUND(');
     expect(sql).toContain('p2.order_id = ?');
     expect(sql).toContain('p2.id != ?');
     expect(sql).toContain('>= 0');
-    expect(statement.bind).toHaveBeenCalledWith('pay-1', 'order-1', 'order-1', 'pay-1');
+    expect(statement.bind).toHaveBeenCalledWith('pay-1', 'order-1', 'order-1', 'order-1', 'pay-1');
   });
 
   it('throws 409 when the row exists but deleting it would make the net amount negative', async () => {
@@ -178,6 +180,9 @@ describe('PaymentRepository delete net guard (审查 R1 / F1)', () => {
       prepare: vi.fn((sql) => {
         if (sql.startsWith('SELECT id FROM payments')) {
           return { bind: vi.fn(() => ({ first: vi.fn(async () => ({ id: 'pay-1' })) })) };
+        }
+        if (sql.startsWith('SELECT archived_at FROM orders')) {
+          return { bind: vi.fn(() => ({ first: vi.fn(async () => ({ archived_at: null })) })) };
         }
         return { bind: vi.fn(() => ({ run })) };
       }),

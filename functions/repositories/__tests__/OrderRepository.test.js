@@ -332,7 +332,11 @@ describe('OrderRepository', () => {
       expect(db.prepare.mock.calls[0][0]).toContain('UPDATE orders');
       expect(db.prepare.mock.calls[0][0]).toContain("delivery_status = 'delivered'");
       expect(db.prepare.mock.calls[0][0]).toContain('archived_at IS NULL');
-      expect(db.prepare.mock.calls[0][0]).toContain("COALESCE(delivery_status, '') != 'delivered'");
+      expect(db.prepare.mock.calls[0][0]).toContain("status IN ('fulfilled', 'delivered')");
+      expect(db.prepare.mock.calls[0][0]).toContain(
+        "COALESCE(delivery_status, '') NOT IN ('delivered', 'returned', 'partially_returned')"
+      );
+      expect(db.prepare.mock.calls[0][0]).toContain('NOT EXISTS');
       expect(result.params).toEqual([
         1710000000000,
         'admin-1',

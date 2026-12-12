@@ -6,6 +6,7 @@
 
 import { OrderRepository } from '../../repositories/OrderRepository.js';
 import { OrderTimelineRepository } from '../../repositories/OrderTimelineRepository.js';
+import { OrderCreationService } from '../../services/OrderCreationService.js';
 import { MSG } from './messages.js';
 
 function buildOrderDomainEvent({
@@ -62,20 +63,17 @@ export async function updateOrderFiles(env, orderId, orderNo, newFileIds, actor,
   const orderRepo = new OrderRepository(env.DB);
   await orderRepo.updateFiles(orderId, newFileIds);
 
-  // SOTA: 同步更新 main_image_id 为第一个文件
+  // SOTA: 同步更新 main_image_id 为第一个文件（仅未归档订单）
   const newMainImageId = newFileIds.length > 0 ? newFileIds[0] : null;
-  await env.DB.prepare('UPDATE orders SET main_image_id = ?, updated_at = ? WHERE id = ?')
+  await env.DB.prepare(
+    'UPDATE orders SET main_image_id = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL'
+  )
     .bind(newMainImageId, Date.now(), orderId)
     .run();
 
-  // SOTA: 自动归档到文件夹
-  try {
-    const { ensureOrderFolder, moveFilesToFolder } = await import('./folder-utils.js');
-    const folderId = await ensureOrderFolder(env, orderNo || orderId);
-    await moveFilesToFolder(env, newFileIds, folderId);
-  } catch (e) {
-    console.error('File archiving error:', e);
-  }
+  // P1-13 & C-R6：复用 OrderCreationService.archiveFiles 的暂存区筛选逻辑，
+  // 仅搬移仍在暂存区（root/NULL）且未软删除的文件，严禁偷搬商品主图或他单附件。
+  await archiveOrderFilesSafe(env, orderNo, orderId, newFileIds);
 
   // 记录时间轴
   const timelineRepo = new OrderTimelineRepository(env.DB);
@@ -146,11 +144,10 @@ async function detectOrderFileChanges(db, orderId, newFileIds) {
 }
 
 async function archiveOrderFilesSafe(env, orderNo, orderId, fileIds) {
-  if (!Array.isArray(fileIds)) return;
+  if (!Array.isArray(fileIds) || fileIds.length === 0) return;
   try {
-    const { ensureOrderFolder, moveFilesToFolder } = await import('./folder-utils.js');
-    const folderId = await ensureOrderFolder(env, orderNo || orderId);
-    await moveFilesToFolder(env, fileIds, folderId);
+    const creationService = new OrderCreationService(env.DB);
+    await creationService.archiveFiles(env, fileIds, orderNo || orderId);
   } catch (e) {
     console.error('File archiving error:', e);
   }
@@ -246,6 +243,7 @@ export async function processOrderUpdate(options) {
       fileIds: filesChanged ? fileChange.newFileIds : undefined,
       forceStatusTransition: Boolean(options.forceStatusTransition),
       enforceSalesFileScope: Boolean(options.enforceSalesFileScope),
+      expectedUpdatedAt: options.expectedUpdatedAt,
     });
 
     const timelineRepo = new OrderTimelineRepository(env.DB);

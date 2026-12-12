@@ -1,5 +1,4 @@
-import { executeBatchChunks } from '../lib/db/batch.js';
-import { BadRequestError } from '../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
 
 const RESOURCE_LOCK_IDEMPOTENCY_KEY = '__resource_lock__';
 // 锁的 stale 窗口：持有进程崩溃后遗留的孤儿锁在该窗口后可被后续命令接管。
@@ -65,7 +64,12 @@ export async function releaseProcurementResourceLocks({
     commandIdempotencyRepo,
     lockRecords,
   })) {
-    await statement.run();
+    try {
+      await statement.run();
+    } catch (releaseError) {
+      // 容错单条锁释放失败，确保继续释放剩余已持有的锁，绝不因前一条失败遗弃后续锁
+      console.error('[ProcurementLock] Failed to release lock statement:', releaseError);
+    }
   }
 }
 
@@ -81,55 +85,61 @@ export async function acquireProcurementResourceLocks({
   const normalizedIds = normalizeResourceIds(resourceIds);
   const acquiredLocks = [];
 
-  for (const [index, resourceId] of normalizedIds.entries()) {
-    const lockRecord = {
-      id: uuid(),
-      command_type: definition.commandType,
-      scope_key: resourceId,
-      idempotency_key: RESOURCE_LOCK_IDEMPOTENCY_KEY,
-      command_id: `${commandId}:${resourceType}-lock:${index + 1}`,
-      request_fingerprint: JSON.stringify({
-        resource_type: resourceType,
-        resource_id: resourceId,
-        command_id: commandId,
-      }),
-      response_json: null,
-      status: 'in_flight',
-      created_at: timestamp,
-      updated_at: timestamp,
-    };
-    let insertResult = await commandIdempotencyRepo.buildInsertStatement(lockRecord).run();
+  try {
+    for (const [index, resourceId] of normalizedIds.entries()) {
+      const lockRecord = {
+        id: uuid(),
+        command_type: definition.commandType,
+        scope_key: resourceId,
+        idempotency_key: RESOURCE_LOCK_IDEMPOTENCY_KEY,
+        command_id: `${commandId}:${resourceType}-lock:${index + 1}`,
+        request_fingerprint: JSON.stringify({
+          resource_type: resourceType,
+          resource_id: resourceId,
+          command_id: commandId,
+        }),
+        response_json: null,
+        status: 'in_flight',
+        created_at: timestamp,
+        updated_at: timestamp,
+      };
+      let insertResult = await commandIdempotencyRepo.buildInsertStatement(lockRecord).run();
 
-    if (Number(insertResult?.meta?.changes || 0) !== 1) {
-      // 插入冲突：可能是并发命令持锁，也可能是进程崩溃遗留的孤儿锁。
-      // 先尝试接管超过 stale 窗口的 in_flight 锁（自愈），接管成功则重试一次插入；
-      // 仍失败则回滚本次已获取的锁并报告冲突。
-      const stealResult = await commandIdempotencyRepo
-        .buildStealStaleLockStatement({
-          commandType: definition.commandType,
-          scopeKey: resourceId,
-          idempotencyKey: RESOURCE_LOCK_IDEMPOTENCY_KEY,
-          staleBefore: timestamp - RESOURCE_LOCK_STALE_MS,
-        })
-        .run();
+      if (Number(insertResult?.meta?.changes || 0) !== 1) {
+        // 插入冲突：可能是并发命令持锁，也可能是进程崩溃遗留的孤儿锁。
+        // 先尝试接管超过 stale 窗口的 in_flight 锁（自愈），接管成功则重试一次插入；
+        // 仍失败则回滚本次已获取的锁并报告 409 冲突。
+        const stealResult = await commandIdempotencyRepo
+          .buildStealStaleLockStatement({
+            commandType: definition.commandType,
+            scopeKey: resourceId,
+            idempotencyKey: RESOURCE_LOCK_IDEMPOTENCY_KEY,
+            staleBefore: timestamp - RESOURCE_LOCK_STALE_MS,
+          })
+          .run();
 
-      if (Number(stealResult?.meta?.changes || 0) === 1) {
-        console.warn(
-          `[ProcurementLock] Stole stale lock (${resourceType}=${resourceId}, older than ${RESOURCE_LOCK_STALE_MS}ms)`
-        );
-        insertResult = await commandIdempotencyRepo.buildInsertStatement(lockRecord).run();
+        if (Number(stealResult?.meta?.changes || 0) === 1) {
+          console.warn(
+            `[ProcurementLock] Stole stale lock (${resourceType}=${resourceId}, older than ${RESOURCE_LOCK_STALE_MS}ms)`
+          );
+          insertResult = await commandIdempotencyRepo.buildInsertStatement(lockRecord).run();
+        }
       }
-    }
 
-    if (Number(insertResult?.meta?.changes || 0) !== 1) {
+      if (Number(insertResult?.meta?.changes || 0) !== 1) {
+        throw new ConflictError(definition.conflictMessage);
+      }
+
+      acquiredLocks.push(lockRecord);
+    }
+  } catch (error) {
+    if (acquiredLocks.length > 0) {
       await releaseProcurementResourceLocks({
         commandIdempotencyRepo,
         lockRecords: acquiredLocks,
       });
-      throw new BadRequestError(definition.conflictMessage);
     }
-
-    acquiredLocks.push(lockRecord);
+    throw error;
   }
 
   return acquiredLocks;

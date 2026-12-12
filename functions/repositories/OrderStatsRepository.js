@@ -7,7 +7,7 @@
 
 import { parseJsonObject } from '../api/utils/json.js';
 import { ORDER_LINE_NET_AMOUNT_SQL } from '../api/utils/order-amount-sql.js';
-import { chinaDateExpr, chinaDateExprAliased, chinaHourExpr } from '../lib/db/date-sql.js';
+import { chinaDateExpr, chinaHourExpr } from '../lib/db/date-sql.js';
 import { query, queryFirst } from '../lib/db/query.js';
 import {
   ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL,
@@ -377,7 +377,9 @@ export class OrderStatsRepository {
       `
             SELECT ${chinaDateExpr()} as date, COUNT(*) as count
             FROM folders
-            WHERE is_public = 1 AND created_at >= ?
+            WHERE is_public = 1
+              AND (is_deleted IS NULL OR is_deleted = 0)
+              AND created_at >= ?
             GROUP BY date
             ORDER BY date ASC
         `,
@@ -490,13 +492,38 @@ export class OrderStatsRepository {
   }
 
   /**
-   * 利润查询的 JOIN 和基础 FROM 子句
+   * 构建已下推订单筛选条件的利润行 CTE 与采购成本 JOIN 子句
    * @private
-   * @returns {string} SQL FROM + JOIN 子句
+   * @param {string} whereClause
+   * @returns {{ cte: string, fromClause: string }}
    */
-  _profitJoinClause() {
-    return `FROM orders o
-      INNER JOIN order_lines ol ON ol.order_id = o.id
+  _buildProfitQueryParts(whereClause) {
+    const weightedCol = (column) => `CASE
+            WHEN COALESCE(SUM(COALESCE(poi_raw.received_qty, 0)), 0) > 0
+              THEN SUM(COALESCE(poi_raw.received_qty, 0) * COALESCE(poi_raw.${column}, 0)) / SUM(COALESCE(poi_raw.received_qty, 0))
+            WHEN COALESCE(SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0)), 0) > 0
+              THEN SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0) * COALESCE(poi_raw.${column}, 0))
+                / SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0))
+            ELSE MAX(poi_raw.${column})
+          END`;
+
+    const cte = `WITH target_lines AS (
+        SELECT
+          o.id AS order_id,
+          o.created_at AS order_created_at,
+          ol.id,
+          ol.product_id,
+          ol.variant_id,
+          ol.ordered_qty,
+          ol.cancelled_qty,
+          ol.unit_price,
+          ol.snapshot_name
+        FROM orders o
+        INNER JOIN order_lines ol ON ol.order_id = o.id
+        WHERE ${whereClause}
+      )`;
+
+    const fromClause = `FROM target_lines ol
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       LEFT JOIN (
         SELECT
@@ -504,21 +531,17 @@ export class OrderStatsRepository {
           poi_raw.pre_order_id,
           poi_raw.product_id,
           poi_raw.variant_id,
-          CASE
-            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.unit_cost, 0)) / SUM(poi_raw.quantity)
-            ELSE MAX(poi_raw.unit_cost)
-          END AS unit_cost,
-          CASE
-            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.allocated_freight, 0)) / SUM(poi_raw.quantity)
-            ELSE MAX(poi_raw.allocated_freight)
-          END AS allocated_freight,
-          CASE
-            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.allocated_tariff, 0)) / SUM(poi_raw.quantity)
-            ELSE MAX(poi_raw.allocated_tariff)
-          END AS allocated_tariff
+          ${weightedCol('unit_cost')} AS unit_cost,
+          ${weightedCol('allocated_freight')} AS allocated_freight,
+          ${weightedCol('allocated_tariff')} AS allocated_tariff
         FROM purchase_order_items poi_raw
         INNER JOIN purchase_orders po ON po.id = poi_raw.po_id
         WHERE po.status NOT IN ('draft', 'cancelled')
+          AND (COALESCE(poi_raw.received_qty, 0) > 0 OR COALESCE(poi_raw.display_status, 'open') != 'cancelled')
+          AND (
+            poi_raw.order_line_id IN (SELECT id FROM target_lines)
+            OR poi_raw.pre_order_id IN (SELECT order_id FROM target_lines)
+          )
         GROUP BY poi_raw.order_line_id, poi_raw.pre_order_id, poi_raw.product_id, poi_raw.variant_id
       ) poi ON (
         poi.order_line_id = ol.id
@@ -533,9 +556,12 @@ export class OrderStatsRepository {
             INNER JOIN purchase_orders modern_po ON modern_po.id = modern_poi.po_id
             WHERE modern_poi.order_line_id = ol.id
               AND modern_po.status NOT IN ('draft', 'cancelled')
+              AND (COALESCE(modern_poi.received_qty, 0) > 0 OR COALESCE(modern_poi.display_status, 'open') != 'cancelled')
           )
         )
       )`;
+
+    return { cte, fromClause };
   }
 
   /**
@@ -555,20 +581,20 @@ export class OrderStatsRepository {
     }
 
     const costExpr = this._costCaseExpression();
-    const joinClause = this._profitJoinClause();
+    const { cte, fromClause } = this._buildProfitQueryParts(whereClause);
 
     const result = await this.runQueryFirst(
       `
+      ${cte}
       SELECT
         COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS total_revenue,
         COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS total_cost,
         COUNT(DISTINCT CASE
           WHEN (${costExpr}) > 0
-          THEN o.id
+          THEN ol.order_id
         END) AS orders_with_cost,
-        COUNT(DISTINCT o.id) AS total_orders
-      ${joinClause}
-      WHERE ${whereClause}
+        COUNT(DISTINCT ol.order_id) AS total_orders
+      ${fromClause}
       `,
       params,
       'order.stats.profitSummary'
@@ -597,18 +623,18 @@ export class OrderStatsRepository {
    */
   async getProfitTrend(startTimestamp) {
     const costExpr = this._costCaseExpression();
-    const joinClause = this._profitJoinClause();
+    const { cte, fromClause } = this._buildProfitQueryParts(
+      "o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected') AND o.created_at >= ?"
+    );
 
     const result = await this.runQuery(
       `
+      ${cte}
       SELECT
-        ${chinaDateExprAliased('o')} AS date,
+        ${chinaDateExpr('ol.order_created_at')} AS date,
         COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS revenue,
         COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS cost
-      ${joinClause}
-      WHERE o.archived_at IS NULL
-        AND o.status NOT IN ('void', 'rejected')
-        AND o.created_at >= ?
+      ${fromClause}
       GROUP BY date
       ORDER BY date ASC
       `,
@@ -635,20 +661,19 @@ export class OrderStatsRepository {
    */
   async getProfitByProduct(limit = 10) {
     const costExpr = this._costCaseExpression();
-    const joinClause = this._profitJoinClause();
+    const { cte, fromClause } = this._buildProfitQueryParts(
+      "o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected') AND ol.snapshot_name IS NOT NULL AND ol.snapshot_name != ''"
+    );
 
     const result = await this.runQuery(
       `
+      ${cte}
       SELECT
         ol.snapshot_name AS product_name,
         COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS revenue,
         COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS cost,
         COUNT(*) AS order_count
-      ${joinClause}
-      WHERE o.archived_at IS NULL
-        AND o.status NOT IN ('void', 'rejected')
-        AND ol.snapshot_name IS NOT NULL
-        AND ol.snapshot_name != ''
+      ${fromClause}
       GROUP BY ol.snapshot_name
       ORDER BY (
         COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) -

@@ -454,11 +454,21 @@ describe('sales routes resilience', () => {
       prepare: vi.fn((sql) => {
         const makeExec = () => ({
           all: vi.fn(async () => {
-            if (sql.includes('FROM products WHERE id IN')) {
+            if (sql.includes('FROM products')) {
               return {
                 results: [
                   { id: 'p-1', name: '羊绒大衣', brand: 'Loro', series: 'AW26', category: '外套', images: '[]' },
                   { id: 'p-2', name: '真丝衬衫', brand: 'Celine', series: 'AW26', category: '上衣', images: '[]' },
+                ],
+              };
+            }
+            if (sql.includes('FROM product_dimensions')) {
+              return {
+                results: [
+                  { product_id: 'p-1', id: 'dim-color', name: '颜色' },
+                  { product_id: 'p-1', id: 'dim-size', name: '尺码' },
+                  { product_id: 'p-2', id: 'dim-color', name: '颜色' },
+                  { product_id: 'p-2', id: 'dim-size', name: '尺码' },
                 ],
               };
             }

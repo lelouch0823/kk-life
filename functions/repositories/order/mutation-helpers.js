@@ -7,11 +7,12 @@
  * @module repositories/order/mutation-helpers
  */
 
-import { generateId, now } from '../../api/utils/id.js';
+import { generateId } from '../../api/utils/id.js';
 import { inClause } from '../../api/utils/sql.js';
 import { toNonNegativeInt } from '../../api/utils/number.js';
-import { BadRequestError } from '../../lib/hono/errors.js';
-import { chunkArray, executeBatchChunks } from '../../lib/db/batch.js';
+import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
+import { isPreviousWriteAssertionError as isDbPreviousWriteAssertionError } from '../../lib/db/errors.js';
+import { chunkArray } from '../../lib/db/batch.js';
 import { projectOrderLineStatus } from '../../api/utils/order-projection.js';
 import {
   getPrefetchedOrderLineState,
@@ -70,14 +71,12 @@ export function buildPreviousWriteAssertionStatement(db) {
 }
 
 export function isPreviousWriteAssertionError(error) {
-  return String(error?.message || error)
-    .toLowerCase()
-    .includes('malformed json');
+  return isDbPreviousWriteAssertionError(error);
 }
 
 export function normalizeGuardedOrderUpdateError(error, { message } = {}) {
   if (isPreviousWriteAssertionError(error)) {
-    throw new BadRequestError(message || ARCHIVED_ORDER_MUTATION_MESSAGE);
+    throw new ConflictError(message || '订单已被并发修改或状态已变化，请刷新后重试');
   }
   throw error;
 }
@@ -376,7 +375,8 @@ export async function assertSalesScopedFileIds(db, fileIds, salespersonId, { ord
                 AND of.order_id = ?
             ) as linked_to_target_order
          FROM files f
-         WHERE f.id IN ${inClause(idChunk)}`
+         WHERE f.id IN ${inClause(idChunk)}
+           AND (f.is_deleted IS NULL OR f.is_deleted = 0)`
       )
       .bind(orderId || '', ...idChunk)
       .all();
@@ -482,10 +482,12 @@ export async function syncCompatibilityOrderLineSnapshot(
     snapshotSpecsJson,
     timestamp,
   ];
-  // R3（F3）：数量更新的履约下限守卫——ordered_qty 不得低于已发货/已预留/
-  // 已收货进度。谓词不满足时 UPDATE 0 行，紧随的 changes 断言使整个 batch
-  // 回滚并映射为 409（与 C-H3 显式行重写守卫同一闭环，覆盖纯 quantity 路径）
+  // R3（F3）& P1-12：数量更新的履约下限守卫 & 换绑变体零履约守卫 + unit_price 同步
   let quantityFloorValue = null;
+  const nextVariantId =
+    variantId !== undefined ? variantId || null : (targetLine.variant_id ?? null);
+  const isVariantRebind =
+    variantId !== undefined && (variantId || null) !== (targetLine.variant_id ?? null);
 
   if (productId !== undefined) {
     fields.push('product_id = ?');
@@ -496,13 +498,20 @@ export async function syncCompatibilityOrderLineSnapshot(
     values.push(variantId || null);
   }
   if (unitPrice !== undefined) {
-    // R2（F2）：仅手工行（未绑定变体）可改 unit_price——绑定变体的行价格
-    // 以变体售价为准，改价不追溯（B9），携带 unitPrice 直接 400
-    if (targetLine.variant_id) {
+    // R2（F2）& P1-12：以变更后的目标变体 nextVariantId 校验，防止同次请求新绑变体+传 unitPrice 漏检
+    if (unitPrice !== null && nextVariantId) {
       throw new BadRequestError('绑定变体的行价格以变体售价为准，请勿提交 unitPrice');
     }
     fields.push('unit_price = ?');
     values.push(unitPrice === null ? null : normalizeUnitPrice(unitPrice));
+  } else if (isVariantRebind) {
+    // P1-12：换绑 variant_id 时同步刷新 unit_price 为新变体售价（解绑则清为 NULL）
+    if (nextVariantId) {
+      fields.push('unit_price = (SELECT price FROM product_variants WHERE id = ?)');
+      values.push(nextVariantId);
+    } else {
+      fields.push('unit_price = NULL');
+    }
   }
   if (mainImageId !== undefined) {
     fields.push('snapshot_image = ?');
@@ -517,6 +526,13 @@ export async function syncCompatibilityOrderLineSnapshot(
   values.push(targetLine.id, orderId);
 
   const whereClauses = ['id = ?', 'order_id = ?'];
+  if (isVariantRebind) {
+    whereClauses.push(
+      'COALESCE(shipped_qty, 0) = 0',
+      'COALESCE(reserved_qty, 0) = 0',
+      'COALESCE(received_qty, 0) = 0'
+    );
+  }
   if (quantity !== undefined) {
     // 数量下限：新数量 ≥ MAX(shipped, reserved, received)，否则 0 行 + 断言回滚
     whereClauses.push(
@@ -534,13 +550,9 @@ export async function syncCompatibilityOrderLineSnapshot(
       )
       .bind(...values),
   ];
-  if (quantity !== undefined) {
-    // 0 行命中（下限守卫拒绝或行被并发删除）→ malformed json → 409
-    statements.push(
-      db.prepare(
-        "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$') AS guard_ok"
-      )
-    );
+  if (quantity !== undefined || isVariantRebind) {
+    // 0 行命中（数量下限/换绑履约守卫拒绝或行被并发删除）→ malformed json → 409
+    statements.push(buildPreviousWriteAssertionStatement(db));
   }
   return statements;
 }
@@ -597,6 +609,8 @@ export async function buildCompatibilityLineProgressStatement(
 
   const next = deriveCompatibilityLineState(status, orderedQty, existingLine || {});
 
+  // P0-7：对 shipped_qty/reserved_qty/received_qty 加行乐观锁，
+  // 防止与并发 unshipLine/shipLine 竞态覆写已退回的行进度
   return db
     .prepare(
       `UPDATE order_lines
@@ -608,7 +622,11 @@ export async function buildCompatibilityLineProgressStatement(
              cancelled_qty = ?,
              display_status = ?,
              updated_at = ?
-         WHERE id = ? AND order_id = ?`
+         WHERE id = ?
+           AND order_id = ?
+           AND COALESCE(shipped_qty, 0) = ?
+           AND COALESCE(reserved_qty, 0) = ?
+           AND COALESCE(received_qty, 0) = ?`
     )
     .bind(
       next.ordered_qty,
@@ -620,8 +638,37 @@ export async function buildCompatibilityLineProgressStatement(
       next.display_status,
       timestamp,
       existingLine.id,
-      orderId
+      orderId,
+      toNonNegativeInt(existingLine.shipped_qty),
+      toNonNegativeInt(existingLine.reserved_qty),
+      toNonNegativeInt(existingLine.received_qty)
     );
+}
+
+/**
+ * 构建兼容行进度更新语句及其 changes() = 1 断言（仅单行订单存在实际 UPDATE 时附带断言）
+ */
+export async function buildCompatibilityLineProgressStatements(
+  db,
+  orderId,
+  status,
+  orderedQty,
+  timestamp,
+  prefetchedStates = null
+) {
+  const existingLine = await getOrderLineState(db, orderId, prefetchedStates);
+  if (!existingLine?.id || Number(existingLine.line_count ?? 1) !== 1) {
+    return [db.prepare('SELECT 1').bind()];
+  }
+  const updateStatement = await buildCompatibilityLineProgressStatement(
+    db,
+    orderId,
+    status,
+    orderedQty,
+    timestamp,
+    prefetchedStates
+  );
+  return [updateStatement, buildPreviousWriteAssertionStatement(db)];
 }
 
 export function buildInitialOrderLineProgress(status, orderedQty) {

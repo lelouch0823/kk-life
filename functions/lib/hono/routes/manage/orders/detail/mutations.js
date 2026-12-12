@@ -239,20 +239,8 @@ app.patch('/:id', zValidator('json', UpdateAdminOrderSchema), async (c) => {
     finalUpdates.unitPrice = unitPrice;
   }
 
-  // F12：将 expectedUpdatedAt 下沉到 SQL 层原子 CAS（WHERE updated_at = ?），
-  // 消除读取校验与写入之间的并发覆盖窗口（changes() !== 1 → 409）
-  if (expectedUpdatedAt != null && typeof env.DB?.prepare === 'function') {
-    const casTimestamp = Math.max(Date.now(), Number(expectedUpdatedAt) + 1);
-    const casResult = await env.DB.prepare(
-      'UPDATE orders SET updated_at = ? WHERE id = ? AND archived_at IS NULL AND updated_at = ?'
-    )
-      .bind(casTimestamp, id, Number(expectedUpdatedAt))
-      .run();
-    if (Number(casResult?.meta?.changes || 0) !== 1) {
-      throw new ConflictError('订单已被其他用户修改，请刷新后重试（乐观并发冲突）');
-    }
-  }
-
+  // P1-12：移除独立前置 UPDATE orders SET updated_at（防止后续失败提前污染 updated_at 或两步间隙绕过锁），
+  // 直接将 expectedUpdatedAt 透传进 processOrderUpdate -> updateComposite 单 batch 原子校验。
   const updateResult = await processOrderUpdate({
     env,
     orderId: id,
@@ -273,6 +261,7 @@ app.patch('/:id', zValidator('json', UpdateAdminOrderSchema), async (c) => {
     salespersonId: updates.salespersonId ?? order.salespersonId, // 传入销售员ID以发送通知
     salespersonIdUpdate: updates.salespersonId,
     forceStatusTransition,
+    expectedUpdatedAt,
     deferNotifications: true,
   });
 

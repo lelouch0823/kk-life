@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   repoUpdateItem: vi.fn(),
   repoRemoveItem: vi.fn(),
   serviceUpdateStatus: vi.fn(),
+  serviceCreateManual: vi.fn(),
   serviceCreateFromOrders: vi.fn(),
   serviceAllocateCosts: vi.fn(),
   domainRecordReceipts: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock('../../../../../services/PurchaseOrderService.js', () => ({
   PurchaseOrderService: vi.fn(() => ({
     updateStatus: mocks.serviceUpdateStatus,
     getSuggestions: vi.fn(async () => []),
+    createManual: mocks.serviceCreateManual,
     createFromOrders: mocks.serviceCreateFromOrders,
     allocateCosts: mocks.serviceAllocateCosts,
   })),
@@ -139,7 +141,12 @@ function createDb({
           if (sql.includes('FROM purchase_order_items poi')) return { results: poBindingRows };
           return { results: [] };
         }),
-        first: vi.fn(async () => null),
+        first: vi.fn(async () => {
+          if (sql.includes('SELECT id FROM purchase_orders WHERE id = ?')) {
+            return { id: 'po-1' };
+          }
+          return null;
+        }),
         run: vi.fn(async () => ({ meta: { changes: 1 } })),
       })),
     })),
@@ -252,6 +259,7 @@ describe('manage purchase-orders routes', () => {
       changedOrderIds: ['o-1', 'o-2'],
       targetProcurementStatus: 'ordered',
     });
+    mocks.serviceCreateManual.mockResolvedValue({ id: 'po-1', po_no: 'PO-1', status: 'draft', items: [] });
     mocks.serviceCreateFromOrders.mockResolvedValue({ id: 'po-2', po_no: 'PO-2', status: 'draft' });
     mocks.serviceAllocateCosts.mockResolvedValue(undefined);
     mocks.domainRecordReceipts.mockResolvedValue({ purchase_order_id: 'po-1', receipt_count: 1 });
@@ -577,7 +585,7 @@ describe('manage purchase-orders routes', () => {
     expect(first.status).toBe(201);
     expect(second.status).toBe(400);
     expect((await second.json()).error).toContain('同一个幂等键不能提交不同的建单请求');
-    expect(mocks.repoCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.serviceCreateManual).toHaveBeenCalledTimes(1);
   });
 
   it('retries draft-create side effects without duplicating the purchase order after an outbox failure', async () => {
@@ -2527,7 +2535,12 @@ describe('manage purchase-orders routes', () => {
               }
               return { results: [] };
             }),
-            first: vi.fn(async () => null),
+            first: vi.fn(async () => {
+          if (sql.includes('SELECT id FROM purchase_orders WHERE id = ?')) {
+            return { id: 'po-1' };
+          }
+          return null;
+        }),
             run: vi.fn(async () => ({ meta: { changes: 1 } })),
           };
         },
@@ -2596,7 +2609,12 @@ describe('manage purchase-orders routes', () => {
               }
               return { results: [] };
             }),
-            first: vi.fn(async () => null),
+            first: vi.fn(async () => {
+          if (sql.includes('SELECT id FROM purchase_orders WHERE id = ?')) {
+            return { id: 'po-1' };
+          }
+          return null;
+        }),
             run: vi.fn(async () => ({ meta: { changes: 1 } })),
           };
         },
@@ -2673,7 +2691,7 @@ describe('manage purchase-orders routes', () => {
     expect(mocks.repoAddItems).toHaveBeenCalledWith('po-1', payload.items);
   });
 
-  it('cleans up the created draft when create route item insertion fails', async () => {
+  it('cleans up idempotency reservation without phantom commit when createManual fails', async () => {
     const app = createApp();
     const db = createDb({
       variantRows: [
@@ -2687,7 +2705,7 @@ describe('manage purchase-orders routes', () => {
         },
       ],
     });
-    mocks.repoAddItems.mockRejectedValueOnce(new Error('insert items failed'));
+    mocks.serviceCreateManual.mockRejectedValueOnce(new Error('insert items failed'));
 
     const res = await app.request(
       'http://localhost/api/manage/purchase-orders',
@@ -2710,7 +2728,9 @@ describe('manage purchase-orders routes', () => {
     );
 
     expect(res.status).toBe(500);
-    expect(mocks.repoDeleteIfEmptyDraft).toHaveBeenCalledWith('po-1');
+    expect(mocks.serviceCreateManual).toHaveBeenCalledTimes(1);
+    expect(mocks.commandBuildDeleteStatement).toHaveBeenCalledWith('cmd-1');
+    expect(mocks.commandBuildFinalizeStatement).not.toHaveBeenCalled();
     expect(mocks.publish).not.toHaveBeenCalled();
   });
 

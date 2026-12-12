@@ -24,7 +24,10 @@ import { OrderTimelineRepository } from '../../../../repositories/OrderTimelineR
 import { OrderCreationService } from '../../../../services/OrderCreationService.js';
 import { maybeReleaseLineReservations } from '../../../../services/order-terminal-cleanup.js';
 import { runIdempotentCommand, buildRequestFingerprint } from '../_shared/command-idempotency.js';
-import { buildOrderDemandSyncTransitionsByLines } from '../../../../api/utils/order-demand-sync.js';
+import {
+  buildOrderDemandSyncTransitionsByLines,
+  syncOrderDemandTransitionsByLines,
+} from '../../../../api/utils/order-demand-sync.js';
 import { chunkArray } from '../../../../lib/db/batch.js';
 import { parseJsonObject } from '../../../../api/utils/json.js';
 import { loadVariantReplenishmentMap } from '../_shared/variant-replenishment.js';
@@ -163,7 +166,8 @@ async function enrichSalesOrderListItems(db, items = []) {
         primaryCurrentStock: primaryPreview?.currentAvailableStock ?? null,
       };
     });
-  } catch {
+  } catch (error) {
+    console.error('[sales/orders] enrichSalesOrderListItems failed:', error);
     return items;
   }
 }
@@ -314,7 +318,8 @@ async function enrichSalesOrderDetail(db, order) {
       ...order,
       lines: enrichedLines,
     };
-  } catch {
+  } catch (error) {
+    console.error('[sales/orders] enrichSalesOrderDetail failed:', error);
     return order;
   }
 }
@@ -731,7 +736,9 @@ app.patch('/:id', zValidator('json', UpdateSalesOrderSchema), async (c) => {
   });
 
   if (['rejected', 'void'].includes(order.status)) {
-    await orderRepo.updateStatus(orderId, 'pending', 'sales');
+    await orderRepo.updateStatus(orderId, 'pending', 'sales', {
+      expectedCurrentStatus: order.status,
+    });
   }
 
   scheduleAuditEvent(c, {
@@ -768,10 +775,30 @@ app.delete('/:id', async (c) => {
   );
   if (order.status !== 'pending') throw new ForbiddenError(MSG.ORDER.ONLY_PENDING_CAN_VOID);
 
-  await orderRepo.updateStatus(orderId, 'void', 'sales');
+  // P1-6：强制下沉 expectedCurrentStatus = 'pending' 至 SQL WHERE status = ?，
+  // 杜绝管理员并发确认后销售端越权作废已确认订单；并改用按行需求同步（兼容多行单）。
+  await orderRepo.updateStatus(orderId, 'void', 'sales', {
+    expectedCurrentStatus: 'pending',
+  });
 
   const service = new OrderCreationService(env.DB);
-  await service.syncDemand(orderId, 'void', order.quantity, order.variantId);
+  await syncOrderDemandTransitionsByLines(service.demandService, {
+    orderId,
+    previousStatus: order.status,
+    nextStatus: 'void',
+    previousLines: order.lines || [],
+    nextLines: order.lines || [],
+    previousFallback: {
+      productId: order.productId,
+      variantId: order.variantId,
+      quantity: order.quantity,
+    },
+    nextFallback: {
+      productId: order.productId,
+      variantId: order.variantId,
+      quantity: order.quantity,
+    },
+  });
   // 终态清算：释放行级预留（B-H1，与订单级预留释放互补）
   await maybeReleaseLineReservations(env.DB, orderId, order.status, 'void', {
     actorId: salesperson.id,

@@ -22,28 +22,35 @@ function resolveProfitLinesLimit(limit) {
   return Math.min(Math.floor(numeric), MAX_PROFIT_LINES_LIMIT);
 }
 
-function purchaseOrderItemCostJoinClause() {
+function weightedCostExpr(column) {
+  return `CASE
+            WHEN COALESCE(SUM(COALESCE(poi_raw.received_qty, 0)), 0) > 0
+              THEN SUM(COALESCE(poi_raw.received_qty, 0) * COALESCE(poi_raw.${column}, 0)) / SUM(COALESCE(poi_raw.received_qty, 0))
+            WHEN COALESCE(SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0)), 0) > 0
+              THEN SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0) * COALESCE(poi_raw.${column}, 0))
+                / SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0))
+            ELSE MAX(poi_raw.${column})
+          END`;
+}
+
+function purchaseOrderItemCostJoinClause(cteAlias = 'target_lines') {
   return `LEFT JOIN (
         SELECT
           poi_raw.order_line_id,
           poi_raw.pre_order_id,
           poi_raw.product_id,
           poi_raw.variant_id,
-          CASE
-            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.unit_cost, 0)) / SUM(poi_raw.quantity)
-            ELSE MAX(poi_raw.unit_cost)
-          END AS unit_cost,
-          CASE
-            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.allocated_freight, 0)) / SUM(poi_raw.quantity)
-            ELSE MAX(poi_raw.allocated_freight)
-          END AS allocated_freight,
-          CASE
-            WHEN COALESCE(SUM(poi_raw.quantity), 0) > 0 THEN SUM(poi_raw.quantity * COALESCE(poi_raw.allocated_tariff, 0)) / SUM(poi_raw.quantity)
-            ELSE MAX(poi_raw.allocated_tariff)
-          END AS allocated_tariff
+          ${weightedCostExpr('unit_cost')} AS unit_cost,
+          ${weightedCostExpr('allocated_freight')} AS allocated_freight,
+          ${weightedCostExpr('allocated_tariff')} AS allocated_tariff
         FROM purchase_order_items poi_raw
         INNER JOIN purchase_orders po ON po.id = poi_raw.po_id
         WHERE po.status NOT IN ('draft', 'cancelled')
+          AND (COALESCE(poi_raw.received_qty, 0) > 0 OR COALESCE(poi_raw.display_status, 'open') != 'cancelled')
+          AND (
+            poi_raw.order_line_id IN (SELECT id FROM ${cteAlias})
+            OR poi_raw.pre_order_id IN (SELECT order_id FROM ${cteAlias})
+          )
         GROUP BY poi_raw.order_line_id, poi_raw.pre_order_id, poi_raw.product_id, poi_raw.variant_id
       ) poi ON (
         poi.order_line_id = ol.id
@@ -58,9 +65,30 @@ function purchaseOrderItemCostJoinClause() {
             INNER JOIN purchase_orders modern_po ON modern_po.id = modern_poi.po_id
             WHERE modern_poi.order_line_id = ol.id
               AND modern_po.status NOT IN ('draft', 'cancelled')
+              AND (COALESCE(modern_poi.received_qty, 0) > 0 OR COALESCE(modern_poi.display_status, 'open') != 'cancelled')
           )
         )
       )`;
+}
+
+function attachTruncationMeta(rows, safeLimit, label) {
+  const list = Array.isArray(rows) ? rows : [];
+  const truncated = list.length > safeLimit;
+  const sliced = truncated ? list.slice(0, safeLimit) : list;
+  if (truncated) {
+    console.warn(`[ProfitRepository] ${label} reached hard LIMIT ${safeLimit}; results truncated.`);
+  }
+  Object.defineProperty(sliced, 'truncated', {
+    value: truncated,
+    enumerable: false,
+    configurable: true,
+  });
+  Object.defineProperty(sliced, 'limit', {
+    value: safeLimit,
+    enumerable: false,
+    configurable: true,
+  });
+  return sliced;
 }
 
 export class ProfitRepository {
@@ -78,6 +106,26 @@ export class ProfitRepository {
     const { results } = await query(
       this.db,
       `
+      WITH target_lines AS (
+        SELECT
+          ol.id,
+          ol.order_id,
+          ol.snapshot_name,
+          ol.ordered_qty,
+          ol.cancelled_qty,
+          ol.product_id,
+          ol.variant_id,
+          ol.unit_price,
+          ol.created_at
+        FROM order_lines ol
+        INNER JOIN orders o ON o.id = ol.order_id
+        WHERE ol.order_id = ?
+          AND o.archived_at IS NULL
+          -- R8（F8）：作废/驳回订单不计利润（与 OrderStatsRepository 口径对齐）
+          AND o.status NOT IN ('void', 'rejected')
+        ORDER BY ol.created_at ASC
+        LIMIT ${SINGLE_ORDER_PROFIT_LINES_LIMIT}
+      )
       SELECT
         ol.id AS order_line_id,
         ol.snapshot_name,
@@ -90,16 +138,10 @@ export class ProfitRepository {
         poi.unit_cost AS po_unit_cost,
         poi.allocated_freight AS po_freight,
         poi.allocated_tariff AS po_tariff
-      FROM order_lines ol
-      INNER JOIN orders o ON o.id = ol.order_id
+      FROM target_lines ol
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
-      ${purchaseOrderItemCostJoinClause()}
-      WHERE ol.order_id = ?
-        AND o.archived_at IS NULL
-        -- R8（F8）：作废/驳回订单不计利润（与 OrderStatsRepository 口径对齐）
-        AND o.status NOT IN ('void', 'rejected')
+      ${purchaseOrderItemCostJoinClause('target_lines')}
       ORDER BY ol.created_at ASC
-      LIMIT ${SINGLE_ORDER_PROFIT_LINES_LIMIT}
       `,
       [orderId],
       { label: 'profit.order.lines' }
@@ -139,8 +181,24 @@ export class ProfitRepository {
     const { results } = await query(
       this.db,
       `
+      WITH target_lines AS (
+        SELECT
+          o.id AS order_id,
+          o.created_at AS order_created_at,
+          ol.id,
+          ol.ordered_qty,
+          ol.cancelled_qty,
+          ol.product_id,
+          ol.variant_id,
+          ol.unit_price
+        FROM orders o
+        INNER JOIN order_lines ol ON ol.order_id = o.id
+        WHERE ${whereClause}
+        ORDER BY o.created_at DESC, ol.id DESC
+        LIMIT ? + 1
+      )
       SELECT
-        o.id AS order_id,
+        ol.order_id,
         ol.id AS order_line_id,
         ol.ordered_qty,
         ol.cancelled_qty,
@@ -151,18 +209,15 @@ export class ProfitRepository {
         poi.unit_cost AS po_unit_cost,
         poi.allocated_freight AS po_freight,
         poi.allocated_tariff AS po_tariff
-      FROM orders o
-      INNER JOIN order_lines ol ON ol.order_id = o.id
+      FROM target_lines ol
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
-      ${purchaseOrderItemCostJoinClause()}
-      WHERE ${whereClause}
-      ORDER BY o.created_at DESC, ol.id DESC
-      LIMIT ?
+      ${purchaseOrderItemCostJoinClause('target_lines')}
+      ORDER BY ol.order_created_at DESC, ol.id DESC
       `,
       params,
       { label: 'profit.summary.lines' }
     );
-    return results || [];
+    return attachTruncationMeta(results, safeLimit, 'profit.summary.lines');
   }
 
   /**
@@ -190,6 +245,23 @@ export class ProfitRepository {
     const { results } = await query(
       this.db,
       `
+      WITH target_lines AS (
+        SELECT
+          o.id AS order_id,
+          o.created_at AS order_created_at,
+          ol.id,
+          ol.snapshot_name,
+          ol.ordered_qty,
+          ol.cancelled_qty,
+          ol.product_id,
+          ol.variant_id,
+          ol.unit_price
+        FROM orders o
+        INNER JOIN order_lines ol ON ol.order_id = o.id
+        WHERE ${whereClause}
+        ORDER BY o.created_at DESC, ol.id DESC
+        LIMIT ? + 1
+      )
       SELECT
         ol.snapshot_name AS product_name,
         ol.ordered_qty,
@@ -201,18 +273,15 @@ export class ProfitRepository {
         poi.unit_cost AS po_unit_cost,
         poi.allocated_freight AS po_freight,
         poi.allocated_tariff AS po_tariff
-      FROM orders o
-      INNER JOIN order_lines ol ON ol.order_id = o.id
+      FROM target_lines ol
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
-      ${purchaseOrderItemCostJoinClause()}
-      WHERE ${whereClause}
-      ORDER BY o.created_at DESC, ol.id DESC
-      LIMIT ?
+      ${purchaseOrderItemCostJoinClause('target_lines')}
+      ORDER BY ol.order_created_at DESC, ol.id DESC
       `,
       params,
       { label: 'profit.byProduct.lines' }
     );
-    return results || [];
+    return attachTruncationMeta(results, safeLimit, 'profit.byProduct.lines');
   }
 
   /**
@@ -227,8 +296,27 @@ export class ProfitRepository {
     const { results } = await query(
       this.db,
       `
+      WITH target_lines AS (
+        SELECT
+          o.id AS order_id,
+          o.created_at AS order_created_at,
+          ${chinaDateExprAliased('o')} AS date,
+          ol.id,
+          ol.ordered_qty,
+          ol.cancelled_qty,
+          ol.product_id,
+          ol.variant_id,
+          ol.unit_price
+        FROM orders o
+        INNER JOIN order_lines ol ON ol.order_id = o.id
+        WHERE o.archived_at IS NULL
+          AND o.status NOT IN ('void', 'rejected')
+          AND o.created_at >= ?
+        ORDER BY o.created_at DESC, ol.id DESC
+        LIMIT ? + 1
+      )
       SELECT
-        ${chinaDateExprAliased('o')} AS date,
+        ol.date,
         ol.ordered_qty,
         ol.cancelled_qty,
         ol.product_id,
@@ -238,19 +326,14 @@ export class ProfitRepository {
         poi.unit_cost AS po_unit_cost,
         poi.allocated_freight AS po_freight,
         poi.allocated_tariff AS po_tariff
-      FROM orders o
-      INNER JOIN order_lines ol ON ol.order_id = o.id
+      FROM target_lines ol
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
-      ${purchaseOrderItemCostJoinClause()}
-      WHERE o.archived_at IS NULL
-        AND o.status NOT IN ('void', 'rejected')
-        AND o.created_at >= ?
-      ORDER BY o.created_at DESC, ol.id DESC
-      LIMIT ?
+      ${purchaseOrderItemCostJoinClause('target_lines')}
+      ORDER BY ol.order_created_at DESC, ol.id DESC
       `,
       [startTimestamp, safeLimit],
       { label: 'profit.trend.lines' }
     );
-    return results || [];
+    return attachTruncationMeta(results, safeLimit, 'profit.trend.lines');
   }
 }

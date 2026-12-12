@@ -22,23 +22,42 @@ function buildProjectionInsertSql(filterSql = '') {
       updated_at
     )
     SELECT
-      ol.variant_id AS variant_id,
-      MAX(ol.product_id) AS product_id,
-      MAX(ol.snapshot_name) AS snapshot_name,
-      MAX(ol.snapshot_sku) AS snapshot_sku,
-      MAX(json_extract(ol.snapshot_specs, '$.brand')) AS snapshot_brand,
-      MAX(json_extract(ol.snapshot_specs, '$.category')) AS snapshot_category,
-      MAX(CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.brand') END) AS current_brand,
-      MAX(CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.brand') END) AS original_brand,
-      MAX(CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.category') END) AS current_category,
-      MAX(CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.category') END) AS original_category,
-      MAX(ol.snapshot_specs) AS snapshot_specs,
-      MAX(ol.snapshot_image) AS snapshot_image,
+      ranked.variant_id,
+      ranked.product_id,
+      ranked.snapshot_name,
+      ranked.snapshot_sku,
+      ranked.snapshot_brand,
+      ranked.snapshot_category,
+      ranked.current_brand,
+      ranked.original_brand,
+      ranked.current_category,
+      ranked.original_category,
+      ranked.snapshot_specs,
+      ranked.snapshot_image,
       ?
-    FROM order_lines ol
-    JOIN orders o ON o.id = ol.order_id
-    WHERE ol.variant_id IS NOT NULL${filterSql}
-    GROUP BY ol.variant_id
+    FROM (
+      SELECT
+        ol.variant_id AS variant_id,
+        ol.product_id AS product_id,
+        ol.snapshot_name AS snapshot_name,
+        ol.snapshot_sku AS snapshot_sku,
+        CASE WHEN json_valid(ol.snapshot_specs) THEN json_extract(ol.snapshot_specs, '$.brand') END AS snapshot_brand,
+        CASE WHEN json_valid(ol.snapshot_specs) THEN json_extract(ol.snapshot_specs, '$.category') END AS snapshot_category,
+        CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.brand') END AS current_brand,
+        CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.brand') END AS original_brand,
+        CASE WHEN json_valid(o.current_data) THEN json_extract(o.current_data, '$.category') END AS current_category,
+        CASE WHEN json_valid(o.original_data) THEN json_extract(o.original_data, '$.category') END AS original_category,
+        ol.snapshot_specs AS snapshot_specs,
+        ol.snapshot_image AS snapshot_image,
+        ROW_NUMBER() OVER (
+          PARTITION BY ol.variant_id
+          ORDER BY COALESCE(ol.updated_at, ol.created_at, o.updated_at, o.created_at, 0) DESC, ol.id DESC
+        ) AS rn
+      FROM order_lines ol
+      JOIN orders o ON o.id = ol.order_id
+      WHERE ol.variant_id IS NOT NULL${filterSql}
+    ) ranked
+    WHERE ranked.rn = 1
   `;
 }
 

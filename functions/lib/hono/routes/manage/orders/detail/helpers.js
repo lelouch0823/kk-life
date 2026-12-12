@@ -1,4 +1,4 @@
-import { validateProductVariantBinding } from '../../../../../../api/utils/validation.js';
+import { validateProductVariantBindingsBatch } from '../../../../../../api/utils/validation.js';
 import { canTransitionOrderStatus } from '../../../../../../api/utils/order-state-machine.js';
 import { BadRequestError } from '../../../../errors.js';
 import { assertForceStatusTransitionAllowed } from '../authz-helpers.js';
@@ -69,20 +69,24 @@ export function normalizeEditableLines(lines = []) {
 }
 
 export async function hydrateEditableLines(db, lines = []) {
-  const hydratedLines = [];
-  for (const line of normalizeEditableLines(lines)) {
-    const binding = await validateProductVariantBinding(
-      db,
-      line.productId || null,
-      line.variantId ?? null,
-      { checkActive: true }
-    );
+  const normalizedLines = normalizeEditableLines(lines);
+  if (normalizedLines.length === 0) return [];
+  const bindings = await validateProductVariantBindingsBatch(
+    db,
+    normalizedLines.map((line) => ({
+      productId: line.productId || null,
+      variantId: line.variantId ?? null,
+    })),
+    { checkActive: true }
+  );
+  return normalizedLines.map((line, index) => {
+    const binding = bindings[index];
     const boundSnapshot = buildOrderBindingSnapshot({
       product: binding.product,
       variant: binding.variant,
       fallback: line,
     });
-    hydratedLines.push({
+    return {
       ...line,
       name: boundSnapshot.name,
       brand: boundSnapshot.brand,
@@ -94,9 +98,8 @@ export async function hydrateEditableLines(db, lines = []) {
       material: boundSnapshot.material,
       productId: binding.normalizedProductId,
       variantId: binding.normalizedVariantId,
-    });
-  }
-  return hydratedLines;
+    };
+  });
 }
 
 export function getAdminActor(user) {

@@ -7,6 +7,7 @@ const STOCK_EVENT_TYPES = new Set([
   'order_shipment',
   'order_unshipment',
   'order_return_restock',
+  // 历史台账只读重放兼容（新写入统一走合法 DB 枚举 inventory_adjusted_reversal）
   'order_return_cancelled',
   'inventory_adjusted_reversal',
   'inventory_correction',

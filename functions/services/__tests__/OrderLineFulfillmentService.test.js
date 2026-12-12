@@ -873,8 +873,10 @@ describe('OrderLineFulfillmentService', () => {
     expect(
       harness.calls.batchedStatements.some(
         (statement) =>
-          statement.sql.includes('UPDATE orders SET delivery_status = ?') &&
-          statement.params[0] === 'partially_returned'
+          statement.sql.includes('UPDATE orders') &&
+          statement.sql.includes('SET delivery_status = CASE') &&
+          statement.sql.includes("'partially_returned'") &&
+          statement.sql.includes("'returned'")
       )
     ).toBe(true);
     expect(
@@ -942,8 +944,9 @@ describe('OrderLineFulfillmentService', () => {
     expect(
       harness.calls.batchedStatements.some(
         (statement) =>
-          statement.sql.includes('UPDATE orders SET delivery_status = ?') &&
-          statement.params[0] === 'returned'
+          statement.sql.includes('UPDATE orders') &&
+          statement.sql.includes('SET delivery_status = CASE') &&
+          statement.sql.includes("'returned'")
       )
     ).toBe(true);
   });
@@ -1019,16 +1022,15 @@ describe('OrderLineFulfillmentService', () => {
       { actorName: 'Admin' }
     );
     statements = harness.calls.batchedStatements;
-    expect(statements[0].sql).toContain('UPDATE orders SET delivery_status = ?');
+    expect(statements[0].sql).toContain('INSERT INTO order_returns');
     expect(statements[0].sql).toContain('archived_at IS NULL');
-    expect(statements[0].sql).toContain('AND delivery_status = ?');
     expect(statements[1].sql).toContain('json_extract');
+    expect(statements[2].sql).toContain('UPDATE orders');
+    expect(statements[2].sql).toContain('SET delivery_status = CASE');
+    expect(statements[3].sql).toContain('json_extract');
     expect(
       statements.findIndex((statement) => statement.sql.includes('INSERT INTO inventory_ledger'))
-    ).toBeGreaterThan(1);
-    expect(
-      statements.findIndex((statement) => statement.sql.includes('INSERT INTO order_returns'))
-    ).toBeGreaterThan(1);
+    ).toBeGreaterThan(3);
   });
 
   it('guards line projection writes against archived parent orders before side effects', async () => {

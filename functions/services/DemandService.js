@@ -40,17 +40,23 @@ export class DemandService {
     const entersReservation =
       !RESERVATION_ACTIVE_STATUSES.has(normalizedFrom) &&
       RESERVATION_ACTIVE_STATUSES.has(normalizedTo);
-    const releasesReservation =
-      RESERVATION_ACTIVE_STATUSES.has(normalizedFrom) && DEMAND_RELEASE_STATUSES.has(normalizedTo);
     const consumesReservation =
       RESERVATION_ACTIVE_STATUSES.has(normalizedFrom) &&
       SHIPMENT_CONSUME_STATUSES.has(normalizedTo);
+    // 凡离开预留活跃态（含强退 pending、void、rejected、cancelled 等非消费态）均须释放预留，
+    // 防止管理员强制回退 pending 后再确认双重预留或归档泄漏死预留。
+    const releasesReservation =
+      RESERVATION_ACTIVE_STATUSES.has(normalizedFrom) &&
+      !RESERVATION_ACTIVE_STATUSES.has(normalizedTo) &&
+      !consumesReservation;
 
     return {
       createsDemand:
         !DEMAND_ACTIVE_STATUSES.has(normalizedFrom) && DEMAND_ACTIVE_STATUSES.has(normalizedTo),
       releasesDemand:
-        DEMAND_ACTIVE_STATUSES.has(normalizedFrom) && DEMAND_RELEASE_STATUSES.has(normalizedTo),
+        DEMAND_ACTIVE_STATUSES.has(normalizedFrom) &&
+        (DEMAND_RELEASE_STATUSES.has(normalizedTo) ||
+          (!DEMAND_ACTIVE_STATUSES.has(normalizedTo) && !SHIPMENT_CONSUME_STATUSES.has(normalizedTo))),
       stockDeductionPending: SHIPMENT_PREP_STATUSES.has(normalizedTo),
       entersReservation,
       releasesReservation,

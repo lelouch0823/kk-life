@@ -23,6 +23,30 @@ export function buildOrderTouchStatement(db, orderId, timestamp) {
     .bind(timestamp, orderId);
 }
 
+/**
+ * 在 order_returns 变更后单条 SQL 实时重算并回写 orders.delivery_status 与 updated_at，
+ * 消除并发退货/退货冲正在 partially_returned 态下的 ABA 写丢，且避免冗余 touch 语句。
+ */
+export function buildOrderDeliveryStatusRecomputeStatement(db, orderId, timestamp) {
+  return db
+    .prepare(
+      `UPDATE orders
+       SET delivery_status = CASE
+             WHEN COALESCE((SELECT SUM(ol.shipped_qty) FROM order_lines ol WHERE ol.order_id = orders.id), 0) > 0
+              AND COALESCE((SELECT SUM(r.quantity) FROM order_returns r WHERE r.order_id = orders.id AND r.status != 'cancelled'), 0)
+                  >= COALESCE((SELECT SUM(ol.shipped_qty) FROM order_lines ol WHERE ol.order_id = orders.id), 0)
+               THEN 'returned'
+             WHEN COALESCE((SELECT SUM(r.quantity) FROM order_returns r WHERE r.order_id = orders.id AND r.status != 'cancelled'), 0) > 0
+               THEN 'partially_returned'
+             ELSE 'delivered'
+           END,
+           updated_at = ?
+       WHERE id = ?
+         AND archived_at IS NULL`
+    )
+    .bind(timestamp, orderId);
+}
+
 export function buildShipmentLedgerStatement(db, uuidFn, {
   orderId,
   lineId,

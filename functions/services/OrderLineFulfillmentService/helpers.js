@@ -1,4 +1,5 @@
 import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
+import { isPreviousWriteAssertionError as isDbPreviousWriteAssertionError } from '../../lib/db/errors.js';
 import { toNonNegativeInt } from '../../api/utils/number.js';
 import { buildOrderLineProjectionStatement } from '../order-line-shared.js';
 import { normalizeInventoryWriteError } from '../_shared/inventory-write-statements.js';
@@ -56,7 +57,7 @@ export function buildGuardedLineProjectionStatement(
   line,
   nextLineState,
   timestamp,
-  { allowTerminalOrder = false } = {}
+  { allowTerminalOrder = false, guardUnship = false } = {}
 ) {
   return buildOrderLineProjectionStatement(
     db,
@@ -73,8 +74,9 @@ export function buildGuardedLineProjectionStatement(
     timestamp,
     {
       guardProjectionState: true,
-      guardActiveOrder: !allowTerminalOrder,
+      guardActiveOrder: !allowTerminalOrder && !guardUnship,
       guardUnarchivedOrder: allowTerminalOrder,
+      guardUnshippedOrder: guardUnship,
     }
   );
 }
@@ -86,9 +88,7 @@ export function buildPreviousWriteAssertionStatement(db) {
 }
 
 export function isPreviousWriteAssertionError(error) {
-  return String(error?.message || error)
-    .toLowerCase()
-    .includes('malformed json');
+  return isDbPreviousWriteAssertionError(error);
 }
 
 export async function runGuardedBatch(db, statements, conflictMessage) {

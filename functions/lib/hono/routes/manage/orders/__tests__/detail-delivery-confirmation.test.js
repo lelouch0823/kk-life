@@ -27,11 +27,23 @@ vi.mock('../../../../../../repositories/OrderRepository.js', () => ({
 
 vi.mock('../../../../../../api/utils/validation.js', () => ({
   validateProductVariantBinding: vi.fn(),
+  validateProductVariantBindingsBatch: vi.fn(async (_db, bindings = []) =>
+    bindings.map(() => ({
+      product: null,
+      variant: null,
+      normalizedProductId: null,
+      normalizedVariantId: null,
+    }))
+  ),
 }));
 
-vi.mock('../../../../../../api/utils/order-state-machine.js', () => ({
-  canTransitionOrderStatus: vi.fn(() => true),
-}));
+vi.mock('../../../../../../api/utils/order-state-machine.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    canTransitionOrderStatus: vi.fn(() => true),
+  };
+});
 
 vi.mock('../authz-helpers.js', () => ({
   assertAdminFull: vi.fn(async () => {}),

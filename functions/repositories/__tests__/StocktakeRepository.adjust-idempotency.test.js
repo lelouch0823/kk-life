@@ -35,9 +35,9 @@ function buildDb({ pendingItems, failOnBatch }) {
           if (sql.includes('FROM stocktake_items si')) {
             return { results: pendingItems.filter((item) => !item.filtered) };
           }
-          // R1 重基线：adjustInventory 过账前读取当前 on_hand 作为基线；
+          // R1 重基线：adjustInventory 过账前读取当前 on_hand（LEFT JOIN product_variants 兜底）作为基线；
           // 本测试模拟无漂移场景（基线 = 快照 system_qty）
-          if (sql.includes('FROM inventory_balances')) {
+          if (sql.includes('FROM inventory_balances') || sql.includes('LEFT JOIN inventory_balances')) {
             const ids = statement.params || [];
             const byVariant = new Map(pendingItems.map((item) => [item.variant_id, item]));
             return {
@@ -45,6 +45,7 @@ function buildDb({ pendingItems, failOnBatch }) {
                 .filter((variantId) => byVariant.has(variantId))
                 .map((variantId) => ({
                   variant_id: variantId,
+                  has_balance_row: 1,
                   on_hand: byVariant.get(variantId).system_qty,
                 })),
             };
@@ -137,7 +138,7 @@ describe('StocktakeRepository.adjustInventory idempotency', () => {
     const pendingItems = [
       { item_id: 'si-2', variant_id: 'var-2', system_qty: 1, actual_qty: 4, difference: 3 },
     ];
-    const { db, calls } = buildDb({ pendingItems });
+    const { db } = buildDb({ pendingItems });
     const inventoryService = buildInventoryServiceStub();
     const repo = new StocktakeRepository(db, { InventoryServiceFactory: () => inventoryService });
 

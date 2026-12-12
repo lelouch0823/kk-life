@@ -25,11 +25,27 @@ vi.mock('../../../../../../repositories/ProductRepository.js', () => ({
 
 vi.mock('../../../../../../api/utils/validation.js', () => ({
   validateProductVariantBinding: mocks.validateProductVariantBinding,
+  validateProductVariantBindingsBatch: vi.fn((db, bindings = [], options = {}) =>
+    Promise.all(
+      bindings.map((binding) =>
+        mocks.validateProductVariantBinding(
+          db,
+          binding.productId || null,
+          binding.variantId ?? null,
+          options
+        )
+      )
+    )
+  ),
 }));
 
-vi.mock('../../../../../../api/utils/order-state-machine.js', () => ({
-  canTransitionOrderStatus: vi.fn(() => true),
-}));
+vi.mock('../../../../../../api/utils/order-state-machine.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    canTransitionOrderStatus: vi.fn(() => true),
+  };
+});
 
 vi.mock('../authz-helpers.js', () => ({
   assertAdminFull: vi.fn(async () => {}),
@@ -570,7 +586,7 @@ describe('manage order detail update demand sync', () => {
     );
   });
 
-  it('enforces expectedUpdatedAt at SQL WHERE layer and returns 409 on concurrent write', async () => {
+  it('forwards expectedUpdatedAt into processOrderUpdate single batch without standalone pre-UPDATE and returns 409 on conflict', async () => {
     mocks.orderFindById.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -582,10 +598,11 @@ describe('manage order detail update demand sync', () => {
       updatedAt: 1710000000000,
       currentData: { name: 'A' },
     });
-    const runSpy = vi.fn(async () => ({ meta: { changes: 0 } }));
-    const prepareSpy = vi.fn(() => ({
-      bind: vi.fn(() => ({ run: runSpy })),
-    }));
+    const conflictErr = Object.assign(new Error('订单已被并发修改，请刷新后重试'), {
+      statusCode: 409,
+    });
+    mocks.processOrderUpdate.mockRejectedValueOnce(conflictErr);
+    const prepareSpy = vi.fn();
 
     const app = createApp();
     const res = await app.request(
@@ -603,9 +620,11 @@ describe('manage order detail update demand sync', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(prepareSpy).toHaveBeenCalledWith(
-      expect.stringContaining('WHERE id = ? AND archived_at IS NULL AND updated_at = ?')
+    expect(prepareSpy).not.toHaveBeenCalled();
+    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedUpdatedAt: 1710000000000,
+      })
     );
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
   });
 });

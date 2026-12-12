@@ -37,25 +37,43 @@ import { maybeReleaseLineReservations } from '../../../../../services/order-term
 const app = new Hono();
 const ORDER_CREATE_COMMAND_TYPE = 'order_create';
 
+function buildDemandTransitionSyncKey(transition = {}, index = 0) {
+  if (transition.orderLineId) {
+    return `line:${transition.orderLineId}`;
+  }
+  return `idx:${index}:${transition.variantId || ''}:${transition.quantity || 0}`;
+}
+
 /**
- * R4（F4）：幂等 resume 补放缺失的需求预留同步。
+ * R4（F4）& P1-7：幂等 resume 补放缺失的需求预留同步。
  *
  * createManagedOrder 的 demand sync 逐 transition 执行，失败时 partialResult
- * 携带 demandSyncedVariants（已完成部分）。resume 分支按订单当前行重建
- * transitions（previousStatus: null 创建语义），跳过已完成的 variant 补执行
- * 其余；全部完成或行无变体时不产生任何语句。历史 failed 记录无该字段时
- * 跳过并告警（无法安全重放，只能人工核对预留）。
+ * 携带 demandSyncedKeys（按行/索引精确区分同变体多行）及 demandSyncedVariants。
+ * resume 分支按订单当前行重建 transitions，跳过已完成项补执行其余，并即时回写
+ * 进度防止二次中断造成重复预留。
  */
 async function replayMissingDemandSyncForResume(db, resume) {
   if (!resume?.id) return;
-  if (resume.demandSyncedVariants === undefined) {
+  if (resume.demandSyncedVariants === undefined && resume.demandSyncedKeys === undefined) {
     console.warn(
       `[order-create resume] order ${resume.id} has no demandSyncedVariants in partial result; ` +
         'demand sync progress unknown (legacy failed record) — verify inventory reservations manually'
     );
     return;
   }
-  const synced = new Set(resume.demandSyncedVariants || []);
+  const hasExplicitSyncKeys = Array.isArray(resume.demandSyncedKeys);
+  const syncedKeys = new Set(hasExplicitSyncKeys ? resume.demandSyncedKeys : []);
+  // 兼容仅携带 demandSyncedVariants 的历史/单测载荷：按计数逐次消费，避免同变体多行漏补放第二行
+  const remainingLegacyVariantCounts = new Map();
+  if (!hasExplicitSyncKeys) {
+    for (const variantId of resume.demandSyncedVariants || []) {
+      if (!variantId) continue;
+      remainingLegacyVariantCounts.set(
+        variantId,
+        (remainingLegacyVariantCounts.get(variantId) || 0) + 1
+      );
+    }
+  }
   const orderRepo = new OrderRepository(db);
   const order = typeof orderRepo.findById === 'function' ? await orderRepo.findById(resume.id) : null;
   const lines = Array.isArray(order?.lines) ? order.lines : [];
@@ -76,9 +94,30 @@ async function replayMissingDemandSyncForResume(db, resume) {
     },
   });
   const demandService = new DemandService(db);
-  for (const transition of transitions) {
-    if (transition.variantId && synced.has(transition.variantId)) continue;
+  if (!Array.isArray(resume.demandSyncedVariants)) {
+    resume.demandSyncedVariants = [];
+  }
+  if (!Array.isArray(resume.demandSyncedKeys)) {
+    resume.demandSyncedKeys = [];
+  }
+  for (let index = 0; index < transitions.length; index += 1) {
+    const transition = transitions[index];
+    const syncKey = buildDemandTransitionSyncKey(transition, index);
+    if (hasExplicitSyncKeys) {
+      if (syncedKeys.has(syncKey)) continue;
+    } else if (transition.variantId) {
+      const remaining = remainingLegacyVariantCounts.get(transition.variantId) || 0;
+      if (remaining > 0) {
+        remainingLegacyVariantCounts.set(transition.variantId, remaining - 1);
+        continue;
+      }
+    }
     await demandService.syncOrderTransition(transition);
+    syncedKeys.add(syncKey);
+    resume.demandSyncedKeys.push(syncKey);
+    if (transition.variantId) {
+      resume.demandSyncedVariants.push(transition.variantId);
+    }
   }
 }
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -130,11 +169,12 @@ const buildOrderCreateRequestFingerprint = (body = {}) => buildRequestFingerprin
 const getCreateCommandScopeKey = (c) => getCommandScopeKey(c, ORDER_CREATE_COMMAND_TYPE);
 
 function sanitizeOrderCreateResponse(response = {}) {
-  // R4：demandSyncedVariants/orderStatus 是幂等 resume 的内部进度字段，
+  // R4 & P1-7：demandSyncedVariants/demandSyncedKeys/orderStatus 是幂等 resume 的内部进度字段，
   // 不进入客户端响应
   const {
     fileIds: _fileIds,
     demandSyncedVariants: _demandSyncedVariants,
+    demandSyncedKeys: _demandSyncedKeys,
     orderStatus: _orderStatus,
     ...publicResponse
   } = response || {};
