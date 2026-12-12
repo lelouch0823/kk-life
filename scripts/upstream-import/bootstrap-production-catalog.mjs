@@ -43,13 +43,29 @@ import { buildD1SqlStatements } from './sync-to-cf-wrangler.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..', '..');
 
-const DEFAULT_PLAN_PATH =
-  '/Users/bjw/.gemini/antigravity/brain/f0665991-9e47-4928-b39f-ad90d065abf6/scratch/catalog_governance_final.json';
 const DEFAULT_CATALOG = path.join(ROOT, '.upstream-import-out/merged-catalog.json');
 const DEFAULT_MANIFEST = path.join(ROOT, '.upstream-import-out/compressed-images/image-manifest.json');
 const STATE_DIR = path.join(ROOT, '.upstream-import-out');
 const GOVERNANCE_SCRIPT = path.join(ROOT, 'scripts/upstream-import/apply-adv-catalog-governance.mjs');
 const INIT_SQL = path.join(ROOT, 'scripts/init-database.sql');
+
+export function resolvePlanPath(explicitPath, env = process.env) {
+  const raw = String(explicitPath || env?.BOOTSTRAP_PLAN_PATH || '').trim();
+  if (!raw) {
+    throw new Error(
+      'Missing governance plan path: pass --plan <path> or set BOOTSTRAP_PLAN_PATH environment variable.'
+    );
+  }
+  return path.resolve(raw);
+}
+
+export function isRemoteTargetNonEmpty(remoteCounts = {}) {
+  return (
+    Number(remoteCounts?.products || 0) > 0 ||
+    Number(remoteCounts?.files || 0) > 0 ||
+    Number(remoteCounts?.categories || 0) > 0
+  );
+}
 
 const ENV_BUCKETS = { production: 'kk-life-storage' };
 const MAX_STATEMENTS_PER_CHUNK = 80;
@@ -353,18 +369,48 @@ function buildStatementGroups(exportPlan, writeCostByTable) {
   return groups;
 }
 
-function packGroups(groups, maxStatements) {
+export function packGroups(groups, maxStatements = MAX_STATEMENTS_PER_CHUNK) {
+  const safeMax =
+    Number.isInteger(maxStatements) && maxStatements > 0
+      ? Math.min(maxStatements, MAX_STATEMENTS_PER_CHUNK)
+      : MAX_STATEMENTS_PER_CHUNK;
   const chunks = [];
   let current = { statements: [], cost: 0, products: 0 };
+
   for (const group of groups) {
-    if (current.statements.length > 0 && current.statements.length + group.statements.length > maxStatements) {
+    const groupStatements = Array.isArray(group?.statements) ? group.statements : [];
+    const groupCost = Number(group?.cost || 0);
+    if (groupStatements.length === 0) continue;
+
+    // 保护单个商品语句数超过 MAX_STATEMENTS_PER_CHUNK（80）的情况：
+    // 先落盘当前块，再按外键先后顺序拆分为严格 <= safeMax 的连续子块，绝不突破 D1 batch 上限
+    if (groupStatements.length > safeMax) {
+      if (current.statements.length > 0) {
+        chunks.push(current);
+        current = { statements: [], cost: 0, products: 0 };
+      }
+      const totalStmts = groupStatements.length;
+      for (let offset = 0; offset < totalStmts; offset += safeMax) {
+        const slice = groupStatements.slice(offset, offset + safeMax);
+        const isLastSlice = offset + safeMax >= totalStmts;
+        chunks.push({
+          statements: slice,
+          cost: (groupCost * slice.length) / totalStmts,
+          products: group.kind === 'product' && isLastSlice ? 1 : 0,
+        });
+      }
+      continue;
+    }
+
+    if (current.statements.length > 0 && current.statements.length + groupStatements.length > safeMax) {
       chunks.push(current);
       current = { statements: [], cost: 0, products: 0 };
     }
-    current.statements.push(...group.statements);
-    current.cost += group.cost;
+    current.statements.push(...groupStatements);
+    current.cost += groupCost;
     if (group.kind === 'product') current.products += 1;
   }
+
   if (current.statements.length > 0) chunks.push(current);
   return chunks;
 }
@@ -652,14 +698,15 @@ async function bumpKv({ keys, envName, nowMs }) {
 }
 
 export async function buildProductionBootstrap({
-  planPath = DEFAULT_PLAN_PATH,
+  planPath,
   catalogPath = DEFAULT_CATALOG,
   manifestPath = DEFAULT_MANIFEST,
   nowMs = Date.now(),
 } = {}) {
-  const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
+  const resolvedPlanPath = resolvePlanPath(planPath);
+  const plan = JSON.parse(fs.readFileSync(resolvedPlanPath, 'utf8'));
   const baseline = buildBaselineStatements({ catalogPath, manifestPath, nowMs });
-  const governance = dumpGovernanceStatements({ planPath });
+  const governance = dumpGovernanceStatements({ planPath: resolvedPlanPath });
 
   const initDb = createSchemaDb();
   const finalDb = createSchemaDb();
@@ -756,7 +803,7 @@ async function main() {
   const nowMs = Date.now();
   const started = Date.now();
   const build = await buildProductionBootstrap({
-    planPath: path.resolve(String(args.plan || DEFAULT_PLAN_PATH)),
+    planPath: resolvePlanPath(args.plan),
     catalogPath: path.resolve(String(args.catalog || DEFAULT_CATALOG)),
     manifestPath: path.resolve(String(args['images-manifest'] || DEFAULT_MANIFEST)),
     nowMs,
@@ -779,8 +826,8 @@ async function main() {
   const resumed = Object.keys(d1Checkpoint.applied || {}).length > 0;
   const remoteBefore = await remoteScalarCounts(envName);
   log(`remote ${envName} before: ${JSON.stringify(remoteBefore)} (resume=${resumed})`);
-  if (!resumed && (Number(remoteBefore.products) > 0 || Number(remoteBefore.files) > 0)) {
-    log('[SAFETY] Remote target is not empty and no bootstrap checkpoint exists; refusing to mix-write.');
+  if (!resumed && isRemoteTargetNonEmpty(remoteBefore)) {
+    log('[SAFETY] Remote target is not empty (products/files/categories > 0) and no bootstrap checkpoint exists; refusing to mix-write.');
     process.exit(1);
   }
 

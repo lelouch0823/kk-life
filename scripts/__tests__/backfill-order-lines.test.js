@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildInsertOrderLineSql,
+  buildInsertOrderLinesBatchSql,
   buildSelectLegacyOrdersSql,
+  buildWranglerArgs,
+  main,
   mapLegacyOrderToOrderLine,
+  parseArgs,
 } from '../migrations/backfill-order-lines.mjs';
 
 describe('backfill-order-lines mapping', () => {
@@ -134,5 +138,68 @@ describe('backfill-order-lines mapping', () => {
     expect(row.procured_qty).toBe(5);
     expect(row.received_qty).toBe(0);
     expect(row.display_status).toBe('fully_procured');
+  });
+
+  it('supports --env, uses pnpm wrangler, and executes batched --file writes instead of one process per row', () => {
+    const parsed = parseArgs(['--database', 'DB', '--env', 'preview', '--remote', '--limit', '10']);
+    expect(parsed).toEqual({
+      database: 'DB',
+      env: 'preview',
+      remote: true,
+      dryRun: false,
+      limit: 10,
+    });
+    expect(buildWranglerArgs(parsed, ['--file', '/tmp/batch.sql'])).toEqual([
+      'wrangler',
+      'd1',
+      'execute',
+      'DB',
+      '--env',
+      'preview',
+      '--remote',
+      '--file',
+      '/tmp/batch.sql',
+    ]);
+
+    const batchSql = buildInsertOrderLinesBatchSql([
+      { id: 'ord_1', quantity: 1, status: 'pending', current_data: '{"name":"A"}', created_at: 1, updated_at: 1 },
+      { id: 'ord_2', quantity: 2, status: 'confirmed', current_data: '{"name":"B"}', created_at: 2, updated_at: 2 },
+    ]);
+    expect(batchSql.match(/INSERT INTO order_lines/g)?.length).toBe(2);
+
+    const execFileSyncImpl = vi
+      .fn()
+      .mockReturnValueOnce(JSON.stringify([{ results: [{ name: 'variant_id' }] }]))
+      .mockReturnValueOnce(JSON.stringify([{ results: [{ name: 'procurement_status' }] }]))
+      .mockReturnValueOnce(
+        JSON.stringify([
+          {
+            results: [
+              { id: 'ord_1', quantity: 1, status: 'pending', current_data: '{"name":"A"}', created_at: 1, updated_at: 1 },
+              { id: 'ord_2', quantity: 2, status: 'confirmed', current_data: '{"name":"B"}', created_at: 2, updated_at: 2 },
+            ],
+          },
+        ])
+      )
+      .mockReturnValueOnce('ok');
+
+    const inserted = main({
+      argv: ['--env', 'preview'],
+      execFileSyncImpl,
+      pnpmBin: 'pnpm',
+      mkdtempSyncImpl: vi.fn(() => '/tmp/backfill-lines-test'),
+      writeFileSyncImpl: vi.fn(),
+      rmSyncImpl: vi.fn(),
+    });
+
+    expect(inserted).toBe(2);
+    // 3 次查询 + 1 次批量 --file 写入（而非逐行起 2 次进程）
+    expect(execFileSyncImpl).toHaveBeenCalledTimes(4);
+    expect(execFileSyncImpl).toHaveBeenNthCalledWith(
+      4,
+      'pnpm',
+      ['wrangler', 'd1', 'execute', 'DB', '--env', 'preview', '--local', '--file', '/tmp/backfill-lines-test/batch.sql'],
+      expect.objectContaining({ encoding: 'utf8' })
+    );
   });
 });

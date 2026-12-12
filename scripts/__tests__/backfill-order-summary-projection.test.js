@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const SCRIPT_PATH = path.resolve(
   process.cwd(),
@@ -153,6 +153,59 @@ describe('backfill-order-summary-projection', () => {
     expect(sql.match(/INSERT INTO order_summary_projection/g)?.length || 0).toBe(2);
     expect(sql).toContain("'ord_1'");
     expect(sql).toContain("'ord_2'");
+  });
+
+  it('uses pnpm wrangler with --env and writes batches via --file instead of --command', async () => {
+    const { parseArgs, main } = await import(pathToFileURL(SCRIPT_PATH).href);
+    expect(parseArgs(['--env', 'preview', '--limit', '100'])).toEqual({
+      database: 'DB',
+      env: 'preview',
+      remote: false,
+      dryRun: false,
+      limit: 100,
+    });
+
+    const execFileSyncImpl = vi
+      .fn()
+      .mockReturnValueOnce(
+        JSON.stringify([
+          {
+            results: [
+              {
+                order_id: 'ord_1',
+                snapshot_name: 'Chair',
+                display_status: 'unprocured',
+                ordered_qty: 2,
+                procured_qty: 0,
+                received_qty: 0,
+                shipped_qty: 0,
+                returned_qty: 0,
+                cancelled_qty: 0,
+                effective_delivery_status: 'not_shipped',
+                projection_updated_at: 1700000000000,
+              },
+            ],
+          },
+        ])
+      )
+      .mockReturnValueOnce('ok');
+
+    const count = main({
+      argv: ['--env', 'preview'],
+      execFileSyncImpl,
+      pnpmBin: 'pnpm',
+      mkdtempSyncImpl: vi.fn(() => '/tmp/backfill-summary-test'),
+      writeFileSyncImpl: vi.fn(),
+      rmSyncImpl: vi.fn(),
+    });
+
+    expect(count).toBe(1);
+    expect(execFileSyncImpl).toHaveBeenNthCalledWith(
+      2,
+      'pnpm',
+      ['wrangler', 'd1', 'execute', 'DB', '--env', 'preview', '--local', '--file', '/tmp/backfill-summary-test/batch.sql'],
+      expect.objectContaining({ encoding: 'utf8' })
+    );
   });
 });
 

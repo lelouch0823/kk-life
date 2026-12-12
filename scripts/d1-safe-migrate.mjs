@@ -32,6 +32,7 @@ export function createSafeMigrateRunner(options = {}) {
     while (attempt <= retries) {
       const result = spawn(pnpmBin, ['wrangler', ...args], {
         cwd,
+        env,
         encoding: 'utf8',
         shell: useShell,
         maxBuffer: 64 * 1024 * 1024,
@@ -80,7 +81,8 @@ export function createSafeMigrateRunner(options = {}) {
     });
   }
 
-  function runFallbackExecute(envName, migrationName, transientRetryCount) {
+  function runFallbackExecute(envName, migrationName) {
+    // 禁止对非幂等迁移文件的 --file 回退执行自动重试：超时可能已在远端部分执行，重跑会二次触发非幂等 DDL
     return runWrangler(
       [
         'd1',
@@ -92,7 +94,7 @@ export function createSafeMigrateRunner(options = {}) {
         '--file',
         `migrations/${migrationName}`,
       ],
-      { retries: transientRetryCount }
+      { retries: 0 }
     );
   }
 
@@ -171,7 +173,7 @@ export async function runSafeMigrateCli(options = {}) {
       `[safe-migrate] detected wrangler parser failure on ${failedMigration}, using --file fallback...\n`
     );
 
-    const executeResult = runner.runFallbackExecute(envName, failedMigration, transientRetryCount);
+    const executeResult = runner.runFallbackExecute(envName, failedMigration);
     if (!executeResult.ok) {
       runner.writeStderr(
         `[safe-migrate] fallback execute failed for ${failedMigration}. aborting.\n`

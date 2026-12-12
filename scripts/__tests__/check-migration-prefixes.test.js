@@ -5,6 +5,7 @@ import {
   assertNoDuplicatePrefixes,
   extractPrefix,
   findDuplicatePrefixes,
+  findInvalidMigrationNames,
   normalizeAllowlist,
 } from '../check-migration-prefixes.mjs';
 
@@ -29,6 +30,19 @@ describe('check-migration-prefixes', () => {
     expect(() =>
       assertNoDuplicatePrefixes(['0001_init.sql', '0001_extra.sql', '0002_ok.sql'])
     ).toThrow(/duplicate migration prefixes/i);
+  });
+
+  it('rejects .sql files that do not match /^(\\d{4,})_/ prefix instead of silently skipping them', () => {
+    expect(findInvalidMigrationNames(['0001_init.sql', 'ad_hoc.sql', '12_short.sql'])).toEqual([
+      '12_short.sql',
+      'ad_hoc.sql',
+    ]);
+    expect(() =>
+      assertNoDuplicatePrefixes(['0001_init.sql', 'ad_hoc_fix.sql'])
+    ).toThrow(/invalid migration filename prefix/i);
+    expect(() =>
+      assertNoDuplicatePrefixes(['0001_init.sql', '123_too_short.sql'])
+    ).toThrow(/invalid migration filename prefix/i);
   });
 
   it('does not throw when prefixes are unique', () => {

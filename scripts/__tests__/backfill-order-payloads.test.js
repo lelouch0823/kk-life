@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const SCRIPT_PATH = path.resolve(process.cwd(), 'scripts/migrations/backfill-order-payloads.mjs');
 
@@ -85,5 +85,52 @@ describe('backfill-order-payloads', () => {
     expect(sql).toContain('summary_name');
     expect(sql).toContain('summary_brand');
     expect(sql).toContain('summary_sku');
+  });
+
+  it('supports --env, uses pnpm wrangler, and batches writes through a temp SQL --file', async () => {
+    const { parseArgs, main } = await import(pathToFileURL(SCRIPT_PATH).href);
+    expect(parseArgs(['--env', 'production', '--remote'])).toEqual({
+      database: 'DB',
+      env: 'production',
+      remote: true,
+      dryRun: false,
+      limit: null,
+    });
+
+    const written = [];
+    const execFileSyncImpl = vi
+      .fn()
+      .mockReturnValueOnce(
+        JSON.stringify([
+          {
+            results: [
+              { order_id: 'ord_1', original_data: '{}', current_data: '{}', summary_name: 'A', summary_brand: 'B', summary_sku: 'S1', updated_at: 10 },
+              { order_id: 'ord_2', original_data: '{}', current_data: '{}', summary_name: 'C', summary_brand: 'D', summary_sku: 'S2', updated_at: 20 },
+            ],
+          },
+        ])
+      )
+      .mockReturnValueOnce('ok');
+
+    const count = main({
+      argv: ['--env', 'production'],
+      execFileSyncImpl,
+      pnpmBin: 'pnpm',
+      mkdtempSyncImpl: vi.fn(() => '/tmp/backfill-payloads-test'),
+      writeFileSyncImpl: vi.fn((_p, content) => written.push(content)),
+      rmSyncImpl: vi.fn(),
+    });
+
+    expect(count).toBe(2);
+    // 1 次查询 + 1 次批量 --file 写入
+    expect(execFileSyncImpl).toHaveBeenCalledTimes(2);
+    expect(execFileSyncImpl).toHaveBeenNthCalledWith(
+      2,
+      'pnpm',
+      ['wrangler', 'd1', 'execute', 'DB', '--env', 'production', '--local', '--file', '/tmp/backfill-payloads-test/batch.sql'],
+      expect.objectContaining({ encoding: 'utf8' })
+    );
+    expect(written[0]).toContain("'ord_1'");
+    expect(written[0]).toContain("'ord_2'");
   });
 });

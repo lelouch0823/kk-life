@@ -82,7 +82,7 @@ describe('d1-safe-migrate', () => {
         '--file',
         'migrations/2026_fix.sql',
       ],
-      expect.objectContaining({ retries: 1 })
+      expect.objectContaining({ retries: 0 })
     );
     expect(runWrangler).toHaveBeenNthCalledWith(
       3,
@@ -195,6 +195,11 @@ describe('d1-safe-migrate', () => {
 
     expect(result).toEqual({ ok: true, output: 'final-out\n' });
     expect(spawnSync).toHaveBeenCalledTimes(2);
+    expect(spawnSync).toHaveBeenCalledWith(
+      'pnpm',
+      ['wrangler', 'd1', 'migrations', 'apply'],
+      expect.objectContaining({ env: {} })
+    );
     expect(writeOut).toHaveBeenCalledWith('warn-out');
     expect(writeOut).toHaveBeenCalledWith('final-out');
     expect(writeErr).toHaveBeenCalledWith('timed out');
@@ -343,6 +348,49 @@ describe('d1-safe-migrate', () => {
     expect(result).toBe(1);
     expect(writeErr).toHaveBeenCalledWith(
       '[safe-migrate] exceeded max fallback attempts (0). please investigate manually.\n'
+    );
+  });
+
+  it('forwards custom runner.env to spawnSync and never retries runFallbackExecute on timeout', async () => {
+    const mod = await importScript();
+    const customEnv = { CLOUDFLARE_API_TOKEN: 'tok-test', PATH: '/usr/bin' };
+    const spawnSync = vi.fn(() => ({
+      status: 1,
+      stdout: '',
+      stderr: 'request timed out while executing migration',
+    }));
+
+    const runner = mod.createSafeMigrateRunner({
+      cwd: '/repo',
+      env: customEnv,
+      spawnSync,
+      writeStdout: vi.fn(),
+      writeStderr: vi.fn(),
+      pnpmBin: 'pnpm',
+      useShell: false,
+    });
+
+    const result = runner.runFallbackExecute('production', '0041_add_product_and_variant_codes.sql');
+    expect(result.ok).toBe(false);
+    // 非幂等回退文件遇超时绝不自动重跑：只执行 1 次
+    expect(spawnSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledWith(
+      'pnpm',
+      [
+        'wrangler',
+        'd1',
+        'execute',
+        'DB',
+        '--env',
+        'production',
+        '--remote',
+        '--file',
+        'migrations/0041_add_product_and_variant_codes.sql',
+      ],
+      expect.objectContaining({
+        cwd: '/repo',
+        env: customEnv,
+      })
     );
   });
 });

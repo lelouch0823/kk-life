@@ -4,8 +4,8 @@
  * 鉴权：Header Authorization: Bearer <CRON_SECRET>
  *
  * 目的（审查 C-M7）：demand/snapshot/product 等投影全部是"事件驱动增量更新"，
- * 任何一次漏写都会永久漂移且无自愈入口。本任务按变体维度分批全量重算，
- * 作为最终一致性的兜底对账。分批处理避免单次运行超过 Workers CPU 限额。
+ * 任何一次漏写都会永久漂移且无自愈入口。本任务按变体维度带显式 LIMIT 分批重算，
+ * 作为最终一致性的兜底对账。分批处理与单次上限避免超过 Workers CPU 限额。
  */
 
 import { success, error } from '../utils/response.js';
@@ -18,7 +18,31 @@ import { SystemStatsProjectionRefreshService } from '../../services/SystemStatsP
 
 // D1 单条 SQL 绑定参数硬上限为 100；部分投影刷新语句含固定参数（如 timestamp），
 // 控制单批 <= 90 避免 1 + 100 = 101 溢出崩溃
-const D1_CHUNK_SIZE = 90;
+export const D1_CHUNK_SIZE = 90;
+// 单次 Cron 请求处理的变体硬上限（可通过 ?limit= 与 ?cursor= 分段续跑）
+export const DEFAULT_MAX_VARIANTS_PER_RUN = 1800;
+const MAX_ALLOWED_VARIANTS_PER_RUN = 5000;
+
+function parseReconcileParams(requestUrl) {
+  let cursor = null;
+  let maxVariants = DEFAULT_MAX_VARIANTS_PER_RUN;
+
+  try {
+    const url = new URL(requestUrl);
+    const rawCursor = url.searchParams.get('cursor');
+    if (rawCursor && rawCursor.trim()) {
+      cursor = rawCursor.trim();
+    }
+    const rawLimit = Number(url.searchParams.get('limit'));
+    if (Number.isFinite(rawLimit) && rawLimit > 0) {
+      maxVariants = Math.min(Math.floor(rawLimit), MAX_ALLOWED_VARIANTS_PER_RUN);
+    }
+  } catch {
+    // 忽略非法 URL，回退默认参数
+  }
+
+  return { cursor, maxVariants };
+}
 
 export async function onRequest(context) {
   const { env, request } = context;
@@ -29,23 +53,89 @@ export async function onRequest(context) {
 
   try {
     const db = env.DB;
-
-    // 1. 枚举全部变体 id（目录规模，分批）
-    const { results: variantRows } = await db
-      .prepare('SELECT id FROM product_variants WHERE status != ? ORDER BY id ASC')
-      .bind('archived')
-      .all();
-    const variantIds = (variantRows || []).map((row) => row.id);
+    const { cursor: initialCursor, maxVariants } = parseReconcileParams(request.url);
 
     const demandService = new VariantDemandProjectionRefreshService(db);
     const snapshotService = new VariantSnapshotProjectionRefreshService(db);
     const productProjectionService = new ProductProjectionRefreshService(db);
 
+    // 1. 按 keyset 游标 + 显式 LIMIT 分批拉取非归档变体（COALESCE 兼容 status IS NULL）
+    let cursor = initialCursor;
+    let totalVariants = 0;
     let batches = 0;
-    for (const chunk of chunkArray(variantIds, D1_CHUNK_SIZE)) {
-      await demandService.refreshByVariantIds(chunk);
-      await snapshotService.refreshByVariantIds(chunk);
-      batches += 1;
+    let hasMore = false;
+
+    while (totalVariants < maxVariants) {
+      const remaining = maxVariants - totalVariants;
+      const pageLimit = Math.min(D1_CHUNK_SIZE, remaining);
+
+      const statement =
+        cursor === null
+          ? db
+              .prepare(
+                `SELECT id
+                 FROM product_variants
+                 WHERE COALESCE(status, '') != ?
+                 ORDER BY id ASC
+                 LIMIT ?`
+              )
+              .bind('archived', pageLimit)
+          : db
+              .prepare(
+                `SELECT id
+                 FROM product_variants
+                 WHERE COALESCE(status, '') != ?
+                   AND id > ?
+                 ORDER BY id ASC
+                 LIMIT ?`
+              )
+              .bind('archived', cursor, pageLimit);
+
+      const { results: pageRows = [] } = await statement.all();
+      if (!pageRows || pageRows.length === 0) {
+        break;
+      }
+
+      const pageIds = pageRows.map((row) => row.id).filter(Boolean);
+      if (pageIds.length === 0) {
+        break;
+      }
+
+      const lastIdInPage = pageIds[pageIds.length - 1];
+      if (cursor !== null && lastIdInPage === cursor) {
+        // 防御性进度守卫：若游标无前进则中止循环
+        break;
+      }
+
+      for (const chunk of chunkArray(pageIds, D1_CHUNK_SIZE)) {
+        await demandService.refreshByVariantIds(chunk);
+        await snapshotService.refreshByVariantIds(chunk);
+        batches += 1;
+      }
+
+      totalVariants += pageIds.length;
+      cursor = lastIdInPage;
+
+      // 若返回条数小于请求页大小，或超过页大小（如非标准 mock 未遵守 LIMIT），表示本轮已取完
+      if (pageRows.length < pageLimit || pageRows.length > pageLimit) {
+        break;
+      }
+
+      if (totalVariants >= maxVariants) {
+        const nextCheck = await db
+          .prepare(
+            `SELECT id
+             FROM product_variants
+             WHERE COALESCE(status, '') != ?
+               AND id > ?
+             ORDER BY id ASC
+             LIMIT 1`
+          )
+          .bind('archived', cursor)
+          .all();
+        hasMore = (nextCheck?.results?.length || 0) > 0;
+        break;
+      }
     }
 
     // 2. 商品投影与系统统计全量重算
@@ -54,17 +144,16 @@ export async function onRequest(context) {
     await systemStats.refreshManageStats();
     await systemStats.refreshDashboardOverview();
 
-    // 3. R15.2（发现 16）：库存余额对账 dry-run——inventory_balances.on_hand 的
-    // 一致性完全依赖"同 batch 写入"纪律，目录直改/历史缺陷会让余额与台账
-    // 永久背离且无自愈入口。按变体对比 Σ(影响 on_hand 的 ledger 事件) 与
-    // 当前余额，只报告不修数（修复需人工确认每笔差异的归属）
+    // 3. R15.2（发现 16）：库存余额对账 dry-run——按变体对比 Σ(影响 on_hand 的 ledger 事件) 与当前余额
     const inventoryDrift = await reconcileInventoryBalances(db);
 
     return success(
       {
-        variants: variantIds.length,
+        variants: totalVariants,
         batches,
         chunkSize: D1_CHUNK_SIZE,
+        hasMore,
+        nextCursor: hasMore ? cursor : null,
         inventoryDrift,
       },
       'Projection reconcile completed'
@@ -82,16 +171,21 @@ export async function onRequest(context) {
  * Σ=on_hand 恒成立；漂移意味着存在绕过台账的写入（如修复前的目录直改），
  * 需要人工对账修复。
  */
-async function reconcileInventoryBalances(db) {
+export async function reconcileInventoryBalances(db) {
   const { results: driftRows } = await db
     .prepare(
       `
       WITH ledger_totals AS (
-        -- 预留 hold/release 只影响 reserved 不影响 on_hand，必须排除
+        -- 预留 hold/release 与 inventory_reserved/inventory_released 只影响 reserved 不影响 on_hand，必须排除
         SELECT variant_id, COALESCE(SUM(quantity_delta), 0) AS ledger_sum
         FROM inventory_ledger
         WHERE variant_id IS NOT NULL
-          AND event_type NOT IN ('reservation_hold', 'reservation_release')
+          AND event_type NOT IN (
+            'reservation_hold',
+            'reservation_release',
+            'inventory_reserved',
+            'inventory_released'
+          )
         GROUP BY variant_id
       )
       SELECT

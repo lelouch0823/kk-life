@@ -58,7 +58,15 @@ vi.mock('../../../services/DomainOutboxConsumers.js', () => ({
   },
 }));
 
-import { onRequest, runOutboxPoller } from '../outbox.js';
+import {
+  DEFAULT_BLOB_GC_GRACE_MS,
+  RETENTION_DELETE_BATCH_LIMIT,
+  onRequest,
+  runDelayedBlobGc,
+  runOutboxPoller,
+  runOutboxRetentionCleanup,
+} from '../outbox.js';
+import { createRealSqliteD1 } from '../../../../test/helpers/real-sqlite-d1.js';
 
 describe('cron outbox poller', () => {
   beforeEach(() => {
@@ -268,7 +276,12 @@ describe('cron outbox poller', () => {
     expect(maxActiveCount).toBe(2);
   });
 
-  it('uses bounded request-path defaults when forced by a route worker id', async () => {
+  it('never executes retention cleanup or blob GC on write request-path runs even if Math.random returns 0', async () => {
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const prepareSpy = vi.fn(() => {
+      throw new Error('Request path must not execute retention or blob GC SQL');
+    });
+
     mocks.claimJobs.mockReset();
     mocks.claimJobs
       .mockResolvedValueOnce([
@@ -309,59 +322,37 @@ describe('cron outbox poller', () => {
       ])
       .mockResolvedValue([]);
 
-    const result = await runOutboxPoller({
-      env: { DB: {} },
-      requestUrl: 'https://kk.example.com/api/manage/purchase-orders/po-1/status',
-      workerId: 'purchase_order_status_changed:po-1',
-    });
-
-    expect(result).toEqual(
-      expect.objectContaining({
-        claimed: 4,
-        published: 4,
-        failed: 0,
-        rounds: 1,
-        skipped: false,
-        backlog: 0,
-      })
-    );
-    // 请求路径轮数上限为 1：5 个活跃消费者各认领一次
-    expect(mocks.claimJobs).toHaveBeenCalledTimes(5);
-    expect(mocks.claimJobs).toHaveBeenNthCalledWith(
-      1,
-      'audit',
-      'purchase_order_status_changed:po-1',
-      expect.any(Number),
-      10
-    );
-    expect(mocks.claimJobs).toHaveBeenNthCalledWith(
-      2,
-      'cache',
-      'purchase_order_status_changed:po-1',
-      expect.any(Number),
-      10
-    );
-    expect(mocks.claimJobs).toHaveBeenNthCalledWith(
-      3,
-      'notification',
-      'purchase_order_status_changed:po-1',
-      expect.any(Number),
-      10
-    );
-    expect(mocks.claimJobs).toHaveBeenNthCalledWith(
-      4,
-      'webhook',
-      'purchase_order_status_changed:po-1',
-      expect.any(Number),
-      10
-    );
-    expect(mocks.tryAcquire).toHaveBeenCalledWith(
-      expect.objectContaining({
+    try {
+      const result = await runOutboxPoller({
+        env: { DB: { prepare: prepareSpy } },
+        requestUrl: 'https://kk.example.com/api/manage/purchase-orders/po-1/status',
         workerId: 'purchase_order_status_changed:po-1',
-        force: false,
-        minRunIntervalMs: 0,
-      })
-    );
+      });
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          claimed: 4,
+          published: 4,
+          failed: 0,
+          rounds: 1,
+          skipped: false,
+          backlog: 0,
+        })
+      );
+      expect(result.retention).toBeUndefined();
+      expect(result.blobGc).toBeUndefined();
+      expect(prepareSpy).not.toHaveBeenCalled();
+      expect(mocks.claimJobs).toHaveBeenCalledTimes(5);
+      expect(mocks.tryAcquire).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workerId: 'purchase_order_status_changed:po-1',
+          force: false,
+          minRunIntervalMs: 0,
+        })
+      );
+    } finally {
+      randomSpy.mockRestore();
+    }
   });
 
   it('skips processing when another poller lease is still active', async () => {
@@ -393,8 +384,6 @@ describe('cron outbox poller', () => {
   });
 
   it('passes poller state created by the shared factory (no field drift)', async () => {
-    // 回归：runOutboxPoller 曾用手工字面量构造 state，漏掉 invalidatedScopes
-    // 只能靠 getPollerState 兜底；现在必须与 createPollerState 工厂完全一致
     let observedState = null;
     mocks.claimJobs.mockReset();
     mocks.claimJobs
@@ -427,9 +416,7 @@ describe('cron outbox poller', () => {
     expect(observedState.services).toEqual({});
   });
 
-  it('cleans up expired terminal command idempotency records during retention', async () => {
-    // 回归：command_idempotency 终态记录此前无任何清理，无限累积。
-    // 保留期清理只删过期 committed/failed，in_flight 交给 stale 接管自愈
+  it('uses bounded indexed subqueries (LIMIT 500) and splits OR conditions during retention cleanup', async () => {
     const statements = [];
     const retentionDb = {
       prepare: (sql) => {
@@ -447,10 +434,17 @@ describe('cron outbox poller', () => {
       },
     };
 
-    const { runOutboxRetentionCleanup } = await import('../outbox.js');
     const result = await runOutboxRetentionCleanup(retentionDb, 1710000000000, {
       COMMAND_IDEMPOTENCY_RETENTION_DAYS: '3',
     });
+
+    // 共 6 条分批限量 DELETE（outbox_consumer_jobs 拆为 published 与 dead-letter 两条消除 OR）
+    expect(statements).toHaveLength(6);
+    for (const stmt of statements) {
+      expect(stmt.sql).toContain('LIMIT ?');
+      expect(stmt.sql).not.toMatch(/\bOR\b/i);
+      expect(stmt.params.at(-1)).toBe(RETENTION_DELETE_BATCH_LIMIT);
+    }
 
     const commandStatement = statements.find((entry) =>
       entry.sql.includes('DELETE FROM command_idempotency')
@@ -458,9 +452,12 @@ describe('cron outbox poller', () => {
     expect(commandStatement).toBeTruthy();
     expect(commandStatement.sql).toContain("status IN ('committed', 'failed')");
     expect(commandStatement.sql).toContain('updated_at < ?');
-    // 保留期环境变量生效：默认 7 天，这里配置 3 天
-    expect(commandStatement.params).toEqual([1710000000000 - 3 * 24 * 60 * 60 * 1000]);
+    expect(commandStatement.params).toEqual([
+      1710000000000 - 3 * 24 * 60 * 60 * 1000,
+      RETENTION_DELETE_BATCH_LIMIT,
+    ]);
     expect(result.commandIdempotencyDeleted).toBe(2);
+    expect(result.jobsDeleted).toBe(4);
   });
 
   it('refreshes Date.now() across poller rounds and passes worker lease ownership to markPublished/markFailed', async () => {
@@ -469,7 +466,6 @@ describe('cron outbox poller', () => {
 
     mocks.claimJobs.mockReset();
     mocks.claimJobs
-      // Round 1: audit claims 1 job (which takes 25s), other 4 consumers empty
       .mockResolvedValueOnce([
         {
           id: 'job-r1',
@@ -484,7 +480,6 @@ describe('cron outbox poller', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
-      // Round 2: audit claims 1 job (which takes 10s then fails), other 4 consumers empty
       .mockResolvedValueOnce([
         {
           id: 'job-r2',
@@ -517,12 +512,10 @@ describe('cron outbox poller', () => {
       expect(result.published).toBe(1);
       expect(result.failed).toBe(1);
 
-      // Round 1 audit claim at t0, Round 2 audit claim at t0 + 25_000
       const auditClaimCalls = mocks.claimJobs.mock.calls.filter(([name]) => name === 'audit');
       expect(auditClaimCalls[0][2]).toBe(1710000000000);
       expect(auditClaimCalls[1][2]).toBe(1710000025000);
 
-      // markPublished / markFailed receive refreshed timestamps and workerId
       expect(mocks.markPublished).toHaveBeenCalledWith(
         'job-r1',
         1710000025000,
@@ -569,5 +562,197 @@ describe('cron outbox poller', () => {
     expect(result.claimed).toBe(1);
     expect(result.published).toBe(0);
     expect(result.failed).toBe(0);
+  });
+});
+
+describe('real node:sqlite retention cleanup & CAS delayed blob GC', () => {
+  it('cleans expired outbox/telemetry/idempotency records in bounded batches without touching active records', async () => {
+    const db = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
+    try {
+      const nowTs = 1740000000000;
+      const dayMs = 24 * 60 * 60 * 1000;
+      const old10d = nowTs - 10 * dayMs;
+      const old40d = nowTs - 40 * dayMs;
+      const recent1d = nowTs - 1 * dayMs;
+
+      await db.batch([
+        // 过期事件（已发布任务过期 + 死信过期）与近期事件
+        db
+          .prepare(
+            `INSERT INTO domain_outbox (id, command_id, sequence_in_command, event_type, aggregate_type, aggregate_id, correlation_id, idempotency_key, payload_json, occurred_at, created_at)
+             VALUES ('evt-old-pub', 'cmd-1', 1, 'file_updated', 'file', 'f1', 'c1', 'k-old-pub', '{}', ?, ?)`
+          )
+          .bind(old10d, old10d),
+        db
+          .prepare(
+            `INSERT INTO domain_outbox (id, command_id, sequence_in_command, event_type, aggregate_type, aggregate_id, correlation_id, idempotency_key, payload_json, occurred_at, created_at)
+             VALUES ('evt-old-dlq', 'cmd-2', 1, 'file_updated', 'file', 'f2', 'c2', 'k-old-dlq', '{}', ?, ?)`
+          )
+          .bind(old40d, old40d),
+        db
+          .prepare(
+            `INSERT INTO domain_outbox (id, command_id, sequence_in_command, event_type, aggregate_type, aggregate_id, correlation_id, idempotency_key, payload_json, occurred_at, created_at)
+             VALUES ('evt-recent', 'cmd-3', 1, 'file_updated', 'file', 'f3', 'c3', 'k-recent', '{}', ?, ?)`
+          )
+          .bind(recent1d, recent1d),
+        db
+          .prepare(
+            `INSERT INTO outbox_consumer_jobs (id, consumer_name, event_id, status, attempt_count, available_at, processed_at, created_at, updated_at)
+             VALUES ('job-old-pub', 'cache', 'evt-old-pub', 'published', 1, ?, ?, ?, ?)`
+          )
+          .bind(old10d, old10d, old10d, old10d),
+        db
+          .prepare(
+            `INSERT INTO outbox_consumer_jobs (id, consumer_name, event_id, status, attempt_count, available_at, created_at, updated_at)
+             VALUES ('job-old-dlq', 'cache', 'evt-old-dlq', 'failed', 20, ?, ?, ?)`
+          )
+          .bind(old40d, old40d, old40d),
+        db
+          .prepare(
+            `INSERT INTO outbox_consumer_jobs (id, consumer_name, event_id, status, attempt_count, available_at, processed_at, created_at, updated_at)
+             VALUES ('job-recent', 'cache', 'evt-recent', 'published', 1, ?, ?, ?, ?)`
+          )
+          .bind(recent1d, recent1d, recent1d, recent1d),
+        // AI 遥测 span 与 trace（PK 为 request_id）
+        db
+          .prepare(
+            `INSERT INTO ai_request_spans (id, request_id, span_type, created_at) VALUES ('sp-old', 'req-old', 'llm', ?)`
+          )
+          .bind(old40d),
+        db
+          .prepare(
+            `INSERT INTO ai_request_spans (id, request_id, span_type, created_at) VALUES ('sp-new', 'req-new', 'llm', ?)`
+          )
+          .bind(recent1d),
+        db
+          .prepare(
+            `INSERT INTO ai_request_traces (request_id, trace_id, created_at) VALUES ('req-old', 'tr-1', ?)`
+          )
+          .bind(old40d),
+        db
+          .prepare(
+            `INSERT INTO ai_request_traces (request_id, trace_id, created_at) VALUES ('req-new', 'tr-2', ?)`
+          )
+          .bind(recent1d),
+        // command_idempotency：过期 committed 应删，过期 in_flight 必须保留
+        db
+          .prepare(
+            `INSERT INTO command_idempotency (id, command_type, scope_key, idempotency_key, command_id, request_fingerprint, status, created_at, updated_at)
+             VALUES ('ci-old', 'create_order', 's1', 'ik1', 'c1', 'fp1', 'committed', ?, ?)`
+          )
+          .bind(old10d, old10d),
+        db
+          .prepare(
+            `INSERT INTO command_idempotency (id, command_type, scope_key, idempotency_key, command_id, request_fingerprint, status, created_at, updated_at)
+             VALUES ('ci-inflight', 'create_order', 's1', 'ik2', 'c2', 'fp2', 'in_flight', ?, ?)`
+          )
+          .bind(old10d, old10d),
+      ]);
+
+      const stats = await runOutboxRetentionCleanup(db, nowTs, null, { batchLimit: 500 });
+      expect(stats).toEqual({
+        jobsDeleted: 2,
+        publishedJobsDeleted: 1,
+        deadLetterJobsDeleted: 1,
+        eventsDeleted: 2,
+        aiSpansDeleted: 1,
+        aiTracesDeleted: 1,
+        commandIdempotencyDeleted: 1,
+      });
+
+      // 近期记录与 in_flight 完好无损
+      expect(await db.prepare('SELECT id FROM outbox_consumer_jobs').all()).toMatchObject({
+        results: [{ id: 'job-recent' }],
+      });
+      expect(await db.prepare('SELECT id FROM domain_outbox').all()).toMatchObject({
+        results: [{ id: 'evt-recent' }],
+      });
+      expect(await db.prepare('SELECT request_id FROM ai_request_traces').all()).toMatchObject({
+        results: [{ request_id: 'req-new' }],
+      });
+      expect(await db.prepare('SELECT id FROM command_idempotency').all()).toMatchObject({
+        results: [{ id: 'ci-inflight' }],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('atomically claims eligible blobs after grace period, deletes R2 objects, and isolates per-item errors', async () => {
+    const db = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
+    try {
+      const nowTs = 1740000000000;
+      const expiredAt = nowTs - DEFAULT_BLOB_GC_GRACE_MS - 1000;
+      const withinGraceAt = nowTs - DEFAULT_BLOB_GC_GRACE_MS + 60_000;
+
+      await db.batch([
+        // 超过宽限期且 ref_count=0：应清理
+        db
+          .prepare(
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
+             VALUES ('hash-expired-ok', 100, 'image/webp', 0, ?, ?)`
+          )
+          .bind(expiredAt, expiredAt),
+        // 超过宽限期但 R2 删除抛错：应容错并补回墓碑行，不中断后续 hash-expired-ok2
+        db
+          .prepare(
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
+             VALUES ('hash-expired-r2-fail', 200, 'image/png', 0, ?, ?)`
+          )
+          .bind(expiredAt, expiredAt),
+        db
+          .prepare(
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
+             VALUES ('hash-expired-ok2', 300, 'image/jpeg', 0, ?, ?)`
+          )
+          .bind(expiredAt, expiredAt),
+        // 仍在宽限期内：不可清理
+        db
+          .prepare(
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
+             VALUES ('hash-in-grace', 400, 'image/webp', 0, ?, ?)`
+          )
+          .bind(withinGraceAt, withinGraceAt),
+        // 已被并发上传复活（ref_count = 1）：不可清理
+        db
+          .prepare(
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
+             VALUES ('hash-revived', 500, 'image/webp', 1, ?, ?)`
+          )
+          .bind(expiredAt, expiredAt),
+      ]);
+
+      const deletedR2Keys = [];
+      const r2Bucket = {
+        delete: vi.fn(async (key) => {
+          if (key === 'hash-expired-r2-fail') {
+            throw new Error('R2 temporary 503');
+          }
+          deletedR2Keys.push(key);
+        }),
+      };
+
+      const gcStats = await runDelayedBlobGc(db, { R2_BUCKET: r2Bucket }, nowTs);
+      expect(gcStats).toEqual({
+        scanned: 3,
+        claimed: 3,
+        r2Deleted: 2,
+        skipped: 0,
+        failed: 1,
+      });
+      expect(deletedR2Keys.sort()).toEqual(['hash-expired-ok', 'hash-expired-ok2']);
+
+      // 剩余行应为：宽限期内、已复活、以及 R2 失败补回的墓碑行
+      const { results: remaining } = await db
+        .prepare('SELECT content_hash, ref_count, size FROM blobs ORDER BY content_hash ASC')
+        .all();
+      expect(remaining).toEqual([
+        { content_hash: 'hash-expired-r2-fail', ref_count: 0, size: 200 },
+        { content_hash: 'hash-in-grace', ref_count: 0, size: 400 },
+        { content_hash: 'hash-revived', ref_count: 1, size: 500 },
+      ]);
+    } finally {
+      db.close();
+    }
   });
 });

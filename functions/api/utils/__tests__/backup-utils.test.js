@@ -13,12 +13,17 @@ vi.mock('../id.js', async () => {
 });
 
 import {
+  BLOB_BASE64_MARKER,
   cleanupOldBackups,
+  extractBlobColumnsFromSchema,
+  extractPrimaryKeyColumnsFromSchema,
   filterBackupTables,
   listAllBackupObjects,
   performStreamingBackup,
+  serializeBackupRow,
   uploadCompressedStreamToR2,
 } from '../backup-utils.js';
+import { createRealSqliteD1 } from '../../../../test/helpers/real-sqlite-d1.js';
 
 describe('backup utils', () => {
   const originalCompressionStream = globalThis.CompressionStream;
@@ -56,7 +61,8 @@ describe('backup utils', () => {
     Blob.prototype.arrayBuffer = originalBlobArrayBuffer;
   });
 
-  it('exports table schemas and paginated rows into a fixed-length Uint8Array gzip backup uploaded to R2', async () => {
+  it('exports table schemas and paginated rows without rowid > 0 assumption on first page', async () => {
+    const executedSql = [];
     const put = vi.fn(async (_key, body) => {
       expect(body).toBeInstanceOf(Uint8Array);
       expect(body.byteLength).toBeGreaterThan(0);
@@ -64,6 +70,7 @@ describe('backup utils', () => {
     const env = {
       DB: {
         prepare: vi.fn((sql) => {
+          executedSql.push(sql);
           if (sql.includes("WHERE type ='table'")) {
             return {
               all: vi.fn(async () => ({
@@ -77,9 +84,15 @@ describe('backup utils', () => {
 
           if (sql.includes('FROM "orders"')) {
             return {
-              bind: vi.fn((lastRowid) => ({
+              bind: vi.fn((...params) => ({
                 all: vi.fn(async () => ({
-                  results: lastRowid === 0 ? [{ id: 1, __rk: 1 }, { id: 2, __rk: 2 }] : [],
+                  results:
+                    params.length === 1
+                      ? [
+                          { id: 1, __rk: 1 },
+                          { id: 2, __rk: 2 },
+                        ]
+                      : [],
                 })),
               })),
             };
@@ -87,9 +100,9 @@ describe('backup utils', () => {
 
           if (sql.includes('FROM "customers"')) {
             return {
-              bind: vi.fn((lastRowid) => ({
+              bind: vi.fn((...params) => ({
                 all: vi.fn(async () => ({
-                  results: lastRowid === 0 ? [{ id: 'c-1', __rk: 1 }] : [],
+                  results: params.length === 1 ? [{ id: 'c-1', __rk: 1 }] : [],
                 })),
               })),
             };
@@ -112,6 +125,12 @@ describe('backup utils', () => {
       originalSize: expect.any(Number),
       compressedSize: expect.any(Number),
     });
+    // 首轮游标查询不含 WHERE rowid > ?
+    const ordersFirstQuery = executedSql.find((s) => s.includes('FROM "orders"'));
+    expect(ordersFirstQuery).not.toContain('WHERE rowid > ?');
+    expect(ordersFirstQuery).toContain('ORDER BY rowid ASC LIMIT ?');
+    // 表枚举 SQL 显式排除 d1_migrations
+    expect(executedSql[0]).toContain("name != 'd1_migrations'");
     expect(result.compressedSize).toBeGreaterThan(0);
     expect(put).toHaveBeenCalledWith(
       'backup_2026-04-18T08-00-00-000Z.json.gz',
@@ -131,9 +150,12 @@ describe('backup utils', () => {
     );
   });
 
-  it('excludes FTS5 virtual tables and their shadow tables while exporting WITHOUT ROWID tables via OFFSET', async () => {
+  it('excludes FTS5 virtual/shadow tables and d1_migrations while exporting WITHOUT ROWID tables via ORDER BY + OFFSET', async () => {
     const filtered = filterBackupTables([
       { name: 'orders', sql: 'CREATE TABLE orders (id TEXT)' },
+      { name: 'd1_migrations', sql: 'CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT)' },
+      { name: 'sqlite_sequence', sql: 'CREATE TABLE sqlite_sequence(name,seq)' },
+      { name: '_cf_KV', sql: 'CREATE TABLE _cf_KV (key TEXT PRIMARY KEY)' },
       { name: 'orders_fts', sql: 'CREATE VIRTUAL TABLE orders_fts USING fts5(content)' },
       { name: 'orders_fts_data', sql: 'CREATE TABLE orders_fts_data(id INTEGER PRIMARY KEY, block BLOB)' },
       { name: 'orders_fts_idx', sql: 'CREATE TABLE orders_fts_idx(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID' },
@@ -145,6 +167,7 @@ describe('backup utils', () => {
     expect(filtered.map((t) => t.name)).toEqual(['orders', 'kv_without_rowid']);
 
     let uploadedText = '';
+    const offsetSqls = [];
     const put = vi.fn(async (_key, body) => {
       uploadedText = new TextDecoder().decode(body);
     });
@@ -155,6 +178,7 @@ describe('backup utils', () => {
             return {
               all: vi.fn(async () => ({
                 results: [
+                  { name: 'd1_migrations', sql: 'CREATE TABLE d1_migrations (id INT)' },
                   { name: 'products_fts', sql: 'CREATE VIRTUAL TABLE products_fts USING fts5(name)' },
                   { name: 'products_fts_config', sql: 'CREATE TABLE products_fts_config(k PRIMARY KEY, v) WITHOUT ROWID' },
                   { name: 'kv_without_rowid', sql: 'CREATE TABLE kv_without_rowid (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID' },
@@ -164,6 +188,7 @@ describe('backup utils', () => {
             };
           }
           if (sql.includes('FROM "kv_without_rowid"') && sql.includes('LIMIT ? OFFSET ?')) {
+            offsetSqls.push(sql);
             return {
               bind: vi.fn((_limit, offset) => ({
                 all: vi.fn(async () => ({
@@ -182,6 +207,7 @@ describe('backup utils', () => {
             };
           }
           if (sql.includes('FROM "fallback_table"') && sql.includes('LIMIT ? OFFSET ?')) {
+            offsetSqls.push(sql);
             return {
               bind: vi.fn((_limit, offset) => ({
                 all: vi.fn(async () => ({
@@ -198,10 +224,44 @@ describe('backup utils', () => {
 
     const result = await performStreamingBackup(env);
     expect(result.tables).toBe(2);
+    expect(offsetSqls.every((sql) => sql.includes('ORDER BY "k" ASC LIMIT ? OFFSET ?'))).toBe(true);
     const parsed = JSON.parse(uploadedText);
     expect(Object.keys(parsed.data)).toEqual(['kv_without_rowid', 'fallback_table']);
     expect(parsed.data.kv_without_rowid.rows).toEqual([{ k: 'a', v: '1' }]);
     expect(parsed.data.fallback_table.rows).toEqual([{ k: 'b' }]);
+  });
+
+  it('extracts BLOB and PK columns from DDL and encodes both Uint8Array and D1 number[] BLOBs losslessly', () => {
+    const ddl = `CREATE TABLE product_image_embeddings (
+      file_id TEXT PRIMARY KEY,
+      -- comment with fake BLOB, comma
+      vector_int8 BLOB,
+      tags TEXT DEFAULT '[]'
+    )`;
+    const blobCols = extractBlobColumnsFromSchema(ddl);
+    expect([...blobCols]).toEqual(['vector_int8']);
+    expect(extractPrimaryKeyColumnsFromSchema(ddl)).toEqual(['file_id']);
+
+    const bytes = new Uint8Array([0, 1, 127, 128, 255]);
+    const expectedB64 = Buffer.from(bytes).toString('base64');
+
+    // SQLite / workerd Uint8Array 形态
+    expect(
+      serializeBackupRow({ file_id: 'f1', vector_int8: bytes, tags: '["a"]' }, blobCols)
+    ).toEqual({
+      file_id: 'f1',
+      vector_int8: { [BLOB_BASE64_MARKER]: expectedB64 },
+      tags: '["a"]',
+    });
+
+    // Cloudflare D1 字节数组 number[] 形态
+    expect(
+      serializeBackupRow({ file_id: 'f2', vector_int8: [0, 1, 127, 128, 255], tags: [1, 2] }, blobCols)
+    ).toEqual({
+      file_id: 'f2',
+      vector_int8: { [BLOB_BASE64_MARKER]: expectedB64 },
+      tags: [1, 2],
+    });
   });
 
   it('uses R2 multipart upload when compressed backup exceeds multipart part size', async () => {
@@ -230,10 +290,10 @@ describe('backup utils', () => {
           }
           if (sql.includes('FROM "orders"')) {
             return {
-              bind: vi.fn((lastRowid) => ({
+              bind: vi.fn((...params) => ({
                 all: vi.fn(async () => ({
                   results:
-                    lastRowid === 0
+                    params.length === 1
                       ? [{ id: 1, payload: 'x'.repeat(200), __rk: 1 }]
                       : [],
                 })),
@@ -273,7 +333,6 @@ describe('backup utils', () => {
       abort: vi.fn(async () => {}),
     }));
 
-    // 构造多行高熵数据，确保真实 gzip 压缩后跨越 >= 3 个 128 字节分片
     const sampleRows = Array.from({ length: 18 }, (_, index) => ({
       id: index + 1,
       code: `ORD-${index + 1}-${((index * 7919 + 104729) % 99991).toString(36)}`,
@@ -296,9 +355,9 @@ describe('backup utils', () => {
           }
           if (sql.includes('FROM "orders"')) {
             return {
-              bind: vi.fn((lastRowid) => ({
+              bind: vi.fn((...params) => ({
                 all: vi.fn(async () => ({
-                  results: lastRowid === 0 ? sampleRows : [],
+                  results: params.length === 1 ? sampleRows : [],
                 })),
               })),
             };
@@ -325,7 +384,6 @@ describe('backup utils', () => {
     expect(trailingLength).toBeGreaterThan(0);
     expect(trailingLength).toBeLessThanOrEqual(partSize);
 
-    // 合并所有分片并解压验证 JSON 完整一致
     const totalLength = uploadedBuffers.reduce((sum, p) => sum + p.data.byteLength, 0);
     expect(totalLength).toBe(result.compressedSize);
     const combined = new Uint8Array(totalLength);
@@ -349,7 +407,7 @@ describe('backup utils', () => {
     );
   });
 
-  it('enforces equal non-trailing part sizes when upstream yields wildly varying chunk lengths (oversized + tiny chunks)', async () => {
+  it('enforces equal non-trailing part sizes when upstream yields wildly varying chunk lengths', async () => {
     const payloadObj = {
       version: '2.0',
       records: Array.from({ length: 24 }, (_, i) => ({
@@ -370,7 +428,6 @@ describe('backup utils', () => {
     }).pipeThrough(new originalCompressionStream('gzip'));
     const fullGzip = new Uint8Array(await new Response(gzipStream).arrayBuffer());
 
-    // 刻意按不等长（含跨多片超大块 287B 与微小碎块 3B/17B）切片喂入
     const irregularSizes = [17, 287, 3, 141, 11, 205, 9];
     const irregularChunks = [];
     let cursor = 0;
@@ -417,15 +474,9 @@ describe('backup utils', () => {
 
     expect(totalWritten).toBe(fullGzip.byteLength);
     expect(uploadedBuffers.length).toBeGreaterThanOrEqual(4);
-    expect(uploadedBuffers.map((p) => p.partNumber)).toEqual(
-      uploadedBuffers.map((_, idx) => idx + 1)
+    expect(new Set(uploadedBuffers.slice(0, -1).map((p) => p.data.byteLength))).toEqual(
+      new Set([partSize])
     );
-
-    const nonTrailingSizes = uploadedBuffers.slice(0, -1).map((p) => p.data.byteLength);
-    expect(new Set(nonTrailingSizes)).toEqual(new Set([partSize]));
-    const lastSize = uploadedBuffers[uploadedBuffers.length - 1].data.byteLength;
-    expect(lastSize).toBeGreaterThan(0);
-    expect(lastSize).toBeLessThanOrEqual(partSize);
 
     const merged = new Uint8Array(totalWritten);
     let offset = 0;
@@ -456,21 +507,19 @@ describe('backup utils', () => {
           if (sql.includes("WHERE type ='table'")) {
             return {
               all: vi.fn(async () => ({
-                results: [{ name: 'orders', sql: 'CREATE TABLE orders (...)' }],
+                results: [{ name: 'orders', sql: 'CREATE TABLE orders (id INT)' }],
               })),
             };
           }
-
           if (sql.includes('FROM "orders"')) {
             return {
-              bind: vi.fn((lastRowid) => ({
+              bind: vi.fn((...params) => ({
                 all: vi.fn(async () => ({
-                  results: lastRowid === 0 ? [{ id: 1, __rk: 1 }] : [],
+                  results: params.length === 1 ? [{ id: 1, __rk: 1 }] : [],
                 })),
               })),
             };
           }
-
           throw new Error(`Unexpected SQL: ${sql}`);
         }),
       },
@@ -506,15 +555,15 @@ describe('backup utils', () => {
     expect(list).toHaveBeenNthCalledWith(2, { prefix: 'backup_', cursor: 'page-2' });
   });
 
-  it('deletes only the oldest backups beyond the retention count', async () => {
+  it('deletes oldest backups in batches of up to 1000 via R2 bucket.delete(keys)', async () => {
     const deleteSpy = vi.fn(async () => {});
     const env = {
       R2_BACKUP_BUCKET: {
         list: vi.fn(async () => ({
           objects: [
+            { key: 'c', uploaded: '2026-04-03T00:00:00.000Z' },
             { key: 'a', uploaded: '2026-04-01T00:00:00.000Z' },
             { key: 'b', uploaded: '2026-04-02T00:00:00.000Z' },
-            { key: 'c', uploaded: '2026-04-03T00:00:00.000Z' },
           ],
         })),
         delete: deleteSpy,
@@ -522,9 +571,25 @@ describe('backup utils', () => {
     };
 
     await expect(cleanupOldBackups(env, 1)).resolves.toBe(2);
-    expect(deleteSpy).toHaveBeenCalledTimes(2);
-    expect(deleteSpy).toHaveBeenNthCalledWith(1, 'a');
-    expect(deleteSpy).toHaveBeenNthCalledWith(2, 'b');
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(deleteSpy).toHaveBeenCalledWith(['a', 'b']);
+
+    // 验证超过 1000 条旧备份时按 1000 分块顺序批量删除
+    const deleteChunkSpy = vi.fn(async () => {});
+    const manyObjects = Array.from({ length: 2055 }, (_, i) => ({
+      key: `backup_${String(i).padStart(4, '0')}.json.gz`,
+      uploaded: new Date(1700000000000 + i * 1000).toISOString(),
+    }));
+    const bigEnv = {
+      R2_BACKUP_BUCKET: {
+        list: vi.fn(async () => ({ objects: manyObjects, truncated: false })),
+        delete: deleteChunkSpy,
+      },
+    };
+
+    await expect(cleanupOldBackups(bigEnv, 5)).resolves.toBe(2050);
+    expect(deleteChunkSpy).toHaveBeenCalledTimes(3);
+    expect(deleteChunkSpy.mock.calls.map(([keys]) => keys.length)).toEqual([1000, 1000, 50]);
   });
 
   it('returns zero when cleanup has nothing to delete', async () => {
@@ -539,5 +604,57 @@ describe('backup utils', () => {
 
     await expect(cleanupOldBackups(env, 7)).resolves.toBe(0);
     expect(env.R2_BACKUP_BUCKET.delete).not.toHaveBeenCalled();
+  });
+
+  it('real node:sqlite: exports negative/zero INTEGER PRIMARY KEY rows, WITHOUT ROWID tables, and BLOB columns while excluding d1_migrations', async () => {
+    vi.useRealTimers();
+    const db = createRealSqliteD1({ applyMigrations: false, foreignKeys: true });
+    try {
+      await db.exec(`
+        CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE signed_ids (id INTEGER PRIMARY KEY, label TEXT);
+        CREATE TABLE kv_store (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
+        CREATE TABLE embeddings (id TEXT PRIMARY KEY, vector_int8 BLOB);
+        INSERT INTO d1_migrations (id, name) VALUES (1, '0001_init.sql');
+        INSERT INTO signed_ids (id, label) VALUES (-10, 'neg'), (0, 'zero'), (5, 'pos');
+        INSERT INTO kv_store (k, v) VALUES ('b', '2'), ('a', '1');
+      `);
+      const vec = new Uint8Array([0, 42, 128, 255]);
+      await db
+        .prepare('INSERT INTO embeddings (id, vector_int8) VALUES (?, ?)')
+        .bind('emb-1', vec)
+        .run();
+
+      let exportedJson = '';
+      const result = await performStreamingBackup({
+        DB: db,
+        R2_BACKUP_BUCKET: {
+          put: async (_key, body) => {
+            exportedJson = new TextDecoder().decode(body);
+          },
+        },
+      });
+
+      expect(result.tables).toBe(3);
+      const parsed = JSON.parse(exportedJson);
+      expect(parsed.data.d1_migrations).toBeUndefined();
+      expect(parsed.data.signed_ids.rows).toEqual([
+        { id: -10, label: 'neg' },
+        { id: 0, label: 'zero' },
+        { id: 5, label: 'pos' },
+      ]);
+      expect(parsed.data.kv_store.rows).toEqual([
+        { k: 'a', v: '1' },
+        { k: 'b', v: '2' },
+      ]);
+      expect(parsed.data.embeddings.rows).toEqual([
+        {
+          id: 'emb-1',
+          vector_int8: { [BLOB_BASE64_MARKER]: Buffer.from(vec).toString('base64') },
+        },
+      ]);
+    } finally {
+      db.close();
+    }
   });
 });

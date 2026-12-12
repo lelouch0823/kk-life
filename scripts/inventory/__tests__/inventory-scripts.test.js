@@ -46,7 +46,7 @@ describe('inventory scripts', () => {
     expect(rows[1].metadata).toContain('active_orders_backfill');
   });
 
-  it('reconciles persisted balances against projected ledger balances', () => {
+  it('reconciles persisted balances against projected ledger balances across the full variant union', () => {
     const mismatches = reconcileInventoryBalances(
       [
         { variant_id: 'variant-1', event_type: 'inventory_correction', quantity_delta: 5 },
@@ -54,6 +54,8 @@ describe('inventory scripts', () => {
         { variant_id: 'variant-1', event_type: 'reservation_release', quantity_delta: 1 },
         { variant_id: '', event_type: 'inventory_correction', quantity_delta: 9 },
         { variant_id: 'variant-2', event_type: 'inventory_correction', quantity_delta: 3 },
+        // variant-3 仅有台账记录而缺失 inventory_balances 持久化行，必须纳入并集报告不匹配
+        { variant_id: 'variant-3', event_type: 'purchase_received', quantity_delta: 8 },
       ],
       [
         { variant_id: 'variant-1', on_hand: 5, reserved: 3, available: 2 },
@@ -73,6 +75,12 @@ describe('inventory scripts', () => {
         matches: false,
         expected: { on_hand: 3, reserved: 0, available: 3 },
         actual: { on_hand: 1, reserved: 0, available: 1 },
+      },
+      {
+        variant_id: 'variant-3',
+        matches: false,
+        expected: { on_hand: 8, reserved: 0, available: 8 },
+        actual: { on_hand: 0, reserved: 0, available: 0 },
       },
     ]);
   });

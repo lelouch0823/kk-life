@@ -7,6 +7,10 @@ export function extractPrefix(fileName) {
   return match ? match[1] : null;
 }
 
+export function findInvalidMigrationNames(fileNames = []) {
+  return [...fileNames].filter((fileName) => !extractPrefix(fileName)).sort();
+}
+
 export function findDuplicatePrefixes(fileNames = []) {
   const byPrefix = new Map();
   for (const fileName of fileNames) {
@@ -46,6 +50,13 @@ export function loadAllowlist(allowlistPath) {
 }
 
 export function assertNoDuplicatePrefixes(fileNames = [], allowlist = {}) {
+  const invalidFiles = findInvalidMigrationNames(fileNames);
+  if (invalidFiles.length > 0) {
+    throw new Error(
+      `Invalid migration filename prefix (expected /^\\d{4,}_/):\n${invalidFiles.join('\n')}`
+    );
+  }
+
   const duplicates = findDuplicatePrefixes(fileNames);
   if (!duplicates.length) return;
 

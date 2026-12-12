@@ -21,7 +21,7 @@ const REQUEST_JOB_CONCURRENCY = 1;
 const REQUEST_MAX_ROUNDS = 1;
 const REQUEST_CLAIM_BATCH_SIZE = 10;
 
-// ── 保留策略 ────────────────────────────────────────────────
+// ── 保留策略与 CAS 延迟 GC ──────────────────────────────────
 // 已发布任务与陈旧失败任务定期清理，防止 outbox_consumer_jobs / domain_outbox
 // 随写操作无限增长（每个事件产生 1 + N 消费者行）。AI 请求遥测同样按期清理。
 const OUTBOX_RETENTION_DAYS = 7;
@@ -32,10 +32,13 @@ const AI_TRACE_RETENTION_DAYS = 30;
 // 命令幂等终态记录（committed/failed）保留期：in_flight 由 stale 接管自愈，
 // 终态记录只服务于同键重放，过期即可清理（审查 M2）
 const COMMAND_IDEMPOTENCY_RETENTION_DAYS = 7;
-// 请求路径触发的轮询按概率执行清理，避免每次写操作都付出 DELETE 代价
-const REQUEST_PATH_CLEANUP_PROBABILITY = 0.02;
+// 单次 Cron 保留期清理每条 DELETE 的分批硬上限，全部基于 0115 索引执行，杜绝全表扫与超时
+export const RETENTION_DELETE_BATCH_LIMIT = 500;
+// CAS 延迟 GC 默认宽限期（10 分钟）与单批清理上限（与 Wave 3 blob-utils.js 共享 blobs.gc_eligible_at 契约）
+export const DEFAULT_BLOB_GC_GRACE_MS = 10 * 60 * 1000;
+export const DEFAULT_BLOB_GC_BATCH_LIMIT = 100;
 
-export async function runOutboxRetentionCleanup(db, nowTs, env = null) {
+export async function runOutboxRetentionCleanup(db, nowTs, env = null, options = {}) {
   const outboxCutoff = nowTs - OUTBOX_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   const traceCutoff = nowTs - AI_TRACE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   const deadLetterCutoff = nowTs - OUTBOX_DEAD_LETTER_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -44,64 +47,235 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null) {
     Number(env?.COMMAND_IDEMPOTENCY_RETENTION_DAYS) || COMMAND_IDEMPOTENCY_RETENTION_DAYS
   );
   const commandCutoff = nowTs - commandRetentionDays * 24 * 60 * 60 * 1000;
+  const batchLimit =
+    Number.isInteger(options.batchLimit) && options.batchLimit > 0
+      ? options.batchLimit
+      : RETENTION_DELETE_BATCH_LIMIT;
 
-  // 1) 已发布任务：保留 7 天后删除
-  // 2) 已达重试上限的死信任务：保留 30 天（B-L4），期间支持操作员重放
-  const jobsDeleted = await db
+  // 1a) 已发布任务：保留 7 天后分批限量删除（命中 idx_outbox_consumer_jobs_status_processed）
+  const publishedJobsDeleted = await db
     .prepare(
       `DELETE FROM outbox_consumer_jobs
-       WHERE (status = 'published' AND processed_at IS NOT NULL AND processed_at < ?)
-          OR (status = 'failed' AND attempt_count >= ${OUTBOX_MAX_ATTEMPTS} AND updated_at < ?)`
+       WHERE id IN (
+         SELECT id
+         FROM outbox_consumer_jobs
+         WHERE status = 'published'
+           AND processed_at IS NOT NULL
+           AND processed_at < ?
+         LIMIT ?
+       )`
     )
-    .bind(outboxCutoff, deadLetterCutoff)
+    .bind(outboxCutoff, batchLimit)
     .run();
 
-  // 3) 无剩余消费者任务的事件本体（jobs 表对 event 有 ON DELETE CASCADE，反之不会）
+  // 1b) 已达重试上限的死信任务：保留 30 天后分批限量删除（拆分 OR 以命中 idx_outbox_consumer_jobs_status_updated）
+  const deadLetterJobsDeleted = await db
+    .prepare(
+      `DELETE FROM outbox_consumer_jobs
+       WHERE id IN (
+         SELECT id
+         FROM outbox_consumer_jobs
+         WHERE status = 'failed'
+           AND updated_at < ?
+           AND attempt_count >= ?
+         LIMIT ?
+       )`
+    )
+    .bind(deadLetterCutoff, OUTBOX_MAX_ATTEMPTS, batchLimit)
+    .run();
+
+  // 2) 无剩余消费者任务的事件本体（命中 idx_domain_outbox_created_sequence + idx_outbox_consumer_jobs_event_id）
   const eventsDeleted = await db
     .prepare(
       `DELETE FROM domain_outbox
-       WHERE created_at < ?
-         AND NOT EXISTS (
-           SELECT 1 FROM outbox_consumer_jobs j WHERE j.event_id = domain_outbox.id
-         )`
+       WHERE id IN (
+         SELECT d.id
+         FROM domain_outbox d
+         WHERE d.created_at < ?
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumer_jobs j
+             WHERE j.event_id = d.id
+           )
+         LIMIT ?
+       )`
     )
-    .bind(outboxCutoff)
+    .bind(outboxCutoff, batchLimit)
     .run();
 
-  // 4) AI 请求遥测（30 天）与其 span
-  await db
-    .prepare('DELETE FROM ai_request_spans WHERE created_at < ?')
-    .bind(traceCutoff)
+  // 3) AI 请求遥测 span（30 天，命中 idx_ai_request_spans_created_at）
+  const spansDeleted = await db
+    .prepare(
+      `DELETE FROM ai_request_spans
+       WHERE id IN (
+         SELECT id
+         FROM ai_request_spans
+         WHERE created_at < ?
+         LIMIT ?
+       )`
+    )
+    .bind(traceCutoff, batchLimit)
     .run();
+
+  // 4) AI 请求遥测 trace（30 天，PK 为 request_id，命中 idx_ai_request_traces_created_at）
   const tracesDeleted = await db
-    .prepare('DELETE FROM ai_request_traces WHERE created_at < ?')
-    .bind(traceCutoff)
+    .prepare(
+      `DELETE FROM ai_request_traces
+       WHERE request_id IN (
+         SELECT request_id
+         FROM ai_request_traces
+         WHERE created_at < ?
+         LIMIT ?
+       )`
+    )
+    .bind(traceCutoff, batchLimit)
     .run();
 
-  // 5) 命令幂等终态记录（committed/failed）：仅清理超过保留期的终态行，
-  //    in_flight 记录由 stale 接管机制自愈，不在此删除
+  // 5) 命令幂等终态记录（committed/failed）：仅分批清理超过保留期的终态行，
+  //    in_flight 记录由 stale 接管机制自愈（命中 idx_command_idempotency_status_updated_at）
   const commandsDeleted = await db
     .prepare(
       `DELETE FROM command_idempotency
-       WHERE status IN ('committed', 'failed')
-         AND updated_at < ?`
+       WHERE id IN (
+         SELECT id
+         FROM command_idempotency
+         WHERE status IN ('committed', 'failed')
+           AND updated_at < ?
+         LIMIT ?
+       )`
     )
-    .bind(commandCutoff)
+    .bind(commandCutoff, batchLimit)
     .run();
 
-  const jobsCount = Number(jobsDeleted?.meta?.changes || 0);
+  const publishedCount = Number(publishedJobsDeleted?.meta?.changes || 0);
+  const deadLetterCount = Number(deadLetterJobsDeleted?.meta?.changes || 0);
+  const jobsCount = publishedCount + deadLetterCount;
   const eventsCount = Number(eventsDeleted?.meta?.changes || 0);
+  const spansCount = Number(spansDeleted?.meta?.changes || 0);
+  const tracesCount = Number(tracesDeleted?.meta?.changes || 0);
   const commandsCount = Number(commandsDeleted?.meta?.changes || 0);
-  if (jobsCount + eventsCount + commandsCount > 0) {
+  if (jobsCount + eventsCount + spansCount + tracesCount + commandsCount > 0) {
     console.log(
-      `[OutboxRetention] removed ${jobsCount} consumer jobs, ${eventsCount} events, ${commandsCount} command idempotency records (cutoff=${outboxCutoff})`
+      `[OutboxRetention] removed ${jobsCount} consumer jobs (published=${publishedCount}, deadLetter=${deadLetterCount}), ${eventsCount} events, ${spansCount} spans, ${tracesCount} traces, ${commandsCount} command idempotency records (cutoff=${outboxCutoff})`
     );
   }
   return {
     jobsDeleted: jobsCount,
+    publishedJobsDeleted: publishedCount,
+    deadLetterJobsDeleted: deadLetterCount,
     eventsDeleted: eventsCount,
-    aiTracesDeleted: Number(tracesDeleted?.meta?.changes || 0),
+    aiSpansDeleted: spansCount,
+    aiTracesDeleted: tracesCount,
     commandIdempotencyDeleted: commandsCount,
+  };
+}
+
+/**
+ * CAS 延迟 GC 清理步骤（与 Wave 3 blob-utils.js 共享 blobs.gc_eligible_at 契约）
+ * - blob-utils.js 在 ref_count 归零时写入 gc_eligible_at = Date.now()，复命中递增时清空为 NULL
+ * - 本步骤在宽限期（默认 10 分钟）后分批扫描，先原子认领 DELETE FROM blobs，仅当 changes === 1 时删除 R2 对象
+ * - 单条容错（try/catch），单条失败不中断整批
+ */
+export async function runDelayedBlobGc(db, env, nowTs, options = {}) {
+  const envGraceMs = Number(env?.BLOB_GC_GRACE_MS);
+  const gracePeriodMs =
+    options.gracePeriodMs !== undefined && Number.isFinite(Number(options.gracePeriodMs))
+      ? Math.max(0, Number(options.gracePeriodMs))
+      : Number.isFinite(envGraceMs) && envGraceMs >= 0
+        ? envGraceMs
+        : DEFAULT_BLOB_GC_GRACE_MS;
+  const batchLimit =
+    Number.isInteger(options.batchLimit) && options.batchLimit > 0
+      ? options.batchLimit
+      : DEFAULT_BLOB_GC_BATCH_LIMIT;
+  const gcCutoff = nowTs - gracePeriodMs;
+
+  const { results: candidates = [] } = await db
+    .prepare(
+      `SELECT content_hash, size, mime_type
+       FROM blobs
+       WHERE ref_count <= 0
+         AND gc_eligible_at IS NOT NULL
+         AND gc_eligible_at <= ?
+       LIMIT ?`
+    )
+    .bind(gcCutoff, batchLimit)
+    .all();
+
+  let claimed = 0;
+  let r2Deleted = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  for (const row of candidates || []) {
+    const contentHash = row?.content_hash;
+    if (!contentHash) continue;
+
+    try {
+      const claimResult = await db
+        .prepare(
+          `DELETE FROM blobs
+           WHERE content_hash = ?
+             AND ref_count <= 0
+             AND gc_eligible_at IS NOT NULL
+             AND gc_eligible_at <= ?`
+        )
+        .bind(contentHash, gcCutoff)
+        .run();
+
+      if (Number(claimResult?.meta?.changes || 0) !== 1) {
+        skipped += 1;
+        continue;
+      }
+
+      claimed += 1;
+
+      if (env?.R2_BUCKET) {
+        try {
+          await env.R2_BUCKET.delete(contentHash);
+          r2Deleted += 1;
+        } catch (r2Error) {
+          // R2 删除失败时幂等补回墓碑行，保留下次 Cron 重试入口（不干扰并发重新上传行）
+          try {
+            await db
+              .prepare(
+                `INSERT OR IGNORE INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
+                 VALUES (?, ?, ?, 0, ?, ?)`
+              )
+              .bind(contentHash, row.size ?? 0, row.mime_type ?? null, nowTs, gcCutoff)
+              .run();
+          } catch (tombstoneError) {
+            console.error(
+              '[BlobGC] Failed to restore tombstone row after R2 delete failure:',
+              contentHash,
+              tombstoneError?.message || tombstoneError
+            );
+          }
+          throw r2Error;
+        }
+      }
+    } catch (itemError) {
+      failed += 1;
+      console.error(
+        '[BlobGC] Failed to clean blob:',
+        contentHash,
+        itemError?.message || itemError
+      );
+    }
+  }
+
+  if (claimed > 0 || failed > 0) {
+    console.log(
+      `[BlobGC] scanned=${candidates.length}, claimed=${claimed}, r2Deleted=${r2Deleted}, skipped=${skipped}, failed=${failed} (cutoff=${gcCutoff})`
+    );
+  }
+
+  return {
+    scanned: (candidates || []).length,
+    claimed,
+    r2Deleted,
+    skipped,
+    failed,
   };
 }
 
@@ -290,14 +464,21 @@ export async function runOutboxPoller({
 
     const finishTs = getNow();
 
-    // 保留策略清理：cron 路径每次执行；请求路径按低概率执行（避免热路径 DELETE 开销）。
-    // 清理是尽力而为的维护任务，失败不中断轮询主流程
+    // 保留期清理与 CAS 延迟 GC 仅在 Cron 路径执行，彻底移出写请求热路径。
+    // 两者独立 try/catch，均为尽力而为的维护任务，失败不中断轮询主流程。
     let retention = null;
-    if (!isRequestPathRun || Math.random() < REQUEST_PATH_CLEANUP_PROBABILITY) {
+    let blobGc = null;
+    if (!isRequestPathRun) {
       try {
         retention = await runOutboxRetentionCleanup(env.DB, finishTs, env);
       } catch (cleanupError) {
         console.error('[OutboxRetention] Cleanup failed:', cleanupError?.message || cleanupError);
+      }
+
+      try {
+        blobGc = await runDelayedBlobGc(env.DB, env, finishTs);
+      } catch (gcError) {
+        console.error('[BlobGC] Cleanup failed:', gcError?.message || gcError);
       }
     }
 
@@ -322,8 +503,9 @@ export async function runOutboxPoller({
       backlog,
       consumers: consumerStats,
       ...(retention && { retention }),
+      ...(blobGc && { blobGc }),
     };
-  } catch (error) {
+  } catch (err) {
     await runtimeStateRepo.finishLease({
       scope: lease.scope,
       leaseToken: lease.leaseToken,
@@ -334,7 +516,7 @@ export async function runOutboxPoller({
       backlog: null,
       rounds,
     });
-    throw error;
+    throw err;
   }
 }
 

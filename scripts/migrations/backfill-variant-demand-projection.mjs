@@ -1,12 +1,18 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const DEFAULT_DB = 'DB';
+const DEFAULT_BATCH_SIZE = 50;
 
 export function parseArgs(argv = []) {
   const options = {
     database: DEFAULT_DB,
+    env: null,
     remote: false,
     dryRun: false,
     limit: null,
@@ -16,6 +22,11 @@ export function parseArgs(argv = []) {
     const arg = argv[index];
     if (arg === '--database' || arg === '-d') {
       options.database = argv[index + 1] || DEFAULT_DB;
+      index += 1;
+      continue;
+    }
+    if (arg === '--env' || arg === '-e') {
+      options.env = argv[index + 1] || null;
       index += 1;
       continue;
     }
@@ -54,23 +65,56 @@ function sqlNumber(value, fallback = 0) {
   return String(Math.trunc(numeric));
 }
 
-export function runD1Json(options, command) {
-  const args = [
-    'wrangler',
-    'd1',
-    'execute',
-    options.database,
-    options.remote ? '--remote' : '--local',
-    '--command',
-    command,
-    '--json',
-  ];
-  const output = execFileSync('npx', args, { encoding: 'utf8' });
+function getPnpmBin(deps = {}) {
+  return deps.pnpmBin || (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
+}
+
+export function buildWranglerArgs(options, modeArgs = []) {
+  const args = ['wrangler', 'd1', 'execute', options.database || DEFAULT_DB];
+  if (options.env) {
+    args.push('--env', options.env);
+  }
+  args.push(options.remote ? '--remote' : '--local');
+  args.push(...modeArgs);
+  return args;
+}
+
+export function runD1Json(options, command, deps = {}) {
+  const exec = deps.execFileSyncImpl || execFileSync;
+  const args = buildWranglerArgs(options, ['--command', command, '--json']);
+  const output = exec(getPnpmBin(deps), args, {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
   const parsed = JSON.parse(output);
 
   if (!Array.isArray(parsed)) return [];
   const firstWithResults = parsed.find((entry) => Array.isArray(entry?.results));
   return firstWithResults?.results || [];
+}
+
+export function runD1SqlFile(options, sql, deps = {}) {
+  const exec = deps.execFileSyncImpl || execFileSync;
+  const mkdtempSync = deps.mkdtempSyncImpl || fs.mkdtempSync;
+  const writeFileSync = deps.writeFileSyncImpl || fs.writeFileSync;
+  const rmSync = deps.rmSyncImpl || fs.rmSync;
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), 'kk-backfill-variant-demand-'));
+  const sqlFile = path.join(tempDir, 'batch.sql');
+
+  try {
+    writeFileSync(sqlFile, `${sql}\n`, 'utf8');
+    const args = buildWranglerArgs(options, ['--file', sqlFile]);
+    return exec(getPnpmBin(deps), args, {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } finally {
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // 忽略临时文件清理异常
+    }
+  }
 }
 
 export function buildSelectVariantDemandProjectionSql({ limit = null } = {}) {
@@ -88,6 +132,7 @@ export function buildSelectVariantDemandProjectionSql({ limit = null } = {}) {
     FROM order_lines ol
     JOIN orders o ON o.id = ol.order_id
     WHERE o.status IN ('confirmed', 'production', 'shipping', 'arrived')
+      AND o.archived_at IS NULL
       AND ol.variant_id IS NOT NULL
     GROUP BY ol.variant_id
     ORDER BY ol.variant_id ASC`,
@@ -98,6 +143,22 @@ export function buildSelectVariantDemandProjectionSql({ limit = null } = {}) {
   }
 
   return clauses.join('\n');
+}
+
+/**
+ * 全量模式（无 --limit）清理不在活跃需求集内的残留投影行，消除历史归零变体脏数据
+ */
+export function buildDeleteStaleVariantDemandProjectionSql() {
+  return `
+DELETE FROM variant_demand_projection
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM order_lines ol
+  JOIN orders o ON o.id = ol.order_id
+  WHERE ol.variant_id = variant_demand_projection.variant_id
+    AND o.archived_at IS NULL
+    AND o.status IN ('confirmed', 'production', 'shipping', 'arrived')
+);`.trim();
 }
 
 export function mapVariantDemandProjectionRow(row = {}) {
@@ -152,36 +213,54 @@ export function buildUpsertVariantDemandProjectionBatchSql(rows = []) {
   return rows.map((row) => buildUpsertVariantDemandProjectionSql(row)).join('\n');
 }
 
-export function selectVariantDemandProjectionRows(options) {
-  return runD1Json(options, buildSelectVariantDemandProjectionSql({ limit: options.limit }));
+export function selectVariantDemandProjectionRows(options, deps = {}) {
+  return runD1Json(
+    options,
+    buildSelectVariantDemandProjectionSql({ limit: options.limit }),
+    deps
+  );
 }
 
-export function main() {
-  const options = parseArgs(process.argv.slice(2));
-  const rows = selectVariantDemandProjectionRows(options).map(mapVariantDemandProjectionRow);
-
-  if (!rows.length) {
-    console.log('[backfill-variant-demand-projection] no variant demand rows to backfill');
-    return;
-  }
+export function main(deps = {}) {
+  const options = deps.options || parseArgs(deps.argv || process.argv.slice(2));
+  const rows = selectVariantDemandProjectionRows(options, deps).map(mapVariantDemandProjectionRow);
+  const isFullRun = !options.limit;
 
   if (options.dryRun) {
-    console.log(`[backfill-variant-demand-projection] dry-run rows=${rows.length}`);
-    return;
+    console.log(
+      `[backfill-variant-demand-projection] dry-run rows=${rows.length} fullCleanup=${isFullRun}`
+    );
+    return { upserted: rows.length, cleanedStale: false };
   }
 
-  const chunkSize = 50;
+  const chunkSize =
+    Number.isInteger(deps.batchSize) && deps.batchSize > 0 ? deps.batchSize : DEFAULT_BATCH_SIZE;
   for (let index = 0; index < rows.length; index += chunkSize) {
-    runD1Json(
+    runD1SqlFile(
       options,
-      buildUpsertVariantDemandProjectionBatchSql(rows.slice(index, index + chunkSize))
+      buildUpsertVariantDemandProjectionBatchSql(rows.slice(index, index + chunkSize)),
+      deps
     );
   }
 
-  console.log(`[backfill-variant-demand-projection] upserted ${rows.length} rows`);
+  let cleanedStale = false;
+  if (isFullRun) {
+    runD1SqlFile(options, buildDeleteStaleVariantDemandProjectionSql(), deps);
+    cleanedStale = true;
+  }
+
+  console.log(
+    `[backfill-variant-demand-projection] upserted ${rows.length} rows (cleanedStale=${cleanedStale})`
+  );
+  return { upserted: rows.length, cleanedStale };
 }
 
-const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
 if (isMain) {
-  main();
+  try {
+    main();
+  } catch (error) {
+    console.error(`[backfill-variant-demand-projection] failed: ${error.message}`);
+    process.exit(1);
+  }
 }

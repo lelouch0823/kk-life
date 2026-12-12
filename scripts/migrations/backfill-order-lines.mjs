@@ -2,14 +2,18 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_DB = 'DB';
+const DEFAULT_BATCH_SIZE = 50;
 
 export function parseArgs(argv = []) {
   const options = {
     database: DEFAULT_DB,
+    env: null,
     remote: false,
     dryRun: false,
     limit: null,
@@ -19,6 +23,11 @@ export function parseArgs(argv = []) {
     const arg = argv[i];
     if (arg === '--database' || arg === '-d') {
       options.database = argv[i + 1] || DEFAULT_DB;
+      i += 1;
+      continue;
+    }
+    if (arg === '--env' || arg === '-e') {
+      options.env = argv[i + 1] || null;
       i += 1;
       continue;
     }
@@ -57,23 +66,56 @@ function sqlNumber(value, fallback = 0) {
   return String(Math.trunc(numeric));
 }
 
-export function runD1Json(options, command) {
-  const args = [
-    'wrangler',
-    'd1',
-    'execute',
-    options.database,
-    options.remote ? '--remote' : '--local',
-    '--command',
-    command,
-    '--json',
-  ];
-  const output = execFileSync('npx', args, { encoding: 'utf8' });
+function getPnpmBin(deps = {}) {
+  return deps.pnpmBin || (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
+}
+
+export function buildWranglerArgs(options, modeArgs = []) {
+  const args = ['wrangler', 'd1', 'execute', options.database || DEFAULT_DB];
+  if (options.env) {
+    args.push('--env', options.env);
+  }
+  args.push(options.remote ? '--remote' : '--local');
+  args.push(...modeArgs);
+  return args;
+}
+
+export function runD1Json(options, command, deps = {}) {
+  const exec = deps.execFileSyncImpl || execFileSync;
+  const args = buildWranglerArgs(options, ['--command', command, '--json']);
+  const output = exec(getPnpmBin(deps), args, {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
   const parsed = JSON.parse(output);
 
   if (!Array.isArray(parsed)) return [];
   const firstWithResults = parsed.find((entry) => Array.isArray(entry?.results));
   return firstWithResults?.results || [];
+}
+
+export function runD1SqlFile(options, sql, deps = {}) {
+  const exec = deps.execFileSyncImpl || execFileSync;
+  const mkdtempSync = deps.mkdtempSyncImpl || fs.mkdtempSync;
+  const writeFileSync = deps.writeFileSyncImpl || fs.writeFileSync;
+  const rmSync = deps.rmSyncImpl || fs.rmSync;
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), 'kk-backfill-order-lines-'));
+  const sqlFile = path.join(tempDir, 'batch.sql');
+
+  try {
+    writeFileSync(sqlFile, `${sql}\n`, 'utf8');
+    const args = buildWranglerArgs(options, ['--file', sqlFile]);
+    return exec(getPnpmBin(deps), args, {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } finally {
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // 忽略临时文件清理异常
+    }
+  }
 }
 
 export function parseJsonLoose(raw, fallback = {}) {
@@ -152,17 +194,17 @@ function inferLegacyLineProgress(legacyOrder, orderedQty) {
   return progress;
 }
 
-function hasOrdersColumn(options, columnName) {
-  const tableInfoRows = runD1Json(options, "PRAGMA table_info('orders');");
+function hasOrdersColumn(options, columnName, deps = {}) {
+  const tableInfoRows = runD1Json(options, "PRAGMA table_info('orders');", deps);
   return tableInfoRows.some((row) => String(row?.name || '').trim() === columnName);
 }
 
-function hasOrdersVariantIdColumn(options) {
-  return hasOrdersColumn(options, 'variant_id');
+function hasOrdersVariantIdColumn(options, deps = {}) {
+  return hasOrdersColumn(options, 'variant_id', deps);
 }
 
-function hasOrdersProcurementStatusColumn(options) {
-  return hasOrdersColumn(options, 'procurement_status');
+function hasOrdersProcurementStatusColumn(options, deps = {}) {
+  return hasOrdersColumn(options, 'procurement_status', deps);
 }
 
 export function buildSelectLegacyOrdersSql({ hasVariantId, hasProcurementStatus, limit = null }) {
@@ -176,15 +218,15 @@ export function buildSelectLegacyOrdersSql({ hasVariantId, hasProcurementStatus,
   return clauses.join(' ');
 }
 
-export function selectLegacyOrders(options) {
-  const hasVariantId = hasOrdersVariantIdColumn(options);
-  const hasProcurementStatus = hasOrdersProcurementStatusColumn(options);
+export function selectLegacyOrders(options, deps = {}) {
+  const hasVariantId = hasOrdersVariantIdColumn(options, deps);
+  const hasProcurementStatus = hasOrdersProcurementStatusColumn(options, deps);
   const sql = buildSelectLegacyOrdersSql({
     hasVariantId,
     hasProcurementStatus,
     limit: options.limit,
   });
-  return runD1Json(options, sql);
+  return runD1Json(options, sql, deps);
 }
 
 export function mapLegacyOrderToOrderLine(legacyOrder, timestamp = Date.now()) {
@@ -267,31 +309,39 @@ INSERT INTO order_lines (
 );`.trim();
 }
 
-export function main() {
-  const options = parseArgs(process.argv.slice(2));
-  const legacyOrders = selectLegacyOrders(options);
+export function buildInsertOrderLinesBatchSql(legacyOrders = [], timestamp = Date.now()) {
+  return legacyOrders.map((order) => buildInsertOrderLineSql(order, timestamp)).join('\n');
+}
+
+export function main(deps = {}) {
+  const options = deps.options || parseArgs(deps.argv || process.argv.slice(2));
+  const legacyOrders = selectLegacyOrders(options, deps);
 
   if (!legacyOrders.length) {
     console.log('[backfill-order-lines] no legacy orders to backfill');
-    return;
+    return 0;
   }
 
   if (options.dryRun) {
     console.log(`[backfill-order-lines] dry-run matched ${legacyOrders.length} order(s)`);
-    return;
+    return legacyOrders.length;
   }
 
+  const chunkSize =
+    Number.isInteger(deps.batchSize) && deps.batchSize > 0 ? deps.batchSize : DEFAULT_BATCH_SIZE;
   let inserted = 0;
-  for (const legacyOrder of legacyOrders) {
-    const sql = buildInsertOrderLineSql(legacyOrder);
-    runD1Json(options, sql);
-    inserted += 1;
+
+  for (let index = 0; index < legacyOrders.length; index += chunkSize) {
+    const chunk = legacyOrders.slice(index, index + chunkSize);
+    runD1SqlFile(options, buildInsertOrderLinesBatchSql(chunk), deps);
+    inserted += chunk.length;
   }
 
   console.log(`[backfill-order-lines] inserted ${inserted} order_lines row(s)`);
+  return inserted;
 }
 
-const isMain = fileURLToPath(import.meta.url) === path.resolve(process.argv[1] || '');
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
 if (isMain) {
   try {
     main();
