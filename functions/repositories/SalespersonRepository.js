@@ -5,6 +5,26 @@ import { hasChanges } from '../api/utils/result.js';
 import { buildSetClause } from '../api/utils/sql.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { NotFoundError } from '../lib/hono/errors.js';
+
+/** 安全列投影（排除 password_hash、plain_password、access_token 等敏感列） */
+const SALESPERSON_SAFE_COLUMNS = `
+  id, name, store, phone, is_active, wechat_openid,
+  last_login_at, last_login_ip, last_login_device,
+  COALESCE(token_version, 1) AS token_version,
+  created_at, updated_at
+`;
+const SALESPERSON_LIST_COLUMNS = `
+  s.id, s.name, s.store, s.phone, s.is_active, s.wechat_openid,
+  s.last_login_at, s.last_login_ip, s.last_login_device,
+  COALESCE(s.token_version, 1) AS token_version,
+  s.created_at, s.updated_at
+`;
+/** 鉴权专用列投影（仅用于登录口令校验） */
+const SALESPERSON_AUTH_COLUMNS = `
+  id, name, store, phone, password_hash, is_active,
+  COALESCE(token_version, 1) AS token_version
+`;
+
 /**
  * 销售人员仓库
  * 处理销售人员的 CRUD、鉴权和密码管理
@@ -39,20 +59,21 @@ export class SalespersonRepository {
         }
     }
     /**
-     * 根据 ID 查找销售人员
+     * 根据 ID 查找销售人员（安全列投影，不返回口令哈希与内部 access_token）
      * @param id 销售人员 ID
      * @returns 销售人员对象，不存在时返回 null
      */
     async findById(id) {
         return await this.db
             .prepare(`
-            SELECT * FROM salespersons WHERE id = ?
+            SELECT ${SALESPERSON_SAFE_COLUMNS}
+            FROM salespersons WHERE id = ?
         `)
             .bind(id)
             .first();
     }
     /**
-     * 按登录标识查找启用中的销售人员：
+     * 按登录标识查找启用中的销售人员（鉴权专用，含 password_hash）：
      * 1. 优先精确匹配 phone（唯一性最强）
      * 2. 未命中时精确匹配 name；若存在多个重名激活账号则拒绝模糊命中，防止误登录他人账号
      * @param identifier 手机号或姓名
@@ -65,8 +86,7 @@ export class SalespersonRepository {
         }
         const byPhone = await this.db
             .prepare(`
-            SELECT id, name, store, phone, access_token, password_hash, is_active,
-                   COALESCE(token_version, 1) AS token_version
+            SELECT ${SALESPERSON_AUTH_COLUMNS}
             FROM salespersons
             WHERE phone = ? AND is_active = 1
             LIMIT 2
@@ -82,8 +102,7 @@ export class SalespersonRepository {
         }
         const byName = await this.db
             .prepare(`
-            SELECT id, name, store, phone, access_token, password_hash, is_active,
-                   COALESCE(token_version, 1) AS token_version
+            SELECT ${SALESPERSON_AUTH_COLUMNS}
             FROM salespersons
             WHERE name = ? AND is_active = 1
             LIMIT 2
@@ -125,26 +144,30 @@ export class SalespersonRepository {
         return row ? Number(row.token_version) : null;
     }
     /**
-     * 根据 AccessToken 查找销售人员
+     * 根据 AccessToken 查找销售人员（安全列投影）
      * @param token 访问令牌
      * @returns 销售人员对象，不存在时返回 null
      */
     async findByToken(token) {
         return await this.db
             .prepare(`
-            SELECT * FROM salespersons WHERE access_token = ?
+            SELECT ${SALESPERSON_SAFE_COLUMNS}
+            FROM salespersons WHERE access_token = ?
         `)
             .bind(token)
             .first();
     }
     /**
-     * 根据微信 OpenID 查找销售人员
+     * 根据微信 OpenID 查找销售人员（安全列投影，含 token_version 供签发会话）
      * @param openid 微信 OpenID
      * @returns 销售人员对象，不存在时返回 null
      */
     async findByWechatOpenid(openid) {
         return await this.db
-            .prepare('SELECT * FROM salespersons WHERE wechat_openid = ?')
+            .prepare(`
+            SELECT ${SALESPERSON_SAFE_COLUMNS}
+            FROM salespersons WHERE wechat_openid = ?
+        `)
             .bind(openid)
             .first();
     }
@@ -188,7 +211,7 @@ export class SalespersonRepository {
             this.db
                 .prepare(`
                 SELECT
-                    s.*,
+                    ${SALESPERSON_LIST_COLUMNS},
                     COALESCE(oc.order_count, 0) as order_count
                 FROM salespersons s
                 LEFT JOIN (

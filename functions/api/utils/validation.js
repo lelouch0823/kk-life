@@ -2,6 +2,19 @@ import { ProductRepository } from '../../repositories/ProductRepository.js';
 import { ProductVariantRepository } from '../../repositories/ProductVariantRepository.js';
 import { ProductDimensionRepository } from '../../repositories/ProductDimensionRepository.js';
 import { BadRequestError } from '../../lib/hono/errors.js';
+import { chunkArray } from '../../lib/db/batch.js';
+import { inClause } from './sql.js';
+import { parseJsonArray, parseJsonObject } from './json.js';
+
+function normalizeProductRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    images: parseJsonArray(row.images, []),
+    specifications: parseJsonObject(row.specifications, {}),
+    options: parseJsonArray(row.options, []),
+  };
+}
 
 export async function validateProductVariantBinding(db, productId, variantId, options = {}) {
   const {
@@ -131,35 +144,80 @@ export async function validateProductVariantBindingsBatch(db, bindings = [], opt
     const productIds = [...new Set(uniquePairs.map(({ productId }) => productId))];
     const variantIds = [...new Set(uniquePairs.map(({ variantId }) => variantId))];
 
-    const productPlaceholders = productIds.map(() => '?').join(', ');
-    const { results: productRows } = await db
-      .prepare(`SELECT * FROM products WHERE id IN (${productPlaceholders})`)
-      .bind(...productIds)
-      .all();
-    productMap = new Map((productRows || []).map((row) => [row.id, row]));
+    // 按 <= 90 参数分块查询商品并 JOIN product_projection 正确派生 status，解析 specifications/images/options JSON
+    for (const productChunk of chunkArray(productIds, 90)) {
+      const { results: productRows } = await db
+        .prepare(
+          `SELECT
+             p.*,
+             COALESCE(pp.min_price, 0) AS price,
+             COALESCE(pp.min_cost_price, 0) AS cost_price,
+             COALESCE(pp.total_stock, 0) AS stock_quantity,
+             COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) AS available_quantity,
+             COALESCE(pp.min_alert_threshold, 10) AS alert_threshold,
+             CASE
+               WHEN COALESCE(pp.active_variant_count, 0) > 0 THEN 'active'
+               ELSE 'archived'
+             END AS status
+           FROM products p
+           LEFT JOIN product_projection pp ON pp.product_id = p.id
+           WHERE p.id IN ${inClause(productChunk)}`
+        )
+        .bind(...productChunk)
+        .all();
+      for (const row of productRows || []) {
+        const parsed = normalizeProductRow(row);
+        if (parsed?.id) {
+          productMap.set(parsed.id, parsed);
+        }
+      }
+    }
 
-    const variantPlaceholders = variantIds.map(() => '?').join(', ');
-    const { results: variantRows } = await db
-      .prepare(
-        `SELECT pv.*, COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity
-         FROM product_variants pv
-         LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
-         WHERE pv.id IN (${variantPlaceholders})`
-      )
-      .bind(...variantIds)
-      .all();
-    variantMap = new Map((variantRows || []).map((row) => [row.id, row]));
+    // 按 <= 90 参数分块查询变体与可用库存
+    for (const variantChunk of chunkArray(variantIds, 90)) {
+      const { results: variantRows } = await db
+        .prepare(
+          `SELECT pv.*, COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity
+           FROM product_variants pv
+           LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+           WHERE pv.id IN ${inClause(variantChunk)}`
+        )
+        .bind(...variantChunk)
+        .all();
+      for (const row of variantRows || []) {
+        if (row?.id) {
+          variantMap.set(row.id, row);
+        }
+      }
+    }
 
-    // 维度映射按产品批量补齐（缺失 dimension_map 的产品）
+    // 维度映射按 90 分块批量查询 product_dimensions，消除逐产品 N+1 往返
     const missingDimensionIds = productIds.filter(
       (id) => productMap.has(id) && !productMap.get(id).dimension_map
     );
     if (missingDimensionIds.length > 0) {
-      const dimensionRepo = new ProductDimensionRepository(db);
-      const values = await Promise.all(
-        missingDimensionIds.map(async (id) => [id, await dimensionRepo.getDimensionMap(id)])
-      );
-      hydratedProducts = new Map(values);
+      for (const id of missingDimensionIds) {
+        hydratedProducts.set(id, {});
+      }
+      for (const dimProductChunk of chunkArray(missingDimensionIds, 90)) {
+        const { results: dimensionRows } = await db
+          .prepare(
+            `SELECT id, name, product_id
+             FROM product_dimensions
+             WHERE product_id IN ${inClause(dimProductChunk)}
+             ORDER BY sort_order ASC, created_at ASC`
+          )
+          .bind(...dimProductChunk)
+          .all();
+        for (const row of dimensionRows || []) {
+          const pid = String(row?.product_id || '');
+          if (!pid) continue;
+          if (!hydratedProducts.has(pid)) {
+            hydratedProducts.set(pid, {});
+          }
+          hydratedProducts.get(pid)[row.id] = row.name;
+        }
+      }
     }
   }
 

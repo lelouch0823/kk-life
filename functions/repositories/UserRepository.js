@@ -71,14 +71,16 @@ export class UserRepository {
   }
 
   /**
-   * 更新用户密码哈希
+   * 更新用户密码哈希并同步递增 token_version 失效旧会话
    * @param {string} id
    * @param {string} passwordHash
    */
   async updatePasswordHash(id, passwordHash) {
     await this.db
-      .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
-      .bind(passwordHash, Date.now(), id)
+      .prepare(
+        'UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
+      )
+      .bind(passwordHash, this.now(), id)
       .run();
   }
 
@@ -181,9 +183,15 @@ export class UserRepository {
     const updateData = Object.fromEntries(safeKeys.map((key) => [key, updates[key]]));
     updateData.updated_at = this.now();
     const { clause, values } = buildSetClause(updateData);
+    const shouldBumpTokenVersion = safeKeys.some(
+      (key) => key === 'password_hash' || key === 'role' || key === 'permissions'
+    );
+    const versionClause = shouldBumpTokenVersion
+      ? ', token_version = COALESCE(token_version, 1) + 1'
+      : '';
 
     const result = await this.db
-      .prepare(`UPDATE users SET ${clause} WHERE id = ?`)
+      .prepare(`UPDATE users SET ${clause}${versionClause} WHERE id = ?`)
       .bind(...values, id)
       .run();
 

@@ -52,6 +52,7 @@ vi.mock('../../../../../repositories/SalespersonRepository.js', () => ({
 vi.mock('../../../../../repositories/FileRepository.js', () => ({
   FileRepository: vi.fn(() => ({
     findById: mocks.fileFindById,
+    findActiveById: mocks.fileFindById,
     update: mocks.fileUpdate,
     checkNameConflict: mocks.fileCheckNameConflict,
   })),

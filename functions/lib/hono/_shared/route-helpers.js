@@ -3,8 +3,12 @@
  * @module lib/hono/_shared/route-helpers
  */
 import { inClause } from '../../../api/utils/sql.js';
+import { chunkArray } from '../../db/batch.js';
 import { normalizeListQuery, parseRepoPagination } from '../../../api/utils/pagination.js';
 import { invalidateCache } from '../middleware/cache.js';
+
+const DEFAULT_SALESPERSON_TOKEN_LIMIT = 500;
+const MAX_SALESPERSON_TOKEN_LIMIT = 2000;
 
 /**
  * 从请求中解析分页参数
@@ -88,7 +92,7 @@ export function createListCacheInvalidator(basePath, config = {}) {
 }
 
 /**
- * 根据销售员 ID 列表查询 access_token（用于 token 级缓存失效）
+ * 根据销售员 ID 列表查询 access_token（按 <= 90 参数分块遵守 D1 参数上限，并记录异常日志）
  * @param {D1Database} db
  * @param {string[]} salespersonIds
  * @returns {Promise<string[]>}
@@ -99,37 +103,66 @@ export async function getSalespersonAccessTokens(db, salespersonIds = []) {
   const ids = [...new Set((salespersonIds || []).filter(Boolean))];
   if (ids.length === 0) return [];
 
-  try {
-    const query = `SELECT access_token FROM salespersons WHERE id IN ${inClause(ids)} AND access_token IS NOT NULL`;
-    const prepared = db.prepare(query);
-    if (!prepared || typeof prepared.bind !== 'function') return [];
+  const tokens = new Set();
+  for (const idChunk of chunkArray(ids, 90)) {
+    try {
+      const query = `SELECT access_token FROM salespersons WHERE id IN ${inClause(idChunk)} AND access_token IS NOT NULL`;
+      const prepared = db.prepare(query);
+      if (!prepared || typeof prepared.bind !== 'function') return [...tokens];
 
-    const bound = prepared.bind(...ids);
-    if (!bound || typeof bound.all !== 'function') return [];
+      const bound = prepared.bind(...idChunk);
+      if (!bound || typeof bound.all !== 'function') return [...tokens];
 
-    const { results = [] } = await bound.all();
-    return [...new Set(results.map((row) => row.access_token).filter(Boolean))];
-  } catch {
-    return [];
+      const { results = [] } = await bound.all();
+      for (const row of results) {
+        if (row?.access_token) {
+          tokens.add(row.access_token);
+        }
+      }
+    } catch (err) {
+      console.error(
+        '[Cache] Failed to load salesperson access tokens:',
+        err?.message || err
+      );
+    }
   }
+  return [...tokens];
 }
 
 /**
- * 查询全部销售 access_token（用于无法确定单一 token 的跨端缓存失效）
+ * 查询活跃销售 access_token（用于无法确定单一 token 的跨端缓存失效，带 is_active = 1 与硬上限）
  * @param {D1Database} db
+ * @param {{ limit?: number }} [options]
  * @returns {Promise<string[]>}
  */
-export async function getAllSalespersonAccessTokens(db) {
+export async function getAllSalespersonAccessTokens(
+  db,
+  { limit = DEFAULT_SALESPERSON_TOKEN_LIMIT } = {}
+) {
   if (!db || typeof db.prepare !== 'function') return [];
 
-  try {
-    const query = 'SELECT access_token FROM salespersons WHERE access_token IS NOT NULL';
-    const prepared = db.prepare(query);
-    if (!prepared || typeof prepared.all !== 'function') return [];
+  const parsedLimit = Number(limit);
+  const safeLimit =
+    Number.isFinite(parsedLimit) && parsedLimit > 0
+      ? Math.min(Math.floor(parsedLimit), MAX_SALESPERSON_TOKEN_LIMIT)
+      : DEFAULT_SALESPERSON_TOKEN_LIMIT;
 
-    const { results = [] } = await prepared.all();
+  try {
+    const query =
+      'SELECT access_token FROM salespersons WHERE is_active = 1 AND access_token IS NOT NULL LIMIT ?';
+    const prepared = db.prepare(query);
+    if (!prepared) return [];
+
+    const executable = typeof prepared.bind === 'function' ? prepared.bind(safeLimit) : prepared;
+    if (!executable || typeof executable.all !== 'function') return [];
+
+    const { results = [] } = await executable.all();
     return [...new Set(results.map((row) => row.access_token).filter(Boolean))];
-  } catch {
+  } catch (err) {
+    console.error(
+      '[Cache] Failed to load all salesperson access tokens:',
+      err?.message || err
+    );
     return [];
   }
 }

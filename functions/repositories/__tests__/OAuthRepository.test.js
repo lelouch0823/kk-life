@@ -301,6 +301,8 @@ describe('OAuthRepository security hardening (hashed codes, PKCE, scoped revoke 
     const ownerDetected = await repo.detectAndContainRefreshTokenReuse('ort_revoked_victim', 'oc_victim');
     expect(ownerDetected).toBe(true);
     expect(revokedAllCalls).toHaveLength(1);
-    expect(revokedAllCalls[0].params).toEqual(['oc_victim']);
+    expect(revokedAllCalls[0].sql).toContain('revoked_at = ?');
+    expect(revokedAllCalls[0].sql).toContain('AND revoked = 0');
+    expect(revokedAllCalls[0].params).toEqual([1710000000000, 'oc_victim']);
   });
 });

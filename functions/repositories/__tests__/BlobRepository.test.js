@@ -46,7 +46,7 @@ describe('BlobRepository', () => {
       expect(result.mime_type).toBe('image/jpeg');
       expect(result.ref_count).toBe(3);
       expect(db.prepare.mock.calls[0][0]).toContain(
-        'SELECT content_hash, size, mime_type, ref_count FROM blobs'
+        'SELECT content_hash, size, mime_type, ref_count, gc_eligible_at FROM blobs'
       );
       expect(stmt.bind).toHaveBeenCalledWith('abc123');
     });
@@ -133,7 +133,7 @@ describe('BlobRepository', () => {
 
       const db = {
         prepare: vi.fn().mockReturnValueOnce(updateStmt).mockReturnValueOnce(selectStmt),
-        batch: vi.fn(async (stmts) => [
+        batch: vi.fn(async () => [
           { success: true, meta: { changes: 1 } },
           { results: [{ ref_count: 2 }] },
         ]),

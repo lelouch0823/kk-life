@@ -66,8 +66,9 @@ export class RedundancyManager {
       }
 
       // 镜像上传始终异步执行，不阻塞主上传响应
-      // 使用 context.waitUntil 确保后台任务完成
-      this._mirrorAsync(file, options, secondaryMirrors, result.fileId, storageMetadata);
+      // storage_mirrors.file_id 引用 files(id) 外键：优先使用调用方传入的数据库 dbFileId/fileId
+      const mirrorFileId = options?.dbFileId || options?.fileId || result.fileId;
+      this._mirrorAsync(file, options, secondaryMirrors, mirrorFileId, storageMetadata);
     } else {
       // 即使没有镜像，也记录主存储信息
       if (!result.metadata) result.metadata = {};
@@ -135,22 +136,26 @@ export class RedundancyManager {
   }
 
   /**
-   * 更新 D1 中的镜像状态
+   * 更新 D1 中的镜像状态（使用 ON CONFLICT DO UPDATE 避免 INSERT OR REPLACE 的删除再插副作用）
    * @private
    */
   async _updateMirrorStatus(fileId, mirrorProvider, mirrorId, status, error = null) {
-    if (!this.env.DB) {
+    if (!this.env.DB || !fileId || !mirrorProvider) {
       return;
     }
 
     try {
       const now = Date.now();
 
-      // 使用 UPSERT (INSERT OR REPLACE)
       await this.env.DB.prepare(
         `
-                INSERT OR REPLACE INTO storage_mirrors (file_id, provider, provider_file_id, status, error, synced_at)
+                INSERT INTO storage_mirrors (file_id, provider, provider_file_id, status, error, synced_at)
                 VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(file_id, provider) DO UPDATE SET
+                  provider_file_id = excluded.provider_file_id,
+                  status = excluded.status,
+                  error = excluded.error,
+                  synced_at = excluded.synced_at
             `
       )
         .bind(fileId, mirrorProvider, mirrorId, status, error, now)
@@ -241,7 +246,7 @@ export async function getFileWithFallback(env, fileId, request, metadata) {
     return new Response('File not found in any storage', { status: 404 });
   }
 
-  // 1. 尝试主存储（使用 AbortSignal.timeout 替代手动 setTimeout，避免 Promise 泄漏）
+  // 1. 尝试主存储
   const primary = providers[0];
   try {
     const provider = getStorageProvider(env, primary.name);
@@ -250,7 +255,8 @@ export async function getFileWithFallback(env, fileId, request, metadata) {
       const timeoutId = setTimeout(() => controller.abort(), timeout);
       try {
         const response = await provider.getFile(primary.fileId, request, controller.signal);
-        if (response.ok) return response;
+        if (response?.ok) return response;
+        await response?.body?.cancel?.().catch(() => {});
       } finally {
         clearTimeout(timeoutId);
       }
@@ -259,27 +265,48 @@ export async function getFileWithFallback(env, fileId, request, metadata) {
     console.warn(`Fallback: ${primary.name} failed for ${fileId}:`, error.message);
   }
 
-  // 2. 主存储失败/超时，同时请求所有镜像竞速
+  // 2. 主存储失败/超时，同时请求所有镜像竞速；首个胜出后立即中断并释放所有败者连接/响应体（§4.1.6）
   if (providers.length > 1) {
     const rest = providers.slice(1);
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
+    const controllers = rest.map(() => new AbortController());
+    const timeoutId = setTimeout(() => {
+      for (const ctrl of controllers) {
+        ctrl.abort();
+      }
+    }, timeout);
 
+    let winnerIndex = -1;
     try {
-      const restPromises = rest.map((r) => {
+      const restPromises = rest.map((r, index) => {
         const p = getStorageProvider(env, r.name);
-        return p
-          ? p
-              .getFile(r.fileId, request, controller.signal)
-              .then((res) => (res.ok ? res : Promise.reject(new Error('Not OK'))))
-          : Promise.reject(new Error('No provider'));
+        if (!p) return Promise.reject(new Error('No provider'));
+        return p.getFile(r.fileId, request, controllers[index].signal).then(async (res) => {
+          if (res?.ok) {
+            if (winnerIndex === -1) {
+              winnerIndex = index;
+              return { index, response: res };
+            }
+            // 已有胜出者，释放迟到成功响应体防止占用 Workers 出站连接
+            await res.body?.cancel?.().catch(() => {});
+            throw new Error('Lost race');
+          }
+          await res?.body?.cancel?.().catch(() => {});
+          throw new Error('Not OK');
+        });
       });
 
       // 使用 Promise.any：首个成功镜像胜出，避免某个快速失败的镜像提前打断其他健康镜像
       const winner = await Promise.any(restPromises);
-      if (winner?.ok) return winner;
+      // 立即中止所有败者请求，避免耗尽 Workers 并发出站连接槽位
+      controllers.forEach((ctrl, idx) => {
+        if (idx !== winner.index) {
+          ctrl.abort();
+        }
+      });
+      if (winner?.response?.ok) return winner.response;
     } catch {
-      // 所有镜像都失败
+      // 所有镜像都失败，中止可能残留的在途请求
+      controllers.forEach((ctrl) => ctrl.abort());
     } finally {
       clearTimeout(timeoutId);
     }

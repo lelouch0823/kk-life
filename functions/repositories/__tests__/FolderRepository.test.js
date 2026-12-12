@@ -42,8 +42,9 @@ describe('FolderRepository', () => {
     const value = await repo.findAllMinimal();
 
     expect(db.prepare).toHaveBeenCalledWith(
-      'SELECT id, parent_id, name FROM folders WHERE is_deleted = 0 ORDER BY name ASC'
+      'SELECT id, parent_id, name FROM folders WHERE is_deleted = 0 ORDER BY name ASC LIMIT ?'
     );
+    expect(statement.bind).toHaveBeenCalledWith(2000);
     expect(statement.all).toHaveBeenCalled();
     expect(value).toEqual(results);
   });
@@ -73,19 +74,23 @@ describe('FolderRepository', () => {
 
     const sql = db.prepare.mock.calls[0][0];
     expect(sql).toContain('WHERE f.parent_id = ?');
-    expect(statement.bind).toHaveBeenCalledWith('folder-1');
+    expect(sql).toContain('LIMIT ?');
+    expect(statement.bind).toHaveBeenCalledWith('folder-1', 500);
     expect(value).toEqual(results);
   });
 
-  it('loads a folder by id without extra filtering', async () => {
-    const folder = { id: 'folder-1', is_deleted: 1 };
+  it('loads a folder by id using safe column projection without exposing password', async () => {
+    const folder = { id: 'folder-1', is_deleted: 1, has_password: 1 };
     const statement = createStatement('find-by-id', { firstResult: folder });
     const db = { prepare: vi.fn(() => statement) };
 
     const repo = new FolderRepository(db);
     const value = await repo.findById('folder-1');
 
-    expect(db.prepare).toHaveBeenCalledWith('SELECT * FROM folders WHERE id = ?');
+    const sql = db.prepare.mock.calls[0][0];
+    expect(sql).not.toContain('SELECT *');
+    expect(sql).toContain('AS has_password');
+    expect(sql).toContain('FROM folders WHERE id = ?');
     expect(statement.bind).toHaveBeenCalledWith('folder-1');
     expect(value).toEqual(folder);
   });
@@ -165,27 +170,46 @@ describe('FolderRepository', () => {
     expect(statement.run).toHaveBeenCalled();
   });
 
-  it('soft deletes and restores folders with timestamp handling', async () => {
+  it('soft deletes and restores folders with cascading subtree timestamp handling', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-04-18T08:00:00.000Z'));
 
-    const softDeleteStatement = createStatement('soft-delete');
-    const restoreStatement = createStatement('restore');
+    const prepared = [];
     const db = {
       prepare: vi.fn((sql) => {
-        if (sql.includes('deleted_at = ?')) return softDeleteStatement;
-        return restoreStatement;
+        const stmt = createStatement(sql, {
+          allResult: sql.includes('SELECT id, parent_id, name, deleted_at')
+            ? { results: [{ id: 'folder-1', parent_id: null, name: 'Folder 1', deleted_at: Date.now() }] }
+            : sql.includes('RETURNING id, parent_id, name')
+              ? { results: [{ id: 'folder-1', parent_id: null, name: 'Folder 1' }] }
+              : { results: [] },
+        });
+        prepared.push(stmt);
+        return stmt;
       }),
+      batch: vi.fn(async (stmts) =>
+        stmts.map((stmt) =>
+          stmt.sql.includes('RETURNING id, parent_id, name')
+            ? { results: [{ id: 'folder-1', parent_id: null, name: 'Folder 1' }], meta: { changes: 1 } }
+            : { success: true, meta: { changes: 1 } }
+        )
+      ),
     };
     const repo = new FolderRepository(db);
 
-    await repo.softDelete('folder-1');
-    await repo.restore('folder-1');
+    const deleted = await repo.softDelete('folder-1');
+    const restored = await repo.restore('folder-1');
 
-    expect(softDeleteStatement.bind).toHaveBeenCalledWith(Date.now(), 'folder-1');
-    expect(restoreStatement.bind).toHaveBeenCalledWith('folder-1');
-    expect(softDeleteStatement.run).toHaveBeenCalled();
-    expect(restoreStatement.run).toHaveBeenCalled();
+    expect(deleted).toBe(true);
+    expect(restored).toBe(true);
+    // softDelete: batch 级联标记子树文件与子树文件夹
+    expect(prepared[0].sql).toContain('UPDATE files');
+    expect(prepared[0].bind).toHaveBeenCalledWith('folder-1', Date.now(), Date.now());
+    expect(prepared[1].sql).toContain('UPDATE folders');
+    expect(prepared[1].bind).toHaveBeenCalledWith('folder-1', Date.now(), Date.now());
+    // restore: 查询回收站记录后原子还原根与同 deleted_at 子树
+    expect(db.batch).toHaveBeenCalledTimes(2);
+    expect(prepared.some((s) => s.sql.includes('RETURNING id, parent_id, name'))).toBe(true);
   });
 
   it('delegates trash lookup to the path-aware query', async () => {
@@ -377,10 +401,10 @@ describe('FolderRepository', () => {
     expect(value.items).toEqual([{ id: 'folder-2', parent_id: 'parent-1', name: 'Photo' }]);
   });
 
-  it('returns null detail for missing folders', async () => {
+  it('returns null detail for missing or deleted folders', async () => {
     const db = { prepare: vi.fn() };
     const repo = new FolderRepository(db);
-    vi.spyOn(repo, 'findById').mockResolvedValue(null);
+    vi.spyOn(repo, 'findActiveById').mockResolvedValue(null);
 
     await expect(repo.findDetail('folder-1')).resolves.toBeNull();
     expect(db.prepare).not.toHaveBeenCalled();
@@ -395,17 +419,17 @@ describe('FolderRepository', () => {
     });
     const db = {
       prepare: vi.fn((sql) => {
-        if (sql.includes('SELECT * FROM files')) return fileStatement;
+        if (sql.includes('FROM files')) return fileStatement;
         return subfolderStatement;
       }),
     };
     const repo = new FolderRepository(db);
-    vi.spyOn(repo, 'findById').mockResolvedValue({ id: 'folder-1', name: 'Folder' });
+    vi.spyOn(repo, 'findActiveById').mockResolvedValue({ id: 'folder-1', name: 'Folder' });
 
     const value = await repo.findDetail('folder-1');
 
-    expect(fileStatement.bind).toHaveBeenCalledWith('folder-1');
-    expect(subfolderStatement.bind).toHaveBeenCalledWith('folder-1');
+    expect(fileStatement.bind).toHaveBeenCalledWith('folder-1', 500);
+    expect(subfolderStatement.bind).toHaveBeenCalledWith('folder-1', 500);
     expect(value).toEqual({
       folder: { id: 'folder-1', name: 'Folder' },
       files: [{ id: 'file-1', folder_id: 'folder-1' }],

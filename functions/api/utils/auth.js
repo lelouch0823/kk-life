@@ -529,6 +529,7 @@ async function queryUserSessionRow(db, userId) {
 export async function verifyAdminSessionState(user, env = {}) {
   if (!user) return { active: false, reason: 'missing_user', user: null };
 
+  const remoteProtected = isRemoteProtectedEnv(env);
   const kv = getRevocationKv(env);
   if (user.jti && kv && typeof kv.get === 'function') {
     try {
@@ -538,6 +539,10 @@ export async function verifyAdminSessionState(user, env = {}) {
       }
     } catch (err) {
       console.error('[Auth] Failed to check KV token revocation:', err?.message || err);
+      // 生产/预发远端环境 KV 吊销查询异常时 fail-closed，避免已登出 Root Admin 令牌在故障期放行
+      if (remoteProtected) {
+        return { active: false, reason: 'kv_error', user: null };
+      }
     }
   }
 
@@ -545,7 +550,6 @@ export async function verifyAdminSessionState(user, env = {}) {
     return { active: true, reason: null, user };
   }
 
-  const remoteProtected = isRemoteProtectedEnv(env);
   if (!env?.DB || typeof env.DB.prepare !== 'function') {
     if (remoteProtected) {
       return { active: false, reason: 'db_unavailable', user: null };

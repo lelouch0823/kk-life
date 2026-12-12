@@ -15,15 +15,37 @@ import { encodeSharePasswordForStorage } from '../api/utils/id.js';
 const ALLOWED_UPDATE_COLUMNS = new Set([
   'name',
   'description',
-  'sort_order',
-  'color',
-  'icon',
   'parent_id',
   'share_token',
   'is_public',
   'password',
   'share_expires_at',
 ]);
+
+/** 文件夹安全列投影（不含 password，仅派生 has_password 布尔标志） */
+const FOLDER_SAFE_COLUMNS = `
+  id, parent_id, name, description, share_token, is_public, share_expires_at,
+  created_by, is_system, is_deleted, deleted_at, created_at, updated_at,
+  CASE WHEN password IS NOT NULL AND password != '' THEN 1 ELSE 0 END AS has_password
+`;
+
+const FOLDER_SAFE_COLUMNS_F = `
+  f.id, f.parent_id, f.name, f.description, f.share_token, f.is_public, f.share_expires_at,
+  f.created_by, f.is_system, f.is_deleted, f.deleted_at, f.created_at, f.updated_at,
+  CASE WHEN f.password IS NOT NULL AND f.password != '' THEN 1 ELSE 0 END AS has_password
+`;
+
+const MAX_RECURSION_DEPTH = 32;
+const DEFAULT_FOLDER_LIST_LIMIT = 500;
+const MAX_FOLDER_LIST_LIMIT = 2000;
+const DEFAULT_MINIMAL_LIST_LIMIT = 2000;
+const MAX_MINIMAL_LIST_LIMIT = 5000;
+
+function normalizeBoundedLimit(limit, defaultLimit, maxLimit) {
+  const parsed = Number(limit);
+  if (!Number.isFinite(parsed) || parsed <= 0) return defaultLimit;
+  return Math.min(Math.floor(parsed), maxLimit);
+}
 
 /** 子文件夹计数 JOIN 子查询 */
 const SUBFOLDER_COUNT_JOIN = `LEFT JOIN (
@@ -56,9 +78,17 @@ export class FolderRepository {
   /**
    * 获取所有文件夹（极简列表，用于选择器）- 仅 active
    */
-  async findAllMinimal() {
+  async findAllMinimal({ limit = DEFAULT_MINIMAL_LIST_LIMIT } = {}) {
+    const safeLimit = normalizeBoundedLimit(
+      limit,
+      DEFAULT_MINIMAL_LIST_LIMIT,
+      MAX_MINIMAL_LIST_LIMIT
+    );
     const { results } = await this.db
-      .prepare('SELECT id, parent_id, name FROM folders WHERE is_deleted = 0 ORDER BY name ASC')
+      .prepare(
+        'SELECT id, parent_id, name FROM folders WHERE is_deleted = 0 ORDER BY name ASC LIMIT ?'
+      )
+      .bind(safeLimit)
       .all();
     return results;
   }
@@ -66,11 +96,12 @@ export class FolderRepository {
   /**
    * 获取顶层文件夹列表（含子文件夹和文件计数）- 仅 active
    */
-  async findTopLevel() {
+  async findTopLevel({ limit = DEFAULT_FOLDER_LIST_LIMIT } = {}) {
+    const safeLimit = normalizeBoundedLimit(limit, DEFAULT_FOLDER_LIST_LIMIT, MAX_FOLDER_LIST_LIMIT);
     const { results } = await this.db
       .prepare(
         `
-            SELECT f.*,
+            SELECT ${FOLDER_SAFE_COLUMNS_F},
                 COALESCE(sub.subfolder_count, 0) as subfolder_count,
                 COALESCE(fc.file_count, 0) as file_count
             FROM folders f
@@ -79,8 +110,10 @@ export class FolderRepository {
             WHERE (f.parent_id IS NULL OR f.parent_id = 'root')
               AND f.is_deleted = 0
             ORDER BY f.created_at DESC
+            LIMIT ?
         `
       )
+      .bind(safeLimit)
       .all();
     return results;
   }
@@ -88,11 +121,12 @@ export class FolderRepository {
   /**
    * 获取子文件夹列表 - 仅 active
    */
-  async findByParent(parentId) {
+  async findByParent(parentId, { limit = DEFAULT_FOLDER_LIST_LIMIT } = {}) {
+    const safeLimit = normalizeBoundedLimit(limit, DEFAULT_FOLDER_LIST_LIMIT, MAX_FOLDER_LIST_LIMIT);
     const { results } = await this.db
       .prepare(
         `
-            SELECT f.*,
+            SELECT ${FOLDER_SAFE_COLUMNS_F},
                 COALESCE(sub.subfolder_count, 0) as subfolder_count,
                 COALESCE(fc.file_count, 0) as file_count
             FROM folders f
@@ -101,26 +135,71 @@ export class FolderRepository {
             WHERE f.parent_id = ?
               AND f.is_deleted = 0
             ORDER BY f.created_at DESC
+            LIMIT ?
         `
       )
-      .bind(parentId)
+      .bind(parentId, safeLimit)
       .all();
     return results;
   }
 
   /**
-   * 根据 ID 获取文件夹
+   * 根据 ID 获取文件夹（安全列投影，不含 password）
    * @param {string} id
    * @returns {Promise<Object|null>}
    */
   async findById(id) {
+    const result = await this.db
+      .prepare(`SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE id = ?`)
+      .bind(id)
+      .first();
+    return result || null;
+  }
+
+  /**
+   * 根据 ID 获取活跃文件夹（安全列投影且过滤 is_deleted = 0）
+   * @param {string} id
+   * @returns {Promise<Object|null>}
+   */
+  async findActiveById(id) {
+    const result = await this.db
+      .prepare(`SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE id = ? AND is_deleted = 0`)
+      .bind(id)
+      .first();
+    return result || null;
+  }
+
+  /**
+   * 批量按 ID 获取文件夹（安全列投影，按 90 分块遵守 D1 参数上限）
+   * @param {string[]} ids
+   * @returns {Promise<Array<Object>>}
+   */
+  async findByIds(ids) {
+    const uniqueIds = [...new Set((ids || []).filter(Boolean))];
+    if (!uniqueIds.length) return [];
+    const rows = [];
+    for (const idChunk of chunkArray(uniqueIds, 90)) {
+      const { results } = await this.db
+        .prepare(`SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE id IN ${inClause(idChunk)}`)
+        .bind(...idChunk)
+        .all();
+      rows.push(...(results || []));
+    }
+    return rows;
+  }
+
+  /**
+   * 根据 ID 获取文件夹（含 password 哈希，仅供密码校验专用路径）
+   * @param {string} id
+   * @returns {Promise<Object|null>}
+   */
+  async findByIdWithPassword(id) {
     const result = await this.db.prepare('SELECT * FROM folders WHERE id = ?').bind(id).first();
     return result || null;
   }
 
   /**
-   * 递归获取面包屑导航 (SOTA: 使用 WITH RECURSIVE 一次查询)
-   * 此处应仅包含 active 的祖先？如果父文件夹 deleted，子文件夹不应该显示？
+   * 递归获取面包屑导航 (SOTA: 使用 WITH RECURSIVE 一次查询，带深度上限防成环)
    */
   async getBreadcrumbs(folderId) {
     if (!folderId || folderId === 'root') return [];
@@ -138,7 +217,7 @@ export class FolderRepository {
                 SELECT f.id, f.name, f.parent_id, a.depth + 1, f.is_deleted
                 FROM folders f
                 JOIN ancestors a ON f.id = a.parent_id
-                WHERE a.parent_id IS NOT NULL AND a.parent_id != 'root'
+                WHERE a.parent_id IS NOT NULL AND a.parent_id != 'root' AND a.depth < ${MAX_RECURSION_DEPTH}
             )
             SELECT id, name FROM ancestors WHERE is_deleted = 0 ORDER BY depth DESC
         `
@@ -194,7 +273,7 @@ export class FolderRepository {
     const { clause, values } = buildSetClause(updateData);
 
     const result = await this.db
-      .prepare(`UPDATE folders SET ${clause} WHERE id = ?`)
+      .prepare(`UPDATE folders SET ${clause} WHERE id = ? AND is_deleted = 0`)
       .bind(...values, id)
       .run();
 
@@ -204,41 +283,198 @@ export class FolderRepository {
   // --- 回收站相关 ---
 
   /**
-   * 软删除
+   * 软删除（原子级联标记目标目录及整棵未删除子树目录与文件，同时间戳便于精准级联还原）
+   * @param {string} id
+   * @returns {Promise<boolean>}
    */
   async softDelete(id) {
-    await this.db
-      .prepare('UPDATE folders SET is_deleted = 1, deleted_at = ? WHERE id = ?')
-      .bind(Date.now(), id)
-      .run();
+    if (!id) return false;
+    const timestamp = this.now();
+
+    const softDeleteFilesStmt = this.db
+      .prepare(
+        `WITH RECURSIVE descendant_folders(id, depth) AS (
+           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 0
+           UNION ALL
+           SELECT f.id, df.depth + 1
+           FROM folders f
+           JOIN descendant_folders df ON f.parent_id = df.id
+           WHERE f.is_deleted = 0 AND df.depth < ${MAX_RECURSION_DEPTH}
+         )
+         UPDATE files
+         SET is_deleted = 1, deleted_at = ?, updated_at = ?
+         WHERE folder_id IN (SELECT id FROM descendant_folders)
+           AND (is_deleted IS NULL OR is_deleted = 0)`
+      )
+      .bind(id, timestamp, timestamp);
+
+    const softDeleteFoldersStmt = this.db
+      .prepare(
+        `WITH RECURSIVE descendant_folders(id, depth) AS (
+           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 0
+           UNION ALL
+           SELECT f.id, df.depth + 1
+           FROM folders f
+           JOIN descendant_folders df ON f.parent_id = df.id
+           WHERE f.is_deleted = 0 AND df.depth < ${MAX_RECURSION_DEPTH}
+         )
+         UPDATE folders
+         SET is_deleted = 1, deleted_at = ?, updated_at = ?
+         WHERE id IN (SELECT id FROM descendant_folders)
+           AND is_deleted = 0`
+      )
+      .bind(id, timestamp, timestamp);
+
+    if (typeof this.db.batch === 'function') {
+      const [, folderResult] = await this.db.batch([softDeleteFilesStmt, softDeleteFoldersStmt]);
+      return Number(folderResult?.meta?.changes || 0) > 0;
+    }
+
+    await softDeleteFilesStmt.run();
+    const folderResult = await softDeleteFoldersStmt.run();
+    return Number(folderResult?.meta?.changes || 0) > 0;
   }
 
   /**
-   * 还原
+   * 还原单个回收站目录（仅当 is_deleted = 1 时生效；同步还原与父目录同时间戳级联软删的后代目录与文件，
+   * 不误还原更早单独删除的子项）
+   * @param {string} id
+   * @returns {Promise<boolean>}
    */
   async restore(id) {
-    await this.db
-      .prepare('UPDATE folders SET is_deleted = 0, deleted_at = NULL WHERE id = ?')
-      .bind(id)
-      .run();
+    if (!id) return false;
+    const restored = await this.restoreBatchReturning([id]);
+    return restored.length > 0;
+  }
+
+  /**
+   * 批量还原回收站文件夹（按 is_deleted = 1 判定并用 RETURNING 返回实际还原的根文件夹行），
+   * 同步级联还原同批次 deleted_at 的子树目录与文件。
+   * @param {string[]} ids
+   * @returns {Promise<Array<{ id: string, parent_id: string|null, name: string }>>}
+   */
+  async restoreBatchReturning(ids) {
+    const uniqueIds = [...new Set((ids || []).filter(Boolean))];
+    if (!uniqueIds.length) return [];
+
+    const trashedFolders = [];
+    for (const idChunk of chunkArray(uniqueIds, 90)) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT id, parent_id, name, deleted_at
+           FROM folders
+           WHERE id IN ${inClause(idChunk)} AND is_deleted = 1`
+        )
+        .bind(...idChunk)
+        .all();
+      if (Array.isArray(results) && results.length > 0) {
+        trashedFolders.push(...results);
+      }
+    }
+
+    if (!trashedFolders.length) return [];
+
+    const timestamp = this.now();
+    const restoredRoots = [];
+
+    for (const folder of trashedFolders) {
+      const hasDeletedAt = folder.deleted_at !== null && folder.deleted_at !== undefined;
+      const restoreRootStmt = this.db
+        .prepare(
+          `UPDATE folders
+           SET is_deleted = 0, deleted_at = NULL, updated_at = ?
+           WHERE id = ? AND is_deleted = 1
+           RETURNING id, parent_id, name`
+        )
+        .bind(timestamp, folder.id);
+
+      if (!hasDeletedAt) {
+        const result = await restoreRootStmt.all();
+        const rows = Array.isArray(result?.results) ? result.results : [];
+        if (rows.length > 0) {
+          restoredRoots.push(rows[0]);
+        }
+        continue;
+      }
+
+      const restoreDescendantFoldersStmt = this.db
+        .prepare(
+          `WITH RECURSIVE descendant_folders(id, depth) AS (
+             SELECT id, 1 FROM folders WHERE id = ?
+             UNION ALL
+             SELECT f.id, df.depth + 1
+             FROM folders f
+             JOIN descendant_folders df ON f.parent_id = df.id
+             WHERE df.depth < ${MAX_RECURSION_DEPTH}
+           )
+           UPDATE folders
+           SET is_deleted = 0, deleted_at = NULL, updated_at = ?
+           WHERE id IN (SELECT id FROM descendant_folders)
+             AND id != ?
+             AND is_deleted = 1
+             AND deleted_at = ?`
+        )
+        .bind(folder.id, timestamp, folder.id, folder.deleted_at);
+
+      const restoreDescendantFilesStmt = this.db
+        .prepare(
+          `WITH RECURSIVE descendant_folders(id, depth) AS (
+             SELECT id, 1 FROM folders WHERE id = ?
+             UNION ALL
+             SELECT f.id, df.depth + 1
+             FROM folders f
+             JOIN descendant_folders df ON f.parent_id = df.id
+             WHERE df.depth < ${MAX_RECURSION_DEPTH}
+           )
+           UPDATE files
+           SET is_deleted = 0, deleted_at = NULL, updated_at = ?
+           WHERE folder_id IN (SELECT id FROM descendant_folders)
+             AND is_deleted = 1
+             AND deleted_at = ?`
+        )
+        .bind(folder.id, timestamp, folder.deleted_at);
+
+      if (typeof this.db.batch === 'function') {
+        const [rootRes] = await this.db.batch([
+          restoreRootStmt,
+          restoreDescendantFoldersStmt,
+          restoreDescendantFilesStmt,
+        ]);
+        const rows = Array.isArray(rootRes?.results) ? rootRes.results : [];
+        if (rows.length > 0) {
+          restoredRoots.push(rows[0]);
+        }
+      } else {
+        const rootRes = await restoreRootStmt.all();
+        const rows = Array.isArray(rootRes?.results) ? rootRes.results : [];
+        if (rows.length > 0) {
+          await restoreDescendantFoldersStmt.run();
+          await restoreDescendantFilesStmt.run();
+          restoredRoots.push(rows[0]);
+        }
+      }
+    }
+
+    return restoredRoots;
   }
 
   /**
    * 获取回收站文件夹
    */
-  async findTrash() {
-    return this.findTrashWithPaths();
+  async findTrash(options = {}) {
+    return this.findTrashWithPaths(options);
   }
 
   /**
-   * 获取回收站文件夹 (带路径)
+   * 获取回收站文件夹 (带路径，安全列投影不含 password)
    */
-  async findTrashWithPaths() {
+  async findTrashWithPaths({ limit = DEFAULT_FOLDER_LIST_LIMIT } = {}) {
+    const safeLimit = normalizeBoundedLimit(limit, DEFAULT_FOLDER_LIST_LIMIT, MAX_FOLDER_LIST_LIMIT);
     const { results } = await this.db
       .prepare(
         `
             ${FOLDER_PATHS_CTE}
-            SELECT f.*,
+            SELECT ${FOLDER_SAFE_COLUMNS_F},
                 CASE
                     WHEN f.parent_id = 'root' OR f.parent_id IS NULL THEN '/'
                     ELSE COALESCE('/' || fp.path, '/')
@@ -247,8 +483,10 @@ export class FolderRepository {
             LEFT JOIN folder_paths fp ON f.parent_id = fp.id
             WHERE f.is_deleted = 1
             ORDER BY f.deleted_at DESC
+            LIMIT ?
         `
       )
+      .bind(safeLimit)
       .all();
     return results;
   }
@@ -266,14 +504,15 @@ export class FolderRepository {
     const { results } = await this.db
       .prepare(
         `
-            WITH RECURSIVE descendant_folders AS (
-                SELECT id FROM folders WHERE id = ?
+            WITH RECURSIVE descendant_folders(id, depth) AS (
+                SELECT id, 1 FROM folders WHERE id = ?
 
                 UNION ALL
 
-                SELECT f.id
+                SELECT f.id, df.depth + 1
                 FROM folders f
                 JOIN descendant_folders df ON f.parent_id = df.id
+                WHERE df.depth < ${MAX_RECURSION_DEPTH}
             )
             SELECT id, content_hash, storage_key
             FROM files
@@ -288,17 +527,21 @@ export class FolderRepository {
 
   /**
    * 递归删除文件夹及其内容 (SOTA: 使用 WITH RECURSIVE + batch 一次删除)
+   * @deprecated 请改用单 batch 原子认领的 `deleteTrashedRecursiveReturning`
    * 注意：此方法仅处理数据库，R2 清理需另行处理
    */
   async deleteRecursive(folderId) {
-    // 获取所有后代文件夹 ID
+    // 获取所有后代文件夹 ID（带深度上限防环）
     const { results: descendantIds } = await this.db
       .prepare(
         `
-            WITH RECURSIVE descendant_folders AS (
-                SELECT id FROM folders WHERE id = ?
+            WITH RECURSIVE descendant_folders(id, depth) AS (
+                SELECT id, 1 FROM folders WHERE id = ?
                 UNION ALL
-                SELECT f.id FROM folders f JOIN descendant_folders df ON f.parent_id = df.id
+                SELECT f.id, df.depth + 1
+                FROM folders f
+                JOIN descendant_folders df ON f.parent_id = df.id
+                WHERE df.depth < ${MAX_RECURSION_DEPTH}
             )
             SELECT id FROM descendant_folders
         `
@@ -306,21 +549,19 @@ export class FolderRepository {
       .bind(folderId)
       .all();
 
-    const ids = descendantIds.map((r) => r.id);
+    const ids = [...new Set(descendantIds.map((r) => r.id))];
     if (ids.length === 0) return;
 
-    // 先删文件再删文件夹（引用顺序），且使用默认批次大小：
-    // 之前按 (files, folders) 成对、每 2 条一个批次提交，中途失败会留下被撕裂的子树；
-    // 默认批次下 ≤49 个子目录的常见情形可在单个原子 batch 内完成
+    // 先删文件再删文件夹（引用顺序），按 <= 90 参数分块
     const statements = [];
-    for (const idChunk of chunkArray(ids, 98)) {
+    for (const idChunk of chunkArray(ids, 90)) {
       statements.push(
         this.db
           .prepare(`DELETE FROM files WHERE folder_id IN ${inClause(idChunk)}`)
           .bind(...idChunk)
       );
     }
-    for (const idChunk of chunkArray(ids, 98)) {
+    for (const idChunk of chunkArray(ids, 90)) {
       statements.push(
         this.db.prepare(`DELETE FROM folders WHERE id IN ${inClause(idChunk)}`).bind(...idChunk)
       );
@@ -348,11 +589,12 @@ export class FolderRepository {
 
     const deleteFilesStmt = this.db
       .prepare(
-        `WITH RECURSIVE descendant_folders AS (
-           SELECT id FROM folders WHERE id = ? AND is_deleted = 1
+        `WITH RECURSIVE descendant_folders(id, depth) AS (
+           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 1
            UNION
-           SELECT f.id FROM folders f
+           SELECT f.id, df.depth + 1 FROM folders f
            JOIN descendant_folders df ON f.parent_id = df.id
+           WHERE df.depth < ${MAX_RECURSION_DEPTH}
          )
          DELETE FROM files
          WHERE folder_id IN (SELECT id FROM descendant_folders)
@@ -362,11 +604,12 @@ export class FolderRepository {
 
     const deleteFoldersStmt = this.db
       .prepare(
-        `WITH RECURSIVE descendant_folders AS (
-           SELECT id FROM folders WHERE id = ? AND is_deleted = 1
+        `WITH RECURSIVE descendant_folders(id, depth) AS (
+           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 1
            UNION
-           SELECT f.id FROM folders f
+           SELECT f.id, df.depth + 1 FROM folders f
            JOIN descendant_folders df ON f.parent_id = df.id
+           WHERE df.depth < ${MAX_RECURSION_DEPTH}
          )
          DELETE FROM folders
          WHERE id IN (SELECT id FROM descendant_folders)
@@ -384,7 +627,7 @@ export class FolderRepository {
   }
 
   /**
-   * 获取所有已分享的文件夹 (含分页)
+   * 获取所有已分享的文件夹 (含分页，安全列投影不含 password)
    */
   async findShared({ page = 1, limit = 20 } = {}) {
     const {
@@ -394,13 +637,15 @@ export class FolderRepository {
     } = parseRepoPagination({ page, limit }, { defaultPage: 1, defaultLimit: 20, maxLimit: 100 });
 
     const totalResult = await this.db
-      .prepare('SELECT COUNT(*) as total FROM folders WHERE share_token IS NOT NULL AND (is_deleted = 0 OR is_deleted IS NULL)')
+      .prepare(
+        'SELECT COUNT(*) as total FROM folders WHERE share_token IS NOT NULL AND (is_deleted = 0 OR is_deleted IS NULL)'
+      )
       .first();
     const total = totalResult?.total || 0;
 
     const { results } = await this.db
       .prepare(
-        'SELECT * FROM folders WHERE share_token IS NOT NULL AND (is_deleted = 0 OR is_deleted IS NULL) ORDER BY updated_at DESC LIMIT ? OFFSET ?'
+        `SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE share_token IS NOT NULL AND (is_deleted = 0 OR is_deleted IS NULL) ORDER BY updated_at DESC LIMIT ? OFFSET ?`
       )
       .bind(safeLimit, offset)
       .all();
@@ -415,7 +660,7 @@ export class FolderRepository {
   }
 
   /**
-   * 分页查询文件夹列表（含统计，使用 JOIN 消除 N+1 问题）
+   * 分页查询文件夹列表（含统计，使用 JOIN 消除 N+1 问题，安全列投影不含 password）
    * @param {{ parentId?: string|null, search?: string, page?: number, limit?: number }} options
    * @returns {Promise<{ items: Object[], total: number, page: number, limit: number, totalPages: number }>}
    */
@@ -453,7 +698,7 @@ export class FolderRepository {
     const { results } = await this.db
       .prepare(
         `
-            SELECT f.*,
+            SELECT ${FOLDER_SAFE_COLUMNS_F},
                 COALESCE(sub.subfolder_count, 0) as subfolderCount,
                 COALESCE(fc.file_count, 0) as fileCount
             FROM folders f
@@ -477,24 +722,26 @@ export class FolderRepository {
   }
 
   /**
-   * 获取文件夹详情（含子文件夹和文件列表）
+   * 获取活跃文件夹详情（含子文件夹和文件列表，强制过滤 is_deleted = 0 且不含 password）
    * @param {string} id
    * @returns {Promise<{ folder: Object, files: Object[], subfolders: Object[] } | null>}
    */
   async findDetail(id) {
-    const folder = await this.findById(id);
+    const folder = await this.findActiveById(id);
     if (!folder) return null;
 
     const [filesResult, subfoldersResult] = await Promise.all([
       this.db
         .prepare(
-          'SELECT * FROM files WHERE folder_id = ? AND (is_deleted IS NULL OR is_deleted = 0) ORDER BY created_at DESC'
+          'SELECT * FROM files WHERE folder_id = ? AND (is_deleted IS NULL OR is_deleted = 0) ORDER BY created_at DESC LIMIT ?'
         )
-        .bind(id)
+        .bind(id, DEFAULT_FOLDER_LIST_LIMIT)
         .all(),
       this.db
-        .prepare('SELECT * FROM folders WHERE parent_id = ? AND is_deleted = 0 ORDER BY name ASC')
-        .bind(id)
+        .prepare(
+          `SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE parent_id = ? AND is_deleted = 0 ORDER BY name ASC LIMIT ?`
+        )
+        .bind(id, DEFAULT_FOLDER_LIST_LIMIT)
         .all(),
     ]);
 
@@ -506,14 +753,14 @@ export class FolderRepository {
   }
 
   /**
-   * 更新文件夹分享设置
+   * 更新文件夹分享设置（仅对未删除文件夹生效，且返回安全列 has_password 而不回显 password）
    * @param {string} id
    * @param {{ isPublic: boolean, password?: string, expiresAt?: string|null }} settings
-   * @returns {Promise<Object>} 更新后的分享信息
+   * @returns {Promise<Object|null>} 更新后的分享信息
    */
   async updateShareSettings(id, { isPublic, password, expiresAt }, pepper) {
     const expiresAtTs = expiresAt ? new Date(expiresAt).getTime() : null;
-    const timestamp = Date.now();
+    const timestamp = this.now();
 
     // C-R7（C-F8）：password === undefined 时不动密码列——API 调用方只想改
     // 过期时间却把加密分享静默清空的旧语义是越权面扩大；显式 null 才清空
@@ -525,14 +772,22 @@ export class FolderRepository {
     }
     values.push(id);
 
-    await this.db
-      .prepare(`UPDATE folders SET ${setClauses.join(', ')} WHERE id = ?`)
+    const updateResult = await this.db
+      .prepare(`UPDATE folders SET ${setClauses.join(', ')} WHERE id = ? AND is_deleted = 0`)
       .bind(...values)
       .run();
 
+    if (Number(updateResult?.meta?.changes || 0) === 0) {
+      return null;
+    }
+
     return this.db
       .prepare(
-        'SELECT share_token, is_public, password, share_expires_at FROM folders WHERE id = ?'
+        `SELECT share_token, is_public,
+                CASE WHEN password IS NOT NULL AND password != '' THEN 1 ELSE 0 END AS has_password,
+                share_expires_at
+         FROM folders
+         WHERE id = ? AND is_deleted = 0`
       )
       .bind(id)
       .first();
@@ -552,10 +807,13 @@ export class FolderRepository {
     const { results } = await this.db
       .prepare(
         `
-            WITH RECURSIVE descendant_folders AS (
-                SELECT id FROM folders WHERE id = ?
+            WITH RECURSIVE descendant_folders(id, depth) AS (
+                SELECT id, 1 FROM folders WHERE id = ?
                 UNION ALL
-                SELECT f.id FROM folders f JOIN descendant_folders df ON f.parent_id = df.id
+                SELECT f.id, df.depth + 1
+                FROM folders f
+                JOIN descendant_folders df ON f.parent_id = df.id
+                WHERE df.depth < ${MAX_RECURSION_DEPTH}
             )
             SELECT 1 as found FROM descendant_folders WHERE id = ? LIMIT 1
         `

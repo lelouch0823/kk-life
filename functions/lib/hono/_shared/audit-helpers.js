@@ -64,7 +64,12 @@ export function inferAuditTargetFromPath(path = '') {
   return candidate;
 }
 
+const BUILT_AUDIT_EVENT = Symbol('builtAuditEvent');
+
 export function buildAuditEvent(params = {}) {
+  if (params && typeof params === 'object' && params[BUILT_AUDIT_EVENT]) {
+    return params;
+  }
   const metadata = sanitizeAuditData(params.metadata_json ?? params.metadata ?? {});
   const legacyPayload = sanitizeAuditData(params.payload ?? null);
   const normalizedChanges = sanitizeAuditData(
@@ -73,7 +78,7 @@ export function buildAuditEvent(params = {}) {
   const actorId = params.actor_id || params.userId || params.actor?.id || 'anonymous';
   const actorType = params.actor_type || params.actor?.type || 'system';
 
-  return {
+  const event = {
     id: params.id || generateId(),
     user_id: params.userId || actorId,
     actor_type: actorType,
@@ -98,6 +103,15 @@ export function buildAuditEvent(params = {}) {
     user_agent: params.user_agent || null,
     created_at: params.created_at || now(),
   };
+
+  Object.defineProperty(event, BUILT_AUDIT_EVENT, {
+    value: true,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+
+  return event;
 }
 
 export function buildRequestAuditEvent(c, params = {}) {
@@ -145,9 +159,8 @@ export function getAuditScheduler(c) {
   };
 }
 
-export async function recordAuditEvent(db, params = {}) {
+async function _insertAuditEvent(db, event) {
   if (!db || typeof db.prepare !== 'function') return null;
-  const event = buildAuditEvent(params);
   const stmt = db.prepare(
     `INSERT INTO audit_logs (
         id,
@@ -206,6 +219,12 @@ export async function recordAuditEvent(db, params = {}) {
   return event;
 }
 
+export async function recordAuditEvent(db, params = {}) {
+  if (!db || typeof db.prepare !== 'function') return null;
+  const event = params?.[BUILT_AUDIT_EVENT] ? params : buildAuditEvent(params);
+  return _insertAuditEvent(db, event);
+}
+
 export function setAuditFailureRecorded(c) {
   c.set('auditFailureRecorded', true);
 }
@@ -214,7 +233,7 @@ export function scheduleAuditEvent(c, params = {}) {
   if (!c?.env?.DB) return Promise.resolve(null);
   const scheduler = getAuditScheduler(c);
   const event = buildRequestAuditEvent(c, params);
-  const job = Promise.resolve(recordAuditEvent(c.env.DB, event)).catch((error) => {
+  const job = Promise.resolve(_insertAuditEvent(c.env.DB, event)).catch((error) => {
     console.error('[Audit] Failed to record audit event:', error);
     return null;
   });

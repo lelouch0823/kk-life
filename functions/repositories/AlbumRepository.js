@@ -4,7 +4,18 @@ import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
  * 相册仓库 (Album Repository)
  * ===================================
  */
-import { buildSetClause } from '../api/utils/sql.js';
+import { buildSetClause, inClause } from '../api/utils/sql.js';
+
+const DEFAULT_ALBUM_LIST_LIMIT = 500;
+const MAX_ALBUM_LIST_LIMIT = 2000;
+const DEFAULT_ALBUM_FILES_LIMIT = 1000;
+const MAX_ALBUM_FILES_LIMIT = 2000;
+
+function normalizeBoundedLimit(limit, defaultLimit, maxLimit) {
+  const parsed = Number(limit);
+  if (!Number.isFinite(parsed) || parsed <= 0) return defaultLimit;
+  return Math.min(Math.floor(parsed), maxLimit);
+}
 
 export class AlbumRepository {
   /** 允许通过 update() 修改的列名白名单 */
@@ -29,9 +40,10 @@ export class AlbumRepository {
   }
 
   /**
-   * 获取相册列表
+   * 获取相册列表（带 LIMIT 防护）
    */
-  async findAll() {
+  async findAll({ limit = DEFAULT_ALBUM_LIST_LIMIT } = {}) {
+    const safeLimit = normalizeBoundedLimit(limit, DEFAULT_ALBUM_LIST_LIMIT, MAX_ALBUM_LIST_LIMIT);
     const { results } = await this.db
       .prepare(
         `
@@ -49,8 +61,10 @@ export class AlbumRepository {
                 GROUP BY af.album_id
             ) af_agg ON af_agg.album_id = a.id
             ORDER BY a.updated_at DESC
+            LIMIT ?
         `
       )
+      .bind(safeLimit)
       .all();
     return results;
   }
@@ -66,9 +80,14 @@ export class AlbumRepository {
   }
 
   /**
-   * 获取相册文件列表
+   * 获取相册文件列表（带 LIMIT 防护）
    */
-  async getFiles(id) {
+  async getFiles(id, { limit = DEFAULT_ALBUM_FILES_LIMIT } = {}) {
+    const safeLimit = normalizeBoundedLimit(
+      limit,
+      DEFAULT_ALBUM_FILES_LIMIT,
+      MAX_ALBUM_FILES_LIMIT
+    );
     const { results } = await this.db
       .prepare(
         `
@@ -77,9 +96,10 @@ export class AlbumRepository {
             WHERE af.album_id = ?
               AND (f.is_deleted IS NULL OR f.is_deleted = 0)
             ORDER BY af.sort_order ASC, f.created_at DESC
+            LIMIT ?
         `
       )
-      .bind(id)
+      .bind(id, safeLimit)
       .all();
     return results;
   }
@@ -142,44 +162,62 @@ export class AlbumRepository {
   }
 
   /**
-   * 删除相册 (事务)
+   * 删除相册 (事务，依据实际删除行数返回布尔值)
    * @param {string} id
    * @returns {Promise<boolean>} 是否实际删除
    */
   async delete(id) {
-    await this.db.batch([
+    const results = await this.db.batch([
       this.db.prepare('DELETE FROM album_files WHERE album_id = ?').bind(id),
       this.db.prepare('DELETE FROM albums WHERE id = ?').bind(id),
     ]);
-    return true;
+    const deleteAlbumResult = Array.isArray(results) ? results[1] : null;
+    return Number(deleteAlbumResult?.meta?.changes || 0) > 0;
   }
 
   /**
    * 添加文件到相册
    */
   async addFiles(albumId, fileIds) {
-    const statements = fileIds.map((fileId, index) =>
+    const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
+    if (uniqueIds.length === 0) return;
+
+    let baseSortOrder = 0;
+    const maxOrderStmt = this.db
+      .prepare('SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM album_files WHERE album_id = ?')
+      .bind(albumId);
+    if (typeof maxOrderStmt?.first === 'function') {
+      const maxRow = await maxOrderStmt.first();
+      if (maxRow && maxRow.max_order !== undefined && maxRow.max_order !== null) {
+        baseSortOrder = Number(maxRow.max_order) + 1;
+      }
+    }
+
+    const statements = uniqueIds.map((fileId, index) =>
       this.db
         .prepare(
-          'INSERT OR IGNORE INTO album_files (album_id, file_id, sort_order) VALUES (?, ?, ?)'
+          `INSERT OR IGNORE INTO album_files (album_id, file_id, sort_order)
+           SELECT ?, f.id, ?
+           FROM files f
+           WHERE f.id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)`
         )
-        .bind(albumId, fileId, index)
+        .bind(albumId, baseSortOrder + index, fileId)
     );
     await executeBatchChunks(this.db, statements);
     await this.db
       .prepare('UPDATE albums SET updated_at = ? WHERE id = ?')
-      .bind(Date.now(), albumId)
+      .bind(this.now(), albumId)
       .run();
   }
 
   /**
-   * 从相册移除文件
+   * 从相册移除文件（按 <= 90 参数分块）
    */
   async removeFiles(albumId, fileIds) {
-    for (const fileIdChunk of chunkArray(fileIds, 98)) {
-      const placeholders = fileIdChunk.map(() => '?').join(',');
+    const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
+    for (const fileIdChunk of chunkArray(uniqueIds, 90)) {
       await this.db
-        .prepare(`DELETE FROM album_files WHERE album_id = ? AND file_id IN (${placeholders})`)
+        .prepare(`DELETE FROM album_files WHERE album_id = ? AND file_id IN ${inClause(fileIdChunk)}`)
         .bind(albumId, ...fileIdChunk)
         .run();
     }

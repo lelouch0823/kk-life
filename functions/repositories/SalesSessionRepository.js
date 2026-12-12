@@ -289,15 +289,37 @@ export class SalesSessionRepository {
     }));
   }
 
-  async pruneExpired(currentTime = now()) {
+  async pruneExpired(currentTime = now(), { limit = 500 } = {}) {
     const retentionCutoff = currentTime - 30 * 24 * 3600 * 1000;
+    const parsedLimit = Number(limit);
+    const safeLimit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.min(Math.floor(parsedLimit), 2000)
+        : 500;
+
+    // 拆成两条带索引限量 DELETE，分别命中 idx_sales_sessions_expires 与 idx_sales_sessions_revoked_at
     await this.db
       .prepare(
         `DELETE FROM sales_sessions
-         WHERE expires_at < ?
-            OR (revoked_at IS NOT NULL AND revoked_at < ?)`
+         WHERE id IN (
+           SELECT id FROM sales_sessions
+           WHERE expires_at < ?
+           LIMIT ?
+         )`
       )
-      .bind(retentionCutoff, retentionCutoff)
+      .bind(retentionCutoff, safeLimit)
+      .run();
+
+    await this.db
+      .prepare(
+        `DELETE FROM sales_sessions
+         WHERE id IN (
+           SELECT id FROM sales_sessions
+           WHERE revoked_at IS NOT NULL AND revoked_at < ?
+           LIMIT ?
+         )`
+      )
+      .bind(retentionCutoff, safeLimit)
       .run();
   }
 }

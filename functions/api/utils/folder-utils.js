@@ -1,7 +1,10 @@
 import { generateId, now } from './id.js';
+import { chunkArray } from '../../lib/db/batch.js';
+import { inClause } from './sql.js';
 
 /**
- * 确保文件夹存在，不存在则原子性创建
+ * 确保活跃文件夹存在，不存在则原子性创建（配合 0115 部分唯一索引 WHERE is_deleted = 0，
+ * 绝不返回回收站内同名目录，防止新上传文件误入回收站被清空销毁）
  * @param {Object} env
  * @param {string} name 文件夹名称
  * @param {string|null} parentId 父文件夹 ID，'root' 或 null 表示根目录
@@ -9,31 +12,26 @@ import { generateId, now } from './id.js';
  * @returns {Promise<string>} 文件夹 ID
  */
 export async function ensureFolder(env, name, parentId = null, isSystem = false) {
-  // 将 'root' 转换为 null，但为了唯一索引工作，我们需要小心处理
-  // 如果 parentId 是 'root'，我们将其视为数据库 NULL，但在查询时需要适配。
-  // 数据库索引 idx_folders_parent_name 是 ON (ifnull(parent_id, 'root'), name)
-
+  // 将 'root' 转换为 null，与部分唯一索引 idx_folders_parent_name ON (ifnull(parent_id, 'root'), name) WHERE is_deleted = 0 对齐
   const normalizedParentId = parentId === 'root' || parentId === null ? null : parentId;
 
-  // 1. 尝试直接插入 (利用 UNIQUE OR IGNORE)
+  // 1. 尝试直接插入活跃目录 (利用部分唯一索引 + INSERT OR IGNORE)
   const id = generateId();
   const timestamp = now();
 
-  // INSERT OR IGNORE
   await env.DB.prepare(
-    `INSERT OR IGNORE INTO folders (id, parent_id, name, created_at, updated_at, is_system) 
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT OR IGNORE INTO folders (id, parent_id, name, created_at, updated_at, is_system, is_deleted)
+     VALUES (?, ?, ?, ?, ?, ?, 0)`
   )
     .bind(id, normalizedParentId, name, timestamp, timestamp, isSystem ? 1 : 0)
     .run();
 
-  // 2. 查询并返回 ID (无论刚才是否插入成功)
-  // 这里必须查询，因为如果 IGNORE 了，说明已存在，需要获取旧 ID
-  let query = 'SELECT id FROM folders WHERE name = ?';
-  let params = [name];
+  // 2. 查回活跃目录 ID（根目录同时兼容 parent_id IS NULL 与 parent_id = 'root'，且严格要求 is_deleted = 0）
+  let query = 'SELECT id FROM folders WHERE name = ? AND is_deleted = 0';
+  const params = [name];
 
   if (normalizedParentId === null) {
-    query += ' AND parent_id IS NULL';
+    query += " AND (parent_id IS NULL OR parent_id = 'root')";
   } else {
     query += ' AND parent_id = ?';
     params.push(normalizedParentId);
@@ -42,7 +40,7 @@ export async function ensureFolder(env, name, parentId = null, isSystem = false)
   const folder = await env.DB.prepare(query)
     .bind(...params)
     .first();
-  return folder?.id || id; // 理论上一定能查到
+  return folder?.id || id;
 }
 
 /**
@@ -74,18 +72,26 @@ export async function ensureVariantFolder(env, productId, variantId) {
 }
 
 /**
- * 移动文件到指定文件夹
+ * 移动活跃文件到指定文件夹（按 <= 90 参数分块遵守 D1 100 绑定上限，同步更新 updated_at 且过滤软删）
  * @param {Object} env
  * @param {string[]} fileIds 文件 ID 列表
  * @param {string} folderId 目标文件夹 ID
  */
 export async function moveFilesToFolder(env, fileIds, folderId) {
-  if (!fileIds || fileIds.length === 0) return;
+  const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
+  if (uniqueIds.length === 0) return;
 
-  const placeholders = fileIds.map(() => '?').join(',');
-  await env.DB.prepare(`UPDATE files SET folder_id = ? WHERE id IN (${placeholders})`)
-    .bind(folderId, ...fileIds)
-    .run();
+  const timestamp = now();
+  for (const idChunk of chunkArray(uniqueIds, 90)) {
+    await env.DB.prepare(
+      `UPDATE files
+       SET folder_id = ?, updated_at = ?
+       WHERE id IN ${inClause(idChunk)}
+         AND (is_deleted IS NULL OR is_deleted = 0)`
+    )
+      .bind(folderId, timestamp, ...idChunk)
+      .run();
+  }
 }
 
 /**

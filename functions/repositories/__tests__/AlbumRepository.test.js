@@ -10,10 +10,13 @@ describe('AlbumRepository', () => {
 
     await repo.findAll();
     expect(prepare.mock.calls[0][0]).toContain('f.is_deleted = 0');
+    expect(prepare.mock.calls[0][0]).toContain('LIMIT ?');
+    expect(bindFn).toHaveBeenCalledWith(500);
 
     await repo.getFiles('album-1');
     expect(prepare.mock.calls[1][0]).toContain('f.is_deleted = 0');
-    expect(bindFn).toHaveBeenCalledWith('album-1');
+    expect(prepare.mock.calls[1][0]).toContain('LIMIT ?');
+    expect(bindFn).toHaveBeenCalledWith('album-1', 1000);
   });
 
   it('enforces ALLOWED_UPDATE_COLUMNS whitelist in update()', async () => {

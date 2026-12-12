@@ -10,7 +10,7 @@ import {
   verifyTurnstile,
   MSG,
 } from '../../../../_shared/utils.js';
-import { revokeAdminTokenJti } from '../../../../api/utils/auth.js';
+import { revokeAdminTokenJti, verifyAdminSessionState } from '../../../../api/utils/auth.js';
 import { normalizeUserContext } from '../../_shared/auth-context.js';
 import { loginRateLimitMiddleware } from '../../middleware/rateLimit.js';
 import {
@@ -192,15 +192,19 @@ app.post('/logout', async (c) => {
   const isSecure = c.req.url.startsWith('https://');
   const cookie = `${ADMIN_AUTH_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${isSecure ? '; Secure' : ''}`;
   let user = c.get('user');
-  // /logout 属于公开路由（保证过期会话也能清 Cookie），在清 Cookie 前尝试解析当前主体以记录登出审计
+  // /logout 属于公开路由（保证过期会话也能清 Cookie），在清 Cookie 前先核验会话仍处于活跃态，
+  // 防止攻击者重放已吊销旧 JWT 反复递增 token_version 踢下新会话（DoS）
   if (!user && c.env?.JWT_SECRET) {
     const token = extractAdminAuthToken(c.req.raw, { preferBearer: true });
     if (token) {
       try {
         const payload = await verifyJWT(token, c.env);
         if (isAdminUserContext(payload)) {
-          user = payload;
-          c.set('user', user);
+          const sessionState = await verifyAdminSessionState(payload, c.env);
+          if (sessionState.active) {
+            user = sessionState.user || payload;
+            c.set('user', user);
+          }
         }
       } catch {
         // 令牌无效或已过期时仍允许清理 Cookie
@@ -208,14 +212,15 @@ app.post('/logout', async (c) => {
     }
   }
   if (user) {
-    // H-03：服务端即时吊销当前会话——DB 用户递增 token_version（并写 KV jti 双保险），
+    // H-03：服务端即时吊销当前会话——DB 用户带 token_version CAS 递增（防旧令牌并发重放踢人），
     // 环境变量内置 admin 在 KV 写入 jti 吊销标记，防止登出后旧 7 天 JWT 继续通行
     if (user.type === 'user' && typeof c.env?.DB?.prepare === 'function') {
       try {
+        const expectedTv = Number(user.tv ?? 1) || 1;
         const stmt = c.env.DB.prepare(
-          'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
+          'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ? AND COALESCE(token_version, 1) = ?'
         );
-        await stmt?.bind?.(Date.now(), user.id)?.run?.();
+        await stmt?.bind?.(Date.now(), user.id, expectedTv)?.run?.();
       } catch (err) {
         console.error('[Auth] Failed to bump user token_version on logout:', err?.message || err);
       }

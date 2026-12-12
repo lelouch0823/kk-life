@@ -9,6 +9,8 @@ import { parseJsonArray } from '../../../../api/utils/json.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../../errors.js';
 import { assertKnownPermissions } from './_shared/permissions-validation.js';
 import { appendOptionalUpdate, requireEntity } from '../../_shared/route-helpers.js';
+import { UserRepository } from '../../../../repositories/UserRepository.js';
+import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
 
 const app = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -57,8 +59,20 @@ function toSafeUser(user) {
  */
 app.get('/', requirePermission('admin:full'), async (c) => {
   const { env } = c;
+  const limitParam = c.req.query('limit');
+  const offsetParam = c.req.query('offset');
+  const pageParam = c.req.query('page');
 
-  const { results } = await env.DB.prepare(`SELECT ${USER_SELECT_FIELDS} FROM users`).all();
+  const limit = limitParam !== undefined ? Number(limitParam) : undefined;
+  let offset = offsetParam !== undefined ? Number(offsetParam) : undefined;
+  if (offset === undefined && pageParam !== undefined) {
+    const pageNum = Math.max(1, Math.floor(Number(pageParam) || 1));
+    const pageLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 500;
+    offset = (pageNum - 1) * pageLimit;
+  }
+
+  const userRepo = new UserRepository(env.DB);
+  const results = await userRepo.findAll({ limit, offset });
   const safeUsers = results.map(toSafeUser);
 
   return c.json({ success: true, data: safeUsers });
@@ -121,21 +135,28 @@ app.post('/', requirePermission('admin:full'), zValidator('json', CreateUserSche
   const nowMs = Date.now();
   const permissions = JSON.stringify(data.permissions || []);
 
-  await env.DB.prepare(
-    `INSERT INTO users (id, username, password_hash, name, email, role, permissions, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(
-      id,
-      data.username,
-      passwordHash,
-      data.name || null,
-      data.email || null,
-      data.role || 'user',
-      permissions,
-      nowMs
+  try {
+    await env.DB.prepare(
+      `INSERT INTO users (id, username, password_hash, name, email, role, permissions, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run();
+      .bind(
+        id,
+        data.username,
+        passwordHash,
+        data.name || null,
+        data.email || null,
+        data.role || 'user',
+        permissions,
+        nowMs
+      )
+      .run();
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      throw new ConflictError(MSG.USER.EXISTS);
+    }
+    throw err;
+  }
 
   scheduleAuditEvent(c, {
     domain: 'users',
@@ -211,13 +232,28 @@ app.put(
       updates.push('token_version = COALESCE(token_version, 1) + 1');
     }
 
+    const nowMs = Date.now();
     updates.push('updated_at = ?');
-    values.push(Date.now());
+    values.push(nowMs);
     values.push(id);
 
-    await env.DB.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`)
-      .bind(...values)
-      .run();
+    const updateUserStmt = env.DB.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).bind(
+      ...values
+    );
+    if (shouldRevokeSessions && typeof env.DB.batch === 'function') {
+      // 同一事务批原子递增 token_version 并吊销该用户的 OAuth 令牌与未用授权码
+      await env.DB.batch([
+        updateUserStmt,
+        env.DB.prepare(
+          'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
+        ).bind(nowMs, id),
+        env.DB.prepare(
+          'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
+        ).bind(id),
+      ]);
+    } else {
+      await updateUserStmt.run();
+    }
 
     // 获取更新后的用户
     const user = await env.DB.prepare(`SELECT ${USER_SELECT_FIELDS} FROM users WHERE id = ?`)
@@ -267,7 +303,22 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
     () => new NotFoundError(MSG.USER.NOT_FOUND)
   );
 
-  await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id).run();
+  const nowMs = Date.now();
+  const deleteUserStmt = env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id);
+  if (typeof env.DB.batch === 'function') {
+    // 删除用户同时在同一事务批吊销其 OAuth 令牌并作废未用授权码，防止孤儿令牌继续通行
+    await env.DB.batch([
+      env.DB.prepare(
+        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
+      ).bind(nowMs, id),
+      env.DB.prepare(
+        'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
+      ).bind(id),
+      deleteUserStmt,
+    ]);
+  } else {
+    await deleteUserStmt.run();
+  }
 
   scheduleAuditEvent(c, {
     domain: 'users',

@@ -90,7 +90,7 @@ function toFolderListItem(folder) {
     isPublic: Boolean(folder.is_public),
     is_system: folder.is_system,
     isSystem: Boolean(folder.is_system),
-    hasPassword: Boolean(folder.password),
+    hasPassword: Boolean(folder.has_password ?? folder.password),
     created_at: folder.created_at,
     updated_at: folder.updated_at,
     createdAt: folder.created_at,
@@ -157,7 +157,7 @@ app.get('/:id', withCache(60), async (c) => {
       parentId: folder.parent_id,
       shareToken: folder.share_token,
       isPublic: Boolean(folder.is_public),
-      hasPassword: !!folder.password,
+      hasPassword: Boolean(folder.has_password ?? folder.password),
       createdAt: folder.created_at,
       updatedAt: folder.updated_at,
       shareUrl: getShareUrl(folder.share_token),
@@ -461,7 +461,7 @@ app.put(
       data: {
         shareToken: shareInfo?.share_token,
         isPublic: !!shareInfo?.is_public,
-        hasPassword: !!shareInfo?.password,
+        hasPassword: Boolean(shareInfo?.has_password ?? shareInfo?.password),
         expiresAt: shareInfo?.share_expires_at,
       },
     });

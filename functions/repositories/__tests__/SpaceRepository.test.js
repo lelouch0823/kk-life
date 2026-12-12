@@ -94,7 +94,7 @@ describe('SpaceRepository', () => {
       expect(mockPrepare).toHaveBeenCalledWith(expect.stringContaining('SELECT s.*'));
       expect(mockPrepare).toHaveBeenCalledWith(expect.stringContaining('WHERE s.product_id = ?'));
       expect(mockPrepare).toHaveBeenCalledWith(expect.stringContaining('AND s.parent_id IS NULL'));
-      expect(mockBind).toHaveBeenCalledWith(productId, expect.any(Number));
+      expect(mockBind).toHaveBeenCalledWith(productId, expect.any(Number), 200);
       expect(mockAll).toHaveBeenCalled();
 
       expect(result).toEqual(mockResults);
@@ -118,7 +118,7 @@ describe('SpaceRepository', () => {
       const sql = mockPrepare.mock.calls[0][0];
 
       expect(sql).toContain('s.expires_at IS NULL OR s.expires_at >= ?');
-      expect(mockBind).toHaveBeenCalledWith(productId, Date.now());
+      expect(mockBind).toHaveBeenCalledWith(productId, Date.now(), 200);
 
       // Assert
       expect(result).toEqual([]);
@@ -181,7 +181,8 @@ describe('SpaceRepository', () => {
   describe('read models', () => {
     it('returns all top-level spaces from findAll', async () => {
       const mockAll = vi.fn().mockResolvedValue({ results: [{ id: 'space-1' }] });
-      const mockPrepare = vi.fn().mockReturnValue({ all: mockAll });
+      const mockBind = vi.fn().mockReturnValue({ all: mockAll });
+      const mockPrepare = vi.fn().mockReturnValue({ bind: mockBind, all: mockAll });
       const mockDb = { prepare: mockPrepare };
 
       const repo = new SpaceRepository(mockDb);
@@ -190,6 +191,7 @@ describe('SpaceRepository', () => {
       expect(mockPrepare).toHaveBeenCalledWith(
         expect.stringContaining('WHERE s.parent_id IS NULL')
       );
+      expect(mockBind).toHaveBeenCalledWith(500);
       expect(result).toEqual([{ id: 'space-1' }]);
     });
 
@@ -211,7 +213,7 @@ describe('SpaceRepository', () => {
         files: [{ id: 'file-1' }],
       });
 
-      expect(secondBind).toHaveBeenCalledWith('space-1');
+      expect(secondBind).toHaveBeenCalledWith('space-1', 1000);
       expect(mockDb.prepare.mock.calls[1][0]).toContain('is_deleted = 0');
     });
 
@@ -283,8 +285,8 @@ describe('SpaceRepository', () => {
         { id: 'sp-1', name: 'Alice' },
       ]);
 
-      expect(subspaceBind).toHaveBeenCalledWith('parent-1');
-      expect(sharedBind).toHaveBeenCalledWith('space-1');
+      expect(subspaceBind).toHaveBeenCalledWith('parent-1', 500);
+      expect(sharedBind).toHaveBeenCalledWith('space-1', 500);
     });
   });
 
@@ -306,7 +308,7 @@ describe('SpaceRepository', () => {
       expect(sql).toContain('s.expires_at IS NULL OR s.expires_at >= ?');
       expect(sql).not.toContain('SELECT s.*');
       expect(sql).toContain('has_password');
-      expect(mockBind).toHaveBeenCalledWith(Date.now(), 'sp-1');
+      expect(mockBind).toHaveBeenCalledWith(Date.now(), 'sp-1', 500);
 
       vi.useRealTimers();
     });
@@ -360,7 +362,7 @@ describe('SpaceRepository', () => {
       const sql = mockPrepare.mock.calls[0][0];
       expect(sql).toContain('WHERE s.parent_id = ?');
       expect(sql).toContain('s.expires_at IS NULL OR s.expires_at >= ?');
-      expect(mockBind).toHaveBeenCalledWith('parent-1', Date.now(), 'sp-1');
+      expect(mockBind).toHaveBeenCalledWith('parent-1', Date.now(), 'sp-1', 500);
 
       vi.useRealTimers();
     });
@@ -388,7 +390,7 @@ describe('SpaceRepository', () => {
       });
 
       expect(detailBind).toHaveBeenCalledWith('space-1', Date.now(), 'sp-1');
-      expect(filesBind).toHaveBeenCalledWith('space-1');
+      expect(filesBind).toHaveBeenCalledWith('space-1', 1000);
 
       vi.useRealTimers();
     });
@@ -480,7 +482,7 @@ describe('SpaceRepository', () => {
       );
 
       expect(db.prepare).toHaveBeenCalledTimes(3);
-      expect(runStatements.map((params) => params.length)).toEqual([99, 99, 10]);
+      expect(runStatements.map((params) => params.length)).toEqual([91, 91, 26]);
     });
 
     it('updates shared salesperson bindings with delete-only and insert batches', async () => {

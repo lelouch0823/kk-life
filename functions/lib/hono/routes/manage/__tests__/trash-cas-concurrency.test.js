@@ -57,6 +57,9 @@ function createSqliteD1() {
       share_token TEXT UNIQUE,
       is_public INTEGER DEFAULT 0,
       password TEXT,
+      share_expires_at INTEGER,
+      created_by TEXT,
+      is_system INTEGER DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       is_deleted INTEGER DEFAULT 0,
@@ -87,7 +90,8 @@ function createSqliteD1() {
       size INTEGER NOT NULL,
       mime_type TEXT,
       ref_count INTEGER DEFAULT 1,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      gc_eligible_at INTEGER
     );
     CREATE TABLE storage_mirrors (
       file_id TEXT NOT NULL,
@@ -205,7 +209,9 @@ describe('trash permanent delete CAS concurrency & restore safety (real SQLite)'
     const hash = 'a'.repeat(64);
     r2.objects.add(hash);
     db.sqlite
-      .prepare('INSERT INTO blobs VALUES (?, 123, ?, 2, 1000)')
+      .prepare(
+        'INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at) VALUES (?, 123, ?, 2, 1000)'
+      )
       .run(hash, 'image/png');
     db.sqlite
       .prepare(
@@ -261,7 +267,9 @@ describe('trash permanent delete CAS concurrency & restore safety (real SQLite)'
     );
 
     db.sqlite
-      .prepare('INSERT INTO blobs VALUES (?, 256, ?, 1, 1000)')
+      .prepare(
+        'INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at) VALUES (?, 256, ?, 1, 1000)'
+      )
       .run(hash, 'image/png');
     db.sqlite
       .prepare(
@@ -319,7 +327,9 @@ describe('trash permanent delete CAS concurrency & restore safety (real SQLite)'
     const hash = 'c'.repeat(64);
     r2.objects.add(hash);
     db.sqlite
-      .prepare('INSERT INTO blobs VALUES (?, 512, ?, 3, 1000)')
+      .prepare(
+        'INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at) VALUES (?, 512, ?, 3, 1000)'
+      )
       .run(hash, 'image/jpeg');
 
     db.sqlite
@@ -418,8 +428,16 @@ describe('trash permanent delete CAS concurrency & restore safety (real SQLite)'
       name === 's3' ? { name: 's3', deleteFile: s3DeleteFile } : null
     );
 
-    db.sqlite.prepare('INSERT INTO blobs VALUES (?, 100, ?, 1, 1000)').run(hash1, 'image/png');
-    db.sqlite.prepare('INSERT INTO blobs VALUES (?, 200, ?, 1, 1000)').run(hash2, 'image/png');
+    db.sqlite
+      .prepare(
+        'INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at) VALUES (?, 100, ?, 1, 1000)'
+      )
+      .run(hash1, 'image/png');
+    db.sqlite
+      .prepare(
+        'INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at) VALUES (?, 200, ?, 1, 1000)'
+      )
+      .run(hash2, 'image/png');
     db.sqlite
       .prepare(
         'INSERT INTO folders (id, parent_id, name, created_at, updated_at, is_deleted, deleted_at) VALUES (?, ?, ?, 1000, 1000, 1, 2000)'
@@ -454,8 +472,18 @@ describe('trash permanent delete CAS concurrency & restore safety (real SQLite)'
     expect(s3DeleteFile).toHaveBeenCalledTimes(2);
     expect(s3DeleteFile).toHaveBeenCalledWith('s3-obj-file');
     expect(s3DeleteFile).toHaveBeenCalledWith('s3-obj-folder-file');
-    expect(r2.delete).toHaveBeenCalledWith(hash1);
-    expect(r2.delete).toHaveBeenCalledWith(hash2);
+    // P1-17 CAS 延迟 GC 契约：归零 CAS blob 仅标记 gc_eligible_at，不内联删除 R2 对象，由 cron 宽限期后统一回收
+    expect(r2.delete).not.toHaveBeenCalled();
+    const blob1 = db.sqlite
+      .prepare('SELECT ref_count, gc_eligible_at FROM blobs WHERE content_hash = ?')
+      .get(hash1);
+    const blob2 = db.sqlite
+      .prepare('SELECT ref_count, gc_eligible_at FROM blobs WHERE content_hash = ?')
+      .get(hash2);
+    expect(blob1?.ref_count).toBe(0);
+    expect(blob1?.gc_eligible_at).toEqual(expect.any(Number));
+    expect(blob2?.ref_count).toBe(0);
+    expect(blob2?.gc_eligible_at).toEqual(expect.any(Number));
     expect(db.sqlite.prepare('SELECT * FROM storage_mirrors').all()).toEqual([]);
   });
 });

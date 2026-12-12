@@ -119,7 +119,12 @@ function toFileDetail(file) {
 }
 
 async function assertTargetFolderExists(db, targetFolderId) {
-  if (!targetFolderId || targetFolderId === 'root') return;
+  if (targetFolderId === null || targetFolderId === undefined || targetFolderId === 'root') {
+    return;
+  }
+  if (typeof targetFolderId !== 'string' || targetFolderId.trim() === '') {
+    throw new BadRequestError(MSG.FOLDER.NOT_FOUND);
+  }
   const folderRepo = new FolderRepository(db);
   const folder = await requireEntity(
     folderRepo.findById(targetFolderId),
@@ -376,7 +381,7 @@ app.post(
 );
 
 /**
- * GET /api/manage/files/:id - 获取单个文件详情
+ * GET /api/manage/files/:id - 获取单个活跃文件详情
  */
 app.get('/:id', withCache(60), async (c) => {
   const { env } = c;
@@ -384,7 +389,7 @@ app.get('/:id', withCache(60), async (c) => {
 
   const repo = new FileRepository(env.DB);
   const file = await requireEntity(
-    repo.findById(fileId),
+    repo.findActiveById(fileId),
     () => new NotFoundError(MSG.FILE.NOT_FOUND)
   );
 
@@ -401,6 +406,8 @@ app.post('/', requirePermission('files:write'), zValidator('json', CreateFileSch
   const data = c.req.valid('json');
   const user = c.get('user');
   const { env } = c;
+
+  await assertTargetFolderExists(env.DB, data.folderId);
 
   const repo = new FileRepository(env.DB);
 
@@ -451,7 +458,7 @@ app.post('/', requirePermission('files:write'), zValidator('json', CreateFileSch
 });
 
 /**
- * PUT /api/manage/files/:id - 更新文件（支持重命名、移动、设置公开状态）
+ * PUT /api/manage/files/:id - 更新活跃文件（支持重命名、移动、设置公开状态）
  */
 app.put(
   '/:id',
@@ -464,11 +471,15 @@ app.put(
 
     const repo = new FileRepository(env.DB);
     const file = await requireEntity(
-      repo.findById(fileId),
+      repo.findActiveById(fileId),
       () => new NotFoundError(MSG.FILE.NOT_FOUND)
     );
 
     const updates = {};
+
+    if (data.folderId !== undefined) {
+      await assertTargetFolderExists(env.DB, data.folderId);
+    }
 
     // 重名冲突检查
     let checkFolderId = file.folder_id;
@@ -484,10 +495,6 @@ app.put(
       }
     }
 
-    if (data.folderId !== undefined) {
-      await assertTargetFolderExists(env.DB, data.folderId);
-    }
-
     if (data.name !== undefined) updates.name = data.name.trim();
     if (data.folderId !== undefined) updates.folder_id = data.folderId;
     if (data.isPublic !== undefined) updates.is_public = data.isPublic ? 1 : 0;
@@ -496,7 +503,10 @@ app.put(
       throw new BadRequestError(MSG.COMMON.NO_UPDATE_FIELDS);
     }
 
-    await repo.update(fileId, updates);
+    const updated = await repo.update(fileId, updates);
+    if (updated === false) {
+      throw new NotFoundError(MSG.FILE.NOT_FOUND);
+    }
     await publishSingleDomainEventAndPoll(
       c,
       {
@@ -535,12 +545,15 @@ app.delete('/:id', requirePermission('files:delete'), async (c) => {
 
   const repo = new FileRepository(env.DB);
   const file = await requireEntity(
-    repo.findById(fileId),
+    repo.findActiveById(fileId),
     () => new NotFoundError(MSG.FILE.NOT_FOUND)
   );
 
-  // 软删除
-  await repo.softDelete(fileId);
+  // 软删除（仅对活跃文件生效，防止重复软删刷新 deleted_at）
+  const deleted = await repo.softDelete(fileId);
+  if (deleted === false) {
+    throw new NotFoundError(MSG.FILE.NOT_FOUND);
+  }
   await publishSingleDomainEventAndPoll(
     c,
     {
@@ -581,34 +594,36 @@ app.post(
     const { ids } = c.req.valid('json');
 
     const repo = new FileRepository(env.DB);
-    const targetFiles = await repo.findByIds(ids);
-    // SOTA: 软删除
-    await repo.softDeleteBatch(ids);
-    await publishSingleDomainEventAndPoll(
-      c,
-      {
-        event_type: 'file_batch_deleted',
-        aggregate_type: 'file',
-        aggregate_id: ids[0] || 'batch',
-        payload: {
-          file_ids: ids,
-          folder_ids: targetFiles.map((item) => item.folder_id),
+    const targetFiles = await repo.findActiveByIds(ids);
+    const activeIds = targetFiles.map((item) => item.id);
+    if (activeIds.length > 0) {
+      await repo.softDeleteBatch(activeIds);
+      await publishSingleDomainEventAndPoll(
+        c,
+        {
+          event_type: 'file_batch_deleted',
+          aggregate_type: 'file',
+          aggregate_id: activeIds[0] || 'batch',
+          payload: {
+            file_ids: activeIds,
+            folder_ids: targetFiles.map((item) => item.folder_id),
+          },
         },
-      },
-      `file-batch-delete:${ids.length}`
-    );
+        `file-batch-delete:${activeIds.length}`
+      );
+    }
     scheduleAuditEvent(c, {
       domain: 'files',
       action: 'file.batch_delete',
       result: 'success',
       severity: 'high',
       targetType: 'file',
-      summary: `Batch deleted ${ids.length} files`,
-      metadata: { ids, count: ids.length },
+      summary: `Batch deleted ${activeIds.length} files`,
+      metadata: { ids: activeIds, count: activeIds.length },
     });
     return c.json({
       success: true,
-      message: MSG.FILE.BATCH_DELETE_SUCCESS.replace('{count}', ids.length),
+      message: MSG.FILE.BATCH_DELETE_SUCCESS.replace('{count}', activeIds.length),
     });
   }
 );
@@ -628,12 +643,18 @@ app.post(
 
     const repo = new FileRepository(env.DB);
 
-    // 获取要移动的文件记录以提取原名
-    const targetFiles = await repo.findByIds(ids);
+    // 仅获取活跃文件，防止误改回收站文件的 folder_id
+    const targetFiles = await repo.findActiveByIds(ids);
+    const activeIds = targetFiles.map((f) => f.id);
     const validNames = targetFiles.map((f) => f.name);
 
     if (validNames.length > 0) {
-      const conflicts = await repo.findConflictingNames(targetFolderId || 'root', validNames);
+      // 排除正在移动的自身 ids，避免同目录移动误报 409 重名冲突
+      const conflicts = await repo.findConflictingNames(
+        targetFolderId || 'root',
+        validNames,
+        activeIds
+      );
       if (conflicts.length > 0) {
         throw new ConflictError(
           `目标目录下已存在同名文件: ${conflicts.slice(0, 3).join(', ')}${conflicts.length > 3 ? ' 等' : ''}`
@@ -642,31 +663,36 @@ app.post(
     }
 
     const sourceFolderIds = targetFiles.map((file) => file.folder_id);
-    await repo.moveBatch(ids, targetFolderId || 'root');
-    await publishSingleDomainEventAndPoll(
-      c,
-      {
-        event_type: 'file_batch_moved',
-        aggregate_type: 'file',
-        aggregate_id: ids[0] || 'batch',
-        payload: {
-          file_ids: ids,
-          folder_ids: [...sourceFolderIds, targetFolderId || 'root'],
+    if (activeIds.length > 0) {
+      await repo.moveBatch(activeIds, targetFolderId || 'root');
+      await publishSingleDomainEventAndPoll(
+        c,
+        {
+          event_type: 'file_batch_moved',
+          aggregate_type: 'file',
+          aggregate_id: activeIds[0] || 'batch',
+          payload: {
+            file_ids: activeIds,
+            folder_ids: [...sourceFolderIds, targetFolderId || 'root'],
+          },
         },
-      },
-      `file-batch-move:${ids.length}`
-    );
+        `file-batch-move:${activeIds.length}`
+      );
+    }
     scheduleAuditEvent(c, {
       domain: 'files',
       action: 'file.batch_move',
       result: 'success',
       severity: 'high',
       targetType: 'file',
-      summary: `Moved ${ids.length} files`,
-      metadata: { ids, targetFolderId: targetFolderId || 'root' },
+      summary: `Moved ${activeIds.length} files`,
+      metadata: { ids: activeIds, targetFolderId: targetFolderId || 'root' },
     });
 
-    return c.json({ success: true, message: MSG.FILE.MOVE_SUCCESS.replace('{count}', ids.length) });
+    return c.json({
+      success: true,
+      message: MSG.FILE.MOVE_SUCCESS.replace('{count}', activeIds.length),
+    });
   }
 );
 

@@ -83,9 +83,19 @@ export class OAuthRepository {
   // OAuth 客户端管理
   // ============================================
 
-  async listClients() {
+  async listClients({ limit = 200, offset = 0 } = {}) {
+    const parsedLimit = Number(limit);
+    const safeLimit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.min(Math.floor(parsedLimit), 500)
+        : 200;
+    const parsedOffset = Number(offset);
+    const safeOffset =
+      Number.isFinite(parsedOffset) && parsedOffset > 0 ? Math.floor(parsedOffset) : 0;
+
     const { results } = await this.db
-      .prepare('SELECT * FROM oauth_clients ORDER BY created_at DESC')
+      .prepare('SELECT * FROM oauth_clients ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .bind(safeLimit, safeOffset)
       .all();
     return (results || []).map((row) => this._rowToClient(row));
   }
@@ -160,7 +170,8 @@ export class OAuthRepository {
   }
 
   async deleteClient(id) {
-    await this.db.prepare('DELETE FROM oauth_clients WHERE id = ?').bind(id).run();
+    const result = await this.db.prepare('DELETE FROM oauth_clients WHERE id = ?').bind(id).run();
+    return Number(result?.meta?.changes || 0) > 0;
   }
 
   async regenerateSecret(id) {
@@ -424,6 +435,7 @@ export class OAuthRepository {
           `UPDATE oauth_tokens
            SET revoked = 1, revoked_at = ?
            WHERE client_id = ?
+             AND revoked = 0
              AND (access_token IN (?, ?) OR refresh_token IN (?, ?))`
         )
         .bind(this.now(), clientId, hashed, rawToken, hashed, rawToken)
@@ -434,25 +446,45 @@ export class OAuthRepository {
       .prepare(
         `UPDATE oauth_tokens
          SET revoked = 1, revoked_at = ?
-         WHERE access_token IN (?, ?) OR refresh_token IN (?, ?)`
+         WHERE revoked = 0
+           AND (access_token IN (?, ?) OR refresh_token IN (?, ?))`
       )
       .bind(this.now(), hashed, rawToken, hashed, rawToken)
       .run();
   }
 
   async revokeAllForClient(clientId) {
-    await this.db
-      .prepare('UPDATE oauth_tokens SET revoked = 1 WHERE client_id = ?')
-      .bind(clientId)
+    const result = await this.db
+      .prepare('UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE client_id = ? AND revoked = 0')
+      .bind(this.now(), clientId)
       .run();
+    return Number(result?.meta?.changes || 0);
   }
 
-  async listTokensByClient(clientId) {
+  async revokeAllForUser(userId) {
+    if (!userId) return 0;
+    const result = await this.db
+      .prepare('UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0')
+      .bind(this.now(), userId)
+      .run();
+    return Number(result?.meta?.changes || 0);
+  }
+
+  async listTokensByClient(clientId, { limit = 200, offset = 0 } = {}) {
+    const parsedLimit = Number(limit);
+    const safeLimit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.min(Math.floor(parsedLimit), 500)
+        : 200;
+    const parsedOffset = Number(offset);
+    const safeOffset =
+      Number.isFinite(parsedOffset) && parsedOffset > 0 ? Math.floor(parsedOffset) : 0;
+
     const { results } = await this.db
       .prepare(
-        'SELECT id, client_id, user_id, scopes, expires_at, refresh_expires_at, revoked, created_at FROM oauth_tokens WHERE client_id = ? AND revoked = 0 ORDER BY created_at DESC'
+        'SELECT id, client_id, user_id, scopes, expires_at, refresh_expires_at, revoked, created_at FROM oauth_tokens WHERE client_id = ? AND revoked = 0 ORDER BY created_at DESC LIMIT ? OFFSET ?'
       )
-      .bind(clientId)
+      .bind(clientId, safeLimit, safeOffset)
       .all();
     // S-M1：令牌是哈希存储，列表接口不回传任何令牌值
     return (results || []).map((row) => ({

@@ -29,6 +29,7 @@ vi.mock('../../../../../_shared/utils.js', () => ({
     SPACE: { NOT_FOUND: 'SPACE_NOT_FOUND' },
   },
   storeFile: mocks.storeFile,
+  generateId: vi.fn(() => 'sf-generated-1'),
   getFileUrl: vi.fn((key) => `/file/${key}`),
   timestampToIso: vi.fn(() => '2026-03-30T00:00:00.000Z'),
 }));
@@ -78,11 +79,13 @@ describe('manage upload route', () => {
   });
 
   function createDb() {
-    const insertRun = vi.fn(async () => ({ success: true }));
-    const updateRun = vi.fn(async () => ({ success: true }));
+    const insertRun = vi.fn(async () => ({ success: true, meta: { changes: 1 } }));
+    const updateRun = vi.fn(async () => ({ success: true, meta: { changes: 1 } }));
+    const batch = vi.fn(async (stmts) => Promise.all(stmts.map((s) => s.run())));
     return {
       insertRun,
       updateRun,
+      batch,
       prepare: vi.fn((sql) => ({
         bind: vi.fn((...args) => ({
           first: vi.fn(async () => {
@@ -98,7 +101,7 @@ describe('manage upload route', () => {
             }
             return null;
           }),
-          run: sql.includes('INSERT INTO space_files') ? insertRun : updateRun,
+          run: sql.includes('INTO space_files') ? insertRun : updateRun,
         })),
       })),
     };

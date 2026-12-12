@@ -1,5 +1,18 @@
-import { buildSetClause } from '../api/utils/sql.js';
+import { buildSetClause, inClause } from '../api/utils/sql.js';
+import { generateId } from '../api/utils/id.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+
+const DEFAULT_SPACE_LIST_LIMIT = 500;
+const MAX_SPACE_LIST_LIMIT = 2000;
+const DEFAULT_SPACE_FILES_LIMIT = 1000;
+const MAX_SPACE_FILES_LIMIT = 2000;
+
+function normalizeBoundedLimit(limit, defaultLimit, maxLimit) {
+    const parsed = Number(limit);
+    if (!Number.isFinite(parsed) || parsed <= 0)
+        return defaultLimit;
+    return Math.min(Math.floor(parsed), maxLimit);
+}
 /**
  * 共享空间仓库 (Space Repository)
  * ===================================
@@ -93,21 +106,9 @@ export class SpaceRepository {
     }
     _variantImageProjectionSQL() {
         return `
-          (
-            SELECT vi.image_id
-            FROM variant_images vi
-            WHERE vi.variant_id = s.variant_id AND vi.is_primary = 1
-            ORDER BY vi.sort_order ASC, vi.created_at ASC
-            LIMIT 1
-          ) as variant_primary_image_id,
+          vi_primary.image_id as variant_primary_image_id,
           COALESCE(
-            (
-              SELECT vi.image_id
-              FROM variant_images vi
-              WHERE vi.variant_id = s.variant_id AND vi.is_primary = 1
-              ORDER BY vi.sort_order ASC, vi.created_at ASC
-              LIMIT 1
-            ),
+            vi_primary.image_id,
             pv.image_id,
             json_extract(p.images, '$[0]')
           ) as display_image_id
@@ -134,13 +135,29 @@ export class SpaceRepository {
         LEFT JOIN products p ON s.product_id = p.id
         LEFT JOIN product_projection pp ON pp.product_id = p.id
         LEFT JOIN product_variants pv ON s.variant_id = pv.id AND pv.product_id = s.product_id
+        LEFT JOIN (
+            SELECT variant_id, image_id
+            FROM (
+                SELECT
+                    vi.variant_id,
+                    vi.image_id,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY vi.variant_id
+                        ORDER BY vi.sort_order ASC, vi.created_at ASC
+                    ) AS rn
+                FROM variant_images vi
+                WHERE vi.is_primary = 1
+            )
+            WHERE rn = 1
+        ) vi_primary ON vi_primary.variant_id = s.variant_id
       `;
     }
     /**
-     * 获取空间列表 (含封面和文件数)
+     * 获取空间列表 (含封面和文件数，带 LIMIT 防护)
      * @returns 空间列表
      */
-    async findAll() {
+    async findAll({ limit = DEFAULT_SPACE_LIST_LIMIT } = {}) {
+        const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_LIST_LIMIT, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db
             .prepare(`
         SELECT s.*,
@@ -153,7 +170,9 @@ export class SpaceRepository {
         ${this._spaceProductJoinsSQL()}
         WHERE s.parent_id IS NULL
         ORDER BY s.updated_at DESC
+        LIMIT ?
       `)
+            .bind(safeLimit)
             .all();
         return results;
     }
@@ -162,8 +181,9 @@ export class SpaceRepository {
      * @param productId 商品 ID
      * @returns 空间列表
      */
-    async findByProductId(productId) {
-        const now = Date.now();
+    async findByProductId(productId, { limit = 200 } = {}) {
+        const now = this.now();
+        const safeLimit = normalizeBoundedLimit(limit, 200, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db
             .prepare(`
         SELECT s.*,
@@ -178,25 +198,25 @@ export class SpaceRepository {
           AND s.parent_id IS NULL
           AND ${this._nonExpiredSpaceWhereClause('s')}
         ORDER BY s.updated_at DESC
+        LIMIT ?
       `)
-            .bind(productId, now)
+            .bind(productId, now, safeLimit)
             .all();
         return results;
     }
     /**
-     * 根据 ID 获取空间详情
+     * 根据 ID 获取空间详情（补齐封面文件 LEFT JOIN 以正确返回 cover_storage_key）
      * @param id 空间 ID
      * @returns 空间详情，不存在时返回 null
      */
     async findById(id) {
         return await this.db.prepare(`
             SELECT s.*,
+              f.storage_key as cover_storage_key,
               ${this._variantImageProjectionSQL()},
               ${this._productProjectionSQL()}
             FROM spaces s
-            LEFT JOIN products p ON s.product_id = p.id
-            LEFT JOIN product_projection pp ON pp.product_id = p.id
-            LEFT JOIN product_variants pv ON s.variant_id = pv.id AND pv.product_id = s.product_id
+            ${this._spaceProductJoinsSQL()}
             WHERE s.id = ?
         `).bind(id).first();
     }
@@ -205,10 +225,11 @@ export class SpaceRepository {
      * @param id 空间 ID
      * @returns 空间及其文件，不存在时返回 null
      */
-    async getWithFiles(id) {
+    async getWithFiles(id, { limit = DEFAULT_SPACE_FILES_LIMIT } = {}) {
         const space = await this.findById(id);
         if (!space)
             return null;
+        const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_FILES_LIMIT, MAX_SPACE_FILES_LIMIT);
         const { results: files } = await this.db
             .prepare(`
         SELECT f.* FROM files f
@@ -216,8 +237,9 @@ export class SpaceRepository {
         WHERE sf.space_id = ?
           AND (f.is_deleted IS NULL OR f.is_deleted = 0)
         ORDER BY sf.sort_order ASC, f.created_at DESC
+        LIMIT ?
       `)
-            .bind(id)
+            .bind(id, safeLimit)
             .all();
         return { space, files };
     }
@@ -305,45 +327,62 @@ export class SpaceRepository {
         return (result?.meta?.changes || 0) > 0;
     }
     /**
-     * 删除空间 (Transaction)
+     * 删除空间 (Transaction，按实际删除行数返回布尔值)
      * @param id 空间 ID
      * @returns 是否实际删除
      */
     async delete(id) {
-        await this.db.batch([
+        const results = await this.db.batch([
             this.db.prepare('DELETE FROM space_files WHERE space_id = ?').bind(id),
             this.db.prepare('DELETE FROM spaces WHERE id = ?').bind(id),
         ]);
-        return true;
+        const deleteSpaceResult = Array.isArray(results) ? results[1] : null;
+        return Number(deleteSpaceResult?.meta?.changes || 0) > 0;
     }
     /**
-     * 添加文件到空间
+     * 添加文件到空间（显式生成主键 id + INSERT OR IGNORE + 基于 MAX(sort_order)+1 追加排序 + 校验文件活跃）
      * @param spaceId 空间 ID
      * @param fileIds 文件 ID 列表
      */
     async addFiles(spaceId, fileIds) {
-        // INSERT OR IGNORE：space_files 有 UNIQUE(space_id, file_id)，
-        // 重复添加（含 folderIds 展开后与已选文件的交集）幂等跳过而非报错
-        const statements = fileIds.map((fileId, index) => this.db
-            .prepare('INSERT OR IGNORE INTO space_files (space_id, file_id, sort_order, added_at) VALUES (?, ?, ?, ?)')
-            .bind(spaceId, fileId, index, Date.now()));
+        const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
+        if (uniqueIds.length === 0)
+            return;
+
+        // 仅允许关联仍存在且未软删的活跃文件（INSERT ... SELECT ... WHERE is_deleted = 0 在单句内完成活跃校验）
+        let baseSortOrder = 0;
+        const maxOrderStmt = this.db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM space_files WHERE space_id = ?').bind(spaceId);
+        if (typeof maxOrderStmt?.first === 'function') {
+            const maxRow = await maxOrderStmt.first();
+            if (maxRow && maxRow.max_order !== undefined && maxRow.max_order !== null) {
+                baseSortOrder = Number(maxRow.max_order) + 1;
+            }
+        }
+
+        const timestamp = this.now();
+        const statements = uniqueIds.map((fileId, index) => this.db
+            .prepare(`INSERT OR IGNORE INTO space_files (id, space_id, file_id, sort_order, added_at)
+                 SELECT ?, ?, f.id, ?, ?
+                 FROM files f
+                 WHERE f.id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)`)
+            .bind(generateId(), spaceId, baseSortOrder + index, timestamp, fileId));
         await executeBatchChunks(this.db, statements);
         // Update space updated_at
         await this.db
             .prepare('UPDATE spaces SET updated_at = ? WHERE id = ?')
-            .bind(Date.now(), spaceId)
+            .bind(this.now(), spaceId)
             .run();
     }
     /**
-     * 从空间移除文件
+     * 从空间移除文件（按 <= 90 参数分块遵守 D1 参数上限）
      * @param spaceId 空间 ID
      * @param fileIds 文件 ID 列表
      */
     async removeFiles(spaceId, fileIds) {
-        for (const fileIdChunk of chunkArray(fileIds, 98)) {
-            const placeholders = fileIdChunk.map(() => '?').join(',');
+        const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
+        for (const fileIdChunk of chunkArray(uniqueIds, 90)) {
             await this.db
-                .prepare(`DELETE FROM space_files WHERE space_id = ? AND file_id IN (${placeholders})`)
+                .prepare(`DELETE FROM space_files WHERE space_id = ? AND file_id IN ${inClause(fileIdChunk)}`)
                 .bind(spaceId, ...fileIdChunk)
                 .run();
         }
@@ -361,7 +400,7 @@ export class SpaceRepository {
         // Update space updated_at
         statements.push(this.db
             .prepare('UPDATE spaces SET updated_at = ? WHERE id = ?')
-            .bind(Date.now(), spaceId));
+            .bind(this.now(), spaceId));
         await executeBatchChunks(this.db, statements);
     }
     /**
@@ -369,7 +408,8 @@ export class SpaceRepository {
      * @param parentId 父空间 ID
      * @returns 子空间列表
      */
-    async findSubspaces(parentId) {
+    async findSubspaces(parentId, { limit = DEFAULT_SPACE_LIST_LIMIT } = {}) {
+        const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_LIST_LIMIT, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db
             .prepare(`
         SELECT s.*,
@@ -382,8 +422,9 @@ export class SpaceRepository {
         ${this._spaceProductJoinsSQL()}
         WHERE s.parent_id = ?
         ORDER BY s.sort_order ASC, s.updated_at DESC
+        LIMIT ?
       `)
-            .bind(parentId)
+            .bind(parentId, safeLimit)
             .all();
         return results;
     }
@@ -393,8 +434,9 @@ export class SpaceRepository {
      * @param salespersonId 销售员 ID
      * @returns 子空间列表
      */
-    async findSubspacesForSalesperson(parentId, salespersonId) {
-        const now = Date.now();
+    async findSubspacesForSalesperson(parentId, salespersonId, { limit = DEFAULT_SPACE_LIST_LIMIT } = {}) {
+        const now = this.now();
+        const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_LIST_LIMIT, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db
             .prepare(`
         SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
@@ -415,8 +457,9 @@ export class SpaceRepository {
             ))
           )
         ORDER BY s.sort_order ASC, s.updated_at DESC
+        LIMIT ?
       `)
-            .bind(parentId, now, salespersonId)
+            .bind(parentId, now, salespersonId, safeLimit)
             .all();
         return (results || []).map((row) => this._stripSensitiveSpaceFields(row));
     }
@@ -440,41 +483,86 @@ export class SpaceRepository {
      * @param id 空间 ID
      * @returns 销售员列表
      */
-    async getSharedSalespersons(id) {
+    async getSharedSalespersons(id, { limit = DEFAULT_SPACE_LIST_LIMIT } = {}) {
+        const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_LIST_LIMIT, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db
             .prepare(`
         SELECT sp.id, sp.name, sp.store
         FROM space_salesperson_shares sss
         JOIN salespersons sp ON sss.salesperson_id = sp.id
         WHERE sss.space_id = ?
+        ORDER BY sp.name ASC
+        LIMIT ?
       `)
-            .bind(id)
+            .bind(id, safeLimit)
             .all();
         return results || [];
     }
     /**
-     * 更新空间分享的销售员列表
+     * 更新空间分享的销售员列表（去重；<=99 项单次原子 batch；>99 项改用安全增量 diff，绝不跨块清空历史分享）
      * @param id 空间 ID
      * @param salespersonIds 销售员 ID 列表
      */
-    async updateSharedSalespersons(id, salespersonIds) {
-        const nowMs = Date.now();
-        const batch = [this.db.prepare('DELETE FROM space_salesperson_shares WHERE space_id = ?').bind(id)];
-        if (salespersonIds.length > 0) {
-            const insertStmt = this.db.prepare('INSERT INTO space_salesperson_shares (space_id, salesperson_id, shared_at) VALUES (?, ?, ?)');
-            salespersonIds.forEach((spId) => {
-                batch.push(insertStmt.bind(id, spId, nowMs));
-            });
+    async updateSharedSalespersons(id, salespersonIds = []) {
+        const uniqueIds = [...new Set((salespersonIds || []).filter(Boolean))];
+        const nowMs = this.now();
+
+        if (uniqueIds.length <= 99) {
+            const batch = [
+                this.db.prepare('DELETE FROM space_salesperson_shares WHERE space_id = ?').bind(id),
+            ];
+            if (uniqueIds.length > 0) {
+                const insertStmt = this.db.prepare(
+                    'INSERT OR IGNORE INTO space_salesperson_shares (space_id, salesperson_id, shared_at) VALUES (?, ?, ?)'
+                );
+                uniqueIds.forEach((spId) => {
+                    batch.push(insertStmt.bind(id, spId, nowMs));
+                });
+            }
+            // <= 100 语句严格落在单次原子 D1 batch 中
+            await this.db.batch(batch);
+            return;
         }
-        await executeBatchChunks(this.db, batch);
+
+        // > 99 项采用增量 diff：先 INSERT OR IGNORE 新增项，再按 90 分块删除已移除项，
+        // 避免先全量 DELETE 后中途失败导致原有分享权限被清空
+        const existingResult = await this.db
+            .prepare('SELECT salesperson_id FROM space_salesperson_shares WHERE space_id = ?')
+            .bind(id)
+            .all();
+        const existingSet = new Set(
+            (existingResult?.results || []).map((row) => row.salesperson_id).filter(Boolean)
+        );
+        const targetSet = new Set(uniqueIds);
+
+        const toAdd = uniqueIds.filter((spId) => !existingSet.has(spId));
+        const toRemove = [...existingSet].filter((spId) => !targetSet.has(spId));
+
+        if (toAdd.length > 0) {
+            const insertStmt = this.db.prepare(
+                'INSERT OR IGNORE INTO space_salesperson_shares (space_id, salesperson_id, shared_at) VALUES (?, ?, ?)'
+            );
+            const insertBatch = toAdd.map((spId) => insertStmt.bind(id, spId, nowMs));
+            await executeBatchChunks(this.db, insertBatch);
+        }
+
+        for (const removeChunk of chunkArray(toRemove, 90)) {
+            await this.db
+                .prepare(
+                    `DELETE FROM space_salesperson_shares WHERE space_id = ? AND salesperson_id IN ${inClause(removeChunk)}`
+                )
+                .bind(id, ...removeChunk)
+                .run();
+        }
     }
     /**
      * 获取销售员可见的共享空间列表
      * @param salespersonId 销售员 ID
      * @returns 空间列表
      */
-    async findAllForSalesperson(salespersonId) {
-        const now = Date.now();
+    async findAllForSalesperson(salespersonId, { limit = DEFAULT_SPACE_LIST_LIMIT } = {}) {
+        const now = this.now();
+        const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_LIST_LIMIT, MAX_SPACE_LIST_LIMIT);
         const { results } = await this.db.prepare(`
             SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
                 COALESCE(sf_count.file_count, 0) as file_count,
@@ -494,7 +582,8 @@ export class SpaceRepository {
                ))
               )
             ORDER BY s.updated_at DESC
-        `).bind(now, salespersonId).all();
+            LIMIT ?
+        `).bind(now, salespersonId, safeLimit).all();
         return (results || []).map((row) => this._stripSensitiveSpaceFields(row));
     }
     /**
@@ -503,8 +592,9 @@ export class SpaceRepository {
      * @param salespersonId 销售员 ID
      * @returns 空间详情（含文件），不存在或无权限时返回 null
      */
-    async findByIdForSalesperson(spaceId, salespersonId) {
-        const now = Date.now();
+    async findByIdForSalesperson(spaceId, salespersonId, { limit = DEFAULT_SPACE_FILES_LIMIT } = {}) {
+        const now = this.now();
+        const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_FILES_LIMIT, MAX_SPACE_FILES_LIMIT);
         const space = await this.db.prepare(`
             SELECT ${this._salespersonSafeSpaceColumnsSQL('s')},
                 f.storage_key as cover_storage_key,
@@ -529,7 +619,8 @@ export class SpaceRepository {
             JOIN space_files sf ON f.id = sf.file_id
             WHERE sf.space_id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)
             ORDER BY sf.section, sf.sort_order ASC, f.created_at DESC
-        `).bind(spaceId).all();
+            LIMIT ?
+        `).bind(spaceId, safeLimit).all();
         return { ...this._stripSensitiveSpaceFields(space), files };
     }
 }

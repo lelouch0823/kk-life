@@ -33,7 +33,10 @@ describe('Folder Utils', () => {
       expect(id).toBe('existing-id');
       expect(env.DB.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT OR IGNORE'));
       expect(env.DB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('SELECT id FROM folders')
+        expect.stringContaining('AND is_deleted = 0')
+      );
+      expect(env.DB.prepare).toHaveBeenCalledWith(
+        expect.stringContaining("(parent_id IS NULL OR parent_id = 'root')")
       );
     });
 
@@ -71,12 +74,27 @@ describe('Folder Utils', () => {
   });
 
   describe('moveFilesToFolder', () => {
-    it('should update folder_id for multiple file IDs', async () => {
+    it('should update folder_id with updated_at and active filter for multiple file IDs', async () => {
       await moveFilesToFolder(env, ['file1', 'file2'], 'folder-a');
-      expect(env.DB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE files SET folder_id = ? WHERE id IN (?,?)')
+      const sql = env.DB.prepare.mock.calls[0][0];
+      expect(sql).toContain('UPDATE files');
+      expect(sql).toContain('SET folder_id = ?, updated_at = ?');
+      expect(sql).toContain('WHERE id IN (?,?)');
+      expect(sql).toContain('AND (is_deleted IS NULL OR is_deleted = 0)');
+      expect(statement.bind).toHaveBeenCalledWith(
+        'folder-a',
+        expect.any(Number),
+        'file1',
+        'file2'
       );
-      expect(statement.bind).toHaveBeenCalledWith('folder-a', 'file1', 'file2');
+    });
+
+    it('should chunk more than 90 file IDs to respect D1 bind parameter limit', async () => {
+      const ids = Array.from({ length: 105 }, (_, i) => `file-${i}`);
+      await moveFilesToFolder(env, ids, 'folder-a');
+      expect(env.DB.prepare).toHaveBeenCalledTimes(2);
+      expect(statement.bind.mock.calls[0]).toHaveLength(92);
+      expect(statement.bind.mock.calls[1]).toHaveLength(17);
     });
 
     it('should return early if no file IDs provided', async () => {

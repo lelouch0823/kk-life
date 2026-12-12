@@ -4,8 +4,10 @@ import { Hono } from 'hono';
 const mocks = vi.hoisted(() => ({
   fileFindByIds: vi.fn(),
   fileRestoreBatch: vi.fn(),
+  fileRestoreBatchReturning: vi.fn(),
   folderFindById: vi.fn(),
   folderRestore: vi.fn(),
+  folderRestoreBatchReturning: vi.fn(),
   scheduleAuditEvent: vi.fn(),
   publishDomainEventsAndPoll: vi.fn(async () => []),
 }));
@@ -15,6 +17,7 @@ vi.mock('../../../../../repositories/FileRepository.js', () => ({
     findTrash: vi.fn(async () => []),
     findByIds: mocks.fileFindByIds,
     restoreBatch: mocks.fileRestoreBatch,
+    restoreBatchReturning: mocks.fileRestoreBatchReturning,
   })),
 }));
 
@@ -23,6 +26,7 @@ vi.mock('../../../../../repositories/FolderRepository.js', () => ({
     findTrash: vi.fn(async () => []),
     findById: mocks.folderFindById,
     restore: mocks.folderRestore,
+    restoreBatchReturning: mocks.folderRestoreBatchReturning,
   })),
 }));
 
@@ -59,6 +63,10 @@ describe('manage trash outbox routes', () => {
       { id: 'file-2', folder_id: 'root', deleted_at: 100 },
     ]);
     mocks.fileRestoreBatch.mockResolvedValue(undefined);
+    mocks.fileRestoreBatchReturning.mockResolvedValue([
+      { id: 'file-1', folder_id: 'folder-a', name: 'f1.png' },
+      { id: 'file-2', folder_id: 'root', name: 'f2.png' },
+    ]);
     mocks.folderFindById
       .mockResolvedValueOnce({ id: 'folder-a', parent_id: 'root', name: 'Folder A', is_deleted: 1, deleted_at: 100 })
       .mockResolvedValueOnce({
@@ -69,6 +77,10 @@ describe('manage trash outbox routes', () => {
         deleted_at: 100,
       });
     mocks.folderRestore.mockResolvedValue(undefined);
+    mocks.folderRestoreBatchReturning.mockResolvedValue([
+      { id: 'folder-a', parent_id: 'root', name: 'Folder A' },
+      { id: 'folder-b', parent_id: 'folder-a', name: 'Folder B' },
+    ]);
   });
 
   it('publishes restore update events for restored files and folders', async () => {

@@ -91,7 +91,10 @@ async function buildGalleryResponse(folder, files, subfolders, env) {
   };
 }
 
-async function loadGalleryData(env, shareToken) {
+const MAX_GALLERY_FILES_LIMIT = 1000;
+const MAX_GALLERY_SUBFOLDERS_LIMIT = 500;
+
+async function loadGalleryMetadata(env, shareToken) {
   // R1（审查 F-3）：回收站中的文件夹分享必须立即失效——软删除只置 is_deleted，
   // 不清 share_token/is_public，缺少过滤会让客户在冷静期内继续拉取全部照片。
   const folder = await env.DB.prepare(
@@ -114,6 +117,11 @@ async function loadGalleryData(env, shareToken) {
     return { errorResponse: error(MSG.SPACE.EXPIRED || 'Share expired', 410) };
   }
 
+  return { folder };
+}
+
+async function loadGalleryContents(env, folderId) {
+  const nowMs = Date.now();
   const [{ results: files }, { results: subfolders }] = await Promise.all([
     env.DB.prepare(
       `
@@ -130,24 +138,30 @@ async function loadGalleryData(env, shareToken) {
       WHERE folder_id = ?
         AND (is_deleted IS NULL OR is_deleted = 0)
       ORDER BY created_at DESC
+      LIMIT ?
     `
     )
-      .bind(folder.id)
+      .bind(folderId, MAX_GALLERY_FILES_LIMIT)
       .all(),
     env.DB.prepare(
       `
       SELECT id, name, share_token, is_public,
              (SELECT COUNT(*) FROM files WHERE folder_id = folders.id AND (is_deleted IS NULL OR is_deleted = 0)) as file_count
       FROM folders 
-      WHERE parent_id = ? AND is_public = 1 AND is_deleted = 0
+      WHERE parent_id = ?
+        AND is_public = 1
+        AND is_deleted = 0
+        AND share_token IS NOT NULL
+        AND (share_expires_at IS NULL OR share_expires_at >= ?)
       ORDER BY name ASC
+      LIMIT ?
     `
     )
-      .bind(folder.id)
+      .bind(folderId, nowMs, MAX_GALLERY_SUBFOLDERS_LIMIT)
       .all(),
   ]);
 
-  return { folder, files, subfolders };
+  return { files: files || [], subfolders: subfolders || [] };
 }
 
 export async function onRequestGet(context) {
@@ -155,9 +169,10 @@ export async function onRequestGet(context) {
   const shareToken = params.token;
 
   try {
-    const loaded = await loadGalleryData(env, shareToken);
+    // 先查轻量元数据并在加密画廊处早退，避免未鉴权 GET 拉取全量文件与子目录
+    const loaded = await loadGalleryMetadata(env, shareToken);
     if (loaded.errorResponse) return loaded.errorResponse;
-    const { folder, files, subfolders } = loaded;
+    const { folder } = loaded;
 
     if (folder.password) {
       return success({ requiresPassword: true }, MSG.SPACE.PASSWORD_REQUIRED, 401, {
@@ -165,12 +180,13 @@ export async function onRequestGet(context) {
       });
     }
 
+    const { files, subfolders } = await loadGalleryContents(env, folder.id);
     return success(await buildGalleryResponse(folder, files, subfolders, env), 'Success', 200, {
       'Cache-Control': PUBLIC_SHARE_CACHE_CONTROL,
     });
   } catch (err) {
     console.error(`${MSG.COMMON.LOAD_FAILED}:`, err);
-    return error(`${MSG.COMMON.LOAD_FAILED}: ${err.message}`, 500);
+    return error(MSG.COMMON.LOAD_FAILED, 500);
   }
 }
 
@@ -190,17 +206,30 @@ export async function onRequestPost(context) {
       return error(MSG.USER.PASSWORD_REQUIRED, 400);
     }
 
-    const loaded = await loadGalleryData(env, shareToken);
+    const throttleIdentifier = buildShareLockoutKey('gallery', shareToken);
+    const hasThrottleKv = Boolean(env?.RATE_LIMIT_KV || env?.KV);
+    if (hasThrottleKv) {
+      // 密码限流前置到所有 DB 查询之前，阻断受锁定攻击者反复放大消耗 D1 配额
+      const preThrottleError = await authorizePublicPasswordAttempt(
+        env,
+        request,
+        throttleIdentifier
+      );
+      if (preThrottleError) return preThrottleError;
+    }
+
+    const loaded = await loadGalleryMetadata(env, shareToken);
     if (loaded.errorResponse) return loaded.errorResponse;
-    const { folder, files, subfolders } = loaded;
+    const { folder } = loaded;
 
     if (!folder.password) {
       return error(MSG.SPACE.NO_PASSWORD_REQUIRED, 400);
     }
 
-    const throttleIdentifier = buildShareLockoutKey('gallery', shareToken);
-    const throttleError = await authorizePublicPasswordAttempt(env, request, throttleIdentifier);
-    if (throttleError) return throttleError;
+    if (!hasThrottleKv) {
+      const throttleError = await authorizePublicPasswordAttempt(env, request, throttleIdentifier);
+      if (throttleError) return throttleError;
+    }
 
     const pepper = env?.PASSWORD_PEPPER || env?.JWT_SECRET;
     if (!(await verifySharePassword(password, folder.password, pepper))) {
@@ -210,6 +239,8 @@ export async function onRequestPost(context) {
     }
 
     await clearPublicPasswordFailures(env, request, throttleIdentifier);
+    // 密码验证通过后再拉取文件列表与子目录
+    const { files, subfolders } = await loadGalleryContents(env, folder.id);
     return success(
       await buildGalleryResponse(folder, files, subfolders, env),
       MSG.AUTH.VERIFY_SUCCESS,
@@ -218,6 +249,6 @@ export async function onRequestPost(context) {
     );
   } catch (err) {
     console.error('Gallery password verification failed:', err);
-    return error(`${MSG.AUTH.VERIFY_FAILED}: ${err.message}`, 500);
+    return error(MSG.AUTH.VERIFY_FAILED, 500);
   }
 }

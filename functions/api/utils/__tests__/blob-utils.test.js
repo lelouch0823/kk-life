@@ -58,11 +58,11 @@ describe('Blob Utils', () => {
   });
 
   describe('incrementRefCount', () => {
-    it('should call update ref_count', async () => {
+    it('should atomically increment ref_count and clear gc_eligible_at', async () => {
       env.DB.run.mockResolvedValueOnce({ meta: { changes: 1 } });
-      await incrementRefCount(env, 'h1');
+      await expect(incrementRefCount(env, 'h1')).resolves.toBe(true);
       expect(env.DB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE blobs SET ref_count = ref_count + 1')
+        expect.stringContaining('UPDATE blobs SET ref_count = ref_count + 1, gc_eligible_at = NULL')
       );
     });
 
@@ -79,73 +79,62 @@ describe('Blob Utils', () => {
   });
 
   describe('decrementRefCount', () => {
-    it('should decrement ref_count, claim-delete the row, then delete R2 object', async () => {
-      // batch 返回: [updateResult, selectResult]
+    it('should mark gc_eligible_at instead of inline deleting R2 when ref_count reaches zero', async () => {
+      // P1-17 延迟 GC 契约：batch 返回 [updateResult, selectResult] 后，仅标记 gc_eligible_at，不内联删除 R2
       env.DB.batch.mockResolvedValueOnce([
         { success: true },
-        { results: [{ ref_count: 0, size: 100, mime_type: 'image/png' }] },
+        { results: [{ ref_count: 0 }] },
       ]);
       env.DB.run.mockResolvedValueOnce({ meta: { changes: 1 } });
 
-      const deleted = await decrementRefCount(env, 'hash1');
+      const marked = await decrementRefCount(env, 'hash1');
 
-      expect(deleted).toBe(true);
+      expect(marked).toBe(true);
       expect(env.DB.batch).toHaveBeenCalled();
-      expect(env.R2_BUCKET.delete).toHaveBeenCalledWith('hash1');
-    });
-
-    it('should skip object deletion when a concurrent upload revived the row (claim miss)', async () => {
-      // SELECT 观察到 ref_count=0 后、认领 DELETE 前被并发秒传复活（0→1）：
-      // 认领 changes()=0，必须跳过 R2 删除，否则新引用指向已删对象（审查 B4）
-      env.DB.batch.mockResolvedValueOnce([
-        { success: true },
-        { results: [{ ref_count: 0, size: 100, mime_type: 'image/png' }] },
-      ]);
-      env.DB.run.mockResolvedValueOnce({ meta: { changes: 0 } });
-
-      const deleted = await decrementRefCount(env, 'hash1');
-
-      expect(deleted).toBe(false);
+      expect(env.DB.prepare).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'UPDATE blobs SET gc_eligible_at = ? WHERE content_hash = ? AND ref_count <= 0 AND gc_eligible_at IS NULL'
+        )
+      );
       expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
     });
 
-    it('should re-create a tombstone row for retry when R2 deletion fails', async () => {
+    it('should skip gc_eligible_at marking when a concurrent upload revived the row (changes=0)', async () => {
+      // SELECT 观察到 ref_count=0 后、标记前被并发秒传复活（0→1）：WHERE ref_count <= 0 命中 0 行
       env.DB.batch.mockResolvedValueOnce([
         { success: true },
-        { results: [{ ref_count: 0, size: 100, mime_type: 'image/png' }] },
+        { results: [{ ref_count: 0 }] },
       ]);
-      env.DB.run.mockResolvedValueOnce({ meta: { changes: 1 } });
-      env.R2_BUCKET.delete.mockRejectedValueOnce(new Error('R2 Error'));
+      env.DB.run.mockResolvedValueOnce({ meta: { changes: 0 } });
 
-      await expect(decrementRefCount(env, 'hash1')).rejects.toThrow('R2 Error');
+      const marked = await decrementRefCount(env, 'hash1');
 
-      // 行已认领删除；R2 失败后以 ref_count=0 重建墓碑行保留重试入口
-      expect(env.DB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('INSERT OR IGNORE INTO blobs')
-      );
+      expect(marked).toBe(false);
+      expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
     });
 
-    it('should tolerate missing R2 objects when ref_count reaches zero', async () => {
-      // R2 delete 幂等：对象不存在时正常成功（不抛错）
+    it('should return false when already marked gc_eligible_at (idempotent)', async () => {
       env.DB.batch.mockResolvedValueOnce([
-        { success: true },
-        { results: [{ ref_count: 0, size: 100, mime_type: 'image/png' }] },
+        { success: true, meta: { changes: 0 } },
+        { results: [{ ref_count: 0 }] },
       ]);
-      env.DB.run.mockResolvedValueOnce({ meta: { changes: 1 } });
+      env.DB.run.mockResolvedValueOnce({ meta: { changes: 0 } });
 
-      const deleted = await decrementRefCount(env, 'hash1');
+      const marked = await decrementRefCount(env, 'hash1');
 
-      expect(deleted).toBe(true);
-      expect(env.R2_BUCKET.delete).toHaveBeenCalledWith('hash1');
+      expect(marked).toBe(false);
+      expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
     });
 
     it('should just decrement ref_count if not last reference', async () => {
       env.DB.batch.mockResolvedValueOnce([{ success: true }, { results: [{ ref_count: 1 }] }]);
 
-      const deleted = await decrementRefCount(env, 'hash1');
+      const marked = await decrementRefCount(env, 'hash1');
 
-      expect(deleted).toBe(false);
+      expect(marked).toBe(false);
       expect(env.DB.batch).toHaveBeenCalled();
+      expect(env.DB.run).not.toHaveBeenCalled();
+      expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
     });
 
     it('should return false if hash not found after update', async () => {
@@ -160,7 +149,7 @@ describe('Blob Utils', () => {
     it('guards decrement SQL with ref_count > 0 so tombstones never go negative', async () => {
       env.DB.batch.mockResolvedValueOnce([
         { success: true, meta: { changes: 0 } },
-        { results: [{ ref_count: 0, size: 100, mime_type: 'image/png' }] },
+        { results: [{ ref_count: 0 }] },
       ]);
       env.DB.run.mockResolvedValueOnce({ meta: { changes: 1 } });
 
@@ -168,19 +157,7 @@ describe('Blob Utils', () => {
       expect(env.DB.prepare).toHaveBeenCalledWith(
         expect.stringContaining('WHERE content_hash = ? AND ref_count > 0')
       );
-    });
-
-    it('rethrows the original R2 error even when tombstone restoration also fails', async () => {
-      env.DB.batch.mockResolvedValueOnce([
-        { success: true },
-        { results: [{ ref_count: 0, size: 100, mime_type: 'image/png' }] },
-      ]);
-      env.DB.run
-        .mockResolvedValueOnce({ meta: { changes: 1 } })
-        .mockRejectedValueOnce(new Error('D1 tombstone write failed'));
-      env.R2_BUCKET.delete.mockRejectedValueOnce(new Error('R2 Primary Error'));
-
-      await expect(decrementRefCount(env, 'hash1')).rejects.toThrow('R2 Primary Error');
+      expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
     });
   });
 
@@ -214,7 +191,19 @@ describe('Blob Utils', () => {
 
       await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
       expect(env.DB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE blobs SET ref_count = ref_count + 1')
+        expect.stringContaining('UPDATE blobs SET ref_count = ref_count + 1, gc_eligible_at = NULL')
+      );
+    });
+
+    it('throws when blob cannot be created or claimed even after retry', async () => {
+      env.DB.run
+        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } })
+        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } })
+        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } })
+        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } });
+
+      await expect(uploadToBlobStorage(env, 'h1', 'stream', 'm', 10)).rejects.toThrow(
+        'Failed to claim CAS blob reference'
       );
     });
   });

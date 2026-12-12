@@ -24,7 +24,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../../../repositories/FileRepository.js', () => ({
   FileRepository: vi.fn(() => ({
     findById: mocks.fileFindById,
+    findActiveById: mocks.fileFindById,
     findByIds: mocks.fileFindByIds,
+    findActiveByIds: mocks.fileFindByIds,
     findByOriginalHash: mocks.fileFindByOriginalHash,
     findByNameInFolder: mocks.fileFindByNameInFolder,
     create: mocks.fileCreate,
@@ -350,5 +352,68 @@ describe('manage files outbox routes', () => {
       { waitUntil: vi.fn() }
     );
     expect(moveRes.status).toBe(404);
+  });
+
+  it('validates target folderId on POST / and rejects empty string or deleted folder', async () => {
+    const app = createApp();
+
+    const emptyFolderRes = await app.request(
+      'http://localhost/api/manage/files',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'doc.png',
+          storageKey: 'key-1',
+          folderId: '',
+        }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(emptyFolderRes.status).toBe(400);
+    expect(mocks.fileCreate).not.toHaveBeenCalled();
+
+    mocks.folderFindById.mockResolvedValueOnce({
+      id: 'folder-trashed',
+      name: 'Trashed',
+      is_deleted: 1,
+    });
+    const trashedFolderRes = await app.request(
+      'http://localhost/api/manage/files',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'doc.png',
+          storageKey: 'key-1',
+          folderId: 'folder-trashed',
+        }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(trashedFolderRes.status).toBe(404);
+    expect(mocks.fileCreate).not.toHaveBeenCalled();
+  });
+
+  it('passes moving file ids to findConflictingNames to exclude self on batch move', async () => {
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/files/batch/move',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: ['file-1', 'file-2'], targetFolderId: 'folder-target' }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(res.status).toBe(200);
+    expect(mocks.fileFindConflictingNames).toHaveBeenCalledWith(
+      'folder-target',
+      ['hero.jpg', 'detail.jpg'],
+      ['file-1', 'file-2']
+    );
   });
 });

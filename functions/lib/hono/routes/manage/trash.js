@@ -16,6 +16,8 @@ import { getManageTrashCacheUrls } from '../_shared/cache-urls.js';
 import { chunkArray } from '../../../../lib/db/batch.js';
 import { inClause } from '../../../../api/utils/sql.js';
 import { RestoreSchema, DeleteTrashSchema } from '../../schemas/trash.js';
+import { ConflictError } from '../../errors.js';
+import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
 
 /**
  * 在删除 files 行前做 storage_mirrors 只读快照（不执行写操作）。
@@ -64,11 +66,12 @@ async function snapshotStorageMirrorsForTrashedFolder(env, folderId) {
   }
 
   const { results = [] } = await env.DB.prepare(
-    `WITH RECURSIVE descendant_folders AS (
-       SELECT id FROM folders WHERE id = ? AND is_deleted = 1
+    `WITH RECURSIVE descendant_folders(id, depth) AS (
+       SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 1
        UNION
-       SELECT f.id FROM folders f
+       SELECT f.id, df.depth + 1 FROM folders f
        JOIN descendant_folders df ON f.parent_id = df.id
+       WHERE df.depth < 32
      )
      SELECT sm.file_id, sm.provider, sm.provider_file_id, sm.status, sm.error, sm.synced_at
      FROM storage_mirrors sm
@@ -97,20 +100,27 @@ async function snapshotStorageMirrorsForTrashedFolder(env, folderId) {
 
 /**
  * B-M6：彻底删除时同步清理 storage_mirrors 记录与镜像副本。
- * StorageMirrorRepository.findByFileId 将 provider_file_id 映射为 mirror.id，
- * 且 BaseStorageProvider 统一提供 deleteFile(fileId) 方法。
+ * 当调用方已传入 prefetchedMirrors Map 时，缺失键直接视为无镜像（不再回查 DB），
+ * 且仅对有镜像记录的文件执行分块批量 DELETE，消除 2N 次冗余 D1 往返。
  */
 async function purgeStorageMirrors(env, fileIds, prefetchedMirrors = null) {
   const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
   if (!uniqueIds.length) return;
-  const mirrorRepo = new StorageMirrorRepository(env.DB);
+
+  const hasPrefetchMap = prefetchedMirrors instanceof Map;
+  const mirrorRepo = hasPrefetchMap ? null : new StorageMirrorRepository(env.DB);
+  const fileIdsWithMirrors = [];
+
   for (const fileId of uniqueIds) {
-    const prefetched = prefetchedMirrors instanceof Map ? prefetchedMirrors.get(fileId) : undefined;
-    const mirrors =
-      Array.isArray(prefetched) && prefetched.length > 0
-        ? prefetched
-        : await mirrorRepo.findByFileId(fileId);
-    for (const mirror of mirrors || []) {
+    const mirrors = hasPrefetchMap
+      ? prefetchedMirrors.get(fileId) || []
+      : await mirrorRepo.findByFileId(fileId);
+    if (!Array.isArray(mirrors) || mirrors.length === 0) {
+      continue;
+    }
+
+    fileIdsWithMirrors.push(fileId);
+    for (const mirror of mirrors) {
       const providerFileId = mirror?.provider_file_id ?? mirror?.id;
       if (!providerFileId) continue;
       const provider = getStorageProvider(env, mirror.provider);
@@ -131,12 +141,21 @@ async function purgeStorageMirrors(env, fileIds, prefetchedMirrors = null) {
         );
       }
     }
-    await env.DB.prepare('DELETE FROM storage_mirrors WHERE file_id = ?').bind(fileId).run();
+  }
+
+  if (fileIdsWithMirrors.length > 0 && typeof env?.DB?.prepare === 'function') {
+    for (const idChunk of chunkArray(fileIdsWithMirrors, 90)) {
+      await env.DB.prepare(`DELETE FROM storage_mirrors WHERE file_id IN ${inClause(idChunk)}`)
+        .bind(...idChunk)
+        .run();
+    }
   }
 }
 
 /**
  * 仅对本请求原子 DELETE ... RETURNING 实际认领删除的文件行执行镜像、CAS blob 与 R2 对象清理。
+ * 逐条 try/catch 收集错误，确保本批全部已认领行均完成 decrementRefCount / R2 清理后再汇总报错，
+ * 避免第 1 条失败中断循环导致第 2..N 条永久泄漏 ref_count 与 R2 孤儿对象。
  */
 async function cleanupClaimedFileObjects(env, claimedFiles, prefetchedMirrors = null) {
   if (!Array.isArray(claimedFiles) || claimedFiles.length === 0) return;
@@ -147,16 +166,30 @@ async function cleanupClaimedFileObjects(env, claimedFiles, prefetchedMirrors = 
     prefetchedMirrors
   );
 
+  const errors = [];
   for (const f of claimedFiles) {
-    if (f.content_hash) {
-      await decrementRefCount(env, f.content_hash);
-    } else if (env.R2_BUCKET && f.storage_key) {
-      try {
+    try {
+      if (f.content_hash) {
+        await decrementRefCount(env, f.content_hash);
+      } else if (env.R2_BUCKET && f.storage_key) {
         await env.R2_BUCKET.delete(f.storage_key);
-      } catch (err) {
-        throw new Error(`R2 对象删除失败（${f.storage_key}）：${err?.message || err}`);
       }
+    } catch (err) {
+      const message = f.content_hash
+        ? `CAS Blob 引用扣减失败（${f.content_hash}）：${err?.message || err}`
+        : `R2 对象删除失败（${f.storage_key}）：${err?.message || err}`;
+      console.error('[Trash] cleanupClaimedFileObjects item failed:', f.id, message);
+      errors.push(new Error(message));
     }
+  }
+
+  if (errors.length > 0) {
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    throw new Error(
+      `清理已删除文件对象部分失败（${errors.length}/${claimedFiles.length}）：${errors[0].message}`
+    );
   }
 }
 
@@ -245,17 +278,46 @@ app.get('/', requirePermission('files:read'), withCache(15), async (c) => {
 
   const [files, folders] = await Promise.all([fileRepo.findTrash(), folderRepo.findTrash()]);
 
-  // 格式化响应
+  // 白名单 DTO 映射（严禁 ...f 展开透传 folders.password 等敏感列）
   const formattedFiles = files.map((f) => ({
-    ...f,
+    id: f.id,
+    folder_id: f.folder_id,
+    folderId: f.folder_id,
+    name: f.name,
+    original_name: f.original_name,
+    originalName: f.original_name,
+    size: f.size,
+    mime_type: f.mime_type,
+    mimeType: f.mime_type,
+    storage_key: f.storage_key,
+    is_public: f.is_public,
+    status: f.status,
+    original_path: f.original_path,
+    created_at: f.created_at,
+    updated_at: f.updated_at,
+    deleted_at: f.deleted_at,
     type: 'file',
     url: getFileUrl(f.storage_key),
-    originalName: f.original_name,
     deletedAt: f.deleted_at,
   }));
 
   const formattedFolders = folders.map((f) => ({
-    ...f,
+    id: f.id,
+    parent_id: f.parent_id,
+    parentId: f.parent_id,
+    name: f.name,
+    description: f.description,
+    share_token: f.share_token,
+    shareToken: f.share_token,
+    share_expires_at: f.share_expires_at,
+    is_public: f.is_public,
+    isPublic: Boolean(f.is_public),
+    hasPassword: Boolean(f.has_password),
+    is_system: f.is_system,
+    original_path: f.original_path,
+    created_at: f.created_at,
+    updated_at: f.updated_at,
+    deleted_at: f.deleted_at,
     type: 'folder',
     deletedAt: f.deleted_at,
   }));
@@ -282,31 +344,26 @@ app.post(
 
     const fileRepo = new FileRepository(env.DB);
     const folderRepo = new FolderRepository(env.DB);
-    const [filesFetched, foldersFetched] = await Promise.all([
-      fileIds.length > 0 ? fileRepo.findByIds(fileIds) : [],
-      folderIds.length > 0 ? Promise.all(folderIds.map((id) => folderRepo.findById(id))) : [],
-    ]);
 
-    // B5：只还原确实在回收站内的条目。活跃条目混入时静默跳过——
-    // restoreBatch 对未删除行虽是无害 no-op，但 outbox 事件与审计计数
-    // 必须与实际还原的条目一致，且防止把"还原"当作探测/扰动活跃数据的入口
-    const filesToRestore = (filesFetched || []).filter(
-      (file) => file?.deleted_at !== null && file?.deleted_at !== undefined
-    );
-    const foldersToRestore = (foldersFetched || []).filter(
-      (folder) => folder && folder.deleted_at !== null && folder.deleted_at !== undefined
-    );
-
-    if (filesToRestore.length > 0) {
-      await fileRepo.restoreBatch(filesToRestore.map((file) => file.id));
-    }
-
-    if (foldersToRestore.length > 0) {
-      await Promise.all(foldersToRestore.map((folder) => folderRepo.restore(folder.id)));
+    // 原子按 is_deleted = 1 + 批量 IN + RETURNING 获取真实还原行，消除 N+1 与并发计数失真
+    let restoredFiles = [];
+    let restoredFolders = [];
+    try {
+      const [filesResult, foldersResult] = await Promise.all([
+        fileIds.length > 0 ? fileRepo.restoreBatchReturning(fileIds) : [],
+        folderIds.length > 0 ? folderRepo.restoreBatchReturning(folderIds) : [],
+      ]);
+      restoredFiles = filesResult || [];
+      restoredFolders = foldersResult || [];
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new ConflictError(MSG.FOLDER.NAME_CONFLICT || '目标目录下已存在同名活跃文件夹，无法还原');
+      }
+      throw err;
     }
 
     const outboxEvents = [
-      ...filesToRestore.map((file) => ({
+      ...restoredFiles.map((file) => ({
         event_type: 'v1_file_updated',
         aggregate_type: 'file',
         aggregate_id: file.id,
@@ -315,7 +372,7 @@ app.post(
           folder_ids: [file.folder_id],
         },
       })),
-      ...foldersToRestore.map((folder) => ({
+      ...restoredFolders.map((folder) => ({
         event_type: 'v1_folder_updated',
         aggregate_type: 'folder',
         aggregate_id: folder.id,
@@ -328,7 +385,7 @@ app.post(
     await publishDomainEventsAndPoll(
       c,
       outboxEvents,
-      `manage-trash-restore:${filesToRestore.length}:${foldersToRestore.length}`
+      `manage-trash-restore:${restoredFiles.length}:${restoredFolders.length}`
     );
     // 还原/彻底删除都会改变回收站列表内容，失效 trash scope 缓存
     //（restore 对文件/文件夹主列表的失效由 outbox 的 cache consumer 负责）
@@ -339,8 +396,8 @@ app.post(
       result: 'success',
       severity: 'high',
       targetType: 'trash',
-      summary: `Restored ${filesToRestore.length + foldersToRestore.length} trash items`,
-      metadata: { fileCount: filesToRestore.length, folderCount: foldersToRestore.length },
+      summary: `Restored ${restoredFiles.length + restoredFolders.length} trash items`,
+      metadata: { fileCount: restoredFiles.length, folderCount: restoredFolders.length },
     });
 
     return c.json({ success: true, message: MSG.COMMON.RESTORE_SUCCESS || 'Restore successful' });

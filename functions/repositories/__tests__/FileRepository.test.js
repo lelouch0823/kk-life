@@ -72,6 +72,7 @@ describe('FileRepository', () => {
       'application/octet-stream',
       null,
       null,
+      0,
       null,
       Date.now(),
       Date.now()
@@ -125,6 +126,7 @@ describe('FileRepository', () => {
       'application/octet-stream',
       null,
       null,
+      0,
       null,
       Date.now(),
       Date.now()
@@ -139,6 +141,7 @@ describe('FileRepository', () => {
       'application/octet-stream',
       null,
       null,
+      0,
       null,
       Date.now(),
       Date.now()
@@ -228,7 +231,7 @@ describe('FileRepository', () => {
 
     await expect(repo.update('file-1', { is_public: 1 })).resolves.toBe(true);
     expect(db.prepare).toHaveBeenCalledWith(
-      'UPDATE files SET is_public = ?, updated_at = ? WHERE id = ?'
+      'UPDATE files SET is_public = ?, updated_at = ? WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)'
     );
     expect(statement.bind).toHaveBeenCalledWith(1, 555, 'file-1');
     expect(statement.run).toHaveBeenCalledTimes(1);
@@ -256,9 +259,18 @@ describe('FileRepository', () => {
     expect(statements).toHaveLength(2);
     expect(statements[0].bind.mock.calls[0][0]).toBe('folder-2');
     expect(statements[0].bind.mock.calls[0][1]).toBe(Date.now());
+    expect(statements[0].bind.mock.calls[0]).toHaveLength(92);
     expect(statements[1].bind.mock.calls[0]).toEqual([
       'folder-2',
       Date.now(),
+      'file-90',
+      'file-91',
+      'file-92',
+      'file-93',
+      'file-94',
+      'file-95',
+      'file-96',
+      'file-97',
       'file-98',
       'file-99',
     ]);
@@ -306,9 +318,9 @@ describe('FileRepository', () => {
     await repo.restoreBatch([]);
     await repo.restoreBatch(['file-1', 'file-2']);
 
-    expect(statements[0].bind).toHaveBeenCalledWith(Date.now(), 'file-1');
-    expect(statements[1].bind).toHaveBeenCalledWith(Date.now(), 'file-1', 'file-2');
-    expect(statements[2].bind).toHaveBeenCalledWith('file-1', 'file-2');
+    expect(statements[0].bind).toHaveBeenCalledWith(Date.now(), Date.now(), 'file-1');
+    expect(statements[1].bind).toHaveBeenCalledWith(Date.now(), Date.now(), 'file-1', 'file-2');
+    expect(statements[2].bind).toHaveBeenCalledWith(Date.now(), 'file-1', 'file-2');
   });
 
   it('delegates trash lookup to the path-aware implementation', async () => {
@@ -405,9 +417,26 @@ describe('FileRepository', () => {
     await expect(repo.findConflictingNames('root', ['root.jpg'])).resolves.toEqual(['root.jpg']);
     await expect(repo.findConflictingNames('root', [])).resolves.toEqual([]);
 
-    expect(nestedFirst.bind.mock.calls[0]).toHaveLength(99);
+    expect(nestedFirst.bind.mock.calls[0]).toHaveLength(91);
     expect(nestedFirst.bind.mock.calls[0].at(-1)).toBe('folder-2');
     expect(db.prepare.mock.calls[2][0]).toContain("(folder_id = 'root' OR folder_id IS NULL)");
+  });
+
+  it('excludes moving self file ids in findConflictingNames', async () => {
+    const stmt = createStatement('conflict-self', {
+      allResult: {
+        results: [
+          { id: 'file-1', name: 'same.jpg' },
+          { id: 'file-other', name: 'clash.jpg' },
+        ],
+      },
+    });
+    const db = { prepare: vi.fn(() => stmt) };
+    const repo = new FileRepository(db);
+
+    await expect(
+      repo.findConflictingNames('folder-2', ['same.jpg', 'clash.jpg'], ['file-1'])
+    ).resolves.toEqual(['clash.jpg']);
   });
 
   it('loads files by ids in chunks and skips empty inputs', async () => {
@@ -427,8 +456,10 @@ describe('FileRepository', () => {
       repo.findByIds(Array.from({ length: 99 }, (_, index) => `file-${index}`))
     ).resolves.toEqual([{ id: 'file-1' }, { id: 'file-99' }]);
 
-    expect(firstChunk.bind.mock.calls[0]).toHaveLength(98);
-    expect(secondChunk.bind.mock.calls[0]).toEqual(['file-98']);
+    expect(firstChunk.bind.mock.calls[0]).toHaveLength(90);
+    expect(secondChunk.bind.mock.calls[0]).toHaveLength(9);
+    expect(secondChunk.bind.mock.calls[0][0]).toBe('file-90');
+    expect(secondChunk.bind.mock.calls[0][8]).toBe('file-98');
   });
 
   it('atomically deletes a single trashed file with RETURNING and skips empty id', async () => {

@@ -63,19 +63,43 @@ function applyFileSecurityHeaders(headers, fileRecord) {
   }
 }
 
+/**
+ * 按精确 id 优先、其次按 storage_key 查找活跃文件记录（强制 is_deleted = 0）。
+ * - 先精确查 id = ? AND is_deleted = 0（主键 O(1)）；
+ * - 未命中时按 storage_key = ? AND is_deleted = 0（命中 idx_files_storage_key_deleted），
+ *   避免 CAS 共享同一 storage_key 的某一副本软删后误伤全站活跃副本。
+ */
 async function loadFileRecord(env, fileId) {
   if (!env.DB) return null;
-  return env.DB.prepare(
+  const byId = await env.DB.prepare(
     `SELECT id, folder_id, storage_key, mime_type, is_deleted, created_by
      FROM files
-     WHERE storage_key = ? OR id = ?
+     WHERE id = ? AND is_deleted = 0
      LIMIT 1`
   )
-    .bind(fileId, fileId)
+    .bind(fileId)
     .first();
+  if (byId) {
+    return { record: byId, matchBy: 'id' };
+  }
+
+  const byStorageKey = await env.DB.prepare(
+    `SELECT id, folder_id, storage_key, mime_type, is_deleted, created_by
+     FROM files
+     WHERE storage_key = ? AND is_deleted = 0
+     ORDER BY created_at ASC, id ASC
+     LIMIT 1`
+  )
+    .bind(fileId)
+    .first();
+  if (byStorageKey) {
+    return { record: byStorageKey, matchBy: 'storage_key' };
+  }
+
+  return null;
 }
 
-async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
+async function isSalespersonAuthorizedForFile(env, request, fileRecord, matchBy = 'id') {
   const salesJwt = extractRequestToken(request, { cookieName: 'sales_token' });
   if (!salesJwt) return false;
 
@@ -87,6 +111,14 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
     if (!Number.isInteger(tokenVersion) || tokenVersion < 1) return false;
 
     const nowMs = Date.now();
+    // 当按 storage_key 访问时，基于 WHERE f.storage_key = ? AND f.is_deleted = 0 扫描全部活跃副本，
+    // 任意一条满足权限即放行，消除 LIMIT 1 随机择行导致的 401 误拒
+    const fileMatchPredicate =
+      matchBy === 'storage_key'
+        ? 'f.storage_key = ? AND f.is_deleted = 0'
+        : 'f.id = ? AND f.is_deleted = 0';
+    const fileMatchValue = matchBy === 'storage_key' ? fileRecord.storage_key : fileRecord.id;
+
     const match = await env.DB.prepare(
       `SELECT 1
        FROM files f
@@ -100,7 +132,7 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
         AND ss.revoked_at IS NULL
         AND ss.rotated_at IS NULL
         AND ss.expires_at > ?
-       WHERE f.id = ?
+       WHERE ${fileMatchPredicate}
          AND (
            f.created_by = ?
            OR EXISTS (
@@ -151,6 +183,8 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
              FROM products p
              JOIN product_projection pp ON pp.product_id = p.id
              WHERE COALESCE(pp.active_variant_count, 0) > 0
+               AND p.images IS NOT NULL
+               AND (instr(p.images, f.storage_key) > 0 OR instr(p.images, f.id) > 0)
                AND json_valid(p.images)
                AND EXISTS (
                  SELECT 1
@@ -166,7 +200,7 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord) {
         tokenVersion,
         payload.sid,
         nowMs,
-        fileRecord.id,
+        fileMatchValue,
         payload.id,
         payload.id,
         nowMs,
@@ -201,7 +235,7 @@ async function resolveAdminFileAccess(request, env) {
   }
 }
 
-async function isPublicShareAuthorized(env, request, fileId, fileRecord) {
+async function isPublicShareAuthorized(env, request, fileId, fileRecord, matchBy = 'id') {
   const accessToken = new URL(request.url).searchParams.get('access');
   if (!accessToken) return false;
 
@@ -216,9 +250,29 @@ async function isPublicShareAuthorized(env, request, fileId, fileRecord) {
     return false;
   }
 
+  const nowMs = Date.now();
+
   if (payload.shareType === 'gallery') {
     // R1（审查 F-3）：签名 URL 复检同样必须排除回收站中的文件夹，
-    // 否则软删冷静期内已签发的 access 令牌仍可继续下载文件
+    // 按 storage_key 访问时扫描全部活跃副本（任意一条归属该公开目录即放行）
+    if (matchBy === 'storage_key') {
+      const row = await env.DB.prepare(
+        `SELECT 1
+         FROM files f
+         JOIN folders fo ON fo.id = f.folder_id
+         WHERE f.storage_key = ?
+           AND f.is_deleted = 0
+           AND fo.share_token = ?
+           AND fo.is_public = 1
+           AND fo.is_deleted = 0
+           AND (fo.share_expires_at IS NULL OR fo.share_expires_at >= ?)
+         LIMIT 1`
+      )
+        .bind(fileRecord.storage_key, payload.shareToken, nowMs)
+        .first();
+      return Boolean(row);
+    }
+
     const row = await env.DB.prepare(
       `SELECT 1
        FROM folders
@@ -229,23 +283,96 @@ async function isPublicShareAuthorized(env, request, fileId, fileRecord) {
          AND id = ?
        LIMIT 1`
     )
-      .bind(payload.shareToken, Date.now(), fileRecord.folder_id)
+      .bind(payload.shareToken, nowMs, fileRecord.folder_id)
       .first();
     return Boolean(row);
   }
 
   if (payload.shareType === 'space') {
+    // 覆盖主空间文件、主空间 cover_file_id、以及公开未过期子空间的文件与 cover_file_id
+    if (matchBy === 'storage_key') {
+      const row = await env.DB.prepare(
+        `SELECT 1
+         FROM files f
+         JOIN spaces s ON s.share_token = ?
+         WHERE f.storage_key = ?
+           AND f.is_deleted = 0
+           AND s.is_public = 1
+           AND (s.expires_at IS NULL OR s.expires_at >= ?)
+           AND (
+             s.cover_file_id = f.id
+             OR EXISTS (
+               SELECT 1
+               FROM space_files sf
+               WHERE sf.space_id = s.id
+                 AND sf.file_id = f.id
+             )
+             OR EXISTS (
+               SELECT 1
+               FROM spaces sub
+               WHERE sub.parent_id = s.id
+                 AND sub.is_public = 1
+                 AND (sub.expires_at IS NULL OR sub.expires_at >= ?)
+                 AND (
+                   sub.cover_file_id = f.id
+                   OR EXISTS (
+                     SELECT 1
+                     FROM space_files ssf
+                     WHERE ssf.space_id = sub.id
+                       AND ssf.file_id = f.id
+                   )
+                 )
+             )
+           )
+         LIMIT 1`
+      )
+        .bind(payload.shareToken, fileRecord.storage_key, nowMs, nowMs)
+        .first();
+      return Boolean(row);
+    }
+
     const row = await env.DB.prepare(
       `SELECT 1
        FROM spaces s
-       JOIN space_files sf ON sf.space_id = s.id
        WHERE s.share_token = ?
          AND s.is_public = 1
          AND (s.expires_at IS NULL OR s.expires_at >= ?)
-         AND sf.file_id = ?
+         AND (
+           s.cover_file_id = ?
+           OR EXISTS (
+             SELECT 1
+             FROM space_files sf
+             WHERE sf.space_id = s.id
+               AND sf.file_id = ?
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM spaces sub
+             WHERE sub.parent_id = s.id
+               AND sub.is_public = 1
+               AND (sub.expires_at IS NULL OR sub.expires_at >= ?)
+               AND (
+                 sub.cover_file_id = ?
+                 OR EXISTS (
+                   SELECT 1
+                   FROM space_files ssf
+                   WHERE ssf.space_id = sub.id
+                     AND ssf.file_id = ?
+                 )
+               )
+           )
+         )
        LIMIT 1`
     )
-      .bind(payload.shareToken, Date.now(), fileRecord.id)
+      .bind(
+        payload.shareToken,
+        nowMs,
+        fileRecord.id,
+        fileRecord.id,
+        nowMs,
+        fileRecord.id,
+        fileRecord.id
+      )
       .first();
     return Boolean(row);
   }
@@ -253,7 +380,7 @@ async function isPublicShareAuthorized(env, request, fileId, fileRecord) {
   return false;
 }
 
-async function resolveFileAccess(context, fileId, fileRecord) {
+async function resolveFileAccess(context, fileId, fileRecord, matchBy = 'id') {
   const { request, env } = context;
   if (!fileRecord) {
     return { error: new Response('File not found', { status: 404 }) };
@@ -262,7 +389,7 @@ async function resolveFileAccess(context, fileId, fileRecord) {
     return { error: new Response('File not found', { status: 404 }) };
   }
 
-  if (await isPublicShareAuthorized(env, request, fileId, fileRecord)) {
+  if (await isPublicShareAuthorized(env, request, fileId, fileRecord, matchBy)) {
     return { type: 'public_share' };
   }
 
@@ -271,7 +398,7 @@ async function resolveFileAccess(context, fileId, fileRecord) {
     return adminAccess;
   }
 
-  if (await isSalespersonAuthorizedForFile(env, request, fileRecord)) {
+  if (await isSalespersonAuthorizedForFile(env, request, fileRecord, matchBy)) {
     return { type: 'sales' };
   }
 
@@ -292,15 +419,18 @@ export async function onRequest(context) {
   const fileId = params.id;
 
   // 1. 先查数据库并完成鉴权，避免缓存命中绕过权限检查
-  let fileRecord = null;
+  let loadedFile = null;
   try {
-    fileRecord = await loadFileRecord(env, fileId);
+    loadedFile = await loadFileRecord(env, fileId);
   } catch (err) {
     console.error('D1 query error:', err);
     return new Response('Database error', { status: 500 });
   }
 
-  const access = await resolveFileAccess(context, fileId, fileRecord);
+  const fileRecord = loadedFile?.record || null;
+  const matchBy = loadedFile?.matchBy || 'id';
+
+  const access = await resolveFileAccess(context, fileId, fileRecord, matchBy);
   if (access.error) return access.error;
 
   // 2. 确定要查找的 key

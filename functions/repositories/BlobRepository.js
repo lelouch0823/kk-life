@@ -26,51 +26,60 @@ export class BlobRepository {
   async findByHash(hash) {
     if (!hash) return null;
     return await this.db
-      .prepare('SELECT content_hash, size, mime_type, ref_count FROM blobs WHERE content_hash = ?')
+      .prepare(
+        'SELECT content_hash, size, mime_type, ref_count, gc_eligible_at FROM blobs WHERE content_hash = ?'
+      )
       .bind(hash)
       .first();
   }
 
   /**
-   * 创建新的 blob 记录
+   * 幂等创建新的 blob 记录（并发同内容上传撞主键时 ON CONFLICT DO NOTHING）
    * @param {string} hash - SHA-256 哈希
    * @param {number} size - 文件大小
    * @param {string} mimeType - MIME 类型
-   * @returns {Promise<{ id: string }>}
+   * @returns {Promise<{ id: string, inserted: boolean }>}
    */
   async create(hash, size, mimeType) {
     const timestamp = this.now();
-    await this.db
+    const result = await this.db
       .prepare(
-        'INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at) VALUES (?, ?, ?, 1, ?)'
+        `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
+         VALUES (?, ?, ?, 1, ?, NULL)
+         ON CONFLICT(content_hash) DO NOTHING`
       )
       .bind(hash, size, mimeType, timestamp)
       .run();
 
-    return { id: hash };
+    return { id: hash, inserted: Number(result?.meta?.changes || 0) === 1 };
   }
 
   /**
-   * 增加 blob 引用计数
+   * 增加 blob 引用计数并清除延迟 GC 标记（返回是否成功认领活跃行）
    * @param {string} hash - SHA-256 哈希
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>}
    */
   async incrementRefCount(hash) {
-    await this.db
-      .prepare('UPDATE blobs SET ref_count = ref_count + 1 WHERE content_hash = ?')
+    if (!hash) return false;
+    const result = await this.db
+      .prepare(
+        'UPDATE blobs SET ref_count = ref_count + 1, gc_eligible_at = NULL WHERE content_hash = ?'
+      )
       .bind(hash)
       .run();
+    return Number(result?.meta?.changes || 0) === 1;
   }
 
   /**
-   * 原子减少引用计数并返回更新后的引用计数
+   * 原子减少引用计数（防负值）并在归零时标记延迟 GC 时间戳，返回更新后的引用计数
    * 使用 D1 batch 保证原子性，避免 TOCTOU 竞态
    * @param {string} hash - SHA-256 哈希
    * @returns {Promise<Object|null>} 更新后的 blob 记录，不存在则返回 null
    */
   async decrementRefCount(hash) {
+    if (!hash) return null;
     const updateStmt = this.db
-      .prepare('UPDATE blobs SET ref_count = ref_count - 1 WHERE content_hash = ?')
+      .prepare('UPDATE blobs SET ref_count = ref_count - 1 WHERE content_hash = ? AND ref_count > 0')
       .bind(hash);
 
     const selectStmt = this.db
@@ -78,18 +87,39 @@ export class BlobRepository {
       .bind(hash);
 
     const [, selectResult] = await this.db.batch([updateStmt, selectStmt]);
-    return selectResult.results?.[0] || null;
+    const row = selectResult?.results?.[0] || null;
+    if (row && Number(row.ref_count) <= 0) {
+      await this.db
+        .prepare(
+          'UPDATE blobs SET gc_eligible_at = ? WHERE content_hash = ? AND ref_count <= 0 AND gc_eligible_at IS NULL'
+        )
+        .bind(this.now(), hash)
+        .run();
+    }
+    return row;
   }
 
   /**
-   * 删除引用计数为 0 的 blob 记录
+   * 条件认领删除引用计数为 0 的 blob 记录（可选要求 gc_eligible_at 超过宽限期）
    * @param {string} hash - SHA-256 哈希
-   * @returns {Promise<void>}
+   * @param {{ gcBefore?: number|null }} [options]
+   * @returns {Promise<boolean>} 是否成功认领删除
    */
-  async deleteByHashIfUnreferenced(hash) {
-    await this.db
+  async deleteByHashIfUnreferenced(hash, { gcBefore = null } = {}) {
+    if (!hash) return false;
+    if (gcBefore !== null && gcBefore !== undefined) {
+      const result = await this.db
+        .prepare(
+          'DELETE FROM blobs WHERE content_hash = ? AND ref_count <= 0 AND gc_eligible_at IS NOT NULL AND gc_eligible_at <= ?'
+        )
+        .bind(hash, gcBefore)
+        .run();
+      return Number(result?.meta?.changes || 0) === 1;
+    }
+    const result = await this.db
       .prepare('DELETE FROM blobs WHERE content_hash = ? AND ref_count <= 0')
       .bind(hash)
       .run();
+    return Number(result?.meta?.changes || 0) === 1;
   }
 }

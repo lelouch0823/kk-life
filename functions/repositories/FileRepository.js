@@ -9,21 +9,22 @@ import { parseRepoPagination } from '../api/utils/pagination.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 import { FOLDER_PATHS_CTE } from '../lib/db/trash-paths-cte.js';
 
-/** 允许更新的列名白名单 */
+/** 允许更新的列名白名单（仅保留 files 真实安全列，排除破坏 CAS 的 storage_key/content_hash 与幻影列） */
 const ALLOWED_UPDATE_COLUMNS = new Set([
   'name',
   'original_name',
   'folder_id',
-  'storage_key',
   'size',
   'mime_type',
-  'content_hash',
   'original_hash',
   'is_public',
   'status',
-  'metadata',
-  'tags',
 ]);
+
+const MAX_RECURSION_DEPTH = 32;
+const DEFAULT_TRASH_LIMIT = 500;
+const MAX_TRASH_LIMIT = 2000;
+const MAX_RECURSIVE_FILE_IDS = 500;
 
 export class FileRepository {
   /**
@@ -63,26 +64,34 @@ export class FileRepository {
    */
   async findIdsByFoldersRecursive(folderIds) {
     const ids = [];
+    const seen = new Set();
     for (const folderChunk of chunkArray(folderIds || [], 20)) {
+      const remaining = MAX_RECURSIVE_FILE_IDS - ids.length;
+      if (remaining <= 0) break;
       const placeholders = folderChunk.map(() => '?').join(',');
       const { results } = await this.db
         .prepare(
-          `WITH RECURSIVE descendant_folders AS (
-             SELECT id FROM folders WHERE id IN (${placeholders}) AND is_deleted = 0
+          `WITH RECURSIVE descendant_folders(id, depth) AS (
+             SELECT id, 1 FROM folders WHERE id IN (${placeholders}) AND is_deleted = 0
              UNION ALL
-             SELECT f.id FROM folders f
+             SELECT f.id, df.depth + 1 FROM folders f
              JOIN descendant_folders df ON f.parent_id = df.id
-             WHERE f.is_deleted = 0
+             WHERE f.is_deleted = 0 AND df.depth < ${MAX_RECURSION_DEPTH}
            )
            SELECT f.id FROM files f
            WHERE f.folder_id IN (SELECT id FROM descendant_folders)
              AND f.is_deleted = 0
-           LIMIT 500`
+           LIMIT ?`
         )
-        .bind(...folderChunk)
+        .bind(...folderChunk, remaining)
         .all();
-      ids.push(...(results || []).map((row) => row.id));
-      if (ids.length >= 500) break;
+      for (const row of results || []) {
+        if (!row?.id || seen.has(row.id)) continue;
+        seen.add(row.id);
+        ids.push(row.id);
+        if (ids.length >= MAX_RECURSIVE_FILE_IDS) break;
+      }
+      if (ids.length >= MAX_RECURSIVE_FILE_IDS) break;
     }
     return ids;
   }
@@ -93,13 +102,14 @@ export class FileRepository {
    * @returns {Promise<{ id: string }>}
    */
   async create(data) {
+    const timestamp = this.now();
     await this.db
       .prepare(
         `INSERT INTO files (
                 id, folder_id, name, original_name, storage_key,
-                size, mime_type, content_hash, original_hash, created_by,
+                size, mime_type, content_hash, original_hash, is_public, created_by,
                 created_at, updated_at, is_deleted
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
       )
       .bind(
         data.id,
@@ -111,9 +121,10 @@ export class FileRepository {
         data.mimeType || 'application/octet-stream',
         data.contentHash || null,
         data.originalHash || null,
+        data.isPublic ? 1 : 0,
         data.createdBy || null,
-        data.createdAt || this.now(),
-        data.updatedAt || this.now()
+        data.createdAt || timestamp,
+        data.updatedAt || timestamp
       )
       .run();
 
@@ -128,14 +139,15 @@ export class FileRepository {
   async createBatch(items) {
     if (!items.length) return;
 
+    const timestamp = this.now();
     const stmts = items.map((data) =>
       this.db
         .prepare(
           `INSERT INTO files (
                     id, folder_id, name, original_name, storage_key,
-                    size, mime_type, content_hash, original_hash, created_by,
+                    size, mime_type, content_hash, original_hash, is_public, created_by,
                     created_at, updated_at, is_deleted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
         )
         .bind(
           data.id,
@@ -147,9 +159,10 @@ export class FileRepository {
           data.mimeType || 'application/octet-stream',
           data.contentHash || null,
           data.originalHash || null,
+          data.isPublic ? 1 : 0,
           data.createdBy || null,
-          data.createdAt || Date.now(),
-          data.updatedAt || Date.now()
+          data.createdAt || timestamp,
+          data.updatedAt || timestamp
         )
     );
 
@@ -157,12 +170,25 @@ export class FileRepository {
   }
 
   /**
-   * 根据 ID 获取文件记录
+   * 根据 ID 获取文件记录（含回收站）
    * @param {string} id
    * @returns {Promise<Object|null>}
    */
   async findById(id) {
     const result = await this.db.prepare('SELECT * FROM files WHERE id = ?').bind(id).first();
+    return result || null;
+  }
+
+  /**
+   * 根据 ID 获取活跃文件记录（过滤 is_deleted = 0）
+   * @param {string} id
+   * @returns {Promise<Object|null>}
+   */
+  async findActiveById(id) {
+    const result = await this.db
+      .prepare('SELECT * FROM files WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)')
+      .bind(id)
+      .first();
     return result || null;
   }
 
@@ -241,7 +267,7 @@ export class FileRepository {
     const { clause, values } = buildSetClause(updateData);
 
     const result = await this.db
-      .prepare(`UPDATE files SET ${clause} WHERE id = ?`)
+      .prepare(`UPDATE files SET ${clause} WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)`)
       .bind(...values, id)
       .run();
 
@@ -249,15 +275,18 @@ export class FileRepository {
   }
 
   /**
-   * 批量移动文件
+   * 批量移动活跃文件（按 <= 90 参数分块，仅移动未删除文件）
    * @param {Array<string>} ids
    * @param {string} targetFolderId
    */
   async moveBatch(ids, targetFolderId) {
-    for (const idChunk of chunkArray(ids, 98)) {
+    const timestamp = this.now();
+    for (const idChunk of chunkArray(ids, 90)) {
       await this.db
-        .prepare(`UPDATE files SET folder_id = ?, updated_at = ? WHERE id IN ${inClause(idChunk)}`)
-        .bind(targetFolderId, Date.now(), ...idChunk)
+        .prepare(
+          `UPDATE files SET folder_id = ?, updated_at = ? WHERE id IN ${inClause(idChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`
+        )
+        .bind(targetFolderId, timestamp, ...idChunk)
         .run();
     }
   }
@@ -278,7 +307,7 @@ export class FileRepository {
    */
   async deleteBatch(ids) {
     if (!ids.length) return;
-    for (const idChunk of chunkArray(ids, 98)) {
+    for (const idChunk of chunkArray(ids, 90)) {
       await this.db
         .prepare(`DELETE FROM files WHERE id IN ${inClause(idChunk)}`)
         .bind(...idChunk)
@@ -330,57 +359,98 @@ export class FileRepository {
   // --- 回收站相关 ---
 
   /**
-   * 软删除 (移入回收站)
+   * 软删除 (移入回收站，仅作用于未删除文件防止覆盖原 deleted_at)
    * @param {string} id
+   * @returns {Promise<boolean>}
    */
   async softDelete(id) {
-    await this.db
-      .prepare('UPDATE files SET is_deleted = 1, deleted_at = ? WHERE id = ?')
-      .bind(Date.now(), id)
+    const timestamp = this.now();
+    const result = await this.db
+      .prepare(
+        'UPDATE files SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)'
+      )
+      .bind(timestamp, timestamp, id)
       .run();
+    return Number(result?.meta?.changes || 0) > 0;
   }
 
   /**
-   * 批量软删除
+   * 批量软删除（按 <= 90 参数分块，仅作用于未删除文件）
    * @param {Array<string>} ids
    */
   async softDeleteBatch(ids) {
     if (!ids.length) return;
-    for (const idChunk of chunkArray(ids, 98)) {
+    const timestamp = this.now();
+    for (const idChunk of chunkArray(ids, 90)) {
       await this.db
-        .prepare(`UPDATE files SET is_deleted = 1, deleted_at = ? WHERE id IN ${inClause(idChunk)}`)
-        .bind(Date.now(), ...idChunk)
+        .prepare(
+          `UPDATE files SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id IN ${inClause(idChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`
+        )
+        .bind(timestamp, timestamp, ...idChunk)
         .run();
     }
   }
 
   /**
-   * 还原文件
+   * 还原文件（仅作用于 is_deleted = 1 的回收站文件）
    * @param {Array<string>} ids
    */
   async restoreBatch(ids) {
     if (!ids.length) return;
-    for (const idChunk of chunkArray(ids, 98)) {
+    const timestamp = this.now();
+    for (const idChunk of chunkArray(ids, 90)) {
       await this.db
         .prepare(
-          `UPDATE files SET is_deleted = 0, deleted_at = NULL WHERE id IN ${inClause(idChunk)}`
+          `UPDATE files SET is_deleted = 0, deleted_at = NULL, updated_at = ? WHERE id IN ${inClause(idChunk)} AND is_deleted = 1`
         )
-        .bind(...idChunk)
+        .bind(timestamp, ...idChunk)
         .run();
     }
+  }
+
+  /**
+   * 批量原子还原回收站文件并返回真实还原的行（按 <= 90 参数分块，带 AND is_deleted = 1 + RETURNING）
+   * @param {Array<string>} ids
+   * @returns {Promise<Array<{ id: string, folder_id: string|null }>>}
+   */
+  async restoreBatchReturning(ids) {
+    const uniqueIds = [...new Set((ids || []).filter(Boolean))];
+    if (!uniqueIds.length) return [];
+    const timestamp = this.now();
+    const restoredRows = [];
+    for (const idChunk of chunkArray(uniqueIds, 90)) {
+      const { results } = await this.db
+        .prepare(
+          `UPDATE files
+           SET is_deleted = 0, deleted_at = NULL, updated_at = ?
+           WHERE id IN ${inClause(idChunk)} AND is_deleted = 1
+           RETURNING id, folder_id`
+        )
+        .bind(timestamp, ...idChunk)
+        .all();
+      if (Array.isArray(results) && results.length > 0) {
+        restoredRows.push(...results);
+      }
+    }
+    return restoredRows;
   }
 
   /**
    * 获取回收站文件
    */
-  async findTrash() {
-    return this.findTrashWithPaths();
+  async findTrash(options = {}) {
+    return this.findTrashWithPaths(options);
   }
 
   /**
-   * 获取回收站文件 (带路径)
+   * 获取回收站文件 (带路径，带硬 LIMIT 防护)
    */
-  async findTrashWithPaths() {
+  async findTrashWithPaths({ limit = DEFAULT_TRASH_LIMIT } = {}) {
+    const parsedLimit = Number(limit);
+    const safeLimit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.min(Math.floor(parsedLimit), MAX_TRASH_LIMIT)
+        : DEFAULT_TRASH_LIMIT;
     const { results } = await this.db
       .prepare(
         `
@@ -394,8 +464,10 @@ export class FileRepository {
             LEFT JOIN folder_paths fp ON f.folder_id = fp.id
             WHERE f.is_deleted = 1
             ORDER BY f.deleted_at DESC
+            LIMIT ?
         `
       )
+      .bind(safeLimit)
       .all();
     return results;
   }
@@ -457,18 +529,21 @@ export class FileRepository {
   }
 
   /**
-   * 批量查询当前移动的多个文件名字，在目标文件夹中是否有重名
+   * 批量查询当前移动的多个文件名字，在目标文件夹中是否有重名（支持排除正在移动的自身 ids）
    * @param {string} folderId
    * @param {Array<string>} names
+   * @param {Array<string>} [excludeIds]
    * @returns {Promise<Array<string>>} - 返回有冲突的文件名数组
    */
-  async findConflictingNames(folderId, names) {
+  async findConflictingNames(folderId, names, excludeIds = []) {
     if (!names || names.length === 0) return [];
 
+    const excludeSet = new Set((excludeIds || []).filter(Boolean));
     const matches = [];
-    for (const nameChunk of chunkArray(names, 98)) {
+    const seen = new Set();
+    for (const nameChunk of chunkArray(names, 90)) {
       const chunkBindings = [...nameChunk];
-      let chunkSql = `SELECT name FROM files WHERE name IN ${inClause(nameChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`;
+      let chunkSql = `SELECT id, name FROM files WHERE name IN ${inClause(nameChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`;
 
       if (folderId && folderId !== 'root') {
         chunkSql += ' AND folder_id = ?';
@@ -481,22 +556,48 @@ export class FileRepository {
         .prepare(chunkSql)
         .bind(...chunkBindings)
         .all();
-      matches.push(...(results || []).map((r) => r.name));
+      for (const row of results || []) {
+        if (row?.id && excludeSet.has(row.id)) continue;
+        if (row?.name && !seen.has(row.name)) {
+          seen.add(row.name);
+          matches.push(row.name);
+        }
+      }
     }
     return matches;
   }
 
   /**
-   * 获取指定 ID 集合的文件记录
+   * 获取指定 ID 集合的文件记录（含回收站，按 <= 90 参数分块）
    * @param {Array<string>} ids
    * @returns {Promise<Array<Object>>}
    */
   async findByIds(ids) {
     if (!ids || ids.length === 0) return [];
     const rows = [];
-    for (const idChunk of chunkArray(ids, 98)) {
+    for (const idChunk of chunkArray(ids, 90)) {
       const { results } = await this.db
         .prepare(`SELECT * FROM files WHERE id IN ${inClause(idChunk)}`)
+        .bind(...idChunk)
+        .all();
+      rows.push(...(results || []));
+    }
+    return rows;
+  }
+
+  /**
+   * 获取指定 ID 集合的活跃文件记录（过滤 is_deleted = 0，按 <= 90 参数分块）
+   * @param {Array<string>} ids
+   * @returns {Promise<Array<Object>>}
+   */
+  async findActiveByIds(ids) {
+    if (!ids || ids.length === 0) return [];
+    const rows = [];
+    for (const idChunk of chunkArray(ids, 90)) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT * FROM files WHERE id IN ${inClause(idChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`
+        )
         .bind(...idChunk)
         .all();
       rows.push(...(results || []));

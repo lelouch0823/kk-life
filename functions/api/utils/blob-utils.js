@@ -14,7 +14,7 @@ import { now } from './id.js';
 export async function getBlobByHash(env, hash) {
   if (!hash) return null;
   return await env.DB.prepare(
-    'SELECT content_hash, size, mime_type, ref_count FROM blobs WHERE content_hash = ?'
+    'SELECT content_hash, size, mime_type, ref_count, gc_eligible_at FROM blobs WHERE content_hash = ?'
   )
     .bind(hash)
     .first();
@@ -35,8 +35,8 @@ export async function createBlob(env, hash, size, mimeType) {
   // increment（新行的 ref_count=1 已含首个文件，冲突行需 increment 补本次）
   const result = await env.DB.prepare(
     `
-        INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at)
-        VALUES (?, ?, ?, 1, ?)
+        INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
+        VALUES (?, ?, ?, 1, ?, NULL)
         ON CONFLICT(content_hash) DO NOTHING
     `
   )
@@ -46,18 +46,18 @@ export async function createBlob(env, hash, size, mimeType) {
 }
 
 /**
- * 增加 blob 引用计数。
+ * 增加 blob 引用计数并原子清空延迟 GC 标记。
  *
  * @param {Object} env - Cloudflare 环境
  * @param {string} hash - SHA-256 哈希
  * @returns {Promise<boolean>} 是否成功认领（blob 行仍存在）。false 表示
- *   行已被并发清理删除——调用方必须放弃秒传、走完整上传兜底，否则新建的
+ *   行已被并发延迟 GC 清理删除——调用方必须放弃秒传、走完整上传兜底，否则新建的
  *   files 记录会指向已删除的 R2 对象（静默丢数据，审查 B4）
  */
 export async function incrementRefCount(env, hash) {
   if (!hash) return false;
   const result = await env.DB.prepare(
-    'UPDATE blobs SET ref_count = ref_count + 1 WHERE content_hash = ?'
+    'UPDATE blobs SET ref_count = ref_count + 1, gc_eligible_at = NULL WHERE content_hash = ?'
   )
     .bind(hash)
     .run();
@@ -65,83 +65,51 @@ export async function incrementRefCount(env, hash) {
 }
 
 /**
- * 减少 blob 引用计数，如果为 0 则删除 R2 对象
+ * 减少 blob 引用计数；当引用归零时标记延迟 GC 时间戳（不再内联删行和删 R2）。
  *
- * SOTA（审查 B4）：认领式删除。旧实现"观察到 ref_count<=0 后无条件删 R2、
- * 再条件删行"存在两个交错窗口：
- *  1. SELECT 与 R2 删除之间并发秒传 increment（0→1）：行被复活但 R2 对象
- *     已删，新文件记录指向已删除对象；
- *  2. R2 删除与行删除之间并发 increment：UPDATE 0 行被忽略，同上。
- * 现改为先以条件 DELETE 认领（changes()=1 才获得删除权，认领失败=有人
- * 并发复活，直接跳过对象删除），认领成功后再删 R2——此时行已不存在，
- * 任何并发的 increment 都会命中 0 行并触发完整上传兜底，闭环无竞态。
- * R2 删除失败时以 ref_count=0 重建墓碑行（INSERT OR IGNORE）保留重试
- * 入口并向上抛出；墓碑行同时可被并发秒传直接认领复用。
+ * 延迟 GC 契约（消除 CAS 并发上传 ABA 误删活跃 R2 对象）：
+ * - 归零时不立即内联 `DELETE FROM blobs` + `R2.delete(hash)`，避免 T1 删行、T2 并发同哈希上传
+ *   重新写入 R2 并建新行、T3 迟到的 `R2.delete(hash)` 误删新上传的活跃对象；
+ * - 改为原子设置 `gc_eligible_at = now()`（`WHERE ref_count <= 0 AND gc_eligible_at IS NULL`），
+ *   保留行作为状态锁；
+ * - 若宽限期内有新上传复命中同一哈希，`incrementRefCount` 原子执行 `ref_count + 1, gc_eligible_at = NULL`
+ *   即可安全复活对象；
+ * - 宽限期过后由定时任务 `cron/outbox.js` 凭 `ref_count <= 0 AND gc_eligible_at <= cutoff`
+ *   二次条件认领删除 `blobs` 行与 R2 对象。
  *
  * @param {Object} env - Cloudflare 环境
  * @param {string} hash - SHA-256 哈希
- * @returns {Promise<boolean>} 是否删除了 R2 对象
+ * @returns {Promise<boolean>} 是否将 blob 标记为待延迟 GC
  */
 export async function decrementRefCount(env, hash) {
   if (!hash) return false;
 
-  // 原子减少引用计数（AND ref_count > 0 防止墓碑行重试或重复扣减把计数压成负数，
-  // 避免后续并发秒传 increment +1 后仍 <= 0 被误删）
+  // 原子减少引用计数（AND ref_count > 0 防止重复扣减把计数压成负数）
   const updateStmt = env.DB.prepare(
     'UPDATE blobs SET ref_count = ref_count - 1 WHERE content_hash = ? AND ref_count > 0'
   ).bind(hash);
 
-  // 查询更新后的引用计数（含 size/mime：R2 删除失败时据此重建墓碑行）
   const selectStmt = env.DB.prepare(
-    'SELECT ref_count, size, mime_type FROM blobs WHERE content_hash = ?'
+    'SELECT ref_count FROM blobs WHERE content_hash = ?'
   ).bind(hash);
 
   // 使用 batch 保证原子性
   const [, selectResult] = await env.DB.batch([updateStmt, selectStmt]);
   const blob = selectResult?.results?.[0];
 
-  // 如果不存在（可能已被其他请求删除），直接返回
+  // 如果不存在（可能已被延迟 GC 清理删除），直接返回
   if (!blob) return false;
 
-  if (blob.ref_count <= 0) {
-    // 认领删除权：条件 DELETE 只在引用仍为 0 时命中；并发秒传复活行时
-    // changes()=0，跳过对象删除（该 blob 已被新引用接管）
-    const claimResult = await env.DB.prepare(
-      'DELETE FROM blobs WHERE content_hash = ? AND ref_count <= 0'
+  if (Number(blob.ref_count) <= 0) {
+    const timestamp = now();
+    // 原子写入延迟 GC 资格时刻：若在 batch 与本句之间被并发上传复活（ref_count > 0），
+    // WHERE ref_count <= 0 命中 0 行，绝不误标活跃 blob
+    const markResult = await env.DB.prepare(
+      'UPDATE blobs SET gc_eligible_at = ? WHERE content_hash = ? AND ref_count <= 0 AND gc_eligible_at IS NULL'
     )
-      .bind(hash)
+      .bind(timestamp, hash)
       .run();
-    if (Number(claimResult?.meta?.changes || 0) !== 1) {
-      return false;
-    }
-
-    // 认领成功：行已不存在，并发的 increment 会命中 0 行并走完整上传，
-    // 此处删除 R2 对象不再有竞态窗口。删除失败时以 ref_count=0 重建
-    // 墓碑行（INSERT OR IGNORE——若并发秒传已重建台账则不打扰）保留
-    // 可重试的清理入口，然后向上抛出
-    if (env.R2_BUCKET) {
-      try {
-        await env.R2_BUCKET.delete(hash);
-      } catch (err) {
-        const timestamp = now();
-        try {
-          await env.DB.prepare(
-            `INSERT OR IGNORE INTO blobs (content_hash, size, mime_type, ref_count, created_at)
-             VALUES (?, ?, ?, 0, ?)`
-          )
-            .bind(hash, blob.size ?? 0, blob.mime_type ?? null, timestamp)
-            .run();
-        } catch (tombstoneErr) {
-          console.error(
-            '[BlobUtils] Failed to restore tombstone row after R2 delete failure:',
-            hash,
-            tombstoneErr?.message || tombstoneErr
-          );
-        }
-        throw err;
-      }
-    }
-    return true;
+    return Number(markResult?.meta?.changes || 0) === 1;
   }
 
   return false;
@@ -186,9 +154,18 @@ export async function uploadToBlobStorage(env, hash, stream, mimeType, size) {
     httpMetadata: { contentType: mimeType },
   });
 
-  // 创建 blob 记录；若并发撞主键则补增引用计数
+  // 创建 blob 记录；若并发撞主键则补增引用计数并校验认领结果（防止静默丢失引用）
   const inserted = await createBlob(env, hash, size, mimeType);
   if (!inserted) {
-    await incrementRefCount(env, hash);
+    const claimed = await incrementRefCount(env, hash);
+    if (!claimed) {
+      const reinserted = await createBlob(env, hash, size, mimeType);
+      if (!reinserted) {
+        const reclaimed = await incrementRefCount(env, hash);
+        if (!reclaimed) {
+          throw new Error(`Failed to claim CAS blob reference for ${hash}`);
+        }
+      }
+    }
   }
 }

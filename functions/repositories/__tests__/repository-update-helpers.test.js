@@ -79,18 +79,22 @@ describe('repository update helper convergence', () => {
     );
   });
 
-  it('FileRepository.update uses deterministic set clause ordering', async () => {
+  it('FileRepository.update uses deterministic set clause ordering and drops CAS-sensitive columns', async () => {
     const repo = new FileRepository(db);
     const statement = createStatement('UPDATE files');
     statement.run.mockResolvedValue({ success: true, meta: { changes: 1 } });
     db.prepare.mockReturnValueOnce(statement);
 
-    const updatePromise = repo.update('file-1', { storage_key: 'key-1', name: 'hero.jpg' });
+    const updatePromise = repo.update('file-1', {
+      storage_key: 'key-1',
+      is_public: 1,
+      name: 'hero.jpg',
+    });
     statement.run.mockResolvedValue({ success: true, meta: { changes: 1 } });
 
     await updatePromise;
     expect(db.prepare).toHaveBeenCalledWith(
-      'UPDATE files SET name = ?, storage_key = ?, updated_at = ? WHERE id = ?'
+      'UPDATE files SET is_public = ?, name = ?, updated_at = ? WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)'
     );
   });
 

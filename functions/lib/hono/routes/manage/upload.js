@@ -1,6 +1,12 @@
 import { Hono } from 'hono';
 import { requirePermission } from '../../middleware/auth.js';
-import { MSG, storeFile, getFileUrl, timestampToIso } from '../../../../_shared/utils.js';
+import {
+  MSG,
+  storeFile,
+  getFileUrl,
+  timestampToIso,
+  generateId,
+} from '../../../../_shared/utils.js';
 import { BadRequestError, NotFoundError } from '../../errors.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
@@ -112,26 +118,27 @@ app.post('/', requirePermission('files:write'), async (c) => {
   }
   const uploadedFileId = result?.file?.id || result?.id || null;
 
-  // 如果传了 spaceId，则将文件关联到该空间
+  // 如果传了 spaceId，则将活跃文件关联到该空间（显式主键 id + INSERT OR IGNORE + 原子 MAX(sort_order)+1 + 校验文件活跃，合并单 batch）
   if (spaceId && uploadedFileId) {
-    // 获取当前空间的最大 sort_order
-    const maxOrderRow = await env.DB.prepare(
-      'SELECT MAX(sort_order) as max_order FROM space_files WHERE space_id = ?'
-    )
-      .bind(spaceId)
-      .first();
-    const nextOrder = (maxOrderRow?.max_order ?? -1) + 1;
+    const nowMs = Date.now();
+    const spaceFileId = generateId();
+    const insertSpaceFileStmt = env.DB.prepare(
+      `INSERT OR IGNORE INTO space_files (id, space_id, file_id, sort_order, added_at)
+       SELECT ?, ?, f.id, COALESCE((SELECT MAX(sort_order) FROM space_files WHERE space_id = ?), -1) + 1, ?
+       FROM files f
+       WHERE f.id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)`
+    ).bind(spaceFileId, spaceId, spaceId, nowMs, uploadedFileId);
+    const touchSpaceStmt = env.DB.prepare('UPDATE spaces SET updated_at = ? WHERE id = ?').bind(
+      nowMs,
+      spaceId
+    );
 
-    await env.DB.prepare(
-      'INSERT INTO space_files (space_id, file_id, sort_order, added_at) VALUES (?, ?, ?, ?)'
-    )
-      .bind(spaceId, uploadedFileId, nextOrder, Date.now())
-      .run();
-
-    // 更新空间的 updated_at
-    await env.DB.prepare('UPDATE spaces SET updated_at = ? WHERE id = ?')
-      .bind(Date.now(), spaceId)
-      .run();
+    if (typeof env.DB.batch === 'function') {
+      await env.DB.batch([insertSpaceFileStmt, touchSpaceStmt]);
+    } else {
+      await insertSpaceFileStmt.run();
+      await touchSpaceStmt.run();
+    }
   }
   scheduleAuditEvent(c, {
     domain: 'uploads',

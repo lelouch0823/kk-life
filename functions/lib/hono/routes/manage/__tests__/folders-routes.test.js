@@ -388,4 +388,42 @@ describe('manage folders routes', () => {
     expect(putBody.data).not.toHaveProperty('password');
     expect(putBody.data.hasPassword).toBe(true);
   });
+
+  it('derives hasPassword from safe projection has_password without raw password field', async () => {
+    mocks.findById
+      .mockResolvedValueOnce({
+        id: 'folder-2',
+        name: 'Safe Folder',
+        is_system: 0,
+        parent_id: 'root',
+        share_token: 'tok-2',
+        is_public: 1,
+        has_password: 1,
+      })
+      .mockResolvedValueOnce({
+        id: 'folder-2',
+        name: 'Safe Folder Renamed',
+        is_system: 0,
+        parent_id: 'root',
+        share_token: 'tok-2',
+        is_public: 1,
+        has_password: 1,
+      });
+
+    const app = createApp();
+    const putRes = await app.request(
+      'http://localhost/api/manage/folders/folder-2',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Safe Folder Renamed' }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(putRes.status).toBe(200);
+    const putBody = await putRes.json();
+    expect(putBody.data).not.toHaveProperty('password');
+    expect(putBody.data.hasPassword).toBe(true);
+  });
 });
