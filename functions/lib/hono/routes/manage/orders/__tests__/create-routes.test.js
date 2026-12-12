@@ -40,9 +40,15 @@ vi.mock('../../../../../../repositories/OrderRepository.js', () => ({
   })),
 }));
 
-vi.mock('../authz-helpers.js', () => ({
-  assertForceStatusTransitionAllowed: vi.fn(async () => {}),
-}));
+vi.mock('../authz-helpers.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    assertForceStatusTransitionAllowed: vi.fn(async () => {}),
+    assertOrderInRequestScope: vi.fn(() => {}),
+    assertSalespersonInRequestScope: vi.fn(async () => {}),
+  };
+});
 
 vi.mock('../../../../../../api/utils/order-state-machine.js', () => ({
   canTransitionOrderStatus: vi.fn(() => true),

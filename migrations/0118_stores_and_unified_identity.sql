@@ -207,11 +207,13 @@ SELECT
         WHEN s.phone IS NOT NULL AND TRIM(s.phone) != ''
              AND NOT EXISTS (SELECT 1 FROM users u WHERE u.username = TRIM(s.phone))
              AND (SELECT COUNT(*) FROM salespersons s2 WHERE TRIM(COALESCE(s2.phone, '')) = TRIM(s.phone)) = 1
+             AND NOT EXISTS (SELECT 1 FROM salespersons s3 WHERE s3.id != s.id AND TRIM(COALESCE(s3.name, '')) = TRIM(s.phone))
           THEN TRIM(s.phone)
         WHEN NOT EXISTS (SELECT 1 FROM users u WHERE u.username = TRIM(s.name))
              AND (SELECT COUNT(*) FROM salespersons s2 WHERE TRIM(s2.name) = TRIM(s.name)) = 1
+             AND NOT EXISTS (SELECT 1 FROM salespersons s3 WHERE s3.id != s.id AND TRIM(COALESCE(s3.phone, '')) = TRIM(s.name))
           THEN TRIM(s.name)
-        ELSE LOWER(REPLACE(TRIM(s.name), ' ', '_')) || '_' || SUBSTR(REPLACE(s.id, '-', ''), 1, 6)
+        ELSE LOWER(REPLACE(TRIM(s.name), ' ', '_')) || '_' || REPLACE(s.id, '-', '')
     END,
     s.password_hash,
     TRIM(s.name),

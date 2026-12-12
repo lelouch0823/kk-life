@@ -9,7 +9,7 @@ import { MSG, generateId, generateOrderNo } from '../../../../_shared/utils.js';
 import { normalizeOrderStatusFilter } from '../../../../api/utils/constants.js';
 import { OrderRepository } from '../../../../repositories/OrderRepository.js';
 import { parsePagination, requireEntity } from '../../_shared/route-helpers.js';
-import { NotFoundError, ForbiddenError } from '../../errors.js';
+import { BadRequestError, NotFoundError, ForbiddenError } from '../../errors.js';
 import { withCache } from '../../middleware/cache.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
@@ -478,22 +478,37 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
           : {}),
       };
 
-      // 校验跨店销售员提交的归属门店（严格限于其授权门店集合，单店自动锁定主门店）
+      // 校验跨店销售员提交的归属门店（严格限于其授权门店集合，单店/无多店授权均 fail-closed）
       let resolvedOrderStoreId = salesperson.storeId || null;
       const requestedStoreId = data.storeId ? String(data.storeId).trim() : '';
       if (requestedStoreId) {
-        const allowedStoreIds = Array.isArray(salesperson.salesStoreIds)
-          ? salesperson.salesStoreIds
-          : [];
+        const allowedStoreIds =
+          Array.isArray(salesperson.salesStoreIds) && salesperson.salesStoreIds.length > 0
+            ? salesperson.salesStoreIds
+            : salesperson.storeId
+              ? [salesperson.storeId]
+              : [];
         const isGlobalAdminUser = Boolean(c.get('dataScope')?.isGlobalAdmin);
-        if (
-          !isGlobalAdminUser &&
-          allowedStoreIds.length > 0 &&
-          !allowedStoreIds.includes(requestedStoreId)
-        ) {
+        if (!isGlobalAdminUser && !allowedStoreIds.includes(requestedStoreId)) {
           throw new ForbiddenError('无权代表未授权门店创建订单');
         }
         resolvedOrderStoreId = requestedStoreId;
+      }
+
+      if (resolvedOrderStoreId && env.DB && typeof env.DB.prepare === 'function') {
+        try {
+          const targetStore = await env.DB.prepare(
+            'SELECT id, is_active FROM stores WHERE id = ? LIMIT 1'
+          )
+            .bind(resolvedOrderStoreId)
+            .first();
+          if (requestedStoreId && (!targetStore || !targetStore.is_active)) {
+            throw new BadRequestError('指定的归属门店不存在或已停用');
+          }
+        } catch (err) {
+          if (err instanceof BadRequestError) throw err;
+          // 兼容不含 stores 表的旧 mock 单元测试库
+        }
       }
 
       // 1. 创建订单（事务）

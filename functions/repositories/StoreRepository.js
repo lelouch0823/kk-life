@@ -290,7 +290,7 @@ export class StoreRepository {
   }
 
   async hasDependencies(id) {
-    const [orderRow, memberRow] = await Promise.all([
+    const [orderRow, memberRow, inventoryRow, transferRow] = await Promise.all([
       this.db.prepare('SELECT 1 FROM orders WHERE store_id = ? LIMIT 1').bind(id).first(),
       this.db
         .prepare(
@@ -298,22 +298,49 @@ export class StoreRepository {
         )
         .bind(id)
         .first(),
+      this.db
+        .prepare('SELECT 1 FROM store_inventory_balances WHERE store_id = ? LIMIT 1')
+        .bind(id)
+        .first()
+        .catch(() => null),
+      this.db
+        .prepare(
+          'SELECT 1 FROM store_inventory_transfers WHERE from_store_id = ? OR to_store_id = ? LIMIT 1'
+        )
+        .bind(id, id)
+        .first()
+        .catch(() => null),
     ]);
     return {
       hasOrders: Boolean(orderRow),
       hasMembers: Boolean(memberRow),
+      hasInventory: Boolean(inventoryRow),
+      hasTransfers: Boolean(transferRow),
     };
   }
 
   async delete(id) {
     const deps = await this.hasDependencies(id);
-    if (deps.hasOrders || deps.hasMembers) {
-      throw new ConflictError('该门店仍有关联成员或历史订单，无法删除，请改为停用');
+    if (deps.hasOrders || deps.hasMembers || deps.hasInventory || deps.hasTransfers) {
+      throw new ConflictError('该门店仍有关联成员、订单、库存或调拨记录，无法删除，请改为停用');
     }
-    const result = await this.db.prepare('DELETE FROM stores WHERE id = ?').bind(id).run();
-    if (!hasChanges(result)) {
-      throw new NotFoundError('门店不存在');
+    try {
+      await this.db
+        .prepare('UPDATE users SET store = NULL WHERE primary_store_id = ?')
+        .bind(id)
+        .run()
+        .catch(() => {});
+      const result = await this.db.prepare('DELETE FROM stores WHERE id = ?').bind(id).run();
+      if (!hasChanges(result)) {
+        throw new NotFoundError('门店不存在');
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof NotFoundError || err instanceof ConflictError) throw err;
+      if (/FOREIGN KEY constraint failed/i.test(String(err?.message || ''))) {
+        throw new ConflictError('该门店仍存在业务关联记录，无法删除，请改为停用');
+      }
+      throw err;
     }
-    return true;
   }
 }

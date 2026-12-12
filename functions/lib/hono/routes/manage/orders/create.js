@@ -8,7 +8,11 @@ import { canTransitionOrderStatus } from '../../../../../api/utils/order-state-m
 import { DemandService } from '../../../../../services/DemandService.js';
 import { MSG, ORDER_STATUSES } from '../../../../../_shared/utils.js';
 import { BadRequestError, ConflictError } from '../../../errors.js';
-import { assertForceStatusTransitionAllowed } from './authz-helpers.js';
+import {
+  assertForceStatusTransitionAllowed,
+  assertOrderInRequestScope,
+  assertSalespersonInRequestScope,
+} from './authz-helpers.js';
 import { isInsufficientStockError, isInvalidStatusTransitionError } from './error-helpers.js';
 import {
   completeManagedOrderCreateSideEffects,
@@ -257,6 +261,7 @@ async function reserveOrderCreateCommand(c, { requestFingerprint }) {
  */
 app.post('/', zValidator('json', CreateAdminOrderSchema), async (c) => {
   const body = c.req.valid('json');
+  await assertSalespersonInRequestScope(c, body.salespersonId);
   const requestFingerprint = buildOrderCreateRequestFingerprint(body);
   const { replay, resume, reservation, commandIdempotencyRepo } = await reserveOrderCreateCommand(
     c,
@@ -402,11 +407,14 @@ app.post('/batch', zValidator('json', BatchCreateOrderSchema), async (c) => {
     const orders = [];
     for (const idChunk of chunkArray(normalizedIds, 90)) {
       const { results = [] } = await env.DB.prepare(
-        `SELECT id, order_no, salesperson_id, status, archived_at FROM orders WHERE id IN (${idChunk.map(() => '?').join(',')})`
+        `SELECT id, order_no, salesperson_id, store_id, status, archived_at FROM orders WHERE id IN (${idChunk.map(() => '?').join(',')})`
       )
         .bind(...idChunk)
         .all();
       orders.push(...results);
+    }
+    for (const order of orders) {
+      assertOrderInRequestScope(c, order);
     }
     const archivedOrder = (orders || []).find((order) => order.archived_at);
     if (archivedOrder) {

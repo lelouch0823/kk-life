@@ -142,7 +142,7 @@ app.get('/', async (c) => {
  */
 app.post(
   '/',
-  requirePermission('users:write'),
+  requirePermission('admin:full'),
   zValidator('json', CreateSalespersonSchema),
   async (c) => {
     const { env } = c;
@@ -283,16 +283,16 @@ const updateHandler = async (c) => {
   });
 };
 
-// 同时支持 PUT 和 PATCH 方法
+// 同时支持 PUT 和 PATCH 方法（历史直写 salespersons 仅限全局超管，店长请统一使用 /api/manage/members）
 app.put(
   '/:id',
-  requirePermission('users:write'),
+  requirePermission('admin:full'),
   zValidator('json', UpdateSalespersonSchema),
   updateHandler
 );
 app.patch(
   '/:id',
-  requirePermission('users:write'),
+  requirePermission('admin:full'),
   zValidator('json', UpdateSalespersonSchema),
   updateHandler
 );
@@ -300,7 +300,7 @@ app.patch(
 /**
  * DELETE /:id - 删除销售人员
  */
-app.delete('/:id', requirePermission('users:write'), async (c) => {
+app.delete('/:id', requirePermission('admin:full'), async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
@@ -347,7 +347,7 @@ app.delete('/:id', requirePermission('users:write'), async (c) => {
 /**
  * POST /:id/reset-token - 强制下线该销售员全部设备并轮换内部凭据版本
  */
-app.post('/:id/reset-token', requirePermission('users:write'), async (c) => {
+app.post('/:id/reset-token', requirePermission('admin:full'), async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 

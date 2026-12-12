@@ -7,7 +7,7 @@ import {
 import { OrderRepository } from '../../../../../../repositories/OrderRepository.js';
 import { MSG } from '../../../../../../_shared/utils.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../../../../errors.js';
-import { assertAdminFull } from '../authz-helpers.js';
+import { assertAdminFull, assertOrderInRequestScope } from '../authz-helpers.js';
 import { requireEntity } from '../../../../_shared/route-helpers.js';
 import { OrderDeliveryService } from '../../../../../../services/OrderDeliveryService.js';
 import { DomainOutboxPublisher } from '../../../../../../services/DomainOutboxPublisher.js';
@@ -80,6 +80,7 @@ app.post(
       repo.findById(id),
       () => new NotFoundError(MSG.ORDER.NOT_FOUND)
     );
+    assertOrderInRequestScope(c, beforeOrder);
     assertOrderIsActiveForMutation(beforeOrder);
 
     const service = new OrderDeliveryService(env.DB);
@@ -169,6 +170,7 @@ app.post('/:id/comment', zValidator('json', AddOrderCommentSchema), async (c) =>
     repo.findById(id),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
   // SOTA: Use correct method addTimelineEntry instead of add
@@ -221,6 +223,7 @@ app.post('/:id/archive', async (c) => {
   const orderRepo = new OrderRepository(env.DB);
   const order = await orderRepo.findById(id);
   if (!order) throw new NotFoundError(MSG.ORDER.NOT_FOUND);
+  assertOrderInRequestScope(c, order);
 
   // B-H2：存在活跃预留时拒绝归档——归档后行级 release 命令被
   // order_lines 的活跃订单守卫拒绝，预留将永久无法回收
@@ -266,6 +269,7 @@ app.post('/:id/restore', async (c) => {
   const orderRepo = new OrderRepository(env.DB);
   const order = await orderRepo.findById(id);
   if (!order) throw new NotFoundError(MSG.ORDER.NOT_FOUND);
+  assertOrderInRequestScope(c, order);
 
   await orderRepo.restore(id);
 

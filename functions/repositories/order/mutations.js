@@ -137,7 +137,7 @@ export async function create(
           COALESCE(
             ?,
             (SELECT st_explicit.name FROM stores st_explicit WHERE st_explicit.id = ? LIMIT 1),
-            (SELECT COALESCE(st.name, sp.store, u.store)
+            (SELECT COALESCE(st.name, NULLIF(TRIM(sp.store), ''), NULLIF(TRIM(u.store), ''))
              FROM salespersons sp
              LEFT JOIN users u ON u.id = COALESCE(sp.user_id, sp.id)
              LEFT JOIN stores st ON st.id = COALESCE(sp.store_id, u.primary_store_id)

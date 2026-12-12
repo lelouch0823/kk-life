@@ -187,7 +187,16 @@ export class SearchRepository {
    * @param {number} [options.limit=10]
    * @returns {Promise<Array>}
    */
-  async searchOrders(query, { limit = DEFAULT_LIMIT } = {}) {
+  async searchOrders(query, { limit = DEFAULT_LIMIT, storeIds = null } = {}) {
+    let storeClause = '';
+    const storeParams = [];
+    if (Array.isArray(storeIds)) {
+      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
+      if (scoped.length === 0) return [];
+      storeClause = ` AND o.store_id IN (${scoped.map(() => '?').join(', ')})`;
+      storeParams.push(...scoped);
+    }
+
     const hasFts = await checkFtsTable(this.db, 'orders_fts');
     if (hasFts) {
       const sanitized = sanitizeFts5Query(query);
@@ -201,13 +210,13 @@ export class SearchRepository {
                            'order' AS result_type
                     FROM orders o
                     LEFT JOIN customers c ON o.customer_id = c.id
-                    WHERE o.archived_at IS NULL
+                    WHERE o.archived_at IS NULL${storeClause}
                       AND o.rowid IN (SELECT rowid FROM orders_fts WHERE orders_fts MATCH ?)
                     ORDER BY o.created_at DESC
                     LIMIT ?
                 `
             )
-            .bind(`"${sanitized}"*`, limit)
+            .bind(...storeParams, `"${sanitized}"*`, limit)
             .all();
           return results;
         } catch (err) {
@@ -229,25 +238,35 @@ export class SearchRepository {
                    'order' AS result_type
             FROM orders o
             LEFT JOIN customers c ON o.customer_id = c.id
-            WHERE o.archived_at IS NULL
+            WHERE o.archived_at IS NULL${storeClause}
               AND (o.order_no LIKE ? ${LIKE_ESCAPE_CLAUSE} OR o.summary_name LIKE ? ${LIKE_ESCAPE_CLAUSE})
             ORDER BY o.created_at DESC
             LIMIT ?
         `
       )
-      .bind(pattern, pattern, limit)
+      .bind(...storeParams, pattern, pattern, limit)
       .all();
     return results;
   }
 
   /**
-   * 搜索客户（FTS5 全文搜索，失败时降级为 LIKE）
+   * 搜索客户（FTS5 全文搜索，失败时降级为 LIKE；支持按门店作用域过滤）
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10]
+   * @param {string[]|null} [options.storeIds=null]
    * @returns {Promise<Array>}
    */
-  async searchCustomers(query, { limit = DEFAULT_LIMIT } = {}) {
+  async searchCustomers(query, { limit = DEFAULT_LIMIT, storeIds = null } = {}) {
+    let customerStoreClause = '';
+    const storeParams = [];
+    if (Array.isArray(storeIds)) {
+      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
+      if (scoped.length === 0) return [];
+      customerStoreClause = ` AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.archived_at IS NULL AND o.store_id IN (${scoped.map(() => '?').join(', ')}))`;
+      storeParams.push(...scoped);
+    }
+
     const hasFts = await checkFtsTable(this.db, 'customers_fts');
     if (hasFts) {
       const sanitized = sanitizeFts5Query(query);
@@ -260,12 +279,12 @@ export class SearchRepository {
                            'customer' AS result_type
                     FROM customers c
                     JOIN customers_fts ON c.rowid = customers_fts.rowid
-                    WHERE customers_fts MATCH ?
+                    WHERE customers_fts MATCH ?${customerStoreClause}
                     ORDER BY rank
                     LIMIT ?
                 `
             )
-            .bind(`"${sanitized}"*`, limit)
+            .bind(`"${sanitized}"*`, ...storeParams, limit)
             .all();
           return results;
         } catch (err) {
@@ -282,15 +301,15 @@ export class SearchRepository {
     const { results } = await this.db
       .prepare(
         `
-            SELECT id, name, phone, created_at,
+            SELECT c.id, c.name, c.phone, c.created_at,
                    'customer' AS result_type
-            FROM customers
-            WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR phone LIKE ? ${LIKE_ESCAPE_CLAUSE}
-            ORDER BY created_at DESC
+            FROM customers c
+            WHERE (c.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR c.phone LIKE ? ${LIKE_ESCAPE_CLAUSE})${customerStoreClause}
+            ORDER BY c.created_at DESC
             LIMIT ?
         `
       )
-      .bind(pattern, pattern, limit)
+      .bind(pattern, pattern, ...storeParams, limit)
       .all();
     return results;
   }
@@ -300,14 +319,15 @@ export class SearchRepository {
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10] 每个实体的最大返回条数
+   * @param {string[]|null} [options.storeIds=null]
    * @returns {Promise<Array>}
    */
-  async searchAll(query, { limit = DEFAULT_LIMIT } = {}) {
+  async searchAll(query, { limit = DEFAULT_LIMIT, storeIds = null } = {}) {
     const [files, products, orders, customers] = await Promise.all([
       this.searchFiles(query, { limit }),
       this.searchProducts(query, { limit }),
-      this.searchOrders(query, { limit }),
-      this.searchCustomers(query, { limit }),
+      this.searchOrders(query, { limit, storeIds }),
+      this.searchCustomers(query, { limit, storeIds }),
     ]);
     return [...files, ...products, ...orders, ...customers];
   }

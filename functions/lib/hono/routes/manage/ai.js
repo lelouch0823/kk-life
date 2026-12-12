@@ -12,6 +12,8 @@ import { streamSSE } from 'hono/streaming';
 import { success } from '../../../../api/utils/response.js';
 import { MSG } from '../../../../api/utils/messages.js';
 import { requirePermission } from '../../middleware/auth.js';
+import { ForbiddenError } from '../../errors.js';
+import { getRequestDataScope } from './orders/authz-helpers.js';
 import { aiRateLimitMiddleware } from '../../middleware/ai-rate-limit.js';
 import { createAIService } from '../../../../services/AIService.js';
 import { createAIReportService } from '../../../../services/AIReportService.js';
@@ -103,6 +105,10 @@ app.post('/chat', async (c) => {
  */
 app.post('/report', async (c) => {
   const { env } = c;
+  const scope = getRequestDataScope(c);
+  if (scope.mode !== 'global' || !scope.canViewCost) {
+    throw new ForbiddenError('经营分析报告包含全网营收与毛利数据，仅总部管理人员可生成');
+  }
 
   const configService = createAIConfigService(env.DB, env);
   const runtimeEnv = await configService.resolveRuntimeEnv();

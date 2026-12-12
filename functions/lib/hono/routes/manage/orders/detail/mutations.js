@@ -18,6 +18,10 @@ import { buildOrderBindingSnapshot } from '../../../../../../api/utils/order-bin
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
 import {
+  assertOrderInRequestScope,
+  assertSalespersonInRequestScope,
+} from '../authz-helpers.js';
+import {
   ADMIN_EDITABLE_FIELDS,
   STRUCTURAL_EDITABLE_STATUSES,
   QUANTITY_EDITABLE_STATUSES,
@@ -65,7 +69,12 @@ app.patch('/:id', zValidator('json', UpdateAdminOrderSchema), async (c) => {
     orderRepo.findById(id),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
+  const nextSalespersonId = body?.updates?.salespersonId ?? body?.salespersonId;
+  if (nextSalespersonId && nextSalespersonId !== order.salespersonId) {
+    await assertSalespersonInRequestScope(c, nextSalespersonId);
+  }
 
   // F12：乐观并发控制——调用方回传读取时的 updatedAt，已被他人修改则 409。
   // null/缺省 = 不启用（幂等重放与旧客户端兼容）
@@ -361,6 +370,7 @@ app.patch('/:id/status', zValidator('json', UpdateOrderStatusSchema), async (c) 
     repo.findById(id),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
   const oldStatus = order.status;

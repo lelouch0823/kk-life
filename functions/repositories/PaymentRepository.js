@@ -389,7 +389,7 @@ export class PaymentRepository {
    * @returns {Promise<Object>}
    */
   async getReceivablesSummary(options = {}) {
-    const { customerId, salespersonId } = options;
+    const { customerId, salespersonId, storeIds } = options;
     const nowTimestamp = now();
     const dayMs = MS_PER_DAY;
     const t30 = nowTimestamp - 30 * dayMs;
@@ -400,6 +400,20 @@ export class PaymentRepository {
     let whereClause = "WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')";
     const filterParams = [];
 
+    if (Array.isArray(storeIds)) {
+      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
+      if (scoped.length === 0) {
+        return {
+          orderCount: 0,
+          totalAmount: 0,
+          totalPaid: 0,
+          totalOutstanding: 0,
+          aging: this._mapAgingBuckets(null),
+        };
+      }
+      whereClause += ` AND o.store_id IN (${scoped.map(() => '?').join(', ')})`;
+      filterParams.push(...scoped);
+    }
     if (customerId) {
       whereClause += ' AND o.customer_id = ?';
       filterParams.push(customerId);
@@ -621,7 +635,17 @@ export class PaymentRepository {
    * @param {number} [limit=10] - 返回数量
    * @returns {Promise<Array<Object>>}
    */
-  async getTopDebtors(limit = 10) {
+  async getTopDebtors(limit = 10, options = {}) {
+    const storeIds = options?.storeIds;
+    let storeWhere = '';
+    const storeParams = [];
+    if (Array.isArray(storeIds)) {
+      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
+      if (scoped.length === 0) return [];
+      storeWhere = ` AND o.store_id IN (${scoped.map(() => '?').join(', ')})`;
+      storeParams.push(...scoped);
+    }
+
     const { results } = await this.db
       .prepare(
         `WITH order_amounts AS (
@@ -632,7 +656,7 @@ export class PaymentRepository {
            FROM orders o
            LEFT JOIN order_lines ol ON ol.order_id = o.id
            LEFT JOIN product_variants pv ON ol.variant_id = pv.id
-           WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')
+           WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')${storeWhere}
            GROUP BY o.id, o.customer_id
          ),
          paid AS (
@@ -658,7 +682,7 @@ export class PaymentRepository {
          ORDER BY (COALESCE(SUM(order_amounts.order_total), 0) - COALESCE(SUM(paid.order_paid), 0)) DESC
          LIMIT ?`
       )
-      .bind(limit)
+      .bind(...storeParams, limit)
       .all();
 
     return results.map((row) => ({

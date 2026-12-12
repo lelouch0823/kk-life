@@ -4,6 +4,7 @@ import { StoreRepository } from '../../../../repositories/StoreRepository.js';
 import { StoreInventoryService } from '../../../../services/StoreInventoryService.js';
 import { NotFoundError } from '../../errors.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../../../api/utils/like.js';
 import {
   assertStoreInScope,
   resolveDataScope,
@@ -129,6 +130,65 @@ app.put(
     });
   }
 );
+
+/**
+ * GET /transfer-peers - 获取所有启用且开启独立库存的门店精简清单（供店长跨店调拨选择对手门店）
+ */
+app.get('/transfer-peers', async (c) => {
+  const { results = [] } = await c.env.DB.prepare(
+    `SELECT id, code, name, region, has_local_inventory
+     FROM stores
+     WHERE is_active = 1 AND has_local_inventory = 1
+     ORDER BY sort_order ASC, name ASC
+     LIMIT 100`
+  ).all();
+
+  return c.json({
+    success: true,
+    data: results.map((row) => ({
+      id: row.id,
+      code: row.code,
+      name: row.name,
+      region: row.region || null,
+      hasLocalInventory: Boolean(row.has_local_inventory),
+    })),
+  });
+});
+
+/**
+ * GET /variants/search - 脱敏商品规格检索（零成本字段，供店长门店现货盘点与调拨建单使用）
+ */
+app.get('/variants/search', requirePermission('orders:manage'), async (c) => {
+  const keyword = String(c.req.query('search') || '').trim();
+  const limit = Math.min(50, Math.max(1, parseInt(c.req.query('limit') || '20', 10) || 20));
+  if (!keyword) {
+    return c.json({ success: true, data: [] });
+  }
+  const pattern = buildContainsPattern(keyword);
+  const { results = [] } = await c.env.DB.prepare(
+    `SELECT pv.id AS variant_id, pv.sku, pv.product_id, p.name AS product_name
+     FROM product_variants pv
+     JOIN products p ON p.id = pv.product_id
+     WHERE COALESCE(pv.status, 'active') != 'archived'
+       AND (COALESCE(pv.sku, '') LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR COALESCE(p.name, '') LIKE ? ${LIKE_ESCAPE_CLAUSE})
+     ORDER BY pv.sku ASC, p.name ASC
+     LIMIT ?`
+  )
+    .bind(pattern, pattern, limit)
+    .all();
+
+  return c.json({
+    success: true,
+    data: results.map((row) => ({
+      variantId: row.variant_id,
+      productId: row.product_id,
+      productName: row.product_name || '',
+      sku: row.sku || row.variant_id,
+      label: `${row.product_name || ''}${row.sku ? ` · ${row.sku}` : ''}`,
+    })),
+  });
+});
 
 /**
  * GET /inventory/visibility - 按当前登录用户作用域查询指定规格的可见门店现货

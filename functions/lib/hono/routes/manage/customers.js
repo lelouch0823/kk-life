@@ -4,7 +4,7 @@ import { zValidator } from '@hono/zod-validator';
 import { CustomerRepository } from '../../../../repositories/CustomerRepository.js';
 import { MSG } from '../../../../_shared/utils.js';
 import { withCache } from '../../middleware/cache.js';
-import { NotFoundError, BadRequestError } from '../../errors.js';
+import { NotFoundError, BadRequestError, ForbiddenError } from '../../errors.js';
 import {
   parsePagination,
   requireEntity,
@@ -35,6 +35,69 @@ const SAFE_D1_PAIR_CHUNK_SIZE = 45;
 // 对齐 CustomerRepository.list 的 maxLimit = 100，避免首轮 results.length < PAGE_LIMIT 提前终止分页
 const CUSTOMER_EXPORT_PAGE_LIMIT = 100;
 const CUSTOMER_EXPORT_MAX_PAGES = 1000;
+
+async function assertCustomerInRequestScope(c, customerId) {
+  const storeIds = resolveRequestStoreFilter(c);
+  if (storeIds === null) return;
+  if (!Array.isArray(storeIds) || storeIds.length === 0) {
+    throw new ForbiddenError('无权访问客户数据');
+  }
+  const actorId = c.get('user')?.id || null;
+  const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
+  const placeholders = scoped.map(() => '?').join(', ');
+  const hit = await c.env.DB.prepare(
+    `SELECT 1 FROM customers c
+     WHERE c.id = ?
+       AND (
+         (? IS NOT NULL AND c.created_by = ?)
+         OR EXISTS (
+           SELECT 1 FROM orders o
+           WHERE o.customer_id = c.id
+             AND o.archived_at IS NULL
+             AND o.store_id IN (${placeholders})
+         )
+       )
+     LIMIT 1`
+  )
+    .bind(customerId, actorId, actorId, ...scoped)
+    .first();
+  if (!hit) {
+    throw new ForbiddenError('无权访问其他门店的客户数据');
+  }
+}
+
+async function filterCustomerIdsInRequestScope(c, ids = []) {
+  const storeIds = resolveRequestStoreFilter(c);
+  if (storeIds === null) return ids;
+  if (!Array.isArray(storeIds) || storeIds.length === 0 || ids.length === 0) return [];
+  const actorId = c.get('user')?.id || null;
+  const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 40);
+  const storePlaceholders = scoped.map(() => '?').join(', ');
+  const allowedIds = new Set();
+  const maxIdChunk = Math.max(1, 90 - scoped.length - 2);
+  for (const idChunk of chunkArray(ids, maxIdChunk)) {
+    const idPlaceholders = idChunk.map(() => '?').join(', ');
+    const { results = [] } = await c.env.DB.prepare(
+      `SELECT c.id FROM customers c
+       WHERE c.id IN (${idPlaceholders})
+         AND (
+           (? IS NOT NULL AND c.created_by = ?)
+           OR EXISTS (
+             SELECT 1 FROM orders o
+             WHERE o.customer_id = c.id
+               AND o.archived_at IS NULL
+               AND o.store_id IN (${storePlaceholders})
+           )
+         )`
+    )
+      .bind(...idChunk, actorId, actorId, ...scoped)
+      .all();
+    for (const row of results) {
+      if (row?.id) allowedIds.add(row.id);
+    }
+  }
+  return ids.filter((id) => allowedIds.has(id));
+}
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -178,10 +241,14 @@ app.get('/', async (c) => {
 app.post('/batch/tags', zValidator('json', BatchTagsSchema), async (c) => {
   const { env } = c;
   const { ids, tag } = c.req.valid('json');
+  const scopedIds = await filterCustomerIdsInRequestScope(c, ids);
+  if (scopedIds.length !== ids.length) {
+    throw new ForbiddenError('无权批量操作其他门店的客户');
+  }
 
   const repo = new CustomerRepository(env.DB);
   const normalizedTag = tag.trim();
-  const { count: successCount } = await repo.addTagBatch(ids, normalizedTag);
+  const { count: successCount } = await repo.addTagBatch(scopedIds, normalizedTag);
 
   scheduleCacheInvalidation(c, getManageCustomerCacheUrls(c));
   scheduleAuditEvent(c, {
@@ -207,9 +274,10 @@ app.post('/batch/tags', zValidator('json', BatchTagsSchema), async (c) => {
 app.post('/batch/export', zValidator('json', BatchExportSchema), async (c) => {
   const { env } = c;
   const { ids } = c.req.valid('json');
+  const scopedIds = await filterCustomerIdsInRequestScope(c, ids);
 
   const repo = new CustomerRepository(env.DB);
-  const customers = await repo.findByIds(ids);
+  const customers = scopedIds.length > 0 ? await repo.findByIds(scopedIds) : [];
 
   // CSV 列定义
   const columns = [
@@ -275,15 +343,17 @@ app.get('/export', async (c) => {
 
   try {
     const repo = new CustomerRepository(env.DB);
+    const effectiveStoreIds = resolveRequestStoreFilter(c, c.req.query('storeId') || null);
     let page = 1;
     let allCustomers = [];
 
-    // 分页加载全部客户（与 CustomerRepository.list maxLimit=100 对齐）
+    // 分页加载全部客户（按门店作用域过滤，与 CustomerRepository.list maxLimit=100 对齐）
     while (true) {
       const { results, pages } = await repo.list({
         page,
         limit: CUSTOMER_EXPORT_PAGE_LIMIT,
         search,
+        ...(effectiveStoreIds !== null ? { storeIds: effectiveStoreIds } : {}),
       });
       allCustomers.push(...results);
       if (
@@ -649,6 +719,7 @@ app.get('/:id', withCache(30), async (c) => {
     repo.findById(id),
     () => new NotFoundError(MSG.COMMON.NOT_FOUND)
   );
+  await assertCustomerInRequestScope(c, id);
 
   // 转换为 camelCase 以兼容前端
   return c.json({
@@ -678,6 +749,7 @@ app.put('/:id', zValidator('json', UpdateCustomerSchema), async (c) => {
   const body = c.req.valid('json');
 
   const repo = new CustomerRepository(env.DB);
+  await assertCustomerInRequestScope(c, id);
   const success = await repo.update(id, body);
 
   if (!success) {
@@ -724,6 +796,7 @@ app.delete('/:id', async (c) => {
   const { env } = c;
   const id = c.req.param('id');
   const repo = new CustomerRepository(env.DB);
+  await assertCustomerInRequestScope(c, id);
 
   // 检查是否有关联订单
   const hasOrders = await repo.hasOrders(id);
@@ -774,11 +847,14 @@ app.get('/:id/orders', async (c) => {
 
   const { OrderRepository } = await import('../../../../repositories/OrderRepository.js');
   const repo = new OrderRepository(env.DB);
+  const effectiveStoreIds = resolveRequestStoreFilter(c);
+  await assertCustomerInRequestScope(c, id);
 
   const { items } = await repo.listForAdmin({
     customerId: id,
     limit: limit,
     page: 1,
+    ...(effectiveStoreIds !== null ? { storeIds: effectiveStoreIds } : {}),
   });
 
   return c.json({ success: true, data: items });
@@ -792,6 +868,7 @@ app.get('/:id/stats', async (c) => {
   const id = c.req.param('id');
 
   const repo = new CustomerRepository(env.DB);
+  await assertCustomerInRequestScope(c, id);
   const customer = await repo.findById(id);
   if (!customer) throw new NotFoundError(MSG.COMMON.NOT_FOUND);
 
@@ -822,6 +899,7 @@ app.get('/:id/communications', async (c) => {
   const { page, limit } = parsePagination(c, { limit: 20 });
 
   const repo = new CustomerRepository(env.DB);
+  await assertCustomerInRequestScope(c, id);
   const customer = await repo.findById(id);
   if (!customer) throw new NotFoundError(MSG.COMMON.NOT_FOUND);
 
@@ -844,6 +922,7 @@ app.post('/:id/communications', zValidator('json', CreateCommunicationSchema), a
   const body = c.req.valid('json');
 
   const repo = new CustomerRepository(env.DB);
+  await assertCustomerInRequestScope(c, id);
   const customer = await repo.findById(id);
   if (!customer) throw new NotFoundError(MSG.COMMON.NOT_FOUND);
 
@@ -916,6 +995,7 @@ app.post('/:id/tags', zValidator('json', AddTagSchema), async (c) => {
   const { tag } = c.req.valid('json');
 
   const repo = new CustomerRepository(env.DB);
+  await assertCustomerInRequestScope(c, id);
   const customer = await repo.findById(id);
   if (!customer) throw new NotFoundError(MSG.COMMON.NOT_FOUND);
 

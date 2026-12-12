@@ -20,6 +20,7 @@ import { runIdempotentCommand, buildRequestFingerprint } from '../../_shared/com
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../_shared/audit-route-contract.js';
 import { MSG } from '../../../../../_shared/utils.js';
+import { assertOrderInRequestScope } from './authz-helpers.js';
 
 export const auditRouteDeclarations = declareAuditRoutes([
   {
@@ -93,12 +94,13 @@ app.get('/:id/payments', async (c) => {
   const { env } = c;
   const orderId = c.req.param('id');
 
-  // 验证订单存在
+  // 验证订单存在及多门店作用域
   const orderRepo = new OrderRepository(env.DB);
-  await requireEntity(
+  const order = await requireEntity(
     orderRepo.findActiveById(orderId),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
 
   const paymentRepo = new PaymentRepository(env.DB);
   const payments = await paymentRepo.findByOrder(orderId);
@@ -137,6 +139,7 @@ app.post('/:id/payments', zValidator('json', CreatePaymentSchema), async (c) => 
     orderRepo.findById(orderId),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
   // 检查订单状态（已作废或已驳回的订单不能添加付款；退款走 /refunds 不受限）
@@ -210,6 +213,7 @@ app.post('/:id/refunds', zValidator('json', CreateRefundSchema), async (c) => {
     orderRepo.findById(orderId),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
   const paymentRepo = new PaymentRepository(env.DB);
@@ -277,6 +281,7 @@ app.delete('/:id/payments/:paymentId', async (c) => {
     orderRepo.findById(orderId),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
   const paymentRepo = new PaymentRepository(env.DB);

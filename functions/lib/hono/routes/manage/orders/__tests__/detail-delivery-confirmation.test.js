@@ -45,10 +45,16 @@ vi.mock('../../../../../../api/utils/order-state-machine.js', async (importOrigi
   };
 });
 
-vi.mock('../authz-helpers.js', () => ({
-  assertAdminFull: vi.fn(async () => {}),
-  assertForceStatusTransitionAllowed: vi.fn(async () => {}),
-}));
+vi.mock('../authz-helpers.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    assertAdminFull: vi.fn(async () => {}),
+    assertForceStatusTransitionAllowed: vi.fn(async () => {}),
+    assertOrderInRequestScope: vi.fn(() => {}),
+    assertSalespersonInRequestScope: vi.fn(async () => {}),
+  };
+});
 
 vi.mock('../error-helpers.js', () => ({
   isInsufficientStockError: vi.fn(() => false),

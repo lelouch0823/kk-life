@@ -157,8 +157,10 @@ export class OrderRepository {
     if (options.ids && options.ids.length > 0) {
       const uniqueIds = [...new Set(options.ids.filter(Boolean))];
       if (uniqueIds.length === 0) return [];
+      // 严守 D1 单条 SQL 最多 100 个绑定参数硬上限：扣除 baseParams 后动态确定 idChunk 大小
+      const maxChunkSize = Math.max(1, Math.min(SAFE_IN_CHUNK_SIZE, 90 - baseParams.length));
       const rows = [];
-      for (const idChunk of chunkArray(uniqueIds, SAFE_IN_CHUNK_SIZE)) {
+      for (const idChunk of chunkArray(uniqueIds, maxChunkSize)) {
         const placeholders = idChunk.map(() => '?').join(',');
         const whereClause = [...baseConditions, `o.id IN (${placeholders})`].join(' AND ');
         const sql = `

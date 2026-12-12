@@ -282,5 +282,112 @@ describe('Wave 5: Multi-Store Row-Level Isolation, Order Store Snapshot & Cost S
     );
     const adminDetailABody = await adminDetailA.json();
     expect(adminDetailABody.data.profit).not.toBeNull();
+
+    // 7. 批次 B 安全回归：店长访问他店订单子路由、他店客户详情、全网统计/利润、AI 全局报告与旧 salespersons 写接口均被拦截
+    const mgrPatchOrderB = await app.request(
+      'https://app.example.com/api/manage/orders/ord_b',
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(mgrCookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({ updates: { remark: '越权篡改' } }),
+      },
+      env
+    );
+    expect(mgrPatchOrderB.status).toBe(403);
+
+    const mgrCommentOrderB = await app.request(
+      'https://app.example.com/api/manage/orders/ord_b/comment',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(mgrCookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({ comment: '跨店留言' }),
+      },
+      env
+    );
+    expect(mgrCommentOrderB.status).toBe(403);
+
+    const mgrBatchWithOrderB = await app.request(
+      'https://app.example.com/api/manage/orders/batch',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(mgrCookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({ ids: ['ord_a', 'ord_b'], action: 'status', value: 'confirmed' }),
+      },
+      env
+    );
+    expect(mgrBatchWithOrderB.status).toBe(403);
+
+    const mgrCustomerDetailB = await app.request(
+      'https://app.example.com/api/manage/customers/cust_b',
+      { headers: { Cookie: cookieHeader(mgrCookies) } },
+      env
+    );
+    expect(mgrCustomerDetailB.status).toBe(403);
+
+    const mgrDashboardRes = await app.request(
+      'https://app.example.com/api/manage/dashboard/overview',
+      { headers: { Cookie: cookieHeader(mgrCookies) } },
+      env
+    );
+    expect(mgrDashboardRes.status).toBe(200);
+    const mgrDashboardBody = await mgrDashboardRes.json();
+    expect(mgrDashboardBody.data.profit).toBeUndefined();
+    expect(mgrDashboardBody.data.scopedStores).toEqual([storeA.id]);
+
+    const mgrLegacySalespersonWrite = await app.request(
+      `https://app.example.com/api/manage/salespersons/${salesB.id}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(mgrCookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({ name: '被跨店篡改' }),
+      },
+      env
+    );
+    expect(mgrLegacySalespersonWrite.status).toBe(403);
+
+    const mgrAiReport = await app.request(
+      'https://app.example.com/api/manage/ai/report',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(mgrCookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({}),
+      },
+      env
+    );
+    expect(mgrAiReport.status).toBe(403);
+
+    const mgrPeersRes = await app.request(
+      'https://app.example.com/api/manage/stores/transfer-peers',
+      { headers: { Cookie: cookieHeader(mgrCookies) } },
+      env
+    );
+    expect(mgrPeersRes.status).toBe(200);
+
+    const mgrVarSearchRes = await app.request(
+      'https://app.example.com/api/manage/stores/variants/search?search=SKU',
+      { headers: { Cookie: cookieHeader(mgrCookies) } },
+      env
+    );
+    expect(mgrVarSearchRes.status).toBe(200);
   });
 });

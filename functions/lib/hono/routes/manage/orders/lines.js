@@ -11,6 +11,7 @@ import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { scheduleOutboxProcessing } from '../../_shared/outbox-helpers.js';
 import { runIdempotentCommand, buildRequestFingerprint } from '../../_shared/command-idempotency.js';
 import { MSG } from '../../../../../_shared/utils.js';
+import { assertOrderInRequestScope } from './authz-helpers.js';
 
 const app = new Hono();
 const ARCHIVED_ORDER_MUTATION_MESSAGE = '订单已归档，请先恢复后再修改';
@@ -148,6 +149,7 @@ async function handleLineCommand(c, action, executor) {
   const orderRepo = new OrderRepository(c.env.DB);
   const order = await orderRepo.findById(orderId);
   if (!order) throw new NotFoundError(MSG.ORDER.NOT_FOUND);
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
   if (ORDER_STATUS_BLOCKED_COMMANDS.has(action) && ['void', 'rejected'].includes(order.status)) {
     throw new BadRequestError(
@@ -275,6 +277,7 @@ app.post('/:id/lines/:lineId/returns/:returnId/cancel', async (c) => {
   const orderRepo = new OrderRepository(c.env.DB);
   const order = await orderRepo.findById(orderId);
   if (!order) throw new NotFoundError(MSG.ORDER.NOT_FOUND);
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
   return runIdempotentCommand(c, {

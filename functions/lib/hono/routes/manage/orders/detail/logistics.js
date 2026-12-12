@@ -11,6 +11,7 @@ import { requireEntity } from '../../../../_shared/route-helpers.js';
 import { LogisticsService } from '../../../../../../services/LogisticsService.js';
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
+import { assertOrderInRequestScope } from '../authz-helpers.js';
 import { getAdminActor, assertOrderIsActiveForMutation } from './helpers.js';
 
 const app = new Hono();
@@ -37,6 +38,7 @@ app.get('/:id/logistics', async (c) => {
     repo.findById(id),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
 
   // 从订单数据中提取物流信息
   const currentData = typeof order.currentData === 'object' ? order.currentData : {};
@@ -72,6 +74,7 @@ app.patch('/:id/logistics', zValidator('json', LogisticsUpdateSchema), async (c)
     orderRepo.findById(id),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
+  assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
   // 更新订单的物流信息（存储在 currentData 中）
