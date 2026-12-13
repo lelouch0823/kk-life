@@ -10,7 +10,8 @@ import { NotFoundError, BadRequestError, ConflictError } from '../../errors.js';
 import { assertKnownPermissions } from './_shared/permissions-validation.js';
 import { appendOptionalUpdate, requireEntity } from '../../_shared/route-helpers.js';
 import { UserRepository } from '../../../../repositories/UserRepository.js';
-import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
+import { isPreviousWriteAssertionError, isUniqueConstraintError } from '../../../../lib/db/errors.js';
+import { buildActiveGlobalAdminInvariantStatement } from '../../../../lib/db/assertions.js';
 import { isRemoteProtectedEnv } from '../../../../api/utils/secret-guard.js';
 import { buildRevokeAllUserCredentialsStatements } from '../../../../services/CredentialRevocationService.js';
 
@@ -46,6 +47,13 @@ const GLOBAL_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'viewer', 'auditor'
 
 function isMissingSchemaError(err) {
   return /no such (table|column)/i.test(String(err?.message || ''));
+}
+
+function arePermissionSetsEqual(left = [], right = []) {
+  const leftKeys = [...new Set((left || []).map((p) => String(p || '').trim()).filter(Boolean))].sort();
+  const rightKeys = [...new Set((right || []).map((p) => String(p || '').trim()).filter(Boolean))].sort();
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key, idx) => key === rightKeys[idx]);
 }
 
 async function runAtomicUserBatch(db, statements, fallbackStatements, env) {
@@ -301,18 +309,35 @@ app.put(
     assertKnownPermissions(data.permissions);
 
     const existingUser = await requireEntity(
-      env.DB.prepare('SELECT id, role FROM users WHERE id = ?').bind(id).first(),
+      env.DB.prepare('SELECT id, role, permissions FROM users WHERE id = ?').bind(id).first(),
       () => new NotFoundError(MSG.USER.NOT_FOUND)
     );
 
     const currentUser = c.get('user');
+    const isSelf = Boolean(currentUser?.id && currentUser.id === id);
     if (data.role === 'store_manager' || data.role === 'sales') {
       throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口更新');
     }
 
+    const roleChanged = data.role !== undefined && data.role !== existingUser.role;
+    const existingPermissions = parseJsonArray(existingUser.permissions, []);
+    const permissionsChanged =
+      data.permissions !== undefined && !arePermissionSetsEqual(existingPermissions, data.permissions);
+
+    if (isSelf) {
+      if (roleChanged) {
+        throw new BadRequestError('不能修改当前登录账户的角色，如需变更请由其他超级管理员操作');
+      }
+      if (permissionsChanged) {
+        throw new BadRequestError('不能修改当前登录账户的直授权限，如需变更请由其他超级管理员操作');
+      }
+    }
+
+    let demotingActiveGlobalAdmin = false;
     if (data.role !== undefined && data.role !== 'admin') {
       const currentlyAdmin = await isActiveGlobalAdmin(env.DB, id, existingUser.role);
       if (currentlyAdmin) {
+        demotingActiveGlobalAdmin = true;
         await assertAnotherActiveAdminExists(
           env.DB,
           id,
@@ -321,15 +346,22 @@ app.put(
       }
     }
 
+    const shouldSyncRoleAssignments = data.role !== undefined && (!isSelf || roleChanged);
+    const shouldUpdatePermissions = data.permissions !== undefined && (!isSelf || permissionsChanged);
+
     const updates = [];
     const values = [];
 
     appendOptionalUpdate(updates, values, 'name = ?', data.name);
     appendOptionalUpdate(updates, values, 'email = ?', data.email);
-    appendOptionalUpdate(updates, values, 'role = ?', data.role);
-    appendOptionalUpdate(updates, values, 'permissions = ?', data.permissions, (value) =>
-      JSON.stringify(value)
-    );
+    if (shouldSyncRoleAssignments) {
+      appendOptionalUpdate(updates, values, 'role = ?', data.role);
+    }
+    if (shouldUpdatePermissions) {
+      appendOptionalUpdate(updates, values, 'permissions = ?', data.permissions, (value) =>
+        JSON.stringify(value)
+      );
+    }
     if (data.password) {
       updates.push('password_hash = ?');
       // M09: 优先使用专用 PASSWORD_PEPPER，回退到 JWT_SECRET
@@ -343,7 +375,7 @@ app.put(
 
     // H-03：改密、改角色或变更直接权限时原子递增 token_version，使该用户所有已签发旧 JWT 即时作废
     const shouldRevokeSessions =
-      Boolean(data.password) || data.role !== undefined || data.permissions !== undefined;
+      Boolean(data.password) || shouldSyncRoleAssignments || shouldUpdatePermissions;
     if (shouldRevokeSessions) {
       updates.push('token_version = COALESCE(token_version, 1) + 1');
     }
@@ -356,7 +388,6 @@ app.put(
     const updateUserStmt = env.DB.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).bind(
       ...values
     );
-    const shouldSyncRoleAssignments = data.role !== undefined;
     if ((shouldRevokeSessions || shouldSyncRoleAssignments) && typeof env.DB.batch === 'function') {
       const batchStmts = [updateUserStmt];
       if (shouldSyncRoleAssignments) {
@@ -393,7 +424,17 @@ app.put(
           );
         }
       }
-      await runAtomicUserBatch(env.DB, batchStmts, [updateUserStmt], env);
+      if (demotingActiveGlobalAdmin) {
+        batchStmts.push(buildActiveGlobalAdminInvariantStatement(env.DB));
+      }
+      try {
+        await runAtomicUserBatch(env.DB, batchStmts, [updateUserStmt], env);
+      } catch (err) {
+        if (isPreviousWriteAssertionError(err)) {
+          throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+        }
+        throw err;
+      }
     } else {
       await updateUserStmt.run();
     }
@@ -446,7 +487,8 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
     () => new NotFoundError(MSG.USER.NOT_FOUND)
   );
 
-  if (await isActiveGlobalAdmin(env.DB, id, targetUser.role)) {
+  const deletingActiveGlobalAdmin = await isActiveGlobalAdmin(env.DB, id, targetUser.role);
+  if (deletingActiveGlobalAdmin) {
     await assertAnotherActiveAdminExists(
       env.DB,
       id,
@@ -495,7 +537,17 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
       );
     }
     batchStmts.push(deleteUserStmt);
-    await runAtomicUserBatch(env.DB, batchStmts, [deleteUserStmt], env);
+    if (deletingActiveGlobalAdmin) {
+      batchStmts.push(buildActiveGlobalAdminInvariantStatement(env.DB));
+    }
+    try {
+      await runAtomicUserBatch(env.DB, batchStmts, [deleteUserStmt], env);
+    } catch (err) {
+      if (isPreviousWriteAssertionError(err)) {
+        throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+      }
+      throw err;
+    }
   } else {
     await deleteUserStmt.run();
   }

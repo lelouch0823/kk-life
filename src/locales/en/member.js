@@ -35,6 +35,9 @@ export default {
   salesStoresLabel: 'Sales Stores (Order Scope)',
   primaryStoreLabel: 'Primary Store',
   storeManagerDelegatedHint: 'As a store manager, you can create and manage sales associates for your assigned stores.',
+  selfEditRoleLockedHint:
+    'You are editing your own account. To prevent accidental privilege lockout, only basic profile fields and password can be changed here. Have another Super Admin update roles or account status.',
+  selfLockedBadge: 'Locked for self',
   portalPreviewTitle: 'Sign-In Preview',
   portalPreviewDual: 'Dual Portal: lands in Admin Console with one-click switch to Sales Workspace',
   portalPreviewAdmin: 'Admin Console Only: scoped to assigned stores or global access',

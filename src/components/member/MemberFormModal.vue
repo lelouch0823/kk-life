@@ -7,6 +7,22 @@
   >
     <form class="space-y-5" @submit.prevent="handleSubmit">
       <div
+        v-if="isEdit && isSelf"
+        data-testid="member-self-lock-banner"
+        class="flex items-start gap-2 rounded-xl border border-(--border-warning) bg-(--color-warning-bg) px-3.5 py-2.5 text-xs text-(--color-warning-text)"
+      >
+        <AppIcon name="lock-closed" class="mt-0.5 size-4 shrink-0" />
+        <span>
+          {{
+            t(
+              'member.selfEditRoleLockedHint',
+              '当前正在编辑您本人账号：为防止误操作导致权限锁死，仅可修改基础资料与密码；如需调整角色或停用，请由其他超级管理员操作。'
+            )
+          }}
+        </span>
+      </div>
+
+      <div
         v-if="isDelegatedStoreManager"
         class="flex items-start gap-2 rounded-xl border border-(--border-color) bg-(--color-info-bg) px-3.5 py-2.5 text-xs text-(--color-info-text)"
       >
@@ -52,18 +68,29 @@
         />
       </div>
 
-      <!-- 角色与门户授权（仅非委派店长显示完整角色矩阵） -->
+      <!-- 角色与门户授权（仅非委派店长显示完整角色矩阵；编辑本人时只读锁定防自降权） -->
       <div v-if="!isDelegatedStoreManager" class="space-y-2.5">
-        <label class="block text-sm font-medium text-(--text-main)">
-          {{ t('member.rolesLabel', '角色与门户授权') }}
-        </label>
+        <div class="flex items-center justify-between gap-2">
+          <label class="block text-sm font-medium text-(--text-main)">
+            {{ t('member.rolesLabel', '角色与门户授权') }}
+          </label>
+          <span
+            v-if="isSelf"
+            class="inline-flex items-center gap-1 rounded-full bg-(--bg-muted) px-2 py-0.5 text-[11px] font-medium text-(--text-muted)"
+          >
+            <AppIcon name="lock-closed" class="size-3" />
+            {{ t('member.selfLockedBadge', '本人已锁定') }}
+          </span>
+        </div>
         <div class="flex flex-wrap gap-2">
           <AppButton
             v-for="roleOption in roleOptions"
             :key="roleOption.value"
+            :data-testid="`member-role-option-${roleOption.value}`"
             type="button"
             size="sm"
             :variant="selectedRoles.includes(roleOption.value) ? 'primary' : 'white'"
+            :disabled="isSelf"
             class="!min-h-10 !rounded-xl"
             @click="toggleRole(roleOption.value)"
           >
@@ -84,6 +111,7 @@
             type="button"
             size="sm"
             :variant="managedStoreIds.includes(store.id) ? 'primary' : 'white'"
+            :disabled="isSelf"
             class="!min-h-10 !rounded-xl"
             @click="toggleManagedStore(store.id)"
           >
@@ -116,6 +144,7 @@
             type="button"
             size="sm"
             :variant="salesStoreIds.includes(store.id) ? 'primary' : 'white'"
+            :disabled="isSelf"
             class="!min-h-10 !rounded-xl"
             @click="toggleSalesStore(store.id)"
           >
@@ -146,17 +175,28 @@
 
       <!-- 安全与状态选项 -->
       <div class="flex flex-wrap items-center gap-5 pt-1">
-        <label class="inline-flex cursor-pointer items-center gap-2 text-sm text-(--text-main)">
+        <label
+          v-if="!isSelf"
+          class="inline-flex cursor-pointer items-center gap-2 text-sm text-(--text-main)"
+        >
           <AppCheckbox v-model="form.mustChangePassword" />
           <span>{{ t('member.mustChangePassword', '首次登录强制修改密码') }}</span>
         </label>
 
         <label
           v-if="isEdit"
-          class="inline-flex cursor-pointer items-center gap-2 text-sm text-(--text-main)"
+          class="inline-flex items-center gap-2 text-sm text-(--text-main)"
+          :class="isSelf ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'"
         >
-          <AppCheckbox v-model="form.isActive" />
+          <AppCheckbox
+            v-model="form.isActive"
+            data-testid="member-active-checkbox"
+            :disabled="isSelf"
+          />
           <span>{{ t('member.statusActive', '启用中') }}</span>
+          <span v-if="isSelf" class="text-xs text-(--text-muted)">
+            ({{ t('member.selfLockedBadge', '本人已锁定') }})
+          </span>
         </label>
       </div>
 
@@ -200,6 +240,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   member: { type: Object, default: null },
   stores: { type: Array, default: () => [] },
+  isSelf: { type: Boolean, default: false },
   isGlobalAdmin: { type: Boolean, default: false },
   isDelegatedStoreManager: { type: Boolean, default: false },
   submitting: { type: Boolean, default: false },
@@ -288,6 +329,9 @@ const submitValidationHint = computed(() => {
   if (isEdit.value && form.password && (form.password.length < 6 || form.password.length > 100)) {
     return t('member.validationPasswordRange', '登录密码长度需为 6~100 位');
   }
+  if (props.isSelf) {
+    return '';
+  }
   const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
   if (roles.length === 0) {
     return t('member.validationRoleRequired', '请至少选择一个角色');
@@ -308,6 +352,7 @@ const submitValidationHint = computed(() => {
 const canSubmit = computed(() => submitValidationHint.value === '');
 
 const toggleRole = (role) => {
+  if (props.isSelf) return;
   if (selectedRoles.value.includes(role)) {
     selectedRoles.value = selectedRoles.value.filter((r) => r !== role);
   } else {
@@ -316,6 +361,7 @@ const toggleRole = (role) => {
 };
 
 const toggleManagedStore = (storeId) => {
+  if (props.isSelf) return;
   if (managedStoreIds.value.includes(storeId)) {
     managedStoreIds.value = managedStoreIds.value.filter((id) => id !== storeId);
   } else {
@@ -324,6 +370,7 @@ const toggleManagedStore = (storeId) => {
 };
 
 const toggleSalesStore = (storeId) => {
+  if (props.isSelf) return;
   if (salesStoreIds.value.includes(storeId)) {
     salesStoreIds.value = salesStoreIds.value.filter((id) => id !== storeId);
   } else {
@@ -413,29 +460,32 @@ const buildAssignmentsPayload = () => {
 
 const handleSubmit = () => {
   if (!canSubmit.value || props.submitting) return;
-  const assignments = buildAssignmentsPayload();
-  const activeManagedIds = needsManagedStoreSelection.value ? managedStoreIds.value : [];
-  const activeSalesIds = needsSalesStoreSelection.value ? salesStoreIds.value : [];
-  const primaryStoreId =
-    (props.member?.primaryStoreId &&
-    (activeManagedIds.includes(props.member.primaryStoreId) ||
-      activeSalesIds.includes(props.member.primaryStoreId))
-      ? props.member.primaryStoreId
-      : activeManagedIds[0] || activeSalesIds[0]) || null;
   const payload = {
     name: form.name.trim(),
     username: form.username.trim() || undefined,
     phone: form.phone.trim() || null,
     email: form.email.trim() || null,
-    primaryStoreId,
-    assignments,
-    mustChangePassword: form.mustChangePassword,
   };
   if (form.password) {
     payload.password = form.password;
   }
-  if (isEdit.value) {
-    payload.isActive = form.isActive;
+  // 编辑本人时严禁提交角色、门店授权、启用状态与首登改密字段，仅允许更新基础资料与密码
+  if (!props.isSelf) {
+    const assignments = buildAssignmentsPayload();
+    const activeManagedIds = needsManagedStoreSelection.value ? managedStoreIds.value : [];
+    const activeSalesIds = needsSalesStoreSelection.value ? salesStoreIds.value : [];
+    const primaryStoreId =
+      (props.member?.primaryStoreId &&
+      (activeManagedIds.includes(props.member.primaryStoreId) ||
+        activeSalesIds.includes(props.member.primaryStoreId))
+        ? props.member.primaryStoreId
+        : activeManagedIds[0] || activeSalesIds[0]) || null;
+    payload.primaryStoreId = primaryStoreId;
+    payload.assignments = assignments;
+    payload.mustChangePassword = form.mustChangePassword;
+    if (isEdit.value) {
+      payload.isActive = form.isActive;
+    }
   }
   emit('submit', payload);
 };

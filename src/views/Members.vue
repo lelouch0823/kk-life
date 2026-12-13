@@ -207,7 +207,7 @@
                   {{ t('member.actionDevices', '设备') }}
                 </AppButton>
                 <AppButton
-                  v-if="canWriteTargetMember(row)"
+                  v-if="canWriteTargetMember(row) && !isSelfMember(row)"
                   variant="ghost"
                   size="sm"
                   :aria-label="t('member.actionMore', '更多')"
@@ -383,6 +383,7 @@
         v-model="showFormModal"
         :member="editingMember"
         :stores="stores"
+        :is-self="isSelfMember(editingMember)"
         :is-global-admin="isGlobalAdmin"
         :is-delegated-store-manager="isDelegatedStoreManager"
         :submitting="submitting"
@@ -396,6 +397,7 @@
         :sessions="memberSessions"
         :loading="loadingSessions"
         :can-manage="canManageSessionsTarget"
+        :allow-force-logout="!isSelfMember(sessionsMember)"
         :revoking-id="revokingSessionId"
         :forcing-all="forcingLogoutAll"
         @revoke="handleRevokeSession"
@@ -436,7 +438,7 @@
           </AppButton>
 
           <AppButton
-            v-if="canWriteTargetMember(actionSheetMember)"
+            v-if="canWriteTargetMember(actionSheetMember) && !isSelfMember(actionSheetMember)"
             variant="white"
             block
             class="!min-h-11 !justify-start text-(--color-warning-text)"

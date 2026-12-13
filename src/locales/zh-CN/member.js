@@ -35,6 +35,9 @@ export default {
   salesStoresLabel: '销售门店（开单作用域）',
   primaryStoreLabel: '主归属门店',
   storeManagerDelegatedHint: '您当前为门店店长，仅可为所辖门店创建与维护销售顾问账号。',
+  selfEditRoleLockedHint:
+    '当前正在编辑您本人账号：为防止误操作导致权限锁死，仅可修改基础资料与密码；如需调整角色或停用，请由其他超级管理员操作。',
+  selfLockedBadge: '本人已锁定',
   portalPreviewTitle: '登录体验预览',
   portalPreviewDual: '双端可切：登录后默认进入管理后台，可在侧边栏一键切换至销售工作台',
   portalPreviewAdmin: '仅管理后台：登录后进入管理后台，按角色作用域隔离门店数据',

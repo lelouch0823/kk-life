@@ -64,7 +64,7 @@
 
       <div class="flex items-center justify-between border-t border-(--border-color) pt-3">
         <AppButton
-          v-if="canManage && sessions.length > 0"
+          v-if="canManage && allowForceLogout && sessions.length > 0"
           variant="danger"
           size="sm"
           :loading="forcingAll"
@@ -95,6 +95,7 @@ defineProps({
   sessions: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
   canManage: { type: Boolean, default: false },
+  allowForceLogout: { type: Boolean, default: true },
   revokingId: { type: String, default: '' },
   forcingAll: { type: Boolean, default: false },
 });

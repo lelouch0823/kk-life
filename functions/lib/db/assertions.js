@@ -70,3 +70,24 @@ export function buildBooleanAssertionStatement(db, sqlCondition, bindings = []) 
   }
   return statement;
 }
+
+/**
+ * 断言同一 batch 写操作执行后，全库仍至少存在 1 位启用中的全局超级管理员（Last Active Admin 不变量）。
+ * 用于防御两位超管并发互相降权/停用/删除（TOCTOU）导致全站管理权归零；断言失败时抛出 `malformed JSON` 回滚整批事务。
+ *
+ * @param {D1Database} db
+ * @returns {D1PreparedStatement}
+ */
+export function buildActiveGlobalAdminInvariantStatement(db) {
+  return buildBooleanAssertionStatement(
+    db,
+    `EXISTS (
+      SELECT 1
+      FROM users u
+      JOIN user_role_assignments ura ON ura.user_id = u.id
+      WHERE ura.role = 'admin'
+        AND ura.scope_type = 'global'
+        AND COALESCE(u.is_active, 1) = 1
+    )`
+  );
+}

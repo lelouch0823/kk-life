@@ -28,6 +28,7 @@ This document captures regression-tested frontend conventions enforced across Vu
 7. Protected APIs Use Auth Request Wrappers
 8. PWA Runtime Cache Excludes Private APIs
 9. New Tabs Use Noopener Protection
+10. Member Self-Edit Locks Roles And Active Status
 
 ---
 
@@ -329,3 +330,60 @@ or for anchors:
 - Search for `window.open` and `target="_blank"` when adding new tab behavior.
 - Prefer the shared browser helper for imperative opens.
 - Add a helper test when changing new-tab security behavior.
+
+---
+
+## Convention: Member Self-Edit Locks Roles And Active Status
+
+**What**: When editing the currently signed-in account in member management (`src/views/Members.vue` -> `src/components/member/MemberFormModal.vue`), the UI must lock role selection, store scope selection, and the active-status toggle as read-only with an explicit explanation, hide destructive self-actions in the action sheet, and omit protected permission/status fields from the submitted payload.
+
+**Why**: Even though backend routes enforce self-mutation and Last-Admin guards, rendering interactive role/active controls for the current user creates a deceptive UX (looking like a super admin can self-demote to sales) and risks sending fields that trigger backend errors or unintended session invalidation when editing basic profile fields.
+
+**Required pattern**:
+
+```vue
+<MemberFormModal
+  v-model="showFormModal"
+  :member="editingMember"
+  :stores="stores"
+  :is-self="isSelfMember(editingMember)"
+  :is-global-admin="isGlobalAdmin"
+  :is-delegated-store-manager="isDelegatedStoreManager"
+  :submitting="submitting"
+  @submit="handleFormSubmit"
+/>
+```
+
+And inside `MemberFormModal.vue`:
+
+```js
+// Self-edit submits profile/password only; never submits assignments/primaryStoreId/isActive/mustChangePassword.
+const payload = {
+  name: form.name.trim(),
+  username: form.username.trim() || undefined,
+  phone: form.phone.trim() || null,
+  email: form.email.trim() || null,
+};
+if (!props.isSelf) {
+  payload.primaryStoreId = primaryStoreId;
+  payload.assignments = assignments;
+  payload.mustChangePassword = form.mustChangePassword;
+  if (isEdit.value) {
+    payload.isActive = form.isActive;
+  }
+}
+```
+
+**Forbidden pattern**:
+
+```js
+// Always emitting assignments and isActive even when editing the current user.
+emit('submit', { name: form.name, assignments, isActive: form.isActive });
+```
+
+**Checklist**:
+
+- Pass `:is-self="isSelfMember(editingMember)"` from `Members.vue` to `MemberFormModal.vue`.
+- Disable role buttons, store scope buttons, and active-status checkbox when `isSelf` is true, and show a clear bilingual notice explaining the handover rule.
+- Hide self-disable, self-delete, and self force-logout from the member list action sheet (self session revocation belongs in personal account security / `/api/v1/auth/logout-all`).
+- Add component unit tests covering both `isSelf: true` (locked controls + omitted payload fields) and `isSelf: false` (normal role/active editing).

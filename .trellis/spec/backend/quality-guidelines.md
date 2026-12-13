@@ -24,6 +24,7 @@ This document captures concrete, regression-tested backend engineering contracts
 4. Product Projection Drives Product Status And Cache
 5. Backend External Boundary And Archived Data Hardening
 6. Runtime JS Module Loading And Public Share JSON Validation
+7. Member Self-Mutation Lock And Atomic Last-Admin Guard
 
 ---
 
@@ -517,4 +518,91 @@ try {
 
 const throttleError = await authorizePublicPasswordAttempt(env, request, key);
 if (throttleError) return throttleError;
+```
+
+---
+
+## Scenario: Member Self-Mutation Lock And Atomic Last-Admin Guard
+
+### 1. Scope / Trigger
+
+- Trigger: Backend changes that touch member/user/salesperson updates, role assignment mutations, direct permission mutations, account deactivation, or account deletion.
+- Applies to: `functions/services/MemberService.js`, `functions/lib/hono/routes/manage/members.js`, `functions/lib/hono/routes/v1/users.js`, `functions/lib/hono/routes/manage/salespersons.js`, and `functions/lib/db/assertions.js`.
+- Reason: Allowing an authenticated actor (even a super admin) to demote or disable themselves causes accidental self-lockout and immediate session revocation, while check-then-act `SELECT COUNT` Last-Admin checks suffer from TOCTOU races when two admins mutate each other concurrently.
+
+### 2. Signatures
+
+- Atomic invariant builder: `buildActiveGlobalAdminInvariantStatement(db) -> D1PreparedStatement` (`functions/lib/db/assertions.js`).
+- Unified member service: `MemberService.updateMember(id, input, { actor, scope })`, `MemberService.deleteMember(id, { actor, scope })`.
+- Legacy compatibility routes: `PUT /api/v1/users/:id`, `DELETE /api/v1/users/:id`, `PUT|PATCH /api/manage/salespersons/:id`, `DELETE /api/manage/salespersons/:id`.
+
+### 3. Contracts
+
+- **No self-role / self-permission / self-active mutation**: When `actor.id === targetUserId`, mutations that alter role assignments (`assignments` / `role`), direct `permissions`, or `isActive` (or delete the linked account) must be rejected with `BadRequestError` (`400`) before writing to D1.
+- **Idempotent no-op self-edit**: When `actor.id === targetUserId` and the caller only updates profile fields (`name`, `username`, `phone`, `email`, `password`)—or passes identical unchanged `assignments`/`permissions`/`isActive`—the update must succeed without rewriting `user_role_assignments` or unnecessarily revoking sessions for unchanged roles.
+- **No Web break-glass admin backdoor**: Super admin handover must follow the two-person flow (promote/create successor admin -> verify login -> successor demotes/disables previous admin). Never relax self-demotion or Last-Admin guards under the assumption of a secondary Web backdoor.
+- **Atomic Last Active Admin invariant**: Any write that removes an active global `admin` role, disables an active global `admin`, or deletes an active global `admin` (including via linked `salespersons` deactivation/deletion) must keep a fast-fail pre-check **and** append `buildActiveGlobalAdminInvariantStatement(db)` inside the same `db.batch([...])` after the write statements.
+- When `buildActiveGlobalAdminInvariantStatement(db)` triggers `malformed JSON`, catch via `isPreviousWriteAssertionError(err)` and map to `ConflictError('系统至少需要保留一位启用中的超级管理员')` (`409`).
+- When a batch also uses `buildPreviousWriteAssertionStatement(db)` for `404` existence checks (e.g., `DELETE /api/manage/salespersons/:id`), disambiguate `404` vs `409` on rollback by verifying whether the target row still exists.
+
+### 4. Validation & Error Matrix
+
+- Any update/delete removing or disabling the **sole** active global `admin` (including self-disable/self-demotion via `MemberService.updateMember` or `/api/manage/salespersons/:id`) -> `ConflictError` (`409`) first (preserving Last-Admin precedence and atomic batch rollback).
+- Actor updates own `assignments` or `role` to a different set (when another active admin exists or actor keeps `admin`) -> `BadRequestError` (`400`).
+- Actor updates own direct `permissions` to a different set -> `BadRequestError` (`400`).
+- Actor sets own `isActive` to `false` (via `/api/manage/members/:id` or linked `/api/manage/salespersons/:id` when another active admin exists) -> `BadRequestError` (`400`).
+- Actor deletes own account (via `/api/manage/members/:id`, `/api/v1/users/:id`, or linked `/api/manage/salespersons/:id` when another active admin exists) -> `BadRequestError` (`400`).
+- Another admin attempts to demote, disable, or delete the last active global `admin` (sequentially or concurrently) -> `ConflictError` (`409`) and full D1 batch rollback.
+- Actor updates only own `name` / `phone` / `email` -> `200`, roles and active sessions preserved.
+
+### 5. Good/Base/Bad Cases
+
+- Good: Admin A updates own display name via `PATCH /api/manage/members/:selfId`; request succeeds (`200`) and session stays active.
+- Good: Admin A attempts to change own role from `admin` to `sales` even when Admin B exists -> rejected (`400`), Admin A remains `admin`.
+- Good: Admin A and Admin B concurrently demote each other via `updateMember` -> at most one batch commits; the second batch fails `buildActiveGlobalAdminInvariantStatement(db)`, rolls back atomically, and returns `409`.
+- Base: Admin A promotes Admin B, then Admin B demotes Admin A to `sales` -> succeeds (`200`) while Admin B remains active global `admin`.
+- Bad: Checking `COUNT(*) >= 1` in a separate `SELECT` before `db.batch()` without an in-batch invariant assertion, allowing concurrent demotions to leave zero active admins.
+- Bad: Guarding `/api/manage/members` while forgetting `PUT /api/v1/users/:id` or `PATCH /api/manage/salespersons/:id` (`isActive: false` syncing to `users.is_active = 0`).
+
+### 6. Tests Required
+
+- Real SQLite tests for `MemberService` / `/api/manage/members`: self-role change (`400`), self-permission change (`400`), self-disable (`400`), self-profile-only edit (`200` without session revocation), and atomic rollback when the last active admin disappears between pre-check and `db.batch()`.
+- Real SQLite tests for `/api/v1/users/:id`: self-role/permission mutation blocked (`400`) even when a second admin exists, plus Last-Admin atomic rollback (`409`).
+- Real SQLite tests for `/api/manage/salespersons/:id`: self-disable via `PATCH { isActive: false }` (`400`), self-delete (`400`), and disabling/deleting a linked last active admin blocked (`409`) with atomic batch guard.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```js
+// Allows self-demotion and suffers from TOCTOU race across concurrent admin updates.
+if (wasActiveGlobalAdmin && !willBeActiveGlobalAdmin) {
+  const otherAdmins = await this._countOtherActiveGlobalAdmins(id);
+  if (otherAdmins < 1) throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+}
+await this.db.batch([updateUserStmt, deleteAssignmentsStmt, ...insertAssignmentStmts]);
+```
+
+#### Correct
+
+```js
+if (isSelf && assignmentsChanged) {
+  throw new BadRequestError('不能修改当前登录账户的角色授权，如需变更请由其他超级管理员操作');
+}
+if (wasActiveGlobalAdmin && !willBeActiveGlobalAdmin) {
+  const otherAdmins = await this._countOtherActiveGlobalAdmins(id);
+  if (otherAdmins < 1) throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+}
+const statements = [updateUserStmt, deleteAssignmentsStmt, ...insertAssignmentStmts];
+if (wasActiveGlobalAdmin && !willBeActiveGlobalAdmin) {
+  statements.push(buildActiveGlobalAdminInvariantStatement(this.db));
+}
+try {
+  await this.db.batch(statements);
+} catch (err) {
+  if (isPreviousWriteAssertionError(err)) {
+    throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+  }
+  throw err;
+}
 ```

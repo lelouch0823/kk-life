@@ -23,12 +23,36 @@ import {
   resolveEffectiveStoreFilter,
 } from '../lib/hono/_shared/data-scope.js';
 import { findUnknownPolicyActions } from '../lib/authz/index.js';
-import { buildPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
+import {
+  buildActiveGlobalAdminInvariantStatement,
+  buildPreviousWriteAssertionStatement,
+} from '../lib/db/assertions.js';
 import { StoreRepository } from '../repositories/StoreRepository.js';
 import { UserSessionRepository } from '../repositories/UserSessionRepository.js';
 import { buildRevokeAllUserCredentialsStatements } from './CredentialRevocationService.js';
 
 const DELEGATED_SALESPERSON_PASSWORD_SENTINEL = '__delegated_to_users__';
+
+function canonicalizeAssignmentKey(item) {
+  const role = String(item?.role || '').trim();
+  const scopeType = (item?.scope_type ?? item?.scopeType) === 'store' ? 'store' : 'global';
+  const scopeId = scopeType === 'store' ? String(item?.scope_id ?? item?.scopeId ?? '').trim() : '*';
+  return `${role}:${scopeType}:${scopeId}`;
+}
+
+function areAssignmentsEqual(left = [], right = []) {
+  const leftKeys = [...new Set((left || []).map(canonicalizeAssignmentKey))].sort();
+  const rightKeys = [...new Set((right || []).map(canonicalizeAssignmentKey))].sort();
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key, idx) => key === rightKeys[idx]);
+}
+
+function arePermissionSetsEqual(left = [], right = []) {
+  const leftKeys = [...new Set((left || []).map((p) => String(p || '').trim()).filter(Boolean))].sort();
+  const rightKeys = [...new Set((right || []).map((p) => String(p || '').trim()).filter(Boolean))].sort();
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key, idx) => key === rightKeys[idx]);
+}
 
 function normalizeAssignmentsInput(rawAssignments = [], fallbackStoreId = null) {
   if (!Array.isArray(rawAssignments) || rawAssignments.length === 0) {
@@ -759,22 +783,52 @@ export class MemberService {
       primaryStoreId: input.primaryStoreId !== undefined ? resolvedPrimaryStoreId : undefined,
     });
 
+    const isSelf = Boolean(actor?.id && actor.id === id);
+    const existingPermissions = parseJsonArray(existingRow.permissions, []);
+    const assignmentsChanged =
+      hasAssignmentsUpdate && !areAssignmentsEqual(existingAssignments, nextAssignments);
+    const permissionsChanged =
+      input.permissions !== undefined &&
+      (!Array.isArray(input.permissions) ||
+        !arePermissionSetsEqual(existingPermissions, input.permissions));
+    const nextIsActive =
+      input.isActive !== undefined ? Boolean(input.isActive) : Boolean(existingRow.is_active);
+    const isActiveChanged =
+      input.isActive !== undefined && nextIsActive !== Boolean(existingRow.is_active);
+
     const wasActiveGlobalAdmin =
       Boolean(existingRow.is_active) &&
       existingAssignments.some((a) => a.role === 'admin' && a.scope_type === 'global');
-    const nextIsActive =
-      input.isActive !== undefined ? Boolean(input.isActive) : Boolean(existingRow.is_active);
     const willBeActiveGlobalAdmin =
       nextIsActive &&
       nextAssignments.some((a) => a.role === 'admin' && a.scope_type === 'global');
 
-    // Last Active Admin 防锁死守卫
-    if (wasActiveGlobalAdmin && !willBeActiveGlobalAdmin) {
+    // 1) Last Active Admin 防锁死守卫优先（前置快速拦截返回 409 + 批内 SQL 原子断言防并发 TOCTOU 归零）
+    const requiresLastAdminInvariant = wasActiveGlobalAdmin && !willBeActiveGlobalAdmin;
+    if (requiresLastAdminInvariant) {
       const otherAdmins = await this._countOtherActiveGlobalAdmins(id);
       if (otherAdmins < 1) {
         throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
       }
     }
+
+    // 2) 本人防自改权与防自停用守卫：即便存在其他超管，编辑自己也仅允许更新基础资料与密码，如需卸任须由其他超管操作
+    if (isSelf) {
+      if (assignmentsChanged) {
+        throw new BadRequestError('不能修改当前登录账户的角色授权，如需变更请由其他超级管理员操作');
+      }
+      if (permissionsChanged) {
+        throw new BadRequestError('不能修改当前登录账户的直授权限，如需变更请由其他超级管理员操作');
+      }
+      if (isActiveChanged) {
+        throw new BadRequestError('不能停用当前正在登录的本人账户');
+      }
+    }
+
+    const shouldSyncAssignments = hasAssignmentsUpdate && (!isSelf || assignmentsChanged);
+    const shouldUpdatePermissions =
+      input.permissions !== undefined && (!isSelf || permissionsChanged);
+    const shouldUpdateIsActive = input.isActive !== undefined && (!isSelf || isActiveChanged);
 
     const storeMap = await this._validateReferencedStores(nextAssignments, resolvedPrimaryStoreId);
 
@@ -787,7 +841,7 @@ export class MemberService {
     if (input.phone !== undefined) {
       updateData.phone = input.phone ? String(input.phone).trim() : null;
     }
-    if (input.primaryStoreId !== undefined || hasAssignmentsUpdate) {
+    if (input.primaryStoreId !== undefined || shouldSyncAssignments) {
       updateData.primary_store_id = resolvedPrimaryStoreId;
       updateData.store = resolvedPrimaryStoreId
         ? storeMap.get(resolvedPrimaryStoreId)?.name || null
@@ -802,13 +856,13 @@ export class MemberService {
       updateData.store = input.store ? String(input.store).trim() : null;
     }
 
-    if (input.isActive !== undefined) {
+    if (shouldUpdateIsActive) {
       updateData.is_active = nextIsActive ? 1 : 0;
     }
     if (input.mustChangePassword !== undefined) {
       updateData.must_change_password = input.mustChangePassword ? 1 : 0;
     }
-    if (input.permissions !== undefined) {
+    if (shouldUpdatePermissions) {
       updateData.permissions = JSON.stringify(
         Array.isArray(input.permissions) ? input.permissions : []
       );
@@ -823,7 +877,7 @@ export class MemberService {
       passwordChanged = true;
     }
 
-    if (hasAssignmentsUpdate) {
+    if (shouldSyncAssignments) {
       updateData.role = derivePrimaryRole(nextAssignments);
     }
 
@@ -833,8 +887,8 @@ export class MemberService {
     const shouldInvalidateSessions =
       passwordChanged ||
       !nextIsActive ||
-      hasAssignmentsUpdate ||
-      input.permissions !== undefined;
+      shouldSyncAssignments ||
+      shouldUpdatePermissions;
 
     const { clause, values } = buildSetClause(updateData);
     const versionClause = shouldInvalidateSessions
@@ -847,7 +901,7 @@ export class MemberService {
         .bind(...values, id),
     ];
 
-    if (hasAssignmentsUpdate) {
+    if (shouldSyncAssignments) {
       statements.push(
         this.db.prepare('DELETE FROM user_role_assignments WHERE user_id = ?').bind(id)
       );
@@ -922,9 +976,16 @@ export class MemberService {
       }
     }
 
+    if (requiresLastAdminInvariant) {
+      statements.push(buildActiveGlobalAdminInvariantStatement(this.db));
+    }
+
     try {
       await this.db.batch(statements);
     } catch (err) {
+      if (isPreviousWriteAssertionError(err)) {
+        throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+      }
       if (isUniqueConstraintError(err)) {
         throw new ConflictError('登录账号或手机号已被其他成员占用');
       }
@@ -978,20 +1039,27 @@ export class MemberService {
     }
 
     const timestamp = this.now();
+    const deleteStatements = [
+      // CORE-04：删除成员同 batch 原子吊销全部统一会话、销售会话、OAuth 令牌与授权码
+      ...buildRevokeAllUserCredentialsStatements(this.db, {
+        userId: id,
+        reason: 'member_deleted',
+        nowMs: timestamp,
+        skipUserTokenVersionBump: true,
+        skipSalespersonTokenVersionBump: true,
+      }),
+      this.db.prepare('DELETE FROM salespersons WHERE user_id = ? OR id = ?').bind(id, id),
+      this.db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+    ];
+    if (isActiveGlobalAdmin) {
+      deleteStatements.push(buildActiveGlobalAdminInvariantStatement(this.db));
+    }
     try {
-      await this.db.batch([
-        // CORE-04：删除成员同 batch 原子吊销全部统一会话、销售会话、OAuth 令牌与授权码
-        ...buildRevokeAllUserCredentialsStatements(this.db, {
-          userId: id,
-          reason: 'member_deleted',
-          nowMs: timestamp,
-          skipUserTokenVersionBump: true,
-          skipSalespersonTokenVersionBump: true,
-        }),
-        this.db.prepare('DELETE FROM salespersons WHERE user_id = ? OR id = ?').bind(id, id),
-        this.db.prepare('DELETE FROM users WHERE id = ?').bind(id),
-      ]);
+      await this.db.batch(deleteStatements);
     } catch (err) {
+      if (isPreviousWriteAssertionError(err)) {
+        throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+      }
       if (isForeignKeyError(err)) {
         throw new ConflictError('该成员存在关联业务记录，无法直接删除，请改为禁用账户');
       }

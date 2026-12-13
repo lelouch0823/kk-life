@@ -4,8 +4,11 @@ import { SalespersonRepository } from '../../../../repositories/SalespersonRepos
 import { MSG, hashPassword } from '../../../../_shared/utils.js';
 import { withCache } from '../../middleware/cache.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../../errors.js';
-import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
-import { buildPreviousWriteAssertionStatement } from '../../../../lib/db/assertions.js';
+import { isPreviousWriteAssertionError, isUniqueConstraintError } from '../../../../lib/db/errors.js';
+import {
+  buildActiveGlobalAdminInvariantStatement,
+  buildPreviousWriteAssertionStatement,
+} from '../../../../lib/db/assertions.js';
 import { isRemoteProtectedEnv } from '../../../../api/utils/secret-guard.js';
 import { buildRevokeAllUserCredentialsStatements } from '../../../../services/CredentialRevocationService.js';
 import {
@@ -135,6 +138,37 @@ async function resolveLinkedUserId(env, salespersonId) {
   } catch (err) {
     if (!isRemoteProtectedEnv(env) && isSchemaMissingError(err)) return null;
     throw err;
+  }
+}
+
+async function isLinkedUserActiveGlobalAdmin(env, linkedUserId) {
+  if (!linkedUserId || !env?.DB || typeof env.DB.prepare !== 'function') return false;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT 1 FROM users u
+       JOIN user_role_assignments ura ON ura.user_id = u.id
+       WHERE u.id = ? AND COALESCE(u.is_active, 1) = 1 AND ura.role = 'admin' AND ura.scope_type = 'global'
+       LIMIT 1`
+    )
+      .bind(linkedUserId)
+      .first();
+    return Boolean(row);
+  } catch (err) {
+    if (!isRemoteProtectedEnv(env) && isSchemaMissingError(err)) return false;
+    throw err;
+  }
+}
+
+async function assertAnotherActiveGlobalAdminExists(env, excludingUserId) {
+  const otherAdmin = await env.DB.prepare(
+    `SELECT COUNT(DISTINCT u.id) AS cnt FROM users u
+     JOIN user_role_assignments ura ON ura.user_id = u.id
+     WHERE u.id != ? AND COALESCE(u.is_active, 1) = 1 AND ura.role = 'admin' AND ura.scope_type = 'global'`
+  )
+    .bind(excludingUserId)
+    .first();
+  if (Number(otherAdmin?.cnt || 0) < 1) {
+    throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
   }
 }
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -359,7 +393,19 @@ const updateHandler = async (c) => {
   }
 
   const repo = createSalespersonRepository(env);
+  const actor = c.get('user');
   const linkedUserId = await resolveLinkedUserId(env, id);
+  let disablingActiveGlobalAdmin = false;
+  if (linkedUserId && body.isActive === false) {
+    disablingActiveGlobalAdmin = await isLinkedUserActiveGlobalAdmin(env, linkedUserId);
+    if (disablingActiveGlobalAdmin) {
+      await assertAnotherActiveGlobalAdminExists(env, linkedUserId);
+    }
+    if (actor?.id && actor.id === linkedUserId) {
+      throw new BadRequestError('不能停用当前正在登录的本人账户');
+    }
+  }
+
   const nowMs = Date.now();
   const extraSyncStatements = linkedUserId
     ? await buildLinkedUnifiedUserSyncStatements(
@@ -378,6 +424,9 @@ const updateHandler = async (c) => {
         nowMs
       )
     : [];
+  if (disablingActiveGlobalAdmin && extraSyncStatements.length > 0) {
+    extraSyncStatements.push(buildActiveGlobalAdminInvariantStatement(env.DB));
+  }
 
   // CORE-04：将 salespersons 主写与关联 users / 全渠道凭证吊销合并为单次原子 batch 提交
   let success = false;
@@ -399,6 +448,9 @@ const updateHandler = async (c) => {
           })
         : await repo.update(id, updatePayload);
   } catch (err) {
+    if (isPreviousWriteAssertionError(err)) {
+      throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+    }
     if (isUniqueConstraintError(err)) {
       throw new ConflictError('手机号或账号信息与其他成员冲突');
     }
@@ -476,39 +528,17 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
     throw new BadRequestError(MSG.SALESPERSON.HAS_ORDERS);
   }
 
-  // 删除前先记录关联统一身份 user_id，并执行最后一位活跃超管护栏校验
-  let linkedUserId = null;
-  if (env?.DB && typeof env.DB.prepare === 'function') {
-    try {
-      const link = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
-        .bind(id)
-        .first();
-      linkedUserId = link?.user_id || null;
-      if (linkedUserId) {
-        const isActiveAdmin = await env.DB.prepare(
-          `SELECT 1 FROM users u
-           JOIN user_role_assignments ura ON ura.user_id = u.id
-           WHERE u.id = ? AND u.is_active = 1 AND ura.role = 'admin' AND ura.scope_type = 'global'
-           LIMIT 1`
-        )
-          .bind(linkedUserId)
-          .first();
-        if (isActiveAdmin) {
-          const otherAdmin = await env.DB.prepare(
-            `SELECT COUNT(DISTINCT u.id) AS cnt FROM users u
-             JOIN user_role_assignments ura ON ura.user_id = u.id
-             WHERE u.id != ? AND u.is_active = 1 AND ura.role = 'admin' AND ura.scope_type = 'global'`
-          )
-            .bind(linkedUserId)
-            .first();
-          if (Number(otherAdmin?.cnt || 0) < 1) {
-            throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
-          }
-        }
-      }
-    } catch (err) {
-      if (err instanceof ConflictError) throw err;
-      if (!isSchemaMissingError(err)) throw err;
+  // 删除前先记录关联统一身份 user_id，优先校验最后一位活跃超管护栏（409），再拦截本人自删/自停（400）
+  const actor = c.get('user');
+  const linkedUserId = await resolveLinkedUserId(env, id);
+  let isLinkedActiveAdmin = false;
+  if (linkedUserId) {
+    isLinkedActiveAdmin = await isLinkedUserActiveGlobalAdmin(env, linkedUserId);
+    if (isLinkedActiveAdmin) {
+      await assertAnotherActiveGlobalAdminExists(env, linkedUserId);
+    }
+    if (actor?.id && actor.id === linkedUserId) {
+      throw new BadRequestError('不能删除或停用当前正在登录的本人账户');
     }
   }
 
@@ -537,11 +567,22 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
         skipSalespersonTokenVersionBump: true,
       }),
     ];
+    if (isLinkedActiveAdmin) {
+      atomicDeleteStmts.push(buildActiveGlobalAdminInvariantStatement(env.DB));
+    }
     try {
       await env.DB.batch(atomicDeleteStmts);
     } catch (err) {
-      const msg = String(err?.message || err || '');
-      if (msg.includes('malformed JSON') || msg.includes('malformed json')) {
+      if (isPreviousWriteAssertionError(err)) {
+        if (isLinkedActiveAdmin) {
+          const stillExists = await env.DB.prepare('SELECT 1 FROM salespersons WHERE id = ? LIMIT 1')
+            .bind(id)
+            .first()
+            .catch(() => null);
+          if (stillExists) {
+            throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+          }
+        }
         throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
       }
       if (!isRemoteProtectedEnv(env) && isSchemaMissingError(err)) {

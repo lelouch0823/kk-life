@@ -1,7 +1,7 @@
 # 统一账号体系、多门店 Scoped RBAC 与成员管理 SOTA 架构设计（v3.0 终稿）
 
-- **文档状态**：Final Architecture Spec（SOTA v3.0 — 含多门店治理、店长自治与分仓库存可见性策略）
-- **更新日期**：2026-12-12
+- **文档状态**：Final Architecture Spec（SOTA v3.0 — 含多门店治理、店长自治、防自降权与分仓库存可见性策略）
+- **更新日期**：2026-12-13
 - **适用范围**：`kk-life v2.0.0` 全栈（Cloudflare Pages/Workers + D1 + KV + OPA WASM + Vue 3 SPA）
 
 ---
@@ -299,7 +299,7 @@ allow if has_scoped_role_permission
 allow if has_direct_permission
 ```
 
-### 4.2 店长自治的 4 条硬性安全边界（防越权、防提权、防泄密）
+### 4.2 成员治理与防锁死的 5 条硬性安全边界（防越权、防提权、防泄密、防自锁死）
 
 1. **强制行级数据作用域（`ScopeContext`）**：
    - `resolveDataScope(user)` 由中间件注入 `c.set('dataScope', scope)`：
@@ -313,8 +313,13 @@ allow if has_direct_permission
    - 跨店调岗（将销售转去自己无权管辖的门店）仅限总部 `admin` / `manager`。
 3. **敏感财务字段后端物理裁剪（`canViewCost = false`）**：
    - 商品与订单接口在返回 DTO 前根据 `dataScope.canViewCost` 剥离采购成本价（`costPrice`）、毛利/毛利率、供应商与采购单关联字段，绝不靠前端隐藏。
-4. **最后一位活跃超管防锁死守卫（Last Active Admin Guard）**：
-   - 任何禁用、删除、或撤销 `(admin, global, '*')` 授权的操作，必检剩余活跃全局 `admin >= 1`，否则原子回滚并返回 `409 CONFLICT`。
+4. **最后一位活跃超管防归零原子守卫（Atomic Last Active Admin Invariant）**：
+   - 覆盖**全部**可能撤销、禁用或删除 `(admin, global, '*')` 授权的写路径（`/api/manage/members`、`/api/v1/users`、`/api/manage/salespersons`）；
+   - 除前置快速校验外，**必须在同一 D1 `db.batch()` 写语句之后追加 `buildActiveGlobalAdminInvariantStatement(db)` 后置 SQL 原子断言**，保证即便两位超管在极端并发下同时互降/停用，数据库事务层仍严格保障 `COUNT(active global admin) >= 1`，断言失败整批原子回滚并返回 `409 CONFLICT`，彻底消除 TOCTOU 竞态。
+5. **严禁自改权与自停用（No Self-Role/Permission/Active Mutation）**：
+   - 任何登录主体（包括超级管理员）在成员或用户管理入口编辑**当前登录本人账号**时，仅允许修改基础资料（姓名、登录账号、手机号、邮箱）与密码，**严禁修改本人角色授权（`assignments` / `role`）、直授权限（`permissions`）与启用状态（`isActive`）**，且严禁删除本人账号（含经 `/api/manage/salespersons/:id` 联动禁用/删除自身统一账号），违规由后端直接返回 `400 BAD_REQUEST`；
+   - 前端「成员管理」编辑弹窗在 `isSelf` 模式下必须将角色授权矩阵、门店绑定与「启用中」开关设为只读锁定并给出明确原因提示，且提交 payload 显式省略受保护字段（避免无意义触发后端拒绝或吊销当前会话）；「更多操作」抽屉对本人隐藏停用、删除与强制全部下线入口；
+   - **超级管理员交接与灾难恢复原则**：严禁通过“允许自降后再走 Web 后门补建超管”的方式设计权限体系。超管卸任或转岗为普通销售时，必须执行双人交接流程：**先新建或提拔另一位超级管理员 → 新超管登录确认可用 → 由新超管调整或降级原账号**；极端灾难场景下的恢复仅允许运维侧通过受控 D1 CLI 执行。
 
 ---
 
