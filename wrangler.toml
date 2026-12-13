@@ -48,12 +48,12 @@ STORAGE_FALLBACK_CHAIN = "r2,s3,telegram"
 STORAGE_FALLBACK_TIMEOUT = "3000"
 
 # -----------------------------------------------------------------------------
-# 🔐 管理员认证（生产环境通过 Dashboard 设置）
+# 🔐 管理员认证（敏感凭据严禁写入 wrangler.toml [vars]）
+# - 本地开发：由 package.json (`dev:all` / `start`) 的 `--binding` 或 `.dev.vars` 注入
+#   `BASIC_PASS`、`JWT_SECRET`、`CRON_SECRET` 等
+# - 预览/生产环境：通过 Cloudflare Pages Secrets（Dashboard 或 `wrangler pages secret put`）注入
 # -----------------------------------------------------------------------------
-# 开发环境默认凭据（仅用于本地开发，生产环境通过 Dashboard 设置）
 BASIC_USER = "admin"
-BASIC_PASS = "123456"
-JWT_SECRET = "dev-secret-key-123"
 
 # -----------------------------------------------------------------------------
 # 🛡️ 功能开关（可选）
