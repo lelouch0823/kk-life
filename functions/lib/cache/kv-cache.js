@@ -2,25 +2,16 @@
  * KV 缓存工具
  * 用于缓存热点数据（品牌列表、品类列表、统计数据等）
  *
- * SOTA 加固（CORE-11）：
- * 1. 基于 `WeakMap<KVNamespace, Map>` 的跨实例 singleflight 池（防止按请求创建 KVCache 实例导致击穿）。
+ * SOTA 加固（CORE-11 / Workers 跨请求 Promise 安全）：
+ * 1. in-flight 去重严格作用域限定在单次 `createKVCache` 实例内（避免跨请求复用 Promise 触发
+ *    Cloudflare Workers `handle_cross_request_promise_resolution` 500）。
  * 2. 写入路径统一经 `safeWaitUntil(executionCtx, ...)` 调度，杜绝 Workers 响应返回后浮动 Promise 被丢弃。
  * 3. `data === undefined` 跳过写入，防止 `JSON.stringify(undefined)` 报错。
  */
 
 import { safeWaitUntil } from '../async/wait-until.js';
 
-const MAX_INFLIGHT_PER_KV = 512;
-const kvInflightPools = new WeakMap();
-
-function getInflightMapForKv(kv) {
-  let pool = kvInflightPools.get(kv);
-  if (!pool) {
-    pool = new Map();
-    kvInflightPools.set(kv, pool);
-  }
-  return pool;
-}
+const MAX_INFLIGHT_PER_INSTANCE = 512;
 
 /**
  * 创建 KV 缓存实例
@@ -41,7 +32,7 @@ export function createKVCache(kv, { defaultTtl = 300, executionCtx = null } = {}
     };
   }
 
-  const inflightRequests = getInflightMapForKv(kv);
+  const inflightRequests = new Map();
 
   return {
     /**
@@ -71,7 +62,7 @@ export function createKVCache(kv, { defaultTtl = 300, executionCtx = null } = {}
           inflightRequests.delete(key);
         });
 
-      if (inflightRequests.size < MAX_INFLIGHT_PER_KV) {
+      if (inflightRequests.size < MAX_INFLIGHT_PER_INSTANCE) {
         inflightRequests.set(key, fetchPromise);
       }
 

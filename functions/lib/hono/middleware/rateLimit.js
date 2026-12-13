@@ -44,15 +44,18 @@ function shouldBypassGlobalRateLimit(c) {
 }
 
 /**
- * 模块级内存滑动窗口计数器（CORE-08 重构）：
- * - 每条记录显式保存 `{ count, windowEndAt, lastSync, syncingPromise }`；
+ * 模块级内存滑动窗口计数器（CORE-08 / Workers 跨请求 Promise 安全）：
+ * - 每条记录仅保存纯数值字段 `{ count, windowEndAt, lastSync, lastReadSync, readLeaseUntil }`，
+ *   严禁在模块级存放跨请求 Promise（Cloudflare Workers `handle_cross_request_promise_resolution`
+ *   在 `compatibility_date >= 2024-10-14` 下禁止跨请求 await 另一请求的 I/O Promise）；
  * - 清理逻辑严格按 `now >= entry.windowEndAt` 驱逐过期窗口，绝不误清活跃被限流窗口；
- * - 同一冷键并发到达时复用 `syncingPromise`（singleflight），杜绝惊群读 KV；
+ * - 同一冷键并发到达时通过短时数值租约 `readLeaseUntil` 抑制惊群读 KV，首请求中断亦会在租约到期后自愈；
  * - 满表降级直连 KV 统一包裹 `try/catch`，KV 抖动绝不导致 500。
- * @type {Map<string, { count: number, windowEndAt: number, lastSync: number, syncingPromise: Promise<void> | null }>}
+ * @type {Map<string, { count: number, windowEndAt: number, lastSync: number, lastReadSync: number, readLeaseUntil: number }>}
  */
 const memoryCounters = new Map();
 const SYNC_INTERVAL_MS = 10_000;
+const KV_READ_LEASE_MS = 2_000;
 const MAX_MEMORY_ENTRIES = 5000;
 const MIN_KV_EXPIRATION_TTL_SECONDS = 60;
 
@@ -78,27 +81,24 @@ export function cleanupExpiredEntries(now = Date.now()) {
   }
 }
 
-async function mergeKvCountSingleflight(kv, key, entry) {
-  if (entry.syncingPromise) {
-    await entry.syncingPromise;
+async function mergeKvCountWithLease(kv, key, entry, now) {
+  // 已有其他请求在短租约内发起过 KV 读取时直接复用本地内存计数，避免跨请求共享/await Promise
+  if (now < entry.readLeaseUntil) {
     return;
   }
 
-  const syncPromise = (async () => {
-    try {
-      const kvCount = Number.parseInt((await kv.get(key)) || '0', 10);
-      if (Number.isFinite(kvCount) && kvCount > entry.count) {
-        entry.count = kvCount;
-      }
-    } catch (err) {
-      console.error('[RateLimit] KV read error:', err?.message || err);
-    } finally {
-      entry.syncingPromise = null;
+  entry.readLeaseUntil = now + KV_READ_LEASE_MS;
+  try {
+    const kvCount = Number.parseInt((await kv.get(key)) || '0', 10);
+    if (Number.isFinite(kvCount) && kvCount > entry.count) {
+      entry.count = kvCount;
     }
-  })();
-
-  entry.syncingPromise = syncPromise;
-  await syncPromise;
+    entry.lastReadSync = Date.now();
+  } catch (err) {
+    console.error('[RateLimit] KV read error:', err?.message || err);
+  } finally {
+    entry.readLeaseUntil = 0;
+  }
 }
 
 /**
@@ -144,7 +144,7 @@ async function applyRateLimit(c, next, { windowMs, maxRequests, keyPrefix, inclu
         return next();
       }
     }
-    entry = { count: 0, windowEndAt, lastSync: 0, syncingPromise: null };
+    entry = { count: 0, windowEndAt, lastSync: 0, lastReadSync: 0, readLeaseUntil: 0 };
     memoryCounters.set(key, entry);
   }
 
@@ -153,10 +153,10 @@ async function applyRateLimit(c, next, { windowMs, maxRequests, keyPrefix, inclu
     cleanupExpiredEntries(now);
   }
 
-  // 3. 跨 isolate 合并（冷键 singleflight，防止惊群读 KV）
-  const needsKVMerge = kv && (entry.lastSync === 0 || now - entry.lastSync > SYNC_INTERVAL_MS);
+  // 3. 跨 isolate 合并（基于数值短租约抑止惊群读 KV，严禁跨请求共享 Promise）
+  const needsKVMerge = kv && (entry.lastReadSync === 0 || now - entry.lastReadSync > SYNC_INTERVAL_MS);
   if (needsKVMerge) {
-    await mergeKvCountSingleflight(kv, key, entry);
+    await mergeKvCountWithLease(kv, key, entry, now);
   }
 
   // 4. 检查限制

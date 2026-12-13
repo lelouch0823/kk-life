@@ -1,9 +1,10 @@
 import { loadPolicy } from '@open-policy-agent/opa-wasm';
 import { POLICY_DATA } from './generated/policy-artifact.js';
 
-let cachedPolicyPromise = null;
+// 仅缓存已解析完成的同步对象，严禁缓存未决 Promise 跨请求 await（Workers handle_cross_request_promise_resolution）
+let cachedPolicy = null;
 const DECISION_ENTRYPOINT = 'kk/authz/decision';
-let cachedWasmInputPromise = null;
+let cachedWasmInput = null;
 
 function readDecision(resultSet) {
   const decision = resultSet?.[0]?.result;
@@ -34,19 +35,19 @@ async function loadNodeWasmModule() {
 }
 
 async function getPolicyWasmInput() {
-  if (!cachedWasmInputPromise) {
-    cachedWasmInputPromise = (async () => {
-      if (isWorkersRuntime()) {
+  if (cachedWasmInput) {
+    return cachedWasmInput;
+  }
+
+  const wasmInput = isWorkersRuntime()
+    ? await (async () => {
         const { getWorkerWasmModule } = await import('./wasm-loader.worker.js');
         return getWorkerWasmModule();
-      }
-      return loadNodeWasmModule();
-    })().catch((err) => {
-      cachedWasmInputPromise = null;
-      throw err;
-    });
-  }
-  return cachedWasmInputPromise;
+      })()
+    : await loadNodeWasmModule();
+
+  cachedWasmInput = wasmInput;
+  return wasmInput;
 }
 
 async function initPolicy() {
@@ -57,14 +58,13 @@ async function initPolicy() {
 }
 
 async function getPolicy() {
-  if (!cachedPolicyPromise) {
-    cachedPolicyPromise = initPolicy().catch((err) => {
-      // Allow next request to retry initialization after transient failures.
-      cachedPolicyPromise = null;
-      throw err;
-    });
+  if (cachedPolicy) {
+    return cachedPolicy;
   }
-  return cachedPolicyPromise;
+
+  const policy = await initPolicy();
+  cachedPolicy = policy;
+  return policy;
 }
 
 function evaluateWithEntrypoint(policy, input) {
@@ -89,6 +89,6 @@ export async function evaluateDecisionWithOpa(input = {}) {
 }
 
 export function clearOpaPolicyCacheForTests() {
-  cachedPolicyPromise = null;
-  cachedWasmInputPromise = null;
+  cachedPolicy = null;
+  cachedWasmInput = null;
 }

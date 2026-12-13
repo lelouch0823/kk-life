@@ -10,6 +10,7 @@ import {
   recordLoginFailure,
   resolveRequestIp,
   _resetMemoryCountersForTest,
+  _getMemoryCountersForTest,
 } from '../rateLimit.js';
 
 function createContext(env = {}) {
@@ -203,5 +204,36 @@ describe('rateLimit middleware', () => {
     expect(formatRetryAfter(90)).toBe('1分30秒');
     expect(formatRetryAfter(3600)).toBe('1小时');
     expect(formatRetryAfter(3660)).toBe('1小时1分钟');
+  });
+
+  it('never stores cross-request Promises in memoryCounters and does not stall when an earlier KV read hangs', async () => {
+    let releaseFirstKvRead;
+    const hungKvRead = new Promise((resolve) => {
+      releaseFirstKvRead = () => resolve('0');
+    });
+    const kv = {
+      get: vi.fn().mockReturnValueOnce(hungKvRead).mockResolvedValue('0'),
+      put: vi.fn(async () => undefined),
+    };
+
+    const firstReq = rateLimitMiddleware(createContext({ RATE_LIMIT_KV: kv }), vi.fn(async () => undefined));
+
+    // 首请求尚在等待 KV 读取期间，模块级条目不得存放任何 Promise，且第二个请求应立即完成而非跨请求 await
+    const entries = [..._getMemoryCountersForTest().values()];
+    expect(entries.length).toBe(1);
+    for (const value of Object.values(entries[0])) {
+      expect(typeof value?.then).not.toBe('function');
+    }
+
+    const secondNext = vi.fn(async () => undefined);
+    await expect(
+      rateLimitMiddleware(createContext({ RATE_LIMIT_KV: kv }), secondNext)
+    ).resolves.toBeUndefined();
+    expect(secondNext).toHaveBeenCalledTimes(1);
+    // 租约内不会触发第二次惊群读 KV
+    expect(kv.get).toHaveBeenCalledTimes(1);
+
+    releaseFirstKvRead();
+    await expect(firstReq).resolves.toBeUndefined();
   });
 });
