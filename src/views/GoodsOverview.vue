@@ -29,31 +29,36 @@
         </template>
 
         <template #filters>
-          <FilterSelect
-            v-model="filters.brand"
-            :options="brandOptions"
-            :placeholder="t('goodsOverview.filter.allBrands')"
-          />
-
-          <FilterSelect
-            v-model="filters.category"
-            :options="categoryOptions"
-            :placeholder="t('goodsOverview.filter.allCategories')"
-          />
-
-          <label
-            class="inline-flex cursor-pointer items-center gap-2 text-sm text-(--text-secondary)"
-          >
-            <AppCheckbox v-model="filters.shortageOnly" />
-            {{ t('goodsOverview.filter.shortageOnly') }}
-          </label>
-
-          <div class="ml-auto">
+          <div class="grid w-full grid-cols-2 items-center gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
             <FilterSelect
-              v-model="filters.sort"
-              :options="sortOptions"
-              :placeholder="t('goodsOverview.sort.shortage')"
+              v-model="filters.brand"
+              :options="brandOptions"
+              :placeholder="t('goodsOverview.filter.allBrands')"
+              class="w-full sm:w-auto"
             />
+
+            <FilterSelect
+              v-model="filters.category"
+              :options="categoryOptions"
+              :placeholder="t('goodsOverview.filter.allCategories')"
+              class="w-full sm:w-auto"
+            />
+
+            <label
+              class="inline-flex cursor-pointer items-center gap-2 text-sm whitespace-nowrap text-(--text-secondary)"
+            >
+              <AppCheckbox v-model="filters.shortageOnly" />
+              {{ t('goodsOverview.filter.shortageOnly') }}
+            </label>
+
+            <div class="sm:ml-auto">
+              <FilterSelect
+                v-model="filters.sort"
+                :options="sortOptions"
+                :placeholder="t('goodsOverview.sort.shortage')"
+                class="w-full sm:w-auto"
+              />
+            </div>
           </div>
         </template>
 
@@ -155,21 +160,21 @@
               <Skeleton width="6rem" height="5" />
             </SummaryStrip>
             <SummaryStrip v-else-if="summary" flat>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-2 whitespace-nowrap">
                 <span class="text-secondary text-sm"
                   >{{ t('goodsOverview.summary.totalProducts') }}:</span
                 >
                 <span class="text-primary font-semibold">{{ summary.totalProducts }}</span>
               </div>
-              <div class="h-5 w-px bg-(--border-color)"></div>
-              <div class="flex items-center gap-2">
+              <div class="hidden h-5 w-px bg-(--border-color) sm:block"></div>
+              <div class="flex items-center gap-2 whitespace-nowrap">
                 <span class="text-secondary text-sm"
                   >{{ t('goodsOverview.summary.totalDemand') }}:</span
                 >
                 <span class="text-primary font-semibold">{{ summary.totalDemand }}</span>
               </div>
-              <div class="h-5 w-px bg-(--border-color)"></div>
-              <div class="flex items-center gap-2">
+              <div class="hidden h-5 w-px bg-(--border-color) sm:block"></div>
+              <div class="flex items-center gap-2 whitespace-nowrap">
                 <span class="text-secondary text-sm"
                   >{{ t('goodsOverview.summary.shortageCount') }}:</span
                 >

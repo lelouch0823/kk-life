@@ -47,7 +47,7 @@
 
         <template #main>
           <!-- 筛选 -->
-          <div class="mb-4 flex flex-wrap items-center gap-2">
+          <div class="mb-4 flex items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
             <AppButton
               v-for="f in statusFilters"
               :key="f.value"

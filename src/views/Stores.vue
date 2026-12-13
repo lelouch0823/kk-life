@@ -62,7 +62,7 @@
         </div>
 
         <!-- 全局跨店库存可见性动态开关条 -->
-        <div class="border-b border-(--border-color) bg-(--bg-muted)/50 px-4 py-3.5 sm:px-5">
+        <div class="mb-4 rounded-xl border border-(--border-color)/70 bg-(--bg-muted)/50 px-4 py-3.5 sm:px-5">
           <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div class="min-w-0">
               <div class="flex items-center gap-2">
@@ -107,14 +107,17 @@
             :columns="tableColumns"
             :data="stores"
             :loading="loading"
+            no-border
+            :fill-sparse-space="false"
+            :min-rows="4"
             :empty-text="t('member.storeEmpty', '暂无门店记录，点击右上角新建首家门店')"
           >
             <template #cell-store="{ row }">
-              <div>
-                <div class="flex items-center gap-2">
-                  <span class="font-medium text-(--text-main)">{{ row.name }}</span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-medium whitespace-nowrap text-(--text-main)">{{ row.name }}</span>
                   <span
-                    class="rounded-md border border-(--border-color) bg-(--bg-muted) px-1.5 py-0.5 font-mono text-[11px] text-(--text-secondary)"
+                    class="shrink-0 rounded-md border border-(--border-color) bg-(--bg-muted) px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap text-(--text-secondary)"
                   >
                     {{ row.code }}
                   </span>
@@ -128,7 +131,7 @@
             <template #cell-inventory="{ row }">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span
-                  class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+                  class="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap"
                   :class="
                     row.hasLocalInventory
                       ? 'bg-(--color-primary-bg) text-primary'
@@ -141,14 +144,14 @@
                       : t('member.storeInventoryHqBadge', '共享总仓')
                   }}
                 </span>
-                <span class="text-xs text-(--text-muted)">
+                <span class="text-xs whitespace-nowrap text-(--text-muted)">
                   {{ formatCrossView(row.allowCrossStoreInventoryView) }}
                 </span>
               </div>
             </template>
 
             <template #cell-stats="{ row }">
-              <div class="flex flex-wrap items-center gap-3 text-xs text-(--text-secondary)">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs whitespace-nowrap text-(--text-secondary)">
                 <span>{{ t('member.storeStatsMembers', '{count} 名成员', { count: row.memberCount || 0 }) }}</span>
                 <span>{{ t('member.storeStatsSales', '{count} 名销售', { count: row.salesCount || 0 }) }}</span>
                 <span>{{ t('member.storeStatsOrders', '{count} 笔订单', { count: row.orderCount || 0 }) }}</span>
@@ -157,7 +160,7 @@
 
             <template #cell-status="{ row }">
               <span
-                class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap"
                 :class="
                   row.isActive
                     ? 'bg-(--color-success-bg) text-(--color-success-text)'
@@ -165,7 +168,7 @@
                 "
               >
                 <span
-                  class="size-1.5 rounded-full"
+                  class="size-1.5 shrink-0 rounded-full"
                   :class="row.isActive ? 'bg-(--color-success-text)' : 'bg-(--text-muted)'"
                 />
                 {{ row.isActive ? t('member.statusActive', '启用中') : t('member.statusDisabled', '已停用') }}
@@ -504,11 +507,11 @@ const openInventoryModal = (store) => {
 };
 
 const tableColumns = computed(() => [
-  { key: 'store', label: t('member.storeName', '门店名称') },
-  { key: 'inventory', label: t('member.storeCrossViewLabel', '库存与跨店策略') },
-  { key: 'stats', label: t('member.colActivity', '规模与订单') },
-  { key: 'status', label: t('member.colStatus', '状态') },
-  { key: 'actions', label: t('member.colActions', '操作'), align: 'right' },
+  { key: 'store', label: t('member.storeName', '门店名称'), minWidth: '210px' },
+  { key: 'inventory', label: t('member.storeCrossViewLabel', '库存与跨店策略'), minWidth: '175px' },
+  { key: 'stats', label: t('member.colActivity', '规模与订单'), minWidth: '190px' },
+  { key: 'status', label: t('member.colStatus', '状态'), kind: 'status', minWidth: '96px' },
+  { key: 'actions', label: t('member.colActions', '操作'), align: 'right', nowrap: true, minWidth: '140px' },
 ]);
 
 const crossViewOptions = computed(() => [

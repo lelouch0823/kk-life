@@ -1,33 +1,38 @@
 <template>
   <header
-    class="flex h-(--header-height) shrink-0 items-center justify-between border-b border-(--border-color) bg-(--bg-card) px-4 lg:px-6"
+    class="relative flex h-(--header-height) shrink-0 items-center justify-between gap-2 border-b border-(--border-color) bg-(--bg-card) px-3 sm:px-4 lg:px-6"
   >
-    <div class="flex items-center gap-3">
+    <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
       <!-- 移动端汉堡菜单按钮 -->
       <AppButton
         variant="ghost"
         size="sm"
         :aria-label="t('sidebar.expand')"
-        class="text-secondary -ml-2 !h-9 !w-9 !gap-0 !px-0 lg:hidden [&_span]:hidden"
+        class="text-secondary -ml-1 !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9 lg:hidden [&_span]:hidden"
         @click="$emit('openSidebar')"
       >
         <template #icon-left>
           <AppIcon name="bars-3" class="size-5" />
         </template>
       </AppButton>
-      <h1 class="text-primary text-lg font-semibold lg:text-xl">{{ viewTitle }}</h1>
+      <h1
+        class="min-w-0 truncate text-[15px] font-semibold whitespace-nowrap text-primary sm:text-lg lg:text-xl"
+        :title="viewTitle"
+      >
+        {{ viewTitle }}
+      </h1>
     </div>
-    <div class="flex items-center gap-2 lg:gap-4">
+    <div class="flex shrink-0 items-center gap-1 sm:gap-2 lg:gap-3">
       <!-- 移动端搜索按钮 -->
       <AppButton
         variant="ghost"
         size="sm"
         :aria-label="t('header.searchPlaceholder')"
-        class="text-secondary !h-9 !w-9 !gap-0 !px-0 lg:hidden [&_span]:hidden"
+        class="text-secondary !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9 lg:hidden [&_span]:hidden"
         @click="openMobileSearch"
       >
         <template #icon-left>
-          <AppIcon name="magnifying-glass" class="size-5" />
+          <AppIcon name="magnifying-glass" class="size-[18px] sm:size-5" />
         </template>
       </AppButton>
 
@@ -38,7 +43,7 @@
           v-model="searchQuery"
           :placeholder="t('header.searchPlaceholder')"
           size="sm"
-          input-class="w-64 !bg-(--bg-page)"
+          input-class="w-56 xl:w-64 !bg-(--bg-page)"
           :debounce="300"
           @search="handleGlobalSearch"
         />
@@ -48,14 +53,16 @@
       <AppButton
         variant="ghost"
         size="sm"
-        class="hidden items-center gap-1.5 border border-(--border-color) text-(--text-muted) lg:flex"
+        class="hidden items-center !gap-1.5 border border-(--border-color) !px-2.5 text-(--text-muted) lg:inline-flex"
         :title="t('commandPalette.shortcut')"
         @click="openCommandPalette"
       >
-        <AppIcon name="magnifying-glass" class="size-3.5" />
-        <kbd class="font-mono text-xs">⌘K</kbd>
+        <template #icon-left>
+          <AppIcon name="magnifying-glass" class="size-3.5 shrink-0" />
+        </template>
+        <kbd class="font-mono text-xs leading-none">⌘K</kbd>
       </AppButton>
-      <!-- 通知铃铛 (桌面端) -->
+      <!-- 通知铃铛 -->
       <div v-if="notificationsSupported" ref="notificationRef" class="relative">
         <AppButton
           v-if="!permissionDenied"
@@ -64,12 +71,12 @@
           :aria-label="t('header.notifications')"
           :aria-expanded="showNotifications"
           aria-haspopup="true"
-          class="relative !h-9 !w-9 !gap-0 !px-0 [&_span]:hidden"
+          class="relative !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9 [&_span]:hidden"
           :class="{ 'bg-(--bg-hover)': showNotifications }"
           @click="toggleNotifications"
         >
           <template #icon-left>
-            <AppIcon name="bell" class="text-secondary size-5" />
+            <AppIcon name="bell" class="text-secondary size-[18px] sm:size-5" />
           </template>
           <!-- 红点 -->
           <span
@@ -81,16 +88,16 @@
           v-else
           variant="white"
           size="sm"
-          class="relative !h-9 !w-9 !gap-0 !px-0 border-warning/25 bg-(--color-warning-bg) text-(--color-warning-text) [&_span]:hidden"
+          class="relative !h-8 !w-8 !gap-0 !px-0 border-warning/25 bg-(--color-warning-bg) text-(--color-warning-text) sm:!h-9 sm:!w-9 [&_span]:hidden"
           :title="permissionDeniedReason || t('notification.readPermissionDenied')"
           disabled
         >
           <template #icon-left>
-            <AppIcon name="lock-closed" class="size-5" />
+            <AppIcon name="lock-closed" class="size-[18px] sm:size-5" />
           </template>
         </AppButton>
 
-        <!-- 下拉弹窗 (PC端) -->
+        <!-- 下拉弹窗（移动端全宽居中，桌面端右对齐锚定） -->
         <Transition
           v-if="!permissionDenied"
           enter-active-class="transition duration-150 ease-out-expo"
@@ -102,7 +109,7 @@
         >
           <div
             v-if="showNotifications"
-            class="absolute top-full right-0 z-50 mt-2 origin-top-right shadow-lg"
+            class="fixed inset-x-3 top-[calc(var(--header-height)+0.5rem)] z-50 origin-top shadow-lg sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:origin-top-right"
           >
             <NotificationList :close="() => (showNotifications = false)" />
           </div>
@@ -123,11 +130,11 @@
         size="sm"
         :aria-label="t('header.switchLanguage')"
         :title="t('header.switchLanguage')"
-        class="!h-9 !w-9 !gap-0 !px-0 text-xs !font-semibold"
+        class="!h-8 !w-8 !gap-0 !px-0 text-xs !font-semibold sm:!h-9 sm:!w-auto sm:!gap-1.5 sm:!px-2.5"
         @click="toggleLocale"
       >
         <template #icon-left>
-          <AppIcon name="globe" class="text-secondary size-4" />
+          <AppIcon name="globe" class="text-secondary hidden size-4 shrink-0 sm:inline-block" />
         </template>
         <span class="text-secondary">{{ isEnglish ? '中' : 'EN' }}</span>
       </AppButton>
@@ -139,14 +146,14 @@
         :title="t('ai.assistant')"
         variant="white"
         size="sm"
-        class="group relative !h-9 !w-9 !gap-0 !px-0 transition-all hover:border-primary/30 hover:bg-primary/5 [&_span]:hidden"
+        class="group relative !h-8 !w-8 !gap-0 !px-0 transition-all hover:border-primary/30 hover:bg-primary/5 sm:!h-9 sm:!w-9 [&_span]:hidden"
         :class="{ 'bg-primary/10 border-primary/50 text-primary': isOpen }"
         @click="toggleAI"
       >
         <template #icon-left>
           <AppIcon
             name="bolt"
-            class="size-5 transition-transform group-hover:scale-110"
+            class="size-[18px] transition-transform group-hover:scale-110 sm:size-5"
             :class="{ 'text-primary': isOpen, 'text-secondary': !isOpen }"
           />
         </template>
@@ -158,7 +165,7 @@
         size="sm"
         :aria-label="t('header.refresh')"
         :title="t('header.refresh')"
-        class="!h-9 !w-9 !gap-0 !px-0 disabled:opacity-50 [&_span]:hidden"
+        class="!h-8 !w-8 !gap-0 !px-0 disabled:opacity-50 sm:!h-9 sm:!w-9 [&_span]:hidden"
         @click="handleRefresh"
       >
         <template #icon-left>

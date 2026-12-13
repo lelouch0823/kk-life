@@ -16,10 +16,7 @@
       </div>
 
       <!-- 加载失败：错误态 + 重试，不与空状态混淆 -->
-      <div
-        v-else-if="loadError"
-        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
-      >
+      <div v-else-if="loadError" class="py-8">
         <EmptyState
           icon="cloud-arrow-up"
           :title="t('common.error.network_error')"
@@ -32,10 +29,7 @@
       </div>
 
       <!-- 空状态 -->
-      <div
-        v-else-if="connections.length === 0"
-        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
-      >
+      <div v-else-if="connections.length === 0" class="py-8">
         <EmptyState
           icon="cloud-arrow-up"
           :title="t('erpSync.empty')"
@@ -49,22 +43,22 @@
           :key="conn.id"
           class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4"
         >
-          <div class="flex items-start justify-between">
-            <div class="flex-1">
-              <div class="flex items-center gap-2">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-sm font-medium text-(--text-main)">{{ conn.name }}</h3>
                 <StatusBadge :variant="conn.enabled ? 'success' : 'neutral'" :outline="!conn.enabled">
                   {{ conn.enabled ? t('erpSync.enabled') : t('erpSync.disabled') }}
                 </StatusBadge>
-                <span class="rounded bg-(--bg-hover) px-1.5 py-0.5 text-xs text-(--text-muted)">
+                <span class="rounded bg-(--bg-hover) px-1.5 py-0.5 text-xs whitespace-nowrap text-(--text-muted)">
                   {{ translatedLabel('erpSync.adapter', conn.adapterType) }}
                 </span>
-                <span class="rounded bg-(--bg-hover) px-1.5 py-0.5 text-xs text-(--text-muted)">
+                <span class="rounded bg-(--bg-hover) px-1.5 py-0.5 text-xs whitespace-nowrap text-(--text-muted)">
                   {{ translatedLabel('erpSync.direction', conn.syncDirection) }}
                 </span>
               </div>
-              <p class="mt-1 text-xs text-(--text-muted)">{{ conn.baseUrl }}</p>
-              <div class="mt-2 flex items-center gap-4 text-xs text-(--text-muted)">
+              <p class="mt-1 truncate text-xs text-(--text-muted)">{{ conn.baseUrl }}</p>
+              <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-(--text-muted)">
                 <span v-if="conn.lastSyncAt">
                   {{ t('erpSync.lastSyncAt') }}: {{ formatDate(conn.lastSyncAt) }}
                 </span>
@@ -76,7 +70,7 @@
                 </span>
               </div>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap shrink-0 items-center gap-2">
               <AppButton
                 variant="outline"
                 size="sm"

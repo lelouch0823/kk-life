@@ -130,7 +130,8 @@ VISUAL_SEARCH_DAILY_NEURON_CAP = "7500"
 VISUAL_SEARCH_DAILY_MAX_CALLS = "300"
 VISUAL_SEARCH_ONLINE_SHARE = "0.7"
 
-# Turnstile 站点 Key (可公开)
+# Turnstile 开关与站点 Key（默认关闭，避免弱网/代理下验证框长期卡死阻塞登录；需启用时改为 "true"）
+TURNSTILE_ENABLED = "false"
 TURNSTILE_SITE_KEY = "0x4AAAAAAGo_7NFhrEfmXhi4"
 
 # 允许的跨域来源（生产环境显式白名单）
@@ -200,6 +201,7 @@ VISUAL_SEARCH_DAILY_MAX_CALLS = "300"
 VISUAL_SEARCH_ONLINE_SHARE = "0.7"
 
 # 非敏感默认值（所有敏感凭据统一通过 Cloudflare Dashboard Preview Secrets 注入，严禁在此写空串遮蔽 Dashboard Secret）
+TURNSTILE_ENABLED = "false"
 BASIC_USER = "admin"
 
 # 预览环境 D1 数据库绑定

@@ -12,138 +12,146 @@
     >
       <div class="space-y-4">
         <!-- 企业微信 -->
-        <AppCard padding="p-4" class="space-y-3">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-              <div
-                class="flex size-8 items-center justify-center rounded-lg bg-(--color-success-bg) text-success"
-              >
-                <AppIcon name="chat-bubble-left-right" class="size-5" />
+        <AppCard padding="p-4">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex min-w-0 flex-1 items-center gap-3">
+                <div
+                  class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-success-bg) text-success"
+                >
+                  <AppIcon name="chat-bubble-left-right" class="size-5" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-medium text-(--text-main)">
+                    {{ t('settings.notifications.wechatWork', '企业微信') }}
+                  </p>
+                  <p class="text-xs text-(--text-secondary)">
+                    {{
+                      t(
+                        'settings.notifications.wechatWorkDesc',
+                        '通过企业微信群机器人 Webhook 推送通知'
+                      )
+                    }}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p class="text-sm font-medium text-(--text-main)">
-                  {{ t('settings.notifications.wechatWork', '企业微信') }}
-                </p>
-                <p class="text-xs text-(--text-secondary)">
-                  {{
-                    t(
-                      'settings.notifications.wechatWorkDesc',
-                      '通过企业微信群机器人 Webhook 推送通知'
-                    )
-                  }}
-                </p>
-              </div>
+              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
+                <input v-model="channels.wechat_work.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.wechatWork', '企业微信')" />
+                <div
+                  class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                />
+              </label>
             </div>
-            <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="channels.wechat_work.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.wechatWork', '企业微信')" />
-              <div
-                class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
-              />
-            </label>
+            <AppInput
+              v-model="channels.wechat_work.url"
+              :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
+              type="url"
+            />
           </div>
-          <AppInput
-            v-model="channels.wechat_work.url"
-            :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
-            type="url"
-          />
         </AppCard>
 
         <!-- 钉钉 -->
-        <AppCard padding="p-4" class="space-y-3">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-              <div
-                class="flex size-8 items-center justify-center rounded-lg bg-(--color-info-bg) text-info"
-              >
-                <AppIcon name="paper-airplane" class="size-5" />
+        <AppCard padding="p-4">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex min-w-0 flex-1 items-center gap-3">
+                <div
+                  class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-info-bg) text-info"
+                >
+                  <AppIcon name="paper-airplane" class="size-5" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-medium text-(--text-main)">
+                    {{ t('settings.notifications.dingtalk', '钉钉') }}
+                  </p>
+                  <p class="text-xs text-(--text-secondary)">
+                    {{
+                      t('settings.notifications.dingtalkDesc', '通过钉钉群机器人 Webhook 推送通知')
+                    }}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p class="text-sm font-medium text-(--text-main)">
-                  {{ t('settings.notifications.dingtalk', '钉钉') }}
-                </p>
-                <p class="text-xs text-(--text-secondary)">
-                  {{
-                    t('settings.notifications.dingtalkDesc', '通过钉钉群机器人 Webhook 推送通知')
-                  }}
-                </p>
-              </div>
+              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
+                <input v-model="channels.dingtalk.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.dingtalk', '钉钉')" />
+                <div
+                  class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                />
+              </label>
             </div>
-            <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="channels.dingtalk.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.dingtalk', '钉钉')" />
-              <div
-                class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
-              />
-            </label>
+            <AppInput
+              v-model="channels.dingtalk.url"
+              :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
+              type="url"
+            />
           </div>
-          <AppInput
-            v-model="channels.dingtalk.url"
-            :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
-            type="url"
-          />
         </AppCard>
 
         <!-- 飞书 -->
-        <AppCard padding="p-4" class="space-y-3">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-              <div
-                class="flex size-8 items-center justify-center rounded-lg bg-(--color-primary-bg) text-primary"
-              >
-                <AppIcon name="paper-airplane" class="size-5" />
+        <AppCard padding="p-4">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex min-w-0 flex-1 items-center gap-3">
+                <div
+                  class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-primary-bg) text-primary"
+                >
+                  <AppIcon name="paper-airplane" class="size-5" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-medium text-(--text-main)">
+                    {{ t('settings.notifications.feishu', '飞书') }}
+                  </p>
+                  <p class="text-xs text-(--text-secondary)">
+                    {{ t('settings.notifications.feishuDesc', '通过飞书群机器人 Webhook 推送通知') }}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p class="text-sm font-medium text-(--text-main)">
-                  {{ t('settings.notifications.feishu', '飞书') }}
-                </p>
-                <p class="text-xs text-(--text-secondary)">
-                  {{ t('settings.notifications.feishuDesc', '通过飞书群机器人 Webhook 推送通知') }}
-                </p>
-              </div>
+              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
+                <input v-model="channels.feishu.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.feishu', '飞书')" />
+                <div
+                  class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                />
+              </label>
             </div>
-            <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="channels.feishu.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.feishu', '飞书')" />
-              <div
-                class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
-              />
-            </label>
+            <AppInput
+              v-model="channels.feishu.url"
+              :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
+              type="url"
+            />
           </div>
-          <AppInput
-            v-model="channels.feishu.url"
-            :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
-            type="url"
-          />
         </AppCard>
 
         <!-- 通用 Webhook -->
-        <AppCard padding="p-4" class="space-y-3">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-              <div
-                class="flex size-8 items-center justify-center rounded-lg bg-(--bg-muted) text-(--text-secondary)"
-              >
-                <AppIcon name="globe-alt" class="size-5" />
+        <AppCard padding="p-4">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex min-w-0 flex-1 items-center gap-3">
+                <div
+                  class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--bg-muted) text-(--text-secondary)"
+                >
+                  <AppIcon name="globe" class="size-5" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-medium text-(--text-main)">
+                    {{ t('settings.notifications.generic', '通用 Webhook') }}
+                  </p>
+                  <p class="text-xs text-(--text-secondary)">
+                    {{ t('settings.notifications.genericDesc', '发送到自定义 HTTP 端点') }}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p class="text-sm font-medium text-(--text-main)">
-                  {{ t('settings.notifications.generic', '通用 Webhook') }}
-                </p>
-                <p class="text-xs text-(--text-secondary)">
-                  {{ t('settings.notifications.genericDesc', '发送到自定义 HTTP 端点') }}
-                </p>
-              </div>
+              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
+                <input v-model="channels.generic.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.generic', '自定义 Webhook')" />
+                <div
+                  class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                />
+              </label>
             </div>
-            <label class="relative inline-flex cursor-pointer items-center">
-              <input v-model="channels.generic.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.generic', '自定义 Webhook')" />
-              <div
-                class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
-              />
-            </label>
+            <AppInput
+              v-model="channels.generic.url"
+              :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
+              type="url"
+            />
           </div>
-          <AppInput
-            v-model="channels.generic.url"
-            :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
-            type="url"
-          />
         </AppCard>
       </div>
 
@@ -169,15 +177,15 @@
       icon="envelope"
     >
       <div class="space-y-4">
-        <AppCard padding="p-4" class="space-y-3">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
+        <AppCard padding="p-4">
+          <div class="mb-3 flex items-center justify-between gap-3">
+            <div class="flex min-w-0 flex-1 items-center gap-3">
               <div
-                class="flex size-8 items-center justify-center rounded-lg bg-amber-100 text-amber-600"
+                class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-warning-bg) text-warning"
               >
                 <AppIcon name="envelope" class="size-5" />
               </div>
-              <div>
+              <div class="min-w-0">
                 <p class="text-sm font-medium text-(--text-main)">
                   {{ t('settings.notifications.emailEnabled', '启用邮件通知') }}
                 </p>
@@ -191,7 +199,7 @@
                 </p>
               </div>
             </div>
-            <label class="relative inline-flex cursor-pointer items-center">
+            <label class="relative inline-flex shrink-0 cursor-pointer items-center">
               <input v-model="emailConfig.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.emailTitle', '邮件通知')" />
               <div
                 class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"

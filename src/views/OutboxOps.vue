@@ -33,19 +33,24 @@
     "
   >
     <template #filters>
-      <AppInput
-        v-model="filters.eventType"
-        :placeholder="t('outboxOps.filters.eventType', '事件类型')"
-      />
-      <AppInput
-        v-model="filters.consumerName"
-        :placeholder="t('outboxOps.filters.consumerName', '消费者名称')"
-      />
-      <AppSelect
-        v-model="filters.status"
-        :options="statusOptions"
-        :placeholder="t('outboxOps.filters.status', '消费状态')"
-      />
+      <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
+        <AppInput
+          v-model="filters.eventType"
+          size="sm"
+          :placeholder="t('outboxOps.filters.eventType', '事件类型')"
+        />
+        <AppInput
+          v-model="filters.consumerName"
+          size="sm"
+          :placeholder="t('outboxOps.filters.consumerName', '消费者名称')"
+        />
+        <AppSelect
+          v-model="filters.status"
+          size="sm"
+          :options="statusOptions"
+          :placeholder="t('outboxOps.filters.status', '消费状态')"
+        />
+      </div>
     </template>
 
     <template #actions>
@@ -100,10 +105,10 @@
           </div>
         </StatePanel>
 
-        <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-          <StatePanel variant="panel" class="space-y-4">
-            <div class="flex items-center justify-between gap-3">
-              <div>
+        <div class="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <StatePanel variant="panel" class="min-w-0 space-y-4">
+            <div class="flex flex-wrap items-start justify-between gap-2 sm:items-center sm:gap-3">
+              <div class="min-w-0 flex-1">
                 <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
                   {{ t('outboxOps.summary.globalLabel', '全局健康概览') }}
                 </p>
@@ -141,7 +146,7 @@
               }}
             </p>
 
-            <div class="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
+            <div class="grid grid-cols-2 gap-3 2xl:grid-cols-4">
               <MetricTile
                 :label="t('outboxOps.summary.totalEvents', '总事件数')"
                 :value="healthMetrics.totalEvents"
@@ -165,17 +170,25 @@
               />
               <MetricTile
                 :label="t('outboxOps.summary.latestEvent', '最近事件时间')"
-                :value="formatMetricValue(healthMetrics.latestCreatedAt)"
                 icon="clock"
                 tone="info"
                 flat
-              />
+              >
+                <template #value>
+                  <span
+                    class="block truncate text-sm font-semibold sm:text-base"
+                    :title="formatMetricValue(healthMetrics.latestCreatedAt)"
+                  >
+                    {{ formatMetricValue(healthMetrics.latestCreatedAt) }}
+                  </span>
+                </template>
+              </MetricTile>
             </div>
           </StatePanel>
 
-          <StatePanel variant="panel" class="space-y-4">
-            <div class="flex items-center justify-between gap-3">
-              <div>
+          <StatePanel variant="panel" class="min-w-0 space-y-4">
+            <div class="flex flex-wrap items-start justify-between gap-2 sm:items-center sm:gap-3">
+              <div class="min-w-0 flex-1">
                 <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
                   {{ t('outboxOps.summary.focusLabel', '当前筛选结果') }}
                 </p>
@@ -202,7 +215,7 @@
               </StatusBadge>
             </div>
 
-            <div class="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
+            <div class="grid grid-cols-2 gap-3 2xl:grid-cols-4">
               <MetricTile
                 :label="t('outboxOps.summary.matchedEvents', '命中事件')"
                 :value="filteredMetrics.totalEvents"
@@ -226,11 +239,19 @@
               />
               <MetricTile
                 :label="t('outboxOps.summary.latestFocus', '范围内最近事件')"
-                :value="formatMetricValue(filteredMetrics.latestCreatedAt)"
                 icon="clock"
                 tone="info"
                 flat
-              />
+              >
+                <template #value>
+                  <span
+                    class="block truncate text-sm font-semibold sm:text-base"
+                    :title="formatMetricValue(filteredMetrics.latestCreatedAt)"
+                  >
+                    {{ formatMetricValue(filteredMetrics.latestCreatedAt) }}
+                  </span>
+                </template>
+              </MetricTile>
             </div>
 
             <SummaryStrip flat class="border border-(--border-color)/50 bg-(--bg-muted)/35">
@@ -262,11 +283,11 @@
     <template #content>
       <div
         data-testid="outbox-workspace"
-        class="grid gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(340px,1fr)]"
+        class="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(340px,1fr)]"
       >
-        <StatePanel variant="panel" class="space-y-4">
+        <StatePanel variant="panel" class="min-w-0 space-y-4">
           <div class="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
-            <div>
+            <div class="min-w-0">
               <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
                 {{ t('outboxOps.workspace.queueLabel', '事件队列台') }}
               </p>
@@ -304,6 +325,7 @@
         </StatePanel>
 
         <OutboxReplayPanel
+          class="min-w-0 xl:sticky xl:top-4 xl:self-start"
           :event="displayedEventDetail"
           :detail-loading="detailLoading"
           :replay-loading="replayLoading"

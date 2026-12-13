@@ -151,6 +151,36 @@ describe('v1 auth login Turnstile configuration', () => {
     expect(mocks.verifyTurnstile).toHaveBeenCalledWith('valid-ts', 'ts-secret', expect.any(Object));
   });
 
+  it('skips Turnstile verification in production when TURNSTILE_ENABLED is explicitly false', async () => {
+    const app = createApp();
+
+    const response = await app.request(
+      'https://example.com/api/v1/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'admin',
+          password: 'correct-password',
+          turnstileToken: '',
+        }),
+      },
+      {
+        ENVIRONMENT: 'production',
+        TURNSTILE_ENABLED: 'false',
+        TURNSTILE_SECRET_KEY: 'ts-secret',
+        BASIC_USER: 'admin',
+        BASIC_PASS: 'correct-password',
+        JWT_SECRET: 'prod-jwt-secret-value-at-least-32-chars',
+        DB: {},
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.verifyTurnstile).not.toHaveBeenCalled();
+    expect(mocks.authenticateAdminUser).toHaveBeenCalledTimes(1);
+  });
+
   it('parses user from ADMIN_AUTH cookie before clearing it on POST /logout and records logout audit', async () => {
     mocks.extractAdminAuthToken.mockReturnValue('valid-admin-jwt');
     mocks.verifyJWT.mockResolvedValue({

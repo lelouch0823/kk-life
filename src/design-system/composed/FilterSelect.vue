@@ -1,5 +1,5 @@
 <template>
-  <div class="min-w-[11rem]">
+  <div class="min-w-0 sm:min-w-[11rem]">
     <Select
       :model-value="modelValue"
       :options="options"

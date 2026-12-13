@@ -20,7 +20,28 @@ export interface TurnstileConfigOptions {
   scope?: 'login';
 }
 
+export const TURNSTILE_SCRIPT_SRC =
+  'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+
 const prefetchedConfigPromises = new Map<string, Promise<TurnstileConfig | null>>();
+
+/**
+ * 仅在后端明确开启 Turnstile 时按需注入脚本，避免关闭态或弱网下阻塞首屏连接。
+ */
+export function ensureTurnstileScriptLoaded(): HTMLScriptElement | null {
+  if (typeof document === 'undefined') return null;
+  const existing = document.querySelector<HTMLScriptElement>(
+    'script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]'
+  );
+  if (existing) return existing;
+
+  const script = document.createElement('script');
+  script.src = TURNSTILE_SCRIPT_SRC;
+  script.async = true;
+  script.defer = true;
+  document.head.appendChild(script);
+  return script;
+}
 
 function getScopeKey(options?: TurnstileConfigOptions): string {
   return options?.scope === 'login' ? 'login' : 'default';

@@ -103,7 +103,7 @@
           <SalesRanking />
         </div>
 
-        <div v-else-if="stats" class="grid gap-6">
+        <div v-else-if="stats" class="grid min-w-0 gap-6">
           <StatsMetricSections
             :stats="stats"
             :set-profit-trend-ref="setProfitTrendChartRef"
@@ -122,7 +122,7 @@
             :set-salesperson-ref="setSalespersonChartRef"
           />
 
-          <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div class="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-2">
             <SurfaceSection :title="t('stats.topSpaces')" body-class="space-y-4">
               <template v-if="stats.traffic?.topSpaces?.length > 0">
                 <div
@@ -158,7 +158,7 @@
 
             <SurfaceSection
               :title="t('stats.statusOverview')"
-              body-class="grid h-full grid-cols-2 gap-4"
+              body-class="grid grid-cols-2 gap-3 sm:gap-4"
             >
               <MetricTile
                 :label="t('stats.normal')"

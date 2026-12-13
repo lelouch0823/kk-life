@@ -85,9 +85,9 @@
             </EmptyState>
           </div>
 
-          <template v-else>
+          <div v-else class="min-w-0 space-y-6">
             <!-- 低库存预警表格 -->
-            <section class="space-y-3">
+            <section class="min-w-0 space-y-3">
               <h2 class="text-base font-semibold text-(--text-main)">
                 {{ t('inventoryDashboard.lowStock.title') }}
               </h2>
@@ -96,22 +96,26 @@
                 :data="data?.lowStockItems || []"
                 :loading="loading"
                 :empty-text="t('inventoryDashboard.lowStock.empty')"
-                no-border
+                :fill-sparse-space="false"
+                :min-rows="3"
               >
                 <template #cell-productName="{ row }">
-                  <div>
+                  <div class="min-w-0">
                     <div
-                      class="text-primary max-w-[200px] truncate font-medium"
+                      class="text-primary max-w-[170px] truncate font-medium sm:max-w-[220px]"
                       :title="row.productName"
                     >
                       {{ row.productName }}
                     </div>
                     <div
                       v-if="row.variantLabel"
-                      class="max-w-[200px] truncate text-xs text-(--text-secondary)"
+                      class="max-w-[170px] truncate text-xs text-(--text-secondary) sm:max-w-[220px]"
                       :title="row.variantLabel"
                     >
                       {{ row.variantLabel }}
+                    </div>
+                    <div v-if="row.sku" class="mt-0.5 font-mono text-[11px] text-(--text-muted) sm:hidden">
+                      {{ row.sku }}
                     </div>
                   </div>
                 </template>
@@ -139,31 +143,49 @@
             </section>
 
             <!-- 零库存表格 -->
-            <section class="space-y-3">
-              <h2 class="text-base font-semibold text-(--text-main)">
-                {{ t('inventoryDashboard.zeroStock.title') }}
-              </h2>
+            <section class="min-w-0 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-base font-semibold text-(--text-main)">
+                  {{ t('inventoryDashboard.zeroStock.title') }}
+                </h2>
+                <AppButton
+                  v-if="(data?.zeroStockItems?.length || 0) > ZERO_STOCK_PREVIEW_LIMIT"
+                  variant="ghost"
+                  size="sm"
+                  @click="showAllZeroStock = !showAllZeroStock"
+                >
+                  {{
+                    showAllZeroStock
+                      ? t('common.collapse', '收起')
+                      : `${t('common.viewAll', '查看全部')} (${data.zeroStockItems.length})`
+                  }}
+                </AppButton>
+              </div>
               <AppTable
                 :columns="zeroStockColumns"
-                :data="data?.zeroStockItems || []"
+                :data="displayedZeroStockItems"
                 :loading="loading"
                 :empty-text="t('inventoryDashboard.zeroStock.empty')"
-                no-border
+                :fill-sparse-space="false"
+                :min-rows="3"
               >
                 <template #cell-productName="{ row }">
-                  <div>
+                  <div class="min-w-0">
                     <div
-                      class="text-primary max-w-[200px] truncate font-medium"
+                      class="text-primary max-w-[170px] truncate font-medium sm:max-w-[220px]"
                       :title="row.productName"
                     >
                       {{ row.productName }}
                     </div>
                     <div
                       v-if="row.variantLabel"
-                      class="max-w-[200px] truncate text-xs text-(--text-secondary)"
+                      class="max-w-[170px] truncate text-xs text-(--text-secondary) sm:max-w-[220px]"
                       :title="row.variantLabel"
                     >
                       {{ row.variantLabel }}
+                    </div>
+                    <div v-if="row.sku" class="mt-0.5 font-mono text-[11px] text-(--text-muted) sm:hidden">
+                      {{ row.sku }}
                     </div>
                   </div>
                 </template>
@@ -181,14 +203,14 @@
                 </template>
               </AppTable>
             </section>
-          </template>
+          </div>
         </template>
 
         <!-- ===== 次要内容区 ===== -->
         <template #secondary>
-          <template v-if="!showRequestErrorState">
+          <div v-if="!showRequestErrorState" class="min-w-0 space-y-6">
             <!-- 最近库存变动 -->
-            <section class="space-y-3">
+            <section class="min-w-0 space-y-3">
               <h2 class="text-base font-semibold text-(--text-main)">
                 {{ t('inventoryDashboard.movements.title') }}
               </h2>
@@ -197,7 +219,8 @@
                 :data="data?.recentMovements || []"
                 :loading="loading"
                 :empty-text="t('inventoryDashboard.movements.empty')"
-                no-border
+                :fill-sparse-space="false"
+                :min-rows="3"
               >
                 <template #cell-productName="{ row }">
                   <div>
@@ -252,7 +275,7 @@
             </section>
 
             <!-- 出库排行 -->
-            <section class="space-y-3">
+            <section class="min-w-0 space-y-3">
               <h2 class="text-base font-semibold text-(--text-main)">
                 {{ t('inventoryDashboard.topMoving.title') }}
               </h2>
@@ -261,7 +284,8 @@
                 :data="data?.topMovingItems || []"
                 :loading="loading"
                 :empty-text="t('inventoryDashboard.topMoving.empty')"
-                no-border
+                :fill-sparse-space="false"
+                :min-rows="3"
               >
                 <template #cell-productName="{ row }">
                   <div>
@@ -291,7 +315,7 @@
                 </template>
               </AppTable>
             </section>
-          </template>
+          </div>
         </template>
       </DashboardShell>
     </template>
@@ -299,7 +323,7 @@
 </template>
 
 <script setup>
-import { computed, onActivated } from 'vue';
+import { computed, onActivated, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useInventoryDashboard } from '@/composables/useInventoryDashboard';
 import { ErrorCode } from '@/utils/error-codes';
@@ -319,6 +343,13 @@ const { t } = useI18n();
 const { data, loading, error, errorCode, init } = useInventoryDashboard();
 
 // ─── 计算属性 ────────────────────────────────────
+
+const ZERO_STOCK_PREVIEW_LIMIT = 10;
+const showAllZeroStock = ref(false);
+const displayedZeroStockItems = computed(() => {
+  const list = data.value?.zeroStockItems || [];
+  return showAllZeroStock.value ? list : list.slice(0, ZERO_STOCK_PREVIEW_LIMIT);
+});
 
 const showRequestErrorState = computed(
   () => !loading.value && Boolean(error.value) && errorCode.value !== ErrorCode.FORBIDDEN
@@ -350,14 +381,15 @@ const lowStockColumns = computed(() => [
   {
     key: 'productName',
     label: t('inventoryDashboard.lowStock.table.product'),
-    width: '220px',
-    minWidth: '180px',
+    minWidth: '150px',
   },
   {
     key: 'sku',
     label: t('inventoryDashboard.lowStock.table.sku'),
     kind: 'identifier',
     width: '140px',
+    headerClass: 'hidden sm:table-cell',
+    cellClass: 'hidden sm:table-cell',
   },
   {
     key: 'available',
@@ -393,14 +425,15 @@ const zeroStockColumns = computed(() => [
   {
     key: 'productName',
     label: t('inventoryDashboard.zeroStock.table.product'),
-    width: '220px',
-    minWidth: '180px',
+    minWidth: '150px',
   },
   {
     key: 'sku',
     label: t('inventoryDashboard.zeroStock.table.sku'),
     kind: 'identifier',
     width: '140px',
+    headerClass: 'hidden sm:table-cell',
+    cellClass: 'hidden sm:table-cell',
   },
   {
     key: 'onHand',
@@ -420,8 +453,7 @@ const movementColumns = computed(() => [
   {
     key: 'productName',
     label: t('inventoryDashboard.movements.table.product'),
-    width: '200px',
-    minWidth: '160px',
+    minWidth: '140px',
   },
   {
     key: 'sku',
@@ -431,29 +463,30 @@ const movementColumns = computed(() => [
     headerClass: 'hidden md:table-cell',
     cellClass: 'hidden md:table-cell',
   },
-  { key: 'eventType', label: t('inventoryDashboard.movements.table.type'), width: '140px' },
+  { key: 'eventType', label: t('inventoryDashboard.movements.table.type'), minWidth: '110px' },
   {
     key: 'quantityDelta',
     label: t('inventoryDashboard.movements.table.delta'),
     kind: 'numeric',
     align: 'center',
-    width: '100px',
+    minWidth: '72px',
   },
-  { key: 'occurredAt', label: t('inventoryDashboard.movements.table.time'), width: '100px' },
+  { key: 'occurredAt', label: t('inventoryDashboard.movements.table.time'), kind: 'datetime', minWidth: '92px' },
 ]);
 
 const topMovingColumns = computed(() => [
   {
     key: 'productName',
     label: t('inventoryDashboard.topMoving.table.product'),
-    width: '220px',
-    minWidth: '180px',
+    minWidth: '150px',
   },
   {
     key: 'sku',
     label: t('inventoryDashboard.topMoving.table.sku'),
     kind: 'identifier',
     width: '140px',
+    headerClass: 'hidden sm:table-cell',
+    cellClass: 'hidden sm:table-cell',
   },
   {
     key: 'totalOutbound',

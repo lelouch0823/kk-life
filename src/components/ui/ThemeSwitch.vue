@@ -5,7 +5,7 @@
     :aria-checked="isDark ? 'true' : 'false'"
     :aria-label="ariaLabel"
     :title="title || ariaLabel"
-    class="kk-theme-switch group relative inline-flex h-9 w-[54px] shrink-0 cursor-pointer items-center rounded-full border p-[3px] transition-colors duration-300 focus-visible:ring-2 focus-visible:ring-(--color-primary) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none"
+    class="kk-theme-switch group relative inline-flex h-8 w-[44px] shrink-0 cursor-pointer items-center rounded-full border p-[3px] transition-colors duration-300 focus-visible:ring-2 focus-visible:ring-(--color-primary) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none sm:h-9 sm:w-[54px]"
     :class="
       isDark
         ? 'border-(--border-strong) bg-(--bg-muted)'
@@ -27,7 +27,7 @@
 
     <!-- 珍珠触感滑动圆钮（内嵌日月形变 SVG） -->
     <span
-      class="kk-theme-knob relative z-10 flex size-[26px] items-center justify-center rounded-full border border-(--border-subtle) bg-(--bg-card) text-(--text-main) shadow-sm"
+      class="kk-theme-knob relative z-10 flex size-[22px] items-center justify-center rounded-full border border-(--border-subtle) bg-(--bg-card) text-(--text-main) shadow-sm sm:size-[26px]"
       :class="{ 'is-dark': isDark }"
     >
       <svg
@@ -103,7 +103,13 @@ const maskId = `kk-theme-mask-${useId()}`;
 }
 
 .kk-theme-knob.is-dark {
-  transform: translateX(20px);
+  transform: translateX(14px);
+}
+
+@media (min-width: 640px) {
+  .kk-theme-knob.is-dark {
+    transform: translateX(20px);
+  }
 }
 
 .kk-theme-switch:active .kk-theme-knob {

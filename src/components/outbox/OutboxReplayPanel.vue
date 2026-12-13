@@ -3,8 +3,8 @@
     data-testid="outbox-replay-panel"
     class="space-y-4 rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card"
   >
-    <div class="flex items-start justify-between gap-3">
-      <div>
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0 flex-1">
         <h3 class="text-sm font-semibold text-(--text-main)">
           {{ t('outboxOps.replay.title', '重放工作台') }}
         </h3>

@@ -1,6 +1,6 @@
 <template>
   <div
-    class="flex max-h-[80vh] w-80 flex-col overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-xl sm:w-96"
+    class="flex max-h-[80dvh] w-full flex-col overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-xl sm:w-96"
   >
     <!-- Header -->
     <div

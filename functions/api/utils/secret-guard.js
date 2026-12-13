@@ -42,6 +42,17 @@ export function isRemoteProtectedEnv(env = {}) {
 }
 
 /**
+ * 显式关闭 Cloudflare Turnstile 人机验证（`TURNSTILE_ENABLED = "false" | "0" | "off"`）。
+ * 未显式关闭时保持原有 fail-closed 校验逻辑，避免生产环境漏配密钥导致静默降级。
+ */
+export function isTurnstileExplicitlyDisabled(env = {}) {
+  const raw = String(env?.TURNSTILE_ENABLED ?? '')
+    .trim()
+    .toLowerCase();
+  return raw === 'false' || raw === '0' || raw === 'off';
+}
+
+/**
  * 判断密钥是否为不安全值（已知默认值或长度不足）。
  * 非远端受保护环境（本地开发/单测）始终返回 false。
  */

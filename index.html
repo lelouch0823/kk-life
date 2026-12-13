@@ -41,11 +41,6 @@
         })();
     </script>
 
-    <!-- Cloudflare Turnstile（尽早预连接并异步拉取，避免被字体或路由阻塞） -->
-    <link rel="dns-prefetch" href="https://challenges.cloudflare.com">
-    <link rel="preconnect" href="https://challenges.cloudflare.com" crossorigin>
-    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
-
     <!-- Font（非阻塞加载，避免弱网/受限网络下阻塞首屏与脚本执行） -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

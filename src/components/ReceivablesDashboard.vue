@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-6">
     <!-- 标题 -->
-    <h2 class="text-primary text-lg font-semibold">{{ t('order.receivables.title') }}</h2>
+    <PageHeader :title="t('order.receivables.title')" />
 
     <!-- 加载状态 -->
     <div v-if="loading" class="py-12 text-center">
@@ -55,28 +55,47 @@
       <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
         <h3 class="text-primary mb-4 text-sm font-medium">{{ t('order.receivables.aging') }}</h3>
 
-        <div class="space-y-3">
-          <div v-for="bucket in summary.aging" :key="bucket.label" class="flex items-center gap-4">
-            <div class="w-20 text-sm text-(--text-secondary)">
-              {{ getAgingLabel(bucket.label) }}
+        <div class="space-y-4 sm:space-y-3">
+          <div
+            v-for="bucket in summary.aging"
+            :key="bucket.label"
+            class="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4"
+          >
+            <div class="flex items-center justify-between gap-2 sm:w-20 sm:shrink-0">
+              <span class="text-sm font-medium text-(--text-secondary) sm:font-normal">
+                {{ getAgingLabel(bucket.label) }}
+              </span>
+              <div class="flex items-baseline gap-2 sm:hidden">
+                <span class="font-mono text-sm font-semibold text-(--text-main) tabular-nums">
+                  {{ formatCurrency(bucket.outstanding) }}
+                </span>
+                <span class="text-xs text-(--text-muted)">
+                  ({{ bucket.orderCount }} {{ t('order.receivables.orderCount') }})
+                </span>
+              </div>
             </div>
-            <div class="flex-1">
-              <div class="h-6 overflow-hidden rounded-full bg-(--bg-secondary)">
+            <div class="min-w-0 flex-1">
+              <div class="h-3 overflow-hidden rounded-full bg-(--bg-secondary) sm:h-6">
                 <div
                   class="h-full rounded-full transition-all duration-500"
                   :class="getAgingColor(bucket.label)"
                   :style="{ width: getAgingPercent(bucket.outstanding) + '%' }"
                 />
               </div>
+              <div class="mt-1 text-right text-xs text-(--text-muted) sm:hidden">
+                {{ t('order.receivables.paidShort', { amount: formatCurrency(bucket.totalPaid) }) }}
+              </div>
             </div>
-            <div class="w-24 text-right">
-              <div class="text-sm font-medium">{{ formatCurrency(bucket.outstanding) }}</div>
+            <div class="hidden w-28 shrink-0 text-right sm:block">
+              <div class="font-mono text-sm font-medium tabular-nums">
+                {{ formatCurrency(bucket.outstanding) }}
+              </div>
               <div class="text-xs text-(--text-muted)">
                 {{ t('order.receivables.paidShort', { amount: formatCurrency(bucket.totalPaid) }) }}
               </div>
             </div>
-            <div class="w-16 text-right text-xs text-(--text-secondary)">
-              {{ t('receivables.orderCount', '{count} 单', { count: bucket.orderCount }) }}
+            <div class="hidden w-20 shrink-0 text-right text-xs whitespace-nowrap text-(--text-secondary) sm:block">
+              {{ bucket.orderCount }} {{ t('order.receivables.orderCount') }}
             </div>
           </div>
         </div>
@@ -143,6 +162,7 @@ import { formatReadableLabel } from '@/utils/event-display';
 import { formatCurrency } from '@/utils/formatters';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppButton from '@/components/ui/AppButton.vue';
+import PageHeader from '@/design-system/composed/PageHeader.vue';
 
 const { t } = useI18n();
 const { authFetch } = useAuth();

@@ -12,9 +12,13 @@
     <!-- Icon Left -->
     <slot v-else name="icon-left" />
 
-    <!-- Content（仅在存在有效文本或普通流子节点时包裹 span；纯绝对定位角标透传、纯图标按钮不渲染空节点，避免 flex gap-2 使图标偏移） -->
+    <!-- Content（仅在存在有效文本或普通流子节点时包裹 span；纯绝对定位角标透传、纯图标按钮不渲染空节点，避免 flex gap-2 使图标偏移；使用 inline-flex 避免 Tailwind v4 svg { display: block } 将默认插槽内图标与文本拆成上下两行） -->
     <template v-for="slotMode in [getDefaultSlotMode()]" :key="slotMode">
-      <span v-if="slotMode === 'wrapped'" :class="{ 'opacity-0': loading && !loadingText }">
+      <span
+        v-if="slotMode === 'wrapped'"
+        class="inline-flex min-w-0 items-center justify-center gap-1.5"
+        :class="{ 'opacity-0': loading && !loadingText, 'w-full': isFullWidthInner }"
+      >
         <slot>{{ loadingText || text }}</slot>
       </span>
       <slot v-else-if="slotMode === 'overlay-only'" />
@@ -166,22 +170,44 @@ const props = defineProps({
 
 defineEmits(['click']);
 
+const WRAP_OVERRIDE_TOKENS = new Set([
+  'whitespace-normal',
+  '!whitespace-normal',
+  'whitespace-pre-wrap',
+  '!whitespace-pre-wrap',
+  'whitespace-break-spaces',
+  '!whitespace-break-spaces',
+  'text-wrap',
+]);
+
+const SHRINK_OVERRIDE_TOKENS = new Set(['shrink', '!shrink', 'flex-shrink']);
+
 // Tailwind v4 产出的 .relative/.inline-flex 在样式表中晚于 .absolute/.fixed/.hidden/.flex，
-// 仅在调用方未显式传入定位或显隐类时附加默认值，避免外层绝对定位/响应式隐藏被默认类静默覆盖。
+// 仅在调用方未显式传入定位、显隐或换行/缩放类时附加默认值，避免外层绝对定位/响应式隐藏被默认类静默覆盖，
+// 同时防止常规按钮在窄容器内被压缩成竖排单字换行。
 const baseLayoutClasses = computed(() => {
   const callerTokens = collectClassTokens(attrs.class);
   let hasPosition = false;
   let hasDisplay = false;
+  let hasWrapOverride = false;
+  let hasShrinkOverride = false;
   for (const token of callerTokens) {
     if (POSITION_OVERRIDE_TOKENS.has(token)) hasPosition = true;
     if (DISPLAY_OVERRIDE_TOKENS.has(token)) hasDisplay = true;
-    if (hasPosition && hasDisplay) break;
+    if (WRAP_OVERRIDE_TOKENS.has(token)) hasWrapOverride = true;
+    if (SHRINK_OVERRIDE_TOKENS.has(token)) hasShrinkOverride = true;
   }
   return {
     relative: !hasPosition,
     'inline-flex': !hasDisplay,
+    'whitespace-nowrap': !hasWrapOverride,
+    'shrink-0': !hasShrinkOverride,
   };
 });
+
+const isFullWidthInner = computed(
+  () => props.block && !slots['icon-left'] && !slots['icon-right'] && !props.loading
+);
 
 const SURFACE_CLASSES =
   'border border-(--border-color) bg-(--bg-card) text-(--text-main) hover:bg-(--bg-hover) focus-visible:ring-primary/20';

@@ -29,7 +29,7 @@
     <template #filters>
       <div class="flex w-full flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <!-- 角色快捷分段筛选 -->
-        <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
           <AppButton
             v-for="tab in roleFilterTabs"
             :key="tab.value"
@@ -89,6 +89,7 @@
             :columns="tableColumns"
             :data="members"
             :loading="loading"
+            no-border
             :empty-text="t('member.empty', '暂无匹配的成员记录')"
           >
             <template #cell-member="{ row }">
@@ -121,7 +122,7 @@
                 <span
                   v-for="role in row.roles"
                   :key="role"
-                  class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+                  class="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap"
                   :class="getRoleBadgeClass(role)"
                 >
                   {{ getRoleLabel(role) }}
@@ -129,16 +130,16 @@
                 <span
                   v-for="storeName in getMemberStoreNames(row)"
                   :key="storeName"
-                  class="inline-flex items-center gap-1 rounded-full border border-(--border-color) bg-(--bg-muted) px-2 py-0.5 text-xs text-(--text-secondary)"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-(--border-color) bg-(--bg-muted) px-2 py-0.5 text-xs whitespace-nowrap text-(--text-secondary)"
                 >
-                  <AppIcon name="building-storefront" class="size-3" />
+                  <AppIcon name="building-storefront" class="size-3 shrink-0" />
                   {{ storeName }}
                 </span>
               </div>
             </template>
 
             <template #cell-activity="{ row }">
-              <div class="flex flex-wrap items-center gap-2 text-xs">
+              <div class="flex flex-wrap items-center gap-1.5 text-xs">
                 <AppButton
                   v-if="row.capabilities?.hasSalesRole || row.orderCount > 0"
                   variant="ghost"
@@ -156,15 +157,15 @@
                   @click="openSessionsModal(row)"
                 >
                   <template #icon-left>
-                    <AppIcon name="device-phone-mobile" class="size-3.5" />
+                    <AppIcon name="device-phone-mobile" class="size-3.5 shrink-0" />
                   </template>
                   {{ t('member.devicesCount', '{count} 台在线', { count: row.activeSessionCount || 0 }) }}
                 </AppButton>
                 <span
                   v-else
-                  class="inline-flex h-7 items-center gap-1 px-2 text-xs text-(--text-muted)"
+                  class="inline-flex h-7 shrink-0 items-center gap-1 px-2 text-xs whitespace-nowrap text-(--text-muted)"
                 >
-                  <AppIcon name="device-phone-mobile" class="size-3.5" />
+                  <AppIcon name="device-phone-mobile" class="size-3.5 shrink-0" />
                   {{ t('member.devicesCount', '{count} 台在线', { count: row.activeSessionCount || 0 }) }}
                 </span>
               </div>
@@ -172,7 +173,7 @@
 
             <template #cell-status="{ row }">
               <span
-                class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap"
                 :class="
                   row.isActive
                     ? 'bg-(--color-success-bg) text-(--color-success-text)'
@@ -180,7 +181,7 @@
                 "
               >
                 <span
-                  class="size-1.5 rounded-full"
+                  class="size-1.5 shrink-0 rounded-full"
                   :class="row.isActive ? 'bg-(--color-success-text)' : 'bg-(--text-muted)'"
                 />
                 {{ row.isActive ? t('member.statusActive', '启用中') : t('member.statusDisabled', '已停用') }}
@@ -587,11 +588,11 @@ const storeSelectOptions = computed(() => [
 ]);
 
 const tableColumns = computed(() => [
-  { key: 'member', label: t('member.colMember', '成员') },
-  { key: 'roles', label: t('member.colRolesAndStores', '角色与门店') },
-  { key: 'activity', label: t('member.colActivity', '订单 / 设备') },
-  { key: 'status', label: t('member.colStatus', '状态') },
-  { key: 'actions', label: t('member.colActions', '操作'), align: 'right' },
+  { key: 'member', label: t('member.colMember', '成员'), minWidth: '164px' },
+  { key: 'roles', label: t('member.colRolesAndStores', '角色与门店'), minWidth: '136px' },
+  { key: 'activity', label: t('member.colActivity', '订单 / 设备'), minWidth: '112px' },
+  { key: 'status', label: t('member.colStatus', '状态'), kind: 'status', minWidth: '88px' },
+  { key: 'actions', label: t('member.colActions', '操作'), align: 'right', nowrap: true, minWidth: '136px' },
 ]);
 
 const getInitial = (name) => {

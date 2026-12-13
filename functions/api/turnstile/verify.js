@@ -4,7 +4,7 @@
  */
 import { success, error } from '../utils/response.js';
 import { MSG } from '../utils/messages.js';
-import { isRemoteProtectedEnv } from '../utils/secret-guard.js';
+import { isRemoteProtectedEnv, isTurnstileExplicitlyDisabled } from '../utils/secret-guard.js';
 
 const rateLimitBuckets = new Map();
 const MAX_RATE_LIMIT_BUCKETS = 5000;
@@ -106,6 +106,10 @@ export async function onRequestPost(context) {
     return error('Too many verification attempts', 429);
   }
 
+  if (isTurnstileExplicitlyDisabled(env)) {
+    return success(null, MSG.AUTH.VERIFY_SKIPPED);
+  }
+
   let body;
   try {
     body = await request.json();
@@ -192,7 +196,7 @@ export async function onRequestGet(context) {
   }
 
   const siteKey = env.TURNSTILE_SITE_KEY || '';
-  const configEnabled = !!siteKey && !!env.TURNSTILE_SECRET_KEY;
+  const configEnabled = !isTurnstileExplicitlyDisabled(env) && !!siteKey && !!env.TURNSTILE_SECRET_KEY;
   // 非登录页（如公开空间预览）管理员跳过 Turnstile；登录页按后端配置强制下发
   const enabled = isLoginScope ? configEnabled : configEnabled && !isAdmin;
 

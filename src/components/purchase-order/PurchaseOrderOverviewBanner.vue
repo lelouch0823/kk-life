@@ -29,7 +29,7 @@
 
       <div
         data-testid="purchase-order-overview-strip"
-        class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-6"
+        class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 2xl:grid-cols-6"
       >
         <template v-if="loading && !stats">
           <div

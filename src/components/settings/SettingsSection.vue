@@ -1,28 +1,31 @@
 <template>
   <div
-    class="overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card transition-all hover:shadow-md"
+    class="min-w-0 overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card transition-all hover:shadow-md"
   >
-    <div class="border-b border-(--border-color) bg-(--bg-muted) px-6 py-4">
-      <div class="flex items-center gap-3">
+    <div class="border-b border-(--border-color) bg-(--bg-muted) px-4 py-3.5 sm:px-6 sm:py-4">
+      <div class="flex flex-wrap items-center gap-3">
         <div
           v-if="icon"
-          class="text-primary flex size-10 items-center justify-center rounded-lg bg-(--color-primary-bg)"
+          class="text-primary flex size-10 shrink-0 items-center justify-center rounded-lg bg-(--color-primary-bg)"
         >
           <AppIcon :name="icon" class="size-5" />
         </div>
-        <div>
+        <div class="min-w-0 flex-1">
           <h3 class="text-primary text-base font-semibold">{{ title }}</h3>
           <p v-if="description" class="text-secondary text-sm">{{ description }}</p>
         </div>
-        <div class="ml-auto">
+        <div v-if="$slots.action" class="shrink-0 sm:ml-auto">
           <slot name="action" />
         </div>
       </div>
     </div>
-    <div class="p-6">
+    <div class="min-w-0 p-4 sm:p-6">
       <slot />
     </div>
-    <div v-if="$slots.footer" class="border-t border-(--border-color) bg-(--bg-muted) px-6 py-4">
+    <div
+      v-if="$slots.footer"
+      class="border-t border-(--border-color) bg-(--bg-muted) px-4 py-3.5 sm:px-6 sm:py-4"
+    >
       <slot name="footer" />
     </div>
   </div>

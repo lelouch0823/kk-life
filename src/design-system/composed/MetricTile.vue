@@ -12,17 +12,19 @@
     @click="clickable && $emit('click')"
     @keydown="handleKeydown"
   >
-    <div class="relative z-10 flex items-start justify-between">
-      <div>
-        <h3 class="text-xs font-medium text-(--text-secondary) sm:text-sm">{{ label }}</h3>
+    <div class="relative z-10 flex items-start justify-between gap-2.5 sm:gap-3">
+      <div class="min-w-0 flex-1">
+        <h3 class="truncate text-xs font-medium text-(--text-secondary) sm:text-sm" :title="label">
+          {{ label }}
+        </h3>
         <div
-          class="mt-1.5 text-2xl font-semibold tracking-tight text-(--text-main) font-mono tabular-nums sm:mt-2 sm:text-3xl"
+          class="mt-1.5 min-w-0 truncate text-xl font-semibold tracking-tight text-(--text-main) font-mono tabular-nums sm:mt-2 sm:text-2xl lg:text-[26px]"
         >
           <slot name="value"><RollingNumber :value="value" /></slot>
         </div>
       </div>
       <div
-        class="flex size-9 items-center justify-center rounded-xl transition-colors sm:size-10"
+        class="flex size-8 shrink-0 items-center justify-center rounded-xl transition-colors sm:size-10"
         :class="iconWrapperClass"
       >
         <AppIcon

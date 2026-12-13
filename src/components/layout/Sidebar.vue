@@ -232,7 +232,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, watch } from 'vue';
+import { computed, ref, onMounted, onUnmounted, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useMediaQuery } from '@vueuse/core';
 import { useI18n } from '@/composables/useI18n';
@@ -329,6 +329,21 @@ const closeSidebarOnMobile = () => {
     closeSidebar();
   }
 };
+
+const handleDocumentKeydown = (event) => {
+  if (event.key === 'Escape' && !event.defaultPrevented && !isDesktop.value && isOpen.value) {
+    event.preventDefault();
+    closeSidebar();
+  }
+};
+
+onMounted(() => {
+  document.addEventListener('keydown', handleDocumentKeydown);
+});
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', handleDocumentKeydown);
+});
 
 // 菜单点击：使用 router 导航并关闭侧边栏
 const handleMenuClick = (key) => {

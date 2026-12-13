@@ -1,7 +1,7 @@
 <template>
   <div class="flex-shrink-0 border-b border-(--border-color) p-3 sm:p-4">
     <!-- Header Row -->
-    <div class="flex items-center justify-between gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
       <!-- Title Area -->
       <div class="min-w-0">
         <slot name="title">
@@ -15,7 +15,7 @@
       </div>
 
       <!-- Actions Area -->
-      <div class="flex shrink-0 items-center gap-2">
+      <div class="flex flex-wrap shrink-0 items-center gap-2">
         <slot name="actions" />
       </div>
     </div>

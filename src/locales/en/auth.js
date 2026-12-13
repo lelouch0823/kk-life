@@ -25,7 +25,8 @@ export default {
   preparingWorkspace: 'Preparing your workspace...',
   verifying: 'Verifying identity...',
   turnstileLoadFailed:
-    'Human verification failed to load. You can try signing in directly; if it fails, check your network and refresh.',
+    'Human verification failed or timed out. Retry verification or try signing in directly.',
+  turnstileRetry: 'Retry verification',
   changePasswordTitle: 'Update Your Password',
   changePasswordSubtitle:
     'For your security, please set a new personal password before continuing.',

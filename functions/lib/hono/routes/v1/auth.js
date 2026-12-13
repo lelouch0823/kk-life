@@ -14,6 +14,7 @@ import {
   MSG,
 } from '../../../../_shared/utils.js';
 import { revokeAdminTokenJti, verifyAdminSessionState } from '../../../../api/utils/auth.js';
+import { isTurnstileExplicitlyDisabled } from '../../../../api/utils/secret-guard.js';
 import { normalizeUserContext } from '../../_shared/auth-context.js';
 import { deriveUserCapabilities } from '../../_shared/data-scope.js';
 import { loginRateLimitMiddleware, resolveRequestIp } from '../../middleware/rateLimit.js';
@@ -267,6 +268,9 @@ export const auditRouteDeclarations = declareAuditRoutes([
 
 async function verifyAdminTurnstileIfRequired(c, turnstileToken) {
   const { env } = c;
+  if (isTurnstileExplicitlyDisabled(env)) {
+    return null;
+  }
   const turnstileSecret = String(env.TURNSTILE_SECRET_KEY || '').trim();
   if (isProductionEnv(env) && !turnstileSecret) {
     return c.json({ success: false, error: MSG.AUTH.VERIFY_ERROR }, 503);

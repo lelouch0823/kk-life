@@ -19,7 +19,7 @@
           <template #icon-left>
             <AppIcon name="home" class="size-4" />
           </template>
-          <span class="hidden sm:inline">{{ t('fileManager.root') }}</span>
+          <span>{{ t('fileManager.root') }}</span>
         </AppButton>
         <template v-for="(crumb, index) in breadcrumbs" :key="crumb.id">
           <span class="text-secondary text-xs lg:text-sm">/</span>
@@ -202,12 +202,12 @@
         </AppButton>
       </Tooltip>
 
-      <!-- 搜索框: 移动端收缩, 桌面端展开 -->
+      <!-- 搜索框: 移动端占满剩余宽度, 桌面端固定宽度 -->
       <AppInput
         v-model="searchQuery"
         size="sm"
         :placeholder="t('common.search')"
-        class="w-28 sm:w-40 lg:w-64"
+        class="min-w-0 flex-1 sm:w-48 sm:flex-none lg:w-64"
       >
         <template #prepend>
           <AppIcon name="magnifying-glass" class="size-4" />
@@ -216,15 +216,15 @@
 
       <!-- 视图切换 -->
       <div
-        class="hidden items-center rounded-lg border border-(--border-color) bg-(--bg-card) p-1 sm:flex"
+        class="hidden h-10 shrink-0 items-center gap-0.5 rounded-lg border border-(--border-color) bg-(--bg-muted)/50 p-1 sm:flex"
       >
         <AppButton
           v-for="mode in ['grid', 'list']"
           :key="mode"
           size="sm"
           variant="ghost"
-          class="!h-9 !p-1.5"
-          :class="{ 'text-primary bg-(--bg-card) shadow-sm': viewMode === mode }"
+          class="!h-8 !w-8 !p-0"
+          :class="{ 'text-primary !bg-(--bg-card) shadow-sm': viewMode === mode }"
           @click="$emit('update:viewMode', mode)"
         >
           <template #icon-left>

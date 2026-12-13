@@ -1,10 +1,10 @@
 <template>
   <span
-    class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-bold transition-colors duration-200"
+    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-bold whitespace-nowrap transition-colors duration-200"
     :data-tone="resolvedTone"
     :class="computedClasses"
   >
-    <span v-if="dot" class="size-1.5 rounded-full bg-current opacity-75"></span>
+    <span v-if="dot" class="size-1.5 shrink-0 rounded-full bg-current opacity-75"></span>
     <slot>{{ label }}</slot>
   </span>
 </template>

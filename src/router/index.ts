@@ -284,7 +284,7 @@ router.beforeEach(async (to, from, next) => {
         if (isAuthenticated.value) {
             return next(resolveGuestAuthenticatedTarget());
         }
-        prefetchTurnstileConfig();
+        prefetchTurnstileConfig({ scope: 'login' });
         next();
         const alreadyVerifiedUnauthenticated =
             from.name === 'RootNotFound' ||

@@ -119,7 +119,7 @@
     <!-- Actions Cell -->
     <template #cell-actions="{ row }">
       <div
-        class="flex items-center justify-center gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
+        class="flex items-center justify-center gap-1.5 opacity-70 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
       >
         <AppButton
           variant="ghost"
@@ -197,16 +197,17 @@ const { t } = useI18n();
 
 const columns = computed(() => {
   const cols = [
-    { key: 'product', label: t('order.form.productName'), align: 'left', width: '25%' },
+    { key: 'product', label: t('order.form.productName'), align: 'left', minWidth: '180px' },
     {
       key: 'quantity',
       label: t('order.form.quantity'),
       kind: 'numeric',
       align: 'center',
-      width: '10%',
+      width: '1%',
+      minWidth: '80px',
     },
-    { key: 'salesperson', label: t('salesperson.name'), align: 'center', width: '15%' },
-    { key: 'orderNo', label: t('order.orderNo'), align: 'center', width: '15%' },
+    { key: 'salesperson', label: t('salesperson.name'), align: 'center', minWidth: '110px' },
+    { key: 'orderNo', label: t('order.orderNo'), align: 'center', minWidth: '130px' },
     {
       key: 'status',
       label: t('order.status'),
@@ -221,9 +222,10 @@ const columns = computed(() => {
       label: t('order.createdAt'),
       kind: 'datetime',
       align: 'center',
-      width: '15%',
+      width: '1%',
+      minWidth: '116px',
     },
-    { key: 'actions', label: t('common.actions'), align: 'center', width: '100px' },
+    { key: 'actions', label: t('common.actions'), align: 'center', width: '1%', minWidth: '108px', nowrap: true },
   ];
 
   if (props.selectable) {

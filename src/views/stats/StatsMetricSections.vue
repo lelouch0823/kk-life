@@ -34,7 +34,7 @@
 
   <SurfaceSection
     :title="t('stats.businessOverview', 'Business Overview')"
-    body-class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4"
+    body-class="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4"
   >
     <MetricTile
       :label="t('stats.totalOrders', 'Total Orders')"
@@ -70,7 +70,7 @@
   <SurfaceSection
     v-if="stats.profit"
     :title="t('stats.profitOverview')"
-    body-class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4"
+    body-class="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4"
   >
     <MetricTile
       :label="t('stats.totalRevenue')"

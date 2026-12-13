@@ -128,7 +128,7 @@
     </template>
 
     <template #filters>
-      <div class="space-y-3">
+      <div class="w-full min-w-0 space-y-3">
         <!-- 1. 销售端同款智能搜索条（支持拼音首字母、SPU/供应商款号联想、历史搜索、猜你想搜、以图搜图与筛选抽屉入口） -->
         <ProductSearchBar
           v-model="filters.search"
@@ -540,7 +540,7 @@
         <!-- Mobile Content: Gallery or Compact Grid -->
         <div
           v-if="!isBusyLoading && !error && displayedProducts.length > 0"
-          class="p-4 lg:hidden"
+          class="min-w-0 lg:hidden"
         >
           <ProductGrid
             v-model:selected-ids="selectedIds"

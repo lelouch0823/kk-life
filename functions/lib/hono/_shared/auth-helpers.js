@@ -4,7 +4,11 @@
  * @module lib/hono/_shared/auth-helpers
  */
 
-import { assertProductionSecret, isProductionEnv } from '../../../api/utils/secret-guard.js';
+import {
+  assertProductionSecret,
+  isProductionEnv,
+  isTurnstileExplicitlyDisabled,
+} from '../../../api/utils/secret-guard.js';
 
 import {
   generateJWT,
@@ -221,6 +225,9 @@ export function deriveDeviceLabel(userAgent = '') {
  */
 export async function verifySalesTurnstileIfRequired(c, turnstileToken) {
   const { env } = c;
+  if (isTurnstileExplicitlyDisabled(env)) {
+    return null;
+  }
   const turnstileSecret = String(env?.TURNSTILE_SECRET_KEY || '').trim();
   if (isProductionEnv(env) && !turnstileSecret) {
     return c.json({ success: false, error: MSG.AUTH.VERIFY_ERROR }, 503);

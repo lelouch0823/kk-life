@@ -277,7 +277,7 @@
         <div class="min-w-0 flex-1">
           <!-- Title -->
           <h3
-            class="truncate text-[15px] leading-tight font-medium text-(--text-main)"
+            class="line-clamp-2 text-[15px] leading-snug font-medium text-(--text-main)"
             :title="product.name || '-'"
           >
             <template v-for="(seg, idx) in getHighlightSegments(product.name)" :key="idx">
@@ -314,12 +314,12 @@
           </div>
 
           <!-- Price + Status Row -->
-          <div class="mt-2 flex items-end justify-between">
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
             <StatusBadge :variant="getStatusVariant(product.status)" size="xs" :dot="true">
               {{ formatProductStatusLabel(t, product.status) }}
             </StatusBadge>
 
-            <div class="flex items-center gap-2">
+            <div class="flex shrink-0 items-center gap-1.5">
               <AppButton
                 v-if="product.status === 'active'"
                 variant="ghost"
@@ -358,7 +358,7 @@
                   <AppIcon name="share" class="size-4.5" />
                 </template>
               </AppButton>
-              <div class="text-primary text-lg font-bold">
+              <div class="text-primary font-mono text-base font-bold whitespace-nowrap tabular-nums">
                 {{ getCurrencySymbol(product.currency) }}{{ product.price }}
               </div>
             </div>

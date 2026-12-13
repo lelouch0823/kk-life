@@ -61,7 +61,7 @@
 
         <AppCard padding="p-3" class="space-y-2">
           <div class="flex items-start justify-between gap-3">
-            <div>
+            <div class="min-w-0 flex-1">
               <p class="text-sm font-medium text-(--text-main)">
                 {{ t('settings.ai.dynamicFallback', 'Dynamic Fallback') }}
               </p>
@@ -147,7 +147,7 @@
                 :key="`selected-${model}`"
                 draggable="true"
                 data-testid="selected-model-card"
-                class="group rounded-2xl border border-(--border-color) bg-(--bg-muted) p-2.5 text-xs text-(--text-main) transition-colors hover:border-primary/30 hover:bg-(--bg-hover)"
+                class="group min-w-0 rounded-2xl border border-(--border-color) bg-(--bg-muted) p-2.5 text-xs text-(--text-main) transition-colors hover:border-primary/30 hover:bg-(--bg-hover)"
                 @dragstart="onDragStart(index)"
                 @dragover.prevent
                 @drop.prevent="onDrop(index)"
@@ -251,7 +251,7 @@
               @click="testConnection"
             >
               <template v-if="!testing" #icon-left>
-                <AppIcon name="check-badge" class="size-4" />
+                <AppIcon name="check-circle" class="size-4" />
               </template>
             </AppButton>
           </ActionBar>
@@ -262,7 +262,7 @@
             </p>
 
             <div class="mb-3 flex flex-wrap items-center gap-2">
-              <div class="min-w-[220px]">
+              <div class="w-full min-w-0 sm:w-auto sm:min-w-[220px]">
                 <AppSelect
                   v-model="selectedFetchedModel"
                   :options="availableModelOptions"
@@ -364,14 +364,16 @@
             <div
               v-if="healthStats.length > 0"
               data-testid="health-model-grid"
-              class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
+              class="grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-3"
             >
               <div
                 v-for="item in healthStats"
                 :key="`health-${item.model}`"
-                class="rounded-2xl border border-(--border-color) bg-(--bg-muted) px-2.5 py-2 text-xs"
+                class="min-w-0 overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-muted) px-2.5 py-2 text-xs"
               >
-                <p class="truncate font-mono text-xs text-(--text-main)">{{ item.model }}</p>
+                <p class="truncate font-mono text-xs text-(--text-main)" :title="item.model">
+                  {{ item.model }}
+                </p>
                 <div
                   class="mt-2 flex flex-wrap items-center justify-between gap-1 text-(--text-secondary)"
                 >
@@ -399,7 +401,7 @@
             :text="saving ? t('settings.saving', 'Saving...') : t('settings.save', 'Save Changes')"
           >
             <template v-if="!saving" #icon-left>
-              <AppIcon name="check-badge" class="size-4" />
+              <AppIcon name="check-circle" class="size-4" />
             </template>
           </AppButton>
         </div>

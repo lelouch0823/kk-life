@@ -13,8 +13,8 @@
       <form class="space-y-6" @submit.prevent="saveSettings">
         <!-- Enable Watermark -->
         <AppCard padding="p-4" class="space-y-4">
-          <div class="flex items-center justify-between gap-4">
-            <div>
+          <div class="flex items-center justify-between gap-3">
+            <div class="min-w-0 flex-1">
               <label class="text-primary text-sm font-medium">{{
                 t('settings.watermark.enable', 'Enable Watermark')
               }}</label>
@@ -100,7 +100,7 @@
             :text="saving ? t('settings.saving', 'Saving...') : t('settings.save', 'Save Changes')"
           >
             <template v-if="!saving" #icon-left>
-              <AppIcon name="check-badge" class="size-4" />
+              <AppIcon name="check-circle" class="size-4" />
             </template>
           </AppButton>
         </ActionBar>

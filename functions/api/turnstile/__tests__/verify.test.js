@@ -99,6 +99,25 @@ describe('turnstile verify function', () => {
     expect(lastResponse.status).toBe(429);
     expect(await json(lastResponse)).toMatchObject({ success: false });
   });
+
+  it('skips verification cleanly when TURNSTILE_ENABLED is explicitly false', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const response = await onRequestPost({
+      request: request(JSON.stringify({ token: '' })),
+      env: {
+        ENVIRONMENT: 'production',
+        TURNSTILE_ENABLED: 'false',
+        TURNSTILE_SITE_KEY: 'site-key',
+        TURNSTILE_SECRET_KEY: 'secret',
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await json(response)).toMatchObject({ success: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('turnstile verify GET config', () => {
@@ -172,5 +191,16 @@ describe('turnstile verify GET config', () => {
     const config = (await response.json()).data;
 
     expect(config).toMatchObject({ isAdmin: false, enabled: true });
+  });
+
+  it('disables the widget when TURNSTILE_ENABLED is explicitly false even for scope=login', async () => {
+    const req = new Request('https://example.com/api/turnstile/verify?scope=login');
+    const response = await onRequestGet({
+      request: req,
+      env: { ...env, ENVIRONMENT: 'production', TURNSTILE_ENABLED: 'false' },
+    });
+    const config = (await response.json()).data;
+
+    expect(config).toMatchObject({ enabled: false, siteKey: null, isAdmin: false });
   });
 });

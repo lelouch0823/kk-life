@@ -354,4 +354,45 @@ describe('Login view behavior', () => {
 
     wrapper.unmount();
   });
+
+  it('unlocks submit after post-render verification timeout and supports manual widget retry', async () => {
+    let renderCount = 0;
+    const turnstile = {
+      render: vi.fn(() => `widget-retry-${++renderCount}`),
+      reset: vi.fn(),
+      remove: vi.fn(),
+    };
+    window.turnstile = turnstile;
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, data: { enabled: true, siteKey: 'site-key-timeout' } }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrapper = createWrapper();
+    await flushPromises();
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/turnstile/verify?scope=login',
+      expect.any(Object)
+    );
+    expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeDefined();
+
+    await vi.advanceTimersByTimeAsync(15000);
+    await flushPromises();
+
+    expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeUndefined();
+    const retryBtn = wrapper.find('[data-testid="turnstile-retry-btn"]');
+    expect(retryBtn.exists()).toBe(true);
+
+    await retryBtn.trigger('click');
+    await flushPromises();
+
+    expect(turnstile.remove).toHaveBeenCalledWith('widget-retry-1');
+    expect(turnstile.render).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeDefined();
+
+    wrapper.unmount();
+  });
 });

@@ -134,7 +134,7 @@ const navigationItems = computed(() => [
   {
     id: 'webhooks',
     label: t('settings.webhooks.title', 'Webhook Management'),
-    icon: 'globe-alt',
+    icon: 'globe',
   },
   {
     id: 'backups',

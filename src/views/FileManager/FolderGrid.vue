@@ -21,7 +21,7 @@
       @keydown.space.prevent="$emit('navigate', folder.id)"
       @contextmenu.prevent.stop="handleContextMenu($event, folder)"
     >
-      <div class="flex flex-col items-center">
+      <div class="flex flex-col items-center pt-1">
         <!-- 文件夹图标: 移动端 size-12, 桌面端 size-16 -->
         <AppIcon
           name="folder-solid"
@@ -45,7 +45,7 @@
         variant="white"
         size="sm"
         :aria-label="t('fileManager.moreActions')"
-        class="text-secondary absolute top-1.5 right-1.5 z-10 !h-9 !w-9 !px-0 shadow-sm sm:top-2 sm:right-2 sm:!h-9 sm:!w-9 lg:opacity-0 lg:group-hover:opacity-100"
+        class="text-secondary absolute top-2 right-2 z-10 !h-7 !w-7 !px-0 shadow-sm sm:!h-8 sm:!w-8 lg:opacity-0 lg:group-hover:opacity-100"
         @click.stop="$emit('context-menu', $event, folder)"
       >
         <template #icon-left>

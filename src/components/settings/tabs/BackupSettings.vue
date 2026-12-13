@@ -30,8 +30,11 @@
           :data="backups"
           :loading="loading"
           :empty-text="t('settings.backup.empty', 'No backups found')"
-          no-border
           table-layout="fixed"
+          table-min-width="680px"
+          no-border
+          :fill-sparse-space="false"
+          :min-rows="4"
         >
           <template #cell-name="{ row: backup }">
             <div class="flex min-w-0 items-center gap-3 font-medium text-(--text-main)">
@@ -113,29 +116,25 @@ const columns = computed(() => [
   {
     key: 'name',
     label: t('settings.backup.filename', 'Filename'),
-    width: '320px',
-    minWidth: '320px',
+    width: '34%',
   },
   {
     key: 'size',
     label: t('settings.backup.size', 'Size'),
     kind: 'numeric',
-    width: '120px',
-    maxWidth: '120px',
+    width: '12%',
   },
   {
     key: 'date',
     label: t('settings.backup.date', 'Date'),
     kind: 'datetime',
-    width: '180px',
-    maxWidth: '180px',
+    width: '20%',
   },
   {
     key: 'actions',
     label: t('common.actions', 'Actions'),
     align: 'right',
-    width: '320px',
-    maxWidth: '320px',
+    width: '34%',
     nowrap: true,
   },
 ]);

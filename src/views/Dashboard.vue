@@ -1,5 +1,5 @@
 <template>
-  <div class="min-h-screen bg-(--bg-page) px-4 py-8 text-(--text-secondary) sm:px-6 lg:px-8">
+  <div class="min-w-0 text-(--text-secondary)">
     <DashboardShell :title="t('dashboard.title')" :description="dashboardDescription">
       <template #actions>
         <AppButton
@@ -63,11 +63,13 @@
       <template #main>
         <div
           v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN && !showRequestErrorState"
-          class="grid h-full grid-cols-1 gap-6 pb-8 lg:grid-cols-12"
+          class="grid min-w-0 grid-cols-1 gap-6 pb-6 lg:grid-cols-12"
+          :class="{ 'lg:items-start': orderStats.recentPendingOrders.length === 0 }"
         >
-          <div :class="isStoreScoped ? 'lg:col-span-12' : 'lg:col-span-5'">
+          <div class="min-w-0" :class="isStoreScoped ? 'lg:col-span-12' : 'lg:col-span-5'">
             <SurfaceSection
-              class="flex h-full min-h-[300px] flex-col sm:min-h-[400px]"
+              class="flex min-h-[280px] flex-col sm:min-h-[320px]"
+              :class="{ 'h-full': orderStats.recentPendingOrders.length > 0 }"
               body-class="flex flex-1 flex-col p-0"
             >
               <template #header>
@@ -146,7 +148,7 @@
             </SurfaceSection>
           </div>
 
-          <div v-if="!isStoreScoped" class="flex flex-col gap-6 lg:col-span-7">
+          <div v-if="!isStoreScoped" class="flex min-w-0 flex-col gap-6 lg:col-span-7">
             <SurfaceSection
               class="flex min-h-[300px] flex-col"
               body-class="flex flex-1 flex-col p-0"
@@ -274,10 +276,8 @@
                         />
                         <AppIcon v-else name="document-text" class="size-4.5" />
                       </div>
-                      <div class="min-w-0">
-                        <div
-                          class="max-w-[150px] truncate text-sm font-medium text-(--text-main) sm:max-w-xs"
-                        >
+                      <div class="min-w-0 flex-1">
+                        <div class="truncate text-sm font-medium text-(--text-main)">
                           {{ file.name }}
                         </div>
                         <div class="text-xs text-(--text-secondary)">
@@ -309,10 +309,10 @@
         <!-- 新增图表区域 -->
         <div
           v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN"
-          class="grid grid-cols-1 gap-6 pb-8 lg:grid-cols-12"
+          class="grid min-w-0 grid-cols-1 gap-6 pb-6 lg:grid-cols-12"
         >
           <!-- 销售趋势折线图 -->
-          <div class="lg:col-span-8">
+          <div class="min-w-0 lg:col-span-8">
             <SurfaceSection
               class="flex min-h-[260px] flex-col sm:min-h-[320px]"
               body-class="flex flex-1 flex-col p-0"
@@ -345,7 +345,7 @@
           </div>
 
           <!-- 订单状态分布饼图 -->
-          <div class="lg:col-span-4">
+          <div class="min-w-0 lg:col-span-4">
             <SurfaceSection
               class="flex min-h-[260px] flex-col sm:min-h-[320px]"
               body-class="flex flex-1 flex-col p-0"
@@ -585,7 +585,7 @@ const summaryCards = computed(() => {
   return cards;
 });
 
-const summaryCardColumns = computed(() => Math.min(4, Math.max(3, summaryCards.value.length)));
+const summaryCardColumns = computed(() => Math.min(5, Math.max(3, summaryCards.value.length)));
 
 const showShareManager = ref(false);
 const showEditShare = ref(false);

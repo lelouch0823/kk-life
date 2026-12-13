@@ -1,17 +1,17 @@
 <template>
-  <div class="space-y-6">
+  <div class="min-w-0 space-y-6">
     <!-- 排行榜表格 -->
     <SurfaceSection :title="t('stats.salesRanking')">
       <template #actions>
-        <div class="flex items-center gap-2">
+        <div class="flex max-w-full flex-wrap items-center gap-2">
           <!-- 时间范围选择 -->
-          <div class="flex rounded-lg border border-(--border-color) bg-(--bg-muted)/40 p-0.5">
+          <div class="flex max-w-full overflow-x-auto rounded-lg border border-(--border-color) bg-(--bg-muted)/40 p-0.5">
             <AppButton
               v-for="opt in timeRangeOptions"
               :key="opt.value"
               variant="ghost"
               size="sm"
-              class="rounded-md"
+              class="rounded-md !px-2.5 sm:!px-3"
               :class="
                 timeRange === opt.value
                   ? 'bg-(--bg-card) text-(--text-main) shadow-sm'
@@ -23,13 +23,13 @@
             </AppButton>
           </div>
           <!-- 排序选择 -->
-          <div class="flex rounded-lg border border-(--border-color) bg-(--bg-muted)/40 p-0.5">
+          <div class="flex max-w-full overflow-x-auto rounded-lg border border-(--border-color) bg-(--bg-muted)/40 p-0.5">
             <AppButton
               v-for="opt in sortOptions"
               :key="opt.value"
               variant="ghost"
               size="sm"
-              class="rounded-md"
+              class="rounded-md !px-2.5 sm:!px-3"
               :class="
                 sortBy === opt.value
                   ? 'bg-(--bg-card) text-(--text-main) shadow-sm'

@@ -12,7 +12,7 @@
     :virtual="products.length > 50"
     :estimate-size="64"
     :sticky-first-column="true"
-    table-layout="fixed"
+    table-layout="auto"
     @row-click="$emit('view', $event)"
     @sort-change="$emit('sort-change', $event)"
   >
@@ -48,7 +48,7 @@
     </template>
     <!-- Product Info Cell -->
     <template #cell-product="{ row }">
-      <div class="flex items-center gap-4">
+      <div class="flex max-w-[200px] items-center gap-3 xl:max-w-[300px] xl:gap-4">
         <div
           class="relative size-12 shrink-0 overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-muted) transition-all group-hover:shadow-md"
         >
@@ -188,7 +188,7 @@
     <!-- Actions Cell -->
     <template #cell-actions="{ row }">
       <div
-        class="flex items-center justify-center gap-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
+        class="flex items-center justify-center gap-1 opacity-70 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
       >
         <!-- Status toggle icon button: 上架 / 下架 -->
         <AppButton
@@ -304,33 +304,47 @@ const isLargeScreen = breakpoints.greater('lg');
 
 const columns = computed(() => {
   const cols = [
-    { key: 'product', label: t('product.table.header.product'), align: 'left', width: '320px' },
+    {
+      key: 'product',
+      label: t('product.table.header.product'),
+      align: 'left',
+      minWidth: '196px',
+      maxWidth: '300px',
+    },
     {
       key: 'spu',
       label: t('product.form.spu'),
       kind: 'identifier',
       align: 'center',
-      width: '168px',
-      maxWidth: '168px',
-      headerClass: 'hidden md:table-cell',
-      cellClass: 'hidden md:table-cell',
+      minWidth: '124px',
+      maxWidth: '156px',
+      headerClass: 'hidden xl:table-cell',
+      cellClass: 'hidden xl:table-cell',
     },
     {
       key: 'category',
       label: t('product.table.header.category'),
       align: 'center',
-      width: '148px',
-      maxWidth: '148px',
-      headerClass: 'hidden lg:table-cell',
-      cellClass: 'hidden lg:table-cell',
+      minWidth: '108px',
+      maxWidth: '140px',
+      headerClass: 'hidden xl:table-cell',
+      cellClass: 'hidden xl:table-cell',
       nowrap: true,
     },
-    { key: 'price', label: t('product.table.header.price'), align: 'center', sortable: true },
+    {
+      key: 'price',
+      label: t('product.table.header.price'),
+      kind: 'numeric',
+      align: 'center',
+      minWidth: '76px',
+      sortable: true,
+    },
     {
       key: 'stock',
       label: t('product.table.header.stock'),
       kind: 'numeric',
       align: 'center',
+      minWidth: '72px',
       sortable: true,
     },
     {
@@ -338,18 +352,24 @@ const columns = computed(() => {
       label: t('product.table.header.status'),
       kind: 'status',
       align: 'center',
-      width: '96px',
-      maxWidth: '96px',
+      minWidth: '84px',
     },
     {
       key: 'updatedAt',
       label: t('product.table.header.updated'),
       kind: 'datetime',
       align: 'center',
+      minWidth: '96px',
       headerClass: 'hidden xl:table-cell',
       cellClass: 'hidden xl:table-cell',
     },
-    { key: 'actions', label: t('product.table.header.actions'), align: 'center', width: '160px' },
+    {
+      key: 'actions',
+      label: t('product.table.header.actions'),
+      align: 'center',
+      minWidth: '132px',
+      nowrap: true,
+    },
   ];
 
   if (props.selectable) {
@@ -357,7 +377,8 @@ const columns = computed(() => {
       key: 'selection',
       label: '',
       align: 'center',
-      width: '48px',
+      width: '44px',
+      minWidth: '44px',
       headerClass: 'px-0',
       cellClass: 'px-0',
     });

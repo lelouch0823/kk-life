@@ -1,15 +1,17 @@
 <template>
-  <div data-testid="outbox-event-table" class="space-y-3">
-    <AppTable
-      :columns="columns"
-      :data="events"
-      :loading="loading"
-      :empty-text="t('common.noData')"
-      table-layout="fixed"
-      clickable
-      no-border
-      @row-click="$emit('select', $event)"
-    >
+  <div data-testid="outbox-event-table" class="min-w-0 space-y-3">
+    <div class="max-h-[640px] overflow-y-auto">
+      <AppTable
+        :columns="columns"
+        :data="events"
+        :loading="loading"
+        :empty-text="t('common.noData')"
+        table-layout="fixed"
+        table-min-width="628px"
+        clickable
+        no-border
+        @row-click="$emit('select', $event)"
+      >
       <template #cell-event_type="{ value }">
         <AppTableTextStack
           :primary="formatDomainEventType(value)"
@@ -50,9 +52,10 @@
       </template>
 
       <template #cell-created_at="{ value }">
-        <span class="text-xs text-(--text-secondary)">{{ formatDate(value) }}</span>
+        <span class="text-xs whitespace-nowrap text-(--text-secondary)">{{ formatDate(value) }}</span>
       </template>
-    </AppTable>
+      </AppTable>
+    </div>
   </div>
 </template>
 
@@ -89,22 +92,24 @@ const columns = computed(() => [
   {
     key: 'event_type',
     label: t('outboxOps.columns.eventType', '事件类型'),
-    width: '240px',
-    maxWidth: '240px',
+    width: '24%',
   },
   {
     key: 'aggregate_id',
     label: t('outboxOps.columns.aggregateId', '聚合 ID'),
     kind: 'identifier',
-    width: '260px',
-    maxWidth: '260px',
+    width: '23%',
   },
-  { key: 'consumers', label: t('outboxOps.columns.consumers', '消费者') },
+  {
+    key: 'consumers',
+    label: t('outboxOps.columns.consumers', '消费者'),
+    width: '30%',
+  },
   {
     key: 'created_at',
     label: t('outboxOps.columns.createdAt', '创建时间'),
     kind: 'datetime',
-    width: '180px',
+    width: '23%',
   },
 ]);
 </script>

@@ -160,6 +160,7 @@ describe('router auth guard', () => {
 
     expect(router.currentRoute.value.name).toBe('Login');
     expect(prefetchTurnstileConfigMock).toHaveBeenCalledTimes(1);
+    expect(prefetchTurnstileConfigMock).toHaveBeenCalledWith({ scope: 'login' });
     expect(checkAuthMock).toHaveBeenCalledTimes(1);
 
     isAuthenticated.value = true;

@@ -16,10 +16,7 @@
       </div>
 
       <!-- 加载失败：错误态 + 重试，不与空状态混淆 -->
-      <div
-        v-else-if="loadError"
-        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
-      >
+      <div v-else-if="loadError" class="py-8">
         <EmptyState
           icon="key"
           :title="t('common.error.network_error')"
@@ -32,10 +29,7 @@
       </div>
 
       <!-- 空状态 -->
-      <div
-        v-else-if="clients.length === 0"
-        class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
-      >
+      <div v-else-if="clients.length === 0" class="py-8">
         <EmptyState
           icon="key"
           :title="t('oauth.empty')"
@@ -49,9 +43,9 @@
           :key="client.id"
           class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4"
         >
-          <div class="flex items-start justify-between">
-            <div class="flex-1">
-              <div class="flex items-center gap-2">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-sm font-medium text-(--text-main)">{{ client.name }}</h3>
                 <StatusBadge :variant="client.enabled ? 'success' : 'neutral'" :outline="!client.enabled">
                   {{ client.enabled ? t('oauth.enabled') : t('oauth.disabled') }}
@@ -61,10 +55,10 @@
                 {{ client.description }}
               </p>
               <div class="mt-2 space-y-1">
-                <div class="flex items-center gap-2 text-xs">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
                   <span class="text-(--text-muted)">{{ t('oauth.clientId') }}:</span>
                   <code
-                    class="rounded bg-(--bg-hover) px-1.5 py-0.5 font-mono text-(--text-main)"
+                    class="max-w-full truncate rounded bg-(--bg-hover) px-1.5 py-0.5 font-mono text-(--text-main)"
                     >{{ client.clientId }}</code
                   >
                   <AppButton
@@ -83,7 +77,7 @@
                   <span
                     v-for="uri in client.redirectUris"
                     :key="uri"
-                    class="rounded bg-(--bg-hover) px-1.5 py-0.5 text-xs text-(--text-muted)"
+                    class="break-all rounded bg-(--bg-hover) px-1.5 py-0.5 text-xs text-(--text-muted)"
                   >
                     {{ uri }}
                   </span>
@@ -92,14 +86,14 @@
                   <span
                     v-for="scope in client.scopes"
                     :key="scope"
-                    class="rounded bg-info/10 px-1.5 py-0.5 text-xs text-info"
+                    class="rounded bg-info/10 px-1.5 py-0.5 text-xs whitespace-nowrap text-info"
                   >
                     {{ scope }}
                   </span>
                 </div>
               </div>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap shrink-0 items-center gap-2">
               <AppButton variant="outline" size="sm" @click="openEditModal(client)">
                 <template #icon-left>
                   <AppIcon name="pencil" class="size-4" />

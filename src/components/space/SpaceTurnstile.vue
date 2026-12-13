@@ -53,6 +53,7 @@
 import { ref, watch, onMounted, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useTheme } from '@/composables/useTheme';
+import { ensureTurnstileScriptLoaded } from '@/utils/turnstile';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const props = defineProps({
@@ -119,6 +120,7 @@ onMounted(() => {
   if (window.turnstile) {
     initTurnstile();
   } else {
+    ensureTurnstileScriptLoaded();
     // Wait for script to load
     turnstileCheckTimer = setInterval(() => {
       if (window.turnstile) {

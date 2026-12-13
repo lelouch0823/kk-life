@@ -46,57 +46,59 @@
     </template>
 
     <template #filters>
-      <!-- 销售筛选 -->
-      <div class="w-24 sm:w-36 lg:w-28 xl:w-36">
-        <Select
-          :model-value="filters.salesperson"
-          :options="salespersonOptions"
-          :placeholder="isMobile ? t('order.manage.salesShort') : t('order.manage.allSalespersons')"
-          :aria-label="t('order.manage.allSalespersons')"
-          size="sm"
-          @update:model-value="$emit('update:filters', { ...filters, salesperson: $event })"
-        />
-      </div>
+      <div class="grid w-full grid-cols-2 gap-2 sm:grid-cols-4 lg:flex lg:w-auto lg:flex-wrap lg:items-center">
+        <!-- 销售筛选 -->
+        <div class="min-w-0 lg:w-32 xl:w-36">
+          <Select
+            :model-value="filters.salesperson"
+            :options="salespersonOptions"
+            :placeholder="isMobile ? t('order.manage.salesShort') : t('order.manage.allSalespersons')"
+            :aria-label="t('order.manage.allSalespersons')"
+            size="sm"
+            @update:model-value="$emit('update:filters', { ...filters, salesperson: $event })"
+          />
+        </div>
 
-      <!-- 状态筛选 -->
-      <div class="w-24 sm:w-32 lg:w-24 xl:w-32">
-        <Select
-          :model-value="filters.status"
-          :options="statusOptions"
-          :placeholder="isMobile ? t('order.manage.statusShort') : t('order.manage.allStatuses')"
-          :aria-label="t('order.manage.allStatuses')"
-          size="sm"
-          @update:model-value="$emit('update:filters', { ...filters, status: $event })"
-        />
-      </div>
+        <!-- 状态筛选 -->
+        <div class="min-w-0 lg:w-28 xl:w-32">
+          <Select
+            :model-value="filters.status"
+            :options="statusOptions"
+            :placeholder="isMobile ? t('order.manage.statusShort') : t('order.manage.allStatuses')"
+            :aria-label="t('order.manage.allStatuses')"
+            size="sm"
+            @update:model-value="$emit('update:filters', { ...filters, status: $event })"
+          />
+        </div>
 
-      <!-- 采购状态筛选 -->
-      <div class="w-28 sm:w-40 lg:w-32 xl:w-40">
-        <Select
-          :model-value="filters.procurementStatus"
-          :options="procurementStatusOptions"
-          :placeholder="
-            isMobile
-              ? t('order.manage.procurementStatusShort')
-              : t('order.manage.allProcurementStatuses')
-          "
-          :aria-label="t('order.manage.allProcurementStatuses')"
-          size="sm"
-          @update:model-value="$emit('update:filters', { ...filters, procurementStatus: $event })"
-        />
-      </div>
+        <!-- 采购状态筛选 -->
+        <div class="min-w-0 lg:w-34 xl:w-40">
+          <Select
+            :model-value="filters.procurementStatus"
+            :options="procurementStatusOptions"
+            :placeholder="
+              isMobile
+                ? t('order.manage.procurementStatusShort')
+                : t('order.manage.allProcurementStatuses')
+            "
+            :aria-label="t('order.manage.allProcurementStatuses')"
+            size="sm"
+            @update:model-value="$emit('update:filters', { ...filters, procurementStatus: $event })"
+          />
+        </div>
 
-      <div class="w-28 sm:w-40 lg:w-32 xl:w-40">
-        <Select
-          :model-value="filters.deliveryStatus"
-          :options="deliveryStatusOptions"
-          :placeholder="
-            isMobile ? t('order.manage.deliveryStatusShort') : t('order.manage.allDeliveryStatuses')
-          "
-          :aria-label="t('order.manage.allDeliveryStatuses')"
-          size="sm"
-          @update:model-value="$emit('update:filters', { ...filters, deliveryStatus: $event })"
-        />
+        <div class="min-w-0 lg:w-34 xl:w-40">
+          <Select
+            :model-value="filters.deliveryStatus"
+            :options="deliveryStatusOptions"
+            :placeholder="
+              isMobile ? t('order.manage.deliveryStatusShort') : t('order.manage.allDeliveryStatuses')
+            "
+            :aria-label="t('order.manage.allDeliveryStatuses')"
+            size="sm"
+            @update:model-value="$emit('update:filters', { ...filters, deliveryStatus: $event })"
+          />
+        </div>
       </div>
 
       <!-- 搜索：本地防抖后再上抛，避免每敲一个字符触发一次 loadOrders -->

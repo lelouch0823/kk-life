@@ -34,20 +34,20 @@
 
     <!-- Content -->
     <template v-else>
-      <div class="mb-1 flex items-center gap-2">
+      <div class="mb-1 flex min-w-0 items-center gap-2">
         <!-- Icon Slot -->
         <slot name="icon">
-          <div v-if="icon" class="size-6" :class="labelClass">
+          <div v-if="icon" class="size-5 shrink-0 sm:size-6" :class="labelClass">
             <component :is="icon" class="size-full" />
           </div>
         </slot>
-        <span class="text-sm font-medium" :class="labelClass">
+        <span class="min-w-0 truncate text-xs font-medium sm:text-sm" :class="labelClass">
           <slot name="label">{{ label }}</slot>
         </span>
       </div>
 
       <div
-        class="group-hover:text-primary text-2xl font-semibold text-(--text-main) font-mono tabular-nums transition-colors"
+        class="group-hover:text-primary min-w-0 truncate text-xl font-semibold text-(--text-main) font-mono tabular-nums transition-colors sm:text-2xl"
       >
         <slot><RollingNumber :value="formattedValue" /></slot>
       </div>

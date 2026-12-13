@@ -5,7 +5,7 @@
   >
     <template #actions>
       <!-- 导入客户 -->
-      <AppButton variant="outline" size="sm" @click="showImportModal = true">
+      <AppButton variant="outline" size="sm" class="!h-9" @click="showImportModal = true">
         <template #icon-left>
           <AppIcon name="arrow-up-tray" class="size-4" />
         </template>
@@ -17,6 +17,7 @@
         <AppButton
           variant="outline"
           size="sm"
+          class="!h-9"
           :disabled="exporting"
           @click="showExportDropdown = !showExportDropdown"
         >
@@ -27,7 +28,9 @@
             />
           </template>
           {{ t('customer.manage.exportAll') }}
-          <AppIcon name="chevron-down" class="size-3 ml-1" />
+          <template #icon-right>
+            <AppIcon name="chevron-down" class="size-3.5" />
+          </template>
         </AppButton>
         <div
           v-if="showExportDropdown"
@@ -60,6 +63,8 @@
 
       <AppButton
         variant="primary"
+        size="sm"
+        class="!h-9"
         :text="t('customer.manage.addCustomer')"
         @click="openCreateModal"
       >
@@ -184,7 +189,7 @@
                       <AppButton
                         variant="ghost"
                         size="sm"
-                        class="p-1.5! opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                        class="p-1.5! opacity-70 group-hover:opacity-100 group-focus-within:opacity-100"
                         :title="t('common.edit')"
                         @click="openEditModal(row)"
                       >

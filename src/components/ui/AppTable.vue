@@ -22,11 +22,12 @@
     >
       <div
         ref="parentRef"
-        class="overflow-x-auto"
+        tabindex="0"
+        class="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:ring-inset"
         :class="{ 'overflow-y-auto': virtual }"
         :style="virtual ? { maxHeight: virtualHeight } : undefined"
       >
-        <table class="w-full text-left text-sm" :style="{ tableLayout }">
+        <table class="w-full text-left text-sm" :style="tableStyle">
           <thead
             class="app-table__head sticky top-0 z-10 bg-(--bg-card) font-medium text-(--text-secondary)"
             :class="{ 'app-table__head--plain': noBorder }"
@@ -102,22 +103,8 @@
               </tr>
             </template>
 
-            <!-- Empty State -->
-            <template v-else-if="!data || data.length === 0">
-              <tr>
-                <td
-                  :colspan="columns.length"
-                  class="px-4 py-12 text-center text-(--text-secondary)"
-                >
-                  <slot name="empty">
-                    <div class="flex flex-col items-center justify-center gap-2">
-                      <AppIcon name="archive-box" class="size-8 opacity-20" />
-                      <span>{{ emptyText || t('common.noData') }}</span>
-                    </div>
-                  </slot>
-                </td>
-              </tr>
-            </template>
+            <!-- Empty State（空态移至表格滚动区外的可见容器居中渲染，避免多列宽表在移动端或窄屏将“暂无数据”挤到可视区右侧） -->
+            <template v-else-if="!data || data.length === 0"></template>
 
             <!-- Data Rows (Virtual Mode with TanStack) -->
             <template v-else-if="virtual">
@@ -139,7 +126,7 @@
                     @keydown.enter.prevent="handleRowClick(virtualRow.index)"
                     @keydown.space.prevent="handleRowClick(virtualRow.index)"
                   >
-                    <table class="w-full text-left text-sm" :style="{ tableLayout }">
+                    <table class="w-full text-left text-sm" :style="tableStyle">
                       <tbody>
                         <tr>
                           <td
@@ -205,6 +192,19 @@
             </template>
           </tbody>
         </table>
+      </div>
+
+      <div
+        v-if="stageMode === 'empty'"
+        data-table-empty
+        class="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center text-(--text-secondary)"
+      >
+        <slot name="empty">
+          <div class="flex flex-col items-center justify-center gap-2">
+            <AppIcon name="archive-box" class="size-8 opacity-20" />
+            <span>{{ emptyText || t('common.noData') }}</span>
+          </div>
+        </slot>
       </div>
 
       <div
@@ -296,6 +296,13 @@ const props = defineProps({
     type: String,
     default: 'auto',
   },
+  /**
+   * 表格最小宽度（常与 table-layout="fixed" 配合，防止窄屏/分栏下把未设宽列压扁到 0px）
+   */
+  tableMinWidth: {
+    type: [String, Number],
+    default: '',
+  },
   stickyFirstColumn: {
     type: Boolean,
     default: false,
@@ -318,6 +325,15 @@ const normalizeCssLength = (value) => {
   if (value === undefined || value === null || value === '') return undefined;
   return typeof value === 'number' ? `${value}px` : value;
 };
+
+const tableStyle = computed(() => {
+  const style = { tableLayout: props.tableLayout };
+  const minWidth = normalizeCssLength(props.tableMinWidth);
+  if (minWidth) {
+    style.minWidth = minWidth;
+  }
+  return style;
+});
 
 const resolveColumnBaseStyle = (column) => {
   const width = normalizeCssLength(column.width);

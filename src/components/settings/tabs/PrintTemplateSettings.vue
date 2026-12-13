@@ -8,103 +8,96 @@
           'Configure company branding and layout for printed documents and PDF exports.'
         )
       "
-      icon="printer"
+      icon="document-text"
     >
       <form class="space-y-6" @submit.prevent="saveSettings">
-        <AppCard padding="p-4" class="space-y-5">
-          <!-- 公司名称 -->
-          <div class="space-y-2">
-            <label class="text-primary text-sm font-medium">{{
-              t('settings.printTemplate.companyName', 'Company Name')
-            }}</label>
-            <AppInput
-              v-model="form.PRINT_COMPANY_NAME"
-              type="text"
-              :placeholder="t('settings.printTemplate.companyNamePlaceholder', 'e.g. B1OCK Index')"
-            />
-            <p class="text-secondary text-xs">
-              {{ t('settings.printTemplate.companyNameDesc', 'Displayed in the document header.') }}
-            </p>
-          </div>
-
-          <!-- 公司 Logo -->
-          <div class="space-y-2">
-            <label class="text-primary text-sm font-medium">{{
-              t('settings.printTemplate.companyLogo', 'Logo URL')
-            }}</label>
-            <AppInput
-              v-model="form.PRINT_COMPANY_LOGO"
-              type="url"
-              placeholder="https://example.com/logo.png"
-            />
-            <p class="text-secondary text-xs">
-              {{
-                t(
-                  'settings.printTemplate.companyLogoDesc',
-                  'URL of the company logo image. Leave empty to hide.'
-                )
-              }}
-            </p>
-            <div v-if="form.PRINT_COMPANY_LOGO" class="mt-2 flex items-center gap-3">
-              <img
-                :src="form.PRINT_COMPANY_LOGO"
-                :alt="form.PRINT_COMPANY_NAME"
-                class="h-12 w-12 rounded border border-(--border-color) object-contain"
-                @error="logoError = true"
+        <AppCard padding="p-4 sm:p-5">
+          <div class="space-y-4">
+            <!-- 公司名称 -->
+            <div class="space-y-1.5">
+              <label class="text-primary text-sm font-medium">{{
+                t('settings.printTemplate.companyName', 'Company Name')
+              }}</label>
+              <AppInput
+                v-model="form.PRINT_COMPANY_NAME"
+                type="text"
+                :placeholder="t('settings.printTemplate.companyNamePlaceholder', 'e.g. B1OCK Index')"
               />
-              <span v-if="logoError" class="text-xs text-danger">
-                {{ t('settings.printTemplate.logoLoadFailed', 'Failed to load logo image') }}
-              </span>
+              <p class="text-secondary text-xs">
+                {{ t('settings.printTemplate.companyNameDesc', 'Displayed in the document header.') }}
+              </p>
             </div>
-          </div>
 
-          <!-- 公司地址 -->
-          <div class="space-y-2">
-            <label class="text-primary text-sm font-medium">{{
-              t('settings.printTemplate.companyAddress', 'Address')
-            }}</label>
-            <AppInput
-              v-model="form.PRINT_COMPANY_ADDRESS"
-              type="text"
-              :placeholder="
-                t('settings.printTemplate.companyAddressPlaceholder', 'e.g. 123 Main St, City')
-              "
-            />
-          </div>
-
-          <!-- 公司电话 -->
-          <div class="space-y-2">
-            <label class="text-primary text-sm font-medium">{{
-              t('settings.printTemplate.companyPhone', 'Phone')
-            }}</label>
-            <AppInput
-              v-model="form.PRINT_COMPANY_PHONE"
-              type="text"
-              :placeholder="
-                t('settings.printTemplate.companyPhonePlaceholder', 'e.g. +86 123-4567-8900')
-              "
-            />
-          </div>
-
-          <!-- 主题色 -->
-          <div class="space-y-2">
-            <label class="text-primary text-sm font-medium">{{
-              t('settings.printTemplate.accentColor', 'Accent Color')
-            }}</label>
-            <div class="flex items-center gap-3">
-              <AppColorInput
-                v-model="form.PRINT_TEMPLATE_ACCENT_COLOR"
-                :label="t('settings.printTemplate.accentColor', 'Accent Color')"
+            <!-- 公司 Logo -->
+            <div class="space-y-1.5">
+              <label class="text-primary text-sm font-medium">{{
+                t('settings.printTemplate.companyLogo', 'Logo URL')
+              }}</label>
+              <AppInput
+                v-model="form.PRINT_COMPANY_LOGO"
+                type="url"
+                placeholder="https://example.com/logo.png"
               />
-              <span class="text-secondary text-xs">
+              <p class="text-secondary text-xs">
                 {{
                   t(
-                    'settings.printTemplate.accentColorDesc',
-                    'Used for headers and borders in printed documents.'
+                    'settings.printTemplate.companyLogoDesc',
+                    'URL of the company logo image. Leave empty to hide.'
                   )
                 }}
-              </span>
+              </p>
+              <div v-if="form.PRINT_COMPANY_LOGO" class="mt-2 flex items-center gap-3">
+                <img
+                  :src="form.PRINT_COMPANY_LOGO"
+                  :alt="form.PRINT_COMPANY_NAME"
+                  class="h-12 w-12 rounded border border-(--border-color) object-contain"
+                  @error="logoError = true"
+                />
+                <span v-if="logoError" class="text-xs text-danger">
+                  {{ t('settings.printTemplate.logoLoadFailed', 'Failed to load logo image') }}
+                </span>
+              </div>
             </div>
+
+            <!-- 公司地址 -->
+            <div class="space-y-1.5">
+              <label class="text-primary text-sm font-medium">{{
+                t('settings.printTemplate.companyAddress', 'Address')
+              }}</label>
+              <AppInput
+                v-model="form.PRINT_COMPANY_ADDRESS"
+                type="text"
+                :placeholder="
+                  t('settings.printTemplate.companyAddressPlaceholder', 'e.g. 123 Main St, City')
+                "
+              />
+            </div>
+
+            <!-- 公司电话 -->
+            <div class="space-y-1.5">
+              <label class="text-primary text-sm font-medium">{{
+                t('settings.printTemplate.companyPhone', 'Phone')
+              }}</label>
+              <AppInput
+                v-model="form.PRINT_COMPANY_PHONE"
+                type="text"
+                :placeholder="
+                  t('settings.printTemplate.companyPhonePlaceholder', 'e.g. +86 123-4567-8900')
+                "
+              />
+            </div>
+
+            <!-- 主题色 -->
+            <AppColorInput
+              v-model="form.PRINT_TEMPLATE_ACCENT_COLOR"
+              :label="t('settings.printTemplate.accentColor', 'Accent Color')"
+              :hint="
+                t(
+                  'settings.printTemplate.accentColorDesc',
+                  'Used for headers and borders in printed documents.'
+                )
+              "
+            />
           </div>
         </AppCard>
 
@@ -190,7 +183,7 @@
             :text="saving ? t('settings.saving', 'Saving...') : t('settings.save', 'Save Changes')"
           >
             <template v-if="!saving" #icon-left>
-              <AppIcon name="check-badge" class="size-4" />
+              <AppIcon name="check-circle" class="size-4" />
             </template>
           </AppButton>
         </ActionBar>

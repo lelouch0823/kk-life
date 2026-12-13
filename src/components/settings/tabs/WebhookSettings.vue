@@ -9,19 +9,19 @@
           '管理外部 Webhook 端点，系统事件将自动推送到已订阅的端点。'
         )
       "
-      icon="globe-alt"
+      icon="globe"
     >
       <div class="space-y-3">
         <div
           v-for="wh in webhooks"
           :key="wh.id"
-          class="flex items-center justify-between rounded-xl border border-(--border-color) p-4"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-(--border-color) p-4"
         >
           <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <p class="truncate text-sm font-medium text-(--text-main)">{{ wh.url }}</p>
               <span
-                class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                class="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap"
                 :class="
                   wh.enabled
                     ? 'bg-(--color-success-bg) text-(--color-success-text)'
@@ -35,7 +35,7 @@
               {{ formatWebhookEventList(wh.events) }}
             </p>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex shrink-0 items-center gap-2">
             <AppButton
               variant="ghost"
               size="sm"
@@ -57,7 +57,7 @@
         </div>
 
         <div v-else-if="webhooks.length === 0" class="py-8 text-center">
-          <AppIcon name="globe-alt" class="mx-auto mb-2 size-8 text-(--text-tertiary)" />
+          <AppIcon name="globe" class="mx-auto mb-2 size-8 text-(--text-muted)" />
           <p class="text-sm text-(--text-secondary)">
             {{ t('settings.webhooks.noWebhooks', '暂无 Webhook 配置') }}
           </p>
@@ -123,11 +123,11 @@
           :key="log.id"
           class="rounded-xl border border-(--border-color) p-3"
         >
-          <div class="flex items-start justify-between">
+          <div class="flex flex-wrap items-start justify-between gap-2">
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <span
-                  class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                  class="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap"
                   :class="
                     log.success
                       ? 'bg-(--color-success-bg) text-(--color-success-text)'

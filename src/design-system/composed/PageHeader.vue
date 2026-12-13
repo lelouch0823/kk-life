@@ -14,7 +14,7 @@
         <slot name="description">{{ description }}</slot>
       </p>
     </div>
-    <div v-if="$slots.actions" class="flex shrink-0 items-center gap-2">
+    <div v-if="$slots.actions" class="flex flex-wrap shrink-0 items-center gap-2">
       <slot name="actions" />
     </div>
   </header>

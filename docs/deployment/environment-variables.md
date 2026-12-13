@@ -58,6 +58,7 @@
 
 | 变量名                           | 说明                                       |
 | -------------------------------- | ------------------------------------------ |
+| `TURNSTILE_ENABLED`              | 是否启用 Cloudflare Turnstile；设为 `false` 时显式关闭前后端人机验证（保留登录限流与锁定保护），未设置时生产环境默认 fail-closed |
 | `TURNSTILE_SITE_KEY`             | 登录页 / 公开页面使用的 Turnstile site key |
 | `TURNSTILE_SECRET_KEY`           | Turnstile secret key                       |
 | `TURNSTILE_TIMEOUT_MS`           | Turnstile 服务端校验超时                   |
