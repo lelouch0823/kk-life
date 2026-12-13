@@ -41,10 +41,13 @@ vi.mock('../../../../../services/SystemStatsProjectionRefreshService.js', async 
 import dashboardApp from '../dashboard.js';
 import { STATS_PROJECTION_SCOPES } from '../../../../../services/SystemStatsProjectionRefreshService.js';
 
-function createApp() {
+function createApp(user = { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' }, dataScope = null) {
   const app = new Hono();
   app.use('*', async (c, next) => {
-    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
+    c.set('user', user);
+    if (dataScope) {
+      c.set('dataScope', dataScope);
+    }
     await next();
   });
   app.route('/api/manage/dashboard', dashboardApp);
@@ -85,5 +88,96 @@ describe('manage dashboard routes', () => {
         recentFiles: [{ id: 'file-1' }],
       },
     });
+  });
+
+  it('strips unauthorized domain sections and cost fields for viewer role', async () => {
+    mocks.projectionGet.mockResolvedValueOnce({
+      payload: {
+        data: {
+          todayCount: 5,
+          profit: { totalProfit: 9999, margin: 30 },
+          inventory: {
+            summary: { totalSkus: 20, lowStockCount: 2, zeroStockCount: 1, totalInventoryValue: 50000 },
+            lowStockItems: [],
+            zeroStockItems: [],
+          },
+          procurement: {
+            stats: { draft_count: 1 },
+            activeOrders: [{ id: 'po-1' }],
+          },
+          receivables: {
+            totalOutstanding: 8000,
+            topDebtors: [],
+          },
+          recentFiles: [{ id: 'f-1' }],
+          recentShares: [{ id: 's-1' }],
+          activeSharesCount: 1,
+        },
+      },
+    });
+
+    const viewerUser = {
+      id: 'viewer-1',
+      name: 'Viewer',
+      role: 'viewer',
+      type: 'admin',
+      assignments: [{ role: 'viewer', scopeType: 'global', scopeId: null }],
+    };
+    const app = createApp(viewerUser, { mode: 'global', storeIds: null, canViewCost: false });
+    const res = await app.request(
+      'http://localhost/api/manage/dashboard/overview',
+      { method: 'GET' },
+      { DB: {} }
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.todayCount).toBe(5);
+    expect(body.data.profit).toBeUndefined();
+    expect(body.data.inventory).toBeUndefined();
+    expect(body.data.procurement).toBeUndefined();
+    expect(body.data.receivables).toBeUndefined();
+  });
+
+  it('strips cost fields while keeping non-cost inventory summary when canViewCost is false for products manager', async () => {
+    mocks.projectionGet.mockResolvedValueOnce({
+      payload: {
+        data: {
+          todayCount: 4,
+          profit: { totalProfit: 5000, margin: 22 },
+          inventory: {
+            summary: { totalSkus: 12, lowStockCount: 1, zeroStockCount: 0, totalInventoryValue: 88000 },
+            lowStockItems: [],
+            zeroStockItems: [],
+          },
+          procurement: {
+            stats: { draft_count: 1 },
+            activeOrders: [],
+          },
+          receivables: {
+            totalOutstanding: 3200,
+            topDebtors: [],
+          },
+        },
+      },
+    });
+
+    const app = createApp(
+      { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' },
+      { mode: 'global', storeIds: null, canViewCost: false }
+    );
+    const res = await app.request(
+      'http://localhost/api/manage/dashboard/overview',
+      { method: 'GET' },
+      { DB: {} }
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.profit).toBeUndefined();
+    expect(body.data.inventory.summary.totalSkus).toBe(12);
+    expect(body.data.inventory.summary.totalInventoryValue).toBeUndefined();
+    expect(body.data.procurement).toBeDefined();
+    expect(body.data.receivables.totalOutstanding).toBe(3200);
   });
 });

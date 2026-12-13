@@ -150,10 +150,13 @@ describe('Dashboard order detail workflow', () => {
     expect(wrapper.vm.viewingOrder).toBe(null);
   });
 
-  it('links pending orders card to the named admin orders route', () => {
+  it('links pending orders KPI tile to the named admin orders route', async () => {
     const wrapper = createWrapper();
+    await new Promise((r) => setTimeout(r, 0));
 
-    wrapper.findAll('button')[1].trigger('click');
+    const pendingTile = wrapper.find('[data-testid="dashboard-kpi-pending"]');
+    expect(pendingTile.exists()).toBe(true);
+    await pendingTile.trigger('click');
 
     expect(mocks.routerPush).toHaveBeenCalledWith({
       name: 'Orders',

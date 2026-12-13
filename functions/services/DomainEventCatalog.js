@@ -95,18 +95,22 @@ export const DOMAIN_EVENT_CATALOG = {
   purchase_order_created: {
     version: 1,
     consumers: ['cache'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   purchase_order_created_from_orders: {
     version: 1,
     consumers: ['cache'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   purchase_order_updated: {
     version: 1,
     consumers: ['cache'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   purchase_order_status_changed: {
     version: 1,
     consumers: ['cache'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   purchase_order_item_created: {
     version: 1,
@@ -123,18 +127,22 @@ export const DOMAIN_EVENT_CATALOG = {
   purchase_order_cost_allocated: {
     version: 1,
     consumers: ['cache'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   purchase_receipt_recorded: {
     version: 1,
     consumers: ['cache', 'notification', 'webhook'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   inventory_received: {
     version: 1,
     consumers: ['audit', 'cache'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   stocktake_adjusted: {
     version: 1,
     consumers: ['cache'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   order_procurement_progressed: {
     version: 1,
@@ -147,10 +155,12 @@ export const DOMAIN_EVENT_CATALOG = {
   purchase_receipt_reversed: {
     version: 1,
     consumers: ['cache', 'notification', 'webhook'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   inventory_receipt_reversed: {
     version: 1,
     consumers: ['audit', 'cache', 'webhook'],
+    projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
   order_procurement_reversed: {
     version: 1,

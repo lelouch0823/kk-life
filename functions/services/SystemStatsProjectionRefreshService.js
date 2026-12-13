@@ -1,6 +1,9 @@
-import { getChinaDayStart, getFileUrl } from '../_shared/utils.js';
+import { getChinaDayStart, getFileUrl, getShareUrl } from '../_shared/utils.js';
 import { FolderRepository } from '../repositories/FolderRepository.js';
+import { InventoryDashboardRepository } from '../repositories/InventoryDashboardRepository.js';
 import { OrderStatsRepository } from '../repositories/OrderStatsRepository.js';
+import { PaymentRepository } from '../repositories/PaymentRepository.js';
+import { PurchaseOrderRepository } from '../repositories/PurchaseOrderRepository.js';
 import { StatsRepository } from '../repositories/StatsRepository.js';
 import { SystemStatsProjectionRepository } from '../repositories/SystemStatsProjectionRepository.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
@@ -22,6 +25,10 @@ export class SystemStatsProjectionRefreshService {
     this.statsRepo = deps.statsRepo || new StatsRepository(db);
     this.orderStatsRepo = deps.orderStatsRepo || new OrderStatsRepository(db);
     this.folderRepo = deps.folderRepo || new FolderRepository(db);
+    this.inventoryDashboardRepo =
+      deps.inventoryDashboardRepo || new InventoryDashboardRepository(db);
+    this.purchaseOrderRepo = deps.purchaseOrderRepo || new PurchaseOrderRepository(db);
+    this.paymentRepo = deps.paymentRepo || new PaymentRepository(db);
     this.projectionRepo =
       deps.projectionRepo || new SystemStatsProjectionRepository(db, { now: this.now });
   }
@@ -170,6 +177,13 @@ export class SystemStatsProjectionRefreshService {
       salesTrend,
       statusDistribution,
       profitSummary,
+      inventorySummary,
+      zeroStockItems,
+      lowStockItems,
+      purchaseOrderStats,
+      activePurchaseOrders,
+      receivablesSummary,
+      topDebtors,
     ] = await Promise.all([
       this.orderStatsRepo.countCreatedAfter(todayStartTimestamp),
       this.orderStatsRepo.countByStatus('pending'),
@@ -203,8 +217,14 @@ export class SystemStatsProjectionRefreshService {
           if (!folder || typeof folder !== 'object') return folder;
           const { password, ...rest } = folder;
           const hasPassword = Boolean(folder.has_password ?? folder.hasPassword ?? password);
+          const shareToken = folder.shareToken ?? folder.share_token ?? null;
+          const expiresAt = folder.expiresAt ?? folder.share_expires_at ?? null;
+          const shareUrl = folder.shareUrl ?? (shareToken ? getShareUrl(shareToken) : null);
           return {
             ...rest,
+            ...(shareToken !== null ? { shareToken } : {}),
+            ...(expiresAt !== null ? { expiresAt } : {}),
+            ...(shareUrl !== null ? { shareUrl } : {}),
             has_password: hasPassword ? 1 : 0,
             hasPassword,
           };
@@ -213,6 +233,13 @@ export class SystemStatsProjectionRefreshService {
       this.orderStatsRepo.getSalesTrend(thirtyDaysAgo),
       this.orderStatsRepo.getStatusDistribution(),
       this.orderStatsRepo.getProfitSummary(),
+      this.inventoryDashboardRepo.getSummary(),
+      this.inventoryDashboardRepo.getZeroStockItems(5),
+      this.inventoryDashboardRepo.getLowStockItems(5),
+      this.purchaseOrderRepo.getStats(),
+      this.purchaseOrderRepo.listActive(5),
+      this.paymentRepo.getReceivablesSummary(),
+      this.paymentRepo.getTopDebtors(5),
     ]);
 
     const saved = await this.projectionRepo.upsert(
@@ -230,6 +257,19 @@ export class SystemStatsProjectionRefreshService {
             totalCost: profitSummary.totalCost,
             totalProfit: profitSummary.totalProfit,
             margin: profitSummary.margin,
+          },
+          inventory: {
+            summary: inventorySummary,
+            zeroStockItems,
+            lowStockItems,
+          },
+          procurement: {
+            stats: purchaseOrderStats,
+            activeOrders: activePurchaseOrders,
+          },
+          receivables: {
+            ...receivablesSummary,
+            topDebtors,
           },
           charts: {
             today: todayHourlyTrend,

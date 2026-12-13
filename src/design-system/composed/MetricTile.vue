@@ -18,10 +18,15 @@
         <h3 class="truncate text-xs font-medium text-(--text-secondary) sm:text-sm" :title="label">
           {{ label }}
         </h3>
-        <div
-          class="mt-1.5 min-w-0 truncate font-mono text-xl font-semibold tracking-tight text-(--text-main) tabular-nums sm:mt-2 sm:text-2xl lg:text-[26px]"
-        >
-          <slot name="value"><RollingNumber :value="value" /></slot>
+        <div class="mt-1.5 flex min-w-0 items-baseline gap-2 sm:mt-2">
+          <div
+            class="min-w-0 truncate font-mono text-xl font-semibold tracking-tight text-(--text-main) tabular-nums sm:text-2xl lg:text-[26px]"
+          >
+            <slot name="value"><RollingNumber :value="value" /></slot>
+          </div>
+          <div v-if="$slots['value-trailing']" class="hidden shrink-0 sm:block">
+            <slot name="value-trailing" />
+          </div>
         </div>
       </div>
       <div
@@ -36,10 +41,16 @@
       </div>
     </div>
     <div
-      v-if="$slots.meta || meta"
-      class="relative z-10 mt-2 flex items-center gap-2 text-xs font-medium text-(--text-secondary)"
+      v-if="$slots.meta || meta || $slots['meta-trailing']"
+      class="relative z-10 mt-2.5 flex items-center justify-between gap-2 text-xs font-medium text-(--text-secondary)"
+      :class="$slots['meta-trailing'] ? 'border-t border-(--border-subtle) pt-2' : ''"
     >
-      <slot name="meta"><RollingNumber :value="meta" /></slot>
+      <div class="min-w-0 truncate">
+        <slot name="meta"><RollingNumber :value="meta" /></slot>
+      </div>
+      <div v-if="$slots['meta-trailing']" class="shrink-0">
+        <slot name="meta-trailing" />
+      </div>
     </div>
     <div
       aria-hidden="true"

@@ -1,21 +1,61 @@
 <template>
   <div class="min-w-0 text-(--text-secondary)">
-    <DashboardShell :title="t('dashboard.title')" :description="dashboardDescription">
+    <DashboardShell :title="t('dashboard.title', '控制台')" :description="dashboardDescription">
       <template #actions>
-        <AppButton
-          variant="secondary"
-          :text="t('common.refresh')"
-          :loading="isRefreshing"
-          @click="handleRefresh"
-        >
-          <template #icon-left>
-            <AppIcon name="arrow-path" class="size-4" />
-          </template>
-        </AppButton>
+        <div class="flex flex-wrap items-center gap-2">
+          <AppButton
+            v-if="canManageOrders"
+            variant="primary"
+            size="sm"
+            data-testid="dashboard-quick-new-order"
+            :text="t('dashboard.newPreOrderAction', '新建预订单')"
+            @click="navigateTo({ name: 'Orders' })"
+          >
+            <template #icon-left>
+              <AppIcon name="plus" class="size-4" />
+            </template>
+          </AppButton>
+
+          <AppButton
+            v-if="canManageProducts && !model.isStoreScoped"
+            variant="secondary"
+            size="sm"
+            :text="t('dashboard.createPurchaseOrder', '创建采购单')"
+            @click="navigateTo('/admin/purchase-orders')"
+          >
+            <template #icon-left>
+              <AppIcon name="shopping-cart" class="size-4" />
+            </template>
+          </AppButton>
+
+          <AppButton
+            v-if="canManageSpaces && !model.isStoreScoped"
+            variant="secondary"
+            size="sm"
+            :text="t('dashboard.shareFile', '去分享文件')"
+            @click="showShareManager = true"
+          >
+            <template #icon-left>
+              <AppIcon name="share" class="size-4" />
+            </template>
+          </AppButton>
+
+          <AppButton
+            variant="secondary"
+            size="sm"
+            :text="t('common.refresh', '刷新')"
+            :loading="isRefreshing"
+            @click="handleRefresh"
+          >
+            <template #icon-left>
+              <AppIcon name="arrow-path" class="size-4" />
+            </template>
+          </AppButton>
+        </div>
       </template>
 
       <template #summary>
-        <div v-if="dashboardErrorCode === ErrorCode.FORBIDDEN" class="mb-8">
+        <div v-if="dashboardErrorCode === ErrorCode.FORBIDDEN" class="mb-6">
           <PermissionDeniedState
             :reason="dashboardError"
             home-to="/admin/forbidden"
@@ -23,15 +63,19 @@
           />
         </div>
 
-        <!-- 网络错误：明确区分"加载失败"与"空数据"，提供重试入口 -->
-        <div v-else-if="showRequestErrorState" class="mb-8">
+        <!-- 网络错误：明确区分"加载失败"与"空数据"，不渲染空白图表或误示 0 欠款 -->
+        <div v-else-if="showRequestErrorState" class="mb-6">
           <EmptyState
             icon="exclamation-triangle"
-            :title="t('common.error.network_error')"
+            :title="t('common.error.network_error', '网络连接异常')"
             :description="dashboardError"
           >
             <template #action>
-              <AppButton variant="secondary" :text="t('common.action.retry')" @click="fetchDashboardData" />
+              <AppButton
+                variant="secondary"
+                :text="t('common.action.retry', '重试')"
+                @click="fetchDashboardData"
+              />
             </template>
           </EmptyState>
         </div>
@@ -39,338 +83,234 @@
         <StatGroup v-else-if="dashboardLoading && !hasLoadedDashboard" :columns="4">
           <Skeleton v-for="i in 4" :key="'sk-summary-' + i" template="stat-card" />
         </StatGroup>
-        <StatGroup v-else :columns="summaryCardColumns">
-          <AppStatCard
-            v-for="card in summaryCards"
+
+        <StatGroup v-else :columns="kpiColumns">
+          <MetricTile
+            v-for="card in kpiCards"
             :key="card.key"
             :label="card.label"
             :value="card.value"
-            :variant="card.variant"
+            :icon="card.icon"
+            :tone="card.tone"
+            :clickable="card.clickable"
+            :data-testid="`dashboard-kpi-${card.key}`"
+            @click="handleKpiClick(card)"
           >
-            <template #icon>
-              <AppIcon :name="card.icon" class="size-5" />
+            <template v-if="card.sparkValues && card.sparkValues.length > 1" #value-trailing>
+              <MiniSparkline :values="card.sparkValues" :tone="card.tone" />
             </template>
-            <template #footer>
-              <div class="flex items-center gap-2 text-xs text-(--text-secondary)">
-                <span v-if="card.footer">{{ card.footer }}</span>
-                <span v-if="card.meta" :class="card.metaClass">{{ card.meta }}</span>
-              </div>
+            <template #meta>
+              <span>{{ card.footer }}</span>
             </template>
-          </AppStatCard>
+            <template v-if="card.badgeText" #meta-trailing>
+              <StatusBadge :variant="card.badgeTone">
+                {{ card.badgeText }}
+              </StatusBadge>
+            </template>
+          </MetricTile>
         </StatGroup>
       </template>
 
       <template #main>
         <div
           v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN && !showRequestErrorState"
-          class="grid min-w-0 grid-cols-1 gap-6 pb-6 lg:grid-cols-12"
-          :class="{ 'lg:items-start': orderStats.recentPendingOrders.length === 0 }"
+          class="space-y-6 pb-6"
         >
-          <div class="min-w-0" :class="isStoreScoped ? 'lg:col-span-12' : 'lg:col-span-5'">
-            <SurfaceSection
-              class="flex min-h-[280px] flex-col sm:min-h-[320px]"
-              :class="{ 'h-full': orderStats.recentPendingOrders.length > 0 }"
-              body-class="flex flex-1 flex-col p-0"
+          <!-- 初次加载等高同步骨架屏 -->
+          <template v-if="dashboardLoading && !hasLoadedDashboard">
+            <div class="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12">
+              <SurfaceSection class="lg:col-span-8" body-class="p-5">
+                <div class="space-y-4">
+                  <Skeleton height="4" width="1/3" />
+                  <div class="skeleton-shimmer h-[220px] w-full rounded-xl bg-(--bg-muted)" />
+                </div>
+              </SurfaceSection>
+              <SurfaceSection class="lg:col-span-4" body-class="space-y-3 p-4">
+                <Skeleton v-for="i in 4" :key="`sk-main-${i}`" template="list-card" />
+              </SurfaceSection>
+            </div>
+            <div class="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12">
+              <SurfaceSection class="lg:col-span-6" body-class="space-y-3 p-5">
+                <Skeleton template="list-card" />
+                <Skeleton template="list-card" />
+              </SurfaceSection>
+              <SurfaceSection class="lg:col-span-6" body-class="space-y-3 p-5">
+                <Skeleton template="list-card" />
+                <Skeleton template="list-card" />
+              </SurfaceSection>
+            </div>
+          </template>
+
+          <!-- 状态 1：全空冷启动 -> 5 步初始化引导台 -->
+          <DashboardOnboarding
+            v-else-if="layoutMode === 'cold_start'"
+            :can-manage-orders="canManageOrders"
+            :can-manage-products="canManageProducts"
+            :can-manage-spaces="canManageSpaces"
+            :can-read-files="canReadFiles"
+            @navigate="navigateTo"
+            @open-share="showShareManager = true"
+          />
+
+          <!-- 状态 2：纯文件资产（0 经营业务数据，有文件/分享） -> 折叠空图表，资产区直提首屏 -->
+          <template v-else-if="layoutMode === 'files_only'">
+            <section
+              class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-(--border-color) bg-(--bg-secondary)/80 px-4 py-3 text-xs sm:px-5"
             >
-              <template #header>
-                <div class="flex items-center gap-2">
-                  <h3 class="text-sm font-semibold text-(--text-main)">
-                    {{ t('dashboard.pendingOrders') }}
-                  </h3>
-                  <StatusBadge variant="danger" dot>{{ t('dashboard.actionNeeded') }}</StatusBadge>
-                </div>
-              </template>
-              <template #actions>
-                <StatusBadge v-if="orderStats.pendingCount > 0" variant="danger">
-                  {{ orderStats.pendingCount }}
-                </StatusBadge>
-              </template>
-
-              <div class="custom-scrollbar flex-1 overflow-y-auto bg-(--bg-muted)/40">
-                <div v-if="dashboardLoading" class="space-y-3 p-4">
-                  <Skeleton v-for="i in 3" :key="'sk-order-' + i" template="list-card" />
-                </div>
-                <div
-                  v-else-if="orderStats.recentPendingOrders.length > 0"
-                  class="divide-y divide-(--border-color)"
-                >
-                  <div
-                    v-for="order in orderStats.recentPendingOrders"
-                    :key="order.id"
-                    :role="canManageOrders ? 'button' : undefined"
-                    :tabindex="canManageOrders ? 0 : undefined"
-                    class="group border-l-2 border-transparent p-4 transition-all duration-200"
-                    :class="
-                      canManageOrders
-                        ? 'cursor-pointer hover:border-warning/50 hover:bg-(--bg-hover) hover:pl-5 focus-visible:bg-(--bg-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30'
-                        : ''
-                    "
-                    @click="canManageOrders && viewOrder(order)"
-                    @keydown.enter.prevent="canManageOrders && viewOrder(order)"
-                    @keydown.space.prevent="canManageOrders && viewOrder(order)"
-                  >
-                    <div class="mb-1 flex items-start justify-between gap-3">
-                      <span class="text-primary font-mono text-xs font-medium">
-                        {{ order.orderNo }}
-                      </span>
-                      <StatusBadge variant="neutral" outline>
-                        {{ formatRelativeTime(order.createdAt, t) }}
-                      </StatusBadge>
-                    </div>
-                    <div class="mb-2 text-xs text-(--text-secondary)">
-                      {{ order.name || order.productName }}
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <span class="text-xs font-bold tracking-wider text-(--text-muted) uppercase">
-                        {{ t('dashboard.awaitingAction') }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <div v-else class="flex h-full items-center">
-                  <EmptyState
-                    icon="check-circle"
-                    :title="t('dashboard.noPendingOrders')"
-                    :description="t('dashboard.liveStatus')"
-                    container-class="w-full py-12"
-                  />
-                </div>
+              <div class="flex min-w-0 items-center gap-2.5">
+                <AppIcon name="information-circle" class="size-4 shrink-0 text-(--text-muted)" />
+                <span class="font-medium text-(--text-main)">
+                  {{ t('dashboard.filesOnlyNoticeTitle', '当前暂无预订单、采购与应收数据') }}
+                </span>
+                <span class="hidden text-(--text-muted) sm:inline">
+                  · {{ t('dashboard.filesOnlyNoticeDesc', '已自动折叠空白图表，将文件资产与分享提升至首屏') }}
+                </span>
               </div>
+              <AppButton
+                v-if="canManageOrders"
+                variant="secondary"
+                size="sm"
+                :text="t('dashboard.createFirstPreOrder', '录入首笔预订单')"
+                @click="navigateTo({ name: 'Orders' })"
+              />
+            </section>
 
-              <div v-if="canManageOrders" class="border-t border-(--border-color) p-3">
-                <AppButton
-                  variant="ghost"
-                  class="w-full justify-center"
-                  size="sm"
-                  :text="t('dashboard.viewAllPending')"
-                  @click="router.push({ name: 'Orders', query: { status: 'pending' } })"
-                >
-                  <template #icon-right>
-                    <AppIcon name="arrow-right" class="size-3.5" />
-                  </template>
-                </AppButton>
-              </div>
-            </SurfaceSection>
-          </div>
+            <DashboardAssetsHub
+              v-if="canReadFiles || canManageSpaces"
+              :recent-files="model.recentFiles"
+              :recent-shares="model.recentShares"
+              :can-read-files="canReadFiles"
+              :can-manage-spaces="canManageSpaces"
+              elevated
+              @navigate="navigateTo"
+              @open-share="showShareManager = true"
+              @copy-share="handleCopyShareLink"
+            />
+          </template>
 
-          <div v-if="!isStoreScoped" class="flex min-w-0 flex-col gap-6 lg:col-span-7">
-            <SurfaceSection
-              class="flex min-h-[300px] flex-col"
-              body-class="flex flex-1 flex-col p-0"
-            >
-              <template #header>
-                <div class="flex items-center gap-2">
-                  <AppIcon name="share" class="size-4 text-primary" />
-                  <h3 class="text-sm font-semibold text-(--text-main)">
-                    {{ t('dashboard.recentShares') }}
-                  </h3>
-                </div>
-              </template>
-
-              <div v-if="dashboardLoading" class="flex-1 space-y-3 p-4">
-                <Skeleton v-for="i in 3" :key="'sk-share-' + i" template="list-card" />
-              </div>
-              <div v-else-if="recentShares.length === 0" class="flex flex-1 items-center">
-                <EmptyState
-                  icon="no-symbol"
-                  :title="t('dashboard.noActiveShares')"
-                  :description="t('dashboard.noActiveSharesDesc')"
-                  container-class="w-full py-12"
-                >
-                  <template v-if="canManageSpaces" #action>
-                    <AppButton
-                      variant="primary"
-                      class="mt-6"
-                      :text="t('dashboard.shareFile')"
-                      @click="showShareManager = true"
-                    />
-                  </template>
-                </EmptyState>
-              </div>
-
-              <div v-else class="flex-1 overflow-auto bg-(--bg-muted)/20">
-                <ul class="divide-y divide-(--border-color)">
-                  <li
-                    v-for="item in recentShares"
-                    :key="item.id"
-                    class="flex items-center justify-between gap-3 p-4 transition-all duration-200 hover:bg-(--bg-hover)"
-                  >
-                    <div class="flex min-w-0 items-center gap-3">
-                      <div
-                        class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-primary-bg) text-primary"
-                      >
-                        <AppIcon name="folder" class="size-4.5" />
-                      </div>
-                      <div class="min-w-0">
-                        <div class="truncate text-sm font-medium text-(--text-main)">
-                          {{ item.name }}
-                        </div>
-                        <AppButton
-                          variant="link"
-                          class="!text-(--text-secondary) hover:!text-primary font-mono text-xs"
-                          @click="handleCopyShareLink(item)"
-                        >
-                          {{ item.shareToken }}
-                        </AppButton>
-                      </div>
-                    </div>
-                    <StatusBadge variant="neutral" outline>
-                      {{ formatExpiry(item.expiresAt, t) }}
-                    </StatusBadge>
-                  </li>
-                </ul>
-              </div>
-
-              <div v-if="canManageSpaces" class="border-t border-(--border-color) p-3">
-                <AppButton
-                  variant="ghost"
-                  class="w-full justify-center"
-                  size="sm"
-                  :text="t('dashboard.viewHistory')"
-                  @click="showShareManager = true"
-                >
-                  <template #icon-right>
-                    <AppIcon name="arrow-right" class="size-3.5" />
-                  </template>
-                </AppButton>
-              </div>
-            </SurfaceSection>
-
-            <SurfaceSection
-              class="flex min-h-[300px] flex-col"
-              body-class="flex flex-1 flex-col p-0"
-            >
-              <template #header>
-                <div class="flex items-center gap-2">
-                  <AppIcon name="document-text" class="size-4 text-info" />
-                  <h3 class="text-sm font-semibold text-(--text-main)">
-                    {{ t('dashboard.recentFiles') }}
-                  </h3>
-                </div>
-              </template>
-
-              <div v-if="dashboardLoading" class="flex-1 space-y-3 p-4">
-                <Skeleton v-for="i in 3" :key="'sk-file-' + i" template="list-card" />
-              </div>
-              <div v-else-if="recentFiles.length === 0" class="flex flex-1 items-center">
-                <EmptyState
-                  icon="archive-box-x-mark"
-                  :title="t('dashboard.noRecentFiles')"
-                  :description="t('dashboard.noRecentFilesDesc')"
-                  container-class="w-full py-12"
-                />
-              </div>
-
-              <div v-else class="flex-1 overflow-auto bg-(--bg-muted)/20">
-                <ul class="divide-y divide-(--border-color)">
-                  <li
-                    v-for="file in recentFiles"
-                    :key="file.id ?? file.url ?? file.name"
-                    class="flex items-center justify-between gap-3 p-4 transition-all duration-200 hover:bg-(--bg-hover)"
-                  >
-                    <div class="flex min-w-0 items-center gap-3 overflow-hidden">
-                      <div
-                        class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-info/20 bg-(--color-info-bg) text-info text-xs font-bold uppercase"
-                      >
-                        <AppImage
-                          v-if="isImage(file)"
-                          :src="file.url"
-                          :alt="file.name"
-                          class="size-full"
-                          fit="cover"
-                        />
-                        <AppIcon v-else name="document-text" class="size-4.5" />
-                      </div>
-                      <div class="min-w-0 flex-1">
-                        <div class="truncate text-sm font-medium text-(--text-main)">
-                          {{ file.name }}
-                        </div>
-                        <div class="text-xs text-(--text-secondary)">
-                          {{ formatSize(file.size) }} • {{ formatDate(file.timestamp) }}
-                        </div>
-                      </div>
-                    </div>
-                  </li>
-                </ul>
-              </div>
-
-              <div v-if="canReadFiles" class="border-t border-(--border-color) p-3">
-                <AppButton
-                  variant="ghost"
-                  class="w-full justify-center"
-                  size="sm"
-                  :text="t('dashboard.browseAllFiles')"
-                  @click="router.push('/admin/files')"
-                >
-                  <template #icon-right>
-                    <AppIcon name="arrow-right" class="size-3.5" />
-                  </template>
-                </AppButton>
-              </div>
-            </SurfaceSection>
-          </div>
-        </div>
-
-        <!-- 新增图表区域（网络错与权限错均不渲染空图表占位） -->
-        <div
-          v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN && !showRequestErrorState"
-          class="grid min-w-0 grid-cols-1 gap-6 pb-6 lg:grid-cols-12"
-        >
-          <!-- 销售趋势折线图 -->
-          <div class="min-w-0 lg:col-span-8">
-            <SurfaceSection
-              class="flex min-h-[260px] flex-col sm:min-h-[320px]"
-              body-class="flex flex-1 flex-col p-0"
-            >
-              <template #header>
-                <div class="flex items-center gap-2">
-                  <AppIcon name="chart-bar" class="size-4 text-primary" />
-                  <h3 class="text-sm font-semibold text-(--text-main)">
-                    {{ t('dashboard.salesTrend') }}
-                  </h3>
-                </div>
-              </template>
-
-              <div class="relative flex-1 p-3 sm:p-4">
-                <AppChart
-                  :config="salesTrendChartConfig"
+          <!-- 状态 3：门店受限视角（店长） -> L2 (8+4) + L3 门店对比与本店应收 (6+6) -->
+          <template v-else-if="layoutMode === 'store_scoped'">
+            <div class="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
+              <div class="min-w-0 lg:col-span-8">
+                <DashboardPreOrderPulse
+                  :sales-trend="model.salesTrend"
+                  :status-distribution="model.statusDistribution"
+                  :today-count="model.todayCount"
+                  :week-count="model.weekCount"
+                  :is-store-scoped="true"
                   :loading="dashboardLoading && !hasLoadedDashboard"
-                  :empty="salesTrendData.length === 0"
-                  :empty-text="t('stats.noData')"
-                  :aria-label="t('dashboard.salesTrend')"
-                  height="250px"
                 />
               </div>
-            </SurfaceSection>
-          </div>
-
-          <!-- 订单状态分布饼图 -->
-          <div class="min-w-0 lg:col-span-4">
-            <SurfaceSection
-              class="flex min-h-[260px] flex-col sm:min-h-[320px]"
-              body-class="flex flex-1 flex-col p-0"
-            >
-              <template #header>
-                <div class="flex items-center gap-2">
-                  <AppIcon name="chart-pie" class="size-4 text-info" />
-                  <h3 class="text-sm font-semibold text-(--text-main)">
-                    {{ t('dashboard.orderStatusDistribution') }}
-                  </h3>
-                </div>
-              </template>
-
-              <div class="relative flex-1 p-3 sm:p-4">
-                <AppChart
-                  :config="statusDistributionChartConfig"
+              <div class="min-w-0 lg:col-span-4">
+                <DashboardActionCenter
+                  :pending-orders="model.recentPendingOrders"
+                  :pending-count="model.pendingCount"
+                  :status-distribution="model.statusDistribution"
+                  :can-manage-orders="canManageOrders"
+                  :can-manage-products="false"
+                  :can-manage-spaces="false"
+                  :is-store-scoped="true"
                   :loading="dashboardLoading && !hasLoadedDashboard"
-                  :empty="statusDistributionData.length === 0"
-                  :empty-text="t('stats.noData')"
-                  :aria-label="t('dashboard.orderStatusDistribution')"
-                  height="250px"
+                  @view-order="viewOrder"
+                  @navigate="navigateTo"
                 />
               </div>
-            </SurfaceSection>
-          </div>
+            </div>
+
+            <div class="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
+              <div
+                class="min-w-0"
+                :class="showReceivablesCard ? 'lg:col-span-6' : 'lg:col-span-12'"
+              >
+                <DashboardStoreComparisonCard
+                  :stores="model.storeBreakdown"
+                  :can-manage-orders="canManageOrders"
+                  @navigate="navigateTo"
+                />
+              </div>
+              <div v-if="showReceivablesCard" class="min-w-0 lg:col-span-6">
+                <DashboardReceivablesCard
+                  :receivables="model.receivables"
+                  :is-store-scoped="true"
+                  @navigate="navigateTo"
+                />
+              </div>
+            </div>
+          </template>
+
+          <!-- 状态 4：标准全链路视图 -> L2 (8+4) + L3 供应链与应收 (6+6) + L4 文件协作 (12) -->
+          <template v-else>
+            <div class="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
+              <div class="min-w-0 lg:col-span-8">
+                <DashboardPreOrderPulse
+                  :sales-trend="model.salesTrend"
+                  :status-distribution="model.statusDistribution"
+                  :today-count="model.todayCount"
+                  :week-count="model.weekCount"
+                  :is-store-scoped="false"
+                  :loading="dashboardLoading && !hasLoadedDashboard"
+                />
+              </div>
+              <div class="min-w-0 lg:col-span-4">
+                <DashboardActionCenter
+                  :pending-orders="model.recentPendingOrders"
+                  :pending-count="model.pendingCount"
+                  :inventory-alerts="inventoryAlerts"
+                  :inventory-alert-count="inventoryAlertTotal"
+                  :active-purchase-orders="activePurchaseOrders"
+                  :active-purchase-count="activePurchaseCount"
+                  :status-distribution="model.statusDistribution"
+                  :can-manage-orders="canManageOrders"
+                  :can-manage-products="canManageProducts"
+                  :can-manage-spaces="canManageSpaces"
+                  :is-store-scoped="false"
+                  :loading="dashboardLoading && !hasLoadedDashboard"
+                  @view-order="viewOrder"
+                  @navigate="navigateTo"
+                  @open-share="showShareManager = true"
+                />
+              </div>
+            </div>
+
+            <div
+              v-if="showSupplyChainCard || showReceivablesCard"
+              class="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch"
+            >
+              <div
+                v-if="showSupplyChainCard"
+                class="min-w-0"
+                :class="showReceivablesCard ? 'lg:col-span-6' : 'lg:col-span-12'"
+              >
+                <DashboardSupplyChainCard
+                  :inventory-summary="model.inventory?.summary || null"
+                  :procurement-stats="model.procurement?.stats || null"
+                  @navigate="navigateTo"
+                />
+              </div>
+              <div
+                v-if="showReceivablesCard"
+                class="min-w-0"
+                :class="showSupplyChainCard ? 'lg:col-span-6' : 'lg:col-span-12'"
+              >
+                <DashboardReceivablesCard
+                  :receivables="model.receivables"
+                  :is-store-scoped="false"
+                  @navigate="navigateTo"
+                />
+              </div>
+            </div>
+
+            <DashboardAssetsHub
+              v-if="canReadFiles || canManageSpaces"
+              :recent-files="model.recentFiles"
+              :recent-shares="model.recentShares"
+              :can-read-files="canReadFiles"
+              :can-manage-spaces="canManageSpaces"
+              @navigate="navigateTo"
+              @open-share="showShareManager = true"
+              @copy-share="handleCopyShareLink"
+            />
+          </template>
         </div>
       </template>
 
@@ -379,7 +319,7 @@
           v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN"
           class="border-t border-(--border-subtle) bg-(--bg-card) py-4 text-center text-xs text-(--text-muted)"
         >
-          {{ t('dashboard.footer') }}
+          {{ t('dashboard.footer', 'B1OCK Index 版权所有') }}
         </footer>
       </template>
     </DashboardShell>
@@ -423,39 +363,38 @@ import { useOrderDetailViewer } from '@/composables/useOrderDetailViewer';
 import { useClipboard } from '@/composables/useClipboard';
 import { useAI } from '@/composables/useAI';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
-import { configureChartDefaults } from '@/composables/useStatsCharts';
 import ShareManagementModal from '@/components/ShareManagementModal.vue';
 import ShareFolderModal from '@/components/ShareFolderModal.vue';
 import OrderWorkflowModal from '@/components/order/OrderWorkflowModal.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
-import {
-  formatSize,
-  formatDate,
-  formatExpiry,
-  formatRelativeTime,
-  isImage,
-} from '@/utils/formatters';
-import { API } from '@/utils/constants';
-import AppImage from '@/components/ui/AppImage.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import AppStatCard from '@/components/ui/AppStatCard.vue';
-import AppChart from '@/components/ui/AppChart.vue';
+import MiniSparkline from '@/components/ui/MiniSparkline.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import SurfaceSection from '@/design-system/composed/SurfaceSection.vue';
+import MetricTile from '@/design-system/composed/MetricTile.vue';
 import DashboardShell from '@/design-system/patterns/DashboardShell.vue';
 import StatGroup from '@/design-system/composed/StatGroup.vue';
+import DashboardPreOrderPulse from '@/components/dashboard/DashboardPreOrderPulse.vue';
+import DashboardActionCenter from '@/components/dashboard/DashboardActionCenter.vue';
+import DashboardSupplyChainCard from '@/components/dashboard/DashboardSupplyChainCard.vue';
+import DashboardReceivablesCard from '@/components/dashboard/DashboardReceivablesCard.vue';
+import DashboardStoreComparisonCard from '@/components/dashboard/DashboardStoreComparisonCard.vue';
+import DashboardAssetsHub from '@/components/dashboard/DashboardAssetsHub.vue';
+import DashboardOnboarding from '@/components/dashboard/DashboardOnboarding.vue';
+import { API } from '@/utils/constants';
 import { ErrorCode } from '@/utils/error-codes';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
-import { formatCurrencyCompact } from '@/utils/formatters';
 import {
-  buildSalesTrendChartConfig,
-  buildStatusDistributionChartConfig,
-  createLineChartGradient,
-  getDashboardChartPalette,
-} from '@/utils/dashboard-charts';
+  buildDashboardKpiCards,
+  buildInventoryAlertList,
+  createEmptyDashboardModel,
+  getActivePurchaseOrderCount,
+  normalizeDashboardPayload,
+  resolveDashboardLayoutMode,
+} from '@/utils/dashboard-overview';
 
 const router = useRouter();
 const { authFetchJson } = useAuth();
@@ -465,6 +404,7 @@ const { getOrder, addComment } = useOrders();
 const { copyShareLink } = useClipboard();
 const { setContext } = useAI();
 const { subscribeModule, getTopicVersion } = useAppRefreshBus();
+
 const isRefreshing = ref(false);
 const dashboardLoading = ref(true);
 const hasLoadedDashboard = ref(false);
@@ -472,8 +412,11 @@ const lastUpdatedTime = ref(new Date().toLocaleTimeString());
 const dashboardErrorCode = ref(null);
 const dashboardError = ref('');
 
-// 仅在权限加载完成后对只读角色（如 viewer）隐藏受限快捷操作，避免点击直撞 403
+// 仅在权限加载完成后对受限角色隐藏无权入口，避免点击直撞 403
 const canManageOrders = computed(() => !permissionsLoaded.value || hasPermission('orders:manage'));
+const canManageProducts = computed(
+  () => !permissionsLoaded.value || hasPermission('products:manage')
+);
 const canManageSpaces = computed(() => !permissionsLoaded.value || hasPermission('spaces:manage'));
 const canReadFiles = computed(() => !permissionsLoaded.value || hasPermission('files:read'));
 
@@ -485,114 +428,68 @@ const showRequestErrorState = computed(
     dashboardErrorCode.value !== ErrorCode.FORBIDDEN
 );
 
-const recentFiles = ref([]);
-const recentShares = ref([]);
-const orderStats = ref({
-  todayCount: 0,
-  pendingCount: 0,
-  weekCount: 0,
-  lastWeekCount: 0,
-  activeSharesCount: 0,
-  recentPendingOrders: [],
-});
+const model = ref(createEmptyDashboardModel());
 
-// 新增图表数据
-const salesTrendData = ref([]);
-const statusDistributionData = ref([]);
-
-const weekTrend = computed(() => {
-  const current = orderStats.value.weekCount || 0;
-  const last = orderStats.value.lastWeekCount || 0;
-  if (last === 0) return current > 0 ? 100 : 0;
-  return Math.round(((current - last) / last) * 100);
-});
+const permissionFlags = computed(() => ({
+  canManageOrders: canManageOrders.value,
+  canManageProducts: canManageProducts.value,
+  canManageSpaces: canManageSpaces.value,
+  canReadFiles: canReadFiles.value,
+}));
 
 const dashboardDescription = computed(() => {
-  return `${t('dashboard.liveStatus')} · ${t('dashboard.lastUpdated')}: ${lastUpdatedTime.value}`;
+  const scopeLabel = model.value.isStoreScoped
+    ? t('dashboard.storeScopedHint', '受限门店数据范围')
+    : t('dashboard.controlTowerSubtitle', '预订单 · 库存 · 采购 · 应收 · 资产');
+  return `${t('dashboard.liveStatus', '实时监测')} · ${t('dashboard.lastUpdated', '最后刷新')}: ${lastUpdatedTime.value} · ${scopeLabel}`;
 });
 
-// 格式化利润值
-const formatProfitValue = (num) => {
-  if (num == null || !Number.isFinite(num)) return '-';
-  return formatCurrencyCompact(num);
-};
+const kpiCards = computed(() => buildDashboardKpiCards(model.value, permissionFlags.value, t));
+const kpiColumns = computed(() => Math.min(4, Math.max(2, kpiCards.value.length)));
 
-const isStoreScoped = computed(() => Array.isArray(orderStats.value?.scopedStores));
+const layoutMode = computed(() => resolveDashboardLayoutMode(model.value));
 
-const summaryCards = computed(() => {
-  const cards = [
-    {
-      key: 'today',
-      label: t('dashboard.todayOrders'),
-      value: orderStats.value.todayCount ?? 0,
-      variant: 'info',
-      icon: 'clock',
-      footer: t('dashboard.liveStatus'),
-      meta: '',
-      metaClass: '',
-    },
-    {
-      key: 'pending',
-      label: t('dashboard.pendingOrders'),
-      value: orderStats.value.pendingCount ?? 0,
-      variant: 'danger',
-      icon: 'exclamation-circle',
-      footer: t('dashboard.actionNeeded'),
-      meta: '',
-      metaClass: '',
-    },
-    {
-      key: 'week',
-      label: t('dashboard.weekOrders'),
-      value: orderStats.value.weekCount || 0,
-      variant: 'success',
-      icon: 'chart-bar',
-      footer: isStoreScoped.value
-        ? t('dashboard.liveStatus')
-        : weekTrend.value === 0
-          ? t('dashboard.trendSame')
-          : '',
-      meta:
-        isStoreScoped.value || weekTrend.value === 0
-          ? ''
-          : `${weekTrend.value > 0 ? '↑' : '↓'} ${Math.abs(weekTrend.value)}%`,
-      metaClass: weekTrend.value > 0 ? 'text-success' : 'text-danger',
-    },
-  ];
-  if (!isStoreScoped.value) {
-    cards.push({
-      key: 'shares',
-      label: t('dashboard.activeShares'),
-      value: orderStats.value.activeSharesCount || 0,
-      variant: 'primary',
-      icon: 'share',
-      footer: t('dashboard.acrossProjects'),
-      meta: '',
-      metaClass: '',
-    });
-  }
-  if (orderStats.value.profit && orderStats.value.profit.totalProfit != null) {
-    cards.push({
-      key: 'profit',
-      label: t('dashboard.totalProfit'),
-      value: formatProfitValue(orderStats.value.profit.totalProfit),
-      variant: (orderStats.value.profit?.totalProfit ?? 0) >= 0 ? 'success' : 'danger',
-      icon: 'banknotes',
-      footer: t('dashboard.profitMargin'),
-      meta: orderStats.value.profit?.margin != null ? `${orderStats.value.profit.margin}%` : '',
-      metaClass: (orderStats.value.profit?.margin ?? 0) >= 0 ? 'text-success' : 'text-danger',
-    });
-  }
-  return cards;
+const inventoryAlerts = computed(() => buildInventoryAlertList(model.value.inventory, 6));
+const inventoryAlertTotal = computed(() => {
+  const summary = model.value.inventory?.summary;
+  if (!summary) return 0;
+  return Number(summary.zeroStockCount || 0) + Number(summary.lowStockCount || 0);
 });
 
-const summaryCardColumns = computed(() => Math.min(5, Math.max(3, summaryCards.value.length)));
+const activePurchaseOrders = computed(() => model.value.procurement?.activeOrders || []);
+const activePurchaseCount = computed(() => getActivePurchaseOrderCount(model.value.procurement));
+
+const showSupplyChainCard = computed(
+  () =>
+    !model.value.isStoreScoped &&
+    canManageProducts.value &&
+    (model.value.inventory !== null || model.value.procurement !== null)
+);
+
+const showReceivablesCard = computed(
+  () => canManageOrders.value && model.value.receivables !== null
+);
 
 const showShareManager = ref(false);
 const showEditShare = ref(false);
 const editingFolder = ref(null);
 
-// Order Management
+const navigateTo = (target) => {
+  if (!target) return;
+  void router.push(target);
+};
+
+const handleKpiClick = (card) => {
+  if (!card?.clickable) return;
+  if (card.action === 'open-shares') {
+    showShareManager.value = true;
+    return;
+  }
+  if (card.routeTo) {
+    navigateTo(card.routeTo);
+  }
+};
+
 // Data Fetching
 let fetchPromise = null;
 let refreshSpinnerTimer = null;
@@ -608,54 +505,7 @@ const _fetchDashboardData = async (options = {}) => {
       ? await authFetchJson(API.MANAGE_DASHBOARD_OVERVIEW, fetchInit)
       : await authFetchJson(API.MANAGE_DASHBOARD_OVERVIEW);
     if (res.success && res.data) {
-      if (Array.isArray(res.data.scopedStores)) {
-        const scopedStats = res.data.stats || {};
-        const distMap = scopedStats.statusDistribution || {};
-        const recentPending = (res.data.recentPendingOrders || []).map((order) => ({
-          ...order,
-          name: order.name || order.productName || '',
-        }));
-        orderStats.value = {
-          todayCount: Number(scopedStats.today || 0),
-          pendingCount: Number(distMap.pending || 0),
-          weekCount: Number(scopedStats.week || 0),
-          lastWeekCount: 0,
-          activeSharesCount: 0,
-          profit: null,
-          scopedStores: res.data.scopedStores,
-          recentPendingOrders: recentPending,
-        };
-        recentFiles.value = [];
-        recentShares.value = [];
-        salesTrendData.value = (scopedStats.recentTrend || []).map((row) => ({
-          date: row.date,
-          orderCount: Number(row.count || 0),
-        }));
-        statusDistributionData.value = Object.entries(distMap)
-          .map(([status, count]) => ({ status, count: Number(count || 0) }))
-          .filter((item) => item.count > 0);
-      } else {
-        orderStats.value = {
-          ...res.data,
-          recentPendingOrders: (res.data.recentPendingOrders || []).map((order) => ({
-            ...order,
-            name: order.name || order.productName || '',
-          })),
-        };
-
-        recentFiles.value = Array.isArray(res.data.recentFiles) ? res.data.recentFiles : [];
-        recentShares.value = Array.isArray(res.data.recentShares) ? res.data.recentShares : [];
-
-        if (res.data.charts) {
-          salesTrendData.value = Array.isArray(res.data.charts.salesTrend)
-            ? res.data.charts.salesTrend
-            : [];
-          statusDistributionData.value = Array.isArray(res.data.charts.statusDistribution)
-            ? res.data.charts.statusDistribution
-            : [];
-        }
-      }
-
+      model.value = normalizeDashboardPayload(res.data);
       hasLoadedDashboard.value = true;
       seenStatsVersion = getTopicVersion?.('stats') || seenStatsVersion;
       seenGlobalVersion = getTopicVersion?.('') || seenGlobalVersion;
@@ -665,11 +515,11 @@ const _fetchDashboardData = async (options = {}) => {
     const code = classifyError(e);
     if (code === ErrorCode.FORBIDDEN) {
       dashboardErrorCode.value = ErrorCode.FORBIDDEN;
-      dashboardError.value = extractErrorMessage(e, t('common.error.forbidden'));
+      dashboardError.value = extractErrorMessage(e, t('common.error.forbidden', '无权访问'));
       return;
     }
     dashboardErrorCode.value = ErrorCode.NETWORK_ERROR;
-    dashboardError.value = extractErrorMessage(e, t('common.loadFailed'));
+    dashboardError.value = extractErrorMessage(e, t('common.loadFailed', '加载失败'));
     console.error('Dashboard data load failed', e);
   } finally {
     dashboardLoading.value = false;
@@ -727,7 +577,9 @@ const handleRefresh = async () => {
 };
 
 const handleCopyShareLink = async (item) => {
-  await copyShareLink(item.shareUrl, { successMessage: t('dashboard.linkCopied') });
+  const url = item?.shareUrl || (item?.shareToken ? `/gallery/${item.shareToken}` : '');
+  if (!url) return;
+  await copyShareLink(url, { successMessage: t('dashboard.linkCopied', '链接已复制') });
 };
 
 const handleManagerEdit = (item) => {
@@ -739,54 +591,17 @@ const handleEditUpdated = () => {
   void fetchDashboardData();
 };
 
-const getIsMobileChart = () => typeof window !== 'undefined' && window.innerWidth < 640;
-
-const salesTrendChartConfig = computed(() => {
-  const series = salesTrendData.value;
-  return () => {
-    configureChartDefaults();
-    const palette = getDashboardChartPalette();
-    return buildSalesTrendChartConfig({
-      data: series,
-      t,
-      palette,
-      backgroundColor: (scriptableCtx) => {
-        const chart = scriptableCtx?.chart;
-        if (!chart?.ctx) return palette.primary;
-        return createLineChartGradient(chart.ctx, palette.primary, chart.chartArea?.bottom || 250);
-      },
-      isMobile: getIsMobileChart(),
-    });
-  };
-});
-
-const statusDistributionChartConfig = computed(() => {
-  const distribution = statusDistributionData.value;
-  return () => {
-    configureChartDefaults();
-    const palette = getDashboardChartPalette();
-    return buildStatusDistributionChartConfig({
-      data: distribution,
-      t,
-      palette,
-      isMobile: getIsMobileChart(),
-    });
-  };
-});
-
 let unsubscribeGlobalRefresh = null;
 let unsubscribeStatsRefresh = null;
 let isDashboardDeactivated = false;
 
 const startDashboardSubscriptions = () => {
   if (!unsubscribeGlobalRefresh) {
-    // 订阅 Header 全局刷新事件
     unsubscribeGlobalRefresh = subscribeModule('', () => {
       void fetchDashboardData({ forceFresh: true });
     });
   }
   if (!unsubscribeStatsRefresh) {
-    // 订阅业务域变更扩散到 stats 的版本化刷新事件
     unsubscribeStatsRefresh = subscribeModule('stats', () => {
       void fetchDashboardData();
     });
@@ -804,57 +619,59 @@ const stopDashboardSubscriptions = () => {
   }
 };
 
-onMounted(async () => {
-  isDashboardDeactivated = false;
+// 同步 AI 上下文，让 AI 助手了解全链路经营摘要
+watch(
+  model,
+  (current) => {
+    setContext({
+      view: 'dashboard',
+      todayOrders: current.todayCount,
+      pendingOrders: current.pendingCount,
+      weekOrders: current.weekCount,
+      activeShares: current.activeSharesCount,
+      lowStockCount: current.inventory?.summary?.lowStockCount ?? 0,
+      zeroStockCount: current.inventory?.summary?.zeroStockCount ?? 0,
+      receivablesOutstanding: current.receivables?.totalOutstanding ?? 0,
+    });
+  },
+  { deep: false }
+);
+
+onMounted(() => {
   startDashboardSubscriptions();
-  await fetchDashboardData();
+  void fetchDashboardData();
 });
 
 onActivated(() => {
   startDashboardSubscriptions();
-  // 避免与首次 onMounted 重复拉取：从 keep-alive 恢复后若失活期发生领域变更或尚未完成加载则补刷
-  if (isDashboardDeactivated) {
-    isDashboardDeactivated = false;
-    const currentStatsVersion = getTopicVersion?.('stats') || 0;
-    const currentGlobalVersion = getTopicVersion?.('') || 0;
-    const isDirty =
-      currentStatsVersion !== seenStatsVersion || currentGlobalVersion !== seenGlobalVersion;
-    if (!dashboardLoading.value && (!hasLoadedDashboard.value || isDirty)) {
-      void fetchDashboardData();
-    }
+  if (!isDashboardDeactivated) return;
+  isDashboardDeactivated = false;
+  const nextStatsVersion = getTopicVersion?.('stats') || 0;
+  const nextGlobalVersion = getTopicVersion?.('') || 0;
+  if (nextStatsVersion > seenStatsVersion || nextGlobalVersion > seenGlobalVersion) {
+    void fetchDashboardData();
   }
 });
 
 onDeactivated(() => {
   isDashboardDeactivated = true;
+  stopDashboardSubscriptions();
   clearRefreshSpinnerTimer();
   isRefreshing.value = false;
-  stopDashboardSubscriptions();
 });
 
 onBeforeUnmount(() => {
-  clearRefreshSpinnerTimer();
   stopDashboardSubscriptions();
+  clearRefreshSpinnerTimer();
 });
 
-watch([showDetailModal, viewingOrder], ([isOpen, order]) => {
-  if (isOpen && order?.id) {
-    setContext({
-      selectedId: order.id,
-      selectedType: 'order',
-    });
-    return;
-  }
-  setContext({
-    selectedId: null,
-    selectedType: null,
-  });
+defineExpose({
+  viewOrder,
+  closeDetail,
+  refreshOrderDetail,
+  showDetailModal,
+  viewingOrder,
+  dashboardLoading,
+  dashboardErrorCode,
 });
 </script>
-
-<style scoped>
-.custom-scrollbar {
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-color) transparent;
-}
-</style>

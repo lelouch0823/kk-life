@@ -16,6 +16,7 @@ import {
   findPurchaseOrderDetail,
   getPurchaseOrderItemsForAllocation,
   getPurchaseOrderStats,
+  listActivePurchaseOrders,
   listPurchaseOrders,
 } from './purchase-order-queries.js';
 import {
@@ -343,6 +344,13 @@ export class PurchaseOrderRepository {
    */
   async getStats(_options = undefined) {
     return getPurchaseOrderStats({ db: this.db });
+  }
+
+  /**
+   * 获取进行中的活跃采购单摘要（供仪表盘指挥台消费，不含敏感单价）
+   */
+  async listActive(limit = 5) {
+    return listActivePurchaseOrders({ db: this.db, limit });
   }
 
   // ─── 内部工具 ──────────────────────────────────────────

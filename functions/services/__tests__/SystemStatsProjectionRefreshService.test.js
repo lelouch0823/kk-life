@@ -118,8 +118,48 @@ describe('SystemStatsProjectionRefreshService', () => {
     };
     const folderRepo = {
       findShared: vi.fn(async () => ({
-        items: [{ id: 'share-1', password: 'hashed-secret-value' }],
+        items: [
+          {
+            id: 'share-1',
+            share_token: 'tok-share-1',
+            share_expires_at: 1800000000000,
+            password: 'hashed-secret-value',
+          },
+        ],
       })),
+    };
+    const inventoryDashboardRepo = {
+      getSummary: vi.fn(async () => ({
+        totalSkus: 40,
+        lowStockCount: 3,
+        zeroStockCount: 1,
+        totalInventoryValue: 12500,
+      })),
+      getZeroStockItems: vi.fn(async () => [{ variantId: 'v-0', productName: 'Zero Item' }]),
+      getLowStockItems: vi.fn(async () => [{ variantId: 'v-1', productName: 'Low Item' }]),
+    };
+    const purchaseOrderRepo = {
+      getStats: vi.fn(async () => ({
+        total: 6,
+        draft_count: 1,
+        ordered_count: 2,
+        shipping_count: 1,
+        arrived_count: 1,
+        completed_count: 1,
+        cancelled_count: 0,
+      })),
+      listActive: vi.fn(async () => [{ id: 'po-1', poNo: 'PO-2026-001', status: 'arrived' }]),
+    };
+    const paymentRepo = {
+      getReceivablesSummary: vi.fn(async () => ({
+        orderCount: 4,
+        totalAmount: 20000,
+        totalPaid: 12000,
+        totalOutstanding: 8000,
+        overpaidAmount: 0,
+        aging: [{ label: '0-30', orderCount: 4, totalPaid: 12000, totalAmount: 20000, outstanding: 8000 }],
+      })),
+      getTopDebtors: vi.fn(async () => [{ customerId: 'c-1', customerName: 'ACME', outstanding: 8000 }]),
     };
     const db = {
       prepare: vi.fn(() => ({
@@ -133,6 +173,9 @@ describe('SystemStatsProjectionRefreshService', () => {
       orderStatsRepo,
       statsRepo,
       folderRepo,
+      inventoryDashboardRepo,
+      purchaseOrderRepo,
+      paymentRepo,
       projectionRepo,
     });
 
@@ -141,6 +184,9 @@ describe('SystemStatsProjectionRefreshService', () => {
     expect(orderStatsRepo.countByStatus).toHaveBeenCalledWith('pending');
     expect(statsRepo.getRecentFiles).toHaveBeenCalledWith(5);
     expect(folderRepo.findShared).toHaveBeenCalledWith({ limit: 5 });
+    expect(inventoryDashboardRepo.getSummary).toHaveBeenCalledTimes(1);
+    expect(purchaseOrderRepo.listActive).toHaveBeenCalledWith(5);
+    expect(paymentRepo.getTopDebtors).toHaveBeenCalledWith(5);
     expect(projectionRepo.upsert).toHaveBeenCalledWith(
       STATS_PROJECTION_SCOPES.DASHBOARD_OVERVIEW,
       expect.objectContaining({
@@ -148,17 +194,40 @@ describe('SystemStatsProjectionRefreshService', () => {
           pendingCount: 5,
           activeSharesCount: 6,
           recentPendingOrders: [{ id: 'o-1' }],
+          inventory: {
+            summary: {
+              totalSkus: 40,
+              lowStockCount: 3,
+              zeroStockCount: 1,
+              totalInventoryValue: 12500,
+            },
+            zeroStockItems: [{ variantId: 'v-0', productName: 'Zero Item' }],
+            lowStockItems: [{ variantId: 'v-1', productName: 'Low Item' }],
+          },
+          procurement: {
+            stats: expect.objectContaining({ draft_count: 1, arrived_count: 1 }),
+            activeOrders: [{ id: 'po-1', poNo: 'PO-2026-001', status: 'arrived' }],
+          },
+          receivables: expect.objectContaining({
+            totalOutstanding: 8000,
+            topDebtors: [{ customerId: 'c-1', customerName: 'ACME', outstanding: 8000 }],
+          }),
           recentShares: [
-            {
+            expect.objectContaining({
               id: 'share-1',
+              shareToken: 'tok-share-1',
+              expiresAt: 1800000000000,
+              shareUrl: '/gallery/tok-share-1',
               has_password: 1,
               hasPassword: true,
-            },
+            }),
           ],
         }),
       }),
       1710000000000
     );
+    const savedShare = projectionRepo.upsert.mock.calls[0][1].data.recentShares[0];
+    expect(savedShare).not.toHaveProperty('password');
     expect(result.scope).toBe(STATS_PROJECTION_SCOPES.DASHBOARD_OVERVIEW);
   });
 

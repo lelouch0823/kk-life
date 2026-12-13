@@ -271,6 +271,86 @@ export async function getPurchaseOrderItemsForAllocation({ db, poId }) {
   return results;
 }
 
+export async function listActivePurchaseOrders({ db, limit = 5 }) {
+  const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit) || 5)), 100);
+  const { results = [] } = await db
+    .prepare(
+      `
+    WITH active_po AS (
+      SELECT id, po_no, status, remark, created_at, updated_at
+      FROM purchase_orders
+      WHERE status IN ('draft', 'ordered', 'shipping', 'arrived')
+      ORDER BY
+        CASE status
+          WHEN 'arrived' THEN 1
+          WHEN 'draft' THEN 2
+          WHEN 'shipping' THEN 3
+          WHEN 'ordered' THEN 4
+          ELSE 9
+        END ASC,
+        updated_at DESC,
+        id DESC
+      LIMIT ?
+    ),
+    agg AS (
+      SELECT
+        po_id,
+        COUNT(*) AS item_count,
+        COUNT(DISTINCT pre_order_id) AS linked_order_count,
+        COALESCE(SUM(quantity), 0) AS ordered_qty,
+        COALESCE(SUM(received_qty), 0) AS received_qty,
+        COALESCE(SUM(cancelled_qty), 0) AS cancelled_qty,
+        COALESCE(SUM(MAX(quantity - received_qty - cancelled_qty, 0)), 0) AS outstanding_qty
+      FROM purchase_order_items
+      WHERE po_id IN (SELECT id FROM active_po)
+      GROUP BY po_id
+    )
+    SELECT
+      po.id,
+      po.po_no,
+      po.status,
+      po.remark,
+      po.created_at,
+      po.updated_at,
+      COALESCE(agg.item_count, 0) AS item_count,
+      COALESCE(agg.linked_order_count, 0) AS linked_order_count,
+      COALESCE(agg.ordered_qty, 0) AS ordered_qty,
+      COALESCE(agg.received_qty, 0) AS received_qty,
+      COALESCE(agg.cancelled_qty, 0) AS cancelled_qty,
+      COALESCE(agg.outstanding_qty, 0) AS outstanding_qty
+    FROM active_po po
+    LEFT JOIN agg ON agg.po_id = po.id
+    ORDER BY
+      CASE po.status
+        WHEN 'arrived' THEN 1
+        WHEN 'draft' THEN 2
+        WHEN 'shipping' THEN 3
+        WHEN 'ordered' THEN 4
+        ELSE 9
+      END ASC,
+      po.updated_at DESC,
+      po.id DESC
+  `
+    )
+    .bind(safeLimit)
+    .all();
+
+  return results.map((row) => ({
+    id: row.id,
+    poNo: row.po_no,
+    status: row.status,
+    remark: row.remark || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    itemCount: Number(row.item_count || 0),
+    linkedOrderCount: Number(row.linked_order_count || 0),
+    orderedQty: Number(row.ordered_qty || 0),
+    receivedQty: Number(row.received_qty || 0),
+    cancelledQty: Number(row.cancelled_qty || 0),
+    outstandingQty: Number(row.outstanding_qty || 0),
+  }));
+}
+
 export async function getPurchaseOrderStats({ db }) {
   const result = await db
     .prepare(
