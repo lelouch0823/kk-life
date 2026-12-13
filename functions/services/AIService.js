@@ -317,15 +317,19 @@ export class AIService {
       return { blocked: true, error: safetyCheck.reason };
     }
 
-    // 尝试处理 action
-    const actionHandle = await this._tryHandleAction({
-      latestUserText: ctx.latestUserText,
-      clientContext: ctx.clientContext,
-      actionSessionId,
-      user,
-      c,
-      runtimeEnv,
-    });
+    // 尝试处理 action（提示词注入降级态严禁触发或确认任何有状态写操作）
+    const isSafetyDegraded =
+      Boolean(safetyCheck.disableTools) || safetyCheck.decision === 'degrade';
+    const actionHandle = isSafetyDegraded
+      ? { handled: false }
+      : await this._tryHandleAction({
+          latestUserText: ctx.latestUserText,
+          clientContext: ctx.clientContext,
+          actionSessionId,
+          user,
+          c,
+          runtimeEnv,
+        });
     if (actionHandle.handled) {
       await this._logActionHandled({
         requestId,
@@ -548,15 +552,19 @@ export class AIService {
       return { blocked: true, error: safetyCheck.reason };
     }
 
-    // 尝试处理 action
-    const actionHandle = await this._tryHandleAction({
-      latestUserText: ctx.latestUserText,
-      clientContext: ctx.clientContext,
-      actionSessionId,
-      user,
-      c,
-      runtimeEnv,
-    });
+    // 尝试处理 action（提示词注入降级态严禁触发或确认任何有状态写操作）
+    const isSafetyDegraded =
+      Boolean(safetyCheck.disableTools) || safetyCheck.decision === 'degrade';
+    const actionHandle = isSafetyDegraded
+      ? { handled: false }
+      : await this._tryHandleAction({
+          latestUserText: ctx.latestUserText,
+          clientContext: ctx.clientContext,
+          actionSessionId,
+          user,
+          c,
+          runtimeEnv,
+        });
     if (actionHandle.handled) {
       await this._logActionHandled({
         requestId,

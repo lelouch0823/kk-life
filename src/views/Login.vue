@@ -333,7 +333,10 @@ const resolvePostLoginTarget = (loginData) => {
       return redirect;
     }
   }
-  return loginData?.defaultHome || (canAdmin ? '/admin/dashboard' : canSales ? '/sales' : '/admin');
+  return (
+    loginData?.defaultHome ||
+    (canAdmin ? '/admin/dashboard' : canSales ? '/sales' : '/admin/forbidden')
+  );
 };
 
 const handleLogin = async () => {

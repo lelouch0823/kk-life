@@ -1,7 +1,8 @@
-import { ref, watch, onScopeDispose } from 'vue';
+import { ref, watch, effectScope, getCurrentScope, onScopeDispose, type EffectScope } from 'vue';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
 import { extractErrorMessage } from '@/utils/api-helpers';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 interface SearchResponse {
     success: boolean;
@@ -15,60 +16,127 @@ const isSearching = ref<boolean>(false);
 const searchError = ref<string | null>(null);
 
 let sharedSearchTimeout: ReturnType<typeof setTimeout> | null = null;
+let searchRequestSeq = 0;
+let searchAbortController: AbortController | null = null;
 let watcherRefCount = 0;
-let stopSharedWatch: (() => void) | null = null;
+let sharedWatcherScope: EffectScope | null = null;
+let activeAuthFetch: ((url: string, options?: RequestInit) => Promise<Response>) | null = null;
+let activeTranslate: ((key: string, fallback?: string) => string) | null = null;
 
-const performSearch = async (query: string, authFetch: (url: string) => Promise<Response>, t: (key: string, fallback?: string) => string): Promise<void> => {
+function cancelPendingSearch(): void {
+    searchRequestSeq += 1;
+    if (sharedSearchTimeout) {
+        clearTimeout(sharedSearchTimeout);
+        sharedSearchTimeout = null;
+    }
+    if (searchAbortController) {
+        searchAbortController.abort();
+        searchAbortController = null;
+    }
+    isSearching.value = false;
+}
+
+export function resetSearchState(): void {
+    cancelPendingSearch();
+    searchQuery.value = '';
+    searchResults.value = [];
+    searchError.value = null;
+}
+
+registerSessionCleanup(resetSearchState);
+
+const performSearch = async (
+    query: string,
+    authFetch: (url: string, options?: RequestInit) => Promise<Response>,
+    t: (key: string, fallback?: string) => string
+): Promise<void> => {
     if (!query) {
+        cancelPendingSearch();
         searchResults.value = [];
         searchError.value = null;
         return;
     }
 
+    const requestSeq = ++searchRequestSeq;
+    if (searchAbortController) {
+        searchAbortController.abort();
+    }
+    const controller = new AbortController();
+    searchAbortController = controller;
     isSearching.value = true;
     searchError.value = null;
     try {
-        const res = await authFetch(`/api/manage/search?q=${encodeURIComponent(query)}`);
+        const res = await authFetch(`/api/manage/search?q=${encodeURIComponent(query)}`, {
+            signal: controller.signal,
+        });
         const data: SearchResponse = await res.json() as SearchResponse;
+        if (requestSeq !== searchRequestSeq) return;
         if (data.success) {
             searchResults.value = data.data ?? [];
         } else {
             searchResults.value = [];
         }
     } catch (err: unknown) {
+        if (requestSeq !== searchRequestSeq) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
         console.error('Search failed', err);
         searchError.value = extractErrorMessage(err, t('search.failed', '搜索失败'));
         searchResults.value = [];
     } finally {
-        isSearching.value = false;
+        if (searchAbortController === controller) {
+            searchAbortController = null;
+        }
+        if (requestSeq === searchRequestSeq) {
+            isSearching.value = false;
+        }
     }
 };
 
 export function useSearch() {
     const { authFetch } = useAuth();
     const { t } = useI18n();
+    activeAuthFetch = authFetch;
+    activeTranslate = t;
 
-    // 引用计数：确保 watch 只注册一次，所有组件卸载后才清理
-    watcherRefCount++;
-    if (!stopSharedWatch) {
-        stopSharedWatch = watch(searchQuery, (newVal: string) => {
-            if (sharedSearchTimeout) clearTimeout(sharedSearchTimeout);
-            sharedSearchTimeout = setTimeout(() => {
-                performSearch(newVal, authFetch, t);
-            }, 400);
+    // 使用 detached effectScope 按引用计数管理唯一共享 watcher，
+    // 防止首个调用组件卸载后静默销毁 watch 导致后续组件搜索失效
+    if (!sharedWatcherScope) {
+        sharedWatcherScope = effectScope(true);
+        sharedWatcherScope.run(() => {
+            watch(searchQuery, (newVal: string) => {
+                if (sharedSearchTimeout) {
+                    clearTimeout(sharedSearchTimeout);
+                    sharedSearchTimeout = null;
+                }
+                if (!newVal) {
+                    cancelPendingSearch();
+                    searchResults.value = [];
+                    searchError.value = null;
+                    return;
+                }
+                sharedSearchTimeout = setTimeout(() => {
+                    sharedSearchTimeout = null;
+                    if (activeAuthFetch && activeTranslate) {
+                        void performSearch(newVal, activeAuthFetch, activeTranslate);
+                    }
+                }, 400);
+            });
         });
     }
 
-    onScopeDispose(() => {
-        watcherRefCount--;
-        if (watcherRefCount <= 0 && stopSharedWatch) {
-            if (sharedSearchTimeout) clearTimeout(sharedSearchTimeout);
-            sharedSearchTimeout = null;
-            stopSharedWatch();
-            stopSharedWatch = null;
-            watcherRefCount = 0;
-        }
-    });
+    if (getCurrentScope()) {
+        watcherRefCount += 1;
+        onScopeDispose(() => {
+            watcherRefCount = Math.max(0, watcherRefCount - 1);
+            if (watcherRefCount === 0) {
+                cancelPendingSearch();
+                sharedWatcherScope?.stop();
+                sharedWatcherScope = null;
+                activeAuthFetch = null;
+                activeTranslate = null;
+            }
+        });
+    }
 
     return {
         searchQuery,

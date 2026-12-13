@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API } from '@/utils/constants';
 import { extractErrorMessage } from '@/utils/api-helpers';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 import type { SalesProduct } from '@/composables/useSalesProducts';
 
 export interface SalesFavoriteProduct extends SalesProduct {
@@ -30,6 +31,7 @@ const version = ref(0);
 
 let currentScopeId: string | null = null;
 let summaryRequestSeq = 0;
+let scopeEpoch = 0;
 
 function resetState() {
   initialized.value = false;
@@ -37,6 +39,15 @@ function resetState() {
   favoriteIds.value = new Set();
   pendingProductIds.value = new Set();
 }
+
+export function clearSalesFavoritesState(): void {
+  currentScopeId = null;
+  summaryRequestSeq += 1;
+  scopeEpoch += 1;
+  resetState();
+}
+
+registerSessionCleanup(clearSalesFavoritesState);
 
 export function useSalesFavorites() {
   const { requestSales } = useRequestAdapters();
@@ -85,15 +96,15 @@ export function useSalesFavorites() {
   const setSalespersonScope = (salespersonId: string | null | undefined) => {
     const clean = String(salespersonId || '').trim() || null;
     if (!clean) {
-      currentScopeId = null;
-      summaryRequestSeq += 1;
-      resetState();
+      clearSalesFavoritesState();
       return;
     }
     if (clean === currentScopeId && initialized.value) {
       return;
     }
     currentScopeId = clean;
+    summaryRequestSeq += 1;
+    scopeEpoch += 1;
     resetState();
     void refreshSummary();
   };
@@ -119,6 +130,8 @@ export function useSalesFavorites() {
       return { ok: false, favorited: isFavorited(productId) };
     }
 
+    const requestScopeId = currentScopeId;
+    const requestEpoch = scopeEpoch;
     const wasFavorited = favoriteIds.value.has(productId);
     const nextIds = new Set(favoriteIds.value);
     if (wasFavorited) nextIds.delete(productId);
@@ -140,6 +153,9 @@ export function useSalesFavorites() {
           });
 
       const result = await response.json().catch(() => null);
+      if (requestEpoch !== scopeEpoch || currentScopeId !== requestScopeId) {
+        return { ok: false, favorited: isFavorited(productId) };
+      }
       if (!response.ok || !result?.success) {
         throw new Error(extractErrorMessage(result, '操作失败'));
       }
@@ -147,18 +163,22 @@ export function useSalesFavorites() {
       version.value += 1;
       return { ok: true, favorited: !wasFavorited };
     } catch (err) {
-      // 回滚乐观状态
-      const rollback = new Set(favoriteIds.value);
-      if (wasFavorited) rollback.add(productId);
-      else rollback.delete(productId);
-      favoriteIds.value = rollback;
+      // 仅在仍属同一账号作用域时回滚乐观状态，防止切账号后旧请求回滚污染新账号收藏
+      if (requestEpoch === scopeEpoch && currentScopeId === requestScopeId) {
+        const rollback = new Set(favoriteIds.value);
+        if (wasFavorited) rollback.add(productId);
+        else rollback.delete(productId);
+        favoriteIds.value = rollback;
+      }
       return {
         ok: false,
         favorited: wasFavorited,
         error: err instanceof Error ? err.message : '操作失败',
       };
     } finally {
-      setPending(productId, false);
+      if (requestEpoch === scopeEpoch && currentScopeId === requestScopeId) {
+        setPending(productId, false);
+      }
     }
   };
 

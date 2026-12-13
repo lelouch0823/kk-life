@@ -1,20 +1,43 @@
 import { Hono } from 'hono';
-import { requirePermission } from '../../middleware/auth.js';
+import { checkPermission, requirePermission } from '../../middleware/auth.js';
 import { SearchRepository } from '../../../../repositories/SearchRepository.js';
+import { MSG } from '../../../../_shared/utils.js';
 import { resolveRequestStoreFilter } from './orders/authz-helpers.js';
 
 const searchRoute = new Hono();
 
-// GET /api/manage/search - 跨实体搜索（按门店作用域隔离订单与客户）
+// GET /api/manage/search - 跨实体搜索（按权限裁剪域并按门店作用域隔离订单与客户）
 searchRoute.get(
   '/',
   async (c, next) => {
     const scope = c.req.query('scope') || 'files';
-    const permission =
-      scope === 'orders' || scope === 'customers' || scope === 'all'
-        ? 'orders:manage'
-        : 'files:read';
-    return requirePermission(permission)(c, next);
+    if (scope === 'products') {
+      return requirePermission('products:manage')(c, next);
+    }
+    if (scope === 'orders' || scope === 'customers') {
+      return requirePermission('orders:manage')(c, next);
+    }
+    if (scope === 'all') {
+      const user = c.get('user');
+      if (!user) {
+        return c.json({ success: false, error: MSG.AUTH.REQUIRED }, 401);
+      }
+      const [canFiles, canProducts, canOrders] = await Promise.all([
+        checkPermission(c, user, 'files:read'),
+        checkPermission(c, user, 'products:manage'),
+        checkPermission(c, user, 'orders:manage'),
+      ]);
+      if (!canFiles && !canProducts && !canOrders) {
+        return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+      }
+      c.set('searchDomainPermissions', {
+        files: canFiles,
+        products: canProducts,
+        orders: canOrders,
+      });
+      return next();
+    }
+    return requirePermission('files:read')(c, next);
   },
   async (c) => {
     const query = c.req.query('q');
@@ -26,16 +49,22 @@ searchRoute.get(
 
     const db = c.env.DB;
     const searchRepo = new SearchRepository(db);
-    const storeIds =
-      scope === 'orders' || scope === 'customers' || scope === 'all'
-        ? resolveRequestStoreFilter(c)
-        : null;
+    const domainPerms = c.get('searchDomainPermissions') || {};
+    const needsOrderScope =
+      scope === 'orders' || scope === 'customers' || (scope === 'all' && Boolean(domainPerms.orders));
+    const storeIds = needsOrderScope ? resolveRequestStoreFilter(c) : null;
     const scopeOpt = storeIds !== null ? { storeIds } : undefined;
     let results = [];
 
     try {
       if (scope === 'all') {
-        results = await searchRepo.searchAll(query, scopeOpt);
+        results = await searchRepo.searchAll(query, {
+          ...(scopeOpt || {}),
+          includeFiles: Boolean(domainPerms.files),
+          includeProducts: Boolean(domainPerms.products),
+          includeOrders: Boolean(domainPerms.orders),
+          includeCustomers: Boolean(domainPerms.orders),
+        });
       } else if (scope === 'products') {
         results = await searchRepo.searchProducts(query);
       } else if (scope === 'orders') {

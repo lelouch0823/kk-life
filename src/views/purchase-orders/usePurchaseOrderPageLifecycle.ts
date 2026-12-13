@@ -39,19 +39,30 @@ export function usePurchaseOrderPageLifecycle({
 
   const detailFocusedVariantId = computed(() => getDetailFocusedVariantId(detail.value));
 
-  // 页面挂载后订阅采购单模块刷新事件。
-  // 只有在未打开抽屉时才静默刷新 overview，避免打断用户正在编辑的上下文。
-  onMounted(() => {
+  const startPurchaseOrdersRefreshSubscription = () => {
+    if (stopPurchaseOrdersRefreshSubscription) return;
     stopPurchaseOrdersRefreshSubscription = subscribeModule('purchaseOrders', async () => {
       if (!showCreateModal.value && !showDetail.value) {
         await loadPurchaseOrderOverview();
       }
     });
+  };
+
+  const stopPurchaseOrdersRefreshSubscriptionSafe = () => {
+    stopPurchaseOrdersRefreshSubscription?.();
+    stopPurchaseOrdersRefreshSubscription = null;
+  };
+
+  // 页面挂载后订阅采购单模块刷新事件。
+  // 只有在未打开抽屉时才静默刷新 overview，避免打断用户正在编辑的上下文。
+  onMounted(() => {
+    startPurchaseOrdersRefreshSubscription();
   });
 
-  // keep-alive 激活时重新拉取概览。
+  // keep-alive 激活时恢复刷新订阅并重新拉取概览。
   // 如果 URL 上带了 id，则自动恢复详情抽屉。
   onActivated(async () => {
+    startPurchaseOrdersRefreshSubscription();
     await loadPurchaseOrderOverview();
 
     if (route.query.id) {
@@ -134,8 +145,9 @@ export function usePurchaseOrderPageLifecycle({
     }
   );
 
-  // 页面失活时清空 AI 上下文，避免其它页面继承采购单的上下文对象。
+  // 页面失活时退订刷新总线并清空 AI 上下文，避免后台休眠页响应刷新或其它页面继承上下文。
   onDeactivated(() => {
+    stopPurchaseOrdersRefreshSubscriptionSafe();
     setContext({
       selectedId: null,
       selectedType: null,
@@ -144,7 +156,6 @@ export function usePurchaseOrderPageLifecycle({
 
   // 页面销毁时显式退订刷新总线，避免重复订阅。
   onUnmounted(() => {
-    stopPurchaseOrdersRefreshSubscription?.();
-    stopPurchaseOrdersRefreshSubscription = null;
+    stopPurchaseOrdersRefreshSubscriptionSafe();
   });
 }

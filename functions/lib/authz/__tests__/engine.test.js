@@ -133,4 +133,45 @@ describe('authz engine', () => {
       context: { method: null },
     });
   });
+
+  it('forwards explicit resource attributes (target_roles/store_id/type) in evaluateActionPermission', async () => {
+    opaMocks.evaluateDecisionWithOpa.mockResolvedValueOnce({
+      allow: false,
+      reason: 'deny',
+    });
+
+    const allowed = await evaluateActionPermission({
+      user: {
+        id: 'sm-1',
+        type: 'user',
+        role: 'store_manager',
+        assignments: [{ role: 'store_manager', scope_type: 'store', scope_id: 'store_hz' }],
+      },
+      permission: 'users:write',
+      resource: {
+        type: 'action',
+        store_id: 'store_hz',
+        target_roles: ['admin'],
+      },
+    });
+
+    expect(allowed).toBe(false);
+    expect(opaMocks.evaluateDecisionWithOpa).toHaveBeenCalledWith({
+      subject: {
+        id: 'sm-1',
+        type: 'user',
+        role: 'store_manager',
+        permissions: [],
+        assignments: [{ role: 'store_manager', scope_type: 'store', scope_id: 'store_hz' }],
+      },
+      action: 'users:write',
+      resource: {
+        type: 'action',
+        path: null,
+        store_id: 'store_hz',
+        target_roles: ['admin'],
+      },
+      context: { method: null },
+    });
+  });
 });

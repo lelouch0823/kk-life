@@ -209,13 +209,6 @@ export function useKeyboardShortcuts() {
     document.removeEventListener('keydown', handleKeydown, { capture: true });
   };
 
-  // 使用 VueUse 的 whenever 监听快捷键组合
-  // 这是为了兼容 useMagicKeys 的组合键监听方式
-  const setupMagicKeysListeners = () => {
-    // 由外部调用方（如 App.vue）直接使用 keys 对象监听
-    // 此处仅提供 handleKeydown 作为备用方案
-  };
-
   // 清理
   onScopeDispose(() => {
     detachListener();

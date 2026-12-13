@@ -271,7 +271,8 @@ const { publishRefresh } = useAppRefreshBus();
 const showNotifications = ref(false);
 const notificationRef = ref(null);
 const notificationsSupported = ref(true); // 可以根据路由判断是否显示，目前全显示
-const canUseAI = ref(false);
+const canUseAI = computed(() => hasPermission('stats:read'));
+let isUnmounted = false;
 
 // 移动端搜索状态
 const showMobileSearch = ref(false);
@@ -322,12 +323,13 @@ const handleRefresh = () => {
 
 onMounted(async () => {
   await loadPermissions();
-  canUseAI.value = hasPermission('stats:read');
+  if (isUnmounted) return;
   setAdminMode();
   startPolling();
 });
 
 onUnmounted(() => {
+  isUnmounted = true;
   stopPolling();
   document.removeEventListener('keydown', handleGlobalKeydown);
 });

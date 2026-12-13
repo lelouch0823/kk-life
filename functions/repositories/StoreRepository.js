@@ -4,7 +4,12 @@ import { hasChanges } from '../api/utils/result.js';
 import { buildSetClause, inClause } from '../api/utils/sql.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { ConflictError, NotFoundError } from '../lib/hono/errors.js';
-import { isUniqueConstraintError } from '../lib/db/errors.js';
+import { chunkArray } from '../lib/db/batch.js';
+import { isForeignKeyError, isUniqueConstraintError } from '../lib/db/errors.js';
+
+function isMissingTableError(error) {
+  return /no such table/i.test(String(error?.message || error || ''));
+}
 
 const STORE_SELECT_COLUMNS = `
   id, code, name, region, address, phone,
@@ -112,10 +117,10 @@ export class StoreRepository {
     const bindings = [];
 
     if (Array.isArray(storeIds)) {
-      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 80);
+      const scoped = [...new Set(storeIds.map((id) => String(id || '').trim()).filter(Boolean))];
       if (scoped.length === 0) return { results: [], total: 0, pages: 0 };
-      conditions.push(`st.id IN ${inClause(scoped)}`);
-      bindings.push(...scoped);
+      conditions.push('st.id IN (SELECT value FROM json_each(?))');
+      bindings.push(JSON.stringify(scoped));
     }
 
     if (isActive !== undefined && isActive !== null) {
@@ -144,29 +149,8 @@ export class StoreRepository {
           `SELECT
              st.id, st.code, st.name, st.region, st.address, st.phone,
              st.is_active, st.has_local_inventory, st.allow_cross_store_inventory_view,
-             st.share_inventory_to_peers, st.sort_order, st.created_at, st.updated_at,
-             COALESCE(mc.member_count, 0) AS member_count,
-             COALESCE(sc.sales_count, 0) AS sales_count,
-             COALESCE(oc.order_count, 0) AS order_count
+             st.share_inventory_to_peers, st.sort_order, st.created_at, st.updated_at
            FROM stores st
-           LEFT JOIN (
-             SELECT scope_id AS store_id, COUNT(DISTINCT user_id) AS member_count
-             FROM user_role_assignments
-             WHERE scope_type = 'store'
-             GROUP BY scope_id
-           ) mc ON mc.store_id = st.id
-           LEFT JOIN (
-             SELECT scope_id AS store_id, COUNT(DISTINCT user_id) AS sales_count
-             FROM user_role_assignments
-             WHERE scope_type = 'store' AND role = 'sales'
-             GROUP BY scope_id
-           ) sc ON sc.store_id = st.id
-           LEFT JOIN (
-             SELECT store_id, COUNT(*) AS order_count
-             FROM orders
-             WHERE archived_at IS NULL AND store_id IS NOT NULL
-             GROUP BY store_id
-           ) oc ON oc.store_id = st.id
            WHERE ${whereClause}
            ORDER BY st.is_active DESC, st.sort_order ASC, st.name ASC, st.id ASC
            LIMIT ? OFFSET ?`
@@ -175,9 +159,59 @@ export class StoreRepository {
         .all(),
     ]);
 
+    const rows = listRows?.results || [];
+    const pageStoreIds = [...new Set(rows.map((r) => r?.id).filter(Boolean))];
+    const memberCountMap = new Map();
+    const salesCountMap = new Map();
+    const orderCountMap = new Map();
+
+    for (const idChunk of chunkArray(pageStoreIds, 90)) {
+      const [uraRes, orderRes] = await Promise.all([
+        this.db
+          .prepare(
+            `SELECT scope_id AS store_id,
+                    COUNT(DISTINCT user_id) AS member_count,
+                    COUNT(DISTINCT CASE WHEN role = 'sales' THEN user_id END) AS sales_count
+             FROM user_role_assignments
+             WHERE scope_type = 'store' AND scope_id IN ${inClause(idChunk)}
+             GROUP BY scope_id`
+          )
+          .bind(...idChunk)
+          .all(),
+        this.db
+          .prepare(
+            `SELECT store_id, COUNT(*) AS order_count
+             FROM orders
+             WHERE archived_at IS NULL AND store_id IN ${inClause(idChunk)}
+             GROUP BY store_id`
+          )
+          .bind(...idChunk)
+          .all(),
+      ]);
+
+      for (const row of uraRes?.results || []) {
+        if (row?.store_id) {
+          memberCountMap.set(row.store_id, Number(row.member_count || 0));
+          salesCountMap.set(row.store_id, Number(row.sales_count || 0));
+        }
+      }
+      for (const row of orderRes?.results || []) {
+        if (row?.store_id) {
+          orderCountMap.set(row.store_id, Number(row.order_count || 0));
+        }
+      }
+    }
+
     const total = Number(countRow?.total || 0);
     return {
-      results: (listRows?.results || []).map(mapStoreRow),
+      results: rows.map((row) =>
+        mapStoreRow({
+          ...row,
+          member_count: memberCountMap.get(row.id) ?? 0,
+          sales_count: salesCountMap.get(row.id) ?? 0,
+          order_count: orderCountMap.get(row.id) ?? 0,
+        })
+      ),
       total,
       pages: Math.ceil(total / safeLimit),
     };
@@ -290,6 +324,15 @@ export class StoreRepository {
   }
 
   async hasDependencies(id) {
+    const queryOptionalDep = async (stmt) => {
+      try {
+        return await stmt.first();
+      } catch (err) {
+        if (isMissingTableError(err)) return null;
+        throw err;
+      }
+    };
+
     const [orderRow, memberRow, inventoryRow, transferRow] = await Promise.all([
       this.db.prepare('SELECT 1 FROM orders WHERE store_id = ? LIMIT 1').bind(id).first(),
       this.db
@@ -298,18 +341,18 @@ export class StoreRepository {
         )
         .bind(id)
         .first(),
-      this.db
-        .prepare('SELECT 1 FROM store_inventory_balances WHERE store_id = ? LIMIT 1')
-        .bind(id)
-        .first()
-        .catch(() => null),
-      this.db
-        .prepare(
-          'SELECT 1 FROM store_inventory_transfers WHERE from_store_id = ? OR to_store_id = ? LIMIT 1'
-        )
-        .bind(id, id)
-        .first()
-        .catch(() => null),
+      queryOptionalDep(
+        this.db
+          .prepare('SELECT 1 FROM store_inventory_balances WHERE store_id = ? LIMIT 1')
+          .bind(id)
+      ),
+      queryOptionalDep(
+        this.db
+          .prepare(
+            'SELECT 1 FROM store_inventory_transfers WHERE from_store_id = ? OR to_store_id = ? LIMIT 1'
+          )
+          .bind(id, id)
+      ),
     ]);
     return {
       hasOrders: Boolean(orderRow),
@@ -324,20 +367,33 @@ export class StoreRepository {
     if (deps.hasOrders || deps.hasMembers || deps.hasInventory || deps.hasTransfers) {
       throw new ConflictError('该门店仍有关联成员、订单、库存或调拨记录，无法删除，请改为停用');
     }
+    const timestamp = this.now();
     try {
-      await this.db
-        .prepare('UPDATE users SET store = NULL WHERE primary_store_id = ?')
-        .bind(id)
-        .run()
-        .catch(() => {});
-      const result = await this.db.prepare('DELETE FROM stores WHERE id = ?').bind(id).run();
-      if (!hasChanges(result)) {
+      const statements = [
+        this.db
+          .prepare('UPDATE users SET store = NULL, updated_at = ? WHERE primary_store_id = ?')
+          .bind(timestamp, id),
+        this.db
+          .prepare(
+            'UPDATE salespersons SET store = NULL, updated_at = ? WHERE store_id = ? AND store IS NOT NULL'
+          )
+          .bind(timestamp, id),
+        this.db.prepare('DELETE FROM stores WHERE id = ?').bind(id),
+      ];
+      let deleteResult;
+      if (typeof this.db.batch === 'function') {
+        const batchResults = await this.db.batch(statements);
+        deleteResult = batchResults?.[2];
+      } else {
+        deleteResult = await statements[2].run();
+      }
+      if (!hasChanges(deleteResult)) {
         throw new NotFoundError('门店不存在');
       }
       return true;
     } catch (err) {
       if (err instanceof NotFoundError || err instanceof ConflictError) throw err;
-      if (/FOREIGN KEY constraint failed/i.test(String(err?.message || ''))) {
+      if (isForeignKeyError(err)) {
         throw new ConflictError('该门店仍存在业务关联记录，无法删除，请改为停用');
       }
       throw err;

@@ -480,7 +480,7 @@ app.get('/export', async (c) => {
   } catch (error) {
     if (error instanceof AppError) throw error;
     console.error('Customer export failed:', error);
-    return c.json({ success: false, error: error?.message || '导出失败' }, 500);
+    return c.json({ success: false, error: '导出失败，请稍后重试' }, 500);
   }
 });
 

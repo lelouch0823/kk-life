@@ -172,7 +172,7 @@ async function handleLineCommand(c, action, executor) {
         actorId: user?.id || null,
         actorName: user?.name || 'Admin',
       }),
-    onSuccess: async (data) => {
+    onSuccess: async () => {
       const timelineComment = buildTimelineComment({
         action,
         lineId,

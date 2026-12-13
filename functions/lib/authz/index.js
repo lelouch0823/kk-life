@@ -92,12 +92,13 @@ export async function evaluateScopedPermission({
   });
 }
 
-export async function evaluateActionPermission({ user, permission }) {
+export async function evaluateActionPermission({ user, permission, resource = null }) {
   return evaluateUserPermission({
     user,
     permission,
     path: null,
     method: null,
+    resource,
   });
 }
 

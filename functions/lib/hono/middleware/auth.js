@@ -211,21 +211,16 @@ export async function authMiddleware(c, next) {
       return next();
     }
 
-    // 非统一令牌（历史 salesperson / api_key / jwt）按命名空间做防御纵深隔离
-    if (path.startsWith('/api/manage/') || path.startsWith('/api/v1/')) {
-      const adminTokenTypes = ['admin', 'user', 'api_key', 'jwt'];
-      if (!adminTokenTypes.includes(tokenType)) {
-        recordUnauthorizedAttempt('forbidden_token_type');
-        return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
-      }
-    } else if (isSalesRoute && tokenType !== 'salesperson') {
-      recordUnauthorizedAttempt('forbidden_token_type');
-      return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+    // 非统一令牌仅保留过渡期 salesperson JWT 访问 /api/sales/*（由后续 salesAuthMiddleware 校验活跃态）；
+    // 严禁已废弃的 api_key / jwt 等无状态令牌绕过 verifyAdminSessionState 进入管理端或 /api/v1/*
+    if (isSalesRoute && tokenType === 'salesperson') {
+      c.set('user', payload);
+      c.set('dataScope', resolveDataScope(payload));
+      return next();
     }
 
-    c.set('user', payload);
-    c.set('dataScope', resolveDataScope(payload));
-    return next();
+    recordUnauthorizedAttempt('forbidden_token_type');
+    return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
   } catch (err) {
     console.error('JWT Verification Failed:', err);
     recordUnauthorizedAttempt('invalid_jwt');

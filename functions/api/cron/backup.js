@@ -38,6 +38,6 @@ export async function onRequest(context) {
     );
   } catch (err) {
     console.error('Cron Backup failed:', err);
-    return error(`Cron Backup Failed: ${err.message}`, 500);
+    return error('Cron Backup Failed', 500);
   }
 }

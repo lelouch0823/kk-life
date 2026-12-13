@@ -217,4 +217,44 @@ describe('S3StorageProvider', () => {
     expect(hmacHex).toMatch(/^[0-9a-f]+$/);
     expect(sha).toBe('239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5');
   });
+
+  it('whitelists safe headers, adds nosniff + attachment for SVG/HTML, forwards signal, and blocks SSRF endpoints', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const provider = new S3StorageProvider(createEnv());
+    vi.spyOn(provider, '_buildUrl').mockReturnValue('https://s3.example.com/bucket-a/icon.svg');
+    vi.spyOn(provider, '_signRequest').mockResolvedValue({ Authorization: 'signed' });
+
+    const ac = new AbortController();
+    fetchSpy.mockResolvedValueOnce(
+      new Response('<svg></svg>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Set-Cookie': 'evil=1',
+          'X-Amz-Meta-Secret': 'leak',
+        },
+      })
+    );
+
+    const res = await provider.getFile('icon.svg', undefined, ac.signal);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(res.headers.get('Content-Disposition')).toBe('attachment');
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+    expect(res.headers.get('X-Amz-Meta-Secret')).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://s3.example.com/bucket-a/icon.svg',
+      expect.objectContaining({
+        redirect: 'manual',
+        signal: expect.anything(),
+      })
+    );
+
+    const ssrfProvider = new S3StorageProvider(
+      createEnv({ S3_ENDPOINT: 'http://169.254.169.254/latest' })
+    );
+    const blockedRes = await ssrfProvider.getFile('meta');
+    expect(blockedRes.status).toBe(500);
+    expect(errorSpy).toHaveBeenCalled();
+  });
 });

@@ -238,7 +238,7 @@ app.get('/', async (c) => {
   } else if (statusParam === '0' || statusParam === 'false') {
     isActive = false;
   } else if (!includeInactive) {
-    isActive = undefined;
+    isActive = true;
   }
 
   const storeIds = scope.mode === 'global' ? null : scope.storeIds;

@@ -71,9 +71,39 @@ describe('light composables behavior', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(authFetchMock).toHaveBeenCalledWith('/api/manage/search?q=desk');
+    expect(authFetchMock).toHaveBeenCalledWith(
+      '/api/manage/search?q=desk',
+      expect.objectContaining({ signal: expect.any(globalThis.AbortSignal) })
+    );
     expect(search.searchResults.value).toEqual([{ id: 'r-1' }]);
     expect(search.isSearching.value).toBe(false);
+
+    // 并发竞态保护：后发起的新搜索返回后，晚到的旧请求不得覆盖结果
+    let resolveSlow;
+    let resolveFast;
+    authFetchMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlow = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFast = resolve;
+          })
+      );
+
+    const slowPromise = search.performSearch('old');
+    const fastPromise = search.performSearch('new');
+    resolveFast({ json: vi.fn().mockResolvedValue({ success: true, data: [{ id: 'new-1' }] }) });
+    await fastPromise;
+    expect(search.searchResults.value).toEqual([{ id: 'new-1' }]);
+
+    resolveSlow({ json: vi.fn().mockResolvedValue({ success: true, data: [{ id: 'old-1' }] }) });
+    await slowPromise;
+    expect(search.searchResults.value).toEqual([{ id: 'new-1' }]);
 
     authFetchMock.mockResolvedValueOnce({
       json: vi.fn().mockResolvedValue({ success: false }),

@@ -47,15 +47,23 @@ jobs:
       - name: Run ESLint (JS / Vue / TS)
         run: pnpm lint
 
-      - name: Run frontend TypeScript check
-        run: pnpm typecheck:frontend
+      - name: Run TypeScript checks (frontend, backend, SDK)
+        run: |
+          pnpm typecheck:frontend
+          npx tsc --noEmit -p tsconfig.backend.json
+          npx tsc --noEmit -p sdk/tsconfig.json
 
-      - name: Run repository QA & schema gates
+      - name: Run repository QA, i18n & schema gates
         run: |
           pnpm db:migrations:check-prefix
+          pnpm qa:check-db-guardrails
           pnpm qa:check-design-system
           pnpm qa:check-direct-protected-fetch
+          pnpm qa:check-i18n
           pnpm qa:check-audit-route-coverage
+
+      - name: Run production dependency security audit
+        run: pnpm audit --prod
 
       - name: Verify pure ESM backend runtime import
         run: node --no-experimental-strip-types --input-type=module -e "import('./functions/lib/hono/app.js')"

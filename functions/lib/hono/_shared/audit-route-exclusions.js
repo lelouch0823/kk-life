@@ -81,20 +81,6 @@ export const ignoredAuditRoutes = [
     reason: 'non-mutating permission batch evaluation probe',
   }),
   defineAuditRouteExclusion({
-    file: 'functions/lib/hono/routes/manage/erp-sync.js',
-    method: 'POST',
-    path: '/connections/:id/test',
-    classification: 'non_mutating_post',
-    reason: 'non-mutating ERP connection test probe',
-  }),
-  defineAuditRouteExclusion({
-    file: 'functions/lib/hono/routes/manage/erp-sync.js',
-    method: 'POST',
-    path: '/connections/:id/webhook',
-    classification: 'non_mutating_post',
-    reason: 'external HMAC-verified ERP inbound webhook callback',
-  }),
-  defineAuditRouteExclusion({
     file: 'functions/lib/hono/routes/sales/products.js',
     method: 'POST',
     path: '/visual-search',

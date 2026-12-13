@@ -113,8 +113,30 @@ describe('manage audit replay routes', () => {
         scopeId: 'evt-2',
         consumerName: 'webhook',
         requestedBy: 'admin-1',
+        baseUrl: 'http://localhost',
       })
     );
+  });
+
+  it('rejects invalid replay payloads with 400 via Zod validation', async () => {
+    const app = createApp();
+
+    const res = await app.request(
+      'http://localhost/api/manage/audit-replay/dry-run',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scopeType: 'invalid_scope',
+          scopeId: '',
+        }),
+      },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(400);
+    expect(mocks.dryRun).not.toHaveBeenCalled();
   });
 
   it('rejects execute replay requests for non-admin users even if they have audit read access', async () => {

@@ -73,10 +73,10 @@ export function buildPreviousWriteAssertionStatement(db) {
 
 ## Migrations & Schema Governance
 
-- **Single source of truth**: `migrations/` (**109 files**, `0001_` through `0107_` currently; new migrations start at `0108_`).
+- **Single source of truth**: `migrations/` (**124 files**, `0001_` through `0122_` currently; new migrations start at `0123_`).
   - **Forbidden**: adding `.sql` files under `scripts/migrations/`.
-  - **Bootstrap & type parity**: `scripts/init-database.sql` and `functions/types/entities.ts` are synchronized to the `0107` schema state and enforced by `scripts/__tests__/init-database-bootstrap-consistency.test.js` (full table/view/index/trigger parity & migration guardrails); `migrations/` remains the sole authoritative schema source of truth.
-- **Mandatory prefix gate**: run `pnpm db:migrations:check-prefix` before committing any migration (historical duplicate prefixes are frozen in `scripts/migration-prefix-allowlist.json`).
+  - **Bootstrap & type parity**: `scripts/init-database.sql` and `functions/types/entities.ts` are synchronized to the `0122` schema state and enforced by `scripts/__tests__/init-database-bootstrap-consistency.test.js` (full table/view/index/trigger parity & migration guardrails); `migrations/` remains the sole authoritative schema source of truth.
+- **Mandatory prefix & coding guardrail gates**: run `pnpm db:migrations:check-prefix` and `pnpm qa:check-db-guardrails` before committing any migration or DB layer change (historical duplicate prefixes are frozen in `scripts/migration-prefix-allowlist.json`).
 - **Execution commands**:
   - Local: `pnpm db:migrate:local`
   - Remote (only with explicit user confirmation): `pnpm db:migrate:preview` / `pnpm db:migrate:prod` (uses `scripts/d1-safe-migrate.mjs`; `:raw` is emergency-only).

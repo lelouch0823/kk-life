@@ -554,7 +554,12 @@ async function queryUnifiedUserSession(db, user) {
   return { unsupportedStub: false, row };
 }
 
-async function queryUserAssignmentsOptional(db, userId) {
+function isMissingAssignmentsSchemaError(err) {
+  const msg = String(err?.message || err || '');
+  return /unexpected sql|no such table:\s*(user_role_assignments|stores)/i.test(msg);
+}
+
+async function queryUserAssignmentsOptional(db, userId, { remoteProtected = false } = {}) {
   try {
     const stmt = db.prepare(
       `SELECT ura.role, ura.scope_type, ura.scope_id,
@@ -564,9 +569,19 @@ async function queryUserAssignmentsOptional(db, userId) {
        WHERE ura.user_id = ?
        ORDER BY ura.created_at ASC, ura.id ASC`
     );
-    if (!stmt || typeof stmt.bind !== 'function') return null;
+    if (!stmt || typeof stmt.bind !== 'function') {
+      if (remoteProtected) {
+        throw new Error('Unsupported D1 prepare stub for user_role_assignments');
+      }
+      return null;
+    }
     const bound = stmt.bind(userId);
-    if (!bound || typeof bound.all !== 'function') return null;
+    if (!bound || typeof bound.all !== 'function') {
+      if (remoteProtected) {
+        throw new Error('Unsupported D1 bind stub for user_role_assignments');
+      }
+      return null;
+    }
     const res = await bound.all();
     const rows = Array.isArray(res?.results) ? res.results : [];
     return rows.map((row) => ({
@@ -576,8 +591,11 @@ async function queryUserAssignmentsOptional(db, userId) {
       storeName: row.store_name || null,
       storeCode: row.store_code || null,
     }));
-  } catch {
-    return null;
+  } catch (err) {
+    if (!remoteProtected && isMissingAssignmentsSchemaError(err)) {
+      return null;
+    }
+    throw err;
   }
 }
 
@@ -695,7 +713,14 @@ export async function verifyAdminSessionState(user, env = {}) {
         return { active: false, reason: 'session_inactive', user: null };
       }
 
-      const assignments = (await queryUserAssignmentsOptional(env.DB, row.id)) || [];
+      let assignments = [];
+      try {
+        assignments =
+          (await queryUserAssignmentsOptional(env.DB, row.id, { remoteProtected })) || [];
+      } catch (err) {
+        console.error('[Auth] Failed to verify user role assignments from D1:', err?.message || err);
+        return { active: false, reason: 'db_error', user: null };
+      }
       const permissions =
         row.permissions !== undefined && row.permissions !== null
           ? Array.isArray(row.permissions)
@@ -772,7 +797,13 @@ export async function verifyAdminSessionState(user, env = {}) {
     return { active: false, reason: 'token_version_mismatch', user: null };
   }
 
-  const assignments = await queryUserAssignmentsOptional(env.DB, row.id);
+  let assignments = null;
+  try {
+    assignments = await queryUserAssignmentsOptional(env.DB, row.id, { remoteProtected });
+  } catch (err) {
+    console.error('[Auth] Failed to verify user role assignments from D1:', err?.message || err);
+    return { active: false, reason: 'db_error', user: null };
+  }
   const hasRealUserRowRole = typeof row.role === 'string' && row.role.trim().length > 0;
   const effectiveUser = hasRealUserRowRole
     ? {

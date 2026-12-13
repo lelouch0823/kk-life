@@ -15,6 +15,7 @@ import { runSessionCleanup } from '@/utils/session-cleanup';
 
 const DRAFT_STORAGE_PREFIX = 'kk-draft:';
 const RECENT_VIEWS_STORAGE_KEY = 'kk-recent-views';
+const AI_CHAT_STORAGE_KEY = 'ai-chat-messages-v2';
 
 function clearPersistentSessionData(): void {
   try {
@@ -34,6 +35,7 @@ function clearPersistentSessionData(): void {
     // 隐私模式或存储不可用时静默忽略
   }
   storageRemove(RECENT_VIEWS_STORAGE_KEY);
+  storageRemove(AI_CHAT_STORAGE_KEY);
 }
 
 export interface RoleAssignment {
@@ -271,6 +273,8 @@ export function useAuth() {
   const clearSessionState = (): void => {
     authEpoch += 1;
     activeRefreshPromise = null;
+    abortControllerWithReason(abortController);
+    abortController = new AbortController();
     isAuthenticated.value = false;
     currentUser.value = null;
     clearPersistentSessionData();
@@ -280,8 +284,17 @@ export function useAuth() {
   const hydrateAuthFromLogin = (payload: AuthApiResponse['data'] | UserInfo | null | undefined): UserInfo | null => {
     const normalized = normalizeHydratedUser(payload);
     if (!normalized) return null;
+    const previousUserId = currentUser.value?.id;
+    const isDifferentUser =
+      previousUserId !== undefined &&
+      previousUserId !== null &&
+      String(previousUserId) !== String(normalized.id ?? '');
     authEpoch += 1;
     activeRefreshPromise = null;
+    if (isDifferentUser) {
+      clearPersistentSessionData();
+    }
+    runSessionCleanup();
     isAuthenticated.value = true;
     currentUser.value = normalized;
     isLoading.value = false;

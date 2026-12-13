@@ -3,6 +3,19 @@ import { parseJsonArray, safeJsonParse } from '../api/utils/json.js';
 import { buildSetClause } from '../api/utils/sql.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
 
+/** 允许动态更新 oauth_clients 的列名白名单 */
+const ALLOWED_CLIENT_UPDATE_COLUMNS = new Set([
+  'name',
+  'description',
+  'redirect_uris',
+  'grant_types',
+  'scopes',
+  'enabled',
+]);
+
+/** 允许按令牌值查询与原地升级哈希的列名白名单 */
+const ALLOWED_TOKEN_LOOKUP_COLUMNS = new Set(['access_token', 'refresh_token']);
+
 /**
  * 计算字符串的 SHA-256 哈希（hex 编码）
  * @param {string} secret
@@ -159,9 +172,11 @@ export class OAuthRepository {
     if (grantTypes !== undefined) dbUpdates.grant_types = JSON.stringify(grantTypes);
     if (scopes !== undefined) dbUpdates.scopes = JSON.stringify(scopes);
     if (enabled !== undefined) dbUpdates.enabled = enabled ? 1 : 0;
-    if (Object.keys(dbUpdates).length === 0) return this.getClientById(id);
-    dbUpdates.updated_at = this.now();
-    const { clause, values } = buildSetClause(dbUpdates);
+    const safeKeys = Object.keys(dbUpdates).filter((k) => ALLOWED_CLIENT_UPDATE_COLUMNS.has(k));
+    if (safeKeys.length === 0) return this.getClientById(id);
+    const filteredUpdates = Object.fromEntries(safeKeys.map((k) => [k, dbUpdates[k]]));
+    filteredUpdates.updated_at = this.now();
+    const { clause, values } = buildSetClause(filteredUpdates);
     await this.db
       .prepare(`UPDATE oauth_clients SET ${clause} WHERE id = ?`)
       .bind(...values, id)
@@ -302,6 +317,9 @@ export class OAuthRepository {
    * @returns {Promise<{row: Object, upgraded: boolean}|null>}
    */
   async _findTokenRowByValue(column, rawValue) {
+    if (!ALLOWED_TOKEN_LOOKUP_COLUMNS.has(column)) {
+      throw new Error(`Invalid token lookup column: ${String(column)}`);
+    }
     const hashed = await hashSecret(rawValue);
     const selectByHash = await this.db
       .prepare(`SELECT * FROM oauth_tokens WHERE ${column} = ?`)

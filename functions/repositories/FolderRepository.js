@@ -170,17 +170,21 @@ export class FolderRepository {
   }
 
   /**
-   * 批量按 ID 获取文件夹（安全列投影，按 90 分块遵守 D1 参数上限）
+   * 批量按 ID 获取文件夹（安全列投影，按 90 分块遵守 D1 参数上限，默认过滤软删除目录）
    * @param {string[]} ids
+   * @param {{ includeDeleted?: boolean }} [options]
    * @returns {Promise<Array<Object>>}
    */
-  async findByIds(ids) {
+  async findByIds(ids, { includeDeleted = false } = {}) {
     const uniqueIds = [...new Set((ids || []).filter(Boolean))];
     if (!uniqueIds.length) return [];
+    const deletedFilter = includeDeleted ? '' : ' AND COALESCE(is_deleted, 0) = 0';
     const rows = [];
     for (const idChunk of chunkArray(uniqueIds, 90)) {
       const { results } = await this.db
-        .prepare(`SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE id IN ${inClause(idChunk)}`)
+        .prepare(
+          `SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE id IN ${inClause(idChunk)}${deletedFilter}`
+        )
         .bind(...idChunk)
         .all();
       rows.push(...(results || []));
@@ -189,13 +193,15 @@ export class FolderRepository {
   }
 
   /**
-   * 根据 ID 获取文件夹（含 password 哈希，仅供密码校验专用路径）
+   * 根据 ID 获取文件夹（含 password 哈希，仅供密码校验专用路径，默认过滤软删除目录）
    * @param {string} id
+   * @param {{ includeDeleted?: boolean }} [options]
    * @returns {Promise<Object|null>}
    */
-  async findByIdWithPassword(id) {
+  async findByIdWithPassword(id, { includeDeleted = false } = {}) {
+    const deletedFilter = includeDeleted ? '' : ' AND COALESCE(is_deleted, 0) = 0';
     const result = await this.db
-      .prepare(`SELECT ${FOLDER_SAFE_COLUMNS}, password FROM folders WHERE id = ?`)
+      .prepare(`SELECT ${FOLDER_SAFE_COLUMNS}, password FROM folders WHERE id = ?${deletedFilter}`)
       .bind(id)
       .first();
     return result || null;

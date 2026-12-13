@@ -611,12 +611,15 @@ export async function updateStatus(db, id, newStatus, actorType, options = {}) {
     orderLineStates
   );
 
+  const statusStatements = [
+    statusUpdateStatement,
+    buildPreviousWriteAssertionStatement(db),
+    ...lineProgressStatements,
+  ];
+  assertSingleBatchAtomicity(statusStatements.length, '更新订单状态');
+
   try {
-    await executeBatchChunks(db, [
-      statusUpdateStatement,
-      buildPreviousWriteAssertionStatement(db),
-      ...lineProgressStatements,
-    ]);
+    await executeBatchChunks(db, statusStatements);
   } catch (error) {
     // 单订单路径在读取时已排除归档状态，断言失败只可能是并发修改了 status 或行进度：
     // 语义上属于冲突（409），而不是批量路径的"已归档"提示

@@ -14,10 +14,17 @@ const ALLOWED_UPDATE_COLUMNS = new Set([
   'email',
   'role',
   'permissions',
+  'phone',
+  'primary_store_id',
+  'store',
+  'is_active',
+  'must_change_password',
+  'wechat_openid',
 ]);
 
-/** 查询字段列表（排除敏感信息） */
-const SELECT_FIELDS = 'id, username, name, email, role, permissions, created_at, updated_at';
+/** 查询字段列表（排除 password_hash 等敏感信息，与 0118 统一身份列对齐） */
+const SELECT_FIELDS =
+  'id, username, name, email, role, permissions, phone, primary_store_id, store, is_active, must_change_password, token_version, last_login_at, last_login_ip, last_login_device, created_at, updated_at';
 const DEFAULT_FIND_ALL_LIMIT = 500;
 const MAX_FIND_ALL_LIMIT = 1000;
 
@@ -65,7 +72,9 @@ export class UserRepository {
    */
   async findByUsernameForAuth(username) {
     return await this.db
-      .prepare('SELECT id, password_hash, name, role, permissions FROM users WHERE username = ?')
+      .prepare(
+        'SELECT id, password_hash, name, role, permissions, phone, primary_store_id, store, is_active, must_change_password, COALESCE(token_version, 1) AS token_version FROM users WHERE username = ?'
+      )
       .bind(username)
       .first();
   }
@@ -184,7 +193,11 @@ export class UserRepository {
     updateData.updated_at = this.now();
     const { clause, values } = buildSetClause(updateData);
     const shouldBumpTokenVersion = safeKeys.some(
-      (key) => key === 'password_hash' || key === 'role' || key === 'permissions'
+      (key) =>
+        key === 'password_hash' ||
+        key === 'role' ||
+        key === 'permissions' ||
+        key === 'is_active'
     );
     const versionClause = shouldBumpTokenVersion
       ? ', token_version = COALESCE(token_version, 1) + 1'

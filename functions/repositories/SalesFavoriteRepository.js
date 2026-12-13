@@ -1,24 +1,99 @@
 import { generateId, now } from '../api/utils/id.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
-import { NON_SELLABLE_CATEGORY_IDS } from '../../shared/utils/category-taxonomy.js';
+import {
+  NON_SELLABLE_CATEGORY_IDS,
+  NON_SELLABLE_CATEGORY_NAMES,
+} from '../../shared/utils/category-taxonomy.js';
 import { BadRequestError, NotFoundError } from '../lib/hono/errors.js';
+import { isUniqueConstraintError } from '../lib/db/errors.js';
 
 export const MAX_FAVORITES_PER_SALESPERSON = 1000;
 
-function isUniqueConstraintError(error) {
-  const msg = String(error?.message || '');
-  return /UNIQUE constraint failed/i.test(msg);
+const NON_SELLABLE_CATEGORY_TOKENS = Object.freeze([
+  ...new Set([...NON_SELLABLE_CATEGORY_IDS, ...NON_SELLABLE_CATEGORY_NAMES]),
+]);
+const NON_SELLABLE_SEED_JSON = JSON.stringify(NON_SELLABLE_CATEGORY_TOKENS);
+const NON_SELLABLE_IDS_JSON = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
+
+// 仅缓存确认存在的可选表（绝不将瞬态查询失败缓存为 false 导致永久降级）
+const confirmedOptionalTablesByDb = new WeakMap();
+
+async function hasOptionalTable(db, tableName) {
+  if (!db) return false;
+  let tableSet = confirmedOptionalTablesByDb.get(db);
+  if (tableSet?.has(tableName)) return true;
+  try {
+    const row = await db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+      .bind(tableName)
+      .first();
+    if (row) {
+      if (!tableSet) {
+        tableSet = new Set();
+        confirmedOptionalTablesByDb.set(db, tableSet);
+      }
+      tableSet.add(tableName);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
-function buildActiveSellableProductClause(alias = 'p', projAlias = 'pp') {
-  const nonSellablePlaceholders = NON_SELLABLE_CATEGORY_IDS.map(() => '?').join(', ');
-  const clause = `
-    COALESCE(${projAlias}.active_variant_count, 0) > 0
-    AND COALESCE(${alias}.category, '') NOT IN (${nonSellablePlaceholders})
-  `;
+async function buildActiveSellableProductClause(db, alias = 'p', projAlias = 'pp') {
+  const [hasCategories, hasProductCategories] = await Promise.all([
+    hasOptionalTable(db, 'categories'),
+    hasOptionalTable(db, 'product_categories'),
+  ]);
+
+  const clauses = [`COALESCE(${projAlias}.active_variant_count, 0) > 0`];
+  const params = [];
+
+  if (hasCategories) {
+    const vmTreeCte = `WITH RECURSIVE
+      vm_seed(val) AS (SELECT value FROM json_each(?)),
+      vm_tree(id, name) AS (
+        SELECT val, val FROM vm_seed
+        UNION
+        SELECT c.id, c.name FROM categories c JOIN vm_seed s ON (c.id = s.val OR c.name = s.val)
+        UNION
+        SELECT child.id, child.name FROM categories child JOIN vm_tree parent ON child.parent_id = parent.id
+      )`;
+    clauses.push(
+      `(${alias}.category IS NULL OR ${alias}.category NOT IN (${vmTreeCte} SELECT name FROM vm_tree))`
+    );
+    params.push(NON_SELLABLE_SEED_JSON);
+    if (hasProductCategories) {
+      clauses.push(
+        `NOT EXISTS (
+          SELECT 1 FROM product_categories pc_ex
+          WHERE pc_ex.product_id = ${alias}.id
+            AND pc_ex.category_id IN (${vmTreeCte} SELECT id FROM vm_tree)
+        )`
+      );
+      params.push(NON_SELLABLE_SEED_JSON);
+    }
+  } else {
+    clauses.push(
+      `(${alias}.category IS NULL OR ${alias}.category NOT IN (SELECT value FROM json_each(?)))`
+    );
+    params.push(NON_SELLABLE_SEED_JSON);
+    if (hasProductCategories) {
+      clauses.push(
+        `NOT EXISTS (
+          SELECT 1 FROM product_categories pc_ex
+          WHERE pc_ex.product_id = ${alias}.id
+            AND pc_ex.category_id IN (SELECT value FROM json_each(?))
+        )`
+      );
+      params.push(NON_SELLABLE_IDS_JSON);
+    }
+  }
+
   return {
-    clause,
-    params: [...NON_SELLABLE_CATEGORY_IDS],
+    clause: clauses.join(' AND '),
+    params,
   };
 }
 
@@ -33,7 +108,7 @@ export class SalesFavoriteRepository {
   }
 
   async assertSellableProductExists(productId) {
-    const sellable = buildActiveSellableProductClause('p', 'pp');
+    const sellable = await buildActiveSellableProductClause(this.db, 'p', 'pp');
     const row = await this.db
       .prepare(
         `SELECT p.id, p.name
@@ -55,7 +130,7 @@ export class SalesFavoriteRepository {
    * 轻量收藏摘要（驱动全站商品卡片/详情页心形点亮与底部导航角标）
    */
   async getSummary(salespersonId) {
-    const sellable = buildActiveSellableProductClause('p', 'pp');
+    const sellable = await buildActiveSellableProductClause(this.db, 'p', 'pp');
     const { results: rows = [] } = await this.db
       .prepare(
         `SELECT sf.product_id
@@ -77,7 +152,7 @@ export class SalesFavoriteRepository {
   }
 
   /**
-   * 收藏商品（幂等）
+   * 收藏商品（幂等 + SQL 原子上限守卫）
    */
   async addFavorite(salespersonId, { productId }) {
     const product = await this.assertSellableProductExists(productId);
@@ -101,26 +176,53 @@ export class SalesFavoriteRepository {
       };
     }
 
-    const countRow = await this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM sales_favorites WHERE salesperson_id = ?`)
-      .bind(salespersonId)
-      .first();
-    if (Number(countRow?.cnt || 0) >= MAX_FAVORITES_PER_SALESPERSON) {
-      throw new BadRequestError(`最多支持收藏 ${MAX_FAVORITES_PER_SALESPERSON} 款商品`);
-    }
-
     const favoriteId = generateId();
     const ts = now();
 
     try {
-      await this.db
+      // 原子条件写入：在单条 SQL 内校验当前销售员收藏数未超上限，消除高并发 check-then-act 超发
+      const insertResult = await this.db
         .prepare(
           `INSERT INTO sales_favorites
              (id, salesperson_id, product_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ?
+           WHERE (
+             SELECT COUNT(*)
+             FROM sales_favorites
+             WHERE salesperson_id = ?
+           ) < ?`
         )
-        .bind(favoriteId, salespersonId, productId, ts, ts)
+        .bind(
+          favoriteId,
+          salespersonId,
+          productId,
+          ts,
+          ts,
+          salespersonId,
+          MAX_FAVORITES_PER_SALESPERSON
+        )
         .run();
+
+      if (Number(insertResult?.meta?.changes || 0) === 0) {
+        const concurrent = await this.db
+          .prepare(
+            `SELECT id, created_at FROM sales_favorites
+             WHERE salesperson_id = ? AND product_id = ?
+             LIMIT 1`
+          )
+          .bind(salespersonId, productId)
+          .first();
+        if (concurrent) {
+          return {
+            favoriteId: concurrent.id,
+            productId,
+            productName: product.name,
+            created: false,
+            createdAt: Number(concurrent.created_at || ts),
+          };
+        }
+        throw new BadRequestError(`最多支持收藏 ${MAX_FAVORITES_PER_SALESPERSON} 款商品`);
+      }
     } catch (error) {
       if (!isUniqueConstraintError(error)) throw error;
       const concurrent = await this.db
@@ -179,7 +281,7 @@ export class SalesFavoriteRepository {
    * 分页查询收藏商品（支持关键词筛选，按收藏时间倒序）
    */
   async listFavorites(salespersonId, { search = '', page = 1, limit = 20 } = {}) {
-    const sellable = buildActiveSellableProductClause('p', 'pp');
+    const sellable = await buildActiveSellableProductClause(this.db, 'p', 'pp');
     const whereClauses = ['sf.salesperson_id = ?', sellable.clause];
     const params = [salespersonId, ...sellable.params];
 

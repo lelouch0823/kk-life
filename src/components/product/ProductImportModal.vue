@@ -233,6 +233,8 @@ const {
   handleConfirmMapping: _handleConfirmMapping,
   resetParsing,
 } = useImportParsing({ t, addToast, workflow });
+// 保留 setupState 上的 rawFileRows 供外部单测读写映射源数据
+void rawFileRows;
 
 const {
   imageUploadFiles,

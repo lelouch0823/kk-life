@@ -153,4 +153,31 @@ describe('Header notification mode', () => {
 
     expect(mocks.searchQuery.value).toBe('pending order');
   });
+
+  it('does not start orphan notification polling if unmounted before loadPermissions resolves', async () => {
+    let resolvePerms;
+    mocks.loadPermissions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePerms = resolve;
+        })
+    );
+
+    const wrapper = mount(Header, {
+      global: {
+        stubs: {
+          NotificationList: true,
+          AppIcon: true,
+          SearchInput: SearchInputStub,
+        },
+      },
+    });
+
+    wrapper.unmount();
+    resolvePerms();
+    await flushPromises();
+
+    expect(mocks.setAdminMode).not.toHaveBeenCalled();
+    expect(mocks.startPolling).not.toHaveBeenCalled();
+  });
 });

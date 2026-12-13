@@ -9,6 +9,7 @@ import { useAuth } from '@/composables/useAuth';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { handleApiError } from '@/utils/api-helpers';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 // ============================================================
 // 类型定义
@@ -64,6 +65,10 @@ interface AddFilesPayload {
 
 // 全局状态：当前空间详情
 const currentSpace = ref<SpaceDetail | null>(null);
+
+registerSessionCleanup(() => {
+  currentSpace.value = null;
+});
 
 export function useSpaces() {
   const { authFetch } = useAuth();

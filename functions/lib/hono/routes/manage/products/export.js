@@ -98,7 +98,7 @@ app.get('/', async (c) => {
     });
   } catch (error) {
     console.error('Product export failed:', error);
-    return c.json({ success: false, error: error?.message || 'Product export failed' }, 500);
+    return c.json({ success: false, error: 'Product export failed' }, 500);
   }
 });
 

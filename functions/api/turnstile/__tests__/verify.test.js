@@ -48,6 +48,16 @@ describe('turnstile verify function', () => {
     expect(await json(response)).toMatchObject({ success: false });
   });
 
+  it('fails closed in preview even when site key and secret are both missing', async () => {
+    const response = await onRequestPost({
+      request: request(JSON.stringify({ token: 'token-1' })),
+      env: { ENVIRONMENT: 'preview' },
+    });
+
+    expect(response.status).toBe(503);
+    expect(await json(response)).toMatchObject({ success: false });
+  });
+
   it('sends Turnstile verification with an abort signal and fails closed on timeout', async () => {
     vi.stubGlobal(
       'fetch',

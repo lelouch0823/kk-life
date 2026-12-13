@@ -212,6 +212,52 @@ test_store_manager_deny_privilege_escalation if {
   }
 }
 
+test_store_manager_users_write_fail_closed_when_target_roles_missing_on_resource if {
+  subject := {
+    "assignments": [{"role": "store_manager", "scope_type": "store", "scope_id": "store_hz"}]
+  }
+  # 路由入口级（type == "api_route" 且未指定 target_roles）允许进入，由服务层继续校验
+  authz.allow with input as {
+    "subject": subject,
+    "action": "users:write",
+    "resource": {"type": "api_route"},
+    "context": {"method": "POST"}
+  }
+  # 显式资源级未提供 target_roles 时必须 fail-closed 拒绝
+  not authz.allow with input as {
+    "subject": subject,
+    "action": "users:write",
+    "resource": {"type": "member", "store_id": "store_hz"},
+    "context": {"method": "POST"}
+  }
+  not authz.allow with input as {
+    "subject": subject,
+    "action": "users:write",
+    "resource": {"type": "action"},
+    "context": {"method": "POST"}
+  }
+  # 即使在 api_route 上显式提供非法或空 target_roles 也必须拒绝
+  not authz.allow with input as {
+    "subject": subject,
+    "action": "users:write",
+    "resource": {"type": "api_route", "target_roles": ["admin"]},
+    "context": {"method": "POST"}
+  }
+  not authz.allow with input as {
+    "subject": subject,
+    "action": "users:write",
+    "resource": {"type": "member", "store_id": "store_hz", "target_roles": []},
+    "context": {"method": "POST"}
+  }
+  # 显式传入纯 sales 放行
+  authz.allow with input as {
+    "subject": subject,
+    "action": "users:write",
+    "resource": {"type": "action", "target_roles": ["sales"]},
+    "context": {"method": "POST"}
+  }
+}
+
 # ==================== 多角色 & 多店督导组合 ====================
 
 test_dual_role_store_manager_and_sales_union if {

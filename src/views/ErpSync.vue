@@ -638,8 +638,47 @@ function logStatusClass(status) {
   return 'text-(--text-muted)';
 }
 
+const ERP_SYNC_LABEL_KEYS = {
+  'erpSync.adapter': {
+    generic: 'erpSync.adapter.generic',
+    rest: 'erpSync.adapter.rest',
+    kingdee: 'erpSync.adapter.kingdee',
+    yonyou: 'erpSync.adapter.yonyou',
+    sap: 'erpSync.adapter.sap',
+  },
+  'erpSync.direction': {
+    push: 'erpSync.direction.push',
+    pull: 'erpSync.direction.pull',
+    bidirectional: 'erpSync.direction.bidirectional',
+  },
+  'erpSync.syncStatus': {
+    success: 'erpSync.syncStatus.success',
+    partial: 'erpSync.syncStatus.partial',
+    failed: 'erpSync.syncStatus.failed',
+    never: 'erpSync.syncStatus.never',
+  },
+  'erpSync.entity': {
+    product: 'erpSync.entity.product',
+    customer: 'erpSync.entity.customer',
+    order: 'erpSync.entity.order',
+  },
+  'erpSync.action': {
+    create: 'erpSync.action.create',
+    update: 'erpSync.action.update',
+    delete: 'erpSync.action.delete',
+  },
+  'erpSync.logStatus': {
+    pending: 'erpSync.logStatus.pending',
+    success: 'erpSync.logStatus.success',
+    failed: 'erpSync.logStatus.failed',
+    conflict: 'erpSync.logStatus.conflict',
+  },
+};
+
 function translatedLabel(path, value) {
-  return t(`${path}.${value}`, formatReadableLabel(value));
+  const key = ERP_SYNC_LABEL_KEYS[path]?.[value];
+  if (key) return t(key, formatReadableLabel(value));
+  return formatReadableLabel(value);
 }
 
 onMounted(loadConnections);

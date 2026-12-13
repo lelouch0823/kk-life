@@ -373,7 +373,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onActivated, onUnmounted, watch } from 'vue';
+import { ref, computed, onMounted, onActivated, onDeactivated, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { onClickOutside } from '@vueuse/core';
 import { useI18n } from '@/composables/useI18n';
@@ -810,12 +810,22 @@ onClickOutside(exportDropdownRef, () => {
   showExportDropdown.value = false;
 });
 
-onMounted(() => {
+const startCustomersRefreshSubscription = () => {
+  if (stopCustomersRefreshSubscription) return;
   stopCustomersRefreshSubscription = subscribeModule('customers', () => {
     if (!showFormModal.value) {
       loadCustomers();
     }
   });
+};
+
+const stopCustomersRefreshSubscriptionSafe = () => {
+  stopCustomersRefreshSubscription?.();
+  stopCustomersRefreshSubscription = null;
+};
+
+onMounted(() => {
+  startCustomersRefreshSubscription();
 
   loadCustomers();
 });
@@ -824,6 +834,7 @@ onMounted(() => {
 // 用 initialized 标志去重，避免重复请求
 let customersActivated = false;
 onActivated(() => {
+  startCustomersRefreshSubscription();
   if (!customersActivated) {
     customersActivated = true;
     return;
@@ -831,9 +842,12 @@ onActivated(() => {
   loadCustomers();
 });
 
+onDeactivated(() => {
+  stopCustomersRefreshSubscriptionSafe();
+});
+
 onUnmounted(() => {
-  stopCustomersRefreshSubscription?.();
-  stopCustomersRefreshSubscription = null;
+  stopCustomersRefreshSubscriptionSafe();
 });
 
 watch([showDetailPanel, viewingCustomer], ([isOpen, customer]) => {

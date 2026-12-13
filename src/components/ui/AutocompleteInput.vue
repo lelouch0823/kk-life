@@ -26,17 +26,7 @@
       />
       <!-- 加载指示器 -->
       <div v-if="loading" class="pointer-events-none absolute inset-y-0 right-3 flex items-center">
-        <svg class="size-4 animate-spin text-(--text-muted)" viewBox="0 0 24 24" fill="none">
-          <circle
-            class="opacity-25"
-            cx="12"
-            cy="12"
-            r="10"
-            stroke="currentColor"
-            stroke-width="3"
-          />
-          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-        </svg>
+        <AppIcon name="spinner" class="size-4 animate-spin text-(--text-muted)" />
       </div>
     </div>
 
@@ -91,6 +81,7 @@
 import { ref, computed, watch, useId, useTemplateRef, onUnmounted } from 'vue';
 import { useElementBounding } from '@vueuse/core';
 import { escapeHtml } from '@/utils/html';
+import AppIcon from '@/components/ui/AppIcon.vue';
 
 /**
  * @typedef {Object} SuggestionItem

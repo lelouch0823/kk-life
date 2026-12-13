@@ -5,6 +5,9 @@ const checkAuthMock = vi.fn();
 const canMock = vi.fn();
 const clearPermissionsMock = vi.fn();
 const isAuthenticated = ref(true);
+const currentUser = ref({ id: 'u-1', role: 'admin' });
+const canAccessAdmin = ref(true);
+const canAccessSales = ref(false);
 
 vi.mock('nprogress', () => ({
   default: {
@@ -24,6 +27,9 @@ vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({
     checkAuth: checkAuthMock,
     isAuthenticated,
+    currentUser,
+    canAccessAdmin,
+    canAccessSales,
   }),
 }));
 
@@ -42,6 +48,9 @@ describe('forbidden flow', () => {
     canMock.mockReset();
     clearPermissionsMock.mockReset();
     isAuthenticated.value = true;
+    currentUser.value = { id: 'u-1', role: 'admin' };
+    canAccessAdmin.value = true;
+    canAccessSales.value = false;
   });
 
   it('navigates to unified forbidden page when route permission fails', async () => {
@@ -73,5 +82,16 @@ describe('forbidden flow', () => {
     await router.isReady();
 
     expect(router.currentRoute.value.name).toBe('Files');
+  });
+
+  it('lands on Forbidden without redirect loop when user has neither admin nor sales access', async () => {
+    canAccessAdmin.value = false;
+    canAccessSales.value = false;
+    const { default: router } = await import('@/router/index.js');
+
+    await router.push('/admin/files');
+    await router.isReady();
+
+    expect(router.currentRoute.value.name).toBe('Forbidden');
   });
 });

@@ -274,12 +274,6 @@ app.patch('/:id', zValidator('json', UpdateAdminOrderSchema), async (c) => {
     deferNotifications: true,
   });
 
-  if (updateResult?.outboxEvents?.length) {
-    const publisher = new DomainOutboxPublisher(env.DB);
-    await publisher.publish(updateResult.outboxEvents);
-    scheduleOutboxProcessing(c, `order-update:${id}`);
-  }
-
   let updatedOrder = null;
   const nextStatus = finalUpdates?.status ?? order.status;
   const nextVariantId = hasVariantIdPayload ? normalizedVariantId : order.variantId;
@@ -334,6 +328,14 @@ app.patch('/:id', zValidator('json', UpdateAdminOrderSchema), async (c) => {
     actorId: actor.id,
     actorName: actor.name,
   });
+
+  // 先完成 DemandService 预留同步、投影刷新与终态行级预留清算，再发布 Outbox 与触发缓存失效，
+  // 避免后台 cache 消费者早于投影刷新执行导致边缘缓存回填陈旧库存。
+  if (updateResult?.outboxEvents?.length) {
+    const publisher = new DomainOutboxPublisher(env.DB);
+    await publisher.publish(updateResult.outboxEvents);
+    scheduleOutboxProcessing(c, `order-update:${id}`);
+  }
   scheduleAuditEvent(c, {
     domain: 'orders',
     action: 'order.update',

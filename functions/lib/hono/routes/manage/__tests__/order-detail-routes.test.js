@@ -1211,4 +1211,46 @@ describe('manage order detail routes', () => {
     expect(res.status).toBe(403);
     expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
   });
+
+  it('[H4] publishes Outbox events only after DemandService reservation sync finishes', async () => {
+    const callOrder = [];
+    mocks.processOrderUpdate.mockResolvedValue({
+      changes: [{ field: 'status', from: 'pending', to: 'confirmed' }],
+      outboxEvents: [{ event_type: 'order_updated', aggregate_id: 'order-1' }],
+      updatedOrder: {
+        id: 'order-1',
+        order_no: 'ORD-001',
+        status: 'confirmed',
+        product_id: 'prod-1',
+        variant_id: 'var-1',
+        quantity: 2,
+      },
+    });
+    mocks.syncOrderTransition.mockImplementation(async () => {
+      callOrder.push('demand');
+      return { ok: true };
+    });
+    mocks.publish.mockImplementation(async () => {
+      callOrder.push('outbox');
+      return [];
+    });
+
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/orders/order-1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          updates: { status: 'confirmed' },
+          reason: 'confirm order',
+        }),
+      },
+      { DB: { prepare: vi.fn() } },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(200);
+    expect(callOrder).toEqual(['demand', 'outbox']);
+  });
 });

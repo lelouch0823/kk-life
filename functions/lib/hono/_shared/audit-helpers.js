@@ -152,7 +152,14 @@ export function getAuditScheduler(c) {
     executionCtx = null;
   }
   if (executionCtx?.waitUntil) {
-    return (promise) => executionCtx.waitUntil(withRejectionGuard(promise));
+    return (promise) => {
+      const guarded = withRejectionGuard(promise);
+      try {
+        executionCtx.waitUntil(guarded);
+      } catch {
+        return guarded;
+      }
+    };
   }
   return async (promise) => {
     await withRejectionGuard(promise);

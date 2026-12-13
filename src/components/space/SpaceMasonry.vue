@@ -109,6 +109,7 @@ import Lightbox from '@/components/ui/Lightbox.vue';
 
 const props = defineProps({
   space: { type: Object, required: true },
+  downloadFetcher: { type: Function, default: null },
 });
 
 const { t } = useI18n();
@@ -142,7 +143,7 @@ const nextFile = () => {
 };
 
 const handleDownloadAll = () => {
-  downloadAll(props.space.files, props.space.name);
+  downloadAll(props.space.files, props.space.name, { fetcher: props.downloadFetcher });
 };
 </script>
 

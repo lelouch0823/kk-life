@@ -49,8 +49,24 @@ async function ensureSalespersonAnchorForUnifiedUser(db, user) {
     };
   }
 
-  // 全局超管/多角色用户切入销售端时，若尚未有 salespersons 外键锚点行，惰性补齐（支持下单 FK）
+  // 全局超管/多角色用户切入销售端时，若尚未有 salespersons 外键锚点行，惰性补齐（支持下单 FK）。
+  // 若为环境变量 Root Admin（不在 users 表），须将 user_id 置为 NULL，避免触发 salespersons.user_id 外键约束失败。
   const nowMs = Date.now();
+  let linkedUserId = null;
+  try {
+    const userRow = await db
+      .prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+      .bind(user.id)
+      .first();
+    if (userRow?.id) {
+      linkedUserId = userRow.id;
+    }
+  } catch (err) {
+    if (!/no such (table|column)/i.test(String(err?.message || ''))) {
+      throw err;
+    }
+  }
+
   try {
     await db
       .prepare(
@@ -65,14 +81,17 @@ async function ensureSalespersonAnchorForUnifiedUser(db, user) {
         user.store || null,
         user.phone || null,
         user.id,
-        user.id,
+        linkedUserId,
         user.primaryStoreId || null,
         nowMs,
         nowMs
       )
       .run();
-  } catch {
-    // 非迁移态 mock DB 忽略惰性锚点创建失败
+  } catch (err) {
+    if (!/no such (table|column)/i.test(String(err?.message || ''))) {
+      console.error('[sales-auth] Failed to ensure salesperson anchor:', err?.message || err);
+      throw err;
+    }
   }
 
   return {

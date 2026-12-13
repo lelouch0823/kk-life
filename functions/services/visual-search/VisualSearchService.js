@@ -760,6 +760,11 @@ export class VisualSearchService {
           dimensions: this.config.dimensions,
           now: this.now(),
         });
+      } else if (activeMeta) {
+        // 无任何可发布向量时显式失活旧快照，防止继续召回已下架/已清空商品
+        await this.db
+          .prepare('UPDATE visual_search_snapshots SET is_active = 0 WHERE is_active = 1')
+          .run();
       }
       if (deletedCount > 0) {
         await this.db

@@ -43,7 +43,11 @@ const topPaddingClass = computed(() => (props.flush || props.topFlush ? 'pt-0' :
 
 const bottomPaddingClass = computed(() => {
   if (props.bottomSpace === 'action') return 'sales-pad-bottom-action';
-  if (props.bottomSpace === 'none') return props.flush ? 'pb-[env(safe-area-inset-bottom)]' : 'pb-8';
+  if (props.bottomSpace === 'none') {
+    return props.flush
+      ? 'pb-[env(safe-area-inset-bottom)]'
+      : 'pb-[calc(2rem+env(safe-area-inset-bottom))]';
+  }
   return 'sales-pad-bottom-nav';
 });
 </script>

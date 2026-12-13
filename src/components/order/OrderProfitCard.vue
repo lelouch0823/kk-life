@@ -129,7 +129,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import { formatOrderCostSourceLabel } from '@/utils/display-labels';
 import { formatAmount } from '@/utils/formatters';
 
-const props = defineProps({
+defineProps({
   profit: {
     type: Object,
     default: null,

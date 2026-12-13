@@ -453,6 +453,7 @@ import Lightbox from '@/components/ui/Lightbox.vue';
 
 const props = defineProps({
   space: { type: Object, required: true },
+  downloadFetcher: { type: Function, default: null },
 });
 
 const showPdfPreview = ref(false);
@@ -605,7 +606,7 @@ const currentFile = computed(() => {
 });
 
 const handleDownloadAll = () => {
-  downloadAll(displayFiles.value, props.space.name);
+  downloadAll(displayFiles.value, props.space.name, { fetcher: props.downloadFetcher });
 };
 
 const nextImage = () => {

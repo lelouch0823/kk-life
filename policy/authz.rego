@@ -95,8 +95,17 @@ delegated_target_roles_safe("admin", "users:write") if {
   true
 }
 
+# 路由入口级粗粒度放行（type == "api_route" 且未传入 target_roles；具体目标角色由服务层委派守卫二次拦截）
 delegated_target_roles_safe("store_manager", "users:write") if {
-  target_roles := object.get(object.get(input, "resource", {}), "target_roles", ["sales"])
+  resource := object.get(input, "resource", {})
+  object.get(resource, "type", "") == "api_route"
+  not "target_roles" in object.keys(resource)
+}
+
+# 显式资源级或携带 target_roles 的校验：缺省 target_roles 为 []（fail-closed），仅允许非空纯 {"sales"}
+delegated_target_roles_safe("store_manager", "users:write") if {
+  resource := object.get(input, "resource", {})
+  target_roles := object.get(resource, "target_roles", [])
   count(target_roles) > 0
   every r in target_roles {
     r == "sales"

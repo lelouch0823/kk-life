@@ -14,7 +14,7 @@
  *
  * @module composables/useInfiniteScroll
  */
-import { ref, watch, onMounted, onScopeDispose, type Ref } from 'vue';
+import { ref, watch, onMounted, onScopeDispose } from 'vue';
 
 interface UseInfiniteScrollOptions {
   threshold?: number;
@@ -72,7 +72,7 @@ export function useInfiniteScroll(loadMoreFn: () => Promise<void>, options: UseI
       // 自动重试
       if (currentRetry < retryCount && !isUnmounted) {
         currentRetry++;
-        console.log(`[useInfiniteScroll] Retrying (${currentRetry}/${retryCount}) in ${retryDelay}ms...`);
+        console.warn(`[useInfiniteScroll] Retrying (${currentRetry}/${retryCount}) in ${retryDelay}ms...`);
         setTimeout(() => {
           if (!isUnmounted) {
             isLoading.value = false;

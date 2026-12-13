@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useAIChatSession } from '../useAIChatSession.js';
+import { runSessionCleanup } from '@/utils/session-cleanup';
 
 describe('useAIChatSession', () => {
   beforeEach(() => {
@@ -49,5 +50,32 @@ describe('useAIChatSession', () => {
 
     expect(session.messages.value).toHaveLength(2);
     expect(session.messages.value.at(-1)).toEqual(expect.objectContaining({ role: 'user' }));
+  });
+
+  it('re-renders stored assistant html instead of trusting cached html and resets on session cleanup', () => {
+    const storageKey = 'ai-chat-session-security-test';
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify([
+        {
+          role: 'assistant',
+          content: '安全正文',
+          html: '<img src=x onerror=alert(1)>',
+        },
+      ])
+    );
+
+    const session = useAIChatSession({
+      storageKey,
+      welcomeContent: '欢迎使用',
+      renderAssistantHtml: (content) => `<p>${content}</p>`,
+    });
+
+    expect(session.messages.value).toHaveLength(1);
+    expect(session.messages.value[0].html).toBe('<p>安全正文</p>');
+
+    runSessionCleanup();
+    expect(session.messages.value).toHaveLength(1);
+    expect(session.messages.value[0].content).toBe('欢迎使用');
   });
 });

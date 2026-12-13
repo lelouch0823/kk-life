@@ -660,7 +660,17 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, onUnmounted, defineAsyncComponent, watch, computed } from 'vue';
+import {
+  ref,
+  reactive,
+  onMounted,
+  onActivated,
+  onDeactivated,
+  onUnmounted,
+  defineAsyncComponent,
+  watch,
+  computed,
+} from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useProducts } from '@/composables/useProducts';
 import { useCategories } from '@/composables/useCategories';
@@ -1274,7 +1284,8 @@ const brandOptions = computed(() => availableFilters.value?.brands || []);
 
 const categoryOptions = computed(() => availableFilters.value?.categories || []);
 
-onMounted(async () => {
+const startProductsRefreshSubscription = () => {
+  if (stopProductsRefreshSubscription) return;
   stopProductsRefreshSubscription = subscribeModule('products', () => {
     if (
       !showCreateModal.value &&
@@ -1285,6 +1296,15 @@ onMounted(async () => {
       refreshCurrentView({}, true);
     }
   });
+};
+
+const stopProductsRefreshSubscriptionSafe = () => {
+  stopProductsRefreshSubscription?.();
+  stopProductsRefreshSubscription = null;
+};
+
+onMounted(async () => {
+  startProductsRefreshSubscription();
 
   reloadProducts();
   loadTree();
@@ -1305,9 +1325,16 @@ onMounted(async () => {
   }
 });
 
+onActivated(() => {
+  startProductsRefreshSubscription();
+});
+
+onDeactivated(() => {
+  stopProductsRefreshSubscriptionSafe();
+});
+
 onUnmounted(() => {
-  stopProductsRefreshSubscription?.();
-  stopProductsRefreshSubscription = null;
+  stopProductsRefreshSubscriptionSafe();
   revokeVisualPreview();
 });
 

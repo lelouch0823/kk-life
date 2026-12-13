@@ -1,6 +1,8 @@
 import { generateId, now } from '../api/utils/id.js';
+import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { safeJsonParse } from '../api/utils/json.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { BadRequestError } from '../lib/hono/errors.js';
 
 const ACTIVE_STATUS = 'active';
 const ARCHIVED_STATUS = 'archived';
@@ -230,32 +232,37 @@ export class ProductDimensionRepository {
     if (dimensions.length === 0) return [];
 
     const dimensionIds = dimensions.map((item) => item.id);
-    const placeholders = dimensionIds.map(() => '?').join(',');
-    const valuesResult = await this.db
-      .prepare(
-        `SELECT * FROM product_dimension_values WHERE dimension_id IN (${placeholders}) ORDER BY sort_order ASC, created_at ASC`
-      )
-      .bind(...dimensionIds)
-      .all();
-    const aliasesResult = await this.db
-      .prepare(
-        `SELECT * FROM product_dimension_aliases WHERE dimension_id IN (${placeholders}) ORDER BY created_at DESC`
-      )
-      .bind(...dimensionIds)
-      .all();
-
     const valuesByDimension = new Map();
-    for (const value of valuesResult.results || []) {
-      const list = valuesByDimension.get(value.dimension_id) || [];
-      list.push(value);
-      valuesByDimension.set(value.dimension_id, list);
-    }
-
     const aliasesByDimension = new Map();
-    for (const alias of aliasesResult.results || []) {
-      const list = aliasesByDimension.get(alias.dimension_id) || [];
-      list.push(alias);
-      aliasesByDimension.set(alias.dimension_id, list);
+
+    for (const dimChunk of chunkArray(dimensionIds, SAFE_DIMENSION_IN_CHUNK_SIZE)) {
+      const placeholders = dimChunk.map(() => '?').join(',');
+      const [valuesResult, aliasesResult] = await Promise.all([
+        this.db
+          .prepare(
+            `SELECT * FROM product_dimension_values WHERE dimension_id IN (${placeholders}) ORDER BY sort_order ASC, created_at ASC`
+          )
+          .bind(...dimChunk)
+          .all(),
+        this.db
+          .prepare(
+            `SELECT * FROM product_dimension_aliases WHERE dimension_id IN (${placeholders}) ORDER BY created_at DESC`
+          )
+          .bind(...dimChunk)
+          .all(),
+      ]);
+
+      for (const value of valuesResult?.results || []) {
+        const list = valuesByDimension.get(value.dimension_id) || [];
+        list.push(value);
+        valuesByDimension.set(value.dimension_id, list);
+      }
+
+      for (const alias of aliasesResult?.results || []) {
+        const list = aliasesByDimension.get(alias.dimension_id) || [];
+        list.push(alias);
+        aliasesByDimension.set(alias.dimension_id, list);
+      }
     }
 
     return dimensions.map((dimension) => ({
@@ -757,14 +764,12 @@ export class ProductDimensionRepository {
 
     const mergePlan = await this._buildMergeKeepStatements(productId, dimensionId, timestamp);
     const allStatements = [...mergePlan.statements, archiveDimStmt, archiveValuesStmt];
-    if (allStatements.length <= 100) {
-      await this.db.batch(allStatements);
-    } else {
-      if (mergePlan.statements.length > 0) {
-        await executeBatchChunks(this.db, mergePlan.statements);
-      }
-      await this.db.batch([archiveDimStmt, archiveValuesStmt]);
+    if (allStatements.length > D1_MAX_BATCH_SIZE) {
+      throw new BadRequestError(
+        `该维度合并移除涉及 ${allStatements.length} 条写入语句，超出单事务原子上限 ${D1_MAX_BATCH_SIZE}，请先分批归档多余变体后重试`
+      );
     }
+    await this.db.batch(allStatements);
     return {
       dimension: { ...row, status: ARCHIVED_STATUS, updated_at: timestamp },
       effect: { deduped: mergePlan.deduped, updated: mergePlan.updated },

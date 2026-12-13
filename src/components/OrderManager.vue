@@ -285,6 +285,7 @@ import {
   onMounted,
   onUnmounted,
   onActivated,
+  onDeactivated,
   computed,
   watch,
   reactive,
@@ -796,12 +797,24 @@ watch([showDetailModal, viewingOrder], ([isOpen, order]) => {
 });
 
 // Lifecycle
-onMounted(() => {
+const startOrdersRefreshSubscription = () => {
+  if (stopOrdersRefreshSubscription) return;
   stopOrdersRefreshSubscription = subscribeModule('orders', () => {
     if (!showEditModal.value && !showDetailModal.value && !showCreateModal.value) {
       refreshOrders();
     }
   });
+};
+
+const stopOrdersRefreshSubscriptionSafe = () => {
+  stopOrdersRefreshSubscription?.();
+  stopOrdersRefreshSubscription = null;
+};
+
+let skipFirstActivated = true;
+
+onMounted(() => {
+  startOrdersRefreshSubscription();
 
   // 从 URL 参数读取销售筛选 (从销售管理页面跳转过来)
   const salespersonParam = route.query.salesperson;
@@ -809,14 +822,23 @@ onMounted(() => {
     filterState.value.salesperson = salespersonParam;
   }
 
-  // 使用 refreshOrders以确保应用所有当前筛选条件
+  // 使用 refreshOrders 以确保应用所有当前筛选条件
   refreshOrders();
   // 初始化完成后允许 watch 监听后续变化
   finishInitialization();
 });
 
 onActivated(() => {
+  startOrdersRefreshSubscription();
+  if (skipFirstActivated) {
+    skipFirstActivated = false;
+    return;
+  }
   refreshOrders();
+});
+
+onDeactivated(() => {
+  stopOrdersRefreshSubscriptionSafe();
 });
 
 // Pagination change
@@ -843,7 +865,6 @@ const handleStatusChange = async (order, { status, note, force }) => {
 onUnmounted(() => {
   // 清理局部 UI 状态
   Object.keys(statusChanging).forEach((key) => delete statusChanging[key]);
-  stopOrdersRefreshSubscription?.();
-  stopOrdersRefreshSubscription = null;
+  stopOrdersRefreshSubscriptionSafe();
 });
 </script>

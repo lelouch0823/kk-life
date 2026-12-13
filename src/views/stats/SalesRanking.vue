@@ -156,9 +156,10 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onActivated, onDeactivated, nextTick, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
+import { useChartTheme } from '@/composables/useChartTheme';
 import { API } from '@/utils/constants';
 import { Chart } from '@/utils/chart-setup';
 import { withAlpha, getDashboardChartPalette } from '@/utils/dashboard-charts';
@@ -321,20 +322,29 @@ const renderChart = () => {
   });
 };
 
-onMounted(() => {
-  loadRanking();
+// 主题变化时重新渲染图表（在 keep-alive 失活时暂停观察，避免离屏重建 Chart 实例）
+const chartThemeWatcher = useChartTheme(() => {
+  renderChart();
 });
 
-// 主题变化时重新渲染图表
-if (typeof window !== 'undefined') {
-  const observer = new MutationObserver((mutations) => {
-    mutations.forEach((mutation) => {
-      if (mutation.attributeName === 'class') {
-        renderChart();
-      }
-    });
-  });
-  observer.observe(document.documentElement, { attributes: true });
-  onUnmounted(() => observer.disconnect());
-}
+onMounted(() => {
+  loadRanking();
+  chartThemeWatcher.start();
+});
+
+onActivated(() => {
+  chartThemeWatcher.start();
+});
+
+onDeactivated(() => {
+  chartThemeWatcher.stop();
+});
+
+onUnmounted(() => {
+  chartThemeWatcher.stop();
+  if (chartInstance) {
+    chartInstance.destroy();
+    chartInstance = null;
+  }
+});
 </script>

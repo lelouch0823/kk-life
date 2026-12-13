@@ -8,14 +8,14 @@
  * 3. 下游 AI 请求异常时不回退已预扣配额，从根源阻断重试风暴击穿免费额度。
  */
 
+import { isPreviousWriteAssertionError } from '../../lib/db/errors.js';
 import { getUtcQuotaWindow, resolveVisualSearchConfig } from './config.js';
 
 const ASSERT_PREVIOUS_WRITE_SQL =
   "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$') AS assert_ok";
 
 function isQuotaAssertionFailure(err) {
-  const msg = String(err?.message || '').toLowerCase();
-  return msg.includes('malformed json') || msg.includes('json');
+  return isPreviousWriteAssertionError(err);
 }
 
 export class VisualSearchQuotaGuard {

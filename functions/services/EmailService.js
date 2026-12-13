@@ -136,7 +136,7 @@ export class EmailService {
       return { success: false, error: 'no_recipient' };
     }
 
-    const email = buildOrderConfirmationEmail(order);
+    buildOrderConfirmationEmail(order);
 
     try {
       // Cloudflare Email Workers 方式
@@ -162,7 +162,7 @@ export class EmailService {
    * @param {string} text - 纯文本内容
    * @returns {Promise<{success: boolean, error?: string}>}
    */
-  async send(to, subject, html, text) {
+  async send(_to, _subject, _html, _text) {
     const config = await this.getConfig();
 
     if (!config.enabled) {

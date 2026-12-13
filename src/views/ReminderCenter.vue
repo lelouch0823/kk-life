@@ -153,13 +153,20 @@ const loadErrorValue = computed(() => String(unref(loadError) || ''));
 const isPermissionDenied = computed(() => Boolean(unref(permissionDenied)));
 const permissionReason = computed(() => String(unref(permissionDeniedReason) || ''));
 
+// keep-alive 首次进入 onMounted 与 onActivated 都会触发，用标志位去重避免双请求
+let skipFirstActivated = true;
+
 onMounted(() => {
-  setAdminMode();
+  setAdminMode({ preserveIfSameMode: true });
   fetchNotifications();
 });
 
 // keep-alive 下返回页面时重拉，避免展示陈旧的提醒列表
 onActivated(() => {
+  if (skipFirstActivated) {
+    skipFirstActivated = false;
+    return;
+  }
   fetchNotifications();
 });
 </script>

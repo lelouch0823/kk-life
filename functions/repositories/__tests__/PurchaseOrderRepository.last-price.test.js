@@ -5,7 +5,7 @@ describe('PurchaseOrderRepository last purchase prices', () => {
   it('chunks variant lookups when the requested ids exceed the D1 variable limit', async () => {
     const queryBinds = [];
     const db = {
-      prepare: vi.fn((sql) => ({
+      prepare: vi.fn((_sql) => ({
         bind: (...args) => {
           queryBinds.push(args);
           return {

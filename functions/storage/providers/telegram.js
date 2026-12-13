@@ -5,6 +5,19 @@
 
 import { BaseStorageProvider } from '../base-provider.js';
 import { getFileUrl } from '../_shared/utils.js';
+import {
+  assertSafeExternalUrl,
+  buildSafeExternalFetchOptions,
+} from '../../lib/hono/_shared/url-security.js';
+
+function mergeAbortSignalWithTimeout(callerSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!callerSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([callerSignal, timeoutSignal]);
+  }
+  return callerSignal;
+}
 
 /**
  * Telegram 存储提供者
@@ -91,17 +104,18 @@ export class TelegramStorageProvider extends BaseStorageProvider {
    * @param {Request} [request]
    * @returns {Promise<Response>}
    */
-  async getFile(fileId, request) {
+  async getFile(fileId, request, signal = null) {
     // 提取 Telegram file_id（去除扩展名）
     const telegramFileId = fileId.split('.')[0];
 
     // 获取文件路径
-    const filePath = await this._getFilePath(telegramFileId);
+    const filePath = await this._getFilePath(telegramFileId, signal);
     if (!filePath) {
       return new Response('File not found', { status: 404 });
     }
 
     const fileUrl = `https://api.telegram.org/file/bot${this.env.TG_Bot_Token}/${filePath}`;
+    assertSafeExternalUrl(fileUrl);
 
     // 只传递必要的请求头，避免泄漏 Authorization/Cookie 等敏感信息
     const passthroughHeaders = {};
@@ -112,11 +126,15 @@ export class TelegramStorageProvider extends BaseStorageProvider {
       }
     }
 
-    return fetch(fileUrl, {
-      method: request?.method || 'GET',
-      headers: passthroughHeaders,
-      signal: AbortSignal.timeout(15000), // 15秒超时保护
-    });
+    return fetch(
+      fileUrl,
+      buildSafeExternalFetchOptions({
+        method: request?.method || 'GET',
+        headers: passthroughHeaders,
+        timeoutMs: 15000, // 15秒超时保护
+        signal: mergeAbortSignalWithTimeout(signal, 15000),
+      })
+    );
   }
 
   /**
@@ -139,11 +157,15 @@ export class TelegramStorageProvider extends BaseStorageProvider {
     const apiUrl = `https://api.telegram.org/bot${this.env.TG_Bot_Token}/${apiEndpoint}`;
 
     try {
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        body: formData,
-        signal: AbortSignal.timeout(30000), // 30秒超时保护
-      });
+      assertSafeExternalUrl(apiUrl);
+      const response = await fetch(
+        apiUrl,
+        buildSafeExternalFetchOptions({
+          method: 'POST',
+          body: formData,
+          timeoutMs: 30000, // 30秒超时保护
+        })
+      );
       const responseData = await response.json();
 
       if (response.ok) {
@@ -197,11 +219,22 @@ export class TelegramStorageProvider extends BaseStorageProvider {
    * 获取 Telegram 文件路径
    * @private
    */
-  async _getFilePath(fileId) {
-    const url = `https://api.telegram.org/bot${this.env.TG_Bot_Token}/getFile?file_id=${fileId}`;
+  async _getFilePath(fileId, signal = null) {
+    const url = `https://api.telegram.org/bot${this.env.TG_Bot_Token}/getFile?file_id=${encodeURIComponent(fileId)}`;
 
     try {
-      const response = await fetch(url);
+      assertSafeExternalUrl(url);
+      const response = await fetch(
+        url,
+        buildSafeExternalFetchOptions({
+          timeoutMs: 10000,
+          signal: mergeAbortSignalWithTimeout(signal, 10000),
+        })
+      );
+      if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
+        return null;
+      }
       const data = await response.json();
 
       if (data.ok && data.result?.file_path) {

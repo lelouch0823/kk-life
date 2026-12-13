@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue';
-import { useResource, type ApiResponse } from './useResource';
+import { useResource } from './useResource';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
 

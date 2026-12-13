@@ -4,6 +4,7 @@
  */
 import { success, error } from '../utils/response.js';
 import { MSG } from '../utils/messages.js';
+import { isRemoteProtectedEnv } from '../utils/secret-guard.js';
 
 const rateLimitBuckets = new Map();
 const MAX_RATE_LIMIT_BUCKETS = 5000;
@@ -24,12 +25,8 @@ export function __resetTurnstileRateLimitForTest() {
   rateLimitBuckets.clear();
 }
 
-function isProduction(env = {}) {
-  return String(env.ENVIRONMENT || env.NODE_ENV || '').toLowerCase() === 'production';
-}
-
 function isTurnstileOptional(env = {}) {
-  return !isProduction(env) && !env.TURNSTILE_SITE_KEY;
+  return !isRemoteProtectedEnv(env) && !env.TURNSTILE_SITE_KEY;
 }
 
 function getClientIp(request) {

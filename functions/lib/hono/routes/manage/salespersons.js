@@ -470,9 +470,93 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
     throw new BadRequestError(MSG.SALESPERSON.HAS_ORDERS);
   }
 
+  // 删除前先记录关联统一身份 user_id，并执行最后一位活跃超管护栏校验
+  let linkedUserId = null;
+  if (env?.DB && typeof env.DB.prepare === 'function') {
+    try {
+      const link = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+        .bind(id)
+        .first();
+      linkedUserId = link?.user_id || null;
+      if (linkedUserId) {
+        const isActiveAdmin = await env.DB.prepare(
+          `SELECT 1 FROM users u
+           JOIN user_role_assignments ura ON ura.user_id = u.id
+           WHERE u.id = ? AND u.is_active = 1 AND ura.role = 'admin' AND ura.scope_type = 'global'
+           LIMIT 1`
+        )
+          .bind(linkedUserId)
+          .first();
+        if (isActiveAdmin) {
+          const otherAdmin = await env.DB.prepare(
+            `SELECT COUNT(DISTINCT u.id) AS cnt FROM users u
+             JOIN user_role_assignments ura ON ura.user_id = u.id
+             WHERE u.id != ? AND u.is_active = 1 AND ura.role = 'admin' AND ura.scope_type = 'global'`
+          )
+            .bind(linkedUserId)
+            .first();
+          if (Number(otherAdmin?.cnt || 0) < 1) {
+            throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof ConflictError) throw err;
+      if (!isSchemaMissingError(err)) throw err;
+    }
+  }
+
   const deleted = await repo.delete(id);
   if (!deleted) {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
+  }
+
+  // 同步禁用关联统一身份账户、移除 sales 授权、递增 token_version 并吊销全部活跃会话，
+  // 防止被删销售员凭存量 kk_access/kk_refresh 访问 /sales 触发惰性锚点“复活”。
+  if (linkedUserId && env?.DB && typeof env.DB.prepare === 'function') {
+    const nowMs = Date.now();
+    const cleanupStmts = [
+      env.DB.prepare(
+        `UPDATE users
+         SET is_active = 0,
+             token_version = COALESCE(token_version, 1) + 1,
+             updated_at = ?
+         WHERE id = ?`
+      ).bind(nowMs, linkedUserId),
+      env.DB.prepare(
+        `DELETE FROM user_role_assignments WHERE user_id = ? AND role = 'sales'`
+      ).bind(linkedUserId),
+      env.DB.prepare(
+        `UPDATE user_sessions
+         SET revoked_at = ?, revoke_reason = 'salesperson_deleted'
+         WHERE user_id = ? AND revoked_at IS NULL`
+      ).bind(nowMs, linkedUserId),
+    ];
+    try {
+      if (typeof env.DB.batch === 'function') {
+        await env.DB.batch(cleanupStmts);
+      } else {
+        for (const stmt of cleanupStmts) {
+          await stmt.run();
+        }
+      }
+    } catch (err) {
+      if (!isSchemaMissingError(err)) throw err;
+    }
+    try {
+      await env.DB.prepare(
+        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
+      )
+        .bind(nowMs, linkedUserId)
+        .run();
+      await env.DB.prepare(
+        'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
+      )
+        .bind(linkedUserId)
+        .run();
+    } catch (err) {
+      if (!isSchemaMissingError(err)) throw err;
+    }
   }
 
   await publishSingleDomainEventAndPoll(

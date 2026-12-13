@@ -63,7 +63,7 @@ import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 
 const { t } = useI18n();
-const { shortcuts, enabled } = useKeyboardShortcuts();
+const { shortcuts } = useKeyboardShortcuts();
 
 // 帮助弹窗状态（通过快捷键系统控制）
 const isOpen = defineModel({ type: Boolean, default: false });

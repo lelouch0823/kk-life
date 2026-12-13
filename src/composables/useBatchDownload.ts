@@ -21,7 +21,16 @@ interface DownloadFile {
   name: string;
 }
 
-export function useBatchDownload() {
+export type BatchDownloadFetcher = (
+  url: string,
+  options?: RequestInit & { timeout?: number }
+) => Promise<Response>;
+
+interface DownloadAllOptions {
+  fetcher?: BatchDownloadFetcher | null;
+}
+
+export function useBatchDownload(defaultOptions: DownloadAllOptions = {}) {
   const { addToast } = useToast();
   const { t } = useI18n();
 
@@ -33,8 +42,13 @@ export function useBatchDownload() {
    * @param files - 文件列表
    * @param zipName - ZIP 文件名（不含扩展名）
    */
-  const downloadAll = async (files: DownloadFile[], zipName = 'download'): Promise<void> => {
+  const downloadAll = async (
+    files: DownloadFile[],
+    zipName = 'download',
+    options: DownloadAllOptions = {}
+  ): Promise<void> => {
     if (downloading.value || !files?.length) return;
+    const fetchFile: BatchDownloadFetcher = options.fetcher || defaultOptions.fetcher || request;
 
     downloading.value = true;
     downloadProgress.value = 0;
@@ -62,7 +76,7 @@ export function useBatchDownload() {
 
       const promises = files.map(async (file) => {
         try {
-          const response = await request(file.url, { timeout: 60000 });
+          const response = await fetchFile(file.url, { timeout: 60000 });
           const blob = await response.blob();
 
           const originalName = file.name || 'file';

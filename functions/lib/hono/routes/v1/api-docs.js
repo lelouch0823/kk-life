@@ -5,7 +5,7 @@
 
 import { Hono } from 'hono';
 import { zodSchemaToOpenAPI } from '../../utils/zod-to-openapi.js';
-import { isProductionEnv } from '../../../../api/utils/secret-guard.js';
+import { isRemoteProtectedEnv } from '../../../../api/utils/secret-guard.js';
 
 // 导入所有 Schema
 import {
@@ -19,7 +19,6 @@ import {
   CreateFolderSchema,
   UpdateFolderSchema,
   FolderQuerySchema,
-  ShareSettingsSchema,
 } from '../../schemas/folder.js';
 import {
   CreateAdminOrderSchema,
@@ -362,7 +361,7 @@ const SWAGGER_UI_JS_SRI =
 
 function isApiDocsDisabledInEnv(env = {}) {
   return (
-    isProductionEnv(env) &&
+    isRemoteProtectedEnv(env) &&
     String(env?.ENABLE_PUBLIC_API_DOCS || '')
       .trim()
       .toLowerCase() !== 'true'

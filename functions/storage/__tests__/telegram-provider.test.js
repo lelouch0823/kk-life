@@ -256,4 +256,30 @@ describe('TelegramStorageProvider', () => {
     await expect(provider._getFilePath('file-1')).resolves.toBeNull();
     expect(errorSpy).toHaveBeenCalledWith('Failed to get Telegram file path:', expect.any(Error));
   });
+
+  it('uses redirect: manual, propagates AbortSignal in getFile, and cancels unconsumed error body in _getFilePath', async () => {
+    const provider = new TelegramStorageProvider({ TG_Bot_Token: 'bot', TG_Chat_ID: 'chat' });
+    const ac = new AbortController();
+    const cancelSpy = vi.fn(async () => {});
+
+    fetchSpy.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      body: { cancel: cancelSpy },
+    });
+    await expect(provider._getFilePath('file-bad', ac.signal)).resolves.toBeNull();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+    vi.spyOn(provider, '_getFilePath').mockResolvedValueOnce('photos/demo.png');
+    fetchSpy.mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    const res = await provider.getFile('file-id.png', undefined, ac.signal);
+    expect(res.status).toBe(200);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      'https://api.telegram.org/file/botbot/photos/demo.png',
+      expect.objectContaining({
+        redirect: 'manual',
+        signal: expect.anything(),
+      })
+    );
+  });
 });

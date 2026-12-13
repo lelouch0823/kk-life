@@ -7,6 +7,61 @@
 
 import { BaseStorageProvider } from '../base-provider.js';
 import { getFileUrl } from '../_shared/utils.js';
+import {
+  assertSafeExternalUrl,
+  buildSafeExternalFetchOptions,
+} from '../../lib/hono/_shared/url-security.js';
+
+const SAFE_PASSTHROUGH_RESPONSE_HEADERS = [
+  'Content-Type',
+  'Content-Length',
+  'ETag',
+  'Last-Modified',
+  'Content-Range',
+  'Accept-Ranges',
+];
+
+const ACTIVE_CONTENT_MIME_TYPES = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'text/xml',
+  'application/xml',
+  'application/javascript',
+  'text/javascript',
+  'application/ecmascript',
+  'text/ecmascript',
+]);
+
+function mergeAbortSignalWithTimeout(callerSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!callerSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([callerSignal, timeoutSignal]);
+  }
+  return callerSignal;
+}
+
+function buildSafeProxyResponseHeaders(upstreamHeaders) {
+  const safeHeaders = new Headers();
+  if (upstreamHeaders) {
+    for (const headerName of SAFE_PASSTHROUGH_RESPONSE_HEADERS) {
+      const value = upstreamHeaders.get(headerName);
+      if (value !== null) {
+        safeHeaders.set(headerName, value);
+      }
+    }
+  }
+  safeHeaders.set('Cache-Control', 'public, max-age=31536000');
+  safeHeaders.set('X-Content-Type-Options', 'nosniff');
+
+  const rawContentType = safeHeaders.get('Content-Type') || '';
+  const normalizedMime = rawContentType.split(';')[0].trim().toLowerCase();
+  if (ACTIVE_CONTENT_MIME_TYPES.has(normalizedMime)) {
+    safeHeaders.set('Content-Disposition', 'attachment');
+  }
+  return safeHeaders;
+}
 
 /**
  * S3 兼容存储提供者
@@ -54,6 +109,7 @@ export class S3StorageProvider extends BaseStorageProvider {
     try {
       const arrayBuffer = await file.arrayBuffer();
       const url = this._buildUrl(fileId);
+      assertSafeExternalUrl(url);
       const method = 'PUT';
       const contentLength = arrayBuffer.byteLength;
 
@@ -68,18 +124,23 @@ export class S3StorageProvider extends BaseStorageProvider {
         arrayBuffer
       );
 
-      const response = await fetch(url, {
-        method,
-        headers,
-        body: arrayBuffer,
-        signal: AbortSignal.timeout(60000), // 60秒超时保护
-      });
+      const response = await fetch(
+        url,
+        buildSafeExternalFetchOptions({
+          method,
+          headers,
+          body: arrayBuffer,
+          timeoutMs: 60000, // 60秒超时保护
+        })
+      );
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = await response.text().catch(() => '');
         console.error('S3 upload error:', errorText);
         return { success: false, error: `S3 upload failed: ${response.status}` };
       }
+
+      await response.body?.cancel?.().catch(() => {});
 
       return {
         success: true,
@@ -105,13 +166,14 @@ export class S3StorageProvider extends BaseStorageProvider {
    * @param {Request} [request]
    * @returns {Promise<Response>}
    */
-  async getFile(fileId, request) {
+  async getFile(fileId, request, signal = null) {
     if (!this.isConfigured()) {
       return new Response('S3 not configured', { status: 500 });
     }
 
     try {
       const url = this._buildUrl(fileId);
+      assertSafeExternalUrl(url);
       const method = 'GET';
 
       // 传递 Range/条件请求 headers
@@ -134,18 +196,26 @@ export class S3StorageProvider extends BaseStorageProvider {
         ...passthroughHeaders,
       });
 
-      const response = await fetch(url, { method, headers });
+      const response = await fetch(
+        url,
+        buildSafeExternalFetchOptions({
+          method,
+          headers,
+          timeoutMs: 30000,
+          signal: mergeAbortSignalWithTimeout(signal, 30000),
+        })
+      );
 
       if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
         if (response.status === 404) {
           return new Response('File not found', { status: 404 });
         }
         return new Response('Failed to retrieve file', { status: 500 });
       }
 
-      // 添加缓存头
-      const responseHeaders = new Headers(response.headers);
-      responseHeaders.set('Cache-Control', 'public, max-age=31536000');
+      // 仅白名单透传安全响应头并附加 nosniff 与主动内容附件下载隔离
+      const responseHeaders = buildSafeProxyResponseHeaders(response.headers);
 
       return new Response(response.body, {
         status: response.status,
@@ -169,14 +239,20 @@ export class S3StorageProvider extends BaseStorageProvider {
 
     try {
       const url = this._buildUrl(fileId);
+      assertSafeExternalUrl(url);
       const method = 'DELETE';
 
       const headers = await this._signRequest(method, `/${fileId}`, {
         'x-amz-content-sha256': 'UNSIGNED-PAYLOAD',
       });
 
-      const response = await fetch(url, { method, headers });
-      return response.ok || response.status === 404;
+      const response = await fetch(
+        url,
+        buildSafeExternalFetchOptions({ method, headers, timeoutMs: 15000 })
+      );
+      const ok = response.ok || response.status === 404;
+      await response.body?.cancel?.().catch(() => {});
+      return ok;
     } catch (error) {
       console.error('S3 delete error:', error);
       return false;

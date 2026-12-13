@@ -10,6 +10,7 @@
  */
 import { ref, computed, type Ref, type ComputedRef } from 'vue';
 import { useAuth } from '@/composables/useAuth';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 /** 功能开关数据结构 */
 interface FeatureFlag {
@@ -145,5 +146,8 @@ export function useFeatureFlags(): {
 export function clearFeatureFlagCache(): void {
   flagsMap.value = new Map();
   isLoaded.value = false;
+  isLoading.value = false;
   lastFetchedAt.value = 0;
 }
+
+registerSessionCleanup(clearFeatureFlagCache);

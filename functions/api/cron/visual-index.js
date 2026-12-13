@@ -48,6 +48,6 @@ export async function onRequest(context) {
     );
   } catch (err) {
     console.error('[CronVisualIndex] failed:', err);
-    return error(`Cron Visual Index Failed: ${err.message}`, 500);
+    return error('Cron Visual Index Failed', 500);
   }
 }

@@ -74,7 +74,7 @@ const getStatusVariant = (status) => {
   return 'success';
 };
 
-const props = defineProps({
+defineProps({
   detail: {
     type: Object,
     default: null,

@@ -173,7 +173,7 @@ import PurchaseOrderItemsPanel from '@/components/purchase-order/PurchaseOrderIt
 import PurchaseOrderReceiptsPanel from '@/components/purchase-order/PurchaseOrderReceiptsPanel.vue';
 import { formatPurchaseOrderStatusLabel } from '@/utils/display-labels';
 
-const props = defineProps({
+defineProps({
   show: {
     type: Boolean,
     default: false,

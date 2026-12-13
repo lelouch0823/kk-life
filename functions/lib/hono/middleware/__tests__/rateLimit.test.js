@@ -81,7 +81,7 @@ describe('rateLimit middleware', () => {
     const next = vi.fn(async () => undefined);
 
     // production 环境下 bypass header 不生效，正常执行限流逻辑
-    const res = await rateLimitMiddleware(c, next);
+    await rateLimitMiddleware(c, next);
     expect(next).toHaveBeenCalledTimes(1);
     expect(c.header).toHaveBeenCalledWith('X-RateLimit-Limit', '100');
   });

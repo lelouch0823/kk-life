@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import { parseJsonObject } from '@/utils/json';
 import { resolveSalesImageUrl } from '@/utils/sales-editorial';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 const STORAGE_PREFIX = 'kk_sales_preorder_bag_v1:';
 const MAX_BAG_ITEMS = 50;
@@ -89,6 +90,17 @@ const lastRefreshFailedCount = ref(0);
 const lastAddedPulse = ref(0);
 let currentScopeId: string | null = null;
 let refreshRequestId = 0;
+
+export function clearSalesPreorderBagSessionState(): void {
+  currentScopeId = null;
+  refreshRequestId += 1;
+  items.value = [];
+  drawerOpen.value = false;
+  refreshingStock.value = false;
+  lastRefreshFailedCount.value = 0;
+}
+
+registerSessionCleanup(clearSalesPreorderBagSessionState);
 
 export function makePreorderBagKey(productId: string, variantId: string): string {
   return `${String(productId || '').trim()}:${String(variantId || '').trim()}`;
@@ -261,15 +273,12 @@ export function useSalesPreorderBag() {
   const setSalespersonScope = (salespersonId: string | null) => {
     const normalized = salespersonId ? String(salespersonId).trim() : null;
     if (!normalized) {
-      currentScopeId = null;
-      items.value = [];
-      drawerOpen.value = false;
-      refreshingStock.value = false;
-      lastRefreshFailedCount.value = 0;
+      clearSalesPreorderBagSessionState();
       return;
     }
     if (currentScopeId === normalized) return;
     currentScopeId = normalized;
+    refreshRequestId += 1;
     items.value = loadBagFromStorage(normalized);
   };
 

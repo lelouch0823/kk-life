@@ -319,6 +319,98 @@ describe('manage core authz gates', () => {
     expect(res.status).toBe(403);
   });
 
+  it('requires products:manage for /manage/search?scope=products and prunes unauthorized domains on scope=all', async () => {
+    const executedSql = [];
+    const searchDbStub = {
+      prepare(sql) {
+        executedSql.push(sql);
+        const stmt = {
+          bind() {
+            return stmt;
+          },
+          async first() {
+            return null;
+          },
+          async all() {
+            if (sql.includes('FROM files')) {
+              return { results: [{ id: 'f1', name: 'doc.pdf', result_type: 'file' }] };
+            }
+            if (sql.includes('FROM products')) {
+              return { results: [{ id: 'p1', name: 'Secret Lamp', result_type: 'product' }] };
+            }
+            if (sql.includes('FROM orders')) {
+              return { results: [{ id: 'o1', order_no: 'SO-1', result_type: 'order' }] };
+            }
+            if (sql.includes('FROM customers')) {
+              return { results: [{ id: 'c1', name: 'Cust A', result_type: 'customer' }] };
+            }
+            return { results: [] };
+          },
+        };
+        return stmt;
+      },
+    };
+
+    // 1. viewer / user / store_manager 均无 products:manage，访问 scope=products 必须 403
+    for (const user of [
+      { id: 'u-viewer', type: 'user', role: 'viewer', permissions: [] },
+      { id: 'u-member', type: 'user', role: 'user', permissions: [] },
+      {
+        id: 'u-sm',
+        type: 'user',
+        role: 'store_manager',
+        assignments: [{ role: 'store_manager', scope_type: 'store', scope_id: 'store_hz' }],
+        permissions: [],
+      },
+    ]) {
+      const app = new Hono();
+      withUser(app, user);
+      app.route('/api/manage/search', searchApp);
+
+      const res = await app.request(
+        'http://localhost/api/manage/search?q=lamp&scope=products',
+        { method: 'GET' },
+        { DB: searchDbStub },
+        { waitUntil: vi.fn() }
+      );
+      expect(res.status).toBe(403);
+    }
+
+    // 2. store_manager 访问 scope=all：允许搜文件+门店订单/客户，但严禁触达 products 表
+    executedSql.length = 0;
+    const smApp = new Hono();
+    withUser(smApp, {
+      id: 'u-sm',
+      type: 'user',
+      role: 'store_manager',
+      assignments: [{ role: 'store_manager', scope_type: 'store', scope_id: 'store_hz' }],
+      permissions: [],
+    });
+    smApp.route('/api/manage/search', searchApp);
+    const smAllRes = await smApp.request(
+      'http://localhost/api/manage/search?q=lamp&scope=all',
+      { method: 'GET' },
+      { DB: searchDbStub },
+      { waitUntil: vi.fn() }
+    );
+    expect(smAllRes.status).toBe(200);
+    const smAllBody = await smAllRes.json();
+    expect(smAllBody.data.map((item) => item.result_type)).not.toContain('product');
+    expect(executedSql.some((s) => s.includes('FROM products'))).toBe(false);
+
+    // 3. auditor 三域均无权限，访问 scope=all 必须 403
+    const auditorApp = new Hono();
+    withUser(auditorApp, { id: 'u-auditor', type: 'user', role: 'auditor', permissions: [] });
+    auditorApp.route('/api/manage/search', searchApp);
+    const auditorRes = await auditorApp.request(
+      'http://localhost/api/manage/search?q=lamp&scope=all',
+      { method: 'GET' },
+      { DB: searchDbStub },
+      { waitUntil: vi.fn() }
+    );
+    expect(auditorRes.status).toBe(403);
+  });
+
   it('denies /manage/notifications list when user only has files:read direct permission', async () => {
     const app = new Hono();
     withUser(app, { id: 'u-direct', type: 'user', role: 'guest', permissions: ['files:read'] });

@@ -1,6 +1,15 @@
+import { getCurrentScope, onScopeDispose } from 'vue';
 import { useStorage } from '@vueuse/core';
 import { renderMarkdown, fixIncompleteMarkdown } from '@/utils/ai-markdown';
 import { throttle } from '@/utils/performance';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
+import { storageRemove } from '@/utils/storage';
+
+const DEFAULT_AI_CHAT_STORAGE_KEY = 'ai-chat-messages-v2';
+
+registerSessionCleanup(() => {
+  storageRemove(DEFAULT_AI_CHAT_STORAGE_KEY);
+});
 
 interface ContentPart {
   type: 'text' | 'image_url';
@@ -50,10 +59,11 @@ export function normalizeStoredMessages(
     .map((msg): ChatMessage | null => {
       const m = msg as ChatMessage;
       if (m?.role === 'assistant' && typeof m.content === 'string') {
+        // 绝不直接信任 localStorage 中持久化的原始 HTML，恢复时始终按 Markdown 重新渲染并经 DOMPurify 消毒
         return {
           role: 'assistant',
           content: m.content,
-          html: typeof m.html === 'string' && m.html ? m.html : renderAssistantHtml(m.content),
+          html: renderAssistantHtml(m.content),
         };
       }
       if (m?.role === 'user') {
@@ -75,7 +85,7 @@ export function normalizeStoredMessages(
 }
 
 export function useAIChatSession(options: AIChatSessionOptions = {}) {
-  const storageKey = options.storageKey || 'ai-chat-messages-v2';
+  const storageKey = options.storageKey || DEFAULT_AI_CHAT_STORAGE_KEY;
   const welcomeContent = options.welcomeContent || 'Hello';
   const renderAssistantHtml = options.renderAssistantHtml || renderMarkdown;
   const fixFinalAssistantContent = options.fixFinalAssistantContent || fixIncompleteMarkdown;
@@ -95,6 +105,16 @@ export function useAIChatSession(options: AIChatSessionOptions = {}) {
     messages.value = [createWelcomeMessage(welcomeContent, renderAssistantHtml)];
     pendingAssistantIndex = -1;
   };
+
+  const unregisterSessionCleanup = registerSessionCleanup(() => {
+    resetMessages();
+    storageRemove(storageKey);
+  });
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      unregisterSessionCleanup();
+    });
+  }
 
   const appendUserMessage = (content: unknown): ChatMessage | null => {
     const normalizedContent = normalizeUserContentParts(content);

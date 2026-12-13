@@ -6,6 +6,9 @@ const SAFE_CATEGORY_IN_CHUNK_SIZE = 90;
 const ATOMIC_CATEGORY_REPLACE_LIMIT = 99;
 const MAX_CATEGORY_ANCESTOR_DEPTH = 32;
 
+/** 允许动态更新的列名白名单 */
+const ALLOWED_UPDATE_COLUMNS = new Set(['name', 'parent_id', 'sort_order']);
+
 /**
  * 分类仓库 (Category Repository)
  * ===================================
@@ -266,9 +269,11 @@ export class CategoryRepository {
     if (hasParentUpdate) dbUpdates.parent_id = normalizedParentId;
     if (updates.sortOrder !== undefined) dbUpdates.sort_order = updates.sortOrder;
 
-    if (Object.keys(dbUpdates).length === 0) return false;
+    const safeKeys = Object.keys(dbUpdates).filter((k) => ALLOWED_UPDATE_COLUMNS.has(k));
+    if (safeKeys.length === 0) return false;
 
-    const { clause, values } = buildSetClause(dbUpdates);
+    const filteredUpdates = Object.fromEntries(safeKeys.map((k) => [k, dbUpdates[k]]));
+    const { clause, values } = buildSetClause(filteredUpdates);
     const result = await this.db
       .prepare(`UPDATE categories SET ${clause} WHERE id = ?`)
       .bind(...values, id)

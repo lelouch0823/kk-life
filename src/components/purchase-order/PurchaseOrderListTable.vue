@@ -95,7 +95,7 @@ import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { useI18n } from '@/composables/useI18n';
 import { formatPurchaseOrderStatusLabel } from '@/utils/display-labels';
 
-const props = defineProps({
+defineProps({
   columns: {
     type: Array,
     default: () => [],

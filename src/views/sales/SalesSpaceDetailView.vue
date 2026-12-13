@@ -37,6 +37,7 @@
           :is="spaceComponent"
           :space="space"
           :get-subspace-href="getSubspaceHref"
+          :download-fetcher="requestSales"
         />
       </div>
 

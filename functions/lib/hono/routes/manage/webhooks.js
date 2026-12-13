@@ -25,6 +25,29 @@ function validateWebhookUrl(url, env = {}) {
   assertSafeExternalUrl(url, { allowLocalhost: isDev });
 }
 
+async function readBodyPrefix(response, maxChars = 2000) {
+  try {
+    const reader = response?.body?.getReader?.();
+    if (!reader) {
+      return (await response.text().catch(() => '')).slice(0, maxChars);
+    }
+    const decoder = new TextDecoder();
+    let text = '';
+    while (text.length < maxChars) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    if (text.length >= maxChars) {
+      await reader.cancel().catch(() => {});
+      return text.slice(0, maxChars);
+    }
+    return text + decoder.decode();
+  } catch {
+    return '';
+  }
+}
+
 const app = new Hono();
 
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -472,7 +495,7 @@ app.post('/logs/:logId/retry', requirePermission('webhooks:write'), async (c) =>
     eventType: payload.event_type || logEntry.event || 'retry',
     payload,
     statusCode: response.status,
-    response: (await response.text().catch(() => '')).slice(0, 2000),
+    response: await readBodyPrefix(response, 2000),
     durationMs: duration,
     deliveryKey: retryDeliveryKey,
     attemptNumber: (logEntry.attempt_number || 1) + 1,

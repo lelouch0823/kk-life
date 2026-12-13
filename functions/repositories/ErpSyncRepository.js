@@ -12,6 +12,27 @@ const DEFAULT_MAPPINGS_LIMIT = 500;
 const MAX_MAPPINGS_LIMIT = 1000;
 const MAPPING_QUERY_CHUNK_SIZE = 90;
 
+/** 允许动态更新 erp_connections 的列名白名单 */
+const ALLOWED_CONNECTION_UPDATE_COLUMNS = new Set([
+  'name',
+  'adapter_type',
+  'base_url',
+  'auth_type',
+  'credentials',
+  'config',
+  'sync_direction',
+  'enabled',
+]);
+
+/** 允许动态更新 erp_sync_logs 的列名白名单 */
+const ALLOWED_SYNC_LOG_UPDATE_COLUMNS = new Set([
+  'status',
+  'entity_id',
+  'response_payload',
+  'error_message',
+  'completed_at',
+]);
+
 function bytesToBase64(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 1) {
@@ -268,10 +289,12 @@ export class ErpSyncRepository {
     }
     if (syncDirection !== undefined) dbUpdates.sync_direction = syncDirection;
     if (enabled !== undefined) dbUpdates.enabled = enabled ? 1 : 0;
-    if (Object.keys(dbUpdates).length === 0) return this.getConnectionById(id);
-    dbUpdates.updated_by = actorId;
-    dbUpdates.updated_at = this.now();
-    const { clause, values } = buildSetClause(dbUpdates);
+    const safeKeys = Object.keys(dbUpdates).filter((k) => ALLOWED_CONNECTION_UPDATE_COLUMNS.has(k));
+    if (safeKeys.length === 0) return this.getConnectionById(id);
+    const filteredUpdates = Object.fromEntries(safeKeys.map((k) => [k, dbUpdates[k]]));
+    filteredUpdates.updated_by = actorId;
+    filteredUpdates.updated_at = this.now();
+    const { clause, values } = buildSetClause(filteredUpdates);
     await this.db
       .prepare(`UPDATE erp_connections SET ${clause} WHERE id = ?`)
       .bind(...values, id)
@@ -439,31 +462,28 @@ export class ErpSyncRepository {
   }
 
   async updateSyncLog(id, { status, entityId, responsePayload, errorMessage, completedAt }) {
-    const updates = ['status = ?'];
-    const values = [status];
+    const dbUpdates = { status };
     if (entityId !== undefined) {
-      updates.push('entity_id = ?');
-      values.push(entityId || null);
+      dbUpdates.entity_id = entityId || null;
     }
     if (responsePayload !== undefined) {
-      updates.push('response_payload = ?');
-      values.push(JSON.stringify(responsePayload));
+      dbUpdates.response_payload = JSON.stringify(responsePayload);
     }
     if (errorMessage !== undefined) {
-      updates.push('error_message = ?');
-      values.push(errorMessage);
+      dbUpdates.error_message = errorMessage;
     }
     if (completedAt !== undefined) {
-      updates.push('completed_at = ?');
-      values.push(completedAt);
+      dbUpdates.completed_at = completedAt;
     } else if (status === 'success' || status === 'failed') {
-      updates.push('completed_at = ?');
-      values.push(this.now());
+      dbUpdates.completed_at = this.now();
     }
-    values.push(id);
+    const safeKeys = Object.keys(dbUpdates).filter((k) => ALLOWED_SYNC_LOG_UPDATE_COLUMNS.has(k));
+    if (safeKeys.length === 0) return;
+    const filteredUpdates = Object.fromEntries(safeKeys.map((k) => [k, dbUpdates[k]]));
+    const { clause, values } = buildSetClause(filteredUpdates);
     await this.db
-      .prepare(`UPDATE erp_sync_logs SET ${updates.join(', ')} WHERE id = ?`)
-      .bind(...values)
+      .prepare(`UPDATE erp_sync_logs SET ${clause} WHERE id = ?`)
+      .bind(...values, id)
       .run();
   }
 

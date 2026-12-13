@@ -66,6 +66,20 @@ describe('OAuth 2.0 routes security (redirect URIs, authorize authz, PKCE, revok
       { ENVIRONMENT: 'production', DB: {} }
     );
     expect(prodLocalRes.status).toBe(400);
+
+    const previewLocalRes = await app.request(
+      'https://preview.example.com/api/manage/oauth/apps',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Preview Local App',
+          redirectUris: ['http://localhost:3000/cb'],
+        }),
+      },
+      { ENVIRONMENT: 'preview', DB: {} }
+    );
+    expect(previewLocalRes.status).toBe(400);
   });
 
   it('enforces admin:full on GET /authorize', async () => {

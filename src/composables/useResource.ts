@@ -324,7 +324,6 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
             if (requestSeq !== activeLoadSeq) return false;
             const err = e as ErrorWithStatus;
             if (err.name === 'AbortError') {
-                console.debug('Request aborted');
                 return false;
             }
 

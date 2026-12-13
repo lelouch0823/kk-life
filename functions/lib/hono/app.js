@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { secureHeaders } from 'hono/secure-headers';
 import { CORS_MAX_AGE } from '../../_shared/utils.js';
+import { isRemoteProtectedEnv } from '../../api/utils/secret-guard.js';
 
 import { authMiddleware } from './middleware/auth.js';
 import { csrfOriginGuardMiddleware } from './middleware/csrf.js';
@@ -86,9 +87,8 @@ app.use(
         .map((s) => s.trim())
         .filter(Boolean);
       // S-M3：未配置白名单时默认不放行跨域（同源请求本就不需要 CORS 头）。
-      // 仅 development 环境放行所有来源，生产必须显式配置 CORS_ORIGINS
-      const isDev = String(c.env?.ENVIRONMENT || '').toLowerCase() !== 'production';
-      if (allowed.length === 0) return isDev ? '*' : null;
+      // 远端受保护环境（production / preview）必须显式配置 CORS_ORIGINS，仅本地开发/测试默认放行
+      if (allowed.length === 0) return isRemoteProtectedEnv(c.env) ? null : '*';
       // 无 Origin 头：非浏览器/同源请求，ACO 头无实际意义
       if (!origin) return '*';
       // 未知来源：不返回 Access-Control-Allow-Origin（Hono 对 falsy 返回值跳过该头）

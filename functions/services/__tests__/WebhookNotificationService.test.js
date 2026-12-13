@@ -2,8 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { WebhookNotificationService } from '../WebhookNotificationService.js';
 
 describe('WebhookNotificationService', () => {
-  it('does not follow redirects when sending configured notification webhooks', async () => {
-    const fetchMock = vi.fn(async () => ({ ok: true, status: 200 }));
+  it('does not follow redirects when sending configured notification webhooks and cancels unconsumed response body', async () => {
+    const cancelSpy = vi.fn(async () => {});
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      body: { cancel: cancelSpy },
+    }));
     const service = new WebhookNotificationService(
       {},
       {
@@ -22,6 +27,7 @@ describe('WebhookNotificationService', () => {
     const result = await service.notify('admin_notification_created', { title: 'Notice' });
 
     expect(result).toEqual([{ channel: 'generic', success: true, error: undefined }]);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://hooks.example/notify',
       expect.objectContaining({

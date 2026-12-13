@@ -332,9 +332,17 @@ router.beforeEach(async (to, from, next) => {
             }
 
             // 门户隔离：访问 /admin* 但账号无管理后台入口（如纯 sales）温和跳回 /sales；
-            // 访问 /sales* 但账号无销售端入口时温和跳回管理后台首页
+            // 访问 /sales* 但账号无销售端入口时温和跳回管理后台首页。
+            // 豁免 Forbidden 与 AdminNotFound，避免无双门户入口的已认证账号在 /admin/forbidden 上无限重定向。
             const isAdminRoute = to.path === '/admin' || to.path.startsWith('/admin/');
-            if (isAdminRoute && currentUser?.value && canAccessAdmin && !canAccessAdmin.value) {
+            if (
+                isAdminRoute &&
+                to.name !== FORBIDDEN_ROUTE_NAME &&
+                to.name !== 'AdminNotFound' &&
+                currentUser?.value &&
+                canAccessAdmin &&
+                !canAccessAdmin.value
+            ) {
                 return next(canAccessSales?.value ? '/sales' : { name: FORBIDDEN_ROUTE_NAME });
             }
             const isSalesRoute = to.path === '/sales' || to.path.startsWith('/sales/');

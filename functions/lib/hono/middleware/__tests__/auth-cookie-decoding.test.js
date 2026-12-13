@@ -36,7 +36,7 @@ describe('authMiddleware cookie token decoding', () => {
       if (token !== rawToken) {
         throw new Error(`unexpected token: ${token}`);
       }
-      return { id: 'u-1', role: 'admin' };
+      return { id: 'u-1', type: 'admin', role: 'admin' };
     });
 
     const app = createApp();
@@ -64,7 +64,7 @@ describe('authMiddleware cookie token decoding', () => {
       if (token !== rawToken) {
         throw new Error(`unexpected token: ${token}`);
       }
-      return { id: 'u-2', role: 'admin' };
+      return { id: 'u-2', type: 'admin', role: 'admin' };
     });
 
     const app = createApp();

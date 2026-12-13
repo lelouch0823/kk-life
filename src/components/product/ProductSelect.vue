@@ -64,11 +64,11 @@
             :key="product.id"
             role="option"
             :aria-selected="props.modelValue === product.id"
+            tabindex="-1"
             class="group flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-(--bg-hover)"
             @click="select(product)"
             @keydown.enter.prevent="select(product)"
             @keydown.space.prevent="select(product)"
-            tabindex="-1"
           >
             <!-- Image -->
             <div

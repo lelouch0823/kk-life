@@ -42,6 +42,12 @@ const DANGEROUS_EXTENSIONS = new Set([
   'inf',
   'reg',
   'hta',
+  'svg',
+  'html',
+  'htm',
+  'xhtml',
+  'xml',
+  'shtml',
 ]);
 
 const DANGEROUS_MIME_TYPES = new Set([
@@ -187,7 +193,11 @@ export async function storeFile(env, file, options = {}) {
 
   let fileName = file.name || 'unnamed';
   const fileSize = file.size;
-  const mimeType = file.type || 'application/octet-stream';
+  const mimeType =
+    String(file.type || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase() || 'application/octet-stream';
 
   // ── 2. 安全校验 ──
   const ext = getExtension(fileName);

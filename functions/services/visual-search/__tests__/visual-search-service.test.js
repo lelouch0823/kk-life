@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { VisualSearchService } from '../VisualSearchService.js';
+import { markVisualIndexDirty } from '../../consumers/visual-index-consumer.js';
 
 const FAKE_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 const FAKE_JPEG_ALT = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2]);
@@ -347,6 +348,78 @@ describe('VisualSearchService end-to-end (R2 exact Int8 + KV cache + D1 quota)',
     const sync4 = await svc.syncPendingBatch({ maxItems: 20 });
     expect(sync4.processed).toBe(1);
     expect(aiRun).toHaveBeenCalledTimes(aiCallsBeforeDrift + 1);
+
+    sqlite.close();
+  });
+
+  it('migrates shared file_id ownership instead of deleting, skips external/deleted files, and deactivates active snapshot when all publishable vectors are removed', async () => {
+    const { env, sqlite, r2Map } = createTestEnv();
+    const svc = new VisualSearchService(env);
+
+    // 种子：共享图片 img-shared、软删图片 img-soft-del、外链图片 img-ext-file
+    r2Map.set('img-shared', FAKE_JPEG);
+    sqlite.exec(`
+      INSERT INTO files (id, storage_key, is_deleted) VALUES
+        ('img-shared', 'img-shared', 0),
+        ('img-soft-del', 'img-soft-del', 1),
+        ('img-ext-file', 'https://cdn.example.com/ext.jpg', 0);
+      INSERT INTO products (id, name, brand, series, category, spu, images, updated_at) VALUES
+        ('p-share-a', '共享杯 A', 'ASTIER', 'Grace', '马克杯', 'SH-A', '["img-shared"]', 200),
+        ('p-share-b', '共享杯 B', 'ASTIER', 'Grace', '马克杯', 'SH-B', '["img-shared","img-soft-del","img-ext-file","https://external.example/direct.jpg"]', 201);
+      INSERT INTO product_projection (product_id, min_price, total_available, active_variant_count) VALUES
+        ('p-share-a', 1000, 1, 1),
+        ('p-share-b', 1000, 1, 1);
+      INSERT INTO product_image_embeddings (file_id, product_id, is_primary, content_hash, model_id, dimensions, status, updated_at)
+        VALUES ('img-shared', 'p-share-a', 1, 'hash-shared', '@cf/google/embeddinggemma-300m', 64, 'ready', 200);
+    `);
+
+    // 1. [H5] p-share-a 下架时，img-shared 仍被在售 p-share-b 引用 -> 迁移归属到 p-share-b，不标 deleted
+    sqlite.exec("UPDATE product_projection SET active_variant_count = 0 WHERE product_id = 'p-share-a'");
+    const dirtyRes1 = await markVisualIndexDirty({
+      db: env.DB,
+      env,
+      event: { aggregate_type: 'product', aggregate_id: 'p-share-a', payload_json: '{}' },
+    });
+    expect(dirtyRes1.markedDeleted).toBe(0);
+    expect(dirtyRes1.migratedOwners).toBe(1);
+    const sharedRow = sqlite
+      .prepare("SELECT product_id, status FROM product_image_embeddings WHERE file_id = 'img-shared'")
+      .get();
+    expect(sharedRow).toEqual({ product_id: 'p-share-b', status: 'ready' });
+
+    // 2. [H5] p-share-b 更新事件：软删图、外链 storage_key 与直接 http URL 均不入队 pending
+    const dirtyRes2 = await markVisualIndexDirty({
+      db: env.DB,
+      env,
+      event: { aggregate_type: 'product', aggregate_id: 'p-share-b', payload_json: '{}' },
+    });
+    expect(dirtyRes2.markedPending).toBe(0);
+    const allEmbIds = sqlite
+      .prepare('SELECT file_id FROM product_image_embeddings ORDER BY file_id')
+      .all()
+      .map((r) => r.file_id);
+    expect(allEmbIds).toEqual(['img-shared']);
+
+    // 3. [L6] 发布有效快照后，将全部在售商品下架并清理 -> 旧活跃快照显式置 is_active = 0
+    await svc.enqueueMissingSellableImages();
+    const syncInitial = await svc.syncPendingBatch({ maxItems: 10 });
+    expect(syncInitial.snapshotPublished).toBe(true);
+    expect(await svc.indexStore.getActiveSnapshotMeta()).not.toBeNull();
+
+    sqlite.exec('UPDATE product_projection SET active_variant_count = 0');
+    await markVisualIndexDirty({
+      db: env.DB,
+      env,
+      event: {
+        aggregate_type: 'product',
+        aggregate_id: 'p-plate',
+        payload_json: JSON.stringify({ productIds: ['p-plate', 'p-vase', 'p-share-b'] }),
+      },
+    });
+    const syncEmpty = await svc.syncPendingBatch({ maxItems: 10 });
+    expect(syncEmpty.snapshotPublished).toBe(false);
+    expect(syncEmpty.deletedCleaned).toBeGreaterThan(0);
+    expect(await svc.indexStore.getActiveSnapshotMeta()).toBeNull();
 
     sqlite.close();
   });

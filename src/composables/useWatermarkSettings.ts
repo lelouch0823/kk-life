@@ -1,5 +1,6 @@
 import { ref, type Ref } from 'vue';
 import { useAuth } from '@/composables/useAuth';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 interface WatermarkRawSettings {
   WATERMARK_ENABLED: string;
@@ -19,18 +20,28 @@ interface WatermarkParsedSettings {
   sizeRatio: number;
 }
 
-// 全局缓存状态，避免每次组件挂载都重新请求
-const watermarkSettings: Ref<WatermarkRawSettings> = ref({
+const DEFAULT_WATERMARK_SETTINGS: WatermarkRawSettings = {
     WATERMARK_ENABLED: 'false',
     WATERMARK_TEXT: 'B1OCK Index',
     WATERMARK_POSITION: 'bottom-right',
     WATERMARK_OPACITY: '0.4',
     WATERMARK_COLOR: '#ffffff',
     WATERMARK_SIZE_RATIO: '0.05' // 字体大小占图片宽度/高度的比例
-});
+};
+
+// 全局缓存状态，避免每次组件挂载都重新请求
+const watermarkSettings: Ref<WatermarkRawSettings> = ref({ ...DEFAULT_WATERMARK_SETTINGS });
 
 const isLoaded: Ref<boolean> = ref(false);
 const isLoading: Ref<boolean> = ref(false);
+
+export function resetWatermarkSettingsState(): void {
+    watermarkSettings.value = { ...DEFAULT_WATERMARK_SETTINGS };
+    isLoaded.value = false;
+    isLoading.value = false;
+}
+
+registerSessionCleanup(resetWatermarkSettingsState);
 
 export function useWatermarkSettings() {
     const { authFetch } = useAuth();

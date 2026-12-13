@@ -101,4 +101,22 @@ describe('useBatchDownload', () => {
       type: 'success',
     });
   });
+
+  it('uses an injected authenticated fetcher when provided', async () => {
+    const customFetcher = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(['auth-ok']),
+    });
+    const { downloadAll } = useBatchDownload();
+
+    await downloadAll(
+      [{ url: '/file/protected.jpg', name: 'protected.jpg' }],
+      'sales-space',
+      { fetcher: customFetcher }
+    );
+
+    expect(customFetcher).toHaveBeenCalledWith('/file/protected.jpg', { timeout: 60000 });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(zipFile).toHaveBeenCalledWith('protected.jpg', expect.any(Blob));
+  });
 });

@@ -159,10 +159,14 @@ export class WebhookNotificationService {
           ...buildSafeExternalFetchOptions({ timeoutMs: 10000 }),
         });
 
+        const responseOk = response.ok;
+        const responseStatus = response.status;
+        await response.body?.cancel?.().catch(() => {});
+
         return {
           channel: ch.channel,
-          success: response.ok,
-          error: response.ok ? undefined : `HTTP ${response.status}`,
+          success: responseOk,
+          error: responseOk ? undefined : `HTTP ${responseStatus}`,
         };
       } catch (err) {
         return {

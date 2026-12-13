@@ -6,7 +6,7 @@ import { isPreviousWriteAssertionError } from '../../../../services/order-procur
 import { requirePermission } from '../../middleware/auth.js';
 import { rateLimit } from '../../middleware/rateLimit.js';
 import { bytesToBase64Url, timingSafeCompare } from '../../../../api/utils/crypto.js';
-import { isProductionEnv } from '../../../../api/utils/secret-guard.js';
+import { isRemoteProtectedEnv } from '../../../../api/utils/secret-guard.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 
@@ -181,7 +181,7 @@ app.get('/apps', async (c) => {
 app.post('/apps', zValidator('json', CreateAppSchema), async (c) => {
   const body = c.req.valid('json');
   if (
-    isProductionEnv(c.env) &&
+    isRemoteProtectedEnv(c.env) &&
     body.redirectUris.some((uri) => !isSafeOAuthRedirectUri(uri, { allowLocalhostHttp: false }))
   ) {
     return c.json(
@@ -230,7 +230,7 @@ app.put('/apps/:id', zValidator('json', UpdateAppSchema), async (c) => {
   const body = c.req.valid('json');
   if (
     Array.isArray(body.redirectUris) &&
-    isProductionEnv(c.env) &&
+    isRemoteProtectedEnv(c.env) &&
     body.redirectUris.some((uri) => !isSafeOAuthRedirectUri(uri, { allowLocalhostHttp: false }))
   ) {
     return c.json(

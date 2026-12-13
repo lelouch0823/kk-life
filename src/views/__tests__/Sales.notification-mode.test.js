@@ -188,4 +188,22 @@ describe('Sales notification mode & stateful session lifecycle', () => {
     expect(result).toEqual({ ok: true, data: null });
     wrapper.unmount();
   });
+
+  it('does not activate sales notification mode if unmounted before checkSalesAuth settles', async () => {
+    let resolveAuth;
+    mocks.checkSalesAuth.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAuth = resolve;
+        })
+    );
+
+    const wrapper = mountSales();
+    wrapper.unmount();
+    resolveAuth({ id: 'sp-1', name: 'Alice' });
+    await flushPromises();
+
+    expect(mocks.setSalesMode).not.toHaveBeenCalled();
+    expect(mocks.startNotificationPolling).not.toHaveBeenCalled();
+  });
 });

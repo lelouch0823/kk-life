@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 interface AIContext {
     path: string;
@@ -7,14 +8,23 @@ interface AIContext {
     selectedType: string | null;
 }
 
-const isOpen = ref<boolean>(false);
-
-const context = ref<AIContext>({
+const createInitialContext = (): AIContext => ({
     path: '',
     pageTitle: '',
     selectedId: null,
     selectedType: null,
 });
+
+const isOpen = ref<boolean>(false);
+
+const context = ref<AIContext>(createInitialContext());
+
+export function resetAIState(): void {
+    isOpen.value = false;
+    context.value = createInitialContext();
+}
+
+registerSessionCleanup(resetAIState);
 
 export function useAI() {
     const toggle = (): void => {

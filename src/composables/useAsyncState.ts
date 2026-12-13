@@ -18,8 +18,7 @@
  */
 
 import { ref, type Ref } from 'vue';
-import { ErrorCode, isAuthError } from '@/utils/error-codes';
-import { classifyError, extractErrorMessage, handleApiError, type AddToastFn } from '@/utils/api-helpers';
+import { handleApiError, type AddToastFn } from '@/utils/api-helpers';
 
 interface AsyncStateOptions {
   t?: (key: string) => string;

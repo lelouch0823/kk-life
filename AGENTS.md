@@ -49,7 +49,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 - **技术栈与入口**：Vue 3.5（`<script setup>`）+ Vite 6 + Tailwind CSS v4（`@tailwindcss/vite` + `src/styles/main.css`）+ Vue Router 4 + `vite-plugin-pwa`；单页入口为 `index.html` → `src/main.ts` → `src/App.vue`（**已无 `src/pages/` 多页目录**）。
 - **路由与管理端骨架**：
   - `src/config/admin-features.ts`：管理端功能**单一真源**，统一派生路由、Sidebar、CommandPalette 与权限元数据。
-  - `src/router/index.ts`：全站路由（`/login`、公开 `/gallery/:token` 与 `/space/:token`、销售端 `/sales/:token/*`、管理端 `/admin/*`）。
+  - `src/router/index.ts`：全站路由（`/login`、公开 `/gallery/:token` 与 `/space/:token`、销售端 `/sales/*`（统一经 `/login` 认证）、管理端 `/admin/*`）。
   - `src/layouts/AdminLayout.vue`：管理后台布局外壳，使用 `<keep-alive :max="10">` 按 `:key="route.path"` 缓存视图。
 - **Design System 与 Token 层级**：
   - Token 层：`src/styles/tokens/`（`primitive.css`、`semantic.css`、`themes.css`、`motion.css`、`charts.css`），由 `src/styles/main.css` 统一引入。
@@ -66,13 +66,13 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
   - `functions/_middleware.js`：Sentry Pages 接入，以及非 `/api/*` 的 `/admin*` 页面级 JWT 拦截。
   - `functions/api/[[route]].js` → `functions/lib/hono/app.js`：**全部核心业务 API 均已收敛至 Hono 主路由**（`functions/lib/hono/routes/manage/`、`sales/`、`v1/`）。全局中间件顺序：`logger` → `traceIdMiddleware` → `cors` → `secureHeaders` → `/api/*` `rateLimitMiddleware` → `/api/{v1,manage,sales}/*` `authMiddleware` → 路由级 `requirePermission`（OPA WASM）或 `salesAuthMiddleware`。
   - **保留的 Pages 文件式路由**（位于 Hono 中间件链之外，须自行处理鉴权、限流与响应头安全）：
-    - 文件分发：`functions/file/[id].js`
+    - 文件分发：`functions/file/[id].js`、`functions/file/_middleware.js`
     - 公开分享与基础端点：`functions/api/gallery/[token].js`、`functions/api/space/[token].js`、`functions/api/turnstile/verify.js`、`functions/api/ping.js`
-    - 定时任务（`Authorization: Bearer <CRON_SECRET>`）：`functions/api/cron/{outbox,reconcile,reminders,backup}.js`
+    - 定时任务（`Authorization: Bearer <CRON_SECRET>`）：`functions/api/cron/{outbox,reconcile,reminders,backup,visual-index}.js`
     - SPA 重写：`functions/gallery/[[path]].js`、`functions/space/[[path]].js`、`functions/sales/[[path]].js`
 - **分层职责**：`functions/lib/hono/routes/`（Zod 校验 + 鉴权 + 幂等 + 审计）→ `functions/services/`（领域编排、库存、Outbox、ERP，含 `functions/services/consumers/`）与 `functions/ai/`（AI 编排与流引擎）→ `functions/repositories/`（D1 参数化 SQL）→ `functions/lib/{authz,db,cache,hono}/`。
 - **Cloudflare 绑定与 Secrets**（详见 `wrangler.toml`、`.dev.vars.example`）：
-  - **Bindings**（各环境不继承，须在每个 env 显式声明）：`DB`（D1）、`R2_BUCKET`、`R2_BACKUP_BUCKET`、`KV`、`AI_KV`（生产另保留历史 `img_url`）。
+  - **Bindings**（各环境不继承，须在每个 env 显式声明）：`DB`（D1）、`R2_BUCKET`、`R2_BACKUP_BUCKET`、`KV`、`AI_KV`、`AI`（Workers AI）。
   - **必需 Secrets**（通过 `.dev.vars` 或 Cloudflare Dashboard / `wrangler pages secret put` 注入，严禁入库）：`BASIC_PASS`、`JWT_SECRET`、`PASSWORD_PEPPER`、`CRON_SECRET`、`TURNSTILE_SECRET_KEY`、`AI_API_KEY`、`WECHAT_APPID`、`WECHAT_SECRET`、`SENTRY_DSN`、`CORS_ORIGINS`（按需）；生产环境已在 `wrangler.toml` 配置 `ALLOW_MISSING_IDEMPOTENCY_KEY = "false"`。
 
 ### 2.3 共享层、数据层与辅助目录
@@ -80,7 +80,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 | 目录 | 职责与定位 |
 |---|---|
 | `shared/utils/` | 跨前后端纯逻辑工具层（必须保持纯净，无框架/运行时耦合） |
-| `migrations/` | D1 数据库 Schema 唯一真源（现 109 份 `0001`–`0107`，新迁移从 `0108_` 起） |
+| `migrations/` | D1 数据库 Schema 唯一真源（现 124 份 `0001`–`0122`，新迁移从 `0123_` 起） |
 | `policy/` | OPA 鉴权策略真源（`authz.rego`、`metadata.json`、`tests/`），编译产物输出至 `functions/lib/authz/generated/policy-artifact.{js,wasm}` |
 | `scripts/qa/` | 静态契约与工程门禁脚本 |
 | `test/`、`e2e/` | 后端/集成/real-api 测试套件与 Playwright E2E 冒烟测试 |
@@ -106,8 +106,8 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 | 改动面 | 必跑命令 | 关键说明 |
 |---|---|---|
 | **前端（`src/`）** | `pnpm lint`<br>`pnpm typecheck:frontend`<br>`pnpm test:unit:run`<br>`pnpm qa:check-design-system`<br>`pnpm qa:check-direct-protected-fetch`<br>`pnpm qa:check-i18n`<br>`pnpm build` | `pnpm lint`（`eslint src functions scripts test`）已接入 `typescript-eslint` 全量覆盖 `src/**/*.ts`、`.js` 与 `.vue`；`pnpm typecheck:frontend`（`vue-tsc --noEmit -p tsconfig.json`）校验前端 TS；`pnpm qa:check-i18n`（`esbuild` 已声明在根 `devDependencies`）校验双语键完整性。 |
-| **后端与 DB（`functions/`、`migrations/`、`shared/`）** | `pnpm lint`<br>`npx tsc --noEmit -p tsconfig.backend.json`<br>`pnpm test:unit:run`<br>`pnpm db:migrations:check-prefix`<br>`node --no-experimental-strip-types --input-type=module -e "import('./functions/lib/hono/app.js')"` | `npx tsc --noEmit -p tsconfig.backend.json` 校验后端 `.ts` 类型声明；改动 `functions/` 导出或 barrel（如 `functions/_shared/utils.js`）后必跑纯 JS 运行时导入校验，防止隐式 `.ts` 依赖或断链导出；Schema 变更同时经 `scripts/__tests__/init-database-bootstrap-consistency.test.js` 校验全表一致性。 |
-| **OPA 策略（`policy/`）** | `pnpm authz:policy:test && pnpm authz:policy:build` | 需在装有 `opa`（PATH、`scripts/bin/opa` 或 `OPA_BIN`）的环境执行，修改 `policy/authz.rego` 后必须重编并提交 `functions/lib/authz/generated/policy-artifact.{js,wasm}`（注：`manager -> spaces:read` 当前在无 `opa` 环境由 `functions/lib/authz/opa-engine.js` 窄范围 fail-closed 桥接保障，重编 WASM 后自动退化）。 |
+| **后端与 DB（`functions/`、`migrations/`、`shared/`）** | `pnpm lint`<br>`npx tsc --noEmit -p tsconfig.backend.json`<br>`pnpm test:unit:run`<br>`pnpm db:migrations:check-prefix`<br>`pnpm qa:check-db-guardrails`<br>`node --no-experimental-strip-types --input-type=module -e "import('./functions/lib/hono/app.js')"` | `npx tsc --noEmit -p tsconfig.backend.json` 校验后端 `.ts` 类型声明；`pnpm qa:check-db-guardrails` 校验 D1/SQL 编码红线；改动 `functions/` 导出或 barrel（如 `functions/_shared/utils.js`）后必跑纯 JS 运行时导入校验，防止隐式 `.ts` 依赖或断链导出；Schema 变更同时经 `scripts/__tests__/init-database-bootstrap-consistency.test.js` 校验全表一致性。 |
+| **OPA 策略（`policy/`）** | `pnpm authz:policy:test && pnpm authz:policy:build` | 需在装有 `opa`（PATH、`scripts/bin/opa` 或 `OPA_BIN`）的环境执行，修改 `policy/authz.rego` 后必须重编并提交 `functions/lib/authz/generated/policy-artifact.{js,wasm}`。 |
 | **写路由 / 审计 / 鉴权** | `pnpm qa:check-audit-route-coverage`<br>`pnpm test:audit` | `pnpm test:audit` 已内置 `run` 子命令，直接执行即自动退出（不再需要附加 `CI=1`）。 |
 | **SDK（`sdk/`、`scripts/generate-sdk.js`）** | `npx tsc --noEmit -p sdk/tsconfig.json` | 根 `package.json` 无聚合 `typecheck` 脚本，按改动面分别执行前端 `pnpm typecheck:frontend`、后端 `npx tsc --noEmit -p tsconfig.backend.json` 与 SDK `npx tsc --noEmit -p sdk/tsconfig.json`。 |
 | **集成 / 安全 / 回归 / E2E** | `pnpm test`<br>`pnpm audit --prod`<br>`pnpm test:real-api:fast`<br>`pnpm test:real-api:blackbox` / `pnpm test:real-api:full-chain:blackbox`<br>`pnpm test:e2e`<br>`pnpm deploy:check` / `pnpm deploy:verify` | `pnpm test` 串联 Vitest 与 Mocha 专属套件（0 重叠）；`real-api*` 与 `deploy:check/verify` 为运行态 HTTP 探活/回归测试，依赖运行中的 `:8080` 或目标服务；`test:e2e` 默认拉起 `pnpm dev:full`（或通过 `E2E_BASE_URL` 指向已有服务）。 |
@@ -136,7 +136,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 ### 4.2 安全、OPA 授权与 AI 子系统
 
-1. **OPA 6 角色单一真源**：权限规则定义在 `policy/authz.rego` 与 `policy/metadata.json`（6 角色：`admin`/`manager`/`sales`/`viewer`/`auditor`/`user`，`admin` 为 `*`）；新增或调整权限时须同步核对 `requirePermission` 与 `functions/lib/hono/schemas/user.js` 角色枚举；修改 `policy/authz.rego` 后须在装有 `opa` 的环境执行 `pnpm authz:policy:test && pnpm authz:policy:build` 并提交 `functions/lib/authz/generated/policy-artifact.{js,wasm}`（注：`manager -> spaces:read` 当前在无 `opa` 环境由 `functions/lib/authz/opa-engine.js` 窄范围 fail-closed 桥接保障，重编 WASM 后自动退化）。
+1. **OPA 7 角色单一真源**：权限规则定义在 `policy/authz.rego` 与 `policy/metadata.json`（7 角色：`admin`/`manager`/`store_manager`/`sales`/`viewer`/`auditor`/`user`，按 `scope: global/store` 划分作用域，`admin` 为 `admin:full`）；新增或调整权限时须同步核对 `requirePermission` 与 `functions/lib/hono/schemas/user.js` 角色枚举；修改 `policy/authz.rego` 后须在装有 `opa` 的环境执行 `pnpm authz:policy:test && pnpm authz:policy:build` 并提交 `functions/lib/authz/generated/policy-artifact.{js,wasm}`。
 2. **口令 Pepper 与生产密钥 fail-closed**：全站用户、销售员及分享口令哈希统一使用 `env.PASSWORD_PEPPER || env.JWT_SECRET`；生产环境 JWT 与 ScopedToken 均须经 `assertProductionSecret`（`functions/api/utils/secret-guard.js`）fail-closed 校验。
 3. **敏感字段严禁入 DTO**：`AI_API_KEY`、`webhook.secret`、`config.webhook_secret`、`spaces.password`、`folders.password` 等敏感值严禁在只读响应中回显，仅返回脱敏标记（如 `hasPassword`、`hasSecret`）。
 4. **出站请求统一 SSRF 防护**：一切外部出站请求（Webhook、ERP、AI、外链文件代理）必经 `assertSafeExternalUrl` 与 `buildSafeExternalFetchOptions`（`functions/lib/hono/_shared/url-security.js`），禁止内网地址、禁止自动重定向、强制超时。
@@ -145,7 +145,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 ### 4.3 D1 数据库、迁移与 Schema 治理
 
-1. **迁移唯一真源**：Schema 一切以 `migrations/` 为准（现 109 份 `0001`–`0107`，新迁移从 `0108_` 起，提交前必跑 `pnpm db:migrations:check-prefix`，禁止在 `scripts/migrations/` 新增 `.sql`）；`scripts/init-database.sql` 与 `functions/types/entities.ts` 已同步至 `0107` 终态并受 `scripts/__tests__/init-database-bootstrap-consistency.test.js` 全表一致性与迁移禁令强约束（**仍以 `migrations/` 为 Schema 唯一真源**）。
+1. **迁移唯一真源**：Schema 一切以 `migrations/` 为准（现 124 份 `0001`–`0122`，新迁移从 `0123_` 起，提交前必跑 `pnpm db:migrations:check-prefix` 与 `pnpm qa:check-db-guardrails`，禁止在 `scripts/migrations/` 新增 `.sql`）；`scripts/init-database.sql` 与 `functions/types/entities.ts` 同步至 `0122` 终态并受 `scripts/__tests__/init-database-bootstrap-consistency.test.js` 全表一致性与迁移禁令强约束（**仍以 `migrations/` 为 Schema 唯一真源**）。
 2. **禁止破坏性父表重建**：**严禁**对被 `ON DELETE CASCADE`/`SET NULL`/`RESTRICT` 引用的父表执行 `DROP TABLE` 重建；含 `CREATE TRIGGER` 的迁移必须与非幂等 DDL 分离；FTS5 索引重建统一使用 `INSERT INTO xxx_fts(xxx_fts) VALUES('rebuild')`。
 3. **D1 批处理与参数硬上限**：单次 `env.DB.batch()` ≤ 100 语句；单条 SQL 绑定参数 ≤ 100（含 N 个固定参数的 `IN` 块上限 `<= 100 - N`，推荐 ≤ 90 且逐块独立查询）；`executeBatchChunks`（`functions/lib/db/batch.js`）**跨块不原子**，聚合写与单条库存变更严禁跨块拆解。
 4. **原子并发守卫**：乐观锁与容量校验必须下沉 SQL `WHERE` 或 `INSERT ... SELECT ... WHERE`，并紧跟 `SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$')`（或 `buildPreviousWriteAssertionStatement`）断言回滚（`malformed json` 统一映射为 409）。
@@ -170,7 +170,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 ### 4.6 工程卫生
 
-- 严禁提交本地数据库（`*.db`、`lali.db` 及 `-shm`/`-wal`）、Python 缓存（`__pycache__/`、`*.pyc`）、`.dev.vars`、`dist/`、本机私密配置（`.claude/settings.local.json`）以及已废弃的 `package-lock.json`；`pnpm-workspace.yaml` 为正式受控配置，修改须经评审且严禁随意添加未评审 `packages:` 字段。
+- 严禁提交本地数据库（`*.db`、`lali.db` 及 `-shm`/`-wal`）、Python 缓存（`__pycache__/`、`*.pyc`）、`.dev.vars`、`wrangler.*.toml`、`dist/`、`.playwright-mcp/`、`test-results/`、本机私密配置（`.claude/settings.local.json`）以及已废弃的 `package-lock.json`；`pnpm-workspace.yaml` 为正式受控配置，修改须经评审且严禁随意添加未评审 `packages:` 字段。
 
 ---
 

@@ -39,62 +39,62 @@ export class BaseErpAdapter {
    * @param {Object} product - 本地商品数据
    * @returns {Promise<{erpId: string, erpCode?: string, data: Object}>}
    */
-  async pushProduct(product) {
+  async pushProduct(_product) {
     throw new Error('pushProduct() not implemented');
   }
 
   /**
    * 从 ERP 拉取商品
-   * @param {string} erpId - ERP 商品 ID
+   * @param {string} _erpId - ERP 商品 ID
    * @returns {Promise<Object>}
    */
-  async pullProduct(erpId) {
+  async pullProduct(_erpId) {
     throw new Error('pullProduct() not implemented');
   }
 
   /**
    * 推送客户到 ERP
-   * @param {Object} customer - 本地客户数据
+   * @param {Object} _customer - 本地客户数据
    * @returns {Promise<{erpId: string, erpCode?: string, data: Object}>}
    */
-  async pushCustomer(customer) {
+  async pushCustomer(_customer) {
     throw new Error('pushCustomer() not implemented');
   }
 
   /**
    * 从 ERP 拉取客户
-   * @param {string} erpId - ERP 客户 ID
+   * @param {string} _erpId - ERP 客户 ID
    * @returns {Promise<Object>}
    */
-  async pullCustomer(erpId) {
+  async pullCustomer(_erpId) {
     throw new Error('pullCustomer() not implemented');
   }
 
   /**
    * 推送订单到 ERP
-   * @param {Object} order - 本地订单数据
+   * @param {Object} _order - 本地订单数据
    * @returns {Promise<{erpId: string, erpCode?: string, data: Object}>}
    */
-  async pushOrder(order) {
+  async pushOrder(_order) {
     throw new Error('pushOrder() not implemented');
   }
 
   /**
    * 从 ERP 拉取订单
-   * @param {string} erpId - ERP 订单 ID
+   * @param {string} _erpId - ERP 订单 ID
    * @returns {Promise<Object>}
    */
-  async pullOrder(erpId) {
+  async pullOrder(_erpId) {
     throw new Error('pullOrder() not implemented');
   }
 
   /**
    * 批量拉取 ERP 数据（增量同步）
-   * @param {string} entityType - 实体类型
-   * @param {Object} opts - { since, limit, page }
+   * @param {string} _entityType - 实体类型
+   * @param {Object} _opts - { since, limit, page }
    * @returns {Promise<{items: Object[], hasMore: boolean}>}
    */
-  async listRemote(entityType, opts = {}) {
+  async listRemote(_entityType, _opts = {}) {
     throw new Error('listRemote() not implemented');
   }
 }

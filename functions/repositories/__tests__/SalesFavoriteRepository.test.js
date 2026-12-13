@@ -178,4 +178,90 @@ describe('SalesFavoriteRepository', () => {
     // 不影响 sp-2 的收藏
     expect((await repo.getSummary('sp-2')).productIds).toEqual(['prod-2']);
   });
+
+  it('blocks non-sellable boutique/tester/demo products by Chinese category name and product_categories', async () => {
+    const adapter = createSqliteD1Adapter();
+    adapter.sqlite.exec(`
+      CREATE TABLE categories (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        parent_id TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE product_categories (
+        product_id TEXT NOT NULL,
+        category_id TEXT NOT NULL,
+        PRIMARY KEY (product_id, category_id)
+      );
+    `);
+    seedBaseData(adapter.sqlite);
+    const ts = Date.now();
+    // 1. 直接挂中文非卖分类名（原代码误用 ID 过滤导致放行）
+    adapter.sqlite.exec(`
+      INSERT INTO products (id, name, brand, series, category, spu, currency, images, created_at, updated_at)
+        VALUES ('prod-tester', '试香装', 'BrandA', 'VM', '香水与香氛试用装', 'SPU-VM1', 'CNY', '[]', ${ts}, ${ts});
+      INSERT INTO product_projection (product_id, min_price, total_stock, total_available, active_variant_count, updated_at)
+        VALUES ('prod-tester', 0, 5, 5, 1, ${ts});
+
+      -- 2. 主分类看似可售，但经 product_categories 挂载到非卖分类树
+      INSERT INTO categories (id, name, parent_id, sort_order) VALUES
+        ('cat_boutique_vm', '专柜物料与试用装', NULL, 70),
+        ('cat_vm_props', '陈列道具与展示底座', 'cat_boutique_vm', 730);
+      INSERT INTO products (id, name, brand, series, category, spu, currency, images, created_at, updated_at)
+        VALUES ('prod-vm-rel', '亚克力托架', 'BrandA', 'VM', '托盘', 'SPU-VM2', 'CNY', '[]', ${ts}, ${ts});
+      INSERT INTO product_projection (product_id, min_price, total_stock, total_available, active_variant_count, updated_at)
+        VALUES ('prod-vm-rel', 0, 5, 5, 1, ${ts});
+      INSERT INTO product_categories (product_id, category_id) VALUES ('prod-vm-rel', 'cat_vm_props');
+    `);
+
+    const strictRepo = new SalesFavoriteRepository(adapter.db);
+    await expect(
+      strictRepo.addFavorite('sp-1', { productId: 'prod-tester' })
+    ).rejects.toThrow('商品不存在或已下架');
+    await expect(
+      strictRepo.addFavorite('sp-1', { productId: 'prod-vm-rel' })
+    ).rejects.toThrow('商品不存在或已下架');
+
+    // 即便历史表里已存在脏收藏记录，摘要与分页查询也会自动过滤
+    adapter.sqlite.exec(`
+      INSERT INTO sales_favorites (id, salesperson_id, product_id, created_at, updated_at)
+      VALUES ('fav-dirty-1', 'sp-1', 'prod-tester', ${ts}, ${ts}),
+             ('fav-dirty-2', 'sp-1', 'prod-vm-rel', ${ts}, ${ts});
+    `);
+    expect((await strictRepo.getSummary('sp-1')).productIds).toEqual([]);
+    expect((await strictRepo.listFavorites('sp-1')).total).toBe(0);
+  });
+
+  it('uses atomic conditional INSERT ... SELECT for max favorites cap', async () => {
+    const executedSql = [];
+    const db = {
+      prepare(sql) {
+        executedSql.push(sql);
+        const stmt = {
+          bind() {
+            return stmt;
+          },
+          async first() {
+            if (sql.includes('FROM sqlite_master')) return null;
+            if (sql.includes('FROM products p')) return { id: 'prod-1', name: '青瓷茶壶' };
+            return null;
+          },
+          async run() {
+            return { success: true, meta: { changes: 0 } };
+          },
+        };
+        return stmt;
+      },
+    };
+    const mockRepo = new SalesFavoriteRepository(db);
+    await expect(mockRepo.addFavorite('sp-1', { productId: 'prod-1' })).rejects.toThrow(
+      '最多支持收藏 1000 款商品'
+    );
+    expect(
+      executedSql.some((sql) =>
+        /INSERT INTO sales_favorites[\s\S]*SELECT[\s\S]*WHERE\s*\(\s*SELECT COUNT\(\*\)/i.test(sql)
+      )
+    ).toBe(true);
+  });
 });

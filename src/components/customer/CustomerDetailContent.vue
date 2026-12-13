@@ -509,7 +509,7 @@ import { ref, watch, computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
-import { formatDate, formatCurrency } from '@/utils/formatters';
+import { formatDate } from '@/utils/formatters';
 import { getStatusVariant } from '@/utils/status';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
 import { API } from '@/utils/constants';

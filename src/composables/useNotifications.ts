@@ -119,8 +119,12 @@ export function useNotifications() {
   /**
    * 设置管理端模式
    */
-  const setAdminMode = (): void => {
-    if (currentMode !== 'admin' || salesScopeKey !== null) {
+  const setAdminMode = ({ preserveIfSameMode = false }: { preserveIfSameMode?: boolean } = {}): void => {
+    const isAlreadyAdmin = currentMode === 'admin' && salesScopeKey === null;
+    if (preserveIfSameMode && isAlreadyAdmin) {
+      return;
+    }
+    if (!isAlreadyAdmin) {
       stopActivePolling();
     }
     notificationRequestId += 1;

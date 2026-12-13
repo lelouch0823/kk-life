@@ -5,8 +5,8 @@
  * @file src/composables/useFormValidation.ts
  */
 
-import { reactive, computed, watch, onUnmounted, type ComputedRef, type UnwrapNestedRefs } from 'vue';
-import { z, type ZodSchema, type ZodError, type ZodIssue } from 'zod';
+import { reactive, computed, onUnmounted, type ComputedRef, type UnwrapNestedRefs } from 'vue';
+import { type ZodSchema, type ZodError, type ZodIssue } from 'zod';
 import { useI18n } from '@/composables/useI18n';
 
 /** 单字段验证函数类型 */
@@ -90,7 +90,7 @@ const DEFAULT_DEBOUNCE_MS = 300;
  * ```
  */
 export function useFormValidation(options: UseFormValidationOptions = {}): UseFormValidationReturn {
-  const { schema, rules = {}, debounceMs = DEFAULT_DEBOUNCE_MS } = options;
+  const { schema, rules = {} } = options;
   const { t } = useI18n();
 
   // 字段验证状态（响应式）
@@ -245,25 +245,6 @@ export function useFormValidation(options: UseFormValidationOptions = {}): UseFo
     fieldStates[field].validating = false;
 
     return error === null;
-  }
-
-  /**
-   * 防抖验证（用于 change 事件）
-   */
-  function debouncedValidateField(field: string, value: unknown): void {
-    // 清除之前的定时器
-    if (debounceTimers[field]) {
-      clearTimeout(debounceTimers[field]);
-    }
-
-    fieldStates[field].dirty = true;
-
-    // 仅在已触碰时进行实时验证
-    if (!fieldStates[field].touched) return;
-
-    debounceTimers[field] = setTimeout(() => {
-      validateField(field, value);
-    }, debounceMs);
   }
 
   /**

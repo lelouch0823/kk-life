@@ -231,4 +231,93 @@ describe('Wave 2A unified identity, multi-store scoped RBAC & session services (
     });
     expect(afterBreach.active).toBe(false);
   });
+
+  it('auto-rebinds primaryStoreId on store reassignment, detects legacy salesperson orders, and guards changeOwnPassword against concurrent token_version drift', async () => {
+    const db = openDb();
+    const env = { ...BASE_ENV, DB: db };
+    const authService = new AuthSessionService(env);
+    const storeRepo = new StoreRepository(db);
+    const memberService = new MemberService(db, { passwordPepper: env.PASSWORD_PEPPER });
+
+    const admin = await authService.authenticateByPassword('rootadmin', 'Bootstrap#2026');
+    const adminScope = resolveDataScope(admin);
+    const storeA = await storeRepo.create({ code: 'st-a', name: '门店A' });
+    const storeB = await storeRepo.create({ code: 'st-b', name: '门店B' });
+
+    const member = await memberService.createMember(
+      {
+        name: '导购甲',
+        username: 'sales.a',
+        password: 'Password#123',
+        primaryStoreId: storeA.id,
+        assignments: [{ role: 'sales', scopeType: 'store', scopeId: storeA.id }],
+      },
+      { actor: admin, scope: adminScope }
+    );
+    expect(member.primaryStoreId).toBe(storeA.id);
+
+    // 1. [H1] 调整门店授权但未显式传 primaryStoreId -> 自动改绑为新门店 storeB
+    const reassigned = await memberService.updateMember(
+      member.id,
+      {
+        assignments: [{ role: 'sales', scopeType: 'store', scopeId: storeB.id }],
+      },
+      { actor: admin, scope: adminScope }
+    );
+    expect(reassigned.primaryStoreId).toBe(storeB.id);
+    expect(reassigned.store).toBe('门店B');
+
+    // 改为全局角色（无门店授权）且未传 primaryStoreId -> 自动清空为 null
+    const promoted = await memberService.updateMember(
+      member.id,
+      {
+        assignments: [{ role: 'viewer', scopeType: 'global', scopeId: '*' }],
+      },
+      { actor: admin, scope: adminScope }
+    );
+    expect(promoted.primaryStoreId).toBeNull();
+    expect(promoted.store).toBeNull();
+
+    // 2. [M13] 兼容历史独立 salespersons.id（user_id = member.id 且 id != user_id）的订单统计与删除拦截
+    const nowTs = Date.now();
+    await db.prepare('DELETE FROM salespersons WHERE user_id = ?').bind(member.id).run();
+    await db
+      .prepare(
+        `INSERT INTO salespersons (id, name, store, access_token, password_hash, is_active, user_id, store_id, created_at, updated_at)
+         VALUES ('sp_legacy_1', '旧导购锚点', '门店B', 'tok_legacy_1', 'hash', 1, ?, ?, ?, ?)`
+      )
+      .bind(member.id, storeB.id, nowTs, nowTs)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO orders (id, order_no, salesperson_id, store_id, status, original_data, current_data, created_at, updated_at)
+         VALUES ('ord_legacy_1', 'ORD-LEG-1', 'sp_legacy_1', ?, 'pending', '{}', '{}', ?, ?)`
+      )
+      .bind(storeB.id, nowTs, nowTs)
+      .run();
+
+    const orderCounts = await memberService._loadOrderCountsByUserIds([member.id]);
+    expect(orderCounts.get(member.id)).toBe(1);
+
+    await expect(
+      memberService.deleteMember(member.id, { actor: admin, scope: adminScope })
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    // 3. [L10] changeOwnPassword 在 token_version 并发变更时通过 changes()=1 断言返回 409
+    const originalBatch = db.batch.bind(db);
+    db.batch = async (stmts) => {
+      await db
+        .prepare('UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?')
+        .bind(member.id)
+        .run();
+      return originalBatch(stmts);
+    };
+
+    await expect(
+      memberService.changeOwnPassword(member.id, {
+        currentPassword: 'Password#123',
+        newPassword: 'Password#456',
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
 });

@@ -478,23 +478,20 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
           : {}),
       };
 
-      // 校验跨店销售员提交的归属门店（严格限于其授权门店集合，单店/无多店授权均 fail-closed）
-      let resolvedOrderStoreId = salesperson.storeId || null;
+      // 校验销售员下单归属门店（包含未显式传 storeId 的默认路径，严格限于授权且启用门店）
+      const allowedStoreIds =
+        Array.isArray(salesperson.salesStoreIds) && salesperson.salesStoreIds.length > 0
+          ? salesperson.salesStoreIds
+          : salesperson.storeId
+            ? [salesperson.storeId]
+            : [];
+      const isGlobalSalesWriter = Boolean(
+        salesperson.isGlobalSales || c.get('dataScope')?.isGlobalWrite
+      );
       const requestedStoreId = data.storeId ? String(data.storeId).trim() : '';
-      if (requestedStoreId) {
-        const allowedStoreIds =
-          Array.isArray(salesperson.salesStoreIds) && salesperson.salesStoreIds.length > 0
-            ? salesperson.salesStoreIds
-            : salesperson.storeId
-              ? [salesperson.storeId]
-              : [];
-        const isGlobalSalesWriter = Boolean(
-          salesperson.isGlobalSales || c.get('dataScope')?.isGlobalWrite
-        );
-        if (!isGlobalSalesWriter && !allowedStoreIds.includes(requestedStoreId)) {
-          throw new ForbiddenError('无权代表未授权门店创建订单');
-        }
-        resolvedOrderStoreId = requestedStoreId;
+      const resolvedOrderStoreId = requestedStoreId || salesperson.storeId || allowedStoreIds[0] || null;
+      if (resolvedOrderStoreId && !isGlobalSalesWriter && !allowedStoreIds.includes(resolvedOrderStoreId)) {
+        throw new ForbiddenError('无权代表未授权门店创建订单');
       }
 
       if (resolvedOrderStoreId && env.DB && typeof env.DB.prepare === 'function') {
@@ -504,11 +501,14 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
           )
             .bind(resolvedOrderStoreId)
             .first();
-          if (requestedStoreId && (!targetStore || !targetStore.is_active)) {
+          if (!targetStore || !targetStore.is_active) {
             throw new BadRequestError('指定的归属门店不存在或已停用');
           }
         } catch (err) {
           if (err instanceof BadRequestError) throw err;
+          if (!/no such (table|column)/i.test(String(err?.message || ''))) {
+            throw err;
+          }
           // 兼容不含 stores 表的旧 mock 单元测试库
         }
       }

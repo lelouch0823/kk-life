@@ -27,8 +27,12 @@ export class ProductProjectionRefreshService {
       .catch((err) => {
         console.error(logMessage, err?.message || err);
       });
-    if (ctx?.waitUntil) {
-      ctx.waitUntil(promise);
+    try {
+      if (ctx?.waitUntil) {
+        ctx.waitUntil(promise);
+      }
+    } catch {
+      // 无有效 ExecutionContext 时静默降级为后台未阻塞 Promise（已内置 .catch 兜底）
     }
     return promise;
   }

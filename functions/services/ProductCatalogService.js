@@ -9,6 +9,14 @@ import { syncProductCatalogDimensions } from './product-catalog/dimensions.js';
 import { executeProductCatalogPatch } from './product-catalog/patch.js';
 import { executeProductCatalogBatchImport } from './product-catalog/batch-execution.js';
 
+function getSafeExecutionCtx(c) {
+  try {
+    return c?.executionCtx || null;
+  } catch {
+    return null;
+  }
+}
+
 const isVariantSyncValidationError = (error) => {
   const message = String(error?.message || '');
   return (
@@ -65,7 +73,7 @@ export class ProductCatalogService {
       const { ProductProjectionRefreshService } =
         await import('./ProductProjectionRefreshService.js');
       const refreshService = new ProductProjectionRefreshService(this.db);
-      await refreshService.refreshByProductId(product.id, c.executionCtx, { strict: true });
+      await refreshService.refreshByProductId(product.id, getSafeExecutionCtx(c), { strict: true });
     }
 
     if (!skipCacheInvalidation) {
@@ -117,7 +125,7 @@ export class ProductCatalogService {
       const { ProductProjectionRefreshService } =
         await import('./ProductProjectionRefreshService.js');
       const refreshService = new ProductProjectionRefreshService(this.db);
-      await refreshService.refreshByProductId(productId, c.executionCtx, { strict: true });
+      await refreshService.refreshByProductId(productId, getSafeExecutionCtx(c), { strict: true });
 
       if (!skipCacheInvalidation) {
         await scheduleProductCacheInvalidation(
@@ -161,7 +169,9 @@ export class ProductCatalogService {
       const { ProductProjectionRefreshService } =
         await import('./ProductProjectionRefreshService.js');
       const refreshService = new ProductProjectionRefreshService(this.db);
-      await refreshService.refreshByProductIds(result.productIds, c.executionCtx, { strict: true });
+      await refreshService.refreshByProductIds(result.productIds, getSafeExecutionCtx(c), {
+        strict: true,
+      });
     }
 
     if (result.success && !skipCacheInvalidation) {

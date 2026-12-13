@@ -115,18 +115,24 @@ describe('SalespersonRepository', () => {
     await expect(repo.updateWechatOpenid('sales-404', 'openid-1')).resolves.toBe(false);
   });
 
-  it('lists salespersons with search filters and derived page count', async () => {
+  it('lists salespersons with search filters, json_each storeIds, and two-step order count aggregation', async () => {
     const countStatement = createStatement('count', {
       firstResult: { total: 3 },
     });
     const listStatement = createStatement('list', {
       allResult: {
-        results: [{ id: 'sales-1', order_count: 4 }],
+        results: [{ id: 'sales-1', name: 'Bob' }],
+      },
+    });
+    const orderCountStatement = createStatement('order-counts', {
+      allResult: {
+        results: [{ salesperson_id: 'sales-1', order_count: 4 }],
       },
     });
     const db = {
       prepare: vi.fn((sql) => {
         if (sql.includes('COUNT(*) as total')) return countStatement;
+        if (sql.includes('FROM orders')) return orderCountStatement;
         return listStatement;
       }),
     };
@@ -136,11 +142,45 @@ describe('SalespersonRepository', () => {
 
     expect(countStatement.bind).toHaveBeenCalledWith('%bob%', '%bob%', '%bob%');
     expect(listStatement.bind).toHaveBeenCalledWith('%bob%', '%bob%', '%bob%', 1, 1);
+    expect(orderCountStatement.bind).toHaveBeenCalledWith('sales-1');
+    expect(db.prepare.mock.calls.some(([sql]) => sql.includes('LEFT JOIN'))).toBe(false);
     expect(value).toEqual({
-      results: [{ id: 'sales-1', order_count: 4 }],
+      results: [{ id: 'sales-1', name: 'Bob', order_count: 4 }],
       total: 3,
       pages: 3,
     });
+  });
+
+  it('uses json_each(?) for large storeIds lists in list() and getRanking() to stay under D1 100 bind param limit', async () => {
+    const manyStoreIds = Array.from({ length: 120 }, (_, i) => `store-${i}`);
+    const dupStoreIds = [...manyStoreIds, 'store-0', 'store-1'];
+    const capturedBinds = [];
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = createStatement(sql, {
+          firstResult: { total: 0 },
+          allResult: { results: [] },
+        });
+        const origBind = stmt.bind;
+        stmt.bind = vi.fn((...args) => {
+          capturedBinds.push({ sql, args });
+          return origBind(...args);
+        });
+        return stmt;
+      }),
+    };
+    const repo = new SalespersonRepository(db, 'jwt-secret');
+
+    await repo.list({ page: 1, limit: 20, storeIds: dupStoreIds });
+    await repo.getRanking({ days: 30, storeIds: dupStoreIds, limit: 20 });
+
+    expect(capturedBinds.length).toBeGreaterThanOrEqual(3);
+    for (const { sql, args } of capturedBinds) {
+      expect(args.length).toBeLessThanOrEqual(10);
+      expect(sql).toContain('json_each(?)');
+    }
+    const firstJsonArg = JSON.parse(capturedBinds[0].args[0]);
+    expect(firstJsonArg).toHaveLength(120);
   });
 
   it('creates a salesperson with generated identifiers and hashed password', async () => {

@@ -222,6 +222,7 @@ describe('useAuth Composable Full Coverage', () => {
     const storageMap = {
       'kk-draft:order-admin': JSON.stringify({ version: 1, timestamp: 1, data: { name: 'a' } }),
       'kk-recent-views': JSON.stringify([{ type: 'order', id: '1', title: 'O1', timestamp: 1 }]),
+      'ai-chat-messages-v2': JSON.stringify([{ role: 'assistant', content: 'secret', html: '<p>secret</p>' }]),
       'kk-theme': 'dark',
     };
     vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
@@ -249,13 +250,14 @@ describe('useAuth Composable Full Coverage', () => {
       })
     );
 
-    const { authFetch, logout } = useAuth();
+    const { authFetch, logout, hydrateAuthFromLogin } = useAuth();
     isAuthenticated.value = true;
 
     await expect(authFetch('/api/manage/orders')).rejects.toMatchObject({ status: 401 });
     expect(cleanupSpy).toHaveBeenCalledTimes(1);
     expect(storageMap['kk-draft:order-admin']).toBeUndefined();
     expect(storageMap['kk-recent-views']).toBeUndefined();
+    expect(storageMap['ai-chat-messages-v2']).toBeUndefined();
     expect(storageMap['kk-theme']).toBe('dark');
 
     storageMap['kk-draft:purchase-order-create'] = '{"version":1}';
@@ -271,6 +273,13 @@ describe('useAuth Composable Full Coverage', () => {
     await logout();
     expect(cleanupSpy).toHaveBeenCalledTimes(2);
     expect(storageMap['kk-draft:purchase-order-create']).toBeUndefined();
+
+    // 切换不同用户登录时触发会话清理并清空持久化草稿与 AI 对话历史
+    hydrateAuthFromLogin({ id: 'u-1', name: 'User A' });
+    storageMap['ai-chat-messages-v2'] = '[{"role":"user"}]';
+    hydrateAuthFromLogin({ id: 'u-2', name: 'User B' });
+    expect(cleanupSpy).toHaveBeenCalledTimes(4);
+    expect(storageMap['ai-chat-messages-v2']).toBeUndefined();
     unregister();
   });
 });

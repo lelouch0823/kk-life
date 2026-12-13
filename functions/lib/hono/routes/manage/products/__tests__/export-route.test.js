@@ -169,6 +169,7 @@ describe('manage product export route', () => {
     expect(res.status).toBe(500);
     expect(res.headers.get('content-type')).toContain('application/json');
     const body = await res.json();
-    expect(body.error).toContain('db exploded');
+    expect(body.error).toBe('Product export failed');
+    expect(body.error).not.toContain('db exploded');
   });
 });

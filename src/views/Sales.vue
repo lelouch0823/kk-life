@@ -162,7 +162,7 @@
           </MobileSalesShell>
         </AppErrorBoundary>
 
-        <!-- 底部 5 项简体中文磨砂暖白导航栏（主入口页面展示，沉浸详情、建单页与空间详情隐藏让位） -->
+        <!-- 底部 4 项简体中文磨砂暖白导航栏（主入口页面展示，搜索/筛选页、沉浸详情、建单页与空间详情隐藏让位） -->
         <SalesBottomNav v-if="showBottomNav" :items="bottomNavItems" />
 
         <!-- 全局预订袋抽屉（全站任意页一键查看与统一建单） -->
@@ -317,9 +317,13 @@ const { isScrolled: shellScrolled } = useSalesScrollChrome({
   enabled: showShellHeader,
 });
 
-// 沉浸详情、建单页与空间详情隐藏底部导航，让位页面专属吸底操作栏
+// 独立搜索/筛选页、沉浸详情、建单页与空间详情隐藏底部导航，让位页面专属操作区
 const showBottomNav = computed(
-  () => !isProductDetailPage.value && !isCreatePage.value && !isSpaceDetailPage.value
+  () =>
+    !isSearchPage.value &&
+    !isProductDetailPage.value &&
+    !isCreatePage.value &&
+    !isSpaceDetailPage.value
 );
 const shellBottomSpace = computed(() => {
   if (isProductDetailPage.value || isCreatePage.value) return 'action';
@@ -363,13 +367,6 @@ const bottomNavItems = computed(() => [
     icon: 'building-storefront',
     label: t('sales.nav.catalog', '选品'),
     active: isCatalogPage.value,
-  },
-  {
-    key: 'search',
-    to: '/sales/search',
-    icon: 'adjustments-horizontal',
-    label: t('sales.nav.filter', '筛选'),
-    active: isSearchPage.value,
   },
   {
     key: 'favorites',
@@ -744,7 +741,11 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  authRequestId += 1;
   stopNotificationPolling();
+  flushFlights();
+  setBagScope(null);
+  setFavoritesScope(null);
   stopSalesOrdersRefreshSubscription?.();
   stopSalesOrdersRefreshSubscription = null;
   stopSessionExpiredSubscription?.();

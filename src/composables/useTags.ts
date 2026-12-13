@@ -2,6 +2,7 @@ import { ref } from 'vue';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 /** 标签接口 */
 interface Tag {
@@ -26,6 +27,16 @@ const errorCode = ref<string | null>(null);
 
 /** 请求 ID 守卫，防止过期请求覆盖最新数据 */
 let fetchRequestId = 0;
+
+export function resetTagsState(): void {
+    fetchRequestId += 1;
+    tags.value = [];
+    loadingTags.value = false;
+    error.value = null;
+    errorCode.value = null;
+}
+
+registerSessionCleanup(resetTagsState);
 
 export function useTags() {
     const { authFetch } = useAuth();

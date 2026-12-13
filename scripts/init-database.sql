@@ -1,13 +1,13 @@
 -- ===========================================================================
--- kk-life 数据库初始化脚本 (与 migrations/0001..0117 终态 100% 对齐)
--- 权威真源：migrations/ 目录；本文件由 0001..0117 真实终态导出生成
--- 包含：83 张表（含 4 张 FTS5 虚表）、1 个视图、209 个显式索引、42 个触发器
+-- kk-life 数据库初始化脚本 (与 migrations/0001..0122 终态 100% 对齐)
+-- 权威真源：migrations/ 目录；本文件与 0001..0122 真实终态严格同步
+-- 包含：89 张表（含 4 张 FTS5 虚表）、1 个视图、230 个显式索引、47 个触发器
 -- ===========================================================================
 
 PRAGMA foreign_keys = ON;
 
 -- ===========================================================================
--- 1. 核心业务与系统表 (79 tables)
+-- 1. 核心业务与系统表 (85 tables)
 -- ===========================================================================
 
 CREATE TABLE IF NOT EXISTS ai_action_sessions (
@@ -1756,8 +1756,6 @@ CREATE INDEX IF NOT EXISTS idx_users_active_created ON users(is_active, created_
 
 CREATE INDEX IF NOT EXISTS idx_users_primary_store ON users(primary_store_id) WHERE primary_store_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_ura_user_id ON user_role_assignments(user_id);
-
 CREATE INDEX IF NOT EXISTS idx_ura_scope_role ON user_role_assignments(scope_type, scope_id, role, user_id);
 
 CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id, revoked_at, expires_at);
@@ -2882,7 +2880,8 @@ BEGIN
     UPDATE salespersons
     SET store = NEW.name,
         updated_at = COALESCE(NEW.updated_at, unixepoch() * 1000)
-    WHERE store_id = NEW.id;
+    WHERE store_id = NEW.id
+      AND COALESCE(store, '') != COALESCE(NEW.name, '');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_users_sync_salesperson_projection
@@ -2938,6 +2937,39 @@ BEGIN
         END,
         updated_at = unixepoch() * 1000
     WHERE user_id = OLD.user_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ura_sync_salesperson_active_au
+AFTER UPDATE OF user_id, role ON user_role_assignments
+FOR EACH ROW
+WHEN OLD.role = 'sales' OR NEW.role = 'sales'
+BEGIN
+    UPDATE salespersons
+    SET is_active = CASE
+            WHEN EXISTS (
+                SELECT 1 FROM user_role_assignments ura
+                WHERE ura.user_id = OLD.user_id AND ura.role = 'sales'
+            )
+                 AND COALESCE((SELECT u.is_active FROM users u WHERE u.id = OLD.user_id), 0) = 1
+              THEN 1
+            ELSE 0
+        END,
+        updated_at = unixepoch() * 1000
+    WHERE user_id = OLD.user_id;
+
+    UPDATE salespersons
+    SET is_active = CASE
+            WHEN EXISTS (
+                SELECT 1 FROM user_role_assignments ura
+                WHERE ura.user_id = NEW.user_id AND ura.role = 'sales'
+            )
+                 AND COALESCE((SELECT u.is_active FROM users u WHERE u.id = NEW.user_id), 0) = 1
+              THEN 1
+            ELSE 0
+        END,
+        updated_at = unixepoch() * 1000
+    WHERE user_id = NEW.user_id
+      AND NEW.user_id != OLD.user_id;
 END;
 
 -- ===========================================================================

@@ -265,7 +265,10 @@ describe('Sales & Manage Visual Search Routes + Cron + Outbox Consumer', () => {
     expect(badRes.status).toBe(400);
 
     // 6. Outbox consumer marks new image pending & removed image deleted without calling AI
-    sqlite.exec(`UPDATE products SET images = '["f-new"]' WHERE id = 'p-1'`);
+    sqlite.exec(`
+      INSERT INTO files (id, storage_key, is_deleted) VALUES ('f-new', 'f-new', 0);
+      UPDATE products SET images = '["f-new"]' WHERE id = 'p-1';
+    `);
     const dirtyRes = await markVisualIndexDirty({
       db: env.DB,
       env,

@@ -315,19 +315,33 @@ export class SearchRepository {
   }
 
   /**
-   * 跨实体搜索（并行查询所有实体）
+   * 跨实体搜索（并行查询已授权实体）
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10] 每个实体的最大返回条数
    * @param {string[]|null} [options.storeIds=null]
+   * @param {boolean} [options.includeFiles=true]
+   * @param {boolean} [options.includeProducts=true]
+   * @param {boolean} [options.includeOrders=true]
+   * @param {boolean} [options.includeCustomers=true]
    * @returns {Promise<Array>}
    */
-  async searchAll(query, { limit = DEFAULT_LIMIT, storeIds = null } = {}) {
+  async searchAll(
+    query,
+    {
+      limit = DEFAULT_LIMIT,
+      storeIds = null,
+      includeFiles = true,
+      includeProducts = true,
+      includeOrders = true,
+      includeCustomers = true,
+    } = {}
+  ) {
     const [files, products, orders, customers] = await Promise.all([
-      this.searchFiles(query, { limit }),
-      this.searchProducts(query, { limit }),
-      this.searchOrders(query, { limit, storeIds }),
-      this.searchCustomers(query, { limit, storeIds }),
+      includeFiles ? this.searchFiles(query, { limit }) : Promise.resolve([]),
+      includeProducts ? this.searchProducts(query, { limit }) : Promise.resolve([]),
+      includeOrders ? this.searchOrders(query, { limit, storeIds }) : Promise.resolve([]),
+      includeCustomers ? this.searchCustomers(query, { limit, storeIds }) : Promise.resolve([]),
     ]);
     return [...files, ...products, ...orders, ...customers];
   }

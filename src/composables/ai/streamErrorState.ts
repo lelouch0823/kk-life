@@ -6,7 +6,7 @@ interface StreamFailureClassification {
   userMessage: string;
 }
 
-export function classifyStreamFailure(payload: Record<string, any> = {}): StreamFailureClassification {
+export function classifyStreamFailure(payload: Record<string, unknown> = {}): StreamFailureClassification {
   const { t } = useI18n();
   const type = String(payload?.type || '').trim();
   if (type === 'tool_round_exhausted') {

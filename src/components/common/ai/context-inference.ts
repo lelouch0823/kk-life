@@ -11,7 +11,11 @@ export function inferCurrentView(routePath: string = ''): string {
 }
 
 export function inferAIEntityContext(
-  { view, params = {}, query = {} }: { view?: string; params?: Record<string, any>; query?: Record<string, any> } = {}
+  {
+    view,
+    params = {},
+    query = {},
+  }: { view?: string; params?: Record<string, unknown>; query?: Record<string, unknown> } = {}
 ): { selectedId: string | null; selectedType: string | null } {
   const variantId = normalizeString(query.variantId);
   if (variantId) return { selectedId: variantId, selectedType: 'variant' };

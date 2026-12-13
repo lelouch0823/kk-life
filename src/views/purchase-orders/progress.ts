@@ -3,7 +3,7 @@ export { createReceiptProgressSummaryBuilder } from '@/utils/purchase-order-prog
 
 const toProgressNumber = (value: unknown): number => Number(value || 0);
 
-export const createReceiptMetaBuilder = ({ t, formatDate }: { t: (key: string, fallback?: string) => string; formatDate: (ts: unknown) => string }) => (record: Record<string, any> = {}): string => {
+export const createReceiptMetaBuilder = ({ t, formatDate }: { t: (key: string, fallback?: string) => string; formatDate: (ts: unknown) => string }) => (record: Record<string, unknown> = {}): string => {
   const parts: string[] = [];
   const receiptCount = toProgressNumber(record.receipt_count);
   if (receiptCount > 0) {
@@ -17,5 +17,5 @@ export const createReceiptMetaBuilder = ({ t, formatDate }: { t: (key: string, f
   return parts.join(' · ');
 };
 
-export const hasReceiptMeta = (record: Record<string, any> = {}): boolean =>
+export const hasReceiptMeta = (record: Record<string, unknown> = {}): boolean =>
   toProgressNumber(record.receipt_count) > 0 || Boolean(record.last_received_at);

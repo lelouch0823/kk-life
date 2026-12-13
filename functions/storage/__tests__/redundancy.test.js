@@ -119,8 +119,8 @@ describe('storage redundancy', () => {
     });
 
     const manager = new RedundancyManager({});
-    const updateSpy = vi.spyOn(manager, '_updateMirrorStatus').mockResolvedValue();
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(manager, '_updateMirrorStatus').mockResolvedValue();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const result = await manager.upload({ name: 'demo.png' }, {});
 

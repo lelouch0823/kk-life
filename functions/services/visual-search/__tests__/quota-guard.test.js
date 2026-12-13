@@ -124,4 +124,15 @@ describe('VisualSearchQuotaGuard (zero-overage hard cap)', () => {
 
     sqlite.close();
   });
+
+  it('rethrows unrelated DB errors containing the word json instead of misclassifying as quota exhaustion', async () => {
+    const fakeDb = {
+      prepare: () => ({ bind: () => ({}) }),
+      batch: async () => {
+        throw new Error('D1 transport error: invalid json payload from upstream proxy');
+      },
+    };
+    const guard = new VisualSearchQuotaGuard(fakeDb, {});
+    await expect(guard.tryConsume('online')).rejects.toThrow(/invalid json payload/);
+  });
 });

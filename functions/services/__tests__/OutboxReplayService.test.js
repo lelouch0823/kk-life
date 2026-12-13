@@ -277,4 +277,40 @@ describe('OutboxReplayService', () => {
     expect(jobUpdates.filter((u) => u.sql.includes("SET status = 'published'"))).toHaveLength(1);
     expect(jobUpdates.at(-1).sql).toContain("SET status = 'failed'");
   });
+
+  it('supports replaying visualIndex consumer for product domain events', async () => {
+    const repo = createReplayRepoStub({
+      findEventsByScope: vi.fn(async () => [
+        {
+          id: 'evt-vis-1',
+          event_id: 'evt-vis-1',
+          event_type: 'product_updated',
+          aggregate_type: 'product',
+          aggregate_id: 'prod-1',
+          payload_json: '{"productIds":["prod-1"]}',
+        },
+      ]),
+    });
+    const visualIndex = vi.fn(async () => ({ markedPending: 1, markedDeleted: 0 }));
+    const service = new OutboxReplayService(
+      {},
+      {
+        outboxReplayRepo: repo,
+        consumers: { visualIndex },
+        eventCatalog: {
+          product_updated: { consumers: ['cache', 'visualIndex'] },
+        },
+        auditRecorder: vi.fn(async () => {}),
+      }
+    );
+
+    const res = await service.executeReplay({
+      scopeType: 'event',
+      scopeId: 'evt-vis-1',
+      consumerName: 'visualIndex',
+      requestedBy: 'admin-1',
+    });
+    expect(res.replayedCount).toBe(1);
+    expect(visualIndex).toHaveBeenCalledTimes(1);
+  });
 });

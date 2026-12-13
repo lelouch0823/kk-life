@@ -10,11 +10,12 @@
  * 使用方式（全局单例）：
  * const { isOpen, open, close, toggle, commands, searchResults } = useCommandPalette();
  */
-import { ref, computed, watch, onScopeDispose } from 'vue';
+import { ref, computed, watch, effectScope, getCurrentScope, onScopeDispose, type EffectScope } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 import {
   getAdminFeatureByEntityType,
   getAdminFeaturePath,
@@ -52,6 +53,34 @@ const searchResults = ref<SearchResult[]>([]);
 const isSearching = ref(false);
 
 let searchTimeout: ReturnType<typeof setTimeout> | null = null;
+let remoteSearchSeq = 0;
+let remoteSearchController: AbortController | null = null;
+let watcherRefCount = 0;
+let sharedWatcherScope: EffectScope | null = null;
+let activeSearchRunner: ((q: string) => Promise<void>) | null = null;
+
+function cancelPendingRemoteSearch(): void {
+  remoteSearchSeq += 1;
+  if (searchTimeout) {
+    clearTimeout(searchTimeout);
+    searchTimeout = null;
+  }
+  if (remoteSearchController) {
+    remoteSearchController.abort();
+    remoteSearchController = null;
+  }
+  isSearching.value = false;
+}
+
+export function resetCommandPaletteState(): void {
+  cancelPendingRemoteSearch();
+  isOpen.value = false;
+  query.value = '';
+  selectedIndex.value = 0;
+  searchResults.value = [];
+}
+
+registerSessionCleanup(resetCommandPaletteState);
 
 // ---------- 打开/关闭 ----------
 
@@ -69,14 +98,11 @@ export function useCommandPalette() {
   };
 
   const close = () => {
+    cancelPendingRemoteSearch();
     isOpen.value = false;
     query.value = '';
     selectedIndex.value = 0;
     searchResults.value = [];
-    if (searchTimeout) {
-      clearTimeout(searchTimeout);
-      searchTimeout = null;
-    }
   };
 
   const toggle = () => {
@@ -138,14 +164,24 @@ export function useCommandPalette() {
 
   const performRemoteSearch = async (q: string) => {
     if (!q || q.length < 2) {
+      cancelPendingRemoteSearch();
       searchResults.value = [];
       return;
     }
 
+    const requestSeq = ++remoteSearchSeq;
+    if (remoteSearchController) {
+      remoteSearchController.abort();
+    }
+    const controller = new AbortController();
+    remoteSearchController = controller;
     isSearching.value = true;
     try {
-      const res = await authFetch(`/api/manage/search?q=${encodeURIComponent(q)}&scope=all`);
+      const res = await authFetch(`/api/manage/search?q=${encodeURIComponent(q)}&scope=all`, {
+        signal: controller.signal,
+      });
       const data = await res.json();
+      if (requestSeq !== remoteSearchSeq) return;
       if (data.success && Array.isArray(data.data)) {
         searchResults.value = data.data.map((item: Record<string, unknown>) => {
           const type = item.result_type as string;
@@ -160,22 +196,57 @@ export function useCommandPalette() {
         });
       }
     } catch (_err) {
+      if (requestSeq !== remoteSearchSeq) return;
+      if (_err instanceof Error && _err.name === 'AbortError') return;
       // 搜索失败静默处理
       searchResults.value = [];
     } finally {
-      isSearching.value = false;
+      if (remoteSearchController === controller) {
+        remoteSearchController = null;
+      }
+      if (requestSeq === remoteSearchSeq) {
+        isSearching.value = false;
+      }
     }
   };
 
-  // 监听查询变化，防抖远程搜索
-  watch(query, (newVal) => {
-    if (searchTimeout) clearTimeout(searchTimeout);
-    if (!newVal || newVal.trim().length < 2) {
-      searchResults.value = [];
-      return;
-    }
-    searchTimeout = setTimeout(() => performRemoteSearch(newVal.trim()), 300);
-  });
+  // 使用 detached effectScope 按引用计数管理唯一共享 watcher，避免多调用方重复注册或首个组件卸载后提前销毁
+  activeSearchRunner = performRemoteSearch;
+  if (!sharedWatcherScope) {
+    sharedWatcherScope = effectScope(true);
+    sharedWatcherScope.run(() => {
+      watch(query, (newVal) => {
+        selectedIndex.value = 0;
+        if (searchTimeout) {
+          clearTimeout(searchTimeout);
+          searchTimeout = null;
+        }
+        const trimmed = newVal ? newVal.trim() : '';
+        if (trimmed.length < 2) {
+          cancelPendingRemoteSearch();
+          searchResults.value = [];
+          return;
+        }
+        searchTimeout = setTimeout(() => {
+          searchTimeout = null;
+          void activeSearchRunner?.(trimmed);
+        }, 300);
+      });
+    });
+  }
+
+  if (getCurrentScope()) {
+    watcherRefCount += 1;
+    onScopeDispose(() => {
+      watcherRefCount = Math.max(0, watcherRefCount - 1);
+      if (watcherRefCount === 0) {
+        cancelPendingRemoteSearch();
+        sharedWatcherScope?.stop();
+        sharedWatcherScope = null;
+        activeSearchRunner = null;
+      }
+    });
+  }
 
   // ---------- 合并结果（命令优先，然后是搜索结果） ----------
 
@@ -228,19 +299,6 @@ export function useCommandPalette() {
     }
     close();
   };
-
-  // 选择索引重置
-  watch(query, () => {
-    selectedIndex.value = 0;
-  });
-
-  // 清理
-  onScopeDispose(() => {
-    if (searchTimeout) {
-      clearTimeout(searchTimeout);
-      searchTimeout = null;
-    }
-  });
 
   return {
     // 状态

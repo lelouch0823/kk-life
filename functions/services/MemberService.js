@@ -3,7 +3,11 @@ import { parseJsonArray } from '../api/utils/json.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { buildSetClause, inClause } from '../api/utils/sql.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
-import { isUniqueConstraintError } from '../lib/db/errors.js';
+import {
+  isForeignKeyError,
+  isPreviousWriteAssertionError,
+  isUniqueConstraintError,
+} from '../lib/db/errors.js';
 import {
   BadRequestError,
   ConflictError,
@@ -22,6 +26,8 @@ import { StoreRepository } from '../repositories/StoreRepository.js';
 import { UserSessionRepository } from '../repositories/UserSessionRepository.js';
 
 const DELEGATED_SALESPERSON_PASSWORD_SENTINEL = '__delegated_to_users__';
+const PREVIOUS_WRITE_ASSERT_SQL =
+  "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$') AS assert_ok";
 
 function normalizeAssignmentsInput(rawAssignments = [], fallbackStoreId = null) {
   if (!Array.isArray(rawAssignments) || rawAssignments.length === 0) {
@@ -134,19 +140,28 @@ export class MemberService {
     const counts = new Map();
     if (uniqueIds.length === 0) return counts;
 
-    for (let i = 0; i < uniqueIds.length; i += 90) {
-      const chunk = uniqueIds.slice(i, i + 90);
+    // 单条 SQL 含两处 IN 占位符，按每块 <= 45 控制绑定参数总数 <= 90（低于 D1 100 上限）
+    for (let i = 0; i < uniqueIds.length; i += 45) {
+      const chunk = uniqueIds.slice(i, i + 45);
+      const chunkSet = new Set(chunk);
+      const clause = inClause(chunk);
       const { results = [] } = await this.db
         .prepare(
-          `SELECT salesperson_id, COUNT(*) AS cnt
-           FROM orders
-           WHERE archived_at IS NULL AND salesperson_id IN ${inClause(chunk)}
-           GROUP BY salesperson_id`
+          `SELECT COALESCE(sp.user_id, o.salesperson_id) AS member_user_id, COUNT(*) AS cnt
+           FROM orders o
+           LEFT JOIN salespersons sp ON sp.id = o.salesperson_id
+           WHERE o.archived_at IS NULL
+             AND (o.salesperson_id IN ${clause} OR sp.user_id IN ${clause})
+           GROUP BY COALESCE(sp.user_id, o.salesperson_id)`
         )
-        .bind(...chunk)
+        .bind(...chunk, ...chunk)
         .all();
       for (const row of results) {
-        counts.set(row.salesperson_id, Number(row.cnt || 0));
+        if (!row?.member_user_id || !chunkSet.has(row.member_user_id)) continue;
+        counts.set(
+          row.member_user_id,
+          (counts.get(row.member_user_id) || 0) + Number(row.cnt || 0)
+        );
       }
     }
     return counts;
@@ -701,10 +716,18 @@ export class MemberService {
     }
 
     const firstStoreAssignment = nextAssignments.find((a) => a.scope_type === 'store');
+    const nextStoreIds = new Set(
+      nextAssignments.filter((a) => a.scope_type === 'store').map((a) => a.scope_id)
+    );
+    const existingPrimaryStillValid =
+      Boolean(existingRow.primary_store_id) &&
+      (!hasAssignmentsUpdate || nextStoreIds.has(existingRow.primary_store_id));
     const resolvedPrimaryStoreId =
       input.primaryStoreId !== undefined
         ? nextPrimaryStoreId
-        : existingRow.primary_store_id || firstStoreAssignment?.scope_id || null;
+        : existingPrimaryStillValid
+          ? existingRow.primary_store_id
+          : firstStoreAssignment?.scope_id || null;
 
     // 委派管理与防提权守卫（含直授权限与主门店范围）
     this._assertDelegatedAdminBoundary({
@@ -752,7 +775,9 @@ export class MemberService {
           ? input.store
             ? String(input.store).trim()
             : null
-          : existingRow.store;
+          : existingRow.primary_store_id
+            ? null
+            : existingRow.store;
     } else if (input.store !== undefined) {
       updateData.store = input.store ? String(input.store).trim() : null;
     }
@@ -919,17 +944,29 @@ export class MemberService {
     }
 
     const orderRow = await this.db
-      .prepare('SELECT 1 FROM orders WHERE salesperson_id = ? LIMIT 1')
-      .bind(id)
+      .prepare(
+        `SELECT 1 FROM orders
+         WHERE salesperson_id = ?
+            OR salesperson_id IN (SELECT id FROM salespersons WHERE user_id = ? OR id = ?)
+         LIMIT 1`
+      )
+      .bind(id, id, id)
       .first();
     if (orderRow) {
       throw new BadRequestError('该成员有关联历史订单，无法删除，请改为禁用账户');
     }
 
-    await this.db.batch([
-      this.db.prepare('DELETE FROM salespersons WHERE user_id = ? OR id = ?').bind(id, id),
-      this.db.prepare('DELETE FROM users WHERE id = ?').bind(id),
-    ]);
+    try {
+      await this.db.batch([
+        this.db.prepare('DELETE FROM salespersons WHERE user_id = ? OR id = ?').bind(id, id),
+        this.db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+      ]);
+    } catch (err) {
+      if (isForeignKeyError(err)) {
+        throw new ConflictError('该成员存在关联业务记录，无法直接删除，请改为禁用账户');
+      }
+      throw err;
+    }
     return true;
   }
 
@@ -1031,8 +1068,9 @@ export class MemberService {
       throw new BadRequestError('原密码错误');
     }
 
+    const currentTokenVersion = Number(row.token_version || 1);
     const nextHash = await hashPassword(String(newPassword), this.passwordPepper);
-    const nextTokenVersion = Number(row.token_version || 1) + 1;
+    const nextTokenVersion = currentTokenVersion + 1;
     const timestamp = this.now();
 
     const statements = [
@@ -1043,9 +1081,12 @@ export class MemberService {
                must_change_password = 0,
                token_version = ?,
                updated_at = ?
-           WHERE id = ?`
+           WHERE id = ?
+             AND is_active = 1
+             AND COALESCE(token_version, 1) = ?`
         )
-        .bind(nextHash, nextTokenVersion, timestamp, userId),
+        .bind(nextHash, nextTokenVersion, timestamp, userId, currentTokenVersion),
+      this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
     ];
 
     if (currentSessionId) {
@@ -1071,7 +1112,14 @@ export class MemberService {
       );
     }
 
-    await this.db.batch(statements);
+    try {
+      await this.db.batch(statements);
+    } catch (err) {
+      if (isPreviousWriteAssertionError(err)) {
+        throw new ConflictError('账户状态或密码已被并发更新，请重新登录后重试');
+      }
+      throw err;
+    }
     await this._revokeAuxiliaryCredentialsBestEffort(userId, 'self_password_changed', timestamp);
     return { tokenVersion: nextTokenVersion };
   }

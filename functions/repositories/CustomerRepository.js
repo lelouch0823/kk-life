@@ -6,10 +6,23 @@ import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { isUniqueConstraintError } from '../lib/db/errors.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
-import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { chunkArray } from '../lib/db/batch.js';
+import { BadRequestError } from '../lib/hono/errors.js';
 
 const SAFE_D1_IN_CHUNK_SIZE = 90;
 const SAFE_D1_TAG_PAIR_BATCH_CUSTOMERS = 50;
+const MAX_CUSTOMER_TAGS_PER_ATOMIC_BATCH = 90;
+
+/** 允许动态更新的列名白名单 */
+const ALLOWED_UPDATE_COLUMNS = new Set([
+    'name',
+    'phone',
+    'company',
+    'email',
+    'address',
+    'remark',
+    'tags',
+]);
 
 function normalizeTagList(tags) {
     if (!Array.isArray(tags))
@@ -292,6 +305,9 @@ export class CustomerRepository {
         const id = crypto.randomUUID();
         const now = Date.now();
         const normalizedTags = normalizeTagList(data.tags);
+        if (normalizedTags.length > MAX_CUSTOMER_TAGS_PER_ATOMIC_BATCH) {
+            throw new BadRequestError(`单个客户最多支持 ${MAX_CUSTOMER_TAGS_PER_ATOMIC_BATCH} 个标签`);
+        }
         const tags = JSON.stringify(normalizedTags);
         const insertCustomerStmt = this.db
             .prepare(`
@@ -307,7 +323,8 @@ export class CustomerRepository {
                 .prepare('INSERT OR IGNORE INTO customer_tags (customer_id, tag_name, created_at) VALUES (?, ?, ?)')
                 .bind(id, tagName, now));
             if (typeof this.db.batch === 'function') {
-                await executeBatchChunks(this.db, [insertCustomerStmt, ...tagStatements]);
+                // 单客户主表 + 标签写入恒 <= 91 条语句，严格单次 db.batch 原子提交
+                await this.db.batch([insertCustomerStmt, ...tagStatements]);
             }
             else {
                 await insertCustomerStmt.run();
@@ -340,14 +357,19 @@ export class CustomerRepository {
         });
         const hasTagsUpdate = data.tags !== undefined;
         const normalizedTags = hasTagsUpdate ? normalizeTagList(data.tags) : [];
+        if (hasTagsUpdate && normalizedTags.length > MAX_CUSTOMER_TAGS_PER_ATOMIC_BATCH) {
+            throw new BadRequestError(`单个客户最多支持 ${MAX_CUSTOMER_TAGS_PER_ATOMIC_BATCH} 个标签`);
+        }
         if (hasTagsUpdate) {
             updateData.tags = JSON.stringify(normalizedTags);
         }
-        if (Object.keys(updateData).length === 0)
+        const safeKeys = Object.keys(updateData).filter((k) => ALLOWED_UPDATE_COLUMNS.has(k));
+        if (safeKeys.length === 0)
             return false;
+        const filteredUpdateData = Object.fromEntries(safeKeys.map((k) => [k, updateData[k]]));
         const now = Date.now();
-        updateData.updated_at = now;
-        const { clause, values } = buildSetClause(updateData);
+        filteredUpdateData.updated_at = now;
+        const { clause, values } = buildSetClause(filteredUpdateData);
         if (!hasTagsUpdate) {
             const result = await this.db
                 .prepare(`
@@ -375,7 +397,8 @@ export class CustomerRepository {
                 .bind(id, tagName, now)),
         ];
         if (typeof this.db.batch === 'function') {
-            await executeBatchChunks(this.db, statements);
+            // 主表更新 + 清旧标签 + 插新标签恒 <= 92 条语句，严格单次 db.batch 原子提交
+            await this.db.batch(statements);
         }
         else {
             for (const stmt of statements) {

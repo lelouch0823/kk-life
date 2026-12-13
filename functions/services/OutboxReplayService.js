@@ -5,7 +5,14 @@ import { DOMAIN_EVENT_CATALOG } from './DomainEventCatalog.js';
 import { OutboxReplayRepository } from '../repositories/OutboxReplayRepository.js';
 import { createPollerState } from './consumers/_shared.js';
 
-const REPLAYABLE_CONSUMERS = new Set(['audit', 'cache', 'notification', 'webhook', 'emailNotify']);
+const REPLAYABLE_CONSUMERS = new Set([
+  'audit',
+  'cache',
+  'notification',
+  'webhook',
+  'emailNotify',
+  'visualIndex',
+]);
 const DEFAULT_REPLAY_LEASE_MS = 60_000;
 
 function normalizeBaseUrl(rawUrl) {

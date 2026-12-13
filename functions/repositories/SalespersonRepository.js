@@ -2,10 +2,20 @@ import { generateId, generateShareToken, hashPassword, verifyPassword, passwordH
 import { MS_PER_DAY } from '../api/utils/constants.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { hasChanges } from '../api/utils/result.js';
-import { buildSetClause } from '../api/utils/sql.js';
+import { buildSetClause, inClause } from '../api/utils/sql.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
+import { chunkArray } from '../lib/db/batch.js';
 import { NotFoundError } from '../lib/hono/errors.js';
 import { SalesSessionRepository } from './SalesSessionRepository.js';
+
+/** 允许动态更新的列名白名单 */
+const ALLOWED_UPDATE_COLUMNS = new Set([
+  'name',
+  'store',
+  'phone',
+  'password_hash',
+  'is_active',
+]);
 
 /** 安全列投影（排除 password_hash、plain_password、access_token 等敏感列） */
 const SALESPERSON_SAFE_COLUMNS = `
@@ -200,13 +210,17 @@ export class SalespersonRepository {
         }
         let whereClause = '1=1';
         const bindings = [];
-        if (Array.isArray(storeIds) && storeIds.length > 0) {
-            const placeholders = storeIds.map(() => '?').join(', ');
-            whereClause += ` AND (s.store_id IN (${placeholders}) OR EXISTS (
+        if (Array.isArray(storeIds)) {
+            const uniqueStoreIds = [...new Set(storeIds.map((id) => String(id || '').trim()).filter(Boolean))];
+            if (uniqueStoreIds.length === 0) {
+                return { results: [], total: 0, pages: 0 };
+            }
+            const storeIdsJson = JSON.stringify(uniqueStoreIds);
+            whereClause += ` AND (s.store_id IN (SELECT value FROM json_each(?)) OR EXISTS (
                 SELECT 1 FROM user_role_assignments ura
-                WHERE ura.user_id = s.user_id AND ura.scope_type = 'store' AND ura.scope_id IN (${placeholders})
+                WHERE ura.user_id = s.user_id AND ura.scope_type = 'store' AND ura.scope_id IN (SELECT value FROM json_each(?))
             ))`;
-            bindings.push(...storeIds, ...storeIds);
+            bindings.push(storeIdsJson, storeIdsJson);
         }
         if (search) {
             whereClause += ` AND (s.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR s.store LIKE ? ${LIKE_ESCAPE_CLAUSE} OR s.phone LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
@@ -223,15 +237,8 @@ export class SalespersonRepository {
             this.db
                 .prepare(`
                 SELECT
-                    ${SALESPERSON_LIST_COLUMNS},
-                    COALESCE(oc.order_count, 0) as order_count
+                    ${SALESPERSON_LIST_COLUMNS}
                 FROM salespersons s
-                LEFT JOIN (
-                    SELECT salesperson_id, COUNT(*) as order_count
-                    FROM orders
-                    WHERE archived_at IS NULL
-                    GROUP BY salesperson_id
-                ) oc ON oc.salesperson_id = s.id
                 WHERE ${whereClause}
                 ORDER BY s.created_at DESC, s.id DESC
                 LIMIT ? OFFSET ?
@@ -239,8 +246,33 @@ export class SalespersonRepository {
                 .bind(...bindings, safeLimit, offset)
                 .all(),
         ]);
+        const rows = listResult?.results || [];
+        const pageIds = [...new Set(rows.map((row) => row?.id).filter(Boolean))];
+        const orderCountBySalesperson = new Map();
+        for (const idChunk of chunkArray(pageIds, 90)) {
+            const { results: countRows = [] } = await this.db
+                .prepare(`
+                SELECT salesperson_id, COUNT(*) AS order_count
+                FROM orders
+                WHERE archived_at IS NULL AND salesperson_id IN ${inClause(idChunk)}
+                GROUP BY salesperson_id
+            `)
+                .bind(...idChunk)
+                .all();
+            for (const row of countRows) {
+                if (row?.salesperson_id) {
+                    orderCountBySalesperson.set(row.salesperson_id, Number(row.order_count || 0));
+                }
+            }
+        }
+        const enrichedRows = rows.map((row) => ({
+            ...row,
+            order_count: orderCountBySalesperson.has(row.id)
+                ? orderCountBySalesperson.get(row.id)
+                : Number(row.order_count || 0),
+        }));
         return {
-            results: listResult.results,
+            results: enrichedRows,
             total: countResult?.total ?? 0,
             pages: Math.ceil((countResult?.total ?? 0) / safeLimit),
         };
@@ -312,11 +344,13 @@ export class SalespersonRepository {
         if (data.isActive !== undefined) {
             updateData.is_active = data.isActive ? 1 : 0;
         }
-        if (Object.keys(updateData).length === 0)
+        const safeKeys = Object.keys(updateData).filter((k) => ALLOWED_UPDATE_COLUMNS.has(k));
+        if (safeKeys.length === 0)
             return false;
+        const filteredUpdateData = Object.fromEntries(safeKeys.map((k) => [k, updateData[k]]));
         const timestamp = now();
-        updateData.updated_at = timestamp;
-        const { clause, values } = buildSetClause(updateData);
+        filteredUpdateData.updated_at = timestamp;
+        const { clause, values } = buildSetClause(filteredUpdateData);
         const versionClause = shouldBumpTokenVersion
             ? ', token_version = COALESCE(token_version, 1) + 1'
             : '';
@@ -481,15 +515,19 @@ export class SalespersonRepository {
             timeFilter = 'AND o.created_at >= ?';
             orderBindings.push(cutoff);
         }
-        if (Array.isArray(storeIds) && storeIds.length > 0) {
-            const placeholders = storeIds.map(() => '?').join(', ');
-            orderStoreFilter = `AND o.store_id IN (${placeholders})`;
-            orderBindings.push(...storeIds);
-            salespersonStoreFilter = `AND (s.store_id IN (${placeholders}) OR EXISTS (
+        if (Array.isArray(storeIds)) {
+            const uniqueStoreIds = [...new Set(storeIds.map((id) => String(id || '').trim()).filter(Boolean))];
+            if (uniqueStoreIds.length === 0) {
+                return [];
+            }
+            const storeIdsJson = JSON.stringify(uniqueStoreIds);
+            orderStoreFilter = 'AND o.store_id IN (SELECT value FROM json_each(?))';
+            orderBindings.push(storeIdsJson);
+            salespersonStoreFilter = `AND (s.store_id IN (SELECT value FROM json_each(?)) OR EXISTS (
               SELECT 1 FROM user_role_assignments ura
-              WHERE ura.user_id = s.user_id AND ura.scope_type = 'store' AND ura.scope_id IN (${placeholders})
+              WHERE ura.user_id = s.user_id AND ura.scope_type = 'store' AND ura.scope_id IN (SELECT value FROM json_each(?))
             ))`;
-            salespersonBindings.push(...storeIds, ...storeIds);
+            salespersonBindings.push(storeIdsJson, storeIdsJson);
         }
         // 排序字段映射
         const sortColumn = sortBy === 'avg_monthly' ? 'avg_monthly' : 'order_count';

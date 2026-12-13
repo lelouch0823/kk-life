@@ -1204,16 +1204,6 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     box-shadow: 0 6px 20px rgba(20, 20, 19, 0.055);
   }
 
-  @container sales-sticky-header scroll-state(stuck: top) {
-    .sales-sticky-header {
-      background-color: var(--sales-frosted-nav);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border-bottom-color: var(--border-color);
-      box-shadow: 0 6px 20px rgba(20, 20, 19, 0.055);
-    }
-  }
-
   .sales-fixed-bottom-bar {
     position: fixed;
     right: 0;

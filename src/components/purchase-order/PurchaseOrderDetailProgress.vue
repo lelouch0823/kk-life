@@ -96,7 +96,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { formatPurchaseOrderStatusLabel } from '@/utils/display-labels';
 
-const props = defineProps({
+defineProps({
   detail: {
     type: Object,
     required: true,

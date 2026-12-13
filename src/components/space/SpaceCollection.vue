@@ -78,7 +78,7 @@ import { useI18n } from '@/composables/useI18n';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
-const props = defineProps({
+defineProps({
   space: { type: Object, required: true },
   getSubspaceHref: {
     type: Function,

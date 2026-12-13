@@ -202,9 +202,6 @@ const deliveryStatusNormalized = computed(() =>
     .trim()
     .toLowerCase()
 );
-const orderIsTerminalFulfilled = computed(() =>
-  ['fulfilled', 'delivered'].includes(orderStatusNormalized.value)
-);
 const unshipBlockedByDeliveryStatus = computed(
   () =>
     orderStatusNormalized.value === 'delivered' ||
