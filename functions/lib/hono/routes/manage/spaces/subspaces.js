@@ -6,22 +6,17 @@
 
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { z } from 'zod';
 import { requirePermission } from '../../../middleware/auth.js';
 import { withCache } from '../../../middleware/cache.js';
 import { SpaceRepository } from '../../../../../repositories/SpaceRepository.js';
-import { validateProductVariantBinding } from '../../../../../api/utils/validation.js';
-import { generateId, generateShareToken, getShareUrl } from '../../../../../_shared/utils.js';
-import { encodeSharePasswordForStorage } from '../../../../../api/utils/id.js';
+import { SpaceService } from '../../../../../services/SpaceService.js';
+import { getShareUrl } from '../../../../../_shared/utils.js';
 import { transformSpaceListItem } from './transformers.js';
 import { invalidateSpaceCaches } from './cache-helpers.js';
-import {
-  buildSpaceInvalidatePayload,
-  normalizeSpaceCreateFields,
-  requireSpace,
-} from './route-helpers.js';
+import { buildSpaceInvalidatePayload } from './route-helpers.js';
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../_shared/audit-route-contract.js';
+import { CreateSpaceSchema } from '../../../schemas/space.js';
 
 const subspaces = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -35,20 +30,7 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-// Schema
-const CreateSubspaceSchema = z.object({
-  name: z.string().min(1).max(100),
-  description: z.string().max(500).optional().default(''),
-  isPublic: z.boolean().optional().default(false),
-  password: z.string().min(4).max(50).optional().nullable(),
-  expiresAt: z.number().optional().nullable(),
-  template: z.string().optional().default('gallery'),
-  templateData: z.record(z.string(), z.any()).optional().default({}),
-  productId: z.string().optional().nullable(),
-  variantId: z.string().optional().nullable(),
-  shareMode: z.enum(['none', 'all', 'selected']).optional().default('none'),
-  sharedSalespersonIds: z.array(z.string()).optional().default([]),
-});
+// 复用统一 CreateSpaceSchema（含 .strict()、coverFileId 与 sharedSalespersonIds 上限）
 
 /**
  * GET / - 获取子空间列表
@@ -66,78 +48,28 @@ subspaces.get('/', withCache(30), async (c) => {
 });
 
 /**
- * POST / - 创建子空间
+ * POST / - 创建子空间（统一委托 SpaceService）
  */
 subspaces.post(
   '/',
   requirePermission('spaces:manage'),
-  zValidator('json', CreateSubspaceSchema),
+  zValidator('json', CreateSpaceSchema),
   async (c) => {
     const { env } = c;
     const parentId = c.req.param('id');
-    const {
-      name,
-      description,
-      isPublic,
-      password,
-      expiresAt,
-      template,
-      templateData,
-      productId,
-      variantId,
-      shareMode,
-      sharedSalespersonIds,
-    } = c.req.valid('json');
-    const repo = new SpaceRepository(env.DB);
+    const payload = c.req.valid('json');
+    const spaceService = new SpaceService(env.DB);
     const pepper = env?.PASSWORD_PEPPER || env?.JWT_SECRET;
-    const { name: normalizedName, description: normalizedDescription } = normalizeSpaceCreateFields(
-      name,
-      description
-    );
 
-    // 验证父空间存在
-    const parent = await requireSpace(repo, parentId);
-
-    const spaceId = generateId();
-    const shareToken = generateShareToken();
-    const nowMs = Date.now();
-    const binding = await validateProductVariantBinding(
-      env.DB,
-      productId || null,
-      variantId || null,
-      {
-        checkActive: true,
-        variantSelectPolicy: 'in_stock_only',
-      }
-    );
-
-    const newSubspace = {
-      id: spaceId,
+    const { space: newSubspace, parent } = await spaceService.createSpace(payload, {
       parentId,
-      name: normalizedName,
-      description: normalizedDescription,
-      isPublic,
-      password: await encodeSharePasswordForStorage(password, pepper),
-      shareToken,
-      expiresAt: expiresAt || null,
-      template,
-      templateData: JSON.stringify(templateData),
-      shareMode,
-      productId: binding.normalizedProductId,
-      variantId: binding.normalizedVariantId,
-      createdAt: nowMs,
-      updatedAt: nowMs,
-    };
-
-    await repo.createSubspace(newSubspace);
-    if (Array.isArray(sharedSalespersonIds) && sharedSalespersonIds.length > 0) {
-      await repo.updateSharedSalespersons(spaceId, sharedSalespersonIds);
-    }
+      pepper,
+    });
     await invalidateSpaceCaches(c, {
       ...buildSpaceInvalidatePayload({
         spaceId: parentId,
         parentId,
-        productIds: [parent.product_id, newSubspace.productId],
+        productIds: [parent?.product_id, newSubspace.productId],
       }),
       eventType: 'space_subspace_created',
     });
@@ -147,14 +79,15 @@ subspaces.post(
       result: 'success',
       severity: 'high',
       targetType: 'space',
-      targetId: spaceId,
-      target_label: normalizedName,
-      summary: `Created subspace ${normalizedName}`,
+      targetId: newSubspace.id,
+      target_label: newSubspace.name,
+      summary: `Created subspace ${newSubspace.name}`,
       metadata: {
         parentId,
         productId: newSubspace.productId,
         variantId: newSubspace.variantId,
         shareMode: newSubspace.shareMode,
+        coverFileId: newSubspace.coverFileId,
       },
     });
 
@@ -162,18 +95,19 @@ subspaces.post(
       {
         success: true,
         data: {
-          id: spaceId,
+          id: newSubspace.id,
           parentId,
-          name: normalizedName,
-          description: normalizedDescription,
-          isPublic,
-          shareToken,
-          shareUrl: getShareUrl(shareToken, 'space'),
-          template,
+          name: newSubspace.name,
+          description: newSubspace.description,
+          isPublic: newSubspace.isPublic,
+          shareToken: newSubspace.shareToken,
+          shareUrl: getShareUrl(newSubspace.shareToken, 'space'),
+          template: newSubspace.template,
+          coverFileId: newSubspace.coverFileId,
           shareMode: newSubspace.shareMode,
           productId: newSubspace.productId,
           variantId: newSubspace.variantId,
-          createdAt: nowMs,
+          createdAt: newSubspace.createdAt,
         },
       },
       201

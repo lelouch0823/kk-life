@@ -150,7 +150,7 @@ vi.mock('../../../../middleware/cache.js', () => ({
   getProductCacheUrls: vi.fn(() => []),
 }));
 
-vi.mock('../cache-helpers.js', () => ({
+vi.mock('../../../../../../services/_shared/cache-invalidation.js', () => ({
   scheduleProductCacheInvalidation: (...args) => mockScheduleProductCacheInvalidation(...args),
 }));
 

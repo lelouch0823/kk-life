@@ -7,47 +7,43 @@
  * 触达上限即优雅暂停并于次日 UTC 00:00 续跑。
  */
 
-import { success, error } from '../utils/response.js';
-import { isCronAuthorized } from '../utils/cron-auth.js';
+import { success } from '../utils/response.js';
+import { guardCronRoute } from '../../lib/cron/runner.js';
 import { VisualSearchService } from '../../services/visual-search/VisualSearchService.js';
 
 export async function onRequest(context) {
-  const { env, request } = context;
+  return guardCronRoute(context, {
+    scope: 'visual-index',
+    leaseMs: 180_000,
+    allowedMethods: ['GET', 'POST'],
+    handler: async ({ env, request }) => {
+      const url = new URL(request.url);
+      const maxItems = Math.max(
+        1,
+        Math.min(60, Number(url.searchParams.get('maxItems')) || 30)
+      );
+      const rawEnqueue = url.searchParams.get('enqueueLimit');
+      const enqueueLimit =
+        rawEnqueue === null || rawEnqueue === ''
+          ? 3000
+          : Math.max(0, Math.min(5000, Number(rawEnqueue) || 0));
 
-  if (!isCronAuthorized(request, env)) {
-    return error('Unauthorized', 401);
-  }
+      const svc = new VisualSearchService(env);
+      const enqueueResult =
+        enqueueLimit > 0
+          ? await svc.enqueueMissingSellableImages({ limit: enqueueLimit })
+          : { enqueued: 0, pruned: 0, invalidated: 0 };
+      const syncResult = await svc.syncPendingBatch({ maxItems });
 
-  try {
-    const url = new URL(request.url);
-    const maxItems = Math.max(
-      1,
-      Math.min(60, Number(url.searchParams.get('maxItems')) || 30)
-    );
-    const rawEnqueue = url.searchParams.get('enqueueLimit');
-    const enqueueLimit =
-      rawEnqueue === null || rawEnqueue === ''
-        ? 3000
-        : Math.max(0, Math.min(5000, Number(rawEnqueue) || 0));
-
-    const svc = new VisualSearchService(env);
-    const enqueueResult =
-      enqueueLimit > 0
-        ? await svc.enqueueMissingSellableImages({ limit: enqueueLimit })
-        : { enqueued: 0, pruned: 0, invalidated: 0 };
-    const syncResult = await svc.syncPendingBatch({ maxItems });
-
-    return success(
-      {
-        ...enqueueResult,
-        ...syncResult,
-      },
-      syncResult.quotaExhausted
-        ? 'Visual index sync paused at daily free-tier backfill cap'
-        : 'Visual index sync completed'
-    );
-  } catch (err) {
-    console.error('[CronVisualIndex] failed:', err);
-    return error('Cron Visual Index Failed', 500);
-  }
+      return success(
+        {
+          ...enqueueResult,
+          ...syncResult,
+        },
+        syncResult.quotaExhausted
+          ? 'Visual index sync paused at daily free-tier backfill cap'
+          : 'Visual index sync completed'
+      );
+    },
+  });
 }

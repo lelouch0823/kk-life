@@ -7,6 +7,7 @@ import {
   getFileExtension,
   isImage,
   formatCurrency,
+  formatCurrencyCompact,
   hexToRgba,
   getChartBgColor,
   formatDateWithWeekday,
@@ -22,6 +23,12 @@ describe('Frontend Formatters', () => {
       expect(formatSize(1024)).toBe('1 KB');
       expect(formatSize(1024 * 1024)).toBe('1 MB');
       expect(formatSize(1234567)).toBe('1.18 MB');
+    });
+
+    it('should guard negative, NaN, and sub-byte values safely', () => {
+      expect(formatSize(-100)).toBe('0 B');
+      expect(formatSize(Number.NaN)).toBe('0 B');
+      expect(formatSize(0.4)).toBe('0.4 B');
     });
 
     it('should use i18n if provided', () => {
@@ -107,9 +114,30 @@ describe('Frontend Formatters', () => {
   });
 
   describe('Color Utils', () => {
-    it('hexToRgba should convert hex with alpha', () => {
+    it('hexToRgba should convert hex with alpha and handle 3-hex, rgb, and oklch safely', () => {
       expect(hexToRgba('#ff0000', 0.5)).toBe('rgba(255, 0, 0, 0.5)');
+      expect(hexToRgba('#f0a', 0.25)).toBe('rgba(255, 0, 170, 0.25)');
+      expect(hexToRgba('rgb(10, 20, 30)', 0.4)).toBe('rgba(10, 20, 30, 0.4)');
+      expect(hexToRgba('oklch(0.6 0.15 250)', 0.5)).toBe('color-mix(in srgb, oklch(0.6 0.15 250) 50%, transparent)');
       expect(hexToRgba(null, 0.1)).toBe('rgba(0, 0, 0, 0.1)');
+    });
+
+    it('formatCurrencyCompact follows active locale (万 in zh-CN, K/M in en-US)', async () => {
+      const { useI18n } = await import('@/composables/useI18n');
+      const { locale, setLocale } = useI18n();
+      const prev = locale.value;
+      try {
+        await setLocale('zh-CN');
+        expect(formatCurrencyCompact(12500, '¥')).toBe('¥1.3万');
+        expect(formatCurrencyCompact(25000)).toBe('2.5万');
+
+        await setLocale('en-US');
+        expect(formatCurrencyCompact(12500, '¥')).toBe('¥12.5K');
+        expect(formatCurrencyCompact(1_500_000, '¥')).toBe('¥1.5M');
+        expect(formatCurrencyCompact(25000)).toBe('25.0K');
+      } finally {
+        await setLocale(prev);
+      }
     });
 
     it('getChartBgColor should return rgba for chart index', () => {

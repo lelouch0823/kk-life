@@ -48,13 +48,18 @@ export const UpdateCrossStoreVisibilitySchema = z.object({
   visibilityMode: z.enum(['off', 'availability_only', 'exact_quantity']),
 });
 
-export const CreateStoreTransferSchema = z.object({
-  fromStoreId: z.string().trim().min(1, '请选择调出门店'),
-  toStoreId: z.string().trim().min(1, '请选择调入门店'),
-  variantId: z.string().trim().min(1, '请选择商品规格'),
-  quantity: z.coerce.number().int().min(1, '调拨数量至少为 1').max(99999),
-  note: z.string().trim().max(300).nullable().optional(),
-});
+export const CreateStoreTransferSchema = z
+  .object({
+    fromStoreId: z.string().trim().min(1, '请选择调出门店'),
+    toStoreId: z.string().trim().min(1, '请选择调入门店'),
+    variantId: z.string().trim().min(1, '请选择商品规格'),
+    quantity: z.coerce.number().int().min(1, '调拨数量至少为 1').max(99999),
+    note: z.string().trim().max(300).nullable().optional(),
+  })
+  .refine((data) => data.fromStoreId !== data.toStoreId, {
+    message: '调出门店与调入门店不能相同',
+    path: ['toStoreId'],
+  });
 
 export const CancelStoreTransferSchema = z
   .object({

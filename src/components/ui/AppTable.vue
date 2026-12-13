@@ -9,6 +9,11 @@
         : 'app-table--card rounded-2xl border border-(--border-color)/70 bg-(--bg-card) shadow-card',
     ]"
   >
+    <!-- 排序状态读屏播报 -->
+    <p class="sr-only" role="status" aria-live="polite">
+      {{ sortAnnouncement }}
+    </p>
+
     <!-- Toolbar / Header Slot -->
     <div v-if="$slots.toolbar">
       <slot name="toolbar" />
@@ -22,12 +27,18 @@
     >
       <div
         ref="parentRef"
+        role="region"
+        :aria-label="ariaLabel || t('common.items', '数据列表')"
         tabindex="0"
-        class="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:ring-inset"
+        class="overflow-x-auto focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:ring-inset focus-visible:outline-none"
         :class="{ 'overflow-y-auto': virtual }"
         :style="virtual ? { maxHeight: virtualHeight } : undefined"
       >
-        <table class="w-full text-left text-sm" :style="tableStyle">
+        <table
+          class="w-full text-left text-sm"
+          :style="tableStyle"
+          :aria-busy="loading ? 'true' : undefined"
+        >
           <thead
             class="app-table__head sticky top-0 z-10 bg-(--bg-card) font-medium text-(--text-secondary)"
             :class="{ 'app-table__head--plain': noBorder }"
@@ -51,26 +62,30 @@
                     : '',
                 ]"
                 :style="col.headerStyleValue"
-                :aria-sort="
-                  col.sortable && sortBy === col.key
-                    ? sortOrder === 'asc'
-                      ? 'ascending'
-                      : 'descending'
-                    : undefined
-                "
-                :tabindex="col.sortable ? 0 : undefined"
-                @click="toggleSort(col)"
-                @keydown.enter="toggleSort(col)"
-                @keydown.space.prevent="toggleSort(col)"
+                :aria-sort="getAriaSort(col)"
+                @click="handleHeaderClick($event, col)"
               >
                 <slot :name="`header-${col.key}`" :column="col">
-                  <span class="inline-flex items-center gap-1">
+                  <button
+                    v-if="col.sortable"
+                    type="button"
+                    class="inline-flex w-full items-center gap-1 rounded-sm font-semibold text-inherit transition-colors hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none"
+                    :class="col.headerButtonAlignClass"
+                    @click.stop="toggleSort(col)"
+                  >
                     <span>{{ col.label }}</span>
                     <AppIcon
-                      v-if="col.sortable"
                       :name="getSortIcon(col)"
-                      class="size-4 text-(--text-muted)"
+                      class="size-4 shrink-0"
+                      :class="
+                        sortBy === col.key && sortOrder
+                          ? 'text-(--color-primary-text)'
+                          : 'text-(--text-muted)'
+                      "
                     />
+                  </button>
+                  <span v-else class="inline-flex items-center gap-1">
+                    <span>{{ col.label }}</span>
                   </span>
                 </slot>
               </th>
@@ -86,7 +101,7 @@
           >
             <!-- Loading State -->
             <template v-if="loading">
-              <tr v-for="i in 5" :key="i">
+              <tr v-for="i in loadingRowCount" :key="i">
                 <td
                   v-for="(col, colIndex) in normalizedColumns"
                   :key="col.key"
@@ -98,12 +113,12 @@
                   "
                   :style="col.cellStyleValue"
                 >
-                  <div class="h-4 w-3/4 animate-pulse rounded bg-(--bg-muted)"></div>
+                  <div class="h-4 w-3/4 animate-pulse rounded bg-(--border-color)/60"></div>
                 </td>
               </tr>
             </template>
 
-            <!-- Empty State（空态移至表格滚动区外的可见容器居中渲染，避免多列宽表在移动端或窄屏将“暂无数据”挤到可视区右侧） -->
+            <!-- Empty State（空态移至表格滚动区外的可见容器居中渲染，避免多列宽表将“暂无数据”挤到可视区右侧） -->
             <template v-else-if="!data || data.length === 0"></template>
 
             <!-- Data Rows (Virtual Mode with TanStack) -->
@@ -112,19 +127,21 @@
                 <td :colspan="normalizedColumns.length" class="p-0" style="position: relative">
                   <div
                     v-for="virtualRow in virtualItems"
-                    :key="data[virtualRow.index]?.[rowKey] || virtualRow.index"
+                    :key="data[virtualRow.index]?.[rowKey] ?? virtualRow.index"
                     :data-index="virtualRow.index"
-                    class="group absolute top-0 left-0 w-full transition-colors hover:bg-(--bg-hover)/70"
-                    :class="{ 'cursor-pointer': clickable }"
+                    class="group absolute top-0 left-0 w-full transition-colors hover:bg-(--bg-hover)"
+                    :class="[
+                      { 'cursor-pointer': clickable },
+                      resolveRowClass(data[virtualRow.index]),
+                    ]"
                     :style="{
                       height: `${virtualRow.size}px`,
                       transform: `translateY(${virtualRow.start}px)`,
                     }"
-                    :role="clickable ? 'button' : undefined"
                     :tabindex="clickable ? 0 : undefined"
-                    @click="handleRowClick(virtualRow.index)"
-                    @keydown.enter.prevent="handleRowClick(virtualRow.index)"
-                    @keydown.space.prevent="handleRowClick(virtualRow.index)"
+                    @click="handleVirtualRowClick($event, virtualRow.index)"
+                    @keydown="handleRowKeydown($event, data[virtualRow.index])"
+                    @keyup="handleRowKeyup($event, data[virtualRow.index])"
                   >
                     <table class="w-full text-left text-sm" :style="tableStyle">
                       <tbody>
@@ -136,7 +153,7 @@
                             :class="[
                               col.cellClassList,
                               stickyFirstColumn && colIndex === 0
-                                ? 'app-table__sticky-col sticky left-0 z-10 bg-(--bg-card) group-hover:bg-(--bg-hover)/70'
+                                ? 'app-table__sticky-col sticky left-0 z-10 bg-(--bg-card) group-hover:bg-(--bg-hover)'
                                 : '',
                             ]"
                             :style="col.cellStyleValue"
@@ -164,13 +181,13 @@
             <template v-else>
               <tr
                 v-for="(row, index) in data"
-                :key="row[rowKey] || index"
-                class="group transition-colors hover:bg-(--bg-hover)/70"
+                :key="row[rowKey] ?? index"
+                class="group transition-colors hover:bg-(--bg-hover)"
                 :class="[{ 'cursor-pointer': clickable }, resolveRowClass(row)]"
                 :tabindex="clickable ? 0 : undefined"
                 @click="$emit('row-click', row)"
-                @keydown.enter.prevent="clickable && $emit('row-click', row)"
-                @keydown.space.prevent="clickable && $emit('row-click', row)"
+                @keydown="handleRowKeydown($event, row)"
+                @keyup="handleRowKeyup($event, row)"
               >
                 <td
                   v-for="(col, colIndex) in normalizedColumns"
@@ -179,7 +196,7 @@
                   :class="[
                     col.cellClassList,
                     stickyFirstColumn && colIndex === 0
-                      ? 'app-table__sticky-col sticky left-0 z-10 bg-(--bg-card) group-hover:bg-(--bg-hover)/70'
+                      ? 'app-table__sticky-col sticky left-0 z-10 bg-(--bg-card) group-hover:bg-(--bg-hover)'
                       : '',
                   ]"
                   :style="col.cellStyleValue"
@@ -210,7 +227,7 @@
       <div
         v-if="stageMode === 'sparse' && fillSparseSpace"
         data-table-sparse-fill
-        class="flex-1 border-t border-(--border-color)/20 bg-(--bg-muted)/20 pointer-events-none"
+        class="pointer-events-none flex-1 border-t border-(--border-color)/20 bg-(--bg-muted)/20"
       ></div>
     </div>
 
@@ -249,6 +266,10 @@ const props = defineProps({
     default: 'id',
   },
   emptyText: {
+    type: String,
+    default: '',
+  },
+  ariaLabel: {
     type: String,
     default: '',
   },
@@ -335,6 +356,8 @@ const tableStyle = computed(() => {
   return style;
 });
 
+const loadingRowCount = computed(() => Math.min(Math.max(Number(props.minRows) || 5, 3), 8));
+
 const resolveColumnBaseStyle = (column) => {
   const width = normalizeCssLength(column.width);
   const minWidth = normalizeCssLength(column.minWidth);
@@ -380,6 +403,12 @@ const resolveAlignmentClass = (column) => {
   return 'text-left';
 };
 
+const resolveHeaderButtonAlignClass = (column) => {
+  if (column.align === 'right') return 'justify-end';
+  if (column.align === 'center') return 'justify-center';
+  return 'justify-start';
+};
+
 const resolveLegacyResponsiveCellClass = (column) => {
   const legacyClass = String(column?.class || '').trim();
   if (!legacyClass) return '';
@@ -405,8 +434,9 @@ const normalizedColumns = computed(() =>
 
     return {
       ...resolvedColumn,
+      headerButtonAlignClass: resolveHeaderButtonAlignClass(resolvedColumn),
       headerClassList: [
-        resolvedColumn.sortable ? 'cursor-pointer select-none' : '',
+        resolvedColumn.sortable ? 'select-none' : '',
         resolveAlignmentClass(resolvedColumn),
         kindDefaults.headerClass,
         resolvedColumn.class,
@@ -432,7 +462,7 @@ const normalizedColumns = computed(() =>
 );
 
 const resolveRowClass = (row) => {
-  if (!props.rowClass) return '';
+  if (!props.rowClass || !row) return '';
   return typeof props.rowClass === 'function' ? props.rowClass(row) || '' : props.rowClass;
 };
 
@@ -449,10 +479,23 @@ const stageMinHeight = computed(() => {
   return `${headerHeight + rowHeight * props.minRows}px`;
 });
 
+const getAriaSort = (column) => {
+  if (!column?.sortable) return undefined;
+  if (props.sortBy !== column.key || !props.sortOrder) return 'none';
+  return props.sortOrder === 'asc' ? 'ascending' : 'descending';
+};
+
 const getSortIcon = (column) => {
   if (props.sortBy !== column.key || !props.sortOrder) return 'arrows-up-down';
   return props.sortOrder === 'asc' ? 'chevron-up' : 'chevron-down';
 };
+
+const sortAnnouncement = computed(() => {
+  if (!props.sortBy || !props.sortOrder) return '';
+  const col = normalizedColumns.value.find((item) => item.key === props.sortBy);
+  if (!col) return '';
+  return `${col.label}: ${props.sortOrder}`;
+});
 
 const toggleSort = (column) => {
   if (!column?.sortable) return;
@@ -468,6 +511,47 @@ const toggleSort = (column) => {
   }
 
   emit('sort-change', { sortBy: '', sortOrder: '' });
+};
+
+// 允许直接点击 <th> 空白区域或测试中 wrapper.get('th').trigger('click') 触发排序，
+// 当点击落在内部 <button> 时由按钮自己的 @click.stop 处理，避免重复触发
+const handleHeaderClick = (event, column) => {
+  if (!column?.sortable) return;
+  if (event?.target?.closest?.('button, a, input, select')) return;
+  toggleSort(column);
+};
+
+// 严格区分“焦点在行本身”与“焦点在单元格内交互子控件（input/button/select/a）”，
+// 彻底杜绝 <tr> 劫持行内表单回车与空格按键
+const INTERACTIVE_CHILD_SELECTOR =
+  'button, a, input, select, textarea, [role="button"], [role="checkbox"], [role="combobox"], [contenteditable="true"]';
+
+const isInteractiveRowChild = (event) => {
+  const target = event?.target;
+  const current = event?.currentTarget;
+  if (!target || !current || target === current) return false;
+  return Boolean(target.closest?.(INTERACTIVE_CHILD_SELECTOR));
+};
+
+const handleRowKeydown = (event, row) => {
+  if (!props.clickable || !row) return;
+  if (event.target !== event.currentTarget || isInteractiveRowChild(event)) return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    emit('row-click', row);
+  } else if (event.key === ' ') {
+    // 阻止页面滚动，动作留到 keyup 与原生按钮保持一致
+    event.preventDefault();
+  }
+};
+
+const handleRowKeyup = (event, row) => {
+  if (!props.clickable || !row) return;
+  if (event.target !== event.currentTarget || isInteractiveRowChild(event)) return;
+  if (event.key === ' ') {
+    event.preventDefault();
+    emit('row-click', row);
+  }
 };
 
 // TanStack Virtual 配置 - 使用 computed 来响应数据变化
@@ -493,8 +577,10 @@ const virtualTotalSize = computed(() => {
   return rowVirtualizer.value.getTotalSize();
 });
 
-// 处理行点击
-const handleRowClick = (index) => {
+// 处理虚拟行点击
+const handleVirtualRowClick = (event, index) => {
+  if (!props.clickable) return;
+  if (isInteractiveRowChild(event)) return;
   if (props.data[index]) {
     emit('row-click', props.data[index]);
   }

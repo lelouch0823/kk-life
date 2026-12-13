@@ -20,52 +20,73 @@
 
 <script setup>
 import { computed, onUnmounted, ref } from 'vue';
-import { useRoute } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import router from '@/router';
 
 const SHOW_DELAY_MS = 260;
+// 最大驻留兜底时间，防止极端导航中断场景胶囊永驻
+const MAX_STUCK_MS = 15000;
 
-const route = useRoute();
 const { t } = useI18n();
 const visible = ref(false);
+const pendingTargetPath = ref('');
 let delayTimer = null;
+let stuckGuardTimer = null;
 
-const clearPendingTimer = () => {
+const clearPendingTimers = () => {
   if (delayTimer) {
     clearTimeout(delayTimer);
     delayTimer = null;
   }
-};
-
-const startNavigationFeedback = () => {
-  clearPendingTimer();
-  delayTimer = setTimeout(() => {
-    visible.value = true;
-  }, SHOW_DELAY_MS);
+  if (stuckGuardTimer) {
+    clearTimeout(stuckGuardTimer);
+    stuckGuardTimer = null;
+  }
 };
 
 const finishNavigationFeedback = () => {
-  clearPendingTimer();
+  clearPendingTimers();
   visible.value = false;
+  pendingTargetPath.value = '';
+};
+
+const startNavigationFeedback = (targetPath) => {
+  clearPendingTimers();
+  pendingTargetPath.value = String(targetPath || '');
+  delayTimer = setTimeout(() => {
+    delayTimer = null;
+    visible.value = true;
+    stuckGuardTimer = setTimeout(() => {
+      finishNavigationFeedback();
+    }, MAX_STUCK_MS);
+  }, SHOW_DELAY_MS);
 };
 
 const removeBeforeEach = router.beforeEach((to, from) => {
   if (to.path === from.path) return;
-  startNavigationFeedback();
+  const isSalesTransition =
+    typeof document !== 'undefined' &&
+    document.documentElement?.hasAttribute('data-sales-transition');
+  if (isSalesTransition) {
+    finishNavigationFeedback();
+    return;
+  }
+  startNavigationFeedback(to.path);
 });
+// Vue Router 4 在导航成功、重定向或被守卫取消（failure）时均触发 afterEach，统一在此清状态
 const removeAfterEach = router.afterEach(finishNavigationFeedback);
 const removeOnError = router.onError(finishNavigationFeedback);
 
 onUnmounted(() => {
-  clearPendingTimer();
+  finishNavigationFeedback();
   removeBeforeEach();
   removeAfterEach();
   removeOnError();
 });
 
+// 读取目标路由 to.path 而非旧 route.path，确保跨门户切页文案与目的地一致
 const label = computed(() =>
-  route.path.startsWith('/sales')
+  pendingTargetPath.value.startsWith('/sales')
     ? t('loadingStage.routeSales', '正在切换图鉴页面')
     : t('loadingStage.routeAdmin', '正在载入页面')
 );

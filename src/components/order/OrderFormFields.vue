@@ -44,9 +44,12 @@
         <AppInput
           :model-value="modelValue.quantity"
           type="number"
+          inputmode="numeric"
+          numeric
           :label="t('order.form.quantity')"
+          :disabled="disabledFields.includes('quantity')"
           min="1"
-          @update:model-value="updateField('quantity', parseInt($event) || 1)"
+          @update:model-value="updateField('quantity', parseInt($event, 10) || 1)"
         />
 
         <!-- 如果已绑定商品，显示只读的规格属性列表，否则显示原有的输入框 -->
@@ -87,16 +90,19 @@
           <AppInput
             :model-value="modelValue.size"
             :label="t('order.form.size')"
+            :disabled="disabledFields.includes('size')"
             @update:model-value="updateField('size', $event)"
           />
           <AppInput
             :model-value="modelValue.color"
             :label="t('order.form.color')"
+            :disabled="disabledFields.includes('color')"
             @update:model-value="updateField('color', $event)"
           />
           <AppInput
             :model-value="modelValue.material"
             :label="t('order.form.material')"
+            :disabled="disabledFields.includes('material')"
             @update:model-value="updateField('material', $event)"
           />
         </template>

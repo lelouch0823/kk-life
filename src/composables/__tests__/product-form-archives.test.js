@@ -47,10 +47,52 @@ describe('product-form archive helpers', () => {
       markVariantCompleteness: (variant) => ({ ...variant, marked: true }),
     });
 
-    expect(result.options).toEqual([{ name: 'Size', values: ['M', 'L'], inputValue: '' }]);
+    expect(result.options).toEqual([
+      { id: null, name: 'Size', values: ['M', 'L'], inputValue: '', archivedValues: [] },
+    ]);
     expect(result.variants).toEqual([
-      existingVariants[0],
+      { ...existingVariants[0], marked: true },
       { id: 'v2', options_values: { Size: 'L' }, sku: '2', marked: true },
+    ]);
+  });
+
+  it('preserves existing dimension metadata when applying batch builder selection', () => {
+    const result = applyBatchBuilderSelection({
+      existingOptions: [
+        {
+          id: 'opt-size',
+          name: 'Size',
+          values: ['S', 'M'],
+          archivedValues: ['XS'],
+          metaMap: { M: { code: 'M' } },
+        },
+      ],
+      existingVariants: [],
+      options: [
+        { name: 'Size', values: ['M', 'L'] },
+        { name: 'Color', values: ['Red'] },
+      ],
+      variants: [{ id: 'v1', options_values: { Size: 'L', Color: 'Red' }, sku: 'sku-l-red' }],
+      buildVariantOptionsKey: (optionsValues) => JSON.stringify(optionsValues),
+      markVariantCompleteness: (variant) => ({ ...variant, marked: true }),
+    });
+
+    expect(result.options).toEqual([
+      {
+        id: 'opt-size',
+        name: 'Size',
+        values: ['S', 'M', 'L'],
+        inputValue: '',
+        archivedValues: ['XS'],
+        metaMap: { M: { code: 'M' } },
+      },
+      {
+        id: null,
+        name: 'Color',
+        values: ['Red'],
+        inputValue: '',
+        archivedValues: [],
+      },
     ]);
   });
 });

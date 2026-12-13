@@ -3,7 +3,9 @@
     :model-value="modelValue"
     :title="modalTitle"
     size="xl"
-    @update:model-value="$emit('update:modelValue', $event)"
+    :closable="!adjustSubmitting && !quickBusyId"
+    :close-on-backdrop="!adjustSubmitting && !quickBusyId"
+    @update:model-value="!adjustSubmitting && !quickBusyId && $emit('update:modelValue', $event)"
   >
     <div v-if="store" class="space-y-4">
       <!-- 顶部工具栏：搜索 + 录入/盘点开关 -->
@@ -13,10 +15,10 @@
             v-model="searchQuery"
             :placeholder="t('member.storeInventorySearchPlaceholder', '搜索商品名称或 SKU')"
             class="w-full sm:w-64"
-            @search="reloadInventory"
+            @search="reloadInventory(1)"
           />
           <label class="flex cursor-pointer items-center gap-2 text-xs text-(--text-secondary)">
-            <AppCheckbox v-model="onlyInStock" @update:model-value="reloadInventory" />
+            <AppCheckbox v-model="onlyInStock" @update:model-value="reloadInventory(1)" />
             <span>{{ t('member.storeInventoryOnlyInStock', '仅看有货') }}</span>
           </label>
         </div>
@@ -26,7 +28,7 @@
             variant="ghost"
             size="sm"
             :loading="inventoryLoading"
-            @click="reloadInventory"
+            @click="reloadInventory(currentPage)"
           >
             <template #icon-left>
               <AppIcon name="arrow-path" class="size-4" />
@@ -109,7 +111,10 @@
           </div>
           <AppInput
             v-model="adjustForm.quantity"
+            type="number"
             numeric
+            step="1"
+            :min="adjustForm.mode === 'set' ? 0 : undefined"
             :label="
               adjustForm.mode === 'set'
                 ? t('member.storeInventoryTargetQty', '盘点后数量')
@@ -230,6 +235,14 @@
           </div>
         </div>
       </div>
+
+      <div v-if="inventoryPagination.totalPages > 1" class="pt-2">
+        <Pagination
+          :current-page="currentPage"
+          :total-pages="inventoryPagination.totalPages"
+          @change="reloadInventory"
+        />
+      </div>
     </div>
   </Modal>
 </template>
@@ -239,6 +252,7 @@ import { computed, reactive, ref, watch } from 'vue';
 import { useStoreInventory } from '@/composables/useStoreInventory';
 import { useI18n } from '@/composables/useI18n';
 import Modal from '@/components/ui/Modal.vue';
+import Pagination from '@/components/ui/Pagination.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -259,14 +273,17 @@ const {
   inventoryItems,
   inventoryLoading,
   inventoryError,
+  inventoryPagination,
   variantSearchError,
   loadStoreInventory,
   adjustStoreInventory,
   searchVariantOptions,
+  resetInventoryState,
 } = useStoreInventory();
 
 const searchQuery = ref('');
 const onlyInStock = ref(false);
+const currentPage = ref(1);
 const showAdjustPanel = ref(false);
 const variantSearchKeyword = ref('');
 const searchingVariants = ref(false);
@@ -279,7 +296,7 @@ const quickBusyId = ref('');
 const adjustForm = reactive({
   variantId: '',
   mode: 'set',
-  quantity: '0',
+  quantity: '',
   note: '',
 });
 
@@ -310,12 +327,15 @@ const variantSelectOptions = computed(() => {
   return Array.from(map.values());
 });
 
-const reloadInventory = async () => {
+const reloadInventory = async (page = currentPage.value) => {
   if (!props.store?.id) return;
+  const targetPage = typeof page === 'number' && page >= 1 ? page : 1;
+  currentPage.value = targetPage;
   await loadStoreInventory(props.store.id, {
+    page: targetPage,
     search: searchQuery.value,
     onlyInStock: onlyInStock.value,
-    limit: 80,
+    limit: 50,
   });
 };
 
@@ -344,6 +364,7 @@ const handleSearchVariants = async () => {
 };
 
 const prefillAdjustForItem = (item) => {
+  adjustFormError.value = '';
   adjustForm.variantId = item.variantId;
   adjustForm.mode = 'set';
   adjustForm.quantity = String(item.onHand ?? 0);
@@ -361,7 +382,7 @@ const handleQuickDelta = async (item, delta) => {
       quantity: delta,
     });
     if (updated) {
-      await reloadInventory();
+      await reloadInventory(currentPage.value);
     }
   } finally {
     quickBusyId.value = '';
@@ -371,11 +392,15 @@ const handleQuickDelta = async (item, delta) => {
 const handleSubmitAdjust = async () => {
   if (!props.store?.id || !adjustForm.variantId || adjustSubmitting.value) return;
   adjustFormError.value = '';
-  const qty = Math.trunc(Number(adjustForm.quantity));
+  // 严禁空串隐式转为 0 导致盘点误清零，亦禁止小数被静默截断
+  const rawQty = String(adjustForm.quantity ?? '').trim();
+  const parsedQty = rawQty === '' ? Number.NaN : Number(rawQty);
   if (
-    !Number.isFinite(qty) ||
-    (adjustForm.mode === 'set' && qty < 0) ||
-    (adjustForm.mode === 'delta' && qty === 0)
+    rawQty === '' ||
+    !Number.isFinite(parsedQty) ||
+    !Number.isInteger(parsedQty) ||
+    (adjustForm.mode === 'set' && parsedQty < 0) ||
+    (adjustForm.mode === 'delta' && parsedQty === 0)
   ) {
     adjustFormError.value = t(
       'member.storeInventoryInvalidQty',
@@ -388,12 +413,12 @@ const handleSubmitAdjust = async () => {
     const updated = await adjustStoreInventory(props.store.id, {
       variantId: adjustForm.variantId,
       mode: adjustForm.mode,
-      quantity: qty,
+      quantity: parsedQty,
       note: adjustForm.note.trim() || undefined,
     });
     if (updated) {
       adjustForm.note = '';
-      await reloadInventory();
+      await reloadInventory(currentPage.value);
     }
   } finally {
     adjustSubmitting.value = false;
@@ -403,16 +428,23 @@ const handleSubmitAdjust = async () => {
 watch(
   () => [props.modelValue, props.store?.id],
   ([open, storeId]) => {
+    // 切换门店或关闭/重开时立即清空旧门店库存列表与检索草稿，防短暂闪现上一门店数据
+    resetInventoryState();
+    searchQuery.value = '';
+    onlyInStock.value = false;
+    currentPage.value = 1;
+    showAdjustPanel.value = false;
+    variantSearchKeyword.value = '';
+    searchedVariants.value = [];
+    variantSearchFeedback.value = '';
+    adjustFormError.value = '';
+    adjustForm.variantId = '';
+    adjustForm.mode = 'set';
+    adjustForm.quantity = '';
+    adjustForm.note = '';
+
     if (open && storeId) {
-      searchQuery.value = '';
-      onlyInStock.value = false;
-      showAdjustPanel.value = false;
-      searchedVariants.value = [];
-      adjustForm.variantId = '';
-      adjustForm.mode = 'set';
-      adjustForm.quantity = '0';
-      adjustForm.note = '';
-      void reloadInventory();
+      void reloadInventory(1);
     }
   }
 );

@@ -23,6 +23,7 @@ interface CreateProductFormOptionsOptions {
   generateVariants: () => void;
   nextAsyncActionRequestId: (() => number) & { current: () => number };
   isAsyncActionActive: (requestId: number) => boolean;
+  onServerMutation?: () => void;
 }
 
 /**
@@ -47,7 +48,9 @@ export function createProductFormOptions({
   generateVariants,
   nextAsyncActionRequestId,
   isAsyncActionActive,
+  onServerMutation,
 }: CreateProductFormOptionsOptions) {
+  let addingOptionValues = false;
   // --- 维度值追踪辅助 ---
   const updateTrackedDimensionValue = (dimensionId: string, valueLabel: string, updater: (current: Record<string, unknown> | null) => Record<string, unknown> | null): void => {
     const trackedDimension = trackedDimensions.value.find((dimension) => dimension.id === dimensionId);
@@ -111,51 +114,71 @@ export function createProductFormOptions({
   };
 
   // --- 选项值 CRUD ---
-  const addOptionValue = async (opt: ProductOption, extraMeta: Record<string, unknown> | null = null): Promise<void> => {
-    if (!opt.inputValue) return;
-    const vals = opt.inputValue
-      .split(',')
+  const addOptionValue = async (
+    opt: ProductOption,
+    extraMeta: Record<string, unknown> | null = null,
+    rawInputOverride?: string
+  ): Promise<void> => {
+    const rawValue = rawInputOverride !== undefined ? rawInputOverride : opt.inputValue;
+    if (!rawValue || addingOptionValues) return;
+    const vals = String(rawValue)
+      .split(/[,，、]/)
       .map((v) => v.trim())
       .filter(Boolean);
+    if (vals.length === 0) return;
 
     if (!opt.metaMap) opt.metaMap = {};
 
-    for (const v of vals) {
-      if (editMode.value && opt.id && initialData.value?.id) {
-        const payload: Record<string, unknown> = { value: v };
-        const nextMeta = extraMeta ? { ...(opt.metaMap[v] as Record<string, unknown> || {}), ...extraMeta } : opt.metaMap[v];
-        if (nextMeta) payload.meta = nextMeta;
+    const isServerTracked = Boolean(editMode.value && opt.id && initialData.value?.id);
+    const requestId = isServerTracked ? nextAsyncActionRequestId() : 0;
+    let mutatedServer = false;
+    addingOptionValues = true;
+    try {
+      for (const v of vals) {
+        if (isServerTracked && opt.id && initialData.value?.id) {
+          const payload: Record<string, unknown> = { value: v };
+          const nextMeta = extraMeta ? { ...(opt.metaMap[v] as Record<string, unknown> || {}), ...extraMeta } : opt.metaMap[v];
+          if (nextMeta) payload.meta = nextMeta;
 
-        let response;
-        try {
-          response = await addDimensionValue(initialData.value.id as string, opt.id, payload);
-        } catch (error) {
-          if (!modelValue || modelValue.value !== false) {
-            addToast({ message: resolveActionErrorMessage(error), type: 'error' });
+          let response;
+          try {
+            response = await addDimensionValue(initialData.value.id as string, opt.id, payload);
+          } catch (error) {
+            if (!isAsyncActionActive(requestId)) return;
+            if (!modelValue || modelValue.value !== false) {
+              addToast({ message: resolveActionErrorMessage(error), type: 'error' });
+            }
+            continue;
+          }
+          if (!isAsyncActionActive(requestId)) return;
+          if (!(response as Record<string, unknown>)?.success) {
+            addToast({ message: ((response as Record<string, unknown>)?.error as string) || t('common.operationFailed'), type: 'error' });
+            continue;
+          }
+          mutatedServer = true;
+          if (!opt.values.includes(v)) opt.values.push(v);
+          if (extraMeta) opt.metaMap[v] = nextMeta;
+          if ((response as Record<string, unknown>)?.data && ((response as Record<string, unknown>).data as Record<string, unknown>)?.id) {
+            updateTrackedDimensionValue(opt.id, v, (currentValue) => ({
+              ...(currentValue || {}),
+              ...((response as Record<string, unknown>).data as Record<string, unknown>),
+              value: (((response as Record<string, unknown>).data as Record<string, unknown>)?.value as string) || v,
+              status: (((response as Record<string, unknown>).data as Record<string, unknown>)?.status as string) || 'active',
+            }));
           }
           continue;
         }
-        if (!(response as Record<string, unknown>)?.success) {
-          addToast({ message: ((response as Record<string, unknown>)?.error as string) || t('common.operationFailed'), type: 'error' });
-          continue;
-        }
         if (!opt.values.includes(v)) opt.values.push(v);
-        if (extraMeta) opt.metaMap[v] = nextMeta;
-        if ((response as Record<string, unknown>)?.data && ((response as Record<string, unknown>).data as Record<string, unknown>)?.id) {
-          updateTrackedDimensionValue(opt.id, v, (currentValue) => ({
-            ...(currentValue || {}),
-            ...((response as Record<string, unknown>).data as Record<string, unknown>),
-            value: (((response as Record<string, unknown>).data as Record<string, unknown>)?.value as string) || v,
-            status: (((response as Record<string, unknown>).data as Record<string, unknown>)?.status as string) || 'active',
-          }));
-        }
-        continue;
+        if (extraMeta) opt.metaMap[v] = { ...(opt.metaMap[v] as Record<string, unknown> || {}), ...extraMeta };
       }
-      if (!opt.values.includes(v)) opt.values.push(v);
-      if (extraMeta) opt.metaMap[v] = { ...(opt.metaMap[v] as Record<string, unknown> || {}), ...extraMeta };
+      opt.inputValue = '';
+      generateVariants();
+      if (mutatedServer) {
+        onServerMutation?.();
+      }
+    } finally {
+      addingOptionValues = false;
     }
-    opt.inputValue = '';
-    generateVariants();
   };
 
   const removeOptionValue = async (opt: ProductOption, vIdx: number): Promise<void> => {
@@ -194,6 +217,7 @@ export function createProductFormOptions({
     const value = String(archived?.value || '').trim();
     if (!value) return;
 
+    let mutatedServer = false;
     if (editMode.value && opt.id && initialData.value?.id && valueId) {
       const requestId = nextAsyncActionRequestId();
       let response;
@@ -209,6 +233,7 @@ export function createProductFormOptions({
         addToast({ message: ((response as Record<string, unknown>)?.error as string) || t('common.operationFailed'), type: 'error' });
         return;
       }
+      mutatedServer = true;
       updateTrackedDimensionValue(opt.id, value, (currentValue) => ({
         ...(currentValue || archived || {}),
         id: valueId,
@@ -222,6 +247,9 @@ export function createProductFormOptions({
       opt.archivedValues.splice(archivedIndex, 1);
     }
     generateVariants();
+    if (mutatedServer) {
+      onServerMutation?.();
+    }
   };
 
   return {

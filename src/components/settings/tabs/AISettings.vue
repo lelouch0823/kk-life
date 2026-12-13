@@ -7,6 +7,28 @@
       "
       icon="sparkles"
     >
+      <!-- 加载失败闸门横幅 -->
+      <div
+        v-if="loadStatus === 'error'"
+        role="alert"
+        data-testid="settings-load-error-banner"
+        class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/30 bg-(--color-danger-bg) px-4 py-3 text-sm text-(--color-danger-text)"
+      >
+        <div class="flex min-w-0 flex-1 items-center gap-2">
+          <AppIcon name="exclamation-triangle" class="size-4 shrink-0" />
+          <span>{{
+            loadError ||
+            t(
+              'settings.loadFailedBanner',
+              '配置加载失败，已禁用保存以防止空值覆盖服务端设置。'
+            )
+          }}</span>
+        </div>
+        <AppButton type="button" variant="white" size="sm" @click="reloadAll">
+          {{ t('common.retry', '重试') }}
+        </AppButton>
+      </div>
+
       <form class="space-y-6" @submit.prevent="saveSettings">
         <!-- API Provider URL -->
         <div class="space-y-2">
@@ -17,6 +39,7 @@
             <AppInput
               v-model="form.AI_API_URL"
               type="url"
+              :disabled="!canSave"
               placeholder="https://api.openai.com/v1"
             />
           </div>
@@ -27,37 +50,26 @@
           </p>
         </div>
 
-        <!-- API Key -->
-        <div class="space-y-2">
-          <label class="text-primary text-sm font-medium">{{
-            t('settings.ai.apiKey', 'API Key')
-          }}</label>
-          <div class="relative">
-            <AppInput
-              v-model="form.AI_API_KEY"
-              :type="showKey ? 'text' : 'password'"
-              class="pr-10"
-              placeholder="sk-..."
-            />
-            <AppButton
-              type="button"
-              variant="ghost"
-              size="sm"
-              :aria-label="showKey ? t('common.hide') : t('common.show')"
-              :aria-pressed="showKey"
-              class="absolute top-1.5 right-2 !h-7 !w-7 !px-0"
-              @click="showKey = !showKey"
-            >
-              <template #icon-left>
-                <AppIcon v-if="!showKey" name="eye" class="size-5" />
-                <AppIcon v-else name="eye-slash" class="size-5" />
-              </template>
-            </AppButton>
-          </div>
-          <p class="text-secondary text-xs">
-            {{ t('settings.ai.apiKeyDesc', 'Your API key is stored securely in the database.') }}
-          </p>
-        </div>
+        <!-- API Key：三态凭据控件（keep / replace / clear） -->
+        <SecretFieldControl
+          v-model="form.AI_API_KEY"
+          v-model:mode="secretMode"
+          :has-secret="hasSavedSecret"
+          :disabled="!canSave"
+          :label="t('settings.ai.apiKey', 'API Key')"
+          placeholder="sk-..."
+          :description="
+            t('settings.ai.apiKeyDesc', 'Your API key is stored securely in the database.')
+          "
+          :origin-changed-warning="
+            isOriginChanged
+              ? t(
+                  'settings.secret.originChangedWarning',
+                  'API 接口域名已变更，出于安全策略，测试连接或拉取模型前请重新输入对应的 API 密钥。'
+                )
+              : ''
+          "
+        />
 
         <AppCard padding="p-3" class="space-y-2">
           <div class="flex items-start justify-between gap-3">
@@ -76,6 +88,7 @@
             </div>
             <AppButton
               type="button"
+              :disabled="!canSave"
               :variant="dynamicFallbackEnabled ? 'primary' : 'secondary'"
               size="sm"
               :text="
@@ -92,8 +105,9 @@
               t('settings.ai.healthWindow', 'Health Window')
             }}</label>
             <AppInput
-              v-model.number="form.AI_MODEL_HEALTH_WINDOW"
-              :disabled="!dynamicFallbackEnabled"
+              v-model="form.AI_MODEL_HEALTH_WINDOW"
+              :numeric="true"
+              :disabled="!canSave || !dynamicFallbackEnabled"
               type="number"
               min="5"
               max="200"
@@ -148,8 +162,10 @@
                 draggable="true"
                 data-testid="selected-model-card"
                 class="group min-w-0 rounded-2xl border border-(--border-color) bg-(--bg-muted) p-2.5 text-xs text-(--text-main) transition-colors hover:border-primary/30 hover:bg-(--bg-hover)"
+                :class="{ 'opacity-50': draggingIndex === index }"
                 @dragstart="onDragStart(index)"
                 @dragover.prevent
+                @dragend="onDragEnd"
                 @drop.prevent="onDrop(index)"
               >
                 <div class="flex items-start justify-between gap-2">
@@ -194,7 +210,35 @@
                       </span>
                     </div>
                   </div>
-                  <div class="flex shrink-0 items-center gap-1">
+                  <div class="flex shrink-0 items-center gap-0.5">
+                    <AppButton
+                      v-if="index > 0"
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      :aria-label="t('settings.ai.moveUp', '上移')"
+                      :title="t('settings.ai.moveUp', '上移')"
+                      class="!h-6 !w-6 !px-0"
+                      @click="moveModel(index, -1)"
+                    >
+                      <template #icon-left>
+                        <AppIcon name="chevron-up" class="size-3.5" />
+                      </template>
+                    </AppButton>
+                    <AppButton
+                      v-if="index < selectedModels.length - 1"
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      :aria-label="t('settings.ai.moveDown', '下移')"
+                      :title="t('settings.ai.moveDown', '下移')"
+                      class="!h-6 !w-6 !px-0"
+                      @click="moveModel(index, 1)"
+                    >
+                      <template #icon-left>
+                        <AppIcon name="chevron-down" class="size-3.5" />
+                      </template>
+                    </AppButton>
                     <AppButton
                       v-if="index > 0"
                       data-testid="set-primary-btn"
@@ -229,7 +273,7 @@
           <ActionBar class="border-none bg-transparent px-0 py-0 shadow-none">
             <AppButton
               type="button"
-              :disabled="modelFetching || !form.AI_API_URL || !form.AI_API_KEY"
+              :disabled="modelFetching || !canProbeApi"
               variant="white"
               size="sm"
               :loading="modelFetching"
@@ -243,7 +287,7 @@
 
             <AppButton
               type="button"
-              :disabled="testing || !form.AI_API_URL || !form.AI_API_KEY"
+              :disabled="testing || !canProbeApi"
               variant="white"
               size="sm"
               :loading="testing"
@@ -397,7 +441,7 @@
             type="submit"
             variant="primary"
             :loading="saving"
-            :disabled="loading"
+            :disabled="!canSave || saving"
             :text="saving ? t('settings.saving', 'Saving...') : t('settings.save', 'Save Changes')"
           >
             <template v-if="!saving" #icon-left>
@@ -413,6 +457,7 @@
 <script setup>
 import { ref, onMounted, reactive, computed } from 'vue';
 import SettingsSection from '../SettingsSection.vue';
+import SecretFieldControl from '@/components/common/SecretFieldControl.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -423,15 +468,35 @@ import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { useSettingsBatchSave } from '@/composables/useSettingsBatchSave';
+import { useSettingsForm } from '@/composables/useSettingsForm';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import { inferModelSupportsVision } from '@/utils/ai-model-capabilities';
+
+const MASKED_SENTINEL = '********';
+
+function getUrlOrigin(raw) {
+  try {
+    return new URL(String(raw || '').trim()).origin;
+  } catch {
+    return '';
+  }
+}
+
+function clampHealthWindow(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 20;
+  return Math.min(200, Math.max(5, Math.round(num)));
+}
 
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetch } = useAuth();
 const { saving, saveSettings: batchSave } = useSettingsBatchSave();
 
-const showKey = ref(false);
-const loading = ref(true);
+const hasSavedSecret = ref(false);
+const secretMode = ref('replace'); // 'keep' | 'replace' | 'clear'
+const savedApiOrigin = ref('');
+
 const modelFetching = ref(false);
 const testing = ref(false);
 const availableModels = ref([]);
@@ -453,36 +518,111 @@ const form = reactive({
   AI_MODEL_HEALTH_WINDOW: 20,
 });
 
-const fetchSettings = async () => {
-  try {
-    loading.value = true;
+const { loadStatus, loadError, canSave, reload, markClean } = useSettingsForm({
+  fallbackError: t('settings.ai.loadFailed', 'Failed to load AI settings'),
+  load: async () => {
     const res = await authFetch('/api/manage/settings');
     const json = await res.json();
-
-    if (json.success && json.data && json.data.ai) {
-      const ai = json.data.ai;
-      form.AI_API_URL = ai.AI_API_URL || '';
-      form.AI_API_KEY = ai.AI_API_KEY || '';
-      form.AI_MODELS = ai.AI_MODELS || '';
-      form.AI_DYNAMIC_FALLBACK_ENABLED = String(ai.AI_DYNAMIC_FALLBACK_ENABLED || 'false');
-      form.AI_MODEL_HEALTH_WINDOW = Number(ai.AI_MODEL_HEALTH_WINDOW || 20);
+    if (!json?.success) {
+      throw new Error(json?.error || t('settings.ai.loadFailed', 'Failed to load AI settings'));
     }
-  } catch (e) {
-    addToast({ type: 'error', message: t('settings.ai.loadFailed') });
-    console.error(e);
-  } finally {
-    loading.value = false;
+    const ai = json.data?.ai || {};
+    form.AI_API_URL = ai.AI_API_URL || '';
+    savedApiOrigin.value = getUrlOrigin(form.AI_API_URL);
+
+    const isMaskedOrFlagged = Boolean(ai.hasSecret) || ai.AI_API_KEY === MASKED_SENTINEL;
+    if (isMaskedOrFlagged) {
+      hasSavedSecret.value = true;
+      secretMode.value = 'keep';
+      form.AI_API_KEY = '';
+    } else if (ai.AI_API_KEY) {
+      hasSavedSecret.value = false;
+      secretMode.value = 'replace';
+      form.AI_API_KEY = String(ai.AI_API_KEY);
+    } else {
+      hasSavedSecret.value = false;
+      secretMode.value = 'replace';
+      form.AI_API_KEY = '';
+    }
+
+    form.AI_MODELS = ai.AI_MODELS || '';
+    form.AI_DYNAMIC_FALLBACK_ENABLED = String(ai.AI_DYNAMIC_FALLBACK_ENABLED || 'false');
+    form.AI_MODEL_HEALTH_WINDOW = clampHealthWindow(ai.AI_MODEL_HEALTH_WINDOW ?? 20);
+  },
+  getSnapshot: () =>
+    JSON.stringify({
+      AI_API_URL: form.AI_API_URL,
+      AI_API_KEY: form.AI_API_KEY,
+      secretMode: secretMode.value,
+      AI_MODELS: form.AI_MODELS,
+      AI_DYNAMIC_FALLBACK_ENABLED: String(form.AI_DYNAMIC_FALLBACK_ENABLED),
+      AI_MODEL_HEALTH_WINDOW: clampHealthWindow(form.AI_MODEL_HEALTH_WINDOW),
+    }),
+});
+
+const isOriginChanged = computed(() => {
+  if (!hasSavedSecret.value || secretMode.value !== 'keep') return false;
+  const currentOrigin = getUrlOrigin(form.AI_API_URL);
+  return Boolean(savedApiOrigin.value && currentOrigin && currentOrigin !== savedApiOrigin.value);
+});
+
+const effectiveApiKeyForProbe = computed(() => {
+  if (secretMode.value === 'keep' && hasSavedSecret.value) {
+    return MASKED_SENTINEL;
+  }
+  if (secretMode.value === 'replace') {
+    return String(form.AI_API_KEY || '').trim();
+  }
+  return '';
+});
+
+const canProbeApi = computed(
+  () =>
+    canSave.value &&
+    Boolean(String(form.AI_API_URL || '').trim()) &&
+    Boolean(effectiveApiKeyForProbe.value) &&
+    !isOriginChanged.value
+);
+
+const saveSettings = async () => {
+  if (!canSave.value) return;
+  const normalizedWindow = clampHealthWindow(form.AI_MODEL_HEALTH_WINDOW);
+  form.AI_MODEL_HEALTH_WINDOW = normalizedWindow;
+
+  const entries = [
+    { key: 'AI_API_URL', value: String(form.AI_API_URL || '').trim(), category: 'ai' },
+    { key: 'AI_MODELS', value: form.AI_MODELS, category: 'ai' },
+    {
+      key: 'AI_DYNAMIC_FALLBACK_ENABLED',
+      value: String(form.AI_DYNAMIC_FALLBACK_ENABLED),
+      category: 'ai',
+    },
+    { key: 'AI_MODEL_HEALTH_WINDOW', value: String(normalizedWindow), category: 'ai' },
+  ];
+
+  const trimmedNewKey = String(form.AI_API_KEY || '').trim();
+  if (secretMode.value === 'clear') {
+    entries.push({ key: 'AI_API_KEY', value: '', category: 'ai' });
+  } else if (secretMode.value === 'replace' && trimmedNewKey) {
+    entries.push({ key: 'AI_API_KEY', value: trimmedNewKey, category: 'ai' });
+  }
+  // secretMode === 'keep' 时故意不发 AI_API_KEY，确保服务端原密钥绝对不被覆盖
+
+  const result = await batchSave(entries);
+  if (result.ok) {
+    savedApiOrigin.value = getUrlOrigin(form.AI_API_URL);
+    if (secretMode.value === 'clear') {
+      hasSavedSecret.value = false;
+      secretMode.value = 'replace';
+      form.AI_API_KEY = '';
+    } else if (secretMode.value === 'replace' && trimmedNewKey) {
+      hasSavedSecret.value = true;
+      secretMode.value = 'keep';
+      form.AI_API_KEY = '';
+    }
+    markClean();
   }
 };
-
-const saveSettings = () =>
-  batchSave([
-    { key: 'AI_API_URL', value: form.AI_API_URL, category: 'ai' },
-    { key: 'AI_API_KEY', value: form.AI_API_KEY, category: 'ai' },
-    { key: 'AI_MODELS', value: form.AI_MODELS, category: 'ai' },
-    { key: 'AI_DYNAMIC_FALLBACK_ENABLED', value: String(form.AI_DYNAMIC_FALLBACK_ENABLED), category: 'ai' },
-    { key: 'AI_MODEL_HEALTH_WINDOW', value: String(form.AI_MODEL_HEALTH_WINDOW), category: 'ai' },
-  ]);
 
 const splitModels = (value) =>
   String(value || '')
@@ -540,8 +680,21 @@ const pinModelAsPrimary = (targetModel) => {
   });
 };
 
+const moveModel = (index, delta) => {
+  const next = [...selectedModels.value];
+  const target = index + delta;
+  if (target < 0 || target >= next.length) return;
+  const [moved] = next.splice(index, 1);
+  next.splice(target, 0, moved);
+  form.AI_MODELS = next.join(', ');
+};
+
 const onDragStart = (index) => {
   draggingIndex.value = index;
+};
+
+const onDragEnd = () => {
+  draggingIndex.value = -1;
 };
 
 const onDrop = (targetIndex) => {
@@ -559,6 +712,7 @@ const onDrop = (targetIndex) => {
 };
 
 const fetchModels = async () => {
+  if (modelFetching.value || !canProbeApi.value) return;
   try {
     modelFetching.value = true;
     const res = await authFetch('/api/manage/settings/ai/models', {
@@ -566,7 +720,7 @@ const fetchModels = async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         apiUrl: form.AI_API_URL,
-        apiKey: form.AI_API_KEY,
+        apiKey: effectiveApiKeyForProbe.value,
       }),
     });
 
@@ -586,10 +740,10 @@ const fetchModels = async () => {
       message: t('settings.ai.fetchModelsSuccess', 'Models fetched successfully'),
     });
     fetchHealthStats();
-  } catch (e) {
+  } catch (err) {
     addToast({
       type: 'error',
-      message: e.message || t('settings.ai.fetchModelsFailed', 'Failed to fetch models'),
+      message: extractErrorMessage(err, t('settings.ai.fetchModelsFailed', 'Failed to fetch models')),
     });
   } finally {
     modelFetching.value = false;
@@ -597,6 +751,7 @@ const fetchModels = async () => {
 };
 
 const testConnection = async () => {
+  if (testing.value || !canProbeApi.value) return;
   try {
     testing.value = true;
     connectionResult.value = null;
@@ -607,7 +762,7 @@ const testConnection = async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         apiUrl: form.AI_API_URL,
-        apiKey: form.AI_API_KEY,
+        apiKey: effectiveApiKeyForProbe.value,
         model: candidateModels[0] || '',
       }),
     });
@@ -625,10 +780,10 @@ const testConnection = async () => {
       completionLatency: latency.completion ?? null,
     };
     addToast({ type: 'success', message: t('settings.ai.testSuccess', 'Connection successful') });
-  } catch (e) {
+  } catch (err) {
     connectionResult.value = {
       ok: false,
-      message: e.message || t('settings.ai.testFailed', 'Connection failed'),
+      message: extractErrorMessage(err, t('settings.ai.testFailed', 'Connection failed')),
       modelsLatency: null,
       completionLatency: null,
     };
@@ -661,19 +816,27 @@ const fetchHealthStats = async () => {
         avgLatencyLabel: avgLatencyMs > 0 ? `${avgLatencyMs}ms` : '-',
       };
     });
-  } catch (e) {
+  } catch (err) {
     addToast({
       type: 'error',
-      message: e.message || t('settings.ai.healthLoadFailed', 'Failed to load health stats'),
+      message: extractErrorMessage(
+        err,
+        t('settings.ai.healthLoadFailed', 'Failed to load health stats')
+      ),
     });
   } finally {
     healthLoading.value = false;
   }
 };
 
+const reloadAll = async () => {
+  const ok = await reload();
+  if (ok) {
+    await fetchHealthStats();
+  }
+};
+
 onMounted(() => {
-  fetchSettings()
-    .then(() => fetchHealthStats())
-    .catch(console.error);
+  void reloadAll();
 });
 </script>

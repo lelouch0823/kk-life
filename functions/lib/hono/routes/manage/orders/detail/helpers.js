@@ -81,6 +81,9 @@ export async function hydrateEditableLines(db, lines = []) {
   );
   return normalizedLines.map((line, index) => {
     const binding = bindings[index];
+    if (binding.normalizedVariantId && line.unitPrice !== null && line.unitPrice !== undefined) {
+      throw new BadRequestError('绑定变体的行价格以变体售价为准，请勿提交 unitPrice');
+    }
     const boundSnapshot = buildOrderBindingSnapshot({
       product: binding.product,
       variant: binding.variant,

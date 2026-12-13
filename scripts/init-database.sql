@@ -20,7 +20,12 @@ CREATE TABLE IF NOT EXISTS ai_action_sessions (
   preview_json TEXT,
   expires_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  lease_until INTEGER,
+  idempotency_key TEXT,
+  actor_scope_hash TEXT,
+  effect_status TEXT NOT NULL DEFAULT 'none'
 );
 
 CREATE TABLE IF NOT EXISTS ai_request_spans (
@@ -84,7 +89,10 @@ CREATE TABLE IF NOT EXISTS api_keys (
     permissions TEXT, -- JSON array string
     created_at INTEGER NOT NULL,
     expires_at INTEGER,
-    disabled INTEGER DEFAULT 0
+    disabled INTEGER DEFAULT 0,
+    key_hash TEXT,
+    scope_type TEXT NOT NULL DEFAULT 'global',
+    scope_id TEXT NOT NULL DEFAULT '*'
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -104,7 +112,11 @@ CREATE TABLE IF NOT EXISTS blobs (
     mime_type TEXT,
     ref_count INTEGER DEFAULT 1,
     created_at INTEGER NOT NULL,
-    gc_eligible_at INTEGER
+    gc_eligible_at INTEGER,
+    storage_key TEXT,
+    gc_state TEXT NOT NULL DEFAULT 'active',
+    gc_lease_until INTEGER,
+    gc_token TEXT
 );
 
 CREATE TABLE IF NOT EXISTS categories (
@@ -140,6 +152,7 @@ CREATE TABLE IF NOT EXISTS customer_communications (
     content TEXT NOT NULL,
     created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
     created_by TEXT,
+    store_id TEXT,
     FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
 );
 
@@ -163,7 +176,8 @@ CREATE TABLE IF NOT EXISTS customers (
     remark TEXT,
     created_by TEXT,             -- Salesperson ID
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    primary_store_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS domain_outbox (
@@ -186,7 +200,11 @@ CREATE TABLE IF NOT EXISTS email_delivery_logs (
   event_id TEXT PRIMARY KEY,
   recipient TEXT,
   status TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  leased_until INTEGER,
+  attempt_count INTEGER NOT NULL DEFAULT 1,
+  last_error TEXT,
+  updated_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS erp_connections (
@@ -397,6 +415,7 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
   revoked INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
   revoked_at INTEGER,
+  family_id TEXT,
   FOREIGN KEY (client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
 );
 
@@ -626,6 +645,7 @@ CREATE TABLE IF NOT EXISTS outbox_consumer_jobs (
   processed_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  lease_epoch INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (event_id) REFERENCES domain_outbox(id) ON DELETE CASCADE
 );
 
@@ -778,7 +798,7 @@ CREATE TABLE IF NOT EXISTS purchase_order_items (
   'partially_received',
   'received',
   'cancelled'
-)), snapshot_name TEXT, snapshot_sku TEXT, snapshot_specs TEXT, snapshot_image TEXT, order_line_id TEXT REFERENCES order_lines(id) ON DELETE SET NULL,
+)), snapshot_name TEXT, snapshot_sku TEXT, snapshot_specs TEXT, snapshot_image TEXT, order_line_id TEXT REFERENCES order_lines(id) ON DELETE SET NULL, settled_landed_cost REAL,
 
     FOREIGN KEY (po_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT,
@@ -815,7 +835,8 @@ CREATE TABLE IF NOT EXISTS purchase_orders (
     -- 时间戳
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    completed_at INTEGER                        -- 结算完成时间
+    completed_at INTEGER,                       -- 结算完成时间
+    cost_allocation_version INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS purchase_receipt_reversals (
@@ -876,6 +897,7 @@ CREATE TABLE IF NOT EXISTS sales_sessions (
     revoke_reason TEXT,
     last_used_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
+    replaced_by_session_id TEXT,
     FOREIGN KEY (salesperson_id) REFERENCES salespersons(id) ON DELETE CASCADE
 );
 
@@ -938,7 +960,7 @@ CREATE TABLE IF NOT EXISTS stocktake_items (
     system_qty INTEGER NOT NULL DEFAULT 0,
     actual_qty INTEGER CHECK(actual_qty >= 0),
     difference INTEGER,
-    notes TEXT, adjusted_at INTEGER,
+    notes TEXT, adjusted_at INTEGER, counted_at INTEGER,
     FOREIGN KEY (stocktake_id) REFERENCES stocktakes(id) ON DELETE CASCADE,
     FOREIGN KEY (variant_id) REFERENCES product_variants(id) ON DELETE CASCADE
 );
@@ -1093,6 +1115,7 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     revoke_reason TEXT,
     last_used_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
+    replaced_by_session_id TEXT,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -1226,6 +1249,8 @@ CREATE TABLE IF NOT EXISTS product_image_embeddings (
     error_message TEXT,
     retry_count INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL,
+    leased_by TEXT,
+    lease_until INTEGER,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 );
 
@@ -1247,7 +1272,8 @@ CREATE TABLE IF NOT EXISTS visual_search_snapshots (
     vector_count INTEGER NOT NULL DEFAULT 0,
     byte_size INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    content_fingerprint TEXT
 );
 
 CREATE TABLE IF NOT EXISTS webhooks (
@@ -1261,6 +1287,67 @@ CREATE TABLE IF NOT EXISTS webhooks (
     created_at INTEGER NOT NULL,
     updated_by TEXT,
     updated_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS login_lockouts (
+  lock_key TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  window_expires_at INTEGER NOT NULL,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS store_inventory_ledger (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id),
+  variant_id TEXT NOT NULL REFERENCES product_variants(id),
+  event_type TEXT NOT NULL CHECK(event_type IN (
+    'manual_set',
+    'manual_delta',
+    'transfer_dispatch',
+    'transfer_receive',
+    'transfer_cancel_restock'
+  )),
+  quantity_delta INTEGER NOT NULL,
+  balance_after INTEGER NOT NULL,
+  reference_type TEXT,
+  reference_id TEXT,
+  actor_id TEXT,
+  note TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  event_id TEXT NOT NULL,
+  webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+  delivery_key TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN (
+    'pending',
+    'in_flight',
+    'retry_wait',
+    'delivered',
+    'terminal_failed',
+    'dead_letter'
+  )),
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  leased_by TEXT,
+  leased_until INTEGER,
+  next_retry_at INTEGER,
+  last_status_code INTEGER,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (event_id, webhook_id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_rate_limit_buckets (
+  identity TEXT NOT NULL,
+  bucket_type TEXT NOT NULL CHECK(bucket_type IN ('rpm', 'tpd', 'image_rpm')),
+  bucket_key TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (identity, bucket_type, bucket_key)
 );
 
 -- ===========================================================================
@@ -1710,9 +1797,9 @@ CREATE INDEX IF NOT EXISTS idx_vuc_variant_active_order
 CREATE INDEX IF NOT EXISTS idx_vuc_system_code_norm
     ON variant_upstream_codes(system_code_norm);
 
-CREATE INDEX IF NOT EXISTS idx_vuc_system_code_norm_active
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vuc_system_code_norm_active
     ON variant_upstream_codes(system_code_norm)
-    WHERE status = 'active';
+    WHERE status = 'active' AND TRIM(system_code_norm) <> '';
 
 CREATE INDEX IF NOT EXISTS idx_vuc_supplier_code_norm
     ON variant_upstream_codes(supplier_code_norm)
@@ -1773,6 +1860,20 @@ CREATE INDEX IF NOT EXISTS idx_salespersons_store_id ON salespersons(store_id) W
 CREATE INDEX IF NOT EXISTS idx_orders_store_created ON orders(store_id, created_at DESC) WHERE archived_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_orders_store_status_created ON orders(store_id, status, created_at DESC) WHERE archived_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_login_lockouts_expires ON login_lockouts(window_expires_at);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id);
+CREATE INDEX IF NOT EXISTS idx_customers_primary_store ON customers(primary_store_id);
+CREATE INDEX IF NOT EXISTS idx_customer_communications_store ON customer_communications(store_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_key_hash ON api_keys(key_hash) WHERE key_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_store_inventory_ledger_store_variant_created ON store_inventory_ledger(store_id, variant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_store_inventory_ledger_ref ON store_inventory_ledger(reference_type, reference_id);
+CREATE INDEX IF NOT EXISTS idx_blobs_gc_state_eligible ON blobs(gc_state, gc_eligible_at) WHERE gc_state != 'active';
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_status_retry ON webhook_deliveries(status, next_retry_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_delivery_key ON webhook_deliveries(webhook_id, delivery_key);
+CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_created_at ON email_delivery_logs(created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_action_sessions_idempotency_key ON ai_action_sessions(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ai_rate_limit_buckets_expires ON ai_rate_limit_buckets(expires_at);
 
 -- ===========================================================================
 -- 5. 触发器 (42 triggers)

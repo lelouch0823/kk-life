@@ -9,10 +9,14 @@ describe('storage defaults', () => {
     expect(provider.name).toBe('r2');
   });
 
-  it('falls back unknown providers to r2 instead of telegram', () => {
-    const provider = getStorageProvider({ R2_BUCKET: {} }, 'unknown');
+  it('fails closed for unknown or unconfigured explicit providers by default and only falls back when allowFallback is true (CAT-10)', () => {
+    expect(getStorageProvider({ R2_BUCKET: {} }, 'unknown')).toBeNull();
+    expect(getStorageProvider({ R2_BUCKET: {} }, 's3')).toBeNull();
 
-    expect(provider.name).toBe('r2');
+    const fallbackProvider = getStorageProvider({ R2_BUCKET: {} }, 'unknown', {
+      allowFallback: true,
+    });
+    expect(fallbackProvider.name).toBe('r2');
   });
 
   it('uses r2 as the single-mode default primary storage', () => {

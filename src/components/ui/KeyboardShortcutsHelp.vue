@@ -4,9 +4,7 @@
     <div class="divide-y divide-(--border-color)">
       <div v-for="group in groupedShortcuts" :key="group.category" class="px-6 py-4">
         <!-- 分类标题 -->
-        <h3
-          class="mb-3 text-xs font-semibold tracking-wider text-(--text-muted) uppercase"
-        >
+        <h3 class="mb-3 text-xs font-semibold tracking-wider text-(--text-muted) uppercase">
           {{ group.label }}
         </h3>
 
@@ -18,7 +16,7 @@
             class="flex items-center justify-between"
           >
             <span class="text-sm text-(--text-main)">
-              {{ shortcut.description }}
+              {{ getShortcutLabel(shortcut) }}
             </span>
             <div class="flex items-center gap-1">
               <!-- 修饰键 -->
@@ -58,7 +56,7 @@
 <script setup>
 import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
-import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
+import { useKeyboardShortcuts, isMacPlatform } from '@/composables/useKeyboardShortcuts';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 
@@ -68,19 +66,15 @@ const { shortcuts } = useKeyboardShortcuts();
 // 帮助弹窗状态（通过快捷键系统控制）
 const isOpen = defineModel({ type: Boolean, default: false });
 
-// 分类顺序
 const categoryOrder = ['general', 'navigation', 'actions', 'editing'];
 
-// 按分类分组的快捷键
 const groupedShortcuts = computed(() => {
   const groups = new Map();
 
-  // 初始化分组
   for (const cat of categoryOrder) {
     groups.set(cat, []);
   }
 
-  // 将快捷键分组
   for (const shortcut of shortcuts.value) {
     const cat = shortcut.category || 'general';
     if (groups.has(cat)) {
@@ -88,7 +82,6 @@ const groupedShortcuts = computed(() => {
     }
   }
 
-  // 转换为数组，过滤空分组
   return categoryOrder
     .filter((cat) => groups.get(cat).length > 0)
     .map((cat) => ({
@@ -98,13 +91,24 @@ const groupedShortcuts = computed(() => {
     }));
 });
 
-// 获取修饰键显示文本
+// 优先按 i18nKey 动态翻译，确保切换语言时文案实时更新
+const getShortcutLabel = (shortcut) => {
+  if (shortcut.i18nKey) {
+    return t(shortcut.i18nKey, shortcut.description);
+  }
+  return shortcut.description;
+};
+
+// 获取修饰键显示文本（兼容 mod 与显式 meta/ctrl）
 const getModifiers = (shortcut) => {
   const mods = [];
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.platform);
+  const isMac = isMacPlatform();
 
-  if (shortcut.modifiers.meta) {
+  if (shortcut.modifiers.mod) {
     mods.push(isMac ? '⌘' : 'Ctrl');
+  }
+  if (shortcut.modifiers.meta) {
+    mods.push(isMac ? '⌘' : 'Meta');
   }
   if (shortcut.modifiers.ctrl) {
     mods.push('Ctrl');
@@ -118,7 +122,6 @@ const getModifiers = (shortcut) => {
   return mods;
 };
 
-// 格式化按键显示
 const formatKey = (key) => {
   const keyMap = {
     '/': '/',

@@ -12,10 +12,6 @@ vi.mock('@/composables/useRecentInputs', () => ({
   }),
 }));
 
-vi.mock('@/composables/useSalesToken', () => ({
-  useSalesToken: () => ({ token: { value: 'sales-token' } }),
-}));
-
 describe('useOrderForm multiline helpers', () => {
   it('derives summary metrics and copies a line with quantity reset', () => {
     const state = useOrderForm({ isSalesMode: false });
@@ -75,5 +71,67 @@ describe('useOrderForm multiline helpers', () => {
     const nextIdNumber = Number(String(state.lines.value[1].clientId).split('-').pop());
 
     expect(nextIdNumber).toBe(originalIdNumber + 1);
+  });
+
+  it('allows explicit null unbind and empty string clearing in updateLine without falling back to stale values', () => {
+    const state = useOrderForm({ isSalesMode: false });
+
+    state.fillForm({
+      name: 'Top Form Legacy Name',
+      sku: 'TOP-LEGACY-SKU',
+      files: [{ id: 'file-1', url: '/file-1' }],
+      lines: [
+        {
+          name: 'Bound Chair',
+          sku: 'SKU-CHAIR',
+          color: 'Walnut',
+          quantity: 2,
+          productId: 'prod-1',
+          variantId: 'var-1',
+          boundProduct: { id: 'prod-1', name: 'Bound Chair' },
+          boundProductVariant: { color: 'Walnut' },
+        },
+      ],
+    });
+
+    // 1. 显式传 null 解绑商品与变体，绝不回退旧 productId/variantId
+    state.updateLine(0, {
+      ...state.lines.value[0],
+      productId: null,
+      variantId: null,
+      boundProduct: null,
+      boundProductVariant: null,
+    });
+    expect(state.lines.value[0].productId).toBeNull();
+    expect(state.lines.value[0].variantId).toBeNull();
+    expect(state.lines.value[0].boundProduct).toBeNull();
+    expect(state.lines.value[0].boundProductVariant).toBeNull();
+
+    // 2. 显式传空串清空文本字段，绝不回退旧值或顶层 form
+    state.updateLine(0, {
+      ...state.lines.value[0],
+      name: '',
+      sku: '',
+      color: '',
+    });
+    expect(state.lines.value[0].name).toBe('');
+    expect(state.lines.value[0].sku).toBe('');
+    expect(state.lines.value[0].color).toBe('');
+    expect(state.lineStates.value[0].line.name).toBe('');
+    expect(state.lineStates.value[0].completion.status).toBe('empty');
+  });
+
+  it('does not pollute newly added blank lines with top-level form fields', () => {
+    const state = useOrderForm({ isSalesMode: false });
+    state.form.name = 'Top Level Name';
+    state.form.brand = 'Top Brand';
+    state.updateLine(0, { name: 'Line 1 Desk', quantity: 2 });
+
+    state.addLineAfter(0);
+
+    expect(state.lines.value).toHaveLength(2);
+    expect(state.lineStates.value[1].line.name).toBe('');
+    expect(state.lineStates.value[1].line.brand).toBe('');
+    expect(state.lineStates.value[1].completion.status).toBe('empty');
   });
 });

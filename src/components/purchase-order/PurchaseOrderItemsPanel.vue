@@ -52,7 +52,7 @@
             <AppImage
               v-if="item.product_images?.[0]"
               :src="getFileUrl(item.product_images[0])"
-              :alt="item.product_name"
+              :alt="item.product_name || t('purchaseOrder.table.product')"
               class="size-full object-cover"
             />
             <div v-else class="flex size-full items-center justify-center">
@@ -60,41 +60,45 @@
             </div>
           </div>
 
-          <div class="flex min-w-0 flex-col gap-1.5">
-            <div
-              role="button"
-              tabindex="0"
-              class="hover:text-primary flex min-w-0 cursor-pointer items-center gap-2 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
-              @click="$emit('view-product-detail', item.product_id)"
-              @keydown.enter.prevent="$emit('view-product-detail', item.product_id)"
-              @keydown.space.prevent="$emit('view-product-detail', item.product_id)"
-            >
-              <span
-                class="line-clamp-1 min-w-0 text-sm font-medium break-all text-(--text-main)"
-                :title="item.product_name"
+          <div class="flex min-w-0 flex-1 flex-col gap-1.5">
+            <div class="flex min-w-0 items-center justify-between gap-2">
+              <div
+                role="button"
+                tabindex="0"
+                class="hover:text-primary flex min-w-0 flex-1 cursor-pointer items-center gap-2 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
+                @click="$emit('view-product-detail', item.product_id)"
+                @keydown.enter.prevent="$emit('view-product-detail', item.product_id)"
+                @keydown.space.prevent="$emit('view-product-detail', item.product_id)"
               >
-                {{ item.product_name || '-' }}
-              </span>
-              <span
-                v-if="item.product_brand"
-                class="max-w-[8rem] shrink-0 truncate rounded-full border border-(--border-color)/70 bg-(--bg-muted) px-2 py-0.5 text-xs font-medium text-(--text-secondary)"
-                :title="item.product_brand"
-              >
-                {{ item.product_brand }}
-              </span>
+                <span
+                  class="line-clamp-1 min-w-0 text-sm font-medium break-all text-(--text-main)"
+                  :title="item.product_name"
+                >
+                  {{ item.product_name || '-' }}
+                </span>
+                <span
+                  v-if="item.product_brand"
+                  class="max-w-[8rem] shrink-0 truncate rounded-full border border-(--border-color)/70 bg-(--bg-muted) px-2 py-0.5 text-xs font-medium text-(--text-secondary)"
+                  :title="item.product_brand"
+                >
+                  {{ item.product_brand }}
+                </span>
+              </div>
+
+              <!-- 触屏与键盘均常显删除按钮，且独立于商品点击区消除嵌套交互控件 -->
               <AppButton
                 v-if="detail.status === 'draft'"
                 type="button"
-                variant="link"
+                variant="ghost"
+                size="sm"
+                :disabled="isItemUpdating(item.id)"
                 :data-testid="`purchase-order-detail-item-remove-${item.id}`"
-                class="shrink-0 text-xs !text-danger opacity-0 transition-opacity group-hover:opacity-100"
-                @click="
-                  $event.stopPropagation();
-                  $emit('remove-item', item.id);
-                "
+                :aria-label="t('purchaseOrder.form.removeItem')"
+                class="h-7 shrink-0 px-2 text-xs !text-danger hover:!bg-danger/10"
+                @click="$emit('remove-item', item.id)"
               >
                 <template #icon-left>
-                  <AppIcon name="trash" class="size-3" />
+                  <AppIcon name="trash" class="size-3.5" />
                 </template>
                 {{ t('common.delete') }}
               </AppButton>
@@ -184,16 +188,30 @@
               <span class="mb-1 text-xs text-(--text-secondary)">
                 {{ t('purchaseOrder.table.quantity') }}
               </span>
+              <!-- 关联预订单行数量受后端强约束锁定不可编辑 -->
+              <div
+                v-if="item.pre_order_id"
+                :data-testid="`purchase-order-detail-item-quantity-locked-${item.id}`"
+                :title="t('purchaseOrder.detail.orderLocked')"
+                class="flex h-8 items-center justify-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-muted)/70 px-2 font-mono text-sm font-semibold tabular-nums text-(--text-main)"
+              >
+                <AppIcon name="lock-closed" class="size-3.5 text-(--text-muted)" />
+                <span>{{ item.quantity }}</span>
+              </div>
               <AppInput
-                v-model="item.quantity"
+                v-else
+                :model-value="getDraftValue(item, 'quantity')"
                 :data-testid="`purchase-order-detail-item-quantity-${item.id}`"
+                :disabled="isItemUpdating(item.id)"
                 type="number"
+                numeric
                 min="1"
+                max="99999"
+                step="1"
                 class="w-full text-center"
                 size="sm"
-                @change="
-                  $emit('update-item', { itemId: item.id, field: 'quantity', value: item.quantity })
-                "
+                @update:model-value="setDraftValue(item.id, 'quantity', $event)"
+                @change="commitDraftField(item, 'quantity')"
               />
             </div>
             <div class="flex flex-col">
@@ -201,26 +219,31 @@
                 {{ t('purchaseOrder.table.unitCost') }}
               </span>
               <div class="relative">
-                <span class="absolute top-1.5 left-2 text-xs text-(--text-secondary)">¥</span>
+                <span class="pointer-events-none absolute top-1.5 left-2 z-10 text-xs text-(--text-secondary)">
+                  {{ currencySymbol }}
+                </span>
                 <AppInput
-                  v-model="item.unit_cost"
+                  :model-value="getDraftValue(item, 'unit_cost')"
                   :data-testid="`purchase-order-detail-item-unit-cost-${item.id}`"
+                  :disabled="isItemUpdating(item.id)"
                   type="number"
+                  numeric
                   step="0.01"
                   min="0"
-                  class="w-full pr-2 pl-5 text-right"
+                  class="w-full pr-2 pl-6 text-right"
                   size="sm"
-                  @change="
-                    $emit('update-item', {
-                      itemId: item.id,
-                      field: 'unit_cost',
-                      value: item.unit_cost,
-                    })
-                  "
+                  @update:model-value="setDraftValue(item.id, 'unit_cost', $event)"
+                  @change="commitDraftField(item, 'unit_cost')"
                 />
               </div>
             </div>
           </div>
+          <p
+            v-if="item.pre_order_id"
+            class="mt-2 text-[11px] leading-4 text-(--text-muted)"
+          >
+            {{ t('purchaseOrder.detail.orderLocked') }}
+          </p>
         </div>
 
         <div
@@ -262,7 +285,7 @@
                 {{ t('purchaseOrder.ui.allocatedFreight', '分摊运费') }}
               </span>
               <span class="font-mono text-sm text-(--text-main) tabular-nums">
-                {{ helpers.formatPurchaseCurrency(item.allocated_freight, detail.currency) }}
+                {{ formatPerUnitAllocation(item.allocated_freight) }}
               </span>
             </div>
             <div class="flex items-center justify-between gap-3">
@@ -270,7 +293,7 @@
                 {{ t('purchaseOrder.ui.allocatedTariff', '分摊关税') }}
               </span>
               <span class="font-mono text-sm text-(--text-main) tabular-nums">
-                {{ helpers.formatPurchaseCurrency(item.allocated_tariff, detail.currency) }}
+                {{ formatPerUnitAllocation(item.allocated_tariff) }}
               </span>
             </div>
           </div>
@@ -288,6 +311,8 @@
 </template>
 
 <script setup>
+import { computed, reactive, watch } from 'vue';
+import { CURRENCY_SYMBOLS } from '@/constants/currency';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -295,7 +320,7 @@ import AppInput from '@/components/ui/AppInput.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { hasEntries } from '@/utils/object-utils';
 
-defineProps({
+const props = defineProps({
   detail: {
     type: Object,
     required: true,
@@ -312,13 +337,120 @@ defineProps({
     type: Function,
     required: true,
   },
+  updatingItemIds: {
+    type: Object,
+    default: () => ({}),
+  },
+  onUpdateItem: {
+    type: Function,
+    default: null,
+  },
 });
 
-defineEmits([
+const emit = defineEmits([
   'open-order-picker',
   'open-product-picker',
   'view-product-detail',
   'update-item',
   'remove-item',
 ]);
+
+// 本地受控行内草稿态，绝不直接 v-model 变异 detail.items prop
+const itemDrafts = reactive({});
+const localUpdatingIds = reactive({});
+
+const currencySymbol = computed(() => {
+  const code = String(props.detail?.currency || 'CNY').toUpperCase();
+  return CURRENCY_SYMBOLS[code] || code;
+});
+
+const isItemUpdating = (itemId) =>
+  Boolean(localUpdatingIds[itemId] || props.updatingItemIds?.[itemId]);
+
+const syncDraftsFromDetail = (items) => {
+  const currentIds = new Set();
+  for (const item of items || []) {
+    if (!item?.id) continue;
+    currentIds.add(item.id);
+    if (isItemUpdating(item.id)) continue;
+    itemDrafts[item.id] = {
+      quantity: item.quantity,
+      unit_cost: item.unit_cost ?? 0,
+    };
+  }
+  for (const key of Object.keys(itemDrafts)) {
+    if (!currentIds.has(key)) {
+      delete itemDrafts[key];
+    }
+  }
+};
+
+watch(
+  () => props.detail?.items,
+  (items) => {
+    syncDraftsFromDetail(items);
+  },
+  { immediate: true, deep: true }
+);
+
+const getDraftValue = (item, field) => {
+  if (itemDrafts[item.id] && Object.prototype.hasOwnProperty.call(itemDrafts[item.id], field)) {
+    return itemDrafts[item.id][field];
+  }
+  return item[field];
+};
+
+const setDraftValue = (itemId, field, value) => {
+  if (!itemDrafts[itemId]) {
+    itemDrafts[itemId] = {};
+  }
+  itemDrafts[itemId][field] = value;
+};
+
+const rollbackDraftField = (item, field) => {
+  if (!itemDrafts[item.id]) {
+    itemDrafts[item.id] = {};
+  }
+  itemDrafts[item.id][field] = field === 'unit_cost' ? (item.unit_cost ?? 0) : item.quantity;
+};
+
+const commitDraftField = async (item, field) => {
+  if (!item?.id || isItemUpdating(item.id)) return;
+  if (field === 'quantity' && item.pre_order_id) {
+    rollbackDraftField(item, field);
+    return;
+  }
+
+  const nextValue = getDraftValue(item, field);
+  const currentValue = field === 'unit_cost' ? (item.unit_cost ?? 0) : item.quantity;
+  if (String(nextValue) === String(currentValue)) return;
+
+  if (typeof props.onUpdateItem === 'function') {
+    localUpdatingIds[item.id] = true;
+    try {
+      const ok = await props.onUpdateItem(item.id, field, nextValue);
+      if (!ok) {
+        rollbackDraftField(item, field);
+      }
+    } catch {
+      rollbackDraftField(item, field);
+    } finally {
+      delete localUpdatingIds[item.id];
+    }
+    return;
+  }
+
+  emit('update-item', {
+    itemId: item.id,
+    field,
+    value: nextValue,
+  });
+};
+
+const formatPerUnitAllocation = (amount) => {
+  if (amount === undefined || amount === null || amount === '') return '-';
+  const formatted = props.helpers.formatPurchaseCurrency(amount, props.detail?.currency);
+  if (formatted === '-') return '-';
+  return `${formatted}${props.t('purchaseOrder.allocation.perUnit', '/件')}`;
+};
 </script>

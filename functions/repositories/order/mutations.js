@@ -2,14 +2,19 @@
  * 订单变更操作 (Order Mutations)
  * ==============================
  *
- * 封装所有订单相关的 INSERT/UPDATE/DELETE 操作
+ * 封装所有订单相关的 INSERT/UPDATE/DELETE 语句构建与原子批次执行。
+ * 暴露 `prepare*Statements` 供 `OrderStateTransitionService` 与 `OrderCommandService`
+ * 组合为单一原子 D1 Batch（覆盖订单表 + 订单行 + 需求预留 + 终态清算 + 时间轴 + Outbox + 幂等终结）。
  *
  * @module repositories/order/mutations
  */
 
 import { generateId, now } from '../../api/utils/id.js';
-import { assertOrderStatusTransition } from '../../api/utils/order-state-machine.js';
-import { chunkArray, executeBatchChunks } from '../../lib/db/batch.js';
+import {
+  assertOrderStatusTransition,
+  normalizeOrderStatus,
+} from '../../../shared/utils/order-state-machine.js';
+import { chunkArray, executeAtomicBatch } from '../../lib/db/batch.js';
 import { D1_MAX_BATCH_SIZE } from '../../api/utils/constants.js';
 import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import {
@@ -17,16 +22,17 @@ import {
   prefetchOrderLineStates,
 } from './line-prefetch.js';
 import { createOrderPayloadUpsertStatement, deriveOrderSummaryFields } from './payloads.js';
-import { normalizeOrderStatus } from './helpers.js';
 import {
   INSUFFICIENT_VARIANT_STOCK_ERROR,
   ORDER_SHIPPED_VOID_GUARD_ERROR,
   ORDER_DELIVERED_COMPLETENESS_ERROR,
   ARCHIVED_ORDER_MUTATION_MESSAGE,
   ORDER_LINE_PROGRESS_REWRITE_CONFLICT_MESSAGE,
+  ORDER_AMOUNT_BELOW_PAID_CONFLICT_MESSAGE,
   assertOrderIsActiveForMutation,
   buildPreviousWriteAssertionStatement,
   buildNoFulfillmentProgressAssertionStatement,
+  buildOrderAmountCoversPaidAssertionStatement,
   hasOrderLineFulfillmentProgress,
   isPreviousWriteAssertionError,
   normalizeGuardedOrderUpdateError,
@@ -49,21 +55,25 @@ const FULFILLED_COMPLETENESS_GUARD_SQL =
 const CANCEL_SHIPPED_GUARD_SQL =
   ' AND NOT EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND COALESCE(ol.shipped_qty, 0) > 0)';
 
-// 重新导出生命周期操作，保持现有 API 不变
-//（F13 清理：旧 updateData 已删除——无生产调用方，功能由 updateComposite 覆盖）
 export { archive, restore, deleteWithRelations, markAsRead, setUnread } from './mutations-lifecycle.js';
-
-// 重新导出常量，保持现有 API 不变
 export { INSUFFICIENT_VARIANT_STOCK_ERROR, ORDER_SHIPPED_VOID_GUARD_ERROR, ORDER_DELIVERED_COMPLETENESS_ERROR };
 
 /**
- * 创建新订单
- * @param {D1Database} db
- * @param {Object} timelineRepo - OrderTimelineRepository 实例
- * @param {Object} data
- * @returns {Promise<Object>}
+ * B17：组合写入必须落在单个 D1 batch 内才算原子。超限直接拒绝（400），绝不静默拆块。
  */
-export async function create(
+export function assertSingleBatchAtomicity(statementCount, operationLabel) {
+  if (statementCount > D1_MAX_BATCH_SIZE) {
+    throw new BadRequestError(
+      `${operationLabel}内容过大（${statementCount} 条写入语句超出单事务上限 ${D1_MAX_BATCH_SIZE}），` +
+        '请减少订单明细或附件数量后提交'
+    );
+  }
+}
+
+/**
+ * 构建创建订单的原子写入语句组（支持上层拼接 DemandService / Outbox / 幂等终结语句同批提交）。
+ */
+export async function prepareCreateStatements(
   db,
   timelineRepo,
   {
@@ -83,15 +93,16 @@ export async function create(
     variantId = null,
     lines = [],
     enforceSalesFileScope = false,
+    timestamp: explicitTimestamp = undefined,
   }
 ) {
-  const timestamp = now();
+  const timestamp = explicitTimestamp ?? now();
   if (enforceSalesFileScope) {
     await assertSalesScopedFileIds(db, fileIds, salespersonId);
   }
   const normalizedStoreId = storeId ? String(storeId).trim() : null;
   const normalizedStoreName = storeNameSnapshot ? String(storeNameSnapshot).trim() : null;
-  const normalizedLines = buildCreateLines({
+  const rawNormalizedLines = buildCreateLines({
     lines,
     data,
     quantity,
@@ -99,6 +110,10 @@ export async function create(
     variantId,
     mainImageId,
   });
+  const normalizedLines = rawNormalizedLines.map((line) => ({
+    ...line,
+    id: line.id || generateId(),
+  }));
   const primaryLine =
     normalizedLines[0] ||
     normalizeCreateLine({}, { data, quantity, productId, variantId, mainImageId });
@@ -113,7 +128,6 @@ export async function create(
   const { summaryName, summaryBrand, summarySku } = deriveOrderSummaryFields(primaryLine.data);
   const batchStatements = [];
 
-  // 1. 单语句原子插入订单并固化不可变 store_id + store_name_snapshot（零额外 D1 往返）
   batchStatements.push(
     db
       .prepare(
@@ -195,8 +209,8 @@ export async function create(
     })
   );
 
-  // 2. 关联文件
-  fileIds.forEach((fileId, index) => {
+  const uniqueFileIds = [...new Set((Array.isArray(fileIds) ? fileIds : []).filter(Boolean))];
+  uniqueFileIds.forEach((fileId, index) => {
     batchStatements.push(
       db
         .prepare(
@@ -209,48 +223,37 @@ export async function create(
     );
   });
 
-  // 3. 记录时间轴
-  if (timeline) {
+  if (timeline && timelineRepo) {
     const stmt = timelineRepo.createInsertStatement(id, timeline);
     if (stmt) batchStatements.push(stmt);
   }
 
-  // B17：跨块非原子（executeBatchChunks 每块独立事务），大订单中途失败会留下
-  // "订单已建、行不全"的悬挂——超限直接拒绝，与收货命令 countReceiptWriteStatements
-  // 的做法一致。开销：订单 1 + 明细 N + payload 1 + 文件 F + 时间轴 ≤1 条语句
-  assertSingleBatchAtomicity(batchStatements.length, '订单创建');
-  await executeBatchChunks(db, batchStatements);
-  return { id, orderNo };
+  return {
+    id,
+    orderNo,
+    timestamp,
+    normalizedStatus,
+    normalizedQuantity,
+    normalizedLines,
+    primaryLine,
+    statements: batchStatements,
+  };
 }
 
 /**
- * B17：组合写入（订单头 + 行 + 文件）必须落在单个 D1 batch 内才算原子。
- * 超限直接拒绝（400），不静默分块——分块失败会产生"头已写、行不全"的
- * 悬挂数据，且无事务可回滚。
+ * 创建新订单（单 batch 原子提交）
  */
-function assertSingleBatchAtomicity(statementCount, operationLabel) {
-  if (statementCount > D1_MAX_BATCH_SIZE) {
-    throw new BadRequestError(
-      `${operationLabel}内容过大（${statementCount} 条写入语句超出单事务上限 ${D1_MAX_BATCH_SIZE}），` +
-        '请减少订单明细或附件数量后提交'
-    );
-  }
+export async function create(db, timelineRepo, payload) {
+  const prepared = await prepareCreateStatements(db, timelineRepo, payload);
+  assertSingleBatchAtomicity(prepared.statements.length, '订单创建');
+  await executeAtomicBatch(db, prepared.statements);
+  return { id: prepared.id, orderNo: prepared.orderNo };
 }
 
 /**
- * 原子更新订单核心字段（status/current_data/绑定/文件）
- * 所有核心写入在一个 batch 中执行，避免部分成功导致不一致。
- * @param {D1Database} db
- * @param {Object} payload
- * @param {string} payload.id
- * @param {'admin'|'sales'} payload.actorType
- * @param {Object} payload.newData
- * @param {string|undefined|null} [payload.productId]
- * @param {string|undefined|null} [payload.variantId]
- * @param {string|undefined} [payload.status]
- * @param {Array<string>|undefined} [payload.fileIds]
+ * 构建订单组合更新的原子语句组（供 updateComposite 与 OrderCommandService 复用）。
  */
-export async function updateComposite(
+export async function prepareUpdateCompositeStatements(
   db,
   {
     id,
@@ -261,18 +264,21 @@ export async function updateComposite(
     variantId = undefined,
     unitPrice = undefined,
     salespersonId = undefined,
+    scopeSalespersonId = undefined,
     status = undefined,
+    expectedCurrentStatus = undefined,
     fileIds = undefined,
     forceStatusTransition = false,
     inventoryService: _inventoryService = undefined,
     enforceSalesFileScope = false,
     expectedUpdatedAt = undefined,
+    timestamp: explicitTimestamp = undefined,
   }
 ) {
   await assertOrderIsActiveForMutation(db, id);
-  const timestamp = now();
+  const timestamp = explicitTimestamp ?? now();
   if (enforceSalesFileScope) {
-    await assertSalesScopedFileIds(db, fileIds, salespersonId, { orderId: id });
+    await assertSalesScopedFileIds(db, fileIds, scopeSalespersonId ?? salespersonId, { orderId: id });
   }
   const updateField = getUnreadOtherField(actorType);
   const statements = [];
@@ -280,13 +286,23 @@ export async function updateComposite(
     status !== undefined ? normalizeOrderStatus(status) || status : undefined;
   const orderLineStates = await prefetchOrderLineStates(db, [id]);
   const primaryOrderLineState = getPrefetchedOrderLineState(orderLineStates, id);
-  // 读取当前状态基线：既用于状态机校验，也作为 UPDATE 的乐观锁守卫（C-H3）——
-  // 校验与写入之间的并发状态翻转会使 changes()=0、断言语句失败并回滚整个 batch，
-  // 堵住"陈旧读通过校验后覆盖写"的状态机绕过窗口
   const currentOrder = await db
     .prepare('SELECT status, variant_id, quantity FROM orders WHERE id = ?')
     .bind(id)
     .first();
+
+  const normalizedExpectedStatus =
+    expectedCurrentStatus !== undefined && expectedCurrentStatus !== null
+      ? normalizeOrderStatus(expectedCurrentStatus) || expectedCurrentStatus
+      : null;
+  if (
+    normalizedExpectedStatus &&
+    currentOrder?.status &&
+    normalizeOrderStatus(currentOrder.status) !== normalizedExpectedStatus
+  ) {
+    throw new ConflictError('order status was modified concurrently');
+  }
+
   const rawLines = Array.isArray(newData?.lines) ? newData.lines.filter(Boolean) : [];
   const hasExplicitLines =
     explicitLineMutation === undefined
@@ -300,7 +316,7 @@ export async function updateComposite(
         productId,
         variantId,
         mainImageId: Array.isArray(fileIds) && fileIds.length > 0 ? fileIds[0] : undefined,
-      })
+      }).map((line) => ({ ...line, id: line.id || generateId() }))
     : [];
   const effectiveData = hasExplicitLines
     ? buildHeaderDataFromLines(newData, normalizedLines)
@@ -310,6 +326,7 @@ export async function updateComposite(
           productId,
           variantId,
           quantity: newData?.quantity,
+          unitPrice,
         },
         primaryOrderLineState
       );
@@ -319,12 +336,17 @@ export async function updateComposite(
   const effectiveProductId = hasExplicitLines && normalizedLines.length > 1 ? null : productId;
   const effectiveVariantId = hasExplicitLines && normalizedLines.length > 1 ? null : variantId;
 
+  const normalizedCurrentStatus = normalizeOrderStatus(currentOrder?.status);
+  const statusTransitioned =
+    status !== undefined &&
+    normalizedStatus !== undefined &&
+    normalizedCurrentStatus !== normalizedStatus;
+
   if (status !== undefined) {
     await assertOrderStatusCompatibleWithLines(db, id, normalizedStatus, orderLineStates);
     if (currentOrder?.status) {
       assertOrderStatusTransition(currentOrder.status, normalizedStatus, { forceStatusTransition });
     }
-    // 注意：库存变更已迁移至行级命令 (lines.js)，此处不再处理 order-level stock delta
   }
 
   const { summaryName, summaryBrand, summarySku } = deriveOrderSummaryFields(effectiveData);
@@ -373,10 +395,9 @@ export async function updateComposite(
   }
 
   params.push(id);
-  // 状态守卫（C-H3 & P1-12）：凡涉及状态、行结构、商品/变体绑定、数量、单价或销售端编辑，
-  // 一律以读取到的状态基线做乐观锁，防止并发推进状态后被旧读越权覆写。
   const guardStatus =
     status !== undefined ||
+    normalizedExpectedStatus !== null ||
     hasExplicitLines ||
     effectiveProductId !== undefined ||
     effectiveVariantId !== undefined ||
@@ -387,7 +408,7 @@ export async function updateComposite(
   const isFulfilledTransition = normalizedStatus === 'fulfilled';
   let guardClause = guardStatus ? ' AND status = ?' : '';
   if (guardStatus) {
-    params.push(currentOrder?.status ?? null);
+    params.push(normalizedExpectedStatus || currentOrder?.status || null);
   }
   if (expectedUpdatedAt != null) {
     guardClause += ' AND updated_at = ?';
@@ -418,19 +439,21 @@ export async function updateComposite(
     })
   );
 
+  const mayReduceOrderAmount =
+    hasExplicitLines ||
+    effectiveQuantity !== undefined ||
+    unitPrice !== undefined ||
+    effectiveVariantId !== undefined;
+
   if (hasExplicitLines) {
-    // C-H3：结构化重写 = DELETE 全部行后重插（履约计数清零、allocation/shipment
-    // 级联蒸发）。任何行存在履约进度时必须拒绝，否则并发发货会被"重插后
-    // shipped_qty=0"无声吞掉，进而二次发货、重复扣库存。有进度的订单只能
-    // 通过行级命令（unship/release）清理后再做结构编辑
     if (hasOrderLineFulfillmentProgress(primaryOrderLineState)) {
       throw new ConflictError(ORDER_LINE_PROGRESS_REWRITE_CONFLICT_MESSAGE);
     }
+    // ORD-04：回退当前数据库权威状态 currentOrder.status，绝不静默重置为 'pending'
     const lineStatus =
-      normalizeOrderStatus(normalizedStatus || effectiveData?.status || 'pending') || 'pending';
-    // 窄竞态守卫：上面的预读与 batch 执行之间，并发的行级命令（如 shipLine）
-    // 提交的进度对预读不可见。batch 内断言语句在执行时以权威数据复核，
-    // 命中进度即抛错回滚整个 batch，DELETE 不会执行
+      normalizeOrderStatus(
+        normalizedStatus || currentOrder?.status || effectiveData?.status || 'pending'
+      ) || 'pending';
     statements.push(buildNoFulfillmentProgressAssertionStatement(db, id));
     statements.push(db.prepare('DELETE FROM order_lines WHERE order_id = ?').bind(id));
     normalizedLines.forEach((line) => {
@@ -464,17 +487,25 @@ export async function updateComposite(
     );
   }
 
+  // ORD-03：仅当显式传入数量或从既有行/头解析到有效数量时才写入，严禁 undefined 静默归 1
   if (status !== undefined && !hasExplicitLines) {
+    const resolvedLineQuantity =
+      effectiveQuantity ?? primaryOrderLineState?.ordered_qty ?? currentOrder?.quantity;
     statements.push(
       ...(await buildCompatibilityLineProgressStatements(
         db,
         id,
         normalizedStatus,
-        effectiveQuantity,
+        resolvedLineQuantity,
         timestamp,
         orderLineStates
       ))
     );
+  }
+
+  // ORD-04：若本次更新可能影响订单金额，同 batch 断言新净总额 >= 已收净款，否则整批回滚 409
+  if (mayReduceOrderAmount) {
+    statements.push(buildOrderAmountCoversPaidAssertionStatement(db, id));
   }
 
   if (Array.isArray(fileIds)) {
@@ -492,69 +523,147 @@ export async function updateComposite(
     });
   }
 
-  // B17：与 create() 同理，组合更新必须单事务原子
-  assertSingleBatchAtomicity(statements.length, '订单更新');
-  try {
-    await executeBatchChunks(db, statements);
-  } catch (error) {
-    if (isPreviousWriteAssertionError(error)) {
-      // 行进度断言与状态守卫失败同样表现为 malformed JSON 断言错误：
-      // 先检查归档态，再按履约冲突 / 乐观锁冲突精确区分错误类型与提示
-      const freshOrder = await db
-        .prepare('SELECT archived_at FROM orders WHERE id = ?')
-        .bind(id)
+  return {
+    statements,
+    timestamp,
+    currentOrder,
+    normalizedStatus,
+    statusTransitioned,
+    hasExplicitLines,
+    mayReduceOrderAmount,
+    effectiveData,
+    effectiveQuantity,
+    effectiveVariantId,
+    normalizedLines,
+    primaryOrderLineState,
+  };
+}
+
+/**
+ * 将 updateComposite 的断言回滚错误诊断并映射为精确的业务错误。
+ */
+export async function mapUpdateCompositeBatchError(
+  db,
+  error,
+  {
+    id,
+    hasExplicitLines = false,
+    effectiveVariantId = undefined,
+    effectiveQuantity = undefined,
+    mayReduceOrderAmount = false,
+    expectedUpdatedAt = undefined,
+  } = {}
+) {
+  if (isPreviousWriteAssertionError(error)) {
+    const freshOrder = await db
+      .prepare('SELECT archived_at FROM orders WHERE id = ?')
+      .bind(id)
+      .first()
+      .catch(() => null);
+    if (freshOrder?.archived_at) {
+      throw new BadRequestError(ARCHIVED_ORDER_MUTATION_MESSAGE);
+    }
+    if (hasExplicitLines) {
+      const freshStates = await prefetchOrderLineStates(db, [id]).catch(() => null);
+      if (hasOrderLineFulfillmentProgress(getPrefetchedOrderLineState(freshStates, id))) {
+        throw new ConflictError(ORDER_LINE_PROGRESS_REWRITE_CONFLICT_MESSAGE);
+      }
+      const blocker = await db
+        .prepare(
+          `SELECT
+             EXISTS (
+               SELECT 1 FROM purchase_order_items poi
+               LEFT JOIN purchase_orders po ON po.id = poi.po_id
+               WHERE (poi.pre_order_id = ? OR poi.order_line_id IN (SELECT id FROM order_lines WHERE order_id = ?))
+                 AND ((COALESCE(po.status, '') != 'cancelled' AND COALESCE(poi.display_status, 'open') != 'cancelled') OR COALESCE(poi.received_qty, 0) > 0)
+             ) AS has_po,
+             EXISTS (SELECT 1 FROM order_shipments WHERE order_id = ?) AS has_shipment,
+             EXISTS (SELECT 1 FROM order_returns WHERE order_id = ?) AS has_return`
+        )
+        .bind(id, id, id, id)
         .first()
         .catch(() => null);
-      if (freshOrder?.archived_at) {
-        throw new BadRequestError(ARCHIVED_ORDER_MUTATION_MESSAGE);
+      if (blocker?.has_po || blocker?.has_shipment || blocker?.has_return) {
+        throw new ConflictError(ORDER_LINE_PROGRESS_REWRITE_CONFLICT_MESSAGE);
       }
-      if (hasExplicitLines) {
-        const freshStates = await prefetchOrderLineStates(db, [id]);
-        if (hasOrderLineFulfillmentProgress(getPrefetchedOrderLineState(freshStates, id))) {
-          throw new ConflictError(ORDER_LINE_PROGRESS_REWRITE_CONFLICT_MESSAGE);
-        }
+    }
+    if (!hasExplicitLines && effectiveVariantId !== undefined) {
+      const freshStates = await prefetchOrderLineStates(db, [id]).catch(() => null);
+      if (hasOrderLineFulfillmentProgress(getPrefetchedOrderLineState(freshStates, id))) {
+        throw new ConflictError('订单行存在履约进度，无法更换绑定变体，请先调整履约记录');
       }
-      if (!hasExplicitLines && effectiveVariantId !== undefined) {
-        const freshStates = await prefetchOrderLineStates(db, [id]);
-        if (hasOrderLineFulfillmentProgress(getPrefetchedOrderLineState(freshStates, id))) {
-          throw new ConflictError('订单行存在履约进度，无法更换绑定变体，请先调整履约记录');
-        }
-      }
-      if (!hasExplicitLines && effectiveQuantity !== undefined) {
-        const freshStates = await prefetchOrderLineStates(db, [id]);
-        const freshLine = getPrefetchedOrderLineState(freshStates, id);
-        if (
-          Number(freshLine?.total_shipped_qty) > 0 ||
-          Number(freshLine?.total_reserved_qty) > 0 ||
-          Number(freshLine?.total_received_qty) > 0
-        ) {
-          const received = Number(freshLine?.total_received_qty) || 0;
-          const reserved = Number(freshLine?.total_reserved_qty) || 0;
-          const shipped = Number(freshLine?.total_shipped_qty) || 0;
+    }
+    if (!hasExplicitLines && effectiveQuantity !== undefined) {
+      const freshStates = await prefetchOrderLineStates(db, [id]).catch(() => null);
+      const freshLine = getPrefetchedOrderLineState(freshStates, id);
+      if (
+        Number(freshLine?.total_shipped_qty) > 0 ||
+        Number(freshLine?.total_reserved_qty) > 0 ||
+        Number(freshLine?.total_received_qty) > 0
+      ) {
+        const received = Number(freshLine?.total_received_qty) || 0;
+        const reserved = Number(freshLine?.total_reserved_qty) || 0;
+        const shipped = Number(freshLine?.total_shipped_qty) || 0;
+        if (Number(effectiveQuantity) < Math.max(received, reserved, shipped)) {
           throw new ConflictError(
             `订单数量不能低于履约进度（已收货 ${received}/已预留 ${reserved}/已发货 ${shipped} 件），请先调整履约记录`
           );
         }
       }
-      if (expectedUpdatedAt != null) {
-        throw new ConflictError('订单已被其他用户修改，请刷新后重试（乐观并发冲突）');
+    }
+    if (mayReduceOrderAmount) {
+      const paidRow = await db
+        .prepare('SELECT COALESCE(SUM(amount), 0) AS net_paid FROM payments WHERE order_id = ?')
+        .bind(id)
+        .first()
+        .catch(() => null);
+      if (Number(paidRow?.net_paid || 0) > 0) {
+        throw new ConflictError(ORDER_AMOUNT_BELOW_PAID_CONFLICT_MESSAGE);
       }
     }
-    normalizeGuardedOrderUpdateError(error);
+    if (expectedUpdatedAt != null) {
+      throw new ConflictError('订单已被其他用户修改，请刷新后重试（乐观并发冲突）');
+    }
   }
-  return { success: true };
+  normalizeGuardedOrderUpdateError(error);
 }
 
 /**
- * 更新订单状态
- * @param {D1Database} db
- * @param {string} id
- * @param {string} newStatus
- * @param {'admin'|'sales'} actorType
+ * 原子更新订单核心字段（status/current_data/绑定/文件）
  */
-export async function updateStatus(db, id, newStatus, actorType, options = {}) {
-  const { forceStatusTransition = false, expectedCurrentStatus = undefined } = options;
-  const timestamp = now();
+export async function updateComposite(db, payload) {
+  const prepared = await prepareUpdateCompositeStatements(db, payload);
+  assertSingleBatchAtomicity(prepared.statements.length, '订单更新');
+  try {
+    await executeAtomicBatch(db, prepared.statements);
+  } catch (error) {
+    await mapUpdateCompositeBatchError(db, error, {
+      id: payload.id,
+      hasExplicitLines: prepared.hasExplicitLines,
+      effectiveVariantId: prepared.effectiveVariantId,
+      effectiveQuantity: prepared.effectiveQuantity,
+      mayReduceOrderAmount: prepared.mayReduceOrderAmount,
+      expectedUpdatedAt: payload.expectedUpdatedAt,
+    });
+  }
+  return {
+    success: true,
+    transitioned: prepared.statusTransitioned,
+    fromStatus: normalizeOrderStatus(prepared.currentOrder?.status) || null,
+    toStatus: prepared.normalizedStatus ?? normalizeOrderStatus(prepared.currentOrder?.status) ?? null,
+  };
+}
+
+/**
+ * 构建单订单状态流转语句组（ORD-02：强制校验 expectedCurrentStatus、from===to 短路无副作用）。
+ */
+export async function prepareUpdateStatusStatements(db, id, newStatus, actorType, options = {}) {
+  const {
+    forceStatusTransition = false,
+    expectedCurrentStatus = undefined,
+    timestamp: explicitTimestamp = undefined,
+  } = options;
+  const timestamp = explicitTimestamp ?? now();
   const updateField = getUnreadOtherField(actorType);
   const normalizedNextStatus = normalizeOrderStatus(newStatus);
   const orderLineStates = await prefetchOrderLineStates(db, [id]);
@@ -567,24 +676,33 @@ export async function updateStatus(db, id, newStatus, actorType, options = {}) {
     throw new ConflictError('order status was modified concurrently');
   }
   if (currentOrder.archived_at) {
-    throw new BadRequestError('订单已归档，请先恢复后再修改');
+    throw new BadRequestError(ARCHIVED_ORDER_MUTATION_MESSAGE);
   }
+  const normalizedCurrentStatus = normalizeOrderStatus(currentOrder.status) || currentOrder.status;
   const normalizedExpectedStatus =
     expectedCurrentStatus !== undefined && expectedCurrentStatus !== null
       ? normalizeOrderStatus(expectedCurrentStatus) || expectedCurrentStatus
       : null;
-  if (normalizedExpectedStatus && currentOrder.status !== normalizedExpectedStatus) {
+  if (normalizedExpectedStatus && normalizedCurrentStatus !== normalizedExpectedStatus) {
     throw new ConflictError('order status was modified concurrently');
   }
-  if (currentOrder?.status) {
-    assertOrderStatusTransition(currentOrder.status, normalizedNextStatus, {
-      forceStatusTransition,
-    });
-  }
-  // 注意：库存变更已迁移至行级命令 (lines.js)，此处不再处理 order-level stock delta
+  assertOrderStatusTransition(normalizedCurrentStatus, normalizedNextStatus, {
+    forceStatusTransition,
+  });
 
-  // 状态更新与行进度重写合并到单个 batch，保证原子性：
-  // 流转至 void/rejected 时在 SQL 层原子复核无已发货行；流转至 fulfilled 时在 SQL 层原子复核全量已发货。
+  // ORD-02：等值状态转换短路无副作用（不写库、不触发 DemandService 与重复时间轴）
+  if (normalizedCurrentStatus === normalizedNextStatus) {
+    return {
+      transitioned: false,
+      fromStatus: normalizedCurrentStatus,
+      toStatus: normalizedNextStatus,
+      currentOrder,
+      orderLineStates,
+      timestamp,
+      statements: [],
+    };
+  }
+
   const isCancelTransition =
     normalizedNextStatus === 'void' || normalizedNextStatus === 'rejected';
   const isFulfilledTransition = normalizedNextStatus === 'fulfilled';
@@ -602,40 +720,66 @@ export async function updateStatus(db, id, newStatus, actorType, options = {}) {
     )
     .bind(normalizedNextStatus, timestamp, id, guardedStatus);
 
+  const primaryLine = getPrefetchedOrderLineState(orderLineStates, id);
   const lineProgressStatements = await buildCompatibilityLineProgressStatements(
     db,
     id,
     normalizedNextStatus,
-    currentOrder?.quantity,
+    primaryLine?.ordered_qty ?? currentOrder?.quantity,
     timestamp,
     orderLineStates
   );
 
-  const statusStatements = [
-    statusUpdateStatement,
-    buildPreviousWriteAssertionStatement(db),
-    ...lineProgressStatements,
-  ];
-  assertSingleBatchAtomicity(statusStatements.length, '更新订单状态');
+  return {
+    transitioned: true,
+    fromStatus: normalizedCurrentStatus,
+    toStatus: normalizedNextStatus,
+    currentOrder,
+    orderLineStates,
+    timestamp,
+    statements: [
+      statusUpdateStatement,
+      buildPreviousWriteAssertionStatement(db),
+      ...lineProgressStatements,
+    ],
+  };
+}
+
+/**
+ * 更新订单状态
+ */
+export async function updateStatus(db, id, newStatus, actorType, options = {}) {
+  const prepared = await prepareUpdateStatusStatements(db, id, newStatus, actorType, options);
+  if (!prepared.transitioned) {
+    return {
+      success: true,
+      transitioned: false,
+      fromStatus: prepared.fromStatus,
+      toStatus: prepared.toStatus,
+      meta: { changes: 0 },
+    };
+  }
+  assertSingleBatchAtomicity(prepared.statements.length, '更新订单状态');
 
   try {
-    await executeBatchChunks(db, statusStatements);
+    await executeAtomicBatch(db, prepared.statements);
   } catch (error) {
-    // 单订单路径在读取时已排除归档状态，断言失败只可能是并发修改了 status 或行进度：
-    // 语义上属于冲突（409），而不是批量路径的"已归档"提示
     if (isPreviousWriteAssertionError(error)) {
       throw new ConflictError('order status was modified concurrently');
     }
     throw error;
   }
-  return { success: true, meta: { changes: 1 } };
+  return {
+    success: true,
+    transitioned: true,
+    fromStatus: prepared.fromStatus,
+    toStatus: prepared.toStatus,
+    meta: { changes: 1 },
+  };
 }
 
 /**
- * 更新订单关联的文件 (SOTA: 使用单 batch 合并归档守卫、去重删除和插入)
- * @param {D1Database} db
- * @param {string} orderId
- * @param {Array<string>} fileIds
+ * 更新订单关联的文件（单 batch 合并归档守卫、去重删除和插入）
  */
 export async function updateFiles(db, orderId, fileIds) {
   const timestamp = now();
@@ -663,7 +807,7 @@ export async function updateFiles(db, orderId, fileIds) {
 
   assertSingleBatchAtomicity(statements.length, '更新订单附件');
   try {
-    await executeBatchChunks(db, statements);
+    await executeAtomicBatch(db, statements);
   } catch (error) {
     if (isPreviousWriteAssertionError(error)) {
       const fresh = await db
@@ -681,20 +825,33 @@ export async function updateFiles(db, orderId, fileIds) {
 }
 
 /**
- * 批量更新订单状态
- * @param {D1Database} db
- * @param {Object} timelineRepo
- * @param {Array<string>} ids
- * @param {string} newStatus
- * @param {Object} timeline
+ * 构建批量状态更新的原子语句组（ORD-02：校验 expectedStatusById、等值短路跳过无副作用）。
  */
-export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeline, options = {}) {
-  const { forceStatusTransition = false } = options;
+export async function prepareBatchUpdateStatusStatements(
+  db,
+  timelineRepo,
+  ids,
+  newStatus,
+  timeline,
+  options = {}
+) {
+  const {
+    forceStatusTransition = false,
+    expectedStatusById = null,
+    timestamp: explicitTimestamp = undefined,
+  } = options;
   const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
-  if (uniqueIds.length === 0) return;
+  if (uniqueIds.length === 0) {
+    return {
+      statements: [],
+      transitionedOrders: [],
+      skippedOrders: [],
+      existingOrders: [],
+      orderLineStates: new Map(),
+      timestamp: explicitTimestamp ?? now(),
+    };
+  }
 
-  // 单批硬上限：每个订单产生 4~5 条语句（UPDATE + 断言 + 行进度 + 行进度断言 + 可选时间轴），
-  // 超过上限会跨 D1 100 语句上限导致非原子部分提交并跳过后续 DemandService/Outbox。
   const maxAtomicOrders = timeline
     ? Math.floor(D1_MAX_BATCH_SIZE / 5)
     : Math.floor(D1_MAX_BATCH_SIZE / 4);
@@ -704,15 +861,14 @@ export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeli
     );
   }
 
-  const timestamp = now();
-  const statementGroups = [];
+  const timestamp = explicitTimestamp ?? now();
   const normalizedNextStatus = normalizeOrderStatus(newStatus);
   const existingOrders = [];
   for (const idChunk of chunkArray(uniqueIds, 90)) {
     const placeholders = idChunk.map(() => '?').join(',');
     const { results = [] } = await db
       .prepare(
-        `SELECT id, status, variant_id, quantity, archived_at FROM orders WHERE id IN (${placeholders})`
+        `SELECT id, order_no, salesperson_id, status, variant_id, quantity, archived_at FROM orders WHERE id IN (${placeholders})`
       )
       .bind(...idChunk)
       .all();
@@ -720,14 +876,28 @@ export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeli
   }
   const archivedOrder = existingOrders.find((row) => row.archived_at);
   if (archivedOrder) {
-    throw new BadRequestError('订单已归档，请先恢复后再修改');
+    throw new BadRequestError(ARCHIVED_ORDER_MUTATION_MESSAGE);
   }
   const orderMap = new Map((existingOrders || []).map((row) => [row.id, row]));
   const orderLineStates = await prefetchOrderLineStates(db, uniqueIds);
 
+  const expectedStatusLookup =
+    expectedStatusById instanceof Map
+      ? expectedStatusById
+      : expectedStatusById && typeof expectedStatusById === 'object'
+        ? new Map(Object.entries(expectedStatusById))
+        : null;
+
   for (const id of uniqueIds) {
-    await assertOrderStatusCompatibleWithLines(db, id, normalizedNextStatus, orderLineStates);
     const order = orderMap.get(id);
+    if (expectedStatusLookup && expectedStatusLookup.has(id)) {
+      const expectedStatus = normalizeOrderStatus(expectedStatusLookup.get(id));
+      const actualStatus = normalizeOrderStatus(order?.status);
+      if (expectedStatus && actualStatus !== expectedStatus) {
+        throw new ConflictError('订单状态已被并发修改，请刷新后重试');
+      }
+    }
+    await assertOrderStatusCompatibleWithLines(db, id, normalizedNextStatus, orderLineStates);
     if (order?.status) {
       assertOrderStatusTransition(order.status, normalizedNextStatus, { forceStatusTransition });
     }
@@ -740,11 +910,26 @@ export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeli
     (isCancelTransition ? CANCEL_SHIPPED_GUARD_SQL : '') +
     (isFulfilledTransition ? FULFILLED_COMPLETENESS_GUARD_SQL : '');
 
+  const statementGroups = [];
+  const transitionedOrders = [];
+  const skippedOrders = [];
+
   for (const id of uniqueIds) {
     const order = orderMap.get(id);
+    const currentStatus = normalizeOrderStatus(order?.status);
+    if (currentStatus && currentStatus === normalizedNextStatus) {
+      skippedOrders.push(order);
+      continue;
+    }
+
     const statements = [];
-    // WHERE status = ? 为乐观锁守卫：若状态已被并发修改则 changes=0，
-    // 同批次的断言语句会失败并回滚，防止绕过状态机校验的非法跃迁
+    const guardedStatus =
+      (expectedStatusLookup && expectedStatusLookup.has(id)
+        ? normalizeOrderStatus(expectedStatusLookup.get(id)) || expectedStatusLookup.get(id)
+        : null) ||
+      order?.status ||
+      null;
+
     statements.push(
       db
         .prepare(
@@ -753,36 +938,76 @@ export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeli
           WHERE id = ? AND status = ? AND archived_at IS NULL${extraGuards}
           `
         )
-        .bind(normalizedNextStatus, timestamp, id, order?.status ?? null)
+        .bind(normalizedNextStatus, timestamp, id, guardedStatus)
     );
     statements.push(buildPreviousWriteAssertionStatement(db));
+    const primaryLine = getPrefetchedOrderLineState(orderLineStates, id);
     statements.push(
       ...(await buildCompatibilityLineProgressStatements(
         db,
         id,
         normalizedNextStatus,
-        order?.quantity,
+        primaryLine?.ordered_qty ?? order?.quantity,
         timestamp,
         orderLineStates
       ))
     );
 
-    if (timeline) {
-      const stmt = timelineRepo.createInsertStatement(id, { ...timeline, orderId: id });
+    if (timeline && timelineRepo) {
+      const stmt = timelineRepo.createInsertStatement(id, {
+        actionType: 'status_changed',
+        oldValue: guardedStatus,
+        newValue: normalizedNextStatus,
+        ...timeline,
+        orderId: id,
+      });
       if (stmt) statements.push(stmt);
     }
     statementGroups.push(statements);
+    transitionedOrders.push(order || { id, status: guardedStatus });
   }
 
-  const allStatements = statementGroups.flat();
-  assertSingleBatchAtomicity(allStatements.length, '批量更新订单状态');
+  return {
+    statements: statementGroups.flat(),
+    transitionedOrders,
+    skippedOrders,
+    existingOrders,
+    orderLineStates,
+    timestamp,
+  };
+}
+
+/**
+ * 批量更新订单状态（单 batch 原子提交）
+ */
+export async function batchUpdateStatus(db, timelineRepo, ids, newStatus, timeline, options = {}) {
+  const prepared = await prepareBatchUpdateStatusStatements(
+    db,
+    timelineRepo,
+    ids,
+    newStatus,
+    timeline,
+    options
+  );
+  if (prepared.statements.length === 0) {
+    return {
+      success: true,
+      transitionedIds: [],
+      skippedIds: prepared.skippedOrders.map((o) => o?.id).filter(Boolean),
+    };
+  }
+  assertSingleBatchAtomicity(prepared.statements.length, '批量更新订单状态');
 
   try {
-    await db.batch(allStatements);
+    await executeAtomicBatch(db, prepared.statements);
   } catch (error) {
-    // 批量路径的守卫失败映射到 409 ConflictError
     normalizeGuardedOrderUpdateError(error, {
       message: '订单状态已变化、已归档或发货进度已变更，请刷新后重试',
     });
   }
+  return {
+    success: true,
+    transitionedIds: prepared.transitionedOrders.map((o) => o?.id).filter(Boolean),
+    skippedIds: prepared.skippedOrders.map((o) => o?.id).filter(Boolean),
+  };
 }

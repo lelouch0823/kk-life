@@ -71,23 +71,39 @@ describe('useOrders.updateOrder variant payload', () => {
     expect(body).toHaveProperty('variantId', null);
   });
 
-  it('replaces optimistic item with server payload when update succeeds', async () => {
+  it('merges server payload with existing list item fields and forwards explicit expectedUpdatedAt', async () => {
+    mocks.resource.items.value = [
+      { id: 'o-1', name: 'old', salespersonName: 'Alice', store: 'Main', updatedAt: 100 },
+    ];
     mocks.authFetch.mockResolvedValue({
       json: async () => ({
         success: true,
         message: 'ok',
-        data: { id: 'o-1', name: 'server-name', status: 'confirmed' },
+        data: { id: 'o-1', name: 'server-name', status: 'confirmed', updatedAt: 300 },
       }),
     });
 
     const { updateOrder } = useOrders();
-    const ok = await updateOrder('o-1', { name: 'optimistic-name' }, 'reason');
+    const ok = await updateOrder(
+      'o-1',
+      { name: 'optimistic-name' },
+      'reason',
+      undefined,
+      undefined,
+      undefined,
+      250
+    );
 
     expect(ok).toBe(true);
+    const [, options] = mocks.authFetch.mock.calls[0];
+    expect(JSON.parse(options.body)).toMatchObject({ expectedUpdatedAt: 250 });
     expect(mocks.resource.items.value[0]).toMatchObject({
       id: 'o-1',
       name: 'server-name',
       status: 'confirmed',
+      salespersonName: 'Alice',
+      store: 'Main',
+      updatedAt: 300,
     });
   });
 });

@@ -12,6 +12,12 @@ pages_build_output_dir = "./dist"
 compatibility_flags = ["nodejs_compat"]
 
 # =============================================================================
+# Observability 说明：Cloudflare Pages 的 wrangler.toml 不支持 [observability] 块
+# 请在 Cloudflare Dashboard -> Workers & Pages -> kk-life -> Settings -> Functions
+# 中开启 Real-time Logs / Workers Logs 与 Observability 采样
+# =============================================================================
+
+# =============================================================================
 # Smart Placement - 自动优化 Functions 位置以减少 D1/R2 访问延迟
 # =============================================================================
 [placement]
@@ -53,16 +59,9 @@ JWT_SECRET = "dev-secret-key-123"
 # 🛡️ 功能开关（可选）
 # -----------------------------------------------------------------------------
 # 幂等键强制：false 时资金/库存类命令（收款/退款/建单/行级履约）必须携带
-# Idempotency-Key 请求头，缺失返回 400。默认 true（兼容存量客户端），
-# 前端已全站注入幂等键，生产环境建议设为 false
+# Idempotency-Key 请求头，缺失返回 400。本地开发暂保留 true 以兼容 deploy-check 与存量脚本，
+# 生产与预览环境已强制设为 false
 ALLOW_MISSING_IDEMPOTENCY_KEY = "true"
-
-
-# 白名单模式：仅允许白名单中的图片显示
-WhiteList_Mode = "false"
-
-# 禁用遥测
-disable_telemetry = "false"
 
 # AI 配置 (非敏感项)
 AI_API_URL = "https://api-inference.modelscope.cn/v1/"
@@ -88,10 +87,13 @@ VISUAL_SEARCH_ONLINE_SHARE = "0.7"
 # 需通过 Dashboard 设置的敏感变量：
 #   - BASIC_PASS (管理员密码)
 #   - JWT_SECRET (JWT 签名密钥)
+#   - PASSWORD_PEPPER (口令与分享口令 Pepper)
+#   - CRON_SECRET (定时任务鉴权密钥，远端 >= 24 字符)
+#   - ACTION_SLOT_ENCRYPTION_KEY / SETTINGS_ENCRYPTION_KEY (AI 槽位与系统敏感配置信封加密密钥)
+#   - ERP_ENCRYPTION_SECRET (ERP 连接凭据加密密钥)
 #   - TG_Bot_Token, TG_Chat_ID (Telegram 存储)
 #   - S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY (S3)
 #   - AI_API_KEY (AI 助手)
-#   - ModerateContentApiKey (内容审查)
 #   - SENTRY_DSN (错误监控)
 #   - TURNSTILE_SECRET_KEY (Turnstile 验证)
 #   - WECHAT_APPID, WECHAT_SECRET (微信登录)
@@ -99,7 +101,6 @@ VISUAL_SEARCH_ONLINE_SHARE = "0.7"
 [env.production.vars]
 ENVIRONMENT = "production"
 ALLOW_MISSING_IDEMPOTENCY_KEY = "false"
-COMPRESS_STATIC_ASSETS = "true"
 STORAGE_MODE = "single"
 STORAGE_PROVIDER = "r2"
 STORAGE_PRIMARY = "r2"
@@ -112,8 +113,6 @@ STORAGE_MIRROR_ASYNC = "true"
 STORAGE_FALLBACK_ENABLED = "true"
 STORAGE_FALLBACK_CHAIN = "r2,s3,telegram"
 STORAGE_FALLBACK_TIMEOUT = "3000"
-WhiteList_Mode = "false"
-disable_telemetry = "false"
 
 # AI 配置
 AI_API_URL = "https://integrate.api.nvidia.com/v1"
@@ -138,6 +137,8 @@ TURNSTILE_SITE_KEY = "0x4AAAAAAGo_7NFhrEfmXhi4"
 CORS_ORIGINS = "https://index.kaylaart.com,https://kk-life-32r.pages.dev"
 
 # 生产环境 KV 命名空间绑定
+# 运维提示（ARCH-04）：请在 Cloudflare Dashboard 为 AI_KV 创建独立 KV Namespace 并替换下方 id，
+# 避免 AI/以图搜图高频写入与安全鉴权/JWT 吊销 KV 共享每日写入配额。
 [[env.production.kv_namespaces]]
 binding = "KV"
 id = "2286642261a149b29d8dd755529b7f4b"
@@ -172,7 +173,6 @@ binding = "AI"
 [env.preview.vars]
 ENVIRONMENT = "preview"
 ALLOW_MISSING_IDEMPOTENCY_KEY = "false"
-COMPRESS_STATIC_ASSETS = "false"
 STORAGE_MODE = "single"
 STORAGE_PROVIDER = "r2"
 STORAGE_PRIMARY = "r2"
@@ -182,8 +182,6 @@ STORAGE_MIRROR_ASYNC = "true"
 STORAGE_FALLBACK_ENABLED = "true"
 STORAGE_FALLBACK_CHAIN = "r2,s3,telegram"
 STORAGE_FALLBACK_TIMEOUT = "3000"
-WhiteList_Mode = "false"
-disable_telemetry = "false"
 
 # AI 配置 (预览环境)
 AI_API_URL = "https://api.openai.com/v1"
@@ -202,6 +200,8 @@ VISUAL_SEARCH_ONLINE_SHARE = "0.7"
 
 # 非敏感默认值（所有敏感凭据统一通过 Cloudflare Dashboard Preview Secrets 注入，严禁在此写空串遮蔽 Dashboard Secret）
 TURNSTILE_ENABLED = "false"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGo_7NFhrEfmXhi4"
+CORS_ORIGINS = "https://preview.kk-life-32r.pages.dev,https://kk-life-32r.pages.dev"
 BASIC_USER = "admin"
 
 # 预览环境 D1 数据库绑定
@@ -212,6 +212,7 @@ database_id = "690592a1-a785-4c89-8acb-22a741ab3718"
 migrations_dir = "migrations"
 
 # 预览环境 KV 命名空间绑定
+# 运维提示（ARCH-04）：建议在 Cloudflare Dashboard 为预览环境 AI_KV 创建独立 Namespace 并替换下方 id。
 [[env.preview.kv_namespaces]]
 binding = "KV"
 id = "a340bc51219c4e8cb7e9608d44928015"

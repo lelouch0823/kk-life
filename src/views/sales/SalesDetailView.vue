@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-4" :data-sales-order-mode="salesOrderEntry">
     <Transition name="sales-panel-fade" mode="out-in">
-      <!-- 结构化 Editorial 骨架屏（匹配操作条 + 主图 + 明细 + 状态卡片，消除 CLS） -->
+      <!-- 结构化 Editorial 骨架屏 -->
       <div v-if="loading" key="loading" class="space-y-4" aria-busy="true">
         <div
           class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-3.5 sm:p-4"
@@ -155,11 +155,7 @@
 
       <!-- 错误态 -->
       <div v-else-if="detailError" key="error" class="py-8">
-        <AsyncStatePanel
-          state="error"
-          :description="detailError"
-          @retry="() => fetchOrder()"
-        />
+        <AsyncStatePanel state="error" :description="detailError" @retry="() => fetchOrder()" />
       </div>
 
       <!-- 订单不存在 -->
@@ -204,6 +200,7 @@ import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
+import { copyTextToClipboard } from '@/utils/clipboard';
 import {
   resolveOrderProductName,
   resolveOrderQuantity,
@@ -217,6 +214,8 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { extractErrorMessage } from '@/utils/api-helpers';
 
+const MAX_BAG_DUPLICATE_ITEMS = 50;
+
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
@@ -225,7 +224,9 @@ const { itemCount: bagItemCount, addItem: addBagItem, clearBag } = useSalesPreor
 
 const orderId = computed(() => route.params.id);
 
-const { getSalesOrder, addSalesComment } = useOrders();
+// 独立挂载测试兼容降级（正式运行时优先走 salesContext.loadDetail / addComment）
+const { getSalesOrder: fallbackGetSalesOrder, addSalesComment: fallbackAddSalesComment } =
+  useOrders();
 
 const orderDetailRef = ref(null);
 const order = ref(null);
@@ -245,6 +246,8 @@ let copyResetTimer = null;
 const salesContext = inject('salesContext', {});
 const {
   loadOrders = async () => {},
+  loadDetail: contextLoadDetail = null,
+  addComment: contextAddComment = null,
   setPrefillData = () => {},
   salesOrderMode = ref('legacy'),
 } = salesContext;
@@ -291,7 +294,17 @@ const fetchOrder = async ({ silent = false } = {}) => {
   }
   detailError.value = '';
   try {
-    const data = await getSalesOrder(orderId.value);
+    let data = null;
+    let errMsg = '';
+    if (typeof contextLoadDetail === 'function') {
+      const res = await contextLoadDetail(orderId.value);
+      if (res?.aborted) return false;
+      data = res?.ok ? res.data : null;
+      errMsg = res?.error || '';
+    } else {
+      data = await fallbackGetSalesOrder(orderId.value);
+    }
+
     if (requestId !== detailRequestId) return false;
     if (data) {
       order.value = data;
@@ -299,7 +312,7 @@ const fetchOrder = async ({ silent = false } = {}) => {
     }
     if (!silent) {
       order.value = null;
-      detailError.value = t('common.loadFailed');
+      detailError.value = errMsg || t('common.loadFailed');
     }
     return false;
   } catch (e) {
@@ -323,12 +336,8 @@ const handleBack = () => {
 const handleCopyOrderNo = async () => {
   const code = String(order.value?.orderNo || '').trim();
   if (!code) return;
-  try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(code);
-    } else {
-      throw new Error('clipboard_unavailable');
-    }
+  const ok = await copyTextToClipboard(code);
+  if (ok) {
     copiedOrderNo.value = true;
     if (copyResetTimer) clearTimeout(copyResetTimer);
     copyResetTimer = setTimeout(() => {
@@ -338,7 +347,7 @@ const handleCopyOrderNo = async () => {
       message: t('sales.orders.orderNoCopied', { orderNo: code }),
       type: 'success',
     });
-  } catch {
+  } else {
     addToast({
       message: t('sales.upstreamCodes.copyFailed', '复制失败，请重试'),
       type: 'warning',
@@ -360,14 +369,23 @@ const handleComment = async (comment) => {
   pendingComment.value = comment;
 
   try {
-    const success = await addSalesComment(order.value.id, comment);
+    let success = false;
+    let errMsg = '';
+    if (typeof contextAddComment === 'function') {
+      const res = await contextAddComment(order.value.id, comment);
+      success = Boolean(res?.ok);
+      errMsg = res?.error || '';
+    } else {
+      success = Boolean(await fallbackAddSalesComment(order.value.id, comment));
+    }
+
     if (success) {
       commentError.value = '';
       pendingComment.value = '';
       commentClearKey.value += 1;
       await fetchOrder({ silent: true });
     } else {
-      commentError.value = t('common.loadFailed');
+      commentError.value = errMsg || t('common.loadFailed');
     }
   } finally {
     commenting.value = false;
@@ -375,15 +393,17 @@ const handleComment = async (comment) => {
 };
 
 const handleRefresh = async () => {
-  // 静默刷新避免卸载重挂载 OrderDetail（防止 markAsRead 触发死循环与 CLS 跳动）
   await fetchOrder({ silent: true });
   if (loadOrders) loadOrders();
 };
 
 const applyDuplicateLinesToBag = (boundLines, sourceOrder) => {
   clearBag();
+  let addedCount = 0;
+  let skippedCount = 0;
+
   for (const line of boundLines) {
-    addBagItem(
+    const res = addBagItem(
       {
         productId: line.productId,
         variantId: line.variantId,
@@ -405,14 +425,32 @@ const applyDuplicateLinesToBag = (boundLines, sourceOrder) => {
           line.unitPrice !== undefined && line.unitPrice !== null
             ? Number(line.unitPrice)
             : null,
+        currency: line.currency || sourceOrder?.currency || 'CNY',
       },
       'replace'
     );
+    if (res.ok) {
+      addedCount += 1;
+    } else {
+      skippedCount += 1;
+    }
   }
-  addToast({
-    message: t('sales.orders.duplicatedToBagToast', { count: boundLines.length }),
-    type: 'success',
-  });
+
+  if (skippedCount > 0) {
+    addToast({
+      message: t('sales.orders.duplicatedTruncatedToast', {
+        added: addedCount,
+        skipped: skippedCount,
+        max: MAX_BAG_DUPLICATE_ITEMS,
+      }),
+      type: 'warning',
+    });
+  } else {
+    addToast({
+      message: t('sales.orders.duplicatedToBagToast', { count: addedCount }),
+      type: 'success',
+    });
+  }
   navigateSalesWithMotion(router, { name: 'SalesCreate', query: { source: 'bag' } }, 'forward');
 };
 
@@ -433,7 +471,6 @@ const handleDuplicate = (sourceOrder) => {
     ? sourceOrder.lines.filter((line) => line?.productId && line?.variantId)
     : [];
 
-  // 多商品绑定预订单：若预订袋非空则弹确认，避免静默清空未提交商品
   if (boundLines.length > 1) {
     if (bagItemCount.value > 0) {
       pendingDuplicateLines.value = boundLines;
@@ -445,7 +482,6 @@ const handleDuplicate = (sourceOrder) => {
     return;
   }
 
-  // 单行已绑定商品预订单：保留 productId / variantId / qty 直跳规格锁定建单页
   if (boundLines.length === 1) {
     const [singleLine] = boundLines;
     const qty = Math.max(
@@ -505,7 +541,7 @@ watch(
     pendingDuplicateLines.value = [];
     pendingDuplicateSource = null;
     order.value = null;
-    fetchOrder({ silent: false });
+    void fetchOrder({ silent: false });
   },
   { immediate: true }
 );

@@ -9,14 +9,12 @@
     <div class="relative space-y-4">
       <div class="flex flex-col gap-2 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div>
-            <h2 class="text-lg font-semibold text-(--text-main)">
-              {{ title }}
-            </h2>
-            <p class="mt-1 max-w-2xl text-sm leading-6 text-(--text-secondary)">
-              {{ description }}
-            </p>
-          </div>
+          <h2 class="text-lg font-semibold text-(--text-main)">
+            {{ title }}
+          </h2>
+          <p class="mt-1 max-w-2xl text-sm leading-6 text-(--text-secondary)">
+            {{ description }}
+          </p>
         </div>
         <div class="flex items-center lg:justify-end">
           <span
@@ -29,20 +27,20 @@
 
       <div
         data-testid="purchase-order-overview-strip"
-        class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 2xl:grid-cols-6"
+        class="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4 xl:grid-cols-7"
       >
         <template v-if="loading && !stats">
           <div
-            v-for="i in 6"
+            v-for="i in 7"
             :key="'sk-card-' + i"
             class="relative overflow-hidden rounded-2xl border border-(--border-color)/60 bg-(--bg-card)/90 p-4 shadow-none backdrop-blur sm:p-5"
           >
             <div class="flex items-start justify-between">
               <div class="flex-1 space-y-3">
-                <div class="skeleton-shimmer h-3.5 w-16 rounded bg-(--bg-muted)" />
-                <div class="skeleton-shimmer h-8 w-12 rounded bg-(--bg-muted)" />
+                <div class="h-3.5 w-16 animate-pulse rounded bg-(--bg-muted)" />
+                <div class="h-8 w-12 animate-pulse rounded bg-(--bg-muted)" />
               </div>
-              <div class="skeleton-shimmer size-9 rounded-xl bg-(--bg-muted) sm:size-10" />
+              <div class="size-9 animate-pulse rounded-xl bg-(--bg-muted) sm:size-10" />
             </div>
           </div>
         </template>
@@ -73,14 +71,12 @@
             {{ signal.label }}
           </p>
           <div class="mt-2">
-            <div>
-              <div class="font-mono text-2xl font-semibold text-(--text-main) tabular-nums">
-                {{ signal.value }}
-              </div>
-              <p class="mt-1 text-xs leading-5 text-(--text-secondary)">
-                {{ signal.hint }}
-              </p>
+            <div class="font-mono text-2xl font-semibold text-(--text-main) tabular-nums">
+              {{ signal.value }}
             </div>
+            <p class="mt-1 text-xs leading-5 text-(--text-secondary)">
+              {{ signal.hint }}
+            </p>
           </div>
         </article>
       </div>

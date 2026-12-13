@@ -65,64 +65,102 @@
             @confirm-delivery="$emit('confirm-delivery')"
           />
 
-          <!-- 时间轴 (PC端窄栏显示，移动端通用) -->
-          <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
-            <h3 class="text-primary mb-4 text-sm font-medium">{{ t('order.detail.timeline') }}</h3>
-            <OrderTimeline :timeline="order.timeline" />
-          </div>
-
-          <OrderShipmentHistoryCard :shipments="orderShipments" />
-
-          <OrderReturnHistoryCard :returns="orderReturns" />
-
-          <!-- 物流跟踪 -->
-          <OrderLogisticsCard
-            v-if="order.id"
-            :order-id="order.id"
-            :mode="mode"
-            :initial-tracking-no="order.currentData?.trackingNo || ''"
-            :initial-carrier="order.currentData?.carrier || 'express'"
-            @logistics-updated="$emit('refresh')"
+          <!-- 右栏语义分组 Tab：降低长栈信息认知负荷，切 Tab 保留子组件状态 -->
+          <SegmentedControl
+            v-model="activeSidebarTab"
+            :options="sidebarTabOptions"
+            :aria-label="t('order.detail.sectionTabsLabel', '订单详情分组')"
+            size="sm"
+            block
+            data-testid="order-detail-sidebar-tabs"
           />
 
-          <!-- 付款记录 (仅管理员可见) -->
-          <OrderPaymentCard
-            v-if="mode === 'admin' && order.id"
-            :order-id="order.id"
-            :initial-payments="order.payments"
-            :initial-summary="order.paymentSummary"
-            @payment-changed="handlePaymentChanged"
-          />
-
-          <!-- 利润分析 (仅管理员可见) -->
-          <OrderProfitCard v-if="mode === 'admin' && order.profit" :profit="order.profit" />
-
+          <!-- 分组 1：履约与物流 -->
           <div
-            v-if="markReadError"
-            class="border-warning/30 rounded-xl border bg-(--color-warning-bg)/60 p-3"
-            data-testid="mark-read-warning"
+            v-show="activeSidebarTab === 'fulfillment'"
+            data-testid="order-detail-tab-fulfillment"
+            class="space-y-4"
           >
-            <p class="text-sm text-(--text-main)">{{ markReadError }}</p>
-            <AppButton
-              variant="primary"
-              size="sm"
-              class="mt-2"
-              data-testid="mark-read-retry"
-              @click="retryMarkAsRead"
-            >
-              {{ t('common.retry') }}
-            </AppButton>
+            <!-- 物流跟踪 -->
+            <OrderLogisticsCard
+              v-if="order.id"
+              :order-id="order.id"
+              :mode="mode"
+              :initial-tracking-no="order.currentData?.trackingNo || ''"
+              :initial-carrier="order.currentData?.carrier || 'express'"
+              @logistics-updated="$emit('refresh')"
+            />
+
+            <OrderShipmentHistoryCard :shipments="orderShipments" />
+
+            <OrderReturnHistoryCard
+              :returns="orderReturns"
+              :mode="mode"
+              :cancelling-return-id="returnCancelState?.returnId || ''"
+              @cancel-return="$emit('cancel-return', $event)"
+            />
           </div>
 
-          <!-- 留言输入 -->
-          <OrderCommentInput
-            ref="commentInputRef"
-            :loading="commenting"
-            :error="commentError"
-            :pending-comment="pendingComment"
-            @submit="sendComment"
-            @retry="retryComment"
-          />
+          <!-- 分组 2：资金与利润 (仅管理员可见) -->
+          <div
+            v-if="mode === 'admin'"
+            v-show="activeSidebarTab === 'finance'"
+            data-testid="order-detail-tab-finance"
+            class="space-y-4"
+          >
+            <!-- 付款记录 -->
+            <OrderPaymentCard
+              v-if="order.id"
+              :order-id="order.id"
+              :order-status="order.status"
+              :initial-payments="order.payments"
+              :initial-summary="order.paymentSummary"
+              @payment-changed="handlePaymentChanged"
+            />
+
+            <!-- 利润分析 -->
+            <OrderProfitCard v-if="order.profit" :profit="order.profit" />
+          </div>
+
+          <!-- 分组 3：动态与留言 -->
+          <div
+            v-show="activeSidebarTab === 'activity'"
+            data-testid="order-detail-tab-activity"
+            class="space-y-4"
+          >
+            <!-- 时间轴 -->
+            <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
+              <h3 class="text-primary mb-4 text-sm font-medium">{{ t('order.detail.timeline') }}</h3>
+              <OrderTimeline :timeline="order.timeline" />
+            </div>
+
+            <div
+              v-if="markReadError"
+              class="border-warning/30 rounded-xl border bg-(--color-warning-bg)/60 p-3"
+              data-testid="mark-read-warning"
+            >
+              <p class="text-sm text-(--text-main)">{{ markReadError }}</p>
+              <AppButton
+                variant="primary"
+                size="sm"
+                class="mt-2"
+                data-testid="mark-read-retry"
+                @click="retryMarkAsRead"
+              >
+                {{ t('common.retry') }}
+              </AppButton>
+            </div>
+
+            <!-- 留言输入 -->
+            <OrderCommentInput
+              ref="commentInputRef"
+              :loading="commenting"
+              :error="commentError"
+              :pending-comment="pendingComment"
+              @submit="sendComment"
+              @retry="retryComment"
+            />
+          </div>
         </div>
       </div>
 
@@ -206,6 +244,9 @@ import { useLightbox } from '@/composables/useLightbox';
 import { formatTimelineTime as formatTime } from '@/utils/formatters';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import SegmentedControl from '@/components/ui/SegmentedControl.vue';
+import { extractErrorMessage } from '@/utils/api-helpers';
+import { normalizeOrderStatus as normalizeCanonicalOrderStatus } from '@/utils/order-state-machine';
 
 // Sub-components
 import OrderTimeline from './OrderTimeline.vue';
@@ -256,6 +297,13 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  returnCancelState: {
+    type: Object,
+    default: () => ({
+      pending: false,
+      returnId: '',
+    }),
+  },
 });
 
 const emit = defineEmits([
@@ -267,11 +315,57 @@ const emit = defineEmits([
   'delete-order',
   'line-command',
   'confirm-delivery',
+  'cancel-return',
 ]);
 
 const { t } = useI18n();
 const { addToast } = useToast();
 const { requestSales } = useRequestAdapters();
+
+const activeSidebarTab = ref(props.mode === 'admin' ? 'fulfillment' : 'activity');
+const sidebarTabOptions = computed(() => {
+  if (props.mode === 'admin') {
+    return [
+      {
+        value: 'fulfillment',
+        label: t('order.detail.tabFulfillment', '履约与物流'),
+        testId: 'sidebar-tab-fulfillment',
+      },
+      {
+        value: 'finance',
+        label: t('order.detail.tabFinance', '资金与利润'),
+        testId: 'sidebar-tab-finance',
+      },
+      {
+        value: 'activity',
+        label: t('order.detail.tabActivity', '动态与留言'),
+        testId: 'sidebar-tab-activity',
+      },
+    ];
+  }
+  return [
+    {
+      value: 'activity',
+      label: t('order.detail.tabActivity', '动态与留言'),
+      testId: 'sidebar-tab-activity',
+    },
+    {
+      value: 'fulfillment',
+      label: t('order.detail.tabFulfillment', '履约与物流'),
+      testId: 'sidebar-tab-fulfillment',
+    },
+  ];
+});
+
+watch(
+  () => props.mode,
+  (nextMode) => {
+    const allowed = sidebarTabOptions.value.map((item) => item.value);
+    if (!allowed.includes(activeSidebarTab.value)) {
+      activeSidebarTab.value = nextMode === 'admin' ? 'fulfillment' : 'activity';
+    }
+  }
+);
 
 const showCorrectionModal = ref(false);
 const showEditModal = ref(false);
@@ -330,6 +424,8 @@ const orderReturns = computed(() =>
 );
 const orderQuantity = computed(() => resolveOrderQuantity(props.order));
 const normalizedOrderStatus = computed(() => {
+  const canonical = normalizeCanonicalOrderStatus(props.order?.status);
+  if (canonical) return canonical;
   const raw = String(props.order?.status || '')
     .trim()
     .toLowerCase();
@@ -364,9 +460,7 @@ const multilineSummaryName = computed(() =>
 const canConfirmDelivery = computed(
   () =>
     props.mode === 'admin' &&
-    String(props.order?.status || '')
-      .trim()
-      .toLowerCase() === 'fulfilled' &&
+    normalizeCanonicalOrderStatus(props.order?.status) === 'fulfilled' &&
     deliveryStatus.value === 'in_transit'
 );
 const displayData = computed(() =>
@@ -442,24 +536,34 @@ const handleVoid = () => {
 const executeVoid = async () => {
   if (!props.order?.id) return;
 
-  const res = await requestSales(API.SALES_ORDER_DETAIL(props.order.id), {
-    method: 'DELETE',
-  });
-  const result = await res.json();
+  try {
+    const res = await requestSales(API.SALES_ORDER_DETAIL(props.order.id), {
+      method: 'DELETE',
+    });
+    const result = await res.json();
 
-  if (result.success) {
-    addToast({ message: t('common.success'), type: 'success' });
-    emit('refresh');
-  } else {
-    addToast({ message: result.message, type: 'error' });
+    if (result.success) {
+      addToast({ message: t('common.success'), type: 'success' });
+      emit('refresh');
+    } else {
+      addToast({
+        message: result.error || result.message || t('common.operationFailed'),
+        type: 'error',
+      });
+    }
+  } catch (err) {
+    addToast({
+      message: extractErrorMessage(err, t('common.networkError')),
+      type: 'error',
+    });
   }
 };
 
 // 更新订单
 const handleUpdate = async (payload) => {
-  if (!props.order?.id) return;
+  if (!props.order?.id || submitting.value) return;
 
-  const { updates, fileIds, reason, productId, variantId } = payload;
+  const { updates, fileIds, reason, productId, variantId, expectedUpdatedAt } = payload;
 
   submitting.value = true;
   try {
@@ -474,6 +578,9 @@ const handleUpdate = async (payload) => {
     if (variantId !== undefined) {
       requestBody.variantId = variantId;
     }
+    if (expectedUpdatedAt != null) {
+      requestBody.expectedUpdatedAt = expectedUpdatedAt;
+    }
 
     const res = await requestSales(API.SALES_ORDER_DETAIL(props.order.id), {
       method: 'PATCH',
@@ -487,10 +594,16 @@ const handleUpdate = async (payload) => {
       showEditModal.value = false;
       emit('refresh');
     } else {
-      addToast({ message: result.message, type: 'error' });
+      addToast({
+        message: result.error || result.message || t('common.operationFailed'),
+        type: 'error',
+      });
     }
-  } catch (_e) {
-    addToast({ message: t('common.networkError'), type: 'error' });
+  } catch (err) {
+    addToast({
+      message: extractErrorMessage(err, t('common.networkError')),
+      type: 'error',
+    });
   } finally {
     submitting.value = false;
   }
@@ -538,19 +651,8 @@ defineExpose({ handleSavePdf, handleVoid, retryMarkAsRead });
   }
 }
 
-/* Print View Styles */
+/* Print View Styles (组件作用域) */
 @media print {
-  @page {
-    size: A4;
-    margin: 1.5cm;
-  }
-
-  body {
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-    background: white;
-  }
-
   .screen-view {
     display: none !important;
   }
@@ -571,16 +673,32 @@ defineExpose({ handleSavePdf, handleVoid, retryMarkAsRead });
       sans-serif;
   }
 
+  .break-inside-avoid {
+    break-inside: avoid;
+  }
+}
+</style>
+
+<style>
+/* 全局打印外层壳元素隐藏规则必须置于非 scoped 块，否则属性选择器会令其失效 */
+@media print {
+  @page {
+    size: A4;
+    margin: 1.5cm;
+  }
+
+  body {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    background: white;
+  }
+
   button,
   .flex.items-center.justify-between,
   .fixed.inset-0,
   nav,
   header {
     display: none !important;
-  }
-
-  .break-inside-avoid {
-    break-inside: avoid;
   }
 }
 </style>

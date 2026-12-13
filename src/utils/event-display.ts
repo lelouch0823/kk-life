@@ -88,10 +88,14 @@ export function formatSummaryValue(value: unknown): string {
   if (Array.isArray(value)) {
     if (value.length === 0) return '-';
     const hasStructuredItems = value.some((item) => item && typeof item === 'object');
-    return hasStructuredItems ? `${value.length} 项` : value.map((item) => formatSummaryValue(item)).join(', ');
+    return hasStructuredItems
+      ? t('eventDisplay.summary.itemCount', { count: value.length })
+      : value.map((item) => formatSummaryValue(item)).join(', ');
   }
   if (typeof value === 'object') {
-    return `已填写 ${Object.keys(value as Record<string, unknown>).length} 项`;
+    return t('eventDisplay.summary.filledCount', {
+      count: Object.keys(value as Record<string, unknown>).length,
+    });
   }
   return String(value);
 }
@@ -123,7 +127,7 @@ export function formatConsumerJobLabel(job: Record<string, unknown> = {}): strin
 
 export function formatBackupRestoreEnvironment(environment: unknown): string {
   const raw = String(environment || '').trim();
-  if (!raw) return '未知环境';
+  if (!raw) return t('eventDisplay.misc.unknownEnvironment', '未知环境');
   return lookupEventLabel(`eventDisplay.backupEnvironments.${raw}`) || formatReadableCode(raw, t('eventDisplay.misc.envSuffix', '环境'));
 }
 
@@ -151,37 +155,43 @@ export function buildReplayResultSummaryRows(result: Record<string, unknown> | n
 
   return compactRows([
     {
-      label: '操作模式',
-      value: isDryRun ? 'Dry Run（只检查不执行）' : '正式 Replay',
+      label: t('eventDisplay.replay.modeLabel', '操作模式'),
+      value: isDryRun
+        ? t('eventDisplay.replay.dryRunValue', 'Dry Run（只检查不执行）')
+        : t('eventDisplay.replay.executeValue', '正式 Replay'),
     },
     consumerName
       ? {
-          label: '目标消费者',
+          label: t('eventDisplay.replay.targetConsumerLabel', '目标消费者'),
           value: formatConsumerName(consumerName),
         }
       : null,
     !isBlank(matchedJobs)
       ? {
-          label: '命中消费者',
-          value: formatCount(matchedJobs, '个'),
+          label: t('eventDisplay.replay.matchedJobsLabel', '命中消费者'),
+          value: formatCount(matchedJobs, t('eventDisplay.units.consumer', '个')),
         }
       : null,
     !isBlank(affectedEvents)
       ? {
-          label: '命中事件',
+          label: t('eventDisplay.replay.affectedEventsLabel', '命中事件'),
           value: Array.isArray(affectedEvents)
-            ? formatCount(affectedEvents.length, '条')
-            : formatCount(affectedEvents, '条'),
+            ? formatCount(affectedEvents.length, t('eventDisplay.units.event', '条'))
+            : formatCount(affectedEvents, t('eventDisplay.units.event', '条')),
         }
       : null,
     result.status
       ? {
-          label: '执行状态',
-          value: failed ? '失败' : formatBackupRestoreStatus(result.status),
+          label: t('eventDisplay.replay.statusLabel', '执行状态'),
+          value: failed
+            ? t('eventDisplay.backupRestoreStatuses.failed', '失败')
+            : formatBackupRestoreStatus(result.status),
         }
       : null,
-    result.error ? { label: '错误信息', value: String(result.error) } : null,
-    runId ? { label: '运行 ID', value: String(runId) } : null,
+    result.error
+      ? { label: t('eventDisplay.replay.errorLabel', '错误信息'), value: String(result.error) }
+      : null,
+    runId ? { label: t('eventDisplay.replay.runIdLabel', '运行 ID'), value: String(runId) } : null,
   ]);
 }
 
@@ -193,43 +203,50 @@ export function buildBackupRestoreSummaryRows(result: Record<string, unknown> | 
 
   return compactRows([
     {
-      label: '运行环境',
+      label: t('eventDisplay.backupRestore.environmentLabel', '运行环境'),
       value: formatBackupRestoreEnvironment(result.environment),
     },
     {
-      label: '恢复模式',
+      label: t('eventDisplay.backupRestore.modeLabel', '恢复模式'),
       value: formatBackupRestoreMode(result.mode),
     },
     result.allowed !== undefined
       ? {
-          label: '执行许可',
-          value: result.allowed === false ? '不允许执行' : '允许执行',
+          label: t('eventDisplay.backupRestore.allowedLabel', '执行许可'),
+          value:
+            result.allowed === false
+              ? t('eventDisplay.backupRestore.allowedNo', '不允许执行')
+              : t('eventDisplay.backupRestore.allowedYes', '允许执行'),
         }
       : null,
     result.executed !== undefined
       ? {
-          label: '是否已执行',
-          value: result.executed ? '已执行' : '未执行',
+          label: t('eventDisplay.backupRestore.executedLabel', '是否已执行'),
+          value: result.executed
+            ? t('eventDisplay.backupRestore.executedYes', '已执行')
+            : t('eventDisplay.backupRestore.executedNo', '未执行'),
         }
       : null,
     !isBlank(checkedTables)
       ? {
-          label: '检查数据表',
-          value: formatCount(checkedTables, '张'),
+          label: t('eventDisplay.backupRestore.checkedTablesLabel', '检查数据表'),
+          value: formatCount(checkedTables, t('eventDisplay.units.table', '张')),
         }
       : null,
     !isBlank(restoredRows)
       ? {
-          label: '恢复数据行',
-          value: formatCount(restoredRows, '行'),
+          label: t('eventDisplay.backupRestore.restoredRowsLabel', '恢复数据行'),
+          value: formatCount(restoredRows, t('eventDisplay.units.row', '行')),
         }
       : null,
     result.status
       ? {
-          label: '恢复状态',
+          label: t('eventDisplay.backupRestore.statusLabel', '恢复状态'),
           value: formatBackupRestoreStatus(result.status),
         }
       : null,
-    result.error ? { label: '错误信息', value: String(result.error) } : null,
+    result.error
+      ? { label: t('eventDisplay.backupRestore.errorLabel', '错误信息'), value: String(result.error) }
+      : null,
   ]);
 }

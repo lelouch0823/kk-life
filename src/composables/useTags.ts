@@ -1,6 +1,7 @@
 import { ref } from 'vue';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { registerSessionCleanup } from '@/utils/session-cleanup';
 
@@ -41,6 +42,8 @@ registerSessionCleanup(resetTagsState);
 export function useTags() {
     const { authFetch } = useAuth();
     const { t } = useI18n();
+    const { publishDomainRefresh } = useAppRefreshBus();
+    const creatingTag = ref<boolean>(false);
 
     const fetchTags = async (): Promise<void> => {
         const requestId = ++fetchRequestId;
@@ -68,6 +71,10 @@ export function useTags() {
     };
 
     const createTag = async (name: string, color: string): Promise<Tag | null> => {
+        if (creatingTag.value) return null;
+        creatingTag.value = true;
+        error.value = null;
+        errorCode.value = null;
         try {
             const res = await authFetch('/api/manage/tags', {
                 method: 'POST',
@@ -79,12 +86,19 @@ export function useTags() {
                 tags.value.push(data.data);
                 // Sort tags alphabetically
                 tags.value.sort((a, b) => a.name.localeCompare(b.name));
+                publishDomainRefresh('files');
                 return data.data;
             }
-            throw new Error(data.error);
+            const msg = data.error || t('common.operationFailed', '操作失败');
+            error.value = msg;
+            throw new Error(msg);
         } catch (err: unknown) {
             console.error('Failed to create tag', err);
+            errorCode.value = classifyError(err);
+            error.value = extractErrorMessage(err, t('common.operationFailed', '操作失败'));
             throw err;
+        } finally {
+            creatingTag.value = false;
         }
     };
 
@@ -95,7 +109,9 @@ export function useTags() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ file_id, tag_id })
             });
-            return res.json();
+            const json: TagsApiResponse = await res.json();
+            publishDomainRefresh('files');
+            return json;
         } catch (err: unknown) {
             console.error('Failed to assign tag', err);
             errorCode.value = classifyError(err);
@@ -111,7 +127,9 @@ export function useTags() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ file_id, tag_id })
             });
-            return res.json();
+            const json: TagsApiResponse = await res.json();
+            publishDomainRefresh('files');
+            return json;
         } catch (err: unknown) {
             console.error('Failed to remove tag', err);
             errorCode.value = classifyError(err);
@@ -123,6 +141,7 @@ export function useTags() {
     return {
         tags,
         loadingTags,
+        creatingTag,
         error,
         errorCode,
         fetchTags,

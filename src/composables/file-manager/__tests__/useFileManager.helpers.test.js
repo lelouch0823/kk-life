@@ -63,23 +63,38 @@ describe('file manager helper composables', () => {
     const preventDefault = vi.fn();
     const fileA = { name: 'a.png' };
     const fileB = { name: 'b.png' };
+    const fileTransfer = { types: ['Files'] };
     const drag = useFileDrag(currentFolder, onFilesDropped);
 
-    drag.onDragEnter({ preventDefault });
-    drag.onDragEnter({ preventDefault });
+    drag.onDragEnter({ preventDefault, dataTransfer: fileTransfer });
+    drag.onDragEnter({ preventDefault, dataTransfer: fileTransfer });
     expect(drag.isDragging.value).toBe(true);
 
-    drag.onDragLeave({ preventDefault });
+    drag.onDragLeave({ preventDefault, dataTransfer: fileTransfer });
     expect(drag.isDragging.value).toBe(true);
 
-    drag.onDragOver({ preventDefault });
+    drag.onDragOver({ preventDefault, dataTransfer: fileTransfer });
     drag.onDrop({
       preventDefault,
-      dataTransfer: { files: [fileA, fileB] },
+      dataTransfer: { types: ['Files'], files: [fileA, fileB] },
     });
 
     expect(onFilesDropped).toHaveBeenCalledWith([fileA, fileB]);
     expect(drag.isDragging.value).toBe(false);
+  });
+
+  it('ignores non-file drags so text or DOM selections do not activate drop overlay', () => {
+    const currentFolder = ref({ id: 'folder-1' });
+    const onFilesDropped = vi.fn();
+    const preventDefault = vi.fn();
+    const drag = useFileDrag(currentFolder, onFilesDropped);
+
+    drag.onDragEnter({ preventDefault, dataTransfer: { types: ['text/plain'] } });
+    expect(drag.isDragging.value).toBe(false);
+
+    drag.onDragEnter({ preventDefault });
+    expect(drag.isDragging.value).toBe(false);
+    expect(onFilesDropped).not.toHaveBeenCalled();
   });
 
   it('ignores drag activation and drop uploads when no folder is active', () => {
@@ -88,12 +103,12 @@ describe('file manager helper composables', () => {
     const preventDefault = vi.fn();
     const drag = useFileDrag(currentFolder, onFilesDropped);
 
-    drag.onDragEnter({ preventDefault });
+    drag.onDragEnter({ preventDefault, dataTransfer: { types: ['Files'] } });
     expect(drag.isDragging.value).toBe(false);
 
     drag.onDrop({
       preventDefault,
-      dataTransfer: { files: [{ name: 'x.png' }] },
+      dataTransfer: { types: ['Files'], files: [{ name: 'x.png' }] },
     });
 
     expect(onFilesDropped).not.toHaveBeenCalled();
@@ -104,11 +119,12 @@ describe('file manager helper composables', () => {
     const currentFolder = ref({ id: 'folder-3' });
     const drag = useFileDrag(currentFolder, vi.fn());
     const preventDefault = vi.fn();
+    const fileTransfer = { types: ['Files'] };
 
-    drag.onDragEnter({ preventDefault });
+    drag.onDragEnter({ preventDefault, dataTransfer: fileTransfer });
     expect(drag.isDragging.value).toBe(true);
 
-    drag.onDragLeave({ preventDefault });
+    drag.onDragLeave({ preventDefault, dataTransfer: fileTransfer });
     expect(drag.isDragging.value).toBe(false);
   });
 });

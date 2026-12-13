@@ -386,4 +386,51 @@ describe('useGoodsOverview composable', () => {
     expect(result.error).toContain('缺货');
     expect(mockAuthFetch).toHaveBeenCalledTimes(1);
   });
+
+  it('retries through create-from-orders when authFetch throws AppError 400 on archived variants', async () => {
+    const err400 = new Error('仅可采购 active 变体');
+    err400.status = 400;
+    err400.data = { error: '仅可采购 active 变体' };
+
+    mockAuthFetch
+      .mockResolvedValueOnce({
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: [
+              {
+                id: 'var-legacy',
+                variantId: 'var-legacy',
+                productId: 'prod-1',
+                name: 'Legacy Tee',
+                sku: 'TEE-OLD',
+                shortage: 4,
+                avgUnitCost: 12,
+                orderIds: ['o-100', 'o-101'],
+              },
+            ],
+            filters: { categories: [], brands: [] },
+          }),
+      })
+      .mockRejectedValueOnce(err400)
+      .mockResolvedValueOnce({
+        json: () => Promise.resolve({ success: true, data: { id: 'po-fallback' } }),
+      });
+
+    const { loadData, toggleSelect, items, createPOFromSelected } = useGoodsOverview();
+    await loadData();
+    toggleSelect(items.value[0]);
+    const result = await createPOFromSelected();
+
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual({ id: 'po-fallback' });
+    expect(mockAuthFetch).toHaveBeenNthCalledWith(
+      3,
+      API.MANAGE_PURCHASE_ORDER_FROM_ORDERS,
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ 'Idempotency-Key': expect.any(String) }),
+      })
+    );
+  });
 });

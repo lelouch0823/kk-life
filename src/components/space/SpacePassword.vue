@@ -18,22 +18,33 @@
             type="password"
             size="lg"
             class="mb-4"
+            :disabled="loading"
             :placeholder="t('gallery.enterPassword')"
             :aria-label="t('gallery.enterPassword')"
             autocomplete="current-password"
+            @update:model-value="localError = ''"
           />
-          <AppButton type="submit" variant="primary" size="lg" block :loading="loading">
+          <AppButton
+            type="submit"
+            variant="primary"
+            size="lg"
+            block
+            :loading="loading"
+            :disabled="loading"
+          >
             {{ t('gallery.confirm') }}
           </AppButton>
         </form>
-        <p v-if="error" class="text-danger mt-4 text-center text-sm">{{ error }}</p>
+        <p v-if="displayError" role="alert" class="text-danger mt-4 text-center text-sm">
+          {{ displayError }}
+        </p>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -42,16 +53,22 @@ import AppInput from '@/components/ui/AppInput.vue';
 const props = defineProps({
   error: { type: String, default: '' },
   onSubmit: { type: Function, default: () => {} },
-  // 提交中状态由父级驱动（emit 同步返回，组件内自建状态拦不住连点）
   loading: { type: Boolean, default: false },
 });
 
 const { t } = useI18n();
 const password = ref('');
+const localError = ref('');
+
+const displayError = computed(() => localError.value || props.error);
 
 const handleSubmit = () => {
-  if (password.value) {
-    props.onSubmit(password.value);
+  if (props.loading) return;
+  if (!password.value) {
+    localError.value = t('gallery.enterPasswordFirst');
+    return;
   }
+  localError.value = '';
+  props.onSubmit(password.value);
 };
 </script>

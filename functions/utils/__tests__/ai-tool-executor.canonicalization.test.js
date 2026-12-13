@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { executeAITool } from '../ai-tool-executor.js';
 
+const ADMIN_USER = { id: 'u-admin', type: 'admin', role: 'admin', permissions: ['admin:full'] };
+
 describe('executeAITool canonical api-first extensions', () => {
   it('returns customer orders through the order repository', async () => {
     const orderRepo = {
@@ -13,7 +15,7 @@ describe('executeAITool canonical api-first extensions', () => {
     const result = await executeAITool(
       'getCustomerOrders',
       { customerId: 'cus-1', limit: 5 },
-      { orderRepo }
+      { orderRepo, authzUser: ADMIN_USER }
     );
 
     expect(orderRepo.listForAdmin).toHaveBeenCalledWith({
@@ -29,7 +31,11 @@ describe('executeAITool canonical api-first extensions', () => {
       getSuggestions: vi.fn().mockResolvedValue([{ variant_id: 'var-1', shortage: 8 }]),
     };
 
-    const result = await executeAITool('getPurchaseSuggestions', {}, { purchaseOrderService });
+    const result = await executeAITool(
+      'getPurchaseSuggestions',
+      {},
+      { purchaseOrderService, authzUser: ADMIN_USER }
+    );
 
     expect(purchaseOrderService.getSuggestions).toHaveBeenCalled();
     expect(result).toEqual(
@@ -38,5 +44,12 @@ describe('executeAITool canonical api-first extensions', () => {
         total: 1,
       })
     );
+  });
+
+  it('denies execution fail-closed when authzUser is omitted', async () => {
+    const orderRepo = { listForAdmin: vi.fn() };
+    const result = await executeAITool('getCustomerOrders', { customerId: 'cus-1' }, { orderRepo });
+    expect(result).toEqual({ error: true, message: 'AI tool permission denied' });
+    expect(orderRepo.listForAdmin).not.toHaveBeenCalled();
   });
 });

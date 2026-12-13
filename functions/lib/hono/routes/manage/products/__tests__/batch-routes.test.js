@@ -46,7 +46,7 @@ vi.mock('../../../../_shared/audit-helpers.js', async () => {
   };
 });
 
-vi.mock('../cache-helpers.js', () => ({
+vi.mock('../../../../../../services/_shared/cache-invalidation.js', () => ({
   scheduleProductCacheInvalidation: mocks.scheduleProductCacheInvalidation,
   scheduleCategoryCacheInvalidation: mocks.scheduleCategoryCacheInvalidation,
 }));

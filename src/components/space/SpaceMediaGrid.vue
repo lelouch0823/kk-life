@@ -8,7 +8,7 @@
       <!-- Product Images (Read-only) -->
       <div
         v-for="(imgSrc, index) in productImages"
-        :key="`product-img-${index}`"
+        :key="imgSrc || `product-img-${index}`"
         class="group relative aspect-square overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted)"
       >
         <AppImage
@@ -26,17 +26,23 @@
         </div>
       </div>
 
-      <!-- Space Files (Draggable) -->
+      <!-- Space Files (Draggable via useDragSort: desktop + touch) -->
       <div
         v-for="(file, index) in localFiles"
         :key="file.id"
-        class="group relative aspect-square cursor-grab overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) transition-shadow hover:shadow-md active:cursor-grabbing"
+        :data-sortable-index="index"
+        class="group relative aspect-square cursor-grab overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) transition-all hover:shadow-md active:cursor-grabbing"
+        :class="getDragClass(index)"
         draggable="true"
-        @dragstart="onDragStart($event, index)"
-        @dragenter="onDragEnter($event, index)"
-        @dragover.prevent
-        @dragend="onDragEnd"
-        @drop="onDrop($event, index)"
+        @dragstart="handleDragStart(index, $event)"
+        @dragover.prevent="handleDragOver(index)"
+        @dragleave="handleDragLeave"
+        @dragend="handleDragEnd"
+        @drop.prevent="handleDrop(index)"
+        @touchstart="handleTouchStart(index, $event)"
+        @touchmove="handleTouchMove($event)"
+        @touchend="handleTouchEnd"
+        @touchcancel="handleTouchCancel"
       >
         <AppImage
           v-if="isImageFile(file)"
@@ -49,7 +55,7 @@
         />
         <div v-else class="flex size-full flex-col items-center justify-center p-4">
           <span class="text-muted mb-2 text-xs font-bold uppercase">{{
-            file.name?.split('.').pop()
+            getFileExt(file.name)
           }}</span>
           <span
             class="text-secondary line-clamp-2 text-center text-xs"
@@ -60,7 +66,7 @@
 
         <!-- 操作遮罩 -->
         <div
-          class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+          class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-100 transition-opacity lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
         >
           <AppButton
             :title="t('spaceManager.setCover')"
@@ -74,6 +80,7 @@
           </AppButton>
           <AppButton
             :title="t('spaceManager.remove')"
+            :aria-label="t('spaceManager.remove')"
             variant="danger"
             size="sm"
             class="!h-9 !w-9 rounded-full !px-0 shadow-sm hover:opacity-90 [&_span]:contents"
@@ -107,6 +114,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useDragSort } from '@/composables/useDragSort';
 import { isImage } from '@/utils/formatters';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
@@ -131,10 +139,8 @@ const emit = defineEmits(['setCover', 'remove', 'addFiles', 'reorder']);
 
 const { t } = useI18n();
 
-// Local copy of files for optimistic UI updates
 const localFiles = ref([...props.files]);
 
-// Watch for external changes
 watch(
   () => props.files,
   (newFiles) => {
@@ -142,40 +148,28 @@ watch(
   }
 );
 
-// Drag and Drop Logic
-const dragIndex = ref(null);
+const {
+  getDragClass,
+  handleDragStart,
+  handleDragEnd,
+  handleDragOver,
+  handleDragLeave,
+  handleDrop,
+  handleTouchStart,
+  handleTouchMove,
+  handleTouchEnd,
+  handleTouchCancel,
+} = useDragSort(localFiles, {
+  onReorder: (newItems) => {
+    localFiles.value = newItems;
+    emit('reorder', newItems);
+  },
+});
 
-const onDragStart = (e, index) => {
-  dragIndex.value = index;
-  e.dataTransfer.effectAllowed = 'move';
-  // Optional: Set a drag image or custom opacity
-  e.target.style.opacity = '0.5';
-};
-
-const onDragEnter = (_e, _index) => {
-  // Optional: Add visual feedback for drop target
-};
-
-const onDragEnd = (e) => {
-  dragIndex.value = null;
-  e.target.style.opacity = '1';
-};
-
-const onDrop = (e, dropIndex) => {
-  const startIndex = dragIndex.value;
-  if (startIndex === null || startIndex === dropIndex) return;
-
-  // Reorder local files
-  const items = [...localFiles.value];
-  const [draggedItem] = items.splice(startIndex, 1);
-  items.splice(dropIndex, 0, draggedItem);
-
-  localFiles.value = items;
-
-  // Emit reorder event with new list
-  emit('reorder', items);
-};
-
-// 检查文件是否为图片
 const isImageFile = (file) => isImage(file);
+const getFileExt = (name) => {
+  const safe = String(name || '');
+  const parts = safe.split('.');
+  return parts.length > 1 ? parts.pop().toUpperCase() : 'FILE';
+};
 </script>

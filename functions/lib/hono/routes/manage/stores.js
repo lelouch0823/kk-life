@@ -11,6 +11,12 @@ import {
 } from '../../_shared/data-scope.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
+import { bumpCacheGeneration, CACHE_SCOPES } from '../../_shared/cache-generation.js';
+import {
+  buildRequestFingerprint,
+  getCommandScopeKey,
+  runIdempotentCommand,
+} from '../_shared/command-idempotency.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import {
@@ -79,7 +85,12 @@ function getScope(c) {
   return c.get('dataScope') || resolveDataScope(c.get('user'));
 }
 
-function invalidateSalesProductsCache(c) {
+async function invalidateSalesProductsCache(c) {
+  try {
+    await bumpCacheGeneration(c.env, [CACHE_SCOPES.SALES_PRODUCTS, CACHE_SCOPES.MANAGE_STORES]);
+  } catch {
+    // 缓存代际失效不阻断写主链路
+  }
   try {
     const origin = new URL(c.req.url).origin;
     scheduleCacheScopeInvalidation(c, [`${origin}/api/sales/products`]);
@@ -111,7 +122,7 @@ app.put(
     const { visibilityMode } = c.req.valid('json');
     const service = new StoreInventoryService(c.env.DB);
     const updated = await service.setGlobalVisibilityMode(visibilityMode);
-    invalidateSalesProductsCache(c);
+    await invalidateSalesProductsCache(c);
 
     scheduleAuditEvent(c, {
       domain: 'stores',
@@ -296,7 +307,7 @@ app.get('/:id/inventory', async (c) => {
 });
 
 /**
- * POST /:id/inventory - 调整指定门店本地现货库存（总部或本店店长可用，原子防负库存）
+ * POST /:id/inventory - 调整指定门店本地现货库存（总部或本店店长可用，原子台账 + 幂等防重扣）
  */
 app.post(
   '/:id/inventory',
@@ -306,30 +317,54 @@ app.post(
     const id = c.req.param('id');
     const body = c.req.valid('json');
     const scope = getScope(c);
+    const actor = c.get('user');
 
-    const service = new StoreInventoryService(c.env.DB);
-    const updated = await service.adjustStoreInventory(id, body.variantId, body, { scope });
-    invalidateSalesProductsCache(c);
-
-    scheduleAuditEvent(c, {
-      domain: 'stores',
-      action: 'store.inventory.adjust',
-      result: 'success',
-      severity: 'high',
-      targetType: 'store_inventory',
-      targetId: `${id}:${body.variantId}`,
-      summary: `Adjusted store ${id} inventory for variant ${body.variantId} (${body.mode}: ${body.quantity} -> ${updated.onHand})`,
-      metadata: {
+    return runIdempotentCommand(c, {
+      commandType: 'store_inventory_adjust',
+      scopeKey: `${getCommandScopeKey(c, 'store_inventory_adjust')}:${id}`,
+      requestFingerprint: buildRequestFingerprint({
         storeId: id,
         variantId: body.variantId,
         mode: body.mode,
         quantity: body.quantity,
-        onHand: updated.onHand,
-        note: body.note || null,
+        note: body.note ?? null,
+      }),
+      mismatchMessage: '同一个幂等键不能提交不同的门店库存调整请求',
+      inFlightMessage: '门店库存调整正在处理中，请稍后重试',
+      requireIdempotencyKey: true,
+      deleteReservationOnFailure: true,
+      execute: async ({ reservation }) => {
+        const service = new StoreInventoryService(c.env.DB);
+        const updated = await service.adjustStoreInventory(id, body.variantId, body, {
+          scope,
+          actor,
+          referenceId: reservation?.record?.command_id || null,
+        });
+        return { success: true, data: updated };
+      },
+      onSuccess: async (responseBody) => {
+        const updated = responseBody?.data || {};
+        await invalidateSalesProductsCache(c);
+
+        scheduleAuditEvent(c, {
+          domain: 'stores',
+          action: 'store.inventory.adjust',
+          result: 'success',
+          severity: 'high',
+          targetType: 'store_inventory',
+          targetId: `${id}:${body.variantId}`,
+          summary: `Adjusted store ${id} inventory for variant ${body.variantId} (${body.mode}: ${body.quantity} -> ${updated.onHand})`,
+          metadata: {
+            storeId: id,
+            variantId: body.variantId,
+            mode: body.mode,
+            quantity: body.quantity,
+            onHand: updated.onHand,
+            note: body.note || null,
+          },
+        });
       },
     });
-
-    return c.json({ success: true, data: updated });
   }
 );
 
@@ -384,7 +419,7 @@ const handleUpdateStore = async (c) => {
   const body = c.req.valid('json');
   const repo = new StoreRepository(c.env.DB);
   const store = await repo.update(id, body);
-  invalidateSalesProductsCache(c);
+  await invalidateSalesProductsCache(c);
 
   scheduleAuditEvent(c, {
     domain: 'stores',

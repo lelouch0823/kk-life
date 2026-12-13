@@ -187,3 +187,51 @@ export async function resolveSalespersonSlot(
   }
   return rawValue;
 }
+
+/**
+ * 将采购单 from_orders 模式下的订单号（如 ORD-20260401-XXXX）或 UUID 解析为真实的活跃订单 ID，
+ * 自动过滤归档订单（archived_at IS NULL）并强制遵守门店数据范围（storeIds）。
+ *
+ * @param {string[]|any} orderIds
+ * @param {{ db?: Object, storeIds?: string[]|null }} [deps]
+ * @returns {Promise<string[]|any>}
+ */
+export async function resolvePurchaseOrderOrderIdsSlot(
+  orderIds,
+  { db = null, storeIds = null } = {}
+) {
+  if (!Array.isArray(orderIds) || orderIds.length === 0) return orderIds;
+  if (!db || typeof db.prepare !== 'function') return orderIds;
+
+  const normalizedTokens = Array.from(
+    new Set(orderIds.map((item) => String(item || '').trim()).filter(Boolean))
+  ).slice(0, 90);
+  if (normalizedTokens.length === 0) return [];
+
+  if (Array.isArray(storeIds) && storeIds.length === 0) {
+    return [];
+  }
+
+  const scopedStores = Array.isArray(storeIds)
+    ? storeIds.map((id) => String(id || '').trim()).filter(Boolean).slice(0, 80)
+    : null;
+  const storeClause =
+    scopedStores && scopedStores.length > 0
+      ? ` AND store_id IN (${scopedStores.map(() => '?').join(', ')})`
+      : '';
+
+  const resolvedIds = [];
+  for (const token of normalizedTokens) {
+    const row = await db
+      .prepare(
+        `SELECT id FROM orders WHERE (id = ? OR UPPER(order_no) = UPPER(?)) AND archived_at IS NULL${storeClause} LIMIT 1`
+      )
+      .bind(token, token, ...(scopedStores || []))
+      .first();
+    if (row?.id) {
+      resolvedIds.push(row.id);
+    }
+  }
+
+  return Array.from(new Set(resolvedIds));
+}

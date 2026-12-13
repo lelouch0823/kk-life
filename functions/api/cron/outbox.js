@@ -1,52 +1,110 @@
-import { success, error } from '../utils/response.js';
-import { isCronAuthorized } from '../utils/cron-auth.js';
+import { success } from '../utils/response.js';
+import { guardCronRoute } from '../../lib/cron/runner.js';
 import {
   DomainOutboxDispatchService,
   OUTBOX_MAX_ATTEMPTS,
 } from '../../services/DomainOutboxDispatchService.js';
-import { DOMAIN_OUTBOX_CONSUMERS } from '../../services/DomainOutboxConsumers.js';
-import { createPollerState } from '../../services/consumers/_shared.js';
+import {
+  DOMAIN_OUTBOX_CONSUMERS,
+  getActiveOutboxConsumerEntries,
+} from '../../services/DomainOutboxConsumers.js';
+import {
+  INTERNAL_CACHE_ORIGIN,
+  createPollerState,
+} from '../../services/consumers/_shared.js';
 import { runConcurrent } from '../../lib/async/runConcurrent.js';
 import { OutboxRuntimeStateRepository } from '../../repositories/OutboxRuntimeStateRepository.js';
+import { BlobRepository } from '../../repositories/BlobRepository.js';
 
-// emailNotify 消费者已在 DomainEventCatalog 中为订单类事件注册：
-// 邮件未配置（EMAIL_ENABLED 关闭）时 EmailService 会优雅降级为 no-op
-// B-L3：从消费者注册表派生白名单，消除"注册表与 cron 白名单"双源漂移——
-// 新增消费者（如 channelNotify）注册即可被执行，无需同步维护本清单
-const ACTIVE_CONSUMERS = Object.keys(DOMAIN_OUTBOX_CONSUMERS);
 const DEFAULT_JOB_CONCURRENCY = 4;
 const DEFAULT_MAX_ROUNDS = 4;
 const DEFAULT_CLAIM_BATCH_SIZE = 50;
 const REQUEST_JOB_CONCURRENCY = 1;
 const REQUEST_MAX_ROUNDS = 1;
 const REQUEST_CLAIM_BATCH_SIZE = 10;
+const DEFAULT_CRON_MAX_DURATION_MS = 25_000;
+const DEFAULT_REQUEST_MAX_DURATION_MS = 10_000;
+const PRE_EXECUTION_LEASE_SAFETY_MS = 5_000;
 
 // ── 保留策略与 CAS 延迟 GC ──────────────────────────────────
-// 已发布任务与陈旧失败任务定期清理，防止 outbox_consumer_jobs / domain_outbox
-// 随写操作无限增长（每个事件产生 1 + N 消费者行）。AI 请求遥测同样按期清理。
 const OUTBOX_RETENTION_DAYS = 7;
-// B-L4：耗尽重试的死信任务保留 30 天——保留期从"7 天内送达"的投递保证
-// 退化为"7 天"的窗口太短，外部端点恢复后无法重放
 const OUTBOX_DEAD_LETTER_RETENTION_DAYS = 30;
 const AI_TRACE_RETENTION_DAYS = 30;
-// 命令幂等终态记录（committed/failed）保留期：in_flight 由 stale 接管自愈，
-// 终态记录只服务于同键重放，过期即可清理（审查 M2）
+const WEBHOOK_LOG_RETENTION_DAYS = 30;
+const EMAIL_LOG_RETENTION_DAYS = 30;
+const OUTBOX_REPLAY_RUN_RETENTION_DAYS = 90;
 const COMMAND_IDEMPOTENCY_RETENTION_DAYS = 7;
-// 单次 Cron 保留期清理每条 DELETE 的分批硬上限，全部基于 0115 索引执行，杜绝全表扫与超时
+
 export const RETENTION_DELETE_BATCH_LIMIT = 500;
-// CAS 延迟 GC 默认宽限期（10 分钟）与单批清理上限（与 Wave 3 blob-utils.js 共享 blobs.gc_eligible_at 契约）
 export const DEFAULT_BLOB_GC_GRACE_MS = 10 * 60 * 1000;
 export const DEFAULT_BLOB_GC_BATCH_LIMIT = 100;
+export const DEFAULT_BLOB_GC_LEASE_MS = 60_000;
+export const DEFAULT_BLOB_GC_MAX_DURATION_MS = 10_000;
+
+function resolveActiveConsumerEntries() {
+  if (typeof getActiveOutboxConsumerEntries === 'function') {
+    const entries = getActiveOutboxConsumerEntries();
+    if (Array.isArray(entries) && entries.length > 0) {
+      return entries;
+    }
+  }
+  // 兼容单测仅 mock DOMAIN_OUTBOX_CONSUMERS 的场景，仍强制按 Stage 1 -> 2 -> 3 排序并跳过未启用消费者
+  return Object.entries(DOMAIN_OUTBOX_CONSUMERS || {})
+    .filter(([, handler]) => typeof handler === 'function')
+    .map(([name, handler]) => ({
+      name,
+      handler,
+      stage:
+        name === 'cache'
+          ? 2
+          : name === 'webhook' || name === 'emailNotify' || name === 'channelNotify'
+            ? 3
+            : 1,
+      enabled: name !== 'channelNotify',
+      leaseMs:
+        name === 'webhook' || name === 'emailNotify'
+          ? 60_000
+          : name === 'visualIndex'
+            ? 45_000
+            : 30_000,
+      claimBatchSize:
+        name === 'webhook' || name === 'emailNotify'
+          ? 10
+          : name === 'visualIndex'
+            ? 15
+            : 25,
+    }))
+    .filter((entry) => entry.enabled)
+    .sort((a, b) => a.stage - b.stage);
+}
+
+function resolvePollerBaseUrl(requestUrl) {
+  if (requestUrl) {
+    try {
+      const parsed = new URL(requestUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // fallback below
+    }
+  }
+  return INTERNAL_CACHE_ORIGIN;
+}
 
 export async function runOutboxRetentionCleanup(db, nowTs, env = null, options = {}) {
-  const outboxCutoff = nowTs - OUTBOX_RETENTION_DAYS * 24 * 60 * 60 * 1000;
-  const traceCutoff = nowTs - AI_TRACE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
-  const deadLetterCutoff = nowTs - OUTBOX_DEAD_LETTER_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const dayMs = 24 * 60 * 60 * 1000;
+  const outboxCutoff = nowTs - OUTBOX_RETENTION_DAYS * dayMs;
+  const traceCutoff = nowTs - AI_TRACE_RETENTION_DAYS * dayMs;
+  const deadLetterCutoff = nowTs - OUTBOX_DEAD_LETTER_RETENTION_DAYS * dayMs;
+  const webhookLogCutoff = nowTs - WEBHOOK_LOG_RETENTION_DAYS * dayMs;
+  const emailLogCutoff = nowTs - EMAIL_LOG_RETENTION_DAYS * dayMs;
+  const replayRunCutoff = nowTs - OUTBOX_REPLAY_RUN_RETENTION_DAYS * dayMs;
   const commandRetentionDays = Math.max(
     1,
     Number(env?.COMMAND_IDEMPOTENCY_RETENTION_DAYS) || COMMAND_IDEMPOTENCY_RETENTION_DAYS
   );
-  const commandCutoff = nowTs - commandRetentionDays * 24 * 60 * 60 * 1000;
+  const commandCutoff = nowTs - commandRetentionDays * dayMs;
   const batchLimit =
     Number.isInteger(options.batchLimit) && options.batchLimit > 0
       ? options.batchLimit
@@ -68,7 +126,7 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
     .bind(outboxCutoff, batchLimit)
     .run();
 
-  // 1b) 已达重试上限的死信任务：保留 30 天后分批限量删除（拆分 OR 以命中 idx_outbox_consumer_jobs_status_updated）
+  // 1b) 已达重试上限的死信任务：保留 30 天后分批限量删除
   const deadLetterJobsDeleted = await db
     .prepare(
       `DELETE FROM outbox_consumer_jobs
@@ -84,7 +142,7 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
     .bind(deadLetterCutoff, OUTBOX_MAX_ATTEMPTS, batchLimit)
     .run();
 
-  // 2) 无剩余消费者任务的事件本体（命中 idx_domain_outbox_created_sequence + idx_outbox_consumer_jobs_event_id）
+  // 2) 无剩余消费者任务的事件本体
   const eventsDeleted = await db
     .prepare(
       `DELETE FROM domain_outbox
@@ -103,7 +161,7 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
     .bind(outboxCutoff, batchLimit)
     .run();
 
-  // 3) AI 请求遥测 span（30 天，命中 idx_ai_request_spans_created_at）
+  // 3) AI 请求遥测 span（30 天）
   const spansDeleted = await db
     .prepare(
       `DELETE FROM ai_request_spans
@@ -117,7 +175,7 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
     .bind(traceCutoff, batchLimit)
     .run();
 
-  // 4) AI 请求遥测 trace（30 天，PK 为 request_id，命中 idx_ai_request_traces_created_at）
+  // 4) AI 请求遥测 trace（30 天）
   const tracesDeleted = await db
     .prepare(
       `DELETE FROM ai_request_traces
@@ -131,8 +189,7 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
     .bind(traceCutoff, batchLimit)
     .run();
 
-  // 5) 命令幂等终态记录（committed/failed）：仅分批清理超过保留期的终态行，
-  //    in_flight 记录由 stale 接管机制自愈（命中 idx_command_idempotency_status_updated_at）
+  // 5) 命令幂等终态记录（committed/failed）
   const commandsDeleted = await db
     .prepare(
       `DELETE FROM command_idempotency
@@ -147,6 +204,48 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
     .bind(commandCutoff, batchLimit)
     .run();
 
+  // 6) Webhook 投递日志（30 天，命中 idx_webhook_logs_created）
+  const webhookLogsDeleted = await db
+    .prepare(
+      `DELETE FROM webhook_logs
+       WHERE id IN (
+         SELECT id
+         FROM webhook_logs
+         WHERE created_at < ?
+         LIMIT ?
+       )`
+    )
+    .bind(webhookLogCutoff, batchLimit)
+    .run();
+
+  // 7) 邮件投递日志（30 天，PK 为 event_id，命中 0123 idx_email_delivery_logs_created_at）
+  const emailLogsDeleted = await db
+    .prepare(
+      `DELETE FROM email_delivery_logs
+       WHERE event_id IN (
+         SELECT event_id
+         FROM email_delivery_logs
+         WHERE created_at < ?
+         LIMIT ?
+       )`
+    )
+    .bind(emailLogCutoff, batchLimit)
+    .run();
+
+  // 8) Outbox 重放记录（90 天）
+  const replayRunsDeleted = await db
+    .prepare(
+      `DELETE FROM outbox_replay_runs
+       WHERE id IN (
+         SELECT id
+         FROM outbox_replay_runs
+         WHERE created_at < ?
+         LIMIT ?
+       )`
+    )
+    .bind(replayRunCutoff, batchLimit)
+    .run();
+
   const publishedCount = Number(publishedJobsDeleted?.meta?.changes || 0);
   const deadLetterCount = Number(deadLetterJobsDeleted?.meta?.changes || 0);
   const jobsCount = publishedCount + deadLetterCount;
@@ -154,9 +253,25 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
   const spansCount = Number(spansDeleted?.meta?.changes || 0);
   const tracesCount = Number(tracesDeleted?.meta?.changes || 0);
   const commandsCount = Number(commandsDeleted?.meta?.changes || 0);
-  if (jobsCount + eventsCount + spansCount + tracesCount + commandsCount > 0) {
+  const webhookLogsCount = Number(webhookLogsDeleted?.meta?.changes || 0);
+  const emailLogsCount = Number(emailLogsDeleted?.meta?.changes || 0);
+  const replayRunsCount = Number(replayRunsDeleted?.meta?.changes || 0);
+
+  if (
+    jobsCount +
+      eventsCount +
+      spansCount +
+      tracesCount +
+      commandsCount +
+      webhookLogsCount +
+      emailLogsCount +
+      replayRunsCount >
+    0
+  ) {
     console.log(
-      `[OutboxRetention] removed ${jobsCount} consumer jobs (published=${publishedCount}, deadLetter=${deadLetterCount}), ${eventsCount} events, ${spansCount} spans, ${tracesCount} traces, ${commandsCount} command idempotency records (cutoff=${outboxCutoff})`
+      `[OutboxRetention] removed ${jobsCount} consumer jobs (published=${publishedCount}, deadLetter=${deadLetterCount}), ` +
+        `${eventsCount} events, ${spansCount} spans, ${tracesCount} traces, ${commandsCount} command idempotency records, ` +
+        `${webhookLogsCount} webhook logs, ${emailLogsCount} email logs, ${replayRunsCount} replay runs (cutoff=${outboxCutoff})`
     );
   }
   return {
@@ -167,16 +282,34 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
     aiSpansDeleted: spansCount,
     aiTracesDeleted: tracesCount,
     commandIdempotencyDeleted: commandsCount,
+    webhookLogsDeleted: webhookLogsCount,
+    emailDeliveryLogsDeleted: emailLogsCount,
+    outboxReplayRunsDeleted: replayRunsCount,
   };
 }
 
 /**
- * CAS 延迟 GC 清理步骤（与 Wave 3 blob-utils.js 共享 blobs.gc_eligible_at 契约）
- * - blob-utils.js 在 ref_count 归零时写入 gc_eligible_at = Date.now()，复命中递增时清空为 NULL
- * - 本步骤在宽限期（默认 10 分钟）后分批扫描，先原子认领 DELETE FROM blobs，仅当 changes === 1 时删除 R2 对象
- * - 单条容错（try/catch），单条失败不中断整批
+ * CAS 延迟 GC 两阶段墓碑清理（OUT-03）：
+ * 1. 前置校验 `env?.R2_BUCKET`，缺绑定直接返回不触碰任何 D1 墓碑；
+ * 2. 经 `BlobRepository.claimBlobsForGc` 原子过渡 `pending_gc -> deleting` 并绑定唯一 `gc_token` 与租约；
+ * 3. 先删除物理键 `blob.storage_key || blob.content_hash` 对应的 R2 对象，再凭 `gc_token` 调用 `completeBlobGc` 删除行；
+ *    若删除期间发生同 hash 并发重传，上传侧已分配新不可变物理键并重置 `gc_state='active'`，旧 `completeBlobGc` 必然命中 0 行，
+ *    实现零 ABA 误删；
+ * 4. 单条失败释放租约归还 `pending_gc` 不中断批处理；触达墙钟预算时释放剩余未处理租约优雅收尾。
  */
 export async function runDelayedBlobGc(db, env, nowTs, options = {}) {
+  if (!env?.R2_BUCKET) {
+    return {
+      scanned: 0,
+      claimed: 0,
+      r2Deleted: 0,
+      skipped: 0,
+      failed: 0,
+    };
+  }
+
+  const getNow = typeof options.now === 'function' ? options.now : () => Date.now();
+  const startedAt = getNow();
   const envGraceMs = Number(env?.BLOB_GC_GRACE_MS);
   const gracePeriodMs =
     options.gracePeriodMs !== undefined && Number.isFinite(Number(options.gracePeriodMs))
@@ -188,91 +321,78 @@ export async function runDelayedBlobGc(db, env, nowTs, options = {}) {
     Number.isInteger(options.batchLimit) && options.batchLimit > 0
       ? options.batchLimit
       : DEFAULT_BLOB_GC_BATCH_LIMIT;
+  const leaseMs =
+    Number.isFinite(Number(options.leaseMs)) && Number(options.leaseMs) > 0
+      ? Math.trunc(Number(options.leaseMs))
+      : DEFAULT_BLOB_GC_LEASE_MS;
+  const maxDurationMs =
+    Number.isFinite(Number(options.maxDurationMs)) && Number(options.maxDurationMs) > 0
+      ? Number(options.maxDurationMs)
+      : DEFAULT_BLOB_GC_MAX_DURATION_MS;
+
   const gcCutoff = nowTs - gracePeriodMs;
+  const blobRepo = options.blobRepo || new BlobRepository(db, { now: () => nowTs });
 
-  const { results: candidates = [] } = await db
-    .prepare(
-      `SELECT content_hash, size, mime_type
-       FROM blobs
-       WHERE ref_count <= 0
-         AND gc_eligible_at IS NOT NULL
-         AND gc_eligible_at <= ?
-       LIMIT ?`
-    )
-    .bind(gcCutoff, batchLimit)
-    .all();
+  const claimedBlobs = await blobRepo.claimBlobsForGc({
+    nowTs,
+    eligibleBeforeTs: gcCutoff,
+    limit: batchLimit,
+    leaseMs,
+  });
 
-  let claimed = 0;
   let r2Deleted = 0;
   let skipped = 0;
   let failed = 0;
 
-  for (const row of candidates || []) {
-    const contentHash = row?.content_hash;
-    if (!contentHash) continue;
+  for (let i = 0; i < claimedBlobs.length; i += 1) {
+    if (i > 0 && getNow() - startedAt >= maxDurationMs) {
+      for (let j = i; j < claimedBlobs.length; j += 1) {
+        const remaining = claimedBlobs[j];
+        await blobRepo
+          .releaseBlobGcLease(remaining.content_hash, remaining.gc_token)
+          .catch(() => {});
+        skipped += 1;
+      }
+      break;
+    }
+
+    const blob = claimedBlobs[i];
+    const physicalKey = blob.storage_key || blob.content_hash;
+    if (!physicalKey) {
+      skipped += 1;
+      continue;
+    }
 
     try {
-      const claimResult = await db
-        .prepare(
-          `DELETE FROM blobs
-           WHERE content_hash = ?
-             AND ref_count <= 0
-             AND gc_eligible_at IS NOT NULL
-             AND gc_eligible_at <= ?`
-        )
-        .bind(contentHash, gcCutoff)
-        .run();
-
-      if (Number(claimResult?.meta?.changes || 0) !== 1) {
-        skipped += 1;
-        continue;
-      }
-
-      claimed += 1;
-
-      if (env?.R2_BUCKET) {
-        try {
-          await env.R2_BUCKET.delete(contentHash);
-          r2Deleted += 1;
-        } catch (r2Error) {
-          // R2 删除失败时幂等补回墓碑行，保留下次 Cron 重试入口（不干扰并发重新上传行）
-          try {
-            await db
-              .prepare(
-                `INSERT OR IGNORE INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
-                 VALUES (?, ?, ?, 0, ?, ?)`
-              )
-              .bind(contentHash, row.size ?? 0, row.mime_type ?? null, nowTs, gcCutoff)
-              .run();
-          } catch (tombstoneError) {
-            console.error(
-              '[BlobGC] Failed to restore tombstone row after R2 delete failure:',
-              contentHash,
-              tombstoneError?.message || tombstoneError
-            );
-          }
-          throw r2Error;
-        }
-      }
+      await env.R2_BUCKET.delete(physicalKey);
+      r2Deleted += 1;
+      await blobRepo.completeBlobGc(blob.content_hash, blob.gc_token);
     } catch (itemError) {
       failed += 1;
+      await blobRepo.releaseBlobGcLease(blob.content_hash, blob.gc_token).catch((releaseError) => {
+        console.error(
+          '[BlobGC] Failed to release GC lease:',
+          blob.content_hash,
+          releaseError?.message || releaseError
+        );
+      });
       console.error(
         '[BlobGC] Failed to clean blob:',
-        contentHash,
+        blob.content_hash,
         itemError?.message || itemError
       );
     }
   }
 
-  if (claimed > 0 || failed > 0) {
+  if (claimedBlobs.length > 0 || failed > 0) {
     console.log(
-      `[BlobGC] scanned=${candidates.length}, claimed=${claimed}, r2Deleted=${r2Deleted}, skipped=${skipped}, failed=${failed} (cutoff=${gcCutoff})`
+      `[BlobGC] scanned=${claimedBlobs.length}, claimed=${claimedBlobs.length}, r2Deleted=${r2Deleted}, skipped=${skipped}, failed=${failed} (cutoff=${gcCutoff})`
     );
   }
 
   return {
-    scanned: (candidates || []).length,
-    claimed,
+    scanned: claimedBlobs.length,
+    claimed: claimedBlobs.length,
     r2Deleted,
     skipped,
     failed,
@@ -280,7 +400,7 @@ export async function runDelayedBlobGc(db, env, nowTs, options = {}) {
 }
 
 async function processOutboxJob({
-  consumerName,
+  consumerEntry,
   job,
   env,
   baseUrl,
@@ -289,24 +409,46 @@ async function processOutboxJob({
   getNow,
   state,
 }) {
+  const consumerName = consumerEntry.name;
   const ownerWorkerId = job?.leased_by || workerId || null;
+  const hasLeaseEpoch = Number.isInteger(job?.lease_epoch);
+
+  // 执行前租约安全守卫：若剩余租约不足 5s，直接放弃执行，避免在租约临期边缘触发并发双跑
+  if (
+    job?.leased_until !== undefined &&
+    job?.leased_until !== null &&
+    getNow() >= Number(job.leased_until) - PRE_EXECUTION_LEASE_SAFETY_MS
+  ) {
+    console.warn('[outbox] skipping job execution due to near-expired lease', {
+      jobId: job.id,
+      consumerName,
+      leasedUntil: job.leased_until,
+    });
+    return { published: 0, failed: 0 };
+  }
+
   try {
-    const consumer = DOMAIN_OUTBOX_CONSUMERS[consumerName];
+    const consumer = consumerEntry.handler || DOMAIN_OUTBOX_CONSUMERS[consumerName];
     if (typeof consumer !== 'function') {
       throw new Error(`unknown outbox consumer: ${consumerName}`);
     }
 
+    // 统一规范事件契约：event.id 恒等于 domain_outbox.id，消除与 OutboxReplayService 的双套契约漂移（OUT-05）
+    const canonicalEventId = job.event_id || job.id;
     await consumer({
       db: env.DB,
       env,
       event: {
-        id: job.id,
-        event_id: job.event_id,
+        id: canonicalEventId,
+        event_id: canonicalEventId,
+        job_id: job.id,
         event_type: job.event_type,
+        event_version: job.event_version ?? 1,
         aggregate_type: job.aggregate_type,
         aggregate_id: job.aggregate_id,
         correlation_id: job.correlation_id,
         causation_id: job.causation_id,
+        occurred_at: job.occurred_at ?? null,
         payload_json: job.payload_json,
       },
       job,
@@ -314,23 +456,29 @@ async function processOutboxJob({
       state,
     });
 
-    const result = await dispatchService.markPublished(job.id, getNow(), ownerWorkerId);
+    const result = hasLeaseEpoch
+      ? await dispatchService.markPublished(job.id, getNow(), ownerWorkerId, job.lease_epoch)
+      : await dispatchService.markPublished(job.id, getNow(), ownerWorkerId);
     if (result?.meta && Number(result.meta.changes) === 0) {
       console.warn('[outbox] markPublished skipped due to lost lease ownership', {
         jobId: job.id,
         consumerName,
         workerId: ownerWorkerId,
+        leaseEpoch: job?.lease_epoch ?? null,
       });
       return { published: 0, failed: 0 };
     }
     return { published: 1, failed: 0 };
   } catch (jobError) {
-    const result = await dispatchService.markFailed(job, jobError, getNow(), ownerWorkerId);
+    const result = hasLeaseEpoch
+      ? await dispatchService.markFailed(job, jobError, getNow(), ownerWorkerId, job.lease_epoch)
+      : await dispatchService.markFailed(job, jobError, getNow(), ownerWorkerId);
     if (result?.meta && Number(result.meta.changes) === 0) {
       console.warn('[outbox] markFailed skipped due to lost lease ownership', {
         jobId: job.id,
         consumerName,
         workerId: ownerWorkerId,
+        leaseEpoch: job?.lease_epoch ?? null,
       });
       return { published: 0, failed: 0 };
     }
@@ -342,6 +490,7 @@ export async function runOutboxPoller({
   env,
   requestUrl,
   workerId = null,
+  mode = undefined,
   nowTs = undefined,
   now = undefined,
   jobConcurrency = undefined,
@@ -349,6 +498,7 @@ export async function runOutboxPoller({
   claimBatchSize = undefined,
   minRunIntervalMs = undefined,
   force = undefined,
+  maxDurationMs = undefined,
 }) {
   const getNow =
     typeof now === 'function'
@@ -357,19 +507,32 @@ export async function runOutboxPoller({
         ? () => nowTs
         : () => Date.now();
   const startTs = getNow();
-  const isRequestPathRun = workerId != null;
+  const resolvedMode =
+    mode === 'cron' || mode === 'request' ? mode : workerId != null ? 'request' : 'cron';
+  const isRequestPathRun = resolvedMode === 'request';
   const resolvedForce = force ?? false;
   const resolvedJobConcurrency =
     jobConcurrency ?? (isRequestPathRun ? REQUEST_JOB_CONCURRENCY : DEFAULT_JOB_CONCURRENCY);
   const resolvedMaxRounds =
     maxRounds ?? (isRequestPathRun ? REQUEST_MAX_ROUNDS : DEFAULT_MAX_ROUNDS);
-  const resolvedClaimBatchSize =
-    claimBatchSize ?? (isRequestPathRun ? REQUEST_CLAIM_BATCH_SIZE : DEFAULT_CLAIM_BATCH_SIZE);
+  const explicitBatchSize =
+    Number.isInteger(claimBatchSize) && claimBatchSize > 0 ? claimBatchSize : null;
   const resolvedMinRunIntervalMs = minRunIntervalMs ?? (isRequestPathRun ? 0 : undefined);
+  const resolvedMaxDurationMs =
+    Number.isFinite(Number(maxDurationMs)) && Number(maxDurationMs) > 0
+      ? Number(maxDurationMs)
+      : isRequestPathRun
+        ? DEFAULT_REQUEST_MAX_DURATION_MS
+        : DEFAULT_CRON_MAX_DURATION_MS;
+
   const dispatchService = new DomainOutboxDispatchService(env.DB);
   const runtimeStateRepo = new OutboxRuntimeStateRepository(env.DB);
-  const baseUrl = new URL(requestUrl).origin;
-  const resolvedWorkerId = workerId || `cron:${startTs}`;
+  const baseUrl = resolvePollerBaseUrl(requestUrl);
+  // 强制每次运行附带不可碰撞 UUID 围栏后缀，彻底消除同名 workerId 租约碰撞（OUT-07）
+  const baseWorkerPrefix = workerId ? String(workerId) : `cron:${startTs}`;
+  const resolvedWorkerId = `${baseWorkerPrefix}:${crypto.randomUUID()}`;
+  const activeConsumers = resolveActiveConsumerEntries();
+
   const lease = await runtimeStateRepo.tryAcquire({
     workerId: resolvedWorkerId,
     nowTs: startTs,
@@ -380,8 +543,8 @@ export async function runOutboxPoller({
   });
 
   const consumerStats = Object.fromEntries(
-    ACTIVE_CONSUMERS.map((consumerName) => [
-      consumerName,
+    activeConsumers.map((entry) => [
+      entry.name,
       {
         claimed: 0,
         published: 0,
@@ -406,31 +569,63 @@ export async function runOutboxPoller({
   let claimedCount = 0;
   let publishedCount = 0;
   let failedCount = 0;
-  // 共享状态一律由工厂函数创建（避免字面量漂移漏字段，如 invalidatedScopes）
-  const state = createPollerState();
+  let finalBacklog = null;
 
   try {
     while (rounds < resolvedMaxRounds) {
-      // 每轮刷新当前时间戳，避免长耗时轮次后复用初始 nowTs 导致后续轮次租约/退避漂移
+      if (rounds > 0 && getNow() - startTs >= resolvedMaxDurationMs) {
+        break;
+      }
+
       const roundNowTs = getNow();
       let roundClaimedCount = 0;
+      let roundDeadLetteredCount = 0;
+      // 每轮创建独立 PollerState：防止上一轮的 invalidatedScopes / refreshedReadModels 误伤下一轮新事件（OUT-06）
+      const state = createPollerState();
 
-      for (const consumerName of ACTIVE_CONSUMERS) {
+      for (const consumerEntry of activeConsumers) {
+        const consumerName = consumerEntry.name;
         const claimNowTs = Math.max(roundNowTs, getNow());
-        const jobs = await dispatchService.claimJobs(
-          consumerName,
-          resolvedWorkerId,
-          claimNowTs,
-          resolvedClaimBatchSize
-        );
+        const perConsumerBatch =
+          explicitBatchSize ??
+          (isRequestPathRun
+            ? Math.min(consumerEntry.claimBatchSize || REQUEST_CLAIM_BATCH_SIZE, REQUEST_CLAIM_BATCH_SIZE)
+            : consumerEntry.claimBatchSize || DEFAULT_CLAIM_BATCH_SIZE);
+
+        let jobs = [];
+        let deadLettered = 0;
+        if (typeof dispatchService.claimJobsWithMeta === 'function') {
+          const claimRes = await dispatchService.claimJobsWithMeta(
+            consumerName,
+            resolvedWorkerId,
+            claimNowTs,
+            perConsumerBatch,
+            { leaseMs: consumerEntry.leaseMs }
+          );
+          jobs = Array.isArray(claimRes?.claimed) ? claimRes.claimed : [];
+          deadLettered = Number(claimRes?.deadLettered || 0);
+        } else {
+          const claimedArr = await dispatchService.claimJobs(
+            consumerName,
+            resolvedWorkerId,
+            claimNowTs,
+            perConsumerBatch,
+            { leaseMs: consumerEntry.leaseMs }
+          );
+          jobs = Array.isArray(claimedArr) ? claimedArr : [];
+          deadLettered = Number(dispatchService?.lastClaimMeta?.deadLettered || 0);
+        }
+
         claimedCount += jobs.length;
         roundClaimedCount += jobs.length;
+        roundDeadLetteredCount += deadLettered;
         consumerStats[consumerName].claimed += jobs.length;
+
         const outcomes = await runConcurrent(
           jobs,
           (job) =>
             processOutboxJob({
-              consumerName,
+              consumerEntry,
               job,
               env,
               baseUrl,
@@ -441,6 +636,7 @@ export async function runOutboxPoller({
             }),
           resolvedJobConcurrency
         );
+
         const consumerPublished = outcomes.reduce(
           (sum, outcome) => sum + Number(outcome?.published || 0),
           0
@@ -455,7 +651,8 @@ export async function runOutboxPoller({
         consumerStats[consumerName].failed += consumerFailed;
       }
 
-      if (roundClaimedCount === 0) {
+      // 仅当本轮既未认领新任务、也未死信推进队头毒丸时才认为队列排空（OUT-07）
+      if (roundClaimedCount === 0 && roundDeadLetteredCount === 0) {
         break;
       }
 
@@ -464,8 +661,7 @@ export async function runOutboxPoller({
 
     const finishTs = getNow();
 
-    // 保留期清理与 CAS 延迟 GC 仅在 Cron 路径执行，彻底移出写请求热路径。
-    // 两者独立 try/catch，均为尽力而为的维护任务，失败不中断轮询主流程。
+    // 保留期清理与 CAS 延迟 GC 仅在 Cron 路径执行，彻底移出写请求热路径
     let retention = null;
     let blobGc = null;
     if (!isRequestPathRun) {
@@ -482,17 +678,7 @@ export async function runOutboxPoller({
       }
     }
 
-    const backlog = await dispatchService.countAvailableJobs(finishTs);
-    await runtimeStateRepo.finishLease({
-      scope: lease.scope,
-      leaseToken: lease.leaseToken,
-      nowTs: finishTs,
-      claimed: claimedCount,
-      published: publishedCount,
-      failed: failedCount,
-      backlog,
-      rounds,
-    });
+    finalBacklog = await dispatchService.countAvailableJobs(finishTs);
 
     return {
       claimed: claimedCount,
@@ -500,41 +686,44 @@ export async function runOutboxPoller({
       failed: failedCount,
       rounds,
       skipped: false,
-      backlog,
+      backlog: finalBacklog,
       consumers: consumerStats,
       ...(retention && { retention }),
       ...(blobGc && { blobGc }),
     };
-  } catch (err) {
-    await runtimeStateRepo.finishLease({
-      scope: lease.scope,
-      leaseToken: lease.leaseToken,
-      nowTs: getNow(),
-      claimed: claimedCount,
-      published: publishedCount,
-      failed: failedCount,
-      backlog: null,
-      rounds,
-    });
-    throw err;
+  } finally {
+    // 租约释放统一置于 finally 且吞掉二次异常，绝不覆盖主异常或导致租约卡死（OUT-07）
+    try {
+      await runtimeStateRepo.finishLease({
+        scope: lease.scope,
+        leaseToken: lease.leaseToken,
+        nowTs: getNow(),
+        claimed: claimedCount,
+        published: publishedCount,
+        failed: failedCount,
+        backlog: finalBacklog,
+        rounds,
+      });
+    } catch (releaseError) {
+      console.error('[outbox] finishLease failed:', releaseError?.message || releaseError);
+    }
   }
 }
 
 export async function onRequest(context) {
-  const { env, request } = context;
-
-  if (!isCronAuthorized(request, env)) {
-    return error('Unauthorized', 401);
-  }
-
-  try {
-    const result = await runOutboxPoller({
-      env,
-      requestUrl: request.url,
-    });
-
-    return success(result, 'Outbox poller completed');
-  } catch (err) {
-    return error(`Cron Outbox Failed: ${err.message}`, 500);
-  }
+  return guardCronRoute(context, {
+    scope: 'outbox',
+    leaseMs: 120_000,
+    allowedMethods: ['GET', 'POST'],
+    // runOutboxPoller 内部已持有共享的 default 租约（与请求路径热唤醒互斥），此处不重复加第二道锁
+    useLease: false,
+    handler: async ({ env, request }) => {
+      const result = await runOutboxPoller({
+        env,
+        requestUrl: request.url,
+        mode: 'cron',
+      });
+      return success(result, 'Outbox poller completed');
+    },
+  });
 }

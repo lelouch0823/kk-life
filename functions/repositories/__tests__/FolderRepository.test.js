@@ -284,6 +284,7 @@ describe('FolderRepository', () => {
         return stmt;
       }),
       batch: vi.fn(async () => [
+        { results: [{ guard_ok: '{}' }] },
         {
           results: [
             { id: 'f-1', content_hash: 'h1', storage_key: 'h1' },
@@ -310,14 +311,16 @@ describe('FolderRepository', () => {
       ],
     });
     expect(db.batch).toHaveBeenCalledTimes(1);
-    expect(prepared).toHaveLength(2);
-    expect(prepared[0].sql).toContain('WHERE id = ? AND is_deleted = 1');
-    expect(prepared[0].sql).toContain('DELETE FROM files');
-    expect(prepared[0].sql).toContain('RETURNING id, content_hash, storage_key');
+    expect(prepared).toHaveLength(3);
+    // Stmt 0: 活跃后代阻断断言（防止 ON DELETE CASCADE 误杀已还原活跃文件/目录）
+    expect(prepared[0].sql).toContain('json_extract');
     expect(prepared[1].sql).toContain('WHERE id = ? AND is_deleted = 1');
-    expect(prepared[1].sql).toContain('DELETE FROM folders');
-    expect(prepared[0].bind).toHaveBeenCalledWith('folder-trash');
+    expect(prepared[1].sql).toContain('DELETE FROM files');
+    expect(prepared[1].sql).toContain('RETURNING id, content_hash, storage_key');
+    expect(prepared[2].sql).toContain('WHERE id = ? AND is_deleted = 1');
+    expect(prepared[2].sql).toContain('DELETE FROM folders');
     expect(prepared[1].bind).toHaveBeenCalledWith('folder-trash');
+    expect(prepared[2].bind).toHaveBeenCalledWith('folder-trash');
   });
 
   it('paginates shared folders with sanitized limits', async () => {

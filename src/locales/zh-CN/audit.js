@@ -2,6 +2,7 @@
 // 由 src/utils/audit-log.ts 的标签映射迁移而来，配合 audit.actions.<raw_action>
 // 形式的动态 key 查询；未收录的新动作会走 audit-log.ts 的启发式回退
 export default {
+  filterAll: '全部',
   actions: {
     admin: {
       auth: {
@@ -349,9 +350,35 @@ export default {
     validate: '校验',
     void: '作废',
   },
+  results: {
+    success: '成功',
+    failed: '失败',
+    denied: '已拒绝',
+    blocked: '已拦截',
+    partial: '部分成功',
+  },
+  severities: {
+    normal: '常规',
+    info: '信息',
+    low: '低',
+    medium: '中',
+    high: '高危',
+    critical: '严重',
+  },
+  actorTypes: {
+    admin: '管理员',
+    user: '成员',
+    salesperson: '销售',
+    system: '系统',
+    cron: '定时任务',
+    oauth: 'OAuth 应用',
+    anonymous: '访客',
+  },
   misc: {
     targetObject: '目标对象',
     unknownActor: '未知',
     valueSeparator: '、',
+    keyValueSeparator: '：',
+    entrySeparator: '；',
   },
 };

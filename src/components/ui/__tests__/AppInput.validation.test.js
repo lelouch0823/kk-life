@@ -36,8 +36,8 @@ describe('AppInput 实时验证', () => {
       const input = wrapper.get('input');
       await input.trigger('blur');
 
-      // 应该有成功图标（绿色勾）
-      expect(wrapper.find('.text-success').exists()).toBe(true);
+      // 应该有高对比度成功状态指示
+      expect(wrapper.find('[data-validation-state="success"]').exists()).toBe(true);
       expect(wrapper.find('[role="alert"]').exists()).toBe(false);
     });
 
@@ -52,8 +52,8 @@ describe('AppInput 实时验证', () => {
       const input = wrapper.get('input');
       await input.trigger('blur');
 
-      // 应该有错误图标
-      expect(wrapper.find('.text-danger').exists()).toBe(true);
+      // 应该有高对比度错误状态指示
+      expect(wrapper.find('[data-validation-state="error"]').exists()).toBe(true);
       // 输入框应有错误边框样式
       expect(input.classes()).toContain('border-danger');
     });
@@ -238,6 +238,58 @@ describe('AppInput 实时验证', () => {
 
       expect(wrapper.emitted('change')).toBeTruthy();
       expect(wrapper.emitted('change')[0][0].target.value).toBe('6');
+    });
+
+    it('父组件传入新引用内联 validation 函数时不清空既有验证错误', async () => {
+      const wrapper = mount(AppInput, {
+        props: {
+          modelValue: '',
+          validation: (v) => (!v ? '不能为空' : null),
+        },
+      });
+
+      await wrapper.get('input').trigger('blur');
+      expect(wrapper.find('[role="alert"]').text()).toBe('不能为空');
+
+      // 模拟父组件重渲染生成新的内联箭头函数引用
+      await wrapper.setProps({ validation: (v) => (!v ? '不能为空' : null) });
+      expect(wrapper.find('[role="alert"]').text()).toBe('不能为空');
+    });
+
+    it('numeric 模式下输入与失焦均向 validation 传入归一化 Number', async () => {
+      const received = [];
+      const wrapper = mount(AppInput, {
+        props: {
+          modelValue: 10,
+          numeric: true,
+          validateOnChange: true,
+          debounceMs: 0,
+          validation: (v) => {
+            received.push(typeof v);
+            return typeof v === 'number' && v > 0 ? null : '须为正数';
+          },
+        },
+      });
+
+      const input = wrapper.get('input');
+      await input.trigger('blur');
+      await input.setValue('42');
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(received).toEqual(['number', 'number']);
+      expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([42]);
+    });
+
+    it('将外层布局 class 路由到根容器而非内部 input', () => {
+      const wrapper = mount(AppInput, {
+        props: { modelValue: '' },
+        attrs: { class: 'flex-1 mb-4', placeholder: '请输入' },
+      });
+
+      expect(wrapper.classes()).toContain('flex-1');
+      expect(wrapper.classes()).toContain('mb-4');
+      expect(wrapper.get('input').classes()).not.toContain('mb-4');
+      expect(wrapper.get('input').attributes('placeholder')).toBe('请输入');
     });
   });
 });

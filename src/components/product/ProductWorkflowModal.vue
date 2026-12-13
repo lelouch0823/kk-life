@@ -1,5 +1,11 @@
 <template>
-  <Modal v-model="isVisible" size="6xl" :title="modalTitle" body-class="p-0">
+  <Modal
+    :model-value="isVisible"
+    size="6xl"
+    :title="modalTitle"
+    body-class="p-0"
+    @update:model-value="handleOuterModalUpdate"
+  >
     <template #header>
       <div class="flex flex-1 items-center justify-between gap-4">
         <div class="min-w-0">
@@ -19,8 +25,9 @@
             v-if="mode === 'edit'"
             variant="white"
             size="sm"
+            data-testid="workflow-back-to-detail"
             class="!h-8"
-            @click="returnToDetail"
+            @click="requestReturnToDetail"
           >
             {{ t('product.workflow.back_to_detail', 'Back to Detail') }}
           </AppButton>
@@ -78,6 +85,7 @@
 
       <div v-if="mode === 'edit'" class="flex min-h-[300px] flex-col">
         <ProductCreateModal
+          ref="embeddedEditorRef"
           :model-value="true"
           embedded
           edit-mode
@@ -210,6 +218,7 @@ const editHydrationError = ref('');
 const detailHydrationPending = ref(false);
 const detailHydrationPromise = ref(null);
 const ignoreNextEmbeddedClose = ref(false);
+const embeddedEditorRef = ref(null);
 let detailHydrationRequestId = 0;
 
 const modalTitle = computed(() => {
@@ -298,6 +307,28 @@ const enterEdit = async () => {
 const returnToDetail = () => {
   ignoreNextEmbeddedClose.value = false;
   mode.value = 'detail';
+};
+
+const requestReturnToDetail = () => {
+  if (embeddedEditorRef.value?.requestClose) {
+    embeddedEditorRef.value.requestClose(() => returnToDetail());
+    return;
+  }
+  returnToDetail();
+};
+
+const handleOuterModalUpdate = (visible) => {
+  if (visible) {
+    isVisible.value = true;
+    return;
+  }
+  if (mode.value === 'edit' && embeddedEditorRef.value?.requestClose) {
+    embeddedEditorRef.value.requestClose(() => {
+      isVisible.value = false;
+    });
+    return;
+  }
+  isVisible.value = false;
 };
 
 const handleEditSuccess = () => {

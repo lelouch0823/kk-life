@@ -1,10 +1,10 @@
-import { ref, reactive, onScopeDispose, getCurrentScope } from 'vue';
+import { ref, reactive, onScopeDispose, getCurrentScope, toRaw } from 'vue';
 import { useAuth } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from './useI18n';
 import { ErrorCode, isAuthError } from '@/utils/error-codes';
-import { extractErrorMessage } from '@/utils/api-helpers';
-import { isAppError } from '@/utils/app-error';
+import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
+import { isAbortError, isAppError } from '@/utils/app-error';
 import { registerSessionCleanup } from '@/utils/session-cleanup';
 import type { ResourceItem, ApiResponse, PaginationMeta } from '@/utils/api-types';
 
@@ -31,21 +31,68 @@ interface ResourceOptions {
 /** 带状态信息的错误对象 */
 interface ErrorWithStatus extends Error {
     status?: number;
+    code?: string;
     data?: { error?: string };
 }
 
-// 全局缓存 Map（带 LRU 淘汰）
+// 全局真 LRU 缓存 Map（命中时删除并重新插入移至尾部，超容淘汰头部最久未用项）
 const CACHE_MAX_SIZE = 100;
 const resourceCache = new Map<string, CacheEntry>();
 
-function evictOldCacheEntries(): void {
-    if (resourceCache.size <= CACHE_MAX_SIZE) return;
-    const entriesToDelete = resourceCache.size - CACHE_MAX_SIZE;
-    const keys = resourceCache.keys();
-    for (let i = 0; i < entriesToDelete; i++) {
-        const next = keys.next();
-        if (next.value) resourceCache.delete(next.value);
+// 按端点追踪的缓存失效代次：任一实例调用 clearCache()，所有同端点实例下次拉取均带 cache: 'no-store'
+const endpointInvalidationGeneration = new Map<string, number>();
+
+/**
+ * 深拷贝缓存快照（防组件原地 splice/修改属性污染全局缓存；兼容 Vue Proxy 与非克隆值）
+ */
+function cloneSnapshot<V>(value: V): V {
+    if (value === null || value === undefined || typeof value !== 'object') {
+        return value;
     }
+    const raw = toRaw(value);
+    if (Array.isArray(raw)) {
+        return raw.map((entry) => cloneSnapshot(entry)) as unknown as V;
+    }
+    if (raw instanceof Date) {
+        return new Date(raw.getTime()) as unknown as V;
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(raw as Record<string, unknown>)) {
+        out[key] = cloneSnapshot((raw as Record<string, unknown>)[key]);
+    }
+    return out as V;
+}
+
+function evictOldCacheEntries(): void {
+    while (resourceCache.size > CACHE_MAX_SIZE) {
+        const oldestKey = resourceCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        resourceCache.delete(oldestKey);
+    }
+}
+
+/**
+ * 可响应 AbortSignal 中止的等待函数（退避等待期间立即释放，不挂起组件卸载或新请求）
+ */
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+        const abortErr = new Error('Aborted');
+        abortErr.name = 'AbortError';
+        return Promise.reject(abortErr);
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = (): void => {
+            clearTimeout(timer);
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 /**
@@ -53,13 +100,14 @@ function evictOldCacheEntries(): void {
  */
 export function clearAllResourceCache(): void {
     resourceCache.clear();
+    endpointInvalidationGeneration.clear();
 }
 
 registerSessionCleanup(clearAllResourceCache);
 
 /**
  * SOTA 统一资源管理 Composable
- * 支持：分页、加载状态、错误处理、AbortController、缓存、重试、乐观更新
+ * 支持：分页、加载状态、细粒度错误处理、AbortController、真 LRU 深拷贝缓存、可中断重试、按 ID 精准乐观回滚
  * @param apiEndpoint - 基础 API 路径
  * @param options - 配置项
  */
@@ -93,8 +141,8 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
     // 列表加载专用 controller 与请求序号：防止旧请求被 abort 后在 finally 覆写新请求的 loading 状态
     let abortController = new AbortController();
     let activeLoadSeq = 0;
-    // 写操作触发 clearCache 后，下一次列表拉取必须绕过浏览器 HTTP 缓存直连服务端
-    let bypassBrowserCacheNext = false;
+    // 记录本实例最近一次直连服务端时看到的端点失效代次
+    let observedInvalidationGen = endpointInvalidationGeneration.get(apiEndpoint) || 0;
     // 变更类请求（create/update/delete/rawRequest）专用 controller：
     // 与列表加载彻底隔离，避免列表刷新中止在途变更（UI 回滚但服务端可能已成功）；
     // 仅在组件卸载时中止
@@ -156,7 +204,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
     };
 
     /**
-     * 从缓存获取数据
+     * 从真 LRU 缓存获取深拷贝快照（命中时刷新热度至尾部，避免返回同一引用被原地篡改）
      */
     const getFromCache = (key: string): CacheEntry | null => {
         if (!cache) return null;
@@ -168,51 +216,72 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
             resourceCache.delete(key);
             return null;
         }
-        return cached;
+
+        // 真 LRU 刷新：移至 Map 尾部（最近使用）
+        resourceCache.delete(key);
+        resourceCache.set(key, cached);
+
+        return {
+            items: cloneSnapshot(cached.items),
+            pagination: { ...cached.pagination },
+            timestamp: cached.timestamp,
+        };
     };
 
     /**
-     * 写入缓存
+     * 写入深拷贝缓存并执行 LRU 淘汰
      */
     const setCache = (key: string, data: CacheEntry): void => {
         if (!cache) return;
+        resourceCache.delete(key);
+        resourceCache.set(key, {
+            items: cloneSnapshot(data.items),
+            pagination: { ...data.pagination },
+            timestamp: data.timestamp,
+        });
         evictOldCacheEntries();
-        resourceCache.set(key, data);
     };
 
     /**
-     * 清空当前资源的所有缓存
+     * 精确清空当前资源的所有缓存（使用 `${apiEndpoint}?` 避免误伤前缀相似的其他端点）
      */
     const clearCache = (): void => {
-        bypassBrowserCacheNext = true;
-        const prefix = apiEndpoint;
+        const nextGen = (endpointInvalidationGeneration.get(apiEndpoint) || 0) + 1;
+        endpointInvalidationGeneration.set(apiEndpoint, nextGen);
+        const exactPrefix = `${apiEndpoint}?`;
         for (const key of resourceCache.keys()) {
-            if (key.startsWith(prefix)) {
+            if (key.startsWith(exactPrefix)) {
                 resourceCache.delete(key);
             }
         }
     };
 
     /**
-     * 指数退避重试
+     * 可中断指数退避重试（含 TIMEOUT / 网络异常 / 429 / 5xx）
      */
-    const retryWithBackoff = async <R>(fn: () => Promise<R>, attempt: number = 0): Promise<R> => {
+    const retryWithBackoff = async <R>(
+        fn: () => Promise<R>,
+        signal: AbortSignal,
+        attempt: number = 0
+    ): Promise<R> => {
         try {
             return await fn();
         } catch (err: unknown) {
             const errorWithStatus = err as ErrorWithStatus;
-            if (errorWithStatus.name === 'AbortError') throw err;
+            if (isAbortError(errorWithStatus) || signal.aborted) throw err;
+
             const status = Number(errorWithStatus?.status);
-            // 仅重试可恢复错误：网络异常(无 status)、429、5xx
-            const shouldRetry = !Number.isFinite(status) || status === 429 || status >= 500;
+            const isTimeout = errorWithStatus?.code === 'TIMEOUT' || status === 0;
+            // 仅重试可恢复错误：网络异常(无 status)、超时(TIMEOUT/0)、429、5xx
+            const shouldRetry = !Number.isFinite(status) || isTimeout || status === 429 || status >= 500;
             if (!shouldRetry) throw err;
             if (attempt >= retryCount) throw err;
 
             const delay = retryDelay * Math.pow(2, attempt);
             console.warn(`Retry attempt ${attempt + 1}/${retryCount} after ${delay}ms`);
 
-            await new Promise(resolve => setTimeout(resolve, delay));
-            return retryWithBackoff(fn, attempt + 1);
+            await abortableDelay(delay, signal);
+            return retryWithBackoff(fn, signal, attempt + 1);
         }
     };
 
@@ -264,8 +333,9 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                 Object.entries(cleanParams).map(([k, v]) => [k, String(v)])
             );
 
-            const shouldBypassBrowserCache = forceRefresh || bypassBrowserCacheNext;
-            bypassBrowserCacheNext = false;
+            const currentEndpointGen = endpointInvalidationGeneration.get(apiEndpoint) || 0;
+            const shouldBypassBrowserCache = forceRefresh || currentEndpointGen > observedInvalidationGen;
+            observedInvalidationGen = currentEndpointGen;
 
             const fetchFn = async (): Promise<ApiResponse> => {
                 if (requestSeq !== activeLoadSeq || currentController.signal.aborted) {
@@ -283,7 +353,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                 return res.json() as Promise<ApiResponse>;
             };
 
-            const res = await retryWithBackoff(fetchFn);
+            const res = await retryWithBackoff(fetchFn, currentController.signal);
             if (requestSeq !== activeLoadSeq) return false;
             lastResponse.value = res;
 
@@ -307,7 +377,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                     pagination.totalPages = meta.totalPages || Math.ceil(pagination.total / pagination.limit) || 1;
                 }
 
-                // 写入缓存
+                // 写入深拷贝缓存
                 setCache(cacheKey, {
                     items: finalItems,
                     pagination: { ...pagination },
@@ -322,27 +392,25 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
             }
         } catch (e: unknown) {
             if (requestSeq !== activeLoadSeq) return false;
-            const err = e as ErrorWithStatus;
-            if (err.name === 'AbortError') {
+            if (isAbortError(e)) {
                 return false;
             }
 
-            const status = Number(err?.status);
-            if (status === 401) {
-                errorCode.value = ErrorCode.UNAUTHORIZED;
+            const err = e as ErrorWithStatus;
+            const code = classifyError(e);
+            errorCode.value = code;
+
+            if (code === ErrorCode.UNAUTHORIZED) {
                 error.value = t('common.error.unauthorized');
-            } else if (status === 403) {
-                errorCode.value = ErrorCode.FORBIDDEN;
+            } else if (code === ErrorCode.FORBIDDEN) {
                 error.value = err?.data?.error || err?.message || t('common.error.forbidden');
-            } else if (status >= 500) {
-                errorCode.value = ErrorCode.SERVER_ERROR;
+            } else if (code === ErrorCode.SERVER_ERROR) {
                 error.value = t('common.error.server_error');
             } else {
-                errorCode.value = ErrorCode.NETWORK_ERROR;
-                error.value = err?.data?.error || err?.message || t('common.networkError');
+                error.value = extractErrorMessage(e, t('common.networkError'));
             }
 
-            if (!isAuthError(errorCode.value)) {
+            if (!isAuthError(code)) {
                 console.error(`useResource load error [${apiEndpoint}]:`, e);
                 addToast({ message: error.value as string, type: 'error' });
             }
@@ -356,7 +424,6 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
 
     /**
      * 创建资源
-     * @param data
      */
     const createItem = async (data: Record<string, unknown>): Promise<T | null> => {
         try {
@@ -376,30 +443,33 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                 return null;
             }
         } catch (e: unknown) {
-            const err = e as ErrorWithStatus;
-            // 变更请求与列表加载隔离，仅会随组件卸载被中止：静默结束即可
-            if (err.name === 'AbortError') return null;
+            if (isAbortError(e)) return null;
             addToast({ message: getMutationErrorMessage(e), type: 'error' });
             return null;
         }
     };
 
     /**
-     * 更新资源 (乐观更新)
-     * @param id
-     * @param updates
-     * @param idKey
+     * 更新资源 (按 idKey 精准乐观更新与回滚，AbortError 同样执行回滚防留脏数据)
      */
     const updateItem = async (id: string | number, updates: Record<string, unknown>, idKey: string = 'id'): Promise<boolean> => {
-        const idx = items.value.findIndex(item => item[idKey] === id);
+        const initialIdx = items.value.findIndex(item => item[idKey] === id);
 
-        // 1. 保存旧值 (仅当在缓存中找到时)
-        const oldItem = idx !== -1 ? { ...items.value[idx] } : null;
+        // 1. 保存深拷贝旧值
+        const oldItem = initialIdx !== -1 ? cloneSnapshot(items.value[initialIdx]) : null;
 
-        // 2. 乐观更新 (仅当在缓存中找到时)
-        if (idx !== -1) {
-            (items.value as Record<string, unknown>[])[idx] = { ...items.value[idx], ...updates };
+        // 2. 乐观更新
+        if (initialIdx !== -1) {
+            (items.value as Record<string, unknown>[])[initialIdx] = { ...items.value[initialIdx], ...updates };
         }
+
+        const rollbackById = (): void => {
+            if (!oldItem) return;
+            const currentIdx = items.value.findIndex(item => item[idKey] === id);
+            if (currentIdx !== -1) {
+                (items.value as Record<string, unknown>[])[currentIdx] = oldItem;
+            }
+        };
 
         try {
             const res = await authFetch(`${apiEndpoint}/${id}`, {
@@ -414,42 +484,40 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                 clearCache(); // 清空缓存
                 return true;
             } else {
-                // 3. 失败回滚 (仅当有旧值时)
-                if (oldItem && idx !== -1) {
-                    (items.value as Record<string, unknown>[])[idx] = oldItem;
-                }
+                rollbackById();
                 addToast({ message: res.error || t('common.operationFailed'), type: 'error' });
                 return false;
             }
         } catch (e: unknown) {
-            const err = e as ErrorWithStatus;
-            // 变更请求与列表加载隔离，仅会随组件卸载被中止：此时回滚乐观更新即可
-            if (err.name === 'AbortError') return false;
-            // 3. 失败回滚 (仅当有旧值时)
-            if (oldItem && idx !== -1) {
-                (items.value as Record<string, unknown>[])[idx] = oldItem;
-            }
+            rollbackById();
+            if (isAbortError(e)) return false;
             addToast({ message: getMutationErrorMessage(e), type: 'error' });
             return false;
         }
     };
 
     /**
-     * 删除资源 (乐观更新)
-     * @param id
-     * @param idKey
+     * 删除资源 (按 idKey 精准乐观删除与回滚，AbortError 同样执行回滚防数据凭空消失)
      */
     const deleteItem = async (id: string | number, idKey: string = 'id'): Promise<boolean> => {
         const idx = items.value.findIndex(item => item[idKey] === id);
         if (idx === -1) return false;
 
-        // 1. 保存旧值
-        const oldItem = { ...items.value[idx] };
-        const oldTotal = pagination.total;
+        // 1. 保存深拷贝旧值
+        const oldItem = cloneSnapshot(items.value[idx]);
 
         // 2. 乐观删除
         items.value.splice(idx, 1);
-        pagination.total--;
+        pagination.total = Math.max(0, pagination.total - 1);
+
+        const rollbackDeletion = (): void => {
+            const alreadyPresent = items.value.some(item => item[idKey] === id);
+            if (!alreadyPresent) {
+                const insertIndex = Math.min(idx, items.value.length);
+                items.value.splice(insertIndex, 0, oldItem as T);
+                pagination.total += 1;
+            }
+        };
 
         try {
             const res = await authFetch(`${apiEndpoint}/${id}`, {
@@ -462,19 +530,13 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                 clearCache();
                 return true;
             } else {
-                // 3. 失败回滚
-                items.value.splice(idx, 0, oldItem as T);
-                pagination.total = oldTotal;
+                rollbackDeletion();
                 addToast({ message: res.error || t('common.operationFailed'), type: 'error' });
                 return false;
             }
         } catch (e: unknown) {
-            const err = e as ErrorWithStatus;
-            // 变更请求与列表加载隔离，仅会随组件卸载被中止：此时回滚乐观删除即可
-            if (err.name === 'AbortError') return false;
-            // 3. 失败回滚
-            items.value.splice(idx, 0, oldItem as T);
-            pagination.total = oldTotal;
+            rollbackDeletion();
+            if (isAbortError(e)) return false;
             addToast({ message: getMutationErrorMessage(e), type: 'error' });
             return false;
         }

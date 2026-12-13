@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { classifyError, extractErrorMessage, handleApiError } from '../api-helpers';
+import {
+  apiAction,
+  classifyError,
+  extractErrorMessage,
+  handleApiError,
+  withTimeout,
+} from '../api-helpers';
 import { ErrorCode } from '../error-codes';
 
 describe('classifyError', () => {
@@ -38,16 +44,28 @@ describe('classifyError', () => {
     expect(classifyError(error)).toBe(ErrorCode.NETWORK_ERROR);
   });
 
-  it('status=400 应返回 NETWORK_ERROR', () => {
-    const error = new Error('Bad Request');
-    error.status = 400;
-    expect(classifyError(error)).toBe(ErrorCode.NETWORK_ERROR);
+  it('status=400/422 应返回 BAD_REQUEST', () => {
+    const err400 = Object.assign(new Error('Bad Request'), { status: 400 });
+    const err422 = Object.assign(new Error('Unprocessable'), { status: 422 });
+    expect(classifyError(err400)).toBe(ErrorCode.BAD_REQUEST);
+    expect(classifyError(err422)).toBe(ErrorCode.BAD_REQUEST);
   });
 
-  it('status=404 应返回 NETWORK_ERROR', () => {
-    const error = new Error('Not Found');
-    error.status = 404;
-    expect(classifyError(error)).toBe(ErrorCode.NETWORK_ERROR);
+  it('status=404 应返回 NOT_FOUND', () => {
+    const error = Object.assign(new Error('Not Found'), { status: 404 });
+    expect(classifyError(error)).toBe(ErrorCode.NOT_FOUND);
+  });
+
+  it('status=409 应返回 CONFLICT，429 应返回 RATE_LIMITED，code=TIMEOUT 应返回 TIMEOUT', () => {
+    expect(classifyError(Object.assign(new Error('Conflict'), { status: 409 }))).toBe(
+      ErrorCode.CONFLICT
+    );
+    expect(classifyError(Object.assign(new Error('Too Many Requests'), { status: 429 }))).toBe(
+      ErrorCode.RATE_LIMITED
+    );
+    expect(classifyError(Object.assign(new Error('Request timeout'), { code: 'TIMEOUT' }))).toBe(
+      ErrorCode.TIMEOUT
+    );
   });
 
   it('null/undefined 输入应返回 NETWORK_ERROR', () => {
@@ -143,5 +161,35 @@ describe('handleApiError', () => {
     const result = handleApiError(error, { t, fallbackKey: 'common.networkError' });
     expect(t).toHaveBeenCalledWith('common.networkError');
     expect(result.message).toBe('翻译后的网络错误');
+  });
+});
+
+describe('withTimeout & apiAction regressions', () => {
+  it('withTimeout clears pending timeout timer once the inner promise settles', async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const result = await withTimeout(Promise.resolve('done'), 5000);
+      expect(result).toBe('done');
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('apiAction swallows AbortError silently without showing an error toast', async () => {
+    const addToast = vi.fn();
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+
+    const result = await apiAction(() => Promise.reject(abortErr), {
+      addToast,
+      errorMessage: '不应展示',
+    });
+
+    expect(result).toBeNull();
+    expect(addToast).not.toHaveBeenCalled();
   });
 });

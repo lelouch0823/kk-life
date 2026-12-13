@@ -1,23 +1,23 @@
 import { z } from 'zod';
 import { MSG } from '../../../_shared/utils.js';
+import { optionalQueryBooleanSchema } from './_primitives.js';
 
 /**
- * 文件创建 Schema
+ * 文件创建 Schema（仅声明真实持久化字段，移除未落库幽灵字段）
  */
 export const CreateFileSchema = z.object({
   name: z.string().min(1, MSG.FILE.NAME_REQUIRED).max(255, MSG.FILE.NAME_TOO_LONG),
   folderId: z.string().optional().nullable(),
   isPublic: z.boolean().default(false),
-  tags: z.array(z.string().max(50)).max(10).optional(),
-  description: z.string().max(500).optional(),
 });
 
+/**
+ * 文件更新 Schema（仅声明真实持久化字段，移除未落库幽灵字段）
+ */
 export const UpdateFileSchema = z.object({
   name: z.string().min(1, MSG.FILE.NAME_REQUIRED).max(255, MSG.FILE.NAME_TOO_LONG).optional(),
   folderId: z.string().optional().nullable(),
   isPublic: z.boolean().optional(),
-  tags: z.array(z.string().max(50)).max(10).optional(),
-  description: z.string().max(500).optional(),
 });
 
 export const FileQuerySchema = z.object({
@@ -28,7 +28,7 @@ export const FileQuerySchema = z.object({
   folderId: z.string().optional(),
   search: z.string().max(100).optional(),
   type: z.enum(['image', 'video', 'document', 'other', 'all']).default('all'),
-  isPublic: z.coerce.boolean().optional(),
+  isPublic: optionalQueryBooleanSchema,
 });
 
 export const BatchFileSchema = z.object({

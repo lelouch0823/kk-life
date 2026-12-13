@@ -1,13 +1,14 @@
 /* ============================================================================
  * B1OCK Index Sales Editorial Theme Tokens (Editorial Ivory Light + Obsidian Dark)
- * Scoped to .sales-editorial-theme and html:has(.sales-editorial-theme) so:
+ * Scoped to .sales-editorial-theme and html[data-sales-theme='editorial'] so:
  * 1) Admin light/dark themes remain completely untouched outside /sales/*;
- * 2) Body overscroll background and <Teleport to="body"> overlays (Modal,
- *    ConfirmDialog, Toast) seamlessly share the active Editorial Light/Dark skin.
+ * 2) Zero global :has() selector overhead on document root;
+ * 3) Body overscroll background and <Teleport to="body"> overlays seamlessly
+ *    share the active Editorial Light/Dark skin and Wave 1B semantic tokens.
  * ============================================================================ */
 
 .sales-editorial-theme,
-html:has(.sales-editorial-theme) {
+html[data-sales-theme='editorial'] {
   color-scheme: light;
 
   /* Core Editorial Ivory Surface & Ink */
@@ -17,11 +18,12 @@ html:has(.sales-editorial-theme) {
   --bg-hover: #efebe3;
   --bg-active: #e7e1d6;
   --bg-secondary: #f5f2ec;
-  --bg-input: #f3f0ea;
+  --bg-elevated: #ffffff;
   --color-modal-bg: #ffffff;
 
   /* Structural Warm Stone Hairlines */
   --border-color: #eae5dd;
+  --border-control: #8f8880;
   --border-subtle: #f0ece5;
   --border-hover: #d8d0c4;
   --border-strong: #bdb4a6;
@@ -69,18 +71,28 @@ html:has(.sales-editorial-theme) {
   --sales-gold-deep: #7e602f;
   --sales-gold-soft: #f7efe2;
   --sales-gold-border: #e5d4b6;
+
+  /* 与 Wave 1B 全局语义强调槽位 / 焦点环 Token 对齐 */
+  --color-accent: var(--sales-gold);
+  --color-accent-deep: var(--sales-gold-deep);
+  --color-accent-soft: var(--sales-gold-soft);
+  --sales-focus-ring: #141413;
+  --color-focus-ring: var(--sales-focus-ring);
+
   --sales-frosted-nav: rgba(250, 248, 245, 0.92);
   --sales-frosted-pill: rgba(255, 255, 255, 0.9);
   --sales-photo-bg: #ece7df;
   --sales-media-badge-bg: rgba(20, 18, 16, 0.74);
   --sales-media-badge-ink: #faf8f5;
-  --sales-focus-ring: #141413;
   --sales-header-clearance: 4.75rem;
+  --sales-safe-area-top: env(safe-area-inset-top, 0px);
 
-  /* Whisper-soft Luxury Elevation */
+  /* Whisper-soft Luxury Elevation（严格区分顶栏、浮层与底栏投影方向） */
   --shadow-card: 0 4px 20px rgba(20, 20, 19, 0.03);
   --shadow-card-hover: 0 12px 30px rgba(20, 20, 19, 0.075);
-  --shadow-glass: 0 -4px 24px rgba(20, 20, 19, 0.06);
+  --shadow-stuck-header: 0 6px 20px rgba(20, 20, 19, 0.055);
+  --shadow-bottom-bar: 0 -4px 24px rgba(20, 20, 19, 0.06);
+  --shadow-glass: 0 10px 30px rgba(20, 20, 19, 0.08);
   --color-overlay-blur: rgba(20, 20, 19, 0.42);
   --color-overlay-dim: rgba(20, 20, 19, 0.28);
   --shimmer-from: rgba(20, 20, 19, 0.04);
@@ -125,7 +137,7 @@ html:has(.sales-editorial-theme) {
 
 /* Editorial Obsidian Dark（完整暖炭黑 + 柔香槟金体系，全面满足 WCAG AA >= 4.5:1） */
 .dark .sales-editorial-theme,
-html.dark:has(.sales-editorial-theme) {
+html.dark[data-sales-theme='editorial'] {
   color-scheme: dark;
 
   --bg-page: #121110;
@@ -134,10 +146,11 @@ html.dark:has(.sales-editorial-theme) {
   --bg-hover: #2d2925;
   --bg-active: #36312c;
   --bg-secondary: #171513;
-  --bg-input: #24211e;
+  --bg-elevated: #211e1b;
   --color-modal-bg: #1b1917;
 
   --border-color: #312d28;
+  --border-control: #686056;
   --border-subtle: #25221e;
   --border-hover: #47413a;
   --border-strong: #686056;
@@ -183,16 +196,24 @@ html.dark:has(.sales-editorial-theme) {
   --sales-gold-deep: #dfc08a;
   --sales-gold-soft: #2d251a;
   --sales-gold-border: #4e3f28;
+
+  --color-accent: var(--sales-gold);
+  --color-accent-deep: var(--sales-gold-deep);
+  --color-accent-soft: var(--sales-gold-soft);
+  --sales-focus-ring: #dfc08a;
+  --color-focus-ring: var(--sales-focus-ring);
+
   --sales-frosted-nav: rgba(18, 17, 16, 0.9);
   --sales-frosted-pill: rgba(27, 25, 23, 0.88);
   --sales-photo-bg: #221f1c;
   --sales-media-badge-bg: rgba(20, 18, 16, 0.78);
   --sales-media-badge-ink: #faf8f5;
-  --sales-focus-ring: #dfc08a;
 
   --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.03);
   --shadow-card-hover: 0 12px 30px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-glass: 0 -4px 24px rgba(0, 0, 0, 0.45);
+  --shadow-stuck-header: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-bottom-bar: 0 -4px 24px rgba(0, 0, 0, 0.45);
+  --shadow-glass: 0 12px 32px rgba(0, 0, 0, 0.52);
   --color-overlay-blur: rgba(8, 7, 6, 0.72);
   --color-overlay-dim: rgba(8, 7, 6, 0.56);
   --shimmer-from: rgba(255, 255, 255, 0.05);
@@ -202,7 +223,7 @@ html.dark:has(.sales-editorial-theme) {
 /* 渐进增强：仅支持 linear() 的浏览器覆写物理弹簧曲线，杜绝旧 WebView IACVT 失效 */
 @supports (animation-timing-function: linear(0, 1)) {
   .sales-editorial-theme,
-  html:has(.sales-editorial-theme) {
+  html[data-sales-theme='editorial'] {
     --sales-ease-spring-subtle: linear(
       0,
       0.012 1.2%,
@@ -239,25 +260,22 @@ html.dark:has(.sales-editorial-theme) {
   }
 }
 
-html:has(.sales-editorial-theme) {
+html[data-sales-theme='editorial'] {
   background-color: var(--bg-page);
   scroll-padding-top: calc(var(--sales-header-clearance, 4.75rem) + env(safe-area-inset-top));
   scroll-padding-bottom: calc(8.5rem + env(safe-area-inset-bottom));
 }
 
-html:has(.sales-bottom-nav-pinned) {
+html[data-sales-bottom-chrome='nav'] {
   --pwa-prompt-bottom: calc(5.25rem + env(safe-area-inset-bottom));
 }
 
-html:has(.sales-fixed-bottom-bar) {
+html[data-sales-bottom-chrome='action'] {
   --pwa-prompt-bottom: calc(8.25rem + env(safe-area-inset-bottom));
 }
 
 /* ============================================================================
  * View Transitions API: Shared-Element Product Hero Morph & Directional Flow
- * Kept top-level/unscoped per View Transitions specification, and strictly
- * scoped to sales transition types / data-sales-transition so admin routes
- * remain unaffected.
  * ============================================================================ */
 
 .sales-bottom-nav-pinned {
@@ -450,7 +468,7 @@ html[data-sales-transition]::view-transition-new(root) {
   animation: sales-vt-fade-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Directional & Hero-Specific Root Transitions (types + data-attr fallback for Safari 18.0-18.1 / Chrome 111-124) */
+/* Directional & Hero-Specific Root Transitions */
 html:active-view-transition-type(hero-forward)::view-transition-old(root),
 html[data-sales-transition='hero-forward']::view-transition-old(root) {
   animation: sales-vt-hero-backdrop-out 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -623,15 +641,6 @@ html[data-sales-transition='tab']::view-transition-new(root) {
   }
 }
 
-@keyframes sales-refetch-slide {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(350%);
-  }
-}
-
 @layer components {
   .sales-editorial-serif {
     font-family: var(--sales-font-serif);
@@ -660,7 +669,7 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     height: 0;
   }
 
-  /* Horizontal scroll affordance: edge fades apply only where more content exists */
+  /* Horizontal scroll affordance: physical left/right matches vScrollFadeX RTL-normalized calculation */
   .sales-scroll-fade-x.is-scrollable-right,
   .sales-scroll-fade-x[data-scroll-more-right='true'] {
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent 100%);
@@ -704,9 +713,11 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     display: grid;
     grid-template-rows: 0fr;
     opacity: 0;
+    visibility: hidden;
     transition:
       grid-template-rows var(--sales-dur-base) var(--sales-ease-editorial),
-      opacity var(--sales-dur-micro) ease;
+      opacity var(--sales-dur-micro) ease,
+      visibility 0s linear var(--sales-dur-base);
   }
 
   .sales-collapse-grid > * {
@@ -717,10 +728,16 @@ html[data-sales-transition='tab']::view-transition-new(root) {
   .sales-collapse-grid.is-open {
     grid-template-rows: 1fr;
     opacity: 1;
+    visibility: visible;
+    transition:
+      grid-template-rows var(--sales-dur-base) var(--sales-ease-editorial),
+      opacity var(--sales-dur-micro) ease,
+      visibility 0s linear 0s;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .sales-collapse-grid {
+    .sales-collapse-grid,
+    .sales-collapse-grid.is-open {
       transition: opacity var(--sales-dur-instant) ease;
     }
   }
@@ -901,7 +918,7 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     }
   }
 
-  /* Card Surface & Interactive Press Feedback (compositor-only, zero double-scale with AppButton) */
+  /* Card Surface & Interactive Press Feedback */
   .sales-card-surface {
     box-shadow: var(--shadow-card);
     transition:
@@ -939,9 +956,6 @@ html[data-sales-transition='tab']::view-transition-new(root) {
       scale: 0.96;
     }
 
-    /* Staggered entry via @starting-style transitions (NOT @keyframes):
-       Suppressing with transition: none during View Transitions or <keep-alive> restoration
-       NEVER replays from opacity: 0 when data-sales-transition is removed after transition.finished! */
     .sales-stagger-item {
       opacity: 1;
       translate: 0 0;
@@ -1010,7 +1024,7 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     }
   }
 
-  /* Vue Transitions: Unified Compositor-Only Set (with Reduced-Motion Fallbacks) */
+  /* Vue Transitions */
   .sales-fade-enter-active,
   .sales-fade-leave-active {
     transition: opacity var(--sales-dur-micro) var(--sales-ease-editorial);
@@ -1161,9 +1175,7 @@ html[data-sales-transition='tab']::view-transition-new(root) {
   }
 
   /* ============================================================================
-   * Scroll-State Sticky Chrome, Fixed Action Bars & Safe Viewport Clearance
-   * Implements CSS scroll-state(stuck: top) progressive enhancement alongside
-   * universal .is-stuck fallback for Safari/Firefox.
+   * Sticky Chrome, Fixed Action Bars & Safe Viewport Clearance
    * ============================================================================ */
 
   .sales-sticky-parent {
@@ -1174,13 +1186,6 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     position: sticky;
     top: 0;
     z-index: 35;
-  }
-
-  @supports (container-type: scroll-state) {
-    .sales-sticky-header-wrap {
-      container-type: scroll-state;
-      container-name: sales-sticky-header;
-    }
   }
 
   .sales-sticky-header {
@@ -1201,7 +1206,7 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     border-bottom-color: var(--border-color);
-    box-shadow: 0 6px 20px rgba(20, 20, 19, 0.055);
+    box-shadow: var(--shadow-stuck-header);
   }
 
   .sales-fixed-bottom-bar {
@@ -1214,8 +1219,18 @@ html[data-sales-transition='tab']::view-transition-new(root) {
     background-color: var(--sales-frosted-nav);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
-    box-shadow: var(--shadow-glass);
+    box-shadow: var(--shadow-bottom-bar);
     padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    transition: transform 200ms var(--sales-ease-editorial), opacity 180ms ease;
+  }
+
+  /* 移动端软键盘弹起时柔和收起固定操作栏，防止挤压输入区域 */
+  html[data-sales-keyboard-open='true'] .sales-fixed-bottom-bar[data-keyboard-hide='true'] {
+    transform: translateY(100%);
+    opacity: 0;
+    pointer-events: none;
   }
 
   /* 精确安全距：杜绝页面底部内容被固定底部导航或双按钮操作栏遮挡 */

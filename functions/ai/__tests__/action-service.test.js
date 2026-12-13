@@ -165,7 +165,9 @@ describe('createAIActionService', () => {
       sessionId: 'act-po-1',
     });
     expect(sessionStore.updateSession).toHaveBeenCalledWith('act-po-1', {
+      userId: 'u-1',
       status: 'completed',
+      effectStatus: 'completed',
     });
     expect(result.refreshEvent).toEqual(
       expect.objectContaining({
@@ -220,7 +222,9 @@ describe('createAIActionService', () => {
       sessionId: 'act-prod-1',
     });
     expect(sessionStore.updateSession).toHaveBeenCalledWith('act-prod-1', {
+      userId: 'u-1',
       status: 'completed',
+      effectStatus: 'completed',
     });
     expect(result.refreshEvent).toEqual(
       expect.objectContaining({
@@ -283,7 +287,9 @@ describe('createAIActionService', () => {
       }
     );
     expect(sessionStore.updateSession).toHaveBeenCalledWith('act-order-1', {
+      userId: 'u-1',
       status: 'completed',
+      effectStatus: 'completed',
     });
     expect(result.refreshEvent).toEqual(
       expect.objectContaining({
@@ -525,23 +531,30 @@ describe('AI action authorization metadata', () => {
     ).resolves.toBe(false);
   });
 
-  it('wires PASSWORD_PEPPER || JWT_SECRET into orchestrator slotEncryptionSecret', () => {
-    const withPepper = createActionOrchestrator({
+  it('wires full env into orchestrator slotEncryptionEnv for HKDF key hierarchy', () => {
+    const envWithDedicated = {
+      DB: {},
+      ACTION_SLOT_ENCRYPTION_KEY: 'slot-dedicated-1',
+      PASSWORD_PEPPER: 'pepper-1',
+      JWT_SECRET: 'jwt-1',
+    };
+    const withDedicated = createActionOrchestrator({
       c: { req: { url: 'http://localhost/api/manage/ai' } },
-      env: { DB: {}, PASSWORD_PEPPER: 'pepper-1', JWT_SECRET: 'jwt-1' },
+      env: envWithDedicated,
       user: { id: 'admin', role: 'admin' },
       createManagedOrder: vi.fn(),
       createManagedProduct: vi.fn(),
     });
-    expect(withPepper.slotEncryptionSecret).toBe('pepper-1');
+    expect(withDedicated.slotEncryptionEnv).toBe(envWithDedicated);
 
+    const envWithJwtFallback = { DB: {}, JWT_SECRET: 'jwt-fallback' };
     const withJwtFallback = createActionOrchestrator({
       c: { req: { url: 'http://localhost/api/manage/ai' } },
-      env: { DB: {}, JWT_SECRET: 'jwt-fallback' },
+      env: envWithJwtFallback,
       user: { id: 'admin', role: 'admin' },
       createManagedOrder: vi.fn(),
       createManagedProduct: vi.fn(),
     });
-    expect(withJwtFallback.slotEncryptionSecret).toBe('jwt-fallback');
+    expect(withJwtFallback.slotEncryptionEnv).toBe(envWithJwtFallback);
   });
 });

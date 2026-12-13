@@ -619,10 +619,19 @@ describe('Wave 2 real SQLite regression suite (0001–0117, FK ON, D1 limits)', 
       imageId: 'img-active-2',
       isPrimary: false,
     });
+    // CAT-09：sortImages 严格基于活跃图视图校验，传入已软删的 img-deleted 必须明确拒绝
+    await expect(
+      imgRepo.sortImages({
+        productId: 'p-dim',
+        variantId: 'v-dim-1',
+        imageIds: ['img-active-2', 'img-deleted', 'img-active'],
+      })
+    ).rejects.toThrow(/imageIds must include each variant image exactly once/);
+
     await imgRepo.sortImages({
       productId: 'p-dim',
       variantId: 'v-dim-1',
-      imageIds: ['img-active-2', 'img-deleted', 'img-active'],
+      imageIds: ['img-active-2', 'img-active'],
     });
     const sortedVisible = await imgRepo.listByVariant({
       productId: 'p-dim',
@@ -633,7 +642,7 @@ describe('Wave 2 real SQLite regression suite (0001–0117, FK ON, D1 limits)', 
     );
     expect(sortOrderByImageId).toEqual({
       'img-active-2': 0,
-      'img-active': 2,
+      'img-active': 1,
     });
 
     // P2-6: ProductRepository.searchVariants 使用 pv.options_values（不抛 no such column: pv.options）
@@ -801,8 +810,19 @@ describe('Wave 2 real SQLite regression suite (0001–0117, FK ON, D1 limits)', 
       })
     ).rejects.toMatchObject({ statusCode: 409 });
 
-    // 验证 email-consumer 借助真实 email_delivery_logs 表防止重复发信
-    const sendOrderConfirmation = vi.fn(async () => ({ success: true }));
+    // OUT-05：验证 email-consumer 借助真实 email_delivery_logs 租约保护并发 sending 竞态与 sent 终态去重
+    let releaseSend;
+    let sendStarted;
+    const sendStartedPromise = new Promise((resolve) => {
+      sendStarted = resolve;
+    });
+    const sendOrderConfirmation = vi.fn(async () => {
+      sendStarted();
+      await new Promise((resolve) => {
+        releaseSend = resolve;
+      });
+      return { success: true, status: 'sent' };
+    });
     const event = {
       id: 'evt-email-dedupe-1',
       event_type: 'order_created_by_sales',
@@ -819,12 +839,26 @@ describe('Wave 2 real SQLite regression suite (0001–0117, FK ON, D1 limits)', 
         EmailService: { sendOrderConfirmation },
       },
     };
-    const [firstRes, secondRes] = await Promise.all([
-      emailNotifyOutboxEvent({ db, env: { DB: db }, event, state: sharedState }),
-      emailNotifyOutboxEvent({ db, env: { DB: db }, event, state: sharedState }),
-    ]);
+
+    // 第 1 路抢占 sending 租约进入发送中，第 2 路并发介入必须抛带 nextRetryAt 的冲突错（禁止误标 published 丢邮件）
+    const firstPromise = emailNotifyOutboxEvent({ db, env: { DB: db }, event, state: sharedState });
+    await sendStartedPromise;
+
+    await expect(
+      emailNotifyOutboxEvent({ db, env: { DB: db }, event, state: sharedState })
+    ).rejects.toMatchObject({
+      nextRetryAt: expect.any(Number),
+    });
+
+    releaseSend();
+    const firstRes = await firstPromise;
+    expect(firstRes).toEqual(expect.objectContaining({ success: true, status: 'sent' }));
     expect(sendOrderConfirmation).toHaveBeenCalledTimes(1);
-    expect([firstRes?.duplicate, secondRes?.duplicate].filter(Boolean)).toHaveLength(1);
+
+    // sent 终态落定后，二次重放直接命中去重返回 duplicate: true 且不再二次发信
+    const replayRes = await emailNotifyOutboxEvent({ db, env: { DB: db }, event, state: sharedState });
+    expect(replayRes).toEqual(expect.objectContaining({ duplicate: true, skipped: true }));
+    expect(sendOrderConfirmation).toHaveBeenCalledTimes(1);
   });
 
   it('P1-23: visual-index-consumer handles product_ids, skips "products", isolates non-sellable product_categories & chunks > 100 products', async () => {

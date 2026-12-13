@@ -179,4 +179,35 @@ describe('product export utils', () => {
     expect(parsed[3]).toEqual(['Product ID', 'Product Name']);
     expect(parsed[4]).toEqual(['p1', 'Test']);
   });
+
+  it('filters low_stock variants accurately and neutralizes formula cells in Excel workbook', async () => {
+    const rows = flattenProductsToVariantRows(
+      [
+        {
+          id: 'p-low',
+          name: '  =HYPERLINK("http://evil")',
+          variants: [
+            { id: 'v-ok', sku: 'SKU-OK', available_quantity: 20, alert_threshold: 5, status: 'active' },
+            { id: 'v-low', sku: 'SKU-LOW', available_quantity: 3, alert_threshold: 5, status: 'active', price: 99.5, stock_quantity: 3 },
+            { id: 'v-zero', sku: 'SKU-ZERO', available_quantity: 0, alert_threshold: 5, status: 'active' },
+          ],
+        },
+      ],
+      { hasStock: 'low_stock' }
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].sku).toBe('SKU-LOW');
+
+    const cols = EXPORT_COLUMNS.filter((c) => ['product_name', 'price', 'stock_quantity'].includes(c.key));
+    const wb = await buildExcelWorkbook(rows, cols, {
+      generatedAt: '2026-06-01',
+      scopeLabel: 'Filtered',
+      filtersLabel: '=1+1',
+    });
+    // 字符串单元与整数/小数格式正确消毒与区分
+    expect(wb.sheetData[4][0].value).toBe('\'  =HYPERLINK("http://evil")');
+    expect(wb.sheetData[4][1].format).toBe('0.00');
+    expect(wb.sheetData[4][2].format).toBe('0');
+  });
 });

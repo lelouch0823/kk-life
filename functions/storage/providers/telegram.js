@@ -5,10 +5,16 @@
 
 import { BaseStorageProvider } from '../base-provider.js';
 import { getFileUrl } from '../_shared/utils.js';
-import {
-  assertSafeExternalUrl,
-  buildSafeExternalFetchOptions,
-} from '../../lib/hono/_shared/url-security.js';
+import { safeExternalFetch, cancelResponseBodySafely } from '../../lib/net/safe-fetch.js';
+import { sanitizeUpstreamStorageResponse } from '../_shared/response-security.js';
+
+const SAFE_TELEGRAM_FILE_PATH_RE = /^[a-zA-Z0-9._/-]+$/;
+
+function isSafeTelegramFilePath(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return false;
+  if (filePath.startsWith('/') || filePath.includes('..') || filePath.includes('//')) return false;
+  return SAFE_TELEGRAM_FILE_PATH_RE.test(filePath);
+}
 
 function mergeAbortSignalWithTimeout(callerSignal, timeoutMs) {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -108,14 +114,13 @@ export class TelegramStorageProvider extends BaseStorageProvider {
     // 提取 Telegram file_id（去除扩展名）
     const telegramFileId = fileId.split('.')[0];
 
-    // 获取文件路径
+    // 获取文件路径并校验防路径穿越（CAT-10）
     const filePath = await this._getFilePath(telegramFileId, signal);
-    if (!filePath) {
+    if (!filePath || !isSafeTelegramFilePath(filePath)) {
       return new Response('File not found', { status: 404 });
     }
 
     const fileUrl = `https://api.telegram.org/file/bot${this.env.TG_Bot_Token}/${filePath}`;
-    assertSafeExternalUrl(fileUrl);
 
     // 只传递必要的请求头，避免泄漏 Authorization/Cookie 等敏感信息
     const passthroughHeaders = {};
@@ -126,15 +131,33 @@ export class TelegramStorageProvider extends BaseStorageProvider {
       }
     }
 
-    return fetch(
-      fileUrl,
-      buildSafeExternalFetchOptions({
-        method: request?.method || 'GET',
+    try {
+      const upstream = await safeExternalFetch(fileUrl, {
+        method: request?.method === 'HEAD' ? 'HEAD' : 'GET',
         headers: passthroughHeaders,
-        timeoutMs: 15000, // 15秒超时保护
+        timeoutMs: 15000,
+        rejectRedirect: true,
         signal: mergeAbortSignalWithTimeout(signal, 15000),
-      })
-    );
+      });
+
+      if (upstream.status === 304) {
+        await cancelResponseBodySafely(upstream);
+        return sanitizeUpstreamStorageResponse(upstream);
+      }
+
+      if (!upstream.ok) {
+        await cancelResponseBodySafely(upstream);
+        if (upstream.status === 404) {
+          return new Response('File not found', { status: 404 });
+        }
+        return new Response('Failed to retrieve file', { status: 502 });
+      }
+
+      return sanitizeUpstreamStorageResponse(upstream);
+    } catch (error) {
+      console.error('Telegram get file error:', error?.message || error);
+      return new Response('Failed to retrieve file', { status: 502 });
+    }
   }
 
   /**
@@ -157,15 +180,12 @@ export class TelegramStorageProvider extends BaseStorageProvider {
     const apiUrl = `https://api.telegram.org/bot${this.env.TG_Bot_Token}/${apiEndpoint}`;
 
     try {
-      assertSafeExternalUrl(apiUrl);
-      const response = await fetch(
-        apiUrl,
-        buildSafeExternalFetchOptions({
-          method: 'POST',
-          body: formData,
-          timeoutMs: 30000, // 30秒超时保护
-        })
-      );
+      const response = await safeExternalFetch(apiUrl, {
+        method: 'POST',
+        body: formData,
+        timeoutMs: 30000,
+        rejectRedirect: true,
+      });
       const responseData = await response.json();
 
       if (response.ok) {
@@ -223,16 +243,13 @@ export class TelegramStorageProvider extends BaseStorageProvider {
     const url = `https://api.telegram.org/bot${this.env.TG_Bot_Token}/getFile?file_id=${encodeURIComponent(fileId)}`;
 
     try {
-      assertSafeExternalUrl(url);
-      const response = await fetch(
-        url,
-        buildSafeExternalFetchOptions({
-          timeoutMs: 10000,
-          signal: mergeAbortSignalWithTimeout(signal, 10000),
-        })
-      );
+      const response = await safeExternalFetch(url, {
+        timeoutMs: 10000,
+        rejectRedirect: true,
+        signal: mergeAbortSignalWithTimeout(signal, 10000),
+      });
       if (!response.ok) {
-        await response.body?.cancel?.().catch(() => {});
+        await cancelResponseBodySafely(response);
         return null;
       }
       const data = await response.json();

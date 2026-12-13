@@ -11,14 +11,22 @@
       </div>
     </div>
     <div class="custom-scrollbar min-h-0 flex-1 overflow-y-auto p-6">
-      <form id="product-form" class="space-y-8" @submit.prevent="handleSubmit">
+      <form :id="formId" class="space-y-8" @submit.prevent="handleSubmit">
         <div class="space-y-6">
-          <ProductBasicInfoSection :form="form" :currency-options="CURRENCY_OPTIONS" />
+          <ProductBasicInfoSection
+            :form="form"
+            :currency-options="CURRENCY_OPTIONS"
+            @update-field="updateFormField"
+          />
 
           <ProductOptionsBuilder
             :options="form.options"
             @add-option="addOption"
             @remove-option="removeOption"
+            @rename-option="renameOption"
+            @reorder-options="reorderOptions"
+            @update-input="updateOptionInput"
+            @update-value-color="updateOptionValueColor"
             @add-value="addOptionValue"
             @remove-value="removeOptionValue"
             @restore-value="restoreOptionValue"
@@ -72,6 +80,7 @@
       <AppButton
         variant="secondary"
         :text="t('product.action.cancel')"
+        :disabled="submitting"
         @click="requestClose"
       />
       <AppButton
@@ -94,6 +103,8 @@
     <Modal
       :model-value="modelValue"
       size="4xl"
+      :closable="!submitting"
+      :close-on-backdrop="!submitting"
       body-class="!p-0"
       @update:model-value="handleModalUpdate"
     >
@@ -130,14 +141,22 @@
               />
             </div>
           </div>
-          <form id="product-form" class="space-y-8" @submit.prevent="handleSubmit">
+          <form :id="formId" class="space-y-8" @submit.prevent="handleSubmit">
             <div class="space-y-6">
-              <ProductBasicInfoSection :form="form" :currency-options="CURRENCY_OPTIONS" />
+              <ProductBasicInfoSection
+                :form="form"
+                :currency-options="CURRENCY_OPTIONS"
+                @update-field="updateFormField"
+              />
 
               <ProductOptionsBuilder
                 :options="form.options"
                 @add-option="addOption"
                 @remove-option="removeOption"
+                @rename-option="renameOption"
+                @reorder-options="reorderOptions"
+                @update-input="updateOptionInput"
+                @update-value-color="updateOptionValueColor"
                 @add-value="addOptionValue"
                 @remove-value="removeOptionValue"
                 @restore-value="restoreOptionValue"
@@ -192,6 +211,7 @@
         <AppButton
           variant="secondary"
           :text="t('product.action.cancel')"
+          :disabled="submitting"
           @click="requestClose"
         />
         <AppButton
@@ -241,7 +261,9 @@
         </div>
       </div>
     </Modal>
+  </template>
 
+  <!-- 根级挂载：保证嵌入式编辑模式（embedded）与独立弹窗模式共享脏数据退出确认 -->
   <ConfirmDialog
     v-model="confirmData.show"
     :title="confirmData.title"
@@ -250,7 +272,6 @@
     :loading="confirmData.loading"
     @confirm="handleConfirm"
   />
-  </template>
 
   <VariantImageManagerModal
     v-model="showVariantImageManager"
@@ -269,6 +290,8 @@
     :format-variant-sample="formatVariantSample"
     @close="closeDimensionArchiveWizard"
     @confirm="confirmDimensionArchive"
+    @update:mode="setDimensionArchiveMode"
+    @update:step="setDimensionArchiveStep"
   />
 
   <ValueArchiveModal
@@ -280,7 +303,7 @@
 </template>
 
 <script setup>
-import { computed, toRef, watch } from 'vue';
+import { computed, toRef, useId, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useConfirmDialog } from '@/composables/useConfirmDialog';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
@@ -300,6 +323,7 @@ import { CURRENCY_OPTIONS, CURRENCY_SYMBOLS } from '@/constants/currency';
 import { API } from '@/utils/constants';
 
 const { t } = useI18n();
+const formId = `product-form-${useId()}`;
 
 const props = defineProps({
   modelValue: Boolean,
@@ -334,11 +358,18 @@ const {
   valueArchiveWizard,
   resetForm,
   fillFormFromData,
+  updateFormField,
   addOption,
   removeOption,
+  renameOption,
+  reorderOptions,
+  updateOptionInput,
+  updateOptionValueColor,
   addOptionValue,
   removeOptionValue,
   restoreOptionValue,
+  setDimensionArchiveMode,
+  setDimensionArchiveStep,
   closeDimensionArchiveWizard,
   confirmDimensionArchive,
   closeValueArchiveWizard,
@@ -362,18 +393,32 @@ const {
 // 否则多变体商品的整表输入一键丢失
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 
-const requestClose = () => {
-  if (!formDirty.value || submitting.value) {
+const requestClose = (onConfirmedClose = null) => {
+  if (submitting.value) return;
+  const finishClose = () => {
+    if (typeof onConfirmedClose === 'function') {
+      onConfirmedClose();
+      return;
+    }
     emit('update:modelValue', false);
+  };
+  if (!formDirty.value) {
+    finishClose();
     return;
   }
   askConfirm({
     title: t('common.discard'),
     message: t('common.unsavedChangesMessage', '当前表单有未保存的修改，关闭后将丢失。'),
     type: 'warning',
-    onConfirm: () => emit('update:modelValue', false),
+    onConfirm: finishClose,
   });
 };
+
+defineExpose({
+  requestClose,
+  formDirty,
+  submitting,
+});
 
 const handleModalUpdate = (visible) => {
   if (visible) {

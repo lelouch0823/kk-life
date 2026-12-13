@@ -165,4 +165,64 @@ describe('usePullToRefresh', () => {
     expect(isPulling.value).toBe(false);
     expect(pullDistance.value).toBe(0);
   });
+
+  it('水平滑动（横滑筛选条）应被方向轴锁拒绝且不触发下拉', () => {
+    Object.defineProperty(window, 'scrollY', { value: 0, writable: true, configurable: true });
+    const onRefresh = vi.fn();
+    const { handleTouchStart, handleTouchMove, pullDistance, isDragging } = usePullToRefresh(
+      onRefresh
+    );
+
+    handleTouchStart({ touches: [{ clientX: 100, clientY: 100 }], cancelable: true, preventDefault: vi.fn() });
+    handleTouchMove({ touches: [{ clientX: 190, clientY: 120 }], cancelable: true, preventDefault: vi.fn() });
+
+    expect(pullDistance.value).toBe(0);
+    expect(isDragging.value).toBe(false);
+  });
+
+  it('刷新中应忽略新的并发下拉且 handleTouchCancel 应立即归零', async () => {
+    Object.defineProperty(window, 'scrollY', { value: 0, writable: true, configurable: true });
+    let resolveRefresh;
+    const onRefresh = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        })
+    );
+    const {
+      handleTouchStart,
+      handleTouchMove,
+      handleTouchEnd,
+      handleTouchCancel,
+      pullDistance,
+      isPulling,
+      isDragging,
+    } = usePullToRefresh(onRefresh, { threshold: 50 });
+
+    // 1. 触发刷新并保持在途态
+    handleTouchStart({ touches: [{ clientX: 50, clientY: 100 }], cancelable: true, preventDefault: vi.fn() });
+    handleTouchMove({ touches: [{ clientX: 50, clientY: 300 }], cancelable: true, preventDefault: vi.fn() });
+    const pending = handleTouchEnd();
+    expect(isPulling.value).toBe(true);
+
+    // 2. 刷新进行中再次触摸不应重复触发
+    handleTouchStart({ touches: [{ clientX: 50, clientY: 100 }], cancelable: true, preventDefault: vi.fn() });
+    handleTouchMove({ touches: [{ clientX: 50, clientY: 350 }], cancelable: true, preventDefault: vi.fn() });
+    await handleTouchEnd();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    resolveRefresh();
+    await pending;
+    expect(isPulling.value).toBe(false);
+
+    // 3. touchcancel 立即清理拖拽与下拉距离
+    handleTouchStart({ touches: [{ clientX: 50, clientY: 100 }], cancelable: true, preventDefault: vi.fn() });
+    handleTouchMove({ touches: [{ clientX: 50, clientY: 220 }], cancelable: true, preventDefault: vi.fn() });
+    expect(pullDistance.value).toBeGreaterThan(0);
+    expect(isDragging.value).toBe(true);
+
+    handleTouchCancel();
+    expect(pullDistance.value).toBe(0);
+    expect(isDragging.value).toBe(false);
+  });
 });

@@ -25,6 +25,7 @@ export const POLICY_METADATA = {
         "folders:delete",
         "spaces:read",
         "spaces:manage",
+        "products:read",
         "products:manage",
         "orders:manage",
         "users:read",
@@ -42,6 +43,7 @@ export const POLICY_METADATA = {
         "notifications:read",
         "notifications:write",
         "spaces:read",
+        "products:read",
         "orders:manage",
         "users:read",
         "users:write",
@@ -64,6 +66,7 @@ export const POLICY_METADATA = {
         "files:read",
         "notifications:read",
         "spaces:read",
+        "products:read",
         "users:read",
         "stores:read",
         "stats:read"
@@ -102,6 +105,7 @@ export const POLICY_METADATA = {
     "folders:delete",
     "spaces:read",
     "spaces:manage",
+    "products:read",
     "products:manage",
     "orders:manage",
     "users:read",
@@ -138,6 +142,7 @@ export const POLICY_METADATA = {
     "admin:full": "完全管理员权限",
     "spaces:read": "读取空间",
     "spaces:manage": "管理空间",
+    "products:read": "查看商品",
     "products:manage": "管理商品",
     "orders:manage": "管理订单"
   }

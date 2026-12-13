@@ -2,7 +2,9 @@
   <Modal
     :model-value="modelValue"
     :title="t('product.import.title')"
-    @update:model-value="$emit('update:modelValue', $event)"
+    :closable="!loading"
+    :close-on-backdrop="!loading"
+    @update:model-value="!loading && $emit('update:modelValue', $event)"
   >
     <div data-testid="product-import-modal" class="space-y-6">
       <div class="rounded-xl border border-(--border-color) bg-(--bg-card) p-4">
@@ -13,8 +15,8 @@
           <span class="text-xs text-(--text-secondary)">{{
             t(
               'product.import.workflow_step',
-              { current: currentStepIndex, total: WORKFLOW_STEPS.length },
-              '步骤 {current}/{total}'
+              '步骤 {current}/{total}',
+              { current: currentStepIndex, total: WORKFLOW_STEPS.length }
             )
           }}</span>
         </div>
@@ -281,6 +283,7 @@ const handleBack = () => {
 };
 
 const resetFile = () => {
+  workflow.invalidateImportRequest();
   resetAll();
   currentStep.value = 1;
 };

@@ -81,4 +81,17 @@ describe('sanitizeReportHtml', () => {
     expect(clean).toContain("form-action 'none'");
     expect(clean).toContain('<p>安全正文</p>');
   });
+
+  it('strips meta refresh redirect, svg, and math payloads while preserving injected CSP meta', () => {
+    const malicious =
+      '<html><head><meta http-equiv="refresh" content="0;url=https://evil.example"></head><body><svg onload="alert(1)"><script>1</script></svg><math><mtext>x</mtext></math><p>安全报表</p></body></html>';
+    const clean = sanitizeReportHtml(malicious);
+
+    expect(clean).not.toContain('http-equiv="refresh"');
+    expect(clean).not.toContain('evil.example');
+    expect(clean).not.toContain('<svg');
+    expect(clean).not.toContain('<math');
+    expect(clean).toContain('Content-Security-Policy');
+    expect(clean).toContain('<p>安全报表</p>');
+  });
 });

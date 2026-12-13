@@ -6,6 +6,7 @@ import { inClause } from '../../../api/utils/sql.js';
 import { chunkArray } from '../../db/batch.js';
 import { normalizeListQuery, parseRepoPagination } from '../../../api/utils/pagination.js';
 import { invalidateCache } from '../middleware/cache.js';
+import { safeWaitUntil } from '../../async/wait-until.js';
 
 const DEFAULT_SALESPERSON_TOKEN_LIMIT = 500;
 const MAX_SALESPERSON_TOKEN_LIMIT = 2000;
@@ -173,16 +174,7 @@ export async function getAllSalespersonAccessTokens(
  * @param {string|string[]} urls - 待失效 URL
  */
 export function scheduleCacheInvalidation(c, urls) {
-  const promise = Promise.resolve()
-    .then(() => invalidateCache(urls, c?.env))
-    .catch((err) => {
-      console.error('[Cache] Background cache invalidation failed:', err?.message || err);
-    });
-  try {
-    c?.executionCtx?.waitUntil?.(promise);
-  } catch {
-    // 非 Workers 上下文或 executionCtx 不可用时安全降级
-  }
+  safeWaitUntil(c, () => invalidateCache(urls, c?.env), 'route-cache-invalidation');
 }
 
 /**

@@ -8,15 +8,15 @@ import PurchaseOrderCreateDrawer from '../PurchaseOrderCreateDrawer.vue';
 const t = (key, fallback) => {
   const messages = {
     'purchaseOrder.form.totalQty': '总数量',
-    'purchaseOrder.form.quantityWarning': '数量不足',
     'purchaseOrder.form.itemList': '采购商品',
+    'purchaseOrder.form.preOrderQtyLockedHint': '关联预定单数量已锁定为订单待采量',
   };
 
   return fallback || messages[key] || key;
 };
 
 describe('PurchaseOrderCreateDrawer', () => {
-  it('renders draft item list, totals, and create action from create-flow state', () => {
+  it('renders locked pre-order quantity, non-duplicated /file/ image URL, and create action from create-flow state', () => {
     const wrapper = mount(PurchaseOrderCreateDrawer, {
       props: {
         show: true,
@@ -34,14 +34,15 @@ describe('PurchaseOrderCreateDrawer', () => {
           {
             product_name: 'Premium Canvas Bag',
             sku: 'KK-BAG-01',
-            quantity: 3,
+            image: '/file/bag-cover-1',
+            quantity: 5,
             unit_cost: 20,
             required_quantity: 5,
             pre_order_id: 'order-1',
+            order_no: 'SO-1001',
           },
         ],
-        totalCreateQty: 3,
-        shortageItems: [{ product_name: 'Premium Canvas Bag', quantity: 3, required_quantity: 5 }],
+        totalCreateQty: 5,
         getFileUrl: (id) => `/file/${id}`,
       },
       global: {
@@ -63,7 +64,10 @@ describe('PurchaseOrderCreateDrawer', () => {
             `,
           },
           AppIcon: { template: '<i />' },
-          AppImage: { template: '<div />' },
+          AppImage: {
+            props: ['src', 'alt'],
+            template: '<img :src="src" :alt="alt" data-testid="create-item-img" />',
+          },
           AppInput: {
             template: '<div />',
             props: ['modelValue', 'type', 'min', 'step', 'size', 'placeholder'],
@@ -82,21 +86,24 @@ describe('PurchaseOrderCreateDrawer', () => {
     expect(wrapper.text()).toContain('采购策略与费用设置');
     expect(wrapper.text()).toContain('采购商品');
     expect(wrapper.text()).toContain('总数量');
-    expect(wrapper.text()).toContain('3');
-    expect(wrapper.text()).toContain('数量不足');
+    expect(wrapper.get('[data-testid="purchase-order-create-locked-qty"]').text()).toContain('5');
+    expect(wrapper.get('[data-testid="create-item-img"]').attributes('src')).toBe('/file/bag-cover-1');
     expect(wrapper.get('[data-testid="purchase-order-create-submit"]').text()).toContain('创建');
   });
 
-  it('uses the shared modal shell and action bar contract', async () => {
+  it('uses the shared modal shell with Escape enabled and action bar contract', () => {
     const source = readFileSync(
       resolve(process.cwd(), 'src/components/purchase-order/PurchaseOrderCreateDrawer.vue'),
       'utf8'
     );
 
     expect(source).toContain('<Modal');
+    expect(source).toContain(':closable="!creating"');
+    expect(source).toContain(':labelled-by="titleId"');
     expect(source).toContain('<ActionBar');
     expect(source).toContain('<AppTable');
     expect(source).toContain('<AppButton');
+    expect(source).not.toContain(':closable="false"');
     expect(source).not.toContain('bg-linear-to');
     expect(source).not.toContain('radial-gradient');
   });

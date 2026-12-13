@@ -223,19 +223,72 @@
                   </div>
                 </div>
 
-                <!-- 柱状趋势条 -->
+                <!-- 选中日期数值摘要（触控端点击柱子切换，桌面端同步联动） -->
                 <div
-                  class="flex h-20 w-full items-end gap-1 rounded-lg bg-(--bg-page) px-2.5 pt-3 pb-2"
-                  role="img"
+                  v-if="activeTrendDay"
+                  class="flex items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-muted)/50 px-3 py-1.5 text-xs"
+                  data-testid="stats-trend-selected"
+                  aria-live="polite"
+                >
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      class="size-2 shrink-0 rounded-full"
+                      :style="{ backgroundColor: resolveIndicatorColor(activeTrendDay) }"
+                    />
+                    <span class="sales-editorial-mono truncate font-medium text-(--text-main)">
+                      {{ activeTrendDay.date }}
+                    </span>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    <span
+                      v-if="activeTrendDay.count > 0 && activeTrendDay.count === periodPeak"
+                      class="rounded-full border border-(--border-color) bg-(--bg-card) px-1.5 py-0.5 text-[10px] font-medium"
+                      style="color: var(--sales-gold-deep)"
+                    >
+                      {{ t('sales.stats.peakDay', '峰值') }}
+                    </span>
+                    <span
+                      class="sales-editorial-mono text-sm font-semibold text-(--text-main) tabular-nums"
+                    >
+                      {{ activeTrendDay.count }}
+                    </span>
+                    <span class="text-[11px] text-(--text-muted)">
+                      {{ t('order.receivables.orderCountShort', '订单') }}
+                    </span>
+                  </div>
+                </div>
+
+                <!-- 柱状趋势条（整列热区可点击/键盘选中） -->
+                <div
+                  class="flex h-20 w-full items-stretch rounded-lg bg-(--bg-page) px-2.5 pt-3 pb-2"
+                  :class="selectedPeriod === 30 ? 'gap-0.5' : 'gap-1'"
+                  role="group"
                   :aria-label="t('sales.stats.trendTitle', '下单趋势')"
                 >
-                  <div
+                  <AppButton
                     v-for="day in displayedTrend"
                     :key="day.date"
-                    class="min-w-0 flex-1 rounded-t-sm transition-[height,opacity] duration-300"
-                    :style="resolveBarStyle(day)"
+                    variant="ghost"
+                    size="sm"
+                    :aria-pressed="activeTrendDay?.date === day.date"
+                    :aria-label="formatBarAriaLabel(day)"
                     :title="`${day.date}: ${day.count}`"
-                  />
+                    :data-testid="`stats-trend-bar-${day.date}`"
+                    class="relative flex !h-full min-w-0 flex-1 shrink !gap-0 !rounded-sm !p-0 hover:bg-(--bg-hover)/50 focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) active:!scale-100"
+                    :class="
+                      activeTrendDay?.date === day.date
+                        ? 'bg-(--bg-hover)/75 ring-1 ring-(--sales-gold-deep)/50'
+                        : ''
+                    "
+                    @click="selectTrendDay(day)"
+                  >
+                    <span
+                      aria-hidden="true"
+                      class="pointer-events-none absolute inset-x-0 bottom-0 block rounded-t-sm transition-[height,opacity,background-color] duration-300"
+                      :style="resolveBarStyle(day, activeTrendDay?.date === day.date)"
+                    />
+                  </AppButton>
                 </div>
 
                 <!-- 始末日期轴 -->
@@ -270,6 +323,7 @@ const loading = ref(true);
 const hasLoadedOnce = ref(false);
 const error = ref('');
 const selectedPeriod = ref(14);
+const selectedTrendDate = ref('');
 const stats = ref({
   totalOrders: 0,
   completedOrders: 0,
@@ -327,15 +381,41 @@ const completionRate = computed(() => {
   return Math.min(100, Math.round((completed / total) * 100));
 });
 
+const hasAnyTrendOrders = computed(() => normalizedTrend.value.some((day) => day.count > 0));
+
 const isEmptyStats = computed(
   () =>
     stats.value.totalOrders === 0 &&
     stats.value.completedOrders === 0 &&
     stats.value.monthOrders === 0 &&
-    normalizedTrend.value.length === 0
+    !hasAnyTrendOrders.value
 );
 
-const resolveBarStyle = (day) => {
+const activeTrendDay = computed(() => {
+  const list = displayedTrend.value;
+  if (list.length === 0) return null;
+  if (selectedTrendDate.value) {
+    const matched = list.find((day) => day.date === selectedTrendDate.value);
+    if (matched) return matched;
+  }
+  return list[list.length - 1];
+});
+
+const selectTrendDay = (day) => {
+  if (!day?.date) return;
+  selectedTrendDate.value = day.date;
+};
+
+const formatBarAriaLabel = (day) =>
+  `${day.date} · ${day.count} ${t('order.receivables.orderCountShort', '订单')}`;
+
+const resolveIndicatorColor = (day) => {
+  if (day.count > 0 && day.count === periodPeak.value) return 'var(--sales-gold-deep)';
+  if (day.count > 0) return 'var(--sales-gold)';
+  return 'var(--text-muted)';
+};
+
+const resolveBarStyle = (day, isSelected = false) => {
   const hasOrder = day.count > 0;
   const isPeak = hasOrder && day.count === periodPeak.value;
   const heightPct = hasOrder ? Math.max(14, Math.round((day.count / maxCount.value) * 100)) : 8;
@@ -345,8 +425,10 @@ const resolveBarStyle = (day) => {
       ? 'var(--sales-gold-deep)'
       : hasOrder
         ? 'var(--sales-gold)'
-        : 'var(--border-color)',
-    opacity: hasOrder ? (isPeak ? 1 : 0.72) : 0.55,
+        : isSelected
+          ? 'var(--text-secondary)'
+          : 'var(--border-color)',
+    opacity: isSelected ? 1 : hasOrder ? (isPeak ? 1 : 0.72) : 0.55,
   };
 };
 

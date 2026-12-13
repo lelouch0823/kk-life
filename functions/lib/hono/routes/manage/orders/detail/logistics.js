@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { LogisticsUpdateSchema } from '../../../../schemas/order.js';
 import { OrderRepository } from '../../../../../../repositories/OrderRepository.js';
-import { buildPreviousWriteAssertionStatement } from '../../../../../../repositories/order/mutation-helpers.js';
+import { buildPreviousWriteAssertionStatement } from '../../../../../../lib/db/assertions.js';
+import { executeAtomicBatch } from '../../../../../../lib/db/batch.js';
 import { createOrderPayloadUpsertStatement } from '../../../../../../repositories/order/payloads.js';
 import { isPreviousWriteAssertionError } from '../../../../../../lib/db/errors.js';
 import { MSG } from '../../../../../../_shared/utils.js';
@@ -35,7 +36,7 @@ app.get('/:id/logistics', async (c) => {
   const id = c.req.param('id');
   const repo = new OrderRepository(env.DB);
   const order = await requireEntity(
-    repo.findById(id),
+    repo.findActiveById(id),
     () => new NotFoundError(MSG.ORDER.NOT_FOUND)
   );
   assertOrderInRequestScope(c, order);
@@ -82,12 +83,27 @@ app.patch('/:id/logistics', zValidator('json', LogisticsUpdateSchema), async (c)
   // 并发保存备注会被本次整体覆盖）。对读取时点的 updated_at 做 CAS：并发
   // 修改使 updated_at 变化 → 0 行命中 → 409 提示刷新后重试
   const currentData = typeof order.currentData === 'object' ? { ...order.currentData } : {};
+  const previousTrackingNo = order.trackingNo || currentData.trackingNo || '';
+  const previousCarrier = order.carrier || currentData.carrier || '';
   currentData.trackingNo = trackingNo;
   currentData.carrier = carrier;
 
   const timestamp = Date.now();
   const serializedCurrentData = JSON.stringify(currentData);
   const expectedUpdatedAt = Number(order.updatedAt) || Number(order.updated_at) || 0;
+  const timelineStmt =
+    typeof orderRepo.timelineRepo?.createInsertStatement === 'function'
+      ? orderRepo.timelineRepo.createInsertStatement(id, {
+          actionType: 'field_updated',
+          actorType: 'admin',
+          actorId: actor.id,
+          actorName: actor.name,
+          fieldName: 'logistics',
+          oldValue: JSON.stringify({ trackingNo: previousTrackingNo, carrier: previousCarrier }),
+          newValue: JSON.stringify({ trackingNo, carrier }),
+          reason: '更新物流信息',
+        })
+      : null;
   const statements = [
     env.DB.prepare(
       'UPDATE orders SET current_data = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL AND updated_at = ?'
@@ -100,10 +116,11 @@ app.patch('/:id/logistics', zValidator('json', LogisticsUpdateSchema), async (c)
       createdAt: Number(order.createdAt) || Number(order.created_at) || timestamp,
       updatedAt: timestamp,
     }),
+    ...(timelineStmt ? [timelineStmt] : []),
   ];
 
   try {
-    const batchResults = await env.DB.batch(statements);
+    const batchResults = await executeAtomicBatch(env.DB, statements);
     const updateChanges = batchResults?.[0]?.meta?.changes;
     if (updateChanges !== undefined && Number(updateChanges) !== 1) {
       throw new Error('malformed json');
@@ -120,18 +137,6 @@ app.patch('/:id/logistics', zValidator('json', LogisticsUpdateSchema), async (c)
     }
     throw error;
   }
-
-  // 记录到时间轴
-  await orderRepo.timelineRepo.addTimelineEntry(id, {
-    actionType: 'field_updated',
-    actorType: 'admin',
-    actorId: actor.id,
-    actorName: actor.name,
-    fieldName: 'logistics',
-    oldValue: JSON.stringify({ trackingNo: order.trackingNo || '', carrier: order.carrier || '' }),
-    newValue: JSON.stringify({ trackingNo, carrier }),
-    reason: '更新物流信息',
-  });
 
   scheduleAuditEvent(c, {
     domain: 'orders',

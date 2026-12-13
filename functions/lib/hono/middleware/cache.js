@@ -5,6 +5,7 @@
  */
 
 import { sha256Hex } from '../../../_shared/utils.js';
+import { safeWaitUntil } from '../../async/wait-until.js';
 import { bumpCacheGeneration, getCacheGeneration, scopeFromUrl, scopesFromUrls } from '../_shared/cache-generation.js';
 
 function normalizeCacheUrl(url) {
@@ -52,13 +53,21 @@ function createCacheRequest(url, accept = 'application/json', { generation = nul
   });
 }
 
-/** 认证主体摘要（无主体时返回 null，键退化为全局共享） */
-async function getActorDigest(c) {
+/** 认证主体摘要（包含 role/permissions/tokenVersion/dataScope，权限变更即切换缓存键） */
+export async function getActorDigest(c) {
   const user = typeof c?.get === 'function' ? c.get('user') : null;
   const salesperson = typeof c?.get === 'function' ? c.get('salesperson') : null;
   const identity = user?.id || user?.sub || (salesperson?.id ? `sp:${salesperson.id}` : null);
   if (!identity) return null;
+
   const dataScope = typeof c?.get === 'function' ? c.get('dataScope') : null;
+  const rolePart = user?.role ? `:role:${user.role}` : '';
+  const permissionsPart =
+    Array.isArray(user?.permissions) && user.permissions.length > 0
+      ? `:perms:${[...new Set(user.permissions)].sort().join(',')}`
+      : '';
+  const tokenVersion = user?.tokenVersion ?? user?.tv ?? salesperson?.tokenVersion ?? 1;
+  const tokenVersionPart = `:tv:${tokenVersion}`;
   const scopePart =
     dataScope?.mode === 'stores'
       ? `:stores:${[...(dataScope.storeIds || [])].sort().join(',')}`
@@ -73,19 +82,14 @@ async function getActorDigest(c) {
         ? `:sales:${[...dataScope.salesStoreIds].sort().join(',')}`
         : '';
   const costPart = dataScope?.canViewCost ? ':cost' : '';
-  const hex = await sha256Hex(`${identity}${scopePart}${costPart}${salesStoresPart}`);
+  const hex = await sha256Hex(
+    `${identity}${rolePart}${permissionsPart}${tokenVersionPart}${scopePart}${costPart}${salesStoresPart}`
+  );
   return hex.substring(0, 16);
 }
 
 function scheduleBackgroundTask(c, promise) {
-  const guarded = Promise.resolve(promise).catch((err) => {
-    console.error('[Cache] Background cache put failed:', err);
-  });
-  try {
-    c?.executionCtx?.waitUntil(guarded);
-  } catch {
-    // 非 Workers 环境或测试上下文缺失 executionCtx 时安全降级
-  }
+  safeWaitUntil(c, promise, 'edge-cache-put');
 }
 
 export function withCache(ttlSeconds = 60, options = {}) {
@@ -173,14 +177,7 @@ export async function invalidateCache(urls, env = null) {
  * @param {string|string[]} urls - 待失效 URL 或 URL 数组
  */
 export function scheduleCacheScopeInvalidation(c, urls) {
-  const promise = Promise.resolve(invalidateCache(urls, c?.env)).catch((err) => {
-    console.error('[Cache] Background cache invalidation failed:', err);
-  });
-  try {
-    c?.executionCtx?.waitUntil(promise);
-  } catch {
-    // 非 Workers 上下文缺失 executionCtx 时安全降级
-  }
+  safeWaitUntil(c, () => invalidateCache(urls, c?.env), 'cache-scope-invalidation');
 }
 
 /**

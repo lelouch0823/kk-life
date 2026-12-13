@@ -1,19 +1,40 @@
 export const NEW_TAB_FEATURES = 'noopener,noreferrer';
 
-// 白名单协议：http(s) 与 blob:（AI 报告通过 blob URL 打开）
+// 允许的新标签页协议白名单
+const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'blob:']);
+// 控制字符检测（拦截 java\nscript: / \x00javascript: 等利用浏览器剥离控制字符的绕过向量）
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+// 兜底正则（当测试环境将 globalThis.URL stub 为非构造函数时使用）
 const SAFE_URL_SCHEME = /^(?:https?:|blob:)/i;
-// 带任意其他 scheme（javascript:/data:/vbscript: 等）的 URL 一律拦截
 const ANY_URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
-const isSafeNewTabUrl = (url: string): boolean => {
-  if (!url) return false;
+export const isSafeNewTabUrl = (url: string): boolean => {
+  if (!url || typeof url !== 'string') return false;
+  if (CONTROL_CHAR_PATTERN.test(url)) return false;
+
   const trimmed = url.trim();
-  if (SAFE_URL_SCHEME.test(trimmed)) return true;
-  // 协议相对 URL（//host）来源不明确，同样拦截
+  if (!trimmed) return false;
+  // 协议相对 URL（//host）来源不明确，一律拦截
   if (trimmed.startsWith('//')) return false;
-  // 其余含 scheme 的形式均已排除白名单，视为危险协议
+
+  if (typeof URL === 'function') {
+    try {
+      const baseOrigin =
+        typeof window !== 'undefined' &&
+        window.location &&
+        /^https?:\/\//i.test(window.location.origin)
+          ? window.location.origin
+          : 'https://kk-life.invalid';
+      const parsed = new URL(trimmed, baseOrigin);
+      return ALLOWED_PROTOCOLS.has(parsed.protocol.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  if (SAFE_URL_SCHEME.test(trimmed)) return true;
   if (ANY_URL_SCHEME.test(trimmed)) return false;
-  // 无 scheme 视为站内相对路径
   return true;
 };
 

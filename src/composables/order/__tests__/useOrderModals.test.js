@@ -79,7 +79,40 @@ describe('useOrderModals', () => {
     expect(mockAddToast).toHaveBeenCalledWith({ message: 'create failed', type: 'error' });
 
     await modals.handleCreateOrder({ name: 'Offline' });
-    expect(mockAddToast).toHaveBeenCalledWith({ message: 'common.networkError', type: 'error' });
+    expect(mockAddToast).toHaveBeenCalledWith({ message: 'network down', type: 'error' });
+  });
+
+  it('guards concurrent create order submissions and rotates idempotency key on definite 4xx rejection', async () => {
+    let resolveFirst;
+    mockAuthFetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        })
+    );
+
+    const { modals } = createSubject();
+    const first = modals.handleCreateOrder({ name: 'Bag A' });
+    const concurrent = await modals.handleCreateOrder({ name: 'Bag A' });
+    expect(concurrent).toBe(false);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+
+    resolveFirst({ json: () => Promise.resolve({ success: true }) });
+    await first;
+
+    const err400 = Object.assign(new Error('invalid payload'), { status: 400 });
+    mockAuthFetch
+      .mockRejectedValueOnce(err400)
+      .mockResolvedValueOnce({ json: () => Promise.resolve({ success: true }) });
+
+    await modals.handleCreateOrder({ name: 'Retry Bag' });
+    const firstKey = mockAuthFetch.mock.calls[1][1].headers['Idempotency-Key'];
+    await modals.handleCreateOrder({ name: 'Retry Bag' });
+    const secondKey = mockAuthFetch.mock.calls[2][1].headers['Idempotency-Key'];
+
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
   });
 
   it('opens edit modal with the latest resolved detail only', async () => {

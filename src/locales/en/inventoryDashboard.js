@@ -87,6 +87,17 @@ export default {
     },
   },
 
+  // Store transfer confirmation & validation
+  storeTransfer: {
+    cancelInTransitTitle: 'Cancel In-Transit Transfer & Roll Back Stock',
+    cancelTitle: 'Confirm Cancel Transfer',
+    cancelInTransitMessage:
+      'Transfer {transferNo} is already in transit. Cancelling will return {qty} unit(s) to source store "{fromStore}". Continue?',
+    cancelMessage: 'Are you sure you want to cancel transfer {transferNo}?',
+    invalidQty: 'Please enter a positive integer transfer quantity',
+    sameStoreError: 'Source and destination stores cannot be the same',
+  },
+
   // Permission
   permissionDenied: 'Permission Denied for Inventory Dashboard',
   permissionDeniedDesc:

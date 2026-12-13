@@ -6,6 +6,7 @@ import { getFileUrl, generateId, MSG } from '../../../../_shared/utils.js';
 import { buildContainsPattern, buildPrefixPattern, LIKE_ESCAPE_CLAUSE } from '../../../../api/utils/like.js';
 import { FileRepository } from '../../../../repositories/FileRepository.js';
 import { FolderRepository } from '../../../../repositories/FolderRepository.js';
+import { VariantImageRepository } from '../../../../repositories/VariantImageRepository.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../../errors.js';
@@ -126,13 +127,10 @@ async function assertTargetFolderExists(db, targetFolderId) {
     throw new BadRequestError(MSG.FOLDER.NOT_FOUND);
   }
   const folderRepo = new FolderRepository(db);
-  const folder = await requireEntity(
-    folderRepo.findById(targetFolderId),
+  await requireEntity(
+    folderRepo.findActiveById(targetFolderId),
     () => new NotFoundError(MSG.FOLDER.NOT_FOUND)
   );
-  if (Number(folder.is_deleted) === 1) {
-    throw new NotFoundError(MSG.FOLDER.NOT_FOUND);
-  }
 }
 
 /**
@@ -261,16 +259,19 @@ app.post(
       return c.json({ success: true, data: { exists: false } });
     }
 
-    // 2. 复用其已存储内容：CAS 下 storage_key 即 content_hash，须确认 blobs 台账仍在
-    const blob = await getBlobByHash(env, sourceFile.storage_key);
-    if (!blob) {
+    // 2. 复用其已存储内容：兼容 0123_ 不可变物理键（content_hash 为逻辑 CAS 键，blob.storage_key 为 R2 物理键）；
+    //    若 blob 正处于 deleting 墓碑锁，严禁秒传复用旧物理键，退回完整上传
+    const blobHash = sourceFile.content_hash || sourceFile.storage_key;
+    const blob = await getBlobByHash(env, blobHash);
+    if (!blob || blob.gc_state === 'deleting') {
       return c.json({ success: true, data: { exists: false } });
     }
+    const effectiveStorageKey = blob.storage_key || sourceFile.storage_key;
 
     // 3. 目标目录已存在同名同内容文件：直接返回既有行（与 storeFile 场景 A 一致），
     //    不建行、不加引用
     const sameName = await repo.findByNameInFolder(targetFolderId, name);
-    if (sameName && sameName.content_hash === sourceFile.storage_key) {
+    if (sameName && sameName.content_hash === blobHash) {
       return c.json({
         success: true,
         data: {
@@ -288,9 +289,9 @@ app.post(
       });
     }
 
-    // 4. 认领 blob 引用（B4 语义）：changes()=1 才拿到引用权；
-    //    认领失败 = 行被并发清理删除，回退完整上传兜底
-    const claimed = await incrementRefCount(env, sourceFile.storage_key);
+    // 4. 认领 blob 引用（B4 + 0123 墓碑锁语义）：changes()=1 且 gc_state != 'deleting' 才拿到引用权；
+    //    认领失败 = 行正在 GC 或已被清理，回退完整上传兜底
+    const claimed = await incrementRefCount(env, blobHash);
     if (!claimed) {
       return c.json({ success: true, data: { exists: false } });
     }
@@ -307,10 +308,10 @@ app.post(
         folderId: targetFolderId,
         name: finalName,
         originalName: name,
-        storageKey: sourceFile.storage_key,
+        storageKey: effectiveStorageKey,
         size: Number(blob.size) || Number(sourceFile.size) || 0,
         mimeType: blob.mime_type || sourceFile.mime_type || 'application/octet-stream',
-        contentHash: sourceFile.storage_key,
+        contentHash: blobHash,
         originalHash: original_hash,
         createdBy: user?.id || null,
         createdAt: nowMs,
@@ -318,11 +319,11 @@ app.post(
       });
     } catch (createErr) {
       try {
-        await decrementRefCount(env, sourceFile.storage_key);
+        await decrementRefCount(env, blobHash);
       } catch (rollbackErr) {
         console.warn(
           '[Files] instant-upload failed to rollback blob ref_count:',
-          sourceFile.storage_key,
+          blobHash,
           rollbackErr?.message || rollbackErr
         );
       }
@@ -343,7 +344,7 @@ app.post(
             size: Number(blob.size) || Number(sourceFile.size) || 0,
             type: blob.mime_type || sourceFile.mime_type || 'application/octet-stream',
             uploadTime: new Date(nowMs).toISOString(),
-            url: getFileUrl(sourceFile.storage_key),
+            url: getFileUrl(effectiveStorageKey),
             uploader: user?.name || user?.username || user?.id || 'admin',
           },
           user,
@@ -370,7 +371,7 @@ app.post(
         file: {
           id: fileId,
           name: finalName,
-          url: getFileUrl(sourceFile.storage_key),
+          url: getFileUrl(effectiveStorageKey),
           mimeType: blob.mime_type || sourceFile.mime_type || 'application/octet-stream',
           size: Number(blob.size) || Number(sourceFile.size) || 0,
           instantUpload: true,
@@ -554,6 +555,11 @@ app.delete('/:id', requirePermission('files:delete'), async (c) => {
   if (deleted === false) {
     throw new NotFoundError(MSG.FILE.NOT_FOUND);
   }
+  // CAT-09: 若该文件曾作为某变体主图，自动顺延下一张活跃变体图为主图
+  await new VariantImageRepository(env.DB).promoteNextPrimaryForDeletedFiles([
+    file.id,
+    file.storage_key,
+  ]);
   await publishSingleDomainEventAndPoll(
     c,
     {
@@ -598,6 +604,10 @@ app.post(
     const activeIds = targetFiles.map((item) => item.id);
     if (activeIds.length > 0) {
       await repo.softDeleteBatch(activeIds);
+      // CAT-09: 批量软删同步触发变体主图顺延，防止变体陷入无活跃主图状态
+      await new VariantImageRepository(env.DB).promoteNextPrimaryForDeletedFiles(
+        targetFiles.flatMap((item) => [item.id, item.storage_key])
+      );
       await publishSingleDomainEventAndPoll(
         c,
         {

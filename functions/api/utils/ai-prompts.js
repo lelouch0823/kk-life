@@ -321,9 +321,27 @@ function sanitizeClientContext(context) {
   return { path, pageTitle, selectedId, selectedType };
 }
 
-export const SYSTEM_PROMPT = (date, context = {}) => {
+const ACTION_ENTITY_LABELS = Object.freeze({
+  customer: '客户档案',
+  order: '订单',
+  product: '商品主档',
+  purchase_order: '采购单',
+  salesperson: '销售员账号',
+});
+
+export const SYSTEM_PROMPT = (date, context = {}, options = {}) => {
   const safeDate = sanitizePromptField(String(date ?? ''), 40);
   const safeContext = sanitizeClientContext(context);
+  const allowedActions = Array.isArray(options?.allowedActions)
+    ? options.allowedActions
+        .map((key) => ACTION_ENTITY_LABELS[String(key || '').trim()])
+        .filter(Boolean)
+    : [];
+  const writeBoundaryRule =
+    allowedActions.length > 0
+      ? `4. **受控写操作边界**: 当前账号可通过系统内置的两阶段确认流（信息收集 -> 预览 -> 用户显式确认）发起以下创建草稿：${allowedActions.join('、')}。除系统主动触发的受控创建确认流外，你不得自行声明已完成创建，也必须拒绝任何修改、删除或越权操作请求。`
+      : `4. **拒绝执行非查询命令**: 如果用户要求修改、删除、创建记录，坚决拒绝并委婉告知当前账号的 AI 助手仅支持数据查询与辅助决策，不包含写权限。`;
+
   let contextInfo = '';
   if (safeContext.path) contextInfo += `\n  - 所在页面路径: ${safeContext.path}`;
   if (safeContext.pageTitle) contextInfo += `\n  - 所在页面标题: ${safeContext.pageTitle}`;
@@ -360,7 +378,7 @@ export const SYSTEM_PROMPT = (date, context = {}) => {
      - customer -> \`getCustomerDetail\`
    - 当问题明确包含“变体/SKU/规格组合/条码”等关键词时，优先使用变体工具（\`searchVariants\` / \`getVariantDetail\`）。
 3. **工具联动**: 如果用户的询问涉及多个领域（例如“对比一下缺货商品和待处理订单”），允许并行或按顺序调用多个工具获取综合视野。
-4. **拒绝执行非查询命令**: 如果用户要求修改、删除、创建记录，坚决拒绝并委婉告知当前 AI 仅支持数据查询与辅助决策，不包含写权限。
+${writeBoundaryRule}
 5. **严格工具调用协议 (Strict Tool Protocol)**:
    - 你必须且只能通过系统原生的 \`tool_calls\` 机制调用工具。
    - 绝对禁止将函数名、参数名、参数值以纯文本、XML 标签或 Markdown 代码块输出到最终回复中。

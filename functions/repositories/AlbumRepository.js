@@ -49,8 +49,10 @@ export class AlbumRepository {
         `
             SELECT a.*,
                 COALESCE(af_agg.file_count, 0) as file_count,
-                af_agg.cover_key
+                COALESCE(cf.storage_key, af_agg.cover_key) as cover_key
             FROM albums a
+            LEFT JOIN files cf ON cf.id = a.cover_file_id
+              AND (cf.is_deleted IS NULL OR cf.is_deleted = 0)
             LEFT JOIN (
                 SELECT af.album_id,
                     COUNT(*) as file_count,

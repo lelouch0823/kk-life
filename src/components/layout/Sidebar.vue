@@ -2,11 +2,13 @@
   <!-- 移动端背景遮罩 -->
   <div
     v-if="isOpen"
-    class="fixed inset-0 z-40 bg-(--color-overlay-dim) transition-opacity lg:hidden"
+    class="fixed inset-0 bg-(--color-overlay-dim) transition-opacity lg:hidden"
+    :style="{ zIndex: drawerZIndex - 1 }"
     @click="closeSidebar"
   ></div>
 
   <aside
+    :style="!isDesktop && isOpen ? { zIndex: drawerZIndex } : undefined"
     :class="[
       'z-50 flex shrink-0 flex-col border-r border-(--border-color) bg-(--bg-card) transition-all duration-300 ease-out-expo',
       // 桌面端：根据折叠状态切换宽度
@@ -17,7 +19,6 @@
       isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
     ]"
     :inert="!isOpen && !isDesktop ? true : undefined"
-    @keydown.esc="closeSidebarOnMobile"
   >
     <!-- Logo -->
     <div
@@ -44,7 +45,7 @@
           variant="ghost"
           size="sm"
           :aria-label="isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')"
-          class="text-secondary hidden !h-8 !w-8 !gap-0 !px-0 hover:text-primary lg:flex [&_span]:hidden"
+          class="text-secondary hidden !h-8 !w-8 !gap-0 !px-0 hover:text-primary lg:flex"
           :title="isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')"
           @click="toggleCollapse"
         >
@@ -62,7 +63,7 @@
           variant="ghost"
           size="sm"
           :aria-label="t('common.close')"
-          class="text-(--text-muted) !h-8 !w-8 !gap-0 !px-0 lg:hidden [&_span]:hidden"
+          class="text-(--text-muted) !h-8 !w-8 !gap-0 !px-0 lg:hidden"
           @click="closeSidebar"
         >
           <template #icon-left>
@@ -83,28 +84,62 @@
             {{ t('sidebar.menu') }}
           </div>
         </transition>
-        <AppButton
-          v-for="item in visibleMenuItems"
-          :key="item.key"
-          variant="ghost"
-          size="sm"
-          block
-          :title="isCollapsed ? item.label : ''"
-          :class="menuItemClass(item.key)"
-          @click="handleMenuClick(item.key)"
+
+        <!-- 权限加载失败可重试状态（区分网络故障与无权限） -->
+        <div
+          v-if="permissionStatus === 'error' && !permissionsLoaded"
+          class="rounded-xl border border-(--color-danger-text)/20 bg-(--color-danger-bg)/40 p-3 text-center"
         >
-          <template #icon-left>
-            <AppIcon :name="item.icon" class="size-5 shrink-0" />
-          </template>
-          <transition name="fade-slide">
-            <span v-if="!isCollapsed" class="whitespace-nowrap">{{ item.label }}</span>
-          </transition>
-        </AppButton>
+          <p v-if="!isCollapsed" class="mb-2 text-xs text-(--text-secondary)">
+            {{ t('common.loadFailed') }}
+          </p>
+          <AppButton
+            variant="secondary"
+            size="sm"
+            :loading="permissionsLoading"
+            :text="isCollapsed ? '' : t('common.retry')"
+            :aria-label="t('common.retry')"
+            @click="retryLoadPermissions"
+          >
+            <template #icon-left>
+              <AppIcon name="arrow-path" class="size-4" />
+            </template>
+          </AppButton>
+        </div>
+
+        <!-- 权限加载中占位骨架，避免侧边栏白屏闪烁 -->
+        <div v-else-if="permissionsLoading && !permissionsLoaded" class="space-y-2 px-1">
+          <div
+            v-for="idx in 6"
+            :key="idx"
+            class="h-9 animate-pulse rounded-lg bg-(--bg-muted)"
+          ></div>
+        </div>
+
+        <template v-else>
+          <AppButton
+            v-for="item in visibleMenuItems"
+            :key="item.key"
+            variant="ghost"
+            size="sm"
+            block
+            :title="isCollapsed ? item.label : ''"
+            :class="menuItemClass(item.key)"
+            @click="handleMenuClick(item.key)"
+          >
+            <template #icon-left>
+              <AppIcon :name="item.icon" class="size-5 shrink-0" />
+            </template>
+            <transition name="fade-slide">
+              <span v-if="!isCollapsed" class="whitespace-nowrap">{{ item.label }}</span>
+            </transition>
+          </AppButton>
+        </template>
       </div>
 
-      <!-- 最近访问（仅展开时显示） -->
+      <!-- 最近访问（仅展开时显示，移动端点击导航后自动收起抽屉） -->
       <transition name="fade">
-        <RecentViews v-if="!isCollapsed" />
+        <RecentViews v-if="!isCollapsed" @navigate="closeSidebar" />
       </transition>
 
       <div>
@@ -238,6 +273,7 @@ import { useMediaQuery } from '@vueuse/core';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
+import { useModalStack } from '@/composables/useModalStack';
 import { useToast } from '@/composables/useToast';
 import {
   getAdminFeaturePath,
@@ -262,46 +298,61 @@ const handleSwitchToSales = () => {
   isOpen.value = false;
   router.push('/sales');
 };
-const { hasPermission, loadPermissions, permissionsLoaded, clearPermissions } = useAccessControl();
+
+const {
+  hasPermission,
+  loadPermissions,
+  permissionsLoaded,
+  permissionsLoading,
+  permissionStatus,
+  clearPermissions,
+} = useAccessControl();
+const { generateModalId, registerLayer, unregister, getZIndex } = useModalStack();
 const { addToast } = useToast();
 
-// 当前视图 key (从路由路径推断)
-const currentView = computed(() => {
-  return inferAdminFeatureKeyFromPath(route.path);
-});
+const currentView = computed(() => inferAdminFeatureKeyFromPath(route.path));
 
 // 移动端侧边栏状态
 const isOpen = ref(false);
+const drawerLayerId = generateModalId();
+const drawerZIndex = computed(() => getZIndex(drawerLayerId, 'drawer'));
 
 // 桌面端折叠状态（持久化到 localStorage）
 const isCollapsed = ref(false);
-
 const STORAGE_KEY = 'sidebar-collapsed';
 
 onMounted(() => {
-  // 从 localStorage 恢复折叠状态
   const saved = getItem(STORAGE_KEY);
   if (saved !== null) {
     isCollapsed.value = saved === 'true';
   }
 });
 
+// 仅在切换不同用户时强制刷新权限；同用户已由路由守卫/登录预水合时复用，消除冗余重复请求
+let lastLoadedUserId = null;
 watch(
   () => currentUser.value?.id,
   async (id) => {
     if (!id) {
+      lastLoadedUserId = null;
       clearPermissions();
       return;
     }
-    await loadPermissions({ force: true });
+    const isUserChanged = lastLoadedUserId !== null && String(lastLoadedUserId) !== String(id);
+    lastLoadedUserId = id;
+    await loadPermissions({ force: isUserChanged });
   },
   { immediate: true }
 );
 
-// 菜单项样式
+const retryLoadPermissions = async () => {
+  await loadPermissions({ force: true });
+};
+
 const menuItemClass = (key) => {
   const isActive = currentView.value === key;
-  const base = 'mb-1 !h-auto !justify-start !px-3 !py-2.5 text-sm font-medium transition-all duration-200 border-l-2 -ml-0.5 pl-[14px]';
+  const base =
+    'mb-1 !h-auto !justify-start !px-3 !py-2.5 text-sm font-medium transition-all duration-200 border-l-2 -ml-0.5 pl-[14px]';
   const active = isActive
     ? 'text-primary bg-primary/8 font-semibold shadow-sm border-primary'
     : 'text-secondary hover:text-main hover:bg-(--bg-hover) border-transparent';
@@ -322,36 +373,30 @@ const closeSidebar = () => {
   isOpen.value = false;
 };
 
-// 桌面端侧边栏常驻（lg:translate-x-0），inert 与 Esc 关闭只应作用于移动端抽屉
+// 桌面端侧边栏常驻，移动端抽屉接入统一浮层栈（统一 Esc 栈顶关闭与滚动锁，彻底兼容子弹窗）
 const isDesktop = useMediaQuery('(min-width: 1024px)');
-const closeSidebarOnMobile = () => {
-  if (!isDesktop.value && isOpen.value) {
-    closeSidebar();
+watch([isOpen, isDesktop], ([open, desktop]) => {
+  if (open && !desktop) {
+    registerLayer({
+      id: drawerLayerId,
+      band: 'drawer',
+      lockScroll: true,
+      onEscape: closeSidebar,
+    });
+  } else {
+    unregister(drawerLayerId);
   }
-};
-
-const handleDocumentKeydown = (event) => {
-  if (event.key === 'Escape' && !event.defaultPrevented && !isDesktop.value && isOpen.value) {
-    event.preventDefault();
-    closeSidebar();
-  }
-};
-
-onMounted(() => {
-  document.addEventListener('keydown', handleDocumentKeydown);
 });
 
 onUnmounted(() => {
-  document.removeEventListener('keydown', handleDocumentKeydown);
+  unregister(drawerLayerId);
 });
 
-// 菜单点击：使用 router 导航并关闭侧边栏
 const handleMenuClick = (key) => {
   router.push(getAdminFeaturePath(key));
   closeSidebar();
 };
 
-// 暴露给 Header 组件调用
 defineExpose({ openSidebar });
 
 const menuItems = computed(() => [
@@ -363,7 +408,6 @@ const menuItems = computed(() => [
   })),
 ]);
 
-// 过滤包含用户对应权限的菜单
 const visibleMenuItems = computed(() => {
   return menuItems.value.filter((item) => {
     if (!item.permission) return true;
@@ -382,10 +426,17 @@ const handleLogout = () => {
 const confirmLogout = async () => {
   logoutLoading.value = true;
   try {
-    await logout();
-    addToast({ message: t('auth.logout'), type: 'success' });
-    // 使用 router 导航到登录页
-    router.push('/login');
+    const result = await logout();
+    if (result && result.ok === false) {
+      addToast({
+        message: t('auth.logoutLocalOnly', '已清除本地登录态，但网络连接异常未确认服务端退出'),
+        type: 'warning',
+      });
+    } else {
+      addToast({ message: t('auth.logout'), type: 'success' });
+    }
+    // 使用 replace 避免登出后按浏览器后退重新落入受保护路径
+    await router.replace('/login');
   } catch (e) {
     console.error(e);
     addToast({ message: t('common.networkError'), type: 'error' });
@@ -397,7 +448,6 @@ const confirmLogout = async () => {
 </script>
 
 <style scoped>
-/* 淡出滑动动画 */
 .fade-slide-enter-active,
 .fade-slide-leave-active {
   transition:
@@ -411,7 +461,6 @@ const confirmLogout = async () => {
   transform: translateX(-6px);
 }
 
-/* 淡入淡出动画 */
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity 150ms var(--ease-in-out);

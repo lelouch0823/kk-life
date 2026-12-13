@@ -129,7 +129,8 @@ describe('S3StorageProvider', () => {
       })
     );
     const success = await provider.getFile('file-1.png');
-    expect(success.headers.get('Cache-Control')).toBe('public, max-age=31536000');
+    expect(success.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
+    expect(success.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(await success.text()).toBe('file-body');
 
     fetchSpy.mockResolvedValueOnce(new Response('missing', { status: 404 }));

@@ -31,7 +31,29 @@
             </div>
           </div>
         </div>
-        <div class="flex gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- 全部 / 未读筛选 -->
+          <div
+            class="inline-flex rounded-lg border border-(--border-color) bg-(--bg-muted)/50 p-0.5"
+            role="tablist"
+          >
+            <AppButton
+              size="sm"
+              :variant="readFilter === 'all' ? 'primary' : 'ghost'"
+              class="!h-8 !px-3 text-xs"
+              @click="readFilter = 'all'"
+            >
+              {{ t('settings.notifications.filterAll', '全部') }}
+            </AppButton>
+            <AppButton
+              size="sm"
+              :variant="readFilter === 'unread' ? 'primary' : 'ghost'"
+              class="!h-8 !px-3 text-xs"
+              @click="readFilter = 'unread'"
+            >
+              {{ t('common.unread', '未读') }}
+            </AppButton>
+          </div>
           <AppButton
             variant="secondary"
             size="md"
@@ -43,19 +65,21 @@
             variant="primary"
             size="md"
             :text="t('reminders.markAllRead', '全部标记已读')"
-            :disabled="isLoading || unreadCountValue <= 0"
-            @click="markAllAsRead"
+            :loading="markingAll"
+            :disabled="isLoading || markingAll || unreadCountValue <= 0"
+            @click="handleMarkAllAsRead"
           />
         </div>
       </div>
 
-      <!-- 加载失败：错误态 + 重试，不与"没有提醒"的空状态混淆 -->
+      <!-- 加载失败：错误态 + 重试 -->
       <div
         v-if="!isPermissionDenied && loadErrorValue && notificationsList.length === 0"
         class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
       >
         <EmptyState
           icon="exclamation-triangle"
+          type="danger"
           :title="t('common.error.network_error')"
           :description="loadErrorValue"
         >
@@ -70,12 +94,12 @@
         </EmptyState>
       </div>
 
-      <!-- 加载中骨架：首次进入时给出结构化占位，避免一片空白 -->
+      <!-- 加载中骨架 -->
       <div v-else-if="isLoading && notificationsList.length === 0" class="space-y-3">
         <Skeleton v-for="i in 4" :key="i" class="h-24 rounded-2xl" />
       </div>
 
-      <div v-else-if="notificationsList.length === 0">
+      <div v-else-if="displayedNotifications.length === 0">
         <EmptyState
           :title="t('reminders.emptyTitle', '当前没有待处理提醒')"
           :description="t('reminders.emptyDesc', '新的订单、通知或异常事件会在这里集中展示。')"
@@ -84,9 +108,10 @@
 
       <div v-else class="space-y-3">
         <article
-          v-for="notification in notificationsList"
+          v-for="notification in displayedNotifications"
           :key="notification.id"
-          class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4"
+          class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 transition-colors"
+          :class="{ 'hover:border-(--border-hover)': Boolean(resolveTargetRoute(notification)) }"
         >
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
@@ -95,24 +120,41 @@
                   {{ notification.is_read ? t('common.read', '已读') : t('common.unread', '未读') }}
                 </StatusBadge>
                 <h2 class="truncate text-sm font-semibold text-(--text-main)">
-                  {{ notification.title || t('reminders.untitled', '未命名提醒') }}
+                  {{
+                    renderNotificationText(t, notification.title) ||
+                    t('reminders.untitled', '未命名提醒')
+                  }}
                 </h2>
               </div>
               <p class="mt-2 text-sm text-(--text-secondary)">
-                {{ notification.content || t('reminders.noContent', '暂无补充说明') }}
+                {{
+                  renderNotificationText(t, notification.content) ||
+                  t('reminders.noContent', '暂无补充说明')
+                }}
               </p>
               <div class="mt-3 text-xs text-(--text-muted)">
                 {{ formatDate(notification.created_at, { hour12: false }) }}
               </div>
             </div>
-            <AppButton
-              v-if="!notification.is_read"
-              :data-testid="`mark-read-${notification.id}`"
-              variant="secondary"
-              size="md"
-              :text="t('reminders.markRead', '标记已读')"
-              @click="markAsRead(notification.id)"
-            />
+            <div class="flex shrink-0 items-center gap-2">
+              <AppButton
+                v-if="resolveTargetRoute(notification)"
+                variant="ghost"
+                size="md"
+                :text="t('common.view', '查看')"
+                @click="openTarget(notification)"
+              />
+              <AppButton
+                v-if="!notification.is_read"
+                :data-testid="`mark-read-${notification.id}`"
+                variant="secondary"
+                size="md"
+                :loading="markingIds.has(notification.id)"
+                :disabled="markingIds.has(notification.id) || markingAll"
+                :text="t('reminders.markRead', '标记已读')"
+                @click="handleMarkAsRead(notification.id)"
+              />
+            </div>
           </div>
         </article>
       </div>
@@ -121,9 +163,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onActivated, unref } from 'vue';
+import { computed, onMounted, onActivated, ref, unref } from 'vue';
+import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useNotifications } from '@/composables/useNotifications';
+import { resolveSafeInternalRoute } from '@/adapters/files-ops';
+import { renderNotificationText } from '@/utils/notification-text';
 import AppButton from '@/components/ui/AppButton.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -133,6 +178,13 @@ import ManagementListShell from '@/design-system/patterns/ManagementListShell.vu
 import { formatDate } from '@/utils/formatters';
 
 const { t } = useI18n();
+let router = null;
+try {
+  router = useRouter();
+} catch {
+  router = null;
+}
+
 const {
   notifications,
   unreadCount,
@@ -146,14 +198,58 @@ const {
   setAdminMode,
 } = useNotifications();
 
+const readFilter = ref('all'); // 'all' | 'unread'
+const markingIds = ref(new Set());
+const markingAll = ref(false);
+
 const notificationsList = computed(() => unref(notifications) || []);
+const displayedNotifications = computed(() =>
+  readFilter.value === 'unread'
+    ? notificationsList.value.filter((item) => !item.is_read)
+    : notificationsList.value
+);
 const unreadCountValue = computed(() => Number(unref(unreadCount) || 0));
 const isLoading = computed(() => Boolean(unref(loading)));
 const loadErrorValue = computed(() => String(unref(loadError) || ''));
 const isPermissionDenied = computed(() => Boolean(unref(permissionDenied)));
 const permissionReason = computed(() => String(unref(permissionDeniedReason) || ''));
 
-// keep-alive 首次进入 onMounted 与 onActivated 都会触发，用标志位去重避免双请求
+const resolveTargetRoute = (notification) =>
+  resolveSafeInternalRoute(notification?.link, notification?.order_id);
+
+const openTarget = (notification) => {
+  const target = resolveTargetRoute(notification);
+  if (!target || !router) return;
+  if (!notification.is_read) {
+    void handleMarkAsRead(notification.id);
+  }
+  void router.push(target);
+};
+
+const handleMarkAsRead = async (id) => {
+  if (!id || markingIds.value.has(id)) return;
+  const next = new Set(markingIds.value);
+  next.add(id);
+  markingIds.value = next;
+  try {
+    await markAsRead(id);
+  } finally {
+    const cleaned = new Set(markingIds.value);
+    cleaned.delete(id);
+    markingIds.value = cleaned;
+  }
+};
+
+const handleMarkAllAsRead = async () => {
+  if (markingAll.value || unreadCountValue.value <= 0) return;
+  markingAll.value = true;
+  try {
+    await markAllAsRead();
+  } finally {
+    markingAll.value = false;
+  }
+};
+
 let skipFirstActivated = true;
 
 onMounted(() => {
@@ -161,7 +257,6 @@ onMounted(() => {
   fetchNotifications();
 });
 
-// keep-alive 下返回页面时重拉，避免展示陈旧的提醒列表
 onActivated(() => {
   if (skipFirstActivated) {
     skipFirstActivated = false;

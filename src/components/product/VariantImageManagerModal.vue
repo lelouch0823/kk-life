@@ -20,10 +20,10 @@
       </div>
     </template>
 
-          <!-- Main Content Area -->
-          <div class="flex h-[70vh] min-h-0 overflow-hidden">
+          <!-- Main Content Area（移动端上下布局，桌面端侧栏布局） -->
+          <div class="flex h-[70vh] min-h-0 flex-col overflow-hidden md:flex-row">
             <!-- Sidebar -->
-            <aside class="w-72 overflow-y-auto border-r border-(--border-color) bg-(--bg-muted)/30">
+            <aside class="max-h-44 shrink-0 overflow-y-auto border-b border-(--border-color) bg-(--bg-muted)/30 md:max-h-none md:w-72 md:border-r md:border-b-0">
               <div class="p-4">
                 <h2
                   class="mb-4 px-2 text-xs font-semibold tracking-wider text-(--text-secondary) uppercase"
@@ -115,20 +115,21 @@
           </div>
 
     <template #footer>
-      <div class="flex w-full items-center justify-between">
+      <div class="flex w-full flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2 text-(--text-secondary)">
-          <AppIcon name="information-circle" class="size-5" />
+          <AppIcon name="information-circle" class="size-5 shrink-0" />
           <span class="text-xs">{{
-            t('product.variants.image.auto_save', 'Changes are automatically saved to draft.')
+            t('product.variants.image.draft_save_hint', '点击「保存更改」后将应用到商品表单草稿，取消则放弃本次修改。')
           }}</span>
         </div>
         <div class="flex gap-3">
-          <AppButton variant="ghost" @click="$emit('update:modelValue', false)">
+          <AppButton variant="ghost" data-testid="variant-image-cancel" @click="handleCancel">
             {{ t('common.cancel', 'Cancel') }}
           </AppButton>
           <AppButton
             class="shadow-primary/20 px-8 shadow-lg"
-            @click="$emit('update:modelValue', false)"
+            data-testid="variant-image-save"
+            @click="handleSave"
           >
             {{ t('common.saveChanges', 'Save Changes') }}
           </AppButton>
@@ -163,26 +164,60 @@ const emit = defineEmits(['update:modelValue', 'update-images']);
 
 const selectedVariantKey = ref(null);
 const localImages = ref({});
+const dirtyVariantKeys = ref(new Set());
 
 const getVariantKey = (variant, index = 0) =>
   String(variant?.id || variant?._clientKey || `variant_tmp_${index}`);
 
-watch(
-  () => props.variants,
-  (variants) => {
-    const next = {};
-    variants.forEach((variant, index) => {
-      const variantKey = getVariantKey(variant, index);
-      next[variantKey] = (variant.images || []).map((image) => ({ ...image }));
-    });
-    localImages.value = next;
+const syncDraftFromProps = () => {
+  const variants = Array.isArray(props.variants) ? props.variants : [];
+  const next = {};
+  variants.forEach((variant, index) => {
+    const variantKey = getVariantKey(variant, index);
+    next[variantKey] = (variant.images || []).map((image) =>
+      typeof image === 'string'
+        ? { image_id: image, id: image, is_primary: 0, sort_order: 0 }
+        : { ...image }
+    );
+  });
+  localImages.value = next;
+  dirtyVariantKeys.value = new Set();
 
-    if (!variants.some((v, index) => getVariantKey(v, index) === selectedVariantKey.value)) {
-      selectedVariantKey.value = variants.length > 0 ? getVariantKey(variants[0], 0) : null;
+  if (!variants.some((v, index) => getVariantKey(v, index) === selectedVariantKey.value)) {
+    selectedVariantKey.value = variants.length > 0 ? getVariantKey(variants[0], 0) : null;
+  }
+};
+
+watch(
+  [() => props.modelValue, () => props.variants],
+  ([isOpen]) => {
+    if (isOpen) {
+      syncDraftFromProps();
     }
   },
   { immediate: true, deep: true }
 );
+
+const handleCancel = () => {
+  dirtyVariantKeys.value = new Set();
+  emit('update:modelValue', false);
+};
+
+const handleSave = () => {
+  const variants = Array.isArray(props.variants) ? props.variants : [];
+  for (const key of dirtyVariantKeys.value) {
+    const matchedVariant = variants.find(
+      (variant, index) => getVariantKey(variant, index) === key
+    );
+    emit('update-images', {
+      variantId: matchedVariant?.id || null,
+      variantKey: key,
+      images: localImages.value[key] || [],
+    });
+  }
+  dirtyVariantKeys.value = new Set();
+  emit('update:modelValue', false);
+};
 
 const formatVariant = (optionsValues) => {
   if (!optionsValues) return '';
@@ -208,8 +243,8 @@ const variantImagesForUploader = computed({
     if (!selectedVariantKey.value) return [];
     const images = localImages.value[selectedVariantKey.value] || [];
 
-    // Sort array so primary image is at index 0
-    const sortedImages = [...images].sort((a, b) => {
+    // 使用 ES2023 非变异 toSorted() 排主图在首位
+    const sortedImages = images.toSorted((a, b) => {
       if (Number(a.is_primary) === 1) return -1;
       if (Number(b.is_primary) === 1) return 1;
       return (a.sort_order || 0) - (b.sort_order || 0);
@@ -226,25 +261,21 @@ const variantImagesForUploader = computed({
   set: (newFiles) => {
     if (!selectedVariantKey.value) return;
 
-    // Map back to DB format, setting the first element as primary
-    const updatedImages = newFiles.map((file, index) => ({
+    // 仅更新本地草稿，待用户点击「保存更改」再回写父表单（保证取消可完整回滚）
+    const updatedImages = (Array.isArray(newFiles) ? newFiles : []).map((file, index) => ({
       image_id: file.id,
       id: file.id,
       is_primary: index === 0 ? 1 : 0,
       sort_order: index,
     }));
 
-    localImages.value[selectedVariantKey.value] = updatedImages;
-
-    const matchedVariant = props.variants.find(
-      (variant, index) => getVariantKey(variant, index) === selectedVariantKey.value
-    );
-
-    emit('update-images', {
-      variantId: matchedVariant?.id || null,
-      variantKey: selectedVariantKey.value,
-      images: updatedImages,
-    });
+    localImages.value = {
+      ...localImages.value,
+      [selectedVariantKey.value]: updatedImages,
+    };
+    const nextDirty = new Set(dirtyVariantKeys.value);
+    nextDirty.add(selectedVariantKey.value);
+    dirtyVariantKeys.value = nextDirty;
   },
 });
 </script>

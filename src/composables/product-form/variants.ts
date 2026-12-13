@@ -112,6 +112,45 @@ export function removeDimensionFromVariant(variant: ProductVariant, option: Prod
   };
 }
 
+export const MAX_GENERATED_VARIANTS = 200;
+
+export function countGeneratedVariantCombinations(options: ProductOption[] = []): number {
+  const validOptions = options.filter((option) => String(option?.name || '').trim() && option.values.length > 0);
+  if (validOptions.length === 0) return 0;
+  return validOptions.reduce((product, option) => product * option.values.length, 1);
+}
+
+/**
+ * 重命名维度时无损迁移现有变体的 options_values 键名，避免改名清空已填价格/SKU/库存/图片
+ */
+export function renameDimensionInVariants(
+  variants: ProductVariant[] = [],
+  oldName: string,
+  newName: string
+): ProductVariant[] {
+  const fromKey = String(oldName || '').trim();
+  const toKey = String(newName || '').trim();
+  if (!fromKey || !toKey || fromKey === toKey) return variants;
+  return variants.map((variant) => {
+    const current = variant?.options_values || {};
+    if (!Object.prototype.hasOwnProperty.call(current, fromKey)) {
+      return variant;
+    }
+    const nextOptionsValues: Record<string, string> = {};
+    for (const [key, val] of Object.entries(current)) {
+      if (key === fromKey) {
+        nextOptionsValues[toKey] = val;
+      } else {
+        nextOptionsValues[key] = val;
+      }
+    }
+    return {
+      ...variant,
+      options_values: nextOptionsValues,
+    };
+  });
+}
+
 export function buildGeneratedVariants({
   options = [],
   currentVariants = [],

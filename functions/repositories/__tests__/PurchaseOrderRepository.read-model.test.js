@@ -357,15 +357,16 @@ describe('PurchaseOrderRepository read model', () => {
     );
   });
 
-  it('getStats exposes global procurement progress quantities', async () => {
+  it('getStats exposes global procurement progress quantities and cancelled_count (B-P2-1)', async () => {
     const stmt = {
       first: vi.fn(async () => ({
-        total: 3,
+        total: 5,
         draft_count: 1,
         ordered_count: 1,
         shipping_count: 1,
         arrived_count: 0,
         completed_count: 0,
+        cancelled_count: 2,
         ordered_qty: 12,
         received_qty: 4,
         cancelled_qty: 1,
@@ -379,6 +380,10 @@ describe('PurchaseOrderRepository read model', () => {
     const repo = new PurchaseOrderRepository(db);
     const stats = await repo.getStats();
 
+    expect(db.prepare.mock.calls[0][0]).toContain(
+      "SUM(CASE WHEN po.status = 'cancelled' THEN 1 ELSE 0 END)"
+    );
+    expect(db.prepare.mock.calls[0][0]).toContain('AS cancelled_count');
     expect(db.prepare.mock.calls[0][0]).toContain('SUM(poi.quantity)');
     expect(db.prepare.mock.calls[0][0]).toContain('SUM(poi.received_qty)');
     expect(db.prepare.mock.calls[0][0]).toContain(
@@ -390,6 +395,13 @@ describe('PurchaseOrderRepository read model', () => {
     );
     expect(stats).toEqual(
       expect.objectContaining({
+        total: 5,
+        draft_count: 1,
+        ordered_count: 1,
+        shipping_count: 1,
+        arrived_count: 0,
+        completed_count: 0,
+        cancelled_count: 2,
         ordered_qty: 12,
         received_qty: 4,
         cancelled_qty: 1,

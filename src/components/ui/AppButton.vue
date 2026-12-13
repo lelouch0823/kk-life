@@ -1,18 +1,33 @@
 <template>
   <button
     :type="type"
-    class="items-center justify-center gap-2 rounded-lg font-medium transition-all duration-150 ease-out-expo focus-visible:ring-2 focus-visible:ring-offset-1 focus:outline-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
-    :class="[baseLayoutClasses, variantClasses, sizeClasses, { 'w-full': block }]"
+    class="items-center justify-center gap-2 font-medium transition-all duration-150 ease-out-expo focus-visible:ring-2 focus-visible:ring-offset-1 focus:outline-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
+    :class="[baseLayoutClasses, shapeClasses, variantClasses, sizeClasses, { 'w-full': block }]"
     :disabled="disabled || loading"
+    :aria-busy="loading ? 'true' : undefined"
     @click="$emit('click', $event)"
   >
-    <!-- Loading Spinner -->
-    <AppIcon v-if="loading" name="spinner" class="animate-spin" :class="iconSizeClasses" />
+    <!-- 仅加载且无 loadingText 时，用绝对居中 Spinner 覆盖透明文本，彻底锁住按钮宽度并消除偏左抖动 -->
+    <AppIcon
+      v-if="loading && !loadingText"
+      name="spinner"
+      class="animate-spin"
+      :class="[iconSizeClasses, hasWrappedContent ? 'absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2' : '']"
+      aria-hidden="true"
+    />
+    <!-- 加载且有 loadingText 时行内并排显示 -->
+    <AppIcon
+      v-else-if="loading && loadingText"
+      name="spinner"
+      class="animate-spin"
+      :class="iconSizeClasses"
+      aria-hidden="true"
+    />
 
     <!-- Icon Left -->
     <slot v-else name="icon-left" />
 
-    <!-- Content（仅在存在有效文本或普通流子节点时包裹 span；纯绝对定位角标透传、纯图标按钮不渲染空节点，避免 flex gap-2 使图标偏移；使用 inline-flex 避免 Tailwind v4 svg { display: block } 将默认插槽内图标与文本拆成上下两行） -->
+    <!-- Content -->
     <template v-for="slotMode in [getDefaultSlotMode()]" :key="slotMode">
       <span
         v-if="slotMode === 'wrapped'"
@@ -139,12 +154,31 @@ const props = defineProps({
     type: String,
     default: 'primary',
     validator: (v) =>
-      ['primary', 'secondary', 'danger', 'ghost', 'link', 'outline', 'white', 'surface'].includes(v),
+      ['primary', 'secondary', 'danger', 'ghost', 'link', 'outline', 'white', 'surface'].includes(
+        v
+      ),
   },
   size: {
     type: String,
     default: 'md',
     validator: (v) => ['sm', 'md', 'lg', 'xl'].includes(v),
+  },
+  /** 纯图标按钮模式：使用等宽高正方形尺寸，避免调用方手写 !p-0 !w-10 覆盖 */
+  iconOnly: {
+    type: Boolean,
+    default: false,
+  },
+  /** 按钮外轮廓形状 */
+  shape: {
+    type: String,
+    default: 'default',
+    validator: (v) => ['default', 'square', 'circle'].includes(v),
+  },
+  /** 表面语气：overlay 用于 Lightbox/媒体暗色浮层上的半透明高对比按钮 */
+  tone: {
+    type: String,
+    default: 'default',
+    validator: (v) => ['default', 'overlay'].includes(v),
   },
   block: {
     type: Boolean,
@@ -170,6 +204,12 @@ const props = defineProps({
 
 defineEmits(['click']);
 
+const hasWrappedContent = computed(() => {
+  if (props.iconOnly) return false;
+  if (props.loadingText || props.text) return true;
+  return Boolean(slots.default);
+});
+
 const WRAP_OVERRIDE_TOKENS = new Set([
   'whitespace-normal',
   '!whitespace-normal',
@@ -182,9 +222,8 @@ const WRAP_OVERRIDE_TOKENS = new Set([
 
 const SHRINK_OVERRIDE_TOKENS = new Set(['shrink', '!shrink', 'flex-shrink']);
 
-// Tailwind v4 产出的 .relative/.inline-flex 在样式表中晚于 .absolute/.fixed/.hidden/.flex，
-// 仅在调用方未显式传入定位、显隐或换行/缩放类时附加默认值，避免外层绝对定位/响应式隐藏被默认类静默覆盖，
-// 同时防止常规按钮在窄容器内被压缩成竖排单字换行。
+// Tailwind v4 产出的 .relative/.inline-flex 在样式表中可能晚于调用方传入类，
+// 仅在调用方未显式传入定位、显隐或换行/缩放类时附加默认值
 const baseLayoutClasses = computed(() => {
   const callerTokens = collectClassTokens(attrs.class);
   let hasPosition = false;
@@ -205,6 +244,11 @@ const baseLayoutClasses = computed(() => {
   };
 });
 
+const shapeClasses = computed(() => {
+  if (props.shape === 'circle') return 'rounded-full';
+  return 'rounded-lg';
+});
+
 const isFullWidthInner = computed(
   () => props.block && !slots['icon-left'] && !slots['icon-right'] && !props.loading
 );
@@ -212,7 +256,13 @@ const isFullWidthInner = computed(
 const SURFACE_CLASSES =
   'border border-(--border-color) bg-(--bg-card) text-(--text-main) hover:bg-(--bg-hover) focus-visible:ring-primary/20';
 
+const OVERLAY_CLASSES =
+  'border border-(--lightbox-border) bg-(--lightbox-pill-bg) text-(--lightbox-ink) hover:bg-(--lightbox-pill-hover) focus-visible:ring-(--lightbox-ink)/70 backdrop-blur-md';
+
 const variantClasses = computed(() => {
+  if (props.tone === 'overlay') {
+    return OVERLAY_CLASSES;
+  }
   const variants = {
     primary:
       'bg-primary text-(--text-inverse) hover:bg-(--color-primary-hover) focus-visible:ring-primary/40 shadow-sm hover:shadow-md',
@@ -221,9 +271,9 @@ const variantClasses = computed(() => {
     danger: 'bg-danger text-(--text-inverse) hover:opacity-90 focus-visible:ring-danger/40',
     ghost:
       'bg-transparent text-(--text-secondary) hover:bg-(--bg-muted) hover:text-(--text-main) focus-visible:ring-primary/15',
-    link: 'bg-transparent text-primary hover:underline p-0 h-auto',
+    link: 'bg-transparent text-(--color-primary-text) hover:underline p-0 h-auto',
     outline:
-      'border border-(--border-color) bg-transparent text-(--text-secondary) hover:border-(--text-secondary) hover:text-(--text-main)',
+      'border border-(--border-control) bg-transparent text-(--text-secondary) hover:border-(--text-secondary) hover:text-(--text-main)',
     // white 为 surface 的历史别名，保持同一份样式避免漂移
     white: SURFACE_CLASSES,
     surface: SURFACE_CLASSES,
@@ -233,6 +283,16 @@ const variantClasses = computed(() => {
 
 const sizeClasses = computed(() => {
   if (props.variant === 'link') return '';
+
+  if (props.iconOnly) {
+    const iconSizes = {
+      sm: 'size-8 p-0',
+      md: 'size-10 p-0',
+      lg: 'size-12 p-0',
+      xl: 'size-14 p-0',
+    };
+    return iconSizes[props.size];
+  }
 
   const sizes = {
     sm: 'h-8 px-3 text-xs',

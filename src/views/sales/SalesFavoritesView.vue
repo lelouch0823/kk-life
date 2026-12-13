@@ -1,5 +1,8 @@
 <template>
-  <div class="space-y-4">
+  <div
+    class="space-y-4"
+    :data-sales-keepalive-restored="keepAliveRestored ? 'true' : undefined"
+  >
     <!-- 吸顶页眉：标题 + 收藏总数 + 预订袋 + 页内检索与视图切换 -->
     <SalesStickyHeader :stuck="isScrolled" :loading="isRefetching">
       <div class="min-w-0">
@@ -21,7 +24,7 @@
           size="sm"
           data-sales-bag-target="true"
           :aria-label="t('sales.bag.title', '预订袋')"
-          class="sales-spring-press relative !size-10 shrink-0 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press relative min-h-11 min-w-11 !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
           :class="{ 'kk-bag-catching': bagCatching }"
           @click="openPreorderBag"
         >
@@ -32,7 +35,7 @@
             <InteractiveBadge
               :count="displayBagTotalQty"
               :pulse="bagCatchPulse"
-              class="pointer-events-none absolute top-0.5 right-0.5"
+              class="pointer-events-none absolute top-1 right-0.5"
             />
           </template>
         </AppButton>
@@ -40,8 +43,10 @@
 
       <template #below>
         <div class="flex items-center gap-2">
+          <!-- 单一 SearchInput 防抖/清除派发，彻底消除冗余 watch 触发双请求 -->
           <SearchInput
             v-model="searchKeyword"
+            :debounce="260"
             :placeholder="t('sales.favorites.searchPlaceholder', '搜索已收藏商品的品名、品牌或款号')"
             class="min-w-0 flex-1"
             @clear="handleSearchNow"
@@ -146,13 +151,6 @@
           show-favorite
           :favorited="isFavorited(product.id)"
           :favorite-pending="isProductPending(product.id)"
-          :quick-order-label="t('sales.catalog.quickAddBag', '+ 加预订')"
-          :select-variant-label="t('sales.catalog.selectVariant', '选规格')"
-          :in-stock-label="t('sales.stock.inStock', '现货')"
-          :replenishing-label="t('sales.stock.replenishing', '在途')"
-          :out-of-stock-preorder-label="t('sales.stock.outOfStockPreorder', '无现货 · 可预订')"
-          :out-of-stock-short-label="t('sales.stock.outOfStockShort', '无现货')"
-          :unit-label="t('sales.stock.unit', '件')"
           @select="openProductDetail"
           @quick-order="handleQuickPreOrder"
           @toggle-favorite="handleToggleFavorite"
@@ -177,19 +175,19 @@
 </template>
 
 <script setup>
-import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
 import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
 import { useSalesFavorites } from '@/composables/sales/useSalesFavorites';
+import { useSalesProductActions } from '@/composables/sales/useSalesProductActions';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import {
   navigateSalesWithMotion,
   navigateToProductDetail,
 } from '@/composables/sales/useSalesTransition';
-import { resolveSalesImageUrl } from '@/utils/sales-editorial';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import InteractiveBadge from '@/components/ui/InteractiveBadge.vue';
@@ -202,26 +200,19 @@ import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.
 
 defineOptions({ name: 'SalesFavoritesView' });
 
+const FAVORITES_PAGE_LIMIT = 20;
+
 const router = useRouter();
 const { t } = useI18n();
-const {
-  addToast,
-  success: showSuccessToast,
-  warning: showWarningToast,
-} = useToast();
+const { addToast } = useToast();
+const { quickAddProductToBag } = useSalesProductActions();
 
 const {
   totalPreorderQty: bagTotalQty,
-  addItem: addBagItem,
   getItemQty: getBagItemQty,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
-const {
-  bagCatching,
-  bagCatchPulse,
-  resolveDisplayBagQty,
-  launchFlyToBag,
-} = useSalesFlyToBag();
+const { bagCatching, bagCatchPulse, resolveDisplayBagQty } = useSalesFlyToBag();
 const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
 
 const {
@@ -254,16 +245,19 @@ const items = ref([]);
 const loading = ref(true);
 const loadingMore = ref(false);
 const error = ref('');
-const pagination = ref({ page: 1, limit: 20, total: 0, totalPages: 0 });
+const pagination = ref({ page: 1, limit: FAVORITES_PAGE_LIMIT, total: 0, totalPages: 0 });
+const keepAliveRestored = ref(false);
 
 let listRequestSeq = 0;
 let listAbortController = null;
-let searchDebounceTimer = null;
 let lastLoadedVersion = -1;
-let hasMountedOnce = false;
+let wasDeactivated = false;
+let removedSinceLastFetch = 0;
+let keepAliveRaf1 = null;
+let keepAliveRaf2 = null;
 
 const isRefetching = computed(() => loading.value && items.value.length > 0);
-const canLoadMore = computed(() => pagination.value.page < pagination.value.totalPages);
+const canLoadMore = computed(() => items.value.length < pagination.value.total);
 
 const emptyTitle = computed(() =>
   searchKeyword.value.trim()
@@ -289,6 +283,29 @@ const abortInflight = () => {
   }
 };
 
+const cancelKeepAliveRaf = () => {
+  if (typeof cancelAnimationFrame !== 'function') return;
+  if (keepAliveRaf1 !== null) {
+    cancelAnimationFrame(keepAliveRaf1);
+    keepAliveRaf1 = null;
+  }
+  if (keepAliveRaf2 !== null) {
+    cancelAnimationFrame(keepAliveRaf2);
+    keepAliveRaf2 = null;
+  }
+};
+
+const mergeUniqueFavorites = (current, incoming) => {
+  const seen = new Set(current.map((item) => item.id));
+  const next = [...current];
+  for (const item of incoming) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    next.push(item);
+  }
+  return next;
+};
+
 const loadList = async (page = 1, append = false) => {
   abortInflight();
   const seq = ++listRequestSeq;
@@ -300,19 +317,23 @@ const loadList = async (page = 1, append = false) => {
   } else {
     loading.value = true;
     error.value = '';
+    removedSinceLastFetch = 0;
   }
 
   try {
     const res = await fetchFavoriteProducts({
       search: searchKeyword.value,
       page,
-      limit: 20,
+      limit: FAVORITES_PAGE_LIMIT,
       signal: controller.signal,
     });
     if (seq !== listRequestSeq) return;
-    items.value = append ? [...items.value, ...res.items] : res.items;
+    items.value = append ? mergeUniqueFavorites(items.value, res.items) : res.items;
     pagination.value = res.pagination;
     lastLoadedVersion = favoritesVersion.value;
+    if (append) {
+      removedSinceLastFetch = 0;
+    }
   } catch (err) {
     if (err?.name === 'AbortError' || seq !== listRequestSeq) return;
     error.value = err instanceof Error ? err.message : t('common.loadFailed', '加载失败');
@@ -326,7 +347,6 @@ const loadList = async (page = 1, append = false) => {
 };
 
 const handleSearchNow = () => {
-  clearTimeout(searchDebounceTimer);
   void loadList(1, false);
 };
 
@@ -337,58 +357,24 @@ const clearSearch = () => {
 
 const loadNextPage = () => {
   if (loadingMore.value || !canLoadMore.value) return;
-  void loadList(pagination.value.page + 1, true);
+  // 若本页期间执行过取消收藏，后端偏移已前移：改按已加载数量推算不漏项页码，结合去重合并彻底消除漏项
+  const nextPage =
+    removedSinceLastFetch > 0
+      ? Math.max(1, Math.floor(items.value.length / FAVORITES_PAGE_LIMIT) + 1)
+      : pagination.value.page + 1;
+  void loadList(nextPage, true);
 };
-
-watch(searchKeyword, () => {
-  clearTimeout(searchDebounceTimer);
-  searchDebounceTimer = setTimeout(() => {
-    void loadList(1, false);
-  }, 260);
-});
 
 const openProductDetail = (product) => {
   navigateToProductDetail(router, product, '/sales/favorites');
 };
 
 const handleQuickPreOrder = (product, sourceEvent) => {
-  if (product?.singleVariant?.id) {
-    const stock = Math.max(
-      0,
-      Number(product.singleVariant.availableQuantity ?? product.availableQuantity ?? 0)
-    );
-    const thumbUrl = resolveSalesImageUrl(product.primaryImage || product.images?.[0] || '') || null;
-    const res = addBagItem({
-      productId: product.id,
-      variantId: product.singleVariant.id,
-      productName: product.name,
-      brand: product.brand || '',
-      series: product.series || '',
-      category: product.category || '',
-      sku: product.singleVariant.sku || product.sku || '',
-      specLabel: product.singleVariant.specLabel || '',
-      imageUrl: thumbUrl,
-      unitPrice: product.price ?? null,
-      currency: product.currency || 'CNY',
-      availableStock: stock,
-      replenishmentQuantity: Number(
-        product.singleVariant.replenishmentQuantity ?? product.replenishmentQuantity ?? 0
-      ),
-      preorderQty: 1,
-    });
-    if (!res.ok) {
-      showWarningToast(t('sales.bag.fullLimit', '预订袋最多可添加 50 项商品'));
-      return;
-    }
-    launchFlyToBag({ sourceEvent, imageUrl: thumbUrl, qty: 1 });
-    showSuccessToast(
-      stock > 0
-        ? t('sales.bag.addedWithStockToast', { stock, qty: 1, total: res.item.preorderQty })
-        : t('sales.bag.addedZeroStockToast', { qty: 1, total: res.item.preorderQty })
-    );
-    return;
-  }
-  navigateToProductDetail(router, product, '/sales/favorites');
+  quickAddProductToBag(product, {
+    router,
+    sourcePath: '/sales/favorites',
+    sourceEvent,
+  });
 };
 
 const handleToggleFavorite = async (product) => {
@@ -401,24 +387,56 @@ const handleToggleFavorite = async (product) => {
   }
   if (!res.favorited) {
     items.value = items.value.filter((item) => item.id !== product.id);
+    removedSinceLastFetch += 1;
+    pagination.value = {
+      ...pagination.value,
+      total: Math.max(0, Number(pagination.value.total || 0) - 1),
+    };
     lastLoadedVersion = favoritesVersion.value;
     addToast({ message: t('sales.favorites.removedToast', '已取消收藏'), type: 'info' });
+    // 若当前页已删空但服务端还有后续收藏项，自动重拉第 1 页补齐
+    if (items.value.length === 0 && pagination.value.total > 0) {
+      void loadList(1, false);
+    }
   }
 };
 
 onMounted(() => {
-  hasMountedOnce = true;
   void loadList(1, false);
 });
 
+onDeactivated(() => {
+  wasDeactivated = true;
+  abortInflight();
+  cancelKeepAliveRaf();
+  keepAliveRestored.value = true;
+});
+
 onActivated(() => {
-  if (hasMountedOnce && lastLoadedVersion !== favoritesVersion.value) {
-    void loadList(1, false);
+  if (wasDeactivated) {
+    wasDeactivated = false;
+    if (lastLoadedVersion !== favoritesVersion.value) {
+      void loadList(1, false);
+    }
+  }
+  if (keepAliveRestored.value) {
+    if (typeof requestAnimationFrame === 'function') {
+      cancelKeepAliveRaf();
+      keepAliveRaf1 = requestAnimationFrame(() => {
+        keepAliveRaf1 = null;
+        keepAliveRaf2 = requestAnimationFrame(() => {
+          keepAliveRaf2 = null;
+          keepAliveRestored.value = false;
+        });
+      });
+    } else {
+      keepAliveRestored.value = false;
+    }
   }
 });
 
 onBeforeUnmount(() => {
-  clearTimeout(searchDebounceTimer);
   abortInflight();
+  cancelKeepAliveRaf();
 });
 </script>

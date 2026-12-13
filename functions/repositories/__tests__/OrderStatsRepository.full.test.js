@@ -46,12 +46,11 @@ describe('OrderStatsRepository full coverage', () => {
     const [, sql, params, options] = mocks.queryFirst.mock.calls[0];
     expect(params).toEqual([]);
     expect(options).toEqual({ label: 'order.stats.profitSummary' });
-    expect(sql).toContain('poi.order_line_id = ol.id');
-    expect(sql).toContain('poi.order_line_id IS NULL');
-    expect(sql).toContain('NOT EXISTS');
-    expect(sql).toContain('modern_poi.order_line_id = ol.id');
-    expect(sql).toContain('poi.pre_order_id = ol.order_id');
-    expect(sql).toContain('poi.product_id = ol.product_id');
+    expect(sql).toContain('poi_by_line AS (');
+    expect(sql).toContain('poi_legacy AS (');
+    expect(sql).toContain('LEFT JOIN poi_by_line pbl ON pbl.order_line_id = ol.id');
+    expect(sql).toContain('LEFT JOIN poi_legacy pl ON pbl.order_line_id IS NULL');
+    expect(sql).toContain('order_returns');
   });
 
   it('maps recent pending orders with parsed names and defaults the limit', async () => {
@@ -61,7 +60,9 @@ describe('OrderStatsRepository full coverage', () => {
         {
           id: 'order-1',
           order_no: 'SO-1',
+          summary_name: 'Alice',
           current_data: '{"name":"Alice"}',
+          salesperson_name: 'Bob',
           created_at: 123,
           status: 'pending',
         },
@@ -73,6 +74,8 @@ describe('OrderStatsRepository full coverage', () => {
         id: 'order-1',
         orderNo: 'SO-1',
         name: 'Alice',
+        summaryName: 'Alice',
+        salespersonName: 'Bob',
         createdAt: 123,
         status: 'pending',
       },

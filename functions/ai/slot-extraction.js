@@ -176,9 +176,13 @@ function extractPurchaseOrderSlots(text = '') {
     slots.mode = 'manual';
   }
 
-  const orderIds = Array.from(
-    new Set((String(text).match(/\bord-[a-z0-9-]+\b/gi) || []).map((item) => item.trim()))
-  );
+  const orderRefMatches = [
+    ...(String(text).match(/\b(?:ord|ORD)-[A-Za-z0-9-]+\b/g) || []),
+    ...(String(text).match(
+      /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
+    ) || []),
+  ];
+  const orderIds = Array.from(new Set(orderRefMatches.map((item) => item.trim()).filter(Boolean)));
   if (orderIds.length > 0) slots.order_ids = orderIds;
 
   const remark = firstMatch(text, [/备注\s*[:：]?\s*([^\n，,。]+)/]);

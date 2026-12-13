@@ -19,15 +19,16 @@ import {
   assertStoreInScope,
   derivePrimaryRole,
   deriveUserCapabilities,
+  resolveActionScope,
   resolveEffectiveStoreFilter,
 } from '../lib/hono/_shared/data-scope.js';
 import { findUnknownPolicyActions } from '../lib/authz/index.js';
+import { buildPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
 import { StoreRepository } from '../repositories/StoreRepository.js';
 import { UserSessionRepository } from '../repositories/UserSessionRepository.js';
+import { buildRevokeAllUserCredentialsStatements } from './CredentialRevocationService.js';
 
 const DELEGATED_SALESPERSON_PASSWORD_SENTINEL = '__delegated_to_users__';
-const PREVIOUS_WRITE_ASSERT_SQL =
-  "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$') AS assert_ok";
 
 function normalizeAssignmentsInput(rawAssignments = [], fallbackStoreId = null) {
   if (!Array.isArray(rawAssignments) || rawAssignments.length === 0) {
@@ -135,16 +136,27 @@ export class MemberService {
     return byUser;
   }
 
-  async _loadOrderCountsByUserIds(userIds = []) {
+  async _loadOrderCountsByUserIds(userIds = [], storeIds = null) {
     const uniqueIds = [...new Set((userIds || []).filter(Boolean))];
     const counts = new Map();
     if (uniqueIds.length === 0) return counts;
+    if (Array.isArray(storeIds) && storeIds.length === 0) return counts;
 
-    // 单条 SQL 含两处 IN 占位符，按每块 <= 45 控制绑定参数总数 <= 90（低于 D1 100 上限）
+    const scopedStoreIds = Array.isArray(storeIds)
+      ? [...new Set(storeIds.map((id) => String(id || '').trim()).filter(Boolean))]
+      : null;
+    if (Array.isArray(scopedStoreIds) && scopedStoreIds.length === 0) return counts;
+    const storeFilterClause = scopedStoreIds
+      ? 'AND o.store_id IN (SELECT value FROM json_each(?))'
+      : '';
+    const storeJson = scopedStoreIds ? JSON.stringify(scopedStoreIds) : null;
+
+    // 单条 SQL 含两处 IN 占位符，按每块 <= 45 控制绑定参数总数 <= 91（低于 D1 100 上限）
     for (let i = 0; i < uniqueIds.length; i += 45) {
       const chunk = uniqueIds.slice(i, i + 45);
       const chunkSet = new Set(chunk);
       const clause = inClause(chunk);
+      const bindings = storeJson ? [...chunk, ...chunk, storeJson] : [...chunk, ...chunk];
       const { results = [] } = await this.db
         .prepare(
           `SELECT COALESCE(sp.user_id, o.salesperson_id) AS member_user_id, COUNT(*) AS cnt
@@ -152,9 +164,10 @@ export class MemberService {
            LEFT JOIN salespersons sp ON sp.id = o.salesperson_id
            WHERE o.archived_at IS NULL
              AND (o.salesperson_id IN ${clause} OR sp.user_id IN ${clause})
+             ${storeFilterClause}
            GROUP BY COALESCE(sp.user_id, o.salesperson_id)`
         )
-        .bind(...chunk, ...chunk)
+        .bind(...bindings)
         .all();
       for (const row of results) {
         if (!row?.member_user_id || !chunkSet.has(row.member_user_id)) continue;
@@ -212,6 +225,9 @@ export class MemberService {
     primaryStoreId = undefined,
   }) {
     const actorCap = deriveUserCapabilities(actor);
+    // CORE-01：严格按 users:write 动作级作用域判定写边界，彻底杜绝
+    // manager(global) + store_manager(store-A) 组合角色绕过委派边界实现垂直提权！
+    const actionWriteScope = resolveActionScope(actor, 'users:write');
 
     // 直授细粒度权限仅允许全局超级管理员配置，且须通过已知策略动作白名单校验
     if (permissionsInput !== undefined) {
@@ -227,7 +243,7 @@ export class MemberService {
       }
     }
 
-    if (actorCap.isGlobalAdmin) return;
+    if (actorCap.isGlobalAdmin && actionWriteScope.mode === 'global') return;
 
     // 非超管严禁授予或操作包含 admin 角色的成员
     if (existingAssignments?.some((a) => a.role === 'admin')) {
@@ -237,20 +253,38 @@ export class MemberService {
       throw new ForbiddenError('仅超级管理员可授予超级管理员角色');
     }
 
-    // 仅全局总部运营（manager）具备跨店成员写管理边界；绝不因兼任 viewer/auditor 放行跨店写
-    if (actorCap.isGlobalManager) return;
+    // 直授了全局 users:write 权限的特殊主体（非纯 manager 组合）仅允许操作非 admin 成员
+    if (actionWriteScope.mode === 'global' && !actorCap.isGlobalManager) {
+      return;
+    }
 
-    if (
-      !scope ||
-      scope.mode !== 'stores' ||
-      !Array.isArray(scope.storeIds) ||
-      scope.storeIds.length === 0
-    ) {
+    // 门店店长（含兼任 manager/viewer/auditor 的复合角色）：取 actionWriteScope 与传入 scope 的交集门店
+    let effectiveWriteStoreIds = [];
+    if (actionWriteScope.mode === 'stores' && Array.isArray(actionWriteScope.storeIds)) {
+      if (scope?.mode === 'stores' && Array.isArray(scope.storeIds)) {
+        const scopeSet = new Set(scope.storeIds);
+        effectiveWriteStoreIds = actionWriteScope.storeIds.filter((id) => scopeSet.has(id));
+      } else if (scope?.mode === 'global' || !scope) {
+        effectiveWriteStoreIds = [...actionWriteScope.storeIds];
+      }
+    }
+
+    if (effectiveWriteStoreIds.length === 0) {
       throw new ForbiddenError('无权管理成员');
     }
 
+    const effectiveWriteScope = {
+      ...actionWriteScope,
+      mode: 'stores',
+      storeIds: effectiveWriteStoreIds,
+    };
+
     if (primaryStoreId) {
-      assertStoreInScope(scope, primaryStoreId, '无权将成员主归属门店设置为非管辖门店');
+      assertStoreInScope(
+        effectiveWriteScope,
+        primaryStoreId,
+        '无权将成员主归属门店设置为非管辖门店'
+      );
     }
 
     // 门店店长委派防提权铁律：仅允许管理归属自己管辖门店的纯 sales 成员
@@ -262,7 +296,7 @@ export class MemberService {
         if (a.role !== 'sales' || a.scope_type !== 'store') {
           throw new ForbiddenError(errMsg);
         }
-        assertStoreInScope(scope, a.scope_id, '无权跨门店管理其他门店的成员');
+        assertStoreInScope(effectiveWriteScope, a.scope_id, '无权跨门店管理其他门店的成员');
       }
     };
 
@@ -280,64 +314,38 @@ export class MemberService {
     }
   }
 
-  /**
-   * 同步吊销历史 salespersons 密码/会话与 OAuth 令牌（消除旧通道幽灵会话与旧口令残留）
-   */
-  async _revokeAuxiliaryCredentialsBestEffort(userId, reason, timestamp) {
-    const ops = [
-      () =>
-        this.db
-          .prepare(
-            `UPDATE salespersons
-             SET token_version = COALESCE(token_version, 1) + 1,
-                 password_hash = ?,
-                 plain_password = NULL,
-                 updated_at = ?
-             WHERE user_id = ? OR id = ?`
-          )
-          .bind(DELEGATED_SALESPERSON_PASSWORD_SENTINEL, timestamp, userId, userId)
-          .run(),
-      () =>
-        this.db
-          .prepare(
-            `UPDATE sales_sessions
-             SET revoked_at = ?, revoke_reason = ?
-             WHERE salesperson_id IN (SELECT id FROM salespersons WHERE user_id = ? OR id = ?)
-               AND revoked_at IS NULL`
-          )
-          .bind(timestamp, reason, userId, userId)
-          .run(),
-      () =>
-        this.db
-          .prepare(
-            `UPDATE oauth_tokens
-             SET revoked = 1, revoked_at = ?
-             WHERE user_id = ? AND revoked = 0`
-          )
-          .bind(timestamp, userId)
-          .run(),
-      () =>
-        this.db
-          .prepare('DELETE FROM oauth_authorization_codes WHERE user_id = ?')
-          .bind(userId)
-          .run(),
-    ];
-    for (const runOp of ops) {
-      try {
-        await runOp();
-      } catch {
-        // 兼容未含 OAuth/旧会话表的轻量单元测试 DB
-      }
-    }
+  _buildSalespersonPasswordSentinelStatement(userId, timestamp) {
+    return this.db
+      .prepare(
+        `UPDATE salespersons
+         SET password_hash = ?,
+             plain_password = NULL,
+             updated_at = ?
+         WHERE user_id = ? OR id = ?`
+      )
+      .bind(DELEGATED_SALESPERSON_PASSWORD_SENTINEL, timestamp, userId, userId);
   }
 
-  _formatMemberDto(row, assignments = [], { orderCount = 0, activeSessionCount = 0 } = {}) {
-    const permissions = parseJsonArray(row.permissions, []);
+  _formatMemberDto(
+    row,
+    assignments = [],
+    { orderCount = 0, activeSessionCount = 0, scope = null, actorId = null } = {}
+  ) {
+    const isStoreScopedView = scope?.mode === 'stores' && Array.isArray(scope.storeIds);
+    const allowedStoreSet = isStoreScopedView ? new Set(scope.storeIds) : null;
+    const isSelf = Boolean(actorId && actorId === row.id);
+
+    // CORE-12：门店店长视角严格裁剪跨门店授权、直授权限及他人隐私审计字段（IP/设备）
+    const visibleAssignments = isStoreScopedView
+      ? assignments.filter((a) => a.scope_type === 'store' && allowedStoreSet.has(a.scope_id))
+      : assignments;
+    const visiblePermissions = isStoreScopedView && !isSelf ? [] : parseJsonArray(row.permissions, []);
+
     const cap = deriveUserCapabilities({
       id: row.id,
       role: row.role,
-      permissions,
-      assignments,
+      permissions: visiblePermissions,
+      assignments: visibleAssignments,
     });
 
     return {
@@ -346,12 +354,18 @@ export class MemberService {
       name: row.name || row.username,
       email: row.email || null,
       phone: row.phone || null,
-      primaryStoreId: row.primary_store_id || null,
-      store: row.store || null,
+      primaryStoreId:
+        isStoreScopedView && row.primary_store_id && !allowedStoreSet.has(row.primary_store_id)
+          ? visibleAssignments[0]?.scope_id || null
+          : row.primary_store_id || null,
+      store:
+        isStoreScopedView && row.primary_store_id && !allowedStoreSet.has(row.primary_store_id)
+          ? visibleAssignments[0]?.storeName || null
+          : row.store || null,
       role: cap.primaryRole,
       roles: cap.roles,
-      assignments,
-      permissions,
+      assignments: visibleAssignments,
+      permissions: visiblePermissions,
       capabilities: {
         canAccessAdmin: cap.canAccessAdmin,
         canAccessSales: cap.canAccessSales,
@@ -363,8 +377,8 @@ export class MemberService {
       orderCount,
       activeSessionCount,
       lastLoginAt: row.last_login_at || null,
-      lastLoginIp: row.last_login_ip || null,
-      lastLoginDevice: row.last_login_device || null,
+      lastLoginIp: isStoreScopedView && !isSelf ? null : row.last_login_ip || null,
+      lastLoginDevice: isStoreScopedView && !isSelf ? null : row.last_login_device || null,
       createdAt: row.created_at,
       updatedAt: row.updated_at || row.created_at,
     };
@@ -372,6 +386,7 @@ export class MemberService {
 
   async listMembers({
     scope,
+    actor = null,
     page = 1,
     limit = 50,
     search = '',
@@ -392,16 +407,15 @@ export class MemberService {
       if (effectiveStoreIds.length === 0) {
         return { results: [], total: 0, pages: 0 };
       }
-      const scoped = effectiveStoreIds.slice(0, 80);
       conditions.push(
         `EXISTS (
            SELECT 1 FROM user_role_assignments ura_scope
            WHERE ura_scope.user_id = u.id
              AND ura_scope.scope_type = 'store'
-             AND ura_scope.scope_id IN ${inClause(scoped)}
+             AND ura_scope.scope_id IN (SELECT value FROM json_each(?))
          )`
       );
-      bindings.push(...scoped);
+      bindings.push(JSON.stringify(effectiveStoreIds));
     }
 
     const normalizedRole = String(role || '').trim();
@@ -474,9 +488,10 @@ export class MemberService {
 
     const rows = listRows?.results || [];
     const userIds = rows.map((r) => r.id);
+    const orderCountStoreFilter = Array.isArray(effectiveStoreIds) ? effectiveStoreIds : null;
     const [assignmentsByUser, orderCounts, sessionCounts] = await Promise.all([
       this._loadAssignmentsByUserIds(userIds),
-      this._loadOrderCountsByUserIds(userIds),
+      this._loadOrderCountsByUserIds(userIds, orderCountStoreFilter),
       this.sessionRepo.countActiveByUserIds(userIds),
     ]);
 
@@ -486,6 +501,8 @@ export class MemberService {
         this._formatMemberDto(row, assignmentsByUser.get(row.id) || [], {
           orderCount: orderCounts.get(row.id) || 0,
           activeSessionCount: sessionCounts.get(row.id) || 0,
+          scope,
+          actorId: actor?.id || null,
         })
       ),
       total,
@@ -493,7 +510,7 @@ export class MemberService {
     };
   }
 
-  async getMemberById(id, { scope }) {
+  async getMemberById(id, { scope, actor = null }) {
     const row = await this.db
       .prepare(
         `SELECT id, username, name, email, phone,
@@ -510,9 +527,10 @@ export class MemberService {
       throw new NotFoundError('成员不存在');
     }
 
+    const orderCountStoreFilter = scope?.mode === 'stores' ? scope.storeIds : null;
     const [assignmentsByUser, orderCounts, sessionCounts] = await Promise.all([
       this._loadAssignmentsByUserIds([id]),
-      this._loadOrderCountsByUserIds([id]),
+      this._loadOrderCountsByUserIds([id], orderCountStoreFilter),
       this.sessionRepo.countActiveByUserIds([id]),
     ]);
     const assignments = assignmentsByUser.get(id) || [];
@@ -531,6 +549,8 @@ export class MemberService {
     return this._formatMemberDto(row, assignments, {
       orderCount: orderCounts.get(id) || 0,
       activeSessionCount: sessionCounts.get(id) || 0,
+      scope,
+      actorId: actor?.id || null,
     });
   }
 
@@ -889,7 +909,17 @@ export class MemberService {
         : passwordChanged
           ? 'admin_password_reset'
           : 'admin_role_changed';
-      statements.push(this.sessionRepo.buildRevokeAllForUserStatement(id, reason, timestamp));
+      statements.push(
+        ...buildRevokeAllUserCredentialsStatements(this.db, {
+          userId: id,
+          reason,
+          nowMs: timestamp,
+          skipUserTokenVersionBump: true,
+        })
+      );
+      if (passwordChanged || !nextIsActive) {
+        statements.push(this._buildSalespersonPasswordSentinelStatement(id, timestamp));
+      }
     }
 
     try {
@@ -901,16 +931,7 @@ export class MemberService {
       throw err;
     }
 
-    if (shouldInvalidateSessions) {
-      const reason = !nextIsActive
-        ? 'admin_disabled'
-        : passwordChanged
-          ? 'admin_password_reset'
-          : 'admin_role_changed';
-      await this._revokeAuxiliaryCredentialsBestEffort(id, reason, timestamp);
-    }
-
-    return this.getMemberById(id, { scope });
+    return this.getMemberById(id, { scope, actor });
   }
 
   async deleteMember(id, { actor, scope }) {
@@ -956,8 +977,17 @@ export class MemberService {
       throw new BadRequestError('该成员有关联历史订单，无法删除，请改为禁用账户');
     }
 
+    const timestamp = this.now();
     try {
       await this.db.batch([
+        // CORE-04：删除成员同 batch 原子吊销全部统一会话、销售会话、OAuth 令牌与授权码
+        ...buildRevokeAllUserCredentialsStatements(this.db, {
+          userId: id,
+          reason: 'member_deleted',
+          nowMs: timestamp,
+          skipUserTokenVersionBump: true,
+          skipSalespersonTokenVersionBump: true,
+        }),
         this.db.prepare('DELETE FROM salespersons WHERE user_id = ? OR id = ?').bind(id, id),
         this.db.prepare('DELETE FROM users WHERE id = ?').bind(id),
       ]);
@@ -988,14 +1018,13 @@ export class MemberService {
 
     const timestamp = this.now();
     await this.db.batch([
-      this.db
-        .prepare(
-          'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
-        )
-        .bind(timestamp, id),
-      this.sessionRepo.buildRevokeAllForUserStatement(id, reason, timestamp),
+      ...buildRevokeAllUserCredentialsStatements(this.db, {
+        userId: id,
+        reason,
+        nowMs: timestamp,
+      }),
+      this._buildSalespersonPasswordSentinelStatement(id, timestamp),
     ]);
-    await this._revokeAuxiliaryCredentialsBestEffort(id, reason, timestamp);
     return true;
   }
 
@@ -1086,7 +1115,7 @@ export class MemberService {
              AND COALESCE(token_version, 1) = ?`
         )
         .bind(nextHash, nextTokenVersion, timestamp, userId, currentTokenVersion),
-      this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
+      buildPreviousWriteAssertionStatement(this.db),
     ];
 
     if (currentSessionId) {
@@ -1098,19 +1127,18 @@ export class MemberService {
           timestamp
         )
       );
-      statements.push(
-        this.sessionRepo.buildRevokeOtherSessionsStatement(
-          userId,
-          currentSessionId,
-          'self_password_changed',
-          timestamp
-        )
-      );
-    } else {
-      statements.push(
-        this.sessionRepo.buildRevokeAllForUserStatement(userId, 'self_password_changed', timestamp)
-      );
     }
+
+    statements.push(
+      ...buildRevokeAllUserCredentialsStatements(this.db, {
+        userId,
+        reason: 'self_password_changed',
+        nowMs: timestamp,
+        excludeSessionId: currentSessionId,
+        skipUserTokenVersionBump: true,
+      }),
+      this._buildSalespersonPasswordSentinelStatement(userId, timestamp)
+    );
 
     try {
       await this.db.batch(statements);
@@ -1120,7 +1148,6 @@ export class MemberService {
       }
       throw err;
     }
-    await this._revokeAuxiliaryCredentialsBestEffort(userId, 'self_password_changed', timestamp);
     return { tokenVersion: nextTokenVersion };
   }
 }

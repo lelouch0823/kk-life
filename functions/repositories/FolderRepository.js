@@ -6,7 +6,13 @@
  */
 import { inClause, buildSetClause } from '../api/utils/sql.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
-import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { chunkArray, executeAtomicBatch, executeBatchChunks } from '../lib/db/batch.js';
+import {
+  buildBooleanAssertionStatement,
+  buildPreviousWriteAssertionStatement,
+} from '../lib/db/assertions.js';
+import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
+import { ConflictError } from '../lib/hono/errors.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { FOLDER_PATHS_CTE } from '../lib/db/trash-paths-cte.js';
 import { encodeSharePasswordForStorage } from '../api/utils/id.js';
@@ -238,11 +244,54 @@ export class FolderRepository {
   }
 
   /**
-   * 创建文件夹
+   * 创建文件夹（若指定非根 parentId，在支持 batch 的 D1 上以单批 SQL 原子校验父目录仍处于 is_deleted = 0）
    * @param {Object} data
    * @returns {Promise<{ id: string }>}
    */
   async create(data) {
+    const parentId = data.parentId || null;
+    const createdAt = data.createdAt || this.now();
+    const updatedAt = data.updatedAt || this.now();
+    const description = data.description || '';
+    const shareToken = data.shareToken || null;
+    const isPublic = data.isPublic ? 1 : 0;
+    const password = data.password || null;
+
+    if (parentId && parentId !== 'root' && typeof this.db.batch === 'function') {
+      const insertStmt = this.db
+        .prepare(
+          `INSERT INTO folders (id, parent_id, name, description, share_token, is_public, password, created_at, updated_at, is_deleted)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 0
+           WHERE EXISTS (SELECT 1 FROM folders WHERE id = ? AND is_deleted = 0)`
+        )
+        .bind(
+          data.id,
+          parentId,
+          data.name,
+          description,
+          shareToken,
+          isPublic,
+          password,
+          createdAt,
+          updatedAt,
+          parentId
+        );
+
+      try {
+        await executeAtomicBatch(this.db, [
+          insertStmt,
+          buildPreviousWriteAssertionStatement(this.db),
+        ]);
+      } catch (err) {
+        if (isPreviousWriteAssertionError(err)) {
+          throw new ConflictError('目标父目录不存在或已移入回收站，请刷新后重试');
+        }
+        throw err;
+      }
+
+      return { id: data.id };
+    }
+
     await this.db
       .prepare(
         `INSERT INTO folders (id, parent_id, name, description, share_token, is_public, password, created_at, updated_at, is_deleted)
@@ -250,14 +299,14 @@ export class FolderRepository {
       )
       .bind(
         data.id,
-        data.parentId || null,
+        parentId,
         data.name,
-        data.description || '',
-        data.shareToken || null,
-        data.isPublic ? 1 : 0,
-        data.password || null,
-        data.createdAt || this.now(),
-        data.updatedAt || this.now()
+        description,
+        shareToken,
+        isPublic,
+        password,
+        createdAt,
+        updatedAt
       )
       .run();
 
@@ -265,7 +314,7 @@ export class FolderRepository {
   }
 
   /**
-   * 更新文件夹
+   * 更新文件夹（移动至非根父目录时在支持 batch 的 D1 上原子守卫父目录活跃且不成环）
    * @param {string} id
    * @param {Object} updates - 列名 -> 值的映射
    * @returns {Promise<boolean>} 是否实际更新
@@ -280,6 +329,52 @@ export class FolderRepository {
     const updateData = Object.fromEntries(safeKeys.map((key) => [key, updates[key]]));
     updateData.updated_at = this.now();
     const { clause, values } = buildSetClause(updateData);
+
+    const nextParentId =
+      Object.prototype.hasOwnProperty.call(updateData, 'parent_id') ? updateData.parent_id : undefined;
+
+    if (nextParentId && nextParentId !== 'root' && typeof this.db.batch === 'function') {
+      const updateStmt = this.db
+        .prepare(
+          `UPDATE folders
+           SET ${clause}
+           WHERE id = ?
+             AND is_deleted = 0
+             AND EXISTS (SELECT 1 FROM folders WHERE id = ? AND is_deleted = 0)`
+        )
+        .bind(...values, id, nextParentId);
+
+      // 防止并发移动形成父子环路：从新 parent_id 向上追溯不得回到自身 id
+      const noCycleAssertStmt = buildBooleanAssertionStatement(
+        this.db,
+        `NOT EXISTS (
+           WITH RECURSIVE ancestor_chain(node_id, depth) AS (
+             SELECT parent_id, 1 FROM folders WHERE id = ?
+             UNION ALL
+             SELECT f.parent_id, ac.depth + 1
+             FROM folders f
+             JOIN ancestor_chain ac ON f.id = ac.node_id
+             WHERE ac.node_id IS NOT NULL AND ac.depth < ${MAX_RECURSION_DEPTH}
+           )
+           SELECT 1 FROM ancestor_chain WHERE node_id = ?
+         )`,
+        [id, id]
+      );
+
+      try {
+        await executeAtomicBatch(this.db, [
+          updateStmt,
+          buildPreviousWriteAssertionStatement(this.db),
+          noCycleAssertStmt,
+        ]);
+        return true;
+      } catch (err) {
+        if (isPreviousWriteAssertionError(err)) {
+          throw new ConflictError('目录移动冲突：目标父目录已删除或形成循环嵌套，请刷新后重试');
+        }
+        throw err;
+      }
+    }
 
     const result = await this.db
       .prepare(`UPDATE folders SET ${clause} WHERE id = ? AND is_deleted = 0`)
@@ -357,10 +452,32 @@ export class FolderRepository {
   }
 
   /**
+   * 解析不重名的还原目录名（避免重挂根目录时触发重名唯一索引冲突）
+   * @private
+   */
+  async _resolveUniqueRestoredName(parentId, baseName, excludeId) {
+    const trimmed = String(baseName || '未命名文件夹').trim() || '未命名文件夹';
+    const hasConflict = await this.checkNameConflict(parentId, trimmed, excludeId);
+    if (!hasConflict) return trimmed;
+
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      const candidate =
+        attempt === 1 ? `${trimmed} (已还原)` : `${trimmed} (已还原 ${attempt})`;
+      const conflict = await this.checkNameConflict(parentId, candidate, excludeId);
+      if (!conflict) return candidate;
+    }
+    return `${trimmed} (${Date.now()})`;
+  }
+
+  /**
    * 批量还原回收站文件夹（按 is_deleted = 1 判定并用 RETURNING 返回实际还原的根文件夹行），
-   * 同步级联还原同批次 deleted_at 的子树目录与文件。
+   * 严格维护 Active-Under-Active 不变量：
+   * - 按父先于子拓扑序还原，确保同批还原父子目录时保持原层级；
+   * - 若父目录仍处于回收站或不存在，自动重挂至安全根目录（parent_id = NULL）并在重名时消歧，
+   *   绝不产出“活跃子目录挂在已删父目录下”的级联误杀隐患；
+   * - 同步级联还原同批次 deleted_at 的子树目录与文件。
    * @param {string[]} ids
-   * @returns {Promise<Array<{ id: string, parent_id: string|null, name: string }>>}
+   * @returns {Promise<Array<{ id: string, parent_id: string|null, name: string, reparented?: boolean, original_parent_id?: string|null }>>}
    */
   async restoreBatchReturning(ids) {
     const uniqueIds = [...new Set((ids || []).filter(Boolean))];
@@ -383,25 +500,71 @@ export class FolderRepository {
 
     if (!trashedFolders.length) return [];
 
+    // 拓扑排序：先还原父目录，再还原其子目录
+    const byId = new Map(trashedFolders.map((f) => [f.id, f]));
+    const depthMemo = new Map();
+    const getBatchDepth = (folderId, seen = new Set()) => {
+      if (depthMemo.has(folderId)) return depthMemo.get(folderId);
+      const item = byId.get(folderId);
+      if (!item || !item.parent_id || !byId.has(item.parent_id) || seen.has(folderId)) {
+        depthMemo.set(folderId, 0);
+        return 0;
+      }
+      seen.add(folderId);
+      const depth = 1 + getBatchDepth(item.parent_id, seen);
+      depthMemo.set(folderId, depth);
+      return depth;
+    };
+    trashedFolders.sort((a, b) => getBatchDepth(a.id) - getBatchDepth(b.id));
+
     const timestamp = this.now();
     const restoredRoots = [];
 
     for (const folder of trashedFolders) {
+      let targetParentId = folder.parent_id ?? null;
+      let targetName = folder.name;
+      let reparented = false;
+      const originalParentId = folder.parent_id ?? null;
+
+      if (targetParentId && targetParentId !== 'root') {
+        const activeParent = await this.findActiveById(targetParentId);
+        if (!activeParent) {
+          // 父目录仍在回收站或已永久删除：安全重挂至根目录，维护 Active-Under-Active 不变量
+          targetParentId = null;
+          reparented = true;
+          targetName = await this._resolveUniqueRestoredName(null, folder.name, folder.id);
+        }
+      }
+
       const hasDeletedAt = folder.deleted_at !== null && folder.deleted_at !== undefined;
-      const restoreRootStmt = this.db
-        .prepare(
-          `UPDATE folders
-           SET is_deleted = 0, deleted_at = NULL, updated_at = ?
-           WHERE id = ? AND is_deleted = 1
-           RETURNING id, parent_id, name`
-        )
-        .bind(timestamp, folder.id);
+      const restoreRootStmt = reparented
+        ? this.db
+            .prepare(
+              `UPDATE folders
+               SET is_deleted = 0, deleted_at = NULL, parent_id = ?, name = ?, updated_at = ?
+               WHERE id = ? AND is_deleted = 1
+               RETURNING id, parent_id, name`
+            )
+            .bind(targetParentId, targetName, timestamp, folder.id)
+        : this.db
+            .prepare(
+              `UPDATE folders
+               SET is_deleted = 0, deleted_at = NULL, updated_at = ?
+               WHERE id = ? AND is_deleted = 1
+               RETURNING id, parent_id, name`
+            )
+            .bind(timestamp, folder.id);
+
+      const annotateRow = (row) =>
+        reparented
+          ? { ...row, reparented: true, original_parent_id: originalParentId }
+          : { ...row, reparented: false };
 
       if (!hasDeletedAt) {
         const result = await restoreRootStmt.all();
         const rows = Array.isArray(result?.results) ? result.results : [];
         if (rows.length > 0) {
-          restoredRoots.push(rows[0]);
+          restoredRoots.push(annotateRow(rows[0]));
         }
         continue;
       }
@@ -444,14 +607,23 @@ export class FolderRepository {
         .bind(folder.id, timestamp, folder.deleted_at);
 
       if (typeof this.db.batch === 'function') {
-        const [rootRes] = await this.db.batch([
-          restoreRootStmt,
-          restoreDescendantFoldersStmt,
-          restoreDescendantFilesStmt,
-        ]);
-        const rows = Array.isArray(rootRes?.results) ? rootRes.results : [];
-        if (rows.length > 0) {
-          restoredRoots.push(rows[0]);
+        try {
+          const [rootRes] = await this.db.batch([
+            restoreRootStmt,
+            buildPreviousWriteAssertionStatement(this.db),
+            restoreDescendantFoldersStmt,
+            restoreDescendantFilesStmt,
+          ]);
+          const rows = Array.isArray(rootRes?.results) ? rootRes.results : [];
+          if (rows.length > 0) {
+            restoredRoots.push(annotateRow(rows[0]));
+          }
+        } catch (err) {
+          if (isPreviousWriteAssertionError(err)) {
+            // 已被并发请求或父目录级联还原，幂等跳过
+            continue;
+          }
+          throw err;
         }
       } else {
         const rootRes = await restoreRootStmt.all();
@@ -459,7 +631,7 @@ export class FolderRepository {
         if (rows.length > 0) {
           await restoreDescendantFoldersStmt.run();
           await restoreDescendantFilesStmt.run();
-          restoredRoots.push(rows[0]);
+          restoredRoots.push(annotateRow(rows[0]));
         }
       }
     }
@@ -580,13 +752,14 @@ export class FolderRepository {
   }
 
   /**
-   * 原子认领并递归物理删除回收站文件夹及其子树文件（仅当根文件夹处于 is_deleted = 1 时生效）。
+   * 原子认领并递归物理删除回收站文件夹及其子树文件（仅当根文件夹处于 is_deleted = 1 且无任何活跃后代时生效）。
    *
-   * 在单次 D1 batch 事务内先以递归 CTE 原子删除子树 files 并 RETURNING 实删行，
-   * 再删除子树 folders：
-   * - 若根文件夹已被并发还原（is_deleted = 0）或已被另一并发请求删除，两条语句均命中 0 行；
-   * - 仅将本请求实际删除的文件行返回给上层，作为扣减 blobs.ref_count / 删除 R2 / 清理镜像的唯一认领凭证；
-   * - 仅绑定 1 个参数，不受 D1 100 绑定参数上限约束，且在 DELETE FROM folders 触发外键级联前先认领全部文件行。
+   * CAT-01 架构级防级联误杀：
+   * 在单次 D1 batch 事务内执行 3 步：
+   * 1. 首句活跃后代阻断断言：若子树下存在任何 `is_deleted = 0` 的子目录或文件（历史脏数据或并发异常），
+   *    立即触发 `malformed JSON` 回滚整批并映射为 `409 Conflict`，彻底阻断 `ON DELETE CASCADE` 误杀活跃数据；
+   * 2. 仅删除 `AND is_deleted = 1` 的子树文件并 `RETURNING` 实删行作为 CAS 认领凭证；
+   * 3. 仅删除 `AND is_deleted = 1` 的子树文件夹。
    *
    * @param {string} folderId
    * @returns {Promise<{ deletedFolder: boolean, deletedFiles: Array<{ id: string, content_hash: string|null, storage_key: string }> }>}
@@ -595,6 +768,28 @@ export class FolderRepository {
     if (!folderId) {
       return { deletedFolder: false, deletedFiles: [] };
     }
+
+    const noActiveDescendantsAssertStmt = buildBooleanAssertionStatement(
+      this.db,
+      `NOT EXISTS (
+         WITH RECURSIVE descendant_folders(id, depth) AS (
+           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 1
+           UNION ALL
+           SELECT f.id, df.depth + 1
+           FROM folders f
+           JOIN descendant_folders df ON f.parent_id = df.id
+           WHERE df.depth < ${MAX_RECURSION_DEPTH}
+         )
+         SELECT 1 FROM folders
+         WHERE id IN (SELECT id FROM descendant_folders)
+           AND COALESCE(is_deleted, 0) = 0
+         UNION ALL
+         SELECT 1 FROM files
+         WHERE folder_id IN (SELECT id FROM descendant_folders)
+           AND COALESCE(is_deleted, 0) = 0
+       )`,
+      [folderId]
+    );
 
     const deleteFilesStmt = this.db
       .prepare(
@@ -607,6 +802,7 @@ export class FolderRepository {
          )
          DELETE FROM files
          WHERE folder_id IN (SELECT id FROM descendant_folders)
+           AND is_deleted = 1
          RETURNING id, content_hash, storage_key`
       )
       .bind(folderId);
@@ -622,11 +818,26 @@ export class FolderRepository {
          )
          DELETE FROM folders
          WHERE id IN (SELECT id FROM descendant_folders)
+           AND is_deleted = 1
          RETURNING id`
       )
       .bind(folderId);
 
-    const [filesResult, foldersResult] = await this.db.batch([deleteFilesStmt, deleteFoldersStmt]);
+    let batchResults;
+    try {
+      batchResults = await this.db.batch([
+        noActiveDescendantsAssertStmt,
+        deleteFilesStmt,
+        deleteFoldersStmt,
+      ]);
+    } catch (err) {
+      if (isPreviousWriteAssertionError(err)) {
+        throw new ConflictError('无法彻底删除：该回收站目录下仍包含活跃文件或活跃子目录');
+      }
+      throw err;
+    }
+
+    const [, filesResult, foldersResult] = batchResults;
     const deletedFiles = Array.isArray(filesResult?.results) ? filesResult.results : [];
     const deletedFolder =
       (Array.isArray(foldersResult?.results) && foldersResult.results.length > 0) ||
@@ -764,11 +975,16 @@ export class FolderRepository {
   /**
    * 更新文件夹分享设置（仅对未删除文件夹生效，且返回安全列 has_password 而不回显 password）
    * @param {string} id
-   * @param {{ isPublic: boolean, password?: string, expiresAt?: string|null }} settings
+   * @param {{ isPublic: boolean, password?: string|null, expiresAt?: string|number|null, shareToken?: string|null }} settings
    * @returns {Promise<Object|null>} 更新后的分享信息
    */
-  async updateShareSettings(id, { isPublic, password, expiresAt }, pepper) {
-    const expiresAtTs = expiresAt ? new Date(expiresAt).getTime() : null;
+  async updateShareSettings(id, { isPublic, password, expiresAt, shareToken }, pepper) {
+    const expiresAtTs =
+      expiresAt === null || expiresAt === undefined
+        ? null
+        : typeof expiresAt === 'number'
+          ? expiresAt
+          : new Date(expiresAt).getTime();
     const timestamp = this.now();
 
     // C-R7（C-F8）：password === undefined 时不动密码列——API 调用方只想改
@@ -778,6 +994,10 @@ export class FolderRepository {
     if (password !== undefined) {
       setClauses.splice(1, 0, 'password = ?');
       values.splice(1, 0, await encodeSharePasswordForStorage(password, pepper));
+    }
+    if (shareToken !== undefined) {
+      setClauses.splice(1, 0, 'share_token = ?');
+      values.splice(1, 0, shareToken);
     }
     values.push(id);
 

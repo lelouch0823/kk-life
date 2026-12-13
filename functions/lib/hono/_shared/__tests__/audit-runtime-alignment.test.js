@@ -1,15 +1,40 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import {
   createAuditRuntimeHarness,
   expectDeclaredRouteToMatchRuntimeEvent,
 } from './audit-runtime-test-utils.js';
 
+/**
+ * 已具备真实运行时审计事件对齐测试的 runtimeAssertionLevel='runtime' 路由清单。
+ * 与 scripts/qa/__tests__/audit-coverage-consistency.test.js 联动，强制 100% 闭环覆盖：
+ * 任何新增 runtime 声明若未在此登记并真实执行通过，门禁立即失败。
+ */
+export const COVERED_RUNTIME_AUDIT_ROUTES = Object.freeze([
+  'functions/lib/hono/routes/manage/backups.js::POST /',
+  'functions/lib/hono/routes/manage/backups.js::POST /:filename/restore',
+  'functions/lib/hono/routes/manage/orders/create.js::POST /',
+  'functions/lib/hono/routes/sales/files.js::POST /upload',
+  'functions/lib/hono/routes/manage/audit-replay.js::POST /dry-run',
+  'functions/lib/hono/routes/manage/audit-replay.js::POST /execute',
+  'functions/lib/hono/routes/manage/webhooks.js::POST /',
+  'functions/lib/hono/routes/manage/webhooks.js::PUT /:id',
+  'functions/lib/hono/routes/manage/webhooks.js::DELETE /:id',
+  'functions/lib/hono/routes/manage/webhooks.js::POST /:id/test',
+]);
+
+const executedRuntimeAuditRoutes = new Set();
+
 afterEach(() => {
+  vi.doUnmock('../../../authz/index.js');
   vi.resetModules();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+afterAll(() => {
+  expect([...executedRuntimeAuditRoutes].sort()).toEqual([...COVERED_RUNTIME_AUDIT_ROUTES].sort());
 });
 
 describe('audit runtime alignment', () => {
@@ -45,6 +70,53 @@ describe('audit runtime alignment', () => {
     expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
       result: 'success',
     });
+    executedRuntimeAuditRoutes.add('functions/lib/hono/routes/manage/backups.js::POST /');
+  });
+
+  it('matches manage backup restore runtime event to its declaration', async () => {
+    vi.doMock('../../middleware/auth.js', () => ({
+      requirePermission: () => async (c, next) => {
+        c.set('user', { id: 'admin-1', name: 'Admin', type: 'admin', role: 'admin' });
+        await next();
+      },
+    }));
+    vi.doMock('../../../../services/BackupRestoreService.js', () => ({
+      BackupRestoreService: vi.fn(() => ({
+        validateBackup: vi.fn(async () => ({
+          allowed: true,
+          filename: 'backup-2026-04-01.sql.gz',
+          size: 1024,
+        })),
+        executeRestore: vi.fn(async () => ({
+          filename: 'backup-2026-04-01.sql.gz',
+          status: 'prepared',
+        })),
+      })),
+    }));
+
+    const mod = await import('../../routes/manage/backups.js');
+    const declaration = mod.auditRouteDeclarations.find(
+      (item) => item.method === 'POST' && item.path === '/:filename/restore'
+    );
+    const harness = createAuditRuntimeHarness();
+    const app = new Hono();
+    app.route('/api/manage/backups', mod.default);
+
+    const res = await app.request(
+      'http://localhost/api/manage/backups/backup-2026-04-01.sql.gz/restore',
+      { method: 'POST' },
+      { ...harness.env, R2_BACKUP_BUCKET: {} },
+      harness.executionCtx
+    );
+
+    expect(res.status).toBe(200);
+    await harness.flush();
+    expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
+      result: 'success',
+    });
+    executedRuntimeAuditRoutes.add(
+      'functions/lib/hono/routes/manage/backups.js::POST /:filename/restore'
+    );
   });
 
   it('matches manage order create runtime event to its declaration', async () => {
@@ -80,6 +152,7 @@ describe('audit runtime alignment', () => {
     expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
       result: 'success',
     });
+    executedRuntimeAuditRoutes.add('functions/lib/hono/routes/manage/orders/create.js::POST /');
   });
 
   it('matches sales file upload runtime event to its declaration', async () => {
@@ -125,6 +198,7 @@ describe('audit runtime alignment', () => {
     expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
       result: 'success',
     });
+    executedRuntimeAuditRoutes.add('functions/lib/hono/routes/sales/files.js::POST /upload');
   }, 15000);
 
   it('matches v1 webhook create runtime event to its declaration', async () => {
@@ -171,6 +245,7 @@ describe('audit runtime alignment', () => {
     expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
       result: 'success',
     });
+    executedRuntimeAuditRoutes.add('functions/lib/hono/routes/manage/webhooks.js::POST /');
   });
 
   it('matches manage order batch update runtime event to its declaration', async () => {
@@ -295,6 +370,7 @@ describe('audit runtime alignment', () => {
     expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
       result: 'success',
     });
+    executedRuntimeAuditRoutes.add('functions/lib/hono/routes/manage/webhooks.js::PUT /:id');
   });
 
   it('matches audit replay dry-run runtime event to its declaration', async () => {
@@ -343,6 +419,67 @@ describe('audit runtime alignment', () => {
     expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
       result: 'success',
     });
+    executedRuntimeAuditRoutes.add(
+      'functions/lib/hono/routes/manage/audit-replay.js::POST /dry-run'
+    );
+  });
+
+  it('matches audit replay execute runtime event to its declaration', async () => {
+    vi.doMock('../../middleware/auth.js', () => ({
+      requirePermission: () => async (c, next) => {
+        c.set('user', { id: 'admin-1', name: 'Admin', type: 'admin', role: 'admin' });
+        await next();
+      },
+    }));
+    vi.doMock('../../../authz/index.js', async () => {
+      const actual = await vi.importActual('../../../authz/index.js');
+      return {
+        ...actual,
+        evaluateActionPermission: vi.fn(async () => true),
+      };
+    });
+    vi.doMock('../../../../services/OutboxReplayService.js', () => ({
+      OutboxReplayService: vi.fn(() => ({
+        dryRun: vi.fn(async () => ({ runId: 'replay-1', dryRun: true })),
+        executeReplay: vi.fn(async () => ({ runId: 'replay-2', dryRun: false })),
+      })),
+    }));
+
+    const mod = await import('../../routes/manage/audit-replay.js');
+    const declaration = mod.auditRouteDeclarations.find(
+      (item) => item.method === 'POST' && item.path === '/execute'
+    );
+    const harness = createAuditRuntimeHarness();
+    const app = new Hono();
+    app.use('/api/manage/audit-replay/*', async (c, next) => {
+      c.set('user', { id: 'admin-1', name: 'Admin', type: 'admin', role: 'admin' });
+      await next();
+    });
+    app.route('/api/manage/audit-replay', mod.default);
+
+    const res = await app.request(
+      'http://localhost/api/manage/audit-replay/execute',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scopeType: 'event',
+          scopeId: 'evt-1',
+          consumerName: 'notification',
+        }),
+      },
+      harness.env,
+      harness.executionCtx
+    );
+
+    expect(res.status).toBe(200);
+    await harness.flush();
+    expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
+      result: 'success',
+    });
+    executedRuntimeAuditRoutes.add(
+      'functions/lib/hono/routes/manage/audit-replay.js::POST /execute'
+    );
   });
 
   it('matches purchase order receipt reversal runtime event to its declaration', async () => {
@@ -470,6 +607,57 @@ describe('audit runtime alignment', () => {
     expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
       result: 'success',
     });
+    executedRuntimeAuditRoutes.add('functions/lib/hono/routes/manage/webhooks.js::DELETE /:id');
+  });
+
+  it('matches manage webhook test runtime event to its declaration', async () => {
+    vi.doMock('../../middleware/auth.js', () => ({
+      requirePermission: () => async (c, next) => {
+        c.set('user', { id: 'admin-1', name: 'Admin', type: 'admin', role: 'admin' });
+        await next();
+      },
+    }));
+    vi.doMock('../../../../repositories/WebhookRepository.js', () => ({
+      WebhookRepository: vi.fn(() => ({
+        getByIdWithSecret: vi.fn(async () => ({
+          id: 'wh_1',
+          url: 'https://example.com/hook',
+          secret: 'whsec_test_123',
+          headers: {},
+          events: ['order_created_by_admin'],
+          enabled: true,
+        })),
+        logDelivery: vi.fn(async () => undefined),
+      })),
+    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('ok', { status: 200 }))
+    );
+
+    const mod = await import('../../routes/manage/webhooks.js');
+    const declaration = mod.auditRouteDeclarations.find(
+      (item) => item.method === 'POST' && item.path === '/:id/test'
+    );
+    const harness = createAuditRuntimeHarness();
+    const app = new Hono();
+    app.route('/api/manage/webhooks', mod.default);
+
+    const res = await app.request(
+      'http://localhost/api/manage/webhooks/wh_1/test',
+      { method: 'POST' },
+      harness.env,
+      harness.executionCtx
+    );
+
+    expect(res.status).toBe(200);
+    await harness.flush();
+    expectDeclaredRouteToMatchRuntimeEvent(declaration, harness.getLastEvent(), {
+      result: 'success',
+    });
+    executedRuntimeAuditRoutes.add(
+      'functions/lib/hono/routes/manage/webhooks.js::POST /:id/test'
+    );
   });
 
   it('records denied write attempts through requirePermission runtime path', async () => {

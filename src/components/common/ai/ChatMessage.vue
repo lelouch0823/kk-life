@@ -11,12 +11,14 @@
             : 'rounded-bl-none border border-(--border-color) bg-(--bg-card) text-(--text-main) shadow-card',
         ]"
       >
-        <!-- Assistant Message (Markdown) -->
+        <!-- Assistant Message (Markdown，内容已由 useAIChatSession -> renderMarkdown/DOMPurify 严格消毒且不信任缓存 html) -->
+        <!-- eslint-disable vue/no-v-html -->
         <div
           v-if="message.role === 'assistant' && message.html"
           class="markdown-body text-sm leading-relaxed"
           v-html="message.html"
         ></div>
+        <!-- eslint-enable vue/no-v-html -->
 
         <!-- User Message (Multimodal) -->
         <div v-else-if="message.role === 'user'" class="space-y-2 leading-relaxed">
@@ -81,8 +83,8 @@
       </div>
     </transition>
 
-    <!-- Report Generation Loading -->
-    <div v-if="isGeneratingReport" class="mt-2 flex justify-start">
+    <!-- Report Generation Loading（仅在触发报告的目标消息下渲染，不再重复出现在所有历史消息下） -->
+    <div v-if="showReportButton && isGeneratingReport" class="mt-2 flex justify-start">
       <div
         class="flex items-center gap-2 rounded-xl bg-(--bg-muted) px-4 py-2.5 text-sm text-(--text-secondary)"
       >

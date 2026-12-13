@@ -17,8 +17,8 @@ import { mapOrderDetail, mapOrderListItem } from './helpers.js';
 import { ORDER_PAYLOADS_JOIN_SQL, ORDER_PAYLOADS_SELECT_SQL } from './payloads.js';
 import {
   ORDER_SUMMARY_PROJECTION_JOIN,
+  ORDER_SUMMARY_PRODUCT_SEARCH_SQL,
   appendOrderSummaryDeliveryStatusFilter,
-  appendOrderSummaryProductSearchFilter,
   appendOrderSummaryProgressStatusFilter,
 } from './summary-projection.js';
 
@@ -55,6 +55,63 @@ async function findOrderLines(db, orderId) {
   );
 
   return results || [];
+}
+
+/**
+ * 批量查询订单行绑定变体的实时可用库存（B-P1-3）
+ * - 使用单参数 `json_each(?)` 规避 D1 100 绑定参数上限；
+ * - 存在 `inventory_balances` 记录时严格以 `ib.available`（缺失时用 `MAX(on_hand - reserved, 0)`）为准，
+ *   绝不因 `available === 0` 回退至旧 `product_variants.stock_quantity`；
+ * - 仅在尚无 `inventory_balances` 记录时回退至 `product_variants.stock_quantity`；
+ * - 精准保留 `0`，未入库/已删变体不写入 Map（由调用方映射为 `null`）。
+ *
+ * @param {D1Database} db
+ * @param {string[]} variantIds
+ * @returns {Promise<Map<string, number>>}
+ */
+export async function loadVariantAvailableStockMap(db, variantIds = []) {
+  const stockMap = new Map();
+  if (!db || typeof db.prepare !== 'function' || !Array.isArray(variantIds)) {
+    return stockMap;
+  }
+
+  const uniqueIds = [...new Set(variantIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    return stockMap;
+  }
+
+  const { results } = await query(
+    db,
+    `
+      SELECT
+          pv.id AS variant_id,
+          CASE
+              WHEN ib.variant_id IS NOT NULL THEN COALESCE(
+                  ib.available,
+                  MAX(COALESCE(ib.on_hand, 0) - COALESCE(ib.reserved, 0), 0)
+              )
+              ELSE MAX(COALESCE(pv.stock_quantity, 0), 0)
+          END AS available_stock
+      FROM product_variants pv
+      LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+      WHERE pv.id IN (SELECT value FROM json_each(?))
+      `,
+    [JSON.stringify(uniqueIds)],
+    { label: 'order.lines.availableStock' }
+  );
+
+  for (const row of results || []) {
+    const variantId = row?.variant_id;
+    if (!variantId) continue;
+    const raw = row?.available_stock;
+    if (raw === null || raw === undefined) continue;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      stockMap.set(variantId, Math.max(0, Math.trunc(parsed)));
+    }
+  }
+
+  return stockMap;
 }
 
 /**
@@ -178,7 +235,8 @@ export async function findStalePending(db, thresholdTimestamp, { limit = 500 } =
  * @param {string} endDate
  * @returns {Promise<Array<Object>>}
  */
-export async function findApproachingDeadline(db, startDate, endDate) {
+export async function findApproachingDeadline(db, startDate, endDate, { limit = 1000 } = {}) {
+  const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 1000), 1), 5000);
   const { results } = await query(
     db,
     `
@@ -189,8 +247,9 @@ export async function findApproachingDeadline(db, startDate, endDate) {
         AND o.deadline_date IS NOT NULL
         AND o.deadline_date BETWEEN ? AND ?
       ORDER BY o.deadline_date ASC, o.created_at ASC
+      LIMIT ?
       `,
-    [startDate, endDate],
+    [startDate, endDate, safeLimit],
     { label: 'order.findApproachingDeadline' }
   );
 
@@ -334,12 +393,12 @@ export async function listForAdmin(
   const bindParams = [];
 
   if (Array.isArray(storeIds)) {
-    const scopedStores = [...new Set(storeIds.filter(Boolean))].slice(0, 80);
+    const scopedStores = [...new Set(storeIds.filter(Boolean))];
     if (scopedStores.length === 0) {
       return { items: [], total: 0, page: safePage, limit: safeLimit, totalPages: 0 };
     }
-    whereClause += ` AND o.store_id IN (${scopedStores.map(() => '?').join(', ')})`;
-    bindParams.push(...scopedStores);
+    whereClause += ' AND o.store_id IN (SELECT value FROM json_each(?))';
+    bindParams.push(JSON.stringify(scopedStores));
   }
 
   // 归档过滤：默认只显示未归档订单
@@ -365,9 +424,10 @@ export async function listForAdmin(
     whereClause += ` AND o.status IN (${statusValues.map(() => '?').join(', ')})`;
     bindParams.push(...statusValues);
   }
-  // 计数是否引用投影列：procurementStatus/deliveryStatus/LIKE 搜索依赖
-  // order_summary，其余筛选只涉及 o.*；无投影筛选时 COUNT 跳过该 1:1 join
+  // 计数是否引用投影列或客户表：procurementStatus/deliveryStatus/LIKE 搜索依赖
+  // order_summary，关键词搜索兼容客户名依赖 customers；未引用时 COUNT 跳过对应 1:1 join
   let countUsesProjection = false;
+  let countUsesCustomers = false;
 
   if (procurementStatus) {
     whereClause = appendOrderSummaryProgressStatusFilter(
@@ -389,24 +449,40 @@ export async function listForAdmin(
     whereClause += ' AND o.created_at <= ?';
     bindParams.push(endTime);
   }
-  if (search) {
-    // 优先使用 FTS5 全文搜索（O(logN)），不可用时降级为 LIKE（O(N)）
+  const trimmedSearch = typeof search === 'string' ? search.trim() : '';
+  if (trimmedSearch) {
+    // 优先使用 FTS5 全文搜索（O(logN)），不可用时降级为 LIKE（O(N)）；同时兼容按客户名 c.name 检索
     const hasFts = await checkFtsTable(db, 'orders_fts');
+    const searchLike = buildContainsPattern(trimmedSearch);
     if (hasFts) {
-      const sanitized = sanitizeFts5Query(search);
+      const sanitized = sanitizeFts5Query(trimmedSearch);
       if (sanitized) {
-        whereClause += ' AND o.rowid IN (SELECT rowid FROM orders_fts WHERE orders_fts MATCH ?)';
-        bindParams.push(`"${sanitized}"*`);
+        whereClause += ` AND (o.rowid IN (SELECT rowid FROM orders_fts WHERE orders_fts MATCH ?) OR c.name LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+        bindParams.push(`"${sanitized}"*`, searchLike);
+        countUsesCustomers = true;
+      } else {
+        whereClause += ` AND (${ORDER_SUMMARY_PRODUCT_SEARCH_SQL} OR c.name LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+        bindParams.push(searchLike, searchLike, searchLike, searchLike, searchLike, searchLike);
+        countUsesProjection = true;
+        countUsesCustomers = true;
       }
     } else {
-      whereClause = appendOrderSummaryProductSearchFilter(whereClause, bindParams, search);
+      whereClause += ` AND (${ORDER_SUMMARY_PRODUCT_SEARCH_SQL} OR c.name LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+      bindParams.push(searchLike, searchLike, searchLike, searchLike, searchLike, searchLike);
       countUsesProjection = true;
+      countUsesCustomers = true;
     }
   }
 
-  const countFrom = countUsesProjection
-    ? `FROM orders o ${ORDER_SUMMARY_PROJECTION_JOIN}`
-    : 'FROM orders o';
+  const countJoins = [];
+  if (countUsesProjection) {
+    countJoins.push(ORDER_SUMMARY_PROJECTION_JOIN.trim());
+  }
+  if (countUsesCustomers) {
+    countJoins.push('LEFT JOIN customers c ON o.customer_id = c.id');
+  }
+  const countFrom =
+    countJoins.length > 0 ? `FROM orders o ${countJoins.join(' ')}` : 'FROM orders o';
   const countResult = await queryFirst(
     db,
     `SELECT COUNT(*) as total ${countFrom} WHERE ${whereClause}`,
@@ -416,7 +492,7 @@ export async function listForAdmin(
 
   const listSql = `
       SELECT
-          o.id, o.order_no, o.salesperson_id, o.store_id, o.store_name_snapshot, o.summary_name, o.summary_brand, o.summary_sku, o.status, o.procurement_status, o.fulfillment_status, o.delivery_status, o.product_id, o.variant_id, o.quantity,
+          o.id, o.order_no, o.salesperson_id, o.customer_id, o.store_id, o.store_name_snapshot, o.summary_name, o.summary_brand, o.summary_sku, o.status, o.procurement_status, o.fulfillment_status, o.delivery_status, o.product_id, o.variant_id, o.quantity,
           o.archived_at, o.archived_by,
           order_summary.display_status as display_status,
           order_summary.ordered_qty as line_ordered_qty,
@@ -427,11 +503,13 @@ export async function listForAdmin(
           o.unread_by_admin as is_unread,
           o.main_image_id, o.created_at, o.updated_at,
           s.name as salesperson_name, s.store as salesperson_store,
+          c.name as customer_name,
           f.storage_key as main_image_key, f.blurhash as main_image_blurhash,
           ${ORDER_STATUS_PRIORITY_CASE} as status_priority
       FROM orders o
       ${ORDER_SUMMARY_PROJECTION_JOIN}
       LEFT JOIN salespersons s ON o.salesperson_id = s.id
+      LEFT JOIN customers c ON o.customer_id = c.id
       LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
       WHERE ${whereClause}
       ORDER BY
@@ -448,6 +526,8 @@ export async function listForAdmin(
   return {
     items: results.map((order) => ({
       ...mapOrderListItem(order),
+      customerId: order.customer_id || null,
+      customerName: order.customer_name || null,
       salespersonName: order.salesperson_name,
       storeId: order.store_id || null,
       store: order.store_name_snapshot || order.salesperson_store || null,

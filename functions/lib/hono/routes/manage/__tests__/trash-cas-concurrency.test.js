@@ -91,7 +91,11 @@ function createSqliteD1() {
       mime_type TEXT,
       ref_count INTEGER DEFAULT 1,
       created_at INTEGER NOT NULL,
-      gc_eligible_at INTEGER
+      gc_eligible_at INTEGER,
+      storage_key TEXT,
+      gc_state TEXT NOT NULL DEFAULT 'active',
+      gc_lease_until INTEGER,
+      gc_token TEXT
     );
     CREATE TABLE storage_mirrors (
       file_id TEXT NOT NULL,
@@ -346,7 +350,7 @@ describe('trash permanent delete CAS concurrency & restore safety (real SQLite)'
       .prepare(
         'INSERT INTO folders (id, parent_id, name, created_at, updated_at, is_deleted, deleted_at) VALUES (?, ?, ?, 1000, 1000, ?, ?)'
       )
-      .run('folder-sub', 'folder-trash', 'Child', 0, null);
+      .run('folder-sub', 'folder-trash', 'Child', 1, 2000);
 
     // 活跃目录 1 份引用 + 回收站目录树内 2 份引用 = ref_count 3
     db.sqlite
@@ -358,7 +362,7 @@ describe('trash permanent delete CAS concurrency & restore safety (real SQLite)'
       .prepare(
         'INSERT INTO files (id, folder_id, name, storage_key, content_hash, created_at, is_deleted, deleted_at) VALUES (?, ?, ?, ?, ?, 1000, ?, ?)'
       )
-      .run('f-parent', 'folder-trash', 'p.jpg', hash, hash, 0, null);
+      .run('f-parent', 'folder-trash', 'p.jpg', hash, hash, 1, 2000);
     db.sqlite
       .prepare(
         'INSERT INTO files (id, folder_id, name, storage_key, content_hash, created_at, is_deleted, deleted_at) VALUES (?, ?, ?, ?, ?, 1000, ?, ?)'
@@ -450,7 +454,7 @@ describe('trash permanent delete CAS concurrency & restore safety (real SQLite)'
       .run('file-mirrored', 'root', 'm1.png', hash1, hash1);
     db.sqlite
       .prepare(
-        'INSERT INTO files (id, folder_id, name, storage_key, content_hash, created_at, is_deleted, deleted_at) VALUES (?, ?, ?, ?, ?, 1000, 0, NULL)'
+        'INSERT INTO files (id, folder_id, name, storage_key, content_hash, created_at, is_deleted, deleted_at) VALUES (?, ?, ?, ?, ?, 1000, 1, 2000)'
       )
       .run('folder-file-mirrored', 'folder-mirrored', 'm2.png', hash2, hash2);
     db.sqlite

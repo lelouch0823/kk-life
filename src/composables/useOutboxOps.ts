@@ -1,14 +1,16 @@
-import { ref } from 'vue';
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue';
 import { API } from '@/utils/constants';
 import { useToast } from './useToast';
 import { useI18n } from './useI18n';
 import { useAuth } from './useAuth';
-import { handleApiError } from '@/utils/api-helpers';
+import { useAppRefreshBus } from './useAppRefreshBus';
+import { extractErrorMessage, handleApiError } from '@/utils/api-helpers';
 
 /** Outbox 事件接口 */
-interface OutboxEvent {
+export interface OutboxEvent {
   id: string;
-  eventType: string;
+  eventType?: string;
+  event_type?: string;
   consumerName?: string;
   status?: string;
   payload?: unknown;
@@ -17,28 +19,28 @@ interface OutboxEvent {
 }
 
 /** Outbox 事件详情接口 */
-interface OutboxEventDetail extends OutboxEvent {
+export interface OutboxEventDetail extends OutboxEvent {
   retryCount?: number;
   lastError?: string;
   processedAt?: string;
+  consumerJobs?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
 
 /** 列表元数据接口 */
-interface ListMeta {
+export interface ListMeta {
   limit: number;
   isTruncated: boolean;
 }
 
 /** 重放结果接口 */
-interface ReplayResult {
+export interface ReplayResult {
   success?: boolean;
   processed?: number;
   failed?: number;
   [key: string]: unknown;
 }
 
-/** API 通用响应结构 */
 interface OutboxApiResponse {
   success: boolean;
   data?: OutboxEvent[] | OutboxEventDetail | ReplayResult;
@@ -58,10 +60,15 @@ function buildQuery(filters: Record<string, string> = {}): string {
   return params.toString();
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
 export function useOutboxOps() {
   const { authFetch } = useAuth();
   const { addToast } = useToast();
   const { t } = useI18n();
+  const { publishDomainRefresh } = useAppRefreshBus();
 
   const events = ref<OutboxEvent[]>([]);
   const loading = ref<boolean>(false);
@@ -73,26 +80,50 @@ export function useOutboxOps() {
     isTruncated: false,
   });
   const detailLoading = ref<boolean>(false);
-  const replayLoading = ref<boolean>(false);
+  const dryRunLoading = ref<boolean>(false);
+  const executeLoading = ref<boolean>(false);
+  const replayLoading = computed<boolean>(() => dryRunLoading.value || executeLoading.value);
   const lastReplayResult = ref<ReplayResult | null>(null);
+
   let latestListRequestId = 0;
   let latestDetailRequestId = 0;
+  let listController: AbortController | null = null;
+  let detailController: AbortController | null = null;
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      latestListRequestId += 1;
+      latestDetailRequestId += 1;
+      if (listController) {
+        listController.abort();
+        listController = null;
+      }
+      if (detailController) {
+        detailController.abort();
+        detailController = null;
+      }
+    });
+  }
 
   const loadEvents = async (filters: Record<string, string> = {}): Promise<boolean> => {
     const requestId = ++latestListRequestId;
-    loading.value = true;
-    if (requestId === latestListRequestId) {
-      error.value = '';
-      errorCode.value = null;
+    if (listController) {
+      listController.abort();
     }
+    const controller = new AbortController();
+    listController = controller;
+
+    loading.value = true;
+    error.value = '';
+    errorCode.value = null;
 
     try {
       const query = buildQuery(filters);
       const target = query ? `${API.MANAGE_OUTBOX}?${query}` : API.MANAGE_OUTBOX;
-      const res = await authFetch(target);
+      const res = await authFetch(target, { signal: controller.signal });
       const json: OutboxApiResponse = await res.json();
 
-      if (requestId !== latestListRequestId) {
+      if (requestId !== latestListRequestId || controller.signal.aborted) {
         return false;
       }
 
@@ -109,14 +140,21 @@ export function useOutboxOps() {
       };
       return true;
     } catch (e: unknown) {
-      if (requestId !== latestListRequestId) {
+      if (isAbortError(e) || requestId !== latestListRequestId) {
         return false;
       }
-      const { code, message } = handleApiError(e, { t, addToast, fallbackKey: 'common.networkError' });
+      const { code, message } = handleApiError(e, {
+        t,
+        addToast,
+        fallbackKey: 'common.networkError',
+      });
       errorCode.value = code;
       error.value = message;
       return false;
     } finally {
+      if (listController === controller) {
+        listController = null;
+      }
       if (requestId === latestListRequestId) {
         loading.value = false;
       }
@@ -124,6 +162,10 @@ export function useOutboxOps() {
   };
 
   const loadEventDetail = async (eventId: string | null): Promise<OutboxEventDetail | null> => {
+    if (detailController) {
+      detailController.abort();
+      detailController = null;
+    }
     if (!eventId) {
       latestDetailRequestId += 1;
       eventDetail.value = null;
@@ -132,38 +174,55 @@ export function useOutboxOps() {
     }
 
     const requestId = ++latestDetailRequestId;
+    const controller = new AbortController();
+    detailController = controller;
     detailLoading.value = true;
+
     try {
-      const res = await authFetch(API.MANAGE_OUTBOX_BY_ID(eventId));
+      const res = await authFetch(API.MANAGE_OUTBOX_BY_ID(eventId), {
+        signal: controller.signal,
+      });
       const json: OutboxApiResponse = await res.json();
 
-      if (requestId !== latestDetailRequestId) {
+      if (requestId !== latestDetailRequestId || controller.signal.aborted) {
         return null;
       }
 
       if (!json.success) {
-        addToast({ message: json.error || json.message || t('common.loadFailed'), type: 'error' });
+        addToast({
+          message: json.error || json.message || t('common.loadFailed'),
+          type: 'error',
+        });
         return null;
       }
 
       eventDetail.value = (json.data as OutboxEventDetail) || null;
       return eventDetail.value;
     } catch (e: unknown) {
-      if (requestId !== latestDetailRequestId) {
+      if (isAbortError(e) || requestId !== latestDetailRequestId) {
         return null;
       }
-      const message = e instanceof Error ? e.message : t('common.networkError');
+      const message = extractErrorMessage(e, t('common.networkError'));
       addToast({ message, type: 'error' });
       return null;
     } finally {
+      if (detailController === controller) {
+        detailController = null;
+      }
       if (requestId === latestDetailRequestId) {
         detailLoading.value = false;
       }
     }
   };
 
-  const submitReplay = async (target: string, payload: Record<string, unknown>): Promise<ReplayResult | null> => {
-    replayLoading.value = true;
+  const submitReplay = async (
+    target: string,
+    payload: Record<string, unknown>,
+    mode: 'dry-run' | 'execute'
+  ): Promise<ReplayResult | null> => {
+    if (dryRunLoading.value || executeLoading.value) return null;
+    const flag = mode === 'dry-run' ? dryRunLoading : executeLoading;
+    flag.value = true;
     try {
       const res = await authFetch(target, {
         method: 'POST',
@@ -173,23 +232,31 @@ export function useOutboxOps() {
       const json: OutboxApiResponse = await res.json();
 
       if (!json.success) {
-        addToast({ message: json.error || json.message || t('common.operationFailed'), type: 'error' });
+        addToast({
+          message: json.error || json.message || t('common.operationFailed'),
+          type: 'error',
+        });
         return null;
       }
 
       lastReplayResult.value = (json.data as ReplayResult) || null;
+      if (mode === 'execute') {
+        publishDomainRefresh('outbox');
+      }
       return lastReplayResult.value;
     } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : t('common.networkError');
+      const message = extractErrorMessage(e, t('common.networkError'));
       addToast({ message, type: 'error' });
       return null;
     } finally {
-      replayLoading.value = false;
+      flag.value = false;
     }
   };
 
-  const dryRunReplay = async (payload: Record<string, unknown>): Promise<ReplayResult | null> => submitReplay(API.MANAGE_AUDIT_REPLAY_DRY_RUN, payload);
-  const executeReplay = async (payload: Record<string, unknown>): Promise<ReplayResult | null> => submitReplay(API.MANAGE_AUDIT_REPLAY_EXECUTE, payload);
+  const dryRunReplay = async (payload: Record<string, unknown>): Promise<ReplayResult | null> =>
+    submitReplay(API.MANAGE_AUDIT_REPLAY_DRY_RUN, payload, 'dry-run');
+  const executeReplay = async (payload: Record<string, unknown>): Promise<ReplayResult | null> =>
+    submitReplay(API.MANAGE_AUDIT_REPLAY_EXECUTE, payload, 'execute');
   const clearReplayResult = (): void => {
     lastReplayResult.value = null;
   };
@@ -202,6 +269,8 @@ export function useOutboxOps() {
     eventDetail,
     listMeta,
     detailLoading,
+    dryRunLoading,
+    executeLoading,
     replayLoading,
     lastReplayResult,
     loadEvents,

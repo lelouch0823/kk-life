@@ -115,8 +115,51 @@ describe('useBatchDownload', () => {
       { fetcher: customFetcher }
     );
 
-    expect(customFetcher).toHaveBeenCalledWith('/file/protected.jpg', { timeout: 60000 });
+    expect(customFetcher).toHaveBeenCalledWith(
+      '/file/protected.jpg',
+      expect.objectContaining({ timeout: 60000, signal: expect.any(AbortSignal) })
+    );
     expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(zipFile).toHaveBeenCalledWith('protected.jpg', expect.any(Blob));
+  });
+
+  it('caps concurrent downloads and supports cancellation via cancelDownload', async () => {
+    let active = 0;
+    let peakActive = 0;
+    const resolvers = [];
+    const customFetcher = vi.fn(
+      (_url, options) =>
+        new Promise((resolve, reject) => {
+          active += 1;
+          peakActive = Math.max(peakActive, active);
+          options?.signal?.addEventListener('abort', () => {
+            active -= 1;
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+          resolvers.push(() => {
+            active -= 1;
+            resolve({ ok: true, blob: async () => new Blob(['data']) });
+          });
+        })
+    );
+
+    const { downloadAll, cancelDownload, downloading } = useBatchDownload();
+    const files = Array.from({ length: 6 }, (_, i) => ({
+      url: `/file/item-${i}.jpg`,
+      name: `item-${i}.jpg`,
+    }));
+
+    const run = downloadAll(files, 'batch-test', { fetcher: customFetcher });
+    await Promise.resolve();
+    expect(downloading.value).toBe(true);
+    expect(peakActive).toBeLessThanOrEqual(4);
+
+    cancelDownload();
+    await run;
+
+    expect(downloading.value).toBe(false);
+    expect(generateAsync).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createManagedProduct } from '../create-product.js';
+import { ProductCatalogService } from '../../../../../../services/ProductCatalogService.js';
+
+const createManagedProduct = (c, body, options = {}) =>
+  new ProductCatalogService(c.env.DB).createProduct(c, body, options);
 
 const mockProductRepo = {
   create: vi.fn(),

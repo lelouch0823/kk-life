@@ -1,34 +1,74 @@
 /**
- * 缓存代际失效（审查 P-H1/S-L6）
+ * 缓存代际失效（审查 P-H1/S-L6/CORE-11）
  * ============================================
  *
- * 取代"按 URL 笛卡尔积逐个 cache.delete"的失效模式：
- * - 失效方：对受影响的 resource scope 做一次 KV 代际递增（单次写）；
- * - 服务方：withCache 把代际号并入缓存键，代际一变，旧条目自然失活；
- * - 身份摘要并入键（S-L6）：Cache API 为 colo 级跨用户共享，
- *   `Cache-Control: private` 不约束 cache.put/match，键不含身份时
- *   任何"按用户过滤的 GET"上 withCache 即成跨用户泄露。
- *
- * KV 最终一致（跨 colo 传播 ≤60s），未传播期间旧代际继续命中——
- * 与现状（cache.delete 仅作用本地 colo、跨 colo 靠 TTL）等价或更好，
- * 但成本从 O(URL 数) 个 subrequest 降为每 scope 一次 KV 写。
- *
- * env.KV 缺失时（部分本地环境）：代际退化为进程内计数器，
- * 单 isolate 内仍可失效；键结构与 KV 路径完全一致。
+ * - 强类型 `CACHE_SCOPES` 常量注册表，消除手拼字符串漂移与漏失；
+ * - isolate 内 `generationMemo` 与 `localGenerations` 严格有界（MAX_GENERATION_SCOPES = 512）；
+ * - `bumpCacheGeneration` 兼容 `(env, scopes, options)` 与 `(scopes, env, options)` 两种调用顺序，
+ *   并支持 `{ throwOnError: true }` 将 KV 失败抛回 Outbox 触发重试。
  */
 
 const MEMO_TTL_MS = 5000;
 const GENERATION_KEY_PREFIX = 'cache:gen:';
+export const MAX_GENERATION_SCOPES = 512;
 
-// isolate 内代际备忘：避免每个缓存请求都打 KV
+export const CACHE_SCOPES = Object.freeze({
+  MANAGE_ORDERS: 'api:manage:orders',
+  MANAGE_PRODUCTS: 'api:manage:products',
+  MANAGE_INVENTORY_DASHBOARD: 'api:manage:inventory-dashboard',
+  MANAGE_GOODS_OVERVIEW: 'api:manage:goods-overview',
+  MANAGE_PURCHASE_ORDERS: 'api:manage:purchase-orders',
+  MANAGE_NOTIFICATIONS: 'api:manage:notifications',
+  SALES_NOTIFICATIONS: 'api:sales:notifications',
+  SALES_PRODUCTS: 'api:sales:products',
+  SALES_ORDERS: 'api:sales:orders',
+  MANAGE_CATEGORIES: 'api:manage:categories',
+  MANAGE_FEATURE_FLAGS: 'api:manage:feature-flags',
+  MANAGE_SETTINGS: 'api:manage:settings',
+  MANAGE_STORES: 'api:manage:stores',
+  MANAGE_CUSTOMERS: 'api:manage:customers',
+  MANAGE_MEMBERS: 'api:manage:members',
+  MANAGE_FILES: 'api:manage:files',
+  MANAGE_FOLDERS: 'api:manage:folders',
+  MANAGE_SPACES: 'api:manage:spaces',
+  MANAGE_STOCKTAKES: 'api:manage:stocktakes',
+  MANAGE_STOCK_TRANSFERS: 'api:manage:stock-transfers',
+  MANAGE_STATS: 'api:manage:stats',
+  MANAGE_WEBHOOKS: 'api:manage:webhooks',
+  MANAGE_TAGS: 'api:manage:tags',
+  V1_ORDERS: 'api:v1:orders',
+  V1_PRODUCTS: 'api:v1:products',
+  V1_FILES: 'api:v1:files',
+  V1_FOLDERS: 'api:v1:folders',
+});
+
+// isolate 内有界代际备忘：避免每个缓存请求都打 KV，且防止任意路径遍历撑爆内存
 const generationMemo = new Map(); // scope -> { value: string, at: number }
-// 无 KV 环境的进程内代际计数
+// 无 KV 环境的进程内有界代际计数
 const localGenerations = new Map(); // scope -> number
 
+function setBoundedMapEntry(map, key, value, { isExpired } = {}) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_GENERATION_SCOPES) {
+    if (typeof isExpired === 'function') {
+      for (const [k, v] of map.entries()) {
+        if (isExpired(v)) {
+          map.delete(k);
+        }
+      }
+    }
+    while (map.size >= MAX_GENERATION_SCOPES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
 /**
- * 从 URL 推导 resource scope（前 3 段路径，如 api/manage/orders）。
- * scope 粒度刻意偏粗：同资源的列表/详情/筛选共享 scope，
- * 失效一次全部失活（与原 URL 枚举的覆盖面一致）。
+ * 从 URL 推导 resource scope（前 3 段路径，如 api:manage:orders）。
  */
 export function scopeFromUrl(url) {
   try {
@@ -49,8 +89,8 @@ export function cacheGenerationKey(scope) {
 }
 
 async function kvGet(env, scope) {
-  const memo = generationMemo.get(scope);
   const now = Date.now();
+  const memo = generationMemo.get(scope);
   if (memo && now - memo.at < MEMO_TTL_MS) return memo.value;
 
   let value = null;
@@ -61,7 +101,12 @@ async function kvGet(env, scope) {
   }
 
   const resolved = value || String(localGenerations.get(scope) || 0);
-  generationMemo.set(scope, { value: resolved, at: now });
+  setBoundedMapEntry(
+    generationMemo,
+    scope,
+    { value: resolved, at: now },
+    { isExpired: (entry) => now - entry.at >= MEMO_TTL_MS }
+  );
   return resolved;
 }
 
@@ -71,24 +116,51 @@ export async function getCacheGeneration(env, scope) {
   return kvGet(env, scope);
 }
 
+function resolveBumpArgs(first, second, options) {
+  // 兼容 (scopes, env, options) 与历史 (env, scopes, options) 两种参数顺序
+  if (typeof first === 'string' || Array.isArray(first)) {
+    return {
+      scopes: first,
+      env: second,
+      opts: options || {},
+    };
+  }
+  return {
+    env: first,
+    scopes: second,
+    opts: options || {},
+  };
+}
+
 /**
  * 递增一个或多个 scope 的代际号。
- * 失效方调用；每次调用将对应 scope 的全部缓存键立即作废。
+ * 支持 `(env, scopes, { throwOnError })` 及 `(scopes, env, { throwOnError })`。
  */
-export async function bumpCacheGeneration(env, scopes) {
+export async function bumpCacheGeneration(first, second, options = {}) {
+  const { env, scopes, opts } = resolveBumpArgs(first, second, options);
+  const { throwOnError = false } = opts;
+
   const scopeList = [...new Set((Array.isArray(scopes) ? scopes : [scopes]).filter(Boolean))];
   const timestamp = String(Date.now());
+  let firstError = null;
 
   for (const scope of scopeList) {
     generationMemo.delete(scope);
-    localGenerations.set(scope, (localGenerations.get(scope) || 0) + 1);
+    const nextLocal = (localGenerations.get(scope) || 0) + 1;
+    setBoundedMapEntry(localGenerations, scope, nextLocal);
+
     if (env?.KV) {
       try {
         await env.KV.put(cacheGenerationKey(scope), timestamp);
       } catch (error) {
         console.error('[cache-generation] KV put failed:', scope, error);
+        if (!firstError) firstError = error;
       }
     }
+  }
+
+  if (throwOnError && firstError) {
+    throw firstError;
   }
 }
 
@@ -101,4 +173,13 @@ export function scopesFromUrls(urls) {
 export function resetCacheGenerationMemo() {
   generationMemo.clear();
   localGenerations.clear();
+}
+
+/** 诊断辅助：读取当前缓存备忘大小（仅测试/观测用途） */
+export function getCacheGenerationMemoStats() {
+  return {
+    memoSize: generationMemo.size,
+    localSize: localGenerations.size,
+    maxSize: MAX_GENERATION_SCOPES,
+  };
 }

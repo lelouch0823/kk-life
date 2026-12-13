@@ -1,76 +1,30 @@
 import { createAIRateLimitManager } from '../../../ai/rate-limit-manager.js';
 import { createAIConfigService } from '../../../services/AIConfigService.js';
+import {
+  estimateTokensFromBody,
+  hasImageBearingMessage,
+} from '../../../ai/token-estimator.js';
+import { aiLogger } from '../../../ai/logger.js';
+
+export { estimateTokensFromBody };
 
 const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024; // 8MB 请求体硬上限
-const REPORT_BASELINE_TOKENS = 1500;
-const IMAGE_TOKEN_WEIGHT = 500;
-const CJK_REGEX = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
-
-function estimateTextTokens(text = '') {
-  const str = String(text || '');
-  if (!str) return 0;
-  const cjkCount = (str.match(CJK_REGEX) || []).length;
-  const otherCount = str.length - cjkCount;
-  return cjkCount * 2.5 + otherCount / 4;
-}
-
-export function estimateTokensFromBody(body = {}, routePath = '') {
-  const messages = Array.isArray(body?.messages) ? body.messages : [];
-  let total = 0;
-
-  for (const message of messages) {
-    if (typeof message?.content === 'string') {
-      total += estimateTextTokens(message.content);
-    } else if (Array.isArray(message?.content)) {
-      for (const part of message.content) {
-        if (part?.type === 'image_url') {
-          total += IMAGE_TOKEN_WEIGHT;
-        } else if (typeof part?.text === 'string') {
-          total += estimateTextTokens(part.text);
-        }
-      }
-    } else if (message?.content && typeof message.content === 'object') {
-      if (message.content.type === 'image_url') {
-        total += IMAGE_TOKEN_WEIGHT;
-      } else if (typeof message.content.text === 'string') {
-        total += estimateTextTokens(message.content.text);
-      }
-    }
-  }
-
-  if (body?.context && typeof body.context === 'object') {
-    try {
-      const ctxStr = JSON.stringify(body.context);
-      if (ctxStr && ctxStr !== '{}') {
-        total += estimateTextTokens(ctxStr);
-      }
-    } catch {
-      // ignore unserializable context
-    }
-  }
-
-  const normalizedPath = String(routePath || '').toLowerCase();
-  if (normalizedPath.endsWith('/report') || normalizedPath.includes('/ai/report')) {
-    total = Math.max(total, REPORT_BASELINE_TOKENS);
-  }
-
-  return Math.max(1, Math.ceil(total));
-}
-
-function hasImageBearingMessage(body = {}) {
-  const messages = Array.isArray(body?.messages) ? body.messages : [];
-  return messages.some(
-    (message) =>
-      (Array.isArray(message?.content) &&
-        message.content.some((part) => part?.type === 'image_url')) ||
-      (message?.content &&
-        typeof message.content === 'object' &&
-        message.content.type === 'image_url')
-  );
-}
 
 function getKV(env = {}) {
   return env.AI_KV || env.KV || env.RATE_LIMIT_KV || null;
+}
+
+function getAtomicD1(env = {}) {
+  const db = env?.DB;
+  if (db && typeof db.prepare === 'function' && typeof db.batch === 'function') {
+    return db;
+  }
+  return null;
+}
+
+function isReportPath(routePath = '') {
+  const normalized = String(routePath || '').toLowerCase();
+  return normalized.endsWith('/report') || normalized.includes('/ai/report');
 }
 
 function isTestQuotaHeaderAllowed(env = {}) {
@@ -80,16 +34,20 @@ function isTestQuotaHeaderAllowed(env = {}) {
 
 async function readBoundedJsonBody(req, maxBytes) {
   const contentLengthHeader = req.header('content-length');
-  if (contentLengthHeader !== undefined && contentLengthHeader !== null && contentLengthHeader !== '') {
+  if (
+    contentLengthHeader !== undefined &&
+    contentLengthHeader !== null &&
+    contentLengthHeader !== ''
+  ) {
     const declaredLength = Number.parseInt(String(contentLengthHeader), 10);
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-      return { tooLarge: true, body: {} };
+      return { tooLarge: true, parseError: false, body: {} };
     }
   }
 
   const cloned = req.raw.clone();
   if (!cloned.body) {
-    return { tooLarge: false, body: {} };
+    return { tooLarge: false, parseError: false, body: {} };
   }
 
   const reader = cloned.body.getReader();
@@ -104,7 +62,7 @@ async function readBoundedJsonBody(req, maxBytes) {
         totalBytes += value.byteLength;
         if (totalBytes > maxBytes) {
           await reader.cancel().catch(() => {});
-          return { tooLarge: true, body: {} };
+          return { tooLarge: true, parseError: false, body: {} };
         }
         chunks.push(value);
       }
@@ -118,7 +76,7 @@ async function readBoundedJsonBody(req, maxBytes) {
   }
 
   if (totalBytes === 0) {
-    return { tooLarge: false, body: {} };
+    return { tooLarge: false, parseError: false, body: {} };
   }
 
   const merged = new Uint8Array(totalBytes);
@@ -128,11 +86,19 @@ async function readBoundedJsonBody(req, maxBytes) {
     offset += chunk.byteLength;
   }
 
+  const rawText = new TextDecoder().decode(merged);
+  if (!rawText.trim()) {
+    return { tooLarge: false, parseError: false, body: {} };
+  }
+
   try {
-    const parsed = JSON.parse(new TextDecoder().decode(merged));
-    return { tooLarge: false, body: parsed && typeof parsed === 'object' ? parsed : {} };
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { tooLarge: false, parseError: true, body: null };
+    }
+    return { tooLarge: false, parseError: false, body: parsed };
   } catch {
-    return { tooLarge: false, body: {} };
+    return { tooLarge: false, parseError: true, body: null };
   }
 }
 
@@ -142,7 +108,8 @@ export function createAIRateLimitMiddleware(options = {}) {
     options.resolveConfig ||
     (async (c) => {
       if (c.env?.DB) {
-        const configService = createAIConfigService(c.env.DB, c.env);
+        const configService = c.get('aiConfigService') || createAIConfigService(c.env.DB, c.env);
+        c.set('aiConfigService', configService);
         return configService.resolveRateLimitConfig();
       }
       return {
@@ -158,7 +125,7 @@ export function createAIRateLimitMiddleware(options = {}) {
       1024,
       Number(options.maxBodyBytes || c.env?.AI_MAX_BODY_BYTES || DEFAULT_MAX_BODY_BYTES)
     );
-    const { tooLarge, body } = await readBoundedJsonBody(c.req, maxBodyBytes);
+    const { tooLarge, parseError, body } = await readBoundedJsonBody(c.req, maxBodyBytes);
     if (tooLarge) {
       return c.json(
         {
@@ -169,12 +136,23 @@ export function createAIRateLimitMiddleware(options = {}) {
         413
       );
     }
+    if (parseError) {
+      return c.json(
+        {
+          success: false,
+          error: 'Invalid JSON request body',
+          code: 'invalid_json',
+        },
+        400
+      );
+    }
     c.set('aiRequestBody', body);
 
+    const db = getAtomicD1(c.env);
     const kv = getKV(c.env);
     const testDenyReason = c.req.header('x-test-ai-quota-deny');
     const config = await resolveConfig(c);
-    if (!config?.enabled || !kv) {
+    if (!config?.enabled || (!db && !kv)) {
       return next();
     }
 
@@ -194,15 +172,41 @@ export function createAIRateLimitMiddleware(options = {}) {
       );
     }
 
-    const manager = createManager({ kv, now: options.now });
-    const result = await manager.checkAndConsume({
-      userId: c.get('user')?.id || c.req.header('CF-Connecting-IP') || 'anonymous',
-      requestsPerMinute: config.requestsPerMinute,
-      estimatedTokens: estimateTokensFromBody(body, c.req.path),
-      tokensPerDay: config.tokensPerDay,
-      imageRequestsPerMinute: config.imageRequestsPerMinute,
-      imageBearing: hasImageBearingMessage(body),
-    });
+    let result;
+    try {
+      const manager = createManager({ db, kv, now: options.now });
+      result = await manager.checkAndConsume({
+        userId: c.get('user')?.id || c.req.header('CF-Connecting-IP') || 'anonymous',
+        requestsPerMinute: config.requestsPerMinute,
+        estimatedTokens: estimateTokensFromBody(body, c.req.path),
+        tokensPerDay: config.tokensPerDay,
+        imageRequestsPerMinute: config.imageRequestsPerMinute,
+        imageBearing: hasImageBearingMessage(body),
+      });
+    } catch (error) {
+      aiLogger.warn('[AI RateLimit]', {
+        event: 'quota_storage_error',
+        path: c.req.path,
+        message: error?.message || String(error),
+      });
+      if (isReportPath(c.req.path)) {
+        return c.json(
+          {
+            success: false,
+            error: 'AI quota service temporarily unavailable',
+            code: 'quota_unavailable',
+          },
+          503
+        );
+      }
+      c.header('X-AI-RateLimit-Degraded', '1');
+      c.set('aiQuotaDecision', {
+        allowed: true,
+        degraded: true,
+        reason: 'storage_degraded',
+      });
+      return next();
+    }
 
     c.set('aiQuotaDecision', result);
     c.header('X-AI-RateLimit-Requests-Limit', String(config.requestsPerMinute));

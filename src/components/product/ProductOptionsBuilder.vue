@@ -1,6 +1,5 @@
-<!-- eslint-disable vue/no-mutating-props -->
 <template>
-  <!-- 选项维度构建器 -->
+  <!-- 选项维度构建器（纯单向数据流，严禁直接变异 props） -->
   <div
     class="space-y-6 rounded-2xl border border-(--border-color) bg-linear-to-br from-(--bg-muted) to-(--bg-card) p-4 sm:p-6"
   >
@@ -38,7 +37,7 @@
     <div class="flex flex-col gap-6">
       <div
         v-for="(opt, idx) in options"
-        :key="idx"
+        :key="getOptionKey(opt, idx)"
         :draggable="draggingEnabledIdx === idx"
         class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card transition-all"
         :class="{ 'opacity-50': dragOverIdx === idx && dragFromIdx !== idx }"
@@ -64,7 +63,7 @@
           </div>
 
           <div class="flex-1 space-y-6">
-            <!-- 上半部：规格名称行 -->
+            <!-- 上半部：规格名称行（blur / Enter 无损迁移维度名，避免逐字触发重建清空变体） -->
             <div class="flex flex-col justify-between gap-4 md:flex-row md:items-center">
               <div class="max-w-sm flex-1">
                 <label
@@ -78,12 +77,14 @@
                   </span>
                 </label>
                 <AppInput
-                  v-model="opt.name"
+                  :model-value="getDraftName(opt, idx)"
                   :data-testid="`product-option-name-${idx}`"
                   :placeholder="t('product.form.option_name', '例如: 颜色、尺寸 (Color, Size)')"
                   size="sm"
                   class="font-medium"
-                  @update:model-value="$emit('generate-variants')"
+                  @update:model-value="(val) => handleDraftNameInput(opt, idx, val)"
+                  @blur="commitOptionName(opt, idx)"
+                  @keydown.enter.prevent="commitOptionName(opt, idx)"
                 />
               </div>
               <AppButton
@@ -91,6 +92,7 @@
                 size="sm"
                 class="self-end text-(--text-muted) hover:text-danger !h-9 !w-9 !gap-0 !px-0 [&_span]:hidden md:self-auto"
                 :title="t('common.delete', 'Delete')"
+                :aria-label="t('common.delete', 'Delete')"
                 @click="$emit('remove-option', idx)"
               >
                 <template #icon-left>
@@ -117,7 +119,7 @@
               <div class="mb-4 flex flex-wrap gap-2">
                 <div
                   v-for="(val, vIdx) in opt.values"
-                  :key="vIdx"
+                  :key="`${val}-${vIdx}`"
                   class="border-primary/20 bg-primary/10 text-primary flex max-w-full min-w-0 items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-medium transition-all hover:bg-primary/20"
                 >
                   <!-- 动态交互设色圆点 -->
@@ -128,9 +130,12 @@
                     :title="t('product.form.edit_color', '点击修改颜色')"
                   >
                     <AppInput
-                      v-model="opt.metaMap[val].color"
+                      :model-value="opt.metaMap[val].color"
                       type="color"
                       class="absolute inset-0 opacity-0 [&_input]:cursor-pointer [&_input]:border-0 [&_input]:bg-transparent [&_input]:p-0"
+                      @update:model-value="
+                        (color) => $emit('update-value-color', { optionIndex: idx, value: val, color })
+                      "
                     />
                   </label>
                   <span class="max-w-[12rem] truncate" :title="val">{{ val }}</span>
@@ -138,6 +143,7 @@
                     variant="ghost"
                     size="sm"
                     :data-testid="`remove-value-${idx}-${vIdx}`"
+                    :aria-label="t('common.delete', 'Delete')"
                     class="text-primary/70 hover:text-primary !h-6 !w-6 !gap-0 !px-0 [&_span]:hidden"
                     @click="$emit('remove-value', opt, vIdx)"
                   >
@@ -164,6 +170,7 @@
                       :data-testid="`restore-value-${idx}-${aIdx}`"
                       class="text-primary ml-1"
                       :title="t('common.restore', 'Restore')"
+                      :aria-label="t('common.restore', 'Restore')"
                       @click="$emit('restore-value', opt, archived, aIdx)"
                     >
                       <template #icon-left>
@@ -179,32 +186,26 @@
                 <div class="relative flex-1">
                   <!-- AppInput自带圆角，我们加上 !bg-transparent 等覆盖 -->
                   <AppInput
-                    v-model="opt.inputValue"
+                    :model-value="opt.inputValue"
                     :data-testid="`product-option-value-${idx}`"
                     :placeholder="
-                      isColorDimension(opt.name)
+                      isColorDimension(getDraftName(opt, idx))
                         ? t('product.form.option_color_placeholder', '添加颜色 (如: 红色)')
                         : t('product.form.option_values_placeholder', '添加规格 (如: XL, M...)')
                     "
                     size="sm"
                     class="!border-dashed !border-(--border-strong) !bg-transparent"
-                    @keydown.enter.prevent="
-                      isColorDimension(opt.name)
-                        ? $emit('add-value', opt, { color: pendingColorSelection })
-                        : $emit('add-value', opt)
-                    "
+                    @update:model-value="(val) => $emit('update-input', { index: idx, value: String(val ?? '') })"
+                    @keydown.enter.prevent="handleEmitAddValue(opt, idx)"
                   >
                     <template #append>
                       <AppButton
                         variant="ghost"
                         size="sm"
                         :disabled="!opt.inputValue"
+                        :aria-label="t('common.add', 'Add')"
                         class="text-primary hover:text-primary-hover !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
-                        @click="
-                          isColorDimension(opt.name)
-                            ? $emit('add-value', opt, { color: pendingColorSelection })
-                            : $emit('add-value', opt)
-                        "
+                        @click="handleEmitAddValue(opt, idx)"
                       >
                         <template #icon-left>
                           <AppIcon name="plus" class="size-5" />
@@ -216,7 +217,7 @@
 
                 <!-- 颜色提示按钮器 -->
                 <div
-                  v-if="isColorDimension(opt.name)"
+                  v-if="isColorDimension(getDraftName(opt, idx))"
                   class="hover:border-primary relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) shadow-sm transition-colors"
                   :title="t('product.form.select_color', '选择颜色')"
                 >
@@ -230,7 +231,6 @@
                     v-model="pendingColorSelection"
                     type="color"
                     class="absolute inset-0 opacity-0 [&_input]:h-full [&_input]:cursor-pointer [&_input]:border-0 [&_input]:bg-transparent [&_input]:p-0"
-                    @update:model-value="handleColorSelect($event, opt)"
                   />
                 </div>
               </div>
@@ -243,7 +243,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { reactive, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -252,29 +252,79 @@ import StatusBadge from '@/components/ui/StatusBadge.vue';
 
 const { t } = useI18n();
 
-const isColorDimension = (name) => {
-  if (!name) return false;
-  const lower = name.toLowerCase();
-  return lower.includes('color') || lower.includes('颜色') || lower.includes('色');
-};
-const pendingColorSelection = ref('#000000');
+const props = defineProps({
+  // form.options 只读视图；所有变更经由事件回传父组件
+  options: { type: Array, required: true },
+});
 
-const handleColorSelect = (_event, _opt) => {
-  // We no longer auto-fill the input with the hex color.
-  // The selected color is kept in pendingColorSelection and will be attached
-  // to the metaMap when the "Add" button is clicked.
-};
-
-// 维度顺序影响变体生成顺序：原生 HTML5 拖拽 + 键盘兜底（Enter 上移 / Space 下移）
 const emit = defineEmits([
   'add-option', // 请求添加新维度
   'remove-option', // (idx) 请求删除维度
-  'add-value', // (opt) 添加维度值
+  'rename-option', // ({ index, oldName, newName }) 提交维度名变更并无损迁移变体
+  'reorder-options', // ({ from, to }) 调整维度顺序
+  'update-input', // ({ index, value }) 更新维度待添加值草稿
+  'update-value-color', // ({ optionIndex, value, color }) 更新颜色元信息
+  'add-value', // (opt, extraMeta?) 添加维度值
   'remove-value', // (opt, vIdx) 删除维度值
   'restore-value', // (opt, archived, aIdx) 恢复归档值
   'batch-build', // 打开批量构建器
-  'generate-variants', // 通知重新生成变体
+  'generate-variants', // 通知重新生成变体（向后兼容）
 ]);
+
+const isColorDimension = (name) => {
+  if (!name) return false;
+  const lower = String(name).toLowerCase();
+  return lower.includes('color') || lower.includes('colour') || lower.includes('颜色') || lower.includes('色');
+};
+
+const pendingColorSelection = ref('#000000');
+const draftOptionNames = reactive({});
+
+const getOptionKey = (opt, idx) => String(opt?.id || opt?._clientKey || `opt-${idx}`);
+
+const syncDraftNamesFromProps = () => {
+  const activeKeys = new Set();
+  (props.options || []).forEach((opt, idx) => {
+    const key = getOptionKey(opt, idx);
+    activeKeys.add(key);
+    draftOptionNames[key] = String(opt?.name || '');
+  });
+  for (const key of Object.keys(draftOptionNames)) {
+    if (!activeKeys.has(key)) delete draftOptionNames[key];
+  }
+};
+
+watch(() => props.options, syncDraftNamesFromProps, { immediate: true, deep: true });
+
+const getDraftName = (opt, idx) => {
+  const key = getOptionKey(opt, idx);
+  return key in draftOptionNames ? draftOptionNames[key] : String(opt?.name || '');
+};
+
+const handleDraftNameInput = (opt, idx, value) => {
+  const key = getOptionKey(opt, idx);
+  draftOptionNames[key] = String(value ?? '');
+};
+
+const commitOptionName = (opt, idx) => {
+  const key = getOptionKey(opt, idx);
+  const nextName = String(draftOptionNames[key] ?? '').trim();
+  const prevName = String(opt?.name || '').trim();
+  draftOptionNames[key] = nextName;
+  if (nextName === prevName) return;
+  emit('rename-option', { index: idx, oldName: prevName, newName: nextName });
+};
+
+const handleEmitAddValue = (opt, idx) => {
+  // 若用户刚改完维度名直接回车添加值，先提交维度名确保生成变体使用新键名
+  commitOptionName(opt, idx);
+  const activeName = getDraftName(opt, idx);
+  if (isColorDimension(activeName)) {
+    emit('add-value', opt, { color: pendingColorSelection.value });
+  } else {
+    emit('add-value', opt);
+  }
+};
 
 const draggingEnabledIdx = ref(null);
 const dragFromIdx = ref(null);
@@ -291,31 +341,19 @@ const handleDragStart = (idx, event) => {
   event.dataTransfer.effectAllowed = 'move';
 };
 
-const props = defineProps({
-  // form.options 数组（reactive 引用，直接修改；文件头已有 no-mutating-props 豁免）
-  options: { type: Array, required: true },
-});
-
 const handleDrop = (targetIdx) => {
   const from = dragFromIdx.value;
   if (from === null || from === targetIdx) {
     resetDragState();
     return;
   }
-  const list = props.options;
-  const [moved] = list.splice(from, 1);
-  list.splice(targetIdx, 0, moved);
   resetDragState();
-  emit('generate-variants');
+  emit('reorder-options', { from, to: targetIdx });
 };
 
 const moveOption = (idx, delta) => {
-  const list = props.options;
   const target = idx + delta;
-  if (target < 0 || target >= list.length) return;
-  const [moved] = list.splice(idx, 1);
-  list.splice(target, 0, moved);
-  emit('generate-variants');
+  if (target < 0 || target >= props.options.length) return;
+  emit('reorder-options', { from: idx, to: target });
 };
-
 </script>

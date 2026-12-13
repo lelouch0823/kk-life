@@ -45,12 +45,17 @@
       </div>
 
       <div v-else-if="error" class="py-6">
-        <PermissionDeniedState
+        <EmptyState
+          icon="inbox"
+          type="danger"
           :title="t('spaceManager.loadFailed')"
-          :description="t('spaceManager.loadFailedDesc')"
-          :reason="error"
-          @retry="loadSpaces()"
-        />
+          :description="error || t('spaceManager.loadFailedDesc')"
+          container-class="py-12"
+        >
+          <template #action>
+            <AppButton variant="primary" :text="t('common.retry')" @click="loadSpaces()" />
+          </template>
+        </EmptyState>
       </div>
 
       <div
@@ -88,6 +93,7 @@
               {{ getTemplateLabel(space.template) }}
             </span>
 
+            <!-- 右上角可见性徽章（互斥渲染，避免与左下角快照徽章错位重叠） -->
             <StatusBadge
               v-if="space.shareMode && space.shareMode !== 'none'"
               class="absolute top-2 right-2"
@@ -104,19 +110,21 @@
               }}
             </StatusBadge>
             <StatusBadge
-              v-if="space.bindingUsesSnapshot"
-              variant="warning"
-              class="absolute bottom-2 left-2"
-            >
-              {{ getBindingStateLabel(space.bindingState) }}
-            </StatusBadge>
-            <StatusBadge
               v-else-if="!space.isPublic"
               variant="neutral"
               class="absolute top-2 right-2"
             >
               <AppIcon name="lock-closed" class="size-3" />
               {{ t('spaceManager.shareMode.none') }}
+            </StatusBadge>
+
+            <!-- 左下角绑定快照告警徽章 -->
+            <StatusBadge
+              v-if="space.bindingUsesSnapshot"
+              variant="warning"
+              class="absolute bottom-2 left-2"
+            >
+              {{ getBindingStateLabel(space.bindingState) }}
             </StatusBadge>
           </div>
 
@@ -196,7 +204,7 @@
       v-if="selectedSpace && selectedSpace.template === 'product' && canManageSpaces"
       :space="selectedSpace"
       @close="selectedSpace = null"
-      @updated="loadSpaces"
+      @updated="handleSpaceUpdated"
     />
 
     <SpaceDetailModal
@@ -204,7 +212,7 @@
       :space="selectedSpace"
       :can-manage="canManageSpaces"
       @close="selectedSpace = null"
-      @updated="loadSpaces"
+      @updated="handleSpaceUpdated"
       @open-subspace="onOpenSubspace"
     />
 
@@ -221,11 +229,12 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onActivated, watch } from 'vue';
+import { ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSpaces } from '@/composables/useSpaces';
 import { useI18n } from '@/composables/useI18n';
 import { useAccessControl } from '@/composables/useAccessControl';
+import { useKeepAliveRefresh } from '@/composables/useAsyncView';
 import SpaceCreateModal from '@/components/SpaceCreateModal.vue';
 import SpaceDetailModal from '@/components/SpaceDetailModal.vue';
 import SpaceProductEditor from '@/components/SpaceProductEditor.vue';
@@ -252,8 +261,8 @@ const router = useRouter();
 const showCreateModal = ref(false);
 const selectedSpace = ref(null);
 const canManageSpaces = ref(false);
+const lastOpenedQueryId = ref('');
 
-// 确认弹窗状态
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 
 const openCreateModal = () => {
@@ -300,19 +309,38 @@ const onSpaceCreated = () => {
   loadSpaces();
 };
 
-// 打开子空间编辑器
+const handleSpaceUpdated = async () => {
+  const activeId = selectedSpace.value?.id;
+  await loadSpaces();
+  if (activeId && selectedSpace.value?.id === activeId) {
+    const refreshed = (spaces.value || []).find((item) => item.id === activeId);
+    if (refreshed) {
+      selectedSpace.value = refreshed;
+    }
+  }
+};
+
+// 打开子空间编辑器：不触发 query.id 重置回父空间
 const onOpenSubspace = (subspace) => {
-  // 切换到子空间的编辑器
   selectedSpace.value = subspace;
 };
 
 watch(
   [() => String(route.query.id || '').trim(), spaces],
   ([targetId, currentSpaces]) => {
-    if (!targetId) return;
-    if (selectedSpace.value?.id === targetId) return;
+    if (!targetId) {
+      lastOpenedQueryId.value = '';
+      return;
+    }
+    // 已经由该 query.id 触发打开过（含随后跳转子空间）时不再强行拉回父空间
+    if (selectedSpace.value && lastOpenedQueryId.value === targetId) return;
+    if (selectedSpace.value?.id === targetId) {
+      lastOpenedQueryId.value = targetId;
+      return;
+    }
     const matchedSpace = (currentSpaces || []).find((space) => String(space.id) === targetId);
     if (matchedSpace) {
+      lastOpenedQueryId.value = targetId;
       selectedSpace.value = matchedSpace;
     }
   },
@@ -321,34 +349,26 @@ watch(
 
 watch(selectedSpace, (space) => {
   if (space || !route.query.id) return;
+  lastOpenedQueryId.value = '';
   const newQuery = { ...route.query };
   delete newQuery.id;
   router.replace({ path: route.path, query: newQuery });
 });
 
-// keep-alive 首次进入 onMounted/onActivated 双触发守卫（对齐 Customers 模式）
-let spaceManagerMounted = false;
-
-onMounted(() => {
-  spaceManagerMounted = true;
+const syncPermissions = () => {
   loadPermissions()
     .then(() => {
       canManageSpaces.value = hasPermission('spaces:manage');
     })
     .catch(console.error);
-  loadSpaces();
-});
+};
 
-onActivated(() => {
-  if (!spaceManagerMounted) {
-    loadPermissions()
-      .then(() => {
-        canManageSpaces.value = hasPermission('spaces:manage');
-      })
-      .catch(console.error);
+useKeepAliveRefresh({
+  topics: ['spaces'],
+  load: () => {
+    syncPermissions();
     loadSpaces();
-  }
-  spaceManagerMounted = false;
+  },
 });
 </script>
 

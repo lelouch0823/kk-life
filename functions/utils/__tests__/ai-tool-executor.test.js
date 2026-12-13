@@ -1,7 +1,16 @@
 import { describe, it, expect, vi } from 'vitest';
 import { executeAITool, filterAIToolsForUser } from '../ai-tool-executor.js';
 
+const ADMIN_AUTHZ_USER = { id: 'admin-test', type: 'admin', role: 'admin', permissions: ['admin:full'] };
+
 describe('executeAITool - variant aware tools', () => {
+  it('denies execution fail-closed when authzUser/authzContext is omitted', async () => {
+    const productRepo = { search: vi.fn() };
+    const result = await executeAITool('searchProducts', { search: 'tee' }, { productRepo });
+    expect(result).toEqual({ error: true, message: 'AI tool permission denied' });
+    expect(productRepo.search).not.toHaveBeenCalled();
+  });
+
   it('denies order and purchase tools when the AI subject only has stats access', async () => {
     const orderRepo = {
       listForAdmin: vi.fn().mockResolvedValue({ items: [{ id: 'o1' }], total: 1 }),
@@ -54,7 +63,7 @@ describe('executeAITool - variant aware tools', () => {
     const result = await executeAITool(
       'searchProducts',
       { search: 'tee', brand: 'KK', limit: 99 },
-      { productRepo }
+      { productRepo, authzUser: ADMIN_AUTHZ_USER }
     );
 
     expect(productRepo.search).toHaveBeenCalledWith({
@@ -90,6 +99,7 @@ describe('executeAITool - variant aware tools', () => {
       },
       {
         variantRepo: { searchForAI },
+        authzUser: ADMIN_AUTHZ_USER,
       }
     );
 
@@ -140,7 +150,7 @@ describe('executeAITool - variant aware tools', () => {
     const result = await executeAITool(
       'getVariantDetail',
       { id: 'var-1' },
-      { variantRepo, productRepo }
+      { variantRepo, productRepo, authzUser: ADMIN_AUTHZ_USER }
     );
 
     expect(variantRepo.findById).toHaveBeenCalledWith('var-1');
@@ -176,7 +186,7 @@ describe('executeAITool - variant aware tools', () => {
     const result = await executeAITool(
       'getProductDetail',
       { id: 'prod-1' },
-      { productRepo, variantRepo }
+      { productRepo, variantRepo, authzUser: ADMIN_AUTHZ_USER }
     );
 
     expect(variantRepo.findByProductId).toHaveBeenCalledWith('prod-1');
@@ -194,7 +204,11 @@ describe('executeAITool - variant aware tools', () => {
       countByStatus: vi.fn().mockResolvedValue(17),
     };
 
-    const result = await executeAITool('getRecentPendingOrders', { limit: 5 }, { orderStatsRepo });
+    const result = await executeAITool(
+      'getRecentPendingOrders',
+      { limit: 5 },
+      { orderStatsRepo, authzUser: ADMIN_AUTHZ_USER }
+    );
 
     expect(orderStatsRepo.getRecentPending).toHaveBeenCalledWith(5);
     expect(orderStatsRepo.countByStatus).toHaveBeenCalledWith('pending');
@@ -216,7 +230,7 @@ describe('executeAITool - variant aware tools', () => {
     const result = await executeAITool(
       'getGoodsOverviewList',
       { shortageOnly: true, limit: 2 },
-      { goodsOverviewRepo }
+      { goodsOverviewRepo, authzUser: ADMIN_AUTHZ_USER }
     );
 
     expect(result.items).toHaveLength(2);
@@ -237,7 +251,7 @@ describe('executeAITool - variant aware tools', () => {
     await executeAITool(
       'getGoodsOverviewList',
       { shortageOnly: 'true', limit: 2, category: 'Outerwear' },
-      { goodsOverviewRepo }
+      { goodsOverviewRepo, authzUser: ADMIN_AUTHZ_USER }
     );
 
     expect(goodsOverviewRepo.getList).toHaveBeenCalledWith({
@@ -259,7 +273,7 @@ describe('executeAITool - variant aware tools', () => {
     const result = await executeAITool(
       'searchPurchaseOrders',
       { search: 'PO-2026', status: 'ordered', limit: 30 },
-      { purchaseOrderRepo }
+      { purchaseOrderRepo, authzUser: ADMIN_AUTHZ_USER }
     );
 
     expect(purchaseOrderRepo.list).toHaveBeenCalledWith({
@@ -287,9 +301,13 @@ describe('executeAITool - variant aware tools', () => {
     const detail = await executeAITool(
       'getPurchaseOrderDetail',
       { id: 'po-1' },
-      { purchaseOrderRepo }
+      { purchaseOrderRepo, authzUser: ADMIN_AUTHZ_USER }
     );
-    const stats = await executeAITool('getPurchaseStats', {}, { purchaseOrderRepo });
+    const stats = await executeAITool(
+      'getPurchaseStats',
+      {},
+      { purchaseOrderRepo, authzUser: ADMIN_AUTHZ_USER }
+    );
 
     expect(detail).toEqual(expect.objectContaining({ id: 'po-1' }));
     expect(stats).toEqual(expect.objectContaining({ total: 10 }));

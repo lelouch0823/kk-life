@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { MemberService } from '../../../../services/MemberService.js';
 import { parsePagination, scheduleCacheInvalidation } from '../../_shared/route-helpers.js';
-import { resolveDataScope } from '../../_shared/data-scope.js';
+import { resolveActionScope, resolveDataScope } from '../../_shared/data-scope.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
@@ -18,8 +18,20 @@ function createMemberService(env) {
   });
 }
 
-function getScope(c) {
-  return c.get('dataScope') || resolveDataScope(c.get('user'));
+function getReadScope(c) {
+  const user = c.get('user');
+  if (user) {
+    return resolveActionScope(user, 'users:read');
+  }
+  return c.get('dataScope') || resolveDataScope(null);
+}
+
+function getWriteScope(c) {
+  const user = c.get('user');
+  if (user) {
+    return resolveActionScope(user, 'users:write');
+  }
+  return c.get('dataScope') || resolveDataScope(null);
 }
 
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -79,7 +91,8 @@ app.use('*', requirePermission('users:read'));
  * GET / - 获取统一成员列表（支持角色/门店/状态/关键字筛选，按数据作用域自动隔离）
  */
 app.get('/', async (c) => {
-  const scope = getScope(c);
+  const actor = c.get('user');
+  const scope = getReadScope(c);
   const { page, limit } = parsePagination(c, { limit: 50 });
   const search = c.req.query('search') || '';
   const role = c.req.query('role') || '';
@@ -89,6 +102,7 @@ app.get('/', async (c) => {
   const service = createMemberService(c.env);
   const { results, total, pages } = await service.listMembers({
     scope,
+    actor,
     page,
     limit,
     search,
@@ -114,9 +128,10 @@ app.get('/', async (c) => {
  */
 app.get('/:id', async (c) => {
   const id = c.req.param('id');
-  const scope = getScope(c);
+  const actor = c.get('user');
+  const scope = getReadScope(c);
   const service = createMemberService(c.env);
-  const member = await service.getMemberById(id, { scope });
+  const member = await service.getMemberById(id, { scope, actor });
 
   return c.json({
     success: true,
@@ -130,7 +145,7 @@ app.get('/:id', async (c) => {
 app.post('/', requirePermission('users:write'), zValidator('json', CreateMemberSchema), async (c) => {
   const body = c.req.valid('json');
   const actor = c.get('user');
-  const scope = getScope(c);
+  const scope = getWriteScope(c);
 
   const service = createMemberService(c.env);
   const member = await service.createMember(body, { actor, scope });
@@ -158,7 +173,7 @@ const handleUpdateMember = async (c) => {
   const id = c.req.param('id');
   const body = c.req.valid('json');
   const actor = c.get('user');
-  const scope = getScope(c);
+  const scope = getWriteScope(c);
 
   const service = createMemberService(c.env);
   const member = await service.updateMember(id, body, { actor, scope });
@@ -199,10 +214,10 @@ app.patch('/:id', requirePermission('users:write'), zValidator('json', UpdateMem
 app.delete('/:id', requirePermission('users:write'), async (c) => {
   const id = c.req.param('id');
   const actor = c.get('user');
-  const scope = getScope(c);
+  const scope = getWriteScope(c);
 
   const service = createMemberService(c.env);
-  const existing = await service.getMemberById(id, { scope });
+  const existing = await service.getMemberById(id, { scope, actor });
   await service.deleteMember(id, { actor, scope });
 
   scheduleCacheInvalidation(c, getManageSalespersonCacheUrls(c));
@@ -226,7 +241,7 @@ app.delete('/:id', requirePermission('users:write'), async (c) => {
 app.get('/:id/sessions', async (c) => {
   const id = c.req.param('id');
   const actor = c.get('user');
-  const scope = getScope(c);
+  const scope = getWriteScope(c);
 
   const service = createMemberService(c.env);
   const sessions = await service.listMemberSessions(id, { actor, scope });
@@ -253,7 +268,7 @@ app.delete('/:id/sessions/:sid', requirePermission('users:write'), async (c) => 
   const id = c.req.param('id');
   const sid = c.req.param('sid');
   const actor = c.get('user');
-  const scope = getScope(c);
+  const scope = getWriteScope(c);
 
   const service = createMemberService(c.env);
   await service.revokeMemberSession(id, sid, { actor, scope });
@@ -278,10 +293,10 @@ app.delete('/:id/sessions/:sid', requirePermission('users:write'), async (c) => 
 app.post('/:id/force-logout', requirePermission('users:write'), async (c) => {
   const id = c.req.param('id');
   const actor = c.get('user');
-  const scope = getScope(c);
+  const scope = getWriteScope(c);
 
   const service = createMemberService(c.env);
-  const existing = await service.getMemberById(id, { scope });
+  const existing = await service.getMemberById(id, { scope, actor });
   await service.forceLogoutMember(id, { actor, scope });
 
   scheduleAuditEvent(c, {

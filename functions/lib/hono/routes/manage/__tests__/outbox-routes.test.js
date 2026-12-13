@@ -72,7 +72,8 @@ describe('manage outbox routes', () => {
         status: 'failed',
       }),
       expect.objectContaining({
-        limit: 100,
+        limit: 50,
+        page: 1,
       })
     );
 
@@ -84,6 +85,7 @@ describe('manage outbox routes', () => {
       }),
     ]);
     expect(json.meta).toEqual({
+      page: 1,
       limit: 100,
       isTruncated: false,
     });
@@ -108,5 +110,27 @@ describe('manage outbox routes', () => {
         webhookAttempts: [expect.objectContaining({ delivery_key: 'evt-1:wh-1:v1' })],
       })
     );
+  });
+
+  it('returns 400 on invalid query params via Zod and 404 NotFoundError when event does not exist (OUT-12)', async () => {
+    const app = createApp();
+
+    const invalidLimitRes = await app.request(
+      'http://localhost/api/manage/outbox?limit=999',
+      { method: 'GET' },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(invalidLimitRes.status).toBe(400);
+    expect(mocks.listEvents).not.toHaveBeenCalled();
+
+    mocks.getEventDetail.mockResolvedValueOnce(null);
+    const missingRes = await app.request(
+      'http://localhost/api/manage/outbox/missing-evt',
+      { method: 'GET' },
+      { DB: {} },
+      { waitUntil: vi.fn() }
+    );
+    expect(missingRes.status).toBe(404);
   });
 });

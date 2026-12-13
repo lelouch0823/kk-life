@@ -282,7 +282,7 @@ describe('Security audit hardening regressions (M1/M2/M4/L3/L4)', () => {
   });
 
   describe('L4: cron routes do not leak raw internal error messages in 500 JSON', () => {
-    it('masks internal error text in cron/backup and cron/visual-index', async () => {
+    it('masks internal error text in cron/backup and cron/visual-index via guardCronRoute', async () => {
       aiMocks.performStreamingBackup.mockRejectedValueOnce(new Error('R2 secret bucket boom'));
       const backupRes = await cronBackupHandler({
         request: new Request('https://example.com/api/cron/backup', {
@@ -291,9 +291,12 @@ describe('Security audit hardening regressions (M1/M2/M4/L3/L4)', () => {
         env: { CRON_SECRET: 'cron-secret-123' },
       });
       expect(backupRes.status).toBe(500);
+      expect(backupRes.headers.get('Cache-Control')).toContain('no-store');
+      expect(backupRes.headers.get('X-Trace-Id')).toBeTruthy();
       const backupBody = await backupRes.json();
-      expect(backupBody.error).toBe('Cron Backup Failed');
-      expect(backupBody.error).not.toContain('R2 secret bucket boom');
+      expect(backupBody.error).toBe('Internal Server Error');
+      expect(backupBody.code).toBe('INTERNAL_ERROR');
+      expect(JSON.stringify(backupBody)).not.toContain('R2 secret bucket boom');
 
       aiMocks.enqueueMissingSellableImages.mockRejectedValueOnce(new Error('D1 internal sql boom'));
       const vsRes = await cronVisualIndexHandler({
@@ -303,9 +306,12 @@ describe('Security audit hardening regressions (M1/M2/M4/L3/L4)', () => {
         env: { CRON_SECRET: 'cron-secret-123' },
       });
       expect(vsRes.status).toBe(500);
+      expect(vsRes.headers.get('Cache-Control')).toContain('no-store');
+      expect(vsRes.headers.get('X-Trace-Id')).toBeTruthy();
       const vsBody = await vsRes.json();
-      expect(vsBody.error).toBe('Cron Visual Index Failed');
-      expect(vsBody.error).not.toContain('D1 internal sql boom');
+      expect(vsBody.error).toBe('Internal Server Error');
+      expect(vsBody.code).toBe('INTERNAL_ERROR');
+      expect(JSON.stringify(vsBody)).not.toContain('D1 internal sql boom');
     });
   });
 });

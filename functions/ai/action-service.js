@@ -1,13 +1,15 @@
 import { AIActionOrchestrator } from './action-orchestrator.js';
-import { D1ActionSessionStore } from './action-session-store.js';
+import { ActionSessionRepository } from '../repositories/ActionSessionRepository.js';
 import { createActionSubmitters } from './action-submitters.js';
 import { getActionAdapter } from './action-registry.js';
+import { detectCreateIntent } from './canonicalization.js';
 import { extractActionSlots } from './slot-extraction.js';
 import {
   resolveSalespersonSlot,
   resolveOrderProductSlot,
   resolveOrderVariantSlot,
   resolvePurchaseOrderItemsSlot,
+  resolvePurchaseOrderOrderIdsSlot,
 } from './slot-resolvers.js';
 import { CustomerRepository } from '../repositories/CustomerRepository.js';
 import { ProductRepository } from '../repositories/ProductRepository.js';
@@ -16,14 +18,15 @@ import { PurchaseOrderRepository } from '../repositories/PurchaseOrderRepository
 import { PurchaseOrderService } from '../services/PurchaseOrderService.js';
 import { SalespersonRepository } from '../repositories/SalespersonRepository.js';
 import { MemberService } from '../services/MemberService.js';
-import { resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+import { resolveDataScope, resolveActionScope } from '../lib/hono/_shared/data-scope.js';
 import { BadRequestError, ForbiddenError } from '../lib/hono/errors.js';
 import { DomainOutboxPublisher } from '../services/DomainOutboxPublisher.js';
 import { runOutboxPoller } from '../api/cron/outbox.js';
 import { scheduleProductCacheInvalidation } from '../services/_shared/cache-invalidation.js';
 import { evaluateActionPermission } from '../lib/authz/index.js';
 import { scheduleAuditEvent } from '../lib/hono/_shared/audit-helpers.js';
-import { serializeLogSafe } from './log-safe-serializer.js';
+import { safeWaitUntil } from '../lib/async/wait-until.js';
+import { aiLogger } from './logger.js';
 
 function resolveActionAuditContext(actionContext, user) {
   const c = actionContext?.c;
@@ -45,21 +48,26 @@ function resolveActionAuditContext(actionContext, user) {
   };
 }
 
-function safeWaitUntil(c, promise) {
-  const safePromise = Promise.resolve(promise).catch((err) => {
-    console.error(
-      '[AI Action] Background task failed:',
-      serializeLogSafe({ payload: err, maxLength: 500 }).serialized
-    );
-  });
-  try {
-    const executionCtx = c?.executionCtx;
-    if (typeof executionCtx?.waitUntil === 'function') {
-      executionCtx.waitUntil(safePromise);
-    }
-  } catch {
-    // Hono c.executionCtx 在无 ExecutionContext 场景下会抛错，安全忽略
-  }
+function scheduleOutboxNudge(c, env, workerId) {
+  return safeWaitUntil(
+    c,
+    async () => {
+      try {
+        await runOutboxPoller({
+          env,
+          requestUrl: c?.req?.url || 'ai://action',
+          workerId,
+        });
+      } catch (err) {
+        aiLogger.error('[AI Action]', {
+          event: 'outbox_poller_failed',
+          workerId,
+          message: err?.message || String(err),
+        });
+      }
+    },
+    'ai-action-outbox'
+  );
 }
 
 function buildAIEventCommandId(prefix, sessionId) {
@@ -90,7 +98,7 @@ export function detectExplicitCancellation(text = '') {
   );
 }
 
-export async function deriveContextActionSlots(context = {}, { productRepo, variantRepo }) {
+export async function deriveContextActionSlots(context = {}, { productRepo, variantRepo } = {}) {
   const selectedId = String(context?.selectedId || '').trim();
   const selectedType = String(context?.selectedType || '').trim();
   if (!selectedId || !selectedType) return {};
@@ -159,14 +167,7 @@ export async function publishPurchaseOrderCreatedFromAI(
     }
   }
 
-  safeWaitUntil(
-    c,
-    runOutboxPoller({
-      env,
-      requestUrl: c?.req?.url || 'ai://action',
-      workerId: `${eventType}:${created.id}:ai`,
-    })
-  );
+  scheduleOutboxNudge(c, env, `${eventType}:${created.id}:ai`);
 }
 
 export async function publishProductCreatedFromAI(
@@ -227,14 +228,7 @@ export async function publishOrderCreatedFromAI(
     }
   }
 
-  safeWaitUntil(
-    c,
-    runOutboxPoller({
-      env,
-      requestUrl: c?.req?.url || 'ai://action',
-      workerId: `order_created_by_admin:${created.id}:ai`,
-    })
-  );
+  scheduleOutboxNudge(c, env, `order_created_by_admin:${created.id}:ai`);
 }
 
 export function createActionOrchestrator({
@@ -258,6 +252,10 @@ export function createActionOrchestrator({
       passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
       legacyPasswordPepper: env.JWT_SECRET,
     });
+    const actionScope = resolveActionScope(user, 'users:write');
+    const allowedStoreIds =
+      actionScope?.mode === 'stores' ? actionScope.storeIds || [] : scopedStoreIds;
+
     let targetStoreId = null;
     const requestedStore = String(payload.store || '').trim();
 
@@ -271,13 +269,16 @@ export function createActionOrchestrator({
         throw new BadRequestError(`未找到启用中的门店「${requestedStore}」，请先确认门店名称`);
       }
       targetStoreId = matched.id;
-    } else if (scopedStoreIds && scopedStoreIds.length === 1) {
-      targetStoreId = scopedStoreIds[0];
+    } else if (allowedStoreIds && allowedStoreIds.length === 1) {
+      targetStoreId = allowedStoreIds[0];
     } else {
       throw new BadRequestError('创建销售成员必须明确指定归属门店');
     }
 
-    if (scopedStoreIds && !scopedStoreIds.includes(targetStoreId)) {
+    if (actionScope?.mode === 'none') {
+      throw new ForbiddenError('当前账号没有创建销售成员的门店权限');
+    }
+    if (allowedStoreIds && !allowedStoreIds.includes(targetStoreId)) {
       throw new ForbiddenError('门店店长只能在本管辖门店内创建销售成员');
     }
 
@@ -298,7 +299,7 @@ export function createActionOrchestrator({
         mustChangePassword: true,
         assignments: [{ role: 'sales', scopeType: 'store', scopeId: targetStoreId }],
       },
-      { actor: user, scope: dataScope }
+      { actor: user, scope: actionScope?.mode ? actionScope : dataScope }
     );
     return {
       id: created?.id,
@@ -307,10 +308,11 @@ export function createActionOrchestrator({
   };
 
   return new AIActionOrchestrator({
-    sessionStore: new D1ActionSessionStore(env.DB),
+    sessionStore: new ActionSessionRepository(env.DB),
     getActionAdapter,
-    slotEncryptionSecret: env.PASSWORD_PEPPER || env.JWT_SECRET || '',
+    slotEncryptionEnv: env,
     submitters: createActionSubmitters({
+      db: env.DB,
       customerRepo: {
         create: (payload) =>
           customerRepo.create({
@@ -320,14 +322,14 @@ export function createActionOrchestrator({
       },
       purchaseOrderRepo,
       purchaseOrderService,
-      salespersonRepo,
       memberSalespersonCreator: {
         create: createUnifiedSalespersonViaMemberService,
       },
       orderService: {
-        create: (payload) =>
+        create: (payload, meta) =>
           createManagedOrder(c, payload, user, {
             skipOrderCreatedEvent: true,
+            idempotencyKey: meta?.idempotencyKey || null,
           }),
       },
       productService: {
@@ -348,13 +350,18 @@ export function createActionOrchestrator({
       },
       purchase_order: {
         items: async (items) => resolvePurchaseOrderItemsSlot(items, { variantRepo }),
+        order_ids: async (orderIds) =>
+          resolvePurchaseOrderOrderIdsSlot(orderIds, {
+            db: env.DB,
+            storeIds: scopedStoreIds,
+          }),
       },
     },
     extractActionSlots,
     canAccessAction: async (subject, adapter) => {
       if (!adapter?.requiredPermission) return false;
-      const scope = resolveDataScope(subject);
-      if (scope.mode === 'none') return false;
+      const actionScope = resolveActionScope(subject, adapter.requiredPermission);
+      if (actionScope.mode === 'none') return false;
       const resource =
         adapter.actionType === 'create_salesperson' ? { target_roles: ['sales'] } : {};
       return evaluateActionPermission({
@@ -364,6 +371,21 @@ export function createActionOrchestrator({
       });
     },
   });
+}
+
+async function markPostEffectsCompleted(sessionStore, sessionId, userId) {
+  if (!sessionId || !sessionStore) return;
+  if (typeof sessionStore.markEffectsCompleted === 'function') {
+    await sessionStore.markEffectsCompleted(sessionId, { userId });
+    return;
+  }
+  if (typeof sessionStore.updateSession === 'function') {
+    await sessionStore.updateSession(sessionId, {
+      userId,
+      status: 'completed',
+      effectStatus: 'completed',
+    });
+  }
 }
 
 export function createAIActionService(deps = {}) {
@@ -378,10 +400,20 @@ export function createAIActionService(deps = {}) {
   const createSessionStore =
     deps.createSessionStore ||
     ((actionContext = {}) =>
-      actionContext?.env?.DB ? new D1ActionSessionStore(actionContext.env.DB) : null);
+      actionContext?.env?.DB ? new ActionSessionRepository(actionContext.env.DB) : null);
 
   return {
     async handleTurn({ text = '', context = {}, user = null, actionContext = null } = {}) {
+      const authenticatedUserId = String(user?.id || '').trim();
+      if (!authenticatedUserId || authenticatedUserId.toLowerCase() === 'anonymous') {
+        return {
+          handled: false,
+          actionResult: null,
+          event: null,
+          refreshEvent: null,
+        };
+      }
+
       const auditCtx = resolveActionAuditContext(actionContext, user);
       const sessionId =
         String(
@@ -390,13 +422,23 @@ export function createAIActionService(deps = {}) {
 
       let actionResult;
       try {
-        const contextSlots = await deriveSlots(context, actionContext?.repos || {});
         const orchestrator = createOrchestrator(actionContext || {});
+        const isRealOrchestrator = orchestrator instanceof AIActionOrchestrator;
+        const lazyResolveContextSlots = () => deriveSlots(context, actionContext?.repos || {});
+
+        // 真实编排器内部仅在意图匹配且鉴权通过后才惰性推导上下文槽位；
+        // 兼容直接 mock orchestrator 的单测，仅在命中创建意图时预解析上下文槽位
+        const preDerivedSlots =
+          !isRealOrchestrator && detectCreateIntent(text)
+            ? await lazyResolveContextSlots()
+            : {};
+
         actionResult = await orchestrator.advance({
-          userId: user?.id || 'anonymous',
+          userId: authenticatedUserId,
           user,
           text,
-          slots: contextSlots,
+          slots: preDerivedSlots,
+          resolveContextSlots: isRealOrchestrator ? lazyResolveContextSlots : null,
           confirmation: detectConfirmation(text),
           cancellation: detectCancellation(text),
           sessionId,
@@ -478,11 +520,11 @@ export function createAIActionService(deps = {}) {
             sessionId: actionResult.payload.sessionId || null,
           });
           const sessionStore = createSessionStore(actionContext || {});
-          if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
-            await sessionStore.updateSession(actionResult.payload.sessionId, {
-              status: 'completed',
-            });
-          }
+          await markPostEffectsCompleted(
+            sessionStore,
+            actionResult.payload?.sessionId,
+            authenticatedUserId
+          );
         }
 
         if (
@@ -495,11 +537,11 @@ export function createAIActionService(deps = {}) {
             sessionId: actionResult.payload.sessionId || null,
           });
           const sessionStore = createSessionStore(actionContext || {});
-          if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
-            await sessionStore.updateSession(actionResult.payload.sessionId, {
-              status: 'completed',
-            });
-          }
+          await markPostEffectsCompleted(
+            sessionStore,
+            actionResult.payload?.sessionId,
+            authenticatedUserId
+          );
         }
 
         if (
@@ -518,13 +560,19 @@ export function createAIActionService(deps = {}) {
             }
           );
           const sessionStore = createSessionStore(actionContext || {});
-          if (actionResult.payload?.sessionId && sessionStore?.updateSession) {
-            await sessionStore.updateSession(actionResult.payload.sessionId, {
-              status: 'completed',
-            });
-          }
+          await markPostEffectsCompleted(
+            sessionStore,
+            actionResult.payload?.sessionId,
+            authenticatedUserId
+          );
         }
       } catch (effectError) {
+        const sessionStore = createSessionStore(actionContext || {});
+        if (actionResult.payload?.sessionId && sessionStore?.markEffectsFailed) {
+          await sessionStore
+            .markEffectsFailed(actionResult.payload.sessionId, { userId: authenticatedUserId })
+            .catch(() => {});
+        }
         if (auditCtx) {
           await scheduleAuditEvent(auditCtx, {
             domain: 'ai-action',
@@ -532,7 +580,8 @@ export function createAIActionService(deps = {}) {
             result: 'failed',
             severity: 'high',
             targetType: actionResult.payload?.entityType || 'ai_action',
-            targetId: actionResult.payload?.createdEntityId || actionResult.payload?.sessionId || sessionId,
+            targetId:
+              actionResult.payload?.createdEntityId || actionResult.payload?.sessionId || sessionId,
             summary: 'AI action post-submit effect failed',
             metadata: {
               sessionId: actionResult.payload?.sessionId || sessionId,

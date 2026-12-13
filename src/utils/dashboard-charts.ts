@@ -1,6 +1,7 @@
 import { formatOrderStatusLabel } from './display-labels';
 import { getStatusVariant } from './status';
 import { toFiniteNumber } from './number';
+import { resolveCanvasColor } from '@/composables/useChartTheme';
 
 type TranslateFn = (key: string, fallback?: string) => string;
 
@@ -164,7 +165,18 @@ export function colorToRgbChannels(color: unknown, fallback = DEFAULT_RGB_CHANNE
 }
 
 export function withAlpha(color: unknown, alpha: number, fallback = DEFAULT_RGB_CHANNELS): string {
-  return `rgba(${colorToRgbChannels(color, fallback)}, ${alpha})`;
+  const raw = String(color || '').trim();
+  const fallbackRgb = `rgb(${fallback})`;
+  if (!raw) {
+    return resolveCanvasColor(fallbackRgb, alpha, fallbackRgb);
+  }
+  // 保留原颜色既有 alpha 通道并按倍率相乘（如暗色 --border-color: rgba(255,255,255,0.06) * 0.7 = 0.042），
+  // 避免强行覆盖原 alpha 导致暗色模式网格线变成刺眼亮白
+  const resolved = resolveCanvasColor(raw, alpha, fallbackRgb);
+  if (resolved.startsWith('rgba(')) {
+    return resolved;
+  }
+  return `rgba(${colorToRgbChannels(raw, fallback)}, ${alpha})`;
 }
 
 export function readDashboardCssColor(

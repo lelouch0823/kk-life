@@ -1,68 +1,94 @@
+/**
+ * 采购单领域 DTO 类型定义（与后端 D1 / Hono snake_case 契约严格对齐）
+ * @module composables/purchase-order/purchase-order-types
+ */
+
 /** 采购单列表项 */
 export interface PurchaseOrder {
   id: string;
-  poNo: string;
+  po_no: string;
   status: string;
-  displayStatus?: string;
-  remark?: string;
+  display_status?: string;
+  remark?: string | null;
   currency?: string;
-  allocationMethod?: string;
-  estimatedShippingCost?: number;
-  estimatedTariffCost?: number;
-  itemCount?: number;
-  orderedQty?: number;
-  receivedQty?: number;
-  cancelledQty?: number;
-  outstandingQty?: number;
-  totalGoodsCost?: number;
-  receiptCount?: number;
-  createdAt?: number;
-  updatedAt?: number;
+  allocation_method?: 'by_quantity' | 'by_value' | string;
+  estimated_shipping_cost?: number;
+  estimated_tariff_cost?: number;
+  actual_shipping_cost?: number | null;
+  actual_tariff_cost?: number | null;
+  item_count?: number;
+  ordered_qty?: number;
+  received_qty?: number;
+  cancelled_qty?: number;
+  outstanding_qty?: number;
+  total_goods_cost?: number;
+  receipt_count?: number;
+  last_received_at?: number | null;
+  created_at?: number;
+  updated_at?: number;
+  completed_at?: number | null;
   [key: string]: unknown;
 }
 
 /** 采购单明细项 */
 export interface PurchaseOrderItem {
   id: string;
-  poId: string;
-  productId: string | null;
-  variantId: string | null;
-  preOrderId?: string | null;
-  snapshotName?: string;
-  snapshotSku?: string;
-  snapshotSpecs?: string;
-  snapshotImage?: string | null;
-  snapshotBrand?: string;
-  productName?: string;
-  productSku?: string;
-  productBrand?: string;
-  variantSku?: string;
-  variantOptions?: string;
+  po_id: string;
+  product_id: string | null;
+  variant_id: string | null;
+  pre_order_id?: string | null;
+  order_line_id?: string | null;
+  snapshot_name?: string | null;
+  snapshot_sku?: string | null;
+  snapshot_specs?: string | Record<string, unknown> | null;
+  snapshot_image?: string | null;
+  snapshot_brand?: string | null;
+  product_name?: string;
+  product_sku?: string;
+  product_brand?: string;
+  product_images?: string[];
+  product_specifications?: Record<string, unknown>;
+  variant_sku?: string;
+  variant_options?: Record<string, unknown>;
   quantity: number;
-  unitCost?: number;
-  receivedQty?: number;
-  cancelledQty?: number;
-  receiptCount?: number;
-  lastReceivedAt?: number;
-  customerOrderNo?: string;
+  unit_cost?: number;
+  allocated_freight?: number | null;
+  allocated_tariff?: number | null;
+  received_qty?: number;
+  cancelled_qty?: number;
+  outstanding_qty?: number;
+  display_status?: string;
+  receipt_count?: number;
+  last_received_at?: number | null;
+  customer_order_no?: string | null;
+  moq?: number | null;
+  pack_size?: number | null;
+  order_step?: number | null;
+  created_at?: number;
   [key: string]: unknown;
 }
 
 /** 采购单收货记录 */
 export interface PurchaseReceipt {
   id: string;
-  purchaseOrderId: string;
-  purchaseOrderItemId: string;
-  productId: string | null;
-  variantId: string | null;
-  receivedQty: number;
-  reversedQty?: number;
-  reversalCount?: number;
-  lastReversedAt?: number;
-  availableReversalQty?: number;
-  isReversed?: boolean;
-  receivedAt?: number;
-  createdAt?: number;
+  purchase_order_id: string;
+  purchase_order_item_id: string;
+  order_line_id?: string | null;
+  product_id: string | null;
+  variant_id: string | null;
+  product_name?: string;
+  product_sku?: string;
+  variant_sku?: string;
+  variant_options?: Record<string, unknown>;
+  received_qty: number;
+  reversed_qty?: number;
+  reversal_count?: number;
+  last_reversed_at?: number | null;
+  available_reversal_qty?: number;
+  is_reversed?: boolean;
+  note?: string | null;
+  received_at?: number;
+  created_at?: number;
   [key: string]: unknown;
 }
 
@@ -75,21 +101,38 @@ export interface PurchaseOrderDetail extends PurchaseOrder {
 
 /** 采购单统计数据 */
 export interface PurchaseOrderStats {
-  totalOrders?: number;
-  totalValue?: number;
-  pendingOrders?: number;
-  completedOrders?: number;
+  total?: number;
+  draft_count?: number;
+  ordered_count?: number;
+  shipping_count?: number;
+  arrived_count?: number;
+  completed_count?: number;
+  cancelled_count?: number;
+  ordered_qty?: number;
+  received_qty?: number;
+  cancelled_qty?: number;
+  outstanding_qty?: number;
   [key: string]: unknown;
 }
 
 /** 采购单智能建议 */
 export interface PurchaseOrderSuggestion {
-  id: string;
-  type?: string;
-  message?: string;
-  productId?: string;
-  variantId?: string;
-  quantity?: number;
+  product_id: string;
+  variant_id?: string | null;
+  product_name?: string;
+  sku?: string;
+  brand?: string;
+  variant_options?: Record<string, unknown>;
+  shortage?: number;
+  demand?: number;
+  available_quantity?: number;
+  stock_quantity?: number;
+  cost_price?: number;
+  variant_cost_price?: number;
+  suggested_purchase_price?: number;
+  last_purchase_price?: number | null;
+  price_delta?: number | null;
+  order_ids?: string[];
   [key: string]: unknown;
 }
 
@@ -100,31 +143,30 @@ export interface StatusStyleConfig {
   bg: string;
 }
 
-/** 添加明细载荷 */
+/** 添加明细载荷（与后端 AddPurchaseOrderItemsSchema 对齐） */
 export interface AddItemsPayload {
-  productId?: string;
-  variantId?: string;
+  product_id?: string | null;
+  variant_id?: string | null;
+  pre_order_id?: string | null;
+  order_line_id?: string | null;
   quantity?: number;
-  unitCost?: number;
+  unit_cost?: number;
   [key: string]: unknown;
 }
 
-/**
- * 收货登记载荷（R13/发现 14：字段名与后端 RecordReceiptsSchema 对齐——
- * purchase_order_item_id / received_qty，调用方实际构造即为此形态）
- */
+/** 收货登记载荷（与后端 PurchaseOrderReceiptSchema 对齐） */
 export interface RecordReceiptsPayload {
-  items?: { purchase_order_item_id: string; received_qty: number }[];
+  items: { purchase_order_item_id: string; received_qty: number; note?: string }[];
   [key: string]: unknown;
 }
 
-/** 缺口关闭载荷（同上，close_qty 与后端 schema 对齐） */
+/** 缺口关闭载荷（与后端 ShortageClosureSchema 对齐） */
 export interface CloseShortagesPayload {
-  items?: { purchase_order_item_id: string; close_qty?: number }[];
+  items: { purchase_order_item_id: string; close_qty: number }[];
   [key: string]: unknown;
 }
 
-/** 创建结果 */
+/** 创建/刷新视图结果 */
 export interface CreateResult {
   detailLoaded: boolean;
   listLoaded: boolean;

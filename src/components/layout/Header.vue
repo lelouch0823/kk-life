@@ -8,7 +8,7 @@
         variant="ghost"
         size="sm"
         :aria-label="t('sidebar.expand')"
-        class="text-secondary -ml-1 !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9 lg:hidden [&_span]:hidden"
+        class="text-secondary -ml-1 !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9 lg:hidden"
         @click="$emit('openSidebar')"
       >
         <template #icon-left>
@@ -23,46 +23,44 @@
       </h1>
     </div>
     <div class="flex shrink-0 items-center gap-1 sm:gap-2 lg:gap-3">
-      <!-- 移动端搜索按钮 -->
+      <!-- 移动端全局搜索按钮（统一唤出命令面板，不再静默跳页打断表单） -->
       <AppButton
         variant="ghost"
         size="sm"
         :aria-label="t('header.searchPlaceholder')"
-        class="text-secondary !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9 lg:hidden [&_span]:hidden"
-        @click="openMobileSearch"
+        class="text-secondary !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9 lg:hidden"
+        @click="triggerCommandPalette"
       >
         <template #icon-left>
           <AppIcon name="magnifying-glass" class="size-[18px] sm:size-5" />
         </template>
       </AppButton>
 
-      <!-- 搜索框 (桌面端)：全局入口，搜索跳转到文件管理页执行，
-           避免在其它页面输入后毫无反馈 -->
-      <div class="hidden lg:block">
-        <SearchInput
-          v-model="searchQuery"
-          :placeholder="t('header.searchPlaceholder')"
-          size="sm"
-          input-class="w-56 xl:w-64 !bg-(--bg-page)"
-          :debounce="300"
-          @search="handleGlobalSearch"
-        />
-      </div>
-
-      <!-- 命令面板快捷入口 (桌面端) -->
+      <!-- 桌面端单一全局搜索与命令面板触发器（按平台动态显示 ⌘K / Ctrl K） -->
       <AppButton
-        variant="ghost"
+        variant="white"
         size="sm"
-        class="hidden items-center !gap-1.5 border border-(--border-color) !px-2.5 text-(--text-muted) lg:inline-flex"
+        class="hidden min-w-52 items-center !justify-between !gap-3 border border-(--border-color) bg-(--bg-page) !px-3 text-(--text-muted) hover:text-(--text-main) lg:inline-flex xl:min-w-64"
         :title="t('commandPalette.shortcut')"
-        @click="openCommandPalette"
+        :aria-label="t('header.searchPlaceholder')"
+        @click="triggerCommandPalette"
       >
         <template #icon-left>
-          <AppIcon name="magnifying-glass" class="size-3.5 shrink-0" />
+          <AppIcon name="magnifying-glass" class="size-4 shrink-0 text-(--text-muted)" />
         </template>
-        <kbd class="font-mono text-xs leading-none">⌘K</kbd>
+        <span class="flex-1 truncate text-left text-xs font-normal text-(--text-muted)">
+          {{ t('header.searchPlaceholder') }}
+        </span>
+        <template #icon-right>
+          <kbd
+            class="rounded border border-(--border-color) bg-(--bg-card) px-1.5 py-0.5 font-mono text-[11px] leading-none text-(--text-secondary)"
+          >
+            {{ shortcutBadge }}
+          </kbd>
+        </template>
       </AppButton>
-      <!-- 通知铃铛 -->
+
+      <!-- 通知铃铛（保留未读角标可见） -->
       <div v-if="notificationsSupported" ref="notificationRef" class="relative">
         <AppButton
           v-if="!permissionDenied"
@@ -71,16 +69,17 @@
           :aria-label="t('header.notifications')"
           :aria-expanded="showNotifications"
           aria-haspopup="true"
-          class="relative !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9 [&_span]:hidden"
+          class="relative !h-8 !w-8 !gap-0 !px-0 sm:!h-9 sm:!w-9"
           :class="{ 'bg-(--bg-hover)': showNotifications }"
           @click="toggleNotifications"
         >
           <template #icon-left>
             <AppIcon name="bell" class="text-secondary size-[18px] sm:size-5" />
           </template>
-          <!-- 红点 -->
+          <!-- 未读红点（绝对定位角标，由 AppButton overlay-only 槽位透传渲染） -->
           <span
             v-if="unreadCount > 0"
+            data-testid="notification-unread-dot"
             class="bg-danger absolute top-1.5 right-1.5 size-2 rounded-full border border-(--bg-card)"
           ></span>
         </AppButton>
@@ -88,7 +87,7 @@
           v-else
           variant="white"
           size="sm"
-          class="relative !h-8 !w-8 !gap-0 !px-0 border-warning/25 bg-(--color-warning-bg) text-(--color-warning-text) sm:!h-9 sm:!w-9 [&_span]:hidden"
+          class="relative !h-8 !w-8 !gap-0 !px-0 border-warning/25 bg-(--color-warning-bg) text-(--color-warning-text) sm:!h-9 sm:!w-9"
           :title="permissionDeniedReason || t('notification.readPermissionDenied')"
           disabled
         >
@@ -97,7 +96,7 @@
           </template>
         </AppButton>
 
-        <!-- 下拉弹窗（移动端全宽居中，桌面端右对齐锚定） -->
+        <!-- 下拉弹窗（接入 useModalStack popover 层级与统一 Esc 分发） -->
         <Transition
           v-if="!permissionDenied"
           enter-active-class="transition duration-150 ease-out-expo"
@@ -109,9 +108,10 @@
         >
           <div
             v-if="showNotifications"
-            class="fixed inset-x-3 top-[calc(var(--header-height)+0.5rem)] z-50 origin-top shadow-lg sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:origin-top-right"
+            class="fixed inset-x-3 top-[calc(var(--header-height)+0.5rem)] origin-top shadow-lg sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:origin-top-right"
+            :style="{ zIndex: notificationZIndex }"
           >
-            <NotificationList :close="() => (showNotifications = false)" />
+            <NotificationList :close="closeNotifications" />
           </div>
         </Transition>
       </div>
@@ -146,7 +146,7 @@
         :title="t('ai.assistant')"
         variant="white"
         size="sm"
-        class="group relative !h-8 !w-8 !gap-0 !px-0 transition-all hover:border-primary/30 hover:bg-primary/5 sm:!h-9 sm:!w-9 [&_span]:hidden"
+        class="group relative !h-8 !w-8 !gap-0 !px-0 transition-all hover:border-primary/30 hover:bg-primary/5 sm:!h-9 sm:!w-9"
         :class="{ 'bg-primary/10 border-primary/50 text-primary': isOpen }"
         @click="toggleAI"
       >
@@ -165,7 +165,7 @@
         size="sm"
         :aria-label="t('header.refresh')"
         :title="t('header.refresh')"
-        class="!h-8 !w-8 !gap-0 !px-0 disabled:opacity-50 sm:!h-9 sm:!w-9 [&_span]:hidden"
+        class="!h-8 !w-8 !gap-0 !px-0 disabled:opacity-50 sm:!h-9 sm:!w-9"
         @click="handleRefresh"
       >
         <template #icon-left>
@@ -173,77 +173,58 @@
         </template>
       </AppButton>
     </div>
-
-    <!-- 移动端搜索遮罩 (Search Overlay)，Esc 可关闭 -->
-    <transition name="fade">
-      <div
-        v-if="showMobileSearch"
-        class="absolute inset-0 z-50 flex items-center bg-(--bg-card) px-4 lg:hidden"
-        @keydown.esc="closeMobileSearch"
-      >
-        <div class="flex-1">
-          <SearchInput
-            ref="mobileSearchInputRef"
-            v-model="searchQuery"
-            :placeholder="t('header.searchPlaceholder')"
-            input-class="!bg-(--bg-page)"
-            :debounce="300"
-            @search="handleGlobalSearch"
-            @clear="closeMobileSearch"
-          />
-        </div>
-        <AppButton variant="link" class="text-secondary ml-3" @click="closeMobileSearch">
-          {{ t('common.cancel') }}
-        </AppButton>
-      </div>
-    </transition>
   </header>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, nextTick, computed, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
+import { useRoute } from 'vue-router';
+import { onClickOutside } from '@vueuse/core';
 import { useI18n } from '@/composables/useI18n';
-import { useSearch } from '@/composables/useSearch';
 import { useNotifications } from '@/composables/useNotifications';
 import NotificationList from '@/components/common/NotificationList.vue';
-import { onClickOutside } from '@vueuse/core';
 import { useAI } from '@/composables/useAI';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useTheme } from '@/composables/useTheme';
 import { useCommandPalette } from '@/composables/useCommandPalette';
+import { getModKeyLabel } from '@/composables/useKeyboardShortcuts';
+import { useModalStack } from '@/composables/useModalStack';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useToast } from '@/composables/useToast';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import SearchInput from '@/components/ui/SearchInput.vue';
 import ThemeSwitch from '@/components/ui/ThemeSwitch.vue';
 
 defineEmits(['openSidebar']);
 
 const route = useRoute();
-// 页面标题来自路由 meta.titleKey（与 router 守卫设置 document.title 同源）；
-// meta.title 从未被赋值，读取它会让所有页面都显示"管理后台"
+const { t, locale, setLocale } = useI18n();
+
+// 使用 t(key, fallback) 规范二参回退，杜绝 t(key) || fallback 死分支
 const viewTitle = computed(() => {
   const titleKey = route.meta?.titleKey;
-  return (titleKey && t(titleKey)) || t('common.adminPanel', '管理后台');
+  if (typeof titleKey === 'string' && titleKey) {
+    return t(titleKey, t('common.adminPanel', '管理后台'));
+  }
+  return t('common.adminPanel', '管理后台');
 });
-const { t, locale, setLocale } = useI18n();
+
 const isEnglish = computed(() => locale.value === 'en-US');
 const toggleLocale = () => {
   setLocale(isEnglish.value ? 'zh-CN' : 'en-US');
 };
-const { searchQuery } = useSearch();
-const router = useRouter();
-// 全局搜索入口：非文件管理页输入时跳转到文件管理页执行搜索，
-// 由 FileManager 读取 ?q= 应用筛选（此前输入无任何可见反馈）
-const handleGlobalSearch = (value) => {
-  if (!value) return;
-  if (route.path !== '/admin/files') {
-    closeMobileSearch();
-    router.push({ path: '/admin/files', query: { q: value } });
+
+const shortcutBadge = computed(() => `${getModKeyLabel()} K`);
+
+const commandPalette = useCommandPalette();
+const triggerCommandPalette = () => {
+  if (typeof commandPalette.open === 'function') {
+    commandPalette.open();
+  } else if (typeof commandPalette.openCommandPalette === 'function') {
+    commandPalette.openCommandPalette();
   }
 };
+
 const {
   notifications,
   unreadCount,
@@ -253,15 +234,11 @@ const {
   permissionDenied,
   permissionDeniedReason,
 } = useNotifications();
-// 单一通知轮询路径：startPolling（全量列表 + 未读数 + 权限处理）是唯一的自动轮询，
-// 不再并行启动 useNotificationStream 的 /poll 轮询（同一资源双倍请求）；
-// 新通知提醒改为监听未读数增长
 const { addToast } = useToast();
 let lastSeenUnreadCount = -1;
 watch(unreadCount, (count) => {
-  // 首次载入（lastSeenUnreadCount 仍为 -1）只记录基线，不提醒
   if (lastSeenUnreadCount >= 0 && count > lastSeenUnreadCount) {
-    const latest = notifications.value[0];
+    const latest = notifications?.value?.[0];
     addToast({
       message: latest?.title || t('notification.newFeedback'),
       type: 'info',
@@ -269,54 +246,47 @@ watch(unreadCount, (count) => {
   }
   lastSeenUnreadCount = count;
 });
+
 const { isOpen, toggle: toggleAI } = useAI();
 const { hasPermission, loadPermissions } = useAccessControl();
 const { isDark, toggleTheme } = useTheme();
-const { open: openCommandPalette } = useCommandPalette();
 const { publishRefresh } = useAppRefreshBus();
+const { generateModalId, registerLayer, unregister, getZIndex } = useModalStack();
 
 const showNotifications = ref(false);
 const notificationRef = ref(null);
-const notificationsSupported = ref(true); // 可以根据路由判断是否显示，目前全显示
+const notificationLayerId = generateModalId();
+const notificationZIndex = computed(() => getZIndex(notificationLayerId, 'popover'));
+const notificationsSupported = ref(true);
 const canUseAI = computed(() => hasPermission('stats:read'));
 let isUnmounted = false;
 
-// 移动端搜索状态
-const showMobileSearch = ref(false);
-const mobileSearchInputRef = ref(null);
-
-const openMobileSearch = async () => {
-  showMobileSearch.value = true;
-  await nextTick();
-  mobileSearchInputRef.value?.focus();
-};
-
-const closeMobileSearch = () => {
-  showMobileSearch.value = false;
+const closeNotifications = ({ restoreFocus = false } = {}) => {
+  showNotifications.value = false;
+  if (restoreFocus) {
+    notificationRef.value?.querySelector('button')?.focus();
+  }
 };
 
 // 点击外部关闭
 onClickOutside(notificationRef, () => {
-  showNotifications.value = false;
+  if (showNotifications.value) {
+    closeNotifications();
+  }
 });
 
-// Esc 关闭通知下拉（关闭后焦点归还到铃铛按钮）
-const handleGlobalKeydown = (e) => {
-  if (e.key !== 'Escape') return;
-  if (showNotifications.value) {
-    e.preventDefault();
-    e.stopPropagation();
-    showNotifications.value = false;
-    notificationRef.value?.querySelector('button')?.focus();
-  } else if (showMobileSearch.value) {
-    e.preventDefault();
-    e.stopPropagation();
-    closeMobileSearch();
+// 接入统一浮层栈：栈顶 Escape 自动关闭通知下拉并归还焦点至铃铛
+watch(showNotifications, (open) => {
+  if (open) {
+    registerLayer({
+      id: notificationLayerId,
+      band: 'popover',
+      lockScroll: false,
+      onEscape: () => closeNotifications({ restoreFocus: true }),
+    });
+  } else {
+    unregister(notificationLayerId);
   }
-};
-
-onMounted(() => {
-  document.addEventListener('keydown', handleGlobalKeydown);
 });
 
 const toggleNotifications = () => {
@@ -324,7 +294,6 @@ const toggleNotifications = () => {
 };
 
 const handleRefresh = () => {
-  // 空 module 表示全局刷新，各视图通过 subscribeModule('', handler) 订阅
   publishRefresh({ module: '' });
 };
 
@@ -337,7 +306,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isUnmounted = true;
+  unregister(notificationLayerId);
   stopPolling();
-  document.removeEventListener('keydown', handleGlobalKeydown);
 });
 </script>

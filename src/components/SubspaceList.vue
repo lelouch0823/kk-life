@@ -10,6 +10,7 @@
             variant="primary"
             size="sm"
             class="size-8 !px-0"
+            :aria-label="t('spaceManager.createSubspace')"
             @click="showCreateModal = true"
           >
             <template #icon-left>
@@ -110,15 +111,16 @@
               </div>
             </div>
 
-            <!-- Actions (Always visible on mobile, hover on desktop) -->
+            <!-- Actions (Always visible on mobile, hover/focus on desktop) -->
             <div
-              class="flex items-center gap-2 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+              class="flex items-center gap-2 transition-opacity sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
             >
               <Tooltip :content="t('spaceManager.copyLink')">
                 <AppButton
                   variant="ghost"
                   size="sm"
                   class="size-8 !px-0 bg-(--bg-muted) text-(--text-secondary) hover:text-primary"
+                  :aria-label="t('spaceManager.copyLink')"
                   @click.stop="copyLink(sub)"
                 >
                   <template #icon-left>
@@ -131,6 +133,7 @@
                   variant="ghost"
                   size="sm"
                   class="size-8 !px-0 bg-(--color-danger-bg) text-danger hover:bg-(--color-danger-bg) hover:text-danger"
+                  :aria-label="t('spaceManager.deleteSpace')"
                   @click.stop="deleteSubspace(sub)"
                 >
                   <template #icon-left>
@@ -161,18 +164,6 @@
       :loading="confirmData.loading"
       @confirm="handleConfirm"
     />
-
-    <!-- 删除子空间：不可逆，输入名称确认 -->
-    <DestructiveConfirmModal
-      v-model="showDeleteModal"
-      :title="t('common.delete')"
-      :description="t('spaceManager.deleteSpaceConfirm', { name: deleteTargetSubspace?.name || '' })"
-      :required-text="deleteTargetSubspace?.name || ''"
-      :require-text-label="t('spaceManager.typeNameToConfirm', { name: deleteTargetSubspace?.name || '' })"
-      :confirm-text="t('common.delete')"
-      :loading="deletingSubspace"
-      @confirm="confirmDeleteSubspace"
-    />
   </div>
 </template>
 
@@ -185,7 +176,6 @@ import { useClipboard } from '@/composables/useClipboard';
 import Tooltip from '@/components/ui/Tooltip.vue';
 import SpaceCreateModal from '@/components/SpaceCreateModal.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
-import DestructiveConfirmModal from '@/components/common/DestructiveConfirmModal.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -219,10 +209,15 @@ const loadData = async () => {
   const spaceId = props.spaceId;
   const requestId = ++loadRequestId;
   loading.value = true;
-  const data = await loadSubspaces(spaceId);
-  if (requestId !== loadRequestId || props.spaceId !== spaceId) return;
-  subspaces.value = data;
-  loading.value = false;
+  try {
+    const data = await loadSubspaces(spaceId);
+    if (requestId !== loadRequestId || props.spaceId !== spaceId) return;
+    subspaces.value = data;
+  } finally {
+    if (requestId === loadRequestId) {
+      loading.value = false;
+    }
+  }
 };
 
 const openSubspace = (sub) => {

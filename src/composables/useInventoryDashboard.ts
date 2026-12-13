@@ -130,10 +130,12 @@ export function useInventoryDashboard() {
   };
 
   /**
-   * 初始化
+   * 初始化（silent=true 时保留已有看板数据避免 Keep-Alive 切回骨架闪烁）
    */
-  const init = async (): Promise<void> => {
-    data.value = null;
+  const init = async ({ silent = false }: { silent?: boolean } = {}): Promise<void> => {
+    if (!silent) {
+      data.value = null;
+    }
     await loadData();
   };
 

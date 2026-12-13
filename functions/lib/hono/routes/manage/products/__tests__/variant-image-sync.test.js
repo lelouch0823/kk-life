@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveVariantImageSyncPlan } from '../variant-image-sync.js';
+import { resolveVariantImageSyncPlan } from '../../../../../../services/_shared/variant-image-sync.js';
 
 describe('resolveVariantImageSyncPlan', () => {
   it('matches by options signature when sku is missing', () => {

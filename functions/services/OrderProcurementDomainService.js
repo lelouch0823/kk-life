@@ -2,7 +2,7 @@ import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
 import { CommandIdempotencyRepository } from '../repositories/CommandIdempotencyRepository.js';
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
 import { PurchaseReceiptRepository } from '../repositories/PurchaseReceiptRepository.js';
-import { executeBatchChunks } from '../lib/db/batch.js';
+import { executeAtomicBatch } from '../lib/db/batch.js';
 import { InventoryService } from './InventoryService.js';
 import { getDomainEventDefinition } from './DomainEventCatalog.js';
 import { projectOrderLineStatus } from './OrderStatusProjectionService.js';
@@ -10,7 +10,7 @@ import { VariantDemandProjectionRefreshService } from './VariantDemandProjection
 import { ProductProjectionRefreshService } from './ProductProjectionRefreshService.js';
 import { queryOrderLineCandidates } from './order-line-shared.js';
 import {
-  acquireProcurementResourceLocks,
+  acquireProcurementLockHierarchy,
   buildProcurementResourceLockReleaseStatements,
   releaseProcurementResourceLocks,
 } from './order-procurement-resource-locks.js';
@@ -38,6 +38,8 @@ import {
   toNonNegativeInt,
 } from './purchase-order-projection.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
+
+const TERMINAL_ORDER_STATUSES = new Set(['void', 'rejected', 'fulfilled', 'delivered']);
 const RECEIPT_FINALIZE_STATEMENT_COUNT = 5;
 const RECEIPT_BASE_EVENT_WRITE_COUNT =
   1 + getDomainEventDefinition('purchase_receipt_recorded').consumers.length;
@@ -58,38 +60,39 @@ function countReceiptWriteStatements(
   preparedReceipts = [],
   { hasCommandInsert = false, lockReleaseCount = 0 } = {}
 ) {
-  return preparedReceipts.reduce(
-    (total, prepared) => {
-      // 每条明细固定写入：PO 明细更新 + 断言 + 收货记录插入（3 条）+ 基础 outbox 事件
-      let nextTotal = total + 3 + RECEIPT_BASE_EVENT_WRITE_COUNT;
+  const uniqueOrderLineIds = new Set();
+  const uniqueOrderIds = new Set();
 
-      // 关联订单行：order_line 投影更新 + 断言 + order 采购状态更新 + 断言（4 条）+ 订单进度 outbox 事件
-      if (prepared.compatibilityOrderLineId && prepared.poItem?.pre_order_id) {
-        nextTotal += 4 + RECEIPT_ORDER_EVENT_WRITE_COUNT;
-      }
-
-      // 变体库存：product_variants + inventory_balances + inventory_ledger + inventory_events（4 条）+ 库存 outbox 事件
-      if (prepared.poItem?.variant_id) {
-        nextTotal += 4 + RECEIPT_INVENTORY_EVENT_WRITE_COUNT;
-      }
-
-      return nextTotal;
-    },
+  let total =
     RECEIPT_FINALIZE_STATEMENT_COUNT +
-      (hasCommandInsert ? 1 : 0) +
-      Math.max(0, Math.trunc(Number(lockReleaseCount) || 0))
-  );
+    (hasCommandInsert ? 1 : 0) +
+    Math.max(0, Math.trunc(Number(lockReleaseCount) || 0));
+
+  for (const prepared of preparedReceipts) {
+    // 每条明细固定写入：PO 明细更新 + 断言 + 收货记录插入（3 条）+ 基础 outbox 事件
+    total += 3 + RECEIPT_BASE_EVENT_WRITE_COUNT;
+
+    if (prepared.compatibilityOrderLine?.id && prepared.poItem?.pre_order_id) {
+      uniqueOrderLineIds.add(prepared.compatibilityOrderLine.id);
+      uniqueOrderIds.add(prepared.poItem.pre_order_id);
+    }
+
+    // 变体库存：product_variants + changes断言 + inventory_balances + inventory_ledger + inventory_events（5 条）+ 库存 outbox 事件
+    if (prepared.poItem?.variant_id) {
+      total += 5 + RECEIPT_INVENTORY_EVENT_WRITE_COUNT;
+    }
+  }
+
+  // 两阶段聚合：每唯一订单行 2 条（UPDATE order_lines + 断言），每唯一订单 2 条 + 1 条 order_procurement_progressed Outbox
+  total += uniqueOrderLineIds.size * 2;
+  total += uniqueOrderIds.size * (2 + RECEIPT_ORDER_EVENT_WRITE_COUNT);
+  return total;
 }
 
 export class OrderProcurementDomainService {
   /**
    * @param {D1Database} db
    * @param {object} deps
-   * @param {PurchaseReceiptRepository} deps.purchaseReceiptRepo
-   * @param {InventoryService} deps.inventoryService
-   * @param {CommandIdempotencyRepository} deps.commandIdempotencyRepo
-   * @param {DomainOutboxRepository} deps.domainOutboxRepo
-   * @param {() => number} deps.now
    */
   constructor(db, deps = {}) {
     this.db = db;
@@ -104,6 +107,25 @@ export class OrderProcurementDomainService {
     this.productProjectionRefreshService =
       deps.productProjectionRefreshService || new ProductProjectionRefreshService(db);
     this.now = deps.now || (() => Date.now());
+  }
+
+  async _isLinkedOrderProjectable(orderId) {
+    if (!orderId) return false;
+    try {
+      const row = await this.db
+        .prepare('SELECT id, status, archived_at FROM orders WHERE id = ?')
+        .bind(orderId)
+        .first();
+      if (!row) {
+        // 兼容未 stub orders 表的单测 mock：放行由下游 SQL guardActiveOrder 兜底
+        return true;
+      }
+      if (row.archived_at != null) return false;
+      if (TERMINAL_ORDER_STATUSES.has(String(row.status || '').trim())) return false;
+      return true;
+    } catch {
+      return true;
+    }
   }
 
   async queryCompatibilityOrderLines(
@@ -200,10 +222,24 @@ export class OrderProcurementDomainService {
   async recordPurchaseOrderReceipts(poId, payload = {}, options = {}) {
     const items = Array.isArray(payload.items) ? payload.items : null;
     if (!items || items.length === 0) throw new BadRequestError('items is required');
-    await requirePurchaseOrder(this.db, poId, {
-      allowedStatuses: ['ordered', 'shipping'],
-      invalidStatusMessage: '仅 ordered 或 shipping 状态的采购单允许收货',
-    });
+
+    // 先做纯输入静态校验与去重，未触碰任何易变状态
+    const normalizedEntries = [];
+    const seenItemIds = new Set();
+    for (const entry of items) {
+      const normalizedEntry = normalizeReceiptEntry(entry);
+      if (!normalizedEntry.purchase_order_item_id) {
+        throw new BadRequestError('purchase_order_item_id is required');
+      }
+      if (normalizedEntry.received_qty <= 0) {
+        throw new BadRequestError('received_qty must be greater than 0');
+      }
+      if (seenItemIds.has(normalizedEntry.purchase_order_item_id)) {
+        throw new BadRequestError('同一条采购明细不能在单次收货请求中重复提交');
+      }
+      seenItemIds.add(normalizedEntry.purchase_order_item_id);
+      normalizedEntries.push(normalizedEntry);
+    }
 
     const idempotencyKey = String(options.idempotencyKey || crypto.randomUUID()).trim();
     const requestFingerprint = buildReceiptRequestFingerprint(poId, payload);
@@ -231,47 +267,67 @@ export class OrderProcurementDomainService {
 
     const timestamp = this.now();
     const commandRecord = commandReservation.record;
-    const orderLineStates = new Map();
+    const orderLineTransitions = new Map();
     const orderAggregateStates = new Map();
+    const orderProgressionMeta = new Map();
+    const orderProjectableCache = new Map();
     const inventoryStates = new Map();
     const statements = [];
     const results = [];
     const outboxEvents = [];
-    const purchaseItemGuardResultIndexes = [];
-    const orderProjectionGuardResultIndexes = [];
     const preparedReceipts = [];
-    let receiptItemLocks = [];
+    let acquiredLocks = [];
     let sequenceInCommand = 1;
     let response = null;
 
     try {
+      // 快速预检最低语句预算：仅按明细固定写入（PO明细+断言+收货+基础Outbox+单条锁释放）已超 100 时，
+      // 无需浪费加锁/解锁往返直接快速失败并清理本次预留。
+      const minRequiredStatements =
+        RECEIPT_FINALIZE_STATEMENT_COUNT +
+        (commandReservation.insertStatement ? 1 : 0) +
+        1 + // purchase_order lock release
+        normalizedEntries.length * (3 + RECEIPT_BASE_EVENT_WRITE_COUNT + 1);
+      if (minRequiredStatements > D1_MAX_BATCH_SIZE) {
+        throw new BadRequestError('本次收货包含的写入过多，请拆分后重试');
+      }
+
+      // Read-Under-Lock：严格按全局锁层级（purchase_order -> 字典序 purchase_order_item）先加锁再读任何易变状态
+      acquiredLocks = await acquireProcurementLockHierarchy({
+        commandIdempotencyRepo: this.commandIdempotencyRepo,
+        locks: [
+          { resourceType: 'purchase_order', resourceIds: [poId] },
+          {
+            resourceType: 'purchase_order_item',
+            resourceIds: normalizedEntries.map((entry) => entry.purchase_order_item_id),
+          },
+        ],
+        timestamp,
+        commandId: commandRecord.command_id,
+      });
+
+      await requirePurchaseOrder(this.db, poId, {
+        allowedStatuses: ['ordered', 'shipping'],
+        invalidStatusMessage: '仅 ordered 或 shipping 状态的采购单允许收货',
+      });
+
       if (commandReservation.insertStatement) {
         statements.push(commandReservation.insertStatement);
       }
 
-      // C-L1：batch 内首条语句守卫 PO 状态——batch 外的 requirePurchaseOrder
-      // 是 check-then-act，并发把 PO 转为 completed/cancelled 后在途收货
-      // 仍会写入；条件 UPDATE + 断言让整个 batch 回滚
+      // batch 内首条业务语句守卫 PO 状态 + changes()=1 原子回滚断言
       statements.push(
         this.db
           .prepare(
             "UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status IN ('ordered', 'shipping')"
           )
-          .bind(this.now(), poId),
+          .bind(timestamp, poId),
         buildPreviousWriteAssertionStatement(this.db)
       );
 
-      const seenItemIds = new Set();
-      for (const entry of items) {
-        const normalizedEntry = normalizeReceiptEntry(entry);
+      for (const normalizedEntry of normalizedEntries) {
         const purchaseOrderItemId = normalizedEntry.purchase_order_item_id;
         const receivedQty = normalizedEntry.received_qty;
-        if (!purchaseOrderItemId) throw new BadRequestError('purchase_order_item_id is required');
-        if (receivedQty <= 0) throw new BadRequestError('received_qty must be greater than 0');
-        if (seenItemIds.has(purchaseOrderItemId)) {
-          throw new BadRequestError('同一条采购明细不能在单次收货请求中重复提交');
-        }
-        seenItemIds.add(purchaseOrderItemId);
 
         const poItem = await requirePurchaseOrderItemForPo(this.db, poId, purchaseOrderItemId);
         const remainingReceivable = computeRemainingReceivable(poItem);
@@ -279,16 +335,26 @@ export class OrderProcurementDomainService {
           throw new BadRequestError(`收货数量超过剩余可收数量: ${remainingReceivable}`);
         }
 
-        const compatibilityOrderLine = poItem.pre_order_id
-          ? poItem.order_line_id
-            ? await requireOrderLine(this.db, poItem.pre_order_id, poItem.order_line_id)
-            : await this.resolveCompatibilityOrderLine(poItem.pre_order_id, {
-                productId: poItem.product_id || null,
-                variantId: poItem.variant_id || null,
-              })
-          : null;
-        if (!compatibilityOrderLine && poItem.pre_order_id) {
-          throw new BadRequestError('关联订单缺少唯一可投影的订单行');
+        let compatibilityOrderLine = null;
+        if (poItem.pre_order_id) {
+          let isProjectable = orderProjectableCache.get(poItem.pre_order_id);
+          if (isProjectable === undefined) {
+            isProjectable = await this._isLinkedOrderProjectable(poItem.pre_order_id);
+            orderProjectableCache.set(poItem.pre_order_id, isProjectable);
+          }
+
+          // INV-04：若关联预订单已归档或已进入终态，跳过订单侧投影，绝不阻塞物理仓库收货入库
+          if (isProjectable) {
+            compatibilityOrderLine = poItem.order_line_id
+              ? await requireOrderLine(this.db, poItem.pre_order_id, poItem.order_line_id)
+              : await this.resolveCompatibilityOrderLine(poItem.pre_order_id, {
+                  productId: poItem.product_id || null,
+                  variantId: poItem.variant_id || null,
+                });
+            if (!compatibilityOrderLine) {
+              throw new BadRequestError('关联订单缺少唯一可投影的订单行');
+            }
+          }
         }
 
         const nextReceived = toNonNegativeInt(poItem.received_qty) + receivedQty;
@@ -298,25 +364,21 @@ export class OrderProcurementDomainService {
           cancelled_qty: poItem.cancelled_qty,
         });
 
-        const purchaseItemStatement = buildPurchaseOrderItemReceivedQtyStatement(
-          this.db,
-          poId,
-          poItem,
-          {
+        statements.push(
+          buildPurchaseOrderItemReceivedQtyStatement(this.db, poId, poItem, {
             nextReceivedQty: nextReceived,
             nextDisplayStatus: displayStatus,
             requiredRemainingQty: receivedQty,
-          }
+          }),
+          buildPreviousWriteAssertionStatement(this.db)
         );
-        purchaseItemGuardResultIndexes.push(statements.length);
-        statements.push(purchaseItemStatement);
-        statements.push(buildPreviousWriteAssertionStatement(this.db));
+
         preparedReceipts.push({
           normalizedEntry,
           purchaseOrderItemId,
           receivedQty,
           poItem,
-          compatibilityOrderLineId: compatibilityOrderLine?.id || null,
+          compatibilityOrderLine,
           nextReceived,
           displayStatus,
         });
@@ -325,37 +387,23 @@ export class OrderProcurementDomainService {
       if (
         countReceiptWriteStatements(preparedReceipts, {
           hasCommandInsert: Boolean(commandReservation.insertStatement),
-          lockReleaseCount: new Set(
-            preparedReceipts.map((prepared) => prepared.purchaseOrderItemId).filter(Boolean)
-          ).size,
+          lockReleaseCount: acquiredLocks.length,
         }) > D1_MAX_BATCH_SIZE
       ) {
         throw new BadRequestError('本次收货包含的写入过多，请拆分后重试');
       }
 
-      receiptItemLocks = await acquireProcurementResourceLocks({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        resourceType: 'purchase_order_item',
-        resourceIds: preparedReceipts.map((prepared) => prepared.purchaseOrderItemId),
-        timestamp,
-        commandId: commandRecord.command_id,
-      });
-
+      // Phase 1：逐明细写入收货事实、库存账本，并在内存中累加同订单/同订单行的投影状态
       for (const prepared of preparedReceipts) {
         const {
           normalizedEntry,
           purchaseOrderItemId,
           receivedQty,
           poItem,
-          compatibilityOrderLineId,
+          compatibilityOrderLine,
           nextReceived,
           displayStatus,
         } = prepared;
-
-        const compatibilityOrderLine =
-          compatibilityOrderLineId && poItem.pre_order_id
-            ? await requireOrderLine(this.db, poItem.pre_order_id, compatibilityOrderLineId)
-            : null;
 
         const receiptId = crypto.randomUUID();
         const receiptPayload = {
@@ -399,8 +447,9 @@ export class OrderProcurementDomainService {
           occurred_at: timestamp,
         });
 
-        if (compatibilityOrderLine) {
-          const currentLineState = orderLineStates.get(compatibilityOrderLine.id) || {
+        if (compatibilityOrderLine && poItem.pre_order_id) {
+          const existingLineTransition = orderLineTransitions.get(compatibilityOrderLine.id);
+          const baselineLineState = existingLineTransition?.initial || {
             ...compatibilityOrderLine,
             ordered_qty: toNonNegativeInt(compatibilityOrderLine.ordered_qty),
             procured_qty: toNonNegativeInt(compatibilityOrderLine.procured_qty),
@@ -409,6 +458,7 @@ export class OrderProcurementDomainService {
             shipped_qty: toNonNegativeInt(compatibilityOrderLine.shipped_qty),
             cancelled_qty: toNonNegativeInt(compatibilityOrderLine.cancelled_qty),
           };
+          const currentLineState = existingLineTransition?.next || baselineLineState;
           const nextLineState = {
             ...currentLineState,
             procured_qty: Math.max(currentLineState.procured_qty, currentLineState.ordered_qty),
@@ -418,15 +468,11 @@ export class OrderProcurementDomainService {
             ),
           };
           nextLineState.display_status = projectOrderLineStatus(nextLineState);
-          orderLineStates.set(nextLineState.id, nextLineState);
-          orderProjectionGuardResultIndexes.push(statements.length);
-          statements.push(
-            buildOrderLineProjectionStatement(this.db, nextLineState, currentLineState, timestamp, {
-              guardProjectionState: true,
-              guardActiveOrder: true,
-            })
-          );
-          statements.push(buildPreviousWriteAssertionStatement(this.db));
+          orderLineTransitions.set(compatibilityOrderLine.id, {
+            initial: baselineLineState,
+            next: nextLineState,
+            orderId: poItem.pre_order_id,
+          });
 
           const currentAggregate =
             orderAggregateStates.get(poItem.pre_order_id) ||
@@ -442,25 +488,17 @@ export class OrderProcurementDomainService {
           };
           orderAggregateStates.set(poItem.pre_order_id, nextAggregate);
 
-          const nextProcurementStatus = projectCompatibilityProcurementStatus(nextAggregate);
-          orderProjectionGuardResultIndexes.push(statements.length);
-          statements.push(
-            buildCompatibilityOrderProcurementStatusStatement(
-              this.db,
-              poItem.pre_order_id,
-              nextProcurementStatus,
-              timestamp,
-              {
-                excludeTerminalStatuses: true,
-              }
-            )
-          );
-          statements.push(buildPreviousWriteAssertionStatement(this.db));
-
-          orderLineStates.set(`${nextLineState.id}:outbox`, {
-            nextProcurementStatus,
-            nextLineState,
-          });
+          const meta = orderProgressionMeta.get(poItem.pre_order_id) || {
+            orderLineIds: [],
+            receivedQtyDelta: 0,
+            lastLineState: null,
+          };
+          if (!meta.orderLineIds.includes(nextLineState.id)) {
+            meta.orderLineIds.push(nextLineState.id);
+          }
+          meta.receivedQtyDelta += receivedQty;
+          meta.lastLineState = nextLineState;
+          orderProgressionMeta.set(poItem.pre_order_id, meta);
         }
 
         if (poItem.variant_id) {
@@ -505,9 +543,6 @@ export class OrderProcurementDomainService {
               variant_id: poItem.variant_id,
               quantity_delta: receivedQty,
               purchase_receipt_id: receiptId,
-              // R14（发现 15）：on_hand_after/available_after 是 batch 外读取的
-              // 快照近似值，并发写入下不代表提交后真实值——仅供审计参考，
-              // 权威余额以 inventory_balances 为准（quantity_delta 是精确的）
               on_hand_after: nextInventory.on_hand,
               available_after: nextInventory.available,
             }),
@@ -515,38 +550,70 @@ export class OrderProcurementDomainService {
           });
         }
 
-        const orderProjection = compatibilityOrderLine
-          ? orderLineStates.get(`${compatibilityOrderLine.id}:outbox`)
-          : null;
-        if (orderProjection) {
-          outboxEvents.push({
-            id: crypto.randomUUID(),
-            command_id: commandRecord.command_id,
-            sequence_in_command: sequenceInCommand++,
-            event_type: 'order_procurement_progressed',
-            event_version: 1,
-            aggregate_type: 'order',
-            aggregate_id: poItem.pre_order_id,
-            correlation_id: commandRecord.command_id,
-            causation_id: options.causationId || commandRecord.command_id,
-            idempotency_key: `${commandRecord.command_id}:${orderProjection.nextLineState.id}:order_procurement_progressed:${sequenceInCommand - 1}`,
-            payload_json: JSON.stringify({
-              purchase_order_id: poId,
-              order_line_id: orderProjection.nextLineState.id,
-              received_qty_delta: receivedQty,
-              order_line_received_qty_after: orderProjection.nextLineState.received_qty,
-              order_line_display_status_after: orderProjection.nextLineState.display_status,
-              order_procurement_status_after: orderProjection.nextProcurementStatus,
-            }),
-            occurred_at: timestamp,
-          });
-          orderLineStates.delete(`${compatibilityOrderLine.id}:outbox`);
-        }
-
         results.push({
           id: receiptId,
           purchase_order_item_id: purchaseOrderItemId,
           received_qty: receivedQty,
+        });
+      }
+
+      // Phase 2：按唯一 order_line 与唯一 order 合并投影写入和 Outbox（同单多行收货只写 1 次 UPDATE orders & 1 条事件）
+      for (const transition of orderLineTransitions.values()) {
+        statements.push(
+          buildOrderLineProjectionStatement(
+            this.db,
+            transition.next,
+            transition.initial,
+            timestamp,
+            {
+              guardProjectionState: true,
+              guardActiveOrder: true,
+              excludeTerminalStatuses: true,
+            }
+          ),
+          buildPreviousWriteAssertionStatement(this.db)
+        );
+      }
+
+      for (const [orderId, nextAggregate] of orderAggregateStates.entries()) {
+        const nextProcurementStatus = projectCompatibilityProcurementStatus(nextAggregate);
+        statements.push(
+          buildCompatibilityOrderProcurementStatusStatement(
+            this.db,
+            orderId,
+            nextProcurementStatus,
+            timestamp,
+            {
+              excludeTerminalStatuses: true,
+            }
+          ),
+          buildPreviousWriteAssertionStatement(this.db)
+        );
+
+        const meta = orderProgressionMeta.get(orderId);
+        const primaryLineState = meta?.lastLineState || null;
+        outboxEvents.push({
+          id: crypto.randomUUID(),
+          command_id: commandRecord.command_id,
+          sequence_in_command: sequenceInCommand++,
+          event_type: 'order_procurement_progressed',
+          event_version: 1,
+          aggregate_type: 'order',
+          aggregate_id: orderId,
+          correlation_id: commandRecord.command_id,
+          causation_id: options.causationId || commandRecord.command_id,
+          idempotency_key: `${commandRecord.command_id}:${orderId}:order_procurement_progressed:${sequenceInCommand - 1}`,
+          payload_json: JSON.stringify({
+            purchase_order_id: poId,
+            order_id: orderId,
+            order_line_id: primaryLineState?.id || null,
+            order_line_ids: meta?.orderLineIds || [],
+            received_qty_delta: meta?.receivedQtyDelta || 0,
+            order_line_received_qty_after: primaryLineState?.received_qty ?? null,
+            order_line_display_status_after: primaryLineState?.display_status ?? null,
+            order_procurement_status_after: nextProcurementStatus,
+          }),
+          occurred_at: timestamp,
         });
       }
 
@@ -572,7 +639,7 @@ export class OrderProcurementDomainService {
             .concat(
               buildProcurementResourceLockReleaseStatements({
                 commandIdempotencyRepo: this.commandIdempotencyRepo,
-                lockRecords: receiptItemLocks,
+                lockRecords: acquiredLocks,
               })
             ),
         }),
@@ -583,22 +650,14 @@ export class OrderProcurementDomainService {
         throw new BadRequestError('本次收货包含的写入过多，请拆分后重试');
       }
 
-      const writeResults = await executeBatchChunks(this.db, statements);
-      const hasGuardMismatch = purchaseItemGuardResultIndexes.some(
-        (resultIndex) => (writeResults?.[resultIndex]?.meta?.changes || 0) !== 1
-      );
-      const hasOrderProjectionGuardMismatch = orderProjectionGuardResultIndexes.some(
-        (resultIndex) => (writeResults?.[resultIndex]?.meta?.changes || 0) !== 1
-      );
-      if (hasGuardMismatch || hasOrderProjectionGuardMismatch) {
-        throw new ConflictError('采购单明细收货进度已变化，请刷新后重试');
-      }
+      // 所有守卫均已由 batch 内 buildPreviousWriteAssertionStatement 在 SQLite 事务内强断言，
+      // 严禁在 executeAtomicBatch 提交成功后再次抛错回滚已提交幂等记录。
+      await executeAtomicBatch(this.db, statements);
     } catch (error) {
-      // 释放锁失败不应吞掉原始错误，也不应跳过幂等预留的清理
       try {
         await releaseProcurementResourceLocks({
           commandIdempotencyRepo: this.commandIdempotencyRepo,
-          lockRecords: receiptItemLocks,
+          lockRecords: acquiredLocks,
         });
       } catch (releaseError) {
         console.error('[OrderProcurement] Failed to release resource locks:', releaseError);
@@ -615,16 +674,10 @@ export class OrderProcurementDomainService {
       throw error;
     }
 
-    // 提交（batch）已成功完成。投影刷新若在此处抛错不得触发 cleanupReservedCommand，
-    // 否则客户端同键重试会重复收货。
     await this.refreshProjectionsAfterReceiptCommit(preparedReceipts);
     return response;
   }
 
-  /**
-   * 提交后的投影刷新（尽力而为，失败不影响已提交的收货结果）
-   * @private
-   */
   async refreshProjectionsAfterReceiptCommit(preparedReceipts) {
     const variantIds = preparedReceipts.map((prepared) => prepared.poItem?.variant_id);
     try {

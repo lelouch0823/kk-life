@@ -16,6 +16,9 @@ import {
   NON_SELLABLE_CATEGORY_IDS,
   NON_SELLABLE_CATEGORY_NAMES,
 } from '../../../shared/utils/category-taxonomy.js';
+import { sha256Hex } from '../../api/utils/crypto.js';
+import { isMissingColumnError } from '../../lib/db/errors.js';
+import { safeWaitUntil } from '../../lib/async/wait-until.js';
 import { VISUAL_SNAPSHOT_R2_PREFIX } from './config.js';
 
 const SNAPSHOT_RETAIN_COUNT = 3;
@@ -33,18 +36,6 @@ function getEdgeCache() {
 
 function buildInternalCacheRequest(r2Key) {
   return new Request(`https://visual-index.internal/${r2Key}`);
-}
-
-function safeWaitUntil(executionCtx, promise) {
-  const guarded = Promise.resolve(promise).catch(() => {});
-  try {
-    if (executionCtx && typeof executionCtx.waitUntil === 'function') {
-      executionCtx.waitUntil(guarded);
-      return;
-    }
-  } catch {
-    // 忽略无 executionCtx 的测试环境
-  }
 }
 
 function normalizeBlobToUint8Array(blob) {
@@ -71,19 +62,34 @@ export class R2VisualIndexStore {
   }
 
   /**
-   * 读取当前生效快照元数据
+   * 读取当前生效快照元数据（含 0123_ content_fingerprint）
    */
   async getActiveSnapshotMeta() {
     if (!this.db) return null;
-    const row = await this.db
-      .prepare(
-        `SELECT snapshot_id, r2_key, model_id, dimensions, vector_count, byte_size, created_at
-         FROM visual_search_snapshots
-         WHERE is_active = 1
-         ORDER BY created_at DESC
-         LIMIT 1`
-      )
-      .first();
+    let row = null;
+    try {
+      row = await this.db
+        .prepare(
+          `SELECT snapshot_id, r2_key, model_id, dimensions, vector_count, byte_size,
+                  content_fingerprint, created_at
+           FROM visual_search_snapshots
+           WHERE is_active = 1
+           ORDER BY created_at DESC
+           LIMIT 1`
+        )
+        .first();
+    } catch (err) {
+      if (!isMissingColumnError(err, ['content_fingerprint'])) throw err;
+      row = await this.db
+        .prepare(
+          `SELECT snapshot_id, r2_key, model_id, dimensions, vector_count, byte_size, created_at
+           FROM visual_search_snapshots
+           WHERE is_active = 1
+           ORDER BY created_at DESC
+           LIMIT 1`
+        )
+        .first();
+    }
     if (!row) return null;
     return {
       snapshotId: row.snapshot_id,
@@ -92,6 +98,7 @@ export class R2VisualIndexStore {
       dimensions: Number(row.dimensions || 0),
       vectorCount: Number(row.vector_count || 0),
       byteSize: Number(row.byte_size || 0),
+      contentFingerprint: row.content_fingerprint || null,
       createdAt: Number(row.created_at || 0),
     };
   }
@@ -131,59 +138,71 @@ export class R2VisualIndexStore {
           'Cache-Control': 'public, max-age=86400, immutable',
         },
       });
-      safeWaitUntil(opts.executionCtx, cache.put(cacheReq, responseToCache));
+      safeWaitUntil(opts.executionCtx, cache.put(cacheReq, responseToCache), 'visual-index-cache');
     }
 
     return { meta, snapshot, edgeCacheHit: false };
   }
 
   /**
-   * 统计当前可打包进快照的有效 (product_id, file_id) 映射总数
-   * （用于感知多商品共享图新增关联或 SQL 离线换图后的快照漂移，0 AI 消耗触发重打包）
+   * 计算当前可发布 (product_id, file_id, content_hash) 集合的计数与内容指纹，
+   * 解决等量换图时仅比对 vector_count 无法感知快照漂移的盲区（CAT-03）。
    */
-  async countPublishableEmbeddings({ modelId, dimensions }) {
-    if (!this.db) return 0;
+  async getPublishableSummary({ modelId, dimensions }) {
+    if (!this.db) return { count: 0, contentFingerprint: null };
     const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
     const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
-    const row = await this.db
+    const { results } = await this.db
       .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM (
-           SELECT p.id AS product_id, pie.file_id AS file_id
-           FROM products p
-           JOIN product_projection pp ON pp.product_id = p.id
-           JOIN json_each(p.images) j
-           JOIN product_image_embeddings pie ON pie.file_id = j.value
-           JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
-           WHERE pie.status = 'ready'
-             AND pie.model_id = ?
-             AND pie.dimensions = ?
-             AND pie.vector_int8 IS NOT NULL
-             AND json_valid(p.images)
-             AND pp.active_variant_count > 0
-             AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
-             AND NOT EXISTS (
-               SELECT 1
-               FROM product_categories pc_ex
-               WHERE pc_ex.product_id = p.id
-                 AND pc_ex.category_id IN (SELECT value FROM json_each(?))
-             )
-           GROUP BY p.id, pie.file_id
-         )`
+        `SELECT p.id AS product_id,
+                pie.file_id AS file_id,
+                MAX(CASE WHEN CAST(j.key AS INTEGER) = 0 THEN 1 ELSE 0 END) AS is_primary,
+                COALESCE(pie.content_hash, '') AS content_hash
+         FROM products p
+         JOIN product_projection pp ON pp.product_id = p.id
+         JOIN json_each(p.images) j
+         JOIN product_image_embeddings pie ON pie.file_id = j.value
+         JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
+         WHERE pie.status = 'ready'
+           AND pie.model_id = ?
+           AND pie.dimensions = ?
+           AND pie.vector_int8 IS NOT NULL
+           AND json_valid(p.images)
+           AND pp.active_variant_count > 0
+           AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
+           AND NOT EXISTS (
+             SELECT 1
+             FROM product_categories pc_ex
+             WHERE pc_ex.product_id = p.id
+               AND pc_ex.category_id IN (SELECT value FROM json_each(?))
+           )
+         GROUP BY p.id, pie.file_id
+         ORDER BY p.id ASC, is_primary DESC, pie.file_id ASC`
       )
       .bind(modelId, dimensions, nonSellableNamesJson, nonSellableIdsJson)
-      .first();
-    return Number(row?.cnt || 0);
+      .all();
+
+    const list = results || [];
+    if (list.length === 0) {
+      return { count: 0, contentFingerprint: null };
+    }
+    const canonical = `${modelId}|${dimensions}|${list
+      .map((r) => `${r.product_id}:${r.file_id}:${r.is_primary}:${r.content_hash}`)
+      .join('\n')}`;
+    const contentFingerprint = (await sha256Hex(canonical)).slice(0, 32);
+    return { count: list.length, contentFingerprint };
+  }
+
+  /**
+   * 统计当前可打包进快照的有效 (product_id, file_id) 映射总数
+   */
+  async countPublishableEmbeddings({ modelId, dimensions }) {
+    const summary = await this.getPublishableSummary({ modelId, dimensions });
+    return summary.count;
   }
 
   /**
    * 从 D1 中全部有效在售商品的 ready 量化向量打包发布一份新的 R2 快照，并原子切换激活指针
-   *
-   * 通过 products + json_each(p.images) 实时展开 (product_id, file_id)：
-   * - 同一 file_id 被多款同系列商品共用时，向量表只算 1 次 AI 额度，但快照自动覆盖全部引用商品；
-   * - 离线 SQL 换图或淘汰旧图后，不再被任何在售商品引用的旧向量会自动从新快照剔除。
-   *
-   * @param {{ modelId: string, dimensions: number, now?: number }} params
    */
   async publishSnapshotFromReadyEmbeddings({ modelId, dimensions, now = Date.now() }) {
     if (!this.db || !this.r2) {
@@ -197,6 +216,7 @@ export class R2VisualIndexStore {
         `SELECT p.id AS product_id,
                 pie.file_id AS file_id,
                 MAX(CASE WHEN CAST(j.key AS INTEGER) = 0 THEN 1 ELSE 0 END) AS is_primary,
+                COALESCE(pie.content_hash, '') AS content_hash,
                 pie.vector_int8 AS vector_int8
          FROM products p
          JOIN product_projection pp ON pp.product_id = p.id
@@ -223,16 +243,26 @@ export class R2VisualIndexStore {
       .all();
 
     const rows = [];
+    const fingerprintParts = [];
     for (const row of results || []) {
       const vecBytes = normalizeBlobToUint8Array(row.vector_int8);
       if (!vecBytes || vecBytes.byteLength !== dimensions) continue;
+      const isPrimary = Number(row.is_primary || 0) === 1;
       rows.push({
         productId: row.product_id,
         fileId: row.file_id,
-        isPrimary: Number(row.is_primary || 0) === 1,
+        isPrimary,
         vector: new Int8Array(vecBytes.buffer, vecBytes.byteOffset, vecBytes.byteLength),
       });
+      fingerprintParts.push(
+        `${row.product_id}:${row.file_id}:${isPrimary ? 1 : 0}:${row.content_hash || ''}`
+      );
     }
+
+    const contentFingerprint =
+      fingerprintParts.length > 0
+        ? (await sha256Hex(`${modelId}|${dimensions}|${fingerprintParts.join('\n')}`)).slice(0, 32)
+        : null;
 
     const snapshotId = `vs_${now}_${Math.random().toString(36).slice(2, 8)}`;
     const r2Key = `${this.prefix}${snapshotId}.bin`;
@@ -248,19 +278,44 @@ export class R2VisualIndexStore {
         modelId,
         dimensions: String(dimensions),
         vectorCount: String(rows.length),
+        contentFingerprint: contentFingerprint || '',
       },
     });
 
-    await this.db.batch([
-      this.db.prepare('UPDATE visual_search_snapshots SET is_active = 0 WHERE is_active = 1'),
-      this.db
-        .prepare(
-          `INSERT INTO visual_search_snapshots (
-             snapshot_id, r2_key, model_id, dimensions, vector_count, byte_size, is_active, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
-        )
-        .bind(snapshotId, r2Key, modelId, dimensions, rows.length, binary.byteLength, now),
-    ]);
+    try {
+      await this.db.batch([
+        this.db.prepare('UPDATE visual_search_snapshots SET is_active = 0 WHERE is_active = 1'),
+        this.db
+          .prepare(
+            `INSERT INTO visual_search_snapshots (
+               snapshot_id, r2_key, model_id, dimensions, vector_count, byte_size,
+               content_fingerprint, is_active, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+          )
+          .bind(
+            snapshotId,
+            r2Key,
+            modelId,
+            dimensions,
+            rows.length,
+            binary.byteLength,
+            contentFingerprint,
+            now
+          ),
+      ]);
+    } catch (err) {
+      if (!isMissingColumnError(err, ['content_fingerprint'])) throw err;
+      await this.db.batch([
+        this.db.prepare('UPDATE visual_search_snapshots SET is_active = 0 WHERE is_active = 1'),
+        this.db
+          .prepare(
+            `INSERT INTO visual_search_snapshots (
+               snapshot_id, r2_key, model_id, dimensions, vector_count, byte_size, is_active, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
+          )
+          .bind(snapshotId, r2Key, modelId, dimensions, rows.length, binary.byteLength, now),
+      ]);
+    }
 
     // 清理过旧快照（保留最新 SNAPSHOT_RETAIN_COUNT 代以便紧急回滚）
     const { results: staleRows } = await this.db
@@ -293,6 +348,7 @@ export class R2VisualIndexStore {
       dimensions,
       vectorCount: rows.length,
       byteSize: binary.byteLength,
+      contentFingerprint,
       createdAt: now,
     };
   }

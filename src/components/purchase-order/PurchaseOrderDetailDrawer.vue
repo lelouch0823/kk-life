@@ -1,32 +1,28 @@
 <template>
-  <Modal
+  <OverlayScaffold
     :model-value="show"
     size="6xl"
-    :closable="false"
+    layout="drawer"
+    :eyebrow="'Detail Workspace'"
+    :title="detail?.po_no || t('purchaseOrder.detail.title')"
+    :closable="!statusUpdating"
+    :close-on-backdrop="!statusUpdating"
+    :show-close-button="false"
     body-class="!p-0"
     @update:model-value="handleModalVisibilityChange"
   >
-    <template #header>
-      <div class="flex items-center justify-between gap-4">
-        <div>
-          <p class="text-xs font-semibold tracking-[0.18em] text-(--text-muted) uppercase">
-            Detail Workspace
-          </p>
-          <h2 class="mt-1 text-xl font-bold text-(--text-main)">
-            {{ detail?.po_no || t('purchaseOrder.detail.title') }}
-          </h2>
-        </div>
-        <AppButton
-      :aria-label="t('common.close')"
-          data-testid="purchase-order-detail-close"
-          variant="ghost"
-          size="sm"
-          class="h-9 w-9 px-0"
-          @click="$emit('close')"
-        >
-          <AppIcon name="x-mark" class="size-5" />
-        </AppButton>
-      </div>
+    <template #headerActions>
+      <AppButton
+        :aria-label="t('common.close')"
+        data-testid="purchase-order-detail-close"
+        variant="ghost"
+        size="sm"
+        :disabled="statusUpdating"
+        class="h-9 w-9 px-0"
+        @click="handleCloseClick"
+      >
+        <AppIcon name="x-mark" class="size-5" />
+      </AppButton>
     </template>
 
     <div data-testid="purchase-order-detail-shell" class="min-h-0 px-6 py-4">
@@ -36,7 +32,7 @@
         class="flex min-h-[20rem] items-center justify-center"
       >
         <div class="flex flex-col items-center gap-3 text-center">
-          <div class="skeleton-shimmer size-14 rounded-2xl bg-(--bg-muted)"></div>
+          <div class="size-14 animate-pulse rounded-2xl bg-(--bg-muted)"></div>
           <div>
             <h3 class="text-sm font-semibold text-(--text-main)">
               {{ t('purchaseOrder.detail.loadingTitle') }}
@@ -57,8 +53,11 @@
           <p class="text-sm font-medium text-(--text-main)">
             {{ t('purchaseOrder.detail.loadFailedTitle') }}
           </p>
-          <p class="mt-1 text-sm text-(--text-secondary)">
-            {{ t('purchaseOrder.detail.loadFailedHint') }}
+          <p
+            data-testid="purchase-order-detail-error-message"
+            class="mt-1 text-sm text-(--text-secondary)"
+          >
+            {{ detailError || t('purchaseOrder.detail.loadFailedHint') }}
           </p>
           <AppButton
             data-testid="purchase-order-detail-retry"
@@ -76,7 +75,6 @@
           :status-config="statusConfig"
           :summary-cards="summaryCards"
           :t="t"
-          :helpers="helpers"
         />
 
         <div class="grid gap-5 xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
@@ -101,6 +99,8 @@
             :t="t"
             :helpers="helpers"
             :get-file-url="getFileUrl"
+            :updating-item-ids="updatingItemIds"
+            :on-update-item="onUpdateItem"
             @open-order-picker="$emit('open-order-picker', $event)"
             @open-product-picker="$emit('open-product-picker', $event)"
             @view-product-detail="$emit('view-product-detail', $event)"
@@ -139,17 +139,30 @@
     <template v-if="detail" #footer>
       <ActionBar data-testid="purchase-order-detail-footer">
         <template #leading>
-          <AppButton
-            v-if="nextStatuses.includes('cancelled')"
-            variant="danger"
-            @click="$emit('status-update', 'cancelled')"
-          >
-            {{ t('purchaseOrder.action.cancelOrder') }}
-          </AppButton>
+          <div class="flex flex-wrap items-center gap-2">
+            <AppButton
+              v-if="nextStatuses.includes('cancelled')"
+              variant="danger"
+              :loading="statusUpdating"
+              :disabled="statusUpdating"
+              @click="$emit('status-update', 'cancelled')"
+            >
+              {{ t('purchaseOrder.action.cancelOrder') }}
+            </AppButton>
+            <span
+              v-if="detail.status === 'draft' && (detail.items?.length || 0) === 0"
+              data-testid="purchase-order-empty-draft-hint"
+              class="text-xs text-(--text-secondary)"
+            >
+              {{ t('purchaseOrder.detail.emptyDraftCannotOrder', '请先添加采购明细后再变更为已下单') }}
+            </span>
+          </div>
         </template>
         <AppButton
           v-for="ns in nextStatuses.filter((s) => s !== 'cancelled')"
           :key="ns"
+          :loading="statusUpdating"
+          :disabled="statusUpdating"
           @click="$emit('status-update', ns)"
         >
           {{ t('purchaseOrder.action.updateTo') }}:
@@ -157,15 +170,15 @@
         </AppButton>
       </ActionBar>
     </template>
-  </Modal>
+  </OverlayScaffold>
 </template>
 
 <script setup>
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import StatePanel from '@/design-system/composed/StatePanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import Modal from '@/components/ui/Modal.vue';
 import PurchaseOrderDetailSummary from '@/components/purchase-order/PurchaseOrderDetailSummary.vue';
 import PurchaseOrderDetailProgress from '@/components/purchase-order/PurchaseOrderDetailProgress.vue';
 import PurchaseOrderDetailCost from '@/components/purchase-order/PurchaseOrderDetailCost.vue';
@@ -173,7 +186,7 @@ import PurchaseOrderItemsPanel from '@/components/purchase-order/PurchaseOrderIt
 import PurchaseOrderReceiptsPanel from '@/components/purchase-order/PurchaseOrderReceiptsPanel.vue';
 import { formatPurchaseOrderStatusLabel } from '@/utils/display-labels';
 
-defineProps({
+const props = defineProps({
   show: {
     type: Boolean,
     default: false,
@@ -181,6 +194,10 @@ defineProps({
   detailLoading: {
     type: Boolean,
     default: false,
+  },
+  detailError: {
+    type: String,
+    default: '',
   },
   detail: {
     type: Object,
@@ -197,6 +214,18 @@ defineProps({
   nextStatuses: {
     type: Array,
     default: () => [],
+  },
+  statusUpdating: {
+    type: Boolean,
+    default: false,
+  },
+  updatingItemIds: {
+    type: Object,
+    default: () => ({}),
+  },
+  onUpdateItem: {
+    type: Function,
+    default: null,
   },
   stepsList: {
     type: Array,
@@ -247,10 +276,14 @@ const emit = defineEmits([
   'open-reversal-modal',
 ]);
 
+const handleCloseClick = () => {
+  if (props.statusUpdating) return;
+  emit('close');
+};
+
 const handleModalVisibilityChange = (nextVisible) => {
-  if (!nextVisible) {
+  if (!nextVisible && !props.statusUpdating) {
     emit('close');
   }
 };
-
 </script>

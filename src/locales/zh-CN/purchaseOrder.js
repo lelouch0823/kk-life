@@ -3,7 +3,7 @@ export default {
   title: '采购管理',
   subtitle: '管理境外采购单，跟踪运费/关税分摊与订单联动',
   permissionDenied: '采购单权限不足',
-  permissionDeniedDesc: '当前账号没有采购单读取权限，请联系管理员分配 purchase_orders:read。',
+  permissionDeniedDesc: '当前账号没有采购单管理权限，请联系管理员分配 products:manage。',
 
   // 采购单状态 (管理端视角)
   status: {
@@ -43,6 +43,14 @@ export default {
   detail: {
     removeItemTitle: '移除商品',
     removeItemMessage: '确定要从采购单移除该商品吗？此操作无法撤销。',
+    removeItemsBatchMessage: '确定要从采购单移除这 {count} 条商品明细吗？此操作无法撤销。',
+    confirmCancelTitle: '确认取消采购单',
+    confirmCancelMessage:
+      '取消后采购单将进入终态不可恢复，已关联预订单的采购状态将回滚为未采购，确定继续吗？',
+    confirmCompleteTitle: '确认结算完成采购单',
+    confirmCompleteMessage:
+      '结算完成后将锁定收货冲销并触发首次成本分摊（计入商品移动加权成本），确定继续吗？',
+    emptyDraftCannotOrder: '请先添加采购明细后再变更为已下单',
     title: '采购单详情',
     basicInfo: '基本信息',
     costInfo: '费用信息',
@@ -54,7 +62,7 @@ export default {
     loadingTitle: '正在刷新采购单详情',
     loadingBody: '先展示详情容器，完整采购单信息会在后台补齐。',
     loadFailedTitle: '采购单详情加载失败',
-    loadFailedHint: '未能加载采购单详情，请关闭后重试。',
+    loadFailedHint: '未能加载采购单详情，请重试。',
   },
 
   // 表单
@@ -81,6 +89,7 @@ export default {
     source: '来源',
     sourceOrder: '预定单',
     sourceStock: '补货',
+    preOrderQtyLockedHint: '关联预定单数量已锁定为订单待采量',
     quantityWarning: '低于需求',
     confirmShortageTitle: '数量低于预定需求',
     confirmShortage: '以下商品的采购数量低于客户预定需求，确定继续创建吗？',
@@ -114,6 +123,16 @@ export default {
     unboundSkipped: '{count} 个订单未绑定商品规格，已跳过',
     createdWithoutItems: '采购单已创建，但明细添加失败，请检查详情后继续处理',
     quantityRuleViolation: '{name} 数量不满足规则，建议数量 {suggested}',
+    invalidQuantity: '{name} 数量必须为 1–99999 的正整数',
+    invalidUnitCost: '{name} 单价必须为大于或等于 0 的有效数字',
+    invalidCostValue: '{field} 必须为大于或等于 0 的有效数字',
+    preOrderQuantityLocked: '{name} 已关联预订单，采购数量必须等于订单待采量 ({required})',
+    noCostChanges: '未检测到费用或备注变更',
+    allocateNoReceived: '当前采购单尚无已收货数量，未执行成本分摊',
+    invalidReceiptQty: '收货数量必须为非负整数',
+    invalidShortageQty: '关闭数量必须为非负整数',
+    batchPartialCompleted: '已完成 {done}/{total} 批提交，剩余条目已保留，请重试。',
+    removeDetailItemsFromPanel: '已有明细请直接在采购明细列表中进行移除确认',
     noBindableSuggestionOrders: '所选建议暂无可绑定订单，请改为手动建单或等待新的已确认订单。',
     shortageQtyRequired: '请至少填写一条关闭数量',
     shortageClosed: '待收数量已关闭',
@@ -166,6 +185,8 @@ export default {
     receiptSelectedLines: '已填收货行',
     receiptSelectedQty: '已填数量',
     receiptSubmitting: '提交中...',
+    d1BatchSplitNotice:
+      '为满足单次事务上限（关联预订单每批最多 4 行 / 补货每批最多 6 行），本次 {lines} 行将自动分 {batches} 批依次提交。',
     createHint: '先设置成本策略，再补充采购商品和关联预定单。',
     discardDraftConfirm: '确定要丢弃当前采购单草稿吗？此操作无法撤销。',
     configurationTitle: '采购策略与费用设置',
@@ -198,6 +219,8 @@ export default {
     tableHint: '主状态和到货进度在同一列聚合展示，便于快速扫读链路卡点。',
     liveHint: '点击行可查看采购链路详情',
     costFallbackHint: '未填写实际费用时，成本分摊会回退使用预估运费与预估关税。',
+    costEditDisabledCancelled: '已取消采购单不可编辑成本或备注信息。',
+    allocateBlockedZeroReceipt: '当前采购单尚无已收货数量，暂无法执行成本分摊。',
     costModalHint: '同步币种、分摊方式、预估费用与实际费用，必要时立即重算每条采购明细的落地成本。',
     costModalFooterHint: '保存配置后可选择立即重算分摊，当前明细的运费/关税将按新的规则刷新。',
     costSaving: '保存中...',
@@ -263,6 +286,7 @@ export default {
   filter: {
     all: '全部',
     active: '进行中',
+    searchPlaceholder: '搜索采购单号或备注...',
   },
 
   // 选择弹窗
@@ -276,6 +300,8 @@ export default {
     selectedCount: '已选 {count} 项',
     selectAll: '全选',
     deselectAll: '取消全选',
+    partialSelected: '部分选中',
+    viewOrderDetail: '详情',
     emptyOrders: '暂无已确认的客户预定单',
     recommendedBrand: '同品牌推荐',
     variantTitle: '选择变体',

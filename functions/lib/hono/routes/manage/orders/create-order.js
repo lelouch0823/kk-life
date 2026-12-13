@@ -1,13 +1,20 @@
 import { OrderCreationService } from '../../../../../services/OrderCreationService.js';
 import { DomainOutboxPublisher } from '../../../../../services/DomainOutboxPublisher.js';
 import { runOutboxPoller } from '../../../../../api/cron/outbox.js';
+import { safeWaitUntil } from '../../../../../lib/async/wait-until.js';
+import { isUniqueConstraintError } from '../../../../../lib/db/errors.js';
 import { scheduleCacheInvalidation } from '../../../_shared/route-helpers.js';
 import { getManageOrderCacheUrls } from '../../_shared/cache-urls.js';
-import { isDuplicateOutboxIdempotencyError } from '../products/idempotency-helpers.js';
+
+function isDuplicateOutboxError(error) {
+  if (!isUniqueConstraintError(error)) return false;
+  const message = String(error?.message || error).toLowerCase();
+  return message.includes('domain_outbox') || message.includes('idempotency_key');
+}
 
 export async function publishOrderCreatedByAdmin(
   c,
-  { orderId, orderNo, salespersonId, actorName, commandId, correlationId } = {}
+  { orderId, orderNo, salespersonId, actorName, commandId, correlationId, variantIds = [] } = {}
 ) {
   const { env } = c;
   const publisher = new DomainOutboxPublisher(env.DB);
@@ -23,6 +30,9 @@ export async function publishOrderCreatedByAdmin(
             order_no: orderNo,
             salesperson_id: salespersonId,
             actor_name: actorName,
+            ...(Array.isArray(variantIds) && variantIds.length > 0
+              ? { variant_ids: variantIds }
+              : {}),
           },
         },
       ],
@@ -32,41 +42,34 @@ export async function publishOrderCreatedByAdmin(
       }
     );
   } catch (error) {
-    if (!isDuplicateOutboxIdempotencyError(error)) {
+    if (!isDuplicateOutboxError(error)) {
       throw error;
     }
   }
 
-  const pollerPromise = Promise.resolve()
-    .then(() =>
+  safeWaitUntil(
+    c,
+    () =>
       runOutboxPoller({
         env,
         requestUrl: c.req.url,
         workerId: `order-create:${orderId}`,
-      })
-    )
-    .catch((err) => {
-      console.error('[OrderCreate] Background outbox poller failed:', err?.message || err);
-    });
-  try {
-    c.executionCtx?.waitUntil(pollerPromise);
-  } catch {
-    // 非 Workers 环境无 executionCtx 时忽略，pollerPromise 已自带 catch 兜底
-  }
+      }).catch((err) => {
+        console.error('[OrderCreate] Background outbox poller failed:', err?.message || err);
+      }),
+    `order-create:${orderId}`
+  );
 }
 
 export async function completeManagedOrderCreateSideEffects(c, result = {}) {
   const { env } = c;
 
-  // 异步失效订单列表缓存（路由层关注点）
   try {
     scheduleCacheInvalidation(c, getManageOrderCacheUrls(c));
   } catch (error) {
     console.warn('Order cache invalidation skipped (managed create):', error?.message || error);
   }
 
-  // 归档文件到订单目录：复用 OrderCreationService.archiveFiles 的暂存区校验，
-  // 仅搬移仍在上传暂存区（root/NULL）的文件，防止误搬已有归属目录的复用文件
   const fileIds = Array.isArray(result.fileIds) ? result.fileIds.filter(Boolean) : [];
   if (fileIds.length > 0) {
     try {
@@ -91,7 +94,6 @@ export async function createManagedOrder(c, body, user = c.get('user'), options 
 
   await completeManagedOrderCreateSideEffects(c, result);
 
-  // 发布领域事件（路由层关注点）
   if (!skipOrderCreatedEvent) {
     await publishOrderCreatedByAdmin(c, {
       orderId: result.id,

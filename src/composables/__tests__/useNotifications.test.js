@@ -314,4 +314,42 @@ describe('useNotifications authz handling', () => {
 
     scope.stop();
   });
+
+  it('rolls back markAllAsRead accurately (items and unreadCount) when server fails', async () => {
+    const store = useNotifications();
+    store.notifications.value = [
+      { id: 'n-1', title: 'A', is_read: 0 },
+      { id: 'n-2', title: 'B', is_read: 1 },
+      { id: 'n-3', title: 'C', is_read: 0 },
+    ];
+    store.unreadCount.value = 5;
+
+    mockAuthFetch.mockRejectedValueOnce(new Error('network error'));
+    await store.markAllAsRead();
+
+    expect(store.unreadCount.value).toBe(5);
+    expect(store.notifications.value.map((n) => n.is_read)).toEqual([0, 1, 0]);
+  });
+
+  it('triggers immediate refresh when tab returns to visible via visibilitychange', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    mockAuthFetch.mockResolvedValue({
+      json: () => Promise.resolve({ success: true, data: { list: [], unreadCount: 0 } }),
+    });
+
+    const scope = effectScope();
+    scope.run(() => {
+      const store = useNotifications();
+      store.startPolling(30_000);
+    });
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    scope.stop();
+  });
 });

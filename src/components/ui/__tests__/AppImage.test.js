@@ -60,4 +60,28 @@ describe('AppImage', () => {
     expect(wrapper.find('.app-image__badge svg').exists()).toBe(true);
     expect(wrapper.text()).not.toContain('🚫');
   });
+
+  it('recreates the underlying img DOM node when retrying a failed load', async () => {
+    const wrapper = mount(AppImage, {
+      props: {
+        src: '/file/flaky.jpg',
+        lazy: false,
+        retryable: true,
+      },
+      global: {
+        stubs: { AppIcon: true },
+      },
+    });
+
+    const firstImgEl = wrapper.get('img[alt=""]').element;
+    await wrapper.get('img[alt=""]').trigger('error');
+    await nextTick();
+
+    await wrapper.get('button.app-image__retry-btn').trigger('click');
+    await nextTick();
+
+    const secondImgEl = wrapper.get('img[alt=""]').element;
+    expect(secondImgEl).not.toBe(firstImgEl);
+    expect(wrapper.emitted('retry')).toHaveLength(1);
+  });
 });

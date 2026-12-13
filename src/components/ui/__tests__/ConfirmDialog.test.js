@@ -40,15 +40,15 @@ const AppButtonStub = defineComponent({
 });
 
 const AppInputStub = defineComponent({
-  props: ['modelValue', 'placeholder'],
+  props: ['modelValue', 'placeholder', 'label', 'type', 'required'],
   emits: ['update:modelValue', 'keyup'],
   methods: {
     focus() {
-      this.$el?.focus?.();
+      this.$el?.querySelector?.('input')?.focus?.();
     },
   },
   template:
-    '<input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" @keyup="$emit(\'keyup\', $event)" />',
+    '<div><label v-if="label">{{ label }}</label><input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" @keyup="$emit(\'keyup\', $event)" /></div>',
 });
 
 function mountDialog(props = {}) {
@@ -165,7 +165,7 @@ describe('ConfirmDialog', () => {
     await wrapper.findAll('button').at(-1)?.trigger('click');
 
     expect(wrapper.emitted('confirm')?.[0]).toEqual(['approved']);
-    expect(wrapper.findAll('button').at(-1)?.attributes('data-variant')).toBe('outline');
+    expect(wrapper.findAll('button').at(-1)?.attributes('data-variant')).toBe('primary');
 
     focusSpy.mockRestore();
   });
@@ -181,5 +181,6 @@ describe('ConfirmDialog', () => {
     expect(dialog.exists()).toBe(true);
     expect(dialog.attributes('aria-modal')).toBe('true');
     expect(dialog.attributes('aria-labelledby')).toBeDefined();
+    expect(dialog.attributes('aria-describedby')).toBeDefined();
   });
 });

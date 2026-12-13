@@ -5,10 +5,10 @@
  * @file src/composables/useFormDraft.ts
  */
 
-import { getCurrentScope, isRef, onScopeDispose, ref, toRaw, watch, type Ref } from 'vue';
+import { getCurrentScope, isRef, nextTick, onScopeDispose, ref, toRaw, watch, type Ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { getItem, removeItem, setItem } from '@/utils/storage';
-import { registerSessionCleanup } from '@/utils/session-cleanup';
+import { registerSessionStore } from '@/utils/session-cleanup';
 
 /** localStorage 草稿键前缀 */
 export const DRAFT_STORAGE_PREFIX = 'kk-draft:';
@@ -281,10 +281,25 @@ function applySnapshotToReactiveTarget(
   }
 }
 
+// 活跃草稿实例清理集合：确保会话登出/401 清理 Phase 1 先同步取消所有挂起防抖定时器，
+// 防止 2s 定时器在清空 localStorage 后把上一账号草稿重新写回磁盘
+const activeDraftCleanupHandlers = new Set<() => void>();
+
+function clearActiveDraftTimersAndMemory(): void {
+  for (const handler of activeDraftCleanupHandlers) {
+    try {
+      handler();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /**
- * 清除 localStorage 中所有以 `kk-draft:` 开头的表单草稿（用于登出 / 401 会话清理）
+ * 清除 localStorage 中所有以 `kk-draft:` 开头的表单草稿（先取消全部挂起定时器，再清空存储）
  */
 export function clearAllFormDrafts(): void {
+  clearActiveDraftTimersAndMemory();
   try {
     if (typeof localStorage === 'undefined') return;
     const keysToRemove: string[] = [];
@@ -302,7 +317,10 @@ export function clearAllFormDrafts(): void {
   }
 }
 
-registerSessionCleanup(clearAllFormDrafts);
+registerSessionStore({
+  clearMemoryAndTimers: clearActiveDraftTimersAndMemory,
+  storageKeys: [{ prefix: DRAFT_STORAGE_PREFIX }],
+});
 
 /**
  * 获取当前响应式目标对象（不调用 toRaw，保持 Vue 响应式代理）
@@ -422,6 +440,8 @@ export function useFormDraft<T extends Record<string, unknown>>(
       unknown
     >;
 
+    let restoreToken = 0;
+    const currentRestore = ++restoreToken;
     isRestoring = true;
     try {
       if (typeof options.onRestore === 'function') {
@@ -437,7 +457,13 @@ export function useFormDraft<T extends Record<string, unknown>>(
         }
       }
     } finally {
-      isRestoring = false;
+      // Vue deep watch 默认 flush:'pre' 在微任务触发；延迟至 nextTick 后解除保护，
+      // 防止恢复草稿自身立即触发一次多余的 debouncedSave()
+      void nextTick(() => {
+        if (currentRestore === restoreToken) {
+          isRestoring = false;
+        }
+      });
     }
 
     hasDraft.value = false;
@@ -520,9 +546,21 @@ export function useFormDraft<T extends Record<string, unknown>>(
     { deep: true }
   );
 
+  // 注册到活跃实例集合，保证登出/401 时 Phase 1 同步取消挂起防抖定时器与草稿提示态
+  const handleSessionReset = (): void => {
+    cleanup();
+    hasDraft.value = false;
+    draftTimestamp.value = null;
+    draftData.value = null;
+  };
+  activeDraftCleanupHandlers.add(handleSessionReset);
+
   // 仅在活动 effect scope 内注册清理，避免组件外调用产生 Vue 生命周期警告
   if (getCurrentScope()) {
-    onScopeDispose(cleanup);
+    onScopeDispose(() => {
+      cleanup();
+      activeDraftCleanupHandlers.delete(handleSessionReset);
+    });
   }
 
   return {

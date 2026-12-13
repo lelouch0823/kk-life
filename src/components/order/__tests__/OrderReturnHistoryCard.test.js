@@ -73,4 +73,58 @@ describe('OrderReturnHistoryCard', () => {
     expect(wrapper.text()).not.toContain('warehouse_damage_report');
     expect(wrapper.text()).not.toContain('awaiting_quality_review');
   });
+
+  it('exposes return cancellation with confirmation for restocked returns in admin mode only', async () => {
+    const wrapper = mount(OrderReturnHistoryCard, {
+      props: {
+        mode: 'admin',
+        returns: [
+          {
+            id: 'ret-1',
+            orderLineId: 'line-1',
+            status: 'restocked',
+            reason: 'damage',
+            quantity: 2,
+            createdBy: 'Admin',
+            lineLabel: 'Chair A',
+            createdAt: 1710000000000,
+          },
+          {
+            id: 'ret-2',
+            orderLineId: 'line-1',
+            status: 'cancelled',
+            reason: 'other',
+            quantity: 1,
+            createdBy: 'Admin',
+            lineLabel: 'Chair A',
+            createdAt: 1710000010000,
+          },
+        ],
+      },
+      global: {
+        stubs: {
+          AppIcon: true,
+          AppButton: {
+            props: ['disabled', 'loading'],
+            template:
+              '<button type="button" v-bind="$attrs" :disabled="disabled || loading" @click="$emit(\'click\')"><slot /></button>',
+          },
+          ConfirmDialog: {
+            props: ['modelValue'],
+            template:
+              '<button v-if="modelValue" data-testid="confirm-cancel-return" @click="$emit(\'confirm\')">confirm</button>',
+          },
+        },
+      },
+    });
+
+    // 仅 restocked 展示冲正按钮，cancelled 不展示
+    expect(wrapper.findAll('[data-testid="cancel-return-button"]')).toHaveLength(1);
+    await wrapper.get('[data-testid="cancel-return-button"]').trigger('click');
+    await wrapper.get('[data-testid="confirm-cancel-return"]').trigger('click');
+
+    expect(wrapper.emitted('cancel-return')).toEqual([
+      [{ returnId: 'ret-1', lineId: 'line-1', quantity: 2, lineLabel: 'Chair A' }],
+    ]);
+  });
 });

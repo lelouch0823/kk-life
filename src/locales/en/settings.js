@@ -2,7 +2,24 @@
 export default {
   title: 'Settings',
   subtitle: 'Manage preferences, AI config, and backups.',
+  navigation: 'Settings navigation',
   general: 'General',
+  unsavedSwitchConfirm:
+    'You have unsaved changes on this tab. Switching tabs will discard them. Continue?',
+  unsavedLeaveConfirm:
+    'You have unsaved changes on this page. Leaving now will discard them. Continue?',
+  discardAndSwitch: 'Discard & Switch',
+  loadFailedBanner:
+    'Failed to load settings. Saving is disabled to protect existing server configuration.',
+  secret: {
+    configuredKept: 'Secret configured (kept unchanged)',
+    change: 'Change',
+    clear: 'Clear',
+    willClearOnSave: 'Stored secret will be cleared upon save',
+    reenterKey: 'Enter new key',
+    originChangedWarning:
+      'API domain changed. For security, please re-enter the API key for the new host before fetching models or testing connectivity.',
+  },
   ai: {
     removeModel: 'Remove Model',
     title: 'AI Configuration',
@@ -34,6 +51,8 @@ export default {
     orderHint:
       'Sort models from top to bottom by priority. If the primary model fails or is rate-limited, AI automatically falls back to the next one.',
     dragToSort: 'Drag to sort',
+    moveUp: 'Move up',
+    moveDown: 'Move down',
     primaryModel: 'Primary',
     fallbackModel: 'Fallback {index}',
     setPrimary: 'Set Primary',
@@ -59,6 +78,7 @@ export default {
     enable: 'Enable Watermark',
     enableDesc: 'When enabled, new image uploads will have a watermark applied in the browser.',
     text: 'Watermark Text',
+    textPlaceholder: 'e.g. Your Brand Name',
     position: 'Position',
     posBottomRight: 'Bottom Right',
     posBottomLeft: 'Bottom Left',
@@ -105,7 +125,7 @@ export default {
     title: 'Print Template',
     description: 'Configure company branding and layout for printed documents and PDF exports.',
     companyName: 'Company Name',
-    companyNamePlaceholder: 'e.g. B1OCK Index',
+    companyNamePlaceholder: 'e.g. Acme Studio Ltd.',
     companyNameDesc: 'Displayed in the document header.',
     companyLogo: 'Logo URL',
     companyLogoDesc: 'URL of the company logo image. Leave empty to hide.',
@@ -136,7 +156,9 @@ export default {
     noFlags: 'No feature flags configured',
   },
   notifications: {
-  loadFailedSaveDisabled: 'Failed to load settings. Saving is disabled to protect server configuration',
+    loadFailedSaveDisabled:
+      'Failed to load settings. Saving is disabled to protect server configuration',
+    filterAll: 'All',
     title: 'Notification Channels',
     description:
       'Configure WeCom, DingTalk and other webhook channels. System events are pushed to enabled channels automatically.',

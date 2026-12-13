@@ -5,105 +5,132 @@
     :eyebrow="'Settlement Config'"
     :title="t('purchaseOrder.action.settle')"
     :description="t('purchaseOrder.ui.costModalHint')"
+    :closable="!costSubmitting"
+    :close-on-backdrop="!costSubmitting"
     @update:model-value="handleVisibilityChange"
-    @close="$emit('close')"
   >
-    <template #headerActions>
-      <AppButton
-      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
-        <AppIcon name="x-mark" class="size-5" />
-      </AppButton>
-    </template>
+    <div data-testid="purchase-order-cost-modal" class="space-y-4">
+      <div
+        v-if="isAllocationBlockedByZeroReceipt"
+        data-testid="purchase-order-cost-zero-receipt-notice"
+        class="flex items-start gap-2.5 rounded-2xl border border-warning/30 bg-warning/10 px-4 py-3 text-xs leading-5 text-(--text-main)"
+      >
+        <AppIcon name="information-circle" class="text-warning mt-0.5 size-4 shrink-0" />
+        <span>
+          {{
+            t(
+              'purchaseOrder.ui.allocateBlockedZeroReceipt',
+              '当前采购单尚无已收货数量，暂无法执行成本分摊。'
+            )
+          }}
+        </span>
+      </div>
 
-    <div data-testid="purchase-order-cost-modal" class="grid gap-4 md:grid-cols-2">
-      <AppCard class="p-4">
-        <label class="text-xs font-medium text-(--text-secondary)">
-          {{ t('purchaseOrder.form.remark') }}
-        </label>
-        <AppInput
-          :model-value="costDraft.remark"
-          type="text"
-          class="mt-2"
-          :placeholder="t('purchaseOrder.form.remarkPlaceholder')"
-          @update:model-value="updateCostDraft('remark', $event)"
-        />
-      </AppCard>
-      <div class="grid gap-4 sm:grid-cols-2">
+      <div class="grid gap-4 md:grid-cols-2">
         <AppCard class="p-4">
           <label class="text-xs font-medium text-(--text-secondary)">
-            {{ t('purchaseOrder.form.currency') }}
+            {{ t('purchaseOrder.form.remark') }}
           </label>
-          <AppSelect
-            :model-value="costDraft.currency"
-            :options="currencyOptions"
-            :placeholder="t('purchaseOrder.form.currency')"
-            size="sm"
+          <AppInput
+            :model-value="costDraft.remark"
+            :disabled="costSubmitting"
+            type="text"
             class="mt-2"
-            @update:model-value="updateCostDraft('currency', $event)"
+            :placeholder="t('purchaseOrder.form.remarkPlaceholder')"
+            @update:model-value="updateCostDraft('remark', $event)"
+          />
+        </AppCard>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <AppCard class="p-4">
+            <label class="text-xs font-medium text-(--text-secondary)">
+              {{ t('purchaseOrder.form.currency') }}
+            </label>
+            <AppSelect
+              :model-value="costDraft.currency"
+              :disabled="costSubmitting"
+              :options="currencyOptions"
+              :placeholder="t('purchaseOrder.form.currency')"
+              size="sm"
+              class="mt-2"
+              @update:model-value="updateCostDraft('currency', $event)"
+            />
+          </AppCard>
+          <AppCard class="p-4">
+            <label class="text-xs font-medium text-(--text-secondary)">
+              {{ t('purchaseOrder.form.allocationMethod') }}
+            </label>
+            <AppSelect
+              :model-value="costDraft.allocation_method"
+              :disabled="costSubmitting"
+              :options="allocationMethodOptions"
+              :placeholder="t('purchaseOrder.form.byQuantity')"
+              size="sm"
+              class="mt-2"
+              @update:model-value="updateCostDraft('allocation_method', $event)"
+            />
+          </AppCard>
+        </div>
+        <AppCard class="p-4">
+          <label class="text-xs font-medium text-(--text-secondary)">
+            {{ t('purchaseOrder.form.estimatedShipping') }}
+          </label>
+          <AppInput
+            :model-value="costDraft.estimated_shipping_cost"
+            :disabled="costSubmitting"
+            type="number"
+            numeric
+            min="0"
+            step="0.01"
+            class="mt-2"
+            @update:model-value="updateCostDraft('estimated_shipping_cost', $event)"
           />
         </AppCard>
         <AppCard class="p-4">
           <label class="text-xs font-medium text-(--text-secondary)">
-            {{ t('purchaseOrder.form.allocationMethod') }}
+            {{ t('purchaseOrder.form.estimatedTariff') }}
           </label>
-          <AppSelect
-            :model-value="costDraft.allocation_method"
-            :options="allocationMethodOptions"
-            :placeholder="t('purchaseOrder.form.byQuantity')"
-            size="sm"
+          <AppInput
+            :model-value="costDraft.estimated_tariff_cost"
+            :disabled="costSubmitting"
+            type="number"
+            numeric
+            min="0"
+            step="0.01"
             class="mt-2"
-            @update:model-value="updateCostDraft('allocation_method', $event)"
+            @update:model-value="updateCostDraft('estimated_tariff_cost', $event)"
+          />
+        </AppCard>
+        <AppCard class="p-4">
+          <label class="text-xs font-medium text-(--text-secondary)">
+            {{ t('purchaseOrder.form.actualShipping') }}
+          </label>
+          <AppInput
+            :model-value="costDraft.actual_shipping_cost"
+            :disabled="costSubmitting"
+            type="number"
+            numeric
+            min="0"
+            step="0.01"
+            class="mt-2"
+            @update:model-value="updateCostDraft('actual_shipping_cost', $event)"
+          />
+        </AppCard>
+        <AppCard class="p-4">
+          <label class="text-xs font-medium text-(--text-secondary)">
+            {{ t('purchaseOrder.form.actualTariff') }}
+          </label>
+          <AppInput
+            :model-value="costDraft.actual_tariff_cost"
+            :disabled="costSubmitting"
+            type="number"
+            numeric
+            min="0"
+            step="0.01"
+            class="mt-2"
+            @update:model-value="updateCostDraft('actual_tariff_cost', $event)"
           />
         </AppCard>
       </div>
-      <AppCard class="p-4">
-        <label class="text-xs font-medium text-(--text-secondary)">
-          {{ t('purchaseOrder.form.estimatedShipping') }}
-        </label>
-        <AppInput
-          :model-value="costDraft.estimated_shipping_cost"
-          type="number"
-          step="0.01"
-          class="mt-2"
-          @update:model-value="updateCostDraft('estimated_shipping_cost', $event)"
-        />
-      </AppCard>
-      <AppCard class="p-4">
-        <label class="text-xs font-medium text-(--text-secondary)">
-          {{ t('purchaseOrder.form.estimatedTariff') }}
-        </label>
-        <AppInput
-          :model-value="costDraft.estimated_tariff_cost"
-          type="number"
-          step="0.01"
-          class="mt-2"
-          @update:model-value="updateCostDraft('estimated_tariff_cost', $event)"
-        />
-      </AppCard>
-      <AppCard class="p-4">
-        <label class="text-xs font-medium text-(--text-secondary)">
-          {{ t('purchaseOrder.form.actualShipping') }}
-        </label>
-        <AppInput
-          :model-value="costDraft.actual_shipping_cost"
-          type="number"
-          step="0.01"
-          class="mt-2"
-          @update:model-value="updateCostDraft('actual_shipping_cost', $event)"
-        />
-      </AppCard>
-      <AppCard class="p-4">
-        <label class="text-xs font-medium text-(--text-secondary)">
-          {{ t('purchaseOrder.form.actualTariff') }}
-        </label>
-        <AppInput
-          :model-value="costDraft.actual_tariff_cost"
-          type="number"
-          step="0.01"
-          class="mt-2"
-          @update:model-value="updateCostDraft('actual_tariff_cost', $event)"
-        />
-      </AppCard>
     </div>
 
     <template #footer>
@@ -113,21 +140,23 @@
             {{ t('purchaseOrder.ui.costModalFooterHint') }}
           </p>
         </template>
-        <AppButton
-      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
+        <AppButton variant="secondary" :disabled="costSubmitting" @click="handleCancel">
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton
           variant="outline"
           :loading="costSubmitting"
+          :disabled="costSubmitting"
           :loading-text="t('purchaseOrder.ui.costSaving')"
           @click="$emit('save')"
         >
           {{ t('common.save') }}
         </AppButton>
         <AppButton
-          v-if="canAllocateCurrentPurchaseOrder"
+          v-if="canAllocateCurrentPurchaseOrder || isAllocationBlockedByZeroReceipt"
+          data-testid="purchase-order-cost-allocate-btn"
           :loading="costSubmitting"
+          :disabled="costSubmitting || !canAllocateCurrentPurchaseOrder"
           :loading-text="t('purchaseOrder.ui.costAllocating')"
           @click="$emit('allocate')"
         >
@@ -150,7 +179,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppSelect from '@/components/ui/Select.vue';
 
-defineProps({
+const props = defineProps({
   show: { type: Boolean, default: false },
   t: { type: Function, required: true },
   costDraft: { type: Object, required: true },
@@ -158,12 +187,18 @@ defineProps({
   allocationMethodOptions: { type: Array, default: () => [] },
   costSubmitting: { type: Boolean, default: false },
   canAllocateCurrentPurchaseOrder: { type: Boolean, default: false },
+  isAllocationBlockedByZeroReceipt: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['close', 'save', 'allocate', 'update:cost-draft']);
 
+const handleCancel = () => {
+  if (props.costSubmitting) return;
+  emit('close');
+};
+
 const handleVisibilityChange = (nextVisible) => {
-  if (!nextVisible) {
+  if (!nextVisible && !props.costSubmitting) {
     emit('close');
   }
 };

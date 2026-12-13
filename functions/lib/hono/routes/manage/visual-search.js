@@ -41,8 +41,8 @@ app.post('/sync', requirePermission('products:manage'), async (c) => {
   const rawEnqueue = body?.enqueueLimit;
   const enqueueLimit =
     rawEnqueue === undefined || rawEnqueue === null || rawEnqueue === ''
-      ? 3000
-      : Math.max(0, Math.min(5000, Number(rawEnqueue) || 0));
+      ? 500
+      : Math.max(0, Math.min(2000, Number(rawEnqueue) || 0));
 
   const svc = new VisualSearchService(c.env);
   const enqueueResult =

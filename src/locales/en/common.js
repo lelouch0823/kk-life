@@ -65,6 +65,8 @@ export default {
   networkError: 'Network Error',
   networkErrorRetry: 'Network error, please try again later',
   loadFailed: 'Load Failed',
+  errorDetails: 'View technical details',
+  renderErrorFallback: 'Page rendering encountered an error. Please retry or return to the dashboard.',
   fileNotFound: 'File Not Found',
   fileNotFoundDesc: 'The file you are looking for does not exist or has been deleted.',
   backHome: 'Back to Home',

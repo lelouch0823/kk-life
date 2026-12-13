@@ -123,4 +123,46 @@ export class PurchaseSuggestionRepository {
     }
     return rows;
   }
+
+  /**
+   * 批量查询各变体在途采购量（ordered / shipping 采购单中未收且未取消余量）。
+   * 严格按 D1_MAX_IN_CLAUSE_SIZE 分块，防止超 100 参数上限。
+   * @param {string[]} variantIds
+   * @returns {Promise<Record<string, number>>}
+   */
+  async findInTransitPurchaseQtyByVariantIds(variantIds) {
+    const uniqueIds = [...new Set((Array.isArray(variantIds) ? variantIds : []).filter(Boolean))];
+    if (uniqueIds.length === 0) return {};
+
+    const qtyMap = {};
+    for (const variantIdChunk of chunkArray(uniqueIds, D1_MAX_IN_CLAUSE_SIZE)) {
+      const placeholders = variantIdChunk.map(() => '?').join(',');
+      const { results } = await this.db
+        .prepare(
+          `
+        SELECT
+          poi.variant_id AS variant_id,
+          COALESCE(
+            SUM(MAX(COALESCE(poi.quantity, 0) - COALESCE(poi.received_qty, 0) - COALESCE(poi.cancelled_qty, 0), 0)),
+            0
+          ) AS in_transit_qty
+        FROM purchase_order_items poi
+        JOIN purchase_orders po ON po.id = poi.po_id
+        WHERE poi.variant_id IN (${placeholders})
+          AND po.status IN ('ordered', 'shipping')
+        GROUP BY poi.variant_id
+      `
+        )
+        .bind(...variantIdChunk)
+        .all();
+
+      for (const row of results || []) {
+        if (row?.variant_id) {
+          qtyMap[row.variant_id] = Math.max(0, Number(row.in_transit_qty || 0));
+        }
+      }
+    }
+
+    return qtyMap;
+  }
 }

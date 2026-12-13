@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  acquireProcurementLockHierarchy,
   acquireProcurementResourceLocks,
   releaseProcurementResourceLocks,
+  withPurchaseOrderLock,
 } from '../order-procurement-resource-locks.js';
 
 function createCommandIdempotencyRepo({ insertResults = [] } = {}) {
@@ -112,5 +114,72 @@ describe('order procurement resource locks', () => {
     ).rejects.toThrow(/刷新后重试/);
 
     expect(harness.calls.deletedCommandIds).toEqual(['cmd-3:purchase_order_item-lock:1']);
+  });
+
+  it('acquires locks strictly in global hierarchy order (purchase_order -> purchase_order_item -> pre_order) and uses buildReleaseResourceLockStatement when available', async () => {
+    const releasedResourceLockIds = [];
+    const harness = createCommandIdempotencyRepo();
+    harness.repo.buildReleaseResourceLockStatement = vi.fn((commandId) => ({
+      run: vi.fn(async () => {
+        releasedResourceLockIds.push(commandId);
+        return { meta: { changes: 1 } };
+      }),
+    }));
+
+    const lockRecords = await acquireProcurementLockHierarchy({
+      commandIdempotencyRepo: harness.repo,
+      locks: [
+        { resourceType: 'pre_order', resourceIds: ['ord-2', 'ord-1'] },
+        { resourceType: 'purchase_order_item', resourceIds: ['poi-2', 'poi-1'] },
+        { resourceType: 'purchase_order', resourceIds: ['po-1'] },
+      ],
+      timestamp: 1710000000000,
+      commandId: 'cmd-h1',
+      uuid: () => 'lock-h',
+    });
+
+    expect(harness.calls.insertRecords.map((r) => `${r.command_type}:${r.scope_key}`)).toEqual([
+      'purchase_order_lock:po-1',
+      'purchase_receipt_item_lock:poi-1',
+      'purchase_receipt_item_lock:poi-2',
+      'purchase_pre_order_lock:ord-1',
+      'purchase_pre_order_lock:ord-2',
+    ]);
+
+    await releaseProcurementResourceLocks({
+      commandIdempotencyRepo: harness.repo,
+      lockRecords,
+    });
+    expect(releasedResourceLockIds).toHaveLength(5);
+    expect(harness.calls.deletedCommandIds).toEqual([]);
+  });
+
+  it('withPurchaseOrderLock always releases locks on failure and skips redundant release when committed in batch', async () => {
+    const harnessFail = createCommandIdempotencyRepo();
+    await expect(
+      withPurchaseOrderLock({
+        commandIdempotencyRepo: harnessFail.repo,
+        poId: 'po-1',
+        commandId: 'cmd-fail',
+        fn: async () => {
+          throw new Error('boom');
+        },
+      })
+    ).rejects.toThrow('boom');
+    expect(harnessFail.calls.deletedCommandIds).toEqual(['cmd-fail:purchase_order-lock:1']);
+
+    const harnessBatch = createCommandIdempotencyRepo();
+    const res = await withPurchaseOrderLock({
+      commandIdempotencyRepo: harnessBatch.repo,
+      poId: 'po-1',
+      commandId: 'cmd-ok',
+      fn: async ({ lockReleaseStatements, markReleasedInBatch }) => {
+        expect(lockReleaseStatements).toHaveLength(1);
+        markReleasedInBatch();
+        return 'ok';
+      },
+    });
+    expect(res).toBe('ok');
+    expect(harnessBatch.calls.deletedCommandIds).toEqual([]);
   });
 });

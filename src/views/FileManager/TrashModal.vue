@@ -3,7 +3,7 @@
     v-model="visible"
     :title="t('trash.title')"
     size="5xl"
-    :close-on-backdrop="true"
+    :close-on-backdrop="!actionLoading"
     body-class="p-0 flex flex-col h-[70vh]"
   >
     <div class="flex h-full flex-col bg-(--bg-default)">
@@ -12,8 +12,8 @@
         class="flex h-16 shrink-0 items-center justify-between border-b border-(--border-color) px-6"
       >
         <div class="flex items-center gap-3">
-          <div v-if="files.length > 0" class="text-sm text-(--text-muted)">
-            {{ t('fileManager.totalFiles', { count: files.length }) }}
+          <div v-if="trashItems.length > 0" class="text-sm text-(--text-muted)">
+            {{ t('fileManager.totalFiles', { count: trashItems.length }) }}
           </div>
         </div>
 
@@ -25,10 +25,12 @@
                 {{ t('fileManager.selected', { count: selectedIds.length }) }}
               </span>
               <AppButton
+                v-if="canRestore"
                 variant="outline"
                 size="sm"
                 class="text-primary hover:bg-(--color-primary-bg) hover:text-primary"
-                :disabled="loading"
+                :loading="actionLoading"
+                :disabled="loading || actionLoading"
                 @click="handleRestoreSelected"
               >
                 <template #icon-left>
@@ -37,9 +39,11 @@
                 {{ t('trash.restore') }}
               </AppButton>
               <AppButton
+                v-if="canPermanentDelete"
                 variant="danger"
                 size="sm"
-                :disabled="loading"
+                :loading="actionLoading"
+                :disabled="loading || actionLoading"
                 @click="requestDeleteSelected"
               >
                 <template #icon-left>
@@ -52,11 +56,11 @@
 
           <!-- 清空回收站 -->
           <AppButton
-            v-if="files.length > 0"
+            v-if="trashItems.length > 0 && canPermanentDelete"
             variant="outline"
             size="sm"
             class="group border-danger/30 text-danger hover:bg-danger/10 hover:text-danger"
-            :disabled="loading || selectedIds.length > 0"
+            :disabled="loading || actionLoading || selectedIds.length > 0"
             @click="showEmptyConfirm = true"
           >
             <template #icon-left>
@@ -77,9 +81,36 @@
           <AppIcon name="spinner" class="text-primary size-10 animate-spin" />
         </div>
 
+        <!-- 权限拒绝态 -->
+        <div
+          v-else-if="errorCode === ErrorCode.FORBIDDEN"
+          class="flex h-full items-center justify-center"
+        >
+          <PermissionDeniedState
+            :title="t('trash.permissionDenied')"
+            :description="error || t('trash.permissionDeniedDesc')"
+            required-permission="files:read"
+            @retry="loadTrashData()"
+          />
+        </div>
+
+        <!-- 网络/服务错误态 -->
+        <div v-else-if="error" class="flex h-full items-center justify-center">
+          <EmptyState
+            icon="inbox"
+            :title="t('common.operationFailed')"
+            :description="error"
+            type="danger"
+          >
+            <template #action>
+              <AppButton variant="primary" :text="t('common.retry')" @click="loadTrashData()" />
+            </template>
+          </EmptyState>
+        </div>
+
         <!-- 空状态 -->
         <div
-          v-else-if="files.length === 0"
+          v-else-if="trashItems.length === 0"
           class="animate-in fade-in zoom-in flex h-full flex-col items-center justify-center text-center duration-500"
         >
           <div class="relative mb-6">
@@ -98,7 +129,7 @@
         <div v-else class="h-full overflow-hidden">
           <AppTable
             :columns="columns"
-            :data="files"
+            :data="trashItems"
             :row-class="getRowClass"
             table-layout="fixed"
             @row-click="toggleSelection"
@@ -116,8 +147,8 @@
                   class="flex size-8 shrink-0 items-center justify-center rounded bg-(--bg-muted) text-(--text-muted) opacity-80 grayscale"
                 >
                   <AppImage
-                    v-if="isImage(file.name) && file.thumbnail"
-                    :src="file.thumbnail"
+                    v-if="file.type !== 'folder' && isImage(file) && (file.thumbnail || file.url)"
+                    :src="file.thumbnail || file.url"
                     :alt="file.name"
                     :blurhash="file.blurhash"
                     class="size-full"
@@ -135,9 +166,8 @@
               </div>
             </template>
             <template #cell-originalLocation="{ row: file }">
-              <!-- 原位置 (Clickable in future, now plain text) -->
               <span
-                class="inline-block max-w-[20rem] truncate whitespace-nowrap text-xs text-(--text-secondary) opacity-75"
+                class="inline-block max-w-[20rem] truncate text-xs whitespace-nowrap text-(--text-secondary) opacity-75"
                 :title="file.originalPath || '-'"
               >
                 {{ file.originalPath || '-' }}
@@ -153,13 +183,16 @@
             </template>
             <template #cell-actions="{ row: file }">
               <div
-                class="flex justify-end gap-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+                class="flex justify-end gap-2 opacity-100 transition-opacity lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
               >
                 <AppButton
+                  v-if="canRestore"
                   variant="ghost"
                   size="sm"
                   class="!h-8 !w-8 !px-0 text-success hover:bg-success/10 hover:text-success"
                   :title="t('trash.restore')"
+                  :aria-label="t('trash.restore')"
+                  :disabled="actionLoading"
                   @click.stop="handleRestore(file)"
                 >
                   <template #icon-left>
@@ -167,10 +200,13 @@
                   </template>
                 </AppButton>
                 <AppButton
+                  v-if="canPermanentDelete"
                   variant="ghost"
                   size="sm"
                   class="!h-8 !w-8 !px-0 text-danger hover:bg-danger/10 hover:text-danger"
                   :title="t('trash.deleteForever')"
+                  :aria-label="t('trash.deleteForever')"
+                  :disabled="actionLoading"
                   @click.stop="requestDelete(file)"
                 >
                   <template #icon-left>
@@ -190,7 +226,7 @@
         :title="t('trash.confirmEmptyTitle')"
         :message="t('trash.confirmEmpty')"
         :confirm-text="t('trash.emptyTrash')"
-        :loading="loading"
+        :loading="actionLoading"
         @confirm="handleEmptyTrash"
       />
       <ConfirmDialog
@@ -199,7 +235,7 @@
         :title="t('trash.deleteForever')"
         :message="deleteConfirmMessage"
         :confirm-text="t('trash.deleteForever')"
-        :loading="loading"
+        :loading="actionLoading"
         @confirm="handleDeleteConfirmed"
       />
     </div>
@@ -209,7 +245,10 @@
 <script setup>
 import { ref, computed, watch } from 'vue';
 import { useFileManager } from '@/composables/useFileManager';
+import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
+import { normalizeTrashItem } from '@/adapters/files-ops';
+import { ErrorCode } from '@/utils/error-codes';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -217,6 +256,8 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppTable from '@/components/ui/AppTable.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
+import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 
 const props = defineProps({
   modelValue: {
@@ -227,16 +268,19 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'change']);
 
-// Fix: Use computed for v-model to avoid mutating prop
 const visible = computed({
   get: () => props.modelValue,
   set: (value) => emit('update:modelValue', value),
 });
 
 const { t } = useI18n();
+const { hasPermission, loadPermissions } = useAccessControl();
 const {
   files,
   loading,
+  actionLoading,
+  error,
+  errorCode,
   loadTrashData,
   restoreTrashItems,
   deleteTrashItems,
@@ -250,30 +294,48 @@ const selectedIds = ref([]);
 const showEmptyConfirm = ref(false);
 const showDeleteConfirm = ref(false);
 const pendingDeleteIds = ref([]);
+const canRestore = ref(true);
+const canPermanentDelete = ref(true);
+
+const trashItems = computed(() =>
+  Array.isArray(files.value) ? files.value.map((item) => normalizeTrashItem(item)) : []
+);
 
 const isAllSelected = computed(() => {
-  return files.value.length > 0 && selectedIds.value.length === files.value.length;
+  return trashItems.value.length > 0 && selectedIds.value.length === trashItems.value.length;
 });
 
 const deleteConfirmMessage = computed(() => {
-  // 文案含 {count} 占位符，必须传插值参数，否则用户看到字面 "{count}"
   const base = t('trash.confirmDelete', { count: pendingDeleteIds.value.length });
   if (pendingDeleteIds.value.length > 1) {
     return base;
   }
 
   const [pendingId] = pendingDeleteIds.value;
-  const target = files.value.find((file) => file.id === pendingId);
+  const target = trashItems.value.find((file) => file.id === pendingId);
   return target?.name ? `${base} (${target.name})` : base;
 });
 
-// Watch visibility to load data
+const syncPermissions = () => {
+  loadPermissions()
+    .then(() => {
+      canRestore.value = hasPermission('files:write') || hasPermission('folders:write');
+      canPermanentDelete.value = hasPermission('files:delete') || hasPermission('folders:delete');
+    })
+    .catch(() => {});
+};
+
 watch(
   () => props.modelValue,
-  (visible) => {
-    if (visible) {
+  (isOpen) => {
+    if (isOpen) {
+      syncPermissions();
       loadTrashData();
       selectedIds.value = [];
+    } else {
+      showEmptyConfirm.value = false;
+      showDeleteConfirm.value = false;
+      pendingDeleteIds.value = [];
     }
   }
 );
@@ -282,7 +344,7 @@ const toggleSelectAll = () => {
   if (isAllSelected.value) {
     selectedIds.value = [];
   } else {
-    selectedIds.value = files.value.map((f) => f.id);
+    selectedIds.value = trashItems.value.map((f) => f.id);
   }
 };
 
@@ -327,39 +389,47 @@ const columns = computed(() => [
 ]);
 
 const handleRestore = async (file) => {
+  if (!canRestore.value || actionLoading.value) return;
   if (await restoreTrashItems([file.id])) {
     files.value = files.value.filter((f) => f.id !== file.id);
+    selectedIds.value = selectedIds.value.filter((id) => id !== file.id);
     emit('change');
   }
 };
 
 const requestDelete = (file) => {
+  if (!canPermanentDelete.value || actionLoading.value) return;
   pendingDeleteIds.value = [file.id];
   showDeleteConfirm.value = true;
 };
 
 const handleRestoreSelected = async () => {
-  if (await restoreTrashItems(selectedIds.value)) {
-    files.value = files.value.filter((f) => !selectedIds.value.includes(f.id));
+  if (!canRestore.value || actionLoading.value || selectedIds.value.length === 0) return;
+  const targetIds = [...selectedIds.value];
+  if (await restoreTrashItems(targetIds)) {
+    files.value = files.value.filter((f) => !targetIds.includes(f.id));
     selectedIds.value = [];
     emit('change');
   }
 };
 
 const requestDeleteSelected = () => {
+  if (!canPermanentDelete.value || actionLoading.value) return;
   pendingDeleteIds.value = [...selectedIds.value];
   showDeleteConfirm.value = pendingDeleteIds.value.length > 0;
 };
 
 const handleDeleteConfirmed = async () => {
+  if (!canPermanentDelete.value || actionLoading.value) return;
   if (pendingDeleteIds.value.length === 0) {
     showDeleteConfirm.value = false;
     return;
   }
 
-  if (await deleteTrashItems(pendingDeleteIds.value)) {
-    files.value = files.value.filter((f) => !pendingDeleteIds.value.includes(f.id));
-    selectedIds.value = selectedIds.value.filter((id) => !pendingDeleteIds.value.includes(id));
+  const targetIds = [...pendingDeleteIds.value];
+  if (await deleteTrashItems(targetIds)) {
+    files.value = files.value.filter((f) => !targetIds.includes(f.id));
+    selectedIds.value = selectedIds.value.filter((id) => !targetIds.includes(id));
     showDeleteConfirm.value = false;
     pendingDeleteIds.value = [];
     emit('change');
@@ -367,39 +437,12 @@ const handleDeleteConfirmed = async () => {
 };
 
 const handleEmptyTrash = async () => {
+  if (!canPermanentDelete.value || actionLoading.value) return;
   if (await emptyTrash()) {
     showEmptyConfirm.value = false;
+    selectedIds.value = [];
     await loadTrashData();
     emit('change');
   }
 };
 </script>
-
-<style scoped>
-/* 列表项交错进入动画 */
-tr {
-  animation: slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  opacity: 0;
-  transform: translateY(10px);
-}
-
-@keyframes slideIn {
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.list-enter-active,
-.list-leave-active {
-  transition: all 0.5s ease;
-}
-.list-enter-from,
-.list-leave-to {
-  opacity: 0;
-  transform: translateX(30px);
-}
-.list-move {
-  transition: transform 0.5s ease;
-}
-</style>

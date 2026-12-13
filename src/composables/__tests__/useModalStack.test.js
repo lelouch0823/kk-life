@@ -166,4 +166,53 @@ describe('useModalStack', () => {
     expect(id2).toMatch(/^modal-/);
     expect(id1).not.toBe(id2);
   });
+
+  it('registerLayer 按 floating < drawer < modal < popover 语义分层分配 z-index 并统一分发栈顶 Escape', async () => {
+    await cleanGlobalState();
+    const stack = await getCleanStack();
+
+    const onFloatEsc = vi.fn();
+    const onDrawerEsc = vi.fn();
+    const onModalEsc = vi.fn();
+    const onPopoverEsc = vi.fn();
+
+    const floating = stack.registerLayer({ id: 'layer-float', band: 'floating', onEscape: onFloatEsc });
+    const drawer = stack.registerLayer({ id: 'layer-drawer', band: 'drawer', onEscape: onDrawerEsc });
+    const modal = stack.registerLayer({ id: 'layer-modal', band: 'modal', onEscape: onModalEsc });
+    const popover = stack.registerLayer({ id: 'layer-popover', band: 'popover', onEscape: onPopoverEsc });
+    await nextTick();
+
+    expect(floating.zIndex.value).toBeLessThan(drawer.zIndex.value);
+    expect(drawer.zIndex.value).toBeLessThan(modal.zIndex.value);
+    expect(modal.zIndex.value).toBeLessThan(popover.zIndex.value);
+    expect(popover.isTop.value).toBe(true);
+    expect(modal.isTop.value).toBe(false);
+
+    // 第 1 次按 Esc：仅触发最高层 popover
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(onPopoverEsc).toHaveBeenCalledTimes(1);
+    expect(onModalEsc).not.toHaveBeenCalled();
+
+    // popover 注销后，第 2 次按 Esc 触发 modal
+    popover.unregister();
+    await nextTick();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(onModalEsc).toHaveBeenCalledTimes(1);
+    expect(onDrawerEsc).not.toHaveBeenCalled();
+
+    // 传统未传 onEscape 的 modal 在顶层时，全局分发器不得阻止事件冒泡，交由旧组件自行处理
+    const legacyId = 'legacy-modal-no-esc';
+    stack.register(legacyId);
+    const escEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    document.dispatchEvent(escEvent);
+    expect(escEvent.defaultPrevented).toBe(false);
+    expect(onModalEsc).toHaveBeenCalledTimes(1);
+
+    stack.unregister(legacyId);
+    modal.unregister();
+    drawer.unregister();
+    floating.unregister();
+    await nextTick();
+    expect(document.body.style.overflow).toBe('');
+  });
 });

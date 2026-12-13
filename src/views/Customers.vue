@@ -101,6 +101,17 @@
         <template v-else>
           <!-- Left Side: Main Content -->
           <div class="flex min-w-0 flex-1 flex-col">
+            <!-- 非 403 加载失败提示条（提供重试，避免与空态混淆） -->
+            <div
+              v-if="error && !loading"
+              class="flex items-center justify-between gap-2 border-b border-(--border-danger) bg-(--color-danger-bg) px-4 py-2.5 text-xs text-(--color-danger-text)"
+            >
+              <span>{{ error }}</span>
+              <AppButton variant="ghost" size="sm" @click="loadCustomers">
+                {{ t('common.action.retry', '重试') }}
+              </AppButton>
+            </div>
+
             <!-- 客户列表 -->
             <div class="flex-1 overflow-auto p-4 lg:p-0">
               <!-- 桌面端表格 (lg+) -->
@@ -239,10 +250,10 @@
             </div>
           </div>
 
-          <!-- Right Side: Detail Panel (Desktop Push) -->
+          <!-- Right Side: Detail Panel (Desktop Push — 严格按断点单实例挂载，杜绝桌面后台偷开 Teleport Modal) -->
           <div
-            v-if="showDetailPanel"
-            class="hidden w-96 shrink-0 flex-col border-l border-(--border-color) bg-(--bg-card) transition-all duration-300 ease-out-expo lg:flex"
+            v-if="showDetailPanel && isDesktop"
+            class="flex w-96 shrink-0 flex-col border-l border-(--border-color) bg-(--bg-card) transition-all duration-300 ease-out-expo"
           >
             <CustomerDetailContent
               :customer="viewingCustomer"
@@ -252,10 +263,10 @@
             />
           </div>
 
-          <!-- Mobile Overlay Panel -->
+          <!-- Mobile Overlay Panel（仅窄屏挂载） -->
           <CustomerDetailPanel
+            v-else-if="showDetailPanel && !isDesktop"
             v-model="showDetailPanel"
-            class="lg:hidden"
             :customer="viewingCustomer"
             @refresh="loadCustomers"
             @edit="openEditModal"
@@ -268,6 +279,8 @@
     <Modal
       v-model="showFormModal"
       :title="editingId ? t('customer.manage.editTitle') : t('customer.manage.createTitle')"
+      :closable="!formSubmitting"
+      :close-on-backdrop="!formSubmitting"
     >
       <CustomerForm
         v-if="showFormModal"
@@ -279,7 +292,12 @@
     </Modal>
 
     <!-- 批量添加标签弹窗 -->
-    <Modal v-model="showTagModal" :title="t('customer.manage.batchAddTag')">
+    <Modal
+      v-model="showTagModal"
+      :title="t('customer.manage.batchAddTag')"
+      :closable="!batchTagProcessing"
+      :close-on-backdrop="!batchTagProcessing"
+    >
       <div class="space-y-4 p-4">
         <p class="text-sm text-(--text-secondary)">
           {{
@@ -317,7 +335,7 @@
     </Modal>
 
     <!-- 客户导入弹窗 -->
-    <CustomerImportModal v-model="showImportModal" @imported="loadCustomers" />
+    <CustomerImportModal v-model="showImportModal" @imported="handleCustomersImported" />
 
     <!-- 批量操作浮动栏 -->
     <FloatingSelectionBar :visible="selectedIds.length > 0">
@@ -410,6 +428,8 @@ import ManagementListShell from '@/design-system/patterns/ManagementListShell.vu
 import CustomerImportModal from '@/components/customer/CustomerImportModal.vue';
 import { ErrorCode, isAuthError } from '@/utils/error-codes';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
+import { isDefiniteClientRejection } from '@/composables/useDomainCommand';
 import { triggerBlobDownload } from '@/utils/download';
 import {
   completeDownloadTask,
@@ -427,8 +447,26 @@ const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetch } = useAuth();
 const { setContext } = useAI();
-const { subscribeModule } = useAppRefreshBus();
+const { subscribeModule, publishDomainRefresh, getTopicVersion } = useAppRefreshBus();
 const { addView: addRecentView } = useRecentViews();
+
+// 响应式桌面断点（>=1024px）：用于严格单实例挂载桌面推入侧栏 vs 移动 Modal
+const resolveIsDesktop = () => {
+  if (typeof window === 'undefined') return true;
+  if (typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    if (mq && typeof mq.matches === 'boolean') {
+      // jsdom 未模拟 CSS media query 时默认 matches=false 但 innerWidth=1024，按宽度兜底
+      return mq.matches || (window.innerWidth >= 1024 && mq.media === '(min-width: 1024px)' && !mq.onchange);
+    }
+  }
+  return window.innerWidth >= 1024;
+};
+const isDesktop = ref(resolveIsDesktop());
+let desktopMediaQuery = null;
+const handleDesktopMediaChange = (event) => {
+  isDesktop.value = Boolean(event?.matches);
+};
 
 const loading = ref(false);
 const error = ref('');
@@ -443,6 +481,12 @@ const editingCustomer = ref(null);
 const showDetailPanel = ref(false);
 const viewingCustomer = ref(null);
 let stopCustomersRefreshSubscription = null;
+let seenCustomersVersion = getTopicVersion?.('customers') || 0;
+let seenGlobalVersion = getTopicVersion?.('') || 0;
+let isCustomersDeactivated = false;
+
+const customerFormIdem = createIdempotencyKeyTracker();
+const batchTagIdem = createIdempotencyKeyTracker();
 
 // 批量选择状态
 const selectedIds = ref([]);
@@ -465,7 +509,7 @@ const segmentVariantMap = {
   new: 'info',
 };
 
-const columns = [
+const columns = computed(() => [
   { key: 'selection', label: '', align: 'center', width: '48px', class: 'px-0' },
   { key: 'name', label: t('customer.form.name') },
   { key: 'contact', label: t('customer.form.contact') },
@@ -474,17 +518,24 @@ const columns = [
   { key: 'tags', label: t('customer.form.tags') },
   { key: 'createdAt', label: t('common.createdAt', 'Created At') },
   { key: 'actions', label: '' },
-];
+]);
 
 const { clearSelection, getRowClass, handleCreated, selectItem } = useManagedListSelection();
 
-// 批量选择计算属性
+// 批量选择计算属性（严格按当前页 ID 交集判定，避免翻页/搜索后误判全选）
+const currentPageSelectedCount = computed(() => {
+  if (customers.value.length === 0 || selectedIds.value.length === 0) return 0;
+  const selectedSet = new Set(selectedIds.value);
+  return customers.value.reduce((count, c) => (selectedSet.has(c.id) ? count + 1 : count), 0);
+});
+
 const isAllSelected = computed(
-  () => customers.value.length > 0 && selectedIds.value.length === customers.value.length
+  () => customers.value.length > 0 && currentPageSelectedCount.value === customers.value.length
 );
 
 const isPartialSelected = computed(
-  () => selectedIds.value.length > 0 && selectedIds.value.length < customers.value.length
+  () =>
+    currentPageSelectedCount.value > 0 && currentPageSelectedCount.value < customers.value.length
 );
 
 const isIdSelected = (id) => selectedIds.value.includes(id);
@@ -530,8 +581,26 @@ const loadCustomers = async (params = {}) => {
     if (requestId !== customersRequestId) return;
 
     if (result.success) {
-      customers.value = result.data;
-      setFromResponse(result.pagination);
+      const nextList = Array.isArray(result.data)
+        ? result.data
+        : Array.isArray(result.data?.list)
+          ? result.data.list
+          : [];
+      customers.value = nextList;
+      if (result.pagination) {
+        setFromResponse(result.pagination);
+      } else if (result.data && typeof result.data === 'object' && !Array.isArray(result.data)) {
+        setFromResponse(result.data);
+      }
+      // 同步刷新当前已打开详情的客户快照（如在标签 Tab 增删标签后同步到概览 Tab）
+      if (viewingCustomer.value?.id) {
+        const refreshedViewing = nextList.find((c) => c.id === viewingCustomer.value.id);
+        if (refreshedViewing) {
+          viewingCustomer.value = refreshedViewing;
+        }
+      }
+      seenCustomersVersion = getTopicVersion?.('customers') || seenCustomersVersion;
+      seenGlobalVersion = getTopicVersion?.('') || seenGlobalVersion;
       return;
     }
     if ((result.error || result.message || '').includes('权限不足')) {
@@ -557,23 +626,33 @@ const loadCustomers = async (params = {}) => {
 };
 
 const handleSearch = () => {
+  clearBatchSelection();
   resetToFirst();
   loadCustomers();
 };
 
 const changePage = (page) => {
+  clearBatchSelection();
   loadCustomers({ page });
+};
+
+const handleCustomersImported = () => {
+  clearBatchSelection();
+  publishDomainRefresh?.('customers', { action: 'import' });
+  loadCustomers();
 };
 
 const openCreateModal = () => {
   editingId.value = null;
   editingCustomer.value = null;
+  customerFormIdem.reset();
   showFormModal.value = true;
 };
 
 const openEditModal = (customer) => {
   editingId.value = customer.id;
   editingCustomer.value = { ...customer }; // Clone
+  customerFormIdem.reset();
   showFormModal.value = true;
 };
 
@@ -593,26 +672,39 @@ const handleFormSubmit = async (formData) => {
   if (formSubmitting.value) return;
   formSubmitting.value = true;
   try {
-    const url = editingId.value ? `${API.MANAGE_CUSTOMER}/${editingId.value}` : API.MANAGE_CUSTOMER;
-
-    const method = editingId.value ? 'PUT' : 'POST';
+    const isEdit = Boolean(editingId.value);
+    const url = isEdit ? `${API.MANAGE_CUSTOMER}/${editingId.value}` : API.MANAGE_CUSTOMER;
+    const method = isEdit ? 'PUT' : 'POST';
+    const idempotencyKey = customerFormIdem.resolve({
+      action: isEdit ? 'update' : 'create',
+      id: editingId.value || null,
+      formData,
+    });
 
     const res = await authFetch(url, {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
       body: JSON.stringify(formData),
     });
 
     const result = await res.json();
 
     if (result.success) {
+      customerFormIdem.reset();
       addToast({
-        message: editingId.value ? t('common.updateSuccess') : t('common.createSuccess'),
+        message: isEdit ? t('common.updateSuccess') : t('common.createSuccess'),
         type: 'success',
       });
       showFormModal.value = false;
+      publishDomainRefresh?.('customers', {
+        action: isEdit ? 'update' : 'create',
+        customerId: editingId.value || result.data?.id || null,
+      });
 
-      if (editingId.value) {
+      if (isEdit) {
         loadCustomers();
 
         if (viewingCustomer.value && viewingCustomer.value.id === editingId.value) {
@@ -639,12 +731,16 @@ const handleFormSubmit = async (formData) => {
         },
       });
     } else {
+      customerFormIdem.reset();
       addToast({
         message: result.error || result.message || t('common.operationFailed'),
         type: 'error',
       });
     }
   } catch (_e) {
+    if (isDefiniteClientRejection(_e)) {
+      customerFormIdem.reset();
+    }
     // 后端 4xx（重复手机号、校验失败等）会抛 AppError，
     // 必须透出业务错误文案而不是一律显示"网络错误"
     addToast({ message: extractErrorMessage(_e, t('common.networkError')), type: 'error' });
@@ -661,17 +757,23 @@ const handleBatchAddTag = async () => {
 
   batchTagProcessing.value = true;
   try {
+    const payload = {
+      ids: [...selectedIds.value],
+      tag: newTag.value.trim(),
+    };
+    const idempotencyKey = batchTagIdem.resolve({ action: 'batchAddTag', payload });
     const res = await authFetch(API.MANAGE_CUSTOMER_BATCH_TAGS, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ids: selectedIds.value,
-        tag: newTag.value.trim(),
-      }),
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify(payload),
     });
     const result = await res.json();
 
     if (result.success) {
+      batchTagIdem.reset();
       addToast({
         message: t('customer.manage.batchAddTagSuccess'),
         type: 'success',
@@ -679,16 +781,21 @@ const handleBatchAddTag = async () => {
       showTagModal.value = false;
       newTag.value = '';
       clearBatchSelection();
+      publishDomainRefresh?.('customers', { action: 'batchAddTag' });
       loadCustomers();
     } else {
+      batchTagIdem.reset();
       addToast({
         message: result.message || result.error || t('common.operationFailed'),
         type: 'error',
       });
     }
   } catch (e) {
+    if (isDefiniteClientRejection(e)) {
+      batchTagIdem.reset();
+    }
     console.error('Batch add tag error:', e);
-    addToast({ message: t('common.networkError'), type: 'error' });
+    addToast({ message: extractErrorMessage(e, t('common.networkError')), type: 'error' });
   } finally {
     batchTagProcessing.value = false;
   }
@@ -830,29 +937,50 @@ const stopCustomersRefreshSubscriptionSafe = () => {
 };
 
 onMounted(() => {
+  isCustomersDeactivated = false;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    desktopMediaQuery = window.matchMedia('(min-width: 1024px)');
+    desktopMediaQuery?.addEventListener?.('change', handleDesktopMediaChange);
+  }
   startCustomersRefreshSubscription();
 
   loadCustomers();
 });
 
 // keep-alive 下首次进入 onMounted 与 onActivated 都会触发，
-// 用 initialized 标志去重，避免重复请求
-let customersActivated = false;
+// 用 deactivated + 版本化脏标精准决定补刷，避免丢事件或重复请求
 onActivated(() => {
   startCustomersRefreshSubscription();
-  if (!customersActivated) {
-    customersActivated = true;
+  if (!isCustomersDeactivated) {
     return;
   }
-  loadCustomers();
+  isCustomersDeactivated = false;
+  const currentCustomersVersion = getTopicVersion?.('customers') || 0;
+  const currentGlobalVersion = getTopicVersion?.('') || 0;
+  const isDirty =
+    currentCustomersVersion !== seenCustomersVersion ||
+    currentGlobalVersion !== seenGlobalVersion;
+  if (isDirty || customers.value.length === 0) {
+    loadCustomers();
+  }
 });
 
 onDeactivated(() => {
+  isCustomersDeactivated = true;
   stopCustomersRefreshSubscriptionSafe();
 });
 
 onUnmounted(() => {
+  desktopMediaQuery?.removeEventListener?.('change', handleDesktopMediaChange);
+  desktopMediaQuery = null;
   stopCustomersRefreshSubscriptionSafe();
+});
+
+watch(showFormModal, (open) => {
+  if (!open) customerFormIdem.reset();
+});
+watch(showTagModal, (open) => {
+  if (!open) batchTagIdem.reset();
 });
 
 watch([showDetailPanel, viewingCustomer], ([isOpen, customer]) => {
@@ -872,14 +1000,14 @@ watch([showDetailPanel, viewingCustomer], ([isOpen, customer]) => {
   });
 });
 
-// 监听路由 query 中 id 参数变化，支持从最近访问跳转。
-// 目标客户不在当前页时先按搜索定位，静默无动作会让"点了没反应"。
+// 监听路由 query 中 id 参数变化（含首次直达 immediate: true），支持从最近访问或外链直接定位客户
 watch(
   () => route.query.id,
   async (newId) => {
-    if (!newId) return;
+    const resolvedId = Array.isArray(newId) ? newId[0] : newId;
+    if (!resolvedId) return;
     if (customers.value.length > 0) {
-      const customer = customers.value.find((c) => c.id === newId);
+      const customer = customers.value.find((c) => c.id === resolvedId);
       if (customer) {
         openDetail(customer);
         return;
@@ -887,7 +1015,7 @@ watch(
     }
     // 当前页找不到：尝试按 id 从服务端拉取该客户
     try {
-      const res = await authFetch(`${API.MANAGE_CUSTOMER}/${newId}`);
+      const res = await authFetch(`${API.MANAGE_CUSTOMER}/${resolvedId}`);
       const result = await res.json();
       if (result.success && result.data) {
         openDetail(result.data);
@@ -895,7 +1023,8 @@ watch(
     } catch (_err) {
       // 拉取失败保持静默（页面仍有常规错误通道），不打断浏览
     }
-  }
+  },
+  { immediate: true }
 );
 
 // 当详情面板关闭时，自动清理 URL 中的 id 参数

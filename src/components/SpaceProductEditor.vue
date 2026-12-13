@@ -1,6 +1,7 @@
 <template>
   <Modal
     :model-value="true"
+    :aria-label="form.name || t('spaceManager.productInfo')"
     size="6xl"
     body-class="!p-0"
     @update:model-value="handleModalVisibility"
@@ -33,7 +34,13 @@
         >
           {{ t('spaceManager.media') }}
         </AppButton>
-        <AppButton variant="ghost" size="sm" class="ml-2 !w-8 !px-0" @click="requestClose">
+        <AppButton
+          variant="ghost"
+          size="sm"
+          class="ml-2 !w-8 !px-0"
+          :aria-label="t('common.close')"
+          @click="requestClose"
+        >
           <template #icon-left>
             <AppIcon name="x-mark" class="size-5" />
           </template>
@@ -263,6 +270,7 @@
                 variant="secondary"
                 size="sm"
                 class="!h-8 !w-8 !px-0 text-primary"
+                :aria-label="t('spaceManager.addFile')"
                 @click="showFileSelector = true"
               >
                 <template #icon-left>
@@ -270,7 +278,13 @@
                 </template>
               </AppButton>
             </Tooltip>
-            <AppButton variant="ghost" size="sm" class="!h-8 !w-8 !px-0" @click="requestClose">
+            <AppButton
+              variant="ghost"
+              size="sm"
+              class="!h-8 !w-8 !px-0"
+              :aria-label="t('common.close')"
+              @click="requestClose"
+            >
               <template #icon-left>
                 <AppIcon name="x-mark" class="size-6" />
               </template>

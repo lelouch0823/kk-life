@@ -8,8 +8,9 @@
       <div
         v-for="flight in flights"
         :key="flight.id"
+        :ref="(el) => bindFlightElement(flight, el)"
         class="kk-fly-capsule fixed top-0 left-0 flex size-9 items-center justify-center rounded-full border-2 bg-(--bg-card) shadow-lg"
-        :style="getFlightStyle(flight)"
+        :style="getInitialCapsuleStyle(flight)"
       >
         <img
           v-if="flight.imageUrl"
@@ -38,16 +39,17 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, reactive, watch } from 'vue';
+import { onBeforeUnmount, watch } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
 
 const { flights, completeFlight, flushFlights } = useSalesFlyToBag();
 
-const frameStyles = reactive({});
-let rafId = null;
+const SAMPLE_STEPS = 18;
+const activeAnimations = new Map();
+const fallbackTimers = new Map();
 
-// 轻盈加速曲线：起飞干脆，过弧顶后受“重力”自然加速落入袋口
+// 轻盈加速曲线：起飞干脆，过弧顶后受重力自然加速落入袋口
 const easeFlyCurve = (t) => {
   if (t < 0.4) {
     return 0.4 * Math.pow(t / 0.4, 0.85);
@@ -56,16 +58,14 @@ const easeFlyCurve = (t) => {
   return 0.4 + 0.6 * (u * u * (1.8 - 0.8 * u));
 };
 
-const computeCapsuleStyle = (flight, rawProgress) => {
+const computeFrameSample = (flight, rawProgress) => {
   const p = Math.min(1, Math.max(0, rawProgress));
   const t = easeFlyCurve(p);
   const inv = 1 - t;
 
-  // 二次贝塞尔抛物线坐标
   const x = inv * inv * flight.startX + 2 * inv * t * flight.ctrlX + t * t * flight.endX;
   const y = inv * inv * flight.startY + 2 * inv * t * flight.ctrlY + t * t * flight.endY;
 
-  // 缩放曲线：0->0.22 弹射放大至 1.14，0.22->1.0 收束落入袋口至 0.34
   let scale = 1;
   if (p < 0.22) {
     scale = 0.72 + (p / 0.22) * 0.42;
@@ -74,72 +74,113 @@ const computeCapsuleStyle = (flight, rawProgress) => {
     scale = 1.14 - down * down * 0.8;
   }
 
-  // 微旋转倾角
   const deg = -10 + p * 22;
-  // 末段 12% 柔和融入袋口
   const opacity = p > 0.88 ? Math.max(0.15, 1 - ((p - 0.88) / 0.12) * 0.85) : 1;
 
   return {
     transform: `translate3d(${(x - 18).toFixed(1)}px, ${(y - 18).toFixed(1)}px, 0) scale(${scale.toFixed(3)}) rotate(${deg.toFixed(1)}deg)`,
-    opacity: opacity.toFixed(3),
+    opacity: Number(opacity.toFixed(3)),
+    offset: Number(p.toFixed(4)),
+  };
+};
+
+const buildKeyframes = (flight) => {
+  const frames = [];
+  for (let i = 0; i <= SAMPLE_STEPS; i += 1) {
+    frames.push(computeFrameSample(flight, i / SAMPLE_STEPS));
+  }
+  return frames;
+};
+
+const getInitialCapsuleStyle = (flight) => {
+  const start = computeFrameSample(flight, 0);
+  return {
+    transform: start.transform,
+    opacity: String(start.opacity),
     borderColor: 'var(--sales-gold, var(--color-primary))',
     boxShadow: '0 6px 18px rgba(184, 147, 90, 0.32)',
   };
 };
 
-const getFlightStyle = (flight) =>
-  frameStyles[flight.id] || computeCapsuleStyle(flight, 0);
-
-const stopLoop = () => {
-  if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(rafId);
+const cleanupFlightRuntime = (flightId) => {
+  const anim = activeAnimations.get(flightId);
+  if (anim) {
+    activeAnimations.delete(flightId);
+    try {
+      anim.cancel();
+    } catch {
+      // ignore
+    }
   }
-  rafId = null;
+  const timer = fallbackTimers.get(flightId);
+  if (timer) {
+    clearTimeout(timer);
+    fallbackTimers.delete(flightId);
+  }
 };
 
-const tick = (now) => {
-  const active = [...flights.value];
-  if (active.length === 0) {
-    stopLoop();
+/**
+ * 使用 Web Animations API（WAAPI）将二次贝塞尔飞行直接下沉至浏览器合成器线程，
+ * 全程零 Vue 响应式逐帧重绘，低端机亦可稳定 60fps。
+ */
+const bindFlightElement = (flight, el) => {
+  if (!el) {
+    cleanupFlightRuntime(flight.id);
+    return;
+  }
+  if (activeAnimations.has(flight.id) || fallbackTimers.has(flight.id)) {
     return;
   }
 
-  const landedIds = [];
-  for (const flight of active) {
-    const raw = (now - flight.startedAt) / flight.duration;
-    if (raw >= 1) {
-      landedIds.push(flight.id);
-    } else {
-      frameStyles[flight.id] = computeCapsuleStyle(flight, raw);
+  if (typeof el.animate === 'function') {
+    try {
+      const animation = el.animate(buildKeyframes(flight), {
+        duration: Math.max(120, Number(flight.duration || 500)),
+        easing: 'linear',
+        fill: 'forwards',
+      });
+      activeAnimations.set(flight.id, animation);
+      const settle = () => {
+        if (!activeAnimations.has(flight.id)) return;
+        activeAnimations.delete(flight.id);
+        completeFlight(flight.id);
+      };
+      animation.onfinish = settle;
+      animation.oncancel = settle;
+      return;
+    } catch {
+      // 极老内核不支持 WAAPI 时走定时器兜底
     }
   }
 
-  for (const id of landedIds) {
-    delete frameStyles[id];
-    completeFlight(id);
-  }
-
-  if (flights.value.length > 0 && typeof requestAnimationFrame === 'function') {
-    rafId = requestAnimationFrame(tick);
-  } else {
-    stopLoop();
-  }
+  const timer = setTimeout(() => {
+    fallbackTimers.delete(flight.id);
+    completeFlight(flight.id);
+  }, Math.min(360, Number(flight.duration || 300)));
+  fallbackTimers.set(flight.id, timer);
 };
 
+// 同步清理已从列表提前移除（如并发上限淘汰）的动画句柄
 watch(
-  () => flights.value.length,
-  (len) => {
-    if (len > 0 && rafId === null && typeof requestAnimationFrame === 'function') {
-      rafId = requestAnimationFrame(tick);
-    } else if (len === 0) {
-      stopLoop();
+  () => flights.value.map((f) => f.id),
+  (activeIds) => {
+    const valid = new Set(activeIds);
+    for (const id of [...activeAnimations.keys()]) {
+      if (!valid.has(id)) cleanupFlightRuntime(id);
     }
-  },
-  { immediate: true }
+    for (const id of [...fallbackTimers.keys()]) {
+      if (!valid.has(id)) cleanupFlightRuntime(id);
+    }
+  }
 );
 
 onBeforeUnmount(() => {
-  stopLoop();
+  for (const id of [...activeAnimations.keys()]) {
+    cleanupFlightRuntime(id);
+  }
+  for (const id of [...fallbackTimers.keys()]) {
+    cleanupFlightRuntime(id);
+  }
   flushFlights();
 });
 </script>

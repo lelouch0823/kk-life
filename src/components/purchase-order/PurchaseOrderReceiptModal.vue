@@ -10,17 +10,28 @@
         '只提交本次实际到货数量，系统会自动推进采购、订单和库存投影。'
       )
     "
+    :closable="!receiptSubmitting"
+    :close-on-backdrop="!receiptSubmitting"
     @update:model-value="handleVisibilityChange"
-    @close="$emit('close')"
   >
-    <template #headerActions>
-      <AppButton
-      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
-        <AppIcon name="x-mark" class="size-5" />
-      </AppButton>
-    </template>
-
     <div data-testid="purchase-order-receipt-modal" class="space-y-3">
+      <div
+        v-if="receiptBatchCount > 1"
+        data-testid="purchase-order-receipt-batch-notice"
+        class="flex items-start gap-2.5 rounded-2xl border border-info/30 bg-info/10 px-4 py-3 text-xs leading-5 text-(--text-main)"
+      >
+        <AppIcon name="information-circle" class="text-info mt-0.5 size-4 shrink-0" />
+        <span>
+          {{
+            t(
+              'purchaseOrder.ui.d1BatchSplitNotice',
+              '为满足单次事务上限（关联预订单每批最多 4 行 / 补货每批最多 6 行），本次 {lines} 行将自动分 {batches} 批依次提交。',
+              { lines: receiptDraftSelectedCount, batches: receiptBatchCount }
+            )
+          }}
+        </span>
+      </div>
+
       <AppCard v-for="entry in receiptDrafts" :key="entry.purchase_order_item_id" class="p-4">
         <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div class="min-w-0">
@@ -68,8 +79,11 @@
               </label>
               <AppInput
                 v-model="entry.received_qty"
+                :disabled="receiptSubmitting"
                 type="number"
+                numeric
                 min="0"
+                :max="entry.max_receivable"
                 step="1"
                 class="mt-2 text-center"
                 size="sm"
@@ -84,6 +98,7 @@
               </label>
               <AppInput
                 v-model="entry.note"
+                :disabled="receiptSubmitting"
                 type="text"
                 class="mt-2"
                 size="sm"
@@ -116,12 +131,11 @@
             </span>
           </div>
         </template>
-        <AppButton
-      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
+        <AppButton variant="secondary" :disabled="receiptSubmitting" @click="handleCancel">
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton
-          :disabled="receiptSubmitDisabled"
+          :disabled="receiptSubmitDisabled || receiptSubmitting"
           :loading="receiptSubmitting"
           :loading-text="t('purchaseOrder.ui.receiptSubmitting', '提交中...')"
           @click="$emit('submit')"
@@ -142,12 +156,13 @@ import AppCard from '@/components/ui/AppCard.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 
-defineProps({
+const props = defineProps({
   show: { type: Boolean, default: false },
   t: { type: Function, required: true },
   receiptDrafts: { type: Array, default: () => [] },
   receiptDraftSelectedCount: { type: Number, default: 0 },
   receiptDraftSelectedQty: { type: Number, default: 0 },
+  receiptBatchCount: { type: Number, default: 0 },
   receiptSubmitDisabled: { type: Boolean, default: false },
   receiptSubmitting: { type: Boolean, default: false },
   formatInteger: { type: Function, required: true },
@@ -156,8 +171,13 @@ defineProps({
 
 const emit = defineEmits(['close', 'submit']);
 
+const handleCancel = () => {
+  if (props.receiptSubmitting) return;
+  emit('close');
+};
+
 const handleVisibilityChange = (nextVisible) => {
-  if (!nextVisible) {
+  if (!nextVisible && !props.receiptSubmitting) {
     emit('close');
   }
 };

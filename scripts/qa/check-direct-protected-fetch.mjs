@@ -7,9 +7,12 @@ const DEFAULT_SRC_DIR = 'src';
 const DEFAULT_ALLOWLIST = new Set(['src/composables/useAuth.ts']);
 const PROTECTED_PATTERNS = [
   /\/api\/manage\b/i,
-  /\/api\/v1\/permissions\b/i,
+  /\/api\/sales\b/i,
+  /\/api\/v1\b/i,
   /\bAPI\.MANAGE_[A-Z0-9_]+\b/,
+  /\bAPI\.SALES_[A-Z0-9_]+\b/,
   /\bAPI\.PERMISSIONS_[A-Z0-9_]+\b/,
+  /\bAPI\.V1_[A-Z0-9_]+\b/,
   /\bAPI_PREFIX\b/,
 ];
 const IDENTIFIER_PATTERN = /^[A-Za-z_$][\w$]*$/;

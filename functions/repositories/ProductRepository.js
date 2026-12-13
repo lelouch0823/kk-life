@@ -38,9 +38,11 @@ export class ProductRepository {
     });
     db;
     _pinyinMatchCache;
+    _populatedCategoriesPromise;
     constructor(db) {
         this.db = db;
         this._pinyinMatchCache = new Map();
+        this._populatedCategoriesPromise = null;
     }
     /**
      * 针对拼音/中拼混合检索词，在有界活跃商品集（LIMIT 4000）与在售品类树中执行精准连续拼音召回，
@@ -227,20 +229,29 @@ export class ProductRepository {
         `;
     }
     async _hasPopulatedCategoriesTable() {
-        const hasTable = await this._hasOptionalTable('categories');
-        if (!hasTable) return false;
-        try {
-            const row = await queryFirst(
-                this.db,
-                'SELECT 1 AS ok FROM categories LIMIT 1',
-                [],
-                { label: 'product.filter.categories_non_empty' }
-            );
-            return Boolean(row);
+        if (this._populatedCategoriesPromise) {
+            return this._populatedCategoriesPromise;
         }
-        catch {
-            return false;
-        }
+        const checkPromise = (async () => {
+            const hasTable = await this._hasOptionalTable('categories');
+            if (!hasTable) return false;
+            try {
+                const row = await queryFirst(
+                    this.db,
+                    'SELECT 1 AS ok FROM categories LIMIT 1',
+                    [],
+                    { label: 'product.filter.categories_non_empty' }
+                );
+                return Boolean(row);
+            }
+            catch {
+                // 瞬态异常不写入实例级缓存，下次调用允许重试
+                this._populatedCategoriesPromise = null;
+                return false;
+            }
+        })();
+        this._populatedCategoriesPromise = checkPromise;
+        return checkPromise;
     }
     async buildProductFilterClause(filters = {}, { omit = [] } = {}) {
         const clauses = [];

@@ -7,6 +7,8 @@
  * - 默认 VISUAL_SEARCH_ENABLED = false，待完成额度标定与首版快照后再显式开启
  */
 
+import { parseBooleanFlag } from '../../../shared/utils/boolean.js';
+
 export const DEFAULT_VISUAL_EMBEDDING_PROVIDER = 'workers-ai';
 export const DEFAULT_VISUAL_EMBEDDING_MODEL = '@cf/google/embeddinggemma-2';
 export const DEFAULT_VISUAL_EMBEDDING_DIM = 512;
@@ -18,14 +20,6 @@ export const DEFAULT_ONLINE_SHARE = 0.7;
 export const DEFAULT_MAX_IMAGE_BYTES = 1_572_864; // 1.5 MiB
 export const DEFAULT_VECTOR_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 export const VISUAL_SNAPSHOT_R2_PREFIX = 'internal/visual-index/v1/';
-
-function parseBooleanFlag(raw, fallback = false) {
-  if (raw === undefined || raw === null || raw === '') return fallback;
-  const normalized = String(raw).trim().toLowerCase();
-  if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
-  if (normalized === 'false' || normalized === '0' || normalized === 'no') return false;
-  return fallback;
-}
 
 function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   const num = Number(raw);

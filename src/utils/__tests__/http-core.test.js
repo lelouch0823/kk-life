@@ -86,4 +86,49 @@ describe('http-core request', () => {
       data: {},
     });
   });
+
+  it('keeps caller AbortSignal wired after receiving response headers so body streaming can still be aborted', async () => {
+    const caller = new AbortController();
+    let capturedSignal;
+    globalThis.fetch = vi.fn(async (_url, options = {}) => {
+      capturedSignal = options.signal;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true }),
+      };
+    });
+
+    const response = await request('/api/manage/ai/stream', {
+      signal: caller.signal,
+      timeout: 5000,
+    });
+
+    expect(response.ok).toBe(true);
+    expect(capturedSignal.aborted).toBe(false);
+
+    // 响应头返回后，调用方仍可主动中止响应体读取，绝不能在 request() finally 中被提前拆链
+    caller.abort();
+    expect(capturedSignal.aborted).toBe(true);
+  });
+
+  it('preserves structured backend error code on thrown AppError', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      statusText: 'Forbidden',
+      json: async () => ({
+        success: false,
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        error: '请先修改初始密码',
+      }),
+    });
+
+    await expect(request('/api/manage/orders')).rejects.toMatchObject({
+      name: 'AppError',
+      status: 403,
+      code: 'PASSWORD_CHANGE_REQUIRED',
+      message: '请先修改初始密码',
+    });
+  });
 });

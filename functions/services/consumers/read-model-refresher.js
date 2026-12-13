@@ -10,7 +10,10 @@ import {
   SystemStatsProjectionRefreshService,
 } from '../SystemStatsProjectionRefreshService.js';
 import { VariantSnapshotProjectionRefreshService } from '../VariantSnapshotProjectionRefreshService.js';
-import { shouldRefreshDashboardProjection, shouldRefreshManageStatsProjection } from './_shared.js';
+import {
+  shouldRefreshDashboardProjection,
+  shouldRefreshManageStatsProjection,
+} from './_event-predicates.js';
 
 function collectVariantIdsFromValue(value, targetSet) {
   if (!value) return;

@@ -1,7 +1,7 @@
 <template>
   <div class="flex min-h-full flex-col">
     <Transition name="sales-panel-fade" mode="out-in">
-      <!-- 结构化骨架屏（与 Sales.vue flush 外壳协同，保持单一水平内边距） -->
+      <!-- 结构化骨架屏 -->
       <div
         v-if="loading"
         key="loading"
@@ -41,7 +41,7 @@
         />
       </div>
 
-      <!-- 兜底空态（避免既非 loading 也非 error 时出现空白屏） -->
+      <!-- 兜底空态 -->
       <div v-else key="empty" class="flex min-h-[50vh] items-center justify-center px-4">
         <AsyncStatePanel
           state="empty"
@@ -54,11 +54,13 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API } from '@/utils/constants';
+import { extractErrorMessage } from '@/utils/api-helpers';
+import { isAbortError } from '@/utils/app-error';
 import { normalizeSalesSpace } from '@/utils/sales-space';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 
@@ -79,11 +81,18 @@ const loading = ref(true);
 const error = ref('');
 const space = ref(null);
 let detailRequestId = 0;
+let detailAbortController = null;
+
+const abortDetailRequest = () => {
+  if (detailAbortController) {
+    detailAbortController.abort();
+    detailAbortController = null;
+  }
+};
 
 const currentSpaceId = computed(() => String(route.params.id || ''));
 const isActiveDetailRequest = (requestId, requestSpaceId) =>
-  requestId === detailRequestId &&
-  currentSpaceId.value === requestSpaceId;
+  requestId === detailRequestId && currentSpaceId.value === requestSpaceId;
 
 const spaceComponentKey = computed(() => {
   switch (space.value?.template) {
@@ -114,6 +123,7 @@ const spaceComponent = computed(() => {
 const getSubspaceHref = (subspace) => `/sales/spaces/${subspace.id}`;
 
 const loadSpaceDetail = async () => {
+  abortDetailRequest();
   const requestSpaceId = currentSpaceId.value;
   const requestId = ++detailRequestId;
 
@@ -124,11 +134,16 @@ const loadSpaceDetail = async () => {
     return false;
   }
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  detailAbortController = controller;
   loading.value = true;
   error.value = '';
 
   try {
-    const response = await requestSales(API.SALES_SPACE_DETAIL(requestSpaceId));
+    const response = await requestSales(
+      API.SALES_SPACE_DETAIL(requestSpaceId),
+      controller ? { signal: controller.signal } : undefined
+    );
     const result = await response.json();
     if (!isActiveDetailRequest(requestId, requestSpaceId)) return false;
 
@@ -139,11 +154,14 @@ const loadSpaceDetail = async () => {
 
     space.value = null;
     error.value = result.error || result.message || t('spacePublic.loadFailed');
-  } catch (_error) {
-    if (!isActiveDetailRequest(requestId, requestSpaceId)) return false;
+  } catch (err) {
+    if (!isActiveDetailRequest(requestId, requestSpaceId) || isAbortError(err)) return false;
     space.value = null;
-    error.value = t('common.networkErrorRetry');
+    error.value = extractErrorMessage(err, t('common.networkErrorRetry'));
   } finally {
+    if (detailAbortController === controller) {
+      detailAbortController = null;
+    }
     if (isActiveDetailRequest(requestId, requestSpaceId)) {
       loading.value = false;
     }
@@ -155,8 +173,10 @@ const loadSpaceDetail = async () => {
 watch(
   currentSpaceId,
   () => {
-    loadSpaceDetail();
+    void loadSpaceDetail();
   },
   { immediate: true }
 );
+
+onBeforeUnmount(abortDetailRequest);
 </script>

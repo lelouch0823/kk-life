@@ -25,22 +25,29 @@ function createRuntimeStateDb(changes = 1) {
 }
 
 describe('OutboxRuntimeStateRepository', () => {
-  it('uses an extended default lease duration suitable for multi-round deliveries', async () => {
+  it('uses an extended default lease duration and unique UUID lease_token per acquisition', async () => {
     const db = createRuntimeStateDb(1);
     const nowTs = 1710000000000;
-    const repo = new OutboxRuntimeStateRepository(db, { now: () => nowTs });
+    let seq = 0;
+    const repo = new OutboxRuntimeStateRepository(db, {
+      now: () => nowTs,
+      uuid: () => `uuid-${++seq}`,
+    });
 
     expect(DEFAULT_OUTBOX_RUNTIME_LEASE_MS).toBeGreaterThanOrEqual(60_000);
     expect(DEFAULT_OUTBOX_RUNTIME_LEASE_MS).toBeLessThanOrEqual(120_000);
     expect(repo.leaseMs).toBe(DEFAULT_OUTBOX_RUNTIME_LEASE_MS);
 
-    const lease = await repo.tryAcquire({ workerId: 'cron:1', nowTs });
-    expect(lease).toEqual({
+    const lease1 = await repo.tryAcquire({ workerId: 'cron:1', nowTs });
+    const lease2 = await repo.tryAcquire({ workerId: 'cron:1', nowTs });
+    expect(lease1).toEqual({
       scope: 'default',
-      leaseToken: `cron:1:${nowTs}`,
+      leaseToken: `cron:1:${nowTs}:uuid-1`,
       workerId: 'cron:1',
       leaseUntil: nowTs + DEFAULT_OUTBOX_RUNTIME_LEASE_MS,
     });
+    expect(lease2.leaseToken).toBe(`cron:1:${nowTs}:uuid-2`);
+    expect(lease2.leaseToken).not.toBe(lease1.leaseToken);
     expect(db.statements[0].params[3]).toBe(nowTs + DEFAULT_OUTBOX_RUNTIME_LEASE_MS);
   });
 
@@ -52,7 +59,7 @@ describe('OutboxRuntimeStateRepository', () => {
     const finishDb = createRuntimeStateDb(1);
     const finishRepo = new OutboxRuntimeStateRepository(finishDb, { now: () => 1710000050000 });
     await finishRepo.finishLease({
-      leaseToken: 'cron:1:1710000000000',
+      leaseToken: 'cron:1:1710000000000:uuid-1',
       nowTs: 1710000050000,
       claimed: 5,
       published: 4,
@@ -71,7 +78,7 @@ describe('OutboxRuntimeStateRepository', () => {
       2,
       1710000050000,
       'default',
-      'cron:1:1710000000000',
+      'cron:1:1710000000000:uuid-1',
     ]);
   });
 });

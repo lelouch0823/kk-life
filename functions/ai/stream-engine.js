@@ -1,16 +1,16 @@
 import { MSG } from '../api/utils/messages.js';
 import { AI_TOOLS } from '../api/utils/ai-prompts.js';
 import { parseJsonObject } from '../api/utils/json.js';
+import { callAIStream as defaultCallAIStream } from './provider-client.js';
+import { parseSSEChunk as defaultParseSSEChunk, consumeSSEStream } from './sse-parser.js';
+import { ContentGate as DefaultContentGate } from './content-gate.js';
+import { throwIfAborted } from './request-context.js';
 import {
-  callAIStream as defaultCallAIStream,
-  parseSSEChunk as defaultParseSSEChunk,
-} from '../utils/ai-utils.js';
-import {
-  extractToolCallsFromText as defaultExtractToolCallsFromText,
-  ContentGate as DefaultContentGate,
-} from '../utils/ai-stream-helpers.js';
-import { createStructuredAbortError, throwIfAborted } from './request-context.js';
-import { runToolOrchestration } from './tool-orchestrator.js';
+  runToolOrchestration,
+  DEFAULT_TOOL_CONCURRENCY,
+  DEFAULT_TOOL_TIMEOUT_MS,
+} from './tool-orchestrator.js';
+import { aiLogger } from './logger.js';
 
 function getAbortReason(requestContext) {
   return requestContext?.getAbortReason?.() || requestContext?.signal?.reason || 'aborted';
@@ -22,145 +22,28 @@ function normalizePositiveInt(value, fallback) {
   return parsed;
 }
 
-async function handleStreamAbort(error, reader, emit, requestContext) {
-  if (!requestContext?.signal?.aborted && error?.name !== 'AbortError') {
-    throw error;
-  }
-
-  const reason = getAbortReason(requestContext);
-  if (typeof reader?.cancel === 'function') {
-    try {
-      await reader.cancel(reason);
-    } catch {
-      // 忽略已关闭流的取消错误，保留原始 AbortError 语义
-    }
-  }
-  try {
-    await emit({ type: 'cancellation', data: { reason } });
-  } catch {
-    // 客户端连接已断开时 emit 失败不得掩盖 AbortError
-  }
-  throw createStructuredAbortError(reason);
-}
-
+/**
+ * 读取上游 SSE 流并实时推送安全文本与原生结构化 tool_calls：
+ * - 严格基于 consumeSSEStream RAII 保障：任何非 Abort 异常（如 emit 抛错）同样强制取消上游 reader；
+ * - 彻底废除纯文本伪工具标签（<tools ...> / [TOOL_CALL]）自动解析执行，消除间接提示词注入执行面。
+ */
 async function processStreamToEvents(
   aiStream,
   {
     emit,
     parseSSEChunk = defaultParseSSEChunk,
-    extractToolCallsFromText = defaultExtractToolCallsFromText,
     ContentGate = DefaultContentGate,
     streamOptions = {},
     requestContext = null,
-    allowTextToolCalls = true,
   } = {}
 ) {
-  const reader = aiStream.getReader();
-  const decoder = new TextDecoder();
-  let fullContent = '';
-  let toolCalls = [];
-  let buffer = '';
-  const gateEnabled = streamOptions.gateEnabled !== false;
-  const gate = gateEnabled
-    ? new ContentGate({
-        lookahead: streamOptions.lookahead ?? 80,
-        suspectWindow: streamOptions.suspectWindow ?? (streamOptions.strictMode ? 260 : 220),
-      })
-    : null;
-
-  const consumeSSELine = async (line) => {
-    const chunks = parseSSEChunk(`${line}\n`);
-    for (const chunk of chunks) {
-      if (chunk.done) continue;
-      const delta = chunk.choices?.[0]?.delta;
-      if (!delta) continue;
-
-      if (delta.content) {
-        fullContent += delta.content;
-        if (!gate) {
-          await emit({ type: 'text_delta', data: { content: delta.content } });
-        } else {
-          const { safeText } = gate.push(delta.content);
-          if (safeText) {
-            await emit({ type: 'text_delta', data: { content: safeText } });
-          }
-        }
-      }
-
-      if (delta.tool_calls) {
-        for (const tc of delta.tool_calls) {
-          if (tc.index !== undefined) {
-            if (!toolCalls[tc.index]) toolCalls[tc.index] = { id: '', name: '', arguments: '' };
-            if (tc.id) toolCalls[tc.index].id = tc.id;
-            if (tc.function?.name) toolCalls[tc.index].name = tc.function.name;
-            if (tc.function?.arguments) toolCalls[tc.index].arguments += tc.function.arguments;
-          }
-        }
-      }
-    }
-  };
-
-  try {
-    while (true) {
-      try {
-        throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
-        const { done, value } = await reader.read();
-        throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split('\n');
-        buffer = parts.pop() || '';
-
-        for (const part of parts) {
-          await consumeSSELine(part);
-        }
-      } catch (error) {
-        await handleStreamAbort(error, reader, emit, requestContext);
-      }
-    }
-
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      for (const trailingPart of buffer.split('\n')) {
-        if (trailingPart.trim()) {
-          await consumeSSELine(trailingPart);
-        }
-      }
-    }
-  } finally {
-    try {
-      reader.releaseLock?.();
-    } catch {
-      // ignore lock release failure
-    }
-  }
-
-  if (gate) {
-    const remaining = gate.flush();
-    if (remaining) {
-      await emit({ type: 'text_delta', data: { content: remaining } });
-    }
-  }
-
-  const normalizedToolCalls = toolCalls.filter(Boolean);
-  if (allowTextToolCalls && normalizedToolCalls.length === 0 && fullContent) {
-    const extracted = extractToolCallsFromText(fullContent);
-    if (extracted.toolCalls.length > 0) {
-      toolCalls = extracted.toolCalls;
-      fullContent = extracted.cleanText;
-    } else {
-      toolCalls = normalizedToolCalls;
-    }
-  } else {
-    toolCalls = normalizedToolCalls;
-  }
-
-  return {
-    fullContent,
-    toolCalls,
-    gateStats: gate?.getStats ? gate.getStats() : null,
-  };
+  return consumeSSEStream(aiStream, {
+    emit,
+    parseSSEChunk,
+    ContentGate,
+    streamOptions,
+    requestContext,
+  });
 }
 
 export async function runAIStreamEngine({
@@ -170,7 +53,6 @@ export async function runAIStreamEngine({
   tools = AI_TOOLS,
   callAIStream = defaultCallAIStream,
   parseSSEChunk = defaultParseSSEChunk,
-  extractToolCallsFromText = defaultExtractToolCallsFromText,
   ContentGate = DefaultContentGate,
   emit = async () => {},
   executeTool,
@@ -182,8 +64,25 @@ export async function runAIStreamEngine({
   const safeTools = Array.isArray(tools) ? tools : [];
   const allowTools = safeTools.length > 0;
   const messages = Array.isArray(initialMessages) ? [...initialMessages] : [];
+
+  const resolvedStreamOptions = {
+    ...streamOptions,
+    lookahead:
+      streamOptions.lookahead ??
+      normalizePositiveInt(runtimeEnv?.AI_STREAM_LOOKAHEAD, 80),
+    suspectWindow:
+      streamOptions.suspectWindow ??
+      normalizePositiveInt(
+        runtimeEnv?.AI_STREAM_SUSPECT_WINDOW,
+        streamOptions.strictMode ? 260 : 220
+      ),
+  };
+
   const initialStreamResult =
-    initialResult || (await callAIStream(messages, safeTools, runtimeEnv));
+    initialResult ||
+    (await callAIStream(messages, safeTools, runtimeEnv, {
+      requestContext,
+    }));
 
   if (initialStreamResult?.switched) {
     await emit({
@@ -195,17 +94,16 @@ export async function runAIStreamEngine({
   const initialParsed = await processStreamToEvents(initialStreamResult.body, {
     emit,
     parseSSEChunk,
-    extractToolCallsFromText,
     ContentGate,
-    streamOptions,
+    streamOptions: resolvedStreamOptions,
     requestContext,
-    allowTextToolCalls: allowTools,
   });
 
   let pendingCalls = allowTools ? initialParsed.toolCalls : [];
   let currentContent = initialParsed.fullContent;
   let round = 0;
   let executedTools = 0;
+  const executedToolNameSet = new Set();
 
   while (allowTools && pendingCalls.length > 0 && round < maxToolRounds) {
     throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
@@ -235,7 +133,10 @@ export async function runAIStreamEngine({
         try {
           args = parseJsonObject(tc.arguments, {});
         } catch (_parseErr) {
-          console.warn(`[AI Stream] Failed to parse tool arguments: ${tc.arguments}`);
+          aiLogger.warn('[AI Stream]', {
+            event: 'tool_args_parse_failed',
+            name: tc.name,
+          });
         }
         return {
           id: tc.id,
@@ -244,8 +145,11 @@ export async function runAIStreamEngine({
         };
       }),
       executeTool: async (name, args) => executeTool(name, args),
-      concurrency: normalizePositiveInt(runtimeEnv?.AI_TOOL_CONCURRENCY, roundCalls.length || 1),
-      timeoutMs: normalizePositiveInt(runtimeEnv?.AI_TOOL_TIMEOUT_MS, 0),
+      concurrency: normalizePositiveInt(
+        runtimeEnv?.AI_TOOL_CONCURRENCY,
+        Math.min(DEFAULT_TOOL_CONCURRENCY, roundCalls.length || 1)
+      ),
+      timeoutMs: normalizePositiveInt(runtimeEnv?.AI_TOOL_TIMEOUT_MS, DEFAULT_TOOL_TIMEOUT_MS),
       requestContext,
     });
 
@@ -263,61 +167,93 @@ export async function runAIStreamEngine({
           content: JSON.stringify(result.output),
         });
         executedTools += 1;
+        if (result.name) executedToolNameSet.add(result.name);
         continue;
       }
 
-      if (result.status === 'aborted') {
-        // Tool was interrupted by abort - do not emit tool_result
-        // The abort will be caught by throwIfAborted on next iteration
-        continue;
-      }
-
-      if (result.status === 'skipped') {
-        // Tool was never started due to prior abort - do not emit tool_result
+      if (result.status === 'aborted' || result.status === 'skipped') {
         continue;
       }
 
       if (result.status === 'timeout') {
+        aiLogger.warn('[AI Stream]', {
+          event: 'tool_timeout',
+          name: result.name,
+          error: result.error,
+        });
+        const safeTimeoutMessage = '工具调用超时，请稍后重试';
         await emit({
           type: 'tool_timeout',
-          data: { name: result.name, status: 'timeout', error: result.error },
+          data: {
+            name: result.name,
+            status: 'timeout',
+            code: 'TOOL_TIMEOUT',
+            error: safeTimeoutMessage,
+          },
         });
         messages.push({
           role: 'tool',
           tool_call_id: result.toolCallId,
-          content: JSON.stringify({ error: true, status: 'timeout', message: result.error }),
+          content: JSON.stringify({
+            error: true,
+            status: 'timeout',
+            code: 'TOOL_TIMEOUT',
+            message: safeTimeoutMessage,
+          }),
         });
         continue;
       }
 
       if (result.status === 'failure') {
+        aiLogger.warn('[AI Stream]', {
+          event: 'tool_failure',
+          name: result.name,
+          error: result.error,
+        });
+        const safeFailureMessage = '工具执行失败，请稍后重试';
         await emit({
           type: 'tool_failure',
-          data: { name: result.name, status: 'failure', error: result.error },
+          data: {
+            name: result.name,
+            status: 'failure',
+            code: 'TOOL_FAILURE',
+            error: safeFailureMessage,
+          },
         });
         messages.push({
           role: 'tool',
           tool_call_id: result.toolCallId,
-          content: JSON.stringify({ error: true, status: 'failure', message: result.error }),
+          content: JSON.stringify({
+            error: true,
+            status: 'failure',
+            code: 'TOOL_FAILURE',
+            message: safeFailureMessage,
+          }),
         });
       }
     }
 
     currentContent = null;
     throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
-    const nextResult = await callAIStream(messages, safeTools, runtimeEnv);
+
+    // 末轮已达 maxToolRounds 时向模型显式传空工具列表，收敛至自然语言答复而非继续生成无效 tool_calls
+    const nextTools = round < maxToolRounds ? safeTools : [];
+    const nextResult = await callAIStream(messages, nextTools, runtimeEnv, {
+      requestContext,
+    });
     if (nextResult?.switched) {
-      await emit({ type: 'model_switch', data: { model: nextResult.model, reason: 'rate_limit' } });
+      await emit({
+        type: 'model_switch',
+        data: { model: nextResult.model, reason: 'rate_limit' },
+      });
     }
 
     const parsed = await processStreamToEvents(nextResult.body, {
       emit,
       parseSSEChunk,
-      extractToolCallsFromText,
       ContentGate,
-      streamOptions,
+      streamOptions: resolvedStreamOptions,
       requestContext,
-      allowTextToolCalls: allowTools,
     });
     pendingCalls = parsed.toolCalls;
     currentContent = parsed.fullContent;
@@ -340,6 +276,7 @@ export async function runAIStreamEngine({
     roundTelemetry: {
       rounds: round,
       executedTools,
+      executedToolNames: Array.from(executedToolNameSet),
       lastToolCalls: pendingCalls.length,
     },
   };

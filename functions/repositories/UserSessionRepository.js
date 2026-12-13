@@ -1,22 +1,14 @@
 import { generateId, now } from '../api/utils/id.js';
+import { bytesToBase64Url, bytesToHex } from '../api/utils/crypto.js';
 import { hasChanges } from '../api/utils/result.js';
 import { inClause } from '../api/utils/sql.js';
+import { buildPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
 
 const REFRESH_TOKEN_BYTES = 32;
 const REFRESH_HASH_DOMAIN = 'user-refresh:v1:';
-const PREVIOUS_WRITE_ASSERT_SQL =
-  "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$')";
 
-function bytesToBase64Url(bytes) {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function bytesToHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+function isMissingReplacedByColumnError(err) {
+  return /no such column:\s*replaced_by_session_id/i.test(String(err?.message || err || ''));
 }
 
 export function generateUserRefreshToken() {
@@ -102,17 +94,33 @@ export class UserSessionRepository {
 
   async findByRefreshHash(refreshTokenHash) {
     if (!refreshTokenHash) return null;
-    return this.db
-      .prepare(
-        `SELECT id, family_id, user_id, refresh_token_hash, token_version,
-                client_surface, device_label, user_agent, ip_address, expires_at,
-                rotated_at, revoked_at, revoke_reason, last_used_at, created_at
-         FROM user_sessions
-         WHERE refresh_token_hash = ?
-         LIMIT 1`
-      )
-      .bind(refreshTokenHash)
-      .first();
+    try {
+      return await this.db
+        .prepare(
+          `SELECT id, family_id, user_id, refresh_token_hash, token_version,
+                  client_surface, device_label, user_agent, ip_address, expires_at,
+                  rotated_at, revoked_at, revoke_reason, replaced_by_session_id,
+                  last_used_at, created_at
+           FROM user_sessions
+           WHERE refresh_token_hash = ?
+           LIMIT 1`
+        )
+        .bind(refreshTokenHash)
+        .first();
+    } catch (error) {
+      if (!isMissingReplacedByColumnError(error)) throw error;
+      return this.db
+        .prepare(
+          `SELECT id, family_id, user_id, refresh_token_hash, token_version,
+                  client_surface, device_label, user_agent, ip_address, expires_at,
+                  rotated_at, revoked_at, revoke_reason, last_used_at, created_at
+           FROM user_sessions
+           WHERE refresh_token_hash = ?
+           LIMIT 1`
+        )
+        .bind(refreshTokenHash)
+        .first();
+    }
   }
 
   async rotate({
@@ -129,20 +137,34 @@ export class UserSessionRepository {
     expiresAt,
     timestamp = this.now(),
   }) {
-    try {
+    const runBatch = async (includeReplacedBy) => {
+      const updateStmt = includeReplacedBy
+        ? this.db
+            .prepare(
+              `UPDATE user_sessions
+               SET rotated_at = ?, last_used_at = ?, replaced_by_session_id = ?
+               WHERE id = ?
+                 AND user_id = ?
+                 AND rotated_at IS NULL
+                 AND revoked_at IS NULL
+                 AND expires_at > ?`
+            )
+            .bind(timestamp, timestamp, nextSessionId, previousSessionId, userId, timestamp)
+        : this.db
+            .prepare(
+              `UPDATE user_sessions
+               SET rotated_at = ?, last_used_at = ?
+               WHERE id = ?
+                 AND user_id = ?
+                 AND rotated_at IS NULL
+                 AND revoked_at IS NULL
+                 AND expires_at > ?`
+            )
+            .bind(timestamp, timestamp, previousSessionId, userId, timestamp);
+
       await this.db.batch([
-        this.db
-          .prepare(
-            `UPDATE user_sessions
-             SET rotated_at = ?, last_used_at = ?
-             WHERE id = ?
-               AND user_id = ?
-               AND rotated_at IS NULL
-               AND revoked_at IS NULL
-               AND expires_at > ?`
-          )
-          .bind(timestamp, timestamp, previousSessionId, userId, timestamp),
-        this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
+        updateStmt,
+        buildPreviousWriteAssertionStatement(this.db),
         this.db
           .prepare(
             `INSERT INTO user_sessions (
@@ -166,6 +188,15 @@ export class UserSessionRepository {
             timestamp
           ),
       ]);
+    };
+
+    try {
+      try {
+        await runBatch(true);
+      } catch (err) {
+        if (!isMissingReplacedByColumnError(err)) throw err;
+        await runBatch(false);
+      }
 
       return {
         rotated: true,

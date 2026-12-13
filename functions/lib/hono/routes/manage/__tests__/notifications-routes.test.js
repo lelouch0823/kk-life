@@ -53,6 +53,10 @@ function createApp() {
       Number(err?.statusCode || 500)
     )
   );
+  app.use('*', async (c, next) => {
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
+    await next();
+  });
   app.route('/api/manage/notifications', notificationsApp);
   return app;
 }
@@ -66,9 +70,12 @@ describe('manage notifications routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     app = createApp();
-    mocks.repoListForAdmin.mockResolvedValue([
-      { id: 'n-1', type: 'system', title: '系统通知', content: '内容', is_read: 0, created_at: 1 },
-    ]);
+    mocks.repoListForAdmin.mockResolvedValue({
+      list: [
+        { id: 'n-1', type: 'system', title: '系统通知', content: '内容', is_read: 0, created_at: 1 },
+      ],
+      unreadCount: 1,
+    });
     mocks.repoPollForAdmin.mockResolvedValue({
       unreadCount: 3,
       latestId: 'n-3',
@@ -81,14 +88,15 @@ describe('manage notifications routes', () => {
   });
 
   describe('GET /', () => {
-    it('返回通知列表', async () => {
+    it('返回通知列表与真实未读数契约 { list, unreadCount }', async () => {
       const res = await app.request('/api/manage/notifications', undefined, ENV, CTX);
       const json = await res.json();
 
       expect(res.status).toBe(200);
       expect(json.success).toBe(true);
-      expect(json.data).toHaveLength(1);
-      expect(json.data[0].title).toBe('系统通知');
+      expect(json.data.list).toHaveLength(1);
+      expect(json.data.list[0].title).toBe('系统通知');
+      expect(json.data.unreadCount).toBe(1);
     });
   });
 

@@ -11,36 +11,38 @@ const mocks = vi.hoisted(() => ({
   stopPolling: vi.fn(),
   loadPermissions: vi.fn(),
   hasPermission: vi.fn(),
-  searchQuery: null,
+  openPalette: vi.fn(),
+  unreadCount: null,
 }));
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ meta: { title: 'Dashboard' }, path: '/admin/dashboard', query: {} }),
+  useRoute: () => ({ meta: { titleKey: 'router.dashboard' }, path: '/admin/dashboard', query: {} }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
 vi.mock('@/composables/useI18n', () => ({
-  useI18n: () => ({ t: (key) => key, locale: ref('zh-CN'), setLocale: vi.fn() }),
-}));
-
-vi.mock('@/composables/useSearch', () => {
-  const searchQuery = ref('');
-  mocks.searchQuery = searchQuery;
-  return {
-    useSearch: () => ({ searchQuery }),
-  };
-});
-
-vi.mock('@/composables/useNotifications', () => ({
-  useNotifications: () => ({
-    unreadCount: ref(0),
-    startPolling: mocks.startPolling,
-    stopPolling: mocks.stopPolling,
-    setAdminMode: mocks.setAdminMode,
-    permissionDenied: ref(false),
-    permissionDeniedReason: ref(''),
+  useI18n: () => ({
+    t: (key, fallback) => fallback ?? key,
+    locale: ref('zh-CN'),
+    setLocale: vi.fn(),
   }),
 }));
+
+vi.mock('@/composables/useNotifications', () => {
+  const unreadCount = ref(0);
+  mocks.unreadCount = unreadCount;
+  return {
+    useNotifications: () => ({
+      notifications: ref([]),
+      unreadCount,
+      startPolling: mocks.startPolling,
+      stopPolling: mocks.stopPolling,
+      setAdminMode: mocks.setAdminMode,
+      permissionDenied: ref(false),
+      permissionDeniedReason: ref(''),
+    }),
+  };
+});
 
 vi.mock('@/composables/useAI', () => ({
   useAI: () => ({ isOpen: ref(false), toggle: vi.fn() }),
@@ -63,12 +65,14 @@ vi.mock('@vueuse/core', () => ({
 
 vi.mock('@/composables/useCommandPalette', () => ({
   useCommandPalette: () => ({
-    openCommandPalette: vi.fn(),
+    open: mocks.openPalette,
+    openCommandPalette: mocks.openPalette,
     isOpen: ref(false),
   }),
 }));
 
 vi.mock('@/composables/useKeyboardShortcuts', () => ({
+  getModKeyLabel: () => 'Ctrl',
   useKeyboardShortcuts: () => ({
     register: vi.fn(),
     unregister: vi.fn(),
@@ -77,31 +81,24 @@ vi.mock('@/composables/useKeyboardShortcuts', () => ({
   }),
 }));
 
-vi.mock('@/composables/useRecentViews', () => ({
-  useRecentViews: () => ({
-    recentViews: ref([]),
-    addView: vi.fn(),
-    removeView: vi.fn(),
-    clearRecentViews: vi.fn(),
+vi.mock('@/composables/useToast', () => ({
+  useToast: () => ({
+    addToast: vi.fn(),
   }),
 }));
 
-const SearchInputStub = {
-  props: ['modelValue'],
-  emits: ['update:modelValue', 'clear'],
-  template:
-    '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-  methods: {
-    focus() {},
-  },
-};
+vi.mock('@/composables/useAppRefreshBus', () => ({
+  useAppRefreshBus: () => ({
+    publishRefresh: vi.fn(),
+  }),
+}));
 
 describe('Header notification mode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.loadPermissions.mockResolvedValue();
     mocks.hasPermission.mockReturnValue(false);
-    mocks.searchQuery.value = '';
+    mocks.unreadCount.value = 0;
   });
 
   it('switches notifications back to admin mode on mount', async () => {
@@ -110,7 +107,7 @@ describe('Header notification mode', () => {
         stubs: {
           NotificationList: true,
           AppIcon: true,
-          SearchInput: SearchInputStub,
+          ThemeSwitch: true,
         },
       },
     });
@@ -121,37 +118,51 @@ describe('Header notification mode', () => {
     expect(mocks.startPolling).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps header shell actions on shared buttons', () => {
+  it('keeps header shell actions on shared buttons and does not hide unread badge spans', () => {
     const source = readFileSync(resolve(process.cwd(), 'src/components/layout/Header.vue'), 'utf8');
 
     expect(source).toContain("import AppButton from '@/components/ui/AppButton.vue'");
     expect(source).not.toContain('<button');
+    expect(source).not.toContain('[&_span]:hidden');
   });
 
-  it('keeps the shared search query when mobile search is dismissed', async () => {
-    mocks.searchQuery.value = 'pending order';
+  it('renders notification unread dot when unreadCount > 0', async () => {
+    mocks.unreadCount.value = 3;
     const wrapper = mount(Header, {
       global: {
         stubs: {
           NotificationList: true,
           AppIcon: true,
-          SearchInput: SearchInputStub,
+          ThemeSwitch: true,
         },
       },
     });
 
     await flushPromises();
-    await wrapper.find('button[aria-label="header.searchPlaceholder"]').trigger('click');
+
+    const dot = wrapper.find('[data-testid="notification-unread-dot"]');
+    expect(dot.exists()).toBe(true);
+  });
+
+  it('triggers unified CommandPalette from both mobile and desktop search buttons', async () => {
+    const wrapper = mount(Header, {
+      global: {
+        stubs: {
+          NotificationList: true,
+          AppIcon: true,
+          ThemeSwitch: true,
+        },
+      },
+    });
+
     await flushPromises();
+    const searchButtons = wrapper.findAll('button[aria-label="header.searchPlaceholder"]');
+    expect(searchButtons.length).toBeGreaterThanOrEqual(2);
 
-    const cancelButton = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('common.cancel'));
+    await searchButtons[0].trigger('click');
+    await searchButtons[1].trigger('click');
 
-    expect(cancelButton).toBeTruthy();
-    await cancelButton.trigger('click');
-
-    expect(mocks.searchQuery.value).toBe('pending order');
+    expect(mocks.openPalette).toHaveBeenCalledTimes(2);
   });
 
   it('does not start orphan notification polling if unmounted before loadPermissions resolves', async () => {
@@ -168,7 +179,7 @@ describe('Header notification mode', () => {
         stubs: {
           NotificationList: true,
           AppIcon: true,
-          SearchInput: SearchInputStub,
+          ThemeSwitch: true,
         },
       },
     });

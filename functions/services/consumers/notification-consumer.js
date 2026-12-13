@@ -1,9 +1,11 @@
 /**
  * DomainOutboxConsumers — 通知创建 consumer
  *
- * 从领域事件中解析通知标题、内容、接收人，创建通知记录并失效通知缓存。
+ * 从领域事件中解析通知标题、内容、接收人，创建通知记录并写后失效通知缓存。
+ * 在分阶段 Outbox 调度中属于 Stage 1，确保先写库后失效通知缓存，消除 Cache-Aside 反转。
  */
 import { safeJsonParse } from '../../api/utils/json.js';
+import { CACHE_SCOPES } from '../../lib/hono/_shared/cache-generation.js';
 import { NotificationRepository } from '../../repositories/NotificationRepository.js';
 import {
   getOrderNotificationCacheUrls,
@@ -15,18 +17,23 @@ import {
   invalidateCacheOnce,
   isOrderDomainEvent,
   isReminderDomainEvent,
+  resolveCanonicalEventId,
   resolveOrderId,
+  resolveSafeCacheOrigin,
   resolveSalespersonId,
 } from './_shared.js';
 
 // ─── 通知内容解析（内部） ─────────────────────────────────
 
-function resolveNotificationTitle(eventType) {
+function resolveNotificationTitle(eventType, payload = {}) {
   switch (eventType) {
     case 'admin_notification_created':
       return '';
     case 'order_created_by_admin':
-      return JSON.stringify({ key: 'notification.orderAssigned', params: { orderNo: '' } });
+      return JSON.stringify({
+        key: 'notification.orderAssigned',
+        params: { orderNo: payload.order_no || payload.order_id || '' },
+      });
     case 'order_pending_reminder_due':
       return 'notification.reminder.pending_order_title';
     case 'order_deadline_reminder_due':
@@ -243,11 +250,21 @@ export async function notifyOutboxEvent({ db, env, event, baseUrl, state }) {
     typeof event?.payload_json === 'string' ? event.payload_json || null : null,
     {}
   );
+  const recipient = resolveNotificationRecipient(event, payload);
+
+  // OUT-11：禁止写入 salesperson_id IS NULL 的不可读销售端孤儿通知
+  if (recipient.receiver === 'sales' && !recipient.salespersonId) {
+    return {
+      skipped: true,
+      reason: 'missing_salesperson_id',
+    };
+  }
+
   const repo = new NotificationRepository(db);
   const isManualAdminNotification = event.event_type === 'admin_notification_created';
-  const recipient = resolveNotificationRecipient(event, payload);
+  const canonicalEventId = resolveCanonicalEventId(event);
   const dedupeSuffix =
-    recipient.receiver === 'sales' ? `sales:${recipient.salespersonId || ''}` : 'admin';
+    recipient.receiver === 'sales' ? `sales:${recipient.salespersonId}` : 'admin';
 
   const result = await repo.createFromDomainEvent({
     type: isManualAdminNotification
@@ -255,7 +272,7 @@ export async function notifyOutboxEvent({ db, env, event, baseUrl, state }) {
       : resolveNotificationType(event.event_type),
     title: isManualAdminNotification
       ? payload.title || ''
-      : resolveNotificationTitle(event.event_type),
+      : resolveNotificationTitle(event.event_type, payload),
     content: resolveNotificationContent(event, payload),
     link: isManualAdminNotification
       ? payload.link || ''
@@ -268,21 +285,24 @@ export async function notifyOutboxEvent({ db, env, event, baseUrl, state }) {
       payload,
     },
     sourceConsumer: 'notification',
-    sourceEventId: event.event_id || event.id,
-    dedupeKey: `${event.event_type}:${event.event_id || event.id}:${dedupeSuffix}`,
+    sourceEventId: canonicalEventId,
+    dedupeKey: `${event.event_type}:${canonicalEventId}:${dedupeSuffix}`,
   });
 
-  if (baseUrl) {
-    const ctx = createCacheContext(baseUrl);
-    const salesTokens = recipient.salespersonId
-      ? await getMemoizedSalespersonAccessTokens(db, [recipient.salespersonId], state)
-      : [];
-    const urls =
-      recipient.receiver === 'sales'
-        ? getOrderNotificationCacheUrls(ctx, { salesTokens })
-        : getManageNotificationCacheUrls(ctx);
-    await invalidateCacheOnce(urls, state, env || state?.env);
-  }
+  // 严格在写库完成后按声明式 scope 失效通知缓存（不强依赖外部 baseUrl）
+  const ctx = createCacheContext(resolveSafeCacheOrigin(baseUrl));
+  const salesTokens = recipient.salespersonId
+    ? await getMemoizedSalespersonAccessTokens(db, [recipient.salespersonId], state)
+    : [];
+  const targets =
+    recipient.receiver === 'sales'
+      ? [
+          ...getOrderNotificationCacheUrls(ctx, { salesTokens }),
+          CACHE_SCOPES.SALES_NOTIFICATIONS,
+          CACHE_SCOPES.MANAGE_NOTIFICATIONS,
+        ]
+      : [...getManageNotificationCacheUrls(ctx), CACHE_SCOPES.MANAGE_NOTIFICATIONS];
+  await invalidateCacheOnce(targets, state, env || state?.env);
 
   return result;
 }

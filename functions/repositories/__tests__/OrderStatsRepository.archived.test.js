@@ -72,6 +72,13 @@ describe('OrderStatsRepository archived order filtering', () => {
         unit_price REAL
       );
       CREATE TABLE purchase_orders (id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE order_returns (
+        id TEXT PRIMARY KEY,
+        order_id TEXT,
+        order_line_id TEXT,
+        quantity INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'restocked'
+      );
       CREATE TABLE purchase_order_items (
         id TEXT PRIMARY KEY,
         po_id TEXT,

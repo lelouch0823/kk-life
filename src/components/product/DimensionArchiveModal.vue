@@ -1,4 +1,3 @@
-<!-- eslint-disable vue/no-mutating-props -->
 <template>
   <!-- 维度归档两步向导弹窗 -->
   <Modal
@@ -62,7 +61,7 @@
           padding="p-3"
           role="radio"
           :aria-checked="wizard.mode === 'archive_variants'"
-          @click="wizard.mode = 'archive_variants'"
+          @click="$emit('update:mode', 'archive_variants')"
         >
           <div
             class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors"
@@ -91,7 +90,7 @@
           padding="p-3"
           role="radio"
           :aria-checked="wizard.mode === 'merge_keep'"
-          @click="wizard.mode = 'merge_keep'"
+          @click="$emit('update:mode', 'merge_keep')"
         >
           <div
             class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors"
@@ -129,7 +128,7 @@
           variant="outline"
           size="sm"
           :disabled="wizard.loading"
-          @click="wizard.step = 1"
+          @click="$emit('update:step', 1)"
         >
           {{ t('common.back', 'Back') }}
         </AppButton>
@@ -139,7 +138,7 @@
           variant="primary"
           size="sm"
           :disabled="wizard.loading"
-          @click="wizard.step = 2"
+          @click="$emit('update:step', 2)"
         >
           {{ t('common.next', 'Next') }}
         </AppButton>
@@ -175,5 +174,5 @@ defineProps({
   formatVariantSample: { type: Function, required: true },
 });
 
-defineEmits(['close', 'confirm']);
+defineEmits(['close', 'confirm', 'update:mode', 'update:step']);
 </script>

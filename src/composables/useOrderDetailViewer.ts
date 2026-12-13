@@ -1,5 +1,6 @@
 import { ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { extractErrorMessage } from '@/utils/api-helpers';
 
 interface OrderBrief {
   id: string;
@@ -53,9 +54,9 @@ export function useOrderDetailViewer(options: UseOrderDetailViewerOptions) {
       } else {
         detailHydrationError.value = t('common.loadFailed');
       }
-    } catch {
+    } catch (err: unknown) {
       if (requestId !== detailRequestId || !showDetailModal.value) return;
-      detailHydrationError.value = t('common.networkError');
+      detailHydrationError.value = extractErrorMessage(err, t('common.networkError'));
     } finally {
       if (requestId === detailRequestId) {
         detailHydrating.value = false;
@@ -79,23 +80,27 @@ export function useOrderDetailViewer(options: UseOrderDetailViewerOptions) {
     const requestId = ++detailRequestId;
     detailHydrationError.value = '';
     detailHydrating.value = true;
+    let shouldCascadeRefresh = false;
     try {
       const fullOrder = await getOrder(viewingOrder.value.id);
       if (requestId !== detailRequestId || !showDetailModal.value) return;
       if (fullOrder) {
         viewingOrder.value = fullOrder as OrderBrief;
+        shouldCascadeRefresh = true;
       } else {
         detailHydrationError.value = t('common.loadFailed');
       }
-    } catch {
+    } catch (err: unknown) {
       if (requestId !== detailRequestId || !showDetailModal.value) return;
-      detailHydrationError.value = t('common.networkError');
+      detailHydrationError.value = extractErrorMessage(err, t('common.networkError'));
     } finally {
       if (requestId === detailRequestId) {
         detailHydrating.value = false;
       }
     }
-    await onRefresh?.();
+    if (shouldCascadeRefresh && requestId === detailRequestId && showDetailModal.value) {
+      await onRefresh?.();
+    }
   }
 
   /** 添加评论并刷新详情（仅在传入 addComment 时可用） */

@@ -80,7 +80,7 @@ vi.mock('../../../../middleware/auth.js', () => ({
   requirePermission: () => async (_c, next) => next(),
 }));
 
-vi.mock('../cache-helpers.js', () => ({
+vi.mock('../../../../../../services/_shared/cache-invalidation.js', () => ({
   scheduleProductCacheInvalidation: mocks.scheduleProductCacheInvalidation,
 }));
 
@@ -362,7 +362,8 @@ describe('manage product archive route idempotency', () => {
 
     expect(first.status).toBe(500);
     expect(second.status).toBe(200);
-    expect(mocks.dbRun).toHaveBeenCalledTimes(1);
+    // 1 次归档变体 + 1 次同步刷新 products.updated_at，重试不重跑（否则为 4 次）
+    expect(mocks.dbRun).toHaveBeenCalledTimes(2);
     expect(mocks.auditCreateBatch).toHaveBeenCalledTimes(1);
     expect(mocks.scheduleProductCacheInvalidation).toHaveBeenCalledTimes(2);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledTimes(1);
@@ -450,7 +451,8 @@ describe('manage product archive route idempotency', () => {
 
     expect(first.status).toBe(500);
     expect(second.status).toBe(200);
-    expect(mocks.dbRun).toHaveBeenCalledTimes(1);
+    // 1 次归档变体 + 1 次同步刷新 products.updated_at，重试不重跑（否则为 4 次）
+    expect(mocks.dbRun).toHaveBeenCalledTimes(2);
     expect(mocks.auditCreateBatch).toHaveBeenCalledTimes(1);
     expect(mocks.scheduleProductCacheInvalidation).toHaveBeenCalledTimes(2);
     expect(mocks.scheduleProductCacheInvalidation.mock.calls[0][2]).toEqual(

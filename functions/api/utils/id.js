@@ -3,7 +3,9 @@
  * 统一的 ID 生成、时间戳、令牌生成等
  */
 
-import { bytesToBase64Url, base64UrlToBytes, timingSafeEqual } from './crypto.js';
+import { bytesToBase64Url, base64UrlToBytes, timingSafeEqual, sha256Hex } from './crypto.js';
+
+export { sha256Hex };
 
 // ==================== ID 生成 ====================
 
@@ -170,19 +172,32 @@ export async function verifyPassword(password, encodedHash, pepper) {
     return timingSafeEqual(left, right);
   }
 
-  const derived = await derivePasswordBytes(
-    password,
-    pepper,
-    base64UrlToBytes(parsed.salt),
-    parsed.iterations
-  );
-  return timingSafeEqual(derived, base64UrlToBytes(parsed.hash));
+  // Cloudflare Workers workerd PBKDF2 硬上限为 100,000 次迭代；超限记录在生产必抛 NotSupportedError
+  if (parsed.iterations > PASSWORD_ITERATIONS) {
+    console.warn(
+      `[auth] verifyPassword rejected hash with unsupported iterations=${parsed.iterations} (max=${PASSWORD_ITERATIONS}); password reset required`
+    );
+    return false;
+  }
+
+  try {
+    const saltBytes = base64UrlToBytes(parsed.salt);
+    const expectedHashBytes = base64UrlToBytes(parsed.hash);
+    if (saltBytes.length === 0 || expectedHashBytes.length === 0) {
+      return false;
+    }
+    const derived = await derivePasswordBytes(password, pepper, saltBytes, parsed.iterations);
+    return timingSafeEqual(derived, expectedHashBytes);
+  } catch (err) {
+    console.warn('[auth] verifyPassword rejected malformed or incompatible hash:', err?.message || err);
+    return false;
+  }
 }
 
 /**
  * Prepare a public share password for storage.
- * Keeps existing hash records unchanged, hashes when a pepper is available,
- * and falls back to plaintext only for legacy environments without a pepper.
+ * Keeps existing PBKDF2 hash records unchanged and hashes plaintext with pepper.
+ * Refuses to fall back to plaintext storage when pepper is missing (fail-closed).
  * @param {string|null|undefined} password
  * @param {string|null|undefined} pepper
  * @returns {Promise<string|null>}
@@ -191,8 +206,10 @@ export async function encodeSharePasswordForStorage(password, pepper) {
   const normalized = String(password || '');
   if (!normalized) return null;
   if (normalized.startsWith(`${PASSWORD_HASH_VERSION}$`)) return normalized;
-  if (pepper) return hashPassword(normalized, pepper);
-  return normalized;
+  if (!pepper) {
+    throw new Error('Password pepper is required for share password hashing');
+  }
+  return hashPassword(normalized, pepper);
 }
 
 /**
@@ -274,20 +291,4 @@ export function generateOrderNo() {
   const bytes = crypto.getRandomValues(new Uint8Array(2));
   const random = ((bytes[0] << 8) | bytes[1]).toString(36).toUpperCase().padStart(3, '0').slice(-3);
   return `ORD-${datePart}-${timePart}-${random}`;
-}
-
-// ==================== SHA-256 哈希 ====================
-
-/**
- * 计算 SHA-256 哈希并返回十六进制字符串
- * @param {string|ArrayBuffer|Uint8Array} data - 待哈希内容
- * @returns {Promise<string>} 十六进制哈希值
- */
-export async function sha256Hex(data) {
-  const encoder = new TextEncoder();
-  const buffer = typeof data === 'string' ? encoder.encode(data) : data;
-  const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
 }

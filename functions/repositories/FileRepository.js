@@ -409,29 +409,131 @@ export class FileRepository {
   }
 
   /**
-   * 批量原子还原回收站文件并返回真实还原的行（按 <= 90 参数分块，带 AND is_deleted = 1 + RETURNING）
+   * 解析根目录还原时的不重名文件名
+   * @private
+   */
+  async _resolveUniqueRestoredFileName(folderId, baseName, excludeId) {
+    const trimmed = String(baseName || '未命名文件').trim() || '未命名文件';
+    const hasConflict = await this.checkNameConflict(folderId, trimmed, excludeId);
+    if (!hasConflict) return trimmed;
+
+    const dotIndex = trimmed.lastIndexOf('.');
+    const hasExt = dotIndex > 0 && dotIndex < trimmed.length - 1;
+    const stem = hasExt ? trimmed.slice(0, dotIndex) : trimmed;
+    const ext = hasExt ? trimmed.slice(dotIndex) : '';
+
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      const suffix = attempt === 1 ? ' (已还原)' : ` (已还原 ${attempt})`;
+      const candidate = `${stem}${suffix}${ext}`;
+      const conflict = await this.checkNameConflict(folderId, candidate, excludeId);
+      if (!conflict) return candidate;
+    }
+    return `${stem} (${Date.now()})${ext}`;
+  }
+
+  /**
+   * 批量原子还原回收站文件并返回真实还原的行（按 <= 90 参数分块，带 AND is_deleted = 1 + RETURNING）。
+   * 严格维护 Active-Under-Active 不变量（CAT-01）：
+   * 若待还原文件的原目录 `folder_id` 仍处于回收站或已永久删除，自动安全重挂至 `'root'` 并消除重名冲突，
+   * 避免后续清空回收站时触发 `ON DELETE CASCADE` 级联销毁已还原活跃文件。
+   *
    * @param {Array<string>} ids
-   * @returns {Promise<Array<{ id: string, folder_id: string|null }>>}
+   * @returns {Promise<Array<{ id: string, folder_id: string|null, name?: string, reparented?: boolean, original_folder_id?: string|null }>>}
    */
   async restoreBatchReturning(ids) {
     const uniqueIds = [...new Set((ids || []).filter(Boolean))];
     if (!uniqueIds.length) return [];
+
+    const trashedFiles = [];
+    for (const idChunk of chunkArray(uniqueIds, 90)) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT id, folder_id, name
+           FROM files
+           WHERE id IN ${inClause(idChunk)} AND is_deleted = 1`
+        )
+        .bind(...idChunk)
+        .all();
+      if (Array.isArray(results) && results.length > 0) {
+        trashedFiles.push(...results);
+      }
+    }
+
+    if (!trashedFiles.length) return [];
+
+    // 查询所有非根原目录的活跃状态
+    const nonRootFolderIds = [
+      ...new Set(
+        trashedFiles
+          .map((f) => f.folder_id)
+          .filter((fid) => fid && fid !== 'root')
+      ),
+    ];
+    const activeFolderIds = new Set();
+    for (const folderChunk of chunkArray(nonRootFolderIds, 90)) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT id FROM folders WHERE id IN ${inClause(folderChunk)} AND is_deleted = 0`
+        )
+        .bind(...folderChunk)
+        .all();
+      for (const row of results || []) {
+        if (row?.id) activeFolderIds.add(row.id);
+      }
+    }
+
+    const inPlaceIds = [];
+    const reparentTargets = [];
+    for (const file of trashedFiles) {
+      const needsReparent =
+        Boolean(file.folder_id) &&
+        file.folder_id !== 'root' &&
+        !activeFolderIds.has(file.folder_id);
+      if (needsReparent) {
+        reparentTargets.push(file);
+      } else {
+        inPlaceIds.push(file.id);
+      }
+    }
+
     const timestamp = this.now();
     const restoredRows = [];
-    for (const idChunk of chunkArray(uniqueIds, 90)) {
+
+    for (const idChunk of chunkArray(inPlaceIds, 90)) {
       const { results } = await this.db
         .prepare(
           `UPDATE files
            SET is_deleted = 0, deleted_at = NULL, updated_at = ?
            WHERE id IN ${inClause(idChunk)} AND is_deleted = 1
-           RETURNING id, folder_id`
+           RETURNING id, folder_id, name`
         )
         .bind(timestamp, ...idChunk)
         .all();
       if (Array.isArray(results) && results.length > 0) {
-        restoredRows.push(...results);
+        restoredRows.push(...results.map((row) => ({ ...row, reparented: false })));
       }
     }
+
+    for (const file of reparentTargets) {
+      const safeName = await this._resolveUniqueRestoredFileName('root', file.name, file.id);
+      const { results } = await this.db
+        .prepare(
+          `UPDATE files
+           SET is_deleted = 0, deleted_at = NULL, folder_id = 'root', name = ?, updated_at = ?
+           WHERE id = ? AND is_deleted = 1
+           RETURNING id, folder_id, name`
+        )
+        .bind(safeName, timestamp, file.id)
+        .all();
+      if (Array.isArray(results) && results.length > 0) {
+        restoredRows.push({
+          ...results[0],
+          reparented: true,
+          original_folder_id: file.folder_id,
+        });
+      }
+    }
+
     return restoredRows;
   }
 

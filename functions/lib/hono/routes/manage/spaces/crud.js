@@ -10,14 +10,12 @@
 
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { z } from 'zod';
 import { requirePermission } from '../../../middleware/auth.js';
 import { withCache } from '../../../middleware/cache.js';
 import { SpaceRepository } from '../../../../../repositories/SpaceRepository.js';
+import { SpaceService } from '../../../../../services/SpaceService.js';
 import { validateProductVariantBinding } from '../../../../../api/utils/validation.js';
 import {
-  generateId,
-  generateShareToken,
   MSG,
   getShareUrl,
   getChinaDayStart,
@@ -30,11 +28,15 @@ import { invalidateSpaceCaches } from './cache-helpers.js';
 import { requireEntity } from '../../../_shared/route-helpers.js';
 import {
   buildSpaceInvalidatePayload,
-  normalizeSpaceCreateFields,
   requireSpace,
 } from './route-helpers.js';
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../_shared/audit-route-contract.js';
+import {
+  CreateSpaceSchema,
+  UpdateSpaceSchema,
+  SpaceStatsQuerySchema,
+} from '../../../schemas/space.js';
 
 const crud = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -72,36 +74,7 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-// Schemas
-const CreateSpaceSchema = z.object({
-  name: z.string().min(1).max(100),
-  description: z.string().max(500).optional().default(''),
-  isPublic: z.boolean().optional().default(false),
-  password: z.string().min(4).max(50).optional().nullable(),
-  expiresAt: z.number().optional().nullable(),
-  template: z.string().optional().default('gallery'),
-  templateData: z.record(z.string(), z.any()).optional().default({}),
-  coverFileId: z.string().optional().nullable(),
-  productId: z.string().optional().nullable(),
-  variantId: z.string().optional().nullable(),
-  shareMode: z.enum(['none', 'all', 'selected']).optional().default('none'),
-  sharedSalespersonIds: z.array(z.string()).optional().default([]),
-});
-
-const UpdateSpaceSchema = z.object({
-  name: z.string().min(1).max(100).optional(),
-  description: z.string().max(500).optional(),
-  isPublic: z.boolean().optional(),
-  password: z.string().min(4).max(50).optional().nullable(),
-  expiresAt: z.number().optional().nullable(),
-  template: z.string().optional(),
-  templateData: z.record(z.string(), z.any()).optional(),
-  coverFileId: z.string().optional().nullable(),
-  productId: z.string().optional().nullable(),
-  variantId: z.string().optional().nullable(),
-  shareMode: z.enum(['none', 'all', 'selected']).optional(),
-  sharedSalespersonIds: z.array(z.string()).optional(),
-});
+// Schemas 统一复用 functions/lib/hono/schemas/space.js（含 .strict() 与数组上限守卫）
 
 /**
  * GET / - 获取共享空间列表
@@ -160,13 +133,14 @@ crud.get('/:id', withCache(30), async (c) => {
 
 /**
  * GET /:id/stats - 获取空间统计
- * @query days - 趋势天数，支持 7 或 30，默认 7
+ * @query days - 趋势天数，默认 7，范围 1..30（非法值经 Zod 拦截返 400，杜绝 NaN 穿透 SQL）
  */
-crud.get('/:id/stats', withCache(30), async (c) => {
+crud.get('/:id/stats', zValidator('query', SpaceStatsQuerySchema), withCache(30), async (c) => {
   const { env } = c;
   const spaceId = c.req.param('id');
   const repo = new SpaceRepository(env.DB);
-  const days = Math.min(Math.max(parseInt(c.req.query('days') || '7', 10), 1), 30);
+  const hasExplicitDays = c.req.query('days') !== undefined && c.req.query('days') !== '';
+  const days = hasExplicitDays ? Math.min(c.req.valid('query').days, 30) : 7;
 
   // 计算时间范围起点 (UTC+8 时区处理)
   const todayStart = getChinaDayStart();
@@ -201,7 +175,7 @@ crud.get('/:id/stats', withCache(30), async (c) => {
 });
 
 /**
- * POST / - 创建共享空间
+ * POST / - 创建共享空间（统一委托 SpaceService，完整持久化 coverFileId）
  */
 crud.post(
   '/',
@@ -209,63 +183,13 @@ crud.post(
   zValidator('json', CreateSpaceSchema),
   async (c) => {
     const { env } = c;
-    const {
-      name,
-      description,
-      isPublic,
-      password,
-      expiresAt,
-      template,
-      templateData,
-      productId,
-      variantId,
-      shareMode,
-      sharedSalespersonIds,
-    } = c.req.valid('json');
-    const repo = new SpaceRepository(env.DB);
+    const payload = c.req.valid('json');
+    const spaceService = new SpaceService(env.DB);
     const pepper = env?.PASSWORD_PEPPER || env?.JWT_SECRET;
-    const { name: normalizedName, description: normalizedDescription } = normalizeSpaceCreateFields(
-      name,
-      description
-    );
 
-    const spaceId = generateId();
-    const shareToken = generateShareToken();
-    const nowMs = Date.now();
-
-    const binding = await validateProductVariantBinding(
-      env.DB,
-      productId || null,
-      variantId || null,
-      {
-        checkActive: true,
-        variantSelectPolicy: 'in_stock_only',
-      }
-    );
-
-    const newSpace = {
-      id: spaceId,
-      name: normalizedName,
-      description: normalizedDescription,
-      isPublic,
-      password: await encodeSharePasswordForStorage(password, pepper),
-      shareToken,
-      expiresAt: expiresAt || null,
-      template,
-      templateData: JSON.stringify(templateData),
-      productId: binding.normalizedProductId,
-      variantId: binding.normalizedVariantId,
-      shareMode,
-      createdAt: nowMs,
-      updatedAt: nowMs,
-    };
-
-    await repo.create(newSpace);
-    if (Array.isArray(sharedSalespersonIds) && sharedSalespersonIds.length > 0) {
-      await repo.updateSharedSalespersons(spaceId, sharedSalespersonIds);
-    }
+    const { space: newSpace } = await spaceService.createSpace(payload, { pepper });
     await invalidateSpaceCaches(c, {
-      ...buildSpaceInvalidatePayload({ spaceId, productIds: [newSpace.productId] }),
+      ...buildSpaceInvalidatePayload({ spaceId: newSpace.id, productIds: [newSpace.productId] }),
       eventType: 'space_created',
     });
     scheduleAuditEvent(c, {
@@ -274,13 +198,14 @@ crud.post(
       result: 'success',
       severity: 'high',
       targetType: 'space',
-      targetId: spaceId,
-      target_label: normalizedName,
-      summary: `Created space ${normalizedName}`,
+      targetId: newSpace.id,
+      target_label: newSpace.name,
+      summary: `Created space ${newSpace.name}`,
       metadata: {
         productId: newSpace.productId,
         variantId: newSpace.variantId,
         shareMode: newSpace.shareMode,
+        coverFileId: newSpace.coverFileId,
       },
     });
 
@@ -288,16 +213,17 @@ crud.post(
       {
         success: true,
         data: {
-          id: spaceId,
-          name: normalizedName,
-          description: normalizedDescription,
-          isPublic,
-          shareToken,
-          shareUrl: getShareUrl(shareToken, 'space'),
-          expiresAt,
-          template,
+          id: newSpace.id,
+          name: newSpace.name,
+          description: newSpace.description,
+          isPublic: newSpace.isPublic,
+          shareToken: newSpace.shareToken,
+          shareUrl: getShareUrl(newSpace.shareToken, 'space'),
+          expiresAt: newSpace.expiresAt,
+          template: newSpace.template,
+          coverFileId: newSpace.coverFileId,
           shareMode: newSpace.shareMode,
-          createdAt: nowMs,
+          createdAt: newSpace.createdAt,
         },
       },
       201

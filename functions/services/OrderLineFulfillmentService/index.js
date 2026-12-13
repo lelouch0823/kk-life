@@ -1,12 +1,21 @@
 import { BadRequestError } from '../../lib/hono/errors.js';
 import { D1_MAX_BATCH_SIZE } from '../../api/utils/constants.js';
 import { chunkArray } from '../../lib/db/batch.js';
+import {
+  ORDER_RESERVATION_ACTIVE_STATUSES,
+  normalizeOrderStatus,
+} from '../../../shared/utils/order-state-machine.js';
 import { DomainOutboxRepository } from '../../repositories/DomainOutboxRepository.js';
 import { OrderLineAllocationRepository } from '../../repositories/OrderLineAllocationRepository.js';
 import { toNonNegativeInt } from '../../api/utils/number.js';
 import { InventoryService } from '../InventoryService.js';
 import { ProductProjectionRefreshService } from '../ProductProjectionRefreshService.js';
 import { VariantDemandProjectionRefreshService } from '../VariantDemandProjectionRefreshService.js';
+import {
+  buildAtomicFulfillmentShipBalanceStatement,
+  buildBalanceDeltaUpsertStatement,
+  buildVariantStockDeltaStatement,
+} from '../_shared/inventory-write-statements.js';
 import {
   parsePositiveLineCommandQuantity,
   queryInventoryBalance,
@@ -18,17 +27,22 @@ import {
   getAllocationRemaining,
   parseReturnReason,
   normalizeLedgerNote,
+  buildBooleanAssertionStatement,
   buildGuardedLineProjectionStatement,
   buildPreviousWriteAssertionStatement,
+  mapFulfillmentBatchError,
   runGuardedBatch,
 } from './helpers.js';
 
 import {
   queryOrderLine,
   assertVariantBacked,
+  assertReservationActiveOrder,
   assertUnshipAllowed,
   assertReturnAllowed,
+  assertCancelReturnAllowed,
   queryReturnedQuantity,
+  queryOtherActiveAllocationsQuantity,
   queryOrderReturn,
 } from './validators.js';
 
@@ -37,12 +51,26 @@ import {
   buildOrderTouchStatement,
   buildOrderDeliveryStatusRecomputeStatement,
   buildShipmentLedgerStatement,
+  buildInventoryAuditStatements,
   buildOutboxStatements,
   buildCommandResult,
 } from './statement-builders.js';
 
 const ALLOCATION_BATCH_COLLAPSE_THRESHOLD = 80;
 const SAFE_ALLOCATION_ID_CHUNK_SIZE = 90;
+
+const RESERVATION_ACTIVE_STATUS_SQL_LIST = "('confirmed', 'production', 'shipping', 'arrived')";
+
+function buildEnsureBalanceRowFromVariantStatement(db, variantId, timestamp) {
+  return db
+    .prepare(
+      `INSERT OR IGNORE INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+       SELECT id, MAX(COALESCE(stock_quantity, 0), 0), 0, MAX(COALESCE(stock_quantity, 0), 0), ?
+       FROM product_variants
+       WHERE id = ?`
+    )
+    .bind(timestamp, variantId);
+}
 
 function buildBatchSafeAllocationReleaseStatements(
   db,
@@ -122,8 +150,8 @@ export class OrderLineFulfillmentService {
   }
 
   /**
-   * 行级命令直接改动库存（ship/unship/return），与 InventoryService.applyMutation
-   * 一样必须刷新商品投影，否则商品侧库存展示字段滞后（审查 B-L2）
+   * 行级命令直接改动库存（ship/unship/return/return_cancel），与 InventoryService.applyMutation
+   * 一样必须刷新商品投影，否则商品侧库存展示字段滞后。
    */
   async refreshInventoryProjections(variantId) {
     if (!variantId) return;
@@ -131,18 +159,15 @@ export class OrderLineFulfillmentService {
     await this.productProjectionRefreshService.refreshByVariantIds([variantId]);
   }
 
+  mapBatchError(error, conflictMessage) {
+    return mapFulfillmentBatchError(error, conflictMessage);
+  }
+
   /**
-   * 订单进入终态（void/rejected）时释放全部行级预留。
+   * 订单进入终态（fulfilled / void / rejected）时释放全部行级预留。
    *
-   * 订单状态机迁移只释放 DemandService 的订单级预留（inventory_balances.reserved
-   * 中按订单数量记账的部分）；行级 reserve 命令产生的 order_lines.reserved_qty、
-   * order_line_allocations 必须在此逐行释放，否则进入终态后
-   * releaseLine 因行/订单守卫而永久不可达，预留成为死库存（审查 B-H1）。
-   *
-   * 以活跃 allocation 为准（而非 reserved_qty > 0）：终态兼容语句可能在同
-   * batch 内已把单行订单的 reserved_qty 清零（审查 B7），若按 reserved_qty
-   * 查询会漏掉这些行，allocation 永久滞留 active（审查 B-H1 的残留路径）。
-   * 单行失败不阻塞其余行的清算（best-effort），失败原因记录日志供对账。
+   * 以活跃 allocation 为准（而非 reserved_qty > 0），避免终态兼容语句已清零
+   * reserved_qty 但 allocation 仍滞留 active。
    */
   async releaseAllLineReservations(orderId, options = {}) {
     const allocations = await this.allocationRepo.listActiveByOrder(orderId);
@@ -159,7 +184,11 @@ export class OrderLineFulfillmentService {
           `releaseAllLineReservations: failed to release line ${lineId} of order ${orderId}:`,
           error
         );
-        results.push({ order_line_id: lineId, released: false, error: String(error?.message || error) });
+        results.push({
+          order_line_id: lineId,
+          released: false,
+          error: String(error?.message || error),
+        });
       }
     }
     return results;
@@ -167,10 +196,6 @@ export class OrderLineFulfillmentService {
 
   /**
    * 终态清算单行：释放该行全部活跃 allocation，并把 reserved_qty 归零。
-   *
-   * 与 releaseLine 的区别：不要求 quantity ≤ 当前 reserved_qty——兼容语句
-   * 可能已把 reserved_qty 清零而 allocation 仍活跃；reserved_qty 仅按
-   * min(当前值, 清算量) 递减，避免把已被并发命令改小的值打成负数。
    * @private
    */
   async releaseLineAllocationsForTerminal(orderId, lineId, options = {}) {
@@ -201,10 +226,14 @@ export class OrderLineFulfillmentService {
             }),
           ]
         : activeAllocations.map((allocation) =>
-            this.allocationRepo.buildReleaseStatement(allocation, getAllocationRemaining(allocation), {
-              now: timestamp,
-              updated_at: timestamp,
-            })
+            this.allocationRepo.buildReleaseStatement(
+              allocation,
+              getAllocationRemaining(allocation),
+              {
+                now: timestamp,
+                updated_at: timestamp,
+              }
+            )
           );
 
     const statements = [
@@ -234,10 +263,14 @@ export class OrderLineFulfillmentService {
     return queryOrderLine(this.db, orderId, lineId);
   }
 
-  async reserveLine(orderId, lineId, payload = {}, options = {}) {
+  /**
+   * 准备行级预留的原子语句批（供直接调用与路由层 runIdempotentCommand 单 batch 原子提交复用）。
+   */
+  async prepareReserveLine(orderId, lineId, payload = {}, options = {}) {
     const line = await this.requireOrderLine(orderId, lineId);
     const quantity = parsePositiveLineCommandQuantity(payload);
     assertVariantBacked(line);
+    assertReservationActiveOrder(line, 'reserve');
 
     const remaining = getRemainingLineQuantity(line);
     const currentReserved = toNonNegativeInt(line.reserved_qty);
@@ -250,7 +283,10 @@ export class OrderLineFulfillmentService {
 
     const inventory = await queryInventoryBalance(this.db, line.variant_id);
     const readyQuantity = getReadyLineQuantity(line);
-    const reserveCapacity = Math.max(readyQuantity, toNonNegativeInt(inventory.available));
+    // ORD-01：活跃订单已在 DemandService 持有本单预留份额，硬分配上限以在手实物 on_hand 与在途就绪量为准，
+    // 解除现货订单 confirmed(reserved == on_hand, available == 0) 时的结构性死锁；
+    // 跨行/跨单物理防超卖由下方原子 SQL 对 variant 全部活跃 allocation 求和与 on_hand 仲裁兜底。
+    const reserveCapacity = Math.max(readyQuantity, toNonNegativeInt(inventory.on_hand));
     if (quantity > reserveCapacity) {
       throw new BadRequestError(`reserve quantity exceeds available stock: ${reserveCapacity}`);
     }
@@ -261,12 +297,19 @@ export class OrderLineFulfillmentService {
     });
 
     const statements = [
-      buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp),
+      buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp, {
+        excludeTerminalStatuses: true,
+      }),
       buildPreviousWriteAssertionStatement(this.db),
+      buildBooleanAssertionStatement(
+        this.db,
+        `EXISTS (SELECT 1 FROM orders WHERE id = ? AND archived_at IS NULL AND status IN ${RESERVATION_ACTIVE_STATUS_SQL_LIST})`,
+        [orderId]
+      ),
       // 容量仲裁下沉到 batch 内——左右式统一按 variant_id 作用域对齐：
       // 左式统计该 variant_id 全部活跃 allocation + 本次请求，
-      // 右式取 MAX(该 variant_id 全部未归档活跃订单行在途可履约就绪量之和, COALESCE(available, 0))，
-      // 既防止单行/多行超卖，又避免同变体多行各自到货在 available=0 时互锁误拒。
+      // 右式取 MAX(活跃非终态订单行在途可履约就绪量之和, COALESCE(on_hand, 0))，
+      // 既防多行超额锁货，又彻底避免现货已确认单在 available=0 时自锁死锁。
       this.db
         .prepare(
           `INSERT INTO order_line_allocations (
@@ -287,13 +330,13 @@ export class OrderLineFulfillmentService {
                 JOIN orders o ON o.id = ol.order_id
                 WHERE ol.variant_id = ?
                   AND o.archived_at IS NULL
-                  AND o.status NOT IN ('void', 'rejected')
+                  AND o.status NOT IN ('void', 'rejected', 'fulfilled', 'delivered')
               ),
               0
             ),
             COALESCE(
               (
-                SELECT MAX(0, ib.on_hand - ib.reserved)
+                SELECT MAX(0, COALESCE(ib.on_hand, 0))
                 FROM inventory_balances ib
                 WHERE ib.variant_id = ?
               ),
@@ -314,8 +357,6 @@ export class OrderLineFulfillmentService {
           line.variant_id,
           line.variant_id
         ),
-      // R6：INSERT..SELECT 0 行（容量仲裁拒绝）必须回滚——紧随 changes()=1
-      // 断言，与第 1 条 guarded projection 的断言模式一致
       buildPreviousWriteAssertionStatement(this.db),
       buildOrderTouchStatement(this.db, orderId, timestamp),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
@@ -330,22 +371,29 @@ export class OrderLineFulfillmentService {
       }),
     ];
 
-    await runGuardedBatch(
-      this.db,
+    return {
       statements,
-      '订单行已被并发修改，或可用库存不足以完成预留（可能已被其他订单行预留）'
-    );
-    return buildCommandResult({
-      orderId,
-      lineId,
-      action: 'reserve',
-      quantity,
-      nextLineState,
-      inventory,
-    });
+      conflictMessage: '订单行已被并发修改，或可用库存不足以完成预留（可能已被其他订单行预留）',
+      variantId: line.variant_id,
+      refreshProjections: false,
+      result: buildCommandResult({
+        orderId,
+        lineId,
+        action: 'reserve',
+        quantity,
+        nextLineState,
+        inventory,
+      }),
+    };
   }
 
-  async releaseLine(orderId, lineId, payload = {}, options = {}) {
+  async reserveLine(orderId, lineId, payload = {}, options = {}) {
+    const prepared = await this.prepareReserveLine(orderId, lineId, payload, options);
+    await runGuardedBatch(this.db, prepared.statements, prepared.conflictMessage);
+    return prepared.result;
+  }
+
+  async prepareReleaseLine(orderId, lineId, payload = {}, options = {}) {
     const line = await this.requireOrderLine(orderId, lineId);
     const quantity = parsePositiveLineCommandQuantity(payload);
     assertVariantBacked(line);
@@ -393,12 +441,13 @@ export class OrderLineFulfillmentService {
       timestamp,
       actorName: options.actorName || null,
     });
+    const extraSlots = toNonNegativeInt(options.extraStatementSlots);
     const releaseStatements = buildBatchSafeAllocationReleaseStatements(
       this.db,
       this.allocationRepo,
       releasePlan,
       timestamp,
-      3 + outboxStatements.length
+      3 + outboxStatements.length + extraSlots
     );
 
     const statements = [
@@ -409,22 +458,38 @@ export class OrderLineFulfillmentService {
       ...outboxStatements,
     ];
 
-    await runGuardedBatch(this.db, statements, 'order line was modified concurrently');
     const inventory = await queryInventoryBalance(this.db, line.variant_id);
-    return buildCommandResult({
-      orderId,
-      lineId,
-      action: 'release',
-      quantity,
-      nextLineState,
-      inventory,
-    });
+    return {
+      statements,
+      conflictMessage: 'order line was modified concurrently',
+      variantId: line.variant_id,
+      refreshProjections: false,
+      result: buildCommandResult({
+        orderId,
+        lineId,
+        action: 'release',
+        quantity,
+        nextLineState,
+        inventory,
+      }),
+    };
   }
 
-  async shipLine(orderId, lineId, payload = {}, options = {}) {
+  async releaseLine(orderId, lineId, payload = {}, options = {}) {
+    const prepared = await this.prepareReleaseLine(orderId, lineId, payload, options);
+    await runGuardedBatch(this.db, prepared.statements, prepared.conflictMessage);
+    const inventory = await queryInventoryBalance(this.db, prepared.variantId);
+    return {
+      ...prepared.result,
+      inventory,
+    };
+  }
+
+  async prepareShipLine(orderId, lineId, payload = {}, options = {}) {
     const line = await this.requireOrderLine(orderId, lineId);
     const quantity = parsePositiveLineCommandQuantity(payload);
     assertVariantBacked(line);
+    assertReservationActiveOrder(line, 'ship');
 
     const remaining = getRemainingLineQuantity(line);
     if (quantity > remaining) {
@@ -436,14 +501,30 @@ export class OrderLineFulfillmentService {
       throw new BadRequestError(`ship quantity exceeds on-hand stock: ${inventory.on_hand}`);
     }
 
-    const currentReserved = toNonNegativeInt(line.reserved_qty);
-    const reservedConsumed = Math.min(currentReserved, quantity);
-    const unreservedQuantity = Math.max(quantity - reservedConsumed, 0);
-    if (unreservedQuantity > toNonNegativeInt(inventory.available)) {
+    const otherActiveAllocations = await queryOtherActiveAllocationsQuantity(
+      this.db,
+      line.variant_id,
+      lineId
+    );
+    const shippableAgainstHardAllocations = Math.max(
+      toNonNegativeInt(inventory.on_hand) - otherActiveAllocations,
+      0
+    );
+    if (quantity > shippableAgainstHardAllocations) {
       throw new BadRequestError(
-        `ship quantity exceeds available stock: ${toNonNegativeInt(inventory.available) + reservedConsumed}`
+        `ship quantity exceeds available stock: ${shippableAgainstHardAllocations}`
       );
     }
+
+    const currentReserved = toNonNegativeInt(line.reserved_qty);
+    const reservedConsumed = Math.min(currentReserved, quantity);
+    // ORD-01 统一预留与履约账本：
+    // 活跃态（confirmed/production/shipping/arrived）订单已在 DemandService 持有本单未发需求份额，
+    // 发货即在同 batch 单语句内原子扣减 on_hand 并同步消费本单持有 reserved，彻底根除：
+    // 1) 现货售罄单确认后 available=0 无法发货的死锁；
+    // 2) 部分发货后已发数量同时留在 reserved 导致的双计；
+    // 3) 并发发货击穿 on_hand / 盗发他单硬分配库存的超发漏洞。
+    const consumeReservedQty = Math.min(quantity, toNonNegativeInt(inventory.reserved));
 
     const timestamp = this.now();
     const nextLineState = buildNextLineState(line, {
@@ -466,9 +547,6 @@ export class OrderLineFulfillmentService {
         remainingToRelease -= releaseQty;
         releasedTotal += releaseQty;
       }
-      // R11（F15）：reserved_qty 与活跃 allocation 漂移告警——allocation 按
-      // 剩余量封顶释放，若两者已背离（历史数据），残余量无人认领且无痕迹；
-      // 记录对账线索供人工核对（不改写数据，漂移只能经对账修复）
       if (remainingToRelease > 0) {
         console.warn(
           `[OrderLineFulfillment] reservation drift on ship: line=${lineId} ` +
@@ -478,26 +556,31 @@ export class OrderLineFulfillmentService {
       }
     }
 
-    // 行级命令不触碰 inventory_balances.reserved（单一写入者模型，审查 B1）：
-    // 该池的唯一写入者是 DemandService 的订单级 hold/release 对。若 shipLine
-    // 在此释放 reservedConsumed，pending 订单（从未持有订单级 hold）会把池
-    // 打成负数触发 0099 CHECK；confirmed 订单则会在终态被 DemandService
-    // 再次全量释放，双重释放同样越限——两条路径都会让预留记账永久损坏。
-    // 行级预留的容量约束由 reserve 时的 available 预检 + ship 时的
-    // on_hand 守卫增量（inventoryService.buildMutationStatements）共同保证。
-
-    const shipment = await this.inventoryService.buildMutationStatements({
-      type: 'order_shipment',
+    const stockDelta = buildVariantStockDeltaStatement(this.db, {
       variantId: line.variant_id,
       quantityDelta: -quantity,
+      timestamp,
+    });
+    const atomicBalanceStatements = buildAtomicFulfillmentShipBalanceStatement(this.db, {
+      variantId: line.variant_id,
+      shipQty: quantity,
+      consumeReservedQty,
+      timestamp,
+    });
+    const inventoryAuditStatements = buildInventoryAuditStatements(this.db, this.uuid, {
+      variantId: line.variant_id,
       orderId,
       orderLineId: lineId,
+      eventType: 'order_shipment',
+      quantityDelta: -quantity,
       referenceType: 'order',
       referenceId: orderId,
       metadata: {
         action: 'ship',
         actorName: options.actorName || null,
+        consumeReservedQty,
       },
+      timestamp,
     });
 
     const outboxStatements = buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
@@ -510,15 +593,38 @@ export class OrderLineFulfillmentService {
       timestamp,
       actorName: options.actorName || null,
     });
+    const extraSlots = toNonNegativeInt(options.extraStatementSlots);
     const fixedStatementsCount =
-      2 + 1 + (shipment?.statements?.length || 0) + 1 + outboxStatements.length;
+      2 +
+      1 +
+      1 +
+      1 +
+      1 +
+      2 +
+      atomicBalanceStatements.length +
+      inventoryAuditStatements.length +
+      1 +
+      outboxStatements.length +
+      extraSlots;
+
     const sideEffectStatements = [
+      buildBooleanAssertionStatement(
+        this.db,
+        `EXISTS (SELECT 1 FROM orders WHERE id = ? AND archived_at IS NULL AND status IN ${RESERVATION_ACTIVE_STATUS_SQL_LIST})`,
+        [orderId]
+      ),
       ...buildBatchSafeAllocationReleaseStatements(
         this.db,
         this.allocationRepo,
         allocationReleasePlan,
         timestamp,
         fixedStatementsCount
+      ),
+      // 原子防盗发其他行硬分配：当前物理在手库存扣除他行活跃 allocation 后必须 >= 本次发货量
+      buildBooleanAssertionStatement(
+        this.db,
+        `(COALESCE((SELECT on_hand FROM inventory_balances WHERE variant_id = ?), COALESCE((SELECT MAX(COALESCE(stock_quantity, 0), 0) FROM product_variants WHERE id = ?), 0)) - COALESCE((SELECT SUM(allocated_qty - released_qty) FROM order_line_allocations WHERE variant_id = ? AND order_line_id != ? AND status = 'active'), 0)) >= ?`,
+        [line.variant_id, line.variant_id, line.variant_id, lineId, quantity]
       ),
       buildShipmentLedgerStatement(this.db, this.uuid, {
         orderId,
@@ -530,32 +636,55 @@ export class OrderLineFulfillmentService {
         note: normalizeLedgerNote(payload?.note),
         timestamp,
       }),
-      ...(shipment?.statements || []),
+      // 若 inventory_balances 尚缺该变体行，先于 product_variants 扣减前幂等补齐基线
+      buildEnsureBalanceRowFromVariantStatement(this.db, line.variant_id, timestamp),
+      stockDelta.statement,
+      buildPreviousWriteAssertionStatement(this.db),
+      ...atomicBalanceStatements,
+      ...inventoryAuditStatements,
       buildOrderTouchStatement(this.db, orderId, timestamp),
       ...outboxStatements,
     ];
 
-    await runGuardedBatch(
-      this.db,
-      [
-        buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp),
+    const nextOnHand = Math.max(toNonNegativeInt(inventory.on_hand) - quantity, 0);
+    const nextReserved = Math.max(toNonNegativeInt(inventory.reserved) - consumeReservedQty, 0);
+    const nextInventory = {
+      variant_id: line.variant_id,
+      on_hand: nextOnHand,
+      reserved: nextReserved,
+      available: Math.max(nextOnHand - nextReserved, 0),
+    };
+
+    return {
+      statements: [
+        buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp, {
+          excludeTerminalStatuses: true,
+        }),
         buildPreviousWriteAssertionStatement(this.db),
         ...sideEffectStatements,
       ],
-      'order line was modified concurrently'
-    );
-    await this.refreshInventoryProjections(line.variant_id);
-    return buildCommandResult({
-      orderId,
-      lineId,
-      action: 'ship',
-      quantity,
-      nextLineState,
-      inventory,
-    });
+      conflictMessage: 'order line was modified concurrently or stock became insufficient',
+      variantId: line.variant_id,
+      refreshProjections: true,
+      result: buildCommandResult({
+        orderId,
+        lineId,
+        action: 'ship',
+        quantity,
+        nextLineState,
+        inventory: nextInventory,
+      }),
+    };
   }
 
-  async unshipLine(orderId, lineId, payload = {}, options = {}) {
+  async shipLine(orderId, lineId, payload = {}, options = {}) {
+    const prepared = await this.prepareShipLine(orderId, lineId, payload, options);
+    await runGuardedBatch(this.db, prepared.statements, prepared.conflictMessage);
+    await this.refreshInventoryProjections(prepared.variantId);
+    return prepared.result;
+  }
+
+  async prepareUnshipLine(orderId, lineId, payload = {}, options = {}) {
     const line = await this.requireOrderLine(orderId, lineId);
     const quantity = parsePositiveLineCommandQuantity(payload);
     assertVariantBacked(line);
@@ -579,21 +708,86 @@ export class OrderLineFulfillmentService {
       shipped_qty: Math.max(currentShipped - quantity, 0),
     });
 
-    const unshipment = await this.inventoryService.buildMutationStatements({
-      type: 'order_unshipment',
+    // ORD-01：对处于预留活跃态的订单撤销发货时，同步恢复 on_hand 与本单持有的 reserved，
+    // 保证 available = MAX(on_hand - reserved, 0) 严格守恒且该单未发需求继续被预留保护。
+    const restoreReservedQty = ORDER_RESERVATION_ACTIVE_STATUSES.has(
+      normalizeOrderStatus(line.order_status)
+    )
+      ? quantity
+      : 0;
+
+    const stockDelta = buildVariantStockDeltaStatement(this.db, {
       variantId: line.variant_id,
       quantityDelta: quantity,
+      timestamp,
+    });
+    const balanceRestoreStatement = buildBalanceDeltaUpsertStatement(this.db, {
+      variantId: line.variant_id,
+      onHandDelta: quantity,
+      reservedDelta: restoreReservedQty,
+      timestamp,
+      variantStockAlreadyApplied: true,
+    });
+    const inventoryAuditStatements = buildInventoryAuditStatements(this.db, this.uuid, {
+      variantId: line.variant_id,
       orderId,
       orderLineId: lineId,
+      eventType: 'order_unshipment',
+      quantityDelta: quantity,
       referenceType: 'order',
       referenceId: orderId,
       metadata: {
         action: 'unship',
         actorName: options.actorName || null,
+        restoreReservedQty,
       },
+      timestamp,
     });
 
+    // ORD-01：批内强校验订单状态仍与预读时是否属于预留活跃态一致，
+    // 防止并发 confirmed -> pending 泄漏幽灵 reserved，或 pending -> confirmed 漏补预留；
+    // 同步断言撤销发货后 shipped_qty 仍覆盖全部未取消退货数量。
+    const orderStatusGuardStatement =
+      restoreReservedQty > 0
+        ? buildBooleanAssertionStatement(
+            this.db,
+            `EXISTS (
+               SELECT 1
+               FROM orders
+               WHERE id = ?
+                 AND archived_at IS NULL
+                 AND status IN ${RESERVATION_ACTIVE_STATUS_SQL_LIST}
+                 AND LOWER(COALESCE(delivery_status, 'not_shipped')) NOT IN ('delivered', 'partially_returned', 'returned')
+             )`,
+            [orderId]
+          )
+        : buildBooleanAssertionStatement(
+            this.db,
+            `EXISTS (
+               SELECT 1
+               FROM orders
+               WHERE id = ?
+                 AND archived_at IS NULL
+                 AND status NOT IN ${RESERVATION_ACTIVE_STATUS_SQL_LIST}
+                 AND status NOT IN ('void', 'rejected', 'fulfilled')
+                 AND LOWER(COALESCE(delivery_status, 'not_shipped')) NOT IN ('delivered', 'partially_returned', 'returned')
+             )`,
+            [orderId]
+          );
+    const unreturnedShippedGuardStatement = buildBooleanAssertionStatement(
+      this.db,
+      `COALESCE((
+         SELECT SUM(quantity)
+         FROM order_returns
+         WHERE order_line_id = ?
+           AND status != 'cancelled'
+       ), 0) <= ?`,
+      [lineId, nextLineState.shipped_qty]
+    );
+
     const statements = [
+      orderStatusGuardStatement,
+      unreturnedShippedGuardStatement,
       buildGuardedLineProjectionStatement(this.db, line, nextLineState, timestamp, {
         guardUnship: true,
       }),
@@ -608,7 +802,10 @@ export class OrderLineFulfillmentService {
         note: normalizeLedgerNote(payload?.note),
         timestamp,
       }),
-      ...(unshipment?.statements || []),
+      stockDelta.statement,
+      buildPreviousWriteAssertionStatement(this.db),
+      balanceRestoreStatement,
+      ...inventoryAuditStatements,
       buildOrderTouchStatement(this.db, orderId, timestamp),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
         order: line,
@@ -622,19 +819,39 @@ export class OrderLineFulfillmentService {
       }),
     ];
 
-    await runGuardedBatch(this.db, statements, 'order line was modified concurrently');
-    await this.refreshInventoryProjections(line.variant_id);
-    return buildCommandResult({
-      orderId,
-      lineId,
-      action: 'unship',
-      quantity,
-      nextLineState,
-      inventory,
-    });
+    const nextOnHand = toNonNegativeInt(inventory.on_hand) + quantity;
+    const nextReserved = toNonNegativeInt(inventory.reserved) + restoreReservedQty;
+    const nextInventory = {
+      variant_id: line.variant_id,
+      on_hand: nextOnHand,
+      reserved: nextReserved,
+      available: Math.max(nextOnHand - nextReserved, 0),
+    };
+
+    return {
+      statements,
+      conflictMessage: 'order line was modified concurrently',
+      variantId: line.variant_id,
+      refreshProjections: true,
+      result: buildCommandResult({
+        orderId,
+        lineId,
+        action: 'unship',
+        quantity,
+        nextLineState,
+        inventory: nextInventory,
+      }),
+    };
   }
 
-  async returnLine(orderId, lineId, payload = {}, options = {}) {
+  async unshipLine(orderId, lineId, payload = {}, options = {}) {
+    const prepared = await this.prepareUnshipLine(orderId, lineId, payload, options);
+    await runGuardedBatch(this.db, prepared.statements, prepared.conflictMessage);
+    await this.refreshInventoryProjections(prepared.variantId);
+    return prepared.result;
+  }
+
+  async prepareReturnLine(orderId, lineId, payload = {}, options = {}) {
     const line = await this.requireOrderLine(orderId, lineId);
     const quantity = parsePositiveLineCommandQuantity(payload);
     const reason = parseReturnReason(payload?.reason);
@@ -732,28 +949,38 @@ export class OrderLineFulfillmentService {
       }),
     ];
 
-    await runGuardedBatch(this.db, statements, 'order was modified concurrently');
-    await this.refreshInventoryProjections(line.variant_id);
-    return buildCommandResult({
-      orderId,
-      lineId,
-      action: 'return',
-      quantity,
-      nextLineState,
-      returnedQtyAfter: nextReturnedQty,
-      inventory,
-    });
+    return {
+      statements,
+      conflictMessage: 'order was modified concurrently',
+      variantId: line.variant_id,
+      refreshProjections: true,
+      result: buildCommandResult({
+        orderId,
+        lineId,
+        action: 'return',
+        quantity,
+        nextLineState,
+        returnedQtyAfter: nextReturnedQty,
+        inventory,
+      }),
+    };
+  }
+
+  async returnLine(orderId, lineId, payload = {}, options = {}) {
+    const prepared = await this.prepareReturnLine(orderId, lineId, payload, options);
+    await runGuardedBatch(this.db, prepared.statements, prepared.conflictMessage);
+    await this.refreshInventoryProjections(prepared.variantId);
+    return prepared.result;
   }
 
   /**
-   * 冲正退货（审查 B-M2）：将已入账的 restocked 退货整单作废——
-   * 反向库存事件扣回实物、order_returns 状态置为 cancelled。
-   * returned_qty 聚合排除 cancelled 行，冲正后该数量恢复为可退。
-   * 仅 restocked 状态可冲正，且不允许部分数量（冲正是退货记录级操作）。
+   * 冲正退货（ORD-06）：将已入账的 restocked 退货整单作废——
+   * 禁止作废/驳回订单冲正退货；冲正后依据 delivered_at 精确恢复 delivery_status，不伪造已签收。
    */
-  async cancelReturn(orderId, lineId, returnId, options = {}) {
+  async prepareCancelReturn(orderId, lineId, returnId, options = {}) {
     const line = await this.requireOrderLine(orderId, lineId);
     assertVariantBacked(line);
+    assertCancelReturnAllowed(line);
 
     const returnRecord = await queryOrderReturn(this.db, orderId, lineId, returnId);
     if (!returnRecord) {
@@ -775,8 +1002,6 @@ export class OrderLineFulfillmentService {
     }
 
     const timestamp = this.now();
-    // R10（F10）：queryReturnedQuantity 在退货被置 cancelled 之前执行，计数
-    // 仍包含本次冲正的退货——事件负载应反映冲正后的数量（减去本次 quantity）
     const nextReturnedQty = Math.max(
       (await queryReturnedQuantity(this.db, lineId)) - quantity,
       0
@@ -812,6 +1037,7 @@ export class OrderLineFulfillmentService {
                SELECT 1 FROM orders o
                WHERE o.id = order_returns.order_id
                  AND o.archived_at IS NULL
+                 AND o.status NOT IN ('void', 'rejected')
              )`
         )
         .bind(timestamp, returnId, orderId, lineId),
@@ -832,16 +1058,27 @@ export class OrderLineFulfillmentService {
       }),
     ];
 
-    await runGuardedBatch(this.db, statements, 'order was modified concurrently');
-    await this.refreshInventoryProjections(line.variant_id);
-    return buildCommandResult({
-      orderId,
-      lineId,
-      action: 'return_cancel',
-      quantity,
-      nextLineState,
-      returnedQtyAfter: nextReturnedQty,
-      inventory,
-    });
+    return {
+      statements,
+      conflictMessage: 'order was modified concurrently',
+      variantId: line.variant_id,
+      refreshProjections: true,
+      result: buildCommandResult({
+        orderId,
+        lineId,
+        action: 'return_cancel',
+        quantity,
+        nextLineState,
+        returnedQtyAfter: nextReturnedQty,
+        inventory,
+      }),
+    };
+  }
+
+  async cancelReturn(orderId, lineId, returnId, options = {}) {
+    const prepared = await this.prepareCancelReturn(orderId, lineId, returnId, options);
+    await runGuardedBatch(this.db, prepared.statements, prepared.conflictMessage);
+    await this.refreshInventoryProjections(prepared.variantId);
+    return prepared.result;
   }
 }

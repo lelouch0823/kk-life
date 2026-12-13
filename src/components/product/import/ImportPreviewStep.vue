@@ -14,6 +14,8 @@
         variant="ghost"
         size="sm"
         class="text-(--text-muted) hover:text-danger !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
+        :aria-label="t('product.import.reset_file', '重置文件')"
+        :disabled="loading"
         @click="$emit('reset')"
       >
         <template #icon-left>
@@ -133,6 +135,19 @@
         <li v-if="importResult.summary.conflicts">
           {{ t('product.import.stats.conflicts', '冲突并跳过') }}:
           {{ importResult.summary.conflicts }}
+        </li>
+        <li
+          v-if="importResult.summary.ignoredStockVariants"
+          class="text-warning font-medium"
+          data-testid="import-ignored-stock-summary"
+        >
+          {{
+            t(
+              'product.import.stats.ignored_stock_variants',
+              '已忽略已有变体库存列（请通过盘点/调库修改）'
+            )
+          }}:
+          {{ importResult.summary.ignoredStockVariants }}
         </li>
       </template>
       <li v-else>{{ t('product.import.success', '成功') }}: {{ importResult.count }}</li>
@@ -265,6 +280,8 @@
 import { computed, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useClipboard } from '@/composables/useClipboard';
+import { neutralizeSpreadsheetFormula } from '@/utils/spreadsheet';
+import { triggerBlobDownload } from '@/utils/download';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -330,8 +347,8 @@ const processedChunk = computed(() => {
 });
 
 const csvEscape = (value) => {
-  const raw = String(value ?? '');
-  if (!/[",\n]/.test(raw)) return raw;
+  const raw = neutralizeSpreadsheetFormula(value);
+  if (!/[",\n\r]/.test(raw)) return raw;
   return `"${raw.replace(/"/g, '""')}"`;
 };
 
@@ -344,14 +361,7 @@ const downloadConflictsCsv = () => {
     lines.push(header.map((key) => csvEscape(row?.[key])).join(','));
   });
   const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `import-conflicts-${Date.now()}.csv`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(blob, null, `import-conflicts-${Date.now()}.csv`);
 };
 
 const toggleConflictsExpanded = () => {

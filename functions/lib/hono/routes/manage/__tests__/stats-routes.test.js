@@ -52,6 +52,10 @@ import { STATS_PROJECTION_SCOPES } from '../../../../../services/SystemStatsProj
 
 function createApp() {
   const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
+    await next();
+  });
   app.route('/api/manage/stats', statsApp);
   return app;
 }

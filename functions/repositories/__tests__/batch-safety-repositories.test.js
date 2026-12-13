@@ -19,7 +19,7 @@ function createStatement(sql) {
 }
 
 describe('repository batch safety hardening', () => {
-  it('SettingsRepository.batchUpsert chunks large settings writes', async () => {
+  it('SettingsRepository.batchUpsert uses single atomic batch <= 100 and rejects > 100 to prevent partial config tearing', async () => {
     const db = {
       prepare: vi.fn((sql) => createStatement(sql)),
       batch: vi.fn(async (statements = []) => statements.map(() => ({ meta: { changes: 1 } }))),
@@ -27,15 +27,25 @@ describe('repository batch safety hardening', () => {
     const repo = new SettingsRepository(db);
 
     const count = await repo.batchUpsert(
-      Array.from({ length: 205 }, (_, index) => ({
+      Array.from({ length: 100 }, (_, index) => ({
         key: `key-${index}`,
         value: `value-${index}`,
       }))
     );
 
-    expect(count).toBe(205);
-    expect(db.batch).toHaveBeenCalledTimes(3);
-    expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 100, 5]);
+    expect(count).toBe(100);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    expect(db.batch.mock.calls[0][0]).toHaveLength(100);
+
+    await expect(
+      repo.batchUpsert(
+        Array.from({ length: 101 }, (_, index) => ({
+          key: `over-${index}`,
+          value: `value-${index}`,
+        }))
+      )
+    ).rejects.toThrow();
+    expect(db.batch).toHaveBeenCalledTimes(1);
   });
 
   it('AlbumRepository.addFiles chunks large relation writes', async () => {

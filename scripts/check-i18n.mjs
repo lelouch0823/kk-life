@@ -189,6 +189,36 @@ export function shouldIgnoreKey(key, config) {
   return config.ignorePatterns.some((pattern) => pattern.test(key));
 }
 
+export function extractQuotedKeyLiterals(sourceCorpus = '') {
+  const literals = new Set();
+  if (!sourceCorpus) return literals;
+  const quotedRe = /['"`]([a-zA-Z0-9_][\w.-]*)['"`]/g;
+  let match;
+  while ((match = quotedRe.exec(sourceCorpus)) !== null) {
+    literals.add(match[1]);
+  }
+  return literals;
+}
+
+export function classifyOrphanKeys(orphanKeys = [], sourceCorpusOrSet = '') {
+  const literalSet =
+    sourceCorpusOrSet instanceof Set
+      ? sourceCorpusOrSet
+      : extractQuotedKeyLiterals(sourceCorpusOrSet);
+  const literalReferenced = [];
+  const highConfidenceDead = [];
+
+  for (const key of orphanKeys) {
+    if (literalSet.has(key)) {
+      literalReferenced.push(key);
+    } else {
+      highConfidenceDead.push(key);
+    }
+  }
+
+  return { literalReferenced, highConfidenceDead };
+}
+
 export function scanSourceKeys(options = {}) {
   const config = options.config || createConfig(options.root || DEFAULT_ROOT);
   const fsModule = options.fsModule || fs;
@@ -196,8 +226,10 @@ export function scanSourceKeys(options = {}) {
   const root = options.root || DEFAULT_ROOT;
   const staticKeys = new Map();
   const dynamicPatterns = [];
+  const nonLocaleChunks = [];
   const staticRe = /\bt\(\s*['"]([a-zA-Z0-9_][\w.-]*)['"]/g;
   const dynamicRe = /\bt\(\s*`([^`]*\$\{[^}]+\}[^`]*)`/g;
+  const localesDirPrefix = pathModule.join(root, 'src', 'locales') + pathModule.sep;
 
   for (const dir of config.scanDirs) {
     walkDir(
@@ -205,6 +237,9 @@ export function scanSourceKeys(options = {}) {
       (filePath) => {
         const content = fsModule.readFileSync(filePath, 'utf8');
         const relPath = pathModule.relative(root, filePath);
+        if (!filePath.startsWith(localesDirPrefix)) {
+          nonLocaleChunks.push(content);
+        }
 
         let match;
         while ((match = staticRe.exec(content)) !== null) {
@@ -243,7 +278,7 @@ export function scanSourceKeys(options = {}) {
     );
   }
 
-  return { staticKeys, dynamicPatterns };
+  return { staticKeys, dynamicPatterns, sourceCorpus: nonLocaleChunks.join('\n') };
 }
 
 export function analyzeDynamicKeys(dynamicPatterns, allLocaleKeys) {
@@ -285,6 +320,7 @@ export function buildAuditReport({
   dynamicPatterns,
   coveredPatterns,
   uncoveredPatterns,
+  sourceCorpus = '',
   config,
 }) {
   const localeNames = Object.keys(locales);
@@ -293,6 +329,7 @@ export function buildAuditReport({
     missingKeys: {},
     asymmetricKeys: {},
     orphanKeys: {},
+    orphanBreakdown: {},
     paramMismatches: [],
     emptyValues: {},
     dynamicAnalysis: {
@@ -334,6 +371,7 @@ export function buildAuditReport({
     report.asymmetricKeys[localeName] = { missing, extra };
   }
 
+  const literalSet = extractQuotedKeyLiterals(sourceCorpus);
   for (const localeName of localeNames) {
     const orphans = [];
     for (const key of localeKeys[localeName]) {
@@ -352,6 +390,7 @@ export function buildAuditReport({
       }
     }
     report.orphanKeys[localeName] = orphans;
+    report.orphanBreakdown[localeName] = classifyOrphanKeys(orphans, literalSet);
   }
 
   for (const key of primaryKeys) {
@@ -416,6 +455,16 @@ export function createJsonReport({
     ),
     asymmetricKeys: report.asymmetricKeys,
     orphanKeys: report.orphanKeys,
+    orphanBreakdown: Object.fromEntries(
+      localeNames.map((name) => [
+        name,
+        {
+          literalReferencedCount: report.orphanBreakdown?.[name]?.literalReferenced?.length || 0,
+          highConfidenceDeadCount: report.orphanBreakdown?.[name]?.highConfidenceDead?.length || 0,
+          highConfidenceDead: report.orphanBreakdown?.[name]?.highConfidenceDead || [],
+        },
+      ])
+    ),
     emptyValues: report.emptyValues,
     paramMismatches: report.paramMismatches,
     dynamicAnalysis: report.dynamicAnalysis,
@@ -581,7 +630,12 @@ export function printReport({
     for (const name of localeNames) {
       const orphans = report.orphanKeys[name];
       if (orphans.length > 0) {
-        log(`  ${name}: ${colors.yellow(orphans.length)} 个可能的孤儿键`);
+        const breakdown = report.orphanBreakdown?.[name];
+        const detail =
+          breakdown && breakdown.literalReferenced.length > 0
+            ? `（含配置字面量引用 ${breakdown.literalReferenced.length} 个，高置信死键 ${breakdown.highConfidenceDead.length} 个）`
+            : '';
+        log(`  ${name}: ${colors.yellow(orphans.length)} 个可能的孤儿键${detail}`);
         orphans.slice(0, 10).forEach((key) => log(`    ${colors.dim(`→ ${key}`)}`));
         if (orphans.length > 10) {
           log(`    ${colors.dim(`... 还有 ${orphans.length - 10} 个`)}`);
@@ -722,7 +776,7 @@ export async function runI18nAuditCli(options = {}) {
     }
 
     const localeNames = Object.keys(locales);
-    const { staticKeys, dynamicPatterns } = scanSourceKeys({
+    const { staticKeys, dynamicPatterns, sourceCorpus } = scanSourceKeys({
       config,
       fsModule,
       pathModule: path,
@@ -746,6 +800,7 @@ export async function runI18nAuditCli(options = {}) {
       dynamicPatterns,
       coveredPatterns,
       uncoveredPatterns,
+      sourceCorpus,
       config,
     });
     const elapsed = now() - startTime;

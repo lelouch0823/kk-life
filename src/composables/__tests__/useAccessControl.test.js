@@ -126,5 +126,47 @@ describe('useAccessControl', () => {
     expect(allowed).toBe(false);
     expect(access.permissions.value).toEqual([]);
     expect(access.permissionsLoaded.value).toBe(false);
+    expect(access.permissionStatus.value).toBe('error');
+    expect(access.permissionError.value).toBeTruthy();
+  });
+
+  it('guards against out-of-order force refreshes so an older slow response cannot overwrite newer permissions', async () => {
+    isAuthenticated.value = true;
+    let resolveSlow;
+    let resolveFast;
+    mockAuthFetch
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlow = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFast = resolve;
+          })
+      );
+
+    const { useAccessControl } = await import('../useAccessControl');
+    const access = useAccessControl();
+    access.clearPermissions();
+
+    const slowReq = access.loadPermissions({ force: true });
+    const fastReq = access.loadPermissions({ force: true });
+
+    resolveFast({
+      json: () => Promise.resolve({ success: true, data: { permissions: ['orders:manage'] } }),
+    });
+    await fastReq;
+    expect(access.permissions.value).toEqual(['orders:manage']);
+    expect(access.permissionStatus.value).toBe('ready');
+
+    // 旧慢请求迟到返回，绝不能覆盖新权限
+    resolveSlow({
+      json: () => Promise.resolve({ success: true, data: { permissions: ['stale:perm'] } }),
+    });
+    await slowReq;
+    expect(access.permissions.value).toEqual(['orders:manage']);
   });
 });

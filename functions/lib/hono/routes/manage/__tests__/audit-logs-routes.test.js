@@ -81,19 +81,22 @@ describe('manage audit log routes', () => {
     mocks.requiredPermissions.length = 0;
   });
 
-  it('exports filtered audit logs as csv and records the export event', async () => {
+  it('exports filtered audit logs as csv with no-store headers, records export audit, and schedules alert fault-tolerantly', async () => {
+    const waitUntilPromises = [];
     const app = new Hono();
     app.route('/api/manage/audit-logs', auditLogsApp);
     const res = await app.request(
       'http://localhost/api/manage/audit-logs/export?format=csv&domain=orders',
       { method: 'GET' },
       { DB: createDb() },
-      { waitUntil: vi.fn() }
+      { waitUntil: (promise) => waitUntilPromises.push(promise) }
     );
 
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/csv');
     expect(res.headers.get('content-disposition')).toContain('audit-logs-export');
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await res.text()).toContain('order.create');
     expect(mocks.requiredPermissions).toContain('audit:export');
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
@@ -104,6 +107,7 @@ describe('manage audit log routes', () => {
         metadata: expect.objectContaining({ format: 'csv', domain: 'orders', count: 1 }),
       })
     );
+    await Promise.all(waitUntilPromises);
     expect(mocks.createAuditAlert).toHaveBeenCalledWith(
       expect.objectContaining({
         alertType: 'audit.export',
@@ -111,6 +115,24 @@ describe('manage audit log routes', () => {
         summary: expect.stringContaining('Exported 1 audit logs'),
       })
     );
+  });
+
+  it('still succeeds exporting audit logs even when alert side-effect fails', async () => {
+    mocks.createAuditAlert.mockRejectedValueOnce(new Error('notification db busy'));
+    const waitUntilPromises = [];
+    const app = new Hono();
+    app.route('/api/manage/audit-logs', auditLogsApp);
+
+    const res = await app.request(
+      'http://localhost/api/manage/audit-logs/export?format=json',
+      { method: 'GET' },
+      { DB: createDb() },
+      { waitUntil: (promise) => waitUntilPromises.push(promise) }
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    await expect(Promise.all(waitUntilPromises)).resolves.toBeDefined();
   });
 
   it('neutralizes spreadsheet formula prefixes in csv exports', async () => {
@@ -159,7 +181,7 @@ describe('manage audit log routes', () => {
     expect(csv).toContain('"\'@danger"');
   });
 
-  it('records audit log list reads', async () => {
+  it('does not self-amplify audit_logs on routine list reads', async () => {
     const app = new Hono();
     app.route('/api/manage/audit-logs', auditLogsApp);
 
@@ -171,22 +193,9 @@ describe('manage audit log routes', () => {
     );
 
     expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toContain('no-store');
     expect(mocks.requiredPermissions).toContain('audit:read');
-    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        action: 'audit.read',
-        domain: 'audit-logs',
-        result: 'success',
-        targetType: 'audit_log',
-        metadata: expect.objectContaining({
-          page: 2,
-          limit: 25,
-          count: 1,
-          result: 'denied',
-        }),
-      })
-    );
+    expect(mocks.scheduleAuditEvent).not.toHaveBeenCalled();
   });
 
   it('normalizes invalid changes_json and metadata_json fields to null', async () => {
@@ -240,7 +249,7 @@ describe('manage audit log routes', () => {
     );
   });
 
-  it('records audit log action catalog reads', async () => {
+  it('does not self-amplify audit_logs on action catalog reads', async () => {
     const app = new Hono();
     app.route('/api/manage/audit-logs', auditLogsApp);
 
@@ -252,19 +261,9 @@ describe('manage audit log routes', () => {
     );
 
     expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toContain('no-store');
     expect(mocks.requiredPermissions).toContain('audit:read');
-    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        action: 'audit.actions.read',
-        domain: 'audit-logs',
-        result: 'success',
-        targetType: 'audit_log',
-        metadata: expect.objectContaining({
-          count: 1,
-        }),
-      })
-    );
+    expect(mocks.scheduleAuditEvent).not.toHaveBeenCalled();
   });
 
   it('rejects non-numeric start or end timestamps with 400 before hitting D1', async () => {

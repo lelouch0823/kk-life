@@ -92,7 +92,7 @@ describe('WebhookSettings behavior', () => {
               <section>
                 <h2>{{ title }}</h2>
                 <p>{{ description }}</p>
-                <slot name="header-extra" />
+                <slot name="action" />
                 <slot />
               </section>
             `,

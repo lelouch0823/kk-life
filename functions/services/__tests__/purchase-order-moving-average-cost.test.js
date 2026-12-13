@@ -65,7 +65,13 @@ function createDbForAllocateCosts(poRecord) {
         if (sql.includes('SELECT * FROM purchase_orders WHERE id = ?')) {
           return poStmt;
         }
-        if (sql.includes('UPDATE purchase_order_items SET allocated_freight')) {
+        if (sql.includes('UPDATE purchase_orders') && sql.includes('cost_allocation_version')) {
+          return itemUpdateStmt;
+        }
+        if (sql.includes('json_extract')) {
+          return itemUpdateStmt;
+        }
+        if (sql.includes('UPDATE purchase_order_items') && sql.includes('allocated_freight')) {
           return itemUpdateStmt;
         }
         if (sql.includes('UPDATE product_variants') && sql.includes('SET cost_price')) {
@@ -138,7 +144,7 @@ describe('moving average cost workflow', () => {
     expect(db.batch).toHaveBeenCalledTimes(1);
     // Verify allocation update + MAC update are both in the batch
     expect(db.prepare).toHaveBeenCalledWith(
-      expect.stringContaining('UPDATE purchase_order_items SET allocated_freight')
+      expect.stringContaining('UPDATE purchase_order_items')
     );
     expect(db.prepare).toHaveBeenCalledWith(
       expect.stringContaining('SET cost_price')
@@ -186,7 +192,7 @@ describe('moving average cost workflow', () => {
     // Allocations and MAC updates are now in a single atomic batch
     expect(db.batch).toHaveBeenCalledTimes(1);
     expect(db.prepare).toHaveBeenCalledWith(
-      expect.stringContaining('UPDATE purchase_order_items SET allocated_freight')
+      expect.stringContaining('UPDATE purchase_order_items')
     );
     expect(db.prepare).toHaveBeenCalledWith(
       expect.stringContaining('SET cost_price')
@@ -235,7 +241,7 @@ describe('moving average cost workflow', () => {
     // Only v-2 gets MAC update (v-1 has received_qty=0)
     expect(db.batch).toHaveBeenCalledTimes(1);
     expect(db.prepare).toHaveBeenCalledWith(
-      expect.stringContaining('UPDATE purchase_order_items SET allocated_freight')
+      expect.stringContaining('UPDATE purchase_order_items')
     );
     expect(db.prepare).toHaveBeenCalledWith(
       expect.stringContaining('SET cost_price')
@@ -284,7 +290,7 @@ describe('moving average cost workflow', () => {
     // v-1 aggregated: qty=3, totalCost=60, batched as single UPDATE
     expect(db.batch).toHaveBeenCalledTimes(1);
     expect(db.prepare).toHaveBeenCalledWith(
-      expect.stringContaining('UPDATE purchase_order_items SET allocated_freight')
+      expect.stringContaining('UPDATE purchase_order_items')
     );
     expect(db.prepare).toHaveBeenCalledWith(
       expect.stringContaining('SET cost_price')

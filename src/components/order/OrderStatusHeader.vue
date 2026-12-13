@@ -62,13 +62,37 @@
           </div>
         </div>
       </div>
-      <StatusBadge class="shrink-0" :variant="getStatusVariant(status)" size="md" dot>
-        {{ formatOrderStatusLabel(t, status) }}
+      <StatusBadge class="shrink-0" :variant="getStatusVariant(normalizedStatus)" size="md" dot>
+        {{ formatOrderStatusLabel(t, normalizedStatus) }}
       </StatusBadge>
     </div>
 
-    <!-- 状态流程条 -->
-    <div class="relative mt-6">
+    <!-- 终止态提示横幅（void / rejected 不渲染满格打勾流程条） -->
+    <div
+      v-if="isTerminatedStatus"
+      data-testid="order-terminated-banner"
+      class="mt-5 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs"
+      :class="
+        normalizedStatus === 'void'
+          ? 'border-danger/30 bg-(--color-danger-bg) text-(--color-danger-text)'
+          : 'border-warning/30 bg-(--color-warning-bg) text-(--color-warning-text)'
+      "
+    >
+      <AppIcon
+        :name="normalizedStatus === 'void' ? 'no-symbol' : 'exclamation-triangle'"
+        class="mt-0.5 size-4 shrink-0"
+      />
+      <p class="leading-relaxed">
+        {{
+          normalizedStatus === 'void'
+            ? t('order.detail.voidBanner', '该订单已作废，不再继续履约流程。')
+            : t('order.detail.rejectedBanner', '该订单已被驳回，修改后可重新提交审核。')
+        }}
+      </p>
+    </div>
+
+    <!-- 状态流程条（fulfilled 为终格，已排除 void / rejected / delivered） -->
+    <div v-else data-testid="order-status-stepper" class="relative mt-6">
       <div class="absolute top-3 right-0 left-0 h-0.5 bg-(--border-color)"></div>
       <div
         class="bg-primary absolute top-3 left-0 h-0.5 transition-all duration-300"
@@ -84,7 +108,11 @@
                 : 'border-(--border-hover) bg-(--bg-card) text-(--text-secondary)'
             "
           >
-            <AppIcon v-if="index < currentStepIndex" name="check" class="size-3 stroke-3" />
+            <AppIcon
+              v-if="index < currentStepIndex || (normalizedStatus === 'fulfilled' && index === currentStepIndex)"
+              name="check"
+              class="size-3 stroke-3"
+            />
             <span v-else>{{ index + 1 }}</span>
           </div>
           <span
@@ -165,11 +193,16 @@ defineEmits(['confirm-delivery']);
 
 const { t } = useI18n();
 
-// 状态流程 (排除 rejected)
-const statusSteps = STATUS_OPTIONS.filter((s) => s !== 'rejected' && s !== 'delivered');
+// 主流程步骤：fulfilled 为终格，排除终止态 void/rejected 及别名 delivered
+const statusSteps = STATUS_OPTIONS.filter(
+  (s) => s !== 'rejected' && s !== 'delivered' && s !== 'void'
+);
+
+const normalizedStatus = computed(() => normalizeOrderStatus(props.status) || 'pending');
+const isTerminatedStatus = computed(() => ['void', 'rejected'].includes(normalizedStatus.value));
 
 const currentStepIndex = computed(() => {
-  const idx = statusSteps.indexOf(normalizeOrderStatus(props.status));
+  const idx = statusSteps.indexOf(normalizedStatus.value);
   return idx >= 0 ? idx : 0;
 });
 
@@ -183,7 +216,7 @@ const showDeliveryConfirmationBlock = computed(
 );
 
 const progressWidth = computed(() => {
-  const total = statusSteps.length - 1;
+  const total = Math.max(statusSteps.length - 1, 1);
   return `${(currentStepIndex.value / total) * 100}%`;
 });
 </script>

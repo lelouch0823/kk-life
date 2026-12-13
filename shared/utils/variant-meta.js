@@ -35,14 +35,26 @@ export function buildVariantDisplayName(raw = {}, fallback = '-') {
   return parts.length > 0 ? parts.join(' / ') : fallback;
 }
 
+/**
+ * 推导变体可售状态：
+ * - 优先使用 B1 库存账本的可用库存口径（available_quantity / availableQuantity = MAX(on_hand - reserved, 0)），
+ *   严禁在 available_quantity === 0 时用 `||` 回退到 stock_quantity；
+ * - 未传入 available_quantity 时兼容回退至 stock_quantity。
+ */
 export function getVariantAvailabilityState(variant = {}) {
   const status = String(variant.status || '').toLowerCase();
-  const stock = Number(variant.stock_quantity ?? variant.stockQuantity ?? 0);
+  const rawEffectiveStock =
+    variant.available_quantity ??
+    variant.availableQuantity ??
+    variant.stock_quantity ??
+    variant.stockQuantity ??
+    0;
+  const stock = Number(rawEffectiveStock);
   const alert = Number(variant.alert_threshold ?? variant.alertThreshold ?? 0);
 
   if (status && status !== 'active') return 'disabled_archived';
-  if (stock <= 0) return 'disabled_out_of_stock';
-  if (stock <= alert) return 'low_stock';
+  if (!Number.isFinite(stock) || stock <= 0) return 'disabled_out_of_stock';
+  if (Number.isFinite(alert) && stock <= alert) return 'low_stock';
   return 'available';
 }
 

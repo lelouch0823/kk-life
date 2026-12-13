@@ -1,16 +1,17 @@
 <template>
   <div
-    class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 backdrop-blur-xl transition-all duration-300 sm:p-5"
+    class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 transition-all duration-300 sm:p-5"
     :data-tone="resolvedTone"
     :role="clickable ? 'button' : undefined"
     :tabindex="clickable ? 0 : undefined"
     :class="[
-      clickable ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/30' : '',
+      clickable ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none' : '',
       active ? 'ring-primary/20 ring-2' : '',
-      flat ? 'shadow-none' : 'shadow-card hover:-translate-y-0.5 hover:shadow-md',
+      flat ? 'shadow-none' : clickable ? 'shadow-card hover:-translate-y-0.5 hover:shadow-md' : 'shadow-card',
     ]"
     @click="clickable && $emit('click')"
     @keydown="handleKeydown"
+    @keyup="handleKeyup"
   >
     <div class="relative z-10 flex items-start justify-between gap-2.5 sm:gap-3">
       <div class="min-w-0 flex-1">
@@ -18,7 +19,7 @@
           {{ label }}
         </h3>
         <div
-          class="mt-1.5 min-w-0 truncate text-xl font-semibold tracking-tight text-(--text-main) font-mono tabular-nums sm:mt-2 sm:text-2xl lg:text-[26px]"
+          class="mt-1.5 min-w-0 truncate font-mono text-xl font-semibold tracking-tight text-(--text-main) tabular-nums sm:mt-2 sm:text-2xl lg:text-[26px]"
         >
           <slot name="value"><RollingNumber :value="value" /></slot>
         </div>
@@ -41,7 +42,8 @@
       <slot name="meta"><RollingNumber :value="meta" /></slot>
     </div>
     <div
-      class="absolute -top-4 -right-4 z-0 size-20 rounded-full opacity-0 blur-2xl transition-opacity duration-300 group-hover:opacity-40"
+      aria-hidden="true"
+      class="pointer-events-none absolute -top-4 -right-4 z-0 size-20 rounded-full opacity-0 blur-2xl transition-opacity duration-300 group-hover:opacity-40"
       :class="blobClass"
     ></div>
   </div>
@@ -66,10 +68,20 @@ const props = defineProps({
 
 const emit = defineEmits(['click']);
 
-// 可点击指标卡对键盘用户可用：Enter/Space 触发与点击一致的行为（对齐 AppCard）
+// 仅当焦点位于卡片自身时响应 Enter/Space，防止误吞内部子控件按键
 const handleKeydown = (e) => {
-  if (!props.clickable) return;
-  if (e.key === 'Enter' || e.key === ' ') {
+  if (!props.clickable || e.target !== e.currentTarget) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    emit('click', e);
+  } else if (e.key === ' ') {
+    e.preventDefault();
+  }
+};
+
+const handleKeyup = (e) => {
+  if (!props.clickable || e.target !== e.currentTarget) return;
+  if (e.key === ' ') {
     e.preventDefault();
     emit('click', e);
   }

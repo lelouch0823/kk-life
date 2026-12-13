@@ -1,6 +1,45 @@
 import { BadRequestError } from '../lib/hono/errors.js';
 import { toNonNegativeInt } from './purchase-order-projection.js';
 
+export const ORDER_LINE_COMPATIBILITY_SELECT_COLUMNS =
+  'id, order_id, product_id, variant_id, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty, cancelled_qty';
+
+const ALLOWED_ORDER_LINE_SELECT_COLUMNS = new Set([
+  'id',
+  'order_id',
+  'product_id',
+  'variant_id',
+  'snapshot_name',
+  'snapshot_sku',
+  'snapshot_specs',
+  'snapshot_image',
+  'ordered_qty',
+  'procured_qty',
+  'received_qty',
+  'reserved_qty',
+  'shipped_qty',
+  'cancelled_qty',
+  'display_status',
+  'created_at',
+  'updated_at',
+  'unit_price',
+]);
+
+function sanitizeSelectColumns(selectColumns) {
+  if (!selectColumns) return 'id';
+  const parts = String(selectColumns)
+    .split(',')
+    .map((col) => col.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return 'id';
+  for (const col of parts) {
+    if (!ALLOWED_ORDER_LINE_SELECT_COLUMNS.has(col)) {
+      throw new BadRequestError(`Unsupported order_lines select column: ${col}`);
+    }
+  }
+  return parts.join(', ');
+}
+
 /**
  * 解析订单行 ID（DemandService / InventoryService 共享）
  *
@@ -33,13 +72,15 @@ export async function resolveOrderLineId(db, payload = {}) {
 }
 
 /**
- * 查询候选订单行（DemandService / InventoryService / OrderProcurementDomainService 共享）
+ * 查询候选订单行（DemandService / InventoryService / OrderProcurementDomainService /
+ * PurchaseOrderShortageClosureService 共享）
  *
  * @param {D1Database} db
  * @param {object} payload
  * @param {boolean} includeScopedFilters - 是否包含 variantId/productId 范围过滤
  * @param {object} [options]
- * @param {string} [options.selectColumns] - 自定义 SELECT 列，默认 'id'
+ * @param {string} [options.selectColumns] - 白名单校验后的自定义 SELECT 列，默认 'id'
+ * @param {number} [options.limit] - 返回条数上限（1..100），默认 2
  * @returns {Promise<Array>}
  */
 export async function queryOrderLineCandidates(
@@ -50,7 +91,9 @@ export async function queryOrderLineCandidates(
 ) {
   if (!payload.orderId || typeof db?.prepare !== 'function') return [];
 
-  const selectColumns = options.selectColumns || 'id';
+  const selectColumns = sanitizeSelectColumns(options.selectColumns);
+  const rawLimit = Number(options.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.trunc(rawLimit), 100) : 2;
   const filters = ['order_id = ?'];
   const params = [payload.orderId];
 
@@ -65,7 +108,7 @@ export async function queryOrderLineCandidates(
 
   const statement = db
     .prepare(
-      `SELECT ${selectColumns} FROM order_lines WHERE ${filters.join(' AND ')} ORDER BY created_at ASC LIMIT 2`
+      `SELECT ${selectColumns} FROM order_lines WHERE ${filters.join(' AND ')} ORDER BY created_at ASC LIMIT ${limit}`
     )
     .bind(...params);
 
@@ -78,6 +121,51 @@ export async function queryOrderLineCandidates(
     return row ? [row] : [];
   }
   return [];
+}
+
+/**
+ * 兼容解析单条订单行（OrderProcurementDomainService / PurchaseOrderShortageClosureService 复用）
+ *
+ * @param {D1Database} db
+ * @param {string} orderId
+ * @param {{ productId?: string|null, variantId?: string|null }} [criteria]
+ * @param {{ selectColumns?: string, ambiguousMessage?: string }} [options]
+ * @returns {Promise<object|null>}
+ */
+export async function resolveCompatibilityOrderLine(
+  db,
+  orderId,
+  criteria = {},
+  {
+    selectColumns = ORDER_LINE_COMPATIBILITY_SELECT_COLUMNS,
+    ambiguousMessage = '无法确定关联的订单行，请刷新后重试',
+  } = {}
+) {
+  if (!orderId) return null;
+
+  const queryPayload = {
+    orderId,
+    productId: criteria?.productId || null,
+    variantId: criteria?.variantId || null,
+  };
+
+  const scopedMatches = await queryOrderLineCandidates(db, queryPayload, true, { selectColumns });
+  if (scopedMatches.length === 1) return scopedMatches[0];
+  if (scopedMatches.length > 1) {
+    throw new BadRequestError(ambiguousMessage);
+  }
+
+  if (queryPayload.productId || queryPayload.variantId) {
+    const fallbackMatches = await queryOrderLineCandidates(db, queryPayload, false, {
+      selectColumns,
+    });
+    if (fallbackMatches.length === 1) return fallbackMatches[0];
+    if (fallbackMatches.length > 1) {
+      throw new BadRequestError(ambiguousMessage);
+    }
+  }
+
+  return null;
 }
 
 export function parsePositiveLineCommandQuantity(payload = {}) {
@@ -118,6 +206,7 @@ export function buildOrderLineProjectionStatement(
     guardProjectionState = false,
     expectedDisplayStatus = null,
     guardActiveOrder = false,
+    excludeTerminalStatuses = false,
     guardUnarchivedOrder = false,
     guardUnshippedOrder = false,
   } = {}
@@ -183,7 +272,7 @@ export function buildOrderLineProjectionStatement(
          SELECT 1 FROM orders o
          WHERE o.id = order_lines.order_id
            AND o.archived_at IS NULL
-           AND o.status NOT IN ('void', 'rejected', 'delivered')
+           AND o.status NOT IN ('void', 'rejected', 'fulfilled', 'delivered')
            AND COALESCE(o.delivery_status, '') NOT IN ('delivered', 'partially_returned', 'returned')
        )`,
       `AND ? >= COALESCE(
@@ -193,8 +282,11 @@ export function buildOrderLineProjectionStatement(
     );
     params.push(toNonNegativeInt(nextOrderLine.shipped_qty));
   } else if (guardActiveOrder) {
+    const excludedStatusSql = excludeTerminalStatuses
+      ? "('void', 'rejected', 'fulfilled', 'delivered')"
+      : "('void', 'rejected')";
     whereClauses.push(
-      "AND EXISTS (SELECT 1 FROM orders o WHERE o.id = order_lines.order_id AND o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected'))"
+      `AND EXISTS (SELECT 1 FROM orders o WHERE o.id = order_lines.order_id AND o.archived_at IS NULL AND o.status NOT IN ${excludedStatusSql})`
     );
   } else if (guardUnarchivedOrder) {
     whereClauses.push(

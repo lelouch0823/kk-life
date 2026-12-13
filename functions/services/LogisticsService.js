@@ -102,6 +102,8 @@ export class LogisticsService {
         carrier: '',
         events: [],
         status: 'unknown',
+        isMock: true,
+        provider: 'mock',
       };
     }
 
@@ -118,6 +120,8 @@ export class LogisticsService {
       carrier: effectiveCarrier,
       events,
       status: currentStatus,
+      isMock: true,
+      provider: 'mock',
     };
   }
 

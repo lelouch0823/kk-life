@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
+import { createRealSqliteD1 } from '../../../../../../test/helpers/real-sqlite-d1.js';
 import productsRoutes from '../products.js';
 import manageVisualSearchRoutes from '../../manage/visual-search.js';
 import { errorHandler } from '../../../middleware/errorHandler.js';
@@ -88,6 +89,25 @@ function setupFixture(overrides = {}) {
   sqlite.exec(
     fs.readFileSync(path.resolve(process.cwd(), 'migrations/0113_visual_search_index.sql'), 'utf8')
   );
+  sqlite.exec(`
+    ALTER TABLE product_image_embeddings ADD COLUMN leased_by TEXT;
+    ALTER TABLE product_image_embeddings ADD COLUMN lease_until INTEGER;
+    ALTER TABLE visual_search_snapshots ADD COLUMN content_fingerprint TEXT;
+    CREATE TABLE IF NOT EXISTS outbox_runtime_state (
+      scope TEXT PRIMARY KEY,
+      lease_token TEXT NOT NULL,
+      leased_by TEXT NOT NULL,
+      leased_until INTEGER NOT NULL,
+      last_started_at INTEGER NOT NULL,
+      last_finished_at INTEGER,
+      last_claimed_count INTEGER NOT NULL DEFAULT 0,
+      last_published_count INTEGER NOT NULL DEFAULT 0,
+      last_failed_count INTEGER NOT NULL DEFAULT 0,
+      last_backlog_count INTEGER,
+      last_round_count INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );
+  `);
 
   sqlite.exec(`
     INSERT INTO files VALUES ('f-1', 'f-1', 0), ('f-2', 'f-2', 0);
@@ -317,5 +337,221 @@ describe('Sales & Manage Visual Search Routes + Cron + Outbox Consumer', () => {
 
     tightFixture.sqlite.close();
     sqlite.close();
+  });
+
+  it('B-P1-5: hydrates visual search cards via buildSalesProductCards with singleVariant, colorSwatches, upstreamCodeCount and preserves visualMatch metadata', async () => {
+    const db = createRealSqliteD1();
+    const ts = 1_700_000_000_000;
+
+    await db
+      .prepare(
+        `INSERT INTO files (id, name, original_name, storage_key, mime_type, size, content_hash, is_deleted, created_at)
+         VALUES
+           ('vf-1', 'vf-1.jpg', 'vf-1.jpg', 'vf-1', 'image/jpeg', 100, 'hash-vf-1', 0, ?),
+           ('vf-2', 'vf-2.png', 'vf-2.png', 'vf-2', 'image/png', 100, 'hash-vf-2', 0, ?)`
+      )
+      .bind(ts, ts)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO products (id, name, spu, brand, series, category, currency, images, created_at, updated_at)
+         VALUES
+           ('vp-single', '单规格白釉汤盘', 'SPU-SINGLE', 'ASTIER DE VILLATTE', 'Claudine', '汤盘', 'CNY', '["vf-1"]', ?, ?),
+           ('vp-multi', '多规格手工花瓶', 'SPU-MULTI', 'ASTIER DE VILLATTE', 'Adélaïde', '花瓶', 'CNY', '["vf-2"]', ?, ?)`
+      )
+      .bind(ts, ts, ts, ts)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO product_dimensions (id, product_id, name, status, sort_order, created_at, updated_at)
+         VALUES
+           ('dim-color-1', 'vp-single', '颜色', 'active', 0, ?, ?),
+           ('dim-color-2', 'vp-multi', '颜色', 'active', 0, ?, ?)`
+      )
+      .bind(ts, ts, ts, ts)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO product_variants (id, product_id, sku, options_values, price, cost_price, stock_quantity, status, created_at, updated_at)
+         VALUES
+           ('vv-single-1', 'vp-single', 'SKU-SINGLE-01', '{"dim-color-1":"象牙白"}', 1100, 420, 6, 'active', ?, ?),
+           ('vv-multi-1', 'vp-multi', 'SKU-MULTI-01', '{"dim-color-2":"釉蓝"}', 2600, 900, 3, 'active', ?, ?),
+           ('vv-multi-2', 'vp-multi', 'SKU-MULTI-02', '{"dim-color-2":"苔绿"}', 2600, 900, 0, 'active', ?, ?)`
+      )
+      .bind(ts, ts, ts, ts, ts, ts)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+         VALUES
+           ('vv-single-1', 6, 0, 6, ?),
+           ('vv-multi-1', 3, 0, 3, ?),
+           ('vv-multi-2', 0, 0, 0, ?)`
+      )
+      .bind(ts, ts, ts)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO product_projection (product_id, min_price, min_cost_price, total_stock, total_available, min_alert_threshold, active_variant_count, updated_at)
+         VALUES
+           ('vp-single', 1100, 420, 6, 6, 10, 1, ?),
+           ('vp-multi', 2600, 900, 3, 3, 10, 2, ?)`
+      )
+      .bind(ts, ts)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO variant_upstream_codes (
+           id, product_id, variant_id, system_code, supplier_code, system_code_norm, supplier_code_norm,
+           supplier_name, year, currency, purchase_price, standard_price, is_primary, sort_order, status, remark, created_at, updated_at
+         ) VALUES
+           ('uc-1', 'vp-single', 'vv-single-1', 'SYS-S1', 'SUP-S1', 'syss1', 'sups1', '绝密供应商A', '2026', 'CNY', 420, 1100, 1, 0, 'active', '内部备注', ?, ?),
+           ('uc-2', 'vp-single', 'vv-single-1', 'SYS-S2', 'SUP-S2', 'syss2', 'sups2', '绝密供应商B', '2025', 'CNY', 410, 1080, 0, 1, 'active', '旧年款', ?, ?),
+           ('uc-3', 'vp-multi', 'vv-multi-1', 'SYS-M1', 'SUP-M1', 'sysm1', 'supm1', '绝密供应商C', '2026', 'CNY', 900, 2600, 1, 0, 'active', '', ?, ?)`
+      )
+      .bind(ts, ts, ts, ts, ts, ts)
+      .run();
+
+    const r2Map = new Map([
+      ['vf-1', FAKE_JPEG],
+      ['vf-2', FAKE_PNG],
+    ]);
+    const r2 = {
+      async get(k) {
+        const b = r2Map.get(k);
+        if (!b) return null;
+        return {
+          async arrayBuffer() {
+            return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+          },
+        };
+      },
+      async put(k, v) {
+        r2Map.set(k, v instanceof Uint8Array ? new Uint8Array(v) : new Uint8Array(v));
+      },
+      async delete(k) {
+        r2Map.delete(k);
+      },
+    };
+    const kvMap = new Map();
+    const kv = {
+      async get(k) {
+        return kvMap.get(k) ?? null;
+      },
+      async put(k, v) {
+        kvMap.set(k, v);
+      },
+    };
+    const aiRun = vi.fn(async (_model, input) => {
+      const uri = input?.messages?.[0]?.content?.[0]?.image || '';
+      if (uri.startsWith('data:image/png')) {
+        return { data: [basis(64, 1)] };
+      }
+      // 混合向量让两款商品均被召回，且 vf-1 相似度最高
+      const vec = new Array(64).fill(0);
+      vec[0] = 0.9;
+      vec[1] = 0.43588989;
+      return { data: [vec] };
+    });
+
+    const env = {
+      DB: db,
+      R2_BUCKET: r2,
+      AI_KV: kv,
+      AI: { run: aiRun },
+      VISUAL_SEARCH_ENABLED: 'true',
+      VISUAL_EMBEDDING_DIM: '64',
+      VISUAL_SEARCH_NEURONS_PER_CALL: '25',
+      VISUAL_SEARCH_DAILY_NEURON_CAP: '200',
+      VISUAL_SEARCH_DAILY_MAX_CALLS: '10',
+      VISUAL_SEARCH_ONLINE_SHARE: '0.6',
+    };
+
+    const svc = new VisualSearchService(env);
+    await svc.enqueueMissingSellableImages();
+    const syncRes = await svc.syncPendingBatch({ maxItems: 10 });
+    expect(syncRes.snapshotPublished).toBe(true);
+
+    const salesApp = new Hono();
+    salesApp.use('*', async (c, next) => {
+      c.set('salesperson', { id: 'sp-visual-card-test' });
+      await next();
+    });
+    salesApp.route('/api/sales/products', productsRoutes);
+    salesApp.onError(errorHandler);
+
+    const fd = new FormData();
+    fd.append('image', new Blob([FAKE_JPEG], { type: 'image/jpeg' }), 'query.jpg');
+    fd.append('stockState', 'all');
+
+    const res = await salesApp.request(
+      'http://localhost/api/sales/products/visual-search',
+      { method: 'POST', body: fd },
+      env
+    );
+    expect(res.status).toBe(200);
+    const rawText = await res.text();
+    // 销售端白名单脱敏检查：绝不泄露供应商名与采购底价
+    expect(rawText).not.toContain('绝密供应商');
+    expect(rawText).not.toContain('purchase_price');
+    expect(rawText).not.toContain('cost_price');
+
+    const body = JSON.parse(rawText);
+    expect(body.success).toBe(true);
+    expect(body.data).toHaveLength(2);
+
+    const singleCard = body.data.find((item) => item.id === 'vp-single');
+    const multiCard = body.data.find((item) => item.id === 'vp-multi');
+
+    expect(singleCard).toMatchObject({
+      id: 'vp-single',
+      name: '单规格白釉汤盘',
+      price: 1100,
+      availableQuantity: 6,
+      variantCount: 1,
+      inStockVariantCount: 1,
+      colorSwatches: ['象牙白'],
+      upstreamCodeCount: 2,
+      singleVariant: {
+        id: 'vv-single-1',
+        sku: 'SKU-SINGLE-01',
+        availableQuantity: 6,
+        replenishmentQuantity: 0,
+        specLabel: '象牙白',
+      },
+      primaryUpstreamCode: expect.objectContaining({
+        system_code: 'SYS-S1',
+        supplier_code: 'SUP-S1',
+      }),
+      visualMatch: expect.objectContaining({
+        matchedFileId: 'vf-1',
+        tier: 'high',
+        similarity: expect.any(Number),
+      }),
+    });
+
+    expect(multiCard).toMatchObject({
+      id: 'vp-multi',
+      name: '多规格手工花瓶',
+      price: 2600,
+      availableQuantity: 3,
+      variantCount: 2,
+      inStockVariantCount: 1,
+      singleVariant: null,
+      upstreamCodeCount: 1,
+      visualMatch: expect.objectContaining({
+        matchedFileId: 'vf-2',
+        similarity: expect.any(Number),
+      }),
+    });
+    expect(multiCard.colorSwatches).toEqual(expect.arrayContaining(['釉蓝', '苔绿']));
+
+    db.close();
   });
 });

@@ -1,8 +1,9 @@
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { hasEntries } from '@/utils/object-utils';
 import { formatSize } from '@/utils/formatters';
 import { extractInternalCodes } from '@/utils/import-match-keys';
 import { parseSpreadsheetFile } from '@/utils/spreadsheet';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import {
   sanitizeMappedRow,
   isMeaningfulRow,
@@ -37,11 +38,11 @@ export function useImportParsing({ t, addToast, workflow }) {
   const mappingValidationReport = ref(null);
 
   // --- Spec helpers ---
-  const SPEC_PRESETS = [
+  const SPEC_PRESETS = computed(() => [
     t('order.form.color', '颜色'),
     t('order.form.size', '尺寸'),
     t('order.form.material', '材质'),
-  ];
+  ]);
 
   const createSpecConfig = (name = '', column = '') => ({
     id: `spec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -55,10 +56,10 @@ export function useImportParsing({ t, addToast, workflow }) {
       .toLowerCase();
 
   // Initialize specConfigs
-  specConfigs.value = [createSpecConfig(SPEC_PRESETS[0], '')];
+  specConfigs.value = [createSpecConfig(SPEC_PRESETS.value[0], '')];
 
-  // --- SYSTEM_FIELDS ---
-  const SYSTEM_FIELDS = [
+  // --- SYSTEM_FIELDS（响应式，支持语言切换；name / sku / price 与后端校验契约对齐为必填） ---
+  const SYSTEM_FIELDS = computed(() => [
     { key: 'name', label: t('product.form.name'), required: true, aliases: ['品名', '标题', 'Name'] },
     {
       key: 'spu',
@@ -75,7 +76,7 @@ export function useImportParsing({ t, addToast, workflow }) {
     {
       key: 'sku',
       label: t('product.table.variant.sku'),
-      required: false,
+      required: true,
       aliases: ['SKU', 'Sku', '变体SKU', '子款号'],
     },
     {
@@ -111,20 +112,20 @@ export function useImportParsing({ t, addToast, workflow }) {
     {
       key: 'price',
       label: t('product.form.price'),
-      required: false,
-      aliases: ['售价', '销售价', '单价', '金额'],
+      required: true,
+      aliases: ['售价', '销售价', '单价', '金额', 'Price'],
     },
     {
       key: 'stock_quantity',
       label: t('product.form.stock'),
       required: false,
-      aliases: ['数量', '存货', '库存数'],
+      aliases: ['数量', '存货', '库存数', 'Stock'],
     },
     {
       key: 'description',
       label: t('product.form.description'),
       required: false,
-      aliases: ['详情', '备注', '介绍'],
+      aliases: ['详情', '备注', '介绍', 'Description'],
     },
     {
       key: 'image_url',
@@ -136,28 +137,28 @@ export function useImportParsing({ t, addToast, workflow }) {
       key: 'category',
       label: t('product.form.category'),
       required: false,
-      aliases: ['类别', '小类', '种类', '类目'],
+      aliases: ['类别', '小类', '种类', '类目', 'Category'],
     },
     {
       key: 'brand',
       label: t('order.form.brand'),
       required: false,
-      aliases: ['品牌', '牌子', '厂家'],
+      aliases: ['品牌', '牌子', '厂家', 'Brand'],
     },
-    { key: 'series', label: t('order.form.series'), required: false, aliases: ['系列', '系列名'] },
+    { key: 'series', label: t('order.form.series'), required: false, aliases: ['系列', '系列名', 'Series'] },
     {
       key: 'cost_price',
       label: t('product.form.cost'),
       required: false,
-      aliases: ['成本', '进价', '进货价'],
+      aliases: ['成本', '进价', '进货价', 'Cost'],
     },
     {
       key: 'alert_threshold',
       label: t('product.form.alert_at'),
       required: false,
-      aliases: ['预警线', '安全库存', '预警'],
+      aliases: ['预警线', '安全库存', '预警', 'Alert'],
     },
-  ];
+  ]);
 
   // --- File size formatter ---
   const formatFileSize = (bytes) => formatSize(bytes);
@@ -168,7 +169,10 @@ export function useImportParsing({ t, addToast, workflow }) {
     const requestId = workflow.getFileParseRequestId();
 
     if (!/\.(xlsx|csv)$/i.test(file.name)) {
-      addToast({ message: 'Only .xlsx or .csv files are supported', type: 'error' });
+      addToast({
+        message: t('product.import.file_limits', '仅支持 .xlsx 或 .csv 格式文件'),
+        type: 'error',
+      });
       return;
     }
 
@@ -179,20 +183,26 @@ export function useImportParsing({ t, addToast, workflow }) {
       const jsonData = await parseSpreadsheetFile(file);
       if (!workflow.isFileParseActive(requestId)) return;
 
-      if (jsonData.length === 0) throw new Error('Empty file');
+      if (jsonData.length === 0) {
+        throw new Error(t('product.import.error_empty_file', '文件内容为空'));
+      }
 
       const headers = (jsonData[0] || []).map((header) => String(header || ''));
       fileHeaders.value = headers;
 
-      // Auto-match logic
-      const newMapping = {};
-      SYSTEM_FIELDS.forEach((field) => {
+      // Auto-match logic（统一转小写比较，兼容大写英文列名与中英文别名）
+      const newMapping: Record<string, string> = {};
+      SYSTEM_FIELDS.value.forEach((field) => {
+        const normalizedKey = field.key.toLowerCase();
+        const normalizedLabel = String(field.label || '').trim().toLowerCase();
+        const normalizedAliases = (field.aliases || []).map((a) => String(a).trim().toLowerCase());
         const match = headers.find((h) => {
-          const header = String(h).toLowerCase();
+          const header = String(h).trim().toLowerCase();
+          if (!header) return false;
           return (
-            header.includes(field.key.toLowerCase()) ||
-            (field.label && header.includes(field.label)) ||
-            (field.aliases && field.aliases.some((a) => header.includes(a)))
+            header.includes(normalizedKey) ||
+            (normalizedLabel && header.includes(normalizedLabel)) ||
+            normalizedAliases.some((a) => a && header.includes(a))
           );
         });
         if (match) newMapping[field.key] = match;
@@ -201,7 +211,7 @@ export function useImportParsing({ t, addToast, workflow }) {
 
       const detectedSpecs = [];
       const usedHeaders = new Set();
-      SPEC_PRESETS.forEach((preset) => {
+      SPEC_PRESETS.value.forEach((preset) => {
         const found = headers.find((h) => {
           const header = String(h || '')
             .trim()
@@ -216,7 +226,7 @@ export function useImportParsing({ t, addToast, workflow }) {
       specConfigs.value =
         detectedSpecs.length > 0
           ? detectedSpecs.slice(0, 3)
-          : [createSpecConfig(SPEC_PRESETS[0], '')];
+          : [createSpecConfig(SPEC_PRESETS.value[0], '')];
 
       rawFileRows.value = jsonData.slice(1) as unknown[][];
 
@@ -224,18 +234,25 @@ export function useImportParsing({ t, addToast, workflow }) {
       workflow.currentStep.value = 3;
     } catch (e) {
       if (!workflow.isFileParseActive(requestId)) return;
-      console.error(e);
+      fileName.value = '';
+      fileSize.value = '';
+      fileHeaders.value = [];
+      rawFileRows.value = [];
+      addToast({
+        message: extractErrorMessage(e, t('product.import.parse_failed', '文件解析失败，请检查文件格式')),
+        type: 'error',
+      });
     }
   };
 
   // --- Confirm Mapping ---
   const handleConfirmMapping = () => {
-    const requiredFields = ['name', 'sku'];
+    const requiredFields = ['name', 'sku', 'price'];
     const missingRequired = requiredFields.filter((key) => !fieldMapping.value[key]);
     if (missingRequired.length > 0) {
       addToast({
         type: 'error',
-        message: t('product.import.error_missing_fields', '请至少映射"商品名称"和"SKU"字段'),
+        message: t('product.import.error_missing_fields', '请至少映射"商品名称"、"SKU"和"售价"字段'),
       });
       return;
     }
@@ -294,7 +311,7 @@ export function useImportParsing({ t, addToast, workflow }) {
       .map((row, idx) => {
         const rowNumber = idx + 2;
         const item: MappedImportRow = {};
-        SYSTEM_FIELDS.forEach((field) => {
+        SYSTEM_FIELDS.value.forEach((field) => {
           const headerName = fieldMapping.value[field.key];
           if (headerName) {
             const colIndex = fileHeaders.value.indexOf(headerName);
@@ -305,9 +322,16 @@ export function useImportParsing({ t, addToast, workflow }) {
           }
           item[field.key] = undefined;
         });
+        // 仅当用户未在映射表中显式配置（含手动忽略）内部编码列时才自动回退提取
         const extractedCodes = extractInternalCodes(fileHeaders.value, row);
         Object.entries(extractedCodes).forEach(([key, value]) => {
-          if (value !== undefined && value !== null && value !== '') {
+          if (
+            !(key in fieldMapping.value) &&
+            item[key] === undefined &&
+            value !== undefined &&
+            value !== null &&
+            value !== ''
+          ) {
             item[key] = value;
           }
         });
@@ -354,6 +378,17 @@ export function useImportParsing({ t, addToast, workflow }) {
             message: t('product.import.preprocess.issue.missing_sku', 'SKU 为空'),
           });
         }
+        if (
+          cleaned.price === undefined ||
+          !Number.isFinite(Number(cleaned.price)) ||
+          Number(cleaned.price) < 0
+        ) {
+          validationIssues.push({
+            row: rowNumber,
+            code: 'invalid_price',
+            message: t('product.import.preprocess.issue.invalid_price', '售价必填且须为大于等于 0 的数字'),
+          });
+        }
         cleaned.__rowNumber = rowNumber;
         return cleaned;
       })
@@ -380,6 +415,22 @@ export function useImportParsing({ t, addToast, workflow }) {
         message: t(
           'product.import.error_missing_sku',
           'SKU 为必填字段，存在空值，请检查映射或源数据'
+        ),
+      });
+      return;
+    }
+
+    const invalidPriceCount = mappedData.filter(
+      (item) =>
+        item.price === undefined || !Number.isFinite(Number(item.price)) || Number(item.price) < 0
+    ).length;
+    if (invalidPriceCount > 0) {
+      mappingValidationReport.value = createValidationReport(validationIssues);
+      addToast({
+        type: 'error',
+        message: t(
+          'product.import.error_invalid_price',
+          '售价为必填字段且必须为非负数字，请检查源数据'
         ),
       });
       return;
@@ -498,7 +549,7 @@ export function useImportParsing({ t, addToast, workflow }) {
     fileHeaders.value = [];
     rawFileRows.value = [];
     fieldMapping.value = {};
-    specConfigs.value = [createSpecConfig(SPEC_PRESETS[0], '')];
+    specConfigs.value = [createSpecConfig(SPEC_PRESETS.value[0], '')];
     importMode.value = 'safe_merge';
     parsedItems.value = [];
     preprocessStats.value = createPreprocessStats();

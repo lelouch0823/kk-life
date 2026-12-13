@@ -240,6 +240,7 @@ export async function processOrderUpdate(options) {
       unitPrice: options.unitPrice,
       salespersonId: options.salespersonIdUpdate,
       status: statusChanged ? updates.status : undefined,
+      expectedCurrentStatus: options.expectedCurrentStatus ?? currentStatus,
       fileIds: filesChanged ? fileChange.newFileIds : undefined,
       forceStatusTransition: Boolean(options.forceStatusTransition),
       enforceSalesFileScope: Boolean(options.enforceSalesFileScope),
@@ -278,6 +279,17 @@ export async function processOrderUpdate(options) {
       await Promise.all(timelineTasks);
     }
 
+    const variantIds = [
+      ...new Set(
+        [
+          ...(Array.isArray(options.previousVariantIds) ? options.previousVariantIds : []),
+          ...(Array.isArray(options.nextVariantIds) ? options.nextVariantIds : []),
+          options.currentVariantId,
+          options.variantId,
+        ].filter(Boolean)
+      ),
+    ];
+
     const outboxEvents = [
       buildOrderDomainEvent({
         eventType: actor.type === 'admin' ? 'order_updated_by_admin' : 'order_updated_by_sales',
@@ -287,6 +299,7 @@ export async function processOrderUpdate(options) {
         actorName: actor.name,
         extra: {
           change_count: Object.keys(updates || {}).length + (filesChanged ? 1 : 0),
+          ...(variantIds.length > 0 ? { variant_ids: variantIds } : {}),
         },
       }),
     ];

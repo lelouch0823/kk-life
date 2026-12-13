@@ -9,18 +9,18 @@
     <main class="relative flex flex-1 flex-col overflow-hidden">
       <Header @open-sidebar="sidebarRef?.openSidebar?.()" />
 
-      <!-- 路由视图（带错误边界）。真实滚动容器在此层，window 不滚动，
-           因此 router 的 scrollBehavior 永远作用不到；切换路由时手动归零，
-           避免上个列表页的滚动位置泄漏到新页面 -->
+      <!-- 路由视图（带错误边界）。真实滚动容器在此层，window 不滚动：
+           在旧页面离场动画完成后（@after-leave）才同步复位/恢复目标页滚动位，
+           彻底消除离场页面突然跳回顶部再淡出的视觉闪动。 -->
       <div ref="scrollContainerRef" class="relative flex-1 overflow-y-auto p-4 sm:p-6">
-        <AppErrorBoundary :reset-key="route.fullPath" @back="$router.push('/admin/dashboard')">
+        <AppErrorBoundary
+          ref="errorBoundaryRef"
+          :reset-key="route.fullPath"
+          @back="handleBoundaryBack"
+        >
           <router-view v-slot="{ Component, route: currentRoute }">
-            <!-- key 必须用 path 而非 fullPath：本项目大量页面以 query
-                 驱动状态（OrderManager ?salesperson/?id、SpaceManager ?id、
-                 ProductManager ?edit 等，均有各自的 watch/immediate 消费）。
-                 用 fullPath 会导致任意 query 增删整页重建——列表重拉、
-                 滚动丢失、keep-alive 缓存被 query 变体挤爆 -->
-            <transition name="slide-up" mode="out-in">
+            <!-- key 必须用 path 而非 fullPath：页面以 query 驱动状态，避免任意 query 变体重建 Keep-Alive 实例 -->
+            <transition name="slide-up" mode="out-in" @after-leave="handleAfterLeave">
               <keep-alive :max="10">
                 <component :is="Component" :key="currentRoute.path" />
               </keep-alive>
@@ -34,24 +34,62 @@
 
 <script setup>
 import { ref, watch, nextTick } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import Sidebar from '@/components/layout/Sidebar.vue';
 import Header from '@/components/layout/Header.vue';
 import AppErrorBoundary from '@/components/common/AppErrorBoundary.vue';
 
+const MAX_SCROLL_HISTORY = 20;
+
 const route = useRoute();
+const router = useRouter();
 const sidebarRef = ref(null);
 const scrollContainerRef = ref(null);
+const errorBoundaryRef = ref(null);
 
-// 路由变化时将内容区滚动归零。keep-alive 会保留各页面自身的滚动状态语义，
-// 但容器级 scrollTop 必须复位，否则从已滚动的列表页进入新页面时内容错位。
+// 按 route.path 记忆 Keep-Alive 视图的滚动位（受上限约束，防内存增长）
+const scrollPositionByPath = new Map();
+let pendingTargetPath = route.path;
+
+const saveScrollPosition = (path) => {
+  if (!path || !scrollContainerRef.value) return;
+  scrollPositionByPath.delete(path);
+  scrollPositionByPath.set(path, scrollContainerRef.value.scrollTop);
+  while (scrollPositionByPath.size > MAX_SCROLL_HISTORY) {
+    const oldest = scrollPositionByPath.keys().next().value;
+    if (oldest === undefined) break;
+    scrollPositionByPath.delete(oldest);
+  }
+};
+
+const restoreScrollPosition = (path) => {
+  if (!scrollContainerRef.value) return;
+  const saved = scrollPositionByPath.get(path);
+  scrollContainerRef.value.scrollTop = typeof saved === 'number' ? saved : 0;
+};
+
 watch(
   () => route.path,
-  async () => {
-    await nextTick();
-    if (scrollContainerRef.value) {
-      scrollContainerRef.value.scrollTop = 0;
+  (nextPath, prevPath) => {
+    if (prevPath && prevPath !== nextPath) {
+      saveScrollPosition(prevPath);
     }
+    pendingTargetPath = nextPath;
   }
 );
+
+// 仅在旧页面离场过渡彻底完成后恢复/归零滚动位，避免离场途中画面跳动
+const handleAfterLeave = async () => {
+  await nextTick();
+  restoreScrollPosition(pendingTargetPath);
+};
+
+// 当崩溃发生在 /admin/dashboard 本身时，直接触发错误边界子树重建；其他页面跳回仪表盘
+const handleBoundaryBack = () => {
+  if (route.path === '/admin/dashboard') {
+    errorBoundaryRef.value?.recover?.();
+  } else {
+    void router.push('/admin/dashboard');
+  }
+};
 </script>

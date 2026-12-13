@@ -2,6 +2,12 @@ import { generateId, now } from '../api/utils/id.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { inClause } from '../api/utils/sql.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
+import { buildPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
+import { executeAtomicBatch } from '../lib/db/batch.js';
+import {
+  isPreviousWriteAssertionError,
+  isUniqueConstraintError,
+} from '../lib/db/errors.js';
 import {
   BadRequestError,
   ConflictError,
@@ -14,13 +20,6 @@ import { StoreRepository } from '../repositories/StoreRepository.js';
 
 export const CROSS_STORE_VISIBILITY_SETTING_KEY = 'inventory.cross_store_visibility_mode';
 export const VALID_VISIBILITY_MODES = Object.freeze(['off', 'availability_only', 'exact_quantity']);
-
-const PREVIOUS_WRITE_ASSERT_SQL =
-  "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$') AS assert_ok";
-
-function isPreviousWriteAssertionError(err) {
-  return /malformed json/i.test(String(err?.message || err || ''));
-}
 
 export function normalizeVisibilityMode(raw) {
   const value = String(raw || '')
@@ -72,9 +71,11 @@ function mapTransferRow(row) {
 }
 
 /**
- * 门店本地现货库存、三档跨店可见性裁剪与原子调拨引擎（Wave 6）
+ * 门店本地现货库存、三档跨店可见性裁剪与原子调拨引擎（INV-08）
  *
- * 严格保持既有 B1 总账（inventory_balances）纯净，仅读写 store_inventory_balances 与 store_inventory_transfers。
+ * 严格保持既有 B1 总账（inventory_balances）纯净，仅读写 store_inventory_balances、
+ * store_inventory_ledger 与 store_inventory_transfers；保证每笔门店库存变更与台账
+ * 同 batch 原子落库（SUM(quantity_delta) === store_inventory_balances.on_hand）。
  */
 export class StoreInventoryService {
   db;
@@ -87,6 +88,59 @@ export class StoreInventoryService {
     this.storeRepo = deps.storeRepo || new StoreRepository(db, { now: deps.now });
     this.settingsRepo = deps.settingsRepo || new SettingsRepository(db);
     this.now = deps.now || now;
+  }
+
+  _buildActiveLocalStoreGuardStatements(storeId) {
+    return [
+      this.db
+        .prepare(
+          `UPDATE stores
+           SET updated_at = updated_at
+           WHERE id = ? AND is_active = 1 AND has_local_inventory = 1`
+        )
+        .bind(storeId),
+      buildPreviousWriteAssertionStatement(this.db),
+    ];
+  }
+
+  _buildStoreLedgerFromCurrentBalanceStatements({
+    storeId,
+    variantId,
+    eventType,
+    quantityDelta,
+    referenceType,
+    referenceId,
+    actorId = null,
+    note = null,
+    createdAt,
+  }) {
+    return [
+      this.db
+        .prepare(
+          `INSERT INTO store_inventory_ledger (
+             id, store_id, variant_id, event_type, quantity_delta, balance_after,
+             reference_type, reference_id, actor_id, note, created_at
+           )
+           SELECT ?, ?, ?, ?, ?, sib.on_hand, ?, ?, ?, ?, ?
+           FROM store_inventory_balances sib
+           WHERE sib.store_id = ? AND sib.variant_id = ?`
+        )
+        .bind(
+          generateId(),
+          storeId,
+          variantId,
+          eventType,
+          quantityDelta,
+          referenceType,
+          referenceId,
+          actorId,
+          note,
+          createdAt,
+          storeId,
+          variantId
+        ),
+      buildPreviousWriteAssertionStatement(this.db),
+    ];
   }
 
   async getGlobalVisibilityMode() {
@@ -113,12 +167,11 @@ export class StoreInventoryService {
   }
 
   /**
-   * 后端统一跨店现货可见性裁剪：
+   * 后端统一跨店现货可见性裁剪（INV-08 停用锚点 Fail-Closed）：
    * - global（总部）→ 返回全部启用门店本地库存的精确明细；
-   * - store/sales → 返回本人所属门店精确现货；仅当有效跨店策略不为 off 时，
-   *   返回 share_inventory_to_peers = 1 且 on_hand > 0 的兄弟门店：
-   *   - availability_only：仅返回 { storeId, storeName, storeCode, inStock: true }（绝不下发 onHand）
-   *   - exact_quantity：返回 { storeId, storeName, storeCode, inStock: true, onHand }
+   * - store/sales → 返回本人所属启用门店精确现货；
+   *   锚点门店缺失、已停用（is_active != 1）或 allow_cross_store_inventory_view === 0 时
+   *   一律 Fail-Closed 强制 effectivePeerMode = 'off'，绝不回落全局模式泄露他店库存。
    */
   async resolveVisibleStoreInventory(
     variantIds = [],
@@ -173,19 +226,20 @@ export class StoreInventoryService {
         ? normalizeVisibilityMode(globalMode)
         : await this.getGlobalVisibilityMode();
 
+    // INV-08：加载门店时不按 is_active 过滤，确保已停用锚点门店可被准确识别并 Fail-Closed
     const { results: allStores = [] } = await this.db
       .prepare(
         `SELECT id, code, name, is_active, has_local_inventory,
                 allow_cross_store_inventory_view, share_inventory_to_peers, sort_order
          FROM stores
-         WHERE is_active = 1
-         ORDER BY sort_order ASC, name ASC`
+         ORDER BY sort_order ASC, name ASC
+         LIMIT 1000`
       )
       .all();
 
     const storeById = new Map(allStores.map((s) => [s.id, s]));
 
-    // 计算当前查看方的有效跨店可见性模式（锚点门店必须是已授权门店）
+    // 计算当前查看方的有效跨店可见性模式（锚点门店缺失、已停用或显式关闭均 Fail-Closed 为 off）
     let effectivePeerMode = 'off';
     if (isGlobal) {
       effectivePeerMode = 'exact_quantity';
@@ -194,9 +248,13 @@ export class StoreInventoryService {
         activeStoreId && ownStoreIdSet.has(activeStoreId) ? activeStoreId : null;
       const anchorStoreId = authorizedActiveStoreId || [...ownStoreIdSet][0] || null;
       const anchorStore = anchorStoreId ? storeById.get(anchorStoreId) : null;
-      if (anchorStore && anchorStore.allow_cross_store_inventory_view === 0) {
+      if (
+        !anchorStore ||
+        Number(anchorStore.is_active) !== 1 ||
+        anchorStore.allow_cross_store_inventory_view === 0
+      ) {
         effectivePeerMode = 'off';
-      } else if (anchorStore && anchorStore.allow_cross_store_inventory_view === 1) {
+      } else if (anchorStore.allow_cross_store_inventory_view === 1) {
         effectivePeerMode =
           effectiveGlobalMode === 'off' ? 'availability_only' : effectiveGlobalMode;
       } else {
@@ -230,7 +288,9 @@ export class StoreInventoryService {
       balancesByVariant.get(row.variant_id).set(row.store_id, Number(row.on_hand || 0));
     }
 
-    const localStores = allStores.filter((s) => Boolean(s.has_local_inventory));
+    const activeLocalStores = allStores.filter(
+      (s) => Number(s.is_active) === 1 && Boolean(s.has_local_inventory)
+    );
 
     for (const vid of uniqueVariantIds) {
       const variantStoreBalances = balancesByVariant.get(vid) || new Map();
@@ -238,7 +298,7 @@ export class StoreInventoryService {
       const peerStores = [];
 
       if (isGlobal) {
-        for (const st of localStores) {
+        for (const st of activeLocalStores) {
           const onHand = variantStoreBalances.get(st.id) || 0;
           ownStores.push({
             storeId: st.id,
@@ -249,7 +309,7 @@ export class StoreInventoryService {
           });
         }
       } else {
-        for (const st of localStores) {
+        for (const st of activeLocalStores) {
           const onHand = variantStoreBalances.get(st.id) || 0;
           if (ownStoreIdSet.has(st.id)) {
             ownStores.push({
@@ -267,7 +327,6 @@ export class StoreInventoryService {
           if (onHand <= 0) continue;
 
           if (effectivePeerMode === 'availability_only') {
-            // 严格隐私裁剪：仅下发门店与有货状态，绝不包含 onHand 数值
             peerStores.push({
               storeId: st.id,
               storeName: st.name,
@@ -371,13 +430,24 @@ export class StoreInventoryService {
   }
 
   /**
-   * 原子调整门店本地现货库存（支持 set 绝对盘点与 delta 增减，严防负库存）
+   * 原子调整门店本地现货库存（INV-08）：
+   * - 严禁调整已停用或未启用独立库存的门店（并在 SQL 事务内再次守卫）；
+   * - 支持 set 绝对盘点与 delta 增减，同 batch 原子落账 `store_inventory_ledger`，
+   *   严格保障 `SUM(quantity_delta) === store_inventory_balances.on_hand`。
    */
-  async adjustStoreInventory(storeId, variantId, { mode = 'set', quantity }, { scope }) {
+  async adjustStoreInventory(
+    storeId,
+    variantId,
+    { mode = 'set', quantity, note = null },
+    { scope, actor = null, referenceId = null }
+  ) {
     assertStoreInScope(scope, storeId, '无权调整该门店的现货库存');
 
     const store = await this.storeRepo.findById(storeId);
     if (!store) throw new NotFoundError('门店不存在');
+    if (!store.isActive) {
+      throw new BadRequestError('该门店已停用，无法调整现货库存');
+    }
     if (!store.hasLocalInventory) {
       throw new BadRequestError('该门店尚未开启「门店独立库存」，请先在门店设置中开启');
     }
@@ -396,51 +466,141 @@ export class StoreInventoryService {
     }
 
     const timestamp = this.now();
+    const actorId = actor?.id || actor?.sub || null;
+    const normalizedNote = note ? String(note).trim() : null;
+    const refId = referenceId || `${storeId}:${variantId}:${timestamp}`;
+
     if (mode === 'set') {
       if (qty < 0) {
         throw new BadRequestError('库存数量不能为负数');
       }
-      await this.db
+
+      const currentRow = await this.db
         .prepare(
-          `INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(store_id, variant_id) DO UPDATE SET
-             on_hand = excluded.on_hand,
-             updated_at = excluded.updated_at`
+          'SELECT on_hand FROM store_inventory_balances WHERE store_id = ? AND variant_id = ? LIMIT 1'
         )
-        .bind(storeId, variantId, qty, timestamp)
-        .run();
+        .bind(storeId, variantId)
+        .first();
+      const hasRow = Boolean(currentRow);
+      const prevOnHand = hasRow ? Number(currentRow.on_hand || 0) : 0;
+      const quantityDelta = qty - prevOnHand;
+
+      const balanceStatements = hasRow
+        ? [
+            this.db
+              .prepare(
+                `UPDATE store_inventory_balances
+                 SET on_hand = ?, updated_at = ?
+                 WHERE store_id = ? AND variant_id = ? AND on_hand = ?`
+              )
+              .bind(qty, timestamp, storeId, variantId, prevOnHand),
+            buildPreviousWriteAssertionStatement(this.db),
+          ]
+        : [
+            this.db
+              .prepare(
+                `INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at)
+                 VALUES (?, ?, ?, ?)`
+              )
+              .bind(storeId, variantId, qty, timestamp),
+          ];
+
+      const statements = [
+        ...this._buildActiveLocalStoreGuardStatements(storeId),
+        ...balanceStatements,
+        this.db
+          .prepare(
+            `INSERT INTO store_inventory_ledger (
+               id, store_id, variant_id, event_type, quantity_delta, balance_after,
+               reference_type, reference_id, actor_id, note, created_at
+             ) VALUES (?, ?, ?, 'manual_set', ?, ?, 'store_inventory_adjust', ?, ?, ?, ?)`
+          )
+          .bind(
+            generateId(),
+            storeId,
+            variantId,
+            quantityDelta,
+            qty,
+            refId,
+            actorId,
+            normalizedNote,
+            timestamp
+          ),
+      ];
+
+      try {
+        await executeAtomicBatch(this.db, statements);
+      } catch (err) {
+        if (isPreviousWriteAssertionError(err) || isUniqueConstraintError(err)) {
+          throw new ConflictError('门店状态或现货库存已被并发修改，请刷新后重试');
+        }
+        throw err;
+      }
     } else if (mode === 'delta') {
       if (qty === 0) {
         throw new BadRequestError('库存变更量不能为 0');
       }
       if (qty > 0) {
-        await this.db
-          .prepare(
-            `INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT(store_id, variant_id) DO UPDATE SET
-               on_hand = store_inventory_balances.on_hand + excluded.on_hand,
-               updated_at = excluded.updated_at`
-          )
-          .bind(storeId, variantId, qty, timestamp)
-          .run();
-      } else {
-        const deduct = Math.abs(qty);
+        const statements = [
+          ...this._buildActiveLocalStoreGuardStatements(storeId),
+          this.db
+            .prepare(
+              `INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(store_id, variant_id) DO UPDATE SET
+                 on_hand = store_inventory_balances.on_hand + excluded.on_hand,
+                 updated_at = excluded.updated_at`
+            )
+            .bind(storeId, variantId, qty, timestamp),
+          ...this._buildStoreLedgerFromCurrentBalanceStatements({
+            storeId,
+            variantId,
+            eventType: 'manual_delta',
+            quantityDelta: qty,
+            referenceType: 'store_inventory_adjust',
+            referenceId: refId,
+            actorId,
+            note: normalizedNote,
+            createdAt: timestamp,
+          }),
+        ];
         try {
-          await this.db.batch([
-            this.db
-              .prepare(
-                `UPDATE store_inventory_balances
-                 SET on_hand = on_hand - ?, updated_at = ?
-                 WHERE store_id = ? AND variant_id = ? AND on_hand >= ?`
-              )
-              .bind(deduct, timestamp, storeId, variantId, deduct),
-            this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
-          ]);
+          await executeAtomicBatch(this.db, statements);
         } catch (err) {
           if (isPreviousWriteAssertionError(err)) {
-            throw new ConflictError('门店现货库存不足，无法扣减');
+            throw new ConflictError('门店状态已变更（已停用或关闭独立库存），无法调整现货库存');
+          }
+          throw err;
+        }
+      } else {
+        const deduct = Math.abs(qty);
+        const statements = [
+          ...this._buildActiveLocalStoreGuardStatements(storeId),
+          this.db
+            .prepare(
+              `UPDATE store_inventory_balances
+               SET on_hand = on_hand - ?, updated_at = ?
+               WHERE store_id = ? AND variant_id = ? AND on_hand >= ?`
+            )
+            .bind(deduct, timestamp, storeId, variantId, deduct),
+          buildPreviousWriteAssertionStatement(this.db),
+          ...this._buildStoreLedgerFromCurrentBalanceStatements({
+            storeId,
+            variantId,
+            eventType: 'manual_delta',
+            quantityDelta: qty,
+            referenceType: 'store_inventory_adjust',
+            referenceId: refId,
+            actorId,
+            note: normalizedNote,
+            createdAt: timestamp,
+          }),
+        ];
+        try {
+          await executeAtomicBatch(this.db, statements);
+        } catch (err) {
+          if (isPreviousWriteAssertionError(err)) {
+            throw new ConflictError('门店现货库存不足或门店状态已变更，无法扣减');
           }
           throw err;
         }
@@ -464,6 +624,9 @@ export class StoreInventoryService {
     };
   }
 
+  /**
+   * 列表查询调拨单（INV-08：使用 json_each(?) 绑定多门店作用域，彻底消除 40 店截断）
+   */
   async listTransfers({ storeId = '', status = '', page = 1, limit = 50, scope } = {}) {
     const { limit: safeLimit, offset } = parseRepoPagination(
       { page, limit },
@@ -474,10 +637,15 @@ export class StoreInventoryService {
     const bindings = [];
 
     if (scope?.mode === 'stores') {
-      const scoped = [...new Set((scope.storeIds || []).filter(Boolean))].slice(0, 40);
+      const scoped = [
+        ...new Set((scope.storeIds || []).map((id) => String(id || '').trim()).filter(Boolean)),
+      ];
       if (scoped.length === 0) return { results: [], total: 0, pages: 0 };
-      conditions.push(`(t.from_store_id IN ${inClause(scoped)} OR t.to_store_id IN ${inClause(scoped)})`);
-      bindings.push(...scoped, ...scoped);
+      const scopedJson = JSON.stringify(scoped);
+      conditions.push(
+        '(t.from_store_id IN (SELECT value FROM json_each(?)) OR t.to_store_id IN (SELECT value FROM json_each(?)))'
+      );
+      bindings.push(scopedJson, scopedJson);
     } else if (!scope || scope.mode === 'none') {
       throw new ForbiddenError('无权查看门店调拨单');
     }
@@ -591,32 +759,42 @@ export class StoreInventoryService {
     const timestamp = this.now();
     const transferNo = formatTransferNo(timestamp);
 
-    await this.db
-      .prepare(
-        `INSERT INTO store_inventory_transfers (
-           id, transfer_no, from_store_id, to_store_id, variant_id, quantity,
-           status, note, requested_by, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?)`
-      )
-      .bind(
-        id,
-        transferNo,
-        fromStoreId,
-        toStoreId,
-        variantId,
-        qty,
-        note ? String(note).trim() : null,
-        actor?.id || null,
-        timestamp,
-        timestamp
-      )
-      .run();
+    await executeAtomicBatch(this.db, [
+      ...this._buildActiveLocalStoreGuardStatements(fromStoreId),
+      ...this._buildActiveLocalStoreGuardStatements(toStoreId),
+      this.db
+        .prepare(
+          `INSERT INTO store_inventory_transfers (
+             id, transfer_no, from_store_id, to_store_id, variant_id, quantity,
+             status, note, requested_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?)`
+        )
+        .bind(
+          id,
+          transferNo,
+          fromStoreId,
+          toStoreId,
+          variantId,
+          qty,
+          note ? String(note).trim() : null,
+          actor?.id || null,
+          timestamp,
+          timestamp
+        ),
+    ]).catch((err) => {
+      if (isPreviousWriteAssertionError(err)) {
+        throw new ConflictError('调拨涉及门店状态已变更（已停用或关闭独立库存），请刷新后重试');
+      }
+      throw err;
+    });
 
     return this._getTransferByIdRaw(id);
   }
 
   /**
-   * 门店调拨状态机原子推进：approve / dispatch(扣减调出方防负库存) / receive(增加调入方) / cancel(在途取消自动退回)
+   * 门店调拨状态机原子推进（INV-08）：
+   * - dispatch / receive 在 SQL 事务内强校验涉及门店 `is_active = 1 AND has_local_inventory = 1`；
+   * - dispatch / receive / in_transit cancel 全部同 batch 落账 `store_inventory_ledger`。
    */
   async transitionTransfer(id, action, { actor, scope, cancelReason = null }) {
     const existing = await this._getTransferByIdRaw(id);
@@ -628,7 +806,7 @@ export class StoreInventoryService {
     if (action === 'approve') {
       assertStoreInScope(scope, existing.fromStoreId, '仅调出门店或总部有权审批该调拨单');
       try {
-        await this.db.batch([
+        await executeAtomicBatch(this.db, [
           this.db
             .prepare(
               `UPDATE store_inventory_transfers
@@ -636,7 +814,7 @@ export class StoreInventoryService {
                WHERE id = ? AND status = 'requested'`
             )
             .bind(actorId, timestamp, id),
-          this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
+          buildPreviousWriteAssertionStatement(this.db),
         ]);
       } catch (err) {
         if (isPreviousWriteAssertionError(err)) {
@@ -649,16 +827,35 @@ export class StoreInventoryService {
 
     if (action === 'dispatch') {
       assertStoreInScope(scope, existing.fromStoreId, '仅调出门店或总部有权确认调出');
+      const [fromStore, toStore] = await Promise.all([
+        this.storeRepo.findById(existing.fromStoreId),
+        this.storeRepo.findById(existing.toStoreId),
+      ]);
+      if (!fromStore || !fromStore.isActive || !fromStore.hasLocalInventory) {
+        throw new BadRequestError('调出门店已停用或未启用独立现货库存，无法调出');
+      }
+      if (!toStore || !toStore.isActive || !toStore.hasLocalInventory) {
+        throw new BadRequestError('调入门店已停用或未启用独立现货库存，无法调出');
+      }
+
       try {
-        await this.db.batch([
+        await executeAtomicBatch(this.db, [
+          ...this._buildActiveLocalStoreGuardStatements(existing.fromStoreId),
+          ...this._buildActiveLocalStoreGuardStatements(existing.toStoreId),
           this.db
             .prepare(
               `UPDATE store_inventory_balances
                SET on_hand = on_hand - ?, updated_at = ?
                WHERE store_id = ? AND variant_id = ? AND on_hand >= ?`
             )
-            .bind(existing.quantity, timestamp, existing.fromStoreId, existing.variantId, existing.quantity),
-          this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
+            .bind(
+              existing.quantity,
+              timestamp,
+              existing.fromStoreId,
+              existing.variantId,
+              existing.quantity
+            ),
+          buildPreviousWriteAssertionStatement(this.db),
           this.db
             .prepare(
               `UPDATE store_inventory_transfers
@@ -666,11 +863,22 @@ export class StoreInventoryService {
                WHERE id = ? AND status IN ('requested', 'approved')`
             )
             .bind(actorId, timestamp, timestamp, id),
-          this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
+          buildPreviousWriteAssertionStatement(this.db),
+          ...this._buildStoreLedgerFromCurrentBalanceStatements({
+            storeId: existing.fromStoreId,
+            variantId: existing.variantId,
+            eventType: 'transfer_dispatch',
+            quantityDelta: -existing.quantity,
+            referenceType: 'store_transfer',
+            referenceId: id,
+            actorId,
+            note: existing.note,
+            createdAt: timestamp,
+          }),
         ]);
       } catch (err) {
         if (isPreviousWriteAssertionError(err)) {
-          throw new ConflictError('调出门店现货库存不足或调拨单状态已变更');
+          throw new ConflictError('调出门店现货库存不足、门店状态变更或调拨单状态已变更');
         }
         throw err;
       }
@@ -679,8 +887,14 @@ export class StoreInventoryService {
 
     if (action === 'receive') {
       assertStoreInScope(scope, existing.toStoreId, '仅调入门店或总部有权确认签收');
+      const toStore = await this.storeRepo.findById(existing.toStoreId);
+      if (!toStore || !toStore.isActive || !toStore.hasLocalInventory) {
+        throw new BadRequestError('调入门店已停用或未启用独立现货库存，无法签收');
+      }
+
       try {
-        await this.db.batch([
+        await executeAtomicBatch(this.db, [
+          ...this._buildActiveLocalStoreGuardStatements(existing.toStoreId),
           this.db
             .prepare(
               `UPDATE store_inventory_transfers
@@ -688,7 +902,7 @@ export class StoreInventoryService {
                WHERE id = ? AND status = 'in_transit'`
             )
             .bind(actorId, timestamp, timestamp, id),
-          this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
+          buildPreviousWriteAssertionStatement(this.db),
           this.db
             .prepare(
               `INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at)
@@ -698,10 +912,21 @@ export class StoreInventoryService {
                  updated_at = excluded.updated_at`
             )
             .bind(existing.toStoreId, existing.variantId, existing.quantity, timestamp),
+          ...this._buildStoreLedgerFromCurrentBalanceStatements({
+            storeId: existing.toStoreId,
+            variantId: existing.variantId,
+            eventType: 'transfer_receive',
+            quantityDelta: existing.quantity,
+            referenceType: 'store_transfer',
+            referenceId: id,
+            actorId,
+            note: existing.note,
+            createdAt: timestamp,
+          }),
         ]);
       } catch (err) {
         if (isPreviousWriteAssertionError(err)) {
-          throw new ConflictError('调拨单当前状态不支持签收（需为在途状态）');
+          throw new ConflictError('调拨单当前状态不支持签收（需为在途状态）或门店状态已变更');
         }
         throw err;
       }
@@ -711,7 +936,6 @@ export class StoreInventoryService {
     if (action === 'cancel') {
       if (scope?.mode === 'stores') {
         if (existing.status === 'in_transit') {
-          // 在途调拨单已扣减调出门店库存，仅允许调出门店或总部取消回滚，防止调入方单边退账
           assertStoreInScope(scope, existing.fromStoreId, '在途调拨单仅允许调出门店或总部取消');
         } else {
           const allowed =
@@ -728,7 +952,7 @@ export class StoreInventoryService {
       const reason = cancelReason ? String(cancelReason).trim() : null;
       if (existing.status === 'in_transit') {
         try {
-          await this.db.batch([
+          await executeAtomicBatch(this.db, [
             this.db
               .prepare(
                 `UPDATE store_inventory_transfers
@@ -736,7 +960,7 @@ export class StoreInventoryService {
                  WHERE id = ? AND status = 'in_transit'`
               )
               .bind(actorId, reason, timestamp, timestamp, id),
-            this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
+            buildPreviousWriteAssertionStatement(this.db),
             this.db
               .prepare(
                 `INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at)
@@ -746,6 +970,17 @@ export class StoreInventoryService {
                    updated_at = excluded.updated_at`
               )
               .bind(existing.fromStoreId, existing.variantId, existing.quantity, timestamp),
+            ...this._buildStoreLedgerFromCurrentBalanceStatements({
+              storeId: existing.fromStoreId,
+              variantId: existing.variantId,
+              eventType: 'transfer_cancel_restock',
+              quantityDelta: existing.quantity,
+              referenceType: 'store_transfer',
+              referenceId: id,
+              actorId,
+              note: reason,
+              createdAt: timestamp,
+            }),
           ]);
         } catch (err) {
           if (isPreviousWriteAssertionError(err)) {
@@ -755,7 +990,7 @@ export class StoreInventoryService {
         }
       } else {
         try {
-          await this.db.batch([
+          await executeAtomicBatch(this.db, [
             this.db
               .prepare(
                 `UPDATE store_inventory_transfers
@@ -763,7 +998,7 @@ export class StoreInventoryService {
                  WHERE id = ? AND status IN ('requested', 'approved')`
               )
               .bind(actorId, reason, timestamp, timestamp, id),
-            this.db.prepare(PREVIOUS_WRITE_ASSERT_SQL),
+            buildPreviousWriteAssertionStatement(this.db),
           ]);
         } catch (err) {
           if (isPreviousWriteAssertionError(err)) {

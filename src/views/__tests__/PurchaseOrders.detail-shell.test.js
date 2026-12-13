@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   loadList: vi.fn(),
   loadStats: vi.fn(),
   loadDetail: vi.fn(),
+  clearDetail: vi.fn(),
   loadPurchaseOrderOverview: vi.fn(),
   refreshPurchaseOrderViews: vi.fn(),
   loadSuggestions: vi.fn(),
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   createFromOrders: vi.fn(),
   refreshBusCallback: null,
   subscribeModule: vi.fn(),
+  getTopicVersion: vi.fn(() => 0),
   modalState: {
     showDetail: true,
     showCreateModal: false,
@@ -29,7 +31,6 @@ const mocks = vi.hoisted(() => ({
     showOrderPicker: false,
     showProductPicker: false,
     pickerTarget: 'create',
-    showShortageConfirm: false,
   },
   listState: {
     items: [],
@@ -56,14 +57,16 @@ vi.mock('@/composables/usePurchaseOrders', () => ({
     errorCode: ref(''),
     detail: computed(() => mocks.detailState.detail),
     detailLoading: computed(() => mocks.detailState.detailLoading),
+    detailError: ref(''),
     suggestions: ref([]),
     suggestionsLoading: ref(false),
     stats: computed(() => mocks.listState.stats),
-    filters: reactive({ status: '', page: 1, limit: 20 }),
+    filters: reactive({ status: '', search: '', page: 1, limit: 20 }),
     statusConfig: computed(() => ({})),
     loadList: mocks.loadList,
     loadStats: mocks.loadStats,
     loadDetail: mocks.loadDetail,
+    clearDetail: mocks.clearDetail,
     loadPurchaseOrderOverview: mocks.loadPurchaseOrderOverview,
     refreshPurchaseOrderViews: mocks.refreshPurchaseOrderViews,
     createPO: mocks.createPO,
@@ -78,6 +81,8 @@ vi.mock('@/composables/usePurchaseOrders', () => ({
     reverseReceipt: mocks.reverseReceipt,
     closeShortages: vi.fn(),
     allocateCosts: vi.fn(),
+    resetCreateIdempotency: vi.fn(),
+    resetCreateFromOrdersIdempotency: vi.fn(),
   }),
 }));
 
@@ -89,15 +94,6 @@ vi.mock('@/composables/usePurchaseOrderModals', () => ({
     showOrderPicker: ref(mocks.modalState.showOrderPicker),
     showProductPicker: ref(mocks.modalState.showProductPicker),
     pickerTarget: ref(mocks.modalState.pickerTarget),
-    showShortageConfirm: ref(mocks.modalState.showShortageConfirm),
-    confirmData: reactive({
-      show: false,
-      title: '',
-      message: '',
-      type: 'primary',
-      loading: false,
-      onConfirm: vi.fn(),
-    }),
     viewProductId: ref(null),
     detailFocusedVariantId: vi.fn(() => null),
     openOrderPicker: vi.fn(),
@@ -115,7 +111,11 @@ vi.mock('@/composables/useAI', () => ({
 }));
 
 vi.mock('@/composables/useAppRefreshBus', () => ({
-  useAppRefreshBus: () => ({ subscribeModule: mocks.subscribeModule }),
+  useAppRefreshBus: () => ({
+    subscribeModule: mocks.subscribeModule,
+    getTopicVersion: mocks.getTopicVersion,
+    publishDomainRefresh: vi.fn(),
+  }),
 }));
 
 vi.mock('vue-router', () => ({
@@ -185,7 +185,6 @@ describe('PurchaseOrders detail shell', () => {
     mocks.modalState.showOrderPicker = false;
     mocks.modalState.showProductPicker = false;
     mocks.modalState.pickerTarget = 'create';
-    mocks.modalState.showShortageConfirm = false;
     mocks.refreshBusCallback = null;
     mocks.subscribeModule.mockImplementation((_module, callback) => {
       mocks.refreshBusCallback = callback;
@@ -997,11 +996,10 @@ describe('PurchaseOrders detail shell', () => {
     });
   });
 
-  it('opens the created purchase-order detail when initial item insertion fails after creation', async () => {
+  it('preserves user draft when single atomic createPO with items fails', async () => {
     mocks.modalState.showDetail = false;
     mocks.modalState.showCreateModal = true;
-    mocks.createPO.mockResolvedValueOnce({ id: 'po-partial' });
-    mocks.addItems.mockResolvedValueOnce(false);
+    mocks.createPO.mockResolvedValueOnce(null);
 
     const wrapper = mountPurchaseOrdersShell();
     wrapper.vm.poItems.push({
@@ -1010,21 +1008,40 @@ describe('PurchaseOrders detail shell', () => {
       product_name: 'Canvas Bag',
       quantity: 4,
       unit_cost: 12,
+      pre_order_id: null,
+      required_quantity: null,
     });
 
-    await wrapper.vm.executeCreate();
+    await wrapper.vm.handleCreate();
 
     expect(mocks.createPO).toHaveBeenCalledTimes(1);
-    expect(mocks.addItems).toHaveBeenCalledWith('po-partial', [
+    expect(mocks.createPO).toHaveBeenCalledWith(
       expect.objectContaining({
-        product_id: 'prod-1',
-        variant_id: 'var-1',
-        quantity: 4,
-      }),
-    ]);
-    expect(mocks.refreshPurchaseOrderViews).toHaveBeenCalledWith('po-partial');
-    expect(wrapper.vm.showDetail).toBe(true);
-    expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+        items: [
+          expect.objectContaining({
+            product_id: 'prod-1',
+            variant_id: 'var-1',
+            quantity: 4,
+            unit_cost: 12,
+          }),
+        ],
+      })
+    );
+    expect(mocks.addItems).not.toHaveBeenCalled();
+    expect(wrapper.vm.poItems).toHaveLength(1);
+    expect(wrapper.vm.showCreateModal).toBe(true);
+    expect(wrapper.vm.showDetail).toBe(false);
+  });
+
+  it('clears stale detail before loading a different purchase order id', async () => {
+    mocks.detailState.detailLoading = false;
+    mocks.detailState.detail = { id: 'po-old', po_no: 'PO-OLD', status: 'draft', items: [] };
+
+    const wrapper = mountPurchaseOrdersShell();
+    await wrapper.vm.openDetail('po-new');
+
+    expect(mocks.clearDetail).toHaveBeenCalledTimes(1);
+    expect(mocks.loadDetail).toHaveBeenCalledWith('po-new', { forceRefresh: true });
   });
 
   it('resets selected suggestions when reopening the suggestions modal', async () => {

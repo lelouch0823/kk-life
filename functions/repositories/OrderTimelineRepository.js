@@ -9,16 +9,29 @@
 import { generateId, now } from '../api/utils/id.js';
 import { getTimelineDisplay } from '../api/utils/timeline-dict.js';
 
+function normalizeBindableTimelineText(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
 export class OrderTimelineRepository {
   constructor(db) {
     this.db = db;
   }
 
   /**
-   * 获取订单时间轴
+   * 获取订单时间轴（有界查询，默认 500 条，上限 2000 条）
    * @param {string} orderId - 订单 ID
+   * @param {{ limit?: number }} [options]
    */
-  async getTimeline(orderId) {
+  async getTimeline(orderId, { limit = 500 } = {}) {
+    const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 2000);
     const { results } = await this.db
       .prepare(
         `
@@ -26,9 +39,10 @@ export class OrderTimelineRepository {
             FROM order_timeline
             WHERE order_id = ?
             ORDER BY created_at DESC
+            LIMIT ?
         `
       )
-      .bind(orderId)
+      .bind(orderId, safeLimit)
       .all();
 
     return results.map((t) => ({
@@ -75,15 +89,15 @@ export class OrderTimelineRepository {
       .bind(
         generateId(),
         orderId,
-        entry.actionType,
-        entry.actorType,
-        entry.actorId || null,
-        entry.actorName,
-        entry.fieldName || null,
-        entry.oldValue || null,
-        entry.newValue || null,
-        entry.reason || null,
-        entry.comment || null,
+        normalizeBindableTimelineText(entry.actionType),
+        normalizeBindableTimelineText(entry.actorType),
+        normalizeBindableTimelineText(entry.actorId),
+        normalizeBindableTimelineText(entry.actorName),
+        normalizeBindableTimelineText(entry.fieldName),
+        normalizeBindableTimelineText(entry.oldValue),
+        normalizeBindableTimelineText(entry.newValue),
+        normalizeBindableTimelineText(entry.reason),
+        normalizeBindableTimelineText(entry.comment),
         now()
       );
   }

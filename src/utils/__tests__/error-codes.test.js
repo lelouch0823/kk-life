@@ -5,6 +5,11 @@ describe('ErrorCode 枚举', () => {
   it('应包含正确的枚举值', () => {
     expect(ErrorCode.UNAUTHORIZED).toBe('UNAUTHORIZED');
     expect(ErrorCode.FORBIDDEN).toBe('FORBIDDEN');
+    expect(ErrorCode.BAD_REQUEST).toBe('BAD_REQUEST');
+    expect(ErrorCode.NOT_FOUND).toBe('NOT_FOUND');
+    expect(ErrorCode.CONFLICT).toBe('CONFLICT');
+    expect(ErrorCode.RATE_LIMITED).toBe('RATE_LIMITED');
+    expect(ErrorCode.TIMEOUT).toBe('TIMEOUT');
     expect(ErrorCode.SERVER_ERROR).toBe('SERVER_ERROR');
     expect(ErrorCode.NETWORK_ERROR).toBe('NETWORK_ERROR');
   });
@@ -59,6 +64,14 @@ describe('isRetryable', () => {
 
   it('null 应返回 false', () => {
     expect(isRetryable(null)).toBe(false);
+  });
+
+  it('RATE_LIMITED 与 TIMEOUT 应返回 true，BAD_REQUEST / NOT_FOUND / CONFLICT 应返回 false', () => {
+    expect(isRetryable(ErrorCode.RATE_LIMITED)).toBe(true);
+    expect(isRetryable(ErrorCode.TIMEOUT)).toBe(true);
+    expect(isRetryable(ErrorCode.BAD_REQUEST)).toBe(false);
+    expect(isRetryable(ErrorCode.NOT_FOUND)).toBe(false);
+    expect(isRetryable(ErrorCode.CONFLICT)).toBe(false);
   });
 
   it('undefined 应返回 false', () => {

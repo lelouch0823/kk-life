@@ -246,8 +246,8 @@ describe('manage albums routes extra coverage', () => {
       expect.anything(),
       expect.objectContaining({
         action: 'album.file.remove',
-        target_label: 'album-1',
-        summary: 'Removed 2 files from album album-1',
+        target_label: 'Summer Album',
+        summary: 'Removed 2 files from album Summer Album',
       })
     );
   });

@@ -1,13 +1,15 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { ProductRepository } from '../../../../../repositories/ProductRepository.js';
+import { ProductVariantRepository } from '../../../../../repositories/ProductVariantRepository.js';
 import { CategoryRepository } from '../../../../../repositories/CategoryRepository.js';
-import { parseJsonArray, parseJsonObject } from '../../../../../api/utils/json.js';
+import { parseJsonArray } from '../../../../../api/utils/json.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../../../../api/utils/like.js';
 import { withCache } from '../../../middleware/cache.js';
 import { requirePermission } from '../../../middleware/auth.js';
+import { buildNoneDataScope, resolveDataScope } from '../../../_shared/data-scope.js';
 import { parsePagination } from '../../../_shared/route-helpers.js';
-import { createManagedProduct } from './create-product.js';
+import { ProductCatalogService } from '../../../../../services/ProductCatalogService.js';
 import batch from './batch.js';
 import exportRoute from './export.js';
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
@@ -19,7 +21,9 @@ import {
 } from './idempotency-helpers.js';
 import { CreateProductSchema } from '../../../schemas/product.js';
 import { VisualSearchService } from '../../../../../services/visual-search/VisualSearchService.js';
+import { resolveVisualSearchConfig } from '../../../../../services/visual-search/config.js';
 import {
+  isPinyinCandidateQuery,
   matchTextWithPinyin,
   sanitizePinyinInput,
 } from '../../../../../../shared/utils/pinyin-match.js';
@@ -27,7 +31,25 @@ import { normalizeLookupToken } from '../../../../../../shared/utils/upstream-co
 
 const app = new Hono();
 const PRODUCT_CREATE_COMMAND_TYPE = 'product_create';
-const MANAGE_SUGGEST_CANDIDATE_LIMIT = 4000;
+const MANAGE_SUGGEST_DIRECT_LIMIT = 200;
+const MANAGE_SUGGEST_PINYIN_POOL_LIMIT = 300;
+const SUGGEST_PRODUCT_SELECT = `
+  SELECT
+    p.id,
+    p.name,
+    p.brand,
+    p.series,
+    p.category,
+    p.spu,
+    p.product_code,
+    p.images,
+    p.currency,
+    COALESCE(pp.min_price, 0) AS price,
+    COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) AS available_quantity,
+    CASE WHEN COALESCE(pp.active_variant_count, 0) > 0 THEN 'active' ELSE 'archived' END AS status
+  FROM products p
+  LEFT JOIN product_projection pp ON pp.product_id = p.id
+`;
 export const auditRouteDeclarations = declareAuditRoutes([
   {
     method: 'POST',
@@ -46,7 +68,57 @@ export const auditRouteDeclarations = declareAuditRoutes([
     targetType: 'product',
   },
 ]);
-app.use('*', requirePermission('products:manage'));
+const PRODUCT_COST_SENSITIVE_FIELDS = new Set([
+  'cost_price',
+  'costPrice',
+  'min_cost_price',
+  'minCostPrice',
+  'unit_cost',
+  'unitCost',
+  'purchase_price',
+  'purchasePrice',
+  'suggested_purchase_price',
+  'suggestedPurchasePrice',
+]);
+
+function resolveProductDataScope(c) {
+  const existing = typeof c?.get === 'function' ? c.get('dataScope') : null;
+  if (existing) return existing;
+  const user = typeof c?.get === 'function' ? c.get('user') : null;
+  if (
+    user &&
+    (user.role || user.type || Array.isArray(user.assignments) || Array.isArray(user.permissions))
+  ) {
+    return resolveDataScope(user);
+  }
+  return buildNoneDataScope();
+}
+
+function stripProductCostFields(value, depth = 0) {
+  if (depth > 8 || value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripProductCostFields(item, depth + 1));
+  }
+  const output = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (PRODUCT_COST_SENSITIVE_FIELDS.has(key)) continue;
+    output[key] = stripProductCostFields(entry, depth + 1);
+  }
+  return output;
+}
+
+function maskProductPayloadForScope(c, payload) {
+  const canViewCost = Boolean(resolveProductDataScope(c)?.canViewCost);
+  return canViewCost ? payload : stripProductCostFields(payload);
+}
+
+// 批量导入/导出与写子路由严格保持 products:manage；只读检索端点独立按 products:read 授权并脱敏成本价
+app.use('/batch', requirePermission('products:manage'));
+app.use('/batch/*', requirePermission('products:manage'));
+app.use('/export', requirePermission('products:manage'));
+app.use('/export/*', requirePermission('products:manage'));
 
 app.route('/batch', batch);
 app.route('/export', exportRoute);
@@ -58,6 +130,7 @@ app.route('/export', exportRoute);
  */
 app.get(
   '/suggest',
+  requirePermission('products:read'),
   withCache(30, {
     condition: (c) => !String(c.req.query('q') || '').trim(),
   }),
@@ -165,32 +238,45 @@ app.get(
       });
     }
 
-    // 2. 实时输入联想态（中文 + 拼音首字母 + SPU + 上游供应商款号 + 分类 + 品牌）
+    // 2. 实时输入联想态（CAT-15: 索引前置召回 + 上游款号精确补查 + 有界拼音候选池，替代无序 LIMIT 4000 全表扫描）
     const normCodeToken = normalizeLookupToken(rawQuery);
     const hasCodeDigit = /\d/.test(normCodeToken);
     const shouldQueryUpstreamCodes =
       Boolean(normCodeToken) && (hasCodeDigit || normCodeToken.length >= 3);
+    const containsPattern = buildContainsPattern(rawQuery);
+    const needsPinyinPool = isPinyinCandidateQuery(cleanedQuery);
 
-    const [candidateRes, categoryTree, upstreamCodeHits] = await Promise.all([
+    const [directRes, pinyinPoolRes, categoryTree, upstreamCodeHits] = await Promise.all([
       env.DB && typeof env.DB.prepare === 'function'
         ? env.DB
             .prepare(
-              `SELECT
-                 p.id,
-                 p.name,
-                 p.brand,
-                 p.series,
-                 p.category,
-                 p.spu,
-                 p.product_code,
-                 p.images,
-                 p.currency,
-                 COALESCE(pp.min_price, 0) AS price,
-                 COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) AS available_quantity,
-                 CASE WHEN COALESCE(pp.active_variant_count, 0) > 0 THEN 'active' ELSE 'archived' END AS status
-               FROM products p
-               LEFT JOIN product_projection pp ON pp.product_id = p.id
-               LIMIT ${MANAGE_SUGGEST_CANDIDATE_LIMIT}`
+              `${SUGGEST_PRODUCT_SELECT}
+               WHERE p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  OR p.product_code LIKE ? ${LIKE_ESCAPE_CLAUSE}
+               ORDER BY p.updated_at DESC
+               LIMIT ${MANAGE_SUGGEST_DIRECT_LIMIT}`
+            )
+            .bind(
+              containsPattern,
+              containsPattern,
+              containsPattern,
+              containsPattern,
+              containsPattern,
+              containsPattern
+            )
+            .all()
+            .catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
+      needsPinyinPool && env.DB && typeof env.DB.prepare === 'function'
+        ? env.DB
+            .prepare(
+              `${SUGGEST_PRODUCT_SELECT}
+               ORDER BY p.updated_at DESC
+               LIMIT ${MANAGE_SUGGEST_PINYIN_POOL_LIMIT}`
             )
             .all()
             .catch(() => ({ results: [] }))
@@ -223,6 +309,37 @@ app.get(
         isPrefix: matchedNorm.startsWith(normCodeToken),
       });
     }
+
+    // 合并去重候选行，并精确补查上游款号命中但不在直召/拼音池内的商品（彻底杜绝大库截断）
+    const candidateById = new Map();
+    for (const row of [...(directRes?.results || []), ...(pinyinPoolRes?.results || [])]) {
+      if (row?.id && !candidateById.has(row.id)) {
+        candidateById.set(row.id, row);
+      }
+    }
+    const missingUpstreamProductIds = [...upstreamMatchByProduct.keys()].filter(
+      (pid) => !candidateById.has(pid)
+    );
+    if (
+      missingUpstreamProductIds.length > 0 &&
+      env.DB &&
+      typeof env.DB.prepare === 'function'
+    ) {
+      const hydratedRes = await env.DB
+        .prepare(
+          `${SUGGEST_PRODUCT_SELECT}
+           WHERE p.id IN (SELECT value FROM json_each(?))`
+        )
+        .bind(JSON.stringify(missingUpstreamProductIds))
+        .all()
+        .catch(() => ({ results: [] }));
+      for (const row of hydratedRes?.results || []) {
+        if (row?.id && !candidateById.has(row.id)) {
+          candidateById.set(row.id, row);
+        }
+      }
+    }
+    const candidateRows = [...candidateById.values()];
 
     const categorySuggestions = [];
     for (const group of categoryTree || []) {
@@ -266,7 +383,7 @@ app.get(
     const lowerRaw = rawQuery.toLowerCase();
     const tokens = cleanedQuery.split(/\s+/).filter(Boolean);
 
-    for (const row of candidateRes?.results || []) {
+    for (const row of candidateRows) {
       if (!row?.id) continue;
 
       if (row.brand) {
@@ -410,7 +527,7 @@ app.get(
 /**
  * GET /visual-search/status - 探测管理端以图搜图是否可用
  */
-app.get('/visual-search/status', async (c) => {
+app.get('/visual-search/status', requirePermission('products:manage'), async (c) => {
   const svc = new VisualSearchService(c.env);
   const status = await svc.getPublicStatus();
   return c.json({ success: true, data: status });
@@ -419,7 +536,7 @@ app.get('/visual-search/status', async (c) => {
 /**
  * POST /visual-search - 管理端以图搜图（复用 VisualSearchService，支持叠加管理端品牌/分类/库存筛选）
  */
-app.post('/visual-search', async (c) => {
+app.post('/visual-search', requirePermission('products:manage'), async (c) => {
   let formData;
   try {
     formData = await c.req.formData();
@@ -435,6 +552,22 @@ app.post('/visual-search', async (c) => {
     return c.json(
       { success: false, error: '请上传要识别的商品图片', code: 'INVALID_IMAGE' },
       400
+    );
+  }
+
+  // CAT-03: 在调用 arrayBuffer() 将大文件读入内存前先校验体积上限
+  const visualConfig = resolveVisualSearchConfig(c.env);
+  if (
+    Number.isFinite(Number(imageEntry.size)) &&
+    Number(imageEntry.size) > visualConfig.maxImageBytes
+  ) {
+    return c.json(
+      {
+        success: false,
+        error: `图片体积超过上限 (${Math.round(visualConfig.maxImageBytes / 1024)} KB)`,
+        code: 'IMAGE_TOO_LARGE',
+      },
+      413
     );
   }
 
@@ -456,6 +589,7 @@ app.post('/visual-search', async (c) => {
     brands: brand ? [brand] : [],
     categories: category ? [category] : [],
     seriesList: [],
+    status: statusFilter || 'active',
   };
 
   let executionCtx = null;
@@ -490,7 +624,7 @@ app.post('/visual-search', async (c) => {
     throw err;
   }
 
-  let items = (searchResult.matches || []).map(({ productRow, visualMatch }) => {
+  const items = (searchResult.matches || []).map(({ productRow, visualMatch }) => {
     const images = parseJsonArray(productRow.images, []);
     return {
       ...productRow,
@@ -499,10 +633,6 @@ app.post('/visual-search', async (c) => {
       visualMatch,
     };
   });
-
-  if (statusFilter) {
-    items = items.filter((item) => item.status === statusFilter);
-  }
 
   scheduleAuditEvent(c, {
     domain: 'products',
@@ -516,7 +646,7 @@ app.post('/visual-search', async (c) => {
 
   return c.json({
     success: true,
-    data: items,
+    data: maskProductPayloadForScope(c, items),
     pagination: {
       page: 1,
       limit,
@@ -539,7 +669,7 @@ async function publishProductCreatedCacheEvent(c, productId, { commandId, correl
  * GET / - 搜索商品列表
  * SOTA: 使用边缘缓存 (TTL 60s) 减少 DB 压力
  */
-app.get('/', withCache(60), async (c) => {
+app.get('/', requirePermission('products:read'), withCache(60), async (c) => {
   const { env } = c;
   const { page, limit } = parsePagination(c);
   const search = c.req.query('search');
@@ -573,7 +703,7 @@ app.get('/', withCache(60), async (c) => {
 
   return c.json({
     success: true,
-    data: items,
+    data: maskProductPayloadForScope(c, items),
     pagination: {
       page: result.page,
       limit: result.limit,
@@ -588,7 +718,7 @@ app.get('/', withCache(60), async (c) => {
  * GET /filters - 独立的过滤选项端点（更长缓存 TTL 300s）
  * 前端可按需加载，避免每次搜索都携带 filter 数据
  */
-app.get('/filters', withCache(300), async (c) => {
+app.get('/filters', requirePermission('products:read'), withCache(300), async (c) => {
   const { env } = c;
   const repo = new ProductRepository(env.DB);
   const [brands, categories] = await Promise.all([
@@ -602,97 +732,28 @@ app.get('/filters', withCache(300), async (c) => {
 });
 
 /**
- * GET /variants - active variant list for purchase-order picker
+ * GET /variants - active variant list for purchase-order picker (CAT-04)
  */
-app.get('/variants', withCache(30), async (c) => {
+app.get('/variants', requirePermission('products:read'), withCache(30), async (c) => {
   const { env } = c;
-  const { page, limit, offset } = parsePagination(c, { limit: 50 });
+  const { page, limit } = parsePagination(c, { limit: 50 });
   const keyword = String(c.req.query('search') || '').trim();
 
-  let where = 'WHERE pv.status = ?';
-  const binds = ['active'];
-  if (keyword) {
-    where += `
-          AND (
-            p.name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE} OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.sku LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.variant_code LIKE ? ${LIKE_ESCAPE_CLAUSE}
-          )
-        `;
-    const like = buildContainsPattern(keyword);
-    binds.push(like, like, like, like, like);
-  }
-
-  const countSql = `
-      SELECT COUNT(*) AS total
-      FROM product_variants pv
-      JOIN products p ON p.id = pv.product_id
-      ${where}
-    `;
-
-  const listSql = `
-      SELECT
-        pv.id AS variant_id,
-        pv.product_id,
-        p.name AS product_name,
-        p.brand,
-        p.spu,
-        p.images AS product_images,
-        pv.sku AS variant_sku,
-        pv.variant_code,
-        pv.options_values AS variant_options,
-        pv.cost_price,
-        COALESCE(ib.on_hand, pv.stock_quantity, 0) AS stock_quantity,
-        COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity,
-        pv.alert_threshold,
-        pv.moq,
-        pv.pack_size,
-        pv.order_step,
-        pv.image_id AS variant_image_id
-      FROM product_variants pv
-      JOIN products p ON p.id = pv.product_id
-      LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
-      ${where}
-      ORDER BY p.updated_at DESC, p.created_at DESC, pv.created_at ASC
-      LIMIT ? OFFSET ?
-    `;
-
-  const countResult = await env.DB.prepare(countSql)
-    .bind(...binds)
-    .all();
-  const total = Number(countResult?.results?.[0]?.total || 0);
-
-  const listResult = await env.DB.prepare(listSql)
-    .bind(...binds, limit, offset)
-    .all();
-  const items = (listResult?.results || []).map((row) => {
-    const productImages = parseJsonArray(row.product_images, []);
-    const variantOptions = parseJsonObject(row.variant_options, {});
-    return {
-      variant_id: row.variant_id,
-      product_id: row.product_id,
-      product_name: row.product_name,
-      brand: row.brand || '',
-      spu: row.spu || '',
-      sku: row.variant_sku || '',
-      variant_code: row.variant_code || null,
-      variant_options: variantOptions,
-      stock_quantity: Number(row.stock_quantity || 0),
-      available_quantity: Number(row.available_quantity || row.stock_quantity || 0),
-      unit_cost: Number(row.cost_price || 0),
-      moq: row.moq ?? null,
-      pack_size: row.pack_size ?? null,
-      order_step: row.order_step ?? null,
-      image: row.variant_image_id || (Array.isArray(productImages) && productImages[0]) || null,
-    };
+  const variantRepo = new ProductVariantRepository(env.DB);
+  const result = await variantRepo.listActiveVariantsForPicker({
+    search: keyword,
+    page,
+    limit,
   });
 
   return c.json({
     success: true,
-    data: items,
+    data: maskProductPayloadForScope(c, result.items),
     pagination: {
-      page,
-      limit,
-      total,
-      totalPages: Math.ceil(total / limit),
+      page: result.page,
+      limit: result.limit,
+      total: result.total,
+      totalPages: result.totalPages,
     },
   });
 });
@@ -700,7 +761,7 @@ app.get('/variants', withCache(30), async (c) => {
 /**
  * POST / - 创建商品
  */
-app.post('/', zValidator('json', CreateProductSchema), async (c) => {
+app.post('/', requirePermission('products:manage'), zValidator('json', CreateProductSchema), async (c) => {
   const body = c.req.valid('json');
   const requestFingerprint = buildProductCreateRequestFingerprint(body);
   return runIdempotentCommand(c, {
@@ -710,7 +771,8 @@ app.post('/', zValidator('json', CreateProductSchema), async (c) => {
     inFlightMessage: '当前幂等键对应的商品创建命令仍在处理中',
     successStatus: 201,
     execute: async () => {
-      const product = await createManagedProduct(c, body, {
+      const service = new ProductCatalogService(c.env.DB);
+      const product = await service.createProduct(c, body, {
         skipCacheInvalidation: true,
       });
       return { success: true, data: product };

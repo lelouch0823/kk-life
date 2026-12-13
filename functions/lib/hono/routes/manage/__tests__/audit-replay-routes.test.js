@@ -14,8 +14,16 @@ vi.mock('../../../../../services/OutboxReplayService.js', () => ({
   })),
 }));
 
+import { ForbiddenError } from '../../../errors.js';
+
 vi.mock('../../../middleware/auth.js', () => ({
-  requirePermission: () => async (_c, next) => next(),
+  requirePermission: (permission) => async (c, next) => {
+    const user = c.get('user');
+    if (permission === 'admin:full' && user?.role !== 'admin') {
+      throw new ForbiddenError('无权执行此操作');
+    }
+    await next();
+  },
 }));
 
 vi.mock('../../../_shared/audit-helpers.js', async () => {

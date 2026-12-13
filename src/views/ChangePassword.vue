@@ -89,6 +89,8 @@
 
           <div
             v-if="error"
+            role="alert"
+            aria-live="assertive"
             class="flex items-center gap-2 rounded-lg bg-(--color-danger-bg) px-3 py-2 text-sm text-(--color-danger-text)"
           >
             <AppIcon name="exclamation-triangle" class="size-4 shrink-0" />
@@ -117,6 +119,8 @@
               variant="ghost"
               size="sm"
               class="text-(--text-secondary)"
+              :loading="loggingOut"
+              :disabled="loggingOut || submitting"
               @click="handleLogout"
             >
               {{ t('auth.switchAccountLogout', '切换其他账号登录') }}
@@ -134,7 +138,7 @@ import { useRouter } from 'vue-router';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
-import { isAppError } from '@/utils/app-error';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -143,7 +147,7 @@ import BrandLogo from '@/components/ui/BrandLogo.vue';
 const router = useRouter();
 const { t } = useI18n();
 const { addToast } = useToast();
-const { changePassword, logout, defaultHome } = useAuth();
+const { changePassword, logout, defaultHome, canAccessAdmin, canAccessSales } = useAuth();
 
 const currentPassword = ref('');
 const newPassword = ref('');
@@ -151,7 +155,17 @@ const confirmPassword = ref('');
 const showCurrent = ref(false);
 const showNew = ref(false);
 const submitting = ref(false);
+const loggingOut = ref(false);
 const error = ref('');
+
+const resolvePostPasswordHome = () => {
+  if (defaultHome.value && defaultHome.value !== '/change-password') {
+    return defaultHome.value;
+  }
+  if (canAccessAdmin.value) return '/admin/dashboard';
+  if (canAccessSales.value) return '/sales';
+  return '/admin/forbidden';
+};
 
 const handleSubmit = async () => {
   if (submitting.value) return;
@@ -181,15 +195,13 @@ const handleSubmit = async () => {
       message: t('auth.changePasswordSuccess', '密码修改成功，其他设备已自动下线'),
       type: 'success',
     });
-    const target = defaultHome.value && defaultHome.value !== '/change-password'
-      ? defaultHome.value
-      : '/admin/dashboard';
+    const target = resolvePostPasswordHome();
     await router.replace(target);
   } catch (err) {
-    const msg =
-      (isAppError(err) && (err.data?.error || err.message)) ||
-      err?.message ||
-      t('auth.changePasswordFailed', '修改密码失败，请检查当前密码是否正确');
+    const msg = extractErrorMessage(
+      err,
+      t('auth.changePasswordFailed', '修改密码失败，请检查当前密码是否正确')
+    );
     error.value = msg;
     addToast({ message: msg, type: 'error' });
   } finally {
@@ -198,8 +210,14 @@ const handleSubmit = async () => {
 };
 
 const handleLogout = async () => {
-  await logout();
-  await router.replace('/login');
+  if (loggingOut.value) return;
+  loggingOut.value = true;
+  try {
+    await logout();
+    await router.replace('/login');
+  } finally {
+    loggingOut.value = false;
+  }
 };
 </script>
 

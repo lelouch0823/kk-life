@@ -2,13 +2,15 @@
  * 统一成员管理 API Composable（/api/manage/members）
  * @module composables/useMembers
  */
-import { ref, type Ref } from 'vue';
+import { getCurrentScope, onScopeDispose, ref, type Ref } from 'vue';
 import { API } from '@/utils/constants';
 import { useAuth, type RoleAssignment, type UserSessionItem } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from './useI18n';
-import { isAppError } from '@/utils/app-error';
-import { classifyError } from '@/utils/api-helpers';
+import { useClipboard } from './useClipboard';
+import { useAppRefreshBus } from './useAppRefreshBus';
+import { isAbortError } from '@/utils/app-error';
+import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 
 export interface MemberItem {
   id: string;
@@ -55,6 +57,8 @@ export function useMembers() {
   const { authFetchJson } = useAuth();
   const { addToast } = useToast();
   const { t } = useI18n();
+  const { copy } = useClipboard();
+  const { publishDomainRefresh } = useAppRefreshBus();
 
   const members: Ref<MemberItem[]> = ref([]);
   const loading = ref(false);
@@ -67,6 +71,23 @@ export function useMembers() {
     totalPages: 1,
   });
 
+  let loadSeq = 0;
+  let loadController: AbortController | null = null;
+
+  const abortLoad = (): void => {
+    loadSeq += 1;
+    if (loadController) {
+      loadController.abort();
+      loadController = null;
+    }
+  };
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      abortLoad();
+    });
+  }
+
   const loadMembers = async (params: {
     page?: number;
     limit?: number;
@@ -75,6 +96,13 @@ export function useMembers() {
     storeId?: string;
     isActive?: string;
   } = {}): Promise<MemberItem[]> => {
+    const seq = ++loadSeq;
+    if (loadController) {
+      loadController.abort();
+    }
+    const controller = new AbortController();
+    loadController = controller;
+
     loading.value = true;
     error.value = '';
     errorCode.value = null;
@@ -93,19 +121,25 @@ export function useMembers() {
         success: boolean;
         data?: MemberItem[];
         pagination?: { page: number; limit: number; total: number; totalPages: number };
-      }>(`${API.MEMBERS}${qs ? `?${qs}` : ''}`);
+      }>(`${API.MEMBERS}${qs ? `?${qs}` : ''}`, { signal: controller.signal });
+      if (seq !== loadSeq) return members.value;
       members.value = Array.isArray(res?.data) ? res.data : [];
       if (res?.pagination) {
         pagination.value = res.pagination;
       }
       return members.value;
     } catch (err: unknown) {
+      if (seq !== loadSeq || isAbortError(err)) return members.value;
       errorCode.value = classifyError(err);
-      error.value =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.loadFailed', '加载失败');
+      error.value = extractErrorMessage(err, t('common.loadFailed', '加载失败'));
       return [];
     } finally {
-      loading.value = false;
+      if (loadController === controller) {
+        loadController = null;
+      }
+      if (seq === loadSeq) {
+        loading.value = false;
+      }
     }
   };
 
@@ -118,12 +152,12 @@ export function useMembers() {
       });
       if (res?.success && res.data) {
         addToast({ message: t('member.createSuccess', '成员创建成功'), type: 'success' });
+        publishDomainRefresh('members');
         return res.data;
       }
       return null;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.operationFailed', '操作失败');
+      const msg = extractErrorMessage(err, t('common.operationFailed', '操作失败'));
       addToast({ message: msg, type: 'error' });
       return null;
     }
@@ -138,12 +172,12 @@ export function useMembers() {
       });
       if (res?.success && res.data) {
         addToast({ message: t('member.updateSuccess', '成员信息已更新'), type: 'success' });
+        publishDomainRefresh('members');
         return res.data;
       }
       return null;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.operationFailed', '操作失败');
+      const msg = extractErrorMessage(err, t('common.operationFailed', '操作失败'));
       addToast({ message: msg, type: 'error' });
       return null;
     }
@@ -156,20 +190,24 @@ export function useMembers() {
       });
       if (res?.success) {
         addToast({ message: t('member.deleteSuccess', '成员已删除'), type: 'success' });
+        publishDomainRefresh('members');
         return true;
       }
       return false;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.operationFailed', '操作失败');
+      const msg = extractErrorMessage(err, t('common.operationFailed', '操作失败'));
       addToast({ message: msg, type: 'error' });
       return false;
     }
   };
 
-  const listMemberSessions = async (id: string): Promise<UserSessionItem[]> => {
+  const listMemberSessions = async (
+    id: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<UserSessionItem[]> => {
     const res = await authFetchJson<{ success: boolean; data?: UserSessionItem[] }>(
-      API.MEMBER_SESSIONS(id)
+      API.MEMBER_SESSIONS(id),
+      options?.signal ? { signal: options.signal } : undefined
     );
     return Array.isArray(res?.data) ? res.data : [];
   };
@@ -181,12 +219,12 @@ export function useMembers() {
       });
       if (res?.success) {
         addToast({ message: t('auth.deviceRevoked', '设备已强制下线'), type: 'success' });
+        publishDomainRefresh('members');
         return true;
       }
       return false;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.operationFailed', '操作失败');
+      const msg = extractErrorMessage(err, t('common.operationFailed', '操作失败'));
       addToast({ message: msg, type: 'error' });
       return false;
     }
@@ -199,12 +237,12 @@ export function useMembers() {
       });
       if (res?.success) {
         addToast({ message: t('member.forceLogoutSuccess', '已强制下线该成员的全部设备'), type: 'success' });
+        publishDomainRefresh('members');
         return true;
       }
       return false;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.operationFailed', '操作失败');
+      const msg = extractErrorMessage(err, t('common.operationFailed', '操作失败'));
       addToast({ message: msg, type: 'error' });
       return false;
     }
@@ -212,34 +250,10 @@ export function useMembers() {
 
   const copyUnifiedLoginUrl = async (): Promise<boolean> => {
     const url = `${window.location.origin}/login`;
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(url);
-        addToast({ message: t('member.loginUrlCopied', '已复制统一登录入口地址'), type: 'success' });
-        return true;
-      }
-    } catch {
-      // 回退到传统复制
-    }
-    try {
-      const textArea = document.createElement('textarea');
-      textArea.value = url;
-      textArea.style.position = 'fixed';
-      textArea.style.opacity = '0';
-      document.body.appendChild(textArea);
-      textArea.focus();
-      textArea.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(textArea);
-      if (ok) {
-        addToast({ message: t('member.loginUrlCopied', '已复制统一登录入口地址'), type: 'success' });
-        return true;
-      }
-    } catch {
-      // ignore
-    }
-    addToast({ message: t('common.copyFailed', '复制失败'), type: 'error' });
-    return false;
+    return copy(url, {
+      successMessage: t('member.loginUrlCopied', '已复制统一登录入口地址'),
+      errorMessage: t('common.copyFailed', '复制失败'),
+    });
   };
 
   return {

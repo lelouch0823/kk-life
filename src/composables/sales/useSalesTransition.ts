@@ -5,6 +5,7 @@ import {
   registerGalleryTransitionPreemptor,
   resetGallerySharedTransitionState,
 } from '@/composables/useGallerySharedTransition';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 export type SalesTransitionType =
   | 'hero-forward'
@@ -40,6 +41,13 @@ const isTransitioning = ref<boolean>(false);
 
 let transitionEpoch = 0;
 let activeViewTransition: ViewTransitionLike | null = null;
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, '\\$&');
+}
 
 function setDocumentSalesTransitionAttr(type: SalesTransitionType | null): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
@@ -84,8 +92,10 @@ function prefersReducedMotion(): boolean {
 export function canRunSalesViewTransition(): boolean {
   if (typeof document === 'undefined') return false;
   if (prefersReducedMotion()) return false;
-  return typeof (document as Document & { startViewTransition?: StartViewTransitionFn })
-    .startViewTransition === 'function';
+  return (
+    typeof (document as Document & { startViewTransition?: StartViewTransitionFn })
+      .startViewTransition === 'function'
+  );
 }
 
 function hasInAppHistoryBack(): boolean {
@@ -98,19 +108,55 @@ function hasInAppHistoryBack(): boolean {
   return window.history.length > 1;
 }
 
+/**
+ * 在启动原生 ViewTransition 冻结旧快照之前，预先加载目标路由懒加载 chunk（限时 120ms），
+ * 防止在截屏冻结窗口内慢网等待 JS chunk 造成页面假死。
+ */
+async function preloadTargetRouteChunks(
+  router: Router,
+  target: RouteLocationRaw,
+  timeoutMs = 120
+): Promise<void> {
+  if (typeof router.resolve !== 'function') return;
+  try {
+    const resolved = router.resolve(target);
+    const loaders: Array<Promise<unknown>> = [];
+    for (const record of resolved.matched || []) {
+      const comps = record.components ? Object.values(record.components) : [];
+      for (const comp of comps) {
+        if (typeof comp === 'function') {
+          try {
+            const maybePromise = (comp as () => unknown)();
+            if (maybePromise && typeof (maybePromise as Promise<unknown>).then === 'function') {
+              loaders.push((maybePromise as Promise<unknown>).catch(() => {}));
+            }
+          } catch {
+            // 同步构造组件安全忽略
+          }
+        }
+      }
+    }
+    if (loaders.length === 0) return;
+    await Promise.race([
+      Promise.all(loaders),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  } catch {
+    // 预加载失败不阻断导航
+  }
+}
+
 function invokeNativeViewTransition(
   update: () => void | Promise<void>,
   type: SalesTransitionType
 ): ViewTransitionLike {
   const doc = document as Document & { startViewTransition: StartViewTransitionFn };
   try {
-    // 现代浏览器（Chrome 125+ / Safari 18.2+ / Firefox 147+）原生支持 types 路由方向匹配
     return doc.startViewTransition({
       update,
       types: [type],
     });
   } catch {
-    // 兼容仅支持函数入参的 View Transitions 版本（Chrome 111–124 / Safari 18.0–18.1），配合 data-sales-transition 生效
     return doc.startViewTransition(update);
   }
 }
@@ -132,13 +178,17 @@ async function waitForHeroImageDecode(timeoutMs = 70): Promise<void> {
 
 function routeAccessibilityFocus(selector?: string): void {
   if (!selector || typeof document === 'undefined') return;
-  const target = document.querySelector<HTMLElement>(selector);
-  if (target && typeof target.focus === 'function') {
-    try {
-      target.focus({ preventScroll: true });
-    } catch {
-      target.focus();
+  try {
+    const target = document.querySelector<HTMLElement>(selector);
+    if (target && typeof target.focus === 'function') {
+      try {
+        target.focus({ preventScroll: true });
+      } catch {
+        target.focus();
+      }
     }
+  } catch {
+    // 防御极端非法选择器
   }
 }
 
@@ -150,14 +200,24 @@ function waitForHistoryBack(router: Router, timeoutMs = 280): Promise<void> {
   return new Promise<void>((resolve) => {
     let settled = false;
     let removeHook: (() => void) | null = null;
+    const onPopState = () => {
+      // 给 Vue Router 一拍时间完成导航提交
+      queueMicrotask(finish);
+    };
     const finish = () => {
       if (settled) return;
       settled = true;
       removeHook?.();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('popstate', onPopState);
+      }
       clearTimeout(timer);
       resolve();
     };
     const timer = setTimeout(finish, timeoutMs);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('popstate', onPopState, { once: true });
+    }
     removeHook = router.afterEach(() => {
       finish();
     });
@@ -210,7 +270,6 @@ export async function runSalesViewTransition(
   try {
     if (heroProductId) {
       activeHeroProductId.value = heroProductId;
-      // 确保旧快照捕获前，发起转场的源元素已挂上唯一 view-transition-name
       await nextTick();
       if (epoch !== transitionEpoch) return;
     }
@@ -286,27 +345,29 @@ export function navigateToProductDetail(
           params: { id: product.id },
         };
 
-  // 不支持 View Transitions 或用户关闭动态效果时同步直推，保持零开销与单测兼容
   if (!canRunSalesViewTransition()) {
     router.push(target);
     return;
   }
 
-  return runSalesViewTransition(
-    async () => {
-      await router.push(target);
-      await nextTick();
-      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
-        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  return (async () => {
+    await preloadTargetRouteChunks(router, target);
+    await runSalesViewTransition(
+      async () => {
+        await router.push(target);
+        await nextTick();
+        if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+          window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        }
+      },
+      {
+        type: 'hero-forward',
+        heroProductId: product.id,
+        waitForHeroImage: true,
+        focusSelector: '[data-sales-detail-heading="true"]',
       }
-    },
-    {
-      type: 'hero-forward',
-      heroProductId: product.id,
-      waitForHeroImage: true,
-      focusSelector: '[data-sales-detail-heading="true"]',
-    }
-  );
+    );
+  })();
 }
 
 /**
@@ -339,7 +400,11 @@ export function navigateBackFromProductDetail(
         await router.push(preferredPath);
       }
       await nextTick();
-      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function' && restoreY !== null) {
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.scrollTo === 'function' &&
+        restoreY !== null
+      ) {
         window.scrollTo({ top: restoreY, behavior: 'instant' as ScrollBehavior });
       }
       await nextTick();
@@ -348,7 +413,7 @@ export function navigateBackFromProductDetail(
       type: 'hero-back',
       heroProductId: productId || null,
       focusSelector: productId
-        ? `[data-sales-card-id="${productId}"]`
+        ? `[data-sales-card-id="${escapeAttrValue(productId)}"]`
         : '[data-sales-list-heading="true"]',
     }
   );
@@ -368,15 +433,18 @@ export function navigateSalesWithMotion(
     return;
   }
 
-  return runSalesViewTransition(
-    async () => {
-      await router.push(to);
-    },
-    {
-      type,
-      focusSelector,
-    }
-  );
+  return (async () => {
+    await preloadTargetRouteChunks(router, to);
+    await runSalesViewTransition(
+      async () => {
+        await router.push(to);
+      },
+      {
+        type,
+        focusSelector,
+      }
+    );
+  })();
 }
 
 export function getSeedProduct(productId: string): SalesProduct | null {
@@ -390,6 +458,8 @@ export function clearSalesTransitionState(): void {
   lastProductSourcePath.value = null;
   savedSourceScrollY.value = null;
 }
+
+registerSessionCleanup(clearSalesTransitionState);
 
 export function useSalesTransition() {
   return {

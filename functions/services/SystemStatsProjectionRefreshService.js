@@ -26,12 +26,19 @@ export class SystemStatsProjectionRefreshService {
       deps.projectionRepo || new SystemStatsProjectionRepository(db, { now: this.now });
   }
 
-  async refresh(scope) {
-    // 节流：投影在最小间隔内已刷新则跳过本轮全量聚合
-    if (this.projectionRepo && typeof this.projectionRepo.get === 'function') {
+  async refresh(scope, options = {}) {
+    const force = Boolean(options?.force);
+    const nowTs = this.now();
+
+    // INV-10：节流窗口内记录跨 isolate 持久化脏标记（不再静默丢尾事件）；
+    // 窗口外或存在尚未刷出的脏标记（且超出最小间隔或显式 force）时执行全量聚合。
+    if (!force && this.projectionRepo && typeof this.projectionRepo.get === 'function') {
       const existing = await this.projectionRepo.get(scope);
-      if (existing?.updatedAt && this.now() - existing.updatedAt < MIN_REFRESH_INTERVAL_MS) {
-        return { skipped: true, scope, updatedAt: existing.updatedAt };
+      if (existing?.updatedAt && nowTs - existing.updatedAt < MIN_REFRESH_INTERVAL_MS) {
+        if (typeof this.projectionRepo.markDirty === 'function') {
+          await this.projectionRepo.markDirty(scope, nowTs);
+        }
+        return { skipped: true, dirty: true, scope, updatedAt: existing.updatedAt };
       }
     }
 
@@ -44,8 +51,27 @@ export class SystemStatsProjectionRefreshService {
     throw new Error(`unknown system stats projection scope: ${scope}`);
   }
 
+  /**
+   * 仅当某统计域存在待刷脏标记（dirtyAt > updatedAt）时执行补刷（供定时/读后自愈调用）。
+   */
+  async flushIfDirty(scope) {
+    if (typeof this.projectionRepo?.getDirtyAt !== 'function') {
+      return { flushed: false, scope };
+    }
+    const [dirtyAt, existing] = await Promise.all([
+      this.projectionRepo.getDirtyAt(scope),
+      typeof this.projectionRepo.get === 'function' ? this.projectionRepo.get(scope) : null,
+    ]);
+    if (!dirtyAt || (existing?.updatedAt && dirtyAt <= existing.updatedAt)) {
+      return { flushed: false, scope };
+    }
+    const result = await this.refresh(scope, { force: true });
+    return { flushed: true, scope, result };
+  }
+
   async refreshManageStats() {
-    const generatedAt = new Date(this.now()).toISOString();
+    const snapshotTimestamp = this.now();
+    const generatedAt = new Date(snapshotTimestamp).toISOString();
     const todayStart = getChinaDayStart();
     const ninetyDaysAgo = todayStart - 89 * MS_PER_DAY;
 
@@ -69,7 +95,7 @@ export class SystemStatsProjectionRefreshService {
       this.orderStatsRepo.getProfitByProduct(10),
     ]);
 
-    return this.projectionRepo.upsert(
+    const saved = await this.projectionRepo.upsert(
       STATS_PROJECTION_SCOPES.MANAGE_STATS,
       {
         data: {
@@ -111,17 +137,22 @@ export class SystemStatsProjectionRefreshService {
           generatedAt,
         },
       },
-      this.now()
+      snapshotTimestamp
     );
+    if (typeof this.projectionRepo?.clearDirty === 'function') {
+      await this.projectionRepo.clearDirty(STATS_PROJECTION_SCOPES.MANAGE_STATS, snapshotTimestamp);
+    }
+    return saved;
   }
 
   async refreshDashboardOverview() {
-    const generatedAt = new Date(this.now()).toISOString();
+    const snapshotTimestamp = this.now();
+    const generatedAt = new Date(snapshotTimestamp).toISOString();
     const todayStartTimestamp = getChinaDayStart();
     const weekStartTimestamp = todayStartTimestamp - 6 * MS_PER_DAY;
     const lastWeekStartTimestamp = weekStartTimestamp - 7 * MS_PER_DAY;
     const thirtyDaysAgo = todayStartTimestamp - 29 * MS_PER_DAY;
-    const now = this.now();
+    const now = snapshotTimestamp;
 
     const [
       todayCount,
@@ -184,7 +215,7 @@ export class SystemStatsProjectionRefreshService {
       this.orderStatsRepo.getProfitSummary(),
     ]);
 
-    return this.projectionRepo.upsert(
+    const saved = await this.projectionRepo.upsert(
       STATS_PROJECTION_SCOPES.DASHBOARD_OVERVIEW,
       {
         data: {
@@ -213,7 +244,14 @@ export class SystemStatsProjectionRefreshService {
           generatedAt,
         },
       },
-      this.now()
+      snapshotTimestamp
     );
+    if (typeof this.projectionRepo?.clearDirty === 'function') {
+      await this.projectionRepo.clearDirty(
+        STATS_PROJECTION_SCOPES.DASHBOARD_OVERVIEW,
+        snapshotTimestamp
+      );
+    }
+    return saved;
   }
 }

@@ -128,6 +128,8 @@ describe('CustomerRepository behavior coverage', () => {
     ).resolves.toEqual({
       id: 'customer-new',
       name: 'Alice',
+      primaryStoreId: null,
+      primary_store_id: null,
       tags: ['vip'],
       created_at: Date.now(),
       updated_at: Date.now(),
@@ -143,6 +145,7 @@ describe('CustomerRepository behavior coverage', () => {
       '["vip"]',
       '',
       'admin',
+      null,
       Date.now(),
       Date.now(),
     ]);

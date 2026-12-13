@@ -44,7 +44,7 @@ describe('ai-utils dynamic fallback and health stats', () => {
     expect(body.model).toBe('primary-model');
   });
 
-  it('reorders fallback candidates by health when dynamic fallback is enabled', async () => {
+  it('fails over on 5xx and reorders fallback candidates by health when dynamic fallback is enabled', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -52,7 +52,12 @@ describe('ai-utils dynamic fallback and health stats', () => {
       )
       .mockResolvedValueOnce(
         createJsonResponse({
-          payload: { choices: [{ message: { role: 'assistant', content: 'ok' } }] },
+          payload: { choices: [{ message: { role: 'assistant', content: 'ok-failover' } }] },
+        })
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse({
+          payload: { choices: [{ message: { role: 'assistant', content: 'ok-second' } }] },
         })
       );
     vi.stubGlobal('fetch', fetchMock);
@@ -63,15 +68,18 @@ describe('ai-utils dynamic fallback and health stats', () => {
       AI_MODELS: 'primary-model, slow-a, stable-b',
       AI_DYNAMIC_FALLBACK_ENABLED: 'true',
       AI_MODEL_HEALTH_WINDOW: '20',
+      AI_RETRY_MAX_RETRIES: '0',
     };
 
-    await expect(callAI([{ role: 'user', content: 'first' }], [], env, 1)).rejects.toThrow(
-      'AI API error'
-    );
-    await callAI([{ role: 'user', content: 'second' }], [], env, 1);
+    // 首次请求从 index=1 (slow-a) 起遇到 500 自动切换至 stable-b 成功
+    const firstRes = await callAI([{ role: 'user', content: 'first' }], [], env, 1);
+    expect(firstRes._meta.model).toBe('stable-b');
+    expect(firstRes._meta.switched).toBe(true);
 
-    const secondRequestBody = JSON.parse(fetchMock.mock.calls[1][1].body);
-    expect(secondRequestBody.model).toBe('stable-b');
+    // 后续请求按健康度优先排序，直接首选 stable-b
+    await callAI([{ role: 'user', content: 'second' }], [], env, 1);
+    const thirdRequestBody = JSON.parse(fetchMock.mock.calls[2][1].body);
+    expect(thirdRequestBody.model).toBe('stable-b');
 
     const snapshot = getModelHealthSnapshot({ models: ['slow-a', 'stable-b'], windowSize: 20 });
     const slow = snapshot.models.find((m) => m.model === 'slow-a');

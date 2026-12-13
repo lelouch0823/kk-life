@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+const NormalizedSpuSchema = z.preprocess((value) => {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (typeof value === 'string') return value.trim();
+  return value;
+}, z.string().max(120));
+
 /**
  * 变体图片 Schema（变体内嵌套）
  */
@@ -46,10 +52,10 @@ const ProductVariantSchema = z
     status: z.enum(['active', 'archived']).optional(),
     options_values: z.record(z.string(), z.string()).optional(),
     image_id: z.string().nullable().optional(),
-    images: z.array(VariantImageSchema).optional(),
+    images: z.array(VariantImageSchema).max(49).optional(),
     barcode: z.string().nullable().optional(),
     supplier_sku: z.string().nullable().optional(),
-    upstream_codes: z.array(VariantUpstreamCodeSchema).optional(),
+    upstream_codes: z.array(VariantUpstreamCodeSchema).max(50).optional(),
   })
   .strict();
 
@@ -79,7 +85,7 @@ const DimensionSchema = z
     name: z.string().min(1),
     status: z.enum(['active', 'archived']).optional(),
     sort_order: z.number().int().optional(),
-    values: z.array(DimensionValueSchema).optional(),
+    values: z.array(DimensionValueSchema).max(100).optional(),
   })
   .strict();
 
@@ -89,18 +95,18 @@ const DimensionSchema = z
 export const CreateProductSchema = z
   .object({
     name: z.string().min(1, '商品名称必填'),
-    spu: z.union([z.string(), z.number()]).optional(),
+    spu: NormalizedSpuSchema.optional(),
     slug: z.string().optional(),
     category: z.string().optional(),
     brand: z.string().optional(),
     series: z.string().optional(),
     currency: z.string().optional(),
     description: z.string().optional(),
-    images: z.array(z.string()).optional(),
+    images: z.array(z.string()).max(100).optional(),
     specifications: z.record(z.string(), z.unknown()).optional(),
-    options: z.array(z.unknown()).optional(),
-    variants: z.array(ProductVariantSchema).min(1, '至少需要一个变体'),
-    dimensions: z.array(DimensionSchema).optional(),
+    options: z.array(z.unknown()).max(50).optional(),
+    variants: z.array(ProductVariantSchema).min(1, '至少需要一个变体').max(200),
+    dimensions: z.array(DimensionSchema).max(20).optional(),
   })
   .strict();
 
@@ -111,18 +117,18 @@ export const CreateProductSchema = z
 export const UpdateProductSchema = z
   .object({
     name: z.string().min(1).optional(),
-    spu: z.union([z.string(), z.number()]).optional(),
+    spu: NormalizedSpuSchema.optional(),
     slug: z.string().optional(),
     category: z.string().optional(),
     brand: z.string().optional(),
     series: z.string().optional(),
     currency: z.string().optional(),
     description: z.string().optional(),
-    images: z.array(z.string()).optional(),
+    images: z.array(z.string()).max(100).optional(),
     specifications: z.record(z.string(), z.unknown()).optional(),
-    options: z.array(z.unknown()).optional(),
-    variants: z.array(ProductVariantSchema).optional(),
-    dimensions: z.array(DimensionSchema).optional(),
+    options: z.array(z.unknown()).max(50).optional(),
+    variants: z.array(ProductVariantSchema).max(200).optional(),
+    dimensions: z.array(DimensionSchema).max(20).optional(),
   })
   .strict();
 
@@ -201,7 +207,7 @@ export const AddVariantImageSchema = z
  */
 export const SortVariantImagesSchema = z
   .object({
-    imageIds: z.array(z.string().min(1)).min(1, 'imageIds 不能为空'),
+    imageIds: z.array(z.string().min(1)).min(1, 'imageIds 不能为空').max(49),
   })
   .strict();
 
@@ -254,23 +260,29 @@ export const BatchImportProductSchema = z
   })
   .strict();
 
+const PriceRuleItemSchema = z
+  .object({
+    variantId: z.string().min(1, 'variantId 必填'),
+    priceType: PriceTypeEnum,
+    price: z.number().nonnegative('价格不能为负'),
+    validFrom: z.number().int().nullable().optional(),
+    validTo: z.number().int().nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (rule) =>
+      rule.validFrom == null || rule.validTo == null || rule.validFrom <= rule.validTo,
+    {
+      message: 'validFrom 不能晚于 validTo',
+      path: ['validTo'],
+    }
+  );
+
 /**
  * 批量更新价格规则 Schema (POST /:id/prices)
  */
 export const UpsertPriceRulesSchema = z
   .object({
-    rules: z
-      .array(
-        z
-          .object({
-            variantId: z.string().min(1, 'variantId 必填'),
-            priceType: PriceTypeEnum,
-            price: z.number().nonnegative('价格不能为负'),
-            validFrom: z.number().int().nullable().optional(),
-            validTo: z.number().int().nullable().optional(),
-          })
-          .strict()
-      )
-      .min(1, '至少需要一条价格规则'),
+    rules: z.array(PriceRuleItemSchema).min(1, '至少需要一条价格规则').max(100),
   })
   .strict();

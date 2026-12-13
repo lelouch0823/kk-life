@@ -15,7 +15,11 @@ export default {
   restoreSuccess: '已成功还原 {count} 个项目',
   deleteSuccess: '已成功删除 {count} 个项目',
   emptySuccess: '回收站已清空',
+  emptyPartialRemaining:
+    '已清理 {count} 个项目（{files} 个文件、{folders} 个文件夹），回收站仍有剩余内容，请再次点击“清空回收站”继续清理',
   confirmDeleteTitle: '永久删除确认',
   confirmEmptyTitle: '清空回收站确认',
   autoDeleteNote: '回收站中的项目将保留 30 天',
+  permissionDenied: '回收站权限不足',
+  permissionDeniedDesc: '当前账号没有访问回收站的权限，请联系管理员分配 files:read。',
 };

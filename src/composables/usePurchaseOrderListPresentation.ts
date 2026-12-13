@@ -1,5 +1,9 @@
 import { computed, type ComputedRef } from 'vue';
-import { createReceiptProgressSummaryBuilder } from '@/utils/purchase-order-progress';
+import {
+  createProgressStatusHelpers,
+  createReceiptProgressSummaryBuilder,
+  getPurchaseOrderStatusVariant,
+} from '@/utils/purchase-order-progress';
 import { formatAmount } from '@/utils/formatters';
 
 interface StatCard {
@@ -16,11 +20,6 @@ interface Column {
   align?: string;
 }
 
-interface ProgressStatusMeta {
-  label: string;
-  variant: string;
-}
-
 interface ConsoleSignal {
   key: string;
   label: string;
@@ -35,6 +34,7 @@ interface StatsData {
   shipping_count?: number;
   arrived_count?: number;
   completed_count?: number;
+  cancelled_count?: number;
   [key: string]: unknown;
 }
 
@@ -45,60 +45,78 @@ interface UsePurchaseOrderListPresentationOptions {
 
 const formatInteger = (value: number | undefined): string => formatAmount(value || 0);
 
-const getListStatusVariant = (status: string): string => {
-  if (['draft', 'cancelled'].includes(status)) return 'default';
-  if (status === 'ordered') return 'warning';
-  if (status === 'shipping') return 'primary';
-  if (status === 'arrived') return 'info';
-  return 'success';
-};
+const getListStatusVariant = (status: string): string => getPurchaseOrderStatusVariant(status);
 
-export function usePurchaseOrderListPresentation({ stats, t }: UsePurchaseOrderListPresentationOptions) {
+export function usePurchaseOrderListPresentation({
+  stats,
+  t,
+}: UsePurchaseOrderListPresentationOptions) {
   const statCards: ComputedRef<StatCard[]> = computed(() => {
     if (!stats.value) return [];
+
+    const totalCount = Number(stats.value.total || 0);
+    const draftCount = Number(stats.value.draft_count || 0);
+    const orderedCount = Number(stats.value.ordered_count || 0);
+    const shippingCount = Number(stats.value.shipping_count || 0);
+    const arrivedCount = Number(stats.value.arrived_count || 0);
+    const completedCount = Number(stats.value.completed_count || 0);
+    const cancelledCount =
+      stats.value.cancelled_count != null
+        ? Number(stats.value.cancelled_count || 0)
+        : Math.max(
+            0,
+            totalCount - draftCount - orderedCount - shippingCount - arrivedCount - completedCount
+          );
 
     return [
       {
         key: '',
         label: t('purchaseOrder.filter.all'),
-        count: stats.value.total || 0,
+        count: totalCount,
         icon: 'bars-4',
         tone: 'primary',
       },
       {
         key: 'draft',
         label: t('purchaseOrder.status.draft'),
-        count: stats.value.draft_count || 0,
+        count: draftCount,
         icon: 'pencil-square',
         tone: 'slate',
       },
       {
         key: 'ordered',
         label: t('purchaseOrder.status.ordered'),
-        count: stats.value.ordered_count || 0,
+        count: orderedCount,
         icon: 'clipboard-document-check',
         tone: 'warning',
       },
       {
         key: 'shipping',
         label: t('purchaseOrder.status.shipping'),
-        count: stats.value.shipping_count || 0,
+        count: shippingCount,
         icon: 'truck',
         tone: 'primary',
       },
       {
         key: 'arrived',
         label: t('purchaseOrder.status.arrived'),
-        count: stats.value.arrived_count || 0,
+        count: arrivedCount,
         icon: 'cube',
-        tone: 'success',
+        tone: 'info',
       },
       {
         key: 'completed',
         label: t('purchaseOrder.status.completed'),
-        count: stats.value.completed_count || 0,
+        count: completedCount,
         icon: 'check-badge',
-        tone: 'info',
+        tone: 'success',
+      },
+      {
+        key: 'cancelled',
+        label: t('purchaseOrder.status.cancelled'),
+        count: cancelledCount,
+        icon: 'x-circle',
+        tone: 'danger',
       },
     ];
   });
@@ -112,23 +130,7 @@ export function usePurchaseOrderListPresentation({ stats, t }: UsePurchaseOrderL
     { key: 'created_at', label: t('purchaseOrder.table.createdAt') },
   ]);
 
-  const progressStatusConfig: ComputedRef<Record<string, ProgressStatusMeta>> = computed(() => ({
-    open: { label: t('purchaseOrder.progress.open', '待到货'), variant: 'warning' },
-    partially_received: {
-      label: t('purchaseOrder.progress.partiallyReceived', '部分到货'),
-      variant: 'primary',
-    },
-    received: { label: t('purchaseOrder.progress.received', '已全部到货'), variant: 'success' },
-    cancelled: { label: t('purchaseOrder.progress.cancelled', '已取消'), variant: 'default' },
-  }));
-
-  const getProgressStatusMeta = (status: string): ProgressStatusMeta =>
-    progressStatusConfig.value[status] || progressStatusConfig.value.open;
-
-  const getProgressStatusLabel = (status: string): string => getProgressStatusMeta(status).label;
-
-  const getProgressStatusVariant = (status: string): string => getProgressStatusMeta(status).variant;
-
+  const { getProgressStatusLabel, getProgressStatusVariant } = createProgressStatusHelpers({ t });
   const buildReceiptProgressSummary = createReceiptProgressSummaryBuilder({ t });
 
   const consoleSignals: ComputedRef<ConsoleSignal[]> = computed(() => {

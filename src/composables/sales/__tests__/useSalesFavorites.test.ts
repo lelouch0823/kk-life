@@ -129,4 +129,46 @@ describe('useSalesFavorites', () => {
     expect(fav.initialized.value).toBe(false);
     expect(fav.totalCount.value).toBe(0);
   });
+
+  it('does not allow an older in-flight refreshSummary response to clobber a newer optimistic toggleFavorite', async () => {
+    let resolveInitialSummary!: (res: ReturnType<typeof jsonResponse>) => void;
+    mocks.requestSales.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInitialSummary = resolve;
+        })
+    );
+
+    const fav = useSalesFavorites();
+    fav.setSalespersonScope('sp-race');
+
+    // 在初始 summary 尚未返回时，用户点击收藏 p-new
+    mocks.requestSales.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          success: true,
+          data: { favoriteId: 'fav-new', productId: 'p-new', created: true, createdAt: 200 },
+        },
+        201
+      )
+    );
+    const togglePromise = fav.toggleFavorite({ id: 'p-new', name: '新款花瓶' });
+    expect(fav.isFavorited('p-new')).toBe(true);
+
+    await togglePromise;
+
+    // 随后较早发起的 refreshSummary 迟到返回旧快照（不含 p-new）
+    resolveInitialSummary(
+      jsonResponse({
+        success: true,
+        data: { totalCount: 1, productIds: ['p-existing'] },
+      })
+    );
+    await vi.waitFor(() => expect(fav.initialized.value).toBe(true));
+
+    // 新收藏 p-new 必须保留，不能被迟到的旧快照抹掉
+    expect(fav.isFavorited('p-existing')).toBe(true);
+    expect(fav.isFavorited('p-new')).toBe(true);
+    expect(fav.totalCount.value).toBe(2);
+  });
 });

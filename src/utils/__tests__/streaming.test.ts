@@ -88,4 +88,13 @@ describe('SSEParser', () => {
     const events2 = parser.feed('\r\n');
     expect(events2).toEqual([{ type: 'done', data: { ok: true } }]);
   });
+
+  it('flushes buffered trailing event at EOF when no terminating blank line arrived', () => {
+    const parser = new SSEParser();
+    expect(parser.feed('event: text_delta\ndata: {"content":"tail"}')).toEqual([]);
+
+    const flushed = parser.flush();
+    expect(flushed).toEqual([{ type: 'text_delta', data: { content: 'tail' } }]);
+    expect(parser.flush()).toEqual([]);
+  });
 });

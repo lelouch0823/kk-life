@@ -1,31 +1,26 @@
 /**
  * 共享工具模块 Barrel File
- * 集中导出所有后端共享工具，简化导入路径
+ * 集中导出后端实际通过 barrel 消费的共享工具，移除 Pages 专属 success/error 及零引用导出。
  *
- * 用法：
- * import { success, error, MSG, generateId, getFileUrl } from '../../_shared/utils.js';
+ * 注意：Pages 文件式路由若需 response.js 工具请直接从 `api/utils/response.js` 导入；
+ * Hono 路由一律使用 `c.json(...)` 与抛出 `AppError` 子类。
  *
  * @module _shared/utils
  */
-
-// 响应工具
-export { success, error } from '../api/utils/response.js';
 
 // 消息常量
 export { MSG } from '../api/utils/messages.js';
 
 // 日期工具
-export { DateUtils, getChinaDate, getChinaDayStart, getChinaDateStr } from '../api/utils/date.js';
+export { DateUtils, getChinaDayStart, getChinaDateStr } from '../api/utils/date.js';
 
-// ID 生成工具
+// ID 与密码学工具
 export {
   generateId,
   generateShareToken,
   generatePrefixedId,
   hashPassword,
   verifyPassword,
-  encodeSharePasswordForStorage,
-  verifySharePassword,
   passwordHashNeedsMigration,
   generateHmacSignature,
   now,
@@ -46,7 +41,6 @@ export {
   extractAdminAuthToken,
   verifyTurnstile,
   timingSafeCompare,
-  isAdminAuthenticated,
   isAdminUserContext,
   verifyApiKey,
 } from '../api/utils/auth.js';
@@ -62,29 +56,7 @@ export {
   normalizeOrderStatusFilter,
   normalizeOrderDeliveryStatusFilter,
   normalizeOrderProcurementStatus,
-  expandOrderProcurementStatusFilter,
 } from '../api/utils/constants.js';
 
-// 文件夹工具
-export { ensureFolder, moveFilesToFolder } from '../api/utils/folder-utils.js';
-
-// 销售人员认证
-export { authenticateSalesperson } from '../api/utils/salesperson-auth.js';
-
-// ETag 工具
-export { generateETag, matchesETag } from '../api/utils/etag.js';
-
 // 文件工具
-export { storeFile, getFileType } from '../api/utils/file-utils.js';
-
-// SQL 占位符工具
-export { placeholders, inClause, buildSetClause } from '../api/utils/sql.js';
-
-// D1 结果工具
-export { getChangesCount, hasChanges } from '../api/utils/result.js';
-
-// JSON 解析工具
-export { safeJsonParse, parseJsonArray, parseJsonObject } from '../api/utils/json.js';
-
-// 分页工具
-export { toPositiveInt, parseRepoPagination } from '../api/utils/pagination.js';
+export { storeFile } from '../api/utils/file-utils.js';

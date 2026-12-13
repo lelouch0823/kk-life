@@ -61,13 +61,6 @@ export const ignoredAuditRoutes = [
   defineAuditRouteExclusion({
     file: 'functions/lib/hono/routes/manage/ai.js',
     method: 'POST',
-    path: '/report',
-    classification: 'non_mutating_post',
-    reason: 'non-mutating AI report generation request',
-  }),
-  defineAuditRouteExclusion({
-    file: 'functions/lib/hono/routes/manage/ai.js',
-    method: 'POST',
     path: '/stream',
     classification: 'non_mutating_post',
     reason:

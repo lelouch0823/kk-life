@@ -77,5 +77,29 @@ describe('useAIChatSession', () => {
     runSessionCleanup();
     expect(session.messages.value).toHaveLength(1);
     expect(session.messages.value[0].content).toBe('欢迎使用');
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it('persists only clean message payloads (stripping cached html and data: base64 images)', () => {
+    const storageKey = 'ai-chat-session-sanitize-persist';
+    const session = useAIChatSession({
+      storageKey,
+      welcomeContent: '欢迎使用',
+      renderAssistantHtml: (content) => `<p>${content}</p>`,
+    });
+
+    session.appendUserMessage([
+      { type: 'text', text: '看看这张图' },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,HUGE_BASE64_DATA' } },
+    ]);
+    session.beginAssistantDraft();
+    session.finalizeAssistantDraft('收到');
+
+    const raw = localStorage.getItem(storageKey);
+    expect(raw).toBeTruthy();
+    expect(raw).not.toContain('HUGE_BASE64_DATA');
+    expect(raw).not.toContain('<p>收到</p>');
+    expect(raw).toContain('看看这张图');
+    expect(raw).toContain('收到');
   });
 });

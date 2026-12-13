@@ -130,11 +130,16 @@ export default {
       clientSecretPlaceholder: 'Enter Client Secret',
       tokenUrlPlaceholder: 'https://erp.example.com/oauth/token (optional)',
       keepCredentialsHint: 'Leave credential fields blank while editing to keep existing stored secrets.',
+      unsupportedCapabilityHint:
+        'Currently only Generic REST + API Key / Basic Auth + Push Only are supported; switch to supported options before saving.',
       save: 'Save',
       cancel: 'Cancel',
     },
 
+    optionComingSoon: '{label} (Coming soon)',
     empty: 'No ERP connections',
     loading: 'Loading...',
+    permissionDenied: 'Permission Denied for ERP Sync',
+    permissionDeniedDesc: 'This feature is restricted to system administrators (requires admin:full).',
   },
 };

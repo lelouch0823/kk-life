@@ -87,6 +87,17 @@ export default {
     },
   },
 
+  // 门店调拨确认与校验
+  storeTransfer: {
+    cancelInTransitTitle: '确认取消在途调拨并回滚库存',
+    cancelTitle: '确认取消调拨单',
+    cancelInTransitMessage:
+      '调拨单 {transferNo} 已发出在途，取消后将把 {qty} 件库存回滚至调出门店「{fromStore}」，确认继续？',
+    cancelMessage: '确定要取消调拨单 {transferNo} 吗？',
+    invalidQty: '请输入大于 0 的整数调拨数量',
+    sameStoreError: '调出门店与调入门店不能相同',
+  },
+
   // 权限
   permissionDenied: '库存看板权限不足',
   permissionDeniedDesc: '当前账号没有库存看板读取权限，请联系管理员分配 products:manage。',

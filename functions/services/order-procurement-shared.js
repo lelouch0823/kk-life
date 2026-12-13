@@ -1,4 +1,5 @@
 import { BadRequestError, NotFoundError } from '../lib/hono/errors.js';
+import { buildPreviousWriteAssertionStatement as buildDbPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
 import { isPreviousWriteAssertionError as isDbPreviousWriteAssertionError } from '../lib/db/errors.js';
 import { toNonNegativeInt } from './purchase-order-projection.js';
 
@@ -104,9 +105,13 @@ export async function cleanupReservedCommand({
 }) {
   if (!ownsReservation || !commandId) return false;
 
+  // 严格只清理 status = 'in_flight' 的预留行，防止已提交（committed）的命令在网络丢包后被误删导致重放二次入账
   const deleteStatement =
-    commandIdempotencyRepo.buildDeleteStatement?.(commandId) ||
-    db.prepare('DELETE FROM command_idempotency WHERE command_id = ?').bind(commandId);
+    commandIdempotencyRepo?.buildAbortInFlightCommandStatement?.(commandId) ||
+    commandIdempotencyRepo?.buildDeleteStatement?.(commandId) ||
+    db
+      .prepare("DELETE FROM command_idempotency WHERE command_id = ? AND status = 'in_flight'")
+      .bind(commandId);
   await deleteStatement.run();
   return true;
 }
@@ -295,7 +300,7 @@ export function buildCompatibilityOrderProcurementStatusStatement(
   const params = [procurementStatus, timestamp, orderId];
 
   if (excludeTerminalStatuses) {
-    whereClauses.push("AND status NOT IN ('fulfilled', 'delivered', 'void')");
+    whereClauses.push("AND status NOT IN ('fulfilled', 'delivered', 'void', 'rejected')");
   }
 
   if (requireStatusChange) {
@@ -312,10 +317,8 @@ export function buildCompatibilityOrderProcurementStatusStatement(
     .bind(...params);
 }
 
-export function buildPreviousWriteAssertionStatement(db) {
-  return db.prepare(
-    "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$') AS guard_ok"
-  );
+export function buildPreviousWriteAssertionStatement(db, expectedChanges = 1) {
+  return buildDbPreviousWriteAssertionStatement(db, expectedChanges);
 }
 
 export function isPreviousWriteAssertionError(error) {

@@ -84,7 +84,8 @@ describe('/file access control', () => {
     expect(response.status).toBe(401);
   });
 
-  it('does not fall back to raw storage key when no database record exists', async () => {
+  it('returns 401 without leaking file existence for unauthenticated requests to missing records (CAT-07)', async () => {
+    const get = vi.fn(async () => createObject());
     const response = await onRequest({
       request: new Request('http://localhost/file/hero-key'),
       params: { id: 'hero-key' },
@@ -96,12 +97,13 @@ describe('/file access control', () => {
             })),
           })),
         },
-        R2_BUCKET: { get: vi.fn(async () => createObject()) },
+        R2_BUCKET: { get },
       },
       waitUntil: vi.fn(),
     });
 
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(401);
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('allows gallery-scoped signed access tokens', async () => {

@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 export interface FlyToBagFlight {
   id: number;
@@ -39,15 +40,27 @@ function prefersReducedMotion(): boolean {
   );
 }
 
+function isElementVisuallyRendered(el: HTMLElement): boolean {
+  // 兼容 position: fixed 元素（标准浏览器中 fixed 元素的 offsetParent 恒为 null，绝不可用 offsetParent 判隐）
+  if (!el.isConnected) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
 function resolveVisibleBagTargetRect(): DOMRect | null {
   if (typeof document === 'undefined') return null;
   const candidates = document.querySelectorAll('[data-sales-bag-target="true"]');
   let fallback: DOMRect | null = null;
   for (const el of candidates) {
     if (!(el instanceof HTMLElement)) continue;
-    if (el.offsetParent === null) continue;
+    if (!isElementVisuallyRendered(el)) continue;
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
     if (rect.top >= -16 && rect.left >= 0 && rect.right <= window.innerWidth + 16) {
       return rect;
     }
@@ -103,17 +116,36 @@ function triggerBagCatch() {
   }, 420);
 }
 
+/**
+ * 兜底清空所有在途飞行（如登出或极端卸载时），避免视觉数字与真实数量脱节
+ */
+export function flushSalesFlyToBagState(): void {
+  flights.value = [];
+  pendingQty.value = 0;
+  bagCatching.value = false;
+  if (catchTimer) {
+    clearTimeout(catchTimer);
+    catchTimer = null;
+  }
+}
+
+registerSessionCleanup(flushSalesFlyToBagState);
+
 export function useSalesFlyToBag() {
   const hasActiveFlights = computed(() => flights.value.length > 0);
 
   /**
-   * 计算展示给用户的预订袋数字：飞行中暂扣在途件数，落袋瞬间释放并触发跳涨
+   * 计算展示给用户的预订袋数字：飞行中暂扣在途件数，落袋瞬间释放并触发跳涨；
+   * 若期间用户清空或删减袋内商品导致真实总数小于在途数，安全钳制至 0 防止数字跳变异常。
    */
-  const resolveDisplayBagQty = (realTotalQty: number): number =>
-    Math.max(0, Number(realTotalQty || 0) - pendingQty.value);
+  const resolveDisplayBagQty = (realTotalQty: number): number => {
+    const safeTotal = Math.max(0, Number(realTotalQty || 0));
+    if (safeTotal === 0) return 0;
+    return Math.max(0, safeTotal - Math.min(safeTotal, pendingQty.value));
+  };
 
   /**
-   * 发射一颗抛物线微缩商品胶囊飞向右上角预订袋
+   * 发射一颗抛物线微缩商品胶囊飞向预订袋目标
    */
   const launchFlyToBag = (options: LaunchFlyToBagOptions = {}): boolean => {
     const qty = Math.max(1, Math.trunc(Number(options.qty || 1)));
@@ -138,14 +170,12 @@ export function useSalesFlyToBag() {
       return false;
     }
 
-    // 二次贝塞尔高抛物线控制点：略偏向起点上方拱起，后半段自然加速落入袋口
     const lift = Math.min(140, Math.max(64, distance * 0.28));
     const ctrlX = start.x + (endX - start.x) * 0.36;
     const ctrlY = Math.min(start.y, endY) - lift;
     const duration = Math.round(Math.min(620, Math.max(460, 420 + distance * 0.28)));
     const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    // 限制并发飞行数，超出时立即结算最早的一颗
     if (flights.value.length >= MAX_CONCURRENT_FLIGHTS) {
       const oldest = flights.value[0];
       if (oldest) {
@@ -184,19 +214,6 @@ export function useSalesFlyToBag() {
     triggerBagCatch();
   };
 
-  /**
-   * 兜底清空所有在途飞行（如登出或极端卸载时），避免视觉数字与真实数量脱节
-   */
-  const flushFlights = () => {
-    flights.value = [];
-    pendingQty.value = 0;
-    bagCatching.value = false;
-    if (catchTimer) {
-      clearTimeout(catchTimer);
-      catchTimer = null;
-    }
-  };
-
   return {
     flights,
     pendingQty,
@@ -206,6 +223,6 @@ export function useSalesFlyToBag() {
     resolveDisplayBagQty,
     launchFlyToBag,
     completeFlight,
-    flushFlights,
+    flushFlights: flushSalesFlyToBagState,
   };
 }

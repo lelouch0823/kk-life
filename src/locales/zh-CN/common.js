@@ -65,6 +65,8 @@ export default {
   networkError: '网络错误',
   networkErrorRetry: '网络错误，请稍后重试',
   loadFailed: '加载失败',
+  errorDetails: '查看技术详情',
+  renderErrorFallback: '页面渲染出现异常，请重试或返回仪表盘',
   fileNotFound: '文件未找到',
   fileNotFoundDesc: '您访问的文件不存在或已被删除。',
   backHome: '返回首页',

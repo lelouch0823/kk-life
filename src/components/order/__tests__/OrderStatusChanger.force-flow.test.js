@@ -11,7 +11,7 @@ const mountChanger = (props = {}) =>
     props: {
       status: 'pending',
       loading: false,
-      onStatusChange: vi.fn(async () => {}),
+      onStatusChange: vi.fn(async () => true),
       ...props,
     },
     global: {
@@ -23,11 +23,12 @@ const mountChanger = (props = {}) =>
   });
 
 describe('OrderStatusChanger force flow UX', () => {
-  it('shows friendly guidance tips for default and in-flow selection', async () => {
+  it('shows friendly guidance tips for default and in-flow selection and hides legacy delivered alias', async () => {
     const wrapper = mountChanger({ permissions: ['admin:full'] });
 
     await wrapper.get('button').trigger('click');
     expect(wrapper.text()).toContain('order.manage.friendlyPickTip');
+    expect(wrapper.find('[aria-label^="Delivered - "]').exists()).toBe(false);
 
     const confirmedBtn = wrapper.find('[aria-label="Confirmed - order.manage.flowTag"]');
     await confirmedBtn.trigger('click');
@@ -41,8 +42,8 @@ describe('OrderStatusChanger force flow UX', () => {
     expect(wrapper.text()).toContain('order.manage.friendlyNoPermissionTip');
   });
 
-  it('submits in-flow status change without force', async () => {
-    const onStatusChange = vi.fn(async () => {});
+  it('submits in-flow status change without force and closes only on truthy result', async () => {
+    const onStatusChange = vi.fn(async () => true);
     const wrapper = mountChanger({ onStatusChange, permissions: [] });
 
     await wrapper.get('button').trigger('click');
@@ -60,24 +61,44 @@ describe('OrderStatusChanger force flow UX', () => {
         force: false,
       })
     );
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  });
+
+  it('keeps modal open and preserves user note when onStatusChange returns falsy', async () => {
+    const onStatusChange = vi.fn(async () => false);
+    const wrapper = mountChanger({ onStatusChange, permissions: [] });
+
+    await wrapper.get('button').trigger('click');
+    await wrapper.find('[aria-label="Confirmed - order.manage.flowTag"]').trigger('click');
+    const noteInput = wrapper.find('input[type="text"]');
+    await noteInput.setValue('keep this note on failure');
+
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('common.confirm'))
+      .trigger('click');
+
+    expect(onStatusChange).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    expect(wrapper.find('input[type="text"]').element.value).toBe('keep this note on failure');
   });
 
   it('blocks selecting out-of-flow status when user has no force permission', async () => {
     const wrapper = mountChanger({ permissions: [] });
 
     await wrapper.get('button').trigger('click');
-    const deliveredBtn = wrapper.find('[aria-label="Delivered - order.manage.forceTag"]');
-    expect(deliveredBtn.exists()).toBe(true);
-    expect(deliveredBtn.attributes('disabled')).toBeDefined();
+    const fulfilledBtn = wrapper.find('[aria-label="Fulfilled - order.manage.forceTag"]');
+    expect(fulfilledBtn.exists()).toBe(true);
+    expect(fulfilledBtn.attributes('disabled')).toBeDefined();
   });
 
-  it('requires checkbox and note for permitted force transition', async () => {
-    const onStatusChange = vi.fn(async () => {});
+  it('requires checkbox and note for permitted force transition using canonical fulfilled status', async () => {
+    const onStatusChange = vi.fn(async () => true);
     const wrapper = mountChanger({ permissions: ['admin:full'], onStatusChange });
 
     await wrapper.get('button').trigger('click');
-    const deliveredBtn = wrapper.find('[aria-label="Delivered - order.manage.forceTag"]');
-    await deliveredBtn.trigger('click');
+    const fulfilledBtn = wrapper.find('[aria-label="Fulfilled - order.manage.forceTag"]');
+    await fulfilledBtn.trigger('click');
     expect(wrapper.text()).toContain('order.manage.friendlyForceConfirmTip');
 
     const confirmBtn = wrapper.findAll('button').find((b) => b.text().includes('common.confirm'));
@@ -94,7 +115,7 @@ describe('OrderStatusChanger force flow UX', () => {
     await confirmBtn.trigger('click');
     expect(onStatusChange).toHaveBeenCalledWith(
       expect.objectContaining({
-        status: 'delivered',
+        status: 'fulfilled',
         note: 'manual override note',
         force: true,
       })
@@ -102,7 +123,7 @@ describe('OrderStatusChanger force flow UX', () => {
   });
 
   it('treats confirmed to fulfilled as an in-flow transition under the new fulfillment semantics', async () => {
-    const onStatusChange = vi.fn(async () => {});
+    const onStatusChange = vi.fn(async () => true);
     const wrapper = mountChanger({
       status: 'confirmed',
       canDeliver: true,
@@ -129,7 +150,7 @@ describe('OrderStatusChanger force flow UX', () => {
     );
   });
 
-  it('disables delivered when the order has not shipped all non-cancelled quantity yet', async () => {
+  it('disables fulfilled when the order has not shipped all non-cancelled quantity yet', async () => {
     const wrapper = mountChanger({
       status: 'confirmed',
       canDeliver: false,
@@ -137,10 +158,10 @@ describe('OrderStatusChanger force flow UX', () => {
     });
 
     await wrapper.get('button').trigger('click');
-    const deliveredBtn = wrapper.find('[aria-label="Delivered - order.manage.blockedTag"]');
-    expect(deliveredBtn.exists()).toBe(true);
-    expect(deliveredBtn.attributes('disabled')).toBeDefined();
-    expect(deliveredBtn.get('.ml-auto').classes()).toContain('text-warning');
+    const fulfilledBtn = wrapper.find('[aria-label="Fulfilled - order.manage.blockedTag"]');
+    expect(fulfilledBtn.exists()).toBe(true);
+    expect(fulfilledBtn.attributes('disabled')).toBeDefined();
+    expect(fulfilledBtn.get('.ml-auto').classes()).toContain('text-warning');
     expect(wrapper.text()).toContain('order.manage.deliveryBlockedTip');
   });
 });

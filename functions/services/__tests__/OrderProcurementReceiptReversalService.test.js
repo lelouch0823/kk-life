@@ -728,14 +728,10 @@ describe('OrderProcurementReceiptReversalService', () => {
     expect(poItemUpdate?.params.slice(0, 2)).toEqual([5, 'partially_received']);
   });
 
-  it('rejects the reversal when a linked-order projection guard reports zero changes', async () => {
+  it('rejects the reversal when a linked-order projection guard aborts the atomic batch', async () => {
     const projectionHarness = createDbHarness({
-      batchResults: [
-        { meta: { changes: 1 } },
-        { meta: { changes: 1 } },
-        { meta: { changes: 1 } },
-        { meta: { changes: 0 } },
-      ],
+      batchError: new Error('D1_ERROR: malformed JSON'),
+      batchErrorMatcher: (statement) => statement.sql.includes('json_extract'),
     });
     const projectionService = new OrderProcurementReceiptReversalService(projectionHarness.db, {
       purchaseReceiptRepo: projectionHarness.purchaseReceiptRepo,

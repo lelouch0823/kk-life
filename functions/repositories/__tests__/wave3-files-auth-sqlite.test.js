@@ -200,13 +200,13 @@ describe('Wave 3 real SQLite regression suite (files, CAS GC, spaces, auth, audi
       },
     };
 
-    // 1. 直接访问已软删 file.id 必须返回 404
+    // 1. 无凭证直接访问已软删 file.id 必须返回 401（CAT-07：未认证探测禁止泄露存在性 Oracle）
     const deletedRes = await fileEndpointOnRequest({
       request: new Request('https://example.com/file/f-del'),
       env,
       params: { id: 'f-del' },
     });
-    expect(deletedRes.status).toBe(404);
+    expect(deletedRes.status).toBe(401);
 
     // 2. 通过 storage_key + 公开空间签名访问（封面文件虽排在私密文件之后，按 storage_key 全量活跃副本鉴权仍放行）
     const accessToken = await generateScopedAccessToken(

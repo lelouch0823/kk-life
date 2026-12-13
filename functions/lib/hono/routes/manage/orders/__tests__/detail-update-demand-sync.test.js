@@ -4,11 +4,10 @@ import { Hono } from 'hono';
 const mocks = vi.hoisted(() => ({
   orderFindById: vi.fn(),
   validateProductVariantBinding: vi.fn(),
-  processOrderUpdate: vi.fn(),
-  demandSyncOrderTransition: vi.fn(async () => {}),
   scheduleAuditEvent: vi.fn(),
-  publish: vi.fn(async () => []),
   runOutboxPoller: vi.fn(async () => ({ claimed: 0, published: 0, failed: 0 })),
+  demandBuildSyncStatements: vi.fn(),
+  demandRefreshProjections: vi.fn(async () => {}),
 }));
 
 vi.mock('../../../../../../repositories/OrderRepository.js', () => ({
@@ -39,14 +38,6 @@ vi.mock('../../../../../../api/utils/validation.js', () => ({
   ),
 }));
 
-vi.mock('../../../../../../api/utils/order-state-machine.js', async (importOriginal) => {
-  const actual = await importOriginal();
-  return {
-    ...actual,
-    canTransitionOrderStatus: vi.fn(() => true),
-  };
-});
-
 vi.mock('../authz-helpers.js', async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -58,14 +49,10 @@ vi.mock('../authz-helpers.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../error-helpers.js', () => ({
-  isInsufficientStockError: vi.fn(() => false),
-  isInvalidStatusTransitionError: vi.fn(() => false),
-}));
-
 vi.mock('../../../../../../services/DemandService.js', () => ({
   DemandService: vi.fn(() => ({
-    syncOrderTransition: mocks.demandSyncOrderTransition,
+    buildSyncStatements: mocks.demandBuildSyncStatements,
+    refreshProjectionsByVariantIds: mocks.demandRefreshProjections,
   })),
 }));
 
@@ -77,18 +64,8 @@ vi.mock('../../../../_shared/audit-helpers.js', async () => {
   };
 });
 
-vi.mock('../../../../../../services/DomainOutboxPublisher.js', () => ({
-  DomainOutboxPublisher: vi.fn(() => ({
-    publish: mocks.publish,
-  })),
-}));
-
 vi.mock('../../../../../../api/cron/outbox.js', () => ({
   runOutboxPoller: mocks.runOutboxPoller,
-}));
-
-vi.mock('../../../../../../api/utils/order-utils.js', () => ({
-  processOrderUpdate: mocks.processOrderUpdate,
 }));
 
 import detailRoutesApp from '../detail/index.js';
@@ -102,14 +79,62 @@ function createApp() {
     )
   );
   app.use('/api/manage/orders/*', async (c, next) => {
-    c.set('user', { id: 'admin-1', name: 'Admin' });
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
     await next();
   });
   app.route('/api/manage/orders', detailRoutesApp);
   return app;
 }
 
-describe('manage order detail update demand sync', () => {
+function createAtomicDetailDb({ currentOrderRow = null, orderLineRows = [], onBatch = null } = {}) {
+  const executedBatches = [];
+  return {
+    executedBatches,
+    prepare: vi.fn((sql) => {
+      const statement = {
+        sql,
+        params: [],
+        bind: vi.fn((...params) => {
+          statement.params = params;
+          return statement;
+        }),
+        all: vi.fn(async () => {
+          if (sql.includes('FROM order_lines')) return { results: orderLineRows };
+          return { results: [] };
+        }),
+        first: vi.fn(async () => {
+          if (sql.includes('SELECT id, archived_at FROM orders') || sql.includes('SELECT archived_at FROM orders')) {
+            return { id: currentOrderRow?.id || 'o-1', archived_at: null };
+          }
+          if (sql.includes('FROM orders WHERE id = ?')) {
+            return (
+              currentOrderRow || {
+                id: 'o-1',
+                status: 'pending',
+                variant_id: 'v-old',
+                quantity: 1,
+                archived_at: null,
+              }
+            );
+          }
+          return null;
+        }),
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+      };
+      return statement;
+    }),
+    batch: vi.fn(async (statements = []) => {
+      if (typeof onBatch === 'function') {
+        const res = await onBatch(statements);
+        if (res !== undefined) return res;
+      }
+      executedBatches.push(statements);
+      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+    }),
+  };
+}
+
+describe('manage order detail update demand sync (atomic batch)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.orderFindById.mockResolvedValue({
@@ -128,21 +153,16 @@ describe('manage order detail update demand sync', () => {
       normalizedProductId: null,
       normalizedVariantId: null,
     });
-    mocks.processOrderUpdate.mockResolvedValue({
-      success: true,
-      hasChanges: true,
-      outboxEvents: [
-        {
-          event_type: 'order_updated_by_admin',
-          aggregate_type: 'order',
-          aggregate_id: 'o-1',
-          payload: { order_id: 'o-1' },
-        },
-      ],
+    mocks.demandBuildSyncStatements.mockReturnValue({
+      statements: [],
+      affectedVariantIds: [],
     });
   });
 
-  it('passes null variantId to demand sync when admin unbinds a product', async () => {
+  it('clears variantId and computes demand sync transitions when admin unbinds a product', async () => {
+    const db = createAtomicDetailDb({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: 'v-old', quantity: 1, archived_at: null },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -156,20 +176,21 @@ describe('manage order detail update demand sync', () => {
           updates: { remark: 'manual order now' },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.demandSyncOrderTransition).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderId: 'o-1',
-        variantId: null,
-      })
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders SET')
     );
+    expect(updateStmt.sql).toContain('product_id = ?');
+    expect(updateStmt.sql).toContain('variant_id = ?');
+    expect(mocks.demandBuildSyncStatements).toHaveBeenCalledTimes(1);
   });
 
-  it('passes null variantId to demand sync when a single bound order line is rewritten as manual', async () => {
+  it('unbinds header variant when a single bound order line is rewritten as manual', async () => {
     mocks.orderFindById.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -179,16 +200,12 @@ describe('manage order detail update demand sync', () => {
       productId: 'p-1',
       salespersonId: 'sp-1',
       currentData: { name: 'A' },
-      lines: [
-        {
-          id: 'line-1',
-          productId: 'p-1',
-          variantId: 'v-old',
-          quantity: 1,
-        },
-      ],
+      lines: [{ id: 'line-1', productId: 'p-1', variantId: 'v-old', quantity: 1 }],
     });
 
+    const db = createAtomicDetailDb({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: 'v-old', quantity: 1, archived_at: null },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -202,20 +219,16 @@ describe('manage order detail update demand sync', () => {
           },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.demandSyncOrderTransition).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderId: 'o-1',
-        variantId: null,
-      })
-    );
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    expect(mocks.demandBuildSyncStatements).toHaveBeenCalledTimes(1);
   });
 
-  it('rebalances demand when admin changes quantity on a confirmed product', async () => {
+  it('emits a single net-delta demand adjustment (+2) when admin changes quantity on a confirmed order (ORD-02)', async () => {
     mocks.orderFindById.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -227,6 +240,9 @@ describe('manage order detail update demand sync', () => {
       currentData: { name: 'A' },
     });
 
+    const db = createAtomicDetailDb({
+      currentOrderRow: { id: 'o-1', status: 'confirmed', variant_id: 'v-old', quantity: 1, archived_at: null },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -238,84 +254,39 @@ describe('manage order detail update demand sync', () => {
           updates: { quantity: 3 },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.demandSyncOrderTransition).toHaveBeenCalledTimes(2);
-    expect(mocks.demandSyncOrderTransition).toHaveBeenNthCalledWith(
-      1,
+    expect(mocks.demandBuildSyncStatements).toHaveBeenCalledTimes(1);
+    const [transitions] = mocks.demandBuildSyncStatements.mock.calls[0];
+    expect(transitions).toEqual([
       expect.objectContaining({
         orderId: 'o-1',
+        variantId: 'v-old',
+        reservedDelta: 2,
         fromStatus: 'confirmed',
-        toStatus: 'void',
-        quantity: 1,
-        variantId: 'v-old',
-      })
-    );
-    expect(mocks.demandSyncOrderTransition).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        orderId: 'o-1',
-        fromStatus: null,
         toStatus: 'confirmed',
-        quantity: 3,
-        variantId: 'v-old',
-      })
-    );
+      }),
+    ]);
   });
 
-  it('uses persisted order line ids when confirming a rewritten same-variant multi-line order', async () => {
-    mocks.orderFindById
-      .mockResolvedValueOnce({
-        id: 'o-1',
-        orderNo: 'SO-1',
-        status: 'pending',
-        quantity: 2,
-        variantId: null,
-        productId: null,
-        salespersonId: 'sp-1',
-        currentData: { name: 'A' },
-        lines: [
-          {
-            id: 'line-old-1',
-            productId: 'p-1',
-            variantId: 'v-1',
-            quantity: 1,
-          },
-          {
-            id: 'line-old-2',
-            productId: 'p-1',
-            variantId: 'v-1',
-            quantity: 1,
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        id: 'o-1',
-        orderNo: 'SO-1',
-        status: 'confirmed',
-        quantity: 3,
-        variantId: null,
-        productId: null,
-        salespersonId: 'sp-1',
-        currentData: { name: 'A' },
-        lines: [
-          {
-            id: 'line-new-1',
-            productId: 'p-1',
-            variantId: 'v-1',
-            quantity: 1,
-          },
-          {
-            id: 'line-new-2',
-            productId: 'p-1',
-            variantId: 'v-1',
-            quantity: 2,
-          },
-        ],
-      });
+  it('builds single-batch demand transition for confirmed multi-line rewrite without fake void', async () => {
+    mocks.orderFindById.mockResolvedValue({
+      id: 'o-1',
+      orderNo: 'SO-1',
+      status: 'pending',
+      quantity: 2,
+      variantId: null,
+      productId: null,
+      salespersonId: 'sp-1',
+      currentData: { name: 'A' },
+      lines: [
+        { id: 'line-old-1', productId: 'p-1', variantId: 'v-1', quantity: 1 },
+        { id: 'line-old-2', productId: 'p-1', variantId: 'v-1', quantity: 1 },
+      ],
+    });
     mocks.validateProductVariantBinding.mockImplementation(async (_db, productId, variantId) => ({
       product: null,
       variant: null,
@@ -323,6 +294,9 @@ describe('manage order detail update demand sync', () => {
       normalizedVariantId: variantId,
     }));
 
+    const db = createAtomicDetailDb({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: null, quantity: 2, archived_at: null },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -340,36 +314,21 @@ describe('manage order detail update demand sync', () => {
           },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.demandSyncOrderTransition).toHaveBeenCalledTimes(2);
-    expect(mocks.demandSyncOrderTransition).toHaveBeenNthCalledWith(
-      1,
+    const [transitions] = mocks.demandBuildSyncStatements.mock.calls[0];
+    expect(transitions).toEqual([
       expect.objectContaining({
         orderId: 'o-1',
-        fromStatus: null,
-        toStatus: 'confirmed',
-        orderLineId: 'line-new-1',
-        productId: 'p-1',
         variantId: 'v-1',
-        quantity: 1,
-      })
-    );
-    expect(mocks.demandSyncOrderTransition).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        orderId: 'o-1',
-        fromStatus: null,
+        reservedDelta: 3,
+        fromStatus: 'pending',
         toStatus: 'confirmed',
-        orderLineId: 'line-new-2',
-        productId: 'p-1',
-        variantId: 'v-1',
-        quantity: 2,
-      })
-    );
+      }),
+    ]);
   });
 
   it('rejects binding edits when admin changes a confirmed order', async () => {
@@ -384,6 +343,7 @@ describe('manage order detail update demand sync', () => {
       currentData: { name: 'A' },
     });
 
+    const db = createAtomicDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -397,13 +357,12 @@ describe('manage order detail update demand sync', () => {
           updates: { remark: 'manual order now' },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
-    expect(mocks.demandSyncOrderTransition).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('rejects quantity edits when admin changes a shipping order', async () => {
@@ -418,6 +377,7 @@ describe('manage order detail update demand sync', () => {
       currentData: { name: 'A' },
     });
 
+    const db = createAtomicDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -429,13 +389,12 @@ describe('manage order detail update demand sync', () => {
           updates: { quantity: 3 },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
-    expect(mocks.demandSyncOrderTransition).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('rejects multi-line updates when any line has an invalid product binding', async () => {
@@ -462,6 +421,7 @@ describe('manage order detail update demand sync', () => {
       };
     });
 
+    const db = createAtomicDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -478,13 +438,12 @@ describe('manage order detail update demand sync', () => {
           },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(500);
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
-    expect(mocks.demandSyncOrderTransition).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('hydrates binding snapshot fields from variant options during admin rebind', async () => {
@@ -525,6 +484,9 @@ describe('manage order detail update demand sync', () => {
       normalizedVariantId: 'v-1',
     });
 
+    const db = createAtomicDetailDb({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: null, quantity: 1, archived_at: null },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -538,25 +500,27 @@ describe('manage order detail update demand sync', () => {
           updates: { remark: 'manual order now' },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders SET')
+    );
+    const updatedData = JSON.parse(updateStmt.params[0]);
+    expect(updatedData).toEqual(
       expect.objectContaining({
-        updates: expect.objectContaining({
-          category: 'Outerwear',
-          sku: 'SKU-RED-M',
-          color: 'Red',
-          material: 'Cotton',
-          size: 'Size: M',
-        }),
+        category: 'Outerwear',
+        sku: 'SKU-RED-M',
+        color: 'Red',
+        material: 'Cotton',
+        size: 'Size: M',
       })
     );
   });
 
-  it('forwards salesperson reassignment through admin order update', async () => {
+  it('forwards salesperson reassignment through atomic admin order update', async () => {
     mocks.orderFindById.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -568,6 +532,9 @@ describe('manage order detail update demand sync', () => {
       currentData: { name: 'A' },
     });
 
+    const db = createAtomicDetailDb({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: null, quantity: 1, archived_at: null },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/o-1',
@@ -579,20 +546,19 @@ describe('manage order detail update demand sync', () => {
           updates: { salespersonId: 'sp-2' },
         }),
       },
-      { DB: { prepare: vi.fn() }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        salespersonId: 'sp-2',
-        salespersonIdUpdate: 'sp-2',
-      })
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders SET')
     );
+    expect(updateStmt.sql).toContain('salesperson_id = ?');
+    expect(updateStmt.params).toContain('sp-2');
   });
 
-  it('forwards expectedUpdatedAt into processOrderUpdate single batch without standalone pre-UPDATE and returns 409 on conflict', async () => {
+  it('enforces expectedUpdatedAt CAS inside single atomic batch and returns 409 on conflict', async () => {
     mocks.orderFindById.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -604,11 +570,12 @@ describe('manage order detail update demand sync', () => {
       updatedAt: 1710000000000,
       currentData: { name: 'A' },
     });
-    const conflictErr = Object.assign(new Error('订单已被并发修改，请刷新后重试'), {
-      statusCode: 409,
+    const db = createAtomicDetailDb({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: null, quantity: 1, archived_at: null },
+      onBatch: async () => {
+        throw new Error('D1_ERROR: malformed JSON');
+      },
     });
-    mocks.processOrderUpdate.mockRejectedValueOnce(conflictErr);
-    const prepareSpy = vi.fn();
 
     const app = createApp();
     const res = await app.request(
@@ -621,16 +588,10 @@ describe('manage order detail update demand sync', () => {
           updates: { remark: 'raced patch' },
         }),
       },
-      { DB: { prepare: prepareSpy }, executionCtx: { waitUntil: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(409);
-    expect(prepareSpy).not.toHaveBeenCalled();
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        expectedUpdatedAt: 1710000000000,
-      })
-    );
   });
 });

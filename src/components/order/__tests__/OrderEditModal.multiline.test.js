@@ -1,13 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import OrderEditModal from '@/components/OrderEditModal.vue';
+import OrderLinesEditor from '@/components/order/OrderLinesEditor.vue';
+import OrderLineEditor from '@/components/order/OrderLineEditor.vue';
 
 vi.mock('@/composables/useI18n', () => ({
-  useI18n: () => ({ t: (key, fallback) => fallback || key }),
-}));
-
-vi.mock('@/composables/useSalesToken', () => ({
-  useSalesToken: () => ({ token: { value: 'sales-token' } }),
+  useI18n: () => ({ t: (key, fallback) => (typeof fallback === 'string' ? fallback : key) }),
 }));
 
 const baseOrder = {
@@ -15,6 +13,7 @@ const baseOrder = {
   orderNo: 'SO-1001',
   status: 'pending',
   quantity: 5,
+  updatedAt: 1710009999000,
   productId: null,
   variantId: null,
   salespersonId: 'sp-1',
@@ -35,8 +34,14 @@ const baseOrder = {
       variantId: 'variant-2',
     },
   ],
-  originalData: {},
+  originalData: {
+    name: 'Original Desk',
+    brand: 'Original Brand',
+    remark: 'original remark',
+  },
   currentData: {
+    name: 'Edited Desk',
+    brand: 'Edited Brand',
     remark: 'keep',
     deadline: '',
     lines: [
@@ -104,11 +109,27 @@ const selectedProduct = {
 };
 
 const buildStubs = (overrides = {}) => ({
-  Modal: { template: '<div><slot name="header" /><slot /><slot name="footer" /></div>' },
-  ProductBindingSection: {
-    template: '<div />',
+  Modal: {
+    props: ['zIndex'],
+    template:
+      '<div :data-z-index="zIndex === null || zIndex === undefined ? \'auto\' : String(zIndex)"><slot name="header" /><slot /><slot name="footer" /></div>',
   },
-  OrderOriginalInfo: true,
+  ProductBindingSection: {
+    props: ['boundProduct', 'mode', 'disabled', 'locked'],
+    template: `
+      <div
+        data-testid="product-binding-stub"
+        :data-disabled="String(Boolean(disabled))"
+        :data-locked="String(Boolean(locked))"
+      >
+        <button v-if="boundProduct" data-testid="line-unbind-btn" type="button" @click="$emit('unbind')">unbind</button>
+      </div>
+    `,
+  },
+  OrderOriginalInfo: {
+    props: ['data'],
+    template: '<div data-testid="original-info-data">{{ JSON.stringify(data) }}</div>',
+  },
   ImageUploader: {
     template: '<div />',
     methods: {
@@ -121,17 +142,30 @@ const buildStubs = (overrides = {}) => ({
     props: ['modelValue'],
     template: '<div data-testid="edit-form-state">{{ JSON.stringify(modelValue) }}</div>',
   },
-  OrderLinesEditor: {
-    props: ['modelValue'],
-    template: '<div data-testid="line-state">{{ JSON.stringify(modelValue) }}</div>',
-  },
   ConfirmDialog: {
     props: ['modelValue'],
     template:
       '<button v-if="modelValue" data-testid="confirm-save" @click="$emit(\'confirm\', \'reason\')">confirm</button>',
   },
   AppButton: {
+    emits: ['click'],
     template: '<button v-bind="$attrs" @click="$emit(\'click\', $event)"><slot /></button>',
+  },
+  AppCard: {
+    template: '<div><slot name="header" /><slot /></div>',
+  },
+  AppInput: {
+    props: ['modelValue', 'disabled', 'type'],
+    inheritAttrs: false,
+    template: `
+      <input
+        :value="modelValue"
+        :type="type || 'text'"
+        :disabled="disabled"
+        :data-testid="$attrs['data-testid']"
+        @input="$emit('update:modelValue', $event.target.value)"
+      />
+    `,
   },
   AppIcon: true,
   ...overrides,
@@ -156,80 +190,43 @@ const findSaveButton = (wrapper) =>
     .findAll('button')
     .find((btn) => btn.text().includes('common.save') || btn.text().includes('保存'));
 
-describe('OrderEditModal multiline editing', () => {
-  it('keeps existing line-level product bindings when initializing multiline editor state', () => {
+describe('OrderEditModal real multiline editing interactions', () => {
+  it('mounts real OrderLinesEditor and supports add, copy, unbind, edit, and remove line actions', async () => {
     const wrapper = mountModal();
-    const lineState = wrapper.get('[data-testid="line-state"]').text();
 
-    expect(lineState).toContain('"productId":"product-1"');
-    expect(lineState).toContain('"variantId":"variant-1"');
-    expect(lineState).toContain('"boundProduct":{"id":"product-1"');
-    expect(lineState).toContain('"boundProductVariant":{"Color":"Oak"}');
-  });
+    expect(wrapper.findComponent(OrderLinesEditor).exists()).toBe(true);
+    expect(wrapper.findAllComponents(OrderLineEditor)).toHaveLength(2);
+    // 默认不硬编码 zIndex: 100，交给 Modal 栈托管
+    expect(wrapper.get('[data-z-index]').attributes('data-z-index')).toBe('auto');
 
-  it('submits normalized lines and rolled-up quantity for multiline orders', async () => {
-    const wrapper = mountModal(baseOrder, {
-      OrderFormFields: {
-        props: ['modelValue'],
-        template: '<div data-testid="edit-form-remark">{{ modelValue.remark }}</div>',
-      },
-      OrderLinesEditor: {
-        props: ['modelValue'],
-        template: `
-          <div>
-            <div data-testid="multiline-count">{{ modelValue.length }}</div>
-            <button
-              data-testid="mutate-lines"
-              @click="$emit('update:modelValue', [
-                {
-                  clientId: 'existing-line-1',
-                  name: 'Desk Pro',
-                  quantity: 2,
-                  sku: 'SKU-DESK',
-                  category: 'Tables',
-                  productId: 'product-1',
-                  variantId: 'variant-1',
-                  boundProduct: {
-                    id: 'product-1',
-                    name: 'Desk',
-                    sku: 'SKU-DESK',
-                    variantId: 'variant-1',
-                  },
-                  boundProductVariant: {
-                    Color: 'Oak',
-                  },
-                },
-                {
-                  clientId: 'existing-line-2',
-                  name: 'Chair',
-                  quantity: 4,
-                  sku: 'SKU-CHAIR',
-                  category: 'Seating',
-                  productId: 'product-2',
-                  variantId: 'variant-2',
-                  boundProduct: {
-                    id: 'product-2',
-                    name: 'Chair',
-                    sku: 'SKU-CHAIR',
-                    variantId: 'variant-2',
-                  },
-                  boundProductVariant: {
-                    Color: 'Walnut',
-                  },
-                },
-              ])"
-            >
-              mutate
-            </button>
-          </div>
-        `,
-      },
-    });
+    // 1. 初始已绑定行名称输入框处于锁定态
+    expect(wrapper.get('[data-testid="order-line-name-0"]').attributes('disabled')).toBeDefined();
 
-    expect(wrapper.get('[data-testid="multiline-count"]').text()).toBe('2');
+    // 2. 解绑第 1 行后可修改名称并修改第 2 行数量
+    const unbindButtons = wrapper.findAll('[data-testid="line-unbind-btn"]');
+    await unbindButtons[0].trigger('click');
+    expect(wrapper.get('[data-testid="order-line-name-0"]').attributes('disabled')).toBeUndefined();
+    await wrapper.get('[data-testid="order-line-name-0"]').setValue('Desk Pro');
+    await wrapper.get('[data-testid="order-line-quantity-1"]').setValue('4');
 
-    await wrapper.get('[data-testid="mutate-lines"]').trigger('click');
+    // 3. 复制第 1 行（数量应重置为 1）
+    await wrapper.get('[data-testid="copy-order-line-0"]').trigger('click');
+    expect(wrapper.findAllComponents(OrderLineEditor)).toHaveLength(3);
+    expect(wrapper.get('[data-testid="order-line-quantity-1"]').element.value).toBe('1');
 
+    // 4. 新增一条空白明细并填写名称、数量、单价
+    await wrapper.get('[data-testid="add-order-line"]').trigger('click');
+    expect(wrapper.findAllComponents(OrderLineEditor)).toHaveLength(4);
+    await wrapper.get('[data-testid="order-line-name-3"]').setValue('Lamp');
+    await wrapper.get('[data-testid="order-line-quantity-3"]').setValue('2');
+    await wrapper.get('[data-testid="order-line-unit-price-3"]').setValue('199.5');
+
+    // 5. 移除刚复制的中间行（index = 1）
+    const removeButtons = wrapper.findAll('[data-testid="remove-order-line"]');
+    await removeButtons[1].trigger('click');
+    expect(wrapper.findAllComponents(OrderLineEditor)).toHaveLength(3);
+
+    // 6. 保存并核验提交载荷（含乐观锁 expectedUpdatedAt）
     const saveBtn = findSaveButton(wrapper);
     expect(saveBtn).toBeTruthy();
     await saveBtn.trigger('click');
@@ -237,36 +234,63 @@ describe('OrderEditModal multiline editing', () => {
 
     const payload = wrapper.emitted('submit')?.[0]?.[0];
     expect(payload).toMatchObject({
+      expectedUpdatedAt: 1710009999000,
       updates: {
         name: 'Desk Pro',
-        sku: 'SKU-DESK',
-        quantity: 6,
+        quantity: 8,
         lines: [
           expect.objectContaining({
             name: 'Desk Pro',
             quantity: 2,
-            sku: 'SKU-DESK',
-            category: 'Tables',
-            productId: 'product-1',
-            variantId: 'variant-1',
+            productId: null,
+            variantId: null,
           }),
           expect.objectContaining({
             name: 'Chair',
             quantity: 4,
-            sku: 'SKU-CHAIR',
-            category: 'Seating',
             productId: 'product-2',
             variantId: 'variant-2',
+          }),
+          expect.objectContaining({
+            name: 'Lamp',
+            quantity: 2,
+            unitPrice: 199.5,
+            productId: null,
+            variantId: null,
           }),
         ],
       },
     });
   });
 
+  it('reads order.originalData strictly for OrderOriginalInfo instead of leaking currentData', () => {
+    const wrapper = mountModal();
+    const originalPayload = JSON.parse(wrapper.get('[data-testid="original-info-data"]').text());
+
+    expect(originalPayload).toMatchObject({
+      name: 'Original Desk',
+      brand: 'Original Brand',
+      remark: 'original remark',
+    });
+    expect(originalPayload.name).not.toBe('Edited Desk');
+    expect(originalPayload.remark).not.toBe('keep');
+  });
+
+  it('passes disabled and locked state to ProductBindingSection when order status forbids binding edits', () => {
+    const wrapper = mountModal({
+      ...singleLineManualOrder,
+      status: 'confirmed',
+    });
+
+    const bindingStub = wrapper.get('[data-testid="product-binding-stub"]');
+    expect(bindingStub.attributes('data-disabled')).toBe('true');
+    expect(bindingStub.attributes('data-locked')).toBe('true');
+  });
+
   it('does not expose multiline editing controls in sales mode even for multiline orders', () => {
     const wrapper = mountModal(baseOrder, {}, { mode: 'sales' });
 
-    expect(wrapper.find('[data-testid="line-state"]').exists()).toBe(false);
+    expect(wrapper.findComponent(OrderLinesEditor).exists()).toBe(false);
     const buttonTexts = wrapper.findAll('button').map((btn) => btn.text());
     expect(buttonTexts).not.toContain('切回单行');
     expect(buttonTexts).not.toContain('启用多行');

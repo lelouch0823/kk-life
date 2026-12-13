@@ -10,10 +10,8 @@
       <slot name="summary" />
     </div>
 
-    <div v-if="$slots.main" class="grid min-w-0 gap-6 lg:grid-cols-12">
-      <div class="min-w-0 lg:col-span-12">
-        <slot name="main" />
-      </div>
+    <div v-if="$slots.main" class="min-w-0">
+      <slot name="main" />
     </div>
 
     <div v-if="$slots.secondary" class="min-w-0">

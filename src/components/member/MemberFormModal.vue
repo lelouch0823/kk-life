@@ -160,6 +160,16 @@
         </label>
       </div>
 
+      <!-- 表单校验原因提示：禁用保存按钮时明确告知缺失项 -->
+      <p
+        v-if="!canSubmit && submitValidationHint"
+        role="status"
+        class="flex items-center gap-1.5 text-xs text-(--color-warning-text)"
+      >
+        <AppIcon name="exclamation-circle" class="size-4 shrink-0" />
+        <span>{{ submitValidationHint }}</span>
+      </p>
+
       <div class="flex justify-end gap-2 border-t border-(--border-color) pt-4">
         <AppButton type="button" variant="ghost" @click="$emit('update:modelValue', false)">
           {{ t('common.cancel', '取消') }}
@@ -190,6 +200,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   member: { type: Object, default: null },
   stores: { type: Array, default: () => [] },
+  isGlobalAdmin: { type: Boolean, default: false },
   isDelegatedStoreManager: { type: Boolean, default: false },
   submitting: { type: Boolean, default: false },
 });
@@ -214,15 +225,26 @@ const selectedRoles = ref(['sales']);
 const managedStoreIds = ref([]);
 const salesStoreIds = ref([]);
 
-const roleOptions = computed(() => [
-  { value: 'sales', label: t('member.roleLabels.sales', '销售顾问') },
-  { value: 'store_manager', label: t('member.roleLabels.store_manager', '门店店长') },
-  { value: 'manager', label: t('member.roleLabels.manager', '总部运营') },
-  { value: 'admin', label: t('member.roleLabels.admin', '超级管理员') },
-  { value: 'viewer', label: t('member.roleLabels.viewer', '只读观察者') },
-  { value: 'auditor', label: t('member.roleLabels.auditor', '安全审计员') },
-  { value: 'user', label: t('member.roleLabels.user', '普通成员') },
-]);
+const roleOptions = computed(() => {
+  const options = [
+    { value: 'sales', label: t('member.roleLabels.sales', '销售顾问') },
+    { value: 'store_manager', label: t('member.roleLabels.store_manager', '门店店长') },
+    { value: 'manager', label: t('member.roleLabels.manager', '总部运营') },
+  ];
+  const editingExistingAdmin =
+    Boolean(props.member?.roles?.includes('admin')) ||
+    props.member?.role === 'admin' ||
+    selectedRoles.value.includes('admin');
+  if (props.isGlobalAdmin || editingExistingAdmin) {
+    options.push({ value: 'admin', label: t('member.roleLabels.admin', '超级管理员') });
+  }
+  options.push(
+    { value: 'viewer', label: t('member.roleLabels.viewer', '只读观察者') },
+    { value: 'auditor', label: t('member.roleLabels.auditor', '安全审计员') },
+    { value: 'user', label: t('member.roleLabels.user', '普通成员') }
+  );
+  return options;
+});
 
 const availableStores = computed(() => (props.stores || []).filter((s) => s && s.isActive !== false));
 
@@ -253,21 +275,37 @@ const portalPreviewText = computed(() => {
   );
 });
 
-const canSubmit = computed(() => {
-  if (!form.name.trim()) return false;
-  if (form.username.trim() && form.username.trim().length < 2) return false;
-  if (!isEdit.value && (form.password.length < 6 || form.password.length > 100)) return false;
+const submitValidationHint = computed(() => {
+  if (!form.name.trim()) {
+    return t('member.validationNameRequired', '请填写成员姓名');
+  }
+  if (form.username.trim() && form.username.trim().length < 2) {
+    return t('member.validationUsernameMin', '登录账号至少需要 2 个字符');
+  }
+  if (!isEdit.value && (form.password.length < 6 || form.password.length > 100)) {
+    return t('member.validationPasswordRange', '登录密码长度需为 6~100 位');
+  }
   if (isEdit.value && form.password && (form.password.length < 6 || form.password.length > 100)) {
-    return false;
+    return t('member.validationPasswordRange', '登录密码长度需为 6~100 位');
   }
   const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
-  if (roles.length === 0) return false;
-  if (props.isDelegatedStoreManager && salesStoreIds.value.length === 0) return false;
-  if (!props.isDelegatedStoreManager && roles.includes('store_manager') && managedStoreIds.value.length === 0) {
-    return false;
+  if (roles.length === 0) {
+    return t('member.validationRoleRequired', '请至少选择一个角色');
   }
-  return true;
+  if (props.isDelegatedStoreManager && salesStoreIds.value.length === 0) {
+    return t('member.validationSalesStoreRequired', '请至少选择 1 家销售门店');
+  }
+  if (
+    !props.isDelegatedStoreManager &&
+    roles.includes('store_manager') &&
+    managedStoreIds.value.length === 0
+  ) {
+    return t('member.validationManagedStoreRequired', '门店店长至少需要绑定 1 家管辖门店');
+  }
+  return '';
 });
+
+const canSubmit = computed(() => submitValidationHint.value === '');
 
 const toggleRole = (role) => {
   if (selectedRoles.value.includes(role)) {

@@ -33,6 +33,8 @@
           v-if="showBindingSection"
           :bound-product="boundProduct"
           :mode="mode"
+          :disabled="!canEditBinding"
+          :locked="!canEditBinding"
           :variant-select-policy="variantSelectPolicy"
           @select="handleProductSelect"
           @unbind="unbindProduct"
@@ -68,7 +70,17 @@
           </AppButton>
         </div>
 
-        <OrderLinesEditor v-if="showLineEditor" v-model="lines" />
+        <OrderLinesEditor
+          v-if="showLineEditor"
+          :model-value="lines"
+          :line-states="editLineStates"
+          @add-line="addEditLineAfter(lines.length - 1)"
+          @add-line-after="addEditLineAfter"
+          @copy-line="copyEditLine"
+          @remove-line="removeEditLine"
+          @update-line="updateEditLine"
+          @product-fetch-error="onProductFetchError"
+        />
 
         <OrderFormFields
           :model-value="form"
@@ -221,7 +233,7 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
-  zIndex: { type: [Number, String], default: 100 },
+  zIndex: { type: [Number, String], default: null },
   variantSelectPolicy: { type: String, default: 'in_stock_only' },
 });
 
@@ -234,7 +246,10 @@ const canDeleteOrder = computed(() => hasPermission('admin:full'));
 
 // 已绑定商品的规格加载失败必须可感知（规格区被静默清空会误导编辑操作）
 const onProductFetchError = (message) => {
-  addToast(message || t('order.binding.productLoadFailed'), 'error');
+  addToast({
+    message: message || t('order.binding.productLoadFailed'),
+    type: 'error',
+  });
 };
 const editReason = ref('');
 const uploadedFiles = ref([]);
@@ -317,10 +332,33 @@ const updateForm = (newVal) => {
   Object.assign(form, newVal);
 };
 
+const hasOwnKey = (obj, key) =>
+  Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined);
+
 const normalizeEditableText = (value, fallback = '') => {
-  if (value === undefined || value === null) return fallback;
-  const normalized = String(value).trim();
-  return normalized || fallback;
+  if (value === undefined) return fallback;
+  if (value === null) return '';
+  return String(value).trim();
+};
+
+const resolveEditableTextField = (line = {}, fallback = {}, keys = []) => {
+  for (const key of keys) {
+    if (hasOwnKey(line, key)) {
+      return normalizeEditableText(line[key]);
+    }
+  }
+  for (const key of keys) {
+    if (hasOwnKey(fallback, key)) {
+      return normalizeEditableText(fallback[key]);
+    }
+  }
+  return '';
+};
+
+const resolveEditableNullableField = (line = {}, fallback = {}, key = '') => {
+  if (hasOwnKey(line, key)) return line[key] ?? null;
+  if (hasOwnKey(fallback, key)) return fallback[key] ?? null;
+  return null;
 };
 
 // R2（F2）：手工行单价归一（两位小数、非负；空值 → null）
@@ -332,51 +370,159 @@ const normalizeEditableNumber = (value) => {
 };
 
 const buildLineBoundProduct = (line = {}, fallback = {}) => {
-  const source = line.boundProduct || fallback.boundProduct;
-  if (source) return source;
-
-  const productId = line.productId ?? fallback.productId ?? null;
-  const variantId = line.variantId ?? fallback.variantId ?? null;
+  if (hasOwnKey(line, 'boundProduct')) {
+    return line.boundProduct ?? null;
+  }
+  const productId = resolveEditableNullableField(line, fallback, 'productId');
+  const variantId = resolveEditableNullableField(line, fallback, 'variantId');
   if (!productId && !variantId) return null;
+
+  if (fallback.boundProduct) return fallback.boundProduct;
 
   return {
     id: productId,
-    name: normalizeEditableText(
-      line.name ?? line.snapshotName ?? line.productName,
-      normalizeEditableText(fallback.name ?? fallback.snapshotName ?? fallback.productName)
-    ),
-    sku: normalizeEditableText(line.sku, normalizeEditableText(fallback.sku)),
-    brand: normalizeEditableText(line.brand, normalizeEditableText(fallback.brand)),
-    series: normalizeEditableText(line.series, normalizeEditableText(fallback.series)),
+    name: resolveEditableTextField(line, fallback, ['name', 'snapshotName', 'productName']),
+    sku: resolveEditableTextField(line, fallback, ['sku']),
+    brand: resolveEditableTextField(line, fallback, ['brand']),
+    series: resolveEditableTextField(line, fallback, ['series']),
     variantId,
     mainImage: line.mainImage ?? fallback.mainImage ?? null,
   };
 };
 
-const normalizeEditableLine = (line = {}, fallback = {}) =>
-  createEmptyOrderLine({
+const normalizeEditableLine = (line = {}, fallback = {}) => {
+  const productId = resolveEditableNullableField(line, fallback, 'productId');
+  const variantId = resolveEditableNullableField(line, fallback, 'variantId');
+  const rawUnitPrice = hasOwnKey(line, 'unitPrice')
+    ? line.unitPrice
+    : hasOwnKey(line, 'unit_price')
+      ? line.unit_price
+      : hasOwnKey(fallback, 'unitPrice')
+        ? fallback.unitPrice
+        : fallback.unit_price;
+
+  return createEmptyOrderLine({
     clientId: line.clientId ?? fallback.clientId,
-    name: normalizeEditableText(
-      line.name ?? line.snapshotName ?? line.productName,
-      normalizeEditableText(fallback.name ?? fallback.snapshotName ?? fallback.productName)
+    name: resolveEditableTextField(line, fallback, ['name', 'snapshotName', 'productName']),
+    brand: resolveEditableTextField(line, fallback, ['brand']),
+    category: resolveEditableTextField(line, fallback, ['category']),
+    series: resolveEditableTextField(line, fallback, ['series']),
+    sku: resolveEditableTextField(line, fallback, ['sku']),
+    size: resolveEditableTextField(line, fallback, ['size']),
+    color: resolveEditableTextField(line, fallback, ['color']),
+    material: resolveEditableTextField(line, fallback, ['material']),
+    remark: resolveEditableTextField(line, fallback, ['remark']),
+    deadline: resolveEditableTextField(line, fallback, ['deadline']),
+    quantity: Math.max(
+      1,
+      Math.trunc(Number(line.quantity ?? line.orderedQuantity ?? fallback.quantity ?? 1) || 1)
     ),
-    brand: normalizeEditableText(line.brand, normalizeEditableText(fallback.brand)),
-    category: normalizeEditableText(line.category, normalizeEditableText(fallback.category)),
-    series: normalizeEditableText(line.series, normalizeEditableText(fallback.series)),
-    sku: normalizeEditableText(line.sku, normalizeEditableText(fallback.sku)),
-    size: normalizeEditableText(line.size, normalizeEditableText(fallback.size)),
-    color: normalizeEditableText(line.color, normalizeEditableText(fallback.color)),
-    material: normalizeEditableText(line.material, normalizeEditableText(fallback.material)),
-    remark: normalizeEditableText(line.remark, normalizeEditableText(fallback.remark)),
-    deadline: normalizeEditableText(line.deadline, normalizeEditableText(fallback.deadline)),
-    quantity: Math.max(1, Math.trunc(Number(line.quantity ?? line.orderedQuantity ?? 1) || 1)),
-    productId: line.productId ?? fallback.productId ?? null,
-    variantId: line.variantId ?? fallback.variantId ?? null,
+    productId,
+    variantId,
     // R2（F2）：手工行单价快照回显（绑定变体的行置空）
-    unitPrice: line.variantId ? null : normalizeEditableNumber(line.unitPrice ?? line.unit_price),
+    unitPrice: variantId ? null : normalizeEditableNumber(rawUnitPrice),
     boundProduct: buildLineBoundProduct(line, fallback),
-    boundProductVariant: line.boundProductVariant ?? fallback.boundProductVariant ?? null,
+    boundProductVariant: resolveEditableNullableField(line, fallback, 'boundProductVariant'),
   });
+};
+
+const isMeaningfulEditLine = (line = {}) =>
+  Boolean(
+    line.productId ||
+      line.variantId ||
+      line.name ||
+      line.brand ||
+      line.series ||
+      line.sku ||
+      line.size ||
+      line.color ||
+      line.material
+  );
+
+const editLineStates = computed(() =>
+  lines.value.map((line) => {
+    const normalized = normalizeEditableLine(line);
+    if (!isMeaningfulEditLine(normalized)) {
+      return {
+        line: normalized,
+        completion: {
+          status: 'empty',
+          tone: 'neutral',
+          label: t('order.form.blankLine', '空白行'),
+          isMeaningful: false,
+          isSubmittable: false,
+        },
+      };
+    }
+    if (normalized.name) {
+      return {
+        line: normalized,
+        completion: {
+          status: 'ready',
+          tone: normalized.productId || normalized.variantId ? 'success' : 'info',
+          label:
+            normalized.productId || normalized.variantId
+              ? t('order.form.bound', '已绑定')
+              : t('order.form.manualEntry', '手工填写'),
+          isMeaningful: true,
+          isSubmittable: true,
+        },
+      };
+    }
+    return {
+      line: normalized,
+      completion: {
+        status: 'pending',
+        tone: 'warning',
+        label: t('order.form.pending', '待完善'),
+        message: t('order.form.pendingMessage', '请填写商品名称或绑定商品'),
+        isMeaningful: true,
+        isSubmittable: false,
+      },
+    };
+  })
+);
+
+const addEditLineAfter = (index) => {
+  const targetIndex = Number.isInteger(index) ? index : lines.value.length - 1;
+  const nextLines = [...lines.value];
+  nextLines.splice(targetIndex + 1, 0, createEmptyOrderLine());
+  lines.value = nextLines;
+};
+
+const copyEditLine = (index) => {
+  const source = normalizeEditableLine(lines.value[index]);
+  const nextLines = [...lines.value];
+  const { clientId: _ignoredClientId, ...rest } = source;
+  nextLines.splice(
+    index + 1,
+    0,
+    createEmptyOrderLine({
+      ...rest,
+      quantity: 1,
+    })
+  );
+  lines.value = nextLines;
+};
+
+const removeEditLine = (index) => {
+  if (lines.value.length <= 1) {
+    lines.value = [createEmptyOrderLine()];
+    return;
+  }
+  lines.value = lines.value.filter((_, lineIndex) => lineIndex !== index);
+};
+
+const updateEditLine = (index, nextLine) => {
+  lines.value = lines.value.map((line, lineIndex) =>
+    lineIndex === index
+      ? normalizeEditableLine(nextLine, {
+          ...line,
+          clientId: line.clientId,
+        })
+      : line
+  );
+};
 
 const serializeEditableLine = (line = {}) => {
   const normalized = normalizeEditableLine(line);
@@ -561,6 +707,7 @@ const initialValues = ref({
   variantId: null,
   lineSignature: '',
   lineCount: 1,
+  updatedAt: null,
 });
 
 const initializedId = ref(null);
@@ -671,6 +818,7 @@ watch(
         salespersonId: newOrder.salespersonId || '',
         lineSignature: serializeEditableLineSignature(editableLines),
         lineCount: editableLines.length,
+        updatedAt: newOrder.updatedAt ?? newOrder.updated_at ?? null,
       };
 
       form.salespersonId = newOrder.salespersonId || '';
@@ -684,18 +832,27 @@ watch(
   { immediate: true }
 );
 
-const originalData = computed(() => ({
-  ...(props.order.originalData || {}),
-  name: resolveHistoricalOrderProductName(props.order),
-  brand: resolveOrderSnapshotField(props.order, 'brand'),
-  series: resolveOrderSnapshotField(props.order, 'series'),
-  sku: resolveOrderSnapshotField(props.order, 'sku'),
-  size: resolveOrderSnapshotField(props.order, 'size'),
-  color: resolveOrderSnapshotField(props.order, 'color'),
-  material: resolveOrderSnapshotField(props.order, 'material'),
-  remark: resolveOrderSnapshotField(props.order, 'remark'),
-  deadline: resolveOrderSnapshotField(props.order, 'deadline'),
-}));
+// 右侧原始信息对比严格读取 order.originalData，避免被已编辑的 currentData 覆盖；
+// 仅在历史遗留订单缺失 originalData.name 时兜底取行快照名或订单商品名。
+const originalData = computed(() => {
+  const raw = props.order?.originalData || {};
+  return {
+    ...raw,
+    name:
+      raw.name ||
+      props.order?.lines?.[0]?.snapshotName ||
+      props.order?.productName ||
+      '',
+    brand: raw.brand || '',
+    series: raw.series || '',
+    sku: raw.sku || '',
+    size: raw.size || '',
+    color: raw.color || '',
+    material: raw.material || '',
+    remark: raw.remark || '',
+    deadline: raw.deadline || '',
+  };
+});
 
 const getCurrentBindingState = () => {
   const productId = selectedProductId.value ?? null;
@@ -875,13 +1032,17 @@ const handleSubmit = async () => {
     const payload = {
       updates,
       reason: editReason.value,
+      ...(init.updatedAt != null ? { expectedUpdatedAt: init.updatedAt } : {}),
     };
 
     // 商品绑定变更：绑定时要求 variantId，解绑时显式传 null
     const currentBinding = getCurrentBindingState();
     if (currentBinding.productId && !currentBinding.variantId) {
       // 确认弹窗已关闭，此处静默 return 会让"点击保存无反应"
-      addToast(t('order.binding.variantRequired'), 'warning');
+      addToast({
+        message: t('order.binding.variantRequired'),
+        type: 'warning',
+      });
       return;
     }
     if (currentBinding.productId !== init.productId) {

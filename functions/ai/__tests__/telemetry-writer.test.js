@@ -46,9 +46,10 @@ describe('ai telemetry writer', () => {
     );
   });
 
-  it('chunks > 100 spans via executeBatchChunks and isolates trace/spans failures from usageDaily', async () => {
+  it('batches trace + spans + usageDaily in chunks <= 100 and falls back to usageDaily if batch fails', async () => {
     const batchSizes = [];
     const usageRuns = [];
+    let shouldFailBatch = false;
     const db = {
       prepare: vi.fn((sql) => {
         const stmt = {
@@ -59,9 +60,6 @@ describe('ai telemetry writer', () => {
             return stmt;
           }),
           run: vi.fn(async () => {
-            if (sql.includes('INSERT INTO ai_request_traces')) {
-              throw new Error('trace insert failed');
-            }
             if (sql.includes('INSERT INTO ai_request_usage_daily')) {
               usageRuns.push(stmt.params);
             }
@@ -72,6 +70,9 @@ describe('ai telemetry writer', () => {
       }),
       batch: vi.fn(async (statements = []) => {
         batchSizes.push(statements.length);
+        if (shouldFailBatch) {
+          throw new Error('batch insert failed');
+        }
         return statements.map(() => ({ success: true }));
       }),
     };
@@ -84,14 +85,25 @@ describe('ai telemetry writer', () => {
       status: 'completed',
     }));
 
+    // 正常单批合写：1 trace + 135 spans + 1 usageDaily = 137 -> [100, 37]
     await writer.writeAll({
       trace: { requestId: 'req-chunk', traceId: 'trace-chunk' },
       spans,
       usageDaily: { userId: 'u-2', usageDate: '2026-12-12', requestCount: 1, estimatedTokens: 256 },
     });
 
-    expect(batchSizes).toEqual([100, 35]);
-    expect(usageRuns).toEqual([['2026-12-12', 'u-2', 1, 256]]);
+    expect(batchSizes).toEqual([100, 37]);
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // 批写失败时，兜底单独补写 usageDaily 确保用量统计不丢失
+    shouldFailBatch = true;
+    await writer.writeAll({
+      trace: { requestId: 'req-fail', traceId: 'trace-fail' },
+      spans: [{ requestId: 'req-fail', spanType: 'step_0', status: 'failed' }],
+      usageDaily: { userId: 'u-3', usageDate: '2026-12-12', requestCount: 1, estimatedTokens: 128 },
+    });
+
+    expect(usageRuns).toEqual([['2026-12-12', 'u-3', 1, 128]]);
     expect(errorSpy).toHaveBeenCalledTimes(1);
     errorSpy.mockRestore();
   });

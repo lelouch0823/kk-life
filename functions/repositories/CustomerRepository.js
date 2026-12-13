@@ -56,6 +56,52 @@ function classifyRfmSegment(orderCount, recencyDays) {
         return 'at-risk';
     return 'lost';
 }
+/**
+ * 构造客户门店作用域谓词（纯函数单一真源）：
+ * 使用 SQLite json_each(?) 彻底消除硬截断，同时支持 0123_ primary_store_id 显式门店归属、
+ * 活跃订单门店关联与创建人标识三种可见路径。
+ * @param {string[]|null} storeIds 允许的门店 ID 列表（null 表示全局）
+ * @param {string[]} createdByIdentifiers 允许的创建人标识列表
+ * @param {string} alias customers 表别名
+ * @returns {{ empty: boolean, clause: string, bindings: any[] }}
+ */
+export function buildCustomerScopePredicate(
+    storeIds = null,
+    createdByIdentifiers = [],
+    alias = 'customers'
+) {
+    if (!Array.isArray(storeIds)) {
+        return { empty: false, clause: '', bindings: [] };
+    }
+    const scopedStores = [...new Set(storeIds.map((v) => String(v || '').trim()).filter(Boolean))];
+    const creators = [
+        ...new Set((createdByIdentifiers || []).map((v) => String(v || '').trim()).filter(Boolean)),
+    ];
+    if (scopedStores.length === 0 && creators.length === 0) {
+        return { empty: true, clause: ' AND 1=0', bindings: [] };
+    }
+    const conditions = [];
+    const bindings = [];
+    if (creators.length > 0) {
+        conditions.push(`${alias}.created_by IN (SELECT value FROM json_each(?))`);
+        bindings.push(JSON.stringify(creators));
+    }
+    if (scopedStores.length > 0) {
+        const storesJson = JSON.stringify(scopedStores);
+        conditions.push(`${alias}.primary_store_id IN (SELECT value FROM json_each(?))`);
+        bindings.push(storesJson);
+        conditions.push(
+            `EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = ${alias}.id AND o.archived_at IS NULL AND o.store_id IN (SELECT value FROM json_each(?)))`
+        );
+        bindings.push(storesJson);
+    }
+    return {
+        empty: false,
+        clause: ` AND (${conditions.join(' OR ')})`,
+        bindings,
+    };
+}
+
 export class CustomerRepository {
     db;
     constructor(db) {
@@ -157,32 +203,21 @@ export class CustomerRepository {
      * @param params 分页和搜索参数
      * @returns 分页结果
      */
+    /**
+     * 构造客户门店作用域谓词（单一真源）：
+     * 使用 SQLite json_each(?) 彻底消除硬截断，同时支持 0123_ primary_store_id 显式门店归属、
+     * 活跃订单门店关联与创建人标识三种可见路径。
+     * @param {string[]|null} storeIds 允许的门店 ID 列表（null 表示全局）
+     * @param {string[]} createdByIdentifiers 允许的创建人标识列表
+     * @param {string} alias customers 表别名
+     * @returns {{ empty: boolean, clause: string, bindings: any[] }}
+     */
+    buildScopePredicate(storeIds = null, createdByIdentifiers = [], alias = 'customers') {
+        return buildCustomerScopePredicate(storeIds, createdByIdentifiers, alias);
+    }
+
     _buildStoreScopeFilter(storeIds = null, createdByIdentifiers = [], alias = 'customers') {
-        if (!Array.isArray(storeIds)) {
-            return { empty: false, clause: '', bindings: [] };
-        }
-        const scopedStores = [...new Set(storeIds.filter(Boolean))].slice(0, 70);
-        const creators = [...new Set((createdByIdentifiers || []).map((v) => String(v || '').trim()).filter(Boolean))].slice(0, 5);
-        if (scopedStores.length === 0 && creators.length === 0) {
-            return { empty: true, clause: ' AND 1=0', bindings: [] };
-        }
-        const conditions = [];
-        const bindings = [];
-        if (creators.length > 0) {
-            conditions.push(`${alias}.created_by IN (${creators.map(() => '?').join(', ')})`);
-            bindings.push(...creators);
-        }
-        if (scopedStores.length > 0) {
-            conditions.push(
-                `EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = ${alias}.id AND o.archived_at IS NULL AND o.store_id IN (${scopedStores.map(() => '?').join(', ')}))`
-            );
-            bindings.push(...scopedStores);
-        }
-        return {
-            empty: false,
-            clause: ` AND (${conditions.join(' OR ')})`,
-            bindings,
-        };
+        return this.buildScopePredicate(storeIds, createdByIdentifiers, alias);
     }
 
     async list({ page = 1, limit = 20, search = '', storeIds = null, createdByIdentifiers = [] }) {
@@ -309,12 +344,29 @@ export class CustomerRepository {
             throw new BadRequestError(`单个客户最多支持 ${MAX_CUSTOMER_TAGS_PER_ATOMIC_BATCH} 个标签`);
         }
         const tags = JSON.stringify(normalizedTags);
+        const primaryStoreId =
+            typeof data.primaryStoreId === 'string' && data.primaryStoreId.trim()
+                ? data.primaryStoreId.trim()
+                : null;
         const insertCustomerStmt = this.db
             .prepare(`
-            INSERT INTO customers (id, name, phone, company, email, address, tags, remark, created_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO customers (id, name, phone, company, email, address, tags, remark, created_by, primary_store_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
-            .bind(id, data.name, data.phone || '', data.company || '', data.email || '', data.address || '', tags, data.remark || '', data.createdBy || 'admin', now, now);
+            .bind(
+                id,
+                data.name,
+                data.phone || '',
+                data.company || '',
+                data.email || '',
+                data.address || '',
+                tags,
+                data.remark || '',
+                data.createdBy || 'admin',
+                primaryStoreId,
+                now,
+                now
+            );
         if (normalizedTags.length === 0) {
             await insertCustomerStmt.run();
         }
@@ -336,6 +388,8 @@ export class CustomerRepository {
         return {
             id,
             ...data,
+            primaryStoreId,
+            primary_store_id: primaryStoreId,
             tags: normalizedTags,
             created_at: now,
             updated_at: now,
@@ -436,11 +490,69 @@ export class CustomerRepository {
         return (result?.count ?? 0) > 0;
     }
     /**
-     * 获取客户订单统计
+     * 检查客户是否在允许门店之外拥有活跃订单或归属门店（防止门店店长篡改/删除跨店共享客户）
+     * @param {string} id 客户 ID
+     * @param {string[]} allowedStoreIds 允许的门店 ID 列表
+     * @returns {Promise<boolean>}
+     */
+    async isSharedOutsideStores(id, allowedStoreIds = []) {
+        const scopedStores = [
+            ...new Set((allowedStoreIds || []).map((v) => String(v || '').trim()).filter(Boolean)),
+        ];
+        if (scopedStores.length === 0) {
+            return true;
+        }
+        const storesJson = JSON.stringify(scopedStores);
+        const hit = await this.db
+            .prepare(`
+            SELECT 1 AS hit FROM orders o
+            WHERE o.customer_id = ?
+              AND o.archived_at IS NULL
+              AND o.store_id IS NOT NULL
+              AND o.store_id != ''
+              AND o.store_id NOT IN (SELECT value FROM json_each(?))
+            LIMIT 1
+        `)
+            .bind(id, storesJson)
+            .first();
+        if (hit)
+            return true;
+        const primaryHit = await this.db
+            .prepare(`
+            SELECT 1 AS hit FROM customers c
+            WHERE c.id = ?
+              AND c.primary_store_id IS NOT NULL
+              AND c.primary_store_id != ''
+              AND c.primary_store_id NOT IN (SELECT value FROM json_each(?))
+            LIMIT 1
+        `)
+            .bind(id, storesJson)
+            .first();
+        return Boolean(primaryHit);
+    }
+    /**
+     * 获取客户订单统计（支持门店作用域下推，严禁跨门店汇总泄露）
      * @param id 客户 ID
+     * @param options 作用域选项
      * @returns 订单统计数据
      */
-    async getOrderStats(id) {
+    async getOrderStats(id, { storeIds = null } = {}) {
+        const hasStoreScope = Array.isArray(storeIds);
+        const scopedStores = hasStoreScope
+            ? [...new Set(storeIds.map((v) => String(v || '').trim()).filter(Boolean))]
+            : null;
+        if (hasStoreScope && scopedStores.length === 0) {
+            return {
+                orderCount: 0,
+                firstOrderAt: null,
+                lastOrderAt: null,
+                recencyDays: null,
+            };
+        }
+        const storeClause = hasStoreScope
+            ? ' AND o.store_id IN (SELECT value FROM json_each(?))'
+            : '';
+        const bindings = hasStoreScope ? [id, JSON.stringify(scopedStores)] : [id];
         const stats = await this.db
             .prepare(`
           SELECT
@@ -448,27 +560,39 @@ export class CustomerRepository {
             MIN(o.created_at) AS first_order_at,
             MAX(o.created_at) AS last_order_at
           FROM orders o
-          WHERE o.archived_at IS NULL AND o.customer_id = ?
+          WHERE o.archived_at IS NULL AND o.customer_id = ?${storeClause}
         `)
-            .bind(id)
+            .bind(...bindings)
             .first();
         const now = Date.now();
-        const lastOrderAt = stats.last_order_at || null;
+        const lastOrderAt = stats?.last_order_at || null;
         const recencyDays = lastOrderAt ? Math.floor((now - lastOrderAt) / MS_PER_DAY) : null;
         return {
-            orderCount: stats.order_count || 0,
-            firstOrderAt: stats.first_order_at || null,
+            orderCount: stats?.order_count || 0,
+            firstOrderAt: stats?.first_order_at || null,
             lastOrderAt: lastOrderAt,
             recencyDays,
         };
     }
     /**
-     * 获取客户最常订购的商品
+     * 获取客户最常订购的商品（支持门店作用域下推）
      * @param id 客户 ID
      * @param limit 返回数量限制
+     * @param options 作用域选项
      * @returns 常用商品列表
      */
-    async getFavoriteProducts(id, limit = 5) {
+    async getFavoriteProducts(id, limit = 5, { storeIds = null } = {}) {
+        const hasStoreScope = Array.isArray(storeIds);
+        const scopedStores = hasStoreScope
+            ? [...new Set(storeIds.map((v) => String(v || '').trim()).filter(Boolean))]
+            : null;
+        if (hasStoreScope && scopedStores.length === 0) {
+            return [];
+        }
+        const storeClause = hasStoreScope
+            ? ' AND o.store_id IN (SELECT value FROM json_each(?))'
+            : '';
+        const bindings = hasStoreScope ? [id, JSON.stringify(scopedStores), limit] : [id, limit];
         const { results } = await this.db
             .prepare(`
           SELECT
@@ -476,26 +600,27 @@ export class CustomerRepository {
             o.summary_name AS product_name,
             COUNT(*) AS order_count
           FROM orders o
-          WHERE o.archived_at IS NULL AND o.customer_id = ? AND o.product_id IS NOT NULL
+          WHERE o.archived_at IS NULL AND o.customer_id = ? AND o.product_id IS NOT NULL${storeClause}
           GROUP BY o.product_id
           ORDER BY order_count DESC
           LIMIT ?
         `)
-            .bind(id, limit)
+            .bind(...bindings)
             .all();
-        return results.map((r) => ({
+        return (results || []).map((r) => ({
             productId: r.product_id,
             productName: r.product_name || '',
             orderCount: r.order_count,
         }));
     }
     /**
-     * RFM 分段：根据客户订单数据自动分类
+     * RFM 分段：根据客户订单数据自动分类（支持门店作用域下推）
      * @param id 客户 ID
+     * @param options 作用域选项
      * @returns RFM 数据和分段标签
      */
-    async getRfmSegment(id) {
-        const stats = await this.getOrderStats(id);
+    async getRfmSegment(id, { storeIds = null } = {}) {
+        const stats = await this.getOrderStats(id, { storeIds });
         const { orderCount, recencyDays } = stats;
         const segment = classifyRfmSegment(orderCount, recencyDays);
         return {
@@ -504,17 +629,34 @@ export class CustomerRepository {
         };
     }
     /**
-     * 批量获取多个客户的 RFM 分段（用于列表展示）
+     * 批量获取多个客户的 RFM 分段（用于列表与导出展示，支持门店作用域下推）
      * @param ids 客户 ID 列表
+     * @param options 作用域选项
      * @returns 客户 ID 到 RFM 数据的映射
      */
-    async getBatchRfmSegments(ids) {
+    async getBatchRfmSegments(ids, { storeIds = null } = {}) {
         if (!ids.length)
             return new Map();
-        // 分块查询，避免超出 D1 绑定参数上限（导出路径会传入全量客户 id）
+        const hasStoreScope = Array.isArray(storeIds);
+        const scopedStores = hasStoreScope
+            ? [...new Set(storeIds.map((v) => String(v || '').trim()).filter(Boolean))]
+            : null;
+        if (hasStoreScope && scopedStores.length === 0) {
+            const emptyMap = new Map();
+            for (const id of ids) {
+                emptyMap.set(id, { segment: 'new', orderCount: 0, lastOrderAt: null, recencyDays: null });
+            }
+            return emptyMap;
+        }
+        const storesJson = hasStoreScope ? JSON.stringify(scopedStores) : null;
+        const joinStoreClause = hasStoreScope
+            ? ' AND o.store_id IN (SELECT value FROM json_each(?))'
+            : '';
+        // 分块查询，避免超出 D1 绑定参数上限（留足余量给门店 JSON 参数）
         const results = [];
         for (const idChunk of chunkArray(ids, SAFE_D1_IN_CHUNK_SIZE)) {
             const placeholders = idChunk.map(() => '?').join(',');
+            const bindings = hasStoreScope ? [storesJson, ...idChunk] : [...idChunk];
             const { results: chunkResults } = await this.db
                 .prepare(`
           SELECT
@@ -522,13 +664,13 @@ export class CustomerRepository {
             COUNT(o.id) AS order_count,
             MAX(o.created_at) AS last_order_at
           FROM customers c
-          LEFT JOIN orders o ON o.customer_id = c.id AND o.archived_at IS NULL
+          LEFT JOIN orders o ON o.customer_id = c.id AND o.archived_at IS NULL${joinStoreClause}
           WHERE c.id IN (${placeholders})
           GROUP BY c.id
         `)
-                .bind(...idChunk)
+                .bind(...bindings)
                 .all();
-            results.push(...chunkResults);
+            results.push(...(chunkResults || []));
         }
         const now = Date.now();
         const segmentMap = new Map();
@@ -709,39 +851,85 @@ export class CustomerRepository {
      * @param params 分页参数
      * @returns 分页结果
      */
-    async getCommunications(customerId, { page = 1, limit = 20 } = {}) {
+    async getCommunications(customerId, { page = 1, limit = 20, storeIds = null, actorIdentifiers = [] } = {}) {
         const { limit: safeLimit, offset } = parseRepoPagination({ page, limit }, { defaultPage: 1, defaultLimit: 20, maxLimit: 100 });
+        const hasStoreScope = Array.isArray(storeIds);
+        const scopedStores = hasStoreScope
+            ? [...new Set(storeIds.map((v) => String(v || '').trim()).filter(Boolean))]
+            : [];
+        const actors = [
+            ...new Set((actorIdentifiers || []).map((v) => String(v || '').trim()).filter(Boolean)),
+        ];
+        if (hasStoreScope && scopedStores.length === 0 && actors.length === 0) {
+            return { results: [], total: 0 };
+        }
+        let scopeClause = '';
+        const scopeBindings = [];
+        if (hasStoreScope) {
+            const clauses = ['store_id IS NULL'];
+            if (scopedStores.length > 0) {
+                clauses.push('store_id IN (SELECT value FROM json_each(?))');
+                scopeBindings.push(JSON.stringify(scopedStores));
+            }
+            if (actors.length > 0) {
+                clauses.push('created_by IN (SELECT value FROM json_each(?))');
+                scopeBindings.push(JSON.stringify(actors));
+            }
+            scopeClause = ` AND (${clauses.join(' OR ')})`;
+        }
         const [countResult, listResult] = await Promise.all([
             this.db
-                .prepare('SELECT COUNT(*) as total FROM customer_communications WHERE customer_id = ?')
-                .bind(customerId)
+                .prepare(`SELECT COUNT(*) as total FROM customer_communications WHERE customer_id = ?${scopeClause}`)
+                .bind(customerId, ...scopeBindings)
                 .first(),
             this.db
-                .prepare('SELECT * FROM customer_communications WHERE customer_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?')
-                .bind(customerId, safeLimit, offset)
+                .prepare(`SELECT * FROM customer_communications WHERE customer_id = ?${scopeClause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+                .bind(customerId, ...scopeBindings, safeLimit, offset)
                 .all(),
         ]);
         return {
-            results: listResult.results,
-            total: countResult.total,
+            results: listResult?.results || [],
+            total: countResult?.total ?? 0,
         };
     }
     /**
-     * 添加沟通记录
+     * 按客户与记录 ID 查找沟通记录（用于校验归属与区分 403/404）
+     */
+    async findCommunicationById(customerId, id) {
+        return (
+            (await this.db
+                .prepare('SELECT * FROM customer_communications WHERE id = ? AND customer_id = ? LIMIT 1')
+                .bind(id, customerId)
+                .first()) || null
+        );
+    }
+    /**
+     * 添加沟通记录（写入 0123_ store_id 用于门店级权限隔离）
      * @param customerId 客户 ID
      * @param type 记录类型
      * @param content 记录内容
      * @param createdBy 创建人
+     * @param options 附加门店上下文
      * @returns 新记录
      */
-    async addCommunication(customerId, type, content, createdBy) {
+    async addCommunication(customerId, type, content, createdBy, { storeId = null } = {}) {
         const id = crypto.randomUUID();
         const now = Date.now();
+        const normalizedStoreId =
+            typeof storeId === 'string' && storeId.trim() ? storeId.trim() : null;
         await this.db
-            .prepare('INSERT INTO customer_communications (id, customer_id, type, content, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)')
-            .bind(id, customerId, type, content, now, createdBy || null)
+            .prepare('INSERT INTO customer_communications (id, customer_id, type, content, created_at, created_by, store_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .bind(id, customerId, type, content, now, createdBy || null, normalizedStoreId)
             .run();
-        return { id, customer_id: customerId, type, content, created_at: now, created_by: createdBy || null };
+        return {
+            id,
+            customer_id: customerId,
+            type,
+            content,
+            created_at: now,
+            created_by: createdBy || null,
+            store_id: normalizedStoreId,
+        };
     }
     /**
      * 删除沟通记录
@@ -757,15 +945,44 @@ export class CustomerRepository {
     }
 
     /**
-     * 删除指定客户的沟通记录（范围约束：记录必须属于该客户）
+     * 删除指定客户的沟通记录（范围约束：记录必须属于该客户，门店视角下必须归属管辖门店或本人录入）
      * @param customerId 客户 ID
      * @param id 沟通记录 ID
+     * @param options 门店与操作人范围约束
      * @returns 是否成功删除
      */
-    async deleteCommunicationScoped(customerId, id) {
+    async deleteCommunicationScoped(customerId, id, { storeIds = null, actorIdentifiers = [] } = {}) {
+        if (!Array.isArray(storeIds)) {
+            const result = await this.db
+                .prepare('DELETE FROM customer_communications WHERE id = ? AND customer_id = ?')
+                .bind(id, customerId)
+                .run();
+            return hasChanges(result);
+        }
+        const scopedStores = [
+            ...new Set(storeIds.map((v) => String(v || '').trim()).filter(Boolean)),
+        ];
+        const actors = [
+            ...new Set((actorIdentifiers || []).map((v) => String(v || '').trim()).filter(Boolean)),
+        ];
+        if (scopedStores.length === 0 && actors.length === 0) {
+            return false;
+        }
+        const clauses = [];
+        const bindings = [id, customerId];
+        if (scopedStores.length > 0) {
+            clauses.push('store_id IN (SELECT value FROM json_each(?))');
+            bindings.push(JSON.stringify(scopedStores));
+        }
+        if (actors.length > 0) {
+            clauses.push('(store_id IS NULL AND created_by IN (SELECT value FROM json_each(?)))');
+            bindings.push(JSON.stringify(actors));
+        }
         const result = await this.db
-            .prepare('DELETE FROM customer_communications WHERE id = ? AND customer_id = ?')
-            .bind(id, customerId)
+            .prepare(
+                `DELETE FROM customer_communications WHERE id = ? AND customer_id = ? AND (${clauses.join(' OR ')})`
+            )
+            .bind(...bindings)
             .run();
         return hasChanges(result);
     }

@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
-import { chunkArray } from '../../../../lib/db/batch.js';
+import { chunkArray, executeBestEffortBatchChunks } from '../../../../lib/db/batch.js';
 import { zValidator } from '@hono/zod-validator';
-import { CustomerRepository } from '../../../../repositories/CustomerRepository.js';
+import {
+  CustomerRepository,
+  buildCustomerScopePredicate,
+} from '../../../../repositories/CustomerRepository.js';
 import { MSG } from '../../../../_shared/utils.js';
 import { withCache } from '../../middleware/cache.js';
 import { AppError, NotFoundError, BadRequestError, ForbiddenError } from '../../errors.js';
@@ -35,14 +38,34 @@ const app = new Hono();
 // D1 单条 SQL 绑定参数硬上限为 100：单列 IN 控制 <= 90，双列 VALUES (?, ?) 控制 <= 45（90 参数）
 const SAFE_D1_IN_CHUNK_SIZE = 90;
 const SAFE_D1_PAIR_CHUNK_SIZE = 45;
-// 对齐 CustomerRepository.list 的 maxLimit = 100，避免首轮 results.length < PAGE_LIMIT 提前终止分页
+// 对齐 CustomerRepository.list 的 maxLimit = 100，安全导出上限 5000 行（防 Workers OOM 与子请求超限）
 const CUSTOMER_EXPORT_PAGE_LIMIT = 100;
-const CUSTOMER_EXPORT_MAX_PAGES = 1000;
+const CUSTOMER_EXPORT_MAX_ROWS = 5000;
+const CUSTOMER_EXPORT_MAX_PAGES = Math.ceil(CUSTOMER_EXPORT_MAX_ROWS / CUSTOMER_EXPORT_PAGE_LIMIT);
+const SHARED_CUSTOMER_PROTECTED_FIELDS = ['name', 'phone', 'company', 'email'];
+const EXPORT_NO_STORE_HEADERS = {
+  'Cache-Control': 'private, no-store, max-age=0',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 function getActorCreatorIdentifiers(c) {
   // 严禁纳入非唯一的显示名 user.name，防止同名店长/总部人员触发跨店客户越权
   const userId = String(c.get('user')?.id || '').trim();
   return userId ? [userId] : [];
+}
+
+function getActorCommunicationIdentifiers(c) {
+  const user = c.get('user');
+  return [...new Set([user?.id, user?.name].map((v) => String(v || '').trim()).filter(Boolean))];
+}
+
+function resolveActorPrimaryStoreId(c, scopedStoreIds = null) {
+  if (!Array.isArray(scopedStoreIds) || scopedStoreIds.length === 0) return null;
+  const userPrimary = String(c.get('user')?.primaryStoreId || '').trim();
+  if (userPrimary && scopedStoreIds.includes(userPrimary)) {
+    return userPrimary;
+  }
+  return scopedStoreIds[0] || null;
 }
 
 async function assertCustomerInRequestScope(c, customerId) {
@@ -52,24 +75,16 @@ async function assertCustomerInRequestScope(c, customerId) {
     throw new ForbiddenError('无权访问客户数据');
   }
   const creators = getActorCreatorIdentifiers(c);
-  const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
-  const placeholders = scoped.map(() => '?').join(', ');
-  const creatorClause =
-    creators.length > 0 ? `c.created_by IN (${creators.map(() => '?').join(', ')}) OR ` : '';
+  const scopePredicate = buildCustomerScopePredicate(storeIds, creators, 'c');
+  if (scopePredicate.empty) {
+    throw new ForbiddenError('无权访问客户数据');
+  }
   const hit = await c.env.DB.prepare(
     `SELECT 1 FROM customers c
-     WHERE c.id = ?
-       AND (
-         ${creatorClause}EXISTS (
-           SELECT 1 FROM orders o
-           WHERE o.customer_id = c.id
-             AND o.archived_at IS NULL
-             AND o.store_id IN (${placeholders})
-         )
-       )
+     WHERE c.id = ?${scopePredicate.clause}
      LIMIT 1`
   )
-    .bind(customerId, ...creators, ...scoped)
+    .bind(customerId, ...scopePredicate.bindings)
     .first();
   if (!hit) {
     throw new ForbiddenError('无权访问其他门店的客户数据');
@@ -81,27 +96,17 @@ async function filterCustomerIdsInRequestScope(c, ids = []) {
   if (storeIds === null) return ids;
   if (!Array.isArray(storeIds) || storeIds.length === 0 || ids.length === 0) return [];
   const creators = getActorCreatorIdentifiers(c);
-  const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 40);
-  const storePlaceholders = scoped.map(() => '?').join(', ');
-  const creatorClause =
-    creators.length > 0 ? `c.created_by IN (${creators.map(() => '?').join(', ')}) OR ` : '';
+  const scopePredicate = buildCustomerScopePredicate(storeIds, creators, 'c');
+  if (scopePredicate.empty) return [];
   const allowedIds = new Set();
-  const maxIdChunk = Math.max(1, 90 - scoped.length - creators.length);
+  const maxIdChunk = Math.max(1, SAFE_D1_IN_CHUNK_SIZE - scopePredicate.bindings.length);
   for (const idChunk of chunkArray(ids, maxIdChunk)) {
     const idPlaceholders = idChunk.map(() => '?').join(', ');
     const { results = [] } = await c.env.DB.prepare(
       `SELECT c.id FROM customers c
-       WHERE c.id IN (${idPlaceholders})
-         AND (
-           ${creatorClause}EXISTS (
-             SELECT 1 FROM orders o
-             WHERE o.customer_id = c.id
-               AND o.archived_at IS NULL
-               AND o.store_id IN (${storePlaceholders})
-           )
-         )`
+       WHERE c.id IN (${idPlaceholders})${scopePredicate.clause}`
     )
-      .bind(...idChunk, ...creators, ...scoped)
+      .bind(...idChunk, ...scopePredicate.bindings)
       .all();
     for (const row of results) {
       if (row?.id) allowedIds.add(row.id);
@@ -213,9 +218,11 @@ app.get('/', async (c) => {
       : {}),
   });
 
-  // 批量获取 RFM 分段
-  const ids = results.map((c) => c.id);
-  const segmentMap = await repo.getBatchRfmSegments(ids);
+  // 批量获取 RFM 分段（透传门店作用域，防止跨店订单统计泄露）
+  const ids = results.map((item) => item.id);
+  const segmentMap = await repo.getBatchRfmSegments(ids, {
+    storeIds: effectiveStoreIds,
+  });
 
   // 转换 snake_case 为 camelCase 以兼容前端
   const list = results.map((c) => {
@@ -341,6 +348,7 @@ app.post('/batch/export', zValidator('json', BatchExportSchema), async (c) => {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="${filename}"`,
+      ...EXPORT_NO_STORE_HEADERS,
     },
   });
 });
@@ -361,9 +369,10 @@ app.get('/export', async (c) => {
     const repo = new CustomerRepository(env.DB);
     let page = 1;
     let allCustomers = [];
+    let truncated = false;
 
-    // 分页加载全部客户（按门店作用域过滤，与 CustomerRepository.list maxLimit=100 对齐）
-    while (true) {
+    // 分页加载客户（按门店作用域过滤，安全上限 5000 条防 OOM）
+    while (allCustomers.length < CUSTOMER_EXPORT_MAX_ROWS) {
       const { results, pages } = await repo.list({
         page,
         limit: CUSTOMER_EXPORT_PAGE_LIMIT,
@@ -372,6 +381,12 @@ app.get('/export', async (c) => {
           ? { storeIds: effectiveStoreIds, createdByIdentifiers: creators }
           : {}),
       });
+      const remaining = CUSTOMER_EXPORT_MAX_ROWS - allCustomers.length;
+      if (results.length > remaining) {
+        allCustomers.push(...results.slice(0, remaining));
+        truncated = true;
+        break;
+      }
       allCustomers.push(...results);
       if (
         results.length < CUSTOMER_EXPORT_PAGE_LIMIT ||
@@ -380,12 +395,17 @@ app.get('/export', async (c) => {
         break;
       }
       page += 1;
-      if (page > CUSTOMER_EXPORT_MAX_PAGES) break; // 安全上限 100000 条
+      if (page > CUSTOMER_EXPORT_MAX_PAGES) {
+        truncated = true;
+        break;
+      }
     }
 
-    // 批量获取 RFM 分段
-    const ids = allCustomers.map((c) => c.id);
-    const segmentMap = await repo.getBatchRfmSegments(ids);
+    // 批量获取 RFM 分段（严格按门店作用域隔离，严禁跨店消费数据泄露）
+    const ids = allCustomers.map((item) => item.id);
+    const segmentMap = await repo.getBatchRfmSegments(ids, {
+      storeIds: effectiveStoreIds,
+    });
 
     // 组装导出行
     const columns = [
@@ -432,6 +452,23 @@ app.get('/export', async (c) => {
     const date = new Date().toISOString().slice(0, 10);
     const filename = `customers_${date}`;
 
+    scheduleAuditEvent(c, {
+      domain: 'customers',
+      action: 'customer.export',
+      result: 'success',
+      severity: 'high',
+      targetType: 'customer',
+      summary: `Exported ${rows.length} customers (${format})`,
+      metadata: {
+        format,
+        count: rows.length,
+        truncated,
+        maxRows: CUSTOMER_EXPORT_MAX_ROWS,
+        hasSearch: Boolean(search.trim()),
+        scopedStoreCount: Array.isArray(effectiveStoreIds) ? effectiveStoreIds.length : null,
+      },
+    });
+
     if (format === 'xlsx') {
       const { default: writeXlsxFile } = await import('write-excel-file/universal-single-thread');
       const headerRow = columns.map((col) => ({
@@ -460,7 +497,7 @@ app.get('/export', async (c) => {
         headers: {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="${filename}.xlsx"`,
-          'Cache-Control': 'no-cache',
+          ...EXPORT_NO_STORE_HEADERS,
         },
       });
     }
@@ -474,7 +511,7 @@ app.get('/export', async (c) => {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="${filename}.csv"`,
-        'Cache-Control': 'no-cache',
+        ...EXPORT_NO_STORE_HEADERS,
       },
     });
   } catch (error) {
@@ -491,14 +528,29 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
   const { env } = c;
   const user = c.get('user');
   const { rows } = c.req.valid('json');
+  const effectiveStoreIds = resolveRequestStoreFilter(c);
+  if (Array.isArray(effectiveStoreIds) && effectiveStoreIds.length === 0) {
+    throw new ForbiddenError('无权导入客户数据');
+  }
+  const creators = effectiveStoreIds !== null ? getActorCreatorIdentifiers(c) : [];
+  const primaryStoreId = resolveActorPrimaryStoreId(c, effectiveStoreIds);
+  const scopePredicate =
+    effectiveStoreIds !== null
+      ? buildCustomerScopePredicate(effectiveStoreIds, creators, 'customers')
+      : { empty: false, clause: '', bindings: [] };
+  const scopeExtraParams = scopePredicate.bindings.length;
+  const phoneChunkSize = Math.max(1, SAFE_D1_IN_CHUNK_SIZE - scopeExtraParams);
+  const pairChunkSize = Math.max(
+    1,
+    Math.min(SAFE_D1_PAIR_CHUNK_SIZE, Math.floor((SAFE_D1_IN_CHUNK_SIZE - scopeExtraParams) / 2))
+  );
 
   const now = Date.now();
   let imported = 0;
   let skipped = 0;
   const statementGroups = [];
 
-  // 重复检测一次批量完成：对本批出现的 phone / (name, company) 候选键做分块 IN 查询，
-  // 避免旧行为（每行最多 2 次串行 SELECT）在千行导入时产生上千次数据库往返
+  // 重复检测按作用域隔离批量完成：门店视角下严禁探测非管辖门店客户（阻断跨店 PII 存在性枚举侧信道）
   const phones = [...new Set(rows.map((row) => String(row.phone || '').trim()).filter(Boolean))];
   const nameCompanyPairs = [
     ...new Set(
@@ -516,40 +568,44 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
   });
 
   const duplicatePhoneSet = new Set();
-  for (const phoneChunk of chunkArray(phones, SAFE_D1_IN_CHUNK_SIZE)) {
-    if (phoneChunk.length === 0) continue;
-    const placeholders = phoneChunk.map(() => '?').join(',');
-    const { results } = await env.DB.prepare(
-      `SELECT phone FROM customers WHERE phone IN (${placeholders}) AND phone != ''`
-    )
-      .bind(...phoneChunk)
-      .all();
-    for (const row of results || []) duplicatePhoneSet.add(String(row.phone || '').trim());
+  if (!scopePredicate.empty) {
+    for (const phoneChunk of chunkArray(phones, phoneChunkSize)) {
+      if (phoneChunk.length === 0) continue;
+      const placeholders = phoneChunk.map(() => '?').join(',');
+      const { results } = await env.DB.prepare(
+        `SELECT phone FROM customers WHERE phone IN (${placeholders}) AND phone != ''${scopePredicate.clause}`
+      )
+        .bind(...phoneChunk, ...scopePredicate.bindings)
+        .all();
+      for (const row of results || []) duplicatePhoneSet.add(String(row.phone || '').trim());
+    }
   }
 
   const duplicatePairSet = new Set();
-  for (const pairChunk of chunkArray(nameCompanyPairs, SAFE_D1_PAIR_CHUNK_SIZE)) {
-    if (pairChunk.length === 0) continue;
-    // SQLite 3.15+ 行值语法：(name, company) IN (VALUES (?, ?), (?, ?))
-    // 每对绑定 2 个参数，单块上限 45 对（90 参数）严守 D1 100 参数上限
-    const { results } = await env.DB.prepare(
-      `SELECT name, company FROM customers
-       WHERE company != ''
-         AND (name, company) IN (VALUES ${pairChunk.map(() => '(?, ?)').join(',')})`
-    )
-      .bind(...pairChunk.flatMap((pair) => [pair.name, pair.company]))
-      .all();
-    for (const row of results || []) {
-      const existingName = String(row.name || '').trim();
-      const existingCompany = String(row.company || '').trim();
-      if (existingName && existingCompany) {
-        duplicatePairSet.add(`${existingName}\u0000${existingCompany}`);
+  if (!scopePredicate.empty) {
+    for (const pairChunk of chunkArray(nameCompanyPairs, pairChunkSize)) {
+      if (pairChunk.length === 0) continue;
+      // SQLite 3.15+ 行值语法：(name, company) IN (VALUES (?, ?), (?, ?))
+      // 每对绑定 2 个参数，严格控制总绑定参数 <= 90 < D1 100 上限
+      const { results } = await env.DB.prepare(
+        `SELECT name, company FROM customers
+         WHERE company != ''
+           AND (name, company) IN (VALUES ${pairChunk.map(() => '(?, ?)').join(',')})${scopePredicate.clause}`
+      )
+        .bind(...pairChunk.flatMap((pair) => [pair.name, pair.company]), ...scopePredicate.bindings)
+        .all();
+      for (const row of results || []) {
+        const existingName = String(row.name || '').trim();
+        const existingCompany = String(row.company || '').trim();
+        if (existingName && existingCompany) {
+          duplicatePairSet.add(`${existingName}\u0000${existingCompany}`);
+        }
       }
     }
   }
 
   for (const row of rows) {
-    // 重复判定覆盖库内既有记录与同批已接纳行：先按 phone，再按 name+company
+    // 重复判定覆盖本作用域库内既有记录与同批已接纳行：先按 phone，再按 name+company
     const phoneKey = String(row.phone || '').trim();
     const nameKey = String(row.name || '').trim();
     const companyKey = String(row.company || '').trim();
@@ -583,8 +639,8 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
     const tags = JSON.stringify(normalizedTags);
     const group = [
       env.DB.prepare(
-        `INSERT INTO customers (id, name, phone, company, email, address, tags, remark, created_by, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO customers (id, name, phone, company, email, address, tags, remark, created_by, primary_store_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         id,
         row.name,
@@ -595,6 +651,7 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
         tags,
         row.remark || '',
         user?.id || user?.name || 'admin',
+        primaryStoreId,
         now,
         now
       ),
@@ -609,25 +666,8 @@ app.post('/import/confirm', zValidator('json', ImportConfirmSchema), async (c) =
   }
 
   if (statementGroups.length > 0) {
-    // 分批执行，确保单客户（主表 + customer_tags）不跨块拆裂且每批不超过 D1 100 语句上限
-    const BATCH_SIZE = 50;
-    let currentBatch = [];
-    for (const group of statementGroups) {
-      if (currentBatch.length > 0 && currentBatch.length + group.length > BATCH_SIZE) {
-        await env.DB.batch(currentBatch);
-        currentBatch = [];
-      }
-      if (group.length > 100) {
-        for (const chunk of chunkArray(group, 100)) {
-          await env.DB.batch(chunk);
-        }
-      } else {
-        currentBatch.push(...group);
-      }
-    }
-    if (currentBatch.length > 0) {
-      await env.DB.batch(currentBatch);
-    }
+    // 使用按原子组装箱批处理，确保单客户（主表 + customer_tags）永不跨 D1 100 语句边界拆裂
+    await executeBestEffortBatchChunks(env.DB, statementGroups, 100);
   }
 
   scheduleCacheInvalidation(c, getManageCustomerCacheUrls(c));
@@ -701,12 +741,17 @@ app.post('/', zValidator('json', CreateCustomerSchema), async (c) => {
   const body = c.req.valid('json');
 
   const scope = getRequestDataScope(c);
+  if (scope.mode === 'none') {
+    throw new ForbiddenError('无权创建客户');
+  }
+  const primaryStoreId = scope.mode === 'stores' ? resolveActorPrimaryStoreId(c, scope.storeIds) : null;
   const createdByValue =
     scope.mode === 'stores' ? user?.id || user?.name || 'admin' : user?.name || user?.id || 'admin';
   const repo = new CustomerRepository(env.DB);
   const customer = await repo.create({
     ...body,
     createdBy: createdByValue,
+    primaryStoreId,
   });
 
   await publishSingleDomainEventAndPoll(
@@ -744,17 +789,19 @@ app.post('/', zValidator('json', CreateCustomerSchema), async (c) => {
 
 /**
  * GET /:id - 获取客户详情
+ * 先校验门店作用域再查主表，防止门店店长借 403/404 差异探测全库客户 UUID 存在性 Oracle；
+ * 全局管理员跳过门店拦截，仍正常返回 404。
  */
 app.get('/:id', withCache(30), async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
+  await assertCustomerInRequestScope(c, id);
   const repo = new CustomerRepository(env.DB);
   const customer = await requireEntity(
     repo.findById(id),
     () => new NotFoundError(MSG.COMMON.NOT_FOUND)
   );
-  await assertCustomerInRequestScope(c, id);
 
   // 转换为 camelCase 以兼容前端
   return c.json({
@@ -785,6 +832,15 @@ app.put('/:id', zValidator('json', UpdateCustomerSchema), async (c) => {
 
   const repo = new CustomerRepository(env.DB);
   await assertCustomerInRequestScope(c, id);
+  const effectiveStoreIds = resolveRequestStoreFilter(c);
+  if (Array.isArray(effectiveStoreIds)) {
+    const modifiesCoreIdentity = SHARED_CUSTOMER_PROTECTED_FIELDS.some(
+      (field) => body[field] !== undefined
+    );
+    if (modifiesCoreIdentity && (await repo.isSharedOutsideStores(id, effectiveStoreIds))) {
+      throw new ForbiddenError('该客户同时关联其他门店，仅全局管理员可修改核心身份与联系方式');
+    }
+  }
   const success = await repo.update(id, body);
 
   if (!success) {
@@ -832,6 +888,10 @@ app.delete('/:id', async (c) => {
   const id = c.req.param('id');
   const repo = new CustomerRepository(env.DB);
   await assertCustomerInRequestScope(c, id);
+  const effectiveStoreIds = resolveRequestStoreFilter(c);
+  if (Array.isArray(effectiveStoreIds) && (await repo.isSharedOutsideStores(id, effectiveStoreIds))) {
+    throw new ForbiddenError('该客户同时归属或关联其他门店，无权删除');
+  }
 
   // 检查是否有关联订单
   const hasOrders = await repo.hasOrders(id);
@@ -904,12 +964,13 @@ app.get('/:id/stats', async (c) => {
 
   const repo = new CustomerRepository(env.DB);
   await assertCustomerInRequestScope(c, id);
+  const effectiveStoreIds = resolveRequestStoreFilter(c);
   const customer = await repo.findById(id);
   if (!customer) throw new NotFoundError(MSG.COMMON.NOT_FOUND);
 
   const [rfm, favoriteProducts] = await Promise.all([
-    repo.getRfmSegment(id),
-    repo.getFavoriteProducts(id),
+    repo.getRfmSegment(id, { storeIds: effectiveStoreIds }),
+    repo.getFavoriteProducts(id, 5, { storeIds: effectiveStoreIds }),
   ]);
 
   return c.json({
@@ -935,10 +996,17 @@ app.get('/:id/communications', async (c) => {
 
   const repo = new CustomerRepository(env.DB);
   await assertCustomerInRequestScope(c, id);
+  const effectiveStoreIds = resolveRequestStoreFilter(c);
   const customer = await repo.findById(id);
   if (!customer) throw new NotFoundError(MSG.COMMON.NOT_FOUND);
 
-  const { results, total } = await repo.getCommunications(id, { page, limit });
+  const { results, total } = await repo.getCommunications(id, {
+    page,
+    limit,
+    ...(effectiveStoreIds !== null
+      ? { storeIds: effectiveStoreIds, actorIdentifiers: getActorCommunicationIdentifiers(c) }
+      : {}),
+  });
 
   return c.json({
     success: true,
@@ -958,10 +1026,14 @@ app.post('/:id/communications', zValidator('json', CreateCommunicationSchema), a
 
   const repo = new CustomerRepository(env.DB);
   await assertCustomerInRequestScope(c, id);
+  const effectiveStoreIds = resolveRequestStoreFilter(c);
   const customer = await repo.findById(id);
   if (!customer) throw new NotFoundError(MSG.COMMON.NOT_FOUND);
 
-  const comm = await repo.addCommunication(id, body.type, body.content, user.name);
+  const commStoreId = resolveActorPrimaryStoreId(c, effectiveStoreIds);
+  const comm = await repo.addCommunication(id, body.type, body.content, user?.name || user?.id, {
+    storeId: commStoreId,
+  });
 
   scheduleAuditEvent(c, {
     domain: 'customers',
@@ -990,11 +1062,31 @@ app.delete('/:id/communications/:commId', async (c) => {
   const commId = c.req.param('commId');
 
   await assertCustomerInRequestScope(c, customerId);
+  const effectiveStoreIds = resolveRequestStoreFilter(c);
   const repo = new CustomerRepository(env.DB);
-  // 带客户范围约束的删除：防止跨客户按 id 误删/越权删除
-  const deleted = await repo.deleteCommunicationScoped(customerId, commId);
 
-  if (!deleted) throw new NotFoundError('沟通记录不存在');
+  if (Array.isArray(effectiveStoreIds)) {
+    const existing = await repo.findCommunicationById(customerId, commId);
+    if (!existing) {
+      throw new NotFoundError('沟通记录不存在');
+    }
+    const actorIds = getActorCommunicationIdentifiers(c);
+    const matchesStore = existing.store_id && effectiveStoreIds.includes(existing.store_id);
+    const matchesLegacyOwn =
+      !existing.store_id && existing.created_by && actorIds.includes(String(existing.created_by));
+    if (!matchesStore && !matchesLegacyOwn) {
+      throw new ForbiddenError('无权删除其他门店的沟通记录');
+    }
+    const deleted = await repo.deleteCommunicationScoped(customerId, commId, {
+      storeIds: effectiveStoreIds,
+      actorIdentifiers: actorIds,
+    });
+    if (!deleted) throw new NotFoundError('沟通记录不存在');
+  } else {
+    // 带客户范围约束的删除：防止跨客户按 id 误删/越权删除
+    const deleted = await repo.deleteCommunicationScoped(customerId, commId);
+    if (!deleted) throw new NotFoundError('沟通记录不存在');
+  }
 
   scheduleAuditEvent(c, {
     domain: 'customers',

@@ -2,6 +2,7 @@
 // Mirrors src/locales/zh-CN/audit.js — keys are looked up as
 // audit.actions.<raw_action> from src/utils/audit-log.ts
 export default {
+  filterAll: 'All',
   actions: {
     admin: {
       auth: {
@@ -349,9 +350,35 @@ export default {
     validate: 'Validate',
     void: 'Void',
   },
+  results: {
+    success: 'Success',
+    failed: 'Failed',
+    denied: 'Denied',
+    blocked: 'Blocked',
+    partial: 'Partial',
+  },
+  severities: {
+    normal: 'Normal',
+    info: 'Info',
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    critical: 'Critical',
+  },
+  actorTypes: {
+    admin: 'Admin',
+    user: 'Member',
+    salesperson: 'Salesperson',
+    system: 'System',
+    cron: 'Scheduled job',
+    oauth: 'OAuth app',
+    anonymous: 'Guest',
+  },
   misc: {
     targetObject: 'Target',
     unknownActor: 'Unknown',
     valueSeparator: ', ',
+    keyValueSeparator: ': ',
+    entrySeparator: '; ',
   },
 };

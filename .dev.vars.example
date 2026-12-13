@@ -1,19 +1,34 @@
 # =============================================================================
-# 本地开发环境敏感变量
+# 本地开发环境敏感变量与可配置运行参数
 # SOTA: 根据 Cloudflare 官方文档，敏感凭据应放在此文件而非 wrangler.toml
 # ⚠️ 此文件不应提交到 Git！请确保 .gitignore 包含 .dev.vars*
 # =============================================================================
 
-# 管理员认证与口令 Pepper
+# 管理员认证与口令 Pepper（生产/预览环境通过 Cloudflare Dashboard Secrets 注入）
 BASIC_USER="admin"
 BASIC_PASS="your-local-password"
-JWT_SECRET="your-local-jwt-secret-change-me"
-PASSWORD_PEPPER="your-local-password-pepper-change-me"
+JWT_SECRET="your-local-jwt-secret-change-me-at-least-32-chars"
+PASSWORD_PEPPER="your-local-password-pepper-change-me-at-least-32-chars"
 
-# 定时任务鉴权密钥 (Authorization: Bearer <CRON_SECRET>)
-CRON_SECRET="your-local-cron-secret-change-me"
+# 定时任务鉴权密钥 (Authorization: Bearer <CRON_SECRET>，远端环境须 >= 24 字符高熵随机串)
+CRON_SECRET="your-local-cron-secret-change-me-at-least-32-chars"
 
-# 允许的跨域来源（多个用英文逗号分隔，开发环境留空默认放行）
+# 统一信封加密密钥（AES-256-GCM + HKDF-SHA256，用于 AI Action 敏感槽位、系统敏感设置与 ERP 凭据）
+ACTION_SLOT_ENCRYPTION_KEY="your-local-action-slot-encryption-key-change-me"
+SETTINGS_ENCRYPTION_KEY="your-local-settings-encryption-key-change-me"
+ERP_ENCRYPTION_SECRET="your-local-erp-encryption-secret-change-me"
+
+# 应用外部基准 URL（用于 Outbox 重放、邮件链接及公开分享 URL 拼接）
+APP_BASE_URL="http://localhost:8080"
+
+# 邮件通知配置（EmailService 默认关闭，显式设 true 并绑定 Cloudflare Email/SMTP 凭据后启用）
+EMAIL_ENABLED="false"
+EMAIL_FROM="noreply@example.com"
+
+# 可选：全局只读集成默认 API Key（高危：默认留空，生产推荐在数据库 api_keys 表按最小权限与门店作用域签发）
+DEFAULT_API_KEY=""
+
+# 允许的跨域来源（多个用英文逗号分隔，开发环境留空默认放行；生产/预览环境需显式配置白名单）
 CORS_ORIGINS=""
 
 # Telegram 存储配置 (如使用)
@@ -29,9 +44,6 @@ S3_SECRET_ACCESS_KEY=""
 # AI 助手 API Key
 AI_API_KEY=""
 
-# 内容审查 API Key
-ModerateContentApiKey=""
-
 # Sentry 错误监控 DSN
 SENTRY_DSN=""
 
@@ -41,3 +53,10 @@ TURNSTILE_SECRET_KEY=""
 # 微信小程序配置
 WECHAT_APPID=""
 WECHAT_SECRET=""
+
+# -----------------------------------------------------------------------------
+# KV 命名空间独立运维提示（ARCH-04）：
+# 生产与预览环境建议在 Cloudflare Dashboard 中为 AI_KV（以及可选 RATE_LIMIT_KV）
+# 创建独立于核心鉴权 KV 的 Namespace，并在 wrangler.toml 填入对应真实 ID，
+# 避免 AI/以图搜图高频写入耗尽 JWT 吊销黑名单所使用的 KV 写入配额。
+# -----------------------------------------------------------------------------

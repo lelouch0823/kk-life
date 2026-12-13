@@ -8,6 +8,7 @@
           variant="primary"
           size="sm"
           class="!h-9 !w-9 !gap-0 !px-0 shadow-sm [&_span]:hidden"
+          :aria-label="t('order.manage.create')"
           :title="t('order.manage.create')"
           @click="$emit('create')"
         >
@@ -21,6 +22,7 @@
           variant="white"
           size="sm"
           class="text-primary !h-9 !w-9 !gap-0 !px-0 [&_span]:hidden"
+          :aria-label="t('dashboard.stats')"
           :title="t('dashboard.stats')"
           @click="$emit('show-stats')"
         >
@@ -35,6 +37,7 @@
           :disabled="exporting"
           :loading="exporting"
           class="!h-9 !w-9 !gap-0 !px-0 text-(--text-main) [&_span]:hidden"
+          :aria-label="t('order.manage.export')"
           :title="t('order.manage.export')"
           @click="$emit('export')"
         >
@@ -101,14 +104,16 @@
         </div>
       </div>
 
-      <!-- 搜索：本地防抖后再上抛，避免每敲一个字符触发一次 loadOrders -->
+      <!-- 搜索：复用 SearchInput 内置防抖/IME/Enter/Clear 契约，避免双发请求 -->
       <div class="min-w-0 basis-full lg:min-w-[12rem] lg:flex-1">
         <SearchInput
-          :model-value="filters.search"
+          :model-value="localSearch"
           :placeholder="t('common.searchPlaceholder')"
           size="sm"
           @update:model-value="onSearchInput"
-          @search="$emit('search')"
+          @search="onSearchCommit"
+          @submit="onSearchSubmit"
+          @clear="onSearchClear"
         />
       </div>
 
@@ -131,6 +136,7 @@
           variant="white"
           size="sm"
           class="text-primary !h-9 !w-9 !gap-0 !px-0 [&_span]:hidden"
+          :aria-label="t('dashboard.stats')"
           :title="t('dashboard.stats')"
           @click="$emit('show-stats')"
         >
@@ -145,6 +151,7 @@
           :disabled="exporting"
           :loading="exporting"
           class="!h-9 !w-9 !gap-0 !px-0 text-(--text-main) [&_span]:hidden"
+          :aria-label="t('order.manage.export')"
           :title="t('order.manage.export')"
           @click="$emit('export')"
         >
@@ -158,7 +165,7 @@
 </template>
 
 <script setup>
-import { computed, onUnmounted } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useMobileDetect } from '@/composables/useMobileDetect';
 import SearchInput from '@/components/ui/SearchInput.vue';
@@ -214,19 +221,48 @@ const {
 
 const emit = defineEmits(['update:filters', 'search', 'export', 'create', 'show-stats']);
 
-// 搜索输入防抖：keydown 触发的 update:modelValue 每 300ms 合并一次上抛，
-// 减少逐键 loadOrders 请求（requestId 守卫已保证正确性，这里是减量）
-let searchDebounceTimer = null;
+// 搜索输入受控态：仅在 SearchInput 防抖完成(@search)、回车(@submit)或清空(@clear)时上抛一次，
+// 避免输入期间触发 watch(filterState) 后又被 @search/@submit 补发二次请求。
+const localSearch = ref(filters?.search || '');
+
+watch(
+  () => filters?.search,
+  (nextVal) => {
+    const normalized = nextVal || '';
+    if (normalized !== localSearch.value) {
+      localSearch.value = normalized;
+    }
+  }
+);
+
 const onSearchInput = (value) => {
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
-  searchDebounceTimer = setTimeout(() => {
-    emit('update:filters', { ...filters, search: value });
-  }, 300);
+  localSearch.value = value ?? '';
 };
 
-onUnmounted(() => {
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
-});
+const onSearchCommit = (value) => {
+  const nextValue = value ?? localSearch.value ?? '';
+  localSearch.value = nextValue;
+  if (nextValue !== (filters?.search || '')) {
+    emit('update:filters', { ...filters, search: nextValue });
+  }
+};
+
+const onSearchSubmit = (value) => {
+  const nextValue = value ?? localSearch.value ?? '';
+  localSearch.value = nextValue;
+  if (nextValue !== (filters?.search || '')) {
+    emit('update:filters', { ...filters, search: nextValue });
+    return;
+  }
+  emit('search');
+};
+
+const onSearchClear = () => {
+  localSearch.value = '';
+  if ((filters?.search || '') !== '') {
+    emit('update:filters', { ...filters, search: '' });
+  }
+};
 
 const { t } = useI18n();
 

@@ -4,7 +4,7 @@ import type {
   Row,
   SheetOptions,
 } from 'write-excel-file/universal-single-thread';
-import { writeExcelArrayBuffer } from '@/utils/spreadsheet';
+import { neutralizeSpreadsheetFormula, writeExcelArrayBuffer } from '@/utils/spreadsheet';
 
 export const PRODUCT_EXPORT_FILTER_KEYS: readonly string[] = Object.freeze([
   'search',
@@ -147,11 +147,6 @@ const resolveStockFlag = (variant: Record<string, unknown>): string => {
 };
 const normalizeVariantStatus = (variant: Record<string, unknown>): string => String(variant?.status || '').trim().toLowerCase();
 
-const neutralizeSpreadsheetFormula = (value: unknown): string => {
-  const normalized = value === null || value === undefined ? '' : String(value);
-  return /^[=+\-@]/.test(normalized) ? `'${normalized}` : normalized;
-};
-
 const variantMatchesExportFilters = (variant: Record<string, unknown> | null, filters: Record<string, unknown> = {}): boolean => {
   const normalizedStatus = String(filters?.status || '').trim().toLowerCase();
   const normalizedHasStock = String(filters?.hasStock || '').trim().toLowerCase();
@@ -165,10 +160,14 @@ const variantMatchesExportFilters = (variant: Record<string, unknown> | null, fi
   }
 
   const projectedStock = resolveProjectedStock(variant || {});
+  const alertThreshold = Number(variant?.alert_threshold || 0);
   if (normalizedHasStock === 'in_stock' && projectedStock <= 0) {
     return false;
   }
   if (normalizedHasStock === 'out_of_stock' && projectedStock > 0) {
+    return false;
+  }
+  if (normalizedHasStock === 'low_stock' && !(projectedStock > 0 && alertThreshold > 0 && projectedStock <= alertThreshold)) {
     return false;
   }
 
@@ -246,7 +245,7 @@ export const buildCsvContent = (rows: Record<string, unknown>[] = [], columns: r
   const escapeCell = (value: unknown): string => {
     const str = neutralizeSpreadsheetFormula(value);
     const escaped = str.replace(/"/g, '""');
-    if (escaped.includes(',') || escaped.includes('"') || escaped.includes('\n')) {
+    if (escaped.includes(',') || escaped.includes('"') || escaped.includes('\n') || escaped.includes('\r')) {
       return `"${escaped}"`;
     }
     return escaped;
@@ -366,7 +365,9 @@ export const buildExcelWorkbook = async (
 
   const metaRow: Row = new Array(colCount).fill(null);
   metaRow[0] = {
-    value: `Generated At: ${generatedAt} | Scope: ${scopeLabel} | Filters: ${filtersLabel}`,
+    value: neutralizeSpreadsheetFormula(
+      `Generated At: ${generatedAt} | Scope: ${scopeLabel} | Filters: ${filtersLabel}`
+    ),
     type: String,
     ...metaStyle,
     ...(colCount > 1 ? { columnSpan: colCount } : {}),
@@ -374,11 +375,18 @@ export const buildExcelWorkbook = async (
 
   const groupHeaderRow = buildGroupHeaderRow(columns, groupHeaderStyle);
   const fieldHeaderRow: Row = columns.map((col) => ({
-    value: col.label,
+    value: neutralizeSpreadsheetFormula(col.label),
     type: String,
     ...fieldHeaderStyle,
   }));
 
+  const INTEGER_NUMBER_COLUMNS = new Set([
+    'stock_quantity',
+    'alert_threshold',
+    'moq',
+    'pack_size',
+    'order_step',
+  ]);
   const stockFlagIndex = columns.findIndex((col: ExportColumn) => col.key === 'stock_flag');
   const dataRows: Row[] = rows.map((row, dataIndex) => {
     const stockFlag = String(row?.stock_flag || '');
@@ -396,13 +404,13 @@ export const buildExcelWorkbook = async (
         return {
           value: rawValue,
           type: Number,
-          format: '0.00',
+          format: INTEGER_NUMBER_COLUMNS.has(col.key) ? '0' : '0.00',
           ...cellStyle,
         };
       }
 
       return {
-        value: rawValue === null || rawValue === undefined ? '' : String(rawValue),
+        value: neutralizeSpreadsheetFormula(rawValue),
         type: String,
         ...cellStyle,
       };

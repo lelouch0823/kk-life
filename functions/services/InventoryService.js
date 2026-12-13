@@ -1,5 +1,6 @@
 import { generateId } from '../api/utils/id.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
+import { executeAtomicBatch } from '../lib/db/batch.js';
 import { ProductVariantRepository } from '../repositories/ProductVariantRepository.js';
 import { BadRequestError } from '../lib/hono/errors.js';
 import {
@@ -164,10 +165,13 @@ export class InventoryService {
     if (typeof this.db?.prepare === 'function') {
       const { statements } = await this.buildMutationStatements(payload);
       try {
-        await this.db.batch(statements);
+        await executeAtomicBatch(this.db, statements);
       } catch (error) {
-        // 余额越限（0099 CHECK）→ 409；负的 variant 增量由 WHERE 下限守卫拦截
-        throw normalizeInventoryWriteError(error, '库存不足，操作已回滚');
+        // 余额越限（0099 CHECK）或 variant 不存在 / 库存不足 changes()=1 断言 → 409
+        throw normalizeInventoryWriteError(
+          error,
+          mutation.quantityDelta < 0 ? '库存不足，操作已回滚' : '商品规格不存在或库存余额越限，操作已回滚'
+        );
       }
       await this.productProjectionRefreshService.refreshByVariantIds([mutation.variantId]);
     } else if (typeof this.variantRepo?.adjustStock === 'function') {
@@ -196,29 +200,22 @@ export class InventoryService {
     }
 
     if (typeof this.db?.prepare === 'function' && typeof this.db?.batch === 'function') {
-      // 按完整 mutation 分组提交，绝不跨 D1 batch 块拆裂单条 4~5 语句库存变更
-      const statementGroups = [];
+      // INV-07：强制单批原子提交（<= 100 语句），绝不隐式拆块造成部分提交与投影撕裂；
+      // 超大批量（如盘点）必须通过带项级幂等标记的显式分块服务（StocktakeService）执行。
+      const allStatements = [];
       for (const mutation of mutations) {
         const built = await this.buildMutationStatements(mutation);
-        if (built.statements.length > D1_MAX_BATCH_SIZE) {
-          throw new BadRequestError('单条库存变更超出单事务语句上限');
-        }
-        statementGroups.push(built.statements);
+        allStatements.push(...built.statements);
+      }
+      if (allStatements.length > D1_MAX_BATCH_SIZE) {
+        throw new BadRequestError(
+          `批量库存变更包含 ${allStatements.length} 条写入语句，超出单事务上限 ${D1_MAX_BATCH_SIZE}，请拆分批次提交`
+        );
       }
       try {
-        let chunk = [];
-        for (const group of statementGroups) {
-          if (chunk.length > 0 && chunk.length + group.length > D1_MAX_BATCH_SIZE) {
-            await this.db.batch(chunk);
-            chunk = [];
-          }
-          chunk.push(...group);
-        }
-        if (chunk.length > 0) {
-          await this.db.batch(chunk);
-        }
+        await executeAtomicBatch(this.db, allStatements);
       } catch (error) {
-        throw normalizeInventoryWriteError(error, '库存不足，操作已回滚');
+        throw normalizeInventoryWriteError(error, '库存不足或规格不存在，批量操作已整体回滚');
       }
       await this.productProjectionRefreshService.refreshByVariantIds(
         mutations.map((mutation) => mutation?.variantId)

@@ -22,13 +22,20 @@ function buildProductImportPayload(normalizedItem = {}) {
 }
 
 function normalizeBatchImportVariants(variants = []) {
-  return (Array.isArray(variants) ? variants : []).map((variant) => ({
-    ...variant,
-    cost_price: variant?.cost_price ?? 0,
-    stock_quantity: variant?.stock_quantity ?? 0,
-    alert_threshold: variant?.alert_threshold ?? 10,
-    status: variant?.status || 'active',
-  }));
+  return (Array.isArray(variants) ? variants : []).map((variant) => {
+    const normalized = {
+      ...variant,
+      cost_price: variant?.cost_price ?? 0,
+      alert_threshold: variant?.alert_threshold ?? 10,
+      status: variant?.status || 'active',
+    };
+    if (variant?.stock_quantity === undefined) {
+      delete normalized.stock_quantity;
+    } else {
+      normalized.stock_quantity = variant.stock_quantity;
+    }
+    return normalized;
+  });
 }
 
 function buildImportErrorLabel(item = {}) {
@@ -37,6 +44,7 @@ function buildImportErrorLabel(item = {}) {
 
 export async function executeProductCatalogBatchImport({
   db,
+  env = null,
   body = {},
   productRepo,
   variantRepo,
@@ -71,18 +79,25 @@ export async function executeProductCatalogBatchImport({
   const updatedProductIds = new Set();
   let nextRowIndex = 0;
 
-  for (const chunk of chunkBatchImportItems(items)) {
+  const pendingChunks = chunkBatchImportItems(items).map((chunk) =>
+    chunk.map((item) => ({ item, rowIndex: nextRowIndex++ }))
+  );
+
+  while (pendingChunks.length > 0) {
+    const chunkEntries = pendingChunks.shift();
     const existingState = await preloadBatchImportExistingState({
-      items: chunk,
+      items: chunkEntries.map((entry) => entry.item),
       productRepo,
       variantRepo,
       dimensionRepo,
     });
 
     const plans = [];
+    const deferredEntries = [];
     const seenNewSpusInChunk = new Set();
-    for (const item of chunk) {
-      const rowIndex = nextRowIndex++;
+    const seenTargetProductIdsInChunk = new Set();
+
+    for (const { item, rowIndex } of chunkEntries) {
       try {
         assertBatchItem(item);
         const normalizedItem = validateProductPayload(
@@ -90,7 +105,7 @@ export async function executeProductCatalogBatchImport({
             ...item,
             variants: normalizeVariantExternalCodes(normalizeBatchImportVariants(item.variants)),
           },
-          { requireVariants: true }
+          { requireVariants: true, allowOptionalStockQuantity: true }
         );
         const spu = normalizeSpu(normalizedItem.spu);
         const baseLabel = spu || normalizedItem.name;
@@ -99,6 +114,14 @@ export async function executeProductCatalogBatchImport({
 
         if (existingProduct) {
           const productId = existingProduct.id;
+          // CAT-05: 同块内重复命中同一既有 SPU 时推迟到下一微块串行重读最新快照，
+          // 杜绝多行共享陈旧快照导致后行失败回滚踩踏前行已提交数据。
+          if (seenTargetProductIdsInChunk.has(productId)) {
+            deferredEntries.push({ item, rowIndex });
+            continue;
+          }
+          seenTargetProductIdsInChunk.add(productId);
+
           const existingProductSnapshot =
             existingState.productsById.get(productId) || existingProduct;
           const existingVariantsSnapshot = existingState.variantsByProductId.get(productId) || [];
@@ -162,6 +185,7 @@ export async function executeProductCatalogBatchImport({
 
     await executeBulkProductImportUpsert({
       db,
+      env,
       plans,
       importMode,
       productRepo,
@@ -173,6 +197,10 @@ export async function executeProductCatalogBatchImport({
       conflicts,
       updatedProductIds,
     });
+
+    if (deferredEntries.length > 0) {
+      pendingChunks.unshift(deferredEntries);
+    }
   }
 
   summary.conflicts = conflicts.length;

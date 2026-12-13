@@ -4,8 +4,6 @@ import { requirePermission } from '../../middleware/auth.js';
 import { withCache } from '../../middleware/cache.js';
 
 import {
-  generateId,
-  generateShareToken,
   timestampToIso,
   MSG,
   getShareUrl,
@@ -14,12 +12,12 @@ import {
 
 import { FolderRepository } from '../../../../repositories/FolderRepository.js';
 import { FileRepository } from '../../../../repositories/FileRepository.js';
-import { NotFoundError, BadRequestError, ForbiddenError, ConflictError } from '../../errors.js';
-import { requireEntity } from '../../_shared/route-helpers.js';
+import { FolderLifecycleService } from '../../../../services/FolderLifecycleService.js';
+import { FolderShareService } from '../../../../services/FolderShareService.js';
+import { NotFoundError, BadRequestError } from '../../errors.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
-import { encodeSharePasswordForStorage } from '../../../../api/utils/id.js';
 import { storeFile } from '../../../../api/utils/file-utils.js';
 import {
   CreateFolderSchema,
@@ -128,18 +126,16 @@ app.get('/', withCache(30), async (c) => {
 });
 
 /**
- * GET /api/manage/folders/:id - 获取文件夹详情
+ * GET /api/manage/folders/:id - 获取活跃文件夹详情（仅限 is_deleted = 0）
  */
 app.get('/:id', withCache(60), async (c) => {
   const { env } = c;
   const folderId = c.req.param('id');
   const folderRepo = new FolderRepository(env.DB);
   const fileRepo = new FileRepository(env.DB);
+  const lifecycleService = new FolderLifecycleService(env.DB, { folderRepo, fileRepo });
 
-  const folder = await requireEntity(
-    folderRepo.findById(folderId),
-    () => new NotFoundError(MSG.FOLDER.NOT_FOUND)
-  );
+  const folder = await lifecycleService.assertActiveFolder(folderId);
 
   // 并行获取子文件夹和文件
   const [subfolders, files, breadcrumbs] = await Promise.all([
@@ -192,48 +188,23 @@ app.post(
   zValidator('json', CreateFolderSchema),
   async (c) => {
     const { env } = c;
-    const { name, description, parentId, isPublic, password } = c.req.valid('json');
-    const folderRepo = new FolderRepository(env.DB);
-    const trimmedName = name.trim();
-    const trimmedDescription = String(description || '').trim();
-
-    if (parentId) {
-      const parent = await folderRepo.findById(parentId);
-      if (!parent) throw new BadRequestError(MSG.FOLDER.PARENT_NOT_FOUND);
-    }
-
-    const hasConflict = await folderRepo.checkNameConflict(parentId, trimmedName);
-    if (hasConflict)
-      throw new ConflictError(MSG.FOLDER.NAME_CONFLICT || '当前目录下已存在同名文件夹');
-
-    const folderId = generateId();
-    const shareToken = isPublic ? generateShareToken() : null;
+    const payload = c.req.valid('json');
+    const lifecycleService = new FolderLifecycleService(env.DB);
     const pepper = env.PASSWORD_PEPPER || env.JWT_SECRET;
-    const nowMs = Date.now();
 
-    await folderRepo.create({
-      id: folderId,
-      parentId: parentId || null,
-      name: trimmedName,
-      description: trimmedDescription,
-      shareToken,
-      isPublic,
-      password: await encodeSharePasswordForStorage(password, pepper),
-      createdAt: nowMs,
-      updatedAt: nowMs,
-    });
+    const created = await lifecycleService.createFolder(payload, { pepper });
 
     await publishSingleDomainEventAndPoll(
       c,
       {
         event_type: 'folder_created',
         aggregate_type: 'folder',
-        aggregate_id: folderId,
+        aggregate_id: created.id,
         payload: {
-          folder_id: folderId,
+          folder_id: created.id,
         },
       },
-      `folder-create:${folderId}`
+      `folder-create:${created.id}`
     );
     scheduleAuditEvent(c, {
       domain: 'folders',
@@ -241,24 +212,24 @@ app.post(
       result: 'success',
       severity: 'high',
       targetType: 'folder',
-      targetId: folderId,
-      target_label: trimmedName,
-      summary: `Created folder ${trimmedName}`,
-      metadata: { parentId: parentId || null, isPublic },
+      targetId: created.id,
+      target_label: created.name,
+      summary: `Created folder ${created.name}`,
+      metadata: { parentId: created.parentId || null, isPublic: created.isPublic },
     });
 
     return c.json(
       {
         success: true,
         data: {
-          id: folderId,
-          name: trimmedName,
-          description: trimmedDescription,
-          parentId,
-          shareToken,
-          isPublic,
-          shareUrl: getShareUrl(shareToken),
-          createdAt: nowMs,
+          id: created.id,
+          name: created.name,
+          description: created.description,
+          parentId: created.parentId,
+          shareToken: created.shareToken,
+          isPublic: created.isPublic,
+          shareUrl: getShareUrl(created.shareToken),
+          createdAt: created.createdAt,
         },
       },
       201
@@ -277,65 +248,10 @@ app.put(
     const { env } = c;
     const folderId = c.req.param('id');
     const data = c.req.valid('json');
-    const folderRepo = new FolderRepository(env.DB);
+    const lifecycleService = new FolderLifecycleService(env.DB);
+    const pepper = env.PASSWORD_PEPPER || env.JWT_SECRET;
 
-    const folder = await requireEntity(
-      folderRepo.findById(folderId),
-      () => new NotFoundError(MSG.FOLDER.NOT_FOUND)
-    );
-
-    const updates = {};
-
-    // 判断是否需要进行重名校验
-    let checkParentId = folder.parent_id;
-    let checkName = folder.name;
-    if (data.parentId !== undefined) checkParentId = data.parentId || null;
-    if (data.name !== undefined) checkName = data.name.trim();
-
-    if (data.name !== undefined || data.parentId !== undefined) {
-      if (checkParentId !== folder.parent_id || checkName !== folder.name) {
-        const hasConflict = await folderRepo.checkNameConflict(checkParentId, checkName, folderId);
-        if (hasConflict)
-          throw new ConflictError(MSG.FOLDER.NAME_CONFLICT || '在目标目录下已存在同名文件夹');
-      }
-    }
-
-    if (data.name !== undefined) updates.name = data.name.trim();
-    if (data.description !== undefined) updates.description = String(data.description || '').trim();
-    if (data.isPublic !== undefined) updates.is_public = data.isPublic ? 1 : 0;
-    if (data.password !== undefined) {
-      const pepper = env.PASSWORD_PEPPER || env.JWT_SECRET;
-      updates.password = await encodeSharePasswordForStorage(data.password, pepper);
-    }
-    if (data.parentId !== undefined) {
-      if (data.parentId) {
-        const isDescendant = await folderRepo.isDescendantOrSelf(folderId, data.parentId);
-        if (isDescendant) {
-          throw new BadRequestError(MSG.FOLDER.MOVE_TO_SELF);
-        }
-      }
-      updates.parent_id = data.parentId;
-    }
-    if (data.shareExpiresAt !== undefined) updates.share_expires_at = data.shareExpiresAt;
-
-    // C-R5（F-7）：撤销分享时清除令牌——share_token 保留会让"再次开启分享"
-    // 重新激活旧 URL，曾持有链接者无需新信息即恢复访问
-    if (data.shareToken === null) {
-      updates.share_token = null;
-    }
-
-    // 自动生成分享令牌（同请求撤销+重开时以清空后的有效值判断）
-    const effectiveShareToken =
-      updates.share_token !== undefined ? updates.share_token : folder.share_token;
-    if ((data.isPublic === true || data.shareExpiresAt !== undefined) && !effectiveShareToken) {
-      updates.share_token = generateShareToken();
-    }
-
-    await folderRepo.update(folderId, updates);
-    const updated = await requireEntity(
-      folderRepo.findById(folderId),
-      () => new NotFoundError(MSG.FOLDER.NOT_FOUND)
-    );
+    const updated = await lifecycleService.updateFolder(folderId, data, { pepper });
 
     await publishSingleDomainEventAndPoll(
       c,
@@ -376,19 +292,9 @@ app.put(
 app.delete('/:id', requirePermission('folders:delete'), async (c) => {
   const { env } = c;
   const folderId = c.req.param('id');
-  const folderRepo = new FolderRepository(env.DB);
+  const lifecycleService = new FolderLifecycleService(env.DB);
 
-  if (folderId === 'root') throw new BadRequestError(MSG.FOLDER.ROOT_CANNOT_DELETE);
-
-  const folder = await requireEntity(
-    folderRepo.findById(folderId),
-    () => new NotFoundError(MSG.FOLDER.NOT_FOUND)
-  );
-
-  if (folder.is_system) throw new ForbiddenError(MSG.FOLDER.SYSTEM_FOLDER_DELETE);
-
-  // 软删除
-  await folderRepo.softDelete(folderId);
+  const folder = await lifecycleService.softDeleteFolder(folderId);
 
   await publishSingleDomainEventAndPoll(
     c,
@@ -417,7 +323,7 @@ app.delete('/:id', requirePermission('folders:delete'), async (c) => {
 });
 
 /**
- * PUT /api/manage/folders/:id/share - 更新分享设置
+ * PUT /api/manage/folders/:id/share - 更新分享设置（统一委托 FolderShareService）
  */
 app.put(
   '/:id/share',
@@ -425,12 +331,11 @@ app.put(
   zValidator('json', ShareSettingsSchema),
   async (c) => {
     const id = c.req.param('id');
-    const { isPublic, password, expiresAt } = c.req.valid('json');
-    const repo = new FolderRepository(c.env.DB);
-
-    // 使用 Repository 封装的分享设置更新（传入 pepper 用于密码哈希）
+    const payload = c.req.valid('json');
+    const shareService = new FolderShareService(c.env.DB);
     const pepper = c.env?.PASSWORD_PEPPER || c.env?.JWT_SECRET;
-    const shareInfo = await repo.updateShareSettings(id, { isPublic, password, expiresAt }, pepper);
+
+    const shareInfo = await shareService.updateFolderShare(id, payload, { pepper });
 
     await publishSingleDomainEventAndPoll(
       c,
@@ -452,36 +357,36 @@ app.put(
       severity: 'high',
       targetType: 'folder',
       targetId: id,
-      target_label: id,
+      target_label: shareInfo.folderName || id,
       summary: `Updated folder share settings ${id}`,
     });
 
     return c.json({
       success: true,
       data: {
-        shareToken: shareInfo?.share_token,
-        isPublic: !!shareInfo?.is_public,
-        hasPassword: Boolean(shareInfo?.has_password ?? shareInfo?.password),
-        expiresAt: shareInfo?.share_expires_at,
+        shareToken: shareInfo.shareToken,
+        isPublic: shareInfo.isPublic,
+        hasPassword: shareInfo.hasPassword,
+        expiresAt: shareInfo.expiresAt,
+        shareUrl: getShareUrl(shareInfo.shareToken),
       },
     });
   }
 );
 
 /**
- * POST /api/manage/folders/:id/upload - 上传文件到文件夹
+ * POST /api/manage/folders/:id/upload - 上传文件到活跃文件夹
  */
 app.post('/:id/upload', requirePermission('files:write'), async (c) => {
   const folderId = c.req.param('id');
   const { env } = c;
   const user = c.get('user');
-  const folderRepo = new FolderRepository(env.DB);
+  const lifecycleService = new FolderLifecycleService(env.DB);
 
-  // 1. 验证文件夹是否存在
-  const folder = await requireEntity(
-    folderRepo.findById(folderId),
-    () => new NotFoundError(MSG.FOLDER.NOT_FOUND)
-  );
+  // 1. 验证文件夹存在且处于活跃状态（严禁向回收站目录写入活跃文件）
+  const folder = await lifecycleService.assertActiveFolder(folderId, {
+    notFoundError: () => new NotFoundError(MSG.FOLDER.NOT_FOUND),
+  });
 
   // 2. 获取上传文件（与 upload.js 一致：校验字段是文件对象而非字符串）
   const formData = await c.req.parseBody();

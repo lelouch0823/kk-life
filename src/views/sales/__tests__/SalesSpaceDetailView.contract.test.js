@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushPromises, mount, shallowMount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
 import SalesSpaceDetailView from '../SalesSpaceDetailView.vue';
 
@@ -44,19 +44,50 @@ describe('SalesSpaceDetailView contract', () => {
       }),
     });
 
-    shallowMount(SalesSpaceDetailView, {
+    mount(SalesSpaceDetailView, {
       global: {
         provide: {
           salesContext: {
             salesperson: ref({ id: 'sp-1', name: 'Alice' }),
           },
         },
+        stubs: {
+          AppIcon: true,
+          AppImage: true,
+          Skeleton: true,
+          EmptyState: true,
+        },
       },
     });
 
     await flushPromises();
 
-    expect(mocks.requestSales).toHaveBeenCalledWith('/api/sales/spaces/space-1');
+    expect(mocks.requestSales).toHaveBeenCalledWith('/api/sales/spaces/space-1', {
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('surfaces real 403/404 server error message instead of generic fallback', async () => {
+    mocks.requestSales.mockRejectedValueOnce(new Error('您无权访问此空间'));
+
+    const wrapper = mount(SalesSpaceDetailView, {
+      global: {
+        provide: {
+          salesContext: {
+            salesperson: ref({ id: 'sp-1', name: 'Alice' }),
+          },
+        },
+        stubs: {
+          AppIcon: true,
+          AppImage: true,
+          Skeleton: true,
+          EmptyState: true,
+        },
+      },
+    });
+
+    await flushPromises();
+    expect(wrapper.text()).toContain('您无权访问此空间');
   });
 
   it('renders document spaces through a dedicated document template', async () => {

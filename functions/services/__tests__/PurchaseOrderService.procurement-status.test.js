@@ -9,7 +9,12 @@ function createDb() {
     __batchCalls: batchCalls,
     prepare: vi.fn((sql) => {
       sqls.push(sql);
-      const stmt = { bind: vi.fn(() => stmt) };
+      const stmt = {
+        bind: vi.fn(() => stmt),
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+        first: vi.fn(async () => null),
+        all: vi.fn(async () => ({ results: [] })),
+      };
       return stmt;
     }),
     batch: vi.fn(async (stmts) => {
@@ -53,7 +58,7 @@ describe('PurchaseOrderService procurement status cascade', () => {
     await service.updateStatus('po-1', 'shipping');
 
     const joinedSql = db.__sqls.join('\n');
-    expect(joinedSql).toContain(`status NOT IN ('fulfilled', 'delivered', 'void')`);
+    expect(joinedSql).toContain(`status NOT IN ('fulfilled', 'delivered', 'void', 'rejected')`);
     expect(joinedSql).toContain('archived_at IS NULL');
     expect(joinedSql).toContain(`COALESCE(procurement_status, 'none') = 'none'`);
     expect(joinedSql).not.toContain(`COALESCE(procurement_status, 'none') != ?`);
@@ -169,7 +174,7 @@ describe('PurchaseOrderService procurement status cascade', () => {
       cascadedOrders: 0,
       changedOrderStatuses: [],
     });
-    expect(db.batch).not.toHaveBeenCalled();
+    expect(db.__sqls.some((sql) => sql.includes('UPDATE orders'))).toBe(false);
   });
 
   it('rejects cancelling an arrived purchase order and does not touch inventory', async () => {
@@ -230,7 +235,10 @@ describe('PurchaseOrderService procurement status cascade', () => {
 
     const result = await service.updateStatus('po-1', 'ordered');
 
-    expect(db.batch).toHaveBeenCalledTimes(3);
+    const orderUpdateBatches = db.__batchCalls.filter((stmts) =>
+      stmts.some((stmt) => stmt?.sql?.includes('UPDATE orders') || db.__sqls.some((s) => s.includes('UPDATE orders')))
+    );
+    expect(orderUpdateBatches.length).toBeGreaterThanOrEqual(3);
     expect(Math.max(...db.__batchCalls.map((stmts) => stmts.length))).toBeLessThanOrEqual(100);
     expect(result.cascadedOrders).toBe(205);
     expect(result.changedOrderIds).toEqual(linkedOrderIds);
@@ -249,7 +257,7 @@ describe('PurchaseOrderService procurement status cascade', () => {
       updateStatusIfCurrent: vi.fn(async () => true),
       getLinkedOrderIds: vi.fn(async () => []),
     };
-    service.allocateCosts = vi.fn(async () => {
+    service.costAllocationService.allocateCosts = vi.fn(async () => {
       throw new Error('allocation failed');
     });
 

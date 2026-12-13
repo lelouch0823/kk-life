@@ -1,31 +1,32 @@
 /**
- * 定时任务：读模型投影对账（reconcile）
+ * 定时任务：读模型投影对账与安全状态清理（reconcile）
  * 触发方式：外部 Cron 服务调用 GET/POST /api/cron/reconcile（建议低频，如每日）
  * 鉴权：Header Authorization: Bearer <CRON_SECRET>
  *
- * 目的（审查 C-M7）：demand/snapshot/product 等投影全部是"事件驱动增量更新"，
- * 任何一次漏写都会永久漂移且无自愈入口。本任务按变体维度带显式 LIMIT 分批重算，
- * 作为最终一致性的兜底对账。分批处理与单次上限避免超过 Workers CPU 限额。
+ * SOTA 加固（OUT-09 / OUT-12）：
+ * - 接入 guardCronRoute（405 / 401 恒时鉴权 / UUID 租约锁 / 安全响应头 / 500 脱敏 / 审计）
+ * - 分页续跑期间（hasMore === true）不再每页重复触发全量 productProjection / systemStats / inventoryDrift，
+ *   仅在尾页（!hasMore）或显式传入 ?includeGlobal=1 时执行全局投影重算与安全状态清理
+ * - 同步分批限量清理过期的 login_lockouts 与 ai_rate_limit_buckets（0123_ 表），防止表体积无限增长
  */
 
-import { success, error } from '../utils/response.js';
-import { isCronAuthorized } from '../utils/cron-auth.js';
+import { success } from '../utils/response.js';
+import { guardCronRoute } from '../../lib/cron/runner.js';
 import { chunkArray } from '../../lib/db/batch.js';
 import { VariantDemandProjectionRefreshService } from '../../services/VariantDemandProjectionRefreshService.js';
 import { VariantSnapshotProjectionRefreshService } from '../../services/VariantSnapshotProjectionRefreshService.js';
 import { ProductProjectionRefreshService } from '../../services/ProductProjectionRefreshService.js';
 import { SystemStatsProjectionRefreshService } from '../../services/SystemStatsProjectionRefreshService.js';
 
-// D1 单条 SQL 绑定参数硬上限为 100；部分投影刷新语句含固定参数（如 timestamp），
-// 控制单批 <= 90 避免 1 + 100 = 101 溢出崩溃
 export const D1_CHUNK_SIZE = 90;
-// 单次 Cron 请求处理的变体硬上限（可通过 ?limit= 与 ?cursor= 分段续跑）
 export const DEFAULT_MAX_VARIANTS_PER_RUN = 1800;
 const MAX_ALLOWED_VARIANTS_PER_RUN = 5000;
+const SECURITY_CLEANUP_BATCH_LIMIT = 500;
 
 function parseReconcileParams(requestUrl) {
   let cursor = null;
   let maxVariants = DEFAULT_MAX_VARIANTS_PER_RUN;
+  let forceGlobal = false;
 
   try {
     const url = new URL(requestUrl);
@@ -37,139 +38,191 @@ function parseReconcileParams(requestUrl) {
     if (Number.isFinite(rawLimit) && rawLimit > 0) {
       maxVariants = Math.min(Math.floor(rawLimit), MAX_ALLOWED_VARIANTS_PER_RUN);
     }
+    const rawIncludeGlobal = String(url.searchParams.get('includeGlobal') || '').toLowerCase();
+    forceGlobal = rawIncludeGlobal === '1' || rawIncludeGlobal === 'true';
   } catch {
     // 忽略非法 URL，回退默认参数
   }
 
-  return { cursor, maxVariants };
+  return { cursor, maxVariants, forceGlobal };
 }
 
-export async function onRequest(context) {
-  const { env, request } = context;
+/**
+ * 清理过期的原子防爆破锁（login_lockouts）与 AI 配额桶（ai_rate_limit_buckets）
+ * 单次限量分批删除，容错不阻断主对账流程
+ */
+export async function cleanupExpiredSecurityState(db, nowTs = Date.now(), { batchLimit = SECURITY_CLEANUP_BATCH_LIMIT } = {}) {
+  const safeLimit = Math.min(Math.max(Number(batchLimit) || SECURITY_CLEANUP_BATCH_LIMIT, 1), 1000);
+  let loginLockoutsDeleted = 0;
+  let aiRateLimitBucketsDeleted = 0;
 
-  if (!isCronAuthorized(request, env)) {
-    return error('Unauthorized', 401);
+  try {
+    const lockoutRes = await db
+      .prepare(
+        `DELETE FROM login_lockouts
+         WHERE lock_key IN (
+           SELECT lock_key
+           FROM login_lockouts
+           WHERE window_expires_at < ?
+             AND locked_until < ?
+           LIMIT ?
+         )`
+      )
+      .bind(nowTs, nowTs, safeLimit)
+      .run();
+    loginLockoutsDeleted = Number(lockoutRes?.meta?.changes || 0);
+  } catch (err) {
+    console.warn('[reconcile] login_lockouts cleanup skipped:', err?.message || err);
   }
 
   try {
-    const db = env.DB;
-    const { cursor: initialCursor, maxVariants } = parseReconcileParams(request.url);
-
-    const demandService = new VariantDemandProjectionRefreshService(db);
-    const snapshotService = new VariantSnapshotProjectionRefreshService(db);
-    const productProjectionService = new ProductProjectionRefreshService(db);
-
-    // 1. 按 keyset 游标 + 显式 LIMIT 分批拉取非归档变体（COALESCE 兼容 status IS NULL）
-    let cursor = initialCursor;
-    let totalVariants = 0;
-    let batches = 0;
-    let hasMore = false;
-
-    while (totalVariants < maxVariants) {
-      const remaining = maxVariants - totalVariants;
-      const pageLimit = Math.min(D1_CHUNK_SIZE, remaining);
-
-      const statement =
-        cursor === null
-          ? db
-              .prepare(
-                `SELECT id
-                 FROM product_variants
-                 WHERE COALESCE(status, '') != ?
-                 ORDER BY id ASC
-                 LIMIT ?`
-              )
-              .bind('archived', pageLimit)
-          : db
-              .prepare(
-                `SELECT id
-                 FROM product_variants
-                 WHERE COALESCE(status, '') != ?
-                   AND id > ?
-                 ORDER BY id ASC
-                 LIMIT ?`
-              )
-              .bind('archived', cursor, pageLimit);
-
-      const { results: pageRows = [] } = await statement.all();
-      if (!pageRows || pageRows.length === 0) {
-        break;
-      }
-
-      const pageIds = pageRows.map((row) => row.id).filter(Boolean);
-      if (pageIds.length === 0) {
-        break;
-      }
-
-      const lastIdInPage = pageIds[pageIds.length - 1];
-      if (cursor !== null && lastIdInPage === cursor) {
-        // 防御性进度守卫：若游标无前进则中止循环
-        break;
-      }
-
-      for (const chunk of chunkArray(pageIds, D1_CHUNK_SIZE)) {
-        await demandService.refreshByVariantIds(chunk);
-        await snapshotService.refreshByVariantIds(chunk);
-        batches += 1;
-      }
-
-      totalVariants += pageIds.length;
-      cursor = lastIdInPage;
-
-      // 若返回条数小于请求页大小，或超过页大小（如非标准 mock 未遵守 LIMIT），表示本轮已取完
-      if (pageRows.length < pageLimit || pageRows.length > pageLimit) {
-        break;
-      }
-
-      if (totalVariants >= maxVariants) {
-        const nextCheck = await db
-          .prepare(
-            `SELECT id
-             FROM product_variants
-             WHERE COALESCE(status, '') != ?
-               AND id > ?
-             ORDER BY id ASC
-             LIMIT 1`
-          )
-          .bind('archived', cursor)
-          .all();
-        hasMore = (nextCheck?.results?.length || 0) > 0;
-        break;
-      }
-    }
-
-    // 2. 商品投影与系统统计全量重算
-    await productProjectionService.refreshAll();
-    const systemStats = new SystemStatsProjectionRefreshService(db);
-    await systemStats.refreshManageStats();
-    await systemStats.refreshDashboardOverview();
-
-    // 3. R15.2（发现 16）：库存余额对账 dry-run——按变体对比 Σ(影响 on_hand 的 ledger 事件) 与当前余额
-    const inventoryDrift = await reconcileInventoryBalances(db);
-
-    return success(
-      {
-        variants: totalVariants,
-        batches,
-        chunkSize: D1_CHUNK_SIZE,
-        hasMore,
-        nextCursor: hasMore ? cursor : null,
-        inventoryDrift,
-      },
-      'Projection reconcile completed'
-    );
+    const bucketRes = await db
+      .prepare(
+        `DELETE FROM ai_rate_limit_buckets
+         WHERE rowid IN (
+           SELECT rowid
+           FROM ai_rate_limit_buckets
+           WHERE expires_at < ?
+           LIMIT ?
+         )`
+      )
+      .bind(nowTs, safeLimit)
+      .run();
+    aiRateLimitBucketsDeleted = Number(bucketRes?.meta?.changes || 0);
   } catch (err) {
-    console.error('Cron reconcile failed:', err);
-    return error(`Reconcile Failed: ${err.message}`, 500);
+    console.warn('[reconcile] ai_rate_limit_buckets cleanup skipped:', err?.message || err);
   }
+
+  return {
+    loginLockoutsDeleted,
+    aiRateLimitBucketsDeleted,
+  };
+}
+
+export async function onRequest(context) {
+  return guardCronRoute(context, {
+    scope: 'reconcile',
+    leaseMs: 120_000,
+    allowedMethods: ['GET', 'POST'],
+    handler: async ({ env, request }) => {
+      const db = env.DB;
+      const { cursor: initialCursor, maxVariants, forceGlobal } = parseReconcileParams(request.url);
+
+      const demandService = new VariantDemandProjectionRefreshService(db);
+      const snapshotService = new VariantSnapshotProjectionRefreshService(db);
+      const productProjectionService = new ProductProjectionRefreshService(db);
+
+      // 1. 按 keyset 游标 + 显式 LIMIT 分批拉取非归档变体（COALESCE 兼容 status IS NULL）
+      let cursor = initialCursor;
+      let totalVariants = 0;
+      let batches = 0;
+      let hasMore = false;
+
+      while (totalVariants < maxVariants) {
+        const remaining = maxVariants - totalVariants;
+        const pageLimit = Math.min(D1_CHUNK_SIZE, remaining);
+
+        const statement =
+          cursor === null
+            ? db
+                .prepare(
+                  `SELECT id
+                   FROM product_variants
+                   WHERE COALESCE(status, '') != ?
+                   ORDER BY id ASC
+                   LIMIT ?`
+                )
+                .bind('archived', pageLimit)
+            : db
+                .prepare(
+                  `SELECT id
+                   FROM product_variants
+                   WHERE COALESCE(status, '') != ?
+                     AND id > ?
+                   ORDER BY id ASC
+                   LIMIT ?`
+                )
+                .bind('archived', cursor, pageLimit);
+
+        const { results: pageRows = [] } = await statement.all();
+        if (!pageRows || pageRows.length === 0) {
+          break;
+        }
+
+        const pageIds = pageRows.map((row) => row.id).filter(Boolean);
+        if (pageIds.length === 0) {
+          break;
+        }
+
+        const lastIdInPage = pageIds[pageIds.length - 1];
+        if (cursor !== null && lastIdInPage === cursor) {
+          break;
+        }
+
+        for (const chunk of chunkArray(pageIds, D1_CHUNK_SIZE)) {
+          await demandService.refreshByVariantIds(chunk);
+          await snapshotService.refreshByVariantIds(chunk);
+          batches += 1;
+        }
+
+        totalVariants += pageIds.length;
+        cursor = lastIdInPage;
+
+        if (pageRows.length < pageLimit || pageRows.length > pageLimit) {
+          break;
+        }
+
+        if (totalVariants >= maxVariants) {
+          const nextCheck = await db
+            .prepare(
+              `SELECT id
+               FROM product_variants
+               WHERE COALESCE(status, '') != ?
+                 AND id > ?
+               ORDER BY id ASC
+               LIMIT 1`
+            )
+            .bind('archived', cursor)
+            .all();
+          hasMore = (nextCheck?.results?.length || 0) > 0;
+          break;
+        }
+      }
+
+      // 2. 仅在尾页（!hasMore）或显式指定 includeGlobal=1 时执行全局投影重算、对账与过期安全表清理
+      const shouldRunGlobal = !hasMore || forceGlobal;
+      let inventoryDrift = null;
+      let securityCleanup = null;
+
+      if (shouldRunGlobal) {
+        await productProjectionService.refreshAll();
+        const systemStats = new SystemStatsProjectionRefreshService(db);
+        await systemStats.refreshManageStats();
+        await systemStats.refreshDashboardOverview();
+        inventoryDrift = await reconcileInventoryBalances(db);
+        securityCleanup = await cleanupExpiredSecurityState(db, Date.now());
+      }
+
+      return success(
+        {
+          variants: totalVariants,
+          batches,
+          chunkSize: D1_CHUNK_SIZE,
+          hasMore,
+          nextCursor: hasMore ? cursor : null,
+          globalRefreshed: shouldRunGlobal,
+          inventoryDrift,
+          ...(securityCleanup ? { securityCleanup } : {}),
+        },
+        'Projection reconcile completed'
+      );
+    },
+  });
 }
 
 /**
  * 库存余额对账（只读）：Σ(inventory_ledger.quantity_delta) vs
  * inventory_balances.on_hand，按变体报告差异。
- * ledger 是 append-only 台账（所有写路径与余额同 batch 落账），理论上
- * Σ=on_hand 恒成立；漂移意味着存在绕过台账的写入（如修复前的目录直改），
- * 需要人工对账修复。
  */
 export async function reconcileInventoryBalances(db) {
   const { results: driftRows } = await db

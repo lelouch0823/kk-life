@@ -2,9 +2,10 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { ProductRepository } from '../../../../../../repositories/ProductRepository.js';
 import { ProductDimensionRepository } from '../../../../../../repositories/ProductDimensionRepository.js';
+import { safeWaitUntil } from '../../../../../../lib/async/wait-until.js';
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
-import { NotFoundError, BadRequestError } from '../../../../errors.js';
+import { NotFoundError } from '../../../../errors.js';
 import {
   CreateDimensionSchema,
   UpdateDimensionSchema,
@@ -25,26 +26,17 @@ const PRODUCT_DIMENSION_VALUE_CREATE_COMMAND_TYPE = 'product_dimension_value_cre
 const PRODUCT_DIMENSION_VALUE_ARCHIVE_COMMAND_TYPE = 'product_dimension_value_archive';
 const PRODUCT_DIMENSION_VALUE_RESTORE_COMMAND_TYPE = 'product_dimension_value_restore';
 
-function getSafeExecutionCtx(c) {
-  let executionCtx = null;
+function toSafeExecutionCtxAdapter(c) {
+  let hasCtx = false;
   try {
-    executionCtx = c?.executionCtx || null;
+    hasCtx = Boolean(c?.executionCtx && typeof c.executionCtx.waitUntil === 'function');
   } catch {
-    executionCtx = null;
+    hasCtx = false;
   }
-  if (!executionCtx || typeof executionCtx.waitUntil !== 'function') {
-    return null;
-  }
+  if (!hasCtx) return null;
   return {
     waitUntil(promise) {
-      const guarded = Promise.resolve(promise).catch((err) => {
-        console.error('[products/dimensions] background waitUntil task failed:', err);
-      });
-      try {
-        executionCtx.waitUntil(guarded);
-      } catch {
-        // Ignore missing/closed executionCtx in non-Worker runtimes
-      }
+      safeWaitUntil(c, promise, 'products/dimensions');
     },
   };
 }
@@ -149,12 +141,6 @@ app.post('/:id/dimensions', zValidator('json', CreateDimensionSchema), async (c)
         summary: `Created dimension on product ${productId}`,
       });
     },
-    mapDomainError: (error) => {
-      if (error instanceof NotFoundError || error instanceof BadRequestError) {
-        throw error;
-      }
-      throw new BadRequestError(error.message || 'Create dimension failed');
-    },
   });
 });
 
@@ -197,12 +183,6 @@ app.patch('/:id/dimensions/:dimensionId', zValidator('json', UpdateDimensionSche
         target_label: productId,
         summary: `Updated dimension ${dimensionId} on product ${productId}`,
       });
-    },
-    mapDomainError: (error) => {
-      if (error instanceof NotFoundError || error instanceof BadRequestError) {
-        throw error;
-      }
-      throw new BadRequestError(error.message || 'Update dimension failed');
     },
   });
 });
@@ -262,12 +242,10 @@ app.patch(
           archivedDimension = await dimensionRepo.archiveDimension(productId, dimensionId);
         }
 
-        // 刷新商品投影表：投影是最终一致的派生数据，刷新失败不应让已完成的
-        // 归档操作报错（失败会被记录并通过后续事件重试），保持拆分前的非严格模式
         const { ProductProjectionRefreshService } =
           await import('../../../../../../services/ProductProjectionRefreshService.js');
         const refreshService = new ProductProjectionRefreshService(env.DB);
-        await refreshService.refreshByProductId(productId, getSafeExecutionCtx(c));
+        await refreshService.refreshByProductId(productId, toSafeExecutionCtxAdapter(c));
 
         return { success: true, data: { dimension: archivedDimension, effect } };
       },
@@ -288,12 +266,6 @@ app.patch(
           target_label: productId,
           summary: `Archived dimension ${dimensionId} on product ${productId}`,
         });
-      },
-      mapDomainError: (error) => {
-        if (error instanceof NotFoundError || error instanceof BadRequestError) {
-          throw error;
-        }
-        throw new BadRequestError(error.message || 'Archive dimension failed');
       },
     });
   }
@@ -344,12 +316,6 @@ app.post(
           summary: `Created dimension value on product ${productId}`,
         });
       },
-      mapDomainError: (error) => {
-        if (error instanceof NotFoundError || error instanceof BadRequestError) {
-          throw error;
-        }
-        throw new BadRequestError(error.message || 'Add value failed');
-      },
     });
   }
 );
@@ -369,14 +335,22 @@ app.patch('/:id/values/:valueId/archive', async (c) => {
     inFlightMessage: '当前幂等键对应的商品规格值归档命令仍在处理中',
     execute: async () => {
       await ensureProductExists(productRepo, productId);
-      const effect = await dimensionRepo.archiveVariantsByValue(productId, valueId);
-      const value = await dimensionRepo.archiveValue(productId, valueId);
+      let value = null;
+      let effect = null;
+      if (typeof dimensionRepo.archiveValueWithVariants === 'function') {
+        const archived = await dimensionRepo.archiveValueWithVariants(productId, valueId);
+        value = archived.value;
+        effect = archived.effect;
+      } else {
+        effect = await dimensionRepo.archiveVariantsByValue(productId, valueId);
+        value = await dimensionRepo.archiveValue(productId, valueId);
+      }
 
       // 归档规格值会同步归档关联变体，必须先刷新 product_projection 再发缓存失效事件
       const { ProductProjectionRefreshService } =
         await import('../../../../../../services/ProductProjectionRefreshService.js');
       const refreshService = new ProductProjectionRefreshService(env.DB);
-      await refreshService.refreshByProductId(productId, getSafeExecutionCtx(c));
+      await refreshService.refreshByProductId(productId, toSafeExecutionCtxAdapter(c));
 
       return { success: true, data: { value, effect } };
     },
@@ -397,12 +371,6 @@ app.patch('/:id/values/:valueId/archive', async (c) => {
         target_label: productId,
         summary: `Archived dimension value ${valueId} on product ${productId}`,
       });
-    },
-    mapDomainError: (error) => {
-      if (error instanceof NotFoundError || error instanceof BadRequestError) {
-        throw error;
-      }
-      throw new BadRequestError(error.message || 'Archive value failed');
     },
   });
 });
@@ -443,12 +411,6 @@ app.patch('/:id/values/:valueId/restore', async (c) => {
         summary: `Restored dimension value ${valueId} on product ${productId}`,
       });
     },
-    mapDomainError: (error) => {
-      if (error instanceof NotFoundError || error instanceof BadRequestError) {
-        throw error;
-      }
-      throw new BadRequestError(error.message || 'Restore value failed');
-    },
   });
 });
 
@@ -460,12 +422,8 @@ app.post('/:id/dimensions/impact', zValidator('json', DimensionImpactPreviewSche
   await ensureProductExists(productRepo, productId);
 
   const dimensionRepo = new ProductDimensionRepository(env.DB);
-  try {
-    const result = await dimensionRepo.getImpactPreview(productId, body);
-    return c.json({ success: true, data: result });
-  } catch (error) {
-    throw new BadRequestError(error.message || 'Impact preview failed');
-  }
+  const result = await dimensionRepo.getImpactPreview(productId, body);
+  return c.json({ success: true, data: result });
 });
 
 export default app;

@@ -5,6 +5,12 @@ import { parsePagination } from '../../_shared/route-helpers.js';
 import { resolveDataScope } from '../../_shared/data-scope.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
+import { bumpCacheGeneration, CACHE_SCOPES } from '../../_shared/cache-generation.js';
+import {
+  buildRequestFingerprint,
+  getCommandScopeKey,
+  runIdempotentCommand,
+} from '../_shared/command-idempotency.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import {
@@ -63,6 +69,23 @@ function getScope(c) {
   return c.get('dataScope') || resolveDataScope(c.get('user'));
 }
 
+async function invalidateTransferCaches(c) {
+  try {
+    await bumpCacheGeneration(c.env, [
+      CACHE_SCOPES.SALES_PRODUCTS,
+      CACHE_SCOPES.MANAGE_STORES,
+      CACHE_SCOPES.MANAGE_STOCK_TRANSFERS,
+    ]);
+  } catch {
+    // 缓存失效不阻断写主链路
+  }
+  try {
+    scheduleCacheScopeInvalidation(c, [`${new URL(c.req.url).origin}/api/sales/products`]);
+  } catch {
+    // 忽略非标准 URL
+  }
+}
+
 /**
  * GET / - 获取门店调拨单列表（按数据作用域过滤）
  */
@@ -89,92 +112,153 @@ app.get('/', async (c) => {
 });
 
 /**
- * POST / - 发起门店调拨单
+ * POST / - 发起门店调拨单（幂等防重单）
  */
-app.post('/', requirePermission('orders:manage'), zValidator('json', CreateStoreTransferSchema), async (c) => {
-  const body = c.req.valid('json');
-  const actor = c.get('user');
-  const scope = getScope(c);
+app.post(
+  '/',
+  requirePermission('orders:manage'),
+  zValidator('json', CreateStoreTransferSchema),
+  async (c) => {
+    const body = c.req.valid('json');
+    const actor = c.get('user');
+    const scope = getScope(c);
 
-  const service = new StoreInventoryService(c.env.DB);
-  const transfer = await service.createTransfer(body, { actor, scope });
+    return runIdempotentCommand(c, {
+      commandType: 'store_transfer_create',
+      scopeKey: getCommandScopeKey(c, 'store_transfer_create'),
+      requestFingerprint: buildRequestFingerprint({
+        fromStoreId: body.fromStoreId,
+        toStoreId: body.toStoreId,
+        variantId: body.variantId,
+        quantity: body.quantity,
+        note: body.note ?? null,
+      }),
+      mismatchMessage: '同一个幂等键不能创建不同的门店调拨单',
+      inFlightMessage: '门店调拨单创建请求正在处理中，请稍后重试',
+      successStatus: 201,
+      requireIdempotencyKey: true,
+      deleteReservationOnFailure: true,
+      execute: async () => {
+        const service = new StoreInventoryService(c.env.DB);
+        const transfer = await service.createTransfer(body, { actor, scope });
+        return { success: true, data: transfer };
+      },
+      onSuccess: async (responseBody) => {
+        const transfer = responseBody?.data || {};
+        await invalidateTransferCaches(c);
+        scheduleAuditEvent(c, {
+          domain: 'store-transfers',
+          action: 'store_transfer.create',
+          result: 'success',
+          severity: 'high',
+          targetType: 'store_transfer',
+          targetId: transfer.id,
+          target_label: transfer.transferNo,
+          summary: `Created store transfer ${transfer.transferNo} (${transfer.fromStoreName} -> ${transfer.toStoreName}, qty ${transfer.quantity})`,
+        });
+      },
+    });
+  }
+);
 
-  scheduleAuditEvent(c, {
-    domain: 'store-transfers',
-    action: 'store_transfer.create',
-    result: 'success',
-    severity: 'high',
-    targetType: 'store_transfer',
-    targetId: transfer.id,
-    target_label: transfer.transferNo,
-    summary: `Created store transfer ${transfer.transferNo} (${transfer.fromStoreName} -> ${transfer.toStoreName}, qty ${transfer.quantity})`,
-  });
-
-  return c.json({ success: true, data: transfer }, 201);
-});
-
-async function runTransferTransition(c, action, cancelReason = null) {
+function handleIdempotentTransferTransition(
+  c,
+  { action, cancelReason = null, invalidateCache = false, onAudit }
+) {
   const id = c.req.param('id');
   const actor = c.get('user');
   const scope = getScope(c);
-  const service = new StoreInventoryService(c.env.DB);
-  return service.transitionTransfer(id, action, { actor, scope, cancelReason });
+  const commandType = `store_transfer_${action}`;
+
+  return runIdempotentCommand(c, {
+    commandType,
+    scopeKey: `${getCommandScopeKey(c, commandType)}:${id}`,
+    requestFingerprint: buildRequestFingerprint({
+      transferId: id,
+      action,
+      ...(cancelReason !== null ? { cancelReason } : {}),
+    }),
+    mismatchMessage: '同一个幂等键不能提交不同的门店调拨状态变更请求',
+    inFlightMessage: '门店调拨状态变更正在处理中，请稍后重试',
+    requireIdempotencyKey: true,
+    deleteReservationOnFailure: true,
+    execute: async () => {
+      const service = new StoreInventoryService(c.env.DB);
+      const transfer = await service.transitionTransfer(id, action, {
+        actor,
+        scope,
+        cancelReason,
+      });
+      return { success: true, data: transfer };
+    },
+    onSuccess: async (responseBody) => {
+      const transfer = responseBody?.data || {};
+      if (invalidateCache) {
+        await invalidateTransferCaches(c);
+      }
+      if (typeof onAudit === 'function') {
+        onAudit(transfer);
+      }
+    },
+  });
 }
 
-app.post('/:id/approve', requirePermission('orders:manage'), async (c) => {
-  const transfer = await runTransferTransition(c, 'approve');
-  scheduleAuditEvent(c, {
-    domain: 'store-transfers',
-    action: 'store_transfer.approve',
-    result: 'success',
-    severity: 'high',
-    targetType: 'store_transfer',
-    targetId: transfer.id,
-    target_label: transfer.transferNo,
-    summary: `Approved store transfer ${transfer.transferNo}`,
-  });
-  return c.json({ success: true, data: transfer });
-});
+app.post('/:id/approve', requirePermission('orders:manage'), async (c) =>
+  handleIdempotentTransferTransition(c, {
+    action: 'approve',
+    invalidateCache: false,
+    onAudit: (transfer) => {
+      scheduleAuditEvent(c, {
+        domain: 'store-transfers',
+        action: 'store_transfer.approve',
+        result: 'success',
+        severity: 'high',
+        targetType: 'store_transfer',
+        targetId: transfer.id,
+        target_label: transfer.transferNo,
+        summary: `Approved store transfer ${transfer.transferNo}`,
+      });
+    },
+  })
+);
 
-app.post('/:id/dispatch', requirePermission('orders:manage'), async (c) => {
-  const transfer = await runTransferTransition(c, 'dispatch');
-  try {
-    scheduleCacheScopeInvalidation(c, [`${new URL(c.req.url).origin}/api/sales/products`]);
-  } catch {
-    // 忽略非标准 URL
-  }
-  scheduleAuditEvent(c, {
-    domain: 'store-transfers',
-    action: 'store_transfer.dispatch',
-    result: 'success',
-    severity: 'high',
-    targetType: 'store_transfer',
-    targetId: transfer.id,
-    target_label: transfer.transferNo,
-    summary: `Dispatched store transfer ${transfer.transferNo}`,
-  });
-  return c.json({ success: true, data: transfer });
-});
+app.post('/:id/dispatch', requirePermission('orders:manage'), async (c) =>
+  handleIdempotentTransferTransition(c, {
+    action: 'dispatch',
+    invalidateCache: true,
+    onAudit: (transfer) => {
+      scheduleAuditEvent(c, {
+        domain: 'store-transfers',
+        action: 'store_transfer.dispatch',
+        result: 'success',
+        severity: 'high',
+        targetType: 'store_transfer',
+        targetId: transfer.id,
+        target_label: transfer.transferNo,
+        summary: `Dispatched store transfer ${transfer.transferNo}`,
+      });
+    },
+  })
+);
 
-app.post('/:id/receive', requirePermission('orders:manage'), async (c) => {
-  const transfer = await runTransferTransition(c, 'receive');
-  try {
-    scheduleCacheScopeInvalidation(c, [`${new URL(c.req.url).origin}/api/sales/products`]);
-  } catch {
-    // 忽略非标准 URL
-  }
-  scheduleAuditEvent(c, {
-    domain: 'store-transfers',
-    action: 'store_transfer.receive',
-    result: 'success',
-    severity: 'high',
-    targetType: 'store_transfer',
-    targetId: transfer.id,
-    target_label: transfer.transferNo,
-    summary: `Received store transfer ${transfer.transferNo}`,
-  });
-  return c.json({ success: true, data: transfer });
-});
+app.post('/:id/receive', requirePermission('orders:manage'), async (c) =>
+  handleIdempotentTransferTransition(c, {
+    action: 'receive',
+    invalidateCache: true,
+    onAudit: (transfer) => {
+      scheduleAuditEvent(c, {
+        domain: 'store-transfers',
+        action: 'store_transfer.receive',
+        result: 'success',
+        severity: 'high',
+        targetType: 'store_transfer',
+        targetId: transfer.id,
+        target_label: transfer.transferNo,
+        summary: `Received store transfer ${transfer.transferNo}`,
+      });
+    },
+  })
+);
 
 app.post('/:id/cancel', requirePermission('orders:manage'), async (c) => {
   let cancelReason = null;
@@ -186,23 +270,23 @@ app.post('/:id/cancel', requirePermission('orders:manage'), async (c) => {
   } catch {
     // 无 body 时忽略
   }
-  const transfer = await runTransferTransition(c, 'cancel', cancelReason);
-  try {
-    scheduleCacheScopeInvalidation(c, [`${new URL(c.req.url).origin}/api/sales/products`]);
-  } catch {
-    // 忽略非标准 URL
-  }
-  scheduleAuditEvent(c, {
-    domain: 'store-transfers',
-    action: 'store_transfer.cancel',
-    result: 'success',
-    severity: 'high',
-    targetType: 'store_transfer',
-    targetId: transfer.id,
-    target_label: transfer.transferNo,
-    summary: `Cancelled store transfer ${transfer.transferNo}`,
+  return handleIdempotentTransferTransition(c, {
+    action: 'cancel',
+    cancelReason,
+    invalidateCache: true,
+    onAudit: (transfer) => {
+      scheduleAuditEvent(c, {
+        domain: 'store-transfers',
+        action: 'store_transfer.cancel',
+        result: 'success',
+        severity: 'high',
+        targetType: 'store_transfer',
+        targetId: transfer.id,
+        target_label: transfer.transferNo,
+        summary: `Cancelled store transfer ${transfer.transferNo}`,
+      });
+    },
   });
-  return c.json({ success: true, data: transfer });
 });
 
 export default app;

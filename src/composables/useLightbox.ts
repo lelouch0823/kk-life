@@ -1,7 +1,8 @@
-import { ref, computed, type Ref } from 'vue';
+import { ref, computed, isRef, watch, type Ref } from 'vue';
+import { sanitizeDownloadFilename } from '@/utils/download';
 
 /** 灯箱文件项接口 */
-interface LightboxFile {
+export interface LightboxFile {
   id?: string;
   url: string;
   name?: string;
@@ -17,63 +18,91 @@ interface LightboxOptions {
 
 /**
  * 灯箱预览 Composable
- * 用于图片画廊的全屏预览
- *
- * 注意：键盘交互（Esc/←/→）与 body 滚动锁由 Lightbox 组件统一负责，
- * 此处只管理打开状态与当前文件，避免与组件内的 document 监听重复触发
- * （曾导致按一次方向键跳两张）。
+ * 用于图片画廊的全屏预览：
+ * - 响应式列表变更时自动校准 currentIndex 与 currentFile（删除当前项不越界、列表清空自动关闭）
+ * - 键盘交互（Esc/←/→）与 body 滚动锁由 Lightbox 组件统一负责
  */
-export function useLightbox(files: Ref<LightboxFile[]> | LightboxFile[], options: LightboxOptions = {}) {
+export function useLightbox(
+  files: Ref<LightboxFile[]> | LightboxFile[],
+  options: LightboxOptions = {}
+) {
   const { onOpen, onClose, onNext, onPrev } = options;
 
   const visible = ref<boolean>(false);
   const currentFile = ref<LightboxFile | null>(null);
   const currentIndex = ref<number>(0);
 
-  // 统一获取数组的辅助函数
   const getFilesArray = (): LightboxFile[] => {
-    return Array.isArray(files) ? files : (files as Ref<LightboxFile[]>).value || [];
+    return Array.isArray(files) ? files : files.value || [];
   };
 
-  // 打开灯箱
+  if (isRef(files)) {
+    watch(
+      files,
+      (nextList) => {
+        if (!visible.value) return;
+        const list = Array.isArray(nextList) ? nextList : [];
+        if (list.length === 0) {
+          visible.value = false;
+          currentFile.value = null;
+          currentIndex.value = 0;
+          if (onClose) onClose();
+          return;
+        }
+        const activeId = currentFile.value?.id;
+        if (activeId) {
+          const matchedIndex = list.findIndex((item) => item?.id === activeId);
+          if (matchedIndex !== -1) {
+            currentIndex.value = matchedIndex;
+            currentFile.value = list[matchedIndex];
+            return;
+          }
+        }
+        const clamped = Math.min(Math.max(currentIndex.value, 0), list.length - 1);
+        currentIndex.value = clamped;
+        currentFile.value = list[clamped];
+      },
+      { deep: false }
+    );
+  }
+
   const open = (file: LightboxFile, index: number = 0): void => {
+    const filesArray = getFilesArray();
+    const safeIndex =
+      filesArray.length > 0 ? Math.min(Math.max(index, 0), filesArray.length - 1) : 0;
     currentFile.value = file;
-    currentIndex.value = index;
+    currentIndex.value = safeIndex;
     visible.value = true;
 
-    if (onOpen) onOpen(file, index);
+    if (onOpen) onOpen(file, safeIndex);
   };
 
-  // 关闭灯箱
   const close = (): void => {
     visible.value = false;
 
     if (onClose) onClose();
   };
 
-  // 上一张
   const prev = (): void => {
     const filesArray = getFilesArray();
     if (currentIndex.value > 0) {
-      currentIndex.value--;
-      currentFile.value = filesArray[currentIndex.value];
+      currentIndex.value -= 1;
+      currentFile.value = filesArray[currentIndex.value] ?? null;
 
-      if (onPrev) onPrev(currentFile.value, currentIndex.value);
+      if (onPrev && currentFile.value) onPrev(currentFile.value, currentIndex.value);
     }
   };
 
-  // 下一张
   const next = (): void => {
     const filesArray = getFilesArray();
     if (currentIndex.value < filesArray.length - 1) {
-      currentIndex.value++;
-      currentFile.value = filesArray[currentIndex.value];
+      currentIndex.value += 1;
+      currentFile.value = filesArray[currentIndex.value] ?? null;
 
-      if (onNext) onNext(currentFile.value, currentIndex.value);
+      if (onNext && currentFile.value) onNext(currentFile.value, currentIndex.value);
     }
   };
 
-  // 跳转到指定索引
   const goTo = (index: number): void => {
     const filesArray = getFilesArray();
     if (index >= 0 && index < filesArray.length) {
@@ -82,27 +111,34 @@ export function useLightbox(files: Ref<LightboxFile[]> | LightboxFile[], options
     }
   };
 
-  // 计算属性
   const hasPrev = computed(() => currentIndex.value > 0);
   const hasNext = computed(() => {
     const filesArray = getFilesArray();
     return currentIndex.value < filesArray.length - 1;
   });
-  const total = computed(() => {
-    const filesArray = getFilesArray();
-    return filesArray.length;
-  });
+  const total = computed(() => getFilesArray().length);
 
-  // 下载助手
   const download = (file: LightboxFile): void => {
     if (!file?.url) return;
-
+    const safeName = sanitizeDownloadFilename(file.name, 'download');
     const a = document.createElement('a');
     a.href = file.url;
-    a.download = file.name || 'download';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    a.download = safeName;
+    a.rel = 'noopener';
+    try {
+      document.body.appendChild(a);
+      a.click();
+    } finally {
+      if (a.parentNode) {
+        a.parentNode.removeChild(a);
+      } else if (typeof document.body.removeChild === 'function') {
+        try {
+          document.body.removeChild(a);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   };
 
   return {

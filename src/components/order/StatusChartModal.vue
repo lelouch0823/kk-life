@@ -1,41 +1,39 @@
 <template>
   <Modal v-model="visible" :title="t('order.dashboard.statusDistribution')" size="md">
     <div class="p-6">
-      <div v-if="hasData" class="relative h-64">
-        <Pie :data="chartData" :options="chartOptions" />
-      </div>
-      <div v-else class="py-10 text-center text-(--text-muted)">
-        {{ t('common.noData') }}
-      </div>
+      <AppChart
+        :config="buildChartConfig"
+        :empty="!hasData"
+        :empty-text="t('common.noData')"
+        :aria-label="t('order.dashboard.statusDistribution')"
+        height="256px"
+      />
 
-      <div class="mt-6 flex flex-wrap justify-center gap-4">
-        <div v-for="(value, key) in distribution" :key="key" class="flex items-center gap-2">
+      <div v-if="hasData" class="mt-6 flex flex-wrap justify-center gap-4">
+        <div v-for="entry in legendItems" :key="entry.key" class="flex items-center gap-2">
           <span
             class="size-3 rounded-full"
-            :style="{ backgroundColor: getStatusHexColor(key) }"
+            :style="{ backgroundColor: entry.color }"
           ></span>
-          <span class="text-sm text-(--text-secondary)"
-            >{{ formatOrderStatusLabel(t, key) }}: {{ value }}</span
-          >
+          <span class="text-sm text-(--text-secondary)">
+            {{ entry.label }}: {{ entry.value }}
+          </span>
         </div>
       </div>
     </div>
   </Modal>
 </template>
 
-<script setup>
-import { computed } from 'vue';
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useVModel } from '@vueuse/core';
 import { hasEntries } from '@/utils/object-utils';
-import { Pie } from 'vue-chartjs';
-import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js';
 import { useI18n } from '@/composables/useI18n';
-import { getStatusHexColor } from '@/utils/status';
+import { useChartTheme } from '@/composables/useChartTheme';
+import { resolveDashboardStatusColor, getDashboardChartPalette } from '@/utils/dashboard-charts';
 import Modal from '@/components/ui/Modal.vue';
+import AppChart from '@/components/ui/AppChart.vue';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
-
-// Register ChartJS components
-ChartJS.register(ArcElement, Tooltip, Legend);
 
 const props = defineProps({
   modelValue: {
@@ -43,7 +41,7 @@ const props = defineProps({
     default: false,
   },
   distribution: {
-    type: Object,
+    type: Object as () => Record<string, number>,
     default: () => ({}),
   },
 });
@@ -52,35 +50,75 @@ const emit = defineEmits(['update:modelValue']);
 const { t } = useI18n();
 
 const visible = useVModel(props, 'modelValue', emit);
+const themeRevision = ref(0);
+
+const themeWatcher = useChartTheme(() => {
+  themeRevision.value += 1;
+});
+
+onMounted(() => {
+  themeWatcher.start();
+});
+
+onBeforeUnmount(() => {
+  themeWatcher.stop();
+});
 
 const hasData = computed(() => {
   return hasEntries(props.distribution);
 });
 
-const chartData = computed(() => {
-  const labels = Object.keys(props.distribution).map((k) => formatOrderStatusLabel(t, k));
-  const data = Object.values(props.distribution);
-  const backgroundColor = Object.keys(props.distribution).map((k) => getStatusHexColor(k));
-
-  return {
-    labels,
-    datasets: [
-      {
-        backgroundColor,
-        data,
-      },
-    ],
-  };
+const legendItems = computed(() => {
+  // 依赖 themeRevision，深/浅色切换后图例圆点颜色与饼图同步刷新
+  void themeRevision.value;
+  const palette = getDashboardChartPalette();
+  return Object.entries(props.distribution || {}).map(([key, value]) => ({
+    key,
+    label: formatOrderStatusLabel(t, key),
+    value,
+    color: resolveDashboardStatusColor(key, palette),
+  }));
 });
 
-const chartOptions = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: {
-    legend: {
-      position: 'bottom',
-      display: false,
-    },
-  },
-};
+const buildChartConfig = computed(() => {
+  const entries = Object.entries(props.distribution || {});
+  return () => {
+    const palette = getDashboardChartPalette();
+    const labels = entries.map(([key]) => formatOrderStatusLabel(t, key));
+    const data = entries.map(([, value]) => Number(value) || 0);
+    const backgroundColor = entries.map(([key]) => resolveDashboardStatusColor(key, palette));
+
+    return {
+      type: 'pie',
+      data: {
+        labels,
+        datasets: [
+          {
+            backgroundColor,
+            data,
+            borderWidth: 0,
+            hoverOffset: 6,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            position: 'bottom',
+            display: false,
+          },
+          tooltip: {
+            backgroundColor: palette.bgElevated,
+            titleColor: palette.textMain,
+            bodyColor: palette.textSecondary,
+            borderColor: palette.border,
+            borderWidth: 1,
+          },
+        },
+      },
+    };
+  };
+});
 </script>

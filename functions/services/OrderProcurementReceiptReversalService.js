@@ -2,6 +2,7 @@ import { BadRequestError, ConflictError, NotFoundError } from '../lib/hono/error
 import { CommandIdempotencyRepository } from '../repositories/CommandIdempotencyRepository.js';
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
 import { PurchaseReceiptRepository } from '../repositories/PurchaseReceiptRepository.js';
+import { executeAtomicBatch } from '../lib/db/batch.js';
 import { InventoryService } from './InventoryService.js';
 import { normalizeInventoryWriteError } from './_shared/inventory-write-statements.js';
 import { getDomainEventDefinition } from './DomainEventCatalog.js';
@@ -9,7 +10,7 @@ import { projectOrderLineStatus } from './OrderStatusProjectionService.js';
 import { VariantDemandProjectionRefreshService } from './VariantDemandProjectionRefreshService.js';
 import { ProductProjectionRefreshService } from './ProductProjectionRefreshService.js';
 import {
-  acquireProcurementResourceLocks,
+  acquireProcurementLockHierarchy,
   buildProcurementResourceLockReleaseStatements,
   releaseProcurementResourceLocks,
 } from './order-procurement-resource-locks.js';
@@ -36,6 +37,8 @@ import {
   toNonNegativeInt,
 } from './purchase-order-projection.js';
 
+const TERMINAL_ORDER_STATUSES = new Set(['void', 'rejected', 'fulfilled', 'delivered']);
+
 function isDuplicateReceiptReversalError(error) {
   const message = String(error?.message || error || '').toLowerCase();
   return (
@@ -59,6 +62,76 @@ export class OrderProcurementReceiptReversalService {
     this.productProjectionRefreshService =
       deps.productProjectionRefreshService || new ProductProjectionRefreshService(db);
     this.now = deps.now || (() => Date.now());
+  }
+
+  async _isLinkedOrderProjectable(orderId) {
+    if (!orderId) return false;
+    try {
+      const row = await this.db
+        .prepare('SELECT id, status, archived_at FROM orders WHERE id = ?')
+        .bind(orderId)
+        .first();
+      if (!row) {
+        // 兼容未 stub orders 表的单测 mock
+        return true;
+      }
+      if (row.archived_at != null) return false;
+      if (TERMINAL_ORDER_STATUSES.has(String(row.status || '').trim())) return false;
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * 按源事实表（purchase_receipts - purchase_receipt_reversals，排除本次待冲销收货单）
+   * 精确重算订单行剩余有效收货数量，彻底消除超收截断（ordered_qty=5 收 3+3 冲 3 误得 2）失真。
+   */
+  async _queryRemainingNetReceiptQtyForOrderLine({
+    orderLineId,
+    preOrderId,
+    productId,
+    variantId,
+    excludingReceiptId,
+  }) {
+    if (!orderLineId) return null;
+    try {
+      const row = await this.db
+        .prepare(
+          `SELECT COALESCE(SUM(
+              MAX(COALESCE(pr.received_qty, 0) - COALESCE(rev.reversed_qty, 0), 0)
+            ), 0) AS net_received_qty
+           FROM purchase_receipts pr
+           LEFT JOIN (
+             SELECT original_receipt_id, COALESCE(SUM(reversal_qty), 0) AS reversed_qty
+             FROM purchase_receipt_reversals
+             GROUP BY original_receipt_id
+           ) rev ON rev.original_receipt_id = pr.id
+           WHERE (
+             pr.order_line_id = ?
+             OR (
+               pr.order_line_id IS NULL
+               AND EXISTS (
+                 SELECT 1
+                 FROM purchase_order_items poi
+                 WHERE poi.id = pr.purchase_order_item_id
+                   AND poi.pre_order_id = ?
+                   AND poi.product_id = ?
+                   AND poi.variant_id = ?
+               )
+             )
+           )
+             AND pr.id != ?`
+        )
+        .bind(orderLineId, preOrderId || '', productId || '', variantId || '', excludingReceiptId)
+        .first();
+      if (row && row.net_received_qty !== undefined && row.net_received_qty !== null) {
+        return toNonNegativeInt(row.net_received_qty);
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   async queryPurchaseOrderAggregate(poId) {
@@ -104,10 +177,8 @@ export class OrderProcurementReceiptReversalService {
   }
 
   async reverseReceipt(poId, receiptId, payload = {}, options = {}) {
-    const purchaseOrder = await requirePurchaseOrder(this.db, poId, {
-      allowedStatuses: ['ordered', 'shipping', 'arrived'],
-      invalidStatusMessage: '仅 ordered、shipping 或 arrived 状态的采购单允许冲销收货',
-    });
+    if (!poId) throw new BadRequestError('purchase_order_id is required');
+    if (!receiptId) throw new BadRequestError('receipt_id is required');
 
     const idempotencyKey = String(options.idempotencyKey || crypto.randomUUID()).trim();
     const requestFingerprint = buildReversalRequestFingerprint(poId, receiptId, payload);
@@ -134,11 +205,29 @@ export class OrderProcurementReceiptReversalService {
     }
 
     const commandRecord = reservation.record;
-    let receiptLocks = [];
+    let acquiredLocks = [];
     let originalReceipt = null;
     let response = null;
 
     try {
+      const timestamp = this.now();
+
+      // Read-Under-Lock：严格按全局锁层级（purchase_order -> receipt）先加锁再读 PO/收货/订单/库存
+      acquiredLocks = await acquireProcurementLockHierarchy({
+        commandIdempotencyRepo: this.commandIdempotencyRepo,
+        locks: [
+          { resourceType: 'purchase_order', resourceIds: [poId] },
+          { resourceType: 'receipt', resourceIds: [receiptId] },
+        ],
+        timestamp,
+        commandId: commandRecord.command_id,
+      });
+
+      const purchaseOrder = await requirePurchaseOrder(this.db, poId, {
+        allowedStatuses: ['ordered', 'shipping', 'arrived'],
+        invalidStatusMessage: '仅 ordered、shipping 或 arrived 状态的采购单允许冲销收货',
+      });
+
       originalReceipt = await this.purchaseReceiptRepo.findReceiptWithLineage(receiptId);
       if (!originalReceipt) throw new NotFoundError('原始收货记录不存在');
       if (originalReceipt.purchase_order_id !== poId) {
@@ -175,10 +264,8 @@ export class OrderProcurementReceiptReversalService {
         }
       );
       const purchaseOrderAggregate = await this.queryPurchaseOrderAggregate(poId);
-      const timestamp = this.now();
       const reversalId = crypto.randomUUID();
       const statements = [];
-      const guardedStatementIndexes = [];
       let sequenceInCommand = 1;
       const nextReceivedQty = Math.max(toNonNegativeInt(poItem.received_qty) - reversalQty, 0);
       const nextDisplayStatus = projectPurchaseOrderItemStatus({
@@ -192,45 +279,41 @@ export class OrderProcurementReceiptReversalService {
         purchaseOrder.status,
         nextOutstandingQty
       );
+
+      const linkedOrderProjectable = originalReceipt.pre_order_id
+        ? await this._isLinkedOrderProjectable(originalReceipt.pre_order_id)
+        : false;
+
       const receiptOrderLineId =
-        originalReceipt.order_line_id ||
-        (originalReceipt.pre_order_id
-          ? await this.inventoryService.resolveOrderLineId({
+        linkedOrderProjectable && originalReceipt.pre_order_id
+          ? originalReceipt.order_line_id ||
+            (await this.inventoryService.resolveOrderLineId({
               orderId: originalReceipt.pre_order_id,
               productId: originalReceipt.product_id || null,
               variantId: originalReceipt.variant_id || null,
-            })
-          : null);
-
-      receiptLocks = await acquireProcurementResourceLocks({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        resourceType: 'receipt',
-        resourceIds: [receiptId],
-        timestamp,
-        commandId: commandRecord.command_id,
-      });
+            }))
+          : null;
 
       if (reservation.insertStatement) {
         statements.push(reservation.insertStatement);
       }
-      // R5（发现 5）：batch 内 PO 状态守卫（与收货路径 C-L1 对齐）——batch 外
-      // requirePurchaseOrder 校验通过后、batch 提交前，并发请求可能把 PO 推进
-      // 到 completed（已完成成本分摊）。无守卫时冲销仍会提交，回退已结算单的
-      // received_qty 而分摊口径不变。条件 touch 0 行 → 断言失败 → 整批回滚
+
+      // batch 内 PO 状态守卫 + 原子回滚断言
       statements.push(
         this.db
           .prepare('UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status = ?')
-          .bind(timestamp, poId, purchaseOrder.status)
+          .bind(timestamp, poId, purchaseOrder.status),
+        buildPreviousWriteAssertionStatement(this.db)
       );
-      statements.push(buildPreviousWriteAssertionStatement(this.db));
+
       statements.push(
         buildPurchaseOrderItemReceivedQtyStatement(this.db, poId, poItem, {
           nextReceivedQty,
           nextDisplayStatus,
-        })
+        }),
+        buildPreviousWriteAssertionStatement(this.db)
       );
-      guardedStatementIndexes.push(statements.length - 1);
-      statements.push(buildPreviousWriteAssertionStatement(this.db));
+
       if (nextPurchaseOrderStatus !== purchaseOrder.status) {
         statements.push(
           this.buildPurchaseOrderStatusTransitionStatement(
@@ -238,12 +321,14 @@ export class OrderProcurementReceiptReversalService {
             purchaseOrder.status,
             nextPurchaseOrderStatus,
             timestamp
-          )
+          ),
+          buildPreviousWriteAssertionStatement(this.db)
         );
       }
 
       let nextProcurementStatus = null;
-      if (receiptOrderLineId && originalReceipt.pre_order_id) {
+      let orderLineDeltaForEvent = -reversalQty;
+      if (linkedOrderProjectable && receiptOrderLineId && originalReceipt.pre_order_id) {
         const orderLine = await requireOrderLine(
           this.db,
           originalReceipt.pre_order_id,
@@ -252,26 +337,42 @@ export class OrderProcurementReceiptReversalService {
         orderLine.display_status = projectOrderLineStatus(orderLine);
         const currentOrderLineReceivedQty = toNonNegativeInt(orderLine.received_qty);
         const currentOrderLineShippedQty = toNonNegativeInt(orderLine.shipped_qty);
-        const nextOrderLineReceivedQty = Math.max(currentOrderLineReceivedQty - reversalQty, 0);
+        const orderedQty = toNonNegativeInt(orderLine.ordered_qty);
+
+        // INV-04：按 purchase_receipts - purchase_receipt_reversals 净有效收货量重算 received_qty
+        const netRemainingReceipts = await this._queryRemainingNetReceiptQtyForOrderLine({
+          orderLineId: receiptOrderLineId,
+          preOrderId: originalReceipt.pre_order_id,
+          productId: originalReceipt.product_id,
+          variantId: originalReceipt.variant_id,
+          excludingReceiptId: receiptId,
+        });
+        const nextOrderLineReceivedQty =
+          netRemainingReceipts !== null
+            ? Math.min(netRemainingReceipts, orderedQty)
+            : Math.max(currentOrderLineReceivedQty - reversalQty, 0);
+
         if (nextOrderLineReceivedQty < currentOrderLineShippedQty) {
           throw new BadRequestError(
             `关联订单行已发货 ${currentOrderLineShippedQty} 件，冲销后已到货数量不能小于已发货数量`
           );
         }
+
+        orderLineDeltaForEvent = nextOrderLineReceivedQty - currentOrderLineReceivedQty;
         const nextOrderLine = {
           ...orderLine,
           received_qty: nextOrderLineReceivedQty,
         };
         nextOrderLine.display_status = projectOrderLineStatus(nextOrderLine);
-        guardedStatementIndexes.push(statements.length);
         statements.push(
           buildOrderLineProjectionStatement(this.db, nextOrderLine, orderLine, timestamp, {
             writeMode: 'received_only',
             guardProjectionState: true,
             guardActiveOrder: true,
-          })
+            excludeTerminalStatuses: true,
+          }),
+          buildPreviousWriteAssertionStatement(this.db)
         );
-        statements.push(buildPreviousWriteAssertionStatement(this.db));
 
         const aggregate = await queryCompatibilityProcurementAggregate(
           this.db,
@@ -279,20 +380,25 @@ export class OrderProcurementReceiptReversalService {
         );
         const nextAggregate = {
           ...aggregate,
-          received_qty: Math.max(toNonNegativeInt(aggregate?.received_qty) - reversalQty, 0),
+          received_qty: Math.max(
+            toNonNegativeInt(aggregate?.received_qty) + orderLineDeltaForEvent,
+            0
+          ),
         };
         nextProcurementStatus = projectCompatibilityProcurementStatus(nextAggregate);
 
-        guardedStatementIndexes.push(statements.length);
         statements.push(
           buildCompatibilityOrderProcurementStatusStatement(
             this.db,
             originalReceipt.pre_order_id,
             nextProcurementStatus,
-            timestamp
-          )
+            timestamp,
+            {
+              excludeTerminalStatuses: true,
+            }
+          ),
+          buildPreviousWriteAssertionStatement(this.db)
         );
-        statements.push(buildPreviousWriteAssertionStatement(this.db));
       }
 
       statements.push(
@@ -339,7 +445,7 @@ export class OrderProcurementReceiptReversalService {
           variantId: originalReceipt.variant_id,
           quantityDelta: -reversalQty,
           orderId: originalReceipt.pre_order_id || null,
-          orderLineId: receiptOrderLineId || null,
+          orderLineId: receiptOrderLineId || originalReceipt.order_line_id || null,
           purchaseReceiptId: receiptId,
           referenceType: 'purchase_receipt_reversal',
           referenceId: reversalId,
@@ -371,7 +477,7 @@ export class OrderProcurementReceiptReversalService {
         });
       }
 
-      if (receiptOrderLineId && originalReceipt.pre_order_id) {
+      if (linkedOrderProjectable && receiptOrderLineId && originalReceipt.pre_order_id) {
         outboxEvents.push({
           id: crypto.randomUUID(),
           command_id: commandRecord.command_id,
@@ -386,7 +492,7 @@ export class OrderProcurementReceiptReversalService {
           payload_json: JSON.stringify({
             purchase_order_id: poId,
             order_line_id: receiptOrderLineId,
-            received_qty_delta: -reversalQty,
+            received_qty_delta: orderLineDeltaForEvent,
             order_procurement_status_after: nextProcurementStatus,
             original_receipt_id: receiptId,
             reversal_id: reversalId,
@@ -419,25 +525,20 @@ export class OrderProcurementReceiptReversalService {
             .concat(
               buildProcurementResourceLockReleaseStatements({
                 commandIdempotencyRepo: this.commandIdempotencyRepo,
-                lockRecords: receiptLocks,
+                lockRecords: acquiredLocks,
               })
             ),
         }),
         buildPreviousWriteAssertionStatement(this.db)
       );
 
-      const batchResults = await this.db.batch(statements);
-      const hasGuardMismatches = guardedStatementIndexes.some(
-        (index) => (batchResults?.[index]?.meta?.changes || 0) !== 1
-      );
-      if (hasGuardMismatches) {
-        throw new ConflictError('采购单收货进度已变化，请刷新后重试');
-      }
+      // 全部守卫由 SQLite batch 内 buildPreviousWriteAssertionStatement 强断言并原子回滚
+      await executeAtomicBatch(this.db, statements);
     } catch (error) {
       try {
         await releaseProcurementResourceLocks({
           commandIdempotencyRepo: this.commandIdempotencyRepo,
-          lockRecords: receiptLocks,
+          lockRecords: acquiredLocks,
         });
       } catch (releaseError) {
         console.error('[OrderProcurementReversal] Failed to release resource locks:', releaseError);

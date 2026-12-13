@@ -25,6 +25,15 @@ describe('maybeReleaseLineReservations (R5)', () => {
     expect(results).toEqual([{ order_line_id: 'line-1', released: true }]);
   });
 
+  it('releases reservations when transitioning into fulfilled or delivered terminal status (ORD-01)', async () => {
+    await expect(
+      maybeReleaseLineReservations({}, 'order-1', 'shipping', 'fulfilled')
+    ).resolves.toEqual([{ order_line_id: 'line-1', released: true }]);
+    await expect(
+      maybeReleaseLineReservations({}, 'order-1', 'shipping', 'delivered')
+    ).resolves.toEqual([{ order_line_id: 'line-1', released: true }]);
+  });
+
   it('does nothing for non-terminal target statuses', async () => {
     const results = await maybeReleaseLineReservations({}, 'order-1', 'pending', 'confirmed');
     expect(results).toEqual([]);

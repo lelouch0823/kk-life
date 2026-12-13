@@ -2,27 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 
 const mocks = vi.hoisted(() => ({
-  createManagedOrder: vi.fn(),
-  completeManagedOrderCreateSideEffects: vi.fn(),
-  publishOrderCreatedByAdmin: vi.fn(),
-  repoBatchUpdateStatus: vi.fn(),
-  repoFindById: vi.fn(),
   scheduleAuditEvent: vi.fn(),
-  publish: vi.fn(async () => []),
   runOutboxPoller: vi.fn(async () => ({ claimed: 0, published: 0, failed: 0 })),
+  invalidateCache: vi.fn(async () => {}),
   commandReserve: vi.fn(),
   commandBuildDeleteStatement: vi.fn(),
   commandDeleteRun: vi.fn(async () => ({ meta: { changes: 1 } })),
   commandBuildFinalizeStatement: vi.fn(),
   commandFinalizeRun: vi.fn(async () => ({ meta: { changes: 1 } })),
-  randomUUID: vi.fn(),
-  syncOrderTransition: vi.fn(async () => ({})),
-}));
-
-vi.mock('../create-order.js', () => ({
-  createManagedOrder: mocks.createManagedOrder,
-  completeManagedOrderCreateSideEffects: mocks.completeManagedOrderCreateSideEffects,
-  publishOrderCreatedByAdmin: mocks.publishOrderCreatedByAdmin,
+  validateProductVariantBinding: vi.fn(),
 }));
 
 vi.mock('../../../../../../repositories/CommandIdempotencyRepository.js', () => ({
@@ -33,11 +21,15 @@ vi.mock('../../../../../../repositories/CommandIdempotencyRepository.js', () => 
   })),
 }));
 
-vi.mock('../../../../../../repositories/OrderRepository.js', () => ({
-  OrderRepository: vi.fn(() => ({
-    batchUpdateStatus: mocks.repoBatchUpdateStatus,
-    findById: mocks.repoFindById,
-  })),
+vi.mock('../../../../../../api/utils/validation.js', () => ({
+  validateProductVariantBinding: mocks.validateProductVariantBinding,
+  validateProductVariantBindingsBatch: vi.fn(async (db, bindings = [], options = {}) =>
+    Promise.all(
+      bindings.map((binding) =>
+        mocks.validateProductVariantBinding(db, binding.productId, binding.variantId, options)
+      )
+    )
+  ),
 }));
 
 vi.mock('../authz-helpers.js', async (importOriginal) => {
@@ -50,28 +42,8 @@ vi.mock('../authz-helpers.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../../../../../../api/utils/order-state-machine.js', () => ({
-  canTransitionOrderStatus: vi.fn(() => true),
-}));
-
-vi.mock('../error-helpers.js', () => ({
-  isInsufficientStockError: vi.fn(() => false),
-  isInvalidStatusTransitionError: vi.fn(() => false),
-}));
-
-vi.mock('../../../../_shared/utils.js', () => ({
-  MSG: {
-    COMMON: { INVALID_PARAMS: 'INVALID_PARAMS' },
-    ORDER: {
-      INVALID_STATUS: 'INVALID_STATUS',
-      BATCH_RESULT: 'batch {valid}',
-      ACTIONS: {
-        confirmed: '确认',
-        BATCH_PREFIX: '批量',
-      },
-    },
-  },
-  ORDER_STATUSES: ['pending', 'confirmed', 'rejected', 'void'],
+vi.mock('../../../../middleware/cache.js', () => ({
+  invalidateCache: mocks.invalidateCache,
 }));
 
 vi.mock('../../../../_shared/audit-helpers.js', async () => {
@@ -82,20 +54,8 @@ vi.mock('../../../../_shared/audit-helpers.js', async () => {
   };
 });
 
-vi.mock('../../../../../../services/DomainOutboxPublisher.js', () => ({
-  DomainOutboxPublisher: vi.fn(() => ({
-    publish: mocks.publish,
-  })),
-}));
-
 vi.mock('../../../../../../api/cron/outbox.js', () => ({
   runOutboxPoller: mocks.runOutboxPoller,
-}));
-
-vi.mock('../../../../../../services/DemandService.js', () => ({
-  DemandService: vi.fn(() => ({
-    syncOrderTransition: mocks.syncOrderTransition,
-  })),
 }));
 
 import createRoutesApp from '../create.js';
@@ -109,30 +69,54 @@ function createApp() {
     )
   );
   app.use('/api/manage/orders/*', async (c, next) => {
-    c.set('user', { id: 'admin-1', name: 'Admin' });
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
     await next();
   });
   app.route('/api/manage/orders', createRoutesApp);
   return app;
 }
 
+function createAtomicDbMock({ existingOrders = [], orderLines = [], onBatch = null } = {}) {
+  const executedBatches = [];
+  return {
+    executedBatches,
+    prepare: vi.fn((sql) => {
+      const statement = {
+        sql,
+        params: [],
+        bind: vi.fn((...params) => {
+          statement.params = params;
+          return statement;
+        }),
+        all: vi.fn(async () => {
+          if (sql.includes('FROM orders')) return { results: existingOrders };
+          if (sql.includes('FROM order_lines')) return { results: orderLines };
+          return { results: [] };
+        }),
+        first: vi.fn(async () => null),
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+      };
+      return statement;
+    }),
+    batch: vi.fn(async (statements = []) => {
+      if (typeof onBatch === 'function') {
+        const result = await onBatch(statements);
+        if (result !== undefined) return result;
+      }
+      executedBatches.push(statements);
+      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+    }),
+  };
+}
+
 describe('manage order create routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(() => mocks.randomUUID());
-    mocks.randomUUID.mockReturnValue('generated-order-idempotency-key');
-    mocks.createManagedOrder.mockResolvedValue({ id: 'order-1', orderNo: 'SO-1' });
-    mocks.completeManagedOrderCreateSideEffects.mockResolvedValue(undefined);
-    mocks.publishOrderCreatedByAdmin.mockResolvedValue([]);
-    mocks.repoBatchUpdateStatus.mockResolvedValue(undefined);
-    mocks.repoFindById.mockResolvedValue({
-      id: 'order-1',
-      orderNo: 'SO-1',
-      status: 'confirmed',
-      quantity: 1,
-      productId: null,
-      variantId: null,
-      lines: [],
+    mocks.validateProductVariantBinding.mockResolvedValue({
+      product: null,
+      variant: null,
+      normalizedProductId: null,
+      normalizedVariantId: null,
     });
     mocks.commandReserve.mockResolvedValue({
       existing: false,
@@ -140,15 +124,18 @@ describe('manage order create routes', () => {
       record: { command_id: 'cmd-order-1' },
     });
     mocks.commandBuildDeleteStatement.mockReturnValue({
+      sql: 'DELETE FROM command_idempotency',
       run: mocks.commandDeleteRun,
     });
-    mocks.commandBuildFinalizeStatement.mockReturnValue({
+    mocks.commandBuildFinalizeStatement.mockImplementation((commandId, responseJson) => ({
+      sql: 'UPDATE command_idempotency SET status = committed',
+      params: [commandId, responseJson],
       run: mocks.commandFinalizeRun,
-    });
-    mocks.syncOrderTransition.mockResolvedValue({});
+    }));
   });
 
-  it('audits managed order creation', async () => {
+  it('audits managed order creation and writes order + outbox in a single atomic batch', async () => {
+    const db = createAtomicDbMock();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders',
@@ -157,31 +144,41 @@ describe('manage order create routes', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ productName: 'A', salespersonId: 'sales-1' }),
       },
-      { DB: {} },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const sqls = db.executedBatches[0].map((s) => String(s?.sql || ''));
+    expect(sqls.some((s) => s.includes('INSERT INTO orders'))).toBe(true);
+    expect(sqls.some((s) => s.includes('INSERT INTO domain_outbox'))).toBe(true);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         action: 'order.create',
-        targetId: 'order-1',
-        target_label: 'SO-1',
+        targetId: body.data.id,
+        target_label: body.data.orderNo,
       })
     );
   });
 
-  it('replays the original order create response for the same Idempotency-Key', async () => {
+  it('replays the original order create response for the same Idempotency-Key without re-running batch', async () => {
     const app = createApp();
     const storedResponses = new Map();
+    const db = createAtomicDbMock({
+      onBatch: async (statements) => {
+        const finalizeStmt = statements.find((s) =>
+          String(s?.sql || '').includes('UPDATE command_idempotency')
+        );
+        if (finalizeStmt) {
+          storedResponses.set('order-key-1', finalizeStmt.params[1]);
+        }
+        return undefined;
+      },
+    });
 
-    mocks.commandBuildFinalizeStatement.mockImplementation((_commandId, responseJson) => ({
-      run: vi.fn(async () => {
-        storedResponses.set('order-key-1', responseJson);
-        return { meta: { changes: 1 } };
-      }),
-    }));
     mocks.commandReserve.mockImplementation(
       async (_commandType, scopeKey, idempotencyKey, requestFingerprint) => {
         if (idempotencyKey === 'order-key-1' && storedResponses.has(idempotencyKey)) {
@@ -227,7 +224,7 @@ describe('manage order create routes', () => {
             quantity: 1,
           }),
         },
-        { DB: {} },
+        { DB: db },
         { waitUntil: vi.fn() }
       );
 
@@ -237,11 +234,12 @@ describe('manage order create routes', () => {
     expect(first.status).toBe(201);
     expect(second.status).toBe(201);
     expect(await second.json()).toEqual(await first.clone().json());
-    expect(mocks.createManagedOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.publishOrderCreatedByAdmin).toHaveBeenCalledTimes(1);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
   });
 
   it('rejects order create retries that reuse the same Idempotency-Key with a different payload', async () => {
+    const db = createAtomicDbMock();
     const app = createApp();
     mocks.commandReserve.mockResolvedValue({
       existing: true,
@@ -250,11 +248,7 @@ describe('manage order create routes', () => {
         command_id: 'cmd-order-2',
         scope_key: 'order_create:admin-1',
         idempotency_key: 'order-key-2',
-        request_fingerprint: JSON.stringify({
-          productName: 'Sample Product',
-          quantity: 1,
-          salespersonId: 'sales-1',
-        }),
+        request_fingerprint: 'different-fingerprint',
         response_json: null,
         status: 'in_flight',
       },
@@ -274,7 +268,7 @@ describe('manage order create routes', () => {
           quantity: 2,
         }),
       },
-      { DB: {} },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
@@ -284,81 +278,30 @@ describe('manage order create routes', () => {
         error: '同一个幂等键不能提交不同的订单创建请求',
       })
     );
-    expect(mocks.createManagedOrder).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
-  it('stores partial create results as failed idempotency state and resumes side effects on retry', async () => {
-    const app = createApp();
-    const commandState = new Map();
-
-    mocks.commandReserve.mockImplementation(
-      async (_commandType, scopeKey, idempotencyKey, requestFingerprint) => {
-        const existing = commandState.get(idempotencyKey);
-        if (existing) {
-          return {
-            existing: true,
-            ownsReservation: false,
-            record: {
-              command_id: existing.commandId,
-              scope_key: scopeKey,
-              idempotency_key: idempotencyKey,
-              request_fingerprint: existing.requestFingerprint,
-              response_json: existing.responseJson,
-              status: existing.status,
-            },
-          };
+  it('deletes in_flight idempotency reservation when atomic create batch fails so client can retry cleanly', async () => {
+    let attempts = 0;
+    const db = createAtomicDbMock({
+      onBatch: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error('D1 transient write error');
         }
+        return undefined;
+      },
+    });
+    const app = createApp();
 
-        return {
-          existing: false,
-          ownsReservation: true,
-          record: {
-            command_id: 'cmd-order-partial-1',
-            scope_key: scopeKey,
-            idempotency_key: idempotencyKey,
-            request_fingerprint: requestFingerprint,
-          },
-        };
-      }
-    );
-    mocks.commandBuildFinalizeStatement.mockImplementation(
-      (commandId, responseJson, status = 'committed') => ({
-        run: vi.fn(async () => {
-          commandState.set('order-key-partial-1', {
-            commandId,
-            requestFingerprint:
-              commandState.get('order-key-partial-1')?.requestFingerprint ||
-              JSON.stringify({
-                productName: 'Sample Product',
-                quantity: 1,
-                salespersonId: 'sales-1',
-              }),
-            responseJson: responseJson == null ? null : JSON.stringify(responseJson),
-            status,
-          });
-          return { meta: { changes: 1 } };
-        }),
-      })
-    );
-    mocks.createManagedOrder.mockRejectedValueOnce(
-      Object.assign(new Error('demand sync failed after persist'), {
-        partialResult: {
-          id: 'order-partial-1',
-          orderNo: 'SO-PARTIAL-1',
-          salespersonId: 'sales-1',
-          fileIds: ['file-1', 'file-2'],
-        },
-      })
-    );
-
-    const request = () =>
+    const makeReq = () =>
       app.request(
         'http://localhost/api/manage/orders',
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Idempotency-Key': 'order-key-partial-1',
+            'Idempotency-Key': 'order-key-atomic-retry',
           },
           body: JSON.stringify({
             productName: 'Sample Product',
@@ -366,270 +309,35 @@ describe('manage order create routes', () => {
             quantity: 1,
           }),
         },
-        { DB: {} },
+        { DB: db },
         { waitUntil: vi.fn() }
       );
 
-    const first = await request();
-    const second = await request();
+    const first = await makeReq();
+    const second = await makeReq();
 
     expect(first.status).toBe(500);
+    expect(mocks.commandDeleteRun).toHaveBeenCalledTimes(1);
     expect(second.status).toBe(201);
-    expect(mocks.createManagedOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.completeManagedOrderCreateSideEffects).toHaveBeenCalledTimes(1);
-    expect(mocks.completeManagedOrderCreateSideEffects).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        id: 'order-partial-1',
-        orderNo: 'SO-PARTIAL-1',
-        salespersonId: 'sales-1',
-        fileIds: ['file-1', 'file-2'],
-      }),
-      expect.objectContaining({
-        user: expect.objectContaining({ id: 'admin-1' }),
-        commandId: 'cmd-order-partial-1',
-        correlationId: 'cmd-order-partial-1',
-      })
-    );
-    expect(mocks.publishOrderCreatedByAdmin).toHaveBeenCalledTimes(1);
-    expect(mocks.commandBuildFinalizeStatement).toHaveBeenCalledWith(
-      'cmd-order-partial-1',
-      expect.objectContaining({ id: 'order-partial-1', orderNo: 'SO-PARTIAL-1' }),
-      'failed'
-    );
-    expect(mocks.commandBuildDeleteStatement).not.toHaveBeenCalled();
-    expect(await second.json()).toEqual({
-      success: true,
-      data: { id: 'order-partial-1', orderNo: 'SO-PARTIAL-1', salespersonId: 'sales-1' },
-    });
+    expect(db.batch).toHaveBeenCalledTimes(2);
   });
 
-  it('retries order-create side effects without duplicating the order after an outbox failure', async () => {
-    const app = createApp();
-    const commandState = new Map();
-
-    mocks.commandReserve.mockImplementation(
-      async (_commandType, scopeKey, idempotencyKey, requestFingerprint) => {
-        const existing = commandState.get(idempotencyKey);
-        if (existing) {
-          return {
-            existing: true,
-            ownsReservation: false,
-            record: {
-              command_id: existing.commandId,
-              scope_key: scopeKey,
-              idempotency_key: idempotencyKey,
-              request_fingerprint: existing.requestFingerprint,
-              response_json: existing.responseJson,
-              status: existing.status,
-            },
-          };
-        }
-
-        return {
-          existing: false,
-          ownsReservation: true,
-          record: {
-            command_id: 'cmd-order-retry-1',
-            scope_key: scopeKey,
-            idempotency_key: idempotencyKey,
-            request_fingerprint: requestFingerprint,
-          },
-        };
-      }
-    );
-    mocks.commandBuildFinalizeStatement.mockImplementation(
-      (commandId, responseJson, status = 'committed') => ({
-        run: vi.fn(async () => {
-          commandState.set('order-key-retry-1', {
-            commandId,
-            requestFingerprint:
-              commandState.get('order-key-retry-1')?.requestFingerprint ||
-              JSON.stringify({
-                productName: 'Sample Product',
-                quantity: 1,
-                salespersonId: 'sales-1',
-              }),
-            responseJson: responseJson == null ? null : JSON.stringify(responseJson),
-            status,
-          });
-          return { meta: { changes: 1 } };
-        }),
-      })
-    );
-    mocks.createManagedOrder.mockResolvedValueOnce({
-      id: 'order-1',
-      orderNo: 'SO-1',
-      salespersonId: 'sales-1',
-      fileIds: ['file-retry-1'],
-    });
-    mocks.publishOrderCreatedByAdmin
-      .mockRejectedValueOnce(new Error('publish failed'))
-      .mockResolvedValueOnce([]);
-
-    const request = () =>
-      app.request(
-        'http://localhost/api/manage/orders',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Idempotency-Key': 'order-key-retry-1',
-          },
-          body: JSON.stringify({
-            productName: 'Sample Product',
-            salespersonId: 'sales-1',
-            quantity: 1,
-          }),
-        },
-        { DB: {} },
-        { waitUntil: vi.fn() }
-      );
-
-    const first = await request();
-    const second = await request();
-
-    expect(first.status).toBe(500);
-    expect(second.status).toBe(201);
-    expect(mocks.createManagedOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.completeManagedOrderCreateSideEffects).toHaveBeenCalledTimes(1);
-    expect(mocks.completeManagedOrderCreateSideEffects).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        id: 'order-1',
-        orderNo: 'SO-1',
-        salespersonId: 'sales-1',
-        fileIds: ['file-retry-1'],
-      }),
-      expect.objectContaining({
-        commandId: 'cmd-order-retry-1',
-        correlationId: 'cmd-order-retry-1',
-      })
-    );
-    expect(mocks.publishOrderCreatedByAdmin).toHaveBeenCalledTimes(2);
-    expect(mocks.commandBuildFinalizeStatement).toHaveBeenCalledWith(
-      'cmd-order-retry-1',
-      expect.objectContaining({ id: 'order-1' }),
-      'failed'
-    );
-    expect(await second.json()).toEqual({
-      success: true,
-      data: { id: 'order-1', orderNo: 'SO-1', salespersonId: 'sales-1' },
-    });
-  });
-
-  it('retries order-create finalize failures without generating duplicate create events', async () => {
-    const app = createApp();
-    const commandState = new Map();
-    let committedFinalizeAttempts = 0;
-
-    mocks.commandReserve.mockImplementation(
-      async (_commandType, scopeKey, idempotencyKey, requestFingerprint) => {
-        const existing = commandState.get(idempotencyKey);
-        if (existing) {
-          return {
-            existing: true,
-            ownsReservation: false,
-            record: {
-              command_id: existing.commandId,
-              scope_key: scopeKey,
-              idempotency_key: idempotencyKey,
-              request_fingerprint: existing.requestFingerprint,
-              response_json: existing.responseJson,
-              status: existing.status,
-            },
-          };
-        }
-
-        return {
-          existing: false,
-          ownsReservation: true,
-          record: {
-            command_id: 'cmd-order-finalize-1',
-            scope_key: scopeKey,
-            idempotency_key: idempotencyKey,
-            request_fingerprint: requestFingerprint,
-          },
-        };
-      }
-    );
-    mocks.commandBuildFinalizeStatement.mockImplementation(
-      (commandId, responseJson, status = 'committed') => ({
-        run: vi.fn(async () => {
-          if (status === 'committed') {
-            committedFinalizeAttempts += 1;
-            if (committedFinalizeAttempts === 1) {
-              throw new Error('finalize committed failed');
-            }
-          }
-          commandState.set('order-key-finalize-1', {
-            commandId,
-            requestFingerprint: JSON.stringify({
-              productName: 'Sample Product',
-              quantity: 1,
-              salespersonId: 'sales-1',
-            }),
-            responseJson: responseJson == null ? null : JSON.stringify(responseJson),
-            status,
-          });
-          return { meta: { changes: 1 } };
-        }),
-      })
-    );
-    mocks.publishOrderCreatedByAdmin.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
-
-    const request = () =>
-      app.request(
-        'http://localhost/api/manage/orders',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Idempotency-Key': 'order-key-finalize-1',
-          },
-          body: JSON.stringify({
-            productName: 'Sample Product',
-            salespersonId: 'sales-1',
-            quantity: 1,
-          }),
-        },
-        { DB: {} },
-        { waitUntil: vi.fn() }
-      );
-
-    const first = await request();
-    const second = await request();
-
-    expect(first.status).toBe(500);
-    expect(second.status).toBe(201);
-    expect(mocks.createManagedOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.publishOrderCreatedByAdmin).toHaveBeenCalledTimes(2);
-    expect(mocks.publishOrderCreatedByAdmin.mock.calls[0][1]).toEqual(
-      expect.objectContaining({
-        commandId: 'cmd-order-finalize-1',
-        correlationId: 'cmd-order-finalize-1',
-      })
-    );
-    expect(mocks.publishOrderCreatedByAdmin.mock.calls[1][1]).toEqual(
-      expect.objectContaining({
-        commandId: 'cmd-order-finalize-1',
-        correlationId: 'cmd-order-finalize-1',
-      })
-    );
-  });
-
-  it('audits batch order status updates', async () => {
+  it('audits batch order status updates and persists status + outbox atomically', async () => {
     const waitUntil = vi.fn();
     const app = createApp();
-    const db = {
-      prepare: vi.fn(() => ({
-        bind: vi.fn(() => ({
-          all: vi.fn(async () => ({
-            results: [{ id: 'order-1', order_no: 'SO-1', salesperson_id: null, status: 'pending' }],
-          })),
-        })),
-      })),
-    };
+    const db = createAtomicDbMock({
+      existingOrders: [
+        {
+          id: 'order-1',
+          order_no: 'SO-1',
+          salesperson_id: null,
+          status: 'pending',
+          variant_id: null,
+          quantity: 1,
+          archived_at: null,
+        },
+      ],
+    });
 
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -643,18 +351,12 @@ describe('manage order create routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.repoBatchUpdateStatus).toHaveBeenCalledWith(
-      ['order-1'],
-      'confirmed',
-      expect.anything(),
-      { forceStatusTransition: false }
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const outboxStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO domain_outbox')
     );
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'order_status_changed_by_admin',
-        aggregate_id: 'order-1',
-      }),
-    ]);
+    expect(outboxStmt).toBeTruthy();
+    expect(outboxStmt.params).toContain('order_status_changed_by_admin');
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(

@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { MSG } from '../../../_shared/utils.js';
 
 /** 单次导入的行数上限（防止无界请求放大为海量数据库往返） */
 export const CUSTOMER_IMPORT_MAX_ROWS = 1000;
-import { MSG } from '../../../_shared/utils.js';
+/** 单客户标签上限（保证单客户主表 + 标签写入永不跨 D1 100 语句边界拆裂） */
+export const CUSTOMER_TAGS_MAX = 90;
 
 /** 创建客户 */
 export const CreateCustomerSchema = z.object({
@@ -11,7 +13,7 @@ export const CreateCustomerSchema = z.object({
   company: z.string().max(200).optional().default(''),
   email: z.string().email().max(200).optional().or(z.literal('')).default(''),
   address: z.string().max(500).optional().default(''),
-  tags: z.array(z.string()).optional().default([]),
+  tags: z.array(z.string().max(100)).max(CUSTOMER_TAGS_MAX).optional().default([]),
   remark: z.string().max(2000).optional().default(''),
 });
 
@@ -22,7 +24,7 @@ export const UpdateCustomerSchema = z.object({
   company: z.string().max(200).optional(),
   email: z.string().email().max(200).optional().or(z.literal('')),
   address: z.string().max(500).optional(),
-  tags: z.array(z.string()).optional(),
+  tags: z.array(z.string().max(100)).max(CUSTOMER_TAGS_MAX).optional(),
   remark: z.string().max(2000).optional(),
 });
 
@@ -59,7 +61,7 @@ export const ImportConfirmSchema = z
           company: z.string().max(200).optional().default(''),
           email: z.string().max(200).optional().default(''),
           address: z.string().max(500).optional().default(''),
-          tags: z.array(z.string()).optional().default([]),
+          tags: z.array(z.string().max(100)).max(CUSTOMER_TAGS_MAX).optional().default([]),
           remark: z.string().max(2000).optional().default(''),
         })
       )
@@ -68,8 +70,8 @@ export const ImportConfirmSchema = z
   })
   .strict();
 
-/** 沟通类型枚举 */
-export const COMMUNICATION_TYPES = ['note', 'call', 'email', 'meeting', 'wechat'];
+/** 沟通类型枚举（与 D1 customer_communications.type CHECK 约束 100% 对齐） */
+export const COMMUNICATION_TYPES = ['note', 'call', 'email', 'meeting', 'wechat', 'other'];
 
 /** 添加沟通记录 */
 export const CreateCommunicationSchema = z.object({

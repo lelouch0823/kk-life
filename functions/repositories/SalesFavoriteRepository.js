@@ -1,101 +1,10 @@
 import { generateId, now } from '../api/utils/id.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
-import {
-  NON_SELLABLE_CATEGORY_IDS,
-  NON_SELLABLE_CATEGORY_NAMES,
-} from '../../shared/utils/category-taxonomy.js';
 import { BadRequestError, NotFoundError } from '../lib/hono/errors.js';
 import { isUniqueConstraintError } from '../lib/db/errors.js';
+import { buildActiveSellableProductClause } from '../services/SalesCatalogPolicy.js';
 
 export const MAX_FAVORITES_PER_SALESPERSON = 1000;
-
-const NON_SELLABLE_CATEGORY_TOKENS = Object.freeze([
-  ...new Set([...NON_SELLABLE_CATEGORY_IDS, ...NON_SELLABLE_CATEGORY_NAMES]),
-]);
-const NON_SELLABLE_SEED_JSON = JSON.stringify(NON_SELLABLE_CATEGORY_TOKENS);
-const NON_SELLABLE_IDS_JSON = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
-
-// 仅缓存确认存在的可选表（绝不将瞬态查询失败缓存为 false 导致永久降级）
-const confirmedOptionalTablesByDb = new WeakMap();
-
-async function hasOptionalTable(db, tableName) {
-  if (!db) return false;
-  let tableSet = confirmedOptionalTablesByDb.get(db);
-  if (tableSet?.has(tableName)) return true;
-  try {
-    const row = await db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-      .bind(tableName)
-      .first();
-    if (row) {
-      if (!tableSet) {
-        tableSet = new Set();
-        confirmedOptionalTablesByDb.set(db, tableSet);
-      }
-      tableSet.add(tableName);
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-async function buildActiveSellableProductClause(db, alias = 'p', projAlias = 'pp') {
-  const [hasCategories, hasProductCategories] = await Promise.all([
-    hasOptionalTable(db, 'categories'),
-    hasOptionalTable(db, 'product_categories'),
-  ]);
-
-  const clauses = [`COALESCE(${projAlias}.active_variant_count, 0) > 0`];
-  const params = [];
-
-  if (hasCategories) {
-    const vmTreeCte = `WITH RECURSIVE
-      vm_seed(val) AS (SELECT value FROM json_each(?)),
-      vm_tree(id, name) AS (
-        SELECT val, val FROM vm_seed
-        UNION
-        SELECT c.id, c.name FROM categories c JOIN vm_seed s ON (c.id = s.val OR c.name = s.val)
-        UNION
-        SELECT child.id, child.name FROM categories child JOIN vm_tree parent ON child.parent_id = parent.id
-      )`;
-    clauses.push(
-      `(${alias}.category IS NULL OR ${alias}.category NOT IN (${vmTreeCte} SELECT name FROM vm_tree))`
-    );
-    params.push(NON_SELLABLE_SEED_JSON);
-    if (hasProductCategories) {
-      clauses.push(
-        `NOT EXISTS (
-          SELECT 1 FROM product_categories pc_ex
-          WHERE pc_ex.product_id = ${alias}.id
-            AND pc_ex.category_id IN (${vmTreeCte} SELECT id FROM vm_tree)
-        )`
-      );
-      params.push(NON_SELLABLE_SEED_JSON);
-    }
-  } else {
-    clauses.push(
-      `(${alias}.category IS NULL OR ${alias}.category NOT IN (SELECT value FROM json_each(?)))`
-    );
-    params.push(NON_SELLABLE_SEED_JSON);
-    if (hasProductCategories) {
-      clauses.push(
-        `NOT EXISTS (
-          SELECT 1 FROM product_categories pc_ex
-          WHERE pc_ex.product_id = ${alias}.id
-            AND pc_ex.category_id IN (SELECT value FROM json_each(?))
-        )`
-      );
-      params.push(NON_SELLABLE_IDS_JSON);
-    }
-  }
-
-  return {
-    clause: clauses.join(' AND '),
-    params,
-  };
-}
 
 /**
  * 销售端商品收藏仓库（单层商品收藏，按 salesperson_id 严格隔离）

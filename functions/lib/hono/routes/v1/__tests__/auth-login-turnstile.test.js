@@ -38,14 +38,19 @@ vi.mock('../../../../../_shared/utils.js', () => ({
 
 vi.mock('../../../middleware/rateLimit.js', () => ({
   loginRateLimitMiddleware: async (_c, next) => next(),
+  refreshRateLimitMiddleware: async (_c, next) => next(),
 }));
 
-vi.mock('../../../_shared/auth-helpers.js', () => ({
-  checkAndRespondLockout: mocks.checkAndRespondLockout,
-  handleLoginFailure: mocks.handleLoginFailure,
-  clearFailures: mocks.clearFailures,
-  authenticateAdminUser: mocks.authenticateAdminUser,
-}));
+vi.mock('../../../_shared/auth-helpers.js', async () => {
+  const actual = await vi.importActual('../../../_shared/auth-helpers.js');
+  return {
+    ...actual,
+    checkAndRespondLockout: mocks.checkAndRespondLockout,
+    handleLoginFailure: mocks.handleLoginFailure,
+    clearFailures: mocks.clearFailures,
+    authenticateAdminUser: mocks.authenticateAdminUser,
+  };
+});
 
 vi.mock('../../../_shared/audit-helpers.js', () => ({
   scheduleAuditEvent: mocks.scheduleAuditEvent,

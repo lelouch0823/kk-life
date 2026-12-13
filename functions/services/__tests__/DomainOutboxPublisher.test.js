@@ -101,12 +101,14 @@ describe('DomainOutboxPublisher', () => {
           statement.sql.includes('DELETE FROM outbox_consumer_jobs')
       )
     ).toBe(true);
-    // First pair of rollback statements targets uuid-2
+    // First pair of rollback statements targets uuid-2 with guarded pending/NOT EXISTS checks
+    expect(rollbackStatements[0].sql).toContain("AND status = 'pending'");
     expect(rollbackStatements[0].params).toEqual(['uuid-2']);
-    expect(rollbackStatements[1].params).toEqual(['uuid-2']);
+    expect(rollbackStatements[1].sql).toContain('NOT EXISTS');
+    expect(rollbackStatements[1].params).toEqual(['uuid-2', 'uuid-2']);
     // Last pair targets uuid-51
     expect(rollbackStatements[98].params).toEqual(['uuid-51']);
-    expect(rollbackStatements[99].params).toEqual(['uuid-51']);
+    expect(rollbackStatements[99].params).toEqual(['uuid-51', 'uuid-51']);
   });
 
   it('includes sequence_in_command in default idempotency_key to prevent same-command same-aggregate collisions', async () => {

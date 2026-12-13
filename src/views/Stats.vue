@@ -6,7 +6,7 @@
           variant="outline"
           :loading="loading"
           :text="t('common.refresh')"
-          @click="loadStats"
+          @click="handleManualRefresh"
         >
           <template #icon-left>
             <AppIcon name="arrow-path" class="size-4" />
@@ -95,12 +95,18 @@
           </SurfaceSection>
 
           <SurfaceSection :title="t('order.dashboard.orderTrend', '订单趋势')">
-            <div class="h-72">
+            <div v-if="(stats.charts?.salesTrend?.length || 0) > 0" class="h-72">
               <canvas :ref="setSalesTrendChartRef" />
             </div>
+            <EmptyState
+              v-else
+              icon="chart-bar"
+              :title="t('stats.noData')"
+              container-class="w-full py-10"
+            />
           </SurfaceSection>
 
-          <SalesRanking />
+          <SalesRanking ref="scopedRankingRef" />
         </div>
 
         <div v-else-if="stats" class="grid min-w-0 gap-6">
@@ -116,6 +122,7 @@
           />
 
           <StatsSalesSection
+            ref="salesSectionRef"
             :stats="stats"
             :set-sales-trend-ref="setSalesTrendChartRef"
             :set-top-products-ref="setTopProductsChartRef"
@@ -228,17 +235,18 @@
 <script setup>
 import { ref, computed, onMounted, onActivated, onDeactivated, nextTick, onUnmounted } from 'vue';
 import { useChartTheme } from '@/composables/useChartTheme';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
 import { formatSize } from '@/utils/formatters';
 import { API } from '@/utils/constants';
-import 'chartjs-adapter-date-fns';
 import AppTable from '@/components/ui/AppTable.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import MetricTile from '@/design-system/composed/MetricTile.vue';
 import StatGroup from '@/design-system/composed/StatGroup.vue';
@@ -262,12 +270,20 @@ configureChartDefaults();
 const { addToast } = useToast();
 const { authFetch } = useAuth();
 const { t } = useI18n();
+const { subscribeModule, getTopicVersion } = useAppRefreshBus();
 
 // --- State ---
 const loading = ref(true);
 const error = ref('');
 const errorCode = ref(null);
 const stats = ref(null);
+const salesSectionRef = ref(null);
+const scopedRankingRef = ref(null);
+let statsRequestId = 0;
+let stopStatsRefreshSubscription = null;
+let seenStatsVersion = getTopicVersion?.('stats') || 0;
+let seenGlobalVersion = getTopicVersion?.('') || 0;
+let isDeactivated = false;
 
 // Chart canvas refs
 const trendChartRef = ref(null);
@@ -355,15 +371,15 @@ const scopedStatusCards = computed(() => {
 });
 
 const loadStats = async () => {
+  const reqId = ++statsRequestId;
   loading.value = true;
   error.value = '';
   errorCode.value = null;
   try {
     const response = await authFetch(API.STATS);
-    // authFetch 对非 2xx 已抛 AppError；这里兜底仅防后端返回异常成功响应
-    if (!response.ok) throw new Error(t('common.error.requestFailed', '请求失败'));
-
     const json = await response.json();
+    if (reqId !== statsRequestId) return;
+
     const raw = json.data || json;
     if (Array.isArray(raw?.scopedStores)) {
       stats.value = {
@@ -379,17 +395,24 @@ const loadStats = async () => {
       stats.value = raw;
     }
 
+    seenStatsVersion = getTopicVersion?.('stats') || seenStatsVersion;
+    seenGlobalVersion = getTopicVersion?.('') || seenGlobalVersion;
+
     await nextTick();
+    if (reqId !== statsRequestId) return;
     try {
       clearChartRenderTimer();
       chartRenderTimer = setTimeout(() => {
         chartRenderTimer = null;
-        createCharts();
+        if (reqId === statsRequestId) {
+          createCharts();
+        }
       }, 100);
     } catch (chartErr) {
       console.warn('Charts failed to render:', chartErr);
     }
   } catch (err) {
+    if (reqId !== statsRequestId) return;
     console.error(err);
     const code = classifyError(err);
     errorCode.value = code;
@@ -402,8 +425,16 @@ const loadStats = async () => {
       error.value = extractErrorMessage(err, t('common.error.forbidden'));
     }
   } finally {
-    loading.value = false;
+    if (reqId === statsRequestId) {
+      loading.value = false;
+    }
   }
+};
+
+const handleManualRefresh = () => {
+  void loadStats();
+  salesSectionRef.value?.reloadRanking?.();
+  scopedRankingRef.value?.reload?.();
 };
 
 // keep-alive 失活（deactivated）不会触发 onUnmounted，setInterval 与
@@ -417,19 +448,31 @@ const chartThemeWatcher = useChartTheme(() => {
 });
 
 const startBackgroundJobs = () => {
-  if (pollTimer) return;
-  // P-L3：后台标签页暂停轮询，避免不可见时持续打重统计接口
-  pollTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') {
-      loadStats();
-    }
-  }, 300000);
+  if (!stopStatsRefreshSubscription) {
+    stopStatsRefreshSubscription = subscribeModule('stats', () => {
+      void loadStats();
+      salesSectionRef.value?.reloadRanking?.();
+      scopedRankingRef.value?.reload?.();
+    });
+  }
+  if (!pollTimer) {
+    // P-L3：后台标签页暂停轮询，避免不可见时持续打重统计接口
+    pollTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadStats();
+      }
+    }, 300000);
+  }
 
   chartThemeWatcher.start();
 };
 
 const stopBackgroundJobs = () => {
   clearChartRenderTimer();
+  if (stopStatsRefreshSubscription) {
+    stopStatsRefreshSubscription();
+    stopStatsRefreshSubscription = null;
+  }
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -438,18 +481,28 @@ const stopBackgroundJobs = () => {
 };
 
 onMounted(() => {
-  loadStats();
+  isDeactivated = false;
+  void loadStats();
   startBackgroundJobs();
 });
 
 onActivated(() => {
-  if (!stats.value && !loading.value) {
-    loadStats();
-  }
   startBackgroundJobs();
+  const currentStatsVersion = getTopicVersion?.('stats') || 0;
+  const currentGlobalVersion = getTopicVersion?.('') || 0;
+  const isDirty =
+    currentStatsVersion !== seenStatsVersion || currentGlobalVersion !== seenGlobalVersion;
+
+  if ((!stats.value && !loading.value) || (isDeactivated && isDirty)) {
+    void loadStats();
+    salesSectionRef.value?.reloadRanking?.();
+    scopedRankingRef.value?.reload?.();
+  }
+  isDeactivated = false;
 });
 
 onDeactivated(() => {
+  isDeactivated = true;
   stopBackgroundJobs();
 });
 

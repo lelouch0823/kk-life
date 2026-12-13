@@ -10,6 +10,8 @@
 
 import { OrderTimelineRepository } from './OrderTimelineRepository.js';
 import { chunkArray } from '../lib/db/batch.js';
+import { expandOrderStatusFilter } from '../api/utils/constants.js';
+import { BadRequestError } from '../lib/hono/errors.js';
 import * as queries from './order/queries.js';
 import * as mutations from './order/mutations.js';
 
@@ -17,6 +19,7 @@ const SAFE_IN_CHUNK_SIZE = 90;
 
 const DEFAULT_ADMIN_EXPORT_LIMIT = 5000;
 const MAX_ADMIN_EXPORT_LIMIT = 10000;
+const MAX_ADMIN_EXPORT_IDS = 1000;
 
 export class OrderRepository {
   /**
@@ -121,8 +124,8 @@ export class OrderRepository {
   }
 
   /** @see queries.findApproachingDeadline */
-  async findApproachingDeadline(startDate, endDate) {
-    return queries.findApproachingDeadline(this.db, startDate, endDate);
+  async findApproachingDeadline(startDate, endDate, options) {
+    return queries.findApproachingDeadline(this.db, startDate, endDate, options);
   }
 
   /** @see queries.listForAdmin */
@@ -143,20 +146,29 @@ export class OrderRepository {
     const baseParams = [];
 
     if (Array.isArray(options.storeIds)) {
-      const scopedStores = [...new Set(options.storeIds.filter(Boolean))].slice(0, 80);
+      const scopedStores = [...new Set(options.storeIds.filter(Boolean))];
       if (scopedStores.length === 0) return [];
-      baseConditions.push(`o.store_id IN (${scopedStores.map(() => '?').join(', ')})`);
-      baseParams.push(...scopedStores);
+      baseConditions.push('o.store_id IN (SELECT value FROM json_each(?))');
+      baseParams.push(JSON.stringify(scopedStores));
     }
 
     if (options.status) {
-      baseConditions.push('o.status = ?');
-      baseParams.push(options.status);
+      const statusValues = expandOrderStatusFilter(options.status);
+      if (statusValues.length === 1) {
+        baseConditions.push('o.status = ?');
+        baseParams.push(statusValues[0]);
+      } else if (statusValues.length > 1) {
+        baseConditions.push(`o.status IN (${statusValues.map(() => '?').join(', ')})`);
+        baseParams.push(...statusValues);
+      }
     }
 
     if (options.ids && options.ids.length > 0) {
       const uniqueIds = [...new Set(options.ids.filter(Boolean))];
       if (uniqueIds.length === 0) return [];
+      if (uniqueIds.length > MAX_ADMIN_EXPORT_IDS) {
+        throw new BadRequestError(`单次按勾选导出最多支持 ${MAX_ADMIN_EXPORT_IDS} 条订单`);
+      }
       // 严守 D1 单条 SQL 最多 100 个绑定参数硬上限：扣除 baseParams 后动态确定 idChunk 大小（<=90 且总绑定 <=95）
       const maxChunkSize = Math.max(1, Math.min(SAFE_IN_CHUNK_SIZE, 95 - baseParams.length));
       const rows = [];

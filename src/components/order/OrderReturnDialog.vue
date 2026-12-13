@@ -4,8 +4,10 @@
     :title="t('order.detail.returnDialogTitle', 'Confirm Return')"
     size="md"
     body-class="space-y-4"
-    @update:model-value="$emit('update:modelValue', $event)"
-    @close="$emit('cancel')"
+    :closable="!loading"
+    :close-on-backdrop="!loading"
+    @update:model-value="handleModalUpdate"
+    @close="handleCancel"
   >
     <div class="space-y-4">
       <div class="rounded-xl border border-success/20 bg-(--color-success-bg) px-4 py-3">
@@ -16,8 +18,8 @@
           {{
             t(
               'order.detail.returnDialogSummary',
-              { quantity, lineLabel },
-              'Return {quantity} units from {lineLabel}.'
+              'Return {quantity} units from {lineLabel}.',
+              { quantity, lineLabel }
             )
           }}
         </p>
@@ -31,6 +33,7 @@
           data-testid="return-reason-select"
           :model-value="reason"
           :options="reasonSelectOptions"
+          :disabled="loading"
           size="sm"
           @update:model-value="reason = $event"
         />
@@ -40,6 +43,7 @@
         v-model="note"
         textarea
         rows="4"
+        :disabled="loading"
         :label="t('order.detail.returnNoteLabel', 'Return Note')"
         :placeholder="
           t(
@@ -55,13 +59,13 @@
         variant="secondary"
         :text="t('common.cancel')"
         :disabled="loading"
-        @click="$emit('cancel')"
+        @click="handleCancel"
       />
       <AppButton
         data-testid="return-confirm-button"
         variant="primary"
         :text="t('order.detail.returnAction', 'Return')"
-        :disabled="!reason"
+        :disabled="!reason || loading"
         :loading="loading"
         @click="handleConfirm"
       />
@@ -125,8 +129,18 @@ watch(
   }
 );
 
+function handleModalUpdate(value) {
+  if (props.loading && !value) return;
+  emit('update:modelValue', value);
+}
+
+function handleCancel() {
+  if (props.loading) return;
+  emit('cancel');
+}
+
 function handleConfirm() {
-  if (!reason.value) return;
+  if (props.loading || !reason.value) return;
   emit('confirm', {
     reason: reason.value,
     note: note.value.trim(),

@@ -135,6 +135,10 @@ function createApp(basePath, route) {
       Number(err?.statusCode || 500)
     )
   );
+  app.use('*', async (c, next) => {
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
+    await next();
+  });
   app.route(basePath, route);
   return app;
 }
@@ -323,7 +327,7 @@ describe('manage ops support audit routes', () => {
       expect.objectContaining({
         action: 'trash.empty',
         severity: 'critical',
-        metadata: { fileCount: 1, folderCount: 1 },
+        metadata: { fileCount: 1, folderCount: 1, hasMore: false },
       })
     );
   });

@@ -6,25 +6,40 @@
       :description="t('common.pageNotFoundDesc')"
     >
       <template #action>
-        <!-- 该页只在已登录状态下渲染（未登录在路由守卫被送去 /login），
-             指向 dashboard 而非 /（/ 会再次被弹回登录页形成绕路） -->
-        <router-link to="/admin/dashboard">
-          <AppButton variant="primary" :text="t('common.backHome')">
-            <template #icon-left>
-              <AppIcon name="home" class="size-4" />
-            </template>
-          </AppButton>
-        </router-link>
+        <AppButton variant="primary" :text="t('common.backHome')" @click="goHome">
+          <template #icon-left>
+            <AppIcon name="home" class="size-4" />
+          </template>
+        </AppButton>
       </template>
     </EmptyState>
   </div>
 </template>
 
 <script setup>
+import { computed } from 'vue';
+import { useRouter } from 'vue-router';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAuth } from '@/composables/useAuth';
 
+const router = useRouter();
 const { t } = useI18n();
+const { isAuthenticated, defaultHome, canAccessAdmin, canAccessSales } = useAuth();
+
+const homePath = computed(() => {
+  if (!isAuthenticated.value) return '/login';
+  if (defaultHome.value && defaultHome.value !== '/admin/forbidden') {
+    return defaultHome.value;
+  }
+  if (canAccessAdmin.value) return '/admin/dashboard';
+  if (canAccessSales.value) return '/sales';
+  return '/login';
+});
+
+const goHome = () => {
+  void router.push(homePath.value);
+};
 </script>

@@ -2,30 +2,26 @@
   <Modal
     :model-value="visible"
     size="4xl"
-    :closable="false"
+    :closable="!submitting"
+    :close-on-backdrop="!submitting"
+    :labelled-by="titleId"
     body-class="!p-0"
     @update:model-value="handleModalVisibilityChange"
   >
     <template #header>
       <div
         data-testid="purchase-order-product-picker-shell"
-        class="flex items-start justify-between gap-4"
+        class="min-w-0 flex-1"
       >
-        <div>
-          <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
-            Variant Selector
-          </p>
-          <h2 class="mt-1 text-xl font-bold text-(--text-main)">
-            {{ t('purchaseOrder.selection.variantTitle', '选择变体') }}
-          </h2>
-          <p class="mt-1 text-sm text-(--text-secondary)">
-            {{ t('purchaseOrder.selection.variantSubtitle', '仅显示 active 变体，可多选') }}
-          </p>
-        </div>
-        <AppButton
-      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
-          <AppIcon name="x-mark" class="size-5" />
-        </AppButton>
+        <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
+          Variant Selector
+        </p>
+        <h2 :id="titleId" class="mt-1 text-xl font-bold text-(--text-main)">
+          {{ t('purchaseOrder.selection.variantTitle', '选择变体') }}
+        </h2>
+        <p class="mt-1 text-sm text-(--text-secondary)">
+          {{ t('purchaseOrder.selection.variantSubtitle', '仅显示 active 变体，可多选') }}
+        </p>
       </div>
     </template>
 
@@ -62,6 +58,7 @@
         <StatePanel
           v-if="unavailableCount > 0"
           variant="plain"
+          data-testid="purchase-order-product-picker-unavailable"
           class="mb-3 rounded-2xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-(--text-main)"
         >
           {{ t('purchaseOrder.selection.unavailableHint', '找不到的变体可能已被下架或归档') }} ({{
@@ -78,7 +75,7 @@
           <div class="flex items-center justify-between gap-3">
             <span>{{ errorMessage }}</span>
             <AppButton variant="outline" size="sm" @click="loadVariants">
-              {{ t('common.action.retry', '重试') }}
+              {{ t('common.retry', '重试') }}
             </AppButton>
           </div>
         </StatePanel>
@@ -89,11 +86,11 @@
             :key="'sk-' + i"
             class="flex items-center gap-3 rounded-xl border border-(--border-subtle) p-4"
           >
-            <div class="skeleton-shimmer size-5 rounded bg-(--bg-muted)"></div>
-            <div class="skeleton-shimmer size-10 rounded-lg bg-(--bg-muted)"></div>
+            <div class="size-5 animate-pulse rounded bg-(--bg-muted)"></div>
+            <div class="size-10 animate-pulse rounded-lg bg-(--bg-muted)"></div>
             <div class="flex-1 space-y-2">
-              <div class="skeleton-shimmer h-4 w-36 rounded bg-(--bg-muted)"></div>
-              <div class="skeleton-shimmer h-3 w-52 rounded bg-(--bg-muted)"></div>
+              <div class="h-4 w-36 animate-pulse rounded bg-(--bg-muted)"></div>
+              <div class="h-3 w-52 animate-pulse rounded bg-(--bg-muted)"></div>
             </div>
           </div>
         </div>
@@ -111,12 +108,13 @@
           </p>
         </StatePanel>
 
-        <div v-else class="space-y-2">
+        <div v-else role="listbox" aria-multiselectable="true" class="space-y-2">
           <div
             v-for="variant in sortedVariants"
             :key="variant.variant_id"
             :data-testid="`purchase-order-product-picker-row-${variant.variant_id}`"
-            role="button"
+            role="option"
+            :aria-selected="isSelected(variant.variant_id)"
             tabindex="0"
             class="group flex cursor-pointer items-center gap-3 rounded-2xl border p-3.5 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
             :class="
@@ -205,13 +203,14 @@
             {{ t('purchaseOrder.selection.selectedCount', { count: selectedCount }) }}
           </span>
         </template>
-        <AppButton
-      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
+        <AppButton variant="secondary" :disabled="submitting" @click="handleCancel">
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton
           data-testid="purchase-order-product-picker-confirm"
           variant="primary"
+          :loading="submitting"
+          :disabled="submitting"
           @click="confirm"
         >
           {{ t('common.confirm') }} ({{ selectedCount }})
@@ -222,13 +221,15 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, useId } from 'vue';
 import { useSearchState } from '@/composables/useSearchState';
 import { useDebounceFn } from '@vueuse/core';
 import { useI18n } from '@/composables/useI18n';
 import { hasEntries } from '@/utils/object-utils';
 import { useProducts } from '@/composables/useProducts';
 import { countUnavailableSelectedVariants } from '@/utils/purchase-order-variant-selection';
+import { resolvePurchaseOrderMediaUrl } from '@/utils/purchase-order-request';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import StatePanel from '@/design-system/composed/StatePanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -240,24 +241,36 @@ import SearchInput from '@/components/ui/SearchInput.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { formatCurrency } from '@/utils/formatters';
 
+const VARIANT_PAGE_LIMIT = 80;
+
 const props = defineProps({
   visible: { type: Boolean, default: false },
   existingBrands: { type: Array, default: () => [] },
   initialSelectedVariantIds: { type: Array, default: () => [] },
+  submitting: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['close', 'confirm']);
 
+const titleId = useId();
 const { t } = useI18n();
 const { loadActiveVariants } = useProducts();
 
+const handleCancel = () => {
+  if (props.submitting) return;
+  emit('close');
+};
+
 const handleModalVisibilityChange = (nextVisible) => {
   if (!nextVisible) {
-    emit('close');
+    handleCancel();
   }
 };
 
 const { searchQuery } = useSearchState();
+const activeSearchQuery = ref('');
+const isResultTruncated = ref(false);
+const hasLoadedFullCatalog = ref(false);
 const variants = ref([]);
 const loading = ref(false);
 const errorMessage = ref('');
@@ -292,9 +305,17 @@ const sortedVariants = computed(() => {
   });
 });
 
-const unavailableCount = computed(() =>
-  countUnavailableSelectedVariants(props.initialSelectedVariantIds || [], variants.value || [])
-);
+// 仅在无搜索词且全量加载未截断时才判定缺失变体，避免搜索过滤/分页截断时误报下架或归档
+const unavailableCount = computed(() => {
+  if (loading.value || errorMessage.value || !hasLoadedFullCatalog.value) {
+    return 0;
+  }
+  return countUnavailableSelectedVariants(props.initialSelectedVariantIds || [], variants.value || [], {
+    searchQuery: activeSearchQuery.value,
+    isTruncated: isResultTruncated.value,
+  });
+});
+
 const selectedCount = computed(() => selectedVariantIds.value.length);
 
 const isSelected = (variantId) => selectedSet.value.has(variantId);
@@ -316,6 +337,7 @@ const forgetSelectedVariant = (variantId) => {
 };
 
 const toggleSelect = (variant) => {
+  if (props.submitting) return;
   const next = new Set(selectedVariantIds.value);
   if (next.has(variant.variant_id)) {
     next.delete(variant.variant_id);
@@ -329,20 +351,31 @@ const toggleSelect = (variant) => {
 
 const loadVariants = async () => {
   const requestId = ++variantsRequestId;
+  const querySnapshot = String(searchQuery.value || '').trim();
   loading.value = true;
   errorMessage.value = '';
   try {
     const result = await loadActiveVariants({
-      search: searchQuery.value,
+      search: querySnapshot,
       page: 1,
-      limit: 80,
+      limit: VARIANT_PAGE_LIMIT,
     });
     if (requestId !== variantsRequestId || !props.visible) return;
-    variants.value = result.items || [];
-  } catch {
+    const loadedItems = result?.items || [];
+    const total = Number(result?.meta?.total || 0);
+    variants.value = loadedItems;
+    activeSearchQuery.value = querySnapshot;
+    isResultTruncated.value =
+      (total > 0 && total > loadedItems.length) || loadedItems.length >= VARIANT_PAGE_LIMIT;
+    hasLoadedFullCatalog.value = !querySnapshot;
+  } catch (error) {
     if (requestId !== variantsRequestId || !props.visible) return;
     variants.value = [];
-    errorMessage.value = t('common.error.network_error', '加载变体失败，请稍后重试');
+    hasLoadedFullCatalog.value = false;
+    errorMessage.value = extractErrorMessage(
+      error,
+      t('common.error.network_error', '加载变体失败，请稍后重试')
+    );
   } finally {
     if (requestId === variantsRequestId) {
       loading.value = false;
@@ -358,6 +391,7 @@ const buildVariantOptionsLabel = (variant) =>
     .join(' / ');
 
 const confirm = () => {
+  if (props.submitting) return;
   const variantMap = new Map(
     (variants.value || []).map((variant) => [variant.variant_id, variant])
   );
@@ -369,7 +403,6 @@ const confirm = () => {
     selectedVariantIds: [...selectedVariantIds.value],
     selectedVariants,
   });
-  emit('close');
 };
 
 watch(
@@ -380,37 +413,14 @@ watch(
       return;
     }
     searchQuery.value = '';
+    activeSearchQuery.value = '';
+    isResultTruncated.value = false;
+    hasLoadedFullCatalog.value = false;
     selectedVariantIds.value = [...(props.initialSelectedVariantIds || [])];
     selectedVariantSnapshots.value = new Map();
     await loadVariants();
   }
 );
 
-const getFileUrl = (id) => `/file/${id}`;
+const getFileUrl = (id) => resolvePurchaseOrderMediaUrl(id);
 </script>
-
-<style scoped>
-.skeleton-shimmer {
-  position: relative;
-  overflow: hidden;
-}
-.skeleton-shimmer::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent 0%, var(--shimmer-from) 50%, transparent 100%);
-  animation: shimmer 1.8s infinite;
-}
-@keyframes shimmer {
-  100% {
-    transform: translateX(100%);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skeleton-shimmer::after {
-    animation: none !important;
-  }
-}
-</style>

@@ -1,5 +1,6 @@
 import { ref, computed, shallowRef, type Ref, type ComputedRef } from 'vue';
 import { generateRandomId } from '@/utils/common';
+import { useAuth } from '@/composables/useAuth';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
@@ -12,9 +13,14 @@ import { registerSessionCleanup } from '@/utils/session-cleanup';
 /** XHR 单文件上传超时时间（2 分钟，适配弱网大图上传同时防止连接永久挂起） */
 const UPLOAD_XHR_TIMEOUT_MS = 120000;
 
-interface UploadItem {
+export interface UploadItem {
   id: string;
+  /** 不可变原始文件引用：重试时始终基于原图重跑，严禁二次压缩或叠加双重水印 */
+  originalFile?: File;
+  /** 当前实际上传文件（压缩后产物或原文件） */
   file: File;
+  /** 压缩/水印处理后的产物引用 */
+  processedFile?: File | null;
   name: string;
   size: number;
   folderId: string;
@@ -60,6 +66,18 @@ function releaseSlot(item: UploadItem): void {
 }
 
 /**
+ * 解析 XHR 非 2xx 错误响应中的结构化业务消息
+ */
+function extractXhrErrorMessage(xhr: XMLHttpRequest, fallback: string): string {
+  const parsed = parseJsonObject(xhr.responseText, null);
+  if (parsed) {
+    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim();
+    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim();
+  }
+  return fallback;
+}
+
+/**
  * 中止所有在途上传并清空队列（供 clearAll 及登出 / 401 全局会话清理调用）
  */
 export function abortAndClearUploadQueue(): void {
@@ -83,6 +101,7 @@ export function useUploadQueue() {
   const { addToast } = useToast();
   const { t } = useI18n();
   const { requestAuth } = useRequestAdapters();
+  const { refreshSession, clearSessionState, getAuthEpoch } = useAuth();
 
   // 计算属性
   const hasItems: ComputedRef<boolean> = computed(() => queue.value.length > 0);
@@ -93,8 +112,15 @@ export function useUploadQueue() {
     return Math.floor(totalProgress / queue.value.length);
   });
 
+  // 统计所有活跃处理阶段（压缩 / 哈希 / 上传），避免压缩期显示“正在上传 (0)”
   const activeCount: ComputedRef<number> = computed(
-    () => queue.value.filter((item) => item.status === 'uploading').length
+    () =>
+      queue.value.filter(
+        (item) =>
+          item.status === 'uploading' ||
+          item.status === 'compressing' ||
+          item.status === 'hashing'
+      ).length
   );
   const pendingCount: ComputedRef<number> = computed(
     () => queue.value.filter((item) => item.status === 'pending').length
@@ -144,11 +170,12 @@ export function useUploadQueue() {
 
   /**
    * 添加文件到上传队列
-   * @param files 文件列表
-   * @param folderId 目标文件夹ID
-   * @param options 额外参数
    */
-  const addFiles = (files: FileList | File[], folderId: string, options: AddFilesOptions = {}): void => {
+  const addFiles = (
+    files: FileList | File[],
+    folderId: string,
+    options: AddFilesOptions = {}
+  ): void => {
     if (!folderId && !options.spaceId) {
       addToast({ message: t('uploadQueue.selectFolderFirst'), type: 'warning' });
       return;
@@ -179,7 +206,9 @@ export function useUploadQueue() {
 
     const newItems: UploadItem[] = validFiles.map((file) => ({
       id: generateRandomId('upload'),
+      originalFile: file,
       file,
+      processedFile: null,
       name: file.name,
       size: file.size,
       folderId,
@@ -191,7 +220,8 @@ export function useUploadQueue() {
       lastLoaded: 0,
       lastTime: 0,
       hash: null,
-      options,
+      originalHash: null,
+      options: options as Record<string, string>,
       cancelled: false,
       slotAcquired: false,
       idempotencyKey: createIdempotencyKey(),
@@ -207,32 +237,29 @@ export function useUploadQueue() {
   };
 
   /**
-   * 处理上传队列 (调度器)
+   * 处理上传队列（while 循环填满并发池，确保压缩/哈希/上传全阶段维持真实 concurrency=3）
    */
   const processQueue = (): void => {
-    if (activeUploads >= concurrency) return;
-
-    const nextItem = queue.value.find((item) => item.status === 'pending' && !item.cancelled);
-    if (!nextItem) {
-      if (activeUploads === 0 && pendingCount.value === 0) {
-        isUploading.value = false;
+    while (activeUploads < concurrency) {
+      const nextItem = queue.value.find((item) => item.status === 'pending' && !item.cancelled);
+      if (!nextItem) {
+        if (activeUploads === 0 && pendingCount.value === 0) {
+          isUploading.value = false;
+        }
+        return;
       }
-      return;
-    }
 
-    nextItem.slotAcquired = true;
-    activeUploads += 1;
-    isUploading.value = true;
-    void handleUpload(nextItem);
+      nextItem.slotAcquired = true;
+      activeUploads += 1;
+      isUploading.value = true;
+      void handleUpload(nextItem);
+    }
   };
 
   // ============================================================
   // SOTA: 哈希计算 + 秒传预检
   // ============================================================
 
-  /**
-   * 使用 Web Crypto API 计算 SHA-256
-   */
   async function computeHash(file: File): Promise<string> {
     const buffer = await file.arrayBuffer();
     const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
@@ -241,9 +268,6 @@ export function useUploadQueue() {
       .join('');
   }
 
-  /**
-   * 检查哈希是否已存在（秒传预检）
-   */
   async function checkHash(hash: string): Promise<Record<string, unknown> | null> {
     try {
       const res = await requestAuth(API.CHECK_HASH, {
@@ -261,9 +285,6 @@ export function useUploadQueue() {
     return null;
   }
 
-  /**
-   * R2（审查 F-2）：秒传服务端认领
-   */
   async function claimInstantUpload(
     originalHash: string,
     item: UploadItem
@@ -299,22 +320,25 @@ export function useUploadQueue() {
   };
 
   /**
-   * 完整上传流程：压缩/水印 → 哈希 → 预检 → 服务端认领 → 上传
+   * 完整上传流程：始终从不可变 originalFile 出发（压缩/水印 → 哈希 → 预检 → 服务端认领 → 上传）
    */
   async function handleUpload(item: UploadItem): Promise<void> {
     if (abortIfCancelled(item)) return;
 
-    let finalFile = item.file;
+    // 固化不可变原图引用，重试时绝不对已压缩/已打水印的文件二次处理
+    const sourceFile = item.originalFile || item.file;
+    item.originalFile = sourceFile;
+
+    let finalFile = sourceFile;
     let finalHash: string | null = null;
 
-    // ── 阶段 0: 尝试压缩和水印 (仅限图片) ──
-    if (finalFile.type.startsWith('image/') && finalFile.type !== 'image/gif') {
+    // ── 阶段 0: 尝试压缩和水印 (仅限图片，且每次从不可变原图 sourceFile 处理) ──
+    if (sourceFile.type.startsWith('image/') && sourceFile.type !== 'image/gif') {
       item.status = 'compressing';
       try {
         const { compressImage } = useImageCompression();
 
-        // compressImage 内部包含了 drawWatermark 的逻辑
-        const result = await compressImage(finalFile, (progress) => {
+        const result = await compressImage(sourceFile, (progress) => {
           if (!item.cancelled) {
             item.progress = progress;
           }
@@ -333,20 +357,20 @@ export function useUploadQueue() {
 
     if (abortIfCancelled(item)) return;
 
-    // 更新 item 以使用新文件
+    // 仅更新产物字段与当前上传引用，绝不覆写 item.originalFile
+    item.processedFile = finalFile;
     item.file = finalFile;
     item.size = finalFile.size;
-    item.progress = 0; // 重置进度供后续使用
+    item.progress = 0;
 
     // ── 阶段 1: 哈希计算 (文件 < 50MB) ──
     if (item.size < 50 * 1024 * 1024) {
       item.status = 'hashing';
       try {
-        // 如果前面压缩时已经计算过 hash，可以直接复用
-        item.hash = finalHash || (await computeHash(item.file));
+        item.hash = finalHash || (await computeHash(finalFile));
         if (abortIfCancelled(item)) return;
 
-        // ── 阶段 2: 秒传预检 + 服务端认领（R2）──
+        // ── 阶段 2: 秒传预检 + 服务端认领 ──
         if (!item.options?.spaceId) {
           const checkHashStr = item.originalHash || item.hash;
           const existing = await checkHash(checkHashStr);
@@ -357,7 +381,6 @@ export function useUploadQueue() {
             if (abortIfCancelled(item)) return;
 
             if (claimedFile) {
-              // 秒传成功（服务端已在目标目录建行）
               item.status = 'success';
               item.progress = 100;
               releaseSlot(item);
@@ -368,35 +391,60 @@ export function useUploadQueue() {
                 duration: 2000,
               });
 
-              // 触发文件夹刷新
               const callback = folderRefreshCallbacks.value.get(item.folderId);
               if (callback) callback();
 
               processQueue();
               return;
             }
-            // 认领失败：同源内容不可复用（并发清理等），回退完整上传
           }
         }
       } catch {
         if (abortIfCancelled(item)) return;
-        // 哈希失败不阻塞，继续正常上传
         if (!item.hash) item.hash = null;
       }
     }
 
     if (abortIfCancelled(item)) return;
 
-    // ── 阶段 3: 实际上传 ──
-    uploadFile(item);
+    // ── 阶段 3: 实际上传（支持 401 Single-Flight 自动刷新并同幂等键重试一次） ──
+    uploadFile(item, false);
   }
 
   /**
-   * 上传单个文件 (XHR)
+   * 构建上传端点 URL
    */
-  const uploadFile = (item: UploadItem): void => {
+  const buildUploadUrl = (item: UploadItem): string => {
+    let url = API.FOLDER_UPLOAD(item.folderId || 'root');
+    if (item.options?.spaceId) {
+      url = API.MANAGE_UPLOAD;
+    }
+
+    const params = new URLSearchParams();
+    if (item.hash) {
+      params.set('contentHash', item.hash);
+      params.set('originalHash', item.originalHash || item.hash);
+    }
+
+    if (item.options) {
+      Object.keys(item.options).forEach((k) => {
+        if (item.options![k]) {
+          params.set(k, item.options![k]);
+        }
+      });
+    }
+
+    const queryStr = params.toString();
+    return queryStr ? `${url}?${queryStr}` : url;
+  };
+
+  /**
+   * 上传单个文件 (XHR，支持实时进度 + 401 Single-Flight 透明续期重试 + 结构化业务错误解析)
+   */
+  const uploadFile = (item: UploadItem, hasRetried401: boolean): void => {
     if (abortIfCancelled(item)) return;
 
+    const startEpoch = getAuthEpoch();
     item.status = 'uploading';
     item.progress = 0;
     item.lastLoaded = 0;
@@ -405,14 +453,14 @@ export function useUploadQueue() {
       item.idempotencyKey = createIdempotencyKey();
     }
 
+    const uploadPayloadFile = item.processedFile || item.file;
     const formData = new FormData();
-    formData.append('file', item.file);
+    formData.append('file', uploadPayloadFile);
 
     const xhr = new XMLHttpRequest();
     item.xhr = xhr;
     xhr.timeout = UPLOAD_XHR_TIMEOUT_MS;
 
-    // 进度监听 + 速度计算
     xhr.upload.onprogress = (e) => {
       if (item.cancelled) return;
       if (e.lengthComputable) {
@@ -436,11 +484,45 @@ export function useUploadQueue() {
     };
 
     xhr.onload = () => {
-      finalizeXhrSlot();
       if (item.cancelled) {
+        finalizeXhrSlot();
         processQueue();
         return;
       }
+
+      // 401 统一走 Single-Flight 刷新并复用原 idempotencyKey 重试一次（保持槽位不泄露）
+      if (xhr.status === 401 && !hasRetried401) {
+        item.xhr = null;
+        item.speed = 0;
+        void refreshSession()
+          .then((refreshed) => {
+            if (item.cancelled) {
+              releaseSlot(item);
+              processQueue();
+              return;
+            }
+            if (refreshed && startEpoch === getAuthEpoch()) {
+              uploadFile(item, true);
+              return;
+            }
+            item.status = 'error';
+            item.error = extractXhrErrorMessage(xhr, t('common.error.unauthorized'));
+            releaseSlot(item);
+            if (startEpoch === getAuthEpoch()) {
+              clearSessionState({ reason: 'expired', notify: true });
+            }
+            processQueue();
+          })
+          .catch(() => {
+            item.status = 'error';
+            item.error = t('common.error.unauthorized');
+            releaseSlot(item);
+            processQueue();
+          });
+        return;
+      }
+
+      finalizeXhrSlot();
 
       if (xhr.status >= 200 && xhr.status < 300) {
         const res = parseJsonObject(xhr.responseText, null);
@@ -451,18 +533,23 @@ export function useUploadQueue() {
           item.status = 'success';
           item.progress = 100;
 
-          // 触发该文件夹的刷新回调
           const callback = folderRefreshCallbacks.value.get(item.folderId);
           if (callback) {
             callback();
           }
         } else {
           item.status = 'error';
-          item.error = typeof res.message === 'string' ? res.message : t('uploadQueue.uploadFailed');
+          item.error =
+            (typeof res.error === 'string' && res.error) ||
+            (typeof res.message === 'string' && res.message) ||
+            t('uploadQueue.uploadFailed');
         }
       } else {
         item.status = 'error';
-        item.error = `HTTP Error ${xhr.status} `;
+        item.error = extractXhrErrorMessage(xhr, `HTTP Error ${xhr.status}`);
+        if (xhr.status === 401 && startEpoch === getAuthEpoch()) {
+          clearSessionState({ reason: 'expired', notify: true });
+        }
       }
       processQueue();
     };
@@ -490,35 +577,7 @@ export function useUploadQueue() {
       processQueue();
     };
 
-    // 构建上传 URL
-    let url = API.FOLDER_UPLOAD(item.folderId || 'root');
-
-    // 如果有额外参数 (如 spaceId)，我们可以直接覆写为 MANAGE_UPLOAD (基础上传接口)
-    if (item.options?.spaceId) {
-      url = API.MANAGE_UPLOAD;
-    }
-
-    const params = new URLSearchParams();
-    if (item.hash) {
-      params.set('contentHash', item.hash);
-      // originalHash 包含用户指定的未打水印大图源的Hash，用于服务端真正的判重
-      params.set('originalHash', item.originalHash || item.hash);
-    }
-
-    // 注入额外参数
-    if (item.options) {
-      Object.keys(item.options).forEach((k) => {
-        if (item.options![k]) {
-          params.set(k, item.options![k]);
-        }
-      });
-    }
-
-    const queryStr = params.toString();
-    if (queryStr) {
-      url += `?${queryStr}`;
-    }
-
+    const url = buildUploadUrl(item);
     xhr.open('POST', url, true);
     xhr.withCredentials = true;
     xhr.setRequestHeader?.('Idempotency-Key', item.idempotencyKey);
@@ -546,18 +605,28 @@ export function useUploadQueue() {
     }
   };
 
+  const resetItemForRetry = (item: UploadItem): void => {
+    item.cancelled = false;
+    item.status = 'pending';
+    item.progress = 0;
+    item.error = null;
+    item.speed = 0;
+    item.hash = null;
+    item.originalHash = null;
+    item.processedFile = null;
+    if (item.originalFile) {
+      item.file = item.originalFile;
+      item.size = item.originalFile.size;
+    }
+  };
+
   /**
-   * 重试失败的文件（复用原 idempotencyKey 便于服务端去重）
+   * 重试失败的文件（基于不可变原图并复用原 idempotencyKey 便于服务端去重）
    */
   const retryFile = (id: string): void => {
-    const item = queue.value.find((item) => item.id === id);
+    const item = queue.value.find((entry) => entry.id === id);
     if (item && item.status === 'error') {
-      item.cancelled = false;
-      item.status = 'pending';
-      item.progress = 0;
-      item.error = null;
-      item.speed = 0;
-      item.hash = null;
+      resetItemForRetry(item);
       processQueue();
     }
   };
@@ -569,26 +638,15 @@ export function useUploadQueue() {
     queue.value
       .filter((item) => item.status === 'error')
       .forEach((item) => {
-        item.cancelled = false;
-        item.status = 'pending';
-        item.progress = 0;
-        item.error = null;
-        item.speed = 0;
-        item.hash = null;
+        resetItemForRetry(item);
       });
     processQueue();
   };
 
-  /**
-   * 清除已完成的项目
-   */
   const clearCompleted = (): void => {
     queue.value = queue.value.filter((item) => item.status !== 'success');
   };
 
-  /**
-   * 清空整个队列
-   */
   const clearAll = (): void => {
     abortAndClearUploadQueue();
   };

@@ -1,8 +1,9 @@
 import { generateId, now } from '../api/utils/id.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { safeJsonParse } from '../api/utils/json.js';
-import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
-import { BadRequestError } from '../lib/hono/errors.js';
+import { chunkArray, executeAtomicBatch, executeBatchChunks } from '../lib/db/batch.js';
+import { mapDbConstraintError } from '../lib/db/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/hono/errors.js';
 
 const ACTIVE_STATUS = 'active';
 const ARCHIVED_STATUS = 'archived';
@@ -123,10 +124,10 @@ export class ProductDimensionRepository {
     const rows = await this.findValueRowsByProductAndValueId(productId, valueId);
     const target = rows.find((row) => row.id === valueId) || null;
     if (!target) {
-      throw new Error('value not found');
+      throw new NotFoundError('value not found');
     }
     if (rejectAmbiguous && rows.length > 1) {
-      throw new Error('duplicate dimension values with same label are not supported');
+      throw new BadRequestError('duplicate dimension values with same label are not supported');
     }
     return target;
   }
@@ -324,12 +325,12 @@ export class ProductDimensionRepository {
   async createDimension(productId, payload = {}) {
     const name = String(payload.name || '').trim();
     if (!name) {
-      throw new Error('dimension name is required');
+      throw new BadRequestError('dimension name is required');
     }
 
     const duplicateDimension = await this.findActiveDimensionByName(productId, name);
     if (duplicateDimension) {
-      throw new Error('duplicate dimension names are not supported');
+      throw new BadRequestError('duplicate dimension names are not supported');
     }
 
     const countRow = await this.db
@@ -339,7 +340,7 @@ export class ProductDimensionRepository {
       .bind(productId)
       .first();
     if (Number(countRow?.total || 0) >= 3) {
-      throw new Error('active dimensions limit reached');
+      throw new BadRequestError('active dimensions limit reached');
     }
 
     const timestamp = now();
@@ -347,13 +348,21 @@ export class ProductDimensionRepository {
     const sortOrder = Number.isInteger(payload.sort_order)
       ? payload.sort_order
       : Number(countRow?.total || 0);
-    await this.db
-      .prepare(
-        `INSERT INTO product_dimensions (id, product_id, name, status, sort_order, created_at, updated_at)
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO product_dimensions (id, product_id, name, status, sort_order, created_at, updated_at)
                 VALUES (?, ?, ?, 'active', ?, ?, ?)`
-      )
-      .bind(id, productId, name, sortOrder, timestamp, timestamp)
-      .run();
+        )
+        .bind(id, productId, name, sortOrder, timestamp, timestamp)
+        .run();
+    } catch (error) {
+      const mapped = mapDbConstraintError(error, {
+        uniqueMessage: 'duplicate dimension names are not supported',
+      });
+      if (mapped) throw mapped;
+      throw error;
+    }
 
     return this.db.prepare('SELECT * FROM product_dimensions WHERE id = ?').bind(id).first();
   }
@@ -364,18 +373,18 @@ export class ProductDimensionRepository {
       .bind(dimensionId, productId)
       .first();
     if (!current) {
-      throw new Error('dimension not found');
+      throw new NotFoundError('dimension not found');
     }
 
     const nextName = payload.name !== undefined ? String(payload.name || '').trim() : current.name;
     if (!nextName) {
-      throw new Error('dimension name is required');
+      throw new BadRequestError('dimension name is required');
     }
     const duplicateDimension = await this.findActiveDimensionByName(productId, nextName, {
       excludeDimensionId: dimensionId,
     });
     if (duplicateDimension) {
-      throw new Error('duplicate dimension names are not supported');
+      throw new BadRequestError('duplicate dimension names are not supported');
     }
     const nextSortOrder = Number.isInteger(payload.sort_order)
       ? payload.sort_order
@@ -387,15 +396,23 @@ export class ProductDimensionRepository {
       )
       .bind(nextName, nextSortOrder, timestamp, dimensionId);
 
-    if (nextName !== current.name) {
-      const aliasStmt = this.db
-        .prepare(
-          'INSERT INTO product_dimension_aliases (id, dimension_id, from_name, to_name, created_at) VALUES (?, ?, ?, ?, ?)'
-        )
-        .bind(generateId(), dimensionId, current.name, nextName, timestamp);
-      await this.db.batch([updateStmt, aliasStmt]);
-    } else {
-      await updateStmt.run();
+    try {
+      if (nextName !== current.name) {
+        const aliasStmt = this.db
+          .prepare(
+            'INSERT INTO product_dimension_aliases (id, dimension_id, from_name, to_name, created_at) VALUES (?, ?, ?, ?, ?)'
+          )
+          .bind(generateId(), dimensionId, current.name, nextName, timestamp);
+        await this.db.batch([updateStmt, aliasStmt]);
+      } else {
+        await updateStmt.run();
+      }
+    } catch (error) {
+      const mapped = mapDbConstraintError(error, {
+        uniqueMessage: 'duplicate dimension names are not supported',
+      });
+      if (mapped) throw mapped;
+      throw error;
     }
 
     return this.db
@@ -410,17 +427,17 @@ export class ProductDimensionRepository {
       .bind(dimensionId, productId)
       .first();
     if (!dimension) {
-      throw new Error('dimension not found');
+      throw new NotFoundError('dimension not found');
     }
 
     const value = String(payload.value || '').trim();
     if (!value) {
-      throw new Error('value is required');
+      throw new BadRequestError('value is required');
     }
 
     const duplicateRow = await this.findDuplicateValueByLabel(dimensionId, value);
     if (duplicateRow) {
-      throw new Error('duplicate dimension values with same label are not supported');
+      throw new BadRequestError('duplicate dimension values with same label are not supported');
     }
 
     const metaStr = formatMeta(payload.meta);
@@ -436,13 +453,21 @@ export class ProductDimensionRepository {
       : Number(countRow?.total || 0);
     const timestamp = now();
     const id = generateId();
-    await this.db
-      .prepare(
-        `INSERT INTO product_dimension_values (id, dimension_id, value, status, sort_order, meta, created_at, updated_at)
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO product_dimension_values (id, dimension_id, value, status, sort_order, meta, created_at, updated_at)
                 VALUES (?, ?, ?, 'active', ?, ?, ?, ?)`
-      )
-      .bind(id, dimensionId, value, sortOrder, metaStr, timestamp, timestamp)
-      .run();
+        )
+        .bind(id, dimensionId, value, sortOrder, metaStr, timestamp, timestamp)
+        .run();
+    } catch (error) {
+      const mapped = mapDbConstraintError(error, {
+        uniqueMessage: 'duplicate dimension values with same label are not supported',
+      });
+      if (mapped) throw mapped;
+      throw error;
+    }
     return this.db.prepare('SELECT * FROM product_dimension_values WHERE id = ?').bind(id).first();
   }
 
@@ -459,7 +484,7 @@ export class ProductDimensionRepository {
       .bind(valueId, productId, dimensionId)
       .first();
 
-    if (!valueRow) throw new Error('dimension value not found for product');
+    if (!valueRow) throw new NotFoundError('dimension value not found for product');
 
     const timestamp = now();
     const metaStr = formatMeta(meta);
@@ -580,7 +605,7 @@ export class ProductDimensionRepository {
   async archiveDimension(productId, dimensionId) {
     const row = await this.findDimension(productId, dimensionId);
     if (!row) {
-      throw new Error('dimension not found');
+      throw new NotFoundError('dimension not found');
     }
 
     const timestamp = now();
@@ -610,7 +635,7 @@ export class ProductDimensionRepository {
       .bind(valueId, productId)
       .first();
     if (!row) {
-      throw new Error('value not found');
+      throw new NotFoundError('value not found');
     }
     const timestamp = now();
     await this.db
@@ -620,6 +645,53 @@ export class ProductDimensionRepository {
       .bind(timestamp, valueId)
       .run();
     return { ...row, status: ARCHIVED_STATUS, updated_at: timestamp };
+  }
+
+  /**
+   * CAT-12: 单批原子归档规格值及其关联活跃变体，并同步刷新 products.updated_at，
+   * 杜绝“变体已归档但规格值未归档”的半提交状态。
+   */
+  async archiveValueWithVariants(productId, valueId) {
+    const valueRow = await this.getScopedValueRow(productId, valueId, { rejectAmbiguous: true });
+    const fullRow = await this.db
+      .prepare(
+        `SELECT v.*, d.product_id
+         FROM product_dimension_values v
+         JOIN product_dimensions d ON d.id = v.dimension_id
+         WHERE v.id = ? AND d.product_id = ?`
+      )
+      .bind(valueId, productId)
+      .first();
+    if (!fullRow) {
+      throw new NotFoundError('value not found');
+    }
+
+    const timestamp = now();
+    const jsonPath = buildJsonFieldPath(valueRow.dimension_id);
+    const batchResults = await this.db.batch([
+      this.db
+        .prepare(
+          `UPDATE product_variants
+           SET status = 'archived', updated_at = ?
+           WHERE product_id = ? AND status = 'active' AND json_extract(options_values, ?) = ?`
+        )
+        .bind(timestamp, productId, jsonPath, valueRow.value),
+      this.db
+        .prepare(
+          "UPDATE product_dimension_values SET status = 'archived', updated_at = ? WHERE id = ?"
+        )
+        .bind(timestamp, valueId),
+      this.db.prepare('UPDATE products SET updated_at = ? WHERE id = ?').bind(timestamp, productId),
+    ]);
+
+    return {
+      value: { ...fullRow, status: ARCHIVED_STATUS, updated_at: timestamp },
+      effect: {
+        changes: Number(batchResults?.[0]?.meta?.changes || 0),
+        dimensionId: valueRow.dimension_id,
+        value: valueRow.value,
+      },
+    };
   }
 
   async restoreValue(productId, valueId) {
@@ -633,17 +705,17 @@ export class ProductDimensionRepository {
       .bind(valueId, productId)
       .first();
     if (!row) {
-      throw new Error('value not found');
+      throw new NotFoundError('value not found');
     }
     if (row.dimension_status === ARCHIVED_STATUS) {
-      throw new Error('cannot restore value for archived dimension');
+      throw new BadRequestError('cannot restore value for archived dimension');
     }
     const duplicateActiveRow = await this.findDuplicateValueByLabel(row.dimension_id, row.value, {
       productId,
       excludeValueId: valueId,
     });
     if (duplicateActiveRow) {
-      throw new Error('duplicate dimension values with same label are not supported');
+      throw new BadRequestError('duplicate dimension values with same label are not supported');
     }
     const timestamp = now();
     await this.db
@@ -679,7 +751,7 @@ export class ProductDimensionRepository {
         (item) => (item.options_values || {})[valueRow.dimension_id] === valueRow.value
       );
     } else {
-      throw new Error('unsupported impact action');
+      throw new BadRequestError('unsupported impact action');
     }
 
     return {
@@ -728,7 +800,7 @@ export class ProductDimensionRepository {
   async archiveDimensionWithVariants(productId, dimensionId, mode = 'archive_variants') {
     const row = await this.findDimension(productId, dimensionId);
     if (!row) {
-      throw new Error('dimension not found');
+      throw new NotFoundError('dimension not found');
     }
 
     const timestamp = now();
@@ -742,6 +814,9 @@ export class ProductDimensionRepository {
         "UPDATE product_dimension_values SET status = 'archived', updated_at = ? WHERE dimension_id = ? AND status = 'active'"
       )
       .bind(timestamp, dimensionId);
+    const touchProductStmt = this.db
+      .prepare('UPDATE products SET updated_at = ? WHERE id = ?')
+      .bind(timestamp, productId);
 
     if (mode !== 'merge_keep') {
       const jsonPath = buildJsonFieldPath(dimensionId);
@@ -755,6 +830,7 @@ export class ProductDimensionRepository {
           .bind(timestamp, productId, jsonPath),
         archiveDimStmt,
         archiveValuesStmt,
+        touchProductStmt,
       ]);
       return {
         dimension: { ...row, status: ARCHIVED_STATUS, updated_at: timestamp },
@@ -763,13 +839,21 @@ export class ProductDimensionRepository {
     }
 
     const mergePlan = await this._buildMergeKeepStatements(productId, dimensionId, timestamp);
-    const allStatements = [...mergePlan.statements, archiveDimStmt, archiveValuesStmt];
+    const allStatements = [...mergePlan.statements, archiveDimStmt, archiveValuesStmt, touchProductStmt];
     if (allStatements.length > D1_MAX_BATCH_SIZE) {
       throw new BadRequestError(
         `该维度合并移除涉及 ${allStatements.length} 条写入语句，超出单事务原子上限 ${D1_MAX_BATCH_SIZE}，请先分批归档多余变体后重试`
       );
     }
-    await this.db.batch(allStatements);
+    try {
+      await executeAtomicBatch(this.db, allStatements);
+    } catch (error) {
+      const mapped = mapDbConstraintError(error, {
+        uniqueMessage: '维度合并移除时变体签名发生并发冲突，请刷新后重试',
+      });
+      if (mapped) throw mapped;
+      throw error;
+    }
     return {
       dimension: { ...row, status: ARCHIVED_STATUS, updated_at: timestamp },
       effect: { deduped: mergePlan.deduped, updated: mergePlan.updated },
@@ -852,8 +936,21 @@ export class ProductDimensionRepository {
 
   async mergeKeepByDimensionRemoval(productId, dimensionId) {
     const plan = await this._buildMergeKeepStatements(productId, dimensionId, now());
+    if (plan.statements.length > D1_MAX_BATCH_SIZE) {
+      throw new ConflictError(
+        `该维度合并移除涉及 ${plan.statements.length} 条写入语句，超出单事务原子上限 ${D1_MAX_BATCH_SIZE}，请先分批归档多余变体后重试`
+      );
+    }
     if (plan.statements.length > 0) {
-      await executeBatchChunks(this.db, plan.statements);
+      try {
+        await executeAtomicBatch(this.db, plan.statements);
+      } catch (error) {
+        const mapped = mapDbConstraintError(error, {
+          uniqueMessage: '维度合并移除时变体签名发生并发冲突，请刷新后重试',
+        });
+        if (mapped) throw mapped;
+        throw error;
+      }
     }
     return { deduped: plan.deduped, updated: plan.updated };
   }

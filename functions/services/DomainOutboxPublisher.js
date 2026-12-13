@@ -1,8 +1,10 @@
 import { executeBatchChunks } from '../lib/db/batch.js';
+import { safeWaitUntil } from '../lib/async/wait-until.js';
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
 import { getDomainEventDefinition } from './DomainEventCatalog.js';
 import { runOutboxPoller } from '../api/cron/outbox.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
+import { INTERNAL_CACHE_ORIGIN } from './consumers/_shared.js';
 
 export class DomainOutboxPublisher {
   constructor(db, deps = {}) {
@@ -38,6 +40,11 @@ export class DomainOutboxPublisher {
     };
   }
 
+  /**
+   * 批量写入领域事件及关联消费者任务。
+   * 单事件（1 + N 消费者）绝不跨 D1 100 语句边界劈裂；
+   * 若需要严格单批原子（不允许部分提交），可传 `options.requireSingleBatch = true`。
+   */
   async publish(events = [], options = {}) {
     if (!Array.isArray(events) || events.length === 0) return [];
 
@@ -54,6 +61,11 @@ export class DomainOutboxPublisher {
     for (const event of normalizedEvents) {
       const statementCountForEvent =
         1 + getDomainEventDefinition(event.event_type).consumers.length;
+      if (statementCountForEvent > D1_MAX_BATCH_SIZE) {
+        throw new RangeError(
+          `Single domain event ${event.event_type} requires ${statementCountForEvent} statements, exceeding D1 limit ${D1_MAX_BATCH_SIZE}`
+        );
+      }
       if (
         currentChunk.length > 0 &&
         currentStatementCount + statementCountForEvent > D1_MAX_BATCH_SIZE
@@ -70,6 +82,12 @@ export class DomainOutboxPublisher {
       eventChunks.push(currentChunk);
     }
 
+    if (options.requireSingleBatch && eventChunks.length > 1) {
+      throw new RangeError(
+        `Atomic domain outbox publish requires ${eventChunks.length} chunks, exceeding single D1 batch limit ${D1_MAX_BATCH_SIZE}`
+      );
+    }
+
     const persistedEventIds = [];
     try {
       for (const eventChunk of eventChunks) {
@@ -82,10 +100,18 @@ export class DomainOutboxPublisher {
       }
     } catch (error) {
       if (persistedEventIds.length > 0) {
-        // 回滚时同时清理 domain_outbox 和 outbox_consumer_jobs 中关联的记录
+        // 仅清理仍处于 pending 态的消费者任务与尚未被认领的事件，降低跨块回滚副作用
         const rollbackStatements = persistedEventIds.flatMap((eventId) => [
-          this.db.prepare('DELETE FROM outbox_consumer_jobs WHERE event_id = ?').bind(eventId),
-          this.db.prepare('DELETE FROM domain_outbox WHERE id = ?').bind(eventId),
+          this.db
+            .prepare("DELETE FROM outbox_consumer_jobs WHERE event_id = ? AND status = 'pending'")
+            .bind(eventId),
+          this.db
+            .prepare(
+              `DELETE FROM domain_outbox
+               WHERE id = ?
+                 AND NOT EXISTS (SELECT 1 FROM outbox_consumer_jobs WHERE event_id = ?)`
+            )
+            .bind(eventId, eventId),
         ]);
         try {
           await executeBatchChunks(this.db, rollbackStatements);
@@ -101,15 +127,10 @@ export class DomainOutboxPublisher {
 }
 
 /**
- * 发布 outbox 事件并调度 poller 执行
- * 封装常见的 "publish + waitUntil(runOutboxPoller)" 模式
- * @param {object} c - Hono context
- * @param {object} options
- * @param {Array} options.events - 要发布的事件列表
- * @param {string} [options.workerId] - outbox poller worker ID
- * @param {string} [options.commandId] - 命令 ID
- * @param {string} [options.correlationId] - 关联 ID
- * @returns {Promise<Array>} 发布的事件列表
+ * 兼容旧出口：发布 outbox 事件并经统一 `safeWaitUntil` 调度请求路径 Poller。
+ * 新代码应统一使用 `functions/lib/hono/_shared/domain-outbox.js` 的 `publishDomainEventsAndPoll`。
+ *
+ * @deprecated 请使用 `publishDomainEventsAndPoll` / `publishSingleDomainEventAndPoll`
  */
 export async function publishAndSchedulePoll(
   c,
@@ -117,17 +138,18 @@ export async function publishAndSchedulePoll(
 ) {
   const publisher = new DomainOutboxPublisher(c.env.DB);
   const published = await publisher.publish(events, { commandId, correlationId });
-  const pollPromise = runOutboxPoller({
-    env: c.env,
-    requestUrl: c.req?.url || 'unknown://publish',
-    workerId: workerId || `outbox:${Date.now()}`,
-  }).catch((err) => {
-    console.error('[Outbox] Background poller failed:', err?.message || err);
-  });
-  try {
-    c.executionCtx?.waitUntil?.(pollPromise);
-  } catch {
-    // 非 Workers 环境（如未挂载 ExecutionContext 的测试上下文）忽略 waitUntil 绑定异常
-  }
+  const safeRequestUrl = c?.req?.url || INTERNAL_CACHE_ORIGIN;
+  const uniqueWorkerId = `${workerId || 'outbox'}:${crypto.randomUUID()}`;
+  safeWaitUntil(
+    c,
+    () =>
+      runOutboxPoller({
+        env: c.env,
+        requestUrl: safeRequestUrl,
+        workerId: uniqueWorkerId,
+        mode: 'request',
+      }),
+    'outbox-publish-poll'
+  );
   return published;
 }

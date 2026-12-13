@@ -201,6 +201,8 @@ describe('order queries display model compatibility', () => {
             updated_at: 2,
             salesperson_name: 'A',
             salesperson_store: 'S',
+            customer_id: 'cust-1',
+            customer_name: 'Acme Studio',
             main_image_key: 'img-key',
             main_image_blurhash: null,
           },
@@ -214,6 +216,8 @@ describe('order queries display model compatibility', () => {
     const result = await listForAdmin(db, { page: 1, limit: 20 });
 
     expect(db.prepare.mock.calls[1][0]).toContain('order_summary_projection');
+    expect(db.prepare.mock.calls[1][0]).toContain('LEFT JOIN customers c ON o.customer_id = c.id');
+    expect(db.prepare.mock.calls[1][0]).toContain('c.name as customer_name');
     expect(db.prepare.mock.calls[1][0]).toContain('order_summary.display_status as display_status');
     expect(db.prepare.mock.calls[1][0]).toContain('o.summary_name');
     expect(db.prepare.mock.calls[1][0]).toContain('o.summary_brand');
@@ -238,6 +242,7 @@ describe('order queries display model compatibility', () => {
     expect(result.items[0].brand).toBe('KK');
     expect(result.items[0].sku).toBe('SKU-1');
     expect(result.items[0].mainImage).toBe('/file/img-key');
+    expect(result.items[0].customerName).toBe('Acme Studio');
   });
 
   it('selects display_status for salesperson list items', async () => {
@@ -458,15 +463,19 @@ describe('order queries display model compatibility', () => {
     await listForAdmin(db, { search: 'Snapshot Chair', page: 1, limit: 20 });
 
     // calls[0] = FTS check, calls[1] = count, calls[2] = list
+    expect(db.prepare.mock.calls[1][0]).toContain('LEFT JOIN customers c ON o.customer_id = c.id');
     expect(db.prepare.mock.calls[1][0]).toContain('o.summary_name LIKE ?');
     expect(db.prepare.mock.calls[1][0]).toContain('o.summary_brand LIKE ?');
     expect(db.prepare.mock.calls[1][0]).toContain('o.summary_sku LIKE ?');
     expect(db.prepare.mock.calls[1][0]).toContain('order_summary.snapshot_name LIKE ?');
+    expect(db.prepare.mock.calls[1][0]).toContain("c.name LIKE ? ESCAPE '\\'");
     expect(db.prepare.mock.calls[2][0]).toContain('o.summary_name LIKE ?');
     expect(db.prepare.mock.calls[2][0]).toContain('o.summary_brand LIKE ?');
     expect(db.prepare.mock.calls[2][0]).toContain('o.summary_sku LIKE ?');
     expect(db.prepare.mock.calls[2][0]).toContain('order_summary.snapshot_name LIKE ?');
+    expect(db.prepare.mock.calls[2][0]).toContain("c.name LIKE ? ESCAPE '\\'");
     expect(listStmt.bind).toHaveBeenCalledWith(
+      '%Snapshot Chair%',
       '%Snapshot Chair%',
       '%Snapshot Chair%',
       '%Snapshot Chair%',

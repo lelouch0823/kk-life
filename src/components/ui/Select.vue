@@ -3,31 +3,30 @@
     <!-- Trigger -->
     <button
       :id="id || triggerId"
+      ref="trigger"
       type="button"
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="isOpen"
-      :aria-controls="`${triggerId}-listbox`"
+      :aria-controls="isOpen ? `${triggerId}-listbox` : undefined"
       :disabled="disabled"
       v-bind="triggerAttrs"
       :aria-activedescendant="
         isOpen && highlightIndex >= 0 ? `${triggerId}-option-${highlightIndex}` : undefined
       "
-      class="focus-visible:border-primary focus-visible:ring-primary/10 focus:outline-none flex w-full items-center justify-between border border-(--border-color) bg-(--bg-card) text-left text-sm transition-all dark:bg-(--bg-muted)"
+      class="flex w-full items-center justify-between rounded-lg border border-(--border-control) bg-(--bg-card) text-left transition-colors duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus:outline-none"
       :class="[
-        normalizedSize === 'sm'
-          ? 'h-9 rounded-lg px-2 focus-visible:ring-2'
-          : 'h-11 rounded-xl px-4 focus-visible:ring-4',
-        !modelValue ? 'text-(--text-secondary)' : 'text-(--text-main)',
-        disabled ? 'cursor-not-allowed opacity-50' : '',
+        sizeClasses,
+        !selectedLabel ? 'text-(--text-secondary)' : 'text-(--text-main)',
+        disabled ? 'cursor-not-allowed opacity-50' : 'hover:border-(--text-muted)',
       ]"
       @click="toggle"
       @keydown="handleKeydown"
     >
-      <span class="truncate">{{ selectedLabel || placeholder }}</span>
+      <span class="truncate">{{ selectedLabel || resolvedPlaceholder }}</span>
       <AppIcon
         name="chevron-down"
-        class="shrink-0 text-(--text-secondary) transition-transform duration-200"
+        class="ml-2 shrink-0 text-(--text-secondary) transition-transform duration-200"
         :class="[normalizedSize === 'sm' ? 'size-3.5' : 'size-4', { 'rotate-180': isOpen }]"
       />
     </button>
@@ -45,11 +44,11 @@
         <div
           v-if="isOpen"
           :id="`${triggerId}-listbox`"
+          ref="listbox"
           role="listbox"
           :data-select-id="triggerId"
-          class="fixed z-[9999] overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) p-1 shadow-lg focus:outline-none"
+          class="fixed overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) p-1 shadow-lg focus:outline-none"
           :style="dropdownStyle"
-          :class="['max-h-60']"
           @keydown.escape.prevent.stop="closeDropdownFromListbox"
         >
           <!-- 选项必须是 listbox 的直接子元素（ARIA 归属），padding 提到 listbox 上 -->
@@ -57,30 +56,28 @@
             v-if="options.length === 0"
             class="px-4 py-3 text-center text-sm text-(--text-secondary)"
           >
-            {{ emptyText }}
+            {{ resolvedEmptyText }}
           </div>
           <button
             v-for="(option, index) in options"
             v-else
             :id="`${triggerId}-option-${index}`"
-            :key="option.value"
+            :key="String(option.value)"
             type="button"
             role="option"
+            :disabled="Boolean(option.disabled)"
+            :aria-disabled="option.disabled ? 'true' : undefined"
             :aria-selected="modelValue === option.value"
-            class="flex w-full items-center justify-between rounded-md px-3 py-2 text-sm transition-colors hover:bg-(--bg-hover)"
-            :class="{
-              'bg-(--bg-muted) text-(--text-main)': modelValue === option.value,
-              'text-(--text-main)': modelValue !== option.value,
-              'bg-(--bg-hover)': highlightIndex === index,
-            }"
+            class="flex w-full items-center justify-between rounded-md px-3 py-2 text-sm transition-colors"
+            :class="getOptionClasses(option, index)"
             @click="select(option)"
-            @mouseenter="highlightIndex = index"
+            @mouseenter="handleOptionMouseEnter(option, index)"
           >
             <span class="block flex-1 truncate text-left">{{ option.label }}</span>
             <AppIcon
               v-if="modelValue === option.value"
               name="check"
-              class="text-primary ml-2 size-4 flex-shrink-0"
+              class="ml-2 size-4 shrink-0 text-(--color-primary-text)"
             />
           </button>
         </div>
@@ -90,24 +87,25 @@
 </template>
 
 <script setup>
-import { ref, computed, useId, useTemplateRef, watch, useAttrs } from 'vue';
-import { useElementBounding } from '@vueuse/core';
+import { ref, computed, useId, useTemplateRef, watch, useAttrs, onUnmounted } from 'vue';
+import { useI18n } from '@/composables/useI18n';
+import { useAnchoredFloating } from '@/composables/useAnchoredFloating';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 defineOptions({
   inheritAttrs: false,
 });
 
-// 可访问性属性（aria-*/title）路由到 combobox 触发按钮，其余留在根包装上
+const { t } = useI18n();
+
+// 可访问性属性（aria-*/title）路由到 combobox 触发按钮，其余（含 data-testid/class）留在根包装上
 const attrs = useAttrs();
 const A11Y_ATTR_KEYS = ['aria-label', 'aria-labelledby', 'aria-describedby', 'title'];
 const triggerAttrs = computed(() =>
   Object.fromEntries(A11Y_ATTR_KEYS.filter((k) => attrs[k] !== undefined).map((k) => [k, attrs[k]]))
 );
 const rootAttrs = computed(() =>
-  Object.fromEntries(
-    Object.entries(attrs).filter(([k]) => !A11Y_ATTR_KEYS.includes(k))
-  )
+  Object.fromEntries(Object.entries(attrs).filter(([k]) => !A11Y_ATTR_KEYS.includes(k)))
 );
 
 const props = defineProps({
@@ -121,16 +119,16 @@ const props = defineProps({
   },
   placeholder: {
     type: String,
-    default: 'Select...',
+    default: '',
   },
   emptyText: {
     type: String,
-    default: 'No options',
+    default: '',
   },
   size: {
     type: String,
     default: 'default', // 历史值；'md' 为规范写法，内部统一归一化
-    validator: (v) => ['default', 'sm', 'md'].includes(v),
+    validator: (v) => ['default', 'sm', 'md', 'lg'].includes(v),
   },
   disabled: {
     type: Boolean,
@@ -148,31 +146,47 @@ const emit = defineEmits(['update:modelValue', 'change']);
 // 尺寸词汇表归一化：'default' 视作 'md'，与 AppInput/AppButton 的 sm|md|lg 对齐
 const normalizedSize = computed(() => (props.size === 'default' ? 'md' : props.size));
 
+const sizeClasses = computed(() => {
+  const sizes = {
+    sm: 'h-8 px-2.5 text-base sm:text-xs',
+    md: 'h-10 px-3 text-base sm:text-sm',
+    lg: 'h-12 px-4 text-base',
+  };
+  return sizes[normalizedSize.value] || sizes.md;
+});
+
+const resolvedPlaceholder = computed(
+  () => props.placeholder || String(t('common.validation.pleaseSelect', { name: '' })).trim()
+);
+const resolvedEmptyText = computed(() => props.emptyText || t('common.noData', '暂无数据'));
+
 const isOpen = ref(false);
 const highlightIndex = ref(-1);
 const containerRef = useTemplateRef('container');
+const triggerRef = useTemplateRef('trigger');
+const listboxRef = useTemplateRef('listbox');
 const triggerId = useId();
 
-// Use VueUse for reactive bounding box
-const { top, left, bottom, width, update } = useElementBounding(containerRef);
+const MAX_DROPDOWN_HEIGHT = 240;
 
-const dropdownPosition = ref('bottom');
+const { coords, floatingStyle, update } = useAnchoredFloating({
+  referenceRef: containerRef,
+  floatingRef: listboxRef,
+  isOpen,
+  placement: 'bottom-start',
+  offset: 4,
+  matchReferenceWidth: true,
+  estimatedHeight: MAX_DROPDOWN_HEIGHT,
+  zIndex: 'var(--z-popover, 200)',
+});
+
 const dropdownStyle = computed(() => {
-  const style = {
-    width: `${width.value}px`,
-    left: `${left.value}px`,
-    zIndex: 9999, // Ensure it's on top of everything
+  const available = coords.value.maxHeight;
+  const maxHeight = available ? Math.min(MAX_DROPDOWN_HEIGHT, available) : MAX_DROPDOWN_HEIGHT;
+  return {
+    ...floatingStyle.value,
+    maxHeight: `${maxHeight}px`,
   };
-
-  if (dropdownPosition.value === 'top') {
-    style.bottom = `${window.innerHeight - top.value + 4}px`;
-    style.top = 'auto';
-  } else {
-    style.top = `${bottom.value + 4}px`;
-    style.bottom = 'auto';
-  }
-
-  return style;
 });
 
 const selectedLabel = computed(() => {
@@ -180,62 +194,168 @@ const selectedLabel = computed(() => {
   return option ? option.label : '';
 });
 
-const toggle = async () => {
-  if (props.disabled) return;
-  if (!isOpen.value) {
-    update(); // Force update bounds
+function isOptionDisabled(option) {
+  return Boolean(option?.disabled);
+}
 
-    // Calculate position preference
-    const spaceBelow = window.innerHeight - bottom.value;
-    const spaceAbove = top.value;
-
-    if (spaceBelow < 200 && spaceAbove > spaceBelow) {
-      dropdownPosition.value = 'top';
-    } else {
-      dropdownPosition.value = 'bottom';
+function findNextEnabledIndex(startIndex, delta) {
+  const count = props.options.length;
+  if (count === 0) return -1;
+  for (let step = 0; step < count; step += 1) {
+    const candidate = (startIndex + delta * (step + 1) + count * (step + 2)) % count;
+    if (!isOptionDisabled(props.options[candidate])) {
+      return candidate;
     }
+  }
+  return -1;
+}
 
-    isOpen.value = true;
-    // 高亮当前选中项，若无选中项则高亮第一项
-    const selectedIndex = props.options.findIndex((o) => o.value === props.modelValue);
-    highlightIndex.value = selectedIndex >= 0 ? selectedIndex : 0;
-  } else {
+function findFirstEnabledIndex() {
+  return props.options.findIndex((o) => !isOptionDisabled(o));
+}
+
+function findLastEnabledIndex() {
+  for (let i = props.options.length - 1; i >= 0; i -= 1) {
+    if (!isOptionDisabled(props.options[i])) return i;
+  }
+  return -1;
+}
+
+function getOptionClasses(option, index) {
+  if (isOptionDisabled(option)) {
+    return 'cursor-not-allowed text-(--text-muted) opacity-50';
+  }
+  const isHighlighted = highlightIndex.value === index;
+  const isSelected = props.modelValue === option.value;
+  if (isHighlighted) {
+    return 'bg-(--bg-hover) text-(--text-main)';
+  }
+  if (isSelected) {
+    return 'bg-(--bg-muted) font-medium text-(--text-main) hover:bg-(--bg-hover)';
+  }
+  return 'text-(--text-main) hover:bg-(--bg-hover)';
+}
+
+function handleOptionMouseEnter(option, index) {
+  if (isOptionDisabled(option)) return;
+  highlightIndex.value = index;
+}
+
+const open = () => {
+  if (props.disabled) return;
+  isOpen.value = true;
+  const selectedIndex = props.options.findIndex(
+    (o) => o.value === props.modelValue && !isOptionDisabled(o)
+  );
+  highlightIndex.value = selectedIndex >= 0 ? selectedIndex : findFirstEnabledIndex();
+  update();
+};
+
+const close = () => {
+  if (isOpen.value) {
     isOpen.value = false;
     highlightIndex.value = -1;
   }
 };
 
+const toggle = () => {
+  if (props.disabled) return;
+  if (!isOpen.value) {
+    open();
+  } else {
+    close();
+  }
+};
+
 const select = (option) => {
+  if (!option || isOptionDisabled(option)) return;
   emit('update:modelValue', option.value);
   emit('change', option.value);
-  isOpen.value = false;
-  highlightIndex.value = -1;
+  close();
+  triggerRef.value?.focus?.();
 };
+
+// 字符前缀快速检索（ARIA combobox typeahead）
+let typeaheadBuffer = '';
+let typeaheadTimer = null;
+
+function handleTypeahead(char) {
+  if (typeaheadTimer) clearTimeout(typeaheadTimer);
+  typeaheadBuffer += char.toLowerCase();
+  typeaheadTimer = setTimeout(() => {
+    typeaheadBuffer = '';
+  }, 500);
+
+  const count = props.options.length;
+  if (count === 0) return;
+  const start = highlightIndex.value >= 0 ? highlightIndex.value : 0;
+  for (let i = 0; i < count; i += 1) {
+    const idx = (start + i) % count;
+    const option = props.options[idx];
+    if (
+      !isOptionDisabled(option) &&
+      String(option.label ?? '')
+        .toLowerCase()
+        .startsWith(typeaheadBuffer)
+    ) {
+      if (!isOpen.value) {
+        isOpen.value = true;
+        update();
+      }
+      highlightIndex.value = idx;
+      scrollToHighlighted();
+      return;
+    }
+  }
+}
 
 const handleKeydown = (event) => {
   const { key } = event;
   const optionCount = props.options.length;
 
-  if (optionCount === 0) return;
+  if (key === 'Tab') {
+    if (isOpen.value) {
+      close();
+    }
+    return;
+  }
+
+  if (optionCount === 0) {
+    if (key === 'Escape' && isOpen.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+    return;
+  }
 
   switch (key) {
     case 'ArrowDown': {
       event.preventDefault();
       if (!isOpen.value) {
-        toggle();
+        open();
       } else {
-        highlightIndex.value = (highlightIndex.value + 1) % optionCount;
-        scrollToHighlighted();
+        const next = findNextEnabledIndex(highlightIndex.value, 1);
+        if (next >= 0) {
+          highlightIndex.value = next;
+          scrollToHighlighted();
+        }
       }
       break;
     }
     case 'ArrowUp': {
       event.preventDefault();
       if (!isOpen.value) {
-        toggle();
+        open();
       } else {
-        highlightIndex.value = (highlightIndex.value - 1 + optionCount) % optionCount;
-        scrollToHighlighted();
+        const prev = findNextEnabledIndex(
+          highlightIndex.value >= 0 ? highlightIndex.value : 0,
+          -1
+        );
+        if (prev >= 0) {
+          highlightIndex.value = prev;
+          scrollToHighlighted();
+        }
       }
       break;
     }
@@ -244,7 +364,7 @@ const handleKeydown = (event) => {
       if (isOpen.value && highlightIndex.value >= 0 && highlightIndex.value < optionCount) {
         select(props.options[highlightIndex.value]);
       } else if (!isOpen.value) {
-        toggle();
+        open();
       }
       break;
     }
@@ -252,7 +372,7 @@ const handleKeydown = (event) => {
       // ARIA combobox 键盘约定：Space 打开下拉（与 Enter 等效），并阻止页面滚动
       event.preventDefault();
       if (!isOpen.value) {
-        toggle();
+        open();
       } else if (highlightIndex.value >= 0 && highlightIndex.value < optionCount) {
         select(props.options[highlightIndex.value]);
       }
@@ -263,54 +383,45 @@ const handleKeydown = (event) => {
         event.preventDefault();
         // 阻止冒泡到 document 上的 Modal 键盘监听，避免收起下拉时连带关闭底层弹窗
         event.stopPropagation();
-        isOpen.value = false;
-        highlightIndex.value = -1;
+        close();
       }
       break;
     }
     case 'Home': {
       if (isOpen.value) {
         event.preventDefault();
-        highlightIndex.value = 0;
-        scrollToHighlighted();
+        const first = findFirstEnabledIndex();
+        if (first >= 0) {
+          highlightIndex.value = first;
+          scrollToHighlighted();
+        }
       }
       break;
     }
     case 'End': {
       if (isOpen.value) {
         event.preventDefault();
-        highlightIndex.value = optionCount - 1;
-        scrollToHighlighted();
+        const last = findLastEnabledIndex();
+        if (last >= 0) {
+          highlightIndex.value = last;
+          scrollToHighlighted();
+        }
       }
       break;
+    }
+    default: {
+      if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        handleTypeahead(key);
+      }
     }
   }
 };
 
 const scrollToHighlighted = () => {
-  const listboxEl = document.getElementById(`${triggerId}-listbox`);
-  if (!listboxEl) return;
+  if (highlightIndex.value < 0) return;
   const optionEl = document.getElementById(`${triggerId}-option-${highlightIndex.value}`);
-  if (optionEl) {
+  if (optionEl && typeof optionEl.scrollIntoView === 'function') {
     optionEl.scrollIntoView({ block: 'nearest' });
-  }
-};
-
-// Close on scroll or resize to prevent detached dropdown
-watch(isOpen, (val) => {
-  if (val) {
-    // window.addEventListener('scroll', close, { capture: true }); // Removed: Causes dropdown to close on any scroll
-    window.addEventListener('resize', close);
-  } else {
-    // window.removeEventListener('scroll', close, { capture: true });
-    window.removeEventListener('resize', close);
-  }
-});
-
-const close = () => {
-  if (isOpen.value) {
-    isOpen.value = false;
-    highlightIndex.value = -1;
   }
 };
 
@@ -318,42 +429,38 @@ const close = () => {
 // 否则会冒泡到 document 上的 Modal 键盘监听，连带关闭底层弹窗
 const closeDropdownFromListbox = () => {
   close();
-  // 归还焦点到触发器，保持键盘闭环
-  const triggerEl = document.getElementById(`${triggerId}`);
-  if (triggerEl) triggerEl.focus();
+  // 通过模板 ref 归还焦点到触发器，兼容外部传入自定义 id 的场景
+  triggerRef.value?.focus?.();
 };
 
 const handleClickOutside = (event) => {
-  // Check if click is outside both container and dropdown (handled by overlay transparently if needed,
-  // but logic here handles clicking elsewhere on page)
-  // With Teleport, we need to check if target is inside container OR inside the dropdown content properly.
-  // Actually, easiest way with Teleport is specific check or a transparent overlay.
-  // We'll stick to document listener but check if target is inside trigger.
-
-  if (containerRef.value && !containerRef.value.contains(event.target)) {
-    // Also need to check if click is inside the dropdown itself (which is teleported).
-    // We can add a ref to dropdown, but since it's v-if, we need to be careful.
-    // A common pattern is checking .closest('.select-dropdown') if we add a class.
-    const dropdownEl = document.querySelector(`[data-select-id="${triggerId}"]`);
-    if (dropdownEl && dropdownEl.contains(event.target)) return;
-
-    isOpen.value = false;
-    highlightIndex.value = -1;
-  }
+  const target = event.target;
+  if (containerRef.value && containerRef.value.contains(target)) return;
+  if (listboxRef.value && listboxRef.value.contains(target)) return;
+  const dropdownEl = document.querySelector(`[data-select-id="${triggerId}"]`);
+  if (dropdownEl && dropdownEl.contains(target)) return;
+  close();
 };
 
-// Use template ref on Teleported content via ID query or ref callback if possible.
-// For simplicity, we can rely on click-outside logic on document.
-
-import { onMounted, onUnmounted } from 'vue';
-
-onMounted(() => {
-  document.addEventListener('click', handleClickOutside);
+// 仅在下拉展开态挂载外部点击监听，关闭态零全局事件开销
+watch(isOpen, (val) => {
+  if (typeof document === 'undefined') return;
+  if (val) {
+    document.addEventListener('click', handleClickOutside);
+  } else {
+    document.removeEventListener('click', handleClickOutside);
+  }
 });
 
 onUnmounted(() => {
-  document.removeEventListener('click', handleClickOutside);
-  // window.removeEventListener('scroll', close, { capture: true });
-  window.removeEventListener('resize', close);
+  if (typeaheadTimer) clearTimeout(typeaheadTimer);
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('click', handleClickOutside);
+  }
+});
+
+defineExpose({
+  focus: () => triggerRef.value?.focus?.(),
+  el: triggerRef,
 });
 </script>

@@ -75,7 +75,10 @@ describe('AIConfigManager', () => {
       const value = await manager.get('UNKNOWN_KEY');
 
       expect(value).toBeUndefined();
-      expect(consoleSpy).toHaveBeenCalledWith('[AIConfigManager] Unknown config key: UNKNOWN_KEY');
+      expect(consoleSpy).toHaveBeenCalledWith(
+        '[AIConfigManager]',
+        expect.stringContaining('UNKNOWN_KEY')
+      );
 
       consoleSpy.mockRestore();
     });

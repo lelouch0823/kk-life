@@ -132,21 +132,42 @@ describe('buildVariantSubmissionPayload（P0 回归：编辑保存 strict schema
     const parsed = ProductVariantSchema.safeParse(payload);
     expect(parsed.success).toBe(true);
     expect(payload.images).toEqual([{ image_id: 'img-9', is_primary: 1 }]);
+    expect(payload.image_id).toBe('img-9');
   });
 
-  it('空 images 数组与空 options_values 不产生空键', () => {
+  it('显式空 images 数组保留 [] 并置空 image_id，空 options_values 不产生空键', () => {
     const payload = buildVariantSubmissionPayload(
       {
         sku: 'S',
         price: 1,
         cost_price: 1,
         status: 'active',
+        image_id: 'img-old',
         options_values: {},
         images: [],
       },
       { stripStockQuantity: false }
     );
+    expect(payload.images).toEqual([]);
+    expect(payload.image_id).toBeNull();
+    expect(payload).not.toHaveProperty('options_values');
+    expect(ProductVariantSchema.safeParse(payload).success).toBe(true);
+  });
+
+  it('未提供 images 字段时不发送 images 键并保留 image_id', () => {
+    const payload = buildVariantSubmissionPayload(
+      {
+        sku: 'S',
+        price: 1,
+        cost_price: 1,
+        status: 'active',
+        image_id: 'img-keep',
+        options_values: {},
+      },
+      { stripStockQuantity: false }
+    );
     expect(payload).not.toHaveProperty('images');
+    expect(payload.image_id).toBe('img-keep');
     expect(payload).not.toHaveProperty('options_values');
     expect(ProductVariantSchema.safeParse(payload).success).toBe(true);
   });

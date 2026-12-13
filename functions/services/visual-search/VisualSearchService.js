@@ -24,6 +24,8 @@ import {
   NON_SELLABLE_CATEGORY_NAMES,
 } from '../../../shared/utils/category-taxonomy.js';
 import { chunkArray } from '../../lib/db/batch.js';
+import { isMissingColumnError } from '../../lib/db/errors.js';
+import { safeWaitUntil } from '../../lib/async/wait-until.js';
 import { AppError, BadRequestError } from '../../lib/hono/errors.js';
 import { resolveVisualSearchConfig } from './config.js';
 import { createImageEmbeddingProvider } from './embedding-provider.js';
@@ -34,6 +36,10 @@ const MAX_VISUAL_RESULT_LIMIT = 36;
 const DEFAULT_VISUAL_RESULT_LIMIT = 24;
 const VISUAL_CANDIDATE_POOL_SIZE = 60;
 const ENQUEUE_BATCH_CHUNK_SIZE = 40;
+const DEFAULT_ENQUEUE_SCAN_LIMIT = 500;
+const MAX_ENQUEUE_SCAN_LIMIT = 2000;
+const DEFAULT_EMBEDDING_LEASE_MS = 120_000;
+const DEFAULT_FAILED_RETRY_COOLDOWN_MS = 60_000;
 
 async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -43,18 +49,6 @@ async function sha256Hex(bytes) {
     hex += view[i].toString(16).padStart(2, '0');
   }
   return hex;
-}
-
-function safeWaitUntil(executionCtx, promise) {
-  const guarded = Promise.resolve(promise).catch(() => {});
-  try {
-    if (executionCtx && typeof executionCtx.waitUntil === 'function') {
-      executionCtx.waitUntil(guarded);
-      return;
-    }
-  } catch {
-    // 忽略测试环境无 executionCtx
-  }
 }
 
 function buildVectorCacheKey(config, hashHex) {
@@ -110,6 +104,19 @@ export class VisualSearchService {
       };
     }
 
+    if (
+      snapshotMeta.modelId !== this.config.modelId ||
+      snapshotMeta.dimensions !== this.config.dimensions
+    ) {
+      return {
+        enabled: true,
+        available: false,
+        reason: 'VISUAL_INDEX_REBUILDING',
+        indexedImageCount: snapshotMeta.vectorCount,
+        quotaRemainingRatio: quotaStatus.onlineRemainingRatio,
+      };
+    }
+
     if (!this.provider.isConfigured()) {
       return {
         enabled: true,
@@ -144,7 +151,7 @@ export class VisualSearchService {
    * 管理端可观测状态面板
    */
   async getAdminStatus() {
-    const [snapshotMeta, quotaStatus, queueRows] = await Promise.all([
+    const [snapshotMeta, quotaStatus, queueRows, staleRow] = await Promise.all([
       this.indexStore.getActiveSnapshotMeta(),
       this.quotaGuard.getDailyStatus(),
       this.db
@@ -152,11 +159,24 @@ export class VisualSearchService {
             .prepare(
               `SELECT status, COUNT(*) AS cnt
                FROM product_image_embeddings
+               WHERE model_id = ? AND dimensions = ?
                GROUP BY status`
             )
+            .bind(this.config.modelId, this.config.dimensions)
             .all()
             .then((r) => r.results || [])
         : Promise.resolve([]),
+      this.db
+        ? this.db
+            .prepare(
+              `SELECT COUNT(*) AS cnt
+               FROM product_image_embeddings
+               WHERE status <> 'deleted'
+                 AND (model_id <> ? OR dimensions <> ?)`
+            )
+            .bind(this.config.modelId, this.config.dimensions)
+            .first()
+        : Promise.resolve(null),
     ]);
 
     const counts = { pending: 0, ready: 0, failed: 0, deleted: 0 };
@@ -164,12 +184,20 @@ export class VisualSearchService {
       if (r.status in counts) counts[r.status] = Number(r.cnt || 0);
     }
 
+    const modelVersionAligned = Boolean(
+      snapshotMeta &&
+        snapshotMeta.modelId === this.config.modelId &&
+        snapshotMeta.dimensions === this.config.dimensions
+    );
+
     return {
       enabled: this.config.enabled,
       provider: this.config.provider,
       providerConfigured: this.provider.isConfigured(),
       modelId: this.config.modelId,
       dimensions: this.config.dimensions,
+      modelVersionAligned,
+      staleModelEmbeddings: Number(staleRow?.cnt || 0),
       snapshot: snapshotMeta,
       embeddings: counts,
       quota: quotaStatus,
@@ -216,12 +244,23 @@ export class VisualSearchService {
       throw new AppError('仅支持 JPEG、PNG 或 WebP 格式图片', 400, 'INVALID_IMAGE');
     }
 
-    // 1. 先加载 R2 生效快照（快照不存在或为空时直接 503，绝不浪费 AI 免费配额）
+    // 1. 先加载 R2 生效快照并强校验模型/维度对齐（在消耗任何 AI 配额前 fail-closed，CAT-03）
     const loaded = await this.indexStore.loadActiveSnapshot({ executionCtx });
     if (!loaded || loaded.snapshot.count === 0) {
       throw new AppError('商品视觉索引尚未构建完成', 503, 'VISUAL_SEARCH_INDEX_NOT_READY');
     }
     const { meta: snapshotMeta, snapshot, edgeCacheHit } = loaded;
+    if (
+      snapshotMeta.modelId !== this.config.modelId ||
+      snapshotMeta.dimensions !== this.config.dimensions ||
+      snapshot.dimensions !== this.config.dimensions
+    ) {
+      throw new AppError(
+        '商品视觉索引正在按新模型版本重建中，请稍后重试',
+        503,
+        'VISUAL_INDEX_REBUILDING'
+      );
+    }
 
     // 2. 计算图片内容 SHA-256 并检查 KV 7 天向量缓存（同图二次筛选 0 AI 消耗）
     const hashHex = await sha256Hex(bytes);
@@ -271,7 +310,8 @@ export class VisualSearchService {
           executionCtx,
           this.kv.put(cacheKey, encodeInt8VectorToBase64(queryVector), {
             expirationTtl: this.config.vectorCacheTtlSeconds,
-          })
+          }),
+          'visual-search-vec-cache'
         );
       }
     }
@@ -319,8 +359,14 @@ export class VisualSearchService {
   async _hydrateAndFilterCandidates(rawMatches, filters = {}) {
     if (!this.db || rawMatches.length === 0) return [];
     const candidateIdsJson = JSON.stringify(rawMatches.map((m) => m.productId));
+    const normalizedStatus = String(filters.status || '').trim().toLowerCase();
 
-    const where = ['p.id IN (SELECT value FROM json_each(?))', 'pp.active_variant_count > 0'];
+    const where = ['p.id IN (SELECT value FROM json_each(?))'];
+    if (normalizedStatus === 'archived') {
+      where.push('COALESCE(pp.active_variant_count, 0) = 0');
+    } else if (normalizedStatus !== 'all') {
+      where.push('COALESCE(pp.active_variant_count, 0) > 0');
+    }
     const params = [candidateIdsJson];
 
     // 强隔离专柜非卖品与演示类（主分类字段 + 多对多 product_categories 双重隔离，json_each 压缩为固定 2 参数）
@@ -388,6 +434,7 @@ export class VisualSearchService {
     const { results } = await this.db
       .prepare(
         `SELECT p.id, p.name, p.brand, p.series, p.category, p.spu, p.currency, p.images,
+                CASE WHEN COALESCE(pp.active_variant_count, 0) > 0 THEN 'active' ELSE 'archived' END AS status,
                 pp.min_price AS price, pp.total_available AS available_quantity
          FROM products p
          JOIN product_projection pp ON pp.product_id = p.id
@@ -419,10 +466,13 @@ export class VisualSearchService {
    * - 自动将已不再被任何在售商品引用或已软删的嵌入行标记为 deleted；
    * - 自动检测 files.content_hash 变更并重置为 pending 重新编码。
    */
-  async enqueueMissingSellableImages({ limit = 3000 } = {}) {
-    if (!this.db) return { enqueued: 0, pruned: 0, invalidated: 0 };
+  async enqueueMissingSellableImages({ limit = DEFAULT_ENQUEUE_SCAN_LIMIT } = {}) {
+    if (!this.db) return { enqueued: 0, pruned: 0, invalidated: 0, modelReset: 0 };
     const nowMs = this.now();
-    const safeProductLimit = Math.max(1, Math.min(5000, Number(limit) || 3000));
+    const safeProductLimit = Math.max(
+      1,
+      Math.min(MAX_ENQUEUE_SCAN_LIMIT, Number(limit) || DEFAULT_ENQUEUE_SCAN_LIMIT)
+    );
     const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
     const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
 
@@ -463,6 +513,59 @@ export class VisualSearchService {
       .bind(nowMs, nonSellableNamesJson, nonSellableIdsJson)
       .run();
     const pruned = Number(pruneRes?.meta?.changes || 0);
+
+    // 1.5 模型/维度蓝绿升级对账：旧模型/旧维度行自动重置为 pending 重算（同时不熄火旧生效快照）
+    let modelReset = 0;
+    try {
+      const resetRes = await this.db
+        .prepare(
+          `UPDATE product_image_embeddings
+           SET status = 'pending',
+               model_id = ?,
+               dimensions = ?,
+               vector_int8 = NULL,
+               retry_count = 0,
+               error_message = NULL,
+               leased_by = NULL,
+               lease_until = NULL,
+               updated_at = ?
+           WHERE status <> 'deleted'
+             AND (model_id <> ? OR dimensions <> ?)`
+        )
+        .bind(
+          this.config.modelId,
+          this.config.dimensions,
+          nowMs,
+          this.config.modelId,
+          this.config.dimensions
+        )
+        .run();
+      modelReset = Number(resetRes?.meta?.changes || 0);
+    } catch (err) {
+      if (!isMissingColumnError(err, ['leased_by', 'lease_until'])) throw err;
+      const resetRes = await this.db
+        .prepare(
+          `UPDATE product_image_embeddings
+           SET status = 'pending',
+               model_id = ?,
+               dimensions = ?,
+               vector_int8 = NULL,
+               retry_count = 0,
+               error_message = NULL,
+               updated_at = ?
+           WHERE status <> 'deleted'
+             AND (model_id <> ? OR dimensions <> ?)`
+        )
+        .bind(
+          this.config.modelId,
+          this.config.dimensions,
+          nowMs,
+          this.config.modelId,
+          this.config.dimensions
+        )
+        .run();
+      modelReset = Number(resetRes?.meta?.changes || 0);
+    }
 
     // 2. 离线原地替换文件内容的对账：files.content_hash 变更时重置为 pending（兼容无 content_hash 列的精简夹具）
     let invalidated = 0;
@@ -548,7 +651,7 @@ export class VisualSearchService {
 
     const pendingPairs = Array.from(byFileId.values());
     if (pendingPairs.length === 0) {
-      return { enqueued: 0, pruned, invalidated };
+      return { enqueued: 0, pruned, invalidated, modelReset };
     }
 
     let enqueued = 0;
@@ -556,9 +659,20 @@ export class VisualSearchService {
       const stmts = chunk.map((item) =>
         this.db
           .prepare(
-            `INSERT OR IGNORE INTO product_image_embeddings (
+            `INSERT INTO product_image_embeddings (
                file_id, product_id, is_primary, content_hash, model_id, dimensions, status, updated_at
-             ) VALUES (?, ?, ?, '', ?, ?, 'pending', ?)`
+             ) VALUES (?, ?, ?, '', ?, ?, 'pending', ?)
+             ON CONFLICT(file_id) DO UPDATE SET
+               product_id = excluded.product_id,
+               is_primary = excluded.is_primary,
+               model_id = excluded.model_id,
+               dimensions = excluded.dimensions,
+               status = 'pending',
+               vector_int8 = NULL,
+               retry_count = 0,
+               error_message = NULL,
+               updated_at = excluded.updated_at
+             WHERE product_image_embeddings.status = 'deleted'`
           )
           .bind(
             item.fileId,
@@ -574,15 +688,154 @@ export class VisualSearchService {
         enqueued += Number(r?.meta?.changes || 0);
       }
     }
-    return { enqueued, pruned, invalidated };
+    return { enqueued, pruned, invalidated, modelReset };
   }
 
   /**
-   * 在 backfill 安全配额池内批量编码 pending 图片并在有变更时原子发布新 R2 快照
-   *
-   * @param {{ maxItems?: number, skipQuotaForInitBurst?: boolean }} [opts]
+   * 原子认领待编码图片（严格使用 0123_ leased_by + lease_until 配合既有 status IN ('pending', 'failed')，
+   * 绝不写入非法 status='processing'；激活 status='failed' 冷却退避重试）
+   * @private
    */
-  async syncPendingBatch({ maxItems = 30, skipQuotaForInitBurst = false } = {}) {
+  async _claimPendingBatch({ safeLimit, workerId, leaseMs, failedRetryCooldownMs }) {
+    const nowMs = this.now();
+    const leaseUntil = nowMs + leaseMs;
+    const retryBeforeTs = nowMs - failedRetryCooldownMs;
+
+    let supportsLeaseColumns = true;
+    let candidates = [];
+    try {
+      const { results } = await this.db
+        .prepare(
+          `SELECT pie.file_id, pie.product_id, pie.is_primary, pie.content_hash,
+                  pie.status, pie.retry_count,
+                  f.storage_key AS file_storage_key
+           FROM product_image_embeddings pie
+           LEFT JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
+           WHERE (
+             pie.status = 'pending'
+             OR (pie.status = 'failed' AND pie.retry_count < 3 AND pie.updated_at <= ?)
+           )
+             AND pie.retry_count < 3
+             AND (pie.lease_until IS NULL OR pie.lease_until <= ?)
+           ORDER BY pie.is_primary DESC, pie.updated_at ASC
+           LIMIT ?`
+        )
+        .bind(retryBeforeTs, nowMs, safeLimit)
+        .all();
+      candidates = results || [];
+    } catch (err) {
+      if (!isMissingColumnError(err, ['leased_by', 'lease_until'])) throw err;
+      supportsLeaseColumns = false;
+      const { results } = await this.db
+        .prepare(
+          `SELECT pie.file_id, pie.product_id, pie.is_primary, pie.content_hash,
+                  pie.status, pie.retry_count,
+                  f.storage_key AS file_storage_key
+           FROM product_image_embeddings pie
+           LEFT JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
+           WHERE (
+             pie.status = 'pending'
+             OR (pie.status = 'failed' AND pie.retry_count < 3 AND pie.updated_at <= ?)
+           )
+             AND pie.retry_count < 3
+           ORDER BY pie.is_primary DESC, pie.updated_at ASC
+           LIMIT ?`
+        )
+        .bind(retryBeforeTs, safeLimit)
+        .all();
+      candidates = results || [];
+    }
+
+    if (!supportsLeaseColumns || candidates.length === 0) {
+      return { claimedRows: candidates, supportsLeaseColumns };
+    }
+
+    const claimStatements = candidates.map((row) =>
+      this.db
+        .prepare(
+          `UPDATE product_image_embeddings
+           SET leased_by = ?, lease_until = ?
+           WHERE file_id = ?
+             AND (
+               status = 'pending'
+               OR (status = 'failed' AND retry_count < 3 AND updated_at <= ?)
+             )
+             AND retry_count < 3
+             AND (lease_until IS NULL OR lease_until <= ?)`
+        )
+        .bind(workerId, leaseUntil, row.file_id, retryBeforeTs, nowMs)
+    );
+
+    const claimResults = await this.db.batch(claimStatements);
+    const claimedRows = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      if (Number(claimResults?.[i]?.meta?.changes || 0) === 1) {
+        claimedRows.push(candidates[i]);
+      }
+    }
+    return { claimedRows, supportsLeaseColumns };
+  }
+
+  /**
+   * 释放本 worker 未消耗完毕的租约
+   * @private
+   */
+  async _releaseWorkerLeases(workerId, supportsLeaseColumns) {
+    if (!supportsLeaseColumns || !workerId || !this.db) return;
+    try {
+      await this.db
+        .prepare(
+          `UPDATE product_image_embeddings
+           SET leased_by = NULL, lease_until = NULL
+           WHERE leased_by = ?
+             AND status IN ('pending', 'failed')`
+        )
+        .bind(workerId)
+        .run();
+    } catch {
+      // ignore lease cleanup errors
+    }
+  }
+
+  /**
+   * 更新单条嵌入状态并清空租约
+   * @private
+   */
+  async _markEmbeddingFailure(fileId, message, { retryCount = null, supportsLeaseColumns = true } = {}) {
+    const safeMsg = String(message || 'Embedding failed').slice(0, 200);
+    const leaseResetSql = supportsLeaseColumns ? ', leased_by = NULL, lease_until = NULL' : '';
+    if (retryCount !== null) {
+      await this.db
+        .prepare(
+          `UPDATE product_image_embeddings
+           SET status = 'failed', error_message = ?, retry_count = ?, updated_at = ?${leaseResetSql}
+           WHERE file_id = ?`
+        )
+        .bind(safeMsg, retryCount, this.now(), fileId)
+        .run();
+      return;
+    }
+    await this.db
+      .prepare(
+        `UPDATE product_image_embeddings
+         SET status = 'failed', error_message = ?, retry_count = retry_count + 1, updated_at = ?${leaseResetSql}
+         WHERE file_id = ?`
+      )
+      .bind(safeMsg, this.now(), fileId)
+      .run();
+  }
+
+  /**
+   * 在 backfill 安全配额池内批量编码 pending/可重试 failed 图片并在内容指纹变化时原子发布新 R2 快照
+   *
+   * @param {{ maxItems?: number, skipQuotaForInitBurst?: boolean, leaseMs?: number, failedRetryCooldownMs?: number }} [opts]
+   */
+  async syncPendingBatch({
+    maxItems = 30,
+    skipQuotaForInitBurst = false,
+    leaseMs = DEFAULT_EMBEDDING_LEASE_MS,
+    failedRetryCooldownMs = DEFAULT_FAILED_RETRY_COOLDOWN_MS,
+  } = {}) {
     if (!this.db || !this.r2) {
       return {
         processed: 0,
@@ -603,154 +856,190 @@ export class VisualSearchService {
       };
     }
 
+    const syncStartedAt = this.now();
     const safeLimit = Math.max(1, Math.min(100, Number(maxItems) || 30));
-    const { results: pendingRows } = await this.db
-      .prepare(
-        `SELECT pie.file_id, pie.product_id, pie.is_primary, pie.content_hash,
-                f.storage_key AS file_storage_key
-         FROM product_image_embeddings pie
-         LEFT JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
-         WHERE pie.status = 'pending'
-           AND pie.retry_count < 3
-         ORDER BY pie.is_primary DESC, pie.updated_at ASC
-         LIMIT ?`
-      )
-      .bind(safeLimit)
-      .all();
+    const workerId = crypto.randomUUID();
+    const { claimedRows, supportsLeaseColumns } = await this._claimPendingBatch({
+      safeLimit,
+      workerId,
+      leaseMs,
+      failedRetryCooldownMs,
+    });
 
     let processed = 0;
     let reused = 0;
     let failed = 0;
     let quotaExhausted = false;
+    const leaseResetSql = supportsLeaseColumns ? ', leased_by = NULL, lease_until = NULL' : '';
 
-    for (const row of pendingRows || []) {
-      const storageKey = row.file_storage_key || row.file_id;
-      const r2Obj = await this.r2.get(storageKey);
-      if (!r2Obj) {
-        await this.db
+    try {
+      for (const row of claimedRows) {
+        const storageKey = row.file_storage_key || row.file_id;
+        const r2Obj = await this.r2.get(storageKey);
+        if (!r2Obj) {
+          await this._markEmbeddingFailure(row.file_id, 'R2 object not found', {
+            supportsLeaseColumns,
+          });
+          failed += 1;
+          continue;
+        }
+
+        // CAT-03：读取 R2 正文前先校验对象大小，防止大图触发 Workers OOM
+        const objectSize = Number(r2Obj.size);
+        if (Number.isFinite(objectSize) && objectSize > this.config.maxImageBytes) {
+          await r2Obj.body?.cancel?.().catch(() => {});
+          await this._markEmbeddingFailure(
+            row.file_id,
+            `R2 image size (${objectSize}) exceeds maxImageBytes (${this.config.maxImageBytes})`,
+            { retryCount: 3, supportsLeaseColumns }
+          );
+          failed += 1;
+          continue;
+        }
+
+        const bytes = new Uint8Array(await r2Obj.arrayBuffer());
+        if (bytes.byteLength > this.config.maxImageBytes) {
+          await this._markEmbeddingFailure(
+            row.file_id,
+            `Image size (${bytes.byteLength}) exceeds maxImageBytes (${this.config.maxImageBytes})`,
+            { retryCount: 3, supportsLeaseColumns }
+          );
+          failed += 1;
+          continue;
+        }
+
+        const mime = detectImageMimeFromMagicBytes(bytes);
+        if (!mime) {
+          await this._markEmbeddingFailure(row.file_id, 'Unsupported image format', {
+            retryCount: 3,
+            supportsLeaseColumns,
+          });
+          failed += 1;
+          continue;
+        }
+
+        // CAS 内容去重：若库中已有相同 content_hash + model_id + dimensions 的 ready 向量，0 AI 消耗直接复用
+        const hashHex = await sha256Hex(bytes);
+        const cachedEmbed = await this.db
           .prepare(
-            `UPDATE product_image_embeddings
-             SET status = 'failed', error_message = 'R2 object not found', retry_count = retry_count + 1, updated_at = ?
-             WHERE file_id = ?`
+            `SELECT vector_int8
+             FROM product_image_embeddings
+             WHERE content_hash = ?
+               AND model_id = ?
+               AND dimensions = ?
+               AND status = 'ready'
+               AND vector_int8 IS NOT NULL
+             LIMIT 1`
           )
-          .bind(this.now(), row.file_id)
-          .run();
-        failed += 1;
-        continue;
-      }
+          .bind(hashHex, this.config.modelId, this.config.dimensions)
+          .first();
 
-      const bytes = new Uint8Array(await r2Obj.arrayBuffer());
-      const mime = detectImageMimeFromMagicBytes(bytes);
-      if (!mime) {
-        await this.db
-          .prepare(
-            `UPDATE product_image_embeddings
-             SET status = 'failed', error_message = 'Unsupported image format', retry_count = 3, updated_at = ?
-             WHERE file_id = ?`
-          )
-          .bind(this.now(), row.file_id)
-          .run();
-        failed += 1;
-        continue;
-      }
+        if (cachedEmbed?.vector_int8) {
+          await this.db
+            .prepare(
+              `UPDATE product_image_embeddings
+               SET content_hash = ?,
+                   model_id = ?,
+                   dimensions = ?,
+                   vector_int8 = ?,
+                   status = 'ready',
+                   error_message = NULL,
+                   updated_at = ?${leaseResetSql}
+               WHERE file_id = ?`
+            )
+            .bind(
+              hashHex,
+              this.config.modelId,
+              this.config.dimensions,
+              cachedEmbed.vector_int8,
+              this.now(),
+              row.file_id
+            )
+            .run();
+          processed += 1;
+          reused += 1;
+          continue;
+        }
 
-      // CAS 内容去重：若库中已有相同 content_hash + model_id + dimensions 的 ready 向量，0 AI 消耗直接复用
-      const hashHex = await sha256Hex(bytes);
-      const cachedEmbed = await this.db
-        .prepare(
-          `SELECT vector_int8
-           FROM product_image_embeddings
-           WHERE content_hash = ?
-             AND model_id = ?
-             AND dimensions = ?
-             AND status = 'ready'
-             AND vector_int8 IS NOT NULL
-           LIMIT 1`
-        )
-        .bind(hashHex, this.config.modelId, this.config.dimensions)
-        .first();
+        if (!skipQuotaForInitBurst) {
+          const quotaRes = await this.quotaGuard.tryConsume('backfill');
+          if (!quotaRes.allowed) {
+            quotaExhausted = true;
+            break;
+          }
+        }
 
-      if (cachedEmbed?.vector_int8) {
-        await this.db
-          .prepare(
-            `UPDATE product_image_embeddings
-             SET content_hash = ?,
-                 model_id = ?,
-                 dimensions = ?,
-                 vector_int8 = ?,
-                 status = 'ready',
-                 error_message = NULL,
-                 updated_at = ?
-             WHERE file_id = ?`
-          )
-          .bind(
-            hashHex,
-            this.config.modelId,
-            this.config.dimensions,
-            cachedEmbed.vector_int8,
-            this.now(),
-            row.file_id
-          )
-          .run();
-        processed += 1;
-        reused += 1;
-        continue;
-      }
-
-      if (!skipQuotaForInitBurst) {
-        const quotaRes = await this.quotaGuard.tryConsume('backfill');
-        if (!quotaRes.allowed) {
-          quotaExhausted = true;
-          break;
+        try {
+          const vecInt8 = await this.provider.embedImage(bytes, mime);
+          const vecUint8 = new Uint8Array(vecInt8.buffer, vecInt8.byteOffset, vecInt8.byteLength);
+          await this.db
+            .prepare(
+              `UPDATE product_image_embeddings
+               SET content_hash = ?,
+                   model_id = ?,
+                   dimensions = ?,
+                   vector_int8 = ?,
+                   status = 'ready',
+                   error_message = NULL,
+                   updated_at = ?${leaseResetSql}
+               WHERE file_id = ?`
+            )
+            .bind(
+              hashHex,
+              this.config.modelId,
+              this.config.dimensions,
+              vecUint8,
+              this.now(),
+              row.file_id
+            )
+            .run();
+          processed += 1;
+        } catch (err) {
+          await this._markEmbeddingFailure(row.file_id, err?.message || 'Embedding failed', {
+            supportsLeaseColumns,
+          });
+          failed += 1;
         }
       }
-
-      try {
-        const vecInt8 = await this.provider.embedImage(bytes, mime);
-        const vecUint8 = new Uint8Array(vecInt8.buffer, vecInt8.byteOffset, vecInt8.byteLength);
-        await this.db
-          .prepare(
-            `UPDATE product_image_embeddings
-             SET content_hash = ?,
-                 model_id = ?,
-                 dimensions = ?,
-                 vector_int8 = ?,
-                 status = 'ready',
-                 error_message = NULL,
-                 updated_at = ?
-             WHERE file_id = ?`
-          )
-          .bind(hashHex, this.config.modelId, this.config.dimensions, vecUint8, this.now(), row.file_id)
-          .run();
-        processed += 1;
-      } catch (err) {
-        await this.db
-          .prepare(
-            `UPDATE product_image_embeddings
-             SET status = 'failed', error_message = ?, retry_count = retry_count + 1, updated_at = ?
-             WHERE file_id = ?`
-          )
-          .bind(String(err?.message || 'Embedding failed').slice(0, 200), this.now(), row.file_id)
-          .run();
-        failed += 1;
-      }
+    } finally {
+      await this._releaseWorkerLeases(workerId, supportsLeaseColumns);
     }
 
-    // 检查是否有 deleted 待清理、有新 ready 向量、或共享图/离线换图导致快照映射漂移 -> 发布新 R2 快照
+    // 仅清理 syncStartedAt 之前的 deleted 墓碑，防止删掉并发刚重新入队的行（CAT-03 TOCTOU 修复）
     const deletedRow = await this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM product_image_embeddings WHERE status = 'deleted'")
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM product_image_embeddings WHERE status = 'deleted' AND updated_at <= ?"
+      )
+      .bind(syncStartedAt)
       .first();
     const deletedCount = Number(deletedRow?.cnt || 0);
+
     const activeMeta = await this.indexStore.getActiveSnapshotMeta();
-    const publishableCount = await this.indexStore.countPublishableEmbeddings({
-      modelId: this.config.modelId,
-      dimensions: this.config.dimensions,
-    });
-    const mappingDrifted = Boolean(
-      activeMeta && publishableCount > 0 && publishableCount !== activeMeta.vectorCount
+    const { count: publishableCount, contentFingerprint } =
+      await this.indexStore.getPublishableSummary({
+        modelId: this.config.modelId,
+        dimensions: this.config.dimensions,
+      });
+
+    const modelVersionMismatch = Boolean(
+      activeMeta &&
+        (activeMeta.modelId !== this.config.modelId ||
+          activeMeta.dimensions !== this.config.dimensions)
+    );
+    const fingerprintDrifted = Boolean(
+      activeMeta &&
+        publishableCount > 0 &&
+        (publishableCount !== activeMeta.vectorCount ||
+          (contentFingerprint &&
+            activeMeta.contentFingerprint &&
+            contentFingerprint !== activeMeta.contentFingerprint))
     );
     const shouldPublish =
-      processed > 0 || deletedCount > 0 || mappingDrifted || (!activeMeta && publishableCount > 0);
+      processed > 0 ||
+      deletedCount > 0 ||
+      fingerprintDrifted ||
+      (modelVersionMismatch && publishableCount > 0) ||
+      (!activeMeta && publishableCount > 0);
 
     let snapshot = null;
     if (shouldPublish) {
@@ -761,14 +1050,30 @@ export class VisualSearchService {
           now: this.now(),
         });
       } else if (activeMeta) {
-        // 无任何可发布向量时显式失活旧快照，防止继续召回已下架/已清空商品
-        await this.db
-          .prepare('UPDATE visual_search_snapshots SET is_active = 0 WHERE is_active = 1')
-          .run();
+        // 蓝绿护栏：若当前模型仍有 pending 队列正在重建，绝不提前熄火旧快照；
+        // 仅当整个商品库已无任何待建/就绪向量时才失活旧快照
+        const remainingPendingRow = await this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM product_image_embeddings
+             WHERE status = 'pending'
+               AND model_id = ?
+               AND dimensions = ?`
+          )
+          .bind(this.config.modelId, this.config.dimensions)
+          .first();
+        const remainingPending = Number(remainingPendingRow?.cnt || 0);
+        if (remainingPending === 0) {
+          await this.db
+            .prepare('UPDATE visual_search_snapshots SET is_active = 0 WHERE is_active = 1')
+            .run();
+        }
       }
+
       if (deletedCount > 0) {
         await this.db
-          .prepare("DELETE FROM product_image_embeddings WHERE status = 'deleted'")
+          .prepare("DELETE FROM product_image_embeddings WHERE status = 'deleted' AND updated_at <= ?")
+          .bind(syncStartedAt)
           .run();
       }
     }

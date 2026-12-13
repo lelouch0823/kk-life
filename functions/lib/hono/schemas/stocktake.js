@@ -17,13 +17,13 @@ export const UpdateStocktakeSchema = z
   })
   .strict();
 
-/** 更新盘点明细 */
+/** 更新盘点明细（与 D1 stocktake_items.actual_qty CHECK(actual_qty >= 0) 严格对齐） */
 export const UpdateItemsSchema = z.object({
   items: z
     .array(
       z.object({
         itemId: z.string().min(1),
-        actualQty: z.number().int(),
+        actualQty: z.number().int().min(0, '实盘数量不能为负数').max(999999),
         notes: z.string().max(200).optional(),
       })
     )

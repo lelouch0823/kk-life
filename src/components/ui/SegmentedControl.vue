@@ -17,14 +17,15 @@
     <button
       v-for="(option, index) in options"
       :key="option.value"
+      :ref="(el) => setRadioRef(el, index)"
       type="button"
       role="radio"
       :aria-checked="modelValue === option.value ? 'true' : 'false'"
       :aria-label="option.ariaLabel || option.label"
       :title="option.title || option.ariaLabel || option.label"
-      :tabindex="modelValue === option.value ? 0 : -1"
+      :tabindex="getOptionTabIndex(index)"
       :data-testid="option.testId"
-      class="kk-segmented-opt relative z-10 inline-flex h-full min-w-0 items-center justify-center gap-1.5 rounded-full font-medium transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-card) focus:outline-none"
+      class="kk-segmented-opt relative z-10 inline-flex h-full min-w-0 items-center justify-center gap-1.5 rounded-full font-medium transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-(--color-focus-ring) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-card) focus:outline-none"
       :class="[
         optionPaddingClass,
         modelValue === option.value
@@ -46,7 +47,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, nextTick } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const props = defineProps({
@@ -60,10 +61,27 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue']);
 
+const radioEls = new Map();
+const setRadioRef = (el, index) => {
+  if (el) {
+    radioEls.set(index, el);
+  } else {
+    radioEls.delete(index);
+  }
+};
+
 const optionCount = computed(() => Math.max(1, props.options.length));
 const activeIndex = computed(() =>
   props.options.findIndex((item) => item.value === props.modelValue)
 );
+
+// 无匹配选中项时第 0 项仍保持可 Tab 进入，满足 WAI-ARIA radiogroup Roving Tabindex 约定
+const getOptionTabIndex = (index) => {
+  if (activeIndex.value >= 0) {
+    return index === activeIndex.value ? 0 : -1;
+  }
+  return index === 0 ? 0 : -1;
+};
 
 const gridStyle = computed(() => ({
   gridTemplateColumns: `repeat(${optionCount.value}, minmax(0, 1fr))`,
@@ -91,13 +109,16 @@ const moveSelection = (currentIndex, delta) => {
   if (props.options.length === 0) return;
   const nextIndex = (currentIndex + delta + props.options.length) % props.options.length;
   selectOption(props.options[nextIndex].value);
+  // Roving tabindex：方向键切换后立即将 DOM 焦点同步移至目标选项
+  nextTick(() => {
+    radioEls.get(nextIndex)?.focus?.();
+  });
 };
 </script>
 
 <style scoped>
 .kk-segmented-thumb {
   transition: transform 360ms var(--ease-spring-snappy, cubic-bezier(0.34, 1.48, 0.64, 1));
-  will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {

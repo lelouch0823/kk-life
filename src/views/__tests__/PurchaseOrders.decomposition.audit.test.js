@@ -12,7 +12,7 @@ describe('PurchaseOrders decomposition audit', () => {
       path.join(ROOT, 'src', 'views', 'purchase-orders', 'progress.ts'),
       path.join(ROOT, 'src', 'views', 'purchase-orders', 'stepper.ts'),
       path.join(ROOT, 'src', 'views', 'purchase-orders', 'drafts.ts'),
-      path.join(ROOT, 'src', 'views', 'purchase-orders', 'create-flow.ts'),
+      path.join(ROOT, 'src', 'utils', 'purchase-order-request.ts'),
       path.join(ROOT, 'src', 'composables', 'usePurchaseOrderDetailActions.ts'),
       path.join(ROOT, 'src', 'composables', 'usePurchaseOrderCreateFlow.ts'),
     ];

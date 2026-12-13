@@ -653,48 +653,9 @@ describe('PurchaseOrderService variant dimension', () => {
     ]);
   });
 
-  it('_updateInventory should reject items without variant_id', async () => {
-    const db = {
-      prepare: vi.fn(() => ({ bind: vi.fn() })),
-      batch: vi.fn(),
-    };
-    const service = new PurchaseOrderService(db);
-
-    await expect(
-      service._updateInventory([{ product_id: 'prod-1', quantity: 3 }], 'increment')
-    ).rejects.toThrow(/variant_id/i);
-  });
-
-  it('_updateInventory should pass purchase order source refs into inventory mutations', async () => {
-    const db = {
-      prepare: vi.fn(() => ({ bind: vi.fn() })),
-      batch: vi.fn(),
-    };
-    const service = new PurchaseOrderService(db);
-    service.inventoryService = {
-      applyBatch: vi.fn(async () => ({ productCount: 1, totalQty: 3 })),
-    };
-
-    await service._updateInventory(
-      [{ product_id: 'prod-1', variant_id: 'var-1', quantity: 3 }],
-      'increment',
-      { referenceType: 'purchase_order', referenceId: 'po-1' }
-    );
-
-    expect(service.inventoryService.applyBatch).toHaveBeenCalledWith([
-      {
-        type: 'purchase_arrival',
-        variantId: 'var-1',
-        quantityDelta: 3,
-        referenceType: 'purchase_order',
-        referenceId: 'po-1',
-      },
-    ]);
-  });
-
   it('does not increment inventory when a purchase order transitions to arrived', async () => {
     const stmt = { bind: vi.fn(() => stmt), all: vi.fn(async () => ({ results: [] })), first: vi.fn(async () => null), run: vi.fn(async () => ({ meta: { changes: 1 } })), batch: vi.fn(async () => []) };
-    const db = { prepare: vi.fn(() => stmt), batch: vi.fn() };
+    const db = { prepare: vi.fn(() => stmt), batch: vi.fn(async (stmts) => stmts.map(() => ({ meta: { changes: 1 } }))) };
     const service = new PurchaseOrderService(db);
     service.repo = {
       findById: vi.fn(async () => ({
@@ -710,11 +671,13 @@ describe('PurchaseOrderService variant dimension', () => {
       updateStatusIfCurrent: vi.fn(async () => true),
       getLinkedOrderIds: vi.fn(async () => []),
     };
-    service._updateInventory = vi.fn(async () => ({ productCount: 1, totalQty: 4 }));
+    service.inventoryService = {
+      applyBatch: vi.fn(async () => ({ productCount: 1, totalQty: 4 })),
+    };
 
     await service.updateStatus('po-1', 'arrived');
 
-    expect(service._updateInventory).not.toHaveBeenCalled();
+    expect(service.inventoryService.applyBatch).not.toHaveBeenCalled();
   });
 
   it('does not cascade procurement_status when arriving without direct inventory mutations', async () => {
@@ -752,8 +715,9 @@ describe('PurchaseOrderService variant dimension', () => {
   });
 
   it('rejects cancelling an arrived purchase order without touching inventory', async () => {
+    const stmt = { bind: vi.fn(() => stmt), run: vi.fn(async () => ({ meta: { changes: 1 } })) };
     const db = {
-      prepare: vi.fn(() => ({ bind: vi.fn(() => ({ run: vi.fn() })) })),
+      prepare: vi.fn(() => stmt),
       batch: vi.fn(),
     };
     const service = new PurchaseOrderService(db);
@@ -767,10 +731,10 @@ describe('PurchaseOrderService variant dimension', () => {
       updateStatusIfCurrent: vi.fn(async () => true),
       getLinkedOrderIds: vi.fn(async () => []),
     };
-    service._updateInventory = vi.fn();
+    service.inventoryService = { applyBatch: vi.fn() };
 
     await expect(service.updateStatus('po-1', 'cancelled')).rejects.toThrow(/arrived/);
-    expect(service._updateInventory).not.toHaveBeenCalled();
+    expect(service.inventoryService.applyBatch).not.toHaveBeenCalled();
   });
 
   it('createManual rejects mismatched product and variant pairs before creating a draft', async () => {

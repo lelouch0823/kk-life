@@ -78,6 +78,7 @@ describe('ProductPickerModal lifecycle', () => {
 
     resolveSecond({
       items: [{ variant_id: 'variant-chair', product_name: 'Chair', variant_options: {} }],
+      meta: { total: 1, page: 1, limit: 80 },
     });
     await secondPending;
 
@@ -85,6 +86,7 @@ describe('ProductPickerModal lifecycle', () => {
 
     resolveFirst({
       items: [{ variant_id: 'variant-desk', product_name: 'Desk', variant_options: {} }],
+      meta: { total: 1, page: 1, limit: 80 },
     });
     await flushPromises();
 
@@ -118,6 +120,7 @@ describe('ProductPickerModal lifecycle', () => {
 
     resolveSecond({
       items: [{ variant_id: 'variant-new', product_name: 'New', variant_options: {} }],
+      meta: { total: 1, page: 1, limit: 80 },
     });
     await flushPromises();
 
@@ -125,6 +128,7 @@ describe('ProductPickerModal lifecycle', () => {
 
     resolveFirst({
       items: [{ variant_id: 'variant-old', product_name: 'Old', variant_options: {} }],
+      meta: { total: 1, page: 1, limit: 80 },
     });
     await flushPromises();
 
@@ -144,6 +148,7 @@ describe('ProductPickerModal lifecycle', () => {
             variant_options: {},
           },
         ],
+        meta: { total: 2, page: 1, limit: 80 },
       })
       .mockResolvedValueOnce({
         items: [
@@ -156,6 +161,7 @@ describe('ProductPickerModal lifecycle', () => {
             variant_options: {},
           },
         ],
+        meta: { total: 1, page: 1, limit: 80 },
       });
 
     const wrapper = createWrapper();
@@ -182,5 +188,48 @@ describe('ProductPickerModal lifecycle', () => {
         }),
       ],
     ]);
+  });
+
+  it('does not falsely warn about unavailable variants during search filtering or truncated pages', async () => {
+    mocks.loadActiveVariants
+      // 首次全量加载，发现 var-archived 确实不在活跃列表中
+      .mockResolvedValueOnce({
+        items: [{ variant_id: 'var-active', product_name: 'Active', variant_options: {} }],
+        meta: { total: 1, page: 1, limit: 80 },
+      })
+      // 搜索过滤结果只包含匹配项，不应误报
+      .mockResolvedValueOnce({
+        items: [{ variant_id: 'var-other', product_name: 'Other', variant_options: {} }],
+        meta: { total: 1, page: 1, limit: 80 },
+      })
+      // 无搜索词但 total > loaded（分页截断），不应误报
+      .mockResolvedValueOnce({
+        items: [{ variant_id: 'var-active', product_name: 'Active', variant_options: {} }],
+        meta: { total: 120, page: 1, limit: 80 },
+      });
+
+    const wrapper = createWrapper({
+      initialSelectedVariantIds: ['var-active', 'var-archived'],
+    });
+    await wrapper.setProps({ visible: true });
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="purchase-order-product-picker-unavailable"]').exists()).toBe(
+      true
+    );
+
+    wrapper.vm.searchQuery = 'other';
+    await wrapper.vm.loadVariants();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="purchase-order-product-picker-unavailable"]').exists()).toBe(
+      false
+    );
+
+    wrapper.vm.searchQuery = '';
+    await wrapper.vm.loadVariants();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="purchase-order-product-picker-unavailable"]').exists()).toBe(
+      false
+    );
   });
 });

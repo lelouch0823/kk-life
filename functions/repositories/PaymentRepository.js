@@ -2,8 +2,12 @@
  * 付款记录仓库 (Payment Repository)
  * ====================================
  *
- * 处理订单付款记录的 CRUD 操作
- * 应收账款跟踪的核心数据层
+ * 处理订单付款记录的 CRUD 操作与应收账款汇总：
+ * - ORD-05：扣减非取消退货净额、整数分舍入（shared/utils/money.js）、
+ *   `json_each(?)` 无 50 店截断、补全 `getAgingAnalysis` 多门店隔离、
+ *   按单计算 `MAX(order_net - order_paid, 0)` 杜绝超付客户冲抵欠款客户；
+ * - ORD-07：暴露 `buildCreateIfWithinRemainingStatement` / `buildCreateRefundIfWithinPaidStatement`
+ *   供路由层并入 `runIdempotentCommand` 单 batch 原子提交。
  *
  * @module repositories/PaymentRepository
  */
@@ -12,16 +16,18 @@ import { generateId, now } from '../api/utils/id.js';
 import { ORDER_LINE_NET_AMOUNT_SQL } from '../api/utils/order-amount-sql.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
 import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
+import { roundMoney } from '../../shared/utils/money.js';
+
+const DEFAULT_FIND_BY_ORDER_LIMIT = 500;
+const MAX_FIND_BY_ORDER_LIMIT = 2000;
+const MAX_TOP_DEBTORS_LIMIT = 200;
 
 /**
- * (order_id, reference_no) 部分唯一索引（0101）冲突 → 409，
- * 不再把 SQLite 约束错误当 500 暴露（审查 R1 / F11）。
+ * (order_id, reference_no) 部分唯一索引（0101）冲突 → 409。
  */
-function isPaymentReferenceConflictError(error) {
+export function isPaymentReferenceConflictError(error) {
   const message = String(error?.message || error).toLowerCase();
-  return (
-    message.includes('unique constraint failed') && message.includes('reference_no')
-  );
+  return message.includes('unique constraint failed') && message.includes('reference_no');
 }
 
 function runGuardedPaymentInsert(run) {
@@ -37,6 +43,11 @@ function runGuardedPaymentInsert(run) {
   };
 }
 
+function normalizeStoreIdsFilter(storeIds) {
+  if (!Array.isArray(storeIds)) return null;
+  return [...new Set(storeIds.filter(Boolean))];
+}
+
 export class PaymentRepository {
   /**
    * 构造函数
@@ -48,25 +59,31 @@ export class PaymentRepository {
   }
 
   /**
-   * 查询订单的付款记录列表
+   * 查询订单的付款记录列表（有界 LIMIT，防止超大订单 OOM）
    * @param {string} orderId - 订单 ID
+   * @param {{ limit?: number }} [options]
    * @returns {Promise<Array<Object>>}
    */
-  async findByOrder(orderId) {
-    const { results } = await this.db
+  async findByOrder(orderId, { limit = DEFAULT_FIND_BY_ORDER_LIMIT } = {}) {
+    const safeLimit = Math.min(
+      Math.max(1, Math.trunc(Number(limit) || DEFAULT_FIND_BY_ORDER_LIMIT)),
+      MAX_FIND_BY_ORDER_LIMIT
+    );
+    const { results = [] } = await this.db
       .prepare(
         `SELECT id, order_id, amount, type, method, reference_no, notes, received_at, created_by
          FROM payments
          WHERE order_id = ?
-         ORDER BY received_at DESC`
+         ORDER BY received_at DESC
+         LIMIT ?`
       )
-      .bind(orderId)
+      .bind(orderId, safeLimit)
       .all();
 
     return results.map((row) => ({
       id: row.id,
       orderId: row.order_id,
-      amount: row.amount,
+      amount: roundMoney(row.amount),
       type: row.type || 'payment',
       method: row.method,
       referenceNo: row.reference_no,
@@ -77,15 +94,7 @@ export class PaymentRepository {
   }
 
   /**
-   * 添加付款记录
-   * @param {Object} params
-   * @param {string} params.orderId - 订单 ID
-   * @param {number} params.amount - 付款金额
-   * @param {string} params.method - 付款方式 (cash/bank/wechat/alipay/other)
-   * @param {string} [params.referenceNo] - 参考编号
-   * @param {string} [params.notes] - 备注
-   * @param {string} [params.createdBy] - 创建人
-   * @returns {Promise<Object>} 创建的付款记录
+   * 添加付款记录（基础写入）
    */
   async create({
     orderId,
@@ -95,6 +104,10 @@ export class PaymentRepository {
     notes = null,
     createdBy = null,
   }) {
+    const numericAmount = roundMoney(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      throw new BadRequestError('付款金额必须大于 0');
+    }
     const id = generateId();
     const timestamp = now();
 
@@ -103,13 +116,13 @@ export class PaymentRepository {
         `INSERT INTO payments (id, order_id, amount, type, method, reference_no, notes, received_at, created_by)
          VALUES (?, ?, ?, 'payment', ?, ?, ?, ?, ?)`
       )
-      .bind(id, orderId, amount, method, referenceNo, notes, timestamp, createdBy)
+      .bind(id, orderId, numericAmount, method, referenceNo, notes, timestamp, createdBy)
       .run();
 
     return {
       id,
       orderId,
-      amount,
+      amount: numericAmount,
       type: 'payment',
       method,
       referenceNo,
@@ -120,25 +133,25 @@ export class PaymentRepository {
   }
 
   /**
-   * 添加付款记录，并在同一条写入 SQL 中断言订单仍可付款且不会超付。
-   * @param {Object} params
-   * @returns {Promise<Object|null>} 创建成功返回付款记录，guard 未命中返回 null
+   * 构建原子防超付收款写入语句（供 createIfWithinRemaining 与路由单 batch 事务幂等复用）。
    */
-  async createIfWithinRemaining({
+  buildCreateIfWithinRemainingStatement({
     orderId,
     amount,
     method = 'cash',
     referenceNo = null,
     notes = null,
     createdBy = null,
+    timestamp = now(),
   }) {
+    const numericAmount = roundMoney(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      throw new BadRequestError('付款金额必须大于 0');
+    }
     const id = generateId();
-    const timestamp = now();
-    // R1：(order_id, reference_no) 唯一冲突映射 409，不再裸 500
-    const run = runGuardedPaymentInsert(async () =>
-      this.db
-        .prepare(
-          `INSERT INTO payments (id, order_id, amount, type, method, reference_no, notes, received_at, created_by)
+    const statement = this.db
+      .prepare(
+        `INSERT INTO payments (id, order_id, amount, type, method, reference_no, notes, received_at, created_by)
          SELECT ?, ?, ?, 'payment', ?, ?, ?, ?, ?
          WHERE EXISTS (
            SELECT 1
@@ -158,45 +171,53 @@ export class PaymentRepository {
            GROUP BY order_amounts.order_id, order_amounts.total_amount
            HAVING ROUND(COALESCE(SUM(p.amount), 0) + ?, 2) <= ROUND(order_amounts.total_amount, 2)
          )`
-        )
-        .bind(id, orderId, amount, method, referenceNo, notes, timestamp, createdBy, orderId, amount)
-        .run()
-    );
+      )
+      .bind(
+        id,
+        orderId,
+        numericAmount,
+        method,
+        referenceNo,
+        notes,
+        timestamp,
+        createdBy,
+        orderId,
+        numericAmount
+      );
 
+    return {
+      statement,
+      payment: {
+        id,
+        orderId,
+        amount: numericAmount,
+        type: 'payment',
+        method,
+        referenceNo,
+        notes,
+        receivedAt: timestamp,
+        createdBy,
+      },
+    };
+  }
+
+  /**
+   * 添加付款记录，并在同一条写入 SQL 中断言订单仍可付款且不会超付。
+   */
+  async createIfWithinRemaining(params) {
+    const { statement, payment } = this.buildCreateIfWithinRemainingStatement(params);
+    const run = runGuardedPaymentInsert(async () => statement.run());
     const result = await run();
 
     if ((result?.meta?.changes || 0) !== 1) {
       return null;
     }
 
-    return {
-      id,
-      orderId,
-      amount,
-      type: 'payment',
-      method,
-      referenceNo,
-      notes,
-      receivedAt: timestamp,
-      createdBy,
-    };
+    return payment;
   }
 
   /**
-   * 删除付款记录（冲正手段）。按 (id, order_id) 条件删除，
-   * 避免先查后删的竞态窗口（审查 C-L5）。
-   *
-   * 审查 R1（F1）：删除语句自带净额守卫——删除后订单剩余净额必须 >= 0，
-   * 防止"收款 1000 + 退款 400 后删收款"把净已付打成 -400：
-   * 应收虚增、且 createRefundIfWithinPaid 的净额下限永远无法再修复。
-   * 两个标量子查询均基于绑定常量（非相关子查询），SQLite 会物化求值；
-   * 删除负额退款行时 SUM(其余) + |x| 恒 >= 0 天然放行。
-   *
-   * changes=0 时区分两种情形：行不存在返回 false（路由 404）；
-   * 行存在但净额守卫未命中抛 409 ConflictError（资金状态冲突，非并发）。
-   * @param {string} id - 付款记录 ID
-   * @param {string} orderId - 归属订单 ID（防跨订单误删）
-   * @returns {Promise<boolean>} 行不存在返回 false，删除成功返回 true
+   * 删除付款记录（冲正手段，带删后净已付 >= 0 守卫）。
    */
   async delete(id, orderId = null) {
     const statement = orderId
@@ -233,7 +254,6 @@ export class PaymentRepository {
       return false;
     }
 
-    // changes=0：区分行不存在（404）、订单已归档（400）与净额守卫拒绝（409）
     const existing = await this.db
       .prepare('SELECT id FROM payments WHERE id = ? AND order_id = ?')
       .bind(id, orderId)
@@ -252,31 +272,26 @@ export class PaymentRepository {
   }
 
   /**
-   * 添加退款记录（负额），并在同一条写入 SQL 中断言退款不超过可退净额。
-   * 退款不限制订单状态——作废/驳回订单已收款项仍必须可退（B-M9）。
-   * @param {Object} params
-   * @returns {Promise<Object|null>} 创建成功返回退款记录，guard 未命中返回 null
+   * 构建原子防超退退款写入语句（供 createRefundIfWithinPaid 与路由单 batch 事务幂等复用）。
    */
-  async createRefundIfWithinPaid({
+  buildCreateRefundIfWithinPaidStatement({
     orderId,
     amount,
     method = 'cash',
     referenceNo = null,
     notes = null,
     createdBy = null,
+    timestamp = now(),
   }) {
     const numericAmount = Number(amount);
-    const refundAmount = Number.isFinite(numericAmount) ? -Math.abs(numericAmount) : 0;
+    const refundAmount = Number.isFinite(numericAmount) ? -roundMoney(Math.abs(numericAmount)) : 0;
     if (!Number.isFinite(refundAmount) || refundAmount >= 0) {
       throw new BadRequestError('退款金额必须大于 0');
     }
     const id = generateId();
-    const timestamp = now();
-    // R1：(order_id, reference_no) 唯一冲突映射 409，不再裸 500
-    const result = await runGuardedPaymentInsert(async () =>
-      this.db
-        .prepare(
-          `INSERT INTO payments (id, order_id, amount, type, method, reference_no, notes, received_at, created_by)
+    const statement = this.db
+      .prepare(
+        `INSERT INTO payments (id, order_id, amount, type, method, reference_no, notes, received_at, created_by)
          SELECT ?, ?, ?, 'refund', ?, ?, ?, ?, ?
          WHERE EXISTS (
            SELECT 1 FROM orders o WHERE o.id = ? AND o.archived_at IS NULL
@@ -289,43 +304,53 @@ export class PaymentRepository {
            ) net
            WHERE ROUND(net.net_paid + ?, 2) >= 0
          )`
-        )
-        .bind(
-          id,
-          orderId,
-          refundAmount,
-          method,
-          referenceNo,
-          notes,
-          timestamp,
-          createdBy,
-          orderId,
-          orderId,
-          refundAmount
-        )
-        .run()
-    )();
+      )
+      .bind(
+        id,
+        orderId,
+        refundAmount,
+        method,
+        referenceNo,
+        notes,
+        timestamp,
+        createdBy,
+        orderId,
+        orderId,
+        refundAmount
+      );
+
+    return {
+      statement,
+      refund: {
+        id,
+        orderId,
+        amount: refundAmount,
+        type: 'refund',
+        method,
+        referenceNo,
+        notes,
+        receivedAt: timestamp,
+        createdBy,
+      },
+    };
+  }
+
+  /**
+   * 添加退款记录（负额），并在同一条写入 SQL 中断言退款不超过可退净额。
+   */
+  async createRefundIfWithinPaid(params) {
+    const { statement, refund } = this.buildCreateRefundIfWithinPaidStatement(params);
+    const result = await runGuardedPaymentInsert(async () => statement.run())();
 
     if ((result?.meta?.changes || 0) !== 1) {
       return null;
     }
 
-    return {
-      id,
-      orderId,
-      amount: refundAmount,
-      type: 'refund',
-      method,
-      referenceNo,
-      notes,
-      receivedAt: timestamp,
-      createdBy,
-    };
+    return refund;
   }
 
   /**
    * 订单收款汇总：正额收款、退款（绝对值）、净已付。
-   * @param {string} orderId
    */
   async getPaymentSummary(orderId) {
     const row = await this.db
@@ -341,16 +366,14 @@ export class PaymentRepository {
       .first();
 
     return {
-      paid: Number(row?.paid) || 0,
-      refunded: Number(row?.refunded) || 0,
-      netPaid: Number(row?.net_paid) || 0,
+      paid: roundMoney(row?.paid),
+      refunded: roundMoney(row?.refunded),
+      netPaid: roundMoney(row?.net_paid),
     };
   }
 
   /**
    * 获取订单的已付总额
-   * @param {string} orderId - 订单 ID
-   * @returns {Promise<number>}
    */
   async getTotalPaid(orderId) {
     const row = await this.db
@@ -358,13 +381,11 @@ export class PaymentRepository {
       .bind(orderId)
       .first();
 
-    return row?.total ?? 0;
+    return roundMoney(row?.total);
   }
 
   /**
-   * 获取订单金额，按订单行数量和当前变体售价计算。
-   * @param {string} orderId - 订单 ID
-   * @returns {Promise<number>}
+   * 获取订单净应收金额（已扣减取消行与非取消退货）。
    */
   async getOrderAmount(orderId) {
     const row = await this.db
@@ -377,16 +398,11 @@ export class PaymentRepository {
       .bind(orderId)
       .first();
 
-    return Number(row?.total) || 0;
+    return roundMoney(row?.total);
   }
 
   /**
-   * 获取应收账款汇总
-   * 包括：总应收、已收、未收、账龄分析
-   * @param {Object} [options]
-   * @param {string} [options.customerId] - 按客户筛选
-   * @param {string} [options.salespersonId] - 按销售员筛选
-   * @returns {Promise<Object>}
+   * 获取应收账款汇总（ORD-05：按单钳位未收防超付互抵、扣减非取消退货、json_each 支持无限门店）
    */
   async getReceivablesSummary(options = {}) {
     const { customerId, salespersonId, storeIds } = options;
@@ -396,23 +412,23 @@ export class PaymentRepository {
     const t60 = nowTimestamp - 60 * dayMs;
     const t90 = nowTimestamp - 90 * dayMs;
 
-    // 单次 CTE 扫描同时产出总览汇总与 4 档账龄分桶，且将 orders 筛选下推到 order_lines/payments 子查询
     let whereClause = "WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')";
     const filterParams = [];
 
-    if (Array.isArray(storeIds)) {
-      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
-      if (scoped.length === 0) {
+    const scopedStores = normalizeStoreIdsFilter(storeIds);
+    if (scopedStores !== null) {
+      if (scopedStores.length === 0) {
         return {
           orderCount: 0,
           totalAmount: 0,
           totalPaid: 0,
           totalOutstanding: 0,
+          overpaidAmount: 0,
           aging: this._mapAgingBuckets(null),
         };
       }
-      whereClause += ` AND o.store_id IN (${scoped.map(() => '?').join(', ')})`;
-      filterParams.push(...scoped);
+      whereClause += ' AND o.store_id IN (SELECT value FROM json_each(?))';
+      filterParams.push(JSON.stringify(scopedStores));
     }
     if (customerId) {
       whereClause += ' AND o.customer_id = ?';
@@ -434,39 +450,61 @@ export class PaymentRepository {
            SELECT
              fo.id AS order_id,
              fo.created_at,
-             COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS total_amount
+             ROUND(COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0), 2) AS total_amount
            FROM filtered_orders fo
            LEFT JOIN order_lines ol ON ol.order_id = fo.id
            LEFT JOIN product_variants pv ON ol.variant_id = pv.id
            GROUP BY fo.id, fo.created_at
          ),
          order_payments AS (
-           SELECT p.order_id, SUM(p.amount) AS total_paid
+           SELECT p.order_id, ROUND(COALESCE(SUM(p.amount), 0), 2) AS total_paid
            FROM payments p
            WHERE p.order_id IN (SELECT id FROM filtered_orders)
            GROUP BY p.order_id
+         ),
+         order_ledger AS (
+           SELECT
+             oa.order_id,
+             oa.created_at,
+             oa.total_amount,
+             COALESCE(op.total_paid, 0) AS total_paid,
+             MAX(ROUND(oa.total_amount - COALESCE(op.total_paid, 0), 2), 0) AS outstanding,
+             MAX(ROUND(COALESCE(op.total_paid, 0) - oa.total_amount, 2), 0) AS overpaid
+           FROM order_amounts oa
+           LEFT JOIN order_payments op ON op.order_id = oa.order_id
          )
          SELECT
            COUNT(*) AS order_count,
-           COALESCE(SUM(oa.total_amount), 0) AS total_amount,
-           COALESCE(SUM(op.total_paid), 0) AS total_paid,
-           SUM(CASE WHEN oa.created_at >= ? THEN 1 ELSE 0 END) AS count_0_30,
-           SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN 1 ELSE 0 END) AS count_31_60,
-           SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN 1 ELSE 0 END) AS count_61_90,
-           SUM(CASE WHEN oa.created_at < ? THEN 1 ELSE 0 END) AS count_90_plus,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? THEN op.total_paid ELSE 0 END), 0) AS paid_0_30,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_31_60,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_61_90,
-           COALESCE(SUM(CASE WHEN oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_90_plus,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? THEN oa.total_amount ELSE 0 END), 0) AS amount_0_30,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN oa.total_amount ELSE 0 END), 0) AS amount_31_60,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN oa.total_amount ELSE 0 END), 0) AS amount_61_90,
-           COALESCE(SUM(CASE WHEN oa.created_at < ? THEN oa.total_amount ELSE 0 END), 0) AS amount_90_plus
-         FROM order_amounts oa
-         LEFT JOIN order_payments op ON op.order_id = oa.order_id`
+           COALESCE(SUM(ol.total_amount), 0) AS total_amount,
+           COALESCE(SUM(ol.total_paid), 0) AS total_paid,
+           COALESCE(SUM(ol.outstanding), 0) AS total_outstanding,
+           COALESCE(SUM(ol.overpaid), 0) AS overpaid_amount,
+           SUM(CASE WHEN ol.created_at >= ? THEN 1 ELSE 0 END) AS count_0_30,
+           SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN 1 ELSE 0 END) AS count_31_60,
+           SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN 1 ELSE 0 END) AS count_61_90,
+           SUM(CASE WHEN ol.created_at < ? THEN 1 ELSE 0 END) AS count_90_plus,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? THEN ol.total_paid ELSE 0 END), 0) AS paid_0_30,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.total_paid ELSE 0 END), 0) AS paid_31_60,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.total_paid ELSE 0 END), 0) AS paid_61_90,
+           COALESCE(SUM(CASE WHEN ol.created_at < ? THEN ol.total_paid ELSE 0 END), 0) AS paid_90_plus,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? THEN ol.total_amount ELSE 0 END), 0) AS amount_0_30,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.total_amount ELSE 0 END), 0) AS amount_31_60,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.total_amount ELSE 0 END), 0) AS amount_61_90,
+           COALESCE(SUM(CASE WHEN ol.created_at < ? THEN ol.total_amount ELSE 0 END), 0) AS amount_90_plus,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? THEN ol.outstanding ELSE 0 END), 0) AS outstanding_0_30,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.outstanding ELSE 0 END), 0) AS outstanding_31_60,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.outstanding ELSE 0 END), 0) AS outstanding_61_90,
+           COALESCE(SUM(CASE WHEN ol.created_at < ? THEN ol.outstanding ELSE 0 END), 0) AS outstanding_90_plus
+         FROM order_ledger ol`
       )
       .bind(
         ...filterParams,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
         t30,
         t60,
         t30,
@@ -488,14 +526,20 @@ export class PaymentRepository {
       )
       .first();
 
-    const totalAmount = Number(row?.total_amount) || 0;
-    const totalPaid = row?.total_paid ?? 0;
+    const totalAmount = roundMoney(row?.total_amount);
+    const totalPaid = roundMoney(row?.total_paid);
+    const totalOutstanding =
+      row?.total_outstanding !== undefined && row?.total_outstanding !== null
+        ? roundMoney(row.total_outstanding)
+        : Math.max(0, roundMoney(totalAmount - totalPaid));
+    const overpaidAmount = roundMoney(row?.overpaid_amount);
 
     return {
-      orderCount: row?.order_count ?? 0,
+      orderCount: Number(row?.order_count) || 0,
       totalAmount,
       totalPaid,
-      totalOutstanding: totalAmount - totalPaid,
+      totalOutstanding,
+      overpaidAmount,
       aging: this._mapAgingBuckets(row),
     };
   }
@@ -505,154 +549,62 @@ export class PaymentRepository {
    * @private
    */
   _mapAgingBuckets(row) {
+    const mapBucket = (label, countKey, paidKey, amountKey, outstandingKey) => {
+      const totalAmount = roundMoney(row?.[amountKey]);
+      const totalPaid = roundMoney(row?.[paidKey]);
+      const outstanding =
+        row?.[outstandingKey] !== undefined && row?.[outstandingKey] !== null
+          ? roundMoney(row[outstandingKey])
+          : Math.max(0, roundMoney(totalAmount - totalPaid));
+      return {
+        label,
+        orderCount: Number(row?.[countKey]) || 0,
+        totalPaid,
+        totalAmount,
+        outstanding,
+      };
+    };
+
     return [
-      {
-        label: '0-30',
-        orderCount: row?.count_0_30 ?? 0,
-        totalPaid: row?.paid_0_30 ?? 0,
-        totalAmount: row?.amount_0_30 ?? 0,
-        outstanding: (row?.amount_0_30 ?? 0) - (row?.paid_0_30 ?? 0),
-      },
-      {
-        label: '31-60',
-        orderCount: row?.count_31_60 ?? 0,
-        totalPaid: row?.paid_31_60 ?? 0,
-        totalAmount: row?.amount_31_60 ?? 0,
-        outstanding: (row?.amount_31_60 ?? 0) - (row?.paid_31_60 ?? 0),
-      },
-      {
-        label: '61-90',
-        orderCount: row?.count_61_90 ?? 0,
-        totalPaid: row?.paid_61_90 ?? 0,
-        totalAmount: row?.amount_61_90 ?? 0,
-        outstanding: (row?.amount_61_90 ?? 0) - (row?.paid_61_90 ?? 0),
-      },
-      {
-        label: '90+',
-        orderCount: row?.count_90_plus ?? 0,
-        totalPaid: row?.paid_90_plus ?? 0,
-        totalAmount: row?.amount_90_plus ?? 0,
-        outstanding: (row?.amount_90_plus ?? 0) - (row?.paid_90_plus ?? 0),
-      },
+      mapBucket('0-30', 'count_0_30', 'paid_0_30', 'amount_0_30', 'outstanding_0_30'),
+      mapBucket('31-60', 'count_31_60', 'paid_31_60', 'amount_31_60', 'outstanding_31_60'),
+      mapBucket('61-90', 'count_61_90', 'paid_61_90', 'amount_61_90', 'outstanding_61_90'),
+      mapBucket('90+', 'count_90_plus', 'paid_90_plus', 'amount_90_plus', 'outstanding_90_plus'),
     ];
   }
 
   /**
-   * 获取应收账款账龄分析
-   * 将未付款的订单按创建时间分桶：0-30天、31-60天、61-90天、90天以上
-   * @param {Object} [options]
-   * @param {string} [options.customerId] - 按客户筛选
-   * @param {string} [options.salespersonId] - 按销售员筛选
-   * @returns {Promise<Array<Object>>}
+   * 获取应收账款账龄分析（ORD-05：补全 storeIds 门店隔离 + 按单钳位未收）
    */
   async getAgingAnalysis(options = {}) {
-    const { customerId, salespersonId } = options;
-    const nowTimestamp = now();
-    const dayMs = MS_PER_DAY;
-    const t30 = nowTimestamp - 30 * dayMs;
-    const t60 = nowTimestamp - 60 * dayMs;
-    const t90 = nowTimestamp - 90 * dayMs;
-
-    let whereClause = "WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')";
-    const filterParams = [];
-
-    if (customerId) {
-      whereClause += ' AND o.customer_id = ?';
-      filterParams.push(customerId);
-    }
-    if (salespersonId) {
-      whereClause += ' AND o.salesperson_id = ?';
-      filterParams.push(salespersonId);
-    }
-
-    const row = await this.db
-      .prepare(
-        `WITH filtered_orders AS (
-           SELECT o.id, o.created_at
-           FROM orders o
-           ${whereClause}
-         ),
-         order_amounts AS (
-           SELECT
-             fo.id AS order_id,
-             fo.created_at,
-             COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS order_amount
-           FROM filtered_orders fo
-           LEFT JOIN order_lines ol ON ol.order_id = fo.id
-           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
-           GROUP BY fo.id, fo.created_at
-         ),
-         order_payments AS (
-           SELECT p.order_id, SUM(p.amount) AS total_paid
-           FROM payments p
-           WHERE p.order_id IN (SELECT id FROM filtered_orders)
-           GROUP BY p.order_id
-         )
-         SELECT
-           SUM(CASE WHEN oa.created_at >= ? THEN 1 ELSE 0 END) AS count_0_30,
-           SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN 1 ELSE 0 END) AS count_31_60,
-           SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN 1 ELSE 0 END) AS count_61_90,
-           SUM(CASE WHEN oa.created_at < ? THEN 1 ELSE 0 END) AS count_90_plus,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? THEN op.total_paid ELSE 0 END), 0) AS paid_0_30,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_31_60,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_61_90,
-           COALESCE(SUM(CASE WHEN oa.created_at < ? THEN op.total_paid ELSE 0 END), 0) AS paid_90_plus,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? THEN oa.order_amount ELSE 0 END), 0) AS amount_0_30,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN oa.order_amount ELSE 0 END), 0) AS amount_31_60,
-           COALESCE(SUM(CASE WHEN oa.created_at >= ? AND oa.created_at < ? THEN oa.order_amount ELSE 0 END), 0) AS amount_61_90,
-           COALESCE(SUM(CASE WHEN oa.created_at < ? THEN oa.order_amount ELSE 0 END), 0) AS amount_90_plus
-         FROM order_amounts oa
-         LEFT JOIN order_payments op ON op.order_id = oa.order_id`
-      )
-      .bind(
-        ...filterParams,
-        t30,
-        t60,
-        t30,
-        t90,
-        t60,
-        t90,
-        t30,
-        t60,
-        t30,
-        t90,
-        t60,
-        t90,
-        t30,
-        t60,
-        t30,
-        t90,
-        t60,
-        t90
-      )
-      .first();
-
-    return this._mapAgingBuckets(row);
+    const summary = await this.getReceivablesSummary(options);
+    return summary.aging;
   }
 
   /**
-   * 获取欠款最多的客户列表
-   * @param {number} [limit=10] - 返回数量
-   * @returns {Promise<Array<Object>>}
+   * 获取欠款最多的客户列表（ORD-05：按单未收汇总防跨单正负互抵 + json_each 支持无限门店 + 整数分舍入）
    */
   async getTopDebtors(limit = 10, options = {}) {
-    const storeIds = options?.storeIds;
+    const safeLimit = Math.min(
+      Math.max(1, Math.trunc(Number(limit) || 10)),
+      MAX_TOP_DEBTORS_LIMIT
+    );
+    const scopedStores = normalizeStoreIdsFilter(options?.storeIds);
     let storeWhere = '';
     const storeParams = [];
-    if (Array.isArray(storeIds)) {
-      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
-      if (scoped.length === 0) return [];
-      storeWhere = ` AND o.store_id IN (${scoped.map(() => '?').join(', ')})`;
-      storeParams.push(...scoped);
+    if (scopedStores !== null) {
+      if (scopedStores.length === 0) return [];
+      storeWhere = ' AND o.store_id IN (SELECT value FROM json_each(?))';
+      storeParams.push(JSON.stringify(scopedStores));
     }
 
-    const { results } = await this.db
+    const { results = [] } = await this.db
       .prepare(
         `WITH order_amounts AS (
            SELECT
              o.id AS order_id,
              o.customer_id,
-             COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS order_total
+             ROUND(COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0), 2) AS order_total
            FROM orders o
            LEFT JOIN order_lines ol ON ol.order_id = o.id
            LEFT JOIN product_variants pv ON ol.variant_id = pv.id
@@ -660,40 +612,57 @@ export class PaymentRepository {
            GROUP BY o.id, o.customer_id
          ),
          paid AS (
-           SELECT order_id, SUM(amount) AS order_paid
+           SELECT order_id, ROUND(COALESCE(SUM(amount), 0), 2) AS order_paid
            FROM payments
            WHERE order_id IN (SELECT order_id FROM order_amounts)
            GROUP BY order_id
+         ),
+         order_ledger AS (
+           SELECT
+             oa.order_id,
+             oa.customer_id,
+             oa.order_total,
+             COALESCE(p.order_paid, 0) AS order_paid,
+             MAX(ROUND(oa.order_total - COALESCE(p.order_paid, 0), 2), 0) AS order_outstanding
+           FROM order_amounts oa
+           LEFT JOIN paid p ON p.order_id = oa.order_id
          )
          SELECT
            c.id AS customer_id,
            c.name AS customer_name,
            c.company AS customer_company,
-           COUNT(order_amounts.order_id) AS order_count,
-           COALESCE(SUM(order_amounts.order_total), 0) AS sum_total_amount,
-           COALESCE(SUM(paid.order_paid), 0) AS sum_total_paid,
-           COALESCE(SUM(order_amounts.order_total), 0) AS total_amount,
-           COALESCE(SUM(paid.order_paid), 0) AS total_paid
-         FROM order_amounts
-         JOIN customers c ON order_amounts.customer_id = c.id
-         LEFT JOIN paid ON paid.order_id = order_amounts.order_id
+           COUNT(ol.order_id) AS order_count,
+           COALESCE(SUM(ol.order_total), 0) AS sum_total_amount,
+           COALESCE(SUM(ol.order_paid), 0) AS sum_total_paid,
+           COALESCE(SUM(ol.order_outstanding), 0) AS sum_outstanding,
+           COALESCE(SUM(ol.order_total), 0) AS total_amount,
+           COALESCE(SUM(ol.order_paid), 0) AS total_paid
+         FROM order_ledger ol
+         JOIN customers c ON ol.customer_id = c.id
          GROUP BY c.id, c.name, c.company
-         HAVING ROUND(COALESCE(SUM(paid.order_paid), 0), 2) < ROUND(COALESCE(SUM(order_amounts.order_total), 0), 2)
-         ORDER BY (COALESCE(SUM(order_amounts.order_total), 0) - COALESCE(SUM(paid.order_paid), 0)) DESC
+         HAVING ROUND(COALESCE(SUM(ol.order_outstanding), 0), 2) > 0
+         ORDER BY COALESCE(SUM(ol.order_outstanding), 0) DESC
          LIMIT ?`
       )
-      .bind(...storeParams, limit)
+      .bind(...storeParams, safeLimit)
       .all();
 
-    return results.map((row) => ({
-      customerId: row.customer_id,
-      customerName: row.customer_name,
-      customerCompany: row.customer_company,
-      orderCount: row.order_count,
-      totalAmount: row.sum_total_amount ?? row.total_amount,
-      totalPaid: row.sum_total_paid ?? row.total_paid,
-      outstanding:
-        (row.sum_total_amount ?? row.total_amount) - (row.sum_total_paid ?? row.total_paid),
-    }));
+    return results.map((row) => {
+      const totalAmount = roundMoney(row.sum_total_amount ?? row.total_amount);
+      const totalPaid = roundMoney(row.sum_total_paid ?? row.total_paid);
+      const outstanding =
+        row.sum_outstanding !== undefined && row.sum_outstanding !== null
+          ? roundMoney(row.sum_outstanding)
+          : Math.max(0, roundMoney(totalAmount - totalPaid));
+      return {
+        customerId: row.customer_id,
+        customerName: row.customer_name,
+        customerCompany: row.customer_company,
+        orderCount: Number(row.order_count) || 0,
+        totalAmount,
+        totalPaid,
+        outstanding,
+      };
+    });
   }
 }

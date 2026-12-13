@@ -209,4 +209,74 @@ describe('useSalesPreorderBag', () => {
     expect(bag.lastRefreshFailedCount.value).toBe(1);
     expect(bag.estimatedSubtotal.value).toBe(3000);
   });
+
+  it('groups subtotals by currency without blind cross-currency summing and distinguishes 404 unavailable vs transient errors', async () => {
+    const bag = useSalesPreorderBag();
+    bag.setSalespersonScope('sp-multi');
+
+    bag.addItem({
+      productId: 'p-cny',
+      variantId: 'v-cny',
+      productName: '景德镇茶杯',
+      unitPrice: 500,
+      currency: 'CNY',
+      preorderQty: 2,
+    });
+    bag.addItem({
+      productId: 'p-eur',
+      variantId: 'v-eur',
+      productName: '巴黎餐盘',
+      unitPrice: 120,
+      currency: 'EUR',
+      preorderQty: 3,
+    });
+    bag.addItem({
+      productId: 'p-gone',
+      variantId: 'v-gone',
+      productName: '已下架花瓶',
+      unitPrice: 800,
+      currency: 'CNY',
+      preorderQty: 1,
+    });
+
+    expect(bag.hasMultipleCurrencies.value).toBe(true);
+    expect(bag.subtotalsByCurrency.value).toEqual([
+      { currency: 'CNY', amount: 1800, itemCount: 2 },
+      { currency: 'EUR', amount: 360, itemCount: 1 },
+    ]);
+
+    const fetcher = vi.fn(async (pid, opts) => {
+      if (pid === 'p-gone') {
+        return { ok: false, product: null, status: 404, error: 'Not Found' };
+      }
+      if (pid === 'p-eur') {
+        return { ok: false, product: null, status: 503, error: 'Upstream timeout' };
+      }
+      expect(opts?.storeId).toBe('store-sh-1');
+      // 权威接口明确返回 price: null 时应清空本地陈旧价格
+      return {
+        ok: true,
+        status: 200,
+        product: {
+          id: 'p-cny',
+          name: '景德镇茶杯',
+          currency: 'CNY',
+          price: null,
+          variants: [{ id: 'v-cny', sku: 'CUP-1', price: null, available_quantity: 4 }],
+        },
+      };
+    });
+
+    await bag.refreshLiveStocks(fetcher, { storeId: 'store-sh-1' });
+
+    const gone = bag.items.value.find((i) => i.productId === 'p-gone');
+    const eur = bag.items.value.find((i) => i.productId === 'p-eur');
+    const cny = bag.items.value.find((i) => i.productId === 'p-cny');
+
+    // 404 标记为不可用；503 仅计入刷新失败数而不误标下架
+    expect(gone?.unavailable).toBe(true);
+    expect(eur?.unavailable).toBe(false);
+    expect(bag.lastRefreshFailedCount.value).toBe(1);
+    expect(cny?.unitPrice).toBeNull();
+  });
 });

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { AppError, BadRequestError } from '../../../errors.js';
 import { ProductRepository } from '../../../../../repositories/ProductRepository.js';
 import { ProductVariantRepository } from '../../../../../repositories/ProductVariantRepository.js';
 import { ProductDimensionRepository } from '../../../../../repositories/ProductDimensionRepository.js';
@@ -48,7 +49,7 @@ app.get('/', async (c) => {
     .toLowerCase();
 
   if (format !== 'csv') {
-    return c.json({ success: false, error: 'Only CSV format is supported currently' }, 400);
+    throw new BadRequestError('Only CSV format is supported currently');
   }
 
   try {
@@ -97,8 +98,11 @@ app.get('/', async (c) => {
       },
     });
   } catch (error) {
+    if (error instanceof AppError) {
+      throw error;
+    }
     console.error('Product export failed:', error);
-    return c.json({ success: false, error: 'Product export failed' }, 500);
+    throw new AppError('Product export failed', 500, 'EXPORT_FAILED');
   }
 });
 

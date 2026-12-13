@@ -1,61 +1,71 @@
-interface OrderConstraints {
+/**
+ * 前端采购单数量约束与数值归一化入口 —— 复用 `shared/utils/purchase-order-constraints.js` 单一真源，
+ * 并在前端入口补充严格正整数与上限预检（拦截小数/负数/0/超 99999，防止透传撞后端 Zod 400）。
+ */
+import {
+  getSuggestedOrderQuantity as sharedGetSuggestedOrderQuantity,
+  validateOrderQuantity as sharedValidateOrderQuantity,
+  normalizeDecimal as sharedNormalizeDecimal,
+  normalizeNullableDecimal as sharedNormalizeNullableDecimal,
+  normalizeReceiptQty as sharedNormalizeReceiptQty,
+} from '../../shared/utils/purchase-order-constraints.js';
+
+export interface OrderConstraints {
   moq?: unknown;
   orderStep?: unknown;
   packSize?: unknown;
 }
 
-function normalizePositiveInt(value: unknown, fallback: number = 1): number {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n < 1) return fallback;
-  return Math.floor(n);
+export interface OrderQuantityValidationResult {
+  valid: boolean;
+  reason: string;
+  suggestedQuantity: number;
 }
 
-export function getSuggestedOrderQuantity(requestedQty: unknown, constraints: OrderConstraints = {}): number {
-  const moq = normalizePositiveInt(constraints.moq, 1);
-  const orderStep = normalizePositiveInt(constraints.orderStep, 1);
-  const packSize = normalizePositiveInt(constraints.packSize, 1);
-  const start = Math.max(normalizePositiveInt(requestedQty, 1), moq);
+export const MAX_PURCHASE_ORDER_QUANTITY = 99999;
 
-  for (let qty = start; qty <= start + 50000; qty += 1) {
-    if (qty >= moq && (qty - moq) % orderStep === 0 && qty % packSize === 0) {
-      return qty;
-    }
+export function getSuggestedOrderQuantity(
+  requestedQty: unknown,
+  constraints: OrderConstraints = {}
+): number {
+  return sharedGetSuggestedOrderQuantity(requestedQty, constraints);
+}
+
+export function validateOrderQuantity(
+  quantity: unknown,
+  constraints: OrderConstraints = {}
+): OrderQuantityValidationResult {
+  const numeric = typeof quantity === 'string' && quantity.trim() === '' ? Number.NaN : Number(quantity);
+  if (
+    !Number.isFinite(numeric) ||
+    !Number.isInteger(numeric) ||
+    numeric < 1 ||
+    numeric > MAX_PURCHASE_ORDER_QUANTITY
+  ) {
+    const clamped = Number.isFinite(numeric)
+      ? Math.min(MAX_PURCHASE_ORDER_QUANTITY, Math.max(1, Math.ceil(numeric)))
+      : 1;
+    return {
+      valid: false,
+      reason: `数量必须为 1–${MAX_PURCHASE_ORDER_QUANTITY} 的正整数`,
+      suggestedQuantity: getSuggestedOrderQuantity(clamped, constraints),
+    };
   }
-  return start;
-}
 
-export function validateOrderQuantity(quantity: unknown, constraints: OrderConstraints = {}): { valid: boolean; reason: string; suggestedQuantity: number } {
-  const moq = normalizePositiveInt(constraints.moq, 1);
-  const orderStep = normalizePositiveInt(constraints.orderStep, 1);
-  const packSize = normalizePositiveInt(constraints.packSize, 1);
-  const qty = normalizePositiveInt(quantity, 1);
-
-  const valid = qty >= moq && (qty - moq) % orderStep === 0 && qty % packSize === 0;
-  if (valid) return { valid: true, reason: '', suggestedQuantity: qty };
-
-  return {
-    valid: false,
-    reason: '数量不满足 MOQ/步长/箱规 约束',
-    suggestedQuantity: getSuggestedOrderQuantity(qty, { moq, orderStep, packSize }),
-  };
+  return sharedValidateOrderQuantity(numeric, constraints) as OrderQuantityValidationResult;
 }
 
 /** 将值转为有限数字，非有限时返回 fallback */
 export function normalizeDecimal(value: unknown, fallback: number = 0): number {
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : fallback;
+  return sharedNormalizeDecimal(value, fallback);
 }
 
 /** 将值转为有限数字或 null（空值返回 null） */
 export function normalizeNullableDecimal(value: unknown): number | null {
-  if (value === '' || value === null || value === undefined) return null;
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
+  return sharedNormalizeNullableDecimal(value);
 }
 
 /** 将值转为非负整数（收货数量专用） */
 export function normalizeReceiptQty(value: unknown): number {
-  const numeric = Number(value || 0);
-  if (!Number.isFinite(numeric)) return 0;
-  return Math.max(0, Math.trunc(numeric));
+  return sharedNormalizeReceiptQty(value);
 }

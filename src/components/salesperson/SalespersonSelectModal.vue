@@ -28,6 +28,22 @@
           <AppIcon name="spinner" class="text-primary size-6 animate-spin" />
         </div>
 
+        <!-- 加载失败状态（不与空列表混淆） -->
+        <div
+          v-else-if="loadError"
+          role="alert"
+          class="flex h-36 flex-col items-center justify-center gap-2 px-4 py-6 text-center"
+        >
+          <AppIcon name="exclamation-triangle" class="size-7 text-(--color-danger-text)" />
+          <span class="text-sm text-(--color-danger-text)">{{ loadError }}</span>
+          <AppButton
+            variant="secondary"
+            size="sm"
+            :text="t('common.retry', '重试')"
+            @click="loadSalespersons"
+          />
+        </div>
+
         <!-- 空状态 -->
         <div
           v-else-if="filteredSalespersons.length === 0"
@@ -38,15 +54,20 @@
         </div>
 
         <!-- 数据列表 -->
-        <div v-else class="space-y-2">
+        <div v-else :role="multiple ? 'group' : 'radiogroup'" class="space-y-2">
           <AppCard
             v-for="sp in filteredSalespersons"
             :key="sp.id"
             clickable
             padding="p-3"
             :selected="localSelectedIds.includes(sp.id)"
-            class="group"
+            :role="multiple ? 'checkbox' : 'radio'"
+            :aria-checked="localSelectedIds.includes(sp.id)"
+            tabindex="0"
+            class="group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             @click="toggleSelection(sp.id)"
+            @keydown.enter.prevent="toggleSelection(sp.id)"
+            @keydown.space.prevent="toggleSelection(sp.id)"
           >
             <div class="flex items-center gap-3 text-left">
               <span
@@ -72,7 +93,7 @@
                     : 'border border-(--border-color) bg-(--bg-muted) text-(--text-secondary)'
                 "
               >
-                {{ sp.name.charAt(0).toUpperCase() }}
+                {{ getInitial(sp?.name) }}
               </div>
 
               <div class="flex-1 overflow-hidden">
@@ -80,9 +101,9 @@
                   class="truncate text-sm font-medium transition-colors"
                   :class="localSelectedIds.includes(sp.id) ? 'text-primary' : 'text-(--text-main)'"
                 >
-                  {{ sp.name }}
+                  {{ sp?.name || '-' }}
                 </div>
-                <div v-if="sp.store" class="truncate text-xs text-(--text-secondary)">
+                <div v-if="sp?.store" class="truncate text-xs text-(--text-secondary)">
                   {{ sp.store }}
                 </div>
               </div>
@@ -117,10 +138,12 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, onScopeDispose, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
+import { isAbortError } from '@/utils/app-error';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import Modal from '@/components/ui/Modal.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -153,47 +176,92 @@ const { t } = useI18n();
 const { authFetch } = useAuth();
 
 const loading = ref(false);
+const loadError = ref('');
 const salespersons = ref([]);
 const searchQuery = ref('');
 
 // 内部维护的选中态
 const localSelectedIds = ref([]);
 
-// 当弹窗打开时，初始化本地选中状态并加载数据
+let loadSeq = 0;
+let loadController = null;
+
+const abortLoad = () => {
+  loadSeq += 1;
+  if (loadController) {
+    loadController.abort();
+    loadController = null;
+  }
+};
+
+onScopeDispose(() => {
+  abortLoad();
+});
+
+const getInitial = (name) => {
+  const text = String(name || 'S').trim();
+  return text ? text.charAt(0).toUpperCase() : 'S';
+};
+
+// 当弹窗打开时，初始化本地选中状态并加载数据；上次失败或为空时重新拉取
 watch(
   () => props.show,
   (val) => {
     if (val) {
       localSelectedIds.value = [...props.initialSelectedIds];
       searchQuery.value = '';
-      if (salespersons.value.length === 0) {
-        loadSalespersons();
+      if (salespersons.value.length === 0 || loadError.value) {
+        void loadSalespersons();
       }
+    } else {
+      abortLoad();
     }
   }
 );
 
 const loadSalespersons = async () => {
+  const seq = ++loadSeq;
+  if (loadController) {
+    loadController.abort();
+  }
+  const controller = new AbortController();
+  loadController = controller;
+
   loading.value = true;
+  loadError.value = '';
   try {
-    const response = await authFetch(API.SALESPERSONS);
+    const response = await authFetch(`${API.SALESPERSONS}?limit=100`, {
+      signal: controller.signal,
+    });
     const result = await response.json();
-    if (result.success && result.data) {
-      salespersons.value = Array.isArray(result.data) ? result.data : [];
+    if (seq !== loadSeq) return;
+    if (result?.success && Array.isArray(result.data)) {
+      salespersons.value = result.data;
+    } else {
+      loadError.value = result?.error || result?.message || t('salesperson.loadFailed');
     }
   } catch (err) {
+    if (seq !== loadSeq || isAbortError(err)) return;
     console.error('Load salespersons failed:', err);
+    loadError.value = extractErrorMessage(err, t('salesperson.loadFailed'));
   } finally {
-    loading.value = false;
+    if (loadController === controller) {
+      loadController = null;
+    }
+    if (seq === loadSeq) {
+      loading.value = false;
+    }
   }
 };
 
 const filteredSalespersons = computed(() => {
-  if (!searchQuery.value) return salespersons.value;
-  const q = searchQuery.value.toLowerCase();
-  return salespersons.value.filter(
-    (sp) => sp.name.toLowerCase().includes(q) || (sp.store && sp.store.toLowerCase().includes(q))
-  );
+  if (!searchQuery.value.trim()) return salespersons.value;
+  const q = searchQuery.value.trim().toLowerCase();
+  return salespersons.value.filter((sp) => {
+    const name = String(sp?.name || '').toLowerCase();
+    const store = String(sp?.store || '').toLowerCase();
+    return name.includes(q) || store.includes(q);
+  });
 });
 
 const toggleSelection = (id) => {

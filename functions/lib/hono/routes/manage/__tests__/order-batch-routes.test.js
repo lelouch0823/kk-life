@@ -2,38 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 
 const mocks = vi.hoisted(() => ({
-  create: vi.fn(),
-  batchUpdateStatus: vi.fn(),
-  findById: vi.fn(),
-  productFindById: vi.fn(),
-  variantFindByIdAndProductId: vi.fn(),
   invalidateCache: vi.fn(async () => {}),
   getSalespersonAccessTokens: vi.fn(async () => []),
-  publish: vi.fn(async () => []),
   runOutboxPoller: vi.fn(async () => ({ claimed: 0, published: 0, failed: 0 })),
-  isInsufficientStockError: vi.fn(() => false),
-  isInvalidStatusTransitionError: vi.fn(() => false),
-  syncOrderTransition: vi.fn(async () => ({})),
-}));
-
-vi.mock('../../../../../repositories/OrderRepository.js', () => ({
-  OrderRepository: vi.fn(() => ({
-    create: mocks.create,
-    batchUpdateStatus: mocks.batchUpdateStatus,
-    findById: mocks.findById,
-  })),
-}));
-
-vi.mock('../../../../../repositories/ProductRepository.js', () => ({
-  ProductRepository: vi.fn(() => ({
-    findById: mocks.productFindById,
-  })),
-}));
-
-vi.mock('../../../../../repositories/ProductVariantRepository.js', () => ({
-  ProductVariantRepository: vi.fn(() => ({
-    findByIdAndProductId: mocks.variantFindByIdAndProductId,
-  })),
 }));
 
 vi.mock('../../../middleware/cache.js', () => ({
@@ -53,25 +24,8 @@ vi.mock('../../_shared/cache-urls.js', () => ({
   getOrderNotificationCacheUrls: vi.fn(() => ['http://localhost/api/manage/notifications']),
 }));
 
-vi.mock('../../../../../services/DomainOutboxPublisher.js', () => ({
-  DomainOutboxPublisher: vi.fn(() => ({
-    publish: mocks.publish,
-  })),
-}));
-
 vi.mock('../../../../../api/cron/outbox.js', () => ({
   runOutboxPoller: mocks.runOutboxPoller,
-}));
-
-vi.mock('../orders/error-helpers.js', () => ({
-  isInsufficientStockError: mocks.isInsufficientStockError,
-  isInvalidStatusTransitionError: mocks.isInvalidStatusTransitionError,
-}));
-
-vi.mock('../../../../../services/DemandService.js', () => ({
-  DemandService: vi.fn(() => ({
-    syncOrderTransition: mocks.syncOrderTransition,
-  })),
 }));
 
 import createAppRoutes from '../orders/create.js';
@@ -94,37 +48,56 @@ const createApp = (
   return app;
 };
 
+function createBatchDb({ existingOrders = [], orderLines = [], onBatch = null } = {}) {
+  const executedBatches = [];
+  return {
+    executedBatches,
+    prepare: vi.fn((sql) => {
+      const statement = {
+        sql,
+        params: [],
+        bind: vi.fn((...params) => {
+          statement.params = params;
+          return statement;
+        }),
+        all: vi.fn(async () => {
+          if (sql.includes('FROM order_lines')) {
+            return { results: orderLines };
+          }
+          if (sql.includes('FROM orders')) {
+            return { results: existingOrders };
+          }
+          return { results: [] };
+        }),
+        first: vi.fn(async () => null),
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+      };
+      return statement;
+    }),
+    batch: vi.fn(async (statements = []) => {
+      if (typeof onBatch === 'function') {
+        const res = await onBatch(statements);
+        if (res !== undefined) return res;
+      }
+      executedBatches.push(statements);
+      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+    }),
+  };
+}
+
 describe('manage order batch route', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.create.mockResolvedValue(true);
-    mocks.batchUpdateStatus.mockResolvedValue(true);
-    mocks.findById.mockResolvedValue({
-      id: 'o-1',
-      orderNo: 'SO-1',
-      status: 'confirmed',
-      quantity: 2,
-      productId: null,
-      variantId: null,
-      lines: [
-        { id: 'line-1', productId: 'p-1', variantId: 'v-1', quantity: 1 },
-        { id: 'line-2', productId: 'p-2', variantId: 'v-2', quantity: 1 },
-      ],
-    });
-    mocks.productFindById.mockResolvedValue({ id: 'p-1', status: 'active' });
-    mocks.variantFindByIdAndProductId.mockResolvedValue({
-      id: 'v-1',
-      product_id: 'p-1',
-      status: 'active',
-    });
-    mocks.publish.mockResolvedValue([]);
     mocks.runOutboxPoller.mockResolvedValue({ claimed: 0, published: 0, failed: 0 });
-    mocks.isInsufficientStockError.mockReturnValue(false);
-    mocks.isInvalidStatusTransitionError.mockReturnValue(false);
-    mocks.syncOrderTransition.mockResolvedValue({});
   });
 
-  it('maps frontend confirm action to status=confirmed', async () => {
+  it('maps frontend confirm action to status=confirmed and commits atomically', async () => {
+    const db = createBatchDb({
+      existingOrders: [
+        { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending', archived_at: null },
+        { id: 'o-2', order_no: 'SO-2', salesperson_id: 'sp-2', status: 'pending', archived_at: null },
+      ],
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -136,64 +109,25 @@ describe('manage order batch route', () => {
           action: 'confirm',
         }),
       },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({ results: [] })),
-            })),
-          })),
-        },
-      },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.batchUpdateStatus).toHaveBeenCalledWith(
-      ['o-1', 'o-2'],
-      'confirmed',
-      expect.objectContaining({ actorType: 'admin' }),
-      expect.objectContaining({ forceStatusTransition: false })
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const updateStmts = db.executedBatches[0].filter((s) =>
+      String(s?.sql || '').includes('UPDATE orders')
     );
-  });
-
-  it('returns 400 when batch delivered transition fails due to insufficient stock', async () => {
-    mocks.batchUpdateStatus.mockRejectedValue(new Error('insufficient variant stock for delivery'));
-    mocks.isInsufficientStockError.mockReturnValue(true);
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/batch',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ids: ['o-1'],
-          action: 'status',
-          value: 'delivered',
-        }),
-      },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'arrived' },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(String(body.error || '')).toMatch(/insufficient stock/i);
+    expect(updateStmts).toHaveLength(2);
+    expect(updateStmts[0].params[0]).toBe('confirmed');
   });
 
   it('returns 400 when batch transition is out-of-flow and no force flag is provided', async () => {
+    const db = createBatchDb({
+      existingOrders: [
+        { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending', archived_at: null },
+      ],
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -206,27 +140,26 @@ describe('manage order batch route', () => {
           value: 'delivered',
         }),
       },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending' },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.batchUpdateStatus).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('returns 400 when batch status update includes an archived order', async () => {
+    const db = createBatchDb({
+      existingOrders: [
+        {
+          id: 'o-archived',
+          order_no: 'SO-ARCH',
+          salesperson_id: 'sp-1',
+          status: 'pending',
+          archived_at: 1710000000000,
+        },
+      ],
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -239,33 +172,16 @@ describe('manage order batch route', () => {
           value: 'confirmed',
         }),
       },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  {
-                    id: 'o-archived',
-                    order_no: 'SO-ARCH',
-                    salesperson_id: 'sp-1',
-                    status: 'pending',
-                    archived_at: 1710000000000,
-                  },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.batchUpdateStatus).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('returns 400 when batch request has no valid ids', async () => {
+    const db = createBatchDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -278,15 +194,20 @@ describe('manage order batch route', () => {
           value: 'confirmed',
         }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.batchUpdateStatus).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('returns 400 when force batch transition has no reason', async () => {
+    const db = createBatchDb({
+      existingOrders: [
+        { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending', archived_at: null },
+      ],
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -300,67 +221,23 @@ describe('manage order batch route', () => {
           force: true,
         }),
       },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending' },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.batchUpdateStatus).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
-  it('returns 400 when repository rejects batch status with invalid transition marker', async () => {
-    mocks.batchUpdateStatus.mockRejectedValue(
-      new Error('INVALID_ORDER_STATUS_TRANSITION_ERROR: pending -> delivered')
-    );
-    mocks.isInvalidStatusTransitionError.mockReturnValue(true);
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/batch',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ids: ['o-1'],
-          action: 'status',
-          value: 'delivered',
-          force: true,
-          reason: 'force but repository still rejects',
-        }),
-      },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending' },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(String(body.error || '')).toMatch(/invalid status transition/i);
-  });
-
-  it('allows force batch transition when reason is provided', async () => {
+  it('allows force batch transition with reason and maps legacy delivered to fulfilled', async () => {
+    const db = createBatchDb({
+      existingOrders: [
+        { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending', archived_at: null },
+      ],
+      orderLines: [
+        { id: 'l-1', order_id: 'o-1', ordered_qty: 2, shipped_qty: 2, cancelled_qty: 0, line_count: 1 },
+      ],
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -375,32 +252,27 @@ describe('manage order batch route', () => {
           reason: 'manual override for legacy sync',
         }),
       },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending' },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.batchUpdateStatus).toHaveBeenCalledWith(
-      ['o-1'],
-      'delivered',
-      expect.objectContaining({ actorType: 'admin' }),
-      expect.objectContaining({ forceStatusTransition: true })
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders')
     );
+    expect(updateStmt.params[0]).toBe('fulfilled');
   });
 
   it('allows role=admin user to force batch transition through OPA decision', async () => {
+    const db = createBatchDb({
+      existingOrders: [
+        { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending', archived_at: null },
+      ],
+      orderLines: [
+        { id: 'l-1', order_id: 'o-1', ordered_qty: 1, shipped_qty: 1, cancelled_qty: 0, line_count: 1 },
+      ],
+    });
     const app = createApp({
       id: 'u-opa',
       name: 'DB Admin',
@@ -421,32 +293,16 @@ describe('manage order batch route', () => {
           reason: 'opa allows admin role',
         }),
       },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending' },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.batchUpdateStatus).toHaveBeenCalledWith(
-      ['o-1'],
-      'delivered',
-      expect.objectContaining({ actorType: 'admin' }),
-      expect.objectContaining({ forceStatusTransition: true })
-    );
+    expect(db.batch).toHaveBeenCalledTimes(1);
   });
 
   it('rejects unsupported batch action', async () => {
+    const db = createBatchDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -458,15 +314,25 @@ describe('manage order batch route', () => {
           action: 'invalid-action',
         }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.batchUpdateStatus).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
-  it('publishes batch status change events and schedules outbox polling for matched orders', async () => {
+  it('embeds batch status change outbox events and demand deltas in the same atomic batch', async () => {
+    const db = createBatchDb({
+      existingOrders: [
+        { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending', archived_at: null },
+        { id: 'o-2', order_no: 'SO-2', salesperson_id: 'sp-2', status: 'pending', archived_at: null },
+      ],
+      orderLines: [
+        { id: 'line-1', order_id: 'o-1', product_id: 'p-1', variant_id: 'v-1', ordered_qty: 1, shipped_qty: 0, cancelled_qty: 0, line_count: 2 },
+        { id: 'line-2', order_id: 'o-1', product_id: 'p-2', variant_id: 'v-2', ordered_qty: 2, shipped_qty: 0, cancelled_qty: 0, line_count: 2 },
+      ],
+    });
     const app = createApp();
     const waitUntil = vi.fn();
     const res = await app.request(
@@ -480,59 +346,35 @@ describe('manage order batch route', () => {
           value: 'confirmed',
         }),
       },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending' },
-                  { id: 'o-2', order_no: 'SO-2', salesperson_id: 'sp-2', status: 'pending' },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
+      { DB: db },
       { waitUntil }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.batchUpdateStatus).toHaveBeenCalledWith(
-      ['o-1', 'o-2'],
-      'confirmed',
-      expect.objectContaining({ actorType: 'admin' }),
-      expect.objectContaining({ forceStatusTransition: false })
+    expect(db.executedBatches.length).toBeGreaterThanOrEqual(1);
+    const batch = db.executedBatches[0];
+    const outboxStmts = batch.filter((s) =>
+      String(s?.sql || '').includes('INSERT INTO domain_outbox')
     );
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'order_status_changed_by_admin',
-        aggregate_id: 'o-1',
-        payload: expect.objectContaining({
-          order_id: 'o-1',
-          order_no: 'SO-1',
-          salesperson_id: 'sp-1',
-          status: 'confirmed',
-          batch: true,
-        }),
-      }),
-      expect.objectContaining({
-        event_type: 'order_status_changed_by_admin',
-        aggregate_id: 'o-2',
-        payload: expect.objectContaining({
-          order_id: 'o-2',
-          order_no: 'SO-2',
-          salesperson_id: 'sp-2',
-          status: 'confirmed',
-          batch: true,
-        }),
-      }),
-    ]);
+    expect(outboxStmts).toHaveLength(2);
+    const balanceStmts = batch.filter((s) =>
+      String(s?.sql || '').includes('INSERT INTO inventory_balances')
+    );
+    expect(balanceStmts.some((s) => s.params.includes('v-1'))).toBe(true);
+    expect(balanceStmts.some((s) => s.params.includes('v-2'))).toBe(true);
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
   });
 
-  it('syncs demand per bound line after batch status updates', async () => {
+  it('returns 409 when concurrent status change triggers changes()=1 assertion error in atomic batch', async () => {
+    const db = createBatchDb({
+      existingOrders: [
+        { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending', archived_at: null },
+      ],
+      onBatch: async () => {
+        throw new Error('D1_ERROR: malformed JSON');
+      },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/batch',
@@ -545,44 +387,10 @@ describe('manage order batch route', () => {
           value: 'confirmed',
         }),
       },
-      {
-        DB: {
-          prepare: vi.fn(() => ({
-            bind: vi.fn(() => ({
-              all: vi.fn(async () => ({
-                results: [
-                  { id: 'o-1', order_no: 'SO-1', salesperson_id: 'sp-1', status: 'pending' },
-                ],
-              })),
-            })),
-          })),
-        },
-      },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
-    expect(res.status).toBe(200);
-    expect(mocks.findById).toHaveBeenCalledWith('o-1');
-    expect(mocks.syncOrderTransition).toHaveBeenCalledTimes(2);
-    expect(mocks.syncOrderTransition).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        orderId: 'o-1',
-        fromStatus: 'pending',
-        toStatus: 'confirmed',
-        orderLineId: 'line-1',
-        variantId: 'v-1',
-      })
-    );
-    expect(mocks.syncOrderTransition).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        orderId: 'o-1',
-        fromStatus: 'pending',
-        toStatus: 'confirmed',
-        orderLineId: 'line-2',
-        variantId: 'v-2',
-      })
-    );
+    expect(res.status).toBe(409);
   });
 });

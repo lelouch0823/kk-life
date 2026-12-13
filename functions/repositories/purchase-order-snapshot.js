@@ -89,3 +89,25 @@ export function buildLivePurchaseItemSnapshot({ product, variant }) {
     snapshot_image: variant?.image_id || productImages[0] || null,
   };
 }
+
+export function buildPurchaseOrderShell(po = {}, items = []) {
+  return {
+    ...po,
+    items: Array.isArray(items)
+      ? items.map((item) => {
+          const snapshotSpecs = parseJsonObject(item.snapshot_specs, {});
+          return {
+            ...item,
+            product_name: item.snapshot_name || item.product_name || '',
+            product_brand: snapshotSpecs.brand || item.product_brand || '',
+            variant_sku: item.snapshot_sku || item.variant_sku || '',
+            product_images: item.snapshot_image
+              ? [item.snapshot_image]
+              : parseJsonArray(item.product_images, []),
+            variant_options: parseJsonObject(item.variant_options, {}),
+          };
+        })
+      : [],
+    receipts: [],
+  };
+}

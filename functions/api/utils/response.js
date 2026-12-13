@@ -14,6 +14,9 @@ export function jsonResponse(data, status = 200, headers = {}) {
     status,
     headers: {
       'Content-Type': 'application/json;charset=UTF-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Cache-Control': 'private, no-store, max-age=0',
       ...headers,
     },
   });

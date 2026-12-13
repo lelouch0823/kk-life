@@ -11,6 +11,8 @@ import {
   listOrderReturnHistory,
   listOrderShipmentHistory,
 } from '../../../../../../repositories/order/history-queries.js';
+import { loadVariantAvailableStockMap } from '../../../../../../repositories/order/queries.js';
+import { roundMoney, subtractMoney } from '../../../../../../../shared/utils/money.js';
 import logisticsRoutes from './logistics.js';
 import mutationsRoutes from './mutations.js';
 import lifecycleRoutes from './lifecycle.js';
@@ -44,47 +46,93 @@ app.get('/:id', async (c) => {
   const paymentRepo = new PaymentRepository(env.DB);
 
   const profitService = new ProfitService(env.DB);
+  const lineVariantIds = Array.isArray(order.lines)
+    ? [...new Set(order.lines.map((line) => line?.variantId).filter(Boolean))]
+    : [];
 
-  const [files, timeline, shipments, returns, payments, totalPaid, orderAmount, profit] =
-    await Promise.all([
-      repo.getFiles(id),
-      timelineRepo.getTimeline(id),
-      listOrderShipmentHistory(env.DB, id),
-      listOrderReturnHistory(env.DB, id),
-      paymentRepo.findByOrder(id),
-      paymentRepo.getTotalPaid(id),
-      paymentRepo.getOrderAmount(id),
-      // 后端级成本字段脱敏：无成本查看权限（如 store_manager / viewer）绝不下发毛利与采购成本
-      scope.canViewCost ? profitService.calculateOrderProfit(id) : Promise.resolve(null),
-    ]);
+  const paymentSummaryPromise =
+    typeof paymentRepo.getPaymentSummary === 'function'
+      ? paymentRepo.getPaymentSummary(id)
+      : paymentRepo.getTotalPaid(id).then((totalPaid) => ({
+          paid: Math.max(0, roundMoney(totalPaid)),
+          refunded: 0,
+          netPaid: roundMoney(totalPaid),
+        }));
 
-  // 计算付款汇总
-  const paymentSummary = {
+  const [
+    files,
+    timeline,
+    shipments,
+    returns,
+    payments,
+    rawPaymentSummary,
     orderAmount,
+    profit,
+    variantAvailableStockMap,
+  ] = await Promise.all([
+    repo.getFiles(id),
+    timelineRepo.getTimeline(id),
+    listOrderShipmentHistory(env.DB, id),
+    listOrderReturnHistory(env.DB, id),
+    paymentRepo.findByOrder(id),
+    paymentSummaryPromise,
+    paymentRepo.getOrderAmount(id),
+    // 后端级成本字段脱敏：无成本查看权限（如 store_manager / viewer）绝不下发毛利与采购成本
+    scope.canViewCost ? profitService.calculateOrderProfit(id) : Promise.resolve(null),
+    loadVariantAvailableStockMap(env.DB, lineVariantIds),
+  ]);
+
+  // 计算完整 5 字段付款汇总（与 GET /:id/payments 口径保持一致）
+  const normalizedOrderAmount = roundMoney(orderAmount);
+  const totalPaid = roundMoney(rawPaymentSummary?.netPaid ?? 0);
+  const paid = roundMoney(rawPaymentSummary?.paid ?? 0);
+  const refunded = roundMoney(rawPaymentSummary?.refunded ?? 0);
+  const paymentSummary = {
+    orderAmount: normalizedOrderAmount,
     totalPaid,
-    outstanding: Math.max(0, orderAmount - totalPaid),
+    paid,
+    refunded,
+    outstanding: Math.max(0, subtractMoney(normalizedOrderAmount, totalPaid)),
   };
 
-  // 标记管理员已读
-  await repo.markAsRead(id, 'admin');
-  await publishSingleDomainEventAndPoll(
-    c,
-    {
-      event_type: 'order_read_by_admin',
-      aggregate_type: 'order',
-      aggregate_id: id,
-      payload: {
-        order_id: id,
-        salesperson_id: order.salespersonId || null,
+  // 为每条订单行注入当前实时可用库存（绑定变体精确区分 0 与 null，未绑定手工行返回 null）
+  const linesWithStock = Array.isArray(order.lines)
+    ? order.lines.map((line) => {
+        const availableStock =
+          line?.variantId && variantAvailableStockMap.has(line.variantId)
+            ? variantAvailableStockMap.get(line.variantId)
+            : null;
+        return {
+          ...line,
+          availableStock,
+          currentAvailableStock: availableStock,
+        };
+      })
+    : order.lines;
+
+  // ORD-09：仅在管理员未读时写 markAsRead 并发布 Outbox 事件，消除 GET 写放大
+  if (order.unreadByAdmin) {
+    await repo.markAsRead(id, 'admin');
+    await publishSingleDomainEventAndPoll(
+      c,
+      {
+        event_type: 'order_read_by_admin',
+        aggregate_type: 'order',
+        aggregate_id: id,
+        payload: {
+          order_id: id,
+          salesperson_id: order.salespersonId || null,
+        },
       },
-    },
-    `order-read-admin:${id}`
-  );
+      `order-read-admin:${id}`
+    );
+  }
 
   return c.json({
     success: true,
     data: {
       ...order,
+      ...(Array.isArray(linesWithStock) ? { lines: linesWithStock } : {}),
       files,
       timeline,
       shipments,

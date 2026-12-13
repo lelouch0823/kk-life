@@ -1,4 +1,5 @@
 import { parseBooleanFlag, parseModelList } from './config-schema.js';
+import { aiLogger } from './logger.js';
 
 const MODEL_COOLDOWNS = new Map();
 const MODEL_HEALTH = new Map();
@@ -98,7 +99,7 @@ export function parseModels(modelsEnv) {
 
 export function resolveModelOrder(models, env) {
   const enabled = parseBooleanFlag(env?.AI_DYNAMIC_FALLBACK_ENABLED, false);
-  if (!enabled) return models;
+  if (!enabled) return [...models];
   return rankFallbackModels(models);
 }
 
@@ -122,7 +123,10 @@ export function markModelRateLimited(modelName) {
       MODEL_COOLDOWNS.delete(oldestKey);
     }
   }
-  console.warn(`[AI] Marking model ${modelName} as rate-limited for ${COOLDOWN_DURATION / 1000}s`);
+  aiLogger.warn('[AI][ModelCooldown]', {
+    model: modelName,
+    cooldownSeconds: COOLDOWN_DURATION / 1000,
+  });
   MODEL_COOLDOWNS.set(modelName, now + COOLDOWN_DURATION);
 }
 

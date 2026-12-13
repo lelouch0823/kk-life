@@ -4,14 +4,14 @@ import { Hono } from 'hono';
 const mocks = vi.hoisted(() => ({
   orderFindById: vi.fn(),
   orderFindActiveById: vi.fn(),
-  orderAddTimelineEntry: vi.fn(),
+  orderCreateTimelineStmt: vi.fn(),
   paymentFindByOrder: vi.fn(),
   paymentGetTotalPaid: vi.fn(),
   paymentGetOrderAmount: vi.fn(),
   paymentGetPaymentSummary: vi.fn(),
   paymentCreate: vi.fn(),
-  paymentCreateIfWithinRemaining: vi.fn(),
-  paymentCreateRefundIfWithinPaid: vi.fn(),
+  paymentBuildCreateIfWithinRemaining: vi.fn(),
+  paymentBuildCreateRefundIfWithinPaid: vi.fn(),
   paymentDelete: vi.fn(),
   scheduleAuditEvent: vi.fn(),
 }));
@@ -20,22 +20,26 @@ vi.mock('../../../../../../repositories/OrderRepository.js', () => ({
   OrderRepository: vi.fn(() => ({
     findById: mocks.orderFindById,
     findActiveById: mocks.orderFindActiveById,
-    timelineRepo: { addTimelineEntry: mocks.orderAddTimelineEntry },
+    timelineRepo: { createInsertStatement: mocks.orderCreateTimelineStmt },
   })),
 }));
 
-vi.mock('../../../../../../repositories/PaymentRepository.js', () => ({
-  PaymentRepository: vi.fn(() => ({
-    findByOrder: mocks.paymentFindByOrder,
-    getTotalPaid: mocks.paymentGetTotalPaid,
-    getOrderAmount: mocks.paymentGetOrderAmount,
-    getPaymentSummary: mocks.paymentGetPaymentSummary,
-    create: mocks.paymentCreate,
-    createIfWithinRemaining: mocks.paymentCreateIfWithinRemaining,
-    createRefundIfWithinPaid: mocks.paymentCreateRefundIfWithinPaid,
-    delete: mocks.paymentDelete,
-  })),
-}));
+vi.mock('../../../../../../repositories/PaymentRepository.js', async () => {
+  const actual = await vi.importActual('../../../../../../repositories/PaymentRepository.js');
+  return {
+    ...actual,
+    PaymentRepository: vi.fn(() => ({
+      findByOrder: mocks.paymentFindByOrder,
+      getTotalPaid: mocks.paymentGetTotalPaid,
+      getOrderAmount: mocks.paymentGetOrderAmount,
+      getPaymentSummary: mocks.paymentGetPaymentSummary,
+      create: mocks.paymentCreate,
+      buildCreateIfWithinRemainingStatement: mocks.paymentBuildCreateIfWithinRemaining,
+      buildCreateRefundIfWithinPaidStatement: mocks.paymentBuildCreateRefundIfWithinPaid,
+      delete: mocks.paymentDelete,
+    })),
+  };
+});
 
 vi.mock('../../../../_shared/audit-helpers.js', async () => {
   const actual = await vi.importActual('../../../../_shared/audit-helpers.js');
@@ -47,21 +51,38 @@ vi.mock('../../../../_shared/audit-helpers.js', async () => {
 
 import paymentsApp from '../payments.js';
 
-// 幂等命令依赖 command_idempotency 表读写：提供支持
-// SELECT（未命中）/ INSERT（预留）/ UPDATE（提交）链的最小 DB mock
-function createDbMock() {
-  return {
-    prepare: vi.fn(() => {
+function createDbMock({ batchError = null } = {}) {
+  const batchedStatements = [];
+  const db = {
+    batchedStatements,
+    prepare: vi.fn((sql) => {
       const statement = {
-        bind: vi.fn(() => statement),
+        sql,
+        params: [],
+        bind: vi.fn((...params) => {
+          statement.params = params;
+          return statement;
+        }),
         all: vi.fn(async () => ({ results: [] })),
-        first: vi.fn(async () => null),
+        first: vi.fn(async () => {
+          if (sql.includes('SELECT status FROM command_idempotency')) {
+            return { status: 'in_flight' };
+          }
+          return null;
+        }),
         run: vi.fn(async () => ({ meta: { changes: 1 } })),
       };
       return statement;
     }),
-    batch: vi.fn(async () => []),
+    batch: vi.fn(async (statements = []) => {
+      batchedStatements.push(...statements);
+      if (batchError) {
+        throw batchError;
+      }
+      return statements.map(() => ({ meta: { changes: 1 } }));
+    }),
   };
+  return db;
 }
 
 function createApp() {
@@ -73,7 +94,7 @@ function createApp() {
     )
   );
   app.use('/api/manage/orders/*', async (c, next) => {
-    c.set('user', { id: 'admin-1', name: 'Admin' });
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
     await next();
   });
   app.route('/api/manage/orders', paymentsApp);
@@ -100,7 +121,11 @@ describe('manage order payment routes', () => {
       status: 'confirmed',
       quantity: 2,
     });
-    mocks.orderAddTimelineEntry.mockResolvedValue(true);
+    mocks.orderCreateTimelineStmt.mockImplementation((orderId, entry) => ({
+      sql: 'INSERT INTO order_timeline',
+      orderId,
+      entry,
+    }));
     mocks.paymentFindByOrder.mockResolvedValue([]);
     mocks.paymentGetTotalPaid.mockResolvedValue(40);
     mocks.paymentGetOrderAmount.mockResolvedValue(200);
@@ -110,19 +135,25 @@ describe('manage order payment routes', () => {
       netPaid: 40,
     });
     mocks.paymentCreate.mockResolvedValue({ id: 'pay-1', amount: 150 });
-    mocks.paymentCreateIfWithinRemaining.mockResolvedValue({
-      id: 'pay-1',
-      amount: 150,
-      method: 'cash',
-      referenceNo: 'REF-001',
-      type: 'payment',
+    mocks.paymentBuildCreateIfWithinRemaining.mockReturnValue({
+      statement: { sql: 'INSERT INTO payments (payment)' },
+      payment: {
+        id: 'pay-1',
+        amount: 150,
+        method: 'cash',
+        referenceNo: 'REF-001',
+        type: 'payment',
+      },
     });
-    mocks.paymentCreateRefundIfWithinPaid.mockResolvedValue({
-      id: 'refund-1',
-      amount: -30,
-      method: 'bank',
-      referenceNo: 'REF-R1',
-      type: 'refund',
+    mocks.paymentBuildCreateRefundIfWithinPaid.mockReturnValue({
+      statement: { sql: 'INSERT INTO payments (refund)' },
+      refund: {
+        id: 'refund-1',
+        amount: -30,
+        method: 'bank',
+        referenceNo: 'REF-R1',
+        type: 'refund',
+      },
     });
     mocks.paymentDelete.mockResolvedValue(true);
   });
@@ -143,7 +174,7 @@ describe('manage order payment routes', () => {
     });
   });
 
-  it('uses monetary remaining amount when accepting new payments', async () => {
+  it('commits payment, timeline, and idempotency finalize inside one atomic D1 batch', async () => {
     const response = await app.request(
       '/api/manage/orders/order-1/payments',
       {
@@ -155,14 +186,15 @@ describe('manage order payment routes', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.paymentCreateIfWithinRemaining).toHaveBeenCalledWith(
+    expect(mocks.paymentBuildCreateIfWithinRemaining).toHaveBeenCalledWith(
       expect.objectContaining({
         orderId: 'order-1',
         amount: 150,
       })
     );
     expect(mocks.paymentCreate).not.toHaveBeenCalled();
-    // 资金类命令必须写审计与时间轴，且正确解构 { data: payment } 不含 undefined
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    expect(db.batchedStatements.length).toBeGreaterThanOrEqual(5);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -174,7 +206,7 @@ describe('manage order payment routes', () => {
         metadata: { paymentId: 'pay-1' },
       })
     );
-    expect(mocks.orderAddTimelineEntry).toHaveBeenCalledWith(
+    expect(mocks.orderCreateTimelineStmt).toHaveBeenCalledWith(
       'order-1',
       expect.objectContaining({
         comment: '收款 150 元（cash，参考号 REF-001）',
@@ -182,8 +214,8 @@ describe('manage order payment routes', () => {
     );
   });
 
-  it('rejects when the atomic payment insert detects a stale remaining balance', async () => {
-    mocks.paymentCreateIfWithinRemaining.mockResolvedValueOnce(null);
+  it('rejects with 400 when the atomic payment insert assertion fails due to stale remaining balance', async () => {
+    db = createDbMock({ batchError: new Error('malformed JSON') });
 
     const response = await app.request(
       '/api/manage/orders/order-1/payments',
@@ -196,12 +228,12 @@ describe('manage order payment routes', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(mocks.paymentCreateIfWithinRemaining).toHaveBeenCalledTimes(1);
+    expect(mocks.paymentBuildCreateIfWithinRemaining).toHaveBeenCalledTimes(1);
     expect(mocks.paymentCreate).not.toHaveBeenCalled();
   });
 
-  it('rejects refund exceeding refundable net amount', async () => {
-    mocks.paymentCreateRefundIfWithinPaid.mockResolvedValueOnce(null);
+  it('rejects refund exceeding refundable net amount when atomic batch guard fails', async () => {
+    db = createDbMock({ batchError: new Error('malformed JSON') });
 
     const response = await app.request(
       '/api/manage/orders/order-1/refunds',
@@ -214,12 +246,12 @@ describe('manage order payment routes', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(mocks.paymentCreateRefundIfWithinPaid).toHaveBeenCalledWith(
+    expect(mocks.paymentBuildCreateRefundIfWithinPaid).toHaveBeenCalledWith(
       expect.objectContaining({ orderId: 'order-1', amount: 999 })
     );
   });
 
-  it('records refund with audit and timeline on success', async () => {
+  it('records refund atomically with audit and timeline on success', async () => {
     const response = await app.request(
       '/api/manage/orders/order-1/refunds',
       {
@@ -234,6 +266,7 @@ describe('manage order payment routes', () => {
     expect(response.status).toBe(200);
     expect(payload.data.type).toBe('refund');
     expect(payload.data.amount).toBe(-30);
+    expect(db.batch).toHaveBeenCalledTimes(1);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -246,12 +279,27 @@ describe('manage order payment routes', () => {
         metadata: { paymentId: 'refund-1' },
       })
     );
-    expect(mocks.orderAddTimelineEntry).toHaveBeenCalledWith(
+    expect(mocks.orderCreateTimelineStmt).toHaveBeenCalledWith(
       'order-1',
       expect.objectContaining({
         comment: '退款 30 元（bank，参考号 REF-R1）',
       })
     );
+  });
+
+  it('rejects payments exceeding MAX_MONEY_AMOUNT via shared moneyAmountSchema', async () => {
+    const response = await app.request(
+      '/api/manage/orders/order-1/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'idem-pay-huge' },
+        body: JSON.stringify({ amount: 999999999, method: 'cash' }),
+      },
+      { DB: db }
+    );
+
+    expect(response.status).toBe(400);
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('does not return payment data for archived orders', async () => {
@@ -291,7 +339,7 @@ describe('manage order payment routes', () => {
 
     expect(response.status).toBe(400);
     expect(mocks.paymentCreate).not.toHaveBeenCalled();
-    expect(mocks.paymentCreateIfWithinRemaining).not.toHaveBeenCalled();
+    expect(mocks.paymentBuildCreateIfWithinRemaining).not.toHaveBeenCalled();
   });
 
   it('deletes payment scoped to the order and writes audit', async () => {

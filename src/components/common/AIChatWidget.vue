@@ -1,6 +1,9 @@
 <template>
-  <!-- 添加到组件根部的外层包装，不限制拖拽溢出，让窗口可以全屏移动 -->
-  <div class="pointer-events-none fixed inset-0 z-9999 overflow-hidden">
+  <!-- 添加到组件根部的外层包装，通过 useModalStack 语义分层 zIndex 彻底消除遮挡 ConfirmDialog 的死锁 -->
+  <div
+    class="pointer-events-none fixed inset-0 overflow-hidden"
+    :style="{ zIndex: widgetZIndex }"
+  >
     <transition
       enter-active-class="transition duration-300 ease-out-expo"
       enter-from-class="translate-y-4 transform scale-95 opacity-0"
@@ -12,6 +15,9 @@
       <div
         v-if="isOpen"
         ref="widgetEl"
+        role="dialog"
+        :aria-modal="isMobile ? 'true' : 'false'"
+        :aria-label="t('ai.assistant')"
         :style="
           isMobile
             ? undefined
@@ -25,7 +31,7 @@
         :class="[
           'pointer-events-auto flex flex-col overflow-hidden transition-transform',
           isMobile
-            ? 'fixed inset-0 z-10000 rounded-none border-0'
+            ? 'fixed inset-0 rounded-none border-0'
             : 'absolute min-h-[300px] max-w-[calc(100vw-2rem)] min-w-[320px]',
         ]"
       >
@@ -76,7 +82,11 @@
           </div>
 
           <!-- Messages Area -->
-          <div ref="messageContainer" class="flex-1 space-y-4 overflow-y-auto p-4">
+          <div
+            ref="messageContainer"
+            class="flex-1 space-y-4 overflow-y-auto p-4"
+            @scroll.passive="handleMessagesScroll"
+          >
             <ChatMessage
               v-for="(msg, index) in messages"
               :key="index"
@@ -90,8 +100,8 @@
                 msg.role === 'assistant' && index === messages.length - 1 ? toolStatus : ''
               "
               :show-report-button="shouldShowReportButtonForMessage(msg, index)"
-              :is-generating-report="isGeneratingReport"
-              @generate-report="generateReport"
+              :is-generating-report="isGeneratingReport && generatingReportIndex === index"
+              @generate-report="generateReport(index)"
             />
             <AIChatActionPanel
               v-if="actionCard"
@@ -243,6 +253,7 @@ import { useAIChatSession } from '@/composables/useAIChatSession';
 import { useAIStream } from '@/composables/useAIStream';
 import { useImageCompression } from '@/composables/useImageCompression';
 import { useToast } from '@/composables/useToast';
+import { useModalStack } from '@/composables/useModalStack';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { openInNewTab } from '@/utils/browser';
 import { sanitizeReportHtml } from '@/utils/report-html';
@@ -253,18 +264,41 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 const { isOpen, close, context, setContext } = useAI();
 const { currentUser } = useAuth();
 const { t } = useI18n();
+// 严格 fail-closed：未水合 capabilities 或不具备总部权限与成本可见权限时禁止生成经营分析报告
 const canGenerateReport = computed(() => {
   const cap = currentUser.value?.capabilities;
-  if (!cap) return true;
+  if (!cap) return false;
   return Boolean((cap.isGlobalAdmin || cap.isGlobalManager) && cap.canViewCost);
 });
 const { addToast } = useToast();
+const { generateModalId, registerLayer, unregister, getZIndex } = useModalStack();
+const widgetLayerId = generateModalId();
 const { requestAuth } = useRequestAdapters();
 const route = useRoute();
 const { width: windowWidth, height: windowHeight } = useWindowSize();
 // 移动判定统一走 useResponsive（与 Tailwind md 断点一致）：
 // 此前自建 <= 768 与全站 < 768 判定相反而行为割裂
 const { isMobile } = useResponsive();
+
+const widgetBand = computed(() => (isMobile.value ? 'drawer' : 'floating'));
+const widgetZIndex = computed(() => getZIndex(widgetLayerId, widgetBand.value));
+
+watch(
+  [isOpen, isMobile],
+  ([open, mobile]) => {
+    if (open) {
+      registerLayer({
+        id: widgetLayerId,
+        band: mobile ? 'drawer' : 'floating',
+        lockScroll: mobile,
+        onEscape: () => close(),
+      });
+    } else {
+      unregister(widgetLayerId);
+    }
+  },
+  { immediate: true }
+);
 
 // 窗口尺寸与位置状态 (持久化)
 // 默认右上角对齐 (避开顶栏):
@@ -332,8 +366,27 @@ const stopResize = () => {
   document.body.style.userSelect = '';
 };
 
-// 安全清理：当组件被销毁但还在拖拽时
-onUnmounted(stopResize);
+// 追踪待释放的报告 Blob URL 与定时器，组件卸载时立即清理避免内存/定时器泄漏
+const pendingReportRevocations = new Map();
+
+const clearPendingReportRevocations = () => {
+  for (const [url, timerId] of pendingReportRevocations.entries()) {
+    clearTimeout(timerId);
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+  pendingReportRevocations.clear();
+};
+
+// 安全清理：卸载时释放拖拽监听、浮层注册与报告 Blob URL
+onUnmounted(() => {
+  stopResize();
+  unregister(widgetLayerId);
+  clearPendingReportRevocations();
+});
 
 // 监听窗口打开以及大小变化限制溢出
 watch(
@@ -490,17 +543,30 @@ const {
   actionCard,
 } = useAIStream();
 
-// 停止生成：中断流式请求；useAIStream 静默处理 AbortError，
-// 已生成的部分内容会走正常的 finalize 流程保留在对话中
+// 停止生成：中断流式请求与底层 reader，并立即收口等待态，彻底杜绝停止按钮死锁
 const handleStopGeneration = () => {
-  if (!isStreamingLoading.value && !isAIStreaming.value) return;
-  cancelAIStream();
+  if (!isStreamingLoading.value && !isAIStreaming.value && !isAwaitingAssistant.value) return;
+  cancelAIStream?.();
+  isAwaitingAssistant.value = false;
 };
 
 const isGeneratingReport = ref(false);
+const generatingReportIndex = ref(-1);
 const isAwaitingAssistant = ref(false);
 const awaitingSince = ref(0);
 const shouldAutoFollow = ref(true);
+
+const handleMessagesScroll = () => {
+  const el = messageContainer.value;
+  if (!el) return;
+  const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+  // 用户主动上翻超过 48px 停止抢夺滚动条；回到距底 24px 内自动恢复跟随
+  if (distanceToBottom > 48) {
+    shouldAutoFollow.value = false;
+  } else if (distanceToBottom <= 24) {
+    shouldAutoFollow.value = true;
+  }
+};
 
 // 判断特定消息是否应显示报告按钮
 const shouldShowReportButtonForMessage = (msg, index) => {
@@ -519,13 +585,6 @@ const shouldShowReportButtonForMessage = (msg, index) => {
   return msg.content?.includes('[REPORT_AVAILABLE]');
 };
 
-// Listen for streaming content updates
-// Use fullContent for markdown rendering (complete text), streamContent for display
-watch([fullContent, streamContent], ([full, displayed]) => {
-  applyStreamState({ fullContent: full, displayedContent: displayed });
-  scrollToBottom();
-});
-
 const scrollToBottom = async () => {
   await nextTick();
   if (messageContainer.value) {
@@ -533,24 +592,27 @@ const scrollToBottom = async () => {
   }
 };
 
-const forceFollowBottom = () => {
-  if (!messageContainer.value) return;
+const followBottomIfNeeded = () => {
+  if (!shouldAutoFollow.value || !messageContainer.value) return;
   requestAnimationFrame(() => {
-    if (!messageContainer.value) return;
+    if (!shouldAutoFollow.value || !messageContainer.value) return;
     messageContainer.value.scrollTop = messageContainer.value.scrollHeight;
   });
 };
 
-watch(isOpen, async (val) => {
-  if (val) {
-    await scrollToBottom();
+// 单一内容同步 + 尊重用户上翻意图的自动跟随 watcher
+watch([fullContent, streamContent, toolStatus], ([full, displayed]) => {
+  if (isAIStreaming.value || isAwaitingAssistant.value || full || displayed) {
+    applyStreamState({ fullContent: full, displayedContent: displayed });
+    followBottomIfNeeded();
   }
 });
 
-watch([streamContent, fullContent, toolStatus, isAIStreaming, isAwaitingAssistant], () => {
-  if (!shouldAutoFollow.value) return;
-  if (!isAIStreaming.value && !isAwaitingAssistant.value) return;
-  forceFollowBottom();
+watch(isOpen, async (val) => {
+  if (val) {
+    shouldAutoFollow.value = true;
+    await scrollToBottom();
+  }
 });
 
 const showClearConfirm = ref(false);
@@ -654,9 +716,10 @@ const sendMessage = async () => {
 /**
  * 生成并打开完整 HTML 报告
  */
-const generateReport = async () => {
-  if (!canGenerateReport.value) return;
+const generateReport = async (messageIndex = messages.value.length - 1) => {
+  if (!canGenerateReport.value || isGeneratingReport.value) return;
   isGeneratingReport.value = true;
+  generatingReportIndex.value = messageIndex;
 
   try {
     const response = await requestAuth(API_URLS.AI.REPORT, {
@@ -690,8 +753,16 @@ const generateReport = async () => {
       return;
     }
 
-    // 延迟释放 URL
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    // 延迟释放 URL 并登记到清理表，组件卸载时同步清理定时器与资源
+    const timerId = setTimeout(() => {
+      pendingReportRevocations.delete(url);
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }, 60000);
+    pendingReportRevocations.set(url, timerId);
 
     addToast({ message: t('ai.reportGenerated'), type: 'success' });
   } catch (err) {
@@ -699,6 +770,7 @@ const generateReport = async () => {
     addToast({ message: t('ai.reportError'), type: 'error' });
   } finally {
     isGeneratingReport.value = false;
+    generatingReportIndex.value = -1;
   }
 };
 </script>

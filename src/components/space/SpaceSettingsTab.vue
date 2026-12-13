@@ -4,14 +4,22 @@
     <SpaceVisibilitySelector
       v-model="currentShareMode"
       v-model:selected-salespersons="selectedSalespersonIds"
-      :class="{ 'pointer-events-none opacity-70': !canManage }"
+      :disabled="!canManage"
     >
       <template #footer>
+        <p
+          v-if="canManage && isSelectedModeEmpty"
+          role="alert"
+          class="mt-3 text-xs text-(--color-warning-text)"
+        >
+          {{ t('spaceManager.selectSalespersonsPlaceholder') }}
+        </p>
+
         <!-- 保存按钮 -->
         <AppButton
           v-if="canManage"
-          :disabled="publishing || !hasChanges"
-          :variant="hasChanges ? 'primary' : 'secondary'"
+          :disabled="publishing || !hasChanges || isSelectedModeEmpty"
+          :variant="hasChanges && !isSelectedModeEmpty ? 'primary' : 'secondary'"
           class="mt-4 w-full"
           data-testid="save-share-settings"
           @click="saveShareSettings"
@@ -104,18 +112,27 @@ const emit = defineEmits(['publish', 'unpublish', 'update-share-settings']);
 const { t } = useI18n();
 const { copy } = useClipboard();
 
+const normalizeIdList = (list) =>
+  (Array.isArray(list) ? list.map((sp) => (typeof sp === 'object' ? sp.id : sp)) : [])
+    .filter(Boolean)
+    .map(String)
+    .toSorted();
+
 const currentShareMode = ref(props.shareMode);
 const selectedSalespersonIds = ref(props.sharedSalespersons.map((sp) => sp.id));
 
-// 脏检查 - 判断是否有改动
 const initialShareMode = ref(props.shareMode);
-const initialSalespersonIds = ref([...props.sharedSalespersons.map((sp) => sp.id)]);
+const initialSalespersonIds = ref(normalizeIdList(props.sharedSalespersons));
+
+const isSelectedModeEmpty = computed(
+  () => currentShareMode.value === 'selected' && selectedSalespersonIds.value.length === 0
+);
 
 const hasChanges = computed(() => {
   if (currentShareMode.value !== initialShareMode.value) return true;
   if (currentShareMode.value === 'selected') {
-    const a = [...selectedSalespersonIds.value].sort();
-    const b = [...initialSalespersonIds.value].sort();
+    const a = normalizeIdList(selectedSalespersonIds.value);
+    const b = initialSalespersonIds.value;
     return JSON.stringify(a) !== JSON.stringify(b);
   }
   return false;
@@ -124,21 +141,30 @@ const hasChanges = computed(() => {
 watch(
   () => props.shareMode,
   (val) => {
-    currentShareMode.value = val;
+    const prevInitial = initialShareMode.value;
     initialShareMode.value = val;
+    // 仅当用户没有未保存草稿，或服务端值实际更新时才同步
+    if (!hasChanges.value || val !== prevInitial) {
+      currentShareMode.value = val;
+    }
   }
 );
+
 watch(
   () => props.sharedSalespersons,
   (val) => {
-    const ids = val.map((sp) => sp.id);
-    selectedSalespersonIds.value = [...ids];
-    initialSalespersonIds.value = [...ids];
+    const nextSorted = normalizeIdList(val);
+    const serverChanged = JSON.stringify(nextSorted) !== JSON.stringify(initialSalespersonIds.value);
+    initialSalespersonIds.value = nextSorted;
+    if (!hasChanges.value || serverChanged) {
+      selectedSalespersonIds.value = (Array.isArray(val) ? val : []).map((sp) => sp.id);
+    }
   },
   { deep: true }
 );
 
 const saveShareSettings = () => {
+  if (isSelectedModeEmpty.value || props.publishing) return;
   emit('update-share-settings', {
     shareMode: currentShareMode.value,
     sharedSalespersonIds: currentShareMode.value === 'selected' ? selectedSalespersonIds.value : [],

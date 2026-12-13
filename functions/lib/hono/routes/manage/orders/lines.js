@@ -2,10 +2,12 @@ import { Hono } from 'hono';
 import { OrderLineCommandSchema } from '../../../schemas/order.js';
 import { BadRequestError, NotFoundError } from '../../../errors.js';
 import { OrderLineFulfillmentService } from '../../../../../services/OrderLineFulfillmentService/index.js';
-import { DomainOutboxPublisher } from '../../../../../services/DomainOutboxPublisher.js';
+import { DomainOutboxRepository } from '../../../../../repositories/DomainOutboxRepository.js';
+import { getDomainEventDefinition } from '../../../../../services/DomainEventCatalog.js';
 import { OrderRepository } from '../../../../../repositories/OrderRepository.js';
 import { parsePositiveLineCommandQuantity } from '../../../../../services/order-line-shared.js';
 import { OrderTimelineRepository } from '../../../../../repositories/OrderTimelineRepository.js';
+import { generateId, now } from '../../../../../api/utils/id.js';
 import { declareAuditRoutes } from '../../../_shared/audit-route-contract.js';
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { scheduleOutboxProcessing } from '../../_shared/outbox-helpers.js';
@@ -73,8 +75,6 @@ function assertOrderIsActiveForMutation(order) {
   }
 }
 
-// 作废/拒绝订单禁止新的库存类行级命令（B-H1）：void 订单补发货会造成
-// "已作废订单产生出库"的账实分裂；release 保留为遗留预留的清理出口
 const ORDER_STATUS_BLOCKED_COMMANDS = new Set(['reserve', 'ship', 'unship', 'return']);
 
 function buildTimelineComment({ action, lineId, quantity, reason = '', note = '' }) {
@@ -89,9 +89,11 @@ function buildTimelineComment({ action, lineId, quantity, reason = '', note = ''
   return '';
 }
 
-function buildFollowupDomainEvents({ action, orderId, lineId, quantity, body, actorName, order }) {
+function buildFollowupOutboxStatements(db, { action, orderId, lineId, quantity, body, actorName, order, commandId }) {
   if (action !== 'return') return [];
 
+  const timestamp = now();
+  const effectiveCommandId = commandId || generateId();
   const payload = {
     order_id: orderId,
     order_no: order?.orderNo || order?.order_no || '',
@@ -103,23 +105,44 @@ function buildFollowupDomainEvents({ action, orderId, lineId, quantity, body, ac
     actor_name: actorName || 'Admin',
   };
 
-  return [
+  const outboxRepo = new DomainOutboxRepository(db);
+  const events = [
     {
+      id: generateId(),
+      command_id: effectiveCommandId,
+      sequence_in_command: 1,
       event_type: 'order_return_created',
+      event_version: 1,
       aggregate_type: 'order',
       aggregate_id: orderId,
-      payload,
+      correlation_id: effectiveCommandId,
+      causation_id: effectiveCommandId,
+      idempotency_key: `${effectiveCommandId}:${lineId}:order_return_created`,
+      payload_json: JSON.stringify(payload),
+      occurred_at: timestamp,
     },
     {
+      id: generateId(),
+      command_id: effectiveCommandId,
+      sequence_in_command: 2,
       event_type: 'order_return_restocked',
+      event_version: 1,
       aggregate_type: 'order',
       aggregate_id: orderId,
-      payload,
+      correlation_id: effectiveCommandId,
+      causation_id: effectiveCommandId,
+      idempotency_key: `${effectiveCommandId}:${lineId}:order_return_restocked`,
+      payload_json: JSON.stringify(payload),
+      occurred_at: timestamp,
     },
   ];
+  return outboxRepo.buildInsertStatements(
+    events,
+    (event) => getDomainEventDefinition(event.event_type).consumers
+  );
 }
 
-async function handleLineCommand(c, action, executor) {
+async function handleLineCommand(c, action, prepareFn) {
   const orderId = c.req.param('id');
   const lineId = c.req.param('lineId');
   const user = c.get('user');
@@ -129,23 +152,21 @@ async function handleLineCommand(c, action, executor) {
   } catch {
     throw new BadRequestError('Invalid JSON body');
   }
-  // 校验请求体
+
   const parsed = OrderLineCommandSchema.safeParse(rawBody);
   if (!parsed.success) {
     throw new BadRequestError(parsed.error.issues.map((i) => i.message).join('; '));
   }
   const body = parsed.data;
   const quantity = parsePositiveLineCommandQuantity(body);
-  const payload = {
-    ...body,
-    quantity,
-  };
+  const payload = { ...body, quantity };
+
   if (!['reserve', 'release', 'ship', 'unship', 'return'].includes(action)) {
     throw new Error(`Unsupported order line action: ${action}`);
   }
+
   const service = new OrderLineFulfillmentService(c.env.DB);
   const timelineRepo = new OrderTimelineRepository(c.env.DB);
-  const publisher = new DomainOutboxPublisher(c.env.DB);
   const orderRepo = new OrderRepository(c.env.DB);
   const order = await orderRepo.findById(orderId);
   if (!order) throw new NotFoundError(MSG.ORDER.NOT_FOUND);
@@ -157,22 +178,19 @@ async function handleLineCommand(c, action, executor) {
     );
   }
 
-  // 行级命令（发货/退货等）直接驱动库存与台账，重试必须幂等：
-  // 无幂等保护时网络超时重发同一 ship 请求会二次扣减库存并重复记账。
-  // requireIdempotencyKey：非前端客户端（ERP/脚本）缺键时按
-  // ALLOW_MISSING_IDEMPOTENCY_KEY 开关语义拒绝/放行（与 payments 一致）
+  const actorName = user?.name || 'Admin';
+  let preparedBatch = null;
+
+  // ORD-07：行级履约命令全量接入 prepareAtomicBatch，将业务写 + 时间轴 + 退货事件 + 幂等终结合并至单一 D1 batch
   return runIdempotentCommand(c, {
     commandType: `order_line_${action}`,
     requestFingerprint: buildRequestFingerprint({ orderId, lineId, payload }),
     mismatchMessage: '同一个幂等键不能提交不同的行级操作请求',
     inFlightMessage: '当前幂等键对应的行级操作仍在处理中',
     requireIdempotencyKey: true,
-    execute: async () =>
-      executor(service, orderId, lineId, payload, {
-        actorId: user?.id || null,
-        actorName: user?.name || 'Admin',
-      }),
-    onSuccess: async () => {
+    deleteReservationOnFailure: true,
+    prepareAtomicBatch: async ({ reservation }) => {
+      const commandId = reservation.record?.command_id || null;
       const timelineComment = buildTimelineComment({
         action,
         lineId,
@@ -180,29 +198,58 @@ async function handleLineCommand(c, action, executor) {
         reason: body?.reason,
         note: body?.note,
       });
-      if (timelineComment) {
-        await timelineRepo.addTimelineEntry(orderId, {
-          actionType: 'comment',
-          actorType: 'admin',
-          actorId: user?.id || null,
-          actorName: user?.name || 'Admin',
-          comment: timelineComment,
-        });
-      }
-
-      const followupEvents = buildFollowupDomainEvents({
+      const followupOutboxStatements = buildFollowupOutboxStatements(c.env.DB, {
         action,
         orderId,
         lineId,
         quantity,
         body,
-        actorName: user?.name || 'Admin',
-        order: action === 'return' ? order : null,
+        actorName,
+        order,
+        commandId,
       });
-      if (followupEvents.length > 0) {
-        await publisher.publish(followupEvents);
-      }
+      const timelineStmt = timelineComment
+        ? timelineRepo.createInsertStatement(orderId, {
+            actionType: 'comment',
+            actorType: 'admin',
+            actorId: user?.id || null,
+            actorName,
+            comment: timelineComment,
+          })
+        : null;
 
+      preparedBatch = await prepareFn(service, orderId, lineId, payload, {
+        actorId: user?.id || null,
+        actorName,
+        extraStatementSlots:
+          (timelineStmt ? 1 : 0) + followupOutboxStatements.length + 2,
+      });
+
+      const statements = [
+        ...preparedBatch.statements,
+        ...(timelineStmt ? [timelineStmt] : []),
+        ...followupOutboxStatements,
+      ];
+
+      // 保持前端契约兼容边界：保留顶层 success: true 以及全部既有顶层字段（order_id/order_line_id/action/quantity/order_line/inventory）
+      return {
+        statements,
+        responseBody: {
+          success: true,
+          ...preparedBatch.result,
+        },
+      };
+    },
+    mapDomainError: (error) => {
+      throw service.mapBatchError(
+        error,
+        preparedBatch?.conflictMessage || 'order line was modified concurrently'
+      );
+    },
+    onSuccess: async () => {
+      if (preparedBatch?.refreshProjections && preparedBatch?.variantId) {
+        await service.refreshInventoryProjections(preparedBatch.variantId);
+      }
       scheduleAuditEvent(c, {
         domain: 'orders',
         action:
@@ -219,7 +266,7 @@ async function handleLineCommand(c, action, executor) {
         severity: 'high',
         targetType: 'order',
         targetId: orderId,
-        summary: `${user?.name || 'Admin'} executed ${action} on order line ${lineId}`,
+        summary: `${actorName} executed ${action} on order line ${lineId}`,
         metadata: {
           orderLineId: lineId,
           quantity,
@@ -234,38 +281,36 @@ async function handleLineCommand(c, action, executor) {
 
 app.post('/:id/lines/:lineId/reserve', async (c) =>
   handleLineCommand(c, 'reserve', (service, orderId, lineId, payload, options) =>
-    service.reserveLine(orderId, lineId, payload, options)
+    service.prepareReserveLine(orderId, lineId, payload, options)
   )
 );
 
 app.post('/:id/lines/:lineId/release', async (c) =>
   handleLineCommand(c, 'release', (service, orderId, lineId, payload, options) =>
-    service.releaseLine(orderId, lineId, payload, options)
+    service.prepareReleaseLine(orderId, lineId, payload, options)
   )
 );
 
 app.post('/:id/lines/:lineId/ship', async (c) =>
   handleLineCommand(c, 'ship', (service, orderId, lineId, payload, options) =>
-    service.shipLine(orderId, lineId, payload, options)
+    service.prepareShipLine(orderId, lineId, payload, options)
   )
 );
 
 app.post('/:id/lines/:lineId/unship', async (c) =>
   handleLineCommand(c, 'unship', (service, orderId, lineId, payload, options) =>
-    service.unshipLine(orderId, lineId, payload, options)
+    service.prepareUnshipLine(orderId, lineId, payload, options)
   )
 );
 
 app.post('/:id/lines/:lineId/return', async (c) =>
   handleLineCommand(c, 'return', (service, orderId, lineId, payload, options) =>
-    service.returnLine(orderId, lineId, payload, options)
+    service.prepareReturnLine(orderId, lineId, payload, options)
   )
 );
 
 /**
- * POST /:id/lines/:lineId/returns/:returnId/cancel - 冲正退货（B-M2）
- * 误退货无法在系统内冲正的问题：反向库存事件扣回实物，
- * 退货记录置为 cancelled，returned_qty 聚合随之恢复。
+ * POST /:id/lines/:lineId/returns/:returnId/cancel - 冲正退货（单 batch 事务幂等命令）
  */
 app.post('/:id/lines/:lineId/returns/:returnId/cancel', async (c) => {
   const orderId = c.req.param('id');
@@ -280,20 +325,36 @@ app.post('/:id/lines/:lineId/returns/:returnId/cancel', async (c) => {
   assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
+  const actorName = user?.name || 'Admin';
+  let preparedBatch = null;
+
   return runIdempotentCommand(c, {
     commandType: 'order_line_return_cancel',
     requestFingerprint: buildRequestFingerprint({ orderId, lineId, returnId }),
     mismatchMessage: '同一个幂等键不能提交不同的退货冲正请求',
     inFlightMessage: '当前幂等键对应的退货冲正仍在处理中',
     requireIdempotencyKey: true,
-    execute: async () => {
-      const result = await service.cancelReturn(orderId, lineId, returnId, {
+    deleteReservationOnFailure: true,
+    prepareAtomicBatch: async () => {
+      preparedBatch = await service.prepareCancelReturn(orderId, lineId, returnId, {
         actorId: user?.id || null,
-        actorName: user?.name || 'Admin',
+        actorName,
       });
-      return { success: true, data: result };
+      return {
+        statements: preparedBatch.statements,
+        responseBody: { success: true, data: preparedBatch.result },
+      };
+    },
+    mapDomainError: (error) => {
+      throw service.mapBatchError(
+        error,
+        preparedBatch?.conflictMessage || 'order was modified concurrently'
+      );
     },
     onSuccess: async () => {
+      if (preparedBatch?.refreshProjections && preparedBatch?.variantId) {
+        await service.refreshInventoryProjections(preparedBatch.variantId);
+      }
       scheduleAuditEvent(c, {
         domain: 'orders',
         action: 'order.line.return.cancel',
@@ -301,7 +362,7 @@ app.post('/:id/lines/:lineId/returns/:returnId/cancel', async (c) => {
         severity: 'high',
         targetType: 'order',
         targetId: orderId,
-        summary: `${user?.name || 'Admin'} cancelled return ${returnId} on order line ${lineId}`,
+        summary: `${actorName} cancelled return ${returnId} on order line ${lineId}`,
         metadata: { orderLineId: lineId, orderReturnId: returnId },
       });
       scheduleOutboxProcessing(c, `order-line-return-cancel:${orderId}:${lineId}`);

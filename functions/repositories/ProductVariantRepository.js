@@ -1,11 +1,14 @@
 import { generateId, now } from '../api/utils/id.js';
-import { parseJsonObject } from '../api/utils/json.js';
+import { parseJsonArray, parseJsonObject } from '../api/utils/json.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { hasChanges } from '../api/utils/result.js';
 import { chunkArray } from '../lib/db/batch.js';
+import { mapDbConstraintError } from '../lib/db/errors.js';
+import { ConflictError } from '../lib/hono/errors.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { buildVariantDisplayName } from '../lib/utils/variant-meta.js';
+import { buildInitialBalanceStatement } from '../services/_shared/inventory-write-statements.js';
 
 // D1 单条 SQL 绑定参数硬上限为 100；含固定参数（如 timestamp + productId）的 IN 查询
 // 统一按 90 分块，确保总绑定参数 <= 92 < 100
@@ -124,11 +127,22 @@ export class ProductVariantRepository {
     wrapConstraintError(error) {
         const message = String(error?.message || '');
         if (message.includes('product_variants.barcode')) {
-            throw new Error('barcode must be unique');
+            throw new ConflictError('barcode must be unique');
         }
         if (message.includes('idx_product_variants_product_signature_unique') ||
             message.includes('product_variants.product_id, product_variants.variant_signature')) {
-            throw new Error('variant signature must be unique per product');
+            throw new ConflictError('variant signature must be unique per product');
+        }
+        const mapped = mapDbConstraintError(error, {
+            uniqueByTarget: {
+                'product_variants.barcode': 'barcode must be unique',
+                'product_variants.sku': 'SKU already exists',
+                'product_variants.variant_signature': 'variant signature must be unique per product',
+                idx_product_variants_product_signature_unique: 'variant signature must be unique per product',
+            },
+        });
+        if (mapped) {
+            throw mapped;
         }
         throw error;
     }
@@ -147,15 +161,14 @@ export class ProductVariantRepository {
                 this.db.prepare(`INSERT INTO product_variants (id, product_id, sku, price, cost_price, stock_quantity, alert_threshold, options_values, variant_signature, image_id, status, barcode, supplier_sku, created_at, updated_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, productId, sku, Number(v.price) || 0, v.cost_price !== undefined && v.cost_price !== null ? Number(v.cost_price) : null, Number(v.stock_quantity) || 0, normalizeAlertThreshold(v.alert_threshold), JSON.stringify(optionsValues), variantSignature, v.image_id || null, v.status || 'active', this.normalizeExternalCode(v.barcode), this.normalizeExternalCode(v.supplier_sku), timestamp, timestamp),
             ];
-            // R2（审查发现 2）& H-13：新变体初始建账的 4 条语句作为不可拆分原子组打包，
-            // 每块 <= 24 组（<= 96 语句），严禁跨 batch 劈裂同一变体余额与台账
+            // R2（审查发现 2）& H-13 & CAT-06：新变体初始建账的 4 条语句作为不可拆分原子组打包，
+            // 余额初始化统一收口至 inventory-write-statements.js，每块 <= 24 组（<= 96 语句）
             const initialStock = Math.max(Number(v.stock_quantity) || 0, 0);
-            variantGroup.push(this.db.prepare(`INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
-                     VALUES (?, ?, 0, ?, ?)
-                     ON CONFLICT(variant_id) DO UPDATE SET
-                        on_hand = excluded.on_hand,
-                        available = excluded.on_hand - inventory_balances.reserved,
-                        updated_at = excluded.updated_at`).bind(id, initialStock, initialStock, timestamp));
+            variantGroup.push(buildInitialBalanceStatement(this.db, {
+                variantId: id,
+                initialStock,
+                timestamp,
+            }));
             if (initialStock > 0) {
                 variantGroup.push(...buildVariantInitLedgerStatements(this.db, {
                     variantId: id,
@@ -558,13 +571,12 @@ export class ProductVariantRepository {
                         updated_at = excluded.updated_at`).bind(id, productId, sku, Number(v.price) || 0, v.cost_price !== undefined && v.cost_price !== null ? Number(v.cost_price) : null, resolvedStockQuantity, normalizeAlertThreshold(v.alert_threshold), JSON.stringify(optionsValues), variantSignature, v.image_id || null, v.status || 'active', this.normalizeExternalCode(v.barcode), this.normalizeExternalCode(v.supplier_sku), timestamp, timestamp),
             ];
             if (isNewVariant) {
-                // R2 & H-13：新变体初始建账与 createBatch 同口径——4 条建账语句置于同一原子组，绝不跨块劈裂
-                variantGroup.push(this.db.prepare(`INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
-                         VALUES (?, ?, 0, ?, ?)
-                         ON CONFLICT(variant_id) DO UPDATE SET
-                            on_hand = excluded.on_hand,
-                            available = MAX(0, excluded.on_hand - inventory_balances.reserved),
-                            updated_at = excluded.updated_at`).bind(id, resolvedStockQuantity, resolvedStockQuantity, timestamp));
+                // R2 & H-13 & CAT-06：新变体初始建账统一走 inventory-write-statements.js，绝不覆盖既有余额
+                variantGroup.push(buildInitialBalanceStatement(this.db, {
+                    variantId: id,
+                    initialStock: resolvedStockQuantity,
+                    timestamp,
+                }));
                 if (resolvedStockQuantity > 0) {
                     variantGroup.push(...buildVariantInitLedgerStatements(this.db, {
                         variantId: id,
@@ -658,6 +670,108 @@ export class ProductVariantRepository {
             }
         }
         return { successes, failures };
+    }
+
+    /**
+     * CAT-04: 采购单/选择弹窗专用活跃变体分页查询。
+     * 严格区分 available_quantity = 0 与 null/undefined（杜绝 `0 || stock_quantity` 虚报可用库存），
+     * 同时返回 reserved_quantity。
+     */
+    async listActiveVariantsForPicker({ search = '', page = 1, limit = 50 } = {}) {
+        const { page: safePage, limit: safeLimit, offset } = parseRepoPagination(
+            { page, limit },
+            { defaultPage: 1, defaultLimit: 50, maxLimit: 200 }
+        );
+        const keyword = String(search || '').trim();
+        let where = 'WHERE pv.status = ?';
+        const binds = ['active'];
+        if (keyword) {
+            where += `
+              AND (
+                p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                OR pv.sku LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                OR pv.variant_code LIKE ? ${LIKE_ESCAPE_CLAUSE}
+              )
+            `;
+            const like = buildContainsPattern(keyword);
+            binds.push(like, like, like, like, like);
+        }
+
+        const countSql = `
+            SELECT COUNT(*) AS total
+            FROM product_variants pv
+            JOIN products p ON p.id = pv.product_id
+            ${where}
+        `;
+        const listSql = `
+            SELECT
+              pv.id AS variant_id,
+              pv.product_id,
+              p.name AS product_name,
+              p.brand,
+              p.spu,
+              p.images AS product_images,
+              pv.sku AS variant_sku,
+              pv.variant_code,
+              pv.options_values AS variant_options,
+              pv.cost_price,
+              COALESCE(ib.on_hand, pv.stock_quantity, 0) AS stock_quantity,
+              COALESCE(ib.reserved, 0) AS reserved_quantity,
+              COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity,
+              pv.alert_threshold,
+              pv.moq,
+              pv.pack_size,
+              pv.order_step,
+              pv.image_id AS variant_image_id
+            FROM product_variants pv
+            JOIN products p ON p.id = pv.product_id
+            LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+            ${where}
+            ORDER BY p.updated_at DESC, p.created_at DESC, pv.created_at ASC
+            LIMIT ? OFFSET ?
+        `;
+
+        const countResult = await this.db.prepare(countSql).bind(...binds).all();
+        const total = Number(countResult?.results?.[0]?.total || 0);
+        const listResult = await this.db.prepare(listSql).bind(...binds, safeLimit, offset).all();
+
+        const items = (listResult?.results || []).map((row) => {
+            const productImages = parseJsonArray(row.product_images, []);
+            const variantOptions = parseJsonObject(row.variant_options, {});
+            const stockQuantity = Number(row.stock_quantity ?? 0);
+            const availableQuantity =
+                row.available_quantity !== null && row.available_quantity !== undefined
+                    ? Number(row.available_quantity)
+                    : stockQuantity;
+            return {
+                variant_id: row.variant_id,
+                product_id: row.product_id,
+                product_name: row.product_name,
+                brand: row.brand || '',
+                spu: row.spu || '',
+                sku: row.variant_sku || '',
+                variant_code: row.variant_code || null,
+                variant_options: variantOptions,
+                stock_quantity: Number.isFinite(stockQuantity) ? stockQuantity : 0,
+                reserved_quantity: Number(row.reserved_quantity ?? 0) || 0,
+                available_quantity: Number.isFinite(availableQuantity) ? availableQuantity : 0,
+                unit_cost: Number(row.cost_price || 0),
+                moq: row.moq ?? null,
+                pack_size: row.pack_size ?? null,
+                order_step: row.order_step ?? null,
+                image: row.variant_image_id || (Array.isArray(productImages) && productImages[0]) || null,
+            };
+        });
+
+        return {
+            items,
+            total,
+            page: safePage,
+            limit: safeLimit,
+            totalPages: Math.ceil(total / safeLimit),
+        };
     }
 
     /**

@@ -117,7 +117,8 @@ const resolveStockFlag = (variant) => {
 const normalizeVariantStatus = (variant) => String(variant?.status || '').trim().toLowerCase();
 const neutralizeSpreadsheetFormula = (value) => {
     const normalized = value === null || value === undefined ? '' : String(value);
-    return /^[=+\-@]/.test(normalized) ? `'${normalized}` : normalized;
+    // CAT-14: 防御前导 \t / \r / 空白 + 公式前缀绕过 CSV 注入
+    return /^[\t\r]|^[\s\t\r]*[=+\-@]/.test(normalized) ? `'${normalized}` : normalized;
 };
 const variantMatchesExportFilters = (variant, filters = {}) => {
     const normalizedStatus = String(filters?.status || '').trim().toLowerCase();
@@ -201,7 +202,12 @@ export const buildCsvContent = (rows = [], columns = EXPORT_COLUMNS) => {
     const escapeCell = (value) => {
         const str = neutralizeSpreadsheetFormula(value);
         const escaped = str.replace(/"/g, '""');
-        if (escaped.includes(',') || escaped.includes('"') || escaped.includes('\n')) {
+        if (
+            escaped.includes(',') ||
+            escaped.includes('"') ||
+            escaped.includes('\n') ||
+            escaped.includes('\r')
+        ) {
             return `"${escaped}"`;
         }
         return escaped;

@@ -63,7 +63,8 @@ describe('useOutboxOps', () => {
       isTruncated: true,
     });
     expect(mockAuthFetch).toHaveBeenCalledWith(
-      '/api/manage/outbox?eventType=purchase_receipt_recorded&consumerName=notification&status=failed'
+      '/api/manage/outbox?eventType=purchase_receipt_recorded&consumerName=notification&status=failed',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
   });
 
@@ -116,7 +117,11 @@ describe('useOutboxOps', () => {
     expect(eventDetail.value?.id).toBe('evt-1');
     expect(dryRun).toEqual({ runId: 'dry-1', affectedEvents: ['evt-1'] });
     expect(execute).toEqual({ runId: 'exec-1', replayedEvents: ['evt-1'] });
-    expect(mockAuthFetch).toHaveBeenNthCalledWith(1, '/api/manage/outbox/evt-1');
+    expect(mockAuthFetch).toHaveBeenNthCalledWith(
+      1,
+      '/api/manage/outbox/evt-1',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
     expect(mockAuthFetch).toHaveBeenNthCalledWith(
       2,
       '/api/manage/audit-replay/dry-run',

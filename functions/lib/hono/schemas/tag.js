@@ -15,3 +15,9 @@ export const AssignTagSchema = z
     tag_id: z.string().min(1),
   })
   .strict();
+
+/** 标签搜索建议查询参数（强约束正整数下限，杜绝 SQLite LIMIT 负数全表扫描） */
+export const TagSuggestQuerySchema = z.object({
+  q: z.string().max(100).optional().default(''),
+  limit: z.coerce.number().int().min(1).max(50).default(10),
+});

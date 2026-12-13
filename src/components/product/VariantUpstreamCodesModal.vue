@@ -204,8 +204,9 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { CURRENCY_OPTIONS, getCurrencyLabel } from '@/constants/currency';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -227,13 +228,14 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'apply']);
 const { t } = useI18n();
 
-const currencyOptions = [
-  { label: 'CNY (人民币)', value: 'CNY' },
-  { label: 'EUR (欧元)', value: 'EUR' },
-  { label: 'USD (美元)', value: 'USD' },
-  { label: 'GBP (英镑)', value: 'GBP' },
-  { label: 'JPY (日元)', value: 'JPY' },
-];
+const MAX_UPSTREAM_CODE_GROUPS = 50;
+
+const currencyOptions = computed(() =>
+  CURRENCY_OPTIONS.map((c) => ({
+    label: `${c.code} (${getCurrencyLabel(c.code)})`,
+    value: c.code,
+  }))
+);
 
 const draftList = ref([]);
 const validationError = ref('');
@@ -271,6 +273,14 @@ watch(
 
 const addGroup = () => {
   validationError.value = '';
+  if (draftList.value.length >= MAX_UPSTREAM_CODE_GROUPS) {
+    validationError.value = t(
+      'product.upstreamCodes.validationMaxGroups',
+      '单个规格最多维护 {max} 组上游款号',
+      { max: MAX_UPSTREAM_CODE_GROUPS }
+    );
+    return;
+  }
   draftList.value.push(
     toDraftItem(
       {
@@ -298,9 +308,10 @@ const setPrimary = (targetIdx) => {
 };
 
 const parseOptionalNumber = (val) => {
-  if (val === '' || val === null || val === undefined) return null;
+  if (val === '' || val === null || val === undefined) return { valid: true, value: null };
   const num = Number(val);
-  return Number.isFinite(num) && num >= 0 ? num : null;
+  if (!Number.isFinite(num) || num < 0) return { valid: false, value: null };
+  return { valid: true, value: num };
 };
 
 const handleClose = (val) => {
@@ -309,6 +320,14 @@ const handleClose = (val) => {
 
 const handleApply = () => {
   validationError.value = '';
+  if (draftList.value.length > MAX_UPSTREAM_CODE_GROUPS) {
+    validationError.value = t(
+      'product.upstreamCodes.validationMaxGroups',
+      '单个规格最多维护 {max} 组上游款号',
+      { max: MAX_UPSTREAM_CODE_GROUPS }
+    );
+    return;
+  }
   const seen = new Set();
   const normalized = [];
 
@@ -331,14 +350,24 @@ const handleApply = () => {
     }
     seen.add(upper);
 
+    const parsedPurchasePrice = parseOptionalNumber(item.purchase_price);
+    const parsedStandardPrice = parseOptionalNumber(item.standard_price);
+    if (!parsedPurchasePrice.valid || !parsedStandardPrice.valid) {
+      validationError.value = t(
+        'product.upstreamCodes.validationInvalidPrice',
+        '采购价与标准标价须为大于等于 0 的数字'
+      );
+      return;
+    }
+
     const out = {
       system_code: sys,
       supplier_code: String(item.supplier_code || '').trim() || null,
       supplier_name: String(item.supplier_name || '').trim() || null,
       year: String(item.year || '').trim() || null,
       currency: String(item.currency || 'CNY').trim().toUpperCase(),
-      purchase_price: parseOptionalNumber(item.purchase_price),
-      standard_price: parseOptionalNumber(item.standard_price),
+      purchase_price: parsedPurchasePrice.value,
+      standard_price: parsedStandardPrice.value,
       is_primary: Boolean(item.is_primary),
       sort_order: i,
       status: item.status === 'archived' ? 'archived' : 'active',

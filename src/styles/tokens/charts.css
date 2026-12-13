@@ -4,5 +4,8 @@
   --color-chart-3: var(--color-success);
   --color-chart-4: var(--color-warning);
   --color-chart-5: var(--color-danger);
+  --color-chart-production: var(--color-purple);
+  --color-chart-shipping: var(--color-cyan);
+  --color-chart-delivered: var(--color-success);
   --color-chart-grid: var(--border-subtle);
 }

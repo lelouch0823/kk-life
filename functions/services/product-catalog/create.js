@@ -3,6 +3,7 @@ import {
   normalizeVariantExternalCodes,
 } from '../_shared/variant-normalizers.js';
 import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
+import { mapDbConstraintError } from '../../lib/db/errors.js';
 import { validateProductPayload } from '../_shared/product-schema.js';
 import { cleanupCreatedCatalogRecords } from './maintenance.js';
 import { syncCatalogVariantImages } from './variant-images.js';
@@ -25,7 +26,8 @@ export async function executeProductCatalogCreate({
 
   body = validateProductPayload(body, { requireVariants: true });
 
-  const normalizedSpu = typeof body.spu === 'string' ? body.spu.trim() : '';
+  const normalizedSpu =
+    body.spu !== undefined && body.spu !== null ? String(body.spu).trim() : '';
   if (normalizedSpu) {
     body.spu = normalizedSpu;
     const existing = await productRepo.findBySpu(normalizedSpu);
@@ -109,6 +111,19 @@ export async function executeProductCatalogCreate({
     });
   } catch (error) {
     await cleanupCreatedCatalogRecords({ db, created });
+    const mapped = mapDbConstraintError(error, {
+      uniqueByTarget: {
+        'products.spu': 'SPU already exists',
+        'products.slug': 'Product slug already exists',
+        'product_variants.sku': 'SKU already exists',
+        'product_variants.barcode': 'barcode must be unique',
+        'product_variants.variant_signature': 'variant signature must be unique per product',
+        'variant_upstream_codes.system_code_norm': '系统款号已被其他商品或规格绑定',
+      },
+    });
+    if (mapped) {
+      throw mapped;
+    }
     throw error;
   }
 

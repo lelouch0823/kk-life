@@ -75,7 +75,7 @@ describe('useProducts cache invalidation', () => {
     });
 
     expect(mocks.resource.rawRequest).toHaveBeenCalledWith(
-      '?page=2&limit=50&search=desk&status=active&brand=ACME&category=Furniture&hasStock=in_stock&sortBy=stock&sortOrder=asc'
+      '?page=2&limit=50&includeFilters=false&search=desk&status=active&brand=ACME&category=Furniture&hasStock=in_stock&sortBy=stock&sortOrder=asc'
     );
   });
 

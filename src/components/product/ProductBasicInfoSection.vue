@@ -1,37 +1,40 @@
-<!-- eslint-disable vue/no-mutating-props -->
 <template>
   <!-- 基础信息区域：名称、描述、品牌、系列、货币、分类、SPU、Slug -->
   <div class="space-y-6">
     <!-- 名称 + 描述 -->
     <div class="space-y-4">
       <AppInput
-        v-model="form.name"
+        :model-value="form.name"
         data-testid="product-form-name"
         :label="t('product.form.name')"
         :placeholder="t('product.form.name_placeholder')"
         required
+        @update:model-value="emitField('name', $event)"
       />
       <AppInput
-        v-model="form.description"
+        :model-value="form.description"
         :label="t('product.form.description')"
         :placeholder="t('product.form.description_placeholder')"
         textarea
         :rows="3"
+        @update:model-value="emitField('description', $event)"
       />
     </div>
 
     <!-- 品牌 + 系列 + 货币 -->
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
       <AppInput
-        v-model="form.brand"
+        :model-value="form.brand"
         data-testid="product-form-brand"
         :label="t('order.form.brand')"
         :placeholder="t('order.form.brandPlaceholder')"
+        @update:model-value="emitField('brand', $event)"
       />
       <AppInput
-        v-model="form.series"
+        :model-value="form.series"
         :label="t('order.form.series')"
         :placeholder="t('order.form.seriesPlaceholder')"
+        @update:model-value="emitField('series', $event)"
       />
       <!-- 货币选择器 -->
       <div>
@@ -43,7 +46,7 @@
           :model-value="form.currency"
           :options="currencySelectOptions"
           size="sm"
-          @update:model-value="form.currency = $event"
+          @update:model-value="emitField('currency', $event)"
         />
       </div>
     </div>
@@ -60,20 +63,22 @@
           :options="productCategorySelectOptions"
           :placeholder="t('product.form.category_placeholder')"
           size="sm"
-          @update:model-value="form.category = $event"
+          @update:model-value="emitField('category', $event)"
         />
       </div>
       <AppInput
-        v-model="form.spu"
+        :model-value="form.spu"
         data-testid="product-form-spu"
         :label="t('product.form.spu')"
         :placeholder="t('product.spuPlaceholder')"
         class="font-mono uppercase"
+        @update:model-value="emitField('spu', $event)"
       />
       <AppInput
-        v-model="form.slug"
+        :model-value="form.slug"
         :label="t('product.form.slug_seo')"
         :placeholder="t('product.form.slug_placeholder')"
+        @update:model-value="emitField('slug', $event)"
       />
     </div>
   </div>
@@ -92,11 +97,17 @@ const { t } = useI18n();
 const { tree: categoryTree, categoryOptions, loadTree } = useCategories();
 
 const props = defineProps({
-  // 共享的 reactive form 对象，直接修改无需 emit
+  // 表单基础字段只读视图，变更通过 update-field 单向事件通知父组件
   form: { type: Object, required: true },
   // 货币选项列表（从 useProductForm 传入）
   currencyOptions: { type: Array, required: true },
 });
+
+const emit = defineEmits(['update-field']);
+
+const emitField = (field, value) => {
+  emit('update-field', { field, value });
+};
 
 const currencySelectOptions = computed(() =>
   props.currencyOptions.map((c) => ({

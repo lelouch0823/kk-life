@@ -1,7 +1,10 @@
+import { getSuggestedOrderQuantity } from '@/utils/purchase-order-constraints';
+
 /** 采购订单行项目 (协调结果输出) */
 export interface PurchaseOrderItem {
   id?: string;
   pre_order_id: string | null;
+  order_line_id?: string | null;
   variant_id: string | null;
   product_id: string | null;
   quantity: number;
@@ -47,13 +50,27 @@ interface ItemInput {
   variant_id?: string | null;
 }
 
-export function reconcileVariantSelection({ currentItems = [], selectedVariants = [], selectedVariantIds = [] }: { currentItems?: ItemInput[]; selectedVariants?: ProductVariant[]; selectedVariantIds?: string[] } = {}): VariantSelectionReconciliation {
+function normalizeConstraintValue(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null;
+}
+
+export function reconcileVariantSelection({
+  currentItems = [],
+  selectedVariants = [],
+  selectedVariantIds = [],
+}: {
+  currentItems?: ItemInput[];
+  selectedVariants?: ProductVariant[];
+  selectedVariantIds?: string[];
+} = {}): VariantSelectionReconciliation {
   const manualItems = (currentItems || []).filter((item) => !item.pre_order_id && item.variant_id);
   const selectedIdSet = new Set<string>(
-    ((selectedVariantIds && selectedVariantIds.length > 0)
+    (selectedVariantIds && selectedVariantIds.length > 0
       ? selectedVariantIds
-      : (selectedVariants || []).map((variant) => variant?.variant_id))
-      .filter(Boolean) as string[]
+      : (selectedVariants || []).map((variant) => variant?.variant_id)
+    ).filter(Boolean) as string[]
   );
   const selectedByVariantId = new Map<string, ProductVariant>(
     (selectedVariants || [])
@@ -68,22 +85,33 @@ export function reconcileVariantSelection({ currentItems = [], selectedVariants 
   const manualVariantIds = new Set(manualItems.map((item) => item.variant_id));
   const toAdd: PurchaseOrderItem[] = Array.from(selectedByVariantId.values())
     .filter((variant) => !manualVariantIds.has(variant.variant_id))
-    .map((variant) => ({
-      product_id: variant.product_id || null,
-      variant_id: variant.variant_id || null,
-      pre_order_id: null,
-      quantity: 1,
-      unit_cost: Number(variant.unit_cost || 0),
-      product_name: variant.product_name || '-',
-      sku: variant.sku || '-',
-      brand: variant.brand || '',
-      image: variant.image || null,
-      moq: variant.moq || null,
-      pack_size: variant.pack_size || null,
-      order_step: variant.order_step != null ? Number(variant.order_step) || 0 : null,
-      required_quantity: null,
-      order_no: '',
-    }));
+    .map((variant) => {
+      const moq = normalizeConstraintValue(variant.moq);
+      const packSize = normalizeConstraintValue(variant.pack_size);
+      const orderStep = normalizeConstraintValue(variant.order_step);
+      const defaultQuantity = getSuggestedOrderQuantity(1, {
+        moq: moq ?? 1,
+        packSize: packSize ?? 1,
+        orderStep: orderStep ?? 1,
+      });
+
+      return {
+        product_id: variant.product_id || null,
+        variant_id: variant.variant_id || null,
+        pre_order_id: null,
+        quantity: defaultQuantity,
+        unit_cost: Math.max(0, Number(variant.unit_cost || 0) || 0),
+        product_name: variant.product_name || '-',
+        sku: variant.sku || '-',
+        brand: variant.brand || '',
+        image: variant.image || null,
+        moq,
+        pack_size: packSize,
+        order_step: orderStep,
+        required_quantity: null,
+        order_no: '',
+      };
+    });
 
   return {
     toAdd,
@@ -92,7 +120,20 @@ export function reconcileVariantSelection({ currentItems = [], selectedVariants 
   };
 }
 
-export function countUnavailableSelectedVariants(initialSelectedVariantIds: string[] = [], activeVariants: ProductVariant[] = []): number {
-  const activeIds = new Set((activeVariants || []).map((variant) => variant.variant_id).filter(Boolean));
+/**
+ * 统计已选但当前不再处于活跃列表中的变体数量。
+ * 当处于搜索过滤或分页截断状态时返回 0，避免把未命中的健康变体误报为已下架/归档。
+ */
+export function countUnavailableSelectedVariants(
+  initialSelectedVariantIds: string[] = [],
+  activeVariants: ProductVariant[] = [],
+  options: { searchQuery?: string; isTruncated?: boolean } = {}
+): number {
+  if (String(options.searchQuery || '').trim() || options.isTruncated) {
+    return 0;
+  }
+  const activeIds = new Set(
+    (activeVariants || []).map((variant) => variant.variant_id).filter(Boolean)
+  );
   return (initialSelectedVariantIds || []).filter((id) => id && !activeIds.has(id)).length;
 }

@@ -721,7 +721,7 @@ describe('DomainOutboxConsumers audit and cache', () => {
     );
   });
 
-  it('refreshes read models even when baseUrl is missing while skipping cache invalidation', async () => {
+  it('refreshes read models and still invalidates declarative cache scopes safely even when baseUrl is missing', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     try {
@@ -742,10 +742,39 @@ describe('DomainOutboxConsumers audit and cache', () => {
 
       expect(mocks.refreshSystemStats).toHaveBeenCalledWith('manage.dashboard.overview');
       expect(mocks.refreshVariantSnapshotByOrderId).toHaveBeenCalledWith('order-no-base');
-      expect(mocks.invalidateCache).not.toHaveBeenCalled();
+      expect(mocks.invalidateCache).toHaveBeenCalledTimes(1);
+      expect(mocks.invalidateCache.mock.calls[0][0]).toEqual(
+        expect.arrayContaining(['api:manage:orders', 'api:manage:inventory-dashboard'])
+      );
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('invalidates inventory-dashboard, stocktakes, and sales products scopes for stocktake_adjusted events', async () => {
+    await DOMAIN_OUTBOX_CONSUMERS.cache({
+      db: {},
+      event: {
+        id: 'evt-stocktake-1',
+        event_type: 'stocktake_adjusted',
+        aggregate_type: 'stocktake',
+        aggregate_id: 'st-1',
+        payload_json: JSON.stringify({
+          stocktake_id: 'st-1',
+          variant_ids: ['var-1'],
+        }),
+      },
+      baseUrl: 'https://kk.example.com',
+    });
+
+    const invalidatedScopes = mocks.invalidateCache.mock.calls.flatMap((call) => call[0]);
+    expect(invalidatedScopes).toEqual(
+      expect.arrayContaining([
+        'api:manage:inventory-dashboard',
+        'api:manage:stocktakes',
+        'api:sales:products',
+      ])
+    );
   });
 
   it('refreshes variant snapshots for order_status_changed_by_admin and order_status_changed_by_sales', async () => {

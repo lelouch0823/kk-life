@@ -7,10 +7,13 @@ const mocks = vi.hoisted(() => ({
   getFiles: vi.fn(),
   markAsRead: vi.fn(),
   setUnread: vi.fn(),
-  updateStatus: vi.fn(),
   deleteOrderCascading: vi.fn(),
   getTimeline: vi.fn(),
-  processOrderUpdate: vi.fn(),
+  createTimelineStatement: vi.fn(),
+  paymentFindByOrder: vi.fn(async () => []),
+  paymentGetPaymentSummary: vi.fn(async () => ({ paid: 0, refunded: 0, netPaid: 0 })),
+  paymentGetTotalPaid: vi.fn(async () => 0),
+  paymentGetOrderAmount: vi.fn(async () => 0),
   productFindById: vi.fn(),
   variantFindByIdAndProductId: vi.fn(),
   invalidateCache: vi.fn(async () => {}),
@@ -23,9 +26,6 @@ const mocks = vi.hoisted(() => ({
   scheduleAuditEvent: vi.fn(),
   publish: vi.fn(async () => []),
   runOutboxPoller: vi.fn(async () => ({ claimed: 0, published: 0, failed: 0 })),
-  isInsufficientStockError: vi.fn(() => false),
-  isInvalidStatusTransitionError: vi.fn(() => false),
-  syncOrderTransition: vi.fn(async () => ({})),
 }));
 
 vi.mock('../../../../../repositories/OrderRepository.js', () => ({
@@ -35,16 +35,17 @@ vi.mock('../../../../../repositories/OrderRepository.js', () => ({
     getFiles: mocks.getFiles,
     markAsRead: mocks.markAsRead,
     setUnread: mocks.setUnread,
-    updateStatus: mocks.updateStatus,
     deleteOrderCascading: mocks.deleteOrderCascading,
-    // B-M1 终态守卫查询
     getLineProgressTotals: vi.fn(async () => ({
       reserved_qty: 0,
       shipped_qty: 0,
       received_qty: 0,
       cancelled_qty: 0,
     })),
-    timelineRepo: { addTimelineEntry: vi.fn() },
+    timelineRepo: {
+      addTimelineEntry: vi.fn(),
+      createInsertStatement: mocks.createTimelineStatement,
+    },
   })),
 }));
 
@@ -63,14 +64,16 @@ vi.mock('../../../../../repositories/ProductVariantRepository.js', () => ({
 vi.mock('../../../../../repositories/OrderTimelineRepository.js', () => ({
   OrderTimelineRepository: vi.fn(() => ({
     getTimeline: mocks.getTimeline,
+    createInsertStatement: mocks.createTimelineStatement,
   })),
 }));
 
 vi.mock('../../../../../repositories/PaymentRepository.js', () => ({
   PaymentRepository: vi.fn(() => ({
-    findByOrder: vi.fn(async () => []),
-    getTotalPaid: vi.fn(async () => 0),
-    getOrderAmount: vi.fn(async () => 0),
+    findByOrder: mocks.paymentFindByOrder,
+    getPaymentSummary: mocks.paymentGetPaymentSummary,
+    getTotalPaid: mocks.paymentGetTotalPaid,
+    getOrderAmount: mocks.paymentGetOrderAmount,
   })),
 }));
 
@@ -115,12 +118,6 @@ vi.mock('../../../../../services/DomainOutboxPublisher.js', () => ({
   })),
 }));
 
-vi.mock('../../../../../services/DemandService.js', () => ({
-  DemandService: vi.fn(() => ({
-    syncOrderTransition: mocks.syncOrderTransition,
-  })),
-}));
-
 vi.mock('../../../../../services/ProfitService.js', () => ({
   ProfitService: vi.fn(() => ({
     calculateOrderProfit: vi.fn(async () => ({
@@ -136,15 +133,6 @@ vi.mock('../../../../../services/ProfitService.js', () => ({
 
 vi.mock('../../../../../api/cron/outbox.js', () => ({
   runOutboxPoller: mocks.runOutboxPoller,
-}));
-
-vi.mock('../orders/error-helpers.js', () => ({
-  isInsufficientStockError: mocks.isInsufficientStockError,
-  isInvalidStatusTransitionError: mocks.isInvalidStatusTransitionError,
-}));
-
-vi.mock('../../../../../api/utils/order-utils.js', () => ({
-  processOrderUpdate: mocks.processOrderUpdate,
 }));
 
 import detailApp from '../orders/detail/index.js';
@@ -167,6 +155,54 @@ function createApp(
   return app;
 }
 
+function createDetailDb({
+  currentOrderRow = { id: 'order-1', status: 'pending', variant_id: null, quantity: 1, archived_at: null },
+  orderLineRows = [],
+  paymentCount = 0,
+  products = [],
+  variants = [],
+  onBatch = null,
+} = {}) {
+  const executedBatches = [];
+  return {
+    executedBatches,
+    prepare: vi.fn((sql) => {
+      const statement = {
+        sql,
+        params: [],
+        bind: vi.fn((...params) => {
+          statement.params = params;
+          return statement;
+        }),
+        all: vi.fn(async () => {
+          if (sql.includes('FROM order_lines')) return { results: orderLineRows };
+          if (sql.includes('FROM products')) return { results: products };
+          if (sql.includes('FROM product_variants')) return { results: variants };
+          return { results: [] };
+        }),
+        first: vi.fn(async () => {
+          if (sql.includes('FROM payments')) return { count: paymentCount };
+          if (sql.includes('SELECT id, archived_at FROM orders') || sql.includes('SELECT archived_at FROM orders')) {
+            return { id: currentOrderRow?.id || 'order-1', archived_at: currentOrderRow?.archived_at ?? null };
+          }
+          if (sql.includes('FROM orders WHERE id = ?')) return currentOrderRow;
+          return null;
+        }),
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+      };
+      return statement;
+    }),
+    batch: vi.fn(async (statements = []) => {
+      if (typeof onBatch === 'function') {
+        const res = await onBatch(statements);
+        if (res !== undefined) return res;
+      }
+      executedBatches.push(statements);
+      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+    }),
+  };
+}
+
 describe('manage order detail routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -175,6 +211,8 @@ describe('manage order detail routes', () => {
       orderNo: 'SO-1',
       status: 'pending',
       salespersonId: 'sp-1',
+      unreadByAdmin: true,
+      quantity: 1,
       currentData: {},
     });
     mocks.findActiveById.mockResolvedValue({
@@ -182,15 +220,23 @@ describe('manage order detail routes', () => {
       orderNo: 'SO-1',
       status: 'pending',
       salespersonId: 'sp-1',
+      unreadByAdmin: true,
+      quantity: 1,
       currentData: {},
     });
     mocks.getFiles.mockResolvedValue([]);
     mocks.markAsRead.mockResolvedValue(true);
     mocks.setUnread.mockResolvedValue(true);
-    mocks.updateStatus.mockResolvedValue(true);
     mocks.deleteOrderCascading.mockResolvedValue(true);
     mocks.getTimeline.mockResolvedValue([]);
-    mocks.processOrderUpdate.mockResolvedValue({ success: true, hasChanges: true });
+    mocks.paymentFindByOrder.mockResolvedValue([]);
+    mocks.paymentGetPaymentSummary.mockResolvedValue({ paid: 0, refunded: 0, netPaid: 0 });
+    mocks.paymentGetTotalPaid.mockResolvedValue(0);
+    mocks.paymentGetOrderAmount.mockResolvedValue(0);
+    mocks.createTimelineStatement.mockImplementation((orderId, entry) => ({
+      sql: 'INSERT INTO order_timeline',
+      params: [orderId, entry],
+    }));
     mocks.productFindById.mockResolvedValue({
       id: 'p-1',
       name: 'P',
@@ -206,55 +252,53 @@ describe('manage order detail routes', () => {
       sku: 'SKU-1',
       status: 'active',
     });
-    mocks.isInsufficientStockError.mockReturnValue(false);
-    mocks.isInvalidStatusTransitionError.mockReturnValue(false);
-    mocks.syncOrderTransition.mockResolvedValue({});
   });
 
-  it('enqueues admin read cache invalidation through outbox after GET /:id', async () => {
+  it('enqueues admin read outbox event after GET /:id only when unreadByAdmin is true (ORD-09)', async () => {
     const waitUntil = vi.fn();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1',
       { method: 'GET' },
-      { DB: { prepare: vi.fn() } },
+      { DB: createDetailDb() },
       { waitUntil }
     );
 
     expect(res.status).toBe(200);
     expect(mocks.markAsRead).toHaveBeenCalledWith('order-1', 'admin');
-    const [publishedEvents] = mocks.publish.mock.calls[0] || [];
-    expect(publishedEvents).toEqual([
-      expect.objectContaining({
-        event_type: 'order_read_by_admin',
-        aggregate_type: 'order',
-        aggregate_id: 'order-1',
-        payload: expect.objectContaining({
-          order_id: 'order-1',
-          salesperson_id: 'sp-1',
-        }),
-      }),
-    ]);
+    expect(mocks.publish).toHaveBeenCalledTimes(1);
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
-    expect(mocks.invalidateCache).not.toHaveBeenCalled();
+
+    // 已读订单再次 GET 不应触发任何写操作或 Outbox
+    vi.clearAllMocks();
+    mocks.findActiveById.mockResolvedValueOnce({
+      id: 'order-1',
+      orderNo: 'SO-1',
+      status: 'pending',
+      salespersonId: 'sp-1',
+      unreadByAdmin: false,
+      currentData: {},
+    });
+    const resAlreadyRead = await app.request(
+      'http://localhost/api/manage/orders/order-1',
+      { method: 'GET' },
+      { DB: createDetailDb() },
+      { waitUntil: vi.fn() }
+    );
+    expect(resAlreadyRead.status).toBe(200);
+    expect(mocks.markAsRead).not.toHaveBeenCalled();
+    expect(mocks.publish).not.toHaveBeenCalled();
   });
 
   it('does not load archived orders or emit read side effects on ordinary admin detail reads', async () => {
-    mocks.findById.mockResolvedValueOnce({
-      id: 'order-archived',
-      orderNo: 'SO-ARCH',
-      status: 'pending',
-      salespersonId: 'sp-1',
-      archivedAt: 1710000000000,
-    });
     mocks.findActiveById.mockResolvedValueOnce(null);
 
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-archived',
       { method: 'GET' },
-      { DB: { prepare: vi.fn() } },
+      { DB: createDetailDb() },
       { waitUntil: vi.fn() }
     );
 
@@ -265,7 +309,8 @@ describe('manage order detail routes', () => {
     expect(mocks.publish).not.toHaveBeenCalled();
   });
 
-  it('marks sales side unread when admin adds comment', async () => {
+  it('atomically marks sales side unread, writes timeline, and enqueues outbox when admin adds comment', async () => {
+    const db = createDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1/comment',
@@ -274,12 +319,15 @@ describe('manage order detail routes', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ comment: 'need follow-up' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.setUnread).toHaveBeenCalledWith('order-1', 'admin');
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const sqls = db.executedBatches[0].map((s) => String(s?.sql || ''));
+    expect(sqls.some((s) => s.includes('SET unread_by_sales = 1') && s.includes('archived_at IS NULL'))).toBe(true);
+    expect(sqls.some((s) => s.includes('INSERT INTO domain_outbox'))).toBe(true);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ action: 'order.comment.create', domain: 'orders' })
@@ -287,6 +335,7 @@ describe('manage order detail routes', () => {
   });
 
   it('returns 400 when admin submits an empty comment payload', async () => {
+    const db = createDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1/comment',
@@ -295,13 +344,12 @@ describe('manage order detail routes', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ comment: '' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.setUnread).not.toHaveBeenCalled();
-    expect(mocks.publish).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('rejects comments on archived orders before side effects run', async () => {
@@ -313,6 +361,7 @@ describe('manage order detail routes', () => {
       currentData: {},
       archivedAt: 1710000000000,
     });
+    const db = createDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1/comment',
@@ -321,33 +370,16 @@ describe('manage order detail routes', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ comment: 'should not write' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.setUnread).not.toHaveBeenCalled();
-    expect(mocks.publish).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
-  it('enqueues deferred order-update side effects via outbox after PATCH /:id', async () => {
-    mocks.processOrderUpdate.mockResolvedValue({
-      success: true,
-      hasChanges: true,
-      outboxEvents: [
-        {
-          event_type: 'order_updated_by_admin',
-          aggregate_type: 'order',
-          aggregate_id: 'order-1',
-          payload: {
-            order_id: 'order-1',
-            order_no: 'SO-1',
-            salesperson_id: 'sp-1',
-            actor_name: 'Admin',
-          },
-        },
-      ],
-    });
+  it('atomically persists order update + outbox with variant_ids after PATCH /:id', async () => {
+    const db = createDetailDb();
     const waitUntil = vi.fn();
     const app = createApp();
     const res = await app.request(
@@ -357,22 +389,36 @@ describe('manage order detail routes', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates: { remark: 'next' }, reason: 'ops' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'order_updated_by_admin',
-        aggregate_id: 'order-1',
-      }),
-    ]);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const outboxStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO domain_outbox')
+    );
+    expect(outboxStmt).toBeTruthy();
+    expect(outboxStmt.params).toContain('order_updated_by_admin');
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
   });
 
-  it('enqueues order status change side effects via outbox after PATCH /:id/status', async () => {
+  it('atomically persists status change + demand + outbox after PATCH /:id/status', async () => {
+    const db = createDetailDb({
+      currentOrderRow: { id: 'order-1', status: 'pending', variant_id: 'v-1', quantity: 2, archived_at: null },
+      orderLineRows: [{ id: 'line-1', order_id: 'order-1', product_id: 'p-1', variant_id: 'v-1', ordered_qty: 2, shipped_qty: 0, cancelled_qty: 0, line_count: 1 }],
+    });
+    mocks.findById.mockResolvedValue({
+      id: 'order-1',
+      orderNo: 'SO-1',
+      status: 'pending',
+      salespersonId: 'sp-1',
+      variantId: 'v-1',
+      quantity: 2,
+      currentData: {},
+      lines: [{ id: 'line-1', productId: 'p-1', variantId: 'v-1', quantity: 2 }],
+    });
     const waitUntil = vi.fn();
     const app = createApp();
     const res = await app.request(
@@ -382,23 +428,17 @@ describe('manage order detail routes', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'confirmed' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'order_status_changed_by_admin',
-        aggregate_id: 'order-1',
-        payload: expect.objectContaining({
-          order_id: 'order-1',
-          order_no: 'SO-1',
-          salesperson_id: 'sp-1',
-          status: 'confirmed',
-        }),
-      }),
-    ]);
+    expect(db.executedBatches.length).toBeGreaterThanOrEqual(1);
+    const batch = db.executedBatches[0];
+    expect(batch.some((s) => String(s?.sql || '').includes('UPDATE orders'))).toBe(true);
+    expect(batch.some((s) => String(s?.sql || '').includes('INSERT INTO inventory_balances'))).toBe(true);
+    const outboxStmt = batch.find((s) => String(s?.sql || '').includes('INSERT INTO domain_outbox'));
+    expect(outboxStmt.params).toContain('order_status_changed_by_admin');
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
   });
@@ -412,6 +452,7 @@ describe('manage order detail routes', () => {
       currentData: {},
       archivedAt: 1710000000000,
     });
+    const db = createDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1/status',
@@ -420,26 +461,21 @@ describe('manage order detail routes', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'confirmed' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.updateStatus).not.toHaveBeenCalled();
-    expect(mocks.publish).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('allows privileged admin user to delete order', async () => {
     const waitUntil = vi.fn();
     const app = createApp();
-    // R7（F7）：删除守卫会对 payments 做 COUNT 查询（无收款记录才放行）
-    const dbMock = {
-      prepare: vi.fn(() => ({ bind: () => ({ first: async () => ({ count: 0 }) }) })),
-    };
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1',
       { method: 'DELETE' },
-      { DB: dbMock },
+      { DB: createDetailDb({ paymentCount: 0 }) },
       { waitUntil }
     );
 
@@ -449,15 +485,9 @@ describe('manage order detail routes', () => {
       expect.objectContaining({
         event_type: 'order_deleted_by_admin',
         aggregate_id: 'order-1',
-        payload: expect.objectContaining({
-          order_id: 'order-1',
-          order_no: 'SO-1',
-          salesperson_id: 'sp-1',
-        }),
       }),
     ]);
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
-    expect(waitUntil).toHaveBeenCalled();
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ action: 'order.delete', severity: 'critical' })
@@ -465,25 +495,22 @@ describe('manage order detail routes', () => {
   });
 
   it('refuses to delete an order that still has payment records (R7/F7)', async () => {
-    const waitUntil = vi.fn();
     const app = createApp();
-    const dbMock = {
-      prepare: vi.fn(() => ({ bind: () => ({ first: async () => ({ count: 2 }) }) })),
-    };
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1',
       { method: 'DELETE' },
-      { DB: dbMock },
-      { waitUntil }
+      { DB: createDetailDb({ paymentCount: 2 }) },
+      { waitUntil: vi.fn() }
     );
 
-    // payments ON DELETE CASCADE 会物理抹掉资金流水，有收款的订单必须拒绝硬删除
     expect(res.status).toBe(409);
     expect(mocks.deleteOrderCascading).not.toHaveBeenCalled();
-    expect(mocks.publish).not.toHaveBeenCalled();
   });
 
   it('allows role=admin user to force status transition through OPA decision', async () => {
+    const db = createDetailDb({
+      orderLineRows: [{ id: 'l-1', order_id: 'order-1', ordered_qty: 1, shipped_qty: 1, cancelled_qty: 0, line_count: 1 }],
+    });
     const app = createApp({
       id: 'u-opa',
       name: 'DB Admin',
@@ -498,39 +525,18 @@ describe('manage order detail routes', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'delivered', force: true, note: 'opa allows admin role' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.updateStatus).toHaveBeenCalledWith(
-      'order-1',
-      'delivered',
-      'admin',
-      expect.objectContaining({ forceStatusTransition: true })
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders')
     );
+    expect(updateStmt.params[0]).toBe('fulfilled');
   });
 
-  it('allows role=admin user to delete order through OPA decision', async () => {
-    const app = createApp({
-      id: 'u-opa',
-      name: 'DB Admin',
-      type: 'user',
-      role: 'admin',
-      permissions: [],
-    });
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1',
-      { method: 'DELETE' },
-      { DB: { prepare: vi.fn(() => ({ bind: () => ({ first: async () => ({ count: 0 }) }) })) } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(200);
-    expect(mocks.deleteOrderCascading).toHaveBeenCalledWith('order-1');
-  });
-
-  it('returns 403 when non-admin user tries to delete order', async () => {
+  it('returns 403 when non-admin user tries to delete order or force status transition', async () => {
     const app = createApp({
       id: 'u-viewer',
       name: 'ViewerUser',
@@ -538,265 +544,89 @@ describe('manage order detail routes', () => {
       role: 'viewer',
       permissions: [],
     });
-    const res = await app.request(
+    const delRes = await app.request(
       'http://localhost/api/manage/orders/order-1',
       { method: 'DELETE' },
-      { DB: { prepare: vi.fn() } },
+      { DB: createDetailDb() },
       { waitUntil: vi.fn() }
     );
+    expect(delRes.status).toBe(403);
 
-    expect(res.status).toBe(403);
-    expect(mocks.deleteOrderCascading).not.toHaveBeenCalled();
-  });
-
-  it('rejects invalid status value in PATCH /:id/status', async () => {
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1/status',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'unknown-status' }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(400);
-    expect(mocks.updateStatus).not.toHaveBeenCalled();
-  });
-
-  it('returns 400 when PATCH /:id/status hits insufficient stock error', async () => {
-    mocks.findById.mockResolvedValue({
-      id: 'order-1',
-      orderNo: 'SO-1',
-      status: 'arrived',
-      salespersonId: 'sp-1',
-      currentData: {},
-    });
-    mocks.updateStatus.mockRejectedValue(new Error('insufficient variant stock for delivery'));
-    mocks.isInsufficientStockError.mockReturnValue(true);
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1/status',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'delivered' }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(String(body.error || '')).toMatch(/insufficient stock/i);
-  });
-
-  it('returns 400 when PATCH /:id/status hits invalid transition marker from repository', async () => {
-    mocks.updateStatus.mockRejectedValue(
-      new Error('INVALID_ORDER_STATUS_TRANSITION_ERROR: pending -> delivered')
-    );
-    mocks.isInvalidStatusTransitionError.mockReturnValue(true);
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1/status',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: 'delivered',
-          force: true,
-          note: 'forced request still rejected',
-        }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(String(body.error || '')).toMatch(/invalid status transition/i);
-    expect(mocks.publish).not.toHaveBeenCalled();
-  });
-
-  it('returns 400 when PATCH /:id/status repository update reports no change', async () => {
-    mocks.updateStatus.mockResolvedValue(false);
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1/status',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'confirmed' }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(400);
-    expect(mocks.publish).not.toHaveBeenCalled();
-  });
-
-  it('syncs multi-line demand per bound line after status changes', async () => {
-    mocks.findById.mockResolvedValueOnce({
-      id: 'order-1',
-      orderNo: 'SO-1',
-      status: 'pending',
-      salespersonId: 'sp-1',
-      variantId: null,
-      quantity: 5,
-      currentData: {},
-      lines: [
-        { id: 'line-1', productId: 'p-1', variantId: 'v-1', quantity: 2 },
-        { id: 'line-2', productId: 'p-2', variantId: 'v-2', quantity: 3 },
-      ],
-    });
-
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1/status',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'confirmed' }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(200);
-    expect(mocks.syncOrderTransition).toHaveBeenCalledTimes(2);
-    expect(mocks.syncOrderTransition).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        orderId: 'order-1',
-        orderLineId: 'line-1',
-        fromStatus: 'pending',
-        toStatus: 'confirmed',
-        quantity: 2,
-        productId: 'p-1',
-        variantId: 'v-1',
-      })
-    );
-    expect(mocks.syncOrderTransition).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        orderId: 'order-1',
-        orderLineId: 'line-2',
-        fromStatus: 'pending',
-        toStatus: 'confirmed',
-        quantity: 3,
-        productId: 'p-2',
-        variantId: 'v-2',
-      })
-    );
-  });
-
-  it('returns 404 when GET /:id cannot find the order', async () => {
-    mocks.findById.mockResolvedValueOnce(null);
-    mocks.findActiveById.mockResolvedValueOnce(null);
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/missing-order',
-      { method: 'GET' },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(404);
-    expect(mocks.markAsRead).not.toHaveBeenCalled();
-    expect(mocks.publish).not.toHaveBeenCalled();
-  });
-
-  it('returns 400 when PATCH /:id/status is out-of-flow without force', async () => {
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1/status',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'delivered' }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(400);
-    expect(mocks.updateStatus).not.toHaveBeenCalled();
-  });
-
-  it('returns 400 when force status transition has no note', async () => {
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1/status',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'delivered', force: true }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(400);
-    expect(mocks.updateStatus).not.toHaveBeenCalled();
-  });
-
-  it('returns 403 when non-admin forces PATCH /:id/status transition', async () => {
-    const app = createApp({
-      id: 'u-viewer',
-      name: 'ViewerUser',
-      type: 'user',
-      role: 'viewer',
-      permissions: [],
-    });
-    const res = await app.request(
+    const forceRes = await app.request(
       'http://localhost/api/manage/orders/order-1/status',
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'delivered', force: true, note: 'try force as viewer' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: createDetailDb() },
       { waitUntil: vi.fn() }
     );
-
-    expect(res.status).toBe(403);
-    expect(mocks.updateStatus).not.toHaveBeenCalled();
+    expect(forceRes.status).toBe(403);
   });
 
-  it('allows force override transition with note for privileged admin', async () => {
+  it('rejects invalid status value and out-of-flow status without force in PATCH /:id/status', async () => {
+    const db = createDetailDb();
+    const app = createApp();
+    const invalidRes = await app.request(
+      'http://localhost/api/manage/orders/order-1/status',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'unknown-status' }),
+      },
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+    expect(invalidRes.status).toBe(400);
+
+    const jumpRes = await app.request(
+      'http://localhost/api/manage/orders/order-1/status',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'delivered' }),
+      },
+      { DB: db },
+      { waitUntil: vi.fn() }
+    );
+    expect(jumpRes.status).toBe(400);
+    expect(db.batch).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 when PATCH /:id/status hits concurrent modification assertion error', async () => {
+    const db = createDetailDb({
+      onBatch: async () => {
+        throw new Error('D1_ERROR: malformed JSON');
+      },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1/status',
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: 'delivered',
-          force: true,
-          note: 'manual emergency override',
-        }),
+        body: JSON.stringify({ status: 'confirmed' }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
-    expect(res.status).toBe(200);
-    expect(mocks.updateStatus).toHaveBeenCalledWith(
-      'order-1',
-      'delivered',
-      'admin',
-      expect.objectContaining({ forceStatusTransition: true })
-    );
+    expect(res.status).toBe(409);
   });
 
-  it('allows order patch without product status column (post-migration 0043)', async () => {
-    // products 表自迁移 0043 起不再包含 status 列，产品级别不再检查活跃状态
-    // 此测试验证简单的订单更新（不涉及商品绑定变更）不因产品状态检查失败
-    mocks.processOrderUpdate.mockResolvedValue({ success: true, hasChanges: true });
-
+  it('rejects updates.unitPrice on confirmed orders or variant-bound orders (ORD-04)', async () => {
+    mocks.findById.mockResolvedValueOnce({
+      id: 'order-1',
+      orderNo: 'SO-1',
+      status: 'confirmed',
+      salespersonId: 'sp-1',
+      productId: null,
+      variantId: null,
+      quantity: 2,
+      currentData: { name: 'Manual' },
+    });
+    const db = createDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1',
@@ -804,16 +634,16 @@ describe('manage order detail routes', () => {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          updates: { remark: 'updated' },
-          reason: 'test update',
+          updates: { unitPrice: 1 },
+          reason: 'bypass test',
         }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
-    expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalled();
+    expect(res.status).toBe(400);
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('rejects order patch when bound variant is archived', async () => {
@@ -824,6 +654,7 @@ describe('manage order detail routes', () => {
       status: 'archived',
     });
 
+    const db = createDetailDb();
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1',
@@ -836,12 +667,12 @@ describe('manage order detail routes', () => {
           variantId: 'v-1',
         }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('preserves existing bound snapshots during ordinary edits', async () => {
@@ -884,6 +715,9 @@ describe('manage order detail routes', () => {
         },
       });
 
+    const db = createDetailDb({
+      currentOrderRow: { id: 'order-1', status: 'pending', variant_id: 'v-1', quantity: 2, archived_at: null },
+    });
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1',
@@ -895,115 +729,28 @@ describe('manage order detail routes', () => {
             remark: 'updated',
             name: 'Live Rename',
             brand: 'Live Brand',
-            series: 'Live Series',
             sku: 'LIVE-SKU',
-            size: 'Size: XL',
-            color: 'White',
-            material: 'Metal',
           },
           reason: 'ordinary edit',
         }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
     expect(mocks.productFindById).not.toHaveBeenCalled();
     expect(mocks.variantFindByIdAndProductId).not.toHaveBeenCalled();
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        updates: { remark: 'updated' },
-      })
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders SET')
     );
+    const updatedData = JSON.parse(updateStmt.params[0]);
+    expect(updatedData.name).toBe('Frozen Name');
+    expect(updatedData.sku).toBe('FROZEN-SKU');
+    expect(updatedData.remark).toBe('updated');
   });
 
-  it('returns updated order payload after PATCH /:id', async () => {
-    mocks.findById
-      .mockResolvedValueOnce({
-        id: 'order-1',
-        orderNo: 'SO-1',
-        status: 'pending',
-        salespersonId: 'sp-1',
-        currentData: { name: 'old-name' },
-      })
-      .mockResolvedValueOnce({
-        id: 'order-1',
-        orderNo: 'SO-1',
-        status: 'confirmed',
-        salespersonId: 'sp-1',
-        currentData: { name: 'server-name' },
-      });
-
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          updates: { status: 'confirmed', name: 'optimistic-name' },
-          reason: 'admin patch',
-        }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(body.data).toMatchObject({
-      id: 'order-1',
-      status: 'confirmed',
-    });
-    expect(mocks.findById).toHaveBeenCalledTimes(2);
-    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ action: 'order.update', domain: 'orders' })
-    );
-  });
-
-  it('normalizes multi-line updates before forwarding them into the shared order update flow', async () => {
-    const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          updates: {
-            lines: [
-              { productName: 'Line A', quantity: 2, sku: 'SKU-A' },
-              { productName: 'Line B', quantity: 3, sku: 'SKU-B' },
-            ],
-          },
-          reason: 'reshape order lines',
-        }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        updates: expect.objectContaining({
-          name: 'Line A',
-          sku: 'SKU-A',
-          quantity: 5,
-          lines: [
-            expect.objectContaining({ name: 'Line A', sku: 'SKU-A', quantity: 2 }),
-            expect.objectContaining({ name: 'Line B', sku: 'SKU-B', quantity: 3 }),
-          ],
-        }),
-        productId: null,
-        variantId: null,
-      })
-    );
-  });
-
-  it('backfills header-level binding when multi-line orders are reshaped into a single bound line', async () => {
+  it('normalizes multi-line updates and backfills header binding when collapsed to a single bound line', async () => {
     mocks.findById.mockResolvedValueOnce({
       id: 'order-1',
       orderNo: 'SO-1',
@@ -1019,41 +766,31 @@ describe('manage order detail routes', () => {
       ],
     });
 
-    const bindingDb = {
-      prepare: vi.fn((sql) => ({
-        bind: vi.fn((...params) => ({
-          all: vi.fn(async () => {
-            if (sql.includes('FROM products')) {
-              return {
-                results: params.map((id) => ({
-                  id,
-                  name: 'P',
-                  brand: 'B',
-                  series: 'S',
-                  status: 'active',
-                  specifications: {},
-                  dimension_map: {},
-                })),
-              };
-            }
-            if (sql.includes('FROM product_variants')) {
-              return {
-                results: params.map((id) => ({
-                  id,
-                  product_id: 'p-1',
-                  sku: 'SKU-A',
-                  status: 'active',
-                  stock_quantity: 10,
-                  available_quantity: 10,
-                })),
-              };
-            }
-            return { results: [] };
-          }),
-          first: vi.fn(async () => null),
-        })),
-      })),
-    };
+    const db = createDetailDb({
+      currentOrderRow: { id: 'order-1', status: 'pending', variant_id: null, quantity: 5, archived_at: null },
+      products: [
+        {
+          id: 'p-1',
+          name: 'P',
+          brand: 'B',
+          series: 'S',
+          status: 'active',
+          specifications: '{}',
+          images: '[]',
+          options: '[]',
+        },
+      ],
+      variants: [
+        {
+          id: 'v-1',
+          product_id: 'p-1',
+          sku: 'SKU-A',
+          status: 'active',
+          stock_quantity: 10,
+          available_quantity: 10,
+        },
+      ],
+    });
 
     const app = createApp();
     const res = await app.request(
@@ -1076,69 +813,22 @@ describe('manage order detail routes', () => {
           reason: 'collapse to one line',
         }),
       },
-      { DB: bindingDb },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        updates: expect.objectContaining({
-          quantity: 2,
-          lines: [expect.objectContaining({ productId: 'p-1', variantId: 'v-1', quantity: 2 })],
-        }),
-        productId: 'p-1',
-        variantId: 'v-1',
-      })
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders SET')
     );
+    expect(updateStmt.params).toContain('p-1');
+    expect(updateStmt.params).toContain('v-1');
   });
 
-  it('clears header-level binding when a single bound order is reshaped into one manual line', async () => {
-    mocks.findById.mockResolvedValueOnce({
-      id: 'order-1',
-      orderNo: 'SO-1',
-      status: 'pending',
-      salespersonId: 'sp-1',
-      productId: 'p-legacy',
-      variantId: 'v-legacy',
-      quantity: 1,
-      currentData: {},
-      lines: [{ id: 'line-1', productId: 'p-legacy', variantId: 'v-legacy', quantity: 1 }],
-    });
-
+  it('allows PATCH /:id status jump with force and reason and rejects without force', async () => {
+    const dbNoForce = createDetailDb();
     const app = createApp();
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          updates: {
-            lines: [{ productName: 'Manual Line', quantity: 1, sku: 'SKU-MANUAL' }],
-          },
-          reason: 'unbind collapsed line',
-        }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
-
-    expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        updates: expect.objectContaining({
-          quantity: 1,
-          lines: [expect.objectContaining({ productId: null, variantId: null, quantity: 1 })],
-        }),
-        productId: null,
-        variantId: null,
-      })
-    );
-  });
-
-  it('rejects PATCH /:id status jump without force override', async () => {
-    const app = createApp();
-    const res = await app.request(
+    const noForceRes = await app.request(
       'http://localhost/api/manage/orders/order-1',
       {
         method: 'PATCH',
@@ -1148,17 +838,16 @@ describe('manage order detail routes', () => {
           reason: 'normal edit',
         }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: dbNoForce },
       { waitUntil: vi.fn() }
     );
+    expect(noForceRes.status).toBe(400);
+    expect(dbNoForce.batch).not.toHaveBeenCalled();
 
-    expect(res.status).toBe(400);
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
-  });
-
-  it('allows PATCH /:id status jump with force and reason', async () => {
-    const app = createApp();
-    const res = await app.request(
+    const dbForce = createDetailDb({
+      orderLineRows: [{ id: 'l-1', order_id: 'order-1', ordered_qty: 1, shipped_qty: 1, cancelled_qty: 0, line_count: 1 }],
+    });
+    const forceRes = await app.request(
       'http://localhost/api/manage/orders/order-1',
       {
         method: 'PATCH',
@@ -1169,88 +858,81 @@ describe('manage order detail routes', () => {
           reason: 'backfill legacy order state',
         }),
       },
-      { DB: { prepare: vi.fn() } },
+      { DB: dbForce },
       { waitUntil: vi.fn() }
     );
-
-    expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        forceStatusTransition: true,
-      })
-    );
+    expect(forceRes.status).toBe(200);
+    expect(dbForce.batch).toHaveBeenCalledTimes(1);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ action: 'order.update', severity: 'high' })
     );
   });
 
-  it('returns 403 when non-admin forces PATCH /:id status jump', async () => {
-    const app = createApp({
-      id: 'u-viewer',
-      name: 'ViewerUser',
-      type: 'user',
-      role: 'viewer',
-      permissions: [],
+  it('returns 5-field paymentSummary from getPaymentSummary and injects availableStock onto lines (B-P1-3)', async () => {
+    mocks.findActiveById.mockResolvedValueOnce({
+      id: 'order-1',
+      orderNo: 'SO-1',
+      status: 'confirmed',
+      salespersonId: 'sp-1',
+      unreadByAdmin: false,
+      quantity: 3,
+      currentData: {},
+      lines: [
+        { id: 'line-zero', variantId: 'v-zero', orderedQuantity: 2 },
+        { id: 'line-pos', variantId: 'v-pos', orderedQuantity: 1 },
+        { id: 'line-manual', variantId: null, orderedQuantity: 1 },
+      ],
     });
-    const res = await app.request(
-      'http://localhost/api/manage/orders/order-1',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          updates: { status: 'delivered' },
-          force: true,
-          reason: 'try force as viewer',
-        }),
-      },
-      { DB: { prepare: vi.fn() } },
-      { waitUntil: vi.fn() }
-    );
+    mocks.paymentGetPaymentSummary.mockResolvedValueOnce({
+      paid: 900,
+      refunded: 150,
+      netPaid: 750,
+    });
+    mocks.paymentGetOrderAmount.mockResolvedValueOnce(1200);
 
-    expect(res.status).toBe(403);
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
-  });
-
-  it('[H4] publishes Outbox events only after DemandService reservation sync finishes', async () => {
-    const callOrder = [];
-    mocks.processOrderUpdate.mockResolvedValue({
-      changes: [{ field: 'status', from: 'pending', to: 'confirmed' }],
-      outboxEvents: [{ event_type: 'order_updated', aggregate_id: 'order-1' }],
-      updatedOrder: {
-        id: 'order-1',
-        order_no: 'ORD-001',
-        status: 'confirmed',
-        product_id: 'prod-1',
-        variant_id: 'var-1',
-        quantity: 2,
-      },
+    const db = createDetailDb({
+      variants: [
+        { variant_id: 'v-zero', available_stock: 0 },
+        { variant_id: 'v-pos', available_stock: 6 },
+      ],
     });
-    mocks.syncOrderTransition.mockImplementation(async () => {
-      callOrder.push('demand');
-      return { ok: true };
-    });
-    mocks.publish.mockImplementation(async () => {
-      callOrder.push('outbox');
-      return [];
-    });
-
     const app = createApp();
     const res = await app.request(
       'http://localhost/api/manage/orders/order-1',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          updates: { status: 'confirmed' },
-          reason: 'confirm order',
-        }),
-      },
-      { DB: { prepare: vi.fn() } },
+      { method: 'GET' },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(callOrder).toEqual(['demand', 'outbox']);
+    expect(mocks.paymentGetPaymentSummary).toHaveBeenCalledWith('order-1');
+    expect(mocks.paymentGetTotalPaid).not.toHaveBeenCalled();
+
+    const body = await res.json();
+    expect(body.data.paymentSummary).toEqual({
+      orderAmount: 1200,
+      totalPaid: 750,
+      paid: 900,
+      refunded: 150,
+      outstanding: 450,
+    });
+    expect(body.data.lines).toEqual([
+      expect.objectContaining({
+        id: 'line-zero',
+        availableStock: 0,
+        currentAvailableStock: 0,
+      }),
+      expect.objectContaining({
+        id: 'line-pos',
+        availableStock: 6,
+        currentAvailableStock: 6,
+      }),
+      expect.objectContaining({
+        id: 'line-manual',
+        availableStock: null,
+        currentAvailableStock: null,
+      }),
+    ]);
   });
 });

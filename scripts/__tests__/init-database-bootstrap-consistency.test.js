@@ -412,6 +412,51 @@ describe('SQLite full migration replay and bootstrap parity', () => {
     expect(migrated.triggers).toContain('trg_visual_search_quota_scope_insert');
     expect(migrated.triggers).toContain('trg_visual_search_quota_scope_update');
 
+    // 验证 0123 SOTA 安全与一致性治理表、列与索引已同步
+    expect(migrated.tables).toContain('login_lockouts');
+    expect(migrated.tables).toContain('store_inventory_ledger');
+    expect(migrated.tables).toContain('webhook_deliveries');
+    expect(migrated.tables).toContain('ai_rate_limit_buckets');
+    expect(oauthTokenCols).toContain('family_id');
+    expect(blobCols).toEqual(
+      expect.arrayContaining(['storage_key', 'gc_state', 'gc_lease_until', 'gc_token'])
+    );
+    expect(migrated.columnsByTable.ai_action_sessions.map((c) => c.name)).toEqual(
+      expect.arrayContaining([
+        'version',
+        'lease_until',
+        'idempotency_key',
+        'actor_scope_hash',
+        'effect_status',
+      ])
+    );
+    expect(migrated.columnsByTable.outbox_consumer_jobs.map((c) => c.name)).toContain(
+      'lease_epoch'
+    );
+    expect(migrated.columnsByTable.purchase_orders.map((c) => c.name)).toContain(
+      'cost_allocation_version'
+    );
+    expect(migrated.columnsByTable.purchase_order_items.map((c) => c.name)).toContain(
+      'settled_landed_cost'
+    );
+    expect(migrated.columnsByTable.stocktake_items.map((c) => c.name)).toContain('counted_at');
+    expect(migrated.columnsByTable.product_image_embeddings.map((c) => c.name)).toEqual(
+      expect.arrayContaining(['leased_by', 'lease_until'])
+    );
+    expect(migrated.columnsByTable.visual_search_snapshots.map((c) => c.name)).toContain(
+      'content_fingerprint'
+    );
+    expect(migrated.indexes).toContain('idx_api_keys_key_hash');
+    expect(migrated.indexes).toContain('idx_blobs_gc_state_eligible');
+    expect(migrated.indexes).toContain('idx_ai_action_sessions_idempotency_key');
+    expect(migrated.indexes).toContain('idx_email_delivery_logs_created_at');
+
+    // 验证 idx_vuc_system_code_norm_active 已升级为唯一索引
+    const vucUniqueIdx = migratedDb
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_vuc_system_code_norm_active'")
+      .get();
+    expect(String(vucUniqueIdx?.sql || '')).toMatch(/CREATE\s+UNIQUE\s+INDEX/i);
+
     const seedFolderIds = bootstrapDb
       .prepare("SELECT id FROM folders WHERE id IN ('root', 'sys_root', 'sys_products') ORDER BY id")
       .all()

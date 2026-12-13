@@ -30,10 +30,49 @@ const DEFAULT_OPTIONS: Omit<PdfExportOptions, 'filename'> = {
   scale: 2,
 };
 
+/**
+ * 为屏幕态 html2canvas 克隆节点激活亮色打印模式（.is-pdf-export），
+ * 解决 PrintTemplate 样式仅在 @media print 下生效及深色主题继承暗色 CSS 变量问题
+ */
+export function preparePdfExportClone(element: HTMLElement): HTMLElement {
+  const clone = element.cloneNode(true) as HTMLElement;
+  clone.classList.remove('hidden', 'dark');
+  clone.classList.add('is-pdf-export');
+  clone.style.display = 'block';
+  clone.style.position = 'absolute';
+  clone.style.top = '-9999px';
+  clone.style.left = '-9999px';
+  clone.style.width = '210mm';
+  clone.style.background = '#ffffff';
+  clone.style.color = '#111827';
+  clone.style.colorScheme = 'light';
+  clone.setAttribute('data-theme', 'light');
+
+  // 激活后代所有 .print-template 节点（常见场景：element 为外层容器，内部嵌套 PrintTemplate）
+  const nestedTemplates = clone.querySelectorAll('.print-template');
+  nestedTemplates.forEach((node) => {
+    node.classList.remove('hidden');
+    node.classList.add('is-pdf-export');
+  });
+
+  return clone;
+}
+
 export function usePdfExport() {
   const { addToast } = useToast();
   const { t } = useI18n();
   const isExporting: Ref<boolean> = ref(false);
+
+  /**
+   * 规范化文件名，移除特殊字符并确保非空
+   */
+  const sanitizeFilename = (name: string): string => {
+    const cleaned = String(name || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, '_')
+      .replace(/^_+|_+$/g, '');
+    return cleaned || 'document';
+  };
 
   /**
    * 导出 DOM 元素为 PDF
@@ -47,16 +86,7 @@ export function usePdfExport() {
     let clone: HTMLElement | null = null;
 
     try {
-      // 克隆元素使其在屏幕外可见
-      clone = element.cloneNode(true) as HTMLElement;
-      clone.classList.remove('hidden');
-      clone.style.display = 'block';
-      clone.style.position = 'absolute';
-      clone.style.top = '-9999px';
-      clone.style.left = '-9999px';
-      clone.style.width = '210mm';
-      clone.style.background = 'white';
-
+      clone = preparePdfExportClone(element);
       document.body.appendChild(clone);
 
       const mergedOptions = { ...DEFAULT_OPTIONS, ...options };
@@ -66,11 +96,14 @@ export function usePdfExport() {
       await html2pdf()
         .set({
           margin: mergedOptions.margin,
-          // 在导出入口统一 sanitize：调用方传入的文件名可能来自单号/标题等
-          // 动态数据，非法字符在此兜底，不依赖每个调用方记得先处理
           filename: `${sanitizeFilename(mergedOptions.filename)}.pdf`,
           image: { type: 'jpeg', quality: mergedOptions.imageQuality },
-          html2canvas: { scale: mergedOptions.scale, useCORS: true, logging: false },
+          html2canvas: {
+            scale: mergedOptions.scale,
+            useCORS: true,
+            logging: false,
+            backgroundColor: '#ffffff',
+          },
           jsPDF: {
             unit: 'mm',
             format: mergedOptions.format,
@@ -91,19 +124,11 @@ export function usePdfExport() {
         type: 'error',
       });
     } finally {
-      // 确保克隆元素始终被清理，即使 html2pdf 抛出异常
       if (clone?.parentNode) {
         document.body.removeChild(clone);
       }
       isExporting.value = false;
     }
-  };
-
-  /**
-   * 规范化文件名，移除特殊字符
-   */
-  const sanitizeFilename = (name: string): string => {
-    return name.replace(/[^a-zA-Z0-9一-龥_-]/g, '_');
   };
 
   return {

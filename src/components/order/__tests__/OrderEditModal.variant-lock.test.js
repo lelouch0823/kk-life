@@ -6,10 +6,6 @@ vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({ t: (key) => key }),
 }));
 
-vi.mock('@/composables/useSalesToken', () => ({
-  useSalesToken: () => ({ token: { value: 'sales-token' } }),
-}));
-
 const baseOrder = {
   id: 'order-1',
   orderNo: 'SO-1001',

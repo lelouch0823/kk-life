@@ -14,19 +14,19 @@ export function createAIRequestContext(input = {}) {
   let abortReason = null;
   const spans = [];
   const requestId = input.requestId || generateId();
-  const traceId = input.traceId || generateId();
+  const traceId = String(input.traceId || '').trim() || generateId();
 
-  // Helper to set abort reason only if not already set (sticky behavior)
+  // 粘性中止原因（仅记录首个触发原因）
   const setAbortReason = (reason) => {
     if (abortReason === null) {
       abortReason = reason;
     }
   };
 
-  // Adopt external signal if provided
+  // 绑定外部 AbortSignal 并支持 dispose 主动卸载，避免监听器残留
   const externalSignal = input.signal;
+  let onExternalAbort = null;
   if (externalSignal instanceof AbortSignal) {
-    // If already aborted, capture the reason and abort our controller immediately
     if (externalSignal.aborted) {
       const reason = externalSignal.reason || 'external_abort';
       setAbortReason(reason);
@@ -34,13 +34,14 @@ export function createAIRequestContext(input = {}) {
         controller.abort(reason);
       }
     } else {
-      // Forward external aborts to our controller
-      externalSignal.addEventListener('abort', () => {
-        setAbortReason(externalSignal.reason || 'external_abort');
+      onExternalAbort = () => {
+        const reason = externalSignal.reason || 'external_abort';
+        setAbortReason(reason);
         if (!controller.signal.aborted) {
-          controller.abort(externalSignal.reason);
+          controller.abort(reason);
         }
-      });
+      };
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
   }
 
@@ -53,7 +54,19 @@ export function createAIRequestContext(input = {}) {
     signal: controller.signal,
     abort(reason = 'aborted') {
       setAbortReason(reason);
-      controller.abort(reason);
+      if (!controller.signal.aborted) {
+        controller.abort(reason);
+      }
+    },
+    dispose() {
+      if (externalSignal && onExternalAbort) {
+        try {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        } catch {
+          // ignore cleanup failures
+        }
+        onExternalAbort = null;
+      }
     },
     getAbortReason() {
       return abortReason || controller.signal.reason || null;

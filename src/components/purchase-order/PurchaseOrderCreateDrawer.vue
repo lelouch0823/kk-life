@@ -2,27 +2,23 @@
   <Modal
     :model-value="show"
     size="6xl"
-    :closable="false"
+    :closable="!creating"
+    :close-on-backdrop="!creating"
+    :labelled-by="titleId"
     body-class="!p-0"
     @update:model-value="handleModalVisibilityChange"
   >
     <template #header>
-      <div class="flex items-start justify-between gap-4">
-        <div>
-          <p class="text-xs font-semibold tracking-[0.18em] text-(--text-muted) uppercase">
-            {{ t('purchaseOrder.ui.eyebrowDraftBuilder', 'Draft Builder') }}
-          </p>
-          <h2 class="mt-1 text-xl font-bold text-(--text-main)">
-            {{ t('purchaseOrder.action.create') }}
-          </h2>
-          <p class="mt-1 text-sm text-(--text-secondary)">
-            {{ t('purchaseOrder.ui.createHint', '先设置成本策略，再补充采购商品和关联预定单。') }}
-          </p>
-        </div>
-        <AppButton
-      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
-          <AppIcon name="x-mark" class="size-5" />
-        </AppButton>
+      <div class="min-w-0 flex-1">
+        <p class="text-xs font-semibold tracking-[0.18em] text-(--text-muted) uppercase">
+          {{ t('purchaseOrder.ui.eyebrowDraftBuilder', 'Draft Builder') }}
+        </p>
+        <h2 :id="titleId" class="mt-1 text-xl font-bold text-(--text-main)">
+          {{ t('purchaseOrder.action.create') }}
+        </h2>
+        <p class="mt-1 text-sm text-(--text-secondary)">
+          {{ t('purchaseOrder.ui.createHint', '先设置成本策略，再补充采购商品和关联预定单。') }}
+        </p>
       </div>
     </template>
 
@@ -44,9 +40,6 @@
             <StatusBadge variant="success">
               {{ t('purchaseOrder.form.totalQty') }} {{ totalCreateQty }}
             </StatusBadge>
-            <StatusBadge v-if="shortageItems.length > 0" variant="warning">
-              {{ t('purchaseOrder.form.quantityWarning') }} {{ shortageItems.length }}
-            </StatusBadge>
           </div>
         </div>
 
@@ -61,6 +54,7 @@
             <AppInput
               data-testid="purchase-order-create-remark"
               :model-value="createForm.remark"
+              :disabled="creating"
               type="text"
               class="mt-2"
               :placeholder="t('purchaseOrder.form.remarkPlaceholder')"
@@ -79,6 +73,7 @@
               <AppSelect
                 :id="currencySelectId"
                 :model-value="createForm.currency"
+                :disabled="creating"
                 :options="currencyOptions"
                 :placeholder="t('purchaseOrder.form.currency')"
                 size="sm"
@@ -95,6 +90,7 @@
               </label>
               <AppInput
                 :model-value="createForm.estimated_shipping_cost"
+                :disabled="creating"
                 type="number"
                 numeric
                 step="0.01"
@@ -112,6 +108,7 @@
               </label>
               <AppInput
                 :model-value="createForm.estimated_tariff_cost"
+                :disabled="creating"
                 type="number"
                 numeric
                 step="0.01"
@@ -129,6 +126,7 @@
               </label>
               <AppSelect
                 :model-value="createForm.allocation_method"
+                :disabled="creating"
                 :options="allocationMethodOptions"
                 :placeholder="t('purchaseOrder.form.byQuantity')"
                 size="sm"
@@ -158,7 +156,12 @@
               </h3>
             </div>
           </template>
-          <AppButton variant="outline" size="sm" @click="$emit('open-order-picker', 'create')">
+          <AppButton
+            variant="outline"
+            size="sm"
+            :disabled="creating"
+            @click="$emit('open-order-picker', 'create')"
+          >
             <template #icon-left>
               <AppIcon name="clipboard-document-list" class="size-3.5" />
             </template>
@@ -168,6 +171,7 @@
             data-testid="purchase-order-open-product-picker-create"
             variant="white"
             size="sm"
+            :disabled="creating"
             @click="$emit('open-product-picker', 'create')"
           >
             <template #icon-left>
@@ -198,8 +202,8 @@
               >
                 <AppImage
                   v-if="row.image"
-                  :src="getFileUrl(row.image)"
-                  :alt="row.name"
+                  :src="resolveImageUrl(row.image)"
+                  :alt="row.product_name || t('purchaseOrder.table.product')"
                   class="size-full"
                 />
                 <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
@@ -225,27 +229,45 @@
             </div>
           </template>
           <template #cell-quantity="{ row }">
-            <div class="flex flex-col items-center">
-              <AppInput
-                v-model="row.quantity"
-                type="number"
-                numeric
-                min="1"
-                class="w-20 text-center"
-                size="sm"
-              />
-              <span
-                v-if="row.required_quantity && row.quantity < row.required_quantity"
-                class="mt-1 text-xs font-medium text-danger"
-              >
-                {{ t('purchaseOrder.form.quantityWarning') }} ({{ row.required_quantity }})
-              </span>
+            <div class="flex flex-col items-center gap-1">
+              <!-- 关联预订单行数量严格锁定等于订单待采量，与后端强制校验对齐 -->
+              <template v-if="row.pre_order_id">
+                <div
+                  data-testid="purchase-order-create-locked-qty"
+                  class="inline-flex items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-muted)/70 px-2.5 py-1 font-mono text-sm font-semibold tabular-nums text-(--text-main)"
+                  :title="t('purchaseOrder.form.preOrderQtyLockedHint', '关联预定单数量已锁定为订单待采量')"
+                >
+                  <AppIcon name="lock-closed" class="size-3.5 text-(--text-muted)" />
+                  <span>{{ row.required_quantity ?? row.quantity }}</span>
+                </div>
+              </template>
+              <template v-else>
+                <AppInput
+                  v-model="row.quantity"
+                  :disabled="creating"
+                  type="number"
+                  numeric
+                  min="1"
+                  max="99999"
+                  step="1"
+                  class="w-20 text-center"
+                  size="sm"
+                />
+                <span
+                  v-if="formatQuantityConstraintHint(row)"
+                  class="text-[11px] text-(--text-muted)"
+                >
+                  {{ formatQuantityConstraintHint(row) }}
+                </span>
+              </template>
             </div>
           </template>
           <template #cell-unitCost="{ row }">
-            <div class="flex justify-end">
+            <div class="flex items-center justify-end gap-1">
+              <span class="text-xs text-(--text-secondary)">{{ currencySymbol }}</span>
               <AppInput
                 v-model="row.unit_cost"
+                :disabled="creating"
                 type="number"
                 numeric
                 step="0.01"
@@ -259,7 +281,7 @@
             <div class="flex justify-center">
               <StatusBadge :variant="row.pre_order_id ? 'info' : 'default'">
                 <template v-if="row.pre_order_id">
-                  {{ t('purchaseOrder.form.sourceOrder') }}
+                  {{ row.order_no || t('purchaseOrder.form.sourceOrder') }}
                 </template>
                 <template v-else>
                   {{ t('purchaseOrder.form.sourceStock') }}
@@ -272,6 +294,7 @@
               <AppButton
                 variant="ghost"
                 size="sm"
+                :disabled="creating"
                 :aria-label="t('purchaseOrder.form.removeItem')"
                 class="h-8 w-8 px-0"
                 @click="$emit('remove-item', index)"
@@ -298,7 +321,10 @@
           </div>
         </template>
         <AppButton
-      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
+          variant="secondary"
+          :disabled="creating"
+          @click="handleCancel"
+        >
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton
@@ -316,6 +342,8 @@
 
 <script setup>
 import { computed, useId } from 'vue';
+import { CURRENCY_SYMBOLS } from '@/constants/currency';
+import { resolvePurchaseOrderMediaUrl } from '@/utils/purchase-order-request';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import StatePanel from '@/design-system/composed/StatePanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -327,6 +355,7 @@ import AppSelect from '@/components/ui/Select.vue';
 import AppTable from '@/components/ui/AppTable.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 
+const titleId = useId();
 const currencySelectId = useId();
 
 const props = defineProps({
@@ -337,10 +366,8 @@ const props = defineProps({
   allocationMethodOptions: { type: Array, default: () => [] },
   poItems: { type: Array, default: () => [] },
   totalCreateQty: { type: Number, default: 0 },
-  shortageItems: { type: Array, default: () => [] },
-  // 创建请求进行中：提交按钮据此禁用，防止双击产生重复采购单
   creating: { type: Boolean, default: false },
-  getFileUrl: { type: Function, required: true },
+  getFileUrl: { type: Function, default: resolvePurchaseOrderMediaUrl },
 });
 
 const emit = defineEmits([
@@ -352,9 +379,42 @@ const emit = defineEmits([
   'update:create-form',
 ]);
 
+const currencySymbol = computed(() => {
+  const code = String(props.createForm?.currency || 'CNY').toUpperCase();
+  return CURRENCY_SYMBOLS[code] || code;
+});
+
+const resolveImageUrl = (raw) => {
+  const normalized = resolvePurchaseOrderMediaUrl(raw);
+  if (!normalized) return '';
+  if (
+    normalized.startsWith('/file/') ||
+    normalized.startsWith('http://') ||
+    normalized.startsWith('https://') ||
+    normalized.startsWith('data:') ||
+    normalized.startsWith('blob:')
+  ) {
+    return normalized;
+  }
+  return props.getFileUrl(raw);
+};
+
+const formatQuantityConstraintHint = (row) => {
+  const parts = [];
+  if (Number(row?.moq || 0) > 1) parts.push(`MOQ ${row.moq}`);
+  if (Number(row?.pack_size || 0) > 1) parts.push(`×${row.pack_size}`);
+  if (Number(row?.order_step || 0) > 1) parts.push(`+${row.order_step}`);
+  return parts.join(' · ');
+};
+
+const handleCancel = () => {
+  if (props.creating) return;
+  emit('close');
+};
+
 const handleModalVisibilityChange = (nextVisible) => {
   if (!nextVisible) {
-    emit('close');
+    handleCancel();
   }
 };
 

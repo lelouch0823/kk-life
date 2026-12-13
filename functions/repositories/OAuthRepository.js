@@ -1,7 +1,12 @@
 import { generatePrefixedId } from '../_shared/utils.js';
+import { bytesToBase64Url, sha256Hex, timingSafeCompare } from '../api/utils/crypto.js';
+import { generateId } from '../api/utils/id.js';
 import { parseJsonArray, safeJsonParse } from '../api/utils/json.js';
 import { buildSetClause } from '../api/utils/sql.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
+import { buildPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
+import { executeAtomicBatch } from '../lib/db/batch.js';
+import { NotFoundError } from '../lib/hono/errors.js';
 
 /** 允许动态更新 oauth_clients 的列名白名单 */
 const ALLOWED_CLIENT_UPDATE_COLUMNS = new Set([
@@ -16,22 +21,56 @@ const ALLOWED_CLIENT_UPDATE_COLUMNS = new Set([
 /** 允许按令牌值查询与原地升级哈希的列名白名单 */
 const ALLOWED_TOKEN_LOOKUP_COLUMNS = new Set(['access_token', 'refresh_token']);
 
+const CLIENT_SECRET_V2_PREFIX = 'v2:';
+const CLIENT_SECRET_V2_DOMAIN = 'oauth-client-secret:v2:';
+
 /**
- * 计算字符串的 SHA-256 哈希（hex 编码）
+ * 计算字符串的 SHA-256 哈希（hex 编码，兼容历史 OAuth 令牌与密钥）
  * @param {string} secret
  * @returns {Promise<string>}
  */
 export async function hashSecret(secret) {
-  const data = new TextEncoder().encode(secret);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return sha256Hex(String(secret));
 }
 
 /**
- * 生成 128-bit 熵的令牌值（S-L8：16 hex = 64bit 不足以满足令牌熵最佳实践）。
- * 令牌以 SHA-256 哈希形式入库（S-M1），原文仅在签发响应中出现一次。
+ * 生成 256-bit 高熵客户端密钥（32 字节 Base64URL + ocs_ 前缀）
+ */
+export function generateClientSecretValue() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return `ocs_${bytesToBase64Url(bytes)}`;
+}
+
+/**
+ * 域分离加 pepper 哈希客户端密钥（缺失 pepper 时降级为纯 SHA-256 以兼容轻量单测）
+ */
+export async function hashClientSecret(secret, pepper = '') {
+  const normalizedPepper = String(pepper || '').trim();
+  if (!normalizedPepper) {
+    return hashSecret(secret);
+  }
+  const digest = await sha256Hex(`${CLIENT_SECRET_V2_DOMAIN}${normalizedPepper}:${secret}`);
+  return `${CLIENT_SECRET_V2_PREFIX}${digest}`;
+}
+
+/**
+ * 恒时校验客户端密钥：自动识别 v2 域分离加 pepper 哈希与历史无盐 SHA-256 哈希
+ */
+export async function verifyClientSecretHash(inputSecret, storedHash, pepper = '') {
+  if (typeof inputSecret !== 'string' || typeof storedHash !== 'string' || !storedHash) {
+    return false;
+  }
+  if (storedHash.startsWith(CLIENT_SECRET_V2_PREFIX)) {
+    const expected = await hashClientSecret(inputSecret, pepper);
+    return timingSafeCompare(expected, storedHash);
+  }
+  const legacyHash = await hashSecret(inputSecret);
+  return timingSafeCompare(legacyHash, storedHash);
+}
+
+/**
+ * 生成 128-bit 熵的令牌值（S-L8）
  */
 function generateTokenValue(prefix) {
   const bytes = new Uint8Array(16);
@@ -42,7 +81,10 @@ function generateTokenValue(prefix) {
   return `${prefix}${hex}`;
 }
 
-function serializeAuthorizationCodeScopes(scopes = [], { codeChallenge = null, codeChallengeMethod = null } = {}) {
+function serializeAuthorizationCodeScopes(
+  scopes = [],
+  { codeChallenge = null, codeChallengeMethod = null } = {}
+) {
   const normalizedScopes = Array.isArray(scopes) ? scopes : [];
   if (!codeChallenge) {
     return JSON.stringify(normalizedScopes);
@@ -79,6 +121,10 @@ function parseAuthorizationCodeScopes(rawValue) {
   };
 }
 
+function isMissingFamilyIdColumnError(err) {
+  return /no such column:\s*family_id/i.test(String(err?.message || err || ''));
+}
+
 /**
  * OAuth2.0 数据访问层
  * @module repositories/OAuthRepository
@@ -87,9 +133,11 @@ export class OAuthRepository {
   constructor(db, deps = {}) {
     this.db = db;
     this.now = deps.now || (() => Date.now());
+    this.pepper = String(deps.pepper || '').trim();
     this.clientIdFactory = deps.clientIdFactory || (() => generatePrefixedId('oacli_'));
     this.codeIdFactory = deps.codeIdFactory || (() => generatePrefixedId('oacode_'));
     this.tokenIdFactory = deps.tokenIdFactory || (() => generatePrefixedId('oatok_'));
+    this.familyIdFactory = deps.familyIdFactory || (() => generateId());
   }
 
   // ============================================
@@ -126,6 +174,15 @@ export class OAuthRepository {
     return row ? this._rowToClient(row, { includeSecret: true }) : null;
   }
 
+  async isUserActive(userId) {
+    if (!userId) return false;
+    const row = await this.db
+      .prepare('SELECT is_active FROM users WHERE id = ? LIMIT 1')
+      .bind(userId)
+      .first();
+    return Boolean(row && (row.is_active === 1 || row.is_active === true));
+  }
+
   async createClient({
     name,
     description,
@@ -136,8 +193,8 @@ export class OAuthRepository {
   }) {
     const id = this.clientIdFactory();
     const clientId = generatePrefixedId('oc_');
-    const clientSecret = generatePrefixedId('ocs_');
-    const hashedSecret = await hashSecret(clientSecret);
+    const clientSecret = generateClientSecretValue();
+    const hashedSecret = await hashClientSecret(clientSecret, this.pepper);
     const timestamp = this.now();
     await this.db
       .prepare(
@@ -185,17 +242,56 @@ export class OAuthRepository {
   }
 
   async deleteClient(id) {
-    const result = await this.db.prepare('DELETE FROM oauth_clients WHERE id = ?').bind(id).run();
-    return Number(result?.meta?.changes || 0) > 0;
+    const existing = await this.getClientById(id);
+    if (!existing) return false;
+    const timestamp = this.now();
+    await executeAtomicBatch(this.db, [
+      this.db
+        .prepare('UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE client_id = ? AND revoked = 0')
+        .bind(timestamp, existing.clientId),
+      this.db
+        .prepare('DELETE FROM oauth_authorization_codes WHERE client_id = ?')
+        .bind(existing.clientId),
+      this.db.prepare('DELETE FROM oauth_clients WHERE id = ?').bind(id),
+    ]);
+    return true;
   }
 
+  /**
+   * 轮换客户端密钥（CORE-04）：
+   * 1. 目标不存在抛出 404 NotFoundError；
+   * 2. 生成 256-bit 高熵新密钥并同 batch 原子更新 + 吊销该应用全部旧令牌。
+   */
   async regenerateSecret(id) {
-    const newSecret = generatePrefixedId('ocs_');
-    const hashedSecret = await hashSecret(newSecret);
-    await this.db
-      .prepare('UPDATE oauth_clients SET client_secret = ?, updated_at = ? WHERE id = ?')
-      .bind(hashedSecret, this.now(), id)
-      .run();
+    const existing = await this.getClientById(id);
+    if (!existing) {
+      throw new NotFoundError('应用不存在');
+    }
+
+    const newSecret = generateClientSecretValue();
+    const hashedSecret = await hashClientSecret(newSecret, this.pepper);
+    const timestamp = this.now();
+
+    try {
+      await executeAtomicBatch(this.db, [
+        this.db
+          .prepare('UPDATE oauth_clients SET client_secret = ?, updated_at = ? WHERE id = ?')
+          .bind(hashedSecret, timestamp, id),
+        buildPreviousWriteAssertionStatement(this.db),
+        this.db
+          .prepare(
+            'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE client_id = ? AND revoked = 0'
+          )
+          .bind(timestamp, existing.clientId),
+      ]);
+    } catch (error) {
+      const msg = String(error?.message || error || '');
+      if (msg.includes('malformed JSON') || msg.includes('malformed json')) {
+        throw new NotFoundError('应用不存在');
+      }
+      throw error;
+    }
+
     return newSecret;
   }
 
@@ -232,8 +328,6 @@ export class OAuthRepository {
   }
 
   async consumeAuthorizationCode(code) {
-    // S-M2：原子消费——授权码以 SHA-256 哈希存储（兼容迁移期存量明文），
-    // 单条条件 UPDATE 按 changes() 判定归属，两个并发提交同一 code 只有一个能成功
     const codeHash = await hashSecret(code);
     const result = await this.db
       .prepare(
@@ -263,9 +357,6 @@ export class OAuthRepository {
   // 访问令牌
   // ============================================
 
-  /**
-   * 签发新令牌值（调用方将返回的原文交给客户端，服务端只存哈希）
-   */
   generateAccessTokenValue() {
     return generateTokenValue('oat_');
   }
@@ -275,8 +366,7 @@ export class OAuthRepository {
   }
 
   /**
-   * 创建令牌行：access/refresh 一律以 SHA-256 哈希入库（S-M1）。
-   * 入参 accessToken/refreshToken 为原文；出参回传原文。
+   * 创建令牌行：access/refresh 一律以 SHA-256 哈希入库，同时绑定独立 family_id（CORE-07）。
    */
   async createToken({
     clientId,
@@ -284,6 +374,7 @@ export class OAuthRepository {
     scopes,
     accessToken,
     refreshToken,
+    familyId = this.familyIdFactory(),
     expiresInMs = 3600000,
     refreshExpiresInMs = MS_PER_DAY,
   }) {
@@ -291,46 +382,76 @@ export class OAuthRepository {
     const timestamp = this.now();
     const expiresAt = timestamp + expiresInMs;
     const refreshExpiresAt = refreshToken ? timestamp + refreshExpiresInMs : null;
-    await this.db
-      .prepare(
-        `INSERT INTO oauth_tokens (id, access_token, refresh_token, client_id, user_id, scopes, expires_at, refresh_expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(
-        id,
-        await hashSecret(accessToken),
-        refreshToken ? await hashSecret(refreshToken) : null,
-        clientId,
-        userId,
-        JSON.stringify(scopes),
-        expiresAt,
-        refreshExpiresAt,
-        timestamp
-      )
-      .run();
-    return { accessToken, refreshToken, expiresAt, scopes };
+    const accessHash = await hashSecret(accessToken);
+    const refreshHash = refreshToken ? await hashSecret(refreshToken) : null;
+    const scopesJson = JSON.stringify(scopes);
+
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO oauth_tokens (id, access_token, refresh_token, client_id, user_id, scopes, expires_at, refresh_expires_at, created_at, family_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          id,
+          accessHash,
+          refreshHash,
+          clientId,
+          userId,
+          scopesJson,
+          expiresAt,
+          refreshExpiresAt,
+          timestamp,
+          familyId
+        )
+        .run();
+    } catch (err) {
+      if (!isMissingFamilyIdColumnError(err)) throw err;
+      await this.db
+        .prepare(
+          `INSERT INTO oauth_tokens (id, access_token, refresh_token, client_id, user_id, scopes, expires_at, refresh_expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          id,
+          accessHash,
+          refreshHash,
+          clientId,
+          userId,
+          scopesJson,
+          expiresAt,
+          refreshExpiresAt,
+          timestamp
+        )
+        .run();
+    }
+    return { accessToken, refreshToken, expiresAt, scopes, familyId };
   }
 
   /**
-   * 按原文查令牌：优先哈希匹配；未命中时回退匹配存量明文行并
-   * 原地升级为哈希（迁移期兼容，升级完成后回退分支自然失效）。
-   * @returns {Promise<{row: Object, upgraded: boolean}|null>}
+   * 按原文查活跃令牌（CORE-04 读侧纵深防御）：
+   * 单条 SQL JOIN oauth_clients + users 强检 oc.enabled = 1 AND u.is_active = 1 AND ot.revoked = 0，
+   * 确保禁用 OAuth 应用或删除/禁用成员后存量 access/refresh 令牌立即失效。
    */
-  async _findTokenRowByValue(column, rawValue) {
+  async _findActiveTokenRowByValue(column, rawValue) {
     if (!ALLOWED_TOKEN_LOOKUP_COLUMNS.has(column)) {
       throw new Error(`Invalid token lookup column: ${String(column)}`);
     }
     const hashed = await hashSecret(rawValue);
-    const selectByHash = await this.db
-      .prepare(`SELECT * FROM oauth_tokens WHERE ${column} = ?`)
-      .bind(hashed)
-      .first();
+    const activeJoinSql = `SELECT ot.*
+       FROM oauth_tokens ot
+       JOIN oauth_clients oc ON oc.client_id = ot.client_id
+       JOIN users u ON u.id = ot.user_id
+       WHERE ot.${column} = ?
+         AND ot.revoked = 0
+         AND oc.enabled = 1
+         AND u.is_active = 1
+       LIMIT 1`;
+
+    const selectByHash = await this.db.prepare(activeJoinSql).bind(hashed).first();
     if (selectByHash) return { row: selectByHash, upgraded: true };
 
-    const legacyRow = await this.db
-      .prepare(`SELECT * FROM oauth_tokens WHERE ${column} = ?`)
-      .bind(rawValue)
-      .first();
+    const legacyRow = await this.db.prepare(activeJoinSql).bind(rawValue).first();
     if (legacyRow) {
       await this.db
         .prepare(`UPDATE oauth_tokens SET ${column} = ? WHERE id = ?`)
@@ -340,8 +461,15 @@ export class OAuthRepository {
     return legacyRow ? { row: legacyRow, upgraded: false } : null;
   }
 
+  /**
+   * 兼容别名：保留内部方法名供白名单列名防注入安全单测与既有调用复用。
+   */
+  async _findTokenRowByValue(column, rawValue) {
+    return this._findActiveTokenRowByValue(column, rawValue);
+  }
+
   async getTokenByAccessToken(accessToken) {
-    const found = await this._findTokenRowByValue('access_token', accessToken);
+    const found = await this._findActiveTokenRowByValue('access_token', accessToken);
     if (!found) return null;
     const { row } = found;
     if (row.revoked) return null;
@@ -350,7 +478,7 @@ export class OAuthRepository {
   }
 
   async getTokenByRefreshToken(refreshToken) {
-    const found = await this._findTokenRowByValue('refresh_token', refreshToken);
+    const found = await this._findActiveTokenRowByValue('refresh_token', refreshToken);
     if (!found) return null;
     const { row } = found;
     if (row.revoked) return null;
@@ -359,17 +487,7 @@ export class OAuthRepository {
   }
 
   /**
-   * 原子轮换 refresh token（审查 C-M1/S-L7）。
-   *
-   * 旧令牌吊销与新令牌签发在同一个 D1 batch 内原子完成：
-   * - 两个并发刷新同一 refresh_token，只有一个能命中 `revoked = 0` 的
-   *   条件吊销并换出新令牌，另一个进入重用检测分支；
-   * - 吊销命中但签发失败时整个 batch 回滚，客户端不会永久失去会话。
-   *
-   * 重用检测：提交已被吊销的 refresh_token 视为令牌泄露信号，
-   * 吊销该 client 的全部令牌（token family 全量吊销）。
-   *
-   * @returns {Promise<{token: Object|null, reuseDetected: boolean}>}
+   * 原子轮换 refresh token（继承原 family_id，避免单点竞争波及同客户端其他用户）。
    */
   async rotateRefreshToken({
     rawRefreshToken,
@@ -378,6 +496,7 @@ export class OAuthRepository {
     scopes,
     newAccessToken,
     newRefreshToken,
+    familyId = null,
     expiresInMs = 3600000,
     refreshExpiresInMs = MS_PER_DAY,
   }) {
@@ -386,6 +505,7 @@ export class OAuthRepository {
     const expiresAt = timestamp + expiresInMs;
     const refreshExpiresAt = timestamp + refreshExpiresInMs;
     const id = this.tokenIdFactory();
+    const effectiveFamilyId = familyId || this.familyIdFactory();
 
     const revokeStatement = this.db
       .prepare(
@@ -393,59 +513,134 @@ export class OAuthRepository {
       )
       .bind(timestamp, hashed, rawRefreshToken, clientId);
 
-    // batch + changes() 断言守卫（与库存/资金写入同一模式）：条件吊销未命中
-    // （并发轮换的败者，令牌已被赢家吊销）时 changes()=0，断言语句解析
-    // 'not-json' 抛错使整个 batch 回滚——新令牌行不会插入，不会出现两套有效令牌
-    const revokeChangesAssertion = this.db.prepare(
-      "SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$') AS guard_ok"
-    );
+    const revokeChangesAssertion = buildPreviousWriteAssertionStatement(this.db);
 
-    const insertStatement = this.db
-      .prepare(
-        `INSERT INTO oauth_tokens (id, access_token, refresh_token, client_id, user_id, scopes, expires_at, refresh_expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(
-        id,
-        await hashSecret(newAccessToken),
-        await hashSecret(newRefreshToken),
-        clientId,
-        userId,
-        JSON.stringify(scopes),
-        expiresAt,
-        refreshExpiresAt,
-        timestamp
-      );
+    const nextAccessHash = await hashSecret(newAccessToken);
+    const nextRefreshHash = await hashSecret(newRefreshToken);
+    const scopesJson = JSON.stringify(scopes);
 
-    await this.db.batch([revokeStatement, revokeChangesAssertion, insertStatement]);
+    const runRotation = async (includeFamilyId) => {
+      const insertStatement = includeFamilyId
+        ? this.db
+            .prepare(
+              `INSERT INTO oauth_tokens (id, access_token, refresh_token, client_id, user_id, scopes, expires_at, refresh_expires_at, created_at, family_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              id,
+              nextAccessHash,
+              nextRefreshHash,
+              clientId,
+              userId,
+              scopesJson,
+              expiresAt,
+              refreshExpiresAt,
+              timestamp,
+              effectiveFamilyId
+            )
+        : this.db
+            .prepare(
+              `INSERT INTO oauth_tokens (id, access_token, refresh_token, client_id, user_id, scopes, expires_at, refresh_expires_at, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              id,
+              nextAccessHash,
+              nextRefreshHash,
+              clientId,
+              userId,
+              scopesJson,
+              expiresAt,
+              refreshExpiresAt,
+              timestamp
+            );
+
+      await this.db.batch([revokeStatement, revokeChangesAssertion, insertStatement]);
+    };
+
+    try {
+      await runRotation(true);
+    } catch (err) {
+      if (!isMissingFamilyIdColumnError(err)) throw err;
+      await runRotation(false);
+    }
 
     return {
-      token: { accessToken: newAccessToken, refreshToken: newRefreshToken, expiresAt, scopes },
+      token: {
+        accessToken: newAccessToken,
+        refreshToken: newRefreshToken,
+        expiresAt,
+        scopes,
+        familyId: effectiveFamilyId,
+      },
       reuseDetected: false,
     };
   }
 
   /**
-   * 检查 refresh token 是否为已吊销令牌（重用检测信号）。
-   * 仅当令牌归属当前调用 clientId（或未指定 clientId）时才吊销该 client 全部令牌，
-   * 防止 Client B 提交 Client A 的已吊销刷新令牌触发跨客户端 DoS。
+   * 精准按 family_id 隔离重用检测（CORE-07）：
+   * - 有 family_id：仅吊销涉事 family_id，绝不连坐同客户端其他用户（杜绝全应用 DoS）；
+   * - 无 family_id 但有 user_id：仅吊销该 client_id + user_id 的令牌；
+   * - 仅历史孤儿行无 family_id/user_id 时回退 client_id 级吊销。
    */
   async detectAndContainRefreshTokenReuse(rawRefreshToken, clientId = null) {
     const hashed = await hashSecret(rawRefreshToken);
-    const row = await this.db
-      .prepare('SELECT client_id FROM oauth_tokens WHERE refresh_token IN (?, ?) AND revoked = 1 LIMIT 1')
-      .bind(hashed, rawRefreshToken)
-      .first();
+    let row = null;
+    try {
+      row = await this.db
+        .prepare(
+          'SELECT client_id, user_id, family_id FROM oauth_tokens WHERE refresh_token IN (?, ?) AND revoked = 1 LIMIT 1'
+        )
+        .bind(hashed, rawRefreshToken)
+        .first();
+    } catch (err) {
+      if (!isMissingFamilyIdColumnError(err)) throw err;
+      row = await this.db
+        .prepare(
+          'SELECT client_id, user_id FROM oauth_tokens WHERE refresh_token IN (?, ?) AND revoked = 1 LIMIT 1'
+        )
+        .bind(hashed, rawRefreshToken)
+        .first();
+    }
+
     if (!row) return false;
     if (clientId && row.client_id !== clientId) {
       return false;
+    }
+
+    if (row.family_id) {
+      await this.revokeByFamily(row.family_id);
+      return true;
+    }
+    if (row.user_id) {
+      await this.revokeAllForClientUser(row.client_id, row.user_id);
+      return true;
     }
     await this.revokeAllForClient(row.client_id);
     return true;
   }
 
+  async revokeByFamily(familyId) {
+    if (!familyId) return 0;
+    const result = await this.db
+      .prepare('UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE family_id = ? AND revoked = 0')
+      .bind(this.now(), familyId)
+      .run();
+    return Number(result?.meta?.changes || 0);
+  }
+
+  async revokeAllForClientUser(clientId, userId) {
+    if (!clientId || !userId) return 0;
+    const result = await this.db
+      .prepare(
+        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE client_id = ? AND user_id = ? AND revoked = 0'
+      )
+      .bind(this.now(), clientId, userId)
+      .run();
+    return Number(result?.meta?.changes || 0);
+  }
+
   async revokeToken(rawToken, clientId = null) {
-    // 兼容哈希行与迁移期存量明文行，同时支持吊销 access_token 与 refresh_token，并限定 client_id 归属
     const hashed = await hashSecret(rawToken);
     if (clientId) {
       await this.db
@@ -504,7 +699,6 @@ export class OAuthRepository {
       )
       .bind(clientId, safeLimit, safeOffset)
       .all();
-    // S-M1：令牌是哈希存储，列表接口不回传任何令牌值
     return (results || []).map((row) => ({
       id: row.id,
       clientId: row.client_id,
@@ -547,6 +741,7 @@ export class OAuthRepository {
       refreshToken: row.refresh_token,
       clientId: row.client_id,
       userId: row.user_id,
+      familyId: row.family_id || null,
       scopes: parseJsonArray(row.scopes, []),
       expiresAt: row.expires_at,
       refreshExpiresAt: row.refresh_expires_at,

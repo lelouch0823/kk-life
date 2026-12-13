@@ -69,7 +69,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useRecentViews } from '@/composables/useRecentViews';
@@ -78,12 +78,28 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 
+const emit = defineEmits(['navigate']);
+
 const router = useRouter();
 const { t } = useI18n();
 const { recentViews, clearRecentViews } = useRecentViews();
 
-// 折叠状态（默认展开）
 const isCollapsed = ref(false);
+const nowMs = ref(Date.now());
+let relativeTimeTimer = null;
+
+onMounted(() => {
+  relativeTimeTimer = setInterval(() => {
+    nowMs.value = Date.now();
+  }, 60_000);
+});
+
+onUnmounted(() => {
+  if (relativeTimeTimer) {
+    clearInterval(relativeTimeTimer);
+    relativeTimeTimer = null;
+  }
+});
 
 // 最多显示 5 条
 const displayItems = computed(() => recentViews.value.slice(0, 5));
@@ -93,21 +109,20 @@ const getRecentViewIcon = (type) => {
 };
 
 /**
- * 导航到详情页
- * 通过 query 参数传递 id，由目标页面的 watch 处理打开详情弹窗
+ * 导航到详情页，同时通知父侧边栏在移动端收起抽屉
  */
 const navigateTo = (item) => {
   const feature = getAdminFeatureByEntityType(item.type);
   if (!feature) return;
   router.push({ path: getAdminFeaturePath(feature.key), query: { id: item.id } });
+  emit('navigate');
 };
 
 /**
- * 格式化相对时间
+ * 格式化相对时间（基于响应式 nowMs 自动随时间推进）
  */
 const formatRelativeTime = (timestamp) => {
-  const now = Date.now();
-  const diff = now - timestamp;
+  const diff = Math.max(0, nowMs.value - timestamp);
   const seconds = Math.floor(diff / 1000);
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
@@ -121,9 +136,6 @@ const formatRelativeTime = (timestamp) => {
 
 const showClearConfirm = ref(false);
 
-/**
- * 清空所有记录（带确认）
- */
 const handleClear = () => {
   showClearConfirm.value = true;
 };

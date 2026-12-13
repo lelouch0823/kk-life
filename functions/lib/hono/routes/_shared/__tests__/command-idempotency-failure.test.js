@@ -15,6 +15,7 @@ vi.mock('../../../../../repositories/CommandIdempotencyRepository.js', () => ({
 }));
 
 import { runIdempotentCommand } from '../command-idempotency.js';
+import { AppError, BadRequestError } from '../../../errors.js';
 
 function createContext({ idempotencyKey = null, env = {} } = {}) {
   const responses = [];
@@ -53,13 +54,11 @@ describe('runIdempotentCommand failure semantics', () => {
     }));
   });
 
-  it('marks failed with an error summary instead of deleting the reservation when execute throws', async () => {
-    // 多步命令（如销售建单 = 建单 → 需求同步 → 归档）部分提交后失败：
-    // 删除预留会让同键重试完整重跑 → 重复订单；应标记 failed 并记录错误摘要
+  it('deletes in_flight reservation by default on unexpected 500 or non-AppError failures so clients can safely retry (C-1)', async () => {
     mocks.reserveCommand.mockResolvedValue(freshReservation());
-    const c = createContext({ idempotencyKey: 'key-fail-1' });
+    const c = createContext({ idempotencyKey: 'key-fail-transient-500' });
     const execute = vi.fn(async () => {
-      const error = new Error('demand sync failed');
+      const error = new Error('SQLITE_ERROR: transient db busy');
       error.statusCode = 500;
       throw error;
     });
@@ -70,15 +69,99 @@ describe('runIdempotentCommand failure semantics', () => {
         requestFingerprint: 'fp-1',
         execute,
       })
-    ).rejects.toThrow('demand sync failed');
+    ).rejects.toThrow('SQLITE_ERROR: transient db busy');
+
+    expect(mocks.buildDeleteStatement).toHaveBeenCalledWith('cmd-shared-1');
+    expect(mocks.buildFinalizeStatement).not.toHaveBeenCalledWith(
+      'cmd-shared-1',
+      expect.anything(),
+      'failed'
+    );
+  });
+
+  it('deletes in_flight reservation by default on transient 408/429 AppError failures (C-1)', async () => {
+    for (const statusCode of [408, 429]) {
+      vi.clearAllMocks();
+      mocks.buildFinalizeStatement.mockImplementation(() => ({
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+      }));
+      mocks.buildDeleteStatement.mockImplementation(() => ({
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+      }));
+      mocks.reserveCommand.mockResolvedValue(freshReservation());
+
+      const c = createContext({ idempotencyKey: `key-fail-${statusCode}` });
+      await expect(
+        runIdempotentCommand(c, {
+          commandType: 'order_create',
+          requestFingerprint: `fp-${statusCode}`,
+          execute: async () => {
+            throw new AppError('Retry later', statusCode, 'TRANSIENT');
+          },
+        })
+      ).rejects.toMatchObject({ statusCode });
+
+      expect(mocks.buildDeleteStatement).toHaveBeenCalledWith('cmd-shared-1');
+      expect(mocks.buildFinalizeStatement).not.toHaveBeenCalledWith(
+        'cmd-shared-1',
+        expect.anything(),
+        'failed'
+      );
+    }
+  });
+
+  it('marks failed with a sanitized error summary for 500 errors only when persistServerErrors is explicitly enabled', async () => {
+    mocks.reserveCommand.mockResolvedValue(freshReservation());
+    const c = createContext({ idempotencyKey: 'key-fail-1' });
+    const execute = vi.fn(async () => {
+      const error = new Error('SQLITE_ERROR: secret sql detail');
+      error.statusCode = 500;
+      throw error;
+    });
+
+    await expect(
+      runIdempotentCommand(c, {
+        commandType: 'sales_order_create',
+        requestFingerprint: 'fp-1',
+        execute,
+        persistServerErrors: true,
+      })
+    ).rejects.toThrow('SQLITE_ERROR: secret sql detail');
 
     expect(mocks.buildDeleteStatement).not.toHaveBeenCalled();
     expect(mocks.buildFinalizeStatement).toHaveBeenCalledWith(
       'cmd-shared-1',
       expect.objectContaining({
         __idempotencyError__: true,
-        message: 'demand sync failed',
+        message: 'Internal Server Error',
         statusCode: 500,
+        code: 'INTERNAL_ERROR',
+      }),
+      'failed'
+    );
+  });
+
+  it('preserves client-safe AppError 4xx summaries when execute throws a domain error', async () => {
+    mocks.reserveCommand.mockResolvedValue(freshReservation());
+    const c = createContext({ idempotencyKey: 'key-fail-400' });
+    const execute = vi.fn(async () => {
+      throw new BadRequestError('库存不足');
+    });
+
+    await expect(
+      runIdempotentCommand(c, {
+        commandType: 'order_line_ship',
+        requestFingerprint: 'fp-400',
+        execute,
+      })
+    ).rejects.toThrow('库存不足');
+
+    expect(mocks.buildFinalizeStatement).toHaveBeenCalledWith(
+      'cmd-shared-1',
+      expect.objectContaining({
+        __idempotencyError__: true,
+        message: '库存不足',
+        statusCode: 400,
       }),
       'failed'
     );
@@ -108,8 +191,7 @@ describe('runIdempotentCommand failure semantics', () => {
     );
   });
 
-  it('replays the stored failure result on retry without re-executing the command', async () => {
-    // 同键重试命中 execute 失败终态：返回已存失败结果，不静默重跑
+  it('replays stored 5xx failure as sanitized AppError(500) so errorHandler adds traceId without leaking internals', async () => {
     mocks.reserveCommand.mockResolvedValue({
       existing: true,
       ownsReservation: false,
@@ -118,7 +200,7 @@ describe('runIdempotentCommand failure semantics', () => {
         request_fingerprint: 'fp-1',
         response_json: JSON.stringify({
           __idempotencyError__: true,
-          message: 'demand sync failed',
+          message: 'legacy raw SQL stack detail',
           statusCode: 502,
         }),
         status: 'failed',
@@ -127,17 +209,57 @@ describe('runIdempotentCommand failure semantics', () => {
     const c = createContext({ idempotencyKey: 'key-fail-1' });
     const execute = vi.fn(async () => ({ success: true }));
 
-    const response = await runIdempotentCommand(c, {
-      commandType: 'sales_order_create',
-      requestFingerprint: 'fp-1',
-      execute,
-    });
+    await expect(
+      runIdempotentCommand(c, {
+        commandType: 'sales_order_create',
+        requestFingerprint: 'fp-1',
+        execute,
+      })
+    ).rejects.toSatisfy(
+      (err) =>
+        err instanceof AppError &&
+        err.statusCode === 500 &&
+        err.code === 'INTERNAL_ERROR' &&
+        err.message === 'Internal Server Error'
+    );
 
     expect(execute).not.toHaveBeenCalled();
-    expect(response).toEqual({
-      body: { success: false, error: 'demand sync failed' },
-      status: 502,
+  });
+
+  it('replays stored 4xx AppError failure via throw AppError without re-executing', async () => {
+    mocks.reserveCommand.mockResolvedValue({
+      existing: true,
+      ownsReservation: false,
+      record: {
+        command_id: 'cmd-shared-400',
+        request_fingerprint: 'fp-400',
+        response_json: JSON.stringify({
+          __idempotencyError__: true,
+          message: '库存不足',
+          statusCode: 400,
+          code: 'BAD_REQUEST',
+        }),
+        status: 'failed',
+      },
     });
+    const c = createContext({ idempotencyKey: 'key-fail-400' });
+    const execute = vi.fn(async () => ({ success: true }));
+
+    await expect(
+      runIdempotentCommand(c, {
+        commandType: 'order_line_ship',
+        requestFingerprint: 'fp-400',
+        execute,
+      })
+    ).rejects.toSatisfy(
+      (err) =>
+        err instanceof AppError &&
+        err.statusCode === 400 &&
+        err.code === 'BAD_REQUEST' &&
+        err.message === '库存不足'
+    );
+
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it('keeps the committed status and returns the committed response when onSuccess fails', async () => {

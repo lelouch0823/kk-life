@@ -120,14 +120,65 @@ describe('OrderPrintView historical snapshot fallback', () => {
       },
     });
 
-    const values = wrapper.findAll('dd').map((node) => node.text());
-    expect(values[0]).toBe('多商品订单（2项）');
-    expect(values[1]).toBe('5');
-    expect(values[2]).toBe('-');
-    expect(values[3]).toBe('-');
-    expect(values[4]).toBe('-');
-    expect(values[5]).toBe('-');
-    expect(values[6]).toBe('-');
-    expect(values[7]).toBe('Pack separately');
+    expect(wrapper.get('[data-testid="print-field-name"]').text()).toBe('多商品订单（2项）');
+    expect(wrapper.get('[data-testid="print-field-quantity"]').text()).toBe('5');
+    expect(wrapper.get('[data-testid="print-field-brand"]').text()).toBe('-');
+    expect(wrapper.get('[data-testid="print-field-series"]').text()).toBe('-');
+    expect(wrapper.get('[data-testid="print-field-sku"]').text()).toBe('-');
+    expect(wrapper.get('[data-testid="print-field-size"]').text()).toBe('-');
+    expect(wrapper.get('[data-testid="print-field-color"]').text()).toBe('-');
+    expect(wrapper.get('[data-testid="print-field-material"]').text()).toBe('-');
+    expect(wrapper.get('[data-testid="print-field-remark"]').text()).toBe('Pack separately');
+    // 行列表展示序号而非内部 UUID
+    expect(wrapper.text()).not.toContain('#line-1');
+    expect(wrapper.text()).not.toContain('#line-2');
+  });
+
+  it('renders SKU, deadline, customer, salesperson/store, logistics, and payment summary on print sheet', () => {
+    const wrapper = mount(OrderPrintView, {
+      props: {
+        order: {
+          id: 'o-3',
+          orderNo: 'SO-3',
+          status: 'confirmed',
+          createdAt: 1710000000000,
+          quantity: 2,
+          files: [],
+          timeline: [],
+          customer: { name: 'Zhang San', company: 'Acme Studio', phone: '13800001111' },
+          salesperson: { name: 'Alice', store: 'Flagship', phone: '13900002222' },
+          storeNameSnapshot: 'Shanghai Store',
+          paymentSummary: { orderAmount: 2000, totalPaid: 800, outstanding: 1200 },
+          currentData: {
+            name: 'Walnut Desk',
+            sku: 'SKU-WD-01',
+            deadline: '2026-05-01',
+            carrier: 'sf',
+            trackingNo: 'SF99887766',
+          },
+          lines: [{ id: 'uuid-secret-line-1', snapshotName: 'Walnut Desk', sku: 'SKU-WD-01', orderedQuantity: 2 }],
+        },
+      },
+      global: {
+        stubs: {
+          AppImage: true,
+          OrderLineProcurementState: true,
+          OrderTimeline: true,
+          PrintTemplate: {
+            template: '<div><slot name="header-right" /><slot name="title-meta" /><slot /></div>',
+          },
+        },
+      },
+    });
+
+    expect(wrapper.get('[data-testid="print-field-sku"]').text()).toBe('SKU-WD-01');
+    expect(wrapper.get('[data-testid="print-field-deadline"]').text()).toContain('2026-05-01');
+    expect(wrapper.get('[data-testid="print-customer-info"]').text()).toContain('Zhang San');
+    expect(wrapper.get('[data-testid="print-customer-info"]').text()).toContain('Acme Studio');
+    expect(wrapper.get('[data-testid="print-salesperson-info"]').text()).toContain('Alice');
+    expect(wrapper.get('[data-testid="print-salesperson-info"]').text()).toContain('Shanghai Store');
+    expect(wrapper.get('[data-testid="print-logistics-info"]').text()).toContain('SF99887766');
+    expect(wrapper.get('[data-testid="print-payment-summary"]').text()).toContain('2,000');
+    expect(wrapper.text()).not.toContain('uuid-secret-line-1');
   });
 });

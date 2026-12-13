@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MSG } from '../../../_shared/utils.js';
+import { queryBooleanWithDefault } from './_primitives.js';
 
 /**
  * 文件夹创建 Schema
@@ -30,15 +31,15 @@ export const UpdateFolderSchema = z.object({
 });
 
 /**
- * 文件夹查询参数 Schema
+ * 文件夹查询参数 Schema（严禁使用 z.coerce.boolean()，改用 queryBooleanSchema）
  */
 export const FolderQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   parentId: z.string().optional().nullable(),
   search: z.string().max(100).optional(),
-  includeFiles: z.coerce.boolean().default(false),
-  recursive: z.coerce.boolean().default(false),
+  includeFiles: queryBooleanWithDefault(false),
+  recursive: queryBooleanWithDefault(false),
 });
 
 /**

@@ -23,6 +23,17 @@
         </AppButton>
       </template>
 
+      <div
+        v-if="loadError"
+        role="alert"
+        class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/30 bg-(--color-danger-bg) px-4 py-3 text-sm text-(--color-danger-text)"
+      >
+        <span>{{ loadError }}</span>
+        <AppButton variant="white" size="sm" @click="fetchBackups">
+          {{ t('common.retry', 'Retry') }}
+        </AppButton>
+      </div>
+
       <!-- Backup List -->
       <div class="overflow-hidden rounded-lg border border-(--border-color)">
         <AppTable
@@ -64,8 +75,14 @@
               <AppButton variant="danger" size="sm" @click="openRestoreDialog(backup)">
                 {{ t('common.restore', 'Restore') }}
               </AppButton>
-              <AppButton variant="white" size="sm" @click="downloadBackup(backup)">
-                <template #icon-left>
+              <AppButton
+                variant="white"
+                size="sm"
+                :loading="downloadingName === backup.name"
+                :disabled="downloadingName === backup.name"
+                @click="downloadBackup(backup)"
+              >
+                <template v-if="downloadingName !== backup.name" #icon-left>
                   <AppIcon name="arrow-down-tray" class="size-3.5" />
                 </template>
                 {{ t('common.download', 'Download') }}
@@ -81,6 +98,7 @@
       :backup="selectedBackup"
       :result="restoreResult"
       :loading="restoreLoading"
+      :active-action="activeRestoreAction"
       @validate="handleValidateBackup()"
       @dry-run="handleDryRunBackup()"
       @restore="handleRestoreBackup()"
@@ -98,6 +116,8 @@ import AppTable from '@/components/ui/AppTable.vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { extractErrorMessage } from '@/utils/api-helpers';
+import { triggerBlobDownload } from '@/utils/download';
 import { formatSize, formatDate } from '@/utils/formatters';
 
 const { t } = useI18n();
@@ -106,11 +126,16 @@ const { authFetch } = useAuth();
 
 const backups = ref([]);
 const loading = ref(true);
+const loadError = ref('');
 const creating = ref(false);
+const downloadingName = ref('');
 const selectedBackup = ref(null);
 const restoreDialogVisible = ref(false);
 const restoreResult = ref(null);
 const restoreLoading = ref(false);
+const activeRestoreAction = ref(null);
+
+let restoreActionSeq = 0;
 
 const columns = computed(() => [
   {
@@ -140,23 +165,29 @@ const columns = computed(() => [
 ]);
 
 const fetchBackups = async () => {
+  loadError.value = '';
   try {
     loading.value = true;
     const res = await authFetch('/api/manage/backups');
     const json = await res.json();
     if (json.success) {
-      backups.value = json.data;
+      backups.value = json.data || [];
     } else {
-      addToast({ type: 'error', message: json.error || t('settings.backup.loadFailed') });
+      const msg = json.error || t('settings.backup.loadFailed');
+      loadError.value = msg;
+      addToast({ type: 'error', message: msg });
     }
-  } catch (e) {
-    addToast({ type: 'error', message: e.message });
+  } catch (err) {
+    const msg = extractErrorMessage(err, t('settings.backup.loadFailed'));
+    loadError.value = msg;
+    addToast({ type: 'error', message: msg });
   } finally {
     loading.value = false;
   }
 };
 
 const createBackup = async () => {
+  if (creating.value) return;
   try {
     creating.value = true;
     const res = await authFetch('/api/manage/backups', { method: 'POST' });
@@ -168,8 +199,11 @@ const createBackup = async () => {
     } else {
       addToast({ type: 'error', message: json.error || t('settings.backup.createFailed') });
     }
-  } catch (e) {
-    addToast({ type: 'error', message: e.message });
+  } catch (err) {
+    addToast({
+      type: 'error',
+      message: extractErrorMessage(err, t('settings.backup.createFailed')),
+    });
   } finally {
     creating.value = false;
   }
@@ -178,14 +212,17 @@ const createBackup = async () => {
 const executeRestoreAction = async (action, backup = selectedBackup.value) => {
   if (!backup?.name) return;
 
+  const seq = ++restoreActionSeq;
   selectedBackup.value = backup;
   restoreDialogVisible.value = true;
 
   try {
     restoreLoading.value = true;
+    activeRestoreAction.value = action;
     const endpoint = `/api/manage/backups/${encodeURIComponent(backup.name)}/${action}`;
     const res = await authFetch(endpoint, { method: 'POST' });
     const json = await res.json();
+    if (seq !== restoreActionSeq) return;
 
     if (json.success) {
       restoreResult.value = json.data;
@@ -199,10 +236,17 @@ const executeRestoreAction = async (action, backup = selectedBackup.value) => {
         message: json.error || t('settings.backup.restoreFailed', 'Backup restore failed'),
       });
     }
-  } catch (e) {
-    addToast({ type: 'error', message: e.message });
+  } catch (err) {
+    if (seq !== restoreActionSeq) return;
+    addToast({
+      type: 'error',
+      message: extractErrorMessage(err, t('settings.backup.restoreFailed', 'Backup restore failed')),
+    });
   } finally {
-    restoreLoading.value = false;
+    if (seq === restoreActionSeq) {
+      restoreLoading.value = false;
+      activeRestoreAction.value = null;
+    }
   }
 };
 
@@ -226,20 +270,18 @@ const handleRestoreBackup = async (backup = selectedBackup.value) => {
 };
 
 const downloadBackup = async (backup) => {
+  if (!backup?.name || downloadingName.value === backup.name) return;
+  downloadingName.value = backup.name;
   try {
-    const res = await authFetch(`/api/manage/backups/${backup.name}`);
-
+    const res = await authFetch(`/api/manage/backups/${encodeURIComponent(backup.name)}`);
     const blob = await res.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = backup.name;
-    document.body.appendChild(a);
-    a.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(a);
-  } catch (e) {
-    addToast({ type: 'error', message: e.message });
+    triggerBlobDownload(blob, res.headers?.get?.('Content-Disposition'), backup.name);
+  } catch (err) {
+    addToast({ type: 'error', message: extractErrorMessage(err, t('common.operationFailed')) });
+  } finally {
+    if (downloadingName.value === backup.name) {
+      downloadingName.value = '';
+    }
   }
 };
 

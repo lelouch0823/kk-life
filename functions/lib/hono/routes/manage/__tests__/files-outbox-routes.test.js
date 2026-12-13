@@ -43,6 +43,11 @@ vi.mock('../../../../../repositories/FileRepository.js', () => ({
 vi.mock('../../../../../repositories/FolderRepository.js', () => ({
   FolderRepository: vi.fn(() => ({
     findById: mocks.folderFindById,
+    findActiveById: async (id) => {
+      const folder = await mocks.folderFindById(id);
+      if (!folder || Number(folder.is_deleted) === 1) return null;
+      return folder;
+    },
   })),
 }));
 

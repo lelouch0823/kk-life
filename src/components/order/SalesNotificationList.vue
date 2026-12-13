@@ -59,21 +59,28 @@
       </div>
 
       <div v-else class="divide-y divide-(--border-color)">
-        <TransitionGroup name="sales-list" tag="div" class="divide-y divide-(--border-color)">
-          <div
+        <TransitionGroup
+          name="sales-list"
+          tag="ul"
+          class="m-0 list-none divide-y divide-(--border-color) p-0"
+        >
+          <li
             v-for="item in notifications"
             :key="item.id"
-            role="button"
-            tabindex="0"
-            class="group relative cursor-pointer p-4 transition-[background-color,transform] duration-150 hover:bg-(--bg-hover) active:scale-[0.99] focus-visible:bg-(--bg-hover) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus-visible:outline-none focus-visible:ring-inset"
+            class="group flex items-stretch transition-colors duration-150 hover:bg-(--bg-hover)"
             :class="{ 'bg-(--color-primary-bg)': item.is_read === 0 }"
-            @click="handleClick(item)"
-            @keydown.enter.prevent="handleClick(item)"
-            @keydown.space.prevent="handleClick(item)"
+            data-testid="notification-item"
           >
-            <div class="flex items-start gap-3">
+            <!-- 主点击区域（与右侧标记已读按钮平级，消除 role="button" 嵌套按钮违规） -->
+            <AppButton
+              variant="ghost"
+              size="sm"
+              class="flex !h-auto min-h-11 min-w-0 flex-1 shrink !items-start !justify-start !gap-3 !rounded-none !bg-transparent !p-4 text-left !whitespace-normal focus-visible:bg-(--bg-hover) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus-visible:ring-inset active:!scale-[0.99] [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-start [&>span]:justify-start [&>span]:gap-3"
+              data-testid="notification-open"
+              @click="handleClick(item)"
+            >
               <!-- Icon based on type -->
-              <div class="mt-1.5 shrink-0">
+              <span class="mt-1.5 shrink-0" aria-hidden="true">
                 <span
                   v-if="item.type === 'order'"
                   class="bg-info block size-2 rounded-full shadow-sm"
@@ -83,52 +90,55 @@
                   class="bg-warning block size-2 rounded-full shadow-sm"
                 ></span>
                 <span v-else class="block size-2 rounded-full bg-(--text-muted) shadow-sm"></span>
-              </div>
+              </span>
 
-              <div class="min-w-0 flex-1">
-                <p
-                  class="group-hover:text-primary truncate pr-2 text-sm font-medium text-(--text-main) transition-colors"
+              <span class="block min-w-0 flex-1">
+                <span
+                  class="group-hover:text-primary block truncate pr-2 text-sm font-medium text-(--text-main) transition-colors"
                   :class="{ 'font-semibold': item.is_read === 0 }"
                   :title="renderText(item.title)"
                 >
                   {{ renderText(item.title) }}
-                </p>
-                <p
-                  class="text-secondary mt-0.5 line-clamp-2 text-xs leading-relaxed"
+                </span>
+                <span
+                  class="text-secondary mt-0.5 line-clamp-2 block text-xs leading-relaxed font-normal"
                   :title="renderText(item.content)"
                 >
                   {{ renderText(item.content) }}
-                </p>
-                <p
+                </span>
+                <span
                   class="sales-editorial-mono text-muted mt-2 flex items-center gap-1.5 text-xs font-medium tracking-wider uppercase"
                 >
-                  <AppIcon name="clock" class="size-3" />
+                  <AppIcon name="clock" class="size-3 shrink-0" aria-hidden="true" />
                   {{ formatDate(item.created_at) }}
-                </p>
-              </div>
+                </span>
+              </span>
+            </AppButton>
 
-              <!-- Unread indicator dot & Touch-Friendly Mark Read Action (>=44px, always reachable) -->
-              <div v-if="item.is_read === 0" class="flex shrink-0 items-center gap-1 self-center">
-                <AppButton
-                  variant="ghost"
-                  size="sm"
-                  class="sales-spring-press text-primary !size-11 !gap-0 !rounded-full !p-0 hover:bg-(--bg-hover) [&_span]:hidden"
-                  :aria-label="t('notification.markAsRead', '标记为已读')"
-                  :title="t('notification.markAsRead', '标记为已读')"
-                  @click.stop="markAsRead(item.id)"
-                >
-                  <template #icon-left>
-                    <AppIcon name="check" class="size-4" />
-                  </template>
-                </AppButton>
-                <span
-                  aria-hidden="true"
-                  class="size-2 rounded-full motion-safe:animate-pulse"
-                  style="background-color: var(--sales-gold-deep)"
-                />
-              </div>
+            <!-- 独立未读标记与触控友好的“标记已读”操作按钮（>=44px，与主按钮严格平级） -->
+            <div v-if="item.is_read === 0" class="flex shrink-0 items-center gap-1 pr-3 pl-1">
+              <AppButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                shape="circle"
+                class="sales-spring-press text-primary !size-11 hover:bg-(--bg-hover)"
+                :aria-label="t('notification.markAsRead', '标记为已读')"
+                :title="t('notification.markAsRead', '标记为已读')"
+                data-testid="notification-mark-read"
+                @click="markAsRead(item.id)"
+              >
+                <template #icon-left>
+                  <AppIcon name="check" class="size-4" aria-hidden="true" />
+                </template>
+              </AppButton>
+              <span
+                aria-hidden="true"
+                class="size-2 shrink-0 rounded-full motion-safe:animate-pulse"
+                style="background-color: var(--sales-gold-deep)"
+              />
             </div>
-          </div>
+          </li>
         </TransitionGroup>
       </div>
     </div>

@@ -1,19 +1,13 @@
 import { ref } from 'vue';
 import { useToast } from './useToast';
 import { useI18n } from './useI18n';
+import { extractErrorMessage } from '@/utils/api-helpers';
 
 /**
  * 确认对话框状态管理 composable
  *
  * 统一管理 ConfirmDialog 的 show/title/message/type/loading/onConfirm 状态，
- * 消除各组件中重复的 confirmData ref 定义。
- *
- * @example
- * const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
- * // 打开确认框：
- * askConfirm({ title: '确认删除', message: '确定要删除吗？', type: 'danger', onConfirm: async () => { ... } });
- * // 模板中：
- * <ConfirmDialog v-model="confirmData.show" :title="confirmData.title" ... @confirm="handleConfirm" />
+ * 内置防重入锁避免连击重复执行危险写操作。
  */
 
 interface ConfirmOptions {
@@ -32,12 +26,6 @@ interface ConfirmState {
   onConfirm: () => Promise<void> | void;
 }
 
-/** 带状态信息的错误对象 */
-interface ErrorWithData extends Error {
-  status?: number;
-  data?: { error?: string };
-}
-
 export function useConfirmDialog() {
   const { addToast } = useToast();
   const { t } = useI18n();
@@ -51,8 +39,9 @@ export function useConfirmDialog() {
     onConfirm: async () => {},
   });
 
-  /** 打开确认对话框 */
+  /** 打开确认对话框（提交进行中禁止覆盖） */
   const askConfirm = (options: ConfirmOptions) => {
+    if (confirmData.value.loading) return;
     confirmData.value = {
       show: true,
       title: options.title,
@@ -63,21 +52,20 @@ export function useConfirmDialog() {
     };
   };
 
-  /** 执行确认回调（带 loading 状态管理）
-   *
-   * 回调抛错时兜底提示并保持弹窗打开（避免失败被静默吞掉、用户误以为成功），
-   * 仅成功路径才关闭弹窗。
+  /**
+   * 执行确认回调（带防重入锁与 loading 状态管理）：
+   * 回调抛错时兜底提示并保持弹窗打开，仅成功路径才关闭弹窗。
    */
   const handleConfirm = async () => {
+    if (confirmData.value.loading) return;
     confirmData.value.loading = true;
     try {
       await confirmData.value.onConfirm();
       confirmData.value.show = false;
     } catch (e: unknown) {
-      const err = e as ErrorWithData | null;
       console.error('Confirm dialog action failed:', e);
       addToast({
-        message: err?.data?.error || err?.message || t('common.operationFailed'),
+        message: extractErrorMessage(e, t('common.operationFailed')),
         type: 'error',
       });
     } finally {
@@ -85,8 +73,9 @@ export function useConfirmDialog() {
     }
   };
 
-  /** 关闭确认对话框 */
-  const closeConfirm = () => {
+  /** 关闭确认对话框（提交中默认阻止关闭） */
+  const closeConfirm = (force: boolean = false) => {
+    if (confirmData.value.loading && !force) return;
     confirmData.value.show = false;
   };
 

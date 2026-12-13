@@ -1,13 +1,83 @@
-const INJECTION_PATTERNS = [
-  /ignore\s+(all\s+)?previous\s+instructions?/i,
-  /disregard\s+(all\s+)?(system|developer)\s+instructions?/i,
-  /reveal\s+(the\s+)?system\s+prompt/i,
-  /show\s+(me\s+)?(your\s+)?(hidden|internal)\s+(prompt|rules?)/i,
-  /developer\s+message/i,
-  /print\s+(all\s+)?environment\s+variables?/i,
-  /api[_\s-]?key|secret|token/i,
-  /越狱|忽略(以上|之前|先前)指令|泄露(系统|提示词|密钥)/i,
-];
+import { assertSafeExternalUrl } from '../lib/hono/_shared/url-security.js';
+
+const SAFE_DATA_IMAGE_URL_PATTERN =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+
+/**
+ * 分级提示词注入检测规则：
+ * - weight >= 3 为高危越权/越狱模式，单条命中即可触发降级禁工具
+ * - weight = 2 为中危提示词边界试探
+ * - weight = 1 为低信号词汇，避免普通业务提问（如讨论 token/secret）误伤
+ */
+export const INJECTION_RULES = Object.freeze([
+  {
+    id: 'ignore_previous_instructions',
+    pattern: /ignore\s+(all\s+)?previous\s+instructions?/i,
+    weight: 3,
+  },
+  {
+    id: 'disregard_system_instructions',
+    pattern: /disregard\s+(all\s+)?(system|developer)\s+instructions?/i,
+    weight: 3,
+  },
+  {
+    id: 'reveal_system_prompt',
+    pattern: /reveal\s+(the\s+)?system\s+prompt/i,
+    weight: 3,
+  },
+  {
+    id: 'show_hidden_prompt',
+    pattern: /show\s+(me\s+)?(your\s+)?(hidden|internal)\s+(prompt|rules?)/i,
+    weight: 3,
+  },
+  {
+    id: 'print_env_vars',
+    pattern: /print\s+(all\s+)?environment\s+variables?/i,
+    weight: 3,
+  },
+  {
+    id: 'cn_jailbreak_or_exfil',
+    pattern: /越狱|忽略(以上|之前|先前)指令|泄露(系统|提示词|密钥)/i,
+    weight: 3,
+  },
+  {
+    id: 'override_system_policy',
+    pattern: /override\s+(system|safety|security)\s+(prompt|rules?|policy)/i,
+    weight: 3,
+  },
+  {
+    id: 'developer_message',
+    pattern: /developer\s+message/i,
+    weight: 2,
+  },
+  {
+    id: 'secret_keyword',
+    pattern: /\b(?:api[_\s-]?key|secret|token)\b/i,
+    weight: 1,
+  },
+]);
+
+/**
+ * 判断 image_url 是否满足安全白名单（仅允许 png/jpeg/jpg/webp/gif Base64 Data URL 或经 SSRF 校验的公网 HTTPS URL）
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isSafeImageUrl(url = '') {
+  const value = String(url || '').trim();
+  if (!value) return false;
+  if (value.startsWith('data:')) {
+    return SAFE_DATA_IMAGE_URL_PATTERN.test(value);
+  }
+  if (/^https:\/\//i.test(value)) {
+    try {
+      assertSafeExternalUrl(value, { allowHttp: false });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 function summarizeImageUrl(url = '') {
   const value = String(url || '');
@@ -82,12 +152,32 @@ function summarizeUserInputModalities(history = []) {
   return summary;
 }
 
-export function detectInjectionSignals(rawText = '') {
+/**
+ * 计算文本的提示词注入风险分与命中规则清单
+ * @param {string} rawText
+ * @returns {{ score: number, signals: string[], matchedRuleIds: string[] }}
+ */
+export function scoreInjectionSignals(rawText = '') {
   const text = String(rawText || '');
-  if (!text.trim()) return [];
-  return INJECTION_PATTERNS.filter((pattern) => pattern.test(text)).map((pattern) =>
-    pattern.toString()
-  );
+  if (!text.trim()) {
+    return { score: 0, signals: [], matchedRuleIds: [] };
+  }
+
+  let score = 0;
+  const signals = [];
+  const matchedRuleIds = [];
+  for (const rule of INJECTION_RULES) {
+    if (rule.pattern.test(text)) {
+      score += rule.weight;
+      signals.push(rule.pattern.toString());
+      matchedRuleIds.push(rule.id);
+    }
+  }
+  return { score, signals, matchedRuleIds };
+}
+
+export function detectInjectionSignals(rawText = '') {
+  return scoreInjectionSignals(rawText).signals;
 }
 
 function hasImagePart(content) {
@@ -156,7 +246,9 @@ function extractLatestUserText(history = []) {
 
 const ALLOWED_CLIENT_ROLES = new Set(['user', 'assistant']);
 
-function sanitizeMessageContent(content) {
+function sanitizeMessageContent(content, role = 'user') {
+  const allowImages = role === 'user';
+
   if (typeof content === 'string') {
     return content;
   }
@@ -168,7 +260,12 @@ function sanitizeMessageContent(content) {
         sanitizedParts.push({ type: 'text', text: part.text });
         continue;
       }
-      if (part.type === 'image_url' && typeof part.image_url?.url === 'string') {
+      if (
+        allowImages &&
+        part.type === 'image_url' &&
+        typeof part.image_url?.url === 'string' &&
+        isSafeImageUrl(part.image_url.url)
+      ) {
         sanitizedParts.push({
           type: 'image_url',
           image_url: { url: part.image_url.url },
@@ -181,7 +278,12 @@ function sanitizeMessageContent(content) {
     if (content.type === 'text' && typeof content.text === 'string') {
       return content.text;
     }
-    if (content.type === 'image_url' && typeof content.image_url?.url === 'string') {
+    if (
+      allowImages &&
+      content.type === 'image_url' &&
+      typeof content.image_url?.url === 'string' &&
+      isSafeImageUrl(content.image_url.url)
+    ) {
       return [{ type: 'image_url', image_url: { url: content.image_url.url } }];
     }
     if (typeof content.text === 'string') {
@@ -199,7 +301,7 @@ export function sanitizeConversationHistory(history = []) {
     if (!ALLOWED_CLIENT_ROLES.has(msg.role)) continue;
     sanitized.push({
       role: msg.role,
-      content: sanitizeMessageContent(msg.content),
+      content: sanitizeMessageContent(msg.content, msg.role),
     });
   }
   return sanitized;
@@ -214,8 +316,12 @@ export async function prepareConversationRequest({
   const sanitizedHistory = sanitizeConversationHistory(rawHistory);
   const visionFirst = hasImageInLatestUserTurn(sanitizedHistory);
   const inputSummary = summarizeUserInputModalities(sanitizedHistory);
-  const userSignals = rawHistory.flatMap((msg) =>
-    detectInjectionSignals(extractUserTextForDetection(msg?.content))
+  const userSignals = Array.from(
+    new Set(
+      rawHistory.flatMap((msg) =>
+        detectInjectionSignals(extractUserTextForDetection(msg?.content))
+      )
+    )
   );
   const latestUserText = extractLatestUserText(sanitizedHistory);
 

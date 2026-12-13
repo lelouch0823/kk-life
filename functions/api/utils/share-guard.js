@@ -19,38 +19,71 @@ import { MSG } from './messages.js';
 // 单 IP 每分钟可尝试的分享密码次数上限（跨所有分享令牌累计）
 const SHARE_IP_WINDOW_MS = 60_000;
 const SHARE_IP_MAX_ATTEMPTS = 20;
+// 单 IP 每分钟对公开分享 GET 读端点的限流上限（防令牌枚举与匿名读放大）
+const SHARE_READ_WINDOW_MS = 60_000;
+const SHARE_READ_MAX_REQUESTS = 120;
 
 function getRateLimitKv(env = {}) {
   return env.RATE_LIMIT_KV || env.KV || null;
 }
 
 export function getPublicClientIp(request) {
-  return request?.headers?.get('CF-Connecting-IP') || 'unknown';
+  const cfIp = request?.headers?.get('CF-Connecting-IP');
+  if (cfIp && cfIp.trim()) return cfIp.trim();
+  const xff = request?.headers?.get('X-Forwarded-For');
+  if (xff && xff.trim()) {
+    const first = xff.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return 'unknown';
 }
 
-async function consumePerIpShareBudget(kv, ip) {
-  if (!kv || !ip || ip === 'unknown') {
+async function consumePerIpBudget(kv, prefix, ip, windowMs, maxAttempts) {
+  // 缺失 IP 头时统一落入共享 'unknown' 桶，绝不跳过限流（CAT-08）
+  if (!kv || typeof kv.get !== 'function') {
     return { limited: false };
   }
-  const windowKey = Math.floor(Date.now() / SHARE_IP_WINDOW_MS);
-  const key = `share_pw:${ip}:${windowKey}`;
+  const normalizedIp = ip || 'unknown';
+  const windowKey = Math.floor(Date.now() / windowMs);
+  const key = `${prefix}:${normalizedIp}:${windowKey}`;
   let count = 0;
   try {
     count = parseInt((await kv.get(key)) || '0', 10);
+    if (!Number.isFinite(count) || count < 0) count = 0;
   } catch {
-    // KV 故障时不放大为拒绝服务（按 IP 预算是尽力而为的第二层）
     return { limited: false };
   }
-  if (count >= SHARE_IP_MAX_ATTEMPTS) {
+  if (count >= maxAttempts) {
     return { limited: true };
   }
   try {
-    // get→put 非原子：并发尝试可能少量超预算，作为兜底层可接受
-    await kv.put(key, String(count + 1), { expirationTtl: 120 });
+    if (typeof kv.put === 'function') {
+      await kv.put(key, String(count + 1), { expirationTtl: 120 });
+    }
   } catch {
     // 忽略写入失败
   }
   return { limited: false };
+}
+
+/**
+ * 公开分享 GET 读端点轻量级 IP 限流（防无鉴权令牌枚举与 D1 读/写放大）
+ * @returns {Promise<Response|null>}
+ */
+export async function authorizePublicReadAttempt(env, request, scope = 'share') {
+  const kv = getRateLimitKv(env);
+  const ip = getPublicClientIp(request);
+  const budget = await consumePerIpBudget(
+    kv,
+    `share_read:${scope}`,
+    ip,
+    SHARE_READ_WINDOW_MS,
+    SHARE_READ_MAX_REQUESTS
+  );
+  if (budget.limited) {
+    return error('Too many requests, please try again later', 429);
+  }
+  return null;
 }
 
 /**
@@ -61,12 +94,18 @@ export async function authorizePublicPasswordAttempt(env, request, identifier) {
   const kv = getRateLimitKv(env);
   const ip = getPublicClientIp(request);
 
-  const budget = await consumePerIpShareBudget(kv, ip);
+  const budget = await consumePerIpBudget(
+    kv,
+    'share_pw',
+    ip,
+    SHARE_IP_WINDOW_MS,
+    SHARE_IP_MAX_ATTEMPTS
+  );
   if (budget.limited) {
     return error('Too many password attempts from this IP', 429);
   }
 
-  const status = await checkLoginLockout(kv, ip, identifier);
+  const status = await checkLoginLockout(kv, ip, identifier, { db: env?.DB });
   if (status.unavailable) {
     return error('Public share protection unavailable', 503);
   }
@@ -78,11 +117,13 @@ export async function authorizePublicPasswordAttempt(env, request, identifier) {
 
 /**
  * 记录一次分享密码验证失败（进入按 (IP, token) 锁定状态机）
- * @returns {Promise<Response|null>} KV 不可用时返回 503（fail-closed），否则 null
+ * @returns {Promise<Response|null>} KV 与 D1 均不可用时返回 503（fail-closed），否则 null
  */
 export async function recordPublicPasswordFailure(env, request, identifier) {
   const kv = getRateLimitKv(env);
-  const status = await recordLoginFailure(kv, getPublicClientIp(request), identifier);
+  const status = await recordLoginFailure(kv, getPublicClientIp(request), identifier, {
+    db: env?.DB,
+  });
   if (status.unavailable) {
     return error('Public share protection unavailable', 503);
   }
@@ -94,6 +135,6 @@ export async function recordPublicPasswordFailure(env, request, identifier) {
  */
 export async function clearPublicPasswordFailures(env, request, identifier) {
   const kv = getRateLimitKv(env);
-  if (!kv) return;
-  await clearLoginFailures(kv, getPublicClientIp(request), identifier);
+  if (!kv && !env?.DB) return;
+  await clearLoginFailures(kv, getPublicClientIp(request), identifier, { db: env?.DB });
 }

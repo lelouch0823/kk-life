@@ -1,3 +1,5 @@
+const VALID_PURCHASE_ORDER_MODES = new Set(['manual', 'from_orders']);
+
 export const purchaseOrderActionAdapter = {
   entityType: 'purchase_order',
   actionType: 'create_purchase_order',
@@ -12,7 +14,9 @@ export const purchaseOrderActionAdapter = {
   },
   getMissingSlots(slots = {}) {
     const mode = String(slots.mode || '').trim();
-    if (!mode) return ['mode'];
+    if (!mode || !VALID_PURCHASE_ORDER_MODES.has(mode)) {
+      return ['mode'];
+    }
 
     if (mode === 'manual') {
       const items = Array.isArray(slots.items) ? slots.items : [];
@@ -26,7 +30,7 @@ export const purchaseOrderActionAdapter = {
       return orderIds.length > 0 ? [] : ['order_ids'];
     }
 
-    return [];
+    return ['mode'];
   },
   optionalSlots: [
     'items',

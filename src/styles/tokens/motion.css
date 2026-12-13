@@ -117,7 +117,9 @@ html[data-gallery-transition='close']::view-transition-old(root) {
 @media (prefers-reduced-motion: reduce) {
     ::view-transition-group(gallery-shared-image),
     ::view-transition-old(gallery-shared-image),
-    ::view-transition-new(gallery-shared-image) {
+    ::view-transition-new(gallery-shared-image),
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
         animation: none !important;
     }
 }
@@ -228,7 +230,7 @@ progress.kk-progress-ring {
     --kk-ring-size: 44px;
     --kk-ring-thickness: 2.5px;
     --kk-ring-track: var(--border-color);
-    --kk-ring-fill: var(--sales-gold, var(--color-primary));
+    --kk-ring-fill: var(--color-accent, var(--color-primary));
     appearance: none;
     width: var(--kk-ring-size);
     height: var(--kk-ring-size);
@@ -323,8 +325,8 @@ progress.kk-progress-ring.is-error {
     overflow: hidden;
     background: linear-gradient(
         90deg,
-        var(--sales-gold-deep, var(--color-primary)),
-        var(--sales-gold, var(--color-primary-hover, var(--color-primary)))
+        var(--color-accent-deep, var(--color-primary)),
+        var(--color-accent, var(--color-primary-hover, var(--color-primary)))
     );
     transition: width 260ms var(--ease-out-expo);
 }
@@ -373,7 +375,7 @@ progress.kk-progress-ring.is-error {
     width: 2px;
     height: 11px;
     border-radius: 9999px;
-    background-color: var(--sales-gold, var(--color-primary));
+    background-color: var(--color-accent, var(--color-primary));
     opacity: 0.7;
     transform-origin: center;
 }
@@ -411,7 +413,7 @@ progress.kk-progress-ring.is-error {
     background: linear-gradient(
         90deg,
         transparent 0%,
-        var(--sales-gold, var(--color-primary)) 50%,
+        var(--color-accent, var(--color-primary)) 50%,
         transparent 100%
     );
     transform: translateX(46%);
@@ -430,7 +432,7 @@ progress.kk-progress-ring.is-error {
     height: 2px;
     width: 100%;
     overflow: hidden;
-    background-color: var(--sales-gold-soft, var(--bg-muted));
+    background-color: var(--color-accent-soft, var(--bg-muted));
 }
 
 .kk-header-beam::before,
@@ -444,7 +446,7 @@ progress.kk-progress-ring.is-error {
     background: linear-gradient(
         90deg,
         transparent 0%,
-        var(--sales-gold-deep, var(--color-primary)) 55%,
+        var(--color-accent-deep, var(--color-primary)) 55%,
         transparent 100%
     );
 }

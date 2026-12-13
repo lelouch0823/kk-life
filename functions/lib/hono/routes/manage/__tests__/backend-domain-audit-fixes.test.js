@@ -113,17 +113,44 @@ describe('backend-domain audit regression fixes (real SQLite)', () => {
       customerName: '张三',
     });
 
-    // 1. 默认 storeId 不在 salesStoreIds 内 -> 403
+    // 1a. 显式传入未授权门店 storeId -> 403（保留调岗后省略 storeId 自动落至授权门店的 UX）
     const unauthorizedApp = buildApp({
       id: 'sp-1',
       name: 'Sales 1',
       store: '门店A',
-      storeId: storeDisabled.id,
+      storeId: storeA.id,
       salesStoreIds: [storeA.id],
+      isUnifiedUser: true,
       isGlobalSales: false,
       is_active: 1,
     });
     const res403 = await unauthorizedApp.request(
+      'http://localhost/api/sales/orders',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...JSON.parse(validOrderBody),
+          storeId: storeDisabled.id,
+        }),
+      },
+      { ...BASE_ENV, DB: db },
+      createCtx()
+    );
+    expect(res403.status).toBe(403);
+
+    // 1b. 统一认证销售 salesStoreIds 为空（已撤权/未绑定门店）时缺省建单 -> 严格 403
+    const noStoreApp = buildApp({
+      id: 'sp-1-revoked',
+      name: 'Sales Revoked',
+      store: '门店A',
+      storeId: storeA.id,
+      salesStoreIds: [],
+      isUnifiedUser: true,
+      isGlobalSales: false,
+      is_active: 1,
+    });
+    const resNoStore403 = await noStoreApp.request(
       'http://localhost/api/sales/orders',
       {
         method: 'POST',
@@ -133,7 +160,7 @@ describe('backend-domain audit regression fixes (real SQLite)', () => {
       { ...BASE_ENV, DB: db },
       createCtx()
     );
-    expect(res403.status).toBe(403);
+    expect(resNoStore403.status).toBe(403);
 
     // 2. 默认 storeId 对应门店已停用 -> 400
     const inactiveStoreApp = buildApp({

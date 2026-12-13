@@ -115,6 +115,7 @@
         :commenting="commenting"
         :line-command-state="lineCommandState"
         :delivery-confirm-pending="deliveryConfirmPending"
+        :return-cancel-state="returnCancelState"
         @back="$emit('close')"
         @comment="$emit('comment', $event)"
         @refresh="$emit('refresh')"
@@ -122,6 +123,7 @@
         @delete-order="$emit('delete-order')"
         @line-command="$emit('line-command', $event)"
         @confirm-delivery="$emit('confirm-delivery')"
+        @cancel-return="$emit('cancel-return', $event)"
       />
     </div>
   </Modal>
@@ -172,6 +174,13 @@ defineProps({
     type: Boolean,
     default: false,
   },
+  returnCancelState: {
+    type: Object,
+    default: () => ({
+      pending: false,
+      returnId: '',
+    }),
+  },
 });
 
 defineEmits([
@@ -183,6 +192,7 @@ defineEmits([
   'delete-order',
   'line-command',
   'confirm-delivery',
+  'cancel-return',
 ]);
 
 const { t } = useI18n();

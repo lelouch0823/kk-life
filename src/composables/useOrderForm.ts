@@ -19,9 +19,47 @@ function createOrderLineClientId(): string {
 }
 
 function normalizeLineText(value: unknown, fallback = ''): string {
-  if (value === undefined || value === null) return fallback;
-  const normalized = String(value).trim();
-  return normalized || fallback;
+  if (value === undefined) return fallback;
+  if (value === null) return '';
+  return String(value).trim();
+}
+
+function hasExplicitKey(obj: Record<string, unknown> | null | undefined, key: string): boolean {
+  return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined);
+}
+
+function resolveLineTextField(
+  line: Record<string, unknown>,
+  fallback: Record<string, unknown>,
+  primaryKey: string,
+  aliasKey?: string
+): string {
+  if (hasExplicitKey(line, primaryKey)) {
+    return normalizeLineText(line[primaryKey]);
+  }
+  if (aliasKey && hasExplicitKey(line, aliasKey)) {
+    return normalizeLineText(line[aliasKey]);
+  }
+  const fallbackValue = hasExplicitKey(fallback, primaryKey)
+    ? fallback[primaryKey]
+    : aliasKey && hasExplicitKey(fallback, aliasKey)
+      ? fallback[aliasKey]
+      : '';
+  return normalizeLineText(fallbackValue);
+}
+
+function resolveNullableLineField<T>(
+  line: Record<string, unknown>,
+  fallback: Record<string, unknown>,
+  key: string
+): T | null {
+  if (hasExplicitKey(line, key)) {
+    return (line[key] as T | null) ?? null;
+  }
+  if (hasExplicitKey(fallback, key)) {
+    return (fallback[key] as T | null) ?? null;
+  }
+  return null;
 }
 
 function normalizeLineQuantity(value: unknown, fallback = 1): number {
@@ -131,23 +169,49 @@ export function createEmptyOrderLine(overrides: OrderLineOverrides = {}): OrderL
   } as OrderLine;
 }
 
-function normalizeOrderLine(line: Record<string, unknown> = {}, fallback: Record<string, unknown> = {}): OrderLine {
+function normalizeOrderLine(
+  line: Record<string, unknown> = {},
+  fallback: Record<string, unknown> = {}
+): OrderLine {
+  const resolvedProductId = resolveNullableLineField<string>(line, fallback, 'productId');
+  const resolvedVariantId = resolveNullableLineField<string>(line, fallback, 'variantId');
+  const resolvedBoundProduct = resolveNullableLineField<unknown>(line, fallback, 'boundProduct');
+  const resolvedBoundProductVariant = resolveNullableLineField<unknown>(
+    line,
+    fallback,
+    'boundProductVariant'
+  );
+  const rawUnitPrice = hasExplicitKey(line, 'unitPrice')
+    ? line.unitPrice
+    : hasExplicitKey(line, 'unit_price')
+      ? line.unit_price
+      : hasExplicitKey(fallback, 'unitPrice')
+        ? fallback.unitPrice
+        : fallback.unit_price;
+
   return createEmptyOrderLine({
-    clientId: (line.clientId as string) ?? (fallback.clientId as string),
-    name: normalizeLineText(line.name ?? line.productName, (fallback.name as string) || ''),
-    brand: normalizeLineText(line.brand, (fallback.brand as string) || ''),
-    series: normalizeLineText(line.series, (fallback.series as string) || ''),
-    sku: normalizeLineText(line.sku, (fallback.sku as string) || ''),
-    size: normalizeLineText(line.size, (fallback.size as string) || ''),
-    color: normalizeLineText(line.color, (fallback.color as string) || ''),
-    material: normalizeLineText(line.material, (fallback.material as string) || ''),
-    quantity: normalizeLineQuantity(line.quantity ?? line.orderedQuantity, (fallback.quantity as number) || 1),
-    productId: (line.productId as string) ?? (fallback.productId as string) ?? null,
-    variantId: (line.variantId as string) ?? (fallback.variantId as string) ?? null,
-    boundProduct: line.boundProduct ?? fallback.boundProduct ?? null,
-    boundProductVariant: line.boundProductVariant ?? fallback.boundProductVariant ?? null,
+    clientId: (line.clientId as string | undefined) ?? (fallback.clientId as string | undefined),
+    name: resolveLineTextField(line, fallback, 'name', 'productName'),
+    brand: resolveLineTextField(line, fallback, 'brand'),
+    series: resolveLineTextField(line, fallback, 'series'),
+    sku: resolveLineTextField(line, fallback, 'sku'),
+    size: resolveLineTextField(line, fallback, 'size'),
+    color: resolveLineTextField(line, fallback, 'color'),
+    material: resolveLineTextField(line, fallback, 'material'),
+    quantity: normalizeLineQuantity(
+      hasExplicitKey(line, 'quantity')
+        ? line.quantity
+        : hasExplicitKey(line, 'orderedQuantity')
+          ? line.orderedQuantity
+          : undefined,
+      (fallback.quantity as number | undefined) ?? (fallback.orderedQuantity as number | undefined) ?? 1
+    ),
+    productId: resolvedProductId,
+    variantId: resolvedVariantId,
+    boundProduct: resolvedBoundProduct,
+    boundProductVariant: resolvedBoundProductVariant,
     // R2（F2）：手工行单价（绑定变体的行置空，价格以变体售价为准）
-    unitPrice: normalizeLineUnitPrice(line.unitPrice ?? line.unit_price),
+    unitPrice: resolvedVariantId ? null : normalizeLineUnitPrice(rawUnitPrice),
   });
 }
 
@@ -244,9 +308,10 @@ export function useOrderForm(options: OrderFormOptions = {}) {
     options.isSalesMode === false ? API.CHECK_HASH : ''
   );
 
+  // 每条行状态仅基于自身归一化，严禁用顶层 form 污染新建空白行
   const normalizedLineStates: ComputedRef<NormalizedLineState[]> = computed(() =>
     lines.value.map((line) => {
-      const normalized = normalizeOrderLine(line, form);
+      const normalized = normalizeOrderLine(line);
       return {
         line: normalized,
         completion: getLineCompletionState(normalized, t),
@@ -254,13 +319,33 @@ export function useOrderForm(options: OrderFormOptions = {}) {
     })
   );
 
+  // 兼容销售端/单行直接填写顶层 form（lines 未被逐行编辑且全为空时以 form 作为单行源）
+  const effectiveLineStates: ComputedRef<NormalizedLineState[]> = computed(() => {
+    const hasAnyMeaningfulLine = normalizedLineStates.value.some(
+      ({ completion }) => completion.isMeaningful
+    );
+    if (hasAnyMeaningfulLine || lines.value.length > 1) {
+      return normalizedLineStates.value;
+    }
+    const singleFromForm = normalizeOrderLine(form, lines.value[0] || {});
+    if (isMeaningfulLine(singleFromForm)) {
+      return [
+        {
+          line: singleFromForm,
+          completion: getLineCompletionState(singleFromForm, t),
+        },
+      ];
+    }
+    return normalizedLineStates.value;
+  });
+
   const summaryMetrics: ComputedRef<SummaryMetrics> = computed(() => {
     let meaningfulLineCount = 0;
     let validLineCount = 0;
     let pendingLineCount = 0;
     let totalQuantity = 0;
 
-    normalizedLineStates.value.forEach(({ line, completion }) => {
+    effectiveLineStates.value.forEach(({ line, completion }) => {
       if (!completion.isMeaningful) return;
       meaningfulLineCount += 1;
       totalQuantity += normalizeLineQuantity(line.quantity);
@@ -320,7 +405,7 @@ export function useOrderForm(options: OrderFormOptions = {}) {
 
     const rawLines = Array.isArray(data.lines) ? (data.lines as Record<string, unknown>[]).filter(Boolean) : [];
     if (rawLines.length > 0) {
-      lines.value = rawLines.map((line) => normalizeOrderLine(line, data));
+      lines.value = rawLines.map((line) => normalizeOrderLine(line));
     }
 
     if (data.files && Array.isArray(data.files) && data.files.length > 0) {
@@ -340,14 +425,13 @@ export function useOrderForm(options: OrderFormOptions = {}) {
       lines.value = [createEmptyOrderLine()];
       return;
     }
-    lines.value = nextLines.map((line) => normalizeOrderLine(line, form));
+    lines.value = nextLines.map((line) => normalizeOrderLine(line));
   };
 
   const updateLine = (index: number, nextLine: Record<string, unknown>): void => {
     lines.value = lines.value.map((line, lineIndex) =>
       lineIndex === index
         ? normalizeOrderLine(nextLine, {
-            ...form,
             ...line,
             clientId: line.clientId,
           })
@@ -363,19 +447,16 @@ export function useOrderForm(options: OrderFormOptions = {}) {
   };
 
   const copyLine = (index: number): void => {
-    const source = normalizeOrderLine(lines.value[index], form);
+    const source = normalizeOrderLine(lines.value[index]);
     const nextLines = [...lines.value];
     nextLines.splice(
       index + 1,
       0,
-      normalizeOrderLine(
-        {
-          ...source,
-          clientId: createOrderLineClientId(),
-          quantity: 1,
-        },
-        form
-      )
+      normalizeOrderLine({
+        ...source,
+        clientId: createOrderLineClientId(),
+        quantity: 1,
+      })
     );
     lines.value = nextLines;
   };
@@ -391,8 +472,8 @@ export function useOrderForm(options: OrderFormOptions = {}) {
   const getSubmitData = (): Record<string, unknown> => {
     const fileIds = uploadedFiles.value.filter((f) => !f.isLocal && f.id).map((f) => f.id);
 
-    const normalizedLines = lines.value
-      .map((line) => normalizeOrderLine(line, form))
+    const normalizedLines = effectiveLineStates.value
+      .map(({ line }) => line)
       .filter((line) => isMeaningfulLine(line));
 
     const payloadLines = normalizedLines.map((line) => ({

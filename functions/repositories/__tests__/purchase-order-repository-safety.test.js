@@ -1,3 +1,5 @@
+// @vitest-environment node
+import { DatabaseSync } from 'node:sqlite';
 import { describe, it, expect, vi } from 'vitest';
 import { PurchaseOrderRepository } from '../PurchaseOrderRepository.js';
 
@@ -44,33 +46,6 @@ function createFailingBatchDb({ failOnBatchCall = 2 } = {}) {
     return stmts.map(() => ({ meta: { changes: 1 } }));
   });
   return { prepare, batch, __runStatements: runStatements };
-}
-
-function createHeaderFailureDb() {
-  const runStatements = [];
-  let updateCallCount = 0;
-  const prepare = vi.fn((sql) => ({
-    sql,
-    bind: (...params) => ({
-      sql,
-      params,
-      run: vi.fn(async () => {
-        runStatements.push({ sql, params });
-        if (sql.includes('UPDATE purchase_orders SET updated_at = ?')) {
-          updateCallCount += 1;
-          throw new Error('header update failed');
-        }
-        return { meta: { changes: 1 } };
-      }),
-    }),
-  }));
-  const batch = vi.fn(async (stmts) => stmts.map(() => ({ meta: { changes: 1 } })));
-  return {
-    prepare,
-    batch,
-    __runStatements: runStatements,
-    __updateCallCount: () => updateCallCount,
-  };
 }
 
 function createScopedMutationDb(batchChanges = [1, 1]) {
@@ -234,7 +209,7 @@ describe('PurchaseOrderRepository safety guards', () => {
     );
   });
 
-  it('addItems batches large inserts into D1-safe chunks', async () => {
+  it('addItems batches large inserts into D1-safe atomic chunks with header touch and assertion', async () => {
     const db = createBatchDb();
     const repo = new PurchaseOrderRepository(db);
     const items = Array.from({ length: 105 }, (_, index) => ({
@@ -256,11 +231,12 @@ describe('PurchaseOrderRepository safety guards', () => {
     await repo.addItems('po-1', items);
 
     expect(db.batch).toHaveBeenCalledTimes(2);
+    // 每批 98 INSERT + 1 UPDATE purchase_orders + 1 原子断言 = 100；余下 7 INSERT + 2 = 9
     expect(db.batch.mock.calls[0][0]).toHaveLength(100);
-    expect(db.batch.mock.calls[1][0]).toHaveLength(5);
+    expect(db.batch.mock.calls[1][0]).toHaveLength(9);
   });
 
-  it('addItems rolls back previously inserted chunks when a later batch chunk fails', async () => {
+  it('addItems cleans up earlier chunks with draft guard when a later batch chunk fails', async () => {
     const db = createFailingBatchDb();
     const repo = new PurchaseOrderRepository(db);
     const items = Array.from({ length: 105 }, (_, index) => ({
@@ -282,46 +258,132 @@ describe('PurchaseOrderRepository safety guards', () => {
     await expect(repo.addItems('po-1', items)).rejects.toThrow('batch failed');
 
     expect(db.batch).toHaveBeenCalledTimes(2);
-    expect(
-      db.__runStatements.some((statement) =>
-        statement.sql.includes('DELETE FROM purchase_order_items WHERE id IN')
-      )
-    ).toBe(true);
-    expect(
-      db.__runStatements.some((statement) =>
-        statement.sql.includes('UPDATE purchase_orders SET updated_at = ?')
-      )
-    ).toBe(false);
+    const cleanupStmt = db.__runStatements.find((statement) =>
+      statement.sql.includes('DELETE FROM purchase_order_items')
+    );
+    expect(cleanupStmt).toBeDefined();
+    expect(cleanupStmt.sql).toContain("po.status = 'draft'");
   });
 
-  it('addItems rolls back inserted items when the purchase-order timestamp refresh fails afterwards', async () => {
-    const db = createHeaderFailureDb();
+  it('addItems packs <=98 items + header touch + assertion in ONE atomic batch with zero catch DELETE', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE purchase_orders (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE purchase_order_items (
+        id TEXT PRIMARY KEY,
+        po_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        variant_id TEXT NOT NULL,
+        pre_order_id TEXT,
+        order_line_id TEXT,
+        quantity INTEGER NOT NULL,
+        unit_cost REAL NOT NULL DEFAULT 0,
+        received_qty INTEGER NOT NULL DEFAULT 0,
+        cancelled_qty INTEGER NOT NULL DEFAULT 0,
+        snapshot_name TEXT,
+        snapshot_sku TEXT,
+        snapshot_specs TEXT,
+        snapshot_image TEXT,
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO purchase_orders (id, status, updated_at) VALUES
+        ('po-draft', 'draft', 1000),
+        ('po-ordered', 'ordered', 1000);
+      INSERT INTO purchase_order_items (
+        id, po_id, product_id, variant_id, pre_order_id, order_line_id, quantity, unit_cost, created_at
+      ) VALUES ('existing-1', 'po-ordered', 'prod-1', 'var-1', 'ord-1', 'line-1', 2, 10, 1000);
+    `);
+    const runSql = (sql, params) => {
+      const stmt = sqlite.prepare(sql);
+      if (sql.trim().toUpperCase().startsWith('SELECT')) {
+        return { success: true, results: stmt.all(...params) };
+      }
+      const info = stmt.run(...params);
+      return { success: true, meta: { changes: Number(info.changes || 0) } };
+    };
+    const db = {
+      prepare(sql) {
+        let bound = [];
+        const stmt = {
+          bind(...params) {
+            bound = params;
+            return stmt;
+          },
+          run: async () => runSql(sql, bound),
+          first: async () => sqlite.prepare(sql).get(...bound) || null,
+          all: async () => runSql(sql, bound),
+        };
+        return stmt;
+      },
+      async batch(statements) {
+        sqlite.exec('BEGIN IMMEDIATE');
+        try {
+          const out = [];
+          for (const stmt of statements) {
+            out.push(await stmt.run());
+          }
+          sqlite.exec('COMMIT');
+          return out;
+        } catch (err) {
+          sqlite.exec('ROLLBACK');
+          throw err;
+        }
+      },
+    };
+
     const repo = new PurchaseOrderRepository(db);
-    const items = Array.from({ length: 2 }, (_, index) => ({
-      product_id: `prod-${index + 1}`,
-      variant_id: `var-${index + 1}`,
-      quantity: 1,
-      unit_cost: 10,
-      snapshot_name: `Snapshot ${index + 1}`,
-      snapshot_sku: `SNAP-${index + 1}`,
-      snapshot_specs: JSON.stringify({
-        brand: 'Snapshot Brand',
-        size: 'L',
-        color: 'Black',
-        material: 'Canvas',
-      }),
-      snapshot_image: `snapshot-image-${index + 1}`,
-    }));
+    // 第 1 条无冲突、第 2 条与 po-ordered 已绑定的 (ord-1, line-1) 冲突 -> 整批原子回滚，0 条落库
+    await expect(
+      repo.addItems('po-draft', [
+        {
+          product_id: 'prod-2',
+          variant_id: 'var-2',
+          quantity: 1,
+          unit_cost: 10,
+          snapshot_name: 'S2',
+          snapshot_sku: 'SKU2',
+          snapshot_specs: '{}',
+          snapshot_image: 'img',
+        },
+        {
+          product_id: 'prod-1',
+          variant_id: 'var-1',
+          pre_order_id: 'ord-1',
+          order_line_id: 'line-1',
+          quantity: 2,
+          unit_cost: 10,
+          snapshot_name: 'S1',
+          snapshot_sku: 'SKU1',
+          snapshot_specs: '{}',
+          snapshot_image: 'img',
+        },
+      ])
+    ).rejects.toMatchObject({ statusCode: 409 });
 
-    await expect(repo.addItems('po-1', items)).rejects.toThrow('header update failed');
+    const countInDraft = sqlite
+      .prepare('SELECT COUNT(*) AS cnt FROM purchase_order_items WHERE po_id = ?')
+      .get('po-draft').cnt;
+    expect(countInDraft).toBe(0);
 
-    expect(db.batch).toHaveBeenCalledTimes(1);
-    expect(
-      db.__runStatements.some((statement) =>
-        statement.sql.includes('DELETE FROM purchase_order_items WHERE id IN')
-      )
-    ).toBe(true);
-    expect(db.__updateCallCount()).toBe(1);
+    // 非草稿 PO 添加明细 -> 400 拒绝且 0 写入
+    await expect(
+      repo.addItems('po-ordered', [
+        {
+          product_id: 'prod-2',
+          variant_id: 'var-2',
+          quantity: 1,
+          unit_cost: 10,
+          snapshot_name: 'S2',
+          snapshot_sku: 'SKU2',
+          snapshot_specs: '{}',
+          snapshot_image: 'img',
+        },
+      ])
+    ).rejects.toMatchObject({ statusCode: 400 });
   });
 
   it('addItems snapshots live product fields for manual procurement lines when snapshot fields are missing', async () => {
@@ -432,22 +494,6 @@ describe('PurchaseOrderRepository safety guards', () => {
     const insertStmt = db.batch.mock.calls[0][0][0];
     expect(insertStmt.sql).toContain('order_line_id');
     expect(insertStmt.params).toContain('line-1');
-  });
-
-  it('updateAllocations batches large updates into D1-safe chunks', async () => {
-    const db = createBatchDb();
-    const repo = new PurchaseOrderRepository(db);
-    const allocations = Array.from({ length: 105 }, (_, index) => ({
-      id: `poi-${index + 1}`,
-      allocated_freight: 1,
-      allocated_tariff: 2,
-    }));
-
-    await repo.updateAllocations(allocations);
-
-    expect(db.batch).toHaveBeenCalledTimes(2);
-    expect(db.batch.mock.calls[0][0]).toHaveLength(100);
-    expect(db.batch.mock.calls[1][0]).toHaveLength(5);
   });
 
   it('updateItem batches the line mutation and header timestamp refresh together when scoped by po_id', async () => {

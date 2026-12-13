@@ -1,12 +1,22 @@
 <template>
-  <nav v-if="totalPages > 1" class="flex justify-center" :class="containerClass" :aria-label="t('common.pagination', '分页')">
-    <div class="flex gap-1">
+  <nav
+    v-if="totalPages > 1"
+    class="flex justify-center"
+    :class="containerClass"
+    :aria-label="t('common.pagination', '分页')"
+  >
+    <div class="flex flex-wrap items-center justify-center gap-1">
       <!-- 上一页 -->
       <button
         v-if="showPrevNext"
+        type="button"
         :disabled="currentPage === 1"
-        class="text-secondary rounded-md px-3 py-1 text-sm transition-colors hover:bg-(--bg-hover) disabled:cursor-not-allowed disabled:opacity-30"
-        :class="{ 'text-(--text-muted)': currentPage === 1 }"
+        class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md px-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+        :class="
+          currentPage === 1
+            ? 'text-(--text-muted)'
+            : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)'
+        "
         :aria-label="t('common.prevPage', '上一页')"
         @click="goToPage(currentPage - 1)"
       >
@@ -15,11 +25,22 @@
 
       <!-- 页码（省略号会出现两次，用索引作 key 避免重复键） -->
       <template v-for="(page, index) in visiblePages" :key="`${page}-${index}`">
-        <span v-if="page === '...'" class="text-muted px-3 py-1 text-sm">...</span>
+        <span
+          v-if="page === '...'"
+          aria-hidden="true"
+          class="inline-flex min-h-9 min-w-8 items-center justify-center px-2 text-sm text-(--text-muted)"
+        >
+          ...
+        </span>
         <button
           v-else
-          class="text-secondary min-w-[32px] rounded-md px-3 py-1 text-sm transition-colors hover:bg-(--bg-hover)"
-          :class="page === currentPage ? 'bg-primary font-bold text-(--text-inverse)' : ''"
+          type="button"
+          class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md px-3 text-sm tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none"
+          :class="
+            page === currentPage
+              ? 'bg-primary font-bold text-(--text-inverse) shadow-xs'
+              : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)'
+          "
           :aria-current="page === currentPage ? 'page' : undefined"
           @click="goToPage(page)"
         >
@@ -30,9 +51,14 @@
       <!-- 下一页 -->
       <button
         v-if="showPrevNext"
+        type="button"
         :disabled="currentPage === totalPages"
-        class="text-secondary rounded-md px-3 py-1 text-sm transition-colors hover:bg-(--bg-hover) disabled:cursor-not-allowed disabled:opacity-30"
-        :class="{ 'text-(--text-muted)': currentPage === totalPages }"
+        class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md px-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+        :class="
+          currentPage === totalPages
+            ? 'text-(--text-muted)'
+            : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)'
+        "
         :aria-label="t('common.nextPage', '下一页')"
         @click="goToPage(currentPage + 1)"
       >

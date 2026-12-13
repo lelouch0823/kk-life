@@ -1,5 +1,26 @@
 <template>
   <div class="space-y-6">
+    <!-- 加载失败闸门横幅 -->
+    <div
+      v-if="loadStatus === 'error'"
+      role="alert"
+      data-testid="settings-load-error-banner"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/30 bg-(--color-danger-bg) px-4 py-3 text-sm text-(--color-danger-text)"
+    >
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <AppIcon name="exclamation-triangle" class="size-4 shrink-0" />
+        <span>{{
+          t(
+            'settings.notifications.loadFailedSaveDisabled',
+            '配置加载失败，保存已被禁用以防止覆盖服务端配置'
+          )
+        }}</span>
+      </div>
+      <AppButton type="button" variant="white" size="sm" @click="reload">
+        {{ t('common.retry', '重试') }}
+      </AppButton>
+    </div>
+
     <SettingsSection
       :title="t('settings.notifications.title', '通知渠道')"
       :description="
@@ -36,14 +57,21 @@
                 </div>
               </div>
               <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input v-model="channels.wechat_work.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.wechatWork', '企业微信')" />
+                <input
+                  v-model="channels.wechat_work.enabled"
+                  type="checkbox"
+                  :disabled="!canSave"
+                  class="peer sr-only"
+                  :aria-label="t('settings.notifications.wechatWork', '企业微信')"
+                />
                 <div
-                  class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                  class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
                 />
               </label>
             </div>
             <AppInput
               v-model="channels.wechat_work.url"
+              :disabled="!canSave"
               :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
               type="url"
             />
@@ -72,14 +100,21 @@
                 </div>
               </div>
               <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input v-model="channels.dingtalk.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.dingtalk', '钉钉')" />
+                <input
+                  v-model="channels.dingtalk.enabled"
+                  type="checkbox"
+                  :disabled="!canSave"
+                  class="peer sr-only"
+                  :aria-label="t('settings.notifications.dingtalk', '钉钉')"
+                />
                 <div
-                  class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                  class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
                 />
               </label>
             </div>
             <AppInput
               v-model="channels.dingtalk.url"
+              :disabled="!canSave"
               :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
               type="url"
             />
@@ -106,14 +141,21 @@
                 </div>
               </div>
               <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input v-model="channels.feishu.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.feishu', '飞书')" />
+                <input
+                  v-model="channels.feishu.enabled"
+                  type="checkbox"
+                  :disabled="!canSave"
+                  class="peer sr-only"
+                  :aria-label="t('settings.notifications.feishu', '飞书')"
+                />
                 <div
-                  class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                  class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
                 />
               </label>
             </div>
             <AppInput
               v-model="channels.feishu.url"
+              :disabled="!canSave"
               :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
               type="url"
             />
@@ -140,28 +182,26 @@
                 </div>
               </div>
               <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input v-model="channels.generic.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.generic', '自定义 Webhook')" />
+                <input
+                  v-model="channels.generic.enabled"
+                  type="checkbox"
+                  :disabled="!canSave"
+                  class="peer sr-only"
+                  :aria-label="t('settings.notifications.generic', '自定义 Webhook')"
+                />
                 <div
-                  class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                  class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
                 />
               </label>
             </div>
             <AppInput
               v-model="channels.generic.url"
+              :disabled="!canSave"
               :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
               type="url"
             />
           </div>
         </AppCard>
-      </div>
-
-      <div class="mt-4 flex items-center justify-end gap-3">
-        <span v-if="loadError" class="text-sm text-(--color-danger-text)">
-          {{ t('settings.notifications.loadFailedSaveDisabled', '配置加载失败，保存已被禁用以防止覆盖服务端配置') }}
-        </span>
-        <AppButton variant="primary" :loading="saving" :disabled="Boolean(loadError)" @click="saveSettings">
-          {{ t('settings.save') }}
-        </AppButton>
       </div>
     </SettingsSection>
 
@@ -200,9 +240,15 @@
               </div>
             </div>
             <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-              <input v-model="emailConfig.enabled" type="checkbox" class="peer sr-only" :aria-label="t('settings.notifications.emailTitle', '邮件通知')" />
+              <input
+                v-model="emailConfig.enabled"
+                type="checkbox"
+                :disabled="!canSave"
+                class="peer sr-only"
+                :aria-label="t('settings.notifications.emailTitle', '邮件通知')"
+              />
               <div
-                class="peer h-5 w-9 rounded-full bg-(--border-color) after:absolute after:left-[2px] after:top-[2px] after:size-4 after:rounded-full after:bg-white after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full"
+                class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
               />
             </label>
           </div>
@@ -212,6 +258,7 @@
             </label>
             <AppInput
               v-model="emailConfig.from"
+              :disabled="!canSave"
               :placeholder="
                 t('settings.notifications.emailFromPlaceholder', '如: noreply@your-domain.com')
               "
@@ -220,6 +267,20 @@
           </div>
         </AppCard>
       </div>
+
+      <!-- 统一底部保存栏（覆盖通知渠道与邮件通知全部配置） -->
+      <template #footer>
+        <div class="flex items-center justify-end gap-3">
+          <AppButton
+            variant="primary"
+            :loading="saving"
+            :disabled="!canSave || saving"
+            @click="saveSettings"
+          >
+            {{ saving ? t('settings.saving', '保存中...') : t('settings.save', '保存更改') }}
+          </AppButton>
+        </div>
+      </template>
     </SettingsSection>
 
     <!-- 事件说明 -->
@@ -260,6 +321,7 @@ import { ref, onMounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { useSettingsBatchSave } from '@/composables/useSettingsBatchSave';
+import { useSettingsForm } from '@/composables/useSettingsForm';
 import SettingsSection from '@/components/settings/SettingsSection.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -281,37 +343,35 @@ const emailConfig = ref({
   enabled: false,
   from: '',
 });
-const loadError = ref('');
 
-async function loadSettings() {
-  loadError.value = '';
-  try {
+const { loadStatus, canSave, reload, markClean } = useSettingsForm({
+  fallbackError: t('common.loadFailed', '加载失败'),
+  load: async () => {
     const response = await authFetch('/api/manage/settings');
     const res = await response.json();
-    if (res.success && res.data) {
-      const notif = res.data.notifications || {};
-      for (const key of Object.keys(channels.value)) {
-        const upperKey = key.toUpperCase();
-        const url = notif[`NOTIFY_WEBHOOK_${upperKey}_URL`] || '';
-        const enabled = notif[`NOTIFY_WEBHOOK_${upperKey}_ENABLED`] !== 'false';
-        channels.value[key] = { url, enabled };
-      }
-
-      const email = res.data.email || {};
-      emailConfig.value = {
-        enabled: email.EMAIL_ENABLED === 'true',
-        from: email.EMAIL_FROM || '',
-      };
+    if (!res?.success || !res.data) {
+      throw new Error(res?.error || res?.message || t('common.loadFailed', '加载失败'));
     }
-  } catch (_err) {
-    console.error('加载通知设置失败:', _err);
-    // 失败时界面停留在默认值，此时保存会把服务端已有 webhook 配置覆盖为空，
-    // 必须显式置错并禁用保存
-    loadError.value = t('common.loadFailed');
-  }
-}
+
+    const notif = res.data.notifications || {};
+    for (const key of Object.keys(channels.value)) {
+      const upperKey = key.toUpperCase();
+      const url = notif[`NOTIFY_WEBHOOK_${upperKey}_URL`] || '';
+      const enabled = notif[`NOTIFY_WEBHOOK_${upperKey}_ENABLED`] !== 'false';
+      channels.value[key] = { url, enabled };
+    }
+
+    const email = res.data.email || {};
+    emailConfig.value = {
+      enabled: email.EMAIL_ENABLED === 'true',
+      from: email.EMAIL_FROM || '',
+    };
+  },
+  getSnapshot: () => JSON.stringify({ channels: channels.value, emailConfig: emailConfig.value }),
+});
 
 async function saveSettings() {
+  if (!canSave.value) return;
   const settings = [];
   for (const [key, ch] of Object.entries(channels.value)) {
     const upperKey = key.toUpperCase();
@@ -327,7 +387,6 @@ async function saveSettings() {
     });
   }
 
-  // 邮件设置
   settings.push({
     key: 'EMAIL_ENABLED',
     value: String(emailConfig.value.enabled),
@@ -339,8 +398,13 @@ async function saveSettings() {
     category: 'email',
   });
 
-  await batchSave(settings);
+  const result = await batchSave(settings);
+  if (result.ok) {
+    markClean();
+  }
 }
 
-onMounted(loadSettings);
+onMounted(() => {
+  void reload();
+});
 </script>

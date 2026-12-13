@@ -2,7 +2,7 @@
   <div
     ref="surfaceRef"
     class="kk-tilt-surface relative"
-    :class="{ 'is-tilting': isHovering && active }"
+    :class="{ 'is-tilting': isHovering && active, 'is-settling': isSettling && active }"
     :style="tiltStyle"
     @pointerenter="handlePointerEnter"
     @pointermove="handlePointerMove"
@@ -29,17 +29,22 @@ const props = defineProps({
 
 const surfaceRef = ref(null);
 const isHovering = ref(false);
+const isSettling = ref(false);
 const rotateX = ref(0);
 const rotateY = ref(0);
 const glareX = ref(50);
 const glareY = ref(50);
 
 let rafId = null;
+let settleTimer = null;
 
 const canTiltPointer = (event) => {
   if (!props.active) return false;
   if (event?.pointerType && event.pointerType !== 'mouse') return false;
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+  if (
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+  ) {
     return false;
   }
   return true;
@@ -47,6 +52,11 @@ const canTiltPointer = (event) => {
 
 const handlePointerEnter = (event) => {
   if (!canTiltPointer(event)) return;
+  if (settleTimer) {
+    clearTimeout(settleTimer);
+    settleTimer = null;
+  }
+  isSettling.value = false;
   isHovering.value = true;
 };
 
@@ -80,21 +90,30 @@ const handlePointerLeave = () => {
     cancelAnimationFrame(rafId);
     rafId = null;
   }
+  const wasHovering = isHovering.value;
   isHovering.value = false;
   rotateX.value = 0;
   rotateY.value = 0;
   glareX.value = 50;
   glareY.value = 50;
+  if (wasHovering) {
+    isSettling.value = true;
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      isSettling.value = false;
+    }, 340);
+  }
 };
 
 onBeforeUnmount(() => {
   if (rafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(rafId);
   }
+  clearTimeout(settleTimer);
 });
 
 const tiltStyle = computed(() => {
-  if (!props.active || (!isHovering.value && rotateX.value === 0 && rotateY.value === 0)) {
+  if (!props.active || (!isHovering.value && !isSettling.value)) {
     return undefined;
   }
   return {
@@ -107,10 +126,15 @@ const tiltStyle = computed(() => {
 </script>
 
 <style scoped>
-.kk-tilt-surface {
+/* 静止态零 transform / preserve-3d，防止为每个卡片无谓创建 GPU 合成层及破坏子元素 fixed 上下文 */
+.kk-tilt-surface.is-tilting,
+.kk-tilt-surface.is-settling {
   transform: perspective(900px) rotateX(var(--kk-tilt-rx, 0deg)) rotateY(var(--kk-tilt-ry, 0deg));
-  transition: transform 320ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
   transform-style: preserve-3d;
+}
+
+.kk-tilt-surface.is-settling {
+  transition: transform 320ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 .kk-tilt-surface.is-tilting {
@@ -133,7 +157,8 @@ const tiltStyle = computed(() => {
 }
 
 @media (hover: none), (pointer: coarse), (prefers-reduced-motion: reduce) {
-  .kk-tilt-surface {
+  .kk-tilt-surface.is-tilting,
+  .kk-tilt-surface.is-settling {
     transform: none !important;
     transition: none !important;
   }

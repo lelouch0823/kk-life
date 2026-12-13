@@ -1,5 +1,8 @@
 import { buildSetClause, inClause } from '../api/utils/sql.js';
+import { buildBooleanAssertionStatement } from '../lib/db/assertions.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { mapDbConstraintError } from '../lib/db/errors.js';
+import { BadRequestError } from '../lib/hono/errors.js';
 
 const SAFE_CATEGORY_BATCH_CHUNK_SIZE = 80;
 const SAFE_CATEGORY_IN_CHUNK_SIZE = 90;
@@ -171,7 +174,7 @@ export class CategoryRepository {
   }
 
   /**
-   * 将扁平列表构建为树结构
+   * 将扁平列表构建为树结构（CAT-13：检测并挂载残留循环孤岛节点至根，避免静默丢失整棵子树）
    * @param {Object[]} flat
    * @returns {Object[]}
    */
@@ -187,14 +190,195 @@ export class CategoryRepository {
     // 构建父子关系
     for (const item of flat) {
       const node = map.get(item.id);
-      if (item.parent_id && map.has(item.parent_id)) {
+      if (item.parent_id && item.parent_id !== item.id && map.has(item.parent_id)) {
         map.get(item.parent_id).children.push(node);
       } else {
         roots.push(node);
       }
     }
 
+    // 从根遍历标记可达节点；若存在历史循环引用导致的不可达孤岛，断开环边挂载到根并告警
+    const visited = new Set();
+    const stack = [...roots];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (!cur || visited.has(cur.id)) continue;
+      visited.add(cur.id);
+      for (const child of cur.children || []) {
+        if (!visited.has(child.id)) {
+          stack.push(child);
+        }
+      }
+    }
+
+    for (const item of flat) {
+      if (visited.has(item.id)) continue;
+      const orphan = map.get(item.id);
+      if (!orphan) continue;
+      console.warn('[CategoryRepository] Detected cyclic/orphan category node; attaching to root:', {
+        id: orphan.id,
+        parentId: orphan.parent_id,
+      });
+      // 从原父节点 children 中断开入边，防止后续树遍历无限循环
+      const prevParent = orphan.parent_id ? map.get(orphan.parent_id) : null;
+      if (prevParent) {
+        prevParent.children = prevParent.children.filter((child) => child.id !== orphan.id);
+      }
+      orphan.parent_id = null;
+      roots.push(orphan);
+      const recoverStack = [orphan];
+      while (recoverStack.length > 0) {
+        const cur = recoverStack.pop();
+        if (!cur || visited.has(cur.id)) continue;
+        visited.add(cur.id);
+        for (const child of cur.children || []) {
+          if (!visited.has(child.id)) {
+            recoverStack.push(child);
+          }
+        }
+      }
+    }
+
     return roots;
+  }
+
+  /**
+   * 批量按 ID 查询分类（遵循 IN <= 90 分块）
+   * @param {string[]} ids
+   * @returns {Promise<Object[]>}
+   */
+  async findByIds(ids = []) {
+    const uniqueIds = [...new Set((ids || []).map((id) => String(id || '').trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) return [];
+    const found = [];
+    for (const chunk of chunkArray(uniqueIds, SAFE_CATEGORY_IN_CHUNK_SIZE)) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT id, name, parent_id, sort_order, created_at FROM categories WHERE id IN ${inClause(chunk)}`
+        )
+        .bind(...chunk)
+        .all();
+      found.push(...(results || []));
+    }
+    return found;
+  }
+
+  /**
+   * 递归查询指定分类及其全部后代子分类（用于删除前采集受影响商品与主类目名）
+   * @param {string} id
+   * @returns {Promise<Array<{ id: string, name: string }>>}
+   */
+  async findSubtreeCategories(id) {
+    if (!id) return [];
+    const { results } = await this.db
+      .prepare(
+        `WITH RECURSIVE tree(id, name, depth) AS (
+           SELECT id, name, 0 FROM categories WHERE id = ?
+           UNION ALL
+           SELECT c.id, c.name, t.depth + 1
+           FROM categories c
+           JOIN tree t ON c.parent_id = t.id
+           WHERE t.depth < ${MAX_CATEGORY_ANCESTOR_DEPTH}
+         )
+         SELECT id, name FROM tree`
+      )
+      .bind(id)
+      .all();
+    return results || [];
+  }
+
+  /**
+   * 查找直接关联到指定分类 ID 或主类目名称的商品 ID（去重）
+   */
+  async findAffectedProductIds({ categoryIds = [], categoryNames = [] } = {}) {
+    const productIds = new Set();
+    const uniqueIds = [...new Set((categoryIds || []).filter(Boolean))];
+    const uniqueNames = [
+      ...new Set((categoryNames || []).map((n) => String(n || '').trim()).filter(Boolean)),
+    ];
+
+    for (const chunk of chunkArray(uniqueIds, SAFE_CATEGORY_IN_CHUNK_SIZE)) {
+      const { results } = await this.db
+        .prepare(
+          `SELECT DISTINCT product_id FROM product_categories WHERE category_id IN ${inClause(chunk)}`
+        )
+        .bind(...chunk)
+        .all();
+      for (const row of results || []) {
+        if (row?.product_id) productIds.add(row.product_id);
+      }
+    }
+
+    for (const chunk of chunkArray(uniqueNames, SAFE_CATEGORY_IN_CHUNK_SIZE)) {
+      const { results } = await this.db
+        .prepare(`SELECT id FROM products WHERE TRIM(COALESCE(category, '')) IN ${inClause(chunk)}`)
+        .bind(...chunk)
+        .all();
+      for (const row of results || []) {
+        if (row?.id) productIds.add(row.id);
+      }
+    }
+
+    return [...productIds];
+  }
+
+  /**
+   * CAT-13: 分类重命名后同步更新 products.category 主类目冗余列及 updated_at
+   */
+  async syncProductPrimaryCategoryOnRename(oldName, newName, timestamp = this.now()) {
+    const trimmedOld = String(oldName || '').trim();
+    const trimmedNew = String(newName || '').trim();
+    if (!trimmedOld || !trimmedNew || trimmedOld === trimmedNew) return 0;
+    const res = await this.db
+      .prepare(
+        "UPDATE products SET category = ?, updated_at = ? WHERE TRIM(COALESCE(category, '')) = ?"
+      )
+      .bind(trimmedNew, timestamp, trimmedOld)
+      .run();
+    return Number(res?.meta?.changes || 0);
+  }
+
+  /**
+   * CAT-13: 分类删除后清理或回退受影响商品的 products.category 冗余列
+   */
+  async clearProductPrimaryCategoryOnDelete(categoryNames = [], timestamp = this.now()) {
+    const uniqueNames = [
+      ...new Set((categoryNames || []).map((n) => String(n || '').trim()).filter(Boolean)),
+    ];
+    if (uniqueNames.length === 0) return 0;
+    let totalChanges = 0;
+    for (const chunk of chunkArray(uniqueNames, SAFE_CATEGORY_IN_CHUNK_SIZE)) {
+      const res = await this.db
+        .prepare(
+          `UPDATE products
+           SET category = (
+             SELECT c.name
+             FROM product_categories pc
+             JOIN categories c ON c.id = pc.category_id
+             WHERE pc.product_id = products.id
+             ORDER BY c.sort_order ASC, c.name ASC
+             LIMIT 1
+           ),
+           updated_at = ?
+           WHERE TRIM(COALESCE(category, '')) IN ${inClause(chunk)}`
+        )
+        .bind(timestamp, ...chunk)
+        .run();
+      totalChanges += Number(res?.meta?.changes || 0);
+    }
+    return totalChanges;
+  }
+
+  /**
+   * CAT-13: 商品多对多分类替换后同步回写 products.category 主类目列与 updated_at
+   */
+  async syncProductPrimaryCategory(productId, categoryName, timestamp = this.now()) {
+    if (!productId) return false;
+    const res = await this.db
+      .prepare('UPDATE products SET category = ?, updated_at = ? WHERE id = ?')
+      .bind(categoryName || null, timestamp, productId)
+      .run();
+    return Number(res?.meta?.changes || 0) > 0;
   }
 
   /**
@@ -216,12 +400,25 @@ export class CategoryRepository {
    * @returns {Promise<Object>}
    */
   async create(data) {
-    await this.db
-      .prepare(
-        'INSERT INTO categories (id, name, parent_id, sort_order, created_at) VALUES (?, ?, ?, ?, ?)'
-      )
-      .bind(data.id, data.name, data.parentId || null, data.sortOrder ?? 0, data.createdAt)
-      .run();
+    try {
+      await this.db
+        .prepare(
+          'INSERT INTO categories (id, name, parent_id, sort_order, created_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .bind(data.id, data.name, data.parentId || null, data.sortOrder ?? 0, data.createdAt)
+        .run();
+    } catch (error) {
+      const mapped = mapDbConstraintError(error, {
+        uniqueByTarget: {
+          idx_categories_parent_name: '同级分类下已存在同名分类',
+          'categories.parent_id': '同级分类下已存在同名分类',
+          'categories.name': '同级分类下已存在同名分类',
+        },
+        uniqueMessage: '同级分类下已存在同名分类',
+      });
+      if (mapped) throw mapped;
+      throw error;
+    }
 
     return {
       id: data.id,
@@ -233,7 +430,7 @@ export class CategoryRepository {
   }
 
   /**
-   * 更新分类
+   * 更新分类（CAT-13: 改父节点时在同 batch 内执行 SQL 递归环断言，并发成环自动回滚并映射 409）
    * @param {string} id
    * @param {{ name?: string, parentId?: string|null, sortOrder?: number }} updates
    * @returns {Promise<boolean>}
@@ -247,20 +444,20 @@ export class CategoryRepository {
     // 防止循环引用与超深度链路：不能将自己或自己的子孙节点设为父分类
     if (normalizedParentId !== undefined && normalizedParentId !== null) {
       if (normalizedParentId === id) {
-        throw new Error('不能将分类设为自己的子分类');
+        throw new BadRequestError('不能将分类设为自己的子分类');
       }
       let cursorId = normalizedParentId;
       const visited = new Set([id]);
       for (let depth = 0; cursorId && depth < MAX_CATEGORY_ANCESTOR_DEPTH; depth += 1) {
         if (visited.has(cursorId)) {
-          throw new Error('不能将分类设为自身子孙节点的子分类');
+          throw new BadRequestError('不能将分类设为自身子孙节点的子分类');
         }
         visited.add(cursorId);
         const parentRow = await this.findById(cursorId);
         cursorId = parentRow?.parent_id || null;
       }
       if (cursorId) {
-        throw new Error('分类层级超过上限或存在循环引用');
+        throw new BadRequestError('分类层级超过上限或存在循环引用');
       }
     }
 
@@ -274,12 +471,46 @@ export class CategoryRepository {
 
     const filteredUpdates = Object.fromEntries(safeKeys.map((k) => [k, dbUpdates[k]]));
     const { clause, values } = buildSetClause(filteredUpdates);
-    const result = await this.db
+    const updateStmt = this.db
       .prepare(`UPDATE categories SET ${clause} WHERE id = ?`)
-      .bind(...values, id)
-      .run();
+      .bind(...values, id);
 
-    return result.meta?.changes > 0;
+    try {
+      if (hasParentUpdate && normalizedParentId !== null && typeof this.db.batch === 'function') {
+        const cycleGuardStmt = buildBooleanAssertionStatement(
+          this.db,
+          `NOT EXISTS (
+            WITH RECURSIVE anc(id, parent_id, depth) AS (
+              SELECT id, parent_id, 0 FROM categories WHERE id = ?
+              UNION ALL
+              SELECT c.id, c.parent_id, anc.depth + 1
+              FROM categories c
+              JOIN anc ON c.id = anc.parent_id
+              WHERE anc.depth < ${MAX_CATEGORY_ANCESTOR_DEPTH}
+            )
+            SELECT 1 FROM anc WHERE id = ? AND depth > 0
+          )`,
+          [id, id]
+        );
+        const batchResults = await this.db.batch([updateStmt, cycleGuardStmt]);
+        return Number(batchResults?.[0]?.meta?.changes || 0) > 0;
+      }
+
+      const result = await updateStmt.run();
+      return Number(result?.meta?.changes || 0) > 0;
+    } catch (error) {
+      const mapped = mapDbConstraintError(error, {
+        conflictMessage: '并发更新导致分类循环引用，已回滚',
+        uniqueByTarget: {
+          idx_categories_parent_name: '同级分类下已存在同名分类',
+          'categories.parent_id': '同级分类下已存在同名分类',
+          'categories.name': '同级分类下已存在同名分类',
+        },
+        uniqueMessage: '同级分类下已存在同名分类',
+      });
+      if (mapped) throw mapped;
+      throw error;
+    }
   }
 
   /**

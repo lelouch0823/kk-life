@@ -1,5 +1,6 @@
 import { ref, computed } from 'vue';
 import { PRODUCT_FIELDS } from '@/utils/import-validators';
+import { extractErrorMessage } from '@/utils/api-helpers';
 
 const CHUNK_SIZE = 200;
 
@@ -19,6 +20,7 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
     updatedProducts: 0,
     createdVariants: 0,
     updatedVariants: 0,
+    ignoredStockVariants: 0,
     conflictCount: 0,
   });
 
@@ -39,6 +41,7 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
       updatedProducts: 0,
       createdVariants: 0,
       updatedVariants: 0,
+      ignoredStockVariants: 0,
       conflictCount: 0,
     };
   };
@@ -47,25 +50,6 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
   const buildGroupKey = (row, idx) => {
     const spu = String(row.spu || '').trim();
     return spu ? `spu:${spu}` : `row:${idx}`;
-  };
-
-  const buildDimensionsFromRows = (rows) => {
-    const dimensionMap = new Map();
-    rows.forEach((row) => {
-      Object.entries(row?.options_values || {}).forEach(([name, value]) => {
-        const cleanName = String(name || '').trim();
-        const cleanValue = String(value || '').trim();
-        if (!cleanName || !cleanValue) return;
-        if (!dimensionMap.has(cleanName)) {
-          dimensionMap.set(cleanName, []);
-        }
-        const values = dimensionMap.get(cleanName);
-        if (!values.includes(cleanValue)) {
-          values.push(cleanValue);
-        }
-      });
-    });
-    return Array.from(dimensionMap.entries()).map(([name, values]) => ({ name, values }));
   };
 
   const normalizeVariantFromRow = (row) => {
@@ -80,18 +64,28 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
     ) {
       delete variant.image_url;
     }
+    if (!variant.image_id && Array.isArray(variant.images) && variant.images.length > 0) {
+      const firstImg = variant.images[0];
+      variant.image_id =
+        typeof firstImg === 'string' ? firstImg : firstImg?.image_id || undefined;
+    }
     return variant;
   };
 
+  /**
+   * 单遍 O(N) 按 SPU 分组并聚合维度与商品主图，避免 O(N^2) 过滤
+   */
   const groupRowsToProductPayload = (rows) => {
     const groups = new Map();
+    const dimensionMaps = new Map();
+
     rows.forEach((row, idx) => {
       const key = buildGroupKey(row, idx);
-      if (!groups.has(key)) {
-        const groupedRows = rows.filter(
-          (candidate, candidateIndex) => buildGroupKey(candidate, candidateIndex) === key
-        );
-        groups.set(key, {
+      let product = groups.get(key);
+      let dimMap = dimensionMaps.get(key);
+
+      if (!product) {
+        product = {
           name: row.name,
           spu: String(row.spu || '').trim() || undefined,
           currency: row.currency,
@@ -99,19 +93,46 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
           brand: row.brand,
           series: row.series,
           description: row.description,
-          dimensions: buildDimensionsFromRows(groupedRows),
+          dimensions: [],
           variants: [],
-        });
+        };
+        dimMap = new Map();
+        groups.set(key, product);
+        dimensionMaps.set(key, dimMap);
       }
-      const product = groups.get(key);
-      product.variants.push(normalizeVariantFromRow(row));
+
+      Object.entries(row?.options_values || {}).forEach(([name, value]) => {
+        const cleanName = String(name || '').trim();
+        const cleanValue = String(value || '').trim();
+        if (!cleanName || !cleanValue) return;
+        let valueSet = dimMap.get(cleanName);
+        if (!valueSet) {
+          valueSet = new Set();
+          dimMap.set(cleanName, valueSet);
+        }
+        valueSet.add(cleanValue);
+      });
+
+      const variant = normalizeVariantFromRow(row);
+      if (variant.image_id && (!Array.isArray(product.images) || product.images.length === 0)) {
+        product.images = [variant.image_id];
+      }
+      product.variants.push(variant);
     });
-    return Array.from(groups.values());
+
+    return Array.from(groups.entries()).map(([key, product]) => {
+      const dimMap = dimensionMaps.get(key);
+      product.dimensions = Array.from(dimMap.entries()).map(([name, valueSet]) => ({
+        name,
+        values: Array.from(valueSet),
+      }));
+      return product;
+    });
   };
 
   // --- Import execution ---
   const handleImport = async ({ importProducts }) => {
-    if (!parsedItems.value.length) return;
+    if (loading.value || !parsedItems.value.length) return;
     const requestId = workflow.getImportRequestId();
 
     loading.value = true;
@@ -130,6 +151,7 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
       updatedProducts: 0,
       createdVariants: 0,
       updatedVariants: 0,
+      ignoredStockVariants: 0,
       conflictCount: 0,
     };
 
@@ -159,6 +181,9 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
             _importStats.value.updatedProducts += toFiniteCount(result.summary.updatedProducts);
             _importStats.value.createdVariants += toFiniteCount(result.summary.createdVariants);
             _importStats.value.updatedVariants += toFiniteCount(result.summary.updatedVariants);
+            _importStats.value.ignoredStockVariants += toFiniteCount(
+              result.summary.ignoredStockVariants
+            );
             _importStats.value.conflictCount += batchConflictCount;
             _importStats.value.failed += batchFailedCount;
           }
@@ -180,19 +205,16 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
             if (result?.error) {
               const errorMsg = `Batch ${i + 1} failed: ${result.error}`;
               _importStats.value.errors.push(errorMsg);
-              console.error(errorMsg, result);
             } else if (!hasStructuredOutcome) {
               const errorMsg = `Batch ${i + 1} failed: Unknown error`;
               _importStats.value.errors.push(errorMsg);
-              console.error(errorMsg, result);
             }
           }
         } catch (e) {
           if (!workflow.isImportRequestActive(requestId)) return;
           _importStats.value.failed += chunk.length;
-          const errorMsg = `Batch ${i + 1} Exception: ${e.message}`;
+          const errorMsg = `Batch ${i + 1} Exception: ${extractErrorMessage(e, t('common.operationFailed'))}`;
           _importStats.value.errors.push(errorMsg);
-          console.error(errorMsg, e);
         }
 
         _importStats.value.processed += chunk.length;
@@ -212,6 +234,7 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
           updatedProducts: _importStats.value.updatedProducts,
           createdVariants: _importStats.value.createdVariants,
           updatedVariants: _importStats.value.updatedVariants,
+          ignoredStockVariants: _importStats.value.ignoredStockVariants,
           conflicts: _importStats.value.conflictCount,
         },
       };
@@ -229,8 +252,8 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
           addToast({
             message: t(
               'product.import.stats.all_failed',
-              { failed: _importStats.value.failed },
-              `导入失败: 全部 ${_importStats.value.failed} 条数据导入失败`
+              '导入失败: 全部 {failed} 条数据导入失败',
+              { failed: _importStats.value.failed }
             ),
             type: 'error',
           });
@@ -239,8 +262,17 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
         addToast({
           message: t(
             'product.import.conflicts.summary',
-            { count: _importStats.value.conflictCount },
-            `导入完成，检测到 ${_importStats.value.conflictCount} 条冲突并已跳过`
+            '导入完成，检测到 {count} 条冲突并已跳过',
+            { count: _importStats.value.conflictCount }
+          ),
+          type: 'warning',
+        });
+      } else if (_importStats.value.ignoredStockVariants > 0) {
+        addToast({
+          message: t(
+            'product.import.ignored_stock_warning',
+            '导入完成；已按库存单一真源规则忽略 {count} 个已有变体的库存列（请通过盘点/调库修改库存）',
+            { count: _importStats.value.ignoredStockVariants }
           ),
           type: 'warning',
         });
@@ -253,7 +285,7 @@ export function useImportExecution({ t, addToast, parsedItems, importMode, workf
       }
     } catch (e) {
       if (!workflow.isImportRequestActive(requestId)) return;
-      importError.value = e.message;
+      importError.value = extractErrorMessage(e, t('common.operationFailed'));
     } finally {
       loading.value = false;
     }

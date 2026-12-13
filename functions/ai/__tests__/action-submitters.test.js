@@ -70,7 +70,8 @@ describe('AI action submitters', () => {
         productName: 'Classic Runner',
         salespersonId: 'sp-1',
         quantity: 2,
-      })
+      }),
+      expect.any(Object)
     );
     expect(result).toEqual(
       expect.objectContaining({

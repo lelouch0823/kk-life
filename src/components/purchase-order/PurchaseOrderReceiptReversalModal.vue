@@ -5,8 +5,9 @@
     :eyebrow="'Receipt Reversal'"
     :title="t('purchaseOrder.action.reverseReceipt')"
     :description="t('purchaseOrder.ui.reversalModalHint')"
+    :closable="!receiptReversalSubmitting"
+    :close-on-backdrop="!receiptReversalSubmitting"
     @update:model-value="handleVisibilityChange"
-    @close="$emit('close')"
   >
     <div
       v-if="activeReceiptForReversal"
@@ -39,6 +40,7 @@
         </label>
         <AppInput
           :model-value="reason"
+          :disabled="receiptReversalSubmitting"
           type="text"
           class="mt-2"
           :placeholder="t('purchaseOrder.ui.reversalReasonPlaceholder')"
@@ -49,12 +51,17 @@
 
     <template #footer>
       <ActionBar class="!justify-end">
-        <AppButton variant="secondary" @click="$emit('close')">
+        <AppButton
+          variant="secondary"
+          :disabled="receiptReversalSubmitting"
+          @click="handleCancel"
+        >
           {{ t('common.cancel') }}
         </AppButton>
         <AppButton
           variant="danger"
           :loading="receiptReversalSubmitting"
+          :disabled="receiptReversalSubmitting"
           :loading-text="t('purchaseOrder.ui.reversalSubmitting')"
           @click="$emit('submit')"
         >
@@ -72,7 +79,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 
-defineProps({
+const props = defineProps({
   show: { type: Boolean, default: false },
   t: { type: Function, required: true },
   activeReceiptForReversal: { type: Object, default: null },
@@ -84,8 +91,13 @@ defineProps({
 
 const emit = defineEmits(['close', 'submit', 'update:reason']);
 
+const handleCancel = () => {
+  if (props.receiptReversalSubmitting) return;
+  emit('close');
+};
+
 const handleVisibilityChange = (nextVisible) => {
-  if (!nextVisible) {
+  if (!nextVisible && !props.receiptReversalSubmitting) {
     emit('close');
   }
 };

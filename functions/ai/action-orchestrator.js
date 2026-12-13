@@ -1,26 +1,59 @@
 import { parseJsonObject } from '../api/utils/json.js';
 import { generateId } from '../api/utils/id.js';
+import { sha256Hex } from '../api/utils/crypto.js';
+import { ForbiddenError } from '../lib/hono/errors.js';
+import { resolveDataScope, normalizeUserAssignments } from '../lib/hono/_shared/data-scope.js';
 import { detectCreateIntent } from './canonicalization.js';
+import { DEFAULT_SUBMISSION_LEASE_MS } from '../repositories/ActionSessionRepository.js';
 import {
   isSensitiveSlotKey,
+  isSealedSlotEnvelope,
   sealSensitiveSlots,
+  mergeAndSealActionSlots,
   unsealSensitiveSlots,
 } from './action-slot-crypto.js';
 
 /** 无显式 sessionId 时，文本确认允许的会话最大活跃窗口（5 分钟） */
 const IMPLICIT_CONFIRM_MAX_AGE_MS = 5 * 60 * 1000;
 
+function assertAuthenticatedUserId(userId) {
+  const normalized = String(userId || '').trim();
+  if (!normalized || normalized.toLowerCase() === 'anonymous') {
+    throw new ForbiddenError('Authenticated userId is required for AI action execution');
+  }
+  return normalized;
+}
+
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function redactSensitiveSlots(adapter, slots = {}) {
+  if (Array.isArray(slots)) {
+    return slots.map((item) =>
+      isPlainObject(item) || Array.isArray(item) ? redactSensitiveSlots(adapter, item) : item
+    );
+  }
   if (!slots || typeof slots !== 'object') return {};
+
   const sanitized = {};
   for (const [key, value] of Object.entries(slots)) {
     if (isSensitiveSlotKey(adapter, key)) {
-      if (value !== undefined && value !== null && String(value) !== '') {
+      if (
+        isSealedSlotEnvelope(value) ||
+        (value !== undefined && value !== null && String(value) !== '')
+      ) {
         sanitized[key] = '[REDACTED]';
       }
       continue;
     }
-    sanitized[key] = value;
+    if (Array.isArray(value) || isPlainObject(value)) {
+      sanitized[key] = redactSensitiveSlots(adapter, value);
+    } else {
+      sanitized[key] = value;
+    }
   }
   return sanitized;
 }
@@ -45,6 +78,44 @@ function isCandidateResult(value) {
   );
 }
 
+function isDefinitivePreWriteError(error) {
+  if (!error || typeof error !== 'object') return false;
+  if (error.isPreWrite === true) return true;
+  const status = Number(error.statusCode ?? error.status ?? 0);
+  if (status === 400 || status === 403 || status === 422) return true;
+  const code = String(error.code || '').toUpperCase();
+  return (
+    code === 'BAD_REQUEST' ||
+    code === 'VALIDATION_ERROR' ||
+    code === 'FORBIDDEN' ||
+    code === 'ENCRYPTION_SECRET_MISSING' ||
+    code === 'ENCRYPTION_DECRYPT_FAILED' ||
+    code === 'ENCRYPTION_INVALID_ENVELOPE' ||
+    code === 'AI_ACTION_SEALED_SLOT_INVALID'
+  );
+}
+
+async function computeActorScopeHash(user) {
+  if (!user || typeof user !== 'object') return null;
+  const scope = resolveDataScope(user);
+  const storeIds = Array.isArray(scope?.storeIds) ? [...scope.storeIds].map(String).sort() : [];
+  const assignments = normalizeUserAssignments(user)
+    .map((item) => `${item.role}|${item.scope_type}|${item.scope_id}`)
+    .sort();
+  const permissions = Array.isArray(user.permissions)
+    ? [...new Set(user.permissions.map((p) => String(p || '').trim()).filter(Boolean))].sort()
+    : [];
+  const canonical = JSON.stringify({
+    mode: scope?.mode || 'none',
+    storeIds,
+    canViewCost: Boolean(scope?.canViewCost),
+    role: String(user.role || user.type || ''),
+    assignments,
+    permissions,
+  });
+  return sha256Hex(canonical);
+}
+
 function buildSubmittedActionPayload(session, adapter, created = {}) {
   return {
     sessionId: session.id,
@@ -67,7 +138,9 @@ export class AIActionOrchestrator {
     slotResolvers = {},
     extractActionSlots = () => ({}),
     canAccessAction = async () => true,
+    slotEncryptionEnv = null,
     slotEncryptionSecret = '',
+    submissionLeaseMs = DEFAULT_SUBMISSION_LEASE_MS,
   }) {
     this.sessionStore = sessionStore;
     this.getActionAdapter = getActionAdapter;
@@ -75,7 +148,11 @@ export class AIActionOrchestrator {
     this.slotResolvers = slotResolvers;
     this.extractActionSlots = extractActionSlots;
     this.canAccessAction = canAccessAction;
-    this.slotEncryptionSecret = slotEncryptionSecret;
+    this.slotEncryptionEnv = slotEncryptionEnv || slotEncryptionSecret || {};
+    this.submissionLeaseMs =
+      Number.isFinite(Number(submissionLeaseMs)) && Number(submissionLeaseMs) > 0
+        ? Number(submissionLeaseMs)
+        : DEFAULT_SUBMISSION_LEASE_MS;
   }
 
   async advance({
@@ -83,30 +160,39 @@ export class AIActionOrchestrator {
     user = null,
     text = '',
     slots = {},
+    resolveContextSlots = null,
     confirmation = false,
     cancellation = false,
     sessionId = null,
   }) {
+    const normalizedUserId = assertAuthenticatedUserId(userId);
     const normalizedSessionId = String(sessionId || '').trim() || null;
+    const currentActorScopeHash = await computeActorScopeHash(user);
+
     let activeSession = null;
     if (normalizedSessionId) {
       if (typeof this.sessionStore.getSessionById === 'function') {
-        activeSession = await this.sessionStore.getSessionById(normalizedSessionId, userId);
+        activeSession = await this.sessionStore.getSessionById(
+          normalizedSessionId,
+          normalizedUserId
+        );
       } else {
-        const latest = await this.sessionStore.getLatestActiveSession(userId);
+        const latest = await this.sessionStore.getLatestActiveSession(normalizedUserId);
         activeSession = latest && latest.id === normalizedSessionId ? latest : null;
       }
       if (!activeSession && (confirmation || cancellation)) {
         return null;
       }
     } else {
-      activeSession = await this.sessionStore.getLatestActiveSession(userId);
+      activeSession = await this.sessionStore.getLatestActiveSession(normalizedUserId);
     }
 
     if (activeSession) {
       const resumed = await this.#resumeSession({
         session: activeSession,
+        userId: normalizedUserId,
         user,
+        actorScopeHash: currentActorScopeHash,
         text,
         confirmation,
         cancellation,
@@ -133,32 +219,49 @@ export class AIActionOrchestrator {
       };
     }
 
+    // 仅在意图命中且鉴权通过后惰性推导上下文槽位，避免普通对话与越权请求触发额外 DB 查询
+    let contextualSlots = slots && typeof slots === 'object' ? slots : {};
+    if (typeof resolveContextSlots === 'function') {
+      const lazySlots = await resolveContextSlots(adapter);
+      if (lazySlots && typeof lazySlots === 'object') {
+        contextualSlots = { ...lazySlots, ...contextualSlots };
+      }
+    }
+
     const extractedSlots = this.extractActionSlots(adapter.entityType, text);
     const mergedSlots = await this.#applySlotResolvers(adapter.entityType, {
       ...extractedSlots,
-      ...slots,
+      ...contextualSlots,
     });
     const missingSlots = this.#getMissingSlots(adapter, mergedSlots);
 
+    // 先生成 sessionId 再加密，保证从首轮起即强制绑定完整 AAD（sessionId|userId|entityType|slotKey）
+    const newSessionId = generateId();
+    const cryptoContext = {
+      sessionId: newSessionId,
+      userId: normalizedUserId,
+      entityType: adapter.entityType,
+    };
     const persistedSlots = await sealSensitiveSlots(
       adapter,
       mergedSlots,
-      this.slotEncryptionSecret
+      this.slotEncryptionEnv,
+      cryptoContext
     );
 
-    const newSessionId = generateId();
-    await this.sessionStore.createSession({
-      id: newSessionId,
-      userId,
-      actionType: adapter.actionType,
-      entityType: adapter.entityType,
-      slots: persistedSlots,
-    });
+    const idempotencyKey = `ai_action:${newSessionId}`;
 
     if (missingSlots.length > 0) {
-      await this.sessionStore.updateSession(newSessionId, {
+      await this.sessionStore.createSession({
+        id: newSessionId,
+        userId: normalizedUserId,
+        actionType: adapter.actionType,
+        entityType: adapter.entityType,
         status: 'collecting',
         slots: persistedSlots,
+        idempotencyKey,
+        actorScopeHash: currentActorScopeHash,
+        effectStatus: 'none',
       });
 
       return {
@@ -174,10 +277,17 @@ export class AIActionOrchestrator {
     }
 
     const preview = this.#buildPreview(adapter, mergedSlots);
-    await this.sessionStore.updateSession(newSessionId, {
+    await this.sessionStore.createSession({
+      id: newSessionId,
+      userId: normalizedUserId,
+      actionType: adapter.actionType,
+      entityType: adapter.entityType,
       status: 'awaiting_confirmation',
       slots: persistedSlots,
       preview,
+      idempotencyKey,
+      actorScopeHash: currentActorScopeHash,
+      effectStatus: 'none',
     });
 
     return {
@@ -191,21 +301,49 @@ export class AIActionOrchestrator {
     };
   }
 
-  async #resumeSession({ session, user, text, confirmation, cancellation = false, sessionId = null }) {
+  async #resumeSession({
+    session,
+    userId,
+    user,
+    actorScopeHash = null,
+    text,
+    confirmation,
+    cancellation = false,
+    sessionId = null,
+  }) {
     const adapter = this.getActionAdapter(session.entity_type);
     if (!adapter) {
       throw new Error(`Missing action adapter for ${session.entity_type}`);
     }
-    const slots = parseJsonObject(session.slots_json, {});
-    const preview = parseJsonObject(session.preview_json, {});
-    const redactedSlots = redactSensitiveSlots(adapter, slots);
-    const redactedPreview = redactPreview(adapter, preview);
 
-    if (!(await this.canAccessAction(user, adapter))) {
+    // 强制归属校验（防存储桩返回跨用户记录）
+    if (session.user_id && String(session.user_id) !== userId) {
+      return null;
+    }
+
+    const persistedSlots = parseJsonObject(session.slots_json, {});
+    const preview = parseJsonObject(session.preview_json, {});
+    const redactedSlots = redactSensitiveSlots(adapter, persistedSlots);
+    const redactedPreview = redactPreview(adapter, preview);
+    const cryptoContext = {
+      sessionId: session.id,
+      userId,
+      entityType: adapter.entityType,
+    };
+
+    // 权限变更或门店作用域变化：立即取消草稿并拒绝继续推进/确认
+    const scopeChanged = Boolean(
+      session.actor_scope_hash &&
+        actorScopeHash &&
+        String(session.actor_scope_hash) !== String(actorScopeHash)
+    );
+    if (scopeChanged || !(await this.canAccessAction(user, adapter))) {
       await this.sessionStore.updateSession(session.id, {
+        userId,
         status: 'cancelled',
         slots: redactedSlots,
         preview: redactedPreview,
+        leaseUntil: null,
       });
       return {
         kind: 'action_denied',
@@ -213,34 +351,39 @@ export class AIActionOrchestrator {
           sessionId: session.id,
           entityType: adapter.entityType,
           requiredPermission: adapter.requiredPermission || null,
+          ...(scopeChanged ? { reason: 'actor_scope_changed' } : {}),
         },
       };
     }
 
-    if (session.status === 'submitted_pending_effects' && preview?.submittedPayload) {
-      return {
-        kind: 'action_submitted',
-        payload: preview.submittedPayload,
-      };
-    }
-
+    // submitting 状态：检查租约是否过期；未过期直接返回冲突；已过期且用户显式确认则允许 CAS 原子接管并幂等重放
     if (session.status === 'submitting') {
-      return {
-        kind: 'action_conflict',
-        payload: {
-          sessionId: session.id,
-          entityType: adapter.entityType,
-          message: '该操作正在提交中，请勿重复确认。',
-          successMessage: '该操作正在提交中，请勿重复确认。',
-        },
-      };
+      const leaseUntil = Number(session.lease_until);
+      const leaseExpired =
+        Number.isFinite(leaseUntil) && leaseUntil > 0 && leaseUntil <= Date.now();
+      if (!leaseExpired || !confirmation) {
+        return {
+          kind: 'action_conflict',
+          payload: {
+            sessionId: session.id,
+            entityType: adapter.entityType,
+            message: '该操作正在提交中，请勿重复确认。',
+            successMessage: '该操作正在提交中，请勿重复确认。',
+          },
+        };
+      }
     }
 
-    if (cancellation && (session.status === 'collecting' || session.status === 'awaiting_confirmation')) {
+    if (
+      cancellation &&
+      (session.status === 'collecting' || session.status === 'awaiting_confirmation')
+    ) {
       await this.sessionStore.updateSession(session.id, {
+        userId,
         status: 'cancelled',
         slots: redactedSlots,
         preview: redactedPreview,
+        leaseUntil: null,
       });
       return {
         kind: 'action_cancelled',
@@ -255,11 +398,15 @@ export class AIActionOrchestrator {
 
     if (session.status === 'collecting' && !confirmation) {
       const extractedSlots = this.extractActionSlots(adapter.entityType, text);
-      const nextSlots = this.#mergeCollectedSlots(adapter.entityType, slots, extractedSlots);
+      const incomingKeys = new Set(Object.keys(extractedSlots || {}));
+      const nextSlots = this.#mergeCollectedSlots(adapter.entityType, persistedSlots, extractedSlots);
       const normalizedText = String(text || '').trim();
-      this.#applyCandidateChoiceFromText(nextSlots, normalizedText);
-      const missingSlots = this.#getMissingSlots(adapter, nextSlots);
+      const chosenSlot = this.#applyCandidateChoiceFromText(nextSlots, normalizedText);
+      if (chosenSlot) {
+        incomingKeys.add(chosenSlot);
+      }
 
+      const missingSlots = this.#getMissingSlots(adapter, nextSlots);
       if (
         normalizedText &&
         missingSlots.length > 0 &&
@@ -273,23 +420,40 @@ export class AIActionOrchestrator {
             normalizedText,
             nextSlots
           );
+          incomingKeys.add(targetSlot);
         }
       }
 
       await this.#applySlotResolvers(adapter.entityType, nextSlots);
 
-      const persistedNextSlots = await sealSensitiveSlots(
+      const persistedNextSlots = await mergeAndSealActionSlots(
         adapter,
+        persistedSlots,
         nextSlots,
-        this.slotEncryptionSecret
+        incomingKeys,
+        this.slotEncryptionEnv,
+        cryptoContext
       );
 
       const nextMissingSlots = this.#getMissingSlots(adapter, nextSlots);
       if (nextMissingSlots.length > 0) {
-        await this.sessionStore.updateSession(session.id, {
+        const updateRes = await this.sessionStore.updateSession(session.id, {
+          userId,
           status: 'collecting',
           slots: persistedNextSlots,
+          expectedVersion: session.version ?? null,
         });
+        if (updateRes?.updated === false) {
+          return {
+            kind: 'action_conflict',
+            payload: {
+              sessionId: session.id,
+              entityType: adapter.entityType,
+              message: '会话状态已发生变化，请勿并发操作后重试。',
+              successMessage: '会话状态已发生变化，请勿并发操作后重试。',
+            },
+          };
+        }
         return {
           kind: 'slot_request',
           payload: {
@@ -302,25 +466,38 @@ export class AIActionOrchestrator {
         };
       }
 
-      const preview = this.#buildPreview(adapter, nextSlots);
-      await this.sessionStore.updateSession(session.id, {
+      const nextPreview = this.#buildPreview(adapter, nextSlots);
+      const previewUpdateRes = await this.sessionStore.updateSession(session.id, {
+        userId,
         status: 'awaiting_confirmation',
         slots: persistedNextSlots,
-        preview,
+        preview: nextPreview,
+        expectedVersion: session.version ?? null,
       });
+      if (previewUpdateRes?.updated === false) {
+        return {
+          kind: 'action_conflict',
+          payload: {
+            sessionId: session.id,
+            entityType: adapter.entityType,
+            message: '会话状态已发生变化，请勿并发操作后重试。',
+            successMessage: '会话状态已发生变化，请勿并发操作后重试。',
+          },
+        };
+      }
 
       return {
         kind: 'action_preview',
         payload: {
           sessionId: session.id,
           entityType: adapter.entityType,
-          title: preview.title,
-          summary: preview.summary,
+          title: nextPreview.title,
+          summary: nextPreview.summary,
         },
       };
     }
 
-    if (session.status !== 'awaiting_confirmation') {
+    if (session.status !== 'awaiting_confirmation' && session.status !== 'submitting') {
       return null;
     }
 
@@ -328,9 +505,11 @@ export class AIActionOrchestrator {
       // 用户在预览确认态发送了非确认、非取消的无关消息：自动终止陈旧待确认会话，避免后续误确认
       if (String(text || '').trim()) {
         await this.sessionStore.updateSession(session.id, {
+          userId,
           status: 'cancelled',
           slots: redactedSlots,
           preview: redactedPreview,
+          leaseUntil: null,
         });
       }
       return null;
@@ -342,13 +521,19 @@ export class AIActionOrchestrator {
     }
 
     // 未传 sessionId 的纯文本确认：拒绝超时陈旧会话，避免无关对话误触发写操作
-    if (!sessionId && Number.isFinite(Number(session.updated_at))) {
+    if (
+      session.status === 'awaiting_confirmation' &&
+      !sessionId &&
+      Number.isFinite(Number(session.updated_at))
+    ) {
       const ageMs = Date.now() - Number(session.updated_at);
       if (ageMs > IMPLICIT_CONFIRM_MAX_AGE_MS) {
         await this.sessionStore.updateSession(session.id, {
+          userId,
           status: 'cancelled',
           slots: redactedSlots,
           preview: redactedPreview,
+          leaseUntil: null,
         });
         return null;
       }
@@ -359,10 +544,14 @@ export class AIActionOrchestrator {
       throw new Error(`Missing submitter for ${session.action_type}`);
     }
 
-    // CAS 原子抢占 submitting，防止并发双击重提
+    // CAS 原子抢占 submitting（强绑定 userId + version + lease_until），防止并发双击重提
     const usedCasClaim = typeof this.sessionStore.claimForSubmission === 'function';
     if (usedCasClaim) {
-      const claimed = await this.sessionStore.claimForSubmission(session.id);
+      const claimed = await this.sessionStore.claimForSubmission(session.id, {
+        userId,
+        expectedVersion: session.version ?? null,
+        leaseMs: this.submissionLeaseMs,
+      });
       if (!claimed) {
         return {
           kind: 'action_conflict',
@@ -376,39 +565,57 @@ export class AIActionOrchestrator {
       }
     }
 
+    const idempotencyKey =
+      String(session.idempotency_key || `ai_action:${session.id}`).trim() ||
+      `ai_action:${session.id}`;
+
     let created;
     try {
-      const submitSlots = await unsealSensitiveSlots(adapter, slots, this.slotEncryptionSecret);
-      created = await submitter(submitSlots);
+      const submitSlots = await unsealSensitiveSlots(
+        adapter,
+        persistedSlots,
+        this.slotEncryptionEnv,
+        cryptoContext
+      );
+      created = await submitter(submitSlots, {
+        idempotencyKey,
+        sessionId: session.id,
+        userId,
+        user,
+      });
     } catch (error) {
-      if (usedCasClaim) {
+      if (usedCasClaim && isDefinitivePreWriteError(error)) {
+        // 明确未触发核心落库的校验/权限/解密错误：终止会话并清空敏感槽位，不再盲目回退 awaiting_confirmation
         await this.sessionStore
           .updateSession(session.id, {
-            status: 'awaiting_confirmation',
+            userId,
+            status: 'failed',
+            slots: redactedSlots,
+            preview: redactedPreview,
+            leaseUntil: null,
           })
           .catch(() => {});
       }
+      // 瞬态/未知异常保持 submitting + lease_until，禁止无条件回退 awaiting_confirmation；
+      // 租约过期后可由显式确认安全接管并通过 CommandIdempotencyRepository 幂等重放。
       throw error;
     }
 
     const submittedPayload = buildSubmittedActionPayload(session, adapter, created);
+    const hasPostEffects = Boolean(
+      created?.purchaseOrderCreated || created?.productCreated || created?.orderCreated
+    );
 
-    if (created?.purchaseOrderCreated || created?.productCreated || created?.orderCreated) {
-      await this.sessionStore.updateSession(session.id, {
-        status: 'submitted_pending_effects',
-        slots: redactedSlots,
-        preview: {
-          ...redactedPreview,
-          submittedPayload,
-        },
-      });
-    } else {
-      await this.sessionStore.updateSession(session.id, {
-        status: 'completed',
-        slots: redactedSlots,
-        preview: redactedPreview,
-      });
-    }
+    // 彻底废除会劫持后续对话的 submitted_pending_effects 状态：
+    // 核心写提交成功立即转入终态 completed，后置副作用通过 effect_status='pending' 追踪与补偿
+    await this.sessionStore.updateSession(session.id, {
+      userId,
+      status: 'completed',
+      effectStatus: hasPostEffects ? 'pending' : 'none',
+      leaseUntil: null,
+      slots: redactedSlots,
+      preview: redactedPreview,
+    });
 
     return {
       kind: 'action_submitted',
@@ -473,6 +680,7 @@ export class AIActionOrchestrator {
 
   #hasValue(value) {
     if (Array.isArray(value)) return value.length > 0;
+    if (isSealedSlotEnvelope(value)) return true;
     return value !== undefined && value !== null && String(value).trim() !== '';
   }
 
@@ -516,15 +724,15 @@ export class AIActionOrchestrator {
 
   #applyCandidateChoiceFromText(slots = {}, text = '') {
     const pending = slots.__candidateChoices;
-    if (!pending || typeof pending !== 'object') return;
+    if (!pending || typeof pending !== 'object') return null;
     const normalizedText = String(text || '').trim();
-    if (!normalizedText) return;
+    if (!normalizedText) return null;
 
     const entries = Object.entries(pending);
-    if (entries.length !== 1) return;
+    if (entries.length !== 1) return null;
 
     const [slotName, candidates] = entries[0];
-    if (!Array.isArray(candidates) || candidates.length === 0) return;
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
 
     let matched = null;
     const numeric = Number.parseInt(normalizedText, 10);
@@ -540,13 +748,14 @@ export class AIActionOrchestrator {
         }) || null;
     }
 
-    if (!matched) return;
+    if (!matched) return null;
 
     slots[slotName] = matched.value;
     delete slots.__candidateChoices[slotName];
     if (Object.keys(slots.__candidateChoices).length === 0) {
       delete slots.__candidateChoices;
     }
+    return slotName;
   }
 
   #getCandidateChoicesForField(slots = {}, slotName) {

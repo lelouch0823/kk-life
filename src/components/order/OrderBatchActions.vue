@@ -129,13 +129,14 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import FloatingSelectionBar from '@/design-system/composed/FloatingSelectionBar.vue';
 import { getStatusDotClass } from '@/design-system/toneContract';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
+import { normalizeOrderStatus } from '@/utils/order-state-machine';
 
 const props = defineProps({
   selectedCount: {
@@ -184,17 +185,22 @@ const statusOptions = computed(() => {
           { value: 'void', label: t('order.statuses.void') },
         ];
 
-  return statusList.map((s) => {
-    // 归一化：字符串项按状态值取本地化标签，对象项原样采用
-    const value = typeof s === 'string' ? s : s?.value;
-    const label = typeof s === 'string' ? formatOrderStatusLabel(t, s) : s?.label;
-    return {
+  const seen = new Set();
+  const normalizedOptions = [];
+  for (const s of statusList) {
+    const rawValue = typeof s === 'string' ? s : s?.value;
+    const value = normalizeOrderStatus(rawValue) || rawValue;
+    if (!value || value === 'delivered' || seen.has(value)) continue;
+    seen.add(value);
+    const label = typeof s === 'string' ? formatOrderStatusLabel(t, value) : s?.label || formatOrderStatusLabel(t, value);
+    normalizedOptions.push({
       value,
       label,
       colorClass: getStatusDotClass(value),
       disabled: false,
-    };
-  });
+    });
+  }
+  return normalizedOptions;
 });
 
 const handleStatusSelect = (status) => {
@@ -202,18 +208,31 @@ const handleStatusSelect = (status) => {
   emit('changeStatus', status);
 };
 
-// 点击外部关闭下拉菜单
+// 点击外部关闭下拉菜单（Keep-Alive 场景成对启停监听，防止失活后残留全局事件监听）
 const handleClickOutside = (event) => {
   if (statusDropdownRef.value && !statusDropdownRef.value.contains(event.target)) {
     showStatusDropdown.value = false;
   }
 };
 
-onMounted(() => {
+let listeningOutsideClick = false;
+const attachOutsideClickListener = () => {
+  if (listeningOutsideClick) return;
+  listeningOutsideClick = true;
   document.addEventListener('click', handleClickOutside);
-});
+};
 
-onUnmounted(() => {
+const detachOutsideClickListener = () => {
+  if (!listeningOutsideClick) return;
+  listeningOutsideClick = false;
   document.removeEventListener('click', handleClickOutside);
+};
+
+onMounted(attachOutsideClickListener);
+onActivated(attachOutsideClickListener);
+onDeactivated(() => {
+  showStatusDropdown.value = false;
+  detachOutsideClickListener();
 });
+onUnmounted(detachOutsideClickListener);
 </script>

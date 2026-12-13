@@ -174,6 +174,8 @@ export default {
     unshipAction: 'Unship',
     returnAction: 'Return',
     lineCommandVariantRequired: 'Bind a product variant before using fulfillment actions.',
+    lineCommandTerminalOrderLocked:
+      'Void or rejected orders can only release remaining reservations; reserve, ship, unship, and return are disabled.',
     lineCommandDeliveredOrderLocked: 'Delivered orders cannot reverse shipped quantity.',
     lineCommandReturnRequiresFulfilled:
       'Returns are only available after the order reaches fulfilled.',
@@ -217,12 +219,23 @@ export default {
     returnHistoryTitle: 'Return History',
     returnHistoryEmpty: 'No return records yet.',
     returnHistoryMeta: '{quantity} units · {status}',
+    cancelReturnAction: 'Cancel Return',
+    cancelReturnConfirmTitle: 'Confirm Return Cancellation',
+    cancelReturnConfirmMessage:
+      'Cancel the restocked return of {quantity} units for {lineLabel}? Inventory will be deducted and the returnable quantity restored.',
+    cancelReturnSuccess: 'Return cancelled successfully',
     returnStatuses: {
       requested: 'Requested',
       received: 'Received',
       restocked: 'Restocked',
       cancelled: 'Cancelled',
     },
+    voidBanner: 'This order is void and no longer progresses through fulfillment.',
+    rejectedBanner: 'This order was rejected. Update the details to resubmit for review.',
+    sectionTabsLabel: 'Order detail sections',
+    tabFulfillment: 'Fulfillment',
+    tabFinance: 'Finance',
+    tabActivity: 'Activity',
     deliveryConfirmationTitle: 'Delivery Confirmation',
     deliveryConfirmationHint: 'Confirm this after the customer has actually received the shipment.',
     deliveryConfirmAction: 'Confirm Delivery',
@@ -293,6 +306,8 @@ export default {
     batchChangeStatus: 'Batch Status Change',
     batchChangeStatusConfirm:
       'Are you sure you want to change {count} selected orders to "{status}"?',
+    batchChunkSuccess: 'Processed {count} orders in batch',
+    batchChunkPartial: 'Processed {success} orders; {failed} failed and remain selected',
     batchExport: 'Batch Export',
     batchExportConfirm: 'Are you sure you want to export {count} selected orders?',
     batchPrint: 'Batch Print',
@@ -354,6 +369,8 @@ export default {
     unbind: 'Unlink',
     editProduct: 'Edit Product Details',
     locked: 'Locked. Unlink or edit in Product Catalog to change.',
+    bindingLockedBadge: 'Locked',
+    bindingLocked: 'Product binding cannot be changed in the current order status.',
   },
 
   // Dashboard
@@ -417,6 +434,8 @@ export default {
     noPayments: 'No payment records',
     loadFailed: 'Failed to load payment records',
     outstandingWarning: 'This order has outstanding balance',
+    blockedByStatus:
+      'Void or rejected orders cannot add new payments; existing paid amounts can still be refunded.',
     amountExceeded: 'Payment amount exceeds remaining balance',
   },
 
@@ -528,5 +547,10 @@ export default {
     quantity: 'Qty',
     salesperson: 'Salesperson',
     createdAt: 'Created At',
+    customerInfo: 'Customer Info',
+    salesInfo: 'Sales & Store',
+    logisticsInfo: 'Logistics Info',
+    paymentSummary: 'Payment Summary',
+    lineIndex: 'Item #{index}',
   },
 };

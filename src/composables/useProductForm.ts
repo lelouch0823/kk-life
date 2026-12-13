@@ -3,6 +3,8 @@ import { ref, reactive, computed, watch, type Ref, type ComputedRef } from 'vue'
 import { useProducts } from '@/composables/useProducts';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import { parseJsonArray, parseJsonObject } from '@/utils/json.js';
 import {
   buildVariantSyncSummaryMessage,
@@ -19,14 +21,17 @@ import {
   type Dimension,
 } from '@/composables/product-form/dimensions.js';
 import {
+  MAX_GENERATED_VARIANTS,
   buildGeneratedVariants,
   buildVariantOptionsKey,
+  countGeneratedVariantCombinations,
   createVariantCompletenessMarker,
   createVariantLocalKeyFactory,
   ensureVariantLocalKey,
   getNextDimensionNames,
   getVariantOptionValue,
   removeDimensionFromVariant,
+  renameDimensionInVariants,
 } from '@/composables/product-form/variants.js';
 import {
   applyBatchBuilderSelection,
@@ -60,17 +65,21 @@ export {
 export function useProductForm({ editMode, initialData, modelValue = null, emit }: UseProductFormOptions) {
   const { t } = useI18n();
   const { addToast } = useToast();
+  const { publishDomainRefresh } = useAppRefreshBus();
   const {
     createProduct,
     updateProduct,
     createProductWithMeta,
     updateProductWithMeta,
+    clearCache,
     archiveDimension,
     previewDimensionImpact,
     addDimensionValue,
     archiveDimensionValue,
     restoreDimensionValue,
   } = useProducts();
+
+  const submitIdem = createIdempotencyKeyTracker();
 
   // --- 提交状态 ---
   const submitting: Ref<boolean> = ref(false);
@@ -240,6 +249,7 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
   const invalidateSubmitActions = (): void => {
     submitRequestId += 1;
     submitting.value = false;
+    submitIdem.reset();
   };
 
   const isSubmitActionActive = (requestId: number): boolean =>
@@ -250,12 +260,15 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
       [modelValue, () => initialData.value?.id],
       ([isOpen]) => {
         if (!isOpen) {
+          showVariantImageManager.value = false;
+          showVariantBatchBuilder.value = false;
           invalidateAsyncActions();
           invalidateSubmitActions();
           return;
         }
         asyncActionRequestId += 1;
         submitRequestId += 1;
+        submitIdem.reset();
       },
       { immediate: true }
     );
@@ -324,14 +337,110 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     resetFormBaseline();
   }
 
-  // --- 笛卡尔积生成变体 ---
+  // --- 笛卡尔积生成变体（预检 200 变体上限，防高维笛卡尔积卡死主线程） ---
   const generateVariants = (): void => {
+    const comboCount = countGeneratedVariantCombinations(form.options);
+    if (comboCount > MAX_GENERATED_VARIANTS) {
+      addToast({
+        type: 'warning',
+        message: t(
+          'product.form.variants_limit_exceeded',
+          '规格组合超出上限（{count} / {max}），请减少规格值数量',
+          { count: comboCount, max: MAX_GENERATED_VARIANTS }
+        ),
+      });
+      return;
+    }
     form.variants = buildGeneratedVariants({
       options: form.options,
       currentVariants: form.variants,
       editMode: editMode.value,
       markVariantCompleteness,
     });
+  };
+
+  // --- 单向数据流字段/维度更新器 ---
+  const updateFormField = ({ field, value }: { field: string; value: unknown }): void => {
+    if (!field || !(field in form)) return;
+    (form as Record<string, unknown>)[field] = value;
+  };
+
+  const renameOption = ({
+    index,
+    newName,
+  }: {
+    index: number;
+    oldName?: string;
+    newName: string;
+  }): void => {
+    const option = form.options[index];
+    if (!option) return;
+    const prevName = String(option.name || '').trim();
+    const cleanNext = String(newName || '').trim();
+    if (prevName === cleanNext) {
+      option.name = cleanNext;
+      return;
+    }
+    if (
+      cleanNext &&
+      form.options.some((item, itemIdx) => itemIdx !== index && String(item.name || '').trim() === cleanNext)
+    ) {
+      addToast({
+        type: 'warning',
+        message: t('product.form.duplicate_option_name', '已存在同名规格维度'),
+      });
+      return;
+    }
+    option.name = cleanNext;
+    if (prevName && cleanNext) {
+      form.variants = renameDimensionInVariants(form.variants, prevName, cleanNext);
+    }
+    generateVariants();
+  };
+
+  const reorderOptions = ({ from, to }: { from: number; to: number }): void => {
+    if (from === to || from < 0 || to < 0 || from >= form.options.length || to >= form.options.length) {
+      return;
+    }
+    const [moved] = form.options.splice(from, 1);
+    form.options.splice(to, 0, moved);
+    generateVariants();
+  };
+
+  const updateOptionInput = ({ index, value }: { index: number; value: string }): void => {
+    const option = form.options[index];
+    if (!option) return;
+    option.inputValue = value;
+  };
+
+  const updateOptionValueColor = ({
+    optionIndex,
+    value,
+    color,
+  }: {
+    optionIndex: number;
+    value: string;
+    color: string;
+  }): void => {
+    const option = form.options[optionIndex];
+    if (!option) return;
+    if (!option.metaMap) option.metaMap = {};
+    const prevMeta = (option.metaMap[value] as Record<string, unknown>) || {};
+    option.metaMap[value] = { ...prevMeta, color };
+  };
+
+  const setDimensionArchiveMode = (mode: string): void => {
+    dimensionArchiveWizard.mode = mode;
+  };
+
+  const setDimensionArchiveStep = (step: number): void => {
+    dimensionArchiveWizard.step = step;
+  };
+
+  const handleServerDimensionMutation = (): void => {
+    clearCache?.();
+    resetFormBaseline();
+    publishDomainRefresh('products');
   };
 
   // --- 选项 CRUD（提取至 useProductFormOptions） ---
@@ -367,6 +476,7 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     generateVariants,
     nextAsyncActionRequestId,
     isAsyncActionActive,
+    onServerMutation: handleServerDimensionMutation,
   });
 
   // --- 变体辅助 ---
@@ -380,19 +490,40 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     return sample?.sku ? `${sample.sku} · ${optionLabel}` : optionLabel;
   };
 
-  const handleUpdateVariantImages = ({ variantId, variantKey, images }: { variantId?: string; variantKey?: string; images: string[] }): void => {
+  const handleUpdateVariantImages = ({
+    variantId,
+    variantKey,
+    images,
+  }: {
+    variantId?: string;
+    variantKey?: string;
+    images: Array<Record<string, unknown> | string>;
+  }): void => {
     const key = String(variantKey || variantId || '').trim();
     const variant = form.variants.find((v) => {
       if (variantId && v.id === variantId) return true;
       return key && (v._clientKey === key || v.id === key);
     });
     if (variant) {
-      variant.images = Array.isArray(images) ? images : [];
+      const nextImages = Array.isArray(images) ? images : [];
+      variant.images = nextImages as ProductVariant['images'];
+      // 同步维护 variant.image_id，确保主图变更或删光图片后与后端字段严格一致
+      const primary =
+        nextImages.find((img) => typeof img === 'object' && Number(img?.is_primary) === 1) ||
+        nextImages[0];
+      if (!primary) {
+        variant.image_id = null;
+      } else if (typeof primary === 'string') {
+        variant.image_id = primary || null;
+      } else {
+        variant.image_id = String(primary.image_id ?? primary.id ?? '') || null;
+      }
     }
   };
 
   const handleBatchBuilderApply = (payload: Record<string, unknown> = {}): void => {
     const result = applyBatchBuilderSelection({
+      existingOptions: form.options,
       existingVariants: form.variants,
       options: (payload.options as ProductOption[]) || [],
       variants: (payload.variants as ProductVariant[]) || [],
@@ -436,6 +567,7 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     buildVariantOptionsKey,
     markVariantCompleteness,
     getNextDimensionNames,
+    onServerMutation: handleServerDimensionMutation,
   });
 
   const handleSubmit = createProductFormSubmitHandler({
@@ -458,6 +590,7 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     isExistingVariantInEditMode,
     buildVariantSyncSummaryMessage,
     resolveActionErrorMessage,
+    idempotencyTracker: submitIdem,
   });
 
   return {
@@ -473,11 +606,18 @@ export function useProductForm({ editMode, initialData, modelValue = null, emit 
     // 方法
     resetForm,
     fillFormFromData,
+    updateFormField,
     addOption,
     removeOption,
+    renameOption,
+    reorderOptions,
+    updateOptionInput,
+    updateOptionValueColor,
     addOptionValue,
     removeOptionValue,
     restoreOptionValue,
+    setDimensionArchiveMode,
+    setDimensionArchiveStep,
     closeDimensionArchiveWizard,
     confirmDimensionArchive,
     closeValueArchiveWizard,

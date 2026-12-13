@@ -110,13 +110,21 @@ async function waitForImageDecode(selector: string, timeoutMs = 80): Promise<voi
   const img = document.querySelector<HTMLImageElement>(selector);
   if (!img || (img.complete && img.naturalWidth > 0)) return;
   if (typeof img.decode !== 'function') return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     await Promise.race([
       img.decode().catch(() => {}),
-      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
     ]);
   } catch {
     /* 解码超时不阻塞转场 */
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
   }
 }
 

@@ -1,63 +1,70 @@
-import { ref, onMounted, onScopeDispose } from 'vue';
+import { ref, onMounted, getCurrentScope, onScopeDispose } from 'vue';
 
-type BreakpointKey = 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+export type BreakpointKey = 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+
+const BREAKPOINTS: Record<BreakpointKey, number> = {
+  sm: 640,
+  md: 768,
+  lg: 1024,
+  xl: 1280,
+  '2xl': 1536,
+};
 
 /**
- * 响应式断点检测 Composable
+ * 响应式断点检测 Composable（首帧同步初始化，消除挂载前断点闪烁）
  */
 export function useResponsive() {
-  // 断点定义（与 Tailwind 保持一致）
-  const breakpoints: Record<BreakpointKey, number> = {
-    sm: 640,
-    md: 768,
-    lg: 1024,
-    xl: 1280,
-    '2xl': 1536,
-  };
+  const initialWidth = typeof window !== 'undefined' ? window.innerWidth : 0;
+  const initialHeight = typeof window !== 'undefined' ? window.innerHeight : 0;
 
-  const width = ref<number>(typeof window !== 'undefined' ? window.innerWidth : 0);
-  const height = ref<number>(typeof window !== 'undefined' ? window.innerHeight : 0);
+  const width = ref<number>(initialWidth);
+  const height = ref<number>(initialHeight);
 
-  // 响应式布尔值
-  const isMobile = ref<boolean>(false);
-  const isTablet = ref<boolean>(false);
-  const isDesktop = ref<boolean>(false);
-  const isLargeDesktop = ref<boolean>(false);
+  // 首帧即按当前窗口宽度同步计算，避免 mobile 首帧闪现 desktop 布局
+  const isMobile = ref<boolean>(initialWidth > 0 ? initialWidth < BREAKPOINTS.md : false);
+  const isTablet = ref<boolean>(
+    initialWidth >= BREAKPOINTS.md && initialWidth < BREAKPOINTS.lg
+  );
+  const isDesktop = ref<boolean>(initialWidth >= BREAKPOINTS.lg);
+  const isLargeDesktop = ref<boolean>(initialWidth >= BREAKPOINTS.xl);
 
-  // 更新状态
   const updateDimensions = (): void => {
+    if (typeof window === 'undefined') return;
     width.value = window.innerWidth;
     height.value = window.innerHeight;
 
-    isMobile.value = width.value < breakpoints.md;
-    isTablet.value = width.value >= breakpoints.md && width.value < breakpoints.lg;
-    isDesktop.value = width.value >= breakpoints.lg;
-    isLargeDesktop.value = width.value >= breakpoints.xl;
+    isMobile.value = width.value < BREAKPOINTS.md;
+    isTablet.value = width.value >= BREAKPOINTS.md && width.value < BREAKPOINTS.lg;
+    isDesktop.value = width.value >= BREAKPOINTS.lg;
+    isLargeDesktop.value = width.value >= BREAKPOINTS.xl;
   };
 
-  // 检查是否满足某个断点
   const isAbove = (breakpoint: BreakpointKey): boolean => {
-    const bp = breakpoints[breakpoint];
+    const bp = BREAKPOINTS[breakpoint];
     return bp ? width.value >= bp : false;
   };
 
   const isBelow = (breakpoint: BreakpointKey): boolean => {
-    const bp = breakpoints[breakpoint];
+    const bp = BREAKPOINTS[breakpoint];
     return bp ? width.value < bp : false;
   };
 
   const isBetween = (minBp: BreakpointKey, maxBp: BreakpointKey): boolean => {
-    const min = breakpoints[minBp];
-    const max = breakpoints[maxBp];
+    const min = BREAKPOINTS[minBp];
+    const max = BREAKPOINTS[maxBp];
     if (!min || !max) return false;
     return width.value >= min && width.value < max;
   };
 
-  // 防抖处理
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   const handleResize = (): void => {
-    clearTimeout(resizeTimer!);
-    resizeTimer = setTimeout(updateDimensions, 100);
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+    }
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null;
+      updateDimensions();
+    }, 100);
   };
 
   onMounted(() => {
@@ -65,10 +72,17 @@ export function useResponsive() {
     window.addEventListener('resize', handleResize);
   });
 
-  onScopeDispose(() => {
-    window.removeEventListener('resize', handleResize);
-    clearTimeout(resizeTimer!);
-  });
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', handleResize);
+      }
+      if (resizeTimer) {
+        clearTimeout(resizeTimer);
+        resizeTimer = null;
+      }
+    });
+  }
 
   return {
     width,
@@ -80,6 +94,6 @@ export function useResponsive() {
     isAbove,
     isBelow,
     isBetween,
-    breakpoints,
+    breakpoints: BREAKPOINTS,
   };
 }

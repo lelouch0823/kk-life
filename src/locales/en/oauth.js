@@ -41,6 +41,11 @@ export default {
 
     tokens: {
       title: 'Active Tokens',
+      tokenId: 'Token ID',
+      status: 'Status',
+      statusActive: 'Active',
+      statusExpired: 'Expired',
+      statusRevoked: 'Revoked',
       accessToken: 'Access Token',
       refreshToken: 'Refresh Token',
       scopes: 'Scopes',
@@ -64,10 +69,15 @@ export default {
       redirectUriPlaceholder: 'Enter redirect URI, press Enter to add',
       save: 'Save',
       cancel: 'Cancel',
+      done: 'Done',
       nameRequired: 'Please enter the app name',
       redirectUrisRequired: 'Please add at least one redirect URI',
+      removeUri: 'Remove redirect URI',
     },
 
+    permissionDenied: 'OAuth App Permission Denied',
+    permissionDeniedDesc:
+      'Your account does not have permission to manage OAuth applications. Contact an administrator.',
     empty: 'No OAuth apps',
     loading: 'Loading...',
     copySuccess: 'Copied to clipboard',

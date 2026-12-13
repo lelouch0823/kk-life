@@ -156,14 +156,15 @@ describe('BackupSettings behavior', () => {
     expect(mocks.addToast).toHaveBeenCalledWith({ type: 'error', message: 'create failed' });
   });
 
-  it('downloads a backup file through the browser URL API', async () => {
+  it('downloads a backup file via URL-encoded path and defers blob URL revocation', async () => {
+    vi.useFakeTimers();
     const createObjectURL = vi.fn(() => 'blob:backup-url');
     const revokeObjectURL = vi.fn();
     mocks.authFetch
       .mockResolvedValueOnce({
         json: async () => ({
           success: true,
-          data: [{ name: 'download-me.zip', size: 1024, uploadedAt: '2026-04-18T14:00:00.000Z' }],
+          data: [{ name: 'download me#1.zip', size: 1024, uploadedAt: '2026-04-18T14:00:00.000Z' }],
         }),
       })
       .mockResolvedValueOnce({
@@ -173,22 +174,31 @@ describe('BackupSettings behavior', () => {
     vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
-    const wrapper = createWrapper();
-    await flushPromises();
+    try {
+      const wrapper = createWrapper();
+      await flushPromises();
 
-    const downloadButton = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('Download'));
-    await downloadButton.trigger('click');
-    await flushPromises();
+      const downloadButton = wrapper
+        .findAll('button')
+        .find((button) => button.text().includes('Download'));
+      await downloadButton.trigger('click');
+      await flushPromises();
 
-    expect(mocks.authFetch).toHaveBeenNthCalledWith(2, '/api/manage/backups/download-me.zip');
-    expect(createObjectURL).toHaveBeenCalled();
-    expect(clickSpy).toHaveBeenCalled();
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:backup-url');
+      expect(mocks.authFetch).toHaveBeenNthCalledWith(
+        2,
+        '/api/manage/backups/download%20me%231.zip'
+      );
+      expect(createObjectURL).toHaveBeenCalled();
+      expect(clickSpy).toHaveBeenCalled();
+      expect(revokeObjectURL).not.toHaveBeenCalled();
 
-    clickSpy.mockRestore();
-    vi.unstubAllGlobals();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:backup-url');
+    } finally {
+      clickSpy.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it('opens the restore dialog and loads validation details for one backup', async () => {

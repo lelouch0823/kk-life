@@ -12,7 +12,7 @@ role_permissions := {
     "notifications:read", "notifications:write",
     "folders:read", "folders:write", "folders:delete",
     "spaces:read", "spaces:manage",
-    "products:manage",
+    "products:read", "products:manage",
     "orders:manage",
     "users:read",
     "stores:read",
@@ -25,6 +25,7 @@ role_permissions := {
     "files:read",
     "notifications:read", "notifications:write",
     "spaces:read",
+    "products:read",
     "orders:manage",
     "users:read", "users:write",
     "stores:read",
@@ -39,6 +40,7 @@ role_permissions := {
     "files:read",
     "notifications:read",
     "spaces:read",
+    "products:read",
     "users:read",
     "stores:read",
     "stats:read"
@@ -56,15 +58,36 @@ role_permissions := {
   }
 }
 
-# 归一化授权列表：优先使用多角色作用域数组 assignments，兼容旧单字段 role
+# 必须绑定具体门店（scope_type == "store" 且有效 scope_id）的受限角色，严禁回退或放大为 global
+store_scoped_roles := {"store_manager", "sales"}
+
+is_invalid_assignment(a) if {
+  store_scoped_roles[a.role]
+  object.get(a, "scope_type", "") != "store"
+}
+
+is_invalid_assignment(a) if {
+  object.get(a, "scope_type", "") == "store"
+  object.get(a, "scope_id", "") == ""
+}
+
+is_invalid_assignment(a) if {
+  object.get(a, "scope_type", "") == "store"
+  object.get(a, "scope_id", "") == "*"
+}
+
+# 归一化授权列表：优先使用多角色作用域数组 assignments；仅在未显式加载 assignments 且为非门店角色时兼容旧单字段 role
 normalized_assignments contains a if {
   some a in object.get(input.subject, "assignments", [])
+  not is_invalid_assignment(a)
 }
 
 normalized_assignments contains {"role": r, "scope_type": "global", "scope_id": "*"} if {
+  not object.get(input.subject, "assignments_loaded", false)
   count(object.get(input.subject, "assignments", [])) == 0
   r := object.get(input.subject, "role", "")
   r != ""
+  not store_scoped_roles[r]
 }
 
 # 作用域匹配：global 覆盖全部门店；store 仅匹配指定 store_id（或无特定 store_id 的通用路由入口校验）
@@ -125,9 +148,33 @@ has_role_permission if {
   delegated_target_roles_safe(a.role, input.action)
 }
 
+direct_permission_scope_matches if {
+  object.get(input.subject, "scope_type", "global") == "global"
+}
+
+direct_permission_scope_matches if {
+  object.get(input.subject, "scope_type", "") == "store"
+  scope_id := object.get(input.subject, "scope_id", "")
+  scope_id != ""
+  scope_id != "*"
+  target_store := object.get(object.get(input, "resource", {}), "store_id", "")
+  target_store == ""
+}
+
+direct_permission_scope_matches if {
+  object.get(input.subject, "scope_type", "") == "store"
+  scope_id := object.get(input.subject, "scope_id", "")
+  scope_id != ""
+  scope_id != "*"
+  target_store := object.get(object.get(input, "resource", {}), "store_id", "")
+  target_store != ""
+  scope_id == target_store
+}
+
 has_direct_permission if {
   some perm in object.get(input.subject, "permissions", [])
   perm == input.action
+  direct_permission_scope_matches
 }
 
 allow if has_role_wildcard

@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope } from 'vue';
-import { useFileManager } from '../useFileManager';
+import { MAX_EMPTY_TRASH_ROUNDS, useFileManager } from '../useFileManager';
 
 const mockAuthFetch = vi.fn();
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
+const toastWarning = vi.fn();
+const mockT = vi.fn((key) => key);
 
 vi.mock('../useAuth', () => ({
   useAuth: () => ({
@@ -16,12 +18,13 @@ vi.mock('../useToast', () => ({
   useToast: () => ({
     success: toastSuccess,
     error: toastError,
+    warning: toastWarning,
   }),
 }));
 
 vi.mock('../useI18n', () => ({
   useI18n: () => ({
-    t: (key) => key,
+    t: mockT,
   }),
 }));
 
@@ -604,6 +607,70 @@ describe('useFileManager operations', () => {
       fileIds: [],
       folderIds: ['folder-1', 'folder-2'],
     });
+  });
+
+  it('loops DELETE /api/manage/trash/empty across multiple rounds until hasMore becomes false (B-P1-7)', async () => {
+    mockAuthFetch
+      .mockResolvedValueOnce({
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: { deletedFiles: 50, deletedFolders: 0, hasMore: true },
+          }),
+      })
+      .mockResolvedValueOnce({
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: { deletedFiles: 30, deletedFolders: 20, hasMore: true },
+          }),
+      })
+      .mockResolvedValueOnce({
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: { deletedFiles: 5, deletedFolders: 2, hasMore: false },
+          }),
+      });
+
+    const store = useFileManager();
+    await expect(store.emptyTrash()).resolves.toBe(true);
+
+    expect(mockAuthFetch).toHaveBeenCalledTimes(3);
+    expect(mockAuthFetch).toHaveBeenNthCalledWith(
+      1,
+      '/api/manage/trash/empty',
+      expect.objectContaining({ method: 'DELETE' })
+    );
+    expect(mockAuthFetch).toHaveBeenNthCalledWith(
+      3,
+      '/api/manage/trash/empty',
+      expect.objectContaining({ method: 'DELETE' })
+    );
+    expect(toastSuccess).toHaveBeenCalledWith('trash.emptySuccess');
+    expect(toastWarning).not.toHaveBeenCalled();
+  });
+
+  it('caps emptyTrash at MAX_EMPTY_TRASH_ROUNDS and warns user when hasMore remains true (B-P1-7)', async () => {
+    mockAuthFetch.mockResolvedValue({
+      json: () =>
+        Promise.resolve({
+          success: true,
+          data: { deletedFiles: 40, deletedFolders: 10, hasMore: true },
+        }),
+    });
+
+    const store = useFileManager();
+    await expect(store.emptyTrash()).resolves.toBe(true);
+
+    expect(mockAuthFetch).toHaveBeenCalledTimes(MAX_EMPTY_TRASH_ROUNDS);
+    expect(mockT).toHaveBeenCalledWith('trash.emptyPartialRemaining', {
+      count: MAX_EMPTY_TRASH_ROUNDS * 50,
+      files: MAX_EMPTY_TRASH_ROUNDS * 40,
+      folders: MAX_EMPTY_TRASH_ROUNDS * 10,
+    });
+    expect(toastWarning).toHaveBeenCalledWith('trash.emptyPartialRemaining');
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it('re-exports formatter helpers for file presentation', () => {

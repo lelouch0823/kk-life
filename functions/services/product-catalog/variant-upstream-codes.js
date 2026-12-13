@@ -1,47 +1,23 @@
 import { VariantUpstreamCodeRepository } from '../../repositories/VariantUpstreamCodeRepository.js';
 import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import { cleanRawCodeText, normalizeLookupToken } from '../../../shared/utils/upstream-code-normalizer.js';
-
-const normalizeString = (value) => String(value ?? '').trim();
-
-const buildOptionsSignature = (optionsValues = {}) => {
-  const normalized = Object.entries(optionsValues || {})
-    .map(([key, value]) => [normalizeString(key), normalizeString(value)])
-    .filter(([key, value]) => key && value)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return normalized.length ? JSON.stringify(Object.fromEntries(normalized)) : '';
-};
-
-function scoreVariantCandidate({ inputVariant, inputIndex, candidate, candidateIndex }) {
-  let baseScore = 0;
-  const inputId = normalizeString(inputVariant?.id);
-  const inputSku = normalizeString(inputVariant?.sku);
-  const inputSignature = buildOptionsSignature(inputVariant?.options_values || {});
-
-  if (inputId && inputId === normalizeString(candidate?.id)) baseScore += 100;
-  if (inputSku && inputSku === normalizeString(candidate?.sku)) baseScore += 40;
-
-  const candidateSignature = buildOptionsSignature(candidate?.options_values || {});
-  if (inputSignature && inputSignature === candidateSignature) baseScore += 20;
-  const indexScore = inputIndex === candidateIndex ? 5 : 0;
-
-  return {
-    totalScore: baseScore + indexScore,
-    baseScore,
-  };
-}
+import { resolveVariantMatchTasks } from './_shared/variant-matcher.js';
 
 export function hasUpstreamCodesPayload(variants = []) {
   return Array.isArray(variants) && variants.some((v) => Array.isArray(v?.upstream_codes));
 }
 
 /**
- * 校验请求体内部以及跨商品是否存在活跃 system_code 冲突
+ * 校验请求体内部以及跨商品/跨变体是否存在活跃 system_code 冲突。
+ *
+ * CAT-06: 优先按 `excludeVariantIds`（仅排除本次显式更新上游码的目标变体）精准查重，
+ * 避免用粗粒度 `excludeProductId` 放行与同商品未修改兄弟变体的码冲突。
  */
 export async function assertNoConflictingUpstreamCodes({
   db,
   variants = [],
   excludeProductId = null,
+  excludeVariantIds = null,
   upstreamRepo = new VariantUpstreamCodeRepository(db),
 }) {
   if (!hasUpstreamCodesPayload(variants)) return;
@@ -74,75 +50,32 @@ export async function assertNoConflictingUpstreamCodes({
 
   if (activeSystemCodes.length === 0) return;
 
-  const conflicts = await upstreamRepo.findConflictingSystemCodes(activeSystemCodes, {
-    excludeProductId,
-  });
+  const hasExplicitVariantExclusion = Array.isArray(excludeVariantIds);
+  const queryOptions = hasExplicitVariantExclusion
+    ? { excludeVariantIds }
+    : { excludeProductId };
+  const conflicts = await upstreamRepo.findConflictingSystemCodes(activeSystemCodes, queryOptions);
   if (conflicts.length > 0) {
     const sampleCodes = [...new Set(conflicts.map((c) => c.system_code))].slice(0, 5).join(', ');
-    throw new ConflictError(`系统款号已被其他商品绑定: ${sampleCodes}`);
+    throw new ConflictError(`系统款号已被其他商品或规格绑定: ${sampleCodes}`);
   }
 }
 
-export function resolveVariantUpstreamSyncTasks({ inputVariants = [], persistedVariants = [] }) {
-  const tasks = [];
-  const unresolved = [];
-  const usedVariantIds = new Set();
-
-  for (let inputIndex = 0; inputIndex < inputVariants.length; inputIndex += 1) {
-    const inputVariant = inputVariants[inputIndex];
-    if (!Array.isArray(inputVariant?.upstream_codes)) continue;
-
-    const candidates = [];
-    for (let candidateIndex = 0; candidateIndex < persistedVariants.length; candidateIndex += 1) {
-      const candidate = persistedVariants[candidateIndex];
-      const candidateId = normalizeString(candidate?.id);
-      if (!candidateId || usedVariantIds.has(candidateId)) continue;
-      const score = scoreVariantCandidate({
-        inputVariant,
-        inputIndex,
-        candidate,
-        candidateIndex,
-      });
-      if (score.totalScore > 0) {
-        candidates.push({ candidate, ...score });
-      }
-    }
-
-    if (candidates.length === 0) {
-      unresolved.push({
-        index: inputIndex,
-        reason: 'no_match',
-        sku: normalizeString(inputVariant?.sku) || null,
-        id: normalizeString(inputVariant?.id) || null,
-      });
-      continue;
-    }
-
-    candidates.sort((a, b) => b.totalScore - a.totalScore);
-    const [best, second] = candidates;
-    if (
-      second &&
-      (best.totalScore === second.totalScore ||
-        (best.baseScore > 0 && best.baseScore === second.baseScore))
-    ) {
-      unresolved.push({
-        index: inputIndex,
-        reason: 'ambiguous_match',
-        sku: normalizeString(inputVariant?.sku) || null,
-        id: normalizeString(inputVariant?.id) || null,
-      });
-      continue;
-    }
-
-    const targetVariantId = normalizeString(best.candidate?.id);
-    usedVariantIds.add(targetVariantId);
-    tasks.push({
-      variantId: targetVariantId,
+export function resolveVariantUpstreamSyncTasks({
+  inputVariants = [],
+  persistedVariants = [],
+  allowIndexFallback = true,
+}) {
+  return resolveVariantMatchTasks({
+    inputVariants,
+    persistedVariants,
+    hasPayload: (inputVariant) => Array.isArray(inputVariant?.upstream_codes),
+    buildTask: (variantId, inputVariant) => ({
+      variantId,
       upstreamCodes: inputVariant.upstream_codes,
-    });
-  }
-
-  return { tasks, unresolved };
+    }),
+    allowIndexFallback,
+  });
 }
 
 export async function syncCatalogVariantUpstreamCodes({

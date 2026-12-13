@@ -200,6 +200,7 @@ describe('OutboxReplayService', () => {
             stmt.params = params;
             return stmt;
           }),
+          first: vi.fn(async () => ({ status: 'failed', attempt_count: 1 })),
           run: vi.fn(async () => ({ success: true, meta: { changes: 1 } })),
         };
         jobUpdates.push(stmt);
@@ -246,11 +247,13 @@ describe('OutboxReplayService', () => {
         }),
       })
     );
-    expect(jobUpdates).toHaveLength(2);
-    expect(jobUpdates[0].sql).toContain("SET status = 'processing'");
-    expect(jobUpdates[1].sql).toContain('UPDATE outbox_consumer_jobs');
-    expect(jobUpdates[1].sql).toContain("SET status = 'published'");
-    expect(jobUpdates[1].params.slice(0, 4)).toEqual([
+    expect(jobUpdates).toHaveLength(3);
+    expect(jobUpdates[0].sql).toContain('SELECT id, status, attempt_count');
+    expect(jobUpdates[1].sql).toContain("SET status = 'processing'");
+    expect(jobUpdates[2].sql).toContain('UPDATE outbox_consumer_jobs');
+    expect(jobUpdates[2].sql).toContain("SET status = 'published'");
+    expect(jobUpdates[2].sql).not.toContain("OR status != 'published'");
+    expect(jobUpdates[2].params.slice(0, 4)).toEqual([
       1710000099999,
       1710000099999,
       'evt-replay-1',

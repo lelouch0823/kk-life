@@ -15,9 +15,10 @@
       </slot>
     </div>
 
-    <!-- 实际图片 -->
+    <!-- 实际图片（附带 retryKey 作为 key，确保重试时重新创建 DOM 真正重发请求） -->
     <img
       v-if="shouldLoad"
+      :key="`${currentSrc}:${retryKey}`"
       ref="imageRef"
       :src="currentSrc"
       :alt="alt"
@@ -58,6 +59,60 @@
     </div>
   </div>
 </template>
+
+<script>
+// 模块级共享 IntersectionObserver 池：按 rootMargin 复用，避免画廊百图同时创建百个 observer 实例
+const sharedObserverPool = new Map();
+
+function observeLazyElement(el, rootMargin, onIntersect) {
+  const IO = typeof globalThis !== 'undefined' ? globalThis.IntersectionObserver : undefined;
+  if (typeof IO !== 'function') {
+    onIntersect();
+    return () => {};
+  }
+
+  let entry = sharedObserverPool.get(rootMargin);
+  if (!entry || entry.ctor !== IO) {
+    const callbacks = new Map();
+    const observer = new IO(
+      (entries) => {
+        for (const item of entries) {
+          if (!item.isIntersecting) continue;
+          const cb = callbacks.get(item.target);
+          if (cb) {
+            callbacks.delete(item.target);
+            observer.unobserve(item.target);
+            cb();
+          }
+        }
+        if (callbacks.size === 0) {
+          observer.disconnect();
+          if (sharedObserverPool.get(rootMargin)?.observer === observer) {
+            sharedObserverPool.delete(rootMargin);
+          }
+        }
+      },
+      { rootMargin }
+    );
+    entry = { ctor: IO, observer, callbacks };
+    sharedObserverPool.set(rootMargin, entry);
+  }
+
+  entry.callbacks.set(el, onIntersect);
+  entry.observer.observe(el);
+
+  return () => {
+    entry.callbacks.delete(el);
+    entry.observer.unobserve(el);
+    if (entry.callbacks.size === 0) {
+      entry.observer.disconnect();
+      if (sharedObserverPool.get(rootMargin) === entry) {
+        sharedObserverPool.delete(rootMargin);
+      }
+    }
+  };
+}
+</script>
 
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue';
@@ -120,6 +175,7 @@ const { t } = useI18n();
 const state = ref('idle'); // idle, loading, loaded, error
 const isIntersecting = ref(!props.lazy);
 const usingFallback = ref(false);
+const retryKey = ref(0);
 const containerRef = ref(null);
 const imageRef = ref(null);
 
@@ -194,30 +250,22 @@ const placeholderStyle = computed(() => ({
 // Badge 类名
 const badgeClass = computed(() => `app-image__badge--${props.status}`);
 
-// Intersection Observer
-let observer = null;
+// 共享 Intersection Observer 解绑函数
+let stopObserving = null;
 
 onMounted(() => {
-  const canObserve =
-    typeof globalThis !== 'undefined' && typeof globalThis.IntersectionObserver === 'function';
-  if (props.lazy && containerRef.value && canObserve) {
-    observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting) {
-          isIntersecting.value = true;
-          observer?.disconnect();
-        }
-      },
-      { rootMargin: props.rootMargin }
-    );
-    observer.observe(containerRef.value);
+  if (props.lazy && containerRef.value) {
+    stopObserving = observeLazyElement(containerRef.value, props.rootMargin, () => {
+      isIntersecting.value = true;
+    });
   } else {
     isIntersecting.value = true;
   }
 });
 
 onUnmounted(() => {
-  observer?.disconnect();
+  stopObserving?.();
+  stopObserving = null;
 });
 
 // 监听 src 变化
@@ -265,6 +313,7 @@ function handleError(e) {
 
 function handleRetry() {
   usingFallback.value = false;
+  retryKey.value += 1;
   state.value = props.src ? 'loading' : 'idle';
   emit('retry');
 }
@@ -294,7 +343,7 @@ function handleRetry() {
   border-radius: var(--radius-xl);
 }
 .app-image--rounded-2xl {
-  border-radius: 1rem; /* 对齐 Tailwind rounded-2xl，token 体系未定义 2xl 档 */
+  border-radius: 1rem;
 }
 .app-image--rounded-full {
   border-radius: 9999px;
@@ -323,27 +372,34 @@ function handleRetry() {
   transform: scale(1.2);
 }
 
-/* 骨架屏 */
+/* GPU 合成层骨架屏（transform 平移替代 background-position，避免主线程重绘） */
 .app-image__skeleton {
+  position: relative;
   width: 100%;
   height: 100%;
-  background: linear-gradient(90deg, var(--bg-muted) 0%, var(--bg-hover) 50%, var(--bg-muted) 100%);
-  background-size: 200% 100%;
-  animation: skeleton-shimmer 1.5s infinite;
+  overflow: hidden;
+  background-color: var(--bg-muted);
 }
 
-@keyframes skeleton-shimmer {
-  0% {
-    background-position: 200% 0;
-  }
+.app-image__skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, var(--shimmer-from) 50%, transparent 100%);
+  animation: app-image-shimmer 1.8s infinite;
+}
+
+@keyframes app-image-shimmer {
   100% {
-    background-position: -200% 0;
+    transform: translateX(100%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-image__skeleton {
+  .app-image__skeleton::after {
     animation: none;
+    display: none;
   }
 }
 
@@ -398,15 +454,13 @@ function handleRetry() {
   z-index: 5;
 }
 
-/* 增加错误态的视觉区分 (Error visual distinction) */
 .app-image--error .app-image__error {
   background-color: var(--bg-muted);
 }
 :root.dark .app-image--error .app-image__error {
-  background-color: var(--color-danger-bg); /* Red tint in dark mode */
+  background-color: var(--color-danger-bg);
 }
 
-/* 针对错误态更明显的图标颜色 */
 .app-image__error-icon {
   width: 2rem;
   height: 2rem;

@@ -166,4 +166,34 @@ describe('usePushNotification', () => {
       tag: 'order-feedback-order-1',
     });
   });
+
+  it('deduplicates concurrent requestPermission calls via single-flight lock and updates canRequestPermission', async () => {
+    let resolvePermission;
+    class ConcurrentNotification {
+      static permission = 'default';
+      static requestPermission = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolvePermission = resolve;
+          })
+      );
+    }
+    globalThis.Notification = ConcurrentNotification;
+
+    const notification = usePushNotification();
+    expect(notification.canRequestPermission.value).toBe(true);
+
+    const p1 = notification.requestPermission();
+    const p2 = notification.requestPermission();
+    expect(ConcurrentNotification.requestPermission).toHaveBeenCalledTimes(1);
+
+    resolvePermission('granted');
+    await expect(Promise.all([p1, p2])).resolves.toEqual([true, true]);
+    expect(notification.permission.value).toBe('granted');
+    expect(notification.canRequestPermission.value).toBe(false);
+
+    // 后续再次调用复用已获批态，绝不重复触发 Notification.requestPermission
+    await expect(notification.requestPermission()).resolves.toBe(true);
+    expect(ConcurrentNotification.requestPermission).toHaveBeenCalledTimes(1);
+  });
 });

@@ -74,6 +74,7 @@ import { ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useTags } from '@/composables/useTags';
 import { useToast } from '@/composables/useToast';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -107,7 +108,7 @@ const handleCreateTag = async () => {
     newTagName.value = '';
     addToast({ message: t('fileManager.tagCreated'), type: 'success' });
   } catch (err) {
-    addToast({ message: err.message || t('common.operationFailed'), type: 'danger' });
+    addToast({ message: extractErrorMessage(err, t('common.operationFailed')), type: 'error' });
   } finally {
     creating.value = false;
   }
@@ -128,8 +129,8 @@ const handleAssignTag = async (tag) => {
     });
     emit('tagged');
     emit('update:modelValue', false);
-  } catch (_err) {
-    addToast({ message: t('common.operationFailed'), type: 'error' });
+  } catch (err) {
+    addToast({ message: extractErrorMessage(err, t('common.operationFailed')), type: 'error' });
   } finally {
     assigning.value = false;
   }
@@ -138,8 +139,11 @@ const handleAssignTag = async (tag) => {
 watch(
   () => props.modelValue,
   (newVal) => {
-    if (newVal && tags.value.length === 0) {
-      fetchTags();
+    if (newVal) {
+      newTagName.value = '';
+      if (tags.value.length === 0) {
+        fetchTags();
+      }
     }
   }
 );

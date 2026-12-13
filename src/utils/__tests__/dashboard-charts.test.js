@@ -50,6 +50,8 @@ describe('dashboard chart helpers', () => {
     expect(colorToRgbChannels('rgba(10, 20, 30, 0.5)')).toBe('10, 20, 30');
     expect(colorToRgbChannels('var(--missing)', '1, 2, 3')).toBe('1, 2, 3');
     expect(withAlpha('#123456', 0.25)).toBe('rgba(18, 52, 86, 0.25)');
+    // 暗色边框 rgba(255, 255, 255, 0.06) 必须按原 alpha 相乘，不得覆盖为刺眼的 0.7
+    expect(withAlpha('rgba(255, 255, 255, 0.06)', 0.7)).toBe('rgba(255, 255, 255, 0.042)');
   });
 
   it('reads dashboard chart colors from css tokens with fallbacks', () => {

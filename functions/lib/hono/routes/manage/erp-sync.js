@@ -5,7 +5,12 @@ import { ErpSyncRepository } from '../../../../repositories/ErpSyncRepository.js
 import { ProductRepository } from '../../../../repositories/ProductRepository.js';
 import { CustomerRepository } from '../../../../repositories/CustomerRepository.js';
 import { OrderRepository } from '../../../../repositories/OrderRepository.js';
-import { ErpSyncService } from '../../../../services/ErpSyncService.js';
+import {
+  ErpSyncService,
+  MAX_SYNC_BATCH_SIZE,
+  MAX_WEBHOOK_BODY_BYTES,
+} from '../../../../services/ErpSyncService.js';
+import { AppError, NotFoundError } from '../../errors.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { assertSafeExternalUrl } from '../../_shared/url-security.js';
@@ -13,6 +18,36 @@ import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 
 const app = new Hono();
+
+const DB_ADAPTER_TYPES = ['generic', 'kingdee', 'yonyou', 'sap'];
+const IMPLEMENTED_ADAPTER_TYPES = new Set(['generic']);
+const IMPLEMENTED_AUTH_TYPES = new Set(['api_key', 'basic']);
+const IMPLEMENTED_SYNC_DIRECTIONS = new Set(['push']);
+const IMPLEMENTED_ENTITY_TYPES = new Set(['product']);
+
+function assertImplementedConnectionCapabilities({ adapterType, authType, syncDirection } = {}) {
+  if (adapterType !== undefined && !IMPLEMENTED_ADAPTER_TYPES.has(adapterType)) {
+    throw new AppError(
+      `ERP 适配器 "${adapterType}" 尚未实现，当前仅支持 generic`,
+      501,
+      'ERP_ADAPTER_NOT_IMPLEMENTED'
+    );
+  }
+  if (authType !== undefined && !IMPLEMENTED_AUTH_TYPES.has(authType)) {
+    throw new AppError(
+      `ERP 认证方式 "${authType}" 尚未实现，当前仅支持 api_key / basic`,
+      501,
+      'ERP_AUTH_NOT_IMPLEMENTED'
+    );
+  }
+  if (syncDirection !== undefined && !IMPLEMENTED_SYNC_DIRECTIONS.has(syncDirection)) {
+    throw new AppError(
+      `ERP 同步方向 "${syncDirection}" 尚未实现，当前仅支持 push`,
+      501,
+      'ERP_PULL_NOT_IMPLEMENTED'
+    );
+  }
+}
 
 export const auditRouteDeclarations = declareAuditRoutes([
   {
@@ -68,13 +103,6 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-/**
- * 创建完整的 ErpSyncService 实例（注入所有必需仓库）
- * 审查发现 3：必须传入 db——syncAll 的同步租约与 webhook 去重都依赖
- * this.db，旧装配漏传导致全量同步必然崩溃、去重被静默跳过
- * @param {D1Database} db
- * @returns {ErpSyncService}
- */
 function createErpSyncService(env) {
   const db = env?.DB;
   return new ErpSyncService({
@@ -88,58 +116,65 @@ function createErpSyncService(env) {
 
 /**
  * POST /connections/:id/webhook - ERP webhook 回调入口
- * 此端点无需管理员认证，通过 HMAC-SHA256 签名验证请求合法性
+ * 无需管理员认证，强制 256KB 体积上限 + ±5 分钟时间戳防重放 + HMAC-SHA256 验签；
+ * 所有异常交由 Hono 全局 errorHandler 统一脱敏、附 traceId 与记录失败审计（INV-05）。
  */
 app.post('/connections/:id/webhook', async (c) => {
   const connectionId = c.req.param('id');
-  const signature = c.req.header('X-Webhook-Signature') || '';
-  const rawBody = await c.req.text();
-  const service = createErpSyncService(c.env);
-  try {
-    const result = await service.handleWebhook(connectionId, rawBody, signature);
-    scheduleAuditEvent(c, {
-      domain: 'erp-sync',
-      action: 'erp_connection.webhook',
-      result: 'success',
-      severity: 'normal',
-      targetType: 'erp_connection',
-      targetId: connectionId,
-      summary: `Processed ERP webhook for connection ${connectionId}`,
-      metadata: { duplicate: Boolean(result?.duplicate) },
-    });
-    return c.json({ success: true, data: result });
-  } catch (err) {
-    return c.json({ success: false, error: err.message }, Number(err?.statusCode || 400));
+  const contentLength = Number.parseInt(c.req.header('Content-Length') || '', 10);
+  if (Number.isFinite(contentLength) && contentLength > MAX_WEBHOOK_BODY_BYTES) {
+    throw new AppError('Webhook 请求体超出 256KB 限制', 413, 'PAYLOAD_TOO_LARGE');
   }
+
+  const signature = c.req.header('X-Webhook-Signature') || '';
+  const timestamp = c.req.header('X-Webhook-Timestamp') || '';
+  const rawBody = await c.req.text();
+  if (new TextEncoder().encode(rawBody).byteLength > MAX_WEBHOOK_BODY_BYTES) {
+    throw new AppError('Webhook 请求体超出 256KB 限制', 413, 'PAYLOAD_TOO_LARGE');
+  }
+
+  const service = createErpSyncService(c.env);
+  const result = await service.handleWebhook(connectionId, rawBody, signature, { timestamp });
+  scheduleAuditEvent(c, {
+    domain: 'erp-sync',
+    action: 'erp_connection.webhook',
+    result: 'success',
+    severity: 'normal',
+    targetType: 'erp_connection',
+    targetId: connectionId,
+    summary: `Processed ERP webhook for connection ${connectionId}`,
+    metadata: { duplicate: Boolean(result?.duplicate) },
+  });
+  return c.json({ success: true, data: result });
 });
 
-// 所有 ERP 同步路由需要管理员权限
+// 所有管理端 ERP 同步路由需要管理员权限
 app.use('*', requirePermission('admin:full'));
 
 // ============================================
-// 连接管理
+// 连接管理（Schema 严格对齐 DB CHECK，未实现项返回 501）
 // ============================================
 
 const CreateConnectionSchema = z
   .object({
-    name: z.string().min(1, '名称不能为空'),
-    adapterType: z.enum(['generic', 'rest', 'kingdee', 'yonyou', 'sap']),
+    name: z.string().trim().min(1, '名称不能为空'),
+    adapterType: z.enum(DB_ADAPTER_TYPES),
     baseUrl: z.string().url('无效的 URL'),
     authType: z.enum(['api_key', 'oauth2', 'basic']).default('api_key'),
     credentials: z.record(z.string(), z.string()).default({}),
     config: z.record(z.string(), z.unknown()).default({}),
-    syncDirection: z.enum(['push', 'pull', 'bidirectional']).default('bidirectional'),
+    syncDirection: z.enum(['push', 'pull', 'bidirectional']).default('push'),
   })
   .strict();
 
 const UpdateConnectionSchema = z
   .object({
-    name: z.string().min(1).optional(),
-    // 与创建 schema 的枚举一致，防止写入不受支持的适配器类型破坏 testConnection/syncAll
-    adapterType: z.enum(['generic', 'rest', 'kingdee', 'yonyou', 'sap']).optional(),
+    name: z.string().trim().min(1).optional(),
+    adapterType: z.enum(DB_ADAPTER_TYPES).optional(),
     baseUrl: z.string().url().optional(),
     authType: z.enum(['api_key', 'oauth2', 'basic']).optional(),
-    credentials: z.record(z.string(), z.string()).optional(),
+    // 允许传入 null 显式删除单个凭据键（与 ErpSyncRepository._mergeCredentials 对齐）
+    credentials: z.record(z.string(), z.string().nullable()).optional(),
     config: z.record(z.string(), z.unknown()).optional(),
     syncDirection: z.enum(['push', 'pull', 'bidirectional']).optional(),
     enabled: z.boolean().optional(),
@@ -147,7 +182,7 @@ const UpdateConnectionSchema = z
   .strict();
 
 /**
- * GET /connections - 列出所有 ERP 连接
+ * GET /connections - 列出所有 ERP 连接（零解密脱敏）
  */
 app.get('/connections', async (c) => {
   const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
@@ -161,6 +196,7 @@ app.get('/connections', async (c) => {
 app.post('/connections', zValidator('json', CreateConnectionSchema), async (c) => {
   const body = c.req.valid('json');
   assertSafeExternalUrl(body.baseUrl);
+  assertImplementedConnectionCapabilities(body);
   const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const connection = await repo.createConnection({
     ...body,
@@ -186,7 +222,7 @@ app.post('/connections', zValidator('json', CreateConnectionSchema), async (c) =
 app.get('/connections/:id', async (c) => {
   const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const connection = await repo.getConnectionById(c.req.param('id'));
-  if (!connection) return c.json({ success: false, error: '连接不存在' }, 404);
+  if (!connection) throw new NotFoundError('连接不存在');
   return c.json({ success: true, data: connection });
 });
 
@@ -197,12 +233,13 @@ app.put('/connections/:id', zValidator('json', UpdateConnectionSchema), async (c
   const id = c.req.param('id');
   const body = c.req.valid('json');
   if (body.baseUrl) assertSafeExternalUrl(body.baseUrl);
+  assertImplementedConnectionCapabilities(body);
   const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const connection = await repo.updateConnection(id, {
     ...body,
     actorId: c.get('user')?.id || c.get('user')?.sub,
   });
-  if (!connection) return c.json({ success: false, error: '连接不存在' }, 404);
+  if (!connection) throw new NotFoundError('连接不存在');
   scheduleAuditEvent(c, {
     domain: 'erp-sync',
     action: 'erp_connection.update',
@@ -222,12 +259,15 @@ app.put('/connections/:id', zValidator('json', UpdateConnectionSchema), async (c
 });
 
 /**
- * DELETE /connections/:id - 删除连接
+ * DELETE /connections/:id - 删除连接（未命中返回 404 且不写成功审计）
  */
 app.delete('/connections/:id', async (c) => {
   const id = c.req.param('id');
   const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
-  await repo.deleteConnection(id);
+  const deleted = await repo.deleteConnection(id);
+  if (!deleted) {
+    throw new NotFoundError('连接不存在');
+  }
   scheduleAuditEvent(c, {
     domain: 'erp-sync',
     action: 'erp_connection.delete',
@@ -241,73 +281,88 @@ app.delete('/connections/:id', async (c) => {
 });
 
 /**
- * POST /connections/:id/test - 测试连接
+ * POST /connections/:id/test - 测试连接（交由全局 errorHandler 统一处理异常）
  */
 app.post('/connections/:id/test', async (c) => {
   const id = c.req.param('id');
   const service = createErpSyncService(c.env);
-  try {
-    const result = await service.testConnection(id);
-    scheduleAuditEvent(c, {
-      domain: 'erp-sync',
-      action: 'erp_connection.test',
-      result: result?.success === false ? 'failed' : 'success',
-      severity: 'normal',
-      targetType: 'erp_connection',
-      targetId: id,
-      summary: `Tested ERP connection ${id}`,
-    });
-    return c.json({ success: true, data: result });
-  } catch (err) {
-    return c.json({ success: false, error: err.message }, 400);
-  }
+  const result = await service.testConnection(id);
+  scheduleAuditEvent(c, {
+    domain: 'erp-sync',
+    action: 'erp_connection.test',
+    result: result?.success === false ? 'failed' : 'success',
+    severity: 'normal',
+    targetType: 'erp_connection',
+    targetId: id,
+    summary: `Tested ERP connection ${id}`,
+  });
+  return c.json({ success: true, data: result });
 });
 
 // ============================================
-// 同步操作
+// 同步操作（游标分批 <= 20 条/批）
 // ============================================
 
 const SyncSchema = z
   .object({
-    entityTypes: z
-      .array(z.enum(['product', 'customer', 'order']))
-      .default(['product', 'customer', 'order']),
+    entityTypes: z.array(z.enum(['product', 'customer', 'order'])).min(1).default(['product']),
     direction: z.enum(['push', 'pull', 'bidirectional']).optional(),
+    cursor: z
+      .union([z.string().trim().min(1).max(64), z.number().int().min(1)])
+      .nullable()
+      .optional(),
+    batchSize: z.coerce.number().int().min(1).max(MAX_SYNC_BATCH_SIZE).optional(),
   })
   .strict();
 
 /**
- * POST /connections/:id/sync - 触发全量同步
+ * POST /connections/:id/sync - 触发游标分批同步（交由全局 errorHandler 统一处理异常）
  */
 app.post('/connections/:id/sync', zValidator('json', SyncSchema), async (c) => {
   const id = c.req.param('id');
   const body = c.req.valid('json');
-  const service = createErpSyncService(c.env);
-  try {
-    const result = await service.syncAll(id, body);
-    scheduleAuditEvent(c, {
-      domain: 'erp-sync',
-      action: 'erp_connection.sync',
-      result: 'success',
-      severity: 'high',
-      targetType: 'erp_connection',
-      targetId: id,
-      summary: `Triggered ERP sync for connection ${id}`,
-      metadata: { entityTypes: body.entityTypes, direction: body.direction || null, status: result?.status },
-    });
-    return c.json({ success: true, data: result });
-  } catch (err) {
-    return c.json({ success: false, error: err.message }, 400);
+  if (body.direction !== undefined && !IMPLEMENTED_SYNC_DIRECTIONS.has(body.direction)) {
+    throw new AppError(
+      `ERP 同步方向 "${body.direction}" 尚未实现，当前仅支持 push`,
+      501,
+      'ERP_PULL_NOT_IMPLEMENTED'
+    );
   }
+  for (const entityType of body.entityTypes || []) {
+    if (!IMPLEMENTED_ENTITY_TYPES.has(entityType)) {
+      throw new AppError(
+        `ERP "${entityType}" 实体同步尚未实现，当前仅支持 product 推送`,
+        501,
+        'ERP_ENTITY_NOT_IMPLEMENTED'
+      );
+    }
+  }
+
+  const service = createErpSyncService(c.env);
+  const result = await service.syncAll(id, body);
+  scheduleAuditEvent(c, {
+    domain: 'erp-sync',
+    action: 'erp_connection.sync',
+    result: result?.status === 'failed' ? 'failed' : 'success',
+    severity: 'high',
+    targetType: 'erp_connection',
+    targetId: id,
+    summary: `Triggered ERP sync for connection ${id}`,
+    metadata: {
+      entityTypes: body.entityTypes,
+      direction: body.direction || null,
+      status: result?.status,
+      hasMore: Boolean(result?.hasMore),
+      nextCursor: result?.nextCursor ?? null,
+    },
+  });
+  return c.json({ success: true, data: result });
 });
 
 // ============================================
 // 同步日志
 // ============================================
 
-/**
- * GET /logs - 同步日志列表
- */
 app.get('/logs', async (c) => {
   const { page, limit } = parsePagination(c);
   const connectionId = c.req.query('connectionId');
@@ -318,9 +373,6 @@ app.get('/logs', async (c) => {
   return c.json({ success: true, data: result.data, total: result.total, page, limit });
 });
 
-/**
- * GET /connections/:id/stats - 连接同步统计
- */
 app.get('/connections/:id/stats', async (c) => {
   const repo = new ErpSyncRepository(c.env.DB, { env: c.env });
   const stats = await repo.getSyncStats(c.req.param('id'));
@@ -331,9 +383,6 @@ app.get('/connections/:id/stats', async (c) => {
 // 实体映射
 // ============================================
 
-/**
- * GET /connections/:id/mappings - 实体映射列表
- */
 app.get('/connections/:id/mappings', async (c) => {
   const entityType = c.req.query('entityType') || 'product';
   const { page, limit } = parsePagination(c);

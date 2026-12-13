@@ -47,11 +47,13 @@ vi.mock('../../../_shared/route-helpers.js', () => ({
   parsePagination: () => ({ page: 1, limit: 20, offset: 0 }),
 }));
 
-vi.mock('../create-product.js', () => ({
-  createManagedProduct: mocks.createManagedProduct,
+vi.mock('../../../../../../services/ProductCatalogService.js', () => ({
+  ProductCatalogService: vi.fn(() => ({
+    createProduct: mocks.createManagedProduct,
+  })),
 }));
 
-vi.mock('../cache-helpers.js', () => ({
+vi.mock('../../../../../../services/_shared/cache-invalidation.js', () => ({
   scheduleProductCacheInvalidation: mocks.scheduleProductCacheInvalidation,
 }));
 

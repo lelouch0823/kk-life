@@ -18,16 +18,16 @@
   <!-- 路由切页延时律动微胶囊（超过 260ms 时柔和显现） -->
   <RouteLoadingPill />
 
-  <!-- PWA 更新提示 -->
+  <!-- 发版 Chunk 更新恢复提示 -->
   <ReloadPrompt />
 
   <!-- PWA 安装提示 -->
   <PwaInstallPrompt />
 
-  <!-- 管理端按需懒加载组件：未登录、登录页、公开分享页与销售端不下载/不挂载重型依赖 -->
-  <AIChatWidget v-if="isAdminAuthenticated" />
+  <!-- 管理端按需懒加载组件：AI 助手额外按 stats:read 权限门控，无权角色不下载/不挂载重型依赖 -->
+  <AIChatWidget v-if="canMountAIChat" />
 
-  <!-- 全局命令面板 (⌘K) -->
+  <!-- 全局命令面板 (⌘K / Ctrl+K) -->
   <CommandPalette v-if="isAdminAuthenticated" />
 
   <!-- 全局键盘快捷键帮助弹窗 (?) -->
@@ -47,6 +47,7 @@ import RouteLoadingPill from '@/components/ui/RouteLoadingPill.vue';
 import ReloadPrompt from '@/components/ReloadPrompt.vue';
 import PwaInstallPrompt from '@/components/PwaInstallPrompt.vue';
 import { useAuth } from '@/composables/useAuth';
+import { useAccessControl } from '@/composables/useAccessControl';
 import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useCommandPalette } from '@/composables/useCommandPalette';
 import { useI18n } from '@/composables/useI18n';
@@ -61,14 +62,20 @@ const KeyboardShortcutsHelp = defineAsyncComponent(
 
 const route = useRoute();
 const { isAuthenticated } = useAuth();
+const { hasPermission, permissionsLoaded } = useAccessControl();
 const { t } = useI18n();
 setHttpTranslator(t);
 const { register, unregister, attachListener, detachListener } = useKeyboardShortcuts();
 const { toggle: toggleCommandPalette } = useCommandPalette();
 
-// 仅在已认证管理端挂载 AI 助手、命令面板与快捷键帮助
+// 仅在已认证管理端挂载命令面板与快捷键帮助
 const isAdminAuthenticated = computed(
   () => isAuthenticated.value && route.path.startsWith('/admin')
+);
+
+// AI 助手严格按后端 stats:read 权限门控，无权限用户不下载重型 Markdown/DOMPurify/压缩 chunk
+const canMountAIChat = computed(
+  () => isAdminAuthenticated.value && permissionsLoaded.value && hasPermission('stats:read')
 );
 
 // 快捷键帮助弹窗状态
@@ -91,7 +98,7 @@ register(
   }
 );
 
-// Mod+K - 打开命令面板（仅管理端生效）
+// Mod+K - 打开命令面板（跨平台 ⌘K / Ctrl+K，输入框聚焦时同样可唤出，并阻断浏览器默认地址栏搜索）
 register(
   'command-palette',
   'Mod+k',
@@ -102,20 +109,18 @@ register(
   {
     description: t('keyboardShortcuts.shortcuts.commandPalette'),
     category: 'general',
+    overrideDefault: true,
+    allowInInput: true,
     i18nKey: 'keyboardShortcuts.shortcuts.commandPalette',
   }
 );
 
-// Escape - 关闭弹窗（文档性质，实际由 Modal.vue 处理）
+// Escape - 关闭弹窗（文档性质，实际由 useModalStack / Modal.vue 统一栈顶分发处理）
 register(
   'escape-close',
   'Escape',
   () => {
-    // Escape 的实际关闭逻辑由 Modal.vue 自行处理
-    // 此处仅用于在帮助弹窗中展示该快捷键。
-    // 注意：绝不能设置 overrideDefault——本快捷键注册在 document 捕获阶段，
-    // preventDefault 会让 Modal 的 bubble 监听看到 defaultPrevented=true 而
-    // 直接跳过，导致所有弹窗的 Esc 关闭失效（运行时实测确认过该回归）
+    // 绝不设置 overrideDefault，避免在捕获阶段拦截 Modal / LayerStack 的冒泡处理
   },
   {
     description: t('keyboardShortcuts.shortcuts.closeModal'),
@@ -132,11 +137,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   detachListener();
-  // 注销 App 级别的快捷键
   unregister('help-toggle');
   unregister('command-palette');
   unregister('escape-close');
 });
-
-// 认证检查由路由守卫处理
 </script>

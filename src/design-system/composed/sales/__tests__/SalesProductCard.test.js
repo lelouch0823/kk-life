@@ -4,9 +4,11 @@ import SalesProductCard from '../SalesProductCard.vue';
 
 vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({
-    t: (key, params) => {
-      if (params && typeof params === 'object') {
-        return `${key}:${JSON.stringify(params)}`;
+    locale: { value: 'zh-CN' },
+    t: (key, fallbackOrParams) => {
+      if (typeof fallbackOrParams === 'string') return fallbackOrParams;
+      if (fallbackOrParams && typeof fallbackOrParams === 'object') {
+        return `${key}:${JSON.stringify(fallbackOrParams)}`;
       }
       return key;
     },
@@ -102,9 +104,7 @@ describe('SalesProductCard', () => {
     });
 
     expect(multiWrapper.get('[data-testid="sales-card-more-colors"]').text()).toBe('+2');
-    expect(multiWrapper.get('[data-testid="sales-card-quick-action"]').text()).toBe(
-      'sales.catalog.selectVariant'
-    );
+    expect(multiWrapper.get('[data-testid="sales-card-quick-action"]').text()).toBe('选规格');
 
     // 破图时降级为占位图，不再保留 <img>
     await multiWrapper.get('img').trigger('error');
@@ -164,5 +164,34 @@ describe('SalesProductCard', () => {
     expect(rowImg.classes()).toContain('object-contain');
     expect(rowImg.element.parentElement.className).toContain('aspect-square');
     expect(rowImg.element.parentElement.className).not.toContain('p-1.5');
+  });
+
+  it('does not flash green check state on quick-add when bagQty does not increase (e.g. bag_full)', async () => {
+    const wrapper = mount(SalesProductCard, {
+      props: {
+        product: {
+          ...baseProduct,
+          availableQuantity: 5,
+          singleVariant: { id: 'var-single', sku: 'VSERVT1-S', availableQuantity: 5 },
+        },
+        layout: 'grid',
+        bagQty: 0,
+      },
+      global: {
+        stubs: {
+          AppIcon: { props: ['name'], template: '<i :data-icon-name="name" />' },
+          SalesColorSwatch: true,
+        },
+      },
+    });
+
+    const btn = wrapper.get('[data-testid="sales-card-quick-action"]');
+    await btn.trigger('click');
+    // bagQty 未增长且父组件未调用 confirmAdded 时，不得误闪勾号成功态
+    expect(wrapper.find('[data-icon-name="check"]').exists()).toBe(false);
+
+    // 父组件实际入袋使 bagQty 增长后才展示绿色成功态
+    await wrapper.setProps({ bagQty: 1 });
+    expect(wrapper.find('[data-icon-name="check"]').exists()).toBe(true);
   });
 });

@@ -3,25 +3,25 @@
     type="button"
     role="switch"
     :aria-checked="isDark ? 'true' : 'false'"
-    :aria-label="ariaLabel"
-    :title="title || ariaLabel"
-    class="kk-theme-switch group relative inline-flex h-8 w-[44px] shrink-0 cursor-pointer items-center rounded-full border p-[3px] transition-colors duration-300 focus-visible:ring-2 focus-visible:ring-(--color-primary) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none sm:h-9 sm:w-[54px]"
+    :aria-label="resolvedAriaLabel"
+    :title="title || resolvedAriaLabel"
+    class="kk-theme-switch group relative inline-flex h-8 w-[44px] shrink-0 cursor-pointer items-center rounded-full border p-[3px] transition-colors duration-300 after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] focus-visible:ring-2 focus-visible:ring-(--color-primary) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none sm:h-9 sm:w-[54px] sm:after:hidden"
     :class="
       isDark
         ? 'border-(--border-strong) bg-(--bg-muted)'
-        : 'border-(--border-color) bg-(--bg-muted)'
+        : 'border-(--border-control) bg-(--bg-muted)'
     "
     @click="$emit('toggle')"
   >
-    <!-- 轨道背景装饰微星（暗色显现）与微光（亮色显现） -->
+    <!-- 轨道背景装饰微星（暗色显现） -->
     <span aria-hidden="true" class="pointer-events-none absolute inset-0 overflow-hidden rounded-full">
       <span
         class="kk-theme-star absolute top-[7px] left-[9px] size-[3px] rounded-full bg-(--text-secondary)"
-        :class="isDark ? 'opacity-70 scale-100' : 'opacity-0 scale-0'"
+        :class="isDark ? 'scale-100 opacity-70' : 'scale-0 opacity-0'"
       />
       <span
         class="kk-theme-star absolute bottom-[8px] left-[16px] size-[2px] rounded-full bg-(--text-muted)"
-        :class="isDark ? 'opacity-60 scale-100' : 'opacity-0 scale-0'"
+        :class="isDark ? 'scale-100 opacity-60' : 'scale-0 opacity-0'"
       />
     </span>
 
@@ -60,7 +60,7 @@
           stroke-width="2"
           stroke-linecap="round"
           class="kk-theme-rays"
-          :class="isDark ? 'opacity-0 scale-50' : 'opacity-100 scale-100'"
+          :class="isDark ? 'scale-50 opacity-0' : 'scale-100 opacity-100'"
         >
           <line x1="12" y1="2" x2="12" y2="4.2" />
           <line x1="12" y1="19.8" x2="12" y2="22" />
@@ -77,15 +77,26 @@
 </template>
 
 <script setup>
-import { useId } from 'vue';
+import { computed, useId } from 'vue';
+import { useI18n } from '@/composables/useI18n';
 
-defineProps({
+const { t } = useI18n();
+
+const props = defineProps({
   isDark: { type: Boolean, default: false },
   ariaLabel: { type: String, default: '' },
   title: { type: String, default: '' },
 });
 
 defineEmits(['toggle']);
+
+const resolvedAriaLabel = computed(
+  () =>
+    props.ariaLabel ||
+    (props.isDark
+      ? t('header.lightMode', '切换亮色模式')
+      : t('header.darkMode', '切换暗色模式'))
+);
 
 const maskId = `kk-theme-mask-${useId()}`;
 </script>
@@ -125,11 +136,19 @@ const maskId = `kk-theme-mask-${useId()}`;
 }
 
 .kk-theme-mask-cut,
-.kk-theme-core,
+.kk-theme-core {
+  transform-origin: center;
+  transition:
+    transform 340ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)),
+    opacity 340ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
 .kk-theme-rays,
 .kk-theme-star {
   transform-origin: center;
-  transition: all 340ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+  transition:
+    transform 340ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)),
+    opacity 340ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 @media (prefers-reduced-motion: reduce) {

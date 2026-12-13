@@ -111,9 +111,40 @@
           </StatusBadge>
         </div>
 
+        <div v-if="consumerJobs.length > 0" class="space-y-1.5">
+          <div class="text-xs font-medium text-(--text-secondary)">
+            {{ t('outboxOps.replay.consumerLabel', '指定 Consumer') }}
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <AppButton
+              type="button"
+              size="sm"
+              :variant="consumerName === '' ? 'primary' : 'white'"
+              class="!h-7 !rounded-full !px-2.5 text-xs"
+              @click="consumerName = ''"
+            >
+              {{ t('audit.filterAll', '全部') }}
+            </AppButton>
+            <AppButton
+              v-for="job in consumerJobs"
+              :key="`pick-${job.consumer_name}`"
+              type="button"
+              size="sm"
+              :variant="consumerName === job.consumer_name ? 'primary' : 'white'"
+              class="!h-7 !rounded-full !px-2.5 text-xs"
+              @click="
+                consumerName =
+                  consumerName === job.consumer_name ? '' : String(job.consumer_name || '')
+              "
+            >
+              {{ formatConsumerJobLabel(job) }}
+            </AppButton>
+          </div>
+        </div>
+
         <AppInput
           v-model="consumerName"
-          :label="t('outboxOps.replay.consumerLabel', '指定 Consumer')"
+          :label="consumerJobs.length > 0 ? '' : t('outboxOps.replay.consumerLabel', '指定 Consumer')"
           :hint="t('outboxOps.replay.consumerHint', '留空表示重放当前事件的全部消费者。')"
           :placeholder="t('outboxOps.replay.consumerPlaceholder', '可选：只重放指定 consumer')"
         />
@@ -138,8 +169,8 @@
           <AppButton
             size="sm"
             variant="secondary"
-            :loading="replayLoading"
-            :disabled="!event"
+            :loading="isDryRunLoading"
+            :disabled="!event || isAnyReplayLoading"
             :text="t('outboxOps.replay.dryRun', 'Dry Run')"
             @click="emitReplay('dry-run')"
           >
@@ -150,8 +181,8 @@
           <AppButton
             size="sm"
             variant="primary"
-            :loading="replayLoading"
-            :disabled="!event"
+            :loading="isExecuteLoading"
+            :disabled="!event || isAnyReplayLoading"
             :text="t('outboxOps.replay.execute', '执行 Replay')"
             @click="emitReplay('execute')"
           >
@@ -262,6 +293,14 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  dryRunLoading: {
+    type: Boolean,
+    default: false,
+  },
+  executeLoading: {
+    type: Boolean,
+    default: false,
+  },
   lastReplayResult: {
     type: Object,
     default: null,
@@ -271,6 +310,16 @@ const props = defineProps({
 const emit = defineEmits(['refresh', 'dry-run', 'execute']);
 const { t } = useI18n();
 const consumerName = ref('');
+
+const isDryRunLoading = computed(() =>
+  props.dryRunLoading || (props.replayLoading && !props.executeLoading)
+);
+const isExecuteLoading = computed(() =>
+  props.executeLoading || (props.replayLoading && !props.dryRunLoading)
+);
+const isAnyReplayLoading = computed(
+  () => props.replayLoading || props.dryRunLoading || props.executeLoading
+);
 
 watch(
   () => props.event?.id,

@@ -333,7 +333,7 @@ export class StoreRepository {
       }
     };
 
-    const [orderRow, memberRow, inventoryRow, transferRow] = await Promise.all([
+    const [orderRow, memberRow, inventoryRow, transferRow, ledgerRow] = await Promise.all([
       this.db.prepare('SELECT 1 FROM orders WHERE store_id = ? LIMIT 1').bind(id).first(),
       this.db
         .prepare(
@@ -353,11 +353,16 @@ export class StoreRepository {
           )
           .bind(id, id)
       ),
+      queryOptionalDep(
+        this.db
+          .prepare('SELECT 1 FROM store_inventory_ledger WHERE store_id = ? LIMIT 1')
+          .bind(id)
+      ),
     ]);
     return {
       hasOrders: Boolean(orderRow),
       hasMembers: Boolean(memberRow),
-      hasInventory: Boolean(inventoryRow),
+      hasInventory: Boolean(inventoryRow) || Boolean(ledgerRow),
       hasTransfers: Boolean(transferRow),
     };
   }

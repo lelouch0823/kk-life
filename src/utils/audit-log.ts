@@ -132,15 +132,35 @@ export function normalizeAuditRow(row: AuditRow = {}): NormalizedAuditRow {
   };
 }
 
+export function formatAuditResult(result: unknown): string {
+  const raw = String(result || 'success').trim().toLowerCase();
+  if (!raw) return '-';
+  return lookupAuditLabel(`audit.results.${raw}`) || toReadableCode(raw);
+}
+
+export function formatAuditSeverity(severity: unknown): string {
+  const raw = String(severity || 'normal').trim().toLowerCase();
+  if (!raw) return '-';
+  return lookupAuditLabel(`audit.severities.${raw}`) || toReadableCode(raw);
+}
+
+export function formatAuditActorType(actorType: unknown): string {
+  const raw = String(actorType || '').trim().toLowerCase();
+  if (!raw) return '-';
+  return lookupAuditLabel(`audit.actorTypes.${raw}`) || toReadableCode(raw);
+}
+
 export function formatAuditDetails(row: AuditRow = {}): string {
   const changes = parseAuditJson(row.changes_json, null);
   const metadata = parseAuditJson(row.metadata_json, parseAuditJson(row.payload, null));
   const details = changes || metadata;
   if (details) {
+    const kvSep = t('audit.misc.keyValueSeparator', '：');
+    const entrySep = t('audit.misc.entrySeparator', '；');
     const entries = Object.entries(details)
       .filter(([, value]) => value !== undefined)
-      .map(([key, value]) => `${formatDetailKey(key)}：${formatDetailValue(value)}`);
-    return entries.length > 0 ? entries.join('；') : '-';
+      .map(([key, value]) => `${formatDetailKey(key)}${kvSep}${formatDetailValue(value)}`);
+    return entries.length > 0 ? entries.join(entrySep) : '-';
   }
   return '-';
 }

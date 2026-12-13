@@ -8,7 +8,7 @@ vi.mock('../../../../_shared/domain-outbox.js', () => ({
   publishSingleDomainEventAndPoll: mocks.publishSingleDomainEventAndPoll,
 }));
 
-import { scheduleProductCacheInvalidation } from '../cache-helpers.js';
+import { scheduleProductCacheInvalidation } from '../../../../../../services/_shared/cache-invalidation.js';
 
 describe('manage products cache outbox helper', () => {
   it('publishes a cache-only product domain event instead of invalidating synchronously', async () => {

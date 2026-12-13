@@ -56,8 +56,11 @@ describe('useSpaces Composable', () => {
     mockResource.deleteItem.mockReset();
   });
 
-  it('delegates list loading to the shared resource layer', async () => {
+  it('delegates list loading and mutations to the shared resource layer', async () => {
     mockResource.loadItems.mockResolvedValue(true);
+    mockResource.createItem.mockResolvedValue({ id: 'sp-new' });
+    mockResource.updateItem.mockResolvedValue({ id: 'sp-new' });
+    mockResource.deleteItem.mockResolvedValue(true);
 
     const spaces = useSpaces();
 
@@ -66,9 +69,14 @@ describe('useSpaces Composable', () => {
 
     expect(mockResource.loadItems).toHaveBeenNthCalledWith(1, { parent_id: 'parent-1' });
     expect(mockResource.loadItems).toHaveBeenNthCalledWith(2, {});
-    expect(spaces.createSpace).toBe(mockResource.createItem);
-    expect(spaces.updateSpace).toBe(mockResource.updateItem);
-    expect(spaces.deleteSpace).toBe(mockResource.deleteItem);
+
+    await expect(spaces.createSpace({ name: 'Demo' })).resolves.toEqual({ id: 'sp-new' });
+    await expect(spaces.updateSpace('sp-new', { name: 'Renamed' })).resolves.toEqual({ id: 'sp-new' });
+    await expect(spaces.deleteSpace('sp-new')).resolves.toBe(true);
+
+    expect(mockResource.createItem).toHaveBeenCalledWith({ name: 'Demo' });
+    expect(mockResource.updateItem).toHaveBeenCalledWith('sp-new', { name: 'Renamed' });
+    expect(mockResource.deleteItem).toHaveBeenCalledWith('sp-new');
   });
 
   describe('loadProductSpaces', () => {

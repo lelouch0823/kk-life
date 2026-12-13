@@ -271,6 +271,13 @@ describe('PaymentRepository.getTopDebtors real SQLite verification (H-09)', () =
         unit_price REAL
       );
       CREATE TABLE payments (id TEXT PRIMARY KEY, order_id TEXT, amount REAL);
+      CREATE TABLE order_returns (
+        id TEXT PRIMARY KEY,
+        order_id TEXT,
+        order_line_id TEXT,
+        quantity INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'restocked'
+      );
 
       INSERT INTO customers VALUES
         ('cust_zero_paid', '零付款大客户', 'Zero Co'),

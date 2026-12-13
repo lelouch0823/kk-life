@@ -13,6 +13,7 @@
 import { parseJsonArray, parseJsonObject } from '../api/utils/json.js';
 import { PurchaseSuggestionRepository } from '../repositories/PurchaseSuggestionRepository.js';
 import { buildVariantDisplayName } from '../lib/utils/variant-meta.js';
+import { computeInventoryGap } from '../../shared/utils/inventory-gap.js';
 
 function resolveInventorySnapshot(row = {}) {
   const onHand = Number(row.on_hand ?? row.stock_quantity ?? 0) || 0;
@@ -57,8 +58,9 @@ export class PurchaseSuggestionService {
   }
 
   /**
-   * 获取建议采购清单
-   * 基于订货总览中 shortage > 0 的变体，以及 status = 'confirmed' 的预订单
+   * 获取建议采购清单（唯一缺口真源：shared/utils/inventory-gap.js）
+   * - gross_shortage = MAX(total_demand - on_hand, 0)
+   * - shortage = MAX(total_demand - on_hand - in_transit_qty, 0)
    *
    * @returns {Promise<Array>} 建议列表
    */
@@ -69,7 +71,13 @@ export class PurchaseSuggestionService {
       return [];
     }
 
-    const rows = await this.suggestionRepo.findVariantDetailsForSuggestions(variantIds);
+    const [rows, lastPurchasePriceMap, inTransitQtyMap] = await Promise.all([
+      this.suggestionRepo.findVariantDetailsForSuggestions(variantIds),
+      this.repo.getLastPurchasePricesByVariant(variantIds),
+      typeof this.suggestionRepo.findInTransitPurchaseQtyByVariantIds === 'function'
+        ? this.suggestionRepo.findInTransitPurchaseQtyByVariantIds(variantIds)
+        : Promise.resolve({}),
+    ]);
 
     const liveVariantIdSet = new Set(rows.map((row) => row.variant_id).filter(Boolean));
     const missingVariantIds = variantIds.filter((variantId) => !liveVariantIdSet.has(variantId));
@@ -78,7 +86,6 @@ export class PurchaseSuggestionService {
     }
 
     const demandByVariant = new Map(demandRows.map((row) => [row.variant_id, row]));
-    const lastPurchasePriceMap = await this.repo.getLastPurchasePricesByVariant(variantIds);
 
     return rows
       .map((row) => {
@@ -88,8 +95,15 @@ export class PurchaseSuggestionService {
           order_ids: [],
         };
         const totalDemand = Number(demand.total_demand || 0);
-        const { onHand, available } = resolveInventorySnapshot(row);
-        const shortage = Math.max(totalDemand - available, 0);
+        const { onHand, reserved, available } = resolveInventorySnapshot(row);
+        const inTransitQty = Math.max(0, Number(inTransitQtyMap?.[row.variant_id] ?? 0) || 0);
+        const gap = computeInventoryGap({
+          onHand,
+          reserved,
+          totalDemand,
+          inTransitQty,
+        });
+
         return {
           ...buildSuggestionPricing(row, lastPurchasePriceMap),
           variant_id: row.variant_id,
@@ -100,10 +114,12 @@ export class PurchaseSuggestionService {
           sku: row.sku,
           brand: row.brand,
           cost_price: Number(row.cost_price) || 0,
-          stock_quantity: onHand,
+          stock_quantity: gap.onHand,
           available_quantity: available,
-          total_demand: totalDemand,
-          shortage,
+          total_demand: gap.totalDemand,
+          in_transit_qty: gap.inTransitQty,
+          gross_shortage: gap.grossShortage,
+          shortage: gap.shortage,
           order_count: Number(demand.order_count || 0),
           order_ids: Array.isArray(demand.order_ids) ? demand.order_ids : [],
           images: parseJsonArray(row.images, []),

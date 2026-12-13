@@ -8,8 +8,10 @@ const mocks = vi.hoisted(() => ({
   requestAuth: vi.fn(),
   publishRefresh: vi.fn(),
   parserFeed: vi.fn(),
+  parserFlush: vi.fn(() => []),
   classifyStreamFailure: vi.fn(),
   pushToTypewriter: vi.fn(),
+  finishTypewriter: vi.fn(),
   resetTypewriter: vi.fn(),
   fullContent: { value: '' },
   displayedContent: { value: '' },
@@ -39,6 +41,9 @@ vi.mock('@/utils/streaming', () => ({
     feed(chunk) {
       return mocks.parserFeed(chunk);
     }
+    flush() {
+      return mocks.parserFlush();
+    }
   },
 }));
 
@@ -52,6 +57,10 @@ vi.mock('@/composables/useSmoothTypewriter', () => ({
       mocks.fullContent.value += content;
       mocks.displayedContent.value += content;
       mocks.isTyping.value = true;
+    },
+    finish: () => {
+      mocks.finishTypewriter();
+      mocks.isTyping.value = false;
     },
     reset: () => {
       mocks.resetTypewriter();
@@ -99,6 +108,7 @@ describe('useAIStream behavior', () => {
     mocks.fullContent.value = '';
     mocks.displayedContent.value = '';
     mocks.isTyping.value = false;
+    mocks.parserFlush.mockReturnValue([]);
     mocks.classifyStreamFailure.mockReturnValue({ category: 'generic', userMessage: '' });
   });
 
@@ -297,5 +307,51 @@ describe('useAIStream behavior', () => {
     expect(api.fullContent.value).toContain('新回答');
     expect(api.isLoading.value).toBe(false);
     expect(api.isStreaming.value).toBe(false);
+  });
+
+  it('calls reader.cancel() and finishTypewriter() synchronously on cancel() to unblock stalled reads, and flushes trailing SSE frames at EOF', async () => {
+    let rejectRead;
+    const readerCancel = vi.fn(async () => {
+      const abortErr = new Error('Cancelled');
+      abortErr.name = 'AbortError';
+      rejectRead?.(abortErr);
+    });
+    const stalledReader = {
+      read: vi.fn(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectRead = reject;
+          })
+      ),
+      cancel: readerCancel,
+    };
+
+    mocks.requestAuth.mockResolvedValueOnce({
+      body: { getReader: () => stalledReader },
+    });
+
+    const { api } = mountHarness();
+    const pending = api.stream({ messages: [{ role: 'user', content: 'hi' }], context: {} });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    api.cancel();
+    await pending;
+
+    expect(readerCancel).toHaveBeenCalledTimes(1);
+    expect(mocks.finishTypewriter).toHaveBeenCalled();
+    expect(api.isLoading.value).toBe(false);
+    expect(api.isStreaming.value).toBe(false);
+
+    // 验证 EOF 时调用 parser.flush() 补吐残留帧
+    mocks.parserFeed.mockReturnValueOnce([]);
+    mocks.parserFlush.mockReturnValueOnce([{ type: 'text_delta', data: { content: '尾帧内容' } }]);
+    mocks.requestAuth.mockResolvedValueOnce({
+      body: { getReader: () => createReader(['partial-no-eof-newline']) },
+    });
+
+    await api.stream({ messages: [{ role: 'user', content: 'tail' }], context: {} });
+    expect(mocks.parserFlush).toHaveBeenCalledTimes(1);
+    expect(api.fullContent.value).toContain('尾帧内容');
   });
 });

@@ -86,6 +86,8 @@
 
         <div
           v-if="passwordError"
+          role="alert"
+          aria-live="assertive"
           class="flex items-center gap-2 rounded-lg bg-(--color-danger-bg) px-3 py-2 text-xs text-(--color-danger-text)"
         >
           <AppIcon name="exclamation-triangle" class="size-4 shrink-0" />
@@ -219,7 +221,8 @@ import { useRouter } from 'vue-router';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
-import { isAppError } from '@/utils/app-error';
+import { extractErrorMessage } from '@/utils/api-helpers';
+import { formatDate } from '@/utils/formatters';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -251,14 +254,7 @@ const revokingId = ref('');
 const loggingOutAll = ref(false);
 let sessionsReqId = 0;
 
-const formatTime = (ts) => {
-  if (!ts) return '-';
-  try {
-    return new Date(Number(ts)).toLocaleString();
-  } catch {
-    return '-';
-  }
-};
+const formatTime = (ts) => formatDate(ts);
 
 const loadSessions = async () => {
   const reqId = ++sessionsReqId;
@@ -337,11 +333,10 @@ const handleChangePassword = async () => {
     confirmPassword.value = '';
     emit('update:modelValue', false);
   } catch (err) {
-    const msg =
-      (isAppError(err) && (err.data?.error || err.message)) ||
-      err?.message ||
-      t('auth.changePasswordFailed', '修改密码失败，请检查当前密码是否正确');
-    passwordError.value = msg;
+    passwordError.value = extractErrorMessage(
+      err,
+      t('auth.changePasswordFailed', '修改密码失败，请检查当前密码是否正确')
+    );
   } finally {
     savingPassword.value = false;
   }
@@ -360,7 +355,7 @@ const handleRevokeSession = async (session) => {
     sessions.value = sessions.value.filter((item) => item.id !== session.id);
   } catch (err) {
     addToast({
-      message: err?.message || t('common.operationFailed', '操作失败'),
+      message: extractErrorMessage(err, t('common.operationFailed', '操作失败')),
       type: 'error',
     });
   } finally {
@@ -369,11 +364,23 @@ const handleRevokeSession = async (session) => {
 };
 
 const handleLogoutAll = async () => {
+  if (loggingOutAll.value) return;
   loggingOutAll.value = true;
   try {
-    await logoutAll();
+    const res = await logoutAll();
+    if (res && res.ok === false) {
+      addToast({
+        message: t('auth.logoutLocalOnly', '服务端退出请求未送达，已安全清理本地会话'),
+        type: 'warning',
+      });
+    }
     emit('update:modelValue', false);
     await router.replace('/login');
+  } catch (err) {
+    addToast({
+      message: extractErrorMessage(err, t('common.operationFailed', '操作失败')),
+      type: 'error',
+    });
   } finally {
     loggingOutAll.value = false;
   }

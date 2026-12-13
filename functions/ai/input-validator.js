@@ -1,4 +1,7 @@
-import { detectInjectionSignals } from './conversation-service.js';
+import { scoreInjectionSignals } from './conversation-service.js';
+
+const DEFAULT_MAX_MESSAGES = 50;
+const DEGRADE_RISK_SCORE_THRESHOLD = 3;
 
 function extractMessageText(content) {
   if (typeof content === 'string') return content;
@@ -51,6 +54,15 @@ function maxImageUrlLength(history = []) {
 
 export function validateAIRequest({ history = [], limits = {}, userSignals = [] } = {}) {
   const safeHistory = Array.isArray(history) ? history : [];
+  const maxMessages = Number(limits.maxMessages || DEFAULT_MAX_MESSAGES);
+  if (safeHistory.length > maxMessages) {
+    return {
+      decision: 'block',
+      reason: 'too_many_messages',
+      disableTools: false,
+    };
+  }
+
   const text = extractAllMessagesText(safeHistory);
   const imageCount = countImages(safeHistory);
   const longestImage = maxImageUrlLength(safeHistory);
@@ -67,19 +79,35 @@ export function validateAIRequest({ history = [], limits = {}, userSignals = [] 
     };
   }
 
-  const checkInjection = limits.enablePromptInjectionCheck !== false;
-  const detectedSignals = checkInjection
-    ? safeHistory.flatMap((message) => detectInjectionSignals(extractMessageText(message?.content)))
-    : [];
-  const providedSignals = Array.isArray(userSignals) ? userSignals : [];
-  const mergedSignals = Array.from(new Set([...providedSignals, ...detectedSignals]));
+  const checkInjection =
+    limits.enablePromptInjectionCheck !== false &&
+    limits.safetyEnforcementEnabled !== false;
 
-  if (checkInjection && mergedSignals.length >= 3) {
-    return {
-      decision: 'degrade',
-      reason: 'prompt_injection_risk',
-      disableTools: true,
-    };
+  if (checkInjection) {
+    let riskScore = 0;
+    const detectedSignals = new Set();
+
+    for (const message of safeHistory) {
+      const scored = scoreInjectionSignals(extractMessageText(message?.content));
+      riskScore += scored.score;
+      for (const sig of scored.signals) {
+        detectedSignals.add(sig);
+      }
+    }
+
+    const extraSignals = Array.isArray(userSignals)
+      ? userSignals.filter((sig) => sig && !detectedSignals.has(sig))
+      : [];
+    riskScore += extraSignals.length;
+
+    if (riskScore >= DEGRADE_RISK_SCORE_THRESHOLD) {
+      return {
+        decision: 'degrade',
+        reason: 'prompt_injection_risk',
+        disableTools: true,
+        riskScore,
+      };
+    }
   }
 
   return {

@@ -81,14 +81,16 @@ const props = defineProps({
 const titleText = computed(() => props.action?.title || t('ai.actionPreview.createPreview', '创建预览'));
 const entityType = computed(() => String(props.action?.entityType || '').trim());
 const summary = computed(() => props.action?.summary || {});
-const ENTITY_LABELS = {
+const ENTITY_LABELS = computed(() => ({
   order: t('ai.actionPreview.entity.order', '订单'),
   purchase_order: t('ai.actionPreview.entity.purchaseOrder', '采购单'),
   product: t('ai.actionPreview.entity.product', '商品'),
   customer: t('ai.actionPreview.entity.customer', '客户'),
   salesperson: t('ai.actionPreview.entity.salesperson', '销售员'),
-};
-const entityLabel = computed(() => ENTITY_LABELS[entityType.value] || t('ai.actionPreview.entity.record', '记录'));
+}));
+const entityLabel = computed(
+  () => ENTITY_LABELS.value[entityType.value] || t('ai.actionPreview.entity.record', '记录')
+);
 
 function toText(value) {
   return formatSummaryValue(value);

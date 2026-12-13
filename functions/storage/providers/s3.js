@@ -7,31 +7,10 @@
 
 import { BaseStorageProvider } from '../base-provider.js';
 import { getFileUrl } from '../_shared/utils.js';
-import {
-  assertSafeExternalUrl,
-  buildSafeExternalFetchOptions,
-} from '../../lib/hono/_shared/url-security.js';
+import { safeExternalFetch, cancelResponseBodySafely } from '../../lib/net/safe-fetch.js';
+import { sanitizeUpstreamStorageResponse } from '../_shared/response-security.js';
 
-const SAFE_PASSTHROUGH_RESPONSE_HEADERS = [
-  'Content-Type',
-  'Content-Length',
-  'ETag',
-  'Last-Modified',
-  'Content-Range',
-  'Accept-Ranges',
-];
-
-const ACTIVE_CONTENT_MIME_TYPES = new Set([
-  'text/html',
-  'application/xhtml+xml',
-  'image/svg+xml',
-  'text/xml',
-  'application/xml',
-  'application/javascript',
-  'text/javascript',
-  'application/ecmascript',
-  'text/ecmascript',
-]);
+const MAX_IN_MEMORY_HASH_BYTES = 16 * 1024 * 1024;
 
 function mergeAbortSignalWithTimeout(callerSignal, timeoutMs) {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -42,25 +21,26 @@ function mergeAbortSignalWithTimeout(callerSignal, timeoutMs) {
   return callerSignal;
 }
 
-function buildSafeProxyResponseHeaders(upstreamHeaders) {
-  const safeHeaders = new Headers();
-  if (upstreamHeaders) {
-    for (const headerName of SAFE_PASSTHROUGH_RESPONSE_HEADERS) {
-      const value = upstreamHeaders.get(headerName);
-      if (value !== null) {
-        safeHeaders.set(headerName, value);
+/**
+ * RFC 3986 URI 编码（AWS SigV4 规范路径按 `/` 分段编码，兼容特殊字符与路径风格 `/${bucket}/${key}`）。
+ */
+export function encodeSigV4CanonicalUri(pathname) {
+  const normalized = pathname && pathname.startsWith('/') ? pathname : `/${pathname || ''}`;
+  return normalized
+    .split('/')
+    .map((segment) => {
+      let decoded = segment;
+      try {
+        decoded = decodeURIComponent(segment);
+      } catch {
+        decoded = segment;
       }
-    }
-  }
-  safeHeaders.set('Cache-Control', 'public, max-age=31536000');
-  safeHeaders.set('X-Content-Type-Options', 'nosniff');
-
-  const rawContentType = safeHeaders.get('Content-Type') || '';
-  const normalizedMime = rawContentType.split(';')[0].trim().toLowerCase();
-  if (ACTIVE_CONTENT_MIME_TYPES.has(normalizedMime)) {
-    safeHeaders.set('Content-Disposition', 'attachment');
-  }
-  return safeHeaders;
+      return encodeURIComponent(decoded).replace(
+        /[!'()*]/g,
+        (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+      );
+    })
+    .join('/');
 }
 
 /**
@@ -107,32 +87,48 @@ export class S3StorageProvider extends BaseStorageProvider {
     }
 
     try {
-      const arrayBuffer = await file.arrayBuffer();
       const url = this._buildUrl(fileId);
-      assertSafeExternalUrl(url);
+      const parsedUrl = new URL(url);
+      const canonicalUri = encodeSigV4CanonicalUri(parsedUrl.pathname);
       const method = 'PUT';
-      const contentLength = arrayBuffer.byteLength;
+
+      // 大于 16MB 时使用流式 UNSIGNED-PAYLOAD 上传，避免 100MB arrayBuffer() 在 Workers 128MB 内存限制下 OOM
+      const useStreamingUpload =
+        Number(file.size || 0) > MAX_IN_MEMORY_HASH_BYTES && typeof file.stream === 'function';
+      let uploadBody;
+      let contentLength;
+      let payloadHash;
+
+      if (useStreamingUpload) {
+        uploadBody = file.stream();
+        contentLength = Number(file.size);
+        payloadHash = 'UNSIGNED-PAYLOAD';
+      } else {
+        const arrayBuffer = await file.arrayBuffer();
+        uploadBody = arrayBuffer;
+        contentLength = arrayBuffer.byteLength;
+        payloadHash = await this._sha256Hex(arrayBuffer);
+      }
 
       const headers = await this._signRequest(
         method,
-        `/${fileId}`,
+        canonicalUri,
         {
           'Content-Type': contentType,
-          'Content-Length': contentLength.toString(),
-          'x-amz-content-sha256': await this._sha256Hex(arrayBuffer),
+          'Content-Length': String(contentLength),
+          'x-amz-content-sha256': payloadHash,
         },
-        arrayBuffer
+        useStreamingUpload ? null : uploadBody,
+        { host: parsedUrl.host }
       );
 
-      const response = await fetch(
-        url,
-        buildSafeExternalFetchOptions({
-          method,
-          headers,
-          body: arrayBuffer,
-          timeoutMs: 60000, // 60秒超时保护
-        })
-      );
+      const response = await safeExternalFetch(url, {
+        method,
+        headers,
+        body: uploadBody,
+        timeoutMs: 60000,
+        rejectRedirect: true,
+      });
 
       if (!response.ok) {
         const errorText = await response.text().catch(() => '');
@@ -140,7 +136,7 @@ export class S3StorageProvider extends BaseStorageProvider {
         return { success: false, error: `S3 upload failed: ${response.status}` };
       }
 
-      await response.body?.cancel?.().catch(() => {});
+      await cancelResponseBodySafely(response);
 
       return {
         success: true,
@@ -173,7 +169,8 @@ export class S3StorageProvider extends BaseStorageProvider {
 
     try {
       const url = this._buildUrl(fileId);
-      assertSafeExternalUrl(url);
+      const parsedUrl = new URL(url);
+      const canonicalUri = encodeSigV4CanonicalUri(parsedUrl.pathname);
       const method = 'GET';
 
       // 传递 Range/条件请求 headers
@@ -191,36 +188,40 @@ export class S3StorageProvider extends BaseStorageProvider {
         }
       }
 
-      const headers = await this._signRequest(method, `/${fileId}`, {
-        'x-amz-content-sha256': 'UNSIGNED-PAYLOAD',
-        ...passthroughHeaders,
-      });
-
-      const response = await fetch(
-        url,
-        buildSafeExternalFetchOptions({
-          method,
-          headers,
-          timeoutMs: 30000,
-          signal: mergeAbortSignalWithTimeout(signal, 30000),
-        })
+      const headers = await this._signRequest(
+        method,
+        canonicalUri,
+        {
+          'x-amz-content-sha256': 'UNSIGNED-PAYLOAD',
+          ...passthroughHeaders,
+        },
+        null,
+        { host: parsedUrl.host }
       );
 
+      const response = await safeExternalFetch(url, {
+        method,
+        headers,
+        timeoutMs: 30000,
+        rejectRedirect: true,
+        signal: mergeAbortSignalWithTimeout(signal, 30000),
+      });
+
+      // 304 Not Modified 合法透传（不再被 !response.ok 误转为 500）
+      if (response.status === 304) {
+        await cancelResponseBodySafely(response);
+        return sanitizeUpstreamStorageResponse(response);
+      }
+
       if (!response.ok) {
-        await response.body?.cancel?.().catch(() => {});
+        await cancelResponseBodySafely(response);
         if (response.status === 404) {
           return new Response('File not found', { status: 404 });
         }
         return new Response('Failed to retrieve file', { status: 500 });
       }
 
-      // 仅白名单透传安全响应头并附加 nosniff 与主动内容附件下载隔离
-      const responseHeaders = buildSafeProxyResponseHeaders(response.headers);
-
-      return new Response(response.body, {
-        status: response.status,
-        headers: responseHeaders,
-      });
+      return sanitizeUpstreamStorageResponse(response);
     } catch (error) {
       console.error('S3 get file error:', error);
       return new Response('Failed to retrieve file', { status: 500 });
@@ -239,19 +240,28 @@ export class S3StorageProvider extends BaseStorageProvider {
 
     try {
       const url = this._buildUrl(fileId);
-      assertSafeExternalUrl(url);
+      const parsedUrl = new URL(url);
+      const canonicalUri = encodeSigV4CanonicalUri(parsedUrl.pathname);
       const method = 'DELETE';
 
-      const headers = await this._signRequest(method, `/${fileId}`, {
-        'x-amz-content-sha256': 'UNSIGNED-PAYLOAD',
-      });
-
-      const response = await fetch(
-        url,
-        buildSafeExternalFetchOptions({ method, headers, timeoutMs: 15000 })
+      const headers = await this._signRequest(
+        method,
+        canonicalUri,
+        {
+          'x-amz-content-sha256': 'UNSIGNED-PAYLOAD',
+        },
+        null,
+        { host: parsedUrl.host }
       );
+
+      const response = await safeExternalFetch(url, {
+        method,
+        headers,
+        timeoutMs: 15000,
+        rejectRedirect: true,
+      });
       const ok = response.ok || response.status === 404;
-      await response.body?.cancel?.().catch(() => {});
+      await cancelResponseBodySafely(response);
       return ok;
     } catch (error) {
       console.error('S3 delete error:', error);
@@ -278,19 +288,18 @@ export class S3StorageProvider extends BaseStorageProvider {
    * AWS Signature Version 4 签名
    * @private
    */
-  async _signRequest(method, canonicalUri, additionalHeaders = {}, body = null) {
+  async _signRequest(method, canonicalUri, additionalHeaders = {}, body = null, options = {}) {
     const region = this.env.S3_REGION || 'auto';
     const service = 's3';
     const accessKeyId = this.env.S3_ACCESS_KEY_ID;
     const secretAccessKey = this.env.S3_SECRET_ACCESS_KEY;
 
-    const now = new Date();
+    const now = options.now instanceof Date ? options.now : new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
 
-    // 构建主机名
-    const endpoint = new URL(this.env.S3_ENDPOINT);
-    const host = endpoint.host;
+    // 构建主机名（优先使用最终请求 URL 的 host）
+    const host = options.host || new URL(this.env.S3_ENDPOINT).host;
 
     // 规范请求头
     const headers = {

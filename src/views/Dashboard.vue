@@ -36,7 +36,7 @@
           </EmptyState>
         </div>
 
-        <StatGroup v-else-if="dashboardLoading && !orderStats.todayCount" :columns="4">
+        <StatGroup v-else-if="dashboardLoading && !hasLoadedDashboard" :columns="4">
           <Skeleton v-for="i in 4" :key="'sk-summary-' + i" template="stat-card" />
         </StatGroup>
         <StatGroup v-else :columns="summaryCardColumns">
@@ -97,12 +97,17 @@
                   <div
                     v-for="order in orderStats.recentPendingOrders"
                     :key="order.id"
-                    role="button"
-                    tabindex="0"
-                    class="group cursor-pointer border-l-2 border-transparent p-4 transition-all duration-200 hover:border-warning/50 hover:bg-(--bg-hover) hover:pl-5 focus-visible:bg-(--bg-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
-                    @click="viewOrder(order)"
-                    @keydown.enter.prevent="viewOrder(order)"
-                    @keydown.space.prevent="viewOrder(order)"
+                    :role="canManageOrders ? 'button' : undefined"
+                    :tabindex="canManageOrders ? 0 : undefined"
+                    class="group border-l-2 border-transparent p-4 transition-all duration-200"
+                    :class="
+                      canManageOrders
+                        ? 'cursor-pointer hover:border-warning/50 hover:bg-(--bg-hover) hover:pl-5 focus-visible:bg-(--bg-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30'
+                        : ''
+                    "
+                    @click="canManageOrders && viewOrder(order)"
+                    @keydown.enter.prevent="canManageOrders && viewOrder(order)"
+                    @keydown.space.prevent="canManageOrders && viewOrder(order)"
                   >
                     <div class="mb-1 flex items-start justify-between gap-3">
                       <span class="text-primary font-mono text-xs font-medium">
@@ -132,7 +137,7 @@
                 </div>
               </div>
 
-              <div class="border-t border-(--border-color) p-3">
+              <div v-if="canManageOrders" class="border-t border-(--border-color) p-3">
                 <AppButton
                   variant="ghost"
                   class="w-full justify-center"
@@ -172,7 +177,7 @@
                   :description="t('dashboard.noActiveSharesDesc')"
                   container-class="w-full py-12"
                 >
-                  <template #action>
+                  <template v-if="canManageSpaces" #action>
                     <AppButton
                       variant="primary"
                       class="mt-6"
@@ -216,7 +221,7 @@
                 </ul>
               </div>
 
-              <div class="border-t border-(--border-color) p-3">
+              <div v-if="canManageSpaces" class="border-t border-(--border-color) p-3">
                 <AppButton
                   variant="ghost"
                   class="w-full justify-center"
@@ -289,7 +294,7 @@
                 </ul>
               </div>
 
-              <div class="border-t border-(--border-color) p-3">
+              <div v-if="canReadFiles" class="border-t border-(--border-color) p-3">
                 <AppButton
                   variant="ghost"
                   class="w-full justify-center"
@@ -306,9 +311,9 @@
           </div>
         </div>
 
-        <!-- 新增图表区域 -->
+        <!-- 新增图表区域（网络错与权限错均不渲染空图表占位） -->
         <div
-          v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN"
+          v-if="dashboardErrorCode !== ErrorCode.FORBIDDEN && !showRequestErrorState"
           class="grid min-w-0 grid-cols-1 gap-6 pb-6 lg:grid-cols-12"
         >
           <!-- 销售趋势折线图 -->
@@ -327,19 +332,14 @@
               </template>
 
               <div class="relative flex-1 p-3 sm:p-4">
-                <div
-                  v-if="salesTrendData.length === 0"
-                  class="flex h-full items-center justify-center"
-                >
-                  <EmptyState
-                    icon="chart-bar"
-                    :title="t('stats.noData')"
-                    container-class="w-full py-8"
-                  />
-                </div>
-                <div v-else class="h-[180px] sm:h-[250px]">
-                  <canvas ref="salesTrendChartRef"></canvas>
-                </div>
+                <AppChart
+                  :config="salesTrendChartConfig"
+                  :loading="dashboardLoading && !hasLoadedDashboard"
+                  :empty="salesTrendData.length === 0"
+                  :empty-text="t('stats.noData')"
+                  :aria-label="t('dashboard.salesTrend')"
+                  height="250px"
+                />
               </div>
             </SurfaceSection>
           </div>
@@ -360,19 +360,14 @@
               </template>
 
               <div class="relative flex-1 p-3 sm:p-4">
-                <div
-                  v-if="statusDistributionData.length === 0"
-                  class="flex h-full items-center justify-center"
-                >
-                  <EmptyState
-                    icon="chart-pie"
-                    :title="t('stats.noData')"
-                    container-class="w-full py-8"
-                  />
-                </div>
-                <div v-else class="h-[200px] sm:h-[250px]">
-                  <canvas ref="statusDistributionChartRef"></canvas>
-                </div>
+                <AppChart
+                  :config="statusDistributionChartConfig"
+                  :loading="dashboardLoading && !hasLoadedDashboard"
+                  :empty="statusDistributionData.length === 0"
+                  :empty-text="t('stats.noData')"
+                  :aria-label="t('dashboard.orderStatusDistribution')"
+                  height="250px"
+                />
               </div>
             </SurfaceSection>
           </div>
@@ -418,17 +413,16 @@ import {
   onBeforeUnmount,
   computed,
   watch,
-  nextTick,
 } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuth } from '@/composables/useAuth';
+import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
 import { useOrders } from '@/composables/useOrders';
 import { useOrderDetailViewer } from '@/composables/useOrderDetailViewer';
 import { useClipboard } from '@/composables/useClipboard';
 import { useAI } from '@/composables/useAI';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
-import { useChartTheme } from '@/composables/useChartTheme';
 import { configureChartDefaults } from '@/composables/useStatsCharts';
 import ShareManagementModal from '@/components/ShareManagementModal.vue';
 import ShareFolderModal from '@/components/ShareFolderModal.vue';
@@ -448,11 +442,11 @@ import AppImage from '@/components/ui/AppImage.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppStatCard from '@/components/ui/AppStatCard.vue';
+import AppChart from '@/components/ui/AppChart.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import SurfaceSection from '@/design-system/composed/SurfaceSection.vue';
 import DashboardShell from '@/design-system/patterns/DashboardShell.vue';
 import StatGroup from '@/design-system/composed/StatGroup.vue';
-import { Chart } from '@/utils/chart-setup';
 import { ErrorCode } from '@/utils/error-codes';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { formatCurrencyCompact } from '@/utils/formatters';
@@ -465,16 +459,23 @@ import {
 
 const router = useRouter();
 const { authFetchJson } = useAuth();
+const { hasPermission, permissionsLoaded } = useAccessControl();
 const { t } = useI18n();
 const { getOrder, addComment } = useOrders();
 const { copyShareLink } = useClipboard();
 const { setContext } = useAI();
-const { subscribeModule } = useAppRefreshBus();
+const { subscribeModule, getTopicVersion } = useAppRefreshBus();
 const isRefreshing = ref(false);
 const dashboardLoading = ref(true);
+const hasLoadedDashboard = ref(false);
 const lastUpdatedTime = ref(new Date().toLocaleTimeString());
 const dashboardErrorCode = ref(null);
 const dashboardError = ref('');
+
+// 仅在权限加载完成后对只读角色（如 viewer）隐藏受限快捷操作，避免点击直撞 403
+const canManageOrders = computed(() => !permissionsLoaded.value || hasPermission('orders:manage'));
+const canManageSpaces = computed(() => !permissionsLoaded.value || hasPermission('spaces:manage'));
+const canReadFiles = computed(() => !permissionsLoaded.value || hasPermission('files:read'));
 
 // 网络错误态：与空数据明确区分，独占渲染并给出重试入口
 const showRequestErrorState = computed(
@@ -591,24 +592,21 @@ const showShareManager = ref(false);
 const showEditShare = ref(false);
 const editingFolder = ref(null);
 
-const salesTrendChartRef = ref(null);
-const statusDistributionChartRef = ref(null);
-
-// Chart Instances
-const charts = {
-  salesTrendChart: null,
-  statusDistributionChart: null,
-};
-
 // Order Management
 // Data Fetching
 let fetchPromise = null;
+let refreshSpinnerTimer = null;
+let seenStatsVersion = getTopicVersion?.('stats') || 0;
+let seenGlobalVersion = getTopicVersion?.('') || 0;
 
-const _fetchDashboardData = async () => {
+const _fetchDashboardData = async (options = {}) => {
   try {
     dashboardErrorCode.value = null;
     dashboardError.value = '';
-    const res = await authFetchJson(API.MANAGE_DASHBOARD_OVERVIEW);
+    const fetchInit = options.forceFresh ? { cache: 'no-store' } : undefined;
+    const res = fetchInit
+      ? await authFetchJson(API.MANAGE_DASHBOARD_OVERVIEW, fetchInit)
+      : await authFetchJson(API.MANAGE_DASHBOARD_OVERVIEW);
     if (res.success && res.data) {
       if (Array.isArray(res.data.scopedStores)) {
         const scopedStats = res.data.stats || {};
@@ -629,16 +627,13 @@ const _fetchDashboardData = async () => {
         };
         recentFiles.value = [];
         recentShares.value = [];
-        const chartsPayload = {
-          salesTrend: (scopedStats.recentTrend || []).map((row) => ({
-            date: row.date,
-            orderCount: Number(row.count || 0),
-          })),
-          statusDistribution: Object.entries(distMap)
-            .map(([status, count]) => ({ status, count: Number(count || 0) }))
-            .filter((item) => item.count > 0),
-        };
-        await updateCharts(chartsPayload);
+        salesTrendData.value = (scopedStats.recentTrend || []).map((row) => ({
+          date: row.date,
+          orderCount: Number(row.count || 0),
+        }));
+        statusDistributionData.value = Object.entries(distMap)
+          .map(([status, count]) => ({ status, count: Number(count || 0) }))
+          .filter((item) => item.count > 0);
       } else {
         orderStats.value = {
           ...res.data,
@@ -648,22 +643,24 @@ const _fetchDashboardData = async () => {
           })),
         };
 
-        // Update Lists
-        if (res.data.recentFiles) {
-          recentFiles.value = res.data.recentFiles;
-        }
-        if (res.data.recentShares) {
-          recentShares.value = res.data.recentShares;
-        }
+        recentFiles.value = Array.isArray(res.data.recentFiles) ? res.data.recentFiles : [];
+        recentShares.value = Array.isArray(res.data.recentShares) ? res.data.recentShares : [];
 
         if (res.data.charts) {
-          await updateCharts(res.data.charts);
+          salesTrendData.value = Array.isArray(res.data.charts.salesTrend)
+            ? res.data.charts.salesTrend
+            : [];
+          statusDistributionData.value = Array.isArray(res.data.charts.statusDistribution)
+            ? res.data.charts.statusDistribution
+            : [];
         }
       }
 
+      hasLoadedDashboard.value = true;
+      seenStatsVersion = getTopicVersion?.('stats') || seenStatsVersion;
+      seenGlobalVersion = getTopicVersion?.('') || seenGlobalVersion;
       lastUpdatedTime.value = new Date().toLocaleTimeString();
     }
-    dashboardLoading.value = false;
   } catch (e) {
     const code = classifyError(e);
     if (code === ErrorCode.FORBIDDEN) {
@@ -674,14 +671,15 @@ const _fetchDashboardData = async () => {
     dashboardErrorCode.value = ErrorCode.NETWORK_ERROR;
     dashboardError.value = extractErrorMessage(e, t('common.loadFailed'));
     console.error('Dashboard data load failed', e);
+  } finally {
     dashboardLoading.value = false;
   }
 };
 
-const fetchDashboardData = async () => {
+const fetchDashboardData = async (options = {}) => {
   if (fetchPromise) return fetchPromise;
   try {
-    fetchPromise = _fetchDashboardData();
+    fetchPromise = _fetchDashboardData(options);
     return await fetchPromise;
   } finally {
     fetchPromise = null;
@@ -702,24 +700,28 @@ const {
 } = useOrderDetailViewer({
   getOrder,
   addComment,
-  onClose: fetchDashboardData,
+  onClose: () => fetchDashboardData(),
 });
 
+// refreshOrderDetailBase 内部已完成 getOrder 刷新，不再重复请求
 const refreshOrderDetail = async () => {
-  await refreshOrderDetailBase();
-  fetchDashboardData();
-  // 刷新仪表盘数据后重新加载订单详情以显示新评论
-  if (viewingOrder.value) {
-    const fullOrder = await getOrder(viewingOrder.value.id);
-    if (fullOrder) viewingOrder.value = fullOrder;
+  await Promise.all([refreshOrderDetailBase(), fetchDashboardData()]);
+};
+
+const clearRefreshSpinnerTimer = () => {
+  if (refreshSpinnerTimer) {
+    clearTimeout(refreshSpinnerTimer);
+    refreshSpinnerTimer = null;
   }
 };
 
 const handleRefresh = async () => {
   if (isRefreshing.value) return;
   isRefreshing.value = true;
-  await fetchDashboardData();
-  setTimeout(() => {
+  await fetchDashboardData({ forceFresh: true });
+  clearRefreshSpinnerTimer();
+  refreshSpinnerTimer = setTimeout(() => {
+    refreshSpinnerTimer = null;
     isRefreshing.value = false;
   }, 500);
 };
@@ -734,109 +736,71 @@ const handleManagerEdit = (item) => {
 };
 
 const handleEditUpdated = () => {
-  fetchDashboardData();
+  void fetchDashboardData();
 };
 
 const getIsMobileChart = () => typeof window !== 'undefined' && window.innerWidth < 640;
 
-const updateCharts = async (data = {}) => {
-  if (data.salesTrend) {
-    salesTrendData.value = data.salesTrend;
-  }
-  if (data.statusDistribution) {
-    statusDistributionData.value = data.statusDistribution;
-  }
-
-  await nextTick();
-  initCharts();
-};
-
-const initCharts = () => {
-  initSalesTrendChart();
-  initStatusDistributionChart();
-};
-
-// 深/浅色切换 → 重置 Chart 全局默认配色并重建图表（与 Stats 页共用 useChartTheme）
-const chartThemeWatcher = useChartTheme(() => {
-  configureChartDefaults();
-  initCharts();
+const salesTrendChartConfig = computed(() => {
+  const series = salesTrendData.value;
+  return () => {
+    configureChartDefaults();
+    const palette = getDashboardChartPalette();
+    return buildSalesTrendChartConfig({
+      data: series,
+      t,
+      palette,
+      backgroundColor: (scriptableCtx) => {
+        const chart = scriptableCtx?.chart;
+        if (!chart?.ctx) return palette.primary;
+        return createLineChartGradient(chart.ctx, palette.primary, chart.chartArea?.bottom || 250);
+      },
+      isMobile: getIsMobileChart(),
+    });
+  };
 });
 
-// 销售趋势折线图
-const initSalesTrendChart = () => {
-  if (charts.salesTrendChart) {
-    charts.salesTrendChart.destroy();
-    charts.salesTrendChart = null;
-  }
-
-  const canvas = salesTrendChartRef.value;
-  if (!canvas || salesTrendData.value.length === 0) return;
-
-  const ctx = canvas.getContext('2d');
-  const palette = getDashboardChartPalette();
-  const backgroundColor = createLineChartGradient(ctx, palette.primary);
-
-  charts.salesTrendChart = new Chart(
-    ctx,
-    buildSalesTrendChartConfig({
-      data: salesTrendData.value,
-      t,
-      palette,
-      backgroundColor,
-      isMobile: getIsMobileChart(),
-    })
-  );
-};
-
-const createStatusDistributionChart = (ctx) => {
-  const palette = getDashboardChartPalette();
-  return new Chart(
-    ctx,
-    buildStatusDistributionChartConfig({
-      data: statusDistributionData.value,
+const statusDistributionChartConfig = computed(() => {
+  const distribution = statusDistributionData.value;
+  return () => {
+    configureChartDefaults();
+    const palette = getDashboardChartPalette();
+    return buildStatusDistributionChartConfig({
+      data: distribution,
       t,
       palette,
       isMobile: getIsMobileChart(),
-    })
-  );
-};
+    });
+  };
+});
 
-const initStatusDistributionChart = () => {
-  if (charts.statusDistributionChart) {
-    charts.statusDistributionChart.destroy();
-    charts.statusDistributionChart = null;
-  }
-
-  const canvas = statusDistributionChartRef.value;
-  if (!canvas || statusDistributionData.value.length === 0) return;
-
-  const ctx = canvas.getContext('2d');
-  charts.statusDistributionChart = createStatusDistributionChart(ctx);
-};
-
-const destroyCharts = () => {
-  for (const key of Object.keys(charts)) {
-    charts[key]?.destroy?.();
-    charts[key] = null;
-  }
-};
-
-let unsubscribeRefresh = null;
+let unsubscribeGlobalRefresh = null;
+let unsubscribeStatsRefresh = null;
 let isDashboardDeactivated = false;
 
 const startDashboardSubscriptions = () => {
-  if (!unsubscribeRefresh) {
-    // 订阅 Header 刷新按钮事件
-    unsubscribeRefresh = subscribeModule('', () => fetchDashboardData());
+  if (!unsubscribeGlobalRefresh) {
+    // 订阅 Header 全局刷新事件
+    unsubscribeGlobalRefresh = subscribeModule('', () => {
+      void fetchDashboardData({ forceFresh: true });
+    });
   }
-  chartThemeWatcher.start();
+  if (!unsubscribeStatsRefresh) {
+    // 订阅业务域变更扩散到 stats 的版本化刷新事件
+    unsubscribeStatsRefresh = subscribeModule('stats', () => {
+      void fetchDashboardData();
+    });
+  }
 };
 
 const stopDashboardSubscriptions = () => {
-  chartThemeWatcher.stop();
-  if (unsubscribeRefresh) {
-    unsubscribeRefresh();
-    unsubscribeRefresh = null;
+  if (unsubscribeGlobalRefresh) {
+    unsubscribeGlobalRefresh();
+    unsubscribeGlobalRefresh = null;
+  }
+  if (unsubscribeStatsRefresh) {
+    unsubscribeStatsRefresh();
+    unsubscribeStatsRefresh = null;
   }
 };
 
@@ -848,21 +812,29 @@ onMounted(async () => {
 
 onActivated(() => {
   startDashboardSubscriptions();
-  // 避免与首次 onMounted 重复拉取：仅在从 keep-alive 失活恢复后重新获取
+  // 避免与首次 onMounted 重复拉取：从 keep-alive 恢复后若失活期发生领域变更或尚未完成加载则补刷
   if (isDashboardDeactivated) {
     isDashboardDeactivated = false;
-    if (!dashboardLoading.value) fetchDashboardData();
+    const currentStatsVersion = getTopicVersion?.('stats') || 0;
+    const currentGlobalVersion = getTopicVersion?.('') || 0;
+    const isDirty =
+      currentStatsVersion !== seenStatsVersion || currentGlobalVersion !== seenGlobalVersion;
+    if (!dashboardLoading.value && (!hasLoadedDashboard.value || isDirty)) {
+      void fetchDashboardData();
+    }
   }
 });
 
 onDeactivated(() => {
   isDashboardDeactivated = true;
+  clearRefreshSpinnerTimer();
+  isRefreshing.value = false;
   stopDashboardSubscriptions();
 });
 
 onBeforeUnmount(() => {
+  clearRefreshSpinnerTimer();
   stopDashboardSubscriptions();
-  destroyCharts();
 });
 
 watch([showDetailModal, viewingOrder], ([isOpen, order]) => {

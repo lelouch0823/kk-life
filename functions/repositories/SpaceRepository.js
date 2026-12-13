@@ -1,6 +1,14 @@
 import { buildSetClause, inClause } from '../api/utils/sql.js';
 import { generateId } from '../api/utils/id.js';
-import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { chunkArray, executeAtomicBatch, executeBatchChunks } from '../lib/db/batch.js';
+import {
+    SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL,
+    SPACE_PRODUCT_PROJECTION_COLUMNS_SQL,
+    SPACE_SAFE_FILE_COLUMNS_F,
+    SPACE_VARIANT_IMAGE_PROJECTION_SQL,
+} from './_shared/space-product-projection.js';
+
+const MAX_SPACE_ANCESTOR_DEPTH = 32;
 
 const DEFAULT_SPACE_LIST_LIMIT = 500;
 const MAX_SPACE_LIST_LIMIT = 2000;
@@ -78,41 +86,10 @@ export class SpaceRepository {
         };
     }
     _productProjectionSQL() {
-        return `
-          p.id as p_bound_id,
-          p.spu as p_sku,
-          CASE
-            WHEN s.product_id IS NULL THEN NULL
-            WHEN p.id IS NULL THEN 'archived'
-            WHEN COALESCE(pp.active_variant_count, 0) > 0 THEN 'active'
-            ELSE 'archived'
-          END as p_status,
-          p.brand as p_brand,
-          p.series as p_series,
-          (
-            SELECT json_group_object(pd.id, pd.name)
-            FROM product_dimensions pd
-            WHERE pd.product_id = p.id
-          ) as p_dimension_map,
-          COALESCE(pv.price, (SELECT MIN(price) FROM product_variants WHERE product_id = p.id), 0) as p_price,
-          p.specifications as p_specs,
-          p.images as p_images,
-          pv.id as pv_bound_id,
-          pv.sku as pv_sku,
-          pv.status as pv_status,
-          pv.price as pv_price,
-          pv.options_values as pv_options_values
-        `;
+        return SPACE_PRODUCT_PROJECTION_COLUMNS_SQL;
     }
     _variantImageProjectionSQL() {
-        return `
-          vi_primary.image_id as variant_primary_image_id,
-          COALESCE(
-            vi_primary.image_id,
-            pv.image_id,
-            json_extract(p.images, '$[0]')
-          ) as display_image_id
-        `;
+        return SPACE_VARIANT_IMAGE_PROJECTION_SQL;
     }
     _spaceFileCountJoinSQL() {
         return `
@@ -135,22 +112,35 @@ export class SpaceRepository {
         LEFT JOIN products p ON s.product_id = p.id
         LEFT JOIN product_projection pp ON pp.product_id = p.id
         LEFT JOIN product_variants pv ON s.variant_id = pv.id AND pv.product_id = s.product_id
-        LEFT JOIN (
-            SELECT variant_id, image_id
-            FROM (
-                SELECT
-                    vi.variant_id,
-                    vi.image_id,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY vi.variant_id
-                        ORDER BY vi.sort_order ASC, vi.created_at ASC
-                    ) AS rn
-                FROM variant_images vi
-                WHERE vi.is_primary = 1
-            )
-            WHERE rn = 1
-        ) vi_primary ON vi_primary.variant_id = s.variant_id
+        ${SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL}
       `;
+    }
+    _ancestorChainAuthorizedSQL(alias = 's') {
+        return `
+          (${alias}.parent_id IS NULL OR EXISTS (SELECT 1 FROM spaces p0 WHERE p0.id = ${alias}.parent_id))
+          AND NOT EXISTS (
+            WITH RECURSIVE ancestor_spaces(id, parent_id, depth, expires_at, share_mode) AS (
+              SELECT p.id, p.parent_id, 1, p.expires_at, p.share_mode
+              FROM spaces p
+              WHERE p.id = ${alias}.parent_id
+              UNION ALL
+              SELECT p.id, p.parent_id, a.depth + 1, p.expires_at, p.share_mode
+              FROM spaces p
+              JOIN ancestor_spaces a ON p.id = a.parent_id
+              WHERE a.parent_id IS NOT NULL AND a.depth < ${MAX_SPACE_ANCESTOR_DEPTH}
+            )
+            SELECT 1
+            FROM ancestor_spaces a
+            WHERE (a.expires_at IS NOT NULL AND a.expires_at < ?)
+               OR NOT (
+                 a.share_mode = 'all'
+                 OR (a.share_mode = 'selected' AND EXISTS (
+                   SELECT 1 FROM space_salesperson_shares sss_anc
+                   WHERE sss_anc.space_id = a.id AND sss_anc.salesperson_id = ?
+                 ))
+               )
+          )
+        `;
     }
     /**
      * 获取空间列表 (含封面和文件数，带 LIMIT 防护)
@@ -232,7 +222,7 @@ export class SpaceRepository {
         const safeLimit = normalizeBoundedLimit(limit, DEFAULT_SPACE_FILES_LIMIT, MAX_SPACE_FILES_LIMIT);
         const { results: files } = await this.db
             .prepare(`
-        SELECT f.* FROM files f
+        SELECT ${SPACE_SAFE_FILE_COLUMNS_F} FROM files f
         JOIN space_files sf ON f.id = sf.file_id
         WHERE sf.space_id = ?
           AND (f.is_deleted IS NULL OR f.is_deleted = 0)
@@ -285,17 +275,33 @@ export class SpaceRepository {
         };
     }
     /**
-     * 创建空间
+     * 创建空间（完整持久化 cover_file_id）
      * @param data 空间数据
      * @returns 创建结果
      */
     async create(data) {
         await this.db
             .prepare(`
-        INSERT INTO spaces (id, name, description, is_public, password, share_token, expires_at, template, template_data, share_mode, product_id, variant_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO spaces (id, name, description, is_public, password, share_token, expires_at, template, template_data, cover_file_id, share_mode, product_id, variant_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
-            .bind(data.id, data.name, data.description, data.isPublic ? 1 : 0, data.password, data.shareToken, data.expiresAt, data.template, data.templateData, data.shareMode || 'none', data.productId || null, data.variantId || null, data.createdAt, data.updatedAt)
+            .bind(
+                data.id,
+                data.name,
+                data.description,
+                data.isPublic ? 1 : 0,
+                data.password,
+                data.shareToken,
+                data.expiresAt,
+                data.template,
+                data.templateData,
+                data.coverFileId || null,
+                data.shareMode || 'none',
+                data.productId || null,
+                data.variantId || null,
+                data.createdAt,
+                data.updatedAt
+            )
             .run();
         return { id: data.id };
     }
@@ -388,20 +394,34 @@ export class SpaceRepository {
         }
     }
     /**
-     * 更新文件排序
+     * 更新文件排序（单 batch 2 语句原子重排：使用 json_each(?) 避免 100 文件 +1 UPDATE 突破 D1 100 语句非原子分块）
      * @param spaceId 空间 ID
      * @param fileIds 排序后的文件 ID 列表
      */
     async reorderFiles(spaceId, fileIds) {
-        // Use a transaction batch for performance
-        const statements = fileIds.map((fileId, index) => this.db
-            .prepare('UPDATE space_files SET sort_order = ? WHERE space_id = ? AND file_id = ?')
-            .bind(index, spaceId, fileId));
-        // Update space updated_at
-        statements.push(this.db
+        const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
+        if (uniqueIds.length === 0) return;
+
+        const orderedJson = JSON.stringify(uniqueIds);
+        const reorderStmt = this.db
+            .prepare(
+                `UPDATE space_files
+                 SET sort_order = (
+                   SELECT CAST(je.key AS INTEGER)
+                   FROM json_each(?) je
+                   WHERE je.value = space_files.file_id
+                   LIMIT 1
+                 )
+                 WHERE space_id = ?
+                   AND file_id IN (SELECT value FROM json_each(?))`
+            )
+            .bind(orderedJson, spaceId, orderedJson);
+
+        const touchSpaceStmt = this.db
             .prepare('UPDATE spaces SET updated_at = ? WHERE id = ?')
-            .bind(this.now(), spaceId));
-        await executeBatchChunks(this.db, statements);
+            .bind(this.now(), spaceId);
+
+        await executeAtomicBatch(this.db, [reorderStmt, touchSpaceStmt]);
     }
     /**
      * 获取子空间列表
@@ -456,25 +476,43 @@ export class SpaceRepository {
                 WHERE sss.space_id = s.id AND sss.salesperson_id = ?
             ))
           )
+          AND ${this._ancestorChainAuthorizedSQL('s')}
         ORDER BY s.sort_order ASC, s.updated_at DESC
         LIMIT ?
       `)
-            .bind(parentId, now, salespersonId, safeLimit)
+            .bind(parentId, now, salespersonId, now, salespersonId, safeLimit)
             .all();
         return (results || []).map((row) => this._stripSensitiveSpaceFields(row));
     }
     /**
-     * 创建子空间
+     * 创建子空间（完整持久化 cover_file_id）
      * @param data 子空间数据
      * @returns 创建结果
      */
     async createSubspace(data) {
         await this.db
             .prepare(`
-        INSERT INTO spaces (id, parent_id, name, description, is_public, password, share_token, expires_at, template, template_data, share_mode, product_id, variant_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO spaces (id, parent_id, name, description, is_public, password, share_token, expires_at, template, template_data, cover_file_id, share_mode, product_id, variant_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
-            .bind(data.id, data.parentId, data.name, data.description, data.isPublic ? 1 : 0, data.password, data.shareToken, data.expiresAt, data.template, data.templateData, data.shareMode || 'none', data.productId || null, data.variantId || null, data.createdAt, data.updatedAt)
+            .bind(
+                data.id,
+                data.parentId,
+                data.name,
+                data.description,
+                data.isPublic ? 1 : 0,
+                data.password,
+                data.shareToken,
+                data.expiresAt,
+                data.template,
+                data.templateData,
+                data.coverFileId || null,
+                data.shareMode || 'none',
+                data.productId || null,
+                data.variantId || null,
+                data.createdAt,
+                data.updatedAt
+            )
             .run();
         return { id: data.id };
     }
@@ -587,10 +625,10 @@ export class SpaceRepository {
         return (results || []).map((row) => this._stripSensitiveSpaceFields(row));
     }
     /**
-     * 获取销售员可见的空间详情
+     * 获取销售员可见的空间详情（递归校验全部祖先链有效期与销售员分享可见性 + 安全文件列投影）
      * @param spaceId 空间 ID
      * @param salespersonId 销售员 ID
-     * @returns 空间详情（含文件），不存在或无权限时返回 null
+     * @returns 空间详情（含安全列投影文件），不存在或无权限时返回 null
      */
     async findByIdForSalesperson(spaceId, salespersonId, { limit = DEFAULT_SPACE_FILES_LIMIT } = {}) {
         const now = this.now();
@@ -609,13 +647,13 @@ export class SpaceRepository {
                        SELECT 1 FROM space_salesperson_shares sss
                        WHERE sss.space_id = s.id AND sss.salesperson_id = ?
                    )))
-        `).bind(spaceId, now, salespersonId).first();
+              AND ${this._ancestorChainAuthorizedSQL('s')}
+        `).bind(spaceId, now, salespersonId, now, salespersonId).first();
         if (!space)
             return null;
-        // R3（C-F5）：销售端空间详情排除已软删文件——软删后公开分享链接已
-        // 不再返回该文件，销售端看到已删文件（且 /file/:id 会 404）属契约断裂
+        // R3（C-F5）+ CAT-02：排除已软删文件且使用安全列投影（杜绝 SELECT f.* 泄露 content_hash/created_by）
         const { results: files } = await this.db.prepare(`
-            SELECT f.*, sf.section FROM files f
+            SELECT ${SPACE_SAFE_FILE_COLUMNS_F}, sf.section FROM files f
             JOIN space_files sf ON f.id = sf.file_id
             WHERE sf.space_id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)
             ORDER BY sf.section, sf.sort_order ASC, f.created_at DESC

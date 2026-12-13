@@ -1,15 +1,22 @@
 /**
  * 命令幂等共享模块（路由层）
  *
- * 提供跨资源（订单创建、采购单、商品、订单行履约）一致的
- * "预留 → 执行 → 提交/清理" 命令幂等模式。客户端通过 Idempotency-Key
- * 请求头声明幂等键；未携带时每次请求生成新的键（即不保护普通双击）。
+ * 提供跨资源（订单创建、采购单、商品、订单行履约、收款/退款）一致的
+ * "预留 → 单批原子提交（或执行+终结）→ 成功回调" 命令幂等模式。
  *
- * 各资源的幂等辅助（products/idempotency-helpers.js、purchase-orders/helpers.js、
- * orders/create.js）自此模块导入共享实现，避免模式漂移。
+ * SOTA 架构保证（CORE-03）：
+ * 1. 支持 `prepareAtomicBatch` 单批原子协议：将业务写 SQL + `buildFinalizeStatement(committed)`
+ *    + `buildPreviousWriteAssertionStatement(db)` 合并为单次 `executeAtomicBatch` 原子提交，
+ *    彻底消除“已入账但未 committed → stale 接管重跑双入账”窗口。
+ * 2. `buildStoredFailureResponse` 严格区分 `AppError(<500)` 与未预期 5xx 异常，绝不把内部
+ *    500 错误原文持久化或回放给客户端；`failedReplay` 一律抛出 `AppError` 经 `errorHandler` 返回。
+ * 3. `getCommandScopeKey` 统一识别管理端 `user` 与销售端 `salesperson`。
+ * 4. 支持可选 `beforeFinalize` 钩子以兼容并收敛多域幂等流程。
  */
 import { CommandIdempotencyRepository } from '../../../../repositories/CommandIdempotencyRepository.js';
-import { BadRequestError, ConflictError } from '../../errors.js';
+import { buildPreviousWriteAssertionStatement } from '../../../db/assertions.js';
+import { executeAtomicBatch } from '../../../db/batch.js';
+import { AppError, BadRequestError, ConflictError } from '../../errors.js';
 import {
   cleanupReservedCommand,
   parseStoredResponse,
@@ -45,15 +52,19 @@ export function buildRequestFingerprint(scope = {}) {
 }
 
 /**
- * 按操作者隔离的命令作用域键（不同管理员的同键请求互不冲突）
+ * 按操作者隔离的命令作用域键（同时兼容管理端 user 与销售端 salesperson）
  */
 export function getCommandScopeKey(c, commandType) {
-  const actorId = String(c.get('user')?.id || 'anonymous').trim() || 'anonymous';
-  return `${commandType}:${actorId}`;
+  const userId = c?.get?.('user')?.id;
+  const salespersonId = c?.get?.('salesperson')?.id;
+  const actorId = userId
+    ? String(userId).trim()
+    : salespersonId
+      ? `sp:${String(salespersonId).trim()}`
+      : 'anonymous';
+  return `${commandType}:${actorId || 'anonymous'}`;
 }
 
-// in_flight 预留的 stale 窗口（环境变量可配）：持有进程在 reserve 之后、
-// finalize 之前被杀时，记录停留 in_flight 并阻塞同键重试，超过窗口后允许接管重跑
 export const DEFAULT_COMMAND_STALE_MS = 10 * 60 * 1000;
 
 function resolveCommandStaleMs(env) {
@@ -61,15 +72,44 @@ function resolveCommandStaleMs(env) {
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_COMMAND_STALE_MS;
 }
 
-// execute 失败终态记录的错误摘要标记：同键重试回放缓存的失败结果，
-// 与"部分成功后 onSuccess 失败"的 failed 记录（resume 续跑流程）区分开
 const IDEMPOTENCY_ERROR_MARKER = '__idempotencyError__';
 
-function buildStoredFailureResponse(error) {
+function isClientSafeError(error) {
+  return (
+    error instanceof AppError &&
+    Number.isInteger(error.statusCode) &&
+    error.statusCode >= 400 &&
+    error.statusCode < 500
+  );
+}
+
+/**
+ * 确定性 4xx 客户端错误（排除 408 超时 / 429 限流等瞬态可重试错误）：
+ * 仅此类错误默认允许落库为 failedReplay；5xx、未知异常与 408/429 默认释放 in_flight 预留以便安全同键重试。
+ */
+function isDeterministicClientError(error) {
+  return isClientSafeError(error) && error.statusCode !== 408 && error.statusCode !== 429;
+}
+
+/**
+ * 脱敏构造可持久化的失败响应摘要：
+ * 仅保留 `AppError` 且 `400 <= statusCode < 500` 的安全客户端文案；
+ * 任何非 `AppError` 或 5xx 异常一律脱敏为 `'Internal Server Error'` / `500` / `'INTERNAL_ERROR'`。
+ */
+export function buildStoredFailureResponse(error) {
+  if (isClientSafeError(error)) {
+    return {
+      [IDEMPOTENCY_ERROR_MARKER]: true,
+      message: String(error.message || '请求处理失败').slice(0, 500),
+      statusCode: error.statusCode,
+      code: String(error.code || 'APP_ERROR'),
+    };
+  }
   return {
     [IDEMPOTENCY_ERROR_MARKER]: true,
-    message: String(error?.message || error || 'command failed').slice(0, 500),
-    statusCode: Number(error?.statusCode) || 500,
+    message: 'Internal Server Error',
+    statusCode: 500,
+    code: 'INTERNAL_ERROR',
   };
 }
 
@@ -78,15 +118,21 @@ function isStoredFailureResponse(response) {
 }
 
 /**
- * 为当前请求预留命令幂等记录
- * @returns {{ replay: Object|null, resume: Object|null, failedReplay: Object|null, reservation: Object, commandIdempotencyRepo: Object }}
+ * 将已存储的失败摘要还原为安全的 `AppError` 实例（防止历史遗留 5xx 脏消息泄露）。
  */
-/**
- * 缺失幂等键时是否允许降级（随机键 = 不保护）。
- * ALLOW_MISSING_IDEMPOTENCY_KEY=false 时，requireIdempotencyKey 的命令
- * （资金/库存类）必须携带显式 Idempotency-Key，否则 400。
- * 默认放行以兼容存量客户端；前端统一注入幂等键后可在生产收紧为 false。
- */
+function toSafeReplayAppError(failedReplay) {
+  const rawStatus = Number(failedReplay?.statusCode);
+  const isClientStatus = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 500;
+  if (isClientStatus) {
+    return new AppError(
+      String(failedReplay?.message || '命令执行失败').slice(0, 500),
+      rawStatus,
+      String(failedReplay?.code || 'COMMAND_FAILED')
+    );
+  }
+  return new AppError('Internal Server Error', 500, 'INTERNAL_ERROR');
+}
+
 function isMissingKeyAllowed(env) {
   return String(env?.ALLOW_MISSING_IDEMPOTENCY_KEY ?? 'true').toLowerCase() !== 'false';
 }
@@ -127,9 +173,6 @@ export async function reserveCommandForRoute(
     const storedResponse = parseStoredResponse(reservation.record?.response_json);
     if (reservation.record?.status === 'failed' && storedResponse) {
       if (isStoredFailureResponse(storedResponse)) {
-        // execute 失败的终态：回放已存失败结果，不静默重跑——
-        // 多步命令可能已部分提交（如销售建单 = 建单 → 需求同步 → 归档），
-        // 删除预留或重跑都会放大副作用
         return {
           replay: null,
           resume: null,
@@ -195,15 +238,10 @@ export async function reserveCommandForRoute(
 
 /**
  * 通用幂等命令执行器：
- * 预留 → 执行（execute）→ 提交响应 → 成功回调（onSuccess）。
- *
- * 失败语义（审查 M3）：
- * - execute 失败默认标记 failed 并记录错误摘要（不删预留）——多步命令可能
- *   已部分提交，删除预留会让同键重试完整重跑 → 重复订单；同键重试回放
- *   已存失败结果。仅声明"执行前无副作用"的命令可传 deleteReservationOnFailure
- *   保留旧的删除行为（纯校验类失败）；
- * - finalize 已 committed 后 onSuccess 失败不降级为 failed（避免重试走
- *   resume 重复执行 onSuccess 产生重复时间线/审计）：记录错误并返回已提交响应。
+ * - 单批原子模式（推荐，资金/库存命令必选）：传入 `prepareAtomicBatch({ reservation, finalizeStatement })`，
+ *   返回 `{ statements, responseBody, includesFinalize? }`；执行器自动将 `statements` + `finalizeStatement`
+ *   + `buildPreviousWriteAssertionStatement(db)` 合并经 `executeAtomicBatch` 原子提交。
+ * - 常规执行模式：传入 `execute({ reservation })` 与可选 `beforeFinalize(responseBody, meta)`。
  */
 export async function runIdempotentCommand(
   c,
@@ -214,11 +252,14 @@ export async function runIdempotentCommand(
     mismatchMessage,
     inFlightMessage,
     successStatus = 200,
-    execute,
+    execute = null,
+    prepareAtomicBatch = null,
+    beforeFinalize = null,
     onSuccess = null,
     mapDomainError = null,
     requireIdempotencyKey = false,
     deleteReservationOnFailure = false,
+    persistServerErrors = false,
   }
 ) {
   const { replay, resume, failedReplay, reservation, commandIdempotencyRepo } =
@@ -235,25 +276,24 @@ export async function runIdempotentCommand(
     return c.json(replay, successStatus);
   }
 
-  // 同键重试命中 execute 失败终态：返回已存失败结果，不静默重跑
+  // 同键重试命中 execute 失败终态：一律抛 AppError 经全局 errorHandler 统一返回（补 traceId + 失败审计）
   if (failedReplay) {
-    return c.json(
-      {
-        success: false,
-        error: failedReplay.message || '命令执行失败',
-      },
-      Number(failedReplay.statusCode) || 500
-    );
+    throw toSafeReplayAppError(failedReplay);
   }
 
   const ownsReservation = resolveReservationOwnership(reservation);
+  const commandId = reservation.record?.command_id;
   let responseBody = null;
   let committed = false;
+  let atomicBatchExecuted = false;
 
   try {
     if (resume) {
+      if (typeof beforeFinalize === 'function') {
+        await beforeFinalize(resume, { reservation, isResume: true });
+      }
       const finalizeResult = await commandIdempotencyRepo
-        .buildFinalizeStatement(reservation.record?.command_id, resume)
+        .buildFinalizeStatement(commandId, resume)
         .run();
       if (
         finalizeResult?.meta &&
@@ -269,9 +309,46 @@ export async function runIdempotentCommand(
       return c.json(resume, successStatus);
     }
 
+    if (typeof prepareAtomicBatch === 'function') {
+      const buildFinalize = (body, status = 'committed', options = {}) =>
+        commandIdempotencyRepo.buildFinalizeStatement(commandId, body, status, options);
+
+      const prepared = await prepareAtomicBatch({
+        reservation,
+        finalizeStatement: buildFinalize,
+      });
+
+      const statements = Array.isArray(prepared?.statements) ? [...prepared.statements] : [];
+      responseBody = prepared?.responseBody;
+
+      if (typeof beforeFinalize === 'function') {
+        await beforeFinalize(responseBody, { reservation, isResume: false });
+      }
+
+      if (!prepared?.includesFinalize) {
+        statements.push(buildFinalize(responseBody, 'committed'));
+        statements.push(buildPreviousWriteAssertionStatement(c.env.DB));
+      }
+
+      atomicBatchExecuted = true;
+      await executeAtomicBatch(c.env.DB, statements);
+      committed = true;
+
+      if (typeof onSuccess === 'function') {
+        await onSuccess(responseBody, { isResume: false });
+      }
+
+      return c.json(responseBody, successStatus);
+    }
+
     responseBody = await execute({ reservation });
+
+    if (typeof beforeFinalize === 'function') {
+      await beforeFinalize(responseBody, { reservation, isResume: false });
+    }
+
     const finalizeResult = await commandIdempotencyRepo
-      .buildFinalizeStatement(reservation.record?.command_id, responseBody)
+      .buildFinalizeStatement(commandId, responseBody)
       .run();
     if (
       finalizeResult?.meta &&
@@ -289,8 +366,6 @@ export async function runIdempotentCommand(
     return c.json(responseBody, successStatus);
   } catch (error) {
     if (committed) {
-      // finalize 已 committed，onSuccess（时间线/审计/outbox）失败：
-      // 状态不降级为 failed——重试走 replay 返回缓存响应，不会重复 onSuccess
       console.error(`${commandType} onSuccess failed after commit:`, error);
       return c.json(responseBody ?? resume, successStatus);
     }
@@ -298,7 +373,7 @@ export async function runIdempotentCommand(
     if (resume) {
       try {
         await commandIdempotencyRepo
-          .buildFinalizeStatement(reservation.record?.command_id, resume, 'failed')
+          .buildFinalizeStatement(commandId, resume, 'failed')
           .run();
       } catch (finalizeError) {
         console.error(`${commandType} resume rollback to failed failed:`, finalizeError);
@@ -309,10 +384,12 @@ export async function runIdempotentCommand(
       throw error;
     }
 
-    if (responseBody) {
+    // 常规 execute 已成功产生 responseBody，但在 beforeFinalize / finalize 阶段失败：
+    // 存入 responseBody 标 failed 以便重试走 resume；但原子批处理失败时整个批处理已回滚，绝不可存 responseBody 当作部分成功！
+    if (responseBody && !atomicBatchExecuted && typeof prepareAtomicBatch !== 'function') {
       try {
         await commandIdempotencyRepo
-          .buildFinalizeStatement(reservation.record?.command_id, responseBody, 'failed')
+          .buildFinalizeStatement(commandId, responseBody, 'failed')
           .run();
       } catch (finalizeError) {
         console.error(`${commandType} idempotency finalize failed:`, finalizeError);
@@ -321,27 +398,24 @@ export async function runIdempotentCommand(
     }
 
     if (!resume) {
-      if (deleteReservationOnFailure) {
-        // 命令显式声明执行前无副作用（纯校验类失败）：保留删除预留的行为
-        await cleanupReservedCommand({
-          commandIdempotencyRepo,
-          db: c.env.DB,
-          ownsReservation,
-          commandId: reservation.record?.command_id,
-        });
-      } else {
-        // 默认：标记 failed 并记录错误摘要（不删预留），同键重试回放该失败结果
+      const shouldPersistFailure =
+        !deleteReservationOnFailure &&
+        (isDeterministicClientError(error) || persistServerErrors);
+      if (shouldPersistFailure) {
         try {
           await commandIdempotencyRepo
-            .buildFinalizeStatement(
-              reservation.record?.command_id,
-              buildStoredFailureResponse(error),
-              'failed'
-            )
+            .buildFinalizeStatement(commandId, buildStoredFailureResponse(error), 'failed')
             .run();
         } catch (finalizeError) {
           console.error(`${commandType} idempotency finalize failed:`, finalizeError);
         }
+      } else {
+        await cleanupReservedCommand({
+          commandIdempotencyRepo,
+          db: c.env.DB,
+          ownsReservation,
+          commandId,
+        });
       }
     }
 

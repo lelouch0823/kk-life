@@ -61,16 +61,18 @@ describe('AIService action bridge', () => {
         purchaseOrderRepo: {},
       }
     );
+    const adminUser = { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' };
     const c = {
       env: { DB: {}, R2_BUCKET: {} },
       req: { url: 'http://localhost/api/manage/ai/chat' },
+      get: (key) => (key === 'user' ? adminUser : undefined),
       executionCtx: { waitUntil: vi.fn() },
     };
 
     await service._tryHandleAction({
       latestUserText: '确认',
       clientContext: {},
-      user: { id: 'admin-1', name: 'Admin' },
+      user: adminUser,
       c,
       runtimeEnv: {},
     });

@@ -1,9 +1,15 @@
 /**
  * Blob (CAS) 工具函数
- * 用于管理 Content-Addressable Storage 的引用计数和去重
+ * 用于管理 Content-Addressable Storage 的引用计数、去重与两阶段墓碑锁 GC。
+ * 全部数据库操作收敛委托至 BlobRepository（单一真源）。
  */
 
+import { BlobRepository } from '../../repositories/BlobRepository.js';
 import { now } from './id.js';
+
+function createBlobRepo(env) {
+  return new BlobRepository(env.DB, { now });
+}
 
 /**
  * 检查 blob 是否存在
@@ -13,11 +19,7 @@ import { now } from './id.js';
  */
 export async function getBlobByHash(env, hash) {
   if (!hash) return null;
-  return await env.DB.prepare(
-    'SELECT content_hash, size, mime_type, ref_count, gc_eligible_at FROM blobs WHERE content_hash = ?'
-  )
-    .bind(hash)
-    .first();
+  return createBlobRepo(env).findByHash(hash);
 }
 
 /**
@@ -26,93 +28,67 @@ export async function getBlobByHash(env, hash) {
  * @param {string} hash - SHA-256 哈希
  * @param {number} size - 文件大小
  * @param {string} mimeType - MIME 类型
+ * @param {{ storageKey?: string|null }} [options]
+ * @returns {Promise<boolean>}
  */
-export async function createBlob(env, hash, size, mimeType) {
+export async function createBlob(env, hash, size, mimeType, options = {}) {
   if (!hash) return false;
-  const timestamp = now();
-  // C-R8（C-F9）：并发上传同内容时 INSERT 撞主键会让后到者 500——
-  // ON CONFLICT DO NOTHING 幂等化，由调用方按 inserted 布尔决定是否
-  // increment（新行的 ref_count=1 已含首个文件，冲突行需 increment 补本次）
-  const result = await env.DB.prepare(
-    `
-        INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
-        VALUES (?, ?, ?, 1, ?, NULL)
-        ON CONFLICT(content_hash) DO NOTHING
-    `
-  )
-    .bind(hash, size, mimeType, timestamp)
-    .run();
-  return Number(result?.meta?.changes || 0) === 1;
+  const { inserted } = await createBlobRepo(env).create(hash, size, mimeType, options);
+  return inserted;
 }
 
 /**
- * 增加 blob 引用计数并原子清空延迟 GC 标记。
+ * 增加 blob 引用计数并原子恢复活跃状态（仅允许 gc_state != 'deleting'）。
  *
  * @param {Object} env - Cloudflare 环境
  * @param {string} hash - SHA-256 哈希
- * @returns {Promise<boolean>} 是否成功认领（blob 行仍存在）。false 表示
- *   行已被并发延迟 GC 清理删除——调用方必须放弃秒传、走完整上传兜底，否则新建的
- *   files 记录会指向已删除的 R2 对象（静默丢数据，审查 B4）
+ * @returns {Promise<boolean>} 是否成功认领（blob 行仍活跃）
  */
 export async function incrementRefCount(env, hash) {
   if (!hash) return false;
-  const result = await env.DB.prepare(
-    'UPDATE blobs SET ref_count = ref_count + 1, gc_eligible_at = NULL WHERE content_hash = ?'
-  )
-    .bind(hash)
-    .run();
-  return Number(result?.meta?.changes || 0) === 1;
+  return createBlobRepo(env).incrementRefCount(hash);
 }
 
 /**
- * 减少 blob 引用计数；当引用归零时标记延迟 GC 时间戳（不再内联删行和删 R2）。
- *
- * 延迟 GC 契约（消除 CAS 并发上传 ABA 误删活跃 R2 对象）：
- * - 归零时不立即内联 `DELETE FROM blobs` + `R2.delete(hash)`，避免 T1 删行、T2 并发同哈希上传
- *   重新写入 R2 并建新行、T3 迟到的 `R2.delete(hash)` 误删新上传的活跃对象；
- * - 改为原子设置 `gc_eligible_at = now()`（`WHERE ref_count <= 0 AND gc_eligible_at IS NULL`），
- *   保留行作为状态锁；
- * - 若宽限期内有新上传复命中同一哈希，`incrementRefCount` 原子执行 `ref_count + 1, gc_eligible_at = NULL`
- *   即可安全复活对象；
- * - 宽限期过后由定时任务 `cron/outbox.js` 凭 `ref_count <= 0 AND gc_eligible_at <= cutoff`
- *   二次条件认领删除 `blobs` 行与 R2 对象。
+ * 减少 blob 引用计数；当引用归零时标记 pending_gc 与延迟 GC 时间戳（不再内联删行和删 R2）。
  *
  * @param {Object} env - Cloudflare 环境
  * @param {string} hash - SHA-256 哈希
+ * @param {{ graceMs?: number }} [options]
  * @returns {Promise<boolean>} 是否将 blob 标记为待延迟 GC
  */
-export async function decrementRefCount(env, hash) {
+export async function decrementRefCount(env, hash, options = {}) {
   if (!hash) return false;
+  const { markedForGc } = await createBlobRepo(env).decrementRefCountWithStatus(hash, options);
+  return markedForGc;
+}
 
-  // 原子减少引用计数（AND ref_count > 0 防止重复扣减把计数压成负数）
-  const updateStmt = env.DB.prepare(
-    'UPDATE blobs SET ref_count = ref_count - 1 WHERE content_hash = ? AND ref_count > 0'
-  ).bind(hash);
+/**
+ * 阶段一：认领到期可清理的 CAS blob（gc_state = 'deleting' + 租约令牌）
+ */
+export async function claimBlobsForGc(env, options = {}) {
+  return createBlobRepo(env).claimBlobsForGc(options);
+}
 
-  const selectStmt = env.DB.prepare(
-    'SELECT ref_count FROM blobs WHERE content_hash = ?'
-  ).bind(hash);
+/**
+ * 阶段二：凭租约令牌终结已删 R2 对象的 blob 元数据
+ */
+export async function completeBlobGc(env, contentHash, gcToken) {
+  return createBlobRepo(env).completeBlobGc(contentHash, gcToken);
+}
 
-  // 使用 batch 保证原子性
-  const [, selectResult] = await env.DB.batch([updateStmt, selectStmt]);
-  const blob = selectResult?.results?.[0];
+/**
+ * R2 删除失败时归还 GC 租约至 pending_gc
+ */
+export async function releaseBlobGcLease(env, contentHash, gcToken) {
+  return createBlobRepo(env).releaseBlobGcLease(contentHash, gcToken);
+}
 
-  // 如果不存在（可能已被延迟 GC 清理删除），直接返回
-  if (!blob) return false;
-
-  if (Number(blob.ref_count) <= 0) {
-    const timestamp = now();
-    // 原子写入延迟 GC 资格时刻：若在 batch 与本句之间被并发上传复活（ref_count > 0），
-    // WHERE ref_count <= 0 命中 0 行，绝不误标活跃 blob
-    const markResult = await env.DB.prepare(
-      'UPDATE blobs SET gc_eligible_at = ? WHERE content_hash = ? AND ref_count <= 0 AND gc_eligible_at IS NULL'
-    )
-      .bind(timestamp, hash)
-      .run();
-    return Number(markResult?.meta?.changes || 0) === 1;
-  }
-
-  return false;
+/**
+ * 用新不可变物理键原子替换处于 deleting 状态的 blob 行
+ */
+export async function replaceDeletingBlobWithNewPhysicalKey(env, options) {
+  return createBlobRepo(env).replaceDeletingBlobWithNewPhysicalKey(options);
 }
 
 /**
@@ -121,13 +97,15 @@ export async function decrementRefCount(env, hash) {
  * @param {Object} options - 文件选项
  * @param {string} options.id - 文件 ID
  * @param {string} options.hash - 内容哈希
+ * @param {string} [options.storageKey] - 实际 R2 物理键（默认回退 hash）
  * @param {string} options.name - 文件名
  * @param {string} options.folderId - 文件夹 ID
  * @param {string} options.mimeType - MIME 类型
  * @param {number} options.size - 文件大小
  */
 export async function createFileReference(env, options) {
-  const { id, hash, name, folderId, mimeType, size } = options;
+  const { id, hash, storageKey, name, folderId, mimeType, size } = options;
+  const effectiveStorageKey = String(storageKey || '').trim() || hash;
   const timestamp = now();
 
   await env.DB.prepare(
@@ -136,30 +114,77 @@ export async function createFileReference(env, options) {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `
   )
-    .bind(id, name, hash, name, mimeType, size, folderId, hash, timestamp, timestamp)
+    .bind(
+      id,
+      name,
+      effectiveStorageKey,
+      name,
+      mimeType,
+      size,
+      folderId,
+      hash,
+      timestamp,
+      timestamp
+    )
     .run();
 }
 
 /**
- * 上传到 R2 并创建 blob 记录
+ * 上传到 R2 并创建/认领 blob 记录。
+ * 若检测到同哈希行正处于 deleting 墓碑锁，自动分配不可变物理键 `cas/<hash>/<uuid>`，
+ * 避免覆盖正在被 GC 删除的旧 R2 物理对象。
+ *
  * @param {Object} env - Cloudflare 环境
- * @param {string} hash - 内容哈希（作为 R2 key）
- * @param {ReadableStream} stream - 文件流
+ * @param {string} hash - 内容哈希
+ * @param {ReadableStream|Uint8Array|string} stream - 文件内容
  * @param {string} mimeType - MIME 类型
  * @param {number} size - 文件大小
+ * @returns {Promise<{ storageKey: string }>}
  */
 export async function uploadToBlobStorage(env, hash, stream, mimeType, size) {
-  // 上传到 R2，使用哈希作为 key
+  const repo = createBlobRepo(env);
+  const existing = typeof env?.DB?.prepare === 'function' ? await repo.findByHash(hash) : null;
+
+  if (existing?.gc_state === 'deleting') {
+    const freshStorageKey = `cas/${hash}/${crypto.randomUUID()}`;
+    await env.R2_BUCKET.put(freshStorageKey, stream, {
+      httpMetadata: { contentType: mimeType },
+    });
+
+    const replaced = await repo.replaceDeletingBlobWithNewPhysicalKey({
+      contentHash: hash,
+      storageKey: freshStorageKey,
+      size,
+      mimeType,
+    });
+    if (replaced) {
+      return { storageKey: freshStorageKey };
+    }
+
+    // GC 刚在 R2 上传期间完成了 DELETE：尝试用新物理键重新建行或认领并发写入行
+    const { inserted } = await repo.create(hash, size, mimeType, { storageKey: freshStorageKey });
+    if (inserted) {
+      return { storageKey: freshStorageKey };
+    }
+    const claimed = await repo.incrementRefCount(hash);
+    if (claimed) {
+      const active = await repo.findByHash(hash);
+      return { storageKey: active?.storage_key || hash };
+    }
+    throw new Error(`Failed to claim CAS blob reference for ${hash}`);
+  }
+
+  // 常规路径：使用哈希作为初始 R2 key
   await env.R2_BUCKET.put(hash, stream, {
     httpMetadata: { contentType: mimeType },
   });
 
   // 创建 blob 记录；若并发撞主键则补增引用计数并校验认领结果（防止静默丢失引用）
-  const inserted = await createBlob(env, hash, size, mimeType);
+  const inserted = await createBlob(env, hash, size, mimeType, { storageKey: hash });
   if (!inserted) {
     const claimed = await incrementRefCount(env, hash);
     if (!claimed) {
-      const reinserted = await createBlob(env, hash, size, mimeType);
+      const reinserted = await createBlob(env, hash, size, mimeType, { storageKey: hash });
       if (!reinserted) {
         const reclaimed = await incrementRefCount(env, hash);
         if (!reclaimed) {
@@ -168,4 +193,6 @@ export async function uploadToBlobStorage(env, hash, stream, mimeType, size) {
       }
     }
   }
+
+  return { storageKey: hash };
 }

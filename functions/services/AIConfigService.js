@@ -1,15 +1,20 @@
 /**
  * AI 配置解析服务
- * 封装运行时配置解析逻辑，支持分层配置：DB > 环境变量 > 默认值
+ * 封装运行时配置解析逻辑，支持分层配置：DB > 环境变量 > 默认值。
+ * 严格使用显式 AI 键白名单投影，杜绝将 JWT_SECRET / PASSWORD_PEPPER / CRON_SECRET 等宿主机密注入 AI 运行时对象。
  * @module services/AIConfigService
  */
 
 import { AIConfigManager } from '../ai/config-manager.js';
+import { aiLogger } from '../ai/logger.js';
 import {
+  AIConfigKeyMap,
   parseBooleanFlag,
   parseModelList,
   parseNumberValue,
 } from '../ai/config-schema.js';
+
+const RUNTIME_CONFIG_KEYS = Object.keys(AIConfigKeyMap);
 
 function normalizeModels(models, primaryModel, env = {}) {
   const fromConfig = parseModelList(models);
@@ -35,6 +40,179 @@ function normalizeModels(models, primaryModel, env = {}) {
   };
 }
 
+/**
+ * 为 AI 运行时配置附加安全序列化钩子：
+ * - 直接读取 runtimeEnv.AI_API_KEY 返回可用凭据
+ * - JSON.stringify(runtimeEnv) 自动掩码为 "[REDACTED]"，防误打日志或序列化外泄
+ *
+ * @param {Record<string, any>} projected
+ * @returns {Record<string, any>}
+ */
+function attachSafeRuntimeSerialization(projected) {
+  Object.defineProperty(projected, 'toJSON', {
+    enumerable: false,
+    configurable: false,
+    value() {
+      const safeCopy = {};
+      for (const key of Object.keys(projected)) {
+        safeCopy[key] =
+          key === 'AI_API_KEY' && projected[key] ? '[REDACTED]' : projected[key];
+      }
+      return safeCopy;
+    },
+  });
+  return projected;
+}
+
+/**
+ * 仅投影已登记的 AI 运行时配置白名单键（零宿主秘密透传）
+ * @param {Record<string, any>} values
+ * @param {Record<string, any>} env
+ * @returns {Record<string, any>}
+ */
+function buildProjectedRuntimeEnv(values = {}, env = {}) {
+  const normalizedModels = normalizeModels(values.AI_MODELS, values.AI_MODEL, env);
+  const sampleRateRaw =
+    values.AI_TELEMETRY_SAMPLE_RATE !== undefined
+      ? parseNumberValue(values.AI_TELEMETRY_SAMPLE_RATE, 1)
+      : parseNumberValue(env.AI_TELEMETRY_SAMPLE_RATE, 1);
+
+  const projected = {
+    AI_API_URL: String(values.AI_API_URL || env.AI_API_URL || ''),
+    AI_API_KEY: String(values.AI_API_KEY || env.AI_API_KEY || ''),
+    AI_REQUEST_TIMEOUT_MS:
+      values.AI_REQUEST_TIMEOUT_MS !== undefined
+        ? parseNumberValue(values.AI_REQUEST_TIMEOUT_MS, 30000)
+        : parseNumberValue(env.AI_REQUEST_TIMEOUT_MS, 30000),
+    AI_STREAM_TIMEOUT_MS:
+      values.AI_STREAM_TIMEOUT_MS !== undefined
+        ? parseNumberValue(values.AI_STREAM_TIMEOUT_MS, 60000)
+        : parseNumberValue(env.AI_STREAM_TIMEOUT_MS, 60000),
+    AI_MODELS: normalizedModels.modelsString,
+    AI_MODEL: normalizedModels.primaryModel,
+    AI_DYNAMIC_FALLBACK_ENABLED: String(
+      values.AI_DYNAMIC_FALLBACK_ENABLED !== undefined
+        ? values.AI_DYNAMIC_FALLBACK_ENABLED
+        : env.AI_DYNAMIC_FALLBACK_ENABLED || 'false'
+    ),
+    AI_MODEL_HEALTH_WINDOW: String(
+      values.AI_MODEL_HEALTH_WINDOW !== undefined
+        ? values.AI_MODEL_HEALTH_WINDOW
+        : env.AI_MODEL_HEALTH_WINDOW || '20'
+    ),
+    AI_MODEL_SWITCH_THRESHOLD: String(
+      values.AI_MODEL_SWITCH_THRESHOLD !== undefined
+        ? values.AI_MODEL_SWITCH_THRESHOLD
+        : env.AI_MODEL_SWITCH_THRESHOLD || '5'
+    ),
+    AI_STREAM_GATE_ENABLED: String(
+      values.AI_STREAM_GATE_ENABLED !== undefined
+        ? values.AI_STREAM_GATE_ENABLED
+        : env.AI_STREAM_GATE_ENABLED || 'true'
+    ),
+    AI_STREAM_GATE_STRICT_MODE: String(
+      values.AI_STREAM_GATE_STRICT_MODE !== undefined
+        ? values.AI_STREAM_GATE_STRICT_MODE
+        : env.AI_STREAM_GATE_STRICT_MODE || 'false'
+    ),
+    AI_MAX_TOOL_ROUNDS:
+      values.AI_MAX_TOOL_ROUNDS !== undefined
+        ? parseNumberValue(values.AI_MAX_TOOL_ROUNDS, 3)
+        : parseNumberValue(env.AI_MAX_TOOL_ROUNDS, 3),
+    AI_MAX_TOOLS_PER_ROUND:
+      values.AI_MAX_TOOLS_PER_ROUND !== undefined
+        ? parseNumberValue(values.AI_MAX_TOOLS_PER_ROUND, 8)
+        : parseNumberValue(env.AI_MAX_TOOLS_PER_ROUND, 8),
+    AI_TOOL_CONCURRENCY:
+      values.AI_TOOL_CONCURRENCY !== undefined
+        ? parseNumberValue(values.AI_TOOL_CONCURRENCY, 4)
+        : parseNumberValue(env.AI_TOOL_CONCURRENCY, 4),
+    AI_TOOL_TIMEOUT_MS:
+      values.AI_TOOL_TIMEOUT_MS !== undefined
+        ? parseNumberValue(values.AI_TOOL_TIMEOUT_MS, 10000)
+        : parseNumberValue(env.AI_TOOL_TIMEOUT_MS, 10000),
+    AI_STREAM_LOOKAHEAD:
+      values.AI_STREAM_LOOKAHEAD !== undefined
+        ? parseNumberValue(values.AI_STREAM_LOOKAHEAD, 80)
+        : parseNumberValue(env.AI_STREAM_LOOKAHEAD, 80),
+    AI_STREAM_SUSPECT_WINDOW:
+      values.AI_STREAM_SUSPECT_WINDOW !== undefined
+        ? parseNumberValue(values.AI_STREAM_SUSPECT_WINDOW, 220)
+        : parseNumberValue(env.AI_STREAM_SUSPECT_WINDOW, 220),
+    AI_MAX_INPUT_LENGTH:
+      values.AI_MAX_INPUT_LENGTH !== undefined
+        ? parseNumberValue(values.AI_MAX_INPUT_LENGTH, 10000)
+        : parseNumberValue(env.AI_MAX_INPUT_LENGTH, 10000),
+    AI_MAX_IMAGE_SIZE:
+      values.AI_MAX_IMAGE_SIZE !== undefined
+        ? parseNumberValue(values.AI_MAX_IMAGE_SIZE, 5000000)
+        : parseNumberValue(env.AI_MAX_IMAGE_SIZE, 5000000),
+    AI_MAX_BODY_BYTES:
+      values.AI_MAX_BODY_BYTES !== undefined
+        ? parseNumberValue(values.AI_MAX_BODY_BYTES, 8 * 1024 * 1024)
+        : parseNumberValue(env.AI_MAX_BODY_BYTES, 8 * 1024 * 1024),
+    AI_ENABLE_PROMPT_INJECTION_CHECK: String(
+      values.AI_ENABLE_PROMPT_INJECTION_CHECK !== undefined
+        ? values.AI_ENABLE_PROMPT_INJECTION_CHECK
+        : env.AI_ENABLE_PROMPT_INJECTION_CHECK || 'true'
+    ),
+    AI_ENABLE_DATA_MASKING: String(
+      values.AI_ENABLE_DATA_MASKING !== undefined
+        ? values.AI_ENABLE_DATA_MASKING
+        : env.AI_ENABLE_DATA_MASKING || 'true'
+    ),
+    AI_RETRY_MAX_RETRIES:
+      values.AI_RETRY_MAX_RETRIES !== undefined
+        ? parseNumberValue(values.AI_RETRY_MAX_RETRIES, 3)
+        : parseNumberValue(env.AI_RETRY_MAX_RETRIES ?? env.AI_RETRY_ATTEMPTS, 3),
+    AI_RETRY_BACKOFF_MULTIPLIER:
+      values.AI_RETRY_BACKOFF_MULTIPLIER !== undefined
+        ? parseNumberValue(values.AI_RETRY_BACKOFF_MULTIPLIER, 2)
+        : parseNumberValue(env.AI_RETRY_BACKOFF_MULTIPLIER, 2),
+    AI_RETRY_BASE_DELAY_MS:
+      values.AI_RETRY_BASE_DELAY_MS !== undefined
+        ? parseNumberValue(values.AI_RETRY_BASE_DELAY_MS, 1000)
+        : parseNumberValue(env.AI_RETRY_BASE_DELAY_MS, 1000),
+    AI_RETRY_MAX_DELAY_MS:
+      values.AI_RETRY_MAX_DELAY_MS !== undefined
+        ? parseNumberValue(values.AI_RETRY_MAX_DELAY_MS, 30000)
+        : parseNumberValue(env.AI_RETRY_MAX_DELAY_MS, 30000),
+    AI_RETRY_ENABLE_JITTER: String(
+      values.AI_RETRY_ENABLE_JITTER !== undefined
+        ? values.AI_RETRY_ENABLE_JITTER
+        : env.AI_RETRY_ENABLE_JITTER || 'true'
+    ),
+    AI_TELEMETRY_ENABLED: String(
+      values.AI_TELEMETRY_ENABLED !== undefined
+        ? values.AI_TELEMETRY_ENABLED
+        : env.AI_TELEMETRY_ENABLED || 'true'
+    ),
+    AI_TELEMETRY_SAMPLE_RATE: Math.min(1, Math.max(0, sampleRateRaw)),
+    AI_TELEMETRY_INCLUDE_TOKEN_USAGE: String(
+      values.AI_TELEMETRY_INCLUDE_TOKEN_USAGE !== undefined
+        ? values.AI_TELEMETRY_INCLUDE_TOKEN_USAGE
+        : env.AI_TELEMETRY_INCLUDE_TOKEN_USAGE || 'true'
+    ),
+    AI_ROLLOUT_QUOTAS_ENABLED: String(
+      values.AI_ROLLOUT_QUOTAS_ENABLED !== undefined
+        ? values.AI_ROLLOUT_QUOTAS_ENABLED
+        : env.AI_ROLLOUT_QUOTAS_ENABLED || 'true'
+    ),
+    AI_ROLLOUT_OBSERVABILITY_V2_ENABLED: String(
+      values.AI_ROLLOUT_OBSERVABILITY_V2_ENABLED !== undefined
+        ? values.AI_ROLLOUT_OBSERVABILITY_V2_ENABLED
+        : env.AI_ROLLOUT_OBSERVABILITY_V2_ENABLED || 'true'
+    ),
+    AI_ROLLOUT_SAFETY_ENFORCEMENT_ENABLED: String(
+      values.AI_ROLLOUT_SAFETY_ENFORCEMENT_ENABLED !== undefined
+        ? values.AI_ROLLOUT_SAFETY_ENFORCEMENT_ENABLED
+        : env.AI_ROLLOUT_SAFETY_ENFORCEMENT_ENABLED || 'true'
+    ),
+  };
+
+  return attachSafeRuntimeSerialization(projected);
+}
+
 export class AIConfigService {
   /**
    * @param {Object} db - D1 数据库实例
@@ -44,157 +222,28 @@ export class AIConfigService {
    */
   constructor(db, env = {}, deps = {}) {
     this.db = db;
-    this.env = env;
-    this.configManager = deps.configManager || new AIConfigManager(db, env);
+    this.env = env || {};
+    this.configManager = deps.configManager || new AIConfigManager(db, this.env);
   }
 
   /**
-   * 解析 AI 运行时配置
-   * 合并 DB 配置与环境变量，返回完整的运行时配置对象
+   * 解析 AI 运行时配置（显式白名单投影，单次分类拉取 + 缓存复用）
    * @returns {Promise<Object>} 运行时配置
    */
   async resolveRuntimeEnv() {
     try {
-      const [
-        apiUrl,
-        apiKey,
-        primaryModel,
-        models,
-        dynamicFallback,
-        healthWindow,
-        switchThreshold,
-        streamGateEnabled,
-        streamGateStrictMode,
-        maxToolRounds,
-        maxToolsPerRound,
-        maxInputLength,
-        maxImageSize,
-        enablePromptInjectionCheck,
-        enableDataMasking,
-        retryMaxRetries,
-        retryBackoffMultiplier,
-        retryBaseDelayMs,
-        retryMaxDelayMs,
-        retryEnableJitter,
-      ] = await Promise.all([
-        this.configManager.get('AI_API_URL'),
-        this.configManager.get('AI_API_KEY'),
-        this.configManager.get('AI_MODEL'),
-        this.configManager.get('AI_MODELS'),
-        this.configManager.get('AI_DYNAMIC_FALLBACK_ENABLED'),
-        this.configManager.get('AI_MODEL_HEALTH_WINDOW'),
-        this.configManager.get('AI_MODEL_SWITCH_THRESHOLD'),
-        this.configManager.get('AI_STREAM_GATE_ENABLED'),
-        this.configManager.get('AI_STREAM_GATE_STRICT_MODE'),
-        this.configManager.get('AI_MAX_TOOL_ROUNDS'),
-        this.configManager.get('AI_MAX_TOOLS_PER_ROUND'),
-        this.configManager.get('AI_MAX_INPUT_LENGTH'),
-        this.configManager.get('AI_MAX_IMAGE_SIZE'),
-        this.configManager.get('AI_ENABLE_PROMPT_INJECTION_CHECK'),
-        this.configManager.get('AI_ENABLE_DATA_MASKING'),
-        this.configManager.get('AI_RETRY_MAX_RETRIES'),
-        this.configManager.get('AI_RETRY_BACKOFF_MULTIPLIER'),
-        this.configManager.get('AI_RETRY_BASE_DELAY_MS'),
-        this.configManager.get('AI_RETRY_MAX_DELAY_MS'),
-        this.configManager.get('AI_RETRY_ENABLE_JITTER'),
-      ]);
+      const values =
+        typeof this.configManager.getMany === 'function'
+          ? await this.configManager.getMany(RUNTIME_CONFIG_KEYS)
+          : await this._legacyReadKeys(RUNTIME_CONFIG_KEYS);
 
-      const normalizedModels = normalizeModels(models, primaryModel, this.env);
-
-      // 从 env 中提取可序列化的配置值，排除 DB 等对象
-      const { DB: _db, ...serializableEnv } = this.env;
-      return {
-        ...serializableEnv,
-        AI_API_URL: apiUrl || this.env.AI_API_URL || '',
-        AI_API_KEY: apiKey || this.env.AI_API_KEY || '',
-        AI_MODELS: normalizedModels.modelsString,
-        AI_MODEL: normalizedModels.primaryModel,
-        AI_DYNAMIC_FALLBACK_ENABLED: String(
-          dynamicFallback !== undefined
-            ? dynamicFallback
-            : this.env.AI_DYNAMIC_FALLBACK_ENABLED || 'false'
-        ),
-        AI_MODEL_HEALTH_WINDOW: String(
-          healthWindow !== undefined ? healthWindow : this.env.AI_MODEL_HEALTH_WINDOW || '20'
-        ),
-        AI_MODEL_SWITCH_THRESHOLD: String(
-          switchThreshold !== undefined
-            ? switchThreshold
-            : this.env.AI_MODEL_SWITCH_THRESHOLD || '5'
-        ),
-        AI_STREAM_GATE_ENABLED: String(
-          streamGateEnabled !== undefined
-            ? streamGateEnabled
-            : this.env.AI_STREAM_GATE_ENABLED || 'true'
-        ),
-        AI_STREAM_GATE_STRICT_MODE: String(
-          streamGateStrictMode !== undefined
-            ? streamGateStrictMode
-            : this.env.AI_STREAM_GATE_STRICT_MODE || 'false'
-        ),
-        AI_MAX_TOOL_ROUNDS:
-          maxToolRounds !== undefined
-            ? parseNumberValue(maxToolRounds, 3)
-            : parseNumberValue(this.env.AI_MAX_TOOL_ROUNDS, 3),
-        AI_MAX_TOOLS_PER_ROUND:
-          maxToolsPerRound !== undefined
-            ? parseNumberValue(maxToolsPerRound, 8)
-            : parseNumberValue(this.env.AI_MAX_TOOLS_PER_ROUND, 8),
-        AI_MAX_INPUT_LENGTH:
-          maxInputLength !== undefined
-            ? parseNumberValue(maxInputLength, 10000)
-            : parseNumberValue(this.env.AI_MAX_INPUT_LENGTH, 10000),
-        AI_MAX_IMAGE_SIZE:
-          maxImageSize !== undefined
-            ? parseNumberValue(maxImageSize, 5000000)
-            : parseNumberValue(this.env.AI_MAX_IMAGE_SIZE, 5000000),
-        AI_ENABLE_PROMPT_INJECTION_CHECK: String(
-          enablePromptInjectionCheck !== undefined
-            ? enablePromptInjectionCheck
-            : this.env.AI_ENABLE_PROMPT_INJECTION_CHECK || 'true'
-        ),
-        AI_ENABLE_DATA_MASKING: String(
-          enableDataMasking !== undefined
-            ? enableDataMasking
-            : this.env.AI_ENABLE_DATA_MASKING || 'true'
-        ),
-        AI_RETRY_MAX_RETRIES:
-          retryMaxRetries !== undefined
-            ? parseNumberValue(retryMaxRetries, 3)
-            : parseNumberValue(this.env.AI_RETRY_MAX_RETRIES ?? this.env.AI_RETRY_ATTEMPTS, 3),
-        AI_RETRY_BACKOFF_MULTIPLIER:
-          retryBackoffMultiplier !== undefined
-            ? parseNumberValue(retryBackoffMultiplier, 2)
-            : parseNumberValue(this.env.AI_RETRY_BACKOFF_MULTIPLIER, 2),
-        AI_RETRY_BASE_DELAY_MS:
-          retryBaseDelayMs !== undefined
-            ? parseNumberValue(retryBaseDelayMs, 1000)
-            : parseNumberValue(this.env.AI_RETRY_BASE_DELAY_MS, 1000),
-        AI_RETRY_MAX_DELAY_MS:
-          retryMaxDelayMs !== undefined
-            ? parseNumberValue(retryMaxDelayMs, 30000)
-            : parseNumberValue(this.env.AI_RETRY_MAX_DELAY_MS, 30000),
-        AI_RETRY_ENABLE_JITTER: String(
-          retryEnableJitter !== undefined
-            ? retryEnableJitter
-            : this.env.AI_RETRY_ENABLE_JITTER || 'true'
-        ),
-      };
+      return buildProjectedRuntimeEnv(values, this.env);
     } catch (error) {
-      console.warn(
-        '[AI] Failed to load runtime AI settings from DB, fallback to env:',
-        error?.message
-      );
-      // 返回原始 env（排除 DB 对象），但确保包含默认配置值
-      const { DB: _db, ...serializableEnv } = this.env;
-      const normalizedModels = normalizeModels(this.env.AI_MODELS, this.env.AI_MODEL, this.env);
-      return {
-        ...serializableEnv,
-        AI_MODELS: normalizedModels.modelsString,
-        AI_MODEL: normalizedModels.primaryModel,
-        AI_MAX_TOOL_ROUNDS: parseNumberValue(this.env.AI_MAX_TOOL_ROUNDS, 3),
-        AI_MAX_TOOLS_PER_ROUND: parseNumberValue(this.env.AI_MAX_TOOLS_PER_ROUND, 8),
-      };
+      aiLogger.warn('[AIConfigService]', {
+        event: 'resolve_runtime_env_fallback',
+        message: error?.message || String(error),
+      });
+      return buildProjectedRuntimeEnv({}, this.env);
     }
   }
 
@@ -203,44 +252,71 @@ export class AIConfigService {
    * @returns {Promise<{enabled: boolean, requestsPerMinute: number, tokensPerDay: number, imageRequestsPerMinute: number}>}
    */
   async resolveRateLimitConfig() {
+    const keys = [
+      'AI_RATE_LIMIT_ENABLED',
+      'AI_ROLLOUT_QUOTAS_ENABLED',
+      'AI_RATE_LIMIT_RPM',
+      'AI_RATE_LIMIT_TPD',
+      'AI_RATE_LIMIT_IMAGE_RPM',
+    ];
     try {
-      const [enabled, requestsPerMinute, tokensPerDay, imageRequestsPerMinute] = await Promise.all([
-        this.configManager.get('AI_RATE_LIMIT_ENABLED'),
-        this.configManager.get('AI_RATE_LIMIT_RPM'),
-        this.configManager.get('AI_RATE_LIMIT_TPD'),
-        this.configManager.get('AI_RATE_LIMIT_IMAGE_RPM'),
-      ]);
+      const values =
+        typeof this.configManager.getMany === 'function'
+          ? await this.configManager.getMany(keys)
+          : await this._legacyReadKeys(keys);
+
+      const rateLimitEnabled =
+        values.AI_RATE_LIMIT_ENABLED !== undefined
+          ? parseBooleanFlag(values.AI_RATE_LIMIT_ENABLED, true)
+          : parseBooleanFlag(this.env.AI_RATE_LIMIT_ENABLED, true);
+      const quotasRolloutEnabled =
+        values.AI_ROLLOUT_QUOTAS_ENABLED !== undefined
+          ? parseBooleanFlag(values.AI_ROLLOUT_QUOTAS_ENABLED, true)
+          : parseBooleanFlag(this.env.AI_ROLLOUT_QUOTAS_ENABLED, true);
 
       return {
-        enabled:
-          enabled !== undefined
-            ? parseBooleanFlag(enabled, true)
-            : parseBooleanFlag(this.env.AI_RATE_LIMIT_ENABLED, true),
+        enabled: rateLimitEnabled && quotasRolloutEnabled,
         requestsPerMinute:
-          requestsPerMinute !== undefined
-            ? parseNumberValue(requestsPerMinute, 60)
+          values.AI_RATE_LIMIT_RPM !== undefined
+            ? parseNumberValue(values.AI_RATE_LIMIT_RPM, 60)
             : parseNumberValue(this.env.AI_RATE_LIMIT_RPM, 60),
         tokensPerDay:
-          tokensPerDay !== undefined
-            ? parseNumberValue(tokensPerDay, 100000)
+          values.AI_RATE_LIMIT_TPD !== undefined
+            ? parseNumberValue(values.AI_RATE_LIMIT_TPD, 100000)
             : parseNumberValue(this.env.AI_RATE_LIMIT_TPD, 100000),
         imageRequestsPerMinute:
-          imageRequestsPerMinute !== undefined
-            ? parseNumberValue(imageRequestsPerMinute, 20)
+          values.AI_RATE_LIMIT_IMAGE_RPM !== undefined
+            ? parseNumberValue(values.AI_RATE_LIMIT_IMAGE_RPM, 20)
             : parseNumberValue(this.env.AI_RATE_LIMIT_IMAGE_RPM, 20),
       };
     } catch (error) {
-      console.warn(
-        '[AI] Failed to load rate-limit AI settings from DB, fallback to env:',
-        error?.message
-      );
+      aiLogger.warn('[AIConfigService]', {
+        event: 'resolve_rate_limit_fallback',
+        message: error?.message || String(error),
+      });
       return {
-        enabled: parseBooleanFlag(this.env.AI_RATE_LIMIT_ENABLED, true),
+        enabled:
+          parseBooleanFlag(this.env.AI_RATE_LIMIT_ENABLED, true) &&
+          parseBooleanFlag(this.env.AI_ROLLOUT_QUOTAS_ENABLED, true),
         requestsPerMinute: parseNumberValue(this.env.AI_RATE_LIMIT_RPM, 60),
         tokensPerDay: parseNumberValue(this.env.AI_RATE_LIMIT_TPD, 100000),
         imageRequestsPerMinute: parseNumberValue(this.env.AI_RATE_LIMIT_IMAGE_RPM, 20),
       };
     }
+  }
+
+  /**
+   * 兼容仅实现 get() 的轻量测试桩 configManager
+   * @private
+   */
+  async _legacyReadKeys(keys) {
+    const result = {};
+    await Promise.all(
+      keys.map(async (key) => {
+        result[key] = await this.configManager.get(key);
+      })
+    );
+    return result;
   }
 }
 
@@ -248,6 +324,7 @@ export class AIConfigService {
  * 创建 AIConfigService 实例（工厂函数）
  * @param {Object} db - D1 数据库实例
  * @param {Object} [env={}] - 环境变量
+ * @param {Object} [deps={}] - 依赖注入
  * @returns {AIConfigService}
  */
 export function createAIConfigService(db, env = {}, deps = {}) {

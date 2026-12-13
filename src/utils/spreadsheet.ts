@@ -1,4 +1,5 @@
 import type { FileContent, Row, SheetOptions } from 'write-excel-file/universal-single-thread';
+import { triggerBlobDownload as triggerSafeBlobDownload } from '@/utils/download';
 
 export interface SpreadsheetFileLike {
   name: string;
@@ -13,6 +14,16 @@ export interface SimpleExcelOptions {
 
 const XLSX_MIME =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/**
+ * 统一电子表格公式注入中和（CSV / XLSX 通用）
+ * 覆盖以 `=`, `+`, `-`, `@`, `\t`, `\r` 开头（含前导空白）的危险文本
+ */
+export function neutralizeSpreadsheetFormula(value: unknown): string {
+  const normalized = value === null || value === undefined ? '' : String(value);
+  if (!normalized) return '';
+  return /^[\s\t\r]*[=+\-@\t\r]/.test(normalized) ? `'${normalized}` : normalized;
+}
 
 /**
  * 标准 RFC 4180 CSV 解析器（兼容 UTF-8 BOM、引号内逗号/换行与双引号转义）
@@ -159,7 +170,7 @@ export async function writeSimpleExcelBlob(
         };
       }
       return {
-        value: value === null || value === undefined ? '' : String(value),
+        value: neutralizeSpreadsheetFormula(value),
         type: String,
         ...(isHeader ? { fontWeight: 'bold' as const } : {}),
       };
@@ -177,15 +188,8 @@ export async function writeSimpleExcelBlob(
 }
 
 /**
- * 触发浏览器下载 Blob 文件
+ * 触发浏览器下载 Blob 文件（统一委托至 @/utils/download，支持异步安全释放 Object URL）
  */
 export function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.URL.revokeObjectURL(url);
+  triggerSafeBlobDownload(blob, null, fileName);
 }

@@ -8,7 +8,7 @@ import { withCache } from '../../middleware/cache.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
-import { CreateTagSchema, AssignTagSchema } from '../../schemas/tag.js';
+import { CreateTagSchema, AssignTagSchema, TagSuggestQuerySchema } from '../../schemas/tag.js';
 
 const tagsRoute = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -39,21 +39,26 @@ export const auditRouteDeclarations = declareAuditRoutes([
 ]);
 
 /**
- * GET /suggest - 标签名称搜索建议（轻量级）
+ * GET /suggest - 标签名称搜索建议（CAT-14: 强约束 limit >= 1 防止 SQLite LIMIT 负数全表扫描）
  */
-tagsRoute.get('/suggest', requirePermission('files:read'), async (c) => {
-  const q = c.req.query('q') || '';
-  const limit = Math.min(Number(c.req.query('limit')) || 10, 20);
+tagsRoute.get(
+  '/suggest',
+  requirePermission('files:read'),
+  zValidator('query', TagSuggestQuerySchema),
+  async (c) => {
+    const { q, limit } = c.req.valid('query');
+    const trimmed = String(q || '').trim();
 
-  if (!q.trim()) {
-    return c.json({ success: true, data: [] });
+    if (!trimmed) {
+      return c.json({ success: true, data: [] });
+    }
+
+    const repo = new TagRepository(c.env.DB);
+    const data = await repo.suggest(trimmed, limit);
+
+    return c.json({ success: true, data });
   }
-
-  const repo = new TagRepository(c.env.DB);
-  const data = await repo.suggest(q, limit);
-
-  return c.json({ success: true, data });
-});
+);
 
 // GET 获取所有标签
 tagsRoute.get('/', requirePermission('files:read'), withCache(30), async (c) => {

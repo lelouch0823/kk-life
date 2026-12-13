@@ -6,9 +6,11 @@
 
 import {
   assertProductionSecret,
-  isProductionEnv,
+  isRemoteProtectedEnv,
   isTurnstileExplicitlyDisabled,
 } from '../../../api/utils/secret-guard.js';
+import { maskPartialValue } from '../../../api/utils/sanitize.js';
+import { isWithinConcurrentRefreshGraceWindow } from '../../../services/AuthSessionService.js';
 
 import {
   generateJWT,
@@ -73,30 +75,42 @@ function serviceUnavailableResponse(c, errorMessage = MSG.AUTH.VERIFY_FAILED) {
   );
 }
 
+function normalizeLockoutAuditContext(options = {}) {
+  const domain = options.domain || 'sales-auth';
+  const actionPrefix = options.actionPrefix || (domain === 'v1-auth' ? 'admin.auth' : 'sales.auth');
+  const targetType = options.targetType || (domain === 'v1-auth' ? 'user' : 'salesperson');
+  return { domain, actionPrefix, targetType };
+}
+
 /**
  * 检查登录限流，如果被锁定则返回 429 响应对象，否则返回 null
+ * 优先走 D1 原子 `login_lockouts`，回退 KV；写入审计的 identifier 统一脱敏。
+ *
  * @param {Object} c - Hono context
- * @param {string} identifier - 用户标识（username / accessToken）
+ * @param {string} identifier - 用户标识（username / phone / accessToken）
+ * @param {{ domain?: string, actionPrefix?: string, targetType?: string }} [auditOptions]
  * @returns {Promise<Response|null>}
  */
-export async function checkAndRespondLockout(c, identifier) {
+export async function checkAndRespondLockout(c, identifier, auditOptions = {}) {
   const kv = getKV(c.env);
   const ip = getClientIp(c);
+  const maskedIdentifier = maskPartialValue(String(identifier || ''));
+  const { domain, actionPrefix, targetType } = normalizeLockoutAuditContext(auditOptions);
 
-  const lockoutStatus = await checkLoginLockout(kv, ip, identifier);
+  const lockoutStatus = await checkLoginLockout(kv, ip, identifier, { db: c.env?.DB });
   if (lockoutStatus.unavailable) {
     return serviceUnavailableResponse(c, MSG.AUTH.VERIFY_FAILED);
   }
   if (lockoutStatus.locked) {
     scheduleAuditEvent(c, {
-      domain: 'sales-auth',
-      action: 'sales.auth.locked',
+      domain,
+      action: `${actionPrefix}.locked`,
       result: 'denied',
       severity: 'high',
-      targetType: 'salesperson',
-      targetId: identifier,
-      target_label: identifier,
-      summary: `Locked login attempt for ${identifier}`,
+      targetType,
+      targetId: maskedIdentifier,
+      target_label: maskedIdentifier,
+      summary: `Locked login attempt for ${maskedIdentifier}`,
       metadata: { retryAfter: lockoutStatus.retryAfter },
     });
     return c.json(
@@ -115,13 +129,6 @@ export async function checkAndRespondLockout(c, identifier) {
   return null;
 }
 
-/**
- * 记录登录失败并返回适当的错误响应
- * @param {Object} c - Hono context
- * @param {string} identifier - 用户标识
- * @param {string} errorMsg - 错误消息
- * @returns {Promise<Response>}
- */
 function getSafeExecutionCtx(c) {
   try {
     return c?.executionCtx || null;
@@ -130,25 +137,34 @@ function getSafeExecutionCtx(c) {
   }
 }
 
-export async function handleLoginFailure(c, identifier, errorMsg = MSG.AUTH.INVALID_CREDENTIALS) {
+export async function handleLoginFailure(
+  c,
+  identifier,
+  errorMsg = MSG.AUTH.INVALID_CREDENTIALS,
+  auditOptions = {}
+) {
   const kv = getKV(c.env);
   const ip = getClientIp(c);
+  const maskedIdentifier = maskPartialValue(String(identifier || ''));
+  const { domain, actionPrefix, targetType } = normalizeLockoutAuditContext(auditOptions);
 
-  const failureResult = await recordLoginFailure(kv, ip, identifier, getSafeExecutionCtx(c));
+  const failureResult = await recordLoginFailure(kv, ip, identifier, getSafeExecutionCtx(c), {
+    db: c.env?.DB,
+  });
   if (failureResult.unavailable) {
     return serviceUnavailableResponse(c, MSG.AUTH.VERIFY_FAILED);
   }
 
   if (failureResult.locked) {
     scheduleAuditEvent(c, {
-      domain: 'sales-auth',
-      action: 'sales.auth.locked',
+      domain,
+      action: `${actionPrefix}.locked`,
       result: 'failed',
       severity: 'high',
-      targetType: 'salesperson',
-      targetId: identifier,
-      target_label: identifier,
-      summary: `Locked login after failures for ${identifier}`,
+      targetType,
+      targetId: maskedIdentifier,
+      target_label: maskedIdentifier,
+      summary: `Locked login after failures for ${maskedIdentifier}`,
       metadata: { retryAfter: failureResult.retryAfter },
     });
     return c.json(
@@ -166,14 +182,14 @@ export async function handleLoginFailure(c, identifier, errorMsg = MSG.AUTH.INVA
   }
 
   scheduleAuditEvent(c, {
-    domain: 'sales-auth',
-    action: 'sales.auth.failed',
+    domain,
+    action: `${actionPrefix}.failed`,
     result: 'failed',
     severity: 'high',
-    targetType: 'salesperson',
-    targetId: identifier,
-    target_label: identifier,
-    summary: `Failed login for ${identifier}`,
+    targetType,
+    targetId: maskedIdentifier,
+    target_label: maskedIdentifier,
+    summary: `Failed login for ${maskedIdentifier}`,
     metadata: { remaining: failureResult.remaining },
   });
 
@@ -188,8 +204,8 @@ export async function handleLoginFailure(c, identifier, errorMsg = MSG.AUTH.INVA
 export async function clearFailures(c, identifier) {
   const kv = getKV(c.env);
   const ip = getClientIp(c);
-  if (!kv) return;
-  await clearLoginFailures(kv, ip, identifier, getSafeExecutionCtx(c));
+  if (!kv && !c.env?.DB) return;
+  await clearLoginFailures(kv, ip, identifier, getSafeExecutionCtx(c), { db: c.env?.DB });
 }
 
 /**
@@ -218,18 +234,18 @@ export function deriveDeviceLabel(userAgent = '') {
 }
 
 /**
- * 销售端 Turnstile 人机校验（配置了 TURNSTILE_SECRET_KEY 时强制校验；生产环境缺失密钥 fail-closed）
+ * 全站统一 Turnstile 人机校验（配置了 TURNSTILE_SECRET_KEY 时强制校验；远端受保护环境 production/preview 缺失密钥 fail-closed）
  * @param {Object} c - Hono context
  * @param {string} [turnstileToken]
  * @returns {Promise<Response|null>}
  */
-export async function verifySalesTurnstileIfRequired(c, turnstileToken) {
+export async function verifyTurnstileIfRequired(c, turnstileToken) {
   const { env } = c;
   if (isTurnstileExplicitlyDisabled(env)) {
     return null;
   }
   const turnstileSecret = String(env?.TURNSTILE_SECRET_KEY || '').trim();
-  if (isProductionEnv(env) && !turnstileSecret) {
+  if (isRemoteProtectedEnv(env) && !turnstileSecret) {
     return c.json({ success: false, error: MSG.AUTH.VERIFY_ERROR }, 503);
   }
   if (turnstileSecret) {
@@ -246,6 +262,8 @@ export async function verifySalesTurnstileIfRequired(c, turnstileToken) {
   }
   return null;
 }
+
+export const verifySalesTurnstileIfRequired = verifyTurnstileIfRequired;
 
 /**
  * 设置销售端短效 Access JWT Cookie（Path=/ 覆盖 /api/sales 与私有商品图 /file/:id）
@@ -372,8 +390,30 @@ export async function rotateSalesSession(c, rawRefreshToken) {
     return { ok: false, reason: 'not_found' };
   }
 
-  // 重放检测（Reuse Detection）：该令牌已被轮换或已被吊销，疑似窃取重放 → 整家族熔断
+  // 重放检测 + 5 秒同源并发宽限窗（避免多标签并发刷新误杀合法会话）
+  const ipAddress = getClientIp(c);
+  const userAgent = getUserAgent(c);
+  const deviceLabel = deriveDeviceLabel(userAgent);
+
   if (existing.rotated_at || existing.revoked_at) {
+    if (
+      isWithinConcurrentRefreshGraceWindow(existing, {
+        ipAddress,
+        userAgent,
+        deviceLabel,
+        nowMs: Date.now(),
+      })
+    ) {
+      return {
+        ok: false,
+        reason: 'concurrent_refresh',
+        retryable: true,
+        salespersonId: existing.salesperson_id,
+        familyId: existing.family_id,
+        sessionId: existing.id,
+        replacedBySessionId: existing.replaced_by_session_id,
+      };
+    }
     await sessionRepo.revokeFamily(existing.family_id, 'reuse_detected');
     clearSalesSessionCookies(c);
     return {
@@ -418,9 +458,6 @@ export async function rotateSalesSession(c, rawRefreshToken) {
     nextRawRefreshToken,
     resolveRefreshPepper(env)
   );
-  const ipAddress = getClientIp(c);
-  const userAgent = getUserAgent(c);
-  const deviceLabel = deriveDeviceLabel(userAgent);
   const nextExpiresAt = Date.now() + SALES_REFRESH_MAX_AGE * 1000;
 
   const rotation = await sessionRepo.rotate({
@@ -436,6 +473,25 @@ export async function rotateSalesSession(c, rawRefreshToken) {
   });
 
   if (!rotation.rotated) {
+    const latest = await sessionRepo.findByRefreshHash(existing.refresh_token_hash);
+    if (
+      isWithinConcurrentRefreshGraceWindow(latest, {
+        ipAddress,
+        userAgent,
+        deviceLabel,
+        nowMs: Date.now(),
+      })
+    ) {
+      return {
+        ok: false,
+        reason: 'concurrent_refresh',
+        retryable: true,
+        salespersonId: salesperson.id,
+        familyId: existing.family_id,
+        sessionId: existing.id,
+        replacedBySessionId: latest.replaced_by_session_id,
+      };
+    }
     await sessionRepo.revokeFamily(existing.family_id, 'reuse_detected');
     clearSalesSessionCookies(c);
     return {
@@ -493,11 +549,8 @@ export async function generateSalesToken(c, salesperson) {
  * @returns {Promise<Object|null>} 用户对象或 null
  */
 export async function authenticateAdminUser(env, username, password) {
-  // S-H1：生产环境拒绝默认/弱管理员口令（与 wrangler.toml 提交值比对）
   assertProductionSecret(env, 'BASIC_PASS', env.BASIC_PASS, { minLength: 10 });
-  if (isProductionEnv(env) && !env.PASSWORD_PEPPER && env.JWT_SECRET) {
-    // 密码 pepper 回退到 JWT_SECRET 时给出显式告警（不阻断——阻断会使
-    // 已按旧口径存储的口令全部失效，应配置 PASSWORD_PEPPER 后平滑迁移）
+  if (isRemoteProtectedEnv(env) && !env.PASSWORD_PEPPER && env.JWT_SECRET) {
     console.error('[Security] PASSWORD_PEPPER 未配置，口令哈希正在回退使用 JWT_SECRET 作为 pepper');
   }
 
@@ -518,16 +571,16 @@ export async function authenticateAdminUser(env, username, password) {
     };
   }
 
-  // 2. 查询数据库用户（读取 token_version 写入 JWT tv 声明，兼容未跑 0110 迁移的轻量测试表）
+  // 2. 查询数据库用户（补齐 is_active 校验，兼容轻量测试表）
   let dbUser;
   try {
     dbUser = await env.DB.prepare(
-      'SELECT id, password_hash, name, role, permissions, COALESCE(token_version, 1) AS token_version FROM users WHERE username = ?'
+      'SELECT id, password_hash, name, role, permissions, is_active, COALESCE(token_version, 1) AS token_version FROM users WHERE username = ?'
     )
       .bind(username)
       .first();
   } catch (err) {
-    if (!/no such column:\s*token_version/i.test(String(err?.message || err || ''))) {
+    if (!/no such column:\s*(token_version|is_active)/i.test(String(err?.message || err || ''))) {
       throw err;
     }
     dbUser = await env.DB.prepare(
@@ -538,6 +591,9 @@ export async function authenticateAdminUser(env, username, password) {
   }
 
   if (!dbUser) return null;
+  if (dbUser.is_active === 0 || dbUser.is_active === false) {
+    return null;
+  }
 
   // 3. 验证密码（hashPassword + 比较）
   // M09: 优先使用专用 PASSWORD_PEPPER，回退到 JWT_SECRET

@@ -58,8 +58,8 @@ app.get('/', async (c) => {
   const salespersonsQuery =
     Array.isArray(effectiveStoreIds) && effectiveStoreIds.length > 0
       ? env.DB.prepare(
-          `SELECT id, name, store FROM salespersons WHERE is_active = 1 AND store_id IN (${effectiveStoreIds.map(() => '?').join(', ')}) ORDER BY name`
-        ).bind(...effectiveStoreIds)
+          'SELECT id, name, store FROM salespersons WHERE is_active = 1 AND store_id IN (SELECT value FROM json_each(?)) ORDER BY name'
+        ).bind(JSON.stringify(effectiveStoreIds))
       : env.DB.prepare(
           'SELECT id, name, store FROM salespersons WHERE is_active = 1 ORDER BY name'
         );
@@ -216,9 +216,13 @@ app.get('/export', async (c) => {
       if (effectiveStoreIds.length === 0) {
         whereClause += ' AND 1=0';
       } else {
-        const scoped = effectiveStoreIds.slice(0, 80);
-        whereClause += ` AND o.store_id IN (${scoped.map(() => '?').join(', ')})`;
-        bindParams.push(...scoped);
+        const scoped = [...new Set(effectiveStoreIds.filter(Boolean))];
+        if (scoped.length === 0) {
+          whereClause += ' AND 1=0';
+        } else {
+          whereClause += ' AND o.store_id IN (SELECT value FROM json_each(?))';
+          bindParams.push(JSON.stringify(scoped));
+        }
       }
     }
 
@@ -248,12 +252,20 @@ app.get('/export', async (c) => {
     whereClause = appendOrderSummaryProductSearchFilter(whereClause, bindParams, search);
 
     if (fromDate) {
+      const parsedFrom = DateUtils.parseChinaDate(fromDate);
+      if (!Number.isFinite(parsedFrom)) {
+        throw new BadRequestError('无效的起始日期参数');
+      }
       whereClause += ' AND o.created_at >= ?';
-      bindParams.push(DateUtils.parseChinaDate(fromDate));
+      bindParams.push(parsedFrom);
     }
     if (toDate) {
-      whereClause += ' AND o.created_at <= ?';
-      bindParams.push(DateUtils.parseChinaDate(toDate) + 86400000);
+      const parsedTo = DateUtils.parseChinaDate(toDate);
+      if (!Number.isFinite(parsedTo)) {
+        throw new BadRequestError('无效的截止日期参数');
+      }
+      whereClause += ' AND o.created_at < ?';
+      bindParams.push(parsedTo + 86400000);
     }
 
     const { results = [] } = await env.DB.prepare(

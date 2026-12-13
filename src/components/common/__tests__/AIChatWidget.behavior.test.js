@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
-import { defineComponent, h, nextTick, ref } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
 import AIChatWidget from '../AIChatWidget.vue';
 
 const mocks = vi.hoisted(() => ({
@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   addToast: vi.fn(),
   requestAuth: vi.fn(),
   startAIStream: vi.fn(),
+  cancelAIStream: vi.fn(),
   compressImageToDataUrl: vi.fn(),
   appendUserMessage: vi.fn(),
   beginAssistantDraft: vi.fn(),
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   aiState: null,
   sessionState: null,
   streamState: null,
+  currentUser: null,
 }));
 
 vi.mock('vue-router', () => ({
@@ -67,6 +69,21 @@ vi.mock('@/composables/useRequestAdapters', () => ({
     requestAuth: mocks.requestAuth,
   }),
 }));
+
+vi.mock('@/composables/useAuth', async () => {
+  const { ref } = await import('vue');
+  const currentUser = ref({
+    id: 'admin-1',
+    role: 'admin',
+    capabilities: { canAccessAdmin: true, isGlobalAdmin: true, canViewCost: true },
+  });
+  mocks.currentUser = currentUser;
+  return {
+    useAuth: () => ({
+      currentUser,
+    }),
+  };
+});
 
 vi.mock('@/components/common/ai/context-inference', () => ({
   inferCurrentView: () => mocks.currentView,
@@ -134,6 +151,7 @@ vi.mock('@/composables/useAIStream', async () => {
   return {
     useAIStream: () => ({
       stream: mocks.startAIStream,
+      cancel: mocks.cancelAIStream,
       fullContent,
       displayedContent,
       isThinking,
@@ -357,6 +375,11 @@ beforeEach(() => {
 
   mocks.aiState.isOpen.value = true;
   mocks.aiState.context.value = { source: 'test' };
+  mocks.currentUser.value = {
+    id: 'admin-1',
+    role: 'admin',
+    capabilities: { canAccessAdmin: true, isGlobalAdmin: true, canViewCost: true },
+  };
 
   mocks.streamState.fullContent.value = '';
   mocks.streamState.displayedContent.value = '';
@@ -611,5 +634,56 @@ describe('AIChatWidget behavior', () => {
       selectedId: 'order-1',
       selectedType: 'order',
     });
+  });
+
+  it('enforces fail-closed report generation when currentUser lacks admin capability', async () => {
+    mocks.currentUser.value = null;
+    const wrapper = createWrapper();
+    await wrapper.vm.generateReport();
+    await flushPromises();
+
+    expect(mocks.requestAuth).not.toHaveBeenCalled();
+
+    mocks.currentUser.value = { id: 'sales-1', role: 'sales', capabilities: { canAccessAdmin: false } };
+    await wrapper.vm.generateReport();
+    await flushPromises();
+
+    expect(mocks.requestAuth).not.toHaveBeenCalled();
+  });
+
+  it('calls stream cancel and releases pending UI lock when stopping generation', async () => {
+    mocks.startAIStream.mockImplementationOnce(() => new Promise(() => {}));
+    const wrapper = createWrapper();
+
+    await wrapper.find('input[placeholder="ai.placeholder"]').setValue('长回答测试');
+    await wrapper.find('form').trigger('submit.prevent');
+    await nextTick();
+
+    wrapper.vm.handleStopGeneration();
+    await nextTick();
+
+    expect(mocks.cancelAIStream).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('input[placeholder="ai.placeholder"]').attributes('disabled')).toBeUndefined();
+  });
+
+  it('registers on modalStack floating band so ConfirmDialog modal band always renders above it', async () => {
+    const { useModalStack } = await import('@/composables/useModalStack');
+    const stack = useModalStack();
+    const wrapper = createWrapper();
+    await nextTick();
+
+    const modalLayer = stack.registerLayer({ id: 'test-confirm-modal', band: 'modal' });
+    await nextTick();
+
+    const layerEl = wrapper.find('.pointer-events-none');
+    expect(layerEl.exists()).toBe(true);
+    const styleAttr = layerEl.attributes('style') || '';
+    const match = styleAttr.match(/z-index:\s*(\d+)/i);
+    const aiZ = match ? Number(match[1]) : Number(layerEl.element.style.zIndex || 0);
+    expect(aiZ).toBeGreaterThanOrEqual(40);
+    expect(aiZ).toBeLessThan(modalLayer.zIndex.value);
+
+    modalLayer.unregister();
+    wrapper.unmount();
   });
 });

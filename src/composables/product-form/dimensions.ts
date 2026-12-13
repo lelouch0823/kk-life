@@ -40,7 +40,8 @@ export function toOptionModel(raw: Record<string, unknown> = {}): OptionModel {
       const e = entry as DimensionValue | string;
       const value = typeof e === 'string' ? e : e?.value;
       const cleanValue = String(value || '').trim();
-      if (cleanValue && (typeof e === 'object' && e?.status !== 'archived')) {
+      const isActiveEntry = typeof e === 'string' || (e !== null && typeof e === 'object' && e?.status !== 'archived');
+      if (cleanValue && isActiveEntry) {
         values.push(cleanValue);
         if (typeof e === 'object' && e?.meta) {
           const metaObj = typeof e.meta === 'string'

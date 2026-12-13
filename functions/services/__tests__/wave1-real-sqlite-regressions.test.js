@@ -6,7 +6,8 @@ import { isInventoryConstraintError } from '../_shared/inventory-write-statement
 import { CostAllocationService } from '../CostAllocationService.js';
 import { DemandService } from '../DemandService.js';
 import { InventoryService } from '../InventoryService.js';
-import { OrderCreationService } from '../OrderCreationService.js';
+import { OrderCommandService } from '../OrderCommandService.js';
+import { executeAtomicBatch } from '../../lib/db/batch.js';
 import { OrderProcurementReceiptReversalService } from '../OrderProcurementReceiptReversalService.js';
 import { PurchaseOrderShortageClosureService } from '../PurchaseOrderShortageClosureService.js';
 import { OrderRepository } from '../../repositories/OrderRepository.js';
@@ -95,6 +96,7 @@ async function seedOrderWithLine(
     lineId = 'line-1',
     status = 'confirmed',
     deliveryStatus = 'not_shipped',
+    deliveredAt = null,
     procurementStatus = 'none',
     variantId = 'var-1',
     productId = 'prod-1',
@@ -114,8 +116,8 @@ async function seedOrderWithLine(
       `INSERT INTO orders (
          id, order_no, salesperson_id, product_id, variant_id, quantity,
          original_data, current_data, status, procurement_status, delivery_status,
-         archived_at, created_at, updated_at
-       ) VALUES (?, ?, 'sp-1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         delivered_at, archived_at, created_at, updated_at
+       ) VALUES (?, ?, 'sp-1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       orderId,
@@ -128,6 +130,7 @@ async function seedOrderWithLine(
       status,
       procurementStatus,
       deliveryStatus,
+      deliveredAt,
       archivedAt,
       nowTs,
       nowTs
@@ -181,6 +184,7 @@ describe('Wave 1 real SQLite contract regressions', () => {
     await seedOrderWithLine(db, {
       status: 'fulfilled',
       deliveryStatus: 'delivered',
+      deliveredAt: 1710000001000,
       orderedQty: 2,
       shippedQty: 2,
     });
@@ -228,6 +232,40 @@ describe('Wave 1 real SQLite contract regressions', () => {
       .bind('ord-1')
       .first();
     expect(orderAfterCancel.delivery_status).toBe('delivered');
+
+    // ORD-06: 未签收（delivered_at IS NULL）的 fulfilled 单退货全部冲正后须回到 in_transit，严禁伪造 delivered
+    await seedOrderWithLine(db, {
+      orderId: 'ord-1-unsigned',
+      orderNo: 'SO-001-U',
+      lineId: 'line-1-unsigned',
+      status: 'fulfilled',
+      deliveryStatus: 'in_transit',
+      deliveredAt: null,
+      orderedQty: 2,
+      shippedQty: 2,
+    });
+    await fulfillment.returnLine('ord-1-unsigned', 'line-1-unsigned', {
+      quantity: 1,
+      restock: true,
+      reason: 'damage',
+      actor: { id: 'admin-1', name: 'Admin' },
+    });
+    const unsignedReturnRow = await db
+      .prepare(
+        `SELECT id FROM order_returns WHERE order_id = 'ord-1-unsigned' ORDER BY created_at DESC LIMIT 1`
+      )
+      .first();
+    await fulfillment.cancelReturn('ord-1-unsigned', 'line-1-unsigned', unsignedReturnRow.id, {
+      actor: { id: 'admin-1', name: 'Admin' },
+    });
+    const unsignedOrderAfterCancel = await db
+      .prepare('SELECT delivery_status, delivered_at FROM orders WHERE id = ?')
+      .bind('ord-1-unsigned')
+      .first();
+    expect(unsignedOrderAfterCancel).toEqual({
+      delivery_status: 'in_transit',
+      delivered_at: null,
+    });
 
     // Verify isInventoryConstraintError distinguishes inventory_balances vs inventory_events CHECK
     let eventCheckErr = null;
@@ -352,7 +390,7 @@ describe('Wave 1 real SQLite contract regressions', () => {
       c.json({ success: false, error: err?.message }, Number(err?.statusCode || 500))
     );
     app.use('/api/manage/orders/*', async (c, next) => {
-      c.set('user', { id: 'admin-1', name: 'Admin' });
+      c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
       await next();
     });
     app.route('/api/manage/orders', logisticsApp);
@@ -503,37 +541,62 @@ describe('Wave 1 real SQLite contract regressions', () => {
       orderRepo.updateStatus('ord-d1', 'void', 'sales', { expectedCurrentStatus: 'pending' })
     ).rejects.toBeInstanceOf(ConflictError);
 
-    // P1-7: createManagedOrder initializes and updates demandSyncedVariants/Keys on partial failure
-    let callCount = 0;
-    const flakyDemand = {
-      syncOrderTransition: async () => {
-        callCount += 1;
-        if (callCount === 2) {
-          throw new Error('simulated second-line demand sync failure');
-        }
+    // P1-7 / ORD-02: 同变体多行建单合并为单条净差额预留，且批处理失败时整批原子回滚、零半写状态
+    const cmdService = new OrderCommandService(db);
+    const preparedCreate = await cmdService.prepareManagedOrderCreateBatch(
+      {
+        salespersonId: 'sp-1',
+        status: 'confirmed',
+        lines: [
+          { name: 'Coat L1', productId: 'prod-1', variantId: 'var-1', quantity: 1 },
+          { name: 'Coat L2', productId: 'prod-1', variantId: 'var-1', quantity: 2 },
+        ],
       },
-    };
-    const creationSvc = new OrderCreationService(db, { demandService: flakyDemand });
-    let caught = null;
-    try {
-      await creationSvc.createManagedOrder(
-        {
-          salespersonId: 'sp-1',
-          status: 'confirmed',
-          lines: [
-            { name: 'Coat L1', productId: 'prod-1', variantId: 'var-1', quantity: 1 },
-            { name: 'Coat L2', productId: 'prod-1', variantId: 'var-1', quantity: 2 },
-          ],
-        },
-        { id: 'admin-1', name: 'Admin' }
-      );
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toBeTruthy();
-    expect(caught.partialResult.orderStatus).toBe('confirmed');
-    expect(caught.partialResult.demandSyncedVariants).toEqual(['var-1']);
-    expect(caught.partialResult.demandSyncedKeys).toHaveLength(1);
+      { id: 'admin-1', name: 'Admin' },
+      { extraStatementSlots: 0 }
+    );
+    expect(preparedCreate.affectedVariantIds).toEqual(['var-1']);
+
+    // 1. 模拟批处理末尾失败：整批原子回滚，orders / order_lines / inventory_balances / inventory_ledger 均零半写
+    await expect(
+      executeAtomicBatch(db, [
+        ...preparedCreate.statements,
+        db.prepare(`SELECT json_extract('not-json', '$')`),
+      ])
+    ).rejects.toThrow(/malformed JSON/i);
+    expect(
+      await db.prepare('SELECT id FROM orders WHERE id = ?').bind(preparedCreate.orderId).first()
+    ).toBeNull();
+    expect(
+      await db
+        .prepare('SELECT COUNT(*) AS cnt FROM order_lines WHERE order_id = ?')
+        .bind(preparedCreate.orderId)
+        .first()
+    ).toEqual({ cnt: 0 });
+    expect(
+      await db.prepare(`SELECT reserved FROM inventory_balances WHERE variant_id = 'var-1'`).first()
+    ).toEqual({ reserved: 0 });
+
+    // 2. 正常提交：同批原子落库订单、两行明细，且同变体两行合并为单条净差额（+3）预留流水
+    await executeAtomicBatch(db, preparedCreate.statements);
+    expect(
+      await db
+        .prepare('SELECT COUNT(*) AS cnt FROM order_lines WHERE order_id = ?')
+        .bind(preparedCreate.orderId)
+        .first()
+    ).toEqual({ cnt: 2 });
+    expect(
+      await db.prepare(`SELECT reserved FROM inventory_balances WHERE variant_id = 'var-1'`).first()
+    ).toEqual({ reserved: 3 });
+    const ledgerRows = (
+      await db
+        .prepare(
+          `SELECT event_type, quantity_delta FROM inventory_ledger WHERE reference_id = ?`
+        )
+        .bind(preparedCreate.orderId)
+        .all()
+    ).results;
+    expect(ledgerRows).toEqual([{ event_type: 'reservation_hold', quantity_delta: 3 }]);
   });
 
   it('P1-8: PaymentRepository ROUND(...,2) handles float precision, blocks archived orders, and rejects non-positive refund', async () => {

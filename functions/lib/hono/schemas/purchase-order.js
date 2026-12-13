@@ -3,6 +3,23 @@ import { z } from 'zod';
 /** 采购单各批量明细数组的统一上限（防止无界数组放大为超长请求 / 无界 D1 batch） */
 export const PO_ITEMS_MAX = 500;
 
+/** 与 D1 purchase_orders.allocation_method CHECK 约束严格对齐的分摊方式枚举 */
+export const ALLOCATION_METHODS = Object.freeze(['by_quantity', 'by_value']);
+export const AllocationMethodEnum = z.enum(ALLOCATION_METHODS);
+
+/** 与 D1 purchase_orders.status CHECK 约束严格对齐的采购单目标状态枚举 */
+export const PURCHASE_ORDER_TARGET_STATUSES = Object.freeze([
+  'ordered',
+  'shipping',
+  'arrived',
+  'completed',
+  'cancelled',
+]);
+export const PURCHASE_ORDER_ALL_STATUSES = Object.freeze([
+  'draft',
+  ...PURCHASE_ORDER_TARGET_STATUSES,
+]);
+
 /**
  * 采购单明细项 Schema（创建/添加共用）
  */
@@ -24,7 +41,7 @@ export const CreatePurchaseOrderSchema = z
   .object({
     remark: z.string().max(1000).optional(),
     currency: z.string().max(10).optional(),
-    allocation_method: z.string().max(50).optional(),
+    allocation_method: AllocationMethodEnum.optional(),
     estimated_shipping_cost: z.number().nonnegative().optional(),
     estimated_tariff_cost: z.number().nonnegative().optional(),
     items: z.array(PurchaseOrderItemSchema).max(PO_ITEMS_MAX).optional(),
@@ -42,7 +59,7 @@ export const UpdatePurchaseOrderSchema = z
   .object({
     remark: z.string().max(1000).nullable().optional(),
     currency: z.string().max(10).optional(),
-    allocation_method: z.string().max(50).optional(),
+    allocation_method: AllocationMethodEnum.optional(),
     estimated_shipping_cost: z.number().nonnegative().optional(),
     estimated_tariff_cost: z.number().nonnegative().optional(),
     actual_shipping_cost: z.number().nonnegative().nullable().optional(),
@@ -57,7 +74,7 @@ export const UpdatePurchaseOrderSchema = z
  */
 export const UpdatePurchaseOrderStatusSchema = z
   .object({
-    status: z.enum(['ordered', 'shipping', 'arrived', 'completed', 'cancelled']),
+    status: z.enum(PURCHASE_ORDER_TARGET_STATUSES),
   })
   .strict();
 
@@ -120,7 +137,7 @@ export const CreateFromOrdersSchema = z
       .min(1, '请至少选择一个预订单')
       .max(PO_ITEMS_MAX),
     remark: z.string().max(1000).optional(),
-    allocation_method: z.string().max(50).optional(),
+    allocation_method: AllocationMethodEnum.optional(),
     estimated_shipping_cost: z.number().nonnegative().optional(),
     estimated_tariff_cost: z.number().nonnegative().optional(),
   })

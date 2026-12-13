@@ -1,6 +1,6 @@
 /**
  * Server-Sent Events (SSE) 增量解析器
- * 兼容 LF (\n\n) 与 CRLF (\r\n\r\n) 两种事件分隔符及分片流输入。
+ * 兼容 LF (\n\n) 与 CRLF (\r\n\r\n) 两种事件分隔符、分片流输入及 EOF 尾部事件 flush。
  */
 
 export interface SSEEvent {
@@ -37,6 +37,17 @@ export class SSEParser {
     }
 
     return events;
+  }
+
+  /**
+   * 在流 EOF 时冲刷未以空行结尾的尾部残留事件
+   */
+  flush(): SSEEvent[] {
+    const trailing = this.buffer;
+    this.buffer = '';
+    if (!trailing.trim()) return [];
+    const parsedEvent = this.parseEvent(trailing);
+    return parsedEvent ? [parsedEvent] : [];
   }
 
   parseEvent(text: string): SSEEvent | null {

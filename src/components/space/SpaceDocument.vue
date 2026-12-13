@@ -50,7 +50,7 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div v-if="file.url" class="flex items-center gap-2">
           <a
             :href="file.url"
             target="_blank"
@@ -61,7 +61,7 @@
           </a>
           <a
             :href="file.url"
-            download
+            :download="file.name || t('spacePublic.unnamedFile')"
             class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-primary px-3.5 py-2 text-xs font-medium text-(--text-inverse) transition-colors hover:bg-(--color-primary-hover)"
           >
             {{ t('spacePublic.download') }}

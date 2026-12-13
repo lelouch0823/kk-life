@@ -1,8 +1,12 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { OAuthRepository, hashSecret } from '../../../../repositories/OAuthRepository.js';
+import {
+  OAuthRepository,
+  verifyClientSecretHash,
+} from '../../../../repositories/OAuthRepository.js';
 import { isPreviousWriteAssertionError } from '../../../../services/order-procurement-shared.js';
+import { NotFoundError } from '../../errors.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { rateLimit } from '../../middleware/rateLimit.js';
 import { bytesToBase64Url, timingSafeCompare } from '../../../../api/utils/crypto.js';
@@ -127,13 +131,21 @@ const oauthTokenRateLimit = rateLimit({
   keyPrefix: 'oauth_token',
 });
 
+function resolveOAuthPepper(env = {}) {
+  return env?.PASSWORD_PEPPER || env?.JWT_SECRET || '';
+}
+
+function createOAuthRepo(c) {
+  return new OAuthRepository(c.env.DB, {
+    pepper: resolveOAuthPepper(c.env),
+  });
+}
+
 /**
- * 常数时间比较两个字符串（防止时序攻击）
- * 先计算输入的哈希，再与存储的哈希做常数时间比较
+ * 常数时间比较客户端密钥（兼容 v2 域分离加 pepper 哈希与历史无盐 SHA-256 哈希）
  */
-export async function verifySecret(inputSecret, storedHash) {
-  const inputHash = await hashSecret(inputSecret);
-  return timingSafeCompare(inputHash, storedHash);
+export async function verifySecret(inputSecret, storedHash, pepper = '') {
+  return verifyClientSecretHash(inputSecret, storedHash, pepper);
 }
 
 // ============================================
@@ -189,7 +201,7 @@ app.post('/apps', zValidator('json', CreateAppSchema), async (c) => {
       400
     );
   }
-  const repo = new OAuthRepository(c.env.DB);
+  const repo = createOAuthRepo(c);
   const client = await repo.createClient({
     ...body,
     actorId: c.get('user')?.id || c.get('user')?.sub,
@@ -263,9 +275,10 @@ app.put('/apps/:id', zValidator('json', UpdateAppSchema), async (c) => {
  * DELETE /apps/:id - 删除应用
  */
 app.delete('/apps/:id', async (c) => {
-  const repo = new OAuthRepository(c.env.DB);
+  const repo = createOAuthRepo(c);
   const id = c.req.param('id');
-  await repo.deleteClient(id);
+  const deleted = await repo.deleteClient(id);
+  if (!deleted) return c.json({ success: false, error: '应用不存在' }, 404);
   scheduleAuditEvent(c, {
     domain: 'oauth',
     action: 'oauth.app.delete',
@@ -279,10 +292,10 @@ app.delete('/apps/:id', async (c) => {
 });
 
 /**
- * POST /apps/:id/regenerate-secret - 重新生成客户端密钥
+ * POST /apps/:id/regenerate-secret - 重新生成客户端密钥（同批原子吊销旧令牌）
  */
 app.post('/apps/:id/regenerate-secret', async (c) => {
-  const repo = new OAuthRepository(c.env.DB);
+  const repo = createOAuthRepo(c);
   const id = c.req.param('id');
   const newSecret = await repo.regenerateSecret(id);
   scheduleAuditEvent(c, {
@@ -302,7 +315,11 @@ app.post('/apps/:id/regenerate-secret', async (c) => {
  */
 app.get('/apps/:id/tokens', async (c) => {
   const repo = new OAuthRepository(c.env.DB);
-  const tokens = await repo.listTokensByClient(c.req.param('id'));
+  const client = await repo.getClientById(c.req.param('id'));
+  if (!client) {
+    throw new NotFoundError('应用不存在');
+  }
+  const tokens = await repo.listTokensByClient(client.clientId);
   return c.json({ success: true, data: tokens });
 });
 
@@ -312,17 +329,26 @@ app.get('/apps/:id/tokens', async (c) => {
 app.post('/apps/:id/revoke-tokens', async (c) => {
   const repo = new OAuthRepository(c.env.DB);
   const id = c.req.param('id');
-  await repo.revokeAllForClient(id);
+  const client = await repo.getClientById(id);
+  if (!client) {
+    throw new NotFoundError('应用不存在');
+  }
+  const revokedCount = await repo.revokeAllForClient(client.clientId);
   scheduleAuditEvent(c, {
     domain: 'oauth',
     action: 'oauth.app.revoke_tokens',
     result: 'success',
     severity: 'high',
     targetType: 'oauth_client',
-    targetId: id,
-    summary: `Revoked all active OAuth tokens for application ${id}`,
+    targetId: client.id,
+    target_label: client.name || client.id,
+    summary: `Revoked all active OAuth tokens for application ${client.name || client.id}`,
+    metadata: {
+      clientId: client.clientId,
+      revokedCount,
+    },
   });
-  return c.json({ success: true });
+  return c.json({ success: true, data: { revokedCount } });
 });
 
 // ============================================
@@ -385,6 +411,12 @@ app.get('/authorize', requirePermission('admin:full'), zValidator('query', Autho
       400
     );
   }
+  if (isRemoteProtectedEnv(c.env) && code_challenge_method === 'plain') {
+    return c.json(
+      { success: false, error: 'invalid_request', error_description: '远端环境禁止 PKCE plain，仅允许 S256' },
+      400
+    );
+  }
 
   const repo = new OAuthRepository(c.env.DB);
   const client = await repo.getClientByClientId(client_id);
@@ -441,6 +473,12 @@ app.post('/authorize', requirePermission('admin:full'), zValidator('json', Autho
   if (body.code_challenge_method && !body.code_challenge) {
     return c.json(
       { success: false, error: 'invalid_request', error_description: '缺少 code_challenge' },
+      400
+    );
+  }
+  if (isRemoteProtectedEnv(c.env) && body.code_challenge_method === 'plain') {
+    return c.json(
+      { success: false, error: 'invalid_request', error_description: '远端环境禁止 PKCE plain，仅允许 S256' },
       400
     );
   }
@@ -501,14 +539,15 @@ app.post('/authorize', requirePermission('admin:full'), zValidator('json', Autho
  */
 app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (c) => {
   const body = c.req.valid('json');
-  const repo = new OAuthRepository(c.env.DB);
+  const repo = createOAuthRepo(c);
+  const pepper = resolveOAuthPepper(c.env);
 
   // 验证客户端
   const client = await repo.getClientByClientId(body.client_id);
   if (!client || !client.enabled) {
     return c.json({ success: false, error: 'invalid_client' }, 400);
   }
-  if (!(await verifySecret(body.client_secret, client.clientSecret))) {
+  if (!(await verifySecret(body.client_secret, client.clientSecret, pepper))) {
     return c.json({ success: false, error: 'invalid_client' }, 400);
   }
 
@@ -544,6 +583,12 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
       );
     }
     if (authCode.codeChallenge) {
+      if (isRemoteProtectedEnv(c.env) && authCode.codeChallengeMethod === 'plain') {
+        return c.json(
+          { success: false, error: 'invalid_grant', error_description: '远端环境禁止 PKCE plain 校验' },
+          400
+        );
+      }
       if (!body.code_verifier) {
         return c.json(
           { success: false, error: 'invalid_grant', error_description: '缺少 PKCE code_verifier' },
@@ -559,6 +604,17 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
         return c.json(
           { success: false, error: 'invalid_grant', error_description: 'PKCE code_verifier 校验失败' },
           400
+        );
+      }
+    }
+
+    // CORE-04：授权码换取令牌前强制核验目标成员仍存在且处于启用状态
+    if (typeof repo.isUserActive === 'function') {
+      const userActive = await repo.isUserActive(authCode.userId);
+      if (!userActive) {
+        return c.json(
+          { success: false, error: 'invalid_grant', error_description: '授权用户不存在或已被禁用' },
+          401
         );
       }
     }
@@ -652,6 +708,7 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
         rawRefreshToken: body.refresh_token,
         clientId: body.client_id,
         userId: existingToken.userId,
+        familyId: existingToken.familyId || null,
         scopes: existingToken.scopes,
         newAccessToken: accessToken,
         newRefreshToken: refreshToken,
@@ -705,14 +762,14 @@ app.post('/token', oauthTokenRateLimit, zValidator('json', TokenSchema), async (
 });
 
 /**
- * POST /revoke - 撤销令牌
+ * POST /revoke - 撤销令牌（挂载独立限流防暴力探测）
  */
-app.post('/revoke', zValidator('json', RevokeSchema), async (c) => {
+app.post('/revoke', oauthTokenRateLimit, zValidator('json', RevokeSchema), async (c) => {
   const { token, client_id, client_secret } = c.req.valid('json');
 
-  const repo = new OAuthRepository(c.env.DB);
+  const repo = createOAuthRepo(c);
   const client = await repo.getClientByClientId(client_id);
-  if (!client || !(await verifySecret(client_secret, client.clientSecret))) {
+  if (!client || !(await verifySecret(client_secret, client.clientSecret, resolveOAuthPepper(c.env)))) {
     return c.json({ success: false, error: 'invalid_client' }, 400);
   }
 

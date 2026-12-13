@@ -35,9 +35,10 @@ describe('purchase-order links helpers', () => {
     ).resolves.toEqual([
       { pre_order_id: 'order-1', po_id: 'po-1', po_no: 'PO-1', po_status: 'ordered' },
     ]);
+    expect(db.prepare.mock.calls[0][0]).toContain('poi.order_line_id');
   });
 
-  it('maps latest purchase prices once per variant id', async () => {
+  it('maps latest purchase prices once per variant id and filters out zero-received shortage-closed lines', async () => {
     const db = {
       prepare: vi.fn(() => ({
         bind: vi.fn(() => ({
@@ -58,5 +59,7 @@ describe('purchase-order links helpers', () => {
       'variant-1': 20,
       'variant-2': 15,
     });
+    expect(db.prepare.mock.calls[0][0]).toContain('COALESCE(poi2.received_qty, 0) > 0');
+    expect(db.prepare.mock.calls[0][0]).toContain('COALESCE(poi.received_qty, 0) > 0');
   });
 });

@@ -6,7 +6,7 @@
       :description="error || t('goodsOverview.permissionDeniedDesc')"
       home-to="/admin/forbidden"
       :home-text="t('common.viewDetails')"
-      @retry="init"
+      @retry="() => refreshOverview({ silent: false })"
     />
     <template v-else>
       <ManagementListShell
@@ -73,7 +73,7 @@
               :description="error || t('common.text.load_failed')"
             >
               <template #action>
-                <AppButton variant="secondary" :text="t('common.action.retry')" @click="init" />
+                <AppButton variant="secondary" :text="t('common.action.retry')" @click="() => refreshOverview({ silent: false })" />
               </template>
             </EmptyState>
           </div>
@@ -438,15 +438,17 @@
 </template>
 
 <script setup>
-import { ref, computed, onActivated, onDeactivated, watch } from 'vue';
+import { ref, computed, onMounted, onActivated, onDeactivated, onUnmounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { useAI } from '@/composables/useAI';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useGoodsOverview } from '@/composables/useGoodsOverview';
 import { API } from '@/utils/constants';
 import { ErrorCode } from '@/utils/error-codes';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -471,6 +473,7 @@ const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetch } = useAuth();
 const { setContext } = useAI();
+const { publishDomainRefresh, subscribeModule, getTopicVersion } = useAppRefreshBus();
 const router = useRouter();
 const {
   items,
@@ -535,8 +538,8 @@ const handleBatchStatusChange = async (status) => {
         type: 'success',
       });
       clearSelection();
-      // 刷新列表
-      init();
+      publishDomainRefresh('products');
+      await init({ silent: true });
     } else {
       addToast({
         message: result.message || result.error || t('common.operationFailed'),
@@ -544,8 +547,7 @@ const handleBatchStatusChange = async (status) => {
       });
     }
   } catch (e) {
-    console.error('Batch status change error:', e);
-    addToast({ message: t('common.networkError'), type: 'error' });
+    addToast({ message: extractErrorMessage(e, t('common.networkError')), type: 'error' });
   } finally {
     batchStatusProcessing.value = false;
   }
@@ -753,10 +755,65 @@ const handleCreatePO = async () => {
   }
 };
 
-// 使用 onActivated 代替 onMounted，确保在 keep-alive 环境下
-// 每次导航进入该页面时都会重新拉取最新数据
+let initialized = false;
+let lastGoodsVersion = getTopicVersion('goodsOverview');
+let lastOrdersVersion = getTopicVersion('orders');
+let stopGoodsSubscription = null;
+let stopOrdersSubscription = null;
+
+const syncSeenVersions = () => {
+  lastGoodsVersion = getTopicVersion('goodsOverview');
+  lastOrdersVersion = getTopicVersion('orders');
+};
+
+const refreshOverview = async ({ silent = false } = {}) => {
+  syncSeenVersions();
+  await init({ silent });
+  syncSeenVersions();
+};
+
+const startRefreshSubscriptions = () => {
+  if (!stopGoodsSubscription) {
+    stopGoodsSubscription = subscribeModule('goodsOverview', () => {
+      void refreshOverview({ silent: true });
+    });
+  }
+  if (!stopOrdersSubscription) {
+    stopOrdersSubscription = subscribeModule('orders', () => {
+      void refreshOverview({ silent: true });
+    });
+  }
+};
+
+const stopRefreshSubscriptions = () => {
+  stopGoodsSubscription?.();
+  stopGoodsSubscription = null;
+  stopOrdersSubscription?.();
+  stopOrdersSubscription = null;
+};
+
+onMounted(() => {
+  startRefreshSubscriptions();
+  if (!initialized) {
+    initialized = true;
+    void refreshOverview({ silent: false });
+  }
+});
+
+// Keep-Alive 切回仅在失活期间有业务领域版本变更时静默补刷，避免无意义全量重载与骨架闪烁
 onActivated(() => {
-  init();
+  startRefreshSubscriptions();
+  if (!initialized) {
+    initialized = true;
+    void refreshOverview({ silent: false });
+    return;
+  }
+  const dirty =
+    getTopicVersion('goodsOverview') !== lastGoodsVersion ||
+    getTopicVersion('orders') !== lastOrdersVersion;
+  if (dirty) {
+    void refreshOverview({ silent: true });
+  }
 });
 
 watch(selectedItems, (items) => {
@@ -775,10 +832,15 @@ watch(selectedItems, (items) => {
 });
 
 onDeactivated(() => {
+  stopRefreshSubscriptions();
   setContext({
     selectedId: null,
     selectedType: null,
   });
+});
+
+onUnmounted(() => {
+  stopRefreshSubscriptions();
 });
 </script>
 

@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { ref } from 'vue';
 import Dashboard from '../Dashboard.vue';
 
 const mocks = vi.hoisted(() => ({
@@ -160,5 +159,25 @@ describe('Dashboard order detail workflow', () => {
       name: 'Orders',
       query: { status: 'pending' },
     });
+  });
+
+  it('resets dashboardLoading to false on 403 forbidden error and avoids duplicate getOrder on refreshOrderDetail', async () => {
+    mocks.authFetchJson.mockRejectedValueOnce(
+      Object.assign(new Error('Forbidden'), { status: 403, data: { error: '需要 stats:read' } })
+    );
+    const wrapper = createWrapper();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(wrapper.vm.dashboardLoading).toBe(false);
+    expect(wrapper.vm.dashboardErrorCode).toBe('FORBIDDEN');
+
+    mocks.authFetchJson.mockResolvedValue({ success: true, data: { todayCount: 0 } });
+    mocks.getOrder.mockResolvedValue({ id: 'o-9', orderNo: 'SO-9' });
+    await wrapper.vm.viewOrder({ id: 'o-9', orderNo: 'SO-9' });
+    mocks.getOrder.mockClear();
+
+    await wrapper.vm.refreshOrderDetail();
+    // 仅由 refreshOrderDetailBase 请求一次 getOrder，不再二次重复请求
+    expect(mocks.getOrder).toHaveBeenCalledTimes(1);
   });
 });

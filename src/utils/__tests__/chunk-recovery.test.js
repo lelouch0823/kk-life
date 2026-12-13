@@ -147,4 +147,23 @@ describe('chunk-recovery', () => {
     expect(deleteCache).toHaveBeenCalledTimes(3);
     expect(deleteCache).not.toHaveBeenCalledWith('custom-unrelated-cache');
   });
+
+  it('shows manual prompt without force-reloading when browser is offline', () => {
+    const storage = createMemoryStorage();
+    const navigate = vi.fn();
+    const reload = vi.fn();
+    const { chunkRecoveryNeeded } = useChunkRecovery();
+
+    const triggered = recoverFromChunkError('/admin/orders', {
+      storage,
+      navigate,
+      reload,
+      isOnline: () => false,
+    });
+
+    expect(triggered).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(chunkRecoveryNeeded.value).toBe(true);
+  });
 });

@@ -4,40 +4,32 @@
  * 鉴权：Header Authorization: Bearer <CRON_SECRET>
  */
 
-import { success, error } from '../utils/response.js';
+import { success } from '../utils/response.js';
+import { guardCronRoute } from '../../lib/cron/runner.js';
 import { performStreamingBackup, cleanupOldBackups } from '../utils/backup-utils.js';
-import { isCronAuthorized } from '../utils/cron-auth.js';
 
 export async function onRequest(context) {
-  const { env, request } = context;
+  return guardCronRoute(context, {
+    scope: 'backup',
+    leaseMs: 180_000,
+    allowedMethods: ['GET', 'POST'],
+    handler: async ({ env }) => {
+      const { filename, compressedSize, originalSize, tables } = await performStreamingBackup(env);
+      const deletedCount = await cleanupOldBackups(env, 7);
 
-  // 1. 鉴权
-  if (!isCronAuthorized(request, env)) {
-    return error('Unauthorized', 401);
-  }
-
-  try {
-    // 2. 执行备份
-    const { filename, compressedSize, originalSize, tables } = await performStreamingBackup(env);
-
-    // 3. 执行清理 (保留最近 7 个)
-    const deletedCount = await cleanupOldBackups(env, 7);
-
-    return success(
-      {
-        backup: filename,
-        size: compressedSize,
-        originalSize,
-        tables,
-        cleanup: {
-          deleted: deletedCount,
-          keep: 7,
+      return success(
+        {
+          backup: filename,
+          size: compressedSize,
+          originalSize,
+          tables,
+          cleanup: {
+            deleted: deletedCount,
+            keep: 7,
+          },
         },
-      },
-      'Automatic backup completed'
-    );
-  } catch (err) {
-    console.error('Cron Backup failed:', err);
-    return error('Cron Backup Failed', 500);
-  }
+        'Automatic backup completed'
+      );
+    },
+  });
 }

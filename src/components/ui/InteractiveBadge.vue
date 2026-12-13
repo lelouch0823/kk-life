@@ -1,7 +1,7 @@
 <template>
   <span
     v-if="numericCount > 0"
-    class="kk-interactive-badge sales-editorial-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-semibold text-(--text-inverse)"
+    class="kk-interactive-badge inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] leading-none font-semibold text-(--text-inverse)"
     :class="[hasExternalPosition ? '' : 'relative', { 'is-bumping': isBumping }]"
     :style="badgeStyle"
   >
@@ -44,7 +44,7 @@ const badgeStyle = computed(() => {
   if (props.tone === 'primary') {
     return { backgroundColor: 'var(--color-primary)' };
   }
-  return { backgroundColor: 'var(--sales-gold-deep, var(--color-primary))' };
+  return { backgroundColor: 'var(--color-accent-deep, var(--color-primary))' };
 });
 
 const bumpSeq = ref(0);
@@ -95,7 +95,7 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: -2px;
   border-radius: 9999px;
-  border: 1.5px solid var(--sales-gold, var(--color-primary));
+  border: 1.5px solid var(--color-accent, var(--color-primary));
   pointer-events: none;
   animation: kk-badge-ripple 440ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
 }

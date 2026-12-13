@@ -1,4 +1,3 @@
-<!-- eslint-disable vue/no-mutating-props -->
 <template>
   <!-- 值归档确认弹窗 -->
   <Modal

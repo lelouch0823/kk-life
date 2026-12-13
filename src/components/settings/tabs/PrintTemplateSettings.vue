@@ -10,6 +10,27 @@
       "
       icon="document-text"
     >
+      <div
+        v-if="loadStatus === 'error'"
+        role="alert"
+        data-testid="settings-load-error-banner"
+        class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/30 bg-(--color-danger-bg) px-4 py-3 text-sm text-(--color-danger-text)"
+      >
+        <div class="flex min-w-0 flex-1 items-center gap-2">
+          <AppIcon name="exclamation-triangle" class="size-4 shrink-0" />
+          <span>{{
+            loadError ||
+            t(
+              'settings.loadFailedBanner',
+              '配置加载失败，已禁用保存以防止空值覆盖服务端设置。'
+            )
+          }}</span>
+        </div>
+        <AppButton type="button" variant="white" size="sm" @click="reload">
+          {{ t('common.retry', '重试') }}
+        </AppButton>
+      </div>
+
       <form class="space-y-6" @submit.prevent="saveSettings">
         <AppCard padding="p-4 sm:p-5">
           <div class="space-y-4">
@@ -20,8 +41,11 @@
               }}</label>
               <AppInput
                 v-model="form.PRINT_COMPANY_NAME"
+                :disabled="!canSave"
                 type="text"
-                :placeholder="t('settings.printTemplate.companyNamePlaceholder', 'e.g. B1OCK Index')"
+                :placeholder="
+                  t('settings.printTemplate.companyNamePlaceholder', 'e.g. Acme Studio Ltd.')
+                "
               />
               <p class="text-secondary text-xs">
                 {{ t('settings.printTemplate.companyNameDesc', 'Displayed in the document header.') }}
@@ -35,6 +59,7 @@
               }}</label>
               <AppInput
                 v-model="form.PRINT_COMPANY_LOGO"
+                :disabled="!canSave"
                 type="url"
                 placeholder="https://example.com/logo.png"
               />
@@ -66,6 +91,7 @@
               }}</label>
               <AppInput
                 v-model="form.PRINT_COMPANY_ADDRESS"
+                :disabled="!canSave"
                 type="text"
                 :placeholder="
                   t('settings.printTemplate.companyAddressPlaceholder', 'e.g. 123 Main St, City')
@@ -80,6 +106,7 @@
               }}</label>
               <AppInput
                 v-model="form.PRINT_COMPANY_PHONE"
+                :disabled="!canSave"
                 type="text"
                 :placeholder="
                   t('settings.printTemplate.companyPhonePlaceholder', 'e.g. +86 123-4567-8900')
@@ -90,6 +117,7 @@
             <!-- 主题色 -->
             <AppColorInput
               v-model="form.PRINT_TEMPLATE_ACCENT_COLOR"
+              :disabled="!canSave"
               :label="t('settings.printTemplate.accentColor', 'Accent Color')"
               :hint="
                 t(
@@ -109,6 +137,7 @@
             }}</label>
             <AppInput
               v-model="form.PRINT_FOOTER_TEXT"
+              :disabled="!canSave"
               type="text"
               :placeholder="
                 t(
@@ -128,7 +157,7 @@
           </div>
         </AppCard>
 
-        <!-- 预览 -->
+        <!-- 打印纸张预览（强制浅色纸面与深色油墨 token 隔离，暗黑模式下仍可读） -->
         <AppCard padding="p-4">
           <div class="mb-3 flex items-center justify-between">
             <h4 class="text-primary text-sm font-medium">
@@ -136,7 +165,7 @@
             </h4>
           </div>
           <div
-            class="max-w-[400px] overflow-hidden rounded border border-(--border-color) bg-white p-4 text-xs"
+            class="print-paper-preview max-w-[400px] overflow-hidden rounded border p-4 text-xs shadow-sm"
           >
             <div
               class="flex items-start justify-between border-b-2 pb-2"
@@ -180,6 +209,7 @@
             type="submit"
             variant="primary"
             :loading="saving"
+            :disabled="!canSave || saving"
             :text="saving ? t('settings.saving', 'Saving...') : t('settings.save', 'Save Changes')"
           >
             <template v-if="!saving" #icon-left>
@@ -202,11 +232,18 @@ import AppColorInput from '@/components/ui/AppColorInput.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import { useI18n } from '@/composables/useI18n';
-import { usePrintTemplate } from '@/composables/usePrintTemplate';
+import { useAuth } from '@/composables/useAuth';
+import {
+  sanitizePrintAccentColor,
+  sanitizePrintLogoUrl,
+  usePrintTemplate,
+} from '@/composables/usePrintTemplate';
 import { useSettingsBatchSave } from '@/composables/useSettingsBatchSave';
+import { useSettingsForm } from '@/composables/useSettingsForm';
 
 const { t } = useI18n();
-const { loadSettings, printTemplateSettings, DEFAULT_SETTINGS } = usePrintTemplate();
+const { authFetch } = useAuth();
+const { printTemplateSettings, DEFAULT_SETTINGS } = usePrintTemplate();
 const { saving, saveSettings: batchSave } = useSettingsBatchSave(() => {
   Object.assign(printTemplateSettings.value, form);
 });
@@ -222,7 +259,6 @@ const form = reactive({
   PRINT_TEMPLATE_ACCENT_COLOR: DEFAULT_SETTINGS.PRINT_TEMPLATE_ACCENT_COLOR,
 });
 
-// 当 Logo URL 变化时重置错误状态
 watch(
   () => form.PRINT_COMPANY_LOGO,
   () => {
@@ -230,29 +266,64 @@ watch(
   }
 );
 
-const loadCurrentSettings = async () => {
-  await loadSettings(true);
-  form.PRINT_COMPANY_NAME = printTemplateSettings.value.PRINT_COMPANY_NAME;
-  form.PRINT_COMPANY_LOGO = printTemplateSettings.value.PRINT_COMPANY_LOGO;
-  form.PRINT_COMPANY_ADDRESS = printTemplateSettings.value.PRINT_COMPANY_ADDRESS;
-  form.PRINT_COMPANY_PHONE = printTemplateSettings.value.PRINT_COMPANY_PHONE;
-  form.PRINT_FOOTER_TEXT = printTemplateSettings.value.PRINT_FOOTER_TEXT;
-  form.PRINT_SHOW_QR_CODE = printTemplateSettings.value.PRINT_SHOW_QR_CODE;
-  form.PRINT_TEMPLATE_ACCENT_COLOR = printTemplateSettings.value.PRINT_TEMPLATE_ACCENT_COLOR;
-};
+const { loadStatus, loadError, canSave, reload, markClean } = useSettingsForm({
+  fallbackError: t('common.loadFailed', 'Failed to load settings'),
+  load: async () => {
+    const res = await authFetch('/api/manage/settings');
+    const json = await res.json();
+    if (!json?.success) {
+      throw new Error(json?.error || t('common.loadFailed', 'Failed to load settings'));
+    }
+    const pt = json.data?.printTemplate || {};
+    const hydrated = {
+      PRINT_COMPANY_NAME: pt.PRINT_COMPANY_NAME || DEFAULT_SETTINGS.PRINT_COMPANY_NAME,
+      PRINT_COMPANY_LOGO: sanitizePrintLogoUrl(pt.PRINT_COMPANY_LOGO),
+      PRINT_COMPANY_ADDRESS: pt.PRINT_COMPANY_ADDRESS || DEFAULT_SETTINGS.PRINT_COMPANY_ADDRESS,
+      PRINT_COMPANY_PHONE: pt.PRINT_COMPANY_PHONE || DEFAULT_SETTINGS.PRINT_COMPANY_PHONE,
+      PRINT_FOOTER_TEXT: pt.PRINT_FOOTER_TEXT || DEFAULT_SETTINGS.PRINT_FOOTER_TEXT,
+      PRINT_SHOW_QR_CODE: pt.PRINT_SHOW_QR_CODE || DEFAULT_SETTINGS.PRINT_SHOW_QR_CODE,
+      PRINT_TEMPLATE_ACCENT_COLOR: sanitizePrintAccentColor(pt.PRINT_TEMPLATE_ACCENT_COLOR),
+    };
+    Object.assign(printTemplateSettings.value, hydrated);
+    Object.assign(form, hydrated);
+  },
+  getSnapshot: () => JSON.stringify(form),
+});
 
-const saveSettings = () =>
-  batchSave([
+const saveSettings = async () => {
+  if (!canSave.value) return;
+  const result = await batchSave([
     { key: 'PRINT_COMPANY_NAME', value: form.PRINT_COMPANY_NAME, category: 'printTemplate' },
     { key: 'PRINT_COMPANY_LOGO', value: form.PRINT_COMPANY_LOGO, category: 'printTemplate' },
     { key: 'PRINT_COMPANY_ADDRESS', value: form.PRINT_COMPANY_ADDRESS, category: 'printTemplate' },
     { key: 'PRINT_COMPANY_PHONE', value: form.PRINT_COMPANY_PHONE, category: 'printTemplate' },
     { key: 'PRINT_FOOTER_TEXT', value: form.PRINT_FOOTER_TEXT, category: 'printTemplate' },
     { key: 'PRINT_SHOW_QR_CODE', value: form.PRINT_SHOW_QR_CODE, category: 'printTemplate' },
-    { key: 'PRINT_TEMPLATE_ACCENT_COLOR', value: form.PRINT_TEMPLATE_ACCENT_COLOR, category: 'printTemplate' },
+    {
+      key: 'PRINT_TEMPLATE_ACCENT_COLOR',
+      value: form.PRINT_TEMPLATE_ACCENT_COLOR,
+      category: 'printTemplate',
+    },
   ]);
+  if (result.ok) {
+    markClean();
+  }
+};
 
 onMounted(() => {
-  loadCurrentSettings();
+  void reload();
 });
 </script>
+
+<style scoped>
+.print-paper-preview {
+  color-scheme: light;
+  background-color: var(--color-white, #ffffff);
+  color: var(--color-gray-900);
+  border-color: var(--color-gray-200);
+  --text-main: var(--color-gray-900);
+  --text-secondary: var(--color-gray-600);
+  --text-muted: var(--color-gray-500);
+  --border-color: var(--color-gray-200);
+}
+</style>

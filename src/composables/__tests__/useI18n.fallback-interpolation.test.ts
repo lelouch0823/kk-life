@@ -13,21 +13,21 @@ describe('useI18n fallback interpolation', () => {
     ).toBe('有 3 条记录失败（原因：超时）');
   });
 
-  it('resolves newly repaired keys in both zh-CN and en-US with interpolation', () => {
+  it('resolves newly repaired keys in both zh-CN and en-US with interpolation', async () => {
     const { t, setLocale } = useI18n();
 
-    setLocale('zh-CN');
+    await setLocale('zh-CN');
     expect(t('order.print.partialDetailLoaded', { count: 2 })).toBe(
       '有 2 个订单详情获取失败，仅打印其余订单'
     );
     expect(t('purchaseOrder.form.removeItem')).toBe('移除采购商品');
 
-    setLocale('en-US');
+    await setLocale('en-US');
     expect(t('order.print.partialDetailLoaded', { count: 2 })).toBe(
       'Failed to fetch 2 order details; printing the rest only.'
     );
     expect(t('purchaseOrder.form.removeItem')).toBe('Remove item');
 
-    setLocale('zh-CN');
+    await setLocale('zh-CN');
   });
 });

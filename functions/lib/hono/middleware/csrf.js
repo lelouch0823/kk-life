@@ -1,4 +1,5 @@
 import { MSG } from '../../../_shared/utils.js';
+import { isRemoteProtectedEnv } from '../../../api/utils/secret-guard.js';
 
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -40,17 +41,15 @@ function parseAllowedOrigins(env = {}) {
 
 /**
  * 本地开发 Vite 代理场景兼容：
- * 1. 当 Vite（localhost:3000）使用 changeOrigin 代理到 Wrangler（127.0.0.1:8080）时，
- *    请求双端均处于本机回环地址且非生产环境，允许通过；
- * 2. 仅当显式 ENVIRONMENT=development 时，额外放行局域网私有 IP / .local 来源经 Vite
- *    代理到本机开发服务（如手机访问 http://192.168.x.x:3000 -> 127.0.0.1:8080）；
- * 任何外部站点、preview 或 production 环境异源一律 403。
+ * - 远端受保护环境（production / preview）一律严格返回 false（fail-closed）；
+ * - 非远端环境双端均为 loopback 允许通过；
+ * - 仅显式 ENVIRONMENT=development 允许局域网私有 IP / .local 经 Vite 代理到本机开发服务。
  */
 function isLocalLoopbackDevOriginPair(requestUrl, originUrl, env = {}) {
-  const envName = String(env?.ENVIRONMENT || '').toLowerCase();
-  if (envName === 'production') {
+  if (isRemoteProtectedEnv(env)) {
     return false;
   }
+  const envName = String(env?.ENVIRONMENT || '').trim().toLowerCase();
   const reqHost = String(requestUrl.hostname || '').toLowerCase();
   const originHost = String(originUrl.hostname || '').toLowerCase();
   if (LOOPBACK_HOSTS.has(reqHost) && LOOPBACK_HOSTS.has(originHost)) {
@@ -67,11 +66,29 @@ function isLocalLoopbackDevOriginPair(requestUrl, originUrl, env = {}) {
   return false;
 }
 
+function isTrustedRequestSource(requestUrl, sourceHeader, env) {
+  if (!sourceHeader) return false;
+  try {
+    const sourceUrl = new URL(sourceHeader);
+    const requestOrigin = requestUrl.origin;
+    const sourceOrigin = sourceUrl.origin;
+    if (sourceOrigin === requestOrigin) return true;
+    const allowedOrigins = parseAllowedOrigins(env);
+    if (allowedOrigins.includes(sourceOrigin)) return true;
+    if (isLocalLoopbackDevOriginPair(requestUrl, sourceUrl, env)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * 全站 Cookie 写请求 CSRF 同源守卫：
- * 仅作用于基于 Cookie 的状态变更请求（POST/PUT/PATCH/DELETE）；
- * 非 Cookie 场景（Bearer / X-API-Key）及外部 Webhook 豁免；
- * 校验 Origin 或 Sec-Fetch-Site，阻断跨站伪造写请求。
+ * 全站 Cookie 写请求 CSRF 同源守卫（CORE-05）：
+ * - 仅在非 Cookie 显式凭据（非空 Authorization Bearer 或非空 X-API-Key）时豁免；
+ *   与 authMiddleware 的严格优先级（Bearer > X-API-Key > Cookie，绝不从假 X-API-Key 回退 Cookie）形成闭环。
+ * - `Sec-Fetch-Site` 与 `CORS_ORIGINS` 白名单协同：
+ *   若浏览器发送 `Sec-Fetch-Site: cross-site/same-site`，仅当携带受信任 `Origin`/`Referer`
+ *   （命中 `requestOrigin`、`CORS_ORIGINS` 白名单或本地 dev loopback）才放行，否则一律 403。
  */
 export const csrfOriginGuardMiddleware = async (c, next) => {
   const method = String(c.req.method || 'GET').toUpperCase();
@@ -83,7 +100,7 @@ export const csrfOriginGuardMiddleware = async (c, next) => {
     return next();
   }
 
-  // 非 Cookie 场景（显式非空 Authorization Bearer 或非空 X-API-Key）不受浏览器 Cookie CSRF 影响
+  // 非 Cookie 场景：authMiddleware 保证携带 Bearer 或 X-API-Key 时绝不会回退消费 Cookie
   const authHeader = c.req.header('Authorization') || '';
   const hasNonEmptyBearer = authHeader.startsWith('Bearer ') && authHeader.slice(7).trim().length > 0;
   const hasApiKey = Boolean(String(c.req.header('X-API-Key') || '').trim());
@@ -91,31 +108,29 @@ export const csrfOriginGuardMiddleware = async (c, next) => {
     return next();
   }
 
-  const secFetchSite = String(c.req.header('Sec-Fetch-Site') || '').toLowerCase();
-  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
-    return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
-  }
-
   const origin = c.req.header('Origin');
   const referer = c.req.header('Referer');
   const sourceHeader = origin || referer;
-  if (sourceHeader) {
-    try {
-      const requestUrl = new URL(c.req.url);
-      const sourceUrl = new URL(sourceHeader);
-      const requestOrigin = requestUrl.origin;
-      const sourceOrigin = sourceUrl.origin;
-      const allowedOrigins = parseAllowedOrigins(c.env);
-      if (
-        sourceOrigin !== requestOrigin &&
-        !allowedOrigins.includes(sourceOrigin) &&
-        !isLocalLoopbackDevOriginPair(requestUrl, sourceUrl, c.env)
-      ) {
-        return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
-      }
-    } catch {
+  const secFetchSite = String(c.req.header('Sec-Fetch-Site') || '').trim().toLowerCase();
+
+  let requestUrl;
+  try {
+    requestUrl = new URL(c.req.url);
+  } catch {
+    return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+  }
+
+  // 浏览器标明非 same-origin / none（例如 cross-site / same-site）：必须提供命中白名单的 Origin/Referer
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    if (!sourceHeader || !isTrustedRequestSource(requestUrl, sourceHeader, c.env)) {
       return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
     }
+    return next();
+  }
+
+  // 未携带 Sec-Fetch-Site 或为 same-origin/none 时，若携带 Origin/Referer 仍强制校验其受信任性
+  if (sourceHeader && !isTrustedRequestSource(requestUrl, sourceHeader, c.env)) {
+    return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
   }
 
   return next();

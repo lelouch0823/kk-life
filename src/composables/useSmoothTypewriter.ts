@@ -1,133 +1,132 @@
-import { ref, onScopeDispose, type Ref } from 'vue';
+import { getCurrentScope, onScopeDispose, ref, type Ref } from 'vue';
+
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+function splitGraphemes(text: string): string[] {
+  if (!text) return [];
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(text), (item) => item.segment);
+  }
+  // 降级：Array.from 按 Unicode 码点切分，绝不劈裂 UTF-16 代理对
+  return Array.from(text);
+}
 
 /**
- * SOTA 丝滑打字机效果 Composable
- * =================================
+ * SOTA 丝滑打字机效果 Composable（字素簇/Unicode 码点安全版）
  *
- * 提供一种自适应的打字渲染效果，用于平滑网络传输产生的文字块抖动。
- *
- * 特色：
- * - 自适应速度：如果缓冲区堆积过多，会自动加速（延迟补偿）。
- * - RAF 渲染：使用 requestAnimationFrame 实现原生 60fps 的流畅度。
- * - 响应式输出：直接提供用于界面显示的字符串响应式引用。
+ * - 使用 Intl.Segmenter / Array.from 按完整字素推进，彻底避免 Emoji / ZWJ / 罕见汉字被劈裂为乱码；
+ * - 自适应速度补偿 + RAF 60fps；
+ * - 安全守卫 `getCurrentScope()`，避免组件外调用产生 Vue 生命周期警告。
  */
 export function useSmoothTypewriter() {
-    /** 界面当前显示的文本内容 */
-    const displayedContent: Ref<string> = ref('');
-    /** 完整的目标内容（用于 markdown 渲染） */
-    const fullContent: Ref<string> = ref('');
-    /** 是否正在打字中 */
-    const isTyping: Ref<boolean> = ref(false);
+  /** 界面当前显示的文本内容 */
+  const displayedContent: Ref<string> = ref('');
+  /** 完整的目标内容（用于 markdown 渲染） */
+  const fullContent: Ref<string> = ref('');
+  /** 是否正在打字中 */
+  const isTyping: Ref<boolean> = ref(false);
 
-    let targetContent = '';    // 最终需要显示的完整目标文本
-    let lastFrameTime = 0;     // 上一帧的时间戳
-    let accumulatedTime = 0;   // 累积未处理的时间毫秒
-    let rafId: number | null = null;          // requestAnimationFrame 的 ID
+  let targetContent = '';
+  let targetSegments: string[] = [];
+  let displayedSegmentCount = 0;
+  let lastFrameTime = 0;
+  let accumulatedTime = 0;
+  let rafId: number | null = null;
 
-    // 组件卸载时自动清理定时器
-    onScopeDispose(() => {
-        if (rafId) {
-            cancelAnimationFrame(rafId);
-            rafId = null;
-        }
-    });
+  const stopRaf = (): void => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
 
-    // 参数配置
-    const BASE_SPEED = 20;     // 基础速度：字符间隔毫秒 (约 50 字/秒)
-    const MIN_SPEED = 5;       // 最高速度：加速模式下的最小间隔
-    const MAX_LAG_CHARS = 50;  // 积压阈值：如果缓冲区超过 50 字，开始线性加速
+  if (getCurrentScope()) {
+    onScopeDispose(stopRaf);
+  }
 
-    /**
-     * 帧渲染计时器
-     * @param timestamp - 当前帧时间戳
-     */
-    const tick = (timestamp: number): void => {
-        if (!lastFrameTime) lastFrameTime = timestamp;
-        const deltaTime = timestamp - lastFrameTime;
-        lastFrameTime = timestamp;
+  const BASE_SPEED = 20;
+  const MIN_SPEED = 5;
+  const MAX_LAG_CHARS = 50;
 
-        accumulatedTime += deltaTime;
+  const tick = (timestamp: number): void => {
+    if (!lastFrameTime) lastFrameTime = timestamp;
+    const deltaTime = timestamp - lastFrameTime;
+    lastFrameTime = timestamp;
 
-        // 根据剩余字数动态计算打字速度（缓冲区越大，速度越快）
-        const charsRemaining = targetContent.length - displayedContent.value.length;
-        let currentSpeed = BASE_SPEED;
+    accumulatedTime += deltaTime;
 
-        if (charsRemaining > MAX_LAG_CHARS) {
-            // 线性加速：每多出一个字，速度缩短 1ms，直到达到 MIN_SPEED
-            currentSpeed = Math.max(MIN_SPEED, BASE_SPEED - (charsRemaining - MAX_LAG_CHARS));
-        }
+    const charsRemaining = targetSegments.length - displayedSegmentCount;
+    let currentSpeed = BASE_SPEED;
 
-        // 处理当前帧应当显示的字符数量
-        while (accumulatedTime >= currentSpeed && displayedContent.value.length < targetContent.length) {
-            const nextChar = targetContent[displayedContent.value.length];
-            displayedContent.value += nextChar;
-            accumulatedTime -= currentSpeed;
-        }
+    if (charsRemaining > MAX_LAG_CHARS) {
+      currentSpeed = Math.max(MIN_SPEED, BASE_SPEED - (charsRemaining - MAX_LAG_CHARS));
+    }
 
-        // 如果还有未显示的内容，继续申请下一帧
-        if (displayedContent.value.length < targetContent.length) {
-            isTyping.value = true;
-            rafId = requestAnimationFrame(tick);
-        } else {
-            // 渲染完成，重置状态
-            isTyping.value = false;
-            rafId = null;
-            lastFrameTime = 0;
-            accumulatedTime = 0;
-        }
-    };
+    let appended = '';
+    while (accumulatedTime >= currentSpeed && displayedSegmentCount < targetSegments.length) {
+      appended += targetSegments[displayedSegmentCount];
+      displayedSegmentCount += 1;
+      accumulatedTime -= currentSpeed;
+    }
 
-    /**
-     * 将新内容推入打字机缓冲区。
-     * @param content - 接收到的流式文本片段。
-     */
-    const push = (content: string): void => {
-        if (!content) return;
-        targetContent += content;
-        fullContent.value = targetContent; // 同步更新响应式完整内容
+    if (appended) {
+      displayedContent.value += appended;
+    }
 
-        // 如果渲染循环未开启，则启动它
-        if (!rafId) {
-            isTyping.value = true;
-            lastFrameTime = 0;
-            rafId = requestAnimationFrame(tick);
-        }
-    };
+    if (displayedSegmentCount < targetSegments.length) {
+      isTyping.value = true;
+      rafId = requestAnimationFrame(tick);
+    } else {
+      isTyping.value = false;
+      rafId = null;
+      lastFrameTime = 0;
+      accumulatedTime = 0;
+    }
+  };
 
-    /**
-     * 立即完成打字（跳过动画直接显示全部内容）。
-     */
-    const finish = (): void => {
-        displayedContent.value = targetContent;
-        if (rafId) {
-            cancelAnimationFrame(rafId);
-            rafId = null;
-        }
-        isTyping.value = false;
-    };
+  const push = (content: string): void => {
+    if (!content) return;
+    targetContent += content;
+    targetSegments = splitGraphemes(targetContent);
+    fullContent.value = targetContent;
 
-    /**
-     * 重置打字机状态。
-     */
-    const reset = (): void => {
-        targetContent = '';
-        displayedContent.value = '';
-        fullContent.value = ''; // 重置完整内容
-        isTyping.value = false;
-        if (rafId) {
-            cancelAnimationFrame(rafId);
-            rafId = null;
-        }
-        lastFrameTime = 0;
-        accumulatedTime = 0;
-    };
+    if (rafId === null) {
+      isTyping.value = true;
+      lastFrameTime = 0;
+      rafId = requestAnimationFrame(tick);
+    }
+  };
 
-    return {
-        fullContent,
-        displayedContent,
-        isTyping,
-        push,
-        finish,
-        reset
-    };
+  const finish = (): void => {
+    displayedContent.value = targetContent;
+    displayedSegmentCount = targetSegments.length;
+    stopRaf();
+    isTyping.value = false;
+    lastFrameTime = 0;
+    accumulatedTime = 0;
+  };
+
+  const reset = (): void => {
+    targetContent = '';
+    targetSegments = [];
+    displayedSegmentCount = 0;
+    displayedContent.value = '';
+    fullContent.value = '';
+    isTyping.value = false;
+    stopRaf();
+    lastFrameTime = 0;
+    accumulatedTime = 0;
+  };
+
+  return {
+    fullContent,
+    displayedContent,
+    isTyping,
+    push,
+    finish,
+    reset,
+  };
 }

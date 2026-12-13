@@ -2,12 +2,14 @@ import { ref, computed } from 'vue';
 import { useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 import { getItemMatchKey } from '@/utils/import-match-keys';
+import { extractErrorMessage } from '@/utils/api-helpers';
 
 export function useImportImageMatch({ t, addToast, parsedItems, workflow }) {
   const { authFetch } = useAuth();
 
   const imageUploadFiles = ref([]);
   const imageMatches = ref(new Map());
+  const failedImageUploads = ref([]);
 
   const handleImageFiles = (files) => {
     const fileArray = Array.from(files || []);
@@ -27,7 +29,10 @@ export function useImportImageMatch({ t, addToast, parsedItems, workflow }) {
       );
 
       if (match) {
-        newMatches.set(getItemMatchKey(item), match);
+        const key = getItemMatchKey(item);
+        if (key) {
+          newMatches.set(key, match);
+        }
       }
     });
     imageMatches.value = newMatches;
@@ -55,40 +60,62 @@ export function useImportImageMatch({ t, addToast, parsedItems, workflow }) {
     }
 
     const requestId = workflow.getImageUploadRequestId();
+    failedImageUploads.value = [];
     // loading is managed by the caller
     try {
       const matches = Array.from(imageMatches.value.entries());
       let uploadedCount = 0;
       let failedCount = 0;
+      const failures = [];
 
       for (const [key, file] of matches) {
-        const formData = new FormData();
-        formData.append('file', file);
+        try {
+          const formData = new FormData();
+          formData.append('file', file);
 
-        const res = await authFetch(`${API.MANAGE_UPLOAD}?context=product`, {
-          method: 'POST',
-          body: formData,
-        });
-        if (!workflow.isImageUploadActive(requestId)) return { cancelled: true };
-        const data = await res.json();
-        if (!workflow.isImageUploadActive(requestId)) return { cancelled: true };
+          const res = await authFetch(`${API.MANAGE_UPLOAD}?context=product`, {
+            method: 'POST',
+            body: formData,
+          });
+          if (!workflow.isImageUploadActive(requestId)) return { cancelled: true };
+          const data = await res.json();
+          if (!workflow.isImageUploadActive(requestId)) return { cancelled: true };
 
-        if (data.success) {
-          const item = parsedItems.value.find((i) => getItemMatchKey(i) === key);
-          if (item) {
-            item.images = [data.result.id];
-            delete item.image_url;
+          const uploadedId = data?.result?.id;
+          if (data?.success && uploadedId) {
+            const matchedItems = parsedItems.value.filter((i) => getItemMatchKey(i) === key);
+            matchedItems.forEach((item) => {
+              item.image_id = uploadedId;
+              item.images = [uploadedId];
+              delete item.image_url;
+            });
+            uploadedCount++;
+          } else {
+            failedCount++;
+            failures.push({
+              key,
+              fileName: file?.name || key,
+              reason: data?.error || data?.message || t('common.operationFailed'),
+            });
           }
-          uploadedCount++;
-        } else {
+        } catch (err) {
+          if (!workflow.isImageUploadActive(requestId)) return { cancelled: true };
           failedCount++;
+          failures.push({
+            key,
+            fileName: file?.name || key,
+            reason: extractErrorMessage(err, t('common.operationFailed')),
+          });
         }
       }
 
       if (!workflow.isImageUploadActive(requestId)) return { cancelled: true };
+      failedImageUploads.value = failures;
+
       if (uploadedCount === 0) {
+        const firstReason = failures[0]?.reason || t('common.operationFailed');
         addToast({
-          message: t('product.import.upload_failed', { message: t('common.operationFailed') }),
+          message: t('product.import.upload_failed', { message: firstReason }),
           type: 'error',
         });
         return { cancelled: true };
@@ -97,8 +124,8 @@ export function useImportImageMatch({ t, addToast, parsedItems, workflow }) {
         addToast({
           message: t(
             'product.import.upload_partial',
-            { success: uploadedCount, failed: failedCount },
-            `已上传 ${uploadedCount} 张图片，${failedCount} 张失败`
+            '已上传 {success} 张图片，{failed} 张失败',
+            { success: uploadedCount, failed: failedCount }
           ),
           type: 'warning',
         });
@@ -112,8 +139,12 @@ export function useImportImageMatch({ t, addToast, parsedItems, workflow }) {
       return { cancelled: false };
     } catch (e) {
       if (!workflow.isImageUploadActive(requestId)) return { cancelled: true };
-      console.error(e);
-      addToast({ message: t('product.import.upload_failed', { message: e.message }), type: 'error' });
+      addToast({
+        message: t('product.import.upload_failed', {
+          message: extractErrorMessage(e, t('common.operationFailed')),
+        }),
+        type: 'error',
+      });
       return { cancelled: true };
     }
   };
@@ -121,11 +152,13 @@ export function useImportImageMatch({ t, addToast, parsedItems, workflow }) {
   const resetImageMatch = () => {
     imageUploadFiles.value = [];
     imageMatches.value = new Map();
+    failedImageUploads.value = [];
   };
 
   return {
     imageUploadFiles,
     imageMatches,
+    failedImageUploads,
     handleImageFiles,
     performImageMatch,
     processedImagesCount,

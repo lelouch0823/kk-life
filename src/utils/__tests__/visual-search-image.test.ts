@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatEditorialPrice } from '../sales-editorial';
 import {
   clampCropRect,
   computeCropPixelGeometry,
@@ -14,6 +15,10 @@ describe('src/utils/visual-search-image', () => {
     expect(validateRawImageFile(null)).toEqual({ ok: false, reason: 'MISSING' });
     expect(
       validateRawImageFile({ name: 'doc.pdf', type: 'application/pdf', size: 1024 })
+    ).toEqual({ ok: false, reason: 'INVALID_TYPE' });
+    // 严格拒绝 SVG（防止前端 SVG 载荷进入 canvas/视觉识别链路）
+    expect(
+      validateRawImageFile({ name: 'vector.svg', type: 'image/svg+xml', size: 1024 })
     ).toEqual({ ok: false, reason: 'INVALID_TYPE' });
     expect(
       validateRawImageFile({
@@ -56,5 +61,20 @@ describe('src/utils/visual-search-image', () => {
     const keptNative = computeCropPixelGeometry(400, 300, { x: 0, y: 0, w: 1, h: 1 }, 640);
     expect(keptNative.outWidth).toBe(400);
     expect(keptNative.outHeight).toBe(300);
+  });
+
+  it('formats editorial prices accurately across locales including comma decimal separators', () => {
+    const cny = formatEditorialPrice(1280.5, 'CNY', 'zh-CN');
+    expect(cny).not.toBeNull();
+    expect(cny?.symbol).toBe('¥');
+    expect(cny?.int).toBe('1,280');
+    expect(cny?.dec).toBe('50');
+    expect(cny?.decimalSeparator).toBe('.');
+
+    const eurDe = formatEditorialPrice(1280.5, 'EUR', 'de-DE');
+    expect(eurDe).not.toBeNull();
+    expect(eurDe?.symbol).toBe('€');
+    expect(eurDe?.dec).toBe('50');
+    expect(eurDe?.decimalSeparator).toBe(',');
   });
 });

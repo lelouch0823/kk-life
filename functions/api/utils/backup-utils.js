@@ -497,6 +497,8 @@ function takeExactBytes(pendingChunks, exactSize) {
   return part;
 }
 
+export const MIN_R2_MULTIPART_SIZE = 5 * 1024 * 1024;
+
 export async function uploadCompressedStreamToR2({
   bucket,
   key,
@@ -505,11 +507,20 @@ export async function uploadCompressedStreamToR2({
   baseCustomMetadata,
   getOriginalSize,
   multipartPartSize = DEFAULT_R2_MULTIPART_SIZE,
+  enforceMinPartSize = false,
 }) {
-  const normalizedPartSize =
-    Number.isInteger(multipartPartSize) && multipartPartSize > 0
-      ? multipartPartSize
-      : DEFAULT_R2_MULTIPART_SIZE;
+  if (
+    multipartPartSize !== undefined &&
+    (!Number.isInteger(multipartPartSize) || multipartPartSize <= 0)
+  ) {
+    throw new RangeError(`multipartPartSize must be a positive integer, received: ${multipartPartSize}`);
+  }
+  if (enforceMinPartSize && multipartPartSize < MIN_R2_MULTIPART_SIZE) {
+    throw new RangeError(
+      `Cloudflare R2 multipart part size must be >= ${MIN_R2_MULTIPART_SIZE} bytes, received: ${multipartPartSize}`
+    );
+  }
+  const normalizedPartSize = multipartPartSize || DEFAULT_R2_MULTIPART_SIZE;
   const reader = compressedStream.getReader();
   const supportsMultipart = typeof bucket.createMultipartUpload === 'function';
   const pendingChunks = [];
@@ -574,6 +585,8 @@ export async function uploadCompressedStreamToR2({
     });
     return payload.byteLength;
   } catch (err) {
+    // CAT-11：异常退出前显式 cancel reader 释放上游 CompressionStream 与 D1 异步生成器
+    await reader.cancel?.(err).catch(() => {});
     if (multipart && typeof multipart.abort === 'function') {
       await multipart.abort().catch(() => {});
     }

@@ -183,7 +183,7 @@ describe('useImageCompression more coverage', () => {
     ).rejects.toThrow('Failed to load image');
   });
 
-  it('applies watermark settings before compression when watermarking is enabled', async () => {
+  it('applies watermark after EXIF-normalized compression and releases canvas GPU memory', async () => {
     mocks.getSettingsParsed.mockReturnValueOnce({
       enabled: true,
       text: 'KK',
@@ -192,7 +192,18 @@ describe('useImageCompression more coverage', () => {
       color: '#fff',
       sizeRatio: 0.1,
     });
-    mocks.imageCompression.mockResolvedValueOnce(new Blob(['ok'], { type: 'image/webp' }));
+    const compressedBlob = new Blob(['resized'], { type: 'image/webp' });
+    mocks.imageCompression.mockResolvedValueOnce(compressedBlob);
+
+    const createdCanvases = [];
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag) => {
+      const el = origCreateElement(tag);
+      if (tag === 'canvas') {
+        createdCanvases.push(el);
+      }
+      return el;
+    });
 
     class WatermarkImage {
       constructor() {
@@ -206,15 +217,21 @@ describe('useImageCompression more coverage', () => {
     }
 
     globalThis.Image = WatermarkImage;
+    const input = new File(['img'], 'demo.png', { type: 'image/png' });
     const { compressImage } = useImageCompression({ applyWatermark: true });
-    const result = await compressImage(new File(['img'], 'demo.png', { type: 'image/png' }));
+    const result = await compressImage(input);
 
     expect(mocks.loadSettings).toHaveBeenCalled();
-    expect(mocks.imageCompression.mock.calls[0][0].name).toBe('wm_demo.png');
+    // 先由 imageCompression 归一化 EXIF 与缩放，再对产物做一次水印编码
+    expect(mocks.imageCompression.mock.calls[0][0]).toBe(input);
     expect(result.file.name).toBe('demo.webp');
+    expect(createdCanvases.length).toBeGreaterThan(0);
+    expect(createdCanvases[createdCanvases.length - 1].width).toBe(0);
+    expect(createdCanvases[createdCanvases.length - 1].height).toBe(0);
+    createSpy.mockRestore();
   });
 
-  it('skips watermark drawing when the image fails to load for watermarking', async () => {
+  it('falls back to compressed image when watermark drawing fails to load', async () => {
     mocks.getSettingsParsed.mockReturnValueOnce({
       enabled: true,
       text: 'KK',
@@ -235,7 +252,8 @@ describe('useImageCompression more coverage', () => {
     const input = new File(['img'], 'demo.png', { type: 'image/png' });
     const { compressImage } = useImageCompression({ applyWatermark: true });
 
-    await compressImage(input);
+    const result = await compressImage(input);
     expect(mocks.imageCompression.mock.calls[0][0]).toBe(input);
+    expect(result.file.name).toBe('demo.webp');
   });
 });

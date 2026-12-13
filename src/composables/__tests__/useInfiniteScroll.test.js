@@ -136,4 +136,30 @@ describe('useInfiniteScroll', () => {
     expect(observer.disconnect).toHaveBeenCalledTimes(1);
     expect(loadMoreFn).not.toHaveBeenCalled();
   });
+
+  it('prevents concurrent duplicate loads while retry timer is pending and cancels retry timer on reset()', async () => {
+    const loadMoreFn = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockResolvedValueOnce(undefined);
+    const { wrapper, observer } = mountComposable(loadMoreFn, {
+      debounceMs: 10,
+      retryCount: 1,
+      retryDelay: 100,
+    });
+
+    observer.callback([{ isIntersecting: true }]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(loadMoreFn).toHaveBeenCalledTimes(1);
+    // 重试定时器排队期间保持 isLoading=true，阻止重复并发触发
+    expect(wrapper.vm.isLoading).toBe(true);
+    wrapper.vm.loadMore();
+    expect(loadMoreFn).toHaveBeenCalledTimes(1);
+
+    // reset() 必须清除尚未触发的重试定时器
+    wrapper.vm.reset();
+    expect(wrapper.vm.isLoading).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(loadMoreFn).toHaveBeenCalledTimes(1);
+  });
 });

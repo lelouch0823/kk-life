@@ -4,10 +4,37 @@
     :data-sales-order-mode="salesOrderEntry"
   >
     <Transition name="sales-fade" mode="out-in">
-      <!-- 销售端首屏启封加载（未认证态统一由路由守卫与过期回调导向 /login） -->
+      <!-- 首屏鉴权加载 -->
       <div
-        v-if="loading || !isAuthenticated"
+        v-if="loading"
         key="sales-loading"
+        data-testid="sales-loading-stage"
+        class="flex min-h-dvh items-center justify-center bg-(--bg-page) px-4"
+      >
+        <AppLoadingStage variant="editorial" />
+      </div>
+
+      <!-- 瞬态网络或 5xx 故障恢复屏（绝不误踢登出） -->
+      <div
+        v-else-if="authError && !isAuthenticated"
+        key="sales-auth-error"
+        data-testid="sales-auth-error-stage"
+        class="flex min-h-dvh items-center justify-center bg-(--bg-page) px-4"
+      >
+        <div class="w-full max-w-md">
+          <AsyncStatePanel
+            state="error"
+            :title="t('sales.errors.authUnavailableTitle', '暂时无法连接销售工作台')"
+            :description="authError"
+            @retry="checkAuth"
+          />
+        </div>
+      </div>
+
+      <!-- 未认证等待跳转占位 -->
+      <div
+        v-else-if="!isAuthenticated"
+        key="sales-redirecting"
         data-testid="sales-loading-stage"
         class="flex min-h-dvh items-center justify-center bg-(--bg-page) px-4"
       >
@@ -16,7 +43,7 @@
 
       <!-- 主应用 (已认证) -->
       <div v-else key="sales-app" class="relative">
-        <!-- 次级页面统一 Editorial 顶栏（选品首页/搜索页/商品详情页/预订单页内置专属吸顶页眉） -->
+        <!-- 次级页面统一 Editorial 顶栏 -->
         <header
           v-if="showShellHeader"
           class="sticky top-0 z-40 border-b border-(--border-color) pt-[env(safe-area-inset-top)] backdrop-blur-md transition-shadow duration-200"
@@ -24,7 +51,7 @@
           style="background-color: var(--sales-frosted-nav)"
         >
           <div
-            class="mx-auto flex h-14 items-center justify-between px-3 min-[360px]:px-4 sm:px-6"
+            class="mx-auto flex h-14 items-center justify-between pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] min-[360px]:pl-[max(1rem,env(safe-area-inset-left))] min-[360px]:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]"
             :class="shellHeaderWidthClass"
           >
             <div class="flex min-w-0 items-center gap-2.5">
@@ -41,7 +68,9 @@
                 </template>
               </AppButton>
               <div class="min-w-0">
-                <h1 class="sales-editorial-serif truncate text-lg font-medium text-(--text-main)">{{ pageTitle }}</h1>
+                <h1 class="sales-editorial-serif truncate text-lg font-medium text-(--text-main)">
+                  {{ pageTitle }}
+                </h1>
                 <p v-if="salesperson?.name" class="truncate text-xs text-(--text-muted)">
                   {{
                     activeSalesStore?.name || salesperson.store
@@ -126,7 +155,7 @@
           </div>
         </header>
 
-        <!-- 全局共享通知下拉浮层 -->
+        <!-- 全局共享通知下拉浮层（纳入 Wave 1A useModalStack popover 分层与栈顶 Esc 管理） -->
         <Transition name="sales-popover">
           <div
             v-if="showNotifications"
@@ -134,8 +163,29 @@
             role="dialog"
             :aria-label="t('notification.title')"
             tabindex="-1"
-            class="fixed inset-x-4 top-[calc(4rem+env(safe-area-inset-top))] z-50 mx-auto max-w-md origin-top-right shadow-2xl focus:outline-none"
+            :style="{ zIndex: notificationPopoverZIndex }"
+            class="fixed inset-x-4 top-[calc(4rem+env(safe-area-inset-top))] mx-auto max-w-md origin-top-right space-y-2 shadow-2xl focus:outline-none"
           >
+            <!-- 显式用户手势触发桌面通知授权（绝不在 onMounted 自动弹窗打扰） -->
+            <div
+              v-if="canRequestPushPermission"
+              data-testid="sales-push-permission-banner"
+              class="flex items-center justify-between gap-2 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-2 text-xs shadow-sm"
+            >
+              <span class="min-w-0 truncate text-(--text-secondary)">
+                {{ t('sales.notifications.enablePushHint', '开启桌面提醒，不错过订单审核反馈') }}
+              </span>
+              <AppButton
+                variant="surface"
+                size="sm"
+                class="sales-spring-press !min-h-9 shrink-0 !rounded-full px-3 text-xs font-medium"
+                data-testid="sales-enable-push-btn"
+                @click="handleEnablePushNotifications"
+              >
+                {{ t('sales.notifications.enablePushBtn', '开启提醒') }}
+              </AppButton>
+            </div>
+
             <SalesNotificationList
               :close="closeNotifications"
               :on-navigate="handleNotificationNavigate"
@@ -143,7 +193,7 @@
           </div>
         </Transition>
 
-        <!-- 主内容区（保留共享 MobileSalesShell 契约，对列表页启用 keep-alive 以支持返回共享元素转场与滚动保活） -->
+        <!-- 主内容区 -->
         <AppErrorBoundary :reset-key="route.fullPath" @recover="handleBoundaryRecover">
           <MobileSalesShell
             :title="pageTitle"
@@ -155,17 +205,24 @@
             :max-width="shellMaxWidth"
           >
             <router-view v-slot="{ Component }">
-              <keep-alive :include="['SalesCatalogView', 'SalesSearchView', 'SalesFavoritesView', 'SalesListView']">
+              <keep-alive
+                :include="[
+                  'SalesCatalogView',
+                  'SalesSearchView',
+                  'SalesFavoritesView',
+                  'SalesListView',
+                ]"
+              >
                 <component :is="Component" />
               </keep-alive>
             </router-view>
           </MobileSalesShell>
         </AppErrorBoundary>
 
-        <!-- 底部 4 项简体中文磨砂暖白导航栏（主入口页面展示，搜索/筛选页、沉浸详情、建单页与空间详情隐藏让位） -->
+        <!-- 底部导航栏 -->
         <SalesBottomNav v-if="showBottomNav" :items="bottomNavItems" />
 
-        <!-- 全局预订袋抽屉（全站任意页一键查看与统一建单） -->
+        <!-- 全局预订袋抽屉 -->
         <SalesPreorderBagDrawer />
 
         <!-- 全局抛物线飞入预订袋动画叠加层 -->
@@ -179,18 +236,28 @@
 </template>
 
 <script setup>
-import { ref, nextTick, onMounted, onBeforeUnmount, onUnmounted, computed, provide, watch } from 'vue';
+import {
+  ref,
+  reactive,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  computed,
+  provide,
+  watch,
+} from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
+import { useTheme } from '@/composables/useTheme';
+import { useModalStack } from '@/composables/useModalStack';
 import { usePushNotification } from '@/composables/usePushNotification';
-import { useOrders } from '@/composables/useOrders';
+import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
 import { useSalesOrderStateMachine } from '@/composables/sales/useSalesOrderStateMachine';
 import { useNotifications } from '@/composables/useNotifications';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useSearchState } from '@/composables/useSearchState';
 import { onSalesSessionExpired } from '@/composables/useRequestAdapters';
-import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
@@ -201,6 +268,7 @@ import SalesNotificationList from '@/components/order/SalesNotificationList.vue'
 import SalesPreorderBagDrawer from '@/components/sales/SalesPreorderBagDrawer.vue';
 import SalesFlyToBagOverlay from '@/components/sales/SalesFlyToBagOverlay.vue';
 import AppErrorBoundary from '@/components/common/AppErrorBoundary.vue';
+import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import AppLoadingStage from '@/components/ui/AppLoadingStage.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -208,26 +276,19 @@ import InteractiveBadge from '@/components/ui/InteractiveBadge.vue';
 import MobileSalesShell from '@/design-system/patterns/MobileSalesShell.vue';
 import SalesBottomNav from '@/design-system/composed/sales/SalesBottomNav.vue';
 import { resolveSalesOrderEntry, isSalesOrderV2Enabled } from '@/config/feature-flags';
+import { SALES_ORDER_PAGE_SIZE } from '@/utils/constants';
 import { onClickOutside } from '@vueuse/core';
+
+const SALES_LIGHT_THEME_COLOR = '#faf8f5';
+const SALES_DARK_THEME_COLOR = '#121110';
 
 const route = useRoute();
 const router = useRouter();
-
-const {
-  salesLoading: ordersLoading,
-  salesOrders: orders,
-  checkSalesAuth,
-  logoutSales,
-  logoutAllSales,
-  loadSalesOrders,
-  createSalesOrder,
-  getSalesOrder,
-  addSalesComment,
-  salesPagination: ordersPagination,
-  listTruncated: ordersListTruncated,
-} = useOrders();
-
 const { t } = useI18n();
+const { isDark } = useTheme();
+const salesApi = useSalesOrderApi();
+const { registerLayer, generateModalId } = useModalStack();
+
 const {
   canAccessAdmin: unifiedCanAccessAdmin,
   currentUser: unifiedUser,
@@ -237,8 +298,13 @@ const {
   logout: unifiedLogout,
   logoutAll: unifiedLogoutAll,
 } = useAuth();
+
 const showAccountSecurity = ref(false);
-const { requestPermission, showOrderFeedbackNotification } = usePushNotification();
+const {
+  canRequestPermission: canRequestPushPermission,
+  requestPermission: requestPushPermission,
+  showOrderFeedbackNotification,
+} = usePushNotification();
 const {
   unreadCount: notificationUnreadCount,
   setSalesMode,
@@ -265,8 +331,22 @@ const {
   setSalespersonScope: setFavoritesScope,
 } = useSalesFavorites();
 
+// 销售端自有订单列表状态（完全与管理端 useOrders 解耦）
+const orders = ref([]);
+const ordersLoading = ref(false);
+const ordersPagination = reactive({
+  page: 1,
+  limit: SALES_ORDER_PAGE_SIZE,
+  total: 0,
+  totalPages: 1,
+});
+const ordersListTruncated = ref(false);
+const baselinePendingCount = ref(null);
+
 let stopSalesOrdersRefreshSubscription = null;
 let stopSessionExpiredSubscription = null;
+let initialThemeColorContent = null;
+let createdThemeColorMeta = null;
 
 // 路由态判定
 const normalizedPath = computed(() => route.path.replace(/\/+$/, '') || '/sales');
@@ -286,7 +366,6 @@ const isSpacesRoot = computed(() => normalizedPath.value === '/sales/spaces');
 const isSpaceDetailPage = computed(() => normalizedPath.value.startsWith('/sales/spaces/'));
 const isSpacesPage = computed(() => isSpacesRoot.value || isSpaceDetailPage.value);
 
-// 主选品、搜索、收藏、详情、建单、预订单列表均有专属 Editorial 页眉
 const showShellHeader = computed(
   () =>
     !isCatalogPage.value &&
@@ -297,7 +376,6 @@ const showShellHeader = computed(
     !isOrdersListPage.value
 );
 
-// 仅空间详情页全出血移除外层左右/顶部边距（避免 SpaceProductDetail 双倍留白）；商品详情页通过 topFlush 移除顶距并保留安全左右距
 const isFlushPage = computed(() => isSpaceDetailPage.value);
 const isEditorialMobilePage = computed(
   () =>
@@ -331,6 +409,39 @@ const shellBottomSpace = computed(() => {
   return showBottomNav.value ? 'nav' : 'none';
 });
 
+// 同步 <html> 显式主题与底栏状态属性 + meta[name="theme-color"]，彻底替代全局 :has() 选择器
+const syncDocumentEditorialAttributes = () => {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  document.documentElement.setAttribute('data-sales-theme', 'editorial');
+  if (shellBottomSpace.value === 'nav' || shellBottomSpace.value === 'action') {
+    document.documentElement.setAttribute('data-sales-bottom-chrome', shellBottomSpace.value);
+  } else {
+    document.documentElement.removeAttribute('data-sales-bottom-chrome');
+  }
+};
+
+const syncMetaThemeColor = () => {
+  if (typeof document === 'undefined' || !document.head) return;
+  const targetColor = isDark?.value ? SALES_DARK_THEME_COLOR : SALES_LIGHT_THEME_COLOR;
+  let meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.setAttribute('name', 'theme-color');
+    document.head.appendChild(meta);
+    createdThemeColorMeta = meta;
+  } else if (initialThemeColorContent === null) {
+    initialThemeColorContent = meta.getAttribute('content') || '';
+  }
+  meta.setAttribute('content', targetColor);
+};
+
+watch(shellBottomSpace, syncDocumentEditorialAttributes, { immediate: true });
+watch(
+  () => isDark?.value,
+  syncMetaThemeColor,
+  { immediate: true }
+);
+
 const pageTitle = computed(() => {
   if (isCatalogPage.value) return t('sales.nav.catalog', '选品');
   if (isSearchPage.value) return t('sales.nav.search', '筛选');
@@ -345,7 +456,6 @@ const pageTitle = computed(() => {
 });
 
 const salesDescription = computed(() => salesperson.value?.name || '');
-
 const salesOrderV2Enabled = computed(() => isSalesOrderV2Enabled());
 const salesOrderEntry = computed(() =>
   salesOrderV2Enabled.value ? resolveSalesOrderEntry() : 'legacy'
@@ -355,9 +465,14 @@ const salesOrderEntry = computed(() =>
 const { searchQuery } = useSearchState();
 const orderStatusFilter = ref('');
 
+// 待审核红点：优先采用未过滤基线数，切到其他状态筛选时绝不误归零
 const pendingOrderCount = computed(() => {
-  const pendingFromLoaded = orders.value.filter((item) => item?.status === 'pending').length;
-  return pendingFromLoaded;
+  if (baselinePendingCount.value !== null) {
+    return baselinePendingCount.value;
+  }
+  return orders.value.filter(
+    (item) => String(item?.status || '').toLowerCase() === 'pending'
+  ).length;
 });
 
 const bottomNavItems = computed(() => [
@@ -393,55 +508,150 @@ const bottomNavItems = computed(() => [
   },
 ]);
 
-const createOrderIdem = createIdempotencyKeyTracker();
+const refreshPendingBadgeFromStats = async () => {
+  try {
+    const res = await salesApi.stats();
+    if (res?.ok && res.data && typeof res.data === 'object') {
+      const pending = Number(res.data.pendingOrders ?? res.data.pending);
+      if (Number.isFinite(pending) && pending >= 0) {
+        baselinePendingCount.value = pending;
+      }
+    }
+  } catch {
+    // 辅助徽标静默降级
+  }
+};
 
 const salesOrderStateMachine = useSalesOrderStateMachine({
-  loadOrders: async (payload = {}) => {
+  loadOrders: async (payload = {}, ctx = {}) => {
     const {
       page = 1,
       append = false,
       search = searchQuery.value,
       status = orderStatusFilter.value,
-    } = payload;
-    await loadSalesOrders(page, append, search, status);
-    return { ok: true, data: { orders: orders.value } };
+    } = payload || {};
+
+    ordersLoading.value = true;
+    try {
+      const res = await salesApi.list(
+        {
+          page,
+          limit: ordersPagination.limit || SALES_ORDER_PAGE_SIZE,
+          search: String(search || '').trim(),
+          status: String(status || '').trim(),
+        },
+        ctx?.signal ? { signal: ctx.signal } : undefined
+      );
+
+      if (res.aborted) {
+        return { ok: false, data: null, error: null, aborted: true };
+      }
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          data: null,
+          error: res.error || t('common.loadFailed'),
+          status: res.status,
+        };
+      }
+
+      const incoming = Array.isArray(res.data)
+        ? res.data
+        : Array.isArray(res.data?.orders)
+          ? res.data.orders
+          : [];
+
+      if (append) {
+        const seen = new Set(orders.value.map((o) => o?.id));
+        const deduped = incoming.filter((o) => o?.id && !seen.has(o.id));
+        orders.value = [...orders.value, ...deduped];
+      } else {
+        orders.value = incoming;
+      }
+
+      if (res.pagination) {
+        ordersPagination.page = Number(res.pagination.page || page);
+        ordersPagination.limit = Number(res.pagination.limit || SALES_ORDER_PAGE_SIZE);
+        ordersPagination.total = Number(res.pagination.total || orders.value.length);
+        ordersPagination.totalPages = Math.max(
+          1,
+          Number(res.pagination.totalPages || 1)
+        );
+        ordersListTruncated.value = Boolean(res.pagination.truncated);
+      } else {
+        ordersPagination.page = Number(page || 1);
+        ordersPagination.total = orders.value.length;
+        ordersPagination.totalPages = 1;
+        ordersListTruncated.value = false;
+      }
+
+      // 仅在无状态/关键词筛选的第 1 页更新基准待审核数
+      if (!append && !String(search || '').trim() && !String(status || '').trim()) {
+        baselinePendingCount.value = orders.value.filter(
+          (item) => String(item?.status || '').toLowerCase() === 'pending'
+        ).length;
+      }
+
+      return { ok: true, data: { orders: orders.value }, status: res.status };
+    } finally {
+      ordersLoading.value = false;
+    }
   },
-  createOrder: async (payload) => {
-    const explicitKey =
-      payload && typeof payload === 'object' && typeof payload.idempotencyKey === 'string'
-        ? payload.idempotencyKey
-        : undefined;
+  createOrder: async (payload, ctx = {}) => {
     const orderPayload =
       payload && typeof payload === 'object'
         ? Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'idempotencyKey'))
-        : payload;
-    const idemKey = createOrderIdem.resolve(orderPayload, explicitKey);
-    const result = await createSalesOrder(orderPayload, undefined, idemKey);
-    if (result === true) {
-      createOrderIdem.reset();
-      return { ok: true, data: null };
+        : {};
+    const res = await salesApi.create(orderPayload, ctx?.idempotencyKey);
+    if (res.ok) {
+      return { ok: true, data: res.data ?? null, status: res.status };
     }
-    if (result?.ok) {
-      createOrderIdem.reset();
-      return { ok: true, data: result.data ?? null };
-    }
-    return { ok: false, error: result?.error || t('common.networkError') };
+    return {
+      ok: false,
+      data: null,
+      error: res.error || t('common.networkError'),
+      status: res.status,
+    };
   },
-  loadDetail: async ({ id } = {}) => {
-    if (!id) return { ok: false, error: t('common.loadFailed') };
-    const data = await getSalesOrder(id);
-    return data ? { ok: true, data } : { ok: false, error: t('common.loadFailed') };
+  loadDetail: async ({ id } = {}, ctx = {}) => {
+    if (!id) return { ok: false, data: null, error: t('common.loadFailed') };
+    const res = await salesApi.detail(
+      String(id),
+      ctx?.signal ? { signal: ctx.signal } : undefined
+    );
+    if (res.aborted) {
+      return { ok: false, data: null, error: null, aborted: true };
+    }
+    if (res.ok && res.data) {
+      return { ok: true, data: res.data, status: res.status };
+    }
+    return {
+      ok: false,
+      data: null,
+      error: res.error || t('common.loadFailed'),
+      status: res.status,
+    };
   },
   comment: async ({ id, comment } = {}) => {
-    if (!id || !comment) return { ok: false, error: t('common.loadFailed') };
-    const ok = await addSalesComment(id, comment);
-    return ok ? { ok: true, data: null } : { ok: false, error: t('common.networkError') };
+    if (!id || !comment) return { ok: false, data: null, error: t('common.loadFailed') };
+    const res = await salesApi.comment(String(id), String(comment));
+    if (res.ok) {
+      return { ok: true, data: res.data ?? null, status: res.status };
+    }
+    return {
+      ok: false,
+      data: null,
+      error: res.error || t('common.networkError'),
+      status: res.status,
+    };
   },
 });
 
-// Auth State（纯 HttpOnly 双令牌有状态会话，登录入口统一收敛至 /login）
+// Auth State
 const loading = ref(true);
 const isAuthenticated = ref(false);
+const authError = ref('');
 const salesperson = ref(null);
 const prefillData = ref(null);
 const activeSalesStoreId = ref(null);
@@ -502,10 +712,16 @@ watch(
   { immediate: true }
 );
 
-// Notifications Logic
+// Notifications Logic（全面接入 Wave 1A useModalStack popover 分层）
 const showNotifications = ref(false);
 const notificationRef = ref(null);
+const notificationLayerId = generateModalId();
+let notificationLayerHandle = null;
 let lastNotificationTrigger = null;
+
+const notificationPopoverZIndex = computed(
+  () => notificationLayerHandle?.zIndex?.value ?? 200
+);
 
 const restoreNotificationFocus = () => {
   const trigger = lastNotificationTrigger;
@@ -519,9 +735,15 @@ const restoreNotificationFocus = () => {
   }
 };
 
+const unregisterNotificationLayer = () => {
+  notificationLayerHandle?.unregister?.();
+  notificationLayerHandle = null;
+};
+
 const closeNotifications = ({ restoreFocus = true } = {}) => {
   if (!showNotifications.value) return;
   showNotifications.value = false;
+  unregisterNotificationLayer();
   if (restoreFocus) {
     nextTick(restoreNotificationFocus);
   } else {
@@ -545,14 +767,6 @@ onClickOutside(
   { ignore: ['[data-sales-notification-trigger]'] }
 );
 
-const handleNotificationsKeydown = (e) => {
-  if (e.key !== 'Escape' || !showNotifications.value) return;
-  e.preventDefault();
-  closeNotifications({ restoreFocus: true });
-};
-onMounted(() => document.addEventListener('keydown', handleNotificationsKeydown));
-onBeforeUnmount(() => document.removeEventListener('keydown', handleNotificationsKeydown));
-
 const toggleNotifications = (event) => {
   if (showNotifications.value) {
     closeNotifications({ restoreFocus: true });
@@ -566,9 +780,19 @@ const toggleNotifications = (event) => {
         : null;
   lastNotificationTrigger = trigger;
   showNotifications.value = true;
+  notificationLayerHandle = registerLayer({
+    id: notificationLayerId,
+    band: 'popover',
+    lockScroll: false,
+    onEscape: () => closeNotifications({ restoreFocus: true }),
+  });
   nextTick(() => {
     notificationRef.value?.focus?.({ preventScroll: true });
   });
+};
+
+const handleEnablePushNotifications = async () => {
+  await requestPushPermission();
 };
 
 const handleNotificationNavigate = async (orderId) => {
@@ -590,17 +814,20 @@ const handleShellBack = () => {
 
 const resetToLoggedOutState = () => {
   stopNotificationPolling();
+  unregisterNotificationLayer();
   flushFlights();
   setBagScope(null);
   setFavoritesScope(null);
+  salesOrderStateMachine.resetCreateIdempotencyKey?.();
   showNotifications.value = false;
   isAuthenticated.value = false;
   salesperson.value = null;
+  orders.value = [];
+  baselinePendingCount.value = null;
 };
 
 const redirectToUnifiedLogin = async ({ expired = false, preserveRedirect = true } = {}) => {
   resetToLoggedOutState();
-  // 同步清理统一会话内存态，避免跳转 /login 时被 guest 守卫误判为已登录而反弹回 /sales 形成循环
   clearUnifiedSessionState?.();
   const query = {};
   if (preserveRedirect && route.fullPath?.startsWith('/sales')) {
@@ -613,12 +840,12 @@ const redirectToUnifiedLogin = async ({ expired = false, preserveRedirect = true
 };
 
 const handleLogout = async () => {
-  await Promise.allSettled([logoutSales(), unifiedLogout()]);
+  await Promise.allSettled([salesApi.logout(), unifiedLogout()]);
   await redirectToUnifiedLogin({ expired: false, preserveRedirect: false });
 };
 
 const handleLogoutAll = async () => {
-  await Promise.allSettled([logoutAllSales(), unifiedLogoutAll()]);
+  await Promise.allSettled([salesApi.logoutAll(), unifiedLogoutAll()]);
   await redirectToUnifiedLogin({ expired: false, preserveRedirect: false });
 };
 
@@ -631,8 +858,16 @@ provide('salesContext', {
   activeSalesStoreId,
   activeSalesStore,
   setActiveSalesStoreId,
-  loadOrders: (page = 1, append = false, search = searchQuery.value, status = orderStatusFilter.value) =>
-    salesOrderStateMachine.loadOrders({ page, append, search, status }),
+  loadOrders: (
+    page = 1,
+    append = false,
+    search = searchQuery.value,
+    status = orderStatusFilter.value
+  ) => salesOrderStateMachine.loadOrders({ page, append, search, status }),
+  createOrder: (payload, options) => salesOrderStateMachine.createOrder(payload, options),
+  resetCreateIdempotencyKey: () => salesOrderStateMachine.resetCreateIdempotencyKey?.(),
+  loadDetail: (id) => salesOrderStateMachine.loadDetail({ id }),
+  addComment: (id, comment) => salesOrderStateMachine.comment({ id, comment }),
   pagination: ordersPagination,
   listTruncated: ordersListTruncated,
   prefillData,
@@ -642,6 +877,7 @@ provide('salesContext', {
   searchQuery,
   orderStatusFilter,
   pendingOrderCount,
+  showNotifications,
   notificationUnreadCount,
   toggleNotifications,
   bagItemCount,
@@ -651,7 +887,9 @@ provide('salesContext', {
   favoriteTotalCount,
   logout: handleLogout,
   logoutAll: handleLogoutAll,
-  canAccessAdmin: computed(() => Boolean(salesperson.value?.canAccessAdmin || unifiedCanAccessAdmin.value)),
+  canAccessAdmin: computed(() =>
+    Boolean(salesperson.value?.canAccessAdmin || unifiedCanAccessAdmin.value)
+  ),
   openAccountSecurity: () => {
     showAccountSecurity.value = true;
   },
@@ -676,41 +914,61 @@ const activateSalesNotificationMode = (salespersonId) => {
   startNotificationPolling();
 };
 
-// Auth & Init
+// Auth & Init（非阻塞首屏 + 严格区分 401/403 未授权 vs 5xx/网络波动）
 const checkAuth = async () => {
   const requestId = ++authRequestId;
-  const data = await checkSalesAuth();
+  loading.value = true;
+  authError.value = '';
+
+  const res = await salesApi.auth();
   if (requestId !== authRequestId) return;
-  if (data) {
+
+  if (res?.ok && res.data) {
+    const profile = res.data;
     isAuthenticated.value = true;
-    salesperson.value = data;
-    setBagScope(data.id);
-    setFavoritesScope(data.id);
+    salesperson.value = profile;
+    setBagScope(profile.id);
+    setFavoritesScope(profile.id);
+    activateSalesNotificationMode(profile.id);
+    // 鉴权就绪立即释放首屏，消除子视图等待订单接口的串行瀑布
+    loading.value = false;
+
     if (!unifiedUser.value) {
       void checkUnifiedAuth().catch(() => {});
     }
-    await salesOrderStateMachine.loadOrders();
-    if (requestId !== authRequestId) return;
-    activateSalesNotificationMode(data.id);
-  } else {
+    // 后台并行预热预订单与待审核红点
+    void salesOrderStateMachine.loadOrders();
+    void refreshPendingBadgeFromStats();
+    return;
+  }
+
+  // 仅当服务端明确返回 401/403 或必须改密时才清理会话并跳转登录；5xx/网络抖动展示可重试错误屏
+  const status = Number(res?.status || 0);
+  const isUnauthorized = status === 401 || status === 403;
+
+  if (unifiedMustChangePassword?.value) {
     resetToLoggedOutState();
-    if (unifiedMustChangePassword?.value) {
-      // 保持加载扉页直至懒加载 /change-password 路由切换完成
-      await router.replace('/change-password');
-      if (requestId === authRequestId && router.currentRoute.value.path.startsWith('/sales')) {
-        loading.value = false;
-      }
-      return;
+    await router.replace('/change-password');
+    if (requestId === authRequestId && router.currentRoute.value.path.startsWith('/sales')) {
+      loading.value = false;
     }
+    return;
+  }
+
+  if (isUnauthorized) {
     await redirectToUnifiedLogin({ expired: false });
     return;
   }
-  if (requestId === authRequestId) {
-    loading.value = false;
-  }
+
+  // 5xx 或断网：保留本地会话态与当前路由，提供一键重试
+  authError.value = res?.error || t('common.networkErrorRetry', '网络连接异常，请稍后重试');
+  loading.value = false;
 };
 
 onMounted(async () => {
+  syncDocumentEditorialAttributes();
+  syncMetaThemeColor();
+
   stopSessionExpiredSubscription = onSalesSessionExpired(() => {
     if (isAuthenticated.value) {
       void redirectToUnifiedLogin({ expired: true });
@@ -723,6 +981,7 @@ onMounted(async () => {
         orders.value.filter((o) => o.hasNewFeedback).map((o) => o.id)
       );
       await salesOrderStateMachine.loadOrders();
+      void refreshPendingBadgeFromStats();
 
       orders.value.forEach((order) => {
         if (order.hasNewFeedback && !prevFeedbackIds.has(order.id)) {
@@ -735,13 +994,11 @@ onMounted(async () => {
   });
 
   await checkAuth();
-  if (isAuthenticated.value) {
-    requestPermission();
-  }
 });
 
 onUnmounted(() => {
   authRequestId += 1;
+  unregisterNotificationLayer();
   stopNotificationPolling();
   flushFlights();
   setBagScope(null);
@@ -750,5 +1007,20 @@ onUnmounted(() => {
   stopSalesOrdersRefreshSubscription = null;
   stopSessionExpiredSubscription?.();
   stopSessionExpiredSubscription = null;
+
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.removeAttribute('data-sales-theme');
+    document.documentElement.removeAttribute('data-sales-bottom-chrome');
+    document.documentElement.removeAttribute('data-sales-keyboard-open');
+  }
+  if (createdThemeColorMeta && createdThemeColorMeta.parentNode) {
+    createdThemeColorMeta.parentNode.removeChild(createdThemeColorMeta);
+    createdThemeColorMeta = null;
+  } else if (initialThemeColorContent !== null && typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', initialThemeColorContent);
+    }
+  }
 });
 </script>

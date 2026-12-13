@@ -11,13 +11,12 @@
 import { ref, reactive, computed } from 'vue';
 import { type ApiResponse } from './useResource';
 import { API } from '@/utils/constants';
-import {
-  appendPurchaseOrderCacheBust,
-} from '@/utils/purchase-order-request';
+import { appendPurchaseOrderCacheBust } from '@/utils/purchase-order-request';
 import { useToast } from '@/composables/useToast';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
-import { handleApiError } from '@/utils/api-helpers';
+import { isAbortError } from '@/utils/app-error';
+import { extractErrorMessage, handleApiError } from '@/utils/api-helpers';
 import type {
   PurchaseOrder,
   PurchaseOrderDetail,
@@ -41,6 +40,7 @@ export function usePurchaseOrders() {
   const errorCode = ref<string | null>(null);
   const detail = ref<PurchaseOrderDetail | null>(null);
   const detailLoading = ref<boolean>(false);
+  const detailError = ref<string | null>(null);
   const suggestions = ref<PurchaseOrderSuggestion[]>([]);
   const suggestionsLoading = ref<boolean>(false);
   const stats = ref<PurchaseOrderStats | null>(null);
@@ -51,13 +51,22 @@ export function usePurchaseOrders() {
 
   const filters = reactive({
     status: '',
+    search: '',
     page: 1,
     limit: 20,
   });
 
+  // 仅当当前打开的详情 ID 与写操作目标严格一致时才允许回写，防止关窗/切单后陈旧响应污染详情
   const canWriteThroughDetail = (purchaseOrderId: string): boolean => {
-    if (!detail.value?.id) return true;
+    if (!detail.value?.id) return false;
     return String(detail.value.id) === String(purchaseOrderId || '');
+  };
+
+  const clearDetail = (): void => {
+    detailRequestId += 1;
+    detail.value = null;
+    detailError.value = null;
+    detailLoading.value = false;
   };
 
   // ─── 子 Composable ────────────────────────────────────
@@ -102,7 +111,9 @@ export function usePurchaseOrders() {
 
   // ─── 列表 ────────────────────────────────────────────
 
-  const loadList = async ({ forceRefresh = false }: { forceRefresh?: boolean } = {}): Promise<boolean> => {
+  const loadList = async ({
+    forceRefresh = false,
+  }: { forceRefresh?: boolean } = {}): Promise<boolean> => {
     const requestId = ++listRequestId;
     loading.value = true;
     error.value = null;
@@ -110,19 +121,21 @@ export function usePurchaseOrders() {
     try {
       const params = new URLSearchParams();
       if (filters.status) params.set('status', filters.status);
+      const trimmedSearch = String(filters.search || '').trim();
+      if (trimmedSearch) params.set('search', trimmedSearch);
       params.set('page', String(filters.page));
       params.set('limit', String(filters.limit));
 
       const res = await authFetch(
         appendPurchaseOrderCacheBust(`${API.MANAGE_PURCHASE_ORDERS}?${params}`, { forceRefresh })
       );
-      const json = await res.json() as ApiResponse;
+      const json = (await res.json()) as ApiResponse;
       if (requestId !== listRequestId) {
         return false;
       }
 
       if (json.success) {
-        list.value = json.data as PurchaseOrder[];
+        list.value = Array.isArray(json.data) ? (json.data as PurchaseOrder[]) : [];
         total.value = (json.pagination as { total?: number })?.total ?? 0;
         return true;
       }
@@ -134,8 +147,13 @@ export function usePurchaseOrders() {
       if (requestId !== listRequestId) {
         return false;
       }
+      if (isAbortError(e)) return false;
       console.error('loadPurchaseOrders failed:', e);
-      const { code, message } = handleApiError(e, { t, addToast, fallbackKey: 'purchaseOrder.error.loadFailed' });
+      const { code, message } = handleApiError(e, {
+        t,
+        addToast,
+        fallbackKey: 'purchaseOrder.error.loadFailed',
+      });
       errorCode.value = code;
       error.value = message;
       return false;
@@ -148,30 +166,44 @@ export function usePurchaseOrders() {
 
   // ─── 详情 ────────────────────────────────────────────
 
-  const loadDetail = async (id: string, { forceRefresh = false }: { forceRefresh?: boolean } = {}): Promise<boolean> => {
+  const loadDetail = async (
+    id: string,
+    { forceRefresh = false }: { forceRefresh?: boolean } = {}
+  ): Promise<boolean> => {
     const requestId = ++detailRequestId;
     detailLoading.value = true;
+    detailError.value = null;
     try {
       const res = await authFetch(
         appendPurchaseOrderCacheBust(API.MANAGE_PURCHASE_ORDER_BY_ID(id), { forceRefresh })
       );
-      const json = await res.json() as ApiResponse;
+      const json = (await res.json()) as ApiResponse;
       if (requestId !== detailRequestId) {
         return false;
       }
 
       if (json.success) {
         detail.value = json.data as PurchaseOrderDetail;
+        detailError.value = null;
         return true;
-      } else {
-        addToast({ message: json.error || t('purchaseOrder.error.notFound'), type: 'error' });
-        return false;
       }
+
+      const message = json.error || t('purchaseOrder.error.notFound');
+      detailError.value = message;
+      addToast({ message, type: 'error' });
+      return false;
     } catch (e: unknown) {
       if (requestId !== detailRequestId) {
         return false;
       }
+      if (isAbortError(e)) return false;
       console.error('loadPurchaseOrderDetail failed:', e);
+      const message = extractErrorMessage(
+        e,
+        t('purchaseOrder.detail.loadFailedHint', '未能加载采购单详情，请重试。')
+      );
+      detailError.value = message;
+      addToast({ message, type: 'error' });
       return false;
     } finally {
       if (requestId === detailRequestId) {
@@ -180,7 +212,9 @@ export function usePurchaseOrders() {
     }
   };
 
-  const loadPurchaseOrderOverview = async ({ forceRefresh = false }: { forceRefresh?: boolean } = {}): Promise<{ listLoaded: boolean; statsLoaded: boolean }> => {
+  const loadPurchaseOrderOverview = async ({
+    forceRefresh = false,
+  }: { forceRefresh?: boolean } = {}): Promise<{ listLoaded: boolean; statsLoaded: boolean }> => {
     const [listLoaded, statsLoaded] = await Promise.all([
       loadList({ forceRefresh }),
       loadStats({ forceRefresh }),
@@ -188,7 +222,9 @@ export function usePurchaseOrders() {
     return { listLoaded, statsLoaded };
   };
 
-  const refreshPurchaseOrderViews = async (purchaseOrderId: string | null = null): Promise<{ detailLoaded: boolean; listLoaded: boolean; statsLoaded: boolean }> => {
+  const refreshPurchaseOrderViews = async (
+    purchaseOrderId: string | null = null
+  ): Promise<{ detailLoaded: boolean; listLoaded: boolean; statsLoaded: boolean }> => {
     if (purchaseOrderId) {
       const [detailLoaded, overview] = await Promise.all([
         loadDetail(purchaseOrderId, { forceRefresh: true }),
@@ -203,18 +239,24 @@ export function usePurchaseOrders() {
 
   // ─── 智能建议 ────────────────────────────────────────
 
-  const loadSuggestions = async (): Promise<boolean> => {
+  const loadSuggestions = async ({
+    forceRefresh = false,
+  }: { forceRefresh?: boolean } = {}): Promise<boolean> => {
     const requestId = ++suggestionsRequestId;
     suggestionsLoading.value = true;
     try {
-      const res = await authFetch(API.MANAGE_PURCHASE_ORDER_SUGGESTIONS);
-      const json = await res.json() as ApiResponse;
+      const res = await authFetch(
+        appendPurchaseOrderCacheBust(API.MANAGE_PURCHASE_ORDER_SUGGESTIONS, { forceRefresh })
+      );
+      const json = (await res.json()) as ApiResponse;
       if (requestId !== suggestionsRequestId) {
         return false;
       }
 
       if (json.success) {
-        suggestions.value = json.data as PurchaseOrderSuggestion[];
+        suggestions.value = Array.isArray(json.data)
+          ? (json.data as PurchaseOrderSuggestion[])
+          : [];
         return true;
       }
       suggestions.value = [];
@@ -222,8 +264,13 @@ export function usePurchaseOrders() {
       if (requestId !== suggestionsRequestId) {
         return false;
       }
+      if (isAbortError(e)) return false;
       console.error('loadSuggestions failed:', e);
       suggestions.value = [];
+      addToast({
+        message: extractErrorMessage(e, t('common.networkError')),
+        type: 'error',
+      });
     } finally {
       if (requestId === suggestionsRequestId) {
         suggestionsLoading.value = false;
@@ -234,13 +281,15 @@ export function usePurchaseOrders() {
 
   // ─── 统计 ────────────────────────────────────────────
 
-  const loadStats = async ({ forceRefresh = false }: { forceRefresh?: boolean } = {}): Promise<boolean> => {
+  const loadStats = async ({
+    forceRefresh = false,
+  }: { forceRefresh?: boolean } = {}): Promise<boolean> => {
     const requestId = ++statsRequestId;
     try {
       const res = await authFetch(
         appendPurchaseOrderCacheBust(API.MANAGE_PURCHASE_ORDER_STATS, { forceRefresh })
       );
-      const json = await res.json() as ApiResponse;
+      const json = (await res.json()) as ApiResponse;
       if (requestId !== statsRequestId) {
         return false;
       }
@@ -254,6 +303,7 @@ export function usePurchaseOrders() {
       if (requestId !== statsRequestId) {
         return false;
       }
+      if (isAbortError(e)) return false;
       console.error('loadStats failed:', e);
       const err = e as Error & { status?: number };
       const status = Number(err?.status || 0);
@@ -274,6 +324,7 @@ export function usePurchaseOrders() {
     errorCode,
     detail,
     detailLoading,
+    detailError,
     suggestions,
     suggestionsLoading,
     stats,
@@ -285,6 +336,7 @@ export function usePurchaseOrders() {
     loadPurchaseOrderOverview,
     // 详情
     loadDetail,
+    clearDetail,
     refreshPurchaseOrderViews,
     // CRUD
     ...crud,

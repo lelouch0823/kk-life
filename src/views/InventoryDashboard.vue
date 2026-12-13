@@ -7,7 +7,7 @@
       :description="error || t('inventoryDashboard.permissionDeniedDesc')"
       home-to="/admin/forbidden"
       :home-text="t('common.viewDetails')"
-      @retry="init"
+      @retry="() => refreshDashboard({ silent: false })"
     />
 
     <template v-else>
@@ -80,7 +80,7 @@
               :description="error || t('common.text.load_failed')"
             >
               <template #action>
-                <AppButton variant="secondary" :text="t('common.action.retry')" @click="init" />
+                <AppButton variant="secondary" :text="t('common.action.retry')" @click="() => refreshDashboard({ silent: false })" />
               </template>
             </EmptyState>
           </div>
@@ -323,9 +323,10 @@
 </template>
 
 <script setup>
-import { computed, onActivated, ref } from 'vue';
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useInventoryDashboard } from '@/composables/useInventoryDashboard';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { ErrorCode } from '@/utils/error-codes';
 import { formatTimelineTime, formatCurrencyCompact } from '@/utils/formatters';
 import { formatDomainEventType } from '@/utils/event-display';
@@ -341,6 +342,7 @@ import DashboardShell from '@/design-system/patterns/DashboardShell.vue';
 
 const { t } = useI18n();
 const { data, loading, error, errorCode, init } = useInventoryDashboard();
+const { subscribeModule, getTopicVersion } = useAppRefreshBus();
 
 // ─── 计算属性 ────────────────────────────────────
 
@@ -363,15 +365,21 @@ const getEventLabel = (eventType) => {
 
 /** 事件类型颜色 */
 const getEventVariant = (eventType) => {
-  if (eventType.includes('shipment') || eventType.includes('allocated')) return 'warning';
+  const normalized = String(eventType || '').toLowerCase();
+  if (normalized.includes('shipment') || normalized.includes('allocated')) return 'warning';
   if (
-    eventType.includes('return') ||
-    eventType.includes('restock') ||
-    eventType.includes('received') ||
-    eventType.includes('arrival')
+    normalized.includes('return') ||
+    normalized.includes('restock') ||
+    normalized.includes('received') ||
+    normalized.includes('arrival')
   )
     return 'success';
-  if (eventType.includes('cancelled') || eventType.includes('unshipment')) return 'danger';
+  if (
+    normalized.includes('cancelled') ||
+    normalized.includes('unshipment') ||
+    normalized.includes('reversed')
+  )
+    return 'danger';
   return 'info';
 };
 
@@ -498,8 +506,54 @@ const topMovingColumns = computed(() => [
 
 // ─── 生命周期 ────────────────────────────────────
 
+let initialized = false;
+let lastInventoryVersion = getTopicVersion('inventory');
+let stopInventorySubscription = null;
+
+const refreshDashboard = async ({ silent = false } = {}) => {
+  lastInventoryVersion = getTopicVersion('inventory');
+  await init({ silent });
+  lastInventoryVersion = getTopicVersion('inventory');
+};
+
+const startRefreshSubscription = () => {
+  if (stopInventorySubscription) return;
+  stopInventorySubscription = subscribeModule('inventory', () => {
+    void refreshDashboard({ silent: true });
+  });
+};
+
+const stopRefreshSubscription = () => {
+  stopInventorySubscription?.();
+  stopInventorySubscription = null;
+};
+
+onMounted(() => {
+  startRefreshSubscription();
+  if (!initialized) {
+    initialized = true;
+    void refreshDashboard({ silent: false });
+  }
+});
+
 onActivated(() => {
-  init();
+  startRefreshSubscription();
+  if (!initialized) {
+    initialized = true;
+    void refreshDashboard({ silent: false });
+    return;
+  }
+  if (getTopicVersion('inventory') !== lastInventoryVersion) {
+    void refreshDashboard({ silent: true });
+  }
+});
+
+onDeactivated(() => {
+  stopRefreshSubscription();
+});
+
+onUnmounted(() => {
+  stopRefreshSubscription();
 });
 </script>
 
@@ -515,9 +569,6 @@ onActivated(() => {
   transform: translateX(-100%);
   background: linear-gradient(90deg, transparent 0%, var(--bg-card) 50%, transparent 100%);
   animation: shimmer 1.8s infinite;
-}
-[data-theme='light'] .skeleton-shimmer::after {
-  background: linear-gradient(90deg, transparent 0%, var(--bg-muted) 50%, transparent 100%);
 }
 @keyframes shimmer {
   100% {

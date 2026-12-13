@@ -25,7 +25,7 @@ describe('DimensionArchiveModal event contract', () => {
     loading: false,
   });
 
-  it('moves step 1 -> step 2 on next and emits confirm on confirm button', async () => {
+  it('emits update:step 1 -> 2 on next and emits confirm on confirm button (unidirectional)', async () => {
     const wizard = baseWizard();
     const wrapper = mount(DimensionArchiveModal, {
       props: {
@@ -40,13 +40,16 @@ describe('DimensionArchiveModal event contract', () => {
     });
 
     await wrapper.find('[data-testid="dimension-archive-next"]').trigger('click');
-    expect(wizard.step).toBe(2);
+    expect(wrapper.emitted('update:step')?.[0]).toEqual([2]);
+    // 不直接变异 prop
+    expect(wizard.step).toBe(1);
 
+    await wrapper.setProps({ wizard: { ...wizard, step: 2 } });
     await wrapper.find('[data-testid="dimension-archive-confirm"]').trigger('click');
     expect(wrapper.emitted('confirm')).toHaveLength(1);
   });
 
-  it('emits close from cancel and Modal close event, and step 2 -> step 1 on back', async () => {
+  it('emits close from cancel and Modal close event, and update:step 2 -> 1 on back', async () => {
     const wizard = { ...baseWizard(), step: 2 };
     const wrapper = mount(DimensionArchiveModal, {
       props: {
@@ -65,7 +68,8 @@ describe('DimensionArchiveModal event contract', () => {
     expect(wrapper.emitted('close')).toHaveLength(1);
 
     await buttons[1].trigger('click');
-    expect(wizard.step).toBe(1);
+    expect(wrapper.emitted('update:step')?.[0]).toEqual([1]);
+    expect(wizard.step).toBe(2);
 
     await wrapper.findComponent(ModalStub).vm.$emit('update:modelValue', false);
     expect(wrapper.emitted('close')).toHaveLength(2);

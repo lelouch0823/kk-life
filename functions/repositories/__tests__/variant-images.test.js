@@ -24,7 +24,14 @@ function createMockDb() {
       statements.push(stmt);
       return stmt;
     }),
-    batch: vi.fn(async (batchStatements) => batchStatements),
+    batch: vi.fn(async (batchStatements) => {
+      for (const stmt of batchStatements) {
+        if (stmt?.sql?.includes('INSERT INTO variant_images') && stmt.run.getMockImplementation()) {
+          await stmt.run();
+        }
+      }
+      return batchStatements;
+    }),
   };
   return { db, statements };
 }
@@ -175,11 +182,12 @@ describe('VariantImageRepository', () => {
     expect(created.is_primary).toBe(1);
     expect(db.batch).toHaveBeenCalledTimes(1);
     const batched = db.batch.mock.calls[0][0];
-    expect(batched).toHaveLength(2);
+    expect(batched).toHaveLength(3);
     expect(batched[0].sql).toContain('UPDATE variant_images SET is_primary = 0');
     expect(batched[0].params.slice(1)).toEqual(['variant_1']);
     expect(batched[1].sql).toContain('INSERT INTO variant_images');
     expect(batched[1].params[4]).toBe(1);
+    expect(batched[2].sql).toContain('changes() = 1');
   });
 
   it('retries addImage when concurrent insert hits sort_order uniqueness conflict', async () => {
@@ -258,8 +266,8 @@ describe('VariantImageRepository', () => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('FROM product_variants')) {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
-      } else if (sql.includes('SELECT 1 FROM variant_images')) {
-        stmt.first.mockResolvedValue({ exists: 1 });
+      } else if (sql.includes('FROM variant_images vi') && sql.includes('vi.image_id = ?')) {
+        stmt.first.mockResolvedValue({ id: 'vi_2', variant_id: 'variant_1', image_id: 'file_2' });
       } else if (sql.includes('UPDATE variant_images')) {
         stmt.run.mockResolvedValue({ meta: { changes: 1 } });
       }
@@ -284,7 +292,7 @@ describe('VariantImageRepository', () => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('FROM product_variants')) {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
-      } else if (sql.includes('SELECT 1 FROM variant_images')) {
+      } else if (sql.includes('FROM variant_images vi') && sql.includes('vi.image_id = ?')) {
         stmt.first.mockResolvedValue(null);
       }
       return stmt;
@@ -306,7 +314,7 @@ describe('VariantImageRepository', () => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('FROM product_variants')) {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
-      } else if (sql.includes('SELECT image_id FROM variant_images')) {
+      } else if (sql.includes('SELECT vi.image_id')) {
         stmt.all.mockResolvedValue({
           results: [{ image_id: 'file_1' }, { image_id: 'file_2' }, { image_id: 'file_3' }],
         });
@@ -330,10 +338,10 @@ describe('VariantImageRepository', () => {
     // 1 shift + 1 shift count assert + 3 * (update + changes()=1 assert) = 8 statements
     expect(updates).toHaveLength(8);
     expect(updates[0].sql).toContain('SET sort_order = sort_order + ?');
-    expect(updates[1].sql).toContain('changes() = ?');
+    expect(updates[1].sql).toContain('changes() >= ?');
     expect(updates[1].params).toEqual([3]);
     expect(updates[2].params.slice(0, 1)).toEqual([0]);
-    expect(updates[3].sql).toContain('changes() = ?');
+    expect(updates[3].sql).toContain('changes() = 1');
     expect(updates[4].params.slice(0, 1)).toEqual([1]);
     expect(updates[6].params.slice(0, 1)).toEqual([2]);
   });
@@ -343,7 +351,7 @@ describe('VariantImageRepository', () => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('FROM product_variants')) {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
-      } else if (sql.includes('SELECT image_id FROM variant_images')) {
+      } else if (sql.includes('SELECT vi.image_id')) {
         stmt.all.mockResolvedValue({
           results: [{ image_id: 'file_1' }, { image_id: 'file_2' }, { image_id: 'file_3' }],
         });
@@ -409,7 +417,7 @@ describe('VariantImageRepository', () => {
       } else if (
         sql.includes('FROM variant_images') &&
         sql.includes('image_id <> ?') &&
-        sql.includes('ORDER BY sort_order ASC')
+        sql.includes('ORDER BY vi.sort_order ASC')
       ) {
         stmt.first.mockResolvedValue({
           image_id: 'file_2',
@@ -542,7 +550,7 @@ describe('VariantImageRepository', () => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('FROM product_variants')) {
         stmt.first.mockResolvedValue({ id: 'variant_1' });
-      } else if (sql.includes('SELECT image_id FROM variant_images')) {
+      } else if (sql.includes('SELECT vi.image_id')) {
         stmt.all.mockResolvedValue({
           results: Array.from({ length: 49 }, (_, index) => ({ image_id: `file_${index}` })),
         });

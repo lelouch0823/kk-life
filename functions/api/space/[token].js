@@ -1,15 +1,14 @@
 /**
- * 公开空间访问 API
- * GET /api/space/:token - 获取公开空间 information
+ * 公开空间访问 API（CAT-02 / CAT-08 / CAT-09 加固）
+ * GET /api/space/:token - 获取公开空间信息
  * POST /api/space/:token - 验证密码并获取空间内容
- * 支持管理员预览模式 (携带有效 JWT 时可访问未公开空间)
+ * 支持管理员预览模式 (携带有效 JWT 且具备 spaces:read 时可访问未公开空间)
  */
 
 import { success, error } from '../utils/response.js';
 import { MSG } from '../utils/messages.js';
 import {
   extractAdminAuthToken,
-  generateScopedAccessToken,
   isAdminUserContext,
   verifyAdminSessionState,
   verifyJWT,
@@ -17,49 +16,54 @@ import {
 import { evaluateActionPermission } from '../../lib/authz/index.js';
 import { verifySharePassword } from '../utils/id.js';
 import { getFileType } from '../utils/file-utils.js';
-import { parseJsonArray } from '../utils/json.js';
 import { getFileUrl } from '../utils/url.js';
 import { projectSpaceTemplateData } from '../../lib/hono/routes/manage/spaces/transformers.js';
 import {
   authorizePublicPasswordAttempt,
+  authorizePublicReadAttempt,
   recordPublicPasswordFailure,
   clearPublicPasswordFailures,
 } from '../utils/share-guard.js';
+import {
+  createPublicShareUrlSigner,
+  parsePublicSharePasswordBody,
+  PUBLIC_SHARE_NO_STORE_HEADERS,
+  recordSampledSpaceAccess,
+} from '../utils/public-share-gateway.js';
+import { projectPublicSubspaceSummary } from '../../services/SpaceAccessPolicy.js';
+import {
+  SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_SCALAR_SQL,
+  SPACE_PRODUCT_PROJECTION_COLUMNS_SQL,
+  SPACE_SAFE_FILE_COLUMNS_F,
+} from '../../repositories/_shared/space-product-projection.js';
 
-const PUBLIC_SHARE_FILE_TTL_SECONDS = 15 * 60;
-const PUBLIC_SHARE_CACHE_CONTROL = `public, max-age=${PUBLIC_SHARE_FILE_TTL_SECONDS}, stale-while-revalidate=0`;
 const MAX_PUBLIC_SPACE_FILES_LIMIT = 1000;
 const MAX_PUBLIC_SUBSPACES_LIMIT = 500;
 
 async function loadPublicSpaceWithProduct(env, shareToken) {
   return env.DB.prepare(
     `
-      SELECT s.*,
-          p.spu as p_sku,
-          CASE
-            WHEN s.product_id IS NULL THEN NULL
-            WHEN p.id IS NULL THEN 'archived'
-            WHEN COALESCE(pp.active_variant_count, 0) > 0 THEN 'active'
-            ELSE 'archived'
-          END as p_status,
-          p.brand as p_brand, p.series as p_series,
-          (
-            SELECT json_group_object(pd.id, pd.name)
-            FROM product_dimensions pd
-            WHERE pd.product_id = p.id
-          ) as p_dimension_map,
-          COALESCE(pv.price, (SELECT MIN(price) FROM product_variants WHERE product_id = p.id), 0) as p_price,
-          p.specifications as p_specs, p.images as p_images,
-          pv.sku as pv_sku,
-          pv.status as pv_status,
-          pv.options_values as pv_options_values,
-          (
-            SELECT vi.image_id
-            FROM variant_images vi
-            WHERE vi.variant_id = s.variant_id AND vi.is_primary = 1
-            ORDER BY vi.sort_order ASC, vi.created_at ASC
-            LIMIT 1
-          ) as display_image_id
+      SELECT
+          s.id,
+          s.parent_id,
+          s.name,
+          s.description,
+          s.template,
+          s.template_data,
+          s.share_token,
+          s.is_public,
+          s.password,
+          s.cover_file_id,
+          s.product_id,
+          s.variant_id,
+          s.expires_at,
+          s.view_count,
+          s.download_count,
+          s.sort_order,
+          s.created_at,
+          s.updated_at,
+          ${SPACE_PRODUCT_PROJECTION_COLUMNS_SQL},
+          ${SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_SCALAR_SQL}
       FROM spaces s
       LEFT JOIN products p ON s.product_id = p.id
       LEFT JOIN product_projection pp ON pp.product_id = p.id
@@ -109,26 +113,6 @@ async function hasAdminSpaceReadAccess(request, env) {
   }
 }
 
-async function buildSignedFileUrl(env, fileRef, shareType, shareToken) {
-  if (!env?.JWT_SECRET) {
-    return getFileUrl(fileRef);
-  }
-  const access = await generateScopedAccessToken(
-    {
-      sub: fileRef,
-      type: 'public_file_access',
-      fileRef,
-      shareType,
-      shareToken,
-    },
-    env,
-    15 * 60
-  );
-  const baseUrl = getFileUrl(fileRef);
-  const separator = baseUrl.includes('?') ? '&' : '?';
-  return `${baseUrl}${separator}access=${encodeURIComponent(access)}`;
-}
-
 async function resolveSpaceAssetUrl(value, fileUrlBuilder = getFileUrl) {
   const url = String(value || '').trim();
   if (!url) return null;
@@ -155,10 +139,10 @@ async function getSpaceData(
   const templateData = projectSpaceTemplateData(space);
   const nowMs = Date.now();
   const subspacesVisibilityFilter = includePrivateSubspaces ? '' : ' AND s.is_public = 1';
-  // 并行获取文件列表和子空间（子空间过期条件下推至 SQL 并施加硬 LIMIT）
+  // 并行获取文件列表和子空间（含 requires_password 标记用于加密子空间脱敏隔离）
   const [filesResult, subspacesResult] = await Promise.all([
     env.DB.prepare(
-      `SELECT sf.section, sf.sort_order, f.*
+      `SELECT sf.section, sf.sort_order, ${SPACE_SAFE_FILE_COLUMNS_F}
        FROM space_files sf
        JOIN files f ON sf.file_id = f.id
        WHERE sf.space_id = ?
@@ -170,37 +154,15 @@ async function getSpaceData(
       .all(),
     env.DB.prepare(
       `SELECT s.id, s.name, s.template, s.share_token, s.description, s.template_data, s.product_id, s.variant_id, s.expires_at,
+              CASE WHEN s.password IS NOT NULL AND s.password != '' THEN 1 ELSE 0 END AS requires_password,
               (SELECT COUNT(*)
                FROM space_files counted_sf
                JOIN files counted_f ON counted_sf.file_id = counted_f.id
                WHERE counted_sf.space_id = s.id
                  AND (counted_f.is_deleted IS NULL OR counted_f.is_deleted = 0)) as file_count,
               f.storage_key as cover_storage_key,
-              p.spu as p_sku,
-              CASE
-                WHEN s.product_id IS NULL THEN NULL
-                WHEN p.id IS NULL THEN 'archived'
-                WHEN COALESCE(pp.active_variant_count, 0) > 0 THEN 'active'
-                ELSE 'archived'
-              END as p_status,
-              p.brand as p_brand, p.series as p_series,
-              (
-                SELECT json_group_object(pd.id, pd.name)
-                FROM product_dimensions pd
-                WHERE pd.product_id = p.id
-              ) as p_dimension_map,
-              COALESCE(pv.price, (SELECT MIN(price) FROM product_variants WHERE product_id = p.id), 0) as p_price,
-              p.specifications as p_specs, p.images as p_images,
-              pv.sku as pv_sku,
-              pv.status as pv_status,
-              pv.options_values as pv_options_values,
-              (
-                SELECT vi.image_id
-                FROM variant_images vi
-                WHERE vi.variant_id = s.variant_id AND vi.is_primary = 1
-                ORDER BY vi.sort_order ASC, vi.created_at ASC
-                LIMIT 1
-              ) as display_image_id
+              ${SPACE_PRODUCT_PROJECTION_COLUMNS_SQL},
+              ${SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_SCALAR_SQL}
        FROM spaces s
        LEFT JOIN files f ON s.cover_file_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
        LEFT JOIN products p ON s.product_id = p.id
@@ -262,7 +224,7 @@ async function getSpaceData(
             name: `Product Image ${index + 1}`,
             size: 0,
             type: 'image',
-            mimeType: 'image/jpeg', // Assumption for rendering
+            mimeType: 'image/jpeg',
             url,
             thumbnailUrl: url,
           };
@@ -300,50 +262,15 @@ async function getSpaceData(
     files: allFiles,
     groupedFiles,
     subspaces: await Promise.all(
-      subspaces.map(async (s) => {
-        const templateData = projectSpaceTemplateData(s);
-        const templateImages = (
-          await Promise.all(
-            parseJsonArray(templateData.images, []).map((image) =>
-              resolveSpaceAssetUrl(image, fileUrlBuilder)
-            )
-          )
-        ).filter(Boolean);
-        const coverImage =
-          (s.cover_storage_key ? await fileUrlBuilder(s.cover_storage_key) : null) ||
-          templateImages[0] ||
-          null;
-        return {
-          id: s.id,
-          name: s.name,
-          description: s.description,
-          template: s.template,
-          templateData,
-          fileCount: s.file_count || templateImages.length,
-          shareUrl: s.share_token ? `/space/${s.share_token}` : null,
-          coverImage,
-        };
-      })
+      subspaces.map((sub) =>
+        projectPublicSubspaceSummary(sub, {
+          projectTemplateData: projectSpaceTemplateData,
+          resolveAssetUrl: resolveSpaceAssetUrl,
+          fileUrlBuilder,
+        })
+      )
     ),
   };
-}
-
-async function recordSpaceAccess(spaceId, request, env) {
-  const accessId = Date.now().toString(36) + Math.random().toString(36).substring(2, 9);
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO space_access_logs (id, space_id, ip_address, user_agent, referrer, accessed_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).bind(
-      accessId,
-      spaceId,
-      request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || '',
-      request.headers.get('User-Agent') || '',
-      request.headers.get('Referer') || '',
-      Date.now()
-    ),
-    env.DB.prepare('UPDATE spaces SET view_count = view_count + 1 WHERE id = ?').bind(spaceId),
-  ]);
 }
 
 export async function onRequestGet(context) {
@@ -351,6 +278,9 @@ export async function onRequestGet(context) {
   const shareToken = params.token;
 
   try {
+    const readThrottleError = await authorizePublicReadAttempt(env, request, 'space');
+    if (readThrottleError) return readThrottleError;
+
     // 查找空间（含商品投影）
     const space = await loadPublicSpaceWithProduct(env, shareToken);
 
@@ -369,30 +299,36 @@ export async function onRequestGet(context) {
       return error(MSG.SPACE.EXPIRED, 410);
     }
 
-    // 检查密码 (GET 请求不再接受 URL 中的密码，需要用 POST)
+    // 检查密码 (GET 请求不再接受 URL 中的密码，需要用 POST；401 严禁公共缓存)
     if (space.password) {
-      return success({ requiresPassword: true }, MSG.SPACE.PASSWORD_REQUIRED, 401);
+      return success(
+        { requiresPassword: true },
+        MSG.SPACE.PASSWORD_REQUIRED,
+        401,
+        PUBLIC_SHARE_NO_STORE_HEADERS
+      );
     }
 
-    // 获取空间数据
-    const fileUrlBuilder =
-      !canPreviewPrivateSpace || space.is_public
-        ? (fileRef) => buildSignedFileUrl(env, fileRef, 'space', space.share_token)
-        : getFileUrl;
+    const useSignedUrls = !canPreviewPrivateSpace || Boolean(space.is_public);
+    const fileUrlBuilder = useSignedUrls
+      ? await createPublicShareUrlSigner(env, {
+          shareType: 'space',
+          shareToken: space.share_token,
+          storedPassword: space.password,
+          bindPerFile: true,
+        })
+      : async (fileRef) => getFileUrl(fileRef);
+
     const data = await getSpaceData(space, env, {
       includePrivateSubspaces: canPreviewPrivateSpace && !space.is_public,
       fileUrlBuilder,
     });
-    // GET 请求增加访问记录
-    data.viewCount = space.view_count + 1;
+    data.viewCount = (Number(space.view_count) || 0) + 1;
 
-    // 记录访问
-    await recordSpaceAccess(space.id, request, env);
+    // 10min IP 采样去重 + safeWaitUntil 异步记录访问，防止匿名 GET 写放大
+    await recordSampledSpaceAccess(context, { spaceId: space.id, request, env });
 
-    return success(data, 'Success', 200, {
-      'Cache-Control':
-        space.is_public && !space.password ? PUBLIC_SHARE_CACHE_CONTROL : 'no-store, max-age=0',
-    });
+    return success(data, 'Success', 200, PUBLIC_SHARE_NO_STORE_HEADERS);
   } catch (err) {
     console.error(`${MSG.COMMON.LOAD_FAILED}:`, err);
     return error(MSG.COMMON.LOAD_FAILED, 500);
@@ -408,22 +344,13 @@ export async function onRequestPost(context) {
   const shareToken = params.token;
 
   try {
-    let body;
-    try {
-      body = await request.json();
-    } catch {
-      return error(MSG.COMMON.INVALID_PARAMS, 400);
-    }
-    const password = body.password;
-
-    if (!password) {
-      return error(MSG.USER.PASSWORD_REQUIRED, 400);
-    }
+    const parsedBody = await parsePublicSharePasswordBody(request);
+    if (parsedBody.errorResponse) return parsedBody.errorResponse;
+    const { password } = parsedBody;
 
     const throttleIdentifier = `space:${shareToken}`;
     const hasThrottleKv = Boolean(env?.RATE_LIMIT_KV || env?.KV);
     if (hasThrottleKv) {
-      // 密码限流前置，受锁定攻击者零 DB 查询
       const preThrottleError = await authorizePublicPasswordAttempt(
         env,
         request,
@@ -432,7 +359,6 @@ export async function onRequestPost(context) {
       if (preThrottleError) return preThrottleError;
     }
 
-    // 仅先查单表轻量元数据，避免未通过口令校验时白跑多表 JOIN 与聚合子查询
     const spaceMeta = await loadPublicSpaceMetadata(env, shareToken);
 
     if (!spaceMeta) {
@@ -448,7 +374,6 @@ export async function onRequestPost(context) {
       return error(MSG.SPACE.EXPIRED, 410);
     }
 
-    // 检查是否需要密码
     if (!spaceMeta.password) {
       return error(MSG.SPACE.NO_PASSWORD_REQUIRED, 400);
     }
@@ -465,17 +390,27 @@ export async function onRequestPost(context) {
       return error(MSG.SPACE.PASSWORD_ERROR, 401);
     }
 
-    // 密码正确，再加载完整空间与商品投影数据
     await clearPublicPasswordFailures(env, request, throttleIdentifier);
     const space = (await loadPublicSpaceWithProduct(env, shareToken)) || spaceMeta;
+    const fileUrlBuilder = await createPublicShareUrlSigner(env, {
+      shareType: 'space',
+      shareToken: space.share_token,
+      storedPassword: space.password,
+      bindPerFile: true,
+    });
     const data = await getSpaceData(space, env, {
       includePrivateSubspaces: canPreviewPrivateSpace && !space.is_public,
-      fileUrlBuilder: (fileRef) => buildSignedFileUrl(env, fileRef, 'space', space.share_token),
+      fileUrlBuilder,
     });
     data.viewCount = (Number(space.view_count) || 0) + 1;
-    await recordSpaceAccess(space.id, request, env);
+    await recordSampledSpaceAccess(context, {
+      spaceId: space.id,
+      request,
+      env,
+      dedupe: false,
+    });
 
-    return success(data, MSG.AUTH.VERIFY_SUCCESS, 200, { 'Cache-Control': 'no-store, max-age=0' });
+    return success(data, MSG.AUTH.VERIFY_SUCCESS, 200, PUBLIC_SHARE_NO_STORE_HEADERS);
   } catch (err) {
     console.error('Password verification failed:', err);
     return error(MSG.AUTH.VERIFY_FAILED, 500);

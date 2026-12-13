@@ -67,13 +67,10 @@ describe('public space access api', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe(
-      'public, max-age=900, stale-while-revalidate=0'
-    );
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
   });
 
   it('records access log and increments view count after password verification succeeds', async () => {
-    const spaceRecord = { ...baseSpaceRecord };
     const first = vi.fn().mockResolvedValue(baseSpaceRecord);
     const all = vi.fn().mockResolvedValue({ results: [] });
     const batch = vi.fn().mockResolvedValue([]);

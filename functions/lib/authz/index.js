@@ -26,21 +26,40 @@ export function buildAuthzInput({
   method = null,
   resource = null,
 }) {
+  const assignmentsLoaded = Array.isArray(user?.assignments);
+  const scopeType = user?.scopeType ?? user?.scope_type ?? null;
+  const scopeId = user?.scopeId ?? user?.scope_id ?? null;
+
   const subject = {
     id: user?.id ?? null,
     type: user?.type ?? null,
     role: user?.role ?? (user?.type === 'admin' ? 'admin' : null),
     permissions: Array.isArray(user?.permissions) ? user.permissions : [],
+    assignments_loaded: assignmentsLoaded,
   };
-  if (Array.isArray(user?.assignments) && user.assignments.length > 0) {
-    subject.assignments = user.assignments;
+  if (assignmentsLoaded) {
+    subject.assignments = user.assignments
+      .filter((a) => a && typeof a === 'object')
+      .map((a) => ({
+        role: a.role,
+        scope_type: a.scope_type ?? a.scopeType,
+        scope_id: a.scope_id ?? a.scopeId,
+      }));
+  }
+  if (scopeType) {
+    subject.scope_type = scopeType;
+  }
+  if (scopeId) {
+    subject.scope_id = scopeId;
   }
 
+  const resolvedStoreId = resource?.store_id ?? resource?.storeId ?? null;
+  const resolvedTargetRoles = resource?.target_roles ?? resource?.targetRoles ?? null;
   const normalizedResource = {
     type: resource?.type || 'api_route',
     path: path || null,
-    ...(resource?.store_id ? { store_id: resource.store_id } : {}),
-    ...(Array.isArray(resource?.target_roles) ? { target_roles: resource.target_roles } : {}),
+    ...(resolvedStoreId ? { store_id: resolvedStoreId } : {}),
+    ...(Array.isArray(resolvedTargetRoles) ? { target_roles: resolvedTargetRoles } : {}),
   };
 
   return {

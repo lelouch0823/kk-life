@@ -1,5 +1,5 @@
 <template>
-  <div class="w-full">
+  <div class="w-full min-w-0" v-bind="rootAttrs">
     <!-- Label -->
     <label
       v-if="label"
@@ -7,7 +7,7 @@
       class="mb-1.5 block text-xs font-medium text-(--text-secondary)"
     >
       {{ label }}
-      <span v-if="required" class="text-danger">*</span>
+      <span v-if="required" class="text-(--color-danger-text)" aria-hidden="true">*</span>
     </label>
 
     <div class="relative">
@@ -24,15 +24,15 @@
         :is="textarea ? 'textarea' : 'input'"
         :id="inputId"
         ref="inputEl"
-        v-bind="$attrs"
+        v-bind="inputAttrs"
         :value="modelValue"
         :type="!textarea ? type : undefined"
         :disabled="disabled"
         :required="required"
         :aria-invalid="hasError ? 'true' : 'false'"
         :aria-describedby="hasError ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined"
-        class="block w-full rounded-lg border bg-(--bg-card) text-(--text-main) placeholder-(--text-muted) transition-all duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/15 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
-        :class="[inputClasses, stateClasses, textarea ? 'resize-y' : '']"
+        class="block w-full rounded-lg border bg-(--bg-card) text-(--text-main) placeholder-(--text-muted) transition-colors duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        :class="[inputClasses, stateClasses, textarea ? 'resize-y' : '', inputClass]"
         @input="handleInput"
         @change="handleChange"
         @blur="handleBlur"
@@ -42,18 +42,19 @@
       <!-- Status Icon (success/error) -->
       <div
         v-if="showStatusIcon && !textarea"
-        class="absolute inset-y-0 right-0 flex items-center pr-3"
+        class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3"
+        :data-validation-state="validationState"
       >
         <AppIcon
           v-if="validationState === 'success'"
           name="check-circle"
-          class="size-4 text-success"
+          class="size-4 text-(--color-success-text)"
           aria-hidden="true"
         />
         <AppIcon
           v-else-if="validationState === 'error'"
           name="x-circle"
-          class="size-4 text-danger"
+          class="size-4 text-(--color-danger-text)"
           aria-hidden="true"
         />
       </div>
@@ -68,7 +69,12 @@
     </div>
 
     <!-- Error Message：通过 aria-describedby 关联控件，读屏用户聚焦输入框时能听到错误 -->
-    <p v-if="hasError" :id="`${inputId}-error`" role="alert" class="text-danger mt-1 text-xs">
+    <p
+      v-if="hasError"
+      :id="`${inputId}-error`"
+      role="alert"
+      class="mt-1 text-xs text-(--color-danger-text)"
+    >
       {{ displayError }}
     </p>
     <!-- Helper Text -->
@@ -79,12 +85,24 @@
 </template>
 
 <script setup>
-import { computed, ref, watch, useSlots, useId, useTemplateRef, onUnmounted } from 'vue';
+import { computed, ref, watch, useAttrs, useSlots, useId, useTemplateRef, onUnmounted } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 defineOptions({
   inheritAttrs: false,
 });
+
+// 布局属性（class/style）路由到根容器，其余表单属性与监听器路由到原生 input/textarea
+const attrs = useAttrs();
+const rootAttrs = computed(() => {
+  const result = {};
+  if (attrs.class !== undefined) result.class = attrs.class;
+  if (attrs.style !== undefined) result.style = attrs.style;
+  return result;
+});
+const inputAttrs = computed(() =>
+  Object.fromEntries(Object.entries(attrs).filter(([k]) => k !== 'class' && k !== 'style'))
+);
 
 const props = defineProps({
   modelValue: {
@@ -95,14 +113,10 @@ const props = defineProps({
   id: { type: String, default: undefined },
   type: { type: String, default: 'text' },
   /**
-   * 数字语义输入：update:modelValue 发射 Number 而非字符串。
-   *
-   * DOM input.value 恒为字符串，默认情况下 v-model 拿到的永远是字符串；
-   * 直接把字符串提交给 z.number() 后端校验必然 400。numeric 模式下：
-   * - 可解析为有限数字 → 发射 Number
-   * - 空串 → 发射 ''（调用方提交前应将 '' 归一为 undefined/0）
-   * - 非法中间态（如 "1e"）→ 保留原始字符串，避免打断输入，
-   *   由调用方提交校验兜底
+   * 数字语义输入：update:modelValue 与 validation 均收到归一化后的 Number 而非原始字符串。
+   * - 可解析为有限数字 → Number
+   * - 空串 → ''
+   * - 非法中间态（如 "1e"）→ 保留原始字符串，避免打断输入
    */
   numeric: { type: Boolean, default: false },
   /** 外部传入的错误信息（优先级最高） */
@@ -112,19 +126,9 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
   size: { type: String, default: 'md', validator: (v) => ['sm', 'md', 'lg'].includes(v) },
   textarea: { type: Boolean, default: false },
-  /**
-   * 内联验证函数
-   * 接收当前值，返回错误信息字符串或 null（表示有效）
-   * 在 blur 时触发验证；如需 change 时验证，使用 onInput 事件
-   *
-   * @example
-   * ```vue
-   * <AppInput
-   *   v-model="form.name"
-   *   :validation="(v) => !v ? '请输入名称' : null"
-   * />
-   * ```
-   */
+  /** 需要定制原生 input/textarea 自身样式时使用 */
+  inputClass: { type: [String, Array, Object], default: '' },
+  /** 内联验证函数：接收当前归一化值，返回错误信息字符串或 null */
   validation: { type: Function, default: null },
   /** 是否在 change 时也触发验证（默认仅 blur） */
   validateOnChange: { type: Boolean, default: false },
@@ -142,9 +146,14 @@ const slots = useSlots();
 
 /** numeric 模式的发射值归一：数字优先，非法中间态保留原字符串 */
 function toNumericValue(raw) {
-  if (raw === '') return '';
+  if (raw === '' || raw === null || raw === undefined) return '';
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : '';
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? parsed : raw;
+}
+
+function normalizeValue(raw) {
+  return props.numeric ? toNumericValue(raw) : raw;
 }
 
 // 验证状态
@@ -180,45 +189,46 @@ const showStatusIcon = computed(() => {
   // 有 append slot 时不显示状态图标（避免冲突）
   if (slots.append) return false;
   // 有验证函数且已验证过才显示
-  return props.validation && hasValidated.value;
+  return Boolean(props.validation) && hasValidated.value;
 });
 
 // 输入框状态样式
 const stateClasses = computed(() => {
   // 外部 error 优先
   if (props.error) {
-    return 'border-danger focus-visible:border-danger focus-visible:ring-danger/15';
+    return 'border-danger focus-visible:border-danger focus-visible:ring-danger/20';
   }
   // 验证后的内部错误
   if (hasValidated.value && internalError.value) {
-    return 'border-danger focus-visible:border-danger focus-visible:ring-danger/15';
+    return 'border-danger focus-visible:border-danger focus-visible:ring-danger/20';
   }
   // 验证成功
   if (validationState.value === 'success') {
-    return 'border-success focus-visible:border-success focus-visible:ring-success/15';
+    return 'border-success focus-visible:border-success focus-visible:ring-success/20';
   }
-  // 默认
-  return 'border-(--border-color)';
+  // 默认使用符合 WCAG 1.4.11 >=3:1 对比度的控件边框
+  return 'border-(--border-control) hover:border-(--text-muted)';
 });
 
 // 执行验证
 function runValidation(value) {
   if (!props.validation) return;
-  const result = props.validation(value);
+  const result = props.validation(normalizeValue(value));
   internalError.value = result || '';
   emit('validation-change', { valid: !result, error: result || null });
 }
 
 // 输入事件处理
 function handleInput(event) {
-  const value = event.target.value;
-  emit('update:modelValue', props.numeric ? toNumericValue(value) : value);
+  const raw = event.target.value;
+  const normalized = normalizeValue(raw);
+  emit('update:modelValue', normalized);
 
-  // validateOnChange 模式下防抖验证
+  // validateOnChange 模式下防抖验证（同样传入归一化值，与 blur 语义完全一致）
   if (props.validateOnChange && hasValidated.value) {
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      runValidation(value);
+      runValidation(normalized);
     }, props.debounceMs);
   }
 }
@@ -229,8 +239,13 @@ function handleChange(event) {
 
 // Blur 事件处理
 function handleBlur(event) {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
   hasValidated.value = true;
-  runValidation(props.modelValue);
+  const raw = event?.target?.value ?? props.modelValue;
+  runValidation(raw);
   emit('blur', event);
 }
 
@@ -244,13 +259,14 @@ watch(
   }
 );
 
-// 清理定时器
+// 仅当 validation 被移除时清理内部状态；不因父组件内联箭头函数重渲染清空既有校验结果
 watch(
-  () => props.validation,
-  () => {
-    // 验证函数变化时重置状态
-    hasValidated.value = false;
-    internalError.value = '';
+  () => Boolean(props.validation),
+  (hasFn) => {
+    if (!hasFn) {
+      hasValidated.value = false;
+      internalError.value = '';
+    }
   }
 );
 
@@ -273,8 +289,9 @@ defineExpose({
 });
 
 const inputClasses = computed(() => {
+  // 移动端维持 text-base (16px) 防止 iOS Safari 聚焦自动缩放，sm 以上按尺寸收敛
   const sizes = {
-    sm: 'py-1 text-xs',
+    sm: 'py-1 text-base sm:text-xs',
     md: 'py-2 text-base sm:text-sm',
     lg: 'py-3 text-base',
   };

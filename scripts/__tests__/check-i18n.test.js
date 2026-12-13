@@ -144,6 +144,19 @@ describe('check-i18n helpers', () => {
 
     expect(result).toEqual({ title: 'ok' });
   });
+
+  it('classifies orphan keys into literal-referenced config keys vs high-confidence dead keys', async () => {
+    const mod = await importScript();
+    const classified = mod.classifyOrphanKeys(
+      ['nav.dashboard', 'legacy.deadKey'],
+      "export const features = [{ titleKey: 'nav.dashboard' }];"
+    );
+
+    expect(classified).toEqual({
+      literalReferenced: ['nav.dashboard'],
+      highConfidenceDead: ['legacy.deadKey'],
+    });
+  });
 });
 
 describe('check-i18n cli runner', () => {

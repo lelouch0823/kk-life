@@ -3,6 +3,7 @@
     :model-value="modelValue"
     placement="bottom-sheet"
     theme-class="sales-editorial-theme"
+    auto-focus="container"
     size="lg"
     body-class="!p-0 flex flex-col overflow-hidden"
     :labelled-by="drawerTitleId"
@@ -22,7 +23,7 @@
       </div>
     </template>
 
-    <!-- 顶部吸顶快速查找（支持中文与拼音首字母）+ 实时已选条件条 -->
+    <!-- 顶部吸顶快速查找（移动端保持 16px 字号防止 iOS 自动缩放）+ 实时已选条件条 -->
     <div
       class="shrink-0 space-y-2 border-b border-(--border-subtle) px-4 py-2.5 backdrop-blur-md sm:px-5"
       style="background-color: var(--sales-frosted-nav)"
@@ -34,7 +35,7 @@
         :live-composition="true"
         data-testid="filter-drawer-search"
         :placeholder="t('sales.filter.quickSearchPlaceholder', '快速查找品类、品牌或系列...')"
-        input-class="!h-9 !rounded-full !border-(--border-color) !bg-(--bg-card) !text-xs placeholder:text-xs"
+        input-class="!h-10 !rounded-full !border-(--border-color) !bg-(--bg-card)"
       />
 
       <Transition name="sales-fade">
@@ -48,7 +49,7 @@
           </span>
           <div
             v-scroll-fade-x
-            class="sales-editorial-scrollbar-none sales-scroll-fade-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5"
+            class="sales-editorial-scrollbar-none sales-scroll-fade-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-1"
           >
             <SalesFilterChip
               v-for="tag in draftSelectedTags"
@@ -56,7 +57,7 @@
               :label="`${tag.label} ×`"
               active
               size="sm"
-              class="!h-7 !px-2.5 !text-[11px]"
+              class="!min-h-8 !px-3 !py-1 !text-[11px]"
               @click="removeDraftTag(tag)"
             />
           </div>
@@ -64,29 +65,34 @@
       </Transition>
     </div>
 
-    <!-- 主体双栏筛选结构：左侧维度导航栏 + 右侧独立滚动选项区（参考移动端 SOTA 全部筛选抽屉） -->
+    <!-- 主体双栏筛选结构：左侧维度导航栏 + 右侧独立滚动选项区 -->
     <div class="flex min-h-0 flex-1 overflow-hidden bg-(--bg-page)">
       <!-- 屏幕阅读器状态播报 -->
       <span class="sr-only" role="status" aria-live="polite">{{ statusAnnouncement }}</span>
 
-      <!-- 左侧垂直维度导航栏（快搜时自动隐藏，聚焦全维度检索结果） -->
+      <!-- 左侧垂直维度导航栏（符合 WAI-ARIA Tabs roving tabindex + 上下/Home/End 键盘导航） -->
       <nav
         v-if="!normalizedOptionQuery"
         role="tablist"
         aria-orientation="vertical"
         :aria-label="t('sales.filter.title', '全部筛选')"
         data-testid="filter-left-rail"
-        class="sales-editorial-scrollbar-none w-[92px] shrink-0 overflow-y-auto overscroll-contain border-r border-(--border-subtle) bg-(--bg-muted)/60 py-1.5 sm:w-[116px]"
+        class="sales-editorial-scrollbar-none w-[96px] shrink-0 overflow-y-auto overscroll-contain border-r border-(--border-subtle) bg-(--bg-muted)/60 py-1.5 sm:w-[120px]"
+        @keydown="handleTablistKeydown"
       >
         <AppButton
-          v-for="tab in dimensionTabs"
+          v-for="(tab, idx) in dimensionTabs"
+          :id="getTabId(tab.key)"
           :key="tab.key"
+          :ref="(el) => setTabRef(idx, el)"
           variant="ghost"
           size="sm"
           role="tab"
-          :aria-selected="activeDimension === tab.key"
+          :tabindex="activeDimension === tab.key ? 0 : -1"
+          :aria-selected="activeDimension === tab.key ? 'true' : 'false'"
+          :aria-controls="filterPanelId"
           :data-testid="`filter-dim-tab-${tab.key}`"
-          class="relative !h-auto min-h-11 w-full !justify-between !rounded-none !px-2.5 !py-2.5 text-left !text-xs transition-colors sm:!px-3.5 [&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between [&>span]:gap-1"
+          class="relative !h-auto !min-h-11 !w-full !justify-between !gap-1 !rounded-none !px-2.5 !py-2.5 text-left !text-xs transition-colors sm:!px-3.5 [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:justify-between [&>span]:gap-1"
           :class="
             activeDimension === tab.key
               ? '!bg-(--bg-page) font-semibold text-(--text-main) before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-full before:bg-(--sales-gold-deep) before:content-[\'\']'
@@ -112,6 +118,9 @@
 
       <!-- 右侧可滚动内容区 -->
       <div
+        :id="filterPanelId"
+        role="tabpanel"
+        :aria-labelledby="!normalizedOptionQuery ? getTabId(activeDimension) : undefined"
         data-testid="filter-right-panel"
         class="min-w-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-3.5 sm:p-4"
       >
@@ -146,14 +155,14 @@
           <AppButton
             variant="link"
             size="sm"
-            class="mt-1 !min-h-10 !text-xs"
+            class="mt-1 !min-h-11 !text-xs"
             @click="optionQuery = ''"
           >
             {{ t('common.clearSearch', '清除搜索') }}
           </AppButton>
         </div>
 
-        <!-- 1. 商品品类（手风琴式一级大类 -> 二级细类分级筛选树，支持拼音快搜） -->
+        <!-- 1. 商品品类 -->
         <section
           v-if="
             showSection('category') &&
@@ -186,7 +195,7 @@
                   : 'border-(--border-subtle)'
               "
             >
-              <div class="flex items-center justify-between gap-1.5 px-2.5 py-2">
+              <div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5">
                 <AppButton
                   variant="ghost"
                   size="sm"
@@ -196,7 +205,7 @@
                       ? `${group.name} ${t('sales.filter.collapseGroup', '收起细分品类')}`
                       : `${group.name} ${t('sales.filter.expandGroup', '展开细分品类')}`
                   "
-                  class="min-w-0 flex-1 !justify-start !rounded-lg !px-1 !py-1 !h-auto min-h-9 text-left hover:!bg-(--bg-page) [&>span]:block [&>span]:w-full [&>span]:min-w-0"
+                  class="min-w-0 flex-1 !justify-start !rounded-lg !px-1 !py-1 !h-auto min-h-11 text-left hover:!bg-(--bg-page) [&>span]:block [&>span]:w-full [&>span]:min-w-0"
                   @click="toggleGroupExpand(group)"
                 >
                   <span class="flex w-full min-w-0 items-center gap-1.5">
@@ -223,7 +232,7 @@
                   :count="group.count"
                   :active="draft.categories.includes(group.name)"
                   size="sm"
-                  class="!h-7 shrink-0 !px-2 !text-[11px]"
+                  class="shrink-0 !px-2.5 !text-[11px]"
                   @click="toggleMajorCategory(group)"
                 />
               </div>
@@ -272,7 +281,7 @@
           </div>
         </section>
 
-        <!-- 2. 价格区间（自定最低价 / 最高价 + 4 档真实分位快捷区间） -->
+        <!-- 2. 价格区间 -->
         <section v-if="showSection('price')" data-testid="filter-price-section" class="space-y-2.5">
           <div class="flex items-center justify-between">
             <h4 class="text-xs font-semibold tracking-wide text-(--text-main)">
@@ -296,6 +305,7 @@
                 type="number"
                 inputmode="numeric"
                 min="0"
+                numeric
                 size="sm"
                 data-testid="filter-min-price"
                 :aria-label="t('sales.filter.minPricePlaceholder', '自定最低价')"
@@ -310,6 +320,7 @@
                 type="number"
                 inputmode="numeric"
                 min="0"
+                numeric
                 size="sm"
                 data-testid="filter-max-price"
                 :aria-label="t('sales.filter.maxPricePlaceholder', '自定最高价')"
@@ -401,7 +412,7 @@
               size="sm"
               data-testid="filter-toggle-all-brands"
               :aria-expanded="showAllBrands"
-              class="!min-h-10 !px-1.5 !text-xs"
+              class="!min-h-11 !px-1.5 !text-xs"
               @click="showAllBrands = !showAllBrands"
             >
               {{
@@ -473,7 +484,8 @@
     </div>
 
     <template #footer>
-      <div class="flex w-full items-center gap-2.5 pb-[env(safe-area-inset-bottom)] sm:gap-3">
+      <!-- Modal bottom-sheet 已内建底部安全区，此处不再叠加 env(safe-area-inset-bottom) 避免双倍留白 -->
+      <div class="flex w-full items-center gap-2.5 sm:gap-3">
         <AppButton
           variant="surface"
           size="lg"
@@ -569,6 +581,8 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'apply', 'reset']);
 const { t } = useI18n();
 const drawerTitleId = useId();
+const filterPanelId = useId();
+const tabPrefixId = useId();
 
 const showAllBrands = ref(false);
 const statusAnnouncement = ref('');
@@ -576,12 +590,21 @@ const showClearDraftNotice = ref(false);
 const optionQuery = ref('');
 const activeDimension = ref('all');
 const expandedGroupKeys = ref({});
+const tabRefs = ref([]);
 
 const previewLoading = ref(false);
 const livePreviewTotal = ref(null);
 const livePreviewOptions = ref(null);
 let previewDebounceTimer = null;
 let previewSeq = 0;
+
+const getTabId = (key) => `${tabPrefixId}-${key}`;
+const setTabRef = (idx, el) => {
+  const domEl = el?.$el || el;
+  if (domEl) {
+    tabRefs.value[idx] = domEl;
+  }
+};
 
 const draft = reactive({
   stockState: 'all',
@@ -894,6 +917,29 @@ const dimensionTabs = computed(() => {
   return tabs;
 });
 
+const handleTablistKeydown = (event) => {
+  const tabs = dimensionTabs.value;
+  if (!tabs.length) return;
+  const currentIdx = Math.max(
+    0,
+    tabs.findIndex((tab) => tab.key === activeDimension.value)
+  );
+  let nextIdx = -1;
+  if (event.key === 'ArrowDown') {
+    nextIdx = (currentIdx + 1) % tabs.length;
+  } else if (event.key === 'ArrowUp') {
+    nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+  } else if (event.key === 'Home') {
+    nextIdx = 0;
+  } else if (event.key === 'End') {
+    nextIdx = tabs.length - 1;
+  }
+  if (nextIdx < 0) return;
+  event.preventDefault();
+  activeDimension.value = tabs[nextIdx].key;
+  tabRefs.value[nextIdx]?.focus?.();
+};
+
 const toggleMajorCategory = (group) => {
   draft.categories = toggleMajorCategorySelection(draft.categories, group);
 };
@@ -1022,7 +1068,7 @@ const activeCount = computed(() => {
   return count;
 });
 
-const serializeList = (arr) => [...(arr || [])].sort().join('|');
+const serializeList = (arr) => [...(arr || [])].toSorted().join('|');
 const draftSignature = computed(
   () =>
     `${draft.stockState}|${draft.sortBy}|${draft.sortOrder}|${normalizedPriceRange.value.minPrice ?? ''}|${normalizedPriceRange.value.maxPrice ?? ''}|${serializeList(draft.categories)}|${serializeList(draft.brands)}|${serializeList(draft.series)}`
@@ -1042,7 +1088,6 @@ const hasDraftChanges = computed(() => {
   );
 });
 
-// 草稿变化时防抖预估实时匹配数与联动分面，杜绝选完点应用才遇空结果死胡同
 watch(draftSignature, () => {
   clearPreviewTimer();
   if (!props.modelValue || typeof props.previewFacets !== 'function') return;
@@ -1118,7 +1163,6 @@ const toggleSelection = (list, value) => {
   }
 };
 
-// 清空草稿留在抽屉内以便继续重选，底部主按钮实时反馈变更
 const handleReset = () => {
   draft.stockState = 'all';
   draft.brands = [];

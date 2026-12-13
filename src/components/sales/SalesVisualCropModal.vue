@@ -2,10 +2,14 @@
   <Modal
     :model-value="modelValue"
     placement="bottom-sheet"
+    theme-class="sales-editorial-theme"
+    auto-focus="container"
     size="lg"
+    :closable="!processing"
+    :close-on-backdrop="!processing"
     :title="t('sales.visualSearch.cropTitle', '框选商品主体识同款')"
     body-class="!p-4 sm:!p-5"
-    @update:model-value="$emit('update:modelValue', $event)"
+    @update:model-value="handleModalToggle"
   >
     <div class="space-y-3.5" data-testid="visual-crop-modal">
       <p class="text-xs leading-relaxed text-(--text-secondary)">
@@ -22,7 +26,7 @@
         class="relative mx-auto flex max-h-[54vh] min-h-[240px] w-full items-center justify-center overflow-hidden rounded-xl bg-(--color-gray-900)/95 p-2 select-none"
       >
         <div
-          v-if="sourcePreviewUrl"
+          v-if="sourcePreviewUrl && !previewFailed"
           ref="stageRef"
           class="relative inline-block max-h-[50vh] max-w-full touch-none"
           data-testid="visual-crop-stage"
@@ -30,8 +34,9 @@
           <img
             :src="sourcePreviewUrl"
             :alt="t('sales.visualSearch.cropPreviewAlt', '待识别商品预览')"
-            class="block max-h-[50vh] max-w-full rounded-lg object-contain pointer-events-none select-none"
+            class="pointer-events-none block max-h-[50vh] max-w-full rounded-lg object-contain select-none"
             draggable="false"
+            @error="handlePreviewError"
           />
 
           <!-- 四周半透明遮罩 -->
@@ -64,12 +69,16 @@
             }"
           />
 
-          <!-- 可拖拽/缩放的暖金选框 -->
+          <!-- 可拖拽/缩放/键盘微调的暖金选框 -->
           <div
             data-testid="visual-crop-box"
-            class="absolute cursor-move border-2 border-(--sales-gold,var(--color-primary)) shadow-[0_0_0_1px_rgba(255,255,255,0.45)]"
+            role="application"
+            tabindex="0"
+            :aria-label="t('sales.visualSearch.cropBoxAria', '商品主体选框，可使用方向键微调位置，按住 Shift 加方向键缩放')"
+            class="absolute cursor-move border-2 border-(--sales-gold,var(--color-primary)) shadow-[0_0_0_1px_rgba(255,255,255,0.45)] focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus:outline-none"
             :style="cropBoxStyle"
             @pointerdown="startDrag($event, 'move')"
+            @keydown="handleCropKeydown"
           >
             <!-- 三分参考线 -->
             <span
@@ -89,11 +98,12 @@
               class="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/30"
             />
 
-            <!-- 四角缩放手柄（44px 触控热区） -->
+            <!-- 四角缩放手柄（44x44px 触控热区） -->
             <span
               v-for="handle in HANDLES"
               :key="handle.id"
               :data-testid="`visual-crop-handle-${handle.id}`"
+              :aria-label="handle.ariaLabel"
               :class="handle.className"
               @pointerdown.stop="startDrag($event, handle.id)"
             >
@@ -104,6 +114,17 @@
             </span>
           </div>
         </div>
+
+        <div
+          v-else-if="previewFailed"
+          data-testid="visual-crop-preview-error"
+          class="flex flex-col items-center justify-center gap-2 px-4 py-8 text-center text-white/80"
+        >
+          <AppIcon name="exclamation-triangle" class="size-8 text-(--sales-gold)" />
+          <p class="text-xs">
+            {{ t('sales.visualSearch.previewLoadFailed', '图片预览加载失败，请重新选图') }}
+          </p>
+        </div>
       </div>
 
       <!-- 辅助操作条 -->
@@ -112,6 +133,8 @@
           <AppButton
             variant="ghost"
             size="sm"
+            :disabled="processing"
+            class="!min-h-11"
             data-testid="visual-crop-repick-btn"
             @click="$emit('repick')"
           >
@@ -123,6 +146,8 @@
           <AppButton
             variant="ghost"
             size="sm"
+            :disabled="processing || previewFailed"
+            class="!min-h-11"
             data-testid="visual-crop-full-btn"
             @click="selectFullImage"
           >
@@ -135,7 +160,7 @@
         </span>
       </div>
 
-      <p v-if="localError" class="text-xs text-(--color-danger-text)">
+      <p v-if="localError" role="alert" class="text-xs text-(--color-danger-text)">
         {{ localError }}
       </p>
     </div>
@@ -146,7 +171,8 @@
           variant="secondary"
           size="md"
           :disabled="processing"
-          @click="$emit('update:modelValue', false)"
+          class="!min-h-11"
+          @click="handleModalToggle(false)"
         >
           {{ t('common.cancel', '取消') }}
         </AppButton>
@@ -154,7 +180,8 @@
           variant="primary"
           size="md"
           :loading="processing"
-          :disabled="!file || processing"
+          :disabled="!file || processing || previewFailed"
+          class="!min-h-11"
           data-testid="visual-crop-confirm-btn"
           @click="confirmCrop"
         >
@@ -208,30 +235,35 @@ const stageRef = ref(null);
 const sourcePreviewUrl = ref('');
 const cropRect = ref({ ...DEFAULT_SUBJECT_CROP });
 const processing = ref(false);
+const previewFailed = ref(false);
 const localError = ref('');
 
-const HANDLES = [
+const HANDLES = computed(() => [
   {
     id: 'nw',
+    ariaLabel: t('sales.visualSearch.handleNw', '调整选框左上角'),
     className:
-      'absolute -top-5 -left-5 flex size-10 cursor-nwse-resize items-center justify-center',
+      'absolute -top-[22px] -left-[22px] flex size-11 cursor-nwse-resize items-center justify-center',
   },
   {
     id: 'ne',
+    ariaLabel: t('sales.visualSearch.handleNe', '调整选框右上角'),
     className:
-      'absolute -top-5 -right-5 flex size-10 cursor-nesw-resize items-center justify-center',
+      'absolute -top-[22px] -right-[22px] flex size-11 cursor-nesw-resize items-center justify-center',
   },
   {
     id: 'sw',
+    ariaLabel: t('sales.visualSearch.handleSw', '调整选框左下角'),
     className:
-      'absolute -bottom-5 -left-5 flex size-10 cursor-nesw-resize items-center justify-center',
+      'absolute -bottom-[22px] -left-[22px] flex size-11 cursor-nesw-resize items-center justify-center',
   },
   {
     id: 'se',
+    ariaLabel: t('sales.visualSearch.handleSe', '调整选框右下角'),
     className:
-      'absolute -bottom-5 -right-5 flex size-10 cursor-nwse-resize items-center justify-center',
+      'absolute -bottom-[22px] -right-[22px] flex size-11 cursor-nwse-resize items-center justify-center',
   },
-];
+]);
 
 let dragState = null;
 
@@ -246,10 +278,21 @@ const revokeSourcePreview = () => {
   sourcePreviewUrl.value = '';
 };
 
+const handleModalToggle = (val) => {
+  if (!val && processing.value) return;
+  emit('update:modelValue', val);
+};
+
+const handlePreviewError = () => {
+  previewFailed.value = true;
+  localError.value = t('sales.visualSearch.previewLoadFailed', '图片预览加载失败，请重新选图');
+};
+
 watch(
   () => [props.file, props.modelValue],
   ([nextFile, isOpen]) => {
     localError.value = '';
+    previewFailed.value = false;
     if (!isOpen || !nextFile) {
       if (!isOpen) revokeSourcePreview();
       return;
@@ -272,6 +315,13 @@ const cropBoxStyle = computed(() => ({
 
 const onPointerMove = (event) => {
   if (!dragState) return;
+  if (
+    dragState.pointerId !== undefined &&
+    event.pointerId !== undefined &&
+    event.pointerId !== dragState.pointerId
+  ) {
+    return;
+  }
   const dx = (event.clientX - dragState.startX) / dragState.stageWidth;
   const dy = (event.clientY - dragState.startY) / dragState.stageHeight;
   if (dragState.mode === 'move') {
@@ -281,7 +331,16 @@ const onPointerMove = (event) => {
   }
 };
 
-const stopDrag = () => {
+const stopDrag = (event) => {
+  if (
+    dragState &&
+    event &&
+    dragState.pointerId !== undefined &&
+    event.pointerId !== undefined &&
+    event.pointerId !== dragState.pointerId
+  ) {
+    return;
+  }
   dragState = null;
   window.removeEventListener('pointermove', onPointerMove);
   window.removeEventListener('pointerup', stopDrag);
@@ -289,6 +348,7 @@ const stopDrag = () => {
 };
 
 const startDrag = (event, mode) => {
+  if (processing.value || dragState) return;
   const stage = stageRef.value;
   if (!stage) return;
   const rect = stage.getBoundingClientRect();
@@ -296,6 +356,7 @@ const startDrag = (event, mode) => {
 
   dragState = {
     mode,
+    pointerId: event.pointerId,
     startX: event.clientX,
     startY: event.clientY,
     stageWidth: rect.width,
@@ -312,12 +373,31 @@ const startDrag = (event, mode) => {
   window.addEventListener('pointercancel', stopDrag);
 };
 
+const handleCropKeydown = (event) => {
+  if (processing.value) return;
+  const step = 0.03;
+  let dx = 0;
+  let dy = 0;
+  if (event.key === 'ArrowLeft') dx = -step;
+  else if (event.key === 'ArrowRight') dx = step;
+  else if (event.key === 'ArrowUp') dy = -step;
+  else if (event.key === 'ArrowDown') dy = step;
+  else return;
+
+  event.preventDefault();
+  if (event.shiftKey) {
+    cropRect.value = resizeCropRect(cropRect.value, 'se', dx, dy);
+  } else {
+    cropRect.value = moveCropRect(cropRect.value, dx, dy);
+  }
+};
+
 const selectFullImage = () => {
   cropRect.value = { ...FULL_IMAGE_CROP };
 };
 
 const confirmCrop = async () => {
-  if (!props.file || processing.value) return;
+  if (!props.file || processing.value || previewFailed.value) return;
   processing.value = true;
   localError.value = '';
   try {

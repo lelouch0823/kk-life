@@ -107,7 +107,13 @@ describe('authz engine', () => {
 
     expect(allowed).toBe(true);
     expect(opaMocks.evaluateDecisionWithOpa).toHaveBeenCalledWith({
-      subject: { id: 'u1', type: 'user', role: 'manager', permissions: [] },
+      subject: {
+        id: 'u1',
+        type: 'user',
+        role: 'manager',
+        permissions: [],
+        assignments_loaded: false,
+      },
       action: 'files:read',
       resource: { type: 'api_route', path: '/api/v1/permissions/user' },
       context: { method: 'GET' },
@@ -127,7 +133,13 @@ describe('authz engine', () => {
 
     expect(allowed).toBe(true);
     expect(opaMocks.evaluateDecisionWithOpa).toHaveBeenCalledWith({
-      subject: { id: 'u1', type: 'user', role: 'manager', permissions: [] },
+      subject: {
+        id: 'u1',
+        type: 'user',
+        role: 'manager',
+        permissions: [],
+        assignments_loaded: false,
+      },
       action: 'files:read',
       resource: { type: 'api_route', path: null },
       context: { method: null },
@@ -162,6 +174,7 @@ describe('authz engine', () => {
         type: 'user',
         role: 'store_manager',
         permissions: [],
+        assignments_loaded: true,
         assignments: [{ role: 'store_manager', scope_type: 'store', scope_id: 'store_hz' }],
       },
       action: 'users:write',
@@ -173,5 +186,20 @@ describe('authz engine', () => {
       },
       context: { method: null },
     });
+  });
+
+  it('forwards explicit empty assignments with assignments_loaded=true to prevent privilege escalation', () => {
+    const input = buildAuthzInput({
+      user: {
+        id: 'sm-revoked',
+        type: 'user',
+        role: 'store_manager',
+        assignments: [],
+      },
+      permission: 'orders:manage',
+    });
+
+    expect(input.subject.assignments_loaded).toBe(true);
+    expect(input.subject.assignments).toEqual([]);
   });
 });

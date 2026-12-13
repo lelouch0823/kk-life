@@ -70,6 +70,7 @@ export async function findPurchaseOrderDetail({ db, id }) {
     ) pr ON pr.purchase_order_item_id = poi.id
     WHERE poi.po_id = ?
     ORDER BY poi.created_at ASC
+    LIMIT 2000
   `
       )
       .bind(id, id, id)
@@ -113,6 +114,7 @@ export async function findPurchaseOrderDetail({ db, id }) {
     ) rr ON rr.original_receipt_id = pr.id
     WHERE pr.purchase_order_id = ?
     ORDER BY pr.received_at DESC, pr.created_at DESC
+    LIMIT 2000
   `
       )
       .bind(id, id)
@@ -260,6 +262,8 @@ export async function getPurchaseOrderItemsForAllocation({ db, poId }) {
       GROUP BY product_id
     ) vagg ON vagg.product_id = p.id
     WHERE poi.po_id = ?
+    ORDER BY poi.created_at ASC, poi.id ASC
+    LIMIT 2000
   `
     )
     .bind(poId, poId)
@@ -278,6 +282,7 @@ export async function getPurchaseOrderStats({ db }) {
       COUNT(CASE WHEN po.status = 'shipping' THEN 1 END) AS shipping_count,
       COUNT(CASE WHEN po.status = 'arrived' THEN 1 END) AS arrived_count,
       COUNT(CASE WHEN po.status = 'completed' THEN 1 END) AS completed_count,
+      COALESCE(SUM(CASE WHEN po.status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelled_count,
       -- R11（发现 12）& P2-11：单次聚合排除 draft/cancelled 的采购明细（消除 4 次重复全扫）
       COALESCE(MAX(item_stats.ordered_qty), 0) AS ordered_qty,
       COALESCE(MAX(item_stats.received_qty), 0) AS received_qty,
@@ -297,5 +302,15 @@ export async function getPurchaseOrderStats({ db }) {
   `
     )
     .first();
-  return normalizePurchaseOrderProgress(result || {});
+  const normalized = normalizePurchaseOrderProgress(result || {});
+  return {
+    ...normalized,
+    total: Number(result?.total || 0),
+    draft_count: Number(result?.draft_count || 0),
+    ordered_count: Number(result?.ordered_count || 0),
+    shipping_count: Number(result?.shipping_count || 0),
+    arrived_count: Number(result?.arrived_count || 0),
+    completed_count: Number(result?.completed_count || 0),
+    cancelled_count: Number(result?.cancelled_count || 0),
+  };
 }

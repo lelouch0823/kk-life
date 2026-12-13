@@ -89,19 +89,33 @@ export function getManageTagCacheUrls(c) {
 }
 
 export function getSalesNotificationCacheUrls(c, token) {
-  if (!token) return [];
   const origin = getOrigin(c);
-  return [
-    `${origin}/api/sales/${token}/notifications`,
-    `${origin}/api/sales/${token}/notifications?limit=20`,
-    `${origin}/api/sales/${token}/notifications?unread_only=true&limit=20`,
-    `${origin}/api/sales/${token}/notifications?limit=20&unread_only=true`,
+  const urls = [
+    `${origin}/api/sales/notifications`,
+    `${origin}/api/sales/notifications?limit=20`,
+    `${origin}/api/sales/notifications?unread_only=true&limit=20`,
   ];
+  if (token) {
+    urls.push(
+      `${origin}/api/sales/${token}/notifications`,
+      `${origin}/api/sales/${token}/notifications?limit=20`,
+      `${origin}/api/sales/${token}/notifications?unread_only=true&limit=20`,
+      `${origin}/api/sales/${token}/notifications?limit=20&unread_only=true`
+    );
+  }
+  return dedupe(urls);
 }
 
 export function getSalesOrderCacheUrls(c, { salesTokens = [] } = {}) {
   const origin = getOrigin(c);
-  const urls = [];
+  const urls = [
+    ...buildListCacheUrls(origin, '/api/sales/orders', {
+      allowedKeys: ['page', 'limit', 'status'],
+      defaults: { page: 1, limit: 20 },
+      maxLimit: 100,
+      queryVariants: SALES_ORDER_STATUSES.map((status) => ({ status })),
+    }),
+  ];
   const uniqueTokens = [...new Set((salesTokens || []).filter(Boolean))];
 
   for (const token of uniqueTokens) {
@@ -120,16 +134,26 @@ export function getSalesOrderCacheUrls(c, { salesTokens = [] } = {}) {
 
 export function getSalesStatsCacheUrls(c, { salesTokens = [] } = {}) {
   const origin = getOrigin(c);
-  return dedupe(
-    [...new Set((salesTokens || []).filter(Boolean))].map(
+  return dedupe([
+    `${origin}/api/sales/stats`,
+    ...[...new Set((salesTokens || []).filter(Boolean))].map(
       (token) => `${origin}/api/sales/${token}/stats`
-    )
-  );
+    ),
+  ]);
 }
 
 export function getSalesProductCacheUrls(c, { salesTokens = [], productId = null } = {}) {
   const origin = getOrigin(c);
-  const urls = [];
+  const urls = [
+    ...buildListCacheUrls(origin, '/api/sales/products', {
+      allowedKeys: ['page', 'limit', 'search'],
+      defaults: { page: 1, limit: 12 },
+      maxLimit: 30,
+    }),
+  ];
+  if (productId) {
+    urls.push(`${origin}/api/sales/products/${productId}`);
+  }
   const uniqueTokens = [...new Set((salesTokens || []).filter(Boolean))];
 
   for (const token of uniqueTokens) {
@@ -150,7 +174,10 @@ export function getSalesProductCacheUrls(c, { salesTokens = [], productId = null
 
 export function getSalesSpaceCacheUrls(c, { salesTokens = [], spaceId = null } = {}) {
   const origin = getOrigin(c);
-  const urls = [];
+  const urls = [`${origin}/api/sales/spaces`];
+  if (spaceId) {
+    urls.push(`${origin}/api/sales/spaces/${spaceId}`);
+  }
   const uniqueTokens = [...new Set((salesTokens || []).filter(Boolean))];
 
   for (const token of uniqueTokens) {
@@ -190,6 +217,19 @@ export function getGoodsOverviewCacheUrls(c) {
     `${origin}/api/manage/goods-overview?sort=cost`,
     `${origin}/api/manage/goods-overview/summary`,
   ];
+}
+
+export function getInventoryDashboardCacheUrls(c) {
+  const origin = getOrigin(c);
+  return [
+    `${origin}/api/manage/inventory-dashboard`,
+    `${origin}/api/manage/inventory-dashboard/summary`,
+  ];
+}
+
+export function getStocktakeCacheUrls(c) {
+  const origin = getOrigin(c);
+  return [`${origin}/api/manage/stocktakes`];
 }
 
 export function getPurchaseOrderCacheUrls(c, poId = null) {
@@ -243,7 +283,10 @@ export function getManageSalespersonCacheUrls(c) {
 }
 
 export function getOrderNotificationCacheUrls(c, { salesTokens = [] } = {}) {
-  const urlSet = new Set(getManageNotificationCacheUrls(c));
+  const urlSet = new Set([
+    ...getManageNotificationCacheUrls(c),
+    ...getSalesNotificationCacheUrls(c),
+  ]);
   const uniqueTokens = [...new Set((salesTokens || []).filter(Boolean))];
 
   for (const token of uniqueTokens) {
@@ -288,6 +331,7 @@ export function getOrderAnalyticsCacheUrls(c) {
     ...getManageOrderCacheUrls(c),
     ...getDashboardCacheUrls(c),
     ...getGoodsOverviewCacheUrls(c),
+    ...getInventoryDashboardCacheUrls(c),
     ...getPurchaseOrderCacheUrls(c),
   ]);
 

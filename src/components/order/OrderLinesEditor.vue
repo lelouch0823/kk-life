@@ -32,6 +32,7 @@
         @remove="$emit('remove-line', index)"
         @copy="$emit('copy-line', index)"
         @add-after="$emit('add-line-after', index)"
+        @product-fetch-error="$emit('product-fetch-error', $event)"
       />
     </div>
   </div>
@@ -53,6 +54,13 @@ defineProps({
   },
 });
 
-defineEmits(['add-line', 'add-line-after', 'copy-line', 'remove-line', 'update-line']);
+defineEmits([
+  'add-line',
+  'add-line-after',
+  'copy-line',
+  'remove-line',
+  'update-line',
+  'product-fetch-error',
+]);
 const { t } = useI18n();
 </script>

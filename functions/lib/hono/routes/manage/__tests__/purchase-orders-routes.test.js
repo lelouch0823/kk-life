@@ -12,7 +12,17 @@ const mocks = vi.hoisted(() => ({
   repoFindActiveBindingsByPreOrderIds: vi.fn(),
   repoUpdateItem: vi.fn(),
   repoRemoveItem: vi.fn(),
+  repoGetStats: vi.fn(async () => ({
+    total: 0,
+    draft_count: 0,
+    ordered_count: 0,
+    shipping_count: 0,
+    arrived_count: 0,
+    completed_count: 0,
+    cancelled_count: 0,
+  })),
   serviceUpdateStatus: vi.fn(),
+  serviceUpdatePurchaseOrder: vi.fn(),
   serviceCreateManual: vi.fn(),
   serviceCreateFromOrders: vi.fn(),
   serviceAllocateCosts: vi.fn(),
@@ -43,7 +53,7 @@ vi.mock('../../../../../repositories/PurchaseOrderRepository.js', () => ({
     updateItem: mocks.repoUpdateItem,
     removeItem: mocks.repoRemoveItem,
     list: vi.fn(async () => ({ items: [], total: 0, page: 1, limit: 20 })),
-    getStats: vi.fn(async () => ({})),
+    getStats: mocks.repoGetStats,
   })),
 }));
 
@@ -58,6 +68,7 @@ vi.mock('../../../../../repositories/CommandIdempotencyRepository.js', () => ({
 vi.mock('../../../../../services/PurchaseOrderService.js', () => ({
   PurchaseOrderService: vi.fn(() => ({
     updateStatus: mocks.serviceUpdateStatus,
+    updatePurchaseOrder: mocks.serviceUpdatePurchaseOrder,
     getSuggestions: vi.fn(async () => []),
     createManual: mocks.serviceCreateManual,
     createFromOrders: mocks.serviceCreateFromOrders,
@@ -258,6 +269,12 @@ describe('manage purchase-orders routes', () => {
       cascadedOrders: 2,
       changedOrderIds: ['o-1', 'o-2'],
       targetProcurementStatus: 'ordered',
+      outboxPublished: true,
+    });
+    mocks.serviceUpdatePurchaseOrder.mockResolvedValue({
+      po: { id: 'po-1', status: 'draft', remark: 'updated', items: [] },
+      reallocatedCosts: false,
+      outboxPublished: true,
     });
     mocks.serviceCreateManual.mockResolvedValue({ id: 'po-1', po_no: 'PO-1', status: 'draft', items: [] });
     mocks.serviceCreateFromOrders.mockResolvedValue({ id: 'po-2', po_no: 'PO-2', status: 'draft' });
@@ -1151,7 +1168,7 @@ describe('manage purchase-orders routes', () => {
     expect(waitUntil).toHaveBeenCalled();
   });
 
-  it('enqueues purchase-order update cache side effects through outbox', async () => {
+  it('delegates PUT /:id to PurchaseOrderService.updatePurchaseOrder and triggers outbox poller + audit', async () => {
     const app = createApp();
     const db = createDb();
     const waitUntil = vi.fn();
@@ -1168,27 +1185,24 @@ describe('manage purchase-orders routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.publish).toHaveBeenCalledWith(
-      [
-        expect.objectContaining({
-          event_type: 'purchase_order_updated',
-          aggregate_id: 'po-1',
-        }),
-      ],
-      expect.objectContaining({
-        commandId: undefined,
-        correlationId: undefined,
-      })
-    );
+    expect(mocks.serviceUpdatePurchaseOrder).toHaveBeenCalledWith('po-1', { remark: 'updated' });
     expect(mocks.scheduleCacheInvalidation).not.toHaveBeenCalled();
     expect(waitUntil).toHaveBeenCalled();
+    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: 'purchase_order.update', targetId: 'po-1' })
+    );
   });
 
-  it('recomputes allocation when settlement fields change on a completed purchase order', async () => {
+  it('passes settlement field changes on completed purchase order to PurchaseOrderService.updatePurchaseOrder', async () => {
     const app = createApp();
     const db = createDb();
     const waitUntil = vi.fn();
-    mocks.repoFindById.mockResolvedValue({ id: 'po-1', status: 'completed', items: [] });
+    mocks.serviceUpdatePurchaseOrder.mockResolvedValueOnce({
+      po: { id: 'po-1', status: 'completed', actual_shipping_cost: 18.5, items: [] },
+      reallocatedCosts: true,
+      outboxPublished: true,
+    });
 
     const res = await app.request(
       'http://localhost/api/manage/purchase-orders/po-1',
@@ -1202,39 +1216,23 @@ describe('manage purchase-orders routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.serviceAllocateCosts).toHaveBeenCalledWith('po-1');
+    expect(mocks.serviceUpdatePurchaseOrder).toHaveBeenCalledWith('po-1', {
+      actual_shipping_cost: 18.5,
+    });
+    expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: 'purchase_order.update',
+        metadata: expect.objectContaining({ reallocated_costs: true }),
+      })
+    );
   });
 
-  it('rolls completed purchase-order field updates back when cost reallocation fails', async () => {
+  it('propagates atomic update/reallocation failure from PurchaseOrderService without scheduling poller or audit', async () => {
     const app = createApp();
     const db = createDb();
     const waitUntil = vi.fn();
-    mocks.repoFindById
-      .mockResolvedValueOnce({
-        id: 'po-1',
-        status: 'completed',
-        remark: 'before',
-        actual_shipping_cost: 10,
-        actual_tariff_cost: 5,
-        estimated_shipping_cost: 0,
-        estimated_tariff_cost: 0,
-        currency: 'CNY',
-        allocation_method: 'by_quantity',
-        items: [],
-      })
-      .mockResolvedValueOnce({
-        id: 'po-1',
-        status: 'completed',
-        remark: 'after',
-        actual_shipping_cost: 99,
-        actual_tariff_cost: 5,
-        estimated_shipping_cost: 0,
-        estimated_tariff_cost: 0,
-        currency: 'CNY',
-        allocation_method: 'by_quantity',
-        items: [],
-      });
-    mocks.serviceAllocateCosts.mockRejectedValueOnce(new Error('allocation failed'));
+    mocks.serviceUpdatePurchaseOrder.mockRejectedValueOnce(new Error('allocation failed'));
 
     const res = await app.request(
       'http://localhost/api/manage/purchase-orders/po-1',
@@ -1248,13 +1246,9 @@ describe('manage purchase-orders routes', () => {
     );
 
     expect(res.status).toBe(500);
-    expect(mocks.repoUpdate).toHaveBeenNthCalledWith(1, 'po-1', {
+    expect(mocks.serviceUpdatePurchaseOrder).toHaveBeenCalledWith('po-1', {
       actual_shipping_cost: 99,
       remark: 'after',
-    });
-    expect(mocks.repoUpdate).toHaveBeenNthCalledWith(2, 'po-1', {
-      actual_shipping_cost: 10,
-      remark: 'before',
     });
     expect(mocks.publish).not.toHaveBeenCalled();
     expect(waitUntil).not.toHaveBeenCalled();
@@ -1767,29 +1761,8 @@ describe('manage purchase-orders routes', () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json?.data?.message || '').toContain('预订单采购状态');
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'purchase_order_status_changed',
-        aggregate_id: 'po-1',
-      }),
-      expect.objectContaining({
-        event_type: 'order_procurement_progressed',
-        aggregate_type: 'order',
-        aggregate_id: 'o-1',
-        payload: expect.objectContaining({
-          purchase_order_id: 'po-1',
-          order_id: 'o-1',
-          procurement_status_after: 'ordered',
-          order_procurement_status_after: 'ordered',
-          trigger: 'purchase_order_status_changed',
-        }),
-      }),
-      expect.objectContaining({
-        event_type: 'order_procurement_progressed',
-        aggregate_type: 'order',
-        aggregate_id: 'o-2',
-      }),
-    ]);
+    // Outbox 已在 PurchaseOrderService.updateStatus 单批事务内落库，路由层不再重复调用 DomainOutboxPublisher.publish
+    expect(mocks.publish).not.toHaveBeenCalled();
     expect(mocks.scheduleCacheInvalidation).not.toHaveBeenCalled();
     expect(waitUntil).toHaveBeenCalled();
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
@@ -2379,30 +2352,8 @@ describe('manage purchase-orders routes', () => {
         idempotencyKey: 'shortage-key-1',
       }
     );
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'purchase_order_updated',
-        aggregate_id: 'po-1',
-        payload: expect.objectContaining({
-          purchase_order_id: 'po-1',
-          shortage_closed_count: 1,
-        }),
-      }),
-      expect.objectContaining({
-        event_type: 'order_procurement_progressed',
-        aggregate_type: 'order',
-        aggregate_id: 'o-1',
-        payload: expect.objectContaining({
-          purchase_order_id: 'po-1',
-          order_id: 'o-1',
-          order_line_id: 'line-1',
-          order_line_display_status_after: 'partially_received',
-          procurement_status_after: 'partially_arrived',
-          order_procurement_status_after: 'partially_arrived',
-          trigger: 'purchase_order_shortage_closed',
-        }),
-      }),
-    ]);
+    // Outbox 已下沉 PurchaseOrderShortageClosureService 同批落库，路由层不再重复发布
+    expect(mocks.publish).not.toHaveBeenCalled();
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -2814,5 +2765,41 @@ describe('manage purchase-orders routes', () => {
         correlationId: 'cmd-1',
       })
     );
+  });
+
+  it('exposes cancelled_count on GET /stats (B-P2-1)', async () => {
+    mocks.repoGetStats.mockResolvedValueOnce({
+      total: 6,
+      draft_count: 1,
+      ordered_count: 1,
+      shipping_count: 1,
+      arrived_count: 1,
+      completed_count: 1,
+      cancelled_count: 1,
+      ordered_qty: 10,
+      received_qty: 4,
+      cancelled_qty: 0,
+      outstanding_qty: 6,
+    });
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/manage/purchase-orders/stats',
+      { method: 'GET' },
+      { DB: createDb() },
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.data).toMatchObject({
+      total: 6,
+      draft_count: 1,
+      ordered_count: 1,
+      shipping_count: 1,
+      arrived_count: 1,
+      completed_count: 1,
+      cancelled_count: 1,
+    });
   });
 });

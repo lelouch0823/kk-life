@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { useAppRefreshBus, resetAppRefreshBusForTests } from '../useAppRefreshBus.js';
+import {
+  DOMAIN_DEPENDENCY_MATRIX,
+  useAppRefreshBus,
+  resetAppRefreshBusForTests,
+} from '../useAppRefreshBus.js';
 
 describe('useAppRefreshBus', () => {
   beforeEach(() => {
@@ -32,5 +36,35 @@ describe('useAppRefreshBus', () => {
     publishRefresh({ module: 'orders', reason: 'notification' });
 
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('publishDomainRefresh expands dependent topics, increments monotonic versions, and isolates subscriber errors', () => {
+    const {
+      publishDomainRefresh,
+      subscribeRefresh,
+      getTopicVersion,
+    } = useAppRefreshBus();
+
+    expect(DOMAIN_DEPENDENCY_MATRIX.orders).toContain('stats');
+
+    const ordersHandler = vi.fn(() => {
+      throw new Error('subscriber crashed');
+    });
+    const statsHandler = vi.fn();
+    const stopOrders = subscribeRefresh('orders', ordersHandler);
+    const stopStats = subscribeRefresh('stats', statsHandler);
+
+    const beforeOrders = getTopicVersion('orders');
+    const beforeStats = getTopicVersion('stats');
+
+    publishDomainRefresh('orders', { reason: 'order_created', entityId: 'ord-99' });
+
+    expect(ordersHandler).toHaveBeenCalledTimes(1);
+    expect(statsHandler).toHaveBeenCalledTimes(1);
+    expect(getTopicVersion('orders')).toBe(beforeOrders + 1);
+    expect(getTopicVersion('stats')).toBe(beforeStats + 1);
+
+    stopOrders();
+    stopStats();
   });
 });

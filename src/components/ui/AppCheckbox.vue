@@ -1,10 +1,10 @@
 <template>
-  <div class="relative flex items-center justify-center">
+  <div class="relative inline-flex items-center justify-center">
     <input
       ref="inputEl"
       v-bind="$attrs"
       type="checkbox"
-      class="peer size-5 cursor-pointer appearance-none rounded-md border-2 border-(--border-color) bg-(--bg-card) transition-all duration-200 ease-in-out checked:border-primary! checked:bg-primary! hover:border-primary/50 focus-visible:ring-primary/20 focus-visible:ring-2 focus-visible:ring-offset-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+      class="peer relative size-5 cursor-pointer appearance-none rounded-md border-2 border-(--border-control) bg-(--bg-card) transition-colors duration-150 after:absolute after:-inset-2.5 after:content-[''] checked:border-primary! checked:bg-primary! indeterminate:border-primary! indeterminate:bg-primary! hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:ring-offset-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
       :checked="isChecked"
       :value="value"
       :disabled="disabled"
@@ -12,7 +12,7 @@
     />
     <AppIcon
       :name="indicatorIcon"
-      class="pointer-events-none absolute top-1/2 left-1/2 size-3.5 -translate-1/2 text-(--bg-card) transition-opacity duration-200"
+      class="pointer-events-none absolute top-1/2 left-1/2 size-3.5 -translate-1/2 text-(--text-inverse) transition-opacity duration-150"
       :class="showIndicator ? 'opacity-100' : 'opacity-0'"
       stroke-width="3"
     />
@@ -20,7 +20,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 // aria-label / id 等透传属性直接落到 input 上，而不是根包装 div
@@ -60,7 +60,7 @@ const isChecked = computed(() => {
   if (Array.isArray(props.modelValue)) {
     return props.modelValue.includes(props.value);
   }
-  return props.modelValue;
+  return Boolean(props.modelValue);
 });
 
 const showIndicator = computed(() => props.indeterminate || isChecked.value);
@@ -80,6 +80,8 @@ const handleChange = (e) => {
 
   if (props.checked !== undefined) {
     emit('change', checked);
+    // 受控模式下浏览器原生点击会清除 indeterminate，微任务后重新按 prop 对齐
+    nextTick(syncIndeterminate);
     return;
   }
 
@@ -100,5 +102,6 @@ const handleChange = (e) => {
     emit('update:modelValue', checked);
   }
   emit('change', checked);
+  nextTick(syncIndeterminate);
 };
 </script>

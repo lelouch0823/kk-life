@@ -8,6 +8,8 @@ export default {
   subtitle: 'Sign in to Admin Console or Sales Workspace',
   securityNote: 'Dual-token encrypted session · Real-time device protection',
   sessionExpired: 'Your session has expired. Please sign in again.',
+  sessionSwitched: 'Account switched in another tab. Please sign in again.',
+  logoutLocalOnly: 'Server logout request did not complete; local session has been cleared safely.',
   username: 'Account / Phone',
   usernamePlaceholder: 'Enter username or phone number',
   password: 'Password',

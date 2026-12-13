@@ -42,20 +42,21 @@
     <p v-if="hint" class="text-secondary mt-3 text-xs">{{ hint }}</p>
   </div>
 
-    <!-- 已上传文件删除确认（物理删除服务端文件） -->
-    <ConfirmDialog
-      v-model="showDeleteConfirm"
-      type="warning"
-      :title="t('upload.deleteFileTitle', '删除文件')"
-      :message="t('upload.deleteFileConfirm', '该文件已上传至服务器，删除后将无法恢复。确定要删除吗？')"
-      :confirm-text="t('common.delete')"
-      :cancel-text="t('common.cancel')"
-      @confirm="confirmRemoveFile"
-    />
+  <!-- 已上传文件删除确认（物理删除服务端文件，按 ID 定位且带 loading 防重） -->
+  <ConfirmDialog
+    v-model="showDeleteConfirm"
+    type="warning"
+    :title="t('upload.deleteFileTitle', '删除文件')"
+    :message="t('upload.deleteFileConfirm', '该文件已上传至服务器，删除后将无法恢复。确定要删除吗？')"
+    :confirm-text="t('common.delete')"
+    :cancel-text="t('common.cancel')"
+    :loading="isDeletingRemote"
+    @confirm="confirmRemoveFile"
+  />
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import { useToast } from '@/composables/useToast';
@@ -75,11 +76,14 @@ const props = defineProps({
   maxFiles: { type: Number, default: 9 },
   readonly: Boolean,
   uploadEndpoint: { type: String, default: '' },
-  // F8：秒传预检查端点。空 = 当前上传端点没有对应的 check-hash
-  // 接口（如销售端），跳过预检查直接上传
+  // 远程文件删除端点前缀（默认 /api/manage/files）
+  deleteEndpoint: { type: String, default: '' },
+  // 秒传预检查端点。空 = 跳过预检查直接上传
   checkHashEndpoint: { type: String, default: '' },
+  // 自定义传输适配器：'auto' 自动按端点前缀区分 /api/sales 与管理端；也可传入自定义函数
+  requestAdapter: { type: [String, Function], default: 'auto' },
   deferred: { type: Boolean, default: false },
-  context: { type: String, default: '' }, // e.g. 'product', 'order'
+  context: { type: String, default: '' },
   gridClass: { type: String, default: 'grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5' },
 });
 
@@ -87,17 +91,61 @@ const emit = defineEmits(['update:modelValue']);
 
 const { t } = useI18n();
 const { addToast } = useToast();
-const { requestAuth } = useRequestAdapters();
+const adapters = useRequestAdapters();
+
+// 根据端点或调用方显式配置自动路由至 requestSales 或 requestAuth，彻底避免销售端误走管理端适配器
+const sendRequest = (url, options = {}) => {
+  if (typeof props.requestAdapter === 'function') {
+    return props.requestAdapter(url, options);
+  }
+  if (
+    props.requestAdapter === 'sales' ||
+    (props.requestAdapter === 'auto' &&
+      (String(url || '').startsWith('/api/sales') ||
+        String(props.uploadEndpoint || '').startsWith('/api/sales')))
+  ) {
+    return (adapters.requestSales || adapters.requestAuth)(url, options);
+  }
+  return adapters.requestAuth(url, options);
+};
 
 // 处理状态
 const isProcessing = ref(false);
 const processingStatus = ref('');
 
-// computed 保证运行时切换语言后按钮文案同步更新
+// 追踪本组件创建的本地 Blob URL，组件卸载时自动释放防内存泄漏
+const ownedBlobUrls = new Set();
+
+const createTrackedBlobUrl = (file) => {
+  const url = URL.createObjectURL(file);
+  ownedBlobUrls.add(url);
+  return url;
+};
+
+const revokeTrackedBlobUrl = (url) => {
+  if (!url || !String(url).startsWith('blob:')) return;
+  ownedBlobUrls.delete(url);
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // ignore
+  }
+};
+
+onUnmounted(() => {
+  for (const url of ownedBlobUrls) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+  ownedBlobUrls.clear();
+});
+
 const coverText = computed(() => t('spaceManager.cover'));
 const uploadText = computed(() => t('common.addImage'));
 
-// 使用 computed 确保响应式同步
 const items = computed(() => props.modelValue);
 const {
   getDragClass,
@@ -115,23 +163,16 @@ const {
   },
 });
 
-// 包装 handleDrop 以更新数据
 const handleDrop = (targetIndex) => {
   originalHandleDrop(targetIndex);
 };
 
-// 使用 SOTA 图片压缩 composable
 const { compressImage, getFileHash } = useImageCompression();
 
-/**
- * 预检查原始文件 hash 是否已存在
- * @param {string} originalHash - 原始文件的 SHA-256
- * @returns {Promise<{exists: boolean, file?: object}>}
- */
 const checkOriginalHash = async (originalHash) => {
   if (!props.checkHashEndpoint) return { exists: false };
   try {
-    const response = await requestAuth(props.checkHashEndpoint, {
+    const response = await sendRequest(props.checkHashEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ original_hash: originalHash }),
@@ -149,96 +190,110 @@ const uploadFile = async (file, hash, originalHash) => {
   const formData = new FormData();
   formData.append('file', file);
 
-  // 构建 URL，附加 contentHash 和 originalHash 参数
   let uploadUrl = props.uploadEndpoint;
   const params = [];
-  if (hash) params.push(`contentHash=${hash}`);
-  if (originalHash) params.push(`originalHash=${originalHash}`);
+  if (hash) params.push(`contentHash=${encodeURIComponent(hash)}`);
+  if (originalHash) params.push(`originalHash=${encodeURIComponent(originalHash)}`);
+  if (props.context) params.push(`context=${encodeURIComponent(props.context)}`);
 
   if (params.length) {
     const separator = uploadUrl.includes('?') ? '&' : '?';
-    // Add context if prop provided
-    if (props.context) params.push(`context=${props.context}`);
     uploadUrl = `${uploadUrl}${separator}${params.join('&')}`;
-  } else if (props.context) {
-    const separator = uploadUrl.includes('?') ? '&' : '?';
-    uploadUrl = `${uploadUrl}${separator}context=${props.context}`;
   }
 
-  const response = await requestAuth(uploadUrl, {
+  const response = await sendRequest(uploadUrl, {
     method: 'POST',
     body: formData,
   });
 
   const result = await response.json();
   if (!result.success) {
-    throw new Error(result.message);
+    throw new Error(result.error || result.message || t('uploadQueue.uploadFailed'));
   }
 
   return result.data;
 };
 
+// 并发安全：基于最新 props.modelValue 追加新项（防止批量处理期间用户删除/排序被旧快照覆盖）
+const appendFileToLatestModel = (entry, fallbackList) => {
+  const latest = Array.isArray(props.modelValue) ? props.modelValue : [];
+  // 在未受控单测中 props.modelValue 不会随 emit 同步更新，故若 fallbackList 包含已追加项则以去重并集合并
+  const existingIds = new Set(latest.map((item) => item?.id));
+  const merged = [...latest];
+  for (const prev of fallbackList) {
+    if (prev && !existingIds.has(prev.id)) {
+      merged.push(prev);
+      existingIds.add(prev.id);
+    }
+  }
+  if (!existingIds.has(entry.id)) {
+    merged.push(entry);
+  }
+  fallbackList.push(entry);
+  emit('update:modelValue', merged);
+  return merged;
+};
+
 // 处理选择
 const handleFileSelect = async (e) => {
-  const files = Array.from(e.target.files);
-
+  const files = Array.from(e.target.files || []);
   if (!files.length) return;
 
-  const newFiles = [...props.modelValue];
+  const addedDuringBatch = [];
   let instantCount = 0;
-  const totalToProcess = Math.min(files.length, Math.max(0, props.maxFiles - newFiles.length));
+  const currentLength = () => {
+    const latest = Array.isArray(props.modelValue) ? props.modelValue : [];
+    const ids = new Set(latest.map((item) => item?.id));
+    for (const added of addedDuringBatch) ids.add(added.id);
+    return ids.size;
+  };
+  const totalToProcess = Math.min(files.length, Math.max(0, props.maxFiles - currentLength()));
 
   for (const [fileIndex, file] of files.entries()) {
-    if (newFiles.length >= props.maxFiles) break;
+    if (currentLength() >= props.maxFiles) break;
 
     isProcessing.value = true;
-    const progressPrefix =
-      totalToProcess > 1 ? `${fileIndex + 1}/${totalToProcess} · ` : '';
+    const progressPrefix = totalToProcess > 1 ? `${fileIndex + 1}/${totalToProcess} · ` : '';
     processingStatus.value = `${progressPrefix}${t('upload.checkingDuplicate')}`;
 
-    // ⚡ SOTA: 先计算原始文件 hash 并预检查
     let originalHash;
     try {
       originalHash = await getFileHash(file);
 
-      // F8：预检查只在提供了 check-hash 端点时进行。销售端上传走
-      // SALES_UPLOAD（销售 token 鉴权），而 CHECK_HASH 固定指向管理端
-      // 接口——销售端调用必然 401/403，产生无效请求与审计噪音
-      //（且会误翻同浏览器管理员会话的登录态），秒传降级为直接上传
       if (props.checkHashEndpoint) {
         const checkResult = await checkOriginalHash(originalHash);
         if (checkResult.exists && checkResult.file) {
           instantCount++;
-          newFiles.push({
-            id: checkResult.file.id,
-            url: checkResult.file.url,
-            hash: null,
-            originalHash,
-            instantUpload: true,
-          });
+          appendFileToLatestModel(
+            {
+              id: checkResult.file.id,
+              url: checkResult.file.url,
+              hash: null,
+              originalHash,
+              instantUpload: true,
+            },
+            addedDuringBatch
+          );
           addToast({ message: t('upload.instantUploadSuccess'), type: 'success' });
-          // 逐文件同步，秒传结果立即可见，不必等全部处理完
-          emit('update:modelValue', [...newFiles]);
-          continue; // 跳过压缩和上传
+          continue;
         }
       }
-    } catch (e) {
-      console.warn('[ImageUploader] Pre-check error:', e);
+    } catch (err) {
+      console.warn('[ImageUploader] Pre-check error:', err);
     }
 
-    // 预检查未命中，继续压缩流程
     processingStatus.value = `${progressPrefix}${t('upload.compressing')}`;
 
-    let compressedFile, hash;
+    let compressedFile;
+    let hash;
 
-    // 压缩步骤
     try {
       const result = await compressImage(file, (progress) => {
         processingStatus.value = `${progressPrefix}${t('upload.compressing')} ${progress}%`;
       });
       compressedFile = result.file;
       hash = result.hash;
-      originalHash = result.originalHash; // 压缩时已计算的原始 hash
+      originalHash = result.originalHash || originalHash;
     } catch (compressErr) {
       console.error('[ImageUploader] Compression failed:', compressErr);
       addToast({
@@ -248,37 +303,39 @@ const handleFileSelect = async (e) => {
       continue;
     }
 
-    // 上传步骤
     try {
       if (props.deferred) {
-        const blobUrl = URL.createObjectURL(compressedFile);
-        newFiles.push({
-          id: generateRandomId('local'),
-          url: blobUrl,
-          file: compressedFile,
-          hash,
-          originalHash,
-          isLocal: true,
-        });
+        const blobUrl = createTrackedBlobUrl(compressedFile);
+        appendFileToLatestModel(
+          {
+            id: generateRandomId('local'),
+            url: blobUrl,
+            file: compressedFile,
+            hash,
+            originalHash,
+            isLocal: true,
+          },
+          addedDuringBatch
+        );
       } else {
         processingStatus.value = `${progressPrefix}${t('upload.uploading')}`;
 
         const uploaded = await uploadFile(compressedFile, hash, originalHash);
-
         if (uploaded.instantUpload) {
           instantCount++;
         }
 
-        newFiles.push({
-          id: uploaded.id,
-          url: `/file/${uploaded.storage_key || uploaded.storageKey}`,
-          hash,
-          originalHash,
-          instantUpload: uploaded.instantUpload,
-        });
+        appendFileToLatestModel(
+          {
+            id: uploaded.id,
+            url: `/file/${uploaded.storage_key || uploaded.storageKey}`,
+            hash,
+            originalHash,
+            instantUpload: uploaded.instantUpload,
+          },
+          addedDuringBatch
+        );
       }
-      // 逐文件同步：每个成功的文件立即出现在预览区，处理中断也不丢已完成的
-      emit('update:modelValue', [...newFiles]);
     } catch (uploadErr) {
       console.error('[ImageUploader] Upload failed:', uploadErr);
       addToast({ message: t('upload.failed', { message: uploadErr.message }), type: 'error' });
@@ -296,53 +353,74 @@ const handleFileSelect = async (e) => {
     });
   }
 
-  e.target.value = '';
+  if (e.target) {
+    e.target.value = '';
+  }
 };
 
-// 已上传文件的移除 = 物理删除服务端文件（结合秒传去重可能删除共享素材），
-// 必须二次确认；本地未上传文件直接移除即可
+// 已上传文件删除确认：按 file.id 定位且支持 loading 状态防重入，避免排序变化误删错图
 const showDeleteConfirm = ref(false);
-let pendingRemoveIndex = -1;
+const isDeletingRemote = ref(false);
+let pendingRemoveFileId = null;
 
 const removeFile = (index) => {
   const file = props.modelValue[index];
   if (!file) return;
 
   if (!props.deferred && file.id && !file.isLocal) {
-    pendingRemoveIndex = index;
+    pendingRemoveFileId = file.id;
     showDeleteConfirm.value = true;
     return;
   }
 
-  doRemoveFile(index);
+  doRemoveFileById(file.id, index);
 };
 
 const confirmRemoveFile = async () => {
-  showDeleteConfirm.value = false;
-  const index = pendingRemoveIndex;
-  pendingRemoveIndex = -1;
-  if (index < 0) return;
+  if (isDeletingRemote.value) return;
+  const targetId = pendingRemoveFileId;
+  if (!targetId) {
+    showDeleteConfirm.value = false;
+    return;
+  }
 
-  const file = props.modelValue[index];
-  if (file && !props.deferred && file.id && !file.isLocal) {
-    try {
-      await requestAuth(`${API.FILES}/${file.id}`, {
+  const currentIndex = props.modelValue.findIndex((item) => item?.id === targetId);
+  const file = currentIndex >= 0 ? props.modelValue[currentIndex] : null;
+  if (!file) {
+    pendingRemoveFileId = null;
+    showDeleteConfirm.value = false;
+    return;
+  }
+
+  isDeletingRemote.value = true;
+  try {
+    if (!props.deferred && file.id && !file.isLocal) {
+      const deleteBase = props.deleteEndpoint || API.FILES;
+      await sendRequest(`${deleteBase}/${file.id}`, {
         method: 'DELETE',
       });
-    } catch (e) {
-      console.warn('Failed to delete file from server', e);
-      addToast({ message: t('upload.deleteFailed', '文件删除失败，已保留文件'), type: 'error' });
-      return;
     }
+    pendingRemoveFileId = null;
+    showDeleteConfirm.value = false;
+    doRemoveFileById(file.id, currentIndex);
+  } catch (e) {
+    console.warn('Failed to delete file from server', e);
+    addToast({ message: t('upload.deleteFailed', '文件删除失败，已保留文件'), type: 'error' });
+  } finally {
+    isDeletingRemote.value = false;
   }
-  doRemoveFile(index);
 };
 
-const doRemoveFile = (index) => {
-  const file = props.modelValue[index];
+const doRemoveFileById = (fileId, fallbackIndex = -1) => {
+  const index =
+    fileId != null
+      ? props.modelValue.findIndex((item) => item?.id === fileId)
+      : fallbackIndex;
+  if (index < 0 || index >= props.modelValue.length) return;
 
+  const file = props.modelValue[index];
   if (file?.isLocal && file.url?.startsWith('blob:')) {
-    URL.revokeObjectURL(file.url);
+    revokeTrackedBlobUrl(file.url);
   }
 
   const newFiles = [...props.modelValue];
@@ -350,68 +428,78 @@ const doRemoveFile = (index) => {
   emit('update:modelValue', newFiles);
 };
 
-// 替换文件
+// 替换文件（保留 originalHash，按 ID 定位防异步错位）
 const replaceFile = async (index, e) => {
-  const file = e.target.files[0];
+  const file = e.target.files?.[0];
   if (!file) return;
-  e.target.value = '';
+  if (e.target) e.target.value = '';
 
   const oldFile = props.modelValue[index];
+  if (!oldFile) return;
+  const oldFileId = oldFile.id;
 
   try {
-    const { file: compressedFile, hash } = await compressImage(file);
+    const { file: compressedFile, hash, originalHash } = await compressImage(file);
 
     let newFileData;
 
     if (props.deferred) {
-      const blobUrl = URL.createObjectURL(compressedFile);
+      const blobUrl = createTrackedBlobUrl(compressedFile);
       newFileData = {
         id: generateRandomId('local'),
         url: blobUrl,
         file: compressedFile,
         hash,
+        originalHash,
         isLocal: true,
       };
     } else {
-      const uploaded = await uploadFile(compressedFile, hash);
+      const uploaded = await uploadFile(compressedFile, hash, originalHash);
       newFileData = {
         id: uploaded.id,
         url: `/file/${uploaded.storage_key || uploaded.storageKey}`,
         hash,
+        originalHash,
         instantUpload: uploaded.instantUpload,
       };
 
-      // 非延迟模式下才物理删除旧文件
       if (!props.deferred && oldFile.id && !oldFile.isLocal) {
         try {
-          await requestAuth(`${API.FILES}/${oldFile.id}`, {
+          const deleteBase = props.deleteEndpoint || API.FILES;
+          await sendRequest(`${deleteBase}/${oldFile.id}`, {
             method: 'DELETE',
           });
-        } catch (e) {
-          console.warn('Failed to delete old file', e);
+        } catch (err) {
+          console.warn('Failed to delete old file', err);
         }
       }
     }
 
-    if (oldFile.isLocal && oldFile.url.startsWith('blob:')) {
-      URL.revokeObjectURL(oldFile.url);
+    if (oldFile.isLocal && oldFile.url?.startsWith('blob:')) {
+      revokeTrackedBlobUrl(oldFile.url);
     }
 
-    const newFiles = [...props.modelValue];
-    newFiles[index] = newFileData;
-    emit('update:modelValue', newFiles);
+    const latestFiles = [...props.modelValue];
+    const targetIdx = latestFiles.findIndex((item) => item?.id === oldFileId);
+    if (targetIdx !== -1) {
+      latestFiles[targetIdx] = newFileData;
+    } else if (index >= 0 && index < latestFiles.length) {
+      latestFiles[index] = newFileData;
+    } else {
+      latestFiles.push(newFileData);
+    }
+    emit('update:modelValue', latestFiles);
   } catch (err) {
     console.error(err);
     addToast({ message: t('uploadQueue.uploadFailed'), type: 'error' });
   }
 };
-// 批量上传待处理文件 (供父组件调用) - 并发优化版 SOTA
+
+// 批量上传待处理文件：保留 originalHash；即使中途失败也会先同步已成功项，避免已 revoke 裂图与重试重复上传
 const uploadPendingFiles = async () => {
-  // 直接从 props 获取最新值，确保响应式同步
   const currentFiles = props.modelValue || [];
   const pendingIndices = [];
 
-  // 记录需要上传的文件索引
   currentFiles.forEach((f, index) => {
     if (f.isLocal && f.file) {
       pendingIndices.push(index);
@@ -421,44 +509,44 @@ const uploadPendingFiles = async () => {
   if (pendingIndices.length === 0) return true;
 
   isProcessing.value = true;
-
-  // 创建工作副本
-  let workingList = [...currentFiles];
+  const workingList = [...currentFiles];
+  let uploadedAny = false;
 
   try {
-    // 顺序上传每个待处理文件（避免并发时的状态问题）
     for (let i = 0; i < pendingIndices.length; i++) {
       const originalIndex = pendingIndices[i];
-      const fileObj = currentFiles[originalIndex];
+      const fileObj = workingList[originalIndex];
 
       processingStatus.value = `${t('upload.uploading')} ${i + 1}/${pendingIndices.length}`;
 
       try {
-        const uploaded = await uploadFile(fileObj.file, fileObj.hash);
+        const uploaded = await uploadFile(fileObj.file, fileObj.hash, fileObj.originalHash);
 
         if (fileObj.url && fileObj.url.startsWith('blob:')) {
-          URL.revokeObjectURL(fileObj.url);
+          revokeTrackedBlobUrl(fileObj.url);
         }
 
-        // 更新工作副本中的对应项
         workingList[originalIndex] = {
           id: uploaded.id,
           url: `/file/${uploaded.storage_key || uploaded.storageKey}`,
           hash: fileObj.hash,
+          originalHash: fileObj.originalHash,
           instantUpload: uploaded.instantUpload,
         };
+        uploadedAny = true;
       } catch (e) {
         console.error(`Upload failed for file at index ${originalIndex}`, e);
         throw new Error(`${fileObj.file.name} ${t('uploadQueue.uploadFailed')}`);
       }
     }
 
-    // 所有上传完成后，一次性发送更新
-
     emit('update:modelValue', workingList);
-
     return true;
   } catch (err) {
+    // 若前面已有文件上传成功，必须同步更新 modelValue 防止已释放 blob URL 裂图与重试重复上传
+    if (uploadedAny) {
+      emit('update:modelValue', workingList);
+    }
     addToast({ message: err.message, type: 'error' });
     return false;
   } finally {

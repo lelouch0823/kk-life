@@ -260,9 +260,10 @@
 <script setup>
 import { ref, computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
-import { STATUS_STYLES, getStatusVariant } from '@/utils/status';
-import { formatTimelineTime as formatTime } from '@/utils/formatters';
+import { getStatusVariant } from '@/utils/status';
+import { formatTimelineTime as formatTime, formatCurrency } from '@/utils/formatters';
 import { formatReadableLabel } from '@/utils/event-display';
+import { parseJsonObject } from '@/utils/json.js';
 import AppButton from '@/components/ui/AppButton.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -366,9 +367,6 @@ const iconClasses = {
   comment: 'bg-(--bg-muted) text-(--text-secondary)',
 };
 
-// 状态样式
-const _statusClasses = STATUS_STYLES;
-
 // 操作人颜色
 const actorTypeColor = (type) => {
   return type === 'admin' ? 'text-info' : 'text-primary';
@@ -386,6 +384,16 @@ const getFieldLabel = (fieldName) => {
     brand: t('order.form.brand'),
     series: t('order.form.series'),
     sku: t('order.form.sku'),
+    quantity: t('order.form.quantity'),
+    unitPrice: t('order.form.unitPrice', '单价（元）'),
+    unit_price: t('order.form.unitPrice', '单价（元）'),
+    salespersonId: t('common.salesperson'),
+    salesperson_id: t('common.salesperson'),
+    lines: t('order.detail.lineItems', '订单行'),
+    delivery_status: t('order.deliveryStatus'),
+    logistics: t('order.logistics.title', '物流跟踪'),
+    trackingNo: t('order.logistics.trackingNo', '运单号'),
+    carrier: t('order.logistics.carrier', '快递公司'),
     status: t('order.detail.status'),
     images: t('order.detail.images'),
     files: t('order.detail.images'), // 兼容后端 fieldName: 'files'
@@ -394,24 +402,93 @@ const getFieldLabel = (fieldName) => {
   return labels[fieldName] || formatReadableLabel(fieldName);
 };
 
-// 格式化字段值 (处理图片数量等特殊显示)
+// 格式化物流变更对象，避免直接裸打 JSON
+const formatLogisticsValue = (rawValue) => {
+  if (!rawValue) return '-';
+  const parsed =
+    typeof rawValue === 'string'
+      ? parseJsonObject(rawValue, null)
+      : typeof rawValue === 'object'
+        ? rawValue
+        : null;
+  if (!parsed) {
+    return formatReadableLabel(rawValue);
+  }
+  const carrier = String(parsed.carrier || '').trim();
+  const trackingNo = String(parsed.trackingNo || '').trim();
+  if (!carrier && !trackingNo) {
+    return t('order.logistics.noTracking', '暂无物流信息');
+  }
+  const parts = [];
+  if (carrier) parts.push(formatReadableLabel(carrier));
+  if (trackingNo) parts.push(trackingNo);
+  return parts.join(' · ');
+};
+
+// 格式化多行明细变更数组，避免裸打 JSON
+const formatLinesValue = (rawValue) => {
+  if (!rawValue) return '-';
+  let list = Array.isArray(rawValue) ? rawValue : null;
+  if (!list && typeof rawValue === 'string') {
+    try {
+      const parsed = JSON.parse(rawValue);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = null;
+    }
+  }
+  if (!list) return formatReadableLabel(rawValue);
+  if (list.length === 0) return '-';
+  const preview = list
+    .slice(0, 3)
+    .map((item) => {
+      const name = String(item?.name || item?.snapshotName || item?.sku || '-').trim();
+      const qty = Number(item?.quantity ?? item?.orderedQuantity ?? 1);
+      return `${name} ×${Number.isFinite(qty) && qty > 0 ? qty : 1}`;
+    })
+    .join('，');
+  if (list.length > 3) {
+    return `${preview} (+${list.length - 3})`;
+  }
+  return preview;
+};
+
+// 格式化字段值 (处理图片数量、物流对象、交付状态、金额、明细行等特殊显示)
 const formatFieldValue = (fieldName, value) => {
-  if (!value) return '-';
+  if (value === null || value === undefined || value === '') return '-';
 
   // 图片数量
   if (fieldName === 'images' || fieldName === 'files') {
-    const match = String(value).match(/(\d+)/);
-    if (match) {
-      return t('order.timeline.imageCount', { count: match[1] });
-    }
+    return formatImageCount(value);
+  }
+
+  // 物流对象
+  if (fieldName === 'logistics') {
+    return formatLogisticsValue(value);
+  }
+
+  // 订单行明细
+  if (fieldName === 'lines') {
+    return formatLinesValue(value);
+  }
+
+  // 交付状态
+  if (fieldName === 'delivery_status') {
+    const key = `order.deliveryStatuses.${value}`;
+    const translated = t(key, formatReadableLabel(value));
+    return translated !== key ? translated : formatReadableLabel(value);
+  }
+
+  // 单价
+  if (fieldName === 'unitPrice' || fieldName === 'unit_price') {
+    const num = Number(value);
+    return Number.isFinite(num) ? formatCurrency(num) : String(value);
   }
 
   // 状态值翻译
   if (['status', 'order.detail.status'].includes(fieldName)) {
-    // 尝试翻译状态值
     const key = `order.statuses.${value}`;
     const translated = t(key, formatReadableLabel(value));
-    // 如果翻译结果与 key 不同，说明找到了翻译
     if (translated !== key) {
       return translated;
     }
@@ -420,14 +497,15 @@ const formatFieldValue = (fieldName, value) => {
   return formatReadableLabel(value);
 };
 
-// 格式化图片数量
+// 格式化图片数量（安全转字符串防数字入参异常）
 const formatImageCount = (value) => {
-  if (!value) return '-';
-  const match = value.match(/(\d+)/);
+  if (value === null || value === undefined || value === '') return '-';
+  const text = String(value);
+  const match = text.match(/(\d+)/);
   if (match) {
     return t('order.timeline.imageCount', { count: match[1] });
   }
-  return value;
+  return text;
 };
 
 // 尝试翻译理由 (处理历史数据的 Key)

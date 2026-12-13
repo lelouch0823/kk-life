@@ -184,6 +184,7 @@
       :commenting="commenting"
       :line-command-state="lineCommandState"
       :delivery-confirm-pending="deliveryConfirm.pending"
+      :return-cancel-state="returnCancelState"
       :edit-pending="detailEditLoading"
       @close="closeDetailModal"
       @retry="() => viewingOrder?.id && openDetailModal(viewingOrder)"
@@ -193,6 +194,7 @@
       @delete-order="() => (showDeleteModal = true)"
       @line-command="handleOrderLineCommand"
       @confirm-delivery="openDeliveryConfirm"
+      @cancel-return="handleCancelOrderReturn"
     />
 
     <!-- 订单编辑弹窗 -->
@@ -274,8 +276,8 @@
       :exporting="batchExporting"
       :statuses="statuses"
       @cancel="selectedIds = []"
-      @action="handleBatchAction"
-      @change-status="handleBatchChangeStatus"
+      @action="(action) => handleBatchAction(action, pagination.page)"
+      @change-status="(status) => handleBatchChangeStatus(status, pagination.page)"
     />
   </ManagementListShell>
 </template>
@@ -326,6 +328,7 @@ import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useToast } from '@/composables/useToast';
 import { API } from '@/utils/constants';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import { resolveOrderDeliveryStatus, resolveOrderProgressStatus } from '@/utils/order-display';
 import { ErrorCode } from '@/utils/error-codes';
 
@@ -347,6 +350,7 @@ const {
   shipOrderLine,
   unshipOrderLine,
   returnOrderLine,
+  cancelOrderLineReturn,
   confirmOrderDelivery,
   changeStatus,
   addComment,
@@ -376,12 +380,14 @@ const router = useRouter();
 const { setContext } = useAI();
 
 useNotifications();
-const { subscribeModule } = useAppRefreshBus();
+const { subscribeModule, getTopicVersion, publishDomainRefresh } = useAppRefreshBus();
 let stopOrdersRefreshSubscription = null;
+let lastObservedOrdersVersion = getTopicVersion?.('orders') ?? 0;
 
 // Initialize Composables
 const {
   filterState,
+  filterDateRange,
   exporting,
   handleFilterChange,
   handleDashboardFilter,
@@ -407,6 +413,7 @@ const {
   handleEditSubmit,
   openDetailModal,
   closeDetailModal,
+  refreshViewingOrder,
   handleAdminComment,
   refreshAfterComment,
   handleEditFromDetail,
@@ -459,15 +466,10 @@ const returnDialog = reactive({
   quantity: 0,
   lineLabel: '',
 });
-
-const refreshViewingOrder = async () => {
-  if (!viewingOrder.value?.id) return null;
-  const fullOrder = await getOrder(viewingOrder.value.id);
-  if (fullOrder) {
-    viewingOrder.value = fullOrder;
-  }
-  return fullOrder;
-};
+const returnCancelState = reactive({
+  pending: false,
+  returnId: '',
+});
 
 const lineCommandExecutors = {
   reserve: reserveOrderLine,
@@ -702,6 +704,26 @@ const confirmReturn = async ({ reason, note }) => {
   }
 };
 
+const handleCancelOrderReturn = async ({ returnId, lineId } = {}) => {
+  if (!viewingOrder.value?.id || !returnId || !lineId || returnCancelState.pending) return false;
+  if (typeof cancelOrderLineReturn !== 'function') return false;
+
+  const orderId = viewingOrder.value.id;
+  returnCancelState.pending = true;
+  returnCancelState.returnId = returnId;
+  try {
+    const success = await cancelOrderLineReturn(orderId, lineId, returnId);
+    if (!success) return false;
+
+    await refreshViewingOrder();
+    refreshOrders(pagination.page);
+    return true;
+  } finally {
+    returnCancelState.pending = false;
+    returnCancelState.returnId = '';
+  }
+};
+
 const executeOrderDeletion = async (order) => {
   if (!order || isDeleting.value) return;
   isDeleting.value = true;
@@ -711,21 +733,25 @@ const executeOrderDeletion = async (order) => {
     });
 
     if (res.success) {
+      publishDomainRefresh?.('orders', { action: 'order_delete', orderId: order.id });
       addToast({ message: res.message || t('order.detail.deleteSuccess'), type: 'success' });
       showDeleteModal.value = false;
       closeDetailModal();
-      refreshOrders();
+      refreshOrders(pagination.page);
     } else {
       addToast({ message: res.error || res.message || t('common.operationFailed'), type: 'error' });
     }
-  } catch (_e) {
-    addToast({ message: t('common.networkError'), type: 'error' });
+  } catch (e) {
+    addToast({
+      message: extractErrorMessage(e, t('common.networkError')),
+      type: 'error',
+    });
   } finally {
     isDeleting.value = false;
   }
 };
 
-// Mobile infinite scroll using composable
+// Mobile infinite scroll using composable（翻页时透传完整筛选与日期范围条件）
 const mobileInfiniteScroll = useInfiniteScroll(async () => {
   if (loading.value) return;
   if (pagination.page >= pagination.totalPages) {
@@ -733,7 +759,19 @@ const mobileInfiniteScroll = useInfiniteScroll(async () => {
     return;
   }
   // Pass append = true to add items instead of replacing
-  await loadOrders({ page: pagination.page + 1 }, true);
+  await loadOrders(
+    {
+      salesperson: filterState.value.salesperson,
+      status: filterState.value.status,
+      procurementStatus: filterState.value.procurementStatus,
+      deliveryStatus: filterState.value.deliveryStatus,
+      search: filterState.value.search,
+      startTime: filterDateRange.value.start,
+      endTime: filterDateRange.value.end,
+      page: pagination.page + 1,
+    },
+    true
+  );
   // Update canLoadMore based on new pagination state
   mobileInfiniteScroll.setCanLoadMore(pagination.page < pagination.totalPages);
 });
@@ -797,11 +835,16 @@ watch([showDetailModal, viewingOrder], ([isOpen, order]) => {
 });
 
 // Lifecycle
+const syncObservedOrdersVersion = () => {
+  lastObservedOrdersVersion = getTopicVersion?.('orders') ?? lastObservedOrdersVersion;
+};
+
 const startOrdersRefreshSubscription = () => {
   if (stopOrdersRefreshSubscription) return;
   stopOrdersRefreshSubscription = subscribeModule('orders', () => {
+    syncObservedOrdersVersion();
     if (!showEditModal.value && !showDetailModal.value && !showCreateModal.value) {
-      refreshOrders();
+      refreshOrders(pagination.page);
     }
   });
 };
@@ -824,6 +867,7 @@ onMounted(() => {
 
   // 使用 refreshOrders 以确保应用所有当前筛选条件
   refreshOrders();
+  syncObservedOrdersVersion();
   // 初始化完成后允许 watch 监听后续变化
   finishInitialization();
 });
@@ -834,10 +878,19 @@ onActivated(() => {
     skipFirstActivated = false;
     return;
   }
-  refreshOrders();
+  // 仅在失活期间 orders 主题版本发生变更时才触发增量刷新，避免切回无变化页时截断移动端已加载多页
+  const latestVersion = getTopicVersion?.('orders');
+  if (latestVersion !== undefined && latestVersion === lastObservedOrdersVersion) {
+    return;
+  }
+  syncObservedOrdersVersion();
+  if (!showEditModal.value && !showDetailModal.value && !showCreateModal.value) {
+    refreshOrders(pagination.page);
+  }
 });
 
 onDeactivated(() => {
+  syncObservedOrdersVersion();
   stopOrdersRefreshSubscriptionSafe();
 });
 
@@ -858,6 +911,7 @@ const handleStatusChange = async (order, { status, note, force }) => {
         order.status = status;
       }
     }
+    return success;
   } finally {
     statusChanging[order.id] = false;
   }

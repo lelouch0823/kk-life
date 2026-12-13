@@ -41,6 +41,11 @@ export default {
 
     tokens: {
       title: '活跃令牌',
+      tokenId: '令牌标识',
+      status: '状态',
+      statusActive: '有效',
+      statusExpired: '已过期',
+      statusRevoked: '已撤销',
       accessToken: '访问令牌',
       refreshToken: '刷新令牌',
       scopes: '权限范围',
@@ -64,10 +69,14 @@ export default {
       redirectUriPlaceholder: '输入回调地址，按回车添加',
       save: '保存',
       cancel: '取消',
+      done: '完成',
       nameRequired: '请输入应用名称',
       redirectUrisRequired: '请至少填写一个回调地址',
+      removeUri: '移除回调地址',
     },
 
+    permissionDenied: 'OAuth 应用管理权限不足',
+    permissionDeniedDesc: '当前账号缺少管理 OAuth 应用的权限，请联系管理员分配对应权限。',
     empty: '暂无 OAuth 应用',
     loading: '加载中...',
     copySuccess: '已复制到剪贴板',

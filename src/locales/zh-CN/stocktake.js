@@ -66,6 +66,11 @@ export default {
     // 部分盘点时的补充提示：未盘项不参与调整
     adjustPartialMessage:
       '将根据盘点差异自动调整系统库存，此操作不可撤销。注意：尚有 {uncounted} 项未盘点（已盘 {counted}/{total}），未盘项本次不会调整。确定继续吗？',
+    // 快照 0 差异时允许提交以触发后端 INV-06 按盘点水位重算盘后漂移并完结盘点单
+    adjustNoDiffMessage:
+      '当前快照无差异，提交后将按最新库存基线校验盘后变动并完结盘点单。此操作不可撤销，确定继续吗？',
+    adjustNoDiffPartialMessage:
+      '当前已盘项快照无差异，提交后将按最新库存基线校验盘后变动并完结盘点单。注意：尚有 {uncounted} 项未盘点（已盘 {counted}/{total}），未盘项本次不会调整。此操作不可撤销，确定继续吗？',
     cancelTitle: '取消盘点',
     cancelMessage: '确定取消此盘点单吗？取消后不可恢复。',
   },
@@ -99,6 +104,10 @@ export default {
   // 空状态
   empty: '暂无盘点单',
   emptyHint: '点击"新建盘点"开始库存盘点',
+
+  // 权限
+  permissionDenied: '无权访问库存盘点',
+  permissionDeniedDesc: '当前角色没有库存盘点管理权限，请联系管理员分配 products:manage。',
 
   // 筛选
   filter: {

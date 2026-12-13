@@ -1,16 +1,17 @@
 <template>
-  <div class="relative">
+  <div class="relative" v-bind="rootAttrs">
     <input
       :id="inputId"
       ref="inputEl"
+      v-bind="inputAttrs"
       :value="modelValue"
       type="search"
       enterkeyhint="search"
       autocomplete="off"
       :placeholder="placeholder"
-      :aria-label="ariaLabel || placeholder || t('sales.catalog.searchSubmit', '搜索')"
-      class="sales-search-native-input block w-full rounded-lg border border-(--border-color) bg-(--bg-card) text-(--text-main) placeholder-(--text-muted) transition-colors duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary))/25 focus:outline-none"
-      :class="[sizeClass, inputClass, { 'pr-10': clearable && modelValue }]"
+      :aria-label="ariaLabel || placeholder || t('common.search', '搜索')"
+      class="app-search-native-input block w-full rounded-lg border border-(--border-control) bg-(--bg-card) text-(--text-main) placeholder-(--text-muted) transition-colors duration-150 hover:border-(--text-muted) focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-(--color-focus-ring)/25 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+      :class="[sizeClass, inputClass, clearable && modelValue ? 'pr-11' : 'pr-3']"
       @input="handleInput"
       @compositionstart="handleCompositionStart"
       @compositionupdate="handleCompositionUpdate"
@@ -29,8 +30,8 @@
       v-if="clearable && modelValue"
       type="button"
       :aria-label="t('common.clearSearch', '清除搜索')"
-      class="absolute top-1/2 right-2 flex -translate-y-1/2 items-center justify-center p-1 text-(--text-muted) transition-colors hover:text-(--text-main)"
-      :class="size === 'sm' ? 'min-h-9 min-w-9' : 'min-h-11 min-w-11'"
+      class="absolute top-1/2 right-0.5 flex -translate-y-1/2 items-center justify-center rounded-md p-1 text-(--text-muted) transition-colors hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none"
+      :class="normalizedSize === 'sm' ? 'min-h-8 min-w-8' : 'min-h-10 min-w-10'"
       @mousedown.prevent
       @click="clear"
     >
@@ -40,11 +41,26 @@
 </template>
 
 <script setup>
-import { computed, ref, useId, onUnmounted } from 'vue';
+import { computed, getCurrentInstance, ref, useAttrs, useId, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
+defineOptions({
+  inheritAttrs: false,
+});
+
 const { t } = useI18n();
+const instance = getCurrentInstance();
+
+const attrs = useAttrs();
+// 布局属性与容器测试定位符（class/style/data-testid）留在根容器，其余表单属性透传给原生 <input>
+const ROOT_ATTR_KEYS = new Set(['class', 'style', 'data-testid']);
+const rootAttrs = computed(() =>
+  Object.fromEntries(Object.entries(attrs).filter(([k]) => ROOT_ATTR_KEYS.has(k)))
+);
+const inputAttrs = computed(() =>
+  Object.fromEntries(Object.entries(attrs).filter(([k]) => !ROOT_ATTR_KEYS.has(k)))
+);
 
 const props = defineProps({
   modelValue: {
@@ -67,7 +83,7 @@ const props = defineProps({
     type: Boolean,
     default: true,
   },
-  /** 开启后允许在中文 IME 拼音输入未上屏阶段（如 h'h's / m'g）实时派发 live-input 与防抖 search，不打断原输入法缓冲 */
+  /** 开启后允许在中文 IME 拼音输入未上屏阶段实时派发 live-input 与防抖 search，不打断输入法缓冲 */
   liveComposition: {
     type: Boolean,
     default: false,
@@ -75,9 +91,9 @@ const props = defineProps({
   size: {
     type: String,
     default: 'default',
-    validator: (v) => ['default', 'sm'].includes(v),
+    validator: (v) => ['default', 'sm', 'md', 'lg'].includes(v),
   },
-  inputClass: { type: String, default: '' },
+  inputClass: { type: [String, Array, Object], default: '' },
 });
 
 const emit = defineEmits([
@@ -91,9 +107,20 @@ const emit = defineEmits([
 ]);
 
 const inputEl = ref(null);
-const sizeClass = computed(() =>
-  props.size === 'sm' ? 'h-9 pl-9 text-base sm:text-sm' : 'h-10 pl-9 text-base sm:text-sm'
-);
+const normalizedSize = computed(() => (props.size === 'default' ? 'md' : props.size));
+const sizeClass = computed(() => {
+  const sizes = {
+    sm: 'h-8 pl-9 text-base sm:text-xs',
+    md: 'h-10 pl-9 text-base sm:text-sm',
+    lg: 'h-12 pl-9 text-base',
+  };
+  return sizes[normalizedSize.value] || sizes.md;
+});
+
+function hasListener(propName) {
+  const vnodeProps = instance?.vnode?.props;
+  return Boolean(vnodeProps && typeof vnodeProps[propName] === 'function');
+}
 
 let debounceTimer = null;
 const isComposing = ref(false);
@@ -154,8 +181,7 @@ const handleInput = (e) => {
 
 const handleKeydown = (e) => {
   if (e.key !== 'Enter') return;
-  // Safari WebKit 兼容（Modern Web Guidance ime-safe-enter-submit）：
-  // 综合判断 isComposing、keyCode === 229 及 compositionend 50ms 窗口，避免确认汉字时误提交
+  // Safari WebKit 兼容：综合判断 isComposing、keyCode === 229 及 compositionend 50ms 窗口，避免确认汉字时误提交
   const withinSafariImeWindow =
     lastCompositionEndAt !== null &&
     typeof e.timeStamp === 'number' &&
@@ -166,8 +192,11 @@ const handleKeydown = (e) => {
   e.preventDefault();
   clearTimeout(debounceTimer);
   const value = e.target?.value ?? props.modelValue;
-  emit('search', value);
   emit('submit', value);
+  // 仅当调用方只监听 @search 而未监听 @submit 时，兼容补发一次 search，避免同时监听二者时重复请求
+  if (hasListener('onSearch') && !hasListener('onSubmit')) {
+    emit('search', value);
+  }
 };
 
 const clear = () => {
@@ -175,8 +204,11 @@ const clear = () => {
   isComposing.value = false;
   emit('update:modelValue', '');
   emit('live-input', '');
-  emit('search', '');
   emit('clear');
+  // 仅当调用方只监听 @search 而未监听 @clear 时，兼容补发空串 search
+  if (hasListener('onSearch') && !hasListener('onClear')) {
+    emit('search', '');
+  }
   inputEl.value?.focus?.();
 };
 
@@ -191,8 +223,8 @@ const inputId = useId();
 </script>
 
 <style scoped>
-/* 隐藏浏览器原生 search 框重复自带的蓝色叉号，统一使用本组件 44px 清除按钮 */
-.sales-search-native-input::-webkit-search-cancel-button {
+/* 隐藏浏览器原生 search 框重复自带的蓝色叉号，统一使用本组件清除按钮 */
+.app-search-native-input::-webkit-search-cancel-button {
   -webkit-appearance: none;
   appearance: none;
 }

@@ -1,44 +1,17 @@
 /**
- * 利润核算服务 (Profit Service)
- * =============================
+ * 利润核算服务 (Profit Service · ORD-05)
+ * ======================================
  *
- * 基于采购成本计算订单利润，支持：
- * - 单订单利润明细（order detail）
- * - 全局利润统计（stats）
- *
- * 成本来源优先级：
- * 1. 采购单明细 unit_cost + allocated_freight + allocated_tariff
- * 2. 商品变体 cost_price（兜底）
- * 3. 无成本数据时标记"成本未录入"
+ * 基于采购成本计算订单利润：
+ * - 单订单利润明细：按行精确计算（已扣减取消量与非取消退货量，整数分精度）；
+ * - 全局/多门店利润统计、商品利润排行、利润日趋势：全量下推至 `ProfitRepository` SQL 聚合，
+ *   彻底废除 10,000 行内存拉全表的静默截断，与 `OrderStatsRepository` 共用唯一 SQL 真源。
  *
  * @module services/ProfitService
  */
 
 import { ProfitRepository } from '../repositories/ProfitRepository.js';
-
-/**
- * @typedef {Object} LineProfit
- * @property {string} orderLineId - 订单行 ID
- * @property {string} productName - 商品名称
- * @property {number} quantity - 数量
- * @property {number|null} unitPrice - 单件售价
- * @property {number|null} unitCost - 单件成本
- * @property {number} revenue - 行收入
- * @property {number} cost - 行成本
- * @property {number} profit - 行利润
- * @property {number|null} margin - 利润率 (%)
- * @property {'po'|'variant'|'missing'} costSource - 成本来源
- */
-
-/**
- * @typedef {Object} OrderProfit
- * @property {number} revenue - 总收入
- * @property {number} cost - 总成本
- * @property {number} profit - 总利润
- * @property {number|null} margin - 利润率 (%)
- * @property {boolean} costComplete - 是否所有行都有成本数据
- * @property {LineProfit[]} lines - 行级利润明细
- */
+import { addMoney, multiplyMoney, roundMoney, subtractMoney } from '../../shared/utils/money.js';
 
 export class ProfitService {
   /**
@@ -54,7 +27,6 @@ export class ProfitService {
   /**
    * 计算单个订单的利润
    * @param {string} orderId
-   * @returns {Promise<OrderProfit>}
    */
   async calculateOrderProfit(orderId) {
     const lines = await this.profitRepo.findOrderLinesForProfit(orderId);
@@ -62,17 +34,22 @@ export class ProfitService {
   }
 
   /**
-   * 批量计算多个订单的利润（用于统计）
-   * @param {Object} [filters]
-   * @param {number} [filters.startTimestamp] - 起始时间戳
-   * @param {number} [filters.endTimestamp] - 截止时间戳
-   * @param {string} [filters.status] - 订单状态筛选
-   * @returns {Promise<{totalRevenue: number, totalCost: number, totalProfit: number, margin: number|null, orderCount: number, costCompleteOrderCount: number}>}
+   * 批量计算多个订单的利润汇总（ORD-05：全量 SQL 下推，无 10,000 行截断）
    */
   async calculateProfitSummary(filters = {}) {
-    const results = await this.profitRepo.findOrderLinesForProfitSummary(filters);
+    if (typeof this.profitRepo.getProfitSummarySql === 'function') {
+      const summary = await this.profitRepo.getProfitSummarySql(filters);
+      return {
+        totalRevenue: summary.totalRevenue,
+        totalCost: summary.totalCost,
+        totalProfit: summary.totalProfit,
+        margin: summary.margin,
+        orderCount: summary.orderCount,
+        costCompleteOrderCount: summary.costCompleteOrderCount,
+      };
+    }
 
-    // 按订单分组计算
+    const results = await this.profitRepo.findOrderLinesForProfitSummary(filters);
     const orderMap = new Map();
     for (const row of results) {
       if (!orderMap.has(row.order_id)) orderMap.set(row.order_id, []);
@@ -85,12 +62,12 @@ export class ProfitService {
 
     for (const [, orderLines] of orderMap) {
       const orderProfit = this._aggregateLinesProfit(orderLines);
-      totalRevenue += orderProfit.revenue;
-      totalCost += orderProfit.cost;
+      totalRevenue = addMoney(totalRevenue, orderProfit.revenue);
+      totalCost = addMoney(totalCost, orderProfit.cost);
       if (orderProfit.costComplete) costCompleteOrders++;
     }
 
-    const totalProfit = totalRevenue - totalCost;
+    const totalProfit = subtractMoney(totalRevenue, totalCost);
     return {
       totalRevenue,
       totalCost,
@@ -102,15 +79,14 @@ export class ProfitService {
   }
 
   /**
-   * 按商品维度统计利润（用于 Top Products 利润排行）
-   * @param {number} [limit=10]
-   * @param {Object} [filters]
-   * @returns {Promise<Array<{productName: string, revenue: number, cost: number, profit: number, margin: number|null, orderCount: number}>>}
+   * 按商品维度统计利润（ORD-05：全量 SQL 下推，无 10,000 行截断）
    */
   async getProfitByProduct(limit = 10, filters = {}) {
-    const results = await this.profitRepo.findOrderLinesForProfitByProduct(filters);
+    if (typeof this.profitRepo.getProfitByProductSql === 'function') {
+      return this.profitRepo.getProfitByProductSql(limit, filters);
+    }
 
-    // 按商品名称分组
+    const results = await this.profitRepo.findOrderLinesForProfitByProduct(filters);
     const productMap = new Map();
     for (const row of results) {
       const key = row.product_name || '未知商品';
@@ -118,46 +94,43 @@ export class ProfitService {
         productMap.set(key, { productName: key, revenue: 0, cost: 0, orderLineCount: 0 });
       }
       const entry = productMap.get(key);
-      // R8（F8）：净数量口径（ordered - cancelled），与统计口径一致
-      const qty = Math.max(
-        (Number(row.ordered_qty) || 0) - (Number(row.cancelled_qty) || 0),
-        0
-      );
+      const qty = this._resolveNetQty(row);
       const unitPrice = this._resolveUnitPrice(row);
       const unitCost = this._resolveUnitCost(row);
 
-      entry.revenue += qty * unitPrice;
+      entry.revenue = addMoney(entry.revenue, multiplyMoney(unitPrice, qty));
       if (unitCost !== null) {
-        entry.cost += qty * unitCost;
+        entry.cost = addMoney(entry.cost, multiplyMoney(unitCost, qty));
       }
       entry.orderLineCount++;
     }
 
     return [...productMap.values()]
-      .map((entry) => ({
-        productName: entry.productName,
-        revenue: Math.round(entry.revenue * 100) / 100,
-        cost: Math.round(entry.cost * 100) / 100,
-        profit: Math.round((entry.revenue - entry.cost) * 100) / 100,
-        margin:
-          entry.revenue > 0
-            ? Math.round(((entry.revenue - entry.cost) / entry.revenue) * 10000) / 100
-            : null,
-        orderCount: entry.orderLineCount,
-      }))
+      .map((entry) => {
+        const profit = subtractMoney(entry.revenue, entry.cost);
+        return {
+          productName: entry.productName,
+          revenue: roundMoney(entry.revenue),
+          cost: roundMoney(entry.cost),
+          profit,
+          margin:
+            entry.revenue > 0 ? Math.round((profit / entry.revenue) * 10000) / 100 : null,
+          orderCount: entry.orderLineCount,
+        };
+      })
       .sort((a, b) => b.profit - a.profit)
       .slice(0, limit);
   }
 
   /**
-   * 利润趋势（按日）
-   * @param {number} startTimestamp
-   * @returns {Promise<Array<{date: string, revenue: number, cost: number, profit: number}>>}
+   * 利润趋势（按日，ORD-05：全量 SQL 下推，无 10,000 行截断）
    */
-  async getProfitTrend(startTimestamp) {
-    const results = await this.profitRepo.findOrderLinesForProfitTrend(startTimestamp);
+  async getProfitTrend(startTimestamp, options = {}) {
+    if (typeof this.profitRepo.getProfitTrendSql === 'function') {
+      return this.profitRepo.getProfitTrendSql(startTimestamp, options);
+    }
 
-    // 按日期分组
+    const results = await this.profitRepo.findOrderLinesForProfitTrend(startTimestamp, options);
     const dateMap = new Map();
     for (const row of results) {
       const date = row.date;
@@ -165,70 +138,54 @@ export class ProfitService {
         dateMap.set(date, { date, revenue: 0, cost: 0 });
       }
       const entry = dateMap.get(date);
-      // R8（F8）：净数量口径（ordered - cancelled），与统计口径一致
-      const qty = Math.max(
-        (Number(row.ordered_qty) || 0) - (Number(row.cancelled_qty) || 0),
-        0
-      );
+      const qty = this._resolveNetQty(row);
       const unitPrice = this._resolveUnitPrice(row);
       const unitCost = this._resolveUnitCost(row);
 
-      entry.revenue += qty * unitPrice;
+      entry.revenue = addMoney(entry.revenue, multiplyMoney(unitPrice, qty));
       if (unitCost !== null) {
-        entry.cost += qty * unitCost;
+        entry.cost = addMoney(entry.cost, multiplyMoney(unitCost, qty));
       }
     }
 
     return [...dateMap.values()]
       .map((entry) => ({
         date: entry.date,
-        revenue: Math.round(entry.revenue * 100) / 100,
-        cost: Math.round(entry.cost * 100) / 100,
-        profit: Math.round((entry.revenue - entry.cost) * 100) / 100,
+        revenue: roundMoney(entry.revenue),
+        cost: roundMoney(entry.cost),
+        profit: subtractMoney(entry.revenue, entry.cost),
       }))
       .sort((a, b) => a.date.localeCompare(b.date));
   }
 
   // ============ 私有方法 ============
 
-  /**
-   * 解析单件售价
-   * @param {Object} row
-   * @returns {number}
-   * @private
-   */
+  _resolveNetQty(row) {
+    return Math.max(
+      (Number(row.ordered_qty) || 0) -
+        (Number(row.cancelled_qty) || 0) -
+        (Number(row.returned_qty) || 0),
+      0
+    );
+  }
+
   _resolveUnitPrice(row) {
     return Number(row.variant_price) || 0;
   }
 
-  /**
-   * 解析单件成本（优先采购单，兜底变体 cost_price）
-   * @param {Object} row
-   * @returns {number|null} 返回 null 表示无成本数据
-   * @private
-   */
   _resolveUnitCost(row) {
-    // 优先采购单成本
     const poUnitCost = Number(row.po_unit_cost) || 0;
     const poFreight = Number(row.po_freight) || 0;
     const poTariff = Number(row.po_tariff) || 0;
-    const poTotal = poUnitCost + poFreight + poTariff;
+    const poTotal = addMoney(poUnitCost, poFreight, poTariff);
     if (poTotal > 0) return poTotal;
 
-    // 兜底：变体 cost_price
     const variantCost = Number(row.variant_cost_price);
-    if (Number.isFinite(variantCost) && variantCost > 0) return variantCost;
+    if (Number.isFinite(variantCost) && variantCost > 0) return roundMoney(variantCost);
 
-    // 无成本数据
     return null;
   }
 
-  /**
-   * 聚合订单行利润
-   * @param {Array} lines
-   * @returns {OrderProfit}
-   * @private
-   */
   _aggregateLinesProfit(lines) {
     let totalRevenue = 0;
     let totalCost = 0;
@@ -236,17 +193,12 @@ export class ProfitService {
     const lineProfits = [];
 
     for (const line of lines) {
-      // R8（F8）：与 OrderStatsRepository/ORDER_LINE_NET_AMOUNT_SQL 同口径——
-      // 数量取净数量（ordered - cancelled），取消部分不计收入/成本
-      const qty = Math.max(
-        (Number(line.ordered_qty) || 0) - (Number(line.cancelled_qty) || 0),
-        0
-      );
+      const qty = this._resolveNetQty(line);
       const unitPrice = this._resolveUnitPrice(line);
       const unitCost = this._resolveUnitCost(line);
-      const revenue = qty * unitPrice;
-      const cost = unitCost !== null ? qty * unitCost : 0;
-      const profit = revenue - cost;
+      const revenue = multiplyMoney(unitPrice, qty);
+      const cost = unitCost !== null ? multiplyMoney(unitCost, qty) : 0;
+      const profit = subtractMoney(revenue, cost);
 
       let costSource = 'missing';
       if (
@@ -265,24 +217,24 @@ export class ProfitService {
         orderLineId: line.order_line_id,
         productName: line.snapshot_name || '',
         quantity: qty,
-        unitPrice: unitPrice > 0 ? unitPrice : null,
+        unitPrice: unitPrice > 0 ? roundMoney(unitPrice) : null,
         unitCost,
-        revenue: Math.round(revenue * 100) / 100,
-        cost: Math.round(cost * 100) / 100,
-        profit: Math.round(profit * 100) / 100,
+        revenue,
+        cost,
+        profit,
         margin: revenue > 0 ? Math.round((profit / revenue) * 10000) / 100 : null,
         costSource,
       });
 
-      totalRevenue += revenue;
-      totalCost += cost;
+      totalRevenue = addMoney(totalRevenue, revenue);
+      totalCost = addMoney(totalCost, cost);
     }
 
-    const totalProfit = totalRevenue - totalCost;
+    const totalProfit = subtractMoney(totalRevenue, totalCost);
     return {
-      revenue: Math.round(totalRevenue * 100) / 100,
-      cost: Math.round(totalCost * 100) / 100,
-      profit: Math.round(totalProfit * 100) / 100,
+      revenue: roundMoney(totalRevenue),
+      cost: roundMoney(totalCost),
+      profit: totalProfit,
       margin: totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 10000) / 100 : null,
       costComplete: allHaveCost,
       lines: lineProfits,

@@ -3,25 +3,23 @@
  * 触发方式：外部 Cron 服务调用 GET/POST /api/cron/reminders
  * 鉴权：Header Authorization: Bearer <CRON_SECRET>
  *
- * 加固（P1-22）：
- * - 复用 outbox_runtime_state 获取租约锁（scope='cron:reminders'）防止并发重叠执行
- * - 提醒事件写入采用 ON CONFLICT(idempotency_key) DO NOTHING + 条件插入消费者任务，
- *   避免撞唯一索引抛 500 并回滚前序合法提醒
- * - 对单次处理的 pendingOrders / deadlineOrders 实施硬上限（默认 200）
+ * SOTA 加固（OUT-09）：
+ * - 接入统一 guardCronRoute（405 / 401 恒时鉴权 / UUID 租约锁 / 安全响应头 / 500 脱敏 / 审计）
+ * - 查询待提醒订单直接通过 NOT EXISTS (SELECT 1 FROM domain_outbox ...) 排除当日/当期已提醒订单，
+ *   彻底根治 >200 订单被固定前 200 条无限覆盖导致的尾部饿死
+ * - 严禁对 salesperson_id 为空的订单写入 receiver='sales' 孤儿提醒
+ * - 显式以 mode: 'cron' 唤醒 Outbox Poller，避免被误判为请求路径而限流到 10 条
  */
 
-import { success, error } from '../utils/response.js';
+import { success } from '../utils/response.js';
 import { getChinaDateStr } from '../utils/date.js';
-import { OrderRepository } from '../../repositories/OrderRepository.js';
-import { OutboxRuntimeStateRepository } from '../../repositories/OutboxRuntimeStateRepository.js';
-import { isCronAuthorized } from '../utils/cron-auth.js';
+import { guardCronRoute } from '../../lib/cron/runner.js';
 import { getDomainEventDefinition } from '../../services/DomainEventCatalog.js';
 import { runOutboxPoller } from './outbox.js';
 import { inClause } from '../utils/sql.js';
 import { D1_MAX_BATCH_SIZE, MS_PER_DAY } from '../utils/constants.js';
 import { chunkArray } from '../../lib/db/batch.js';
 
-// D1 单条 SQL 绑定参数上限 100，保守按 90 分块逐块查询
 const REMINDER_KEY_CHUNK_SIZE = 90;
 export const REMINDERS_LEASE_SCOPE = 'cron:reminders';
 export const REMINDERS_LEASE_MS = 120_000;
@@ -38,8 +36,8 @@ async function listExistingIdempotencyKeys(db, idempotencyKeys = []) {
     const { results } = await db
       .prepare(
         `SELECT idempotency_key
-       FROM domain_outbox
-       WHERE idempotency_key IN ${inClause(keyChunk)}`
+         FROM domain_outbox
+         WHERE idempotency_key IN ${inClause(keyChunk)}`
       )
       .bind(...keyChunk)
       .all();
@@ -52,6 +50,57 @@ async function listExistingIdempotencyKeys(db, idempotencyKeys = []) {
   }
 
   return existingKeys;
+}
+
+/**
+ * 查询超时未处理且当日尚未生成提醒事件的订单（NOT EXISTS 防止 >200 订单饿死）
+ */
+async function findUnremindedStalePendingOrders(db, pendingThreshold, todayKey, limit) {
+  const { results = [] } = await db
+    .prepare(
+      `SELECT o.id, o.order_no, o.salesperson_id, o.status, o.created_at, o.archived_at
+       FROM orders o
+       WHERE o.status = 'pending'
+         AND o.archived_at IS NULL
+         AND o.created_at < ?
+         AND NOT EXISTS (
+           SELECT 1
+           FROM domain_outbox d
+           WHERE d.idempotency_key = 'order_pending_reminder_due:' || o.id || ':' || ?
+         )
+       ORDER BY o.created_at ASC, o.id ASC
+       LIMIT ?`
+    )
+    .bind(pendingThreshold, todayKey, limit + 1)
+    .all();
+
+  return results || [];
+}
+
+/**
+ * 查询临近交期且本交期尚未生成管理员提醒事件的活跃订单（NOT EXISTS 防止 >200 订单饿死）
+ */
+async function findUnremindedApproachingDeadlineOrders(db, startDate, endDate, limit) {
+  const { results = [] } = await db
+    .prepare(
+      `SELECT o.id, o.order_no, o.salesperson_id, o.deadline_date, o.archived_at
+       FROM orders o
+       WHERE o.status IN ('confirmed', 'production', 'shipping', 'arrived')
+         AND o.archived_at IS NULL
+         AND o.deadline_date IS NOT NULL
+         AND o.deadline_date BETWEEN ? AND ?
+         AND NOT EXISTS (
+           SELECT 1
+           FROM domain_outbox d
+           WHERE d.idempotency_key = 'order_deadline_reminder_due:admin:' || o.id || ':' || o.deadline_date
+         )
+       ORDER BY o.deadline_date ASC, o.created_at ASC, o.id ASC
+       LIMIT ?`
+    )
+    .bind(startDate, endDate, limit + 1)
+    .all();
+
+  return results || [];
 }
 
 function buildReminderEvent({
@@ -229,160 +278,124 @@ export async function publishReminderEventsIdempotently(db, events = [], options
 }
 
 export async function onRequest(context) {
-  const { env, request } = context;
-
-  // 1. 鉴权
-  if (!isCronAuthorized(request, env)) {
-    return error('Unauthorized', 401);
-  }
-
-  const now = Date.now();
-  const runtimeStateRepo = new OutboxRuntimeStateRepository(env.DB, {
-    scope: REMINDERS_LEASE_SCOPE,
+  return guardCronRoute(context, {
+    scope: 'reminders',
     leaseMs: REMINDERS_LEASE_MS,
-    minRunIntervalMs: 0,
-  });
+    allowedMethods: ['GET', 'POST'],
+    handler: async ({ env, request }) => {
+      const now = Date.now();
+      const ONE_DAY = MS_PER_DAY;
+      const THREE_DAYS = 3 * ONE_DAY;
+      // C-R11（C-F14）：日期键使用中国时区口径（业务时区）
+      const todayKey = getChinaDateStr(now);
+      const todayStr = todayKey;
+      const targetStr = getChinaDateStr(now + THREE_DAYS);
 
-  let lease = null;
-  try {
-    // 2. 租约锁防并发重叠执行
-    lease = await runtimeStateRepo.tryAcquire({
-      scope: REMINDERS_LEASE_SCOPE,
-      workerId: `reminders:${now}`,
-      nowTs: now,
-      leaseMs: REMINDERS_LEASE_MS,
-      minRunIntervalMs: 0,
-    });
+      const outboxEvents = [];
 
-    if (!lease) {
-      return success(
-        {
-          skipped: true,
-          processed: {
-            pending: 0,
-            approaching: 0,
-            notificationsSent: 0,
+      // 1. 检查超时未处理订单 (Pending > 24h) 且当日未提醒，单批硬上限 200
+      const pendingThreshold = now - ONE_DAY;
+      const rawPendingOrders = await findUnremindedStalePendingOrders(
+        env.DB,
+        pendingThreshold,
+        todayKey,
+        MAX_REMINDER_ORDERS_PER_RUN
+      );
+      const activePendingOrders = rawPendingOrders.filter((order) => order?.archived_at == null);
+      const pendingOrders = activePendingOrders.slice(0, MAX_REMINDER_ORDERS_PER_RUN);
+
+      for (const order of pendingOrders) {
+        const idempotencyKey = `order_pending_reminder_due:${order.id}:${todayKey}`;
+        outboxEvents.push(
+          buildReminderEvent({
+            eventType: 'order_pending_reminder_due',
+            orderId: order.id,
+            orderNo: order.order_no,
+            receiver: 'admin',
+            subType: 'pending_timeout',
+            idempotencyKey,
+          })
+        );
+      }
+
+      // 2. 检查临近交货期 (3天内) 且本交期尚未提醒，单批硬上限 200
+      const rawDeadlineOrders = await findUnremindedApproachingDeadlineOrders(
+        env.DB,
+        todayStr,
+        targetStr,
+        MAX_REMINDER_ORDERS_PER_RUN
+      );
+      const activeDeadlineOrders = rawDeadlineOrders.filter((order) => order?.archived_at == null);
+      const deadlineOrders = activeDeadlineOrders.slice(0, MAX_REMINDER_ORDERS_PER_RUN);
+
+      for (const order of deadlineOrders) {
+        const deadline = order.deadline_date;
+
+        // 仅当存在明确归属销售员时才推送 sales 提醒，避免产生不可读的 salesperson_id=NULL 孤儿行
+        if (order.salesperson_id) {
+          const salesIdempotencyKey = `order_deadline_reminder_due:sales:${order.salesperson_id}:${order.id}:${deadline}`;
+          outboxEvents.push(
+            buildReminderEvent({
+              eventType: 'order_deadline_reminder_due',
+              orderId: order.id,
+              orderNo: order.order_no,
+              receiver: 'sales',
+              salespersonId: order.salesperson_id,
+              deadline,
+              idempotencyKey: salesIdempotencyKey,
+            })
+          );
+        }
+
+        const adminIdempotencyKey = `order_deadline_reminder_due:admin:${order.id}:${deadline}`;
+        outboxEvents.push(
+          buildReminderEvent({
+            eventType: 'order_deadline_reminder_due',
+            orderId: order.id,
+            orderNo: order.order_no,
+            receiver: 'admin',
+            deadline,
+            idempotencyKey: adminIdempotencyKey,
+          })
+        );
+      }
+
+      const existingKeys = await listExistingIdempotencyKeys(
+        env.DB,
+        outboxEvents.map((event) => event.idempotency_key)
+      );
+      const freshEvents = outboxEvents.filter((event) => !existingKeys.has(event.idempotency_key));
+
+      let publishStats = { insertedCount: 0, skippedDuplicates: 0, attemptedCount: 0 };
+      if (freshEvents.length > 0) {
+        publishStats = await publishReminderEventsIdempotently(env.DB, freshEvents, {
+          nowTs: now,
+        });
+
+        if (publishStats.insertedCount > 0) {
+          // 显式以 mode: 'cron' 唤醒，杜绝传入 workerId 后被误判为写请求热路径限流至 10 条（OUT-09）
+          await runOutboxPoller({
+            env,
+            requestUrl: request.url,
+            mode: 'cron',
+            workerId: `reminders:${todayKey}`,
+          });
+        }
+      }
+
+      return success({
+        skipped: false,
+        processed: {
+          pending: pendingOrders.length,
+          approaching: deadlineOrders.length,
+          notificationsSent: publishStats.insertedCount,
+          duplicatesSkipped: publishStats.skippedDuplicates,
+          truncated: {
+            pending: activePendingOrders.length > MAX_REMINDER_ORDERS_PER_RUN,
+            approaching: activeDeadlineOrders.length > MAX_REMINDER_ORDERS_PER_RUN,
           },
         },
-        'Reminders skipped due to active lease'
-      );
-    }
-
-    const orderRepo = new OrderRepository(env.DB);
-    const ONE_DAY = MS_PER_DAY;
-    const THREE_DAYS = 3 * ONE_DAY;
-
-    const outboxEvents = [];
-
-    // 3. 检查超时未处理订单 (Pending > 24h)，施加单次硬上限
-    const pendingThreshold = now - ONE_DAY;
-    const rawPendingOrders = (await orderRepo.findStalePending(pendingThreshold)) || [];
-    const activePendingOrders = rawPendingOrders.filter((order) => order?.archived_at == null);
-    const pendingOrders = activePendingOrders.slice(0, MAX_REMINDER_ORDERS_PER_RUN);
-    // C-R11（C-F14）：日期键用中国时区口径（业务时区）
-    const todayKey = getChinaDateStr(now);
-
-    for (const order of pendingOrders) {
-      const idempotencyKey = `order_pending_reminder_due:${order.id}:${todayKey}`;
-      outboxEvents.push(
-        buildReminderEvent({
-          eventType: 'order_pending_reminder_due',
-          orderId: order.id,
-          orderNo: order.order_no,
-          receiver: 'admin',
-          subType: 'pending_timeout',
-          idempotencyKey,
-        })
-      );
-    }
-
-    // 4. 检查临近交货期 (3天内)，施加单次硬上限
-    const todayStr = getChinaDateStr(now);
-    const targetStr = getChinaDateStr(now + THREE_DAYS);
-
-    const rawDeadlineOrders = (await orderRepo.findApproachingDeadline(todayStr, targetStr)) || [];
-    const activeDeadlineOrders = rawDeadlineOrders.filter((order) => order?.archived_at == null);
-    const deadlineOrders = activeDeadlineOrders.slice(0, MAX_REMINDER_ORDERS_PER_RUN);
-
-    for (const order of deadlineOrders) {
-      const deadline = order.deadline_date;
-
-      const salesIdempotencyKey = `order_deadline_reminder_due:sales:${order.salesperson_id || ''}:${order.id}:${deadline}`;
-      outboxEvents.push(
-        buildReminderEvent({
-          eventType: 'order_deadline_reminder_due',
-          orderId: order.id,
-          orderNo: order.order_no,
-          receiver: 'sales',
-          salespersonId: order.salesperson_id,
-          deadline,
-          idempotencyKey: salesIdempotencyKey,
-        })
-      );
-
-      const adminIdempotencyKey = `order_deadline_reminder_due:admin:${order.id}:${deadline}`;
-      outboxEvents.push(
-        buildReminderEvent({
-          eventType: 'order_deadline_reminder_due',
-          orderId: order.id,
-          orderNo: order.order_no,
-          receiver: 'admin',
-          deadline,
-          idempotencyKey: adminIdempotencyKey,
-        })
-      );
-    }
-
-    const existingKeys = await listExistingIdempotencyKeys(
-      env.DB,
-      outboxEvents.map((event) => event.idempotency_key)
-    );
-    const freshEvents = outboxEvents.filter((event) => !existingKeys.has(event.idempotency_key));
-
-    let publishStats = { insertedCount: 0, skippedDuplicates: 0, attemptedCount: 0 };
-    if (freshEvents.length > 0) {
-      publishStats = await publishReminderEventsIdempotently(env.DB, freshEvents, {
-        nowTs: now,
       });
-
-      if (publishStats.insertedCount > 0) {
-        await runOutboxPoller({
-          env,
-          requestUrl: request.url,
-          workerId: `reminders:${todayKey}`,
-        });
-      }
-    }
-
-    return success({
-      skipped: false,
-      processed: {
-        pending: pendingOrders.length,
-        approaching: deadlineOrders.length,
-        notificationsSent: publishStats.insertedCount,
-        duplicatesSkipped: publishStats.skippedDuplicates,
-        truncated: {
-          pending: activePendingOrders.length > MAX_REMINDER_ORDERS_PER_RUN,
-          approaching: activeDeadlineOrders.length > MAX_REMINDER_ORDERS_PER_RUN,
-        },
-      },
-    });
-  } catch (err) {
-    return error(`Cron Job Failed: ${err.message}`, 500);
-  } finally {
-    if (lease) {
-      await runtimeStateRepo
-        .finishLease({
-          scope: lease.scope,
-          leaseToken: lease.leaseToken,
-          nowTs: Date.now(),
-        })
-        .catch((releaseError) => {
-          console.error(
-            '[cron/reminders] Failed to release lease:',
-            releaseError?.message || releaseError
-          );
-        });
-    }
-  }
+    },
+  });
 }

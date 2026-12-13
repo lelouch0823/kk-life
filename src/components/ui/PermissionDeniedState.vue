@@ -1,14 +1,13 @@
 <template>
   <section
-    id="permission-denied-state"
+    :id="sectionId"
     data-testid="permission-denied-state"
-    class="mx-auto w-full max-w-3xl rounded-2xl border border-warning/25 bg-(--color-warning-bg) p-6 shadow-card"
+    class="mx-auto w-full max-w-3xl rounded-2xl border border-(--border-warning) bg-(--color-warning-bg) p-6 shadow-card"
     role="alert"
-    aria-live="polite"
   >
     <div class="flex items-start gap-4">
       <div
-        class="flex size-11 shrink-0 items-center justify-center rounded-xl bg-warning/15 text-warning"
+        class="flex size-11 shrink-0 items-center justify-center rounded-xl bg-warning/15 text-(--color-warning-text)"
       >
         <AppIcon name="lock-closed" class="size-6" />
       </div>
@@ -17,23 +16,18 @@
         <p class="mt-1 text-sm leading-6 text-(--color-warning-text)">{{ descriptionText }}</p>
         <p
           v-if="reasonText"
-          class="mt-2 rounded-lg border border-warning/20 bg-(--bg-card) px-3 py-2 text-xs break-words text-(--color-warning-text)"
+          class="mt-2 rounded-lg border border-(--border-warning) bg-(--bg-card) px-3 py-2 text-xs break-words text-(--color-warning-text)"
         >
           {{ reasonText }}
         </p>
         <div class="mt-4 flex flex-wrap items-center gap-2">
-          <AppButton
-            v-if="showRetry"
-            variant="outline"
-            class="border-warning/30 bg-warning text-(--text-inverse) hover:border-warning hover:bg-warning/90 hover:text-(--text-inverse)"
-            @click="$emit('retry')"
-          >
+          <AppButton v-if="showRetry" variant="primary" @click="$emit('retry')">
             {{ t('common.retry', '重新尝试') }}
           </AppButton>
           <RouterLink
             v-if="showHome"
             :to="homeTo"
-            class="cursor-pointer rounded-lg border border-warning/25 bg-(--bg-card) px-3 py-1.5 text-sm font-medium text-(--color-warning-text) transition-colors hover:bg-warning/10 focus-visible:ring-2 focus-visible:ring-warning/30 focus-visible:outline-none"
+            class="inline-flex h-10 cursor-pointer items-center rounded-lg border border-(--border-warning) bg-(--bg-card) px-3.5 text-sm font-medium text-(--color-warning-text) transition-colors hover:bg-(--bg-hover) focus-visible:ring-2 focus-visible:ring-warning/30 focus-visible:outline-none"
           >
             {{ homeTextValue }}
           </RouterLink>
@@ -44,13 +38,14 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, useId } from 'vue';
 import { RouterLink } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const { t } = useI18n();
+const sectionId = useId();
 
 const props = defineProps({
   title: {

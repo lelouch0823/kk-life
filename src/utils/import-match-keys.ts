@@ -23,11 +23,20 @@ export const extractInternalCodes = (headers: string[], row: unknown[]): { produ
 
 interface MatchKeyItem {
     variant_code?: string;
+    sku?: string;
     product_code?: string;
     spu?: string;
     name?: string;
 }
 
 export const getItemMatchKey = (item: MatchKeyItem): string => {
-    return item.variant_code || item.product_code || item.spu || item.name || '';
+    const variantCode = String(item?.variant_code || '').trim();
+    if (variantCode) return variantCode;
+    const sku = String(item?.sku || '').trim();
+    if (sku) return sku;
+    const productCode = String(item?.product_code || '').trim();
+    if (productCode) return productCode;
+    const spu = String(item?.spu || '').trim();
+    if (spu) return spu;
+    return String(item?.name || '').trim();
 };

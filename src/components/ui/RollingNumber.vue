@@ -1,21 +1,29 @@
 <template>
   <span class="kk-rolling-number inline-flex items-baseline tabular-nums">
-    <template v-for="slot in renderedSlots" :key="slot.key">
-      <span
-        v-if="slot.rolling"
-        class="kk-reel-box"
-        :class="compact ? 'kk-reel-box--compact' : ''"
-      >
-        <span
-          :key="`${slot.key}-${rollSeq}`"
-          class="kk-reel-track"
-          :class="slot.dir === 'down' ? 'kk-reel-anim-down' : 'kk-reel-anim-up'"
-          :data-prev="slot.prevChar"
-        >
-          <span class="kk-reel-cell">{{ slot.char }}</span>
-        </span>
+    <!-- 静止态输出单一文本节点，彻底消除读屏器逐字拼读与多余 DOM 节点 -->
+    <template v-if="!isRolling">{{ textValue }}</template>
+    <!-- 滚动期仅由 sr-only 提供完整读屏文本，视觉滚轮轨道标 aria-hidden -->
+    <template v-else>
+      <span class="sr-only">{{ textValue }}</span>
+      <span aria-hidden="true" class="inline-flex items-baseline">
+        <template v-for="slot in renderedSlots" :key="slot.key">
+          <span
+            v-if="slot.rolling"
+            class="kk-reel-box"
+            :class="compact ? 'kk-reel-box--compact' : ''"
+          >
+            <span
+              :key="`${slot.key}-${rollSeq}`"
+              class="kk-reel-track"
+              :class="slot.dir === 'down' ? 'kk-reel-anim-down' : 'kk-reel-anim-up'"
+              :data-prev="slot.prevChar"
+            >
+              <span class="kk-reel-cell">{{ slot.char }}</span>
+            </span>
+          </span>
+          <span v-else>{{ slot.char }}</span>
+        </template>
       </span>
-      <span v-else>{{ slot.char }}</span>
     </template>
   </span>
 </template>
@@ -72,17 +80,9 @@ onBeforeUnmount(() => {
 });
 
 const renderedSlots = computed(() => {
-  const nextChars = Array.from(textValue.value);
-  if (!isRolling.value) {
-    return nextChars.map((char, idx) => ({
-      key: `st-${nextChars.length - 1 - idx}`,
-      char,
-      prevChar: char,
-      rolling: false,
-      dir: 'up',
-    }));
-  }
+  if (!isRolling.value) return [];
 
+  const nextChars = Array.from(textValue.value);
   const prevChars = Array.from(prevText.value);
   const nextLen = nextChars.length;
   const prevLen = prevChars.length;
@@ -93,7 +93,7 @@ const renderedSlots = computed(() => {
     const prevIdx = prevLen - 1 - rightPos;
     const oldChar = prevIdx >= 0 ? prevChars[prevIdx] : '';
 
-    // 仅对真正发生变化的数字位展开上下滚动；旧字符交由 CSS 伪元素渲染，保证 DOM 文本始终纯净
+    // 仅对真正发生变化的数字位展开上下滚动；旧字符交由 CSS 伪元素渲染
     const shouldRoll = isDigitChar(char) && oldChar !== char;
     const fallbackOld = isDigitChar(oldChar) ? oldChar : '\u00A0';
 

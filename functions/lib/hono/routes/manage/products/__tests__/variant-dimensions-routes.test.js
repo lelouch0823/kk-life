@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
+import { BadRequestError } from '../../../../errors.js';
 import productsDetailApp from '../[id]/index.js';
 
 const mockProductRepo = {
@@ -163,7 +164,7 @@ vi.mock('../../../../middleware/auth.js', () => ({
   requirePermission: () => async (_c, next) => next(),
 }));
 
-vi.mock('../cache-helpers.js', () => ({
+vi.mock('../../../../../../services/_shared/cache-invalidation.js', () => ({
   scheduleProductCacheInvalidation: (...args) => mockScheduleProductCacheInvalidation(...args),
 }));
 
@@ -264,7 +265,7 @@ describe('variant dimensions routes', () => {
 
   it('POST /:id/dimensions rejects duplicate active dimension names', async () => {
     mockDimensionRepo.createDimension.mockRejectedValueOnce(
-      new Error('duplicate dimension names are not supported')
+      new BadRequestError('duplicate dimension names are not supported')
     );
 
     const app = createApp();
@@ -289,7 +290,7 @@ describe('variant dimensions routes', () => {
 
   it('PATCH /:id/dimensions/:dimensionId rejects renaming to another active dimension name', async () => {
     mockDimensionRepo.updateDimension.mockRejectedValueOnce(
-      new Error('duplicate dimension names are not supported')
+      new BadRequestError('duplicate dimension names are not supported')
     );
 
     const app = createApp();
@@ -365,7 +366,7 @@ describe('variant dimensions routes', () => {
 
   it('POST /:id/dimensions/:dimensionId/values rejects duplicate labels after trim/case normalization', async () => {
     mockDimensionRepo.addValue.mockRejectedValueOnce(
-      new Error('duplicate dimension values with same label are not supported')
+      new BadRequestError('duplicate dimension values with same label are not supported')
     );
 
     const app = createApp();
@@ -390,7 +391,7 @@ describe('variant dimensions routes', () => {
 
   it('PATCH /:id/values/:valueId/restore rejects restoring values under archived dimensions', async () => {
     mockDimensionRepo.restoreValue.mockRejectedValueOnce(
-      new Error('cannot restore value for archived dimension')
+      new BadRequestError('cannot restore value for archived dimension')
     );
 
     const app = createApp();
@@ -411,7 +412,7 @@ describe('variant dimensions routes', () => {
 
   it('PATCH /:id/values/:valueId/restore rejects duplicate labels after trim/case normalization', async () => {
     mockDimensionRepo.restoreValue.mockRejectedValueOnce(
-      new Error('duplicate dimension values with same label are not supported')
+      new BadRequestError('duplicate dimension values with same label are not supported')
     );
 
     const app = createApp();

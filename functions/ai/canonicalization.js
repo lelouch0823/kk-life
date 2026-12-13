@@ -5,6 +5,11 @@ const TERM_GROUPS = [
 ];
 
 const CREATE_PREFIXES = ['创建', '新建', '新增', '添加', '帮我建', '帮我新增', '帮我创建'];
+
+/** 咨询、问句、教程类表达：禁止误触发写操作 Action 状态机 */
+const CONSULTATIVE_OR_QUESTION_PATTERN =
+  /(?:怎么|如何|怎样|怎樣|能否|能不能|可以吗|可以嗎|吗[？?]?$|嗎[？?]?$|[？?]$|是什么|是什麼|为什么|為什麼|教程|步骤|步驟|流程|说明|說明|介绍一下|解释一下)/;
+
 const ENTITY_CREATE_MAP = [
   {
     entityType: 'salesperson',
@@ -59,6 +64,8 @@ export function canonicalizeBusinessText(text = '') {
 
 export function detectCreateIntent(text = '') {
   const source = String(text || '').trim();
+  if (!source) return null;
+  if (CONSULTATIVE_OR_QUESTION_PATTERN.test(source)) return null;
   if (!includesAny(source, CREATE_PREFIXES)) return null;
 
   let bestMatch = null;

@@ -37,7 +37,7 @@ vi.mock('../../../../../../repositories/CommandIdempotencyRepository.js', () => 
   },
 }));
 
-vi.mock('../cache-helpers.js', () => ({
+vi.mock('../../../../../../services/_shared/cache-invalidation.js', () => ({
   scheduleProductCacheInvalidation: vi.fn(async () => []),
 }));
 

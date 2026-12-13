@@ -1,20 +1,26 @@
 /**
- * useCommandPalette - 全局命令面板状态管理
+ * useCommandPalette - 全局命令面板状态管理（SOTA 单一有序真源版）
  *
- * 功能：
- * - 管理打开/关闭状态
- * - 注册/检索命令
- * - 键盘快捷键（⌘K / Ctrl+K）
- * - 搜索命令和远程实体
- *
- * 使用方式（全局单例）：
- * const { isOpen, open, close, toggle, commands, searchResults } = useCommandPalette();
+ * 根治修复：
+ * - 单一 `groupedResults` + `flatOrderedItems` 驱动渲染与键盘选中，彻底消除分组重排与回车执行错位；
+ * - 移除与 admin-features 重复的 `action-settings`；
+ * - 实体搜索结果导航保留 `item.id` / 文件搜索词，支持直达详情弹窗；
+ * - `moveUp`/`moveDown` 空列表安全守卫，分类 badge 统一走 i18n。
  */
-import { ref, computed, watch, effectScope, getCurrentScope, onScopeDispose, type EffectScope } from 'vue';
+import {
+  ref,
+  computed,
+  watch,
+  effectScope,
+  getCurrentScope,
+  onScopeDispose,
+  type EffectScope,
+} from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
+import { isAbortError } from '@/utils/app-error';
 import { registerSessionCleanup } from '@/utils/session-cleanup';
 import {
   getAdminFeatureByEntityType,
@@ -24,12 +30,20 @@ import {
 
 // ---------- 类型定义 ----------
 
+export type PaletteCategory =
+  | 'navigation'
+  | 'actions'
+  | 'files'
+  | 'products'
+  | 'orders'
+  | 'customers';
+
 export interface CommandItem {
   id: string;
   label: string;
   subtitle?: string;
   icon: string;
-  category: 'navigation' | 'files' | 'products' | 'orders' | 'customers' | 'actions';
+  category: PaletteCategory;
   action: () => void | Promise<unknown>;
   permission?: string;
   keywords?: string[];
@@ -37,12 +51,39 @@ export interface CommandItem {
 
 export interface SearchResult {
   id: string;
+  entityId?: string;
   title: string;
   subtitle?: string;
   type: 'file' | 'product' | 'order' | 'customer';
   icon: string;
   action: () => void;
 }
+
+export interface PaletteRenderEntry {
+  id: string;
+  kind: 'command' | 'search';
+  category: PaletteCategory;
+  title: string;
+  subtitle?: string;
+  icon: string;
+  badgeKey: string | null;
+  flatIndex: number;
+  action: () => void | Promise<unknown>;
+}
+
+export interface PaletteGroup {
+  category: PaletteCategory;
+  items: PaletteRenderEntry[];
+}
+
+const CATEGORY_ORDER: readonly PaletteCategory[] = [
+  'navigation',
+  'actions',
+  'files',
+  'products',
+  'orders',
+  'customers',
+];
 
 // ---------- 全局单例状态 ----------
 
@@ -82,7 +123,15 @@ export function resetCommandPaletteState(): void {
 
 registerSessionCleanup(resetCommandPaletteState);
 
-// ---------- 打开/关闭 ----------
+function getCategoryFromEntityType(type: string): PaletteCategory {
+  if (type === 'file') return 'files';
+  if (type === 'product') return 'products';
+  if (type === 'order') return 'orders';
+  if (type === 'customer') return 'customers';
+  return 'actions';
+}
+
+// ---------- Composable ----------
 
 export function useCommandPalette() {
   const router = useRouter();
@@ -113,7 +162,7 @@ export function useCommandPalette() {
     }
   };
 
-  // ---------- 内置命令注册 ----------
+  // ---------- 内置命令注册（严格由 admin-features.ts 单一真源派生，不重复硬编码 settings） ----------
 
   const builtinCommands = computed<CommandItem[]>(() => [
     ...getCommandAdminFeatures().map((feature) => ({
@@ -125,19 +174,8 @@ export function useCommandPalette() {
       permission: feature.permission,
       keywords: feature.commandKeywords || [],
     })),
-    // 快捷操作
-    {
-      id: 'action-settings',
-      label: t('commandPalette.actions.goToSettings'),
-      icon: 'cog-8-tooth',
-      category: 'actions',
-      action: () => router.push('/admin/settings'),
-      permission: 'admin:full',
-      keywords: ['settings', t('sidebar.settings', '设置')],
-    },
   ]);
 
-  // 过滤有权限的命令
   const availableCommands = computed<CommandItem[]>(() => {
     if (!permissionsLoaded.value) return [];
     return builtinCommands.value.filter((cmd) => {
@@ -184,21 +222,21 @@ export function useCommandPalette() {
       if (requestSeq !== remoteSearchSeq) return;
       if (data.success && Array.isArray(data.data)) {
         searchResults.value = data.data.map((item: Record<string, unknown>) => {
-          const type = item.result_type as string;
+          const type = String(item.result_type || '') as SearchResult['type'];
+          const entityId = item.id != null ? String(item.id) : '';
           return {
-            id: `${type}-${item.id}`,
+            id: `${type}-${entityId}`,
+            entityId,
             title: getTitle(item, type),
             subtitle: getSubtitle(item, type),
             type,
             icon: getIcon(type),
             action: () => navigateToEntity(item, type, router),
-          } as SearchResult;
+          };
         });
       }
-    } catch (_err) {
-      if (requestSeq !== remoteSearchSeq) return;
-      if (_err instanceof Error && _err.name === 'AbortError') return;
-      // 搜索失败静默处理
+    } catch (err) {
+      if (requestSeq !== remoteSearchSeq || isAbortError(err)) return;
       searchResults.value = [];
     } finally {
       if (remoteSearchController === controller) {
@@ -210,7 +248,6 @@ export function useCommandPalette() {
     }
   };
 
-  // 使用 detached effectScope 按引用计数管理唯一共享 watcher，避免多调用方重复注册或首个组件卸载后提前销毁
   activeSearchRunner = performRemoteSearch;
   if (!sharedWatcherScope) {
     sharedWatcherScope = effectScope(true);
@@ -248,75 +285,138 @@ export function useCommandPalette() {
     });
   }
 
-  // ---------- 合并结果（命令优先，然后是搜索结果） ----------
+  // ---------- 单一有序分组与平铺真源（UI 渲染与键盘执行 100% 共享同一索引顺序） ----------
 
-  const allResults = computed(() => {
-    const items: Array<{ type: 'command' | 'search'; data: CommandItem | SearchResult }> = [];
+  const orderedProjection = computed<{ groups: PaletteGroup[]; flat: PaletteRenderEntry[] }>(() => {
+    const buckets = new Map<PaletteCategory, Omit<PaletteRenderEntry, 'flatIndex'>[]>();
 
-    // 本地命令匹配
+    const pushToBucket = (
+      category: PaletteCategory,
+      entry: Omit<PaletteRenderEntry, 'flatIndex'>
+    ) => {
+      let list = buckets.get(category);
+      if (!list) {
+        list = [];
+        buckets.set(category, list);
+      }
+      list.push(entry);
+    };
+
     for (const cmd of filteredCommands.value) {
-      items.push({ type: 'command', data: cmd });
+      pushToBucket(cmd.category, {
+        id: cmd.id,
+        kind: 'command',
+        category: cmd.category,
+        title: cmd.label,
+        subtitle: cmd.subtitle,
+        icon: cmd.icon,
+        badgeKey: null,
+        action: cmd.action,
+      });
     }
 
-    // 远程搜索结果（仅在有查询时追加）
     if (query.value.trim()) {
       for (const result of searchResults.value) {
-        items.push({ type: 'search', data: result });
+        const category = getCategoryFromEntityType(result.type);
+        pushToBucket(category, {
+          id: result.id,
+          kind: 'search',
+          category,
+          title: result.title,
+          subtitle: result.subtitle,
+          icon: result.icon,
+          badgeKey: `commandPalette.categories.${category}`,
+          action: result.action,
+        });
       }
     }
 
-    return items;
+    const groups: PaletteGroup[] = [];
+    const flat: PaletteRenderEntry[] = [];
+    for (const category of CATEGORY_ORDER) {
+      const bucketItems = buckets.get(category);
+      if (!bucketItems || bucketItems.length === 0) continue;
+      const indexedItems: PaletteRenderEntry[] = bucketItems.map((entry) => {
+        const indexed: PaletteRenderEntry = { ...entry, flatIndex: flat.length };
+        flat.push(indexed);
+        return indexed;
+      });
+      groups.push({ category, items: indexedItems });
+    }
+
+    return { groups, flat };
   });
 
-  const totalResults = computed(() => allResults.value.length);
+  const groupedResults = computed<PaletteGroup[]>(() => orderedProjection.value.groups);
+  const flatOrderedItems = computed<PaletteRenderEntry[]>(() => orderedProjection.value.flat);
 
-  // ---------- 键盘导航 ----------
+  // 保持兼容导出 allResults
+  const allResults = computed(() =>
+    flatOrderedItems.value.map((entry) => ({
+      type: entry.kind,
+      data: entry,
+    }))
+  );
+
+  const totalResults = computed(() => flatOrderedItems.value.length);
+
+  // 当搜索结果变更导致 selectedIndex 越界时自动钳制
+  watch(totalResults, (len) => {
+    if (len === 0) {
+      selectedIndex.value = 0;
+    } else if (selectedIndex.value >= len) {
+      selectedIndex.value = len - 1;
+    }
+  });
+
+  // ---------- 键盘导航（空列表安全守卫，绝不出现 -1） ----------
 
   const moveUp = () => {
-    if (selectedIndex.value > 0) {
-      selectedIndex.value--;
-    } else {
-      selectedIndex.value = totalResults.value - 1;
+    const len = totalResults.value;
+    if (len <= 0) {
+      selectedIndex.value = 0;
+      return;
     }
+    selectedIndex.value = selectedIndex.value > 0 ? selectedIndex.value - 1 : len - 1;
   };
 
   const moveDown = () => {
-    if (selectedIndex.value < totalResults.value - 1) {
-      selectedIndex.value++;
-    } else {
+    const len = totalResults.value;
+    if (len <= 0) {
       selectedIndex.value = 0;
+      return;
     }
+    selectedIndex.value = selectedIndex.value < len - 1 ? selectedIndex.value + 1 : 0;
   };
 
-  const executeSelected = () => {
-    const item = allResults.value[selectedIndex.value];
-    if (!item) return;
-
-    if (item.type === 'command') {
-      (item.data as CommandItem).action();
-    } else {
-      (item.data as SearchResult).action();
-    }
+  const executeItem = (entry: PaletteRenderEntry | undefined) => {
+    if (!entry) return;
+    entry.action();
     close();
   };
 
+  const executeSelected = () => {
+    executeItem(flatOrderedItems.value[selectedIndex.value]);
+  };
+
   return {
-    // 状态
     isOpen,
     query,
     selectedIndex,
     isSearching,
     searchResults,
     filteredCommands,
+    groupedResults,
+    flatOrderedItems,
     allResults,
     totalResults,
 
-    // 方法
     open,
     close,
     toggle,
     moveUp,
     moveDown,
+    executeItem,
     executeSelected,
   };
 }
@@ -353,12 +453,22 @@ function navigateToEntity(
   router: ReturnType<typeof useRouter>
 ) {
   if (type === 'file') {
-    router.push(getAdminFeaturePath('files'));
+    const query: Record<string, string> = {};
+    if (typeof item.name === 'string' && item.name.trim()) {
+      query.q = item.name.trim();
+    } else if (item.id != null) {
+      query.fileId = String(item.id);
+    }
+    router.push({ path: getAdminFeaturePath('files'), query });
     return;
   }
 
   const feature = getAdminFeatureByEntityType(type);
   if (feature) {
-    router.push(getAdminFeaturePath(feature.key));
+    const query: Record<string, string> = {};
+    if (item.id != null && String(item.id).trim()) {
+      query.id = String(item.id);
+    }
+    router.push({ path: getAdminFeaturePath(feature.key), query });
   }
 }

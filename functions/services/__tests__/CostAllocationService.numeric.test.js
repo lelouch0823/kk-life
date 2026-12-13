@@ -26,8 +26,13 @@ function buildHarness({ po, items }) {
     batch: vi.fn(async (statements) => {
       for (const statement of statements) {
         if (statement.sql.includes('UPDATE purchase_order_items')) {
-          const [allocatedFreight, allocatedTariff, id] = statement.params;
-          updates.push({ id, allocated_freight: allocatedFreight, allocated_tariff: allocatedTariff });
+          const [allocatedFreight, allocatedTariff, settledLandedCost, id] = statement.params;
+          updates.push({
+            id,
+            allocated_freight: allocatedFreight,
+            allocated_tariff: allocatedTariff,
+            settled_landed_cost: settledLandedCost,
+          });
         }
       }
       return statements.map(() => ({ meta: { changes: 1 } }));
@@ -162,13 +167,20 @@ describe('CostAllocationService numeric invariants', () => {
     const { DatabaseSync } = await import('node:sqlite');
     const sqlite = new DatabaseSync(':memory:');
     sqlite.exec(`
+      CREATE TABLE purchase_orders (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        cost_allocation_version INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER
+      );
       CREATE TABLE purchase_order_items (
         id TEXT PRIMARY KEY,
         variant_id TEXT,
         unit_cost REAL,
         received_qty INTEGER,
         allocated_freight REAL DEFAULT 0,
-        allocated_tariff REAL DEFAULT 0
+        allocated_tariff REAL DEFAULT 0,
+        settled_landed_cost REAL
       );
       CREATE TABLE product_variants (
         id TEXT PRIMARY KEY,
@@ -176,10 +188,12 @@ describe('CostAllocationService numeric invariants', () => {
         cost_price REAL NOT NULL,
         updated_at INTEGER
       );
+      INSERT INTO purchase_orders (id, status, cost_allocation_version, updated_at)
+      VALUES ('po-1', 'completed', 0, 1000);
       INSERT INTO product_variants (id, stock_quantity, cost_price, updated_at)
       VALUES ('v-1', 20, 100, 1000);
-      INSERT INTO purchase_order_items (id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff)
-      VALUES ('item-1', 'v-1', 100, 10, 0, 0);
+      INSERT INTO purchase_order_items (id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff, settled_landed_cost)
+      VALUES ('item-1', 'v-1', 100, 10, 0, 0, NULL);
     `);
     const realDb = {
       prepare(sql) {
@@ -197,7 +211,11 @@ describe('CostAllocationService numeric invariants', () => {
         sqlite.exec('BEGIN IMMEDIATE');
         try {
           for (const s of statements) {
-            sqlite.prepare(s.sql).run(...s.params);
+            if (s.sql.trim().toUpperCase().startsWith('SELECT')) {
+              sqlite.prepare(s.sql).all(...s.params);
+            } else {
+              sqlite.prepare(s.sql).run(...s.params);
+            }
           }
           sqlite.exec('COMMIT');
         } catch (err) {
@@ -215,7 +233,12 @@ describe('CostAllocationService numeric invariants', () => {
       actual_tariff_cost: 0,
     };
     const repo = {
-      findById: vi.fn(async () => po),
+      findById: vi.fn(async () => ({
+        ...po,
+        cost_allocation_version: sqlite
+          .prepare("SELECT cost_allocation_version FROM purchase_orders WHERE id = 'po-1'")
+          .get().cost_allocation_version,
+      })),
       getItemsForAllocation: vi.fn(async () =>
         sqlite.prepare('SELECT * FROM purchase_order_items').all()
       ),
@@ -249,6 +272,12 @@ describe('CostAllocationService numeric invariants', () => {
     const { DatabaseSync } = await import('node:sqlite');
     const sqlite = new DatabaseSync(':memory:');
     sqlite.exec(`
+      CREATE TABLE purchase_orders (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        cost_allocation_version INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER
+      );
       CREATE TABLE purchase_order_items (
         id TEXT PRIMARY KEY,
         product_id TEXT,
@@ -256,7 +285,8 @@ describe('CostAllocationService numeric invariants', () => {
         unit_cost REAL,
         received_qty INTEGER,
         allocated_freight REAL DEFAULT 0,
-        allocated_tariff REAL DEFAULT 0
+        allocated_tariff REAL DEFAULT 0,
+        settled_landed_cost REAL
       );
       CREATE TABLE product_variants (
         id TEXT PRIMARY KEY,
@@ -264,11 +294,13 @@ describe('CostAllocationService numeric invariants', () => {
         cost_price REAL NOT NULL,
         updated_at INTEGER
       );
+      INSERT INTO purchase_orders (id, status, cost_allocation_version, updated_at)
+      VALUES ('po-zero', 'completed', 0, 1000);
       -- Pre-existing stock: 10@100; PO arrives 10@200 with 0 freight/tariff => total stock 20, MAC must become 150
       INSERT INTO product_variants (id, stock_quantity, cost_price, updated_at)
       VALUES ('v-zero', 20, 100, 1000);
-      INSERT INTO purchase_order_items (id, product_id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff)
-      VALUES ('item-zero', 'prod-zero', 'v-zero', 200, 10, 0, 0);
+      INSERT INTO purchase_order_items (id, product_id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff, settled_landed_cost)
+      VALUES ('item-zero', 'prod-zero', 'v-zero', 200, 10, 0, 0, NULL);
     `);
     const realDb = {
       prepare(sql) {
@@ -286,7 +318,11 @@ describe('CostAllocationService numeric invariants', () => {
         sqlite.exec('BEGIN IMMEDIATE');
         try {
           for (const s of statements) {
-            sqlite.prepare(s.sql).run(...s.params);
+            if (s.sql.trim().toUpperCase().startsWith('SELECT')) {
+              sqlite.prepare(s.sql).all(...s.params);
+            } else {
+              sqlite.prepare(s.sql).run(...s.params);
+            }
           }
           sqlite.exec('COMMIT');
         } catch (err) {
@@ -304,6 +340,9 @@ describe('CostAllocationService numeric invariants', () => {
         allocation_method: 'by_quantity',
         actual_shipping_cost: 0,
         actual_tariff_cost: 0,
+        cost_allocation_version: sqlite
+          .prepare("SELECT cost_allocation_version FROM purchase_orders WHERE id = 'po-zero'")
+          .get().cost_allocation_version,
       })),
       getItemsForAllocation: vi.fn(async () =>
         sqlite.prepare('SELECT * FROM purchase_order_items').all()
@@ -348,11 +387,12 @@ describe('CostAllocationService numeric invariants', () => {
         batchSizes.push(statements.length);
         for (const statement of statements) {
           if (statement.sql.includes('UPDATE purchase_order_items')) {
-            const [allocatedFreight, allocatedTariff, id] = statement.params;
+            const [allocatedFreight, allocatedTariff, settledLandedCost, id] = statement.params;
             updates.push({
               id,
               allocated_freight: allocatedFreight,
               allocated_tariff: allocatedTariff,
+              settled_landed_cost: settledLandedCost,
             });
           }
         }
@@ -378,8 +418,8 @@ describe('CostAllocationService numeric invariants', () => {
     expect(result.variantIds).toHaveLength(60);
     expect(updates).toHaveLength(60);
     expect(roundedSum(items, updates, 'allocated_freight')).toBe(60);
-    // 60 个变体 × 2 条语句 = 120 语句 -> 按变体原子组切分为 100 + 20（另加 1 条 settled 标记）
-    expect(batchSizes.slice(0, 2)).toEqual([100, 20]);
+    // 2 条版本 CAS + 60 个变体 × 2 条语句 = 122 语句 -> 按变体原子组切分为 100 + 22
+    expect(batchSizes).toEqual([100, 22]);
     expect(batchSizes.every((size) => size <= 100)).toBe(true);
   });
 
@@ -387,13 +427,20 @@ describe('CostAllocationService numeric invariants', () => {
     const { DatabaseSync } = await import('node:sqlite');
     const sqlite = new DatabaseSync(':memory:');
     sqlite.exec(`
+      CREATE TABLE purchase_orders (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        cost_allocation_version INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER
+      );
       CREATE TABLE purchase_order_items (
         id TEXT PRIMARY KEY,
         variant_id TEXT,
         unit_cost REAL,
         received_qty INTEGER,
         allocated_freight REAL DEFAULT 0,
-        allocated_tariff REAL DEFAULT 0
+        allocated_tariff REAL DEFAULT 0,
+        settled_landed_cost REAL
       );
       CREATE TABLE product_variants (
         id TEXT PRIMARY KEY,
@@ -401,12 +448,14 @@ describe('CostAllocationService numeric invariants', () => {
         cost_price REAL NOT NULL,
         updated_at INTEGER
       );
+      INSERT INTO purchase_orders (id, status, cost_allocation_version, updated_at)
+      VALUES ('po-tiny', 'completed', 0, 1000);
       -- Pre-existing stock: 10@100; PO adds 2 lines for v-1: line-1 (qty=10, unit_cost=100) and line-2 (qty=1, unit_cost=100)
       -- Total stock_quantity = 21
       INSERT INTO product_variants (id, stock_quantity, cost_price, updated_at)
       VALUES ('v-1', 21, 100, 1000);
-      INSERT INTO purchase_order_items (id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff)
-      VALUES ('line-1', 'v-1', 100, 10, 0, 0), ('line-2', 'v-1', 100, 1, 0, 0);
+      INSERT INTO purchase_order_items (id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff, settled_landed_cost)
+      VALUES ('line-1', 'v-1', 100, 10, 0, 0, NULL), ('line-2', 'v-1', 100, 1, 0, 0, NULL);
     `);
     const realDb = {
       prepare(sql) {
@@ -424,7 +473,11 @@ describe('CostAllocationService numeric invariants', () => {
         sqlite.exec('BEGIN IMMEDIATE');
         try {
           for (const s of statements) {
-            sqlite.prepare(s.sql).run(...s.params);
+            if (s.sql.trim().toUpperCase().startsWith('SELECT')) {
+              sqlite.prepare(s.sql).all(...s.params);
+            } else {
+              sqlite.prepare(s.sql).run(...s.params);
+            }
           }
           sqlite.exec('COMMIT');
         } catch (err) {
@@ -442,7 +495,12 @@ describe('CostAllocationService numeric invariants', () => {
       actual_tariff_cost: 0,
     };
     const repo = {
-      findById: vi.fn(async () => po),
+      findById: vi.fn(async () => ({
+        ...po,
+        cost_allocation_version: sqlite
+          .prepare("SELECT cost_allocation_version FROM purchase_orders WHERE id = 'po-tiny'")
+          .get().cost_allocation_version,
+      })),
       getItemsForAllocation: vi.fn(async () =>
         sqlite.prepare('SELECT * FROM purchase_order_items ORDER BY id ASC').all()
       ),
@@ -460,6 +518,116 @@ describe('CostAllocationService numeric invariants', () => {
     await service.allocateCosts('po-tiny');
     const costAfterSecond = sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-1'").get().cost_price;
     expect(costAfterSecond).toBeCloseTo(costAfterFirst, 6);
+    sqlite.close();
+  });
+
+  it('INV-02: differential incremental MAC preserves old stock cost when reallocating freight after partial sales (10@100 + 10@200, sell 7, reallocate +200 freight)', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE purchase_orders (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        cost_allocation_version INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER
+      );
+      CREATE TABLE purchase_order_items (
+        id TEXT PRIMARY KEY,
+        product_id TEXT,
+        variant_id TEXT,
+        unit_cost REAL,
+        received_qty INTEGER,
+        allocated_freight REAL DEFAULT 0,
+        allocated_tariff REAL DEFAULT 0,
+        settled_landed_cost REAL
+      );
+      CREATE TABLE product_variants (
+        id TEXT PRIMARY KEY,
+        stock_quantity INTEGER NOT NULL,
+        cost_price REAL NOT NULL,
+        updated_at INTEGER
+      );
+      INSERT INTO purchase_orders (id, status, cost_allocation_version, updated_at)
+      VALUES ('po-diff', 'completed', 0, 1000);
+      -- 旧库 10@100 + 本单收货 10@200 => 当前库存 20
+      INSERT INTO product_variants (id, stock_quantity, cost_price, updated_at)
+      VALUES ('v-diff', 20, 100, 1000);
+      INSERT INTO purchase_order_items (id, product_id, variant_id, unit_cost, received_qty, allocated_freight, allocated_tariff, settled_landed_cost)
+      VALUES ('item-diff', 'p-diff', 'v-diff', 200, 10, 0, 0, NULL);
+    `);
+    const realDb = {
+      prepare(sql) {
+        const stmt = {
+          sql,
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+        };
+        return stmt;
+      },
+      async batch(statements = []) {
+        sqlite.exec('BEGIN IMMEDIATE');
+        try {
+          for (const s of statements) {
+            if (s.sql.trim().toUpperCase().startsWith('SELECT')) {
+              sqlite.prepare(s.sql).all(...s.params);
+            } else {
+              sqlite.prepare(s.sql).run(...s.params);
+            }
+          }
+          sqlite.exec('COMMIT');
+        } catch (err) {
+          sqlite.exec('ROLLBACK');
+          throw err;
+        }
+        return statements.map(() => ({ meta: { changes: 1 } }));
+      },
+    };
+
+    let po = {
+      id: 'po-diff',
+      status: 'completed',
+      allocation_method: 'by_quantity',
+      actual_shipping_cost: 0,
+      actual_tariff_cost: 0,
+    };
+    const repo = {
+      findById: vi.fn(async () => ({
+        ...po,
+        cost_allocation_version: sqlite
+          .prepare("SELECT cost_allocation_version FROM purchase_orders WHERE id = 'po-diff'")
+          .get().cost_allocation_version,
+      })),
+      getItemsForAllocation: vi.fn(async () =>
+        sqlite.prepare('SELECT * FROM purchase_order_items').all()
+      ),
+    };
+    const service = new CostAllocationService(realDb, {
+      repo,
+      productProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
+    });
+
+    // 1. 首次结算（0 运费）：(10*100 + 10*200) / 20 = 150
+    await service.allocateCosts('po-diff');
+    expect(sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-diff'").get().cost_price).toBeCloseTo(150, 6);
+    expect(sqlite.prepare("SELECT settled_landed_cost FROM purchase_order_items WHERE id = 'item-diff'").get().settled_landed_cost).toBeCloseTo(2000, 6);
+
+    // 2. 售出 7 件，当前在库 13 件
+    sqlite.prepare("UPDATE product_variants SET stock_quantity = 13 WHERE id = 'v-diff'").run();
+
+    // 3. 补录实际运费 +200 并重分摊：差额 +200 按在库 13 件分摊 => 150 + 200/13 = 165.384615...
+    //    绝不反解抹零旧库成本（旧算法会误算为 2200/13 = 169.23 甚至当售出 10 件时抹零为 220）
+    po = { ...po, actual_shipping_cost: 200 };
+    await service.allocateCosts('po-diff');
+    expect(sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-diff'").get().cost_price).toBeCloseTo(150 + 200 / 13, 6);
+
+    // 4. 反向归零运费 -200：精确回到 150
+    po = { ...po, actual_shipping_cost: 0 };
+    await service.allocateCosts('po-diff');
+    expect(sqlite.prepare("SELECT cost_price FROM product_variants WHERE id = 'v-diff'").get().cost_price).toBeCloseTo(150, 6);
+
     sqlite.close();
   });
 });

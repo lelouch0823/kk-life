@@ -4,7 +4,7 @@
     :class="{ 'is-stuck': stuck }"
   >
     <header
-      class="sales-sticky-header relative px-3 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2.5 min-[360px]:px-4 sm:px-6"
+      class="sales-sticky-header relative pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2.5 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] min-[360px]:pl-[max(1rem,env(safe-area-inset-left))] min-[360px]:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]"
       :class="{ 'is-bordered': bordered }"
     >
       <div class="flex min-h-11 items-center justify-between gap-2.5">
@@ -25,7 +25,7 @@
         <slot name="below" />
       </div>
 
-      <!-- 后台刷新/筛选重载双峰香槟金流光线：保留已有内容同时给予活体加载反馈 -->
+      <!-- 后台刷新/筛选重载双峰香槟金流光线 -->
       <div
         v-if="loading"
         class="sales-refetch-track absolute right-0 bottom-0 left-0 h-[2px] overflow-hidden"
@@ -61,7 +61,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 
 const SLOW_PILL_DELAY_MS = 260;
@@ -104,6 +104,11 @@ watch(
   },
   { immediate: true }
 );
+
+onDeactivated(() => {
+  clearSlowPillTimer();
+  showSlowPill.value = false;
+});
 
 onBeforeUnmount(() => {
   clearSlowPillTimer();

@@ -13,8 +13,15 @@
 
 import { generateId, now, sha256Hex } from './id.js';
 import { MSG } from './messages.js';
-import { getBlobByHash, createBlob, incrementRefCount, decrementRefCount } from './blob-utils.js';
+import {
+  getBlobByHash,
+  createBlob,
+  incrementRefCount,
+  decrementRefCount,
+  replaceDeletingBlobWithNewPhysicalKey,
+} from './blob-utils.js';
 import { FileRepository } from '../../repositories/FileRepository.js';
+import { AppError, BadRequestError } from '../../lib/hono/errors.js';
 
 // ============================================================
 // 安全常量
@@ -127,7 +134,7 @@ function resolveAllowedMimes(options) {
 function assertSha256Hex(value, label) {
   if (value == null || value === '') return;
   if (typeof value !== 'string' || !SHA256_HEX_PATTERN.test(value)) {
-    throw new Error(`Invalid ${label}`);
+    throw new BadRequestError(`Invalid ${label}`);
   }
 }
 
@@ -188,7 +195,7 @@ export async function storeFile(env, file, options = {}) {
 
   // ── 1. 基础验证 ──
   if (!file || !(file instanceof File)) {
-    throw new Error(MSG.FILE.SELECT_FILE);
+    throw new BadRequestError(MSG.FILE.SELECT_FILE);
   }
 
   let fileName = file.name || 'unnamed';
@@ -204,24 +211,24 @@ export async function storeFile(env, file, options = {}) {
 
   // 2a. 危险扩展名拦截
   if (DANGEROUS_EXTENSIONS.has(ext)) {
-    throw new Error(MSG.FILE.DANGEROUS_TYPE);
+    throw new BadRequestError(MSG.FILE.DANGEROUS_TYPE);
   }
 
   // 2b. 主动内容 MIME 拦截 + 白名单校验
   if (DANGEROUS_MIME_TYPES.has(mimeType)) {
-    throw new Error(MSG.FILE.INVALID_TYPE);
+    throw new BadRequestError(MSG.FILE.INVALID_TYPE);
   }
   if (!options.skipTypeCheck) {
     const allowed = resolveAllowedMimes(options);
     if (!isMimeAllowed(mimeType, allowed)) {
-      throw new Error(MSG.FILE.INVALID_TYPE);
+      throw new BadRequestError(MSG.FILE.INVALID_TYPE);
     }
   }
 
   // 2c. 文件大小限制
   const maxSize = resolveMaxSize(env, options);
   if (fileSize > maxSize) {
-    throw new Error(MSG.FILE.SIZE_LIMIT);
+    throw new AppError(MSG.FILE.SIZE_LIMIT, 413, 'FILE_TOO_LARGE');
   }
 
   // ── 3. 哈希计算 ──
@@ -249,7 +256,7 @@ export async function storeFile(env, file, options = {}) {
         contentHash = await sha256Hex(fileBuffer);
       }
       if (normalizedInputHash && contentHash !== normalizedInputHash) {
-        throw new Error('contentHash does not match file content');
+        throw new BadRequestError('contentHash does not match file content');
       }
     } catch (e) {
       if (normalizedInputHash) {
@@ -283,21 +290,20 @@ export async function storeFile(env, file, options = {}) {
     fileName = await generateUniqueName(fileRepo, folderId, fileName);
   }
 
-  // ── 4. CAS 秒传检测 ──
+  // ── 4. CAS 秒传检测与 0123_ 两阶段墓碑锁适配 ──
   let storageKey;
   let isInstantUpload = false;
   let claimedBlobRef = false;
   let uploadedFallbackKey = false;
+  let existingBlob = null;
 
   if (contentHash) {
-    const existingBlob = await getBlobByHash(env, contentHash);
-    if (existingBlob) {
-      // 认领检查（审查 B4）：getBlobByHash 与 increment 之间行可能被并发
-      // 清理删除（ref 归零 → 认领删除）。认领失败必须走完整上传兜底，
-      // 否则新建 files 记录的 content_hash 会指向已删除的 R2 对象
+    existingBlob = await getBlobByHash(env, contentHash);
+    if (existingBlob && existingBlob.gc_state !== 'deleting') {
+      // 认领检查（审查 B4 + 0123 墓碑锁）：仅当 gc_state != 'deleting' 且 changes()=1 时才拿到引用权
       const claimed = await incrementRefCount(env, contentHash);
       if (claimed) {
-        storageKey = contentHash;
+        storageKey = existingBlob.storage_key || contentHash;
         isInstantUpload = true;
         claimedBlobRef = true;
       }
@@ -306,46 +312,112 @@ export async function storeFile(env, file, options = {}) {
 
   // ── 5. 实际上传到 R2 ──
   if (!storageKey) {
-    storageKey =
-      contentHash || `fallback-${Date.now()}-${Math.random().toString(36).substring(2, 10)}`;
+    const cleanupOrphanImmutableKey = async (orphanKey) => {
+      if (!orphanKey || !env.R2_BUCKET || typeof env.R2_BUCKET.delete !== 'function') return;
+      try {
+        await env.R2_BUCKET.delete(orphanKey);
+      } catch (cleanupErr) {
+        console.warn(
+          '[storeFile] Failed to cleanup orphan immutable R2 object:',
+          orphanKey,
+          cleanupErr?.message || cleanupErr
+        );
+      }
+    };
 
-    // file 是内存 backed 的 Blob：直接传给 R2（自带长度），
-    // 避免 arrayBuffer 再复制一份；DigestStream 路径下 fileBuffer 恒为 null
-    await env.R2_BUCKET.put(storageKey, fileBuffer || file, {
-      httpMetadata: { contentType: mimeType },
-    });
+    /**
+     * CAT-11 / 0123 不可变物理键防 ABA 协议：
+     * - 永远写入全局唯一键 `cas/<hash>/<uuid>`，绝不覆写正在被 GC 删除的旧 `contentHash` 物理键；
+     * - 若竞争败北切回其他并发上传者的 `latestBlob.storage_key` 或认领失败，立即补偿删除未引用的 `freshKey`，杜绝 R2 孤儿对象。
+     */
+    const uploadAndClaimWithImmutableKey = async (errorMessage) => {
+      const freshKey = `cas/${contentHash}/${crypto.randomUUID()}`;
+      await env.R2_BUCKET.put(freshKey, fileBuffer || file, {
+        httpMetadata: { contentType: mimeType },
+      });
 
-    // 创建 blob 记录（用于 CAS 引用计数）。C-R8（C-F9）：并发上传同一新内容
-    // 时本请求的 createBlob 会输给对手（ON CONFLICT DO NOTHING）——对手行
-    // 的 ref_count=1 只含对手的文件，此处必须 increment 补上本次引用并校验返回值；
-    // 若在冲突与 increment 之间该 blob 被并发清理删除（含 R2 对象），必须重新落盘
-    // R2 并重新建行/认领，防止新建出指向已删 R2 对象的悬空文件记录。
-    if (contentHash) {
-      const inserted = await createBlob(env, contentHash, fileSize, mimeType);
-      if (inserted) {
-        claimedBlobRef = true;
-      } else {
-        const incremented = await incrementRefCount(env, contentHash);
-        if (incremented) {
+      let claimedKey = null;
+      try {
+        const replaced =
+          typeof replaceDeletingBlobWithNewPhysicalKey === 'function'
+            ? await replaceDeletingBlobWithNewPhysicalKey(env, {
+                contentHash,
+                storageKey: freshKey,
+                size: fileSize,
+                mimeType,
+              })
+            : false;
+        if (replaced) {
+          claimedKey = freshKey;
+          return freshKey;
+        }
+
+        const insertedAfterGc = await createBlob(env, contentHash, fileSize, mimeType, {
+          storageKey: freshKey,
+        });
+        if (insertedAfterGc) {
+          claimedKey = freshKey;
+          return freshKey;
+        }
+
+        const reclaimed = await incrementRefCount(env, contentHash);
+        if (!reclaimed) {
+          throw new Error(errorMessage);
+        }
+        const latestBlob = await getBlobByHash(env, contentHash);
+        claimedKey = latestBlob?.storage_key || freshKey;
+        if (claimedKey !== freshKey) {
+          await cleanupOrphanImmutableKey(freshKey);
+        }
+        return claimedKey;
+      } catch (err) {
+        if (!claimedKey) {
+          await cleanupOrphanImmutableKey(freshKey);
+        }
+        throw err;
+      }
+    };
+
+    if (contentHash && existingBlob) {
+      // 无论读快照时已是 deleting 还是 incrementRefCount 因并发切入 deleting 返回 false，
+      // 只要已有 blob 记录但未能认领，严禁覆写旧 contentHash 物理键（防 ABA）
+      storageKey = await uploadAndClaimWithImmutableKey(
+        'Failed to claim CAS blob reference after deleting tombstone race'
+      );
+      claimedBlobRef = true;
+    } else {
+      storageKey =
+        contentHash || `fallback-${Date.now()}-${Math.random().toString(36).substring(2, 10)}`;
+
+      await env.R2_BUCKET.put(storageKey, fileBuffer || file, {
+        httpMetadata: { contentType: mimeType },
+      });
+
+      if (contentHash) {
+        const inserted = await createBlob(env, contentHash, fileSize, mimeType, {
+          storageKey,
+        });
+        if (inserted) {
           claimedBlobRef = true;
         } else {
-          await env.R2_BUCKET.put(storageKey, fileBuffer || file, {
-            httpMetadata: { contentType: mimeType },
-          });
-          const reinserted = await createBlob(env, contentHash, fileSize, mimeType);
-          if (reinserted) {
+          const incremented = await incrementRefCount(env, contentHash);
+          if (incremented) {
+            const activeBlob = await getBlobByHash(env, contentHash);
+            if (activeBlob?.storage_key) {
+              storageKey = activeBlob.storage_key;
+            }
             claimedBlobRef = true;
           } else {
-            const reclaimed = await incrementRefCount(env, contentHash);
-            if (!reclaimed) {
-              throw new Error('Failed to claim CAS blob reference after retry');
-            }
+            // 窗口内刚进入 deleting 墓碑锁或已被 GC 删除：切换不可变物理键防 ABA 并清理孤儿键
+            storageKey = await uploadAndClaimWithImmutableKey(
+              'Failed to claim CAS blob reference after retry'
+            );
             claimedBlobRef = true;
           }
         }
+      } else {
+        uploadedFallbackKey = true;
       }
-    } else {
-      uploadedFallbackKey = true;
     }
   }
 

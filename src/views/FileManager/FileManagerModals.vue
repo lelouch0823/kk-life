@@ -1,12 +1,18 @@
 <template>
   <div>
     <!-- Create Folder Modal -->
-    <Modal v-model="showCreateFolder" :title="t('fileManager.newFolder')" size="sm">
+    <Modal
+      v-model="showCreateFolder"
+      :title="t('fileManager.newFolder')"
+      size="sm"
+      :close-on-backdrop="!creatingFolder"
+    >
       <form @submit.prevent="handleCreateFolder">
         <AppInput
           v-model="newFolderName"
           v-focus
           :placeholder="t('fileManager.folderNamePlaceholder')"
+          :disabled="creatingFolder"
           class="mb-6"
           required
         />
@@ -14,29 +20,42 @@
           <AppButton
             variant="secondary"
             :text="t('common.cancel')"
+            :disabled="creatingFolder"
             @click="showCreateFolder = false"
           />
           <AppButton
             type="submit"
             variant="primary"
             :text="t('common.create')"
-            :disabled="!newFolderName.trim()"
+            :loading="creatingFolder"
+            :disabled="!newFolderName.trim() || creatingFolder"
           />
         </div>
       </form>
     </Modal>
 
     <!-- Rename Modal -->
-    <Modal v-model="showRename" :title="t('fileManager.contextMenu.rename')" size="sm">
+    <Modal
+      v-model="showRename"
+      :title="t('fileManager.contextMenu.rename')"
+      size="sm"
+      :close-on-backdrop="!renaming"
+    >
       <form @submit.prevent="handleRename">
-        <AppInput v-model="renameName" v-focus class="mb-6" required />
+        <AppInput v-model="renameName" v-focus :disabled="renaming" class="mb-6" required />
         <div class="flex justify-end gap-3">
-          <AppButton variant="secondary" :text="t('common.cancel')" @click="showRename = false" />
+          <AppButton
+            variant="secondary"
+            :text="t('common.cancel')"
+            :disabled="renaming"
+            @click="showRename = false"
+          />
           <AppButton
             type="submit"
             variant="primary"
             :text="t('common.save')"
-            :disabled="!renameName.trim()"
+            :loading="renaming"
+            :disabled="!renameName.trim() || renaming"
           />
         </div>
       </form>
@@ -71,18 +90,19 @@ import ShareFolderModal from '@/components/ShareFolderModal.vue';
 import ShareFileModal from '@/components/ShareFileModal.vue';
 import TagModal from '@/components/TagModal.vue';
 
-defineProps({
+const props = defineProps({
   currentFolder: { type: Object, default: null },
   itemsToMove: { type: Array, default: () => [] },
   itemsToTag: { type: Array, default: () => [] },
   shareFile: { type: Object, default: null },
+  creatingFolder: { type: Boolean, default: false },
+  renaming: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['create-folder', 'rename', 'moved', 'tagged', 'share-updated']);
 
 const { t } = useI18n();
 
-// Internal State exposed via v-model or methods
 const showCreateFolder = ref(false);
 const newFolderName = ref('');
 
@@ -95,17 +115,25 @@ const showShareFolder = ref(false);
 const showShareFile = ref(false);
 const showTag = ref(false);
 
-// Methods to be called by parent
 const openCreateFolder = () => {
   newFolderName.value = '';
   showCreateFolder.value = true;
 };
 
+const closeCreateFolder = () => {
+  showCreateFolder.value = false;
+  newFolderName.value = '';
+};
+
 const openRename = (target) => {
-  // target: { id, type, name }
   renameTarget.value = target;
   renameName.value = target.name;
   showRename.value = true;
+};
+
+const closeRename = () => {
+  showRename.value = false;
+  renameTarget.value = null;
 };
 
 const openMove = () => {
@@ -128,20 +156,22 @@ const openShareFile = () => {
 };
 
 const handleCreateFolder = () => {
-  emit('create-folder', newFolderName.value);
-  showCreateFolder.value = false;
+  const trimmed = newFolderName.value.trim();
+  if (!trimmed || props.creatingFolder) return;
+  emit('create-folder', trimmed);
 };
 
 const handleRename = () => {
-  if (renameTarget.value) {
-    emit('rename', { ...renameTarget.value, newName: renameName.value });
-    showRename.value = false;
-  }
+  const trimmed = renameName.value.trim();
+  if (!renameTarget.value || !trimmed || props.renaming) return;
+  emit('rename', { ...renameTarget.value, newName: trimmed });
 };
 
 defineExpose({
   openCreateFolder,
+  closeCreateFolder,
   openRename,
+  closeRename,
   openMove,
   openShareFolder,
   openShareFile,

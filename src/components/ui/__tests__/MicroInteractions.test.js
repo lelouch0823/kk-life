@@ -9,19 +9,21 @@ import TiltSurface from '../TiltSurface.vue';
 import RollingNumber from '../RollingNumber.vue';
 
 describe('UI Micro-Interaction Primitives', () => {
-  it('BurstLikeButton renders Halo gradient heart, spark canvas, and triggers rim pulse', async () => {
+  it('BurstLikeButton lazily mounts spark canvas on burst and avoids idle GPU backing stores', async () => {
     const wrapper = mount(BurstLikeButton, {
       props: { active: false, ariaLabel: '收藏商品' },
     });
 
     const btn = wrapper.find('button');
     expect(btn.attributes('aria-pressed')).toBe('false');
-    expect(wrapper.find('canvas.kk-halo-spark-canvas').exists()).toBe(true);
+    // 静止态不渲染闲置 canvas
+    expect(wrapper.find('canvas.kk-halo-spark-canvas').exists()).toBe(false);
     expect(wrapper.find('svg.kk-halo-heart linearGradient').exists()).toBe(true);
     expect(wrapper.find('svg.kk-halo-heart path').attributes('fill')).toBe('transparent');
 
     await btn.trigger('click');
     expect(wrapper.emitted('click')).toHaveLength(1);
+    expect(wrapper.find('canvas.kk-halo-spark-canvas').exists()).toBe(true);
 
     await wrapper.setProps({ active: true });
     expect(btn.attributes('aria-pressed')).toBe('true');
@@ -120,6 +122,16 @@ describe('UI Micro-Interaction Primitives', () => {
     await wrapper.setProps({ syncing: false });
     expect(wrapper.find('.kk-sync-svg.is-synced').exists()).toBe(true);
     expect(wrapper.find('.kk-sync-check').exists()).toBe(true);
+  });
+
+  it('SyncRingButton does not flash green synced check when sync ends in error', async () => {
+    const wrapper = mount(SyncRingButton, {
+      props: { syncing: true, hasError: false, label: '同步' },
+    });
+
+    await wrapper.setProps({ syncing: false, hasError: true });
+    expect(wrapper.find('.kk-sync-svg.is-synced').exists()).toBe(false);
+    expect(wrapper.find('.kk-sync-svg.is-error').exists()).toBe(true);
   });
 
   it('TiltSurface renders slot content cleanly and resets on pointer leave', async () => {

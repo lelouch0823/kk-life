@@ -61,7 +61,7 @@ function createBaseRepos() {
 }
 
 describe('AIReportService security, RBAC, static SVG HTML, and telemetry', () => {
-  it('omits pending orders when caller lacks orders:manage permission', async () => {
+  it('omits pending orders when authorized global caller lacks orders:manage permission', async () => {
     const db = createTelemetryDbMock();
     const repos = createBaseRepos();
     const callAIAuto = vi.fn(async () => ({
@@ -76,13 +76,13 @@ describe('AIReportService security, RBAC, static SVG HTML, and telemetry', () =>
 
     const service = new AIReportService(db, {
       ...repos,
-      evaluatePermission: vi.fn(async () => false),
+      evaluatePermission: vi.fn(async ({ permission }) => permission === 'stats:read'),
       callAIAuto,
     });
 
     const html = await service.generateReport(
       { AI_API_URL: 'https://api.example.com/v1', AI_API_KEY: 'sk-1', AI_MODELS: 'model-a' },
-      { user: { id: 'viewer-1', role: 'viewer' } }
+      { user: { id: 'manager-stats-only', role: 'manager' } }
     );
 
     expect(repos.orderStatsRepo.getRecentPending).not.toHaveBeenCalled();
@@ -92,6 +92,41 @@ describe('AIReportService security, RBAC, static SVG HTML, and telemetry', () =>
     expect(html).not.toContain('chart.js');
     expect(html).not.toContain('<canvas');
     expect(html).toContain('<svg');
+  });
+
+  it('rejects null, viewer, and store_manager callers at service layer (Fail-Closed)', async () => {
+    const db = createTelemetryDbMock();
+    const repos = createBaseRepos();
+    const callAIAuto = vi.fn();
+
+    const service = new AIReportService(db, {
+      ...repos,
+      evaluatePermission: vi.fn(async () => true),
+      callAIAuto,
+    });
+
+    const runtimeEnv = {
+      AI_API_URL: 'https://api.example.com/v1',
+      AI_API_KEY: 'sk-1',
+      AI_MODELS: 'model-a',
+    };
+
+    await expect(service.generateReport(runtimeEnv, { user: null })).rejects.toMatchObject({
+      statusCode: 403,
+    });
+    await expect(
+      service.generateReport(runtimeEnv, { user: { id: 'viewer-1', role: 'viewer' } })
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      service.generateReport(runtimeEnv, {
+        user: {
+          id: 'sm-1',
+          role: 'store_manager',
+          assignments: [{ role: 'store_manager', scopeType: 'store', scopeId: 'store-1' }],
+        },
+      })
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(callAIAuto).not.toHaveBeenCalled();
   });
 
   it('includes escaped pending orders for authorized users and strips/escapes script injection', async () => {
@@ -115,7 +150,9 @@ describe('AIReportService security, RBAC, static SVG HTML, and telemetry', () =>
 
     const service = new AIReportService(db, {
       ...repos,
-      evaluatePermission: vi.fn(async ({ permission }) => permission === 'orders:manage'),
+      evaluatePermission: vi.fn(
+        async ({ permission }) => permission === 'stats:read' || permission === 'orders:manage'
+      ),
       callAIAuto,
     });
 

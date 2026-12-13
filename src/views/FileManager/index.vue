@@ -1,307 +1,319 @@
 <template>
-  <ManagementListShell :title="t('sidebar.files')" :description="t('fileManager.filesHeader')">
-    <template #content>
-      <div
-        class="relative flex min-h-[calc(100vh-8rem)] flex-col overflow-hidden"
-        @dragenter="onDragEnter"
-        @dragleave="onDragLeave"
-        @dragover="onDragOver"
-        @drop="onDrop"
-      >
-        <!-- Drag & Drop Overlay -->
-        <transition name="fade">
-          <div
-            v-if="isDragging"
-            class="border-info bg-info/10 pointer-events-none absolute inset-0 z-50 flex flex-col items-center justify-center rounded-xl border-2 border-dashed backdrop-blur-sm dark:bg-info/20"
-          >
-            <div class="mb-4 animate-bounce rounded-full bg-(--bg-card) p-6 shadow-lg">
-              <AppIcon name="cloud-arrow-up" class="text-info size-12" />
+  <div class="contents">
+    <ManagementListShell :title="t('sidebar.files')" :description="t('fileManager.filesHeader')">
+      <template #content>
+        <div
+          class="relative flex min-h-[calc(100vh-8rem)] flex-col overflow-hidden"
+          @dragenter="onDragEnter"
+          @dragleave="onDragLeave"
+          @dragover="onDragOver"
+          @drop="onDrop"
+        >
+          <!-- Drag & Drop Overlay -->
+          <transition name="fade">
+            <div
+              v-if="isDragging"
+              class="border-info bg-info/10 pointer-events-none absolute inset-0 z-50 flex flex-col items-center justify-center rounded-xl border-2 border-dashed backdrop-blur-sm dark:bg-info/20"
+            >
+              <div class="mb-4 animate-bounce rounded-full bg-(--bg-card) p-6 shadow-lg">
+                <AppIcon name="cloud-arrow-up" class="text-info size-12" />
+              </div>
+              <h3 class="text-2xl font-bold text-(--color-info-text)">
+                {{ t('fileManager.dragDropTitle') }}
+              </h3>
+              <p class="text-info mt-2">{{ t('fileManager.dragDropDesc') }}</p>
             </div>
-            <h3 class="text-2xl font-bold text-(--color-info-text)">
-              {{ t('fileManager.dragDropTitle') }}
-            </h3>
-            <p class="text-info mt-2">{{ t('fileManager.dragDropDesc') }}</p>
-          </div>
-        </transition>
+          </transition>
 
-        <!-- Toolbar -->
-        <FileManagerToolbar
-          ref="toolbarRef"
-          v-model:view-mode="viewMode"
-          :breadcrumbs="breadcrumbs"
-          :current-folder="currentFolder"
-          :selected-count="selectedIds.size"
-          :can-write-files="canWriteFiles"
-          :can-delete-files="canDeleteFiles"
-          :can-manage-folders="canManageFolders"
-          :can-move-files="canMoveFiles"
-          @navigate="navigateTo"
-          @upload="handleFileSelect"
-          @create-folder="openCreateFolderModal"
-          @share-folder="openShareFolderModal"
-          @batch-move="handleBatchMove"
-          @batch-delete="handleBatchDelete"
-          @batch-tag="handleBatchTag"
-          @clear-selection="selectedIds.clear()"
-          @open-trash="showTrashModal = true"
-        />
-
-        <!-- Error State -->
-        <div
-          v-if="errorCode === ErrorCode.FORBIDDEN"
-          class="flex flex-1 flex-col items-center justify-center p-6"
-        >
-          <PermissionDeniedState
-            :title="t('fileManager.permissionDenied')"
-            :description="error || t('fileManager.permissionDeniedDesc')"
-            required-permission="files:read"
-            @retry="loadFolderData(currentFolder?.id)"
+          <!-- Toolbar -->
+          <FileManagerToolbar
+            ref="toolbarRef"
+            v-model:view-mode="viewMode"
+            :breadcrumbs="breadcrumbs"
+            :current-folder="currentFolder"
+            :selected-count="selectedIds.size"
+            :can-write-files="canWriteFiles"
+            :can-delete-files="canDeleteFiles"
+            :can-manage-folders="canManageFolders"
+            :can-move-files="canMoveFiles"
+            @navigate="navigateTo"
+            @upload="handleFileSelect"
+            @create-folder="openCreateFolderModal"
+            @share-folder="openShareFolderModal"
+            @batch-move="handleBatchMove"
+            @batch-delete="handleBatchDelete"
+            @batch-tag="handleBatchTag"
+            @clear-selection="clearSelection"
+            @open-trash="showTrashModal = true"
           />
-        </div>
-        <div v-else-if="error" class="flex flex-1 flex-col items-center justify-center p-6">
-          <EmptyState icon="inbox" :title="t('common.operationFailed')" :description="error" type="danger">
-            <template #action>
-              <AppButton
-                variant="primary"
-                :text="t('common.retry')"
-                @click="loadFolderData(currentFolder?.id)"
-              />
-            </template>
-          </EmptyState>
-        </div>
 
-        <!-- Folder Info & Select All -->
-        <div
-          v-if="currentFolder"
-          class="flex items-center justify-between border-b border-(--border-color) bg-(--bg-muted) px-6 py-3 text-sm"
-        >
-          <div class="text-secondary flex items-center gap-4">
-            <span>{{ t('fileManager.totalFiles', { count: displayedFiles.length }) }}</span>
-            <span>{{ t('fileManager.totalFolders', { count: displayedSubfolders.length }) }}</span>
-          </div>
-          <div v-if="displayedFiles.length > 0" class="hidden lg:block">
-            <label class="text-secondary flex cursor-pointer items-center gap-2 hover:text-primary">
-              <AppCheckbox
-                :checked="selectedIds.size === displayedFiles.length && displayedFiles.length > 0"
-                @change="selectAll"
-              />
-              <span>{{ t('fileManager.manage.selectAll') }}</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- Loading State -->
-        <div v-if="loading" class="p-6">
-          <div v-if="viewMode === 'list'" class="space-y-4">
-            <Skeleton v-for="i in 5" :key="i" container-class="h-12 w-full rounded-lg" />
-          </div>
-          <div v-else class="grid grid-cols-2 gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            <Skeleton v-for="i in 10" :key="i" container-class="aspect-square w-full rounded-xl" />
-          </div>
-        </div>
-
-        <!-- Content Area -->
-        <div
-          v-else-if="!loading && !error"
-          class="flex flex-1 flex-col"
-          @contextmenu.prevent="openBackgroundContextMenu($event)"
-        >
-          <!-- Subfolders -->
-          <div v-if="displayedSubfolders.length > 0" class="p-4 pb-0 lg:p-6 lg:pb-0">
-            <FolderGrid
-              :folders="displayedSubfolders"
-              :selected-ids="selectedIds"
-              @navigate="navigateTo"
-              @delete="handleDeleteFolder"
-              @context-menu="(e, folder) => openContextMenu(e, folder, 'folder')"
+          <!-- Error State -->
+          <div
+            v-if="errorCode === ErrorCode.FORBIDDEN"
+            class="flex flex-1 flex-col items-center justify-center p-6"
+          >
+            <PermissionDeniedState
+              :title="t('fileManager.permissionDenied')"
+              :description="error || t('fileManager.permissionDeniedDesc')"
+              required-permission="files:read"
+              @retry="loadFolderData(currentFolder?.id)"
             />
           </div>
-
-          <!-- Divider -->
-          <div
-            v-if="displayedSubfolders.length > 0 && displayedFiles.length > 0"
-            class="m-4 h-px bg-(--border-color) lg:m-6"
-          ></div>
-
-          <!-- Files -->
-          <div
-            v-if="displayedFiles.length > 0"
-            class="flex-1 px-4 pt-0 pb-4 lg:px-6 lg:pb-6"
-            @click="selectedIds.clear()"
-          >
-            <h3
-              v-if="displayedSubfolders.length > 0"
-              class="text-secondary my-4 text-sm font-semibold lg:mt-6"
+          <div v-else-if="error" class="flex flex-1 flex-col items-center justify-center p-6">
+            <EmptyState
+              icon="inbox"
+              :title="t('common.operationFailed')"
+              :description="error"
+              type="danger"
             >
-              {{ t('fileManager.filesHeader') }}
-            </h3>
+              <template #action>
+                <AppButton
+                  variant="primary"
+                  :text="t('common.retry')"
+                  @click="loadFolderData(currentFolder?.id)"
+                />
+              </template>
+            </EmptyState>
+          </div>
 
-            <!-- Desktop View -->
-            <div class="hidden lg:block">
-              <template v-if="viewMode === 'list'">
-                <FileTable
+          <!-- Folder Info & Select All（根目录与子目录均显示） -->
+          <div
+            v-if="
+              !loading &&
+              !error &&
+              (currentFolder || displayedFiles.length > 0 || displayedSubfolders.length > 0)
+            "
+            class="flex items-center justify-between border-b border-(--border-color) bg-(--bg-muted) px-6 py-3 text-sm"
+          >
+            <div class="text-secondary flex items-center gap-4">
+              <span>{{ t('fileManager.totalFiles', { count: displayedFiles.length }) }}</span>
+              <span>{{ t('fileManager.totalFolders', { count: displayedSubfolders.length }) }}</span>
+            </div>
+            <div v-if="displayedFiles.length > 0" class="hidden lg:block">
+              <label class="text-secondary flex cursor-pointer items-center gap-2 hover:text-primary">
+                <AppCheckbox
+                  :checked="
+                    displayedFiles.length > 0 && selectedIds.size === displayedFiles.length
+                  "
+                  @change="selectAll"
+                />
+                <span>{{ t('fileManager.manage.selectAll') }}</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Loading State -->
+          <div v-if="loading" class="p-6">
+            <div v-if="viewMode === 'list'" class="space-y-4">
+              <Skeleton v-for="i in 5" :key="i" container-class="h-12 w-full rounded-lg" />
+            </div>
+            <div v-else class="grid grid-cols-2 gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+              <Skeleton
+                v-for="i in 10"
+                :key="i"
+                container-class="aspect-square w-full rounded-xl"
+              />
+            </div>
+          </div>
+
+          <!-- Content Area -->
+          <div
+            v-else-if="!loading && !error"
+            class="flex flex-1 flex-col"
+            @contextmenu.prevent="openBackgroundContextMenu($event)"
+          >
+            <!-- Subfolders -->
+            <div v-if="displayedSubfolders.length > 0" class="p-4 pb-0 lg:p-6 lg:pb-0">
+              <FolderGrid
+                :folders="displayedSubfolders"
+                :selected-ids="selectedIds"
+                @navigate="navigateTo"
+                @delete="handleDeleteFolder"
+                @context-menu="(e, folder) => openContextMenu(e, folder, 'folder')"
+              />
+            </div>
+
+            <!-- Divider -->
+            <div
+              v-if="displayedSubfolders.length > 0 && displayedFiles.length > 0"
+              class="m-4 h-px bg-(--border-color) lg:m-6"
+            ></div>
+
+            <!-- Files：仅点击空白背景本身（.self）时清空多选，避免行/卡片/按钮冒泡误清 -->
+            <div
+              v-if="displayedFiles.length > 0"
+              class="flex-1 px-4 pt-0 pb-4 lg:px-6 lg:pb-6"
+              @click.self="clearSelection"
+            >
+              <h3
+                v-if="displayedSubfolders.length > 0"
+                class="text-secondary my-4 text-sm font-semibold lg:mt-6"
+              >
+                {{ t('fileManager.filesHeader') }}
+              </h3>
+
+              <!-- Desktop View -->
+              <div class="hidden lg:block">
+                <template v-if="viewMode === 'list'">
+                  <FileTable
+                    :files="displayedFiles"
+                    :selected-ids="selectedIds"
+                    @share="handleShareFile"
+                    @move="handleMoveFile"
+                    @delete="handleDeleteFile"
+                    @context-menu="(e, file) => openContextMenu(e, file, 'file')"
+                    @toggle-select="toggleSelect"
+                    @preview="openPreview"
+                  />
+                </template>
+                <template v-else>
+                  <div class="grid grid-cols-2 gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                    <div
+                      v-for="file in displayedFiles"
+                      :key="file.id"
+                      role="checkbox"
+                      tabindex="0"
+                      :aria-checked="selectedIds.has(file.id)"
+                      :aria-label="file.originalName || file.name"
+                      class="group relative cursor-pointer rounded-xl border p-4 transition-all hover:-translate-y-1 hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
+                      :class="[
+                        selectedIds.has(file.id)
+                          ? 'border-primary bg-primary/10 ring-primary ring-1 dark:bg-primary/20'
+                          : 'border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)',
+                      ]"
+                      @click.stop="toggleSelect(file)"
+                      @keydown.enter.prevent="toggleSelect(file)"
+                      @keydown.space.prevent="toggleSelect(file)"
+                      @dblclick="isImage(file) ? openPreview(file) : openInNewTab(file.url)"
+                      @contextmenu.prevent.stop="openContextMenu($event, file, 'file')"
+                    >
+                      <div class="flex flex-col items-center">
+                        <div class="relative">
+                          <AppImage
+                            v-if="isImage(file)"
+                            :src="file.url"
+                            :alt="file.originalName || file.name"
+                            class="mb-2 size-20 shadow-sm"
+                            fit="cover"
+                          />
+                          <div
+                            v-else
+                            class="mb-2 flex size-20 items-center justify-center rounded bg-(--bg-muted) text-sm font-bold text-(--text-secondary) uppercase"
+                          >
+                            {{ getFileExtension(file.name) }}
+                          </div>
+                          <AppButton
+                            v-if="isImage(file)"
+                            variant="white"
+                            size="sm"
+                            class="absolute right-1 bottom-3 !size-7 rounded-full !px-0 opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [&_span]:contents"
+                            :aria-label="t('fileManager.preview')"
+                            :title="t('fileManager.preview')"
+                            @click.stop="openPreview(file)"
+                          >
+                            <AppIcon name="eye" class="size-4" />
+                          </AppButton>
+                        </div>
+
+                        <div
+                          class="text-primary w-full truncate px-2 text-center text-sm font-medium"
+                          :title="file.originalName || file.name"
+                        >
+                          {{ file.originalName || file.name }}
+                        </div>
+                        <div class="text-secondary mt-1 text-xs">{{ formatSize(file.size) }}</div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <!-- Mobile View -->
+              <div class="lg:hidden">
+                <FileCards
                   :files="displayedFiles"
                   :selected-ids="selectedIds"
                   @share="handleShareFile"
-                  @move="handleMoveFile"
                   @delete="handleDeleteFile"
-                  @context-menu="(e, file) => openContextMenu(e, file, 'file')"
-                  @toggle-select="toggleSelect"
+                  @select="toggleSelect"
+                  @context-menu="(e, file) => openContextMenu($event, file, 'file')"
                   @preview="openPreview"
                 />
+              </div>
+
+              <!-- F4：根目录分页加载 -->
+              <div v-if="hasMoreRootFiles" class="mt-6 flex justify-center" @click.stop>
+                <AppButton
+                  variant="secondary"
+                  :text="loadingMoreRootFiles ? t('common.loading') : t('common.loadMore')"
+                  :disabled="loadingMoreRootFiles"
+                  @click="loadMoreRootFiles"
+                />
+              </div>
+            </div>
+
+            <!-- Empty State -->
+            <EmptyState
+              v-if="displayedSubfolders.length === 0 && displayedFiles.length === 0"
+              :icon="searchQuery ? 'search' : 'folder'"
+              :title="searchQuery ? t('common.noSearchResults') : t('fileManager.emptyFolder')"
+              :description="
+                searchQuery
+                  ? t('common.noResultsDesc', { query: searchQuery })
+                  : t('fileManager.emptyDesc')
+              "
+            >
+              <template v-if="searchQuery" #action>
+                <AppButton
+                  variant="secondary"
+                  :text="t('common.clearSearch')"
+                  @click="searchQuery = ''"
+                />
               </template>
-              <template v-else>
-                <!-- Grid View is basically FileCards but laid out in a grid -->
-                <!-- Using a direct grid layout here for simplicity with FileCards logic if reusable, but let's stick to simple implementation like before -->
-                <div class="grid grid-cols-2 gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                  <div
-                    v-for="file in displayedFiles"
-                    :key="file.id"
-                    role="checkbox"
-                    tabindex="0"
-                    :aria-checked="selectedIds.has(file.id)"
-                    :aria-label="file.originalName || file.name"
-                    class="group relative cursor-pointer rounded-xl border p-4 transition-all hover:-translate-y-1 hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
-                    :class="[
-                      selectedIds.has(file.id)
-                        ? 'border-primary bg-primary/10 ring-primary ring-1 dark:bg-primary/20'
-                        : 'border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)',
-                    ]"
-                    @click.stop="toggleSelect(file)"
-                    @keydown.enter.prevent="toggleSelect(file)"
-                    @keydown.space.prevent="toggleSelect(file)"
-                    @dblclick="openInNewTab(file.url)"
-                    @contextmenu.prevent.stop="openContextMenu($event, file, 'file')"
-                  >
-                    <div class="flex flex-col items-center">
-                      <div class="relative">
-                        <AppImage
-                          v-if="isImage(file)"
-                          :src="file.url"
-                          :alt="file.name"
-                          class="mb-2 size-20 shadow-sm"
-                          fit="cover"
-                        />
-                        <div
-                          v-else
-                          class="mb-2 flex size-20 items-center justify-center rounded bg-(--bg-muted) text-sm font-bold text-(--text-secondary) uppercase"
-                        >
-                          {{ getFileExtension(file.name) }}
-                        </div>
-                        <!-- 显式预览入口：此前桌面网格仅能靠双击/右键打开，
-                             触控板与新用户难以发现 -->
-                        <AppButton
-                          v-if="isImage(file)"
-                          variant="white"
-                          size="sm"
-                          class="absolute right-1 bottom-3 !size-7 rounded-full !px-0 opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [&_span]:contents"
-                          :aria-label="t('fileManager.preview')"
-                          :title="t('fileManager.preview')"
-                          @click.stop="openPreview(file)"
-                        >
-                          <AppIcon name="eye" class="size-4" />
-                        </AppButton>
-                      </div>
-
-                      <div
-                        class="text-primary w-full truncate px-2 text-center text-sm font-medium"
-                        :title="file.name"
-                      >
-                        {{ file.name }}
-                      </div>
-                      <div class="text-secondary mt-1 text-xs">{{ formatSize(file.size) }}</div>
-                    </div>
-                  </div>
-                </div>
-              </template>
-            </div>
-
-            <!-- Mobile View -->
-            <div class="lg:hidden">
-              <FileCards
-                :files="displayedFiles"
-                :selected-ids="selectedIds"
-                @share="handleShareFile"
-                @delete="handleDeleteFile"
-                @select="toggleSelect"
-                @context-menu="(e, file) => openContextMenu($event, file, 'file')"
-                @preview="openPreview"
-              />
-            </div>
-
-            <!-- F4：根目录分页加载（后端列表接口分页，子文件夹为全量语义不显示） -->
-            <div v-if="hasMoreRootFiles" class="mt-6 flex justify-center" @click.stop>
-              <!-- .stop：外层容器用 @click 清空选择实现"点空白取消"，
-                   加载更多按钮若让事件冒泡会把已勾选文件全部误清 -->
-              <AppButton
-                variant="secondary"
-                :text="loadingMoreRootFiles ? t('common.loading') : t('common.loadMore')"
-                :disabled="loadingMoreRootFiles"
-                @click="loadMoreRootFiles"
-              />
-            </div>
+            </EmptyState>
           </div>
 
-          <!-- Empty State -->
-          <EmptyState
-            v-if="displayedSubfolders.length === 0 && displayedFiles.length === 0"
-            :icon="searchQuery ? 'search' : 'folder'"
-            :title="searchQuery ? t('common.noSearchResults') : t('fileManager.emptyFolder')"
-            :description="
-              searchQuery
-                ? t('common.noResultsDesc', { query: searchQuery })
-                : t('fileManager.emptyDesc')
-            "
-          >
-            <template v-if="searchQuery" #action>
-              <AppButton
-                variant="secondary"
-                :text="t('common.clearSearch')"
-                @click="searchQuery = ''"
-              />
-            </template>
-          </EmptyState>
+          <!-- Modals Wrapper -->
+          <FileManagerModals
+            ref="modals"
+            :current-folder="currentFolder"
+            :items-to-move="itemsToMove"
+            :items-to-tag="itemsToTag"
+            :share-file="currentShareFile"
+            :creating-folder="creatingFolder"
+            :renaming="renaming"
+            @create-folder="handleCreateFolder"
+            @rename="handleRenameSubmit"
+            @moved="handleMoved"
+            @tagged="handleTagged"
+            @share-updated="handleShareUpdated"
+          />
+
+          <!-- Confirm Dialog -->
+          <ConfirmDialog
+            v-model="confirmData.show"
+            :title="confirmData.title"
+            :message="confirmData.message"
+            :type="confirmData.type"
+            :loading="confirmData.loading"
+            @confirm="handleConfirm"
+          />
+
+          <!-- Context Menu -->
+          <ContextMenu
+            v-model="contextMenuData.show"
+            :x="contextMenuData.x"
+            :y="contextMenuData.y"
+            :items="contextMenuData.items"
+          />
+
+          <!-- Recycling Bin Modal -->
+          <TrashModal v-model="showTrashModal" @change="loadFolderData(currentFolder?.id)" />
         </div>
+      </template>
+    </ManagementListShell>
 
-        <!-- Modals Wrapper -->
-        <FileManagerModals
-          ref="modals"
-          :current-folder="currentFolder"
-          :items-to-move="itemsToMove"
-          :items-to-tag="itemsToTag"
-          :share-file="currentShareFile"
-          @create-folder="handleCreateFolder"
-          @rename="handleRenameSubmit"
-          @moved="handleMoved"
-          @tagged="handleTagged"
-          @share-updated="handleShareUpdated"
-        />
-
-        <!-- Confirm Dialog -->
-        <ConfirmDialog
-          v-model="confirmData.show"
-          :title="confirmData.title"
-          :message="confirmData.message"
-          :type="confirmData.type"
-          :loading="confirmData.loading"
-          @confirm="handleConfirm"
-        />
-
-        <!-- Context Menu -->
-        <ContextMenu
-          v-model="contextMenuData.show"
-          :x="contextMenuData.x"
-          :y="contextMenuData.y"
-          :items="contextMenuData.items"
-        />
-
-        <!-- Recycling Bin Modal -->
-        <TrashModal v-model="showTrashModal" @change="loadFolderData(currentFolder?.id)" />
-      </div>
-    </template>
-  </ManagementListShell>
-
-    <!-- 文件预览灯箱：列表/网格视图点击行或卡片预览图片 -->
+    <!-- 文件预览灯箱：位于单根容器内部，保障 Keep-Alive <transition> 正常动画 -->
     <Lightbox
       :visible="lightboxVisible"
       :current-file="previewFile"
@@ -311,15 +323,13 @@
       @prev="stepPreview(-1)"
       @next="stepPreview(1)"
     />
+  </div>
 </template>
 
 <script setup>
 import {
-  onMounted,
   ref,
   onUnmounted,
-  onActivated,
-  onDeactivated,
   watch,
   computed,
   useTemplateRef,
@@ -338,31 +348,6 @@ import Skeleton from '@/components/ui/Skeleton.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import FileManagerToolbar from './FileManagerToolbar.vue';
 import Lightbox from '@/components/ui/Lightbox.vue';
-
-const toolbarRef = ref(null);
-
-// ===== 文件预览灯箱 =====
-// 预览集合仅图片；点击行/卡片打开，左右键在图片集合内循环切换
-const lightboxVisible = ref(false);
-const previewFile = ref(null);
-const previewableFiles = computed(() => displayedFiles.value.filter((file) => isImage(file)));
-const previewIndex = computed(() =>
-  previewFile.value ? previewableFiles.value.findIndex((f) => f.id === previewFile.value.id) : 0
-);
-
-const openPreview = (file) => {
-  if (!file || !isImage(file)) return;
-  previewFile.value = file;
-  lightboxVisible.value = true;
-};
-
-const stepPreview = (delta) => {
-  const list = previewableFiles.value;
-  if (list.length === 0) return;
-  const index = previewFile.value ? list.findIndex((f) => f.id === previewFile.value.id) : 0;
-  const next = (index + delta + list.length) % list.length;
-  previewFile.value = list[next];
-};
 import FileManagerModals from './FileManagerModals.vue';
 import TrashModal from './TrashModal.vue';
 import AppImage from '@/components/ui/AppImage.vue';
@@ -371,22 +356,29 @@ import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 
 import { useFileManager } from '@/composables/useFileManager';
+import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
 import { useSearch } from '@/composables/useSearch';
 import { useToast } from '@/composables/useToast';
 import { useUploadQueue } from '@/composables/useUploadQueue';
 import { useAccessControl } from '@/composables/useAccessControl';
+import { useKeepAliveRefresh } from '@/composables/useAsyncView';
 import { useFileDrag } from '@/composables/file-manager/useFileDrag';
 import { useFileSelection } from '@/composables/file-manager/useFileSelection';
 import { useFileNavigation } from '@/composables/file-manager/useFileNavigation';
+import { normalizeFileItem } from '@/adapters/files-ops';
+import { triggerBlobDownload } from '@/utils/download';
 import { openInNewTab } from '@/utils/browser';
 import { ErrorCode } from '@/utils/error-codes';
 import { useConfirmDialog } from '@/composables/useConfirmDialog';
 
 const { addToast } = useToast();
+const { authFetch } = useAuth();
 const { addFiles, registerFolderRefresh, unregisterFolderRefresh } = useUploadQueue();
 const { t } = useI18n();
 const { hasPermission, loadPermissions } = useAccessControl();
+
+const toolbarRef = ref(null);
 
 // Setup FileManager Composable
 const {
@@ -415,14 +407,9 @@ const {
 const { searchQuery, searchResults } = useSearch();
 const route = useRoute();
 
-// Header 全局搜索跳转入口：从 ?q= 恢复搜索词。
-// 无 ?q= 时归零共享搜索词——useSearch 是模块级状态，
-// 不清的话上次会话的残留词会悄悄过滤本次列表
 watch(
   () => route?.query?.q,
   (q) => {
-    // q 缺省（无参数或独立挂载）视为清空：归零共享搜索词，
-    // 避免上次会话的残留词悄悄过滤本次列表
     const value = typeof q === 'string' ? q : '';
     if (value !== searchQuery.value) {
       searchQuery.value = value;
@@ -431,28 +418,57 @@ watch(
   { immediate: true }
 );
 
-// Computed Data
+// Computed Data（统一经 files-ops adapter 归一普通列表与全局搜索响应）
 const displayedSubfolders = computed(() => {
   if (!searchQuery.value) return subfolders.value;
   const query = searchQuery.value.toLowerCase();
-  return subfolders.value.filter((f) => f.name.toLowerCase().includes(query));
+  return subfolders.value.filter((f) => String(f.name || '').toLowerCase().includes(query));
 });
 
 const displayedFiles = computed(() => {
-  if (!searchQuery.value) return files.value;
-  // If actively searching globally:
-  return searchResults.value.map((file) => {
-    // Re-map format if necessary, assuming server returns standard file obj
-    return {
-      ...file,
-      url: `/api/manage/files/${file.id}`, // basic standard resolution mapping
-    };
-  });
+  if (!searchQuery.value) {
+    return (files.value || []).map((file) => normalizeFileItem(file, 'manage'));
+  }
+  return (searchResults.value || []).map((file) => normalizeFileItem(file, 'search'));
 });
 
-// Setup New Composables
-const { selectedIds, toggleSelect, selectAll, clearSelection } = useFileSelection(displayedFiles);
+// ===== 文件预览灯箱 =====
+const lightboxVisible = ref(false);
+const previewFile = ref(null);
+const previewableFiles = computed(() => displayedFiles.value.filter((file) => isImage(file)));
+const previewIndex = computed(() => {
+  if (!previewFile.value) return 0;
+  const idx = previewableFiles.value.findIndex((f) => f.id === previewFile.value.id);
+  return idx >= 0 ? idx : 0;
+});
 
+watch(previewableFiles, (list) => {
+  if (!lightboxVisible.value) return;
+  if (list.length === 0) {
+    lightboxVisible.value = false;
+    previewFile.value = null;
+    return;
+  }
+  if (previewFile.value && !list.some((f) => f.id === previewFile.value.id)) {
+    previewFile.value = list[0];
+  }
+});
+
+const openPreview = (file) => {
+  if (!file || !isImage(file)) return;
+  previewFile.value = file;
+  lightboxVisible.value = true;
+};
+
+const stepPreview = (delta) => {
+  const list = previewableFiles.value;
+  if (list.length === 0) return;
+  const index = previewFile.value ? list.findIndex((f) => f.id === previewFile.value.id) : 0;
+  const next = (Math.max(0, index) + delta + list.length) % list.length;
+  previewFile.value = list[next];
+};
+
+const { selectedIds, toggleSelect, selectAll, clearSelection } = useFileSelection(displayedFiles);
 const { navigateTo } = useFileNavigation(loadFolderData, clearSelection);
 
 const handleFilesDropped = (droppedFiles) => {
@@ -466,8 +482,10 @@ const { isDragging, onDragEnter, onDragLeave, onDragOver, onDrop } = useFileDrag
 
 // UI State
 const viewMode = ref('list');
-const modals = useTemplateRef('modals'); // Ref to FileManagerModals component
-const showTrashModal = ref(false); // NEW
+const modals = useTemplateRef('modals');
+const showTrashModal = ref(false);
+const creatingFolder = ref(false);
+const renaming = ref(false);
 const itemsToMove = ref([]);
 const itemsToTag = ref([]);
 const currentShareFile = ref(null);
@@ -478,10 +496,8 @@ const canManageFolders = ref(false);
 const canDeleteFolders = ref(false);
 const canMoveFiles = ref(false);
 
-// Confirm Dialog State
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 
-// Context Menu State
 const contextMenuData = ref({
   show: false,
   x: 0,
@@ -491,8 +507,16 @@ const contextMenuData = ref({
 
 // Handlers
 const handleCreateFolder = async (name) => {
-  if (!canManageFolders.value) return;
-  await createFolder({ name });
+  if (!canManageFolders.value || creatingFolder.value) return;
+  creatingFolder.value = true;
+  try {
+    const ok = await createFolder({ name });
+    if (ok) {
+      modals.value?.closeCreateFolder?.();
+    }
+  } finally {
+    creatingFolder.value = false;
+  }
 };
 
 const openCreateFolderModal = () => {
@@ -506,19 +530,24 @@ const openShareFolderModal = (folder = null) => {
 };
 
 const handleRenameSubmit = async ({ id, type, newName }) => {
-  if (type === 'file') {
-    if (!canWriteFiles.value) return;
-    await renameFile(id, newName);
-  } else {
-    if (!canManageFolders.value) return;
-    await renameFolder(id, newName);
+  if (renaming.value) return;
+  if (type === 'file' && !canWriteFiles.value) return;
+  if (type !== 'file' && !canManageFolders.value) return;
+
+  renaming.value = true;
+  try {
+    const ok = type === 'file' ? await renameFile(id, newName) : await renameFolder(id, newName);
+    if (ok) {
+      modals.value?.closeRename?.();
+    }
+  } finally {
+    renaming.value = false;
   }
 };
 
 // Batch Actions
 const handleBatchDelete = () => {
-  if (!canDeleteFiles.value) return;
-  if (selectedIds.value.size === 0) return;
+  if (!canDeleteFiles.value || selectedIds.value.size === 0) return;
 
   askConfirm({
     title: t('common.delete'),
@@ -526,122 +555,122 @@ const handleBatchDelete = () => {
     type: 'danger',
     onConfirm: async () => {
       const ids = Array.from(selectedIds.value);
-      await batchDeleteFiles(ids);
-      selectedIds.value.clear();
+      const ok = await batchDeleteFiles(ids);
+      if (ok) {
+        clearSelection();
+      }
     },
   });
 };
 
 const handleBatchMove = () => {
-  if (!canMoveFiles.value) return;
-  if (selectedIds.value.size === 0) return;
+  if (!canMoveFiles.value || selectedIds.value.size === 0) return;
   itemsToMove.value = Array.from(selectedIds.value).map((id) => ({ id, type: 'file' }));
-  modals.value.openMove();
+  modals.value?.openMove();
 };
 
 const handleBatchTag = () => {
-  if (!canWriteFiles.value) return;
-  if (selectedIds.value.size === 0) return;
-  // Tags only apply to files currently, but could check type if needed
+  if (!canWriteFiles.value || selectedIds.value.size === 0) return;
   itemsToTag.value = Array.from(selectedIds.value).map((id) => {
-    // find the file to pass its existing metadata if needed
-    const file = files.value.find((f) => f.id === id);
+    const file = displayedFiles.value.find((f) => f.id === id);
     return file || { id, type: 'file' };
   });
-  modals.value.openTag();
+  modals.value?.openTag();
 };
 
 const handleMoveFile = (file) => {
   if (!canMoveFiles.value) return;
   itemsToMove.value = [{ id: file.id, type: 'file' }];
-  modals.value.openMove();
+  modals.value?.openMove();
 };
 
 const handleMoveFolder = (folder) => {
   if (!canManageFolders.value) return;
   itemsToMove.value = [{ id: folder.id, type: 'folder' }];
-  modals.value.openMove();
+  modals.value?.openMove();
 };
 
 const handleMoved = () => {
   loadFolderData(currentFolder.value?.id);
-  selectedIds.value.clear();
+  clearSelection();
 };
 
 const handleTagged = () => {
   loadFolderData(currentFolder.value?.id);
-  selectedIds.value.clear();
+  clearSelection();
 };
 
-// Delete Actions
 const handleDeleteFile = (file) => {
   if (!canDeleteFiles.value) return;
-  confirmData.value = {
-    show: true,
+  askConfirm({
     title: t('common.delete'),
-    message: t('fileManager.deleteFileConfirm', { name: file.name }),
+    message: t('fileManager.deleteFileConfirm', { name: file.originalName || file.name }),
     type: 'danger',
-    loading: false,
     onConfirm: async () => {
-      confirmData.value.loading = true;
-      try {
-        await deleteFile(file.id);
-        if (selectedIds.value.has(file.id)) selectedIds.value.delete(file.id);
-        confirmData.value.show = false;
-      } finally {
-        confirmData.value.loading = false;
+      const ok = await deleteFile(file.id);
+      if (ok && selectedIds.value.has(file.id)) {
+        toggleSelect(file);
       }
     },
-  };
+  });
 };
 
 const handleDeleteFolder = (folder) => {
   if (!canDeleteFolders.value) return;
-  confirmData.value = {
-    show: true,
+  askConfirm({
     title: t('common.delete'),
     message: t('fileManager.deleteFolderConfirm', { name: folder.name }),
     type: 'danger',
-    loading: false,
     onConfirm: async () => {
-      confirmData.value.loading = true;
-      try {
-        await deleteFolder(folder.id);
-        confirmData.value.show = false;
-      } finally {
-        confirmData.value.loading = false;
-      }
+      await deleteFolder(folder.id);
     },
-  };
+  });
 };
 
-// Sharing
 const handleShareFile = (file) => {
   currentShareFile.value = file;
-  modals.value.openShareFile();
+  modals.value?.openShareFile();
 };
 
 const handleShareUpdated = () => {
   loadFolderData(currentFolder.value?.id);
 };
 
-const handleFileSelect = (files) => {
+const handleDownloadFile = async (file) => {
+  if (!file?.url) return;
+  const fallbackName = file.originalName || file.name || 'download';
+  try {
+    const res = await authFetch(file.url);
+    const blob = await res.blob();
+    triggerBlobDownload(blob, res.headers?.get?.('Content-Disposition'), fallbackName);
+  } catch {
+    openInNewTab(file.url);
+  }
+};
+
+const handleFileSelect = (selectedFiles) => {
   if (!canWriteFiles.value) return;
   if (!currentFolder.value) {
     addToast({ message: t('fileManager.selectFolderFirst'), type: 'warning' });
     return;
   }
-  // Convert FileList to Array
-  addFiles(Array.from(files), currentFolder.value.id);
+  addFiles(Array.from(selectedFiles), currentFolder.value.id);
 };
 
-// Auto Refresh
+// Keep-Alive 活跃状态守卫：失活期间收到上传刷新事件仅记脏，切回后再拉取
+const isViewActive = ref(true);
+let pendingUploadRefresh = false;
+
 watch(
   currentFolder,
   (newFolder) => {
-    selectedIds.value.clear();
+    clearSelection();
     if (newFolder?.id) {
       registerFolderRefresh(newFolder.id, () => {
+        if (!isViewActive.value) {
+          pendingUploadRefresh = true;
+          return;
+        }
         loadFolderData(newFolder.id, { silent: true });
       });
       onWatcherCleanup(() => {
@@ -652,12 +681,22 @@ watch(
   { immediate: true }
 );
 
-// 点击空白处关闭右键菜单
 const handleClickOutside = () => {
   contextMenuData.value.show = false;
 };
 
-// 同步权限状态
+let clickOutsideAttached = false;
+const attachClickOutside = () => {
+  if (clickOutsideAttached) return;
+  window.addEventListener('click', handleClickOutside);
+  clickOutsideAttached = true;
+};
+const detachClickOutside = () => {
+  if (!clickOutsideAttached) return;
+  window.removeEventListener('click', handleClickOutside);
+  clickOutsideAttached = false;
+};
+
 const syncPermissions = () => {
   loadPermissions()
     .then(() => {
@@ -671,49 +710,33 @@ const syncPermissions = () => {
     .catch(console.error);
 };
 
-// Lifecycle
-// keep-alive 首次进入时 onMounted 与 onActivated 都会触发，守卫避免
-// 根目录列表与权限接口双请求（对齐 Customers 的 activated 首跳模式）
-let fileManagerMounted = false;
-let clickOutsideAttached = false;
-
-const attachClickOutside = () => {
-  if (clickOutsideAttached) return;
-  window.addEventListener('click', handleClickOutside);
-  clickOutsideAttached = true;
-};
-
-const detachClickOutside = () => {
-  if (!clickOutsideAttached) return;
-  window.removeEventListener('click', handleClickOutside);
-  clickOutsideAttached = false;
-};
-
-onMounted(() => {
-  fileManagerMounted = true;
-  syncPermissions();
-  loadFolderData();
-  attachClickOutside();
-});
-
-onActivated(() => {
-  attachClickOutside();
-  if (!fileManagerMounted) {
+useKeepAliveRefresh({
+  topics: ['files'],
+  load: (isInitial) => {
     syncPermissions();
-    loadFolderData(currentFolder.value?.id);
-  }
-  fileManagerMounted = false;
-});
-
-onDeactivated(() => {
-  detachClickOutside();
+    pendingUploadRefresh = false;
+    loadFolderData(isInitial ? null : currentFolder.value?.id);
+  },
+  onActivate: () => {
+    isViewActive.value = true;
+    attachClickOutside();
+    if (pendingUploadRefresh) {
+      pendingUploadRefresh = false;
+      loadFolderData(currentFolder.value?.id, { silent: true });
+    }
+  },
+  onDeactivate: () => {
+    isViewActive.value = false;
+    contextMenuData.value.show = false;
+    detachClickOutside();
+  },
 });
 
 onUnmounted(() => {
   detachClickOutside();
 });
 
-// Context Menu Logic（统一经 AppIcon 渲染，避免业务组件手写内联 SVG）
+// Context Menu Logic
 const createIcon = (name) => ({
   render: () => h(AppIcon, { name, class: 'size-4' }),
 });
@@ -747,25 +770,25 @@ const openBackgroundContextMenu = (e) => {
     },
   ];
 
-  if (canWriteFiles.value) {
+  const showUploadAction = canWriteFiles.value && Boolean(currentFolder.value);
+  if (showUploadAction) {
     menuItems.unshift({
       label: t('fileManager.upload'),
       icon: Icons.upload,
-      // 通过 toolbar ref 精确触发，避免全局 querySelector 命中页面任意隐藏 input
       action: () => toolbarRef.value?.triggerUpload?.('desktop'),
     });
   }
 
   if (canManageFolders.value) {
-    menuItems.splice(canWriteFiles.value ? 1 : 0, 0, {
+    menuItems.splice(showUploadAction ? 1 : 0, 0, {
       label: t('fileManager.newFolder'),
       icon: Icons.folderPlus,
-      action: () => modals.value.openCreateFolder(),
+      action: () => modals.value?.openCreateFolder(),
     });
   }
 
-  if (canWriteFiles.value || canManageFolders.value) {
-    menuItems.splice((canWriteFiles.value ? 1 : 0) + (canManageFolders.value ? 1 : 0), 0, {
+  if (showUploadAction || canManageFolders.value) {
+    menuItems.splice((showUploadAction ? 1 : 0) + (canManageFolders.value ? 1 : 0), 0, {
       type: 'separator',
     });
   }
@@ -783,7 +806,12 @@ const openContextMenu = (e, item, type) => {
     {
       label: t('fileManager.contextMenu.open'),
       icon: Icons.open,
-      action: () => (type === 'folder' ? navigateTo(item.id) : openInNewTab(item.url)),
+      action: () =>
+        type === 'folder'
+          ? navigateTo(item.id)
+          : isImage(item)
+            ? openPreview(item)
+            : openInNewTab(item.url),
     },
   ];
 
@@ -792,7 +820,12 @@ const openContextMenu = (e, item, type) => {
       menuItems.push({
         label: t('fileManager.contextMenu.rename'),
         icon: Icons.rename,
-        action: () => modals.value.openRename({ id: item.id, type, name: item.name }),
+        action: () =>
+          modals.value?.openRename({
+            id: item.id,
+            type,
+            name: item.originalName || item.name,
+          }),
       });
     }
     if (canMoveFiles.value) {
@@ -810,14 +843,13 @@ const openContextMenu = (e, item, type) => {
     menuItems.push({
       label: t('fileManager.contextMenu.download'),
       icon: Icons.download,
-      action: () => openInNewTab(item.url),
+      action: () => handleDownloadFile(item),
     });
   } else if (canManageFolders.value) {
-    // Folder actions
     menuItems.push({
       label: t('fileManager.contextMenu.rename'),
       icon: Icons.rename,
-      action: () => modals.value.openRename({ id: item.id, type, name: item.name }),
+      action: () => modals.value?.openRename({ id: item.id, type, name: item.name }),
     });
     menuItems.push({
       label: t('fileManager.contextMenu.move'),

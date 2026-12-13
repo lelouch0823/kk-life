@@ -10,7 +10,9 @@
       "
       style="background-color: var(--sales-frosted-nav)"
     >
-      <div class="mx-auto flex h-14 max-w-3xl items-center justify-between gap-2 px-3 min-[360px]:px-4 sm:px-6 lg:max-w-5xl xl:max-w-6xl">
+      <div
+        class="mx-auto flex h-14 max-w-3xl items-center justify-between gap-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] min-[360px]:pl-[max(1rem,env(safe-area-inset-left))] min-[360px]:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:max-w-5xl xl:max-w-6xl"
+      >
         <AppButton
           variant="ghost"
           size="sm"
@@ -257,7 +259,7 @@
           />
           <RollingNumber
             v-if="formattedRetailPrice.dec"
-            :value="`.${formattedRetailPrice.dec}`"
+            :value="`${formattedRetailPrice.decimalSeparator}${formattedRetailPrice.dec}`"
             class="sales-editorial-mono text-base font-medium text-(--text-secondary)"
           />
         </div>
@@ -352,12 +354,20 @@
               variant="surface"
               size="sm"
               :aria-pressed="selectedOptions[dim.key] === opt.value"
+              :data-compatible="opt.compatible ? 'true' : 'false'"
+              :title="
+                opt.compatible
+                  ? undefined
+                  : t('sales.detail.autoSwitchVariantHint', '选择将自动切换至可用规格组合')
+              "
               class="sales-spring-press !h-auto !min-h-11 !rounded-full px-3.5 py-2"
-              :class="
+              :class="[
                 selectedOptions[dim.key] === opt.value
                   ? '!border-(--color-primary) !bg-(--bg-muted) !font-semibold !text-(--text-main)'
-                  : '!border-(--border-color) !text-(--text-secondary)'
-              "
+                  : !opt.compatible
+                    ? '!border-dashed !border-(--border-color) !text-(--text-muted) opacity-80'
+                    : '!border-(--border-color) !text-(--text-secondary)',
+              ]"
               @click="selectDimensionValue(dim.key, opt.value)"
             >
               <span class="inline-flex items-center gap-2 text-xs">
@@ -381,13 +391,21 @@
               variant="surface"
               size="md"
               :aria-pressed="selectedOptions[dim.key] === opt.value"
+              :data-compatible="opt.compatible ? 'true' : 'false'"
+              :title="
+                opt.compatible
+                  ? undefined
+                  : t('sales.detail.autoSwitchVariantHint', '选择将自动切换至可用规格组合')
+              "
               class="sales-variant-btn sales-spring-press !h-auto !min-h-15 !w-full !rounded-lg !px-3 !py-2.5 text-left"
               :class="
                 selectedOptions[dim.key] === opt.value
                   ? '!border-(--color-primary) !bg-(--color-primary) !text-(--text-inverse)'
-                  : opt.available > 0
-                    ? '!border-(--border-color) !bg-(--bg-card) !text-(--text-main)'
-                    : '!border-dashed !border-(--border-warning) !bg-(--bg-card) !text-(--text-main)'
+                  : !opt.compatible
+                    ? '!border-dashed !border-(--border-color) !bg-(--bg-muted)/40 !text-(--text-secondary) opacity-80'
+                    : opt.available > 0
+                      ? '!border-(--border-color) !bg-(--bg-card) !text-(--text-main)'
+                      : '!border-dashed !border-(--border-warning) !bg-(--bg-card) !text-(--text-main)'
               "
               @click="selectDimensionValue(dim.key, opt.value)"
             >
@@ -546,7 +564,6 @@
               :aria-label="t('sales.preorder.extraPreorderQtyLabel', '本次需额外预订数量')"
               :decrease-label="t('common.decrease', '减少')"
               :increase-label="t('common.increase', '增加')"
-              @update:model-value="enableNumPop = true"
             />
           </div>
         </div>
@@ -766,6 +783,7 @@ import {
 } from '@/composables/sales/useSalesPreorderBag';
 import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
 import { useSalesFavorites } from '@/composables/sales/useSalesFavorites';
+import { useSalesProductActions } from '@/composables/sales/useSalesProductActions';
 import {
   SALES_HERO_TRANSITION_NAME,
   getSeedProduct,
@@ -793,18 +811,16 @@ const route = useRoute();
 const router = useRouter();
 const salesContext = inject('salesContext', {});
 const activeSalesStoreId = salesContext?.activeSalesStoreId || ref(null);
-const { t } = useI18n();
-const {
-  addToast,
-  success: showSuccessToast,
-  warning: showWarningToast,
-} = useToast();
+const { t, locale } = useI18n();
+const { addToast } = useToast();
 const { loadSalesProduct, error } = useSalesProducts();
 const { activeHeroProductId } = useSalesTransition();
-const { heroCollapsed: scrollHeroCollapsed } = useSalesScrollChrome({ heroThreshold: 240 });
+const { heroCollapsed: scrollHeroCollapsed } = useSalesScrollChrome({
+  heroThreshold: 240,
+  includeSafeAreaTop: true,
+});
 const {
   totalPreorderQty: bagTotalQty,
-  addItem: addBagItem,
   getItemQty: getBagItemQty,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
@@ -812,14 +828,13 @@ const {
   bagCatching,
   bagCatchPulse,
   resolveDisplayBagQty,
-  launchFlyToBag,
 } = useSalesFlyToBag();
 const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
 const {
   isFavorited,
   isProductPending,
-  toggleFavorite,
 } = useSalesFavorites();
+const { addVariantToPreorderBag, handleToggleProductFavorite } = useSalesProductActions();
 
 const isCurrentProductFavorited = computed(() =>
   Boolean(product.value?.id && isFavorited(product.value.id))
@@ -827,22 +842,11 @@ const isCurrentProductFavorited = computed(() =>
 
 const handleDetailFavoriteClick = async () => {
   if (!product.value?.id) return;
-  const res = await toggleFavorite(product.value);
-  if (!res.ok) {
-    if (res.error) addToast({ message: res.error, type: 'error' });
-    return;
-  }
-  addToast({
-    message: res.favorited
-      ? t('sales.favorites.addedToast', '已加入收藏')
-      : t('sales.favorites.removedToast', '已取消收藏'),
-    type: res.favorited ? 'success' : 'info',
-  });
+  await handleToggleProductFavorite(product.value, { notifyOnSuccess: true });
 };
 
 const loading = ref(true);
 const hydratingVariants = ref(false);
-const enableNumPop = ref(false);
 const product = ref(null);
 const selectedOptions = reactive({});
 const selectedVariantId = ref('');
@@ -867,20 +871,37 @@ const disconnectHeroObserver = () => {
   }
 };
 
+const readSafeAreaTopPx = () => {
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return 0;
+  try {
+    const raw = getComputedStyle(document.documentElement)
+      .getPropertyValue('--sales-safe-area-top')
+      .trim();
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+};
+
 watch(heroGalleryWrapRef, (el) => {
   disconnectHeroObserver();
   if (!el || typeof IntersectionObserver !== 'function') {
     observerHeroCollapsed.value = null;
     return;
   }
+  const safeTop = Math.round(readSafeAreaTopPx());
+  const topOffset = 64 + safeTop;
+  const collapseBottom = 72 + safeTop;
   heroObserver = new IntersectionObserver(
     (entries) => {
       const entry = entries[0];
       if (!entry) return;
-      observerHeroCollapsed.value = !entry.isIntersecting && entry.boundingClientRect.bottom <= 72;
+      observerHeroCollapsed.value =
+        !entry.isIntersecting && entry.boundingClientRect.bottom <= collapseBottom;
     },
     {
-      rootMargin: '-64px 0px 0px 0px',
+      rootMargin: `-${topOffset}px 0px 0px 0px`,
       threshold: 0,
     }
   );
@@ -976,6 +997,7 @@ const dimensionRows = computed(() => {
           value: val,
           available,
           replenishment,
+          compatible: compatibleVariants.length > 0,
           selectable: pool.length > 0,
         };
       });
@@ -1050,7 +1072,11 @@ const activeRetailPrice = computed(() => {
 });
 
 const formattedRetailPrice = computed(() =>
-  formatEditorialPrice(activeRetailPrice.value, product.value?.currency || 'CNY')
+  formatEditorialPrice(
+    activeRetailPrice.value,
+    product.value?.currency || 'CNY',
+    locale?.value || 'zh-CN'
+  )
 );
 
 const collapsedSubline = computed(() => {
@@ -1178,12 +1204,10 @@ const syncSelectionFromVariant = (variant) => {
 };
 
 const selectFlatVariant = (variantId) => {
-  enableNumPop.value = true;
   selectedVariantId.value = variantId;
 };
 
 const selectDimensionValue = (dimKey, val) => {
-  enableNumPop.value = true;
   selectedOptions[dimKey] = val;
   // 无现货在售规格同样可直接精准选中，不再跳回其他有货组合
   const exactMatch = normalizedVariants.value.find((v) =>
@@ -1204,6 +1228,15 @@ const selectDimensionValue = (dimKey, val) => {
     syncSelectionFromVariant(fallbackMatch);
     activeImageIndex.value = 0;
     preorderQty.value = 1;
+    const switchedSpec = Object.values(fallbackMatch._options || {})
+      .filter(Boolean)
+      .join(' / ');
+    if (switchedSpec && typeof addToast === 'function') {
+      addToast({
+        message: t('sales.detail.autoSwitchedVariantToast', { spec: switchedSpec }),
+        type: 'info',
+      });
+    }
   }
 };
 
@@ -1211,7 +1244,6 @@ const fetchDetail = async () => {
   const requestId = ++detailRequestId;
   // 切换商品时立即清理上一款商品的规格选态与数量，避免 hydrate 期间底栏残留旧信息
   resetSelectionState();
-  enableNumPop.value = false;
   observerHeroCollapsed.value = null;
 
   if (!productId.value) {
@@ -1266,39 +1298,34 @@ const handleAddToBag = (sourceEvent) => {
   );
   const stock = activeAvailableQty.value;
   const qty = Math.max(1, Math.trunc(Number(preorderQty.value || 1)));
-  const res = addBagItem({
-    productId: product.value.id,
-    variantId: selectedVariant.value.id,
-    productName: product.value.name,
-    brand: product.value.brand || '',
-    series: product.value.series || '',
-    category: product.value.category || '',
-    sku: activeSku.value,
-    specLabel: spec.specLabel,
-    color: spec.color,
-    size: spec.size,
-    material: spec.material,
-    imageUrl: activeImageUrl.value || null,
-    availableStock: stock,
-    replenishmentQuantity: activeReplenishmentQty.value,
-    preorderQty: qty,
-  });
-  if (!res.ok) {
-    showWarningToast(t('sales.bag.fullLimit', '预订袋最多可添加 50 项商品'));
-    return;
-  }
-  launchFlyToBag({ sourceEvent, imageUrl: activeImageUrl.value || null, qty });
+  const res = addVariantToPreorderBag(
+    {
+      productId: product.value.id,
+      variantId: selectedVariant.value.id,
+      productName: product.value.name,
+      brand: product.value.brand || '',
+      series: product.value.series || '',
+      category: product.value.category || '',
+      sku: activeSku.value,
+      specLabel: spec.specLabel,
+      color: spec.color,
+      size: spec.size,
+      material: spec.material,
+      imageUrl: activeImageUrl.value || null,
+      unitPrice: activeRetailPrice.value,
+      currency: selectedVariant.value.currency || product.value.currency || 'CNY',
+      availableStock: stock,
+      replenishmentQuantity: activeReplenishmentQty.value,
+      preorderQty: qty,
+    },
+    { sourceEvent }
+  );
+  if (!res.ok) return;
   justAddedToBag.value = true;
   clearTimeout(addedFeedbackTimer);
   addedFeedbackTimer = setTimeout(() => {
     justAddedToBag.value = false;
   }, 1400);
-
-  showSuccessToast(
-    stock > 0
-      ? t('sales.bag.addedWithStockToast', { stock, qty, total: res.item.preorderQty })
-      : t('sales.bag.addedZeroStockToast', { qty, total: res.item.preorderQty })
-  );
 };
 
 const goCreatePreOrder = () => {

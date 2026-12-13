@@ -65,6 +65,7 @@ describe('Loading & Download Motion Components', () => {
     const wrapper = mount(DownloadProgressPanel, {
       global: {
         stubs: {
+          Teleport: true,
           AppIcon: true,
         },
       },

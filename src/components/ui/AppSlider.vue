@@ -9,20 +9,24 @@
       </span>
     </div>
 
-    <input
-      :id="inputId"
-      :value="modelValue"
-      type="range"
-      :min="min"
-      :max="max"
-      :step="step"
-      :disabled="disabled"
-      class="app-slider h-2 w-full cursor-pointer appearance-none rounded-full bg-(--bg-muted) transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
-      @input="$emit('update:modelValue', $event.target.value)"
-      @change="$emit('change', $event.target.value)"
-    />
+    <div class="flex min-h-8 items-center">
+      <input
+        :id="inputId"
+        :value="modelValue"
+        type="range"
+        :min="min"
+        :max="max"
+        :step="step"
+        :disabled="disabled"
+        :aria-valuetext="valueText || undefined"
+        :aria-describedby="hint ? `${inputId}-hint` : undefined"
+        class="app-slider h-2 w-full cursor-pointer appearance-none rounded-full bg-(--border-color) transition-opacity focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        @input="handleInput"
+        @change="handleChange"
+      />
+    </div>
 
-    <p v-if="hint" class="text-xs text-(--text-secondary)">
+    <p v-if="hint" :id="`${inputId}-hint`" class="text-xs text-(--text-secondary)">
       {{ hint }}
     </p>
   </div>
@@ -68,36 +72,67 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  /** 开启后 update:modelValue 与 change 发射 Number 而非原始字符串 */
+  numeric: {
+    type: Boolean,
+    default: false,
+  },
 });
 
-defineEmits(['update:modelValue', 'change']);
+const emit = defineEmits(['update:modelValue', 'change']);
 
 const uid = useId();
 const inputId = computed(() => props.id || uid);
+
+function normalizeValue(raw) {
+  if (!props.numeric) return raw;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : raw;
+}
+
+function handleInput(event) {
+  emit('update:modelValue', normalizeValue(event.target.value));
+}
+
+function handleChange(event) {
+  emit('change', normalizeValue(event.target.value));
+}
 </script>
 
 <style scoped>
-/* appearance-none 会移除原生手柄，必须为各引擎显式提供 thumb 样式 */
+/* appearance-none 会移除原生手柄，为各引擎显式提供 20px（触控设备 24px）手柄 */
 .app-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 1rem;
-  height: 1rem;
+  width: 1.25rem;
+  height: 1.25rem;
   border-radius: 9999px;
-  border: none;
+  border: 2px solid var(--bg-card);
   background: var(--color-primary);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
   cursor: pointer;
 }
 
 .app-slider::-moz-range-thumb {
-  width: 1rem;
-  height: 1rem;
+  width: 1.25rem;
+  height: 1.25rem;
   border-radius: 9999px;
-  border: none;
+  border: 2px solid var(--bg-card);
   background: var(--color-primary);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .app-slider::-webkit-slider-thumb {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+
+  .app-slider::-moz-range-thumb {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
 }
 
 .app-slider:focus-visible::-webkit-slider-thumb {
@@ -110,5 +145,17 @@ const inputId = computed(() => props.id || uid);
   box-shadow:
     0 0 0 3px var(--color-primary),
     0 1px 3px rgb(0 0 0 / 0.25);
+}
+
+@media (forced-colors: active) {
+  .app-slider {
+    border: 1px solid CanvasText;
+  }
+
+  .app-slider::-webkit-slider-thumb,
+  .app-slider::-moz-range-thumb {
+    background: Highlight;
+    border: 2px solid CanvasText;
+  }
 }
 </style>

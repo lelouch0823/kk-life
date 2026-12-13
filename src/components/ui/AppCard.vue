@@ -7,11 +7,12 @@
     :class="[
       borderClass,
       clickable
-        ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-lg focus-visible:-translate-y-0.5 focus-visible:shadow-lg active:scale-[0.99] active:shadow-sm'
+        ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-lg focus-visible:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:shadow-lg focus:outline-none active:scale-[0.99] active:shadow-sm'
         : 'shadow-card',
     ]"
     @click="clickable && $emit('click', $event)"
     @keydown="handleKeydown"
+    @keyup="handleKeyup"
   >
     <div
       v-if="$slots.header || indicator"
@@ -33,7 +34,8 @@
     <!-- Glow effect (if enabled) -->
     <div
       v-if="glow"
-      class="absolute -top-6 -right-6 rounded-full p-12 opacity-20 blur-2xl transition-transform group-hover:opacity-40"
+      aria-hidden="true"
+      class="pointer-events-none absolute -top-6 -right-6 rounded-full p-12 opacity-20 blur-2xl transition-opacity group-hover:opacity-40"
       :class="blobClass"
     ></div>
 
@@ -65,10 +67,20 @@ const props = defineProps({
 
 const emit = defineEmits(['click']);
 
-// 可点击卡片对键盘用户可用：Enter/Space 触发与点击一致的行为
+// 仅当焦点位于卡片自身时响应 Enter/Space，防止误吞内部按钮或输入框按键
 const handleKeydown = (e) => {
-  if (!props.clickable) return;
-  if (e.key === 'Enter' || e.key === ' ') {
+  if (!props.clickable || e.target !== e.currentTarget) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    emit('click', e);
+  } else if (e.key === ' ') {
+    e.preventDefault();
+  }
+};
+
+const handleKeyup = (e) => {
+  if (!props.clickable || e.target !== e.currentTarget) return;
+  if (e.key === ' ') {
     e.preventDefault();
     emit('click', e);
   }

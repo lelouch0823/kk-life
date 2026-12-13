@@ -3,7 +3,9 @@
     :model-value="modelValue"
     :title="t('member.transfersTitle', '门店调拨工作台')"
     size="xl"
-    @update:model-value="$emit('update:modelValue', $event)"
+    :closable="!creating && !busyTransferId"
+    :close-on-backdrop="!creating && !busyTransferId"
+    @update:model-value="!creating && !busyTransferId && $emit('update:modelValue', $event)"
   >
     <div class="space-y-4">
       <!-- 顶部筛选与发起调拨入口 -->
@@ -13,7 +15,7 @@
             v-model="statusFilter"
             :options="statusFilterOptions"
             size="sm"
-            @update:model-value="reloadTransfers"
+            @update:model-value="reloadTransfers(1)"
           />
         </div>
 
@@ -22,7 +24,7 @@
             variant="ghost"
             size="sm"
             :loading="transfersLoading"
-            @click="reloadTransfers"
+            @click="reloadTransfers(currentPage)"
           >
             <template #icon-left>
               <AppIcon name="arrow-path" class="size-4" />
@@ -89,6 +91,14 @@
           </AppButton>
         </div>
 
+        <div
+          v-if="variantSearchError || variantSearchFeedback"
+          class="text-xs"
+          :class="variantSearchError ? 'text-(--color-danger-text)' : 'text-(--text-muted)'"
+        >
+          {{ variantSearchError || variantSearchFeedback }}
+        </div>
+
         <form class="space-y-3" @submit.prevent="handleCreateTransfer">
           <div v-if="variantOptions.length > 0">
             <label class="mb-1 block text-xs font-medium text-(--text-secondary)">
@@ -112,12 +122,19 @@
             </div>
             <AppInput
               v-model="createForm.quantity"
+              type="number"
               numeric
+              min="1"
+              step="1"
               :label="t('member.transferQuantity', '调拨数量')"
               placeholder="1"
               required
             />
           </div>
+
+          <p v-if="createFormError" class="text-xs text-(--color-danger-text)">
+            {{ createFormError }}
+          </p>
 
           <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div class="flex-1">
@@ -246,7 +263,7 @@
               size="sm"
               class="text-(--color-danger-text)"
               :disabled="busyTransferId === item.id"
-              @click="handleAction(item.id, 'cancel')"
+              @click="requestCancelTransfer(item)"
             >
               {{
                 item.status === 'in_transit'
@@ -257,8 +274,30 @@
           </div>
         </div>
       </div>
+
+      <div v-if="transfersPagination.totalPages > 1" class="pt-2">
+        <Pagination
+          :current-page="currentPage"
+          :total-pages="transfersPagination.totalPages"
+          @change="reloadTransfers"
+        />
+      </div>
     </div>
   </Modal>
+
+  <ConfirmDialog
+    v-model="cancelConfirm.show"
+    type="danger"
+    :title="cancelConfirmTitle"
+    :message="cancelConfirmMessage"
+    :confirm-text="
+      cancelConfirm.target?.status === 'in_transit'
+        ? t('member.transferActionCancelRefund', '取消并回滚')
+        : t('common.confirm', '确认')
+    "
+    :loading="Boolean(busyTransferId && busyTransferId === cancelConfirm.target?.id)"
+    @confirm="confirmCancelTransfer"
+  />
 </template>
 
 <script setup>
@@ -267,6 +306,8 @@ import { useAuth } from '@/composables/useAuth';
 import { useStoreInventory } from '@/composables/useStoreInventory';
 import { useI18n } from '@/composables/useI18n';
 import Modal from '@/components/ui/Modal.vue';
+import Pagination from '@/components/ui/Pagination.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -286,12 +327,15 @@ const {
   transfers,
   transfersLoading,
   transfersError,
+  transfersPagination,
   transferPeers,
+  variantSearchError,
   loadTransfers,
   loadTransferPeers,
   createTransfer,
   transitionTransfer,
   searchVariantOptions,
+  resetTransferIdempotency,
 } = useStoreInventory();
 
 const isGlobalWriteUser = computed(() => {
@@ -319,12 +363,46 @@ const canCancelTransfer = (item) => {
 };
 
 const statusFilter = ref('');
+const currentPage = ref(1);
 const showCreateForm = ref(false);
 const variantSearchKeyword = ref('');
 const searchingVariants = ref(false);
 const searchedVariants = ref([]);
+const variantSearchFeedback = ref('');
+const createFormError = ref('');
 const creating = ref(false);
 const busyTransferId = ref('');
+const cancelConfirm = reactive({
+  show: false,
+  target: null,
+});
+
+const cancelConfirmTitle = computed(() =>
+  cancelConfirm.target?.status === 'in_transit'
+    ? t('inventoryDashboard.storeTransfer.cancelInTransitTitle', '确认取消在途调拨并回滚库存')
+    : t('inventoryDashboard.storeTransfer.cancelTitle', '确认取消调拨单')
+);
+
+const cancelConfirmMessage = computed(() => {
+  const target = cancelConfirm.target;
+  if (!target) return '';
+  if (target.status === 'in_transit') {
+    return t(
+      'inventoryDashboard.storeTransfer.cancelInTransitMessage',
+      '调拨单 {transferNo} 已发出在途，取消后将把 {qty} 件库存回滚至调出门店「{fromStore}」，确认继续？',
+      {
+        transferNo: target.transferNo || target.id,
+        qty: target.quantity,
+        fromStore: target.fromStoreName || target.fromStoreId,
+      }
+    );
+  }
+  return t(
+    'inventoryDashboard.storeTransfer.cancelMessage',
+    '确定要取消调拨单 {transferNo} 吗？',
+    { transferNo: target.transferNo || target.id }
+  );
+});
 
 const createForm = reactive({
   fromStoreId: '',
@@ -384,9 +462,12 @@ const statusBadgeClass = (status) => {
   return 'bg-(--bg-muted) text-(--text-secondary)';
 };
 
-const reloadTransfers = async () => {
+const reloadTransfers = async (page = currentPage.value) => {
+  const targetPage = typeof page === 'number' && page >= 1 ? page : 1;
+  currentPage.value = targetPage;
   await loadTransfers({
     status: statusFilter.value || undefined,
+    page: targetPage,
     limit: 50,
   });
 };
@@ -394,11 +475,17 @@ const reloadTransfers = async () => {
 const handleSearchVariants = async () => {
   if (!variantSearchKeyword.value.trim() || searchingVariants.value) return;
   searchingVariants.value = true;
+  variantSearchFeedback.value = '';
   try {
     const results = await searchVariantOptions(variantSearchKeyword.value);
     searchedVariants.value = results;
     if (results.length > 0) {
       createForm.variantId = results[0].variantId;
+    } else if (!variantSearchError.value) {
+      variantSearchFeedback.value = t(
+        'member.storeInventoryNoVariantFound',
+        '未找到匹配的商品规格，请更换商品名或 SKU 重试'
+      );
     }
   } finally {
     searchingVariants.value = false;
@@ -407,22 +494,37 @@ const handleSearchVariants = async () => {
 
 const handleCreateTransfer = async () => {
   if (creating.value) return;
-  const qty = Math.trunc(Number(createForm.quantity));
-  if (!Number.isFinite(qty) || qty <= 0) return;
+  createFormError.value = '';
+  const rawQty = String(createForm.quantity ?? '').trim();
+  const parsedQty = rawQty === '' ? Number.NaN : Number(rawQty);
+  if (rawQty === '' || !Number.isFinite(parsedQty) || !Number.isInteger(parsedQty) || parsedQty <= 0) {
+    createFormError.value = t(
+      'inventoryDashboard.storeTransfer.invalidQty',
+      '请输入大于 0 的整数调拨数量'
+    );
+    return;
+  }
+  if (!createForm.fromStoreId || !createForm.toStoreId || createForm.fromStoreId === createForm.toStoreId) {
+    createFormError.value = t(
+      'inventoryDashboard.storeTransfer.sameStoreError',
+      '调出门店与调入门店不能相同'
+    );
+    return;
+  }
   creating.value = true;
   try {
     const created = await createTransfer({
       fromStoreId: createForm.fromStoreId,
       toStoreId: createForm.toStoreId,
       variantId: createForm.variantId,
-      quantity: qty,
+      quantity: parsedQty,
       note: createForm.note.trim() || undefined,
     });
     if (created) {
       showCreateForm.value = false;
       createForm.note = '';
       createForm.quantity = '1';
-      await reloadTransfers();
+      await reloadTransfers(1);
     }
   } finally {
     creating.value = false;
@@ -435,7 +537,29 @@ const handleAction = async (id, action) => {
   try {
     const updated = await transitionTransfer(id, action);
     if (updated) {
-      await reloadTransfers();
+      await reloadTransfers(currentPage.value);
+    }
+  } finally {
+    busyTransferId.value = '';
+  }
+};
+
+const requestCancelTransfer = (item) => {
+  if (busyTransferId.value) return;
+  cancelConfirm.target = item;
+  cancelConfirm.show = true;
+};
+
+const confirmCancelTransfer = async () => {
+  const target = cancelConfirm.target;
+  if (!target || busyTransferId.value) return;
+  busyTransferId.value = target.id;
+  try {
+    const updated = await transitionTransfer(target.id, 'cancel');
+    if (updated) {
+      cancelConfirm.show = false;
+      cancelConfirm.target = null;
+      await reloadTransfers(currentPage.value);
     }
   } finally {
     busyTransferId.value = '';
@@ -445,19 +569,36 @@ const handleAction = async (id, action) => {
 watch(
   () => props.modelValue,
   async (open) => {
-    if (open) {
+    resetTransferIdempotency();
+    createFormError.value = '';
+    variantSearchFeedback.value = '';
+    cancelConfirm.show = false;
+    cancelConfirm.target = null;
+
+    if (!open) {
+      statusFilter.value = '';
+      currentPage.value = 1;
       showCreateForm.value = false;
-      await Promise.all([reloadTransfers(), loadTransferPeers()]);
-      if (localInventoryStores.value.length >= 2) {
-        const ownFirst = localInventoryStores.value.find((s) => managedStoreIdSet.value.has(s.id));
-        if (ownFirst) {
-          const otherFirst = localInventoryStores.value.find((s) => s.id !== ownFirst.id);
-          createForm.fromStoreId = otherFirst?.id || localInventoryStores.value[0].id;
-          createForm.toStoreId = ownFirst.id;
-        } else {
-          createForm.fromStoreId = localInventoryStores.value[0].id;
-          createForm.toStoreId = localInventoryStores.value[1].id;
-        }
+      variantSearchKeyword.value = '';
+      searchedVariants.value = [];
+      createForm.variantId = '';
+      createForm.quantity = '1';
+      createForm.note = '';
+      return;
+    }
+
+    showCreateForm.value = false;
+    currentPage.value = 1;
+    await Promise.all([reloadTransfers(1), loadTransferPeers()]);
+    if (localInventoryStores.value.length >= 2) {
+      const ownFirst = localInventoryStores.value.find((s) => managedStoreIdSet.value.has(s.id));
+      if (ownFirst) {
+        const otherFirst = localInventoryStores.value.find((s) => s.id !== ownFirst.id);
+        createForm.fromStoreId = otherFirst?.id || localInventoryStores.value[0].id;
+        createForm.toStoreId = ownFirst.id;
+      } else {
+        createForm.fromStoreId = localInventoryStores.value[0].id;
+        createForm.toStoreId = localInventoryStores.value[1].id;
       }
     }
   }

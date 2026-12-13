@@ -6,6 +6,8 @@
  * @module lib/db/errors
  */
 
+import { BadRequestError, ConflictError } from '../hono/errors.js';
+
 function normalizeErrorMessage(error) {
   if (error && typeof error === 'object' && 'message' in error && error.message !== undefined) {
     return String(error.message).toLowerCase();
@@ -114,4 +116,77 @@ export function isD1QuotaExceededError(error) {
     msg.includes('daily row read limit') ||
     (msg.includes('d1_error') && msg.includes('quota'))
   );
+}
+
+/**
+ * 从 SQLite/D1 UNIQUE 约束错误文本中提取冲突目标（如 `products.spu`、`variant_upstream_codes.system_code_norm`）。
+ *
+ * @param {unknown} error
+ * @returns {string|null}
+ */
+export function extractUniqueConstraintTarget(error) {
+  if (!isUniqueConstraintError(error)) return null;
+  const raw =
+    error && typeof error === 'object' && 'message' in error && error.message !== undefined
+      ? String(error.message)
+      : String(error || '');
+  const match = raw.match(/unique constraint failed:\s*([a-zA-Z0-9_.,\s]+)/i);
+  if (!match) return null;
+  const normalized = match[1]
+    .trim()
+    .replace(/\s*,\s*/g, ',')
+    .replace(/\s+.*$/, '');
+  return normalized || null;
+}
+
+/**
+ * 将 SQLite/D1 约束或并发断言错误统一映射为标准 AppError（非约束错误返回 null）。
+ *
+ * @param {unknown} error
+ * @param {{
+ *   conflictMessage?: string,
+ *   uniqueMessage?: string,
+ *   uniqueByTarget?: Record<string, string>,
+ *   checkMessage?: string,
+ *   foreignKeyMessage?: string,
+ *   notNullMessage?: string,
+ * }} [overrides]
+ * @returns {import('../hono/errors.js').AppError|null}
+ */
+export function mapDbConstraintError(error, overrides = {}) {
+  if (isPreviousWriteAssertionError(error)) {
+    return new ConflictError(
+      overrides.conflictMessage || '并发冲突：目标记录状态已变化，请刷新后重试'
+    );
+  }
+
+  if (isUniqueConstraintError(error)) {
+    const target = extractUniqueConstraintTarget(error);
+    const targetMap = overrides.uniqueByTarget || {};
+    let customMessage = null;
+    if (target) {
+      customMessage =
+        targetMap[target] ||
+        targetMap[target.toLowerCase()] ||
+        Object.entries(targetMap).find(([key]) =>
+          target.toLowerCase().includes(key.toLowerCase())
+        )?.[1] ||
+        null;
+    }
+    return new ConflictError(customMessage || overrides.uniqueMessage || '存在重复的唯一约束值');
+  }
+
+  if (isCheckConstraintError(error)) {
+    return new BadRequestError(overrides.checkMessage || '提交的数据不满足数据库约束条件');
+  }
+
+  if (isNotNullError(error)) {
+    return new BadRequestError(overrides.notNullMessage || '缺少必填字段');
+  }
+
+  if (isForeignKeyError(error)) {
+    return new BadRequestError(overrides.foreignKeyMessage || '关联资源不存在或已被引用');
+  }
+
+  return null;
 }

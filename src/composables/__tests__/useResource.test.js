@@ -250,7 +250,7 @@ describe('useResource Composable Full Coverage', () => {
 
     expect(ok).toBe(false);
     expect(mockAuthFetch).toHaveBeenCalledTimes(1);
-    expect(errorCode.value).toBe('NETWORK_ERROR');
+    expect(errorCode.value).toBe('NOT_FOUND');
   });
 
   it('loadItems should expose unauthorized and server error states without forbidden toast leakage', async () => {
@@ -493,5 +493,92 @@ describe('useResource Composable Full Coverage', () => {
       expect.stringContaining('/api/products-cache-bypass?'),
       expect.objectContaining({ cache: 'no-store' })
     );
+  });
+
+  it('rolls back updateItem and deleteItem accurately by idKey even after concurrent reorder or AbortError', async () => {
+    let rejectUpdate;
+    mockAuthFetch.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectUpdate = reject;
+        })
+    );
+
+    const resource = useResource('/api/rollback-by-id', { cache: false });
+    resource.items.value = [
+      { id: 'a', name: 'A-orig' },
+      { id: 'b', name: 'B-orig' },
+    ];
+
+    const pendingUpdate = resource.updateItem('a', { name: 'A-optimistic' });
+    expect(resource.items.value[0].name).toBe('A-optimistic');
+
+    // 并发重排列表：把 id='a' 移到索引 1
+    resource.items.value = [resource.items.value[1], resource.items.value[0]];
+
+    // 即便遇到 AbortError，乐观更新也必须按 id 精准回滚到索引 1，绝不污染索引 0 的 id='b'
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    rejectUpdate(abortErr);
+    await expect(pendingUpdate).resolves.toBe(false);
+
+    expect(resource.items.value).toEqual([
+      { id: 'b', name: 'B-orig' },
+      { id: 'a', name: 'A-orig' },
+    ]);
+
+    // deleteItem 遇到 AbortError 也必须恢复原元素并还原 pagination.total
+    mockAuthFetch.mockRejectedValueOnce(abortErr);
+    resource.pagination.total = 2;
+    await expect(resource.deleteItem('b')).resolves.toBe(false);
+    expect(resource.items.value.map((x) => x.id)).toEqual(['b', 'a']);
+    expect(resource.pagination.total).toBe(2);
+  });
+
+  it('clones cached snapshots so in-place mutations cannot corrupt cache entries', async () => {
+    mockAuthFetch.mockResolvedValueOnce({
+      json: () =>
+        Promise.resolve({
+          success: true,
+          data: [{ id: 'c-1', nested: { label: 'clean' } }],
+        }),
+    });
+
+    const resource = useResource('/api/cache-deep-clone', { cache: true });
+    await resource.loadItems({ page: 1 });
+    resource.items.value[0].nested.label = 'mutated-locally';
+
+    await resource.loadItems({ page: 1 });
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    expect(resource.items.value[0].nested.label).toBe('clean');
+  });
+
+  it('retries TIMEOUT errors and immediately aborts backoff delay when abort() is called', async () => {
+    const timeoutErr = Object.assign(new Error('Request timeout'), { code: 'TIMEOUT' });
+    mockAuthFetch.mockRejectedValueOnce(timeoutErr).mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ success: true, data: [{ id: 'ok-1' }] }),
+    });
+
+    const resource = useResource('/api/timeout-retry', {
+      cache: false,
+      retryCount: 1,
+      retryDelay: 5,
+    });
+    await expect(resource.loadItems({}, true)).resolves.toBe(true);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+
+    // 退避等待期间调用 abort() 必须立刻返回，不等待长达数秒的 retryDelay
+    mockAuthFetch.mockRejectedValue(timeoutErr);
+    const slowRetryResource = useResource('/api/abort-backoff', {
+      cache: false,
+      retryCount: 2,
+      retryDelay: 60_000,
+    });
+    const pending = slowRetryResource.loadItems({}, true);
+    await Promise.resolve();
+    await Promise.resolve();
+    slowRetryResource.abort();
+    await expect(pending).resolves.toBe(false);
   });
 });

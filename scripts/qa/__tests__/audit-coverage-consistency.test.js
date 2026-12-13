@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildAuditCoverageReport,
@@ -6,7 +8,9 @@ import {
   collectAuditCoverageViolations,
   extractScheduledAuditActionsFromSource,
   extractScheduledAuditPropertyLiterals,
+  loadDeclarations,
 } from '../check-audit-route-coverage.mjs';
+import { normalizeAuditRouteKey } from '../../../functions/lib/hono/_shared/audit-route-contract.js';
 
 describe('audit coverage consistency helpers', () => {
   it('extracts action values from scheduleAuditEvent calls', () => {
@@ -65,11 +69,14 @@ describe('audit coverage consistency helpers', () => {
         }),
         expect.objectContaining({
           file: 'functions/lib/hono/routes/manage/ai.js',
-          key: 'functions/lib/hono/routes/manage/ai.js::POST /report',
+          key: 'functions/lib/hono/routes/manage/ai.js::POST /stream',
           reason: expect.stringContaining('non-mutating'),
           classification: 'non_mutating_post',
         }),
       ])
+    );
+    expect(ignoredAuditRoutes.map((route) => route.key)).not.toContain(
+      'functions/lib/hono/routes/manage/ai.js::POST /report'
     );
     expect(ignoredAuditRoutes.map((route) => route.key)).toContain(
       'functions/lib/hono/routes/manage/files.js::POST /check-hash'
@@ -97,4 +104,40 @@ describe('audit coverage consistency helpers', () => {
       ])
     );
   });
+
+  it('requires every runtimeAssertionLevel="runtime" audit declaration to have a matching runtime alignment test', async () => {
+    const report = await buildAuditCoverageReport();
+    const runtimeAlignmentSource = readFileSync(
+      resolve('functions/lib/hono/_shared/__tests__/audit-runtime-alignment.test.js'),
+      'utf8'
+    );
+    const coveredKeys = new Set(
+      [
+        ...runtimeAlignmentSource.matchAll(
+          /['"`](functions\/lib\/hono\/routes\/[^'"`]+::(?:POST|PUT|PATCH|DELETE)\s+[^'"`]+)['"`]/g
+        ),
+      ].map((match) => match[1])
+    );
+
+    const missingRuntimeTests = [];
+    for (const file of report.routeFiles) {
+      const declarations = await loadDeclarations(file);
+      for (const declaration of declarations) {
+        if (declaration.runtimeAssertionLevel !== 'runtime') continue;
+        const scopedKey = normalizeAuditRouteKey({
+          file,
+          method: declaration.method,
+          path: declaration.path,
+        });
+        if (!coveredKeys.has(scopedKey)) {
+          missingRuntimeTests.push(`${scopedKey} (action=${declaration.action})`);
+        }
+      }
+    }
+
+    expect(
+      missingRuntimeTests,
+      `Missing runtime alignment test coverage for runtimeAssertionLevel="runtime" routes:\n${missingRuntimeTests.join('\n')}`
+    ).toEqual([]);
+  }, 60000);
 });

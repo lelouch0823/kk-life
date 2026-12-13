@@ -209,6 +209,28 @@ describe('utility composables behavior', () => {
     expect(cancelAnimationFrame).toHaveBeenCalled();
   });
 
+  it('advances typewriter by grapheme clusters so Emoji / surrogate pairs are never split mid-frame', () => {
+    const scope = effectScope();
+    const typewriter = scope.run(() => useSmoothTypewriter());
+
+    typewriter.push('🎉🚀中');
+    flushAnimationFrame(10);
+    flushAnimationFrame(30); // 推进 1 个字素簇
+
+    // 首帧输出完整 🎉，绝不能劈成孤立高低代理码元
+    expect(typewriter.displayedContent.value).toBe('🎉');
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(typewriter.displayedContent.value)).toBe(false);
+
+    flushAnimationFrame(50);
+    expect(typewriter.displayedContent.value).toBe('🎉🚀');
+
+    flushAnimationFrame(70);
+    expect(typewriter.displayedContent.value).toBe('🎉🚀中');
+    expect(typewriter.isTyping.value).toBe(false);
+
+    scope.stop();
+  });
+
   it('handles desktop and touch drag sorting flows', () => {
     vi.useFakeTimers();
     vi.stubGlobal('navigator', {

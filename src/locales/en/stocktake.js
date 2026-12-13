@@ -67,6 +67,11 @@ export default {
     // Partial-count disclosure: uncounted rows are skipped by the adjustment
     adjustPartialMessage:
       'System inventory will be adjusted by the counted differences. This cannot be undone. Note: {uncounted} item(s) are uncounted ({counted}/{total} counted) and will NOT be adjusted. Continue?',
+    // Zero-diff confirmation: still submits so backend INV-06 validates post-count drift and finalizes the stocktake
+    adjustNoDiffMessage:
+      'No snapshot differences detected. Submitting will verify any post-count inventory changes against the latest baseline and finalize this stocktake. This action cannot be undone. Continue?',
+    adjustNoDiffPartialMessage:
+      'No snapshot differences detected among counted items. Submitting will verify any post-count inventory changes against the latest baseline and finalize this stocktake. Note: {uncounted} item(s) are uncounted ({counted}/{total} counted) and will NOT be adjusted. This action cannot be undone. Continue?',
     cancelTitle: 'Cancel Stocktake',
     cancelMessage: 'Are you sure you want to cancel this stocktake? This cannot be undone.',
   },
@@ -100,6 +105,11 @@ export default {
   // Empty state
   empty: 'No stocktakes yet',
   emptyHint: 'Click "New Stocktake" to start',
+
+  // Permission
+  permissionDenied: 'Permission Denied for Stocktake',
+  permissionDeniedDesc:
+    'Your role does not have permission to manage stocktakes. Please contact an administrator to assign products:manage.',
 
   // Filter
   filter: {

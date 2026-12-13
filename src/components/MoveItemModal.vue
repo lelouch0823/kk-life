@@ -4,7 +4,7 @@
     :title="t('moveFile.title')"
     size="md"
     body-class="p-0 flex flex-col h-[60vh] min-h-[300px]"
-    :close-on-backdrop="false"
+    :close-on-backdrop="!moving"
     @update:model-value="close"
   >
     <!-- Tree Content -->
@@ -15,7 +15,7 @@
       <div v-else class="space-y-1">
         <!-- Root Option -->
         <div
-          class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 transition-colors"
+          class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
           :class="
             selectedId === rootFolder.id
               ? 'bg-primary/10 text-primary'
@@ -40,7 +40,7 @@
         <div
           v-for="folder in flattenedFolders"
           :key="folder.id"
-          class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 transition-colors"
+          class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
           :class="[
             selectedId === folder.id
               ? 'bg-primary/10 text-primary'
@@ -71,12 +71,17 @@
 
     <!-- Footer -->
     <template #footer>
-      <AppButton variant="secondary" :text="t('moveFile.cancel')" @click="close" />
+      <AppButton
+        variant="secondary"
+        :text="t('moveFile.cancel')"
+        :disabled="moving"
+        @click="close"
+      />
       <AppButton
         variant="primary"
         :text="moving ? t('moveFile.moving') : t('moveFile.move')"
         :loading="moving"
-        :disabled="!selectedId"
+        :disabled="!selectedId || moving"
         @click="confirmMove"
       />
     </template>
@@ -84,9 +89,11 @@
 </template>
 
 <script setup>
-import { ref, watch, computed } from 'vue';
+import { ref, watch, computed, onUnmounted } from 'vue';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -95,13 +102,14 @@ import { API } from '@/utils/constants';
 
 const props = defineProps({
   modelValue: Boolean,
-  itemsToMove: { type: Array, default: () => [] }, // Array of items: { id, type: 'file'|'folder' }
+  itemsToMove: { type: Array, default: () => [] },
 });
 
 const emit = defineEmits(['update:modelValue', 'moved']);
 
 const { addToast } = useToast();
 const { authFetch } = useAuth();
+const { publishDomainRefresh } = useAppRefreshBus();
 const { t } = useI18n();
 
 const loading = ref(false);
@@ -110,7 +118,22 @@ const selectedId = ref(null);
 const flattenedFolders = ref([]);
 const rootFolder = computed(() => ({ id: 'root', name: t('moveFile.root') }));
 
+let fetchController = null;
+
+const abortFetch = () => {
+  if (fetchController) {
+    fetchController.abort();
+    fetchController = null;
+  }
+};
+
+onUnmounted(() => {
+  abortFetch();
+});
+
 const close = () => {
+  if (moving.value) return;
+  abortFetch();
   emit('update:modelValue', false);
   selectedId.value = null;
   flattenedFolders.value = [];
@@ -120,130 +143,133 @@ const selectFolder = (folder) => {
   selectedId.value = folder.id;
 };
 
-// Check if a folder is a valid target
-// Cannot move a folder into itself or its descendants
+// 禁止把文件夹移动到自身或其任意后代目录（基于完整祖先链判定）
+const movingFolderIdSet = computed(
+  () =>
+    new Set(
+      (props.itemsToMove || [])
+        .filter((item) => item.type === 'folder')
+        .map((item) => item.id)
+    )
+);
+
 const isTargetDisabled = (targetFolder) => {
-  if (!targetFolder || !props.itemsToMove.length) return false;
-
-  // If moving folders, check for circular reference
-  const movingFolderIds = props.itemsToMove
-    .filter((item) => item.type === 'folder')
-    .map((item) => item.id);
-
-  if (movingFolderIds.includes(targetFolder.id)) return true;
-
-  // Also need to check if targetFolder is a descendant of any moving folder
-  // But flattenedFolders structure doesn't easily show full ancestry path without traversal
-  // However, we rely on the Backend to catch loop errors as a safety net,
-  // and here we just prevent direct self-selection.
-  // For a robust UI, we should check ancestry.
-
-  // Simple check: Is targetFolder ID inside the list of moving folders?
-  return movingFolderIds.includes(targetFolder.id);
+  if (!targetFolder || movingFolderIdSet.value.size === 0) return false;
+  if (movingFolderIdSet.value.has(targetFolder.id)) return true;
+  if (Array.isArray(targetFolder.ancestorIds)) {
+    return targetFolder.ancestorIds.some((ancestorId) => movingFolderIdSet.value.has(ancestorId));
+  }
+  return false;
 };
 
-// Build Tree from Flat list
+// Build Tree from Flat list with full ancestorIds chain
 const buildTreeAndFlatten = (flatList) => {
-  const map = {};
+  const list = Array.isArray(flatList) ? flatList : [];
+  const map = new Map();
   const roots = [];
 
-  // 1. Initialize map
-  flatList.forEach((item) => {
-    map[item.id] = { ...item, subfolders: [] };
+  list.forEach((item) => {
+    map.set(item.id, { ...item, subfolders: [] });
   });
 
-  // 2. Build Hierarchy
-  flatList.forEach((item) => {
-    if (item.parent_id && map[item.parent_id]) {
-      map[item.parent_id].subfolders.push(map[item.id]);
+  list.forEach((item) => {
+    const parentId = item.parent_id ?? item.parentId ?? null;
+    if (parentId && map.has(parentId) && parentId !== item.id) {
+      map.get(parentId).subfolders.push(map.get(item.id));
     } else {
-      roots.push(map[item.id]);
+      roots.push(map.get(item.id));
     }
   });
 
-  // 3. Flatten with levels
   const result = [];
-  const traverse = (nodes, level) => {
+  const visited = new Set();
+  const traverse = (nodes, level, ancestorIds) => {
     nodes.forEach((node) => {
-      result.push({ ...node, level });
+      if (visited.has(node.id)) return;
+      visited.add(node.id);
+      result.push({ ...node, level, ancestorIds });
       if (node.subfolders && node.subfolders.length) {
-        traverse(node.subfolders, level + 1);
+        traverse(node.subfolders, level + 1, [...ancestorIds, node.id]);
       }
     });
   };
 
-  traverse(roots, 0);
+  traverse(roots, 0, []);
   return result;
 };
 
 const fetchAllFolders = async () => {
+  abortFetch();
+  const controller = new AbortController();
+  fetchController = controller;
   loading.value = true;
   try {
-    const res = await authFetch(`${API.FOLDERS}?all=true`).then((r) => r.json());
+    const res = await authFetch(`${API.FOLDERS}?all=true`, {
+      signal: controller.signal,
+    }).then((r) => r.json());
 
+    if (controller.signal.aborted) return;
     if (res.success) {
       flattenedFolders.value = buildTreeAndFlatten(res.data);
     }
-  } catch (_e) {
-    addToast({ message: t('moveFile.loadFailed'), type: 'error' });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return;
+    addToast({ message: extractErrorMessage(err, t('moveFile.loadFailed')), type: 'error' });
   } finally {
-    loading.value = false;
+    if (fetchController === controller) {
+      fetchController = null;
+      loading.value = false;
+    }
   }
 };
 
 const confirmMove = async () => {
-  if (!selectedId.value) return;
+  if (!selectedId.value || moving.value) return;
 
   moving.value = true;
-  const targetFolderId = selectedId.value === 'root' ? null : selectedId.value; // Corrected: root is null in DB usually or 'root'?
-  // Backend expects 'root' or valid ID for folders? Actually updateFolder takes parentId.
-  // Check useFileManager moveFolder implementation: it sends { parentId }.
+  const targetFolderId = selectedId.value === 'root' ? null : selectedId.value;
 
-  // Let's split items by type
   const files = props.itemsToMove.filter((i) => i.type === 'file').map((i) => i.id);
   const folders = props.itemsToMove.filter((i) => i.type === 'folder').map((i) => i.id);
 
   try {
-    // Batch move files
     if (files.length > 0) {
       const res = await authFetch(`${API.FILES}/batch/move`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ids: files,
-          targetFolderId: targetFolderId === 'root' ? null : targetFolderId,
-        }), // DB usually treats null as root for parent_id
+          targetFolderId,
+        }),
       }).then((r) => r.json());
       if (!res.success) throw new Error(res.message || t('moveFile.opFailed'));
     }
 
-    // Move folders individually (since we don't have batch move folder API yet, or we reuse updateFolder)
-    // Actually we can implement batch move folder in backend later, but for now loop
     if (folders.length > 0) {
-      // Parallelize
       await Promise.all(
         folders.map((id) =>
           authFetch(`${API.FOLDERS}/${id}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ parentId: targetFolderId === 'root' ? null : targetFolderId }),
+            body: JSON.stringify({ parentId: targetFolderId }),
           })
             .then((r) => r.json())
             .then((res) => {
-              if (!res.success) throw new Error(res.message);
+              if (!res.success) throw new Error(res.message || t('moveFile.opFailed'));
             })
         )
       );
     }
 
     addToast({ message: t('moveFile.moveSuccess'), type: 'success' });
+    publishDomainRefresh('files');
     emit('moved');
+    moving.value = false;
     close();
   } catch (err) {
-    // 文件批移可能已成功而文件夹部分失败：此时界面必须刷新以反映
-    // 已发生的移动，否则父列表与服务器状态不一致
+    publishDomainRefresh('files');
     emit('moved');
-    addToast({ message: err.message || t('moveFile.opFailed'), type: 'error' });
+    addToast({ message: extractErrorMessage(err, t('moveFile.opFailed')), type: 'error' });
   } finally {
     moving.value = false;
   }
@@ -255,6 +281,8 @@ watch(
     if (val) {
       fetchAllFolders();
       selectedId.value = null;
+    } else {
+      abortFetch();
     }
   }
 );

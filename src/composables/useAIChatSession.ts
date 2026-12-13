@@ -1,14 +1,13 @@
-import { getCurrentScope, onScopeDispose } from 'vue';
-import { useStorage } from '@vueuse/core';
+import { getCurrentScope, onScopeDispose, ref, type Ref } from 'vue';
 import { renderMarkdown, fixIncompleteMarkdown } from '@/utils/ai-markdown';
 import { throttle } from '@/utils/performance';
-import { registerSessionCleanup } from '@/utils/session-cleanup';
-import { storageRemove } from '@/utils/storage';
+import { registerSessionStore } from '@/utils/session-cleanup';
+import { storageGet, storageRemove, storageSet } from '@/utils/storage';
 
 const DEFAULT_AI_CHAT_STORAGE_KEY = 'ai-chat-messages-v2';
 
-registerSessionCleanup(() => {
-  storageRemove(DEFAULT_AI_CHAT_STORAGE_KEY);
+registerSessionStore({
+  storageKeys: [DEFAULT_AI_CHAT_STORAGE_KEY],
 });
 
 interface ContentPart {
@@ -23,6 +22,11 @@ interface ChatMessage {
   html: string;
 }
 
+interface StoredChatMessage {
+  role: 'assistant' | 'user';
+  content: string | ContentPart[];
+}
+
 interface AIChatSessionOptions {
   storageKey?: string;
   welcomeContent?: string;
@@ -30,7 +34,10 @@ interface AIChatSessionOptions {
   fixFinalAssistantContent?: (content: string) => string;
 }
 
-function createWelcomeMessage(content: string, renderAssistantHtml: (content: string) => string): ChatMessage {
+function createWelcomeMessage(
+  content: string,
+  renderAssistantHtml: (content: string) => string
+): ChatMessage {
   return {
     role: 'assistant',
     content,
@@ -51,7 +58,10 @@ export function normalizeUserContentParts(content: unknown): ContentPart[] | nul
 
 export function normalizeStoredMessages(
   raw: unknown,
-  { welcomeContent, renderAssistantHtml }: { welcomeContent: string; renderAssistantHtml: (content: string) => string }
+  {
+    welcomeContent,
+    renderAssistantHtml,
+  }: { welcomeContent: string; renderAssistantHtml: (content: string) => string }
 ): ChatMessage[] {
   if (!Array.isArray(raw)) return [createWelcomeMessage(welcomeContent, renderAssistantHtml)];
 
@@ -84,14 +94,41 @@ export function normalizeStoredMessages(
     : [createWelcomeMessage(welcomeContent, renderAssistantHtml)];
 }
 
+/**
+ * 序列化用于 localStorage 离散落盘的精简载荷：
+ * - 剔除冗余 html 字段（恢复时始终经 DOMPurify 重渲染，既降体积又绝不信任落盘 HTML）；
+ * - 剔除巨型 data:image/ base64 图片避免触发 QuotaExceededError 与主线程序列化卡顿。
+ */
+function toPersistableMessages(list: ChatMessage[]): StoredChatMessage[] {
+  const out: StoredChatMessage[] = [];
+  for (const msg of list) {
+    if (msg.role === 'assistant' && typeof msg.content === 'string') {
+      if (!msg.content) continue;
+      out.push({ role: 'assistant', content: msg.content });
+    } else if (msg.role === 'user') {
+      const parts = normalizeUserContentParts(msg.content);
+      if (!parts) continue;
+      const lightweightParts = parts.filter(
+        (part) => !(part.type === 'image_url' && part.image_url?.url?.startsWith('data:'))
+      );
+      if (lightweightParts.length > 0) {
+        out.push({ role: 'user', content: lightweightParts });
+      }
+    }
+  }
+  return out;
+}
+
 export function useAIChatSession(options: AIChatSessionOptions = {}) {
   const storageKey = options.storageKey || DEFAULT_AI_CHAT_STORAGE_KEY;
   const welcomeContent = options.welcomeContent || 'Hello';
   const renderAssistantHtml = options.renderAssistantHtml || renderMarkdown;
   const fixFinalAssistantContent = options.fixFinalAssistantContent || fixIncompleteMarkdown;
 
-  const messages = useStorage<ChatMessage[]>(storageKey, [createWelcomeMessage(welcomeContent, renderAssistantHtml)]);
-  messages.value = normalizeStoredMessages(messages.value, { welcomeContent, renderAssistantHtml });
+  const initialRaw = storageGet<unknown>(storageKey, null);
+  const messages: Ref<ChatMessage[]> = ref(
+    normalizeStoredMessages(initialRaw, { welcomeContent, renderAssistantHtml })
+  );
 
   let pendingAssistantIndex = -1;
 
@@ -101,18 +138,32 @@ export function useAIChatSession(options: AIChatSessionOptions = {}) {
     }
   }, 100);
 
-  const resetMessages = (): void => {
-    messages.value = [createWelcomeMessage(welcomeContent, renderAssistantHtml)];
-    pendingAssistantIndex = -1;
+  /** 仅在离散状态边界落盘（彻底消除流式期间 60fps 深度 watch 同步写盘风暴） */
+  const persistMessages = (): void => {
+    storageSet(storageKey, toPersistableMessages(messages.value));
   };
 
-  const unregisterSessionCleanup = registerSessionCleanup(() => {
-    resetMessages();
-    storageRemove(storageKey);
+  const resetMessages = ({ persist = true }: { persist?: boolean } = {}): void => {
+    renderDraftHtml.cancel();
+    messages.value = [createWelcomeMessage(welcomeContent, renderAssistantHtml)];
+    pendingAssistantIndex = -1;
+    if (persist) {
+      persistMessages();
+    }
+  };
+
+  // 通过两阶段 SessionStorageRegistry 注册：Phase 1 取消节流定时器并重置内存，Phase 2 清除存储键（零回写）
+  const unregisterSessionStore = registerSessionStore({
+    clearMemoryAndTimers: () => {
+      resetMessages({ persist: false });
+    },
+    storageKeys: [storageKey],
   });
+
   if (getCurrentScope()) {
     onScopeDispose(() => {
-      unregisterSessionCleanup();
+      renderDraftHtml.cancel();
+      unregisterSessionStore();
     });
   }
 
@@ -126,6 +177,7 @@ export function useAIChatSession(options: AIChatSessionOptions = {}) {
       html: '',
     };
     messages.value.push(message);
+    persistMessages();
     return message;
   };
 
@@ -149,7 +201,10 @@ export function useAIChatSession(options: AIChatSessionOptions = {}) {
     return draft;
   };
 
-  const applyStreamState = ({ displayedContent = '', fullContent = '' }: { displayedContent?: string; fullContent?: string } = {}): ChatMessage | null => {
+  const applyStreamState = ({
+    displayedContent = '',
+    fullContent = '',
+  }: { displayedContent?: string; fullContent?: string } = {}): ChatMessage | null => {
     const draft = getPendingAssistantDraft();
     if (!draft) return null;
 
@@ -161,6 +216,7 @@ export function useAIChatSession(options: AIChatSessionOptions = {}) {
   };
 
   const finalizeAssistantDraft = (content = ''): ChatMessage | null => {
+    renderDraftHtml.cancel();
     const draft = getPendingAssistantDraft();
     if (!draft) return null;
 
@@ -174,27 +230,43 @@ export function useAIChatSession(options: AIChatSessionOptions = {}) {
     }
 
     pendingAssistantIndex = -1;
+    persistMessages();
     return draft;
   };
 
   const discardEmptyAssistantDraft = (): void => {
+    renderDraftHtml.cancel();
     const draft = getPendingAssistantDraft();
     if (!draft) return;
 
     if (!draft.content && !draft.html) {
-      const index = pendingAssistantIndex >= 0 ? pendingAssistantIndex : messages.value.lastIndexOf(draft);
+      const index =
+        pendingAssistantIndex >= 0 ? pendingAssistantIndex : messages.value.lastIndexOf(draft);
       if (index >= 0) {
         messages.value.splice(index, 1);
       }
     }
     pendingAssistantIndex = -1;
+    persistMessages();
   };
 
   const removeImagesFromLatestUserMessage = (): void => {
-    const lastUserMessage = [...messages.value].reverse().find((item) => item?.role === 'user');
+    let lastUserMessage: ChatMessage | undefined;
+    for (let i = messages.value.length - 1; i >= 0; i -= 1) {
+      if (messages.value[i]?.role === 'user') {
+        lastUserMessage = messages.value[i];
+        break;
+      }
+    }
     const userParts = normalizeUserContentParts(lastUserMessage?.content);
     if (!lastUserMessage || !userParts) return;
     lastUserMessage.content = userParts.filter((part) => part.type !== 'image_url');
+    persistMessages();
+  };
+
+  const clearPersistedHistory = (): void => {
+    resetMessages({ persist: false });
+    storageRemove(storageKey);
   };
 
   return {
@@ -205,6 +277,7 @@ export function useAIChatSession(options: AIChatSessionOptions = {}) {
     finalizeAssistantDraft,
     discardEmptyAssistantDraft,
     resetMessages,
+    clearPersistedHistory,
     removeImagesFromLatestUserMessage,
   };
 }

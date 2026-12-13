@@ -1,6 +1,6 @@
 /**
  * AI 路由层
- * 仅负责参数验证、中间件编排、响应格式化
+ * 仅负责参数校验（Zod + SSRF）、中间件编排、响应格式化与审计事件调度
  * 业务逻辑已下沉到 Service 层：
  * - AIService: /chat 和 /stream 核心流程
  * - AIReportService: /report 数据聚合
@@ -9,16 +9,76 @@
 
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { success } from '../../../../api/utils/response.js';
 import { MSG } from '../../../../api/utils/messages.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { ForbiddenError } from '../../errors.js';
 import { getRequestDataScope } from './orders/authz-helpers.js';
 import { aiRateLimitMiddleware } from '../../middleware/ai-rate-limit.js';
+import { assertSafeExternalUrl } from '../../_shared/url-security.js';
+import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
+import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { AIChatRequestSchema, AIStreamRequestSchema } from '../../schemas/ai.js';
 import { createAIService } from '../../../../services/AIService.js';
 import { createAIReportService } from '../../../../services/AIReportService.js';
 import { createAIConfigService } from '../../../../services/AIConfigService.js';
-import { serializeLogSafe } from '../../../../ai/log-safe-serializer.js';
+import { aiLogger } from '../../../../ai/logger.js';
+
+export const auditRouteDeclarations = declareAuditRoutes([
+  {
+    method: 'POST',
+    path: '/report',
+    domain: 'ai',
+    action: 'ai.report.generate',
+    severity: 'high',
+    targetType: 'ai_report',
+  },
+]);
+
+function assertSafeImageUrlsInMessages(messages = []) {
+  for (const msg of messages) {
+    if (!Array.isArray(msg?.content)) continue;
+    for (const part of msg.content) {
+      if (part?.type !== 'image_url') continue;
+      const url = String(part?.image_url?.url || '').trim();
+      if (/^https:\/\//i.test(url)) {
+        assertSafeExternalUrl(url, { allowHttp: false });
+      }
+    }
+  }
+}
+
+function validateAndNormalizeChatBody(rawBody, schema) {
+  const parsed = schema.safeParse(rawBody);
+  if (!parsed.success) {
+    const firstIssue = parsed.error?.issues?.[0];
+    const message = firstIssue?.message || 'AI 请求体格式无效';
+    return { ok: false, error: message };
+  }
+  try {
+    assertSafeImageUrlsInMessages(parsed.data.messages);
+  } catch (err) {
+    return { ok: false, error: err?.message || '不安全的图片 URL' };
+  }
+  return { ok: true, data: parsed.data };
+}
+
+async function resolveRequestBody(c) {
+  const preRead = c.get('aiRequestBody');
+  if (preRead !== undefined) return { ok: true, body: preRead };
+  try {
+    return { ok: true, body: await c.req.json() };
+  } catch {
+    return { ok: false, error: 'Invalid JSON request body' };
+  }
+}
+
+function resolveRequestConfigService(c) {
+  const existing = c.get('aiConfigService');
+  if (existing) return existing;
+  const service = createAIConfigService(c.env.DB, c.env);
+  c.set('aiConfigService', service);
+  return service;
+}
 
 function buildSafeStreamErrorPayload(err) {
   if (err?.code === 'AI_CONFIG_MISSING') {
@@ -28,7 +88,11 @@ function buildSafeStreamErrorPayload(err) {
       message: MSG.AI.CONFIG_MISSING,
     };
   }
-  if (err?.code === 'AI_REDIRECT_BLOCKED' || err?.statusCode === 400 || err?.name === 'BadRequestError') {
+  if (
+    err?.code === 'AI_REDIRECT_BLOCKED' ||
+    err?.statusCode === 400 ||
+    err?.name === 'BadRequestError'
+  ) {
     return {
       code: err?.code || 'AI_CONFIG_INVALID',
       type: 'model_error',
@@ -79,9 +143,17 @@ app.use('*', aiRateLimitMiddleware);
  */
 app.post('/chat', async (c) => {
   const { env } = c;
-  const body = c.get('aiRequestBody') || (await c.req.json());
+  const bodyResult = await resolveRequestBody(c);
+  if (!bodyResult.ok) {
+    return c.json({ success: false, error: bodyResult.error, code: 'BAD_REQUEST' }, 400);
+  }
+  const validated = validateAndNormalizeChatBody(bodyResult.body, AIChatRequestSchema);
+  if (!validated.ok) {
+    return c.json({ success: false, error: validated.error, code: 'BAD_REQUEST' }, 400);
+  }
+  const body = validated.data;
 
-  const configService = createAIConfigService(env.DB, env);
+  const configService = resolveRequestConfigService(c);
   const runtimeEnv = await configService.resolveRuntimeEnv();
 
   const aiService = createAIService(env.DB);
@@ -97,11 +169,17 @@ app.post('/chat', async (c) => {
     return c.json({ success: false, error: result.error }, 400);
   }
 
-  return success({ message: result.message });
+  // 严格通过 c.json 响应，保留 traceIdMiddleware / aiRateLimitMiddleware 注入的所有标准响应头，
+  // 并保持 { success: true, message: 'Success', data: { message } } 前端兼容信封
+  return c.json({
+    success: true,
+    message: 'Success',
+    data: { message: result.message },
+  });
 });
 
 /**
- * POST /report - AI 报告生成
+ * POST /report - AI 报告生成（高敏全盘数据聚合，强审计）
  */
 app.post('/report', async (c) => {
   const { env } = c;
@@ -110,7 +188,7 @@ app.post('/report', async (c) => {
     throw new ForbiddenError('经营分析报告包含全网营收与毛利数据，仅总部管理人员可生成');
   }
 
-  const configService = createAIConfigService(env.DB, env);
+  const configService = resolveRequestConfigService(c);
   const runtimeEnv = await configService.resolveRuntimeEnv();
 
   const reportService = createAIReportService(env.DB);
@@ -120,7 +198,25 @@ app.post('/report', async (c) => {
     quotaDecision: c.get('aiQuotaDecision'),
   });
 
-  return success({ html });
+  scheduleAuditEvent(c, {
+    domain: 'ai',
+    action: 'ai.report.generate',
+    result: 'success',
+    severity: 'high',
+    targetType: 'ai_report',
+    targetId: c.get('traceId') || 'global_report',
+    summary: 'Generated AI global business report',
+    metadata: {
+      htmlLength: html.length,
+    },
+  });
+
+  // 严格通过 c.json 响应，保留 X-Trace-Id / X-Request-Id / X-AI-RateLimit-* 标准头
+  return c.json({
+    success: true,
+    message: 'Success',
+    data: { html },
+  });
 });
 
 /**
@@ -128,14 +224,43 @@ app.post('/report', async (c) => {
  */
 app.post('/stream', async (c) => {
   const { env } = c;
-  const body = c.get('aiRequestBody') || (await c.req.json());
+  const bodyResult = await resolveRequestBody(c);
+  if (!bodyResult.ok) {
+    return c.json({ success: false, error: bodyResult.error, code: 'BAD_REQUEST' }, 400);
+  }
+  const validated = validateAndNormalizeChatBody(bodyResult.body, AIStreamRequestSchema);
+  if (!validated.ok) {
+    return c.json({ success: false, error: validated.error, code: 'BAD_REQUEST' }, 400);
+  }
+  const body = validated.data;
 
-  const configService = createAIConfigService(env.DB, env);
+  const configService = resolveRequestConfigService(c);
   const runtimeEnv = await configService.resolveRuntimeEnv();
 
   const aiService = createAIService(env.DB);
 
   return streamSSE(c, async (stream) => {
+    const streamAbortController = new AbortController();
+    const rawSignal = c.req.raw?.signal || null;
+    let onRawAbort = null;
+
+    if (rawSignal) {
+      if (rawSignal.aborted) {
+        streamAbortController.abort(rawSignal.reason || 'client_disconnect');
+      } else if (typeof rawSignal.addEventListener === 'function') {
+        onRawAbort = () => streamAbortController.abort(rawSignal.reason || 'client_disconnect');
+        rawSignal.addEventListener('abort', onRawAbort, { once: true });
+      }
+    }
+
+    if (typeof stream.onAbort === 'function') {
+      stream.onAbort(() => {
+        if (!streamAbortController.signal.aborted) {
+          streamAbortController.abort('client_disconnect');
+        }
+      });
+    }
+
     try {
       const result = await aiService.handleStream({
         body,
@@ -143,6 +268,7 @@ app.post('/stream', async (c) => {
         user: c.get('user'),
         c,
         quotaDecision: c.get('aiQuotaDecision'),
+        signal: streamAbortController.signal,
         emit: async (event) => {
           await stream.writeSSE({ event: event.type, data: JSON.stringify(event.data || {}) });
         },
@@ -162,14 +288,24 @@ app.post('/stream', async (c) => {
       if (err?.name === 'AbortError' || err?.code === 'AI_REQUEST_ABORTED') {
         return;
       }
-      console.error(
-        '[AI Hono Stream] Error:',
-        serializeLogSafe({ payload: err, maxLength: 600 }).serialized
-      );
-      await stream.writeSSE({
-        event: 'error',
-        data: JSON.stringify(buildSafeStreamErrorPayload(err)),
+      aiLogger.error('[AI Hono Stream]', {
+        event: 'stream_route_error',
+        code: err?.code || null,
+        status: err?.status || err?.statusCode || null,
+        error: err,
       });
+      try {
+        await stream.writeSSE({
+          event: 'error',
+          data: JSON.stringify(buildSafeStreamErrorPayload(err)),
+        });
+      } catch {
+        // 客户端流已关闭时安全忽略二次写入错误
+      }
+    } finally {
+      if (onRawAbort && rawSignal && typeof rawSignal.removeEventListener === 'function') {
+        rawSignal.removeEventListener('abort', onRawAbort);
+      }
     }
   });
 });

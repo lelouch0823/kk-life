@@ -1,7 +1,17 @@
 <template>
   <div class="space-y-6">
+    <!-- 权限不足状态 -->
+    <PermissionDeniedState
+      v-if="listErrorCode === ErrorCode.FORBIDDEN && !selectedStocktake"
+      :title="t('stocktake.permissionDenied', '无权访问库存盘点')"
+      :description="listError || t('stocktake.permissionDeniedDesc', '当前角色没有库存盘点权限')"
+      home-to="/admin/forbidden"
+      :home-text="t('common.viewDetails')"
+      @retry="loadList"
+    />
+
     <!-- ===== 列表视图 ===== -->
-    <template v-if="!selectedStocktake">
+    <template v-else-if="!selectedStocktake">
       <DashboardShell :title="t('stocktake.title')" :description="t('stocktake.subtitle')">
         <template #actions>
           <AppButton variant="primary" size="sm" :loading="creating" @click="handleCreate">
@@ -179,7 +189,7 @@
       >
         <template #actions>
           <div class="flex items-center gap-2">
-            <AppButton variant="ghost" size="sm" @click="selectedStocktake = null">
+            <AppButton variant="ghost" size="sm" @click="handleBackToList">
               <template #icon-left>
                 <AppIcon name="arrow-left" class="size-4" />
               </template>
@@ -268,9 +278,11 @@
                 <AppInput
                   v-model="editValues[row.id]"
                   type="number"
+                  numeric
                   min="0"
+                  step="1"
                   size="sm"
-                  class="!w-20"
+                  class="!w-24"
                   :placeholder="t('stocktake.form.actualQtyPlaceholder')"
                 />
               </template>
@@ -285,8 +297,8 @@
                 <span
                   class="font-medium"
                   :class="{
-                    'text-danger': row.difference > 0,
-                    'text-success': row.difference < 0,
+                    'text-success': row.difference > 0,
+                    'text-danger': row.difference < 0,
                     'text-secondary': row.difference === 0,
                   }"
                 >
@@ -303,17 +315,23 @@
           <!-- 编辑操作栏 -->
           <div
             v-if="isEditing"
-            class="mt-4 flex items-center justify-between rounded-xl border border-primary/20 bg-primary/5 p-4"
+            class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary/5 p-4"
           >
             <span class="text-sm text-secondary">
-              {{ t('stocktake.detail.counted') }}: {{ Object.keys(editValues).length }} /
+              {{ t('stocktake.detail.counted') }}: {{ editingCountedCount }} /
               {{ selectedStocktake.items.length }}
             </span>
             <div class="flex items-center gap-2">
-              <AppButton variant="ghost" size="sm" @click="isEditing = false">
+              <AppButton variant="ghost" size="sm" :disabled="saving" @click="isEditing = false">
                 {{ t('common.cancel') }}
               </AppButton>
-              <AppButton variant="primary" size="sm" :loading="saving" @click="handleSaveItems">
+              <AppButton
+                variant="primary"
+                size="sm"
+                :loading="saving"
+                :disabled="saving"
+                @click="handleSaveItems"
+              >
                 {{ t('stocktake.action.save') }}
               </AppButton>
             </div>
@@ -360,12 +378,15 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onActivated } from 'vue';
+import { ref, computed, watch, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { isDefiniteClientRejection } from '@/composables/useDomainCommand';
 import { API } from '@/utils/constants';
-import { extractErrorMessage } from '@/utils/api-helpers';
+import { ErrorCode } from '@/utils/error-codes';
+import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import DashboardShell from '@/design-system/patterns/DashboardShell.vue';
 import StatGroup from '@/design-system/composed/StatGroup.vue';
@@ -377,6 +398,7 @@ import AppTable from '@/components/ui/AppTable.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
+import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { formatDate } from '@/utils/formatters';
 import { formatStocktakeStatusLabel } from '@/utils/display-labels';
@@ -384,17 +406,25 @@ import { formatStocktakeStatusLabel } from '@/utils/display-labels';
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetchJson } = useAuth();
+const { publishDomainRefresh, subscribeModule, getTopicVersion } = useAppRefreshBus();
+
+const STOCKTAKE_ITEM_BATCH_SIZE = 500;
+const STOCKTAKE_MAX_ACTUAL_QTY = 999999;
 
 // ─── 列表状态 ───────────────────────────────────────────
 
 const stocktakes = ref([]);
 const loadingList = ref(false);
 const listError = ref('');
+const listErrorCode = ref(null);
 const creating = ref(false);
 const currentPage = ref(1);
 const totalCount = ref(0);
 const currentFilter = ref('');
 const pageSize = 20;
+let listRequestId = 0;
+let detailRequestId = 0;
+const detailDirty = ref(false);
 
 const totalPages = computed(() => Math.ceil(totalCount.value / pageSize) || 1);
 
@@ -457,15 +487,33 @@ const cancelling = ref(false);
 const showAdjustConfirm = ref(false);
 const showCancelConfirm = ref(false);
 const createStocktakeIdem = createIdempotencyKeyTracker();
-const saveItemsIdem = createIdempotencyKeyTracker();
+const saveBatchIdemTrackers = new Map();
 const adjustStocktakeIdem = createIdempotencyKeyTracker();
 const cancelStocktakeIdem = createIdempotencyKeyTracker();
+
+const resetSaveBatchTrackers = () => {
+  saveBatchIdemTrackers.forEach((tracker) => tracker.reset());
+  saveBatchIdemTrackers.clear();
+};
+
+const getSaveBatchTracker = (batchIndex) => {
+  let tracker = saveBatchIdemTrackers.get(batchIndex);
+  if (!tracker) {
+    tracker = createIdempotencyKeyTracker();
+    saveBatchIdemTrackers.set(batchIndex, tracker);
+  }
+  return tracker;
+};
 
 watch(showAdjustConfirm, (open) => {
   if (!open) adjustStocktakeIdem.reset();
 });
 watch(showCancelConfirm, (open) => {
   if (!open) cancelStocktakeIdem.reset();
+});
+
+const editingCountedCount = computed(() => {
+  return Object.values(editValues.value).filter((v) => v !== '' && v != null).length;
 });
 
 const countedCount = computed(() => {
@@ -479,12 +527,26 @@ const diffCount = computed(() => {
     .length;
 });
 
-// 调整库存确认文案：部分盘点也允许调整（后端只调整 actual_qty 非空的行，
-// 且幂等标记 adjusted_at），但必须让用户明确知道有多少项未盘、不会被调整，
-// 避免差异被静默固化
+// 调整库存确认文案：
+// - 快照 0 差异时仍允许提交，以触发后端 INV-06 按 counted_at 水位重算盘后漂移并流转为 adjusted 终态；
+// - 部分盘点也允许调整（后端只调整 actual_qty 非空的行且幂等标记 adjusted_at），
+//   但必须让用户明确知道有多少项未盘、不会被调整，避免差异被静默固化。
 const adjustConfirmMessage = computed(() => {
   if (!selectedStocktake.value) return t('stocktake.confirm.adjustMessage');
   const uncounted = selectedStocktake.value.items.length - countedCount.value;
+  if (diffCount.value === 0) {
+    if (uncounted <= 0) {
+      return t(
+        'stocktake.confirm.adjustNoDiffMessage',
+        '当前快照无差异，提交后将按最新库存基线校验盘后变动并完结盘点单。此操作不可撤销，确定继续吗？'
+      );
+    }
+    return t('stocktake.confirm.adjustNoDiffPartialMessage', {
+      uncounted,
+      counted: countedCount.value,
+      total: selectedStocktake.value.items.length,
+    });
+  }
   if (uncounted <= 0) return t('stocktake.confirm.adjustMessage');
   return t('stocktake.confirm.adjustPartialMessage', {
     uncounted,
@@ -495,9 +557,13 @@ const adjustConfirmMessage = computed(() => {
 
 // ─── 加载列表 ───────────────────────────────────────────
 
+let lastInventoryVersion = getTopicVersion('inventory');
+
 async function loadList() {
+  const reqId = ++listRequestId;
   loadingList.value = true;
   listError.value = '';
+  listErrorCode.value = null;
   try {
     const params = new URLSearchParams({
       page: String(currentPage.value),
@@ -506,23 +572,29 @@ async function loadList() {
     if (currentFilter.value) params.set('status', currentFilter.value);
 
     const resp = await authFetchJson(`${API.MANAGE_STOCKTAKES}?${params}`);
+    if (reqId !== listRequestId) return;
     stocktakes.value = resp.data || [];
-    totalCount.value = resp.total || 0;
+    totalCount.value = Number(resp.pagination?.total ?? resp.total ?? 0);
     if (resp.summary) {
       serverSummary.value = resp.summary;
     }
+    lastInventoryVersion = getTopicVersion('inventory');
   } catch (err) {
-    console.error('加载盘点列表失败:', err);
+    if (reqId !== listRequestId) return;
     stocktakes.value = [];
-    listError.value = err?.message || t('common.networkError');
+    listErrorCode.value = classifyError(err);
+    listError.value = extractErrorMessage(err, t('common.networkError'));
   } finally {
-    loadingList.value = false;
+    if (reqId === listRequestId) {
+      loadingList.value = false;
+    }
   }
 }
 
 // ─── 创建盘点 ───────────────────────────────────────────
 
 async function handleCreate() {
+  if (creating.value) return;
   creating.value = true;
   try {
     const payload = { notes: null };
@@ -539,27 +611,44 @@ async function handleCreate() {
     addToast({ message: t('stocktake.toast.created'), type: 'success' });
     await loadList();
     if (resp.data?.id) {
-      openDetail(resp.data.id);
+      await openDetail(resp.data.id);
     }
   } catch (err) {
-    console.error('创建盘点失败:', err);
-    addToast({ message: t('common.networkError'), type: 'error' });
+    if (isDefiniteClientRejection(err)) {
+      createStocktakeIdem.reset();
+    }
+    addToast({ message: extractErrorMessage(err, t('common.operationFailed')), type: 'error' });
   } finally {
     creating.value = false;
   }
 }
 
-// ─── 打开详情 ───────────────────────────────────────────
+// ─── 打开详情与返回列表 ─────────────────────────────────
 
 async function openDetail(id) {
+  const reqId = ++detailRequestId;
   try {
     const resp = await authFetchJson(API.MANAGE_STOCKTAKE_BY_ID(id));
+    if (reqId !== detailRequestId) return;
     selectedStocktake.value = resp.data;
     isEditing.value = false;
     editValues.value = {};
+    resetSaveBatchTrackers();
   } catch (err) {
-    console.error('加载盘点详情失败:', err);
-    addToast({ message: t('common.networkError'), type: 'error' });
+    if (reqId !== detailRequestId) return;
+    addToast({ message: extractErrorMessage(err, t('common.loadFailed')), type: 'error' });
+  }
+}
+
+async function handleBackToList() {
+  detailRequestId += 1;
+  selectedStocktake.value = null;
+  isEditing.value = false;
+  editValues.value = {};
+  resetSaveBatchTrackers();
+  if (detailDirty.value) {
+    detailDirty.value = false;
+    await loadList();
   }
 }
 
@@ -575,12 +664,12 @@ function startEditing() {
     }
   }
   editValues.value = values;
-  saveItemsIdem.reset();
+  resetSaveBatchTrackers();
   isEditing.value = true;
 }
 
 async function handleSaveItems() {
-  if (!selectedStocktake.value) return;
+  if (saving.value || !selectedStocktake.value) return;
   saving.value = true;
   try {
     const entries = Object.entries(editValues.value).filter(([, qty]) => qty != null && qty !== '');
@@ -589,8 +678,16 @@ async function handleSaveItems() {
       actualQty: Number(actualQty),
     }));
 
-    // 实盘数量不可能为负：min 属性拦不住手输负数，提交前必须校验
-    if (items.some((item) => !Number.isFinite(item.actualQty) || item.actualQty < 0)) {
+    // 实盘数量须为非负整数且不超过后端校验上限
+    if (
+      items.some(
+        (item) =>
+          !Number.isFinite(item.actualQty) ||
+          !Number.isInteger(item.actualQty) ||
+          item.actualQty < 0 ||
+          item.actualQty > STOCKTAKE_MAX_ACTUAL_QTY
+      )
+    ) {
       addToast({ message: t('stocktake.toast.invalidQty'), type: 'warning' });
       return;
     }
@@ -602,28 +699,43 @@ async function handleSaveItems() {
       return;
     }
 
-    const idempotencyKey = saveItemsIdem.resolve({
-      action: 'saveItems',
-      stocktakeId: selectedStocktake.value.id,
-      items,
-    });
-    await authFetchJson(API.MANAGE_STOCKTAKE_ITEMS(selectedStocktake.value.id), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Idempotency-Key': idempotencyKey,
-      },
-      body: JSON.stringify({ items }),
-    });
-    saveItemsIdem.reset();
+    const stocktakeId = selectedStocktake.value.id;
+    // 后端单次上限 500 条：自动切片串行提交并按批次独立跟踪幂等键
+    for (let offset = 0, batchIndex = 0; offset < items.length; offset += STOCKTAKE_ITEM_BATCH_SIZE, batchIndex += 1) {
+      const batchItems = items.slice(offset, offset + STOCKTAKE_ITEM_BATCH_SIZE);
+      const tracker = getSaveBatchTracker(batchIndex);
+      const idempotencyKey = tracker.resolve({
+        action: 'saveItems',
+        stocktakeId,
+        batchIndex,
+        items: batchItems,
+      });
+      try {
+        await authFetchJson(API.MANAGE_STOCKTAKE_ITEMS(stocktakeId), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': idempotencyKey,
+          },
+          body: JSON.stringify({ items: batchItems }),
+        });
+      } catch (batchErr) {
+        if (isDefiniteClientRejection(batchErr)) {
+          tracker.reset();
+        }
+        throw batchErr;
+      }
+    }
+
+    resetSaveBatchTrackers();
+    detailDirty.value = true;
     addToast({ message: t('stocktake.toast.updated'), type: 'success' });
     isEditing.value = false;
 
     // 重新加载详情
-    await openDetail(selectedStocktake.value.id);
+    await openDetail(stocktakeId);
   } catch (err) {
-    console.error('保存盘点明细失败:', err);
-    addToast({ message: t('common.networkError'), type: 'error' });
+    addToast({ message: extractErrorMessage(err, t('common.operationFailed')), type: 'error' });
   } finally {
     saving.value = false;
   }
@@ -632,32 +744,33 @@ async function handleSaveItems() {
 // ─── 调整库存 ───────────────────────────────────────────
 
 function handleAdjust() {
-  if (diffCount.value === 0) {
-    addToast({ message: t('stocktake.toast.noDifference'), type: 'info' });
-    return;
-  }
   showAdjustConfirm.value = true;
 }
 
 async function confirmAdjust() {
-  if (!selectedStocktake.value) return;
+  if (adjusting.value || !selectedStocktake.value) return;
   adjusting.value = true;
   try {
+    const stocktakeId = selectedStocktake.value.id;
     const idempotencyKey = adjustStocktakeIdem.resolve({
       action: 'adjust',
-      stocktakeId: selectedStocktake.value.id,
+      stocktakeId,
     });
-    await authFetchJson(API.MANAGE_STOCKTAKE_ADJUST(selectedStocktake.value.id), {
+    await authFetchJson(API.MANAGE_STOCKTAKE_ADJUST(stocktakeId), {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },
     });
     adjustStocktakeIdem.reset();
+    detailDirty.value = false;
     addToast({ message: t('stocktake.toast.adjusted'), type: 'success' });
     showAdjustConfirm.value = false;
-    await openDetail(selectedStocktake.value.id);
+    publishDomainRefresh('inventory');
+    await openDetail(stocktakeId);
     await loadList();
   } catch (err) {
-    console.error('调整库存失败:', err);
+    if (isDefiniteClientRejection(err)) {
+      adjustStocktakeIdem.reset();
+    }
     // 透出后端业务错误（如"盘点调整正在执行中"），不能统一吞成固定文案
     addToast({ message: extractErrorMessage(err, t('stocktake.toast.adjustFailed')), type: 'error' });
   } finally {
@@ -672,25 +785,29 @@ function handleCancel() {
 }
 
 async function confirmCancel() {
-  if (!selectedStocktake.value) return;
+  if (cancelling.value || !selectedStocktake.value) return;
   cancelling.value = true;
   try {
+    const stocktakeId = selectedStocktake.value.id;
     const idempotencyKey = cancelStocktakeIdem.resolve({
       action: 'cancel',
-      stocktakeId: selectedStocktake.value.id,
+      stocktakeId,
     });
-    await authFetchJson(API.MANAGE_STOCKTAKE_CANCEL(selectedStocktake.value.id), {
+    await authFetchJson(API.MANAGE_STOCKTAKE_CANCEL(stocktakeId), {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },
     });
     cancelStocktakeIdem.reset();
+    detailDirty.value = false;
     addToast({ message: t('stocktake.toast.cancelled'), type: 'success' });
     showCancelConfirm.value = false;
     selectedStocktake.value = null;
     await loadList();
   } catch (err) {
-    console.error('取消盘点失败:', err);
-    addToast({ message: t('common.networkError'), type: 'error' });
+    if (isDefiniteClientRejection(err)) {
+      cancelStocktakeIdem.reset();
+    }
+    addToast({ message: extractErrorMessage(err, t('common.operationFailed')), type: 'error' });
   } finally {
     cancelling.value = false;
   }
@@ -704,29 +821,57 @@ function statusTone(status) {
 }
 
 function formatVariantLabel(optionsValues) {
-  if (!optionsValues || typeof optionsValues !== 'object') return '';
+  if (!optionsValues) return '';
   try {
     const parsed = typeof optionsValues === 'string' ? JSON.parse(optionsValues) : optionsValues;
-    return Object.values(parsed).join(' / ');
+    if (!parsed || typeof parsed !== 'object') return '';
+    return Object.values(parsed)
+      .map((val) => String(val ?? '').trim())
+      .filter(Boolean)
+      .join(' / ');
   } catch {
-    return '';
+    return typeof optionsValues === 'string' ? optionsValues.trim() : '';
   }
 }
 
-// ─── 初始化 ─────────────────────────────────────────────
+// ─── 初始化与 Keep-Alive 版本脏标补刷 ────────────────────
 
-let skipInitialActivationLoad = true;
+let hasMountedOnce = false;
+let stopInventorySubscription = null;
+
+const startRefreshSubscription = () => {
+  if (stopInventorySubscription) return;
+  stopInventorySubscription = subscribeModule('inventory', () => {
+    if (!selectedStocktake.value) {
+      void loadList();
+    }
+  });
+};
+
+const stopRefreshSubscription = () => {
+  stopInventorySubscription?.();
+  stopInventorySubscription = null;
+};
 
 onMounted(() => {
-  loadList();
+  hasMountedOnce = true;
+  startRefreshSubscription();
+  void loadList();
 });
 
-// keep-alive 下返回页面时重拉列表，避免首次挂载 onMounted + onActivated 双重拉取
 onActivated(() => {
-  if (skipInitialActivationLoad) {
-    skipInitialActivationLoad = false;
-    return;
+  startRefreshSubscription();
+  if (!hasMountedOnce) return;
+  if (getTopicVersion('inventory') !== lastInventoryVersion && !selectedStocktake.value) {
+    void loadList();
   }
-  loadList();
+});
+
+onDeactivated(() => {
+  stopRefreshSubscription();
+});
+
+onUnmounted(() => {
+  stopRefreshSubscription();
 });
 </script>

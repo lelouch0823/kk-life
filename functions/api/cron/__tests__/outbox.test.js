@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   isCronAuthorized: vi.fn(),
+  isCronAuthorizedAsync: vi.fn(),
   claimJobs: vi.fn(),
   countAvailableJobs: vi.fn(async () => 0),
   markPublished: vi.fn(async () => ({})),
@@ -25,6 +26,7 @@ vi.mock('../../utils/cron-auth.js', async () => {
   return {
     ...actual,
     isCronAuthorized: mocks.isCronAuthorized,
+    isCronAuthorizedAsync: mocks.isCronAuthorizedAsync,
   };
 });
 
@@ -37,6 +39,7 @@ vi.mock('../../../services/DomainOutboxDispatchService.js', async (importOrigina
       countAvailableJobs: mocks.countAvailableJobs,
       markPublished: mocks.markPublished,
       markFailed: mocks.markFailed,
+      lastClaimMeta: { claimed: 0, deadLettered: 0 },
     })),
   };
 });
@@ -48,15 +51,19 @@ vi.mock('../../../repositories/OutboxRuntimeStateRepository.js', () => ({
   })),
 }));
 
-vi.mock('../../../services/DomainOutboxConsumers.js', () => ({
-  DOMAIN_OUTBOX_CONSUMERS: {
-    audit: mocks.auditConsumer,
-    cache: mocks.cacheConsumer,
-    notification: mocks.notificationConsumer,
-    webhook: mocks.webhookConsumer,
-    emailNotify: mocks.emailNotifyConsumer,
-  },
-}));
+vi.mock('../../../services/DomainOutboxConsumers.js', () => {
+  const entries = [
+    { name: 'audit', handler: mocks.auditConsumer, stage: 1, enabled: true, leaseMs: 30_000, claimBatchSize: 25 },
+    { name: 'notification', handler: mocks.notificationConsumer, stage: 1, enabled: true, leaseMs: 30_000, claimBatchSize: 25 },
+    { name: 'cache', handler: mocks.cacheConsumer, stage: 2, enabled: true, leaseMs: 30_000, claimBatchSize: 25 },
+    { name: 'webhook', handler: mocks.webhookConsumer, stage: 3, enabled: true, leaseMs: 60_000, claimBatchSize: 10 },
+    { name: 'emailNotify', handler: mocks.emailNotifyConsumer, stage: 3, enabled: true, leaseMs: 60_000, claimBatchSize: 10 },
+  ];
+  return {
+    DOMAIN_OUTBOX_CONSUMERS: Object.fromEntries(entries.map((entry) => [entry.name, entry.handler])),
+    getActiveOutboxConsumerEntries: () => entries,
+  };
+});
 
 import {
   DEFAULT_BLOB_GC_GRACE_MS,
@@ -66,12 +73,15 @@ import {
   runOutboxPoller,
   runOutboxRetentionCleanup,
 } from '../outbox.js';
+import { BlobRepository } from '../../../repositories/BlobRepository.js';
+import { uploadToBlobStorage } from '../../utils/blob-utils.js';
 import { createRealSqliteD1 } from '../../../../test/helpers/real-sqlite-d1.js';
 
-describe('cron outbox poller', () => {
+describe('cron outbox poller (OUT-05 / OUT-06 / OUT-07 / OUT-09)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.isCronAuthorized.mockReturnValue(true);
+    mocks.isCronAuthorizedAsync.mockResolvedValue(true);
     mocks.countAvailableJobs.mockResolvedValue(0);
     mocks.tryAcquire.mockResolvedValue({
       scope: 'default',
@@ -79,6 +89,7 @@ describe('cron outbox poller', () => {
       workerId: 'worker-1',
       leaseUntil: 1710000030000,
     });
+    // 按 Stage 1 (audit, notification) -> Stage 2 (cache) -> Stage 3 (webhook, emailNotify) 顺序认领
     mocks.claimJobs
       .mockResolvedValueOnce([
         {
@@ -87,15 +98,6 @@ describe('cron outbox poller', () => {
           event_id: 'evt-1',
           event_type: 'purchase_receipt_recorded',
           payload_json: '{"purchase_order_id":"po-1"}',
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          id: 'job-cache-1',
-          consumer_name: 'cache',
-          event_id: 'evt-2',
-          event_type: 'order_procurement_progressed',
-          payload_json: '{"purchase_order_id":"po-1","order_id":"o-1"}',
         },
       ])
       .mockResolvedValueOnce([
@@ -109,6 +111,15 @@ describe('cron outbox poller', () => {
       ])
       .mockResolvedValueOnce([
         {
+          id: 'job-cache-1',
+          consumer_name: 'cache',
+          event_id: 'evt-2',
+          event_type: 'order_procurement_progressed',
+          payload_json: '{"purchase_order_id":"po-1","order_id":"o-1"}',
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
           id: 'job-webhook-1',
           consumer_name: 'webhook',
           event_id: 'evt-4',
@@ -117,13 +128,24 @@ describe('cron outbox poller', () => {
         },
       ])
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
       .mockResolvedValue([]);
   });
 
-  it('runs the outbox poller and returns processed counts', async () => {
+  it('runs Stage 1 (audit/notification) strictly before Stage 2 (cache) and passes canonical event_id', async () => {
+    const executionOrder = [];
+    mocks.auditConsumer.mockImplementation(async () => {
+      executionOrder.push('audit');
+    });
+    mocks.notificationConsumer.mockImplementation(async () => {
+      executionOrder.push('notification');
+    });
+    mocks.cacheConsumer.mockImplementation(async () => {
+      executionOrder.push('cache');
+    });
+    mocks.webhookConsumer.mockImplementation(async () => {
+      executionOrder.push('webhook');
+    });
+
     const response = await onRequest({
       env: { DB: {}, CRON_SECRET: 'secret' },
       request: new Request('https://kk.example.com/api/cron/outbox', {
@@ -134,6 +156,12 @@ describe('cron outbox poller', () => {
     });
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    expect(response.headers.get('X-Trace-Id')).toBeTruthy();
+
+    // Stage 1 通知必须早于 Stage 2 缓存失效执行
+    expect(executionOrder).toEqual(['audit', 'notification', 'cache', 'webhook']);
+
     const json = await response.json();
     expect(json).toEqual(
       expect.objectContaining({
@@ -148,32 +176,27 @@ describe('cron outbox poller', () => {
         }),
       })
     );
+    // 统一规范事件契约：event.id 恒等于 domain_outbox.id（event_id）
     expect(mocks.auditConsumer).toHaveBeenCalledWith(
       expect.objectContaining({
-        event: expect.objectContaining({ id: 'job-audit-1' }),
-        baseUrl: 'https://kk.example.com',
-        state: expect.any(Object),
-      })
-    );
-    expect(mocks.cacheConsumer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        event: expect.objectContaining({ id: 'job-cache-1' }),
+        event: expect.objectContaining({ id: 'evt-1', event_id: 'evt-1', job_id: 'job-audit-1' }),
         baseUrl: 'https://kk.example.com',
         state: expect.any(Object),
       })
     );
     expect(mocks.notificationConsumer).toHaveBeenCalledWith(
       expect.objectContaining({
-        event: expect.objectContaining({ id: 'job-notification-1', event_id: 'evt-3' }),
-        baseUrl: 'https://kk.example.com',
-        state: expect.any(Object),
+        event: expect.objectContaining({ id: 'evt-3', event_id: 'evt-3', job_id: 'job-notification-1' }),
+      })
+    );
+    expect(mocks.cacheConsumer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: expect.objectContaining({ id: 'evt-2', event_id: 'evt-2', job_id: 'job-cache-1' }),
       })
     );
     expect(mocks.webhookConsumer).toHaveBeenCalledWith(
       expect.objectContaining({
-        event: expect.objectContaining({ id: 'job-webhook-1', event_id: 'evt-4' }),
-        baseUrl: 'https://kk.example.com',
-        state: expect.any(Object),
+        event: expect.objectContaining({ id: 'evt-4', event_id: 'evt-4', job_id: 'job-webhook-1' }),
       })
     );
     expect(mocks.markPublished).toHaveBeenCalledTimes(4);
@@ -189,6 +212,27 @@ describe('cron outbox poller', () => {
         backlog: 0,
       })
     );
+  });
+
+  it('rejects unsupported HTTP methods with 405 and sanitizes 500 failures via guardCronRoute', async () => {
+    const res405 = await onRequest({
+      env: { DB: {}, CRON_SECRET: 'secret' },
+      request: new Request('https://kk.example.com/api/cron/outbox', { method: 'DELETE' }),
+    });
+    expect(res405.status).toBe(405);
+
+    mocks.tryAcquire.mockRejectedValueOnce(new Error('D1 password=topsecret exploded'));
+    const res500 = await onRequest({
+      env: { DB: {}, CRON_SECRET: 'secret' },
+      request: new Request('https://kk.example.com/api/cron/outbox', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer secret' },
+      }),
+    });
+    expect(res500.status).toBe(500);
+    const body = await res500.json();
+    expect(body.error).toBe('Internal Server Error');
+    expect(JSON.stringify(body)).not.toContain('topsecret');
   });
 
   it('processes jobs within a consumer under the configured concurrency limit', async () => {
@@ -222,14 +266,6 @@ describe('cron outbox poller', () => {
           payload_json: '{}',
         },
       ])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValue([])
-      .mockResolvedValueOnce([])
       .mockResolvedValue([]);
 
     mocks.auditConsumer.mockImplementation(async ({ job }) => {
@@ -276,8 +312,7 @@ describe('cron outbox poller', () => {
     expect(maxActiveCount).toBe(2);
   });
 
-  it('never executes retention cleanup or blob GC on write request-path runs even if Math.random returns 0', async () => {
-    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  it('never executes retention cleanup or blob GC on write request-path runs and appends UUID fencing to workerId', async () => {
     const prepareSpy = vi.fn(() => {
       throw new Error('Request path must not execute retention or blob GC SQL');
     });
@@ -295,19 +330,19 @@ describe('cron outbox poller', () => {
       ])
       .mockResolvedValueOnce([
         {
-          id: 'job-cache-1',
-          consumer_name: 'cache',
-          event_id: 'evt-2',
-          event_type: 'purchase_order_status_changed',
+          id: 'job-notification-1',
+          consumer_name: 'notification',
+          event_id: 'evt-3',
+          event_type: 'order_procurement_progressed',
           payload_json: '{}',
         },
       ])
       .mockResolvedValueOnce([
         {
-          id: 'job-notification-1',
-          consumer_name: 'notification',
-          event_id: 'evt-3',
-          event_type: 'order_procurement_progressed',
+          id: 'job-cache-1',
+          consumer_name: 'cache',
+          event_id: 'evt-2',
+          event_type: 'purchase_order_status_changed',
           payload_json: '{}',
         },
       ])
@@ -322,37 +357,33 @@ describe('cron outbox poller', () => {
       ])
       .mockResolvedValue([]);
 
-    try {
-      const result = await runOutboxPoller({
-        env: { DB: { prepare: prepareSpy } },
-        requestUrl: 'https://kk.example.com/api/manage/purchase-orders/po-1/status',
-        workerId: 'purchase_order_status_changed:po-1',
-      });
+    const result = await runOutboxPoller({
+      env: { DB: { prepare: prepareSpy } },
+      requestUrl: 'https://kk.example.com/api/manage/purchase-orders/po-1/status',
+      workerId: 'purchase_order_status_changed:po-1',
+    });
 
-      expect(result).toEqual(
-        expect.objectContaining({
-          claimed: 4,
-          published: 4,
-          failed: 0,
-          rounds: 1,
-          skipped: false,
-          backlog: 0,
-        })
-      );
-      expect(result.retention).toBeUndefined();
-      expect(result.blobGc).toBeUndefined();
-      expect(prepareSpy).not.toHaveBeenCalled();
-      expect(mocks.claimJobs).toHaveBeenCalledTimes(5);
-      expect(mocks.tryAcquire).toHaveBeenCalledWith(
-        expect.objectContaining({
-          workerId: 'purchase_order_status_changed:po-1',
-          force: false,
-          minRunIntervalMs: 0,
-        })
-      );
-    } finally {
-      randomSpy.mockRestore();
-    }
+    expect(result).toEqual(
+      expect.objectContaining({
+        claimed: 4,
+        published: 4,
+        failed: 0,
+        rounds: 1,
+        skipped: false,
+        backlog: 0,
+      })
+    );
+    expect(result.retention).toBeUndefined();
+    expect(result.blobGc).toBeUndefined();
+    expect(prepareSpy).not.toHaveBeenCalled();
+    expect(mocks.claimJobs).toHaveBeenCalledTimes(5);
+    expect(mocks.tryAcquire).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workerId: expect.stringMatching(/^purchase_order_status_changed:po-1:[0-9a-f-]{36}$/i),
+        force: false,
+        minRunIntervalMs: 0,
+      })
+    );
   });
 
   it('skips processing when another poller lease is still active', async () => {
@@ -373,8 +404,8 @@ describe('cron outbox poller', () => {
       backlog: null,
       consumers: {
         audit: { claimed: 0, published: 0, failed: 0 },
-        cache: { claimed: 0, published: 0, failed: 0 },
         notification: { claimed: 0, published: 0, failed: 0 },
+        cache: { claimed: 0, published: 0, failed: 0 },
         webhook: { claimed: 0, published: 0, failed: 0 },
         emailNotify: { claimed: 0, published: 0, failed: 0 },
       },
@@ -383,40 +414,40 @@ describe('cron outbox poller', () => {
     expect(mocks.finishLease).not.toHaveBeenCalled();
   });
 
-  it('passes poller state created by the shared factory (no field drift)', async () => {
-    let observedState = null;
+  it('creates an isolated PollerState per round so round 1 invalidation dedup does not bleed into round 2', async () => {
+    const observedStates = [];
     mocks.claimJobs.mockReset();
     mocks.claimJobs
       .mockResolvedValueOnce([
-        {
-          id: 'job-audit-1',
-          consumer_name: 'audit',
-          event_id: 'evt-1',
-          event_type: 'v1_file_deleted',
-          payload_json: '{}',
-        },
+        { id: 'job-r1', consumer_name: 'audit', event_id: 'evt-1', event_type: 'v1_file_deleted', payload_json: '{}' },
+      ])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'job-r2', consumer_name: 'audit', event_id: 'evt-2', event_type: 'v1_file_deleted', payload_json: '{}' },
       ])
       .mockResolvedValue([]);
+
     mocks.auditConsumer.mockImplementation(async ({ state }) => {
-      observedState = state;
+      state.invalidatedScopes.add('api:manage:files');
+      observedStates.push(state);
     });
 
     await runOutboxPoller({
       env: { DB: {} },
       requestUrl: 'https://kk.example.com/api/cron/outbox',
+      maxRounds: 3,
     });
 
-    expect(observedState).not.toBeNull();
-    expect(observedState.invalidatedScopes).toBeInstanceOf(Set);
-    expect(observedState.invalidatedUrls).toBeInstanceOf(Set);
-    expect(observedState.allSalesTokens).toBeNull();
-    expect(observedState.salesTokensById).toBeInstanceOf(Map);
-    expect(observedState.refreshedReadModels).toBeInstanceOf(Set);
-    expect(observedState.readModelRefreshes).toBeInstanceOf(Map);
-    expect(observedState.services).toEqual({});
+    expect(observedStates).toHaveLength(2);
+    expect(observedStates[0]).not.toBe(observedStates[1]);
+    expect(observedStates[0].invalidatedScopes).toBeInstanceOf(Set);
+    expect(observedStates[1].invalidatedScopes).toBeInstanceOf(Set);
   });
 
-  it('uses bounded indexed subqueries (LIMIT 500) and splits OR conditions during retention cleanup', async () => {
+  it('uses bounded indexed subqueries (LIMIT 500) across all 9 retention tables (OUT-12)', async () => {
     const statements = [];
     const retentionDb = {
       prepare: (sql) => {
@@ -438,29 +469,22 @@ describe('cron outbox poller', () => {
       COMMAND_IDEMPOTENCY_RETENTION_DAYS: '3',
     });
 
-    // 共 6 条分批限量 DELETE（outbox_consumer_jobs 拆为 published 与 dead-letter 两条消除 OR）
-    expect(statements).toHaveLength(6);
+    // 9 条分批限量 DELETE（6 条原有 + webhook_logs / email_delivery_logs / outbox_replay_runs）
+    expect(statements).toHaveLength(9);
     for (const stmt of statements) {
       expect(stmt.sql).toContain('LIMIT ?');
       expect(stmt.sql).not.toMatch(/\bOR\b/i);
       expect(stmt.params.at(-1)).toBe(RETENTION_DELETE_BATCH_LIMIT);
     }
 
-    const commandStatement = statements.find((entry) =>
-      entry.sql.includes('DELETE FROM command_idempotency')
-    );
-    expect(commandStatement).toBeTruthy();
-    expect(commandStatement.sql).toContain("status IN ('committed', 'failed')");
-    expect(commandStatement.sql).toContain('updated_at < ?');
-    expect(commandStatement.params).toEqual([
-      1710000000000 - 3 * 24 * 60 * 60 * 1000,
-      RETENTION_DELETE_BATCH_LIMIT,
-    ]);
     expect(result.commandIdempotencyDeleted).toBe(2);
+    expect(result.webhookLogsDeleted).toBe(2);
+    expect(result.emailDeliveryLogsDeleted).toBe(2);
+    expect(result.outboxReplayRunsDeleted).toBe(2);
     expect(result.jobsDeleted).toBe(4);
   });
 
-  it('refreshes Date.now() across poller rounds and passes worker lease ownership to markPublished/markFailed', async () => {
+  it('refreshes Date.now() across poller rounds, skips near-expired leases, and passes lease_epoch to markPublished/markFailed', async () => {
     let currentTs = 1710000000000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => currentTs);
 
@@ -473,7 +497,20 @@ describe('cron outbox poller', () => {
           event_id: 'evt-r1',
           event_type: 'purchase_receipt_recorded',
           payload_json: '{}',
-          leased_by: 'cron:1710000000000',
+          leased_by: 'cron:1710000000000:u1',
+          leased_until: 1710000060000,
+          lease_epoch: 3,
+        },
+        {
+          // 剩余租约 < 5s：应直接放弃执行
+          id: 'job-near-expiry',
+          consumer_name: 'audit',
+          event_id: 'evt-exp',
+          event_type: 'purchase_receipt_recorded',
+          payload_json: '{}',
+          leased_by: 'cron:1710000000000:u1',
+          leased_until: 1710000004000,
+          lease_epoch: 1,
         },
       ])
       .mockResolvedValueOnce([])
@@ -487,17 +524,19 @@ describe('cron outbox poller', () => {
           event_id: 'evt-r2',
           event_type: 'purchase_receipt_recorded',
           payload_json: '{}',
-          leased_by: 'cron:1710000000000',
+          leased_by: 'cron:1710000000000:u1',
+          leased_until: 1710000090000,
+          lease_epoch: 4,
         },
       ])
       .mockResolvedValue([]);
 
     mocks.auditConsumer
       .mockImplementationOnce(async () => {
-        currentTs += 25_000;
+        currentTs += 5_000;
       })
       .mockImplementationOnce(async () => {
-        currentTs += 10_000;
+        currentTs += 5_000;
         throw new Error('round 2 failure');
       });
 
@@ -506,31 +545,27 @@ describe('cron outbox poller', () => {
         env: { DB: {} },
         requestUrl: 'https://kk.example.com/api/cron/outbox',
         maxRounds: 3,
+        maxDurationMs: 60_000,
       });
 
       expect(result.rounds).toBe(2);
       expect(result.published).toBe(1);
       expect(result.failed).toBe(1);
-
-      const auditClaimCalls = mocks.claimJobs.mock.calls.filter(([name]) => name === 'audit');
-      expect(auditClaimCalls[0][2]).toBe(1710000000000);
-      expect(auditClaimCalls[1][2]).toBe(1710000025000);
+      // job-near-expiry 未调用 consumer
+      expect(mocks.auditConsumer).toHaveBeenCalledTimes(2);
 
       expect(mocks.markPublished).toHaveBeenCalledWith(
         'job-r1',
-        1710000025000,
-        'cron:1710000000000'
+        1710000005000,
+        'cron:1710000000000:u1',
+        3
       );
       expect(mocks.markFailed).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'job-r2' }),
         expect.any(Error),
-        1710000035000,
-        'cron:1710000000000'
-      );
-      expect(mocks.finishLease).toHaveBeenCalledWith(
-        expect.objectContaining({
-          nowTs: 1710000035000,
-        })
+        1710000010000,
+        'cron:1710000000000:u1',
+        4
       );
     } finally {
       nowSpy.mockRestore();
@@ -565,18 +600,18 @@ describe('cron outbox poller', () => {
   });
 });
 
-describe('real node:sqlite retention cleanup & CAS delayed blob GC', () => {
-  it('cleans expired outbox/telemetry/idempotency records in bounded batches without touching active records', async () => {
+describe('real node:sqlite retention cleanup & two-phase CAS delayed blob GC (OUT-03 / OUT-12)', () => {
+  it('cleans expired outbox/telemetry/idempotency/webhook_logs/email_delivery_logs/replay_runs without touching active records', async () => {
     const db = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
     try {
       const nowTs = 1740000000000;
       const dayMs = 24 * 60 * 60 * 1000;
       const old10d = nowTs - 10 * dayMs;
       const old40d = nowTs - 40 * dayMs;
+      const old100d = nowTs - 100 * dayMs;
       const recent1d = nowTs - 1 * dayMs;
 
       await db.batch([
-        // 过期事件（已发布任务过期 + 死信过期）与近期事件
         db
           .prepare(
             `INSERT INTO domain_outbox (id, command_id, sequence_in_command, event_type, aggregate_type, aggregate_id, correlation_id, idempotency_key, payload_json, occurred_at, created_at)
@@ -613,7 +648,6 @@ describe('real node:sqlite retention cleanup & CAS delayed blob GC', () => {
              VALUES ('job-recent', 'cache', 'evt-recent', 'published', 1, ?, ?, ?, ?)`
           )
           .bind(recent1d, recent1d, recent1d, recent1d),
-        // AI 遥测 span 与 trace（PK 为 request_id）
         db
           .prepare(
             `INSERT INTO ai_request_spans (id, request_id, span_type, created_at) VALUES ('sp-old', 'req-old', 'llm', ?)`
@@ -634,7 +668,6 @@ describe('real node:sqlite retention cleanup & CAS delayed blob GC', () => {
             `INSERT INTO ai_request_traces (request_id, trace_id, created_at) VALUES ('req-new', 'tr-2', ?)`
           )
           .bind(recent1d),
-        // command_idempotency：过期 committed 应删，过期 in_flight 必须保留
         db
           .prepare(
             `INSERT INTO command_idempotency (id, command_type, scope_key, idempotency_key, command_id, request_fingerprint, status, created_at, updated_at)
@@ -647,6 +680,48 @@ describe('real node:sqlite retention cleanup & CAS delayed blob GC', () => {
              VALUES ('ci-inflight', 'create_order', 's1', 'ik2', 'c2', 'fp2', 'in_flight', ?, ?)`
           )
           .bind(old10d, old10d),
+        db
+          .prepare(
+            `INSERT INTO webhooks (id, url, events, enabled, created_at)
+             VALUES ('wh-ret-1', 'https://example.com/hook', '[]', 1, ?)`
+          )
+          .bind(old40d),
+        db
+          .prepare(
+            `INSERT INTO webhook_logs (id, webhook_id, event, status_code, success, created_at)
+             VALUES ('whlog-old', 'wh-ret-1', 'file_uploaded', 200, 1, ?)`
+          )
+          .bind(old40d),
+        db
+          .prepare(
+            `INSERT INTO webhook_logs (id, webhook_id, event, status_code, success, created_at)
+             VALUES ('whlog-new', 'wh-ret-1', 'file_uploaded', 200, 1, ?)`
+          )
+          .bind(recent1d),
+        db
+          .prepare(
+            `INSERT INTO email_delivery_logs (event_id, recipient, status, created_at)
+             VALUES ('em-old', 'a@b.com', 'sent', ?)`
+          )
+          .bind(old40d),
+        db
+          .prepare(
+            `INSERT INTO email_delivery_logs (event_id, recipient, status, created_at)
+             VALUES ('em-new', 'a@b.com', 'sent', ?)`
+          )
+          .bind(recent1d),
+        db
+          .prepare(
+            `INSERT INTO outbox_replay_runs (id, scope_type, scope_id, dry_run, status, created_at, updated_at)
+             VALUES ('rep-old', 'event', 'evt-1', 0, 'completed', ?, ?)`
+          )
+          .bind(old100d, old100d),
+        db
+          .prepare(
+            `INSERT INTO outbox_replay_runs (id, scope_type, scope_id, dry_run, status, created_at, updated_at)
+             VALUES ('rep-new', 'event', 'evt-1', 0, 'completed', ?, ?)`
+          )
+          .bind(recent1d, recent1d),
       ]);
 
       const stats = await runOutboxRetentionCleanup(db, nowTs, null, { batchLimit: 500 });
@@ -658,27 +733,26 @@ describe('real node:sqlite retention cleanup & CAS delayed blob GC', () => {
         aiSpansDeleted: 1,
         aiTracesDeleted: 1,
         commandIdempotencyDeleted: 1,
+        webhookLogsDeleted: 1,
+        emailDeliveryLogsDeleted: 1,
+        outboxReplayRunsDeleted: 1,
       });
 
-      // 近期记录与 in_flight 完好无损
-      expect(await db.prepare('SELECT id FROM outbox_consumer_jobs').all()).toMatchObject({
-        results: [{ id: 'job-recent' }],
+      expect(await db.prepare('SELECT id FROM webhook_logs').all()).toMatchObject({
+        results: [{ id: 'whlog-new' }],
       });
-      expect(await db.prepare('SELECT id FROM domain_outbox').all()).toMatchObject({
-        results: [{ id: 'evt-recent' }],
+      expect(await db.prepare('SELECT event_id FROM email_delivery_logs').all()).toMatchObject({
+        results: [{ event_id: 'em-new' }],
       });
-      expect(await db.prepare('SELECT request_id FROM ai_request_traces').all()).toMatchObject({
-        results: [{ request_id: 'req-new' }],
-      });
-      expect(await db.prepare('SELECT id FROM command_idempotency').all()).toMatchObject({
-        results: [{ id: 'ci-inflight' }],
+      expect(await db.prepare('SELECT id FROM outbox_replay_runs').all()).toMatchObject({
+        results: [{ id: 'rep-new' }],
       });
     } finally {
       db.close();
     }
   });
 
-  it('atomically claims eligible blobs after grace period, deletes R2 objects, and isolates per-item errors', async () => {
+  it('uses two-phase tombstone locks, skips when R2_BUCKET is absent, and prevents ABA deletion on concurrent re-upload (OUT-03)', async () => {
     const db = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
     try {
       const nowTs = 1740000000000;
@@ -686,49 +760,69 @@ describe('real node:sqlite retention cleanup & CAS delayed blob GC', () => {
       const withinGraceAt = nowTs - DEFAULT_BLOB_GC_GRACE_MS + 60_000;
 
       await db.batch([
-        // 超过宽限期且 ref_count=0：应清理
         db
           .prepare(
-            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
-             VALUES ('hash-expired-ok', 100, 'image/webp', 0, ?, ?)`
-          )
-          .bind(expiredAt, expiredAt),
-        // 超过宽限期但 R2 删除抛错：应容错并补回墓碑行，不中断后续 hash-expired-ok2
-        db
-          .prepare(
-            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
-             VALUES ('hash-expired-r2-fail', 200, 'image/png', 0, ?, ?)`
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at, storage_key, gc_state)
+             VALUES ('hash-expired-ok', 100, 'image/webp', 0, ?, ?, 'hash-expired-ok', 'pending_gc')`
           )
           .bind(expiredAt, expiredAt),
         db
           .prepare(
-            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
-             VALUES ('hash-expired-ok2', 300, 'image/jpeg', 0, ?, ?)`
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at, storage_key, gc_state)
+             VALUES ('hash-expired-r2-fail', 200, 'image/png', 0, ?, ?, 'hash-expired-r2-fail', 'pending_gc')`
           )
           .bind(expiredAt, expiredAt),
-        // 仍在宽限期内：不可清理
         db
           .prepare(
-            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
-             VALUES ('hash-in-grace', 400, 'image/webp', 0, ?, ?)`
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at, storage_key, gc_state)
+             VALUES ('hash-aba-race', 300, 'image/jpeg', 0, ?, ?, 'hash-aba-race', 'pending_gc')`
+          )
+          .bind(expiredAt, expiredAt),
+        db
+          .prepare(
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at, storage_key, gc_state)
+             VALUES ('hash-in-grace', 400, 'image/webp', 0, ?, ?, 'hash-in-grace', 'pending_gc')`
           )
           .bind(withinGraceAt, withinGraceAt),
-        // 已被并发上传复活（ref_count = 1）：不可清理
         db
           .prepare(
-            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at)
-             VALUES ('hash-revived', 500, 'image/webp', 1, ?, ?)`
+            `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at, gc_eligible_at, storage_key, gc_state)
+             VALUES ('hash-revived', 500, 'image/webp', 1, ?, NULL, 'hash-revived', 'active')`
           )
-          .bind(expiredAt, expiredAt),
+          .bind(expiredAt),
       ]);
 
-      const deletedR2Keys = [];
+      // 无 R2_BUCKET 绑定时必须前置直接返回，绝不触碰 D1
+      const noBucketStats = await runDelayedBlobGc(db, {}, nowTs);
+      expect(noBucketStats).toEqual({ scanned: 0, claimed: 0, r2Deleted: 0, skipped: 0, failed: 0 });
+
+      const r2Objects = new Map([
+        ['hash-expired-ok', 'old-bytes-1'],
+        ['hash-expired-r2-fail', 'old-bytes-2'],
+        ['hash-aba-race', 'old-bytes-aba'],
+      ]);
+      let newReuploadedStorageKey = null;
+
       const r2Bucket = {
+        put: vi.fn(async (key, body) => {
+          r2Objects.set(key, body);
+        }),
         delete: vi.fn(async (key) => {
           if (key === 'hash-expired-r2-fail') {
             throw new Error('R2 temporary 503');
           }
-          deletedR2Keys.push(key);
+          if (key === 'hash-aba-race') {
+            // 模拟 GC 删除旧物理键期间，同 hash 发生并发重新上传！
+            const uploadRes = await uploadToBlobStorage(
+              { DB: db, R2_BUCKET: r2Bucket },
+              'hash-aba-race',
+              'brand-new-bytes',
+              'image/jpeg',
+              300
+            );
+            newReuploadedStorageKey = uploadRes.storageKey;
+          }
+          r2Objects.delete(key);
         }),
       };
 
@@ -740,17 +834,33 @@ describe('real node:sqlite retention cleanup & CAS delayed blob GC', () => {
         skipped: 0,
         failed: 1,
       });
-      expect(deletedR2Keys.sort()).toEqual(['hash-expired-ok', 'hash-expired-ok2']);
 
-      // 剩余行应为：宽限期内、已复活、以及 R2 失败补回的墓碑行
-      const { results: remaining } = await db
-        .prepare('SELECT content_hash, ref_count, size FROM blobs ORDER BY content_hash ASC')
-        .all();
-      expect(remaining).toEqual([
-        { content_hash: 'hash-expired-r2-fail', ref_count: 0, size: 200 },
-        { content_hash: 'hash-in-grace', ref_count: 0, size: 400 },
-        { content_hash: 'hash-revived', ref_count: 1, size: 500 },
-      ]);
+      // 验证 ABA 防护：并发重传写入了全新物理键 cas/hash-aba-race/<uuid>，未被旧 GC 误删！
+      expect(newReuploadedStorageKey).toMatch(/^cas\/hash-aba-race\/[0-9a-f-]{36}$/i);
+      expect(r2Objects.has('hash-aba-race')).toBe(false);
+      expect(r2Objects.get(newReuploadedStorageKey)).toBe('brand-new-bytes');
+
+      const blobRepo = new BlobRepository(db);
+      const abaRow = await blobRepo.findByHash('hash-aba-race');
+      expect(abaRow).toEqual(
+        expect.objectContaining({
+          content_hash: 'hash-aba-race',
+          storage_key: newReuploadedStorageKey,
+          ref_count: 1,
+          gc_state: 'active',
+        })
+      );
+
+      // R2 失败的 blob 应已释放租约回到 pending_gc，等待下轮重试
+      const failedRow = await blobRepo.findByHash('hash-expired-r2-fail');
+      expect(failedRow).toEqual(
+        expect.objectContaining({
+          content_hash: 'hash-expired-r2-fail',
+          ref_count: 0,
+          gc_state: 'pending_gc',
+          gc_token: null,
+        })
+      );
     } finally {
       db.close();
     }

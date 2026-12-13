@@ -3,10 +3,8 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { OutboxReplayService } from '../../../../services/OutboxReplayService.js';
 import { requirePermission } from '../../middleware/auth.js';
-import { evaluateActionPermission } from '../../../../lib/authz/index.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
-import { ForbiddenError } from '../../errors.js';
 
 const app = new Hono();
 
@@ -18,7 +16,8 @@ const AuditReplayRequestSchema = z.object({
 
 function resolveRequestOrigin(c) {
   try {
-    return new URL(c.req.url).origin;
+    const origin = new URL(c.req.url).origin;
+    return origin && origin !== 'null' ? origin : null;
   } catch {
     return null;
   }
@@ -86,10 +85,6 @@ app.post(
     const baseUrl = resolveRequestOrigin(c);
     const service = new OutboxReplayService(c.env.DB, { env: c.env, baseUrl });
     const user = c.get('user') || {};
-    const allowed = await evaluateActionPermission({ user, permission: 'admin:full' });
-    if (!allowed) {
-      throw new ForbiddenError('仅管理员可以执行重放');
-    }
     const body = c.req.valid('json');
     const result = await service.executeReplay({
       scopeType: body.scopeType,

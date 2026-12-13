@@ -6,7 +6,7 @@
         <div
           class="mx-auto mb-4 flex size-10 items-center justify-center rounded-xl bg-(--color-primary-bg)"
         >
-          <AppIcon name="photo" class="size-5 text-primary animate-pulse" />
+          <AppIcon name="photo" class="text-primary size-5 animate-pulse" />
         </div>
         <p class="text-sm text-(--text-muted)">{{ t('gallery.loading') }}</p>
       </div>
@@ -26,7 +26,11 @@
 
     <!-- 错误状态 -->
     <div v-else-if="error" class="flex min-h-[70vh] items-center justify-center px-4">
-      <EmptyState icon="search" :title="t('gallery.cannotLoad')" :description="error" />
+      <EmptyState icon="search" :title="t('gallery.cannotLoad')" :description="error">
+        <template #action>
+          <AppButton variant="primary" :text="t('common.retry', '重试')" @click="retryLoad" />
+        </template>
+      </EmptyState>
     </div>
 
     <!-- 相册内容 -->
@@ -52,9 +56,30 @@
           </p>
         </div>
 
+        <!-- Subfolders（后端公开相册接口返回的子目录导航） -->
+        <section
+          v-if="album.subfolders && album.subfolders.length > 0"
+          class="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8"
+        >
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+            <RouterLink
+              v-for="sub in album.subfolders"
+              :key="sub.id || sub.shareToken"
+              :to="`/gallery/${sub.shareToken}`"
+              class="group flex items-center gap-2.5 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-3 transition-all hover:border-(--border-hover) hover:shadow-sm"
+            >
+              <AppIcon name="folder-solid" class="text-warning size-5 shrink-0" />
+              <span class="group-hover:text-primary truncate text-sm font-medium text-(--text-main)">
+                {{ sub.name }}
+              </span>
+            </RouterLink>
+          </div>
+        </section>
+
         <!-- File Grid -->
         <main class="mx-auto max-w-7xl px-4 py-6 pb-20 sm:px-6 lg:px-8">
           <div
+            v-if="album.files.length > 0"
             class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
           >
             <div
@@ -72,7 +97,7 @@
                 v-if="file.type === 'image'"
                 :src="file.thumbnailUrl || file.url"
                 :alt="file.name"
-                class="size-full transition-transform duration-300 ease-out-expo group-hover:scale-105"
+                class="ease-out-expo size-full transition-transform duration-300 group-hover:scale-105"
                 rounded="none"
               />
 
@@ -96,7 +121,7 @@
                 <AppIcon name="document" class="mb-2 size-12 text-(--text-muted)" />
                 <span
                   class="rounded border border-(--border-color) bg-(--bg-card) px-2 py-1 text-xs font-medium uppercase shadow-sm"
-                  >{{ file.name.split('.').pop() }}</span
+                  >{{ getExtLabel(file.name) }}</span
                 >
               </div>
 
@@ -114,7 +139,7 @@
 
           <!-- Empty State -->
           <EmptyState
-            v-if="album.files.length === 0"
+            v-else-if="!album.subfolders || album.subfolders.length === 0"
             icon="image"
             :title="t('gallery.noFiles')"
             :description="t('gallery.noFilesDesc')"
@@ -136,7 +161,7 @@
       </PublicViewerShell>
     </template>
 
-    <!-- Lightbox 组件 -->
+    <!-- Lightbox 组件（内部通过 useModalStack 统一管理滚动锁与 Esc 栈顶） -->
     <Lightbox
       :visible="lightbox.visible"
       :current-file="lightbox.file"
@@ -151,7 +176,7 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { RouterLink, useRoute } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useClipboard } from '@/composables/useClipboard';
 import Lightbox from '@/components/ui/Lightbox.vue';
@@ -179,35 +204,79 @@ const requiresPassword = ref(false);
 const passwordError = ref('');
 const lightbox = ref({ visible: false, file: null, index: 0 });
 
-// 从路由获取 Token
+let loadRequestId = 0;
+let passwordRequestId = 0;
+let loadController = null;
+let passwordController = null;
+
+const abortLoad = () => {
+  if (loadController) {
+    loadController.abort();
+    loadController = null;
+  }
+};
+
+const abortPassword = () => {
+  if (passwordController) {
+    passwordController.abort();
+    passwordController = null;
+  }
+};
+
 const token = computed(() => route.params.token);
+const isLoadActive = (reqId, reqToken) => reqId === loadRequestId && token.value === reqToken;
+const isPasswordActive = (reqId, reqToken) =>
+  reqId === passwordRequestId && token.value === reqToken;
+
+const getExtLabel = (name) => {
+  const safeName = String(name || '');
+  const parts = safeName.split('.');
+  return parts.length > 1 ? parts.pop().toUpperCase() : 'FILE';
+};
 
 const normalizeAlbumData = (data = {}) => {
   const files = Array.isArray(data.files)
     ? data.files.map((f) => {
-        const ext = f.name.split('.').pop().toLowerCase();
+        const safeName = String(f?.name || '');
+        const ext = safeName.includes('.') ? safeName.split('.').pop().toLowerCase() : '';
         return {
           ...f,
+          name: safeName,
           type: isImage(f) ? 'image' : ext === 'pdf' ? 'pdf' : 'other',
           thumbnailUrl: f.url,
         };
       })
     : [];
 
-  return { ...data, files };
+  const subfolders = Array.isArray(data.subfolders)
+    ? data.subfolders.filter((sub) => sub?.shareToken)
+    : [];
+
+  return { ...data, files, subfolders };
 };
 
-// 加载相册
 const loadAlbum = async () => {
-  if (!token.value) {
+  const requestToken = token.value;
+  const requestId = ++loadRequestId;
+  abortLoad();
+
+  if (!requestToken) {
     error.value = t('gallery.invalidLink');
     loading.value = false;
     return;
   }
 
+  error.value = '';
+  const controller = new AbortController();
+  loadController = controller;
+
   try {
-    const response = await request(API.PUBLIC_GALLERY(token.value));
+    const response = await request(API.PUBLIC_GALLERY(requestToken), {
+      signal: controller.signal,
+    });
     const result = await response.json();
+    if (!isLoadActive(requestId, requestToken)) return;
+
     const needsPassword = Boolean(result?.data?.requiresPassword || result?.requiresPassword);
 
     if (result.success && !needsPassword) {
@@ -223,6 +292,8 @@ const loadAlbum = async () => {
       error.value = result.error || result.message || t('gallery.loadFailed');
     }
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return;
+    if (!isLoadActive(requestId, requestToken)) return;
     if (isAppError(err)) {
       const needsPassword = Boolean(err.data?.data?.requiresPassword || err.data?.requiresPassword);
       if (needsPassword) {
@@ -230,7 +301,8 @@ const loadAlbum = async () => {
         requiresPassword.value = true;
         error.value = '';
       } else if (err.status > 0) {
-        error.value = err.data?.error || err.data?.message || err.message || t('gallery.loadFailed');
+        error.value =
+          err.data?.error || err.data?.message || err.message || t('gallery.loadFailed');
       } else {
         error.value = t('gallery.networkError');
       }
@@ -238,25 +310,45 @@ const loadAlbum = async () => {
       error.value = t('gallery.networkError');
     }
   } finally {
-    loading.value = false;
-    verifying.value = false;
+    if (loadController === controller) {
+      loadController = null;
+    }
+    if (isLoadActive(requestId, requestToken)) {
+      loading.value = false;
+      verifying.value = false;
+    }
   }
 };
 
+const retryLoad = () => {
+  loading.value = true;
+  error.value = '';
+  loadAlbum();
+};
+
 const submitPassword = async (pwd) => {
+  if (verifying.value) return;
   if (!pwd) {
     passwordError.value = t('gallery.enterPasswordFirst');
     return;
   }
+  const requestToken = token.value;
+  const requestId = ++passwordRequestId;
+  abortPassword();
   passwordError.value = '';
   verifying.value = true;
+  const controller = new AbortController();
+  passwordController = controller;
+
   try {
-    const response = await request(API.PUBLIC_GALLERY(token.value), {
+    const response = await request(API.PUBLIC_GALLERY(requestToken), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: pwd }),
+      signal: controller.signal,
     });
     const result = await response.json();
+    if (!isPasswordActive(requestId, requestToken)) return;
 
     if (result.success && result.data) {
       album.value = normalizeAlbumData(result.data);
@@ -269,38 +361,44 @@ const submitPassword = async (pwd) => {
       passwordError.value = result.error || result.message || t('gallery.passwordError');
     }
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return;
+    if (!isPasswordActive(requestId, requestToken)) return;
     if (isAppError(err) && err.status > 0) {
       requiresPassword.value = true;
-      passwordError.value = err.data?.error || err.data?.message || err.message || t('gallery.passwordError');
+      passwordError.value =
+        err.data?.error || err.data?.message || err.message || t('gallery.passwordError');
     } else {
       passwordError.value = t('gallery.networkError');
     }
   } finally {
-    verifying.value = false;
+    if (passwordController === controller) {
+      passwordController = null;
+    }
+    if (isPasswordActive(requestId, requestToken)) {
+      verifying.value = false;
+    }
   }
 };
 
 const openFile = (file, index) => {
   lightbox.value = { visible: true, file, index };
-  document.body.style.overflow = 'hidden';
 };
 
 const closeLightbox = () => {
-  lightbox.value.visible = false;
-  document.body.style.overflow = '';
+  lightbox.value = { visible: false, file: null, index: 0 };
 };
 
 const prevFile = () => {
-  if (lightbox.value.index > 0) {
-    lightbox.value.index--;
-    lightbox.value.file = album.value.files[lightbox.value.index];
+  if (lightbox.value.index > 0 && album.value?.files) {
+    const nextIdx = lightbox.value.index - 1;
+    lightbox.value = { visible: true, file: album.value.files[nextIdx], index: nextIdx };
   }
 };
 
 const nextFile = () => {
-  if (lightbox.value.index < album.value.files.length - 1) {
-    lightbox.value.index++;
-    lightbox.value.file = album.value.files[lightbox.value.index];
+  if (album.value?.files && lightbox.value.index < album.value.files.length - 1) {
+    const nextIdx = lightbox.value.index + 1;
+    lightbox.value = { visible: true, file: album.value.files[nextIdx], index: nextIdx };
   }
 };
 
@@ -311,12 +409,17 @@ const shareAlbum = async () => {
   });
 };
 
-// const handleImgError - Removed as handled by AppImage
-
-// 监听 Token 变化 (处理 SPA 同组件跳转)
 watch(token, () => {
+  passwordRequestId += 1;
+  abortLoad();
+  abortPassword();
   loading.value = true;
+  verifying.value = false;
   album.value = null;
+  error.value = '';
+  requiresPassword.value = false;
+  passwordError.value = '';
+  lightbox.value = { visible: false, file: null, index: 0 };
   loadAlbum();
 });
 
@@ -325,7 +428,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  // 组件卸载时复位 body overflow
-  document.body.style.overflow = '';
+  loadRequestId += 1;
+  passwordRequestId += 1;
+  abortLoad();
+  abortPassword();
 });
 </script>

@@ -3,20 +3,27 @@
  * ===================================
  *
  * 负责订单相关的统计查询，将统计逻辑从主 OrderRepository 中分离。
+ * - ORD-05：利润统计统一委托 `ProfitRepository` 单一去重 SQL 下推引擎，消除双份利润 SQL 与 1:N 扇出；
+ * - 跨域协同（w2-ai-engine）：`getRecentPending` 兼容增量返回 `summaryName` 与 `salespersonName`；
+ * - ORD-10：`getSalespersonStats` 补 `storeIds`（json_each）与有界 `LIMIT`；`getAdminStats` 升级 `json_each(?)`。
  */
 
 import { parseJsonObject } from '../api/utils/json.js';
-import { ORDER_LINE_NET_AMOUNT_SQL } from '../api/utils/order-amount-sql.js';
 import { chinaDateExpr, chinaHourExpr } from '../lib/db/date-sql.js';
 import { query, queryFirst } from '../lib/db/query.js';
+import { ProfitRepository } from './ProfitRepository.js';
 import {
   ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL,
   ORDER_SUMMARY_PROJECTION_JOIN,
 } from './order/summary-projection.js';
 
+const DEFAULT_SALESPERSON_STATS_LIMIT = 200;
+const MAX_SALESPERSON_STATS_LIMIT = 1000;
+
 export class OrderStatsRepository {
   constructor(db) {
     this.db = db;
+    this.profitRepo = new ProfitRepository(db);
   }
 
   async runQuery(sql, bindings = [], label) {
@@ -28,29 +35,38 @@ export class OrderStatsRepository {
   }
 
   /**
-   * 获取最近的待处理订单
+   * 获取最近的待处理订单（兼容增量返回 summaryName 与 salespersonName 供 AIReportService 消费）
    * @param {number} limit
    * @returns {Promise<Array>}
    */
   async getRecentPending(limit = 5) {
+    const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit) || 5)), 100);
     const result = await this.runQuery(
       `
-            SELECT id, order_no, current_data, created_at, status 
-            FROM orders 
-            WHERE archived_at IS NULL AND status = 'pending'
-            ORDER BY created_at DESC 
+            SELECT o.id, o.order_no, o.summary_name, o.current_data, o.created_at, o.status,
+                   s.name AS salesperson_name
+            FROM orders o
+            LEFT JOIN salespersons s ON s.id = o.salesperson_id
+            WHERE o.archived_at IS NULL AND o.status = 'pending'
+            ORDER BY o.created_at DESC
             LIMIT ?
         `,
-      [limit],
+      [safeLimit],
       'order.stats.recentPending'
     );
 
-    return result.results.map((order) => {
+    return (result.results || []).map((order) => {
       const data = parseJsonObject(order.current_data, {});
+      const summaryName =
+        (typeof order.summary_name === 'string' && order.summary_name.trim()) ||
+        (typeof data.name === 'string' ? data.name : '') ||
+        '';
       return {
         id: order.id,
         orderNo: order.order_no,
-        name: data.name || '',
+        name: data.name || summaryName || '',
+        summaryName,
+        salespersonName: order.salesperson_name || '',
         createdAt: order.created_at,
         status: order.status,
       };
@@ -59,8 +75,6 @@ export class OrderStatsRepository {
 
   /**
    * 统计指定时间之后创建的订单数
-   * @param {number} timestamp
-   * @returns {Promise<number>}
    */
   async countCreatedAfter(timestamp) {
     const result = await this.runQueryFirst(
@@ -75,8 +89,6 @@ export class OrderStatsRepository {
 
   /**
    * 按状态统计订单数
-   * @param {string} status
-   * @returns {Promise<number>}
    */
   async countByStatus(status) {
     const result = await this.runQueryFirst(
@@ -91,9 +103,6 @@ export class OrderStatsRepository {
 
   /**
    * 统计指定时间范围内创建的订单数
-   * @param {number} startTimestamp - 开始时间戳 (包含)
-   * @param {number} endTimestamp - 结束时间戳 (不包含)
-   * @returns {Promise<number>}
    */
   async countCreatedBetween(startTimestamp, endTimestamp) {
     const result = await this.runQueryFirst(
@@ -109,8 +118,6 @@ export class OrderStatsRepository {
 
   /**
    * 获取销售员的订单统计
-   * @param {string} salespersonId
-   * @param {number} todayStart
    */
   async getSalesStats(salespersonId, todayStart) {
     const [totalResult, todayResult, pendingResult] = await Promise.all([
@@ -148,12 +155,9 @@ export class OrderStatsRepository {
 
   /**
    * 获取销售员完整统计（含趋势）
-   * @param {string} salespersonId
-   * @param {number} monthStart
    */
   async getSalesFullStats(salespersonId, monthStart) {
     const [totalResult, completedResult, monthResult, trendResult] = await Promise.all([
-      // 累计订单
       this.runQueryFirst(
         `
                 SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND salesperson_id = ?
@@ -161,7 +165,6 @@ export class OrderStatsRepository {
         [salespersonId],
         'order.stats.salesFull.total'
       ),
-      // 已完成订单
       this.runQueryFirst(
         `
                 SELECT COUNT(*) as count FROM orders 
@@ -170,7 +173,6 @@ export class OrderStatsRepository {
         [salespersonId],
         'order.stats.salesFull.completed'
       ),
-      // 本月订单
       this.runQueryFirst(
         `
                 SELECT COUNT(*) as count FROM orders 
@@ -179,7 +181,6 @@ export class OrderStatsRepository {
         [salespersonId, monthStart],
         'order.stats.salesFull.month'
       ),
-      // 近30天趋势
       this.runQuery(
         `
                 SELECT ${chinaDateExpr()} as date, COUNT(*) as count
@@ -202,10 +203,7 @@ export class OrderStatsRepository {
   }
 
   /**
-   * 获取管理端订单统计（含状态分布）
-   * @param {number} todayStart
-   * @param {number} weekStart
-   * @param {number} monthStart
+   * 获取管理端订单统计（含状态分布，使用 json_each(?) 消除 80 店截断）
    */
   async getAdminStats(todayStart, weekStart, monthStart, { storeIds = null } = {}) {
     if (Array.isArray(storeIds) && storeIds.length === 0) {
@@ -223,18 +221,26 @@ export class OrderStatsRepository {
       };
     }
 
-    const scopedStores = Array.isArray(storeIds)
-      ? [...new Set(storeIds.filter(Boolean))].slice(0, 80)
-      : null;
+    const scopedStores = Array.isArray(storeIds) ? [...new Set(storeIds.filter(Boolean))] : null;
+    if (scopedStores !== null && scopedStores.length === 0) {
+      return {
+        today: 0,
+        week: 0,
+        month: 0,
+        statusDistribution: {},
+        deliveryStatusDistribution: {},
+        awaitingDelivery: 0,
+        delivered: 0,
+        partiallyReturned: 0,
+        returned: 0,
+        recentTrend: [],
+      };
+    }
     const storeClausePlain =
-      scopedStores && scopedStores.length > 0
-        ? ` AND store_id IN (${scopedStores.map(() => '?').join(', ')})`
-        : '';
+      scopedStores !== null ? ' AND store_id IN (SELECT value FROM json_each(?))' : '';
     const storeClauseAliased =
-      scopedStores && scopedStores.length > 0
-        ? ` AND o.store_id IN (${scopedStores.map(() => '?').join(', ')})`
-        : '';
-    const storeBindings = scopedStores && scopedStores.length > 0 ? scopedStores : [];
+      scopedStores !== null ? ' AND o.store_id IN (SELECT value FROM json_each(?))' : '';
+    const storeBindings = scopedStores !== null ? [JSON.stringify(scopedStores)] : [];
 
     const [
       todayResult,
@@ -336,10 +342,6 @@ export class OrderStatsRepository {
     };
   }
 
-  /**
-   * 获取今日每小时订单趋势
-   * @param {number} todayStart
-   */
   async getTodayHourlyTrend(todayStart) {
     const result = await this.runQuery(
       `
@@ -355,10 +357,6 @@ export class OrderStatsRepository {
     return result.results;
   }
 
-  /**
-   * 获取过去7天订单趋势
-   * @param {number} startTimestamp
-   */
   async getLast7DaysOrderTrend(startTimestamp) {
     const result = await this.runQuery(
       `
@@ -374,12 +372,6 @@ export class OrderStatsRepository {
     return result.results;
   }
 
-  /**
-   * 获取过去7天待处理订单趋势 (实际是新创建的订单中处于Pending状态的，或者所有新创建的Pending，这里按创建时间统计Pending订单)
-   * 另一种解读是：每天处于Pending状态的快照（无法回溯）。
-   * 采用方案：统计每天创建的且当前仍是 Pending 的订单 (或者创建时是Pending -> 也就是所有创建的订单).
-   * 修正：为了展示"待处理负载"，展示每天新产生的"待处理"订单。
-   */
   async getLast7DaysPendingTrend(startTimestamp) {
     const result = await this.runQuery(
       `
@@ -395,11 +387,6 @@ export class OrderStatsRepository {
     return result.results;
   }
 
-  /**
-   * 获取过去7天分享链接创建趋势
-   * (虽然是 FolderRepository 的职责，但为了 Dashboard 便捷，暂时放在这里)
-   * @param {number} startTimestamp
-   */
   async getLast7DaysShareTrend(startTimestamp) {
     const result = await this.runQuery(
       `
@@ -417,11 +404,6 @@ export class OrderStatsRepository {
     return result.results;
   }
 
-  /**
-   * 获取销售趋势（每日订单数）
-   * @param {number} startTimestamp - 开始时间戳
-   * @returns {Promise<Array<{date: string, orderCount: number}>>}
-   */
   async getSalesTrend(startTimestamp) {
     const result = await this.runQuery(
       `
@@ -438,10 +420,6 @@ export class OrderStatsRepository {
     return result.results;
   }
 
-  /**
-   * 获取订单状态分布
-   * @returns {Promise<Array<{status: string, count: number}>>}
-   */
   async getStatusDistribution() {
     const result = await this.runQuery(
       `
@@ -457,12 +435,8 @@ export class OrderStatsRepository {
     return result.results;
   }
 
-  /**
-   * 获取热销商品排行（按订单行数统计）
-   * @param {number} limit - 返回数量
-   * @returns {Promise<Array<{productName: string, orderCount: number}>>}
-   */
   async getTopProducts(limit = 10) {
+    const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit) || 10)), 200);
     const result = await this.runQuery(
       `
             SELECT ol.snapshot_name as productName,
@@ -476,254 +450,88 @@ export class OrderStatsRepository {
             ORDER BY orderCount DESC
             LIMIT ?
         `,
-      [limit],
+      [safeLimit],
       'order.stats.topProducts'
     );
     return result.results;
   }
 
   /**
-   * 获取销售员业绩统计（按订单数）
-   * @returns {Promise<Array<{name: string, orderCount: number}>>}
+   * 获取销售员业绩统计（ORD-10：补 storeIds 作用域与有界 LIMIT）
    */
-  async getSalespersonStats() {
+  async getSalespersonStats({ storeIds = null, limit = DEFAULT_SALESPERSON_STATS_LIMIT } = {}) {
+    const safeLimit = Math.min(
+      Math.max(1, Math.trunc(Number(limit) || DEFAULT_SALESPERSON_STATS_LIMIT)),
+      MAX_SALESPERSON_STATS_LIMIT
+    );
+    let storeWhere = '';
+    const params = [];
+    if (Array.isArray(storeIds)) {
+      const scoped = [...new Set(storeIds.filter(Boolean))];
+      if (scoped.length === 0) return [];
+      storeWhere = ' AND o.store_id IN (SELECT value FROM json_each(?))';
+      params.push(JSON.stringify(scoped));
+    }
+    params.push(safeLimit);
+
     const result = await this.runQuery(
       `
             SELECT COALESCE(s.name, '未知') as name,
                    COUNT(*) as orderCount
             FROM orders o
             LEFT JOIN salespersons s ON s.id = o.salesperson_id
-            WHERE o.archived_at IS NULL
+            WHERE o.archived_at IS NULL${storeWhere}
             GROUP BY o.salesperson_id
             ORDER BY orderCount DESC
+            LIMIT ?
         `,
-      [],
+      params,
       'order.stats.salespersonStats'
     );
     return result.results;
   }
 
   /**
-   * 成本计算 CASE 表达式
-   * 优先使用采购成本（unit_cost + allocated_freight + allocated_tariff），
-   * 其次使用变体成本价（cost_price），否则为 0
-   * @private
-   * @returns {string} SQL CASE 表达式
+   * 获取利润汇总统计（ORD-05：共享 ProfitRepository 单一去重 SQL 下推引擎）
    */
-  _costCaseExpression() {
-    return `CASE
-      WHEN (COALESCE(poi.unit_cost, 0) + COALESCE(poi.allocated_freight, 0) + COALESCE(poi.allocated_tariff, 0)) > 0
-        THEN COALESCE(poi.unit_cost, 0) + COALESCE(poi.allocated_freight, 0) + COALESCE(poi.allocated_tariff, 0)
-      WHEN COALESCE(pv.cost_price, 0) > 0 THEN pv.cost_price
-      ELSE 0
-    END`;
-  }
-
-  /**
-   * 构建已下推订单筛选条件的利润行 CTE 与采购成本 JOIN 子句
-   * @private
-   * @param {string} whereClause
-   * @returns {{ cte: string, fromClause: string }}
-   */
-  _buildProfitQueryParts(whereClause) {
-    const weightedCol = (column) => `CASE
-            WHEN COALESCE(SUM(COALESCE(poi_raw.received_qty, 0)), 0) > 0
-              THEN SUM(COALESCE(poi_raw.received_qty, 0) * COALESCE(poi_raw.${column}, 0)) / SUM(COALESCE(poi_raw.received_qty, 0))
-            WHEN COALESCE(SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0)), 0) > 0
-              THEN SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0) * COALESCE(poi_raw.${column}, 0))
-                / SUM(MAX(COALESCE(poi_raw.quantity, 0) - COALESCE(poi_raw.cancelled_qty, 0), 0))
-            ELSE MAX(poi_raw.${column})
-          END`;
-
-    const cte = `WITH target_lines AS (
-        SELECT
-          o.id AS order_id,
-          o.created_at AS order_created_at,
-          ol.id,
-          ol.product_id,
-          ol.variant_id,
-          ol.ordered_qty,
-          ol.cancelled_qty,
-          ol.unit_price,
-          ol.snapshot_name
-        FROM orders o
-        INNER JOIN order_lines ol ON ol.order_id = o.id
-        WHERE ${whereClause}
-      )`;
-
-    const fromClause = `FROM target_lines ol
-      LEFT JOIN product_variants pv ON pv.id = ol.variant_id
-      LEFT JOIN (
-        SELECT
-          poi_raw.order_line_id,
-          poi_raw.pre_order_id,
-          poi_raw.product_id,
-          poi_raw.variant_id,
-          ${weightedCol('unit_cost')} AS unit_cost,
-          ${weightedCol('allocated_freight')} AS allocated_freight,
-          ${weightedCol('allocated_tariff')} AS allocated_tariff
-        FROM purchase_order_items poi_raw
-        INNER JOIN purchase_orders po ON po.id = poi_raw.po_id
-        WHERE po.status NOT IN ('draft', 'cancelled')
-          AND (COALESCE(poi_raw.received_qty, 0) > 0 OR COALESCE(poi_raw.display_status, 'open') != 'cancelled')
-          AND (
-            poi_raw.order_line_id IN (SELECT id FROM target_lines)
-            OR poi_raw.pre_order_id IN (SELECT order_id FROM target_lines)
-          )
-        GROUP BY poi_raw.order_line_id, poi_raw.pre_order_id, poi_raw.product_id, poi_raw.variant_id
-      ) poi ON (
-        poi.order_line_id = ol.id
-        OR (
-          poi.order_line_id IS NULL
-          AND poi.pre_order_id = ol.order_id
-          AND poi.product_id = ol.product_id
-          AND (poi.variant_id = ol.variant_id OR (poi.variant_id IS NULL AND ol.variant_id IS NULL))
-          AND NOT EXISTS (
-            SELECT 1
-            FROM purchase_order_items modern_poi
-            INNER JOIN purchase_orders modern_po ON modern_po.id = modern_poi.po_id
-            WHERE modern_poi.order_line_id = ol.id
-              AND modern_po.status NOT IN ('draft', 'cancelled')
-              AND (COALESCE(modern_poi.received_qty, 0) > 0 OR COALESCE(modern_poi.display_status, 'open') != 'cancelled')
-          )
-        )
-      )`;
-
-    return { cte, fromClause };
-  }
-
-  /**
-   * 获取利润汇总统计
-   * 基于 order_lines + product_variants.price (售价) + purchase_order_items (采购成本)
-   *
-   * @param {number} [startTimestamp] - 可选，限定订单创建时间起始
-   * @returns {Promise<{totalRevenue: number, totalCost: number, totalProfit: number, margin: number|null, ordersWithCost: number, ordersWithoutCost: number}>}
-   */
-  async getProfitSummary(startTimestamp) {
-    let whereClause = "o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')";
-    const params = [];
-
-    if (startTimestamp) {
-      whereClause += ' AND o.created_at >= ?';
-      params.push(startTimestamp);
-    }
-
-    const costExpr = this._costCaseExpression();
-    const { cte, fromClause } = this._buildProfitQueryParts(whereClause);
-
-    const result = await this.runQueryFirst(
-      `
-      ${cte}
-      SELECT
-        COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS total_revenue,
-        COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS total_cost,
-        COUNT(DISTINCT CASE
-          WHEN (${costExpr}) > 0
-          THEN ol.order_id
-        END) AS orders_with_cost,
-        COUNT(DISTINCT ol.order_id) AS total_orders
-      ${fromClause}
-      `,
-      params,
-      'order.stats.profitSummary'
+  async getProfitSummary(startTimestamp, options = {}) {
+    const summary = await this.profitRepo.getProfitSummarySql(
+      {
+        ...(options || {}),
+        ...(startTimestamp ? { startTimestamp } : {}),
+      },
+      { label: 'order.stats.profitSummary' }
     );
-
-    const totalRevenue = Number(result?.total_revenue) || 0;
-    const totalCost = Number(result?.total_cost) || 0;
-    const totalProfit = totalRevenue - totalCost;
-    const ordersWithCost = Number(result?.orders_with_cost) || 0;
-    const totalOrders = Number(result?.total_orders) || 0;
-
     return {
-      totalRevenue: Math.round(totalRevenue * 100) / 100,
-      totalCost: Math.round(totalCost * 100) / 100,
-      totalProfit: Math.round(totalProfit * 100) / 100,
-      margin: totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 10000) / 100 : null,
-      ordersWithCost,
-      ordersWithoutCost: totalOrders - ordersWithCost,
+      totalRevenue: summary.totalRevenue,
+      totalCost: summary.totalCost,
+      totalProfit: summary.totalProfit,
+      margin: summary.margin,
+      ordersWithCost: summary.ordersWithCost,
+      ordersWithoutCost: summary.ordersWithoutCost,
     };
   }
 
   /**
-   * 获取利润趋势（按日）
-   * @param {number} startTimestamp
-   * @returns {Promise<Array<{date: string, revenue: number, cost: number, profit: number}>>}
+   * 获取利润趋势（按日，共享 ProfitRepository 单一去重 SQL 下推引擎）
    */
-  async getProfitTrend(startTimestamp) {
-    const costExpr = this._costCaseExpression();
-    const { cte, fromClause } = this._buildProfitQueryParts(
-      "o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected') AND o.created_at >= ?"
-    );
-
-    const result = await this.runQuery(
-      `
-      ${cte}
-      SELECT
-        ${chinaDateExpr('ol.order_created_at')} AS date,
-        COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS revenue,
-        COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS cost
-      ${fromClause}
-      GROUP BY date
-      ORDER BY date ASC
-      `,
-      [startTimestamp],
-      'order.stats.profitTrend'
-    );
-
-    return result.results.map((row) => {
-      const revenue = Number(row.revenue) || 0;
-      const cost = Number(row.cost) || 0;
-      return {
-        date: row.date,
-        revenue: Math.round(revenue * 100) / 100,
-        cost: Math.round(cost * 100) / 100,
-        profit: Math.round((revenue - cost) * 100) / 100,
-      };
+  async getProfitTrend(startTimestamp, options = {}) {
+    return this.profitRepo.getProfitTrendSql(startTimestamp, options, {
+      label: 'order.stats.profitTrend',
     });
   }
 
   /**
-   * 按商品统计利润排行
-   * @param {number} [limit=10]
-   * @returns {Promise<Array<{productName: string, revenue: number, cost: number, profit: number, margin: number|null, orderCount: number}>>}
+   * 按商品统计利润排行（共享 ProfitRepository 单一去重 SQL 下推引擎）
    */
-  async getProfitByProduct(limit = 10) {
-    const costExpr = this._costCaseExpression();
-    const { cte, fromClause } = this._buildProfitQueryParts(
-      "o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected') AND ol.snapshot_name IS NOT NULL AND ol.snapshot_name != ''"
+  async getProfitByProduct(limit = 10, options = {}) {
+    return this.profitRepo.getProfitByProductSql(
+      limit,
+      {
+        ...(options || {}),
+        requireSnapshotName: true,
+      },
+      { label: 'order.stats.profitByProduct' }
     );
-
-    const result = await this.runQuery(
-      `
-      ${cte}
-      SELECT
-        ol.snapshot_name AS product_name,
-        COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS revenue,
-        COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0) AS cost,
-        COUNT(*) AS order_count
-      ${fromClause}
-      GROUP BY ol.snapshot_name
-      ORDER BY (
-        COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) -
-        COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0), 0) * (${costExpr})), 0)
-      ) DESC
-      LIMIT ?
-      `,
-      [limit],
-      'order.stats.profitByProduct'
-    );
-
-    return result.results.map((row) => {
-      const revenue = Number(row.revenue) || 0;
-      const cost = Number(row.cost) || 0;
-      return {
-        productName: row.product_name,
-        revenue: Math.round(revenue * 100) / 100,
-        cost: Math.round(cost * 100) / 100,
-        profit: Math.round((revenue - cost) * 100) / 100,
-        margin: revenue > 0 ? Math.round(((revenue - cost) / revenue) * 10000) / 100 : null,
-        orderCount: Number(row.order_count) || 0,
-      };
-    });
   }
 }

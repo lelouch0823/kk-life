@@ -10,14 +10,30 @@
     <link rel="icon" type="image/x-icon" sizes="any" href="/favicon.ico">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="mask-icon" href="/masked-icon.svg" color="#1c1917">
-    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="color-scheme" content="light dark">
     <meta name="theme-color" content="#fafaf9">
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="B1OCK Index">
 
-    <!-- 首屏主题初始化：在样式加载前应用暗色 class，避免暗色用户看到白色闪烁（FOUC）。
-         与 useTheme 保持同一逻辑：localStorage.theme 优先，否则跟随系统偏好。 -->
+    <!-- Font（非阻塞加载且避免内联 onload 事件属性以兼容严格 CSP） -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+      id="kk-google-fonts"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400&display=swap"
+      rel="stylesheet"
+      media="print"
+    >
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400&display=swap"
+        rel="stylesheet"
+      >
+    </noscript>
+
+    <!-- 首屏主题初始化（消除暗色 FOUC）与非阻塞字体激活 -->
     <script>
         ;(function () {
             try {
@@ -38,24 +54,22 @@
             } catch (e) {
                 /* localStorage 不可用时静默降级 */
             }
+            var fontLink = document.getElementById('kk-google-fonts');
+            if (fontLink) {
+                if (fontLink.sheet) {
+                    fontLink.media = 'all';
+                } else {
+                    fontLink.addEventListener(
+                        'load',
+                        function () {
+                            fontLink.media = 'all';
+                        },
+                        { once: true }
+                    );
+                }
+            }
         })();
     </script>
-
-    <!-- Font（非阻塞加载，避免弱网/受限网络下阻塞首屏与脚本执行） -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400&display=swap"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    >
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400&display=swap"
-        rel="stylesheet"
-      >
-    </noscript>
 </head>
 
 <body>

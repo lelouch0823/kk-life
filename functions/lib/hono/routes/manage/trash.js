@@ -4,6 +4,10 @@ import { requirePermission } from '../../middleware/auth.js';
 import { getFileUrl, MSG } from '../../../../_shared/utils.js';
 import { FileRepository } from '../../../../repositories/FileRepository.js';
 import { FolderRepository } from '../../../../repositories/FolderRepository.js';
+import {
+  DEFAULT_EMPTY_TRASH_BATCH_LIMIT,
+  FolderLifecycleService,
+} from '../../../../services/FolderLifecycleService.js';
 import { decrementRefCount } from '../../../../api/utils/blob-utils.js';
 import { StorageMirrorRepository } from '../../../../repositories/StorageMirrorRepository.js';
 import { getStorageProvider } from '../../../../storage/index.js';
@@ -16,8 +20,6 @@ import { getManageTrashCacheUrls } from '../_shared/cache-urls.js';
 import { chunkArray } from '../../../../lib/db/batch.js';
 import { inClause } from '../../../../api/utils/sql.js';
 import { RestoreSchema, DeleteTrashSchema } from '../../schemas/trash.js';
-import { ConflictError } from '../../errors.js';
-import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
 
 /**
  * 在删除 files 行前做 storage_mirrors 只读快照（不执行写操作）。
@@ -76,7 +78,8 @@ async function snapshotStorageMirrorsForTrashedFolder(env, folderId) {
      SELECT sm.file_id, sm.provider, sm.provider_file_id, sm.status, sm.error, sm.synced_at
      FROM storage_mirrors sm
      JOIN files f ON f.id = sm.file_id
-     WHERE f.folder_id IN (SELECT id FROM descendant_folders)`
+     WHERE f.folder_id IN (SELECT id FROM descendant_folders)
+       AND f.is_deleted = 1`
   )
     .bind(folderId)
     .all();
@@ -123,7 +126,7 @@ async function purgeStorageMirrors(env, fileIds, prefetchedMirrors = null) {
     for (const mirror of mirrors) {
       const providerFileId = mirror?.provider_file_id ?? mirror?.id;
       if (!providerFileId) continue;
-      const provider = getStorageProvider(env, mirror.provider);
+      const provider = getStorageProvider(env, mirror.provider, { allowFallback: false });
       const expectedProvider = String(mirror.provider || '').toLowerCase();
       // 防止未配置的第三方镜像 provider 回退为 R2 后误删 R2 对象
       if (provider?.name && expectedProvider && provider.name.toLowerCase() !== expectedProvider) {
@@ -332,7 +335,7 @@ app.get('/', requirePermission('files:read'), withCache(15), async (c) => {
 });
 
 /**
- * POST /api/manage/trash/restore - 还原项目
+ * POST /api/manage/trash/restore - 还原项目（严格先目录后文件，自动重挂孤儿项维护 Active-Under-Active 不变量）
  */
 app.post(
   '/restore',
@@ -342,25 +345,14 @@ app.post(
     const { env } = c;
     const { fileIds, folderIds } = c.req.valid('json');
 
-    const fileRepo = new FileRepository(env.DB);
-    const folderRepo = new FolderRepository(env.DB);
-
-    // 原子按 is_deleted = 1 + 批量 IN + RETURNING 获取真实还原行，消除 N+1 与并发计数失真
-    let restoredFiles = [];
-    let restoredFolders = [];
-    try {
-      const [filesResult, foldersResult] = await Promise.all([
-        fileIds.length > 0 ? fileRepo.restoreBatchReturning(fileIds) : [],
-        folderIds.length > 0 ? folderRepo.restoreBatchReturning(folderIds) : [],
-      ]);
-      restoredFiles = filesResult || [];
-      restoredFolders = foldersResult || [];
-    } catch (err) {
-      if (isUniqueConstraintError(err)) {
-        throw new ConflictError(MSG.FOLDER.NAME_CONFLICT || '目标目录下已存在同名活跃文件夹，无法还原');
-      }
-      throw err;
-    }
+    const lifecycleService = new FolderLifecycleService(env.DB);
+    const {
+      restoredFiles,
+      restoredFolders,
+      reparentedFileIds,
+      reparentedFolderIds,
+      reparentedIds,
+    } = await lifecycleService.restoreTrashItems({ fileIds, folderIds });
 
     const outboxEvents = [
       ...restoredFiles.map((file) => ({
@@ -369,7 +361,11 @@ app.post(
         aggregate_id: file.id,
         payload: {
           file_id: file.id,
-          folder_ids: [file.folder_id],
+          folder_ids: [
+            ...new Set(
+              [file.folder_id, file.original_folder_id].filter((value) => value !== undefined)
+            ),
+          ],
         },
       })),
       ...restoredFolders.map((folder) => ({
@@ -378,7 +374,13 @@ app.post(
         aggregate_id: folder.id,
         payload: {
           folder_id: folder.id,
-          parent_ids: [folder.parent_id, folder.id].filter((value) => value !== undefined),
+          parent_ids: [
+            ...new Set(
+              [folder.parent_id, folder.original_parent_id, folder.id].filter(
+                (value) => value !== undefined
+              )
+            ),
+          ],
         },
       })),
     ];
@@ -387,8 +389,6 @@ app.post(
       outboxEvents,
       `manage-trash-restore:${restoredFiles.length}:${restoredFolders.length}`
     );
-    // 还原/彻底删除都会改变回收站列表内容，失效 trash scope 缓存
-    //（restore 对文件/文件夹主列表的失效由 outbox 的 cache consumer 负责）
     safeScheduleTrashCacheInvalidation(c);
     scheduleAuditEvent(c, {
       domain: 'trash',
@@ -397,10 +397,24 @@ app.post(
       severity: 'high',
       targetType: 'trash',
       summary: `Restored ${restoredFiles.length + restoredFolders.length} trash items`,
-      metadata: { fileCount: restoredFiles.length, folderCount: restoredFolders.length },
+      metadata: {
+        fileCount: restoredFiles.length,
+        folderCount: restoredFolders.length,
+        reparentedIds,
+      },
     });
 
-    return c.json({ success: true, message: MSG.COMMON.RESTORE_SUCCESS || 'Restore successful' });
+    return c.json({
+      success: true,
+      message: MSG.COMMON.RESTORE_SUCCESS || 'Restore successful',
+      data: {
+        restoredFiles: restoredFiles.length,
+        restoredFolders: restoredFolders.length,
+        reparentedIds,
+        reparentedFileIds,
+        reparentedFolderIds,
+      },
+    });
   }
 );
 
@@ -457,33 +471,43 @@ app.post(
 );
 
 /**
- * DELETE /api/manage/trash/empty - 清空回收站
+ * DELETE /api/manage/trash/empty - 分批清空回收站（单次上限 50 项并返回 hasMore，防止 Workers 子请求超限或静默截断）
  */
 app.delete('/empty', requirePermission('files:delete'), async (c) => {
   const { env } = c;
 
   const fileRepo = new FileRepository(env.DB);
   const folderRepo = new FolderRepository(env.DB);
+  const batchLimit = DEFAULT_EMPTY_TRASH_BATCH_LIMIT;
 
-  // 1. 获取所有回收站项目
-  const [files, folders] = await Promise.all([fileRepo.findTrash(), folderRepo.findTrash()]);
+  // 1. 分批探测（多拉 1 条用于精确推导 hasMore）
+  const [files, folders] = await Promise.all([
+    fileRepo.findTrash({ limit: batchLimit + 1 }),
+    folderRepo.findTrash({ limit: batchLimit + 1 }),
+  ]);
+
+  const selectedFiles = (files || []).slice(0, batchLimit);
+  const remainingSlots = Math.max(0, batchLimit - selectedFiles.length);
+  const selectedFolders = (folders || []).slice(0, remainingSlots);
+  const hasMore =
+    (files || []).length > selectedFiles.length || (folders || []).length > selectedFolders.length;
 
   // 2. 删除文件 (R2 + DB)：通过 deleteTrashedBatchReturning 原子认领（仅实删 is_deleted = 1 行），
   //    并发清空或并发还原时绝不双扣 ref_count 或误删活跃文件
   let deletedFileCount = 0;
-  if (files.length > 0) {
+  if (selectedFiles.length > 0) {
     const deletedFiles = await permanentlyDeleteTrashedFiles(
       env,
       fileRepo,
-      files.map((f) => f.id)
+      selectedFiles.map((f) => f.id)
     );
     deletedFileCount += deletedFiles.length;
   }
 
-  // 3. 递归原子认领并删除文件夹及其内容（若已被父文件夹级联删掉或并发还原，自动命中 0 行跳过）
+  // 3. 递归原子认领并删除文件夹及其内容（含活跃后代阻断断言；已被父目录级联删除或并发还原自动跳过）
   let deletedFolderCount = 0;
-  if (folders.length > 0) {
-    for (const folder of folders) {
+  if (selectedFolders.length > 0) {
+    for (const folder of selectedFolders) {
       const { deletedFolder, deletedFiles } = await permanentlyDeleteFolderRecursive(
         env,
         folderRepo,
@@ -502,10 +526,18 @@ app.delete('/empty', requirePermission('files:delete'), async (c) => {
     severity: 'critical',
     targetType: 'trash',
     summary: 'Emptied trash',
-    metadata: { fileCount: deletedFileCount, folderCount: deletedFolderCount },
+    metadata: { fileCount: deletedFileCount, folderCount: deletedFolderCount, hasMore },
   });
 
-  return c.json({ success: true, message: MSG.COMMON.DELETE_SUCCESS });
+  return c.json({
+    success: true,
+    message: MSG.COMMON.DELETE_SUCCESS,
+    data: {
+      deletedFiles: deletedFileCount,
+      deletedFolders: deletedFolderCount,
+      hasMore,
+    },
+  });
 });
 
 export default app;

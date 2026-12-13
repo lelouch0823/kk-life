@@ -156,15 +156,19 @@ describe('settings ai helper routes', () => {
       { method: 'GET' },
       {
         DB: {
-          prepare: vi.fn(() => ({
-            all: vi.fn(async () => ({
-              results: [
-                { category: 'ai', key: 'AI_MODELS', value: 'gpt-4o, gpt-4o-mini' },
-                { category: 'ai', key: 'AI_DYNAMIC_FALLBACK_ENABLED', value: 'true' },
-                { category: 'ai', key: 'AI_MODEL_HEALTH_WINDOW', value: '20' },
-              ],
-            })),
-          })),
+          prepare: vi.fn(() => {
+            const stmt = {
+              bind: vi.fn(() => stmt),
+              all: vi.fn(async () => ({
+                results: [
+                  { category: 'ai', key: 'AI_MODELS', value: 'gpt-4o, gpt-4o-mini' },
+                  { category: 'ai', key: 'AI_DYNAMIC_FALLBACK_ENABLED', value: 'true' },
+                  { category: 'ai', key: 'AI_MODEL_HEALTH_WINDOW', value: '20' },
+                ],
+              })),
+            };
+            return stmt;
+          }),
         },
       }
     );
@@ -185,7 +189,8 @@ describe('settings ai helper routes', () => {
     const db = {
       prepare: vi.fn((sql) => {
         if (sql.includes('FROM SystemSettings')) {
-          return {
+          const stmt = {
+            bind: vi.fn(() => stmt),
             all: vi.fn(async () => ({
               results: [
                 { category: 'ai', key: 'AI_API_KEY', value: 'sk-real-secret-key' },
@@ -193,6 +198,7 @@ describe('settings ai helper routes', () => {
               ],
             })),
           };
+          return stmt;
         }
         return {
           bind: vi.fn(() => ({
@@ -255,7 +261,8 @@ describe('settings ai helper routes', () => {
     const db = {
       prepare: vi.fn((sql) => {
         if (sql.includes('FROM SystemSettings')) {
-          return {
+          const stmt = {
+            bind: vi.fn(() => stmt),
             all: vi.fn(async () => ({
               results: [
                 { category: 'ai', key: 'AI_API_KEY', value: 'sk-real-secret-key' },
@@ -263,6 +270,7 @@ describe('settings ai helper routes', () => {
               ],
             })),
           };
+          return stmt;
         }
         if (sql.includes('INSERT INTO audit_logs')) {
           return {

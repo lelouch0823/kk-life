@@ -63,11 +63,6 @@ vi.mock('../../../middleware/cache.js', () => ({
   invalidateCache: vi.fn(async () => {}),
 }));
 
-vi.mock('../../../../../api/utils/audit.js', () => ({
-  logAudit: vi.fn(async () => {}),
-  getAuditContext: vi.fn(() => ({ userId: 'u-admin', ip: '127.0.0.1' })),
-}));
-
 vi.mock('../../../_shared/audit-helpers.js', async () => {
   const actual = await vi.importActual('../../../_shared/audit-helpers.js');
   return {

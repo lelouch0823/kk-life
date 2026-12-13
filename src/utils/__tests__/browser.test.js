@@ -39,6 +39,9 @@ describe('browser window helpers', () => {
 
   it.each([
     'javascript:alert(document.cookie)',
+    'java\nscript:alert(1)',
+    'javascript\t:alert(1)',
+    '\u0000https://evil.example.com',
     'data:text/html,<script>alert(1)</script>',
     'vbscript:msgbox(1)',
     '//evil.example.com/page',

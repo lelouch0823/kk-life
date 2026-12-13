@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
+import { BadRequestError } from '../../../errors.js';
 
 const mocks = vi.hoisted(() => ({
   ensureProductFolder: vi.fn(),
@@ -14,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../middleware/auth.js', () => ({
   requirePermission: (permission) => async (c, next) => {
-    c.set('user', { id: 'admin-1', permissions: mocks.currentPermissions });
+    c.set('user', { id: 'admin-1', role: 'admin', type: 'admin', permissions: mocks.currentPermissions });
     if (!mocks.currentPermissions.includes(permission)) {
       return c.json({ success: false, error: 'FORBIDDEN' }, 403);
     }
@@ -266,7 +267,7 @@ describe('manage upload route', () => {
   }, 15000);
 
   it('returns 400 when caller-provided contentHash is invalid', async () => {
-    mocks.storeFile.mockRejectedValueOnce(new Error('Invalid contentHash'));
+    mocks.storeFile.mockRejectedValueOnce(new BadRequestError('Invalid contentHash'));
     const app = createApp();
     const formData = new FormData();
     formData.append('file', new Blob(['mock-image'], { type: 'image/png' }), 'bad-hash.png');

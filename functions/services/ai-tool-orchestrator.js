@@ -1,41 +1,111 @@
 /**
- * AI 工具编排器
- * 封装工具调用循环和工具执行逻辑，从 AIService 中提取
+ * AI 工具编排服务适配层
+ * 统一复用 functions/ai/tool-orchestrator.js，使 /chat 与 /stream 具备完全一致的并发度、超时、中断与安全隔离能力。
  * @module services/ai-tool-orchestrator
  */
 
 import { parseJsonObject } from '../api/utils/json.js';
 import { executeAITool } from '../utils/ai-tool-executor.js';
 import { detectInjectionSignals } from '../ai/conversation-service.js';
+import {
+  runToolOrchestration,
+  DEFAULT_TOOL_CONCURRENCY,
+  DEFAULT_TOOL_TIMEOUT_MS,
+} from '../ai/tool-orchestrator.js';
+import { aiLogger } from '../ai/logger.js';
 import { logInjectionTelemetry } from './ai-telemetry-helpers.js';
 
+function normalizePositiveInt(value, fallback) {
+  const parsed = Number.parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return parsed;
+}
+
 /**
- * 执行工具调用循环（chat 模式）
- * @param {Array} messages - 对话消息数组（会被原地修改）
+ * 执行工具调用循环（chat 模式，统一走 runToolOrchestration）
+ * @param {Array} messages - 对话消息数组（会被原地追加 tool 消息）
  * @param {Array} toolCalls - 工具调用列表
- * @param {Object} repos - 仓库实例集合
+ * @param {Object} repos - 仓库与鉴权上下文集合
+ * @param {Object} [options={}]
+ * @returns {Promise<{ executedToolNames: string[], results: Array }>}
  */
-export async function executeToolCalls(messages, toolCalls, repos) {
-  for (const toolCall of toolCalls) {
-    const functionName = toolCall.function.name;
-    const args = parseJsonObject(toolCall.function.arguments, {});
-    const result = await executeAITool(functionName, args, repos);
-    logInjectionTelemetry(
-      `chat.tool_result.${functionName}`,
-      detectInjectionSignals(JSON.stringify(result))
-    );
+export async function executeToolCalls(messages, toolCalls, repos, options = {}) {
+  const safeCalls = (Array.isArray(toolCalls) ? toolCalls : [])
+    .filter((tc) => tc?.function?.name)
+    .map((tc) => ({
+      id: tc.id,
+      name: tc.function.name,
+      arguments: parseJsonObject(tc.function.arguments, {}),
+    }));
+
+  if (safeCalls.length === 0) {
+    return { executedToolNames: [], results: [] };
+  }
+
+  const concurrency = normalizePositiveInt(
+    options.concurrency ?? options.runtimeEnv?.AI_TOOL_CONCURRENCY,
+    DEFAULT_TOOL_CONCURRENCY
+  );
+  const timeoutMs = normalizePositiveInt(
+    options.timeoutMs ?? options.runtimeEnv?.AI_TOOL_TIMEOUT_MS,
+    DEFAULT_TOOL_TIMEOUT_MS
+  );
+
+  const orchestrated = await runToolOrchestration({
+    toolCalls: safeCalls,
+    executeTool: async (name, args) => executeAITool(name, args, repos),
+    concurrency,
+    timeoutMs,
+    requestContext: options.requestContext || null,
+  });
+
+  for (const result of orchestrated.results) {
+    if (!result) continue;
+
+    if (result.status === 'success') {
+      logInjectionTelemetry(
+        `chat.tool_result.${result.name}`,
+        detectInjectionSignals(JSON.stringify(result.output))
+      );
+      messages.push({
+        tool_call_id: result.toolCallId,
+        role: 'tool',
+        name: result.name,
+        content: JSON.stringify(result.output),
+      });
+      continue;
+    }
+
+    if (result.status === 'aborted' || result.status === 'skipped') {
+      continue;
+    }
+
+    aiLogger.warn('[AI Chat Tool]', {
+      event: result.status === 'timeout' ? 'tool_timeout' : 'tool_failure',
+      name: result.name,
+      error: result.error,
+    });
     messages.push({
-      tool_call_id: toolCall.id,
+      tool_call_id: result.toolCallId,
       role: 'tool',
-      name: functionName,
-      content: JSON.stringify(result),
+      name: result.name,
+      content: JSON.stringify({
+        error: true,
+        status: result.status,
+        message:
+          result.status === 'timeout'
+            ? '工具调用超时，请稍后重试'
+            : '工具执行失败，请稍后重试',
+      }),
     });
   }
+
+  return orchestrated;
 }
 
 /**
  * 创建流式工具执行器
- * @param {Object} repos - 仓库实例集合
+ * @param {Object} repos - 仓库与鉴权上下文集合
  * @returns {Function} 工具执行函数
  */
 export function createStreamToolExecutor(repos) {

@@ -30,6 +30,7 @@ export interface StartDownloadTaskInput {
   progress?: number;
   indeterminate?: boolean;
   stage?: DownloadTaskStage;
+  onCancel?: () => void;
 }
 
 export interface UpdateDownloadTaskPatch {
@@ -46,6 +47,7 @@ const MAX_VISIBLE_TASKS = 3;
 
 const tasks = ref<DownloadTaskItem[]>([]);
 const dismissTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const cancelHandlers = new Map<string, () => void>();
 let taskSeq = 0;
 
 function clampProgress(value: number | undefined): number {
@@ -65,6 +67,7 @@ function scheduleDismiss(id: string, delayMs: number): void {
   clearDismissTimer(id);
   const timer = setTimeout(() => {
     dismissTimers.delete(id);
+    cancelHandlers.delete(id);
     tasks.value = tasks.value.filter((item) => item.id !== id);
   }, delayMs);
   dismissTimers.set(id, timer);
@@ -85,7 +88,21 @@ export function startDownloadTask(input: StartDownloadTaskInput): string {
     createdAt: Date.now(),
   };
 
-  tasks.value = [...tasks.value.slice(-(MAX_VISIBLE_TASKS - 1)), item];
+  if (typeof input.onCancel === 'function') {
+    cancelHandlers.set(id, input.onCancel);
+  }
+
+  // 清理被挤出可见窗口的旧任务定时器与取消回调，防止 Map 泄漏
+  const keepCount = MAX_VISIBLE_TASKS - 1;
+  if (tasks.value.length > keepCount) {
+    const evicted = tasks.value.slice(0, tasks.value.length - keepCount);
+    for (const old of evicted) {
+      clearDismissTimer(old.id);
+      cancelHandlers.delete(old.id);
+    }
+  }
+
+  tasks.value = [...tasks.value.slice(-keepCount), item];
   return id;
 }
 
@@ -114,6 +131,7 @@ export function completeDownloadTask(
   target.indeterminate = false;
   target.stage = 'done';
   target.status = 'done';
+  cancelHandlers.delete(id);
 
   if (autoDismissMs > 0) {
     scheduleDismiss(id, autoDismissMs);
@@ -133,6 +151,7 @@ export function failDownloadTask(
   target.indeterminate = false;
   target.stage = 'error';
   target.status = 'error';
+  cancelHandlers.delete(id);
 
   if (autoDismissMs > 0) {
     scheduleDismiss(id, autoDismissMs);
@@ -140,8 +159,18 @@ export function failDownloadTask(
 }
 
 export function dismissDownloadTask(id: string): void {
+  const target = tasks.value.find((item) => item.id === id);
   clearDismissTimer(id);
+  const onCancel = cancelHandlers.get(id);
+  cancelHandlers.delete(id);
   tasks.value = tasks.value.filter((item) => item.id !== id);
+  if (target?.status === 'active' && onCancel) {
+    try {
+      onCancel();
+    } catch {
+      /* 忽略取消回调异常，避免阻断浮卡关闭 */
+    }
+  }
 }
 
 export function clearDownloadTasks(): void {
@@ -149,6 +178,7 @@ export function clearDownloadTasks(): void {
     clearTimeout(timer);
   }
   dismissTimers.clear();
+  cancelHandlers.clear();
   tasks.value = [];
 }
 
@@ -171,14 +201,22 @@ export async function readResponseBlobWithProgress(
   const chunks: BlobPart[] = [];
   let loadedBytes = 0;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      loadedBytes += value.byteLength;
-      const percent = Math.min(99, Math.round((loadedBytes / totalBytes) * 100));
-      onProgress?.(percent, loadedBytes, totalBytes);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        loadedBytes += value.byteLength;
+        const percent = Math.min(99, Math.round((loadedBytes / totalBytes) * 100));
+        onProgress?.(percent, loadedBytes, totalBytes);
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* stream 可能已被取消或释放 */
     }
   }
 

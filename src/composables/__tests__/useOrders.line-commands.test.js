@@ -86,4 +86,25 @@ describe('useOrders line command helpers', () => {
       note: 'signed by receiver',
     });
   });
+
+  it('posts return cancellation with Idempotency-Key and rotates key after definite 4xx rejection', async () => {
+    const { cancelOrderLineReturn } = useOrders();
+
+    const err400 = Object.assign(new Error('not restocked'), { status: 400 });
+    mocks.authFetch
+      .mockRejectedValueOnce(err400)
+      .mockResolvedValueOnce({ json: async () => ({ success: true, message: 'cancelled' }) });
+
+    await expect(cancelOrderLineReturn('o-1', 'line-1', 'ret-1')).resolves.toBe(false);
+    const firstKey = mocks.authFetch.mock.calls[0][1].headers['Idempotency-Key'];
+    expect(mocks.authFetch.mock.calls[0][0]).toBe(
+      '/api/manage/orders/o-1/lines/line-1/returns/ret-1/cancel'
+    );
+    expect(firstKey).toBeTruthy();
+
+    await expect(cancelOrderLineReturn('o-1', 'line-1', 'ret-1')).resolves.toBe(true);
+    const secondKey = mocks.authFetch.mock.calls[1][1].headers['Idempotency-Key'];
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
+  });
 });

@@ -50,6 +50,23 @@ export interface Customer {
   created_by: string | null;
   created_at: number;
   updated_at: number;
+  primary_store_id?: string | null;
+}
+
+/** 客户数据库原始行（customers 表，与 migrations/0001..0123 一致） */
+export interface CustomerRow {
+  id: string;
+  name: string;
+  company: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  tags: string | null;
+  remark: string | null;
+  created_by: string | null;
+  created_at: number;
+  updated_at: number;
+  primary_store_id: string | null;
 }
 
 /** 创建客户参数 */
@@ -122,6 +139,7 @@ export interface Communication {
   content: string;
   created_at: number;
   created_by: string | null;
+  store_id?: string | null;
 }
 
 /** 常用商品 */
@@ -229,6 +247,7 @@ export interface UserSessionRow {
   revoke_reason: string | null;
   last_used_at: number;
   created_at: number;
+  replaced_by_session_id: string | null;
 }
 
 /** 商品分类实体（数据库原始行，与 migrations/0085..0111 一致，同父级下 name 唯一） */
@@ -601,6 +620,7 @@ export interface SalesSessionRow {
   revoke_reason: string | null;
   last_used_at: number;
   created_at: number;
+  replaced_by_session_id: string | null;
 }
 
 /** 创建销售人员参数 */
@@ -802,6 +822,8 @@ export interface ProductImageEmbedding {
   error_message: string | null;
   retry_count: number;
   updated_at: number;
+  leased_by: string | null;
+  lease_until: number | null;
 }
 
 /** R2 二进制检索快照元数据 */
@@ -814,6 +836,7 @@ export interface VisualSearchSnapshot {
   byte_size: number;
   is_active: number;
   created_at: number;
+  content_fingerprint: string | null;
 }
 
 /** 以图搜图配额防超额账本 */
@@ -961,6 +984,7 @@ export interface PurchaseOrderRow {
   created_at: number;
   updated_at: number;
   completed_at: number | null;
+  cost_allocation_version: number;
 }
 
 export interface PurchaseOrderItemRow {
@@ -982,6 +1006,7 @@ export interface PurchaseOrderItemRow {
   snapshot_specs: string | null;
   snapshot_image: string | null;
   order_line_id: string | null;
+  settled_landed_cost: number | null;
 }
 
 export interface PurchaseReceiptRow {
@@ -1052,6 +1077,7 @@ export interface StocktakeItemRow {
   difference: number | null;
   notes: string | null;
   adjusted_at: number | null;
+  counted_at: number | null;
 }
 
 // ==================== 文件、目录、CAS、相册与变体图 (Files & Storage) ====================
@@ -1102,6 +1128,10 @@ export interface BlobRow {
   ref_count: number | null;
   created_at: number;
   gc_eligible_at: number | null;
+  storage_key: string | null;
+  gc_state: 'active' | 'pending_gc' | 'deleting' | string;
+  gc_lease_until: number | null;
+  gc_token: string | null;
 }
 
 export interface AlbumRow {
@@ -1165,6 +1195,7 @@ export interface OAuthTokenRow {
   revoked: number;
   created_at: number;
   revoked_at: number | null;
+  family_id: string | null;
 }
 
 export interface OAuthAuthorizationCodeRow {
@@ -1208,6 +1239,7 @@ export interface OutboxConsumerJobRow {
   processed_at: number | null;
   created_at: number;
   updated_at: number;
+  lease_epoch: number;
 }
 
 export interface CommandIdempotencyRow {
@@ -1228,6 +1260,10 @@ export interface EmailDeliveryLogRow {
   recipient: string | null;
   status: string;
   created_at: number;
+  leased_until: number | null;
+  attempt_count: number;
+  last_error: string | null;
+  updated_at: number | null;
 }
 
 export interface AuditLogRow {
@@ -1368,6 +1404,223 @@ export interface SalesFavoriteRow {
   salesperson_id: string;
   product_id: string;
   created_at: number;
+  updated_at: number;
+}
+
+// ==================== 核心扩展表与 0123 SOTA 加固表 ====================
+
+export interface ApiKeyRow {
+  id: string;
+  key_value: string;
+  name: string | null;
+  permissions: string | null;
+  created_at: number;
+  expires_at: number | null;
+  disabled: number | null;
+  key_hash: string | null;
+  scope_type: 'global' | 'store' | string;
+  scope_id: string;
+}
+
+export interface LoginLockoutRow {
+  lock_key: string;
+  attempts: number;
+  window_expires_at: number;
+  locked_until: number;
+  updated_at: number;
+}
+
+export type StoreInventoryLedgerEventType =
+  | 'manual_set'
+  | 'manual_delta'
+  | 'transfer_dispatch'
+  | 'transfer_receive'
+  | 'transfer_cancel_restock';
+
+export interface StoreInventoryLedgerRow {
+  id: string;
+  store_id: string;
+  variant_id: string;
+  event_type: StoreInventoryLedgerEventType;
+  quantity_delta: number;
+  balance_after: number;
+  reference_type: string | null;
+  reference_id: string | null;
+  actor_id: string | null;
+  note: string | null;
+  created_at: number;
+}
+
+export type WebhookDeliveryStatus =
+  | 'pending'
+  | 'in_flight'
+  | 'retry_wait'
+  | 'delivered'
+  | 'terminal_failed'
+  | 'dead_letter';
+
+export interface WebhookDeliveryRow {
+  event_id: string;
+  webhook_id: string;
+  delivery_key: string;
+  status: WebhookDeliveryStatus;
+  attempt_count: number;
+  leased_by: string | null;
+  leased_until: number | null;
+  next_retry_at: number | null;
+  last_status_code: number | null;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface WebhookEventSubscriptionRow {
+  webhook_id: string;
+  event_type: string;
+  created_at: number;
+}
+
+export interface AiActionSessionRow {
+  id: string;
+  user_id: string;
+  action_type: string;
+  entity_type: string;
+  status: string;
+  slots_json: string;
+  preview_json: string | null;
+  expires_at: number;
+  created_at: number;
+  updated_at: number;
+  version: number;
+  lease_until: number | null;
+  idempotency_key: string | null;
+  actor_scope_hash: string | null;
+  effect_status: 'none' | 'pending' | 'completed' | string;
+}
+
+export type AiRateLimitBucketType = 'rpm' | 'tpd' | 'image_rpm';
+
+export interface AiRateLimitBucketRow {
+  identity: string;
+  bucket_type: AiRateLimitBucketType;
+  bucket_key: string;
+  used: number;
+  expires_at: number;
+  updated_at: number;
+}
+
+export interface OrderLineAllocationRow {
+  id: string;
+  order_line_id: string;
+  variant_id: string | null;
+  inventory_event_id: string | null;
+  allocated_qty: number;
+  released_qty: number;
+  status: string;
+  allocated_at: number;
+  released_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface OrderTimelineRow {
+  id: string;
+  order_id: string;
+  action_type: string;
+  actor_type: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  field_name: string | null;
+  old_value: string | null;
+  new_value: string | null;
+  reason: string | null;
+  comment: string | null;
+  created_at: number;
+}
+
+export interface ProductProjectionRow {
+  product_id: string;
+  min_price: number | null;
+  min_cost_price: number | null;
+  total_stock: number | null;
+  total_available: number | null;
+  min_alert_threshold: number | null;
+  active_variant_count: number | null;
+  updated_at: number;
+}
+
+export interface PurchaseReceiptReversalRow {
+  id: string;
+  original_receipt_id: string;
+  purchase_order_id: string;
+  purchase_order_item_id: string | null;
+  reversal_qty: number;
+  reason: string | null;
+  command_id: string;
+  correlation_id: string;
+  created_at: number;
+}
+
+export interface OutboxRuntimeStateRow {
+  scope: string;
+  lease_token: string;
+  leased_by: string;
+  leased_until: number;
+  last_started_at: number;
+  last_finished_at: number | null;
+  last_claimed_count: number;
+  last_published_count: number;
+  last_failed_count: number;
+  last_backlog_count: number | null;
+  last_round_count: number;
+  updated_at: number;
+}
+
+export interface OutboxReplayRunRow {
+  id: string;
+  scope_type: string;
+  scope_id: string;
+  consumer_name: string | null;
+  dry_run: number;
+  status: string;
+  requested_by: string | null;
+  summary_json: string | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
+
+export interface SystemStatsProjectionRow {
+  scope: string;
+  payload_json: string;
+  updated_at: number;
+}
+
+export interface VariantDemandProjectionRow {
+  variant_id: string;
+  confirmed_qty: number;
+  production_qty: number;
+  shipping_qty: number;
+  arrived_qty: number;
+  total_demand: number;
+  order_count: number;
+  order_ids: string | null;
+  updated_at: number;
+}
+
+export interface VariantSnapshotProjectionRow {
+  variant_id: string;
+  product_id: string | null;
+  snapshot_name: string | null;
+  snapshot_sku: string | null;
+  snapshot_brand: string | null;
+  snapshot_category: string | null;
+  current_brand: string | null;
+  original_brand: string | null;
+  current_category: string | null;
+  original_category: string | null;
+  snapshot_specs: string | null;
+  snapshot_image: string | null;
   updated_at: number;
 }
 

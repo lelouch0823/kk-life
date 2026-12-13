@@ -1,4 +1,5 @@
 import { getStatusTone, getToneClasses } from '@/utils/tone-contract';
+import { resolveCanvasColor } from '@/composables/useChartTheme';
 
 export const STATUS_OPTIONS: string[] = [
   'pending',
@@ -44,23 +45,27 @@ export const getStatusVariant = (status: unknown): string => {
 };
 
 /**
- * 状态十六进制颜色 (用于图表)
- * 直接从共享 tone contract 推导，避免再维护一份独立状态颜色注册表
+ * 语义 Tone 对应的 CSS Token 与安全十六进制回退（供 Canvas 2D / Chart.js 消费真色，
+ * 严禁向 Canvas 2D 传递未解析的 `var(--*)` 字符串）
  */
-const TONE_HEX_VARS: Record<string, string> = {
-  neutral: 'var(--text-muted)',
-  primary: 'var(--color-primary)',
-  success: 'var(--color-success)',
-  warning: 'var(--color-warning)',
-  danger: 'var(--color-danger)',
-  info: 'var(--color-info)',
+const TONE_CANVAS_COLOR_SPEC: Record<string, { token: string; fallback: string }> = {
+  neutral: { token: '--text-muted', fallback: '#6b7280' },
+  primary: { token: '--color-primary', fallback: '#c2410c' },
+  success: { token: '--color-success', fallback: '#10b981' },
+  warning: { token: '--color-warning', fallback: '#f59e0b' },
+  danger: { token: '--color-danger', fallback: '#ef4444' },
+  info: { token: '--color-info', fallback: '#3b82f6' },
 };
 
 /**
- * 获取状态对应的 hex 颜色值
+ * 获取状态对应的真实可绘制颜色值（已通过 resolveCanvasColor 解析 CSS Token 为 hex/rgb/rgba）
  */
-export const getStatusHexColor = (status: unknown): string => {
-  return TONE_HEX_VARS[resolveStatusTone(status)] || 'var(--border-color)';
+export const getStatusHexColor = (status: unknown, alphaMultiplier?: number): string => {
+  const spec = TONE_CANVAS_COLOR_SPEC[resolveStatusTone(status)] || {
+    token: '--border-color',
+    fallback: '#9ca3af',
+  };
+  return resolveCanvasColor(spec.token, alphaMultiplier, spec.fallback);
 };
 
 /**

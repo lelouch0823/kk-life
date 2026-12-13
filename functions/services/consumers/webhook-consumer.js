@@ -17,7 +17,11 @@ export async function webhookOutboxEvent({ db, env, event, state }) {
   const result = await service.deliverDomainEvent(event);
 
   if (result?.shouldRetry) {
-    throw new Error('retryable webhook delivery failures remain');
+    const retryError = new Error('retryable webhook delivery failures remain');
+    if (Number.isFinite(result.nextRetryAt)) {
+      retryError.nextRetryAt = result.nextRetryAt;
+    }
+    throw retryError;
   }
 
   return result;

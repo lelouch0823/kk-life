@@ -4,14 +4,16 @@
       enter-active-class="transition ease-out-expo duration-200"
       enter-from-class="opacity-0"
       enter-to-class="opacity-100"
-      leave-active-class="transition duration-150"
+      :leave-active-class="backdropLeaveClass"
       leave-from-class="opacity-100"
       leave-to-class="opacity-0"
     >
       <div
         v-if="modelValue"
+        data-modal-backdrop
         :class="backdropClass"
         :style="backdropStyle"
+        @pointerdown="handleBackdropPointerDown"
         @click.self="handleBackdropClick"
       >
         <transition
@@ -24,12 +26,16 @@
         >
           <div
             v-if="modelValue"
+            ref="surfaceRef"
             role="dialog"
             aria-modal="true"
-            :aria-labelledby="labelledBy || (title ? modalTitleId : undefined)"
+            tabindex="-1"
+            :aria-labelledby="resolvedLabelledBy"
+            :aria-label="resolvedAriaLabel"
+            :aria-describedby="describedBy || undefined"
             :data-modal-surface="modalId"
             :data-modal-placement="placement"
-            class="flex w-full flex-col overflow-hidden border border-(--border-color) bg-(--color-modal-bg) text-(--text-main) shadow-2xl"
+            class="flex w-full flex-col overflow-hidden border border-(--border-color) bg-(--color-modal-bg) text-(--text-main) shadow-2xl focus:outline-none"
             :class="[surfacePlacementClass, sizeClass]"
           >
             <!-- Mobile Bottom-Sheet Grab Handle -->
@@ -47,13 +53,15 @@
               class="flex items-center justify-between gap-2 border-b border-(--border-color) px-5 py-3.5 sm:px-6 sm:py-4"
             >
               <slot name="header">
-                <h3 :id="modalTitleId" class="text-primary text-lg font-semibold">{{ title }}</h3>
+                <h3 :id="modalTitleId" class="text-lg font-semibold text-(--text-main)">
+                  {{ title }}
+                </h3>
               </slot>
               <button
                 v-if="closable"
                 type="button"
                 :aria-label="t('common.close')"
-                class="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
+                class="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus:outline-none"
                 @click="close"
               >
                 <AppIcon name="x-mark" class="size-5" />
@@ -63,8 +71,8 @@
             <!-- Body -->
             <div
               data-modal-body
-              class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6"
-              :class="bodyClass"
+              class="min-h-0 flex-1 overscroll-contain"
+              :class="[bodyFlex ? 'flex flex-col overflow-hidden' : 'overflow-y-auto p-6', bodyClass]"
             >
               <slot></slot>
             </div>
@@ -89,10 +97,13 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onUnmounted } from 'vue';
+import { ref, computed, watch, nextTick, onUnmounted, useId } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useModalStack } from '@/composables/useModalStack';
 import AppIcon from '@/components/ui/AppIcon.vue';
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), details > summary:first-of-type';
 
 const props = defineProps({
   modelValue: {
@@ -121,9 +132,28 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  /** 将 [data-modal-body] 设为 flex-col 容器（供 OverlayScaffold 实现真正粘性头尾 + 仅主体滚动） */
+  bodyFlex: {
+    type: Boolean,
+    default: false,
+  },
   labelledBy: {
     type: String,
     default: '',
+  },
+  describedBy: {
+    type: String,
+    default: '',
+  },
+  ariaLabel: {
+    type: String,
+    default: '',
+  },
+  /** 打开后的初始聚焦策略：first（聚焦 body 首个交互控件）| container（聚焦弹窗容器，避免移动端抽屉误弹软键盘）| none */
+  autoFocus: {
+    type: String,
+    default: 'first',
+    validator: (v) => ['first', 'container', 'none'].includes(v),
   },
   zIndex: {
     type: [Number, String],
@@ -145,31 +175,45 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'close']);
 const { t } = useI18n();
 
-// 智能堆叠管理
 const {
   generateModalId,
   register,
   unregister,
   shouldShowBlur,
   isTopModal,
+  isTopLayer,
   getZIndex,
-  hasOpenModals,
 } = useModalStack();
-const modalId = ref(generateModalId());
-const modalTitleId = computed(() => `modal-title-${modalId.value}`);
 
-// 动态 z-index 样式
-// SOTA: 使用 inline style 而不是 Tailwind class，因为动态数值类名在生产构建中无法被正确提取
+const isGlobalTop = () =>
+  typeof isTopLayer === 'function' ? isTopLayer(modalId.value) : isTopModal(modalId.value);
+
+const modalId = ref(generateModalId());
+const modalTitleId = useId();
+const surfaceRef = ref(null);
+
+const resolvedLabelledBy = computed(() => {
+  if (props.labelledBy) return props.labelledBy;
+  if (props.title) return modalTitleId;
+  return undefined;
+});
+
+const resolvedAriaLabel = computed(() => {
+  if (resolvedLabelledBy.value) return undefined;
+  return props.ariaLabel || undefined;
+});
+
 const zStyle = computed(() => {
-  // 如果传入了有效的 zIndex prop，优先使用
   if (props.zIndex !== null && props.zIndex !== undefined) {
     return { zIndex: props.zIndex };
   }
-  // 否则使用自动计算的层级
   return { zIndex: getZIndex(modalId.value) };
 });
 
-// 背景样式类（只有最顶层显示毛玻璃；支持 placement 与 themeClass 透传）
+const backdropLeaveClass = computed(() =>
+  props.placement === 'bottom-sheet' ? 'transition duration-200' : 'transition duration-150'
+);
+
 const backdropClass = computed(() => {
   const layout =
     props.placement === 'bottom-sheet'
@@ -206,7 +250,6 @@ const panelTransitionClasses = computed(() => {
   };
 });
 
-// 背景色样式（使用 inline style 因为 Tailwind 无法解析 rgba CSS 变量）
 const backdropStyle = computed(() => {
   const bgColor = shouldShowBlur(modalId.value)
     ? 'var(--color-overlay-blur)'
@@ -233,102 +276,155 @@ const sizeClass = computed(() => {
   return sizes[props.size];
 });
 
+// 记录 pointerdown 是否始于弹窗内部，防止表单内拖拽选字松手到遮罩上误关弹窗
+let pointerDownStartedInside = false;
+
+const handleBackdropPointerDown = (event) => {
+  pointerDownStartedInside = event.target !== event.currentTarget;
+};
+
 const close = () => {
+  pointerDownStartedInside = false;
   emit('update:modelValue', false);
   emit('close');
 };
 
 const handleBackdropClick = () => {
+  if (pointerDownStartedInside) {
+    pointerDownStartedInside = false;
+    return;
+  }
   if (props.closeOnBackdrop) {
     close();
   }
 };
 
-// 记录打开前的焦点元素，关闭时恢复
 let previouslyFocusedElement = null;
+let isRegistered = false;
 
-const syncBodyScrollLock = () => {
-  document.body.style.overflow = hasOpenModals.value ? 'hidden' : '';
+const isElementFocusableVisible = (el) => {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.hasAttribute('disabled') || el.hasAttribute('hidden')) return false;
+  if (el.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    let curr = el;
+    while (curr && curr !== document.body) {
+      const style = window.getComputedStyle(curr);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      curr = curr.parentElement;
+    }
+  }
+  return true;
 };
 
-// ESC 键关闭（仅最顶层响应）
-const handleKeydown = (e) => {
-  if (!props.modelValue || !isTopModal(modalId.value)) return;
+const getModalSurface = () =>
+  surfaceRef.value || document.querySelector(`[data-modal-surface="${modalId.value}"]`);
 
-  // 内层浮层（Select 下拉、Autocomplete、CommandPalette 等）处理 Esc 时会
-  // preventDefault；已被消费的按键不应再冒泡关闭 Modal，否则收起下拉会连带丢弃整表单
+const getFocusableElements = (rootEl = getModalSurface()) => {
+  if (!rootEl) return [];
+  return Array.from(rootEl.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementFocusableVisible);
+};
+
+const focusSafely = (el) => {
+  if (!el || typeof el.focus !== 'function') return;
+  try {
+    el.focus({ preventScroll: true });
+  } catch {
+    el.focus();
+  }
+};
+
+const handleKeydown = (e) => {
+  if (!props.modelValue || !isGlobalTop()) return;
   if (e.defaultPrevented) return;
 
   if (e.key === 'Escape' && props.closable) {
+    e.preventDefault();
     close();
     return;
   }
 
-  // 焦点陷阱：Tab 时焦点在 Modal 内循环
+  // 可见性感知焦点陷阱：兼容 0 可聚焦元素、隐藏元素及焦点外逸场景
   if (e.key === 'Tab') {
-    const focusableEls = getFocusableElements();
-    if (focusableEls.length === 0) return;
+    const surface = getModalSurface();
+    const focusableEls = getFocusableElements(surface);
+    if (focusableEls.length === 0) {
+      e.preventDefault();
+      focusSafely(surface);
+      return;
+    }
 
     const first = focusableEls[0];
     const last = focusableEls[focusableEls.length - 1];
+    const active = document.activeElement;
+    const isInside = surface ? surface.contains(active) : false;
 
-    if (e.shiftKey && document.activeElement === first) {
+    if (!isInside) {
       e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
+      focusSafely(e.shiftKey ? last : first);
+      return;
+    }
+
+    if (e.shiftKey && (active === first || active === surface)) {
       e.preventDefault();
-      first.focus();
+      focusSafely(last);
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      focusSafely(first);
     }
   }
 };
 
-// 获取 Modal 内可聚焦元素（使用 modalId 精确匹配当前 Modal）
-const getFocusableElements = () => {
-  const modalEl = document.querySelector(`[data-modal-surface="${modalId.value}"]`);
-  if (!modalEl) return [];
-  return Array.from(
-    modalEl.querySelectorAll(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    )
-  );
-};
-
-// 注册/注销 Modal
 watch(
   () => props.modelValue,
   (visible) => {
     if (visible) {
-      // 保存当前焦点元素，关闭后恢复
+      pointerDownStartedInside = false;
       previouslyFocusedElement = document.activeElement;
-      register(modalId.value);
-      syncBodyScrollLock();
+      if (!isRegistered) {
+        register(modalId.value);
+        isRegistered = true;
+      }
       document.addEventListener('keydown', handleKeydown);
-      // 自动聚焦：优先聚焦 body 内容里第一个可交互元素（通常是表单字段），
-      // header 的关闭按钮排在 DOM 最前，直接取第一个会总是聚焦到"关闭"，
-      // 用户开弹窗后直接回车会误关弹窗
-      nextTick(() => {
-        const modalEl = document.querySelector(`[data-modal-surface="${modalId.value}"]`);
-        const bodyEl = modalEl?.querySelector('[data-modal-body]');
-        const scope = bodyEl || modalEl;
-        const focusableEls = scope
-          ? Array.from(
-              scope.querySelectorAll(
-                'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-              )
-            )
-          : [];
-        if (focusableEls.length > 0) {
-          focusableEls[0].focus();
-        }
-      });
-    } else {
+
+      if (props.autoFocus !== 'none') {
+        nextTick(() => {
+          const modalEl = getModalSurface();
+          if (!modalEl) return;
+          if (props.autoFocus === 'container') {
+            focusSafely(modalEl);
+            return;
+          }
+          // 优先聚焦 body 内容里首个可见交互控件（避免默认聚焦关闭钮导致回车误关）
+          const bodyEl = modalEl.querySelector('[data-modal-body]');
+          const bodyFocusable = getFocusableElements(bodyEl);
+          if (bodyFocusable.length > 0) {
+            focusSafely(bodyFocusable[0]);
+            return;
+          }
+          const allFocusable = getFocusableElements(modalEl);
+          focusSafely(allFocusable[0] || modalEl);
+        });
+      }
+    } else if (isRegistered) {
+      pointerDownStartedInside = false;
+      isRegistered = false;
       unregister(modalId.value);
-      syncBodyScrollLock();
       document.removeEventListener('keydown', handleKeydown);
-      // 恢复焦点到打开前的元素
-      if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === 'function') {
-        previouslyFocusedElement.focus();
+
+      // 焦点归还：触发元素仍在 DOM 中则直接归焦，若已卸载（如删除行）则安全兜底至 main 或 body
+      if (previouslyFocusedElement) {
+        const target = previouslyFocusedElement;
         previouslyFocusedElement = null;
+        if (target.isConnected && typeof target.focus === 'function') {
+          focusSafely(target);
+        } else if (typeof document !== 'undefined') {
+          const fallback = document.querySelector('main, [role="main"]');
+          if (fallback instanceof HTMLElement) {
+            if (!fallback.hasAttribute('tabindex')) fallback.setAttribute('tabindex', '-1');
+            focusSafely(fallback);
+          }
+        }
       }
     }
   },
@@ -336,33 +432,28 @@ watch(
 );
 
 onUnmounted(() => {
-  unregister(modalId.value);
+  if (isRegistered) {
+    isRegistered = false;
+    unregister(modalId.value);
+  }
   document.removeEventListener('keydown', handleKeydown);
-  syncBodyScrollLock();
 });
 </script>
 
-<style scoped>
+<style>
 @media print {
-  /* Remove dark backdrop */
-  :deep(.fixed.inset-0) {
+  [data-modal-backdrop] {
     background: transparent !important;
     position: static !important;
     padding: 0 !important;
     overflow: visible !important;
   }
 
-  /* Remove modal card shadow and border */
-  :deep([data-modal-surface]) {
+  [data-modal-surface] {
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
     max-height: none !important;
-  }
-
-  /* Ensure muted text uses variables */
-  button[aria-label] {
-    display: none !important;
   }
 }
 </style>

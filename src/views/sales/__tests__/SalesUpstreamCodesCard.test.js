@@ -52,19 +52,23 @@ describe('SalesUpstreamCodesCard', () => {
       },
     });
 
-    // 默认仅展示第 1 组，折叠面板未展开
+    // 默认仅展示第 1 组，折叠面板保持挂起于 Grid 0fr 动画容器内（data-expanded=false + aria-hidden + inert）
     expect(wrapper.text()).toContain('OQ6NU2620');
     expect(wrapper.text()).toContain('TSCALX2-DL');
-    expect(wrapper.text()).not.toContain('AST20000031');
-    expect(wrapper.find('[data-testid="upstream-codes-folded-panel"]').exists()).toBe(false);
+    const foldedPanel = wrapper.get('[data-testid="upstream-codes-folded-panel"]');
+    expect(foldedPanel.attributes('data-expanded')).toBe('false');
+    expect(foldedPanel.attributes('aria-hidden')).toBe('true');
+    expect(foldedPanel.attributes('inert')).toBeDefined();
 
     const toggleBtn = wrapper.find('[data-testid="toggle-more-upstream-codes"]');
     expect(toggleBtn.exists()).toBe(true);
     expect(toggleBtn.text()).toContain('2');
 
-    // 点击展开后全部款号可见，且每一个都可单独点击复制
+    // 点击展开后全部款号可见且移除 aria-hidden 与 inert，每一个都可单独点击复制
     await toggleBtn.trigger('click');
-    expect(wrapper.find('[data-testid="upstream-codes-folded-panel"]').exists()).toBe(true);
+    expect(foldedPanel.attributes('data-expanded')).toBe('true');
+    expect(foldedPanel.attributes('aria-hidden')).toBeUndefined();
+    expect(foldedPanel.attributes('inert')).toBeUndefined();
     expect(wrapper.text()).toContain('0P5MU2040');
     expect(wrapper.text()).toContain('AST20000031');
     expect(wrapper.text()).toContain('TSCALX2！22');
@@ -90,7 +94,9 @@ describe('SalesUpstreamCodesCard', () => {
       },
     });
 
-    expect(wrapper.find('[data-testid="upstream-codes-folded-panel"]').exists()).toBe(true);
+    const foldedPanel = wrapper.get('[data-testid="upstream-codes-folded-panel"]');
+    expect(foldedPanel.attributes('data-expanded')).toBe('true');
+    expect(foldedPanel.attributes('aria-hidden')).toBeUndefined();
     const matchedTile = wrapper.find('[data-testid="copy-supplier-code-2"]');
     expect(matchedTile.exists()).toBe(true);
     expect(matchedTile.text()).toContain('TSCALX2！22');
@@ -117,7 +123,9 @@ describe('SalesUpstreamCodesCard', () => {
     });
 
     await wrapper.get('[data-testid="toggle-more-upstream-codes"]').trigger('click');
-    expect(wrapper.find('[data-testid="upstream-codes-folded-panel"]').exists()).toBe(true);
+    expect(
+      wrapper.get('[data-testid="upstream-codes-folded-panel"]').attributes('data-expanded')
+    ).toBe('true');
 
     await wrapper.setProps({
       codes: [
@@ -126,7 +134,9 @@ describe('SalesUpstreamCodesCard', () => {
       ],
     });
 
-    expect(wrapper.find('[data-testid="upstream-codes-folded-panel"]').exists()).toBe(false);
+    expect(
+      wrapper.get('[data-testid="upstream-codes-folded-panel"]').attributes('data-expanded')
+    ).toBe('false');
     expect(wrapper.text()).toContain('NEW-SYS-1');
   });
 

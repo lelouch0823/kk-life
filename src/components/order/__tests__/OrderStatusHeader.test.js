@@ -85,5 +85,30 @@ describe('OrderStatusHeader', () => {
 
     expect(wrapper.text()).toContain('Fulfilled');
     expect(wrapper.text()).not.toContain('Delivered');
+    expect(wrapper.text()).not.toContain('Void');
+    expect(wrapper.find('[data-testid="order-status-stepper"]').exists()).toBe(true);
+  });
+
+  it('renders terminated banner instead of full-checked stepper for void and rejected orders', () => {
+    for (const status of ['void', 'rejected']) {
+      const wrapper = mount(OrderStatusHeader, {
+        props: {
+          orderNo: 'SO-TERM',
+          productName: 'Chair',
+          status,
+        },
+        global: {
+          stubs: {
+            StatusBadge: { template: '<div><slot /></div>' },
+            AppIcon: true,
+            OrderProcurementBadge: true,
+            OrderDeliveryStatusBadge: true,
+          },
+        },
+      });
+
+      expect(wrapper.find('[data-testid="order-status-stepper"]').exists()).toBe(false);
+      expect(wrapper.find('[data-testid="order-terminated-banner"]').exists()).toBe(true);
+    }
   });
 });

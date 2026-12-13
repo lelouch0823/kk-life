@@ -23,8 +23,7 @@
       </div>
 
       <div class="space-y-2">
-        <!-- label 通过 AppInput 的 label prop 关联（for/id），
-             点击可聚焦输入框，读屏器也能正确朗读 -->
+        <!-- label 通过 AppInput 的 label prop 关联（for/id）；下方仅展示可一键全选复制的目标口令，消除重复文案 -->
         <AppInput
           ref="inputRef"
           v-model="inputValue"
@@ -35,9 +34,8 @@
           class="[&_input]:font-mono"
           @keyup.enter="handleConfirm"
         />
-        <p class="text-sm text-(--text-secondary)">
-          <span class="mr-1">{{ t('common.requireTextLabel') }}</span>
-          <span class="rounded bg-(--bg-page) px-1 font-mono text-(--text-main) select-all">
+        <p class="flex items-center gap-1.5 text-xs text-(--text-secondary)">
+          <span class="rounded bg-(--bg-page) px-1.5 py-0.5 font-mono text-(--text-main) select-all">
             {{ requiredText }}
           </span>
         </p>

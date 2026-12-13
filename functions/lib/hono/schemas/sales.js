@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { moneyAmountSchema } from './_primitives.js';
 
 export const SalesLoginSchema = z.object({
   username: z.string().trim().min(1, '请输入手机号或账号'),
@@ -14,13 +15,11 @@ export const BindWechatSchema = z.object({
   code: z.string().min(1, '缺少 code'),
 });
 
-const SalesUnitPriceSchema = z.coerce
-  .number()
-  .min(0)
-  .max(99999999)
-  .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
-    message: '单价最多两位小数',
-  })
+const SalesUnitPriceSchema = moneyAmountSchema({
+  allowZero: true,
+  coerce: true,
+  message: '单价最多两位小数',
+})
   .nullable()
   .optional();
 
@@ -66,7 +65,7 @@ export const CreateOrderSchema = z
     quantity: z.coerce.number().int().min(1, '数量至少为1').max(99999).optional().default(1),
     // R2（F2）：手工单（未绑定商品）的单价快照；绑定变体时业务层强制省略
     unitPrice: SalesUnitPriceSchema,
-    fileIds: z.array(z.string()).optional().default([]),
+    fileIds: z.array(z.string()).max(50).optional().default([]),
     storeId: z.string().trim().max(80).nullable().optional(),
     productId: z.string().nullable().optional(),
     variantId: z.string().nullable().optional(),
@@ -113,15 +112,7 @@ export const UpdateSalesOrderSchema = z
         deadline: z.string().optional(),
         quantity: z.number().int().positive().max(99999).optional(),
         // R2（F2）：手工单单价快照（仅未绑定商品的单可改，业务层强制）
-        unitPrice: z.coerce
-          .number()
-          .min(0)
-          .max(99999999)
-          .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
-            message: '单价最多两位小数',
-          })
-          .nullable()
-          .optional(),
+        unitPrice: SalesUnitPriceSchema,
         image: z.string().optional(),
         image_url: z.string().optional(),
         // 允许 lines 通过验证，由 handler 检查并返回自定义错误

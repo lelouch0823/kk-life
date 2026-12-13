@@ -1,5 +1,6 @@
 import { computed, type ComputedRef } from 'vue';
 import {
+  createProgressStatusHelpers,
   getPurchaseOrderCancelledQty,
   getPurchaseOrderOrderedQty,
   getPurchaseOrderOutstandingQty,
@@ -8,10 +9,11 @@ import {
 
 interface DetailItem {
   id: string;
+  pre_order_id?: string | null;
   product_name?: string;
   variant_sku?: string;
   product_sku?: string;
-  customer_order_no?: string;
+  customer_order_no?: string | null;
   variant_options?: Record<string, unknown>;
   [key: string]: unknown;
 }
@@ -40,6 +42,7 @@ interface SummaryCard {
 
 interface ReceiptCandidate {
   purchase_order_item_id: string;
+  pre_order_id: string | null;
   product_name: string;
   variant_sku: string;
   ordered_qty: number;
@@ -53,6 +56,7 @@ interface ReceiptCandidate {
 
 interface ShortageCandidate {
   purchase_order_item_id: string;
+  pre_order_id: string | null;
   product_name: string;
   variant_sku: string;
   ordered_qty: number;
@@ -62,11 +66,6 @@ interface ShortageCandidate {
   customer_order_no: string;
   variant_options: Record<string, unknown>;
   close_qty: number;
-}
-
-interface ProgressStatusMeta {
-  label: string;
-  variant: string;
 }
 
 interface UsePurchaseOrderDetailPresentationOptions {
@@ -86,22 +85,7 @@ export function usePurchaseOrderDetailPresentation({
   buildReceiptProgressSummary,
   buildReceiptMeta,
 }: UsePurchaseOrderDetailPresentationOptions) {
-  const progressStatusConfig: ComputedRef<Record<string, ProgressStatusMeta>> = computed(() => ({
-    open: { label: t('purchaseOrder.progress.open', '待到货'), variant: 'warning' },
-    partially_received: {
-      label: t('purchaseOrder.progress.partiallyReceived', '部分到货'),
-      variant: 'primary',
-    },
-    received: { label: t('purchaseOrder.progress.received', '已全部到货'), variant: 'success' },
-    cancelled: { label: t('purchaseOrder.progress.cancelled', '已取消'), variant: 'default' },
-  }));
-
-  const getProgressStatusMeta = (status: string): ProgressStatusMeta =>
-    progressStatusConfig.value[status] || progressStatusConfig.value.open;
-
-  const getProgressStatusLabel = (status: string): string => getProgressStatusMeta(status).label;
-
-  const getProgressStatusVariant = (status: string): string => getProgressStatusMeta(status).variant;
+  const { getProgressStatusLabel, getProgressStatusVariant } = createProgressStatusHelpers({ t });
 
   const detailSummaryCards: ComputedRef<SummaryCard[]> = computed(() => {
     if (!detail.value) return [];
@@ -146,6 +130,7 @@ export function usePurchaseOrderDetailPresentation({
     return detail.value.items
       .map((item) => ({
         purchase_order_item_id: item.id,
+        pre_order_id: item.pre_order_id || null,
         product_name: item.product_name || '-',
         variant_sku: item.variant_sku || item.product_sku || '-',
         ordered_qty: getPurchaseOrderOrderedQty(item),
@@ -174,6 +159,7 @@ export function usePurchaseOrderDetailPresentation({
     return detail.value.items
       .map((item) => ({
         purchase_order_item_id: item.id,
+        pre_order_id: item.pre_order_id || null,
         product_name: item.product_name || '-',
         variant_sku: item.variant_sku || item.product_sku || '-',
         ordered_qty: getPurchaseOrderOrderedQty(item),

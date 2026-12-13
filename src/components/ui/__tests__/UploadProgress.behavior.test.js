@@ -77,6 +77,7 @@ describe('UploadProgress behavior', () => {
     return mount(UploadProgress, {
       global: {
         stubs: {
+          Teleport: true,
           transition: false,
           'transition-group': false,
           AppIcon: {

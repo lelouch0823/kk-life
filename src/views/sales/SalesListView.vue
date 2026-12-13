@@ -6,8 +6,9 @@
     @touchstart="handleTouchStart"
     @touchmove="handleTouchMove"
     @touchend="handleTouchEnd"
+    @touchcancel="handleTouchCancel"
   >
-    <!-- Sticky Editorial Pre-Orders Header (Screen 06: 顶栏始终固定，切状态 Tab 时显示细刷新条) -->
+    <!-- Sticky Editorial Pre-Orders Header -->
     <SalesStickyHeader :stuck="isScrolled" :loading="isRefetching">
       <div class="min-w-0">
         <h1 class="sales-editorial-serif text-2xl leading-tight font-medium text-(--text-main)">
@@ -22,8 +23,10 @@
         <AppButton
           variant="ghost"
           size="sm"
+          data-sales-bag-target="true"
           :aria-label="t('sales.bag.title', '预订袋')"
           class="sales-spring-press relative min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-main)"
+          :class="{ 'kk-bag-catching': bagCatching }"
           @click="openPreorderBag"
         >
           <template #icon-left>
@@ -31,8 +34,8 @@
           </template>
           <template #default>
             <InteractiveBadge
-              :count="bagTotalQty"
-              :pulse="bagPulse"
+              :count="displayBagTotalQty"
+              :pulse="bagCatchPulse || bagPulse"
               class="pointer-events-none absolute top-1 right-0.5"
             />
           </template>
@@ -41,9 +44,12 @@
         <AppButton
           variant="ghost"
           size="sm"
+          data-sales-notification-trigger="true"
+          aria-haspopup="dialog"
+          :aria-expanded="showNotifications ? 'true' : 'false'"
           :aria-label="t('notification.title')"
           class="sales-spring-press relative min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-main)"
-          @click="toggleNotifications"
+          @click="toggleNotifications($event)"
         >
           <template #icon-left>
             <AppIcon name="bell" class="size-5" />
@@ -160,10 +166,10 @@
         @search="handleSearch"
       />
 
-      <!-- Status Filter Capsules (role="group" 匹配 aria-pressed 语义，热区 >=44px) -->
+      <!-- Status Filter Capsules -->
       <div
         v-scroll-fade-x
-        class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-3 flex items-center gap-2 overflow-x-auto px-3 py-0.5 min-[360px]:-mx-4 min-[360px]:px-4 sm:mx-0 sm:px-0"
+        class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-3 flex items-center gap-2 overflow-x-auto px-3 py-1 min-[360px]:-mx-4 min-[360px]:px-4 sm:mx-0 sm:px-0"
         role="group"
         :aria-label="t('sales.orders.statusFilter', '订单状态筛选')"
       >
@@ -173,12 +179,11 @@
           :label="tab.label"
           :active="activeStatus === tab.value"
           size="md"
-          class="!min-h-11"
           @click="handleStatusSelect(tab.value)"
         />
       </div>
 
-      <!-- 已激活筛选条：明确反馈当前过滤范围并支持一键重置 -->
+      <!-- 已激活筛选条 -->
       <Transition name="sales-fade">
         <div
           v-if="hasActiveFilter"
@@ -201,20 +206,21 @@
       </Transition>
     </div>
 
-    <!-- Pull Indicator -->
+    <!-- Pull Indicator（拖拽期间关闭高度过渡防止手势粘滞，松手后平滑回弹） -->
     <div
       v-if="pullDistance > 0 && !isPulling"
-      class="flex items-center justify-center gap-2 overflow-hidden text-xs text-(--text-secondary) transition-all duration-200"
+      class="flex items-center justify-center gap-2 overflow-hidden text-xs text-(--text-secondary)"
+      :class="isDragging ? '' : 'transition-[height,opacity] duration-200'"
       :style="{ height: `${pullDistance}px`, opacity: Math.min(pullDistance / 50, 1) }"
     >
       <AppIcon
         name="arrow-down"
         class="text-primary size-4 transition-transform duration-200"
-        :style="{ transform: pullDistance >= 60 ? 'rotate(180deg)' : 'rotate(0deg)' }"
+        :style="{ transform: pullDistance >= pullThreshold ? 'rotate(180deg)' : 'rotate(0deg)' }"
       />
       <span>
         {{
-          pullDistance >= 60
+          pullDistance >= pullThreshold
             ? t('sales.orders.releaseToRefresh', '松开立即刷新')
             : t('sales.orders.pullToRefresh', '下拉刷新预订单')
         }}
@@ -275,6 +281,7 @@ import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition'
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
+import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
 import { useI18n } from '@/composables/useI18n';
 import { usePullToRefresh } from '@/composables/usePullToRefresh';
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll';
@@ -288,6 +295,8 @@ import RollingNumber from '@/components/ui/RollingNumber.vue';
 import SalesFilterChip from '@/design-system/composed/sales/SalesFilterChip.vue';
 import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.vue';
 
+defineOptions({ name: 'SalesListView' });
+
 const router = useRouter();
 const { t } = useI18n();
 const salesApi = useSalesOrderApi();
@@ -297,8 +306,13 @@ const {
   lastAddedPulse: bagPulse,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
+const {
+  bagCatching,
+  bagCatchPulse,
+  resolveDisplayBagQty,
+} = useSalesFlyToBag();
+const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
 
-// Inject shared state from Sales.vue (Layout)
 const salesContext = inject('salesContext', {});
 const {
   orders = ref([]),
@@ -310,6 +324,7 @@ const {
   listTruncated = ref(false),
   searchQuery = ref(''),
   orderStatusFilter = ref(''),
+  showNotifications = ref(false),
   notificationUnreadCount = ref(0),
   toggleNotifications = () => {},
   salesOrderMode = ref('legacy'),
@@ -327,9 +342,9 @@ const hasActiveFilter = computed(() =>
 
 const statsSnapshot = ref({ monthOrders: 0, totalOrders: 0 });
 const statsLoading = ref(true);
-// 仅在无状态/关键词过滤时刷新基准待审核数，避免切换到其他状态标签后顶部待审核瞬间归零
 const baselinePendingCount = ref(null);
 let statsRequestId = 0;
+let statsAbortController = null;
 
 watch(
   [orders, loading, activeStatus, searchQuery],
@@ -346,9 +361,7 @@ watch(
 const advisorCaption = computed(() => {
   if (!salesperson.value?.name) return '';
   const storeName = String(activeSalesStore?.value?.name || salesperson.value.store || '').trim();
-  return storeName
-    ? `${storeName} · ${salesperson.value.name}`
-    : salesperson.value.name;
+  return storeName ? `${storeName} · ${salesperson.value.name}` : salesperson.value.name;
 });
 
 const summaryMetrics = computed(() => {
@@ -386,11 +399,21 @@ const activeFilterCaption = computed(() => {
   return `${parts.join(' · ')}（${total}）`;
 });
 
+const abortStatsRequest = () => {
+  if (statsAbortController) {
+    statsAbortController.abort();
+    statsAbortController = null;
+  }
+};
+
 const fetchStatsSummary = async () => {
+  abortStatsRequest();
   const reqId = ++statsRequestId;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  statsAbortController = controller;
   try {
-    const res = await salesApi.stats();
-    if (reqId !== statsRequestId) return;
+    const res = await salesApi.stats(controller ? { signal: controller.signal } : undefined);
+    if (reqId !== statsRequestId || res?.aborted) return;
     if (res?.ok && res.data && typeof res.data === 'object') {
       statsSnapshot.value = {
         monthOrders: Number(res.data.monthOrders || 0),
@@ -400,20 +423,36 @@ const fetchStatsSummary = async () => {
   } catch {
     /* 统计概览为辅助信息，失败时平滑回退到列表聚合值 */
   } finally {
+    if (statsAbortController === controller) {
+      statsAbortController = null;
+    }
     if (reqId === statsRequestId) {
       statsLoading.value = false;
     }
   }
 };
 
+const syncInfiniteScrollBounds = () => {
+  infiniteScroll.reset();
+  infiniteScroll.setCanLoadMore(Boolean(pagination && pagination.page < pagination.totalPages));
+};
+
 // Pull to Refresh
-const { isPulling, pullDistance, handleTouchStart, handleTouchMove, handleTouchEnd } =
-  usePullToRefresh(
-    async () => {
-      await handleRefresh();
-    },
-    { threshold: 60 }
-  );
+const {
+  isPulling,
+  isDragging,
+  pullDistance,
+  threshold: pullThreshold,
+  handleTouchStart,
+  handleTouchMove,
+  handleTouchEnd,
+  handleTouchCancel,
+} = usePullToRefresh(
+  async () => {
+    await handleRefresh();
+  },
+  { threshold: 60 }
+);
 
 const handleRefresh = async () => {
   if (activeStatus.value) {
@@ -421,6 +460,8 @@ const handleRefresh = async () => {
   } else {
     await loadOrders(1, false, searchQuery.value.trim());
   }
+  // 修复下拉刷新后未重置无限滚动状态导致后续无法继续加载的问题
+  syncInfiniteScrollBounds();
   await fetchStatsSummary();
 };
 
@@ -438,24 +479,24 @@ const infiniteScroll = useInfiniteScroll(
       infiniteScroll.setCanLoadMore(false);
       return;
     }
-    if (activeStatus.value) {
-      await loadOrders(pagination.page + 1, true, searchQuery.value.trim(), activeStatus.value);
-    } else {
-      await loadOrders(pagination.page + 1, true, searchQuery.value.trim());
+    const res = activeStatus.value
+      ? await loadOrders(pagination.page + 1, true, searchQuery.value.trim(), activeStatus.value)
+      : await loadOrders(pagination.page + 1, true, searchQuery.value.trim());
+    if (res && res.ok === false && !res.aborted) {
+      throw new Error(res.error || 'load_more_failed');
     }
     infiniteScroll.setCanLoadMore(pagination.page < pagination.totalPages);
   },
   { rootMargin: '200px' }
 );
 
-// 服务端检索（保持 3 参数兼容契约，有状态筛选时透传第 4 参数）
 const handleSearch = async () => {
   if (activeStatus.value) {
     await loadOrders(1, false, searchQuery.value.trim(), activeStatus.value);
   } else {
     await loadOrders(1, false, searchQuery.value.trim());
   }
-  infiniteScroll.setCanLoadMore(pagination?.page < pagination?.totalPages);
+  syncInfiniteScrollBounds();
 };
 
 const handleStatusSelect = async (statusVal) => {
@@ -465,17 +506,18 @@ const handleStatusSelect = async (statusVal) => {
   } else {
     await loadOrders(1, false, searchQuery.value.trim());
   }
-  infiniteScroll.setCanLoadMore(pagination?.page < pagination?.totalPages);
+  syncInfiniteScrollBounds();
 };
 
 const handleClearFilters = async () => {
   searchQuery.value = '';
   orderStatusFilter.value = '';
   await loadOrders(1, false, '');
-  infiniteScroll.setCanLoadMore(pagination?.page < pagination?.totalPages);
+  syncInfiniteScrollBounds();
 };
 
-let hasMountedOnce = false;
+// Keep-Alive 首次挂载伴随 onActivated 时跳过重复 fetchStatsSummary，仅在切走再切回后刷新
+let wasDeactivated = false;
 const keepAliveRestored = ref(false);
 let keepAliveRestoreRaf1 = null;
 let keepAliveRestoreRaf2 = null;
@@ -493,18 +535,21 @@ const cancelKeepAliveRestoreRaf = () => {
 };
 
 onMounted(() => {
-  hasMountedOnce = true;
-  fetchStatsSummary();
+  infiniteScroll.setCanLoadMore(Boolean(pagination && pagination.page < pagination.totalPages));
+  void fetchStatsSummary();
 });
 
 onDeactivated(() => {
+  wasDeactivated = true;
+  abortStatsRequest();
   cancelKeepAliveRestoreRaf();
   keepAliveRestored.value = true;
 });
 
 onActivated(() => {
-  if (hasMountedOnce) {
-    fetchStatsSummary();
+  if (wasDeactivated) {
+    wasDeactivated = false;
+    void fetchStatsSummary();
   }
   if (keepAliveRestored.value) {
     if (typeof requestAnimationFrame === 'function') {
@@ -523,6 +568,7 @@ onActivated(() => {
 });
 
 onBeforeUnmount(() => {
+  abortStatsRequest();
   cancelKeepAliveRestoreRaf();
 });
 </script>

@@ -4,7 +4,9 @@
  * @module services/consumers/cache-url-resolvers
  */
 
+import { CACHE_SCOPES } from '../../lib/hono/_shared/cache-generation.js';
 import {
+  getInventoryDashboardCacheUrls,
   getManageCustomerCacheUrls,
   getManageNotificationCacheUrls,
   getManageOrderCacheUrls,
@@ -24,6 +26,7 @@ import {
   getSalesOrderCacheUrls,
   getSalesProductCacheUrls,
   getSalesSpaceCacheUrls,
+  getStocktakeCacheUrls,
 } from '../_shared/cache-urls.js';
 import { getProductCacheUrls } from '../../lib/hono/middleware/cache.js';
 import {
@@ -69,6 +72,10 @@ export async function collectProductSurfaceCacheUrls({
     ...getSalesProductCacheUrls(ctx, { salesTokens }),
     ...getManageSpaceCacheUrls(ctx, { productIds: normalizedProductIds }),
     ...getSalesSpaceCacheUrls(ctx, { salesTokens }),
+    ...getInventoryDashboardCacheUrls(ctx),
+    CACHE_SCOPES.MANAGE_PRODUCTS,
+    CACHE_SCOPES.SALES_PRODUCTS,
+    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
   ]);
 
   for (const productId of normalizedProductIds) {
@@ -209,7 +216,18 @@ export async function resolveSpaceUrls({ db, ctx, event, payload, state }) {
 export async function resolveProductUrls({ db, ctx, event, payload, state }) {
   const salesTokens = await getMemoizedAllSalespersonAccessTokens(db, state);
   const productIds = asArray(payload.product_ids || payload.product_id || event.aggregate_id);
-  return collectProductSurfaceCacheUrls({ db, ctx, salesTokens, productIds });
+  const urls = new Set([
+    ...getProductCacheUrls(ctx),
+    ...getSalesProductCacheUrls(ctx, { salesTokens }),
+    ...getInventoryDashboardCacheUrls(ctx),
+    CACHE_SCOPES.MANAGE_PRODUCTS,
+    CACHE_SCOPES.SALES_PRODUCTS,
+    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
+  ]);
+  for (const url of await collectProductSurfaceCacheUrls({ db, ctx, salesTokens, productIds })) {
+    urls.add(url);
+  }
+  return [...urls];
 }
 
 export async function resolveInventoryUrls({ db, ctx, event, payload, state }) {
@@ -219,6 +237,15 @@ export async function resolveInventoryUrls({ db, ctx, event, payload, state }) {
   const urls = new Set([
     ...getPurchaseOrderCacheUrls(ctx, purchaseOrderId),
     ...getOrderAnalyticsCacheUrls(ctx),
+    ...getInventoryDashboardCacheUrls(ctx),
+    ...getProductCacheUrls(ctx),
+    ...getSalesProductCacheUrls(ctx, { salesTokens }),
+    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
+    CACHE_SCOPES.MANAGE_PRODUCTS,
+    CACHE_SCOPES.SALES_PRODUCTS,
+    ...(event?.event_type === 'stocktake_adjusted'
+      ? [...getStocktakeCacheUrls(ctx), CACHE_SCOPES.MANAGE_STOCKTAKES]
+      : []),
   ]);
   for (const url of await collectProductSurfaceCacheUrls({ db, ctx, salesTokens, productIds })) {
     urls.add(url);
@@ -231,21 +258,19 @@ export async function resolvePurchaseOrderCostSurfaceUrls({ db, ctx, event, payl
   const urls = new Set([
     ...getPurchaseOrderCacheUrls(ctx, purchaseOrderId),
     ...getOrderAnalyticsCacheUrls(ctx),
+    ...getInventoryDashboardCacheUrls(ctx),
+    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
   ]);
 
   let productIds = asArray(payload.product_ids || payload.product_id);
   if (productIds.length === 0 && purchaseOrderId && typeof db?.prepare === 'function') {
-    try {
-      const { results = [] } = await db
-        .prepare(
-          'SELECT DISTINCT product_id FROM purchase_order_items WHERE po_id = ? AND product_id IS NOT NULL LIMIT 500'
-        )
-        .bind(purchaseOrderId)
-        .all();
-      productIds = results.map((row) => row?.product_id).filter(Boolean);
-    } catch {
-      productIds = [];
-    }
+    const { results = [] } = await db
+      .prepare(
+        'SELECT DISTINCT product_id FROM purchase_order_items WHERE po_id = ? AND product_id IS NOT NULL LIMIT 500'
+      )
+      .bind(purchaseOrderId)
+      .all();
+    productIds = results.map((row) => row?.product_id).filter(Boolean);
   }
 
   if (productIds.length > 0) {

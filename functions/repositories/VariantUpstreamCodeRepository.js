@@ -1,6 +1,7 @@
 import { generateId } from '../api/utils/id.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
-import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { chunkArray } from '../lib/db/batch.js';
+import { mapDbConstraintError } from '../lib/db/errors.js';
 import { ConflictError } from '../lib/hono/errors.js';
 import {
   cleanRawCodeText,
@@ -295,21 +296,24 @@ export class VariantUpstreamCodeRepository {
   }
 
   /**
-   * 批量查询目标变体当前已归属的上游款号 ID 集合，防止客户端传入他变体主键引发冲突
+   * 批量查询目标变体当前已归属的上游款号元数据（用于校验 item.id 归属、探测跨变体互换与构建增量 diff）
    *
    * @param {string[]} variantIds
-   * @returns {Promise<Map<string, Set<string>>>}
+   * @returns {Promise<{ ownedIdsByVariant: Map<string, Set<string>>, existingRowsByVariant: Map<string, Array<Record<string, any>>> }>}
    */
-  async _loadOwnedIdsByVariantIds(variantIds = []) {
+  async _loadExistingStateByVariantIds(variantIds = []) {
     const uniqueIds = [...new Set((variantIds || []).filter(Boolean))];
-    const ownedMap = new Map();
-    if (!this.db || uniqueIds.length === 0) return ownedMap;
+    const ownedIdsByVariant = new Map();
+    const existingRowsByVariant = new Map();
+    if (!this.db || uniqueIds.length === 0) {
+      return { ownedIdsByVariant, existingRowsByVariant };
+    }
 
     for (const idChunk of chunkArray(uniqueIds, SAFE_IN_CHUNK_SIZE)) {
       const placeholders = idChunk.map(() => '?').join(', ');
       const { results } = await this.db
         .prepare(
-          `SELECT id, variant_id
+          `SELECT id, variant_id, system_code_norm, status
            FROM variant_upstream_codes
            WHERE variant_id IN (${placeholders})`
         )
@@ -317,13 +321,165 @@ export class VariantUpstreamCodeRepository {
         .all();
       for (const row of results || []) {
         if (!row?.variant_id || !row?.id) continue;
-        if (!ownedMap.has(row.variant_id)) {
-          ownedMap.set(row.variant_id, new Set());
+        if (!ownedIdsByVariant.has(row.variant_id)) {
+          ownedIdsByVariant.set(row.variant_id, new Set());
         }
-        ownedMap.get(row.variant_id).add(row.id);
+        ownedIdsByVariant.get(row.variant_id).add(row.id);
+
+        if (!existingRowsByVariant.has(row.variant_id)) {
+          existingRowsByVariant.set(row.variant_id, []);
+        }
+        existingRowsByVariant.get(row.variant_id).push(row);
       }
     }
-    return ownedMap;
+    return { ownedIdsByVariant, existingRowsByVariant };
+  }
+
+  _rethrowMappedDbError(error) {
+    const mapped = mapDbConstraintError(error, {
+      uniqueByTarget: {
+        'variant_upstream_codes.system_code_norm': '系统款号已被其他商品或规格绑定（并发冲突）',
+        idx_vuc_system_code_norm_active: '系统款号已被其他商品或规格绑定（并发冲突）',
+        'variant_upstream_codes.system_code': '系统款号已被其他商品或规格绑定（并发冲突）',
+      },
+      uniqueMessage: '系统款号已被其他商品或规格绑定（并发冲突）',
+    });
+    if (mapped) {
+      throw mapped;
+    }
+    throw error;
+  }
+
+  async _executeBatchSafely(statements) {
+    if (!Array.isArray(statements) || statements.length === 0) return;
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      this._rethrowMappedDbError(error);
+    }
+  }
+
+  /**
+   * 针对超大批次（单簇 > 100 语句）的安全增量 diff 同步：
+   * 先对同 norm 已存在行执行 UPDATE，再 INSERT 新增行，最后仅删除不再保留的旧行 ID，
+   * 确保在任何并发 UNIQUE 冲突时绝不先清空存量款号。
+   */
+  async _syncVariantByDiff(productId, variantId, normalizedItems, existingRows, timestamp) {
+    const existingByNorm = new Map();
+    for (const row of existingRows || []) {
+      const norm = String(row?.system_code_norm || '').trim();
+      if (norm && !existingByNorm.has(norm)) {
+        existingByNorm.set(norm, row);
+      }
+    }
+
+    const retainedIds = new Set();
+    const upsertStmts = [];
+    const finalItems = [];
+
+    for (const item of normalizedItems) {
+      const existing = existingByNorm.get(item.system_code_norm);
+      if (existing?.id) {
+        retainedIds.add(existing.id);
+        finalItems.push({ ...item, id: existing.id });
+        upsertStmts.push(
+          this.db
+            .prepare(
+              `UPDATE variant_upstream_codes
+               SET system_code = ?, supplier_code = ?, system_code_norm = ?, supplier_code_norm = ?,
+                   supplier_name = ?, year = ?, currency = ?, purchase_price = ?, standard_price = ?,
+                   is_primary = ?, sort_order = ?, status = ?, remark = ?, updated_at = ?
+               WHERE id = ? AND variant_id = ?`
+            )
+            .bind(
+              item.system_code,
+              item.supplier_code,
+              item.system_code_norm,
+              item.supplier_code_norm,
+              item.supplier_name,
+              item.year,
+              item.currency,
+              item.purchase_price,
+              item.standard_price,
+              item.is_primary,
+              item.sort_order,
+              item.status,
+              item.remark,
+              timestamp,
+              existing.id,
+              variantId
+            )
+        );
+      } else {
+        const id = `vuc_${generateId()}`;
+        retainedIds.add(id);
+        finalItems.push({ ...item, id });
+        upsertStmts.push(
+          this.db
+            .prepare(
+              `INSERT INTO variant_upstream_codes (
+                id, product_id, variant_id,
+                system_code, supplier_code, system_code_norm, supplier_code_norm,
+                supplier_name, year, currency, purchase_price, standard_price,
+                is_primary, sort_order, status, remark, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              id,
+              productId,
+              variantId,
+              item.system_code,
+              item.supplier_code,
+              item.system_code_norm,
+              item.supplier_code_norm,
+              item.supplier_name,
+              item.year,
+              item.currency,
+              item.purchase_price,
+              item.standard_price,
+              item.is_primary,
+              item.sort_order,
+              item.status,
+              item.remark,
+              timestamp,
+              timestamp
+            )
+        );
+      }
+    }
+
+    for (const stmtChunk of chunkArray(upsertStmts, D1_SAFE_BATCH_CHUNK_SIZE)) {
+      await this._executeBatchSafely(stmtChunk);
+    }
+
+    const obsoleteIds = (existingRows || [])
+      .map((row) => row?.id)
+      .filter((id) => id && !retainedIds.has(id));
+    const tailStmts = [];
+    for (const idChunk of chunkArray(obsoleteIds, SAFE_IN_CHUNK_SIZE)) {
+      const placeholders = idChunk.map(() => '?').join(', ');
+      tailStmts.push(
+        this.db
+          .prepare(
+            `DELETE FROM variant_upstream_codes WHERE variant_id = ? AND id IN (${placeholders})`
+          )
+          .bind(variantId, ...idChunk)
+      );
+    }
+    const primaryActive =
+      finalItems.find((item) => item.status === 'active' && item.is_primary === 1) ||
+      finalItems.find((item) => item.status === 'active') ||
+      null;
+    tailStmts.push(
+      this.db
+        .prepare('UPDATE product_variants SET supplier_sku = ?, updated_at = ? WHERE id = ?')
+        .bind(primaryActive?.supplier_code || null, timestamp, variantId)
+    );
+    for (const stmtChunk of chunkArray(tailStmts, D1_SAFE_BATCH_CHUNK_SIZE)) {
+      await this._executeBatchSafely(stmtChunk);
+    }
+
+    return finalItems;
   }
 
   /**
@@ -499,8 +655,9 @@ export class VariantUpstreamCodeRepository {
       }
     }
 
-    // 3. 查询目标变体已归属的 ID 集合（校验 item.id 归属）
-    const ownedIdsByVariant = await this._loadOwnedIdsByVariantIds(targetVariantIds);
+    // 3. 查询目标变体当前已归属的上游款号状态（校验 item.id 归属并识别跨变体互换集群）
+    const { ownedIdsByVariant, existingRowsByVariant } =
+      await this._loadExistingStateByVariantIds(targetVariantIds);
 
     // 4. 构建统一分块 DELETE 语句与按单变体分组的写入语句
     const deleteStatements = chunkArray(targetVariantIds, SAFE_IN_CHUNK_SIZE).map((idChunk) => {
@@ -511,7 +668,7 @@ export class VariantUpstreamCodeRepository {
     });
 
     const resultByVariant = new Map();
-    const variantWriteGroups = [];
+    const writeStmtsByVariant = new Map();
     let totalWriteStatements = 0;
 
     for (const [variantId, normalizedItems] of normalizedByVariant.entries()) {
@@ -527,50 +684,107 @@ export class VariantUpstreamCodeRepository {
         }
       );
       resultByVariant.set(variantId, normalized);
-      if (statements.length > 0) {
-        variantWriteGroups.push(statements);
-        totalWriteStatements += statements.length;
-      }
+      writeStmtsByVariant.set(variantId, statements);
+      totalWriteStatements += statements.length;
     }
 
     // 5. 若全量 DELETE + 写入可落入单批安全上限（<= 80），直接单次 db.batch 原子提交；
-    //    否则先统一分块 DELETE 全部目标变体，再按单变体原子组打包提交，绝不劈裂单个变体。
     if (deleteStatements.length + totalWriteStatements <= D1_SAFE_BATCH_CHUNK_SIZE) {
-      const singleBatch = [...deleteStatements, ...variantWriteGroups.flat()];
-      if (singleBatch.length > 0) {
-        await this.db.batch(singleBatch);
-      }
+      const singleBatch = [
+        ...deleteStatements,
+        ...targetVariantIds.flatMap((vid) => writeStmtsByVariant.get(vid) || []),
+      ];
+      await this._executeBatchSafely(singleBatch);
       return resultByVariant;
     }
 
-    if (deleteStatements.length > 0) {
-      await executeBatchChunks(this.db, deleteStatements, D1_SAFE_BATCH_CHUNK_SIZE);
+    // 6. CAT-06: 超出单批上限时，绝不先执行全量 DELETE 导致后续块失败清空存量！
+    //    按跨变体款号互换关系划分独立原子集群（无互换则每变体 1 簇），每簇 DELETE+INSERT+UPDATE 同批原子提交；
+    //    若单个变体自身 > 100 语句则改用安全 diff 增量写入（先 upsert 后删废行）。
+    const parent = new Map(targetVariantIds.map((vid) => [vid, vid]));
+    const findRoot = (vid) => {
+      let cur = vid;
+      while (parent.get(cur) !== cur) {
+        cur = parent.get(cur);
+      }
+      let walk = vid;
+      while (walk !== cur) {
+        const next = parent.get(walk);
+        parent.set(walk, cur);
+        walk = next;
+      }
+      return cur;
+    };
+    const union = (a, b) => {
+      const ra = findRoot(a);
+      const rb = findRoot(b);
+      if (ra !== rb) parent.set(ra, rb);
+    };
+
+    const existingActiveOwnerByNorm = new Map();
+    for (const [vid, rows] of existingRowsByVariant.entries()) {
+      for (const row of rows) {
+        if (row?.status === 'active' && row?.system_code_norm) {
+          existingActiveOwnerByNorm.set(row.system_code_norm, vid);
+        }
+      }
+    }
+    for (const [vid, items] of normalizedByVariant.entries()) {
+      for (const item of items) {
+        if (item.status !== 'active') continue;
+        const prevOwner = existingActiveOwnerByNorm.get(item.system_code_norm);
+        if (prevOwner && prevOwner !== vid && parent.has(prevOwner)) {
+          union(vid, prevOwner);
+        }
+      }
+    }
+
+    const clustersByRoot = new Map();
+    for (const vid of targetVariantIds) {
+      const root = findRoot(vid);
+      if (!clustersByRoot.has(root)) clustersByRoot.set(root, []);
+      clustersByRoot.get(root).push(vid);
     }
 
     let currentBatch = [];
-    for (const group of variantWriteGroups) {
-      if (group.length > D1_SAFE_BATCH_CHUNK_SIZE) {
+    for (const clusterVariantIds of clustersByRoot.values()) {
+      const clusterDeletes = chunkArray(clusterVariantIds, SAFE_IN_CHUNK_SIZE).map((idChunk) => {
+        const placeholders = idChunk.map(() => '?').join(', ');
+        return this.db
+          .prepare(`DELETE FROM variant_upstream_codes WHERE variant_id IN (${placeholders})`)
+          .bind(...idChunk);
+      });
+      const clusterWrites = clusterVariantIds.flatMap((vid) => writeStmtsByVariant.get(vid) || []);
+      const clusterBatch = [...clusterDeletes, ...clusterWrites];
+
+      if (clusterBatch.length > D1_MAX_BATCH_SIZE) {
         if (currentBatch.length > 0) {
-          await this.db.batch(currentBatch);
+          await this._executeBatchSafely(currentBatch);
           currentBatch = [];
         }
-        if (group.length <= D1_MAX_BATCH_SIZE) {
-          await this.db.batch(group);
-        } else {
-          await executeBatchChunks(this.db, group, D1_SAFE_BATCH_CHUNK_SIZE);
+        // 超大簇：按变体执行无清空 diff 同步
+        for (const vid of clusterVariantIds) {
+          const updated = await this._syncVariantByDiff(
+            productId,
+            vid,
+            normalizedByVariant.get(vid) || [],
+            existingRowsByVariant.get(vid) || [],
+            timestamp
+          );
+          resultByVariant.set(vid, updated);
         }
         continue;
       }
 
-      if (currentBatch.length + group.length > D1_SAFE_BATCH_CHUNK_SIZE) {
-        await this.db.batch(currentBatch);
+      if (currentBatch.length > 0 && currentBatch.length + clusterBatch.length > D1_SAFE_BATCH_CHUNK_SIZE) {
+        await this._executeBatchSafely(currentBatch);
         currentBatch = [];
       }
-      currentBatch.push(...group);
+      currentBatch.push(...clusterBatch);
     }
 
     if (currentBatch.length > 0) {
-      await this.db.batch(currentBatch);
+      await this._executeBatchSafely(currentBatch);
     }
 
     return resultByVariant;

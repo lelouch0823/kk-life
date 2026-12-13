@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
-import { ref } from 'vue';
 import SpaceProductEditor from '../SpaceProductEditor.vue';
 
 const mocks = vi.hoisted(() => ({

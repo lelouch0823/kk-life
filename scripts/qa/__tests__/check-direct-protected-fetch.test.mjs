@@ -76,4 +76,31 @@ describe('check-direct-protected-fetch', () => {
 
     expect(violations).toEqual([]);
   });
+
+  it('catches direct fetch to /api/sales and /api/v1 endpoints while allowing public /api/gallery and /api/space', async () => {
+    const rootDir = await createFixture();
+    await writeFile(
+      rootDir,
+      'src/views/sales/bad.ts',
+      [
+        "export const a = () => fetch('/api/sales/products');",
+        "export const b = () => fetch('/api/v1/auth/me');",
+        "const salesUrl = API.SALES_ORDERS;",
+        'export const c = () => fetch(salesUrl);',
+      ].join('\n')
+    );
+    await writeFile(
+      rootDir,
+      'src/views/public.ts',
+      [
+        "export const g = () => fetch('/api/gallery/demo-token');",
+        "export const s = () => fetch('/api/space/demo-token');",
+      ].join('\n')
+    );
+
+    const violations = await scanForDirectProtectedFetch({ rootDir });
+
+    expect(violations).toHaveLength(3);
+    expect(violations.every((item) => item.file === 'src/views/sales/bad.ts')).toBe(true);
+  });
 });

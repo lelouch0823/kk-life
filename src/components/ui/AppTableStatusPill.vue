@@ -3,8 +3,8 @@
     :variant="variant"
     :dot="dot"
     :outline="outline"
-    class="max-w-full whitespace-nowrap"
-    :class="pillClass"
+    :size="badgeSize"
+    class="max-w-full"
     :style="pillStyle"
     :title="resolvedTitle"
   >
@@ -53,14 +53,7 @@ const labelDisplay = computed(() => {
 });
 
 const resolvedTitle = computed(() => props.title || labelDisplay.value);
-
-const pillClass = computed(() => {
-  if (props.size === 'sm') {
-    return '!px-2.5 !py-0.5 !text-xs !font-medium';
-  }
-
-  return '!px-2 !py-0.5 !text-xs !font-medium';
-});
+const badgeSize = computed(() => (props.size === 'sm' ? 'sm' : 'xs'));
 
 const pillStyle = computed(() => {
   if (!props.maxWidth) return undefined;

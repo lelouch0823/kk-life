@@ -8,6 +8,7 @@ export class OutboxRuntimeStateRepository {
   constructor(db, deps = {}) {
     this.db = db;
     this.now = deps.now || (() => Date.now());
+    this.uuid = deps.uuid || (() => crypto.randomUUID());
     this.scope = deps.scope || DEFAULT_OUTBOX_RUNTIME_SCOPE;
     this.leaseMs = deps.leaseMs || DEFAULT_OUTBOX_RUNTIME_LEASE_MS;
     this.minRunIntervalMs = deps.minRunIntervalMs || 1_000;
@@ -21,7 +22,8 @@ export class OutboxRuntimeStateRepository {
     minRunIntervalMs = this.minRunIntervalMs,
     force = false,
   } = {}) {
-    const leaseToken = `${workerId}:${nowTs}`;
+    // 强制附加随机熵，彻底杜绝同毫秒/静态 workerId 造成 leaseToken 碰撞
+    const leaseToken = `${workerId}:${nowTs}:${this.uuid()}`;
     const leasedUntil = nowTs + leaseMs;
     const cooldownCutoff = nowTs - minRunIntervalMs;
 
@@ -44,7 +46,7 @@ export class OutboxRuntimeStateRepository {
          last_started_at = excluded.last_started_at,
          updated_at = excluded.updated_at
        WHERE COALESCE(outbox_runtime_state.leased_until, 0) < ?
-         AND (? = 1 OR COALESCE(outbox_runtime_state.last_started_at, 0) <= ?)`,
+         AND (? = 1 OR COALESCE(outbox_runtime_state.last_finished_at, outbox_runtime_state.last_started_at, 0) <= ?)`,
       [
         scope,
         leaseToken,

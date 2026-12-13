@@ -1,14 +1,22 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { BadRequestError } from '../../errors.js';
+import { AppError, BadRequestError } from '../../errors.js';
 import { SettingsRepository } from '../../../../repositories/SettingsRepository.js';
 import { parseModels, getModelHealthSnapshot } from '../../../../utils/ai-utils.js';
-import { parseBooleanFlag } from '../../../../ai/config-schema.js';
+import {
+  parseBooleanFlag,
+  isAIConfigKey,
+  coerceAndValidateConfigValue,
+} from '../../../../ai/config-schema.js';
+import { invalidateAIConfigCache } from '../../../../ai/config-manager.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
-import { assertSafeExternalUrl, buildSafeExternalFetchOptions } from '../../_shared/url-security.js';
+import { assertSafeExternalUrl } from '../../_shared/url-security.js';
+import { safeExternalFetch, cancelResponseBodySafely } from '../../../../lib/net/safe-fetch.js';
+import { isSensitiveKey, redactSensitiveText } from '../../../../api/utils/sanitize.js';
 import {
+  SettingKeyParamSchema,
   BatchSettingsSchema,
   UpdateSettingSchema,
   AiModelSchema,
@@ -53,23 +61,45 @@ export const auditRouteDeclarations = declareAuditRoutes([
 app.use('*', requirePermission('admin:full'));
 
 const MASKED_SECRET_PLACEHOLDER = '********';
-const SENSITIVE_SETTING_KEY_PATTERN =
-  /(?:^|_)(?:api_?key|secret|token|password|private_?key|credential)$/i;
+const EXTERNAL_URL_SETTING_KEY_PATTERN = /(?:^|_)(?:url|endpoint|webhook)$/i;
 
 function isSensitiveSettingKey(key) {
-  return SENSITIVE_SETTING_KEY_PATTERN.test(String(key || '').trim());
+  return isSensitiveKey(key);
 }
 
-function isAiApiUrlKey(key) {
-  return String(key || '').trim().toUpperCase() === 'AI_API_URL';
+function isExternalUrlSettingKey(key) {
+  return EXTERNAL_URL_SETTING_KEY_PATTERN.test(String(key || '').trim());
 }
 
-function assertSafeAiApiUrlIfApplicable(key, value) {
-  if (!isAiApiUrlKey(key)) return;
+function assertSafeExternalUrlSettingIfApplicable(key, value) {
+  if (!isExternalUrlSettingKey(key)) return;
   const normalized = normalizeApiBaseUrl(value);
   if (normalized) {
     assertSafeExternalUrl(normalized);
   }
+}
+
+function validateAndNormalizeAiSetting(key, value, category) {
+  if (!isAIConfigKey(key)) {
+    return { isAiSetting: false, category };
+  }
+  const check = coerceAndValidateConfigValue(key, value);
+  if (!check.valid) {
+    throw new BadRequestError(`Invalid AI setting ${key}: ${check.error}`);
+  }
+  // 强制将所有已登记 AI 键归一化到 category='ai'，避免因漏传或错传 category 导致运行时读取不到
+  return { isAiSetting: true, category: 'ai' };
+}
+
+function formatSafeUpstreamError(prefix, status, rawUpstreamMessage = '') {
+  const safeStatus = Number.isFinite(Number(status)) ? Number(status) : 502;
+  if (safeStatus >= 500) {
+    return `${prefix}: 上游服务返回 HTTP ${safeStatus}`;
+  }
+  const cleaned = redactSensitiveText(String(rawUpstreamMessage || '').trim())
+    .replace(/\s+/g, ' ')
+    .slice(0, 160);
+  return cleaned ? `${prefix}: HTTP ${safeStatus} (${cleaned})` : `${prefix}: HTTP ${safeStatus}`;
 }
 
 function sanitizeGroupedSettings(grouped) {
@@ -120,10 +150,13 @@ async function resolveEffectiveAiApiKey(c, submittedApiKey, submittedApiUrl) {
     let storedKey = '';
     let storedApiUrl = null;
     try {
-      const repo = new SettingsRepository(c.env.DB);
-      const grouped = await repo.getAllGrouped();
-      storedKey = String(grouped?.ai?.AI_API_KEY || '').trim();
-      storedApiUrl = normalizeApiBaseUrl(grouped?.ai?.AI_API_URL);
+      const repo = new SettingsRepository(c.env.DB, { env: c.env });
+      const aiSettings =
+        typeof repo.getByCategory === 'function'
+          ? await repo.getByCategory('ai')
+          : (await repo.getAllGrouped())?.ai || {};
+      storedKey = String(aiSettings?.AI_API_KEY || '').trim();
+      storedApiUrl = normalizeApiBaseUrl(aiSettings?.AI_API_URL);
     } catch {
       // 回退到环境变量
     }
@@ -168,8 +201,11 @@ const ensureRequiredAiConfig = ({ apiUrl, apiKey }) => {
 };
 
 const fetchJsonWithAuth = async (url, apiKey, init = {}) => {
-  const response = await fetch(url, {
-    ...buildSafeExternalFetchOptions({ timeoutMs: 10000, ...init }),
+  const response = await safeExternalFetch(url, {
+    method: init.method || 'GET',
+    body: init.body,
+    timeoutMs: 10000,
+    rejectRedirect: true,
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
@@ -181,6 +217,7 @@ const fetchJsonWithAuth = async (url, apiKey, init = {}) => {
   try {
     data = await response.json();
   } catch {
+    await cancelResponseBodySafely(response);
     data = null;
   }
 
@@ -218,7 +255,7 @@ const extractModelIds = (payload) => {
 // 获取所有设置（敏感凭据统一脱敏，仅返回掩码与 hasSecret 标记）
 app.get('/', async (c) => {
   setSettingsNoStoreHeaders(c);
-  const repo = new SettingsRepository(c.env.DB);
+  const repo = new SettingsRepository(c.env.DB, { env: c.env });
   const grouped = await repo.getAllGrouped();
 
   // 如果数据库为空，尝试从环境变量读取默认值（同样脱敏）
@@ -243,56 +280,84 @@ app.post('/batch', zValidator('json', BatchSettingsSchema), async (c) => {
   const { settings } = c.req.valid('json');
 
   const effectiveSettings = [];
+  let touchedAiCategory = false;
   for (const item of settings) {
-    assertSafeAiApiUrlIfApplicable(item.key, item.value);
+    assertSafeExternalUrlSettingIfApplicable(item.key, item.value);
     if (isSensitiveSettingKey(item.key) && String(item.value || '').trim() === MASKED_SECRET_PLACEHOLDER) {
       // 前端未修改脱敏占位符时跳过覆写，保留已持久化的真实密钥
       continue;
     }
-    effectiveSettings.push(item);
+    const aiNormalized = validateAndNormalizeAiSetting(item.key, item.value, item.category);
+    if (aiNormalized.isAiSetting || String(item.category || '').trim() === 'ai') {
+      touchedAiCategory = true;
+    }
+    effectiveSettings.push({
+      ...item,
+      category: aiNormalized.category,
+    });
   }
 
-  const repo = new SettingsRepository(c.env.DB);
+  const repo = new SettingsRepository(c.env.DB, { env: c.env });
   const count = effectiveSettings.length > 0 ? await repo.batchUpsert(effectiveSettings) : 0;
-  scheduleAuditEvent(c, {
-    domain: 'settings',
-    action: 'settings.batch_upsert',
-    result: 'success',
-    severity: 'high',
-    targetType: 'setting',
-    summary: `Updated ${count} settings`,
-    metadata: { count, keys: effectiveSettings.map((item) => item?.key).filter(Boolean) },
-  });
+  if (count > 0) {
+    if (touchedAiCategory) {
+      invalidateAIConfigCache(c.env.DB);
+    }
+    scheduleAuditEvent(c, {
+      domain: 'settings',
+      action: 'settings.batch_upsert',
+      result: 'success',
+      severity: 'high',
+      targetType: 'setting',
+      summary: `Updated ${count} settings`,
+      metadata: { count, keys: effectiveSettings.map((item) => item?.key).filter(Boolean) },
+    });
+  }
 
   return c.json({ success: true, data: { count } });
 });
 
 // 单个更新
 app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
-  const key = c.req.param('key');
+  const keyParse = SettingKeyParamSchema.safeParse({ key: c.req.param('key') });
+  if (!keyParse.success) {
+    const issueMessage = keyParse.error?.issues?.[0]?.message || '无效的设置键格式';
+    throw new BadRequestError(issueMessage);
+  }
+  const key = keyParse.data.key;
   const { value, category, description } = c.req.valid('json');
 
-  assertSafeAiApiUrlIfApplicable(key, value);
+  assertSafeExternalUrlSettingIfApplicable(key, value);
 
   const isSensitive = isSensitiveSettingKey(key);
   const isUnchangedPlaceholder =
     isSensitive && String(value || '').trim() === MASKED_SECRET_PLACEHOLDER;
 
+  let effectiveCategory = category;
+  let touchedAiCategory = String(category || '').trim() === 'ai';
   if (!isUnchangedPlaceholder) {
-    const repo = new SettingsRepository(c.env.DB);
-    await repo.upsert(key, { value, category, description });
+    const aiNormalized = validateAndNormalizeAiSetting(key, value, category);
+    effectiveCategory = aiNormalized.category;
+    if (aiNormalized.isAiSetting) {
+      touchedAiCategory = true;
+    }
+    const repo = new SettingsRepository(c.env.DB, { env: c.env });
+    await repo.upsert(key, { value, category: effectiveCategory, description });
+    if (touchedAiCategory) {
+      invalidateAIConfigCache(c.env.DB);
+    }
+    scheduleAuditEvent(c, {
+      domain: 'settings',
+      action: 'settings.update',
+      result: 'success',
+      severity: 'high',
+      targetType: 'setting',
+      targetId: key,
+      target_label: key,
+      summary: `Updated setting ${key}`,
+      metadata: { category: effectiveCategory, description },
+    });
   }
-  scheduleAuditEvent(c, {
-    domain: 'settings',
-    action: 'settings.update',
-    result: 'success',
-    severity: 'high',
-    targetType: 'setting',
-    targetId: key,
-    target_label: key,
-    summary: `Updated setting ${key}`,
-    metadata: { category, description },
-  });
 
   const hasSecretValue = Boolean(String(value ?? '').trim());
   const safeResponseValue = isSensitive
@@ -306,6 +371,7 @@ app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
     data: {
       key,
       value: safeResponseValue,
+      skipped: isUnchangedPlaceholder,
       ...(isSensitive ? { hasSecret: hasSecretValue } : {}),
     },
   });
@@ -321,9 +387,15 @@ app.post('/ai/models', zValidator('json', AiModelSchema), async (c) => {
   const { response, data } = await fetchJsonWithAuth(`${apiUrl}/models`, apiKey, { method: 'GET' });
 
   if (!response.ok) {
-    throw new BadRequestError(
-      data?.error?.message || `Fetch models failed: HTTP ${response.status}`
+    const message = formatSafeUpstreamError(
+      'Fetch models failed',
+      response.status,
+      data?.error?.message
     );
+    if (Number(response.status) >= 500) {
+      throw new AppError(message, 502, 'UPSTREAM_ERROR');
+    }
+    throw new BadRequestError(message);
   }
 
   const models = extractModelIds(data);
@@ -365,10 +437,15 @@ app.post('/ai/test', zValidator('json', AiTestSchema), async (c) => {
   const modelListLatencyMs = Date.now() - startedAt;
 
   if (!modelListResult.response.ok) {
-    throw new BadRequestError(
-      modelListResult.data?.error?.message ||
-        `Connectivity test failed on /models: HTTP ${modelListResult.response.status}`
+    const message = formatSafeUpstreamError(
+      'Connectivity test failed on /models',
+      modelListResult.response.status,
+      modelListResult.data?.error?.message
     );
+    if (Number(modelListResult.response.status) >= 500) {
+      throw new AppError(message, 502, 'UPSTREAM_ERROR');
+    }
+    throw new BadRequestError(message);
   }
 
   const models = extractModelIds(modelListResult.data);
@@ -425,9 +502,11 @@ app.post('/ai/test', zValidator('json', AiTestSchema), async (c) => {
 });
 
 app.get('/ai/health', async (c) => {
-  const repo = new SettingsRepository(c.env.DB);
-  const grouped = await repo.getAllGrouped().catch(() => null);
-  const ai = grouped?.ai || {};
+  const repo = new SettingsRepository(c.env.DB, { env: c.env });
+  const ai =
+    typeof repo.getByCategory === 'function'
+      ? await repo.getByCategory('ai').catch(() => ({}))
+      : ((await repo.getAllGrouped().catch(() => null))?.ai || {});
 
   const modelsFromQuery = parseModels(c.req.query('models') || '');
   const models =

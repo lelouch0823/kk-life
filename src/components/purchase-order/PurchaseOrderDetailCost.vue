@@ -31,10 +31,13 @@
           variant="outline"
           size="sm"
           data-testid="purchase-order-open-cost-modal"
+          :disabled="isCancelled"
           class="!h-8 !bg-(--bg-card)/85 text-(--text-main)"
           @click="$emit('open-cost-modal')"
         >
-          <AppIcon name="pencil-square" class="size-3.5" />
+          <template #icon-left>
+            <AppIcon name="pencil-square" class="size-3.5" />
+          </template>
           {{ t('purchaseOrder.action.settle') }}
         </AppButton>
       </div>
@@ -74,16 +77,21 @@
       </div>
     </div>
     <p class="mt-3 text-xs leading-5 text-(--text-secondary)">
-      {{ t('purchaseOrder.ui.costFallbackHint') }}
+      {{
+        isCancelled
+          ? t('purchaseOrder.ui.costEditDisabledCancelled', '已取消采购单不可编辑成本或备注信息。')
+          : t('purchaseOrder.ui.costFallbackHint')
+      }}
     </p>
   </section>
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
-defineProps({
+const props = defineProps({
   detail: {
     type: Object,
     required: true,
@@ -99,4 +107,6 @@ defineProps({
 });
 
 defineEmits(['open-cost-modal']);
+
+const isCancelled = computed(() => props.detail?.status === 'cancelled');
 </script>

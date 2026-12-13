@@ -15,7 +15,6 @@ vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({ authFetch: authFetchMock }),
 }));
 
-import { useSalesToken } from '../useSalesToken.js';
 import { useSearch } from '../useSearch.js';
 import { useTags } from '../useTags.js';
 import { useWatermarkSettings } from '../useWatermarkSettings.js';
@@ -49,14 +48,6 @@ describe('light composables behavior', () => {
 
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  it('extracts the sales token from the current pathname', () => {
-    window.history.replaceState({}, '', '/sales/demo-token');
-    expect(useSalesToken().token.value).toBe('demo-token');
-
-    window.history.replaceState({}, '', '/admin/dashboard');
-    expect(useSalesToken().token.value).toBeNull();
   });
 
   it('performs search requests and clears results for empty queries or failed responses', async () => {
@@ -163,7 +154,6 @@ describe('light composables behavior', () => {
 
   it('surfaces tag creation failures and leaves loading state consistent on fetch errors', async () => {
     const tags = useTags();
-    const error = new Error('duplicate');
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     authFetchMock.mockRejectedValueOnce(new Error('fetch failed'));

@@ -58,7 +58,7 @@ const SelectStub = defineComponent({
 });
 
 describe('ProductBasicInfoSection contract', () => {
-  it('updates shared reactive form via AppInput v-model and hierarchical category Select', async () => {
+  it('emits update-field events without mutating form prop via AppInput and hierarchical category Select', async () => {
     const form = {
       name: '',
       description: '',
@@ -93,13 +93,17 @@ describe('ProductBasicInfoSection contract', () => {
     expect(categorySelect.text()).toContain('平盘与甜品盘');
     await categorySelect.setValue('平盘与甜品盘');
 
-    expect(form.name).toBe('Test Product');
-    expect(form.brand).toBe('Brand-X');
-    expect(form.spu).toBe('SPU-001');
-    expect(form.category).toBe('平盘与甜品盘');
+    expect(wrapper.emitted('update-field')).toEqual([
+      [{ field: 'name', value: 'Test Product' }],
+      [{ field: 'brand', value: 'Brand-X' }],
+      [{ field: 'spu', value: 'SPU-001' }],
+      [{ field: 'category', value: '平盘与甜品盘' }],
+    ]);
+    // 单向数据流：不直接变异传入的 props.form
+    expect(form.name).toBe('');
   });
 
-  it('updates currency through native select binding', async () => {
+  it('emits update-field when currency changes', async () => {
     const form = {
       name: '',
       description: '',
@@ -128,6 +132,7 @@ describe('ProductBasicInfoSection contract', () => {
     });
 
     await wrapper.get('[data-testid="currency-select"]').setValue('USD');
-    expect(form.currency).toBe('USD');
+    expect(wrapper.emitted('update-field')?.[0]).toEqual([{ field: 'currency', value: 'USD' }]);
+    expect(form.currency).toBe('CNY');
   });
 });

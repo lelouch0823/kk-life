@@ -48,7 +48,7 @@ vi.mock('@/utils/display-labels', () => ({
   formatFileTypeLabel: (v) => v || '',
 }));
 
-import { createAllCharts, useStatsChartRefs } from '../useStatsCharts';
+import { createAllCharts, formatNumber, useStatsChartRefs } from '../useStatsCharts';
 
 function makeCanvas() {
   const canvas = { canvasId: Math.random().toString(36).slice(2) };
@@ -116,5 +116,13 @@ describe('useStatsCharts createAllCharts canvas reuse', () => {
     const chartRefs = useStatsChartRefs();
     expect(createAllCharts(null, chartRefs, (k, f) => f || k)).toBeUndefined();
     expect(chartInstances.length).toBe(0);
+  });
+
+  it('formats negative and large numbers cleanly without losing sign', () => {
+    expect(formatNumber(-50000)).toBe('-50.0K');
+    expect(formatNumber(-2500000)).toBe('-2.5M');
+    expect(formatNumber(1200)).toBe('1.2K');
+    expect(formatNumber(null)).toBe('0');
+    expect(formatNumber(Number.NaN)).toBe('0');
   });
 });

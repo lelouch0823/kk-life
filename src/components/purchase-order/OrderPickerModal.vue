@@ -2,30 +2,26 @@
   <Modal
     :model-value="visible"
     size="3xl"
-    :closable="false"
+    :closable="!submitting"
+    :close-on-backdrop="!submitting"
+    :labelled-by="titleId"
     body-class="!p-0"
     @update:model-value="handleModalVisibilityChange"
   >
     <template #header>
       <div
         data-testid="purchase-order-order-picker-shell"
-        class="flex items-start justify-between gap-4"
+        class="min-w-0 flex-1"
       >
-        <div>
-          <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
-            Order Intake
-          </p>
-          <h2 class="mt-1 text-xl font-bold text-(--text-main)">
-            {{ t('purchaseOrder.selection.orderTitle') }}
-          </h2>
-          <p class="mt-1 text-sm text-(--text-secondary)">
-            {{ t('purchaseOrder.selection.orderSubtitle') }}
-          </p>
-        </div>
-        <AppButton
-      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
-          <AppIcon name="x-mark" class="size-5" />
-        </AppButton>
+        <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
+          Order Intake
+        </p>
+        <h2 :id="titleId" class="mt-1 text-xl font-bold text-(--text-main)">
+          {{ t('purchaseOrder.selection.orderTitle') }}
+        </h2>
+        <p class="mt-1 text-sm text-(--text-secondary)">
+          {{ t('purchaseOrder.selection.orderSubtitle') }}
+        </p>
       </div>
     </template>
 
@@ -40,6 +36,7 @@
           :placeholder="t('purchaseOrder.selection.searchOrder')"
           input-class="!rounded-xl !bg-(--bg-page)"
           :debounce="0"
+          @search="debouncedSearch"
         />
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <StatusBadge variant="info">
@@ -55,16 +52,31 @@
       </StatePanel>
 
       <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+        <StatePanel
+          v-if="loadError"
+          variant="plain"
+          role="alert"
+          data-testid="purchase-order-order-picker-error"
+          class="mb-3 rounded-2xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-(--text-main)"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <span>{{ loadError }}</span>
+            <AppButton variant="outline" size="sm" @click="retryLoadOrders">
+              {{ t('common.retry', '重试') }}
+            </AppButton>
+          </div>
+        </StatePanel>
+
         <div v-if="loading" class="space-y-3">
           <div
             v-for="i in 4"
             :key="'sk-' + i"
             class="flex items-center gap-3 rounded-xl border border-(--border-subtle) p-4"
           >
-            <div class="skeleton-shimmer size-5 rounded bg-(--bg-muted)"></div>
+            <div class="size-5 animate-pulse rounded bg-(--bg-muted)"></div>
             <div class="flex-1 space-y-2">
-              <div class="skeleton-shimmer h-4 w-32 rounded bg-(--bg-muted)"></div>
-              <div class="skeleton-shimmer h-3 w-48 rounded bg-(--bg-muted)"></div>
+              <div class="h-4 w-32 animate-pulse rounded bg-(--bg-muted)"></div>
+              <div class="h-3 w-48 animate-pulse rounded bg-(--bg-muted)"></div>
             </div>
           </div>
         </div>
@@ -82,7 +94,7 @@
           </p>
         </StatePanel>
 
-        <div v-else class="space-y-2">
+        <div v-else role="listbox" aria-multiselectable="true" class="space-y-2">
           <StatePanel
             variant="plain"
             class="rounded-2xl border border-dashed border-(--border-color) bg-(--bg-card) px-4 py-3"
@@ -96,7 +108,9 @@
                     : t('purchaseOrder.selection.selectAll')
                 }}
               </span>
-              <StatusBadge v-if="isPartiallySelected" variant="info">Partial</StatusBadge>
+              <StatusBadge v-if="isPartiallySelected" variant="info">
+                {{ t('purchaseOrder.selection.partialSelected', '部分选中') }}
+              </StatusBadge>
               <span class="ml-auto font-mono text-xs">{{ filteredOrders.length }}</span>
             </div>
           </StatePanel>
@@ -104,7 +118,9 @@
           <div
             v-for="order in filteredOrders"
             :key="order.id"
-            role="button"
+            :data-testid="`purchase-order-order-picker-row-${order.id}`"
+            role="option"
+            :aria-selected="isSelected(order.id)"
             tabindex="0"
             class="group flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
             :class="
@@ -112,12 +128,16 @@
                 ? 'border-primary bg-primary/5'
                 : 'border-(--border-subtle) bg-(--bg-card) hover:border-(--border-color) hover:bg-(--bg-hover)'
             "
-            @click="viewOrder(order)"
-            @keydown.enter.prevent="viewOrder(order)"
-            @keydown.space.prevent="viewOrder(order)"
+            @click="toggleSelect(order)"
+            @keydown.enter.prevent="toggleSelect(order)"
+            @keydown.space.prevent="toggleSelect(order)"
           >
             <div class="pt-0.5" @click.stop>
-              <AppCheckbox :checked="isSelected(order.id)" @change="toggleSelect(order)" />
+              <AppCheckbox
+                :data-testid="`purchase-order-order-picker-checkbox-${order.id}`"
+                :checked="isSelected(order.id)"
+                @change="toggleSelect(order)"
+              />
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-2">
@@ -127,11 +147,27 @@
                 >
                   {{ order.orderNo }}
                 </code>
-                <span
-                  class="shrink-0 rounded-full bg-(--bg-page) px-2 py-0.5 font-mono text-xs font-semibold text-(--text-main)"
-                >
-                  ×{{ order.quantity || 1 }}
-                </span>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <span
+                    class="rounded-full bg-(--bg-page) px-2 py-0.5 font-mono text-xs font-semibold text-(--text-main)"
+                  >
+                    ×{{ order.quantity || 1 }}
+                  </span>
+                  <AppButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    :data-testid="`purchase-order-order-picker-detail-${order.id}`"
+                    :aria-label="t('purchaseOrder.selection.viewOrderDetail', '查看订单详情')"
+                    class="h-7 px-2 text-xs text-(--text-secondary)"
+                    @click.stop="viewOrder(order)"
+                  >
+                    <template #icon-left>
+                      <AppIcon name="eye" class="size-3.5" />
+                    </template>
+                    {{ t('purchaseOrder.selection.viewOrderDetail', '详情') }}
+                  </AppButton>
+                </div>
               </div>
               <div
                 class="mt-1.5 line-clamp-2 text-sm font-medium break-all text-(--text-main)"
@@ -140,10 +176,10 @@
                 {{ order.productName || '-' }}
               </div>
               <div class="mt-1 flex items-center gap-2 text-xs text-(--text-secondary)">
-                <span v-if="order.customer?.name" class="flex min-w-0 items-center gap-1">
-                  <AppIcon name="user" class="size-3" />
-                  <span class="truncate" :title="order.customer.name">{{
-                    order.customer.name
+                <span v-if="resolveCustomerName(order)" class="flex min-w-0 items-center gap-1">
+                  <AppIcon name="user" class="size-3 shrink-0" />
+                  <span class="truncate" :title="resolveCustomerName(order)">{{
+                    resolveCustomerName(order)
                   }}</span>
                 </span>
                 <span
@@ -155,6 +191,24 @@
                 </span>
               </div>
             </div>
+          </div>
+
+          <div v-if="hasMoreOrders" class="flex justify-center pt-2">
+            <AppButton
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="purchase-order-order-picker-load-more"
+              :loading="loadingMore"
+              :disabled="loadingMore"
+              @click="loadMoreOrders"
+            >
+              {{
+                loadingMore
+                  ? t('common.loadingMore', '正在加载...')
+                  : t('common.loadMore', '加载更多')
+              }}
+            </AppButton>
           </div>
         </div>
       </div>
@@ -168,10 +222,18 @@
           </span>
         </template>
         <AppButton
-      :aria-label="t('common.close')" variant="secondary" @click="$emit('close')">
+          variant="secondary"
+          :disabled="submitting"
+          @click="handleCancel"
+        >
           {{ t('common.cancel') }}
         </AppButton>
-        <AppButton :disabled="selected.length === 0" @click="confirm">
+        <AppButton
+          data-testid="purchase-order-order-picker-confirm"
+          :disabled="selected.length === 0 || submitting"
+          :loading="submitting"
+          @click="confirm"
+        >
           {{ t('common.confirm') }} ({{ selected.length }})
         </AppButton>
       </ActionBar>
@@ -196,16 +258,21 @@
  * 预定单选择弹窗 (OrderPickerModal)
  * ====================================
  *
- * 列出所有 confirmed 状态的客户订单，支持搜索 + 多选。
- * 选中后 emit('confirm', orders) 返回完整的订单对象数组。
+ * 独立经 authFetchJson 拉取 confirmed 且未进入采购流程（none / unprocured）的客户订单，
+ * 严禁调用全局单例 useOrders() 以避免污染 Keep-Alive 中的订单管理列表与分页状态。
  *
  * @module components/purchase-order/OrderPickerModal
  */
 
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, useId } from 'vue';
+import { useDebounceFn } from '@vueuse/core';
 import { useI18n } from '@/composables/useI18n';
-import { useOrders } from '@/composables/useOrders';
+import { useAuth } from '@/composables/useAuth';
+import { useToast } from '@/composables/useToast';
 import { useOrderDetailViewer } from '@/composables/useOrderDetailViewer';
+import { API } from '@/utils/constants';
+import { isAbortError } from '@/utils/app-error';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import StatePanel from '@/design-system/composed/StatePanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -216,27 +283,81 @@ import Modal from '@/components/ui/Modal.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 
+const AVAILABLE_PROCUREMENT_STATUSES = new Set(['', 'none', 'unprocured']);
+
 const props = defineProps({
   /** 控制弹窗可见性 */
   visible: { type: Boolean, default: false },
   /** 已经被选中的订单 ID (排除重复选择) */
   excludeIds: { type: Array, default: () => [] },
+  /** 父级异步提交态，提交期间锁定关闭与按钮 */
+  submitting: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['close', 'confirm']);
 
+const titleId = useId();
 const { t } = useI18n();
-const { loadOrders, orders, loading, getOrder, addComment } = useOrders();
+const { authFetchJson } = useAuth();
+const { addToast } = useToast();
 
-const handleModalVisibilityChange = (nextVisible) => {
-  if (!nextVisible) {
-    emit('close');
+// ─── 组件局部状态（与全局 useOrders 完全隔离）──────────────
+const PAGE_LIMIT = 100;
+const orders = ref([]);
+const loading = ref(false);
+const loadingMore = ref(false);
+const loadError = ref('');
+const searchQuery = ref('');
+const selected = ref([]);
+const currentPage = ref(1);
+const totalPages = ref(1);
+let listRequestId = 0;
+
+const hasMoreOrders = computed(() => currentPage.value < totalPages.value);
+
+const resolveCustomerName = (order) =>
+  String(order?.customerName || order?.customer_name || order?.customer?.name || '').trim();
+
+const fetchOrderDetail = async (id) => {
+  try {
+    const res = await authFetchJson(API.MANAGE_ORDER_BY_ID(id));
+    if (res?.success) {
+      return res.data || null;
+    }
+    addToast({ message: res?.error || res?.message || t('common.loadFailed'), type: 'error' });
+    return null;
+  } catch (error) {
+    if (isAbortError(error)) return null;
+    addToast({
+      message: extractErrorMessage(error, t('common.networkError')),
+      type: 'error',
+    });
+    return null;
   }
 };
 
-// ─── 状态 ────────────────────────────────────────────
-const searchQuery = ref('');
-const selected = ref([]);
+const postOrderComment = async (id, comment) => {
+  try {
+    const res = await authFetchJson(API.MANAGE_ORDER_COMMENT(id), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ comment }),
+    });
+    if (res?.success) {
+      addToast({ message: res.message || t('common.saved', '已保存'), type: 'success' });
+      return true;
+    }
+    addToast({ message: res?.error || res?.message || t('common.operationFailed'), type: 'error' });
+    return false;
+  } catch (error) {
+    if (isAbortError(error)) return false;
+    addToast({
+      message: extractErrorMessage(error, t('common.networkError')),
+      type: 'error',
+    });
+    return false;
+  }
+};
 
 const {
   showDetailModal,
@@ -248,7 +369,103 @@ const {
   closeDetail,
   refreshOrderDetail,
   handleComment,
-} = useOrderDetailViewer({ getOrder, addComment });
+} = useOrderDetailViewer({ getOrder: fetchOrderDetail, addComment: postOrderComment });
+
+const handleCancel = () => {
+  if (props.submitting) return;
+  closeDetail();
+  emit('close');
+};
+
+const handleModalVisibilityChange = (nextVisible) => {
+  if (!nextVisible) {
+    handleCancel();
+  }
+};
+
+const loadAvailableOrders = async ({ page = 1, append = false } = {}) => {
+  if (append && (loading.value || loadingMore.value)) return;
+  const requestId = ++listRequestId;
+  if (append) {
+    loadingMore.value = true;
+  } else {
+    loading.value = true;
+    currentPage.value = 1;
+    totalPages.value = 1;
+  }
+  loadError.value = '';
+  try {
+    const params = new URLSearchParams({
+      status: 'confirmed',
+      procurementStatus: 'none',
+      limit: String(PAGE_LIMIT),
+      page: String(page),
+    });
+    const trimmed = String(searchQuery.value || '').trim();
+    if (trimmed) {
+      params.set('search', trimmed);
+    }
+
+    const res = await authFetchJson(`${API.MANAGE_ORDERS}?${params.toString()}`);
+    if (requestId !== listRequestId || !props.visible) return;
+
+    if (res?.success) {
+      const incoming = Array.isArray(res.data) ? res.data : [];
+      if (append) {
+        const seen = new Set(orders.value.map((order) => order.id));
+        orders.value = [
+          ...orders.value,
+          ...incoming.filter((order) => !seen.has(order.id)),
+        ];
+      } else {
+        orders.value = incoming;
+      }
+      const nextPage = Number(res.pagination?.page ?? page);
+      const nextTotalPages = Number(res.pagination?.totalPages ?? 1);
+      currentPage.value = Number.isFinite(nextPage) && nextPage > 0 ? nextPage : page;
+      totalPages.value =
+        Number.isFinite(nextTotalPages) && nextTotalPages > 0 ? nextTotalPages : 1;
+      return;
+    }
+
+    if (!append) {
+      orders.value = [];
+    }
+    loadError.value = res?.error || res?.message || t('common.loadFailed', '加载订单失败');
+  } catch (error) {
+    if (requestId !== listRequestId || !props.visible) return;
+    if (isAbortError(error)) return;
+    if (!append) {
+      orders.value = [];
+    }
+    loadError.value = extractErrorMessage(
+      error,
+      t('common.networkError', '加载订单失败，请重试')
+    );
+  } finally {
+    if (requestId === listRequestId) {
+      loading.value = false;
+      loadingMore.value = false;
+    }
+  }
+};
+
+const loadMoreOrders = () => {
+  if (!props.visible || !hasMoreOrders.value) return;
+  return loadAvailableOrders({ page: currentPage.value + 1, append: true });
+};
+
+const retryLoadOrders = () => {
+  if (orders.value.length > 0 && hasMoreOrders.value) {
+    return loadMoreOrders();
+  }
+  return loadAvailableOrders({ page: 1, append: false });
+};
+
+const debouncedSearch = useDebounceFn(() => {
+  if (!props.visible) return;
+  loadAvailableOrders({ page: 1, append: false });
+}, 250);
 
 const normalizeOrderProgressStatus = (order) =>
   String(
@@ -263,33 +480,30 @@ const normalizeOrderProgressStatus = (order) =>
 
 const isOrderAvailableForProcurement = (order) => {
   const progressStatus = normalizeOrderProgressStatus(order);
-  return !progressStatus || progressStatus === 'none';
+  return AVAILABLE_PROCUREMENT_STATUSES.has(progressStatus);
 };
 
-// ─── 前端过滤 ────────────────────────────────────────
+// ─── 前端过滤（与服务端搜索协同兜底）─────────────────────
 const filteredOrders = computed(() => {
   let list = orders.value || [];
 
-  // 排除已在采购单中的订单
   if (props.excludeIds.length > 0) {
     const excludeSet = new Set(props.excludeIds);
     list = list.filter((o) => !excludeSet.has(o.id));
   }
 
-  // 严格过滤仅已确认状态
   list = list.filter((o) => o.status === 'confirmed');
-
-  // 在有进度字段时，隐藏已进入采购流程的订单
   list = list.filter(isOrderAvailableForProcurement);
 
-  // 搜索过滤
   if (searchQuery.value.trim()) {
     const q = searchQuery.value.toLowerCase().trim();
     list = list.filter(
       (o) =>
         (o.orderNo || '').toLowerCase().includes(q) ||
         (o.productName || '').toLowerCase().includes(q) ||
-        (o.customer?.name || '').toLowerCase().includes(q)
+        (o.brand || '').toLowerCase().includes(q) ||
+        (o.sku || '').toLowerCase().includes(q) ||
+        resolveCustomerName(o).toLowerCase().includes(q)
     );
   }
 
@@ -340,45 +554,28 @@ const toggleSelectAll = () => {
 
 // ─── 确认操作 ────────────────────────────────────────
 const confirm = () => {
+  if (props.submitting || selected.value.length === 0) return;
+  closeDetail();
   emit('confirm', [...selected.value]);
-  emit('close');
 };
 
-// ─── 弹窗打开时加载数据 ─────────────────────────────
+// ─── 弹窗打开/关闭生命周期 ────────────────────────────
 watch(
   () => props.visible,
   async (val) => {
     if (val) {
       selected.value = [];
       searchQuery.value = '';
-      await loadOrders({ status: 'confirmed', limit: 100 });
+      loadError.value = '';
+      currentPage.value = 1;
+      totalPages.value = 1;
+      await loadAvailableOrders({ page: 1, append: false });
+    } else {
+      listRequestId += 1;
+      loading.value = false;
+      loadingMore.value = false;
+      closeDetail();
     }
   }
 );
 </script>
-
-<style scoped>
-.skeleton-shimmer {
-  position: relative;
-  overflow: hidden;
-}
-.skeleton-shimmer::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent 0%, var(--shimmer-from) 50%, transparent 100%);
-  animation: shimmer 1.8s infinite;
-}
-@keyframes shimmer {
-  100% {
-    transform: translateX(100%);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skeleton-shimmer::after {
-    animation: none !important;
-  }
-}
-</style>

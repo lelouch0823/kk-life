@@ -8,6 +8,8 @@ export default {
   subtitle: '统一登录管理后台与销售工作台',
   securityNote: '双令牌加密会话 · 实时设备风控保护',
   sessionExpired: '当前会话已失效，请重新登录',
+  sessionSwitched: '账号已在其他标签页切换，请重新登录',
+  logoutLocalOnly: '服务端退出请求未送达，已安全清理本地会话',
   username: '账号 / 手机号',
   usernamePlaceholder: '请输入登录账号或手机号',
   password: '密码',

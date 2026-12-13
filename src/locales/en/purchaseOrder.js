@@ -4,7 +4,7 @@ export default {
   subtitle: 'Manage overseas purchase orders, track freight/tariff allocation and order sync',
   permissionDenied: 'Permission Denied for Purchase Orders',
   permissionDeniedDesc:
-    'Your account does not have purchase order read access. Please contact the admin to assign purchase_orders:read.',
+    'Your account does not have purchase order management access. Please contact the admin to assign products:manage.',
 
   status: {
     draft: 'Draft',
@@ -40,6 +40,14 @@ export default {
   detail: {
     removeItemTitle: 'Remove Item',
     removeItemMessage: 'Remove this item from the purchase order? This cannot be undone.',
+    removeItemsBatchMessage: 'Remove these {count} items from the purchase order? This cannot be undone.',
+    confirmCancelTitle: 'Cancel Purchase Order',
+    confirmCancelMessage:
+      'Cancelling is irreversible and will revert linked customer orders back to unprocured status. Continue?',
+    confirmCompleteTitle: 'Complete & Settle Purchase Order',
+    confirmCompleteMessage:
+      'Completing locks receipt reversals and triggers initial cost allocation into variant moving average cost. Continue?',
+    emptyDraftCannotOrder: 'Add at least one item before advancing a draft to ordered.',
     title: 'PO Detail',
     basicInfo: 'Basic Info',
     costInfo: 'Cost Info',
@@ -52,7 +60,7 @@ export default {
     loadingBody:
       'Showing the detail shell first while fuller purchase-order data loads in the background.',
     loadFailedTitle: 'Failed to load purchase-order details',
-    loadFailedHint: 'Unable to load purchase-order details. Close and try again.',
+    loadFailedHint: 'Unable to load purchase-order details. Please try again.',
   },
 
   form: {
@@ -78,6 +86,7 @@ export default {
     source: 'Source',
     sourceOrder: 'Order',
     sourceStock: 'Restock',
+    preOrderQtyLockedHint: 'Linked order quantity is locked to the required order quantity',
     quantityWarning: 'Below demand',
     confirmShortageTitle: 'Quantity Below Demand',
     confirmShortage: 'Some items have quantities below customer order demand. Continue creating?',
@@ -109,6 +118,16 @@ export default {
     unboundSkipped: '{count} orders without a bound product/variant were skipped',
     createdWithoutItems: 'Purchase order created, but adding items failed. Check the details and continue',
     quantityRuleViolation: '{name} quantity violates the ordering rule; suggested quantity {suggested}',
+    invalidQuantity: '{name} quantity must be an integer between 1 and 99999',
+    invalidUnitCost: '{name} unit cost must be a valid non-negative number',
+    invalidCostValue: '{field} must be a valid non-negative number',
+    preOrderQuantityLocked: '{name} is linked to a customer order; quantity must match required quantity ({required})',
+    noCostChanges: 'No cost or note changes detected',
+    allocateNoReceived: 'No received quantity yet; cost allocation was not executed',
+    invalidReceiptQty: 'Receipt quantity must be a non-negative integer',
+    invalidShortageQty: 'Closing quantity must be a non-negative integer',
+    batchPartialCompleted: 'Completed {done}/{total} batches. Remaining items are kept for retry.',
+    removeDetailItemsFromPanel: 'Please remove existing items directly from the purchase order item list.',
     noBindableSuggestionOrders: 'No bindable orders for the selected suggestion. Create one manually or wait for new confirmed orders.',
     shortageQtyRequired: 'Enter at least one closing quantity',
     shortageClosed: 'Outstanding quantity closed',
@@ -159,6 +178,8 @@ export default {
     receiptSelectedLines: 'Filled lines',
     receiptSelectedQty: 'Filled quantity',
     receiptSubmitting: 'Submitting...',
+    d1BatchSplitNotice:
+      'To stay within the per-transaction limit (up to 4 linked-order lines or 6 restock lines per batch), these {lines} lines will be submitted in {batches} sequential batches.',
     createHint: 'Set the cost strategy first, then add purchase items and linked orders.',
     discardDraftConfirm: 'Discard the current purchase order draft? This cannot be undone.',
     configurationTitle: 'Purchasing Strategy & Fees',
@@ -192,6 +213,8 @@ export default {
     liveHint: 'Click a row to view purchase order details',
     costFallbackHint:
       'When actual costs are not set, allocation falls back to estimated shipping and tariff.',
+    costEditDisabledCancelled: 'Cost and note editing is disabled for cancelled purchase orders.',
+    allocateBlockedZeroReceipt: 'Cost allocation is unavailable until at least one item has been received.',
     costModalHint:
       'Sync currency, allocation method, estimated and actual costs. Recalculate landed cost per item if needed.',
     costModalFooterHint:
@@ -259,6 +282,7 @@ export default {
   filter: {
     all: 'All',
     active: 'Active',
+    searchPlaceholder: 'Search PO number or notes...',
   },
 
   selection: {
@@ -271,6 +295,8 @@ export default {
     selectedCount: '{count} selected',
     selectAll: 'Select All',
     deselectAll: 'Deselect All',
+    partialSelected: 'Partial',
+    viewOrderDetail: 'Detail',
     emptyOrders: 'No confirmed orders available',
     recommendedBrand: 'Same Brand',
     variantTitle: 'Select Variants',

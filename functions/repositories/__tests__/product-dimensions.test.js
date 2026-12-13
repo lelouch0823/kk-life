@@ -396,7 +396,7 @@ describe('ProductDimensionRepository', () => {
     );
   });
 
-  it('mergeKeepByDimensionRemoval chunks large variant rewrites into D1-safe sizes', async () => {
+  it('mergeKeepByDimensionRemoval refuses non-atomic >100 statement rewrites with 409 ConflictError (CAT-12)', async () => {
     db.prepare.mockImplementation((sql) => {
       const stmt = createPreparedStatement(sql);
       if (sql.includes('SELECT * FROM product_variants WHERE product_id = ?')) {
@@ -414,11 +414,9 @@ describe('ProductDimensionRepository', () => {
       return stmt;
     });
 
-    await repo.mergeKeepByDimensionRemoval('prod-1', 'dim-color');
-
-    expect(db.batch.mock.calls.length).toBeGreaterThan(1);
-    expect(Math.max(...db.batchCalls.map((statements) => statements.length))).toBeLessThanOrEqual(
-      100
-    );
+    await expect(repo.mergeKeepByDimensionRemoval('prod-1', 'dim-color')).rejects.toMatchObject({
+      statusCode: 409,
+    });
+    expect(db.batch).not.toHaveBeenCalled();
   });
 });

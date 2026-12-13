@@ -26,6 +26,7 @@ export interface ChunkRecoveryDeps {
   navigate?: (url: string) => void;
   reload?: () => void;
   currentPath?: () => string;
+  isOnline?: () => boolean;
 }
 
 const chunkRecoveryNeeded = ref(false);
@@ -128,9 +129,19 @@ export function recoverFromChunkError(
   const now = deps.now ?? (() => Date.now());
   const storage = deps.storage !== undefined ? deps.storage : getDefaultStorage();
   const currentPath = deps.currentPath ?? getDefaultCurrentPath;
+  const isOnline =
+    deps.isOnline ??
+    (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
   const safeTarget = normalizeSafeReloadTarget(targetUrl);
   const resolvedTarget = safeTarget ?? currentPath();
   const timestamp = now();
+
+  // 离线状态不执行破坏性整页重载（避免用户未保存表单在断网时丢失），转为手动提示恢复
+  if (!isOnline()) {
+    pendingReloadTarget.value = safeTarget;
+    chunkRecoveryNeeded.value = true;
+    return false;
+  }
 
   const previous = readGuardRecord(storage);
   const inCooldown =

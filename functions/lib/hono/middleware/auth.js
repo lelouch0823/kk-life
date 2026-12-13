@@ -60,19 +60,31 @@ function isPublicRoute(path) {
   return publicRoutePrefixes.some((route) => path === route || path.startsWith(`${route}/`));
 }
 
+function readExplicitBearerToken(request) {
+  const authHeader = request?.headers?.get?.('Authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const raw = authHeader.slice(7).trim().replace(/^"(.+)"$/, '$1');
+  return raw || null;
+}
+
 /**
- * JWT / 统一会话认证中间件
+ * JWT / API Key / 统一会话认证中间件
+ *
+ * 严格凭据优先级（CORE-05，与 csrfOriginGuardMiddleware 构成安全闭环）：
+ *   Authorization: Bearer > X-API-Key > Cookie
+ * - 携带非空 X-API-Key（且无 Bearer）时强制只走 API Key 校验，绝不回退读取 Cookie JWT，
+ *   彻底封堵“伪造 X-API-Key 绕过 CSRF 后消费浏览器 Cookie”攻击面。
+ * - API Key 同样受 /api/manage/*（portal:admin）与 /api/sales/*（portal:sales）门户隔离约束，
+ *   零权限 DEFAULT_API_KEY 不可穿透管理端或销售端接口。
  */
 export async function authMiddleware(c, next) {
   const path = c.req.path;
   const method = c.req.method;
 
-  // 跳过公开路由
   if (isPublicRoute(path)) {
     return next();
   }
 
-  // 审计上下文延迟初始化：仅在认证失败时才计算，公开路由和成功认证均跳过
   const shouldAudit = shouldAuditRequest(method, path);
   const recordUnauthorizedAttempt = (reason) => {
     if (!shouldAudit || !c.env?.DB) return;
@@ -98,39 +110,69 @@ export async function authMiddleware(c, next) {
     );
   };
 
-  // 获取 Token（优先 Authorization Bearer，其次统一 Cookie kk_access，最后历史过渡 Cookie）
   const isSalesRoute = path.startsWith('/api/sales/');
-  let token = isSalesRoute
-    ? extractRequestToken(c.req.raw, {
-        cookieNames: [UNIFIED_ACCESS_COOKIE, 'sales_token'],
-        preferBearer: true,
-      })
-    : extractAdminAuthToken(c.req.raw, { preferBearer: true });
+  const isManageRoute = path.startsWith('/api/manage/');
 
-  // 检查 API Key
-  if (!token) {
-    const apiKey = c.req.header('X-API-Key');
-    if (apiKey) {
-      try {
-        // 验证 API Key (支持 D1 和 DEFAULT_API_KEY)
-        const user = await verifyApiKey(apiKey, c.env);
-        c.set('user', user);
-        c.set('dataScope', resolveDataScope(user));
-        return next();
-      } catch (err) {
-        console.error('API Key Verification Failed:', err);
-        recordUnauthorizedAttempt('invalid_api_key');
-        // S-L1：对外固定文案，内部错误细节只进日志，避免辅助侦察
-        return c.json(
-          {
-            success: false,
-            error: MSG.AUTH.INVALID_TOKEN,
-          },
-          401
-        );
+  const explicitBearer = readExplicitBearerToken(c.req.raw);
+  const explicitApiKey = String(c.req.header('X-API-Key') || '').trim();
+
+  // 1. 显式 X-API-Key（且无 Bearer）：强制 API Key 认证，绝不回退 Cookie JWT
+  if (!explicitBearer && explicitApiKey) {
+    try {
+      const user = await verifyApiKey(explicitApiKey, c.env);
+      const dataScope = resolveDataScope(user);
+      c.set('user', user);
+      c.set('dataScope', dataScope);
+      c.set('authSource', 'api_key');
+
+      // 门户隔离（API Key 一等主体治理）
+      if (isManageRoute) {
+        const hasAdminPortal =
+          (await checkPermission(c, user, 'portal:admin')) ||
+          (await checkPermission(c, user, 'admin:full'));
+        if (!hasAdminPortal) {
+          recordUnauthorizedAttempt('forbidden_api_key_portal_admin');
+          return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+        }
       }
+
+      if (isSalesRoute) {
+        const hasSalesPortal =
+          (await checkPermission(c, user, 'portal:sales')) ||
+          (await checkPermission(c, user, 'admin:full'));
+        if (!hasSalesPortal) {
+          recordUnauthorizedAttempt('forbidden_api_key_portal_sales');
+          return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+        }
+      }
+
+      return next();
+    } catch (err) {
+      console.error('API Key Verification Failed:', err);
+      recordUnauthorizedAttempt('invalid_api_key');
+      return c.json(
+        {
+          success: false,
+          error: MSG.AUTH.INVALID_TOKEN,
+        },
+        401
+      );
     }
   }
+
+  // 2. Bearer 优先，否则从 Cookie 提取 JWT
+  const token = explicitBearer
+    ? explicitBearer
+    : isSalesRoute
+      ? extractRequestToken(c.req.raw, {
+          cookieNames: [UNIFIED_ACCESS_COOKIE, 'sales_token'],
+          preferBearer: false,
+          includeBearer: false,
+        })
+      : extractAdminAuthToken(c.req.raw, {
+          preferBearer: false,
+          includeBearer: false,
+        });
 
   if (!token) {
     recordUnauthorizedAttempt('missing_token');
@@ -143,7 +185,9 @@ export async function authMiddleware(c, next) {
     );
   }
 
-  // 验证 JWT
+  c.set('authSource', explicitBearer ? 'bearer' : 'cookie');
+
+  // 3. 验证 JWT
   try {
     const payload = await verifyJWT(token, c.env);
     if (isLegacyJwtContext(payload)) {
@@ -185,8 +229,7 @@ export async function authMiddleware(c, next) {
       }
 
       // 门户隔离（防御纵深）：
-      // 1. /api/manage/* 必须具备 portal:admin（纯 sales 账号零管理后台入口）
-      if (path.startsWith('/api/manage/')) {
+      if (isManageRoute) {
         const canEnterAdmin = await checkPermission(c, effectiveUser, 'portal:admin');
         if (!canEnterAdmin) {
           recordUnauthorizedAttempt('forbidden_portal_admin');
@@ -194,8 +237,6 @@ export async function authMiddleware(c, next) {
         }
       }
 
-      // 2. /api/sales/* 仅允许统一落库身份（type === 'user'）且具备 portal:sales；
-      // 历史环境变量孤立令牌（type === 'admin'）禁止跨入销售端
       if (isSalesRoute) {
         if (tokenType !== 'user') {
           recordUnauthorizedAttempt('forbidden_token_type');
@@ -211,8 +252,7 @@ export async function authMiddleware(c, next) {
       return next();
     }
 
-    // 非统一令牌仅保留过渡期 salesperson JWT 访问 /api/sales/*（由后续 salesAuthMiddleware 校验活跃态）；
-    // 严禁已废弃的 api_key / jwt 等无状态令牌绕过 verifyAdminSessionState 进入管理端或 /api/v1/*
+    // 非统一令牌仅保留过渡期 salesperson JWT 访问 /api/sales/*（由后续 salesAuthMiddleware 校验活跃态）
     if (isSalesRoute && tokenType === 'salesperson') {
       c.set('user', payload);
       c.set('dataScope', resolveDataScope(payload));
@@ -224,7 +264,6 @@ export async function authMiddleware(c, next) {
   } catch (err) {
     console.error('JWT Verification Failed:', err);
     recordUnauthorizedAttempt('invalid_jwt');
-    // S-L1：不回显内部校验错误原文（区分过期/无效/缺 secret 等状态）
     return c.json(
       {
         success: false,

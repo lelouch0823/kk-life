@@ -3,9 +3,11 @@ import {
   SENSITIVE_KEY_PATTERN,
   PARTIAL_MASK_PATTERN,
   maskPartialValue,
+  redactSensitiveText,
 } from '../../../api/utils/sanitize.js';
 
 export function sanitizeAuditData(input) {
+  if (typeof input === 'string') return redactSensitiveText(input);
   if (Array.isArray(input)) return input.map((item) => sanitizeAuditData(item));
   if (!input || typeof input !== 'object') return input;
 
@@ -95,7 +97,10 @@ export function buildAuditEvent(params = {}) {
     target_type: params.targetType || params.target_type || params.target?.type || 'system',
     target_id: params.targetId || params.target_id || params.target?.id || null,
     target_label: params.target_label || params.target?.label || metadata.target_label || null,
-    summary: params.summary || metadata.summary || null,
+    summary: (() => {
+      const rawSummary = params.summary || metadata.summary || null;
+      return typeof rawSummary === 'string' ? redactSensitiveText(rawSummary) : rawSummary;
+    })(),
     payload: legacyPayload ? JSON.stringify(legacyPayload) : null,
     changes_json: normalizedChanges ? JSON.stringify(normalizedChanges) : null,
     metadata_json: metadata ? JSON.stringify(metadata) : null,
@@ -133,7 +138,7 @@ export function shouldAuditRequest(method, path = '') {
   const normalizedPath = String(path || '');
   return (
     normalizedMethod === 'GET' &&
-    /\/api\/(?:manage|v1)\/audit-logs\/export(?:\/)?$/.test(normalizedPath)
+    /\/api\/(?:manage|v1)\/(?:audit-logs|customers)\/export(?:\/)?$/.test(normalizedPath)
   );
 }
 

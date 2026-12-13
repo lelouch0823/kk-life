@@ -1,11 +1,12 @@
 <template>
   <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
     <!-- 标题栏 -->
-    <div class="mb-4 flex items-center justify-between">
+    <div class="mb-4 flex items-center justify-between gap-2">
       <h3 class="text-primary text-sm font-medium">{{ t('order.payment.title') }}</h3>
       <div class="flex items-center gap-3">
         <AppButton
-          v-if="!showAddForm && summary.paid > summary.refunded"
+          v-if="!showAddForm && refundableAmount > 0"
+          data-testid="payment-open-refund"
           variant="link"
           size="sm"
           class="text-danger hover:text-danger/80"
@@ -13,7 +14,14 @@
         >
           {{ t('order.payment.addRefund') }}
         </AppButton>
-        <AppButton v-if="!showAddForm" variant="link" size="sm" @click="openForm('payment')">
+        <AppButton
+          v-if="!showAddForm && !isPaymentBlocked"
+          data-testid="payment-open-add"
+          variant="link"
+          size="sm"
+          :disabled="safeSummary.outstanding <= 0"
+          @click="openForm('payment')"
+        >
           {{ t('order.payment.addPayment') }}
         </AppButton>
       </div>
@@ -23,44 +31,60 @@
     <div class="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.orderAmount') }}</div>
-        <div class="text-primary mt-1 text-lg font-semibold">
-          {{ formatCurrency(summary.orderAmount) }}
+        <div data-testid="payment-order-amount" class="text-primary mt-1 text-lg font-semibold tabular-nums">
+          {{ formatCurrency(safeSummary.orderAmount) }}
         </div>
       </div>
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.totalPaid') }}</div>
-        <div class="text-success mt-1 text-lg font-semibold">
-          {{ formatCurrency(summary.totalPaid) }}
+        <div data-testid="payment-total-paid" class="text-success mt-1 text-lg font-semibold tabular-nums">
+          {{ formatCurrency(safeSummary.totalPaid) }}
         </div>
       </div>
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.refundable') }}</div>
-        <div class="text-primary mt-1 text-lg font-semibold">
-          {{ formatCurrency(Math.round((Number(summary.paid) - Number(summary.refunded)) * 100) / 100) }}
+        <div data-testid="payment-refundable" class="text-primary mt-1 text-lg font-semibold tabular-nums">
+          {{ formatCurrency(refundableAmount) }}
         </div>
       </div>
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.outstanding') }}</div>
         <div
-          class="mt-1 text-lg font-semibold"
-          :class="summary.outstanding > 0 ? 'text-danger' : 'text-success'"
+          data-testid="payment-outstanding"
+          class="mt-1 text-lg font-semibold tabular-nums"
+          :class="safeSummary.outstanding > 0 ? 'text-danger' : 'text-success'"
         >
-          {{ formatCurrency(summary.outstanding) }}
+          {{ formatCurrency(safeSummary.outstanding) }}
         </div>
       </div>
     </div>
 
+    <!-- 终止态禁收款提示（已作废/已驳回仍可对已收款项执行退款） -->
+    <div
+      v-if="isPaymentBlocked"
+      data-testid="payment-blocked-banner"
+      class="mb-4 rounded-lg border border-(--border-color) bg-(--bg-muted)/60 p-3"
+    >
+      <p class="text-xs text-(--text-secondary)">
+        {{ t('order.payment.blockedByStatus', '已作废或已驳回的订单不可新增收款，已收款项仍可发起退款。') }}
+      </p>
+    </div>
+
     <!-- 未付款警告 -->
     <div
-      v-if="summary.outstanding > 0"
+      v-else-if="safeSummary.outstanding > 0"
       class="border-warning/30 mb-4 rounded-lg border bg-(--color-warning-bg)/60 p-3"
     >
       <p class="text-sm text-(--text-main)">{{ t('order.payment.outstandingWarning') }}</p>
     </div>
 
     <!-- 添加付款/退款表单 -->
-    <div v-if="showAddForm" class="mb-4 rounded-2xl border border-(--border-color) p-4">
-      <div class="mb-3 text-sm font-medium" :class="formMode === 'refund' ? 'text-danger' : 'text-primary'">
+    <div v-if="showAddForm" data-testid="payment-form" class="mb-4 rounded-2xl border border-(--border-color) p-4">
+      <div
+        data-testid="payment-form-title"
+        class="mb-3 text-sm font-medium"
+        :class="formMode === 'refund' ? 'text-danger' : 'text-primary'"
+      >
         {{ formMode === 'refund' ? t('order.payment.refundTitle') : t('order.payment.addPayment') }}
       </div>
       <div class="space-y-3">
@@ -70,8 +94,11 @@
             {{ t('order.payment.amount') }} <span class="text-danger">*</span>
           </label>
           <AppInput
-            v-model.number="form.amount"
+            v-model="form.amount"
+            data-testid="payment-amount-input"
             type="number"
+            inputmode="decimal"
+            numeric
             min="0"
             step="0.01"
             :placeholder="t('order.payment.amountPlaceholder')"
@@ -120,13 +147,14 @@
 
         <!-- 操作按钮 -->
         <div class="flex justify-end gap-2">
-          <AppButton variant="ghost" size="sm" @click="cancelAdd">
+          <AppButton variant="ghost" size="sm" :disabled="adding" @click="cancelAdd">
             {{ t('common.cancel') }}
           </AppButton>
           <AppButton
+            data-testid="payment-submit-btn"
             variant="primary"
             size="sm"
-            :disabled="!isValid"
+            :disabled="!isValid || adding"
             :loading="adding"
             :loading-text="t('common.submitting')"
             @click="handleSubmit"
@@ -147,14 +175,15 @@
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">
             <span
-              class="font-medium"
+              class="font-medium tabular-nums"
               :class="payment.type === 'refund' || Number(payment.amount) < 0 ? 'text-danger' : 'text-primary'"
             >
               {{ formatCurrency(payment.amount) }}
             </span>
             <span
               v-if="payment.type === 'refund' || Number(payment.amount) < 0"
-              class="rounded bg-(--color-danger-bg, rgba(220,38,38,0.1)) px-2 py-0.5 text-xs text-danger"
+              data-testid="payment-refund-badge"
+              class="rounded bg-(--color-danger-bg) px-2 py-0.5 text-xs text-(--color-danger-text)"
             >
               {{ t('order.payment.refundBadge') }}
             </span>
@@ -174,6 +203,7 @@
           variant="ghost"
           size="sm"
           class="ml-2 text-danger hover:text-danger/80"
+          :disabled="deleting"
           @click="handleDelete(payment.id)"
         >
           {{ t('common.delete') }}
@@ -199,9 +229,7 @@
 
     <!-- 加载状态 -->
     <div v-if="loading" class="py-4 text-center">
-      <div
-        class="border-primary mx-auto h-6 w-6 animate-spin rounded-full border-2 border-t-transparent"
-      />
+      <AppIcon name="spinner" class="mx-auto size-6 animate-spin text-primary" />
     </div>
 
     <ConfirmDialog
@@ -215,11 +243,18 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
-import { usePayments } from '@/composables/usePayments';
+import {
+  usePayments,
+  normalizePaymentSummary,
+  type Payment,
+  type PaymentSummary,
+} from '@/composables/usePayments';
+import { normalizeOrderStatus } from '@/utils/order-state-machine';
 import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import Select from '@/components/ui/Select.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
@@ -227,13 +262,32 @@ import { formatDate, formatCurrency } from '@/utils/formatters';
 import { formatReadableLabel } from '@/utils/event-display';
 import { useConfirmDialog } from '@/composables/useConfirmDialog';
 
-const props = defineProps({
-  orderId: { type: String, required: true },
-  initialPayments: { type: Array, default: null },
-  initialSummary: { type: Object, default: null },
-});
+type PaymentFormMode = 'payment' | 'refund';
 
-const emit = defineEmits(['payment-changed']);
+interface PaymentFormState {
+  amount: number | string;
+  method: string;
+  referenceNo: string;
+  notes: string;
+}
+
+const props = withDefaults(
+  defineProps<{
+    orderId: string;
+    orderStatus?: string;
+    initialPayments?: Payment[] | null;
+    initialSummary?: Partial<PaymentSummary> | null;
+  }>(),
+  {
+    orderStatus: '',
+    initialPayments: null,
+    initialSummary: null,
+  }
+);
+
+const emit = defineEmits<{
+  (e: 'payment-changed'): void;
+}>();
 
 const { t } = useI18n();
 
@@ -242,6 +296,7 @@ const {
   summary,
   loading,
   adding,
+  deleting,
   loadFailed,
   loadPayments,
   addPayment,
@@ -251,16 +306,30 @@ const {
 } = usePayments(computed(() => props.orderId));
 
 const showAddForm = ref(false);
-const formMode = ref<'payment' | 'refund'>('payment');
+const formMode = ref<PaymentFormMode>('payment');
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
-const form = ref({
-  amount: 0,
+const form = ref<PaymentFormState>({
+  amount: '',
   method: 'cash',
   referenceNo: '',
   notes: '',
 });
 
-function openForm(mode) {
+const normalizedStatus = computed(() => normalizeOrderStatus(props.orderStatus));
+const isPaymentBlocked = computed(() =>
+  ['void', 'rejected'].includes(normalizedStatus.value)
+);
+
+const safeSummary = computed<PaymentSummary>(() =>
+  normalizePaymentSummary(summary.value, payments.value)
+);
+
+const refundableAmount = computed(() =>
+  Math.max(0, Math.round((safeSummary.value.paid - safeSummary.value.refunded) * 100) / 100)
+);
+
+function openForm(mode: PaymentFormMode): void {
+  if (mode === 'payment' && isPaymentBlocked.value) return;
   formMode.value = mode;
   showAddForm.value = true;
 }
@@ -274,26 +343,53 @@ const paymentMethods = computed(() => [
   { value: 'other', label: t('order.payment.methods.other') },
 ]);
 
-// 表单验证
-const isValid = computed(() => {
-  if (form.value.amount <= 0) return false;
-  return formMode.value === 'refund'
-    ? form.value.amount <= Math.max(summary.value.paid - summary.value.refunded, 0)
-    : form.value.amount <= summary.value.outstanding;
+const parsedAmount = computed(() => {
+  const num = Number(form.value.amount);
+  return Number.isFinite(num) ? num : 0;
 });
 
-// 初始化数据
-if (props.initialPayments) {
+// 表单验证（校验正数、两位小数精度与可收/可退上限）
+const isValid = computed(() => {
+  const amount = parsedAmount.value;
+  if (amount <= 0) return false;
+  if (Math.abs(amount * 100 - Math.round(amount * 100)) >= 1e-6) return false;
+  if (formMode.value === 'refund') {
+    return amount <= refundableAmount.value;
+  }
+  if (isPaymentBlocked.value) return false;
+  return amount <= safeSummary.value.outstanding;
+});
+
+// 初始化快照数据（兼容后端订单详情暂未下发 paid/refunded 的场景）
+if (Array.isArray(props.initialPayments)) {
   payments.value = props.initialPayments;
 }
 if (props.initialSummary) {
-  summary.value = props.initialSummary;
+  summary.value = normalizePaymentSummary(props.initialSummary, payments.value);
 }
 
-// 监听 orderId 变化重新加载
+/**
+ * 取消添加并复位表单状态
+ */
+function cancelAdd(): void {
+  resetPaymentIdempotency?.();
+  showAddForm.value = false;
+  formMode.value = 'payment';
+  form.value = {
+    amount: '',
+    method: 'cash',
+    referenceNo: '',
+    notes: '',
+  };
+}
+
+// 监听 orderId 变化：切单立即关闭并重置表单防止串单，随后拉取新单付款记录
 watch(
   () => props.orderId,
-  async (newId) => {
+  async (newId, oldId) => {
+    if (oldId !== undefined && newId !== oldId) {
+      cancelAdd();
+    }
     if (newId) {
       await loadPayments();
     }
@@ -301,11 +397,18 @@ watch(
   { immediate: true }
 );
 
+// 订单状态流转为作废/驳回时关闭收款模式表单
+watch(isPaymentBlocked, (blocked) => {
+  if (blocked && showAddForm.value && formMode.value === 'payment') {
+    cancelAdd();
+  }
+});
+
 /**
  * 获取付款方式标签
  */
-function getMethodLabel(method) {
-  const labels = {
+function getMethodLabel(method: string): string {
+  const labels: Record<string, string> = {
     cash: t('order.payment.methods.cash'),
     bank: t('order.payment.methods.bank'),
     wechat: t('order.payment.methods.wechat'),
@@ -316,28 +419,13 @@ function getMethodLabel(method) {
 }
 
 /**
- * 取消添加
+ * 提交付款或退款
  */
-function cancelAdd() {
-  resetPaymentIdempotency?.();
-  showAddForm.value = false;
-  formMode.value = 'payment';
-  form.value = {
-    amount: 0,
-    method: 'cash',
-    referenceNo: '',
-    notes: '',
-  };
-}
-
-/**
- * 提交付款
- */
-async function handleSubmit() {
-  if (!isValid.value) return;
+async function handleSubmit(): Promise<void> {
+  if (!isValid.value || adding.value) return;
 
   const payload = {
-    amount: form.value.amount,
+    amount: Math.round(parsedAmount.value * 100) / 100,
     method: form.value.method,
     referenceNo: form.value.referenceNo || undefined,
     notes: form.value.notes || undefined,
@@ -354,7 +442,8 @@ async function handleSubmit() {
 /**
  * 删除付款记录
  */
-async function handleDelete(paymentId) {
+function handleDelete(paymentId: string): void {
+  if (deleting.value) return;
   askConfirm({
     title: t('common.confirmTitle'),
     message: t('order.payment.deleteConfirm'),

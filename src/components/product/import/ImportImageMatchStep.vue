@@ -8,8 +8,8 @@
         {{
           t(
             'product.import.image_match_desc',
-            { count: totalImagesCount },
-            '检测到 Excel 中包含 {count} 个本地图片引用。请上传对应图片。'
+            '检测到 Excel 中包含 {count} 个本地图片引用。请上传对应图片。',
+            { count: totalImagesCount }
           )
         }}
       </p>
@@ -54,7 +54,7 @@
         </p>
         <p class="mt-1 text-xs text-(--text-secondary)">
           {{
-            t('product.import.image_selected_count', { count: fileCount }, '已选择 {count} 个文件')
+            t('product.import.image_selected_count', '已选择 {count} 个文件', { count: fileCount })
           }}
         </p>
       </div>
@@ -73,8 +73,8 @@
       <!-- Grid of items -->
       <div class="grid max-h-56 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
         <div
-          v-for="item in localImages"
-          :key="getItemMatchKey(item)"
+          v-for="(item, idx) in localImages"
+          :key="`${getItemMatchKey(item)}-${idx}`"
           class="flex items-center gap-2 rounded-lg border p-2 text-xs"
           :class="
             imageMatches.has(getItemMatchKey(item))

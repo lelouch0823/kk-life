@@ -1,7 +1,26 @@
 import { z } from 'zod';
+import { ORDER_ALL_STATUSES } from '../../../../shared/utils/order-state-machine.js';
+import { moneyAmountSchema } from './_primitives.js';
+
+/** 与 D1 orders.status CHECK 约束严格对齐的订单状态枚举 */
+export const ORDER_STATUS_VALUES = Object.freeze([...ORDER_ALL_STATUSES]);
+export const OrderStatusEnum = z.enum(ORDER_STATUS_VALUES);
+
+const NormalizedOrderStatusSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim().toLowerCase() : value),
+  OrderStatusEnum
+);
+
+const OrderUnitPriceSchema = moneyAmountSchema({
+  allowZero: true,
+  coerce: true,
+  message: '单价最多两位小数',
+})
+  .nullable()
+  .optional();
 
 // 订单行 schema（用于创建/更新订单时的 lines 数组）
-const OrderLineSchema = z
+export const OrderLineSchema = z
   .object({
     name: z.string().max(200).optional(),
     productName: z.string().max(200).optional(),
@@ -15,19 +34,13 @@ const OrderLineSchema = z
     remark: z.string().max(1000).optional(),
     deadline: z.string().max(100).optional(),
     quantity: z.number().int().positive().max(99999).optional(),
+    orderedQuantity: z.number().int().positive().max(99999).optional(),
     productId: z.string().nullable().optional(),
     variantId: z.string().nullable().optional(),
     // R2（F2）：手工行（未绑定变体）的单价快照，两位小数；绑定变体的行
     // 必须省略（价格以变体售价为准，业务层强制）
-    unitPrice: z.coerce
-      .number()
-      .min(0)
-      .max(99999999)
-      .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
-        message: '单价最多两位小数',
-      })
-      .nullable()
-      .optional(),
+    unitPrice: OrderUnitPriceSchema,
+    unit_price: OrderUnitPriceSchema,
   })
   .strict();
 
@@ -47,19 +60,20 @@ export const CreateAdminOrderSchema = z
     remark: z.string().max(1000).optional(),
     deadline: z.string().max(100).optional(),
     quantity: z.number().int().positive().max(99999).optional(),
+    unitPrice: OrderUnitPriceSchema,
     productId: z.string().nullable().optional(),
     variantId: z.string().nullable().optional(),
     customerId: z.string().nullable().optional(),
-    status: z.string().max(50).optional(),
+    status: NormalizedOrderStatusSchema.optional(),
     fileIds: z.array(z.string()).max(100).optional(),
-    lines: z.array(OrderLineSchema).min(1).max(100).optional(),
+    lines: z.array(OrderLineSchema).min(1).max(80).optional(),
   })
   .strict();
 
-// 批量操作订单（管理端）
+// 批量操作订单（管理端，上限与单批原子事务容量对齐）
 export const BatchCreateOrderSchema = z
   .object({
-    ids: z.array(z.string().min(1)).min(1).max(100),
+    ids: z.array(z.string().min(1)).min(1).max(25),
     action: z.string().min(1),
     value: z.unknown().optional(),
     reason: z.string().max(500).optional(),
@@ -67,24 +81,43 @@ export const BatchCreateOrderSchema = z
   })
   .strict();
 
-// 更新订单（管理端 PATCH /:id）
+const UpdateOrderFieldsShape = {
+  status: NormalizedOrderStatusSchema.optional(),
+  name: z.string().max(200).optional(),
+  productName: z.string().max(200).optional(),
+  brand: z.string().max(200).optional(),
+  category: z.string().max(200).optional(),
+  series: z.string().max(200).optional(),
+  sku: z.string().max(200).optional(),
+  size: z.string().max(200).optional(),
+  color: z.string().max(200).optional(),
+  material: z.string().max(200).optional(),
+  remark: z.string().max(1000).optional(),
+  deadline: z.string().max(100).optional(),
+  quantity: z.number().int().positive().max(99999).optional(),
+  unitPrice: OrderUnitPriceSchema,
+  lines: z.array(OrderLineSchema).min(1).max(80).optional(),
+  salespersonId: z.string().min(1).max(100).optional(),
+  customerId: z.string().max(100).nullable().optional(),
+  trackingNo: z.string().max(200).optional(),
+  carrier: z.string().max(100).optional(),
+  image: z.string().max(500).optional(),
+  image_url: z.string().max(500).optional(),
+  stockSnapshot: z.number().int().nonnegative().max(9999999).nullable().optional(),
+};
+
+/** 强类型订单可编辑字段 Schema（取代危险的 z.record(z.unknown())） */
+export const UpdateOrderFieldsSchema = z.object(UpdateOrderFieldsShape).strict();
+
+// 更新订单（管理端 PATCH /:id）：同时兼容 `{ updates: {...}, reason, ... }` 包装形态与顶层直传
 export const UpdateAdminOrderSchema = z
   .object({
-    updates: z.record(z.string(), z.unknown()).optional(),
+    ...UpdateOrderFieldsShape,
+    updates: UpdateOrderFieldsSchema.optional(),
     reason: z.string().max(500).optional(),
     fileIds: z.array(z.string()).max(50).optional(),
     productId: z.string().nullable().optional(),
     variantId: z.string().nullable().optional(),
-    // R2（F2）：单行手工订单的单价快照（仅未绑定变体的行可改，业务层强制）
-    unitPrice: z.coerce
-      .number()
-      .min(0)
-      .max(99999999)
-      .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
-        message: '单价最多两位小数',
-      })
-      .nullable()
-      .optional(),
     force: z.boolean().optional(),
     // F12：乐观并发控制——调用方回传读取时的 updated_at，不匹配则 409，
     // 防止两个管理员同时编辑同一订单互相静默覆盖（last-write-wins）
@@ -95,7 +128,7 @@ export const UpdateAdminOrderSchema = z
 // 更新订单状态（管理端 PATCH /:id/status）
 export const UpdateOrderStatusSchema = z
   .object({
-    status: z.string().min(1, 'status 必填'),
+    status: NormalizedOrderStatusSchema,
     note: z.string().max(500).optional(),
     force: z.boolean().optional(),
   })

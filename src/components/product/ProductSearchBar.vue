@@ -437,6 +437,22 @@ const recentSearches = ref([]);
 
 let suggestSeq = 0;
 let suggestTimer = null;
+let lastSubmittedQuery = null;
+let lastSubmittedAt = 0;
+
+const cancelPendingSuggest = () => {
+  if (suggestTimer) {
+    clearTimeout(suggestTimer);
+    suggestTimer = null;
+  }
+  suggestSeq += 1;
+  suggestLoading.value = false;
+};
+
+const markSubmittedSearch = (query) => {
+  lastSubmittedQuery = String(query || '').trim();
+  lastSubmittedAt = Date.now();
+};
 
 const effectiveQuery = computed(() =>
   String(liveInputText.value || props.modelValue || '').trim()
@@ -575,36 +591,48 @@ const handleModelUpdate = (val) => {
 };
 
 const handleLiveInput = (val) => {
+  if (val === liveInputText.value) return;
   liveInputText.value = val;
   popoverOpen.value = true;
   scheduleSuggest(val);
 };
 
 const handleDebouncedSearch = (val) => {
+  const normalized = String(val || '').trim();
+  // 防重：点击提交按钮/清空/选择建议后的 500ms 内不再由滞后防抖回调重复派发相同搜索
+  if (normalized === lastSubmittedQuery && Date.now() - lastSubmittedAt < 500) {
+    return;
+  }
   emit('update:modelValue', val);
   emit('search', val);
 };
 
 const handleSubmit = () => {
   const q = effectiveQuery.value;
+  cancelPendingSuggest();
   if (q) saveRecentSearch(q);
   popoverOpen.value = false;
+  markSubmittedSearch(q);
   emit('update:modelValue', q);
   emit('search', q);
 };
 
 const handleClear = () => {
+  cancelPendingSuggest();
   liveInputText.value = '';
   liveSuggestions.value = [];
   suggestTotalMatched.value = 0;
+  markSubmittedSearch('');
   emit('update:modelValue', '');
   emit('search', '');
 };
 
 const applyKeywordAndSearch = (term) => {
+  cancelPendingSuggest();
   liveInputText.value = term;
   saveRecentSearch(term);
   popoverOpen.value = false;
+  markSubmittedSearch(term);
   emit('update:modelValue', term);
   emit('search', term);
 };
@@ -631,9 +659,11 @@ const applyDiscoveryItem = (item) => {
 };
 
 const handleSelectSuggestion = (item) => {
+  cancelPendingSuggest();
   popoverOpen.value = false;
   if (item.type === 'category') {
     liveInputText.value = '';
+    markSubmittedSearch('');
     emit('update:modelValue', '');
     emit('select-category', {
       id: item.categoryId || null,
@@ -644,6 +674,7 @@ const handleSelectSuggestion = (item) => {
   }
   if (item.type === 'brand') {
     liveInputText.value = '';
+    markSubmittedSearch('');
     emit('update:modelValue', '');
     emit('select-brand', item.value || item.text);
     return;
@@ -730,19 +761,13 @@ onActivated(() => {
 });
 
 onDeactivated(() => {
-  if (suggestTimer) {
-    clearTimeout(suggestTimer);
-    suggestTimer = null;
-  }
+  cancelPendingSuggest();
   popoverOpen.value = false;
   unbindDocumentListeners();
 });
 
 onUnmounted(() => {
-  if (suggestTimer) {
-    clearTimeout(suggestTimer);
-    suggestTimer = null;
-  }
+  cancelPendingSuggest();
   unbindDocumentListeners();
 });
 </script>

@@ -69,6 +69,10 @@ function createApp() {
       Number(err?.statusCode || 500)
     )
   );
+  app.use('*', async (c, next) => {
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
+    await next();
+  });
   app.route('/api/manage/salespersons', salespersonsApp);
   return app;
 }

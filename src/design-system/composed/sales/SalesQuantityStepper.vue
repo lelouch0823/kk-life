@@ -14,13 +14,37 @@
     >
       <AppIcon name="minus" class="size-4" />
     </button>
-    <span
-      class="inline-flex min-w-11 items-center justify-center px-2 text-center text-sm font-medium text-(--text-main)"
+
+    <!-- 支持直接点击键盘录入大数量（如一次订 100 件），常态展示 RollingNumber -->
+    <input
+      v-if="editing"
+      ref="inputRef"
+      v-model="draftInput"
+      type="text"
+      inputmode="numeric"
+      pattern="[0-9]*"
+      :disabled="disabled"
+      :aria-label="resolvedAriaLabel"
+      data-testid="qty-stepper-input"
+      class="sales-editorial-mono h-11 w-14 border-x border-(--border-subtle) bg-(--bg-page) px-1.5 text-center text-base font-medium text-(--text-main) focus:outline-none focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:ring-inset sm:text-sm"
+      @blur="commitDraft"
+      @keydown.enter.prevent="commitDraft"
+      @keydown.escape.prevent="cancelEdit"
+    />
+    <button
+      v-else
+      type="button"
+      :disabled="disabled"
+      :aria-label="`${resolvedAriaLabel}: ${modelValue}`"
+      data-testid="qty-stepper-value"
+      class="inline-flex h-11 min-w-11 items-center justify-center px-2 text-center text-sm font-medium text-(--text-main) hover:bg-(--bg-muted)/60 focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed"
       aria-live="polite"
       aria-atomic="true"
+      @click="enterEdit"
     >
       <RollingNumber :value="modelValue" class="sales-editorial-mono" />
-    </span>
+    </button>
+
     <button
       type="button"
       :disabled="disabled || (max !== null && modelValue >= max)"
@@ -34,7 +58,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import RollingNumber from '@/components/ui/RollingNumber.vue';
@@ -52,6 +76,9 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue']);
 const { t } = useI18n();
 
+const editing = ref(false);
+const draftInput = ref('');
+const inputRef = ref(null);
 const nudgeDir = ref('');
 let nudgeTimer = null;
 
@@ -82,10 +109,39 @@ const resolvedIncreaseLabel = computed(
   () => props.increaseLabel || t('sales.quantity.increase', '增加数量')
 );
 
+const clampValue = (raw) => {
+  const parsed = Number.parseInt(String(raw ?? '').replace(/[^\d-]/g, ''), 10);
+  if (!Number.isFinite(parsed)) return props.modelValue;
+  const clampedMin = Math.max(props.min, parsed);
+  return props.max !== null ? Math.min(props.max, clampedMin) : clampedMin;
+};
+
 const update = (next) => {
-  const clampedMin = Math.max(props.min, next);
-  const clamped = props.max !== null ? Math.min(props.max, clampedMin) : clampedMin;
+  const clamped = clampValue(next);
   emit('update:modelValue', clamped);
+};
+
+const enterEdit = () => {
+  if (props.disabled) return;
+  draftInput.value = String(props.modelValue);
+  editing.value = true;
+  nextTick(() => {
+    inputRef.value?.focus?.();
+    inputRef.value?.select?.();
+  });
+};
+
+const commitDraft = () => {
+  if (!editing.value) return;
+  const next = clampValue(draftInput.value);
+  editing.value = false;
+  if (next !== props.modelValue) {
+    emit('update:modelValue', next);
+  }
+};
+
+const cancelEdit = () => {
+  editing.value = false;
 };
 </script>
 

@@ -1,11 +1,11 @@
 <template>
   <button
     type="button"
-    :disabled="disabled || syncing"
+    :disabled="disabled || isSyncing"
     :aria-label="ariaLabel || label"
-    :aria-busy="syncing ? 'true' : 'false'"
+    :aria-busy="isSyncing ? 'true' : 'false'"
     :title="title || ariaLabel || label"
-    class="kk-sync-ring-btn relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full border transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+    class="kk-sync-ring-btn relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full border transition-colors focus-visible:ring-2 focus-visible:ring-(--color-focus-ring) focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
     :class="[sizeClass, stateClass]"
     @click="handleClick"
   >
@@ -15,7 +15,7 @@
         viewBox="0 0 24 24"
         aria-hidden="true"
         class="kk-sync-svg size-5"
-        :class="{ 'is-syncing': syncing, 'is-synced': showSynced }"
+        :class="{ 'is-syncing': isSyncing, 'is-synced': showSynced, 'is-error': isErrorState }"
       >
         <circle
           cx="12"
@@ -38,22 +38,19 @@
         />
       </svg>
 
-      <!-- 中心图标：空闲为刷新箭 / 完成后切为对勾弹现 -->
-      <AppIcon
-        v-if="showSynced"
-        name="check"
-        class="kk-sync-check absolute size-3"
-      />
+      <!-- 中心图标：失败叹号 / 成功对勾 / 空闲与同步刷新箭 -->
+      <AppIcon v-if="isErrorState" name="exclamation-circle" class="absolute size-3.5" />
+      <AppIcon v-else-if="showSynced" name="check" class="kk-sync-check absolute size-3" />
       <AppIcon
         v-else
         name="arrow-path"
         class="absolute size-3"
-        :class="{ 'kk-sync-inner-spin': syncing }"
+        :class="{ 'kk-sync-inner-spin': isSyncing }"
       />
     </span>
 
     <span v-if="label" :class="labelClass">
-      {{ showSynced && syncedLabel ? syncedLabel : label }}
+      {{ isErrorState && errorLabel ? errorLabel : showSynced && syncedLabel ? syncedLabel : label }}
     </span>
   </button>
 </template>
@@ -64,9 +61,18 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 
 const props = defineProps({
   syncing: { type: Boolean, default: false },
+  /** 显式错误态（为 true 时禁止在同步结束时误闪绿色成功态） */
+  hasError: { type: Boolean, default: false },
+  /** 显式状态机覆盖：'idle' | 'syncing' | 'success' | 'error' */
+  status: {
+    type: String,
+    default: '',
+    validator: (v) => ['', 'idle', 'syncing', 'success', 'error'].includes(v),
+  },
   disabled: { type: Boolean, default: false },
   label: { type: String, default: '' },
   syncedLabel: { type: String, default: '' },
+  errorLabel: { type: String, default: '' },
   ariaLabel: { type: String, default: '' },
   title: { type: String, default: '' },
   size: { type: String, default: 'md' }, // 'sm' | 'md'
@@ -76,19 +82,35 @@ const props = defineProps({
 
 const emit = defineEmits(['click']);
 
+const isSyncing = computed(() => props.status === 'syncing' || props.syncing);
+const isErrorState = computed(() => props.status === 'error' || (props.hasError && !isSyncing.value));
+
 const showSynced = ref(false);
 let syncedTimer = null;
 
 watch(
-  () => props.syncing,
-  (next, prev) => {
-    if (prev === true && next === false) {
+  [isSyncing, () => props.status, () => props.hasError],
+  ([nextSyncing, nextStatus, nextHasError], [prevSyncing]) => {
+    if (nextStatus === 'error' || nextHasError) {
+      showSynced.value = false;
+      clearTimeout(syncedTimer);
+      return;
+    }
+    if (nextStatus === 'success') {
       showSynced.value = true;
       clearTimeout(syncedTimer);
       syncedTimer = setTimeout(() => {
         showSynced.value = false;
       }, 1500);
-    } else if (next === true) {
+      return;
+    }
+    if (prevSyncing === true && nextSyncing === false) {
+      showSynced.value = true;
+      clearTimeout(syncedTimer);
+      syncedTimer = setTimeout(() => {
+        showSynced.value = false;
+      }, 1500);
+    } else if (nextSyncing === true) {
       showSynced.value = false;
       clearTimeout(syncedTimer);
     }
@@ -100,7 +122,7 @@ onBeforeUnmount(() => {
 });
 
 const handleClick = (event) => {
-  if (props.disabled || props.syncing) return;
+  if (props.disabled || isSyncing.value) return;
   emit('click', event);
 };
 
@@ -118,6 +140,9 @@ const labelClass = computed(() =>
 );
 
 const stateClass = computed(() => {
+  if (isErrorState.value) {
+    return 'border-(--border-danger) bg-(--color-danger-bg) text-(--color-danger-text)';
+  }
   if (showSynced.value) {
     return 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)';
   }
@@ -157,7 +182,8 @@ const stateClass = computed(() => {
   stroke-dashoffset: 24;
 }
 
-.kk-sync-svg.is-synced .kk-sync-arc {
+.kk-sync-svg.is-synced .kk-sync-arc,
+.kk-sync-svg.is-error .kk-sync-arc {
   stroke-dashoffset: 0;
 }
 

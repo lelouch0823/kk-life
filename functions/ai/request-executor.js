@@ -1,10 +1,12 @@
 /**
- * AI Request Executor
+ * AI Request Executor (Iterative Frozen ModelExecutionPlan)
  *
- * Unified executor for AI provider requests with:
- * - Abort-aware fetch and retry
- * - Model selection and rate-limit switch recursion
- * - Normalized result metadata
+ * SOTA 运行时特性：
+ * - 单次请求冻结候选模型排序（resolveModelOrder 仅计算一次），杜绝递归动态重排导致的索引漂移；
+ * - 统一重试与降级策略：408/425/5xx/网络超时按退避重试，重试耗尽自动切下一健康备模；429 优先立即切备模；
+ * - 200 成功响应遇到低剩余配额头时仅标记冷却供下次请求避让，绝不丢弃已生成的 200 响应；
+ * - 严格取消所有丢弃响应的 `response.body`，并在 `sleep` 正常结束时移除 `AbortSignal` 监听；
+ * - 零向 `functions/utils/*` 的反向依赖（`getRateLimitStatus` 内聚于本模块）。
  */
 
 import {
@@ -18,18 +20,35 @@ import {
 } from './model-policy.js';
 import { parseBooleanFlag, parseNumberValue } from './config-schema.js';
 import { MSG } from '../api/utils/messages.js';
-import { classifyAIError } from './retry-manager.js';
+import { RETRYABLE_HTTP_STATUSES, classifyAIError } from './retry-manager.js';
 import { createStructuredAbortError } from './request-context.js';
-import { getRateLimitStatus } from '../utils/ai-utils.js';
 import { assertSafeExternalUrl } from '../lib/hono/_shared/url-security.js';
-import { serializeLogSafe } from './log-safe-serializer.js';
+import { cancelResponseBodySafely } from '../lib/net/safe-fetch.js';
+import { aiLogger } from './logger.js';
 
-async function cancelResponseBody(response) {
-  try {
-    await response?.body?.cancel?.();
-  } catch {
-    // 忽略已关闭或不可取消流的清理异常
-  }
+/** 默认限流上限值（当响应头缺失时使用） */
+const DEFAULT_RATE_LIMIT = 9999;
+
+const SAME_MODEL_RETRYABLE_STATUSES = new Set([408, 425, 500, 502, 503, 504]);
+
+/**
+ * 从上游响应头中提取限流状态（统一出口，消除与 utils/ai-utils.js 的循环依赖）
+ * @param {Response} response - fetch 响应对象
+ * @returns {{ remaining: number, limit: number, modelRemaining: number, modelLimit: number }}
+ */
+export function getRateLimitStatus(response) {
+  const getHeader = (name) => response?.headers?.get?.(name);
+  const parseLimitHeader = (name) => {
+    const raw = getHeader(name);
+    const parsed = Number.parseInt(String(raw ?? DEFAULT_RATE_LIMIT), 10);
+    return Number.isFinite(parsed) ? parsed : DEFAULT_RATE_LIMIT;
+  };
+  return {
+    remaining: parseLimitHeader('modelscope-ratelimit-requests-remaining'),
+    limit: parseLimitHeader('modelscope-ratelimit-requests-limit'),
+    modelRemaining: parseLimitHeader('modelscope-ratelimit-model-requests-remaining'),
+    modelLimit: parseLimitHeader('modelscope-ratelimit-model-requests-limit'),
+  };
 }
 
 function classifyUpstreamImageError(status, errorBody = '') {
@@ -84,9 +103,9 @@ function createUpstreamError({ status, model, code, message, imageErrorKind = nu
 }
 
 /**
- * Sleep with abort support
- * @param {number} ms - Milliseconds to sleep
- * @param {AbortSignal} signal - Optional abort signal
+ * 支持 Abort 且正常完成后主动清理监听器的 sleep。
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
  * @returns {Promise<void>}
  */
 function sleep(ms, signal) {
@@ -96,10 +115,16 @@ function sleep(ms, signal) {
       return;
     }
 
-    const timer = setTimeout(resolve, ms);
+    let onAbort = null;
+    const timer = setTimeout(() => {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, ms);
 
     if (signal) {
-      const onAbort = () => {
+      onAbort = () => {
         clearTimeout(timer);
         reject(createStructuredAbortError(signal.reason || 'aborted'));
       };
@@ -108,30 +133,38 @@ function sleep(ms, signal) {
   });
 }
 
-/**
- * Check if signal is aborted and throw if so
- * @param {AbortSignal} signal - Abort signal to check
- * @throws {AbortError} If signal is aborted
- */
 function throwIfAborted(signal) {
   if (signal?.aborted) {
     throw createStructuredAbortError(signal.reason || 'aborted');
   }
 }
 
+function findNextFallbackIndex(orderedModels, currentIndex, visitedModels) {
+  let cursor = currentIndex;
+  while (cursor < orderedModels.length - 1) {
+    const candidateIndex = getNextAvailableModelIndex(orderedModels, cursor);
+    if (candidateIndex === -1 || candidateIndex <= cursor || candidateIndex >= orderedModels.length) {
+      return -1;
+    }
+    if (!visitedModels.has(orderedModels[candidateIndex])) {
+      return candidateIndex;
+    }
+    cursor = candidateIndex;
+  }
+  return -1;
+}
+
 /**
- * Execute an AI request with abort support, SSRF validation, retry, and model switching
+ * Execute an AI request with abort support, SSRF validation, bounded retry, and frozen model fallback plan.
  *
  * @param {Object} options
- * @param {Object} options.env - Environment variables
- * @param {number} options.modelIndex - Current model index
+ * @param {Object} options.env - Environment / AIRuntimeConfig
+ * @param {number} [options.modelIndex=0] - Starting model index
  * @param {AbortSignal} [options.signal] - Abort signal
- * @param {Function} options.requestFn - Request function ({ model, apiKey, apiUrl, signal }) => Promise<Response>
- * @param {number} [options._depth] - Recursion depth for model switching
+ * @param {Function} options.requestFn - ({ model, apiKey, apiUrl, signal }) => Promise<Response>
  * @returns {Promise<{ response: Response, model: string, switched: boolean, rateLimit: Object, retryCount: number }>}
  */
-export async function executeAIRequest({ env, modelIndex, signal, requestFn, _depth = 0 }) {
-  // Preflight abort check
+export async function executeAIRequest({ env, modelIndex = 0, signal, requestFn }) {
   throwIfAborted(signal);
 
   const { AI_API_KEY, AI_API_URL, AI_MODELS, AI_MODEL, AI_MODEL_SWITCH_THRESHOLD } = env || {};
@@ -170,12 +203,12 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
     return retryMaxDelayMs > 0 ? Math.min(rawDelay, retryMaxDelayMs) : rawDelay;
   };
 
-  // Parse model list
+  // 解析并冻结本请求的候选模型执行计划（单次排序，杜绝切换时索引漂移）
   const models = parseModels(AI_MODELS);
   if (models.length === 0 && AI_MODEL) {
     models.push(AI_MODEL);
   }
-  const orderedModels = resolveModelOrder(models, env);
+  const orderedModels = Object.freeze([...resolveModelOrder(models, env)]);
 
   if (!AI_API_KEY || !AI_API_URL || orderedModels.length === 0) {
     const missingErr = new Error(MSG.AI.CONFIG_MISSING);
@@ -187,37 +220,37 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
   // SSRF 防护：携带 API Key 发起任何出站请求前校验外部 URL 安全性
   assertSafeExternalUrl(cleanApiUrl);
 
-  // 递归深度保护：防止无限模型切换
-  if (_depth >= orderedModels.length) {
-    throw new Error(
-      `AI model switch recursion depth exceeded (${_depth}/${orderedModels.length}), all models exhausted`
-    );
-  }
-
-  // Smart model selection
-  let activeIndex = modelIndex;
+  const boundedStartIndex = Math.max(
+    0,
+    Math.min(Math.trunc(Number(modelIndex) || 0), orderedModels.length - 1)
+  );
+  let activeIndex = boundedStartIndex;
   if (!isModelAvailable(orderedModels[activeIndex])) {
     const nextIndex = getNextAvailableModelIndex(orderedModels, activeIndex);
-    if (nextIndex !== -1) {
+    if (nextIndex !== -1 && nextIndex < orderedModels.length) {
       activeIndex = nextIndex;
     }
   }
 
-  const currentModel = orderedModels[activeIndex];
-  let retryCount = 0;
+  const visitedModels = new Set();
+  let totalRetryCount = 0;
 
-  // Execute request
-  const requestStartedAt = Date.now();
-  let response;
-  let encounteredRateLimit = false;
+  while (activeIndex >= 0 && activeIndex < orderedModels.length) {
+    throwIfAborted(signal);
+    const currentModel = orderedModels[activeIndex];
+    if (!currentModel || visitedModels.has(currentModel)) {
+      break;
+    }
+    visitedModels.add(currentModel);
 
-  try {
-    // Retry loop with abort support
+    const requestStartedAt = Date.now();
+    let response = null;
+    let terminalAttemptError = null;
+    let encounteredRateLimit = false;
     let attempt = 0;
-    while (true) {
-      // Check abort before each attempt
-      throwIfAborted(signal);
 
+    while (true) {
+      throwIfAborted(signal);
       try {
         response = await requestFn({
           model: currentModel,
@@ -228,7 +261,7 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
 
         // 拦截 3xx 重定向（配合 redirect: 'manual' 阻止经重定向跳往内网）
         if (response.status >= 300 && response.status < 400) {
-          await cancelResponseBody(response);
+          await cancelResponseBodySafely(response);
           throw createUpstreamError({
             status: response.status,
             model: currentModel,
@@ -237,155 +270,166 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
           });
         }
 
-        // Check if response is retryable error (5xx, 429)
         if (!response.ok) {
           const status = response.status;
-          const retryableStatuses = new Set([408, 409, 425, 500, 502, 503, 504]);
 
-          // Keep immediate model switch behavior for 429 only when a fallback model exists.
-          // Otherwise preserve the configured backoff retry behavior on the current model.
+          // 429：有备模时立刻跳出重试循环切备模；无备模时按退避策略重试当前模型
           if (status === 429) {
-            const nextIndex = getNextAvailableModelIndex(orderedModels, activeIndex);
-            if (nextIndex === -1 && attempt < retryAttempts) {
-              await cancelResponseBody(response);
+            const nextIdx = findNextFallbackIndex(orderedModels, activeIndex, visitedModels);
+            if (nextIdx === -1 && attempt < retryAttempts) {
+              await cancelResponseBodySafely(response);
               if (!encounteredRateLimit) {
                 markModelRateLimited(currentModel);
                 encounteredRateLimit = true;
               }
               const delay = computeRetryDelay(attempt);
-              retryCount += 1;
+              totalRetryCount += 1;
               await sleep(delay, signal);
               attempt += 1;
               continue;
             }
           }
 
-          if (retryableStatuses.has(status) && attempt < retryAttempts) {
-            await cancelResponseBody(response);
+          if (SAME_MODEL_RETRYABLE_STATUSES.has(status) && attempt < retryAttempts) {
+            await cancelResponseBodySafely(response);
             const delay = computeRetryDelay(attempt);
-            retryCount += 1;
+            totalRetryCount += 1;
             await sleep(delay, signal);
             attempt += 1;
             continue;
           }
         }
 
-        break; // Success or non-retryable error, exit retry loop
+        break;
       } catch (error) {
-        // Check if aborted during fetch
         if (signal?.aborted) {
+          const latency = Date.now() - requestStartedAt;
+          recordModelHealth(currentModel, { ok: false, latencyMs: latency }, healthWindow);
           throw createStructuredAbortError(signal.reason || 'aborted');
         }
 
-        if (error?.code === 'AI_REDIRECT_BLOCKED') {
+        if (
+          error?.code === 'AI_REDIRECT_BLOCKED' ||
+          error?.code === 'UPSTREAM_REDIRECT_BLOCKED'
+        ) {
+          const latency = Date.now() - requestStartedAt;
+          recordModelHealth(currentModel, { ok: false, latencyMs: latency }, healthWindow);
           throw error;
         }
 
         const classification = classifyAIError(error);
         if (!classification.retryable || attempt >= retryAttempts) {
-          throw error;
+          terminalAttemptError = error;
+          break;
         }
 
-        // Calculate backoff delay
         const delay = computeRetryDelay(attempt);
-        retryCount += 1;
-
-        // Wait with abort support
+        totalRetryCount += 1;
         await sleep(delay, signal);
-
         attempt += 1;
       }
     }
-  } catch (error) {
+
     const latency = Date.now() - requestStartedAt;
-    recordModelHealth(currentModel, { ok: false, latencyMs: latency }, healthWindow);
-    throw error;
-  }
 
-  const latency = Date.now() - requestStartedAt;
-  recordModelHealth(currentModel, { ok: response.ok, latencyMs: latency }, healthWindow);
+    // 1. 网络/超时/5xx 抛出异常耗尽当前模型重试后，尝试切换到冻结计划中的下一个健康备模
+    if (terminalAttemptError) {
+      recordModelHealth(currentModel, { ok: false, latencyMs: latency }, healthWindow);
+      const classification = classifyAIError(terminalAttemptError);
+      const nextIdx = classification.retryable
+        ? findNextFallbackIndex(orderedModels, activeIndex, visitedModels)
+        : -1;
+      if (nextIdx !== -1) {
+        throwIfAborted(signal);
+        aiLogger.warn('[AI][ModelFallback]', {
+          fromModel: currentModel,
+          toModel: orderedModels[nextIdx],
+          reason: classification.isNetworkError ? 'network_error' : `error_${classification.status}`,
+        });
+        activeIndex = nextIdx;
+        continue;
+      }
+      throw terminalAttemptError;
+    }
 
-  // Check rate limit status
-  const rateLimit = getRateLimitStatus(response);
+    recordModelHealth(currentModel, { ok: Boolean(response?.ok), latencyMs: latency }, healthWindow);
+    const rateLimit = getRateLimitStatus(response);
 
-  // Low quota warning switch
-  if (rateLimit.modelRemaining < threshold) {
-    markModelRateLimited(currentModel);
-    const nextIndex = getNextAvailableModelIndex(orderedModels, activeIndex);
-    if (nextIndex !== -1) {
-      await cancelResponseBody(response);
-      // Check abort before model switch
-      throwIfAborted(signal);
+    // 2. 2xx 成功响应：若剩余配额低于阈值，仅标记当前模型进入冷却供**下次**请求避让，绝不取消并丢弃已生成的 200 响应！
+    if (response.ok) {
+      if (rateLimit.modelRemaining < threshold) {
+        markModelRateLimited(currentModel);
+        aiLogger.warn('[AI][ModelLowQuotaCooldown]', {
+          model: currentModel,
+          modelRemaining: rateLimit.modelRemaining,
+          threshold,
+        });
+      }
+      return {
+        response,
+        model: currentModel,
+        switched: activeIndex > 0,
+        rateLimit,
+        retryCount: totalRetryCount,
+      };
+    }
 
-      console.warn(
-        `[AI] Model ${currentModel} low quota (${rateLimit.modelRemaining}), switching...`
+    // 3. 429 限流切换备模
+    if (response.status === 429) {
+      if (!encounteredRateLimit) {
+        markModelRateLimited(currentModel);
+        encounteredRateLimit = true;
+      }
+      const nextIdx = findNextFallbackIndex(orderedModels, activeIndex, visitedModels);
+      if (nextIdx !== -1) {
+        await cancelResponseBodySafely(response);
+        throwIfAborted(signal);
+        aiLogger.warn('[AI][ModelFallback]', {
+          fromModel: currentModel,
+          toModel: orderedModels[nextIdx],
+          reason: 'rate_limit_429',
+        });
+        activeIndex = nextIdx;
+        continue;
+      }
+
+      const errorBody = await response.text().catch(() => '');
+      aiLogger.error(
+        '[AI] Upstream 429 error:',
+        { model: currentModel, status: 429, body: errorBody },
+        { maxLength: 600 }
       );
-      const switchedResult = await executeAIRequest({
-        env,
-        modelIndex: nextIndex,
-        signal,
-        requestFn,
-        _depth: _depth + 1,
+      throw createUpstreamError({
+        status: 429,
+        model: currentModel,
+        code: 'AI_UPSTREAM_RATE_LIMITED',
+        message: `AI API error (429) [model:${currentModel}]`,
       });
-      return {
-        ...switchedResult,
-        retryCount: retryCount + (switchedResult.retryCount || 0),
-      };
-    }
-  }
-
-  // 429 rate limit switch
-  if (!response.ok && response.status === 429) {
-    if (!encounteredRateLimit) {
-      markModelRateLimited(currentModel);
-      encounteredRateLimit = true;
-    }
-    const nextIndex = getNextAvailableModelIndex(orderedModels, activeIndex);
-    if (nextIndex !== -1) {
-      await cancelResponseBody(response);
-      // Check abort before model switch
-      throwIfAborted(signal);
-
-      console.warn(`[AI] Model ${currentModel} 429 rate limited, switching...`);
-      const switchedResult = await executeAIRequest({
-        env,
-        modelIndex: nextIndex,
-        signal,
-        requestFn,
-        _depth: _depth + 1,
-      });
-      return {
-        ...switchedResult,
-        retryCount: retryCount + (switchedResult.retryCount || 0),
-      };
     }
 
-    const errorBody = await response.text().catch(() => '');
-    console.error(
-      '[AI] Upstream 429 error:',
-      serializeLogSafe({
-        payload: { model: currentModel, status: 429, body: errorBody },
-        maxLength: 600,
-      }).serialized
-    );
-    throw createUpstreamError({
-      status: 429,
-      model: currentModel,
-      code: 'AI_UPSTREAM_RATE_LIMITED',
-      message: `AI API error (429) [model:${currentModel}]`,
-    });
-  }
+    // 4. 408/425/5xx 在当前模型重试耗尽后，自动降级切换至下一个健康备模
+    if (RETRYABLE_HTTP_STATUSES.has(response.status)) {
+      const nextIdx = findNextFallbackIndex(orderedModels, activeIndex, visitedModels);
+      if (nextIdx !== -1) {
+        await cancelResponseBodySafely(response);
+        throwIfAborted(signal);
+        aiLogger.warn('[AI][ModelFallback]', {
+          fromModel: currentModel,
+          toModel: orderedModels[nextIdx],
+          reason: `upstream_http_${response.status}`,
+        });
+        activeIndex = nextIdx;
+        continue;
+      }
+    }
 
-  // Non-OK response
-  if (!response.ok) {
+    // 5. 非可切换错误或所有备模均已耗尽
     const errorBody = await response.text().catch(() => '');
     const imageErrorKind = classifyUpstreamImageError(response.status, errorBody);
-    console.error(
+    aiLogger.error(
       '[AI] Upstream API error:',
-      serializeLogSafe({
-        payload: { model: currentModel, status: response.status, body: errorBody },
-        maxLength: 600,
-      }).serialized
+      { model: currentModel, status: response.status, body: errorBody },
+      { maxLength: 600 }
     );
     throw createUpstreamError({
       status: response.status,
@@ -396,11 +440,7 @@ export async function executeAIRequest({ env, modelIndex, signal, requestFn, _de
     });
   }
 
-  return {
-    response,
-    model: currentModel,
-    switched: activeIndex > 0,
-    rateLimit,
-    retryCount,
-  };
+  throw new Error(
+    `AI model switch exhausted (${visitedModels.size}/${orderedModels.length}), all models unavailable`
+  );
 }

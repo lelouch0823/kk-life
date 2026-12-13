@@ -17,10 +17,6 @@ vi.mock('@/composables/useRecentInputs', () => ({
   }),
 }));
 
-vi.mock('@/composables/useSalesToken', () => ({
-  useSalesToken: () => ({ token: { value: 'sales-token' } }),
-}));
-
 describe('OrderForm prefill reset', () => {
   it('clears previous fields and files when prefill becomes an empty object', async () => {
     const wrapper = mount(OrderForm, {

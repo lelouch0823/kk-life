@@ -158,6 +158,7 @@ export class ProductCatalogService {
     } = importOptions;
     const result = await executeProductCatalogBatchImport({
       db: this.db,
+      env: c?.env,
       body,
       productRepo: this.productRepo,
       variantRepo: this.variantRepo,

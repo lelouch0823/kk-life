@@ -191,8 +191,8 @@
           {{
             t(
               'product.import.preprocess.report_total',
-              { count: validationReport.total },
-              '共 {count} 个问题'
+              '共 {count} 个问题',
+              { count: validationReport.total }
             )
           }}
         </span>
@@ -206,9 +206,30 @@
           {{ t('product.import.preprocess.issue.missing_sku', 'SKU 为空') }}:
           {{ validationReport.byCode?.missing_sku || 0 }}
         </span>
+        <span
+          v-if="validationReport.byCode?.invalid_price"
+          class="border-warning/30 rounded-full border px-2 py-1"
+        >
+          {{ t('product.import.preprocess.issue.invalid_price', '售价必填且须为大于等于 0 的数字') }}:
+          {{ validationReport.byCode.invalid_price }}
+        </span>
         <span class="border-warning/30 rounded-full border px-2 py-1">
           {{ t('product.import.preprocess.issue.duplicate_sku', 'SKU 重复') }}:
           {{ validationReport.byCode?.duplicate_sku || 0 }}
+        </span>
+        <span
+          v-if="validationReport.byCode?.invalid_status"
+          class="border-warning/30 rounded-full border px-2 py-1"
+        >
+          {{ t('product.import.preprocess.issue.invalid_status', '状态值不受支持') }}:
+          {{ validationReport.byCode.invalid_status }}
+        </span>
+        <span
+          v-if="validationReport.byCode?.duplicate_name_without_spu"
+          class="border-warning/30 rounded-full border px-2 py-1"
+        >
+          {{ t('product.import.preprocess.issue.duplicate_name_without_spu', '同名多行未提供 SPU') }}:
+          {{ validationReport.byCode.duplicate_name_without_spu }}
         </span>
         <span class="border-warning/30 rounded-full border px-2 py-1">
           {{ t('product.import.preprocess.issue.empty_row', '整行为空或仅包含默认值') }}:
@@ -221,7 +242,7 @@
           :key="`${issue.code}-${issue.row}-${idx}`"
           class="flex items-center justify-between border-b border-(--border-color) py-1 text-xs text-(--text-main) last:border-b-0"
         >
-          <span>{{ t('product.import.preprocess.row', { row: issue.row }, '第 {row} 行') }}</span>
+          <span>{{ t('product.import.preprocess.row', '第 {row} 行', { row: issue.row }) }}</span>
           <span class="text-warning">{{ issue.message }}</span>
         </div>
       </div>

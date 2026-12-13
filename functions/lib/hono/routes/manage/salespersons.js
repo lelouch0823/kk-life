@@ -5,6 +5,9 @@ import { MSG, hashPassword } from '../../../../_shared/utils.js';
 import { withCache } from '../../middleware/cache.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../../errors.js';
 import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
+import { buildPreviousWriteAssertionStatement } from '../../../../lib/db/assertions.js';
+import { isRemoteProtectedEnv } from '../../../../api/utils/secret-guard.js';
+import { buildRevokeAllUserCredentialsStatements } from '../../../../services/CredentialRevocationService.js';
 import {
   assertSalespersonInRequestScope,
   resolveRequestStoreFilter,
@@ -61,23 +64,12 @@ async function assertLinkedUserPhoneAvailable(env, salespersonId, phone) {
 }
 
 /**
- * 历史销售员兼容写操作同步到统一 users / user_sessions 表，防止禁用/改密/踢下线后统一会话继续存活
+ * 构造关联统一 users 表的同步更新语句与全渠道凭证吊销语句（供与 salespersons 主写合并为单 batch 原子提交，
+ * 杜绝 CORE-04 跨表非原子双写导致“删不干净 / 复活”）。
  */
-async function syncLinkedUnifiedUser(env, salespersonId, changes = {}) {
-  if (!env?.DB || typeof env.DB.prepare !== 'function') return;
-  let link = null;
-  try {
-    link = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
-      .bind(salespersonId)
-      .first();
-  } catch (err) {
-    if (isSchemaMissingError(err)) return; // 兼容不含 user_id 列的旧 mock 库
-    throw err;
-  }
-  const userId = link?.user_id;
-  if (!userId) return;
+async function buildLinkedUnifiedUserSyncStatements(env, salespersonId, linkedUserId, changes = {}, nowMs = Date.now()) {
+  if (!linkedUserId || !env?.DB || typeof env.DB.prepare !== 'function') return [];
 
-  const nowMs = Date.now();
   const sets = [];
   const params = [];
   if (changes.name !== undefined) {
@@ -101,6 +93,7 @@ async function syncLinkedUnifiedUser(env, salespersonId, changes = {}) {
     sets.push('password_hash = ?');
     params.push(await hashPassword(changes.password, pepper));
   }
+
   const mustRevoke =
     Boolean(changes.revokeSessions) ||
     Boolean(changes.password) ||
@@ -108,54 +101,40 @@ async function syncLinkedUnifiedUser(env, salespersonId, changes = {}) {
   if (mustRevoke) {
     sets.push('token_version = COALESCE(token_version, 1) + 1');
   }
-  if (sets.length === 0) return;
 
-  sets.push('updated_at = ?');
-  params.push(nowMs, userId);
+  const stmts = [];
+  if (sets.length > 0) {
+    sets.push('updated_at = ?');
+    params.push(nowMs, linkedUserId);
+    stmts.push(env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...params));
+  }
 
-  const coreStmts = [
-    env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...params),
-  ];
   if (mustRevoke) {
-    coreStmts.push(
-      env.DB.prepare(
-        `UPDATE user_sessions SET revoked_at = ?, revoke_reason = ? WHERE user_id = ? AND revoked_at IS NULL`
-      ).bind(nowMs, changes.revokeReason || 'salesperson_updated', userId)
+    stmts.push(
+      ...buildRevokeAllUserCredentialsStatements(env.DB, {
+        userId: linkedUserId,
+        salespersonId,
+        reason: changes.revokeReason || 'salesperson_updated',
+        nowMs,
+        skipUserTokenVersionBump: sets.length > 0,
+        skipSalespersonTokenVersionBump: true,
+      })
     );
   }
 
-  try {
-    if (typeof env.DB.batch === 'function') {
-      await env.DB.batch(coreStmts);
-    } else {
-      for (const stmt of coreStmts) {
-        await stmt.run();
-      }
-    }
-  } catch (err) {
-    if (isUniqueConstraintError(err)) {
-      throw new ConflictError('手机号或账号信息与其他成员冲突');
-    }
-    throw err;
-  }
+  return stmts;
+}
 
-  if (mustRevoke) {
-    // OAuth 令牌吊销在缺少 oauth_* 表的最小测试库中安全跳过，其余异常不吞
-    const isMissingTable = (err) => /no such table/i.test(String(err?.message || ''));
-    try {
-      await env.DB.prepare(
-        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
-      )
-        .bind(nowMs, userId)
-        .run();
-      await env.DB.prepare(
-        'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
-      )
-        .bind(userId)
-        .run();
-    } catch (err) {
-      if (!isMissingTable(err)) throw err;
-    }
+async function resolveLinkedUserId(env, salespersonId) {
+  if (!env?.DB || typeof env.DB.prepare !== 'function') return null;
+  try {
+    const link = await env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+      .bind(salespersonId)
+      .first();
+    return link?.user_id || null;
+  } catch (err) {
+    if (!isRemoteProtectedEnv(env) && isSchemaMissingError(err)) return null;
+    throw err;
   }
 }
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -380,28 +359,55 @@ const updateHandler = async (c) => {
   }
 
   const repo = createSalespersonRepository(env);
+  const linkedUserId = await resolveLinkedUserId(env, id);
+  const nowMs = Date.now();
+  const extraSyncStatements = linkedUserId
+    ? await buildLinkedUnifiedUserSyncStatements(
+        env,
+        id,
+        linkedUserId,
+        {
+          name: body.name,
+          store: body.store,
+          phone: body.phone,
+          password: body.password,
+          isActive: body.isActive,
+          revokeReason:
+            body.isActive === false ? 'salesperson_disabled' : 'salesperson_password_changed',
+        },
+        nowMs
+      )
+    : [];
 
-  // 更新基本信息（改密或禁用时在仓库层同 batch 原子递增 token_version 并吊销活跃会话）
-  const success = await repo.update(id, {
+  // CORE-04：将 salespersons 主写与关联 users / 全渠道凭证吊销合并为单次原子 batch 提交
+  let success = false;
+  const updatePayload = {
     name: body.name,
     store: body.store,
     phone: body.phone,
     password: body.password,
     isActive: body.isActive,
-  });
+  };
+  try {
+    success =
+      extraSyncStatements.length > 0
+        ? await repo.update(id, updatePayload, {
+            timestamp: nowMs,
+            extraBatchStatements: extraSyncStatements,
+            revokeReason:
+              body.isActive === false ? 'salesperson_disabled' : 'salesperson_password_changed',
+          })
+        : await repo.update(id, updatePayload);
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      throw new ConflictError('手机号或账号信息与其他成员冲突');
+    }
+    throw err;
+  }
 
   if (!success) {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
-
-  await syncLinkedUnifiedUser(env, id, {
-    name: body.name,
-    store: body.store,
-    phone: body.phone,
-    password: body.password,
-    isActive: body.isActive,
-    revokeReason: body.isActive === false ? 'salesperson_disabled' : 'salesperson_password_changed',
-  });
 
   await publishSingleDomainEventAndPoll(
     c,
@@ -506,16 +512,12 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
     }
   }
 
-  const deleted = await repo.delete(id);
-  if (!deleted) {
-    throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
-  }
-
-  // 同步禁用关联统一身份账户、移除 sales 授权、递增 token_version 并吊销全部活跃会话，
-  // 防止被删销售员凭存量 kk_access/kk_refresh 访问 /sales 触发惰性锚点“复活”。
-  if (linkedUserId && env?.DB && typeof env.DB.prepare === 'function') {
+  // CORE-04：删除 salespersons 与禁用关联统一账户、移除 sales 授权、吊销全渠道凭证合并为单 batch 原子提交
+  if (linkedUserId && env?.DB && typeof env.DB.batch === 'function') {
     const nowMs = Date.now();
-    const cleanupStmts = [
+    const atomicDeleteStmts = [
+      env.DB.prepare('DELETE FROM salespersons WHERE id = ?').bind(id),
+      buildPreviousWriteAssertionStatement(env.DB),
       env.DB.prepare(
         `UPDATE users
          SET is_active = 0,
@@ -526,36 +528,33 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
       env.DB.prepare(
         `DELETE FROM user_role_assignments WHERE user_id = ? AND role = 'sales'`
       ).bind(linkedUserId),
-      env.DB.prepare(
-        `UPDATE user_sessions
-         SET revoked_at = ?, revoke_reason = 'salesperson_deleted'
-         WHERE user_id = ? AND revoked_at IS NULL`
-      ).bind(nowMs, linkedUserId),
+      ...buildRevokeAllUserCredentialsStatements(env.DB, {
+        userId: linkedUserId,
+        salespersonId: id,
+        reason: 'salesperson_deleted',
+        nowMs,
+        skipUserTokenVersionBump: true,
+        skipSalespersonTokenVersionBump: true,
+      }),
     ];
     try {
-      if (typeof env.DB.batch === 'function') {
-        await env.DB.batch(cleanupStmts);
-      } else {
-        for (const stmt of cleanupStmts) {
-          await stmt.run();
-        }
+      await env.DB.batch(atomicDeleteStmts);
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('malformed JSON') || msg.includes('malformed json')) {
+        throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
       }
-    } catch (err) {
-      if (!isSchemaMissingError(err)) throw err;
+      if (!isRemoteProtectedEnv(env) && isSchemaMissingError(err)) {
+        const deleted = await repo.delete(id);
+        if (!deleted) throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
+      } else {
+        throw err;
+      }
     }
-    try {
-      await env.DB.prepare(
-        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
-      )
-        .bind(nowMs, linkedUserId)
-        .run();
-      await env.DB.prepare(
-        'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
-      )
-        .bind(linkedUserId)
-        .run();
-    } catch (err) {
-      if (!isSchemaMissingError(err)) throw err;
+  } else {
+    const deleted = await repo.delete(id);
+    if (!deleted) {
+      throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
     }
   }
 
@@ -594,17 +593,34 @@ app.post('/:id/reset-token', requirePermission('admin:full'), async (c) => {
   const id = c.req.param('id');
 
   const repo = createSalespersonRepository(env);
-  // 仓库层同 batch 原子轮换凭据、递增 token_version 并吊销 D1 活跃会话
-  const newToken = await repo.resetAccessToken(id);
+  const linkedUserId = await resolveLinkedUserId(env, id);
+  const nowMs = Date.now();
+  const extraSyncStatements = linkedUserId
+    ? await buildLinkedUnifiedUserSyncStatements(
+        env,
+        id,
+        linkedUserId,
+        {
+          revokeSessions: true,
+          revokeReason: 'salesperson_token_reset',
+        },
+        nowMs
+      )
+    : [];
+
+  // 仓库层同 batch 原子轮换凭据、递增 token_version 并吊销全渠道活跃会话
+  const newToken =
+    extraSyncStatements.length > 0
+      ? await repo.resetAccessToken(id, {
+          timestamp: nowMs,
+          revokeReason: 'salesperson_token_reset',
+          extraBatchStatements: extraSyncStatements,
+        })
+      : await repo.resetAccessToken(id);
 
   if (!newToken) {
     throw new NotFoundError(MSG.SALESPERSON.NOT_FOUND);
   }
-
-  await syncLinkedUnifiedUser(env, id, {
-    revokeSessions: true,
-    revokeReason: 'salesperson_token_reset',
-  });
 
   await publishSingleDomainEventAndPoll(
     c,

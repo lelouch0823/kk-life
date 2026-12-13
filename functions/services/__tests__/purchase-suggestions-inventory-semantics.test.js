@@ -19,6 +19,9 @@ describe('purchase suggestions inventory semantics', () => {
                 ],
               };
             }
+            if (sql.includes('FROM purchase_order_items poi')) {
+              return { results: [] };
+            }
             return {
               results: [
                 {
@@ -63,7 +66,10 @@ describe('purchase suggestions inventory semantics', () => {
         stock_quantity: 7,
         available_quantity: 3,
         total_demand: 8,
-        shortage: 5,
+        in_transit_qty: 0,
+        gross_shortage: 1,
+        // INV-03: 真实净缺口 MAX(total_demand(8) - on_hand(7) - in_transit(0), 0) = 1，绝不重复扣 reserved
+        shortage: 1,
         order_ids: ['o-1', 'o-2'],
       }),
     ]);
@@ -87,7 +93,9 @@ describe('purchase suggestions inventory semantics', () => {
             all: vi.fn(async () => ({
               results: sql.includes('FROM variant_demand_projection vdp')
                 ? projectionRows
-                : args.map((variantId) => ({
+                : sql.includes('FROM purchase_order_items poi')
+                  ? []
+                  : args.map((variantId) => ({
                     variant_id: variantId,
                     product_id: `product-${variantId}`,
                     product_code: `P-${variantId}`,
@@ -133,6 +141,9 @@ describe('purchase suggestions inventory semantics', () => {
                   },
                 ],
               };
+            }
+            if (sql.includes('FROM purchase_order_items poi')) {
+              return { results: [] };
             }
             return {
               results: [
@@ -249,5 +260,77 @@ describe('purchase suggestions inventory semantics', () => {
         variant_display_name: 'Black / Canvas / L',
       }),
     ]);
+  });
+
+  it('INV-03: returns empty suggestions when on_hand=10 covers total_demand=6 and deducts in-transit PO qty', async () => {
+    const db = {
+      prepare: vi.fn((sql) => ({
+        bind: vi.fn(() => ({
+          all: vi.fn(async () => {
+            if (sql.includes('FROM variant_demand_projection vdp')) {
+              return {
+                results: [
+                  { variant_id: 'v-ok', total_demand: 6, order_count: 1, order_ids: 'o-1' },
+                  { variant_id: 'v-net', total_demand: 10, order_count: 2, order_ids: 'o-2,o-3' },
+                ],
+              };
+            }
+            if (sql.includes('FROM product_variants pv')) {
+              return {
+                results: [
+                  {
+                    variant_id: 'v-ok',
+                    product_id: 'p-1',
+                    product_name: 'Covered',
+                    sku: 'SKU-OK',
+                    brand: 'KK',
+                    cost_price: 10,
+                    suggested_purchase_price: 10,
+                    on_hand: 10,
+                    reserved: 6,
+                    available: 4,
+                    images: '[]',
+                    variant_options: '{}',
+                  },
+                  {
+                    variant_id: 'v-net',
+                    product_id: 'p-1',
+                    product_name: 'NetShort',
+                    sku: 'SKU-NET',
+                    brand: 'KK',
+                    cost_price: 10,
+                    suggested_purchase_price: 10,
+                    on_hand: 3,
+                    reserved: 10,
+                    available: 0,
+                    images: '[]',
+                    variant_options: '{}',
+                  },
+                ],
+              };
+            }
+            if (sql.includes('FROM purchase_order_items poi')) {
+              return {
+                results: [{ variant_id: 'v-net', in_transit_qty: 4 }],
+              };
+            }
+            return { results: [] };
+          }),
+        })),
+      })),
+    };
+    const service = new PurchaseOrderService(db);
+    service.repo.getLastPurchasePricesByVariant = vi.fn(async () => ({}));
+
+    const suggestions = await service.getSuggestions();
+    expect(suggestions).toHaveLength(1);
+    expect(suggestions[0]).toMatchObject({
+      variant_id: 'v-net',
+      stock_quantity: 3,
+      total_demand: 10,
+      in_transit_qty: 4,
+      gross_shortage: 7,
+      shortage: 3,
+    });
   });
 });

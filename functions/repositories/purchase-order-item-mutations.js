@@ -1,18 +1,101 @@
 import { hasChanges } from '../api/utils/result.js';
-import { BadRequestError } from '../lib/hono/errors.js';
-import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
+import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
+import { buildBooleanAssertionStatement } from '../lib/db/assertions.js';
+import { chunkArray, executeAtomicBatch } from '../lib/db/batch.js';
+import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
 import { hydratePurchaseItemSnapshots } from './purchase-order-item-snapshots.js';
-import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 
 const SAFE_IN_CHUNK_SIZE = 90;
+// 单次原子 batch 上限 100 条：保留 1 条 purchase_orders.updated_at + 1 条整批校验断言
+const ATOMIC_ITEM_CHUNK_SIZE = 98;
+
+function buildInsertPurchaseOrderItemStatement(db, { id, poId, item, now }) {
+  const preOrderId = item.pre_order_id || null;
+  const orderLineId = item.order_line_id || null;
+
+  let duplicateGuardSql = '';
+  const extraParams = [];
+
+  if (preOrderId && orderLineId) {
+    duplicateGuardSql = `
+        AND NOT EXISTS (
+          SELECT 1
+          FROM purchase_order_items existing_poi
+          JOIN purchase_orders existing_po ON existing_po.id = existing_poi.po_id
+          WHERE existing_poi.pre_order_id = ?
+            AND existing_po.status != 'cancelled'
+            AND (existing_poi.order_line_id = ? OR existing_poi.order_line_id IS NULL)
+        )`;
+    extraParams.push(preOrderId, orderLineId);
+  } else if (preOrderId) {
+    duplicateGuardSql = `
+        AND NOT EXISTS (
+          SELECT 1
+          FROM purchase_order_items existing_poi
+          JOIN purchase_orders existing_po ON existing_po.id = existing_poi.po_id
+          WHERE existing_poi.pre_order_id = ?
+            AND existing_po.status != 'cancelled'
+            AND (
+              existing_poi.order_line_id IS NULL
+              OR (existing_poi.product_id = ? AND existing_poi.variant_id = ?)
+            )
+        )`;
+    extraParams.push(preOrderId, item.product_id, item.variant_id);
+  }
+
+  return db
+    .prepare(
+      `
+        INSERT INTO purchase_order_items (
+          id, po_id, product_id, variant_id, pre_order_id, order_line_id, quantity, unit_cost, snapshot_name, snapshot_sku, snapshot_specs, snapshot_image, created_at
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM purchase_orders po WHERE po.id = ? AND po.status = 'draft'
+        )${duplicateGuardSql}
+      `
+    )
+    .bind(
+      id,
+      poId,
+      item.product_id,
+      item.variant_id,
+      preOrderId,
+      orderLineId,
+      item.quantity || 1,
+      item.unit_cost || 0,
+      item.snapshot_name || null,
+      item.snapshot_sku || null,
+      item.snapshot_specs || null,
+      item.snapshot_image || null,
+      now,
+      poId,
+      ...extraParams
+    );
+}
+
+async function resolveAddItemsAssertionError(db, poId) {
+  try {
+    const po = await db
+      .prepare('SELECT status FROM purchase_orders WHERE id = ?')
+      .bind(poId)
+      .first();
+    if (!po || po.status !== 'draft') {
+      return new BadRequestError('仅草稿状态允许添加采购明细');
+    }
+  } catch {
+    // 读取状态失败时回退通用冲突错误
+  }
+  return new ConflictError('采购单明细写入冲突（状态变更或预订单行已绑定），请刷新后重试');
+}
 
 export async function addPurchaseOrderItems({ db, poId, items }) {
   if (!items || items.length === 0) return [];
 
   const now = Date.now();
-  const statements = [];
-  const createdIds = [];
   const hydratedItems = await hydratePurchaseItemSnapshots({ db, items });
+  const preparedEntries = [];
+  const createdIds = [];
 
   for (const item of hydratedItems) {
     if (!item.product_id) {
@@ -23,101 +106,120 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
     }
     const id = crypto.randomUUID();
     createdIds.push(id);
-
-    // 草稿状态守卫下沉到 SQL 谓词，消除并发推进到 ordered 后继续插入明细的窗口
-    statements.push(
-      db
-        .prepare(
-          `
-        INSERT INTO purchase_order_items (
-          id, po_id, product_id, variant_id, pre_order_id, order_line_id, quantity, unit_cost, snapshot_name, snapshot_sku, snapshot_specs, snapshot_image, created_at
-        )
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE EXISTS (
-          SELECT 1 FROM purchase_orders po WHERE po.id = ? AND po.status = 'draft'
-        )
-      `
-        )
-        .bind(
-          id,
-          poId,
-          item.product_id,
-          item.variant_id,
-          item.pre_order_id || null,
-          item.order_line_id || null,
-          item.quantity || 1,
-          item.unit_cost || 0,
-          item.snapshot_name || null,
-          item.snapshot_sku || null,
-          item.snapshot_specs || null,
-          item.snapshot_image || null,
-          now,
-          poId
-        )
-    );
+    preparedEntries.push({
+      id,
+      statement: buildInsertPurchaseOrderItemStatement(db, { id, poId, item, now }),
+    });
   }
 
-  let insertedCount = 0;
-  try {
-    // 这里分块的是语句数量（batch 容量），不是 IN 子句的绑定参数数量
-    for (const chunk of chunkArray(statements, D1_MAX_BATCH_SIZE)) {
-      const chunkResults = await executeBatchChunks(db, chunk);
-      const skipped = (chunkResults || []).some(
+  // <= 98 条：全部 INSERT + header updated_at + 整批原子计数断言同 batch 提交，失败整批回滚，无需任何危险 catch DELETE
+  if (preparedEntries.length <= ATOMIC_ITEM_CHUNK_SIZE) {
+    const touchStatement = db
+      .prepare(`UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status = 'draft'`)
+      .bind(now, poId);
+    const assertionStatement = buildBooleanAssertionStatement(
+      db,
+      `changes() = 1 AND (
+        SELECT COUNT(*)
+        FROM purchase_order_items
+        WHERE po_id = ?
+          AND id IN (SELECT value FROM json_each(?))
+      ) = ?`,
+      [poId, JSON.stringify(createdIds), createdIds.length]
+    );
+
+    const batchStatements = [
+      ...preparedEntries.map((entry) => entry.statement),
+      touchStatement,
+      assertionStatement,
+    ];
+
+    try {
+      const results = await executeAtomicBatch(db, batchStatements);
+      const insertResults = (results || []).slice(0, preparedEntries.length);
+      const skippedInsert = insertResults.some(
         (res) => res?.meta && res.meta.changes !== undefined && Number(res.meta.changes) !== 1
       );
-      if (skipped) {
-        insertedCount += chunk.length;
-        throw new BadRequestError('仅草稿状态允许添加采购明细');
+      const touchResult = (results || [])[preparedEntries.length];
+      const skippedTouch =
+        touchResult?.meta &&
+        touchResult.meta.changes !== undefined &&
+        Number(touchResult.meta.changes) !== 1;
+      if (skippedInsert || skippedTouch) {
+        throw await resolveAddItemsAssertionError(db, poId);
       }
-      insertedCount += chunk.length;
-    }
-  } catch (error) {
-    const insertedIds = createdIds.slice(0, insertedCount);
-    if (insertedIds.length > 0) {
-      for (const idChunk of chunkArray(insertedIds, SAFE_IN_CHUNK_SIZE)) {
-        const placeholders = idChunk.map(() => '?').join(',');
-        try {
-          await db
-            .prepare(
-              `DELETE FROM purchase_order_items WHERE id IN (${placeholders}) AND COALESCE(received_qty, 0) = 0 AND COALESCE(cancelled_qty, 0) = 0`
-            )
-            .bind(...idChunk)
-            .run();
-        } catch (cleanupError) {
-          console.error('[addPurchaseOrderItems] rollback cleanup failed:', cleanupError);
-        }
+      return createdIds;
+    } catch (error) {
+      if (isPreviousWriteAssertionError(error)) {
+        throw await resolveAddItemsAssertionError(db, poId);
       }
+      throw error;
     }
-    throw error;
   }
 
+  // > 98 条大批量：按 98 条分块，每块同批更新 updated_at 并做原子计数断言；
+  // 仅当后续块失败且 PO 仍处于 draft 状态时，对前序已提交块执行草稿守卫清理。
+  const committedIds = [];
+  const chunks = chunkArray(preparedEntries, ATOMIC_ITEM_CHUNK_SIZE);
   try {
-    const touchResult = await db
-      .prepare(`UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status = 'draft'`)
-      .bind(now, poId)
-      .run();
-    if (
-      touchResult?.meta &&
-      touchResult.meta.changes !== undefined &&
-      Number(touchResult.meta.changes) !== 1
-    ) {
-      throw new BadRequestError('仅草稿状态允许添加采购明细');
+    for (const chunk of chunks) {
+      const chunkIds = chunk.map((entry) => entry.id);
+      const touchStatement = db
+        .prepare(`UPDATE purchase_orders SET updated_at = ? WHERE id = ? AND status = 'draft'`)
+        .bind(now, poId);
+      const assertionStatement = buildBooleanAssertionStatement(
+        db,
+        `changes() = 1 AND (
+          SELECT COUNT(*)
+          FROM purchase_order_items
+          WHERE po_id = ?
+            AND id IN (SELECT value FROM json_each(?))
+        ) = ?`,
+        [poId, JSON.stringify(chunkIds), chunkIds.length]
+      );
+
+      const results = await executeAtomicBatch(db, [
+        ...chunk.map((entry) => entry.statement),
+        touchStatement,
+        assertionStatement,
+      ]);
+      const insertResults = (results || []).slice(0, chunk.length);
+      const skippedInsert = insertResults.some(
+        (res) => res?.meta && res.meta.changes !== undefined && Number(res.meta.changes) !== 1
+      );
+      const touchResult = (results || [])[chunk.length];
+      const skippedTouch =
+        touchResult?.meta &&
+        touchResult.meta.changes !== undefined &&
+        Number(touchResult.meta.changes) !== 1;
+      if (skippedInsert || skippedTouch) {
+        throw await resolveAddItemsAssertionError(db, poId);
+      }
+      committedIds.push(...chunkIds);
     }
   } catch (error) {
-    if (createdIds.length > 0) {
-      for (const idChunk of chunkArray(createdIds, SAFE_IN_CHUNK_SIZE)) {
+    if (committedIds.length > 0) {
+      for (const idChunk of chunkArray(committedIds, SAFE_IN_CHUNK_SIZE)) {
         const placeholders = idChunk.map(() => '?').join(',');
         try {
           await db
             .prepare(
-              `DELETE FROM purchase_order_items WHERE id IN (${placeholders}) AND COALESCE(received_qty, 0) = 0 AND COALESCE(cancelled_qty, 0) = 0`
+              `DELETE FROM purchase_order_items
+               WHERE po_id = ?
+                 AND id IN (${placeholders})
+                 AND COALESCE(received_qty, 0) = 0
+                 AND COALESCE(cancelled_qty, 0) = 0
+                 AND EXISTS (SELECT 1 FROM purchase_orders po WHERE po.id = ? AND po.status = 'draft')`
             )
-            .bind(...idChunk)
+            .bind(poId, ...idChunk, poId)
             .run();
         } catch (cleanupError) {
-          console.error('[addPurchaseOrderItems] touch rollback cleanup failed:', cleanupError);
+          console.error('[addPurchaseOrderItems] multi-chunk rollback cleanup failed:', cleanupError);
         }
       }
+    }
+    if (isPreviousWriteAssertionError(error)) {
+      throw await resolveAddItemsAssertionError(db, poId);
     }
     throw error;
   }
@@ -127,7 +229,7 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
 
 export async function removePurchaseOrderItem({ db, poIdOrItemId, itemIdMaybe }) {
   const useScopedDelete = typeof itemIdMaybe === 'string';
-  // R9（发现 9）：草稿校验下沉到 DELETE 谓词，消除 check-then-act 窗口
+  // 草稿校验下沉到 DELETE 谓词，消除 check-then-act 窗口
   const sql = useScopedDelete
     ? `DELETE FROM purchase_order_items
        WHERE id = ? AND po_id = ?
@@ -146,7 +248,7 @@ export async function removePurchaseOrderItem({ db, poIdOrItemId, itemIdMaybe })
       ]
     : [db.prepare(sql).bind(...params)];
   const [result] = useScopedDelete
-    ? await executeBatchChunks(db, statements)
+    ? await executeAtomicBatch(db, statements)
     : [await statements[0].run()];
   return hasChanges(result);
 }
@@ -171,9 +273,7 @@ export async function updatePurchaseOrderItem({ db, poIdOrItemId, itemIdOrUpdate
 
   if (fields.length === 0) return false;
 
-  // R9（发现 9）：草稿状态守卫并入 UPDATE 谓词——batch 外 requireDraft 校验
-  // 通过后、UPDATE 提交前，并发请求可能已把 PO 推进到 ordered，无守卫时
-  // 已下单的明细数量/单价仍会被修改
+  // 草稿状态守卫并入 UPDATE 谓词，阻止并发推进到 ordered 后修改已下单明细
   const where = scoped
     ? `WHERE id = ? AND po_id = ?
          AND EXISTS (SELECT 1 FROM purchase_orders po WHERE po.id = ? AND po.status = 'draft')`
@@ -193,7 +293,7 @@ export async function updatePurchaseOrderItem({ db, poIdOrItemId, itemIdOrUpdate
           .bind(Date.now(), poId),
       ]
     : [db.prepare(`UPDATE purchase_order_items SET ${fields.join(', ')} ${where}`).bind(...values)];
-  const [result] = scoped ? await executeBatchChunks(db, statements) : [await statements[0].run()];
+  const [result] = scoped ? await executeAtomicBatch(db, statements) : [await statements[0].run()];
 
   return hasChanges(result);
 }

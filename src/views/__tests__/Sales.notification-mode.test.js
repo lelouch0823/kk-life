@@ -10,14 +10,14 @@ const routeState = reactive({
 });
 
 const mocks = vi.hoisted(() => ({
-  checkSalesAuth: vi.fn(),
-  loginSales: vi.fn(),
-  logoutSales: vi.fn(),
-  logoutAllSales: vi.fn(),
-  loadSalesOrders: vi.fn(),
-  createSalesOrder: vi.fn(),
-  getSalesOrder: vi.fn(),
-  addSalesComment: vi.fn(),
+  authApi: vi.fn(),
+  listApi: vi.fn(),
+  createApi: vi.fn(),
+  detailApi: vi.fn(),
+  commentApi: vi.fn(),
+  statsApi: vi.fn(),
+  logoutApi: vi.fn(),
+  logoutAllApi: vi.fn(),
   setSalesMode: vi.fn(),
   startNotificationPolling: vi.fn(),
   stopNotificationPolling: vi.fn(),
@@ -27,7 +27,11 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
   stateMachineLoadOrders: vi.fn(async () => ({ ok: true, data: { orders: [] } })),
+  stateMachineCreateOrder: vi.fn(async () => ({ ok: true, data: null })),
+  stateMachineLoadDetail: vi.fn(async () => ({ ok: true, data: null })),
+  stateMachineComment: vi.fn(async () => ({ ok: true, data: null })),
   stateMachineRetry: vi.fn(),
+  stateMachineResetKey: vi.fn(),
   capturedStateMachineActions: null,
   sessionExpiredHandler: null,
 }));
@@ -49,25 +53,22 @@ vi.mock('@/composables/useRequestAdapters', () => ({
   },
 }));
 
-vi.mock('@/composables/useOrders', () => ({
-  useOrders: () => ({
-    salesLoading: ref(false),
-    salesOrders: ref([]),
-    checkSalesAuth: mocks.checkSalesAuth,
-    loginSales: mocks.loginSales,
-    logoutSales: mocks.logoutSales,
-    logoutAllSales: mocks.logoutAllSales,
-    loadSalesOrders: mocks.loadSalesOrders,
-    createSalesOrder: mocks.createSalesOrder,
-    getSalesOrder: mocks.getSalesOrder,
-    addSalesComment: mocks.addSalesComment,
-    salesPagination: reactive({ page: 1, totalPages: 1, total: 0 }),
-    listTruncated: ref(false),
+vi.mock('@/composables/sales/useSalesOrderApi', () => ({
+  useSalesOrderApi: () => ({
+    auth: mocks.authApi,
+    list: mocks.listApi,
+    create: mocks.createApi,
+    detail: mocks.detailApi,
+    comment: mocks.commentApi,
+    stats: mocks.statsApi,
+    logout: mocks.logoutApi,
+    logoutAll: mocks.logoutAllApi,
   }),
 }));
 
 vi.mock('@/composables/usePushNotification', () => ({
   usePushNotification: () => ({
+    canRequestPermission: ref(true),
     requestPermission: mocks.requestPermission,
     showOrderFeedbackNotification: mocks.showOrderFeedbackNotification,
   }),
@@ -78,7 +79,11 @@ vi.mock('@/composables/sales/useSalesOrderStateMachine', () => ({
     mocks.capturedStateMachineActions = actions;
     return {
       loadOrders: mocks.stateMachineLoadOrders,
+      createOrder: mocks.stateMachineCreateOrder,
+      loadDetail: mocks.stateMachineLoadDetail,
+      comment: mocks.stateMachineComment,
       retry: mocks.stateMachineRetry,
+      resetCreateIdempotencyKey: mocks.stateMachineResetKey,
       error: ref(''),
     };
   },
@@ -118,8 +123,17 @@ const mountSales = () =>
       stubs: {
         SalesNotificationList: true,
         SalesBottomNav: true,
+        SalesPreorderBagDrawer: true,
+        SalesFlyToBagOverlay: true,
+        AccountSecurityModal: true,
         AppErrorBoundary: { template: '<div><slot /></div>' },
-        AsyncStatePanel: true,
+        AsyncStatePanel: {
+          props: ['state', 'title', 'description'],
+          emits: ['retry'],
+          template:
+            '<div data-testid="sales-auth-error-panel" :data-state="state">{{ title }} {{ description }}<button data-testid="retry-auth" @click="$emit(\'retry\')">retry</button></div>',
+        },
+        AppLoadingStage: true,
         AppButton: { template: '<button><slot name="icon-left" /><slot /></button>' },
         AppIcon: true,
         MobileSalesShell: { template: '<div><slot name="header-meta" /><slot /></div>' },
@@ -136,15 +150,34 @@ describe('Sales notification mode & stateful session lifecycle', () => {
     mocks.sessionExpiredHandler = null;
     routeState.path = '/sales/stats';
     routeState.fullPath = '/sales/stats';
-    mocks.checkSalesAuth.mockResolvedValue({ id: 'sp-1', name: 'Alice' });
+    mocks.authApi.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { id: 'sp-1', name: 'Alice' },
+      error: null,
+    });
+    mocks.statsApi.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { pendingOrders: 2 },
+      error: null,
+    });
+    mocks.createApi.mockResolvedValue({
+      ok: true,
+      status: 201,
+      data: { id: 'o-1' },
+      error: null,
+    });
   });
 
-  it('activates notifications for authenticated salesperson and redirects to unified /login on session expiration', async () => {
+  it('activates notifications without unsolicited push prompt and redirects to /login on session expiration', async () => {
     const wrapper = mountSales();
     await flushPromises();
 
     expect(mocks.setSalesMode).toHaveBeenCalledWith('sp-1');
     expect(mocks.startNotificationPolling).toHaveBeenCalledTimes(1);
+    // 绝不在页面挂载时未经用户手势自动弹浏览器通知权限框
+    expect(mocks.requestPermission).not.toHaveBeenCalled();
 
     // 模拟单飞 refresh 失败触发全局会话过期事件
     mocks.sessionExpiredHandler?.();
@@ -159,8 +192,13 @@ describe('Sales notification mode & stateful session lifecycle', () => {
     wrapper.unmount();
   });
 
-  it('redirects to unified /login when initial checkSalesAuth returns null', async () => {
-    mocks.checkSalesAuth.mockResolvedValueOnce(null);
+  it('redirects to unified /login when initial auth fails with 401/403', async () => {
+    mocks.authApi.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      data: null,
+      error: 'Unauthorized',
+    });
 
     const wrapper = mountSales();
     await flushPromises();
@@ -174,24 +212,50 @@ describe('Sales notification mode & stateful session lifecycle', () => {
     wrapper.unmount();
   });
 
-  it('keeps createOrder compatible with legacy boolean success results', async () => {
-    mocks.createSalesOrder.mockResolvedValue(true);
+  it('renders retryable error stage without kicking user to /login on transient 5xx auth failure', async () => {
+    mocks.authApi.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      data: null,
+      error: '服务繁忙，请稍后重试',
+    });
 
     const wrapper = mountSales();
     await flushPromises();
 
-    const result = await mocks.capturedStateMachineActions.createOrder({
-      name: 'Desk',
-      quantity: 1,
-    });
+    expect(mocks.routerReplace).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="sales-auth-error-panel"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain('服务繁忙，请稍后重试');
 
-    expect(result).toEqual({ ok: true, data: null });
+    // 点击重试恢复登录态
+    await wrapper.get('[data-testid="retry-auth"]').trigger('click');
+    await flushPromises();
+
+    expect(mocks.authApi).toHaveBeenCalledTimes(2);
+    expect(mocks.setSalesMode).toHaveBeenCalledWith('sp-1');
     wrapper.unmount();
   });
 
-  it('does not activate sales notification mode if unmounted before checkSalesAuth settles', async () => {
+  it('forwards createOrder payload and idempotencyKey to salesApi.create via state machine adapter', async () => {
+    const wrapper = mountSales();
+    await flushPromises();
+
+    const result = await mocks.capturedStateMachineActions.createOrder(
+      { name: 'Desk', quantity: 1, idempotencyKey: 'ignored-prop' },
+      { idempotencyKey: 'idem-key-123' }
+    );
+
+    expect(mocks.createApi).toHaveBeenCalledWith(
+      { name: 'Desk', quantity: 1 },
+      'idem-key-123'
+    );
+    expect(result).toEqual({ ok: true, data: { id: 'o-1' }, status: 201 });
+    wrapper.unmount();
+  });
+
+  it('does not activate sales notification mode if unmounted before auth settles', async () => {
     let resolveAuth;
-    mocks.checkSalesAuth.mockImplementationOnce(
+    mocks.authApi.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveAuth = resolve;
@@ -200,7 +264,7 @@ describe('Sales notification mode & stateful session lifecycle', () => {
 
     const wrapper = mountSales();
     wrapper.unmount();
-    resolveAuth({ id: 'sp-1', name: 'Alice' });
+    resolveAuth({ ok: true, status: 200, data: { id: 'sp-1', name: 'Alice' }, error: null });
     await flushPromises();
 
     expect(mocks.setSalesMode).not.toHaveBeenCalled();

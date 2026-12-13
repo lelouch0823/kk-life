@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   orderSetUnread: vi.fn(),
   orderTimelineGetTimeline: vi.fn(),
   orderTimelineAddTimelineEntry: vi.fn(),
-  processOrderUpdate: vi.fn(),
+  orderTimelineCreateInsertStatement: vi.fn(),
   invalidateCache: vi.fn(async () => {}),
   productVariantFindByIdAndProductId: vi.fn(),
   productSearch: vi.fn(),
@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(async () => []),
   runOutboxPoller: vi.fn(async () => ({ claimed: 0, published: 0, failed: 0 })),
   demandSyncOrderTransition: vi.fn(async () => {}),
+  demandBuildSyncStatements: vi.fn(() => ({ statements: [], affectedVariantIds: [] })),
+  demandRefreshProjectionsByVariantIds: vi.fn(async () => {}),
 }));
 
 vi.mock('../../../middleware/cache.js', () => ({
@@ -75,16 +77,13 @@ vi.mock('../../../../../repositories/OrderTimelineRepository.js', () => ({
   OrderTimelineRepository: vi.fn(() => ({
     getTimeline: mocks.orderTimelineGetTimeline,
     addTimelineEntry: mocks.orderTimelineAddTimelineEntry,
+    createInsertStatement: mocks.orderTimelineCreateInsertStatement,
   })),
 }));
 
 vi.mock('../../../../../repositories/order/history-queries.js', () => ({
   listOrderShipmentHistory: vi.fn(async () => []),
   listOrderReturnHistory: vi.fn(async () => []),
-}));
-
-vi.mock('../../../../../api/utils/order-utils.js', () => ({
-  processOrderUpdate: mocks.processOrderUpdate,
 }));
 
 vi.mock('../../../../../services/DomainOutboxPublisher.js', () => ({
@@ -96,6 +95,8 @@ vi.mock('../../../../../services/DomainOutboxPublisher.js', () => ({
 vi.mock('../../../../../services/DemandService.js', () => ({
   DemandService: vi.fn(() => ({
     syncOrderTransition: mocks.demandSyncOrderTransition,
+    buildSyncStatements: mocks.demandBuildSyncStatements,
+    refreshProjectionsByVariantIds: mocks.demandRefreshProjectionsByVariantIds,
   })),
 }));
 
@@ -132,17 +133,44 @@ const createProductsTestApp = () => {
   return app;
 };
 
-const createDbMock = () => ({
-  prepare: vi.fn(() => {
-    const statement = {
-      bind: vi.fn(() => statement),
-      all: vi.fn(async () => ({ results: [] })),
-      first: vi.fn(async () => null),
-      run: vi.fn(async () => ({ meta: { changes: 1 } })),
-    };
-    return statement;
-  }),
-});
+const createDbMock = ({ currentOrderRow = null, orderLineRows = [] } = {}) => {
+  const executedBatches = [];
+  const db = {
+    executedBatches,
+    prepare: vi.fn((sql) => {
+      const statement = {
+        sql,
+        params: [],
+        bind: vi.fn((...params) => {
+          statement.params = params;
+          return statement;
+        }),
+        all: vi.fn(async () => {
+          if (sql.includes('FROM order_lines')) {
+            return { results: orderLineRows };
+          }
+          return { results: [] };
+        }),
+        first: vi.fn(async () => {
+          if (sql.includes('SELECT id, archived_at FROM orders') || sql.includes('SELECT archived_at FROM orders')) {
+            return currentOrderRow ? { id: currentOrderRow.id || 'o-1', archived_at: null } : { id: 'o-1', archived_at: null };
+          }
+          if (sql.includes('FROM orders WHERE id = ?')) {
+            return currentOrderRow || { id: 'o-1', status: 'pending', variant_id: null, quantity: 1, archived_at: null };
+          }
+          return null;
+        }),
+        run: vi.fn(async () => ({ meta: { changes: 1 } })),
+      };
+      return statement;
+    }),
+    batch: vi.fn(async (statements = []) => {
+      executedBatches.push(statements);
+      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+    }),
+  };
+  return db;
+};
 
 describe('sales routes resilience', () => {
   beforeEach(() => {
@@ -155,26 +183,15 @@ describe('sales routes resilience', () => {
     mocks.variantImageListByVariant.mockResolvedValue([]);
     mocks.orderGetFiles.mockResolvedValue([]);
     mocks.orderTimelineGetTimeline.mockResolvedValue([]);
+    mocks.orderTimelineCreateInsertStatement.mockImplementation((orderId, entry) => ({
+      sql: 'INSERT INTO order_timeline',
+      params: [orderId, entry],
+    }));
     mocks.orderMarkAsRead.mockResolvedValue(true);
     mocks.orderSetUnread.mockResolvedValue(true);
-    mocks.processOrderUpdate.mockResolvedValue({
-      success: true,
-      hasChanges: true,
-      outboxEvents: [
-        {
-          event_type: 'order_updated_by_sales',
-          aggregate_type: 'order',
-          aggregate_id: 'o-1',
-          payload: {
-            order_id: 'o-1',
-            order_no: 'SO-1',
-            salesperson_id: 'sp-1',
-            actor_name: 'Alice',
-          },
-        },
-      ],
-    });
     mocks.demandSyncOrderTransition.mockResolvedValue(undefined);
+    mocks.demandBuildSyncStatements.mockReturnValue({ statements: [], affectedVariantIds: [] });
+    mocks.demandRefreshProjectionsByVariantIds.mockResolvedValue(undefined);
   });
 
   it('returns consistent error payload for variant validation failure', async () => {
@@ -374,6 +391,7 @@ describe('sales routes resilience', () => {
       dimension_map: { 'dim-color': '颜色', 'dim-size': '尺码' },
     });
 
+    const db = createDbMock();
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders',
@@ -388,27 +406,27 @@ describe('sales routes resilience', () => {
           fileIds: [],
         }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(201);
-    expect(mocks.orderCreate).toHaveBeenCalledWith(
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const insertOrderStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO orders')
+    );
+    expect(insertOrderStmt).toBeTruthy();
+    expect(insertOrderStmt.params).toContain(3);
+    expect(insertOrderStmt.params).toContain('p-1');
+    expect(insertOrderStmt.params).toContain('v-1');
+    const serializedData = JSON.parse(insertOrderStmt.params[4]);
+    expect(serializedData.stockSnapshot).toBe(0);
+    expect(serializedData.lines[0]).toEqual(
       expect.objectContaining({
-        quantity: 3,
         productId: 'p-1',
         variantId: 'v-1',
-        data: expect.objectContaining({
-          stockSnapshot: 0,
-        }),
-        lines: [
-          expect.objectContaining({
-            productId: 'p-1',
-            variantId: 'v-1',
-            quantity: 3,
-            stockSnapshot: 0,
-          }),
-        ],
+        quantity: 3,
+        stockSnapshot: 0,
       })
     );
   });
@@ -451,9 +469,17 @@ describe('sales routes resilience', () => {
 
   it('creates multi-line combined sales pre-order mixing in-stock and out-of-stock active variants with stockSnapshots', async () => {
     mocks.dimensionGetMap.mockResolvedValue({ 'dim-color': '颜色', 'dim-size': '尺码' });
+    const executedBatches = [];
     const multiDb = {
+      executedBatches,
       prepare: vi.fn((sql) => {
-        const makeExec = () => ({
+        const statement = {
+          sql,
+          params: [],
+          bind: vi.fn((...params) => {
+            statement.params = params;
+            return statement;
+          }),
           all: vi.fn(async () => {
             if (sql.includes('FROM products')) {
               return {
@@ -499,11 +525,12 @@ describe('sales routes resilience', () => {
           }),
           first: vi.fn(async () => null),
           run: vi.fn(async () => ({ success: true, meta: { changes: 1 } })),
-        });
-        return {
-          bind: vi.fn(() => makeExec()),
-          ...makeExec(),
         };
+        return statement;
+      }),
+      batch: vi.fn(async (stmts) => {
+        executedBatches.push(stmts);
+        return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
       }),
     };
 
@@ -528,29 +555,30 @@ describe('sales routes resilience', () => {
     );
 
     expect(res.status).toBe(201);
-    expect(mocks.orderCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        quantity: 6,
-        productId: null,
-        variantId: null,
-        lines: [
-          expect.objectContaining({
-            productId: 'p-1',
-            variantId: 'v-in',
-            sku: 'SKU-IN-S',
-            quantity: 2,
-            stockSnapshot: 12,
-          }),
-          expect.objectContaining({
-            productId: 'p-2',
-            variantId: 'v-oos',
-            sku: 'SKU-OOS-L',
-            quantity: 4,
-            stockSnapshot: 0,
-          }),
-        ],
-      })
+    const insertOrderStmt = multiDb.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO orders')
     );
+    expect(insertOrderStmt).toBeTruthy();
+    expect(insertOrderStmt.params[8]).toBe(6);
+    expect(insertOrderStmt.params[15]).toBeNull();
+    expect(insertOrderStmt.params[16]).toBeNull();
+    const serializedData = JSON.parse(insertOrderStmt.params[4]);
+    expect(serializedData.lines).toEqual([
+      expect.objectContaining({
+        productId: 'p-1',
+        variantId: 'v-in',
+        sku: 'SKU-IN-S',
+        quantity: 2,
+        stockSnapshot: 12,
+      }),
+      expect.objectContaining({
+        productId: 'p-2',
+        variantId: 'v-oos',
+        sku: 'SKU-OOS-L',
+        quantity: 4,
+        stockSnapshot: 0,
+      }),
+    ]);
   });
 
   it('hydrates binding snapshot fields from variant options during salesperson create', async () => {
@@ -581,6 +609,7 @@ describe('sales routes resilience', () => {
       },
     });
 
+    const db = createDbMock();
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders',
@@ -595,29 +624,24 @@ describe('sales routes resilience', () => {
           fileIds: [],
         }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(201);
-    expect(mocks.orderCreate).toHaveBeenCalledWith(
+    const insertOrderStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO orders')
+    );
+    const serializedData = JSON.parse(insertOrderStmt.params[4]);
+    expect(insertOrderStmt.params[15]).toBe('p-1');
+    expect(insertOrderStmt.params[16]).toBe('v-1');
+    expect(serializedData).toEqual(
       expect.objectContaining({
-        productId: 'p-1',
-        variantId: 'v-1',
-        lines: [
-          expect.objectContaining({
-            productId: 'p-1',
-            variantId: 'v-1',
-            quantity: 1,
-          }),
-        ],
-        data: expect.objectContaining({
-          category: 'Outerwear',
-          sku: 'SKU-RED-M',
-          color: 'Red',
-          material: 'Cotton',
-          size: 'Size: M',
-        }),
+        category: 'Outerwear',
+        sku: 'SKU-RED-M',
+        color: 'Red',
+        material: 'Cotton',
+        size: 'Size: M',
       })
     );
   });
@@ -677,6 +701,7 @@ describe('sales routes resilience', () => {
       'dim-size': 'Size',
     });
 
+    const db = createDbMock();
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders',
@@ -691,21 +716,23 @@ describe('sales routes resilience', () => {
           fileIds: [],
         }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(201);
     expect(mocks.dimensionGetMap).toHaveBeenCalledWith('p-1');
-    expect(mocks.orderCreate).toHaveBeenCalledWith(
+    const insertOrderStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO orders')
+    );
+    const serializedData = JSON.parse(insertOrderStmt.params[4]);
+    expect(serializedData).toEqual(
       expect.objectContaining({
-        data: expect.objectContaining({
-          category: 'Tops',
-          sku: 'SKU-BLUE-L',
-          color: 'Blue',
-          material: 'Linen',
-          size: 'Size: L',
-        }),
+        category: 'Tops',
+        sku: 'SKU-BLUE-L',
+        color: 'Blue',
+        material: 'Linen',
+        size: 'Size: L',
       })
     );
   });
@@ -862,11 +889,12 @@ describe('sales routes resilience', () => {
     );
   });
 
-  it('enqueues sales read cache invalidation through outbox after GET /:id', async () => {
+  it('enqueues sales read cache invalidation through outbox after GET /:id only when unread', async () => {
     mocks.orderFindByIdAndSalesperson.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
       status: 'pending',
+      unreadBySales: true,
       currentData: {},
     });
 
@@ -895,6 +923,25 @@ describe('sales routes resilience', () => {
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
     expect(mocks.invalidateCache).not.toHaveBeenCalled();
+
+    // ORD-09：已读订单再次 GET 不应产生写放大
+    vi.clearAllMocks();
+    mocks.orderFindByIdAndSalesperson.mockResolvedValue({
+      id: 'o-1',
+      orderNo: 'SO-1',
+      status: 'pending',
+      unreadBySales: false,
+      currentData: {},
+    });
+    const resRead = await app.request(
+      'http://localhost/api/sales/token-1/orders/o-1',
+      { method: 'GET' },
+      { DB: createDbMock() },
+      { waitUntil }
+    );
+    expect(resRead.status).toBe(200);
+    expect(mocks.orderMarkAsRead).not.toHaveBeenCalled();
+    expect(mocks.publish).not.toHaveBeenCalled();
   });
 
   it('enqueues sales read cache invalidation through outbox after PATCH /:id/read', async () => {
@@ -947,7 +994,7 @@ describe('sales routes resilience', () => {
     expect(mocks.orderMarkAsRead).not.toHaveBeenCalled();
   });
 
-  it('invalidates manage order list cache after salesperson comment sets unread for admin', async () => {
+  it('atomically marks admin unread and enqueues outbox after salesperson comment', async () => {
     mocks.orderFindByIdAndSalesperson.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -955,6 +1002,7 @@ describe('sales routes resilience', () => {
       currentData: {},
     });
 
+    const db = createDbMock();
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders/o-1/comment',
@@ -963,24 +1011,19 @@ describe('sales routes resilience', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ comment: 'need review' }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.orderSetUnread).toHaveBeenCalledWith('o-1', 'sales');
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'order_comment_created_by_sales',
-        aggregate_id: 'o-1',
-        payload: expect.objectContaining({
-          order_id: 'o-1',
-          order_no: 'SO-1',
-          actor_name: 'Alice',
-          comment: 'need review',
-        }),
-      }),
-    ]);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const batchSqls = db.executedBatches[0].map((s) => String(s?.sql || ''));
+    expect(batchSqls.some((sql) => sql.includes('SET unread_by_admin = 1') && sql.includes('archived_at IS NULL'))).toBe(true);
+    const outboxStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO domain_outbox')
+    );
+    expect(outboxStmt).toBeTruthy();
+    expect(outboxStmt.params).toContain('order_comment_created_by_sales');
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),
@@ -988,7 +1031,8 @@ describe('sales routes resilience', () => {
     );
   });
 
-  it('enqueues order-created side effects through outbox for salesperson create', async () => {
+  it('enqueues order-created side effects through outbox atomically for salesperson create', async () => {
+    const db = createDbMock();
     const waitUntil = vi.fn();
     const app = createOrdersTestApp();
     const res = await app.request(
@@ -1002,21 +1046,17 @@ describe('sales routes resilience', () => {
           fileIds: [],
         }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil }
     );
 
     expect(res.status).toBe(201);
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'order_created_by_sales',
-        aggregate_type: 'order',
-        payload: expect.objectContaining({
-          salesperson_id: 'sp-1',
-          actor_name: 'Alice',
-        }),
-      }),
-    ]);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const outboxStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO domain_outbox')
+    );
+    expect(outboxStmt).toBeTruthy();
+    expect(outboxStmt.params).toContain('order_created_by_sales');
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
   });
@@ -1050,7 +1090,7 @@ describe('sales routes resilience', () => {
     expect(mocks.publish).not.toHaveBeenCalled();
   });
 
-  it('enqueues deferred order-update side effects through outbox for salesperson patch', async () => {
+  it('enqueues order-update side effects atomically through outbox for salesperson patch', async () => {
     mocks.orderFindByIdAndSalesperson.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -1061,6 +1101,9 @@ describe('sales routes resilience', () => {
       currentData: { name: 'A' },
     });
 
+    const db = createDbMock({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: 'v-1', quantity: 1, archived_at: null },
+    });
     const waitUntil = vi.fn();
     const app = createOrdersTestApp();
     const res = await app.request(
@@ -1070,22 +1113,17 @@ describe('sales routes resilience', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates: { remark: 'next' }, reason: 'customer changed' }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        deferNotifications: true,
-      })
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const outboxStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO domain_outbox')
     );
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'order_updated_by_sales',
-        aggregate_id: 'o-1',
-      }),
-    ]);
+    expect(outboxStmt).toBeTruthy();
+    expect(outboxStmt.params).toContain('order_updated_by_sales');
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
   });
@@ -1109,6 +1147,9 @@ describe('sales routes resilience', () => {
       },
     });
 
+    const db = createDbMock({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: 'v-1', quantity: 1, archived_at: null },
+    });
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders/o-1',
@@ -1129,16 +1170,24 @@ describe('sales routes resilience', () => {
           },
         }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
     expect(mocks.productFindById).not.toHaveBeenCalled();
     expect(mocks.productVariantFindByIdAndProductId).not.toHaveBeenCalled();
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders SET')
+    );
+    expect(updateStmt).toBeTruthy();
+    const updatedData = JSON.parse(updateStmt.params[0]);
+    expect(updatedData).toEqual(
       expect.objectContaining({
-        updates: { remark: 'next' },
+        name: 'Frozen Name',
+        brand: 'Frozen Brand',
+        sku: 'FROZEN-SKU',
+        remark: 'next',
       })
     );
   });
@@ -1160,6 +1209,7 @@ describe('sales routes resilience', () => {
       },
     });
 
+    const db = createDbMock();
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders/o-1',
@@ -1173,14 +1223,14 @@ describe('sales routes resilience', () => {
           },
         }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(400);
     const payload = await res.json();
     expect(payload.error).toContain('销售端暂不支持多商品明细');
-    expect(mocks.processOrderUpdate).not.toHaveBeenCalled();
+    expect(db.batch).not.toHaveBeenCalled();
   });
 
   it('allows salesperson patch when rebinding to an out-of-stock active variant', async () => {
@@ -1207,6 +1257,9 @@ describe('sales routes resilience', () => {
       available_quantity: 0,
     });
 
+    const db = createDbMock({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: 'v-old', quantity: 1, archived_at: null },
+    });
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders/o-1',
@@ -1220,20 +1273,18 @@ describe('sales routes resilience', () => {
           updates: { remark: 'next' },
         }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.processOrderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        productId: 'p-1',
-        variantId: 'v-1',
-      })
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders SET')
     );
+    expect(updateStmt.params).toContain('v-1');
   });
 
-  it('passes null variantId to demand sync when salesperson unbinds a product', async () => {
+  it('clears variantId and passes null binding into atomic batch when salesperson unbinds a product', async () => {
     mocks.orderFindByIdAndSalesperson.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
@@ -1245,6 +1296,9 @@ describe('sales routes resilience', () => {
       currentData: { name: 'A' },
     });
 
+    const db = createDbMock({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: 'v-old', quantity: 1, archived_at: null },
+    });
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders/o-1',
@@ -1258,51 +1312,50 @@ describe('sales routes resilience', () => {
           updates: { remark: 'manual order now' },
         }),
       },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil: vi.fn() }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.demandSyncOrderTransition).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderId: 'o-1',
-        variantId: null,
-      })
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const updateStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('UPDATE orders SET')
     );
+    expect(updateStmt.sql).toContain('product_id = ?');
+    expect(updateStmt.sql).toContain('variant_id = ?');
+    expect(mocks.demandBuildSyncStatements).toHaveBeenCalled();
   });
 
-  it('enqueues order status change through outbox for salesperson void', async () => {
+  it('atomically voids order and enqueues outbox event for salesperson void', async () => {
     mocks.orderFindByIdAndSalesperson.mockResolvedValue({
       id: 'o-1',
       orderNo: 'SO-1',
       status: 'pending',
+      salespersonId: 'sp-1',
       quantity: 2,
       variantId: 'v-1',
       currentData: {},
     });
 
+    const db = createDbMock({
+      currentOrderRow: { id: 'o-1', status: 'pending', variant_id: 'v-1', quantity: 2, archived_at: null },
+    });
     const waitUntil = vi.fn();
     const app = createOrdersTestApp();
     const res = await app.request(
       'http://localhost/api/sales/token-1/orders/o-1',
       { method: 'DELETE' },
-      { DB: createDbMock() },
+      { DB: db },
       { waitUntil }
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.publish).toHaveBeenCalledWith([
-      expect.objectContaining({
-        event_type: 'order_status_changed_by_sales',
-        aggregate_id: 'o-1',
-        payload: expect.objectContaining({
-          order_id: 'o-1',
-          order_no: 'SO-1',
-          salesperson_id: 'sp-1',
-          status: 'void',
-        }),
-      }),
-    ]);
+    expect(db.batch).toHaveBeenCalledTimes(1);
+    const outboxStmt = db.executedBatches[0].find((s) =>
+      String(s?.sql || '').includes('INSERT INTO domain_outbox')
+    );
+    expect(outboxStmt).toBeTruthy();
+    expect(outboxStmt.params).toContain('order_status_changed_by_sales');
     expect(mocks.runOutboxPoller).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalled();
   });

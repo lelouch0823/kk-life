@@ -2,23 +2,27 @@
   <div ref="container" class="relative">
     <!-- Trigger -->
     <button
+      ref="trigger"
       type="button"
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="isOpen"
-      :aria-controls="listboxId"
+      :aria-controls="isOpen ? listboxId : undefined"
+      :aria-label="ariaLabel || undefined"
       :aria-activedescendant="
         isOpen && highlightedIndex >= 0 ? `${listboxId}-option-${highlightedIndex}` : undefined
       "
-      class="focus-visible:ring-primary/20 focus-visible:ring-2 focus:outline-none flex items-center gap-2 rounded-full border border-(--border-color) bg-(--bg-card) px-3 py-1.5 text-sm font-medium transition-colors hover:bg-(--bg-hover)"
+      :disabled="disabled"
+      class="flex items-center gap-2 rounded-full border border-(--border-control) bg-(--bg-card) px-3 py-1.5 text-sm font-medium text-(--text-main) transition-colors focus-visible:ring-2 focus-visible:ring-primary/25 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+      :class="disabled ? '' : 'hover:bg-(--bg-hover)'"
       @click="toggle"
       @keydown="handleKeydown"
     >
-      <span class="size-2 rounded-full" :class="getStatusColorClass(modelValue)"></span>
-      <span>{{ formatOrderStatusLabel(t, modelValue) }}</span>
+      <span class="size-2 shrink-0 rounded-full" :class="getStatusColorClass(modelValue)"></span>
+      <span>{{ resolveLabel(modelValue) }}</span>
       <AppIcon
         name="chevron-down"
-        class="text-secondary size-4 transition-transform duration-200"
+        class="size-4 text-(--text-secondary) transition-transform duration-200"
         :class="{ 'rotate-180': isOpen }"
       />
     </button>
@@ -28,10 +32,11 @@
       <div
         v-if="isOpen"
         :id="listboxId"
+        ref="listbox"
         role="listbox"
-        class="fixed z-[9999] overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) p-1 shadow-lg ring-1 ring-(--border-color)/40 focus:outline-none"
+        class="fixed overflow-auto rounded-lg border border-(--border-color) bg-(--bg-card) p-1 shadow-lg ring-1 ring-(--border-color)/40 focus:outline-none"
         :style="dropdownStyle"
-        :class="['max-h-60 w-48']"
+        @keydown.escape.prevent.stop="closeFromListbox"
       >
         <button
           v-for="(status, index) in options"
@@ -40,17 +45,18 @@
           type="button"
           role="option"
           :aria-selected="modelValue === status"
-          class="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-(--bg-hover)"
-          :class="{
-            'bg-(--bg-muted)': modelValue === status,
-            'bg-(--bg-hover)': highlightedIndex === index,
-          }"
+          class="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-(--text-main) transition-colors"
+          :class="getOptionClasses(status, index)"
           @click="select(status)"
           @mouseenter="highlightedIndex = index"
         >
-          <span class="size-2 rounded-full" :class="getStatusColorClass(status)"></span>
-          <span class="flex-1 text-left">{{ formatOrderStatusLabel(t, status) }}</span>
-          <AppIcon v-if="modelValue === status" name="check" class="text-primary size-4" />
+          <span class="size-2 shrink-0 rounded-full" :class="getStatusColorClass(status)"></span>
+          <span class="flex-1 text-left">{{ resolveLabel(status) }}</span>
+          <AppIcon
+            v-if="modelValue === status"
+            name="check"
+            class="size-4 shrink-0 text-(--color-primary-text)"
+          />
         </button>
       </div>
     </Teleport>
@@ -58,9 +64,9 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick, useId, useTemplateRef } from 'vue';
-import { useElementBounding } from '@vueuse/core';
+import { ref, computed, watch, onUnmounted, useId, useTemplateRef } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAnchoredFloating } from '@/composables/useAnchoredFloating';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { getStatusDotClass } from '@/design-system/toneContract';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
@@ -74,6 +80,19 @@ const props = defineProps({
     type: Array,
     required: true,
   },
+  /** 可选自定义文案格式化函数，缺省沿用订单状态文案以向后兼容 */
+  formatLabel: {
+    type: Function,
+    default: null,
+  },
+  disabled: {
+    type: Boolean,
+    default: false,
+  },
+  ariaLabel: {
+    type: String,
+    default: '',
+  },
 });
 
 const emit = defineEmits(['update:modelValue']);
@@ -82,64 +101,101 @@ const { t } = useI18n();
 const isOpen = ref(false);
 const highlightedIndex = ref(-1);
 const containerRef = useTemplateRef('container');
-const dropdownPosition = ref('bottom');
+const triggerRef = useTemplateRef('trigger');
+const listboxRef = useTemplateRef('listbox');
 const listboxId = useId();
 
-const DROPDOWN_WIDTH = 192; // w-48，与原样式保持一致
+const DROPDOWN_WIDTH = 192; // w-48
+const MAX_DROPDOWN_HEIGHT = 240;
 
-const { top, bottom, right, update } = useElementBounding(containerRef);
-
-const dropdownStyle = computed(() => {
-  const style = {
-    width: `${DROPDOWN_WIDTH}px`,
-    // 右对齐触发器（与原 right-0 行为一致），并夹紧在视口内
-    left: `${Math.max(8, right.value - DROPDOWN_WIDTH)}px`,
-  };
-  if (dropdownPosition.value === 'top') {
-    style.bottom = `${window.innerHeight - top.value + 4}px`;
-  } else {
-    style.top = `${bottom.value + 4}px`;
-  }
-  return style;
+const { coords, floatingStyle, update } = useAnchoredFloating({
+  referenceRef: containerRef,
+  floatingRef: listboxRef,
+  isOpen,
+  placement: 'bottom-end',
+  offset: 4,
+  fixedWidth: DROPDOWN_WIDTH,
+  estimatedHeight: MAX_DROPDOWN_HEIGHT,
+  zIndex: 'var(--z-popover, 200)',
 });
 
-const toggle = async () => {
-  if (!isOpen.value) {
-    isOpen.value = true;
-    // 高亮当前选中项，未选中时高亮第一项，与 Select 组件行为一致
-    const currentIndex = props.options.indexOf(props.modelValue);
-    highlightedIndex.value = currentIndex >= 0 ? currentIndex : 0;
-    await nextTick();
-    update();
-    const spaceBelow = window.innerHeight - bottom.value;
-    const spaceAbove = top.value;
-    // If space below is less than 200px and space above is larger, flip to top
-    if (spaceBelow < 200 && spaceAbove > spaceBelow) {
-      dropdownPosition.value = 'top';
-    } else {
-      dropdownPosition.value = 'bottom';
-    }
-  } else {
+const dropdownStyle = computed(() => {
+  const available = coords.value.maxHeight;
+  const maxHeight = available ? Math.min(MAX_DROPDOWN_HEIGHT, available) : MAX_DROPDOWN_HEIGHT;
+  return {
+    ...floatingStyle.value,
+    maxHeight: `${maxHeight}px`,
+  };
+});
+
+const resolveLabel = (status) => {
+  if (typeof props.formatLabel === 'function') {
+    return props.formatLabel(status);
+  }
+  return formatOrderStatusLabel(t, status);
+};
+
+const getOptionClasses = (status, index) => {
+  if (highlightedIndex.value === index) {
+    return 'bg-(--bg-hover)';
+  }
+  if (props.modelValue === status) {
+    return 'bg-(--bg-muted) font-medium hover:bg-(--bg-hover)';
+  }
+  return 'hover:bg-(--bg-hover)';
+};
+
+const open = () => {
+  if (props.disabled) return;
+  isOpen.value = true;
+  const currentIndex = props.options.indexOf(props.modelValue);
+  highlightedIndex.value = currentIndex >= 0 ? currentIndex : 0;
+  update();
+};
+
+const close = () => {
+  if (isOpen.value) {
     isOpen.value = false;
     highlightedIndex.value = -1;
   }
 };
 
+const closeFromListbox = () => {
+  close();
+  triggerRef.value?.focus?.();
+};
+
+const toggle = () => {
+  if (props.disabled) return;
+  if (!isOpen.value) {
+    open();
+  } else {
+    close();
+  }
+};
+
 const select = (status) => {
   emit('update:modelValue', status);
-  isOpen.value = false;
-  highlightedIndex.value = -1;
+  close();
+  triggerRef.value?.focus?.();
 };
 
 const handleKeydown = (event) => {
+  if (props.disabled) return;
   const optionCount = props.options.length;
+
+  if (event.key === 'Tab') {
+    if (isOpen.value) close();
+    return;
+  }
+
   if (optionCount === 0) return;
 
   switch (event.key) {
     case 'ArrowDown': {
       event.preventDefault();
       if (!isOpen.value) {
-        toggle();
+        open();
       } else {
         highlightedIndex.value = (highlightedIndex.value + 1) % optionCount;
         scrollToHighlighted();
@@ -149,19 +205,20 @@ const handleKeydown = (event) => {
     case 'ArrowUp': {
       event.preventDefault();
       if (!isOpen.value) {
-        toggle();
+        open();
       } else {
         highlightedIndex.value = (highlightedIndex.value - 1 + optionCount) % optionCount;
         scrollToHighlighted();
       }
       break;
     }
-    case 'Enter': {
+    case 'Enter':
+    case ' ': {
       event.preventDefault();
       if (isOpen.value && highlightedIndex.value >= 0 && highlightedIndex.value < optionCount) {
         select(props.options[highlightedIndex.value]);
       } else if (!isOpen.value) {
-        toggle();
+        open();
       }
       break;
     }
@@ -170,8 +227,7 @@ const handleKeydown = (event) => {
         event.preventDefault();
         // 阻止冒泡到 document 上的 Modal 键盘监听，避免收起下拉时连带关闭底层弹窗
         event.stopPropagation();
-        isOpen.value = false;
-        highlightedIndex.value = -1;
+        close();
       }
       break;
     }
@@ -195,8 +251,9 @@ const handleKeydown = (event) => {
 };
 
 const scrollToHighlighted = () => {
+  if (highlightedIndex.value < 0) return;
   const optionEl = document.getElementById(`${listboxId}-option-${highlightedIndex.value}`);
-  if (optionEl) {
+  if (optionEl && typeof optionEl.scrollIntoView === 'function') {
     optionEl.scrollIntoView({ block: 'nearest' });
   }
 };
@@ -206,21 +263,28 @@ const getStatusColorClass = (status) => {
   return getStatusDotClass(status);
 };
 
-// 点击外部关闭（Teleport 后需放行落在下拉容器内的点击）
+// 点击外部关闭（Teleport 后需放行落在下拉容器内的点击；仅打开态挂载监听）
 const handleClickOutside = (event) => {
-  if (containerRef.value && !containerRef.value.contains(event.target)) {
-    const dropdownEl = document.getElementById(listboxId);
-    if (dropdownEl && dropdownEl.contains(event.target)) return;
-    isOpen.value = false;
-    highlightedIndex.value = -1;
-  }
+  const target = event.target;
+  if (containerRef.value && containerRef.value.contains(target)) return;
+  if (listboxRef.value && listboxRef.value.contains(target)) return;
+  const dropdownEl = document.getElementById(listboxId);
+  if (dropdownEl && dropdownEl.contains(target)) return;
+  close();
 };
 
-onMounted(() => {
-  document.addEventListener('click', handleClickOutside);
+watch(isOpen, (val) => {
+  if (typeof document === 'undefined') return;
+  if (val) {
+    document.addEventListener('click', handleClickOutside);
+  } else {
+    document.removeEventListener('click', handleClickOutside);
+  }
 });
 
 onUnmounted(() => {
-  document.removeEventListener('click', handleClickOutside);
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('click', handleClickOutside);
+  }
 });
 </script>

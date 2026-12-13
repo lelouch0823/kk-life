@@ -1,5 +1,6 @@
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API, SALES_ORDER_PAGE_SIZE } from '@/utils/constants';
+import { isAbortError } from '@/utils/app-error';
 import { createIdempotencyKey } from '@/utils/idempotency';
 
 const toQueryString = (params: Record<string, unknown> = {}): string => {
@@ -19,8 +20,8 @@ const toQueryString = (params: Record<string, unknown> = {}): string => {
 const toErrorMessage = (payload: unknown, fallback: string = 'Request failed'): string => {
   if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
-    if (typeof obj.error === 'string') return obj.error;
-    if (typeof obj.message === 'string') return obj.message;
+    if (typeof obj.error === 'string' && obj.error) return obj.error;
+    if (typeof obj.message === 'string' && obj.message) return obj.message;
   }
   return fallback;
 };
@@ -40,22 +41,28 @@ export interface SalesProductFiltersMeta {
   series: string[];
 }
 
-export interface ApiResponse {
+export interface ApiResponse<T = unknown> {
   ok: boolean;
-  data: unknown;
+  data: T | null;
   pagination?: PaginationInfo | null;
   filters?: SalesProductFiltersMeta | null;
   error: string | null;
   status: number;
+  aborted?: boolean;
+}
+
+export interface SalesApiRequestOptions extends RequestInit {
+  timeout?: number;
+  skipRefresh?: boolean;
 }
 
 export function useSalesOrderApi() {
   const { requestSales } = useRequestAdapters();
 
-  const request = async (
+  const request = async <T = unknown>(
     url: string,
-    options: RequestInit & { timeout?: number; skipRefresh?: boolean } = {}
-  ): Promise<ApiResponse> => {
+    options: SalesApiRequestOptions = {}
+  ): Promise<ApiResponse<T>> => {
     try {
       const response = await requestSales(url, {
         credentials: 'include',
@@ -65,9 +72,9 @@ export function useSalesOrderApi() {
       const payload: Record<string, unknown> = await response.json();
 
       if (payload?.success) {
-        const result: ApiResponse = {
+        const result: ApiResponse<T> = {
           ok: true,
-          data: payload.data ?? null,
+          data: (payload.data as T) ?? null,
           pagination: (payload.pagination as PaginationInfo) ?? null,
           error: null,
           status,
@@ -85,6 +92,15 @@ export function useSalesOrderApi() {
         status,
       };
     } catch (error: unknown) {
+      if (isAbortError(error)) {
+        return {
+          ok: false,
+          data: null,
+          error: null,
+          status: 0,
+          aborted: true,
+        };
+      }
       const status =
         typeof error === 'object' && error !== null && 'status' in error
           ? Number((error as { status?: unknown }).status) || 0
@@ -105,7 +121,11 @@ export function useSalesOrderApi() {
     }
   };
 
-  const auth = (): Promise<ApiResponse> => request(API.SALES_AUTH);
+  const withSignal = (signal?: AbortSignal): SalesApiRequestOptions =>
+    signal ? { signal } : {};
+
+  const auth = (options: { signal?: AbortSignal } = {}): Promise<ApiResponse> =>
+    request(API.SALES_AUTH, withSignal(options.signal));
 
   const login = (
     username: string,
@@ -141,28 +161,34 @@ export function useSalesOrderApi() {
       method: 'POST',
     });
 
-  const sessions = (): Promise<ApiResponse> => request(API.SALES_SESSIONS);
+  const sessions = (options: { signal?: AbortSignal } = {}): Promise<ApiResponse> =>
+    request(API.SALES_SESSIONS, withSignal(options.signal));
 
   const revokeSession = (sid: string): Promise<ApiResponse> =>
     request(API.SALES_SESSION_REVOKE(sid), {
       method: 'DELETE',
     });
 
-  const list = (params: Record<string, unknown> = {}): Promise<ApiResponse> => {
+  const list = (
+    params: Record<string, unknown> = {},
+    options: { signal?: AbortSignal } = {}
+  ): Promise<ApiResponse> => {
     const query = toQueryString({
       page: params.page ?? 1,
       limit: params.limit ?? SALES_ORDER_PAGE_SIZE,
       search: params.search ?? '',
       status: params.status ?? '',
     });
-    return request(`${API.SALES_ORDER_LIST}?${query}`);
+    return request(`${API.SALES_ORDER_LIST}?${query}`, withSignal(options.signal));
   };
 
-  const detail = (id: string): Promise<ApiResponse> => request(API.SALES_ORDER_DETAIL(id));
+  const detail = (id: string, options: { signal?: AbortSignal } = {}): Promise<ApiResponse> =>
+    request(API.SALES_ORDER_DETAIL(id), withSignal(options.signal));
 
   const create = (
     payload: Record<string, unknown>,
-    idempotencyKey?: string
+    idempotencyKey?: string,
+    options: { signal?: AbortSignal } = {}
   ): Promise<ApiResponse> =>
     request(API.SALES_ORDER_CREATE, {
       method: 'POST',
@@ -171,6 +197,7 @@ export function useSalesOrderApi() {
         'Idempotency-Key': idempotencyKey || createIdempotencyKey(),
       },
       body: JSON.stringify(payload),
+      ...withSignal(options.signal),
     });
 
   const update = (id: string, payload: Record<string, unknown>): Promise<ApiResponse> =>
@@ -192,9 +219,13 @@ export function useSalesOrderApi() {
       body: JSON.stringify({ comment: commentText }),
     });
 
-  const stats = (): Promise<ApiResponse> => request(API.SALES_STATS);
+  const stats = (options: { signal?: AbortSignal } = {}): Promise<ApiResponse> =>
+    request(API.SALES_STATS, withSignal(options.signal));
 
-  const products = (params: Record<string, unknown> = {}): Promise<ApiResponse> => {
+  const products = (
+    params: Record<string, unknown> = {},
+    options: { signal?: AbortSignal } = {}
+  ): Promise<ApiResponse> => {
     const query = toQueryString({
       search: params.search ?? '',
       brand: params.brand ?? params.brands ?? '',
@@ -207,15 +238,23 @@ export function useSalesOrderApi() {
       page: params.page ?? 1,
       limit: params.limit ?? 12,
     });
-    return request(`${API.SALES_PRODUCTS}?${query}`);
+    return request(`${API.SALES_PRODUCTS}?${query}`, withSignal(options.signal));
   };
 
   const productDetail = (
     productId: string,
-    { includeOutOfStock = false }: { includeOutOfStock?: boolean } = {}
+    {
+      includeOutOfStock = false,
+      storeId = null,
+      signal,
+    }: { includeOutOfStock?: boolean; storeId?: string | null; signal?: AbortSignal } = {}
   ): Promise<ApiResponse> => {
-    const suffix = includeOutOfStock ? '?includeOutOfStock=1' : '';
-    return request(`${API.SALES_PRODUCT_DETAIL(productId)}${suffix}`);
+    const query = toQueryString({
+      includeOutOfStock: includeOutOfStock ? '1' : '',
+      storeId: storeId || '',
+    });
+    const suffix = query ? `?${query}` : '';
+    return request(`${API.SALES_PRODUCT_DETAIL(productId)}${suffix}`, withSignal(signal));
   };
 
   return {

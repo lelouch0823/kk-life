@@ -55,19 +55,23 @@ describe('WebhookDeliveryService', () => {
       }),
     });
 
-    expect(signPayload).toHaveBeenCalledTimes(1);
+    expect(signPayload).toHaveBeenCalledTimes(2);
     expect(webhookRepo.getDeliveryStates).toHaveBeenCalledWith(['evt-1:wh-1:v1']);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://example.com/hook',
       expect.objectContaining({
         method: 'POST',
         redirect: 'manual',
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-          'X-Custom': '1',
-          'X-Webhook-Signature': 'sig-1',
-        }),
       })
+    );
+    const sentHeaders = fetchMock.mock.calls[0][1].headers;
+    expect(sentHeaders).toBeInstanceOf(Headers);
+    expect(sentHeaders.get('Content-Type')).toBe('application/json');
+    expect(sentHeaders.get('X-Custom')).toBe('1');
+    expect(sentHeaders.get('X-Webhook-Signature')).toBe('sig-1');
+    expect(sentHeaders.get('X-Webhook-Timestamp')).toBe(String(Math.floor(1710000022222 / 1000)));
+    expect(sentHeaders.get('X-Webhook-Signature-V2')).toBe(
+      `t=${Math.floor(1710000022222 / 1000)},v1=sig-1`
     );
     expect(webhookRepo.logAttempt).toHaveBeenCalledWith(
       expect.objectContaining({

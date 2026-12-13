@@ -2,7 +2,7 @@
   <section
     data-surface-section
     :data-surface-variant="variant"
-    class="min-w-0 rounded-2xl border border-(--border-color) bg-(--bg-card)"
+    class="min-w-0 rounded-2xl border border-(--border-color)"
     :class="sectionClass"
   >
     <header
@@ -12,7 +12,7 @@
     >
       <div class="min-w-0 flex-1">
         <slot name="header">
-          <h3 class="text-base font-semibold whitespace-nowrap text-(--text-main)">{{ title }}</h3>
+          <h3 class="truncate text-base font-semibold text-(--text-main)">{{ title }}</h3>
           <p v-if="description" class="mt-1 text-sm leading-6 text-(--text-secondary)">
             {{ description }}
           </p>
@@ -21,7 +21,7 @@
       <div
         v-if="$slots.actions"
         data-surface-section-actions
-        class="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+        class="flex max-w-full min-w-0 flex-wrap items-center gap-2"
       >
         <slot name="actions" />
       </div>
@@ -60,6 +60,6 @@ const sectionClass = computed(() => {
     return 'bg-(--bg-muted)/35';
   }
 
-  return 'shadow-card transition-shadow duration-200 hover:shadow-md';
+  return 'bg-(--bg-card) shadow-card transition-shadow duration-200 hover:shadow-md';
 });
 </script>

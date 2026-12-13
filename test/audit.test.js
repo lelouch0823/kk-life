@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { getAuditContext, logAudit } from '../functions/api/utils/audit.js';
-import { getRequestAuditContext } from '../functions/lib/hono/_shared/audit-helpers.js';
+import {
+  getRequestAuditContext,
+  recordAuditEvent,
+} from '../functions/lib/hono/_shared/audit-helpers.js';
 import { app } from '../functions/lib/hono/app.js';
 import { mockEnv } from './utils/mocks.js';
 import { generateJWT } from '../functions/api/utils/auth.js';
@@ -8,24 +10,26 @@ import { errorHandler } from '../functions/lib/hono/middleware/errorHandler.js';
 import { declareAuditRoute } from '../functions/lib/hono/_shared/audit-route-contract.js';
 
 describe('Audit Log Utility', () => {
-  it('getAuditContext should extract user and IP correctly', () => {
+  it('getRequestAuditContext should extract user and IP correctly', () => {
     const mockContext = {
       get: (key) => {
-        if (key === 'user') return { id: 'user_123' };
+        if (key === 'user') return { id: 'user_123', name: 'Alice', type: 'user', role: 'admin' };
+        return null;
       },
       req: {
         header: (name) => {
           if (name === 'CF-Connecting-IP') return '1.2.3.4';
+          return null;
         },
       },
     };
 
-    const context = getAuditContext(mockContext);
-    expect(context.userId).toBe('user_123');
-    expect(context.ip).toBe('1.2.3.4');
+    const context = getRequestAuditContext(mockContext);
+    expect(context.actor_id).toBe('user_123');
+    expect(context.ip_address).toBe('1.2.3.4');
   });
 
-  it('getAuditContext should handle anonymous users and missing headers', () => {
+  it('getRequestAuditContext should handle anonymous users and missing headers', () => {
     const mockContext = {
       get: () => null,
       req: {
@@ -33,9 +37,9 @@ describe('Audit Log Utility', () => {
       },
     };
 
-    const context = getAuditContext(mockContext);
-    expect(context.userId).toBe('anonymous');
-    expect(context.ip).toBe('unknown');
+    const context = getRequestAuditContext(mockContext);
+    expect(context.actor_id).toBe('anonymous');
+    expect(context.ip_address).toBe('unknown');
   });
 
   it('getRequestAuditContext should prefer trusted server context over forgeable headers', () => {
@@ -67,28 +71,7 @@ describe('Audit Log Utility', () => {
     expect(context.trace_id).toBe(null);
   });
 
-  it('logAudit should prepare and run the correct SQL', async () => {
-    const mockDb = {
-      prepare: vi.fn().mockReturnValue({
-        bind: vi.fn().mockReturnValue({
-          run: vi.fn().mockResolvedValue({ success: true }),
-        }),
-      }),
-    };
-
-    await logAudit(mockDb, {
-      userId: 'op_user',
-      action: 'test_action',
-      targetType: 'test_target',
-      targetId: 'target_123',
-      payload: { key: 'value' },
-      ip: '127.0.0.1',
-    });
-
-    expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO audit_logs'));
-  });
-
-  it('logAudit should write normalized unified audit fields', async () => {
+  it('recordAuditEvent should prepare and write normalized unified audit fields', async () => {
     const bind = vi.fn().mockReturnValue({
       run: vi.fn().mockResolvedValue({ success: true }),
     });
@@ -96,22 +79,22 @@ describe('Audit Log Utility', () => {
       prepare: vi.fn().mockReturnValue({ bind }),
     };
 
-    await logAudit(mockDb, {
-      userId: 'op_user',
+    await recordAuditEvent(mockDb, {
+      actor_type: 'admin',
+      actor_id: 'op_user',
+      actor_name: 'Operator',
       action: 'order.update',
-      targetType: 'order',
-      targetId: 'order_123',
-      payload: {
-        actor_type: 'admin',
-        actor_id: 'op_user',
-        domain: 'orders',
-        result: 'success',
-        severity: 'high',
-        changes_json: { before: { status: 'pending' }, after: { status: 'done' } },
-      },
-      ip: '127.0.0.1',
+      domain: 'orders',
+      result: 'success',
+      severity: 'high',
+      target_type: 'order',
+      target_id: 'order_123',
+      changes_json: { before: { status: 'pending' }, after: { status: 'done' } },
+      metadata_json: { key: 'value' },
+      ip_address: '127.0.0.1',
     });
 
+    expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO audit_logs'));
     expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('actor_type'));
     expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('domain'));
     expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('changes_json'));

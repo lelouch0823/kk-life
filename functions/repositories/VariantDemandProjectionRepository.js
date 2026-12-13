@@ -1,4 +1,4 @@
-import { chunkArray } from '../lib/db/batch.js';
+import { chunkArray, executeAtomicBatch } from '../lib/db/batch.js';
 import { D1_CHUNK_SIZE } from '../api/utils/constants.js';
 const ACTIVE_STATUS_SQL = "('confirmed', 'production', 'shipping', 'arrived')";
 const REMAINING_DEMAND_EXPR = 'MAX(ol.ordered_qty - ol.cancelled_qty - ol.shipped_qty, 0)';
@@ -97,7 +97,7 @@ export class VariantDemandProjectionRepository {
       // DELETE 与 INSERT 必须在同一个 D1 batch（原子）：分开执行时，
       // 中途失败会让并发读者看到空投影，且两个并发刷新会交错触发 PK 冲突
       // （审查 C-M7，与 VariantSnapshotProjectionRefreshService 同范式）
-      await this.db.batch([
+      await executeAtomicBatch(this.db, [
         this.db
           .prepare(`DELETE FROM variant_demand_projection WHERE variant_id IN (${placeholders})`)
           .bind(...idChunk),

@@ -43,6 +43,7 @@ export default {
   minutesAgo: '{count}分钟前',
   hoursAgo: '{count}小时前',
   unknown: '未知',
+  other: '其他',
   noData: '暂无数据',
   fileName: '文件名',
   fileType: '类型',

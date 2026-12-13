@@ -1,4 +1,16 @@
-import { ref } from 'vue';
+/**
+ * 销售端订单查询与命令状态机（SOTA 分离查询态/变更态 + 幂等指纹轮换 + 异常兜底）
+ *
+ * - 修复原版缺少 try/catch 导致 action 抛错时永久卡死 LOADING；
+ * - 修复原版仅识别 Array.isArray(data) 导致 { orders: [...] } 结构被误判为 EMPTY；
+ * - 内置 createIdempotencyKeyTracker()：同载荷超时/5xx 失败重试复用同键；载荷修改或 4xx 业务拒单自动轮换新键，根治 409 锁死；
+ * - 支持查询类操作（loadOrders / loadDetail）AbortController 取消过时在途请求，且与写命令（createOrder / comment）互不踩踏状态。
+ *
+ * @module composables/sales/useSalesOrderStateMachine
+ */
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue';
+import { isAbortError } from '@/utils/app-error';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 
 const STATES = {
   IDLE: 'idle',
@@ -9,28 +21,49 @@ const STATES = {
   RECOVERING: 'recovering',
 } as const;
 
-type StateValue = typeof STATES[keyof typeof STATES];
+export type StateValue = (typeof STATES)[keyof typeof STATES];
 
 /** 状态机结果接口 */
-interface StateMachineResult<T = unknown> {
+export interface StateMachineResult<T = unknown> {
   ok: boolean;
   data: T | null;
   error: string | null;
+  status?: number;
+  aborted?: boolean;
+  idempotencyKey?: string;
+}
+
+export interface ActionRuntimeContext {
+  signal?: AbortSignal;
+  idempotencyKey?: string;
 }
 
 /** 状态机动作接口 */
-interface StateMachineActions {
-  loadOrders?: (payload: unknown) => Promise<StateMachineResult>;
-  createOrder?: (payload: unknown) => Promise<StateMachineResult>;
-  loadDetail?: (payload: unknown) => Promise<StateMachineResult>;
-  comment?: (payload: unknown) => Promise<StateMachineResult>;
+export interface StateMachineActions {
+  loadOrders?: (
+    payload?: unknown,
+    context?: ActionRuntimeContext
+  ) => Promise<StateMachineResult | undefined>;
+  createOrder?: (
+    payload?: unknown,
+    context?: ActionRuntimeContext
+  ) => Promise<StateMachineResult | undefined>;
+  loadDetail?: (
+    payload?: unknown,
+    context?: ActionRuntimeContext
+  ) => Promise<StateMachineResult | undefined>;
+  comment?: (
+    payload?: unknown,
+    context?: ActionRuntimeContext
+  ) => Promise<StateMachineResult | undefined>;
 }
 
-/** API 返回的原始结果结构 */
 interface RawResult {
   ok?: boolean;
   data?: unknown;
   error?: string | null;
+  status?: number;
+  aborted?: boolean;
   [key: string]: unknown;
 }
 
@@ -43,21 +76,80 @@ const normalizeResult = (result: unknown): StateMachineResult => {
     ok: Boolean(raw.ok),
     data: raw.data ?? null,
     error: raw.error || null,
+    ...(typeof raw.status === 'number' ? { status: raw.status } : {}),
+    ...(raw.aborted ? { aborted: true } : {}),
   };
 };
+
+function extractOrdersArray(data: unknown): unknown[] {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === 'object' && 'orders' in data) {
+    const nested = (data as { orders?: unknown }).orders;
+    if (Array.isArray(nested)) return nested;
+  }
+  return [];
+}
 
 export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
   const state = ref<StateValue>(STATES.IDLE);
   const error = ref<string | null>(null);
-  let transitionRequestId = 0;
+  const mutationState = ref<StateValue>(STATES.IDLE);
+  const mutationError = ref<string | null>(null);
+  const isSubmitting = computed(() => mutationState.value === STATES.RECOVERING);
 
-  const runTransition = async (actionName: string, actionRunner: () => Promise<StateMachineResult | undefined>, loadingState: StateValue = STATES.LOADING): Promise<StateMachineResult> => {
-    const requestId = ++transitionRequestId;
-    state.value = loadingState;
+  const createOrderKeyTracker = createIdempotencyKeyTracker();
+
+  let queryRequestId = 0;
+  let mutationRequestId = 0;
+  let activeQueryController: AbortController | null = null;
+  let lastQueryPayload: unknown;
+  let lastDetailPayload: unknown;
+
+  const abortActiveQuery = (): void => {
+    if (activeQueryController) {
+      activeQueryController.abort();
+      activeQueryController = null;
+    }
+  };
+
+  const resetCreateIdempotencyKey = (): void => {
+    createOrderKeyTracker.reset();
+  };
+
+  const runQueryTransition = async (
+    actionName: 'loadOrders' | 'loadDetail',
+    actionRunner: (context: ActionRuntimeContext) => Promise<StateMachineResult | undefined>
+  ): Promise<StateMachineResult> => {
+    abortActiveQuery();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeQueryController = controller;
+    const requestId = ++queryRequestId;
+
+    state.value = STATES.LOADING;
     error.value = null;
 
-    const result = normalizeResult(await actionRunner());
-    if (requestId !== transitionRequestId) {
+    let result: StateMachineResult;
+    try {
+      const raw = await actionRunner({ ...(controller ? { signal: controller.signal } : {}) });
+      result = normalizeResult(raw);
+    } catch (err: unknown) {
+      if (isAbortError(err)) {
+        result = { ok: false, data: null, error: null, aborted: true };
+      } else {
+        const message = err instanceof Error ? err.message : 'Operation failed';
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? Number((err as { status?: unknown }).status) || 0
+            : 0;
+        result = { ok: false, data: null, error: message, ...(status ? { status } : {}) };
+      }
+    } finally {
+      if (activeQueryController === controller) {
+        activeQueryController = null;
+      }
+    }
+
+    if (requestId !== queryRequestId || result.aborted) {
       return result;
     }
 
@@ -68,7 +160,7 @@ export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
     }
 
     if (actionName === 'loadOrders') {
-      const orders = Array.isArray(result.data) ? result.data : [];
+      const orders = extractOrdersArray(result.data);
       state.value = orders.length > 0 ? STATES.READY : STATES.EMPTY;
       return result;
     }
@@ -77,33 +169,119 @@ export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
     return result;
   };
 
-  const loadOrders = (payload: unknown): Promise<StateMachineResult> =>
-    runTransition('loadOrders', () => actions.loadOrders?.(payload), STATES.LOADING);
+  const runMutationTransition = async (
+    actionName: 'createOrder' | 'comment',
+    actionRunner: (context: ActionRuntimeContext) => Promise<StateMachineResult | undefined>,
+    idempotencyKey?: string
+  ): Promise<StateMachineResult> => {
+    const requestId = ++mutationRequestId;
+    mutationState.value = STATES.RECOVERING;
+    mutationError.value = null;
 
-  const createOrder = (payload: unknown): Promise<StateMachineResult> =>
-    runTransition('createOrder', () => actions.createOrder?.(payload), STATES.RECOVERING);
+    let result: StateMachineResult;
+    try {
+      const raw = await actionRunner({
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      result = normalizeResult(raw);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Operation failed';
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: unknown }).status) || 0
+          : 0;
+      result = { ok: false, data: null, error: message, ...(status ? { status } : {}) };
+    }
 
-  const loadDetail = (payload: unknown): Promise<StateMachineResult> =>
-    runTransition('loadDetail', () => actions.loadDetail?.(payload), STATES.LOADING);
+    if (idempotencyKey) {
+      result.idempotencyKey = idempotencyKey;
+    }
 
-  const comment = (payload: unknown): Promise<StateMachineResult> =>
-    runTransition('comment', () => actions.comment?.(payload), STATES.RECOVERING);
+    // 幂等键生命周期：成功或明确 4xx 确定态拒单（排除 408 请求超时与 429 限流）时立即轮换/清空，
+    // 网络错误、408、429 或 5xx 保留原键允许同键安全重放
+    if (actionName === 'createOrder') {
+      const status = Number(result.status || 0);
+      const isDefinite4xx = status >= 400 && status < 500 && status !== 408 && status !== 429;
+      if (result.ok || isDefinite4xx) {
+        createOrderKeyTracker.reset();
+      }
+    }
+
+    if (requestId !== mutationRequestId) {
+      return result;
+    }
+
+    if (!result.ok) {
+      mutationState.value = STATES.ERROR;
+      mutationError.value = result.error || 'Operation failed';
+      return result;
+    }
+
+    mutationState.value = STATES.READY;
+    return result;
+  };
+
+  const loadOrders = (payload?: unknown): Promise<StateMachineResult> => {
+    lastQueryPayload = payload;
+    return runQueryTransition('loadOrders', (ctx) =>
+      actions.loadOrders ? actions.loadOrders(payload, ctx) : Promise.resolve(undefined)
+    );
+  };
+
+  const loadDetail = (payload?: unknown): Promise<StateMachineResult> => {
+    lastDetailPayload = payload;
+    return runQueryTransition('loadDetail', (ctx) =>
+      actions.loadDetail ? actions.loadDetail(payload, ctx) : Promise.resolve(undefined)
+    );
+  };
+
+  const createOrder = (
+    payload?: unknown,
+    options: { idempotencyKey?: string } = {}
+  ): Promise<StateMachineResult> => {
+    const resolvedKey = createOrderKeyTracker.resolve(payload ?? {}, options.idempotencyKey);
+    return runMutationTransition(
+      'createOrder',
+      (ctx) =>
+        actions.createOrder ? actions.createOrder(payload, ctx) : Promise.resolve(undefined),
+      resolvedKey
+    );
+  };
+
+  const comment = (payload?: unknown): Promise<StateMachineResult> =>
+    runMutationTransition('comment', (ctx) =>
+      actions.comment ? actions.comment(payload, ctx) : Promise.resolve(undefined)
+    );
 
   const retry = (targetAction: string = 'loadOrders', payload?: unknown): Promise<StateMachineResult> => {
     if (targetAction === 'createOrder') return createOrder(payload);
-    if (targetAction === 'loadDetail') return loadDetail(payload);
+    if (targetAction === 'loadDetail') return loadDetail(payload ?? lastDetailPayload);
     if (targetAction === 'comment') return comment(payload);
-    return loadOrders(payload);
+    return loadOrders(payload ?? lastQueryPayload);
   };
+
+  const dispose = (): void => {
+    abortActiveQuery();
+    createOrderKeyTracker.reset();
+  };
+
+  if (getCurrentScope()) {
+    onScopeDispose(dispose);
+  }
 
   return {
     state,
     error,
+    mutationState,
+    mutationError,
+    isSubmitting,
     states: STATES,
     loadOrders,
     createOrder,
     loadDetail,
     comment,
     retry,
+    resetCreateIdempotencyKey,
+    abortActiveQuery,
   };
 }

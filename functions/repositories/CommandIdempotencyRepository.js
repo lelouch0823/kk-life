@@ -59,8 +59,8 @@ export class CommandIdempotencyRepository {
         record.scope_key,
         record.idempotency_key,
         record.command_id,
-        record.request_fingerprint,
-        record.response_json,
+        record.request_fingerprint ?? '',
+        record.response_json ?? null,
         record.status,
         record.created_at,
         record.updated_at
@@ -216,8 +216,31 @@ export class CommandIdempotencyRepository {
     };
   }
 
+  /**
+   * 仅删除仍处于 in_flight 的命令预留记录（绝不删除 committed 终态记录）。
+   */
+  buildAbortInFlightCommandStatement(commandId) {
+    return this.db
+      .prepare("DELETE FROM command_idempotency WHERE command_id = ? AND status = 'in_flight'")
+      .bind(commandId);
+  }
+
+  /**
+   * 仅释放资源锁（idempotency_key = '__resource_lock__' 且仍处于 in_flight）。
+   */
+  buildReleaseResourceLockStatement(commandId) {
+    return this.db
+      .prepare(
+        "DELETE FROM command_idempotency WHERE command_id = ? AND idempotency_key = '__resource_lock__' AND status = 'in_flight'"
+      )
+      .bind(commandId);
+  }
+
+  /**
+   * 安全代理至 buildAbortInFlightCommandStatement（防止误删 committed 记录）。
+   */
   buildDeleteStatement(commandId) {
-    return this.db.prepare('DELETE FROM command_idempotency WHERE command_id = ?').bind(commandId);
+    return this.buildAbortInFlightCommandStatement(commandId);
   }
 
   /**

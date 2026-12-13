@@ -1,10 +1,11 @@
 /**
- * 最近访问记录管理
+ * 最近访问记录管理（支持按账号隔离 + 全局两阶段会话清理）
  * @module composables/useRecentViews
  */
 import { ref, computed, type Ref, type ComputedRef } from 'vue';
 import { storageGet, storageRemove, storageSet } from '@/utils/storage';
-import { registerSessionCleanup } from '@/utils/session-cleanup';
+import { registerSessionStore } from '@/utils/session-cleanup';
+import { useAuth } from '@/composables/useAuth';
 
 /** 访问记录类型 */
 export type RecentViewType = 'order' | 'product' | 'customer';
@@ -18,17 +19,27 @@ export interface RecentView {
 }
 
 const STORAGE_KEY = 'kk-recent-views';
+const STORAGE_PREFIX = `${STORAGE_KEY}:`;
 const MAX_ITEMS = 10;
 
 // 模块级单例状态（使用 ref 保证响应式）
 const recentViewsData: Ref<RecentView[] | null> = ref(null);
+let loadedStorageKey = '';
+
+function resolveCurrentStorageKey(): string {
+  const userId = String(useAuth().currentUser?.value?.id ?? '').trim();
+  return userId ? `${STORAGE_PREFIX}${userId}` : STORAGE_KEY;
+}
 
 /**
- * 获取存储的最近访问记录（懒加载）
+ * 获取存储的最近访问记录（懒加载，按账号分桶）
  */
 function loadViews(): RecentView[] {
-  if (recentViewsData.value === null) {
-    recentViewsData.value = storageGet<RecentView[]>(STORAGE_KEY, []) || [];
+  const key = resolveCurrentStorageKey();
+  if (recentViewsData.value === null || loadedStorageKey !== key) {
+    loadedStorageKey = key;
+    const stored = storageGet<RecentView[]>(key, []);
+    recentViewsData.value = Array.isArray(stored) ? stored : [];
   }
   return recentViewsData.value;
 }
@@ -37,8 +48,10 @@ function loadViews(): RecentView[] {
  * 持久化到 localStorage
  */
 function saveViews(views: RecentView[]): void {
+  const key = resolveCurrentStorageKey();
+  loadedStorageKey = key;
   recentViewsData.value = views;
-  storageSet(STORAGE_KEY, views);
+  storageSet(key, views);
 }
 
 /**
@@ -46,10 +59,17 @@ function saveViews(views: RecentView[]): void {
  */
 export function resetRecentViewsState(): void {
   recentViewsData.value = [];
+  if (loadedStorageKey) {
+    storageRemove(loadedStorageKey);
+  }
+  loadedStorageKey = '';
   storageRemove(STORAGE_KEY);
 }
 
-registerSessionCleanup(resetRecentViewsState);
+registerSessionStore({
+  clearMemoryAndTimers: resetRecentViewsState,
+  storageKeys: [STORAGE_KEY, { prefix: STORAGE_PREFIX }],
+});
 
 /**
  * 最近访问记录 composable
@@ -61,9 +81,9 @@ export function useRecentViews(): {
   removeView: (type: RecentViewType, id: string) => void;
   clearRecentViews: () => void;
 } {
-  /** 按时间排序的访问列表（最新在前，浅拷贝避免在 computed 中原地变异响应式数组） */
+  /** 按时间排序的访问列表（最新在前，不原地变异响应式数组） */
   const recentViews = computed<RecentView[]>(() => {
-    return [...loadViews()].sort((a, b) => b.timestamp - a.timestamp);
+    return loadViews().toSorted((a, b) => b.timestamp - a.timestamp);
   });
 
   /**
@@ -74,12 +94,12 @@ export function useRecentViews(): {
     if (!id || !title) return;
 
     const views = loadViews();
-    // 移除已有记录（去重）
     const filtered = views.filter((v) => !(v.type === type && v.id === id));
-    // 在头部插入新记录
-    filtered.unshift({ type, id, title, timestamp: Date.now() });
-    // 截断到最大数量
-    saveViews(filtered.slice(0, MAX_ITEMS));
+    const next: RecentView[] = [
+      { type, id, title, timestamp: Date.now() },
+      ...filtered,
+    ].slice(0, MAX_ITEMS);
+    saveViews(next);
   };
 
   /**

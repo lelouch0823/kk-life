@@ -9,9 +9,10 @@ import {
 import { normalizeLookupToken } from '../../../../../shared/utils/upstream-code-normalizer.js';
 import {
   isNonSellableBoutiqueCategory,
-  NON_SELLABLE_CATEGORY_IDS,
   SELLABLE_CATEGORY_TREE,
 } from '../../../../../shared/utils/category-taxonomy.js';
+import { safeWaitUntil } from '../../../../lib/async/wait-until.js';
+import { isProductInNonSellableCategory } from '../../../../services/SalesCatalogPolicy.js';
 import {
   matchTextWithPinyin,
   sanitizePinyinInput,
@@ -25,10 +26,7 @@ import { parsePagination } from '../../_shared/route-helpers.js';
 import { loadVariantReplenishmentMap } from '../_shared/variant-replenishment.js';
 import { VisualSearchService } from '../../../../services/visual-search/VisualSearchService.js';
 import { StoreInventoryService } from '../../../../services/StoreInventoryService.js';
-import {
-  loadSalesProductSummaries,
-  buildSalesProductCards,
-} from './_shared/product-card-builder.js';
+import { buildSalesProductCards } from './_shared/product-card-builder.js';
 
 const app = new Hono();
 
@@ -70,14 +68,11 @@ async function enforceVisualSearchPerUserRateLimit(c) {
     }
     visualRateMemory.set(check.key, nextCount);
     if (kv) {
-      const p = Promise.resolve(
-        kv.put(check.key, String(nextCount), { expirationTtl: check.ttl })
-      ).catch(() => {});
-      try {
-        c.executionCtx?.waitUntil(p);
-      } catch {
-        await p;
-      }
+      safeWaitUntil(
+        c,
+        () => kv.put(check.key, String(nextCount), { expirationTtl: check.ttl }),
+        'visual-search-rate-limit'
+      );
     }
   }
 
@@ -1037,49 +1032,25 @@ app.post('/visual-search', async (c) => {
     throw err;
   }
 
-  const productIds = searchResult.matches.map((m) => m.productRow.id).filter(Boolean);
-  const [summaryMap, upstreamCodesByProduct] = await Promise.all([
-    loadSalesProductSummaries(c.env.DB, productIds),
-    new VariantUpstreamCodeRepository(c.env.DB)
-      .listByProductIds(productIds)
-      .catch(() => new Map()),
-  ]);
+  const matches = Array.isArray(searchResult.matches) ? searchResult.matches : [];
+  const rawProductRows = [];
+  const matchMetaByProductId = new Map();
+  for (const match of matches) {
+    const productRow = match?.productRow;
+    if (!productRow?.id) continue;
+    rawProductRows.push(productRow);
+    if (!matchMetaByProductId.has(productRow.id)) {
+      const visualMeta = { ...match };
+      delete visualMeta.productRow;
+      matchMetaByProductId.set(productRow.id, visualMeta);
+    }
+  }
 
-  const items = searchResult.matches.map(({ productRow, visualMatch }) => {
-    const images = parseJsonArray(productRow.images, []);
-    const summary = summaryMap.get(productRow.id);
-    const upstreamRows = upstreamCodesByProduct.get(productRow.id) || [];
-    const primaryUpstreamCode =
-      upstreamRows.length > 0 ? toSalesUpstreamCodeDto(upstreamRows[0]) : null;
-    const itemPrice = Number(productRow.price);
-    const resolvedPrice =
-      summary?.price ??
-      (Number.isFinite(itemPrice) && itemPrice > 0 ? itemPrice : null) ??
-      primaryUpstreamCode?.standard_price ??
-      null;
-
-    return {
-      id: productRow.id,
-      name: productRow.name,
-      brand: productRow.brand || '',
-      series: productRow.series || '',
-      category: productRow.category || '',
-      spu: productRow.spu || '',
-      sku: summary?.sampleSku || productRow.spu || '',
-      price: resolvedPrice,
-      currency: productRow.currency || 'CNY',
-      images,
-      primaryImage: Array.isArray(images) && images.length > 0 ? images[0] : null,
-      availableQuantity: summary
-        ? summary.availableQuantity
-        : Number(productRow.available_quantity || 0),
-      replenishmentQuantity: summary ? summary.replenishmentQuantity : 0,
-      variantCount: summary ? summary.variantCount : 0,
-      primaryUpstreamCode,
-      matchedUpstreamCode: null,
-      visualMatch,
-    };
-  });
+  const baseCards = await buildSalesProductCards(c.env.DB, rawProductRows);
+  const items = baseCards.map((card) => ({
+    ...card,
+    ...(matchMetaByProductId.get(card.id) || {}),
+  }));
 
   return c.json({
     success: true,
@@ -1099,28 +1070,10 @@ app.get('/:id', withCache(30), async (c) => {
 
   const repo = new ProductRepository(env.DB);
   const product = await repo.findById(id);
-  let hasNonSellableCategoryLink = false;
-  if (product && env.DB && typeof env.DB.prepare === 'function') {
-    try {
-      const vmLink = await env.DB
-        .prepare(
-          `SELECT 1 AS hit FROM product_categories
-           WHERE product_id = ? AND category_id IN (SELECT value FROM json_each(?))
-           LIMIT 1`
-        )
-        .bind(id, JSON.stringify(NON_SELLABLE_CATEGORY_IDS))
-        .first();
-      hasNonSellableCategoryLink = Boolean(vmLink?.hit);
-    } catch {
-      hasNonSellableCategoryLink = false;
-    }
-  }
-  if (
-    !product ||
-    product.status !== 'active' ||
-    isNonSellableBoutiqueCategory(product.category) ||
-    hasNonSellableCategoryLink
-  ) {
+  const nonSellable = product
+    ? await isProductInNonSellableCategory(env.DB, id, product.category)
+    : false;
+  if (!product || product.status !== 'active' || nonSellable) {
     throw new NotFoundError('Product not found');
   }
 

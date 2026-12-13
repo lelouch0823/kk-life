@@ -119,7 +119,8 @@ describe('file access extra coverage', () => {
     };
   });
 
-  it('returns 500 when the database lookup fails', async () => {
+  it('returns 500 when the database lookup fails for an authenticated request', async () => {
+    mockAuthorizedAdmin();
     const response = await onRequest({
       request: new Request('http://localhost/file/file-1'),
       params: { id: 'file-1' },
@@ -138,18 +139,21 @@ describe('file access extra coverage', () => {
     expect(await response.text()).toContain('Database error');
   });
 
-  it('rejects deleted files before any storage access happens', async () => {
+  it('rejects deleted files before any storage access happens for an authenticated request', async () => {
+    mockAuthorizedAdmin();
+    const get = vi.fn();
     const response = await onRequest({
       request: new Request('http://localhost/file/file-1'),
       params: { id: 'file-1' },
       env: {
         DB: createDb(createFileRow({ is_deleted: 1 })),
-        R2_BUCKET: { get: vi.fn() },
+        R2_BUCKET: { get },
       },
       waitUntil: vi.fn(),
     });
 
     expect(response.status).toBe(404);
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('serves external storage urls with public-share cache policy', async () => {
@@ -433,8 +437,7 @@ describe('file access extra coverage', () => {
     expect(response.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
     expect(get).toHaveBeenCalledWith('hero-key', expect.any(Object));
     const [, options] = get.mock.calls[0];
-    expect(typeof options.range.get).toBe('function');
-    expect(options.range.get('Range')).toBe('bytes=0-10');
+    expect(options.range).toEqual({ offset: 0, length: 11 });
     expect(options.onlyIf).toEqual(
       expect.objectContaining({
         etagMatches: '"abc"',

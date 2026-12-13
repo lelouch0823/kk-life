@@ -2,6 +2,8 @@ import { DomainOutboxPublisher } from '../../../services/DomainOutboxPublisher.j
 import { DomainOutboxDispatchService } from '../../../services/DomainOutboxDispatchService.js';
 import { getDomainEventDefinition } from '../../../services/DomainEventCatalog.js';
 import { runOutboxPoller } from '../../../api/cron/outbox.js';
+import { safeWaitUntil } from '../../async/wait-until.js';
+import { INTERNAL_CACHE_ORIGIN } from '../../../services/consumers/_shared.js';
 import { scheduleCacheInvalidation } from './route-helpers.js';
 
 const DEFAULT_OUTBOX_BACKLOG_THRESHOLD = 8;
@@ -147,19 +149,18 @@ export async function publishDomainEventsAndPoll(
   }
 
   if (await shouldSchedulePoller(c, events, publishedEvents, publisherOptions)) {
-    // 双层兜底：Promise 自带 catch，且 executionCtx.waitUntil 外包 try/catch 防止上下文缺失拖垮主请求
-    const pollPromise = runOutboxPoller({
-      env: c.env,
-      requestUrl: c.req.url,
-      workerId,
-    }).catch((err) => {
-      console.error('[Outbox] Background poller failed:', err?.message || err);
-    });
-    try {
-      c?.executionCtx?.waitUntil?.(pollPromise);
-    } catch {
-      // 非 Workers 上下文或 executionCtx getter 不可用时安全降级
-    }
+    const safeRequestUrl = c?.req?.url || INTERNAL_CACHE_ORIGIN;
+    safeWaitUntil(
+      c,
+      () =>
+        runOutboxPoller({
+          env: c.env,
+          requestUrl: safeRequestUrl,
+          workerId,
+          mode: 'request',
+        }),
+      `outbox-poller:${workerId}`
+    );
   }
 
   return publishedEvents;

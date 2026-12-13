@@ -3,6 +3,7 @@
     :model-value="modelValue"
     :title="t('settings.backup.restoreDialogTitle', 'Backup Restore Workspace')"
     size="xl"
+    :close-on-backdrop="!loading"
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div class="space-y-4">
@@ -91,7 +92,7 @@
             <div class="text-xs font-semibold tracking-[0.12em] text-(--text-muted) uppercase">
               {{ row.label }}
             </div>
-            <div class="mt-1 break-words text-sm font-medium text-(--text-main)">
+            <div class="mt-1 text-sm font-medium break-words text-(--text-main)">
               {{ row.value }}
             </div>
           </div>
@@ -130,7 +131,7 @@
       <AppButton
         variant="secondary"
         :disabled="!backup || loading"
-        :loading="loading"
+        :loading="loading && (!activeAction || activeAction === 'validate')"
         @click="emit('validate')"
       >
         {{ t('settings.backup.validate', 'Validate') }}
@@ -138,15 +139,16 @@
       <AppButton
         variant="secondary"
         :disabled="!backup || loading"
-        :loading="loading"
+        :loading="loading && activeAction === 'dry-run'"
         @click="emit('dry-run')"
       >
         {{ t('settings.backup.dryRun', 'Dry Run') }}
       </AppButton>
       <AppButton
         variant="danger"
-        :disabled="!backup || loading"
-        :loading="loading"
+        data-testid="backup-restore-btn"
+        :disabled="!backup || loading || result?.allowed === false"
+        :loading="loading && activeAction === 'restore'"
         @click="confirmVisible = true"
       >
         {{ t('common.restore', 'Restore') }}
@@ -166,13 +168,13 @@
     "
     :confirm-text="t('common.restore', 'Restore')"
     :cancel-text="t('common.cancel', 'Cancel')"
-    :loading="loading"
+    :loading="loading && activeAction === 'restore'"
     @confirm="handleRestoreConfirm"
   />
 </template>
 
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import Modal from '@/components/ui/Modal.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
@@ -202,12 +204,17 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  activeAction: {
+    type: String,
+    default: null,
+  },
 });
 
 const emit = defineEmits(['update:modelValue', 'validate', 'dry-run', 'restore']);
 
 const { t } = useI18n();
 const confirmVisible = ref(false);
+const awaitingRestoreFinish = ref(false);
 
 const restoreEnvironmentLabel = computed(() => {
   if (!props.result) return t('settings.backup.restoreUnknownEnv', 'unknown environment');
@@ -220,7 +227,29 @@ const restoreModeLabel = computed(() => {
 const restoreSummaryRows = computed(() => buildBackupRestoreSummaryRows(props.result));
 
 function handleRestoreConfirm() {
-  confirmVisible.value = false;
+  if (props.loading || props.result?.allowed === false) return;
+  awaitingRestoreFinish.value = true;
   emit('restore');
 }
+
+// 等异步 restore 请求完成后再关闭二次确认弹窗，保持 loading 态防连点
+watch(
+  () => props.loading,
+  (isLoading, wasLoading) => {
+    if (wasLoading && !isLoading && awaitingRestoreFinish.value) {
+      awaitingRestoreFinish.value = false;
+      confirmVisible.value = false;
+    }
+  }
+);
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (!open) {
+      awaitingRestoreFinish.value = false;
+      confirmVisible.value = false;
+    }
+  }
+);
 </script>

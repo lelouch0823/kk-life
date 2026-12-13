@@ -666,14 +666,19 @@ describe('OrderProcurementDomainService', () => {
   });
 
   it('rejects receipts that target items outside the purchase order', async () => {
-    harness.db.prepare.mockImplementationOnce(() => ({
-      bind: vi.fn(() => ({
-        first: vi.fn(async () => ({ id: 'poi-foreign', po_id: 'po-foreign' })),
-      })),
-    }));
+    const foreignHarness = createDbHarness({
+      purchaseOrderItemRow: { id: 'poi-foreign', po_id: 'po-foreign' },
+    });
+    const foreignService = new OrderProcurementDomainService(foreignHarness.db, {
+      purchaseReceiptRepo: foreignHarness.purchaseReceiptRepo,
+      inventoryService: foreignHarness.inventoryService,
+      commandIdempotencyRepo: foreignHarness.commandIdempotencyRepo,
+      domainOutboxRepo: foreignHarness.domainOutboxRepo,
+      now: () => 1710000000000,
+    });
 
     await expect(
-      service.recordPurchaseOrderReceipts(
+      foreignService.recordPurchaseOrderReceipts(
         'po-1',
         {
           items: [{ purchase_order_item_id: 'poi-foreign', received_qty: 1 }],
@@ -966,7 +971,8 @@ describe('OrderProcurementDomainService', () => {
 
   it('does not trigger compensating rollback batches when receipt guard fails', async () => {
     const concurrentHarness = createDbHarness({
-      purchaseOrderItemUpdateResult: { meta: { changes: 0 } },
+      batchError: new Error('D1_ERROR: malformed JSON'),
+      batchErrorMatcher: (statement) => statement.sql.includes('json_extract'),
     });
     const concurrentService = new OrderProcurementDomainService(concurrentHarness.db, {
       purchaseReceiptRepo: concurrentHarness.purchaseReceiptRepo,
@@ -1173,8 +1179,8 @@ describe('OrderProcurementDomainService', () => {
       manyItemsService.recordPurchaseOrderReceipts(
         'po-1',
         {
-          items: Array.from({ length: 5 }, () => ({
-            purchase_order_item_id: 'poi-1',
+          items: Array.from({ length: 12 }, (_value, idx) => ({
+            purchase_order_item_id: `poi-${idx + 1}`,
             received_qty: 1,
           })),
         },

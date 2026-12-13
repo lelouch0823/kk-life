@@ -305,6 +305,13 @@
             </div>
           </div>
         </div>
+        <div v-if="pagination.totalPages > 1" class="mt-4 border-t border-(--border-color)/70 pt-4">
+          <Pagination
+            :current-page="currentPage"
+            :total-pages="pagination.totalPages"
+            @change="handlePageChange"
+          />
+        </div>
       </template>
 
       <!-- 门店新建 / 编辑弹窗 -->
@@ -312,6 +319,8 @@
         v-model="showFormModal"
         :title="editingStore ? t('member.storeEdit', '编辑门店') : t('member.storeCreate', '新建门店')"
         size="md"
+        :closable="!submitting"
+        :close-on-backdrop="!submitting"
       >
         <form class="space-y-4" @submit.prevent="handleSubmit">
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -424,10 +433,11 @@
 </template>
 
 <script setup>
-import { computed, onActivated, onMounted, reactive, ref } from 'vue';
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useStores } from '@/composables/useStores';
 import { useStoreInventory } from '@/composables/useStoreInventory';
 import { useAccessControl } from '@/composables/useAccessControl';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useI18n } from '@/composables/useI18n';
 import { ErrorCode } from '@/utils/error-codes';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
@@ -439,6 +449,7 @@ import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 import Select from '@/components/ui/Select.vue';
 import Modal from '@/components/ui/Modal.vue';
+import Pagination from '@/components/ui/Pagination.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import StoreInventoryModal from '@/components/store/StoreInventoryModal.vue';
@@ -446,8 +457,18 @@ import StoreTransfersModal from '@/components/store/StoreTransfersModal.vue';
 
 const { t } = useI18n();
 const { hasPermission } = useAccessControl();
-const { stores, loading, error, errorCode, loadStores, createStore, updateStore, deleteStore } =
-  useStores();
+const { subscribeModule, getTopicVersion } = useAppRefreshBus();
+const {
+  stores,
+  loading,
+  error,
+  errorCode,
+  pagination,
+  loadStores,
+  createStore,
+  updateStore,
+  deleteStore,
+} = useStores();
 const {
   visibilityMode,
   policyLoading,
@@ -459,10 +480,13 @@ const {
 const canManageStores = computed(() => hasPermission('stores:manage'));
 const canManageOrders = computed(() => hasPermission('orders:manage'));
 const searchQuery = ref('');
+const currentPage = ref(1);
 const showInventoryModal = ref(false);
 const activeInventoryStore = ref(null);
 const showTransfersModal = ref(false);
-let skipFirstActivated = true;
+let hasMountedOnce = false;
+let lastStoresVersion = getTopicVersion('stores');
+let stopStoresSubscription = null;
 
 const visibilityModeOptions = computed(() => [
   {
@@ -526,12 +550,18 @@ const formatCrossView = (val) => {
   return t('member.storeCrossViewDefault', '跟随全局开关');
 };
 
-const reloadStores = async () => {
-  await loadStores({ search: searchQuery.value, includeInactive: true, limit: 100 });
+const reloadStores = async (page = currentPage.value) => {
+  currentPage.value = page;
+  await loadStores({ page, search: searchQuery.value, includeInactive: true, limit: 50 });
+  lastStoresVersion = getTopicVersion('stores');
 };
 
 const handleSearch = () => {
-  void reloadStores();
+  void reloadStores(1);
+};
+
+const handlePageChange = (page) => {
+  void reloadStores(page);
 };
 
 const showFormModal = ref(false);
@@ -636,15 +666,39 @@ const executeDelete = async () => {
   }
 };
 
+const startStoresSubscription = () => {
+  if (stopStoresSubscription) return;
+  stopStoresSubscription = subscribeModule('stores', () => {
+    if (!showFormModal.value) {
+      void Promise.all([reloadStores(currentPage.value), loadVisibilityPolicy()]);
+    }
+  });
+};
+
+const stopStoresSubscriptionSafe = () => {
+  stopStoresSubscription?.();
+  stopStoresSubscription = null;
+};
+
 onMounted(async () => {
-  await Promise.all([reloadStores(), loadVisibilityPolicy()]);
+  hasMountedOnce = true;
+  startStoresSubscription();
+  await Promise.all([reloadStores(1), loadVisibilityPolicy()]);
 });
 
 onActivated(() => {
-  if (skipFirstActivated) {
-    skipFirstActivated = false;
-    return;
+  startStoresSubscription();
+  if (!hasMountedOnce) return;
+  if (getTopicVersion('stores') !== lastStoresVersion) {
+    void Promise.all([reloadStores(currentPage.value), loadVisibilityPolicy()]);
   }
-  void Promise.all([reloadStores(), loadVisibilityPolicy()]);
+});
+
+onDeactivated(() => {
+  stopStoresSubscriptionSafe();
+});
+
+onUnmounted(() => {
+  stopStoresSubscriptionSafe();
 });
 </script>

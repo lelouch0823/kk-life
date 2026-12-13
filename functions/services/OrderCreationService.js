@@ -28,6 +28,7 @@ import { chunkArray } from '../lib/db/batch.js';
 import { parseJsonArray } from '../api/utils/json.js';
 import { DemandService } from './DemandService.js';
 import { DomainOutboxPublisher } from './DomainOutboxPublisher.js';
+import { assertSellableProducts } from './SalesCatalogPolicy.js';
 
 function resolveVariantAvailableQuantity(variant) {
   if (!variant || typeof variant !== 'object') return null;
@@ -466,6 +467,7 @@ export class OrderCreationService {
     let hydratedLines = [];
     let bindingSnapshot;
     let effectiveVariantId = null;
+    const productRowsById = new Map();
 
     if (normalizedLines.length === 1) {
       const singleLine = normalizedLines[0];
@@ -476,6 +478,9 @@ export class OrderCreationService {
         singleLine,
         { variantSelectPolicy: 'allow_out_of_stock' }
       );
+      if (binding?.product?.id) {
+        productRowsById.set(binding.product.id, binding.product);
+      }
       const authoritativeStockSnapshot =
         resolveVariantAvailableQuantity(binding?.variant) ??
         normalizeOptionalStockSnapshot(singleLine.stockSnapshot);
@@ -513,6 +518,9 @@ export class OrderCreationService {
 
       hydratedLines = normalizedLines.map((line, index) => {
         const binding = lineBindings[index];
+        if (binding?.product?.id) {
+          productRowsById.set(binding.product.id, binding.product);
+        }
         const snapshot = buildOrderBindingSnapshot({
           product: binding?.product,
           variant: binding?.variant,
@@ -553,6 +561,12 @@ export class OrderCreationService {
       };
       effectiveVariantId = null;
     }
+
+    // ORD-08：销售端严禁对非卖品/VM 及其任意后代子分类商品建单
+    const boundProductIds = [
+      ...new Set(hydratedLines.map((line) => line.productId).filter(Boolean)),
+    ];
+    await assertSellableProducts(this.db, boundProductIds, { productRowsById });
 
     const primaryLine = hydratedLines[0] || null;
     const totalQuantity = hydratedLines.reduce((sum, line) => sum + line.quantity, 0);
@@ -611,14 +625,21 @@ export class OrderCreationService {
       }
     }
 
-    // 修改绑定时，重新验证并构建快照（销售端预订单同样允许重绑至无货在售规格）
+    // 修改绑定时，重新验证并构建快照（销售端预订单同样允许重绑至无货在售规格，同时校验非卖品策略）
     if (hasBindingMutation) {
-      const { snapshot, normalizedVariantId: nvid } = await this.validateAndBuildSnapshot(
+      const { binding, snapshot, normalizedVariantId: nvid } = await this.validateAndBuildSnapshot(
         effectiveProductId,
         normalizedVariantId,
         finalUpdates,
         { variantSelectPolicy: 'allow_out_of_stock' }
       );
+      if (binding?.normalizedProductId) {
+        const productRowsById = new Map();
+        if (binding.product?.id) {
+          productRowsById.set(binding.product.id, binding.product);
+        }
+        await assertSellableProducts(this.db, [binding.normalizedProductId], { productRowsById });
+      }
       normalizedVariantId = nvid;
       for (const field of SALES_BOUND_SNAPSHOT_FIELDS) {
         finalUpdates[field] = snapshot[field];
@@ -759,11 +780,11 @@ export class OrderCreationService {
 
     const nextStatus = body.status || 'pending';
 
-    // F6：绑定商品但未上传图片时回填商品/变体主图——前端把商品主图仅作
-    // 展示 URL（无文件 id），不回填则订单 mainImageId 为 null，列表/详情
-    // 缩略图缺失，与下单时所见图不一致。仅单行绑定订单回填。
+    // F6 & ORD-10：绑定商品但未上传图片时回填商品/变体主图——
+    // 无论通过 lines 还是传统单行（仅传 productId/variantId、省略 lines）建单，
+    // 均回填 mainImageId，避免列表/详情缩略图缺失。
     const boundSingleLine =
-      hydratedLines.length === 1 &&
+      hydratedLines.length <= 1 &&
       Boolean(primaryBinding?.normalizedVariantId || primaryLine?.productId || body.productId);
     const resolvedMainImageId = boundSingleLine
       ? await this.resolveBoundMainImageFileId({

@@ -5,28 +5,28 @@
     </label>
 
     <div
-      class="flex items-center gap-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-2"
+      class="flex items-center gap-3 rounded-xl border border-(--border-control) bg-(--bg-card) p-2"
     >
-      <label
-        :for="inputId"
-        class="flex h-10 w-14 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-muted)"
+      <div
+        class="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-muted)"
       >
         <input
           :id="inputId"
           :value="normalizedValue"
           type="color"
           :disabled="disabled"
-          class="h-full w-full cursor-pointer border-none bg-transparent p-0"
+          :aria-describedby="hint ? `${inputId}-hint` : undefined"
+          class="h-full w-full cursor-pointer border-none bg-transparent p-0 focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           @input="handleInput"
           @change="$emit('change', $event.target.value)"
         />
-      </label>
+      </div>
 
       <div class="min-w-0 flex-1">
-        <p class="text-sm font-medium text-(--text-main)">
+        <p class="font-mono text-sm font-medium text-(--text-main)">
           {{ normalizedValue }}
         </p>
-        <p v-if="hint" class="text-xs text-(--text-secondary)">
+        <p v-if="hint" :id="`${inputId}-hint`" class="text-xs text-(--text-secondary)">
           {{ hint }}
         </p>
       </div>

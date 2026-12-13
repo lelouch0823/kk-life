@@ -4,10 +4,20 @@
       data-testid="binding-header"
       class="rounded-t-xl border-b border-(--border-subtle) bg-(--bg-muted)/25 px-3 py-2.5 sm:px-5 sm:py-3.5"
     >
-      <h4 class="flex items-center gap-2 text-sm font-semibold text-(--text-main)">
-        <AppIcon name="link" class="text-primary size-4" />
-        {{ isSalesMode ? t('order.binding.salesTitle') : t('order.binding.title') }}
-      </h4>
+      <div class="flex items-center justify-between gap-2">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-(--text-main)">
+          <AppIcon name="link" class="text-primary size-4" />
+          {{ isSalesMode ? t('order.binding.salesTitle') : t('order.binding.title') }}
+        </h4>
+        <span
+          v-if="isLocked"
+          data-testid="binding-locked-badge"
+          class="inline-flex items-center gap-1 rounded-full border border-(--border-color) bg-(--bg-card) px-2 py-0.5 text-xs font-medium text-(--text-secondary)"
+        >
+          <AppIcon name="lock-closed" class="size-3" />
+          {{ t('order.binding.bindingLockedBadge', '已锁定') }}
+        </span>
+      </div>
     </div>
 
     <!-- Bound Product Card -->
@@ -75,23 +85,27 @@
 
         <div class="flex gap-2 self-end sm:self-auto">
           <a
-            v-if="isAdminMode"
+            v-if="canManageProducts"
             :href="`/admin/products?edit=${boundProduct.id}`"
             target="_blank"
             rel="noopener noreferrer"
             data-testid="edit-product"
             class="hover:bg-primary/10 hover:text-primary inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg p-2 text-(--text-muted) transition-colors"
+            :aria-label="t('product.action.edit')"
             :title="t('product.action.edit')"
           >
             <AppIcon name="pencil-square" class="size-5" />
           </a>
           <AppButton
+            v-if="!isLocked"
             variant="ghost"
             size="sm"
             data-testid="unbind-product"
             class="min-h-11 min-w-11 !h-11 !w-11 !rounded-lg !p-0 text-(--text-muted) hover:!bg-(--color-danger-bg) hover:!text-(--color-danger-text)"
+            :disabled="isLocked"
+            :aria-label="t('order.binding.unbind')"
             :title="t('order.binding.unbind')"
-            @click="$emit('unbind')"
+            @click="handleUnbind"
           >
             <template #icon-left>
               <AppIcon name="trash" class="size-5" />
@@ -138,13 +152,13 @@
               size="sm"
               class="group !h-auto !min-h-11 !min-w-11 !rounded-lg !bg-transparent !p-1 shadow-none"
               :class="[
-                option.selectable ? '' : '!cursor-not-allowed !opacity-50',
+                !isLocked && option.selectable ? '' : '!cursor-not-allowed !opacity-50',
                 isDimensionOptionSelected(dimension, option.value)
                   ? '!text-(--text-main)'
                   : '!text-(--text-secondary)',
               ]"
               :data-testid="getDimensionTestId(dimension)"
-              :disabled="!option.selectable"
+              :disabled="isLocked || !option.selectable"
               :aria-pressed="isDimensionOptionSelected(dimension, option.value)"
               @click="selectDimensionOption(dimension, option.value)"
             >
@@ -188,9 +202,9 @@
               variant="ghost"
               size="sm"
               class="group relative min-w-0 !h-auto !rounded-lg !bg-transparent !p-0 shadow-none"
-              :class="[option.selectable ? '' : '!cursor-not-allowed !opacity-50']"
+              :class="[!isLocked && option.selectable ? '' : '!cursor-not-allowed !opacity-50']"
               :data-testid="getDimensionTestId(dimension)"
-              :disabled="!option.selectable"
+              :disabled="isLocked || !option.selectable"
               :aria-pressed="isDimensionOptionSelected(dimension, option.value)"
               @click="selectDimensionOption(dimension, option.value)"
             >
@@ -245,16 +259,25 @@
 
     <!-- Product Selector -->
     <div v-else class="p-4 sm:p-6">
-      <p class="mb-3 text-sm font-medium text-(--text-secondary)">
-        {{ isSalesMode ? t('order.binding.salesHint') : t('order.binding.hint') }}
+      <p
+        v-if="isLocked"
+        data-testid="binding-locked-hint"
+        class="rounded-xl border border-(--border-subtle) bg-(--bg-muted)/50 px-3 py-2.5 text-sm text-(--text-secondary)"
+      >
+        {{ t('order.binding.bindingLocked', '当前订单状态不允许修改商品绑定。') }}
       </p>
-      <ProductSelect
-        :mode="mode"
-        :token="salesToken"
-        status-filter="active"
-        @select="handleProductSelect"
-        @load-error="handleProductFetchError"
-      />
+      <template v-else>
+        <p class="mb-3 text-sm font-medium text-(--text-secondary)">
+          {{ isSalesMode ? t('order.binding.salesHint') : t('order.binding.hint') }}
+        </p>
+        <ProductSelect
+          :mode="mode"
+          :token="salesToken"
+          status-filter="active"
+          @select="handleProductSelect"
+          @load-error="handleProductFetchError"
+        />
+      </template>
     </div>
 
     <!-- Image Lightbox -->
@@ -271,6 +294,7 @@
 <script setup>
 import { ref, reactive, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAccessControl } from '@/composables/useAccessControl';
 import ProductSelect from '@/components/product/ProductSelect.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
@@ -278,6 +302,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import Lightbox from '@/components/ui/Lightbox.vue';
 import { useProducts } from '@/composables/useProducts';
 import { useSalesProducts } from '@/composables/useSalesProducts';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import { getVariantAvailabilityState } from '@/utils/variant-meta';
 import { resolveVariantPrimaryImageSrc } from '@/utils/product-image.js';
 
@@ -285,6 +310,8 @@ const props = defineProps({
   boundProduct: { type: Object, default: null },
   mode: { type: String, default: 'admin' }, // 'admin' | 'sales'
   salesToken: { type: String, default: '' },
+  disabled: { type: Boolean, default: false },
+  locked: { type: Boolean, default: false },
   variantSelectPolicy: {
     type: String,
     default: 'allow_out_of_stock',
@@ -293,14 +320,28 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['select', 'unbind', 'product-fetch-error', 'product-fetch-success']);
+const emit = defineEmits([
+  'select',
+  'unbind',
+  'product-fetch-error',
+  'product-fetch-success',
+  'variant-unavailable',
+]);
 
 const { t } = useI18n();
+const { hasPermission } = useAccessControl();
 const { loadProduct } = useProducts();
 const { loadSalesProduct } = useSalesProducts();
 
 const isSalesMode = computed(() => props.mode === 'sales');
 const isAdminMode = computed(() => !isSalesMode.value);
+const isLocked = computed(() => Boolean(props.disabled || props.locked));
+const canManageProducts = computed(() => isAdminMode.value && hasPermission('products:manage'));
+
+const handleUnbind = () => {
+  if (isLocked.value) return;
+  emit('unbind');
+};
 
 const isLightboxVisible = ref(false);
 const lightboxFile = ref(null);
@@ -590,6 +631,8 @@ const syncSelection = () => {
   const picked = candidates.find((v) => v.selectable) || null;
   if (!picked) {
     selectedVariantId.value = null;
+    emit('variant-unavailable', { reason: 'no_selectable_variant' });
+    emit('product-fetch-error', t('order.binding.variantRequired'));
     return;
   }
   emitVariantSelection(picked);
@@ -648,6 +691,7 @@ const onDimensionChange = (changedDimension) => {
 };
 
 const selectDimensionOption = (dimension, value) => {
+  if (isLocked.value) return;
   selectedOptions[dimension] = value;
   onDimensionChange(dimension);
 };
@@ -681,6 +725,7 @@ const hydrateBoundProduct = async (boundProduct) => {
       clearSelectionState();
       fullProductData.value = null;
       variants.value = [];
+      emit('product-fetch-error', t('common.loadFailed'));
       return;
     }
 
@@ -690,6 +735,8 @@ const hydrateBoundProduct = async (boundProduct) => {
 
     if (nextVariants.length === 0) {
       clearSelectionState();
+      emit('variant-unavailable', { reason: 'no_variants' });
+      emit('product-fetch-error', t('order.binding.variantRequired'));
       return;
     }
 
@@ -700,13 +747,15 @@ const hydrateBoundProduct = async (boundProduct) => {
     }
 
     clearSelectionState();
-  } catch {
+    emit('variant-unavailable', { reason: 'no_selectable_variant' });
+    emit('product-fetch-error', t('order.binding.variantRequired'));
+  } catch (err) {
     if (requestId !== productDetailRequestId) return;
     variants.value = [];
     clearSelectionState();
     fullProductData.value = null;
     // 已绑定商品规格 hydrate 失败不能无声清空，与 handleProductSelect 保持一致
-    emit('product-fetch-error');
+    emit('product-fetch-error', extractErrorMessage(err, t('order.binding.productLoadFailed')));
   } finally {
     if (requestId === productDetailRequestId) {
       isLoadingDetails.value = false;
@@ -715,6 +764,7 @@ const hydrateBoundProduct = async (boundProduct) => {
 };
 
 const handleProductSelect = async (product) => {
+  if (isLocked.value) return;
   const requestId = ++productDetailRequestId;
   isLoadingDetails.value = true;
   variants.value = [];
@@ -742,18 +792,20 @@ const handleProductSelect = async (product) => {
       if (selectedVariantId.value) {
         emit('product-fetch-success');
       } else {
+        emit('variant-unavailable', { reason: 'no_selectable_variant' });
         emit('product-fetch-error', t('order.binding.variantRequired'));
       }
     } else {
       variants.value = [];
       selectedVariantId.value = null;
+      emit('variant-unavailable', { reason: 'no_variants' });
       emit('product-fetch-error', t('order.binding.variantRequired'));
     }
-  } catch {
+  } catch (err) {
     if (requestId !== productDetailRequestId) return;
     variants.value = [];
     selectedVariantId.value = null;
-    emit('product-fetch-error', t('common.loadFailed'));
+    emit('product-fetch-error', extractErrorMessage(err, t('common.loadFailed')));
   } finally {
     if (requestId === productDetailRequestId) {
       isLoadingDetails.value = false;
@@ -770,6 +822,7 @@ watch(
   (newVal) => {
     if (!newVal) {
       productDetailRequestId += 1;
+      isLoadingDetails.value = false;
       variants.value = [];
       clearSelectionState();
       fullProductData.value = null;

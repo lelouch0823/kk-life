@@ -54,6 +54,7 @@
         :variant-select-policy="'allow_out_of_stock'"
         @select="handleProductSelect"
         @unbind="clearProductBinding"
+        @product-fetch-error="$emit('product-fetch-error', $event)"
       />
 
       <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -91,6 +92,8 @@
         <AppInput
           :model-value="modelValue.quantity"
           type="number"
+          inputmode="numeric"
+          numeric
           min="1"
           :label="t('order.form.quantity')"
           :data-testid="`order-line-quantity-${index}`"
@@ -100,6 +103,8 @@
           v-if="!isBindingLocked"
           :model-value="modelValue.unitPrice ?? ''"
           type="number"
+          inputmode="decimal"
+          numeric
           min="0"
           step="0.01"
           :label="t('order.form.unitPrice', '单价（元）')"
@@ -159,7 +164,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['update:modelValue', 'remove', 'copy', 'add-after']);
+const emit = defineEmits(['update:modelValue', 'remove', 'copy', 'add-after', 'product-fetch-error']);
 const { t } = useI18n();
 
 const isBindingLocked = computed(() =>

@@ -2,6 +2,13 @@
  * @fileoverview 后端常量定义
  * 统一管理魔法数值，避免硬编码
  */
+import {
+  ORDER_ALL_STATUSES,
+  ORDER_CANONICAL_STATUSES,
+  ORDER_RESERVATION_ACTIVE_STATUSES as SHARED_ORDER_RESERVATION_ACTIVE_STATUSES,
+  ORDER_STATUS_ALIASES,
+  normalizeOrderStatus,
+} from '../../../shared/utils/order-state-machine.js';
 
 // 时间单位常量（毫秒）
 export const MS_PER_SECOND = 1000;
@@ -40,40 +47,16 @@ export const JWT_EXPIRY_SECONDS = 7 * SECONDS_PER_DAY;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
 export const RATE_LIMIT_MAX_REQUESTS = 100;
 
-// 订单状态列表
-export const ORDER_STATUSES = [
-  'pending',
-  'confirmed',
-  'rejected',
-  'production',
-  'shipping',
-  'arrived',
-  'fulfilled',
-  'delivered',
-  'void',
-];
+// 订单状态列表（派生自 shared/utils/order-state-machine.js 单一真源）
+export const ORDER_STATUSES = [...ORDER_ALL_STATUSES];
 
-export const ORDER_FILTER_STATUSES = [
-  'pending',
-  'confirmed',
-  'rejected',
-  'production',
-  'shipping',
-  'arrived',
-  'fulfilled',
-  'void',
-];
+export const ORDER_FILTER_STATUSES = [...ORDER_CANONICAL_STATUSES];
 
 // 预留活跃状态：订单处于这些状态时，inventory_balances.reserved 持有该
 // 订单的订单级需求预留（DemandService 进入 +qty / 离开 -qty）。硬删除、
 // 归档等旁路操作必须先经 void 流转释放预留，否则预留成为无法回收的死账
-//（审查 B8）。单一真源：DemandService 与订单 lifecycle 路由共用
-export const ORDER_RESERVATION_ACTIVE_STATUSES = new Set([
-  'confirmed',
-  'production',
-  'shipping',
-  'arrived',
-]);
+//（审查 B8）。单一真源：派生自 shared/utils/order-state-machine.js
+export const ORDER_RESERVATION_ACTIVE_STATUSES = SHARED_ORDER_RESERVATION_ACTIVE_STATUSES;
 
 export const ORDER_DELIVERY_STATUSES = [
   'not_shipped',
@@ -122,16 +105,17 @@ export function expandOrderProcurementStatusFilter(status) {
 
 export function normalizeOrderStatusFilter(status) {
   if (!status) return null;
-  const normalized = String(status).trim().toLowerCase();
-  const canonical = normalized === 'delivered' ? 'fulfilled' : normalized;
+  const canonical = normalizeOrderStatus(status);
   return ORDER_FILTER_STATUSES.includes(canonical) ? canonical : null;
 }
 
 export function expandOrderStatusFilter(status) {
   const normalized = normalizeOrderStatusFilter(status);
   if (!normalized) return [];
-  if (normalized === 'fulfilled') return ['fulfilled', 'delivered'];
-  return [normalized];
+  const aliases = Object.entries(ORDER_STATUS_ALIASES)
+    .filter(([, target]) => target === normalized)
+    .map(([alias]) => alias);
+  return [normalized, ...aliases];
 }
 
 export function normalizeOrderDeliveryStatusFilter(status) {

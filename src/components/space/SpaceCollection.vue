@@ -12,31 +12,26 @@
 
     <!-- Subspaces Grid -->
     <div class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-      <!-- 内部路由走 RouterLink（避免整页 reload 打断销售端会话），
-           外部链接（如 shareUrl）保留原生 <a> -->
       <component
-        :is="isInternalHref(getSubspaceHref(sub)) ? RouterLink : 'a'"
-        v-for="sub in space.subspaces"
-        :key="sub.id"
-        v-bind="
-          isInternalHref(getSubspaceHref(sub))
-            ? { to: getSubspaceHref(sub) }
-            : { href: getSubspaceHref(sub) }
-        "
-        class="group flex items-start gap-4 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-6 transition-all hover:shadow-lg"
+        :is="item.tag"
+        v-for="item in subspaceItems"
+        :key="item.sub.id"
+        v-bind="item.linkAttrs"
+        class="group flex items-start gap-4 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-6 transition-all"
+        :class="item.disabled ? 'cursor-not-allowed opacity-60' : 'hover:shadow-lg'"
       >
         <div
           class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-(--sales-photo-bg,var(--bg-muted)) transition-colors"
           :class="
-            getSubspaceCover(sub)
+            item.cover
               ? 'border border-(--border-subtle) p-1'
               : 'group-hover:bg-primary group-hover:text-(--text-inverse)'
           "
         >
           <AppImage
-            v-if="getSubspaceCover(sub)"
-            :src="getSubspaceCover(sub)"
-            :alt="sub.name || t('space.collection.subspaceCover', '子空间封面')"
+            v-if="item.cover"
+            :src="item.cover"
+            :alt="item.sub.name || t('space.collection.subspaceCover', '子空间封面')"
             class="size-full transition-transform group-hover:scale-105"
             fit="contain"
             rounded="none"
@@ -47,13 +42,15 @@
             class="size-6 text-(--text-muted) group-hover:text-(--text-inverse)"
           />
         </div>
-        <div>
-          <h3 class="group-hover:text-primary font-semibold text-(--text-main)">{{ sub.name }}</h3>
+        <div class="min-w-0">
+          <h3 class="group-hover:text-primary truncate font-semibold text-(--text-main)">
+            {{ item.sub.name }}
+          </h3>
           <p class="mt-1 text-xs text-(--text-secondary)">
-            {{ t('spaceManager.fileCount', { count: sub.fileCount }) }}
+            {{ t('spaceManager.fileCount', { count: item.sub.fileCount ?? 0 }) }}
           </p>
         </div>
-        <div class="ml-auto">
+        <div v-if="!item.disabled" class="ml-auto shrink-0">
           <AppIcon
             name="chevron-right"
             class="group-hover:text-primary size-5 text-(--text-muted) transition-colors"
@@ -64,7 +61,7 @@
 
     <!-- Empty State -->
     <div
-      v-if="!space.subspaces || space.subspaces.length === 0"
+      v-if="subspaceItems.length === 0"
       class="rounded-xl border border-dashed border-(--border-subtle) bg-(--bg-muted)/30 py-12 text-center text-(--text-secondary)"
     >
       <p>{{ t('spacePublic.noSubspaces') }}</p>
@@ -73,24 +70,48 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import { RouterLink } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
-defineProps({
+const props = defineProps({
   space: { type: Object, required: true },
   getSubspaceHref: {
     type: Function,
     default: (subspace) =>
-      subspace?.shareUrl || (subspace?.shareToken ? `/space/${subspace.shareToken}` : '#'),
+      subspace?.shareUrl || (subspace?.shareToken ? `/space/${subspace.shareToken}` : ''),
   },
 });
 
 const { t } = useI18n();
 
-const getSubspaceCover = (subspace) => subspace?.coverImage || subspace?.coverUrl || '';
+// 仅允许单斜杠开头的同源相对路径走 RouterLink，拦截 `//evil.com` 协议相对 URL
+const isInternalHref = (href) =>
+  typeof href === 'string' && href.startsWith('/') && !href.startsWith('//');
 
-// 同源相对路径 → SPA 内部路由；绝对/外部地址交给原生 <a>
-const isInternalHref = (href) => typeof href === 'string' && href.startsWith('/');
+const isSafeExternalHref = (href) =>
+  typeof href === 'string' && (href.startsWith('https://') || href.startsWith('http://'));
+
+const subspaceItems = computed(() => {
+  const list = Array.isArray(props.space?.subspaces) ? props.space.subspaces : [];
+  return list.map((sub) => {
+    const rawHref = String(props.getSubspaceHref(sub) || '').trim();
+    const cover = sub?.coverImage || sub?.coverUrl || '';
+    if (isInternalHref(rawHref)) {
+      return { sub, cover, tag: RouterLink, linkAttrs: { to: rawHref }, disabled: false };
+    }
+    if (isSafeExternalHref(rawHref)) {
+      return {
+        sub,
+        cover,
+        tag: 'a',
+        linkAttrs: { href: rawHref, rel: 'noopener noreferrer' },
+        disabled: false,
+      };
+    }
+    return { sub, cover, tag: 'div', linkAttrs: { 'aria-disabled': 'true' }, disabled: true };
+  });
+});
 </script>

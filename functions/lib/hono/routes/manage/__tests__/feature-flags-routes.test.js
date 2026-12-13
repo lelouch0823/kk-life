@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 
 const mocks = vi.hoisted(() => ({
+  repoListByCategory: vi.fn(),
   repoGetAllGrouped: vi.fn(),
   repoUpsert: vi.fn(),
   repoBatchUpsert: vi.fn(),
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../../../repositories/SettingsRepository.js', () => ({
   SettingsRepository: vi.fn(() => ({
+    listByCategory: mocks.repoListByCategory,
     getAllGrouped: mocks.repoGetAllGrouped,
     upsert: mocks.repoUpsert,
     batchUpsert: mocks.repoBatchUpsert,
@@ -52,7 +54,7 @@ describe('feature-flags routes', () => {
 
   describe('GET /', () => {
     it('returns empty array when no flags exist', async () => {
-      mocks.repoGetAllGrouped.mockResolvedValue(null);
+      mocks.repoListByCategory.mockResolvedValue([]);
 
       const res = await app.request('/api/manage/feature-flags', undefined, ENV, CTX);
       const json = await res.json();
@@ -62,26 +64,37 @@ describe('feature-flags routes', () => {
       expect(json.data).toEqual([]);
     });
 
-    it('returns flags from featureFlags category and strips storage prefix', async () => {
-      mocks.repoGetAllGrouped.mockResolvedValue({
-        featureFlags: {
-          'feature_flag:new-order-flow': 'true',
-          'dark-mode': 'false',
+    it('returns flags from featureFlags category with persisted description and strips storage prefix', async () => {
+      mocks.repoListByCategory.mockResolvedValue([
+        {
+          key: 'feature_flag:new-order-flow',
+          value: 'true',
+          category: 'featureFlags',
+          description: 'New order pipeline',
         },
-        ai: { AI_API_KEY: 'test' },
-      });
+        {
+          key: 'dark-mode',
+          value: 'false',
+          category: 'featureFlags',
+          description: null,
+        },
+      ]);
 
       const res = await app.request('/api/manage/feature-flags', undefined, ENV, CTX);
       const json = await res.json();
 
       expect(res.status).toBe(200);
       expect(json.data).toHaveLength(2);
-      expect(json.data).toContainEqual({ key: 'new-order-flow', enabled: true, description: null });
+      expect(json.data).toContainEqual({
+        key: 'new-order-flow',
+        enabled: true,
+        description: 'New order pipeline',
+      });
       expect(json.data).toContainEqual({ key: 'dark-mode', enabled: false, description: null });
     });
 
     it('handles empty featureFlags category', async () => {
-      mocks.repoGetAllGrouped.mockResolvedValue({ ai: { AI_API_KEY: 'test' } });
+      mocks.repoListByCategory.mockResolvedValue([]);
 
       const res = await app.request('/api/manage/feature-flags', undefined, ENV, CTX);
       const json = await res.json();
@@ -92,7 +105,7 @@ describe('feature-flags routes', () => {
   });
 
   describe('PATCH /:key', () => {
-    it('toggles flag enabled state', async () => {
+    it('toggles flag enabled state without overwriting existing description', async () => {
       mocks.repoUpsert.mockResolvedValue(undefined);
 
       const res = await app.request(
@@ -113,7 +126,6 @@ describe('feature-flags routes', () => {
       expect(mocks.repoUpsert).toHaveBeenCalledWith('feature_flag:new-order-flow', {
         value: 'true',
         category: 'featureFlags',
-        description: null,
       });
       expect(mocks.scheduleCacheScopeInvalidation).toHaveBeenCalledWith(expect.anything(), [
         'http://localhost/api/manage/feature-flags',
@@ -138,14 +150,18 @@ describe('feature-flags routes', () => {
       expect(mocks.repoUpsert).toHaveBeenCalledWith('feature_flag:AI_API_KEY', {
         value: 'true',
         category: 'featureFlags',
-        description: null,
       });
     });
 
     it('updates description only', async () => {
-      mocks.repoGetAllGrouped.mockResolvedValue({
-        featureFlags: { 'feature_flag:new-order-flow': 'true' },
-      });
+      mocks.repoListByCategory.mockResolvedValue([
+        {
+          key: 'feature_flag:new-order-flow',
+          value: 'true',
+          category: 'featureFlags',
+          description: 'Old description',
+        },
+      ]);
       mocks.repoUpsert.mockResolvedValue(undefined);
 
       const res = await app.request(
@@ -185,7 +201,7 @@ describe('feature-flags routes', () => {
     });
 
     it('returns 404 when updating description of non-existent flag', async () => {
-      mocks.repoGetAllGrouped.mockResolvedValue({ featureFlags: {} });
+      mocks.repoListByCategory.mockResolvedValue([]);
 
       const res = await app.request(
         '/api/manage/feature-flags/unknown',

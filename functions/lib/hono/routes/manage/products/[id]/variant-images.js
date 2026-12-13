@@ -11,7 +11,7 @@ import {
   publishProductCacheEvent,
   runIdempotentCommand,
 } from '../idempotency-helpers.js';
-import { parseBooleanFlag } from '../../../../../../ai/config-schema.js';
+import { parseBooleanFlag } from '../../../../../../../shared/utils/boolean.js';
 
 const app = new Hono();
 const PRODUCT_VARIANT_IMAGE_CREATE_COMMAND_TYPE = 'product_variant_image_create';

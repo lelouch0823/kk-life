@@ -1,7 +1,7 @@
 <template>
   <section data-testid="purchase-order-detail-summary" class="space-y-4">
     <div class="rounded-[1.5rem] border border-(--border-color)/65 bg-(--bg-card) p-5 shadow-none">
-      <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+      <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div>
           <p class="text-xs font-semibold tracking-[0.18em] text-(--text-muted) uppercase">
             Purchase Order
@@ -10,7 +10,7 @@
             {{ detail?.po_no || t('purchaseOrder.detail.title', '采购单详情') }}
           </h2>
         </div>
-        <div class="flex flex-col items-end gap-2">
+        <div class="flex items-center gap-2">
           <StatusBadge
             v-if="detail?.status"
             data-testid="purchase-order-detail-status-chip"
@@ -18,28 +18,6 @@
           >
             {{ formatPurchaseOrderStatusLabel(detail.status, statusConfig) }}
           </StatusBadge>
-          <template
-            v-if="
-              detail?.display_status ||
-              detail?.ordered_qty ||
-              detail?.received_qty ||
-              detail?.cancelled_qty
-            "
-          >
-            <StatusBadge
-              data-testid="purchase-order-detail-progress-badge"
-              :variant="helpers.getProgressStatusVariant(detail?.display_status)"
-              class="text-xs"
-            >
-              {{ helpers.getProgressStatusLabel(detail?.display_status) }}
-            </StatusBadge>
-            <span
-              data-testid="purchase-order-detail-progress-summary"
-              class="text-right text-xs text-(--text-secondary)"
-            >
-              {{ helpers.buildReceiptProgressSummary(detail) }}
-            </span>
-          </template>
         </div>
       </div>
     </div>
@@ -65,14 +43,9 @@
 <script setup>
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { formatPurchaseOrderStatusLabel } from '@/utils/display-labels';
+import { getPurchaseOrderStatusVariant } from '@/utils/purchase-order-progress';
 
-const getStatusVariant = (status) => {
-  if (['draft', 'cancelled'].includes(status)) return 'default';
-  if (status === 'ordered') return 'warning';
-  if (status === 'shipping') return 'primary';
-  if (status === 'arrived') return 'info';
-  return 'success';
-};
+const getStatusVariant = (status) => getPurchaseOrderStatusVariant(status);
 
 defineProps({
   detail: {
@@ -91,10 +64,5 @@ defineProps({
     type: Function,
     required: true,
   },
-  helpers: {
-    type: Object,
-    required: true,
-  },
 });
-
 </script>

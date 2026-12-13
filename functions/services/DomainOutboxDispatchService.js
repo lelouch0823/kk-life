@@ -12,19 +12,37 @@ export class DomainOutboxDispatchService {
     this.leaseMs = deps.leaseMs || 30_000;
     this.retryBackoffMs =
       deps.retryBackoffMs || ((attemptCount) => Math.min(attemptCount * 5_000, 60_000));
+    this.lastClaimMeta = { claimed: 0, deadLettered: 0 };
   }
 
-  async claimJobs(consumerName, workerId, nowTs = this.now(), limit = 10) {
+  /**
+   * 认领指定消费者的可处理任务，并返回完整统计（claimed + deadLettered）。
+   *
+   * SOTA 围栏与队头防阻塞加固（OUT-07）：
+   * 1. 每次认领递增 `lease_epoch = COALESCE(lease_epoch, 0) + 1`，叠加唯一 `leased_by` 双重围栏，
+   *    彻底阻断旧 Worker 租约超时后覆盖新 Worker 状态；
+   * 2. 过期 `processing` 毒丸重认领时同步推进 `available_at = nowTs + retryBackoffMs(nextAttemptCount)`，
+   *    避免毒丸永远霸占 `ORDER BY available_at ASC` 队头造成 HOL 阻塞；
+   * 3. 显式返回 `deadLettered` 计数，防止整批死信返回空 `claimed` 导致 Poller 误判队列清空而提前退出。
+   */
+  async claimJobsWithMeta(consumerName, workerId, nowTs = this.now(), limit = 10, options = {}) {
+    const effectiveLeaseMs =
+      Number.isFinite(Number(options?.leaseMs)) && Number(options.leaseMs) > 0
+        ? Math.trunc(Number(options.leaseMs))
+        : this.leaseMs;
+
     const { results } = await query(
       this.db,
       `SELECT
             jobs.*,
             evt.command_id,
             evt.event_type,
+            evt.event_version,
             evt.aggregate_type,
             evt.aggregate_id,
             evt.correlation_id,
             evt.causation_id,
+            evt.occurred_at,
             evt.payload_json
          FROM outbox_consumer_jobs jobs
          JOIN domain_outbox evt ON evt.id = jobs.event_id
@@ -41,30 +59,33 @@ export class DomainOutboxDispatchService {
     );
 
     const candidates = results || [];
-    if (candidates.length === 0) return [];
+    if (candidates.length === 0) {
+      this.lastClaimMeta = { claimed: 0, deadLettered: 0 };
+      return { claimed: [], deadLettered: 0 };
+    }
 
     const deadLetterError = `outbox job lease expired after ${OUTBOX_MAX_ATTEMPTS} attempts (dead_letter)`;
-    const leasedUntil = nowTs + this.leaseMs;
+    const leasedUntil = nowTs + effectiveLeaseMs;
     const candidateActions = candidates.map((job) => {
       const isStaleProcessing = job.status === 'processing';
       const nextAttemptCount = isStaleProcessing
         ? Number(job.attempt_count || 0) + 1
         : Number(job.attempt_count || 0);
+      const nextLeaseEpoch = Number(job.lease_epoch || 0) + 1;
       const shouldDeadLetter = isStaleProcessing && nextAttemptCount >= OUTBOX_MAX_ATTEMPTS;
 
       if (shouldDeadLetter) {
-        // 过期 processing 任务已耗尽最大重试次数：直接落入死信（符合 outbox_consumer_jobs
-        // status CHECK 约束：status='failed' 且 attempt_count >= OUTBOX_MAX_ATTEMPTS），
-        // 终结 OOM/超时毒丸任务的无限重认领死循环
         return {
           type: 'dead_letter',
           job,
           nextAttemptCount,
+          nextLeaseEpoch,
           statement: this.db
             .prepare(
               `UPDATE outbox_consumer_jobs
                SET status = 'failed',
                    attempt_count = attempt_count + 1,
+                   lease_epoch = COALESCE(lease_epoch, 0) + 1,
                    available_at = ?,
                    last_error = ?,
                    leased_by = NULL,
@@ -80,10 +101,17 @@ export class DomainOutboxDispatchService {
         };
       }
 
+      // 过期 processing 重认领时同步将 available_at 推进至退避点，防毒丸长期霸占队头
+      const nextAvailableAt = isStaleProcessing
+        ? nowTs + this.retryBackoffMs(Math.max(1, nextAttemptCount))
+        : Number(job.available_at ?? nowTs);
+
       return {
         type: 'claim',
         job,
         nextAttemptCount,
+        nextLeaseEpoch,
+        nextAvailableAt,
         statement: this.db
           .prepare(
             `UPDATE outbox_consumer_jobs
@@ -92,6 +120,11 @@ export class DomainOutboxDispatchService {
                    WHEN status = 'processing' THEN attempt_count + 1
                    ELSE attempt_count
                  END,
+                 available_at = CASE
+                   WHEN status = 'processing' THEN ?
+                   ELSE available_at
+                 END,
+                 lease_epoch = COALESCE(lease_epoch, 0) + 1,
                  leased_by = ?,
                  leased_until = ?,
                  updated_at = ?
@@ -107,7 +140,17 @@ export class DomainOutboxDispatchService {
                  )
                )`
           )
-          .bind(workerId, leasedUntil, nowTs, job.id, consumerName, nowTs, nowTs, nowTs),
+          .bind(
+            nextAvailableAt,
+            workerId,
+            leasedUntil,
+            nowTs,
+            job.id,
+            consumerName,
+            nowTs,
+            nowTs,
+            nowTs
+          ),
       };
     });
 
@@ -117,10 +160,12 @@ export class DomainOutboxDispatchService {
     );
 
     const claimed = [];
+    let deadLettered = 0;
     for (let index = 0; index < candidateActions.length; index += 1) {
       if ((claimResults?.[index]?.meta?.changes || 0) !== 1) continue;
       const action = candidateActions[index];
       if (action.type === 'dead_letter') {
+        deadLettered += 1;
         try {
           await this.notifyDeadLetter(
             { ...action.job, attempt_count: action.nextAttemptCount },
@@ -135,20 +180,36 @@ export class DomainOutboxDispatchService {
         ...action.job,
         status: 'processing',
         attempt_count: action.nextAttemptCount,
+        available_at: action.nextAvailableAt,
+        lease_epoch: action.nextLeaseEpoch,
         leased_by: workerId,
         leased_until: leasedUntil,
       });
     }
 
+    this.lastClaimMeta = { claimed: claimed.length, deadLettered };
+    return { claimed, deadLettered };
+  }
+
+  /** 向后兼容的认领接口：直接返回已认领任务数组 */
+  async claimJobs(consumerName, workerId, nowTs = this.now(), limit = 10, options = {}) {
+    const { claimed } = await this.claimJobsWithMeta(consumerName, workerId, nowTs, limit, options);
     return claimed;
   }
 
-  async markPublished(jobId, nowTs = this.now(), workerId = null) {
-    const resolvedJobId = typeof jobId === 'object' && jobId !== null ? jobId.id : jobId;
-    const resolvedWorkerId =
-      workerId ?? (typeof jobId === 'object' && jobId !== null ? jobId.leased_by : null);
+  async markPublished(jobOrId, nowTs = this.now(), workerId = null, leaseEpoch = null) {
+    const isJobObj = typeof jobOrId === 'object' && jobOrId !== null;
+    const resolvedJobId = isJobObj ? jobOrId.id : jobOrId;
+    const resolvedWorkerId = workerId ?? (isJobObj ? jobOrId.leased_by : null);
+    const resolvedLeaseEpoch =
+      leaseEpoch ?? (isJobObj && Number.isInteger(jobOrId.lease_epoch) ? jobOrId.lease_epoch : null);
 
     if (resolvedWorkerId) {
+      const epochClause = Number.isInteger(resolvedLeaseEpoch) ? '\n             AND lease_epoch = ?' : '';
+      const bindings = Number.isInteger(resolvedLeaseEpoch)
+        ? [nowTs, nowTs, resolvedJobId, resolvedWorkerId, resolvedLeaseEpoch]
+        : [nowTs, nowTs, resolvedJobId, resolvedWorkerId];
+
       return execute(
         this.db,
         `UPDATE outbox_consumer_jobs
@@ -159,8 +220,8 @@ export class DomainOutboxDispatchService {
                updated_at = ?
            WHERE id = ?
              AND status = 'processing'
-             AND leased_by = ?`,
-        [nowTs, nowTs, resolvedJobId, resolvedWorkerId],
+             AND leased_by = ?${epochClause}`,
+        bindings,
         { label: 'outbox.markPublished' }
       );
     }
@@ -179,48 +240,62 @@ export class DomainOutboxDispatchService {
     );
   }
 
-  async markFailed(job, error, nowTs = this.now(), workerId = null) {
+  async markFailed(job, error, nowTs = this.now(), workerId = null, leaseEpoch = null) {
     const attemptCount = Number(job?.attempt_count || 0) + 1;
-    const nextAvailableAt = nowTs + this.retryBackoffMs(attemptCount);
+    const explicitNextRetryAt = Number(error?.nextRetryAt);
+    const nextAvailableAt =
+      Number.isFinite(explicitNextRetryAt) && explicitNextRetryAt > nowTs
+        ? Math.trunc(explicitNextRetryAt)
+        : nowTs + this.retryBackoffMs(attemptCount);
     const errorMessage = String(error?.message || error || 'unknown outbox consumer error');
     const resolvedWorkerId = workerId ?? job?.leased_by ?? null;
+    const resolvedLeaseEpoch =
+      leaseEpoch ?? (Number.isInteger(job?.lease_epoch) ? job.lease_epoch : null);
 
-    const result = resolvedWorkerId
-      ? await execute(
-          this.db,
-          `UPDATE outbox_consumer_jobs
-             SET status = 'failed',
-                 available_at = ?,
-                 last_error = ?,
-                 attempt_count = ?,
-                 leased_by = NULL,
-                 leased_until = NULL,
-                 updated_at = ?
-             WHERE id = ?
-               AND status = 'processing'
-               AND leased_by = ?`,
-          [nextAvailableAt, errorMessage, attemptCount, nowTs, job?.id, resolvedWorkerId],
-          { label: 'outbox.markFailed' }
-        )
-      : await execute(
-          this.db,
-          `UPDATE outbox_consumer_jobs
-             SET status = 'failed',
-                 available_at = ?,
-                 last_error = ?,
-                 attempt_count = ?,
-                 leased_by = NULL,
-                 leased_until = NULL,
-                 updated_at = ?
-             WHERE id = ?`,
-          [nextAvailableAt, errorMessage, attemptCount, nowTs, job?.id],
-          { label: 'outbox.markFailed' }
-        );
+    let result;
+    if (resolvedWorkerId) {
+      const epochClause = Number.isInteger(resolvedLeaseEpoch) ? '\n               AND lease_epoch = ?' : '';
+      const bindings = Number.isInteger(resolvedLeaseEpoch)
+        ? [nextAvailableAt, errorMessage, attemptCount, nowTs, job?.id, resolvedWorkerId, resolvedLeaseEpoch]
+        : [nextAvailableAt, errorMessage, attemptCount, nowTs, job?.id, resolvedWorkerId];
+
+      result = await execute(
+        this.db,
+        `UPDATE outbox_consumer_jobs
+           SET status = 'failed',
+               available_at = ?,
+               last_error = ?,
+               attempt_count = ?,
+               leased_by = NULL,
+               leased_until = NULL,
+               updated_at = ?
+           WHERE id = ?
+             AND status = 'processing'
+             AND leased_by = ?${epochClause}`,
+        bindings,
+        { label: 'outbox.markFailed' }
+      );
+    } else {
+      result = await execute(
+        this.db,
+        `UPDATE outbox_consumer_jobs
+           SET status = 'failed',
+               available_at = ?,
+               last_error = ?,
+               attempt_count = ?,
+               leased_by = NULL,
+               leased_until = NULL,
+               updated_at = ?
+           WHERE id = ?`,
+        [nextAvailableAt, errorMessage, attemptCount, nowTs, job?.id],
+        { label: 'outbox.markFailed' }
+      );
+    }
 
     const updated =
       result?.meta?.changes === undefined ? true : Number(result.meta.changes) > 0;
 
-    // B-L4：任务耗尽全部重试（进入死信）且本 Worker 确实持有租约完成状态落库时写入管理员通知，
+    // 任务耗尽全部重试（进入死信）且本 Worker 确实持有租约完成状态落库时写入管理员通知，
     // 避免超时旧 Worker 误报死信告警
     if (updated && attemptCount >= OUTBOX_MAX_ATTEMPTS) {
       try {

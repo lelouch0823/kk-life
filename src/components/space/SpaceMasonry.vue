@@ -7,8 +7,8 @@
         <p v-if="space.description" class="mt-2 text-(--text-secondary)">{{ space.description }}</p>
 
         <div class="mt-4 flex items-center gap-4 text-sm text-(--text-secondary)">
-          <span>{{ space.fileCount }} {{ t('spacePublic.files') }}</span>
-          <span>{{ space.viewCount }} {{ t('spacePublic.views') }}</span>
+          <span>{{ space.fileCount ?? spaceFiles.length }} {{ t('spacePublic.files') }}</span>
+          <span>{{ space.viewCount ?? 0 }} {{ t('spacePublic.views') }}</span>
         </div>
       </div>
 
@@ -33,20 +33,20 @@
     <!-- Masonry Grid -->
     <div class="masonry-grid">
       <div
-        v-for="(file, index) in space.files"
-        :key="file.id"
+        v-for="(file, index) in spaceFiles"
+        :key="file.id || file.url || index"
         role="button"
         tabindex="0"
         class="group relative mb-4 cursor-pointer break-inside-avoid overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) transition-all hover:border-(--border-hover) hover:shadow-lg focus-visible:ring-2 focus-visible:ring-primary/40"
-        @click="openLightbox(index)"
-        @keydown.enter.prevent="openLightbox(index)"
-        @keydown.space.prevent="openLightbox(index)"
+        @click="handleItemClick(file)"
+        @keydown.enter.prevent="handleItemClick(file)"
+        @keydown.space.prevent="handleItemClick(file)"
       >
         <!-- Image -->
         <AppImage
           v-if="isImage(file)"
           :src="file.url"
-          :alt="file.name"
+          :alt="file.originalName || file.name || t('space.masonry.spaceImage')"
           :blurhash="file.blurhash"
           fit="cover"
           class="masonry-image h-auto w-full"
@@ -59,10 +59,10 @@
           class="flex aspect-square w-full flex-col items-center justify-center bg-(--bg-muted)"
         >
           <span class="mb-2 text-xs font-bold text-(--text-muted) uppercase">{{
-            file.name.split('.').pop()
+            getFileExt(file.name)
           }}</span>
           <span class="w-full truncate px-2 text-center text-xs text-(--text-secondary)">{{
-            file.originalName || file.name
+            file.originalName || file.name || t('spacePublic.unnamedFile')
           }}</span>
         </div>
 
@@ -71,25 +71,23 @@
           class="absolute inset-0 flex items-end bg-(--color-overlay-dim) p-3 opacity-0 transition-opacity group-hover:opacity-100"
         >
           <span class="w-full truncate text-xs font-medium text-(--text-inverse)">{{
-            file.name
+            file.originalName || file.name || t('spacePublic.unnamedFile')
           }}</span>
         </div>
       </div>
     </div>
 
     <!-- Empty State -->
-    <div v-if="space.files.length === 0" class="py-20 text-center text-(--text-secondary)">
+    <div v-if="spaceFiles.length === 0" class="py-20 text-center text-(--text-secondary)">
       <p>{{ t('spacePublic.noContent') }}</p>
     </div>
 
-    <!-- 共享 Lightbox：Esc 栈顶语义、焦点陷阱/归还、body 滚动锁、
-         左右导航与缩放工具条全部由基础组件提供（此前自研灯箱缺
-         导航与滚动锁，行为与 Gallery/FileManager 不一致） -->
+    <!-- 共享 Lightbox：仅浏览图片集合，非图片项直接打开预览/下载 -->
     <Lightbox
       :visible="lightbox.visible"
       :current-file="lightbox.file"
       :current-index="lightbox.index"
-      :total="space.files.length"
+      :total="imageFiles.length"
       @close="closeLightbox"
       @prev="prevFile"
       @next="nextFile"
@@ -100,6 +98,7 @@
 <script setup>
 import { ref, computed } from 'vue';
 import { isImage } from '@/utils/formatters';
+import { openInNewTab } from '@/utils/browser';
 import { useBatchDownload } from '@/composables/useBatchDownload';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -117,39 +116,57 @@ const { t } = useI18n();
 const { downloading, downloadProgress, downloadAll } = useBatchDownload();
 const lightbox = ref({ visible: false, file: null, index: 0 });
 
-const hasFiles = computed(() => props.space.files && props.space.files.length > 0);
+const spaceFiles = computed(() => (Array.isArray(props.space?.files) ? props.space.files : []));
+const imageFiles = computed(() => spaceFiles.value.filter((f) => isImage(f)));
+const hasFiles = computed(() => spaceFiles.value.length > 0);
 
-const openLightbox = (index) => {
-  lightbox.value = { visible: true, file: props.space.files[index], index };
+const getFileExt = (name) => {
+  const safe = String(name || '');
+  const parts = safe.split('.');
+  return parts.length > 1 ? parts.pop().toUpperCase() : 'FILE';
+};
+
+const handleItemClick = (file) => {
+  if (!file) return;
+  if (isImage(file)) {
+    const imgIdx = imageFiles.value.findIndex((item) => item === file || item.id === file.id);
+    const safeIdx = imgIdx >= 0 ? imgIdx : 0;
+    lightbox.value = { visible: true, file: imageFiles.value[safeIdx] || file, index: safeIdx };
+  } else if (file.url) {
+    openInNewTab(file.url);
+  }
 };
 
 const closeLightbox = () => {
   lightbox.value = { visible: false, file: null, index: 0 };
 };
 
-// 与 Gallery/Space 一致：到边界即停，不做循环绕回
 const prevFile = () => {
   if (lightbox.value.index > 0) {
     const index = lightbox.value.index - 1;
-    lightbox.value = { visible: true, file: props.space.files[index], index };
+    lightbox.value = { visible: true, file: imageFiles.value[index], index };
   }
 };
 
 const nextFile = () => {
-  if (lightbox.value.index < props.space.files.length - 1) {
+  if (lightbox.value.index < imageFiles.value.length - 1) {
     const index = lightbox.value.index + 1;
-    lightbox.value = { visible: true, file: props.space.files[index], index };
+    lightbox.value = { visible: true, file: imageFiles.value[index], index };
   }
 };
 
 const handleDownloadAll = () => {
-  downloadAll(props.space.files, props.space.name, { fetcher: props.downloadFetcher });
+  downloadAll(spaceFiles.value, props.space.name, { fetcher: props.downloadFetcher });
 };
 </script>
 
 <style scoped>
 :deep(.masonry-image .app-image__img) {
-  @apply transition-transform duration-500 group-hover:scale-105;
+  transition: transform 0.5s ease;
+}
+
+.group:hover :deep(.masonry-image .app-image__img) {
+  transform: scale(1.05);
 }
 
 .masonry-grid {

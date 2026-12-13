@@ -425,7 +425,9 @@ describe('inventory-demand-purchase workflow', () => {
       stock_quantity: 10,
       available_quantity: 0,
       total_demand: 12,
-      shortage: 12,
+      in_transit_qty: 0,
+      gross_shortage: 2,
+      shortage: 2,
     });
 
     let overview = await goodsOverviewRepo.getList({ sort: 'shortage' });
@@ -433,7 +435,9 @@ describe('inventory-demand-purchase workflow', () => {
       stockQuantity: 10,
       reservedQuantity: 12,
       availableQuantity: 0,
-      shortage: 12,
+      inTransitQty: 0,
+      grossShortage: 2,
+      shortage: 2,
     });
     expect(db.sqlLog.some((sql) => sql.includes('FROM variant_demand_projection vdp'))).toBe(true);
     expect(
@@ -465,20 +469,15 @@ describe('inventory-demand-purchase workflow', () => {
     expect(state.balances.get('variant-1')).toEqual({ on_hand: 11, reserved: 8, available: 3 });
 
     suggestions = await purchaseOrderService.getSuggestions();
-    expect(suggestions[0]).toMatchObject({
-      variant_id: 'variant-1',
-      stock_quantity: 11,
-      available_quantity: 3,
-      total_demand: 8,
-      shortage: 5,
-    });
+    // on_hand=11 >= total_demand=8 => 真实净缺口为 0，不再误生成采购建议
+    expect(suggestions).toEqual([]);
 
     overview = await goodsOverviewRepo.getList({ sort: 'shortage' });
     expect(overview[0]).toMatchObject({
       stockQuantity: 11,
       reservedQuantity: 8,
       availableQuantity: 3,
-      shortage: 5,
+      shortage: 0,
     });
     expect(state.ledger).toEqual(
       expect.arrayContaining([

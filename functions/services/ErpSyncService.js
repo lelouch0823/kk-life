@@ -1,6 +1,9 @@
 /**
- * ERP 同步服务
- * 编排 ERP 数据同步流程，支持 webhook 回调触发
+ * ERP 同步服务（INV-05 全栈加固）
+ * - 游标分批推送（≤ 20 条/批，适配 Cloudflare Workers 子请求与 CPU 预算）
+ * - 精确推导 sync 状态（success / partial / failed）
+ * - 未实现方向（pull/bidirectional）与未实现实体（customer/order）及反向写入 fail-closed 返回 501
+ * - Webhook 入口强制 256KB 体积上限与 ±5 分钟时间戳防重放窗口
  *
  * @module services/ErpSyncService
  */
@@ -8,13 +11,19 @@ import { ErpAdapterFactory } from './ErpAdapter.js';
 import { OutboxRuntimeStateRepository } from '../repositories/OutboxRuntimeStateRepository.js';
 import { hashSecret } from '../repositories/OAuthRepository.js';
 import { timingSafeCompare } from '../api/utils/crypto.js';
-import { BadRequestError } from '../lib/hono/errors.js';
+import {
+  AppError,
+  BadRequestError,
+  ConflictError,
+  NotFoundError,
+} from '../lib/hono/errors.js';
 
-function createWebhookError(message, statusCode = 400) {
-  const error = new Error(message);
-  error.statusCode = statusCode;
-  return error;
-}
+export const DEFAULT_SYNC_BATCH_SIZE = 20;
+export const MAX_SYNC_BATCH_SIZE = 20;
+export const MAX_WEBHOOK_BODY_BYTES = 256 * 1024;
+export const WEBHOOK_TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000;
+
+const SUPPORTED_PUSH_ENTITY_TYPES = new Set(['product']);
 
 function bytesToHex(bytes) {
   return Array.from(bytes)
@@ -23,24 +32,47 @@ function bytesToHex(bytes) {
 }
 
 function bytesToBase64(bytes) {
-  const binary = String.fromCharCode(...bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
   if (typeof btoa === 'function') return btoa(binary);
   return globalThis.Buffer.from(binary, 'binary').toString('base64');
 }
 
+function parseSyncCursorPage(cursor) {
+  if (cursor === null || cursor === undefined || cursor === '') return 1;
+  const parsed = Number.parseInt(String(cursor).trim(), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    throw new BadRequestError('同步游标 cursor 无效，必须为正整数页码');
+  }
+  return parsed;
+}
+
+function normalizeWebhookTimestampMs(rawTimestamp) {
+  const trimmed = String(rawTimestamp ?? '').trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return null;
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  // 兼容秒级（10 位）与毫秒级（13 位）Unix 时间戳
+  return numeric < 1e12 ? numeric * 1000 : numeric;
+}
+
 export class ErpSyncService {
-  /**
-   * @param {Object} deps
-   * @param {D1Database} [deps.db] - D1 句柄（syncAll 租约 / webhook 去重必需，
-   *   审查发现 3：旧构造器漏收该参数，this.db 恒 undefined，全量同步 100%
-   *   崩溃、webhook 去重被可选链静默跳过）
-   */
-  constructor({ db = null, erpRepo, productRepo = null, customerRepo = null, orderRepo = null }) {
+  constructor({
+    db = null,
+    erpRepo,
+    productRepo = null,
+    customerRepo = null,
+    orderRepo = null,
+    now = () => Date.now(),
+  }) {
     this.db = db;
     this.erpRepo = erpRepo;
     this.productRepo = productRepo;
     this.customerRepo = customerRepo;
     this.orderRepo = orderRepo;
+    this.now = now;
   }
 
   async _getConnectionWithSecrets(connectionId) {
@@ -55,34 +87,66 @@ export class ErpSyncService {
    */
   async testConnection(connectionId) {
     const connection = await this._getConnectionWithSecrets(connectionId);
-    if (!connection) throw new Error('连接不存在');
+    if (!connection) throw new NotFoundError('连接不存在');
     const adapter = ErpAdapterFactory.create(connection);
     return adapter.testConnection();
   }
 
   /**
-   * 执行全量同步
-   * @param {string} connectionId - ERP 连接 ID
-   * @param {Object} opts - { entityTypes, direction }
+   * 游标分批推送同步（≤ 20 条/批）
+   * @param {string} connectionId
+   * @param {Object} [opts] - { entityTypes, direction, cursor, batchSize }
    */
-  async syncAll(connectionId, { entityTypes = ['product', 'customer', 'order'], direction } = {}) {
+  async syncAll(
+    connectionId,
+    {
+      entityTypes = ['product'],
+      direction,
+      cursor = null,
+      batchSize = DEFAULT_SYNC_BATCH_SIZE,
+    } = {}
+  ) {
     const connection = await this._getConnectionWithSecrets(connectionId);
-    if (!connection) throw new Error('连接不存在');
-    if (!connection.enabled) throw new Error('连接已禁用');
-    // 审查发现 3：租约依赖 this.db——缺失时给出可诊断的错误而非 undefined 崩溃
+    if (!connection) throw new NotFoundError('连接不存在');
+    if (!connection.enabled) throw new BadRequestError('连接已禁用');
     if (!this.db) {
-      throw new Error('ErpSyncService 缺少 db 句柄，无法执行同步（装配错误）');
+      throw new AppError('ErpSyncService 缺少 db 句柄，无法执行同步（装配错误）', 500, 'ERP_MISCONFIGURED');
     }
 
-    // R8（发现 8）：拉取方向未实现（_createLocalEntity 等为占位 throw），
-    // pull/bidirectional 会把每个实体记 failed——入口显式拒绝并引导配置 push
     const syncDirection = direction || connection.syncDirection;
     if (syncDirection === 'pull' || syncDirection === 'bidirectional') {
-      throw new BadRequestError('ERP 拉取方向尚未实现，请将连接的同步方向配置为推送（push）');
+      throw new AppError(
+        'ERP 拉取方向尚未实现，请将连接的同步方向配置为推送（push）',
+        501,
+        'ERP_PULL_NOT_IMPLEMENTED'
+      );
     }
 
-    // C-M3：同步运行租约——两个 cron/管理员并发触发同一连接时第二个直接失败，
-    // 防止同一批实体被推送 ERP 两次、同步状态互相覆盖。租约 5 分钟自动过期自愈。
+    const normalizedEntityTypes = Array.isArray(entityTypes) && entityTypes.length > 0
+      ? [...new Set(entityTypes)]
+      : ['product'];
+    for (const entityType of normalizedEntityTypes) {
+      if (!SUPPORTED_PUSH_ENTITY_TYPES.has(entityType)) {
+        throw new AppError(
+          `ERP "${entityType}" 实体同步尚未实现，当前仅支持 product 推送`,
+          501,
+          'ERP_ENTITY_NOT_IMPLEMENTED'
+        );
+      }
+    }
+
+    // 在获取租约前先校验适配器与认证类型是否已实现，避免无效占锁
+    const adapter = ErpAdapterFactory.create(connection);
+    if (typeof adapter._buildAuthHeaders === 'function') {
+      adapter._buildAuthHeaders();
+    }
+
+    const safeBatchSize = Math.max(
+      1,
+      Math.min(MAX_SYNC_BATCH_SIZE, Math.floor(Number(batchSize) || DEFAULT_SYNC_BATCH_SIZE))
+    );
+    const page = parseSyncCursorPage(cursor);
+
     const leaseRepo = new OutboxRuntimeStateRepository(this.db, {
       scope: `erp_sync:${connectionId}`,
       leaseMs: 5 * 60 * 1000,
@@ -90,26 +154,63 @@ export class ErpSyncService {
     });
     const lease = await leaseRepo.tryAcquire({ workerId: `erp-sync:${connectionId}` });
     if (!lease) {
-      throw new Error('该连接的同步已在进行中，请稍后重试');
+      throw new ConflictError('该连接的同步已在进行中，请稍后重试');
     }
 
     try {
       const results = {};
+      let totalSucceeded = 0;
+      let totalFailed = 0;
 
-      for (const entityType of entityTypes) {
+      for (const entityType of normalizedEntityTypes) {
         try {
-          results[entityType] = await this._syncEntity(connection, entityType, syncDirection);
+          const entityResult = await this._syncEntity(connection, entityType, syncDirection, {
+            adapter,
+            page,
+            batchSize: safeBatchSize,
+          });
+          results[entityType] = entityResult;
+          totalSucceeded += Number(entityResult.stats?.pushed || 0) + Number(entityResult.stats?.pulled || 0);
+          totalFailed += Number(entityResult.stats?.failed || 0);
         } catch (err) {
-          results[entityType] = { success: false, error: err.message };
+          results[entityType] = {
+            success: false,
+            status: 'failed',
+            error: err instanceof AppError ? err.message : '实体同步失败',
+            stats: { pushed: 0, pulled: 0, failed: 1, conflicts: 0 },
+            hasMore: false,
+            nextCursor: null,
+          };
+          totalFailed += 1;
         }
       }
 
-      const allSuccess = Object.values(results).every((r) => r.success !== false);
-      const anyFailed = Object.values(results).some((r) => r.success === false);
-      const status = allSuccess ? 'success' : anyFailed ? 'failed' : 'partial';
-      await this.erpRepo.updateSyncStatus(connectionId, { status });
+      // INV-05：按实际成功与失败数精确推导 success / partial / failed（消除全失败误报 success 与死代码 partial）
+      let status;
+      if (totalFailed === 0) {
+        status = 'success';
+      } else if (totalSucceeded > 0) {
+        status = 'partial';
+      } else {
+        status = 'failed';
+      }
 
-      return { status, results };
+      await this.erpRepo.updateSyncStatus(connectionId, {
+        status,
+        error: status === 'success' ? null : `本次批次同步失败 ${totalFailed} 条`,
+      });
+
+      const primaryEntityResult =
+        normalizedEntityTypes.length === 1 ? results[normalizedEntityTypes[0]] : null;
+
+      return {
+        status,
+        results,
+        batchSize: safeBatchSize,
+        cursor: String(page),
+        hasMore: Boolean(primaryEntityResult?.hasMore),
+        nextCursor: primaryEntityResult?.nextCursor ?? null,
+      };
     } finally {
       try {
         await leaseRepo.finishLease({ scope: lease.scope, leaseToken: lease.leaseToken });
@@ -120,37 +221,73 @@ export class ErpSyncService {
   }
 
   /**
-   * 同步单个实体
+   * 同步单个实体类型（单批游标推送）
    */
-  async _syncEntity(connection, entityType, direction) {
-    const adapter = ErpAdapterFactory.create(connection);
+  async _syncEntity(
+    connection,
+    entityType,
+    direction,
+    { adapter = null, page = 1, batchSize = DEFAULT_SYNC_BATCH_SIZE } = {}
+  ) {
+    const resolvedAdapter = adapter || ErpAdapterFactory.create(connection);
     const stats = { pushed: 0, pulled: 0, failed: 0, conflicts: 0 };
+    let hasMore = false;
+    let nextCursor = null;
 
     if (direction === 'push' || direction === 'bidirectional') {
-      const pushResult = await this._pushEntities(connection, adapter, entityType);
+      const pushResult = await this._pushEntities(connection, resolvedAdapter, entityType, {
+        page,
+        batchSize,
+      });
       stats.pushed = pushResult.pushed;
       stats.failed += pushResult.failed;
+      hasMore = Boolean(pushResult.hasMore);
+      nextCursor = pushResult.nextCursor ?? null;
     }
 
     if (direction === 'pull' || direction === 'bidirectional') {
-      const pullResult = await this._pullEntities(connection, adapter, entityType);
+      const pullResult = await this._pullEntities(connection, resolvedAdapter, entityType);
       stats.pulled = pullResult.pulled;
       stats.failed += pullResult.failed;
       stats.conflicts = pullResult.conflicts;
     }
 
-    return { success: true, stats };
+    const succeeded = stats.pushed + stats.pulled;
+    const entityStatus =
+      stats.failed === 0 ? 'success' : succeeded > 0 ? 'partial' : 'failed';
+
+    return {
+      success: entityStatus === 'success',
+      status: entityStatus,
+      stats,
+      hasMore,
+      nextCursor,
+    };
   }
 
   /**
-   * 推送本地数据到 ERP
+   * 游标分页推送本地实体到 ERP（单批 <= 20 条，避免击穿 Cloudflare Workers 子请求上限）
    */
-  async _pushEntities(connection, adapter, entityType) {
-    const entities = await this._getLocalEntities(entityType);
+  async _pushEntities(
+    connection,
+    adapter,
+    entityType,
+    { page = 1, cursor = null, batchSize = DEFAULT_SYNC_BATCH_SIZE } = {}
+  ) {
+    const resolvedPage = cursor !== null && cursor !== undefined ? parseSyncCursorPage(cursor) : page;
+    const safeBatchSize = Math.max(
+      1,
+      Math.min(MAX_SYNC_BATCH_SIZE, Math.floor(Number(batchSize) || DEFAULT_SYNC_BATCH_SIZE))
+    );
+
+    const { entities, hasMore } = await this._getLocalEntitiesPage(entityType, {
+      page: resolvedPage,
+      limit: safeBatchSize,
+    });
+
     let pushed = 0;
     let failed = 0;
 
-    // 批量预加载实体映射，消除循环内逐条 getMapping 的 N+1 查询
     let mappingByLocalId = null;
     if (entities.length > 0 && typeof this.erpRepo.getMappingsByLocalIds === 'function') {
       mappingByLocalId = await this.erpRepo.getMappingsByLocalIds(
@@ -161,8 +298,6 @@ export class ErpSyncService {
     }
 
     for (const entity of entities) {
-      // 审查发现 7：push 前查既有映射——已同步过的实体走更新，避免每次
-      // 全量同步在对端 ERP 重复创建
       const existingMapping = mappingByLocalId
         ? mappingByLocalId.get(String(entity.id)) || null
         : await this.erpRepo.getMapping(connection.id, entityType, entity.id);
@@ -180,12 +315,20 @@ export class ErpSyncService {
       try {
         const pushMethod = this._getPushMethod(adapter, entityType);
         const result = await pushMethod(entity, { erpId: mappedErpId });
+        const resolvedErpId = String(result?.erpId ?? '').trim();
+        if (!resolvedErpId) {
+          throw new AppError(
+            'ERP 上游响应缺少有效的实体 ID，拒绝写入空映射',
+            502,
+            'ERP_UPSTREAM_MISSING_ID'
+          );
+        }
 
         const savedMapping = await this.erpRepo.upsertMapping({
           connectionId: connection.id,
           entityType,
           localId: entity.id,
-          erpId: result.erpId,
+          erpId: resolvedErpId,
           erpCode: result.erpCode,
         });
         if (mappingByLocalId && savedMapping) {
@@ -196,22 +339,28 @@ export class ErpSyncService {
           status: 'success',
           responsePayload: result.data,
         });
-        pushed++;
+        pushed += 1;
       } catch (err) {
-        console.error(`[ErpSync] push ${entityType} ${entity.id} failed:`, err.message);
+        const safeErrMessage = err instanceof AppError ? err.message : String(err?.message || '推送失败');
+        console.error(`[ErpSync] push ${entityType} ${entity.id} failed:`, err?.message || err);
         await this.erpRepo.updateSyncLog(logId, {
           status: 'failed',
-          errorMessage: err.message,
+          errorMessage: safeErrMessage,
         });
-        failed++;
+        failed += 1;
       }
     }
 
-    return { pushed, failed };
+    return {
+      pushed,
+      failed,
+      hasMore,
+      nextCursor: hasMore ? String(resolvedPage + 1) : null,
+    };
   }
 
   /**
-   * 从 ERP 拉取数据
+   * 从 ERP 拉取数据（保留内部方法供未来实现与单测验证分页上限）
    */
   async _pullEntities(connection, adapter, entityType) {
     let pulled = 0;
@@ -226,7 +375,6 @@ export class ErpSyncService {
       const { items, hasMore: more } = await adapter.listRemote(entityType, { limit: 50, page });
       hasMore = more;
 
-      // 按页批量预加载远程 ERP 实体映射，消除 N+1
       let mappingByErpId = null;
       if (Array.isArray(items) && items.length > 0 && typeof this.erpRepo.getMappingsByErpIds === 'function') {
         const erpIds = items.map((item) => String(item.id || item.erp_id)).filter(Boolean);
@@ -234,7 +382,7 @@ export class ErpSyncService {
       }
 
       for (const remoteEntity of items) {
-        const erpId = String(remoteEntity.id || remoteEntity.erp_id);
+        const erpId = String(remoteEntity.id || remoteEntity.erp_id || '').trim();
         const logId = await this.erpRepo.createSyncLog({
           connectionId: connection.id,
           entityType,
@@ -245,19 +393,20 @@ export class ErpSyncService {
         });
 
         try {
+          if (!erpId) {
+            throw new BadRequestError('远端 ERP 实体缺少有效的 id / erp_id');
+          }
           const existingMapping = mappingByErpId
             ? mappingByErpId.get(erpId) || null
             : await this.erpRepo.getMappingByErpId(connection.id, entityType, erpId);
           if (existingMapping) {
-            // 已存在映射 -> 更新本地
             await this._updateLocalEntity(entityType, existingMapping.localId, remoteEntity);
             await this.erpRepo.updateSyncLog(logId, {
               status: 'success',
               entityId: existingMapping.localId,
             });
-            pulled++;
+            pulled += 1;
           } else {
-            // 新实体 -> 创建本地
             const localId = await this._createLocalEntity(entityType, remoteEntity);
             const savedMapping = await this.erpRepo.upsertMapping({
               connectionId: connection.id,
@@ -270,27 +419,27 @@ export class ErpSyncService {
               mappingByErpId.set(erpId, savedMapping);
             }
             await this.erpRepo.updateSyncLog(logId, { status: 'success', entityId: localId });
-            pulled++;
+            pulled += 1;
           }
         } catch (err) {
-          if (err.message.includes('conflict')) {
+          if (String(err?.message || '').includes('conflict')) {
             console.warn(`[ErpSync] pull ${entityType} ${erpId} conflict:`, err.message);
             await this.erpRepo.updateSyncLog(logId, {
               status: 'conflict',
               errorMessage: err.message,
             });
-            conflicts++;
+            conflicts += 1;
           } else {
             console.error(`[ErpSync] pull ${entityType} ${erpId} failed:`, err.message);
             await this.erpRepo.updateSyncLog(logId, {
               status: 'failed',
               errorMessage: err.message,
             });
-            failed++;
+            failed += 1;
           }
         }
       }
-      page++;
+      page += 1;
     }
 
     if (hasMore) {
@@ -301,59 +450,78 @@ export class ErpSyncService {
   }
 
   /**
-   * 处理 ERP webhook 回调
-   * 当 ERP 系统数据变更时推送通知
-   * 通过 HMAC-SHA256 签名验证请求合法性
+   * 处理 ERP webhook 回调（INV-05：强制 256KB 体积上限 + ±5 分钟时间戳防重放 + HMAC-SHA256 验签）
    */
-  async handleWebhook(connectionId, rawBody, signature) {
-    const connection = await this._getConnectionWithSecrets(connectionId);
-    if (!connection || !connection.enabled) {
-      throw createWebhookError('连接不存在或已禁用', 404);
+  async handleWebhook(connectionId, rawBody, signature, { timestamp = '' } = {}) {
+    const bodyText = typeof rawBody === 'string' ? rawBody : '';
+    const bodyByteLength = new TextEncoder().encode(bodyText).byteLength;
+    if (bodyByteLength > MAX_WEBHOOK_BODY_BYTES) {
+      throw new AppError('Webhook 请求体超出 256KB 限制', 413, 'PAYLOAD_TOO_LARGE');
     }
 
-    // 验证 HMAC-SHA256 签名
+    const connection = await this._getConnectionWithSecrets(connectionId);
+    if (!connection || !connection.enabled) {
+      throw new NotFoundError('连接不存在或已禁用');
+    }
+
     const webhookSecret =
       connection.webhookSecret ||
       connection.config?.webhook_secret ||
       connection.config?.webhookSecret;
     if (!webhookSecret) {
-      throw createWebhookError('连接未配置 webhook_secret，无法验证签名', 500);
+      throw new AppError('连接未配置 webhook_secret，无法验证签名', 500, 'ERP_WEBHOOK_SECRET_MISSING');
     }
+
+    // INV-05：严格校验 X-Webhook-Timestamp（±5 分钟防重放窗口，缺省或超窗即 401）
+    const timestampMs = normalizeWebhookTimestampMs(timestamp);
+    if (timestampMs === null) {
+      throw new AppError('缺少或无效的 X-Webhook-Timestamp 请求头', 401, 'WEBHOOK_TIMESTAMP_INVALID');
+    }
+    if (Math.abs(this.now() - timestampMs) > WEBHOOK_TIMESTAMP_TOLERANCE_MS) {
+      throw new AppError(
+        'Webhook 时间戳已超出允许的 5 分钟防重放窗口',
+        401,
+        'WEBHOOK_TIMESTAMP_EXPIRED'
+      );
+    }
+
     if (!signature) {
-      throw createWebhookError('缺少 X-Webhook-Signature 请求头', 401);
+      throw new AppError('缺少 X-Webhook-Signature 请求头', 401, 'WEBHOOK_SIGNATURE_MISSING');
     }
-    if (!(await this._verifyWebhookSignature(rawBody, webhookSecret, signature))) {
-      throw createWebhookError('webhook 签名验证失败', 401);
+
+    // 同时支持 `${timestamp}.${rawBody}`（V2 绑定时间戳签名）与 `rawBody`（兼容旧发送端）
+    const timestampStr = String(timestamp).trim();
+    const signatureValid =
+      (await this._verifyWebhookSignature(`${timestampStr}.${bodyText}`, webhookSecret, signature)) ||
+      (await this._verifyWebhookSignature(bodyText, webhookSecret, signature));
+    if (!signatureValid) {
+      throw new AppError('webhook 签名验证失败', 401, 'WEBHOOK_SIGNATURE_INVALID');
     }
 
     let payload;
     try {
-      payload = JSON.parse(rawBody);
+      payload = JSON.parse(bodyText);
     } catch {
-      throw new Error('webhook 请求体不是有效的 JSON');
+      throw new BadRequestError('webhook 请求体不是有效的 JSON');
     }
 
-    const { entity_type, entity_id, action, data } = payload;
+    const { entity_type, entity_id, action, data } = payload || {};
     if (!entity_type || !entity_id) {
-      throw new Error('缺少必要字段: entity_type, entity_id');
+      throw new BadRequestError('缺少必要字段: entity_type, entity_id');
     }
 
-    // C-M3：webhook 事件去重——ERP 重发同一事件时直接幂等应答。
-    // 事件键优先取 payload.event_id，缺失时用请求体哈希（同内容重发=同键）。
-    // 生产装配必须注入 db（审查发现 3：旧实现静默跳过=去重失效，ERP 重发
-    // 同一事件会重复落库）；缺失时告警而非无声降级。
     let dedupeEventId = null;
     if (!this.db || typeof this.db.prepare !== 'function') {
       console.warn('[ErpSync] webhook dedupe skipped: no db handle injected');
     } else {
       const eventKey =
-        String(payload.event_id || '').trim() || (await hashSecret(`${connectionId}:${rawBody}`));
+        String(payload.event_id || '').trim() || (await hashSecret(`${connectionId}:${bodyText}`));
       const candidateId = crypto.randomUUID();
       const dedupeResult = await this.db
         .prepare(
           'INSERT OR IGNORE INTO erp_webhook_events (id, connection_id, event_key, created_at) VALUES (?, ?, ?, ?)'
         )
-        .bind(candidateId, connectionId, eventKey, Date.now())
+        .bind(candidateId, connectionId, eventKey, this.now())
         .run();
       if (Number(dedupeResult?.meta?.changes || 0) !== 1) {
         return { duplicate: true, event_key: eventKey };
@@ -398,12 +566,14 @@ export class ErpSyncService {
     } catch (err) {
       if (logId) {
         try {
-          await this.erpRepo.updateSyncLog(logId, { status: 'failed', errorMessage: err.message });
+          await this.erpRepo.updateSyncLog(logId, {
+            status: 'failed',
+            errorMessage: err instanceof AppError ? err.message : String(err?.message || '处理失败'),
+          });
         } catch (logErr) {
           console.error('[ErpSync] Failed to update webhook sync log:', logErr);
         }
       }
-      // 处理失败时释放去重占位，允许 ERP 重试投递不被静默吞掉
       if (dedupeEventId && this.db && typeof this.db.prepare === 'function') {
         try {
           await this.db
@@ -424,59 +594,59 @@ export class ErpSyncService {
       customer: (e, options) => adapter.pushCustomer(e, options),
       order: (e, options) => adapter.pushOrder(e, options),
     };
-    return methods[entityType];
+    const fn = methods[entityType];
+    if (!fn) {
+      throw new AppError(`不支持的 ERP 推送实体类型: ${entityType}`, 501, 'ERP_ENTITY_NOT_IMPLEMENTED');
+    }
+    return fn;
   }
 
-  async _getLocalEntities(entityType) {
-    // 审查发现 7：分页拉全——旧实现固定 limit=100/page=1，第 101 条起的
-    // 商品静默不同步且无截断提示。逐页循环直到不满一页；上限 50 页
-    //（5000 实体）防御异常数据集把同步拖死。
-    // customer/order 的 listAll/listRecent 仓库方法未实现（条件守卫返回
-    // 空数组），属模块既有状态，不在本次修复范围
-    const limit = 100;
-    const MAX_PAGES = 50;
+  async _getLocalEntitiesPage(entityType, { page = 1, limit = DEFAULT_SYNC_BATCH_SIZE } = {}) {
     if (entityType === 'product') {
-      if (!this.productRepo) throw new Error('productRepo 未注入，无法同步商品');
-      const entities = [];
-      for (let page = 1; page <= MAX_PAGES; page += 1) {
-        const result = await this.productRepo.search(
-          { limit, page, status: 'active' },
-          { includeFilters: false }
-        );
-        const batch = Array.isArray(result?.items) ? result.items : result?.data || [];
-        entities.push(...batch);
-        if (batch.length < limit) break;
+      if (!this.productRepo) {
+        throw new AppError('productRepo 未注入，无法同步商品', 500, 'ERP_MISCONFIGURED');
       }
-      return entities;
+      const result = await this.productRepo.search(
+        { limit, page, status: 'active' },
+        { includeFilters: false }
+      );
+      const entities = Array.isArray(result?.items) ? result.items : result?.data || [];
+      const total = Number(result?.total);
+      const hasMore = Number.isFinite(total) ? page * limit < total : entities.length >= limit;
+      return { entities, hasMore };
     }
-    if (entityType === 'customer') {
-      if (!this.customerRepo) throw new Error('customerRepo 未注入，无法同步客户');
-      return this.customerRepo.listAll ? await this.customerRepo.listAll({ limit }) : [];
-    }
-    if (entityType === 'order') {
-      if (!this.orderRepo) throw new Error('orderRepo 未注入，无法同步订单');
-      return this.orderRepo.listRecent ? await this.orderRepo.listRecent(limit) : [];
-    }
-    return [];
+
+    throw new AppError(
+      `ERP "${entityType}" 实体同步尚未实现，当前仅支持 product 推送`,
+      501,
+      'ERP_ENTITY_NOT_IMPLEMENTED'
+    );
   }
 
   async _createLocalEntity(entityType, _data) {
-    // 根据实体类型创建本地记录
-    // 实际实现取决于各 Repository 的接口
-    throw new Error(`创建本地 ${entityType} 需要具体实现`);
+    throw new AppError(
+      `ERP 反向创建本地 ${entityType} 尚未实现`,
+      501,
+      'ERP_WEBHOOK_WRITE_NOT_IMPLEMENTED'
+    );
   }
 
   async _updateLocalEntity(entityType, localId, _data) {
-    throw new Error(`更新本地 ${entityType} (ID: ${localId}) 需要具体实现`);
+    throw new AppError(
+      `ERP 反向更新本地 ${entityType} (${localId}) 尚未实现`,
+      501,
+      'ERP_WEBHOOK_WRITE_NOT_IMPLEMENTED'
+    );
   }
 
   async _deleteLocalEntity(entityType, localId) {
-    throw new Error(`删除本地 ${entityType} (ID: ${localId}) 需要具体实现`);
+    throw new AppError(
+      `ERP 反向删除本地 ${entityType} (${localId}) 尚未实现`,
+      501,
+      'ERP_WEBHOOK_WRITE_NOT_IMPLEMENTED'
+    );
   }
 
-  /**
-   * 计算 HMAC-SHA256 原始字节
-   */
   async _computeHmacBytes(message, secret) {
     const key = await crypto.subtle.importKey(
       'raw',
@@ -489,16 +659,10 @@ export class ErpSyncService {
     return new Uint8Array(sig);
   }
 
-  /**
-   * 计算 HMAC-SHA256（hex 编码）
-   */
   async _computeHmacHex(message, secret) {
     return bytesToHex(await this._computeHmacBytes(message, secret));
   }
 
-  /**
-   * 计算 HMAC-SHA256（base64 编码）
-   */
   async _computeHmacBase64(message, secret) {
     return bytesToBase64(await this._computeHmacBytes(message, secret));
   }
@@ -524,9 +688,6 @@ export class ErpSyncService {
     return false;
   }
 
-  /**
-   * 常数时间字符串比较（防止时序攻击）
-   */
   _timingSafeEqual(a, b) {
     return timingSafeCompare(a, b);
   }

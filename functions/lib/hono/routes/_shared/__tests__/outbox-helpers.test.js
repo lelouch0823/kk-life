@@ -16,8 +16,8 @@ describe('outbox-helpers', () => {
     mocks.runOutboxPoller.mockResolvedValue({ claimed: 0, published: 0, failed: 0 });
   });
 
-  it('registers poller promise via executionCtx.waitUntil and catches poller rejections', async () => {
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  it('registers poller promise via executionCtx.waitUntil and catches poller rejections via safeWaitUntil', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     mocks.runOutboxPoller.mockRejectedValueOnce(new Error('poller boom'));
     let capturedPromise = null;
     const c = {
@@ -34,8 +34,11 @@ describe('outbox-helpers', () => {
 
     expect(c.executionCtx.waitUntil).toHaveBeenCalledTimes(1);
     await expect(capturedPromise).resolves.toBeUndefined();
-    expect(errorSpy).toHaveBeenCalledWith('[Outbox] Background poller failed:', 'poller boom');
-    errorSpy.mockRestore();
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[waitUntil:outbox-route:order-update:1] background task failed:',
+      'poller boom'
+    );
+    warnSpy.mockRestore();
   });
 
   it('safely ignores throwing executionCtx getters in non-Workers contexts', async () => {
@@ -47,10 +50,12 @@ describe('outbox-helpers', () => {
       },
     };
 
-    expect(() => scheduleOutboxProcessing(c, 'order-update:2')).not.toThrow();
+    const pending = scheduleOutboxProcessing(c, 'order-update:2');
+    await expect(pending).resolves.toBeUndefined();
     expect(mocks.runOutboxPoller).toHaveBeenCalledWith(
       expect.objectContaining({
         workerId: 'order-update:2',
+        mode: 'request',
       })
     );
   });

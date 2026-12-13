@@ -26,6 +26,24 @@
         <span class="text-xs">{{ t('common.loading') }}</span>
       </div>
 
+      <!-- 显式错误态 + 重试，绝不将故障伪装成“暂无通知”空态 -->
+      <div
+        v-else-if="loadError && notifications.length === 0"
+        data-testid="notification-load-error"
+        class="flex flex-col items-center gap-2 p-8 text-center"
+      >
+        <AppIcon name="exclamation-triangle" class="text-danger size-8" />
+        <p class="text-sm font-medium text-(--text-main)">{{ t('common.loadFailed') }}</p>
+        <p class="text-xs text-(--text-secondary)">{{ loadError }}</p>
+        <AppButton
+          variant="secondary"
+          size="sm"
+          class="mt-1"
+          :text="t('common.retry')"
+          @click="fetchList"
+        />
+      </div>
+
       <div
         v-else-if="notifications.length === 0"
         class="text-secondary flex flex-col items-center p-8 text-center"
@@ -68,9 +86,11 @@
                 {{ renderText(item.title) }}
               </p>
               <p class="text-secondary mt-0.5 line-clamp-2 text-xs">
-                {{ renderText(item.content) }}
+                {{ renderText(item.content || item.message) }}
               </p>
-              <p class="text-muted mt-1.5 text-xs">{{ formatDate(item.created_at) }}</p>
+              <p class="text-muted mt-1.5 text-xs">
+                {{ formatDate(item.created_at || item.createdAt) }}
+              </p>
             </div>
 
             <!-- Unread indicator dot & Mark Read Action -->
@@ -103,6 +123,7 @@ import { useNotifications } from '@/composables/useNotifications';
 import { useI18n } from '@/composables/useI18n';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { formatDate } from '@/utils/formatters';
+import { renderNotificationText } from '@/utils/notification-text';
 import { useRouter } from 'vue-router';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -111,34 +132,49 @@ const props = defineProps({
   close: { type: Function, default: () => {} },
 });
 
-const { notifications, unreadCount, loading, markAsRead, markAllAsRead, fetchNotifications } =
-  useNotifications();
+const {
+  notifications,
+  unreadCount,
+  loading,
+  loadError,
+  initialized,
+  markAsRead,
+  markAllAsRead,
+  fetchNotifications,
+} = useNotifications();
 const { t } = useI18n();
 const { hasPermission, loadPermissions } = useAccessControl();
 const router = useRouter();
 const canWriteNotifications = ref(false);
 
 const fetchList = () => {
-  fetchNotifications();
+  void fetchNotifications();
 };
 
 onMounted(async () => {
   await loadPermissions();
   canWriteNotifications.value = hasPermission('notifications:write');
-  fetchList();
+  // 已有错误态或尚未拉取数据时立刻请求；已由 Header 轮询初始化则不再冗余双拉
+  if (!initialized.value || loadError.value) {
+    fetchList();
+  }
 });
 
-// 处理可能的 JSON 格式翻译包
-import { renderNotificationText } from '@/utils/notification-text';
 const renderText = (val) => renderNotificationText(t, val);
+
+const isSafeInternalLink = (link) => {
+  if (typeof link !== 'string') return false;
+  const trimmed = link.trim();
+  return trimmed.startsWith('/') && !trimmed.startsWith('//');
+};
 
 const handleClick = async (item) => {
   if (item.is_read === 0 && canWriteNotifications.value) {
     await markAsRead(item.id);
   }
 
-  if (item.link) {
-    router.push(item.link);
+  if (isSafeInternalLink(item.link)) {
+    void router.push(item.link.trim());
     if (props.close) props.close();
   }
 };

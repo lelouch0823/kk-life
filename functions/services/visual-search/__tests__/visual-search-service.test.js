@@ -53,6 +53,11 @@ function createTestEnv() {
   sqlite.exec(
     fs.readFileSync(path.resolve(process.cwd(), 'migrations/0113_visual_search_index.sql'), 'utf8')
   );
+  sqlite.exec(`
+    ALTER TABLE product_image_embeddings ADD COLUMN leased_by TEXT;
+    ALTER TABLE product_image_embeddings ADD COLUMN lease_until INTEGER;
+    ALTER TABLE visual_search_snapshots ADD COLUMN content_fingerprint TEXT;
+  `);
 
   // 种子：2 个在售商品（1 个有现货，1 个无现货）+ 1 个专柜试用装非卖品
   sqlite.exec(`
@@ -122,7 +127,10 @@ function createTestEnv() {
     async get(key) {
       const bytes = r2Map.get(key);
       if (!bytes) return null;
-      return { async arrayBuffer() { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); } };
+      return {
+        size: bytes.byteLength,
+        async arrayBuffer() { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); },
+      };
     },
     async put(key, value) {
       const u8 = value instanceof Uint8Array ? new Uint8Array(value) : new Uint8Array(value);

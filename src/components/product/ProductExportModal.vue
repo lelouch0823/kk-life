@@ -3,7 +3,9 @@
     :model-value="modelValue"
     :title="t('product.exportModal.title', '导出商品变体')"
     size="3xl"
-    @update:model-value="$emit('update:modelValue', $event)"
+    :closable="!isGenerating"
+    :close-on-backdrop="!isGenerating"
+    @update:model-value="!isGenerating && $emit('update:modelValue', $event)"
   >
     <div class="space-y-5">
       <section class="space-y-2">
@@ -161,6 +163,8 @@ import AppCard from '@/components/ui/AppCard.vue';
 import Modal from '@/components/ui/Modal.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { formatDate, toDateShort } from '@/utils/formatters';
+import { triggerBlobDownload } from '@/utils/download';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useProducts } from '@/composables/useProducts';
@@ -270,7 +274,7 @@ const stepClass = (index) => {
   return '';
 };
 
-const fetchAllProducts = async () => {
+const fetchAllProducts = async (requestId) => {
   if (form.scope === 'selected' && props.selectedIds.length > 0) {
     return props.selectedIds.map((id) => ({ id }));
   }
@@ -281,11 +285,13 @@ const fetchAllProducts = async () => {
   let page = 1;
   const limit = 100;
   while (true) {
+    if (!isGenerationActive(requestId)) return null;
     const res = await listProductsForExport({
       ...filterParams,
       page,
       limit,
     });
+    if (!isGenerationActive(requestId)) return null;
     if (!res?.success) {
       throw new Error(res?.error || 'Load products failed');
     }
@@ -323,8 +329,8 @@ const hydrateProducts = async (products, requestId) => {
         firstFailure = new Error(
           t(
             'product.exportModal.detail_load_failed',
-            { name: base?.name || base?.id || '-' },
-            `Failed to load full product details for export: ${base?.name || base?.id || '-'}`
+            '导出拉取商品详情失败: {name}',
+            { name: base?.name || base?.id || '-' }
           )
         );
         return;
@@ -388,8 +394,8 @@ const handleGenerate = async () => {
     progress.value = 5;
     statusText.value = t('product.exportModal.step_prepare_detail', '正在拉取商品数据...');
     if (!isGenerationActive(requestId)) return;
-    const products = await fetchAllProducts();
-    if (!isGenerationActive(requestId)) return;
+    const products = await fetchAllProducts(requestId);
+    if (!isGenerationActive(requestId) || !products) return;
 
     currentStep.value = 1;
     statusText.value = t('product.exportModal.step_build_detail', '正在加载变体详情...');
@@ -416,7 +422,7 @@ const handleGenerate = async () => {
     readyToDownload.value = true;
   } catch (error) {
     if (!isGenerationActive(requestId)) return;
-    statusText.value = error.message || t('common.operationFailed', '生成失败');
+    statusText.value = extractErrorMessage(error, t('common.operationFailed', '生成失败'));
     addToast({ type: 'error', message: statusText.value });
   } finally {
     if (requestId === generationRequestId) {
@@ -427,14 +433,11 @@ const handleGenerate = async () => {
 
 const downloadFile = () => {
   if (!generatedBlob.value) return;
-  const url = window.URL.createObjectURL(generatedBlob.value);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = generatedFileName.value || 'products_export.xlsx';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.URL.revokeObjectURL(url);
+  triggerBlobDownload(
+    generatedBlob.value,
+    null,
+    generatedFileName.value || 'products_export.xlsx'
+  );
   addToast({ type: 'success', message: t('common.success', '成功') });
   emit('update:modelValue', false);
 };

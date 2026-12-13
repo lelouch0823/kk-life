@@ -10,7 +10,7 @@
     >
       <div
         v-if="isOpen"
-        class="fixed inset-0 z-[200] flex items-start justify-center bg-(--color-overlay-dim) px-4 pt-[20vh]"
+        class="fixed inset-0 flex items-start justify-center bg-(--color-overlay-dim) px-4 pt-[max(calc(env(safe-area-inset-top,0px)+1rem),10vh)] sm:pt-[20vh]"
         :style="{ zIndex: paletteZIndex }"
         @click.self="close"
       >
@@ -30,10 +30,8 @@
             class="w-full max-w-2xl overflow-hidden rounded-xl border border-(--border-color) bg-(--color-modal-bg) shadow-2xl"
             @keydown="handleKeydown"
           >
-            <!-- 搜索输入框 -->
-            <div
-              class="flex items-center gap-3 border-b border-(--border-color) px-4 py-3"
-            >
+            <!-- 搜索输入框（标准 combobox + listbox 关联） -->
+            <div class="flex items-center gap-3 border-b border-(--border-color) px-4 py-3">
               <AppIcon
                 name="magnifying-glass"
                 class="size-5 shrink-0 text-(--text-muted)"
@@ -43,9 +41,14 @@
                 ref="searchInput"
                 v-model="query"
                 type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                :aria-expanded="isOpen ? 'true' : 'false'"
+                aria-controls="command-palette-listbox"
+                :aria-activedescendant="activeOptionId"
                 :aria-label="t('commandPalette.placeholder')"
                 :placeholder="t('commandPalette.placeholder')"
-                class="flex-1 bg-transparent text-sm text-(--text-main) outline-none placeholder:opacity-50"
+                class="flex-1 bg-transparent text-base text-(--text-main) outline-none placeholder:opacity-50 sm:text-sm"
                 @keydown.down.prevent="moveDown"
                 @keydown.up.prevent="moveUp"
                 @keydown.enter.prevent="executeSelected"
@@ -58,20 +61,20 @@
               </kbd>
             </div>
 
-            <!-- 结果列表 -->
+            <!-- 结果列表（与 useCommandPalette.flatOrderedItems 共享单一顺序真源） -->
             <div
+              id="command-palette-listbox"
               ref="resultsContainer"
-              class="max-h-[50vh] overflow-y-auto overscroll-contain"
+              role="listbox"
+              :aria-label="t('commandPalette.title')"
+              class="max-h-[55dvh] overflow-y-auto overscroll-contain sm:max-h-[50vh]"
             >
               <!-- 空状态 -->
               <div
-                v-if="allResults.length === 0 && query.trim()"
+                v-if="flatOrderedItems.length === 0 && query.trim()"
                 class="flex flex-col items-center justify-center py-10"
               >
-                <AppIcon
-                  name="magnifying-glass"
-                  class="mb-3 size-10 text-(--text-muted)"
-                />
+                <AppIcon name="magnifying-glass" class="mb-3 size-10 text-(--text-muted)" />
                 <p class="text-sm font-medium text-(--text-secondary)">
                   {{ t('commandPalette.noResults') }}
                 </p>
@@ -80,43 +83,40 @@
                 </p>
               </div>
 
-              <!-- 无查询时显示所有命令 -->
-              <template v-if="allResults.length > 0">
-                <template v-for="(group, groupIndex) in groupedResults" :key="group.category">
-                  <!-- 分组标题 -->
+              <!-- 有结果时按统一顺序分组展示 -->
+              <template v-if="flatOrderedItems.length > 0">
+                <template v-for="group in groupedResults" :key="group.category">
                   <div
+                    role="presentation"
                     class="sticky top-0 z-10 bg-(--bg-muted) px-4 py-1.5 text-xs font-medium tracking-wider text-(--text-muted) uppercase"
                   >
                     {{ t(`commandPalette.categories.${group.category}`) }}
                   </div>
-                  <!-- 命令项 -->
                   <button
-                    v-for="(item, itemIndex) in group.items"
+                    v-for="item in group.items"
+                    :id="getOptionId(item.flatIndex)"
                     :key="item.id"
                     type="button"
+                    role="option"
+                    :aria-selected="item.flatIndex === selectedIndex ? 'true' : 'false'"
+                    :data-flat-index="item.flatIndex"
                     class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-(--text-main) transition-colors"
-                    :class="getGlobalIndex(groupIndex, itemIndex) === selectedIndex ? 'bg-(--bg-active)' : 'bg-transparent'"
-                    @click="handleItemClick(item)"
-                    @mouseenter="selectedIndex = getGlobalIndex(groupIndex, itemIndex)"
+                    :class="item.flatIndex === selectedIndex ? 'bg-(--bg-active)' : 'bg-transparent'"
+                    @click="executeItem(item)"
+                    @mouseenter="selectedIndex = item.flatIndex"
                   >
-                    <AppIcon
-                      :name="item.icon"
-                      class="size-5 shrink-0 text-(--text-secondary)"
-                    />
+                    <AppIcon :name="item.icon" class="size-5 shrink-0 text-(--text-secondary)" />
                     <div class="min-w-0 flex-1">
                       <div class="truncate font-medium">{{ item.title }}</div>
-                      <div
-                        v-if="item.subtitle"
-                        class="truncate text-xs text-(--text-muted)"
-                      >
+                      <div v-if="item.subtitle" class="truncate text-xs text-(--text-muted)">
                         {{ item.subtitle }}
                       </div>
                     </div>
                     <span
-                      v-if="item.badge"
+                      v-if="item.badgeKey"
                       class="shrink-0 rounded-full bg-(--bg-secondary) px-2 py-0.5 text-xs font-medium text-(--text-secondary)"
                     >
-                      {{ item.badge }}
+                      {{ t(item.badgeKey) }}
                     </span>
                   </button>
                 </template>
@@ -128,30 +128,22 @@
               class="flex items-center gap-4 border-t border-(--border-color) bg-(--bg-muted) px-4 py-2 text-xs text-(--text-muted)"
             >
               <span class="flex items-center gap-1">
-                <kbd
-                  class="inline-block rounded border border-(--border-color) px-1 py-0.5 text-xs"
-                >
+                <kbd class="inline-block rounded border border-(--border-color) px-1 py-0.5 text-xs">
                   &uarr;
                 </kbd>
-                <kbd
-                  class="inline-block rounded border border-(--border-color) px-1 py-0.5 text-xs"
-                >
+                <kbd class="inline-block rounded border border-(--border-color) px-1 py-0.5 text-xs">
                   &darr;
                 </kbd>
                 {{ t('commandPalette.hints.navigate') }}
               </span>
               <span class="flex items-center gap-1">
-                <kbd
-                  class="inline-block rounded border border-(--border-color) px-1 py-0.5 text-xs"
-                >
+                <kbd class="inline-block rounded border border-(--border-color) px-1 py-0.5 text-xs">
                   &crarr;
                 </kbd>
                 {{ t('commandPalette.hints.select') }}
               </span>
               <span class="flex items-center gap-1">
-                <kbd
-                  class="inline-block rounded border border-(--border-color) px-1 py-0.5 text-xs"
-                >
+                <kbd class="inline-block rounded border border-(--border-color) px-1 py-0.5 text-xs">
                   Esc
                 </kbd>
                 {{ t('commandPalette.hints.close') }}
@@ -176,87 +168,42 @@ const {
   query,
   selectedIndex,
   isSearching,
-  allResults,
+  groupedResults,
+  flatOrderedItems,
   close,
   moveUp,
   moveDown,
+  executeItem,
   executeSelected,
 } = useCommandPalette();
 const { t } = useI18n();
 
-// 注册进弹窗栈：获得"栈顶"语义（下方 Modal 不再响应 Esc）与滚动锁
-const { generateModalId, register, unregister, getZIndex } = useModalStack();
+// 通过统一分层浮层栈注册：失焦时仍由栈顶全局 Escape 分发关闭，且自动获得滚动锁与正确 z-index
+const { generateModalId, registerLayer, unregister, getZIndex } = useModalStack();
 const paletteId = generateModalId();
 
 const searchInput = ref(null);
 const resultsContainer = ref(null);
-// 记录打开前的焦点元素，关闭时归还（⌘K 从任意位置呼出）
 let previouslyFocusedElement = null;
 
-const paletteZIndex = computed(() => getZIndex(paletteId));
+const paletteZIndex = computed(() => getZIndex(paletteId, 'modal'));
 
-// 将 allResults 按 category 分组
-const groupedResults = computed(() => {
-  const groups = new Map();
+const getOptionId = (flatIndex) => `command-palette-option-${flatIndex}`;
 
-  for (const item of allResults.value) {
-    const category =
-      item.type === 'command' ? item.data.category : getCategoryFromType(item.data.type);
-    if (!groups.has(category)) {
-      groups.set(category, { category, items: [] });
-    }
-    const group = groups.get(category);
-    group.items.push({
-      id: item.data.id,
-      title: item.type === 'command' ? item.data.label : item.data.title,
-      subtitle: item.type === 'command' ? item.data.subtitle : item.data.subtitle,
-      icon: item.data.icon,
-      badge: item.type === 'search' ? getCategoryFromType(item.data.type) : null,
-      _item: item,
-    });
-  }
-
-  return Array.from(groups.values());
+const activeOptionId = computed(() => {
+  if (flatOrderedItems.value.length === 0) return undefined;
+  return getOptionId(selectedIndex.value);
 });
 
-// 计算全局索引
-const flatIndexMap = computed(() => {
-  const map = [];
-  for (let gi = 0; gi < groupedResults.value.length; gi++) {
-    for (let ii = 0; ii < groupedResults.value[gi].items.length; ii++) {
-      map.push({ gi, ii });
-    }
-  }
-  return map;
-});
-
-const getGlobalIndex = (groupIndex, itemIndex) => {
-  return flatIndexMap.value.findIndex((m) => m.gi === groupIndex && m.ii === itemIndex);
-};
-
-function getCategoryFromType(type) {
-  if (type === 'file') return 'files';
-  if (type === 'product') return 'products';
-  if (type === 'order') return 'orders';
-  if (type === 'customer') return 'customers';
-  return 'actions';
-}
-
-function handleItemClick(item) {
-  const original = item._item;
-  if (original.type === 'command') {
-    original.data.action();
-  } else {
-    original.data.action();
-  }
-  close();
-}
-
-// 打开时聚焦输入框；注册弹窗栈并保存焦点
 watch(isOpen, (val) => {
   if (val) {
     previouslyFocusedElement = document.activeElement;
-    register(paletteId);
+    registerLayer({
+      id: paletteId,
+      band: 'modal',
+      lockScroll: true,
+      onEscape: () => close(),
+    });
     nextTick(() => {
       searchInput.value?.focus();
     });
@@ -273,31 +220,27 @@ onUnmounted(() => {
   unregister(paletteId);
 });
 
-// 滚动到选中项
-watch(selectedIndex, () => {
+// 滚动到当前激活选项
+watch(selectedIndex, (idx) => {
   nextTick(() => {
     const container = resultsContainer.value;
     if (!container) return;
-    const buttons = container.querySelectorAll('button');
-    const selected = buttons[selectedIndex.value];
-    if (selected) {
+    const selected = container.querySelector(`[data-flat-index="${idx}"]`);
+    if (selected && typeof selected.scrollIntoView === 'function') {
       selected.scrollIntoView({ block: 'nearest' });
     }
   });
 });
 
-// 处理键盘事件（防止在输入框中拦截）
+// 面板内键盘处理：Esc 关闭 + Tab 焦点陷阱
 const handleKeydown = (e) => {
   if (e.key === 'Escape') {
     e.preventDefault();
-    // 面板已注册为弹窗栈顶，仍需阻断冒泡，避免下层 Modal 的 document 监听重复关闭
     e.stopPropagation();
     close();
     return;
   }
 
-  // Tab 焦点陷阱：焦点逃出面板后再按 Esc 不会经过面板容器（面板关不掉），
-  // 且底层页面可被 Tab 触达——与 Modal.vue 的循环逻辑保持一致
   if (e.key === 'Tab') {
     const dialogEl = e.currentTarget;
     const focusableEls = Array.from(
@@ -317,7 +260,4 @@ const handleKeydown = (e) => {
     }
   }
 };
-
-// 注意：全局 ⌘K / Ctrl+K 快捷键已由 App.vue 的键盘快捷键系统统一处理，
-// 此处不再重复注册 document.addEventListener，避免重复触发。
 </script>

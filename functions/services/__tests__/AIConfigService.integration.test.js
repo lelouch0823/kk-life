@@ -114,11 +114,18 @@ describe('AIConfigService + real SettingsRepository integration', () => {
 
     const rateLimitConfig = await service.resolveRateLimitConfig();
     expect(rateLimitConfig).toEqual({
-      enabled: true,
+      // AI_ROLLOUT_QUOTAS_ENABLED='false' 与 AI_RATE_LIMIT_ENABLED 联动关闭限流
+      enabled: false,
       requestsPerMinute: 25,
       tokensPerDay: 50000,
       imageRequestsPerMinute: 20,
     });
+
+    // 当 AI_ROLLOUT_QUOTAS_ENABLED='true' 时限流开启
+    await repo.upsert('AI_ROLLOUT_QUOTAS_ENABLED', { value: 'true', category: 'ai' });
+    service.configManager.invalidateCache();
+    const enabledRateLimitConfig = await service.resolveRateLimitConfig();
+    expect(enabledRateLimitConfig.enabled).toBe(true);
 
     // 确认无任何 Unknown config key 或 SettingsRepository.get 报错
     expect(warnSpy).not.toHaveBeenCalled();
@@ -137,6 +144,12 @@ describe('AIConfigService + real SettingsRepository integration', () => {
           async first() {
             if (shouldFail) throw new Error('D1 transient timeout');
             return { key: 'AI_MAX_TOOL_ROUNDS', value: '7', category: 'ai' };
+          },
+          async all() {
+            if (shouldFail) throw new Error('D1 transient timeout');
+            return {
+              results: [{ key: 'AI_MAX_TOOL_ROUNDS', value: '7', category: 'ai' }],
+            };
           },
         };
       },

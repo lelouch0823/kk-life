@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-5">
-    <!-- 轻量副标题与空间计数条（避免与顶栏 <h1>共享空间</h1> 重复标题） -->
+    <!-- 轻量副标题与空间计数条 -->
     <div class="flex flex-wrap items-center justify-between gap-2">
       <p class="text-xs leading-relaxed text-(--text-secondary)">
         {{ t('salesSpaces.subtitle') }}
@@ -13,11 +13,11 @@
       </span>
     </div>
 
-    <!-- 多空间模板胶囊筛选（>4 个空间且存在多种模板时自动展示） -->
+    <!-- 多空间模板胶囊筛选 -->
     <div
       v-if="showTemplateFilters"
       v-scroll-fade-x
-      class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-3 flex items-center gap-2 overflow-x-auto px-3 py-0.5 min-[360px]:-mx-4 min-[360px]:px-4 sm:mx-0 sm:px-0"
+      class="sales-editorial-scrollbar-none sales-tab-scroll sales-scroll-fade-x -mx-3 flex items-center gap-2 overflow-x-auto px-3 py-1 min-[360px]:-mx-4 min-[360px]:px-4 sm:mx-0 sm:px-0"
       role="group"
       :aria-label="t('salesSpaces.title')"
     >
@@ -28,13 +28,12 @@
         :count="tab.count"
         :active="activeTemplate === tab.value"
         size="md"
-        class="!min-h-11"
         @click="activeTemplate = tab.value"
       />
     </div>
 
     <Transition name="sales-panel-fade" mode="out-in">
-      <!-- 结构化匹配骨架屏（防 CLS 跳动） -->
+      <!-- 结构化匹配骨架屏 -->
       <div
         v-if="loading"
         key="loading"
@@ -59,7 +58,7 @@
         </div>
       </div>
 
-      <!-- 加载失败：清空旧数据并展示清晰重试面板 -->
+      <!-- 加载失败 -->
       <div v-else-if="spacesError" key="error" class="py-6">
         <AsyncStatePanel
           state="error"
@@ -84,7 +83,6 @@
         :key="`grid-${activeTemplate}`"
         class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
       >
-        <!-- RouterLink 保持 SPA 会话与单测契约，点击走方向性转场 -->
         <RouterLink
           v-for="(space, idx) in filteredSpaces"
           :key="space.id"
@@ -93,7 +91,6 @@
           :style="{ '--sales-stagger-idx': Math.min(idx, 5) }"
           @click="handleSpaceNavigate($event, space)"
         >
-          <!-- Cover Image (1:1 / 4:3 + contain 暖石衬底零裁切) -->
           <div
             class="relative aspect-square overflow-hidden p-2 sm:aspect-[4/3]"
             style="background-color: var(--sales-photo-bg)"
@@ -109,7 +106,6 @@
             <div v-else class="flex size-full items-center justify-center">
               <AppIcon name="photo" class="size-11 text-(--text-muted) opacity-35" />
             </div>
-            <!-- 高对比模板角标（确保亮色封面下对比度 >= 4.5:1） -->
             <span
               class="absolute top-3 left-3 max-w-[75%] truncate rounded-full px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-sm"
               style="
@@ -122,7 +118,6 @@
             </span>
           </div>
 
-          <!-- Info -->
           <div class="p-4">
             <h3
               class="sales-editorial-serif truncate text-base font-medium text-(--text-main)"
@@ -142,7 +137,6 @@
               <span class="sales-editorial-mono text-xs text-(--text-muted)">
                 {{ t('salesSpaces.fileCount', { count: space.fileCount || 0 }) }}
               </span>
-              <!-- 移动端与桌面端常显 CTA，不再依赖 hover 才可见 -->
               <span
                 class="inline-flex items-center gap-1 text-xs font-medium transition-transform group-hover:translate-x-0.5"
                 style="color: var(--sales-gold-deep)"
@@ -159,13 +153,15 @@
 </template>
 
 <script setup>
-import { ref, inject, computed, watch } from 'vue';
+import { ref, inject, computed, watch, onBeforeUnmount } from 'vue';
 import { routerKey } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import { API } from '@/utils/constants';
+import { extractErrorMessage } from '@/utils/api-helpers';
+import { isAbortError } from '@/utils/app-error';
 import { normalizeSalesSpace } from '@/utils/sales-space';
 import { formatReadableLabel } from '@/utils/event-display';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -183,8 +179,16 @@ const loading = ref(true);
 const activeTemplate = ref('');
 const currentSessionScope = computed(() => salesContext?.salesperson?.value?.id || 'active');
 let spacesRequestId = 0;
+let spacesAbortController = null;
 const spacesError = ref(false);
 const spacesErrorMessage = ref('');
+
+const abortSpacesRequest = () => {
+  if (spacesAbortController) {
+    spacesAbortController.abort();
+    spacesAbortController = null;
+  }
+};
 
 const getTemplateLabel = (key) => {
   const labels = {
@@ -235,13 +239,8 @@ const filteredSpaces = computed(() => {
   );
 });
 
-const getCoverUrl = (space) => {
-  return space.coverUrl || '';
-};
-
-const getSpaceHref = (space) => {
-  return `/sales/spaces/${space.id}`;
-};
+const getCoverUrl = (space) => space.coverUrl || '';
+const getSpaceHref = (space) => `/sales/spaces/${space.id}`;
 
 const handleSpaceNavigate = (event, space) => {
   if (
@@ -259,13 +258,19 @@ const handleSpaceNavigate = (event, space) => {
 };
 
 const loadSpaces = async () => {
+  abortSpacesRequest();
   const requestId = ++spacesRequestId;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  spacesAbortController = controller;
   spacesError.value = false;
   spacesErrorMessage.value = '';
-
   loading.value = true;
+
   try {
-    const res = await requestSales(API.SALES_SPACES);
+    const res = await requestSales(
+      API.SALES_SPACES,
+      controller ? { signal: controller.signal } : undefined
+    );
     const data = await res.json();
     if (requestId !== spacesRequestId) return false;
     if (data.success) {
@@ -278,11 +283,14 @@ const loadSpaces = async () => {
     spacesError.value = true;
     spacesErrorMessage.value = data.error || data.message || t('salesSpaces.loadFailed');
   } catch (err) {
-    if (requestId !== spacesRequestId) return false;
+    if (requestId !== spacesRequestId || isAbortError(err)) return false;
     spacesError.value = true;
-    spacesErrorMessage.value = err?.message || t('common.networkErrorRetry');
+    spacesErrorMessage.value = extractErrorMessage(err, t('common.networkErrorRetry'));
     spaces.value = [];
   } finally {
+    if (spacesAbortController === controller) {
+      spacesAbortController = null;
+    }
     if (requestId === spacesRequestId) {
       loading.value = false;
     }
@@ -293,8 +301,10 @@ const loadSpaces = async () => {
 watch(
   currentSessionScope,
   () => {
-    loadSpaces();
+    void loadSpaces();
   },
   { immediate: true }
 );
+
+onBeforeUnmount(abortSpacesRequest);
 </script>

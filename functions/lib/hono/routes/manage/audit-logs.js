@@ -7,9 +7,14 @@ import { requirePermission } from '../../middleware/auth.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { AuditAlertService } from '../../../../services/AuditAlertService.js';
+import { safeWaitUntil } from '../../../../lib/async/wait-until.js';
 
 const app = new Hono();
 const EXPORT_LIMIT = 5000;
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'private, no-store, max-age=0',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 function normalizeRow(row) {
   return {
@@ -107,25 +112,18 @@ function buildAuditCsv(rows = []) {
 
 /**
  * GET /api/manage/audit-logs - 获取审计日志列表
- * 支持分页和过滤
+ * 支持分页和过滤（常规浏览不写自激审计行，防止观测者膨胀 D1 写入）
  */
 app.get('/', requirePermission('audit:read'), async (c) => {
   const { env } = c;
   const { page, limit } = parsePagination(c, { page: 1, limit: 50 });
-  const { repoFilters, auditFilters } = parseAuditLogFilters(c);
+  const { repoFilters } = parseAuditLogFilters(c);
 
   const repo = new AuditLogRepository(env.DB);
   const { results, total } = await repo.list(repoFilters, { page, pageSize: limit });
 
-  scheduleAuditEvent(c, {
-    domain: 'audit-logs',
-    action: 'audit.read',
-    result: 'success',
-    severity: 'normal',
-    targetType: 'audit_log',
-    summary: `Read audit logs page ${page}`,
-    metadata: { ...auditFilters, page, limit, count: (results || []).length },
-  });
+  c.header('Cache-Control', NO_STORE_HEADERS['Cache-Control']);
+  c.header('X-Content-Type-Options', NO_STORE_HEADERS['X-Content-Type-Options']);
 
   return c.json({
     success: true,
@@ -141,6 +139,7 @@ app.get('/', requirePermission('audit:read'), async (c) => {
 
 /**
  * GET /api/manage/audit-logs/actions - 获取所有可用的审计动作类型
+ * （只读目录查询不写自激审计行）
  */
 app.get('/actions', requirePermission('audit:read'), async (c) => {
   const { env } = c;
@@ -148,15 +147,8 @@ app.get('/actions', requirePermission('audit:read'), async (c) => {
   const repo = new AuditLogRepository(env.DB);
   const actions = await repo.getDistinctActions();
 
-  scheduleAuditEvent(c, {
-    domain: 'audit-logs',
-    action: 'audit.actions.read',
-    result: 'success',
-    severity: 'normal',
-    targetType: 'audit_log',
-    summary: `Read ${actions.length} audit actions`,
-    metadata: { count: actions.length },
-  });
+  c.header('Cache-Control', NO_STORE_HEADERS['Cache-Control']);
+  c.header('X-Content-Type-Options', NO_STORE_HEADERS['X-Content-Type-Options']);
 
   return c.json({
     success: true,
@@ -184,12 +176,18 @@ app.get('/export', requirePermission('audit:export'), async (c) => {
     metadata: { ...auditFilters, format, count: normalizedRows.length },
   });
   const alertService = new AuditAlertService(env.DB);
-  await alertService.createAlert({
-    alertType: 'audit.export',
-    severity: 'high',
-    summary: `Exported ${normalizedRows.length} audit logs`,
-    metadata: { ...auditFilters, format, count: normalizedRows.length },
-  });
+  // 告警旁路通过 safeWaitUntil 异步容错执行，避免告警表故障中断导出或产生 success+failed 双条矛盾审计
+  safeWaitUntil(
+    c,
+    () =>
+      alertService.createAlert({
+        alertType: 'audit.export',
+        severity: 'high',
+        summary: `Exported ${normalizedRows.length} audit logs`,
+        metadata: { ...auditFilters, format, count: normalizedRows.length },
+      }),
+    'audit-export-alert'
+  );
 
   const timestamp = Date.now();
   if (format === 'csv') {
@@ -197,6 +195,7 @@ app.get('/export', requirePermission('audit:export'), async (c) => {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="audit-logs-export-${timestamp}.csv"`,
+        ...NO_STORE_HEADERS,
       },
     });
   }
@@ -205,6 +204,7 @@ app.get('/export', requirePermission('audit:export'), async (c) => {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Disposition': `attachment; filename="audit-logs-export-${timestamp}.json"`,
+      ...NO_STORE_HEADERS,
     },
   });
 });

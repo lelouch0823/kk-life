@@ -144,6 +144,7 @@ export default {
     layoutRow: 'Switch to list view',
     sortMenuAria: 'Sort options',
     closeSortMenu: 'Close sort menu',
+    liveSuggestAria: 'Live search suggestions',
   },
   bag: {
     title: 'Pre-Order Bag',
@@ -202,6 +203,8 @@ export default {
     storeStockExactPill: '{name} ({count})',
     storeStockZeroPill: '{name} Out of Stock',
     storeStockAvailablePill: '{name} · In Stock',
+    autoSwitchVariantHint: 'Selecting this option automatically switches to a compatible variant',
+    autoSwitchedVariantToast: 'Switched to available variant: {spec}',
   },
   preorder: {
     title: 'Create Sales Pre-Order',
@@ -275,6 +278,7 @@ export default {
     lineLiveStockPill: 'Live stock: {count}',
     metricPreordered: 'Pre-ordered',
     duplicatedToBagToast: 'Loaded {count} items into your Pre-Order Bag for review',
+    duplicatedTruncatedToast: 'Loaded first {added} items into bag (limit {max}; skipped {skipped})',
     viewStats: 'Performance',
     clearFilterShowAll: 'Clear filters & show all',
     filteredEmptyTitle: 'No pre-orders match current filters',
@@ -383,6 +387,12 @@ export default {
     emptyTitle: 'No visually similar items found',
     emptyDesc: 'Try cropping closer to the object or clearing active filters.',
     switchToTextBtn: 'Use Text / Pinyin Search',
+    cropBoxAria: 'Subject crop region. Use arrow keys to move, or Shift with arrows to resize',
+    handleNw: 'Resize top-left corner',
+    handleNe: 'Resize top-right corner',
+    handleSw: 'Resize bottom-left corner',
+    handleSe: 'Resize bottom-right corner',
+    previewLoadFailed: 'Failed to load image preview. Please choose another photo.',
   },
   favorites: {
     title: 'My Favorites',
@@ -392,6 +402,9 @@ export default {
     unfavoriteAria: 'Remove from favorites',
     addedToast: 'Saved to favorites',
     removedToast: 'Removed from favorites',
+    invalidProduct: 'Invalid product',
+    toggleFailed: 'Failed to update favorite. Please retry.',
+    loadFailed: 'Failed to load saved items',
     emptySearchTitle: 'No matching saved items',
     emptySearchDesc: 'Try another keyword or clear the search input',
     emptyAllTitle: 'No saved items yet',
@@ -402,5 +415,15 @@ export default {
     viewModeAria: 'Switch view mode',
     gridView: 'Grid view',
     listView: 'List view',
+  },
+  notifications: {
+    enablePushHint: 'Enable desktop notifications for order updates',
+    enablePushBtn: 'Enable Alerts',
+  },
+  errors: {
+    authUnavailableTitle: 'Sales workspace temporarily unavailable',
+    loadProductsFailed: 'Failed to load products. Please retry.',
+    loadProductFailed: 'Failed to load product details',
+    visualSearchFailed: 'Visual search failed. Please retry.',
   },
 };

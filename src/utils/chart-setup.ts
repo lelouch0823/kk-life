@@ -1,12 +1,13 @@
 /**
  * Chart.js tree-shakeable 导入配置
- * 只注册 Dashboard.vue 和 Stats.vue 实际使用的组件，避免全量导入 (~200KB)
+ * 统一注册 Dashboard.vue、Stats.vue、StatusChartModal.vue 及 AppChart 使用的组件，避免全量导入 (~200KB)
  */
 import {
   Chart,
   type ChartComponentLike,
   LineController,
   DoughnutController,
+  PieController,
   BarController,
   LineElement,
   PointElement,
@@ -22,6 +23,7 @@ import {
 const components: ChartComponentLike[] = [
   LineController,
   DoughnutController,
+  PieController,
   BarController,
   LineElement,
   PointElement,

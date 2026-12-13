@@ -1,35 +1,73 @@
 /**
- * 订单终态清算（审查 B-H1）
+ * 订单终态清算（ORD-01）
  * ============================================
  *
- * 订单进入 void/rejected 时，DemandService 只释放"订单级预留"
- * （inventory_balances 中按订单数量记账的份额）；行级 reserve 命令产生的
- * order_lines.reserved_qty / order_line_allocations 及其余额份额必须另行
- * 逐行释放，否则终态后预留永久不可达（releaseLine 的行/订单守卫全部拒绝）。
+ * 订单进入终态（fulfilled / void / rejected，含历史别名 delivered）时，
+ * 必须释放该订单残留的全部活跃行级预留（order_line_allocations 与 order_lines.reserved_qty），
+ * 否则进入终态后活跃 allocation 永久滞留，持续阻塞同变体其他活跃订单的预留额度。
  *
- * 所有驱动订单状态转换的入口（PATCH /:id、PATCH /:id/status、批量状态、
- * 销售端更新）都应在需求同步之后调用 maybeReleaseLineReservations。
+ * 推荐主路径：在 `OrderStateTransitionService` 单 batch 内调用
+ * `buildTerminalOrderAllocationReleaseStatements(db, orderId, timestamp)` 随状态变迁同批原子提交；
+ * 本模块同时保留 `maybeReleaseLineReservations` 用于兜底补偿与幂等重试清算。
  */
+import {
+  ORDER_TERMINAL_STATUS_SET,
+  normalizeOrderStatus,
+} from '../../shared/utils/order-state-machine.js';
 import { OrderLineFulfillmentService } from './OrderLineFulfillmentService/index.js';
 
-/** 触发行级预留清算的终态集合（与 DemandService.DEMAND_RELEASE_STATUSES 对齐） */
-const TERMINAL_RELEASE_STATUSES = new Set(['void', 'rejected']);
+/** 触发行级预留清算的终态集合（单一真源：fulfilled / void / rejected） */
+export const TERMINAL_RELEASE_STATUSES = ORDER_TERMINAL_STATUS_SET;
 
 /**
- * 若 toStatus 为终态释放状态，释放该订单全部行级预留。
+ * 构建订单进入终态时的全量行级 allocation 原子释放语句（单语句覆盖全行，不受 100 语句限制）。
+ * 适用于在订单状态转换同一 `db.batch()` 内原子释放残留预留。
  *
- * R5（F5）：不再以"fromStatus === toStatus"短路——终态转换提交后、行级
- * 清算执行前若发生故障（D1 瞬时错误），客户端等值重试（void→void 合法）
- * 会因旧短路永远跳过清算，而 releaseLine 又因兼容语句已清零拒绝，行级
- * allocation 滞留 active。releaseAllLineReservations 幂等（无活跃
- * allocation 时返回空、reserved 按 min 递减），等值重试安全。
+ * @param {D1Database} db
+ * @param {string} orderId
+ * @param {number} [timestamp]
+ * @returns {D1PreparedStatement[]}
+ */
+export function buildTerminalOrderAllocationReleaseStatements(db, orderId, timestamp = Date.now()) {
+  if (!db || !orderId) return [];
+  return [
+    db
+      .prepare(
+        `UPDATE order_line_allocations
+         SET released_qty = COALESCE(allocated_qty, 0),
+             released_at = ?,
+             status = 'released',
+             updated_at = ?
+         WHERE status = 'active'
+           AND EXISTS (
+             SELECT 1 FROM order_lines ol
+             WHERE ol.id = order_line_allocations.order_line_id
+               AND ol.order_id = ?
+           )`
+      )
+      .bind(timestamp, timestamp, orderId),
+    db
+      .prepare(
+        `UPDATE order_lines
+         SET reserved_qty = 0,
+             updated_at = ?
+         WHERE order_id = ?
+           AND COALESCE(reserved_qty, 0) > 0`
+      )
+      .bind(timestamp, orderId),
+  ];
+}
+
+/**
+ * 若 toStatus 为终态（fulfilled / void / rejected），释放该订单全部行级预留。
+ *
+ * 不以 fromStatus === toStatus 短路：若终态转换后清算曾因瞬时错中断，
+ * 等值重试仍能幂等地完成残留 allocation 释放。
  *
  * @returns {Promise<Array<{order_line_id: string, released: boolean}>>} 清算明细（非终态时为空数组）
  */
 export async function maybeReleaseLineReservations(db, orderId, fromStatus, toStatus, options = {}) {
-  const nextStatus = String(toStatus || '')
-    .trim()
-    .toLowerCase();
+  const nextStatus = normalizeOrderStatus(toStatus);
   if (!TERMINAL_RELEASE_STATUSES.has(nextStatus)) {
     return [];
   }

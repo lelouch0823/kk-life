@@ -383,6 +383,7 @@
         v-model="showFormModal"
         :member="editingMember"
         :stores="stores"
+        :is-global-admin="isGlobalAdmin"
         :is-delegated-store-manager="isDelegatedStoreManager"
         :submitting="submitting"
         @submit="handleFormSubmit"
@@ -493,7 +494,7 @@
 </template>
 
 <script setup>
-import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useMembers } from '@/composables/useMembers';
 import { useStores } from '@/composables/useStores';
@@ -501,6 +502,9 @@ import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
+import { useKeepAliveRefresh } from '@/composables/useAsyncView';
+import { isAbortError } from '@/utils/app-error';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import { ErrorCode } from '@/utils/error-codes';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import AppTable from '@/components/ui/AppTable.vue';
@@ -539,6 +543,7 @@ const {
 const { stores, loadStores } = useStores();
 
 const canWriteMembers = computed(() => hasPermission('users:write'));
+const isGlobalAdmin = computed(() => Boolean(currentUser.value?.capabilities?.isGlobalAdmin));
 const isDelegatedStoreManager = computed(() => {
   const cap = currentUser.value?.capabilities;
   return Boolean(cap?.isStoreManager && !cap?.isGlobalAdmin && !cap?.isGlobalManager);
@@ -713,24 +718,59 @@ const memberSessions = ref([]);
 const loadingSessions = ref(false);
 const revokingSessionId = ref('');
 const forcingLogoutAll = ref(false);
-const canManageSessionsTarget = computed(() => canWriteTargetMember(sessionsMember.value));
+let sessionsRequestSeq = 0;
+let sessionsController = null;
+
+// 与后端 MemberService 对齐：有管理权或具备 users:write 且查看本人设备时允许单设备下线
+const canManageSessionsTarget = computed(
+  () =>
+    canWriteTargetMember(sessionsMember.value) ||
+    (isSelfMember(sessionsMember.value) && canWriteMembers.value)
+);
+
+const abortSessionsRequest = () => {
+  sessionsRequestSeq += 1;
+  if (sessionsController) {
+    sessionsController.abort();
+    sessionsController = null;
+  }
+};
+
+onScopeDispose(() => {
+  abortSessionsRequest();
+});
 
 const openSessionsModal = async (member) => {
   if (!canWriteTargetMember(member) && !isSelfMember(member)) {
     return;
   }
+  const reqSeq = ++sessionsRequestSeq;
+  if (sessionsController) {
+    sessionsController.abort();
+  }
+  const controller = new AbortController();
+  sessionsController = controller;
+
   sessionsMember.value = member;
   memberSessions.value = [];
   showSessionsModal.value = true;
   loadingSessions.value = true;
   try {
-    memberSessions.value = await listMemberSessions(member.id);
+    const list = await listMemberSessions(member.id, { signal: controller.signal });
+    if (reqSeq !== sessionsRequestSeq) return;
+    memberSessions.value = list;
   } catch (err) {
+    if (reqSeq !== sessionsRequestSeq || isAbortError(err)) return;
     memberSessions.value = [];
-    const msg = err?.data?.error || err?.message || t('common.loadFailed', '加载失败');
+    const msg = extractErrorMessage(err, t('common.loadFailed', '加载失败'));
     addToast({ message: msg, type: 'error' });
   } finally {
-    loadingSessions.value = false;
+    if (sessionsController === controller) {
+      sessionsController = null;
+    }
+    if (reqSeq === sessionsRequestSeq) {
+      loadingSessions.value = false;
+    }
   }
 };
 
@@ -814,12 +854,29 @@ const forceLogoutFromSheet = () => {
   requestForceLogout(target);
 };
 
-const toggleActiveFromSheet = async () => {
+const toggleActiveFromSheet = () => {
   const target = actionSheetMember.value;
   showActionSheet.value = false;
   if (!target) return;
-  const saved = await updateMember(target.id, { isActive: !target.isActive });
-  if (saved) await reloadMembers();
+  const nextActive = !target.isActive;
+  confirmState.title = nextActive
+    ? t('member.enableConfirmTitle', '确认启用账户')
+    : t('member.disableConfirmTitle', '确认停用账户');
+  confirmState.message = nextActive
+    ? t('member.enableConfirmMessage', '确定重新启用「{name}」的登录权限吗？', {
+        name: target.name,
+      })
+    : t(
+        'member.disableConfirmMessage',
+        '停用后「{name}」将无法登录，已在线设备将失效，确定继续吗？',
+        { name: target.name }
+      );
+  confirmState.type = nextActive ? 'primary' : 'warning';
+  confirmState.action = async () => {
+    const saved = await updateMember(target.id, { isActive: nextActive });
+    if (saved) await reloadMembers();
+  };
+  confirmState.show = true;
 };
 
 const deleteFromSheet = () => {
@@ -861,18 +918,18 @@ watch(
   }
 );
 
-let skipFirstActivated = true;
-
-onMounted(async () => {
-  applyRouteQuery();
-  await Promise.all([loadStores({ limit: 100 }), reloadMembers()]);
-});
-
-onActivated(() => {
-  if (skipFirstActivated) {
-    skipFirstActivated = false;
-    return;
-  }
-  void reloadMembers();
+useKeepAliveRefresh({
+  topics: ['members', 'stores'],
+  alwaysRefreshOnActivate: true,
+  onInitialLoad: async () => {
+    applyRouteQuery();
+    await Promise.all([loadStores({ limit: 100 }), reloadMembers()]);
+  },
+  onRefresh: async () => {
+    await Promise.all([loadStores({ limit: 100 }), reloadMembers()]);
+  },
+  onDeactivate: () => {
+    abortSessionsRequest();
+  },
 });
 </script>

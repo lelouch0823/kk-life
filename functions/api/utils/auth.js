@@ -6,8 +6,11 @@ import { MSG } from './messages.js';
 import {
   base64UrlEncode,
   base64UrlDecode,
+  sha256Hex,
   timingSafeCompare as cryptoTimingSafeCompare,
 } from './crypto.js';
+import { deriveUserCapabilities } from '../../lib/hono/_shared/data-scope.js';
+import { safeExternalFetch } from '../../lib/net/safe-fetch.js';
 
 // 管理员认证 Cookie 名称（保留历史 ADMIN_AUTH 过渡兼容）
 export const ADMIN_AUTH_COOKIE = 'ADMIN_AUTH';
@@ -71,12 +74,26 @@ class SimpleJWT {
    * 解码并验证 JWT Token（异步方法）
    */
   static async decode(token, secret, { ignoreExpiration = false } = {}) {
+    if (typeof token !== 'string' || !token) {
+      throw new Error(MSG.AUTH.JWT_INVALID);
+    }
     const parts = token.split('.');
     if (parts.length !== 3) {
       throw new Error(MSG.AUTH.JWT_INVALID);
     }
 
     const [encodedHeader, encodedPayload, signature] = parts;
+
+    // 强校验 JWT Header 算法，杜绝 alg: "none" 或非 HS256 混淆攻击
+    let header;
+    try {
+      header = safeJsonParse(base64UrlDecode(encodedHeader));
+    } catch {
+      throw new Error(MSG.AUTH.JWT_INVALID);
+    }
+    if (!header || Array.isArray(header) || typeof header !== 'object' || header.alg !== 'HS256') {
+      throw new Error(MSG.AUTH.JWT_INVALID);
+    }
 
     // 使用恒定时间比较防止时序攻击
     const expectedSignature = await this.sign(`${encodedHeader}.${encodedPayload}`, secret);
@@ -85,14 +102,24 @@ class SimpleJWT {
     }
 
     // 解码载荷
-    const payload = safeJsonParse(base64UrlDecode(encodedPayload));
+    let payload;
+    try {
+      payload = safeJsonParse(base64UrlDecode(encodedPayload));
+    } catch {
+      throw new Error(MSG.AUTH.JWT_INVALID);
+    }
     if (!payload || Array.isArray(payload) || typeof payload !== 'object') {
       throw new Error(MSG.AUTH.JWT_INVALID);
     }
 
-    // 检查过期时间（登出吊销等显式场景可跳过过期检查，但签名仍强校验）
-    if (!ignoreExpiration && payload.exp && Date.now() / 1000 > payload.exp) {
-      throw new Error(MSG.AUTH.JWT_EXPIRED);
+    // 非 ignoreExpiration 模式下强制要求有效的正数 exp，杜绝缺失 exp 或 exp=0 永不过期逃逸
+    if (!ignoreExpiration) {
+      if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= 0) {
+        throw new Error(MSG.AUTH.JWT_INVALID);
+      }
+      if (Date.now() / 1000 > payload.exp) {
+        throw new Error(MSG.AUTH.JWT_EXPIRED);
+      }
     }
 
     return payload;
@@ -180,6 +207,9 @@ export async function verifyApiKey(apiKey, env) {
     name: keyInfo.name,
     permissions,
     type: 'api_key',
+    assignments: [],
+    scopeType: keyInfo.scope_type === 'store' ? 'store' : 'global',
+    scopeId: keyInfo.scope_type === 'store' ? String(keyInfo.scope_id || '') : '*',
   };
 }
 
@@ -281,33 +311,111 @@ export async function generateJWT(user, env, expiresIn = 3600) {
   return await SimpleJWT.encode(payload, env.JWT_SECRET);
 }
 
-// 获取单个有效 API Key (按 key 独立 TTL 内存缓存)
+const API_KEY_REVOCATION_PREFIX = 'auth:revoked:apikey:';
+
+async function isApiKeyRevokedInKv(keyId, keyHash, env) {
+  const kv = getRevocationKv(env);
+  if (!kv || typeof kv.get !== 'function') return false;
+  try {
+    const [byId, byHash] = await Promise.all([
+      keyId ? kv.get(`${API_KEY_REVOCATION_PREFIX}id:${keyId}`) : null,
+      keyHash ? kv.get(`${API_KEY_REVOCATION_PREFIX}hash:${keyHash}`) : null,
+    ]);
+    return Boolean(byId || byHash);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 吊销/禁用 API Key 后立即清除本地缓存并可选写 KV 吊销标记（消除 15s 内存滞后窗口）。
+ */
+export async function invalidateApiKeyCache({ id = null, apiKey = null, keyHash = null } = {}, env = {}) {
+  const resolvedHash = keyHash || (apiKey ? await sha256Hex(apiKey) : null);
+  if (resolvedHash) {
+    cachedApiKeys.delete(resolvedHash);
+  }
+  if (id) {
+    for (const [cacheKey, entry] of cachedApiKeys.entries()) {
+      if (entry?.value?.id === id) {
+        cachedApiKeys.delete(cacheKey);
+      }
+    }
+  }
+  const kv = getRevocationKv(env);
+  if (kv && typeof kv.put === 'function') {
+    const ttl = Math.max(60, Math.ceil(CACHE_TTL / 1000) * 4);
+    try {
+      const writes = [];
+      if (id) writes.push(kv.put(`${API_KEY_REVOCATION_PREFIX}id:${id}`, '1', { expirationTtl: ttl }));
+      if (resolvedHash) {
+        writes.push(kv.put(`${API_KEY_REVOCATION_PREFIX}hash:${resolvedHash}`, '1', { expirationTtl: ttl }));
+      }
+      await Promise.all(writes);
+    } catch {
+      // KV 写入失败不影响内存立即清理
+    }
+  }
+}
+
+// 获取单个有效 API Key (按 SHA-256 哈希为缓存键 + 独立 TTL + 支持 key_hash 优先匹配)
 async function getValidApiKey(apiKey, env) {
-  // 1. 检查内存缓存（每条记录独立 expiresAt，持续流量不会给已吊销 Key 续命）
   const now = Date.now();
-  const cached = cachedApiKeys.get(apiKey);
+  const keyHash = await sha256Hex(apiKey);
+
+  // 1. 检查内存缓存（仅以 keyHash 为键，避免明文驻留内存；同步校验 KV 立即吊销标记）
+  const cached = cachedApiKeys.get(keyHash);
   if (cached) {
     if (cached.expiresAt > now) {
+      if (await isApiKeyRevokedInKv(cached.value?.id, keyHash, env)) {
+        cachedApiKeys.delete(keyHash);
+        return null;
+      }
       return cached.value;
     }
-    cachedApiKeys.delete(apiKey);
+    cachedApiKeys.delete(keyHash);
   }
 
-  // 2. 尝试从 D1 数据库获取
+  // 2. 尝试从 D1 数据库获取（优先匹配 0123 的 key_hash，兼容存量 key_value 行）
   if (env?.DB) {
     try {
-      const row = await env.DB.prepare(
-        'SELECT * FROM api_keys WHERE key_value = ? AND disabled = 0 LIMIT 1'
-      )
-        .bind(apiKey)
-        .first();
+      let row = null;
+      try {
+        row = await env.DB.prepare(
+          'SELECT * FROM api_keys WHERE (key_hash = ? OR key_value = ?) AND disabled = 0 LIMIT 1'
+        )
+          .bind(keyHash, apiKey)
+          .first();
+      } catch (queryErr) {
+        if (/no such column:\s*key_hash/i.test(String(queryErr?.message || queryErr || ''))) {
+          row = await env.DB.prepare(
+            'SELECT * FROM api_keys WHERE key_value = ? AND disabled = 0 LIMIT 1'
+          )
+            .bind(apiKey)
+            .first();
+        } else {
+          throw queryErr;
+        }
+      }
 
       if (row) {
+        // 存量明文行存在显式 key_hash === null 时惰性补齐哈希（不阻塞主流程）
+        if (row.key_hash === null && row.id) {
+          try {
+            await env.DB.prepare(
+              'UPDATE api_keys SET key_hash = ? WHERE id = ? AND key_hash IS NULL'
+            )
+              .bind(keyHash, row.id)
+              .run();
+          } catch {
+            // 惰性升级失败不阻断有效认证
+          }
+        }
         const keyInfo = {
           ...row,
-          key: row.key_value,
+          key_hash: row.key_hash || keyHash,
         };
-        setCachedApiKey(apiKey, keyInfo, now);
+        setCachedApiKey(keyHash, keyInfo, now);
         return keyInfo;
       }
     } catch (error) {
@@ -320,15 +428,15 @@ async function getValidApiKey(apiKey, env) {
   if (defaultApiKey && cryptoTimingSafeCompare(apiKey, defaultApiKey)) {
     return {
       id: 'default',
-      key: defaultApiKey,
       name: 'Default API Key',
       permissions: [],
+      scope_type: 'global',
+      scope_id: '*',
       created_at: now,
       disabled: 0,
     };
   }
 
-  // 如果都没有，返回空
   return null;
 }
 
@@ -350,33 +458,74 @@ function createTimeoutSignal(timeoutMs = DEFAULT_TURNSTILE_TIMEOUT_MS) {
   return controller.signal;
 }
 
-// 验证 Cloudflare Turnstile
-export async function verifyTurnstile(token, secret, { remoteIp = null, expectedHostname = null } = {}) {
+/**
+ * 归一化主机名并安全剥离端口（完整兼容 IPv4、域名与带方括号 IPv6 `[::1]:8787`）。
+ */
+function normalizeHostWithoutPort(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase();
+  if (!host) return '';
+  if (host.startsWith('[')) {
+    const closingIdx = host.indexOf(']');
+    if (closingIdx > 1) {
+      return host.slice(1, closingIdx).replace(/\.$/, '');
+    }
+  }
+  const firstColon = host.indexOf(':');
+  const lastColon = host.lastIndexOf(':');
+  // 裸 IPv6（含多个冒号且无方括号）不做 split(':')
+  if (firstColon !== -1 && firstColon !== lastColon) {
+    return host.replace(/\.$/, '');
+  }
+  return (firstColon !== -1 ? host.slice(0, firstColon) : host).replace(/\.$/, '');
+}
+
+// 验证 Cloudflare Turnstile（统一走 safeExternalFetch + redirect: 'manual' + IPv6 兼容 hostname 校验）
+export async function verifyTurnstile(
+  token,
+  secret,
+  { remoteIp = null, expectedHostname = null, timeoutMs = DEFAULT_TURNSTILE_TIMEOUT_MS, throwOnNetworkError = false } = {}
+) {
   const url = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
   const formData = new FormData();
   formData.append('secret', secret);
   formData.append('response', token);
   // S-L3：绑定解题者 IP，收窄令牌重放窗口
   if (remoteIp) formData.append('remoteip', remoteIp);
-  const signal = createTimeoutSignal();
+  const signal = createTimeoutSignal(timeoutMs);
 
   try {
-    const result = await fetch(url, {
+    const result = await safeExternalFetch(url, {
       body: formData,
       method: 'POST',
+      allowHttp: false,
+      rejectRedirect: true,
+      timeoutMs,
       ...(signal ? { signal } : {}),
     });
+    if (result.ok === false) {
+      await result.body?.cancel?.().catch?.(() => {});
+      if (throwOnNetworkError) {
+        throw new Error(`Turnstile upstream status ${result.status}`);
+      }
+      return false;
+    }
     const outcome = await result.json();
-    if (!outcome.success) return false;
+    if (!outcome?.success) return false;
     // S-L3：校验 hostname 与请求站点一致，防止其他站点签发的令牌跨站重放
-    // （两侧均去掉端口；siteverify 未返回 hostname 时跳过）
     if (expectedHostname && outcome.hostname) {
-      const stripPort = (host) => String(host).split(':')[0];
-      if (stripPort(outcome.hostname) !== stripPort(expectedHostname)) return false;
+      if (
+        normalizeHostWithoutPort(outcome.hostname) !==
+        normalizeHostWithoutPort(expectedHostname)
+      ) {
+        return false;
+      }
     }
     return true;
   } catch (err) {
     console.error('Turnstile verification failed:', err);
+    if (throwOnNetworkError) {
+      throw err;
+    }
     return false;
   }
 }
@@ -454,19 +603,30 @@ export async function authenticateAdmin(request, env) {
     throw new Error(MSG.AUTH.REQUIRED);
   }
 
+  let user;
   try {
-    const user = await verifyJWT(token, env);
-    if (isAdminUserContext(user)) {
-      const state = await verifyAdminSessionState(user, env);
-      if (!state.active) {
-        throw new Error(MSG.AUTH.EXPIRED);
-      }
-      return state.user || user;
-    }
-    return user;
+    user = await verifyJWT(token, env);
   } catch (_e) {
     throw new Error(MSG.AUTH.EXPIRED);
   }
+
+  if (!isAdminUserContext(user)) {
+    throw new Error(MSG.AUTH.FORBIDDEN);
+  }
+
+  const state = await verifyAdminSessionState(user, env);
+  if (!state.active) {
+    throw new Error(MSG.AUTH.EXPIRED);
+  }
+  const effectiveUser = state.user || user;
+  if (effectiveUser?.mustChangePassword || effectiveUser?.mcp === 1) {
+    throw new Error(MSG.AUTH.FORBIDDEN);
+  }
+  const cap = deriveUserCapabilities(effectiveUser);
+  if (!cap.canAccessAdmin) {
+    throw new Error(MSG.AUTH.FORBIDDEN);
+  }
+  return effectiveUser;
 }
 
 /**
@@ -713,10 +873,9 @@ export async function verifyAdminSessionState(user, env = {}) {
         return { active: false, reason: 'session_inactive', user: null };
       }
 
-      let assignments = [];
+      let assignments = null;
       try {
-        assignments =
-          (await queryUserAssignmentsOptional(env.DB, row.id, { remoteProtected })) || [];
+        assignments = await queryUserAssignmentsOptional(env.DB, row.id, { remoteProtected });
       } catch (err) {
         console.error('[Auth] Failed to verify user role assignments from D1:', err?.message || err);
         return { active: false, reason: 'db_error', user: null };
@@ -738,7 +897,7 @@ export async function verifyAdminSessionState(user, env = {}) {
         primaryStoreId: row.primary_store_id ?? null,
         store: row.store ?? null,
         role: row.role || user.role,
-        assignments,
+        ...(Array.isArray(assignments) ? { assignments } : {}),
         permissions,
         type: 'user',
         isActive: true,
@@ -815,7 +974,7 @@ export async function verifyAdminSessionState(user, env = {}) {
         primaryStoreId: row.primary_store_id ?? null,
         store: row.store ?? null,
         role: row.role,
-        ...(Array.isArray(assignments) && assignments.length > 0 ? { assignments } : {}),
+        ...(Array.isArray(assignments) ? { assignments } : {}),
         permissions:
           row.permissions !== undefined && row.permissions !== null
             ? Array.isArray(row.permissions)
@@ -858,10 +1017,7 @@ export async function isAdminAuthenticated(request, env) {
   const resolved = await resolveEdgePageAuth(request, env);
   if (!resolved.authenticated || !resolved.user) return false;
   const u = resolved.user;
+  if (u.mustChangePassword || u.mcp === 1) return false;
   if (u.type === 'admin') return true;
-  const assignments = Array.isArray(u.assignments) ? u.assignments : [];
-  if (assignments.length > 0) {
-    return assignments.some((a) => a.role && a.role !== 'sales');
-  }
-  return u.role !== 'sales';
+  return deriveUserCapabilities(u).canAccessAdmin;
 }

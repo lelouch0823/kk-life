@@ -43,8 +43,10 @@
           >
             {{ tag }}
             <AppButton
+              type="button"
               variant="ghost"
               size="sm"
+              :aria-label="t('customer.manage.removeTag', '移除标签')"
               class="text-primary ml-1 !h-auto !min-w-0 !rounded-full !p-0 hover:!text-primary-hover"
               @click="removeTag(index)"
             >
@@ -78,8 +80,20 @@
 
     <!-- 底部按钮 -->
     <div class="mt-4 flex justify-end gap-3 border-t border-(--border-color) pt-4">
-      <AppButton variant="secondary" :text="t('common.cancel')" @click="$emit('cancel')" />
-      <AppButton type="submit" variant="primary" :text="t('common.save')" :loading="submitting" />
+      <AppButton
+        type="button"
+        variant="secondary"
+        :disabled="submitting"
+        :text="t('common.cancel')"
+        @click="$emit('cancel')"
+      />
+      <AppButton
+        type="submit"
+        variant="primary"
+        :text="t('common.save')"
+        :loading="submitting"
+        :disabled="submitting"
+      />
     </div>
   </form>
 </template>
@@ -118,23 +132,21 @@ const form = reactive({
 
 const tagInput = ref('');
 
-// 初始化数据
+// 初始化数据：切换实体时先清空再回填，null/undefined 归一为空串，防字段残留
 watch(
   () => props.initialData,
   (data) => {
+    tagInput.value = '';
+    Object.keys(form).forEach((key) => {
+      form[key] = key === 'tags' ? [] : '';
+    });
     if (data) {
       Object.keys(form).forEach((key) => {
-        // 特殊处理 tags，确保是数组
         if (key === 'tags') {
           form.tags = Array.isArray(data.tags) ? [...data.tags] : [];
-        } else if (data[key] !== undefined) {
-          form[key] = data[key];
+        } else if (data[key] !== undefined && data[key] !== null) {
+          form[key] = String(data[key]);
         }
-      });
-    } else {
-      // 重置表单
-      Object.keys(form).forEach((key) => {
-        form[key] = key === 'tags' ? [] : '';
       });
     }
   },
@@ -160,8 +172,20 @@ const handleBackspace = () => {
 };
 
 const handleSubmit = () => {
+  if (props.submitting) return;
+  const trimmedName = String(form.name || '').trim();
+  if (!trimmedName) return;
   // 确保输入框中的标签也被添加
   addTag();
-  emit('submit', { ...form });
+  emit('submit', {
+    ...form,
+    name: trimmedName,
+    phone: String(form.phone || '').trim(),
+    company: String(form.company || '').trim(),
+    email: String(form.email || '').trim(),
+    address: String(form.address || '').trim(),
+    remark: String(form.remark || '').trim(),
+    tags: [...form.tags],
+  });
 };
 </script>

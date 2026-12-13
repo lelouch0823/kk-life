@@ -10,23 +10,29 @@ import {
   extractAdminAuthToken,
   isAdminUserContext,
   ADMIN_AUTH_COOKIE,
-  verifyTurnstile,
   MSG,
 } from '../../../../_shared/utils.js';
 import { revokeAdminTokenJti, verifyAdminSessionState } from '../../../../api/utils/auth.js';
-import { isTurnstileExplicitlyDisabled } from '../../../../api/utils/secret-guard.js';
 import { normalizeUserContext } from '../../_shared/auth-context.js';
 import { deriveUserCapabilities } from '../../_shared/data-scope.js';
-import { loginRateLimitMiddleware, resolveRequestIp } from '../../middleware/rateLimit.js';
+import {
+  loginRateLimitMiddleware,
+  refreshRateLimitMiddleware,
+  resolveRequestIp,
+} from '../../middleware/rateLimit.js';
 import {
   checkAndRespondLockout,
   handleLoginFailure,
   clearFailures,
   authenticateAdminUser,
+  deriveDeviceLabel,
+  verifyTurnstileIfRequired,
 } from '../../_shared/auth-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { runBestEffortSideEffect } from '../../_shared/route-helpers.js';
+import { safeWaitUntil } from '../../../async/wait-until.js';
+import { isUniqueConstraintError } from '../../../db/errors.js';
 import {
   AuthSessionService,
   UNIFIED_ACCESS_COOKIE,
@@ -34,9 +40,11 @@ import {
   UNIFIED_ACCESS_MAX_AGE,
   UNIFIED_REFRESH_MAX_AGE,
 } from '../../../../services/AuthSessionService.js';
+import { revokeAllUserCredentials } from '../../../../services/CredentialRevocationService.js';
 import { MemberService } from '../../../../services/MemberService.js';
 import {
   UserSessionRepository,
+  generateUserRefreshToken,
   hashUserRefreshToken,
 } from '../../../../repositories/UserSessionRepository.js';
 import { hashSalesRefreshToken } from '../../../../repositories/SalesSessionRepository.js';
@@ -44,6 +52,12 @@ import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { BadRequestError, UnauthorizedError } from '../../errors.js';
 
 const app = new Hono();
+
+const ADMIN_LOCKOUT_AUDIT_CONTEXT = Object.freeze({
+  domain: 'v1-auth',
+  actionPrefix: 'admin.auth',
+  targetType: 'user',
+});
 
 const RefreshBodySchema = z
   .object({
@@ -53,31 +67,8 @@ const RefreshBodySchema = z
 
 const WechatCodeSchema = z.object({
   code: z.string().trim().min(1, '微信授权码不能为空').max(256),
+  clientSurface: z.enum(['web', 'miniprogram', 'wechat']).optional(),
 });
-
-function isProductionEnv(env = {}) {
-  return String(env.ENVIRONMENT || env.NODE_ENV || '').toLowerCase() === 'production';
-}
-
-function deriveClientDeviceLabel(userAgent = '') {
-  const ua = String(userAgent || '');
-  let os = 'Unknown Device';
-  if (/iPhone/i.test(ua)) os = 'iPhone';
-  else if (/iPad/i.test(ua)) os = 'iPad';
-  else if (/Android/i.test(ua)) os = 'Android';
-  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
-  else if (/Windows/i.test(ua)) os = 'Windows';
-  else if (/Linux/i.test(ua)) os = 'Linux';
-
-  let client = 'Browser';
-  if (/MicroMessenger/i.test(ua)) client = 'WeChat';
-  else if (/Edg\//i.test(ua)) client = 'Edge';
-  else if (/CriOS|Chrome\//i.test(ua)) client = 'Chrome';
-  else if (/Firefox|FxiOS/i.test(ua)) client = 'Firefox';
-  else if (/Safari\//i.test(ua)) client = 'Safari';
-
-  return `${os} · ${client}`;
-}
 
 function getClientMeta(c) {
   const userAgent = c.req.header('User-Agent') || '';
@@ -87,7 +78,7 @@ function getClientMeta(c) {
     userAgent,
     ipAddress,
     clientSurface,
-    deviceLabel: deriveClientDeviceLabel(userAgent),
+    deviceLabel: deriveDeviceLabel(userAgent),
   };
 }
 
@@ -183,12 +174,7 @@ function clearAllAuthCookies(c) {
 
 function scheduleSessionPrune(c) {
   if (!hasUnifiedDbRuntime(c.env)) return;
-  const promise = new UserSessionRepository(c.env.DB).pruneExpired().catch(() => {});
-  try {
-    c.executionCtx?.waitUntil(promise);
-  } catch {
-    // 非 Workers 运行时忽略
-  }
+  safeWaitUntil(c, () => new UserSessionRepository(c.env.DB).pruneExpired(), 'session-prune');
 }
 
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -266,30 +252,6 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-async function verifyAdminTurnstileIfRequired(c, turnstileToken) {
-  const { env } = c;
-  if (isTurnstileExplicitlyDisabled(env)) {
-    return null;
-  }
-  const turnstileSecret = String(env.TURNSTILE_SECRET_KEY || '').trim();
-  if (isProductionEnv(env) && !turnstileSecret) {
-    return c.json({ success: false, error: MSG.AUTH.VERIFY_ERROR }, 503);
-  }
-  if (turnstileSecret) {
-    if (!turnstileToken) {
-      return c.json({ success: false, error: MSG.AUTH.VERIFY_FAILED }, 400);
-    }
-    const isValid = await verifyTurnstile(turnstileToken, turnstileSecret, {
-      remoteIp: c.req.header('CF-Connecting-IP') || null,
-      expectedHostname: c.req.header('Host') || null,
-    });
-    if (!isValid) {
-      return c.json({ success: false, error: MSG.AUTH.VERIFY_FAILED }, 400);
-    }
-  }
-  return null;
-}
-
 function buildUnifiedAuthPayload(userProfile, { sessionId = null, expiresIn = UNIFIED_ACCESS_MAX_AGE } = {}) {
   return {
     user: {
@@ -327,12 +289,12 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
   const { password, turnstileToken } = body;
   const { env } = c;
 
-  // 1. 检查是否被锁定
-  const lockoutRes = await checkAndRespondLockout(c, identifier);
+  // 1. 检查是否被锁定（管理端使用 v1-auth 域审计 + 标识脱敏）
+  const lockoutRes = await checkAndRespondLockout(c, identifier, ADMIN_LOCKOUT_AUDIT_CONTEXT);
   if (lockoutRes) return lockoutRes;
 
-  // 2. Turnstile 验证（生产环境缺失服务端密钥时失败关闭）
-  const turnstileRes = await verifyAdminTurnstileIfRequired(c, turnstileToken);
+  // 2. Turnstile 验证（远端受保护环境 production/preview 缺失服务端密钥时失败关闭）
+  const turnstileRes = await verifyTurnstileIfRequired(c, turnstileToken);
   if (turnstileRes) return turnstileRes;
 
   // 3. 统一双令牌会话认证（具备完整 D1 运行时）
@@ -349,7 +311,7 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
     }
 
     if (!userProfile) {
-      return handleLoginFailure(c, identifier);
+      return handleLoginFailure(c, identifier, MSG.AUTH.INVALID_CREDENTIALS, ADMIN_LOCKOUT_AUDIT_CONTEXT);
     }
 
     await clearFailures(c, identifier);
@@ -399,7 +361,7 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
 
   const authenticatedUser = await authenticateAdminUser(env, identifier, password);
   if (!authenticatedUser) {
-    return handleLoginFailure(c, identifier);
+    return handleLoginFailure(c, identifier, MSG.AUTH.INVALID_CREDENTIALS, ADMIN_LOCKOUT_AUDIT_CONTEXT);
   }
 
   await clearFailures(c, identifier);
@@ -434,9 +396,9 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
 });
 
 /**
- * POST /api/v1/auth/refresh - 原子轮换双令牌会话（重放检测触发整家族熔断）
+ * POST /api/v1/auth/refresh - 原子轮换双令牌会话（挂载独立限流 + 5 秒并发宽限窗 + 越界重放整家族熔断）
  */
-app.post('/refresh', async (c) => {
+app.post('/refresh', refreshRateLimitMiddleware, async (c) => {
   if (!hasUnifiedDbRuntime(c.env)) {
     throw new UnauthorizedError(MSG.AUTH.EXPIRED);
   }
@@ -463,6 +425,18 @@ app.post('/refresh', async (c) => {
   const result = await authService.rotateSession(refreshToken, clientMeta);
 
   if (!result.ok) {
+    // 同源 5 秒并发刷新宽限窗命中：不熔断家族、不清理浏览器 Cookie，返回 409 可重试提示
+    if (result.reason === 'concurrent_refresh') {
+      return c.json(
+        {
+          success: false,
+          code: 'CONCURRENT_REFRESH',
+          retryable: true,
+          error: '会话正在刷新中，请稍后重试',
+        },
+        409
+      );
+    }
     clearAllAuthCookies(c);
     if (result.reason === 'reuse_detected') {
       scheduleAuditEvent(c, {
@@ -515,14 +489,15 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
   const { username, password, expiresIn, turnstileToken } = c.req.valid('json');
   const { env } = c;
 
-  const lockoutRes = await checkAndRespondLockout(c, username);
+  const lockoutRes = await checkAndRespondLockout(c, username, ADMIN_LOCKOUT_AUDIT_CONTEXT);
   if (lockoutRes) return lockoutRes;
 
-  const turnstileRes = await verifyAdminTurnstileIfRequired(c, turnstileToken);
+  const turnstileRes = await verifyTurnstileIfRequired(c, turnstileToken);
   if (turnstileRes) return turnstileRes;
 
   let authenticatedUser = null;
-  if (hasUnifiedDbRuntime(env)) {
+  const unifiedDb = hasUnifiedDbRuntime(env);
+  if (unifiedDb) {
     const authService = new AuthSessionService(env);
     authenticatedUser = await authService.authenticateByPassword(username, password);
   } else {
@@ -530,7 +505,7 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
   }
 
   if (!authenticatedUser) {
-    return handleLoginFailure(c, username);
+    return handleLoginFailure(c, username, MSG.AUTH.INVALID_CREDENTIALS, ADMIN_LOCKOUT_AUDIT_CONTEXT);
   }
 
   await clearFailures(c, username);
@@ -546,10 +521,32 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
       403
     );
   }
+
+  // CORE-07：统一落库 user_sessions（client_surface='api_token'）并签发带 sid 的可单设备吊销 JWT
+  let sessionId = null;
+  if (unifiedDb && user.type === 'user') {
+    const clientMeta = getClientMeta(c);
+    const pepper = env?.PASSWORD_PEPPER || env?.JWT_SECRET || '';
+    const sessionRepo = new UserSessionRepository(env.DB);
+    const createdSession = await sessionRepo.create({
+      userId: user.id,
+      refreshTokenHash: await hashUserRefreshToken(generateUserRefreshToken(), pepper),
+      tokenVersion: user.tokenVersion ?? user.tv ?? user.token_version ?? 1,
+      clientSurface: 'api_token',
+      deviceLabel: `API Token · ${clientMeta.deviceLabel}`,
+      userAgent: clientMeta.userAgent,
+      ipAddress: clientMeta.ipAddress,
+      expiresAt: Date.now() + Number(expiresIn) * 1000,
+    });
+    sessionId = createdSession.id;
+  }
+
   const token = await generateJWT(
     {
       ...user,
+      ...(sessionId ? { sid: sessionId } : {}),
       tv: user.tokenVersion ?? user.tv ?? user.token_version ?? 1,
+      ver: user.tokenVersion ?? user.tv ?? user.token_version ?? 1,
     },
     env,
     expiresIn
@@ -563,6 +560,7 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
     targetId: user.id,
     target_label: user.name,
     summary: `${user.name} generated API token`,
+    metadata: sessionId ? { sessionId, clientSurface: 'api_token' } : {},
   });
 
   return c.json({
@@ -571,6 +569,7 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
       token,
       tokenType: 'Bearer',
       expiresIn,
+      ...(sessionId ? { sessionId } : {}),
       user: { id: user.id, name: user.name },
     },
   });
@@ -688,45 +687,11 @@ app.post('/logout-all', async (c) => {
   }
 
   if (hasUnifiedDbRuntime(c.env)) {
-    const nowMs = Date.now();
-    const sessionRepo = new UserSessionRepository(c.env.DB);
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
-      ).bind(nowMs, user.id),
-      sessionRepo.buildRevokeAllForUserStatement(user.id, 'user_logout_all', nowMs),
-    ]);
-    // 同步吊销历史 sales_sessions 与 OAuth 令牌，避免旧通道幽灵会话残留
-    for (const stmt of [
-      () =>
-        c.env.DB.prepare(
-          `UPDATE salespersons SET token_version = COALESCE(token_version, 1) + 1, updated_at = ?
-           WHERE user_id = ? OR id = ?`
-        )
-          .bind(nowMs, user.id, user.id)
-          .run(),
-      () =>
-        c.env.DB.prepare(
-          `UPDATE sales_sessions SET revoked_at = ?, revoke_reason = 'user_logout_all'
-           WHERE salesperson_id IN (SELECT id FROM salespersons WHERE user_id = ? OR id = ?)
-             AND revoked_at IS NULL`
-        )
-          .bind(nowMs, user.id, user.id)
-          .run(),
-      () =>
-        c.env.DB.prepare(
-          'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
-        )
-          .bind(nowMs, user.id)
-          .run(),
-      () => c.env.DB.prepare('DELETE FROM oauth_authorization_codes WHERE user_id = ?').bind(user.id).run(),
-    ]) {
-      try {
-        await stmt();
-      } catch {
-        // 兼容轻量测试库
-      }
-    }
+    await revokeAllUserCredentials(c.env.DB, {
+      userId: user.id,
+      reason: 'user_logout_all',
+      nowMs: Date.now(),
+    });
   }
   await revokeAdminTokenJti(user, c.env).catch(() => {});
 
@@ -874,13 +839,18 @@ app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCod
     return c.json({ success: false, error: MSG.AUTH.UNCONFIGURED }, 503);
   }
 
-  const { code } = c.req.valid('json');
+  const { code, clientSurface: bodyClientSurface } = c.req.valid('json');
+  const headerClientSurface = String(c.req.header('X-Client-Surface') || '')
+    .trim()
+    .toLowerCase();
+  const isMiniProgram =
+    headerClientSurface === 'miniprogram' || bodyClientSurface === 'miniprogram';
   let openid = null;
   try {
     const wxData = await getWeChatOpenid(c.env, code);
     openid = wxData?.openid || null;
   } catch (err) {
-    if (err?.message === '微信登录未配置') {
+    if (err?.message === '微信登录未配置' || err?.code === 'WECHAT_NOT_CONFIGURED') {
       return c.json({ success: false, error: '微信登录未配置' }, 503);
     }
     throw err;
@@ -912,7 +882,7 @@ app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCod
   const clientMeta = getClientMeta(c);
   const issued = await authService.issueSession(userProfile, {
     ...clientMeta,
-    clientSurface: 'wechat',
+    clientSurface: isMiniProgram ? 'miniprogram' : 'wechat',
   });
 
   await runBestEffortSideEffect('auth.recordLogin', () =>
@@ -935,6 +905,7 @@ app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCod
     refreshToken: issued.refreshToken,
   });
 
+  // 蓝图 1.3 兼容与安全契约：仅小程序显式声明时才在 JSON body 返回令牌，Web 默认仅下发 HttpOnly Cookie
   return c.json({
     success: true,
     data: {
@@ -942,14 +913,18 @@ app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCod
         sessionId: issued.session.id,
         expiresIn: issued.expiresIn,
       }),
-      accessToken: issued.accessToken,
-      refreshToken: issued.refreshToken,
+      ...(isMiniProgram
+        ? {
+            accessToken: issued.accessToken,
+            refreshToken: issued.refreshToken,
+          }
+        : {}),
     },
   });
 });
 
 /**
- * POST /api/v1/auth/bind-wechat - 绑定当前账号至微信 OpenID
+ * POST /api/v1/auth/bind-wechat - 绑定当前账号至微信 OpenID（原子防覆盖 + 唯一冲突 409）
  */
 app.post('/bind-wechat', zValidator('json', WechatCodeSchema), async (c) => {
   const user = c.get('user');
@@ -963,7 +938,7 @@ app.post('/bind-wechat', zValidator('json', WechatCodeSchema), async (c) => {
     const wxData = await getWeChatOpenid(c.env, code);
     openid = wxData?.openid || null;
   } catch (err) {
-    if (err?.message === '微信登录未配置') {
+    if (err?.message === '微信登录未配置' || err?.code === 'WECHAT_NOT_CONFIGURED') {
       return c.json({ success: false, error: '微信登录未配置' }, 503);
     }
     throw err;
@@ -981,9 +956,35 @@ app.post('/bind-wechat', zValidator('json', WechatCodeSchema), async (c) => {
     return c.json({ success: false, error: '该微信号已绑定其他账号' }, 409);
   }
 
-  await c.env.DB.prepare('UPDATE users SET wechat_openid = ?, updated_at = ? WHERE id = ?')
-    .bind(openid, Date.now(), user.id)
-    .run();
+  let updateRes;
+  try {
+    updateRes = await c.env.DB.prepare(
+      `UPDATE users
+       SET wechat_openid = ?, updated_at = ?
+       WHERE id = ?
+         AND (wechat_openid IS NULL OR wechat_openid = '')`
+    )
+      .bind(openid, Date.now(), user.id)
+      .run();
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      return c.json({ success: false, error: '该微信号已绑定其他账号' }, 409);
+    }
+    throw err;
+  }
+
+  if (Number(updateRes?.meta?.changes || 0) !== 1) {
+    const selfRow = await c.env.DB.prepare('SELECT wechat_openid FROM users WHERE id = ? LIMIT 1')
+      .bind(user.id)
+      .first();
+    if (selfRow?.wechat_openid === openid) {
+      return c.json({ success: true, message: '当前账号已绑定该微信号' });
+    }
+    if (selfRow?.wechat_openid) {
+      return c.json({ success: false, error: '当前账号已绑定其他微信号，请先解绑后再重新绑定' }, 409);
+    }
+    return c.json({ success: false, error: '账号不存在' }, 404);
+  }
 
   scheduleAuditEvent(c, {
     domain: 'v1-auth',

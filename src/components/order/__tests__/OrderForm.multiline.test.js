@@ -17,10 +17,6 @@ vi.mock('@/composables/useRecentInputs', () => ({
   }),
 }));
 
-vi.mock('@/composables/useSalesToken', () => ({
-  useSalesToken: () => ({ token: { value: 'sales-token' } }),
-}));
-
 const defaultProps = {
   mode: 'admin',
   salespersons: [{ id: 'sp-1', name: 'Alice' }],

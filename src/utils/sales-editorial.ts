@@ -56,11 +56,48 @@ export interface FormattedEditorialPrice {
   symbol: string;
   int: string;
   dec: string;
+  decimalSeparator: string;
   fullText: string;
 }
 
+// 有界 Intl.NumberFormat 缓存（避免高频列表渲染重复构造 Intl 实例，硬上限 32 条防内存膨胀）
+const CURRENCY_FORMATTER_CACHE_LIMIT = 32;
+const currencyFormatterCache = new Map<string, Intl.NumberFormat>();
+
+function getCachedCurrencyFormatter(
+  locale: string,
+  currency: string,
+  fractionDigits: number
+): Intl.NumberFormat | null {
+  const cacheKey = `${locale}|${currency}|${fractionDigits}`;
+  const existing = currencyFormatterCache.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+  try {
+    const formatter = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+    });
+    if (currencyFormatterCache.size >= CURRENCY_FORMATTER_CACHE_LIMIT) {
+      const oldestKey = currencyFormatterCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        currencyFormatterCache.delete(oldestKey);
+      }
+    }
+    currencyFormatterCache.set(cacheKey, formatter);
+    return formatter;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * 格式化 Editorial 零售标价（仅面向公开零售价：千分位分隔、整数去 .00、带角分保留两位）
+ * 格式化 Editorial 零售标价（面向公开零售价）：
+ * - 基于有界缓存 Intl.NumberFormat.formatToParts，准确适配多语种千分位与小数分隔符（含欧洲逗号小数）；
+ * - 整数去 .00，带角分保留两位。
  */
 export function formatEditorialPrice(
   rawPrice: unknown,
@@ -73,32 +110,56 @@ export function formatEditorialPrice(
 
   const currency = String(rawCurrency || 'CNY').trim().toUpperCase() || 'CNY';
   const locale = String(rawLocale || 'zh-CN').trim() || 'zh-CN';
-  let symbol = '¥';
-  try {
-    const parts = new Intl.NumberFormat(locale, { style: 'currency', currency }).formatToParts(1);
-    symbol = parts.find((part) => part.type === 'currency')?.value ?? '¥';
-  } catch {
-    symbol = '¥';
+  const isWhole = Math.abs(value - Math.round(value)) < 1e-6;
+  const normalizedValue = isWhole ? Math.round(value) : value;
+  const fractionDigits = isWhole ? 0 : 2;
+
+  const formatter = getCachedCurrencyFormatter(locale, currency, fractionDigits);
+  if (formatter) {
+    const parts = formatter.formatToParts(normalizedValue);
+    const symbol = parts.find((part) => part.type === 'currency')?.value ?? '¥';
+    const intPart = parts
+      .filter((part) => part.type === 'integer' || part.type === 'group')
+      .map((part) => part.value)
+      .join('');
+    const decimalSeparator = parts.find((part) => part.type === 'decimal')?.value ?? '.';
+    const decPart = isWhole
+      ? ''
+      : parts
+          .filter((part) => part.type === 'fraction')
+          .map((part) => part.value)
+          .join('');
+
+    return {
+      symbol,
+      int: intPart || String(normalizedValue),
+      dec: decPart,
+      decimalSeparator,
+      fullText: decPart ? `${symbol}${intPart}${decimalSeparator}${decPart}` : `${symbol}${intPart}`,
+    };
   }
 
-  const isWhole = Math.abs(value - Math.round(value)) < 1e-6;
+  // 非标准货币码回退格式化
+  const fallbackSymbol = currency === 'CNY' ? '¥' : `${currency} `;
   if (isWhole) {
     const intPart = Math.round(value).toLocaleString(locale);
-    return { symbol, int: intPart, dec: '', fullText: `${symbol}${intPart}` };
+    return {
+      symbol: fallbackSymbol,
+      int: intPart,
+      dec: '',
+      decimalSeparator: '.',
+      fullText: `${fallbackSymbol}${intPart}`,
+    };
   }
-
-  const fixed = value.toLocaleString(locale, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  const dotIdx = fixed.lastIndexOf('.');
-  const intPart = dotIdx < 0 ? fixed : fixed.slice(0, dotIdx);
-  const decPart = dotIdx < 0 ? '' : fixed.slice(dotIdx + 1);
+  const fixed = normalizedValue.toFixed(2);
+  const [rawInt, rawDec = ''] = fixed.split('.');
+  const intPart = Number(rawInt).toLocaleString(locale);
   return {
-    symbol,
+    symbol: fallbackSymbol,
     int: intPart,
-    dec: decPart,
-    fullText: decPart ? `${symbol}${intPart}.${decPart}` : `${symbol}${intPart}`,
+    dec: rawDec,
+    decimalSeparator: '.',
+    fullText: rawDec ? `${fallbackSymbol}${intPart}.${rawDec}` : `${fallbackSymbol}${intPart}`,
   };
 }
 
@@ -132,7 +193,7 @@ export function splitHighlightSegments(
         .map((tk) => tk.trim().toLowerCase())
         .filter(Boolean)
     ),
-  ].sort((a, b) => b.length - a.length);
+  ].toSorted((a, b) => b.length - a.length);
   const patterns = tokens.length > 1 ? [keyword.toLowerCase(), ...tokens] : [keyword.toLowerCase()];
 
   const segments: HighlightSegment[] = [];

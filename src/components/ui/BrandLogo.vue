@@ -158,7 +158,7 @@ const accentFillClass = computed(() => {
 }
 
 .brand-logo__accent-tile {
-  fill: var(--sales-gold, var(--color-primary));
+  fill: var(--color-accent, var(--color-primary));
 }
 
 .brand-logo__ink-mark {
@@ -166,7 +166,7 @@ const accentFillClass = computed(() => {
 }
 
 .brand-logo__accent-mark {
-  fill: var(--sales-gold-deep, var(--color-primary));
+  fill: var(--color-accent-deep, var(--color-primary));
 }
 
 .brand-logo__fill-mono,

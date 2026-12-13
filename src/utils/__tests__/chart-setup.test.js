@@ -6,6 +6,7 @@ vi.mock('chart.js', () => ({
   Chart: { register: mockRegister },
   LineController: 'LineController',
   DoughnutController: 'DoughnutController',
+  PieController: 'PieController',
   BarController: 'BarController',
   LineElement: 'LineElement',
   PointElement: 'PointElement',
@@ -39,10 +40,11 @@ describe('chart-setup', () => {
   it('应注册所有必需的 Chart.js 组件', async () => {
     await import('../chart-setup');
     const registeredComponents = mockRegister.mock.calls[0];
-    // 应包含 12 个组件
-    expect(registeredComponents).toHaveLength(12);
+    // 应包含 13 个组件
+    expect(registeredComponents).toHaveLength(13);
     expect(registeredComponents).toContain('LineController');
     expect(registeredComponents).toContain('DoughnutController');
+    expect(registeredComponents).toContain('PieController');
     expect(registeredComponents).toContain('BarController');
     expect(registeredComponents).toContain('LineElement');
     expect(registeredComponents).toContain('PointElement');

@@ -1,9 +1,19 @@
 import { Hono } from 'hono';
 import { MSG, generateId, getFileUrl, timestampToIso } from '../../../../_shared/utils.js';
-import { BadRequestError } from '../../errors.js';
+import { BadRequestError, ConflictError } from '../../errors.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
+import {
+  buildBooleanAssertionStatement,
+  buildPreviousWriteAssertionStatement,
+} from '../../../../lib/db/assertions.js';
+import { executeAtomicBatch } from '../../../../lib/db/batch.js';
+import { isPreviousWriteAssertionError } from '../../../../lib/db/errors.js';
+import { OrderTimelineRepository } from '../../../../repositories/OrderTimelineRepository.js';
+
+const MAX_ORDER_FILES = 50;
+const SALES_UPLOAD_ALLOWED_STATUSES_SQL = "('pending', 'rejected', 'void')";
 
 const app = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -35,8 +45,11 @@ app.post('/upload', async (c) => {
 
   let folderId = 'root';
   if (orderId) {
+    // ORD-08：校验订单归属、未归档且处于销售端允许编辑状态（保留 `SELECT order_no FROM orders` 子串兼容审计对齐测试）
     const order = await env.DB.prepare(
-      'SELECT order_no FROM orders WHERE id = ? AND salesperson_id = ? AND archived_at IS NULL'
+      `SELECT order_no FROM orders
+       WHERE id = ? AND salesperson_id = ? AND archived_at IS NULL
+         AND status IN ${SALES_UPLOAD_ALLOWED_STATUSES_SQL}`
     )
       .bind(orderId, salesperson.id)
       .first();
@@ -44,6 +57,14 @@ app.post('/upload', async (c) => {
       const { ensureOrderFolder } = await import('../../../../api/utils/folder-utils.js');
       folderId = await ensureOrderFolder(env, order.order_no);
     } else {
+      const existingOrder = await env.DB.prepare(
+        'SELECT status, archived_at FROM orders WHERE id = ? AND salesperson_id = ? LIMIT 1'
+      )
+        .bind(orderId, salesperson.id)
+        .first();
+      if (existingOrder && !existingOrder.archived_at) {
+        throw new BadRequestError('当前订单状态不允许上传附件');
+      }
       return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
     }
   }
@@ -78,22 +99,60 @@ app.post('/upload', async (c) => {
 
   if (orderId && result?.id) {
     const timestamp = Date.now();
-    const maxOrderRow = await env.DB.prepare(
-      'SELECT MAX(sort_order) as max_order FROM order_files WHERE order_id = ?'
+    const orderFileStats = await env.DB.prepare(
+      'SELECT MAX(sort_order) AS max_order, COUNT(*) AS file_count FROM order_files WHERE order_id = ?'
     )
       .bind(orderId)
       .first();
-    const nextOrder = (maxOrderRow?.max_order ?? -1) + 1;
+    if (Number(orderFileStats?.file_count || 0) >= MAX_ORDER_FILES) {
+      throw new BadRequestError(`单个订单最多上传 ${MAX_ORDER_FILES} 个附件`);
+    }
+    const nextOrder = (orderFileStats?.max_order ?? -1) + 1;
+    const timelineRepo = new OrderTimelineRepository(env.DB);
+    const timelineStmt = timelineRepo.createInsertStatement(orderId, {
+      actionType: 'field_updated',
+      fieldName: 'files',
+      actorType: 'salesperson',
+      actorId: salesperson.id,
+      actorName: salesperson.name || '',
+      newValue: result.name || file?.name || result.id,
+      reason: '销售端上传订单附件',
+    });
 
-    await env.DB.batch([
-      env.DB.prepare(
-        `
-              INSERT OR IGNORE INTO order_files (id, order_id, file_id, section, sort_order, added_at)
-              VALUES (?, ?, ?, 'product', ?, ?)
-            `
-      ).bind(generateId(), orderId, result.id, nextOrder, timestamp),
-      env.DB.prepare('UPDATE orders SET updated_at = ? WHERE id = ?').bind(timestamp, orderId),
-    ]);
+    try {
+      await executeAtomicBatch(env.DB, [
+        env.DB.prepare(
+          `UPDATE orders
+           SET updated_at = ?
+           WHERE id = ? AND salesperson_id = ? AND archived_at IS NULL
+             AND status IN ${SALES_UPLOAD_ALLOWED_STATUSES_SQL}`
+        ).bind(timestamp, orderId, salesperson.id),
+        buildPreviousWriteAssertionStatement(env.DB),
+        buildBooleanAssertionStatement(
+          env.DB,
+          '(SELECT COUNT(*) FROM order_files WHERE order_id = ?) < ?',
+          [orderId, MAX_ORDER_FILES]
+        ),
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO order_files (id, order_id, file_id, section, sort_order, added_at)
+           VALUES (?, ?, ?, 'product', ?, ?)`
+        ).bind(generateId(), orderId, result.id, nextOrder, timestamp),
+        ...(timelineStmt ? [timelineStmt] : []),
+      ]);
+    } catch (error) {
+      if (isPreviousWriteAssertionError(error)) {
+        const latestCount = await env.DB.prepare(
+          'SELECT COUNT(*) AS file_count FROM order_files WHERE order_id = ?'
+        )
+          .bind(orderId)
+          .first();
+        if (Number(latestCount?.file_count || 0) >= MAX_ORDER_FILES) {
+          throw new BadRequestError(`单个订单最多上传 ${MAX_ORDER_FILES} 个附件`);
+        }
+        throw new ConflictError('订单状态已变更或已归档，无法关联附件');
+      }
+      throw error;
+    }
   }
   scheduleAuditEvent(c, {
     domain: 'sales-files',
@@ -124,7 +183,11 @@ app.post('/upload', async (c) => {
           url: getFileUrl(result.storageKey || result.storage_key || ''),
           uploader: salesperson.name || salesperson.id,
         },
-        user: salesperson,
+        // ORD-08：严格脱敏，仅发布最小安全身份字段，杜绝 phone / sessionId / token_version 写入 outbox
+        user: {
+          id: salesperson.id,
+          name: salesperson.name || '',
+        },
       },
     },
     `file-uploaded:${result.id}`

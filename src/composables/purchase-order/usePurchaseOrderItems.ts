@@ -1,7 +1,7 @@
 /**
  * 采购单明细与收货操作
  * =====================
- * 封装明细增删改、收货登记、收货冲销、缺口关闭等操作。
+ * 封装明细增删改、收货登记、收货冲销、缺口关闭等操作，统一幂等轮换、错误透出与领域刷新广播。
  *
  * @module composables/purchase-order/usePurchaseOrderItems
  */
@@ -13,7 +13,10 @@ import {
   createPurchaseOrderIdempotencyKey,
 } from '@/utils/purchase-order-request';
 import { createIdempotencyKeyTracker } from '@/utils/idempotency';
-import { apiAction, type AddToastFn } from '@/utils/api-helpers';
+import { isDefiniteClientRejection } from '@/composables/useDomainCommand';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { isAbortError } from '@/utils/app-error';
+import { extractErrorMessage, type AddToastFn } from '@/utils/api-helpers';
 import type {
   AddItemsPayload,
   RecordReceiptsPayload,
@@ -26,11 +29,18 @@ export interface PurchaseOrderItemsDeps {
   t: (key: string, fallback?: string) => string;
 }
 
+export interface PurchaseOrderWriteOptions {
+  idempotencyKey?: string;
+  silentToast?: boolean;
+  skipRefreshBus?: boolean;
+}
+
 export function usePurchaseOrderItems({
   authFetch,
   addToast,
   t,
 }: PurchaseOrderItemsDeps) {
+  const { publishDomainRefresh } = useAppRefreshBus();
   const addItemsIdem = createIdempotencyKeyTracker(createPurchaseOrderIdempotencyKey);
   const receiptsIdem = createIdempotencyKeyTracker(createPurchaseOrderIdempotencyKey);
   const reversalIdem = createIdempotencyKeyTracker(createPurchaseOrderIdempotencyKey);
@@ -39,7 +49,7 @@ export function usePurchaseOrderItems({
   const addItems = async (
     poId: string,
     items: AddItemsPayload[],
-    options?: { idempotencyKey?: string }
+    options?: PurchaseOrderWriteOptions
   ): Promise<boolean> => {
     try {
       const idempotencyKey = addItemsIdem.resolve({ poId, items }, options?.idempotencyKey);
@@ -48,32 +58,50 @@ export function usePurchaseOrderItems({
         headers: buildPurchaseOrderIdempotentJsonHeaders({ idempotencyKey }),
         body: JSON.stringify({ items }),
       });
-      const json = await res.json() as ApiResponse;
+      const json = (await res.json()) as ApiResponse;
 
       if (json.success) {
         addItemsIdem.reset();
-        addToast({ message: t('purchaseOrder.toast.itemsAdded'), type: 'success' });
+        if (!options?.skipRefreshBus) {
+          publishDomainRefresh('purchaseOrders', { action: 'addItems', poId });
+        }
+        if (!options?.silentToast) {
+          addToast({ message: t('purchaseOrder.toast.itemsAdded'), type: 'success' });
+        }
         return true;
       }
+      addItemsIdem.reset();
       addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return false;
     } catch (e: unknown) {
+      if (isAbortError(e)) return false;
+      if (isDefiniteClientRejection(e)) {
+        addItemsIdem.reset();
+      }
       console.error('addItems failed:', e);
-      addToast({ message: e instanceof Error ? e.message : t('common.operationFailed'), type: 'error' });
+      addToast({
+        message: extractErrorMessage(e, t('common.operationFailed')),
+        type: 'error',
+      });
       return false;
     }
   };
 
-  const updateItem = async (poId: string, itemId: string, updates: Record<string, unknown>): Promise<boolean> => {
+  const updateItem = async (
+    poId: string,
+    itemId: string,
+    updates: Record<string, unknown>
+  ): Promise<boolean> => {
     try {
       const res = await authFetch(API.MANAGE_PURCHASE_ORDER_ITEM(poId, itemId), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       });
-      const json = await res.json() as ApiResponse;
+      const json = (await res.json()) as ApiResponse;
 
       if (json.success) {
+        publishDomainRefresh('purchaseOrders', { action: 'updateItem', poId, itemId });
         addToast({
           message: t('purchaseOrder.toast.itemUpdated', '明细已更新'),
           type: 'success',
@@ -83,26 +111,53 @@ export function usePurchaseOrderItems({
       addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return false;
     } catch (e: unknown) {
+      if (isAbortError(e)) return false;
       console.error('updateItem failed:', e);
-      addToast({ message: e instanceof Error ? e.message : t('common.operationFailed'), type: 'error' });
+      addToast({
+        message: extractErrorMessage(e, t('common.operationFailed')),
+        type: 'error',
+      });
       return false;
     }
   };
 
-  const removeItem = async (poId: string, itemId: string): Promise<boolean> => {
-    const result = await apiAction(
-      () => authFetch(API.MANAGE_PURCHASE_ORDER_ITEM(poId, itemId), {
+  const removeItem = async (
+    poId: string,
+    itemId: string,
+    options?: Pick<PurchaseOrderWriteOptions, 'silentToast' | 'skipRefreshBus'>
+  ): Promise<boolean> => {
+    try {
+      const res = await authFetch(API.MANAGE_PURCHASE_ORDER_ITEM(poId, itemId), {
         method: 'DELETE',
-      }),
-      { successMessage: t('purchaseOrder.toast.itemRemoved'), addToast }
-    );
-    return result !== null;
+      });
+      const json = (await res.json()) as ApiResponse;
+
+      if (json.success) {
+        if (!options?.skipRefreshBus) {
+          publishDomainRefresh('purchaseOrders', { action: 'removeItem', poId, itemId });
+        }
+        if (!options?.silentToast) {
+          addToast({ message: t('purchaseOrder.toast.itemRemoved'), type: 'success' });
+        }
+        return true;
+      }
+      addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
+      return false;
+    } catch (e: unknown) {
+      if (isAbortError(e)) return false;
+      console.error('removeItem failed:', e);
+      addToast({
+        message: extractErrorMessage(e, t('common.operationFailed')),
+        type: 'error',
+      });
+      return false;
+    }
   };
 
   const recordReceipts = async (
     poId: string,
     payload: RecordReceiptsPayload,
-    options?: { idempotencyKey?: string }
+    options?: PurchaseOrderWriteOptions
   ): Promise<unknown> => {
     try {
       const idempotencyKey = receiptsIdem.resolve({ poId, payload }, options?.idempotencyKey);
@@ -111,22 +166,34 @@ export function usePurchaseOrderItems({
         headers: buildPurchaseOrderIdempotentJsonHeaders({ idempotencyKey }),
         body: JSON.stringify(payload),
       });
-      const json = await res.json() as ApiResponse;
+      const json = (await res.json()) as ApiResponse;
 
       if (json.success) {
         receiptsIdem.reset();
-        addToast({
-          message: t('purchaseOrder.toast.receiptsRecorded', '收货已登记'),
-          type: 'success',
-        });
+        if (!options?.skipRefreshBus) {
+          publishDomainRefresh('purchaseOrders', { action: 'recordReceipts', poId });
+        }
+        if (!options?.silentToast) {
+          addToast({
+            message: t('purchaseOrder.toast.receiptsRecorded', '收货已登记'),
+            type: 'success',
+          });
+        }
         return json.data;
       }
+      receiptsIdem.reset();
       addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return null;
     } catch (e: unknown) {
+      if (isAbortError(e)) return null;
+      if (isDefiniteClientRejection(e)) {
+        receiptsIdem.reset();
+      }
       console.error('recordReceipts failed:', e);
-      const err = e as Error;
-      addToast({ message: err.message, type: 'error' });
+      addToast({
+        message: extractErrorMessage(e, t('common.operationFailed')),
+        type: 'error',
+      });
       return null;
     }
   };
@@ -135,7 +202,7 @@ export function usePurchaseOrderItems({
     poId: string,
     receiptId: string,
     payload: Record<string, unknown> = {},
-    options?: { idempotencyKey?: string }
+    options?: PurchaseOrderWriteOptions
   ): Promise<unknown> => {
     try {
       const idempotencyKey = reversalIdem.resolve(
@@ -147,22 +214,34 @@ export function usePurchaseOrderItems({
         headers: buildPurchaseOrderIdempotentJsonHeaders({ idempotencyKey }),
         body: JSON.stringify(payload),
       });
-      const json = await res.json() as ApiResponse;
+      const json = (await res.json()) as ApiResponse;
 
       if (json.success) {
         reversalIdem.reset();
-        addToast({
-          message: t('purchaseOrder.toast.receiptReversed', '收货冲销已提交'),
-          type: 'success',
-        });
+        if (!options?.skipRefreshBus) {
+          publishDomainRefresh('purchaseOrders', { action: 'reverseReceipt', poId, receiptId });
+        }
+        if (!options?.silentToast) {
+          addToast({
+            message: t('purchaseOrder.toast.receiptReversed', '收货冲销已提交'),
+            type: 'success',
+          });
+        }
         return json.data;
       }
+      reversalIdem.reset();
       addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return null;
     } catch (e: unknown) {
+      if (isAbortError(e)) return null;
+      if (isDefiniteClientRejection(e)) {
+        reversalIdem.reset();
+      }
       console.error('reverseReceipt failed:', e);
-      const err = e as Error;
-      addToast({ message: err.message, type: 'error' });
+      addToast({
+        message: extractErrorMessage(e, t('common.operationFailed')),
+        type: 'error',
+      });
       return null;
     }
   };
@@ -170,7 +249,7 @@ export function usePurchaseOrderItems({
   const closeShortages = async (
     poId: string,
     payload: CloseShortagesPayload,
-    options?: { idempotencyKey?: string }
+    options?: PurchaseOrderWriteOptions
   ): Promise<unknown> => {
     try {
       const idempotencyKey = shortageIdem.resolve({ poId, payload }, options?.idempotencyKey);
@@ -179,22 +258,34 @@ export function usePurchaseOrderItems({
         headers: buildPurchaseOrderIdempotentJsonHeaders({ idempotencyKey }),
         body: JSON.stringify(payload),
       });
-      const json = await res.json() as ApiResponse;
+      const json = (await res.json()) as ApiResponse;
 
       if (json.success) {
         shortageIdem.reset();
-        addToast({
-          message: t('purchaseOrder.toast.shortageClosed', '待收数量已关闭'),
-          type: 'success',
-        });
+        if (!options?.skipRefreshBus) {
+          publishDomainRefresh('purchaseOrders', { action: 'closeShortages', poId });
+        }
+        if (!options?.silentToast) {
+          addToast({
+            message: t('purchaseOrder.toast.shortageClosed', '待收数量已关闭'),
+            type: 'success',
+          });
+        }
         return json.data;
       }
+      shortageIdem.reset();
       addToast({ message: json.error || t('common.operationFailed'), type: 'error' });
       return null;
     } catch (e: unknown) {
+      if (isAbortError(e)) return null;
+      if (isDefiniteClientRejection(e)) {
+        shortageIdem.reset();
+      }
       console.error('closeShortages failed:', e);
-      const err = e as Error;
-      addToast({ message: err.message, type: 'error' });
+      addToast({
+        message: extractErrorMessage(e, t('common.operationFailed')),
+        type: 'error',
+      });
       return null;
     }
   };

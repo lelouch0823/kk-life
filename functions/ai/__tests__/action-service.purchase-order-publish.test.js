@@ -140,10 +140,11 @@ describe('publishPurchaseOrderCreatedFromAI', () => {
       )
     ).resolves.toBeUndefined();
 
-    // 等一拍微任务，确认 .catch() 已吸收异常
+    // 等一拍微任务，确认 .catch() 已吸收异常并经 aiLogger 记录
+    await Promise.resolve();
     await Promise.resolve();
     expect(errSpy).toHaveBeenCalledWith(
-      '[AI Action] Background task failed:',
+      '[AI Action]',
       expect.stringContaining('poller transient error')
     );
     errSpy.mockRestore();

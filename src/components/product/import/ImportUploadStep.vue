@@ -28,7 +28,7 @@
         <ul class="space-y-2 text-xs">
           <li class="flex items-center gap-2 text-(--text-secondary)">
             <AppIcon name="check-circle" class="text-success size-4" />
-            <span>{{ t('product.import.upload_rule_name_sku', '商品名称、SKU 必填') }}</span>
+            <span>{{ t('product.import.upload_rule_name_sku', '商品名称、SKU、售价必填') }}</span>
           </li>
           <li class="flex items-center gap-2 text-(--text-secondary)">
             <AppIcon name="check-circle" class="text-success size-4" />
@@ -36,7 +36,7 @@
           </li>
           <li class="flex items-center gap-2 text-(--text-secondary)">
             <AppIcon name="check-circle" class="text-success size-4" />
-            <span>{{ t('product.import.upload_rule_formats', '支持 .xlsx / .xls / .csv') }}</span>
+            <span>{{ t('product.import.upload_rule_formats', '支持 .xlsx / .csv') }}</span>
           </li>
         </ul>
       </div>

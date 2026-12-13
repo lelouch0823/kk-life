@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../../../repositories/FolderRepository.js', () => ({
   FolderRepository: vi.fn(() => ({
     findById: mocks.findById,
+    findActiveById: mocks.findById,
     findTopLevel: mocks.findTopLevel,
     findAllMinimal: mocks.findAllMinimal,
     findByParent: mocks.findByParent,
@@ -32,6 +33,7 @@ vi.mock('../../../../../repositories/FolderRepository.js', () => ({
     update: mocks.update,
     softDelete: mocks.softDelete,
     isDescendantOrSelf: mocks.isDescendantOrSelf,
+    updateShareSettings: vi.fn(async () => null),
   })),
 }));
 

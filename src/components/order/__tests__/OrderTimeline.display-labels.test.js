@@ -72,4 +72,47 @@ describe('OrderTimeline display labels', () => {
     expect(wrapper.text()).not.toContain('warehouse_quality_hold');
     expect(wrapper.text()).not.toContain('ops_manual_review');
   });
+
+  it('formats logistics JSON, delivery_status, lines array, and numeric image counts safely', () => {
+    const wrapper = mount(OrderTimeline, {
+      props: {
+        timeline: [
+          {
+            id: 'tl-logistics',
+            actionType: 'field_updated',
+            actorName: 'Admin',
+            actorType: 'admin',
+            actorId: 'admin-1',
+            createdAt: 1710000000000,
+            fieldName: 'logistics',
+            oldValue: JSON.stringify({ carrier: '', trackingNo: '' }),
+            newValue: JSON.stringify({ carrier: 'sf', trackingNo: 'SF123456' }),
+          },
+          {
+            id: 'tl-files',
+            actionType: 'files_updated',
+            actorName: 'Admin',
+            actorType: 'admin',
+            actorId: 'admin-1',
+            createdAt: 1710000002000,
+            oldValue: 2,
+            newValue: 5,
+          },
+        ],
+        maxItems: 5,
+      },
+      global: {
+        stubs: {
+          AppIcon: true,
+          AppButton: { template: '<button><slot /></button>' },
+          StatusBadge: { template: '<span><slot /></span>' },
+          AppTable: true,
+        },
+      },
+    });
+
+    expect(wrapper.text()).toContain('SF123456');
+    expect(wrapper.text()).not.toContain('{"carrier"');
+    expect(wrapper.text()).toContain('order.timeline.imageCount');
+  });
 });

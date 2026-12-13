@@ -4,7 +4,11 @@
       class="sales-sticky-parent mx-auto w-full"
       :class="[horizontalPaddingClass, maxWidthClass, topPaddingClass, bottomPaddingClass]"
     >
-      <PageHeader v-if="!hideHeader && (title || description || $slots.actions)" :title="title" :description="description">
+      <PageHeader
+        v-if="!hideHeader && (title || description || $slots.actions)"
+        :title="title"
+        :description="description"
+      >
         <template v-if="$slots.actions" #actions><slot name="actions" /></template>
       </PageHeader>
       <main :class="hideHeader ? '' : 'mt-4'">
@@ -37,7 +41,9 @@ const maxWidthClass = computed(() => {
 });
 
 const horizontalPaddingClass = computed(() =>
-  props.flush ? 'px-0' : 'px-3 min-[360px]:px-4 sm:px-6'
+  props.flush
+    ? 'px-0'
+    : 'pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] min-[360px]:pl-[max(1rem,env(safe-area-inset-left))] min-[360px]:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]'
 );
 const topPaddingClass = computed(() => (props.flush || props.topFlush ? 'pt-0' : 'pt-4'));
 

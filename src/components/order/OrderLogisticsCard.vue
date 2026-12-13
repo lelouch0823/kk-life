@@ -75,9 +75,7 @@
       </div>
 
       <div v-if="loading" class="flex items-center justify-center py-6">
-        <div
-          class="size-5 animate-spin rounded-full border-2 border-(--border-color) border-t-(--color-primary)"
-        />
+        <AppIcon name="spinner" class="size-5 animate-spin text-primary" />
       </div>
 
       <div v-else-if="trackingEvents.length === 0" class="py-4 text-center">
@@ -131,10 +129,13 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { API } from '@/utils/constants';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -154,6 +155,7 @@ const emit = defineEmits(['logistics-updated']);
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetch } = useAuth();
+const { publishDomainRefresh } = useAppRefreshBus();
 
 const trackingNo = ref(props.initialTrackingNo);
 const carrier = ref(props.initialCarrier);
@@ -162,6 +164,7 @@ const carriers = ref([]);
 const loading = ref(false);
 const saving = ref(false);
 const showEditForm = ref(false);
+let trackingRequestId = 0;
 
 const editForm = ref({
   trackingNo: props.initialTrackingNo,
@@ -177,23 +180,39 @@ const carrierOptions = computed(() =>
   carriers.value.map((c) => ({ value: c.code, label: c.name }))
 );
 
+function getOrderLogisticsEndpoint(id) {
+  return `${API.MANAGE_ORDER_BY_ID(id)}/logistics`;
+}
+
 async function loadTracking() {
   // 销售端暂无独立物流查询接口，跳过管理端 /api/manage 接口避免 401 报错
-  if (!props.orderId || props.mode !== 'admin') return;
+  const targetOrderId = props.orderId;
+  if (!targetOrderId || props.mode !== 'admin') return;
+  const requestId = ++trackingRequestId;
   loading.value = true;
   try {
-    const response = await authFetch(`/api/manage/orders/${props.orderId}/logistics`);
+    const response = await authFetch(getOrderLogisticsEndpoint(targetOrderId));
     const res = await response.json();
+    if (requestId !== trackingRequestId || props.orderId !== targetOrderId) return;
     if (res.success) {
-      trackingNo.value = res.data.trackingNo;
-      carrier.value = res.data.carrier;
-      trackingEvents.value = res.data.tracking?.events || [];
-      carriers.value = res.data.carriers || [];
+      trackingNo.value = res.data?.trackingNo || '';
+      carrier.value = res.data?.carrier || 'express';
+      editForm.value = {
+        trackingNo: trackingNo.value,
+        carrier: carrier.value,
+      };
+      trackingEvents.value = Array.isArray(res.data?.tracking?.events)
+        ? res.data.tracking.events
+        : [];
+      carriers.value = Array.isArray(res.data?.carriers) ? res.data.carriers : [];
     }
-  } catch (_err) {
-    console.error('加载物流信息失败:', _err);
+  } catch (err) {
+    if (requestId !== trackingRequestId || props.orderId !== targetOrderId) return;
+    console.error('加载物流信息失败:', err);
   } finally {
-    loading.value = false;
+    if (requestId === trackingRequestId) {
+      loading.value = false;
+    }
   }
 }
 
@@ -202,34 +221,72 @@ async function refreshTracking() {
 }
 
 async function saveLogistics() {
+  const targetOrderId = props.orderId;
+  if (!targetOrderId || saving.value) return;
   saving.value = true;
   try {
-    const response = await authFetch(`/api/manage/orders/${props.orderId}/logistics`, {
+    const payload = {
+      trackingNo: editForm.value.trackingNo,
+      carrier: editForm.value.carrier,
+    };
+    const response = await authFetch(getOrderLogisticsEndpoint(targetOrderId), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        trackingNo: editForm.value.trackingNo,
-        carrier: editForm.value.carrier,
-      }),
+      body: JSON.stringify(payload),
     });
     const res = await response.json();
     if (res.success) {
-      trackingNo.value = editForm.value.trackingNo;
-      carrier.value = editForm.value.carrier;
-      showEditForm.value = false;
-      await loadTracking();
+      if (props.orderId === targetOrderId) {
+        trackingNo.value = payload.trackingNo;
+        carrier.value = payload.carrier;
+        showEditForm.value = false;
+        await loadTracking();
+      }
+      publishDomainRefresh('orders', { action: 'logistics_update', orderId: targetOrderId });
       emit('logistics-updated');
-      addToast(t('order.logistics.saveSuccess', '物流信息已更新'), 'success');
+      addToast({
+        message: t('order.logistics.saveSuccess', '物流信息已更新'),
+        type: 'success',
+      });
     } else {
       // 服务端校验失败（如运单号非法）必须反馈，否则用户以为已保存
-      addToast(res.message || t('order.logistics.saveFailed', '保存物流信息失败'), 'error');
+      addToast({
+        message: res.error || res.message || t('order.logistics.saveFailed', '保存物流信息失败'),
+        type: 'error',
+      });
     }
-  } catch (_err) {
-    addToast(t('order.logistics.saveFailed', '保存物流信息失败'), 'error');
+  } catch (err) {
+    addToast({
+      message: extractErrorMessage(err, t('order.logistics.saveFailed', '保存物流信息失败')),
+      type: 'error',
+    });
   } finally {
     saving.value = false;
   }
 }
+
+// 切单立即清空旧物流轨迹与表单状态，防止跨订单串单，并在管理端拉取新单轨迹
+watch(
+  () => props.orderId,
+  (newId, oldId) => {
+    if (oldId !== undefined && newId !== oldId) {
+      trackingRequestId += 1;
+      loading.value = false;
+      showEditForm.value = false;
+      trackingEvents.value = [];
+      trackingNo.value = props.initialTrackingNo;
+      carrier.value = props.initialCarrier;
+      editForm.value = {
+        trackingNo: props.initialTrackingNo,
+        carrier: props.initialCarrier,
+      };
+    }
+    if (newId && props.mode === 'admin') {
+      void loadTracking();
+    }
+  },
+  { immediate: true }
+);
 
 watch(
   () => props.initialTrackingNo,
@@ -246,10 +303,4 @@ watch(
     editForm.value.carrier = val;
   }
 );
-
-onMounted(() => {
-  if (props.mode === 'admin') {
-    loadTracking();
-  }
-});
 </script>

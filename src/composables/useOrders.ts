@@ -10,8 +10,10 @@ import { useToast } from './useToast';
 import { useI18n } from './useI18n';
 import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
 import { API, SALES_ORDER_PAGE_SIZE } from '@/utils/constants';
-import { handleApiError } from '@/utils/api-helpers';
-import { extractErrorMessage } from '@/utils/api-helpers';
+import { handleApiError, extractErrorMessage } from '@/utils/api-helpers';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
+import { isDefiniteClientRejection } from '@/composables/useDomainCommand';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 
 // ============================================================
 // 类型定义
@@ -142,12 +144,16 @@ const salespersons = ref<Salesperson[]>([]);
 // 导致 OrderBatchActions 按对象展开字符串产生全 undefined 的菜单项）
 const statuses = ref<string[]>([]);
 // F5：无限滚动超过 MAX_ITEMS 后最早的条目被移出列表——置位提示，
-// 避免"页脚显示共 N 条、实际看不到"的静默截断被当成丢数据
-const listTruncated = ref(false);
+// 避免"页脚显示共 N 条、实际看不到"的静默截断被当成丢数据；
+// 管理端与销售端分别维护，避免两套列表状态互相污染。
+const manageListTruncated = ref(false);
+const salesListTruncated = ref(false);
 const procurementStatuses = ref<string[]>([]);
 const deliveryStatuses = ref<string[]>([]);
 let manageListRequestId = 0;
 let salesListRequestId = 0;
+const lineCommandIdem = createIdempotencyKeyTracker();
+const inFlightLineCommands = new Set<string>();
 
 registerSessionCleanup(() => {
   manageListRequestId += 1;
@@ -158,7 +164,10 @@ registerSessionCleanup(() => {
   statuses.value = [];
   procurementStatuses.value = [];
   deliveryStatuses.value = [];
-  listTruncated.value = false;
+  manageListTruncated.value = false;
+  salesListTruncated.value = false;
+  lineCommandIdem.reset();
+  inFlightLineCommands.clear();
 });
 
 export function useOrders() {
@@ -166,6 +175,7 @@ export function useOrders() {
   const salesOrderApi = useSalesOrderApi();
   const { addToast } = useToast();
   const { t } = useI18n();
+  const { publishDomainRefresh } = useAppRefreshBus();
 
   // 使用共享资源
   const resource = sharedResource;
@@ -216,7 +226,7 @@ export function useOrders() {
           if (combined.length > MAX_ITEMS) {
             // F5：截断 earliest 条目时置位提示——页脚 total 与可见条数
             // 不符会让用户以为更早的订单丢了；提示用户用搜索定位
-            listTruncated.value = true;
+            manageListTruncated.value = true;
             resource.items.value = combined.slice(-MAX_ITEMS);
           } else {
             resource.items.value = combined;
@@ -224,7 +234,7 @@ export function useOrders() {
         } else {
           // 替换模式：直接赋值
           resource.items.value = res.data;
-          listTruncated.value = false;
+          manageListTruncated.value = false;
         }
 
         // 每次加载均以服务端按当前门店作用域返回的 salespersons 为准，避免跨账号残留旧数据
@@ -313,7 +323,15 @@ export function useOrders() {
   /**
    * 更新订单信息
    */
-  const updateOrder = async (id: string, updates: Record<string, unknown>, reason?: string, fileIds?: string[], productId?: string, variantId?: string): Promise<boolean> => {
+  const updateOrder = async (
+    id: string,
+    updates: Record<string, unknown>,
+    reason?: string,
+    fileIds?: string[],
+    productId?: string | null,
+    variantId?: string | null,
+    expectedUpdatedAt?: number | null
+  ): Promise<boolean> => {
     const idx = resource.items.value.findIndex(item => item.id === id);
     const oldItem = idx !== -1 ? { ...resource.items.value[idx] } : null;
 
@@ -327,10 +345,12 @@ export function useOrders() {
       if (fileIds) body.fileIds = fileIds;
       if (productId !== undefined) body.productId = productId;
       if (variantId !== undefined) body.variantId = variantId;
-      // F12：乐观并发控制——携带读取时点的 updatedAt，被他人修改则后端 409
-      const current = idx !== -1 ? resource.items.value[idx] : null;
-      const expectedUpdatedAt = (current as { updatedAt?: number | null } | null)?.updatedAt;
-      if (expectedUpdatedAt != null) body.expectedUpdatedAt = expectedUpdatedAt;
+      // F12：优先使用调用方传入的读取时点 updatedAt 快照，未传时再回退列表缓存
+      const resolvedExpectedUpdatedAt =
+        expectedUpdatedAt !== undefined
+          ? expectedUpdatedAt
+          : ((oldItem as { updatedAt?: number | null } | null)?.updatedAt ?? null);
+      if (resolvedExpectedUpdatedAt != null) body.expectedUpdatedAt = resolvedExpectedUpdatedAt;
 
       const res = await authFetch(API.MANAGE_ORDER_UPDATE(id), {
         method: 'PATCH',
@@ -339,20 +359,28 @@ export function useOrders() {
       }).then(r => r.json() as Promise<ApiResponse>);
 
       if (res.success) {
-        if (idx !== -1 && res.data) {
-          resource.items.value[idx] = res.data as OrderListItem;
+        const currentIdx = resource.items.value.findIndex(item => item.id === id);
+        if (currentIdx !== -1 && res.data && typeof res.data === 'object') {
+          // 合并服务端详情字段与列表既有派生字段（如 productName / salespersonName / store），避免整行覆写丢列
+          resource.items.value[currentIdx] = {
+            ...(oldItem || resource.items.value[currentIdx]),
+            ...(res.data as Record<string, unknown>),
+          } as OrderListItem;
         }
+        publishDomainRefresh('orders', { action: 'order_update', orderId: id });
         addToast({ message: res.message || t('order.manage.editOrder'), type: 'success' });
         return true;
       } else {
         // 回滚
-        if (idx !== -1 && oldItem) resource.items.value[idx] = oldItem;
-        addToast({ message: res.message || '', type: 'error' });
+        const currentIdx = resource.items.value.findIndex(item => item.id === id);
+        if (currentIdx !== -1 && oldItem) resource.items.value[currentIdx] = oldItem;
+        addToast({ message: res.error || res.message || '', type: 'error' });
         return false;
       }
     } catch (e: unknown) {
       // 回滚
-      if (idx !== -1 && oldItem) resource.items.value[idx] = oldItem;
+      const currentIdx = resource.items.value.findIndex(item => item.id === id);
+      if (currentIdx !== -1 && oldItem) resource.items.value[currentIdx] = oldItem;
       addToast({ message: extractErrorMessage(e, t('common.networkError')), type: 'error' });
       return false;
     }
@@ -398,11 +426,12 @@ export function useOrders() {
         } catch {
           /* 行级刷新失败：保持乐观值，翻页/刷新后会自然对齐 */
         }
+        publishDomainRefresh('orders', { action: 'order_status_change', orderId: id, status });
         return true;
       } else {
         // 回滚
         if (idx !== -1 && oldItem) resource.items.value[idx] = oldItem;
-        addToast({ message: res.message || '', type: 'error' });
+        addToast({ message: res.error || res.message || '', type: 'error' });
         return false;
       }
     } catch (e: unknown) {
@@ -413,24 +442,45 @@ export function useOrders() {
     }
   };
 
-  const runOrderLineCommand = async (path: string, payload: Record<string, unknown>, successMessage: string): Promise<boolean> => {
+  const runOrderLineCommand = async (
+    path: string,
+    payload: Record<string, unknown>,
+    successMessage: string,
+    idempotencyKey?: string
+  ): Promise<boolean> => {
+    if (inFlightLineCommands.has(path)) {
+      return false;
+    }
+    inFlightLineCommands.add(path);
+    const resolvedKey = lineCommandIdem.resolve({ path, payload }, idempotencyKey);
     try {
       const res = await authFetch(path, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': resolvedKey,
+        },
         body: JSON.stringify(payload),
       }).then(r => r.json() as Promise<ApiResponse>);
 
       if (res.success) {
+        lineCommandIdem.reset();
+        publishDomainRefresh('orders', { action: 'order_line_command', path });
         addToast({ message: res.message || successMessage, type: 'success' });
         return true;
       }
 
+      lineCommandIdem.reset();
       addToast({ message: res.error || res.message || t('common.operationFailed'), type: 'error' });
       return false;
     } catch (e: unknown) {
+      if (isDefiniteClientRejection(e)) {
+        lineCommandIdem.reset();
+      }
       addToast({ message: extractErrorMessage(e, t('common.networkError')), type: 'error' });
       return false;
+    } finally {
+      inFlightLineCommands.delete(path);
     }
   };
 
@@ -475,6 +525,17 @@ export function useOrders() {
     );
   };
 
+  const cancelOrderLineReturn = async (
+    orderId: string,
+    lineId: string,
+    returnId: string
+  ): Promise<boolean> =>
+    runOrderLineCommand(
+      `${API.MANAGE_ORDER_BY_ID(orderId)}/lines/${lineId}/returns/${returnId}/cancel`,
+      {},
+      t('order.detail.cancelReturnSuccess', '退货冲正成功')
+    );
+
   const confirmOrderDelivery = async (orderId: string, note: string = ''): Promise<boolean> => {
     try {
       const res = await authFetch(API.MANAGE_ORDER_DELIVERY_CONFIRM(orderId), {
@@ -484,6 +545,7 @@ export function useOrders() {
       }).then(r => r.json() as Promise<ApiResponse>);
 
       if (res.success) {
+        publishDomainRefresh('orders', { action: 'order_delivery_confirm', orderId });
         addToast({
           message: res.message || t('order.detail.deliveryConfirmSuccess', '签收确认成功'),
           type: 'success',
@@ -512,10 +574,11 @@ export function useOrders() {
       }).then(r => r.json() as Promise<ApiResponse>);
 
       if (res.success) {
+        publishDomainRefresh('orders', { action: 'order_comment', orderId: id });
         addToast({ message: res.message || '', type: 'success' });
         return true;
       } else {
-        addToast({ message: res.message || '', type: 'error' });
+        addToast({ message: res.error || res.message || '', type: 'error' });
         return false;
       }
     } catch (e: unknown) {
@@ -622,14 +685,14 @@ export function useOrders() {
       if (append) {
         const combined = [...salesResource.items.value, ...nextOrders as OrderListItem[]];
         if (combined.length > MAX_ITEMS) {
-          listTruncated.value = true;
+          salesListTruncated.value = true;
           salesResource.items.value = combined.slice(-MAX_ITEMS);
         } else {
           salesResource.items.value = combined;
         }
       } else {
         salesResource.items.value = nextOrders as OrderListItem[];
-        listTruncated.value = false;
+        salesListTruncated.value = false;
       }
 
       if (result.pagination) {
@@ -684,6 +747,7 @@ export function useOrders() {
     }
 
     onProgress('done', 0, 0);
+    publishDomainRefresh('orders', { action: 'sales_order_create' });
     addToast({ message: t('order.portal.submitSuccess'), type: 'success' });
     return {
       ok: true,
@@ -698,6 +762,7 @@ export function useOrders() {
   const addSalesComment = async (id: string, comment: string): Promise<boolean> => {
     const result = await salesOrderApi.comment(id, comment);
     if (result.ok) {
+      publishDomainRefresh('orders', { action: 'sales_order_comment', orderId: id });
       addToast({ message: t('common.saved', 'Saved'), type: 'success' });
       return true;
     }
@@ -711,6 +776,7 @@ export function useOrders() {
   const voidSalesOrder = async (id: string): Promise<boolean> => {
     const result = await salesOrderApi.voidOrder(id);
     if (result.ok) {
+      publishDomainRefresh('orders', { action: 'sales_order_void', orderId: id });
       addToast({ message: t('sales.orders.voidSuccess', '订单已作废'), type: 'success' });
       return true;
     }
@@ -724,13 +790,14 @@ export function useOrders() {
    * @param action - 操作类型（confirm/reject/void 直接映射目标状态；'status' 需显式传 value）
    * @param options.value - action 为 'status' 时的目标状态（后端 BatchCreateOrderSchema.value）
    * @param options.reason - 操作理由 (可选)
+   * @param options.silentSuccessToast - 分片批量时静默单次成功提示，由上层统一汇总提示
    * @returns 是否全部成功；调用方应以布尔值而非返回数据判断成功
    *   （后端批量响应只有 { success, message, warning? }，没有 data 字段）
    */
   const batchAction = async (
     ids: string[],
     action: 'confirm' | 'reject' | 'void' | 'status',
-    options: { value?: string; reason?: string } = {}
+    options: { value?: string; reason?: string; silentSuccessToast?: boolean } = {}
   ): Promise<boolean> => {
     try {
       const res = await authFetch(API.MANAGE_ORDER_BATCH, {
@@ -740,16 +807,19 @@ export function useOrders() {
       }).then(r => r.json() as Promise<ApiResponse>);
 
       if (res.success) {
-        addToast({ message: res.message || '', type: 'success' });
+        if (!options.silentSuccessToast) {
+          addToast({ message: res.message || '', type: 'success' });
+        }
         // B11：部分订单的库存预留同步失败时，后端返回 warning/syncFailures。
         // 状态变更已生效，但必须以 warning 级别透出，否则对账差异无从察觉。
         const warning = (res as { warning?: string }).warning;
         if (warning) {
           addToast({ message: warning, type: 'warning' });
         }
+        publishDomainRefresh('orders', { action: `order_batch_${action}`, count: ids.length });
         return true;
       }
-      addToast({ message: res.message || '', type: 'error' });
+      addToast({ message: res.error || res.message || '', type: 'error' });
       return false;
     } catch (e: unknown) {
       addToast({ message: extractErrorMessage(e, t('common.networkError')), type: 'error' });
@@ -764,7 +834,9 @@ export function useOrders() {
     salesOrders: salesResource.items,
     salespersons,
     statuses,
-    listTruncated,
+    listTruncated: manageListTruncated,
+    manageListTruncated,
+    salesListTruncated,
     procurementStatuses,
     deliveryStatuses,
     pagination: resource.pagination,
@@ -781,6 +853,7 @@ export function useOrders() {
     shipOrderLine,
     unshipOrderLine,
     returnOrderLine,
+    cancelOrderLineReturn,
     confirmOrderDelivery,
     changeStatus,
     addComment,

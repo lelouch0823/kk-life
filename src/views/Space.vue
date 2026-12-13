@@ -31,12 +31,15 @@
 
     <!-- 错误状态 -->
     <div v-else-if="error" class="flex min-h-[70vh] items-center justify-center px-4">
-      <EmptyState icon="search" :title="t('spacePublic.cannotLoad')" :description="error" />
+      <EmptyState icon="search" :title="t('spacePublic.cannotLoad')" :description="error">
+        <template #action>
+          <AppButton variant="primary" :text="t('common.retry', '重试')" @click="retryLoad" />
+        </template>
+      </EmptyState>
     </div>
 
     <!-- 空间内容 -->
     <template v-else-if="space">
-      <!-- 根据模版渲染不同组件 -->
       <component :is="spaceComponent" :space="space" />
 
       <!-- Footer -->
@@ -56,19 +59,19 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed, defineAsyncComponent, watch } from 'vue';
+import { ref, onMounted, onUnmounted, computed, defineAsyncComponent, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import SpacePassword from '@/components/space/SpacePassword.vue';
 import SpaceTurnstile from '@/components/space/SpaceTurnstile.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
+import AppButton from '@/components/ui/AppButton.vue';
 import BrandLogo from '@/components/ui/BrandLogo.vue';
 import { API, APP_NAME } from '@/utils/constants';
 import { request } from '@/utils/http-core';
 import { isAppError } from '@/utils/app-error';
 
-// 懒加载不同模版组件
 const SpaceMasonry = defineAsyncComponent(() => import('@/components/space/SpaceMasonry.vue'));
 const SpaceProductDetail = defineAsyncComponent(
   () => import('@/components/space/SpaceProductDetail.vue')
@@ -76,7 +79,6 @@ const SpaceProductDetail = defineAsyncComponent(
 const SpaceCollection = defineAsyncComponent(
   () => import('@/components/space/SpaceCollection.vue')
 );
-// Document, Portfolio 等暂复用 Masonry 或开发简易版
 const SpaceDocument = defineAsyncComponent(() => import('@/components/space/SpaceDocument.vue'));
 
 const { t } = useI18n();
@@ -90,11 +92,35 @@ const requiresPassword = ref(false);
 const passwordError = ref('');
 const requiresTurnstile = ref(false);
 const turnstileVerified = ref(false);
-const turnstileSiteKey = ref(''); // 从 API 获取
+const turnstileSiteKey = ref('');
+const turnstileConfigReady = ref(false);
+
 let spaceLoadRequestId = 0;
 let passwordSubmitRequestId = 0;
+let spaceController = null;
+let passwordController = null;
 
-// 从路由获取 Token
+const abortSpaceRequest = () => {
+  if (spaceController) {
+    spaceController.abort();
+    spaceController = null;
+  }
+};
+
+const abortPasswordRequest = () => {
+  if (passwordController) {
+    passwordController.abort();
+    passwordController = null;
+  }
+};
+
+onUnmounted(() => {
+  spaceLoadRequestId += 1;
+  passwordSubmitRequestId += 1;
+  abortSpaceRequest();
+  abortPasswordRequest();
+});
+
 const token = computed(() => route.params.token);
 const isSpaceLoadActive = (requestId, requestToken) =>
   requestId === spaceLoadRequestId && token.value === requestToken;
@@ -123,14 +149,14 @@ const spaceComponent = computed(() => {
     case 'document':
       return SpaceDocument;
     default:
-      return SpaceMasonry; // Gallery & others
+      return SpaceMasonry;
   }
 });
 
-// 加载空间
 const loadSpace = async () => {
   const requestToken = token.value;
   const requestId = ++spaceLoadRequestId;
+  abortSpaceRequest();
 
   if (!requestToken) {
     error.value = t('spacePublic.invalidLink');
@@ -138,8 +164,14 @@ const loadSpace = async () => {
     return;
   }
 
+  error.value = '';
+  const controller = new AbortController();
+  spaceController = controller;
+
   try {
-    const response = await request(API.PUBLIC_SPACE(requestToken));
+    const response = await request(API.PUBLIC_SPACE(requestToken), {
+      signal: controller.signal,
+    });
     const result = await response.json();
     if (!isSpaceLoadActive(requestId, requestToken)) return;
 
@@ -149,21 +181,26 @@ const loadSpace = async () => {
       space.value = result.data;
       document.title = `${result.data.name} | ${APP_NAME}`;
       requiresPassword.value = false;
+      error.value = '';
     } else if (needsPassword) {
       space.value = null;
       requiresPassword.value = true;
+      error.value = '';
     } else {
       error.value = result.error || result.message || t('spacePublic.loadFailed');
     }
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return;
     if (!isSpaceLoadActive(requestId, requestToken)) return;
     if (isAppError(err)) {
       const needsPassword = Boolean(err.data?.data?.requiresPassword || err.data?.requiresPassword);
       if (needsPassword) {
         space.value = null;
         requiresPassword.value = true;
+        error.value = '';
       } else if (err.status > 0) {
-        error.value = err.data?.error || err.data?.message || err.message || t('spacePublic.loadFailed');
+        error.value =
+          err.data?.error || err.data?.message || err.message || t('spacePublic.loadFailed');
       } else {
         error.value = t('common.networkErrorRetry');
       }
@@ -171,62 +208,74 @@ const loadSpace = async () => {
       error.value = t('common.networkErrorRetry');
     }
   } finally {
+    if (spaceController === controller) {
+      spaceController = null;
+    }
     if (isSpaceLoadActive(requestId, requestToken)) {
       loading.value = false;
     }
   }
 };
 
+const retryLoad = () => {
+  loading.value = true;
+  error.value = '';
+  loadSpace();
+};
+
 const submitPassword = async (pwd) => {
-  if (!pwd) return;
+  if (!pwd || verifying.value) return;
   const requestToken = token.value;
   const requestId = ++passwordSubmitRequestId;
+  abortPasswordRequest();
   passwordError.value = '';
-  // 只置 verifying（驱动密码表单内的行内 loading）；不能置 loading——
-  // 模板首个分支 v-if="loading" 是整页骨架屏，密码输错时会出现
-  // "表单 → 整页骨架闪一下 → 回到表单"的错乱过渡
   verifying.value = true;
+  const controller = new AbortController();
+  passwordController = controller;
 
   try {
-    // 使用 POST 安全传递密码，后端直接返回完整数据
     const response = await request(API.PUBLIC_SPACE(requestToken), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: pwd }),
+      signal: controller.signal,
     });
     const result = await response.json();
     if (!isPasswordSubmitActive(requestId, requestToken)) return;
 
     if (result.success && result.data) {
-      // 密码验证成功，后端直接返回了完整数据
       space.value = result.data;
       document.title = `${result.data.name} | ${APP_NAME}`;
       requiresPassword.value = false;
       passwordError.value = '';
+      error.value = '';
     } else {
       passwordError.value = result.error || result.message || t('gallery.passwordError');
     }
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return;
     if (!isPasswordSubmitActive(requestId, requestToken)) return;
     if (isAppError(err) && err.status > 0) {
-      passwordError.value = err.data?.error || err.data?.message || err.message || t('gallery.passwordError');
+      passwordError.value =
+        err.data?.error || err.data?.message || err.message || t('gallery.passwordError');
     } else {
       passwordError.value = t('common.networkErrorRetry');
     }
   } finally {
+    if (passwordController === controller) {
+      passwordController = null;
+    }
     if (isPasswordSubmitActive(requestId, requestToken)) {
       verifying.value = false;
     }
   }
 };
 
-// Turnstile 验证回调
-const handleTurnstileVerified = async (token) => {
-  // 后端验证 token
+const handleTurnstileVerified = async (turnstileToken) => {
   const response = await request(API.TURNSTILE_VERIFY, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify({ token: turnstileToken }),
   });
   const result = await response.json();
 
@@ -235,20 +284,25 @@ const handleTurnstileVerified = async (token) => {
   }
 
   turnstileVerified.value = true;
-  // 验证通过后加载空间
   loading.value = true;
   await loadSpace();
 };
 
-// 监听 Token 变化 (处理 SPA 同组件跳转)
 watch(token, () => {
   passwordSubmitRequestId += 1;
+  abortSpaceRequest();
+  abortPasswordRequest();
   loading.value = true;
   space.value = null;
   error.value = '';
   requiresPassword.value = false;
   passwordError.value = '';
   verifying.value = false;
+
+  // 若 Turnstile 初始配置尚未就绪，等待 onMounted 完成配置判定后再加载，避免竞态绕过或重复请求
+  if (!turnstileConfigReady.value) {
+    return;
+  }
 
   if (requiresTurnstile.value && !turnstileVerified.value) {
     loading.value = false;
@@ -258,23 +312,21 @@ watch(token, () => {
   loadSpace();
 });
 
-// 初始化
 onMounted(async () => {
   try {
-    // 从 API 获取 Turnstile 配置
     const configRes = await request(API.TURNSTILE_VERIFY);
     const config = await configRes.json();
+    turnstileConfigReady.value = true;
 
     if (config.success && config.data?.enabled) {
       requiresTurnstile.value = true;
       turnstileSiteKey.value = config.data.siteKey;
-      loading.value = false; // 让 Turnstile 组件显示
+      loading.value = false;
     } else {
-      // Turnstile 未配置，直接加载空间
       await loadSpace();
     }
   } catch {
-    // 配置获取失败，直接加载空间
+    turnstileConfigReady.value = true;
     await loadSpace();
   }
 });

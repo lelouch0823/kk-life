@@ -1,24 +1,59 @@
 /**
  * DomainOutboxConsumers — 共享工具函数
  *
- * 被多个 consumer 复用的状态管理、缓存失效、事件分类等辅助逻辑。
+ * 被多个 consumer 复用的状态管理、声明式缓存失效与销售令牌记忆化辅助逻辑。
+ * 纯事件谓词独立置于 `./_event-predicates.js`，彻底消除与 `read-model-refresher.js` 的循环依赖。
  */
 import { invalidateCache } from '../../lib/hono/middleware/cache.js';
+import {
+  bumpCacheGeneration,
+  scopesFromUrls,
+} from '../../lib/hono/_shared/cache-generation.js';
 import {
   getSalespersonAccessTokens,
   getAllSalespersonAccessTokens,
 } from '../../lib/hono/_shared/route-helpers.js';
-import { refreshReadModels } from './read-model-refresher.js';
 
-// 重新导出 refreshReadModels 供其他模块使用
-export { refreshReadModels };
+export {
+  asArray,
+  isOrderDomainEvent,
+  isOrderMutationEvent,
+  isProcurementProgressOnlyEvent,
+  isReminderDomainEvent,
+  isShortageClosureDomainEvent,
+  resolveCanonicalEventId,
+  resolveOrderId,
+  resolvePurchaseOrderId,
+  resolveSalespersonId,
+  shouldRefreshDashboardProjection,
+  shouldRefreshManageStatsProjection,
+} from './_event-predicates.js';
 
-// ─── 通用工具 ─────────────────────────────────────────────
+export const INTERNAL_CACHE_ORIGIN = 'https://cache.internal';
+
+// ─── 通用上下文构造 ─────────────────────────────────────────
+
+export function resolveSafeCacheOrigin(baseUrl) {
+  const candidate = String(baseUrl || '').trim();
+  if (!candidate || candidate === 'null') {
+    return INTERNAL_CACHE_ORIGIN;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.origin && parsed.origin !== 'null') {
+      return parsed.origin;
+    }
+  } catch {
+    // 忽略非法 URL，回退到内部声明式 origin（仅用于推导 scope 前缀）
+  }
+  return INTERNAL_CACHE_ORIGIN;
+}
 
 export function createCacheContext(baseUrl, purchaseOrderId = null) {
+  const origin = resolveSafeCacheOrigin(baseUrl);
   const url = purchaseOrderId
-    ? `${baseUrl}/api/manage/purchase-orders/${purchaseOrderId}`
-    : `${baseUrl}/api/manage/purchase-orders`;
+    ? `${origin}/api/manage/purchase-orders/${purchaseOrderId}`
+    : `${origin}/api/manage/purchase-orders`;
 
   return {
     req: {
@@ -28,109 +63,15 @@ export function createCacheContext(baseUrl, purchaseOrderId = null) {
 }
 
 export function createBaseContext(baseUrl, path = '/api/manage/orders') {
+  const origin = resolveSafeCacheOrigin(baseUrl);
   return {
     req: {
-      url: `${baseUrl}${path}`,
+      url: `${origin}${path}`,
     },
   };
 }
 
-export function asArray(value) {
-  if (Array.isArray(value)) return value.filter(Boolean);
-  return value ? [value] : [];
-}
-
-export function resolvePurchaseOrderId(event, payload) {
-  return (
-    payload.purchase_order_id ||
-    payload.purchaseOrderId ||
-    payload.po_id ||
-    (event?.aggregate_type === 'purchase_order' ? event.aggregate_id : null) ||
-    null
-  );
-}
-
-export function resolveOrderId(event, payload) {
-  return (
-    payload.order_id ||
-    payload.orderId ||
-    (event?.aggregate_type === 'order' ? event.aggregate_id : null) ||
-    null
-  );
-}
-
-export function resolveSalespersonId(payload) {
-  return payload.salesperson_id || payload.salespersonId || null;
-}
-
-// ─── 事件分类 ─────────────────────────────────────────────
-
-export function isOrderDomainEvent(eventType) {
-  return String(eventType || '').startsWith('order_');
-}
-
-export function isOrderMutationEvent(eventType) {
-  const normalized = String(eventType || '');
-  return (
-    normalized.startsWith('order_') &&
-    !normalized.startsWith('order_procurement_') &&
-    normalized !== 'order_read_by_admin' &&
-    normalized !== 'order_read_by_sales'
-  );
-}
-
-export function isProcurementProgressOnlyEvent(eventType) {
-  return String(eventType || '').trim() === 'order_procurement_progressed';
-}
-
-export function isShortageClosureDomainEvent(eventType) {
-  return String(eventType || '').trim() === 'order_procurement_shortage_closed';
-}
-
-export function isReminderDomainEvent(eventType) {
-  return eventType === 'order_pending_reminder_due' || eventType === 'order_deadline_reminder_due';
-}
-
-export function shouldRefreshManageStatsProjection(eventType) {
-  return [
-    'file_uploaded',
-    'folder_created',
-    'folder_updated',
-    'folder_deleted',
-    'space_created',
-    'space_updated',
-    'space_deleted',
-    'space_file_added',
-    'space_file_removed',
-    'space_file_reordered',
-    'space_subspace_created',
-    'v1_folder_created',
-    'v1_folder_updated',
-    'v1_folder_deleted',
-    'v1_folder_share_updated',
-    'v1_file_created',
-    'v1_file_updated',
-    'v1_file_deleted',
-    'v1_file_batch_deleted',
-    'v1_file_batch_moved',
-  ].includes(eventType);
-}
-
-export function shouldRefreshDashboardProjection(eventType) {
-  return (
-    [
-      'order_created_by_admin',
-      'order_created_by_sales',
-      'order_updated_by_admin',
-      'order_updated_by_sales',
-      'order_deleted_by_admin',
-      'order_status_changed_by_admin',
-      'order_status_changed_by_sales',
-    ].includes(eventType) || shouldRefreshManageStatsProjection(eventType)
-  );
-}
-
-// ─── Poller 共享状态管理 ──────────────────────────────────
+// ─── Poller 单轮共享状态管理 ──────────────────────────────────
 
 export function createPollerState() {
   return {
@@ -149,7 +90,6 @@ export function getPollerState(state) {
     return null;
   }
 
-  // 使用工厂函数初始化缺失的属性，避免每次调用都做 instanceof 检查
   const defaults = createPollerState();
   for (const [key, defaultValue] of Object.entries(defaults)) {
     if (
@@ -236,30 +176,41 @@ export async function getMemoizedAllSalespersonAccessTokens(db, state) {
   return await tokensPromise;
 }
 
-export async function invalidateCacheOnce(urls, state, env = null) {
-  // P-H1：URL 列表仅用于推导失效 scope；scope 去重后代际递增一次。
-  // URL 级去重（invalidatedUrls）被 scope 级去重取代——
-  // 同 scope 的几百个 URL 归并为一次 KV 写
-  const { scopesFromUrls } = await import('../../lib/hono/_shared/cache-generation.js');
-  const scopes = scopesFromUrls([...new Set((urls || []).filter(Boolean))]);
+/**
+ * 按声明式 Scope（或 URL 自动归约的 Scope）执行代际递增失效。
+ *
+ * SOTA 不变量（OUT-06）：
+ * 1. 当存在 `env.KV` 时直接调用 `bumpCacheGeneration(..., { throwOnError: true })`，
+ *    任何 KV 写入失败都会抛回 Outbox 触发重试，绝不静默吞错；
+ * 2. 仅在底层代际递增成功后才写入 `sharedState.invalidatedScopes`，
+ *    避免首个任务失败后污染单轮状态导致同轮后续任务误跳过失效。
+ */
+export async function invalidateCacheOnce(urlsOrScopes, state, env = null) {
+  const rawItems = [...new Set((Array.isArray(urlsOrScopes) ? urlsOrScopes : [urlsOrScopes]).filter(Boolean))];
+  if (rawItems.length === 0) return [];
+
+  const scopes = scopesFromUrls(rawItems);
   if (scopes.length === 0) return [];
 
   const sharedState = getPollerState(state);
-  if (!sharedState) {
-    await invalidateCache(scopes, env);
-    return scopes;
+  const freshScopes = sharedState
+    ? scopes.filter((scope) => !sharedState.invalidatedScopes.has(scope))
+    : scopes;
+
+  if (freshScopes.length === 0) {
+    return [];
   }
 
-  const freshScopes = scopes.filter((scope) => {
-    if (sharedState.invalidatedScopes.has(scope)) {
-      return false;
-    }
-    sharedState.invalidatedScopes.add(scope);
-    return true;
-  });
-
-  if (freshScopes.length > 0) {
+  if (env?.KV) {
+    await bumpCacheGeneration(env, freshScopes, { throwOnError: true });
+  } else {
     await invalidateCache(freshScopes, env);
+  }
+
+  if (sharedState) {
+    for (const scope of freshScopes) {
+      sharedState.invalidatedScopes.add(scope);
+    }
   }
 
   return freshScopes;

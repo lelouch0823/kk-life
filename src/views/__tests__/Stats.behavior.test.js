@@ -56,6 +56,7 @@ vi.mock('@/composables/useI18n', () => ({
         'stats.topSpaces': 'Top Spaces',
         'stats.views': 'Views',
         'stats.noData': 'No data',
+        'stats.other': 'Other',
         'stats.normal': 'Normal',
         'stats.blocked': 'Blocked',
         'stats.whitelisted': 'Whitelisted',
@@ -178,6 +179,9 @@ describe('Stats view behavior', () => {
           StatsChartWrapper: {
             props: ['title'],
             template: '<section><h2>{{ title }}</h2><slot /></section>',
+          },
+          SalesRanking: {
+            template: '<div data-testid="sales-ranking-stub" />',
           },
           SurfaceSection: {
             props: ['title', 'bodyClass'],

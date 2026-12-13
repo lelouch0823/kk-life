@@ -4,6 +4,7 @@ import ImageUploader from '../ImageUploader.vue';
 
 const mockAuthFetch = vi.fn();
 const mockRequestAuth = vi.fn();
+const mockRequestSales = vi.fn();
 const mockAddToast = vi.fn();
 const mockCompressImage = vi.fn();
 const mockGetFileHash = vi.fn();
@@ -30,6 +31,7 @@ vi.mock('@/composables/useAuth', () => ({
 vi.mock('@/composables/useRequestAdapters', () => ({
   useRequestAdapters: () => ({
     requestAuth: mockRequestAuth,
+    requestSales: mockRequestSales,
   }),
 }));
 
@@ -279,5 +281,93 @@ describe('ImageUploader.vue', () => {
       message: 'demo.jpg uploadQueue.uploadFailed',
       type: 'error',
     });
+  });
+
+  it('auto-selects requestSales adapter for /api/sales/* endpoints', async () => {
+    mockRequestSales.mockResolvedValueOnce({
+      json: async () => ({
+        success: true,
+        data: { id: 'sales-file-1', url: '/file/sales-1' },
+      }),
+    });
+
+    const wrapper = createWrapper({
+      uploadEndpoint: '/api/sales/upload',
+      checkHashEndpoint: '',
+      modelValue: [
+        {
+          id: 'local-s1',
+          isLocal: true,
+          file: new File(['bin'], 'sales.jpg', { type: 'image/jpeg' }),
+          hash: 'h-s1',
+          url: 'blob:sales-1',
+        },
+      ],
+    });
+
+    await expect(wrapper.vm.uploadPendingFiles()).resolves.toBe(true);
+    expect(mockRequestSales).toHaveBeenCalledTimes(1);
+    expect(mockRequestAuth).not.toHaveBeenCalled();
+  });
+
+  it('revokes tracked local blob URLs on unmount and preserves already uploaded items on partial batch failure', async () => {
+    const createObjectURL = vi.fn(() => 'blob:tracked-unmount');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+
+    // 1. 选择本地文件后卸载，自动回收所有 blob URL
+    const file = new File(['bin'], 'track.jpg', { type: 'image/jpeg' });
+    mockGetFileHash.mockResolvedValueOnce('orig-hash-track');
+    mockRequestAuth.mockResolvedValueOnce({ json: async () => ({ success: true, data: { exists: false } }) });
+    mockCompressImage.mockResolvedValueOnce({
+      file,
+      hash: 'c-hash-track',
+      originalHash: 'orig-hash-track',
+    });
+
+    const trackWrapper = createWrapper({ deferred: true });
+    trackWrapper.findComponent({ name: 'UploadButton' }).vm.$emit('select', {
+      target: { files: [file], value: 'picked' },
+    });
+    await flushPromises();
+    trackWrapper.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:tracked-unmount');
+
+    // 2. 批量上传第 1 张成功、第 2 张失败时，必须 emit 保留第 1 张的远程结果，防止裂图或重复上传
+    mockRequestAuth
+      .mockResolvedValueOnce({
+        json: async () => ({
+          success: true,
+          data: { id: 'remote-ok-1', storage_key: 'remote-ok-1' },
+        }),
+      })
+      .mockRejectedValueOnce(new Error('second failed'));
+
+    const batchWrapper = createWrapper({
+      modelValue: [
+        {
+          id: 'local-1',
+          isLocal: true,
+          file: new File(['1'], 'ok.jpg', { type: 'image/jpeg' }),
+          hash: 'h1',
+          url: 'blob:local-1',
+        },
+        {
+          id: 'local-2',
+          isLocal: true,
+          file: new File(['2'], 'fail.jpg', { type: 'image/jpeg' }),
+          hash: 'h2',
+          url: 'blob:local-2',
+        },
+      ],
+    });
+
+    await expect(batchWrapper.vm.uploadPendingFiles()).resolves.toBe(false);
+    const emitted = batchWrapper.emitted('update:modelValue');
+    expect(emitted).toBeTruthy();
+    const latestList = emitted[emitted.length - 1][0];
+    expect(latestList[0]).toMatchObject({ id: 'remote-ok-1', url: '/file/remote-ok-1' });
+    expect(latestList[0].isLocal).toBeFalsy();
+    expect(latestList[1]).toMatchObject({ id: 'local-2', isLocal: true });
   });
 });

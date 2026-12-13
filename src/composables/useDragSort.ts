@@ -4,9 +4,12 @@ interface DragSortOptions<T> {
   onReorder?: (newItems: T[], fromIndex: number, toIndex: number) => void;
 }
 
+const TOUCH_HOLD_MS = 500;
+const TOUCH_CANCEL_MOVE_PX = 8;
+
 /**
  * 拖拽排序 Composable
- * 用于列表项目的拖拽重排序
+ * 支持桌面端 HTML5 Drag & Drop 与移动端长按触摸排序（防滑动误触与定时器泄漏）
  */
 export function useDragSort<T>(items: Ref<T[]>, options: DragSortOptions<T> = {}) {
   const { onReorder } = options;
@@ -14,16 +17,27 @@ export function useDragSort<T>(items: Ref<T[]>, options: DragSortOptions<T> = {}
   const dragIndex: Ref<number | null> = ref(null);
   const dragOverIndex: Ref<number | null> = ref(null);
 
-  // 触摸设备状态
   let touchStartTimer: ReturnType<typeof setTimeout> | null = null;
   let touchDragIndex: number | null = null;
+  let touchStartX = 0;
+  let touchStartY = 0;
 
-  // 清理定时器，防止内存泄漏
-  onScopeDispose(() => {
+  const clearTouchTimer = (): void => {
     if (touchStartTimer) {
       clearTimeout(touchStartTimer);
       touchStartTimer = null;
     }
+  };
+
+  const resetTouchState = (): void => {
+    clearTouchTimer();
+    touchDragIndex = null;
+    dragIndex.value = null;
+    dragOverIndex.value = null;
+  };
+
+  onScopeDispose(() => {
+    clearTouchTimer();
   });
 
   // ========== 桌面端拖拽 ==========
@@ -52,51 +66,76 @@ export function useDragSort<T>(items: Ref<T[]>, options: DragSortOptions<T> = {}
   };
 
   const handleDrop = (targetIndex: number): void => {
-    if (dragIndex.value === null || dragIndex.value === targetIndex) {
+    const fromIndex = dragIndex.value;
+    if (
+      fromIndex === null ||
+      fromIndex === targetIndex ||
+      fromIndex < 0 ||
+      fromIndex >= items.value.length ||
+      targetIndex < 0 ||
+      targetIndex >= items.value.length
+    ) {
+      dragIndex.value = null;
+      dragOverIndex.value = null;
       return;
     }
 
     const newItems = [...items.value];
-    const [removed] = newItems.splice(dragIndex.value, 1);
+    const [removed] = newItems.splice(fromIndex, 1);
     newItems.splice(targetIndex, 0, removed);
-
-    // SOTA: Do NOT mutate items.value directly if it's a computed property.
-    // Component should rely on onReorder callback or emit to update parent state.
-    // items.value = newItems; // Removed mutation
-
-    if (onReorder) {
-      onReorder(newItems, dragIndex.value, targetIndex);
-    }
 
     dragIndex.value = null;
     dragOverIndex.value = null;
+
+    if (onReorder) {
+      onReorder(newItems, fromIndex, targetIndex);
+    }
   };
 
   // ========== 移动端触摸拖拽 ==========
 
-  const handleTouchStart = (index: number, _e: TouchEvent): void => {
-    // 长按 500ms 触发拖拽
+  const handleTouchStart = (index: number, e: TouchEvent): void => {
+    clearTouchTimer();
+    const touch = e.touches?.[0];
+    touchStartX = touch?.clientX ?? 0;
+    touchStartY = touch?.clientY ?? 0;
+
     touchStartTimer = setTimeout(() => {
+      touchStartTimer = null;
       touchDragIndex = index;
       dragIndex.value = index;
-      // 添加触觉反馈
-      if (navigator.vibrate) {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         navigator.vibrate(50);
       }
-    }, 500);
+    }, TOUCH_HOLD_MS);
   };
 
   const handleTouchMove = (e: TouchEvent): void => {
-    if (touchDragIndex === null) return;
+    const touch = e.touches?.[0];
+    if (!touch) return;
 
-    const touch = e.touches[0];
+    // 尚未进入拖拽态时若手指产生明显位移，判定为用户在滚动页面并取消长按定时器
+    if (touchDragIndex === null) {
+      if (
+        touchStartTimer &&
+        (Math.abs(touch.clientX - touchStartX) > TOUCH_CANCEL_MOVE_PX ||
+          Math.abs(touch.clientY - touchStartY) > TOUCH_CANCEL_MOVE_PX)
+      ) {
+        clearTouchTimer();
+      }
+      return;
+    }
+
+    if (e.cancelable) {
+      e.preventDefault();
+    }
+
     const element = document.elementFromPoint(touch.clientX, touch.clientY);
-
     if (element) {
       const sortableItem = element.closest('[data-sortable-index]');
       if (sortableItem) {
         const index = parseInt((sortableItem as HTMLElement).dataset.sortableIndex || '', 10);
-        if (!isNaN(index) && index !== touchDragIndex) {
+        if (!Number.isNaN(index) && index !== touchDragIndex) {
           dragOverIndex.value = index;
         }
       }
@@ -104,20 +143,17 @@ export function useDragSort<T>(items: Ref<T[]>, options: DragSortOptions<T> = {}
   };
 
   const handleTouchEnd = (): void => {
-    if (touchStartTimer) {
-      clearTimeout(touchStartTimer);
-    }
-
+    clearTouchTimer();
     if (touchDragIndex !== null && dragOverIndex.value !== null) {
       handleDrop(dragOverIndex.value);
     }
-
-    touchDragIndex = null;
-    dragIndex.value = null;
-    dragOverIndex.value = null;
+    resetTouchState();
   };
 
-  // 获取拖拽项目的类名
+  const handleTouchCancel = (): void => {
+    resetTouchState();
+  };
+
   const getDragClass = (index: number): string => {
     if (dragIndex.value === index) {
       return 'opacity-50 scale-95';
@@ -132,15 +168,14 @@ export function useDragSort<T>(items: Ref<T[]>, options: DragSortOptions<T> = {}
     dragIndex,
     dragOverIndex,
     getDragClass,
-    // 桌面端事件
     handleDragStart,
     handleDragEnd,
     handleDragOver,
     handleDragLeave,
     handleDrop,
-    // 移动端事件
     handleTouchStart,
     handleTouchMove,
     handleTouchEnd,
+    handleTouchCancel,
   };
 }

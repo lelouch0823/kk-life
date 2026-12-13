@@ -44,6 +44,7 @@ export default {
   minutesAgo: '{count}m ago',
   hoursAgo: '{count}h ago',
   unknown: 'Unknown',
+  other: 'Other',
   noData: 'No Data',
   fileName: 'File Name',
   fileType: 'Type',

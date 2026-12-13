@@ -11,6 +11,8 @@ import { assertKnownPermissions } from './_shared/permissions-validation.js';
 import { appendOptionalUpdate, requireEntity } from '../../_shared/route-helpers.js';
 import { UserRepository } from '../../../../repositories/UserRepository.js';
 import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
+import { isRemoteProtectedEnv } from '../../../../api/utils/secret-guard.js';
+import { buildRevokeAllUserCredentialsStatements } from '../../../../services/CredentialRevocationService.js';
 
 const app = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -46,15 +48,22 @@ function isMissingSchemaError(err) {
   return /no such (table|column)/i.test(String(err?.message || ''));
 }
 
-async function hasTable(db, tableName) {
+async function runAtomicUserBatch(db, statements, fallbackStatements, env) {
+  if (typeof db.batch !== 'function') {
+    for (const stmt of fallbackStatements) {
+      await stmt.run();
+    }
+    return;
+  }
   try {
-    const row = await db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-      .bind(tableName)
-      .first();
-    return Boolean(row);
-  } catch {
-    return false;
+    await db.batch(statements);
+  } catch (err) {
+    // 仅非远端测试库缺可选表时回退基础语句；真实 D1 瞬态异常绝不吞错（CORE-01）
+    if (!isRemoteProtectedEnv(env) && isMissingSchemaError(err) && fallbackStatements) {
+      await db.batch(fallbackStatements);
+      return;
+    }
+    throw err;
   }
 }
 
@@ -204,9 +213,9 @@ app.post('/', requirePermission('admin:full'), zValidator('json', CreateUserSche
   const permissions = JSON.stringify(data.permissions || []);
   const role = data.role || 'user';
   const currentUser = c.get('user');
-  const hasAssignmentsTable = await hasTable(env.DB, 'user_role_assignments');
 
-  if (hasAssignmentsTable && (role === 'store_manager' || role === 'sales')) {
+  // CORE-01：始终无条件拦截门店角色（不再依赖可能因瞬态异常返回 false 的 hasTable）
+  if (role === 'store_manager' || role === 'sales') {
     throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口创建');
   }
 
@@ -225,19 +234,20 @@ app.post('/', requirePermission('admin:full'), zValidator('json', CreateUserSche
       nowMs
     );
 
-    if (
-      hasAssignmentsTable &&
-      GLOBAL_ASSIGNMENT_ROLES.has(role) &&
-      typeof env.DB.batch === 'function'
-    ) {
+    if (GLOBAL_ASSIGNMENT_ROLES.has(role) && typeof env.DB.batch === 'function') {
       const assignmentId = `ura_${generateId().replace(/-/g, '').slice(0, 16)}`;
-      await env.DB.batch([
-        insertUserStmt,
-        env.DB.prepare(
-          `INSERT INTO user_role_assignments (id, user_id, role, scope_type, scope_id, granted_by, created_at)
-           VALUES (?, ?, ?, 'global', '*', ?, ?)`
-        ).bind(assignmentId, id, role, currentUser?.id || 'system', nowMs),
-      ]);
+      await runAtomicUserBatch(
+        env.DB,
+        [
+          insertUserStmt,
+          env.DB.prepare(
+            `INSERT INTO user_role_assignments (id, user_id, role, scope_type, scope_id, granted_by, created_at)
+             VALUES (?, ?, ?, 'global', '*', ?, ?)`
+          ).bind(assignmentId, id, role, currentUser?.id || 'system', nowMs),
+        ],
+        [insertUserStmt],
+        env
+      );
     } else {
       await insertUserStmt.run();
     }
@@ -296,11 +306,7 @@ app.put(
     );
 
     const currentUser = c.get('user');
-    const hasAssignmentsTable = await hasTable(env.DB, 'user_role_assignments');
-    if (
-      hasAssignmentsTable &&
-      (data.role === 'store_manager' || data.role === 'sales')
-    ) {
+    if (data.role === 'store_manager' || data.role === 'sales') {
       throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口更新');
     }
 
@@ -350,11 +356,10 @@ app.put(
     const updateUserStmt = env.DB.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).bind(
       ...values
     );
-    const shouldSyncRoleAssignments = hasAssignmentsTable && data.role !== undefined;
+    const shouldSyncRoleAssignments = data.role !== undefined;
     if ((shouldRevokeSessions || shouldSyncRoleAssignments) && typeof env.DB.batch === 'function') {
       const batchStmts = [updateUserStmt];
       if (shouldSyncRoleAssignments) {
-        // 同步刷新 user_role_assignments，防止旧 global admin 授权残留导致降权静默失效
         batchStmts.push(
           env.DB.prepare('DELETE FROM user_role_assignments WHERE user_id = ?').bind(id)
         );
@@ -369,62 +374,26 @@ app.put(
         }
       }
       if (shouldRevokeSessions) {
-        // 同一事务批原子递增 token_version 并吊销 OAuth、统一会话与关联销售会话
+        // 统一调用 CredentialRevocationService，同 batch 原子吊销全渠道凭证
         batchStmts.push(
-          env.DB.prepare(
-            'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
-          ).bind(nowMs, id),
-          env.DB.prepare(
-            'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
-          ).bind(id)
+          ...buildRevokeAllUserCredentialsStatements(env.DB, {
+            userId: id,
+            reason: 'user_updated',
+            nowMs,
+            skipUserTokenVersionBump: true,
+          })
         );
-        if (await hasTable(env.DB, 'user_sessions')) {
+        if (data.password) {
           batchStmts.push(
             env.DB.prepare(
-              `UPDATE user_sessions
-               SET revoked_at = ?, revoke_reason = 'user_updated'
-               WHERE user_id = ? AND revoked_at IS NULL`
-            ).bind(nowMs, id)
+              `UPDATE salespersons
+               SET password_hash = '__delegated_to_users__', plain_password = NULL, updated_at = ?
+               WHERE user_id = ? OR id = ?`
+            ).bind(nowMs, id, id)
           );
         }
-        if (await hasTable(env.DB, 'salespersons')) {
-          const linkedSalesperson = await env.DB.prepare(
-            'SELECT id FROM salespersons WHERE user_id = ? LIMIT 1'
-          )
-            .bind(id)
-            .first()
-            .catch(() => null);
-          if (linkedSalesperson?.id) {
-            if (data.password) {
-              // 统一改密时同步作废旧 salespersons.password_hash，避免旧口令哈希残留
-              batchStmts.push(
-                env.DB.prepare(
-                  `UPDATE salespersons
-                   SET password_hash = '__delegated_to_users__', plain_password = NULL,
-                       token_version = COALESCE(token_version, 1) + 1, updated_at = ?
-                   WHERE id = ?`
-                ).bind(nowMs, linkedSalesperson.id)
-              );
-            } else {
-              batchStmts.push(
-                env.DB.prepare(
-                  'UPDATE salespersons SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
-                ).bind(nowMs, linkedSalesperson.id)
-              );
-            }
-            if (await hasTable(env.DB, 'sales_sessions')) {
-              batchStmts.push(
-                env.DB.prepare(
-                  `UPDATE sales_sessions
-                   SET revoked_at = ?, revoke_reason = 'user_updated'
-                   WHERE salesperson_id = ? AND revoked_at IS NULL`
-                ).bind(nowMs, linkedSalesperson.id)
-              );
-            }
-          }
-        }
       }
-      await env.DB.batch(batchStmts);
+      await runAtomicUserBatch(env.DB, batchStmts, [updateUserStmt], env);
     } else {
       await updateUserStmt.run();
     }
@@ -486,58 +455,47 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
   }
 
   let linkedSalespersonId = null;
-  if (await hasTable(env.DB, 'salespersons')) {
-    const sp = await env.DB.prepare('SELECT id FROM salespersons WHERE user_id = ? LIMIT 1')
-      .bind(id)
-      .first()
-      .catch(() => null);
+  try {
+    const sp = await env.DB.prepare('SELECT id FROM salespersons WHERE user_id = ? OR id = ? LIMIT 1')
+      .bind(id, id)
+      .first();
     if (sp?.id) {
       const hasOrder = await env.DB.prepare(
         'SELECT 1 FROM orders WHERE salesperson_id = ? LIMIT 1'
       )
         .bind(sp.id)
-        .first()
-        .catch(() => null);
+        .first();
       if (hasOrder) {
         throw new BadRequestError('该成员名下存在历史订单，无法删除，请改为禁用账号');
       }
       linkedSalespersonId = sp.id;
     }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+    if (isRemoteProtectedEnv(env) || !isMissingSchemaError(err)) throw err;
   }
 
   const nowMs = Date.now();
   const deleteUserStmt = env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id);
   if (typeof env.DB.batch === 'function') {
-    // 删除用户同时在同一事务批吊销其 OAuth 令牌、统一会话并清理无单销售锚点，防止外键 500 与孤儿令牌
+    // CORE-04：删除用户同 batch 原子吊销全部会话与 OAuth 令牌并清理关联销售锚点
     const batchStmts = [
-      env.DB.prepare(
-        'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
-      ).bind(nowMs, id),
-      env.DB.prepare(
-        'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
-      ).bind(id),
+      ...buildRevokeAllUserCredentialsStatements(env.DB, {
+        userId: id,
+        salespersonId: linkedSalespersonId,
+        reason: 'user_deleted',
+        nowMs,
+        skipUserTokenVersionBump: true,
+        skipSalespersonTokenVersionBump: true,
+      }),
     ];
-    if (await hasTable(env.DB, 'user_sessions')) {
-      batchStmts.push(
-        env.DB.prepare(
-          `UPDATE user_sessions SET revoked_at = ?, revoke_reason = 'user_deleted' WHERE user_id = ? AND revoked_at IS NULL`
-        ).bind(nowMs, id)
-      );
-    }
     if (linkedSalespersonId) {
-      if (await hasTable(env.DB, 'sales_sessions')) {
-        batchStmts.push(
-          env.DB.prepare('DELETE FROM sales_sessions WHERE salesperson_id = ?').bind(
-            linkedSalespersonId
-          )
-        );
-      }
       batchStmts.push(
         env.DB.prepare('DELETE FROM salespersons WHERE id = ?').bind(linkedSalespersonId)
       );
     }
     batchStmts.push(deleteUserStmt);
-    await env.DB.batch(batchStmts);
+    await runAtomicUserBatch(env.DB, batchStmts, [deleteUserStmt], env);
   } else {
     await deleteUserStmt.run();
   }

@@ -1,10 +1,11 @@
 /**
  * Scoped RBAC 能力推导与行级数据作用域（ScopeContext）真源
  *
- * 统一解析用户在全局/多门店下的能力边界、默认落地页、管辖门店与成本可见性，
- * 消除前端与后端各处零散的角色硬编码判断。
+ * 统一解析用户在全局/多门店下的能力边界、按动作聚合作用域（resolveActionScope）、
+ * 默认落地页、管辖门店与成本可见性，消除前端与后端各处零散的角色硬编码判断。
  */
 import { ForbiddenError } from '../errors.js';
+import { getPolicyMetadata } from '../../authz/index.js';
 
 export const ROLE_PRIORITY = [
   'admin',
@@ -17,6 +18,7 @@ export const ROLE_PRIORITY = [
 ];
 
 export const VALID_ROLES = new Set(ROLE_PRIORITY);
+export const STORE_SCOPED_ROLES = new Set(['store_manager', 'sales']);
 
 const ADMIN_PORTAL_ROLES = new Set([
   'admin',
@@ -30,28 +32,85 @@ const ADMIN_PORTAL_ROLES = new Set([
 const GLOBAL_DATA_ROLES = new Set(['admin', 'manager', 'auditor', 'viewer']);
 const COST_VISIBLE_ROLES = new Set(['admin', 'manager']);
 
+function buildRolePermissionMap() {
+  const metadata = getPolicyMetadata();
+  const map = new Map();
+  const roles = metadata?.roles || {};
+  for (const [role, def] of Object.entries(roles)) {
+    map.set(role, new Set(Array.isArray(def?.permissions) ? def.permissions : []));
+  }
+  return map;
+}
+
+const ROLE_PERMISSION_MAP = buildRolePermissionMap();
+
+function roleGrantsAction(role, action) {
+  if (!role || !action) return false;
+  if (role === 'admin') return true;
+  const perms = ROLE_PERMISSION_MAP.get(role);
+  if (!perms) return false;
+  return perms.has('admin:full') || perms.has(action);
+}
+
 /**
- * 归一化用户授权数组（兼容仅有旧 role 字段的上下文）
+ * 归一化用户授权数组（严禁对 store_scoped_roles 或显式已加载的空 assignments 合成 global 作用域）
  * @param {Object|null} user
  * @returns {Array<{ role: string, scope_type: 'global'|'store', scope_id: string }>}
  */
 export function normalizeUserAssignments(user) {
   if (!user || typeof user !== 'object') return [];
-  if (Array.isArray(user.assignments) && user.assignments.length > 0) {
+
+  // 只要显式加载了 assignments（哪怕为空数组），绝不回退旧单字段 role（彻底阻断撤权反提权）
+  if (Array.isArray(user.assignments)) {
     return user.assignments
       .filter((a) => a && typeof a.role === 'string' && VALID_ROLES.has(a.role))
-      .map((a) => ({
-        role: a.role,
-        scope_type: a.scope_type === 'store' ? 'store' : 'global',
-        scope_id: a.scope_type === 'store' ? String(a.scope_id || '') : '*',
-      }))
-      .filter((a) => a.scope_type === 'global' || (a.scope_id && a.scope_id !== '*'));
+      .map((a) => {
+        const rawScopeType = a.scope_type ?? a.scopeType;
+        const rawScopeId = a.scope_id ?? a.scopeId;
+        const normalizedScopeType = rawScopeType === 'store' ? 'store' : 'global';
+        return {
+          role: a.role,
+          scope_type: normalizedScopeType,
+          scope_id: normalizedScopeType === 'store' ? String(rawScopeId || '').trim() : '*',
+        };
+      })
+      .filter((a) => {
+        if (STORE_SCOPED_ROLES.has(a.role)) {
+          return a.scope_type === 'store' && Boolean(a.scope_id) && a.scope_id !== '*';
+        }
+        return a.scope_type === 'global' || (Boolean(a.scope_id) && a.scope_id !== '*');
+      });
   }
 
   const fallbackRole =
     user.role || (user.type === 'admin' ? 'admin' : user.type === 'salesperson' ? 'sales' : null);
   if (!fallbackRole || !VALID_ROLES.has(fallbackRole)) return [];
+
+  // 门店受限角色严禁回退合成 global 作用域
+  if (STORE_SCOPED_ROLES.has(fallbackRole)) {
+    const storeId = String(user.storeId || user.store_id || '').trim();
+    if (fallbackRole === 'sales' && storeId && storeId !== '*') {
+      return [{ role: 'sales', scope_type: 'store', scope_id: storeId }];
+    }
+    return [];
+  }
+
   return [{ role: fallbackRole, scope_type: 'global', scope_id: '*' }];
+}
+
+/**
+ * 解析显式主体级作用域（主要用于带 scope_type/scope_id 的 API Key）
+ */
+function resolvePrincipalExplicitScope(user) {
+  const scopeType = user?.scopeType || user?.scope_type || 'global';
+  const scopeId = String(user?.scopeId || user?.scope_id || '*').trim();
+  if (scopeType === 'store') {
+    return {
+      scopeType: 'store',
+      scopeId: scopeId && scopeId !== '*' ? scopeId : null,
+    };
+  }
+  return { scopeType: 'global', scopeId: '*' };
 }
 
 /**
@@ -74,16 +133,23 @@ export function deriveUserCapabilities(user) {
   const assignments = normalizeUserAssignments(user);
   const directPermissions = Array.isArray(user?.permissions) ? user.permissions : [];
   const roles = [...new Set(assignments.map((a) => a.role))];
+  const principalScope = resolvePrincipalExplicitScope(user);
 
-  const isGlobalAdmin = assignments.some((a) => a.role === 'admin' && a.scope_type === 'global');
+  const isGlobalAdmin =
+    assignments.some((a) => a.role === 'admin' && a.scope_type === 'global') ||
+    (directPermissions.includes('admin:full') && principalScope.scopeType === 'global');
   const isGlobalManager = assignments.some(
     (a) => a.role === 'manager' && a.scope_type === 'global'
   );
-  const isStoreManager = assignments.some((a) => a.role === 'store_manager');
-  const hasSalesRole = assignments.some((a) => a.role === 'sales');
-  const hasGlobalReadScope = assignments.some(
-    (a) => GLOBAL_DATA_ROLES.has(a.role) && a.scope_type === 'global'
+  const isStoreManager = assignments.some(
+    (a) => a.role === 'store_manager' && a.scope_type === 'store'
   );
+  const hasSalesRole = assignments.some((a) => a.role === 'sales' && a.scope_type === 'store');
+  const hasGlobalReadScope =
+    assignments.some((a) => GLOBAL_DATA_ROLES.has(a.role) && a.scope_type === 'global') ||
+    (user?.type === 'api_key' &&
+      principalScope.scopeType === 'global' &&
+      directPermissions.length > 0);
 
   const canAccessAdmin =
     isGlobalAdmin ||
@@ -97,18 +163,30 @@ export function deriveUserCapabilities(user) {
   const canViewCost =
     isGlobalAdmin ||
     assignments.some((a) => COST_VISIBLE_ROLES.has(a.role) && a.scope_type === 'global') ||
-    directPermissions.includes('products:manage');
+    (directPermissions.includes('products:manage') && principalScope.scopeType === 'global');
 
-  const isGlobalWrite = isGlobalAdmin || isGlobalManager;
-  const managedStoreIds = isGlobalWrite
-    ? null // null 代表全局管理（全部门店可写）
-    : [
-        ...new Set(
-          assignments
-            .filter((a) => a.role === 'store_manager' && a.scope_type === 'store')
-            .map((a) => a.scope_id)
-        ),
-      ];
+  const apiKeyGlobalWrite =
+    user?.type === 'api_key' &&
+    principalScope.scopeType === 'global' &&
+    directPermissions.some((p) => p === 'admin:full' || p === 'orders:manage' || p === 'products:manage');
+
+  const isGlobalWrite = isGlobalAdmin || isGlobalManager || apiKeyGlobalWrite;
+
+  const storeSet = new Set(
+    assignments
+      .filter((a) => a.role === 'store_manager' && a.scope_type === 'store')
+      .map((a) => a.scope_id)
+  );
+  if (
+    user?.type === 'api_key' &&
+    principalScope.scopeType === 'store' &&
+    principalScope.scopeId &&
+    directPermissions.length > 0
+  ) {
+    storeSet.add(principalScope.scopeId);
+  }
+
+  const managedStoreIds = isGlobalWrite ? null : [...storeSet];
 
   const salesStoreIds = [
     ...new Set(
@@ -144,6 +222,23 @@ export function deriveUserCapabilities(user) {
 }
 
 /**
+ * 构造无权默认作用域（Fail-Closed）
+ */
+export function buildNoneDataScope(salesStoreIds = []) {
+  return {
+    mode: 'none',
+    storeIds: [],
+    canViewCost: false,
+    isGlobalAdmin: false,
+    isGlobalManager: false,
+    isGlobalWrite: false,
+    hasGlobalReadScope: false,
+    isStoreManager: false,
+    salesStoreIds: Array.isArray(salesStoreIds) ? salesStoreIds : [],
+  };
+}
+
+/**
  * 解析当前请求的行级数据作用域（ScopeContext）
  * - 严格区分全局写权限（admin/manager）与全局只读权限（viewer/auditor）：
  *   若用户兼任 store_manager(A店) + viewer(global)，默认写作用域仍严格锁定在 A 店，防止跨店写提权！
@@ -175,7 +270,7 @@ export function resolveDataScope(user, { access = 'write' } = {}) {
       isGlobalManager: false,
       isGlobalWrite: false,
       hasGlobalReadScope: cap.hasGlobalReadScope,
-      isStoreManager: true,
+      isStoreManager: cap.isStoreManager,
       salesStoreIds: cap.salesStoreIds,
     };
   }
@@ -192,17 +287,80 @@ export function resolveDataScope(user, { access = 'write' } = {}) {
       salesStoreIds: cap.salesStoreIds,
     };
   }
-  return {
-    mode: 'none',
-    storeIds: [],
-    canViewCost: false,
-    isGlobalAdmin: false,
-    isGlobalManager: false,
-    isGlobalWrite: false,
-    hasGlobalReadScope: false,
-    isStoreManager: false,
-    salesStoreIds: cap.salesStoreIds,
-  };
+  return buildNoneDataScope(cap.salesStoreIds);
+}
+
+/**
+ * 动作级作用域解析（Action-Scoped Capabilities）：
+ * 严格仅聚合真正拥有 `action` 权限的 assignment（及直授权限）的作用域，
+ * 彻底杜绝组合角色（如 manager(global) + store_manager(A) 执行 users:write，
+ * 或 viewer(global) + store_manager(A) 执行 orders:manage）发生横向/纵向作用域污染。
+ *
+ * @param {Object|null} user
+ * @param {string} action - OPA 策略动作名（如 'users:write' / 'orders:manage' / 'stats:read'）
+ * @returns {Object} ScopeContext
+ */
+export function resolveActionScope(user, action) {
+  if (!user || typeof user !== 'object' || !action) {
+    return buildNoneDataScope();
+  }
+
+  const cap = deriveUserCapabilities(user);
+  const directPermissions = Array.isArray(user.permissions) ? user.permissions : [];
+  const principalScope = resolvePrincipalExplicitScope(user);
+
+  const matchingAssignments = cap.assignments.filter((a) => roleGrantsAction(a.role, action));
+  const hasDirectGrant =
+    directPermissions.includes('admin:full') || directPermissions.includes(action);
+
+  const hasGlobalGrant =
+    matchingAssignments.some((a) => a.scope_type === 'global') ||
+    (hasDirectGrant && principalScope.scopeType === 'global');
+
+  if (hasGlobalGrant) {
+    const hasGlobalAdminForAction =
+      cap.isGlobalAdmin ||
+      matchingAssignments.some((a) => a.role === 'admin' && a.scope_type === 'global');
+    const hasGlobalManagerForAction = matchingAssignments.some(
+      (a) => a.role === 'manager' && a.scope_type === 'global'
+    );
+    return {
+      mode: 'global',
+      storeIds: null,
+      canViewCost: cap.canViewCost,
+      isGlobalAdmin: hasGlobalAdminForAction,
+      isGlobalManager: hasGlobalManagerForAction,
+      isGlobalWrite: cap.isGlobalWrite,
+      hasGlobalReadScope: true,
+      isStoreManager: cap.isStoreManager,
+      salesStoreIds: cap.salesStoreIds,
+    };
+  }
+
+  const storeIds = new Set(
+    matchingAssignments
+      .filter((a) => a.scope_type === 'store' && a.scope_id && a.scope_id !== '*')
+      .map((a) => a.scope_id)
+  );
+  if (hasDirectGrant && principalScope.scopeType === 'store' && principalScope.scopeId) {
+    storeIds.add(principalScope.scopeId);
+  }
+
+  if (storeIds.size > 0) {
+    return {
+      mode: 'stores',
+      storeIds: [...storeIds],
+      canViewCost: cap.canViewCost,
+      isGlobalAdmin: false,
+      isGlobalManager: false,
+      isGlobalWrite: false,
+      hasGlobalReadScope: cap.hasGlobalReadScope,
+      isStoreManager: matchingAssignments.some((a) => a.role === 'store_manager'),
+      salesStoreIds: cap.salesStoreIds,
+    };
+  }
+
+  return buildNoneDataScope(cap.salesStoreIds);
 }
 
 /**

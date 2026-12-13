@@ -24,6 +24,7 @@ export function validateProductPayload(
   {
     requireVariants = false,
     allowExistingVariantStockOmission = false,
+    allowOptionalStockQuantity = false,
     allowGeneratedVariantSku = false,
   } = {}
 ) {
@@ -60,13 +61,13 @@ export function validateProductPayload(
         );
       }
 
+      const canOmitStockQuantity =
+        variant.stock_quantity === undefined &&
+        (allowOptionalStockQuantity ||
+          (allowExistingVariantStockOmission && Boolean(String(variant.id || '').trim())));
+
       for (const field of REQUIRED_VARIANT_FIELDS) {
-        if (
-          field === 'stock_quantity' &&
-          allowExistingVariantStockOmission &&
-          String(variant.id || '').trim() &&
-          variant.stock_quantity === undefined
-        ) {
+        if (field === 'stock_quantity' && canOmitStockQuantity) {
           continue;
         }
         if (isEmptyValue(variant[field])) {
@@ -84,13 +85,7 @@ export function validateProductPayload(
         variant.cost_price,
         `Variant #${index + 1} cost_price must be non-negative`
       );
-      if (
-        !(
-          allowExistingVariantStockOmission &&
-          String(variant.id || '').trim() &&
-          variant.stock_quantity === undefined
-        )
-      ) {
+      if (!canOmitStockQuantity) {
         assertNonNegativeNumber(
           variant.stock_quantity,
           `Variant #${index + 1} stock_quantity must be non-negative`

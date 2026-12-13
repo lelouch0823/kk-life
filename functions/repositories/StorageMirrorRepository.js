@@ -12,7 +12,7 @@ export class StorageMirrorRepository {
   }
 
   /**
-   * 创建或更新镜像状态 (UPSERT)
+   * 创建或更新镜像状态 (使用 ON CONFLICT DO UPDATE，消除 INSERT OR REPLACE 删行再插副作用)
    * @param {string} fileId - 文件 ID
    * @param {string} provider - 存储提供者名称
    * @param {string|null} providerFileId - 提供者中的文件 ID
@@ -24,8 +24,13 @@ export class StorageMirrorRepository {
     const now = Date.now();
     await this.db
       .prepare(
-        `INSERT OR REPLACE INTO storage_mirrors (file_id, provider, provider_file_id, status, error, synced_at)
-             VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO storage_mirrors (file_id, provider, provider_file_id, status, error, synced_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(file_id, provider) DO UPDATE SET
+           provider_file_id = excluded.provider_file_id,
+           status = excluded.status,
+           error = excluded.error,
+           synced_at = excluded.synced_at`
       )
       .bind(fileId, provider, providerFileId, status, error, now)
       .run();

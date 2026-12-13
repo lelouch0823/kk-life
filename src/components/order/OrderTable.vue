@@ -125,6 +125,7 @@
           variant="ghost"
           size="sm"
           class="text-(--text-secondary) hover:text-info hover:bg-info-bg !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+          :aria-label="t('common.view')"
           :title="t('common.view')"
           @click.stop="$emit('detail', row)"
         >
@@ -136,6 +137,7 @@
           variant="ghost"
           size="sm"
           class="text-(--text-secondary) hover:text-primary hover:bg-(--bg-hover) !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+          :aria-label="t('common.edit')"
           :title="t('common.edit')"
           @click.stop="$emit('edit', row)"
         >
@@ -148,6 +150,7 @@
           variant="ghost"
           size="sm"
           class="text-(--text-secondary) hover:bg-danger/10 hover:text-danger !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+          :aria-label="t('order.actions.void')"
           :title="t('order.actions.void')"
           @click.stop="$emit('void', row)"
         >

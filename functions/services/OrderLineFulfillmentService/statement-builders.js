@@ -1,6 +1,6 @@
 import { toNonNegativeInt } from '../../api/utils/number.js';
 import { getDomainEventDefinition } from '../DomainEventCatalog.js';
-import { projectOrderLineStatus } from '../OrderStatusProjectionService.js';
+import { projectOrderLineStatus } from '../../../shared/utils/order-state-machine.js';
 
 export function buildNextLineState(line, overrides = {}) {
   const next = {
@@ -24,8 +24,10 @@ export function buildOrderTouchStatement(db, orderId, timestamp) {
 }
 
 /**
- * 在 order_returns 变更后单条 SQL 实时重算并回写 orders.delivery_status 与 updated_at，
- * 消除并发退货/退货冲正在 partially_returned 态下的 ABA 写丢，且避免冗余 touch 语句。
+ * 在 order_returns 变更后单条 SQL 实时重算并回写 orders.delivery_status 与 updated_at：
+ * - 消除并发退货/退货冲正在 partially_returned 态下的 ABA 写丢；
+ * - ORD-06：退货全部冲正归零时，仅当 delivered_at > 0 才恢复 'delivered'，
+ *   未签收的订单回退为 'in_transit'（有发货）或 'not_shipped'，严禁伪造已签收。
  */
 export function buildOrderDeliveryStatusRecomputeStatement(db, orderId, timestamp) {
   return db
@@ -38,7 +40,11 @@ export function buildOrderDeliveryStatusRecomputeStatement(db, orderId, timestam
                THEN 'returned'
              WHEN COALESCE((SELECT SUM(r.quantity) FROM order_returns r WHERE r.order_id = orders.id AND r.status != 'cancelled'), 0) > 0
                THEN 'partially_returned'
-             ELSE 'delivered'
+             WHEN COALESCE(delivered_at, 0) > 0
+               THEN 'delivered'
+             WHEN COALESCE((SELECT SUM(ol.shipped_qty) FROM order_lines ol WHERE ol.order_id = orders.id), 0) > 0
+               THEN 'in_transit'
+             ELSE 'not_shipped'
            END,
            updated_at = ?
        WHERE id = ?
@@ -76,10 +82,60 @@ export function buildShipmentLedgerStatement(db, uuidFn, {
     );
 }
 
-// 历史上的 buildReservationMovementStatements（行级预留直接写
-// inventory_balances.reserved）已随"单一写入者模型"审查修复删除：
-// 该池现由 DemandService 独占写入，行级 ship/reserve 不再触碰，
-// 否则 pending 订单释放未持有过的份额会把池打成负数（0099 CHECK）。
+/**
+ * 构建库存台账与事件记录语句（用于履约发货/撤销发货与原子库存余额扣减同 batch 写入）。
+ */
+export function buildInventoryAuditStatements(db, uuidFn, {
+  variantId,
+  orderId,
+  orderLineId,
+  eventType,
+  quantityDelta,
+  referenceType = 'order',
+  referenceId = orderId,
+  metadata = {},
+  timestamp,
+}) {
+  const serializedMetadata = JSON.stringify(metadata || {});
+  return [
+    db
+      .prepare(
+        `INSERT INTO inventory_ledger (
+           id, variant_id, event_type, quantity_delta, reference_type, reference_id, occurred_at, metadata, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        uuidFn(),
+        variantId,
+        eventType,
+        quantityDelta,
+        referenceType,
+        referenceId || variantId,
+        timestamp,
+        serializedMetadata,
+        timestamp
+      ),
+    db
+      .prepare(
+        `INSERT INTO inventory_events (
+           id, variant_id, order_line_id, purchase_receipt_id, event_type, quantity_delta,
+           source_type, source_id, metadata, occurred_at, created_at
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        uuidFn(),
+        variantId,
+        orderLineId || null,
+        eventType,
+        quantityDelta,
+        referenceType,
+        referenceId || variantId,
+        serializedMetadata,
+        timestamp,
+        timestamp
+      ),
+  ];
+}
 
 export function buildOutboxStatements(domainOutboxRepo, uuidFn, {
   order,

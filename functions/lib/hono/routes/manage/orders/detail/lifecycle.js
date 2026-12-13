@@ -5,13 +5,23 @@ import {
   DeliveryConfirmationSchema,
 } from '../../../../schemas/order.js';
 import { OrderRepository } from '../../../../../../repositories/OrderRepository.js';
-import { MSG } from '../../../../../../_shared/utils.js';
+import { DomainOutboxRepository } from '../../../../../../repositories/DomainOutboxRepository.js';
+import { generateId, MSG } from '../../../../../../_shared/utils.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../../../../errors.js';
 import { assertAdminFull, assertOrderInRequestScope } from '../authz-helpers.js';
 import { requireEntity } from '../../../../_shared/route-helpers.js';
 import { OrderDeliveryService } from '../../../../../../services/OrderDeliveryService.js';
 import { DomainOutboxPublisher } from '../../../../../../services/DomainOutboxPublisher.js';
-import { ORDER_RESERVATION_ACTIVE_STATUSES } from '../../../../../../api/utils/constants.js';
+import { getDomainEventDefinition } from '../../../../../../services/DomainEventCatalog.js';
+import { DemandService } from '../../../../../../services/DemandService.js';
+import {
+  normalizeOrderStatus,
+  ORDER_RESERVATION_ACTIVE_STATUSES,
+} from '../../../../../../../shared/utils/order-state-machine.js';
+import { buildOrderDemandSyncTransitionsByLines } from '../../../../../../api/utils/order-demand-sync.js';
+import { buildPreviousWriteAssertionStatement } from '../../../../../../lib/db/assertions.js';
+import { executeAtomicBatch } from '../../../../../../lib/db/batch.js';
+import { isPreviousWriteAssertionError } from '../../../../../../lib/db/errors.js';
 import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
 import {
@@ -173,31 +183,60 @@ app.post('/:id/comment', zValidator('json', AddOrderCommentSchema), async (c) =>
   assertOrderInRequestScope(c, order);
   assertOrderIsActiveForMutation(order);
 
-  // SOTA: Use correct method addTimelineEntry instead of add
-  await repo.timelineRepo.addTimelineEntry(id, {
+  // ORD-10：单批原子执行归档守卫 + unread_by_sales + 时间轴 + Outbox，消除并发归档 TOCTOU
+  const timestamp = Date.now();
+  const commandId = generateId();
+  const correlationId = c.get('traceId') || commandId;
+  const timelineStmt = repo.timelineRepo.createInsertStatement(id, {
     actionType: 'comment',
     actorType: 'admin',
     actorId: actor.id,
     actorName: actor.name,
     comment,
   });
-  await repo.setUnread(id, 'admin');
-
-  const publisher = new DomainOutboxPublisher(env.DB);
-  await publisher.publish([
-    {
-      event_type: 'order_comment_created_by_admin',
-      aggregate_type: 'order',
-      aggregate_id: id,
-      payload: {
-        order_id: id,
-        order_no: order?.orderNo || id,
-        salesperson_id: order?.salespersonId || null,
-        actor_name: actor.name,
-        comment,
+  const outboxRepo = new DomainOutboxRepository(env.DB);
+  const outboxStatements = outboxRepo.buildInsertStatements(
+    [
+      {
+        id: generateId(),
+        command_id: commandId,
+        sequence_in_command: 1,
+        event_type: 'order_comment_created_by_admin',
+        event_version: 1,
+        aggregate_type: 'order',
+        aggregate_id: id,
+        correlation_id: correlationId,
+        causation_id: commandId,
+        idempotency_key: `${commandId}:${id}:order_comment_created_by_admin:1`,
+        payload_json: JSON.stringify({
+          order_id: id,
+          order_no: order?.orderNo || id,
+          salesperson_id: order?.salespersonId || null,
+          actor_name: actor.name,
+          comment,
+        }),
+        occurred_at: timestamp,
       },
-    },
-  ]);
+    ],
+    (event) => getDomainEventDefinition(event.event_type).consumers
+  );
+
+  try {
+    await executeAtomicBatch(env.DB, [
+      env.DB.prepare(
+        'UPDATE orders SET unread_by_sales = 1, updated_at = ? WHERE id = ? AND archived_at IS NULL'
+      ).bind(timestamp, id),
+      buildPreviousWriteAssertionStatement(env.DB),
+      ...(timelineStmt ? [timelineStmt] : []),
+      ...outboxStatements,
+    ]);
+  } catch (error) {
+    if (isPreviousWriteAssertionError(error)) {
+      throw new ConflictError('订单已归档或已被删除，无法添加备注');
+    }
+    throw error;
+  }
+
   scheduleOutboxProcessing(c, `order-comment:${id}`);
   scheduleAuditEvent(c, {
     domain: 'orders',
@@ -272,6 +311,33 @@ app.post('/:id/restore', async (c) => {
   assertOrderInRequestScope(c, order);
 
   await orderRepo.restore(id);
+
+  // ORD-10：若恢复的是历史归档且处于预留活跃态的订单，补回对应未发货行需求预留
+  const restoredStatus = normalizeOrderStatus(order.status) || order.status;
+  if (order.archivedAt && ORDER_RESERVATION_ACTIVE_STATUSES.has(restoredStatus)) {
+    const demandService = new DemandService(env.DB);
+    const transitions = buildOrderDemandSyncTransitionsByLines({
+      orderId: id,
+      previousStatus: null,
+      nextStatus: restoredStatus,
+      previousLines: [],
+      nextLines: Array.isArray(order.lines) ? order.lines : [],
+      previousFallback: {},
+      nextFallback: {
+        productId: order.productId || null,
+        variantId: order.variantId || null,
+        quantity: order.quantity || 0,
+      },
+    });
+    if (transitions.length > 0) {
+      const { statements: demandStmts, affectedVariantIds } =
+        demandService.buildSyncStatements(transitions);
+      if (demandStmts.length > 0) {
+        await executeAtomicBatch(env.DB, demandStmts);
+        await demandService.refreshProjectionsByVariantIds(affectedVariantIds);
+      }
+    }
+  }
 
   scheduleAuditEvent(c, {
     domain: 'orders',

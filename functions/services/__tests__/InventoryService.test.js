@@ -144,8 +144,8 @@ describe('InventoryService', () => {
       totalQty: 7,
     });
     expect(db.batch).toHaveBeenCalledTimes(1);
-    // 每个变更 4 条语句 + 负增量（variant-2）追加 1 条 changes() 断言（B12）= 9
-    expect(db.batch.mock.calls[0][0]).toHaveLength(9);
+    // 每个变更 4 条语句 + 正/负增量均追加 1 条 changes() 断言（防止对不存在 variantId 写入孤儿余额/台账）= 10
+    expect(db.batch.mock.calls[0][0]).toHaveLength(10);
     expect(
       db.batch.mock.calls[0][0].some((statement) =>
         statement.sql.includes("json_extract(CASE WHEN changes() = 1")
@@ -249,7 +249,7 @@ describe('InventoryService', () => {
     ).rejects.toBeInstanceOf(BadRequestError);
   });
 
-  it('P1: applyBatch groups statements per mutation so no 5-statement negative mutation splits across D1 batches', async () => {
+  it('P1: applyBatch executes 20 mutations (100 statements) in one atomic batch and rejects >100 statements instead of non-atomic chunking', async () => {
     const batchSizes = [];
     const db = {
       batch: vi.fn(async (statements) => {
@@ -266,18 +266,26 @@ describe('InventoryService', () => {
     };
     service = new InventoryService(db, variantRepo, { productProjectionRefreshService });
 
-    // 21 negative mutations × 5 statements each = 105 statements -> must flush at 100 and 5 (never splitting a mutation)
-    const mutations = Array.from({ length: 21 }, (_, idx) => ({
+    // 20 mutations × 5 statements each = 100 statements -> fits in ONE atomic D1 batch
+    const exactLimitMutations = Array.from({ length: 20 }, (_, idx) => ({
       type: 'manual_adjustment',
       variantId: `var-${idx + 1}`,
       quantityDelta: -1,
     }));
+    await service.applyBatch(exactLimitMutations);
+    expect(batchSizes).toEqual([100]);
 
-    await service.applyBatch(mutations);
-    expect(batchSizes).toEqual([100, 5]);
+    // 21 mutations × 5 statements each = 105 statements -> must fail closed instead of splitting across non-atomic batches
+    const oversizedMutations = Array.from({ length: 21 }, (_, idx) => ({
+      type: 'manual_adjustment',
+      variantId: `var-${idx + 1}`,
+      quantityDelta: -1,
+    }));
+    await expect(service.applyBatch(oversizedMutations)).rejects.toBeInstanceOf(BadRequestError);
+    expect(batchSizes).toEqual([100]);
   });
 
-  it('P1: maps malformed json from stock changes() assertion to 409 ConflictError', async () => {
+  it('P1: maps malformed json from stock changes() assertion to 409 ConflictError for both negative and positive deltas', async () => {
     const db = {
       batch: vi.fn(async () => {
         throw new Error('D1_ERROR: malformed JSON');
@@ -296,6 +304,14 @@ describe('InventoryService', () => {
         type: 'order_shipment',
         variantId: 'var-1',
         quantityDelta: -5,
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    await expect(
+      service.applyMutation({
+        type: 'purchase_arrival',
+        variantId: 'missing-var',
+        quantityDelta: 5,
       })
     ).rejects.toMatchObject({ statusCode: 409 });
   });

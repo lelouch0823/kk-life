@@ -21,7 +21,10 @@ import {
     updateDownloadTask,
 } from '@/composables/useDownloadProgress';
 import { useI18n } from '@/composables/useI18n';
-import { handleApiError } from '@/utils/api-helpers';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { extractErrorMessage, handleApiError } from '@/utils/api-helpers';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
+import { isDefiniteClientRejection } from '@/composables/useDomainCommand';
 
 /** 货品概览项接口 */
 interface GoodsOverviewItem {
@@ -87,6 +90,9 @@ export function useGoodsOverview() {
     const { authFetch } = useAuth();
     const { t } = useI18n();
     const { addToast } = useToast();
+    const { publishDomainRefresh } = useAppRefreshBus();
+    const poIdem = createIdempotencyKeyTracker();
+    const fallbackPoIdem = createIdempotencyKeyTracker();
     const items = ref<GoodsOverviewItem[]>([]);
     const summary = ref<GoodsSummary | null>(null);
     const loading = ref<boolean>(false);
@@ -287,12 +293,12 @@ export function useGoodsOverview() {
             });
             addToast({ message: t('goodsOverview.toast.exportSuccess', '导出成功'), type: 'success' });
         } catch (e: unknown) {
-            console.error('exportCSV failed:', e);
+            const msg = extractErrorMessage(e, t('goodsOverview.toast.exportFailed', '导出失败'));
             failDownloadTask(taskId, {
                 title: t('goodsOverview.toast.exportFailed', '导出失败'),
                 subtitle: fallbackName,
             });
-            addToast({ message: t('goodsOverview.toast.exportFailed', '导出失败'), type: 'error' });
+            addToast({ message: msg, type: 'error' });
         } finally {
             isExportingCSV.value = false;
         }
@@ -308,13 +314,68 @@ export function useGoodsOverview() {
     };
 
     /**
-     * 从选中变体创建采购单
+     * 当手动变体建单被后端因历史/归档变体拒绝时，自动按关联订单 ID 回退走 from-orders 建单
+     */
+    const tryFallbackFromOrders = async (
+        reasonMessage: string,
+        fallbackOrderIds: string[]
+    ): Promise<POResult | null> => {
+        if (!canRetryHistoricalOrders(reasonMessage) || fallbackOrderIds.length === 0) {
+            return null;
+        }
+        try {
+            const retryRes = await authFetch(API.MANAGE_PURCHASE_ORDER_FROM_ORDERS, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Idempotency-Key': fallbackPoIdem.resolve({
+                        action: 'createPOFromOrders',
+                        order_ids: fallbackOrderIds,
+                    }),
+                },
+                body: JSON.stringify({
+                    order_ids: fallbackOrderIds,
+                    allocation_method: 'by_quantity',
+                }),
+            });
+            const retryJson: POApiResponse = await retryRes.json();
+            if (retryJson.success) {
+                fallbackPoIdem.reset();
+                poIdem.reset();
+                clearSelection();
+                publishDomainRefresh('purchaseOrders');
+                return { success: true, data: retryJson.data };
+            }
+            fallbackPoIdem.reset();
+            return { success: false, error: retryJson.error || t('goodsOverview.createFailed', '生成失败') };
+        } catch (retryErr: unknown) {
+            if (isDefiniteClientRejection(retryErr)) {
+                fallbackPoIdem.reset();
+            }
+            return {
+                success: false,
+                error: extractErrorMessage(retryErr, t('goodsOverview.createFailed', '生成失败')),
+            };
+        }
+    };
+
+    /**
+     * 从选中变体创建采购单（兼容 authFetch 抛出 AppError 4xx 与非抛出 JSON 失败）
      */
     const createPOFromSelected = async (): Promise<POResult> => {
+        if (isCreatingPO.value) {
+            return { success: false, error: t('common.processing', '处理中') };
+        }
         if (selectedItems.value.length === 0) return { success: false, error: t('goodsOverview.selectVariants', '请选择变体') };
         if (selectedItems.value.some((item) => Number(item?.shortage || 0) <= 0)) {
             return { success: false, error: t('goodsOverview.onlyShortageVariants', '仅可为存在缺货的变体创建采购单') };
         }
+
+        const fallbackOrderIds = [...new Set(
+            selectedItems.value.flatMap((item) => (
+                Array.isArray(item?.orderIds) ? item.orderIds.filter(Boolean) : []
+            ))
+        )];
 
         isCreatingPO.value = true;
         try {
@@ -330,7 +391,13 @@ export function useGoodsOverview() {
 
             const res = await authFetch(API.MANAGE_PURCHASE_ORDERS, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Idempotency-Key': poIdem.resolve({
+                        action: 'createPOFromSelected',
+                        items: poItems,
+                    }),
+                },
                 body: JSON.stringify({
                     allocation_method: 'by_quantity',
                     items: poItems,
@@ -338,35 +405,23 @@ export function useGoodsOverview() {
             });
             const json: POApiResponse = await res.json();
             if (json.success) {
+                poIdem.reset();
                 clearSelection();
+                publishDomainRefresh('purchaseOrders');
                 return { success: true, data: json.data };
             }
 
-            const fallbackOrderIds = [...new Set(
-                selectedItems.value.flatMap((item) => (
-                    Array.isArray(item?.orderIds) ? item.orderIds.filter(Boolean) : []
-                ))
-            )];
-            if (canRetryHistoricalOrders(json.error || '') && fallbackOrderIds.length > 0) {
-                const retryRes = await authFetch(API.MANAGE_PURCHASE_ORDER_FROM_ORDERS, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        order_ids: fallbackOrderIds,
-                        allocation_method: 'by_quantity',
-                    }),
-                });
-                const retryJson: POApiResponse = await retryRes.json();
-                if (retryJson.success) {
-                    clearSelection();
-                    return { success: true, data: retryJson.data };
-                }
-                return { success: false, error: retryJson.error || t('goodsOverview.createFailed', '生成失败') };
-            }
+            poIdem.reset();
+            const fallbackResult = await tryFallbackFromOrders(json.error || '', fallbackOrderIds);
+            if (fallbackResult) return fallbackResult;
             return { success: false, error: json.error || t('goodsOverview.createFailed', '生成失败') };
         } catch (e: unknown) {
-            console.error('createPOFromSelected failed:', e);
-            const message = e instanceof Error ? e.message : t('goodsOverview.createFailed', '生成失败');
+            const message = extractErrorMessage(e, t('goodsOverview.createFailed', '生成失败'));
+            if (isDefiniteClientRejection(e)) {
+                poIdem.reset();
+            }
+            const fallbackResult = await tryFallbackFromOrders(message, fallbackOrderIds);
+            if (fallbackResult) return fallbackResult;
             return { success: false, error: message };
         } finally {
             isCreatingPO.value = false;
@@ -374,12 +429,13 @@ export function useGoodsOverview() {
     };
 
     /**
-     * 初始化：同时加载列表和统计
+     * 初始化：同时加载列表和统计（silent=true 时保留现有数据避免 Keep-Alive 切回骨架闪烁）
      */
-    const init = async (): Promise<void> => {
-        // 重置数据以触发骨架屏展示
-        resetSummaryState();
-        resetOverviewState();
+    const init = async ({ silent = false }: { silent?: boolean } = {}): Promise<void> => {
+        if (!silent) {
+            resetSummaryState();
+            resetOverviewState();
+        }
         await Promise.all([loadData(), loadSummary()]);
     };
 

@@ -2,11 +2,11 @@
  * Image Compression Composable
  * SOTA implementation using browser-image-compression library
  *
- * Features:
- * - WebP output format
- * - Web Worker support (non-blocking)
- * - EXIF orientation preservation
- * - SHA-256 hash computation for deduplication
+ * Pipeline order (prevents mobile OOM, EXIF rotation distortion & double lossy encode):
+ * 1. Compute SHA-256 of raw original file (`originalHash`) for server-side dedup
+ * 2. Resize & normalize EXIF orientation via `browser-image-compression` (Web Worker + main-thread fallback)
+ * 3. Apply watermark on the already-resized image in a single final encode, releasing Canvas GPU buffer
+ * 4. Compute SHA-256 of final upload file (`hash`) for CAS storage
  */
 
 import imageCompression from 'browser-image-compression';
@@ -92,12 +92,11 @@ function blobToDataURL(blob: Blob): Promise<string> {
 
 /**
  * 计算文件的 SHA-256 哈希
- * @param file
- * @returns 十六进制哈希字符串
  */
-async function computeSHA256(file: File | Blob & { name?: string; lastModified?: number }): Promise<string> {
-  // 优先使用 Web Crypto API (仅 HTTPS/localhost 可用)
-  if (window.crypto && window.crypto.subtle) {
+async function computeSHA256(
+  file: File | (Blob & { name?: string; lastModified?: number })
+): Promise<string> {
+  if (typeof window !== 'undefined' && window.crypto && window.crypto.subtle) {
     try {
       const buffer = await file.arrayBuffer();
       const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
@@ -112,117 +111,136 @@ async function computeSHA256(file: File | Blob & { name?: string; lastModified?:
     );
   }
 
-  // Fallback: 简单的伪哈希 (仅用于非安全环境开发测试)
-  // 格式: fallback-{size}-{lastModified}-{filenameHash}
   const str = (file.name || '') + file.size + (file.lastModified || 0);
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
     const char = str.charCodeAt(i);
     hash = (hash << 5) - hash + char;
-    hash = hash & hash; // Convert to 32bit integer
+    hash = hash & hash;
   }
   const hex = (hash >>> 0).toString(16).padStart(8, '0');
   return `fallback-${file.size}-${hex}`;
 }
 
 /**
- * 绘制水印
- * @param file - 原始图片文件
- * @param watermarkOptions - 水印配置选项
- * @returns 绘制好水印的新 File
+ * 在已缩放/EXIF 归一后的图片上绘制水印并输出单次最终编码。
+ * 使用完毕后立即归零 canvas 尺寸以释放 GPU 内存。
  */
-async function drawWatermark(file: File, watermarkOptions: WatermarkOptions): Promise<File> {
-  if (!watermarkOptions || !watermarkOptions.enabled) return file;
+async function drawWatermarkOnBlob(
+  source: Blob,
+  watermarkOptions: WatermarkOptions,
+  outputType: string,
+  quality: number
+): Promise<Blob> {
+  const text = String(watermarkOptions?.text || '').trim();
+  if (!watermarkOptions?.enabled || !text) return source;
 
   return new Promise((resolve) => {
     const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
+    const url = URL.createObjectURL(source);
+    let settled = false;
+    const finish = (result: Blob) => {
+      if (settled) return;
+      settled = true;
       URL.revokeObjectURL(url);
+      resolve(result);
+    };
 
+    img.onload = () => {
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
-      if (!ctx) {
+      if (!ctx || !img.width || !img.height) {
         console.warn('Canvas 2D context not available. Skipping watermark.');
-        return resolve(file);
+        finish(source);
+        return;
       }
 
-      canvas.width = img.width;
-      canvas.height = img.height;
-      ctx.drawImage(img, 0, 0);
+      const releaseCanvas = () => {
+        canvas.width = 0;
+        canvas.height = 0;
+      };
 
-      const { text, position, opacity, color, sizeRatio } = watermarkOptions;
+      try {
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
 
-      // Calculate font size
-      const fontSize = Math.max(12, Math.floor(Math.min(canvas.width, canvas.height) * sizeRatio));
-      ctx.font = `bold ${fontSize}px sans-serif`;
-      ctx.fillStyle = color;
-      ctx.globalAlpha = opacity;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'center';
+        const sizeRatio = Number.isFinite(watermarkOptions.sizeRatio)
+          ? Math.min(0.25, Math.max(0.01, watermarkOptions.sizeRatio))
+          : 0.05;
+        const opacity = Number.isFinite(watermarkOptions.opacity)
+          ? Math.min(1, Math.max(0.05, watermarkOptions.opacity))
+          : 0.4;
 
-      const metrics = ctx.measureText(text);
-      const textWidth = metrics.width;
-      const textHeight = fontSize; // Approximate
+        const fontSize = Math.max(12, Math.floor(Math.min(canvas.width, canvas.height) * sizeRatio));
+        ctx.font = `bold ${fontSize}px sans-serif`;
+        ctx.fillStyle = watermarkOptions.color || '#ffffff';
+        ctx.globalAlpha = opacity;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'center';
 
-      const padding = Math.max(10, fontSize / 2);
+        const padding = Math.max(10, fontSize / 2);
+        const maxTextWidth = Math.max(40, canvas.width - padding * 2);
+        const measuredWidth = Math.min(ctx.measureText(text).width, maxTextWidth);
+        const textHeight = fontSize;
 
-      let x = 0;
-      let y = 0;
+        let x = canvas.width - measuredWidth / 2 - padding;
+        let y = canvas.height - textHeight / 2 - padding;
 
-      switch (position) {
-        case 'bottom-right':
-          x = canvas.width - (textWidth / 2) - padding;
-          y = canvas.height - (textHeight / 2) - padding;
-          break;
-        case 'bottom-left':
-          x = (textWidth / 2) + padding;
-          y = canvas.height - (textHeight / 2) - padding;
-          break;
-        case 'top-right':
-          x = canvas.width - (textWidth / 2) - padding;
-          y = (textHeight / 2) + padding;
-          break;
-        case 'top-left':
-          x = (textWidth / 2) + padding;
-          y = (textHeight / 2) + padding;
-          break;
-        case 'center':
-          x = canvas.width / 2;
-          y = canvas.height / 2;
-          break;
-        default:
-          x = canvas.width - (textWidth / 2) - padding;
-          y = canvas.height - (textHeight / 2) - padding;
-      }
-
-      // Add a subtle shadow to improve visibility on differently colored backgrounds
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
-      ctx.shadowBlur = 4;
-      ctx.shadowOffsetX = 2;
-      ctx.shadowOffsetY = 2;
-
-      ctx.fillText(text, x, y);
-
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          console.warn('Canvas toBlob failed. Skipping watermark.');
-          return resolve(file);
+        switch (watermarkOptions.position) {
+          case 'bottom-left':
+            x = measuredWidth / 2 + padding;
+            y = canvas.height - textHeight / 2 - padding;
+            break;
+          case 'top-right':
+            x = canvas.width - measuredWidth / 2 - padding;
+            y = textHeight / 2 + padding;
+            break;
+          case 'top-left':
+            x = measuredWidth / 2 + padding;
+            y = textHeight / 2 + padding;
+            break;
+          case 'center':
+            x = canvas.width / 2;
+            y = canvas.height / 2;
+            break;
+          case 'bottom-right':
+          default:
+            break;
         }
-        // Retain the original file mime type if possible, or use png as safe fallback
 
-        const watermarkedFile = new File([blob], `wm_${file.name}`, {
-          type: blob.type || file.type,
-          lastModified: Date.now()
-        });
-        resolve(watermarkedFile);
-      }, file.type, 1.0); // Try to preserve original quality here before browser-image-compression
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetX = 2;
+        ctx.shadowOffsetY = 2;
+
+        ctx.fillText(text, x, y, maxTextWidth);
+
+        canvas.toBlob(
+          (blob) => {
+            releaseCanvas();
+            if (!blob) {
+              console.warn('Canvas toBlob failed. Skipping watermark.');
+              finish(source);
+              return;
+            }
+            finish(blob);
+          },
+          outputType || source.type || 'image/webp',
+          quality
+        );
+      } catch (err) {
+        releaseCanvas();
+        console.warn('Failed to render watermark. Skipping watermark.', err);
+        finish(source);
+      }
     };
+
     img.onerror = () => {
-      URL.revokeObjectURL(url);
       console.warn('Failed to load image for watermarking. Skipping watermark.');
-      resolve(file); // fallback to original file
+      finish(source);
     };
+
     img.src = url;
   });
 }
@@ -240,21 +258,24 @@ export function useImageCompression(customOptions: CompressionOptions = {}) {
    * @param file - 原始图片文件
    * @param onProgress - 进度回调 (0-100)
    */
-  const compressImage = async (file: File, onProgress: (progress: number) => void = () => {}): Promise<CompressionResult> => {
+  const compressImage = async (
+    file: File,
+    onProgress: (progress: number) => void = () => {}
+  ): Promise<CompressionResult> => {
     if (!file || !file.type.startsWith('image/')) {
       throw new Error('Invalid image file');
     }
 
     const originalSize = file.size;
 
-    // 先计算原始文件 hash (用于预检查去重)
+    // 1. 先计算原始文件 hash（用于服务端预检查去重）
     const originalHash = await computeSHA256(file);
 
-    // 如果是 GIF，跳过压缩和水印（保留动画）
+    // GIF 跳过压缩与水印（保留动画帧）
     if (file.type === 'image/gif') {
       return {
         file,
-        hash: originalHash, // GIF 不压缩，所以 hash 相同
+        hash: originalHash,
         originalHash,
         originalSize,
         compressedSize: file.size,
@@ -263,21 +284,26 @@ export function useImageCompression(customOptions: CompressionOptions = {}) {
       };
     }
 
-    // 1. Load and apply watermark if configured
-    let fileToCompress = file;
+    // 2. 先读取水印配置（若有需求）；与缩放压缩无竞态
+    let wmConfig: WatermarkOptions | null = null;
     if (options.applyWatermark) {
       await loadSettings();
-      const wmConfig = getSettingsParsed();
-      if (wmConfig && wmConfig.enabled) {
-        fileToCompress = await drawWatermark(file, wmConfig);
+      const parsed = getSettingsParsed();
+      if (parsed?.enabled && parsed.text?.trim()) {
+        wmConfig = parsed;
       }
     }
 
-    // 2. 执行压缩
+    // 3. 先执行缩放与 EXIF 方向归一；若后续还要绘制水印，则先以无损/高质量出图避免双重有损压缩
+    const resizeOptions = {
+      ...options,
+      ...(wmConfig ? { initialQuality: 0.95 } : {}),
+    };
+
     let compressedBlob: Blob;
     try {
-      compressedBlob = await imageCompression(fileToCompress, {
-        ...options,
+      compressedBlob = await imageCompression(file, {
+        ...resizeOptions,
         onProgress: (progress: number) => onProgress(Math.round(progress)),
       });
     } catch (err) {
@@ -285,10 +311,9 @@ export function useImageCompression(customOptions: CompressionOptions = {}) {
         '[Compression] Web Worker compression failed, falling back to main thread:',
         err
       );
-      // Fallback: 禁用 Web Worker 重试
       try {
-        compressedBlob = await imageCompression(fileToCompress, {
-          ...options,
+        compressedBlob = await imageCompression(file, {
+          ...resizeOptions,
           useWebWorker: false,
           onProgress: (progress: number) => onProgress(Math.round(progress)),
         });
@@ -299,31 +324,44 @@ export function useImageCompression(customOptions: CompressionOptions = {}) {
     }
 
     const outputType = options.fileType || compressedBlob.type || file.type;
-    const newFileName = resolveOutputFileName(file.name, outputType);
 
-    const compressedFile = new File([compressedBlob], newFileName, {
-      type: outputType,
+    // 4. 在已缩放后的安全尺寸上绘制水印并做单次目标质量编码
+    let finalBlob: Blob = compressedBlob;
+    if (wmConfig) {
+      finalBlob = await drawWatermarkOnBlob(
+        compressedBlob,
+        wmConfig,
+        outputType,
+        options.initialQuality
+      );
+    }
+
+    const finalType = finalBlob.type || outputType;
+    const newFileName = resolveOutputFileName(file.name, finalType);
+    const compressedFile = new File([finalBlob], newFileName, {
+      type: finalType,
     });
 
-    // 计算压缩后文件的哈希 (用于 CAS 存储)
+    // 5. 计算最终上传文件哈希（用于 CAS 存储）
     const hash = await computeSHA256(compressedFile);
 
     return {
       file: compressedFile,
-      hash, // 压缩后 hash
-      originalHash, // 原始文件 hash (注意：即使用户启用了水印，这里传回去给服务器做去重的 originalHash 依然是打水印前最纯净的原始图片 Hash，确保了预检命中)
+      hash,
+      originalHash,
       originalSize,
       compressedSize: compressedFile.size,
-      ratio: compressedFile.size / originalSize,
+      ratio: originalSize > 0 ? compressedFile.size / originalSize : 1,
     };
   };
 
   /**
    * 批量压缩图片
-   * @param files - 图片文件数组
-   * @param onItemProgress - 单项进度回调 (index, progress)
    */
-  const compressImages = async (files: File[], onItemProgress: (index: number, progress: number) => void = () => {}): Promise<(CompressionSuccessResult | CompressionFailureResult)[]> => {
+  const compressImages = async (
+    files: File[],
+    onItemProgress: (index: number, progress: number) => void = () => {}
+  ): Promise<(CompressionSuccessResult | CompressionFailureResult)[]> => {
     const results: (CompressionSuccessResult | CompressionFailureResult)[] = [];
 
     for (let i = 0; i < files.length; i++) {
@@ -344,36 +382,28 @@ export function useImageCompression(customOptions: CompressionOptions = {}) {
     return results;
   };
 
-  /**
-   * 仅计算文件哈希（不压缩）
-   */
   const getFileHash = computeSHA256;
 
-  /**
-   * 获取图片尺寸
-   * @param file
-   */
   const getImageDimensions = async (file: File): Promise<{ width: number; height: number }> => {
     return new Promise((resolve, reject) => {
       const img = new Image();
+      const url = URL.createObjectURL(file);
       img.onload = () => {
-        URL.revokeObjectURL(img.src);
+        URL.revokeObjectURL(url);
         resolve({ width: img.width, height: img.height });
       };
       img.onerror = () => {
-        URL.revokeObjectURL(img.src);
+        URL.revokeObjectURL(url);
         reject(new Error('Failed to load image'));
       };
-      img.src = URL.createObjectURL(file);
+      img.src = url;
     });
   };
 
-  /**
-   * 压缩并返回 data URL（适用于 AI 多模态输入）
-   * @param file
-   * @param onProgress
-   */
-  const compressImageToDataUrl = async (file: File, onProgress: (progress: number) => void = () => {}): Promise<CompressionResult & { dataUrl: string }> => {
+  const compressImageToDataUrl = async (
+    file: File,
+    onProgress: (progress: number) => void = () => {}
+  ): Promise<CompressionResult & { dataUrl: string }> => {
     const result = await compressImage(file, onProgress);
     const dataUrl = await blobToDataURL(result.file);
     return {

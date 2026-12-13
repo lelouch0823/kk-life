@@ -25,6 +25,46 @@ export const UNIFIED_ACCESS_COOKIE = 'kk_access';
 export const UNIFIED_REFRESH_COOKIE = 'kk_refresh';
 export const UNIFIED_ACCESS_MAX_AGE = 15 * 60; // 15 分钟
 export const UNIFIED_REFRESH_MAX_AGE = 14 * 24 * 60 * 60; // 14 天
+export const CONCURRENT_REFRESH_GRACE_MS = 5000; // 多标签并发刷新 5 秒同源宽限窗
+
+/**
+ * 判断一次已轮换令牌的再次提交是否属于同源并发刷新宽限窗内（绝不触发家族自杀）。
+ * 严格条件（全部满足才放行至 retryable 409，否则一律视为重放窃取并整家族熔断）：
+ * 1. 未被吊销（revoked_at IS NULL）且存在 replaced_by_session_id；
+ * 2. 距 rotated_at 在 [0, CONCURRENT_REFRESH_GRACE_MS] 内；
+ * 3. 具有可核验的同源特征：至少提供非空 IP 或 UA 且匹配原会话（双端均提供时不得冲突），
+ *    且若双端均提供 deviceLabel 亦须一致。
+ */
+export function isWithinConcurrentRefreshGraceWindow(
+  sessionRow,
+  { ipAddress = null, userAgent = null, deviceLabel = null, nowMs = Date.now(), graceMs = CONCURRENT_REFRESH_GRACE_MS } = {}
+) {
+  if (!sessionRow) return false;
+  if (sessionRow.revoked_at !== null && sessionRow.revoked_at !== undefined) return false;
+  if (!sessionRow.rotated_at || !sessionRow.replaced_by_session_id) return false;
+
+  const elapsed = nowMs - Number(sessionRow.rotated_at);
+  if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > graceMs) {
+    return false;
+  }
+
+  const reqIp = String(ipAddress || '').trim();
+  const prevIp = String(sessionRow.ip_address || '').trim();
+  const reqUa = String(userAgent || '').trim();
+  const prevUa = String(sessionRow.user_agent || '').trim();
+  const reqDev = String(deviceLabel || '').trim();
+  const prevDev = String(sessionRow.device_label || '').trim();
+
+  if (reqDev && prevDev && reqDev !== prevDev) return false;
+
+  const ipComparable = Boolean(reqIp && prevIp && reqIp !== 'unknown' && prevIp !== 'unknown');
+  const uaComparable = Boolean(reqUa && prevUa && reqUa !== 'Unknown' && prevUa !== 'Unknown');
+  if (!ipComparable && !uaComparable) return false;
+  if (ipComparable && reqIp !== prevIp) return false;
+  if (uaComparable && reqUa !== prevUa) return false;
+
+  return true;
+}
 
 function resolvePasswordPeppers(env = {}) {
   const primary = env.PASSWORD_PEPPER || env.JWT_SECRET || '';
@@ -386,6 +426,24 @@ export class AuthSessionService {
     }
 
     if (existing.rotated_at || existing.revoked_at) {
+      if (
+        isWithinConcurrentRefreshGraceWindow(existing, {
+          ipAddress,
+          userAgent,
+          deviceLabel,
+          nowMs: this.now(),
+        })
+      ) {
+        return {
+          ok: false,
+          reason: 'concurrent_refresh',
+          retryable: true,
+          userId: existing.user_id,
+          familyId: existing.family_id,
+          sessionId: existing.id,
+          replacedBySessionId: existing.replaced_by_session_id,
+        };
+      }
       await this.sessionRepo.revokeFamily(existing.family_id, 'reuse_detected');
       return {
         ok: false,
@@ -440,6 +498,26 @@ export class AuthSessionService {
     });
 
     if (!rotation.rotated) {
+      // 并发冲突后重读最新行：若刚在 5 秒宽限窗内由同源并发请求合法轮换，返回可重试 409 且不熔断家族
+      const latest = await this.sessionRepo.findByRefreshHash(existing.refresh_token_hash);
+      if (
+        isWithinConcurrentRefreshGraceWindow(latest, {
+          ipAddress,
+          userAgent,
+          deviceLabel,
+          nowMs: this.now(),
+        })
+      ) {
+        return {
+          ok: false,
+          reason: 'concurrent_refresh',
+          retryable: true,
+          userId: userRow.id,
+          familyId: existing.family_id,
+          sessionId: existing.id,
+          replacedBySessionId: latest.replaced_by_session_id,
+        };
+      }
       await this.sessionRepo.revokeFamily(existing.family_id, 'concurrent_reuse');
       return {
         ok: false,

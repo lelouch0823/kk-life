@@ -44,7 +44,7 @@ defineProps({
     default: '',
   },
   icon: {
-    type: Object, // Component or String
+    type: [String, Object],
     default: null,
   },
 });

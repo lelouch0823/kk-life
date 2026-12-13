@@ -9,41 +9,62 @@
 /* Enable class-based dark mode */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Tailwind CSS v4 主题配置 */
+/* Tailwind CSS v4 主题配置：
+   1) 与 Tailwind 命名空间同名的 Token 在 @theme 中给出浅色默认真值（彻底消除 @layer theme 循环变量），
+      亮暗/皮肤切换由未分层的 semantic.css / themes.css / sales-editorial.css 动态覆写；
+   2) 跨名映射（如 --color-surface -> --bg-card、--font-sans -> --font-family-sans）放入 @theme inline，
+      直接内联为动态 var(...) 而不生成多余中间变量。 */
 @theme {
   /* 自定义缓动曲线 */
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 
-  /* Color Palette Mapping */
-  --color-primary: var(--color-primary);
-  --color-primary-hover: var(--color-primary-hover);
-  --color-primary-light: var(--color-primary-light);
-  --color-primary-bg: var(--color-primary-bg);
+  /* Brand & Functional（与 primitive.css 浅色基准保持唯一一致，杜绝自引用环） */
+  --color-primary: #c2410c;
+  --color-primary-hover: #9a3412;
+  --color-primary-light: #ffedd5;
+  --color-primary-bg: #fff7ed;
+  --color-primary-text: #c2410c;
 
-  --color-secondary: var(--color-secondary);
-  --color-secondary-hover: var(--color-secondary-hover);
+  --color-accent: #c2410c;
+  --color-accent-deep: #9a3412;
+  --color-accent-soft: #fff7ed;
 
-  --color-success: var(--color-success);
-  --color-success-bg: var(--color-success-bg);
-  --color-success-text: var(--color-success-text);
+  --color-secondary: #57534e;
+  --color-secondary-hover: #292524;
+
+  --color-success: #047857;
+  --color-success-bg: #d1fae5;
+  --color-success-text: #065f46;
+
+  --color-warning: #b45309;
+  --color-warning-bg: #fef3c7;
+  --color-warning-text: #92400e;
+
+  --color-danger: #dc2626;
+  --color-danger-bg: #fee2e2;
+  --color-danger-text: #b91c1c;
+
+  --color-info: #2563eb;
+  --color-info-bg: #dbeafe;
+  --color-info-text: #1e40af;
+
+  /* 圆角与阴影基准 */
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --shadow-card: 0 1px 3px 0 rgb(0 0 0 / 0.04), 0 1px 2px -1px rgb(0 0 0 / 0.04);
+  --shadow-glass: 0 8px 32px -8px rgb(0 0 0 / 0.18), 0 2px 8px -2px rgb(0 0 0 / 0.08);
+}
+
+@theme inline {
   --color-success-border: var(--border-success);
-
-  --color-warning: var(--color-warning);
-  --color-warning-bg: var(--color-warning-bg);
-  --color-warning-text: var(--color-warning-text);
   --color-warning-border: var(--border-warning);
-
-  --color-danger: var(--color-danger);
-  --color-danger-bg: var(--color-danger-bg);
-  --color-danger-text: var(--color-danger-text);
   --color-danger-border: var(--border-danger);
-
-  --color-info: var(--color-info);
-  --color-info-bg: var(--color-info-bg);
-  --color-info-text: var(--color-info-text);
   --color-info-border: var(--border-info);
 
   --color-border: var(--border-color);
+  --color-border-control: var(--border-control);
   --color-border-hover: var(--border-hover);
   --color-border-subtle: var(--border-subtle);
   --color-border-strong: var(--border-strong);
@@ -57,26 +78,18 @@
   --color-main: var(--text-main);
   --color-main-inverse: var(--text-inverse);
   --color-muted: var(--text-muted);
-
   --color-secondary-text: var(--text-secondary);
 
-  /* Spacing & Layout */
-  --font-family-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-family-mono:
-    'SFMono-Regular', 'SF Mono', 'JetBrains Mono', Consolas, 'Liberation Mono', Menlo, monospace;
-
-  /* 将 primitive token 注册为 Tailwind utility（如 rounded-sm、rounded-lg） */
-  --radius-sm: var(--radius-sm);
-  --radius-md: var(--radius-md);
-  --radius-lg: var(--radius-lg);
-  --radius-xl: var(--radius-xl);
-
-  /* 阴影 token 注册为 Tailwind 工具类 */
-  --shadow-card: var(--shadow-card);
-  --shadow-glass: var(--shadow-glass);
+  /* Typography（Tailwind v4 标准命名 --font-sans / --font-mono，使 font-sans 与 font-mono 真正生效） */
+  --font-sans: var(--font-family-sans);
+  --font-mono: var(--font-family-mono);
 }
 
 @layer base {
+  html {
+    scrollbar-gutter: stable;
+  }
+
   html,
   body {
     overflow-x: clip;
@@ -92,21 +105,24 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* reduced-motion: 全局禁用动画和过渡 */
+  /* Modern Web Guidance reduced-motion：禁止全局 0.01ms !important 核弹覆盖，
+     仅在减少动效偏好下关闭平滑滚动并收敛页面级位移动画，保留分组件慢速加载降级与色彩反馈 */
   @media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-      scroll-behavior: auto !important;
+    html,
+    body {
+      scroll-behavior: auto;
+    }
+
+    .animate-bounce,
+    .animate-ping,
+    .animate-pulse {
+      animation: none;
     }
   }
 
   /* 键盘焦点样式 - 仅键盘导航时显示 */
   :focus-visible {
-    outline: 2px solid var(--color-primary);
+    outline: 2px solid var(--color-focus-ring, var(--color-primary));
     outline-offset: 2px;
     border-radius: var(--radius-sm);
   }
@@ -116,7 +132,7 @@
     outline: none;
   }
 
-  /* 全局滚动条样式 (适配黑白主题；标准属性优先，旧内核通过 @supports 兜底) */
+  /* 全局滚动条样式 (适配亮暗主题；标准属性优先，旧内核通过 @supports 兜底) */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-border-hover) transparent;
@@ -152,7 +168,7 @@
 }
 
 @layer components {
-  /* Premium date picker styling */
+  /* Date picker full-area trigger */
   input[type='date'] {
     position: relative;
   }
@@ -171,29 +187,45 @@
   }
 }
 
-/* NProgress 进度条样式覆盖：全端流光渐变（销售端自动切为香槟金，管理端为主色柔光） */
+@layer utilities {
+  /* 通用隐藏滚动条工具类（供 Lightbox 胶片条、画廊轨道等横滑容器使用） */
+  .scrollbar-hide,
+  .scrollbar-none {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .scrollbar-hide::-webkit-scrollbar,
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+/* NProgress 进度条样式覆盖：使用通用主题强调槽位，不反向依赖销售域 Token */
 #nprogress .bar {
   background: linear-gradient(
     90deg,
-    var(--sales-gold-deep, var(--color-primary)) 0%,
-    var(--sales-gold, var(--color-primary-hover, var(--color-primary))) 70%,
-    var(--sales-gold-deep, var(--color-primary)) 100%
+    var(--color-accent-deep, var(--color-primary)) 0%,
+    var(--color-accent, var(--color-primary-hover, var(--color-primary))) 70%,
+    var(--color-accent-deep, var(--color-primary)) 100%
   ) !important;
   height: 2.5px !important;
 }
 
 #nprogress .peg {
   box-shadow:
-    0 0 12px var(--sales-gold, var(--color-primary)),
-    0 0 5px var(--sales-gold, var(--color-primary)) !important;
+    0 0 12px var(--color-accent, var(--color-primary)),
+    0 0 5px var(--color-accent, var(--color-primary)) !important;
 }
 
 #nprogress .spinner-icon {
-  border-top-color: var(--sales-gold, var(--color-primary)) !important;
-  border-left-color: var(--sales-gold, var(--color-primary)) !important;
+  border-top-color: var(--color-accent, var(--color-primary)) !important;
+  border-left-color: var(--color-accent, var(--color-primary)) !important;
 }
 
-/* 动画工具类 */
+/* 动画工具类（默认提供温和淡入淡出，仅在 prefers-reduced-motion: no-preference 启用位移） */
 
 /* Page Fade Transition */
 .fade-page-enter-active,
@@ -203,14 +235,19 @@
     transform var(--transition-smooth);
 }
 
-.fade-page-enter-from {
-  opacity: 0;
-  transform: translateY(8px);
-}
-
+.fade-page-enter-from,
 .fade-page-leave-to {
   opacity: 0;
-  transform: translateY(-6px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fade-page-enter-from {
+    transform: translateY(8px);
+  }
+
+  .fade-page-leave-to {
+    transform: translateY(-6px);
+  }
 }
 
 /* Base Fade */
@@ -227,30 +264,58 @@
 /* Slide Up */
 .slide-up-enter-active,
 .slide-up-leave-active {
-  transition: all var(--transition-smooth);
+  transition:
+    opacity var(--transition-smooth),
+    transform var(--transition-smooth);
 }
 
 .slide-up-enter-from,
 .slide-up-leave-to {
   opacity: 0;
-  transform: translateY(8px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .slide-up-enter-from,
+  .slide-up-leave-to {
+    transform: translateY(8px);
+  }
 }
 
 /* List Transitions */
 .list-move,
 .list-enter-active,
 .list-leave-active {
-  transition: all var(--transition-smooth);
+  transition:
+    opacity var(--transition-smooth),
+    transform var(--transition-smooth);
 }
 
 .list-enter-from,
 .list-leave-to {
   opacity: 0;
-  transform: translateX(16px);
 }
 
-/* ensure leaving items are taken out of layout flow so that moving
-   animations can be calculated correctly. */
+@media (prefers-reduced-motion: no-preference) {
+  .list-enter-from,
+  .list-leave-to {
+    transform: translateX(16px);
+  }
+}
+
 .list-leave-active {
   position: absolute;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-page-enter-active,
+  .fade-page-leave-active,
+  .fade-enter-active,
+  .fade-leave-active,
+  .slide-up-enter-active,
+  .slide-up-leave-active,
+  .list-move,
+  .list-enter-active,
+  .list-leave-active {
+    transition-duration: 100ms;
+  }
 }

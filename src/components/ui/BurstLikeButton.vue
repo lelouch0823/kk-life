@@ -5,7 +5,7 @@
     :aria-label="ariaLabel"
     :title="title || ariaLabel"
     :disabled="disabled"
-    class="kk-halo-like relative inline-flex shrink-0 items-center justify-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+    class="kk-halo-like relative inline-flex shrink-0 items-center justify-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-(--color-focus-ring) focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
     :class="[sizeClass, variantClass, { 'is-active': active, 'is-rim-pulsing': rimPulsing }]"
     :style="buttonStyle"
     @click="handleClick"
@@ -13,8 +13,9 @@
     <!-- Halo 霓虹细边流光脉冲环 -->
     <span v-if="rimPulsing" aria-hidden="true" class="kk-halo-rim-pulse" />
 
-    <!-- Halo Burst Like Canvas 物理微火花与外扩冲击波层（按需启动，播完自动停止 rAF） -->
+    <!-- Halo Burst Like Canvas：仅在触发爆裂动画期按需挂载，播完自动卸载零闲置 GPU 显存 -->
     <canvas
+      v-if="canvasActive"
       ref="canvasRef"
       aria-hidden="true"
       class="kk-halo-spark-canvas pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
@@ -49,7 +50,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue';
 
 // 低饱和 Editorial 光谱粒子（柔陶杏金 / 干枯玫瑰 / 香槟金 / 雾梅紫）
 const HALO_SPARK_COLORS = [
@@ -77,6 +78,7 @@ const canvasRef = ref(null);
 const heartSvgRef = ref(null);
 const heartPopping = ref(false);
 const rimPulsing = ref(false);
+const canvasActive = ref(false);
 
 let heartTimer = null;
 let rimTimer = null;
@@ -99,6 +101,7 @@ const stopCanvasLoop = () => {
   }
   rafId = null;
   lastFrameTime = 0;
+  canvasActive.value = false;
 };
 
 const clearCanvas = () => {
@@ -147,7 +150,7 @@ const renderCanvasFrame = (now) => {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, CANVAS_CSS_SIZE, CANVAS_CSS_SIZE);
 
-  // 1. 外扩光学细线冲击波环（原版 shockRing 方程：r0 -> r1，幂次 2.2）
+  // 1. 外扩光学细线冲击波环
   for (let i = shockRings.length - 1; i >= 0; i -= 1) {
     const sr = shockRings[i];
     const p = (now - sr.born) / sr.life;
@@ -164,7 +167,7 @@ const renderCanvasFrame = (now) => {
     ctx.stroke();
   }
 
-  // 2. 物理阻尼四色微火花（原版 exp(-3.6 * dt) 阻力 + 前 22% 高光闪点 + 半径轻收缩）
+  // 2. 物理阻尼四色微火花
   const dark = isDarkDocument();
   const drag = Math.exp(-3.6 * dt);
   for (let i = particles.length - 1; i >= 0; i -= 1) {
@@ -239,9 +242,14 @@ const spawnHaloSparks = ({ count = 20, soft = false } = {}) => {
     });
   }
 
+  canvasActive.value = true;
   if (rafId === null && typeof requestAnimationFrame === 'function') {
     lastFrameTime = now;
-    rafId = requestAnimationFrame(renderCanvasFrame);
+    nextTick(() => {
+      if (canvasActive.value && rafId === null) {
+        rafId = requestAnimationFrame(renderCanvasFrame);
+      }
+    });
   }
 };
 
@@ -249,7 +257,6 @@ const triggerLikeBurst = () => {
   if (!prefersReducedMotion()) {
     heartPopping.value = false;
     rimPulsing.value = false;
-    // 下一帧重启 CSS 关键帧，保证快速连点每次都重新起跳
     const start = () => {
       heartPopping.value = true;
       rimPulsing.value = true;
@@ -284,7 +291,6 @@ let lastClickTriggeredAt = 0;
 watch(
   () => props.active,
   (next, prev) => {
-    // 若刚刚由本地点击已触发特效，避免 120ms 内重复二次发射
     if (Date.now() - lastClickTriggeredAt < 120) return;
     if (next && prev === false) {
       triggerLikeBurst();
@@ -297,10 +303,10 @@ watch(
 onBeforeUnmount(() => {
   clearTimeout(heartTimer);
   clearTimeout(rimTimer);
-  stopCanvasLoop();
   particles = [];
   shockRings = [];
   clearCanvas();
+  stopCanvasLoop();
 });
 
 const handleClick = (event) => {
@@ -344,13 +350,13 @@ const buttonStyle = computed(() => {
   if (props.variant === 'ghost') return undefined;
   if (props.active) {
     return {
-      backgroundColor: 'var(--sales-frosted-nav, var(--bg-card))',
+      backgroundColor: 'var(--bg-card)',
       borderColor: 'rgba(200, 122, 134, 0.34)',
       boxShadow: '0 0 10px rgba(200, 122, 134, 0.14)',
     };
   }
   if (props.variant === 'frosted') {
-    return { backgroundColor: 'var(--sales-frosted-nav, var(--bg-card))' };
+    return { backgroundColor: 'var(--bg-card)' };
   }
   return undefined;
 });
@@ -379,14 +385,14 @@ const buttonStyle = computed(() => {
 
 .kk-halo-heart {
   transform-origin: center;
-  will-change: transform;
 }
 
 .kk-halo-heart-pop {
+  will-change: transform;
   animation: kk-halo-heart-spring 380ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* Halo 霓虹细边流光脉冲环 */
+/* Halo 霓虹细边流光脉冲环（同时声明标准 mask 与 -webkit-mask，彻底修复 Firefox 实心圆盘问题） */
 .kk-halo-rim-pulse {
   position: absolute;
   inset: -2px;
@@ -401,6 +407,9 @@ const buttonStyle = computed(() => {
     #d99578 100%
   );
   -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;

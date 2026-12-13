@@ -32,11 +32,22 @@ const signMock = vi.fn(async (algo, key, data) => {
   return buffer.buffer;
 });
 
+const digestMock = vi.fn(async (_algo, data) => {
+  const encoder = new TextEncoder();
+  const d = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data);
+  const buffer = new Uint8Array(32);
+  for (let i = 0; i < d.length; i++) {
+    buffer[i % 32] = (buffer[i % 32] + d[i] + i * 31) & 0xff;
+  }
+  return buffer.buffer;
+});
+
 vi.stubGlobal('crypto', {
   subtle: {
     timingSafeEqual: timingSafeEqualMock,
     importKey: vi.fn().mockResolvedValue('mock-key'),
     sign: signMock,
+    digest: digestMock,
   },
 });
 
@@ -150,16 +161,16 @@ describe('Auth Utils 100% Coverage Final', () => {
       expect(res.permissions).toEqual([]);
     });
 
-    it('queries API keys by exact value instead of loading the full active key list', async () => {
+    it('queries API keys by exact key_hash or key_value instead of loading the full active key list', async () => {
       db.first.mockResolvedValueOnce({ id: 'k3', key_value: 'v3', permissions: '[]', disabled: 0 });
 
       const res = await verifyApiKey('v3', env);
 
       expect(res.id).toBe('k3');
       expect(db.prepare).toHaveBeenCalledWith(
-        'SELECT * FROM api_keys WHERE key_value = ? AND disabled = 0 LIMIT 1'
+        'SELECT * FROM api_keys WHERE (key_hash = ? OR key_value = ?) AND disabled = 0 LIMIT 1'
       );
-      expect(db.bind).toHaveBeenCalledWith('v3');
+      expect(db.bind).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{64}$/), 'v3');
       expect(db.all).not.toHaveBeenCalled();
     });
 

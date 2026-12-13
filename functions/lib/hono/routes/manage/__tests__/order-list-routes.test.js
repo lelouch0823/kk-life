@@ -34,6 +34,10 @@ const createDb = () => ({
 
 const createApp = () => {
   const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
+    await next();
+  });
   app.route('/api/manage/orders', listRoutes);
   return app;
 };

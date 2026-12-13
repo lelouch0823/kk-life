@@ -221,7 +221,7 @@ describe('ProductManager create success UX', () => {
       {
         page: 2,
       },
-      false
+      true
     );
     expect(wrapper.vm.showDeleteModal).toBe(false);
   });

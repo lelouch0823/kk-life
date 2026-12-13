@@ -103,6 +103,7 @@ export function isInventoryAvailabilityCacheEvent(eventType) {
     'purchase_receipt_reversed',
     'inventory_received',
     'inventory_receipt_reversed',
+    'stocktake_adjusted',
   ].includes(eventType);
 }
 

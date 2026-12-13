@@ -7,18 +7,18 @@
       class="group relative flex items-center gap-3 transition-all duration-300 active:scale-[0.98] active:bg-(--bg-muted)"
       selected-border
       :selected="selectedIds?.has(file.id)"
-      @click="$emit('select', file)"
+      @click.stop="$emit('select', file)"
     >
       <button
         type="button"
-        class="relative size-14 shrink-0 overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) focus:outline-none"
+        class="relative size-14 shrink-0 overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) focus-visible:ring-2 focus-visible:ring-primary/40 focus:outline-none"
         :aria-label="t('fileManager.preview')"
         @click.stop="isImage(file) && $emit('preview', file)"
       >
         <AppImage
           v-if="isImage(file)"
           :src="file.url"
-          :alt="file.name"
+          :alt="file.originalName || file.name"
           class="size-full transition-transform duration-500 group-active:scale-110"
           width="56"
           height="56"
@@ -50,6 +50,8 @@
           variant="ghost"
           size="sm"
           class="!size-8 !p-1.5"
+          :title="t('fileManager.actions.share')"
+          :aria-label="t('fileManager.actions.share')"
           @click.stop="$emit('share', file)"
         >
           <template #icon-left>
@@ -60,6 +62,8 @@
           variant="ghost"
           size="sm"
           class="!size-8 !p-1.5"
+          :title="t('fileManager.moreActions')"
+          :aria-label="t('fileManager.moreActions')"
           @click.stop="$emit('context-menu', $event, file)"
         >
           <template #icon-left>
@@ -73,7 +77,7 @@
 
 <script setup>
 import { useI18n } from '@/composables/useI18n';
-import { useFileManager } from '@/composables/useFileManager';
+import { formatSize, formatDate, getFileExtension, isImage } from '@/utils/formatters';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppImage from '@/components/ui/AppImage.vue';
@@ -93,5 +97,4 @@ defineProps({
 defineEmits(['share', 'delete', 'context-menu', 'preview', 'select']);
 
 const { t } = useI18n();
-const { formatSize, formatDate, getFileExtension, isImage } = useFileManager();
 </script>

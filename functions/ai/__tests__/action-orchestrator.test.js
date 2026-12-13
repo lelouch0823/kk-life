@@ -131,7 +131,12 @@ describe('AIActionOrchestrator', () => {
 
     expect(result.kind).toBe('action_submitted');
     expect(submitters.create_customer).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Alice' })
+      expect.objectContaining({ name: 'Alice' }),
+      expect.objectContaining({
+        idempotencyKey: 'ai_action:act-1',
+        sessionId: 'act-1',
+        userId: 'user-1',
+      })
     );
     expect(result.payload.targetModule).toBe('customers');
   });
@@ -178,7 +183,9 @@ describe('AIActionOrchestrator', () => {
     expect(sessionStore.updateSession).toHaveBeenCalledWith(
       'act-po-1',
       expect.objectContaining({
-        status: 'submitted_pending_effects',
+        userId: 'user-1',
+        status: 'completed',
+        effectStatus: 'pending',
       })
     );
     expect(result.payload.purchaseOrderCreated).toEqual({
@@ -189,7 +196,7 @@ describe('AIActionOrchestrator', () => {
     });
   });
 
-  it('keeps product submissions pending until post-submit side effects complete', async () => {
+  it('marks product submissions completed with pending effectStatus without hijacking later turns', async () => {
     sessionStore.getLatestActiveSession.mockResolvedValueOnce({
       id: 'act-prod-1',
       user_id: 'user-1',
@@ -237,7 +244,9 @@ describe('AIActionOrchestrator', () => {
     expect(sessionStore.updateSession).toHaveBeenCalledWith(
       'act-prod-1',
       expect.objectContaining({
-        status: 'submitted_pending_effects',
+        userId: 'user-1',
+        status: 'completed',
+        effectStatus: 'pending',
       })
     );
     expect(result.payload.productCreated).toEqual({
@@ -245,7 +254,7 @@ describe('AIActionOrchestrator', () => {
     });
   });
 
-  it('keeps order submissions pending until post-submit side effects complete', async () => {
+  it('marks order submissions completed with pending effectStatus', async () => {
     sessionStore.getLatestActiveSession.mockResolvedValueOnce({
       id: 'act-order-1',
       user_id: 'user-1',
@@ -286,7 +295,9 @@ describe('AIActionOrchestrator', () => {
     expect(sessionStore.updateSession).toHaveBeenCalledWith(
       'act-order-1',
       expect.objectContaining({
-        status: 'submitted_pending_effects',
+        userId: 'user-1',
+        status: 'completed',
+        effectStatus: 'pending',
       })
     );
     expect(result.payload.orderCreated).toEqual({
@@ -295,35 +306,8 @@ describe('AIActionOrchestrator', () => {
     });
   });
 
-  it('replays a pending purchase-order submission without re-running the submitter', async () => {
-    sessionStore.getLatestActiveSession.mockResolvedValueOnce({
-      id: 'act-po-2',
-      user_id: 'user-1',
-      action_type: 'create_purchase_order',
-      entity_type: 'purchase_order',
-      status: 'submitted_pending_effects',
-      slots_json: JSON.stringify({
-        mode: 'manual',
-        items: [{ product_id: 'prod-1', variant_id: 'var-1', quantity: 2, unit_cost: 12 }],
-      }),
-      preview_json: JSON.stringify({
-        title: '采购单创建预览',
-        submittedPayload: {
-          sessionId: 'act-po-2',
-          entityType: 'purchase_order',
-          createdEntityId: 'po-2',
-          createdEntityLabel: 'PO-2',
-          purchaseOrderCreated: {
-            created: { id: 'po-2', po_no: 'PO-2' },
-            mode: 'manual',
-            orderIds: [],
-            items: [{ product_id: 'prod-1', variant_id: 'var-1', quantity: 2, unit_cost: 12 }],
-          },
-          targetModule: 'purchase_orders',
-          successMessage: '已完成创建，请前往对应模块查看。',
-        },
-      }),
-    });
+  it('does not hijack unrelated chat turns after a session reaches completed terminal status', async () => {
+    sessionStore.getLatestActiveSession.mockResolvedValueOnce(null);
     submitters.create_purchase_order = vi.fn(async () => ({
       id: 'po-should-not-run',
       label: 'PO-SHOULD-NOT-RUN',
@@ -339,27 +323,11 @@ describe('AIActionOrchestrator', () => {
 
     const result = await orchestrator.advance({
       userId: 'user-1',
-      text: '继续',
+      text: '今天订单统计是多少？',
       confirmation: false,
     });
 
-    expect(result).toEqual({
-      kind: 'action_submitted',
-      payload: {
-        sessionId: 'act-po-2',
-        entityType: 'purchase_order',
-        createdEntityId: 'po-2',
-        createdEntityLabel: 'PO-2',
-        purchaseOrderCreated: {
-          created: { id: 'po-2', po_no: 'PO-2' },
-          mode: 'manual',
-          orderIds: [],
-          items: [{ product_id: 'prod-1', variant_id: 'var-1', quantity: 2, unit_cost: 12 }],
-        },
-        targetModule: 'purchase_orders',
-        successMessage: '已完成创建，请前往对应模块查看。',
-      },
-    });
+    expect(result).toBeNull();
     expect(submitters.create_purchase_order).not.toHaveBeenCalled();
   });
 
@@ -1173,7 +1141,13 @@ describe('AIActionOrchestrator', () => {
     const recAfterTurn1 = storedSessions.get(turn1.payload.sessionId);
     expect(recAfterTurn1.status).toBe('collecting');
     expect(recAfterTurn1.slots_json).not.toContain('PlainSecretPassword123');
-    expect(JSON.parse(recAfterTurn1.slots_json).password).toMatch(/^enc:aes-gcm-v1:/);
+    expect(JSON.parse(recAfterTurn1.slots_json).password).toEqual(
+      expect.objectContaining({
+        v: 2,
+        alg: 'A256GCM',
+        purpose: 'ai_action_slot',
+      })
+    );
 
     // Turn 2: 补全 name -> awaiting_confirmation — slots_json 仍为密文，preview_json 脱敏为 [REDACTED]
     const turn2 = await orchestrator.advance({
@@ -1185,7 +1159,13 @@ describe('AIActionOrchestrator', () => {
     const recAfterTurn2 = storedSessions.get(turn1.payload.sessionId);
     expect(recAfterTurn2.status).toBe('awaiting_confirmation');
     expect(recAfterTurn2.slots_json).not.toContain('PlainSecretPassword123');
-    expect(JSON.parse(recAfterTurn2.slots_json).password).toMatch(/^enc:aes-gcm-v1:/);
+    expect(JSON.parse(recAfterTurn2.slots_json).password).toEqual(
+      expect.objectContaining({
+        v: 2,
+        alg: 'A256GCM',
+        purpose: 'ai_action_slot',
+      })
+    );
     expect(recAfterTurn2.preview_json).not.toContain('PlainSecretPassword123');
     expect(JSON.parse(recAfterTurn2.preview_json).summary.password).toBe('[REDACTED]');
 
@@ -1202,6 +1182,10 @@ describe('AIActionOrchestrator', () => {
         name: '王五',
         store: '上海店',
         password: 'PlainSecretPassword123',
+      }),
+      expect.objectContaining({
+        sessionId: turn1.payload.sessionId,
+        userId: 'user-1',
       })
     );
     const recAfterTurn3 = storedSessions.get(turn1.payload.sessionId);
@@ -1227,7 +1211,7 @@ describe('AIActionOrchestrator', () => {
         userId: 'user-1',
         text: '新建销售员 王五 密码 PlainSecretPassword123',
       })
-    ).rejects.toMatchObject({ code: 'AI_ACTION_SECRET_MISSING' });
+    ).rejects.toMatchObject({ code: 'ENCRYPTION_SECRET_MISSING' });
 
     expect(sessionStore.createSession).not.toHaveBeenCalled();
     expect(sessionStore.updateSession).not.toHaveBeenCalled();

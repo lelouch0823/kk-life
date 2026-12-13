@@ -3,7 +3,9 @@
     :model-value="modelValue"
     :title="t('customer.import.title')"
     size="3xl"
-    @update:model-value="$emit('update:modelValue', $event)"
+    :closable="!importing"
+    :close-on-backdrop="!importing"
+    @update:model-value="handleModalToggle"
   >
     <div class="space-y-5">
       <!-- Step 1: 上传区域 -->
@@ -186,11 +188,14 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { isDefiniteClientRejection } from '@/composables/useDomainCommand';
 import { extractErrorMessage } from '@/utils/api-helpers';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import { API } from '@/utils/constants';
 import { parseSpreadsheetFile } from '@/utils/spreadsheet';
 
@@ -208,6 +213,8 @@ const emit = defineEmits(['update:modelValue', 'imported']);
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetch } = useAuth();
+const { publishDomainRefresh } = useAppRefreshBus();
+const importIdem = createIdempotencyKeyTracker();
 
 const step = ref(1);
 const isDragOver = ref(false);
@@ -248,16 +255,41 @@ const parseFile = async (file) => {
       return;
     }
 
-    // 查找列映射（自动匹配表头）
-    const headers = jsonData[0].map((h) => String(h).trim().toLowerCase());
-    const nameIdx = headers.findIndex(
-      (h) => h.includes('名称') || h.includes('name') || h === '客户'
-    );
-    const phoneIdx = headers.findIndex(
-      (h) => h.includes('电话') || h.includes('phone') || h.includes('tel')
-    );
+    // 精确表头列映射：先匹配 company，再排除 company/单位列匹配 name，避免 company_name 抢占客户姓名列
+    const headers = jsonData[0].map((h) => String(h || '').trim().toLowerCase());
     const companyIdx = headers.findIndex(
       (h) => h.includes('公司') || h.includes('company') || h.includes('单位')
+    );
+    const exactNameAliases = new Set([
+      '客户名称',
+      '客户名',
+      '姓名',
+      '名称',
+      '客户',
+      'customer name',
+      'customer_name',
+      'name',
+      'full name',
+      'fullname',
+    ]);
+    let nameIdx = headers.findIndex((h, idx) => idx !== companyIdx && exactNameAliases.has(h));
+    if (nameIdx < 0) {
+      nameIdx = headers.findIndex(
+        (h, idx) =>
+          idx !== companyIdx &&
+          !h.includes('公司') &&
+          !h.includes('company') &&
+          !h.includes('单位') &&
+          (h.includes('姓名') || h.includes('客户') || h.includes('名称') || h.includes('name'))
+      );
+    }
+    const phoneIdx = headers.findIndex(
+      (h) =>
+        h.includes('电话') ||
+        h.includes('手机') ||
+        h.includes('phone') ||
+        h.includes('mobile') ||
+        h.includes('tel')
     );
     const emailIdx = headers.findIndex((h) => h.includes('邮箱') || h.includes('email'));
     const addressIdx = headers.findIndex((h) => h.includes('地址') || h.includes('address'));
@@ -336,11 +368,18 @@ const handleDrop = (e) => {
   if (file) parseFile(file);
 };
 
+const handleModalToggle = (nextValue) => {
+  if (importing.value && !nextValue) return;
+  emit('update:modelValue', nextValue);
+};
+
 const handleCancel = () => {
+  if (importing.value) return;
   if (step.value === 2 && !importResult.value) {
     step.value = 1;
     parsedRows.value = [];
     parseError.value = '';
+    importIdem.reset();
   } else {
     emit('update:modelValue', false);
     resetState();
@@ -365,24 +404,34 @@ const handleConfirmImport = async () => {
 
   try {
     const payload = validRows.value.map(({ _errors, ...rest }) => rest);
+    const idempotencyKey = importIdem.resolve({ action: 'customerImport', rows: payload });
     const res = await authFetch(API.MANAGE_CUSTOMER_IMPORT_CONFIRM, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
       body: JSON.stringify({ rows: payload }),
     });
     const result = await res.json();
 
     if (result.success) {
+      importIdem.reset();
       importResult.value = result.data;
       addToast({ message: result.message, type: 'success' });
+      publishDomainRefresh?.('customers', { action: 'import' });
       emit('imported');
     } else {
+      importIdem.reset();
       addToast({
         message: result.error || result.message || t('common.operationFailed'),
         type: 'error',
       });
     }
   } catch (e) {
+    if (isDefiniteClientRejection(e)) {
+      importIdem.reset();
+    }
     console.error('Import confirm error:', e);
     // authFetch 对 4xx 抛 AppError（携带后端业务文案如"单次导入最多 1000 条"），
     // 必须透出而不是吞成"网络错误"
@@ -399,10 +448,10 @@ const resetState = () => {
   parsedRows.value = [];
   importing.value = false;
   importResult.value = null;
+  importIdem.reset();
 };
 
 // 关闭弹窗时重置状态
-import { watch } from 'vue';
 watch(
   () => props.modelValue,
   (visible) => {

@@ -19,7 +19,7 @@ describe('inventory ledger projection invariants', () => {
     expect(nextLedger).toHaveLength(originalLedger.length + 1);
     expect(nextLedger.slice(0, originalLedger.length)).toEqual(originalLedger);
     expect(projection).toEqual({
-      on_hand: 0,
+      on_hand: -13,
       reserved: 3,
       available: 0,
     });

@@ -55,28 +55,23 @@ searchRoute.get(
     const storeIds = needsOrderScope ? resolveRequestStoreFilter(c) : null;
     const scopeOpt = storeIds !== null ? { storeIds } : undefined;
     let results = [];
-
-    try {
-      if (scope === 'all') {
-        results = await searchRepo.searchAll(query, {
-          ...(scopeOpt || {}),
-          includeFiles: Boolean(domainPerms.files),
-          includeProducts: Boolean(domainPerms.products),
-          includeOrders: Boolean(domainPerms.orders),
-          includeCustomers: Boolean(domainPerms.orders),
-        });
-      } else if (scope === 'products') {
-        results = await searchRepo.searchProducts(query);
-      } else if (scope === 'orders') {
-        results = await searchRepo.searchOrders(query, scopeOpt);
-      } else if (scope === 'customers') {
-        results = await searchRepo.searchCustomers(query, scopeOpt);
-      } else {
-        // 默认搜索文件（向后兼容）
-        results = await searchRepo.searchFiles(query);
-      }
-    } catch (err) {
-      console.error('[search] 搜索失败:', err);
+    if (scope === 'all') {
+      results = await searchRepo.searchAll(query, {
+        ...(scopeOpt || {}),
+        includeFiles: Boolean(domainPerms.files),
+        includeProducts: Boolean(domainPerms.products),
+        includeOrders: Boolean(domainPerms.orders),
+        includeCustomers: Boolean(domainPerms.orders),
+      });
+    } else if (scope === 'products') {
+      results = await searchRepo.searchProducts(query);
+    } else if (scope === 'orders') {
+      results = await searchRepo.searchOrders(query, scopeOpt);
+    } else if (scope === 'customers') {
+      results = await searchRepo.searchCustomers(query, scopeOpt);
+    } else {
+      // 默认搜索文件（向后兼容）
+      results = await searchRepo.searchFiles(query);
     }
 
     return c.json({

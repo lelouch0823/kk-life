@@ -7,8 +7,8 @@ import { API } from '@/utils/constants';
 import { useAuth } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from './useI18n';
-import { isAppError } from '@/utils/app-error';
-import { classifyError } from '@/utils/api-helpers';
+import { useAppRefreshBus } from './useAppRefreshBus';
+import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 
 export interface StoreItem {
   id: string;
@@ -46,6 +46,7 @@ export function useStores() {
   const { authFetchJson } = useAuth();
   const { addToast } = useToast();
   const { t } = useI18n();
+  const { publishDomainRefresh } = useAppRefreshBus();
 
   const stores: Ref<StoreItem[]> = ref([]);
   const loading = ref(false);
@@ -57,6 +58,7 @@ export function useStores() {
     total: 0,
     totalPages: 1,
   });
+  let loadReqId = 0;
 
   const loadStores = async (params: {
     page?: number;
@@ -64,6 +66,7 @@ export function useStores() {
     search?: string;
     includeInactive?: boolean;
   } = {}): Promise<StoreItem[]> => {
+    const reqId = ++loadReqId;
     loading.value = true;
     error.value = '';
     errorCode.value = null;
@@ -79,18 +82,21 @@ export function useStores() {
         data?: StoreItem[];
         pagination?: { page: number; limit: number; total: number; totalPages: number };
       }>(`${API.STORES}${qs ? `?${qs}` : ''}`);
+      if (reqId !== loadReqId) return stores.value;
       stores.value = Array.isArray(res?.data) ? res.data : [];
       if (res?.pagination) {
         pagination.value = res.pagination;
       }
       return stores.value;
     } catch (err: unknown) {
+      if (reqId !== loadReqId) return stores.value;
       errorCode.value = classifyError(err);
-      error.value =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.loadFailed', '加载失败');
+      error.value = extractErrorMessage(err, t('common.loadFailed', '加载失败'));
       return [];
     } finally {
-      loading.value = false;
+      if (reqId === loadReqId) {
+        loading.value = false;
+      }
     }
   };
 
@@ -103,13 +109,12 @@ export function useStores() {
       });
       if (res?.success && res.data) {
         addToast({ message: t('member.storeCreateSuccess', '门店创建成功'), type: 'success' });
+        publishDomainRefresh('stores');
         return res.data;
       }
       return null;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.operationFailed', '操作失败');
-      addToast({ message: msg, type: 'error' });
+      addToast({ message: extractErrorMessage(err, t('common.operationFailed', '操作失败')), type: 'error' });
       return null;
     }
   };
@@ -123,13 +128,12 @@ export function useStores() {
       });
       if (res?.success && res.data) {
         addToast({ message: t('member.storeUpdateSuccess', '门店信息已更新'), type: 'success' });
+        publishDomainRefresh('stores');
         return res.data;
       }
       return null;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.operationFailed', '操作失败');
-      addToast({ message: msg, type: 'error' });
+      addToast({ message: extractErrorMessage(err, t('common.operationFailed', '操作失败')), type: 'error' });
       return null;
     }
   };
@@ -141,13 +145,12 @@ export function useStores() {
       });
       if (res?.success) {
         addToast({ message: t('member.storeDeleteSuccess', '门店已删除'), type: 'success' });
+        publishDomainRefresh('stores');
         return true;
       }
       return false;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.operationFailed', '操作失败');
-      addToast({ message: msg, type: 'error' });
+      addToast({ message: extractErrorMessage(err, t('common.operationFailed', '操作失败')), type: 'error' });
       return false;
     }
   };

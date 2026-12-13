@@ -87,6 +87,7 @@
           :data-testid="`variant-price-${index}`"
           :model-value="row.price ?? ''"
           type="number"
+          numeric
           min="0"
           step="0.01"
           placeholder="0.00"
@@ -106,6 +107,7 @@
           :data-testid="`variant-cost-${index}`"
           :model-value="row.cost_price ?? ''"
           type="number"
+          numeric
           min="0"
           step="0.01"
           placeholder="0.00"
@@ -125,7 +127,9 @@
           :data-testid="`variant-stock-${index}`"
           :model-value="row.stock_quantity ?? ''"
           type="number"
+          numeric
           min="0"
+          step="1"
           placeholder="0"
           size="sm"
           :readonly="isStockReadonly(row)"
@@ -140,7 +144,9 @@
           :data-testid="`variant-alert-${index}`"
           :model-value="row.alert_threshold ?? ''"
           type="number"
+          numeric
           min="0"
+          step="1"
           placeholder="10"
           size="sm"
           @update:model-value="
@@ -196,6 +202,7 @@
           size="sm"
           class="!h-8 !w-8 !px-0 text-danger hover:!bg-danger/10 hover:!text-danger"
           :title="t('common.delete', 'Delete')"
+          :aria-label="t('common.delete', 'Delete')"
           @click="removeVariant(indexSafe(index))"
         >
           <AppIcon name="trash" class="size-4" />
@@ -326,12 +333,20 @@ const applyUpstreamCodes = (nextCodes) => {
   if (idx < 0) return;
   emitNextVariants((list) => {
     if (!list[idx]) return list;
+    const prevCodes = Array.isArray(list[idx].upstream_codes) ? list[idx].upstream_codes : [];
+    const prevPrimary =
+      prevCodes.find((item) => item.is_primary) || prevCodes[0] || null;
     list[idx].upstream_codes = nextCodes;
     const primary =
       nextCodes.find((item) => item.is_primary) || nextCodes[0] || null;
     if (primary && primary.supplier_code) {
       list[idx].supplier_sku = primary.supplier_code;
-    } else if (nextCodes.length === 0) {
+    } else if (
+      nextCodes.length === 0 &&
+      prevPrimary?.supplier_code &&
+      list[idx].supplier_sku === prevPrimary.supplier_code
+    ) {
+      // 仅当当前 supplier_sku 来自原首显上游款号时才清空，保留用户独立填写的 supplier_sku
       list[idx].supplier_sku = '';
     }
     return list;

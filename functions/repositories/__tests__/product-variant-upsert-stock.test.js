@@ -79,7 +79,7 @@ describe('ProductVariantRepository syncVariants stock upsert behavior', () => {
     expect(upsertStmt.sql).not.toContain('stock_quantity = excluded.stock_quantity');
     // 已有变体不再触碰 inventory_balances——库存唯一入口是带台账的业务事件
     const balanceStmt = statements.find((stmt) =>
-      stmt.sql.includes('INSERT INTO inventory_balances')
+      /INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+inventory_balances/i.test(stmt.sql)
     );
     expect(balanceStmt).toBeUndefined();
     // 传入的 stock_quantity 被记录为 ignored 警告
@@ -116,7 +116,7 @@ describe('ProductVariantRepository syncVariants stock upsert behavior', () => {
     // R2：已有变体不改库存——balances 语句不存在；ON CONFLICT 分支不含
     // stock_quantity 更新（INSERT VALUES 携带旧值仅在首建行时生效，无害）
     const balanceStmt = statements.find((stmt) =>
-      stmt.sql.includes('INSERT INTO inventory_balances')
+      /INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+inventory_balances/i.test(stmt.sql)
     );
     expect(balanceStmt).toBeUndefined();
     const conflictClause = upsertStmt.sql.slice(upsertStmt.sql.indexOf('ON CONFLICT'));
@@ -204,7 +204,7 @@ describe('ProductVariantRepository syncVariants stock upsert behavior', () => {
 
     const statements = db.batch.mock.calls[0][0];
     const balanceStmt = statements.find((stmt) =>
-      stmt.sql.includes('INSERT INTO inventory_balances')
+      /INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+inventory_balances/i.test(stmt.sql)
     );
     expect(balanceStmt).toBeDefined();
     expect(balanceStmt.params).toContain('v-3');

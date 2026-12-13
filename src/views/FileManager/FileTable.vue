@@ -12,8 +12,7 @@
     >
       <template #cell-name="{ row }">
         <div class="flex items-center gap-3">
-          <!-- Checkbox：自绘复选框必须暴露 checkbox 语义与键盘路径，
-               否则键盘用户完全无法多选文件 -->
+          <!-- Checkbox：暴露标准 checkbox 语义与键盘路径 -->
           <div
             role="checkbox"
             tabindex="0"
@@ -25,11 +24,16 @@
                 ? 'border-primary bg-primary text-(--text-inverse)'
                 : 'border-(--border-color) bg-(--bg-card) group-hover:border-(--text-secondary)',
             ]"
-            @click.stop="$emit('toggle', row)"
-            @keydown.enter.prevent="$emit('toggle', row)"
-            @keydown.space.prevent="$emit('toggle', row)"
+            @click.stop="$emit('toggle-select', row)"
+            @keydown.enter.prevent.stop="$emit('toggle-select', row)"
+            @keydown.space.prevent.stop="$emit('toggle-select', row)"
           >
-            <AppIcon v-if="selectedIds.has(row.id)" name="check" class="size-3.5" aria-hidden="true" />
+            <AppIcon
+              v-if="selectedIds.has(row.id)"
+              name="check"
+              class="size-3.5"
+              aria-hidden="true"
+            />
           </div>
 
           <!-- Thumbnail -->
@@ -57,11 +61,11 @@
         <span class="font-mono text-(--text-secondary)">{{ formatSize(value) }}</span>
       </template>
 
-      <template #cell-type="{ value }">
+      <template #cell-type="{ value, row }">
         <span
           class="inline-flex rounded bg-(--bg-muted) px-2 py-0.5 text-xs text-(--text-secondary)"
         >
-          {{ formatFileTypeLabel(value) }}
+          {{ formatFileTypeLabel(row.mimeType || row.mime_type || value) }}
         </span>
       </template>
 
@@ -70,12 +74,15 @@
       </template>
 
       <template #cell-actions="{ row }">
-        <div class="flex justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+        <div
+          class="flex justify-end gap-1 opacity-100 transition-opacity lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
+        >
           <AppButton
             variant="ghost"
             size="sm"
             class="!size-8 !p-1.5"
             :title="t('fileManager.actions.share')"
+            :aria-label="t('fileManager.actions.share')"
             @click.stop="$emit('share', row)"
           >
             <template #icon-left>
@@ -86,6 +93,8 @@
             variant="ghost"
             size="sm"
             class="!size-8 !p-1.5"
+            :title="t('fileManager.moreActions')"
+            :aria-label="t('fileManager.moreActions')"
             @click.stop="$emit('context-menu', $event, row)"
           >
             <template #icon-left>
@@ -101,7 +110,7 @@
 <script setup>
 import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
-import { useFileManager } from '@/composables/useFileManager';
+import { formatSize, formatDate, isImage } from '@/utils/formatters';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppTable from '@/components/ui/AppTable.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -119,19 +128,9 @@ defineProps({
   },
 });
 
-defineEmits([
-  'share',
-  'move',
-  'delete',
-  'context-menu',
-  'select',
-  'toggle-select',
-  'preview',
-  'toggle',
-]);
+defineEmits(['share', 'move', 'delete', 'context-menu', 'select', 'toggle-select', 'preview']);
 
 const { t } = useI18n();
-const { formatSize, formatDate, isImage } = useFileManager();
 
 const columns = computed(() => [
   { key: 'name', label: t('fileManager.table.name') },

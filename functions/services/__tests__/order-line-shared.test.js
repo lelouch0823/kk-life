@@ -4,6 +4,8 @@ import {
   buildOrderLineProjectionStatement,
   parsePositiveLineCommandQuantity,
   queryInventoryBalance,
+  queryOrderLineCandidates,
+  resolveCompatibilityOrderLine,
 } from '../order-line-shared.js';
 
 describe('order-line-shared', () => {
@@ -90,5 +92,63 @@ describe('order-line-shared', () => {
     const sql = prepare.mock.calls[0][0];
     expect(sql).toContain('o.archived_at IS NULL');
     expect(sql).toContain("o.status NOT IN ('void', 'rejected')");
+  });
+
+  it('excludes fulfilled and delivered when guardActiveOrder + excludeTerminalStatuses or guardUnshippedOrder is enabled', () => {
+    const bind = vi.fn(() => ({ sql: 'bound' }));
+    const prepare = vi.fn(() => ({ bind }));
+
+    buildOrderLineProjectionStatement(
+      { prepare },
+      { id: 'line-1', order_id: 'order-1', display_status: 'ready' },
+      { id: 'line-1', order_id: 'order-1' },
+      123,
+      { guardActiveOrder: true, excludeTerminalStatuses: true }
+    );
+    expect(prepare.mock.calls[0][0]).toContain(
+      "o.status NOT IN ('void', 'rejected', 'fulfilled', 'delivered')"
+    );
+
+    buildOrderLineProjectionStatement(
+      { prepare },
+      { id: 'line-1', order_id: 'order-1', shipped_qty: 2, display_status: 'partial_shipped' },
+      { id: 'line-1', order_id: 'order-1' },
+      123,
+      { guardUnshippedOrder: true }
+    );
+    expect(prepare.mock.calls[1][0]).toContain(
+      "o.status NOT IN ('void', 'rejected', 'fulfilled', 'delivered')"
+    );
+  });
+
+  it('rejects unsupported selectColumns in queryOrderLineCandidates and resolves single compatibility line', async () => {
+    const db = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          all: vi.fn(async () => ({ results: [{ id: 'line-1', order_id: 'o1' }] })),
+        })),
+      })),
+    };
+
+    await expect(
+      queryOrderLineCandidates(db, { orderId: 'o1' }, true, {
+        selectColumns: 'id; DROP TABLE orders; --',
+      })
+    ).rejects.toThrow('Unsupported order_lines select column');
+
+    await expect(
+      queryOrderLineCandidates(db, { orderId: 'o1' }, true, {
+        selectColumns: 'id, unit_cost',
+      })
+    ).rejects.toThrow('Unsupported order_lines select column');
+
+    await expect(
+      queryOrderLineCandidates(db, { orderId: 'o1' }, true, {
+        selectColumns: 'id, snapshot_name, snapshot_sku, snapshot_specs, snapshot_image, unit_price',
+      })
+    ).resolves.toEqual([{ id: 'line-1', order_id: 'o1' }]);
+
+    const line = await resolveCompatibilityOrderLine(db, 'o1', { variantId: 'v1' });
+    expect(line).toEqual({ id: 'line-1', order_id: 'o1' });
   });
 });

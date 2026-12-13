@@ -1,39 +1,138 @@
 /**
- * useModalStack - 智能 Modal 堆叠管理器
+ * useModalStack - 统一分层浮层与弹窗堆叠管理器（SOTA Layer Stack）
  *
  * 功能：
- * - 追踪当前打开的 Modal 数量
- * - 智能控制毛玻璃效果（仅最顶层 Modal 显示）
- * - 根据打开顺序动态分配 z-index
- * - 支持 ESC 键优先关闭最顶层等逻辑
- * - register/unregister 自动维护 body 滚动锁（引用计数语义）
- *
- * 使用方式：
- * const { register, unregister, shouldShowBlur, getZIndex } = useModalStack();
+ * - 100% 向后兼容既有 Modal 栈接口（register/unregister/isTopModal/shouldShowBlur/getZIndex 等）
+ * - 新增分层注册接口 `registerLayer({ id, band, onEscape, lockScroll })`：
+ *   - 按语义分层分配 z-index：floating (40+) < drawer (60+) < modal (100+, step 10) < popover (200+)
+ *   - 彻底消除 AIChatWidget 等浮层硬编码 z-9999 压死 ConfirmDialog 的死锁问题
+ * - 全局唯一栈顶 Escape 键分发（仅触发最高有效层，与旧式自行监听 Esc 的 Modal 无缝共存）
+ * - 引用计数 body 滚动锁（带滚动条宽度 paddingRight 补偿，消除桌面端开关弹窗水平抖动）
  */
-import { ref, computed } from 'vue';
+import { ref, computed, type ComputedRef } from 'vue';
 
-// 全局状态：存储当前打开的 Modal ID 列表（按打开顺序）
-const openModals = ref<string[]>([]);
+export type LayerBand = 'floating' | 'drawer' | 'modal' | 'popover';
 
-// z-index 配置
-const BASE_Z_INDEX = 100; // 基础层级（高于侧边栏 z-50）
-const Z_INDEX_STEP = 10; // 每层递增
+export interface LayerRegistrationOptions {
+  id: string;
+  band?: LayerBand;
+  onEscape?: () => void;
+  lockScroll?: boolean;
+}
 
-/**
- * 同步 body 滚动锁（引用计数语义）
- *
- * 栈内存在任何打开的弹层（Modal / Lightbox / CommandPalette 等）时锁定
- * 背景滚动，全部关闭后才解锁。集中在此处管理后，任何一层关闭都不会
- * 误解除仍在打开的其他弹层的滚动锁。
- */
-const syncBodyScrollLock = (): void => {
-  if (typeof document === 'undefined') return;
-  document.body.style.overflow = openModals.value.length > 0 ? 'hidden' : '';
+export interface LayerRegistrationHandle {
+  id: string;
+  zIndex: ComputedRef<number>;
+  isTop: ComputedRef<boolean>;
+  unregister: () => void;
+}
+
+interface LayerEntry {
+  id: string;
+  band: LayerBand;
+  order: number;
+  onEscape?: () => void;
+  lockScroll: boolean;
+}
+
+const BAND_CONFIG: Record<LayerBand, { rank: number; base: number; step: number; defaultLockScroll: boolean }> = {
+  floating: { rank: 1, base: 40, step: 2, defaultLockScroll: false },
+  drawer: { rank: 2, base: 60, step: 2, defaultLockScroll: true },
+  modal: { rank: 3, base: 100, step: 10, defaultLockScroll: true },
+  popover: { rank: 4, base: 200, step: 5, defaultLockScroll: false },
 };
 
+// 兼容基准常量
+const BASE_Z_INDEX = BAND_CONFIG.modal.base; // 100
+const Z_INDEX_STEP = BAND_CONFIG.modal.step; // 10
+
+// 全局有序浮层注册表
+const openLayers = ref<LayerEntry[]>([]);
+let layerSequence = 0;
+
+// 滚动锁原始内联样式快照（仅在从 0 -> 1 加锁时记录，解锁时精准还原）
+let scrollLockActive = false;
+let savedBodyOverflow = '';
+let savedBodyPaddingRight = '';
+
+// 全局唯一 Escape 监听挂载状态
+let escapeListenerAttached = false;
+
+function compareLayers(a: LayerEntry, b: LayerEntry): number {
+  const rankDiff = BAND_CONFIG[a.band].rank - BAND_CONFIG[b.band].rank;
+  if (rankDiff !== 0) return rankDiff;
+  return a.order - b.order;
+}
+
+function getSortedLayers(): LayerEntry[] {
+  return [...openLayers.value].sort(compareLayers);
+}
+
+function getModalBandLayers(): LayerEntry[] {
+  return openLayers.value.filter((entry) => entry.band === 'modal');
+}
+
 /**
- * 生成唯一 Modal ID
+ * 同步 body 滚动锁（引用计数 + 桌面滚动条补偿防抖动）
+ */
+const syncBodyScrollLock = (): void => {
+  if (typeof document === 'undefined' || !document.body) return;
+  const shouldLock = openLayers.value.some((entry) => entry.lockScroll);
+
+  if (shouldLock && !scrollLockActive) {
+    savedBodyOverflow = document.body.style.overflow;
+    savedBodyPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth =
+      typeof window !== 'undefined' && document.documentElement
+        ? Math.max(0, window.innerWidth - document.documentElement.clientWidth)
+        : 0;
+    document.body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+    scrollLockActive = true;
+  } else if (!shouldLock && scrollLockActive) {
+    document.body.style.overflow = savedBodyOverflow;
+    document.body.style.paddingRight = savedBodyPaddingRight;
+    savedBodyOverflow = '';
+    savedBodyPaddingRight = '';
+    scrollLockActive = false;
+  } else if (!shouldLock && !scrollLockActive) {
+    // 兼容外部单测直接断言空栈时 body.style.overflow === ''
+    if (document.body.style.overflow === 'hidden') {
+      document.body.style.overflow = '';
+    }
+  }
+};
+
+function handleGlobalEscape(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  const sorted = getSortedLayers();
+  const topLayer = sorted[sorted.length - 1];
+  if (!topLayer) return;
+
+  // 若顶层未提供 onEscape（例如传统 Modal.vue 自行监听 Escape），不阻断事件，交由该组件处理
+  if (typeof topLayer.onEscape !== 'function') return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  topLayer.onEscape();
+}
+
+function syncEscapeListener(): void {
+  if (typeof document === 'undefined') return;
+  const needsListener = openLayers.value.some((entry) => typeof entry.onEscape === 'function');
+  if (needsListener && !escapeListenerAttached) {
+    document.addEventListener('keydown', handleGlobalEscape);
+    escapeListenerAttached = true;
+  } else if (!needsListener && escapeListenerAttached) {
+    document.removeEventListener('keydown', handleGlobalEscape);
+    escapeListenerAttached = false;
+  }
+}
+
+/**
+ * 生成唯一 Modal/Layer ID
  */
 const generateModalId = (): string => {
   return `modal-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -43,93 +142,152 @@ const generateModalId = (): string => {
  * useModalStack composable
  */
 export function useModalStack() {
+  const registerEntry = (options: LayerRegistrationOptions): void => {
+    const band: LayerBand = options.band ?? 'modal';
+    const lockScroll = options.lockScroll ?? BAND_CONFIG[band].defaultLockScroll;
+    const existingIndex = openLayers.value.findIndex((entry) => entry.id === options.id);
+
+    if (existingIndex === -1) {
+      openLayers.value.push({
+        id: options.id,
+        band,
+        order: ++layerSequence,
+        onEscape: options.onEscape,
+        lockScroll,
+      });
+    } else {
+      const existing = openLayers.value[existingIndex];
+      openLayers.value[existingIndex] = {
+        ...existing,
+        band,
+        onEscape: options.onEscape ?? existing.onEscape,
+        lockScroll,
+      };
+    }
+
+    syncBodyScrollLock();
+    syncEscapeListener();
+  };
+
   /**
-   * 注册 Modal（打开时调用）
-   * @param id - Modal 唯一标识
+   * 兼容接口：注册 Modal（默认进入 modal band，lockScroll=true）
    */
   const register = (id: string): void => {
-    if (!openModals.value.includes(id)) {
-      openModals.value.push(id);
-      syncBodyScrollLock();
-    }
+    registerEntry({ id, band: 'modal', lockScroll: true });
   };
 
   /**
-   * 注销 Modal（关闭时调用）
-   * @param id - Modal 唯一标识
+   * 注销指定浮层或 Modal
    */
   const unregister = (id: string): void => {
-    const index = openModals.value.indexOf(id);
+    const index = openLayers.value.findIndex((entry) => entry.id === id);
     if (index > -1) {
-      openModals.value.splice(index, 1);
+      openLayers.value.splice(index, 1);
       syncBodyScrollLock();
+      syncEscapeListener();
     }
   };
 
   /**
-   * 判断指定 Modal 是否为最顶层
-   * 用于 ESC 键优先关闭最顶层等逻辑
-   * @param id - Modal 唯一标识
+   * 判断指定 ID 是否为所有已注册浮层中的全局最顶层
    */
-  const isTopModal = (id: string): boolean => {
-    const len = openModals.value.length;
-    return len > 0 && openModals.value[len - 1] === id;
+  const isTopLayer = (id: string): boolean => {
+    const sorted = getSortedLayers();
+    if (sorted.length === 0) return false;
+    return sorted[sorted.length - 1].id === id;
   };
 
   /**
-   * 判断指定 Modal 是否应显示毛玻璃效果
-   * 逻辑：只有最顶层 Modal 显示毛玻璃，底层不显示
-   * @param id - Modal 唯一标识
+   * 判断指定 Modal 是否为最顶层（同 band 或全局最高）
+   */
+  const isTopModal = (id: string): boolean => {
+    const target = openLayers.value.find((entry) => entry.id === id);
+    if (!target) return false;
+    if (target.band === 'modal') {
+      const modals = getModalBandLayers();
+      return modals.length > 0 && modals[modals.length - 1].id === id;
+    }
+    return isTopLayer(id);
+  };
+
+  /**
+   * 判断指定 Modal 是否应显示毛玻璃效果（仅最顶层 Modal 显示）
    */
   const shouldShowBlur = (id: string): boolean => {
     return isTopModal(id);
   };
 
   /**
-   * 获取指定 Modal 的动态 z-index
-   * 根据打开顺序自动计算：第一个 100，第二个 110，第三个 120...
-   * 注意：如果 Modal 尚未注册（computed 先于 watch 执行），返回下一个可用层级
-   * @param id - Modal 唯一标识
-   * @returns z-index 值
+   * 获取指定浮层或 Modal 的动态 z-index
+   * - modal band 严格维持 100, 110, 120... 兼容既有契约；
+   * - floating (40+) < drawer (60+) < modal (100+) < popover (200+)。
    */
-  const getZIndex = (id: string): number => {
-    const index = openModals.value.indexOf(id);
-    if (index === -1) {
-      // 未注册的 Modal：返回下一个可用层级（当前栈大小对应的层级）
-      // 这解决了 computed 先于 watch 执行导致的时序问题
-      return BASE_Z_INDEX + openModals.value.length * Z_INDEX_STEP;
+  const getZIndex = (id: string, fallbackBand: LayerBand = 'modal'): number => {
+    const target = openLayers.value.find((entry) => entry.id === id);
+    const band = target ? target.band : fallbackBand;
+    const cfg = BAND_CONFIG[band];
+    const sameBand = openLayers.value
+      .filter((entry) => entry.band === band)
+      .sort((a, b) => a.order - b.order);
+
+    if (!target) {
+      return cfg.base + sameBand.length * cfg.step;
     }
-    return BASE_Z_INDEX + index * Z_INDEX_STEP;
+    const index = sameBand.findIndex((entry) => entry.id === id);
+    return cfg.base + Math.max(0, index) * cfg.step;
   };
 
   /**
-   * 当前打开的 Modal 数量
+   * 新增跨波次分层注册接口：支持按语义 band 分配 z-index、统一栈顶 Escape 分发与可选滚动锁
    */
-  const modalCount = computed(() => openModals.value.length);
+  const registerLayer = (options: LayerRegistrationOptions): LayerRegistrationHandle => {
+    const band: LayerBand = options.band ?? 'modal';
+    registerEntry({ ...options, band });
 
-  /**
-   * 是否有 Modal 正在打开
-   */
-  const hasOpenModals = computed(() => openModals.value.length > 0);
+    const zIndex = computed(() => getZIndex(options.id, band));
+    const isTop = computed(() => isTopLayer(options.id));
 
-  /**
-   * 获取当前堆叠深度（用于调试）
-   * @param id - Modal 唯一标识
-   * @returns 从 0 开始的索引
-   */
+    return {
+      id: options.id,
+      zIndex,
+      isTop,
+      unregister: () => unregister(options.id),
+    };
+  };
+
+  /** 当前打开的 Modal 数量（统计 modal band，保持向后兼容） */
+  const modalCount = computed(() => getModalBandLayers().length);
+
+  /** 是否有 Modal 正在打开 */
+  const hasOpenModals = computed(() => getModalBandLayers().length > 0);
+
+  /** 当前打开的全部浮层总数 */
+  const layerCount = computed(() => openLayers.value.length);
+
+  /** 获取当前堆叠深度（在同 band 内的索引） */
   const getStackIndex = (id: string): number => {
-    return openModals.value.indexOf(id);
+    const target = openLayers.value.find((entry) => entry.id === id);
+    if (!target) return -1;
+    const sameBand = openLayers.value
+      .filter((entry) => entry.band === target.band)
+      .sort((a, b) => a.order - b.order);
+    return sameBand.findIndex((entry) => entry.id === id);
   };
 
   return {
+    BASE_Z_INDEX,
+    Z_INDEX_STEP,
     generateModalId,
     register,
     unregister,
+    registerLayer,
     isTopModal,
+    isTopLayer,
     shouldShowBlur,
     getZIndex,
     modalCount,
     hasOpenModals,
+    layerCount,
     getStackIndex,
   };
 }

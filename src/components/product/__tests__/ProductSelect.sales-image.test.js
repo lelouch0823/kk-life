@@ -6,6 +6,7 @@ import ProductSelect from '../ProductSelect.vue';
 const salesProducts = ref([]);
 const adminProducts = ref([]);
 const adminError = ref('');
+const adminErrorCode = ref(null);
 
 const mocks = vi.hoisted(() => ({
   loadSalesProducts: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('@/composables/useProducts', () => ({
     loadProducts: mocks.loadProducts,
     loading: ref(false),
     error: adminError,
+    errorCode: adminErrorCode,
   }),
 }));
 
@@ -57,6 +59,7 @@ describe('ProductSelect sales image rendering', () => {
     ];
     adminProducts.value = [];
     adminError.value = '';
+    adminErrorCode.value = null;
   });
 
   it('keeps absolute sales product image urls intact', async () => {
@@ -111,8 +114,42 @@ describe('ProductSelect sales image rendering', () => {
     await wrapper.get('[data-testid="unified-product-retry"]').trigger('click');
 
     expect(mocks.loadProducts).toHaveBeenCalledTimes(2);
-    expect(mocks.loadProducts).toHaveBeenNthCalledWith(1, { search: 'desk', limit: 10, page: 1 });
-    expect(mocks.loadProducts).toHaveBeenNthCalledWith(2, { search: 'desk', limit: 10, page: 1 });
+    expect(mocks.loadProducts).toHaveBeenNthCalledWith(1, {
+      search: 'desk',
+      limit: 10,
+      page: 1,
+      includeFilters: false,
+    });
+    expect(mocks.loadProducts).toHaveBeenNthCalledWith(2, {
+      search: 'desk',
+      limit: 10,
+      page: 1,
+      includeFilters: false,
+    });
+  });
+
+  it('renders graceful permission hint when admin role lacks products:manage (403)', async () => {
+    mocks.loadProducts.mockImplementation(async () => {
+      adminError.value = '权限不足';
+      adminErrorCode.value = 'FORBIDDEN';
+      return false;
+    });
+
+    const wrapper = mount(ProductSelect, {
+      props: { mode: 'admin' },
+      global: {
+        stubs: {
+          AppIcon: { template: '<div />' },
+          AppImage: { template: '<img />' },
+        },
+      },
+    });
+
+    await wrapper.find('input').trigger('focus');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-testid="unified-product-forbidden"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="unified-product-retry"]').exists()).toBe(false);
   });
 
   it('loads sales products without url token on focus and search input', async () => {

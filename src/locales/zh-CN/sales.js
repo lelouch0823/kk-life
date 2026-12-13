@@ -143,6 +143,7 @@ export default {
     layoutRow: '切换列表详情视图',
     sortMenuAria: '排序选项',
     closeSortMenu: '关闭排序菜单',
+    liveSuggestAria: '实时搜索联想',
   },
   bag: {
     title: '预订袋',
@@ -201,6 +202,8 @@ export default {
     storeStockExactPill: '{name} {count} 件',
     storeStockZeroPill: '{name} 无现货',
     storeStockAvailablePill: '{name} · 有货',
+    autoSwitchVariantHint: '选择将自动切换至可用规格组合',
+    autoSwitchedVariantToast: '已自动切换至可用规格组合：{spec}',
   },
   preorder: {
     title: '创建销售预订单',
@@ -273,6 +276,7 @@ export default {
     lineLiveStockPill: '当前实时现货 {count} 件',
     metricPreordered: '预订',
     duplicatedToBagToast: '已将该预订单的 {count} 款商品载入预订袋，可调整数量后重新提交',
+    duplicatedTruncatedToast: '已载入前 {added} 款至预订袋（受单次最多 {max} 款限制，已跳过 {skipped} 款）',
     viewStats: '业绩统计',
     clearFilterShowAll: '清除筛选查看全部',
     filteredEmptyTitle: '当前筛选下暂无预订单',
@@ -381,6 +385,12 @@ export default {
     emptyTitle: '未找到匹配的相似商品',
     emptyDesc: '可尝试放大框选单件器皿主体，或清除部分筛选条件后重试。',
     switchToTextBtn: '改用文字/拼音搜索',
+    cropBoxAria: '商品主体选框，可使用方向键微调位置，按住 Shift 加方向键缩放',
+    handleNw: '调整选框左上角',
+    handleNe: '调整选框右上角',
+    handleSw: '调整选框左下角',
+    handleSe: '调整选框右下角',
+    previewLoadFailed: '图片预览加载失败，请重新选图',
   },
   favorites: {
     title: '我的收藏',
@@ -390,6 +400,9 @@ export default {
     unfavoriteAria: '取消收藏',
     addedToast: '已加入收藏',
     removedToast: '已取消收藏',
+    invalidProduct: '无效的商品',
+    toggleFailed: '收藏操作失败，请重试',
+    loadFailed: '加载收藏列表失败',
     emptySearchTitle: '未找到匹配的收藏商品',
     emptySearchDesc: '可尝试换个关键词或清空搜索条件',
     emptyAllTitle: '还没有收藏任何商品',
@@ -400,5 +413,15 @@ export default {
     viewModeAria: '切换视图模式',
     gridView: '网格视图',
     listView: '列表视图',
+  },
+  notifications: {
+    enablePushHint: '开启桌面提醒，不错过订单审核反馈',
+    enablePushBtn: '开启提醒',
+  },
+  errors: {
+    authUnavailableTitle: '暂时无法连接销售工作台',
+    loadProductsFailed: '商品加载失败，请重试',
+    loadProductFailed: '商品详情加载失败',
+    visualSearchFailed: '以图搜图失败，请重试',
   },
 };

@@ -1,5 +1,6 @@
 import { AppError } from '../errors.js';
 import { isD1QuotaExceededError } from '../../db/errors.js';
+import { redactSensitiveText } from '../../../api/utils/sanitize.js';
 import {
   getAuditScheduler,
   getRequestAuditContext,
@@ -10,20 +11,69 @@ import {
   shouldAuditRequest,
 } from '../_shared/audit-helpers.js';
 
+const LEGACY_ERROR_STATUS_MAP = Object.freeze({
+  ValidationError: 400,
+  AuthenticationError: 401,
+  AuthorizationError: 403,
+  NotFoundError: 404,
+  ConflictError: 409,
+  RateLimitError: 429,
+});
+
 /**
  * 全局错误处理句柄 (app.onError)
- * 接管所有抛出的异常并标准化返回
+ *
+ * 安全红线（CORE-09 / CORE-17）：
+ * 1. 仅 `err instanceof AppError` 或显式白名单 `LEGACY_ERROR_STATUS_MAP[err.name]` 视为客户端安全错误；
+ *    严禁因第三方错误对象偶然带 `err.statusCode`（鸭子类型）而对外泄露原始内部 `err.message`。
+ * 2. 写入 `audit_logs.metadata.error_detail` 与控制台日志的异常消息必须经 `redactSensitiveText` 值级脱敏。
  */
 export function errorHandler(err, c) {
-  // 获取 trace ID（由 traceIdMiddleware 设置）
   const traceId = c.get('traceId') || null;
+  const isD1QuotaError = isD1QuotaExceededError(err);
+
+  const isTrustedDomainError =
+    err instanceof AppError ||
+    Boolean(err?.name && Object.prototype.hasOwnProperty.call(LEGACY_ERROR_STATUS_MAP, err.name));
+
+  const resolvedStatus = isD1QuotaError
+    ? 503
+    : isTrustedDomainError
+      ? Number(err.statusCode) || LEGACY_ERROR_STATUS_MAP[err.name] || 500
+      : 500;
+  const status = Number.isInteger(resolvedStatus) && resolvedStatus >= 400 && resolvedStatus <= 599
+    ? resolvedStatus
+    : 500;
+
+  const errorCode = isD1QuotaError
+    ? 'D1_QUOTA_EXCEEDED'
+    : isTrustedDomainError
+      ? err.code || err.name || 'APP_ERROR'
+      : 'INTERNAL_ERROR';
+
+  const message = isD1QuotaError
+    ? '数据库读写额度已达上限，请升级 Cloudflare D1 套餐或等待次日 00:00 UTC 重置后再试'
+    : !isTrustedDomainError || (status >= 500 && !(err instanceof AppError))
+      ? 'Internal Server Error'
+      : err.message || 'Internal Server Error';
+
+  const sanitizedMessage = redactSensitiveText(err?.message || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
 
   console.error(
-    '[GlobalErrorHandler]',
-    err.name,
-    err.message,
-    traceId ? `[traceId=${traceId}]` : '',
-    err.stack
+    JSON.stringify({
+      ts: new Date().toISOString(),
+      component: 'GlobalErrorHandler',
+      traceId,
+      method: c.req.method,
+      path: c.req.path,
+      status,
+      errorCode,
+      errorName: err?.name || 'Error',
+      message: sanitizedMessage,
+    })
   );
 
   // 将 trace ID 附加到 Sentry 事件（如果 Sentry 已初始化）
@@ -36,32 +86,6 @@ export function errorHandler(err, c) {
   } catch {
     // Sentry 不可用时静默忽略
   }
-
-  // 根据错误类型确定状态码 (保留对旧报错的兼容性)
-  const statusMap = {
-    ValidationError: 400,
-    AuthenticationError: 401,
-    AuthorizationError: 403,
-    NotFoundError: 404,
-    ConflictError: 409,
-    RateLimitError: 429,
-  };
-
-  const isD1QuotaError = isD1QuotaExceededError(err);
-  const status = isD1QuotaError ? 503 : err.statusCode || statusMap[err.name] || 500;
-  // AppError 体系的 message 是面向客户端的业务文案；其余未预期异常一律隐藏细节，
-  // 防止内部错误信息（如驱动层异常文本）泄露给调用方。
-  const isAppError = err instanceof AppError || err.statusCode || statusMap[err.name];
-  const message = isD1QuotaError
-    ? '数据库读写额度已达上限，请升级 Cloudflare D1 套餐或等待次日 00:00 UTC 重置后再试'
-    : status >= 500 && !isAppError
-      ? 'Internal Server Error'
-      : err.message || 'Internal Server Error';
-  const errorCode = isD1QuotaError
-    ? 'D1_QUOTA_EXCEEDED'
-    : isAppError
-      ? err.code || err.name
-      : 'INTERNAL_ERROR';
 
   if (shouldAuditRequest(c.req.method, c.req.path) && c.env?.DB && !c.get('auditFailureRecorded')) {
     const auditContext = getRequestAuditContext(c);
@@ -86,9 +110,9 @@ export function errorHandler(err, c) {
           error_code: errorCode,
           status,
           error_name: err?.name || 'Error',
-          ...(status >= 500 && err?.message
+          ...(status >= 500 && sanitizedMessage
             ? {
-                error_detail: String(err.message).replace(/\s+/g, ' ').trim().slice(0, 200),
+                error_detail: sanitizedMessage,
               }
             : {}),
         },
@@ -104,8 +128,8 @@ export function errorHandler(err, c) {
       error: message,
       code: errorCode,
       ...(traceId && { traceId }),
-      // M06: 仅在明确配置为开发环境时才泄露堆栈，默认不泄露
-      ...(c.env?.ENVIRONMENT === 'development' && { stack: err.stack }),
+      // 仅在明确配置为开发环境时才返回堆栈
+      ...(c.env?.ENVIRONMENT === 'development' && { stack: err?.stack }),
     },
     status
   );

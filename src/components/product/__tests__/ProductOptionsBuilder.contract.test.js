@@ -57,8 +57,15 @@ describe('ProductOptionsBuilder event contract', () => {
     expect(wrapper.emitted('remove-option')?.[0]).toEqual([0]);
 
     const appInputs = wrapper.findAllComponents(AppInputStub);
-    await appInputs[0].vm.$emit('update:modelValue', 'Color');
-    expect(wrapper.emitted('generate-variants')).toHaveLength(1);
+    // 规格名输入阶段不触发整表重建，失焦时通过 rename-option 无损迁移
+    await appInputs[0].vm.$emit('update:modelValue', 'Colour');
+    expect(wrapper.emitted('generate-variants')).toBeUndefined();
+    expect(wrapper.emitted('rename-option')).toBeUndefined();
+
+    await appInputs[0].vm.$emit('blur');
+    expect(wrapper.emitted('rename-option')?.[0]).toEqual([
+      { index: 0, oldName: 'Color', newName: 'Colour' },
+    ]);
 
     const enterEvent = { key: 'Enter', preventDefault: vi.fn() };
     await appInputs[1].vm.$emit('keydown', enterEvent);

@@ -11,7 +11,7 @@
   >
     <template #toolbar>
       <div
-        class="mb-3 flex flex-col gap-2 border-b border-(--border-color)/35 px-1 pb-3 lg:flex-row lg:items-center lg:justify-between"
+        class="mb-3 flex flex-col gap-3 border-b border-(--border-color)/35 px-1 pb-3 lg:flex-row lg:items-center lg:justify-between"
       >
         <div>
           <h3 class="text-sm font-semibold text-(--text-main)">
@@ -21,8 +21,20 @@
             {{ t('purchaseOrder.ui.tableHint') }}
           </p>
         </div>
-        <div class="text-xs text-(--text-secondary) lg:text-right">
-          {{ t('purchaseOrder.ui.liveHint') }}
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center lg:justify-end">
+          <div class="w-full sm:w-64">
+            <SearchInput
+              :model-value="searchQuery"
+              data-testid="purchase-order-list-search"
+              :placeholder="t('purchaseOrder.filter.searchPlaceholder', '搜索采购单号或备注...')"
+              :debounce="250"
+              @update:model-value="$emit('update:search-query', $event)"
+              @search="$emit('search', $event)"
+            />
+          </div>
+          <div class="text-xs text-(--text-secondary) lg:text-right">
+            {{ t('purchaseOrder.ui.liveHint') }}
+          </div>
         </div>
       </div>
     </template>
@@ -91,6 +103,7 @@
 
 <script setup>
 import AppTable from '@/components/ui/AppTable.vue';
+import SearchInput from '@/components/ui/SearchInput.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { useI18n } from '@/composables/useI18n';
 import { formatPurchaseOrderStatusLabel } from '@/utils/display-labels';
@@ -109,6 +122,10 @@ defineProps({
     default: false,
   },
   emptyText: {
+    type: String,
+    default: '',
+  },
+  searchQuery: {
     type: String,
     default: '',
   },
@@ -142,8 +159,7 @@ defineProps({
   },
 });
 
-defineEmits(['row-click']);
+defineEmits(['row-click', 'update:search-query', 'search']);
 
 const { t } = useI18n();
-
 </script>

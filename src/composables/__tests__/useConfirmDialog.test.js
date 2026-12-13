@@ -78,4 +78,26 @@ describe('useConfirmDialog', () => {
     expect(confirmData.value.type).toBe('primary');
     expect(confirmData.value.message).toBe('');
   });
+
+  it('prevents re-entrant concurrent handleConfirm executions while loading', async () => {
+    let resolveConfirm;
+    const onConfirm = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve;
+        })
+    );
+    const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
+    askConfirm({ title: '防重提交', onConfirm });
+
+    const first = handleConfirm();
+    const second = handleConfirm();
+    expect(confirmData.value.loading).toBe(true);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    resolveConfirm();
+    await Promise.all([first, second]);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(confirmData.value.show).toBe(false);
+  });
 });

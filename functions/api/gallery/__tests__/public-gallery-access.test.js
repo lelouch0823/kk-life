@@ -65,7 +65,7 @@ function createDb({ password = 'secret' } = {}) {
 }
 
 describe('public gallery access api', () => {
-  it('caps public response caching to the signed url lifetime', async () => {
+  it('never caches 401 password-required responses publicly (CAT-08)', async () => {
     const response = await onRequestGet({
       env: {
         DB: createDb(),
@@ -76,9 +76,7 @@ describe('public gallery access api', () => {
     });
 
     expect(response.status).toBe(401);
-    expect(response.headers.get('Cache-Control')).toBe(
-      'public, max-age=900, stale-while-revalidate=0'
-    );
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
   });
 
   it('does not accept password from query string anymore', async () => {
@@ -118,7 +116,7 @@ describe('public gallery access api', () => {
     const payload = await response.json();
     expect(payload.data.files[0].url).toContain('/file/file-1');
     expect(payload.data.files[0].url).toContain('access=');
-    expect(response.headers.get('Cache-Control')).toBe('no-store, max-age=0');
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
   });
 
   it('returns 400 for malformed password JSON', async () => {

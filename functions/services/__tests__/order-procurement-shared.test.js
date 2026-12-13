@@ -183,7 +183,23 @@ describe('order-procurement-shared', () => {
     expect(db.prepare).not.toHaveBeenCalled();
   });
 
-  it('falls back to a direct command cleanup delete statement when the repo helper is unavailable', async () => {
+  it('prefers buildAbortInFlightCommandStatement and falls back to guarded in_flight delete SQL', async () => {
+    const abortStatement = { run: vi.fn(async () => ({ success: true })) };
+    const repoWithAbort = {
+      buildAbortInFlightCommandStatement: vi.fn(() => abortStatement),
+      buildDeleteStatement: vi.fn(),
+    };
+    await expect(
+      cleanupReservedCommand({
+        commandIdempotencyRepo: repoWithAbort,
+        db: { prepare: vi.fn() },
+        ownsReservation: true,
+        commandId: 'cmd-abort',
+      })
+    ).resolves.toBe(true);
+    expect(repoWithAbort.buildAbortInFlightCommandStatement).toHaveBeenCalledWith('cmd-abort');
+    expect(repoWithAbort.buildDeleteStatement).not.toHaveBeenCalled();
+
     const fallbackDeleteStatement = { run: vi.fn(async () => ({ success: true })) };
     const bind = vi.fn(() => fallbackDeleteStatement);
     const commandIdempotencyRepo = {};
@@ -200,7 +216,9 @@ describe('order-procurement-shared', () => {
       })
     ).resolves.toBe(true);
 
-    expect(db.prepare).toHaveBeenCalledWith('DELETE FROM command_idempotency WHERE command_id = ?');
+    expect(db.prepare).toHaveBeenCalledWith(
+      "DELETE FROM command_idempotency WHERE command_id = ? AND status = 'in_flight'"
+    );
     expect(bind).toHaveBeenCalledWith('cmd-1');
     expect(fallbackDeleteStatement.run).toHaveBeenCalledTimes(1);
   });
@@ -512,7 +530,7 @@ describe('order-procurement-shared', () => {
     expect(plain).toBe(plainStatement);
     expect(prepare).toHaveBeenNthCalledWith(
       1,
-      expect.stringContaining("status NOT IN ('fulfilled', 'delivered', 'void')")
+      expect.stringContaining("status NOT IN ('fulfilled', 'delivered', 'void', 'rejected')")
     );
     expect(bind).toHaveBeenNthCalledWith(1, 'arrived', 123, 'order-1', 'arrived');
     expect(bind).toHaveBeenNthCalledWith(2, 'partially_arrived', 456, 'order-1');

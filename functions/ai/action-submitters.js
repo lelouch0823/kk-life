@@ -1,3 +1,26 @@
+import { z } from 'zod';
+import { sha256Hex } from '../api/utils/crypto.js';
+import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
+import { CommandIdempotencyRepository } from '../repositories/CommandIdempotencyRepository.js';
+import { CreateCustomerSchema } from '../lib/hono/schemas/customer.js';
+import { CreateAdminOrderSchema } from '../lib/hono/schemas/order.js';
+import { CreateProductSchema } from '../lib/hono/schemas/product.js';
+import {
+  CreatePurchaseOrderSchema,
+  CreateFromOrdersSchema,
+} from '../lib/hono/schemas/purchase-order.js';
+
+const AI_ALLOWED_INITIAL_ORDER_STATUSES = new Set(['pending', 'confirmed']);
+
+const CreateAISalespersonSchema = z
+  .object({
+    name: z.string().trim().min(1, '销售员姓名必填').max(100),
+    store: z.string().trim().max(100).optional(),
+    phone: z.string().trim().max(30).optional(),
+    password: z.string().min(6, '销售员初始密码至少 6 位').max(128),
+  })
+  .strict();
+
 function pickDefined(source = {}, keys = []) {
   return keys.reduce((acc, key) => {
     if (source[key] !== undefined) {
@@ -7,11 +30,156 @@ function pickDefined(source = {}, keys = []) {
   }, {});
 }
 
+function assertZodValid(schema, payload, label) {
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    const firstIssue = parsed.error?.issues?.[0];
+    const path = firstIssue?.path?.length ? `${firstIssue.path.join('.')}: ` : '';
+    const err = new BadRequestError(
+      `Invalid ${label} payload (${path}${firstIssue?.message || 'validation failed'})`
+    );
+    err.isPreWrite = true;
+    throw err;
+  }
+  return parsed.data;
+}
+
+function isPreWriteFailure(error) {
+  if (!error || typeof error !== 'object') return false;
+  if (error.isPreWrite === true) return true;
+  const status = Number(error.statusCode ?? error.status ?? 0);
+  return status === 400 || status === 403 || status === 422;
+}
+
+async function computeFingerprint(actionType, payload) {
+  // 对整个结构（含敏感槽位如 password）做单向摘要，绝不将明文写入 command_idempotency
+  return sha256Hex(JSON.stringify({ actionType, payload }));
+}
+
+const PENDING_COMMIT_FINALIZE_STATE = 'pending_commit_finalize';
+const EXECUTION_FAILED_STATE = 'execution_failed';
+
+function parseStoredCommandResponse(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'object') return raw;
+  try {
+    return JSON.parse(String(raw));
+  } catch {
+    return null;
+  }
+}
+
+function createIdempotentRunner(deps = {}) {
+  const resolveRepo = () => {
+    if (deps.idempotencyRepo) return deps.idempotencyRepo;
+    if (deps.db && typeof deps.db.prepare === 'function') {
+      return new CommandIdempotencyRepository(deps.db);
+    }
+    return null;
+  };
+
+  return async function runWithIdempotency(actionType, payload, meta = {}, executor) {
+    const repo = resolveRepo();
+    const idempotencyKey = String(meta?.idempotencyKey || '').trim();
+    if (!repo || !idempotencyKey) {
+      return executor();
+    }
+
+    const commandType = `ai_action_${actionType}`;
+    const scopeKey = String(meta?.userId || meta?.sessionId || 'ai_action').trim();
+    const fingerprint = await computeFingerprint(actionType, payload);
+    const reservation = await repo.reserveCommand(
+      commandType,
+      scopeKey,
+      idempotencyKey,
+      fingerprint
+    );
+
+    if (reservation.existing) {
+      const existing = reservation.record;
+      const stored = parseStoredCommandResponse(existing?.response_json);
+
+      if (existing?.status === 'committed' && stored !== null) {
+        return stored;
+      }
+
+      if (existing?.status === 'failed') {
+        // 若业务 executor 已落库并产出结果，仅终结 committed 失败：只补写终结并返回原结果，严禁二次执行 executor
+        if (stored?.__aiActionState === PENDING_COMMIT_FINALIZE_STATE && stored.result !== undefined) {
+          const claimed = await repo.claimFailedCommandForResume(existing.command_id);
+          if (!claimed) {
+            throw new ConflictError('该 AI 写操作正在恢复提交中，请稍后查询结果');
+          }
+          await finalizeCommittedSafely(repo, existing.command_id, stored.result);
+          return stored.result;
+        }
+        // 非 preWrite 未知执行异常：严禁静默重跑 executor 造成双写
+        throw new ConflictError('该 AI 写操作上次执行异常，为防止重复创建已阻止自动重试，请核实后重新发起');
+      }
+
+      throw new ConflictError('该 AI 写操作正在处理中，请勿重复提交');
+    }
+
+    return executeAndFinalize(repo, reservation.record.command_id, executor);
+  };
+}
+
+async function finalizeCommittedSafely(repo, commandId, result) {
+  try {
+    await repo.buildFinalizeStatement(commandId, result, 'committed').run();
+  } catch (finalizeError) {
+    await repo
+      .buildFinalizeStatement(
+        commandId,
+        {
+          __aiActionState: PENDING_COMMIT_FINALIZE_STATE,
+          result,
+        },
+        'failed'
+      )
+      .run()
+      .catch(() => {});
+    throw finalizeError;
+  }
+}
+
+async function executeAndFinalize(repo, commandId, executor) {
+  let result;
+  try {
+    result = await executor();
+  } catch (execError) {
+    if (isPreWriteFailure(execError)) {
+      await repo
+        .buildAbortInFlightCommandStatement(commandId)
+        .run()
+        .catch(() => {});
+    } else {
+      await repo
+        .buildFinalizeStatement(
+          commandId,
+          {
+            __aiActionState: EXECUTION_FAILED_STATE,
+            code: String(execError?.code || 'INTERNAL_ERROR').slice(0, 64),
+          },
+          'failed'
+        )
+        .run()
+        .catch(() => {});
+    }
+    throw execError;
+  }
+
+  await finalizeCommittedSafely(repo, commandId, result);
+  return result;
+}
+
 export function createActionSubmitters(deps = {}) {
+  const runIdempotent = createIdempotentRunner(deps);
+
   return {
-    async create_customer(slots = {}) {
+    async create_customer(slots = {}, meta = {}) {
       if (!deps.customerRepo?.create) throw new Error('Customer create dependency is unavailable');
-      const payload = pickDefined(slots, [
+      const rawPayload = pickDefined(slots, [
         'name',
         'phone',
         'company',
@@ -20,19 +188,25 @@ export function createActionSubmitters(deps = {}) {
         'tags',
         'remark',
       ]);
-      const created = await deps.customerRepo.create(payload);
-      return {
-        id: created.id,
-        label: created.name || payload.name || created.id,
-      };
+      assertZodValid(CreateCustomerSchema, rawPayload, 'create_customer');
+
+      return runIdempotent('create_customer', rawPayload, meta, async () => {
+        const created = await deps.customerRepo.create(rawPayload);
+        return {
+          id: created.id,
+          label: created.name || rawPayload.name || created.id,
+        };
+      });
     },
 
-    async create_product(slots = {}) {
+    async create_product(slots = {}, meta = {}) {
       if (!deps.productService?.create) throw new Error('Product create dependency is unavailable');
       if (!Array.isArray(slots.variants) || slots.variants.length === 0) {
-        throw new Error('At least one variant is required');
+        const err = new BadRequestError('At least one variant is required');
+        err.isPreWrite = true;
+        throw err;
       }
-      const payload = pickDefined(slots, [
+      const rawPayload = pickDefined(slots, [
         'name',
         'currency',
         'spu',
@@ -42,20 +216,24 @@ export function createActionSubmitters(deps = {}) {
         'images',
         'dimensions',
       ]);
-      payload.variants = slots.variants;
-      const created = await deps.productService.create(payload);
-      return {
-        id: created.id,
-        label: created.name || payload.name || created.id,
-        productCreated: {
-          created,
-        },
-      };
+      rawPayload.variants = slots.variants;
+      const validated = assertZodValid(CreateProductSchema, rawPayload, 'create_product');
+
+      return runIdempotent('create_product', validated, meta, async () => {
+        const created = await deps.productService.create(validated);
+        return {
+          id: created.id,
+          label: created.name || validated.name || created.id,
+          productCreated: {
+            created,
+          },
+        };
+      });
     },
 
-    async create_order(slots = {}) {
+    async create_order(slots = {}, meta = {}) {
       if (!deps.orderService?.create) throw new Error('Order create dependency is unavailable');
-      const payload = pickDefined(slots, [
+      const rawPayload = pickDefined(slots, [
         'productName',
         'salespersonId',
         'productId',
@@ -72,24 +250,48 @@ export function createActionSubmitters(deps = {}) {
         'status',
         'fileIds',
       ]);
-      const created = await deps.orderService.create(payload);
-      return {
-        id: created.id,
-        label: created.orderNo || created.id,
-        orderCreated: {
-          created,
-          salespersonId: payload.salespersonId || null,
-        },
-      };
+      const validated = assertZodValid(CreateAdminOrderSchema, rawPayload, 'create_order');
+      if (validated.status && !AI_ALLOWED_INITIAL_ORDER_STATUSES.has(validated.status)) {
+        const err = new BadRequestError(
+          `AI 建单仅允许初始状态为 pending 或 confirmed，拒绝状态: ${validated.status}`
+        );
+        err.isPreWrite = true;
+        throw err;
+      }
+
+      return runIdempotent('create_order', validated, meta, async () => {
+        const created = await deps.orderService.create(validated, meta);
+        return {
+          id: created.id,
+          label: created.orderNo || created.id,
+          orderCreated: {
+            created,
+            salespersonId: validated.salespersonId || null,
+          },
+        };
+      });
     },
 
-    async create_purchase_order(slots = {}) {
+    async create_purchase_order(slots = {}, meta = {}) {
       const mode = String(slots.mode || 'manual').trim();
+      if (mode !== 'manual' && mode !== 'from_orders') {
+        const err = new BadRequestError(`Invalid purchase-order mode: ${mode}`);
+        err.isPreWrite = true;
+        throw err;
+      }
+
       if (mode === 'from_orders') {
-        if (!deps.purchaseOrderService?.createFromOrders)
+        if (!deps.purchaseOrderService?.createFromOrders) {
           throw new Error('Purchase order from-orders dependency is unavailable');
-        const orderIds = Array.isArray(slots.order_ids) ? slots.order_ids : [];
-        if (orderIds.length === 0) throw new Error('At least one order id is required');
+        }
+        const orderIds = Array.isArray(slots.order_ids)
+          ? slots.order_ids.map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        if (orderIds.length === 0) {
+          const err = new BadRequestError('At least one order id is required');
+          err.isPreWrite = true;
+          throw err;
+        }
         const payload = pickDefined(slots, [
           'remark',
           'currency',
@@ -97,26 +299,66 @@ export function createActionSubmitters(deps = {}) {
           'estimated_shipping_cost',
           'estimated_tariff_cost',
         ]);
-        const created = await deps.purchaseOrderService.createFromOrders(orderIds, payload);
-        return {
-          id: created.id,
-          label: created.po_no || created.id,
-          purchaseOrderCreated: {
-            created,
-            mode: 'from_orders',
-            orderIds,
-            items: [],
-          },
-        };
-      }
+        const fromOrdersValidationInput = pickDefined(
+          { ...payload, order_ids: orderIds },
+          [
+            'order_ids',
+            'remark',
+            'allocation_method',
+            'estimated_shipping_cost',
+            'estimated_tariff_cost',
+          ]
+        );
+        assertZodValid(
+          CreateFromOrdersSchema,
+          fromOrdersValidationInput,
+          'create_purchase_order_from_orders'
+        );
 
-      const items = Array.isArray(slots.items) ? slots.items : [];
-      if (items.length === 0) throw new Error('At least one purchase-order item is required');
-      if (items.some((item) => !item?.product_id || !item?.variant_id)) {
-        throw new Error(
-          'Resolved product_id and variant_id are required for every purchase-order item'
+        return runIdempotent(
+          'create_purchase_order',
+          { mode, orderIds, payload },
+          meta,
+          async () => {
+            const created = await deps.purchaseOrderService.createFromOrders(orderIds, payload);
+            return {
+              id: created.id,
+              label: created.po_no || created.id,
+              purchaseOrderCreated: {
+                created,
+                mode: 'from_orders',
+                orderIds,
+                items: [],
+              },
+            };
+          }
         );
       }
+
+      const rawItems = Array.isArray(slots.items) ? slots.items : [];
+      if (rawItems.length === 0) {
+        const err = new BadRequestError('At least one purchase-order item is required');
+        err.isPreWrite = true;
+        throw err;
+      }
+      if (rawItems.some((item) => !item?.product_id || !item?.variant_id)) {
+        const err = new BadRequestError(
+          'Resolved product_id and variant_id are required for every purchase-order item'
+        );
+        err.isPreWrite = true;
+        throw err;
+      }
+
+      const normalizedItems = rawItems.map((item) =>
+        pickDefined(item, [
+          'product_id',
+          'variant_id',
+          'pre_order_id',
+          'order_line_id',
+          'quantity',
+          'unit_cost',
+        ])
+      );
       const payload = pickDefined(slots, [
         'remark',
         'currency',
@@ -124,67 +366,77 @@ export function createActionSubmitters(deps = {}) {
         'estimated_shipping_cost',
         'estimated_tariff_cost',
       ]);
-      if (typeof deps.purchaseOrderService?.createManual === 'function') {
-        const created = await deps.purchaseOrderService.createManual(payload, items);
-        return {
-          id: created.id,
-          label: created.po_no || created.id,
-          purchaseOrderCreated: {
-            created,
-            mode: 'manual',
-            orderIds: [],
-            items,
-          },
-        };
-      }
-      if (!deps.purchaseOrderRepo?.create)
-        throw new Error('Purchase order create dependency is unavailable');
-      if (typeof deps.purchaseOrderRepo.addItems !== 'function') {
-        throw new Error('Purchase order item creation dependency is unavailable');
-      }
-      const created = await deps.purchaseOrderRepo.create(payload);
-      if (items.length > 0) {
-        try {
-          await deps.purchaseOrderRepo.addItems(created.id, items);
-        } catch (error) {
-          if (typeof deps.purchaseOrderRepo.deleteIfEmptyDraft === 'function') {
-            try {
-              await deps.purchaseOrderRepo.deleteIfEmptyDraft(created.id);
-            } catch {
-              // best-effort cleanup; preserve original item insertion error
-            }
+      assertZodValid(
+        CreatePurchaseOrderSchema,
+        { ...payload, items: normalizedItems },
+        'create_purchase_order_manual'
+      );
+
+      return runIdempotent(
+        'create_purchase_order',
+        { mode: 'manual', payload, items: normalizedItems },
+        meta,
+        async () => {
+          if (typeof deps.purchaseOrderService?.createManual === 'function') {
+            const created = await deps.purchaseOrderService.createManual(payload, normalizedItems);
+            return {
+              id: created.id,
+              label: created.po_no || created.id,
+              purchaseOrderCreated: {
+                created,
+                mode: 'manual',
+                orderIds: [],
+                items: normalizedItems,
+              },
+            };
           }
-          throw error;
+          if (!deps.purchaseOrderRepo?.create) {
+            throw new Error('Purchase order create dependency is unavailable');
+          }
+          if (typeof deps.purchaseOrderRepo.addItems !== 'function') {
+            throw new Error('Purchase order item creation dependency is unavailable');
+          }
+          const created = await deps.purchaseOrderRepo.create(payload);
+          try {
+            await deps.purchaseOrderRepo.addItems(created.id, normalizedItems);
+          } catch (error) {
+            if (typeof deps.purchaseOrderRepo.deleteIfEmptyDraft === 'function') {
+              try {
+                await deps.purchaseOrderRepo.deleteIfEmptyDraft(created.id);
+              } catch {
+                // best-effort cleanup; preserve original item insertion error
+              }
+            }
+            throw error;
+          }
+          return {
+            id: created.id,
+            label: created.po_no || created.id,
+            purchaseOrderCreated: {
+              created,
+              mode: 'manual',
+              orderIds: [],
+              items: normalizedItems,
+            },
+          };
         }
-      }
-      return {
-        id: created.id,
-        label: created.po_no || created.id,
-        purchaseOrderCreated: {
-          created,
-          mode: 'manual',
-          orderIds: [],
-          items,
-        },
-      };
+      );
     },
 
-    async create_salesperson(slots = {}) {
-      const payload = pickDefined(slots, ['name', 'store', 'phone', 'password']);
-      if (deps.memberSalespersonCreator?.create) {
-        const created = await deps.memberSalespersonCreator.create(payload);
+    async create_salesperson(slots = {}, meta = {}) {
+      if (!deps.memberSalespersonCreator?.create) {
+        throw new Error('Unified member salesperson create dependency is unavailable');
+      }
+      const rawPayload = pickDefined(slots, ['name', 'store', 'phone', 'password']);
+      const validated = assertZodValid(CreateAISalespersonSchema, rawPayload, 'create_salesperson');
+
+      return runIdempotent('create_salesperson', validated, meta, async () => {
+        const created = await deps.memberSalespersonCreator.create(validated);
         return {
           id: created.id,
-          label: created.name || payload.name || created.id,
+          label: created.name || validated.name || created.id,
         };
-      }
-      if (!deps.salespersonRepo?.create)
-        throw new Error('Salesperson create dependency is unavailable');
-      const created = await deps.salespersonRepo.create(payload);
-      return {
-        id: created.id,
-        label: created.name || payload.name || created.id,
-      };
+      });
     },
   };
 }

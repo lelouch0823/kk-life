@@ -2,26 +2,61 @@
  * 库存盘点 API (Stocktakes)
  * ==========================
  *
- * 支持盘点单的创建、查询、明细更新、库存调整和取消。
+ * 支持盘点单的创建、查询、明细更新、库存调整和取消（INV-06）。
+ * 所有领域编排委托至 `StocktakeService`，`POST /:id/adjust` 强制接入
+ * `runIdempotentCommand({ requireIdempotencyKey: true })` 并确保全表面缓存失效。
  *
  * @module routes/manage/stocktakes
  */
 
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { StocktakeRepository } from '../../../../repositories/StocktakeRepository.js';
-import { InventoryService } from '../../../../services/InventoryService.js';
-import { scheduleProductCacheInvalidation } from '../../../../services/_shared/cache-invalidation.js';
+import { StocktakeService } from '../../../../services/StocktakeService.js';
+import { runOutboxPoller } from '../../../../api/cron/outbox.js';
+import { safeWaitUntil } from '../../../../lib/async/wait-until.js';
 import { NotFoundError, BadRequestError } from '../../errors.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { parsePagination, requireEntity } from '../../_shared/route-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { bumpCacheGeneration, CACHE_SCOPES } from '../../_shared/cache-generation.js';
+import {
+  buildRequestFingerprint,
+  getCommandScopeKey,
+  runIdempotentCommand,
+} from '../_shared/command-idempotency.js';
 import {
   CreateStocktakeSchema,
   UpdateStocktakeSchema,
   UpdateItemsSchema,
 } from '../../schemas/stocktake.js';
+
+const STOCKTAKE_AFFECTED_CACHE_SCOPES = [
+  CACHE_SCOPES.MANAGE_STOCKTAKES,
+  CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
+  CACHE_SCOPES.MANAGE_GOODS_OVERVIEW,
+  CACHE_SCOPES.MANAGE_PURCHASE_ORDERS,
+  CACHE_SCOPES.MANAGE_PRODUCTS,
+  CACHE_SCOPES.SALES_PRODUCTS,
+];
+
+function scheduleStocktakeOutboxPoller(c, stocktakeId, label = 'stocktake:outbox') {
+  safeWaitUntil(
+    c,
+    () =>
+      runOutboxPoller({
+        env: c.env,
+        requestUrl: c.req.url,
+        workerId: `stocktake_adjusted:${stocktakeId}`,
+      }),
+    label
+  );
+}
+
+async function invalidateStocktakeSurfaces(c, stocktakeId) {
+  await bumpCacheGeneration(c.env, STOCKTAKE_AFFECTED_CACHE_SCOPES);
+  scheduleStocktakeOutboxPoller(c, stocktakeId, 'stocktake:adjust:outbox');
+}
 
 export const auditRouteDeclarations = declareAuditRoutes([
   {
@@ -80,10 +115,10 @@ app.get('/', async (c) => {
   const status = c.req.query('status');
   const { page, limit } = parsePagination(c, { page: 1, limit: 20 });
 
-  const repo = new StocktakeRepository(env.DB);
-  const result = await repo.list({ status, page, limit });
+  const service = new StocktakeService(env.DB);
+  const result = await service.list({ status, page, limit });
   // 全量概览统计：前端概览卡片基于该聚合，而非当前页数据
-  const summary = await repo.summary();
+  const summary = await service.summary();
 
   return c.json({
     success: true,
@@ -96,20 +131,22 @@ app.get('/', async (c) => {
 // ─── 创建盘点单 ───────────────────────────────────────────
 
 /**
- * POST / - 创建盘点单（自动从当前库存填充明细，支持范围筛选与安全分块）
+ * POST / - 创建盘点单（自动从当前库存填充明细，支持范围筛选与多块锁隔离）
  */
 app.post('/', zValidator('json', CreateStocktakeSchema), async (c) => {
   const { env } = c;
   const body = c.req.valid('json');
 
-  const repo = new StocktakeRepository(env.DB);
-  const stocktake = await repo.create({
+  const service = new StocktakeService(env.DB);
+  const stocktake = await service.create({
     notes: body.notes,
     category: body.category,
     productIds: body.productIds,
     variantIds: body.variantIds,
     createdBy: c.get('user')?.id || c.get('user')?.sub || null,
   });
+
+  await bumpCacheGeneration(env, [CACHE_SCOPES.MANAGE_STOCKTAKES]);
 
   scheduleAuditEvent(c, {
     domain: 'inventory',
@@ -138,8 +175,11 @@ app.get('/:id', async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
-  const repo = new StocktakeRepository(env.DB);
-  const stocktake = await requireEntity(repo.findById(id), () => new NotFoundError('盘点单不存在'));
+  const service = new StocktakeService(env.DB);
+  const stocktake = await requireEntity(
+    service.findById(id),
+    () => new NotFoundError('盘点单不存在')
+  );
 
   return c.json({ success: true, data: stocktake });
 });
@@ -154,11 +194,13 @@ app.patch('/:id', zValidator('json', UpdateStocktakeSchema), async (c) => {
   const id = c.req.param('id');
   const body = c.req.valid('json');
 
-  const repo = new StocktakeRepository(env.DB);
-  await requireEntity(repo.findById(id), () => new NotFoundError('盘点单不存在'));
+  const service = new StocktakeService(env.DB);
+  await requireEntity(service.findById(id), () => new NotFoundError('盘点单不存在'));
 
-  const updated = await repo.update(id, { notes: body.notes });
+  const updated = await service.update(id, { notes: body.notes });
   if (!updated) throw new BadRequestError('更新失败');
+
+  await bumpCacheGeneration(env, [CACHE_SCOPES.MANAGE_STOCKTAKES]);
 
   scheduleAuditEvent(c, {
     domain: 'inventory',
@@ -177,17 +219,18 @@ app.patch('/:id', zValidator('json', UpdateStocktakeSchema), async (c) => {
 // ─── 更新盘点明细 ─────────────────────────────────────────
 
 /**
- * POST /:id/items - 更新实际盘点数量
+ * POST /:id/items - 更新实际盘点数量（自动记录 counted_at 水位）
  */
 app.post('/:id/items', zValidator('json', UpdateItemsSchema), async (c) => {
   const { env } = c;
   const id = c.req.param('id');
   const body = c.req.valid('json');
 
-  const repo = new StocktakeRepository(env.DB);
-  await requireEntity(repo.findById(id), () => new NotFoundError('盘点单不存在'));
+  const service = new StocktakeService(env.DB);
+  await requireEntity(service.findById(id), () => new NotFoundError('盘点单不存在'));
 
-  const count = await repo.updateItems(id, body.items);
+  const count = await service.updateItems(id, body.items);
+  await bumpCacheGeneration(env, [CACHE_SCOPES.MANAGE_STOCKTAKES]);
 
   scheduleAuditEvent(c, {
     domain: 'inventory',
@@ -207,48 +250,69 @@ app.post('/:id/items', zValidator('json', UpdateItemsSchema), async (c) => {
 // ─── 执行库存调整 ─────────────────────────────────────────
 
 /**
- * POST /:id/adjust - 根据盘点差异调整库存
+ * POST /:id/adjust - 根据盘点差异调整库存（幂等保护 + 事务性 Outbox + 全表面缓存失效）
  */
 app.post('/:id/adjust', async (c) => {
   const { env } = c;
   const id = c.req.param('id');
+  const adjustedBy = c.get('user')?.id || c.get('user')?.sub || null;
 
-  const repo = new StocktakeRepository(env.DB, {
-    InventoryServiceFactory: (db) => new InventoryService(db),
-  });
-  await requireEntity(repo.findById(id), () => new NotFoundError('盘点单不存在'));
+  return runIdempotentCommand(c, {
+    commandType: 'stocktake_adjust',
+    scopeKey: `${getCommandScopeKey(c, 'stocktake_adjust')}:${id}`,
+    requestFingerprint: buildRequestFingerprint({ stocktakeId: id }),
+    mismatchMessage: '同一个幂等键不能提交不同的盘点调整请求',
+    inFlightMessage: '盘点调整正在执行中，请稍后重试',
+    requireIdempotencyKey: true,
+    // 允许部分提交遇并发基线漂移（ConflictError）后释放预留，方便客户端直接续跑剩余项；
+    // 一旦全部提交进入 committed 终态，同键重试自动精准回放。
+    deleteReservationOnFailure: true,
+    execute: async ({ reservation }) => {
+      const service = new StocktakeService(env.DB);
+      await requireEntity(service.findById(id), () => new NotFoundError('盘点单不存在'));
 
-  const result = await repo.adjustInventory(id, {
-    adjustedBy: c.get('user')?.id || c.get('user')?.sub || null,
-  });
-
-  if (result.adjustedCount > 0) {
-    try {
-      const affectedProductIds = await repo.findAffectedProductIds(id);
-      if (affectedProductIds.length > 0) {
-        await scheduleProductCacheInvalidation(c, {
-          eventType: 'product_updated',
-          productIds: affectedProductIds,
+      try {
+        const result = await service.adjustInventory(id, {
+          adjustedBy,
+          commandId: reservation?.record?.command_id || null,
+          correlationId: c.get('traceId') || reservation?.record?.command_id || null,
         });
+        return { success: true, data: result };
+      } catch (error) {
+        if (Array.isArray(error?.appliedVariantIds) && error.appliedVariantIds.length > 0) {
+          try {
+            await invalidateStocktakeSurfaces(c, id);
+          } catch (cacheError) {
+            console.error(
+              '[stocktakes/adjust] Failed to invalidate cache after partial commit:',
+              cacheError
+            );
+          }
+        }
+        throw error;
       }
-    } catch (cacheError) {
-      console.error('[stocktakes/adjust] Failed to publish product cache invalidation:', cacheError);
-    }
-  }
+    },
+    onSuccess: async (responseBody) => {
+      const result = responseBody?.data || {};
+      try {
+        await invalidateStocktakeSurfaces(c, id);
+      } catch (cacheError) {
+        console.error('[stocktakes/adjust] Failed to invalidate stocktake caches:', cacheError);
+      }
 
-  scheduleAuditEvent(c, {
-    domain: 'inventory',
-    action: 'stocktake.adjust',
-    result: 'success',
-    severity: 'high',
-    targetType: 'stocktake',
-    targetId: id,
-    target_label: id,
-    summary: `Adjusted inventory for stocktake ${id} (${result.adjustedCount} items, delta ${result.totalDelta})`,
-    after: result,
+      scheduleAuditEvent(c, {
+        domain: 'inventory',
+        action: 'stocktake.adjust',
+        result: 'success',
+        severity: 'high',
+        targetType: 'stocktake',
+        targetId: id,
+        target_label: id,
+        summary: `Adjusted inventory for stocktake ${id} (${result.adjustedCount ?? 0} items, delta ${result.totalDelta ?? 0})`,
+        after: result,
+      });
+    },
   });
-
-  return c.json({ success: true, data: result });
 });
 
 // ─── 取消盘点单 ───────────────────────────────────────────
@@ -260,10 +324,11 @@ app.post('/:id/cancel', async (c) => {
   const { env } = c;
   const id = c.req.param('id');
 
-  const repo = new StocktakeRepository(env.DB);
-  await requireEntity(repo.findById(id), () => new NotFoundError('盘点单不存在'));
+  const service = new StocktakeService(env.DB);
+  await requireEntity(service.findById(id), () => new NotFoundError('盘点单不存在'));
 
-  await repo.cancel(id);
+  await service.cancel(id);
+  await bumpCacheGeneration(env, [CACHE_SCOPES.MANAGE_STOCKTAKES]);
 
   scheduleAuditEvent(c, {
     domain: 'inventory',

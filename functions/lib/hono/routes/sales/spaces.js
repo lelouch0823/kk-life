@@ -45,12 +45,41 @@ const SALES_SPACE_SAFE_FIELDS = [
   'files',
 ];
 
+const SALES_SPACE_FILE_SAFE_FIELDS = [
+  'id',
+  'name',
+  'original_name',
+  'size',
+  'mime_type',
+  'url',
+  'blurhash',
+  'section',
+  'created_at',
+];
+
 function isSpaceExpired(space = {}, now = Date.now()) {
   return Boolean(space?.expires_at) && Number(space.expires_at) < now;
 }
 
 /**
- * 销售端空间响应白名单投影：严禁透传 password 列，仅返 hasPassword
+ * 销售端空间文件白名单投影（ORD-08）：严禁暴露 storage_key / content_hash / created_by / folder_id / is_deleted / metadata
+ */
+export function toSalesFileDto(file = {}) {
+  if (!file || typeof file !== 'object') return null;
+  const projected = {};
+  for (const field of SALES_SPACE_FILE_SAFE_FIELDS) {
+    if (file[field] !== undefined) {
+      projected[field] = file[field];
+    }
+  }
+  if (!projected.url && file.storage_key) {
+    projected.url = `/file/${file.storage_key}`;
+  }
+  return projected;
+}
+
+/**
+ * 销售端空间响应白名单投影：严禁透传 password 列，仅返 hasPassword，且文件列表经白名单投影
  */
 function projectSalesSpaceDto(space = {}) {
   const projected = {};
@@ -58,6 +87,9 @@ function projectSalesSpaceDto(space = {}) {
     if (space[field] !== undefined) {
       projected[field] = space[field];
     }
+  }
+  if (Array.isArray(space.files)) {
+    projected.files = space.files.map(toSalesFileDto).filter(Boolean);
   }
   projected.hasPassword = Boolean(space.has_password ?? space.hasPassword ?? space.password);
   projected.template_data = JSON.stringify(projectSpaceTemplateData(space));

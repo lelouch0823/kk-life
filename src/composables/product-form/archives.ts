@@ -29,6 +29,7 @@ interface BuildVariantsAfterDimensionArchiveOptions {
 }
 
 interface ApplyBatchBuilderSelectionOptions {
+  existingOptions?: ProductOption[];
   existingVariants?: ProductVariant[];
   options?: Array<{ name: string; values: string[] }>;
   variants?: ProductVariant[];
@@ -71,21 +72,46 @@ export function buildVariantsAfterDimensionArchive({
 }
 
 export function applyBatchBuilderSelection({
+  existingOptions = [],
   existingVariants = [],
   options = [],
   variants = [],
   buildVariantOptionsKey,
   markVariantCompleteness,
 }: ApplyBatchBuilderSelectionOptions) {
-  const normalizedOptions = options.map((option) => ({
-    name: option.name,
-    values: Array.isArray(option.values) ? option.values : [],
-    inputValue: '',
-  }));
+  const existingByName = new Map(
+    (existingOptions || [])
+      .filter((option) => String(option?.name || '').trim())
+      .map((option) => [String(option.name).trim(), option])
+  );
 
-  const mergedVariants = [...existingVariants];
+  // 合并已有维度元数据（id / archivedValues / metaMap），避免批量构建丢弃服务端维度追踪信息
+  const normalizedOptions = options.map((option) => {
+    const cleanName = String(option.name || '').trim();
+    const matched = existingByName.get(cleanName);
+    const incomingValues = Array.isArray(option.values) ? option.values : [];
+    const mergedValues = matched
+      ? [...new Set([...(matched.values || []), ...incomingValues])]
+      : [...new Set(incomingValues)];
+    return {
+      ...(matched || {}),
+      id: matched?.id ?? null,
+      name: cleanName,
+      values: mergedValues,
+      inputValue: '',
+      archivedValues: Array.isArray(matched?.archivedValues) ? matched.archivedValues : [],
+    };
+  });
+
+  const nextDimensionNames = normalizedOptions
+    .map((option) => String(option.name || '').trim())
+    .filter(Boolean);
+
+  const mergedVariants = existingVariants.map((variant) =>
+    markVariantCompleteness(variant, nextDimensionNames)
+  );
   const existingMap = new Map(
-    existingVariants.map((variant) => [
+    mergedVariants.map((variant) => [
       buildVariantOptionsKey(variant.options_values),
       variant,
     ])
@@ -96,7 +122,7 @@ export function applyBatchBuilderSelection({
     if (existingMap.has(key)) continue;
     const optionsValues = variant.options_values || {};
     const normalizedVariant = {
-      ...markVariantCompleteness(variant),
+      ...markVariantCompleteness(variant, nextDimensionNames),
       sku: String(variant.sku || ''),
       options_values: optionsValues,
     };

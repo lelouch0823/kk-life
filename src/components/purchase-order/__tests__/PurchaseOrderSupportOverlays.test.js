@@ -6,10 +6,14 @@ import process from 'node:process';
 const readSource = (relativePath) => readFileSync(resolve(process.cwd(), relativePath), 'utf8');
 
 describe('PurchaseOrderSupportOverlays', () => {
-  it('uses only supported AppButton variants for shortage confirm actions', () => {
+  it('delegates product detail, order picker, and product picker with parent-driven submitting state', () => {
     const source = readSource('src/components/purchase-order/PurchaseOrderSupportOverlays.vue');
 
-    expect(source).toContain('<AppButton variant="secondary"');
+    expect(source).toContain('<ProductDetailModal');
+    expect(source).toContain('<OrderPickerModal');
+    expect(source).toContain('<ProductPickerModal');
+    expect(source).toContain(':submitting="pickerSubmitting"');
     expect(source).not.toContain('variant="warning"');
+    expect(source).not.toContain('showShortageConfirm');
   });
 });

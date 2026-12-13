@@ -343,7 +343,7 @@ describe('Order Mutations SQL Binding', () => {
       expect(orderLineBindArgs[10]).toBe(1); // ordered_qty（unit_price 快照占位后移）
     });
 
-    it('seeds arrived orders with ready line progress instead of unprocured defaults', async () => {
+    it('keeps arrived orders at real unprocured line counts instead of fabricating procured/received_qty (ORD-01)', async () => {
       const params = {
         id: 'o_arrived',
         orderNo: 'no_arrived',
@@ -357,13 +357,13 @@ describe('Order Mutations SQL Binding', () => {
 
       const orderLineBindArgs = db.bind.mock.calls[1];
       // 索引整体后移 1 位：unit_price 快照占位插在 variant_id（索引 3）之后
-      expect(orderLineBindArgs[10]).toBe(2);
-      expect(orderLineBindArgs[11]).toBe(2);
-      expect(orderLineBindArgs[12]).toBe(2);
-      expect(orderLineBindArgs[13]).toBe(0);
-      expect(orderLineBindArgs[14]).toBe(0);
-      expect(orderLineBindArgs[15]).toBe(0);
-      expect(orderLineBindArgs[16]).toBe('ready');
+      expect(orderLineBindArgs[10]).toBe(2); // ordered_qty
+      expect(orderLineBindArgs[11]).toBe(0); // procured_qty 不伪造
+      expect(orderLineBindArgs[12]).toBe(0); // received_qty 不伪造
+      expect(orderLineBindArgs[13]).toBe(0); // reserved_qty
+      expect(orderLineBindArgs[14]).toBe(0); // shipped_qty
+      expect(orderLineBindArgs[15]).toBe(0); // cancelled_qty
+      expect(orderLineBindArgs[16]).toBe('unprocured');
     });
 
     it('rejects order create payloads that exceed a single atomic D1 batch (B17)', async () => {

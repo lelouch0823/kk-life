@@ -1,7 +1,8 @@
 import { computed, ref } from 'vue';
 import { parseJsonObject } from '@/utils/json';
 import { resolveSalesImageUrl } from '@/utils/sales-editorial';
-import { registerSessionCleanup } from '@/utils/session-cleanup';
+import { isAbortError } from '@/utils/app-error';
+import { registerSessionStore } from '@/utils/session-cleanup';
 
 const STORAGE_PREFIX = 'kk_sales_preorder_bag_v1:';
 const MAX_BAG_ITEMS = 50;
@@ -35,7 +36,7 @@ export interface PreorderBagItem {
   remark: string;
   /** 最近一次同步实时现货的时间戳 */
   stockSyncedAt: number;
-  /** 若刷新时发现该规格已下架/归档，标记提示用户移除 */
+  /** 若刷新时发现该规格或商品已下架/归档，标记提示用户移除 */
   unavailable?: boolean;
 }
 
@@ -82,6 +83,28 @@ export interface RemovedBagItemSnapshot {
   index: number;
 }
 
+export interface CurrencySubtotalEntry {
+  currency: string;
+  amount: number;
+  itemCount: number;
+}
+
+/** 兼容直接返回 product 对象或带状态封装的 { ok, product, status } */
+export type BagProductDetailResponse =
+  | Record<string, unknown>
+  | {
+      ok?: boolean;
+      product?: Record<string, unknown> | null;
+      status?: number;
+      aborted?: boolean;
+    }
+  | null;
+
+export interface RefreshLiveStocksOptions {
+  storeId?: string | null;
+  signal?: AbortSignal;
+}
+
 // 模块级单例状态（与 useAuth / useNotifications 一致）
 const items = ref<PreorderBagItem[]>([]);
 const drawerOpen = ref(false);
@@ -90,17 +113,27 @@ const lastRefreshFailedCount = ref(0);
 const lastAddedPulse = ref(0);
 let currentScopeId: string | null = null;
 let refreshRequestId = 0;
+let activeRefreshController: AbortController | null = null;
+let crossTabSyncAttached = false;
 
 export function clearSalesPreorderBagSessionState(): void {
   currentScopeId = null;
   refreshRequestId += 1;
+  if (activeRefreshController) {
+    activeRefreshController.abort();
+    activeRefreshController = null;
+  }
   items.value = [];
   drawerOpen.value = false;
   refreshingStock.value = false;
   lastRefreshFailedCount.value = 0;
 }
 
-registerSessionCleanup(clearSalesPreorderBagSessionState);
+// 仅在退出登录/401 清空内存与中断刷新；保留各账号分桶持久化或按账号切回，
+// 如需彻底清退本地多账号残留则同步清空当前前缀下的历史草稿。
+registerSessionStore({
+  clearMemoryAndTimers: clearSalesPreorderBagSessionState,
+});
 
 export function makePreorderBagKey(productId: string, variantId: string): string {
   return `${String(productId || '').trim()}:${String(variantId || '').trim()}`;
@@ -159,10 +192,29 @@ function normalizeStoredItem(raw: unknown): PreorderBagItem | null {
     replenishmentQuantity: clampNonNegativeInt(obj.replenishmentQuantity),
     preorderQty: clampQty(obj.preorderQty, 1),
     remark: String(obj.remark || '').trim(),
-    // 缺失时间戳时置 0，确保打开抽屉时能触发 30 秒过期实时现货刷新
     stockSyncedAt: Number.isFinite(syncedAt) && syncedAt > 0 ? syncedAt : 0,
     unavailable: Boolean(obj.unavailable),
   };
+}
+
+function parseBagJson(raw: string | null): PreorderBagItem[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const normalized: PreorderBagItem[] = [];
+    for (const entry of parsed) {
+      const item = normalizeStoredItem(entry);
+      if (!item || seen.has(item.key)) continue;
+      seen.add(item.key);
+      normalized.push(item);
+      if (normalized.length >= MAX_BAG_ITEMS) break;
+    }
+    return normalized;
+  } catch {
+    return [];
+  }
 }
 
 function persistBag() {
@@ -179,23 +231,61 @@ function loadBagFromStorage(scopeId: string | null): PreorderBagItem[] {
   const storageKey = getStorageKey(scopeId);
   if (!storageKey || typeof window === 'undefined' || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const seen = new Set<string>();
-    const normalized: PreorderBagItem[] = [];
-    for (const entry of parsed) {
-      const item = normalizeStoredItem(entry);
-      if (!item || seen.has(item.key)) continue;
-      seen.add(item.key);
-      normalized.push(item);
-      if (normalized.length >= MAX_BAG_ITEMS) break;
-    }
-    return normalized;
+    return parseBagJson(window.localStorage.getItem(storageKey));
   } catch {
     return [];
   }
+}
+
+function ensureCrossTabBagSync(): void {
+  if (crossTabSyncAttached || typeof window === 'undefined') return;
+  crossTabSyncAttached = true;
+  window.addEventListener('storage', (event: StorageEvent) => {
+    const expectedKey = getStorageKey(currentScopeId);
+    if (!expectedKey) return;
+    if (event.key === null) {
+      items.value = [];
+      return;
+    }
+    if (event.key !== expectedKey) return;
+    items.value = parseBagJson(event.newValue);
+  });
+}
+
+function extractHttpStatus(err: unknown): number {
+  if (typeof err === 'object' && err !== null && 'status' in err) {
+    return Number((err as { status?: unknown }).status) || 0;
+  }
+  return 0;
+}
+
+function unwrapDetailResult(raw: BagProductDetailResponse): {
+  product: Record<string, unknown> | null;
+  status: number;
+  aborted: boolean;
+} {
+  if (!raw || typeof raw !== 'object') {
+    return { product: null, status: 0, aborted: false };
+  }
+  // 识别带状态的封装返回：{ ok, product, status, aborted }
+  if ('product' in raw && ('ok' in raw || 'status' in raw)) {
+    const wrapped = raw as {
+      ok?: boolean;
+      product?: Record<string, unknown> | null;
+      status?: number;
+      aborted?: boolean;
+    };
+    return {
+      product: wrapped.ok && wrapped.product ? wrapped.product : null,
+      status: Number(wrapped.status || 0),
+      aborted: Boolean(wrapped.aborted),
+    };
+  }
+  return {
+    product: raw as Record<string, unknown>,
+    status: 200,
+    aborted: false,
+  };
 }
 
 const COLOR_KEYS = ['color', 'colour', '颜色', '顏色', '色号'];
@@ -241,6 +331,8 @@ export function extractVariantSpecFields(
 }
 
 export function useSalesPreorderBag() {
+  ensureCrossTabBagSync();
+
   const itemCount = computed(() => items.value.length);
   const totalPreorderQty = computed(() =>
     items.value.reduce((sum, item) => sum + clampQty(item.preorderQty, 1), 0)
@@ -259,16 +351,30 @@ export function useSalesPreorderBag() {
     )
   );
   const pricedItemCount = computed(() => pricedSubmittableItems.value.length);
-  const subtotalCurrency = computed(
-    () => pricedSubmittableItems.value[0]?.currency || 'CNY'
-  );
-  const estimatedSubtotal = computed(() => {
-    const total = pricedSubmittableItems.value.reduce(
-      (sum, item) => sum + Number(item.unitPrice || 0) * clampQty(item.preorderQty, 1),
-      0
-    );
-    return Math.round(total * 100) / 100;
+
+  /** 按币种精确分桶合计（杜绝不同币种直接混加） */
+  const subtotalsByCurrency = computed<CurrencySubtotalEntry[]>(() => {
+    const bucket = new Map<string, { amount: number; itemCount: number }>();
+    for (const item of pricedSubmittableItems.value) {
+      const currency = String(item.currency || 'CNY').trim().toUpperCase() || 'CNY';
+      const prev = bucket.get(currency) || { amount: 0, itemCount: 0 };
+      prev.amount += Number(item.unitPrice || 0) * clampQty(item.preorderQty, 1);
+      prev.itemCount += 1;
+      bucket.set(currency, prev);
+    }
+    return [...bucket.entries()].map(([currency, stats]) => ({
+      currency,
+      amount: Math.round(stats.amount * 100) / 100,
+      itemCount: stats.itemCount,
+    }));
   });
+
+  const hasMultipleCurrencies = computed(() => subtotalsByCurrency.value.length > 1);
+  const subtotalCurrency = computed(
+    () => subtotalsByCurrency.value[0]?.currency || 'CNY'
+  );
+  /** 主币种参考合计（向后兼容旧消费方；多币种场景请遍历 subtotalsByCurrency） */
+  const estimatedSubtotal = computed(() => subtotalsByCurrency.value[0]?.amount ?? 0);
 
   const setSalespersonScope = (salespersonId: string | null) => {
     const normalized = salespersonId ? String(salespersonId).trim() : null;
@@ -279,6 +385,10 @@ export function useSalesPreorderBag() {
     if (currentScopeId === normalized) return;
     currentScopeId = normalized;
     refreshRequestId += 1;
+    if (activeRefreshController) {
+      activeRefreshController.abort();
+      activeRefreshController = null;
+    }
     items.value = loadBagFromStorage(normalized);
   };
 
@@ -319,7 +429,7 @@ export function useSalesPreorderBag() {
         unitPrice:
           input.unitPrice !== undefined
             ? normalizeOptionalPrice(input.unitPrice)
-            : existing.unitPrice ?? null,
+            : (existing.unitPrice ?? null),
         currency:
           input.currency !== undefined
             ? String(input.currency || 'CNY').trim().toUpperCase() || 'CNY'
@@ -444,44 +554,87 @@ export function useSalesPreorderBag() {
   const refreshLiveStocks = async (
     fetchProductDetail: (
       productId: string,
-      options?: { includeOutOfStock?: boolean }
-    ) => Promise<Record<string, unknown> | null>
+      options?: {
+        includeOutOfStock?: boolean;
+        storeId?: string | null;
+        signal?: AbortSignal;
+        concurrent?: boolean;
+      }
+    ) => Promise<BagProductDetailResponse>,
+    options: RefreshLiveStocksOptions = {}
   ): Promise<boolean> => {
     if (items.value.length === 0 || typeof fetchProductDetail !== 'function') return false;
+
+    if (activeRefreshController) {
+      activeRefreshController.abort();
+    }
+    const localController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeRefreshController = localController;
+
     const reqId = ++refreshRequestId;
     refreshingStock.value = true;
     lastRefreshFailedCount.value = 0;
 
+    const signal = options.signal ?? localController?.signal;
+    const storeId = options.storeId ?? null;
+
     try {
       const uniqueProductIds = [...new Set(items.value.map((item) => item.productId))];
       const detailMap = new Map<string, Record<string, unknown> | null>();
+      const notFoundProductIds = new Set<string>();
       let failedCount = 0;
 
       // 分批并发 4 个请求同步实时现货，避免瞬时洪峰
       for (let i = 0; i < uniqueProductIds.length; i += 4) {
+        if (signal?.aborted || reqId !== refreshRequestId) return false;
         const batch = uniqueProductIds.slice(i, i + 4);
         const results = await Promise.all(
           batch.map(async (pid) => {
             try {
-              const data = await fetchProductDetail(pid, { includeOutOfStock: true });
-              return [pid, data] as const;
-            } catch {
-              return [pid, null] as const;
+              const raw = await fetchProductDetail(pid, {
+                includeOutOfStock: true,
+                ...(storeId ? { storeId } : {}),
+                ...(signal ? { signal } : {}),
+                concurrent: true,
+              });
+              const unwrapped = unwrapDetailResult(raw);
+              return [pid, unwrapped.product, unwrapped.status, unwrapped.aborted] as const;
+            } catch (err: unknown) {
+              if (isAbortError(err)) {
+                return [pid, null, 0, true] as const;
+              }
+              return [pid, null, extractHttpStatus(err), false] as const;
             }
           })
         );
-        if (reqId !== refreshRequestId) return false;
-        for (const [pid, data] of results) {
-          if (!data) failedCount += 1;
-          detailMap.set(pid, data);
+        if (signal?.aborted || reqId !== refreshRequestId) return false;
+        for (const [pid, data, status, aborted] of results) {
+          if (aborted) continue;
+          if (status === 404) {
+            notFoundProductIds.add(pid);
+            detailMap.set(pid, null);
+          } else if (!data) {
+            failedCount += 1;
+            detailMap.set(pid, null);
+          } else {
+            detailMap.set(pid, data);
+          }
         }
       }
 
-      if (reqId !== refreshRequestId) return false;
+      if (signal?.aborted || reqId !== refreshRequestId) return false;
       lastRefreshFailedCount.value = failedCount;
 
       const now = Date.now();
       items.value = items.value.map((item) => {
+        if (notFoundProductIds.has(item.productId)) {
+          return {
+            ...item,
+            unavailable: true,
+            stockSyncedAt: now,
+          };
+        }
+
         const product = detailMap.get(item.productId);
         if (!product) return item;
         const variants = Array.isArray(product.variants)
@@ -503,11 +656,15 @@ export function useSalesPreorderBag() {
           matched.image_id ||
           (Array.isArray(product.images) ? product.images[0] : null);
         const resolvedImg = rawImage ? resolveSalesImageUrl(String(rawImage)) : item.imageUrl;
-        const syncedPrice = normalizeOptionalPrice(
-          matched.price ?? product.price ?? item.unitPrice ?? null
-        );
+
+        // 当服务端显式下发价格字段（包括 null）时以最新权威值为准，避免后台隐藏标价后仍残留旧价格
+        const hasAuthoritativePrice =
+          'price' in matched || 'price' in product;
+        const syncedPrice = hasAuthoritativePrice
+          ? normalizeOptionalPrice(matched.price ?? product.price ?? null)
+          : (item.unitPrice ?? null);
         const syncedCurrency =
-          String(product.currency || item.currency || 'CNY')
+          String(matched.currency || product.currency || item.currency || 'CNY')
             .trim()
             .toUpperCase() || 'CNY';
 
@@ -536,6 +693,9 @@ export function useSalesPreorderBag() {
       persistBag();
       return true;
     } finally {
+      if (activeRefreshController === localController) {
+        activeRefreshController = null;
+      }
       if (reqId === refreshRequestId) {
         refreshingStock.value = false;
       }
@@ -576,6 +736,8 @@ export function useSalesPreorderBag() {
     pricedItemCount,
     estimatedSubtotal,
     subtotalCurrency,
+    subtotalsByCurrency,
+    hasMultipleCurrencies,
     setSalespersonScope,
     addItem,
     updateQty,
@@ -594,6 +756,10 @@ export function useSalesPreorderBag() {
 
 /** 仅供单元测试重置模块单例状态 */
 export function _resetSalesPreorderBagForTest() {
+  if (activeRefreshController) {
+    activeRefreshController.abort();
+    activeRefreshController = null;
+  }
   items.value = [];
   drawerOpen.value = false;
   refreshingStock.value = false;

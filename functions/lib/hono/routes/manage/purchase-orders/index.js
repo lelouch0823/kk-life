@@ -3,7 +3,7 @@
  * ==================================
  *
  * 支持采购单的创建、查询、状态变更、明细管理和成本分摊。
- * 采购单状态变更时自动级联更新关联预订单状态。
+ * 采购单写命令统一经服务层整单锁与事务性 Outbox 执行，建单经 runIdempotentCommand 幂等收敛。
  *
  * @module routes/manage/purchase-orders
  */
@@ -12,14 +12,13 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { PurchaseOrderRepository } from '../../../../../repositories/PurchaseOrderRepository.js';
 import { PurchaseOrderService } from '../../../../../services/PurchaseOrderService.js';
-import { DomainOutboxPublisher } from '../../../../../services/DomainOutboxPublisher.js';
 import { NotFoundError, ConflictError } from '../../../errors.js';
 import { withCache } from '../../../middleware/cache.js';
 import { requirePermission } from '../../../middleware/auth.js';
 import { requireEntity } from '../../../_shared/route-helpers.js';
 import { scheduleAuditEvent } from '../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../_shared/audit-route-contract.js';
-import { runOutboxPoller } from '../../../../../api/cron/outbox.js';
+import { runIdempotentCommand } from '../../_shared/command-idempotency.js';
 import {
   CreatePurchaseOrderSchema,
   UpdatePurchaseOrderSchema,
@@ -31,18 +30,12 @@ import {
   PURCHASE_ORDER_CREATE_FROM_ORDERS_COMMAND_TYPE,
   publishPurchaseOrderCacheEvent,
   requireCompletedPurchaseOrder,
-  requireMutationSuccess,
-  hasAllocationImpact,
   buildCreatedPurchaseOrderShell,
   buildPurchaseOrderCreateRequestFingerprint,
   buildPurchaseOrderCreateFromOrdersRequestFingerprint,
   getCreateCommandScopeKey,
-  reserveCreateCommand,
+  scheduleOutboxPoller,
 } from './helpers.js';
-import {
-  cleanupReservedCommand,
-  resolveReservationOwnership,
-} from '../../../../../services/order-procurement-shared.js';
 import itemsRoutes from './items.js';
 import receiptsRoutes from './receipts.js';
 
@@ -101,12 +94,13 @@ app.route('/', itemsRoutes);
 
 /**
  * GET / — 采购单列表
- * Query: status, page, limit
+ * Query: status, search, page, limit
  */
 app.get('/', withCache(20), async (c) => {
   const url = new URL(c.req.url);
   const filters = {
     status: url.searchParams.get('status') || '',
+    search: url.searchParams.get('search') || '',
     page: url.searchParams.get('page') || 1,
     limit: url.searchParams.get('limit') || 20,
   };
@@ -133,12 +127,17 @@ app.get('/', withCache(20), async (c) => {
 app.get('/stats', withCache(30), async (c) => {
   const repo = new PurchaseOrderRepository(c.env.DB);
   const stats = await repo.getStats();
-  return c.json({ success: true, data: stats });
+  return c.json({
+    success: true,
+    data: {
+      ...stats,
+      cancelled_count: Number(stats?.cancelled_count || 0),
+    },
+  });
 });
 
 /**
  * GET /suggestions — 智能采购建议
- * 基于订货总览缺口，推荐优先采购的商品及关联订单
  */
 app.get('/suggestions', withCache(20), async (c) => {
   const service = new PurchaseOrderService(c.env.DB);
@@ -165,312 +164,164 @@ app.get('/:id', withCache(20), async (c) => {
 
 /**
  * POST / — 创建采购单 (草稿)
- * Body: { remark?, currency?, allocation_method?, estimated_shipping_cost?, estimated_tariff_cost?, items? }
  */
 app.post('/', zValidator('json', CreatePurchaseOrderSchema), async (c) => {
   const body = c.req.valid('json');
   const repo = new PurchaseOrderRepository(c.env.DB);
-  const requestFingerprint = buildPurchaseOrderCreateRequestFingerprint(body);
-  const { replay, resume, reservation, commandIdempotencyRepo } = await reserveCreateCommand(c, {
+  const service = new PurchaseOrderService(c.env.DB);
+  const itemCount = Array.isArray(body.items) ? body.items.length : 0;
+
+  return runIdempotentCommand(c, {
     commandType: PURCHASE_ORDER_CREATE_COMMAND_TYPE,
     scopeKey: getCreateCommandScopeKey(c, PURCHASE_ORDER_CREATE_COMMAND_TYPE),
-    requestFingerprint,
+    requestFingerprint: buildPurchaseOrderCreateRequestFingerprint(body),
     mismatchMessage: '同一个幂等键不能提交不同的建单请求',
     inFlightMessage: '当前幂等键对应的建单命令仍在处理中',
-  });
+    successStatus: 201,
+    requireIdempotencyKey: true,
+    deleteReservationOnFailure: true,
+    execute: async () => {
+      const poData = {
+        remark: body.remark,
+        currency: body.currency,
+        allocation_method: body.allocation_method,
+        estimated_shipping_cost: body.estimated_shipping_cost,
+        estimated_tariff_cost: body.estimated_tariff_cost,
+      };
 
-  if (replay) {
-    return c.json({ success: true, data: replay }, 201);
-  }
+      let fullPo;
+      if (body.items && body.items.length > 0) {
+        fullPo = await service.createManual(poData, body.items);
+      } else {
+        const createdPo = await repo.create(poData);
+        fullPo =
+          (await repo.findById(createdPo.id)) ||
+          buildCreatedPurchaseOrderShell(createdPo, body.items);
+      }
 
-  if (resume) {
-    // P0-6：resume 前必须强校验 DB 中采购单确实存在，杜绝历史空草稿被删后触发幻影 201 提交；
-    // 且全流程包入 try/catch，失败时回退为 failed，避免 command_idempotency 永久卡死在 in_flight。
-    const persistedPo = resume?.id ? await repo.findById(resume.id) : null;
-    if (persistedPo) {
-      const resumePayload = { ...resume, ...persistedPo };
-      try {
+      return { success: true, data: fullPo };
+    },
+    beforeFinalize: async (responseBody, { reservation, isResume }) => {
+      const po = responseBody?.data || responseBody;
+      const poId = po?.id;
+      if (isResume) {
+        const persistedPo = poId ? await repo.findById(poId) : null;
+        if (!persistedPo) {
+          throw new ConflictError('历史建单草稿已不存在，请使用新的幂等键重新创建');
+        }
+        if (responseBody?.data && typeof responseBody.data === 'object') {
+          Object.assign(responseBody.data, persistedPo);
+        }
+      }
+      if (poId) {
         await publishPurchaseOrderCacheEvent(c, {
           eventType: 'purchase_order_created',
-          poId: resumePayload.id,
-          payload: {
-            item_count: Array.isArray(body.items) ? body.items.length : 0,
-          },
+          poId,
+          payload: { item_count: itemCount },
           commandId: reservation.record?.command_id,
           correlationId: reservation.record?.command_id,
         });
-        await commandIdempotencyRepo
-          .buildFinalizeStatement(reservation.record?.command_id, resumePayload)
-          .run();
-        return c.json({ success: true, data: resumePayload }, 201);
-      } catch (resumeError) {
-        try {
-          await commandIdempotencyRepo
-            .buildFinalizeStatement(reservation.record?.command_id, resumePayload, 'failed')
-            .run();
-        } catch (finalizeError) {
-          console.error('Purchase-order create resume finalize failed:', finalizeError);
-        }
-        throw resumeError;
       }
-    }
-  }
-
-  const ownsReservation = resolveReservationOwnership(reservation) || Boolean(resume);
-  const service = new PurchaseOrderService(c.env.DB);
-  let createdPo = null;
-  let fullPo = null;
-
-  try {
-    const poData = {
-      remark: body.remark,
-      currency: body.currency,
-      allocation_method: body.allocation_method,
-      estimated_shipping_cost: body.estimated_shipping_cost,
-      estimated_tariff_cost: body.estimated_tariff_cost,
-    };
-
-    if (body.items && body.items.length > 0) {
-      // P1-9 & P0-6：带明细建单统一走 PurchaseOrderService.createManual，获取 pre_order 资源锁；
-      // 若 addItems 失败且空草稿已删除，createdPo 保持 null，catch 走 cleanupReservedCommand 杜绝幻影建单。
-      fullPo = await service.createManual(poData, body.items);
-      createdPo = fullPo;
-    } else {
-      createdPo = await repo.create(poData);
-      fullPo =
-        (await repo.findById(createdPo.id)) || buildCreatedPurchaseOrderShell(createdPo, body.items);
-    }
-
-    await publishPurchaseOrderCacheEvent(c, {
-      eventType: 'purchase_order_created',
-      poId: createdPo.id,
-      payload: {
-        item_count: Array.isArray(body.items) ? body.items.length : 0,
-      },
-      commandId: reservation.record?.command_id,
-      correlationId: reservation.record?.command_id,
-    });
-
-    await commandIdempotencyRepo
-      .buildFinalizeStatement(reservation.record?.command_id, fullPo)
-      .run();
-
-    scheduleAuditEvent(c, {
-      domain: 'purchase-orders',
-      action: 'purchase_order.create',
-      result: 'success',
-      severity: 'high',
-      targetType: 'purchase_order',
-      targetId: createdPo.id,
-      target_label: createdPo.id,
-      summary: `Created purchase order ${createdPo.id}`,
-      metadata: { itemCount: Array.isArray(body.items) ? body.items.length : 0 },
-    });
-    return c.json({ success: true, data: fullPo }, 201);
-  } catch (error) {
-    const candidatePo = createdPo || error?.createdPo || null;
-    let persistedOnFailure = null;
-    if (candidatePo?.id) {
-      try {
-        persistedOnFailure = fullPo || (await repo.findById(candidatePo.id));
-      } catch {
-        persistedOnFailure = fullPo || null;
-      }
-    }
-
-    if (persistedOnFailure) {
-      try {
-        await commandIdempotencyRepo
-          .buildFinalizeStatement(reservation.record?.command_id, persistedOnFailure, 'failed')
-          .run();
-      } catch (finalizeError) {
-        console.error('Purchase-order create idempotency finalize failed:', finalizeError);
-      }
-    } else {
-      createdPo = null;
-      await cleanupReservedCommand({
-        commandIdempotencyRepo,
-        db: c.env.DB,
-        ownsReservation,
-        commandId: reservation.record?.command_id,
+    },
+    onSuccess: (responseBody) => {
+      const po = responseBody?.data || responseBody;
+      if (!po?.id) return;
+      scheduleAuditEvent(c, {
+        domain: 'purchase-orders',
+        action: 'purchase_order.create',
+        result: 'success',
+        severity: 'high',
+        targetType: 'purchase_order',
+        targetId: po.id,
+        target_label: po.id,
+        summary: `Created purchase order ${po.id}`,
+        metadata: { itemCount },
       });
-    }
-    throw error;
-  }
+    },
+  });
 });
 
 /**
  * POST /from-orders — 从预订单快速创建采购单
- * Body: { order_ids: string[], remark?, allocation_method? }
  */
 app.post('/from-orders', zValidator('json', CreateFromOrdersSchema), async (c) => {
   const body = c.req.valid('json');
   const orderIds = [...new Set((body.order_ids || []).filter(Boolean))];
-
+  const repo = new PurchaseOrderRepository(c.env.DB);
   const service = new PurchaseOrderService(c.env.DB);
-  const requestFingerprint = buildPurchaseOrderCreateFromOrdersRequestFingerprint(orderIds, body);
-  const { replay, resume, reservation, commandIdempotencyRepo } = await reserveCreateCommand(c, {
+
+  return runIdempotentCommand(c, {
     commandType: PURCHASE_ORDER_CREATE_FROM_ORDERS_COMMAND_TYPE,
     scopeKey: getCreateCommandScopeKey(c, PURCHASE_ORDER_CREATE_FROM_ORDERS_COMMAND_TYPE),
-    requestFingerprint,
+    requestFingerprint: buildPurchaseOrderCreateFromOrdersRequestFingerprint(orderIds, body),
     mismatchMessage: '同一个幂等键不能提交不同的建单请求',
     inFlightMessage: '当前幂等键对应的建单命令仍在处理中',
-  });
-
-  if (replay) {
-    return c.json({ success: true, data: replay }, 201);
-  }
-
-  if (resume) {
-    const repo = new PurchaseOrderRepository(c.env.DB);
-    const persistedPo = resume?.id ? await repo.findById(resume.id) : null;
-    if (persistedPo) {
-      const resumePayload = { ...resume, ...persistedPo };
-      try {
+    successStatus: 201,
+    requireIdempotencyKey: true,
+    deleteReservationOnFailure: true,
+    execute: async () => {
+      const po = await service.createFromOrders(orderIds, {
+        remark: body.remark,
+        allocation_method: body.allocation_method,
+        estimated_shipping_cost: body.estimated_shipping_cost,
+        estimated_tariff_cost: body.estimated_tariff_cost,
+      });
+      return { success: true, data: po };
+    },
+    beforeFinalize: async (responseBody, { reservation, isResume }) => {
+      const po = responseBody?.data || responseBody;
+      const poId = po?.id;
+      if (isResume) {
+        const persistedPo = poId ? await repo.findById(poId) : null;
+        if (!persistedPo) {
+          throw new ConflictError('历史建单草稿已不存在，请使用新的幂等键重新创建');
+        }
+        if (responseBody?.data && typeof responseBody.data === 'object') {
+          Object.assign(responseBody.data, persistedPo);
+        }
+      }
+      if (poId) {
         await publishPurchaseOrderCacheEvent(c, {
           eventType: 'purchase_order_created_from_orders',
-          poId: resumePayload.id,
-          payload: {
-            order_ids: orderIds,
-          },
+          poId,
+          payload: { order_ids: orderIds },
           commandId: reservation.record?.command_id,
           correlationId: reservation.record?.command_id,
         });
-        await commandIdempotencyRepo
-          .buildFinalizeStatement(reservation.record?.command_id, resumePayload)
-          .run();
-        return c.json({ success: true, data: resumePayload }, 201);
-      } catch (resumeError) {
-        try {
-          await commandIdempotencyRepo
-            .buildFinalizeStatement(reservation.record?.command_id, resumePayload, 'failed')
-            .run();
-        } catch (finalizeError) {
-          console.error('Purchase-order from-orders resume finalize failed:', finalizeError);
-        }
-        throw resumeError;
       }
-    }
-  }
-
-  const ownsReservation = resolveReservationOwnership(reservation) || Boolean(resume);
-  let po = null;
-
-  try {
-    po = await service.createFromOrders(orderIds, {
-      remark: body.remark,
-      allocation_method: body.allocation_method,
-      estimated_shipping_cost: body.estimated_shipping_cost,
-      estimated_tariff_cost: body.estimated_tariff_cost,
-    });
-
-    await publishPurchaseOrderCacheEvent(c, {
-      eventType: 'purchase_order_created_from_orders',
-      poId: po.id,
-      payload: {
-        order_ids: orderIds,
-      },
-      commandId: reservation.record?.command_id,
-      correlationId: reservation.record?.command_id,
-    });
-    await commandIdempotencyRepo.buildFinalizeStatement(reservation.record?.command_id, po).run();
-    scheduleAuditEvent(c, {
-      domain: 'purchase-orders',
-      action: 'purchase_order.create_from_orders',
-      result: 'success',
-      severity: 'high',
-      targetType: 'purchase_order',
-      targetId: po?.id,
-      target_label: po?.id || null,
-      summary: `Created purchase order ${po?.id || ''} from orders`,
-      metadata: { orderIds },
-    });
-
-    return c.json({ success: true, data: po }, 201);
-  } catch (error) {
-    if (po) {
-      try {
-        await commandIdempotencyRepo
-          .buildFinalizeStatement(reservation.record?.command_id, po, 'failed')
-          .run();
-      } catch (finalizeError) {
-        console.error('Purchase-order from-orders idempotency finalize failed:', finalizeError);
-      }
-    } else {
-      await cleanupReservedCommand({
-        commandIdempotencyRepo,
-        db: c.env.DB,
-        ownsReservation,
-        commandId: reservation.record?.command_id,
+    },
+    onSuccess: (responseBody) => {
+      const po = responseBody?.data || responseBody;
+      if (!po?.id) return;
+      scheduleAuditEvent(c, {
+        domain: 'purchase-orders',
+        action: 'purchase_order.create_from_orders',
+        result: 'success',
+        severity: 'high',
+        targetType: 'purchase_order',
+        targetId: po.id,
+        target_label: po.id,
+        summary: `Created purchase order ${po.id} from orders`,
+        metadata: { orderIds },
       });
-    }
-    throw error;
-  }
+    },
+  });
 });
 
 // ─── 更新 ──────────────────────────────────────────────
 
 /**
- * PUT /:id — 更新采购单基本信息
- * Body: { remark?, currency?, allocation_method?, estimated_shipping_cost?, estimated_tariff_cost?, actual_shipping_cost?, actual_tariff_cost? }
+ * PUT /:id — 更新采购单基本信息（下沉至 PurchaseOrderService 整单锁原子更新与差额重分摊）
  */
 app.put('/:id', zValidator('json', UpdatePurchaseOrderSchema), async (c) => {
+  const poId = c.req.param('id');
   const body = c.req.valid('json');
-  const repo = new PurchaseOrderRepository(c.env.DB);
-  const currentPo = await requireEntity(
-    repo.findById(c.req.param('id')),
-    () => new NotFoundError('采购单不存在')
-  );
+  const service = new PurchaseOrderService(c.env.DB);
+  const result = await service.updatePurchaseOrder(poId, body);
+  const po = result?.po || result;
+  const reallocatedCosts = Boolean(result?.reallocatedCosts);
 
-  // F12 & P1-13：乐观并发控制——expectedUpdatedAt 下沉到 SQL WHERE updated_at = ?
-  const { expectedUpdatedAt, ...updates } = body;
-  if (expectedUpdatedAt != null && Number(currentPo.updated_at || 0) !== Number(expectedUpdatedAt)) {
-    throw new ConflictError('采购单已被其他用户修改，请刷新后重试（乐观并发冲突）');
-  }
-
-  const updated =
-    expectedUpdatedAt != null
-      ? await repo.update(c.req.param('id'), updates, { expectedUpdatedAt })
-      : await repo.update(c.req.param('id'), updates);
-  if (!updated && expectedUpdatedAt != null) {
-    throw new ConflictError('采购单已被其他用户修改，请刷新后重试（乐观并发冲突）');
-  }
-  requireMutationSuccess(updated, '未找到采购单或无有效字段更新');
-
-  let po = await requireEntity(
-    repo.findById(c.req.param('id')),
-    () => new NotFoundError('采购单不存在')
-  );
-  const shouldReallocateCosts = po.status === 'completed' && hasAllocationImpact(body);
-  if (shouldReallocateCosts) {
-    const service = new PurchaseOrderService(c.env.DB);
-    try {
-      await service.allocateCosts(c.req.param('id'));
-    } catch (error) {
-      const rollbackPayload = Object.fromEntries(
-        Object.keys(body || {}).map((field) => [field, currentPo?.[field] ?? null])
-      );
-      try {
-        await repo.update(c.req.param('id'), rollbackPayload);
-      } catch (rollbackError) {
-        console.error('Purchase-order update rollback failed:', rollbackError);
-      }
-      throw error;
-    }
-    po = await requireEntity(
-      repo.findById(c.req.param('id')),
-      () => new NotFoundError('采购单不存在')
-    );
-  }
-
-  await publishPurchaseOrderCacheEvent(c, {
-    eventType: 'purchase_order_updated',
-    poId: c.req.param('id'),
-    payload: {
-      fields: Object.keys(body || {}),
-      reallocated_costs: shouldReallocateCosts,
-    },
-  });
+  scheduleOutboxPoller(c, `purchase_order_updated:${poId}`, 'purchase-order:update');
 
   scheduleAuditEvent(c, {
     domain: 'purchase-orders',
@@ -478,102 +329,38 @@ app.put('/:id', zValidator('json', UpdatePurchaseOrderSchema), async (c) => {
     result: 'success',
     severity: 'high',
     targetType: 'purchase_order',
-    targetId: c.req.param('id'),
-    target_label: c.req.param('id'),
-    summary: `Updated purchase order ${c.req.param('id')}`,
+    targetId: poId,
+    target_label: poId,
+    summary: `Updated purchase order ${poId}`,
     metadata: {
       ...body,
-      reallocated_costs: shouldReallocateCosts,
+      reallocated_costs: reallocatedCosts,
     },
   });
   return c.json({ success: true, data: po });
 });
 
 /**
- * PATCH /:id/status — 变更采购单状态 (触发级联)
- * Body: { status: 'ordered' | 'shipping' | 'arrived' | 'completed' | 'cancelled' }
+ * PATCH /:id/status — 变更采购单状态（Outbox 已由 PurchaseOrderService.updateStatus 同批原子落库）
  */
 app.patch('/:id/status', zValidator('json', UpdatePurchaseOrderStatusSchema), async (c) => {
+  const poId = c.req.param('id');
   const body = c.req.valid('json');
 
   const service = new PurchaseOrderService(c.env.DB);
-  // Service 内部会校验合法性并抛出 BadRequestError / NotFoundError
-  const result = await service.updateStatus(c.req.param('id'), body.status);
-  const publisher = new DomainOutboxPublisher(c.env.DB);
-  const events = [
-    {
-      event_type: 'purchase_order_status_changed',
-      aggregate_type: 'purchase_order',
-      aggregate_id: c.req.param('id'),
-      payload: {
-        purchase_order_id: c.req.param('id'),
-        status: body.status,
-        cascaded_orders: result.cascadedOrders || 0,
-      },
-    },
-  ];
+  const result = await service.updateStatus(poId, body.status);
 
-  if (Array.isArray(result?.changedOrderStatuses) && result.changedOrderStatuses.length > 0) {
-    events.push(
-      ...result.changedOrderStatuses.map(({ orderId, procurementStatus }) => ({
-        event_type: 'order_procurement_progressed',
-        aggregate_type: 'order',
-        aggregate_id: orderId,
-        payload: {
-          purchase_order_id: c.req.param('id'),
-          order_id: orderId,
-          procurement_status_after: procurementStatus,
-          order_procurement_status_after: procurementStatus,
-          trigger: 'purchase_order_status_changed',
-        },
-      }))
-    );
-  } else if (
-    result?.targetProcurementStatus &&
-    Array.isArray(result?.changedOrderIds) &&
-    result.changedOrderIds.length > 0
-  ) {
-    events.push(
-      ...result.changedOrderIds.map((orderId) => ({
-        event_type: 'order_procurement_progressed',
-        aggregate_type: 'order',
-        aggregate_id: orderId,
-        payload: {
-          purchase_order_id: c.req.param('id'),
-          order_id: orderId,
-          procurement_status_after: result.targetProcurementStatus,
-          order_procurement_status_after: result.targetProcurementStatus,
-          trigger: 'purchase_order_status_changed',
-        },
-      }))
-    );
-  }
+  scheduleOutboxPoller(c, `purchase_order_status_changed:${poId}`, 'purchase-order:status');
 
-  await publisher.publish(events);
-  try {
-    c.executionCtx?.waitUntil(
-      Promise.resolve(
-        runOutboxPoller({
-          env: c.env,
-          requestUrl: c.req.url,
-          workerId: `purchase_order_status_changed:${c.req.param('id')}`,
-        })
-      ).catch((pollerError) => {
-        console.error('[purchase-order] status change outbox poller failed:', pollerError);
-      })
-    );
-  } catch {
-    // ignore missing executionCtx in non-worker environments
-  }
   scheduleAuditEvent(c, {
     domain: 'purchase-orders',
     action: 'purchase_order.status.change',
     result: 'success',
     severity: 'high',
     targetType: 'purchase_order',
-    targetId: c.req.param('id'),
-    target_label: c.req.param('id'),
-    summary: `Changed purchase order ${c.req.param('id')} status to ${body.status}`,
+    targetId: poId,
+    target_label: poId,
+    summary: `Changed purchase order ${poId} status to ${body.status}`,
     metadata: { status: body.status },
   });
 
@@ -592,7 +379,7 @@ app.patch('/:id/status', zValidator('json', UpdatePurchaseOrderStatusSchema), as
 // ─── 成本分摊 ──────────────────────────────────────────
 
 /**
- * POST /:id/allocate — 手动触发成本分摊 (用于填写实际费用后重新计算)
+ * POST /:id/allocate — 手动触发成本分摊
  */
 app.post('/:id/allocate', async (c) => {
   const poId = c.req.param('id');

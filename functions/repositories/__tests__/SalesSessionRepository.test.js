@@ -148,7 +148,13 @@ function createInMemorySessionDb() {
     batch: vi.fn(async (statements) => {
       // Simulate atomic D1 batch for rotate(): UPDATE -> assert changes()=1 -> INSERT
       const [updateStmt, assertStmt, insertStmt] = statements;
-      const [timestamp, lastUsedAt, prevId, salespersonId, nowCheck] = updateStmt.boundArgs;
+      const args = updateStmt.boundArgs;
+      const hasReplacedBy = args.length >= 6;
+      const [timestamp, lastUsedAt, replacedByOrPrevId, prevIdOrSpId, spIdOrNow, maybeNow] = args;
+      const replacedBySessionId = hasReplacedBy ? replacedByOrPrevId : null;
+      const prevId = hasReplacedBy ? prevIdOrSpId : replacedByOrPrevId;
+      const salespersonId = hasReplacedBy ? spIdOrNow : prevIdOrSpId;
+      const nowCheck = hasReplacedBy ? maybeNow : spIdOrNow;
       const existing = rows.get(prevId);
       const canRotate =
         existing &&
@@ -163,6 +169,9 @@ function createInMemorySessionDb() {
 
       existing.rotated_at = timestamp;
       existing.last_used_at = lastUsedAt;
+      if (hasReplacedBy) {
+        existing.replaced_by_session_id = replacedBySessionId;
+      }
       await insertStmt.run();
       return [{ success: true }, { success: true }, { success: true }];
     }),

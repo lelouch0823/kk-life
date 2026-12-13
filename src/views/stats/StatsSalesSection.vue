@@ -21,11 +21,11 @@
   </div>
 
   <!-- 销售业绩排行榜 -->
-  <SalesRanking />
+  <SalesRanking ref="rankingRef" />
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import StatsChartWrapper from '@/views/stats/StatsChartWrapper.vue';
@@ -39,6 +39,11 @@ const props = defineProps({
 });
 
 const { t } = useI18n();
+const rankingRef = ref(null);
 
 const salesTrendCount = computed(() => props.stats.charts?.salesTrend?.length || 0);
+
+defineExpose({
+  reloadRanking: () => rankingRef.value?.reload?.(),
+});
 </script>

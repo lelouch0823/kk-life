@@ -6,8 +6,8 @@
       :reason="reasonText"
       :show-retry="false"
       :show-home="true"
-      home-to="/admin/dashboard"
-      :home-text="t('common.forbidden.backToDashboard')"
+      :home-to="homeTo"
+      :home-text="homeText"
     />
   </div>
 </template>
@@ -16,10 +16,28 @@
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
+import { useAuth } from '@/composables/useAuth';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 
 const { t } = useI18n();
 const route = useRoute();
+const { isAuthenticated, defaultHome, canAccessAdmin, canAccessSales } = useAuth();
+
+const homeTo = computed(() => {
+  if (!isAuthenticated.value) return '/login';
+  if (defaultHome.value && defaultHome.value !== '/admin/forbidden') {
+    return defaultHome.value;
+  }
+  if (canAccessAdmin.value) return '/admin/dashboard';
+  if (canAccessSales.value) return '/sales';
+  return '/login';
+});
+
+const homeText = computed(() =>
+  homeTo.value === '/login'
+    ? t('auth.switchAccountLogout', '切换其他账号登录')
+    : t('common.forbidden.backToDashboard')
+);
 
 const reasonText = computed(() => {
   const permission = route.query?.permission;

@@ -1,6 +1,9 @@
-import { BadRequestError, NotFoundError } from '../lib/hono/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/hono/errors.js';
 import { OrderRepository } from '../repositories/OrderRepository.js';
-import { normalizeOrderStatus } from '../api/utils/order-state-machine.js';
+import {
+  deriveFulfillmentStatus,
+  normalizeOrderStatus,
+} from '../../shared/utils/order-state-machine.js';
 import { toNonNegativeInt } from '../api/utils/number.js';
 
 function normalizeDeliveryStatus(status) {
@@ -27,17 +30,6 @@ function normalizeFulfillmentStatus(status) {
   return '';
 }
 
-function deriveFulfillmentStatus(order = {}) {
-  const ordered = toNonNegativeInt(order.ordered_qty);
-  const shipped = toNonNegativeInt(order.shipped_qty);
-  const cancelled = toNonNegativeInt(order.cancelled_qty);
-  const remaining = Math.max(ordered - cancelled, 0);
-
-  if (remaining > 0 && shipped >= remaining) return 'fulfilled';
-  if (shipped > 0) return 'partially_fulfilled';
-  return 'unfulfilled';
-}
-
 export class OrderDeliveryService {
   constructor(db, deps = {}) {
     this.db = db;
@@ -59,7 +51,20 @@ export class OrderDeliveryService {
       note,
     });
     if ((result?.changes || 0) !== 1) {
-      throw new BadRequestError('订单已归档，请先恢复后再修改');
+      // ORD-06：回查最新订单行以精确区分归档（400）与并发状态变更/未发完（409），避免误导前端
+      const latestOrder =
+        typeof this.db?.prepare === 'function'
+          ? await this.db
+              .prepare(
+                'SELECT id, status, delivery_status, delivered_at, archived_at FROM orders WHERE id = ? LIMIT 1'
+              )
+              .bind(orderId)
+              .first()
+          : null;
+      if (latestOrder?.archived_at != null) {
+        throw new BadRequestError('订单已归档，请先恢复后再修改');
+      }
+      throw new ConflictError('订单交付状态已变更或存在未发货商品，请刷新后重试');
     }
 
     return {
@@ -85,7 +90,11 @@ export class OrderDeliveryService {
     const orderStatus = normalizeOrderStatus(order?.status);
     const deliveryStatus = normalizeDeliveryStatus(order?.delivery_status);
     const explicitFulfillmentStatus = normalizeFulfillmentStatus(order?.fulfillment_status);
-    const derivedFulfillmentStatus = deriveFulfillmentStatus(order);
+    const derivedFulfillmentStatus = deriveFulfillmentStatus({
+      orderedQty: order?.ordered_qty,
+      shippedQty: order?.shipped_qty,
+      cancelledQty: order?.cancelled_qty,
+    });
     const remaining = Math.max(
       toNonNegativeInt(order?.ordered_qty) - toNonNegativeInt(order?.cancelled_qty),
       0

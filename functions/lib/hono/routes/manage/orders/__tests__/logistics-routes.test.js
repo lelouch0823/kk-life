@@ -3,7 +3,8 @@ import { Hono } from 'hono';
 
 const mocks = vi.hoisted(() => ({
   orderFindById: vi.fn(),
-  timelineAdd: vi.fn(),
+  orderFindActiveById: vi.fn(),
+  timelineCreateStmt: vi.fn(),
   scheduleAuditEvent: vi.fn(),
   updateRun: vi.fn(async () => ({ meta: { changes: 1 } })),
 }));
@@ -11,8 +12,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../../../../repositories/OrderRepository.js', () => ({
   OrderRepository: vi.fn(() => ({
     findById: mocks.orderFindById,
+    findActiveById: mocks.orderFindActiveById,
     timelineRepo: {
-      addTimelineEntry: mocks.timelineAdd,
+      createInsertStatement: mocks.timelineCreateStmt,
     },
   })),
 }));
@@ -43,7 +45,7 @@ function createApp() {
     )
   );
   app.use('/api/manage/orders/*', async (c, next) => {
-    c.set('user', { id: 'admin-1', name: 'Admin' });
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' });
     await next();
   });
   app.route('/api/manage/orders', logisticsApp);
@@ -80,11 +82,21 @@ describe('manage order logistics route', () => {
     mocks.orderFindById.mockResolvedValue({
       id: 'order-1',
       orderNo: 'SO-1',
-      currentData: {},
+      currentData: { trackingNo: 'OLD-1', carrier: 'sf' },
       trackingNo: '',
-      carrier: 'express',
+      carrier: '',
       updatedAt: 1710000000000,
     });
+    mocks.orderFindActiveById.mockResolvedValue({
+      id: 'order-1',
+      orderNo: 'SO-1',
+      currentData: { trackingNo: 'OLD-1', carrier: 'sf' },
+      updatedAt: 1710000000000,
+    });
+    mocks.timelineCreateStmt.mockImplementation((orderId, entry) => ({
+      sql: 'INSERT INTO order_timeline',
+      params: [orderId, entry],
+    }));
     mocks.updateRun.mockResolvedValue({ meta: { changes: 1 } });
   });
 
@@ -109,11 +121,19 @@ describe('manage order logistics route', () => {
     expect(batchSqls[0]).toContain('updated_at = ?');
     expect(batchSqls[1]).toContain('changes() = 1');
     expect(batchSqls[2]).toContain('order_payloads');
-    expect(mocks.timelineAdd).toHaveBeenCalledTimes(1);
+    expect(batchSqls[3]).toContain('INSERT INTO order_timeline');
+    expect(mocks.timelineCreateStmt).toHaveBeenCalledWith(
+      'order-1',
+      expect.objectContaining({
+        fieldName: 'logistics',
+        oldValue: JSON.stringify({ trackingNo: 'OLD-1', carrier: 'sf' }),
+        newValue: JSON.stringify({ trackingNo: 'T-100', carrier: 'express' }),
+      })
+    );
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledTimes(1);
   });
 
-  it('does not write timeline or audit when the active-order logistics update is stale', async () => {
+  it('does not commit timeline or audit when the active-order logistics update is stale', async () => {
     mocks.updateRun.mockResolvedValueOnce({ meta: { changes: 0 } });
     const app = createApp();
     const db = createDb({ firstResult: null });
@@ -133,7 +153,6 @@ describe('manage order logistics route', () => {
     // R9（F9）：0 行命中后按"是否归档"区分——mock first() 返回 null
     //（非归档），归因于 CAS 失败（并发修改）→ 409
     expect(res.status).toBe(409);
-    expect(mocks.timelineAdd).not.toHaveBeenCalled();
     expect(mocks.scheduleAuditEvent).not.toHaveBeenCalled();
   });
 
@@ -154,6 +173,6 @@ describe('manage order logistics route', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(mocks.timelineAdd).not.toHaveBeenCalled();
+    expect(mocks.scheduleAuditEvent).not.toHaveBeenCalled();
   });
 });

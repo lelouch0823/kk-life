@@ -2,7 +2,8 @@ function toLineLabel(row) {
   return String(row?.line_label || row?.snapshot_name || '').trim();
 }
 
-export async function listOrderShipmentHistory(db, orderId) {
+export async function listOrderShipmentHistory(db, orderId, { limit = 500 } = {}) {
+  const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 2000);
   const { results } = await db
     .prepare(
       `
@@ -20,9 +21,10 @@ export async function listOrderShipmentHistory(db, orderId) {
         LEFT JOIN order_lines ol ON ol.id = os.order_line_id
         WHERE os.order_id = ?
         ORDER BY os.created_at DESC, os.id DESC
+        LIMIT ?
       `
     )
-    .bind(orderId)
+    .bind(orderId, safeLimit)
     .all();
 
   return (results || []).map((row) => ({
@@ -38,7 +40,8 @@ export async function listOrderShipmentHistory(db, orderId) {
   }));
 }
 
-export async function listOrderReturnHistory(db, orderId) {
+export async function listOrderReturnHistory(db, orderId, { limit = 500 } = {}) {
+  const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 2000);
   const { results } = await db
     .prepare(
       `
@@ -57,9 +60,10 @@ export async function listOrderReturnHistory(db, orderId) {
         LEFT JOIN order_lines ol ON ol.id = orun.order_line_id
         WHERE orun.order_id = ?
         ORDER BY orun.created_at DESC, orun.id DESC
+        LIMIT ?
       `
     )
-    .bind(orderId)
+    .bind(orderId, safeLimit)
     .all();
 
   return (results || []).map((row) => ({

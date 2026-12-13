@@ -11,7 +11,11 @@
       "
       icon="globe"
     >
-      <div class="space-y-3">
+      <div v-if="webhooksLoading" class="flex items-center justify-center py-8">
+        <AppIcon name="spinner" class="text-primary size-6 animate-spin" />
+      </div>
+
+      <div v-else class="space-y-3">
         <div
           v-for="wh in webhooks"
           :key="wh.id"
@@ -40,6 +44,7 @@
               variant="ghost"
               size="sm"
               :loading="testingId === wh.id"
+              :disabled="testingId !== null"
               @click="testWebhook(wh.id)"
             >
               {{ t('settings.webhooks.test', '测试') }}
@@ -53,7 +58,13 @@
         <div v-if="webhooksError" class="py-8 text-center">
           <AppIcon name="exclamation-triangle" class="text-warning mx-auto mb-2 size-8" />
           <p class="text-sm text-(--color-danger-text)">{{ webhooksError }}</p>
-          <AppButton variant="secondary" size="sm" class="mt-3" :text="t('common.action.retry')" @click="loadWebhooks" />
+          <AppButton
+            variant="secondary"
+            size="sm"
+            class="mt-3"
+            :text="t('common.action.retry')"
+            @click="loadWebhooks"
+          />
         </div>
 
         <div v-else-if="webhooks.length === 0" class="py-8 text-center">
@@ -73,7 +84,7 @@
       "
       icon="document-text"
     >
-      <template v-if="selectedWebhookId" #header-extra>
+      <template v-if="selectedWebhookId" #action>
         <div class="flex items-center gap-2">
           <span class="text-xs text-(--text-secondary)">
             {{ t('settings.webhooks.filteringBy', '筛选') }}: {{ selectedWebhookId }}
@@ -90,9 +101,9 @@
           v-model="logFilter.success"
           :options="logFilterOptions"
           size="sm"
-          @change="loadLogs"
+          @change="handleStatusFilterChange"
         />
-        <AppButton variant="ghost" size="sm" @click="loadLogs">
+        <AppButton variant="ghost" size="sm" :disabled="logsLoading" @click="loadLogs">
           <template #icon-left>
             <AppIcon name="arrow-path" class="size-4" />
           </template>
@@ -110,7 +121,13 @@
       <div v-else-if="logsError" class="py-8 text-center">
         <AppIcon name="exclamation-triangle" class="text-warning mx-auto mb-2 size-8" />
         <p class="text-sm text-(--color-danger-text)">{{ logsError }}</p>
-        <AppButton variant="secondary" size="sm" class="mt-3" :text="t('common.action.retry')" @click="loadLogs" />
+        <AppButton
+          variant="secondary"
+          size="sm"
+          class="mt-3"
+          :text="t('common.action.retry')"
+          @click="loadLogs"
+        />
       </div>
 
       <div v-else-if="logs.length === 0" class="py-8 text-center">
@@ -159,6 +176,7 @@
               variant="ghost"
               size="sm"
               :loading="retryingLogId === log.id"
+              :disabled="retryingLogId !== null"
               @click="retryLog(log.id)"
             >
               <template #icon-left>
@@ -176,7 +194,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              :disabled="logFilter.offset === 0"
+              :disabled="logFilter.offset === 0 || logsLoading"
               @click="
                 logFilter.offset = Math.max(0, logFilter.offset - logFilter.limit);
                 loadLogs();
@@ -187,7 +205,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              :disabled="logFilter.offset + logFilter.limit >= logsTotal"
+              :disabled="logFilter.offset + logFilter.limit >= logsTotal || logsLoading"
               @click="
                 logFilter.offset += logFilter.limit;
                 loadLogs();
@@ -207,6 +225,7 @@ import { ref, computed, onMounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import SettingsSection from '@/components/settings/SettingsSection.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -219,12 +238,18 @@ const { addToast } = useToast();
 const { authFetch } = useAuth();
 
 const webhooks = ref([]);
+const webhooksLoading = ref(false);
 const logs = ref([]);
 const logsTotal = ref(0);
 const logsLoading = ref(false);
 const testingId = ref(null);
 const retryingLogId = ref(null);
 const selectedWebhookId = ref(null);
+const webhooksError = ref('');
+const logsError = ref('');
+
+let webhooksSeq = 0;
+let logsSeq = 0;
 
 const logFilter = ref({
   success: '',
@@ -243,27 +268,32 @@ function formatWebhookEventList(events = []) {
   return events.map((eventType) => formatDomainEventType(eventType)).join('、');
 }
 
-const webhooksError = ref('');
-const logsError = ref('');
-
 async function loadWebhooks() {
+  const seq = ++webhooksSeq;
+  webhooksLoading.value = true;
   webhooksError.value = '';
   try {
     const response = await authFetch('/api/manage/webhooks');
     const res = await response.json();
+    if (seq !== webhooksSeq) return;
     if (res.success) {
       webhooks.value = res.data || [];
     } else {
-      // 失败与"暂无配置"必须可区分
       webhooksError.value = res.error || res.message || t('common.loadFailed');
     }
-  } catch (_err) {
-    console.error('加载 Webhook 列表失败:', _err);
-    webhooksError.value = t('common.networkError');
+  } catch (err) {
+    if (seq !== webhooksSeq) return;
+    console.error('加载 Webhook 列表失败:', err);
+    webhooksError.value = extractErrorMessage(err, t('common.networkError'));
+  } finally {
+    if (seq === webhooksSeq) {
+      webhooksLoading.value = false;
+    }
   }
 }
 
 async function loadLogs() {
+  const seq = ++logsSeq;
   logsLoading.value = true;
   logsError.value = '';
   try {
@@ -279,21 +309,31 @@ async function loadLogs() {
 
     const response = await authFetch(`/api/manage/webhooks/logs?${params}`);
     const res = await response.json();
+    if (seq !== logsSeq) return;
     if (res.success) {
       logs.value = res.data?.items || [];
       logsTotal.value = res.data?.total || 0;
     } else {
       logsError.value = res.error || res.message || t('common.loadFailed');
     }
-  } catch (_err) {
-    console.error('加载投递日志失败:', _err);
-    logsError.value = t('common.networkError');
+  } catch (err) {
+    if (seq !== logsSeq) return;
+    console.error('加载投递日志失败:', err);
+    logsError.value = extractErrorMessage(err, t('common.networkError'));
   } finally {
-    logsLoading.value = false;
+    if (seq === logsSeq) {
+      logsLoading.value = false;
+    }
   }
 }
 
+function handleStatusFilterChange() {
+  logFilter.value.offset = 0;
+  loadLogs();
+}
+
 async function testWebhook(webhookId) {
+  if (testingId.value !== null) return;
   testingId.value = webhookId;
   try {
     const response = await authFetch(`/api/manage/webhooks/${webhookId}/test`, {
@@ -309,10 +349,10 @@ async function testWebhook(webhookId) {
       );
       await loadLogs();
     } else {
-      addToast(t('settings.webhooks.testFailed', '测试发送失败'), 'error');
+      addToast(res.error || t('settings.webhooks.testFailed', '测试发送失败'), 'error');
     }
-  } catch (_err) {
-    addToast(t('settings.webhooks.testFailed', '测试发送失败'), 'error');
+  } catch (err) {
+    addToast(extractErrorMessage(err, t('settings.webhooks.testFailed', '测试发送失败')), 'error');
   } finally {
     testingId.value = null;
   }
@@ -331,6 +371,7 @@ function clearFilter() {
 }
 
 async function retryLog(logId) {
+  if (retryingLogId.value !== null) return;
   retryingLogId.value = logId;
   try {
     const response = await authFetch(`/api/manage/webhooks/logs/${logId}/retry`, {
@@ -342,10 +383,10 @@ async function retryLog(logId) {
       addToast(t('settings.webhooks.retrySuccess', '重试发送成功'), 'success');
       await loadLogs();
     } else {
-      addToast(t('settings.webhooks.retryFailed', '重试发送失败'), 'error');
+      addToast(res.error || t('settings.webhooks.retryFailed', '重试发送失败'), 'error');
     }
-  } catch (_err) {
-    addToast(t('settings.webhooks.retryFailed', '重试发送失败'), 'error');
+  } catch (err) {
+    addToast(extractErrorMessage(err, t('settings.webhooks.retryFailed', '重试发送失败')), 'error');
   } finally {
     retryingLogId.value = null;
   }

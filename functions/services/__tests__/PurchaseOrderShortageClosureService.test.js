@@ -353,19 +353,11 @@ describe('PurchaseOrderShortageClosureService', () => {
     expect(harness.db.batch).not.toHaveBeenCalled();
   });
 
-  it('does not issue revert batch when guarded item updates partially fail', async () => {
+  it('does not issue revert batch when guarded item updates abort atomically via SQLite assertion', async () => {
     const guardedHarness = createDbHarness({
-      batchResultsQueue: [
-        [
-          { meta: { changes: 1 } },
-          { meta: { changes: 1 } },
-          { meta: { changes: 1 } },
-          { meta: { changes: 1 } },
-          { meta: { changes: 0 } },
-          { meta: { changes: 1 } },
-          { meta: { changes: 1 } },
-        ],
-      ],
+      batchError: new Error('D1_ERROR: malformed JSON'),
+      batchErrorMatcher: (statement) => statement.sql.includes('json_extract'),
+      batchErrorCallIndex: 1,
     });
     const guardedService = new PurchaseOrderShortageClosureService(guardedHarness.db, {
       commandIdempotencyRepo: guardedHarness.commandIdempotencyRepo,
@@ -427,7 +419,7 @@ describe('PurchaseOrderShortageClosureService', () => {
     ).toBe(true);
   });
 
-  it('does not issue revert batch when guarded order projection updates partially fail', async () => {
+  it('does not issue revert batch when guarded order projection updates abort atomically via SQLite assertion', async () => {
     const guardedOrderHarness = createDbHarness({
       purchaseOrderItems: {
         'poi-1': {
@@ -457,17 +449,9 @@ describe('PurchaseOrderShortageClosureService', () => {
           },
         ],
       },
-      batchResultsQueue: [
-        [
-          { meta: { changes: 1 } },
-          { meta: { changes: 1 } },
-          { meta: { changes: 1 } },
-          { meta: { changes: 1 } },
-          { meta: { changes: 0 } },
-          { meta: { changes: 1 } },
-          { meta: { changes: 1 } },
-        ],
-      ],
+      batchError: new Error('D1_ERROR: malformed JSON'),
+      batchErrorMatcher: (statement) => statement.sql.includes('json_extract'),
+      batchErrorCallIndex: 1,
     });
     const guardedOrderService = new PurchaseOrderShortageClosureService(guardedOrderHarness.db, {
       commandIdempotencyRepo: guardedOrderHarness.commandIdempotencyRepo,
@@ -478,7 +462,7 @@ describe('PurchaseOrderShortageClosureService', () => {
       guardedOrderService.closeShortages('po-1', {
         items: [{ purchase_order_item_id: 'poi-1', close_qty: 3 }],
       })
-    ).rejects.toThrow('关联订单采购进度已变化，请刷新后重试');
+    ).rejects.toBeInstanceOf(ConflictError);
 
     expect(guardedOrderHarness.db.batch).toHaveBeenCalledTimes(1);
     expect(

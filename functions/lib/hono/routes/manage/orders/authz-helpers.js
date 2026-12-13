@@ -3,6 +3,7 @@ import { BadRequestError, ForbiddenError } from '../../../errors.js';
 import { checkPermission } from '../../../middleware/auth.js';
 import {
   assertStoreInScope,
+  buildNoneDataScope,
   resolveDataScope,
   resolveEffectiveStoreFilter,
 } from '../../../_shared/data-scope.js';
@@ -22,7 +23,7 @@ export async function assertForceStatusTransitionAllowed(c, user, reason) {
 }
 
 /**
- * 获取当前请求的数据作用域；在绕过 authMiddleware 的孤立单测中回退为全局作用域。
+ * 获取当前请求的数据作用域；缺失有效 dataScope/user 上下文时严格 Fail-Closed 返回 mode='none'。
  */
 export function getRequestDataScope(c) {
   const existing = typeof c?.get === 'function' ? c.get('dataScope') : null;
@@ -30,21 +31,11 @@ export function getRequestDataScope(c) {
   const user = typeof c?.get === 'function' ? c.get('user') : null;
   if (
     user &&
-    (user.role || user.type || (Array.isArray(user.assignments) && user.assignments.length > 0))
+    (user.role || user.type || Array.isArray(user.assignments) || Array.isArray(user.permissions))
   ) {
     return resolveDataScope(user);
   }
-  return {
-    mode: 'global',
-    storeIds: null,
-    canViewCost: true,
-    isGlobalAdmin: true,
-    isGlobalManager: false,
-    isGlobalWrite: true,
-    hasGlobalReadScope: true,
-    isStoreManager: false,
-    salesStoreIds: [],
-  };
+  return buildNoneDataScope();
 }
 
 export function resolveRequestStoreFilter(c, requestedStoreId = null) {
@@ -87,14 +78,15 @@ export async function assertSalespersonInRequestScope(c, salespersonId) {
     return sp.store_id;
   }
   if (sp.user_id && allowedStores.size > 0) {
-    const scoped = [...allowedStores].slice(0, 50);
+    const scopedJson = JSON.stringify([...allowedStores]);
     const hit = await c.env.DB.prepare(
       `SELECT scope_id FROM user_role_assignments
-       WHERE user_id = ? AND role = 'sales' AND scope_type = 'store' AND scope_id IN (${scoped.map(() => '?').join(', ')})
+       WHERE user_id = ? AND role = 'sales' AND scope_type = 'store'
+         AND scope_id IN (SELECT value FROM json_each(?))
        ORDER BY created_at ASC, id ASC
        LIMIT 1`
     )
-      .bind(sp.user_id, ...scoped)
+      .bind(sp.user_id, scopedJson)
       .first()
       .catch(() => null);
     if (hit?.scope_id) return hit.scope_id;

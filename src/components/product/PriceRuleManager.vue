@@ -16,20 +16,21 @@
       <AppButton variant="outline" size="sm" :text="t('common.retry')" @click="loadPriceRules" />
     </div>
 
-    <!-- 保存操作栏：存在未保存变更（新增/改价/改期）时可用 -->
-    <div v-if="!loading && !loadFailed && hasDirtyRules" class="flex justify-end">
-      <AppButton
-        variant="primary"
-        size="sm"
-        :loading="saving"
-        data-testid="price-rule-save"
-        @click="handleSave"
-      >
-        {{ t('product.price_rules.save', '保存价格变更') }}
-      </AppButton>
-    </div>
+    <!-- 保存操作栏与规则编辑区：归属主 v-else 链，彻底避免 hasDirtyRules 变真时卸载整个编辑区 -->
+    <template v-else>
+      <div v-if="hasDirtyRules" class="flex justify-end">
+        <AppButton
+          variant="primary"
+          size="sm"
+          :loading="saving"
+          :disabled="saving"
+          data-testid="price-rule-save"
+          @click="handleSave"
+        >
+          {{ t('product.price_rules.save', '保存价格变更') }}
+        </AppButton>
+      </div>
 
-    <template v-else-if="!loadFailed">
       <div v-if="variants.length === 0" class="py-4 text-center text-sm text-(--text-muted)">
         {{ t('product.price_rules.no_variants', '请先添加商品变体') }}
       </div>
@@ -41,9 +42,9 @@
           class="rounded-lg border border-(--border-color) bg-(--bg-card) p-4"
         >
           <!-- 变体标题 -->
-          <div class="mb-3 flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="text-sm font-medium text-(--text-primary)">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-medium text-(--text-main)">
                 {{ formatVariantName(variant.options_values) }}
               </span>
               <span class="rounded bg-(--bg-muted) px-2 py-0.5 text-xs text-(--text-muted)">
@@ -58,6 +59,7 @@
               variant="ghost"
               size="sm"
               class="!h-7 !px-2 text-xs"
+              data-testid="price-rule-add"
               @click="addPriceRule(variant.id)"
             >
               <template #icon-left>
@@ -72,21 +74,23 @@
             <div
               v-for="rule in getVariantRules(variant.id)"
               :key="rule.id || `${rule.variant_id}-${rule.price_type}`"
-              class="flex items-center gap-3 rounded-md bg-(--bg-muted) p-3"
+              class="flex flex-wrap items-center gap-3 rounded-md bg-(--bg-muted) p-3"
             >
               <!-- 价格类型 -->
               <span
-                class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+                class="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
                 :class="getPriceTypeBadgeClass(rule.price_type)"
               >
                 {{ getPriceTypeLabel(rule.price_type) }}
               </span>
 
               <!-- 价格输入 -->
-              <div class="flex-1">
+              <div class="min-w-[120px] flex-1">
                 <AppInput
                   :model-value="rule.price ?? ''"
                   type="number"
+                  numeric
+                  min="0"
                   step="0.01"
                   placeholder="0.00"
                   size="sm"
@@ -99,7 +103,7 @@
               </div>
 
               <!-- 生效日期 -->
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <AppInput
                   :model-value="formatDateForInput(rule.valid_from)"
                   type="date"
@@ -125,6 +129,8 @@
                 size="sm"
                 class="!h-7 !w-7 !px-0 text-danger hover:!bg-danger/10 hover:!text-danger"
                 :title="t('common.delete', '删除')"
+                :aria-label="t('common.delete', '删除')"
+                :disabled="deletingRuleId === rule.id"
                 @click="deleteRule(rule)"
               >
                 <AppIcon name="trash" class="size-3.5" />
@@ -147,6 +153,8 @@ import { ref, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import { formatVariantName } from '@/utils/product';
 import { formatAmount } from '@/utils/formatters';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -157,6 +165,7 @@ import { formatReadableLabel } from '@/utils/event-display';
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetch, authFetchJson } = useAuth();
+const { publishDomainRefresh } = useAppRefreshBus();
 
 const props = defineProps({
   productId: {
@@ -178,7 +187,18 @@ const emit = defineEmits(['update']);
 const loading = ref(false);
 const loadFailed = ref(false);
 const saving = ref(false);
+const deletingRuleId = ref(null);
 const priceRules = ref({}); // { variantId: [rules] }
+let loadRequestId = 0;
+
+// 解析本地 YYYY-MM-DD 日期字符串为本地午夜时间戳，避免 new Date('YYYY-MM-DD') 走 UTC 产生跨时区漂移
+const parseLocalDateInput = (value) => {
+  if (!value) return null;
+  const parts = String(value).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  const [year, month, day] = parts;
+  return new Date(year, month - 1, day).getTime();
+};
 
 // 是否存在未持久化的变更（新增行或被编辑过的规则）
 const hasDirtyRules = computed(() =>
@@ -198,20 +218,26 @@ const handleSave = async () => {
   }
 };
 
-// 加载价格规则
+// 加载价格规则（带请求序号守卫，防切换商品竞态覆盖）
 const loadPriceRules = async () => {
   if (!props.productId) return;
+  const currentReqId = ++loadRequestId;
+  const targetProductId = props.productId;
   loading.value = true;
   loadFailed.value = false;
   try {
-    const result = await authFetchJson(`/api/manage/products/${props.productId}/prices`);
+    const result = await authFetchJson(`/api/manage/products/${targetProductId}/prices`);
+    if (currentReqId !== loadRequestId || props.productId !== targetProductId) return;
     priceRules.value = result.data || {};
   } catch {
+    if (currentReqId !== loadRequestId || props.productId !== targetProductId) return;
     // 失败必须可见：静默空列表会让用户在"新增"时以
     // ON CONFLICT DO UPDATE 覆盖看不见的既有价格规则
     loadFailed.value = true;
   } finally {
-    loading.value = false;
+    if (currentReqId === loadRequestId) {
+      loading.value = false;
+    }
   }
 };
 
@@ -252,27 +278,28 @@ const addPriceRule = (variantId) => {
 
 // 更新规则价格
 const updateRulePrice = (rule, value) => {
-  const price = value === '' ? 0 : Number(value);
-  if (Number.isFinite(price)) {
+  const price = value === '' || value == null ? 0 : Number(value);
+  if (Number.isFinite(price) && price >= 0) {
     rule.price = price;
     rule._dirty = true;
   }
 };
 
-// 更新规则生效开始日期
+// 更新规则生效开始日期（本地时区，与 formatDateForInput 对称）
 const updateRuleValidFrom = (rule, value) => {
-  rule.valid_from = value ? new Date(value).getTime() : null;
+  rule.valid_from = parseLocalDateInput(value);
   rule._dirty = true;
 };
 
-// 更新规则生效结束日期
+// 更新规则生效结束日期（本地时区，与 formatDateForInput 对称）
 const updateRuleValidTo = (rule, value) => {
-  rule.valid_to = value ? new Date(value).getTime() : null;
+  rule.valid_to = parseLocalDateInput(value);
   rule._dirty = true;
 };
 
 // 删除规则
 const deleteRule = async (rule) => {
+  if (deletingRuleId.value) return;
   if (rule.isNew) {
     // 新增的规则直接移除
     const rules = priceRules.value[rule.variant_id] || [];
@@ -284,6 +311,7 @@ const deleteRule = async (rule) => {
   }
 
   // 已存在的规则需要调用 API 删除
+  deletingRuleId.value = rule.id;
   try {
     await authFetch(`/api/manage/products/${props.productId}/prices/${rule.id}`, {
       method: 'DELETE',
@@ -297,13 +325,19 @@ const deleteRule = async (rule) => {
       type: 'success',
       message: t('product.price_rules.delete_success', '价格规则已删除'),
     });
-  } catch {
+    publishDomainRefresh('products');
+    emit('update');
+  } catch (err) {
     addToast({
       type: 'error',
-      message: t('product.price_rules.delete_failed', '删除失败'),
+      message: extractErrorMessage(err, t('product.price_rules.delete_failed', '删除失败')),
     });
+  } finally {
+    deletingRuleId.value = null;
   }
 };
+
+const MAX_RULES_PER_BATCH = 100;
 
 // 保存所有变更
 const saveChanges = async () => {
@@ -312,10 +346,29 @@ const saveChanges = async () => {
   for (const variantId of Object.keys(priceRules.value)) {
     for (const rule of priceRules.value[variantId]) {
       if (rule._dirty || rule.isNew) {
+        const numericPrice = Number(rule.price);
+        if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+          addToast({
+            type: 'warning',
+            message: t('product.price_rules.invalid_price', '价格必须为非负数字'),
+          });
+          return false;
+        }
+        if (
+          rule.valid_from != null &&
+          rule.valid_to != null &&
+          Number(rule.valid_to) < Number(rule.valid_from)
+        ) {
+          addToast({
+            type: 'warning',
+            message: t('product.price_rules.invalid_date_range', '结束日期不能早于开始日期'),
+          });
+          return false;
+        }
         rulesToSave.push({
           variantId: rule.variant_id,
           priceType: rule.price_type,
-          price: rule.price,
+          price: numericPrice,
           validFrom: rule.valid_from,
           validTo: rule.valid_to,
         });
@@ -326,11 +379,14 @@ const saveChanges = async () => {
   if (rulesToSave.length === 0) return true;
 
   try {
-    await authFetch(`/api/manage/products/${props.productId}/prices`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rules: rulesToSave }),
-    });
+    for (let i = 0; i < rulesToSave.length; i += MAX_RULES_PER_BATCH) {
+      const chunk = rulesToSave.slice(i, i + MAX_RULES_PER_BATCH);
+      await authFetch(`/api/manage/products/${props.productId}/prices`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rules: chunk }),
+      });
+    }
 
     // 更新本地数据
     await loadPriceRules();
@@ -338,12 +394,13 @@ const saveChanges = async () => {
       type: 'success',
       message: t('product.price_rules.save_success', '价格规则已保存'),
     });
+    publishDomainRefresh('products');
     emit('update');
     return true;
-  } catch {
+  } catch (err) {
     addToast({
       type: 'error',
-      message: t('product.price_rules.save_failed', '保存失败'),
+      message: extractErrorMessage(err, t('product.price_rules.save_failed', '保存失败')),
     });
     return false;
   }

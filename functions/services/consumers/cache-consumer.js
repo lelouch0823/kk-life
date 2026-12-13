@@ -1,13 +1,15 @@
 /**
  * DomainOutboxConsumers — 缓存失效 consumer
  *
- * 根据领域事件类型解析需要失效的缓存 URL，执行缓存失效，
- * 并触发读模型（统计投影、变体快照）刷新。
+ * 根据领域事件类型执行读模型（统计投影、变体快照）刷新，并基于声明式 `CACHE_SCOPES`
+ * 递增受影响资源的边缘缓存代际（不强依赖真实 `baseUrl`）。
  */
 import { safeJsonParse } from '../../api/utils/json.js';
+import { CACHE_SCOPES } from '../../lib/hono/_shared/cache-generation.js';
 import {
   getManageStatsCacheUrls,
   getDashboardCacheUrls,
+  getInventoryDashboardCacheUrls,
   getOrderAndSalespersonCacheUrls,
   getOrderNotificationCacheUrls,
   getPurchaseOrderCacheUrls,
@@ -20,17 +22,18 @@ import {
   getMemoizedSalespersonAccessTokens,
   invalidateCacheOnce,
   isOrderMutationEvent,
-  refreshReadModels,
   resetMemoizedSalespersonTokens,
   resolvePurchaseOrderId,
+  resolveSafeCacheOrigin,
   resolveSalespersonId,
   shouldRefreshDashboardProjection,
   shouldRefreshManageStatsProjection,
 } from './_shared.js';
+import { refreshReadModels } from './read-model-refresher.js';
 import { isSalespersonCacheEvent, resolveOrderAffectedProductIds } from './_cache-helpers.js';
 import { collectProductSurfaceCacheUrls, CACHE_URL_RESOLVERS } from './cache-url-resolvers.js';
 
-// ─── 缓存 URL 解析 ───────────────────────────────────────
+// ─── 缓存 URL / Scope 解析 ───────────────────────────────────
 
 async function resolveExpandedCacheUrls({ db, event, baseUrl, payload, state }) {
   const ctx = createBaseContext(baseUrl);
@@ -48,15 +51,12 @@ async function resolveExpandedCacheUrls({ db, event, baseUrl, payload, state }) 
 // ─── 主入口 ───────────────────────────────────────────────
 
 export async function invalidateReceiptCaches({ db, env, event, baseUrl, state }) {
-  // 读模型刷新不依赖 baseUrl（仅需 D1），放在 baseUrl 校验之前确保无 baseUrl（如运维重放）也能刷新投影
+  // 读模型刷新不依赖 baseUrl（仅需 D1），先刷新投影再递增缓存代际，确保读者不会把旧投影重新写入新代际
   await refreshReadModels({ db, event, state });
 
-  if (!baseUrl) {
-    console.warn('[cache-consumer] baseUrl is missing, skipping cache invalidation', {
-      eventType: event?.event_type,
-    });
-    return;
-  }
+  // 声明式 CACHE_SCOPES 不依赖真实外部域名：即使 baseUrl 缺失（如无 APP_BASE_URL 的运维重放）
+  // 也能使用内部安全 origin 解析出精确的资源 scope 并递增 KV 代际
+  const effectiveOrigin = resolveSafeCacheOrigin(baseUrl);
 
   const payload = safeJsonParse(
     typeof event?.payload_json === 'string' ? event.payload_json || null : null,
@@ -72,9 +72,9 @@ export async function invalidateReceiptCaches({ db, env, event, baseUrl, state }
     shouldRefreshManageStatsProjection(event?.event_type) ||
     shouldRefreshDashboardProjection(event?.event_type)
   ) {
-    const projectionCtx = createBaseContext(baseUrl);
+    const projectionCtx = createBaseContext(effectiveOrigin);
     if (shouldRefreshManageStatsProjection(event?.event_type)) {
-      projectionUrls.push(...getManageStatsCacheUrls(projectionCtx));
+      projectionUrls.push(...getManageStatsCacheUrls(projectionCtx), CACHE_SCOPES.MANAGE_STATS);
     }
     if (shouldRefreshDashboardProjection(event?.event_type)) {
       projectionUrls.push(...getDashboardCacheUrls(projectionCtx));
@@ -82,7 +82,7 @@ export async function invalidateReceiptCaches({ db, env, event, baseUrl, state }
   }
 
   if (isOrderMutationEvent(event?.event_type)) {
-    const ctx = createCacheContext(baseUrl);
+    const ctx = createCacheContext(effectiveOrigin);
     const salesTokens = await getMemoizedSalespersonAccessTokens(
       db,
       [resolveSalespersonId(payload)].filter(Boolean),
@@ -93,6 +93,13 @@ export async function invalidateReceiptCaches({ db, env, event, baseUrl, state }
     const urls = [
       ...getOrderAndSalespersonCacheUrls(ctx, { salesTokens }),
       ...getOrderNotificationCacheUrls(ctx, { salesTokens }),
+      ...getInventoryDashboardCacheUrls(ctx),
+      CACHE_SCOPES.MANAGE_ORDERS,
+      CACHE_SCOPES.SALES_ORDERS,
+      CACHE_SCOPES.MANAGE_GOODS_OVERVIEW,
+      CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
+      CACHE_SCOPES.MANAGE_NOTIFICATIONS,
+      CACHE_SCOPES.SALES_NOTIFICATIONS,
       ...projectionUrls,
     ];
 
@@ -109,17 +116,29 @@ export async function invalidateReceiptCaches({ db, env, event, baseUrl, state }
     return;
   }
 
-  const expandedUrls = await resolveExpandedCacheUrls({ db, event, baseUrl, payload, state });
+  const expandedUrls = await resolveExpandedCacheUrls({
+    db,
+    event,
+    baseUrl: effectiveOrigin,
+    payload,
+    state,
+  });
   if (expandedUrls.length > 0 || projectionUrls.length > 0) {
-    await invalidateCacheOnce([...new Set([...expandedUrls, ...projectionUrls])], state, env || state?.env);
+    await invalidateCacheOnce(
+      [...new Set([...expandedUrls, ...projectionUrls])],
+      state,
+      env || state?.env
+    );
     return;
   }
 
   const purchaseOrderId = resolvePurchaseOrderId(event, payload);
-  const ctx = createCacheContext(baseUrl, purchaseOrderId);
+  const ctx = createCacheContext(effectiveOrigin, purchaseOrderId);
   const urls = [
     ...getPurchaseOrderCacheUrls(ctx, purchaseOrderId),
     ...getOrderAnalyticsCacheUrls(ctx),
+    CACHE_SCOPES.MANAGE_PURCHASE_ORDERS,
+    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
     ...projectionUrls,
   ];
 

@@ -67,8 +67,10 @@
               class="hidden items-center gap-1.5 border-r border-(--lightbox-border) pr-3 sm:flex"
             >
               <AppButton
-                variant="ghost"
-                class="!size-11 min-h-11 min-w-11 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !p-0 !text-(--lightbox-ink) backdrop-blur-md hover:!bg-(--lightbox-pill-hover) focus-visible:!ring-(--lightbox-ink)/70"
+                tone="overlay"
+                icon-only
+                shape="circle"
+                class="size-11"
                 :aria-label="t('gallery.rotate')"
                 :title="t('gallery.rotate')"
                 @click.stop="rotate"
@@ -77,8 +79,10 @@
               </AppButton>
 
               <AppButton
-                variant="ghost"
-                class="!size-11 min-h-11 min-w-11 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !p-0 !text-(--lightbox-ink) backdrop-blur-md hover:!bg-(--lightbox-pill-hover) focus-visible:!ring-(--lightbox-ink)/70"
+                tone="overlay"
+                icon-only
+                shape="circle"
+                class="size-11"
                 :aria-label="t('gallery.zoomIn')"
                 :title="t('gallery.zoomIn')"
                 @click.stop="zoomIn"
@@ -87,8 +91,10 @@
               </AppButton>
 
               <AppButton
-                variant="ghost"
-                class="!size-11 min-h-11 min-w-11 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !p-0 !text-(--lightbox-ink) backdrop-blur-md hover:!bg-(--lightbox-pill-hover) focus-visible:!ring-(--lightbox-ink)/70"
+                tone="overlay"
+                icon-only
+                shape="circle"
+                class="size-11"
                 :aria-label="t('gallery.zoomOut')"
                 :title="t('gallery.zoomOut')"
                 @click.stop="zoomOut"
@@ -98,9 +104,10 @@
 
               <AppButton
                 v-if="isTransformed"
-                variant="ghost"
+                tone="overlay"
+                shape="circle"
                 size="sm"
-                class="!h-11 min-h-11 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !px-3 font-mono text-xs !text-(--lightbox-ink) backdrop-blur-md hover:!bg-(--lightbox-pill-hover) focus-visible:!ring-(--lightbox-ink)/70"
+                class="h-11 px-3 font-mono text-xs"
                 :aria-label="t('gallery.resetView', '重置视图')"
                 :title="t('gallery.resetView', '重置视图')"
                 @click.stop="resetTransform"
@@ -118,9 +125,10 @@
             <!-- Mobile Reset View Pill when zoomed -->
             <AppButton
               v-if="isImage && isTransformed"
-              variant="ghost"
+              tone="overlay"
+              shape="circle"
               size="sm"
-              class="!h-11 min-h-11 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !px-3 font-mono text-xs !text-(--lightbox-ink) backdrop-blur-md hover:!bg-(--lightbox-pill-hover) focus-visible:!ring-(--lightbox-ink)/70 sm:hidden"
+              class="h-11 px-3 font-mono text-xs sm:hidden"
               :aria-label="t('gallery.resetView', '重置视图')"
               @click.stop="resetTransform"
             >
@@ -143,8 +151,10 @@
             <!-- Close Button (>=44px 触控热区) -->
             <AppButton
               ref="closeButtonRef"
-              variant="ghost"
-              class="!size-11 min-h-11 min-w-11 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !p-0 !text-(--lightbox-ink) backdrop-blur-md hover:!bg-(--lightbox-pill-hover) focus-visible:!ring-(--lightbox-ink)/70"
+              tone="overlay"
+              icon-only
+              shape="circle"
+              class="size-11"
               :aria-label="t('gallery.close')"
               @click.stop="$emit('close')"
             >
@@ -163,9 +173,12 @@
           <AppButton
             v-if="currentIndex > 0"
             ref="prevButtonRef"
-            variant="ghost"
+            tone="overlay"
+            icon-only
+            shape="circle"
+            size="lg"
             data-lightbox-desktop-only="true"
-            class="absolute top-1/2 left-4 z-10 hidden !size-12 min-h-11 min-w-11 -translate-y-1/2 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !p-0 !text-(--lightbox-ink) backdrop-blur-md hover:!bg-(--lightbox-pill-hover) focus-visible:!ring-(--lightbox-ink)/70 sm:flex"
+            class="absolute top-1/2 left-4 z-10 hidden -translate-y-1/2 sm:flex"
             :aria-label="t('gallery.prev')"
             @click.stop="handlePrevClick"
           >
@@ -174,9 +187,12 @@
           <AppButton
             v-if="currentIndex < total - 1"
             ref="nextButtonRef"
-            variant="ghost"
+            tone="overlay"
+            icon-only
+            shape="circle"
+            size="lg"
             data-lightbox-desktop-only="true"
-            class="absolute top-1/2 right-4 z-10 hidden !size-12 min-h-11 min-w-11 -translate-y-1/2 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !p-0 !text-(--lightbox-ink) backdrop-blur-md hover:!bg-(--lightbox-pill-hover) focus-visible:!ring-(--lightbox-ink)/70 sm:flex"
+            class="absolute top-1/2 right-4 z-10 hidden -translate-y-1/2 sm:flex"
             :aria-label="t('gallery.next')"
             @click.stop="handleNextClick"
           >
@@ -208,9 +224,10 @@
                 {{ t('gallery.imageLoadFailed', '图片加载失败') }}
               </p>
               <AppButton
-                variant="ghost"
+                tone="overlay"
+                shape="circle"
                 size="sm"
-                class="min-h-11 !rounded-full border border-(--lightbox-border) !bg-(--lightbox-pill-bg) !px-4 !text-(--lightbox-ink) hover:!bg-(--lightbox-pill-hover)"
+                class="min-h-11 px-4"
                 @click.stop="retryCurrentImage"
               >
                 {{ t('common.retry', '重试') }}
@@ -249,7 +266,11 @@
             v-else-if="isPdf"
             class="flex size-full max-w-5xl flex-col overflow-hidden rounded-lg bg-(--bg-card) shadow-2xl"
           >
-            <iframe :src="currentFile.url" class="w-full flex-1 border-none"></iframe>
+            <iframe
+              :src="currentFile.url"
+              :title="currentFile?.name || t('gallery.preview', '预览')"
+              class="w-full flex-1 border-none"
+            ></iframe>
           </div>
 
           <!-- Other Files -->
@@ -401,8 +422,12 @@ const setFilmstripItemRef = (el, idx) => {
 };
 
 // SOTA: 使用 Modal 堆叠管理器，确保 Lightbox 始终显示在所有 Modal 之上
-const { generateModalId, register, unregister, isTopModal, getZIndex } = useModalStack();
+const { generateModalId, register, unregister, isTopModal, isTopLayer, getZIndex } =
+  useModalStack();
 const lightboxId = ref(generateModalId());
+
+const isGlobalTop = () =>
+  typeof isTopLayer === 'function' ? isTopLayer(lightboxId.value) : isTopModal(lightboxId.value);
 
 const zIndexStyle = computed(() => ({
   zIndex: getZIndex(lightboxId.value),
@@ -801,7 +826,7 @@ const isElementFocusableVisible = (el) => {
 };
 
 const handleKeydown = (e) => {
-  if (!props.visible || !isTopModal(lightboxId.value)) return;
+  if (!props.visible || !isGlobalTop()) return;
   if (e.defaultPrevented) return;
 
   if (e.key !== 'Escape' && isEditableTarget(e.target)) return;
@@ -843,17 +868,21 @@ const handleKeydown = (e) => {
       break;
     case '+':
     case '=':
+      if (e.ctrlKey || e.metaKey || e.altKey) break;
       zoomIn();
       break;
     case '-':
     case '_':
+      if (e.ctrlKey || e.metaKey || e.altKey) break;
       zoomOut();
       break;
     case '0':
+      if (e.ctrlKey || e.metaKey || e.altKey) break;
       resetTransform();
       break;
     case 'r':
     case 'R':
+      if (e.ctrlKey || e.metaKey || e.altKey) break;
       rotate();
       break;
   }
@@ -1075,7 +1104,8 @@ watch(
       focusWithoutScroll(previouslyFocusedElement);
       previouslyFocusedElement = null;
     }
-  }
+  },
+  { immediate: true }
 );
 
 onUnmounted(() => {

@@ -130,11 +130,16 @@ export default {
       clientSecretPlaceholder: '输入 Client Secret',
       tokenUrlPlaceholder: 'https://erp.example.com/oauth/token（选填）',
       keepCredentialsHint: '编辑模式下留空凭据字段将保持原有已保存密钥不变。',
+      unsupportedCapabilityHint:
+        '当前后端仅支持「通用 REST」+「API Key / Basic Auth」+「仅推送」；如需保存修改，请切换为已支持选项。',
       save: '保存',
       cancel: '取消',
     },
 
+    optionComingSoon: '{label}（即将支持）',
     empty: '暂无 ERP 连接',
     loading: '加载中...',
+    permissionDenied: '无权访问 ERP 同步',
+    permissionDeniedDesc: '该功能仅对系统管理员开放（需要 admin:full 权限）。',
   },
 };

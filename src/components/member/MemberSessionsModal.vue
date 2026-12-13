@@ -84,6 +84,7 @@
 
 <script setup>
 import { useI18n } from '@/composables/useI18n';
+import { formatDate } from '@/utils/formatters';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -102,12 +103,5 @@ defineEmits(['update:modelValue', 'revoke', 'force-logout']);
 
 const { t } = useI18n();
 
-const formatTime = (ts) => {
-  if (!ts) return '-';
-  try {
-    return new Date(Number(ts)).toLocaleString();
-  } catch {
-    return '-';
-  }
-};
+const formatTime = (ts) => formatDate(ts);
 </script>

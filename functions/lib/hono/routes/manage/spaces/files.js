@@ -113,9 +113,9 @@ files.delete(
     const spaceId = c.req.param('id');
     const { fileIds } = c.req.valid('json');
     const repo = new SpaceRepository(env.DB);
+    const space = await requireSpace(repo, spaceId);
 
     await repo.removeFiles(spaceId, fileIds);
-    const space = await repo.findById(spaceId);
     await invalidateSpaceCaches(c, {
       ...buildSpaceInvalidatePayload({ spaceId, space }),
       eventType: 'space_file_removed',
@@ -151,9 +151,9 @@ files.put(
     const spaceId = c.req.param('id');
     const { fileIds } = c.req.valid('json');
     const repo = new SpaceRepository(env.DB);
+    const space = await requireSpace(repo, spaceId);
 
     await repo.reorderFiles(spaceId, fileIds);
-    const space = await repo.findById(spaceId);
     await invalidateSpaceCaches(c, {
       ...buildSpaceInvalidatePayload({ spaceId, space }),
       eventType: 'space_file_reordered',

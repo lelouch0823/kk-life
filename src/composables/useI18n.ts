@@ -1,36 +1,55 @@
 import { ref, computed, type Ref, type ComputedRef } from 'vue';
-// 使用模块化的翻译文件
+// 仅同步打入默认基准语言（zh-CN），非默认语言（en-US）通过动态 import() 按需分包加载，
+// 避免首屏入口 main.js 强制承载全量双语词典。
 import zhCN from '@/locales/zh-CN/index';
-import enUS from '@/locales/en/index';
+
+export type LocaleCode = 'zh-CN' | 'en-US';
+type LocaleMessages = Record<string, unknown>;
+type LocaleLoader = () => Promise<LocaleMessages>;
 
 const LOCALE_STORAGE_KEY = 'app-locale';
-const DEFAULT_LOCALE = 'zh-CN';
+const DEFAULT_LOCALE: LocaleCode = 'zh-CN';
 
-const messages: Record<string, Record<string, unknown>> = {
-  'zh-CN': zhCN as Record<string, unknown>,
-  'en-US': enUS as Record<string, unknown>,
-};
+const SUPPORTED_LOCALES: readonly LocaleCode[] = ['zh-CN', 'en-US'];
 
-const SUPPORTED_LOCALES = Object.keys(messages);
-const HTML_LANG: Record<string, string> = {
+const HTML_LANG: Record<LocaleCode, string> = {
   'zh-CN': 'zh',
   'en-US': 'en',
 };
 
+const LOCALE_LOADERS: Partial<Record<LocaleCode, LocaleLoader>> = {
+  'en-US': async () => {
+    const mod = await import('@/locales/en/index');
+    return (mod.default || mod) as LocaleMessages;
+  },
+};
+
+const loadedMessages: Partial<Record<LocaleCode, LocaleMessages>> = {
+  'zh-CN': zhCN as LocaleMessages,
+};
+
+const inflightLoads = new Map<LocaleCode, Promise<boolean>>();
+const localeRevision: Ref<number> = ref(0);
+const loadingLocale: Ref<LocaleCode | null> = ref(null);
+let switchSeq = 0;
+
+const isSupportedLocale = (lang: string): lang is LocaleCode =>
+  (SUPPORTED_LOCALES as readonly string[]).includes(lang);
+
 /** 读取持久化的语言选择（SSR/测试环境无 localStorage 时回退默认值） */
-const readPersistedLocale = (): string => {
+const readPersistedLocale = (): LocaleCode => {
   try {
     const saved = globalThis.localStorage?.getItem(LOCALE_STORAGE_KEY);
-    if (saved && SUPPORTED_LOCALES.includes(saved)) return saved;
+    if (saved && isSupportedLocale(saved)) return saved;
   } catch {
     /* localStorage 不可用时忽略 */
   }
   return DEFAULT_LOCALE;
 };
 
-const currentLocale: Ref<string> = ref(readPersistedLocale());
+const currentLocale: Ref<LocaleCode> = ref(readPersistedLocale());
 
-const applyDocumentLang = (locale: string): void => {
+const applyDocumentLang = (locale: LocaleCode): void => {
   if (typeof document === 'undefined') return;
   document.documentElement.lang = HTML_LANG[locale] || 'zh';
 };
@@ -39,10 +58,50 @@ const applyDocumentLang = (locale: string): void => {
 applyDocumentLang(currentLocale.value);
 
 /**
+ * 按需加载指定语言词典（Single-Flight 去重，加载失败自动清理并发锁允许重试）
+ */
+export async function ensureLocaleLoaded(lang: string): Promise<boolean> {
+  if (!isSupportedLocale(lang)) return false;
+  if (loadedMessages[lang]) return true;
+
+  const existing = inflightLoads.get(lang);
+  if (existing) return existing;
+
+  const loader = LOCALE_LOADERS[lang];
+  if (!loader) return false;
+
+  loadingLocale.value = lang;
+  const promise = loader()
+    .then((dict) => {
+      loadedMessages[lang] = dict;
+      localeRevision.value += 1;
+      return true;
+    })
+    .catch((err) => {
+      console.warn(`[i18n] Failed to lazy-load locale "${lang}":`, err);
+      return false;
+    })
+    .finally(() => {
+      inflightLoads.delete(lang);
+      if (loadingLocale.value === lang) {
+        loadingLocale.value = null;
+      }
+    });
+
+  inflightLoads.set(lang, promise);
+  return promise;
+}
+
+// 若用户持久化偏好为非默认语言，启动后立即后台水合对应语言分包（期间 t() 平滑回退 zh-CN）
+if (!loadedMessages[currentLocale.value]) {
+  void ensureLocaleLoaded(currentLocale.value);
+}
+
+/**
  * 按路径解析 locale 树中的字符串；任何一级缺失都返回 undefined
  */
 const resolve = (
-  locale: Record<string, unknown> | undefined,
+  locale: LocaleMessages | undefined,
   path: string
 ): string | undefined => {
   if (!locale) return undefined;
@@ -60,7 +119,7 @@ const resolve = (
 
 export function useI18n() {
   /**
-   * 翻译函数，支持三种调用形式：
+   * 翻译函数，支持四种调用形式：
    * - t(path)                         无参
    * - t(path, { count: 1 })           带插值参数
    * - t(path, '兜底文案')              带兜底文案
@@ -79,9 +138,14 @@ export function useI18n() {
         ? paramsOrFallback
         : {};
 
+    // 建立响应式依赖：异步词典加载完成后自动触发模板与 computed 重算
+    const activeLocale = currentLocale.value;
+    void localeRevision.value;
+
     // 当前语言 → zh-CN（基准语言兜底）→ 调用方兜底文案 → 原始路径。
-    // 回退链保证英文包缺键时用户看到中文而不是 "settings.xxx.yyy"
-    const value = resolve(messages[currentLocale.value], path) ?? resolve(messages['zh-CN'], path);
+    // 回退链保证英文包加载中或缺键时用户看到中文而不是 "settings.xxx.yyy"
+    const value =
+      resolve(loadedMessages[activeLocale], path) ?? resolve(loadedMessages[DEFAULT_LOCALE], path);
     const template = value ?? fallback;
 
     if (template === undefined) {
@@ -99,20 +163,43 @@ export function useI18n() {
     return template;
   };
 
+  const commitLocale = (lang: LocaleCode): void => {
+    currentLocale.value = lang;
+    try {
+      globalThis.localStorage?.setItem(LOCALE_STORAGE_KEY, lang);
+    } catch {
+      /* 持久化失败不影响本次切换 */
+    }
+    applyDocumentLang(lang);
+  };
+
+  /**
+   * 切换当前语言：已加载词典同步提交，未加载词典异步按需拉取并带序列号防竞态覆盖
+   */
+  const setLocale = (lang: string): Promise<boolean> => {
+    if (!isSupportedLocale(lang)) return Promise.resolve(false);
+
+    const mySeq = ++switchSeq;
+    if (loadedMessages[lang]) {
+      commitLocale(lang);
+      return Promise.resolve(true);
+    }
+
+    return ensureLocaleLoaded(lang).then((ok) => {
+      if (!ok || mySeq !== switchSeq) {
+        return false;
+      }
+      commitLocale(lang);
+      return true;
+    });
+  };
+
   return {
     t,
     locale: computed((): string => currentLocale.value) as ComputedRef<string>,
-    supportedLocales: SUPPORTED_LOCALES,
-    setLocale: (lang: string): void => {
-      if (messages[lang]) {
-        currentLocale.value = lang;
-        try {
-          globalThis.localStorage?.setItem(LOCALE_STORAGE_KEY, lang);
-        } catch {
-          /* 持久化失败不影响本次切换 */
-        }
-        applyDocumentLang(lang);
-      }
-    },
+    isLoadingLocale: computed((): boolean => loadingLocale.value !== null) as ComputedRef<boolean>,
+    supportedLocales: [...SUPPORTED_LOCALES] as string[],
+    loadLocale: ensureLocaleLoaded,
+    setLocale,
   };
 }

@@ -39,6 +39,7 @@ describe('SpaceRepository', () => {
         null,
         'gallery',
         '{}',
+        null,
         'selected',
         null,
         null,
@@ -343,7 +344,7 @@ describe('SpaceRepository', () => {
       const sql = mockPrepare.mock.calls[0][0];
       expect(sql).toContain('WHERE s.id = ?');
       expect(sql).toContain('s.expires_at IS NULL OR s.expires_at >= ?');
-      expect(mockBind).toHaveBeenCalledWith('space-1', Date.now(), 'sp-1');
+      expect(mockBind).toHaveBeenCalledWith('space-1', Date.now(), 'sp-1', Date.now(), 'sp-1');
 
       vi.useRealTimers();
     });
@@ -363,7 +364,14 @@ describe('SpaceRepository', () => {
       const sql = mockPrepare.mock.calls[0][0];
       expect(sql).toContain('WHERE s.parent_id = ?');
       expect(sql).toContain('s.expires_at IS NULL OR s.expires_at >= ?');
-      expect(mockBind).toHaveBeenCalledWith('parent-1', Date.now(), 'sp-1', 500);
+      expect(mockBind).toHaveBeenCalledWith(
+        'parent-1',
+        Date.now(),
+        'sp-1',
+        Date.now(),
+        'sp-1',
+        500
+      );
 
       vi.useRealTimers();
     });
@@ -390,7 +398,7 @@ describe('SpaceRepository', () => {
         files: [{ id: 'file-1', section: 'hero' }],
       });
 
-      expect(detailBind).toHaveBeenCalledWith('space-1', Date.now(), 'sp-1');
+      expect(detailBind).toHaveBeenCalledWith('space-1', Date.now(), 'sp-1', Date.now(), 'sp-1');
       expect(filesBind).toHaveBeenCalledWith('space-1', 1000);
 
       vi.useRealTimers();
@@ -427,7 +435,7 @@ describe('SpaceRepository', () => {
       expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 100, 5]);
     });
 
-    it('chunks reorderFiles when sorting many files in one space', async () => {
+    it('atomically reorders many files in one 2-statement json_each batch (CAT-14)', async () => {
       const db = {
         prepare: vi.fn((sql) => createStatement(sql)),
         batch: vi.fn(async (statements = []) => statements.map(() => ({ meta: { changes: 1 } }))),
@@ -439,8 +447,9 @@ describe('SpaceRepository', () => {
         Array.from({ length: 205 }, (_, index) => `file-${index}`)
       );
 
-      expect(db.batch).toHaveBeenCalledTimes(3);
-      expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 100, 6]);
+      expect(db.batch).toHaveBeenCalledTimes(1);
+      expect(db.batch.mock.calls.map(([batch]) => batch.length)).toEqual([2]);
+      expect(db.prepare.mock.calls[0][0]).toContain('json_each');
     });
 
     it('updates space timestamps after addFiles', async () => {
@@ -549,6 +558,7 @@ describe('SpaceRepository', () => {
         null,
         'product',
         '{}',
+        null,
         'selected',
         'product-2',
         'variant-2',

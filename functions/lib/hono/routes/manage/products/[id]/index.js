@@ -11,7 +11,12 @@ import { scheduleAuditEvent } from '../../../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../../../_shared/audit-route-contract.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../../../../errors.js';
 import { requirePermission } from '../../../../middleware/auth.js';
+import { buildNoneDataScope, resolveDataScope } from '../../../../_shared/data-scope.js';
 import { ProductCatalogService } from '../../../../../../services/ProductCatalogService.js';
+import {
+  ProductStatusService,
+  createSafeExecutionCtxAdapter,
+} from '../../../../../../services/product-catalog/ProductStatusService.js';
 import { loadVariantReplenishmentMap } from '../../../_shared/variant-replenishment.js';
 import {
   buildRequestFingerprint,
@@ -33,30 +38,6 @@ const PRODUCT_ARCHIVE_COMMAND_TYPE = 'product_archive';
 const PRODUCT_UPDATE_COMMAND_TYPE = 'product_update';
 const PRODUCT_REPLACE_COMMAND_TYPE = 'product_replace';
 const VARIANT_IMAGES_CHUNK_SIZE = 90;
-
-function getSafeExecutionCtx(c) {
-  let executionCtx = null;
-  try {
-    executionCtx = c?.executionCtx || null;
-  } catch {
-    executionCtx = null;
-  }
-  if (!executionCtx || typeof executionCtx.waitUntil !== 'function') {
-    return null;
-  }
-  return {
-    waitUntil(promise) {
-      const guarded = Promise.resolve(promise).catch((err) => {
-        console.error('[products/:id] background waitUntil task failed:', err);
-      });
-      try {
-        executionCtx.waitUntil(guarded);
-      } catch {
-        // Ignore missing/closed executionCtx in non-Worker runtimes
-      }
-    },
-  };
-}
 
 async function loadVariantImagesMap(db, variantIds = []) {
   const normalizedIds = [...new Set((variantIds || []).filter(Boolean))];
@@ -121,7 +102,51 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-app.use('*', requirePermission('products:manage'));
+const PRODUCT_COST_SENSITIVE_FIELDS = new Set([
+  'cost_price',
+  'costPrice',
+  'min_cost_price',
+  'minCostPrice',
+  'unit_cost',
+  'unitCost',
+  'purchase_price',
+  'purchasePrice',
+  'suggested_purchase_price',
+  'suggestedPurchasePrice',
+]);
+
+function resolveProductDataScope(c) {
+  const existing = typeof c?.get === 'function' ? c.get('dataScope') : null;
+  if (existing) return existing;
+  const user = typeof c?.get === 'function' ? c.get('user') : null;
+  if (
+    user &&
+    (user.role || user.type || Array.isArray(user.assignments) || Array.isArray(user.permissions))
+  ) {
+    return resolveDataScope(user);
+  }
+  return buildNoneDataScope();
+}
+
+function stripProductCostFields(value, depth = 0) {
+  if (depth > 8 || value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripProductCostFields(item, depth + 1));
+  }
+  const output = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (PRODUCT_COST_SENSITIVE_FIELDS.has(key)) continue;
+    output[key] = stripProductCostFields(entry, depth + 1);
+  }
+  return output;
+}
+
+function maskProductPayloadForScope(c, payload) {
+  const canViewCost = Boolean(resolveProductDataScope(c)?.canViewCost);
+  return canViewCost ? payload : stripProductCostFields(payload);
+}
 
 const ensureProductExists = async (productRepo, productId) => {
   const product = await productRepo.findById(productId);
@@ -149,7 +174,11 @@ async function refreshProductProjectionStrict(c, productId) {
   const { ProductProjectionRefreshService } =
     await import('../../../../../../services/ProductProjectionRefreshService.js');
   const refreshService = new ProductProjectionRefreshService(c.env.DB);
-  await refreshService.refreshByProductId(productId, getSafeExecutionCtx(c), { strict: true });
+  await refreshService.refreshByProductId(
+    productId,
+    createSafeExecutionCtxAdapter(c, 'products/:id'),
+    { strict: true }
+  );
 }
 
 function buildProductArchiveStoredResponse({
@@ -203,7 +232,7 @@ async function reserveProductArchiveCommand(c, { requestFingerprint }) {
 /**
  * GET /:id - 获取商品详情
  */
-app.get('/:id', async (c) => {
+app.get('/:id', requirePermission('products:read'), async (c) => {
   const { env } = c;
   const id = c.req.param('id');
   const repo = new ProductRepository(env.DB);
@@ -246,13 +275,17 @@ app.get('/:id', async (c) => {
   product.dimensions = dimensions;
   product.dimension_map = dimensionMap;
 
-  return c.json({ success: true, data: product });
+  return c.json({ success: true, data: maskProductPayloadForScope(c, product) });
 });
 
 /**
  * PATCH /:id/status - 更新商品状态（生命周期管理）
  */
-app.patch('/:id/status', zValidator('json', UpdateProductStatusSchema), async (c) => {
+app.patch(
+  '/:id/status',
+  requirePermission('products:manage'),
+  zValidator('json', UpdateProductStatusSchema),
+  async (c) => {
   const { env } = c;
   const id = c.req.param('id');
   const body = c.req.valid('json');
@@ -291,7 +324,11 @@ app.patch('/:id/status', zValidator('json', UpdateProductStatusSchema), async (c
 /**
  * PATCH /:id - 更新商品 (Partial Update)
  */
-app.patch('/:id', zValidator('json', UpdateProductSchema), async (c) => {
+app.patch(
+  '/:id',
+  requirePermission('products:manage'),
+  zValidator('json', UpdateProductSchema),
+  async (c) => {
   const id = c.req.param('id');
   const body = c.req.valid('json');
   const service = new ProductCatalogService(c.env.DB);
@@ -355,7 +392,11 @@ app.patch('/:id', zValidator('json', UpdateProductSchema), async (c) => {
 /**
  * PUT /:id - 更新商品 (Full Update)
  */
-app.put('/:id', zValidator('json', UpdateProductSchema), async (c) => {
+app.put(
+  '/:id',
+  requirePermission('products:manage'),
+  zValidator('json', UpdateProductSchema),
+  async (c) => {
   const id = c.req.param('id');
   const body = c.req.valid('json');
   const service = new ProductCatalogService(c.env.DB);
@@ -419,7 +460,7 @@ app.put('/:id', zValidator('json', UpdateProductSchema), async (c) => {
 /**
  * DELETE /:id - 删除商品 (Soft delete)
  */
-app.delete('/:id', async (c) => {
+app.delete('/:id', requirePermission('products:manage'), async (c) => {
   const { env } = c;
   const id = c.req.param('id');
   const requestFingerprint = buildProductArchiveRequestFingerprint(id);
@@ -499,14 +540,9 @@ app.delete('/:id', async (c) => {
       return c.json(getProductArchivePublicResponse(resumedState));
     }
 
-    const now = Date.now();
     const beforeVariants = await variantRepo.findByProductId(id);
-    const result = await env.DB.prepare(
-      `UPDATE product_variants SET status = 'archived', updated_at = ? WHERE product_id = ?`
-    )
-      .bind(now, id)
-      .run();
-    const changedRows = Number(result?.meta?.changes || 0);
+    const statusService = new ProductStatusService(env.DB);
+    const { changes: changedRows } = await statusService.archiveProductVariantsAtomically(id);
     const hadVariants = Array.isArray(beforeVariants) && beforeVariants.length > 0;
     const success = changedRows > 0 || !hadVariants;
 
@@ -589,7 +625,8 @@ app.delete('/:id', async (c) => {
   }
 });
 
-// 挂载子路由
+// 子路由（dimensions / variant-images / price-rules）统一 Fail-Closed 强制 products:manage
+app.use('/:id/*', requirePermission('products:manage'));
 app.route('/', dimensionsApp);
 app.route('/', variantImagesApp);
 app.route('/', priceRulesApp);

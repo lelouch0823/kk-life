@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../lib/db/query.js', () => ({
   query: (...args) => mocks.query(...args),
+  queryFirst: vi.fn(async () => ({})),
 }));
 
 import { ProfitRepository } from '../ProfitRepository.js';
@@ -16,7 +17,7 @@ describe('ProfitRepository purchase-order item joins', () => {
     mocks.query.mockResolvedValue({ results: [] });
   });
 
-  it('prefers purchase_order_items.order_line_id and only falls back to composite legacy joins', async () => {
+  it('splits deduplicated poi_by_line and poi_legacy CTEs to prevent 1:N JOIN fanout', async () => {
     const repo = new ProfitRepository({});
 
     await repo.findOrderLinesForProfit('order-1');
@@ -24,18 +25,16 @@ describe('ProfitRepository purchase-order item joins', () => {
     const [, sql, params, options] = mocks.query.mock.calls[0];
     expect(params).toEqual(['order-1']);
     expect(options).toEqual({ label: 'profit.order.lines' });
-    expect(sql).toContain('poi.order_line_id = ol.id');
-    expect(sql).toContain('poi.order_line_id IS NULL');
-    expect(sql).toContain('NOT EXISTS');
-    expect(sql).toContain('modern_poi.order_line_id = ol.id');
-    expect(sql).toContain('poi.pre_order_id = ol.order_id');
-    expect(sql).toContain('poi.product_id = ol.product_id');
-    expect(sql).toContain(
-      'poi.variant_id = ol.variant_id OR (poi.variant_id IS NULL AND ol.variant_id IS NULL)'
-    );
+    expect(sql).toContain('poi_by_line AS (');
+    expect(sql).toContain('GROUP BY poi_raw.order_line_id');
+    expect(sql).toContain('poi_legacy AS (');
+    expect(sql).toContain("GROUP BY poi_raw.pre_order_id, poi_raw.product_id, COALESCE(poi_raw.variant_id, '')");
+    expect(sql).toContain('LEFT JOIN poi_by_line pbl ON pbl.order_line_id = ol.id');
+    expect(sql).toContain('LEFT JOIN poi_legacy pl ON pbl.order_line_id IS NULL');
+    expect(sql).toContain('order_returns');
   });
 
-  it('uses the same line-aware purchase item join for summary, product, and trend profit queries', async () => {
+  it('uses the same deduplicated CTEs for summary, product, and trend profit queries', async () => {
     const repo = new ProfitRepository({});
 
     await repo.findOrderLinesForProfitSummary();
@@ -44,9 +43,9 @@ describe('ProfitRepository purchase-order item joins', () => {
 
     for (const call of mocks.query.mock.calls) {
       const sql = call[1];
-      expect(sql).toContain('poi.order_line_id = ol.id');
-      expect(sql).toContain('poi.order_line_id IS NULL');
-      expect(sql).toContain('modern_poi.order_line_id = ol.id');
+      expect(sql).toContain('poi_by_line AS (');
+      expect(sql).toContain('poi_legacy AS (');
+      expect(sql).toContain('LEFT JOIN poi_by_line pbl ON pbl.order_line_id = ol.id');
       expect(sql).toContain('LIMIT ?');
     }
   });
@@ -77,6 +76,7 @@ describe('ProfitRepository purchase-order item joins', () => {
     const [, sql] = mocks.query.mock.calls[0];
     expect(sql).toContain('INNER JOIN purchase_orders po ON po.id = poi_raw.po_id');
     expect(sql).toContain("po.status NOT IN ('draft', 'cancelled')");
-    expect(sql).toContain("modern_po.status NOT IN ('draft', 'cancelled')");
+    expect(sql).toContain('poi_by_line');
+    expect(sql).toContain('poi_legacy');
   });
 });

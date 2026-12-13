@@ -86,22 +86,37 @@ const BatchCreateFlagsSchema = z
   })
   .strict();
 
-// 获取所有功能开关
-app.get('/', withCache(30), async (c) => {
-  const repo = new SettingsRepository(c.env.DB);
+async function loadFeatureFlagRows(repo) {
+  if (typeof repo.listByCategory === 'function') {
+    const rows = await repo.listByCategory(CATEGORY);
+    return Array.isArray(rows) ? rows : [];
+  }
   const grouped = await repo.getAllGrouped();
   const flagsRaw = grouped?.[CATEGORY] || {};
+  return Object.entries(flagsRaw).map(([key, value]) => ({
+    key,
+    value,
+    category: CATEGORY,
+    description: null,
+  }));
+}
+
+// 获取所有功能开关（真实返回 description 与 enabled）
+app.get('/', withCache(30), async (c) => {
+  const repo = new SettingsRepository(c.env.DB, { env: c.env });
+  const rows = await loadFeatureFlagRows(repo);
 
   // 优先展示带 feature_flag: 前缀的规范键，同时兼容读取历史未加前缀的开关
   const flagMap = new Map();
-  for (const [rawKey, value] of Object.entries(flagsRaw)) {
+  for (const row of rows) {
+    const rawKey = String(row.key || '');
     const publicKey = fromFlagStorageKey(rawKey);
     const isPrefixed = rawKey.startsWith(FLAG_STORAGE_PREFIX);
     if (!flagMap.has(publicKey) || isPrefixed) {
       flagMap.set(publicKey, {
         key: publicKey,
-        enabled: parseBooleanFlag(value),
-        description: null,
+        enabled: parseBooleanFlag(row.value),
+        description: row.description ?? null,
       });
     }
   }
@@ -123,29 +138,33 @@ app.patch('/:key', zValidator('json', UpdateFlagSchema), async (c) => {
     throw new BadRequestError('至少需要提供 enabled 或 description 字段');
   }
 
-  const repo = new SettingsRepository(c.env.DB);
+  const repo = new SettingsRepository(c.env.DB, { env: c.env });
 
-  // 如果只更新 description，需要先读取当前 value
+  // 如果只更新 description，需要先读取当前 value；同时保留既有 description 避免仅改开关时清空描述
   let value;
-  if (enabled !== undefined) {
-    value = String(Boolean(enabled));
-  } else {
-    const grouped = await repo.getAllGrouped();
-    const categoryEntries = grouped?.[CATEGORY] || {};
-    const current = categoryEntries[storageKey] ?? categoryEntries[key];
-    if (current === undefined) {
+  let existingDescription = null;
+  if (enabled === undefined) {
+    const rows = await loadFeatureFlagRows(repo);
+    const currentRow =
+      rows.find((row) => row.key === storageKey) || rows.find((row) => row.key === key) || null;
+    if (!currentRow) {
       throw new NotFoundError(`功能开关 "${key}" 不存在`);
     }
-    value = current;
+    value = currentRow.value;
+    existingDescription = currentRow.description ?? null;
+  } else {
+    value = String(Boolean(enabled));
   }
 
-  await repo.upsert(storageKey, {
+  const upsertPayload = {
     value,
     category: CATEGORY,
-    description: description ?? null,
-  });
+    ...(description !== undefined ? { description } : {}),
+  };
+  await repo.upsert(storageKey, upsertPayload);
   scheduleFeatureFlagsCacheInvalidation(c);
   const resolvedEnabled = parseBooleanFlag(value);
+  const resolvedDescription = description !== undefined ? (description ?? null) : existingDescription;
   scheduleAuditEvent(c, {
     domain: 'settings',
     action: 'feature_flag.update',
@@ -158,13 +177,13 @@ app.patch('/:key', zValidator('json', UpdateFlagSchema), async (c) => {
     metadata: {
       key,
       enabled: resolvedEnabled,
-      description: description ?? null,
+      description: resolvedDescription,
     },
   });
 
   return c.json({
     success: true,
-    data: { key, enabled: resolvedEnabled, description: description ?? null },
+    data: { key, enabled: resolvedEnabled, description: resolvedDescription },
   });
 });
 
@@ -172,7 +191,7 @@ app.patch('/:key', zValidator('json', UpdateFlagSchema), async (c) => {
 app.post('/', zValidator('json', BatchCreateFlagsSchema), async (c) => {
   const { flags } = c.req.valid('json');
 
-  const repo = new SettingsRepository(c.env.DB);
+  const repo = new SettingsRepository(c.env.DB, { env: c.env });
   const settings = flags.map((f) => ({
     key: toFlagStorageKey(f.key),
     value: String(Boolean(f.enabled)),

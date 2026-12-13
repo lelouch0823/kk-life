@@ -348,7 +348,7 @@ export class SalespersonRepository {
         if (safeKeys.length === 0)
             return false;
         const filteredUpdateData = Object.fromEntries(safeKeys.map((k) => [k, updateData[k]]));
-        const timestamp = now();
+        const timestamp = options.timestamp ?? now();
         filteredUpdateData.updated_at = timestamp;
         const { clause, values } = buildSetClause(filteredUpdateData);
         const versionClause = shouldBumpTokenVersion
@@ -360,18 +360,29 @@ export class SalespersonRepository {
         `)
             .bind(...values, id);
         const shouldRevokeSessions = shouldBumpTokenVersion && options.revokeSessions !== false;
+        const extraStatements = Array.isArray(options.extraBatchStatements)
+            ? options.extraBatchStatements
+            : [];
         let result;
-        if (shouldRevokeSessions && typeof this.db.batch === 'function') {
-            const revokeReason =
-                options.revokeReason ||
-                (data.isActive === false ? 'admin_disabled' : 'admin_password_reset');
-            const sessionRepo = new SalesSessionRepository(this.db);
-            const revokeStatement = sessionRepo.buildRevokeAllForSalespersonStatement(
-                id,
-                revokeReason,
-                timestamp
-            );
-            const [updateResult] = await this.db.batch([updateStatement, revokeStatement]);
+        if ((shouldRevokeSessions || extraStatements.length > 0) && typeof this.db.batch === 'function') {
+            const batchStatements = [updateStatement];
+            if (shouldRevokeSessions) {
+                const revokeReason =
+                    options.revokeReason ||
+                    (data.isActive === false ? 'admin_disabled' : 'admin_password_reset');
+                const sessionRepo = new SalesSessionRepository(this.db);
+                batchStatements.push(
+                    sessionRepo.buildRevokeAllForSalespersonStatement(
+                        id,
+                        revokeReason,
+                        timestamp
+                    )
+                );
+            }
+            if (extraStatements.length > 0) {
+                batchStatements.push(...extraStatements);
+            }
+            const [updateResult] = await this.db.batch(batchStatements);
             result = updateResult;
         } else {
             result = await updateStatement.run();
@@ -403,7 +414,7 @@ export class SalespersonRepository {
      */
     async resetAccessToken(id, options = {}) {
         const newToken = generateShareToken(12);
-        const timestamp = now();
+        const timestamp = options.timestamp ?? now();
         const resetStatement = this.db
             .prepare(`
             UPDATE salespersons
@@ -414,16 +425,27 @@ export class SalespersonRepository {
         `)
             .bind(newToken, timestamp, id);
         const shouldRevokeSessions = options.revokeSessions !== false;
+        const extraStatements = Array.isArray(options.extraBatchStatements)
+            ? options.extraBatchStatements
+            : [];
         let result;
-        if (shouldRevokeSessions && typeof this.db.batch === 'function') {
-            const revokeReason = options.revokeReason || 'admin_force_logout';
-            const sessionRepo = new SalesSessionRepository(this.db);
-            const revokeStatement = sessionRepo.buildRevokeAllForSalespersonStatement(
-                id,
-                revokeReason,
-                timestamp
-            );
-            const [resetResult] = await this.db.batch([resetStatement, revokeStatement]);
+        if ((shouldRevokeSessions || extraStatements.length > 0) && typeof this.db.batch === 'function') {
+            const batchStatements = [resetStatement];
+            if (shouldRevokeSessions) {
+                const revokeReason = options.revokeReason || 'admin_force_logout';
+                const sessionRepo = new SalesSessionRepository(this.db);
+                batchStatements.push(
+                    sessionRepo.buildRevokeAllForSalespersonStatement(
+                        id,
+                        revokeReason,
+                        timestamp
+                    )
+                );
+            }
+            if (extraStatements.length > 0) {
+                batchStatements.push(...extraStatements);
+            }
+            const [resetResult] = await this.db.batch(batchStatements);
             result = resetResult;
         } else {
             result = await resetStatement.run();

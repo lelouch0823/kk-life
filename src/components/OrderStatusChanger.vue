@@ -10,9 +10,9 @@
       @click="openModal"
     >
       <template #icon-left>
-        <span class="size-2 rounded-full" :class="getStatusDotColor(status)"></span>
+        <span class="size-2 rounded-full" :class="getStatusDotColor(normalizedCurrentStatus)"></span>
       </template>
-      <span class="max-w-[4.5rem] truncate">{{ formatOrderStatusLabel(t, status) }}</span>
+      <span class="max-w-[4.5rem] truncate">{{ formatOrderStatusLabel(t, normalizedCurrentStatus) }}</span>
       <template v-if="showChevron" #icon-right>
         <AppIcon name="chevron-up-down" class="absolute right-3 size-3.5 opacity-60" />
       </template>
@@ -29,8 +29,8 @@
               {{ t('order.manage.currentStatus') }}:
               <StatusBadge
                 class="ml-1 align-middle"
-                :variant="getStatusVariant(status)"
-                :label="formatOrderStatusLabel(t, status)"
+                :variant="getStatusVariant(normalizedCurrentStatus)"
+                :label="formatOrderStatusLabel(t, normalizedCurrentStatus)"
               />
             </p>
           </div>
@@ -89,7 +89,7 @@
                 :class="{
                   'text-warning': isBlockedStatus(s) || isOutOfFlowStatus(s),
                   'text-success':
-                    !isBlockedStatus(s) && !isOutOfFlowStatus(s) && s !== props.status,
+                    !isBlockedStatus(s) && !isOutOfFlowStatus(s) && s !== normalizedCurrentStatus,
                 }"
               >
                 <StatusBadge
@@ -194,9 +194,11 @@ import Modal from '@/components/ui/Modal.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { STATUS_OPTIONS, STATUS_STYLES, STATUS_DOTS, getStatusVariant } from '@/utils/status';
 import {
+  canTransitionOrderStatus,
   getAllowedOrderTransitions,
   hasForceStatusPermission,
   isHighRiskOrderStatus,
+  normalizeOrderStatus,
 } from '@/utils/order-state-machine';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
 
@@ -220,38 +222,56 @@ const forceOverrideConfirmed = ref(false);
 const submitting = ref(false);
 const noteInput = ref(null);
 
-const statusOptions = STATUS_OPTIONS;
-const currentStatusClass = computed(() => STATUS_STYLES[props.status] || STATUS_STYLES.pending);
-const getStatusDotColor = (s) => STATUS_DOTS[s] || 'bg-(--text-muted)';
+// 过滤掉历史别名 delivered，统一使用规范态 fulfilled 避免重复选项
+const statusOptions = Array.from(
+  new Set(
+    STATUS_OPTIONS.map((s) => normalizeOrderStatus(s)).filter((s) => Boolean(s) && s !== 'delivered')
+  )
+);
+const normalizedCurrentStatus = computed(
+  () => normalizeOrderStatus(props.status) || 'pending'
+);
+const currentStatusClass = computed(
+  () => STATUS_STYLES[normalizedCurrentStatus.value] || STATUS_STYLES.pending
+);
+const getStatusDotColor = (s) => STATUS_DOTS[normalizeOrderStatus(s)] || 'bg-(--text-muted)';
 
 const isDangerousStatus = computed(() => isHighRiskOrderStatus(selectedStatus.value));
 
-const allowedTransitions = computed(() => getAllowedOrderTransitions(props.status));
-const isBlockedStatus = (s) => ['fulfilled', 'delivered'].includes(s) && !props.canDeliver;
-const isOutOfFlowStatus = (s) => s !== props.status && !allowedTransitions.value.includes(s);
+const allowedTransitions = computed(() =>
+  getAllowedOrderTransitions(normalizedCurrentStatus.value)
+);
+const isBlockedStatus = (s) => normalizeOrderStatus(s) === 'fulfilled' && !props.canDeliver;
+const isOutOfFlowStatus = (s) => {
+  const normalizedTarget = normalizeOrderStatus(s);
+  return (
+    normalizedTarget !== normalizedCurrentStatus.value &&
+    !canTransitionOrderStatus(normalizedCurrentStatus.value, normalizedTarget)
+  );
+};
 const isStatusDisabled = (s) =>
   isBlockedStatus(s) || (isOutOfFlowStatus(s) && !canUseForceOverride.value);
 const requiresForceOverride = computed(
-  () => selectedStatus.value && isOutOfFlowStatus(selectedStatus.value)
+  () => Boolean(selectedStatus.value) && isOutOfFlowStatus(selectedStatus.value)
 );
 const canUseForceOverride = computed(() => hasForceStatusPermission(props.permissions));
 const forceReasonValid = computed(() => String(statusNote.value || '').trim().length > 0);
 const orderedStatusOptions = computed(() => {
   const inFlow = statusOptions.filter(
-    (s) => s === props.status || allowedTransitions.value.includes(s)
+    (s) => s === normalizedCurrentStatus.value || allowedTransitions.value.includes(s)
   );
   const outOfFlow = statusOptions.filter((s) => !inFlow.includes(s));
   return [...inFlow, ...outOfFlow];
 });
 
 const resolveTagVariant = (s) => {
-  if (s === props.status) return 'default';
+  if (s === normalizedCurrentStatus.value) return 'default';
   if (isBlockedStatus(s) || isOutOfFlowStatus(s)) return 'warning';
   return 'success';
 };
 
 const getStatusTagText = (s) => {
-  if (s === props.status) return t('order.manage.currentTag');
+  if (s === normalizedCurrentStatus.value) return t('order.manage.currentTag');
   if (isBlockedStatus(s)) return t('order.manage.blockedTag');
   if (isOutOfFlowStatus(s)) return t('order.manage.forceTag');
   return t('order.manage.flowTag');
@@ -266,14 +286,14 @@ const getStatusButtonAriaLabel = (s) => {
 const friendlyTipKey = computed(() => {
   if (
     !props.canDeliver &&
-    props.status !== 'delivered' &&
+    normalizedCurrentStatus.value !== 'fulfilled' &&
     (!selectedStatus.value ||
-      selectedStatus.value === props.status ||
-      ['fulfilled', 'delivered'].includes(selectedStatus.value))
+      selectedStatus.value === normalizedCurrentStatus.value ||
+      normalizeOrderStatus(selectedStatus.value) === 'fulfilled')
   ) {
     return 'order.manage.deliveryBlockedTip';
   }
-  if (!selectedStatus.value || selectedStatus.value === props.status) {
+  if (!selectedStatus.value || selectedStatus.value === normalizedCurrentStatus.value) {
     return 'order.manage.friendlyPickTip';
   }
   if (requiresForceOverride.value) {
@@ -289,7 +309,12 @@ const friendlyTipKey = computed(() => {
 });
 
 const canConfirm = computed(() => {
-  if (!selectedStatus.value || selectedStatus.value === props.status || submitting.value) {
+  if (
+    !selectedStatus.value ||
+    selectedStatus.value === normalizedCurrentStatus.value ||
+    isStatusDisabled(selectedStatus.value) ||
+    submitting.value
+  ) {
     return false;
   }
   if (!requiresForceOverride.value) return true;
@@ -300,7 +325,7 @@ const canConfirm = computed(() => {
 
 const openModal = () => {
   if (props.loading) return;
-  selectedStatus.value = props.status;
+  selectedStatus.value = normalizedCurrentStatus.value;
   statusNote.value = '';
   forceOverrideConfirmed.value = false;
   showModal.value = true;
@@ -323,11 +348,15 @@ const handleConfirm = async () => {
     };
 
     if (props.onStatusChange) {
-      await props.onStatusChange(payload);
+      const result = await props.onStatusChange(payload);
+      // 仅在调用方明确返回 truthy 时关闭弹窗，失败时保留用户输入的备注与选项
+      if (result) {
+        showModal.value = false;
+      }
     } else {
       emit('change', payload);
+      showModal.value = false;
     }
-    showModal.value = false;
   } finally {
     submitting.value = false;
   }

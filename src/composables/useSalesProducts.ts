@@ -1,9 +1,10 @@
-import { ref } from 'vue';
+import { getCurrentScope, onScopeDispose, ref } from 'vue';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
+import { useI18n } from '@/composables/useI18n';
 import type { PaginationMeta } from '@/composables/useResource';
 import { API } from '@/utils/constants';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
-import { isAppError } from '@/utils/app-error';
+import { isAbortError, isAppError } from '@/utils/app-error';
 import { isNonSellableBoutiqueCategory } from '../../shared/utils/category-taxonomy.js';
 
 /** 销售端脱敏上游查货款号项（绝不含供应商名称与采购价） */
@@ -63,6 +64,8 @@ export interface SalesProduct {
     availableQuantity?: number;
     replenishmentQuantity?: number;
     specLabel?: string;
+    price?: number | null;
+    currency?: string;
   } | null;
   upstreamCodeCount?: number;
   primaryUpstreamCode?: SalesUpstreamCodeItem | null;
@@ -163,6 +166,15 @@ export interface LoadResult {
   stale?: boolean;
 }
 
+export interface SalesProductDetailResult {
+  ok: boolean;
+  product: SalesProduct | null;
+  status: number;
+  error: string | null;
+  stale?: boolean;
+  aborted?: boolean;
+}
+
 export interface SalesVisualMatchMeta {
   similarity: number;
   tier: 'high' | 'medium' | 'reference';
@@ -243,8 +255,31 @@ function normalizeCategoryGroupNodes(rawNodes: unknown): SalesCategoryGroupItem[
   }
   return normalized;
 }
+
+function mergeUniqueProducts(existing: SalesProduct[], incoming: SalesProduct[]): SalesProduct[] {
+  if (existing.length === 0) return incoming;
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map((item) => item.id));
+  const merged = [...existing];
+  for (const item of incoming) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function getHttpStatus(error: unknown): number {
+  if (typeof error === 'object' && error !== null && 'status' in error) {
+    return Number((error as { status?: unknown }).status) || 0;
+  }
+  return 0;
+}
+
 export function useSalesProducts() {
   const { requestSales } = useRequestAdapters();
+  const { t } = useI18n();
+
   const products = ref<SalesProduct[]>([]);
   const loading = ref<boolean>(false);
   const loadingMore = ref<boolean>(false);
@@ -257,11 +292,44 @@ export function useSalesProducts() {
     categories: [],
     series: [],
   });
-  const lastQuery = ref<SalesProductQuery>({ search: '', page: 1, limit: 12 });
+  const lastQuery = ref<SalesProductQuery>({ search: '', page: 1, limit: 12, append: false });
+
   let listRequestId = 0;
   let previewRequestId = 0;
   let suggestRequestId = 0;
   let visualRequestId = 0;
+  let detailRequestId = 0;
+
+  let listController: AbortController | null = null;
+  let previewController: AbortController | null = null;
+  let suggestController: AbortController | null = null;
+  let visualController: AbortController | null = null;
+  let detailController: AbortController | null = null;
+
+  const replaceController = (
+    current: AbortController | null,
+    createNew = true
+  ): AbortController | null => {
+    if (current) {
+      current.abort();
+    }
+    if (!createNew || typeof AbortController === 'undefined') {
+      return null;
+    }
+    return new AbortController();
+  };
+
+  const abortAll = (): void => {
+    listController = replaceController(listController, false);
+    previewController = replaceController(previewController, false);
+    suggestController = replaceController(suggestController, false);
+    visualController = replaceController(visualController, false);
+    detailController = replaceController(detailController, false);
+  };
+
+  if (getCurrentScope()) {
+    onScopeDispose(abortAll);
+  }
 
   const loadSalesProducts = async (params: SalesProductQuery = {}): Promise<LoadResult> => {
     const {
@@ -281,6 +349,9 @@ export function useSalesProducts() {
     } = params;
 
     const requestId = ++listRequestId;
+    const controller = replaceController(listController);
+    listController = controller;
+
     if (append) {
       loadingMore.value = true;
     } else {
@@ -288,11 +359,13 @@ export function useSalesProducts() {
     }
     error.value = null;
     errorCode.value = null;
+
+    // 保留完整查询上下文（包括 append），确保翻页失败后点击重试不会误清空已加载列表
     lastQuery.value = {
       search,
-      brands,
-      categories,
-      series,
+      brands: [...brands],
+      categories: [...categories],
+      series: [...series],
       stockState,
       sortBy,
       sortOrder,
@@ -301,7 +374,7 @@ export function useSalesProducts() {
       includeFilters,
       page,
       limit,
-      append: false,
+      append,
     };
 
     try {
@@ -324,9 +397,11 @@ export function useSalesProducts() {
       }
       if (includeFilters) query.set('includeFilters', '1');
 
-      const res: SalesProductsApiResponse = await requestSales(
-        `${API.SALES_PRODUCTS}?${query.toString()}`
-      ).then((r) => r.json());
+      const response = await requestSales(
+        `${API.SALES_PRODUCTS}?${query.toString()}`,
+        controller ? { signal: controller.signal } : undefined
+      );
+      const res: SalesProductsApiResponse = await response.json();
 
       if (requestId !== listRequestId) {
         return { ok: false, items: products.value, meta: meta.value, error: null, stale: true };
@@ -334,7 +409,7 @@ export function useSalesProducts() {
 
       if (res.success) {
         const incoming = Array.isArray(res.data) ? res.data : [];
-        products.value = append ? [...products.value, ...incoming] : incoming;
+        products.value = append ? mergeUniqueProducts(products.value, incoming) : incoming;
         meta.value = res.pagination || {
           total: products.value.length,
           page: Number(page || 1),
@@ -362,28 +437,39 @@ export function useSalesProducts() {
         };
       }
 
-      error.value = res.error || res.message || 'Load products failed';
+      error.value =
+        res.error || res.message || t('sales.errors.loadProductsFailed', '商品加载失败，请重试');
       if (!append) products.value = [];
       return {
         ok: false,
         items: products.value,
-        meta: { total: 0, page: 1, limit: Number(limit || 12), totalPages: 1 },
+        meta: append
+          ? meta.value
+          : { total: 0, page: 1, limit: Number(limit || 12), totalPages: 1 },
         error: error.value,
       };
     } catch (e: unknown) {
-      if (requestId !== listRequestId) {
+      if (requestId !== listRequestId || isAbortError(e)) {
         return { ok: false, items: products.value, meta: meta.value, error: null, stale: true };
       }
       errorCode.value = classifyError(e);
-      error.value = extractErrorMessage(e, 'Load products failed');
+      error.value = extractErrorMessage(
+        e,
+        t('sales.errors.loadProductsFailed', '商品加载失败，请重试')
+      );
       if (!append) products.value = [];
       return {
         ok: false,
         items: products.value,
-        meta: { total: 0, page: 1, limit: Number(limit || 12), totalPages: 1 },
+        meta: append
+          ? meta.value
+          : { total: 0, page: 1, limit: Number(limit || 12), totalPages: 1 },
         error: error.value,
       };
     } finally {
+      if (listController === controller) {
+        listController = null;
+      }
       if (requestId === listRequestId) {
         loading.value = false;
         loadingMore.value = false;
@@ -401,6 +487,9 @@ export function useSalesProducts() {
     params: SalesProductQuery = {}
   ): Promise<SalesFilterPreviewResult> => {
     const requestId = ++previewRequestId;
+    const controller = replaceController(previewController);
+    previewController = controller;
+
     const {
       search = '',
       brands = [],
@@ -433,7 +522,8 @@ export function useSalesProducts() {
       }
 
       const res: SalesProductsApiResponse = await requestSales(
-        `${API.SALES_PRODUCTS}?${query.toString()}`
+        `${API.SALES_PRODUCTS}?${query.toString()}`,
+        controller ? { signal: controller.signal } : undefined
       ).then((r) => r.json());
 
       if (requestId !== previewRequestId) {
@@ -461,30 +551,37 @@ export function useSalesProducts() {
         };
       }
       return { ok: false, total: null };
-    } catch {
-      if (requestId !== previewRequestId) {
+    } catch (e: unknown) {
+      if (requestId !== previewRequestId || isAbortError(e)) {
         return { ok: false, total: null, stale: true };
       }
       return { ok: false, total: null };
+    } finally {
+      if (previewController === controller) {
+        previewController = null;
+      }
     }
   };
 
   /**
-   * 销售端实时搜索联想（含全拼/首字母/IME 未上屏拼音）与发现态热词拉取，内置请求序号防竞态
+   * 销售端实时搜索联想（含全拼/首字母/IME 未上屏拼音）与发现态热词拉取，内置 Abort + 请求序号防竞态
    */
   const fetchSalesSearchSuggestions = async (
     q: string = '',
     { limit = 10 }: { limit?: number } = {}
   ): Promise<SalesSearchSuggestResult> => {
     const requestId = ++suggestRequestId;
+    const controller = replaceController(suggestController);
+    suggestController = controller;
     const trimmed = String(q || '').trim();
     try {
       const query = new URLSearchParams({ limit: String(limit) });
       if (trimmed) query.set('q', trimmed);
 
-      const res = await requestSales(`${API.SALES_PRODUCT_SUGGEST}?${query.toString()}`).then((r) =>
-        r.json()
-      );
+      const res = await requestSales(
+        `${API.SALES_PRODUCT_SUGGEST}?${query.toString()}`,
+        controller ? { signal: controller.signal } : undefined
+      ).then((r) => r.json());
 
       if (requestId !== suggestRequestId) {
         return {
@@ -514,8 +611,8 @@ export function useSalesProducts() {
         totalMatched: 0,
         suggestions: [],
       };
-    } catch {
-      if (requestId !== suggestRequestId) {
+    } catch (e: unknown) {
+      if (requestId !== suggestRequestId || isAbortError(e)) {
         return {
           ok: false,
           mode: trimmed ? 'suggest' : 'discovery',
@@ -532,38 +629,114 @@ export function useSalesProducts() {
         totalMatched: 0,
         suggestions: [],
       };
+    } finally {
+      if (suggestController === controller) {
+        suggestController = null;
+      }
     }
   };
 
-  const loadSalesProduct = async (
+  /**
+   * 获取商品详情（带 HTTP 状态码与 Abort 守卫，便于区分 404 下架与瞬态网络故障）
+   */
+  const loadSalesProductWithStatus = async (
     productId: string,
     {
       includeOutOfStock = false,
       storeId = null,
-    }: { includeOutOfStock?: boolean; storeId?: string | null } = {}
-  ): Promise<SalesProduct | null> => {
-    if (!productId) return null;
-    error.value = null;
-    errorCode.value = null;
+      signal,
+      concurrent = false,
+    }: {
+      includeOutOfStock?: boolean;
+      storeId?: string | null;
+      signal?: AbortSignal;
+      /** 批量并行刷新现货（如预购袋多商品刷新）设为 true，避免互相 cancel */
+      concurrent?: boolean;
+    } = {}
+  ): Promise<SalesProductDetailResult> => {
+    if (!productId) {
+      return { ok: false, product: null, status: 400, error: null };
+    }
+
+    const requestId = concurrent ? detailRequestId : ++detailRequestId;
+    const localController = !concurrent && !signal ? replaceController(detailController) : null;
+    if (!concurrent && !signal) {
+      detailController = localController;
+    }
+    const effectiveSignal = signal ?? localController?.signal;
+
+    if (!concurrent) {
+      error.value = null;
+      errorCode.value = null;
+    }
+
     try {
       const query = new URLSearchParams();
       if (includeOutOfStock) query.set('includeOutOfStock', '1');
       if (storeId) query.set('storeId', storeId);
       const qs = query.toString();
       const suffix = qs ? `?${qs}` : '';
-      const res: SalesProductsApiResponse = await requestSales(
-        `${API.SALES_PRODUCT_DETAIL(productId)}${suffix}`
-      ).then((r) => r.json());
-      if (res.success && res.data && !Array.isArray(res.data)) {
-        return res.data as SalesProduct;
+      const response = await requestSales(
+        `${API.SALES_PRODUCT_DETAIL(productId)}${suffix}`,
+        effectiveSignal ? { signal: effectiveSignal } : undefined
+      );
+      const status = response?.status ?? 200;
+      const res: SalesProductsApiResponse = await response.json();
+
+      if (!concurrent && requestId !== detailRequestId) {
+        return { ok: false, product: null, status, error: null, stale: true };
       }
-      error.value = res.error || res.message || 'Load product failed';
-      return null;
+
+      if (res.success && res.data && !Array.isArray(res.data)) {
+        return {
+          ok: true,
+          product: res.data as SalesProduct,
+          status,
+          error: null,
+        };
+      }
+
+      const errMsg =
+        res.error || res.message || t('sales.errors.loadProductFailed', '商品详情加载失败');
+      if (!concurrent) {
+        error.value = errMsg;
+      }
+      return { ok: false, product: null, status, error: errMsg };
     } catch (e: unknown) {
-      errorCode.value = classifyError(e);
-      error.value = extractErrorMessage(e, 'Load product failed');
-      return null;
+      if (isAbortError(e)) {
+        return { ok: false, product: null, status: 0, error: null, aborted: true, stale: true };
+      }
+      if (!concurrent && requestId !== detailRequestId) {
+        return { ok: false, product: null, status: 0, error: null, stale: true };
+      }
+      const status = getHttpStatus(e);
+      const errMsg = extractErrorMessage(
+        e,
+        t('sales.errors.loadProductFailed', '商品详情加载失败')
+      );
+      if (!concurrent) {
+        errorCode.value = classifyError(e);
+        error.value = errMsg;
+      }
+      return { ok: false, product: null, status, error: errMsg };
+    } finally {
+      if (localController && detailController === localController) {
+        detailController = null;
+      }
     }
+  };
+
+  const loadSalesProduct = async (
+    productId: string,
+    options: {
+      includeOutOfStock?: boolean;
+      storeId?: string | null;
+      signal?: AbortSignal;
+      concurrent?: boolean;
+    } = {}
+  ): Promise<SalesProduct | null> => {
+    const result = await loadSalesProductWithStatus(productId, options);
+    return result.ok ? result.product : null;
   };
 
   /**
@@ -604,13 +777,15 @@ export function useSalesProducts() {
   };
 
   /**
-   * 销售端拍照 / 以图搜图（支持二次筛选联动，同图自动命中服务端 KV 向量缓存 0 AI 消耗）
+   * 销售端拍照 / 以图搜图（支持二次筛选联动与 AbortController，同图自动命中服务端 KV 向量缓存 0 AI 消耗）
    */
   const searchSalesProductsByImage = async (
     imageBlob: Blob,
     params: SalesProductQuery = {}
   ): Promise<SalesVisualSearchResult> => {
     const requestId = ++visualRequestId;
+    const controller = replaceController(visualController);
+    visualController = controller;
     visualLoading.value = true;
 
     const {
@@ -643,6 +818,7 @@ export function useSalesProducts() {
       const res = await requestSales(API.SALES_PRODUCT_VISUAL_SEARCH, {
         method: 'POST',
         body: formData,
+        ...(controller ? { signal: controller.signal } : {}),
       }).then((r) => r.json());
 
       if (requestId !== visualRequestId) {
@@ -682,14 +858,16 @@ export function useSalesProducts() {
         ok: false,
         items: [],
         meta: null,
-        error: String(res?.error || res?.message || 'Visual search failed'),
+        error: String(
+          res?.error || res?.message || t('sales.errors.visualSearchFailed', '以图搜图失败，请重试')
+        ),
         errorCode: typeof res?.code === 'string' ? res.code : null,
         ...(Number.isFinite(Number(res?.retryAfterSeconds))
           ? { retryAfterSeconds: Number(res.retryAfterSeconds) }
           : {}),
       };
     } catch (e: unknown) {
-      if (requestId !== visualRequestId) {
+      if (requestId !== visualRequestId || isAbortError(e)) {
         return {
           ok: false,
           items: [],
@@ -725,11 +903,17 @@ export function useSalesProducts() {
         ok: false,
         items: [],
         meta: null,
-        error: extractErrorMessage(e, 'Visual search failed'),
+        error: extractErrorMessage(
+          e,
+          t('sales.errors.visualSearchFailed', '以图搜图失败，请重试')
+        ),
         errorCode: code || classifyError(e),
         ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
       };
     } finally {
+      if (visualController === controller) {
+        visualController = null;
+      }
       if (requestId === visualRequestId) {
         visualLoading.value = false;
       }
@@ -752,5 +936,7 @@ export function useSalesProducts() {
     searchSalesProductsByImage,
     retryLoadSalesProducts,
     loadSalesProduct,
+    loadSalesProductWithStatus,
+    abortAll,
   };
 }

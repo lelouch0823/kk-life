@@ -30,6 +30,18 @@
           }}
         </p>
         <p
+          v-else-if="isTerminalBlockedOrder"
+          data-testid="line-command-terminal-banner"
+          class="mt-2 rounded-xl border border-danger/20 bg-(--color-danger-bg) px-3 py-2 text-xs text-(--color-danger-text)"
+        >
+          {{
+            t(
+              'order.detail.lineCommandTerminalOrderLocked',
+              '已作废或已驳回的订单仅允许释放遗留预留，不能执行预留、出货、撤销出货或退回。'
+            )
+          }}
+        </p>
+        <p
           v-else-if="unshipBlockedByDeliveryStatus"
           class="mt-2 rounded-xl border border-info/20 bg-(--color-info-bg) px-3 py-2 text-xs text-(--color-info-text)"
         >
@@ -86,6 +98,8 @@
         <AppInput
           :model-value="quantity"
           type="number"
+          inputmode="numeric"
+          numeric
           min="1"
           size="sm"
           class="!rounded-xl !bg-(--bg-muted)/40"
@@ -100,7 +114,7 @@
         size="sm"
         data-testid="line-command-reserve"
         class="border-primary/20 bg-primary/8 text-primary hover:border-primary/30 hover:bg-primary/14 hover:text-primary"
-        :disabled="loading || !isVariantBacked || limits.reserve <= 0"
+        :disabled="loading || !isVariantBacked || isTerminalBlockedOrder || limits.reserve <= 0"
         @click="submit('reserve')"
       >
         {{ t('order.detail.reserveAction', '预留') }}
@@ -120,7 +134,7 @@
         size="sm"
         data-testid="line-command-ship"
         class="border-warning/20 bg-(--color-warning-bg) text-(--color-warning-text) hover:opacity-90"
-        :disabled="loading || !isVariantBacked || limits.ship <= 0"
+        :disabled="loading || !isVariantBacked || isTerminalBlockedOrder || limits.ship <= 0"
         @click="submit('ship')"
       >
         {{ t('order.detail.shipAction', '出货') }}
@@ -131,7 +145,11 @@
         data-testid="line-command-unship"
         class="border-info/20 bg-(--color-info-bg) text-(--color-info-text) hover:opacity-90"
         :disabled="
-          loading || !isVariantBacked || unshipBlockedByDeliveryStatus || limits.unship <= 0
+          loading ||
+          !isVariantBacked ||
+          isTerminalBlockedOrder ||
+          unshipBlockedByDeliveryStatus ||
+          limits.unship <= 0
         "
         @click="submit('unship')"
       >
@@ -142,7 +160,13 @@
         size="sm"
         data-testid="line-command-return"
         class="border-success/20 bg-(--color-success-bg) text-(--color-success-text) hover:opacity-90"
-        :disabled="loading || !isVariantBacked || !returnAllowedByOrderStatus || limits.return <= 0"
+        :disabled="
+          loading ||
+          !isVariantBacked ||
+          isTerminalBlockedOrder ||
+          !returnAllowedByOrderStatus ||
+          limits.return <= 0
+        "
         @click="submit('return')"
       >
         {{ t('order.detail.returnAction', '退回') }}
@@ -161,6 +185,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { normalizeOrderStatus } from '@/utils/order-state-machine';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 
@@ -192,28 +217,32 @@ const { t } = useI18n();
 const quantity = ref(1);
 const localError = ref('');
 const isVariantBacked = computed(() => Boolean(props.line?.variantId));
-const orderStatusNormalized = computed(() =>
+const rawOrderStatusNormalized = computed(() =>
   String(props.orderStatus || '')
     .trim()
     .toLowerCase()
 );
+const orderStatusNormalized = computed(() => normalizeOrderStatus(props.orderStatus));
 const deliveryStatusNormalized = computed(() =>
   String(props.deliveryStatus || '')
     .trim()
     .toLowerCase()
 );
+const isTerminalBlockedOrder = computed(() =>
+  ['void', 'rejected'].includes(orderStatusNormalized.value)
+);
 const unshipBlockedByDeliveryStatus = computed(
   () =>
-    orderStatusNormalized.value === 'delivered' ||
+    rawOrderStatusNormalized.value === 'delivered' ||
     ['delivered', 'partially_returned', 'returned'].includes(deliveryStatusNormalized.value)
 );
-// F3：与后端 assertReturnAllowed 完全对齐——fulfilled 等同已交付放行；
-// 交付状态含 partially_returned（旧列表漏掉它，第一次部分退货后
-// 剩余可退数量在 UI 内成为死路，而后端本允许继续退）
+// 与后端 assertReturnAllowed 完全对齐：normalizeOrderStatus 归一 delivered -> fulfilled；
+// 交付状态含 partially_returned，部分退货后仍可继续退回剩余已发量；void/rejected 禁用退回
 const returnAllowedByOrderStatus = computed(
   () =>
-    orderStatusNormalized.value === 'fulfilled' ||
-    ['delivered', 'partially_returned', 'returned'].includes(deliveryStatusNormalized.value)
+    !isTerminalBlockedOrder.value &&
+    (orderStatusNormalized.value === 'fulfilled' ||
+      ['delivered', 'partially_returned', 'returned'].includes(deliveryStatusNormalized.value))
 );
 
 const limits = computed(() => {
@@ -223,6 +252,7 @@ const limits = computed(() => {
       release: 0,
       ship: 0,
       unship: 0,
+      return: 0,
     };
   }
 
@@ -232,17 +262,44 @@ const limits = computed(() => {
   const shipped = Math.max(0, Number(props.line?.shippedQuantity) || 0);
   const returned = Math.max(0, Number(props.line?.returnedQuantity) || 0);
   const cancelled = Math.max(0, Number(props.line?.cancelledQuantity) || 0);
+
+  // 作废/驳回订单仅允许释放遗留预留，禁用新增预留/出货/撤销出货/退回（对齐后端 B-H1 守卫）
+  if (isTerminalBlockedOrder.value) {
+    return {
+      reserve: 0,
+      release: reserved,
+      ship: 0,
+      unship: 0,
+      return: 0,
+    };
+  }
+
   const remaining = Math.max(ordered - cancelled - shipped, 0);
   const ready = Math.max(received - shipped, 0);
-  const reserveCap =
-    received > 0 ? Math.max(ready - reserved, 0) : Math.max(remaining - reserved, 0);
-  const shipCap = received > 0 ? Math.max(Math.min(remaining, ready), 0) : remaining;
+  const maxReservableByRemaining = Math.max(remaining - reserved, 0);
+  const rawAvailableStock =
+    props.line?.currentAvailableStock ?? props.line?.availableStock ?? null;
+  const hasExplicitStock =
+    rawAvailableStock !== null &&
+    rawAvailableStock !== undefined &&
+    rawAvailableStock !== '' &&
+    Number.isFinite(Number(rawAvailableStock));
+
+  // 对齐后端 reserveLine / shipLine：允许按仓库可用现货与剩余未发量操作，
+  // 不再在 received > 0 时把现货履约上限错误锁死为 ready。
+  let reserveCap = maxReservableByRemaining;
+  let shipCap = remaining;
+  if (hasExplicitStock) {
+    const stockAvailable = Math.max(0, Math.floor(Number(rawAvailableStock)));
+    reserveCap = Math.min(maxReservableByRemaining, Math.max(ready, stockAvailable));
+    shipCap = Math.min(remaining, Math.max(ready, stockAvailable + reserved));
+  }
 
   return {
-    reserve: reserveCap,
+    reserve: Math.max(reserveCap, 0),
     release: reserved,
-    ship: shipCap,
-    unship: unshipBlockedByDeliveryStatus.value ? 0 : shipped,
+    ship: Math.max(shipCap, 0),
+    unship: unshipBlockedByDeliveryStatus.value ? 0 : Math.max(shipped - returned, 0),
     return: Math.max(shipped - returned, 0),
   };
 });
@@ -254,6 +311,14 @@ function submit(action) {
     localError.value = t(
       'order.detail.lineCommandVariantRequired',
       'Bind a product variant before using fulfillment actions.'
+    );
+    return;
+  }
+
+  if (isTerminalBlockedOrder.value && action !== 'release') {
+    localError.value = t(
+      'order.detail.lineCommandTerminalOrderLocked',
+      '已作废或已驳回的订单仅允许释放遗留预留，不能执行预留、出货、撤销出货或退回。'
     );
     return;
   }

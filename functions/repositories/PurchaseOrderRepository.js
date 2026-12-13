@@ -1,6 +1,5 @@
 import { buildSetClause } from '../api/utils/sql.js';
 import { hasChanges } from '../api/utils/result.js';
-import { executeBatchChunks } from '../lib/db/batch.js';
 // Read-model shaping is delegated to ./purchase-order-read-model.js.
 // Snapshot normalization is delegated to ./purchase-order-snapshot.js.
 // Snapshot hydration is delegated to ./purchase-order-item-snapshots.js.
@@ -143,9 +142,9 @@ export class PurchaseOrderRepository {
   }
 
   /**
-   * 更新采购单基本信息（支持将 expectedUpdatedAt 乐观锁下沉至 SQL WHERE）
+   * 构建采购单基本字段更新语句（支持拼入 Service 层单批原子事务）。
    */
-  async update(id, updates, options = {}) {
+  buildUpdateStatement(id, updates, options = {}) {
     const allowedFields = [
       'remark',
       'currency',
@@ -163,12 +162,12 @@ export class PurchaseOrderRepository {
       }
     }
 
-    if (Object.keys(updateData).length === 0) return false;
+    if (Object.keys(updateData).length === 0) return null;
 
     const expectedUpdatedAt =
       options?.expectedUpdatedAt ?? updates?.expectedUpdatedAt ?? null;
 
-    updateData.updated_at = Date.now();
+    updateData.updated_at = options?.timestamp ?? Date.now();
     const { clause, values } = buildSetClause(updateData);
 
     const whereClauses = ['id = ?'];
@@ -178,11 +177,18 @@ export class PurchaseOrderRepository {
       whereParams.push(Number(expectedUpdatedAt));
     }
 
-    const result = await this.db
+    return this.db
       .prepare(`UPDATE purchase_orders SET ${clause} WHERE ${whereClauses.join(' AND ')}`)
-      .bind(...values, ...whereParams)
-      .run();
+      .bind(...values, ...whereParams);
+  }
 
+  /**
+   * 更新采购单基本信息（支持将 expectedUpdatedAt 乐观锁下沉至 SQL WHERE）
+   */
+  async update(id, updates, options = {}) {
+    const statement = this.buildUpdateStatement(id, updates, options);
+    if (!statement) return false;
+    const result = await statement.run();
     return hasChanges(result);
   }
 
@@ -205,22 +211,19 @@ export class PurchaseOrderRepository {
   }
 
   /**
-   * CAS 方式更新采购单状态
-   * 仅当当前状态及业务不变量（cancelled 无已收货 / arrived 无待收）同时满足时更新成功，
-   * 消除并发收货/冲销与状态流转之间的 check-then-act 竞态。
+   * 构建 CAS 方式更新采购单状态的语句（供单批原子事务复用）。
    */
-  async updateStatusIfCurrent(id, currentStatus, nextStatus) {
+  buildUpdateStatusIfCurrentStatement(id, currentStatus, nextStatus, { timestamp = Date.now() } = {}) {
     const extra =
       nextStatus === 'completed'
         ? ', completed_at = ?'
         : currentStatus === 'completed'
           ? ', completed_at = NULL'
           : '';
-    const now = Date.now();
     const params =
       nextStatus === 'completed'
-        ? [nextStatus, now, now, id, currentStatus]
-        : [nextStatus, now, id, currentStatus];
+        ? [nextStatus, timestamp, timestamp, id, currentStatus]
+        : [nextStatus, timestamp, id, currentStatus];
 
     const guardClauses = [];
     if (nextStatus === 'cancelled') {
@@ -234,13 +237,25 @@ export class PurchaseOrderRepository {
     }
 
     const guardSql = guardClauses.length > 0 ? ` ${guardClauses.join(' ')}` : '';
-    const result = await this.db
+    return this.db
       .prepare(
         `UPDATE purchase_orders SET status = ?, updated_at = ?${extra} WHERE id = ? AND status = ?${guardSql}`
       )
-      .bind(...params)
-      .run();
+      .bind(...params);
+  }
 
+  /**
+   * CAS 方式更新采购单状态
+   * 仅当当前状态及业务不变量（cancelled 无已收货 / arrived 无待收）同时满足时更新成功，
+   * 消除并发收货/冲销与状态流转之间的 check-then-act 竞态。
+   */
+  async updateStatusIfCurrent(id, currentStatus, nextStatus, options = {}) {
+    const result = await this.buildUpdateStatusIfCurrentStatement(
+      id,
+      currentStatus,
+      nextStatus,
+      options
+    ).run();
     return hasChanges(result);
   }
 
@@ -313,32 +328,12 @@ export class PurchaseOrderRepository {
   }
 
   /**
-   * 获取每个变体最近一次已完成采购单的成交单价
+   * 获取每个变体最近一次已完成且实际有收货的采购单成交单价
    * @param {string[]} variantIds
    * @returns {Promise<Record<string, number>>}
    */
   async getLastPurchasePricesByVariant(variantIds = []) {
     return getLastPurchasePricesByVariant({ db: this.db, variantIds });
-  }
-
-  /**
-   * 批量更新明细的分摊费用
-   * @param {Array<{id, allocated_freight, allocated_tariff}>} allocations
-   */
-  async updateAllocations(allocations) {
-    if (!allocations || allocations.length === 0) return;
-
-    const stmts = allocations.map((a) =>
-      this.db
-        .prepare(
-          `
-        UPDATE purchase_order_items SET allocated_freight = ?, allocated_tariff = ? WHERE id = ?
-      `
-        )
-        .bind(a.allocated_freight, a.allocated_tariff, a.id)
-    );
-
-    await executeBatchChunks(this.db, stmts);
   }
 
   // ─── 统计查询 ──────────────────────────────────────────

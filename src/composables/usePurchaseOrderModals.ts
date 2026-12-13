@@ -1,16 +1,7 @@
-import { ref, reactive, type Ref } from 'vue';
-
-interface ConfirmData {
-  show: boolean;
-  title: string;
-  message: string;
-  type: string;
-  loading: boolean;
-  onConfirm: () => void;
-}
+import { ref, type Ref } from 'vue';
 
 interface DetailWithItems {
-  items?: Array<{ variant_id?: string }>;
+  items?: Array<{ variant_id?: string | null }>;
   [key: string]: unknown;
 }
 
@@ -26,17 +17,6 @@ export function usePurchaseOrderModals() {
   const showOrderPicker: Ref<boolean> = ref(false);
   const showProductPicker: Ref<boolean> = ref(false);
   const pickerTarget: Ref<string> = ref('create'); // 'create' | 'detail'
-
-  // 交互确认弹窗
-  const showShortageConfirm: Ref<boolean> = ref(false);
-  const confirmData: ConfirmData = reactive({
-    show: false,
-    title: '',
-    message: '',
-    type: 'primary',
-    loading: false,
-    onConfirm: () => {},
-  });
 
   // 辅助状态
   const viewProductId: Ref<string | null> = ref(null);
@@ -68,8 +48,6 @@ export function usePurchaseOrderModals() {
     showOrderPicker,
     showProductPicker,
     pickerTarget,
-    showShortageConfirm,
-    confirmData,
     viewProductId,
     detailFocusedVariantId,
     openOrderPicker,

@@ -229,6 +229,13 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
         nowTs
       );
 
+    sqlite
+      .prepare(
+        `INSERT INTO user_role_assignments (id, user_id, role, scope_type, scope_id, created_at)
+         VALUES ('ura_mgr_1', 'usr_mgr_1', 'manager', 'global', '*', ?)`
+      )
+      .run(nowTs);
+
     // 准备一个私有文件以测试 /file/:id 鉴权吊销
     sqlite
       .prepare(

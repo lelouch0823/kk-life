@@ -1,7 +1,8 @@
 /**
  * AI Markdown 渲染工具
  * 包含针对 AI 输出的安全预处理：仅在非代码块/非行内代码/非 URL 的正文中修正紧凑 Markdown，
- * 绝不撕裂词中连字符、订单号（order-abc）、SKU（black-xl）、URL 与代码块内容。
+ * 绝不撕裂词中连字符、订单号（order-abc）、SKU（black-xl）、URL 与代码块内容；
+ * 所有外链经 DOMPurify 消毒后统一补齐 `target="_blank" rel="noopener noreferrer"` 防跳离 SPA 与 opener 泄露。
  */
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -14,6 +15,40 @@ marked.setOptions({
 
 const AI_INTERNAL_TAG =
   /<\/?(tools|call|arg_key|arg_value|function_name|parameters|tool_code|thought|think|reasoning)[^>]*>/gi;
+
+const EXTERNAL_LINK_PATTERN = /^https?:\/\//i;
+
+function hardenExternalLinks(sanitizedHtml: string): string {
+  if (!sanitizedHtml || !sanitizedHtml.includes('<a')) return sanitizedHtml;
+
+  if (typeof DOMParser !== 'undefined') {
+    try {
+      const doc = new DOMParser().parseFromString(sanitizedHtml, 'text/html');
+      const anchors = doc.body.querySelectorAll('a[href]');
+      anchors.forEach((anchor) => {
+        const href = (anchor.getAttribute('href') || '').trim();
+        if (EXTERNAL_LINK_PATTERN.test(href)) {
+          anchor.setAttribute('target', '_blank');
+          anchor.setAttribute('rel', 'noopener noreferrer');
+        }
+      });
+      return doc.body.innerHTML;
+    } catch {
+      // 回退正则处理
+    }
+  }
+
+  return sanitizedHtml.replace(/<a\b([^>]*\bhref="https?:\/\/[^"]*"[^>]*)>/gi, (full, attrs) => {
+    let nextAttrs = String(attrs);
+    if (!/\btarget=/i.test(nextAttrs)) {
+      nextAttrs += ' target="_blank"';
+    }
+    if (!/\brel=/i.test(nextAttrs)) {
+      nextAttrs += ' rel="noopener noreferrer"';
+    }
+    return `<a${nextAttrs}>`;
+  });
+}
 
 /**
  * 仅对普通正文段落（已剔除围栏代码块）做安全预处理：
@@ -42,16 +77,15 @@ function preprocessProseSegment(segment: string): string {
 
   // 2. 修复加粗/斜体标记多余空白（仅限同行配对，不跨行干扰列表）
   text = text.replace(/\*\*\s*([^\n*][\s\S]*?)\s*\*\*/g, (_: string, p1: string) => `**${p1.trim()}**`);
-  text = text.replace(/(^|[^*])\*\s*([^\s*\n][^*\n]*?)\s*\*(?!\*)/g, (_: string, prefix: string, p1: string) => `${prefix}*${p1.trim()}*`);
+  text = text.replace(
+    /(^|[^*])\*\s*([^\s*\n][^*\n]*?)\s*\*(?!\*)/g,
+    (_: string, prefix: string, p1: string) => `${prefix}*${p1.trim()}*`
+  );
 
   // 3. 有序列表前换行（例如 "说明1. 第一项" -> "说明\n\n1. 第一项"，排除数字/小数点紧邻场景）
   text = text.replace(/([^\n\d.])(\d+\.\s)/g, '$1\n\n$2');
 
-  // 4. 安全无序列表预处理：
-  //    - 仅修复行首紧贴中文的无序列表（"-第一项" -> "- 第一项"，不触碰 "-v" / "--flag" / "-5" / "---"）
-  //    - 仅修复中文字符或中文标点后紧贴的 "-中文"（如 "结论-第二项"、"：-本周"）
-  //    - 仅修复中文标点后接 " - " 的紧凑列表（如 "总结： - 第一项"）
-  //    - 绝不对 ASCII 词中连字符（order-abc / black-xl / SKU-01 / api-v1）做任何拆分
+  // 4. 安全无序列表预处理
   text = text.replace(/^([ \t]*)-([\u4e00-\u9fa5])/gm, '$1- $2');
   text = text.replace(/([\u4e00-\u9fa5：。；！？）])-(?=[\u4e00-\u9fa5])/g, '$1\n\n- ');
   text = text.replace(/([：。；！？])\s+-\s+(?=\S)/g, '$1\n\n- ');
@@ -81,7 +115,7 @@ function preprocessProseSegment(segment: string): string {
 }
 
 /**
- * 渲染 Markdown 内容为安全的 HTML
+ * 渲染 Markdown 内容为安全的 HTML（所有外链自动附带 target="_blank" rel="noopener noreferrer"）
  */
 export function renderMarkdown(content: string): string {
   if (!content) return '';
@@ -107,12 +141,12 @@ export function renderMarkdown(content: string): string {
     .join('');
 
   const html = marked.parse(rebuilt) as string;
-  return DOMPurify.sanitize(html);
+  const clean = DOMPurify.sanitize(html);
+  return hardenExternalLinks(clean);
 }
 
 /**
  * 修复意外中断、仍未闭合的 Markdown 结构
- * 适合在网络中断或 AI 停止输出时，对源码级别的文本实体进行持久化修正
  */
 export function fixIncompleteMarkdown(content: string): string {
   if (!content) return '';

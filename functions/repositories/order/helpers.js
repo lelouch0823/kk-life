@@ -9,8 +9,11 @@
 
 import { parseJsonObject } from '../../api/utils/json.js';
 import { toNonNegativeNumber } from '../../api/utils/number.js';
-import { normalizeOrderStatus as _normalizeOrderStatus } from '../../api/utils/order-state-machine.js';
-import { projectOrderLineStatus } from '../../api/utils/order-projection.js';
+import {
+  deriveFulfillmentStatus,
+  normalizeOrderStatus as _normalizeOrderStatus,
+  projectOrderLineStatus,
+} from '../../../shared/utils/order-state-machine.js';
 
 /** 重新导出规范版本，保持 helpers 模块对外接口不变 */
 export const normalizeOrderStatus = _normalizeOrderStatus;
@@ -170,17 +173,6 @@ function deriveListItemDeliverability(order) {
   const cancelledQty = Number(order?.line_cancelled_qty ?? 0);
   const remainingQty = Math.max(orderedQty - cancelledQty, 0);
   return shippedQty >= remainingQty;
-}
-
-function deriveFulfillmentStatus({ orderedQty = 0, shippedQty = 0, cancelledQty = 0 } = {}) {
-  const ordered = Math.max(0, Number(orderedQty) || 0);
-  const shipped = Math.max(0, Number(shippedQty) || 0);
-  const cancelled = Math.max(0, Number(cancelledQty) || 0);
-  const remainingQty = Math.max(ordered - cancelled, 0);
-
-  if (remainingQty > 0 && shipped >= remainingQty) return 'fulfilled';
-  if (shipped > 0) return 'partially_fulfilled';
-  return 'unfulfilled';
 }
 
 function deriveDeliveryStatus(order, fulfillmentStatus, { shippedQty = 0, returnedQty = 0 } = {}) {

@@ -1,41 +1,45 @@
 /**
  * SOTA 无限滚动 Composable
  * ========================
- * 使用 IntersectionObserver 实现高性能上拉加载更多
- *
- * 特性:
- * - 🚀 IntersectionObserver 替代 scroll 事件，性能更优
- * - 🔒 请求去重，防止重复加载
- * - ⏱️ 内置 debounce，防止快速滚动时的抖动
- * - 🔄 自动重试失败请求
- * - ⏸️ 支持暂停/恢复
- * - 📦 支持追加模式（累积加载）
- * - 🎯 动态 rootMargin 预加载
+ * 使用 IntersectionObserver 实现高性能上拉加载更多：
+ * - 修复自动重试与 finally 竞态（重试排队期间保持 isLoading = true，严防并发重复翻页）
+ * - 统一管理 debounceTimer 与 retryTimer，在 reset / pause / deactivated / unmount 时彻底清理
+ * - 原生适配 Keep-Alive（onActivated / onDeactivated 自动挂起与恢复观察）
+ * - 支持大屏首屏未铺满且哨兵仍在视口内时安全续加载（含单周期防循环上限）
  *
  * @module composables/useInfiniteScroll
  */
-import { ref, watch, onMounted, onScopeDispose } from 'vue';
+import {
+  ref,
+  watch,
+  onMounted,
+  onActivated,
+  onDeactivated,
+  onScopeDispose,
+  nextTick,
+} from 'vue';
 
-interface UseInfiniteScrollOptions {
+export interface UseInfiniteScrollOptions {
   threshold?: number;
   rootMargin?: string;
   debounceMs?: number;
   retryCount?: number;
   retryDelay?: number;
+  /** 单次观察触发后若哨兵仍在可视区内且内容未铺满，最多自动续加载次数（默认 3） */
+  maxAutoFillSteps?: number;
 }
 
-/**
- * 创建 SOTA 无限滚动功能
- * @param loadMoreFn - 加载更多数据的异步函数
- * @param options - 配置选项
- */
-export function useInfiniteScroll(loadMoreFn: () => Promise<void>, options: UseInfiniteScrollOptions = {}) {
+export function useInfiniteScroll(
+  loadMoreFn: () => Promise<void>,
+  options: UseInfiniteScrollOptions = {}
+) {
   const {
     threshold = 0.1,
     rootMargin = '200px',
     debounceMs = 100,
     retryCount = 2,
     retryDelay = 1000,
+    maxAutoFillSteps = 3,
   } = options;
 
   // 核心状态
@@ -45,45 +49,114 @@ export function useInfiniteScroll(loadMoreFn: () => Promise<void>, options: UseI
   const isPaused = ref<boolean>(false);
   const error = ref<Error | null>(null);
 
-  // 内部状态
+  // 内部控制状态
   let observer: IntersectionObserver | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let currentRetry = 0;
   let isUnmounted = false;
+  let isDeactivated = false;
+  let isIntersecting = false;
+  let loadGeneration = 0;
+  let autoFillSteps = 0;
+
+  const clearTimers = (): void => {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  const isTriggerStillInViewport = (): boolean => {
+    const el = triggerRef.value;
+    if (!el || typeof window === 'undefined' || typeof el.getBoundingClientRect !== 'function') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    // 在无布局几何环境（如 jsdom 默认 rect 全为 0）中跳过自动续加载，避免无意义循环
+    if (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.bottom === 0) {
+      return false;
+    }
+    const viewportHeight = window.innerHeight || document.documentElement?.clientHeight || 0;
+    return viewportHeight > 0 && rect.top <= viewportHeight + 120;
+  };
 
   /**
-   * 带重试的加载函数
+   * 带退避重试与代际守卫的加载函数
    */
-  const executeLoadMore = async (): Promise<void> => {
-    if (isLoading.value || !canLoadMore.value || isPaused.value || isUnmounted) {
+  const executeLoadMore = async (isRetryAttempt = false): Promise<void> => {
+    if ((!isRetryAttempt && isLoading.value) || !canLoadMore.value || isPaused.value || isUnmounted || isDeactivated) {
       return;
     }
 
+    const gen = loadGeneration;
     isLoading.value = true;
     error.value = null;
+    let scheduledRetry = false;
 
     try {
       await loadMoreFn();
-      currentRetry = 0; // 成功后重置重试计数
+      if (isUnmounted || gen !== loadGeneration) {
+        return;
+      }
+      currentRetry = 0;
     } catch (err: unknown) {
+      if (isUnmounted || gen !== loadGeneration) {
+        return;
+      }
       console.error('[useInfiniteScroll] Load error:', err);
       error.value = err instanceof Error ? err : new Error(String(err));
 
-      // 自动重试
-      if (currentRetry < retryCount && !isUnmounted) {
-        currentRetry++;
-        console.warn(`[useInfiniteScroll] Retrying (${currentRetry}/${retryCount}) in ${retryDelay}ms...`);
-        setTimeout(() => {
-          if (!isUnmounted) {
+      // 自动指数退避重试：排队期间维持 isLoading = true，避免并发重复请求
+      if (currentRetry < retryCount && !isPaused.value && !isDeactivated) {
+        currentRetry += 1;
+        scheduledRetry = true;
+        console.warn(
+          `[useInfiniteScroll] Retrying (${currentRetry}/${retryCount}) in ${retryDelay * currentRetry}ms...`
+        );
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (isUnmounted || isDeactivated || isPaused.value || gen !== loadGeneration) {
             isLoading.value = false;
-            executeLoadMore();
+            return;
           }
-        }, retryDelay * currentRetry); // 指数退避
+          void executeLoadMore(true);
+        }, retryDelay * currentRetry);
         return;
       }
     } finally {
-      if (!isUnmounted) {
+      if (!scheduledRetry && !isUnmounted && gen === loadGeneration) {
         isLoading.value = false;
+      }
+    }
+
+    // 加载成功后若大屏首屏尚未铺满（哨兵仍在可视区内），安全续拉下一页
+    if (
+      !scheduledRetry &&
+      !isUnmounted &&
+      !isDeactivated &&
+      gen === loadGeneration &&
+      canLoadMore.value &&
+      !isPaused.value &&
+      isIntersecting &&
+      autoFillSteps < maxAutoFillSteps
+    ) {
+      await nextTick();
+      if (
+        !isUnmounted &&
+        !isDeactivated &&
+        gen === loadGeneration &&
+        canLoadMore.value &&
+        !isPaused.value &&
+        !isLoading.value &&
+        isTriggerStillInViewport()
+      ) {
+        autoFillSteps += 1;
+        debouncedLoadMore();
       }
     }
   };
@@ -96,7 +169,8 @@ export function useInfiniteScroll(loadMoreFn: () => Promise<void>, options: UseI
       clearTimeout(debounceTimer);
     }
     debounceTimer = setTimeout(() => {
-      executeLoadMore();
+      debounceTimer = null;
+      void executeLoadMore(false);
     }, debounceMs);
   };
 
@@ -105,9 +179,17 @@ export function useInfiniteScroll(loadMoreFn: () => Promise<void>, options: UseI
    */
   const handleIntersection = (entries: IntersectionObserverEntry[]): void => {
     const [entry] = entries;
-    if (entry?.isIntersecting && canLoadMore.value && !isPaused.value) {
+    isIntersecting = Boolean(entry?.isIntersecting);
+    if (isIntersecting && canLoadMore.value && !isPaused.value && !isDeactivated) {
+      autoFillSteps = 0;
       debouncedLoadMore();
     }
+  };
+
+  const reobserveTrigger = (): void => {
+    if (!observer || !triggerRef.value) return;
+    observer.unobserve(triggerRef.value);
+    observer.observe(triggerRef.value);
   };
 
   /**
@@ -116,6 +198,10 @@ export function useInfiniteScroll(loadMoreFn: () => Promise<void>, options: UseI
   const createObserver = (): void => {
     if (observer) {
       observer.disconnect();
+      observer = null;
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      return;
     }
 
     observer = new IntersectionObserver(handleIntersection, {
@@ -123,95 +209,100 @@ export function useInfiniteScroll(loadMoreFn: () => Promise<void>, options: UseI
       rootMargin,
     });
 
-    // 如果触发元素已存在，立即观察
-    if (triggerRef.value) {
+    if (triggerRef.value && !isDeactivated) {
       observer.observe(triggerRef.value);
     }
   };
 
-  /**
-   * 设置是否可以加载更多
-   */
   const setCanLoadMore = (value: boolean): void => {
     canLoadMore.value = Boolean(value);
   };
 
-  /**
-   * 暂停加载
-   */
   const pause = (): void => {
     isPaused.value = true;
+    clearTimers();
   };
 
-  /**
-   * 恢复加载
-   */
   const resume = (): void => {
     isPaused.value = false;
+    if (!isDeactivated && observer && triggerRef.value) {
+      reobserveTrigger();
+    }
   };
 
   /**
-   * 重置状态（用于刷新/筛选变化）
+   * 重置状态（用于下拉刷新/筛选条件变更）
    */
   const reset = (): void => {
+    loadGeneration += 1;
+    clearTimers();
     canLoadMore.value = true;
     isLoading.value = false;
     isPaused.value = false;
     error.value = null;
     currentRetry = 0;
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
+    autoFillSteps = 0;
+    if (!isDeactivated && observer && triggerRef.value) {
+      reobserveTrigger();
     }
   };
 
-  /**
-   * 手动触发加载更多
-   */
   const loadMore = (): void => {
-    if (!isLoading.value && canLoadMore.value && !isPaused.value) {
-      executeLoadMore();
+    if (!isLoading.value && canLoadMore.value && !isPaused.value && !isDeactivated) {
+      autoFillSteps = 0;
+      void executeLoadMore(false);
     }
   };
 
-  // 生命周期
   onMounted(() => {
+    isDeactivated = false;
     createObserver();
   });
 
-  // 监听触发元素变化
-  watch(triggerRef, (newEl: HTMLElement | null, oldEl: HTMLElement | null) => {
-    if (observer) {
-      if (oldEl) {
-        observer.unobserve(oldEl);
-      }
-      if (newEl) {
-        observer.observe(newEl);
-      }
+  onActivated(() => {
+    isDeactivated = false;
+    if (!observer) {
+      createObserver();
+    } else if (triggerRef.value) {
+      observer.observe(triggerRef.value);
     }
   });
 
-  // 清理
+  onDeactivated(() => {
+    isDeactivated = true;
+    isIntersecting = false;
+    clearTimers();
+    if (observer && triggerRef.value) {
+      observer.unobserve(triggerRef.value);
+    }
+  });
+
+  watch(triggerRef, (newEl: HTMLElement | null, oldEl: HTMLElement | null) => {
+    if (!observer) return;
+    if (oldEl) {
+      observer.unobserve(oldEl);
+    }
+    if (newEl && !isDeactivated) {
+      observer.observe(newEl);
+    }
+  });
+
   onScopeDispose(() => {
     isUnmounted = true;
+    loadGeneration += 1;
+    clearTimers();
     if (observer) {
       observer.disconnect();
       observer = null;
     }
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
   });
 
   return {
-    // 状态
     triggerRef,
     isLoading,
     canLoadMore,
     isPaused,
     error,
-    // 方法
     setCanLoadMore,
     pause,
     resume,

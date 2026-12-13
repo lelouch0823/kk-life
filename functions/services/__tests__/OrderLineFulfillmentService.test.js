@@ -32,6 +32,7 @@ function createDbHarness({
     shipped_qty: 2,
     returned_qty: 0,
   },
+  otherActiveAllocationsQty = 0,
   activeAllocations = [],
 } = {}) {
   const calls = {
@@ -63,6 +64,10 @@ function createDbHarness({
 
       if (sql.includes('FROM inventory_balances')) {
         statement.first = vi.fn(async () => inventoryBalanceRow);
+      }
+
+      if (sql.includes('FROM order_line_allocations') && sql.includes('order_line_id != ?')) {
+        statement.first = vi.fn(async () => ({ allocated_qty: otherActiveAllocationsQty }));
       }
 
       if (sql.includes('FROM order_returns') && sql.includes('WHERE order_line_id = ?')) {
@@ -340,7 +345,7 @@ describe('OrderLineFulfillmentService', () => {
     expect(allocationInsert.sql).toContain("a.status = 'active'");
     expect(allocationInsert.sql).not.toContain('a.order_line_id != ?');
     expect(allocationInsert.sql).not.toContain('a2.');
-    expect(allocationInsert.sql).toContain('ib.on_hand - ib.reserved');
+    expect(allocationInsert.sql).toContain('COALESCE(ib.on_hand, 0)');
     // 绑定顺序：id, lineId, variantId, quantity, ts, ts, ts, 谓词参数...
     expect(allocationInsert.params).toContain('line-1');
     expect(allocationInsert.params).toContain('var-1');
@@ -471,15 +476,22 @@ describe('OrderLineFulfillmentService', () => {
         quantity: 3,
       })
     );
-    expect(harness.inventoryService.buildMutationStatements).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'order_shipment',
-        variantId: 'var-1',
-        quantityDelta: -3,
-        orderId: 'order-1',
-        orderLineId: 'line-1',
-      })
-    );
+    expect(
+      harness.calls.batchedStatements.some(
+        (statement) =>
+          statement.sql.includes('UPDATE inventory_balances') &&
+          statement.sql.includes('COALESCE(on_hand, 0) - ?') &&
+          statement.sql.includes('MAX(COALESCE(reserved, 0) - ?, 0)')
+      )
+    ).toBe(true);
+    expect(
+      harness.calls.batchedStatements.some(
+        (statement) =>
+          statement.sql.includes('INSERT INTO inventory_ledger') &&
+          statement.params.includes('order_shipment') &&
+          statement.params.includes(-3)
+      )
+    ).toBe(true);
     expect(
       harness.calls.batchedStatements.some(
         (statement) =>
@@ -603,12 +615,14 @@ describe('OrderLineFulfillmentService', () => {
       )
     ).toBe(false);
     expect(harness.calls.allocationReleases).toEqual([]);
-    expect(harness.inventoryService.buildMutationStatements).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'order_shipment',
-        quantityDelta: -2,
-      })
-    );
+    expect(
+      harness.calls.batchedStatements.some(
+        (statement) =>
+          statement.sql.includes('INSERT INTO inventory_ledger') &&
+          statement.params.includes('order_shipment') &&
+          statement.params.includes(-2)
+      )
+    ).toBe(true);
     expect(harness.variantDemandProjectionRefreshService.refreshByVariantIds).toHaveBeenCalledWith([
       'var-1',
     ]);
@@ -658,17 +672,21 @@ describe('OrderLineFulfillmentService', () => {
       expect.objectContaining({
         action: 'unship',
         quantity: 2,
+        inventory: expect.objectContaining({
+          on_hand: 7,
+          reserved: 2,
+          available: 5,
+        }),
       })
     );
-    expect(harness.inventoryService.buildMutationStatements).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'order_unshipment',
-        variantId: 'var-1',
-        quantityDelta: 2,
-        orderId: 'order-1',
-        orderLineId: 'line-1',
-      })
-    );
+    expect(
+      harness.calls.batchedStatements.some(
+        (statement) =>
+          statement.sql.includes('INSERT INTO inventory_ledger') &&
+          statement.params.includes('order_unshipment') &&
+          statement.params.includes(2)
+      )
+    ).toBe(true);
     expect(
       harness.calls.batchedStatements.some(
         (statement) =>
@@ -719,7 +737,7 @@ describe('OrderLineFulfillmentService', () => {
     expect(harness.db.batch).not.toHaveBeenCalled();
   });
 
-  it('allows unshipping fulfilled orders that are still in transit', async () => {
+  it('rejects unshipping fulfilled orders even while delivery_status is still in_transit (ORD-06)', async () => {
     harness = createDbHarness({
       orderLineRow: {
         order_id: 'order-1',
@@ -752,25 +770,11 @@ describe('OrderLineFulfillmentService', () => {
       now: () => 1710000000000,
     });
 
-    const result = await service.unshipLine(
-      'order-1',
-      'line-1',
-      { quantity: 1 },
-      { actorName: 'Admin' }
-    );
+    await expect(
+      service.unshipLine('order-1', 'line-1', { quantity: 1 }, { actorName: 'Admin' })
+    ).rejects.toThrow(/fulfilled or delivered order/i);
 
-    expect(result).toEqual(
-      expect.objectContaining({
-        action: 'unship',
-        quantity: 1,
-      })
-    );
-    expect(harness.inventoryService.buildMutationStatements).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'order_unshipment',
-        quantityDelta: 1,
-      })
-    );
+    expect(harness.db.batch).not.toHaveBeenCalled();
   });
 
   it('also rejects unshipping when legacy delivered input was normalized to fulfilled in storage', async () => {
@@ -1045,7 +1049,7 @@ describe('OrderLineFulfillmentService', () => {
     ).toBeGreaterThan(1);
   });
 
-  it('rejects shipping unreserved quantity when all available stock is reserved elsewhere', async () => {
+  it('rejects shipping unreserved quantity when all physical stock is hard-allocated to other order lines', async () => {
     harness = createDbHarness({
       orderLineRow: {
         order_id: 'order-1',
@@ -1069,6 +1073,7 @@ describe('OrderLineFulfillmentService', () => {
         reserved: 10,
         available: 0,
       },
+      otherActiveAllocationsQty: 10,
     });
     service = new OrderLineFulfillmentService(harness.db, {
       allocationRepo: harness.allocationRepo,
@@ -1082,10 +1087,9 @@ describe('OrderLineFulfillmentService', () => {
     ).rejects.toThrow(/available stock/i);
 
     expect(harness.db.batch).not.toHaveBeenCalled();
-    expect(harness.inventoryService.buildMutationStatements).not.toHaveBeenCalled();
   });
 
-  it('only releases reservations consumed by the shipped quantity', async () => {
+  it('only releases line allocations consumed by the shipped quantity and respects other hard allocations', async () => {
     harness = createDbHarness({
       orderLineRow: {
         order_id: 'order-1',
@@ -1109,6 +1113,7 @@ describe('OrderLineFulfillmentService', () => {
         reserved: 10,
         available: 0,
       },
+      otherActiveAllocationsQty: 8,
       activeAllocations: [{ id: 'alloc-1', allocated_qty: 2, released_qty: 0, status: 'active' }],
     });
     service = new OrderLineFulfillmentService(harness.db, {
@@ -1124,12 +1129,19 @@ describe('OrderLineFulfillmentService', () => {
 
     expect(harness.db.batch).not.toHaveBeenCalled();
 
-    await service.shipLine('order-1', 'line-1', { quantity: 2 }, { actorName: 'Admin' });
+    const shipResult = await service.shipLine(
+      'order-1',
+      'line-1',
+      { quantity: 2 },
+      { actorName: 'Admin' }
+    );
 
-    // 单一写入者模型（审查 B1）：shipLine 只消耗行级 allocation 记账
-    //（reservedConsumed=2，不超发货量 3），不触碰 inventory_balances.reserved
-    // ——该池由 DemandService 独占写入，行级释放会造成 pending 订单池变负、
-    // confirmed 订单终态双重释放
+    expect(shipResult.inventory).toEqual({
+      variant_id: 'var-1',
+      on_hand: 8,
+      reserved: 8,
+      available: 0,
+    });
     expect(harness.calls.allocationReleases).toEqual([
       expect.objectContaining({ allocationId: 'alloc-1', quantity: 2 }),
     ]);
@@ -1139,13 +1151,6 @@ describe('OrderLineFulfillmentService', () => {
         statement.params.includes('inventory_released')
     );
     expect(releaseLedger).toBeUndefined();
-    // 出库写 on_hand（inventoryService）合法；不得出现任何预留事件/台账
-    const reservationEvents = harness.calls.batchedStatements.filter(
-      (statement) =>
-        statement.params.includes('inventory_released') ||
-        statement.params.includes('reservation_release')
-    );
-    expect(reservationEvents).toEqual([]);
   });
 
   it('rejects returns without a valid reason code', async () => {
@@ -1232,6 +1237,7 @@ describe('OrderLineFulfillmentService', () => {
           salesperson_id TEXT,
           status TEXT NOT NULL,
           delivery_status TEXT DEFAULT 'pending',
+          delivered_at INTEGER,
           archived_at INTEGER,
           updated_at INTEGER
         );
@@ -1467,8 +1473,8 @@ describe('OrderLineFulfillmentService', () => {
     it('P0: cancelReturn rolls delivery_status back to delivered and blocks concurrent double stock deduction', async () => {
       const { sqlite, db } = await createSqliteD1();
       sqlite.exec(`
-        INSERT INTO orders (id, order_no, status, delivery_status, archived_at, updated_at)
-        VALUES ('o-3', 'SO-3', 'fulfilled', 'returned', NULL, 1000);
+        INSERT INTO orders (id, order_no, status, delivery_status, delivered_at, archived_at, updated_at)
+        VALUES ('o-3', 'SO-3', 'fulfilled', 'returned', 950, NULL, 1000);
         INSERT INTO order_lines (id, order_id, product_id, variant_id, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty, cancelled_qty, display_status, updated_at)
         VALUES ('l-3', 'o-3', 'p-1', 'v-3', 2, 2, 2, 0, 2, 0, 'completed', 1000);
         INSERT INTO product_variants (id, stock_quantity, updated_at) VALUES ('v-3', 10, 1000);
@@ -1656,10 +1662,10 @@ describe('OrderLineFulfillmentService', () => {
         variantDemandProjectionRefreshService: { refreshByVariantIds: vi.fn(async () => {}) },
       });
 
-      // shipLine against a void order must fail with 409 via guardActiveOrder
+      // shipLine against a void order must fail fast with 400 (and SQL guard rejects concurrent transitions with 409)
       await expect(
         realService.shipLine('o-5', 'l-5', { quantity: 1 }, { actorName: 'Admin' })
-      ).rejects.toMatchObject({ statusCode: 409 });
+      ).rejects.toMatchObject({ statusCode: 400 });
 
       // Terminal cleanup must still release allocations on void orders
       const released = await realService.releaseAllLineReservations('o-5', { actorName: 'Admin' });

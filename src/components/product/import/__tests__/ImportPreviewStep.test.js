@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import ImportPreviewStep from '../ImportPreviewStep.vue';
-import Select from '@/components/ui/Select.vue';
 
 const mocks = vi.hoisted(() => ({
   copy: vi.fn(),

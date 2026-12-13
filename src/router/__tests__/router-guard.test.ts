@@ -9,6 +9,10 @@ const isAuthenticated = ref(false);
 const currentUser = ref<Record<string, unknown> | null>(null);
 const canAccessAdmin = ref(true);
 const canAccessSales = ref(true);
+const permissionStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('ready');
+const locale = ref('zh-CN');
+const isLoadingLocale = ref(false);
+const sessionInvalidatedListeners = new Set<(reason: string) => void>();
 
 vi.mock('nprogress', () => ({
   default: {
@@ -20,7 +24,9 @@ vi.mock('nprogress', () => ({
 
 vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string) => `${isLoadingLocale.value ? 'fallback' : locale.value}:${key}`,
+    locale,
+    isLoadingLocale,
   }),
 }));
 
@@ -31,6 +37,10 @@ vi.mock('@/composables/useAuth', () => ({
     currentUser,
     canAccessAdmin,
     canAccessSales,
+    onSessionInvalidated: (listener: (reason: string) => void) => {
+      sessionInvalidatedListeners.add(listener);
+      return () => sessionInvalidatedListeners.delete(listener);
+    },
   }),
 }));
 
@@ -38,6 +48,7 @@ vi.mock('@/composables/useAccessControl', () => ({
   useAccessControl: () => ({
     can: canMock,
     clearPermissions: clearPermissionsMock,
+    permissionStatus,
   }),
 }));
 
@@ -57,6 +68,10 @@ describe('router auth guard', () => {
     currentUser.value = null;
     canAccessAdmin.value = true;
     canAccessSales.value = true;
+    permissionStatus.value = 'ready';
+    locale.value = 'zh-CN';
+    isLoadingLocale.value = false;
+    sessionInvalidatedListeners.clear();
   });
 
   it('skips checkAuth completely on public gallery and space share routes', async () => {
@@ -209,5 +224,87 @@ describe('router auth guard', () => {
     await Promise.resolve();
 
     expect(router.currentRoute.value.name).toBe('Gallery');
+  });
+
+  it('still checks auth when directly visiting bookmarked /login?redirect=/admin/orders and redirects to target', async () => {
+    checkAuthMock.mockImplementation(async () => {
+      isAuthenticated.value = true;
+      return true;
+    });
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/login?redirect=/admin/orders');
+    await router.isReady();
+
+    expect(checkAuthMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.path).toBe('/admin/orders');
+    });
+  });
+
+  it('syncs document.title reactively when i18n locale switches', async () => {
+    isAuthenticated.value = true;
+    currentUser.value = { id: 'u1', role: 'admin' };
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/admin/orders');
+    await router.isReady();
+    expect(document.title).toContain('zh-CN:');
+
+    locale.value = 'en-US';
+    await vi.waitFor(() => {
+      expect(document.title).toContain('en-US:');
+    });
+  });
+
+  it('refreshes document.title when persisted en-US locale finishes lazy hydration (isLoadingLocale true -> false)', async () => {
+    isAuthenticated.value = true;
+    currentUser.value = { id: 'u1', role: 'admin' };
+    locale.value = 'en-US';
+    isLoadingLocale.value = true;
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/admin/orders');
+    await router.isReady();
+    expect(document.title).toContain('fallback:');
+
+    // 后台懒加载语言包完成：locale 值本身未变，仅 isLoadingLocale 由 true 变为 false
+    isLoadingLocale.value = false;
+    await vi.waitFor(() => {
+      expect(document.title).toContain('en-US:');
+    });
+  });
+
+  it('does not falsely divert to Forbidden when permissionStatus is error (transient network failure)', async () => {
+    isAuthenticated.value = true;
+    currentUser.value = { id: 'u1', role: 'admin' };
+    permissionStatus.value = 'error';
+    canMock.mockResolvedValueOnce(false);
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/admin/orders');
+    await router.isReady();
+
+    expect(router.currentRoute.value.path).toBe('/admin/orders');
+  });
+
+  it('redirects protected route to /login with redirect query when session invalidation fires', async () => {
+    isAuthenticated.value = true;
+    currentUser.value = { id: 'u1', role: 'admin' };
+    const { default: router } = await import('@/router/index');
+
+    await router.push('/admin/orders');
+    await router.isReady();
+    expect(router.currentRoute.value.path).toBe('/admin/orders');
+
+    isAuthenticated.value = false;
+    for (const listener of sessionInvalidatedListeners) {
+      listener('expired');
+    }
+
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.name).toBe('Login');
+      expect(router.currentRoute.value.query.redirect).toBe('/admin/orders');
+    });
   });
 });

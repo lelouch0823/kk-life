@@ -80,7 +80,6 @@ describe('Pagination Component', () => {
     const wrapper = mount(Pagination, {
       props: { currentPage: 5, totalPages: 10, maxVisible: 5 },
     });
-    const next = wrapper.findAll('button').find((b) => b.attributes('aria-label')?.includes('2'));
     // 通过页码按钮点击验证
     const page6 = wrapper.findAll('button').find((b) => b.text().trim() === '6');
     await page6.trigger('click');

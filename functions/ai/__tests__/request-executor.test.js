@@ -282,7 +282,7 @@ describe('request-executor', () => {
       expect(requestFn).not.toHaveBeenCalled();
     });
 
-    it('cancels response body before retries, switches, and blocks 3xx redirects without leaking raw errorBody', async () => {
+    it('cancels response body before retries/switches, keeps 200 low-quota response while cooling down next turn, and blocks 3xx redirects', async () => {
       const cancelRetryBody = vi.fn().mockResolvedValue(undefined);
       const retryRes = {
         ok: false,
@@ -291,19 +291,26 @@ describe('request-executor', () => {
         body: { cancel: cancelRetryBody },
         text: vi.fn().mockResolvedValue('secret internal upstream trace sk-leak12345'),
       };
-      const cancelSwitchBody = vi.fn().mockResolvedValue(undefined);
-      const lowQuotaRes = {
+      const cancel429Body = vi.fn().mockResolvedValue(undefined);
+      const rateLimitRes = {
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'modelscope-ratelimit-model-requests-remaining': '0' }),
+        body: { cancel: cancel429Body },
+      };
+      const lowQuotaOkRes = {
         ok: true,
         status: 200,
         headers: new Headers({ 'modelscope-ratelimit-model-requests-remaining': '1' }),
-        body: { cancel: cancelSwitchBody },
+        body: { cancel: vi.fn() },
+        json: vi.fn().mockResolvedValue({ choices: [{ message: { content: 'ok-from-b' } }] }),
       };
 
       const requestFn = vi
         .fn()
         .mockResolvedValueOnce(retryRes)
-        .mockResolvedValueOnce(lowQuotaRes)
-        .mockResolvedValueOnce(createOkResponse({ choices: [] }));
+        .mockResolvedValueOnce(rateLimitRes)
+        .mockResolvedValueOnce(lowQuotaOkRes);
 
       const res = await executeAIRequest({
         env: createMockEnv({
@@ -318,7 +325,10 @@ describe('request-executor', () => {
 
       expect(res.model).toBe('model-b');
       expect(cancelRetryBody).toHaveBeenCalledTimes(1);
-      expect(cancelSwitchBody).toHaveBeenCalledTimes(1);
+      expect(cancel429Body).toHaveBeenCalledTimes(1);
+      // 200 OK 低余量响应严禁被丢弃，但需标记冷却供下一次请求生效
+      expect(lowQuotaOkRes.body.cancel).not.toHaveBeenCalled();
+      expect(res.rateLimit.modelRemaining).toBe(1);
 
       // 3xx redirect blocked
       const cancelRedirectBody = vi.fn().mockResolvedValue(undefined);

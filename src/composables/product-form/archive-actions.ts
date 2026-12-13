@@ -79,6 +79,7 @@ interface CreateProductFormArchiveActionsOptions {
   buildVariantOptionsKey: (optionsValues: Record<string, string>) => string;
   markVariantCompleteness: (variant: ProductVariant, dimensionNames?: string[]) => ProductVariant;
   getNextDimensionNames: (options: ProductOption[]) => string[];
+  onServerMutation?: () => void;
 }
 
 export function createProductFormArchiveActions({
@@ -101,6 +102,7 @@ export function createProductFormArchiveActions({
   buildVariantOptionsKey,
   markVariantCompleteness,
   getNextDimensionNames,
+  onServerMutation,
 }: CreateProductFormArchiveActionsOptions) {
   const closeDimensionArchiveWizard = (force = false): void => {
     if (dimensionArchiveWizard.loading && !force) return;
@@ -114,7 +116,7 @@ export function createProductFormArchiveActions({
   };
 
   const confirmDimensionArchive = async (): Promise<void> => {
-    if (!initialData.value?.id || !dimensionArchiveWizard.optionId) return;
+    if (dimensionArchiveWizard.loading || !initialData.value?.id || !dimensionArchiveWizard.optionId) return;
     const requestId = nextAsyncActionRequestId();
     dimensionArchiveWizard.loading = true;
     try {
@@ -148,6 +150,7 @@ export function createProductFormArchiveActions({
         });
       }
       closeDimensionArchiveWizard(true);
+      onServerMutation?.();
     } catch (error) {
       if (!isAsyncActionActive(requestId)) return;
       addToast({ message: resolveActionErrorMessage(error), type: 'error' });
@@ -170,7 +173,7 @@ export function createProductFormArchiveActions({
   };
 
   const confirmValueArchive = async (): Promise<void> => {
-    if (!initialData.value?.id || !valueArchiveWizard.valueId) return;
+    if (valueArchiveWizard.loading || !initialData.value?.id || !valueArchiveWizard.valueId) return;
     const requestId = nextAsyncActionRequestId();
     valueArchiveWizard.loading = true;
     try {
@@ -202,6 +205,7 @@ export function createProductFormArchiveActions({
           .map((variant) => markVariantCompleteness(variant, getNextDimensionNames(form.options)));
       }
       closeValueArchiveWizard(true);
+      onServerMutation?.();
     } catch (error) {
       if (!isAsyncActionActive(requestId)) return;
       addToast({ message: resolveActionErrorMessage(error), type: 'error' });

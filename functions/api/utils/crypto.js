@@ -33,12 +33,12 @@ export function base64UrlDecode(str) {
 }
 
 /**
- * Base64URL 编码 Uint8Array
- * @param {Uint8Array} bytes
+ * Base64URL 编码 Uint8Array（复用分块 bytesToBase64，彻底避免大载荷下 spread 导致栈溢出）
+ * @param {Uint8Array|ArrayBuffer} bytes
  * @returns {string}
  */
 export function bytesToBase64Url(bytes) {
-  return btoa(String.fromCharCode(...bytes))
+  return bytesToBase64(bytes)
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/g, '');
@@ -56,6 +56,41 @@ export function base64UrlToBytes(value) {
   const padding = normalized.length % 4;
   const padded = padding ? normalized + '='.repeat(4 - padding) : normalized;
   return Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+}
+
+/**
+ * 字节数组编码为小写 Hex 字符串
+ * @param {Uint8Array|ArrayBuffer} bytes
+ * @returns {string}
+ */
+export function bytesToHex(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return Array.from(view, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * 字节数组编码为标准 Base64 字符串
+ * @param {Uint8Array|ArrayBuffer} bytes
+ * @returns {string}
+ */
+export function bytesToBase64(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < view.length; i += chunkSize) {
+    binary += String.fromCharCode(...view.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+/**
+ * 标准 Base64 字符串解码为 Uint8Array
+ * @param {string} value
+ * @returns {Uint8Array}
+ */
+export function base64ToBytes(value) {
+  const binary = atob(String(value || ''));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
 // ==================== 恒定时间比较 ====================

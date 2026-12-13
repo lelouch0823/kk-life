@@ -92,6 +92,7 @@
             size="sm"
             class="text-success !px-1.5 hover:bg-success/10 hover:text-success"
             :title="t('fileManager.actions.tag')"
+            :aria-label="t('fileManager.actions.tag')"
             @click="$emit('batch-tag')"
           >
             <template #icon-left>
@@ -105,6 +106,7 @@
             size="sm"
             class="text-info !px-1.5 hover:bg-info/10 hover:text-info"
             :title="t('fileManager.actions.move')"
+            :aria-label="t('fileManager.actions.move')"
             @click="$emit('batch-move')"
           >
             <template #icon-left>
@@ -118,6 +120,7 @@
             size="sm"
             class="text-danger !px-1.5 hover:bg-danger/10 hover:text-danger"
             :title="t('fileManager.actions.delete')"
+            :aria-label="t('fileManager.actions.delete')"
             @click="$emit('batch-delete')"
           >
             <template #icon-left>
@@ -130,6 +133,7 @@
             size="sm"
             class="!px-1.5 text-(--text-secondary) hover:text-(--text-main)"
             :title="t('common.cancel')"
+            :aria-label="t('common.cancel')"
             @click="$emit('clear-selection')"
           >
             <template #icon-left>
@@ -147,7 +151,13 @@
         :content="t('fileManager.shareFolder')"
         class="hidden lg:block"
       >
-        <AppButton variant="white" size="md" class="size-10 !px-0" @click="$emit('share-folder')">
+        <AppButton
+          variant="white"
+          size="md"
+          class="size-10 !px-0"
+          :aria-label="t('fileManager.shareFolder')"
+          @click="$emit('share-folder')"
+        >
           <template #icon-left>
             <AppIcon name="share" class="size-5" />
           </template>
@@ -165,6 +175,7 @@
             size="md"
             class="size-10 !px-0 shadow-lg hover:-translate-y-0.5"
             :disabled="!currentFolder"
+            :aria-label="t('fileManager.upload')"
             @click="triggerUpload('desktop')"
           >
             <template #icon-left>
@@ -180,6 +191,7 @@
           variant="white"
           size="sm"
           class="size-9 !px-0 lg:size-10"
+          :aria-label="t('fileManager.newFolder')"
           @click="$emit('create-folder')"
         >
           <template #icon-left>
@@ -194,6 +206,7 @@
           variant="white"
           size="sm"
           class="size-9 !px-0 hover:border-danger/30 hover:bg-(--color-danger-bg) hover:text-danger lg:size-10"
+          :aria-label="t('trash.title')"
           @click="$emit('open-trash')"
         >
           <template #icon-left>
@@ -225,6 +238,11 @@
           variant="ghost"
           class="!h-8 !w-8 !p-0"
           :class="{ 'text-primary !bg-(--bg-card) shadow-sm': viewMode === mode }"
+          :title="mode === 'grid' ? t('fileManager.viewMode.grid') : t('fileManager.viewMode.list')"
+          :aria-label="
+            mode === 'grid' ? t('fileManager.viewMode.grid') : t('fileManager.viewMode.list')
+          "
+          :aria-pressed="viewMode === mode"
           @click="$emit('update:viewMode', mode)"
         >
           <template #icon-left>

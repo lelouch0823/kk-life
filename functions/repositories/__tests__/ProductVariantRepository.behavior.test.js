@@ -354,7 +354,10 @@ describe('ProductVariantRepository behavior coverage', () => {
         .filter((s) => s.sql.includes('INSERT INTO inventory_events'))
         .map((s) => s.params[1]);
       const balancePositiveIds = batch
-        .filter((s) => s.sql.includes('INSERT INTO inventory_balances') && s.params[1] > 0)
+        .filter(
+          (s) =>
+            /INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+inventory_balances/i.test(s.sql) && s.params[1] > 0
+        )
         .map((s) => s.params[0]);
       expect(ledgerIds).toEqual(balancePositiveIds);
       expect(eventIds).toEqual(balancePositiveIds);

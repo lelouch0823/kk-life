@@ -23,6 +23,21 @@ const helpers = {
   canReverseReceipt: (receipt) => Number(receipt.available_reversal_qty || 0) > 0,
 };
 
+const sharedStubs = {
+  OverlayScaffold: {
+    template: '<div><slot name="headerActions" /><slot /><slot name="footer" /></div>',
+  },
+  ActionBar: { template: '<div><slot name="leading" /><slot /></div>' },
+  StatePanel: { template: '<section><slot /></section>' },
+  AppButton: { template: '<button><slot /></button>' },
+  Teleport: true,
+  Transition: false,
+  AppImage: { template: '<div />' },
+  AppIcon: { template: '<i />' },
+  AppInput: { template: '<input />' },
+  StatusBadge: { template: '<div><slot /></div>' },
+};
+
 describe('PurchaseOrderDetailDrawer', () => {
   it('renders summary, progress, cost, items, and receipts regions from the detail payload', () => {
     const wrapper = mount(PurchaseOrderDetailDrawer, {
@@ -58,6 +73,8 @@ describe('PurchaseOrderDetailDrawer', () => {
               cancelled_qty: 1,
               receipt_count: 2,
               outstanding_qty: 7,
+              allocated_freight: 1.5,
+              allocated_tariff: 0.5,
               variant_options: { Color: 'Black', Size: 'Large' },
               product_specifications: { Material: 'Canvas' },
               product_images: [],
@@ -114,20 +131,7 @@ describe('PurchaseOrderDetailDrawer', () => {
         helpers,
         getFileUrl: (id) => `/file/${id}`,
       },
-      global: {
-        stubs: {
-          Modal: { template: '<div><slot name="header" /><slot /><slot name="footer" /></div>' },
-          ActionBar: { template: '<div><slot name="leading" /><slot /></div>' },
-          StatePanel: { template: '<section><slot /></section>' },
-          AppButton: { template: '<button><slot /></button>' },
-          Teleport: true,
-          Transition: false,
-          AppImage: { template: '<div />' },
-          AppIcon: { template: '<i />' },
-          AppInput: { template: '<input />' },
-          StatusBadge: { template: '<div><slot /></div>' },
-        },
-      },
+      global: { stubs: sharedStubs },
     });
 
     expect(wrapper.find('[data-testid="purchase-order-detail-summary"]').exists()).toBe(true);
@@ -136,7 +140,10 @@ describe('PurchaseOrderDetailDrawer', () => {
     expect(wrapper.find('[data-testid="purchase-order-detail-cost"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="purchase-order-detail-items"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="purchase-order-detail-receipts"]').exists()).toBe(true);
+    // 确认进度条徽章唯一且不再重复渲染
+    expect(wrapper.findAll('[data-testid="purchase-order-detail-progress-badge"]')).toHaveLength(1);
     expect(wrapper.text()).toContain('Premium Canvas Bag');
+    expect(wrapper.text()).toContain('CNY 1.5/件');
     expect(wrapper.get('[data-testid="purchase-order-detail-item-progress"]').text()).toContain(
       '已到 4 / 12'
     );
@@ -148,18 +155,41 @@ describe('PurchaseOrderDetailDrawer', () => {
     );
   });
 
-  it('uses the shared modal shell and action bar contract', async () => {
+  it('uses OverlayScaffold with Escape enabled and show-close-button=false to avoid duplicate close buttons', () => {
     const source = readFileSync(
       resolve(process.cwd(), 'src/components/purchase-order/PurchaseOrderDetailDrawer.vue'),
       'utf8'
     );
 
-    expect(source).toContain('<Modal');
+    expect(source).toContain('<OverlayScaffold');
+    expect(source).toContain(':closable="!statusUpdating"');
+    expect(source).toContain(':show-close-button="false"');
     expect(source).toContain('<ActionBar');
     expect(source).toContain('<AppButton');
+    expect(source).not.toContain(':closable="false"');
     expect(source).not.toContain('bg-linear-to');
     expect(source).not.toContain('radial-gradient');
     expect(source).not.toContain('shadow-[0_30px_80px_-35px_rgba(15,23,42,0.45)]');
+  });
+
+  it('renders real detail error message with retry button when load fails', () => {
+    const wrapper = mount(PurchaseOrderDetailDrawer, {
+      props: {
+        show: true,
+        detailLoading: false,
+        detailError: '采购单已被删除或无权访问',
+        detail: null,
+        t,
+        helpers,
+        getFileUrl: (id) => `/file/${id}`,
+      },
+      global: { stubs: sharedStubs },
+    });
+
+    expect(wrapper.get('[data-testid="purchase-order-detail-error-message"]').text()).toContain(
+      '采购单已被删除或无权访问'
+    );
+    expect(wrapper.find('[data-testid="purchase-order-detail-retry"]').exists()).toBe(true);
   });
 
   it('renders unknown purchase-order detail statuses as readable labels', () => {
@@ -189,20 +219,7 @@ describe('PurchaseOrderDetailDrawer', () => {
         helpers,
         getFileUrl: (id) => `/file/${id}`,
       },
-      global: {
-        stubs: {
-          Modal: { template: '<div><slot name="header" /><slot /><slot name="footer" /></div>' },
-          ActionBar: { template: '<div><slot name="leading" /><slot /></div>' },
-          StatePanel: { template: '<section><slot /></section>' },
-          AppButton: { template: '<button><slot /></button>' },
-          Teleport: true,
-          Transition: false,
-          AppImage: { template: '<div />' },
-          AppIcon: { template: '<i />' },
-          AppInput: { template: '<input />' },
-          StatusBadge: { template: '<div><slot /></div>' },
-        },
-      },
+      global: { stubs: sharedStubs },
     });
 
     expect(wrapper.text()).toContain('Quality Hold Status');

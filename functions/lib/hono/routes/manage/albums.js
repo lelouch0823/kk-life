@@ -1,7 +1,11 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { z } from 'zod';
 import { requirePermission } from '../../middleware/auth.js';
+import {
+  CreateAlbumSchema,
+  UpdateAlbumSchema,
+  AlbumFilesSchema,
+} from '../../schemas/album.js';
 import {
   generateId,
   generateShareToken,
@@ -93,6 +97,7 @@ function toAlbumDetail(album, files = []) {
     isPublic: Boolean(album.is_public),
     shareToken: album.share_token,
     shareUrl: getShareUrl(album.share_token),
+    coverFileId: album.cover_file_id ?? null,
     createdAt: album.created_at,
     updatedAt: album.updated_at,
     files: files.map((f) => ({
@@ -107,24 +112,19 @@ function toAlbumDetail(album, files = []) {
   };
 }
 
-// Schemas
-const CreateAlbumSchema = z.object({
-  name: z.string().min(1).max(100),
-  description: z.string().max(500).optional().default(''),
-  isPublic: z.boolean().optional().default(false),
-  coverFileId: z.string().optional().nullable(),
-});
-
-const UpdateAlbumSchema = z.object({
-  name: z.string().min(1).max(100).optional(),
-  description: z.string().max(500).optional(),
-  isPublic: z.boolean().optional(),
-  coverFileId: z.string().optional().nullable(),
-});
-
-const AlbumFilesSchema = z.object({
-  fileIds: z.array(z.string()).min(1).max(100),
-});
+function toAlbumUpdatedDto(album) {
+  return {
+    id: album.id,
+    name: album.name,
+    description: album.description ?? '',
+    isPublic: Boolean(album.is_public),
+    shareToken: album.share_token ?? null,
+    shareUrl: getShareUrl(album.share_token),
+    coverFileId: album.cover_file_id ?? null,
+    createdAt: album.created_at,
+    updatedAt: album.updated_at,
+  };
+}
 
 /**
  * GET /api/manage/albums - 获取相册列表
@@ -257,11 +257,7 @@ app.put(
 
     return c.json({
       success: true,
-      data: {
-        ...updated,
-        isPublic: Boolean(updated.is_public),
-        shareUrl: getShareUrl(updated.share_token),
-      },
+      data: toAlbumUpdatedDto(updated),
     });
   }
 );
@@ -346,6 +342,10 @@ app.delete(
     const { fileIds } = c.req.valid('json');
 
     const repo = new AlbumRepository(env.DB);
+    const album = await requireEntity(
+      repo.findById(albumId),
+      () => new NotFoundError(MSG.ALBUM.NOT_FOUND)
+    );
     await repo.removeFiles(albumId, fileIds);
     scheduleAlbumsCacheInvalidation(c, albumId);
     scheduleAuditEvent(c, {
@@ -355,8 +355,8 @@ app.delete(
       severity: 'high',
       targetType: 'album',
       targetId: albumId,
-      target_label: albumId,
-      summary: `Removed ${fileIds.length} files from album ${albumId}`,
+      target_label: album.name || albumId,
+      summary: `Removed ${fileIds.length} files from album ${album.name || albumId}`,
       metadata: { count: fileIds.length },
     });
 

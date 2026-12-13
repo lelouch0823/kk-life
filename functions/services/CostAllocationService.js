@@ -2,20 +2,30 @@
  * 成本分摊服务 (Cost Allocation Service)
  * =========================================
  *
- * 封装采购单运费/关税分摊逻辑：
- * - by_quantity: 按件数平均分摊
- * - by_value: 按已收货金额比例分摊
+ * 封装采购单运费/关税分摊与差额增量移动加权平均成本（MAC）核算：
+ * - by_quantity: 按已收货件数比例分摊（最大余额法，整数分精确守恒）
+ * - by_value: 按已收货金额比例分摊（最大余额法，整数分精确守恒）
+ * - 差额增量 MAC（INV-02）：
+ *   1. 首次结算（cost_allocation_version === 0 且无历史 settled 凭证）按经典加权公式计入；
+ *   2. 后续重分摊基于 purchase_order_items.settled_landed_cost 计算精确差额 costDelta，
+ *      按在库比例施加至当前 stock_quantity（MAX(stock_quantity, arrivedQty) 作为分母），
+ *      彻底消除部分售出后反解抹零旧库成本与分母畸变；
+ *   3. 以 purchase_orders.cost_allocation_version 乐观锁 CAS 替代脆弱的调用方 options.mode 猜测。
  *
  * @module services/CostAllocationService
  */
 
-import { BadRequestError } from '../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
 import { toNumber } from '../api/utils/number.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
+import { buildPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
+import { executeAtomicBatch } from '../lib/db/batch.js';
+import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
 import { ProductProjectionRefreshService } from './ProductProjectionRefreshService.js';
 
 const COST_SETTLED_COMMAND_TYPE = 'purchase_order_cost_settled';
 const COST_SETTLED_IDEMPOTENCY_KEY = '__settled__';
+const COST_DELTA_EPSILON = 1e-9;
 
 function getReceivedAllocationQty(item = {}) {
   return Math.max(toNumber(item.received_qty), 0);
@@ -23,11 +33,7 @@ function getReceivedAllocationQty(item = {}) {
 
 /**
  * 以"分"为整数单位的最大余额法：把 totalCents 按权重比例分配到各明细，
- * 保证 Σ(分得的分数) === totalCents 精确成立（审查 B2 修复的核心不变量）。
- * @param {Array<Object>} items 参与分配的明细
- * @param {number} totalCents 待分配总额（分）
- * @param {(item: Object) => number} weightOf 权重函数
- * @returns {number[]} 每明细分得的"分"数（与 items 索引对齐）
+ * 保证 Σ(分得的分数) === totalCents 精确成立。
  */
 function distributeCentsByWeight(items, totalCents, weightOf) {
   const weights = items.map((item) => Math.max(Number(weightOf(item)) || 0, 0));
@@ -44,7 +50,6 @@ function distributeCentsByWeight(items, totalCents, weightOf) {
   for (let i = 0; remainder > 0 && i < order.length; i++, remainder--) {
     base[order[i].idx] += 1;
   }
-  // 兜底：浮点极端情况下余量可能超出明细数，循环均摊剩余部分
   let cursor = 0;
   while (remainder > 0) {
     base[order[cursor % order.length].idx] += 1;
@@ -56,29 +61,15 @@ function distributeCentsByWeight(items, totalCents, weightOf) {
 
 /**
  * 把明细分得的"分"换算为单件金额（元）。
- *
- * purchase_order_items.allocated_freight / allocated_tariff 的列语义是
- * "分摊后的单件运费/关税"（migration 0035），MAC 重算按
- * (unit_cost + allocated_freight + allocated_tariff) × received_qty 计入，
- * 因此分摊结果必须写到单件粒度：Σ(perUnit_i × qty_i) === 总额。
- * @param {number} cents 明细分得的分数
- * @param {number} qty 明细已收货件数（>0，由调用方保证）
- * @returns {number} 单件金额（元）
+ * purchase_order_items.allocated_freight / allocated_tariff 为单件粒度，
+ * 保证 Σ(单件 × 已收货件数) === 总额（分粒度精确）。
  */
 function centsToPerUnitYuan(cents, qty) {
   return cents / Math.max(qty, 1) / 100;
 }
 
-/**
- * 按已收货金额（unit_cost × received_qty）比例把总额分配到各明细，
- * 返回单件金额：Σ(单件分摊 × 已收货数量) 与总额精确相等（分粒度）。
- * @param {Array<Object>} items 采购单明细
- * @param {number} total 待分配总额（元）
- * @returns {Map<string, number>} itemId -> 单件分摊金额（元）
- */
 function distributePerUnitByValue(items, total) {
   const result = new Map();
-  // 元 → 分必须显式 ×100：total 以元传入，漏乘会把分摊额缩小 100 倍（审查 B2）
   const totalCents = Math.round((Number(total) || 0) * 100);
   const eligible = items.filter((item) => getReceivedAllocationQty(item) > 0);
   for (const item of items) result.set(item.id, 0);
@@ -104,7 +95,7 @@ function requireCompletedPurchaseOrderForAllocation(po) {
 export class CostAllocationService {
   /**
    * @param {D1Database} db
-   * @param {Object} deps - 依赖注入
+   * @param {Object} deps
    * @param {import('../repositories/PurchaseOrderRepository.js').PurchaseOrderRepository} deps.repo
    * @param {import('../repositories/ProductVariantRepository.js').ProductVariantRepository} deps.variantRepo
    */
@@ -114,9 +105,13 @@ export class CostAllocationService {
     this.variantRepo = deps.variantRepo;
     this.productProjectionRefreshService =
       deps.productProjectionRefreshService || new ProductProjectionRefreshService(db);
+    this.now = deps.now || (() => Date.now());
   }
 
-  async _hasPersistedSettledMarker(poId) {
+  /**
+   * 兼容 0123 迁移前已结算的历史采购单：读取 command_idempotency 中的历史 settled 标记。
+   */
+  async _hasLegacyPersistedSettledMarker(poId) {
     if (!poId || typeof this.db?.prepare !== 'function') return false;
     try {
       const stmt = this.db
@@ -142,98 +137,106 @@ export class CostAllocationService {
     }
   }
 
-  _buildSettledMarkerStatement(poId, timestamp) {
-    if (!poId || typeof this.db?.prepare !== 'function') return null;
-    const commandId = `po-cost-settled:${poId}`;
-    return this.db
-      .prepare(
-        `INSERT OR IGNORE INTO command_idempotency (
-          id,
-          command_type,
-          scope_key,
-          idempotency_key,
-          command_id,
-          request_fingerprint,
-          response_json,
-          status,
-          created_at,
-          updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', ?, ?)`
-      )
-      .bind(
-        commandId,
-        COST_SETTLED_COMMAND_TYPE,
-        poId,
-        COST_SETTLED_IDEMPOTENCY_KEY,
-        commandId,
-        JSON.stringify({ purchase_order_id: poId }),
-        JSON.stringify({ settled: true }),
-        timestamp,
-        timestamp
-      );
-  }
-
   /**
-   * 分摊运费和关税到各明细项，并同步更新变体移动加权平均成本（MAC）及商品投影。
-   * 支持两种分摊方式：
-   * - by_quantity: 按件数平均分摊
-   * - by_value: 按商品入货金额比例分摊
+   * 构建成本分摊与差额 MAC 写入计划（不直接提交，可供 PurchaseOrderService 拼入单批原子事务）。
    *
    * @param {string} poId
-   * @param {{ mode?: 'initial' | 'reallocate' }} [options]
-   *   - 'initial': 采购单从 arrived -> completed 首次结算（unit_cost 尚未计入 MAC）
-   *   - 'reallocate': 已结算采购单修改费用或手动重分摊（unit_cost + 旧分摊额已计入 MAC，须反解后重算）
+   * @param {Object} [options]
+   * @param {Object} [options.poOverride] - 覆盖采购单头（例如 PUT /:id 合并后的新费用或 arrived->completed 过渡头）
+   * @param {Array} [options.itemsOverride] - 覆盖明细列表
+   * @param {boolean} [options.requireCompleted=true] - 是否要求 PO 当前为 completed
+   * @param {boolean} [options.includeVersionGuard=true] - 是否构建 purchase_orders.cost_allocation_version 乐观锁 CAS 语句
+   * @param {string} [options.expectedPoStatus='completed'] - 版本号 CAS 的状态前提（arrived->completed 同批提交时可由状态语句前置保证）
+   * @param {number} [options.timestamp]
    */
-  async allocateCosts(poId, options = {}) {
-    const po = await this.repo.findById(poId);
-    if (!po) return { allocated: false, variantIds: [], productIds: [] };
-    requireCompletedPurchaseOrderForAllocation(po);
+  async prepareAllocationPlan(poId, options = {}) {
+    const {
+      poOverride = null,
+      itemsOverride = null,
+      requireCompleted = true,
+      includeVersionGuard = true,
+      expectedPoStatus = 'completed',
+      timestamp = this.now(),
+    } = options;
 
-    // 优先使用实际费用，未填则使用预估费用
+    const po = poOverride || (await this.repo.findById(poId));
+    if (!po) {
+      return {
+        allocated: false,
+        statementGroups: [],
+        versionGuardStatements: [],
+        allStatements: [],
+        variantIds: [],
+        productIds: [],
+        totalStatements: 0,
+      };
+    }
+
+    if (requireCompleted) {
+      requireCompletedPurchaseOrderForAllocation(po);
+    }
+
     const shippingCost = Number(po.actual_shipping_cost ?? po.estimated_shipping_cost ?? 0) || 0;
     const tariffCost = Number(po.actual_tariff_cost ?? po.estimated_tariff_cost ?? 0) || 0;
 
-    const items = await this.repo.getItemsForAllocation(poId);
-    if (items.length === 0) return { allocated: false, variantIds: [], productIds: [] };
+    const items = itemsOverride || (await this.repo.getItemsForAllocation(poId));
+    if (!Array.isArray(items) || items.length === 0) {
+      return {
+        allocated: false,
+        statementGroups: [],
+        versionGuardStatements: [],
+        allStatements: [],
+        variantIds: [],
+        productIds: [],
+        totalStatements: 0,
+      };
+    }
 
     const hasReceivedItems = items.some((item) => getReceivedAllocationQty(item) > 0);
     if (!hasReceivedItems) {
-      return { allocated: false, variantIds: [], productIds: [] };
+      return {
+        allocated: false,
+        statementGroups: [],
+        versionGuardStatements: [],
+        allStatements: [],
+        variantIds: [],
+        productIds: [],
+        totalStatements: 0,
+      };
     }
 
-    const hasStoredFreightOrTariff = items.some(
+    const currentVersion = Math.max(0, Math.trunc(Number(po.cost_allocation_version) || 0));
+    const hasSettledColumnValue = items.some(
+      (item) =>
+        getReceivedAllocationQty(item) > 0 &&
+        item.settled_landed_cost !== undefined &&
+        item.settled_landed_cost !== null &&
+        Number.isFinite(Number(item.settled_landed_cost))
+    );
+    const hasLegacyFreightOrTariff = items.some(
       (item) =>
         getReceivedAllocationQty(item) > 0 &&
         ((Number(item.allocated_freight) || 0) > 0 || (Number(item.allocated_tariff) || 0) > 0)
     );
-    // 稳健判定本单 unit_cost 基数是否已计入过 MAC（依托 DB 持久化幂等状态，不依赖跨 Worker 失效的内存 Set）：
-    // 1. 显式传入 mode='initial'（唯一来自 arrived -> completed 首次状态流转）→ false；
-    // 2. 显式传入 mode='reallocate'（来自已 completed 采购单 PUT /:id 或 POST /:id/allocate）→ true；
-    // 3. 未传 mode（如直接调用服务）→ 任一明细已有非零分摊额，或 command_idempotency 中已有已结算标记 → true。
-    const hasPreviousBaseApplied =
-      options.mode === 'initial'
-        ? false
-        : options.mode === 'reallocate'
-          ? true
-          : hasStoredFreightOrTariff || (await this._hasPersistedSettledMarker(poId));
+
+    // 持久化状态为唯一真源：
+    // cost_allocation_version > 0 或任一明细已写入 settled_landed_cost（或兼容 0123 前已有分摊额/旧标记）=> 走差额增量重分摊；
+    // 否则为真正首次结算（unit_cost 尚未计入变体 MAC）。
+    const isReallocation =
+      currentVersion > 0 ||
+      hasSettledColumnValue ||
+      hasLegacyFreightOrTariff ||
+      (await this._hasLegacyPersistedSettledMarker(poId));
 
     let allocations;
-
     if (po.allocation_method === 'by_value') {
-      // --- 按已收货金额比例分摊 ---
       const totalValue = items.reduce(
         (sum, item) => sum + (Number(item.unit_cost) || 0) * getReceivedAllocationQty(item),
         0
       );
-
       if (totalValue === 0) {
-        // 回退到按件数分摊
         allocations = this._allocateByQuantity(items, shippingCost, tariffCost);
       } else {
-        // 以"分"为单位做最大余额法分配，保证
-        // Σ(单件 allocated_freight × received_qty) == shippingCost、
-        // Σ(单件 allocated_tariff × received_qty) == tariffCost 精确成立
-        // （列语义是单件运费/关税，写入前换算到单件粒度——审查 B2）
         const freightByItem = distributePerUnitByValue(items, shippingCost);
         const tariffByItem = distributePerUnitByValue(items, tariffCost);
         allocations = items.map((item) => ({
@@ -243,61 +246,53 @@ export class CostAllocationService {
         }));
       }
     } else {
-      // --- 按件数平均分摊 (默认) ---
       allocations = this._allocateByQuantity(items, shippingCost, tariffCost);
     }
 
-    // 记录本次分摊前各明细已有的分摊额（来自上一次分摊运行），
-    // 用于下方 MAC 重算时反解出"未含本次 PO 入库"的存量均价
-    const previousAllocations = items.map((item) => ({
-      id: item.id,
-      variant_id: item.variant_id,
-      unit_cost: Number(item.unit_cost) || 0,
-      allocated_freight: Number(item.allocated_freight) || 0,
-      allocated_tariff: Number(item.allocated_tariff) || 0,
-      receivedQty: getReceivedAllocationQty(item),
-    }));
-
-    const allocationById = new Map(allocations.map((allocation) => [allocation.id, allocation]));
+    const allocationById = new Map();
     const macInputsByVariant = new Map();
-    for (const item of items) {
-      if (!item.variant_id) continue;
-      const itemQty = getReceivedAllocationQty(item);
-      if (itemQty <= 0) continue;
+    const previousCostByVariant = new Map();
 
-      const allocation = allocationById.get(item.id) || {};
+    for (const item of items) {
+      const rawAllocation = allocations.find((entry) => entry.id === item.id) || {
+        id: item.id,
+        allocated_freight: 0,
+        allocated_tariff: 0,
+      };
+      const itemQty = getReceivedAllocationQty(item);
       const unitCost = Number(item.unit_cost) || 0;
-      const perUnitFreight = Number(allocation.allocated_freight) || 0;
-      const perUnitTariff = Number(allocation.allocated_tariff) || 0;
-      const itemTotalLandedCost = (unitCost + perUnitFreight + perUnitTariff) * itemQty;
+      const perUnitFreight = Number(rawAllocation.allocated_freight) || 0;
+      const perUnitTariff = Number(rawAllocation.allocated_tariff) || 0;
+      const itemNewLandedCost = itemQty > 0 ? (unitCost + perUnitFreight + perUnitTariff) * itemQty : 0;
+
+      allocationById.set(item.id, {
+        ...rawAllocation,
+        settled_landed_cost: itemNewLandedCost,
+      });
+
+      if (!item.variant_id || itemQty <= 0) continue;
 
       const existing = macInputsByVariant.get(item.variant_id) || {
         quantity: 0,
-        totalCost: 0,
+        newTotalCost: 0,
       };
       existing.quantity += itemQty;
-      existing.totalCost += itemTotalLandedCost;
+      existing.newTotalCost += itemNewLandedCost;
       macInputsByVariant.set(item.variant_id, existing);
-    }
 
-    // 按变体原子组构建写入语句：同一变体的明细 allocated_freight/tariff 与
-    // product_variants.cost_price 始终落在同一 D1 batch 内，既消除 >50 变体超
-    // 100 语句上限死卡，又防止跨块拆分单个变体的分摊与 MAC 更新。
-    const macTimestamp = Date.now();
-    // 汇总每个变体此前已计入 cost_price 的完整落地成本（含 unit_cost + 上次分摊额）：
-    // 只要本采购单存在历史分摊（hasPreviousBaseApplied），所有已收货明细的 unit_cost 都已
-    // 在上次运行中计入 MAC——即使某行因运费极小恰好分得 0 也必须纳入反解，防止重分摊漏扣
-    // unit_cost * receivedQty 导致 MAC 虚高。
-    const previousCostByVariant = new Map();
-    if (hasPreviousBaseApplied) {
-      for (const prev of previousAllocations) {
-        if (!prev.variant_id || prev.receivedQty <= 0) continue;
-        const prevCost =
-          (prev.unit_cost + prev.allocated_freight + prev.allocated_tariff) * prev.receivedQty;
-        if (prevCost <= 0) continue;
+      if (isReallocation) {
+        const prevItemLandedCost =
+          item.settled_landed_cost !== undefined &&
+          item.settled_landed_cost !== null &&
+          Number.isFinite(Number(item.settled_landed_cost))
+            ? Number(item.settled_landed_cost)
+            : (unitCost +
+                (Number(item.allocated_freight) || 0) +
+                (Number(item.allocated_tariff) || 0)) *
+              itemQty;
         previousCostByVariant.set(
-          prev.variant_id,
-          (previousCostByVariant.get(prev.variant_id) || 0) + prevCost
+          item.variant_id,
+          (previousCostByVariant.get(item.variant_id) || 0) + prevItemLandedCost
         );
       }
     }
@@ -305,52 +300,58 @@ export class CostAllocationService {
     const buildItemAllocationStatement = (allocation) =>
       this.db
         .prepare(
-          `
-          UPDATE purchase_order_items SET allocated_freight = ?, allocated_tariff = ? WHERE id = ?
-        `
-        )
-        .bind(allocation.allocated_freight, allocation.allocated_tariff, allocation.id);
-
-    const buildVariantMacStatement = (variantId, input) => {
-      const safeArrivedQty = Math.max(0, Number(input.quantity) || 0);
-      const totalCost = Number(input.totalCost || 0);
-      const previousTotalCost = previousCostByVariant.get(variantId) || 0;
-      const denominator = safeArrivedQty;
-      if (denominator <= 0 && totalCost <= 0) return null;
-
-      // P0-4 & C-M4：MAC 重算单语句原子更新；对可空 cost_price / stock_quantity 全量补
-      // COALESCE(..., 0)，避免 SQLite 标量 MAX(NULL, 0) 返回 NULL 覆盖丢弃变体成本价。
-      return this.db
-        .prepare(
-          `UPDATE product_variants
-           SET cost_price = (
-                 (
-                   CASE
-                     WHEN MAX(COALESCE(stock_quantity, 0) - ?, 0) > 0 AND ? > 0
-                       THEN MAX(
-                         0,
-                         (COALESCE(cost_price, 0) * MAX(COALESCE(stock_quantity, 0), ?) - ?) /
-                           MAX(COALESCE(stock_quantity, 0) - ?, 0)
-                       )
-                     ELSE MAX(COALESCE(cost_price, 0), 0)
-                   END
-                 ) * MAX(COALESCE(stock_quantity, 0) - ?, 0) + ?
-               ) / MAX(COALESCE(stock_quantity, 0), ?),
-               updated_at = ?
+          `UPDATE purchase_order_items
+           SET allocated_freight = ?, allocated_tariff = ?, settled_landed_cost = ?
            WHERE id = ?`
         )
         .bind(
-          safeArrivedQty,
-          previousTotalCost,
-          safeArrivedQty,
-          previousTotalCost,
-          safeArrivedQty,
-          safeArrivedQty,
-          totalCost,
-          safeArrivedQty,
-          macTimestamp,
-          variantId
+          allocation.allocated_freight,
+          allocation.allocated_tariff,
+          allocation.settled_landed_cost,
+          allocation.id
         );
+
+    const buildVariantMacStatement = (variantId, input) => {
+      const safeArrivedQty = Math.max(0, Number(input.quantity) || 0);
+      const newTotalCost = Number(input.newTotalCost || 0);
+      if (safeArrivedQty <= 0 && newTotalCost <= 0) return null;
+
+      if (!isReallocation) {
+        // 首次结算：标准存量加权移动平均（COALESCE 防 NULL 污染，CAST AS REAL 防 D1 INTEGER 整除截断）
+        return this.db
+          .prepare(
+            `UPDATE product_variants
+             SET cost_price = (
+                   MAX(COALESCE(cost_price, 0.0), 0.0) * MAX(COALESCE(stock_quantity, 0) - ?, 0) + CAST(? AS REAL)
+                 ) / CAST(MAX(COALESCE(stock_quantity, 0), ?) AS REAL),
+                 updated_at = ?
+             WHERE id = ?`
+          )
+          .bind(safeArrivedQty, newTotalCost, safeArrivedQty, timestamp, variantId);
+      }
+
+      const prevTotalCost = previousCostByVariant.get(variantId) || 0;
+      const costDelta = newTotalCost - prevTotalCost;
+      if (Math.abs(costDelta) < COST_DELTA_EPSILON) {
+        return null;
+      }
+
+      // 差额增量重分摊（INV-02）：
+      // 当在库量 > 本单到货量时按全部在库量摊入差额；部分售出使在库量 <= 本单到货量时，
+      // 按本单到货量摊入单件差额，严禁反解抹零旧库成本，且显式 CAST AS REAL 杜绝 D1 INTEGER 整除截断。
+      return this.db
+        .prepare(
+          `UPDATE product_variants
+           SET cost_price = CASE
+                 WHEN COALESCE(stock_quantity, 0) > ? THEN
+                   MAX(0.0, COALESCE(cost_price, 0.0) + (CAST(? AS REAL) / CAST(COALESCE(stock_quantity, 1) AS REAL)))
+                 ELSE
+                   MAX(0.0, COALESCE(cost_price, 0.0) + (CAST(? AS REAL) / CAST(? AS REAL)))
+               END,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(safeArrivedQty, costDelta, costDelta, safeArrivedQty, timestamp, variantId);
     };
 
     const itemsByVariant = new Map();
@@ -386,30 +387,85 @@ export class CostAllocationService {
       });
     }
 
-    const totalWriteStatements = statementGroups.reduce(
-      (sum, group) => sum + group.statements.length,
-      0
-    );
+    const versionGuardStatements = includeVersionGuard
+      ? [
+          this.db
+            .prepare(
+              `UPDATE purchase_orders
+               SET cost_allocation_version = COALESCE(cost_allocation_version, 0) + 1,
+                   updated_at = ?
+               WHERE id = ?
+                 AND status = ?
+                 AND COALESCE(cost_allocation_version, 0) = ?`
+            )
+            .bind(timestamp, poId, expectedPoStatus, currentVersion),
+          buildPreviousWriteAssertionStatement(this.db),
+        ]
+      : [];
 
-    // 3. 按变体原子组提交（<= 100 语句单 batch 原子完成；> 50 变体按变体边界安全分块）
+    const allStatements = [
+      ...versionGuardStatements,
+      ...statementGroups.flatMap((group) => group.statements),
+    ];
+
+    return {
+      allocated: statementGroups.length > 0,
+      isReallocation,
+      currentVersion,
+      statementGroups,
+      versionGuardStatements,
+      allStatements,
+      variantIds: [...macInputsByVariant.keys()].filter(Boolean),
+      productIds: [...new Set(items.map((item) => item?.product_id).filter(Boolean))],
+      totalStatements: allStatements.length,
+    };
+  }
+
+  /**
+   * 执行成本分摊并同步刷新商品投影。
+   * 常规规模（总语句 <= 100）在单次 executeAtomicBatch 内原子提交（含 cost_allocation_version CAS）；
+   * 超大采购单（>50 变体）首块即携带版本号 CAS 抢占并按变体原子组安全分块提交。
+   */
+  async allocateCosts(poId, options = {}) {
+    const plan = await this.prepareAllocationPlan(poId, {
+      ...options,
+      requireCompleted: true,
+      includeVersionGuard: true,
+      expectedPoStatus: 'completed',
+    });
+
+    if (!plan.allocated) {
+      return {
+        allocated: false,
+        variantIds: [],
+        productIds: [],
+      };
+    }
+
     const committedVariantIds = [];
     let executedBatchCount = 0;
-    if (totalWriteStatements > 0) {
-      let chunk = [];
-      let chunkVariantIds = [];
-      const flushChunk = async () => {
-        if (chunk.length === 0) return;
-        await this.db.batch(chunk);
-        executedBatchCount += 1;
-        if (chunkVariantIds.length > 0) {
-          committedVariantIds.push(...chunkVariantIds);
-        }
-        chunk = [];
-        chunkVariantIds = [];
-      };
 
-      try {
-        for (const group of statementGroups) {
+    try {
+      if (plan.totalStatements <= D1_MAX_BATCH_SIZE) {
+        await executeAtomicBatch(this.db, plan.allStatements);
+        executedBatchCount = 1;
+        committedVariantIds.push(...plan.variantIds);
+      } else {
+        let chunk = [...plan.versionGuardStatements];
+        let chunkVariantIds = [];
+
+        const flushChunk = async () => {
+          if (chunk.length === 0) return;
+          await executeAtomicBatch(this.db, chunk);
+          executedBatchCount += 1;
+          if (chunkVariantIds.length > 0) {
+            committedVariantIds.push(...chunkVariantIds);
+          }
+          chunk = [];
+          chunkVariantIds = [];
+        };
+
+        for (const group of plan.statementGroups) {
           if (group.statements.length > D1_MAX_BATCH_SIZE) {
             throw new BadRequestError(
               `单个变体在采购单中包含过多明细（${group.statements.length} > ${D1_MAX_BATCH_SIZE}），请拆分采购单明细后重试`
@@ -422,66 +478,41 @@ export class CostAllocationService {
           chunkVariantIds.push(...group.variantIds);
         }
         await flushChunk();
-      } catch (error) {
-        // 多块场景下若后续块失败，先补刷已提交块涉及变体的商品投影
-        if (committedVariantIds.length > 0 && this.productProjectionRefreshService) {
-          try {
-            await this.productProjectionRefreshService.refreshByVariantIds(committedVariantIds);
-          } catch (refreshError) {
-            console.error(
-              '[CostAllocationService] partial projection refresh failed:',
-              refreshError
-            );
-          }
-        }
-        throw error;
       }
-
-      // 全量分摊提交成功后落盘持久化已结算标记（跨 Worker 幂等，兼容精简测试库）
-      const markerStmt = this._buildSettledMarkerStatement(poId, macTimestamp);
-      if (markerStmt) {
+    } catch (error) {
+      if (committedVariantIds.length > 0 && this.productProjectionRefreshService) {
         try {
-          if (typeof markerStmt.run === 'function') {
-            await markerStmt.run();
-          } else {
-            await this.db.batch([markerStmt]);
-          }
-        } catch (markerError) {
-          const msg = String(markerError?.message || markerError || '').toLowerCase();
-          if (!msg.includes('no such table') && !msg.includes('unexpected sql')) {
-            console.error(
-              '[CostAllocationService] persist settled marker failed:',
-              markerError
-            );
-          }
+          await this.productProjectionRefreshService.refreshByVariantIds(committedVariantIds);
+        } catch (refreshError) {
+          console.error(
+            '[CostAllocationService] partial projection refresh failed:',
+            refreshError
+          );
         }
       }
+      if (isPreviousWriteAssertionError(error)) {
+        throw new ConflictError('采购单成本分摊版本已变化，请刷新后重试');
+      }
+      throw error;
     }
 
-    const affectedVariantIds = [...macInputsByVariant.keys()].filter(Boolean);
-    const affectedProductIds = [
-      ...new Set(items.map((item) => item?.product_id).filter(Boolean)),
-    ];
-    if (affectedVariantIds.length > 0 && this.productProjectionRefreshService) {
-      await this.productProjectionRefreshService.refreshByVariantIds(affectedVariantIds);
+    if (plan.variantIds.length > 0 && this.productProjectionRefreshService) {
+      await this.productProjectionRefreshService.refreshByVariantIds(plan.variantIds);
     }
 
     return {
       allocated: executedBatchCount > 0,
-      variantIds: affectedVariantIds,
-      productIds: affectedProductIds,
+      variantIds: plan.variantIds,
+      productIds: plan.productIds,
     };
   }
 
   /**
-   * 按件数分摊（最大余额法，单件粒度）
-   *
-   * 权重是每明细的已收货件数（不是明细条数）：1 条 qty=10 与 1 条 qty=1
-   * 的运费必须按 10:1 而非 1:1 分配，否则 Σ(单件 × 数量) 会放大/缩小总额
-   * （审查 B2）。Σ(单件 allocated_freight × received_qty) 与运费总额精确相等。
+   * 按已收货件数分摊（最大余额法，单件粒度）
    */
   _allocateByQuantity(items, shippingCost, tariffCost) {
-    const zero = () => items.map((item) => ({ id: item.id, allocated_freight: 0, allocated_tariff: 0 }));
+    const zero = () =>
+      items.map((item) => ({ id: item.id, allocated_freight: 0, allocated_tariff: 0 }));
     const eligible = items.filter((item) => getReceivedAllocationQty(item) > 0);
     if (eligible.length === 0) return zero();
 

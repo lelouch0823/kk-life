@@ -34,7 +34,25 @@
         class="absolute z-50 mt-2 max-h-[min(18rem,45dvh)] w-full overflow-y-auto overscroll-contain rounded-xl border border-(--border-subtle) bg-(--bg-card)/95 p-1.5 shadow-xl ring-1 ring-(--border-color)/40 backdrop-blur-xl"
       >
         <div
-          v-if="error"
+          v-if="isPermissionDenied"
+          data-testid="unified-product-forbidden"
+          class="rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 text-xs text-(--text-main)"
+        >
+          <p class="font-medium text-warning">
+            {{ t('product.select.permissionDeniedTitle', '无商品目录访问权限') }}
+          </p>
+          <p class="mt-1 text-(--text-secondary)">
+            {{
+              t(
+                'product.select.permissionDeniedDesc',
+                '当前角色缺少商品管理权限，暂无法检索商品库，请联系管理员或手动录入商品信息。'
+              )
+            }}
+          </p>
+        </div>
+
+        <div
+          v-else-if="error"
           class="rounded-lg border border-(--color-danger-text)/20 bg-(--color-danger-bg)/40 px-4 py-3"
         >
           <p class="text-sm text-(--text-main)">{{ error }}</p>
@@ -91,7 +109,7 @@
               <div class="flex items-center justify-between">
                 <span class="truncate font-medium text-(--text-main)">{{ product.name }}</span>
                 <span v-if="!isSalesMode" class="ml-2 shrink-0 text-xs text-(--text-muted)"
-                  >¥{{ product.price }}</span
+                  >{{ getCurrencySymbol(product.currency) }}{{ product.price }}</span
                 >
               </div>
               <div class="mt-0.5 flex items-center gap-2 text-xs text-(--text-secondary)">
@@ -111,11 +129,13 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useProducts } from '@/composables/useProducts';
 import { useSalesProducts } from '@/composables/useSalesProducts';
 import { onClickOutside, useDebounceFn } from '@vueuse/core';
+import { ErrorCode } from '@/utils/error-codes';
+import { CURRENCY_SYMBOLS } from '@/constants/currency';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -143,6 +163,7 @@ const {
   loadProducts: loadAdminProducts,
   loading: adminLoading,
   error: adminError,
+  errorCode: adminErrorCode,
 } = useProducts();
 
 const {
@@ -160,6 +181,10 @@ const lastLoadedContextKey = ref('');
 
 const loading = computed(() => (isSalesMode.value ? salesLoading.value : adminLoading.value));
 const error = computed(() => (isSalesMode.value ? salesError.value : adminError.value));
+const isPermissionDenied = computed(
+  () => !isSalesMode.value && adminErrorCode?.value === ErrorCode.FORBIDDEN
+);
+const getCurrencySymbol = (currency) => CURRENCY_SYMBOLS[currency] ?? CURRENCY_SYMBOLS.CNY;
 const items = computed(() =>
   isSalesMode.value ? salesProducts.value || [] : adminProducts.value || []
 );
@@ -178,20 +203,30 @@ const placeholderText = computed(() => {
     : t('product.filters.search_placeholder');
 });
 
+let unmounted = false;
+
+onUnmounted(() => {
+  unmounted = true;
+});
+
 const handleSearch = async (query) => {
+  if (unmounted) return;
   const contextKey = currentContextKey.value;
   if (isSalesMode.value) {
     await loadSalesProducts({ search: query, page: 1, limit: 12 });
   } else {
-    const params = { search: query, limit: 10, page: 1 };
+    const params = { search: query, limit: 10, page: 1, includeFilters: false };
     if (props.statusFilter) params.status = props.statusFilter;
     await loadAdminProducts(params);
   }
-  lastLoadedContextKey.value = contextKey;
+  if (!unmounted) {
+    lastLoadedContextKey.value = contextKey;
+  }
 };
 
 const open = () => {
   isOpen.value = true;
+  if (isPermissionDenied.value) return;
   if (
     !searchQuery.value &&
     (items.value.length === 0 || lastLoadedContextKey.value !== currentContextKey.value)

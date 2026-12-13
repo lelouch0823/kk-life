@@ -100,4 +100,13 @@ describe('ai markdown utils', () => {
     expect(html).toContain('<li>第一条紧凑中文</li>');
     expect(html).toContain('<li>第二条紧凑中文</li>');
   });
+
+  it('adds target="_blank" and rel="noopener noreferrer" to external links while keeping relative links intact', () => {
+    const html = renderMarkdown('[外部文档](https://docs.example.com/guide) 与 [站内订单](/admin/orders)');
+
+    expect(html).toContain('href="https://docs.example.com/guide"');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain('<a href="/admin/orders">站内订单</a>');
+  });
 });

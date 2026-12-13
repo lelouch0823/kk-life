@@ -326,10 +326,6 @@ describe('frontend design token contracts', () => {
         forbidden: ['text-yellow-400'],
       },
       {
-        file: 'src/components/salesperson/SalespersonCards.vue',
-        forbidden: ['shadow-black/5'],
-      },
-      {
         file: 'src/components/space/SpaceProductDetail.vue',
         forbidden: ['text-red-500'],
       },

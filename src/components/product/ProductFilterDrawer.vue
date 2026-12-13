@@ -299,7 +299,6 @@ const statusOptions = computed(() => [
   { label: t('product.filters.status.all'), value: '' },
   { label: t('product.filters.status.active'), value: 'active' },
   { label: t('product.filters.status.archived'), value: 'archived' },
-  { label: t('product.filters.status.draft'), value: 'draft' },
 ]);
 
 const stockOptions = computed(() => [

@@ -6,6 +6,7 @@ import { resetTurnstileConfigPrefetch } from '@/utils/turnstile';
 const mocks = vi.hoisted(() => ({
   addToast: vi.fn(),
   routerPush: vi.fn(),
+  routerReplace: vi.fn(),
   currentRoute: { value: { query: {} } },
 }));
 
@@ -40,6 +41,7 @@ vi.mock('@/composables/useI18n', () => ({
 vi.mock('vue-router', () => ({
   useRouter: () => ({
     push: mocks.routerPush,
+    replace: mocks.routerReplace,
     currentRoute: mocks.currentRoute,
   }),
 }));
@@ -168,13 +170,48 @@ describe('Login view behavior', () => {
 
     await vi.advanceTimersByTimeAsync(800);
 
-    expect(mocks.routerPush).toHaveBeenCalledWith('/orders');
+    expect(mocks.routerReplace).toHaveBeenCalledWith('/orders');
   });
 
-  it('resets turnstile and shows an error toast when login fails', async () => {
+  it('rejects /login and /change-password self-redirects after login', async () => {
+    mocks.currentRoute.value = { query: { redirect: '/login?reason=expired' } };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, data: { enabled: false } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: { id: 'u1', capabilities: { canAccessAdmin: true, canAccessSales: false } },
+        }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrapper = createWrapper();
+    await flushPromises();
+
+    const inputs = wrapper.findAll('input');
+    await inputs[0].setValue('admin');
+    await inputs[1].setValue('secret');
+    await wrapper.find('form').trigger('submit.prevent');
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(800);
+
+    expect(mocks.routerReplace).toHaveBeenCalledWith('/admin/dashboard');
+  });
+
+  it('resets turnstile and shows an error toast when login fails without touching window.onTurnstileSuccess', async () => {
+    let capturedOptions = null;
     const turnstile = {
-      render: vi.fn(),
+      render: vi.fn((_el, options) => {
+        capturedOptions = options;
+        return 'widget-login-1';
+      }),
       reset: vi.fn(),
+      remove: vi.fn(),
     };
     window.turnstile = turnstile;
 
@@ -194,7 +231,9 @@ describe('Login view behavior', () => {
     const wrapper = createWrapper();
     await flushPromises();
 
-    window.onTurnstileSuccess('token-123');
+    expect(window.onTurnstileSuccess).toBeUndefined();
+    capturedOptions.callback('token-123');
+    await flushPromises();
 
     const inputs = wrapper.findAll('input');
     await inputs[0].setValue('admin');
@@ -202,9 +241,9 @@ describe('Login view behavior', () => {
     await wrapper.find('form').trigger('submit.prevent');
     await flushPromises();
 
-    expect(turnstile.reset).toHaveBeenCalled();
+    expect(turnstile.reset).toHaveBeenCalledWith('widget-login-1');
     expect(mocks.addToast).toHaveBeenCalledWith({ message: 'Bad credentials', type: 'error' });
-    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(mocks.routerReplace).not.toHaveBeenCalled();
   });
 
   it('loads turnstile config, detects dark theme, and renders the widget', async () => {
@@ -237,7 +276,16 @@ describe('Login view behavior', () => {
     );
   });
 
-  it('cleans up window.onTurnstileSuccess, redirect timer, and turnstile poll interval on unmount', async () => {
+  it('never registers global window.onTurnstileSuccess and cancels redirect timer on unmount', async () => {
+    let capturedOptions = null;
+    window.turnstile = {
+      render: vi.fn((_el, options) => {
+        capturedOptions = options;
+        return 'widget-unmount-1';
+      }),
+      reset: vi.fn(),
+      remove: vi.fn(),
+    };
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
@@ -253,7 +301,9 @@ describe('Login view behavior', () => {
     const wrapper = createWrapper();
     await flushPromises();
 
-    expect(typeof window.onTurnstileSuccess).toBe('function');
+    expect(window.onTurnstileSuccess).toBeUndefined();
+    capturedOptions.callback('token-unmount');
+    await flushPromises();
 
     const inputs = wrapper.findAll('input');
     await inputs[0].setValue('admin');
@@ -265,6 +315,7 @@ describe('Login view behavior', () => {
 
     expect(window.onTurnstileSuccess).toBeUndefined();
     await vi.advanceTimersByTimeAsync(10000);
+    expect(mocks.routerReplace).not.toHaveBeenCalled();
     expect(mocks.routerPush).not.toHaveBeenCalled();
   });
 

@@ -74,7 +74,7 @@ vi.mock('../../../../middleware/auth.js', () => ({
   requirePermission: () => async (_c, next) => next(),
 }));
 
-vi.mock('../cache-helpers.js', () => ({
+vi.mock('../../../../../../services/_shared/cache-invalidation.js', () => ({
   scheduleProductCacheInvalidation: mocks.scheduleProductCacheInvalidation,
 }));
 

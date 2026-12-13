@@ -7,15 +7,23 @@
       class="sales-stagger-item rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
       style="box-shadow: var(--shadow-card); --sales-stagger-idx: 3"
     >
-      <!-- 移动端垂直分层避免 390px 标题挤压成竖条；桌面端左右对齐 -->
-      <div class="flex flex-col gap-3 border-b border-(--border-subtle) pb-4 sm:flex-row sm:items-start sm:justify-between">
+      <div
+        class="flex flex-col gap-3 border-b border-(--border-subtle) pb-4 sm:flex-row sm:items-start sm:justify-between"
+      >
         <div class="min-w-0 flex-1">
-          <h2 class="sales-editorial-serif flex items-center gap-2 text-lg leading-snug font-medium text-(--text-main)">
+          <h2
+            class="sales-editorial-serif flex items-center gap-2 text-lg leading-snug font-medium text-(--text-main)"
+          >
             <AppIcon name="shield-check" class="size-4 shrink-0 text-(--color-success-text)" />
             <span>{{ t('sales.sessions.title', '登录设备与会话安全') }}</span>
           </h2>
           <p class="mt-1 text-xs leading-relaxed text-(--text-secondary)">
-            {{ t('sales.sessions.subtitle', '管理当前账号的活跃设备，支持单设备远程下线或全设备立即登出') }}
+            {{
+              t(
+                'sales.sessions.subtitle',
+                '管理当前账号的活跃设备，支持单设备远程下线或全设备立即登出'
+              )
+            }}
           </p>
         </div>
 
@@ -74,11 +82,7 @@
       </div>
 
       <div v-else-if="sessionsError" class="py-6">
-        <AsyncStatePanel
-          state="error"
-          :description="sessionsError"
-          @retry="loadSessions"
-        />
+        <AsyncStatePanel state="error" :description="sessionsError" @retry="loadSessions" />
       </div>
 
       <div v-else-if="sessions.length === 0" class="py-6 text-center text-xs text-(--text-muted)">
@@ -130,7 +134,7 @@
       </TransitionGroup>
     </section>
 
-    <!-- 当前设备下线二次确认（避免误点导致立即踢出登录） -->
+    <!-- 当前设备下线二次确认 -->
     <ConfirmDialog
       v-model="confirmRevokeSelfOpen"
       theme-class="sales-editorial-theme"
@@ -147,7 +151,7 @@
       @confirm="handleConfirmRevokeSelf"
     />
 
-    <!-- 全设备下线二次确认（防止移动端误触导致全端退出） -->
+    <!-- 全设备下线二次确认 -->
     <ConfirmDialog
       v-model="confirmLogoutAllOpen"
       theme-class="sales-editorial-theme"
@@ -166,10 +170,9 @@
 </template>
 
 <script setup>
-import { ref, computed, inject, onMounted } from 'vue';
+import { ref, computed, inject, onMounted, onBeforeUnmount } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
-import { useOrders } from '@/composables/useOrders';
 import { useToast } from '@/composables/useToast';
 import SalesStats from '@/components/order/SalesStats.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
@@ -178,10 +181,9 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import SyncRingButton from '@/components/ui/SyncRingButton.vue';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const { addToast } = useToast();
 const salesApi = useSalesOrderApi();
-const { revokeSalesSession } = useOrders();
 const salesContext = inject('salesContext', {});
 
 const sessions = ref([]);
@@ -194,29 +196,46 @@ const confirmLogoutAllOpen = ref(false);
 const confirmRevokeSelfOpen = ref(false);
 const pendingSelfRevokeId = ref('');
 let sessionsRequestId = 0;
+let sessionsAbortController = null;
 
 const busyGlobal = computed(() => loggingOut.value || loggingOutAll.value);
-
-const pad2 = (n) => String(n).padStart(2, '0');
 
 const formatTime = (ms) => {
   if (!ms) return '-';
   const date = new Date(Number(ms));
   if (Number.isNaN(date.getTime())) return '-';
-  const nowYear = new Date().getFullYear();
-  const y = date.getFullYear();
-  const md = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-  const hm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-  return y === nowYear ? `${md} ${hm}` : `${y}-${md} ${hm}`;
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  try {
+    return new Intl.DateTimeFormat(locale?.value || 'zh-CN', {
+      ...(sameYear ? {} : { year: 'numeric' }),
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+  } catch {
+    return date.toLocaleString();
+  }
+};
+
+const abortSessionsRequest = () => {
+  if (sessionsAbortController) {
+    sessionsAbortController.abort();
+    sessionsAbortController = null;
+  }
 };
 
 const loadSessions = async () => {
+  abortSessionsRequest();
   const reqId = ++sessionsRequestId;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  sessionsAbortController = controller;
   sessionsLoading.value = true;
   sessionsError.value = '';
   try {
-    const res = await salesApi.sessions();
-    if (reqId !== sessionsRequestId) return;
+    const res = await salesApi.sessions(controller ? { signal: controller.signal } : undefined);
+    if (reqId !== sessionsRequestId || res?.aborted) return;
     if (res?.ok) {
       sessions.value = Array.isArray(res.data) ? res.data : [];
     } else {
@@ -226,6 +245,9 @@ const loadSessions = async () => {
     if (reqId !== sessionsRequestId) return;
     sessionsError.value = err?.message || t('common.networkError');
   } finally {
+    if (sessionsAbortController === controller) {
+      sessionsAbortController = null;
+    }
     if (reqId === sessionsRequestId) {
       sessionsLoading.value = false;
     }
@@ -239,30 +261,41 @@ const requestRevokeSession = (session) => {
     confirmRevokeSelfOpen.value = true;
     return;
   }
-  handleRevokeSession(session.id);
+  void handleRevokeSession(session.id);
 };
 
 const handleConfirmRevokeSelf = async () => {
   const sid = pendingSelfRevokeId.value;
   if (!sid) return;
-  await handleRevokeSession(sid);
-  confirmRevokeSelfOpen.value = false;
-  pendingSelfRevokeId.value = '';
+  const ok = await handleRevokeSession(sid);
+  if (ok) {
+    confirmRevokeSelfOpen.value = false;
+    pendingSelfRevokeId.value = '';
+  }
 };
 
 const handleRevokeSession = async (sid) => {
-  if (revokingId.value || busyGlobal.value) return;
+  if (revokingId.value || busyGlobal.value) return false;
   revokingId.value = sid;
   try {
-    const result = await revokeSalesSession(sid);
-    if (result.ok) {
+    const res = await salesApi.revokeSession(sid);
+    if (res?.ok) {
       addToast({ message: t('sales.sessions.revoked', '已下线该设备'), type: 'success' });
-      if (result.revokedSelf && salesContext?.handleSessionRevoked) {
+      const revokedSelf = Boolean(
+        res.data && typeof res.data === 'object' && res.data.revokedSelf
+      );
+      if (revokedSelf && salesContext?.handleSessionRevoked) {
         salesContext.handleSessionRevoked();
-        return;
+        return true;
       }
       await loadSessions();
+      return true;
     }
+    addToast({
+      message: res?.error || t('common.networkError', '操作失败，请稍后重试'),
+      type: 'error',
+    });
+    return false;
   } finally {
     revokingId.value = '';
   }
@@ -290,4 +323,5 @@ const handleLogoutAll = async () => {
 };
 
 onMounted(loadSessions);
+onBeforeUnmount(abortSessionsRequest);
 </script>

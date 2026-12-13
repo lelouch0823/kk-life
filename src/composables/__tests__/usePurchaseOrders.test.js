@@ -176,7 +176,7 @@ describe('usePurchaseOrders authz handling', () => {
     });
   });
 
-  it('updates purchase-order settlement fields through the managed auth client', async () => {
+  it('updates purchase-order settlement fields through the managed auth client when matching detail is open', async () => {
     const updatedDetail = {
       id: 'po-1',
       currency: 'USD',
@@ -192,6 +192,7 @@ describe('usePurchaseOrders authz handling', () => {
     });
 
     const { updatePO, detail } = usePurchaseOrders();
+    detail.value = { id: 'po-1', status: 'arrived', items: [], receipts: [] };
     const ok = await updatePO('po-1', {
       currency: 'USD',
       actual_shipping_cost: 12.5,
@@ -267,7 +268,7 @@ describe('usePurchaseOrders authz handling', () => {
     expect(purchaseOrders.detail.value).toEqual({ id: 'po-2', status: 'ordered' });
   });
 
-  it('allocates purchase-order costs through the managed auth client', async () => {
+  it('allocates purchase-order costs through the managed auth client when matching detail is open', async () => {
     const allocatedDetail = {
       id: 'po-1',
       items: [{ id: 'poi-1', allocated_freight: 1.5, allocated_tariff: 0.4 }],
@@ -281,6 +282,7 @@ describe('usePurchaseOrders authz handling', () => {
     });
 
     const { allocateCosts, detail } = usePurchaseOrders();
+    detail.value = { id: 'po-1', status: 'completed', items: [], receipts: [] };
     const ok = await allocateCosts('po-1');
 
     expect(ok).toBe(true);
@@ -757,18 +759,88 @@ describe('usePurchaseOrders authz handling', () => {
     expect(mockAuthFetch).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps detail falsey when loadDetail receives backend and network failures', async () => {
+  it('keeps detail falsey and surfaces detailError when loadDetail receives backend and network failures', async () => {
     mockAuthFetch
       .mockResolvedValueOnce({
         json: () => Promise.resolve({ success: false, error: 'missing' }),
       })
       .mockRejectedValueOnce(new Error('network down'));
 
-    const { loadDetail, detail } = usePurchaseOrders();
+    const { loadDetail, detail, detailError } = usePurchaseOrders();
 
     await expect(loadDetail('po-404')).resolves.toBe(false);
+    expect(detailError.value).toBe('missing');
     await expect(loadDetail('po-net')).resolves.toBe(false);
     expect(detail.value).toBeNull();
+    expect(detailError.value).toBe('network down');
     expect(mocks.addToast).toHaveBeenCalledWith({ message: 'missing', type: 'error' });
+    expect(mocks.addToast).toHaveBeenCalledWith({ message: 'network down', type: 'error' });
+  });
+
+  it('does not write through updatePO or allocateCosts when detail is closed (null)', async () => {
+    mockAuthFetch
+      .mockResolvedValueOnce({
+        json: () => Promise.resolve({ success: true, data: { id: 'po-1', remark: 'late' } }),
+      })
+      .mockResolvedValueOnce({
+        json: () => Promise.resolve({ success: true, data: { id: 'po-1', items: [] } }),
+      });
+
+    const { updatePO, allocateCosts, detail } = usePurchaseOrders();
+    expect(detail.value).toBeNull();
+
+    await expect(updatePO('po-1', { remark: 'late' })).resolves.toBe(true);
+    await expect(allocateCosts('po-1')).resolves.toBe(true);
+    expect(detail.value).toBeNull();
+  });
+
+  it('reuses Idempotency-Key across 5xx/network retries and rotates key after definite 4xx rejection on createPO', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce('idem-create-1')
+      .mockReturnValueOnce('idem-create-2');
+
+    const serverErr = new Error('gateway timeout');
+    serverErr.status = 504;
+    const badReqErr = new Error('MOQ violation');
+    badReqErr.status = 400;
+
+    mockAuthFetch
+      .mockRejectedValueOnce(serverErr)
+      .mockRejectedValueOnce(badReqErr)
+      .mockResolvedValueOnce({
+        json: () => Promise.resolve({ success: true, data: { id: 'po-ok' } }),
+      });
+
+    const { createPO } = usePurchaseOrders();
+    const payload = { remark: 'atomic', items: [{ product_id: 'p1', variant_id: 'v1', quantity: 2 }] };
+
+    await expect(createPO(payload)).resolves.toBeNull();
+    await expect(createPO(payload)).resolves.toBeNull();
+    await expect(createPO(payload)).resolves.toEqual({ id: 'po-ok' });
+
+    // 第 1 次 504 后第 2 次必须复用 idem-create-1；第 2 次 400 后第 3 次必须轮换为 idem-create-2
+    expect(mockAuthFetch.mock.calls[0][1].headers['Idempotency-Key']).toBe('idem-create-1');
+    expect(mockAuthFetch.mock.calls[1][1].headers['Idempotency-Key']).toBe('idem-create-1');
+    expect(mockAuthFetch.mock.calls[2][1].headers['Idempotency-Key']).toBe('idem-create-2');
+  });
+
+  it('supports forceRefresh cache-bust on loadSuggestions and handles allocated: false warning', async () => {
+    mockAuthFetch
+      .mockResolvedValueOnce({
+        json: () => Promise.resolve({ success: true, data: [] }),
+      })
+      .mockResolvedValueOnce({
+        json: () => Promise.resolve({ success: true, data: { id: 'po-1', allocated: false } }),
+      });
+
+    const { loadSuggestions, allocateCosts } = usePurchaseOrders();
+    await loadSuggestions({ forceRefresh: true });
+    expect(mockAuthFetch.mock.calls[0][0]).toMatch(
+      /^\/api\/manage\/purchase-orders\/suggestions\?_ts=\d+$/
+    );
+
+    const allocated = await allocateCosts('po-1');
+    expect(allocated).toBe(false);
+    expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
   });
 });

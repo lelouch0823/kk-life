@@ -4,6 +4,24 @@
  */
 
 import { getStorageProvider } from './index.js';
+import { StorageMirrorRepository } from '../repositories/StorageMirrorRepository.js';
+import { safeWaitUntil } from '../lib/async/wait-until.js';
+
+const DEFAULT_FALLBACK_TIMEOUT_MS = 3000;
+const MIN_FALLBACK_TIMEOUT_MS = 1;
+const MAX_FALLBACK_TIMEOUT_MS = 30000;
+
+export function resolveFallbackTimeoutMs(rawTimeout) {
+  const parsed = Number.parseInt(String(rawTimeout ?? ''), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_FALLBACK_TIMEOUT_MS;
+  }
+  return Math.min(Math.max(parsed, MIN_FALLBACK_TIMEOUT_MS), MAX_FALLBACK_TIMEOUT_MS);
+}
+
+function isUsableStorageResponse(response) {
+  return Boolean(response && (response.ok || response.status === 304));
+}
 import { SmartRouter } from './router.js';
 
 /**
@@ -86,17 +104,37 @@ export class RedundancyManager {
    * @private
    */
   _mirrorAsync(file, options, mirrors, primaryFileId, _storageInfo) {
-    // 后台镜像任务 - 使用 Promise.all 并发执行所有镜像
     const mirrorTask = async () => {
       await Promise.all(
         mirrors.map(async (mirrorName) => {
           try {
-            const provider = getStorageProvider(this.env, mirrorName);
+            // CAT-10：严格 fail-closed，严禁未配置的第三方镜像回退写入 R2 制造孤儿对象
+            const provider = getStorageProvider(this.env, mirrorName, { allowFallback: false });
+            const expectedName = String(mirrorName || '').trim().toLowerCase();
+            if (!provider || (provider.name && expectedName && provider.name.toLowerCase() !== expectedName)) {
+              if (this.env.DB) {
+                await this._updateMirrorStatus(
+                  primaryFileId,
+                  mirrorName,
+                  null,
+                  'failed',
+                  `Mirror provider ${mirrorName} is not configured`
+                );
+              }
+              return;
+            }
             const result = await provider.upload(file, options);
 
-            // 更新 D1 中的镜像状态
             if (result.success && this.env.DB) {
               await this._updateMirrorStatus(primaryFileId, mirrorName, result.fileId, 'synced');
+            } else if (!result.success && this.env.DB) {
+              await this._updateMirrorStatus(
+                primaryFileId,
+                mirrorName,
+                null,
+                'failed',
+                result.error || 'Mirror upload failed'
+              );
             }
           } catch (error) {
             console.error(`Async mirror to ${mirrorName} failed:`, error);
@@ -114,29 +152,16 @@ export class RedundancyManager {
       );
     };
 
-    // 使用 context.waitUntil 确保后台任务完成（带 try/catch + .catch() 兜底）
-    const guardedMirrorTask = Promise.resolve(mirrorTask()).catch((err) => {
-      console.error('Mirror task failed:', err);
-    });
-    let scheduled = false;
-    try {
-      if (this.context && typeof this.context.waitUntil === 'function') {
-        this.context.waitUntil(guardedMirrorTask);
-        scheduled = true;
-      }
-    } catch {
-      // context.waitUntil 不可用时降级记录警告
-    }
-    if (!scheduled) {
-      // 如果没有 context (如测试环境)，则不等待但捕获错误
+    if (!this.context || typeof this.context.waitUntil !== 'function') {
       console.warn(
         'RedundancyManager: No context provided for async mirror, task may be cancelled.'
       );
     }
+    safeWaitUntil(this.context, mirrorTask, 'storage-mirror');
   }
 
   /**
-   * 更新 D1 中的镜像状态（使用 ON CONFLICT DO UPDATE 避免 INSERT OR REPLACE 的删除再插副作用）
+   * 更新 D1 中的镜像状态（委托 StorageMirrorRepository 单一真源）
    * @private
    */
   async _updateMirrorStatus(fileId, mirrorProvider, mirrorId, status, error = null) {
@@ -145,28 +170,15 @@ export class RedundancyManager {
     }
 
     try {
-      const now = Date.now();
-
-      await this.env.DB.prepare(
-        `
-                INSERT INTO storage_mirrors (file_id, provider, provider_file_id, status, error, synced_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(file_id, provider) DO UPDATE SET
-                  provider_file_id = excluded.provider_file_id,
-                  status = excluded.status,
-                  error = excluded.error,
-                  synced_at = excluded.synced_at
-            `
-      )
-        .bind(fileId, mirrorProvider, mirrorId, status, error, now)
-        .run();
+      const repo = new StorageMirrorRepository(this.env.DB);
+      await repo.upsert(fileId, mirrorProvider, mirrorId, status, error);
     } catch (err) {
       console.error('Failed to update mirror status:', err);
     }
   }
 
   /**
-   * 获取文件的镜像状态
+   * 获取文件的镜像状态（委托 StorageMirrorRepository 单一真源）
    */
   async getMirrorStatus(fileId) {
     if (!this.env.DB) {
@@ -174,19 +186,8 @@ export class RedundancyManager {
     }
 
     try {
-      const { results } = await this.env.DB.prepare(
-        'SELECT * FROM storage_mirrors WHERE file_id = ?'
-      )
-        .bind(fileId)
-        .all();
-
-      return results.map((row) => ({
-        provider: row.provider,
-        id: row.provider_file_id,
-        status: row.status,
-        error: row.error,
-        syncedAt: row.synced_at,
-      }));
+      const repo = new StorageMirrorRepository(this.env.DB);
+      return await repo.findByFileId(fileId);
     } catch (err) {
       console.error('Failed to get mirror status:', err);
       return [];
@@ -223,7 +224,7 @@ export async function getFileWithFallback(env, fileId, request, metadata) {
   }
 
   const chain = getFallbackChain(env, metadata);
-  const timeout = parseInt(env.STORAGE_FALLBACK_TIMEOUT || '3000', 10);
+  const timeout = resolveFallbackTimeoutMs(env.STORAGE_FALLBACK_TIMEOUT);
 
   // 构建 provider 列表及其对应的 fileId
   const providers = chain.map((providerName) => {
@@ -249,13 +250,13 @@ export async function getFileWithFallback(env, fileId, request, metadata) {
   // 1. 尝试主存储
   const primary = providers[0];
   try {
-    const provider = getStorageProvider(env, primary.name);
+    const provider = getStorageProvider(env, primary.name, { allowFallback: false });
     if (provider) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), timeout);
       try {
         const response = await provider.getFile(primary.fileId, request, controller.signal);
-        if (response?.ok) return response;
+        if (isUsableStorageResponse(response)) return response;
         await response?.body?.cancel?.().catch(() => {});
       } finally {
         clearTimeout(timeoutId);
@@ -278,10 +279,10 @@ export async function getFileWithFallback(env, fileId, request, metadata) {
     let winnerIndex = -1;
     try {
       const restPromises = rest.map((r, index) => {
-        const p = getStorageProvider(env, r.name);
+        const p = getStorageProvider(env, r.name, { allowFallback: false });
         if (!p) return Promise.reject(new Error('No provider'));
         return p.getFile(r.fileId, request, controllers[index].signal).then(async (res) => {
-          if (res?.ok) {
+          if (isUsableStorageResponse(res)) {
             if (winnerIndex === -1) {
               winnerIndex = index;
               return { index, response: res };
@@ -303,7 +304,7 @@ export async function getFileWithFallback(env, fileId, request, metadata) {
           ctrl.abort();
         }
       });
-      if (winner?.response?.ok) return winner.response;
+      if (isUsableStorageResponse(winner?.response)) return winner.response;
     } catch {
       // 所有镜像都失败，中止可能残留的在途请求
       controllers.forEach((ctrl) => ctrl.abort());

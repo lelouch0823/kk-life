@@ -457,6 +457,7 @@
     <CategoryFormModal
       v-model="showCategoryFormModal"
       :category="editingCategory"
+      :default-parent-id="categoryFormParentId"
       :parent-options="categoryTreeOptions"
       :parent-submitting="categorySubmitting"
       @submit="handleCategoryFormSubmit"
@@ -721,7 +722,7 @@ const route = useRoute();
 const router = useRouter();
 const { setContext } = useAI();
 const { addToast } = useToast();
-const { subscribeModule } = useAppRefreshBus();
+const { subscribeModule, getTopicVersion } = useAppRefreshBus();
 const { clearSelection, getRowClass, handleCreated, selectItem } = useManagedListSelection();
 const { addView: addRecentView } = useRecentViews();
 
@@ -793,7 +794,10 @@ const revokeVisualPreview = () => {
   visualPreviewUrl.value = '';
 };
 
-const isBusyLoading = computed(() => Boolean(loading.value || visualSearching.value));
+const hydratingProduct = ref(false);
+const isBusyLoading = computed(() =>
+  Boolean(loading.value || visualSearching.value || hydratingProduct.value)
+);
 const displayedProducts = computed(() => (visualMode.value ? visualProducts.value : products.value));
 
 const getProductRowClass = (row) => {
@@ -808,6 +812,7 @@ const getProductRowClass = (row) => {
 const {
   tree: categoryTree,
   categoryOptions: categoryTreeOptions,
+  error: categoryError,
   loadTree,
   createCategory,
   updateCategory,
@@ -932,12 +937,16 @@ const handleCategoryDelete = async (category) => {
       const success = await deleteCategoryApi(category.id);
       if (success) {
         addToast({ type: 'success', message: t('common.action.delete_success', '删除成功') });
-        await loadTree();
         if (selectedCategoryId.value === category.id) {
           selectedCategoryId.value = null;
           filters.category = '';
           refreshCurrentView({ page: 1 });
         }
+      } else {
+        addToast({
+          type: 'error',
+          message: categoryError.value || t('common.operationFailed', '操作失败'),
+        });
       }
     },
   });
@@ -958,13 +967,13 @@ const doCategoryFormSubmit = async (payload) => {
   if (payload.id) {
     success = await updateCategory(payload.id, {
       name: payload.name,
-      parent_id: payload.parent_id,
+      parent_id: payload.parent_id ?? null,
       sort_order: payload.sort_order,
     });
   } else {
     const result = await createCategory({
       name: payload.name,
-      parent_id: payload.parent_id || categoryFormParentId.value,
+      parent_id: payload.parent_id ?? null,
       sort_order: payload.sort_order,
     });
     success = !!result;
@@ -972,7 +981,11 @@ const doCategoryFormSubmit = async (payload) => {
   if (success) {
     addToast({ type: 'success', message: t('common.action.save_success', '保存成功') });
     showCategoryFormModal.value = false;
-    await loadTree();
+  } else {
+    addToast({
+      type: 'error',
+      message: categoryError.value || t('common.operationFailed', '操作失败'),
+    });
   }
 };
 
@@ -989,7 +1002,14 @@ const sharingProduct = ref(null);
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 const queryEditInitializing = ref(false);
 const queryEditError = ref('');
+const readTopicVersion = (topic) =>
+  typeof getTopicVersion === 'function' ? getTopicVersion(topic) : 0;
+
 let stopProductsRefreshSubscription = null;
+let stopCategoriesRefreshSubscription = null;
+let lastSeenProductsVersion = readTopicVersion('products');
+let lastSeenCategoriesVersion = readTopicVersion('categories');
+let hasMountedOnce = false;
 let queryEditRequestId = 0;
 let editHydrationRequestId = 0;
 let shareHydrationRequestId = 0;
@@ -1261,6 +1281,7 @@ const buildProductQuery = (overrides = {}) => {
 const reloadProducts = async (overrides = {}, forceRefresh = false) => {
   const query = buildProductQuery(overrides);
   await loadProducts(query, forceRefresh);
+  lastSeenProductsVersion = readTopicVersion('products');
   const isUnfiltered =
     !query.search && !query.status && !query.brand && !query.category && !query.hasStock;
   if (isUnfiltered && Number.isFinite(Number(pagination.total))) {
@@ -1285,28 +1306,39 @@ const brandOptions = computed(() => availableFilters.value?.brands || []);
 const categoryOptions = computed(() => availableFilters.value?.categories || []);
 
 const startProductsRefreshSubscription = () => {
-  if (stopProductsRefreshSubscription) return;
-  stopProductsRefreshSubscription = subscribeModule('products', () => {
-    if (
-      !showCreateModal.value &&
-      !showDetailModal.value &&
-      !showImportModal.value &&
-      !showExportModal.value
-    ) {
-      refreshCurrentView({}, true);
-    }
-  });
+  if (!stopProductsRefreshSubscription) {
+    stopProductsRefreshSubscription = subscribeModule('products', () => {
+      if (
+        !showCreateModal.value &&
+        !showDetailModal.value &&
+        !showImportModal.value &&
+        !showExportModal.value
+      ) {
+        refreshCurrentView({}, true);
+      }
+    });
+  }
+  if (!stopCategoriesRefreshSubscription) {
+    stopCategoriesRefreshSubscription = subscribeModule('categories', () => {
+      lastSeenCategoriesVersion = readTopicVersion('categories');
+      loadTree();
+    });
+  }
 };
 
 const stopProductsRefreshSubscriptionSafe = () => {
   stopProductsRefreshSubscription?.();
   stopProductsRefreshSubscription = null;
+  stopCategoriesRefreshSubscription?.();
+  stopCategoriesRefreshSubscription = null;
 };
 
 onMounted(async () => {
+  hasMountedOnce = true;
   startProductsRefreshSubscription();
 
   reloadProducts();
+  lastSeenCategoriesVersion = readTopicVersion('categories');
   loadTree();
 
   if (typeof getVisualSearchStatus === 'function') {
@@ -1327,6 +1359,22 @@ onMounted(async () => {
 
 onActivated(() => {
   startProductsRefreshSubscription();
+  if (!hasMountedOnce) return;
+  const currentProductsVer = readTopicVersion('products');
+  if (
+    currentProductsVer !== lastSeenProductsVersion &&
+    !showCreateModal.value &&
+    !showDetailModal.value &&
+    !showImportModal.value &&
+    !showExportModal.value
+  ) {
+    refreshCurrentView({}, true);
+  }
+  const currentCategoriesVer = readTopicVersion('categories');
+  if (currentCategoriesVer !== lastSeenCategoriesVersion) {
+    lastSeenCategoriesVersion = currentCategoriesVer;
+    loadTree();
+  }
 });
 
 onDeactivated(() => {
@@ -1416,6 +1464,7 @@ const hydrateProductWithVariants = async (product) => {
 const handleEditWithHydration = async (product) => {
   const requestId = ++editHydrationRequestId;
   isEditMode.value = true;
+  hydratingProduct.value = true;
   try {
     const hydrated = await hydrateProductWithVariants(product);
     if (requestId !== editHydrationRequestId) {
@@ -1431,11 +1480,16 @@ const handleEditWithHydration = async (product) => {
     editingProduct.value = null;
     showCreateModal.value = false;
     addToast({
-      message:
-        error?.message ||
-        t('product.workflow.edit_load_failed', 'Failed to load the editor. Please try again.'),
+      message: extractErrorMessage(
+        error,
+        t('product.workflow.edit_load_failed', 'Failed to load the editor. Please try again.')
+      ),
       type: 'error',
     });
+  } finally {
+    if (requestId === editHydrationRequestId) {
+      hydratingProduct.value = false;
+    }
   }
 };
 
@@ -1529,12 +1583,13 @@ const confirmDeleteProduct = async () => {
   if (!product || deletingProduct.value) return;
   deletingProduct.value = true;
   try {
-    await deleteProduct(product.id);
+    const deleted = await deleteProduct(product.id);
+    if (!deleted) return;
     selectedIds.value = selectedIds.value.filter((id) => id !== product.id);
     visualProducts.value = visualProducts.value.filter((item) => item.id !== product.id);
     showDeleteModal.value = false;
     deleteTargetProduct.value = null;
-    await reloadProducts();
+    await reloadProducts({}, true);
   } finally {
     deletingProduct.value = false;
   }
@@ -1569,13 +1624,20 @@ const handleStatusChange = ({ product, status }) => {
     message: t('product.action.status_change_confirm', { name: product.name, status: statusLabel }),
     type: status === 'archived' ? 'warning' : 'info',
     onConfirm: async () => {
-      await updateProductStatus(product.id, status);
-      applyLocalProductStatusUpdates([product.id], status);
-      addToast({
-        type: 'success',
-        message: t('product.action.status_change_success', { status: statusLabel }),
-      });
-      await refreshCurrentView({}, true);
+      try {
+        await updateProductStatus(product.id, status);
+        applyLocalProductStatusUpdates([product.id], status);
+        addToast({
+          type: 'success',
+          message: t('product.action.status_change_success', { status: statusLabel }),
+        });
+        await refreshCurrentView({}, true);
+      } catch (e) {
+        addToast({
+          type: 'error',
+          message: extractErrorMessage(e, t('common.operationFailed')),
+        });
+      }
     },
   });
 };
@@ -1616,6 +1678,11 @@ const handleBatchStatusChange = (status) => {
         });
         selectedIds.value = [];
         await refreshCurrentView({}, true);
+      } catch (e) {
+        addToast({
+          type: 'error',
+          message: extractErrorMessage(e, t('common.operationFailed')),
+        });
       } finally {
         batchProcessing.value = false;
       }
@@ -1696,15 +1763,33 @@ watch(showCreateModal, (isOpen) => {
   }
 });
 
-// 监听路由 query 中 id 参数变化，支持从最近访问跳转
+// 监听路由 query 中 edit 参数变化（支持 Keep-Alive 切回与同页深链跳转）
+watch(
+  () => route.query.edit,
+  (newEditId) => {
+    if (newEditId && (!showCreateModal.value || editingProduct.value?.id !== newEditId)) {
+      handleQueryEditOpen(newEditId);
+    }
+  }
+);
+
+// 监听路由 query 中 id 参数变化，支持从最近访问跳转（不在当前页时兜底拉取详情）
 watch(
   () => route.query.id,
   async (newId) => {
-    if (newId && products.value.length > 0) {
-      const product = products.value.find((p) => p.id === newId);
-      if (product) {
-        handleView(product);
+    if (!newId) return;
+    const product = products.value.find((p) => p.id === newId);
+    if (product) {
+      handleView(product);
+      return;
+    }
+    try {
+      const full = await loadProduct(newId);
+      if (full && route.query.id === newId) {
+        handleView(full);
       }
+    } catch {
+      // 目标商品可能已删除或无权查看，静默跳过
     }
   }
 );

@@ -30,6 +30,7 @@ describe('Blob Utils', () => {
     // 重置链式调用 mock
     env.DB.prepare.mockReturnThis();
     env.DB.bind.mockReturnThis();
+    env.DB.first.mockResolvedValue(null);
   });
 
   describe('createBlob', () => {
@@ -58,16 +59,17 @@ describe('Blob Utils', () => {
   });
 
   describe('incrementRefCount', () => {
-    it('should atomically increment ref_count and clear gc_eligible_at', async () => {
+    it('should atomically increment ref_count, restore active state, and reject deleting rows', async () => {
       env.DB.run.mockResolvedValueOnce({ meta: { changes: 1 } });
       await expect(incrementRefCount(env, 'h1')).resolves.toBe(true);
-      expect(env.DB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE blobs SET ref_count = ref_count + 1, gc_eligible_at = NULL')
-      );
+      const sql = env.DB.prepare.mock.calls[0][0];
+      expect(sql).toContain('ref_count = ref_count + 1');
+      expect(sql).toContain('gc_eligible_at = NULL');
+      expect(sql).toContain("gc_state = 'active'");
+      expect(sql).toContain("gc_state != 'deleting'");
     });
 
-    it('returns false when the blob row was concurrently deleted (claim failed)', async () => {
-      // 认领失败（changes()=0）：调用方必须放弃秒传、走完整上传兜底（审查 B4）
+    it('returns false when the blob row was concurrently deleted or in deleting state', async () => {
       env.DB.run.mockResolvedValueOnce({ meta: { changes: 0 } });
       await expect(incrementRefCount(env, 'h1')).resolves.toBe(false);
     });
@@ -79,8 +81,7 @@ describe('Blob Utils', () => {
   });
 
   describe('decrementRefCount', () => {
-    it('should mark gc_eligible_at instead of inline deleting R2 when ref_count reaches zero', async () => {
-      // P1-17 延迟 GC 契约：batch 返回 [updateResult, selectResult] 后，仅标记 gc_eligible_at，不内联删除 R2
+    it('should mark pending_gc and gc_eligible_at instead of inline deleting R2 when ref_count reaches zero', async () => {
       env.DB.batch.mockResolvedValueOnce([
         { success: true },
         { results: [{ ref_count: 0 }] },
@@ -91,16 +92,15 @@ describe('Blob Utils', () => {
 
       expect(marked).toBe(true);
       expect(env.DB.batch).toHaveBeenCalled();
-      expect(env.DB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'UPDATE blobs SET gc_eligible_at = ? WHERE content_hash = ? AND ref_count <= 0 AND gc_eligible_at IS NULL'
-        )
-      );
+      const markSql = env.DB.prepare.mock.calls[2][0];
+      expect(markSql).toContain('gc_eligible_at = ?');
+      expect(markSql).toContain("gc_state = 'pending_gc'");
+      expect(markSql).toContain('ref_count <= 0');
+      expect(markSql).toContain("gc_state != 'deleting'");
       expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
     });
 
     it('should skip gc_eligible_at marking when a concurrent upload revived the row (changes=0)', async () => {
-      // SELECT 观察到 ref_count=0 后、标记前被并发秒传复活（0→1）：WHERE ref_count <= 0 命中 0 行
       env.DB.batch.mockResolvedValueOnce([
         { success: true },
         { results: [{ ref_count: 0 }] },
@@ -162,10 +162,11 @@ describe('Blob Utils', () => {
   });
 
   describe('createFileReference', () => {
-    it('should insert into files table', async () => {
+    it('should insert into files table using storageKey override or hash fallback', async () => {
       const options = {
         id: 'f1',
         hash: 'h1',
+        storageKey: 'cas/h1/u1',
         name: 'n',
         folderId: 'root',
         mimeType: 'm',
@@ -173,13 +174,26 @@ describe('Blob Utils', () => {
       };
       await createFileReference(env, options);
       expect(env.DB.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO files'));
+      expect(env.DB.bind).toHaveBeenCalledWith(
+        'f1',
+        'n',
+        'cas/h1/u1',
+        'n',
+        'm',
+        10,
+        'root',
+        'h1',
+        expect.any(Number),
+        expect.any(Number)
+      );
     });
   });
 
   describe('uploadToBlobStorage', () => {
     it('should put to R2 and create blob', async () => {
       env.DB.run.mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
-      await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
+      const res = await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
+      expect(res).toEqual({ storageKey: 'h1' });
       expect(env.R2_BUCKET.put).toHaveBeenCalledWith('h1', 'stream', expect.anything());
       expect(env.DB.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO blobs'));
     });
@@ -190,8 +204,26 @@ describe('Blob Utils', () => {
         .mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
 
       await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
+      const incrementSql = env.DB.prepare.mock.calls
+        .map((call) => call[0])
+        .find((sql) => sql.includes('ref_count = ref_count + 1'));
+      expect(incrementSql).toContain('gc_eligible_at = NULL');
+      expect(incrementSql).toContain("gc_state != 'deleting'");
+    });
+
+    it('allocates an immutable physical key and replaces deleting tombstone row', async () => {
+      env.DB.first.mockResolvedValueOnce({ content_hash: 'h1', gc_state: 'deleting' });
+      env.DB.run.mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
+
+      const result = await uploadToBlobStorage(env, 'h1', 'stream', 'image/png', 10);
+      expect(result.storageKey).toMatch(/^cas\/h1\/.+$/);
+      expect(env.R2_BUCKET.put).toHaveBeenCalledWith(
+        result.storageKey,
+        'stream',
+        expect.anything()
+      );
       expect(env.DB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE blobs SET ref_count = ref_count + 1, gc_eligible_at = NULL')
+        expect.stringContaining("WHERE content_hash = ?\n           AND gc_state = 'deleting'")
       );
     });
 

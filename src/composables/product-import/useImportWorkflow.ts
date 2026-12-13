@@ -7,7 +7,7 @@ export function useImportWorkflow(modelValue, { t, resetCallback }) {
   let imageUploadRequestId = 0;
   let fileParseRequestId = 0;
 
-  const WORKFLOW_STEPS = [
+  const WORKFLOW_STEPS = computed(() => [
     {
       id: 'upload',
       order: 1,
@@ -32,7 +32,7 @@ export function useImportWorkflow(modelValue, { t, resetCallback }) {
       label: t('product.import.step_verify', '确认导入'),
       hint: t('product.import.workflow_hint_preview', '查看统计、冲突与导入结果'),
     },
-  ];
+  ]);
 
   const currentStepIndex = computed(() => {
     if (currentStep.value === 1) return 1;
@@ -50,7 +50,7 @@ export function useImportWorkflow(modelValue, { t, resetCallback }) {
     return 'border-(--border-color) bg-(--bg-muted) text-(--text-secondary)';
   };
   const currentWorkflowHint = computed(
-    () => WORKFLOW_STEPS.find((step) => step.order === currentStepIndex.value)?.hint || ''
+    () => WORKFLOW_STEPS.value.find((step) => step.order === currentStepIndex.value)?.hint || ''
   );
 
   const invalidateImportRequest = () => {

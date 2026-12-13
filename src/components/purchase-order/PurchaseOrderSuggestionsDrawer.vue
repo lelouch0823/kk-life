@@ -2,30 +2,26 @@
   <Modal
     :model-value="show"
     size="4xl"
-    :closable="false"
+    :closable="!submitting"
+    :close-on-backdrop="!submitting"
+    :labelled-by="titleId"
     body-class="!p-0"
     @update:model-value="handleVisibilityChange"
   >
     <template #header>
       <div
         data-testid="purchase-order-suggestions-shell"
-        class="flex items-start justify-between gap-3"
+        class="min-w-0 flex-1"
       >
-        <div>
-          <p class="text-xs font-semibold tracking-[0.18em] text-(--text-muted) uppercase">
-            Smart Suggestions
-          </p>
-          <h2 class="mt-1 text-xl font-bold text-(--text-main)">
-            {{ t('purchaseOrder.suggestions.title') }}
-          </h2>
-          <p class="mt-1 text-sm text-(--text-secondary)">
-            {{ t('purchaseOrder.suggestions.subtitle') }}
-          </p>
-        </div>
-        <AppButton
-      :aria-label="t('common.close')" variant="ghost" size="sm" class="h-9 w-9 px-0" @click="$emit('close')">
-          <AppIcon name="x-mark" class="size-5" />
-        </AppButton>
+        <p class="text-xs font-semibold tracking-[0.18em] text-(--text-muted) uppercase">
+          Smart Suggestions
+        </p>
+        <h2 :id="titleId" class="mt-1 text-xl font-bold text-(--text-main)">
+          {{ t('purchaseOrder.suggestions.title') }}
+        </h2>
+        <p class="mt-1 text-sm text-(--text-secondary)">
+          {{ t('purchaseOrder.suggestions.subtitle') }}
+        </p>
       </div>
     </template>
 
@@ -65,7 +61,7 @@
               <AppCheckbox
                 v-model="selectionModel"
                 :value="s"
-                :disabled="getSuggestionOrderIds(s).length === 0"
+                :disabled="submitting || getSuggestionOrderIds(s).length === 0"
               />
               <div class="min-w-0">
                 <div
@@ -139,9 +135,13 @@
         v-if="suggestions.length > 0"
         class="!justify-end border-none bg-transparent px-0 py-0 shadow-none"
       >
+        <AppButton variant="secondary" :disabled="submitting" @click="handleCancel">
+          {{ t('common.cancel') }}
+        </AppButton>
         <AppButton
           data-testid="purchase-order-suggestions-submit"
-          :disabled="selectedSuggestionOrderIds.length === 0"
+          :loading="submitting"
+          :disabled="selectedSuggestionOrderIds.length === 0 || submitting"
           @click="$emit('submit')"
         >
           {{ t('purchaseOrder.suggestions.addSelected') }} ({{ selectedSuggestions.length }})
@@ -152,7 +152,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, useId } from 'vue';
 import { hasEntries } from '@/utils/object-utils';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import AppCheckbox from '@/components/ui/AppCheckbox.vue';
@@ -163,10 +163,13 @@ import Modal from '@/components/ui/Modal.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { formatAmount } from '@/utils/formatters';
 
+const titleId = useId();
+
 const props = defineProps({
   show: { type: Boolean, default: false },
   t: { type: Function, required: true },
   suggestionsLoading: { type: Boolean, default: false },
+  submitting: { type: Boolean, default: false },
   suggestions: { type: Array, default: () => [] },
   suggestionSummaryCards: { type: Array, default: () => [] },
   selectedSuggestions: { type: Array, default: () => [] },
@@ -178,9 +181,14 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'submit', 'update:selected-suggestions']);
 
+const handleCancel = () => {
+  if (props.submitting) return;
+  emit('close');
+};
+
 const handleVisibilityChange = (nextVisible) => {
   if (!nextVisible) {
-    emit('close');
+    handleCancel();
   }
 };
 

@@ -1,5 +1,7 @@
 import { generatePrefixedId } from '../_shared/utils.js';
 import { parseJsonObject } from '../api/utils/json.js';
+import { hasChanges } from '../api/utils/result.js';
+import { isSensitiveKey } from '../api/utils/sanitize.js';
 import { buildSetClause, inClause } from '../api/utils/sql.js';
 import { assertProductionSecret, isRemoteProtectedEnv } from '../api/utils/secret-guard.js';
 import { chunkArray } from '../lib/db/batch.js';
@@ -100,8 +102,23 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isWebhookSecretKey(key) {
+  return key === 'webhook_secret' || key === 'webhookSecret';
+}
+
+function isConfigSensitiveKey(key) {
+  return isWebhookSecretKey(key) || isSensitiveKey(key);
+}
+
+function isPlaceholderOrEmptySecret(val) {
+  return (
+    val === undefined ||
+    (typeof val === 'string' && (val.trim() === '' || val.trim() === '***'))
+  );
+}
+
 /**
- * ERP 同步数据访问层
+ * ERP 同步数据访问层（INV-05）
  * @module repositories/ErpSyncRepository
  */
 export class ErpSyncRepository {
@@ -159,34 +176,84 @@ export class ErpSyncRepository {
     return parseJsonObject(rawCredentials, {});
   }
 
+  async _encryptConfigTree(node, secret) {
+    if (!isPlainObject(node)) return node;
+    const out = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (isPlainObject(value)) {
+        out[key] = await this._encryptConfigTree(value, secret);
+      } else if (
+        isConfigSensitiveKey(key) &&
+        typeof value === 'string' &&
+        value.trim() !== ''
+      ) {
+        out[key] = await sealErpSecretString(value, secret);
+      } else {
+        out[key] = value;
+      }
+    }
+    return out;
+  }
+
   async _encryptConfigPayload(config = {}) {
-    const normalized = isPlainObject(config) ? { ...config } : {};
+    const normalized = isPlainObject(config) ? config : {};
+    const hasAnySensitive = this._hasAnySensitiveStringInTree(normalized);
+    if (!hasAnySensitive) {
+      return JSON.stringify(normalized);
+    }
     const secret = this._resolveEncryptionSecret();
-    if (typeof normalized.webhook_secret === 'string' && normalized.webhook_secret.trim() !== '') {
-      normalized.webhook_secret = await sealErpSecretString(normalized.webhook_secret, secret);
+    const sealed = await this._encryptConfigTree(normalized, secret);
+    return JSON.stringify(sealed);
+  }
+
+  _hasAnySensitiveStringInTree(node) {
+    if (!isPlainObject(node)) return false;
+    for (const [key, value] of Object.entries(node)) {
+      if (isPlainObject(value)) {
+        if (this._hasAnySensitiveStringInTree(value)) return true;
+      } else if (
+        isConfigSensitiveKey(key) &&
+        typeof value === 'string' &&
+        value.trim() !== '' &&
+        !isSealedErpSecretValue(value)
+      ) {
+        return true;
+      }
     }
-    if (typeof normalized.webhookSecret === 'string' && normalized.webhookSecret.trim() !== '') {
-      normalized.webhookSecret = await sealErpSecretString(normalized.webhookSecret, secret);
+    return false;
+  }
+
+  _hasAnySealedValueInTree(node) {
+    if (!isPlainObject(node)) return false;
+    for (const value of Object.values(node)) {
+      if (isSealedErpSecretValue(value)) return true;
+      if (isPlainObject(value) && this._hasAnySealedValueInTree(value)) return true;
     }
-    return JSON.stringify(normalized);
+    return false;
+  }
+
+  async _decryptConfigTree(node, secret) {
+    if (!isPlainObject(node)) return node;
+    const out = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (isPlainObject(value)) {
+        out[key] = await this._decryptConfigTree(value, secret);
+      } else if (isSealedErpSecretValue(value)) {
+        out[key] = await unsealErpSecretString(value, secret);
+      } else {
+        out[key] = value;
+      }
+    }
+    return out;
   }
 
   async _decryptConfigSecrets(rawConfig = {}) {
     if (!isPlainObject(rawConfig)) return rawConfig;
-    const result = { ...rawConfig };
-    const hasSealedSnake = isSealedErpSecretValue(result.webhook_secret);
-    const hasSealedCamel = isSealedErpSecretValue(result.webhookSecret);
-    if (!hasSealedSnake && !hasSealedCamel) {
-      return result;
+    if (!this._hasAnySealedValueInTree(rawConfig)) {
+      return { ...rawConfig };
     }
     const secret = this._resolveEncryptionSecret();
-    if (hasSealedSnake) {
-      result.webhook_secret = await unsealErpSecretString(result.webhook_secret, secret);
-    }
-    if (hasSealedCamel) {
-      result.webhookSecret = await unsealErpSecretString(result.webhookSecret, secret);
-    }
-    return result;
+    return this._decryptConfigTree(rawConfig, secret);
   }
 
   // ============================================
@@ -197,6 +264,9 @@ export class ErpSyncRepository {
     return 'id, name, adapter_type, base_url, auth_type, credentials, config, sync_direction, enabled, last_sync_at, last_sync_status, last_error, created_by, created_at, updated_by, updated_at';
   }
 
+  /**
+   * 列表查询（INV-05：严格零解密脱敏，单条历史坏密文行不会拖垮整个列表接口）
+   */
   async listConnections() {
     const { results } = await this.db
       .prepare(
@@ -204,7 +274,9 @@ export class ErpSyncRepository {
       )
       .all();
     return Promise.all(
-      (results || []).map((row) => this._rowToConnection(row, { includeSecrets: false }))
+      (results || []).map((row) =>
+        this._rowToConnection(row, { includeSecrets: false, decryptForMasking: false })
+      )
     );
   }
 
@@ -213,21 +285,22 @@ export class ErpSyncRepository {
       .prepare(`SELECT ${this._erpConnectionSelectColumns()} FROM erp_connections WHERE id = ?`)
       .bind(id)
       .first();
-    return row ? this._rowToConnection(row, { includeSecrets: false }) : null;
+    return row
+      ? this._rowToConnection(row, { includeSecrets: false, decryptForMasking: true })
+      : null;
   }
 
   /**
-   * 内部专用：读取含完整敏感凭据与 webhook_secret 的连接配置
-   * 仅限 ErpSyncService 出站认证与 webhook 验签调用，严禁直接返回至 HTTP 响应
-   * @param {string} id
-   * @returns {Promise<Object|null>}
+   * 内部专用：读取含完整敏感凭据与敏感配置的连接（严禁直接返回至 HTTP 响应）
    */
   async getConnectionByIdWithSecrets(id) {
     const row = await this.db
       .prepare(`SELECT ${this._erpConnectionSelectColumns()} FROM erp_connections WHERE id = ?`)
       .bind(id)
       .first();
-    return row ? this._rowToConnection(row, { includeSecrets: true }) : null;
+    return row
+      ? this._rowToConnection(row, { includeSecrets: true, decryptForMasking: false })
+      : null;
   }
 
   async createConnection({
@@ -237,7 +310,7 @@ export class ErpSyncRepository {
     authType = 'api_key',
     credentials = {},
     config = {},
-    syncDirection = 'bidirectional',
+    syncDirection = 'push',
     actorId = null,
   }) {
     const id = this.idFactory();
@@ -332,49 +405,74 @@ export class ErpSyncRepository {
   }
 
   /**
-   * 合并更新配置：只读响应剥离了 webhook_secret / webhookSecret，
-   * 若更新载荷未显式传入新密钥（缺省、空串或 '***'），自动保留已保存的密钥；
-   * 仅当显式传入 null 时才清除 webhook_secret。
+   * 递归合并更新配置：只读响应剥离了敏感键（webhook_secret 与全部 SENSITIVE_KEY_PATTERN 键），
+   * 若更新载荷未显式传入新密钥（缺省、空串或 '***'），自动保留已保存的敏感键；
+   * 仅当显式传入 null 时才清除对应敏感键。
    */
   _mergeConfig(currentConfig = {}, incomingConfig = {}) {
-    const prev = currentConfig && typeof currentConfig === 'object' ? currentConfig : {};
-    if (!incomingConfig || typeof incomingConfig !== 'object') {
+    const prev = isPlainObject(currentConfig) ? currentConfig : {};
+    if (!isPlainObject(incomingConfig)) {
       return { ...prev };
     }
     const next = { ...incomingConfig };
-    const explicitlyCleared =
+
+    // 1. 兼容 webhook_secret / webhookSecret 别名联动语义
+    const explicitlyClearedWebhook =
       incomingConfig.webhook_secret === null || incomingConfig.webhookSecret === null;
 
-    if (explicitlyCleared) {
+    if (explicitlyClearedWebhook) {
       delete next.webhook_secret;
       delete next.webhookSecret;
-      return next;
+    } else {
+      const hasNewSnake = !isPlaceholderOrEmptySecret(incomingConfig.webhook_secret);
+      const hasNewCamel = !isPlaceholderOrEmptySecret(incomingConfig.webhookSecret);
+
+      if (!hasNewSnake && !hasNewCamel) {
+        delete next.webhook_secret;
+        delete next.webhookSecret;
+        if (prev.webhook_secret) {
+          next.webhook_secret = prev.webhook_secret;
+        } else if (prev.webhookSecret) {
+          next.webhookSecret = prev.webhookSecret;
+        }
+      } else {
+        if (!hasNewSnake) delete next.webhook_secret;
+        if (!hasNewCamel) delete next.webhookSecret;
+      }
     }
 
-    const isPlaceholderOrEmpty = (val) =>
-      val === undefined || (typeof val === 'string' && (val.trim() === '' || val.trim() === '***'));
-
-    const hasNewSnake = !isPlaceholderOrEmpty(incomingConfig.webhook_secret);
-    const hasNewCamel = !isPlaceholderOrEmpty(incomingConfig.webhookSecret);
-
-    if (!hasNewSnake && !hasNewCamel) {
-      delete next.webhook_secret;
-      delete next.webhookSecret;
-      if (prev.webhook_secret) {
-        next.webhook_secret = prev.webhook_secret;
-      } else if (prev.webhookSecret) {
-        next.webhookSecret = prev.webhookSecret;
+    // 2. 处理其余敏感键的保留 / 更新 / null 清除及嵌套对象合并
+    for (const [key, prevValue] of Object.entries(prev)) {
+      if (isWebhookSecretKey(key)) continue;
+      if (isPlainObject(prevValue) && isPlainObject(incomingConfig[key])) {
+        next[key] = this._mergeConfig(prevValue, incomingConfig[key]);
+        continue;
       }
-    } else {
-      if (!hasNewSnake) delete next.webhook_secret;
-      if (!hasNewCamel) delete next.webhookSecret;
+      if (!isSensitiveKey(key)) continue;
+
+      if (incomingConfig[key] === null) {
+        delete next[key];
+      } else if (isPlaceholderOrEmptySecret(incomingConfig[key])) {
+        next[key] = prevValue;
+      }
+    }
+
+    for (const [key, incomingValue] of Object.entries(next)) {
+      if (isWebhookSecretKey(key)) continue;
+      if (isSensitiveKey(key) && incomingValue === null) {
+        delete next[key];
+      }
     }
 
     return next;
   }
 
+  /**
+   * 删除连接，返回是否命中真实行（INV-05：供路由未命中时返回 404）
+   */
   async deleteConnection(id) {
-    await this.db.prepare('DELETE FROM erp_connections WHERE id = ?').bind(id).run();
+    const result = await this.db.prepare('DELETE FROM erp_connections WHERE id = ?').bind(id).run();
+    return hasChanges(result);
   }
 
   async updateSyncStatus(id, { status, error = null }) {
@@ -641,24 +739,56 @@ export class ErpSyncRepository {
   // 内部映射
   // ============================================
 
-  async _rowToConnection(row, { includeSecrets = false } = {}) {
+  async _rowToConnection(row, { includeSecrets = false, decryptForMasking = false } = {}) {
     if (!row) return null;
-    const rawCredentials = await this._decryptCredentialsPayload(row.credentials);
+
     const rawConfig = parseJsonObject(row.config, {});
     const rawWebhookSecret = rawConfig?.webhook_secret ?? rawConfig?.webhookSecret;
     const hasWebhookSecret = Boolean(
       typeof rawWebhookSecret === 'string' ? rawWebhookSecret.trim() : rawWebhookSecret
     );
+
+    const isSealedCredentials = isSealedErpSecretValue(row.credentials);
+    let credentials;
+    let hasCredentials;
+
+    if (includeSecrets) {
+      const plainCredentials = await this._decryptCredentialsPayload(row.credentials);
+      credentials = plainCredentials;
+      hasCredentials = Object.keys(plainCredentials || {}).length > 0;
+    } else if (isSealedCredentials) {
+      hasCredentials = true;
+      if (decryptForMasking) {
+        try {
+          const plainCredentials = await this._decryptCredentialsPayload(row.credentials);
+          credentials = this._maskCredentials(plainCredentials);
+          hasCredentials = Object.keys(plainCredentials || {}).length > 0;
+        } catch {
+          // 历史密钥轮换或损坏密文时降级为脱敏占位，绝不阻断只读详情查询
+          credentials = { configured: true };
+        }
+      } else {
+        // 列表查询零解密脱敏（INV-05）
+        credentials = { configured: true };
+      }
+    } else {
+      const plainCredentials = parseJsonObject(row.credentials, {});
+      credentials = this._maskCredentials(plainCredentials);
+      hasCredentials = Object.keys(plainCredentials || {}).length > 0;
+    }
+
     const config = includeSecrets
       ? await this._decryptConfigSecrets(rawConfig)
       : this._sanitizeConfig(rawConfig);
+
     return {
       id: row.id,
       name: row.name,
       adapterType: row.adapter_type,
       baseUrl: row.base_url,
       authType: row.auth_type,
-      credentials: includeSecrets ? rawCredentials : this._maskCredentials(rawCredentials),
+      credentials,
+      hasCredentials,
       config,
       hasWebhookSecret,
       syncDirection: row.sync_direction,
@@ -674,22 +804,22 @@ export class ErpSyncRepository {
   }
 
   /**
-   * 脱敏配置对象中的 webhook_secret，防止只读响应回显明文密钥
-   * @param {Object} config
-   * @returns {Object}
+   * 递归剥离配置对象中的 webhook_secret 及全部 SENSITIVE_KEY_PATTERN 匹配键
    */
   _sanitizeConfig(config) {
-    if (!config || typeof config !== 'object') return config;
-    const sanitized = { ...config };
-    delete sanitized.webhook_secret;
-    delete sanitized.webhookSecret;
+    if (!isPlainObject(config)) return config;
+    const sanitized = {};
+    for (const [key, value] of Object.entries(config)) {
+      if (isConfigSensitiveKey(key) || isSealedErpSecretValue(value)) {
+        continue;
+      }
+      sanitized[key] = isPlainObject(value) ? this._sanitizeConfig(value) : value;
+    }
     return sanitized;
   }
 
   /**
    * 递归掩盖敏感凭据值（覆盖嵌套对象与数组），防止 API 响应泄露
-   * @param {unknown} credentials
-   * @returns {unknown}
    */
   _maskCredentials(credentials) {
     if (credentials === null || credentials === undefined) return credentials;

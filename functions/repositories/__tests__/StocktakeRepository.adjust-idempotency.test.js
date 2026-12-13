@@ -96,16 +96,18 @@ describe('StocktakeRepository.adjustInventory idempotency', () => {
 
     const result = await repo.adjustInventory('st-1');
 
-    expect(result).toEqual({ adjustedCount: 2, totalDelta: 5 });
-    // 每项的语句与其 adjusted_at 标记落在同一 batch（此处项数少 → 单块）
-    expect(calls.batches).toHaveLength(1);
+    expect(result).toMatchObject({ adjustedCount: 2, totalDelta: 5 });
+    // 每项的语句与其 adjusted_at 标记落在同一 batch（此处项数少 → 第 1 批）；第 2 批原子提交终态 + stocktake_adjusted Outbox
+    expect(calls.batches).toHaveLength(2);
     const markerStatements = calls.batches[0].filter((s) =>
       s.sql.includes('UPDATE stocktake_items SET adjusted_at')
     );
     expect(markerStatements).toHaveLength(2);
-    // 状态推进到 adjusted 只在全部块提交之后
-    const finalize = calls.runs.find((s) => s.sql.includes("SET status = 'adjusted'"));
+    // 状态推进到 adjusted 与 stocktake_adjusted Outbox 同批原子提交
+    const finalize = calls.batches[1].find((s) => s.sql.includes("SET status = 'adjusted'"));
+    const outboxInsert = calls.batches[1].find((s) => s.sql.includes('INSERT INTO domain_outbox'));
     expect(finalize).toBeTruthy();
+    expect(outboxInsert).toBeTruthy();
     expect(inventoryService.refreshProjections).toHaveBeenCalledWith(['var-1', 'var-2']);
   });
 
@@ -144,7 +146,7 @@ describe('StocktakeRepository.adjustInventory idempotency', () => {
 
     const result = await repo.adjustInventory('st-1');
 
-    expect(result).toEqual({ adjustedCount: 1, totalDelta: 3 });
+    expect(result).toMatchObject({ adjustedCount: 1, totalDelta: 3 });
     const appliedVariantIds = inventoryService.buildMutationStatements.mock.calls.map(
       (call) => call[0].variantId
     );

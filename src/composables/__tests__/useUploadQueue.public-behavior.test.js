@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   addToast: vi.fn(),
   requestAuth: vi.fn(),
   compressImage: vi.fn(),
+  refreshSession: vi.fn(),
+  clearSessionState: vi.fn(),
+  getAuthEpoch: vi.fn(() => 1),
   xhrInstances: [],
 }));
 
@@ -28,6 +31,14 @@ vi.mock('@/composables/useI18n', () => ({
 
 vi.mock('@/composables/useRequestAdapters', () => ({
   useRequestAdapters: () => ({ requestAuth: mocks.requestAuth }),
+}));
+
+vi.mock('@/composables/useAuth', () => ({
+  useAuth: () => ({
+    refreshSession: mocks.refreshSession,
+    clearSessionState: mocks.clearSessionState,
+    getAuthEpoch: mocks.getAuthEpoch,
+  }),
 }));
 
 vi.mock('@/composables/useImageCompression', () => ({
@@ -522,5 +533,67 @@ describe('useUploadQueue public behavior', () => {
 
     expect(queueApi.queue.value[0].status).toBe('error');
     expect(queueApi.isUploading.value).toBe(false);
+  });
+
+  it('preserves immutable originalFile across retries, fills concurrency pool with while loop, and retries XHR 401 with same Idempotency-Key', async () => {
+    const queueApi = useUploadQueue();
+    const rawOriginal = new File(['raw-pixels'], 'raw.jpg', { type: 'image/jpeg' });
+    const compressedFile = new File(['compressed-v1'], 'raw-c.jpg', { type: 'image/jpeg' });
+
+    mocks.compressImage.mockImplementation(async (inputFile) => ({
+      file: compressedFile,
+      hash: 'c-hash',
+      originalHash: 'o-hash',
+      inputSeen: inputFile,
+    }));
+
+    // 1. 失败重试必须始终传入原始 rawOriginal，绝不把已压缩的 compressedFile 二次压缩
+    queueApi.addFiles([rawOriginal], 'folder-1', { spaceId: 'sp-retry' });
+    await flushPromises();
+    expect(mocks.compressImage).toHaveBeenNthCalledWith(1, rawOriginal, expect.any(Function));
+
+    const firstXhr = mocks.xhrInstances[0];
+    firstXhr.status = 500;
+    firstXhr.responseText = JSON.stringify({ error: '存储繁忙' });
+    firstXhr.onload?.();
+    await flushPromises();
+
+    expect(queueApi.queue.value[0].status).toBe('error');
+    expect(queueApi.queue.value[0].error).toBe('存储繁忙');
+
+    // 重试并模拟 XHR 401 -> 单飞 refreshSession -> 同幂等键重放成功
+    mocks.refreshSession.mockResolvedValueOnce(true);
+    queueApi.retryFile(queueApi.queue.value[0].id);
+    await flushPromises();
+    expect(mocks.compressImage).toHaveBeenNthCalledWith(2, rawOriginal, expect.any(Function));
+
+    const xhr401 = mocks.xhrInstances[1];
+    const idemKey1 = xhr401.requestHeaders['Idempotency-Key'];
+    xhr401.status = 401;
+    xhr401.responseText = JSON.stringify({ error: 'Expired' });
+    xhr401.onload?.();
+    await flushPromises();
+
+    expect(mocks.refreshSession).toHaveBeenCalledTimes(1);
+    const xhrReplayed = mocks.xhrInstances[2];
+    expect(xhrReplayed).toBeDefined();
+    expect(xhrReplayed.requestHeaders['Idempotency-Key']).toBe(idemKey1);
+    xhrReplayed.status = 200;
+    xhrReplayed.responseText = JSON.stringify({ success: true });
+    xhrReplayed.onload?.();
+    await flushPromises();
+
+    expect(queueApi.queue.value[0].status).toBe('success');
+
+    // 2. 并发池填满验证（3 个文件同时进入 compressing 且计入 activeCount）
+    queueApi.clearAll();
+    mocks.compressImage.mockImplementation(() => new Promise(() => {}));
+    const files = [1, 2, 3, 4].map(
+      (i) => new File([`img-${i}`], `img-${i}.jpg`, { type: 'image/jpeg' })
+    );
+    queueApi.addFiles(files, 'folder-1', { spaceId: 'sp-pool' });
+    expect(queueApi.activeCount.value).toBe(3);
+    expect(queueApi.pendingCount.value).toBe(1);
+    queueApi.clearAll();
   });
 });

@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
-import { ref } from 'vue';
 import Customers from '../Customers.vue';
 
 const mocks = vi.hoisted(() => ({

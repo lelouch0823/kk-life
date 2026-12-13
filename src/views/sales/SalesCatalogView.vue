@@ -62,6 +62,7 @@
             size="sm"
             data-sales-notification-trigger="true"
             aria-haspopup="dialog"
+            :aria-expanded="showNotifications ? 'true' : 'false'"
             :aria-label="t('notification.title')"
             class="sales-spring-press relative !h-9 !w-10 shrink-0 !gap-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
             @click="toggleNotifications($event)"
@@ -136,7 +137,7 @@
                 data-testid="catalog-visual-search-trigger"
                 :aria-label="t('sales.visualSearch.triggerAria', '拍照或以图搜图')"
                 :title="t('sales.visualSearch.triggerLabel', '拍照识款')"
-                class="sales-spring-press mr-1 !size-9 min-h-9 min-w-9 shrink-0 !rounded-full !p-0 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)"
+                class="sales-spring-press relative mr-0.5 !size-10 min-h-10 min-w-10 shrink-0 !rounded-full !p-0 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main) after:absolute after:-inset-y-0.5 after:inset-x-0 after:content-['']"
                 @click="openDedicatedVisualSearch"
               >
                 <template #icon-left>
@@ -235,7 +236,7 @@
             :count="activeMajorCategoryGroup.count ?? null"
             :active="filters.categories.includes(activeMajorCategoryGroup.name)"
             size="sm"
-            class="!h-7 !px-3 !text-[11px]"
+            class="!px-3 !text-[11px]"
             @click="selectSubMajorAll(activeMajorCategoryGroup)"
           />
           <SalesFilterChip
@@ -245,7 +246,7 @@
             :count="child.count ?? null"
             :active="filters.categories.includes(child.name)"
             size="sm"
-            class="!h-7 !px-3 !text-[11px]"
+            class="!px-3 !text-[11px]"
             @click="toggleSubCategory(activeMajorCategoryGroup, child.name)"
           />
         </div>
@@ -434,13 +435,6 @@
           show-favorite
           :favorited="isFavorited(product.id)"
           :favorite-pending="isProductPending(product.id)"
-          :quick-order-label="t('sales.catalog.quickAddBag', '+ 加预订')"
-          :select-variant-label="t('sales.catalog.selectVariant', '选规格')"
-          :in-stock-label="t('sales.stock.inStock', '现货')"
-          :replenishing-label="t('sales.stock.replenishing', '在途')"
-          :out-of-stock-preorder-label="t('sales.stock.outOfStockPreorder', '无现货 · 可预订')"
-          :out-of-stock-short-label="t('sales.stock.outOfStockShort', '无现货')"
-          :unit-label="t('sales.stock.unit', '件')"
           @select="openProductDetail"
           @quick-order="handleQuickPreOrder"
           @toggle-favorite="handleToggleFavorite"
@@ -517,11 +511,11 @@ import {
 } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
-import { useToast } from '@/composables/useToast';
 import { useSalesProducts } from '@/composables/useSalesProducts';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
 import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
 import { useSalesFavorites } from '@/composables/sales/useSalesFavorites';
+import { useSalesProductActions } from '@/composables/sales/useSalesProductActions';
 import {
   navigateSalesWithMotion,
   navigateToProductDetail,
@@ -548,20 +542,15 @@ import SalesFilterDrawer from '@/components/sales/SalesFilterDrawer.vue';
 
 const router = useRouter();
 const { t } = useI18n();
-const {
-  addToast,
-  success: showSuccessToast,
-  warning: showWarningToast,
-} = useToast();
 const salesContext = inject('salesContext', {});
 
 const salesperson = computed(() => salesContext?.salesperson?.value || null);
 const activeSalesStore = computed(() => salesContext?.activeSalesStore?.value || null);
 const notificationUnreadCount = computed(() => salesContext?.notificationUnreadCount?.value || 0);
+const showNotifications = computed(() => Boolean(salesContext?.showNotifications?.value));
 const toggleNotifications = (event) => salesContext?.toggleNotifications?.(event);
 const {
   totalPreorderQty: bagTotalQty,
-  addItem: addBagItem,
   getItemQty: getBagItemQty,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
@@ -569,28 +558,16 @@ const {
   bagCatching,
   bagCatchPulse,
   resolveDisplayBagQty,
-  launchFlyToBag,
 } = useSalesFlyToBag();
 const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
 const {
   isFavorited,
   isProductPending,
-  toggleFavorite,
 } = useSalesFavorites();
+const { quickAddProductToBag, handleToggleProductFavorite } = useSalesProductActions();
 
-const handleToggleFavorite = async (product) => {
-  const res = await toggleFavorite(product);
-  if (!res.ok) {
-    if (res.error) addToast({ message: res.error, type: 'error' });
-    return;
-  }
-  addToast({
-    message: res.favorited
-      ? t('sales.favorites.addedToast', '已加入收藏')
-      : t('sales.favorites.removedToast', '已取消收藏'),
-    type: res.favorited ? 'success' : 'info',
-  });
-};
+const handleToggleFavorite = (product) =>
+  handleToggleProductFavorite(product, { notifyOnSuccess: true });
 
 const {
   products,
@@ -936,40 +913,15 @@ const openProductDetail = (product) => {
   navigateToProductDetail(router, product, '/sales');
 };
 
-const handleQuickPreOrder = (product, sourceEvent) => {
-  // 单变体商品直接一键加入预订袋（同时提示现货与额外预订语义）；多变体进入详情选具体色码
-  if (product.singleVariant?.id) {
-    const stock = Number(product.singleVariant.availableQuantity ?? product.availableQuantity ?? 0);
-    const thumbUrl = resolveSalesImageUrl(product.primaryImage || product.images?.[0] || '') || null;
-    const res = addBagItem({
-      productId: product.id,
-      variantId: product.singleVariant.id,
-      productName: product.name,
-      brand: product.brand || '',
-      series: product.series || '',
-      category: product.category || '',
-      sku: product.singleVariant.sku || product.sku || '',
-      specLabel: product.singleVariant.specLabel || '',
-      imageUrl: thumbUrl,
-      availableStock: stock,
-      replenishmentQuantity: Number(
-        product.singleVariant.replenishmentQuantity ?? product.replenishmentQuantity ?? 0
-      ),
-      preorderQty: 1,
-    });
-    if (!res.ok) {
-      showWarningToast(t('sales.bag.fullLimit', '预订袋最多可添加 50 项商品'));
-      return;
-    }
-    launchFlyToBag({ sourceEvent, imageUrl: thumbUrl, qty: 1 });
-    showSuccessToast(
-      stock > 0
-        ? t('sales.bag.addedWithStockToast', { stock, qty: 1, total: res.item.preorderQty })
-        : t('sales.bag.addedZeroStockToast', { qty: 1, total: res.item.preorderQty })
-    );
-    return;
+const handleQuickPreOrder = (product, sourceEvent, confirmAdded) => {
+  const res = quickAddProductToBag(product, {
+    router,
+    sourcePath: '/sales',
+    sourceEvent,
+  });
+  if (res.ok && typeof confirmAdded === 'function') {
+    confirmAdded();
   }
-  navigateToProductDetail(router, product, '/sales');
 };
 
 const keepAliveRestored = ref(false);

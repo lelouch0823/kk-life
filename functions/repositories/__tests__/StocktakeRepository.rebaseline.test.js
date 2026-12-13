@@ -132,7 +132,7 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
 
     const result = await repo.adjustInventory('st-1');
 
-    expect(result).toEqual({ adjustedCount: 1, totalDelta: 0 });
+    expect(result).toMatchObject({ adjustedCount: 1, totalDelta: 0 });
     expect(inventoryService.buildMutationStatements).not.toHaveBeenCalled();
     // 仅标记语句 + changes()=1 断言，无库存写入
     expect(calls.batches[0]).toHaveLength(2);
@@ -151,7 +151,7 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
 
     const result = await repo.adjustInventory('st-1');
 
-    expect(result).toEqual({ adjustedCount: 1, totalDelta: 1 });
+    expect(result).toMatchObject({ adjustedCount: 1, totalDelta: 1 });
     const mutation = inventoryService.buildMutationStatements.mock.calls[0][0];
     expect(mutation.quantityDelta).toBe(1);
     expect(mutation.metadata).toEqual({
@@ -188,7 +188,7 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
     expect(group[4].sql).toContain('UPDATE product_variants');
   });
 
-  it('skips the baseline guard when no balance row exists (upsert creates from zero)', async () => {
+  it('guards product_variants.stock_quantity when no inventory_balances row exists (INV-06)', async () => {
     const pendingItems = [
       { item_id: 'si-1', variant_id: 'var-1', system_qty: 0, actual_qty: 4, difference: 4 },
     ];
@@ -198,12 +198,18 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
 
     const result = await repo.adjustInventory('st-1');
 
-    expect(result).toEqual({ adjustedCount: 1, totalDelta: 4 });
+    expect(result).toMatchObject({ adjustedCount: 1, totalDelta: 4 });
     const group = calls.batches[0];
     expect(group[0].sql).toContain('UPDATE stocktake_items SET adjusted_at');
     expect(group[1].sql).toContain('guard_ok');
     expect(group.some((s) => s.sql.includes('inventory_balances'))).toBe(false);
-    expect(group[2].sql).toContain('UPDATE product_variants');
+    // 无余额行时也必须守卫 product_variants.stock_quantity 基线，杜绝无守卫并发穿透
+    expect(group[2].sql).toContain(
+      'UPDATE product_variants SET updated_at = updated_at WHERE id = ? AND COALESCE(stock_quantity, 0) = ?'
+    );
+    expect(group[2].params).toEqual(['var-1', 0]);
+    expect(group[3].sql).toContain('guard_ok');
+    expect(group[4].sql).toContain('UPDATE product_variants');
   });
 
   it('rolls back the chunk and asks for retry when the baseline drifted mid-adjust', async () => {

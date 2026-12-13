@@ -41,10 +41,12 @@
     <div class="relative flex-1 overflow-y-auto">
       <!-- Tabs -->
       <div class="border-b border-(--border-color)">
-        <nav class="-mb-px flex px-6" aria-label="Tabs">
+        <nav class="-mb-px flex px-6" role="tablist" aria-label="Tabs">
           <AppButton
             v-for="tab in tabs"
             :key="tab.key"
+            role="tab"
+            :aria-selected="currentTab === tab.key"
             variant="link"
             class="mr-6 !rounded-none border-b-2 px-1 py-4 text-sm font-medium whitespace-nowrap no-underline transition-colors"
             :class="
@@ -465,6 +467,7 @@
                     variant="ghost"
                     size="sm"
                     class="!px-1"
+                    :aria-label="t('common.delete')"
                     @click="handleDeleteCommunication(comm.id)"
                   >
                     <template #icon-left>
@@ -509,6 +512,8 @@ import { ref, watch, computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { extractErrorMessage } from '@/utils/api-helpers';
 import { formatDate } from '@/utils/formatters';
 import { getStatusVariant } from '@/utils/status';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
@@ -540,10 +545,12 @@ const emit = defineEmits(['close', 'refresh', 'edit']);
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetch } = useAuth();
+const { publishDomainRefresh } = useAppRefreshBus();
 
 const currentTab = ref('overview');
 const orders = ref([]);
 const loadingOrders = ref(false);
+const ordersLoaded = ref(false);
 const stats = ref(null);
 const loadingStats = ref(false);
 const detailTags = ref([]);
@@ -551,6 +558,7 @@ const loadingTags = ref(false);
 const allTags = ref([]);
 const newTagName = ref('');
 const addingTag = ref(false);
+const mutatingTag = ref(false);
 
 // 沟通记录相关
 const communications = ref([]);
@@ -653,10 +661,12 @@ const loadOrders = async () => {
     const result = await res.json();
     if (requestId !== ordersRequestId || props.customer?.id !== customerId) return;
     if (result.success) {
-      orders.value = result.data;
+      orders.value = Array.isArray(result.data) ? result.data : [];
+      ordersLoaded.value = true;
     }
   } catch (_e) {
-    addToast({ message: t('common.loadFailed'), type: 'error' });
+    if (requestId !== ordersRequestId || props.customer?.id !== customerId) return;
+    addToast({ message: extractErrorMessage(_e, t('common.loadFailed')), type: 'error' });
   } finally {
     if (requestId === ordersRequestId) {
       loadingOrders.value = false;
@@ -726,7 +736,8 @@ const loadCommunications = async () => {
       commTotal.value = result.pagination?.total || 0;
     }
   } catch (_e) {
-    addToast({ message: t('common.loadFailed'), type: 'error' });
+    if (requestId !== communicationsRequestId || props.customer?.id !== customerId) return;
+    addToast({ message: extractErrorMessage(_e, t('common.loadFailed')), type: 'error' });
   } finally {
     if (requestId === communicationsRequestId) {
       loadingCommunications.value = false;
@@ -753,7 +764,7 @@ const handleAddCommunication = async () => {
       addToast({ message: result.message || t('common.operationFailed'), type: 'error' });
     }
   } catch (_e) {
-    addToast({ message: t('common.networkError'), type: 'error' });
+    addToast({ message: extractErrorMessage(_e, t('common.networkError')), type: 'error' });
   } finally {
     addingComm.value = false;
   }
@@ -777,17 +788,20 @@ const handleDeleteCommunication = (commId) => {
           commTotal.value--;
           addToast({ message: t('common.deleteSuccess'), type: 'success' });
         } else {
-          addToast({ message: result.error || result.message || t('common.operationFailed'), type: 'error' });
+          addToast({
+            message: result.error || result.message || t('common.operationFailed'),
+            type: 'error',
+          });
         }
       } catch (_e) {
-        addToast({ message: t('common.networkError'), type: 'error' });
+        addToast({ message: extractErrorMessage(_e, t('common.networkError')), type: 'error' });
       }
     },
   });
 };
 
 const handleAddTag = async () => {
-  if (addingTag.value || !newTagName.value.trim()) return;
+  if (addingTag.value || mutatingTag.value || !newTagName.value.trim()) return;
   addingTag.value = true;
   try {
     const res = await authFetch(API.MANAGE_CUSTOMER_TAGS(props.customer.id), {
@@ -799,19 +813,22 @@ const handleAddTag = async () => {
     if (result.success) {
       newTagName.value = '';
       await loadTags();
+      publishDomainRefresh?.('customers', { action: 'addTag', customerId: props.customer.id });
       emit('refresh');
       addToast({ message: t('common.createSuccess'), type: 'success' });
     } else {
       addToast({ message: result.message || t('common.operationFailed'), type: 'error' });
     }
   } catch (_e) {
-    addToast({ message: t('common.networkError'), type: 'error' });
+    addToast({ message: extractErrorMessage(_e, t('common.networkError')), type: 'error' });
   } finally {
     addingTag.value = false;
   }
 };
 
 const handleAddSuggestedTag = async (tagName) => {
+  if (mutatingTag.value || addingTag.value) return;
+  mutatingTag.value = true;
   try {
     const res = await authFetch(API.MANAGE_CUSTOMER_TAGS(props.customer.id), {
       method: 'POST',
@@ -821,6 +838,7 @@ const handleAddSuggestedTag = async (tagName) => {
     const result = await res.json();
     if (result.success) {
       await loadTags();
+      publishDomainRefresh?.('customers', { action: 'addTag', customerId: props.customer.id });
       emit('refresh');
     } else {
       // 失败必须可感知，静默会让用户以为标签已添加
@@ -830,11 +848,15 @@ const handleAddSuggestedTag = async (tagName) => {
       });
     }
   } catch (_e) {
-    addToast({ message: t('common.networkError'), type: 'error' });
+    addToast({ message: extractErrorMessage(_e, t('common.networkError')), type: 'error' });
+  } finally {
+    mutatingTag.value = false;
   }
 };
 
 const handleRemoveTag = async (tagName) => {
+  if (mutatingTag.value || addingTag.value) return;
+  mutatingTag.value = true;
   try {
     const res = await authFetch(API.MANAGE_CUSTOMER_TAG(props.customer.id, tagName), {
       method: 'DELETE',
@@ -842,12 +864,15 @@ const handleRemoveTag = async (tagName) => {
     const result = await res.json();
     if (result.success) {
       detailTags.value = detailTags.value.filter((t) => t.name !== tagName);
+      publishDomainRefresh?.('customers', { action: 'removeTag', customerId: props.customer.id });
       emit('refresh');
     } else {
       addToast({ message: result.message || t('common.operationFailed'), type: 'error' });
     }
   } catch (_e) {
-    addToast({ message: t('common.networkError'), type: 'error' });
+    addToast({ message: extractErrorMessage(_e, t('common.networkError')), type: 'error' });
+  } finally {
+    mutatingTag.value = false;
   }
 };
 
@@ -864,15 +889,17 @@ const confirmDeleteCustomer = async () => {
   if (deletingCustomer.value) return;
   deletingCustomer.value = true;
   try {
-    await confirmDelete();
-    showDeleteModal.value = false;
+    const deleted = await confirmDelete();
+    if (deleted) {
+      showDeleteModal.value = false;
+    }
   } finally {
     deletingCustomer.value = false;
   }
 };
 
 const confirmDelete = async () => {
-  if (!props.customer?.id) return;
+  if (!props.customer?.id) return false;
 
   try {
     const res = await authFetch(`${API.MANAGE_CUSTOMER}/${props.customer.id}`, {
@@ -882,20 +909,25 @@ const confirmDelete = async () => {
 
     if (result.success) {
       addToast({ message: t('common.deleteSuccess'), type: 'success' });
+      publishDomainRefresh?.('customers', { action: 'delete', customerId: props.customer.id });
       emit('close');
       emit('refresh');
-    } else {
-      addToast({ message: result.message || t('common.operationFailed'), type: 'error' });
+      return true;
     }
+    addToast({
+      message: result.error || result.message || t('common.operationFailed'),
+      type: 'error',
+    });
+    return false;
   } catch (err) {
-    // 网络异常不能无反馈：确认框已关闭但客户"看起来没删掉"
-    addToast({ message: err?.message || t('common.networkError'), type: 'error' });
+    addToast({ message: extractErrorMessage(err, t('common.networkError')), type: 'error' });
+    return false;
   }
 };
 
 // Tab 切换时懒加载数据
 watch(currentTab, (newTab) => {
-  if (newTab === 'orders' && orders.value.length === 0) {
+  if (newTab === 'orders' && !ordersLoaded.value && !loadingOrders.value) {
     loadOrders();
   }
   if (newTab === 'tags' && detailTags.value.length === 0) {
@@ -909,13 +941,14 @@ watch(currentTab, (newTab) => {
   }
 });
 
-// 客户切换时重置所有数据
+// 客户切换时重置所有数据，并并行拉取 stats + recentOrders（修复概览 Tab「最近订单」恒空）
 watch(
   () => props.customer?.id,
   (newId) => {
     if (newId) {
       currentTab.value = 'overview';
       orders.value = [];
+      ordersLoaded.value = false;
       stats.value = null;
       detailTags.value = [];
       newTagName.value = '';
@@ -923,8 +956,7 @@ watch(
       commTotal.value = 0;
       newCommContent.value = '';
       newCommType.value = 'note';
-      // 概览 tab 默认加载统计
-      loadStats();
+      void Promise.all([loadStats(), loadOrders()]);
     }
   },
   { immediate: true }

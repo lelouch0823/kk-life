@@ -516,6 +516,7 @@ describe('ProductImportModal Variant-First Payload', () => {
       '商品名称',
       'SPU',
       'SKU',
+      '售价',
       '变体编码',
       '条码',
       '供应商SKU',
@@ -523,12 +524,13 @@ describe('ProductImportModal Variant-First Payload', () => {
       '币种',
     ];
     wrapper.vm.rawFileRows = [
-      ['短袖', 'SPU-1', 'SKU-1', 'V-1', '6900001', 'SUP-1', 'archived', 'USD'],
+      ['短袖', 'SPU-1', 'SKU-1', 199, 'V-1', '6900001', 'SUP-1', 'archived', 'USD'],
     ];
     wrapper.vm.fieldMapping = {
       name: '商品名称',
       spu: 'SPU',
       sku: 'SKU',
+      price: '售价',
       variant_code: '变体编码',
       barcode: '条码',
       supplier_sku: '供应商SKU',
@@ -612,11 +614,12 @@ describe('ProductImportModal Variant-First Payload', () => {
       props: { modelValue: true },
     });
 
-    wrapper.vm.fileHeaders = ['商品名称', 'SKU', '状态'];
-    wrapper.vm.rawFileRows = [['冲锋衣', 'SKU-ARCHIVE', '下架']];
+    wrapper.vm.fileHeaders = ['商品名称', 'SKU', '售价', '状态'];
+    wrapper.vm.rawFileRows = [['冲锋衣', 'SKU-ARCHIVE', 299, '下架']];
     wrapper.vm.fieldMapping = {
       name: '商品名称',
       sku: 'SKU',
+      price: '售价',
       status: '状态',
     };
     wrapper.vm.specConfigs = [];
@@ -624,7 +627,7 @@ describe('ProductImportModal Variant-First Payload', () => {
     expect(wrapper.vm.parsedItems[0].status).toBe('archived');
 
     mocks.addToast.mockClear();
-    wrapper.vm.rawFileRows = [['冲锋衣', 'SKU-INVALID', 'paused']];
+    wrapper.vm.rawFileRows = [['冲锋衣', 'SKU-INVALID', 299, 'paused']];
     wrapper.vm.parsedItems = [];
     wrapper.vm.handleConfirmMapping();
     expect(mocks.addToast).toHaveBeenCalled();
@@ -647,9 +650,9 @@ describe('ProductImportModal Variant-First Payload', () => {
       props: { modelValue: true },
     });
 
-    wrapper.vm.fileHeaders = ['商品名称', 'SPU', 'SKU', '版型', '适配场景'];
-    wrapper.vm.rawFileRows = [['冲锋衣', 'SPU-2', 'SKU-2', '宽松', '户外']];
-    wrapper.vm.fieldMapping = { name: '商品名称', spu: 'SPU', sku: 'SKU' };
+    wrapper.vm.fileHeaders = ['商品名称', 'SPU', 'SKU', '售价', '版型', '适配场景'];
+    wrapper.vm.rawFileRows = [['冲锋衣', 'SPU-2', 'SKU-2', 399, '宽松', '户外']];
+    wrapper.vm.fieldMapping = { name: '商品名称', spu: 'SPU', sku: 'SKU', price: '售价' };
     wrapper.vm.specConfigs = [
       { id: 's1', name: '版型', column: '版型' },
       { id: 's2', name: '场景', column: '适配场景' },
@@ -683,22 +686,47 @@ describe('ProductImportModal Variant-First Payload', () => {
       props: { modelValue: true },
     });
 
-    wrapper.vm.fileHeaders = ['商品名称', 'SPU'];
-    wrapper.vm.rawFileRows = [['冲锋衣', 'SPU-3']];
-    wrapper.vm.fieldMapping = { name: '商品名称', spu: 'SPU' };
+    wrapper.vm.fileHeaders = ['商品名称', 'SPU', '售价'];
+    wrapper.vm.rawFileRows = [['冲锋衣', 'SPU-3', 199]];
+    wrapper.vm.fieldMapping = { name: '商品名称', spu: 'SPU', price: '售价' };
     wrapper.vm.specConfigs = [];
     wrapper.vm.handleConfirmMapping();
     expect(mocks.addToast).toHaveBeenCalled();
     expect(wrapper.vm.parsedItems).toHaveLength(0);
 
-    wrapper.vm.fileHeaders = ['商品名称', 'SPU', 'SKU'];
-    wrapper.vm.rawFileRows = [['冲锋衣', 'SPU-3', '']];
-    wrapper.vm.fieldMapping = { name: '商品名称', spu: 'SPU', sku: 'SKU' };
+    wrapper.vm.fileHeaders = ['商品名称', 'SPU', 'SKU', '售价'];
+    wrapper.vm.rawFileRows = [['冲锋衣', 'SPU-3', '', 199]];
+    wrapper.vm.fieldMapping = { name: '商品名称', spu: 'SPU', sku: 'SKU', price: '售价' };
     wrapper.vm.handleConfirmMapping();
     expect(mocks.addToast).toHaveBeenCalled();
     expect(wrapper.vm.parsedItems).toHaveLength(0);
     expect(wrapper.vm.mappingValidationReport).toBeTruthy();
     expect(wrapper.vm.mappingValidationReport.byCode.missing_sku).toBe(1);
+  });
+
+  it('blocks confirm when price mapping is missing or price value is invalid/negative', async () => {
+    const wrapper = mount(ProductImportModal, {
+      global: {
+        stubs: {
+          Modal: { template: '<div><slot></slot><slot name="footer"></slot></div>' },
+          AppIcon: true,
+          ImportUploadStep: true,
+          ImportMappingStep: true,
+          ImportImageMatchStep: true,
+          ImportPreviewStep: true,
+        },
+      },
+      props: { modelValue: true },
+    });
+
+    wrapper.vm.fileHeaders = ['商品名称', 'SKU', '售价'];
+    wrapper.vm.rawFileRows = [['冲锋衣', 'SKU-P1', -10]];
+    wrapper.vm.fieldMapping = { name: '商品名称', sku: 'SKU', price: '售价' };
+    wrapper.vm.specConfigs = [];
+    wrapper.vm.handleConfirmMapping();
+    expect(mocks.addToast).toHaveBeenCalled();
+    expect(wrapper.vm.parsedItems).toHaveLength(0);
+    expect(wrapper.vm.mappingValidationReport?.byCode?.invalid_price).toBe(1);
   });
 
   it('blocks confirm when duplicated sku exists in mapped rows', async () => {
@@ -716,12 +744,12 @@ describe('ProductImportModal Variant-First Payload', () => {
       props: { modelValue: true },
     });
 
-    wrapper.vm.fileHeaders = ['商品名称', 'SKU'];
+    wrapper.vm.fileHeaders = ['商品名称', 'SKU', '售价'];
     wrapper.vm.rawFileRows = [
-      ['冲锋衣', 'SKU-DUP-1'],
-      ['羽绒服', ' SKU-DUP-1 '],
+      ['冲锋衣', 'SKU-DUP-1', 100],
+      ['羽绒服', ' SKU-DUP-1 ', 200],
     ];
-    wrapper.vm.fieldMapping = { name: '商品名称', sku: 'SKU' };
+    wrapper.vm.fieldMapping = { name: '商品名称', sku: 'SKU', price: '售价' };
     wrapper.vm.specConfigs = [];
     wrapper.vm.handleConfirmMapping();
 
@@ -746,12 +774,12 @@ describe('ProductImportModal Variant-First Payload', () => {
       props: { modelValue: true },
     });
 
-    wrapper.vm.fileHeaders = ['商品名称', 'SKU'];
+    wrapper.vm.fileHeaders = ['商品名称', 'SKU', '售价'];
     wrapper.vm.rawFileRows = [
-      ['冲锋衣', 'SKU-NO-SPU-1'],
-      [' 冲锋衣 ', 'SKU-NO-SPU-2'],
+      ['冲锋衣', 'SKU-NO-SPU-1', 100],
+      [' 冲锋衣 ', 'SKU-NO-SPU-2', 120],
     ];
-    wrapper.vm.fieldMapping = { name: '商品名称', sku: 'SKU' };
+    wrapper.vm.fieldMapping = { name: '商品名称', sku: 'SKU', price: '售价' };
     wrapper.vm.specConfigs = [];
 
     wrapper.vm.handleConfirmMapping();
@@ -844,10 +872,93 @@ describe('ProductImportModal Variant-First Payload', () => {
       updatedProducts: 1,
       createdVariants: 1,
       updatedVariants: 1,
+      ignoredStockVariants: 0,
       conflicts: 1,
     });
     expect(wrapper.vm.importResult.conflicts).toHaveLength(1);
     expect(wrapper.emitted('success')).toBeTruthy();
+  });
+
+  it('surfaces warning toast and summary count when backend ignores existing variant stock columns (B1)', async () => {
+    mocks.importProducts.mockResolvedValue({
+      success: true,
+      count: 1,
+      summary: {
+        createdProducts: 0,
+        updatedProducts: 1,
+        createdVariants: 0,
+        updatedVariants: 2,
+        ignoredStockVariants: 2,
+        conflicts: 0,
+      },
+    });
+
+    const wrapper = mount(ProductImportModal, {
+      global: {
+        stubs: {
+          Modal: { template: '<div><slot></slot><slot name="footer"></slot></div>' },
+          AppIcon: true,
+          ImportUploadStep: true,
+          ImportMappingStep: true,
+          ImportImageMatchStep: true,
+          ImportPreviewStep: true,
+        },
+      },
+      props: { modelValue: true },
+    });
+
+    wrapper.vm.currentStep = 4;
+    wrapper.vm.parsedItems = [
+      { name: 'T恤', spu: 'SPU-B1', sku: 'SKU-B1-A', price: 100, stock_quantity: 99 },
+      { name: 'T恤', spu: 'SPU-B1', sku: 'SKU-B1-B', price: 120, stock_quantity: 50 },
+    ];
+
+    await wrapper.vm.handleImport();
+
+    expect(wrapper.vm.importResult.summary.ignoredStockVariants).toBe(2);
+    expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+  });
+
+  it('matches and uploads distinct local images per variant under the same SPU without collision and continues after single failure', async () => {
+    mocks.authFetch
+      .mockRejectedValueOnce(new Error('network blip on red'))
+      .mockResolvedValueOnce({
+        json: async () => ({ success: true, result: { id: 'img-blue-id' } }),
+      });
+
+    const wrapper = mount(ProductImportModal, {
+      global: {
+        stubs: {
+          Modal: { template: '<div><slot></slot><slot name="footer"></slot></div>' },
+          AppIcon: true,
+          ImportUploadStep: true,
+          ImportMappingStep: true,
+          ImportImageMatchStep: true,
+          ImportPreviewStep: true,
+        },
+      },
+      props: { modelValue: true },
+    });
+
+    wrapper.vm.currentStep = 5;
+    wrapper.vm.parsedItems = [
+      { name: 'T恤', spu: 'SPU-SAME', sku: 'SKU-RED', price: 100, image_url: 'red.jpg' },
+      { name: 'T恤', spu: 'SPU-SAME', sku: 'SKU-BLUE', price: 100, image_url: 'blue.jpg' },
+    ];
+    wrapper.vm.handleImageFiles([
+      new File(['r'], 'red.jpg', { type: 'image/jpeg' }),
+      new File(['b'], 'blue.jpg', { type: 'image/jpeg' }),
+    ]);
+
+    expect(wrapper.vm.imageMatches.size).toBe(2);
+
+    await wrapper.vm.handleUploadImagesAndNext();
+
+    // 第一张抛错未中断循环，第二张成功写入 image_id 与 images
+    expect(wrapper.vm.currentStep).toBe(4);
+    expect(wrapper.vm.parsedItems[1].image_id).toBe('img-blue-id');
+    expect(wrapper.vm.parsedItems[1].images).toEqual(['img-blue-id']);
+    expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
   });
 
   it('surfaces partial batch failures even when backend returns success=true', async () => {

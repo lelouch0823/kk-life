@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { useI18n } from '../useI18n';
 
 describe('useI18n 双语行为', () => {
-  afterEach(() => {
+  afterEach(async () => {
     const { setLocale } = useI18n();
-    setLocale('zh-CN');
+    await setLocale('zh-CN');
     localStorage.clear();
   });
 
@@ -13,9 +13,9 @@ describe('useI18n 双语行为', () => {
     expect(t('common.confirm')).toBe('确认');
   });
 
-  it('英文包缺键时回退到 zh-CN 基准语言而不是裸显 key 路径', () => {
+  it('英文包缺键时回退到 zh-CN 基准语言而不是裸显 key 路径', async () => {
     const { t, setLocale } = useI18n();
-    setLocale('en-US');
+    await setLocale('en-US');
     // 构造一个只可能在 zh 存在的既有键：直接用 common.confirm 验证回退逻辑本身
     expect(t('common.confirm')).toBe('Confirm');
   });
@@ -33,17 +33,17 @@ describe('useI18n 双语行为', () => {
     );
   });
 
-  it('参数化键在两种语言下都正确插值', () => {
+  it('参数化键在两种语言下都正确插值', async () => {
     const { t, setLocale } = useI18n();
-    setLocale('en-US');
+    await setLocale('en-US');
     expect(t('order.form.pendingLines', { count: 2 })).toBe('2 line(s) still incomplete');
-    setLocale('zh-CN');
+    await setLocale('zh-CN');
     expect(t('order.form.pendingLines', { count: 2 })).toBe('还有 2 行待完善');
   });
 
-  it('setLocale 持久化并在下次初始化时恢复，同时同步 <html lang>', () => {
+  it('setLocale 持久化并在下次初始化时恢复，同时同步 <html lang>', async () => {
     const { setLocale } = useI18n();
-    setLocale('en-US');
+    await setLocale('en-US');
     expect(localStorage.getItem('app-locale')).toBe('en-US');
     expect(document.documentElement.lang).toBe('en');
 

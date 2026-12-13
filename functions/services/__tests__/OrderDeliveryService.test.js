@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BadRequestError } from '../../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import { OrderDeliveryService } from '../OrderDeliveryService.js';
 
 function createDbHarness({
@@ -17,6 +17,13 @@ function createDbHarness({
     cancelled_qty: 0,
   },
   markDeliveredResult = { meta: { changes: 1 } },
+  latestOrderRow = {
+    id: 'order-1',
+    status: 'fulfilled',
+    delivery_status: 'in_transit',
+    delivered_at: null,
+    archived_at: null,
+  },
 } = {}) {
   const calls = {
     batchedStatements: [],
@@ -37,6 +44,8 @@ function createDbHarness({
 
       if (sql.includes('FROM orders o') && sql.includes('LEFT JOIN order_lines ol')) {
         statement.first = vi.fn(async () => orderRow);
+      } else if (sql.includes('FROM orders WHERE id = ?')) {
+        statement.first = vi.fn(async () => latestOrderRow);
       }
 
       return statement;
@@ -85,9 +94,40 @@ describe('OrderDeliveryService', () => {
     );
   });
 
-  it('rejects delivery confirmation when the active-order update writes no row', async () => {
+  it('throws ConflictError (409) when active-order markDelivered writes no row due to concurrent state change', async () => {
     harness = createDbHarness({
       markDeliveredResult: { meta: { changes: 0 } },
+      latestOrderRow: {
+        id: 'order-1',
+        status: 'fulfilled',
+        delivery_status: 'delivered',
+        delivered_at: 1710000000000,
+        archived_at: null,
+      },
+    });
+    service = new OrderDeliveryService(harness.db, {
+      now: () => 1710000000000,
+    });
+
+    await expect(
+      service.confirmDelivery(
+        'order-1',
+        { note: 'signed by lobby desk' },
+        { actorName: 'Admin' }
+      )
+    ).rejects.toThrow(new ConflictError('订单交付状态已变更或存在未发货商品，请刷新后重试'));
+  });
+
+  it('throws BadRequestError (400) when markDelivered writes no row because the order was concurrently archived', async () => {
+    harness = createDbHarness({
+      markDeliveredResult: { meta: { changes: 0 } },
+      latestOrderRow: {
+        id: 'order-1',
+        status: 'fulfilled',
+        delivery_status: 'in_transit',
+        delivered_at: null,
+        archived_at: 1710000000500,
+      },
     });
     service = new OrderDeliveryService(harness.db, {
       now: () => 1710000000000,

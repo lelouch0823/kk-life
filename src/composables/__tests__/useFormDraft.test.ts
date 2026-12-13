@@ -13,6 +13,7 @@ vi.mock('@/composables/useI18n', () => ({
 }));
 
 import { clearAllFormDrafts, useFormDraft } from '../useFormDraft';
+import { runSessionCleanup } from '@/utils/session-cleanup';
 
 /**
  * useFormDraft 测试
@@ -570,5 +571,21 @@ describe('useFormDraft', () => {
 
     await waitReal(80);
     expect(store['kk-draft:po-ghost-check']).toBeUndefined();
+  });
+
+  it('cancels pending debounced draft saves during two-phase runSessionCleanup so logout never writes back', async () => {
+    const data = reactive({ name: '' });
+    useFormDraft({ key: 'logout-race', data, debounce: 60 });
+
+    data.name = '敏感客户隐私草稿';
+    await nextTick();
+
+    // 在防抖到期前触发登出两阶段清理
+    runSessionCleanup();
+    expect(store['kk-draft:logout-race']).toBeUndefined();
+
+    // 等待超过防抖窗口，确认没有任何残留定时器写回 localStorage
+    await waitReal(120);
+    expect(store['kk-draft:logout-race']).toBeUndefined();
   });
 });

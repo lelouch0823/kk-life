@@ -1,14 +1,46 @@
-const DEMAND_ACTIVE_STATUSES = new Set(['confirmed', 'production', 'shipping', 'arrived']);
+import {
+  ORDER_RESERVATION_ACTIVE_STATUSES,
+  normalizeOrderStatus,
+} from '../../../shared/utils/order-state-machine.js';
+
+const CANCELLED_ORDER_STATUSES = new Set(['void', 'rejected', 'cancelled']);
 
 function normalizeStatus(status) {
-  const normalized = String(status || '')
-    .trim()
-    .toLowerCase();
+  const normalized = normalizeOrderStatus(status);
   return normalized || null;
 }
 
 function normalizeQuantity(quantity) {
-  return Math.max(0, Number(quantity) || 0);
+  return Math.max(0, Math.trunc(Number(quantity) || 0));
+}
+
+/**
+ * 当订单从 void/rejected 重开至非取消态时，DB 会同步将 order_lines.cancelled_qty 清零；
+ * 传入需求同步的 nextLines 必须同步归零 cancelled_qty / cancelledQuantity，避免重开单丢失库存预留。
+ */
+export function normalizeLinesForNextStatus(lines = [], nextStatus = null) {
+  if (!Array.isArray(lines) || lines.length === 0) return [];
+  const normalizedNextStatus = normalizeStatus(nextStatus);
+  if (!normalizedNextStatus || CANCELLED_ORDER_STATUSES.has(normalizedNextStatus)) {
+    return lines;
+  }
+  return lines.map((line) => {
+    if (!line || typeof line !== 'object') return line;
+    const cancelled = normalizeQuantity(line.cancelledQuantity ?? line.cancelled_qty);
+    if (cancelled === 0) return line;
+    return {
+      ...line,
+      cancelled_qty: 0,
+      cancelledQuantity: 0,
+    };
+  });
+}
+
+function normalizeUnshippedDemandQuantity(line = {}) {
+  const ordered = normalizeQuantity(line.quantity ?? line.orderedQuantity ?? line.ordered_qty);
+  const cancelled = normalizeQuantity(line.cancelledQuantity ?? line.cancelled_qty);
+  const shipped = normalizeQuantity(line.shippedQuantity ?? line.shipped_qty);
+  return Math.max(ordered - cancelled - shipped, 0);
 }
 
 function normalizeVariantId(variantId) {
@@ -34,7 +66,7 @@ function normalizeDemandLine(line = {}, index = 0) {
     orderLineId: normalizeOrderLineId(line.id ?? line.orderLineId ?? line.order_line_id),
     productId: normalizeProductId(line.productId ?? line.product_id),
     variantId,
-    quantity: normalizeQuantity(line.quantity ?? line.orderedQuantity ?? line.ordered_qty),
+    quantity: normalizeUnshippedDemandQuantity(line),
   };
 }
 
@@ -54,11 +86,14 @@ function normalizeDemandLines(lines = [], fallback = {}) {
       orderLineId: normalizeOrderLineId(fallback.orderLineId),
       productId: normalizeProductId(fallback.productId),
       variantId: fallbackVariantId,
-      quantity: normalizeQuantity(fallback.quantity),
+      quantity: normalizeUnshippedDemandQuantity(fallback),
     },
   ];
 }
 
+/**
+ * ORD-02：计算单行/单变体需求净差额，杜绝把同变体改量拆成伪造 void + 重新 hold。
+ */
 export function buildOrderDemandSyncTransitions({
   orderId,
   previousStatus,
@@ -75,31 +110,81 @@ export function buildOrderDemandSyncTransitions({
   const normalizedPreviousVariantId = normalizeVariantId(previousVariantId);
   const normalizedNextVariantId = normalizeVariantId(nextVariantId);
 
-  const projectionChanged =
-    normalizedPreviousVariantId !== normalizedNextVariantId ||
-    normalizedPreviousQuantity !== normalizedNextQuantity;
   const previousProjectionActive =
-    DEMAND_ACTIVE_STATUSES.has(normalizedPreviousStatus) && Boolean(normalizedPreviousVariantId);
+    ORDER_RESERVATION_ACTIVE_STATUSES.has(normalizedPreviousStatus) &&
+    Boolean(normalizedPreviousVariantId);
   const nextProjectionActive =
-    DEMAND_ACTIVE_STATUSES.has(normalizedNextStatus) && Boolean(normalizedNextVariantId);
+    ORDER_RESERVATION_ACTIVE_STATUSES.has(normalizedNextStatus) &&
+    Boolean(normalizedNextVariantId);
 
-  if (projectionChanged && (previousProjectionActive || nextProjectionActive)) {
+  // 同变体且前后均在活跃预留态：直接下发单条净差额，绝不伪造 void 释放再重新 hold
+  if (
+    previousProjectionActive &&
+    nextProjectionActive &&
+    normalizedPreviousVariantId === normalizedNextVariantId
+  ) {
+    const reservedDelta = normalizedNextQuantity - normalizedPreviousQuantity;
+    if (reservedDelta === 0) {
+      return [];
+    }
     return [
       {
         orderId,
         fromStatus: normalizedPreviousStatus,
-        toStatus: 'void',
-        quantity: normalizedPreviousQuantity,
-        variantId: normalizedPreviousVariantId,
-      },
-      {
-        orderId,
-        fromStatus: null,
         toStatus: normalizedNextStatus,
         quantity: normalizedNextQuantity,
+        reservedDelta,
+        reason: 'quantity_adjusted',
         variantId: normalizedNextVariantId,
       },
     ];
+  }
+
+  // 变体换绑且涉及活跃预留态：显式拆为旧变体净释放 + 新变体净预留（仍携带真实前后态，不伪造 void）
+  if (
+    normalizedPreviousVariantId !== normalizedNextVariantId &&
+    (previousProjectionActive || nextProjectionActive)
+  ) {
+    const transitions = [];
+    if (previousProjectionActive && normalizedPreviousQuantity > 0) {
+      transitions.push({
+        orderId,
+        fromStatus: normalizedPreviousStatus,
+        toStatus: normalizedNextStatus,
+        quantity: normalizedPreviousQuantity,
+        reservedDelta: -normalizedPreviousQuantity,
+        reason: 'variant_rebound',
+        variantId: normalizedPreviousVariantId,
+      });
+    }
+    if (nextProjectionActive && normalizedNextQuantity > 0) {
+      transitions.push({
+        orderId,
+        fromStatus: normalizedPreviousStatus,
+        toStatus: normalizedNextStatus,
+        quantity: normalizedNextQuantity,
+        reservedDelta: normalizedNextQuantity,
+        reason: 'variant_rebound',
+        variantId: normalizedNextVariantId,
+      });
+    }
+    return transitions;
+  }
+
+  // 常规进入/离开预留态（pending -> confirmed, confirmed -> void/fulfilled 等）
+  if (!previousProjectionActive && !nextProjectionActive) {
+    return [];
+  }
+
+  const effectiveVariantId = nextProjectionActive
+    ? normalizedNextVariantId
+    : normalizedPreviousVariantId;
+  const reservedDelta =
+    (nextProjectionActive ? normalizedNextQuantity : 0) -
+    (previousProjectionActive ? normalizedPreviousQuantity : 0);
+
+  if (!effectiveVariantId || reservedDelta === 0) {
+    return [];
   }
 
   return [
@@ -107,8 +192,9 @@ export function buildOrderDemandSyncTransitions({
       orderId,
       fromStatus: normalizedPreviousStatus,
       toStatus: normalizedNextStatus,
-      quantity: normalizedNextQuantity,
-      variantId: normalizedNextVariantId,
+      quantity: nextProjectionActive ? normalizedNextQuantity : normalizedPreviousQuantity,
+      reservedDelta,
+      variantId: effectiveVariantId,
     },
   ];
 }
@@ -130,42 +216,92 @@ export function buildOrderDemandSyncTransitionsByLines({
       orderId,
       previousStatus,
       nextStatus,
-      previousQuantity: previousFallback.quantity,
-      nextQuantity: nextFallback.quantity,
+      previousQuantity: normalizeUnshippedDemandQuantity(previousFallback),
+      nextQuantity: normalizeUnshippedDemandQuantity(nextFallback),
       previousVariantId: previousFallback.variantId,
       nextVariantId: nextFallback.variantId,
     }).filter((transition) => Boolean(transition.variantId));
   }
 
-  const previousByKey = new Map(previousDemandLines.map((line) => [line.key, line]));
-  const nextByKey = new Map(nextDemandLines.map((line) => [line.key, line]));
-  const allKeys = [...new Set([...previousByKey.keys(), ...nextByKey.keys()])];
-  const transitions = [];
+  const normalizedPreviousStatus = normalizeStatus(previousStatus);
+  const normalizedNextStatus = normalizeStatus(nextStatus);
+  const previousActive = ORDER_RESERVATION_ACTIVE_STATUSES.has(normalizedPreviousStatus);
+  const nextActive = ORDER_RESERVATION_ACTIVE_STATUSES.has(normalizedNextStatus);
 
-  for (const key of allKeys) {
-    const previousLine = previousByKey.get(key) || null;
-    const nextLine = nextByKey.get(key) || null;
-    const lineTransitions = buildOrderDemandSyncTransitions({
-      orderId,
-      previousStatus,
-      nextStatus,
-      previousQuantity: previousLine?.quantity ?? 0,
-      nextQuantity: nextLine?.quantity ?? 0,
-      previousVariantId: previousLine?.variantId ?? null,
-      nextVariantId: nextLine?.variantId ?? null,
-    });
+  if (!previousActive && !nextActive) {
+    return [];
+  }
 
-    for (const transition of lineTransitions) {
-      if (!transition.variantId) continue;
-      transitions.push({
-        ...transition,
-        orderLineId: nextLine?.orderLineId ?? previousLine?.orderLineId ?? null,
-        productId: nextLine?.productId ?? previousLine?.productId ?? null,
+  // 按变体汇总净持有差额：兼容行重写后 lineId 变化且同变体仍继续持有的场景
+  const variantTotals = new Map();
+  const ensureEntry = (variantId) => {
+    if (!variantTotals.has(variantId)) {
+      variantTotals.set(variantId, {
+        variantId,
+        previousQty: 0,
+        nextQty: 0,
+        lineIds: new Set(),
+        productId: null,
       });
     }
+    return variantTotals.get(variantId);
+  };
+
+  for (const line of previousDemandLines) {
+    const entry = ensureEntry(line.variantId);
+    if (previousActive) entry.previousQty += line.quantity;
+    if (line.orderLineId) entry.lineIds.add(line.orderLineId);
+    if (line.productId && !entry.productId) entry.productId = line.productId;
+  }
+  for (const line of nextDemandLines) {
+    const entry = ensureEntry(line.variantId);
+    if (nextActive) entry.nextQty += line.quantity;
+    if (line.orderLineId) entry.lineIds.add(line.orderLineId);
+    if (line.productId) entry.productId = line.productId;
+  }
+
+  const transitions = [];
+  for (const entry of variantTotals.values()) {
+    const reservedDelta = entry.nextQty - entry.previousQty;
+    if (reservedDelta === 0) continue;
+    const lineIdList = [...entry.lineIds];
+    transitions.push({
+      orderId,
+      orderLineId: lineIdList.length === 1 ? lineIdList[0] : null,
+      productId: entry.productId,
+      variantId: entry.variantId,
+      fromStatus: normalizedPreviousStatus,
+      toStatus: normalizedNextStatus,
+      quantity: reservedDelta > 0 ? entry.nextQty : entry.previousQty,
+      reservedDelta,
+      ...(previousActive && nextActive ? { reason: 'quantity_adjusted' } : {}),
+    });
   }
 
   return transitions;
+}
+
+/**
+ * 收集受状态或行变更影响的去重 variantId 列表（用于事务提交后的投影刷新与精确缓存失效）。
+ */
+export function collectAffectedVariantIds({
+  previousLines = [],
+  nextLines = [],
+  previousVariantId = null,
+  nextVariantId = null,
+} = {}) {
+  const ids = new Set();
+  for (const line of Array.isArray(previousLines) ? previousLines : []) {
+    const vid = line?.variantId ?? line?.variant_id;
+    if (vid) ids.add(vid);
+  }
+  for (const line of Array.isArray(nextLines) ? nextLines : []) {
+    const vid = line?.variantId ?? line?.variant_id;
+    if (vid) ids.add(vid);
+  }
+  if (previousVariantId) ids.add(previousVariantId);
+  if (nextVariantId) ids.add(nextVariantId);
+  return [...ids];
 }
 
 export async function syncOrderDemandTransitions(demandService, payload) {

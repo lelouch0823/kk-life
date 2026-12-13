@@ -34,12 +34,28 @@ interface OrderWithStatus {
     [key: string]: unknown;
 }
 
+const BATCH_CHUNK_SIZE = 25;
+
+interface BatchActionOptions {
+    value?: string;
+    reason?: string;
+    silentSuccessToast?: boolean;
+}
+
+function chunkIds(ids: readonly string[], chunkSize: number): string[][] {
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += chunkSize) {
+        chunks.push(ids.slice(i, i + chunkSize));
+    }
+    return chunks;
+}
+
 export function useOrderBatch(
     refreshOrders: (page: number) => void,
     batchAction: (
         ids: string[],
         action: string,
-        options?: { value?: string; reason?: string },
+        options?: BatchActionOptions,
     ) => Promise<boolean>,
     changeStatus: (id: string, status: string) => Promise<boolean>,
     getOrder?: (id: string) => Promise<OrderWithStatus | null>,
@@ -60,6 +76,66 @@ export function useOrderBatch(
         loading: false,
         onConfirm: () => { },
     });
+
+    /**
+     * 按后端单批 25 条硬上限自动分片串行执行批量指令，并汇总成功/失败结果
+     */
+    const executeChunkedBatch = async (
+        ids: string[],
+        action: string,
+        options: BatchActionOptions = {}
+    ): Promise<{ allSucceeded: boolean; succeededCount: number; failedIds: string[] }> => {
+        const chunks = chunkIds(ids, BATCH_CHUNK_SIZE);
+        if (chunks.length <= 1) {
+            const ok = await batchAction(ids, action, options);
+            return {
+                allSucceeded: ok,
+                succeededCount: ok ? ids.length : 0,
+                failedIds: ok ? [] : [...ids],
+            };
+        }
+
+        let succeededCount = 0;
+        const failedIds: string[] = [];
+
+        for (const chunk of chunks) {
+            const ok = await batchAction(chunk, action, {
+                ...options,
+                silentSuccessToast: true,
+            });
+            if (ok) {
+                succeededCount += chunk.length;
+            } else {
+                failedIds.push(...chunk);
+            }
+        }
+
+        if (failedIds.length === 0) {
+            addToast({
+                message: t(
+                    'order.manage.batchChunkSuccess',
+                    '已完成 {count} 个订单的批量处理',
+                    { count: succeededCount }
+                ),
+                type: 'success',
+            });
+        } else if (succeededCount > 0) {
+            addToast({
+                message: t(
+                    'order.manage.batchChunkPartial',
+                    '已完成 {success} 个订单，另有 {failed} 个订单处理失败（已保留勾选）',
+                    { success: succeededCount, failed: failedIds.length }
+                ),
+                type: 'warning',
+            });
+        }
+
+        return {
+            allSucceeded: failedIds.length === 0,
+            succeededCount,
+            failedIds,
+        };
+    };
 
     const handleBatchAction = (action: string, paginationPage: number): void => {
         if (batchProcessing.value || selectedIds.value.length === 0) return;
@@ -98,16 +174,27 @@ export function useOrderBatch(
             type,
             loading: false,
             onConfirm: async () => {
+                if (batchProcessing.value) return;
                 confirmData.value.loading = true;
+                batchProcessing.value = true;
                 try {
-                    const result = await batchAction(selectedIds.value, action);
-                    if (result) {
+                    const targetIds = [...selectedIds.value];
+                    const { allSucceeded, succeededCount, failedIds } = await executeChunkedBatch(
+                        targetIds,
+                        action
+                    );
+                    if (allSucceeded) {
                         selectedIds.value = [];
+                        await refreshOrders(paginationPage);
+                        confirmData.value.show = false;
+                    } else if (succeededCount > 0) {
+                        selectedIds.value = failedIds;
                         await refreshOrders(paginationPage);
                         confirmData.value.show = false;
                     }
                 } finally {
                     confirmData.value.loading = false;
+                    batchProcessing.value = false;
                 }
             },
         };
@@ -129,15 +216,25 @@ export function useOrderBatch(
             type: status === 'void' ? 'danger' : 'primary',
             loading: false,
             onConfirm: async () => {
+                if (batchProcessing.value) return;
                 confirmData.value.loading = true;
                 batchProcessing.value = true;
                 try {
                     // 'status' 必须通过 value 字段携带目标状态——后端
                     // BatchCreateOrderSchema 校验 value ∈ ORDER_STATUSES，
                     // 误放进 reason 会被 assertValidBatchStatusAction 400 拒绝
-                    const result = await batchAction(selectedIds.value, 'status', { value: status });
-                    if (result) {
+                    const targetIds = [...selectedIds.value];
+                    const { allSucceeded, succeededCount, failedIds } = await executeChunkedBatch(
+                        targetIds,
+                        'status',
+                        { value: status }
+                    );
+                    if (allSucceeded) {
                         selectedIds.value = [];
+                        await refreshOrders(paginationPage);
+                        confirmData.value.show = false;
+                    } else if (succeededCount > 0) {
+                        selectedIds.value = failedIds;
                         await refreshOrders(paginationPage);
                         confirmData.value.show = false;
                     }
@@ -216,6 +313,13 @@ export function useOrderBatch(
     const handleBatchPrint = async (): Promise<void> => {
         if (batchProcessing.value || selectedIds.value.length === 0) return;
 
+        // 必须在同步用户点击调用栈内先打开占坑窗口，避免 await 异步拉取后被浏览器弹窗策略拦截
+        const printWindow = openWritableNewTab();
+        if (!printWindow) {
+            addToast({ message: t('order.print.popupBlocked'), type: 'warning' });
+            return;
+        }
+
         batchProcessing.value = true;
         try {
             // 并行拉取选中订单详情：此前逐单串行请求，大批量时按钮
@@ -227,6 +331,7 @@ export function useOrderBatch(
             }
 
             if (orders.length === 0) {
+                printWindow.close?.();
                 addToast({ message: t('common.loadFailed'), type: 'error' });
                 return;
             }
@@ -241,33 +346,28 @@ export function useOrderBatch(
             // 生成打印内容
             const printContent = generatePrintContent(orders);
 
-            // 打开新窗口并打印：必须在 document.write 之前绑定 onload，
+            // 在 document.write 之前绑定 onload，
             // 并通过幂等守卫在 readyState 已 complete 时兜底触发，消除同步写入错失 onload 竞态
-            const printWindow = openWritableNewTab();
-            if (printWindow) {
-                let printed = false;
-                const triggerPrint = (): void => {
-                    if (printed) return;
-                    printed = true;
-                    try {
-                        printWindow.focus?.();
-                        printWindow.print();
-                    } catch (printErr) {
-                        console.error('Batch print trigger failed:', printErr);
-                    }
-                };
-                printWindow.onload = triggerPrint;
-                printWindow.document.open?.();
-                printWindow.document.write(printContent);
-                printWindow.document.close();
-                if (printWindow.document.readyState === 'complete') {
-                    setTimeout(triggerPrint, 0);
+            let printed = false;
+            const triggerPrint = (): void => {
+                if (printed) return;
+                printed = true;
+                try {
+                    printWindow.focus?.();
+                    printWindow.print();
+                } catch (printErr) {
+                    console.error('Batch print trigger failed:', printErr);
                 }
-            } else {
-                // 弹窗被浏览器拦截时必须给出引导，否则用户点击后毫无反应
-                addToast({ message: t('order.print.popupBlocked'), type: 'warning' });
+            };
+            printWindow.onload = triggerPrint;
+            printWindow.document.open?.();
+            printWindow.document.write(printContent);
+            printWindow.document.close();
+            if (printWindow.document.readyState === 'complete') {
+                setTimeout(triggerPrint, 0);
             }
         } catch (e: unknown) {
+            printWindow.close?.();
             console.error('Batch print error:', e);
             addToast({ message: t('common.operationFailed'), type: 'error' });
         } finally {
@@ -311,17 +411,17 @@ export function useOrderBatch(
                 </style>
             </head>
             <body>
-                <h1>${t('order.print.orderList', '订单列表')}</h1>
-                <p class="meta">${t('order.print.printTime', '打印时间')}: ${formatDate(Date.now())} | ${t('order.print.totalOrders', '共 {count} 个订单', { count: orders.length })}</p>
+                <h1>${escapeHtml(t('order.print.orderList', '订单列表'))}</h1>
+                <p class="meta">${escapeHtml(t('order.print.printTime', '打印时间'))}: ${escapeHtml(formatDate(Date.now()))} | ${escapeHtml(t('order.print.totalOrders', '共 {count} 个订单', { count: orders.length }))}</p>
                 <table>
                     <thead>
                         <tr>
-                            <th>${t('order.print.orderNo', '订单编号')}</th>
-                            <th>${t('order.print.productName', '商品名称')}</th>
-                            <th>${t('order.print.status', '状态')}</th>
-                            <th>${t('order.print.quantity', '数量')}</th>
-                            <th>${t('order.print.salesperson', '销售员')}</th>
-                            <th>${t('order.print.createdAt', '创建时间')}</th>
+                            <th>${escapeHtml(t('order.print.orderNo', '订单编号'))}</th>
+                            <th>${escapeHtml(t('order.print.productName', '商品名称'))}</th>
+                            <th>${escapeHtml(t('order.print.status', '状态'))}</th>
+                            <th>${escapeHtml(t('order.print.quantity', '数量'))}</th>
+                            <th>${escapeHtml(t('order.print.salesperson', '销售员'))}</th>
+                            <th>${escapeHtml(t('order.print.createdAt', '创建时间'))}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -341,12 +441,13 @@ export function useOrderBatch(
             type: 'danger',
             loading: false,
             onConfirm: async () => {
+                if (confirmData.value.loading) return;
                 confirmData.value.loading = true;
                 try {
                     const success = await changeStatus(order.id, 'void');
                     if (success) {
                         order.status = 'void';
-                        addToast({ message: t('order.actions.voidSuccess'), type: 'success' });
+                        // changeStatus 内部已提示成功 Toast，避免重复弹窗
                         confirmData.value.show = false;
                     }
                 } finally {

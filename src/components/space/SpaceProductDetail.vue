@@ -78,7 +78,7 @@
 
               <a
                 :href="currentFile.url"
-                download
+                :download="currentFile.name || 'download'"
                 class="bg-primary flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-(--text-inverse) transition-colors hover:bg-(--color-primary-hover)"
                 @click.stop
               >
@@ -122,7 +122,7 @@
             </div>
             <a
               :href="currentFile.url"
-              download
+              :download="currentFile.name || 'download'"
               class="hover:bg-primary-hover hover:text-(--text-inverse) mt-2 inline-flex items-center gap-2 rounded-lg border border-(--border-color) bg-(--bg-card) px-4 py-2 text-sm font-medium text-(--text-main) transition-colors"
               @click.stop
             >
@@ -205,6 +205,8 @@
             :key="file.id"
             variant="ghost"
             size="sm"
+            :aria-label="file.name || t('gallery.jumpToImage', { index: index + 1, total: displayFiles.length })"
+            :aria-current="currentIndex === index ? 'true' : undefined"
             class="relative !h-20 !w-20 flex-shrink-0 overflow-hidden rounded-lg border-2 bg-(--sales-photo-bg,var(--bg-muted)) !p-1 transition-all hover:opacity-80 active:scale-95 [&_span]:contents"
             :class="
               currentIndex === index
@@ -233,7 +235,7 @@
                 <AppIcon name="document-text" class="size-6 text-(--color-danger-text)" />
                 <span class="text-xs">PDF</span>
               </template>
-              <span v-else>{{ file.name.split('.').pop() }}</span>
+              <span v-else>{{ getFileExt(file.name) }}</span>
             </div>
           </AppButton>
         </div>
@@ -333,7 +335,7 @@
           <a
             v-if="currentFile"
             :href="currentFile.url"
-            download
+            :download="currentFile.name || 'download'"
             class="bg-primary shadow-primary/10 flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium text-(--text-inverse) shadow-lg transition-all hover:-translate-y-[1px] hover:bg-(--color-primary-hover) active:translate-y-0"
           >
             <AppIcon name="arrow-down-tray" class="size-5" />
@@ -396,7 +398,7 @@
         <a
           v-if="currentFile"
           :href="currentFile.url"
-          download
+          :download="currentFile.name || 'download'"
           class="text-primary flex flex-1 items-center justify-center gap-2 rounded-xl border border-primary/20 bg-(--color-primary-bg) py-3 font-medium transition-transform active:scale-95"
         >
           <AppIcon name="arrow-down-tray" class="size-5" />
@@ -442,6 +444,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { isImage, isPdf, formatSize, formatCurrency } from '@/utils/formatters';
+import { normalizePublicSpace } from '@/adapters/files-ops';
 import { useBatchDownload } from '@/composables/useBatchDownload';
 import { useI18n } from '@/composables/useI18n';
 import { useResponsive } from '@/composables/useResponsive';
@@ -482,47 +485,14 @@ const hasAnySpecs = computed(() => {
   );
 });
 
-const resolveTemplateImageUrl = (value) => {
-  const url = String(value || '').trim();
-  if (!url) return '';
-  if (
-    url.startsWith('/') ||
-    url.startsWith('http://') ||
-    url.startsWith('https://') ||
-    url.startsWith('data:') ||
-    url.startsWith('blob:')
-  ) {
-    return url;
-  }
-  return `/file/${url}`;
+const getFileExt = (name) => {
+  const safe = String(name || '');
+  const parts = safe.split('.');
+  return parts.length > 1 ? parts.pop().toUpperCase() : 'FILE';
 };
 
-const displayFiles = computed(() => {
-  const media = [];
-  const seenUrls = new Set();
-  const pushMedia = (file) => {
-    if (!file?.url || seenUrls.has(file.url)) return;
-    seenUrls.add(file.url);
-    media.push(file);
-  };
-  if (templateData.value.images && Array.isArray(templateData.value.images)) {
-    templateData.value.images.forEach((img, idx) => {
-      const url = resolveTemplateImageUrl(img);
-      if (!url) return;
-      pushMedia({
-        id: `p-img-${idx}`,
-        url,
-        name: String(img).split('/').pop() || String(img),
-        size: 0,
-        mimeType: 'image/jpeg',
-      });
-    });
-  }
-  if (props.space.files && Array.isArray(props.space.files)) {
-    props.space.files.forEach((file) => pushMedia(file));
-  }
-  return media;
-});
+// 优先保留后端已签名的 space.files（含 ?access=<JWT>），再按规范 media key 去重合并 templateData.images
+const displayFiles = computed(() => normalizePublicSpace(props.space).files);
 
 // 初始化索引：优先定位到封面图，否则默认第一张
 const getCoverIndex = () => {
@@ -652,34 +622,37 @@ const priceParts = (price) => {
   return { int: formatted.slice(0, dotIndex), dec: formatted.slice(dotIndex + 1) };
 };
 
-// Touch Handling
+// Touch Handling（校验水平/垂直位移比，防止纵向滚屏斜滑误切主图）
 let touchStartX = 0;
-let touchEndX = 0;
+let touchStartY = 0;
 
 const handleTouchStart = (e) => {
-  touchStartX = e.changedTouches[0].screenX;
+  const touch = e.changedTouches?.[0];
+  if (!touch) return;
+  touchStartX = touch.screenX;
+  touchStartY = touch.screenY;
 };
 
 const handleTouchEnd = (e) => {
-  touchEndX = e.changedTouches[0].screenX;
-  handleSwipe();
+  const touch = e.changedTouches?.[0];
+  if (!touch) return;
+  const dx = touch.screenX - touchStartX;
+  const dy = touch.screenY - touchStartY;
+  const threshold = 50;
+  if (Math.abs(dx) <= threshold || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+  if (dx < 0) {
+    nextImage();
+  } else {
+    prevImage();
+  }
 };
 
-const handleSwipe = () => {
-  const threshold = 50; // Minimum distance for swipe
-  if (touchEndX < touchStartX - threshold) {
-    nextImage(); // Swipe Left -> Next
-  }
-  if (touchEndX > touchStartX + threshold) {
-    prevImage(); // Swipe Right -> Prev
-  }
-};
-
-// Smart Scroll Hide for Mobile Bar
+// Smart Scroll Hide for Mobile Bar（桌面端跳过无意义滚动状态抖动）
 const isScrolling = ref(false);
 let scrollTimeout = null;
 
 const handleScroll = () => {
+  if (isDesktop.value) return;
   isScrolling.value = true;
   if (scrollTimeout) {
     clearTimeout(scrollTimeout);

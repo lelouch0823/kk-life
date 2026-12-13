@@ -7,8 +7,10 @@ import { API } from '@/utils/constants';
 import { useAuth } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from './useI18n';
-import { isAppError } from '@/utils/app-error';
-import { classifyError } from '@/utils/api-helpers';
+import { useAppRefreshBus } from './useAppRefreshBus';
+import { isDefiniteClientRejection } from './useDomainCommand';
+import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 
 export type CrossStoreVisibilityMode = 'off' | 'availability_only' | 'exact_quantity';
 
@@ -82,6 +84,7 @@ export function useStoreInventory() {
   const { authFetchJson } = useAuth();
   const { addToast } = useToast();
   const { t } = useI18n();
+  const { publishDomainRefresh } = useAppRefreshBus();
 
   const visibilityMode: Ref<CrossStoreVisibilityMode> = ref('off');
   const policyLoading = ref(false);
@@ -115,6 +118,26 @@ export function useStoreInventory() {
 
   let inventoryReqId = 0;
   let transfersReqId = 0;
+
+  const adjustInventoryIdem = createIdempotencyKeyTracker();
+  const createTransferIdem = createIdempotencyKeyTracker();
+  const transitionTransferIdem = createIdempotencyKeyTracker();
+
+  const resetInventoryState = (): void => {
+    inventoryReqId += 1;
+    inventoryItems.value = [];
+    inventoryError.value = '';
+    inventoryErrorCode.value = null;
+    inventoryPagination.value = { page: 1, limit: 50, total: 0, totalPages: 1 };
+    variantSearchError.value = '';
+    adjustInventoryIdem.reset();
+  };
+
+  const resetTransferIdempotency = (): void => {
+    createTransferIdem.reset();
+    transitionTransferIdem.reset();
+    variantSearchError.value = '';
+  };
 
   const loadVisibilityPolicy = async (): Promise<CrossStoreVisibilityMode> => {
     policyLoading.value = true;
@@ -154,14 +177,15 @@ export function useStoreInventory() {
           message: t('member.visibilityUpdateSuccess', '全局跨店库存可见性策略已更新'),
           type: 'success',
         });
+        publishDomainRefresh('stores');
         return visibilityMode.value;
       }
       return null;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) ||
-        t('common.operationFailed', '操作失败');
-      addToast({ message: msg, type: 'error' });
+      addToast({
+        message: extractErrorMessage(err, t('common.operationFailed', '操作失败')),
+        type: 'error',
+      });
       return null;
     } finally {
       policySaving.value = false;
@@ -198,8 +222,7 @@ export function useStoreInventory() {
     } catch (err: unknown) {
       if (reqId !== inventoryReqId) return inventoryItems.value;
       inventoryErrorCode.value = classifyError(err);
-      inventoryError.value =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.loadFailed', '加载失败');
+      inventoryError.value = extractErrorMessage(err, t('common.loadFailed', '加载失败'));
       return [];
     } finally {
       if (reqId === inventoryReqId) {
@@ -212,28 +235,42 @@ export function useStoreInventory() {
     storeId: string,
     payload: AdjustStoreInventoryPayload
   ): Promise<{ storeId: string; variantId: string; onHand: number } | null> => {
+    const idempotencyKey = adjustInventoryIdem.resolve({
+      action: 'adjustStoreInventory',
+      storeId,
+      ...payload,
+    });
     try {
       const res = await authFetchJson<{
         success: boolean;
         data?: { storeId: string; variantId: string; onHand: number };
       }>(API.STORE_INVENTORY(storeId), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
         body: JSON.stringify(payload),
       });
       if (res?.success && res.data) {
+        adjustInventoryIdem.reset();
         addToast({
           message: t('member.storeInventoryAdjustSuccess', '门店现货库存已更新'),
           type: 'success',
         });
+        publishDomainRefresh('inventory');
         return res.data;
       }
+      adjustInventoryIdem.reset();
       return null;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) ||
-        t('common.operationFailed', '操作失败');
-      addToast({ message: msg, type: 'error' });
+      if (isDefiniteClientRejection(err)) {
+        adjustInventoryIdem.reset();
+      }
+      addToast({
+        message: extractErrorMessage(err, t('common.operationFailed', '操作失败')),
+        type: 'error',
+      });
       return null;
     }
   };
@@ -264,8 +301,7 @@ export function useStoreInventory() {
       return transfers.value;
     } catch (err: unknown) {
       if (reqId !== transfersReqId) return transfers.value;
-      transfersError.value =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.loadFailed', '加载失败');
+      transfersError.value = extractErrorMessage(err, t('common.loadFailed', '加载失败'));
       return [];
     } finally {
       if (reqId === transfersReqId) {
@@ -296,28 +332,41 @@ export function useStoreInventory() {
   const createTransfer = async (
     payload: CreateStoreTransferPayload
   ): Promise<StoreTransferItem | null> => {
+    const idempotencyKey = createTransferIdem.resolve({
+      action: 'createTransfer',
+      ...payload,
+    });
     try {
       const res = await authFetchJson<{ success: boolean; data?: StoreTransferItem }>(
         API.STORE_TRANSFERS,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': idempotencyKey,
+          },
           body: JSON.stringify(payload),
         }
       );
       if (res?.success && res.data) {
+        createTransferIdem.reset();
         addToast({
           message: t('member.transferCreateSuccess', '门店调拨单已创建'),
           type: 'success',
         });
+        publishDomainRefresh('inventory');
         return res.data;
       }
+      createTransferIdem.reset();
       return null;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) ||
-        t('common.operationFailed', '操作失败');
-      addToast({ message: msg, type: 'error' });
+      if (isDefiniteClientRejection(err)) {
+        createTransferIdem.reset();
+      }
+      addToast({
+        message: extractErrorMessage(err, t('common.operationFailed', '操作失败')),
+        type: 'error',
+      });
       return null;
     }
   };
@@ -327,16 +376,26 @@ export function useStoreInventory() {
     action: 'approve' | 'dispatch' | 'receive' | 'cancel',
     reason?: string
   ): Promise<StoreTransferItem | null> => {
+    const idempotencyKey = transitionTransferIdem.resolve({
+      action: 'transitionTransfer',
+      id,
+      transition: action,
+      reason: reason || '',
+    });
     try {
       const res = await authFetchJson<{ success: boolean; data?: StoreTransferItem }>(
         API.STORE_TRANSFER_ACTION(id, action),
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': idempotencyKey,
+          },
           body: JSON.stringify(reason ? { reason } : {}),
         }
       );
       if (res?.success && res.data) {
+        transitionTransferIdem.reset();
         const toastMap: Record<typeof action, string> = {
           approve: t('member.transferApproveSuccess', '调拨单已审批通过'),
           dispatch: t('member.transferDispatchSuccess', '已确认调出，调出门店现货已扣减'),
@@ -344,14 +403,21 @@ export function useStoreInventory() {
           cancel: t('member.transferCancelSuccess', '调拨单已取消'),
         };
         addToast({ message: toastMap[action], type: 'success' });
+        if (action === 'dispatch' || action === 'receive' || action === 'cancel') {
+          publishDomainRefresh('inventory');
+        }
         return res.data;
       }
+      transitionTransferIdem.reset();
       return null;
     } catch (err: unknown) {
-      const msg =
-        (isAppError(err) && (err.data?.error || err.message)) ||
-        t('common.operationFailed', '操作失败');
-      addToast({ message: msg, type: 'error' });
+      if (isDefiniteClientRejection(err)) {
+        transitionTransferIdem.reset();
+      }
+      addToast({
+        message: extractErrorMessage(err, t('common.operationFailed', '操作失败')),
+        type: 'error',
+      });
       return null;
     }
   };
@@ -374,8 +440,7 @@ export function useStoreInventory() {
       }>(`${API.STORE_VARIANTS_SEARCH}?${query.toString()}`);
       return Array.isArray(res?.data) ? res.data : [];
     } catch (err: unknown) {
-      variantSearchError.value =
-        (isAppError(err) && (err.data?.error || err.message)) || t('common.loadFailed', '加载失败');
+      variantSearchError.value = extractErrorMessage(err, t('common.loadFailed', '加载失败'));
       return [];
     }
   };
@@ -404,5 +469,7 @@ export function useStoreInventory() {
     createTransfer,
     transitionTransfer,
     searchVariantOptions,
+    resetInventoryState,
+    resetTransferIdempotency,
   };
 }

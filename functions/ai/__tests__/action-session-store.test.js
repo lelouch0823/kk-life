@@ -52,6 +52,7 @@ describe('D1ActionSessionStore', () => {
     const store = new D1ActionSessionStore(db);
 
     await store.updateSession('act-1', {
+      userId: 'user-1',
       status: 'awaiting_confirmation',
       slots: { name: 'Alice' },
       preview: { title: 'Customer Preview' },
@@ -67,6 +68,7 @@ describe('D1ActionSessionStore', () => {
     const store = new D1ActionSessionStore(db);
 
     await store.updateSession('act-2', {
+      userId: 'user-1',
       status: 'completed',
     });
 
@@ -78,17 +80,20 @@ describe('D1ActionSessionStore', () => {
     const { db, statement } = createDbMock();
     const store = new D1ActionSessionStore(db);
 
-    const firstClaim = await store.claimForSubmission('act-cas-1');
+    const firstClaim = await store.claimForSubmission('act-cas-1', { userId: 'user-1' });
     expect(firstClaim).toBe(true);
     expect(db.prepare).toHaveBeenCalledWith(
       expect.stringContaining("status = 'submitting'")
     );
     expect(db.prepare).toHaveBeenCalledWith(
-      expect.stringContaining("AND status = 'awaiting_confirmation'")
+      expect.stringContaining("status = 'awaiting_confirmation'")
     );
+    expect(db.prepare).toHaveBeenCalledWith(expect.stringContaining('AND user_id = ?'));
 
     statement.run.mockResolvedValueOnce({ success: true, meta: { changes: 0 } });
-    const secondClaim = await store.claimForSubmission('act-cas-1');
+    const secondClaim = await store.claimForSubmission('act-cas-1', { userId: 'user-1' });
     expect(secondClaim).toBe(false);
+
+    await expect(store.claimForSubmission('act-cas-1')).rejects.toThrow(/userId/i);
   });
 });

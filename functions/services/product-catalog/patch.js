@@ -2,7 +2,8 @@ import {
   normalizeVariantDimensionKeys,
   normalizeVariantExternalCodes,
 } from '../_shared/variant-normalizers.js';
-import { BadRequestError } from '../../lib/hono/errors.js';
+import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
+import { mapDbConstraintError } from '../../lib/db/errors.js';
 import { validateProductPayload } from '../_shared/product-schema.js';
 import {
   assignGeneratedSkuForPatchVariants,
@@ -18,8 +19,18 @@ import { syncCatalogVariantImages } from './variant-images.js';
 import {
   assertNoConflictingUpstreamCodes,
   hasUpstreamCodesPayload,
+  resolveVariantUpstreamSyncTasks,
   syncCatalogVariantUpstreamCodes,
 } from './variant-upstream-codes.js';
+
+const CATALOG_DB_UNIQUE_MESSAGES = Object.freeze({
+  'products.spu': 'SPU already exists',
+  'products.slug': 'Product slug already exists',
+  'product_variants.sku': 'SKU already exists',
+  'product_variants.barcode': 'barcode must be unique',
+  'product_variants.variant_signature': 'variant signature must be unique per product',
+  'variant_upstream_codes.system_code_norm': '系统款号已被其他商品或规格绑定',
+});
 
 export async function executeProductCatalogPatch({
   db,
@@ -48,14 +59,6 @@ export async function executeProductCatalogPatch({
       allowGeneratedVariantSku: true,
     })
   );
-
-  if (nextBody.variants !== undefined) {
-    await assertNoConflictingUpstreamCodes({
-      db,
-      variants: nextBody.variants,
-      excludeProductId: productId,
-    });
-  }
 
   let existingDimensionsForVariantSync = null;
   if (fullReplace && nextBody.variants !== undefined && !Array.isArray(body.dimensions)) {
@@ -127,6 +130,21 @@ export async function executeProductCatalogPatch({
         ),
         dimensions
       );
+
+      // CAT-06: 仅排除本次显式更新 upstream_codes 的目标变体 ID，防止与同商品未修改兄弟变体撞码被误放行
+      if (hasUpstreamCodesPayload(nextBody.variants)) {
+        const { tasks } = resolveVariantUpstreamSyncTasks({
+          inputVariants: nextBody.variants,
+          persistedVariants: beforeVariants || [],
+          allowIndexFallback: false,
+        });
+        const excludeVariantIds = tasks.map((task) => task.variantId).filter(Boolean);
+        await assertNoConflictingUpstreamCodes({
+          db,
+          variants: nextBody.variants,
+          excludeVariantIds,
+        });
+      }
     }
 
     result = hasProductFieldUpdates
@@ -135,9 +153,10 @@ export async function executeProductCatalogPatch({
     productUpdated = Boolean(hasProductFieldUpdates && result.success && result.changes > 0);
 
     if (result.success && nextBody.variants !== undefined) {
+      // CAT-06: 前置标记 didSyncVariants，确保多 chunk 同步在第 2 块失败时必触发完整回滚
+      didSyncVariants = true;
       try {
         const syncResult = await variantRepo.syncVariants(productId, nextBody.variants);
-        didSyncVariants = true;
         // R2（审查发现 2）：已有变体传入的 stock_quantity 被忽略——库存只能
         // 经盘点/收货/履约等带台账的业务事件变更，目录编辑不再覆盖 on_hand
         //（防御式调用：仓储 mock/替代实现可能未提供日志方法）
@@ -154,8 +173,17 @@ export async function executeProductCatalogPatch({
             : 0,
         };
       } catch (error) {
+        if (error instanceof ConflictError) {
+          throw error;
+        }
         if (isVariantSyncValidationError(error)) {
           throw new BadRequestError(error.message);
+        }
+        const mapped = mapDbConstraintError(error, {
+          uniqueByTarget: CATALOG_DB_UNIQUE_MESSAGES,
+        });
+        if (mapped) {
+          throw mapped;
         }
         throw error;
       }
@@ -204,6 +232,12 @@ export async function executeProductCatalogPatch({
       } catch (rollbackError) {
         console.error('Patch rollback failed:', rollbackError);
       }
+    }
+    const mapped = mapDbConstraintError(error, {
+      uniqueByTarget: CATALOG_DB_UNIQUE_MESSAGES,
+    });
+    if (mapped) {
+      throw mapped;
     }
     throw error;
   }

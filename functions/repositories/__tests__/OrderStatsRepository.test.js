@@ -27,6 +27,8 @@ describe('OrderStatsRepository', () => {
         id: 'order-1',
         orderNo: 'SO-1',
         name: '',
+        summaryName: '',
+        salespersonName: '',
         createdAt: 123,
         status: 'pending',
       },

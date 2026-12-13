@@ -1,5 +1,5 @@
 import { inClause } from '../api/utils/sql.js';
-import { chunkArray } from '../lib/db/batch.js';
+import { chunkArray, executeAtomicBatch } from '../lib/db/batch.js';
 
 // INSERT 语句除 IN (...) 外额外绑定 1 个 timestamp 参数，单块控制在 90 以内保证总绑定参数 <= 91 < D1 100 上限
 const VARIANT_SNAPSHOT_CHUNK_SIZE = 90;
@@ -51,7 +51,13 @@ function buildProjectionInsertSql(filterSql = '') {
         ol.snapshot_image AS snapshot_image,
         ROW_NUMBER() OVER (
           PARTITION BY ol.variant_id
-          ORDER BY COALESCE(ol.updated_at, ol.created_at, o.updated_at, o.created_at, 0) DESC, ol.id DESC
+          ORDER BY
+            CASE
+              WHEN o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected') THEN 0
+              ELSE 1
+            END ASC,
+            COALESCE(ol.created_at, o.created_at, 0) DESC,
+            ol.id DESC
         ) AS rn
       FROM order_lines ol
       JOIN orders o ON o.id = ol.order_id
@@ -69,9 +75,9 @@ export class VariantSnapshotProjectionRefreshService {
 
   async refreshAll() {
     const timestamp = this.now();
-    // DELETE 与 INSERT 放入同一 batch 原子执行：
+    // DELETE 与 INSERT 放入同一原子 batch 执行：
     // 分开执行会让并发读者在两语句之间看到空投影
-    await this.db.batch([
+    await executeAtomicBatch(this.db, [
       this.db.prepare('DELETE FROM variant_snapshot_projection'),
       this.db.prepare(buildProjectionInsertSql()).bind(timestamp),
     ]);
@@ -86,7 +92,7 @@ export class VariantSnapshotProjectionRefreshService {
     const timestamp = this.now();
     for (const chunk of chunkArray(normalizedIds, VARIANT_SNAPSHOT_CHUNK_SIZE)) {
       const placeholders = inClause(chunk);
-      await this.db.batch([
+      await executeAtomicBatch(this.db, [
         this.db
           .prepare(`DELETE FROM variant_snapshot_projection WHERE variant_id IN ${placeholders}`)
           .bind(...chunk),

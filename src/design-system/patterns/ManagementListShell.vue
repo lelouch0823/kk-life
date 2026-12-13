@@ -1,6 +1,8 @@
 <template>
   <div class="min-w-0 space-y-5 sm:space-y-6">
     <PageHeader :title="title" :description="description">
+      <template v-if="$slots.title" #title><slot name="title" /></template>
+      <template v-if="$slots.description" #description><slot name="description" /></template>
       <template v-if="$slots.actions" #actions><slot name="actions" /></template>
     </PageHeader>
 

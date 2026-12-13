@@ -23,6 +23,9 @@ export async function findActiveBindingsByPreOrderIds({ db, preOrderIds = [] }) 
         `
         SELECT
           poi.pre_order_id,
+          poi.order_line_id,
+          poi.product_id,
+          poi.variant_id,
           poi.po_id,
           po.po_no,
           po.status AS po_status
@@ -56,12 +59,14 @@ export async function getLastPurchasePricesByVariant({ db, variantIds = [] }) {
         FROM purchase_order_items poi2
         JOIN purchase_orders po2 ON po2.id = poi2.po_id
         WHERE po2.status = 'completed'
+          AND COALESCE(poi2.received_qty, 0) > 0
           AND poi2.variant_id IN (${placeholders})
         GROUP BY poi2.variant_id
       ) latest
       JOIN purchase_order_items poi ON poi.variant_id = latest.variant_id
       JOIN purchase_orders po ON po.id = poi.po_id
       WHERE po.status = 'completed'
+        AND COALESCE(poi.received_qty, 0) > 0
         AND COALESCE(po.completed_at, po.updated_at, po.created_at, 0) = latest.latest_ts
     `
       )

@@ -1,6 +1,10 @@
 import { computed } from 'vue';
 import { useResource, type ApiResponse } from './useResource';
+import { useToast } from './useToast';
+import { useI18n } from './useI18n';
+import { useAppRefreshBus } from './useAppRefreshBus';
 import { API } from '@/utils/constants';
+import { extractErrorMessage } from '@/utils/api-helpers';
 
 // ============================================================
 // 类型定义
@@ -127,16 +131,24 @@ interface ProductExportParams {
 
 export function useProducts() {
     const resource = useResource<ProductListItem>(API.MANAGE_PRODUCTS);
+    const { addToast } = useToast();
+    const { t } = useI18n();
+    const { publishDomainRefresh } = useAppRefreshBus();
     const availableFilters = computed<ProductFilters>(() => {
       const lastFilters = resource.lastResponse.value?.filters as ProductFilters | undefined;
       return lastFilters || { brands: [], categories: [] };
     });
 
     const importProducts = async (items: ProductImportItem[], { importMode = 'replace' }: { importMode?: string } = {}): Promise<ApiResponse> => {
-        return resource.rawRequest('/batch', {
+        const res = await resource.rawRequest('/batch', {
             method: 'POST',
             body: JSON.stringify({ items, import_mode: importMode })
         });
+        if (res?.success || Number(res?.count || 0) > 0) {
+            resource.clearCache();
+            publishDomainRefresh('products');
+        }
+        return res;
     };
 
     const listProductsForExport = async ({
@@ -153,6 +165,7 @@ export function useProducts() {
         const params = new URLSearchParams({
             page: String(page || 1),
             limit: String(limit || 100),
+            includeFilters: 'false',
         });
         if (search) params.set('search', String(search));
         if (status) params.set('status', String(status));
@@ -261,21 +274,44 @@ export function useProducts() {
         });
     };
 
-    const createProductWithMeta = async (payload: Record<string, unknown>): Promise<ApiResponse> => {
+    const createProductWithMeta = async (
+        payload: Record<string, unknown>,
+        options: { idempotencyKey?: string } = {}
+    ): Promise<ApiResponse> => {
+        const headers: Record<string, string> = {};
+        if (options.idempotencyKey) {
+            headers['Idempotency-Key'] = options.idempotencyKey;
+        }
         const res = await resource.rawRequest('', {
             method: 'POST',
+            headers,
             body: JSON.stringify(payload),
         });
-        if (res?.success) resource.clearCache();
+        if (res?.success) {
+            resource.clearCache();
+            publishDomainRefresh('products');
+        }
         return res;
     };
 
-    const updateProductWithMeta = async (productId: string, payload: Record<string, unknown>): Promise<ApiResponse> => {
+    const updateProductWithMeta = async (
+        productId: string,
+        payload: Record<string, unknown>,
+        options: { idempotencyKey?: string } = {}
+    ): Promise<ApiResponse> => {
+        const headers: Record<string, string> = {};
+        if (options.idempotencyKey) {
+            headers['Idempotency-Key'] = options.idempotencyKey;
+        }
         const res = await resource.rawRequest(`/${productId}`, {
             method: 'PATCH',
+            headers,
             body: JSON.stringify(payload),
         });
-        if (res?.success) resource.clearCache();
+        if (res?.success) {
+            resource.clearCache();
+            publishDomainRefresh('products');
+        }
         return res;
     };
 
@@ -284,7 +320,10 @@ export function useProducts() {
             method: 'PATCH',
             body: JSON.stringify({ status }),
         });
-        if (res?.success) resource.clearCache();
+        if (res?.success) {
+            resource.clearCache();
+            publishDomainRefresh('products');
+        }
         return res;
     };
 
@@ -293,7 +332,10 @@ export function useProducts() {
             method: 'POST',
             body: JSON.stringify({ productIds, status }),
         });
-        if (res?.success) resource.clearCache();
+        if (res?.success) {
+            resource.clearCache();
+            publishDomainRefresh('products');
+        }
         return res;
     };
 
@@ -302,8 +344,61 @@ export function useProducts() {
             method: 'POST',
             body: JSON.stringify({ productIds, categoryId }),
         });
-        if (res?.success) resource.clearCache();
+        if (res?.success) {
+            resource.clearCache();
+            publishDomainRefresh('products');
+        }
         return res;
+    };
+
+    const createProduct = async (payload: Record<string, unknown>): Promise<ProductListItem | null> => {
+        const created = await resource.createItem(payload);
+        if (created) publishDomainRefresh('products');
+        return created;
+    };
+
+    const updateProduct = async (
+        id: string | number,
+        updates: Record<string, unknown>,
+        idKey?: string
+    ): Promise<boolean> => {
+        const ok = await resource.updateItem(id, updates, idKey);
+        if (ok) publishDomainRefresh('products');
+        return ok;
+    };
+
+    /**
+     * 删除商品：当目标商品不在当前分页缓存中（如以图搜图结果）时直接发 DELETE，避免静默返回 false
+     */
+    const deleteProduct = async (id: string | number, idKey: string = 'id'): Promise<boolean> => {
+        const inLocalList = resource.items.value.some((item) => item[idKey] === id);
+        if (inLocalList) {
+            const ok = await resource.deleteItem(id, idKey);
+            if (ok) publishDomainRefresh('products');
+            return ok;
+        }
+        try {
+            const res = await resource.rawRequest(`/${id}`, {
+                method: 'DELETE',
+            });
+            if (res?.success) {
+                addToast({ message: t('common.deleted'), type: 'success' });
+                resource.clearCache();
+                publishDomainRefresh('products');
+                return true;
+            }
+            addToast({
+                message: res?.error || res?.message || t('common.operationFailed'),
+                type: 'error',
+            });
+            return false;
+        } catch (e) {
+            addToast({
+                message: extractErrorMessage(e, t('common.networkError')),
+                type: 'error',
+            });
+            return false;
+        }
     };
 
     const suggestProducts = async (q: string = '', limit: number = 10): Promise<ApiResponse> => {
@@ -335,9 +430,10 @@ export function useProducts() {
         availableFilters,
         pagination: resource.pagination,
         loadProducts: resource.loadItems,
-        createProduct: resource.createItem,
-        updateProduct: resource.updateItem,
-        deleteProduct: resource.deleteItem,
+        clearCache: resource.clearCache,
+        createProduct,
+        updateProduct,
+        deleteProduct,
         importProducts,
         listProductsForExport,
         loadProduct,

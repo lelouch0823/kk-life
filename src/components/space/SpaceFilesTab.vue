@@ -80,7 +80,7 @@
             {{ t('spaceManager.cover') }}
           </div>
           <AppImage
-            v-if="file.mimeType?.startsWith('image/')"
+            v-if="isImage(file)"
             :src="file.url"
             :alt="file.name || t('space.spaceImages', '空间图片')"
             :blurhash="file.blurhash"
@@ -93,14 +93,14 @@
             class="flex size-full items-center justify-center bg-(--bg-card) text-xs font-bold text-(--text-muted) uppercase"
             :title="file.name || '-'"
           >
-            {{ file.name?.split('.').pop() }}
+            {{ getFileExt(file.name) }}
           </div>
           <div
-            class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+            class="absolute inset-0 flex items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-100 transition-opacity lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
           >
             <!-- Set as Cover Button -->
             <AppButton
-              v-if="canManage && file.mimeType?.startsWith('image/') && coverFileId !== file.id"
+              v-if="canManage && isImage(file) && coverFileId !== file.id"
               variant="primary"
               size="sm"
               class="!h-8 !w-8 rounded-full !px-0 shadow-sm [&_span]:contents"
@@ -131,6 +131,7 @@
 <script setup>
 import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { isImage } from '@/utils/formatters';
 import AppButton from '@/components/ui/AppButton.vue';
 import Tooltip from '@/components/ui/Tooltip.vue';
 import AppImage from '@/components/ui/AppImage.vue';
@@ -154,6 +155,12 @@ const props = defineProps({
 defineEmits(['addFiles', 'upload', 'setCover', 'remove']);
 
 const { t } = useI18n();
+
+const getFileExt = (name) => {
+  const safe = String(name || '');
+  const parts = safe.split('.');
+  return parts.length > 1 ? parts.pop().toUpperCase() : 'FILE';
+};
 
 const currentCoverFile = computed(() => {
   if (!props.coverFileId || !props.files) return null;

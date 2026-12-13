@@ -1,8 +1,10 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { OAuthRepository, hashSecret } from '../../../../../repositories/OAuthRepository.js';
 import { bytesToBase64Url } from '../../../../../api/utils/crypto.js';
 import { authMiddleware } from '../../../middleware/auth.js';
+import { errorHandler } from '../../../middleware/errorHandler.js';
 import oauthApp, { isSafeOAuthRedirectUri, verifySecret } from '../oauth.js';
 
 describe('OAuth secret verification', () => {
@@ -132,11 +134,18 @@ describe('OAuth 2.0 routes security (redirect URIs, authorize authz, PKCE, revok
             if (sql.includes('FROM oauth_clients WHERE client_id = ?')) {
               return stmt.params[0] === 'oc_pkce' ? clientRow : null;
             }
+            if (sql.includes('SELECT is_active FROM users WHERE id = ?')) {
+              return { is_active: 1 };
+            }
             if (sql.includes('FROM oauth_authorization_codes')) {
               return codeRows.find((r) => stmt.params.includes(r.code)) || null;
             }
-            if (sql.includes('FROM oauth_tokens WHERE access_token = ?')) {
-              return tokenRows.find((r) => r.access_token === stmt.params[0]) || null;
+            if (sql.includes('FROM oauth_tokens') && sql.includes('access_token = ?')) {
+              return (
+                tokenRows.find(
+                  (r) => r.access_token === stmt.params[0] && !r.revoked && clientRow.enabled === 1
+                ) || null
+              );
             }
             return null;
           },
@@ -335,6 +344,194 @@ describe('OAuth 2.0 routes security (redirect URIs, authorize authz, PKCE, revok
     } finally {
       revokeSpy.mockRestore();
       getClientSpy.mockRestore();
+    }
+  });
+
+  it('lists and revokes tokens by resolving client.clientId from primary key id and returns 404 when app is missing (B-P0-1)', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE oauth_clients (
+        id TEXT PRIMARY KEY,
+        client_id TEXT UNIQUE NOT NULL,
+        client_secret TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        redirect_uris TEXT NOT NULL,
+        grant_types TEXT NOT NULL,
+        scopes TEXT NOT NULL,
+        enabled INTEGER DEFAULT 1,
+        created_by TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE oauth_tokens (
+        id TEXT PRIMARY KEY,
+        access_token TEXT UNIQUE NOT NULL,
+        refresh_token TEXT UNIQUE,
+        client_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        scopes TEXT NOT NULL,
+        family_id TEXT,
+        expires_at INTEGER NOT NULL,
+        refresh_expires_at INTEGER,
+        revoked INTEGER DEFAULT 0,
+        revoked_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE audit_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT,
+        actor_type TEXT,
+        actor_id TEXT,
+        actor_name TEXT,
+        actor_role TEXT,
+        source_app TEXT,
+        request_id TEXT,
+        trace_id TEXT,
+        domain TEXT,
+        action TEXT NOT NULL,
+        result TEXT,
+        severity TEXT,
+        target_type TEXT,
+        target_id TEXT,
+        target_label TEXT,
+        summary TEXT,
+        payload TEXT,
+        changes_json TEXT,
+        metadata_json TEXT,
+        ip_address TEXT,
+        user_agent TEXT,
+        created_at INTEGER NOT NULL
+      );
+    `);
+
+    const db = {
+      prepare(sql) {
+        const stmt = {
+          params: [],
+          bind(...params) {
+            stmt.params = params;
+            return stmt;
+          },
+          async all() {
+            return { results: sqlite.prepare(sql).all(...stmt.params) };
+          },
+          async first() {
+            return sqlite.prepare(sql).get(...stmt.params) || null;
+          },
+          async run() {
+            const res = sqlite.prepare(sql).run(...stmt.params);
+            return { success: true, meta: { changes: Number(res.changes || 0) } };
+          },
+        };
+        return stmt;
+      },
+    };
+
+    try {
+      const repo = new OAuthRepository(db, { pepper: 'test-pepper' });
+      const client = await repo.createClient({
+        name: 'CRM Integration',
+        redirectUris: ['https://crm.example.com/callback'],
+        grantTypes: ['authorization_code', 'refresh_token'],
+        scopes: ['read'],
+        actorId: 'admin-1',
+      });
+      expect(client.id).not.toBe(client.clientId);
+      expect(client.clientId).toMatch(/^oc_/);
+
+      await repo.createToken({
+        clientId: client.clientId,
+        userId: 'admin-1',
+        scopes: ['read'],
+        accessToken: repo.generateAccessTokenValue(),
+        refreshToken: repo.generateRefreshTokenValue(),
+      });
+
+      const pendingTasks = [];
+      const executionCtx = {
+        waitUntil: (promise) => {
+          pendingTasks.push(promise);
+        },
+      };
+
+      const app = new Hono();
+      app.onError(errorHandler);
+      app.use('/api/manage/oauth/*', async (c, next) => {
+        c.set('user', { id: 'admin-1', name: 'Admin', type: 'admin', role: 'admin', permissions: ['admin:full'] });
+        await next();
+      });
+      app.route('/api/manage/oauth', oauthApp);
+
+      // 1. 不存在的应用返回 404
+      const missingListRes = await app.request(
+        'http://localhost/api/manage/oauth/apps/non-existent-id/tokens',
+        { method: 'GET' },
+        { DB: db },
+        executionCtx
+      );
+      expect(missingListRes.status).toBe(404);
+
+      const missingRevokeRes = await app.request(
+        'http://localhost/api/manage/oauth/apps/non-existent-id/revoke-tokens',
+        { method: 'POST' },
+        { DB: db },
+        executionCtx
+      );
+      expect(missingRevokeRes.status).toBe(404);
+
+      // 2. 使用主键 id 查出关联 client_id (oc_xxx) 的活跃令牌
+      const listRes = await app.request(
+        `http://localhost/api/manage/oauth/apps/${client.id}/tokens`,
+        { method: 'GET' },
+        { DB: db },
+        executionCtx
+      );
+      expect(listRes.status).toBe(200);
+      const listJson = await listRes.json();
+      expect(listJson.success).toBe(true);
+      expect(listJson.data).toHaveLength(1);
+      expect(listJson.data[0].clientId).toBe(client.clientId);
+
+      // 3. 使用主键 id 吊销该应用所有令牌并记录准确审计信息
+      const revokeRes = await app.request(
+        `http://localhost/api/manage/oauth/apps/${client.id}/revoke-tokens`,
+        { method: 'POST' },
+        { DB: db },
+        executionCtx
+      );
+      expect(revokeRes.status).toBe(200);
+      const revokeJson = await revokeRes.json();
+      expect(revokeJson.success).toBe(true);
+      expect(revokeJson.data.revokedCount).toBe(1);
+
+      await Promise.all(pendingTasks);
+
+      // 4. 吊销后活跃令牌列表清空，数据库行 revoked = 1
+      const listAfterRes = await app.request(
+        `http://localhost/api/manage/oauth/apps/${client.id}/tokens`,
+        { method: 'GET' },
+        { DB: db },
+        executionCtx
+      );
+      expect(listAfterRes.status).toBe(200);
+      expect((await listAfterRes.json()).data).toEqual([]);
+
+      const tokenRow = sqlite
+        .prepare('SELECT revoked FROM oauth_tokens WHERE client_id = ?')
+        .get(client.clientId);
+      expect(tokenRow.revoked).toBe(1);
+
+      // 5. 审计日志 target_id 保留 client.id，metadata 记录 clientId
+      const auditRow = sqlite
+        .prepare("SELECT target_id, metadata_json FROM audit_logs WHERE action = 'oauth.app.revoke_tokens'")
+        .get();
+      expect(auditRow.target_id).toBe(client.id);
+      const auditMeta = JSON.parse(auditRow.metadata_json);
+      expect(auditMeta.clientId).toBe(client.clientId);
+      expect(auditMeta.revokedCount).toBe(1);
+    } finally {
+      sqlite.close();
     }
   });
 });

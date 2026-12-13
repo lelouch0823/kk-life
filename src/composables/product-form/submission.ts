@@ -1,3 +1,6 @@
+import { extractErrorMessage } from '@/utils/api-helpers';
+import { createIdempotencyKeyTracker, type IdempotencyKeyTracker } from '@/utils/idempotency';
+
 interface ProductOption {
   id: string | null;
   name: string;
@@ -65,7 +68,11 @@ interface CreateProductFormSubmitHandlerOptions {
   imageObjects: { value: ImageObject[] };
   editMode: { value: boolean };
   initialData: { value: Record<string, unknown> | null };
-  t: (key: string, fallback?: string) => string;
+  t: (
+    key: string,
+    paramsOrFallback?: string | Record<string, unknown>,
+    extraParams?: Record<string, unknown>
+  ) => string;
   addToast: (options: { type: string; message: string }) => void;
   emit: (event: string, ...args: unknown[]) => void;
   incompleteVariantCount: { value: number };
@@ -74,12 +81,13 @@ interface CreateProductFormSubmitHandlerOptions {
   isSubmitActionActive: (requestId: number) => boolean;
   createProduct: (payload: Record<string, unknown>) => Promise<unknown>;
   updateProduct: (id: string, payload: Record<string, unknown>) => Promise<unknown>;
-  createProductWithMeta?: (payload: Record<string, unknown>) => Promise<unknown>;
-  updateProductWithMeta?: (id: string, payload: Record<string, unknown>) => Promise<unknown>;
+  createProductWithMeta?: (payload: Record<string, unknown>, options?: { idempotencyKey?: string }) => Promise<unknown>;
+  updateProductWithMeta?: (id: string, payload: Record<string, unknown>, options?: { idempotencyKey?: string }) => Promise<unknown>;
   formatSubmittedCurrency: (value: unknown) => string;
   isExistingVariantInEditMode: (editModeRef: { value: boolean }, variant: { id?: string }) => boolean;
   buildVariantSyncSummaryMessage: (sync: VariantSync, translate: unknown) => string;
   resolveActionErrorMessage: (error: unknown) => string;
+  idempotencyTracker?: IdempotencyKeyTracker;
 }
 
 /**
@@ -118,8 +126,7 @@ export function buildVariantSubmissionPayload(
   if (variant.options_values && Object.keys(variant.options_values).length > 0) {
     payloadVariant.options_values = variant.options_values;
   }
-  payloadVariant.image_id = variant.image_id ?? null;
-  if (Array.isArray(variant.images) && variant.images.length > 0) {
+  if (Array.isArray(variant.images)) {
     const normalizedImages = variant.images
       .map((img) => {
         if (typeof img === 'string') {
@@ -132,10 +139,14 @@ export function buildVariantSubmissionPayload(
           is_primary: img?.is_primary !== undefined ? img.is_primary : 0,
         };
       })
-      .filter(Boolean);
-    if (normalizedImages.length > 0) {
-      payloadVariant.images = normalizedImages;
-    }
+      .filter((entry): entry is { image_id: string; is_primary: unknown } => Boolean(entry));
+    // 显式保留空数组 []：允许清空变体最后一张图片并同步置空 image_id
+    payloadVariant.images = normalizedImages;
+    const primaryImage =
+      normalizedImages.find((entry) => Number(entry.is_primary) === 1) || normalizedImages[0];
+    payloadVariant.image_id = primaryImage ? primaryImage.image_id : null;
+  } else {
+    payloadVariant.image_id = variant.image_id ?? null;
   }
   if (Array.isArray(variant.upstream_codes)) {
     payloadVariant.upstream_codes = variant.upstream_codes
@@ -180,7 +191,7 @@ export function buildVariantSubmissionPayload(
 }
 
 export const createActionErrorMessageResolver = ({ t }: { t: (key: string, fallback?: string) => string }) => (error: unknown): string =>
-  (error as Error)?.message || (error as Record<string, string>)?.error || t('common.operationFailed');
+  extractErrorMessage(error, t('common.operationFailed'));
 
 export const normalizeProductFormMutationResult = (result: unknown): MutationResult => {
   if (result && typeof result === 'object' && Object.prototype.hasOwnProperty.call(result, 'success')) {
@@ -215,9 +226,26 @@ export function createProductFormSubmitHandler({
   isExistingVariantInEditMode,
   buildVariantSyncSummaryMessage,
   resolveActionErrorMessage,
+  idempotencyTracker,
 }: CreateProductFormSubmitHandlerOptions) {
+  const submitIdem = idempotencyTracker || createIdempotencyKeyTracker();
+
+  const isBlankOrInvalidNonNegativeNumber = (value: unknown): boolean => {
+    if (value === undefined || value === null || value === '') return true;
+    const n = Number(value);
+    return !Number.isFinite(n) || n < 0;
+  };
+
+  const isBlankOrInvalidNonNegativeInt = (value: unknown): boolean => {
+    if (value === undefined || value === null || value === '') return true;
+    const n = Number(value);
+    return !Number.isFinite(n) || !Number.isInteger(n) || n < 0;
+  };
+
   return async function handleSubmit(): Promise<void> {
-    if (!form.name) {
+    if (submitting.value) return;
+    const trimmedName = String(form.name || '').trim();
+    if (!trimmedName) {
       addToast({
         message: t('common.validation_error', '请填写必填项 (商品名称)'),
         type: 'error',
@@ -231,15 +259,28 @@ export function createProductFormSubmitHandler({
       });
       return;
     }
-    const invalidVariant = form.variants.find(
-      (variant) =>
+    if (form.variants.length > 200) {
+      addToast({
+        message: t(
+          'product.form.variants_limit_exceeded',
+          '单次最多支持 {max} 个变体，当前组合为 {count} 个，请减少规格选项',
+          { max: 200, count: form.variants.length }
+        ),
+        type: 'error',
+      });
+      return;
+    }
+    const invalidVariant = form.variants.find((variant) => {
+      const existingInEdit = isExistingVariantInEditMode(editMode, variant);
+      return (
         (!editMode.value && !String(variant.sku || '').trim()) ||
-        variant.price === undefined ||
-        variant.cost_price === undefined ||
-        variant.stock_quantity === undefined ||
-        variant.alert_threshold === undefined ||
+        isBlankOrInvalidNonNegativeNumber(variant.price) ||
+        isBlankOrInvalidNonNegativeNumber(variant.cost_price) ||
+        (!existingInEdit && isBlankOrInvalidNonNegativeInt(variant.stock_quantity)) ||
+        isBlankOrInvalidNonNegativeInt(variant.alert_threshold) ||
         !variant.status
-    );
+      );
+    });
     if (invalidVariant) {
       addToast({
         message: t(
@@ -266,14 +307,14 @@ export function createProductFormSubmitHandler({
     try {
       const currentImageIds = imageObjects.value.map((file) => file.id).filter(Boolean);
       const payload: Record<string, unknown> = {
-        name: form.name,
+        name: trimmedName,
         description: form.description,
         brand: form.brand,
         series: form.series,
         category: form.category,
         currency: formatSubmittedCurrency(form.currency),
-        spu: form.spu || undefined,
-        slug: form.slug || undefined,
+        spu: String(form.spu || '').trim() || undefined,
+        slug: String(form.slug || '').trim() || undefined,
         images: currentImageIds,
         options: form.options.map((option) => ({ name: option.name, values: option.values })),
         dimensions: form.options
@@ -293,15 +334,21 @@ export function createProductFormSubmitHandler({
         ),
       };
 
+      const idempotencyKey = submitIdem.resolve({
+        action: editMode.value ? 'update' : 'create',
+        productId: editMode.value ? initialData.value?.id : null,
+        payload,
+      });
+
       let response;
       if (editMode.value) {
         if (typeof updateProductWithMeta === 'function') {
-          response = await updateProductWithMeta(initialData.value?.id as string, payload);
+          response = await updateProductWithMeta(initialData.value?.id as string, payload, { idempotencyKey });
         } else {
           response = await updateProduct(initialData.value?.id as string, payload);
         }
       } else if (typeof createProductWithMeta === 'function') {
-        response = await createProductWithMeta(payload);
+        response = await createProductWithMeta(payload, { idempotencyKey });
       } else {
         response = await createProduct(payload);
       }
@@ -315,6 +362,8 @@ export function createProductFormSubmitHandler({
         });
         return;
       }
+
+      submitIdem.reset();
 
       if (normalized.variantSync) {
         addToast({
@@ -332,6 +381,11 @@ export function createProductFormSubmitHandler({
       emit('update:modelValue', false);
     } catch (error) {
       if (!isSubmitActionActive(requestId)) return;
+      // 明确 4xx 业务拒单后轮换幂等键，避免后端 failedReplay 永久锁死同参重试
+      const status = Number((error as { status?: unknown })?.status);
+      if (Number.isFinite(status) && status >= 400 && status < 500) {
+        submitIdem.reset();
+      }
       addToast({
         message: resolveActionErrorMessage(error),
         type: 'error',

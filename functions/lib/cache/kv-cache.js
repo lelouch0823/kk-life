@@ -1,21 +1,37 @@
 /**
  * KV 缓存工具
  * 用于缓存热点数据（品牌列表、品类列表、统计数据等）
- * 减少 D1 查询压力，提升响应速度
  *
- * SOTA: 使用 singleflight 模式防止缓存击穿
+ * SOTA 加固（CORE-11）：
+ * 1. 基于 `WeakMap<KVNamespace, Map>` 的跨实例 singleflight 池（防止按请求创建 KVCache 实例导致击穿）。
+ * 2. 写入路径统一经 `safeWaitUntil(executionCtx, ...)` 调度，杜绝 Workers 响应返回后浮动 Promise 被丢弃。
+ * 3. `data === undefined` 跳过写入，防止 `JSON.stringify(undefined)` 报错。
  */
+
+import { safeWaitUntil } from '../async/wait-until.js';
+
+const MAX_INFLIGHT_PER_KV = 512;
+const kvInflightPools = new WeakMap();
+
+function getInflightMapForKv(kv) {
+  let pool = kvInflightPools.get(kv);
+  if (!pool) {
+    pool = new Map();
+    kvInflightPools.set(kv, pool);
+  }
+  return pool;
+}
 
 /**
  * 创建 KV 缓存实例
  * @param {import('@cloudflare/workers-types').KVNamespace} kv
  * @param {Object} [options]
  * @param {number} [options.defaultTtl=300] 默认 TTL（秒）
+ * @param {any} [options.executionCtx=null] Workers ExecutionContext 或 Hono Context（用于 waitUntil 写缓存）
  * @returns {KVCache}
  */
-export function createKVCache(kv, { defaultTtl = 300 } = {}) {
+export function createKVCache(kv, { defaultTtl = 300, executionCtx = null } = {}) {
   if (!kv) {
-    // KV 不可用时返回空操作缓存（降级策略）
     return {
       async get(_key, fetcher) {
         return fetcher();
@@ -25,8 +41,7 @@ export function createKVCache(kv, { defaultTtl = 300 } = {}) {
     };
   }
 
-  // singleflight: 对同一 key 的并发 fetcher 调用合并为一次执行
-  const inflightRequests = new Map();
+  const inflightRequests = getInflightMapForKv(kv);
 
   return {
     /**
@@ -35,32 +50,43 @@ export function createKVCache(kv, { defaultTtl = 300 } = {}) {
      * @param {() => Promise<T>} fetcher 缓存未命中时的数据获取函数
      * @param {Object} [options]
      * @param {number} [options.ttl] TTL（秒），覆盖默认值
+     * @param {any} [options.executionCtx] 单次调用覆盖的 ExecutionContext
      * @returns {Promise<T>}
      */
-    async get(key, fetcher, { ttl = defaultTtl } = {}) {
+    async get(key, fetcher, { ttl = defaultTtl, executionCtx: callCtx = executionCtx } = {}) {
       try {
         const cached = await kv.get(key, 'json');
         if (cached !== null) return cached;
       } catch (err) {
-        console.warn(`[KVCache] Read error for key "${key}":`, err.message);
+        console.warn(`[KVCache] Read error for key "${key}":`, err?.message || err);
       }
 
-      // singleflight: 如果同一 key 已有请求在飞行中，复用该 Promise
       if (inflightRequests.has(key)) {
         return inflightRequests.get(key);
       }
 
-      const fetchPromise = fetcher().finally(() => {
-        inflightRequests.delete(key);
-      });
-      inflightRequests.set(key, fetchPromise);
+      const fetchPromise = Promise.resolve()
+        .then(() => fetcher())
+        .finally(() => {
+          inflightRequests.delete(key);
+        });
+
+      if (inflightRequests.size < MAX_INFLIGHT_PER_KV) {
+        inflightRequests.set(key, fetchPromise);
+      }
 
       const data = await fetchPromise;
 
-      // 异步写入，不阻塞返回
-      kv.put(key, JSON.stringify(data), { expirationTtl: ttl }).catch((err) => {
-        console.warn(`[KVCache] Write error for key "${key}":`, err.message);
-      });
+      if (data !== undefined) {
+        const serialized = JSON.stringify(data);
+        if (serialized !== undefined) {
+          safeWaitUntil(
+            callCtx,
+            () => kv.put(key, serialized, { expirationTtl: ttl }),
+            `kv-cache:${key}`
+          );
+        }
+      }
 
       return data;
     },
@@ -73,10 +99,13 @@ export function createKVCache(kv, { defaultTtl = 300 } = {}) {
      * @param {number} [options.ttl]
      */
     async set(key, data, { ttl = defaultTtl } = {}) {
+      if (data === undefined) return;
       try {
-        await kv.put(key, JSON.stringify(data), { expirationTtl: ttl });
+        const serialized = JSON.stringify(data);
+        if (serialized === undefined) return;
+        await kv.put(key, serialized, { expirationTtl: ttl });
       } catch (err) {
-        console.warn(`[KVCache] Write error for key "${key}":`, err.message);
+        console.warn(`[KVCache] Write error for key "${key}":`, err?.message || err);
       }
     },
 

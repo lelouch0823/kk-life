@@ -1,6 +1,7 @@
 <template>
   <Modal
     :model-value="true"
+    :labelled-by="modalTitleId"
     size="3xl"
     body-class="p-0 flex flex-col h-[85vh]"
     @update:model-value="$emit('close')"
@@ -11,6 +12,7 @@
         <div class="min-w-0">
           <div class="flex items-center gap-2">
             <h2
+              :id="modalTitleId"
               class="max-w-[16rem] truncate text-lg font-semibold text-(--text-main) sm:max-w-[26rem]"
               :title="spaceData?.name || t('spaceManager.detailTitle')"
             >
@@ -196,6 +198,7 @@ const emit = defineEmits(['close', 'updated', 'openSubspace']);
 const { loadSpace, updateSpace, addFilesToSpace, removeFilesFromSpace } = useSpaces();
 const { addToast } = useToast();
 const { t } = useI18n();
+const modalTitleId = `space-detail-title-${Math.random().toString(36).slice(2, 8)}`;
 
 const spaceData = ref(null);
 const showFileSelector = ref(false);

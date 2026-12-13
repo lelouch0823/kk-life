@@ -21,10 +21,6 @@ vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ addToast: vi.fn() }),
 }));
 
-vi.mock('@/composables/useSalesToken', () => ({
-  useSalesToken: () => ({ token: { value: 'sales-token' } }),
-}));
-
 vi.mock('@/composables/useLightbox', () => ({
   useLightbox: () => ({
     visible: false,

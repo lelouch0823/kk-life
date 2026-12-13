@@ -1,7 +1,11 @@
 <template>
   <ManagementListShell :title="t('erpSync.title')" :description="t('erpSync.connections')">
     <template #actions>
-      <AppButton variant="primary" @click="openCreateModal">
+      <AppButton
+        v-if="loadErrorCode !== ErrorCode.FORBIDDEN"
+        variant="primary"
+        @click="openCreateModal"
+      >
         <template #icon-left>
           <AppIcon name="plus" class="size-4" />
         </template>
@@ -10,8 +14,17 @@
     </template>
 
     <template #content>
+      <!-- 权限不足状态（ERP 同步仅限管理员 admin:full） -->
+      <PermissionDeniedState
+        v-if="loadErrorCode === ErrorCode.FORBIDDEN"
+        :title="t('erpSync.permissionDenied', '无权访问 ERP 同步')"
+        :description="loadError || t('erpSync.permissionDeniedDesc', '该功能仅对系统管理员开放')"
+        required-permission="admin:full"
+        @retry="loadConnections"
+      />
+
       <!-- 加载状态 -->
-      <div v-if="loading" class="space-y-4">
+      <div v-else-if="loading" class="space-y-4">
         <Skeleton v-for="i in 3" :key="i" class="h-28 rounded-2xl" />
       </div>
 
@@ -74,7 +87,7 @@
               <AppButton
                 variant="outline"
                 size="sm"
-                :disabled="syncingId === conn.id"
+                :disabled="syncingId !== null"
                 @click="testConnection(conn.id)"
               >
                 <template #icon-left>
@@ -151,40 +164,46 @@
 
       <!-- 同步日志弹窗 -->
       <Modal v-model="showLogsModal" :title="t('erpSync.logs.title')" size="3xl">
-        <table v-if="logs.length > 0" class="w-full text-sm">
-          <thead>
-            <tr class="border-b border-(--border-color) text-left text-xs text-(--text-muted)">
-              <th class="pb-2 pr-3">{{ t('erpSync.logs.entityType') }}</th>
-              <th class="pb-2 pr-3">{{ t('erpSync.logs.direction') }}</th>
-              <th class="pb-2 pr-3">{{ t('erpSync.logs.action') }}</th>
-              <th class="pb-2 pr-3">{{ t('erpSync.logs.status') }}</th>
-              <th class="pb-2 pr-3">{{ t('erpSync.logs.entityId') }}</th>
-              <th class="pb-2 pr-3">{{ t('erpSync.logs.error') }}</th>
-              <th class="pb-2">{{ t('erpSync.logs.createdAt') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="log in logs"
-              :key="log.id"
-              class="border-b border-(--border-color) last:border-0"
-            >
-              <td class="py-2 pr-3">{{ translatedLabel('erpSync.entity', log.entityType) }}</td>
-              <td class="py-2 pr-3">
-                {{ translatedLabel('erpSync.direction', log.direction) }}
-              </td>
-              <td class="py-2 pr-3">{{ translatedLabel('erpSync.action', log.action) }}</td>
-              <td class="py-2 pr-3">
-                <span :class="logStatusClass(log.status)">
-                  {{ translatedLabel('erpSync.logStatus', log.status) }}
-                </span>
-              </td>
-              <td class="py-2 pr-3 font-mono text-xs">{{ log.entityId || '-' }}</td>
-              <td class="py-2 pr-3 text-xs text-danger">{{ log.errorMessage || '-' }}</td>
-              <td class="py-2 text-xs text-(--text-muted)">{{ formatDate(log.createdAt) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-if="logsLoading" class="flex items-center justify-center py-8 text-sm text-(--text-muted)">
+          <AppIcon name="spinner" class="mr-2 size-4 animate-spin" />
+          {{ t('common.loading', '加载中...') }}
+        </div>
+        <div v-else-if="logs.length > 0" class="overflow-x-auto">
+          <table class="w-full min-w-[640px] text-sm">
+            <thead>
+              <tr class="border-b border-(--border-color) text-left text-xs text-(--text-muted)">
+                <th class="pb-2 pr-3">{{ t('erpSync.logs.entityType') }}</th>
+                <th class="pb-2 pr-3">{{ t('erpSync.logs.direction') }}</th>
+                <th class="pb-2 pr-3">{{ t('erpSync.logs.action') }}</th>
+                <th class="pb-2 pr-3">{{ t('erpSync.logs.status') }}</th>
+                <th class="pb-2 pr-3">{{ t('erpSync.logs.entityId') }}</th>
+                <th class="pb-2 pr-3">{{ t('erpSync.logs.error') }}</th>
+                <th class="pb-2">{{ t('erpSync.logs.createdAt') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="log in logs"
+                :key="log.id"
+                class="border-b border-(--border-color) last:border-0"
+              >
+                <td class="py-2 pr-3 whitespace-nowrap">{{ translatedLabel('erpSync.entity', log.entityType) }}</td>
+                <td class="py-2 pr-3 whitespace-nowrap">
+                  {{ translatedLabel('erpSync.direction', log.direction) }}
+                </td>
+                <td class="py-2 pr-3 whitespace-nowrap">{{ translatedLabel('erpSync.action', log.action) }}</td>
+                <td class="py-2 pr-3 whitespace-nowrap">
+                  <span :class="logStatusClass(log.status)">
+                    {{ translatedLabel('erpSync.logStatus', log.status) }}
+                  </span>
+                </td>
+                <td class="py-2 pr-3 font-mono text-xs">{{ log.entityId || '-' }}</td>
+                <td class="py-2 pr-3 text-xs text-danger">{{ log.errorMessage || '-' }}</td>
+                <td class="py-2 text-xs whitespace-nowrap text-(--text-muted)">{{ formatDate(log.createdAt) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div v-else class="py-8 text-center text-(--text-muted)">
           {{ t('erpSync.logs.noData') }}
         </div>
@@ -195,6 +214,8 @@
         v-model="showFormModal"
         :title="editingConnection ? t('erpSync.editConnection') : t('erpSync.addConnection')"
         size="lg"
+        :closable="!saving"
+        :close-on-backdrop="!saving"
       >
         <div class="space-y-4">
           <div>
@@ -214,6 +235,7 @@
             }}</label>
             <Select
               v-model="form.adapterType"
+              data-testid="erp-sync-adapter-select"
               :options="adapterTypeOptions"
               size="sm"
             />
@@ -235,6 +257,7 @@
             }}</label>
             <Select
               v-model="form.authType"
+              data-testid="erp-sync-auth-select"
               :options="authTypeOptions"
               size="sm"
             />
@@ -302,13 +325,31 @@
             }}</label>
             <Select
               v-model="form.syncDirection"
+              data-testid="erp-sync-direction-select"
               :options="syncDirectionOptions"
               size="sm"
             />
           </div>
+          <p
+            v-if="hasUnsupportedCapability"
+            data-testid="erp-sync-unsupported-capability-hint"
+            class="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-(--text-main)"
+          >
+            {{ t('erpSync.form.unsupportedCapabilityHint') }}
+          </p>
+          <label
+            v-if="editingConnection"
+            class="flex cursor-pointer items-center gap-2.5 pt-1"
+            data-testid="erp-sync-enabled-toggle"
+          >
+            <AppCheckbox v-model="form.enabled" />
+            <span class="text-sm text-(--text-main)">{{
+              form.enabled ? t('erpSync.enabled') : t('erpSync.disabled')
+            }}</span>
+          </label>
         </div>
         <template #footer>
-          <AppButton variant="outline" size="sm" @click="showFormModal = false">
+          <AppButton variant="outline" size="sm" :disabled="saving" @click="showFormModal = false">
             {{ t('erpSync.form.cancel') }}
           </AppButton>
           <AppButton variant="primary" size="sm" :disabled="saving" @click="saveConnection">
@@ -335,20 +376,25 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { ErrorCode } from '@/utils/error-codes';
+import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 import SyncRingButton from '@/components/ui/SyncRingButton.vue';
 import Select from '@/components/ui/Select.vue';
 import Modal from '@/components/ui/Modal.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
+import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { formatDate } from '@/utils/formatters';
 import { formatReadableLabel } from '@/utils/event-display';
@@ -356,14 +402,17 @@ import { formatReadableLabel } from '@/utils/event-display';
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetchJson } = useAuth();
+const { publishDomainRefresh, subscribeModule, getTopicVersion } = useAppRefreshBus();
 
 const connections = ref([]);
 const loading = ref(true);
-// 加载失败信息：非空时渲染错误态 + 重试，而非误显示为"还没有连接"的空状态
+// 加载失败信息：区分 403 权限不足与网络错误，而非误显示为空状态
 const loadError = ref('');
+const loadErrorCode = ref(null);
 const syncingId = ref(null);
 const stats = ref({});
 const logs = ref([]);
+const logsLoading = ref(false);
 const showLogsModal = ref(false);
 const showFormModal = ref(false);
 const editingConnection = ref(null);
@@ -371,6 +420,8 @@ const saving = ref(false);
 const showDeleteConfirm = ref(false);
 const deleting = ref(false);
 const deleteTargetId = ref(null);
+let loadReqId = 0;
+let logsReqId = 0;
 
 function createEmptyCredentials() {
   return {
@@ -390,6 +441,11 @@ function cloneConfig(config) {
   return JSON.parse(JSON.stringify(config));
 }
 
+// 与后端 functions/lib/hono/routes/manage/erp-sync.js 真实已实现能力集严格对齐
+const IMPLEMENTED_ADAPTER_TYPES = new Set(['generic']);
+const IMPLEMENTED_AUTH_TYPES = new Set(['api_key', 'basic']);
+const IMPLEMENTED_SYNC_DIRECTIONS = new Set(['push']);
+
 const form = ref({
   name: '',
   adapterType: 'generic',
@@ -397,28 +453,95 @@ const form = ref({
   authType: 'api_key',
   credentials: createEmptyCredentials(),
   config: {},
-  syncDirection: 'bidirectional',
+  syncDirection: 'push',
+  enabled: true,
 });
 
-const adapterTypeOptions = computed(() => [
-  { value: 'generic', label: t('erpSync.adapter.generic') },
-  { value: 'rest', label: t('erpSync.adapter.rest') },
-  { value: 'kingdee', label: t('erpSync.adapter.kingdee') },
-  { value: 'yonyou', label: t('erpSync.adapter.yonyou') },
-  { value: 'sap', label: t('erpSync.adapter.sap') },
-]);
+function formatComingSoonOptionLabel(label) {
+  return t('erpSync.optionComingSoon', '{label}（即将支持）', { label });
+}
 
-const authTypeOptions = computed(() => [
-  { value: 'api_key', label: t('erpSync.auth.api_key') },
-  { value: 'basic', label: t('erpSync.auth.basic') },
-  { value: 'oauth2', label: t('erpSync.auth.oauth2') },
-]);
+function appendLegacyOptionIfMissing(options, currentValue, labelNamespace) {
+  if (!currentValue || options.some((option) => option.value === currentValue)) {
+    return options;
+  }
+  return [
+    ...options,
+    {
+      value: currentValue,
+      label: formatComingSoonOptionLabel(translatedLabel(labelNamespace, currentValue)),
+      disabled: true,
+    },
+  ];
+}
 
-const syncDirectionOptions = computed(() => [
-  { value: 'bidirectional', label: t('erpSync.direction.bidirectional') },
-  { value: 'push', label: t('erpSync.direction.push') },
-  { value: 'pull', label: t('erpSync.direction.pull') },
-]);
+const adapterTypeOptions = computed(() =>
+  appendLegacyOptionIfMissing(
+    [
+      { value: 'generic', label: t('erpSync.adapter.generic') },
+      {
+        value: 'kingdee',
+        label: formatComingSoonOptionLabel(t('erpSync.adapter.kingdee')),
+        disabled: true,
+      },
+      {
+        value: 'yonyou',
+        label: formatComingSoonOptionLabel(t('erpSync.adapter.yonyou')),
+        disabled: true,
+      },
+      {
+        value: 'sap',
+        label: formatComingSoonOptionLabel(t('erpSync.adapter.sap')),
+        disabled: true,
+      },
+    ],
+    form.value.adapterType,
+    'erpSync.adapter'
+  )
+);
+
+const authTypeOptions = computed(() =>
+  appendLegacyOptionIfMissing(
+    [
+      { value: 'api_key', label: t('erpSync.auth.api_key') },
+      { value: 'basic', label: t('erpSync.auth.basic') },
+      {
+        value: 'oauth2',
+        label: formatComingSoonOptionLabel(t('erpSync.auth.oauth2')),
+        disabled: true,
+      },
+    ],
+    form.value.authType,
+    'erpSync.auth'
+  )
+);
+
+const syncDirectionOptions = computed(() =>
+  appendLegacyOptionIfMissing(
+    [
+      { value: 'push', label: t('erpSync.direction.push') },
+      {
+        value: 'pull',
+        label: formatComingSoonOptionLabel(t('erpSync.direction.pull')),
+        disabled: true,
+      },
+      {
+        value: 'bidirectional',
+        label: formatComingSoonOptionLabel(t('erpSync.direction.bidirectional')),
+        disabled: true,
+      },
+    ],
+    form.value.syncDirection,
+    'erpSync.direction'
+  )
+);
+
+const hasUnsupportedCapability = computed(
+  () =>
+    !IMPLEMENTED_ADAPTER_TYPES.has(form.value.adapterType) ||
+    !IMPLEMENTED_AUTH_TYPES.has(form.value.authType) ||
+    !IMPLEMENTED_SYNC_DIRECTIONS.has(form.value.syncDirection)
+);
 
 function resetForm() {
   form.value = {
@@ -428,7 +551,8 @@ function resetForm() {
     authType: 'api_key',
     credentials: createEmptyCredentials(),
     config: {},
-    syncDirection: 'bidirectional',
+    syncDirection: 'push',
+    enabled: true,
   };
   editingConnection.value = null;
 }
@@ -448,25 +572,36 @@ function openEditModal(conn) {
     // 不回填 credentials：列表接口仅返回脱敏标记，保持空串输入，未改动时提交省略 credentials
     credentials: createEmptyCredentials(),
     config: cloneConfig(conn.config),
-    syncDirection: conn.syncDirection || 'bidirectional',
+    syncDirection: conn.syncDirection || 'push',
+    enabled: conn.enabled !== false,
   };
   showFormModal.value = true;
 }
 
+let lastSettingsVersion = getTopicVersion('settings');
+
 async function loadConnections() {
+  const reqId = ++loadReqId;
   loading.value = true;
   loadError.value = '';
+  loadErrorCode.value = null;
   try {
     const data = await authFetchJson('/api/manage/erp-sync/connections');
+    if (reqId !== loadReqId) return;
     connections.value = data.data || [];
+    lastSettingsVersion = getTopicVersion('settings');
     // 加载每个连接的统计
     for (const conn of connections.value) {
       loadStats(conn.id);
     }
   } catch (err) {
-    loadError.value = err?.message || t('common.text.load_failed');
+    if (reqId !== loadReqId) return;
+    loadErrorCode.value = classifyError(err);
+    loadError.value = extractErrorMessage(err, t('common.text.load_failed'));
   } finally {
-    loading.value = false;
+    if (reqId === loadReqId) {
+      loading.value = false;
+    }
   }
 }
 
@@ -497,6 +632,7 @@ function buildCleanCredentials(authType, rawCredentials = {}) {
 }
 
 async function saveConnection() {
+  if (saving.value) return;
   // 必填校验：空名称/空地址直接拦截，避免保存出无法使用的连接
   if (!form.value.name.trim()) {
     addToast({ type: 'warning', message: t('erpSync.form.nameRequired') });
@@ -519,6 +655,7 @@ async function saveConnection() {
     };
 
     if (editingConnection.value) {
+      body.enabled = Boolean(form.value.enabled);
       if (Object.keys(cleanCredentials).length > 0) {
         body.credentials = cleanCredentials;
       }
@@ -536,10 +673,10 @@ async function saveConnection() {
       });
     }
     showFormModal.value = false;
-    addToast({ type: 'success', message: t('erpSync.form.save') });
+    addToast({ type: 'success', message: t('common.action.save_success', '保存成功') });
     await loadConnections();
   } catch (err) {
-    addToast({ type: 'error', message: err.message });
+    addToast({ type: 'error', message: extractErrorMessage(err, t('common.operationFailed')) });
   } finally {
     saving.value = false;
   }
@@ -555,18 +692,19 @@ async function confirmDelete() {
   deleting.value = true;
   try {
     await authFetchJson(`/api/manage/erp-sync/connections/${deleteTargetId.value}`, { method: 'DELETE' });
-    addToast({ type: 'success', message: t('erpSync.deleteConnection') });
+    addToast({ type: 'success', message: t('common.action.delete_success', '删除成功') });
     showDeleteConfirm.value = false;
     deleteTargetId.value = null;
     await loadConnections();
   } catch (err) {
-    addToast({ type: 'error', message: err.message });
+    addToast({ type: 'error', message: extractErrorMessage(err, t('common.operationFailed')) });
   } finally {
     deleting.value = false;
   }
 }
 
 async function testConnection(id) {
+  if (syncingId.value !== null) return;
   syncingId.value = id;
   try {
     const data = await authFetchJson(`/api/manage/erp-sync/connections/${id}/test`, { method: 'POST' });
@@ -575,14 +713,18 @@ async function testConnection(id) {
     } else {
       addToast({ type: 'error', message: data.data?.message || t('erpSync.actions.testFailed') });
     }
-  } catch {
-    addToast({ type: 'error', message: t('erpSync.actions.testFailed') });
+  } catch (err) {
+    addToast({
+      type: 'error',
+      message: extractErrorMessage(err, t('erpSync.actions.testFailed')),
+    });
   } finally {
     syncingId.value = null;
   }
 }
 
 async function triggerSync(id) {
+  if (syncingId.value !== null) return;
   syncingId.value = id;
   try {
     const data = await authFetchJson(`/api/manage/erp-sync/connections/${id}/sync`, {
@@ -592,28 +734,45 @@ async function triggerSync(id) {
     });
     if (data.data?.status === 'success') {
       addToast({ type: 'success', message: t('erpSync.actions.syncSuccess') });
+      publishDomainRefresh('all');
     } else {
       // 部分成功/失败必须给出与结果一致的反馈，不能复用"同步成功"文案
       addToast({
         type: 'warning',
         message: data.data?.message || t('erpSync.actions.syncFailed'),
       });
+      if (data.data?.status === 'partial') {
+        publishDomainRefresh('all');
+      }
     }
     await loadConnections();
-  } catch {
-    addToast({ type: 'error', message: t('erpSync.actions.syncFailed') });
+  } catch (err) {
+    addToast({
+      type: 'error',
+      message: extractErrorMessage(err, t('erpSync.actions.syncFailed')),
+    });
   } finally {
     syncingId.value = null;
   }
 }
 
 async function viewLogs(connId) {
+  const reqId = ++logsReqId;
+  logs.value = [];
+  logsLoading.value = true;
+  showLogsModal.value = true;
   try {
     const data = await authFetchJson(`/api/manage/erp-sync/logs?connectionId=${connId}&limit=50`);
+    if (reqId !== logsReqId) return;
     logs.value = data.data || [];
-    showLogsModal.value = true;
   } catch (err) {
-    addToast({ type: 'error', message: err.message });
+    if (reqId !== logsReqId) return;
+    showLogsModal.value = false;
+    addToast({ type: 'error', message: extractErrorMessage(err, t('common.loadFailed')) });
+  } finally {
+    if (reqId === logsReqId) {
+      logsLoading.value = false;
+    }
   }
 }
 
@@ -639,6 +798,11 @@ const ERP_SYNC_LABEL_KEYS = {
     kingdee: 'erpSync.adapter.kingdee',
     yonyou: 'erpSync.adapter.yonyou',
     sap: 'erpSync.adapter.sap',
+  },
+  'erpSync.auth': {
+    api_key: 'erpSync.auth.api_key',
+    basic: 'erpSync.auth.basic',
+    oauth2: 'erpSync.auth.oauth2',
   },
   'erpSync.direction': {
     push: 'erpSync.direction.push',
@@ -675,5 +839,42 @@ function translatedLabel(path, value) {
   return formatReadableLabel(value);
 }
 
-onMounted(loadConnections);
+let hasMountedOnce = false;
+let stopSettingsSubscription = null;
+
+const startRefreshSubscription = () => {
+  if (stopSettingsSubscription) return;
+  stopSettingsSubscription = subscribeModule('settings', () => {
+    if (!showFormModal.value && syncingId.value === null) {
+      void loadConnections();
+    }
+  });
+};
+
+const stopRefreshSubscription = () => {
+  stopSettingsSubscription?.();
+  stopSettingsSubscription = null;
+};
+
+onMounted(() => {
+  hasMountedOnce = true;
+  startRefreshSubscription();
+  void loadConnections();
+});
+
+onActivated(() => {
+  startRefreshSubscription();
+  if (!hasMountedOnce) return;
+  if (getTopicVersion('settings') !== lastSettingsVersion && !showFormModal.value) {
+    void loadConnections();
+  }
+});
+
+onDeactivated(() => {
+  stopRefreshSubscription();
+});
+
+onUnmounted(() => {
+  stopRefreshSubscription();
+});
 </script>

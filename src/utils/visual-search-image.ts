@@ -50,15 +50,16 @@ const ALLOWED_RAW_IMAGE_TYPES = new Set([
 ]);
 
 /**
- * 校验用户刚选取/拍摄的原始文件
+ * 校验用户刚选取/拍摄的原始文件（严格执行位图白名单，阻止 image/svg+xml 等脚本化图片）
  */
 export function validateRawImageFile(
   file: Pick<File, 'type' | 'size' | 'name'> | null | undefined
 ): { ok: true } | { ok: false; reason: 'MISSING' | 'INVALID_TYPE' | 'TOO_LARGE' } {
   if (!file) return { ok: false, reason: 'MISSING' };
-  const mime = String(file.type || '').trim().toLowerCase();
+  const rawMime = String(file.type || '').trim().toLowerCase();
+  const mime = rawMime.split(';')[0]?.trim() || '';
   const hasImageExt = /\.(jpe?g|png|webp|heic|heif)$/i.test(String(file.name || ''));
-  if (mime && !ALLOWED_RAW_IMAGE_TYPES.has(mime) && !mime.startsWith('image/')) {
+  if (mime && !ALLOWED_RAW_IMAGE_TYPES.has(mime)) {
     return { ok: false, reason: 'INVALID_TYPE' };
   }
   if (!mime && !hasImageExt) {

@@ -32,17 +32,25 @@ vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ addToast: mocks.addToast }),
 }));
 
-vi.mock('@/composables/usePayments', () => ({
-  usePayments: () => ({
-    payments: mocks.payments,
-    summary: mocks.summary,
-    loading: { value: false, __v_isRef: true },
-    adding: { value: false, __v_isRef: true },
-    loadPayments: mocks.loadPayments,
-    addPayment: mocks.addPayment,
-    deletePayment: mocks.deletePayment,
-  }),
-}));
+vi.mock('@/composables/usePayments', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    usePayments: () => ({
+      payments: mocks.payments,
+      summary: mocks.summary,
+      loading: { value: false, __v_isRef: true },
+      adding: { value: false, __v_isRef: true },
+      deleting: { value: false, __v_isRef: true },
+      loadFailed: { value: false, __v_isRef: true },
+      loadPayments: mocks.loadPayments,
+      addPayment: mocks.addPayment,
+      refundPayment: vi.fn(),
+      deletePayment: mocks.deletePayment,
+      resetPaymentIdempotency: vi.fn(),
+    }),
+  };
+});
 
 vi.mock('@/composables/useSpaces', () => ({
   useSpaces: () => ({

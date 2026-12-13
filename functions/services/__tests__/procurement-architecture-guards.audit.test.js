@@ -13,19 +13,21 @@ function countOccurrences(source, pattern) {
 }
 
 describe('procurement architecture guards', () => {
-  it('routes procurement command locking through the shared resource-lock helper', () => {
+  it('routes procurement command locking through the shared global lock-hierarchy helper', () => {
     const receiptSource = readSource('functions/services/OrderProcurementDomainService.js');
     const reversalSource = readSource(
       'functions/services/OrderProcurementReceiptReversalService.js'
     );
+    const shortageSource = readSource('functions/services/PurchaseOrderShortageClosureService.js');
+    const poServiceSource = readSource('functions/services/PurchaseOrderService.js');
 
-    expect(receiptSource).toContain("from './order-procurement-resource-locks.js'");
-    expect(receiptSource).toContain('acquireProcurementResourceLocks({');
+    for (const source of [receiptSource, reversalSource, shortageSource]) {
+      expect(source).toContain("from './order-procurement-resource-locks.js'");
+      expect(source).toContain('acquireProcurementLockHierarchy({');
+    }
     expect(receiptSource).not.toContain('purchase_receipt_item_lock');
-
-    expect(reversalSource).toContain("from './order-procurement-resource-locks.js'");
-    expect(reversalSource).toContain('acquireProcurementResourceLocks({');
     expect(reversalSource).not.toContain('purchase_receipt_reversal_lock');
+    expect(poServiceSource).toContain('withPurchaseOrderLock');
   });
 
   it('refreshes demand projections through the shared refresh service instead of direct repo writes', () => {
@@ -43,17 +45,19 @@ describe('procurement architecture guards', () => {
     }
   });
 
-  it('keeps reversal success guards pinned to source-fact writes only', () => {
+  it('enforces reversal success guards atomically via SQLite previous-write assertions without post-batch throws', () => {
     const reversalSource = readSource(
       'functions/services/OrderProcurementReceiptReversalService.js'
     );
 
-    // 3 处守卫分别钉在：PO 明细 received_qty、order_lines 投影、兼容采购聚合投影 ——
-    // 均为冲销自身的事实的写入；通知/缓存等派生副作用禁止参与成功守卫
-    expect(countOccurrences(reversalSource, /guardedStatementIndexes\.push\(/g)).toBe(3);
+    // 所有核心源事实写均紧跟 buildPreviousWriteAssertionStatement，在事务提交前由 SQLite 原子回滚，
+    // 禁止在 executeAtomicBatch 返回后再基于 guardedStatementIndexes 抛错破坏已提交幂等记录
+    expect(countOccurrences(reversalSource, /buildPreviousWriteAssertionStatement\(/g)).toBeGreaterThanOrEqual(6);
+    expect(reversalSource).toContain('executeAtomicBatch(');
     expect(reversalSource).toContain('buildPurchaseOrderItemReceivedQtyStatement');
     expect(reversalSource).toContain('buildOrderLineProjectionStatement');
     expect(reversalSource).toContain('buildCompatibilityOrderProcurementStatusStatement');
+    expect(reversalSource).not.toContain('guardedStatementIndexes');
     expect(reversalSource).not.toContain('notificationGuardResultIndexes');
     expect(reversalSource).not.toContain('cacheGuardResultIndexes');
   });

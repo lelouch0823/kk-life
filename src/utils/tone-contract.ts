@@ -1,4 +1,16 @@
-export const CANONICAL_TONES: readonly string[] = Object.freeze([
+export type CanonicalTone = 'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info';
+
+export interface ToneClassSet {
+  badge: string;
+  badgeOutline: string;
+  surface: string;
+  accentText: string;
+  iconSurface: string;
+  dot: string;
+  blob: string;
+}
+
+export const CANONICAL_TONES: readonly CanonicalTone[] = Object.freeze([
   'neutral',
   'primary',
   'success',
@@ -7,7 +19,7 @@ export const CANONICAL_TONES: readonly string[] = Object.freeze([
   'info',
 ]);
 
-const LEGACY_TONE_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+const LEGACY_TONE_ALIASES: Readonly<Record<string, CanonicalTone>> = Object.freeze({
   default: 'neutral',
   slate: 'neutral',
   blue: 'info',
@@ -21,10 +33,11 @@ const LEGACY_TONE_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   rose: 'danger',
 });
 
-const TONE_CLASS_SETS: Readonly<Record<string, Record<string, string>>> = Object.freeze({
+// 全部 badge / badgeOutline / accentText 均使用经过 WCAG 2.1 AA (>=4.5:1) 验证的 --color-*-text 语义前景
+const TONE_CLASS_SETS: Readonly<Record<CanonicalTone, ToneClassSet>> = Object.freeze({
   neutral: {
     badge: 'bg-(--bg-muted) text-(--text-secondary) border-(--border-color)',
-    badgeOutline: 'bg-transparent text-(--text-secondary) border-(--border-color)',
+    badgeOutline: 'bg-transparent text-(--text-secondary) border-(--border-control)',
     surface: 'border-(--border-color) bg-(--bg-card)',
     accentText: 'text-(--text-secondary)',
     iconSurface: 'bg-(--bg-muted) text-(--text-secondary)',
@@ -32,45 +45,45 @@ const TONE_CLASS_SETS: Readonly<Record<string, Record<string, string>>> = Object
     blob: 'bg-(--bg-muted)',
   },
   primary: {
-    badge: 'bg-(--color-primary-bg) text-primary border-primary/20',
-    badgeOutline: 'bg-transparent text-primary border-primary/30',
-    surface: 'border-primary/20 bg-(--color-primary-bg)',
+    badge: 'bg-(--color-primary-bg) text-(--color-primary-text) border-primary/25',
+    badgeOutline: 'bg-transparent text-(--color-primary-text) border-primary/40',
+    surface: 'border-primary/25 bg-(--color-primary-bg)',
     accentText: 'text-(--color-primary-text)',
     iconSurface: 'bg-(--color-primary-bg) text-(--color-primary-text)',
     dot: 'bg-primary',
     blob: 'bg-(--color-primary-bg)',
   },
   success: {
-    badge: 'bg-(--color-success-bg) text-(--color-success-text) border-success/20',
-    badgeOutline: 'bg-transparent text-success border-success/30',
-    surface: 'border-success/20 bg-(--color-success-bg)',
+    badge: 'bg-(--color-success-bg) text-(--color-success-text) border-(--border-success)',
+    badgeOutline: 'bg-transparent text-(--color-success-text) border-success/40',
+    surface: 'border-(--border-success) bg-(--color-success-bg)',
     accentText: 'text-(--color-success-text)',
     iconSurface: 'bg-(--color-success-bg) text-(--color-success-text)',
     dot: 'bg-success',
     blob: 'bg-(--color-success-bg)',
   },
   warning: {
-    badge: 'bg-(--color-warning-bg) text-(--color-warning-text) border-warning/20',
-    badgeOutline: 'bg-transparent text-warning border-warning/30',
-    surface: 'border-warning/20 bg-(--color-warning-bg)',
+    badge: 'bg-(--color-warning-bg) text-(--color-warning-text) border-(--border-warning)',
+    badgeOutline: 'bg-transparent text-(--color-warning-text) border-warning/40',
+    surface: 'border-(--border-warning) bg-(--color-warning-bg)',
     accentText: 'text-(--color-warning-text)',
     iconSurface: 'bg-(--color-warning-bg) text-(--color-warning-text)',
     dot: 'bg-warning',
     blob: 'bg-(--color-warning-bg)',
   },
   danger: {
-    badge: 'bg-(--color-danger-bg) text-(--color-danger-text) border-danger/20',
-    badgeOutline: 'bg-transparent text-danger border-danger/30',
-    surface: 'border-danger/20 bg-(--color-danger-bg)',
+    badge: 'bg-(--color-danger-bg) text-(--color-danger-text) border-(--border-danger)',
+    badgeOutline: 'bg-transparent text-(--color-danger-text) border-danger/40',
+    surface: 'border-(--border-danger) bg-(--color-danger-bg)',
     accentText: 'text-(--color-danger-text)',
     iconSurface: 'bg-(--color-danger-bg) text-(--color-danger-text)',
     dot: 'bg-danger',
     blob: 'bg-(--color-danger-bg)',
   },
   info: {
-    badge: 'bg-(--color-info-bg) text-(--color-info-text) border-info/20',
-    badgeOutline: 'bg-transparent text-info border-info/30',
-    surface: 'border-info/20 bg-(--color-info-bg)',
+    badge: 'bg-(--color-info-bg) text-(--color-info-text) border-(--border-info)',
+    badgeOutline: 'bg-transparent text-(--color-info-text) border-info/40',
+    surface: 'border-(--border-info) bg-(--color-info-bg)',
     accentText: 'text-(--color-info-text)',
     iconSurface: 'bg-(--color-info-bg) text-(--color-info-text)',
     dot: 'bg-info',
@@ -78,7 +91,7 @@ const TONE_CLASS_SETS: Readonly<Record<string, Record<string, string>>> = Object
   },
 });
 
-const STATUS_TONE_MAP: Readonly<Record<string, string>> = Object.freeze({
+const STATUS_TONE_MAP: Readonly<Record<string, CanonicalTone>> = Object.freeze({
   pending: 'warning',
   confirmed: 'info',
   production: 'primary',
@@ -92,17 +105,19 @@ const STATUS_TONE_MAP: Readonly<Record<string, string>> = Object.freeze({
   cancelled: 'neutral',
 });
 
-export function normalizeTone(tone: string = 'neutral'): string {
+export function normalizeTone(tone: string = 'neutral'): CanonicalTone {
   if (!tone) return 'neutral';
-  if (CANONICAL_TONES.includes(tone)) return tone;
+  if ((CANONICAL_TONES as readonly string[]).includes(tone)) {
+    return tone as CanonicalTone;
+  }
   return LEGACY_TONE_ALIASES[tone] || 'neutral';
 }
 
-export function getToneClasses(tone: string = 'neutral'): Record<string, string> {
+export function getToneClasses(tone: string = 'neutral'): ToneClassSet {
   return TONE_CLASS_SETS[normalizeTone(tone)] || TONE_CLASS_SETS.neutral;
 }
 
-export function getStatusTone(status: string): string {
+export function getStatusTone(status: string): CanonicalTone {
   return normalizeTone(STATUS_TONE_MAP[status] || 'neutral');
 }
 

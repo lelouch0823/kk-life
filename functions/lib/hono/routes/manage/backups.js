@@ -1,19 +1,67 @@
 import { Hono } from 'hono';
 import { requirePermission } from '../../middleware/auth.js';
 import { MSG } from '../../../../_shared/utils.js';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../../errors.js';
+import {
+  AppError,
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '../../errors.js';
 import { requireEntity } from '../../_shared/route-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { BackupRestoreService } from '../../../../services/BackupRestoreService.js';
 import { listAllBackupObjects } from '../../../../api/utils/backup-utils.js';
 
-const BACKUP_FILENAME_PATTERN = /^[a-zA-Z0-9_.-]+$/;
+const MANUAL_BACKUP_LOCK_KEY = 'backup:manual:lock';
+const MANUAL_BACKUP_LOCK_TTL_SECONDS = 120;
+const BACKUP_NAMESPACE_PATTERN = /^backup[_-][a-zA-Z0-9._-]+$/;
 
 function assertSafeBackupFilename(filename) {
-  if (!filename || !BACKUP_FILENAME_PATTERN.test(filename) || filename.includes('..')) {
-    throw new BadRequestError('无效的文件名');
+  const normalized = String(filename || '').trim();
+  if (
+    !normalized ||
+    normalized.includes('..') ||
+    normalized.includes('/') ||
+    normalized.includes('\\') ||
+    !BACKUP_NAMESPACE_PATTERN.test(normalized)
+  ) {
+    throw new BadRequestError('非法备份文件名（必须以 backup_ 或 backup- 开头且不含路径穿越字符）');
   }
+  return normalized;
+}
+
+function requireBackupBucket(env) {
+  if (!env?.R2_BACKUP_BUCKET) {
+    throw new AppError('Backup storage is not configured', 503, 'BACKUP_STORAGE_UNAVAILABLE');
+  }
+  return env.R2_BACKUP_BUCKET;
+}
+
+async function acquireManualBackupLock(env) {
+  const kv = env?.KV || env?.RATE_LIMIT_KV || null;
+  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+    return async () => {};
+  }
+  const existing = await kv.get(MANUAL_BACKUP_LOCK_KEY).catch(() => null);
+  if (existing) {
+    throw new ConflictError('已有备份任务正在执行，请稍后再试');
+  }
+  const lockToken = crypto.randomUUID();
+  await kv.put(MANUAL_BACKUP_LOCK_KEY, lockToken, {
+    expirationTtl: MANUAL_BACKUP_LOCK_TTL_SECONDS,
+  });
+  return async () => {
+    try {
+      const current = await kv.get(MANUAL_BACKUP_LOCK_KEY).catch(() => null);
+      if (current === lockToken && typeof kv.delete === 'function') {
+        await kv.delete(MANUAL_BACKUP_LOCK_KEY);
+      }
+    } catch {
+      // ignore lock release failure
+    }
+  };
 }
 
 const app = new Hono();
@@ -82,9 +130,10 @@ function buildRestoreAuditMetadata(result, extras = {}) {
  */
 app.get('/', requirePermission('admin:full'), async (c) => {
   const { env } = c;
+  const bucket = requireBackupBucket(env);
 
   // 列出 R2_BACKUP_BUCKET 中的备份文件（加 backup_ 前缀并分页遍历）
-  const objects = await listAllBackupObjects(env.R2_BACKUP_BUCKET, { prefix: 'backup_' });
+  const objects = await listAllBackupObjects(bucket, { prefix: 'backup_' });
 
   const backups = objects
     .map((obj) => ({
@@ -99,55 +148,81 @@ app.get('/', requirePermission('admin:full'), async (c) => {
 });
 
 /**
- * POST / - 创建新备份
+ * POST / - 创建新备份（含手动并发互斥锁）
  */
 app.post('/', requirePermission('admin:full'), async (c) => {
   const { env } = c;
-  const { performStreamingBackup } = await import('../../../../api/utils/backup-utils.js');
-  const { filename, key, compressedSize, originalSize, tables } = await performStreamingBackup(env);
-  scheduleAuditEvent(c, {
-    domain: 'backups',
-    action: 'backup.create',
-    result: 'success',
-    severity: 'critical',
-    targetType: 'backup',
-    targetId: key,
-    target_label: filename,
-    summary: `Created backup ${filename}`,
-    metadata: { size: compressedSize, originalSize, tables },
-  });
+  requireBackupBucket(env);
+  const releaseLock = await acquireManualBackupLock(env);
+  try {
+    const { performStreamingBackup } = await import('../../../../api/utils/backup-utils.js');
+    const { filename, key, compressedSize, originalSize, tables } = await performStreamingBackup(env);
+    scheduleAuditEvent(c, {
+      domain: 'backups',
+      action: 'backup.create',
+      result: 'success',
+      severity: 'critical',
+      targetType: 'backup',
+      targetId: key,
+      target_label: filename,
+      summary: `Created backup ${filename}`,
+      metadata: { size: compressedSize, originalSize, tables },
+    });
 
-  return c.json({
-    success: true,
-    message: MSG.COMMON.OP_SUCCESS,
-    data: {
-      filename,
-      key,
-      size: Number(compressedSize || 0),
-      originalSize: Number(originalSize || 0),
-      tables: Number(tables || 0),
-      note: 'Backup created successfully',
-    },
-  });
+    return c.json({
+      success: true,
+      message: MSG.COMMON.OP_SUCCESS,
+      data: {
+        filename,
+        key,
+        size: Number(compressedSize || 0),
+        originalSize: Number(originalSize || 0),
+        tables: Number(tables || 0),
+        note: 'Backup created successfully',
+      },
+    });
+  } finally {
+    await releaseLock();
+  }
 });
 
 /**
- * GET /[filename] - 下载备份
+ * GET /[filename] - 下载全库备份（CAT-11：强审计 critical + private, no-store 安全头）
  */
 app.get('/:filename', requirePermission('admin:full'), async (c) => {
   const { env } = c;
+  const bucket = requireBackupBucket(env);
   const filename = c.req.param('filename');
   assertSafeBackupFilename(filename);
   const object = await requireEntity(
-    env.R2_BACKUP_BUCKET.get(filename),
+    bucket.get(filename),
     () => new NotFoundError(MSG.COMMON.NOT_FOUND)
   );
 
+  const user = c.get('user');
+  scheduleAuditEvent(c, {
+    domain: 'backups',
+    action: 'backup.download',
+    result: 'success',
+    severity: 'critical',
+    targetType: 'backup',
+    targetId: filename,
+    target_label: filename,
+    summary: `Downloaded full database backup ${filename}`,
+    metadata: {
+      size: Number(object.size || 0),
+      downloadedBy: user?.id || null,
+    },
+  });
+
   const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set('etag', object.httpEtag);
+  object.writeHttpMetadata?.(headers);
+  if (object.httpEtag) {
+    headers.set('etag', object.httpEtag);
+  }
   headers.set('Content-Disposition', `attachment; filename="${filename}"`);
   headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Cache-Control', 'private, no-store, max-age=0');
 
   return new Response(object.body, { headers });
 });
@@ -250,9 +325,10 @@ app.post('/:filename/restore', requirePermission('admin:full'), async (c) => {
  */
 app.delete('/:filename', requirePermission('admin:full'), async (c) => {
   const { env } = c;
+  const bucket = requireBackupBucket(env);
   const filename = c.req.param('filename');
   assertSafeBackupFilename(filename);
-  await env.R2_BACKUP_BUCKET.delete(filename);
+  await bucket.delete(filename);
   scheduleAuditEvent(c, {
     domain: 'backups',
     action: 'backup.delete',
