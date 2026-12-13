@@ -136,16 +136,14 @@ TURNSTILE_SITE_KEY = "0x4AAAAAAGo_7NFhrEfmXhi4"
 # 允许的跨域来源（生产环境显式白名单）
 CORS_ORIGINS = "https://index.kaylaart.com,https://kk-life-32r.pages.dev"
 
-# 生产环境 KV 命名空间绑定
-# 运维提示（ARCH-04）：请在 Cloudflare Dashboard 为 AI_KV 创建独立 KV Namespace 并替换下方 id，
-# 避免 AI/以图搜图高频写入与安全鉴权/JWT 吊销 KV 共享每日写入配额。
+# 生产环境 KV 命名空间绑定（KV 与 AI_KV 已物理隔离）
 [[env.production.kv_namespaces]]
 binding = "KV"
 id = "2286642261a149b29d8dd755529b7f4b"
 
 [[env.production.kv_namespaces]]
 binding = "AI_KV"
-id = "2286642261a149b29d8dd755529b7f4b"
+id = "1d3be3aed30149c0909912f8bcc45b0f"
 
 # 生产环境 R2 存储桶绑定
 [[env.production.r2_buckets]]
@@ -262,7 +260,7 @@ id = "2286642261a149b29d8dd755529b7f4b"
 
 [[kv_namespaces]]
 binding = "AI_KV"
-id = "2286642261a149b29d8dd755529b7f4b"
+id = "1d3be3aed30149c0909912f8bcc45b0f"
 
 # Workers AI 绑定 (本地开发)
 [ai]
