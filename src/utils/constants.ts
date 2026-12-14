@@ -65,6 +65,8 @@ export const API = {
   MEMBER_SESSION_REVOKE: (id: string | number, sid: string | number) =>
     `${API_PREFIX}/members/${id}/sessions/${sid}`,
   MEMBER_FORCE_LOGOUT: (id: string | number) => `${API_PREFIX}/members/${id}/force-logout`,
+  MEMBER_TRANSFER_OWNERSHIP: (id: string | number) =>
+    `${API_PREFIX}/members/${id}/transfer-ownership`,
   STORES: `${API_PREFIX}/stores`,
   STORE_BY_ID: (id: string | number) => `${API_PREFIX}/stores/${id}`,
   STORE_TRANSFER_PEERS: `${API_PREFIX}/stores/transfer-peers`,

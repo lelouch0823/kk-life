@@ -28,7 +28,8 @@ function hasPermissionSync(permission: string): boolean {
 /**
  * 加载当前用户权限清单（四态机 + loadSeq 防乱序覆写）：
  * - 区分 idle / loading / ready / error，防止网络/5xx 瞬态故障与“明确无权限”混淆；
- * - 若登录或 /me 已在 currentUser.permissions 预水合且非强制刷新，直接复用免发冗余请求；
+ * - 始终以 `/api/v1/permissions/user` 返回的 OPA 展开后有效权限为准（不可用 `currentUser.permissions` 短路，
+ *   因为后者仅存放额外直授增量权限，不含角色模板展开权限）；
  * - force: true 发起新请求时推进 activeLoadSeq，旧慢请求返回自动丢弃。
  */
 async function loadPermissions({ force = false } = {}): Promise<string[]> {
@@ -48,18 +49,6 @@ async function loadPermissions({ force = false } = {}): Promise<string[]> {
 
   if (permissionsLoaded.value && !force) {
     return permissions.value;
-  }
-
-  // 若 currentUser 已携带有效权限列表且非强制刷新，直接同步水合消除重复请求
-  const prehydrated = auth.currentUser?.value?.permissions;
-  if (!force && Array.isArray(prehydrated) && prehydrated.length > 0) {
-    const normalized = normalizePermissions(prehydrated);
-    permissions.value = normalized;
-    permissionsLoaded.value = true;
-    permissionsLoading.value = false;
-    permissionStatus.value = 'ready';
-    permissionError.value = null;
-    return normalized;
   }
 
   if (inflightLoad && !force) {

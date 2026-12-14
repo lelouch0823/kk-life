@@ -76,6 +76,7 @@
               formatDate(order.createdAt, { hour: undefined, minute: undefined })
             }}</span>
             <AppButton
+              v-if="canManage"
               variant="secondary"
               size="sm"
               class="bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary"
@@ -111,6 +112,10 @@ defineProps({
   loading: {
     type: Boolean,
     default: false,
+  },
+  canManage: {
+    type: Boolean,
+    default: true,
   },
 });
 

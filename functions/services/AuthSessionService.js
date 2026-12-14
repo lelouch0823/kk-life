@@ -126,12 +126,14 @@ export class AuthSessionService {
       role: userRow.role,
       permissions,
       assignments,
+      isOwner: Boolean(userRow.is_owner),
     });
     const dataScope = resolveDataScope({
       id: userRow.id,
       role: cap.primaryRole,
       permissions,
       assignments,
+      isOwner: Boolean(userRow.is_owner),
     });
 
     const managedStores = assignments
@@ -155,6 +157,7 @@ export class AuthSessionService {
       assignments: cap.assignments,
       permissions,
       type: 'user',
+      isOwner: cap.isOwner,
       isActive: Boolean(userRow.is_active),
       mustChangePassword: Boolean(userRow.must_change_password),
       tokenVersion: Number(userRow.token_version || 1),
@@ -162,8 +165,10 @@ export class AuthSessionService {
         canAccessAdmin: cap.canAccessAdmin,
         canAccessSales: cap.canAccessSales,
         hasSalesRole: cap.hasSalesRole,
+        isOwner: cap.isOwner,
         isGlobalAdmin: cap.isGlobalAdmin,
         isGlobalManager: cap.isGlobalManager,
+        isBuyer: cap.isBuyer,
         isStoreManager: cap.isStoreManager,
         canViewCost: cap.canViewCost,
       },
@@ -184,6 +189,7 @@ export class AuthSessionService {
       .prepare(
         `SELECT id, username, password_hash, name, email, phone, primary_store_id, store,
                 role, permissions, is_active, must_change_password,
+                COALESCE(is_owner, 0) AS is_owner,
                 COALESCE(token_version, 1) AS token_version
          FROM users WHERE username = ? LIMIT 1`
       )
@@ -196,6 +202,7 @@ export class AuthSessionService {
       .prepare(
         `SELECT id, username, password_hash, name, email, phone, primary_store_id, store,
                 role, permissions, is_active, must_change_password,
+                COALESCE(is_owner, 0) AS is_owner,
                 COALESCE(token_version, 1) AS token_version
          FROM users WHERE phone = ? LIMIT 1`
       )
@@ -248,8 +255,11 @@ export class AuthSessionService {
         .prepare(
           `INSERT INTO users (
              id, username, password_hash, name, email, role, permissions,
-             created_at, updated_at, token_version, is_active, must_change_password
-           ) VALUES (?, ?, ?, ?, NULL, 'admin', '[]', ?, ?, 1, 1, 0)`
+             created_at, updated_at, token_version, is_active, must_change_password, is_owner
+           ) VALUES (
+             ?, ?, ?, ?, NULL, 'admin', '[]', ?, ?, 1, 1, 0,
+             CASE WHEN EXISTS (SELECT 1 FROM users WHERE is_owner = 1) THEN 0 ELSE 1 END
+           )`
         )
         .bind(id, basicUser, passwordHash, 'Administrator', timestamp, timestamp),
       this.db
@@ -331,6 +341,7 @@ export class AuthSessionService {
       .prepare(
         `SELECT id, username, password_hash, name, email, phone, primary_store_id, store,
                 role, permissions, is_active, must_change_password,
+                COALESCE(is_owner, 0) AS is_owner,
                 COALESCE(token_version, 1) AS token_version, wechat_openid
          FROM users
          WHERE wechat_openid = ?
@@ -463,6 +474,7 @@ export class AuthSessionService {
       .prepare(
         `SELECT id, username, name, email, phone, primary_store_id, store,
                 role, permissions, is_active, must_change_password,
+                COALESCE(is_owner, 0) AS is_owner,
                 COALESCE(token_version, 1) AS token_version
          FROM users WHERE id = ? LIMIT 1`
       )
@@ -559,6 +571,7 @@ export class AuthSessionService {
         `SELECT
            u.id, u.username, u.name, u.email, u.phone, u.primary_store_id, u.store,
            u.role, u.permissions, u.is_active, u.must_change_password,
+           COALESCE(u.is_owner, 0) AS is_owner,
            COALESCE(u.token_version, 1) AS token_version,
            us.id AS session_id,
            us.family_id AS session_family_id,

@@ -111,6 +111,24 @@
       </section>
 
       <section
+        v-if="!canRestore"
+        data-testid="backup-restore-owner-only-hint"
+        class="rounded-2xl border border-(--border-color) bg-(--bg-muted)/50 p-4 text-sm text-(--text-secondary)"
+      >
+        <div class="flex items-start gap-2">
+          <AppIcon name="lock-closed" class="mt-0.5 size-4 shrink-0 text-(--text-muted)" />
+          <p>
+            {{
+              t(
+                'settings.backup.restoreOwnerOnlyHint',
+                '仅系统主理人可执行备份恢复；普通超级管理员仍可执行创建、校验、试运行与下载。'
+              )
+            }}
+          </p>
+        </div>
+      </section>
+
+      <section
         class="rounded-2xl border border-warning/25 bg-warning/8 p-4 text-sm text-(--text-secondary)"
       >
         <div class="flex items-start gap-2">
@@ -145,6 +163,7 @@
         {{ t('settings.backup.dryRun', 'Dry Run') }}
       </AppButton>
       <AppButton
+        v-if="canRestore"
         variant="danger"
         data-testid="backup-restore-btn"
         :disabled="!backup || loading || result?.allowed === false"
@@ -208,6 +227,10 @@ const props = defineProps({
     type: String,
     default: null,
   },
+  canRestore: {
+    type: Boolean,
+    default: true,
+  },
 });
 
 const emit = defineEmits(['update:modelValue', 'validate', 'dry-run', 'restore']);
@@ -227,7 +250,7 @@ const restoreModeLabel = computed(() => {
 const restoreSummaryRows = computed(() => buildBackupRestoreSummaryRows(props.result));
 
 function handleRestoreConfirm() {
-  if (props.loading || props.result?.allowed === false) return;
+  if (!props.canRestore || props.loading || props.result?.allowed === false) return;
   awaitingRestoreFinish.value = true;
   emit('restore');
 }

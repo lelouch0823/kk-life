@@ -190,7 +190,7 @@
         </div>
 
         <OrderLineCommandPanel
-          v-if="mode === 'admin'"
+          v-if="mode === 'admin' && canManage"
           :line="line"
           :order-status="orderStatus"
           :delivery-status="deliveryStatus"
@@ -234,6 +234,10 @@ const props = defineProps({
       action: '',
       error: '',
     }),
+  },
+  canManage: {
+    type: Boolean,
+    default: true,
   },
 });
 

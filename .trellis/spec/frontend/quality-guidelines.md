@@ -29,6 +29,7 @@ This document captures regression-tested frontend conventions enforced across Vu
 8. PWA Runtime Cache Excludes Private APIs
 9. New Tabs Use Noopener Protection
 10. Member Self-Edit Locks Roles And Active Status
+11. Owner Hierarchy UI, Role Templates With Custom Permissions, And Read-Only Order Surface
 
 ---
 
@@ -387,3 +388,25 @@ emit('submit', { name: form.name, assignments, isActive: form.isActive });
 - Disable role buttons, store scope buttons, and active-status checkbox when `isSelf` is true, and show a clear bilingual notice explaining the handover rule.
 - Hide self-disable, self-delete, and self force-logout from the member list action sheet (self session revocation belongs in personal account security / `/api/v1/auth/logout-all`).
 - Add component unit tests covering both `isSelf: true` (locked controls + omitted payload fields) and `isSelf: false` (normal role/active editing).
+
+---
+
+## Convention: Owner Hierarchy UI, Role Templates With Custom Permissions, And Read-Only Order Surface
+
+**What**: Member management (`Members.vue` + `MemberFormModal.vue`), backup management (`BackupSettings.vue` + `BackupRestoreDialog.vue`), and order management (`OrderManager.vue` + `OrderWorkflowModal.vue` + `OrderDetail.vue`) must reflect Owner-only boundaries, role-template + incremental direct `permissions` editing, and `orders:read` vs `orders:manage` read-only separation.
+
+**Why**: Hiding non-permitted controls in the UI prevents confusing 403 errors (ordinary `admin` attempting to edit Owner/peer `admin` or restore backups, or `orders:read`-only buyers clicking write buttons), while showing template-included permissions alongside incremental custom grants makes permission composition transparent and auditable.
+
+**Required pattern**:
+
+- Pass `:is-owner="isOwner"` to `MemberFormModal.vue`; only expose the `admin` role template option when `isOwner` is true (or read-only when viewing an existing admin).
+- In `MemberFormModal.vue`, render an optional collapsible "Custom Extra Permissions" section for global-role members (loaded from `/api/v1/permissions`), displaying template-granted permissions as checked/disabled and only emitting truly incremental direct permissions in `payload.permissions` (never emitting `admin:full` or `users:write` for non-Owner actors, and always omitting `permissions` on `isSelf`).
+- In `Members.vue`, show an Owner badge on `row.isOwner`, hide management actions on Owner and peer `admin` rows for ordinary `admin`, and offer password-confirmed "Transfer Ownership" exclusively to Owner on active peer `admin` rows.
+- In `OrderManager.vue` and `OrderDetail.vue`, gate the route on `orders:read` and gate all mutations/exports on `hasPermission('orders:manage')`.
+- In backup UI (`BackupSettings.vue` and `BackupRestoreDialog.vue`), hide/disable destructive restore actions for non-Owner admins with a clear Owner-only notice banner; backup deletion (`DELETE /api/manage/backups/:filename`) is currently backend-only and must likewise gate on `isOwner` if ever exposed in UI.
+
+**Checklist**:
+
+- Verify `Members.vue` refreshes `currentUser` and effective OPA permissions via `checkAuth()` + `loadPermissions({ force: true })` immediately after ownership transfer.
+- Keep `zh-CN` and `en` locale keys symmetric (`pnpm qa:check-i18n`).
+- Add focused component tests for `MemberFormModal.vue` (Owner vs ordinary `admin` role options, template + custom direct `permissions` emission, and `isSelf` lock).

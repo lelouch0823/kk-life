@@ -1,7 +1,7 @@
-# 统一账号体系、多门店 Scoped RBAC 与成员管理 SOTA 架构设计（v3.0 终稿）
+# 统一账号体系、多门店 Scoped RBAC 与成员管理 SOTA 架构设计（v3.1 终稿）
 
-- **文档状态**：Final Architecture Spec（SOTA v3.0 — 含多门店治理、店长自治、防自降权与分仓库存可见性策略）
-- **更新日期**：2026-12-13
+- **文档状态**：Final Architecture Spec（SOTA v3.1 — 含唯一主理人 Owner 防夺权、8 角色模板 + 自定义附加权限、`buyer` 品牌买手采购、多门店治理与分仓库存可见性策略）
+- **更新日期**：2026-12-14
 - **适用范围**：`kk-life v2.0.0` 全栈（Cloudflare Pages/Workers + D1 + KV + OPA WASM + Vue 3 SPA）
 
 ---
@@ -10,7 +10,7 @@
 
 趁系统尚处开发期（生产库 `orders = 0`、`salespersons = 2`），本方案从第一性原理彻底重构账号、权限、多门店组织与成员管理体系，消除全部历史演进债：
 
-| 架构域 | 历史现状 / 妥协做法 | SOTA v3.0 终态设计 |
+| 架构域 | 历史现状 / 妥协做法 | SOTA v3.1 终态设计 |
 |---|---|---|
 | **身份真源** | 环境变量 `BASIC_USER` / `users` / `salespersons` 三轨割裂 | **唯一身份真源 `users`**：统一承载认证、多角色授权、会话与通用成员资料；环境变量降级为**一次性 First-Boot Bootstrap**（库内有活跃超管后永久失效） |
 | **组织与多门店** | 仅 `salespersons.store TEXT` 自由文本，订单实时 JOIN 易发生调岗业绩漂移 | **一等公民 `stores` 表 + `orders.store_id` 下单快照**：门店结构化治理、订单落库瞬间锁定归属门店与名称快照，调岗绝不污染历史财务报表 |
@@ -24,19 +24,21 @@
 
 ## 2. 多门店组织与产品信息架构（IA）
 
-### 2.1 组织模型与角色全景
+### 2.1 组织模型、身份模板（8 角色）与全站客户端/权限/可见性总览
 
-公司内每一个可登录的人都是**成员（Member）**，不存在“普通成员 vs 特殊管理”的割裂心智；组织权限由 `(role, scope_type, scope_id)` 自由组合：
+公司内每一个可登录的人都是**成员（Member）**，创建账号统一采用**「基础信息 → 选择身份模板（支持多模板叠加）→ 按需自定义附加权限（`users.permissions`）」**模式；全站采用唯一统一登录入口 `/login`，按角色自动分流管理后台（`/admin/*`）与销售工作台（`/sales/*`）：
 
-| 典型角色组合 | `user_role_assignments` 示例 | 可进工作台 | 数据范围与核心权限 |
-|---|---|---|---|
-| **总部超管（创始人）** | `(admin, global, '*')` | `/admin`（可预览 `/sales`） | 全站全部门店、商品/采购/成本/备份/审计/门店与全员管理；不挂 `sales` 则不污染一线业绩榜 |
-| **总部运营经理** | `(manager, global, '*')` | `/admin` | 全部门店订单、商品、客户、空间与成员读取/协调 |
-| **单店店长（兼开单）** | `(store_manager, store, 'st_hz')` + `(sales, store, 'st_hz')` | `/admin` + `/sales`（顶栏一键互切） | **管理端**：仅管理杭州天目里的纯 `sales` 销售、审/管本店订单与客户、看本店业绩与商品零售价（隐藏采购成本）；**销售端**：以杭州店身份选品开单 |
-| **区域多店督导** | `(store_manager, store, 'st_hz')` + `(store_manager, store, 'st_sh')` | `/admin`（顶栏门店切换器） | 自动聚合管理杭州 + 上海两家门店的销售、订单、客户与业绩 |
-| **一线销售顾问** | `(sales, store, 'st_hz')` | 仅 `/sales`（拦截 `/admin`） | 选品、以图搜图、开预订单、看本人订单与本人业绩 |
-| **跨店支援导购** | `(sales, store, 'st_hz')` + `(sales, store, 'st_sh')` | 仅 `/sales` | 下单时默认归属主门店（`primary_store_id`），可一键切换当前服务门店 |
-| **安全审计 / 只读** | `(auditor / viewer, global, '*')` | `/admin` 对应只读菜单 | 全局审计日志 / Outbox 运维 / 只读报表 |
+| 身份 / 模板角色 | 作用域 | 可进入客户端 & 默认落地页 | 双端互切 | 模板核心权限与特权边界 | 可查看页面、数据范围与脱敏边界 |
+|---|---|---|---|---|---|
+| **系统主理人（Owner）**<br>`admin` + `is_owner = 1`（全站唯一） | 全局 `*` | `/admin` + `/sales`<br>默认：`/admin/dashboard` | ✅ | 全站 `*`（`admin:full`）+ **4 项主理人专属红线**：任免/管理 `admin` 账号及直授 `admin:full` / `users:write`、凭密码移交主理人、数据库恢复（`restore`）、删除历史备份 | 全站全部页面与全量明细、采购成本与毛利（`canViewCost = true`）、全部在线设备/IP 与高危运维；免疫他人一切修改/停用/删除/踢下线操作 |
+| **超级管理员（`admin`）**<br>`is_owner = 0` | 全局 `*` | `/admin` + `/sales`<br>默认：`/admin/dashboard` | ✅ | 全站业务与日常运维 `*`（`admin:full`），但**无上述 4 项主理人红线**：不可碰 Owner 或其他 `admin`、不可授 `admin` / `admin:full` / `users:write`、不可删/覆写恢复备份 | 与主理人一致的全站可读范围（`canViewCost = true`），可管所有非 `admin` 成员、门店、系统设置、手动备份/校验/预演、ERP、OAuth、审计与 Outbox |
+| **总部运营（`manager`）** | 全局 `*` | 仅 `/admin`<br>默认：`/admin/dashboard` | 叠加 `sales` 可互切 | 文件/空间/商品/采购/盘点/订单（`orders:read + orders:manage`）/客户/应收/通知/统计读写；成员、门店、Webhook 只读 | 全门店业务读写与成本可见（`canViewCost = true`）；不可写成员/门店、不可进审计/设置/备份/ERP/OAuth |
+| **品牌买手 / 采购（`buyer`）** | 全局 `*` | 仅 `/admin`<br>默认：`/admin/goods-overview` | 叠加 `sales` 可互切 | `products:{read,manage}`（商品、订货总览、采购单、库存看板、盘点）、`files:{read,write}`、`folders:read`、`spaces:read`、`stores:read`、`notifications:{read,write}` | 全司供应链读写与采购成本可见（`canViewCost = true`）；默认隔离客户通讯录、订单明细、应收账款与全司毛利；**可按需附加 `orders:read` 仅只读查看订单列表/详情与定制备注（仍隔离客户通讯录、应收看板与导出）** |
+| **门店店长（`store_manager`）** | 门店 `store_id[]`（多店即区域督导） | 仅 `/admin`<br>默认：`/admin/dashboard` | 叠加 `sales` 可互切 | 所辖门店订单（`orders:read + orders:manage`）/客户/应收/统计/现货调拨 + 本店纯 `sales` 成员管理；商品/文件/空间/门店只读 | 严格按 `managedStores` 行级隔离；**`canViewCost = false`**（剥离成本、毛利、供应商）；裁剪他人跨店授权、直授权限、登录 IP/设备；跨店现货受全局/门店可见性开关控制 |
+| **销售顾问（`sales`）** | 门店 `store_id[]`（多店即跨店支援导购） | **仅 `/sales`**（访问 `/admin/*` 自动跳回 `/sales` 且 API 返回 403） | 叠加管理角色才可互切 | `portal:sales` | 选品、搜索/搜图、收藏夹、零售价与总仓+本店库存（跨店现货受可见性开关控制）、共享给自己的空间、**仅本人名下**预订单与个人业绩；零成本、零他人数据 |
+| **只读观察者（`viewer`）** | 全局 `*` | 仅 `/admin`<br>默认：`/admin/dashboard` | 叠加 `sales` 可互切 | 仪表盘/统计/文件/空间/商品/成员/门店/通知只读 | 全局只读 + **`canViewCost = false`**；默认不看订单/客户（可按需附加 `orders:read`） |
+| **安全审计员（`auditor`）** | 全局 `*` | 仅 `/admin`<br>默认：`/admin/audit-logs` | 叠加 `sales` 可互切 | `audit:read`、`audit:export` | 仅操作审计日志与 Outbox 队列只读查看（不可触发重放）；与业务数据完全隔离 |
+| **普通成员（`user`）** | 全局 `*` | 仅 `/admin`<br>默认：`/admin/files` | 叠加 `sales` 可互切 | `files:read`、`spaces:read`、`notifications:read` | 仅公共文件、共享空间与本人提醒只读（可按需附加细粒度只读权限） |
 
 ### 2.2 管理端侧边栏与页面结构
 
@@ -103,6 +105,7 @@ erDiagram
         TEXT store "展示冗余门店名(触发器同步)"
         TEXT role "主显示角色(最高优先级, 兼容旧只读)"
         TEXT permissions "额外直授权限 JSON 数组"
+        INTEGER is_owner "1=唯一系统主理人(部分唯一索引), 0=否"
         INTEGER is_active "1=启用, 0=禁用"
         INTEGER must_change_password "1=首登强制改密"
         INTEGER token_version "DEFAULT 1"
@@ -117,7 +120,7 @@ erDiagram
     user_role_assignments {
         TEXT id PK
         TEXT user_id FK "REFERENCES users(id) ON DELETE CASCADE"
-        TEXT role "admin|manager|store_manager|sales|viewer|auditor|user"
+        TEXT role "admin|manager|buyer|store_manager|sales|viewer|auditor|user"
         TEXT scope_type "global|store"
         TEXT scope_id "'*' 或 stores.id"
         TEXT granted_by
@@ -181,9 +184,9 @@ erDiagram
 
 ## 4. Scoped RBAC 权限体系、店长自治铁律与 OPA 真源
 
-### 4.1 角色定义与 OPA 策略升级（`policy/authz.rego` v3）
+### 4.1 角色定义与 OPA 策略升级（`policy/authz.rego` v3.1）
 
-安装 `opa` 并升级 `policy/authz.rego`，使 OPA 原生支持 **Scoped Assignment（角色 + 作用域）** 与 **委派管理校验**：
+OPA 策略（真实真源见 `policy/authz.rego` 与 `policy/metadata.json`）原生支持 **8 角色模板（含 `buyer`）**、**Scoped Assignment（角色 + 作用域）**、**委派管理防提权校验**、**`orders:read` / `orders:manage` 读写分离**与**全局直授权限作用域守卫**：
 
 ```rego
 package kk.authz
@@ -192,7 +195,7 @@ import rego.v1
 
 default allow := false
 
-# 全局与门店正交权限集
+# 8 角色模板正交权限集（与 policy/authz.rego 真源一致）
 role_permissions := {
   "admin": {"*"},
   "manager": {
@@ -201,25 +204,34 @@ role_permissions := {
     "notifications:read", "notifications:write",
     "folders:read", "folders:write", "folders:delete",
     "spaces:read", "spaces:manage",
-    "products:manage",
-    "orders:manage",
-    "customers:manage",
-    "users:read", "users:write",
+    "products:read", "products:manage",
+    "orders:read", "orders:manage",
+    "users:read",
     "stores:read",
     "webhooks:read",
     "stats:read"
   },
-  # 门店店长：仅在授权 store_id 作用域内生效
+  # 品牌买手 / 采购：全局供应链读写，默认隔离客户通讯录/订单/应收，可按需附加 orders:read
+  "buyer": {
+    "portal:admin",
+    "files:read", "files:write",
+    "folders:read",
+    "notifications:read", "notifications:write",
+    "spaces:read",
+    "products:read", "products:manage",
+    "stores:read"
+  },
+  # 门店店长：仅在授权 store_id 作用域内生效；users:write 受 delegated_target_roles_safe 限制仅可管纯 sales
   "store_manager": {
     "portal:admin",
-    "orders:store:manage",
-    "customers:store:manage",
-    "members:store:read",
-    "members:store:manage_sales",
-    "products:read",
-    "spaces:read",
+    "files:read",
     "notifications:read", "notifications:write",
-    "stats:store:read"
+    "spaces:read",
+    "products:read",
+    "orders:read", "orders:manage",
+    "users:read", "users:write",
+    "stores:read",
+    "stats:read"
   },
   # 一线销售顾问：零管理后台权限
   "sales": {
@@ -228,7 +240,7 @@ role_permissions := {
   "viewer": {
     "portal:admin",
     "files:read", "notifications:read", "spaces:read",
-    "users:read", "stores:read", "stats:read"
+    "products:read", "users:read", "stores:read", "stats:read"
   },
   "auditor": {
     "portal:admin",
@@ -240,86 +252,90 @@ role_permissions := {
   }
 }
 
-# 归一化授权列表（兼容旧 subject.role 单字段与新 subject.assignments 数组）
+store_scoped_roles := {"store_manager", "sales"}
+
+# 过滤非法角色、空/通配门店作用域与门店角色伪全局化
+is_invalid_assignment(a) if { not is_string(object.get(a, "role", null)) }
+is_invalid_assignment(a) if { r := object.get(a, "role", ""); is_string(r); not role_permissions[r] }
+is_invalid_assignment(a) if { store_scoped_roles[a.role]; object.get(a, "scope_type", "") != "store" }
+is_invalid_assignment(a) if { object.get(a, "scope_type", "") == "store"; object.get(a, "scope_id", "") == "" }
+is_invalid_assignment(a) if { object.get(a, "scope_type", "") == "store"; object.get(a, "scope_id", "") == "*" }
+
+# 归一化授权列表（已加载 assignments 且为空时严禁回退全局）
 normalized_assignments contains a if {
   some a in object.get(input.subject, "assignments", [])
+  not is_invalid_assignment(a)
 }
 normalized_assignments contains {"role": r, "scope_type": "global", "scope_id": "*"} if {
+  not object.get(input.subject, "assignments_loaded", false)
   count(object.get(input.subject, "assignments", [])) == 0
   r := object.get(input.subject, "role", "")
-  r != ""
+  is_string(r)
+  role_permissions[r]
+  not store_scoped_roles[r]
 }
 
-# 作用域匹配：global 覆盖一切；store 仅匹配指定 store_id（或无特定 store 资源的入口校验）
-scope_matches(assignment) if {
-  assignment.scope_type == "global"
+# 委派管理防提权：store_manager 执行 users:write 仅允许操作非空纯 {"sales"}
+delegated_target_roles_safe(_, action) if { action != "users:write" }
+delegated_target_roles_safe("admin", "users:write") if { true }
+delegated_target_roles_safe("store_manager", "users:write") if {
+  resource := object.get(input, "resource", {})
+  object.get(resource, "type", "") == "api_route"
+  not "target_roles" in object.keys(resource)
 }
-scope_matches(assignment) if {
-  assignment.scope_type == "store"
-  target_store := object.get(object.get(input, "resource", {}), "store_id", "")
-  target_store == ""
-}
-scope_matches(assignment) if {
-  assignment.scope_type == "store"
-  target_store := object.get(object.get(input, "resource", {}), "store_id", "")
-  target_store != ""
-  assignment.scope_id == target_store
-}
-
-# 委派管理防提权：store_manager 执行 members:store:manage_sales 时，目标角色仅允许纯 {"sales"}
-delegated_target_roles_safe(action) if {
-  action != "members:store:manage_sales"
-}
-delegated_target_roles_safe("members:store:manage_sales") if {
-  target_roles := object.get(object.get(input, "resource", {}), "target_roles", ["sales"])
+delegated_target_roles_safe("store_manager", "users:write") if {
+  target_roles := object.get(object.get(input, "resource", {}), "target_roles", [])
   count(target_roles) > 0
   every r in target_roles { r == "sales" }
 }
 
-has_role_wildcard if {
-  some a in normalized_assignments
-  a.scope_type == "global"
-  role_permissions[a.role]["*"]
-}
-
-has_scoped_role_permission if {
-  some a in normalized_assignments
-  role_permissions[a.role][input.action]
-  scope_matches(a)
-  delegated_target_roles_safe(input.action)
-}
+# 直授权限作用域守卫：仅允许持有合法全局角色的用户或匹配 scope 的 API Key 使用直授权限（orders:manage 单向蕴含 orders:read）
+direct_permission_grants(perm, action) if { perm == action }
+direct_permission_grants("orders:manage", "orders:read") if { true }
 
 has_direct_permission if {
   some perm in object.get(input.subject, "permissions", [])
-  perm == input.action
+  direct_permission_grants(perm, input.action)
+  direct_permission_scope_matches
 }
 
 allow if has_role_wildcard
-allow if has_scoped_role_permission
+allow if has_role_permission
 allow if has_direct_permission
 ```
 
-### 4.2 成员治理与防锁死的 5 条硬性安全边界（防越权、防提权、防泄密、防自锁死）
+### 4.2 成员治理与防锁死的 7 条硬性安全边界（防越权、防提权、防泄密、防夺权、防自锁死）
 
 1. **强制行级数据作用域（`ScopeContext`）**：
    - `resolveDataScope(user)` 由中间件注入 `c.set('dataScope', scope)`：
-     - 全局权限（`admin` / `manager` / `viewer` / `auditor`）→ `{ mode: 'global', storeIds: null, canViewCost: isAdminOrManager }`
+     - 全局写权限（`admin` / `manager`）→ `{ mode: 'global', storeIds: null, canViewCost: true, isGlobalWrite: true }`
+     - 全局供应链角色（`buyer`）→ `{ mode: 'global', storeIds: null, canViewCost: true, isGlobalWrite: false }`（严禁放入 `isGlobalWrite`，避免 `buyer + store_manager(A店)` 复合角色在订单/成员写操作上跨出 A 店；各业务路由按 `resolveActionScope(user, action)` 逐动作收敛）
      - 门店店长（仅含 `store_manager` 作用域）→ `{ mode: 'stores', storeIds: [...managedStoreIds], canViewCost: false }`
    - 所有受范围约束的查询（成员列表、订单列表、客户列表、门店业绩看板、通知）强制接收 `dataScope`，未传 `dataScope` 或 `storeIds` 为空一律 fail-closed 返回空集或拒绝。
    - 单实体读写（如 `GET/PATCH /api/manage/orders/:id`、`PATCH /api/manage/members/:id`）必须先校验目标实体的 `store_id` 属于 `dataScope.storeIds`，越界返回 `403 FORBIDDEN`。
 2. **严禁权限升级与跨级操作（Delegated Admin Guard）**：
    - 店长在「成员管理」仅允许操作**归属于自己所辖门店、且现有角色与目标角色均为纯 `sales`** 的成员；
    - 即使某总部高管或本店另一位店长也兼有本店 `sales` 角色，因其持有非 `sales` 角色，普通店长无权编辑、改密、禁用或踢下线该成员；
-   - 跨店调岗（将销售转去自己无权管辖的门店）仅限总部 `admin` / `manager`。
+   - 跨店调岗（将销售转去自己无权管辖的门店）仅限总部 `admin` / `manager`；
+   - **自定义附加直授权限（`users.permissions`）防提权护栏**：仅全局 `admin`/主理人可配置附加权限；普通 `admin` 严禁授予 `admin:full` 或 `users:write`；附加权限仅允许配置给具备全局角色模板的成员（纯门店角色不得附加全局直授权限，避免跨店作用域污染）。
 3. **敏感财务字段后端物理裁剪（`canViewCost = false`）**：
-   - 商品与订单接口在返回 DTO 前根据 `dataScope.canViewCost` 剥离采购成本价（`costPrice`）、毛利/毛利率、供应商与采购单关联字段，绝不靠前端隐藏。
+   - 商品、订单与统计接口在返回 DTO 前根据 `dataScope.canViewCost`（仅 `admin` / `manager` / `buyer` 为 `true`）物理剥离采购成本价（`costPrice`）、毛利/毛利率、供应商与采购单关联字段，绝不靠前端隐藏。
 4. **最后一位活跃超管防归零原子守卫（Atomic Last Active Admin Invariant）**：
    - 覆盖**全部**可能撤销、禁用或删除 `(admin, global, '*')` 授权的写路径（`/api/manage/members`、`/api/v1/users`、`/api/manage/salespersons`）；
    - 除前置快速校验外，**必须在同一 D1 `db.batch()` 写语句之后追加 `buildActiveGlobalAdminInvariantStatement(db)` 后置 SQL 原子断言**，保证即便两位超管在极端并发下同时互降/停用，数据库事务层仍严格保障 `COUNT(active global admin) >= 1`，断言失败整批原子回滚并返回 `409 CONFLICT`，彻底消除 TOCTOU 竞态。
 5. **严禁自改权与自停用（No Self-Role/Permission/Active Mutation）**：
-   - 任何登录主体（包括超级管理员）在成员或用户管理入口编辑**当前登录本人账号**时，仅允许修改基础资料（姓名、登录账号、手机号、邮箱）与密码，**严禁修改本人角色授权（`assignments` / `role`）、直授权限（`permissions`）与启用状态（`isActive`）**，且严禁删除本人账号（含经 `/api/manage/salespersons/:id` 联动禁用/删除自身统一账号），违规由后端直接返回 `400 BAD_REQUEST`；
-   - 前端「成员管理」编辑弹窗在 `isSelf` 模式下必须将角色授权矩阵、门店绑定与「启用中」开关设为只读锁定并给出明确原因提示，且提交 payload 显式省略受保护字段（避免无意义触发后端拒绝或吊销当前会话）；「更多操作」抽屉对本人隐藏停用、删除与强制全部下线入口；
-   - **超级管理员交接与灾难恢复原则**：严禁通过“允许自降后再走 Web 后门补建超管”的方式设计权限体系。超管卸任或转岗为普通销售时，必须执行双人交接流程：**先新建或提拔另一位超级管理员 → 新超管登录确认可用 → 由新超管调整或降级原账号**；极端灾难场景下的恢复仅允许运维侧通过受控 D1 CLI 执行。
+   - 任何登录主体（包括主理人与超级管理员）在成员或用户管理入口编辑**当前登录本人账号**时，仅允许修改基础资料（姓名、登录账号、手机号、邮箱）与密码，**严禁修改本人角色授权（`assignments` / `role`）、直授权限（`permissions`）与启用状态（`isActive`）**，且严禁删除本人账号（含经 `/api/manage/salespersons/:id` 联动禁用/删除自身统一账号），违规由后端直接返回 `400 BAD_REQUEST`；
+   - 前端「成员管理」编辑弹窗在 `isSelf` 模式下必须将角色授权矩阵、门店绑定、附加权限与「启用中」开关设为只读锁定并给出明确原因提示，且提交 payload 显式省略受保护字段；「更多操作」抽屉对本人隐藏停用、删除与强制全部下线入口。
+6. **唯一主理人（Owner）防夺权、买手角色约束与 4 项主权红线（Migrations `0124`–`0126`）**：
+   - `users` 表增设 `is_owner INTEGER NOT NULL DEFAULT 0 CHECK (is_owner IN (0, 1))` 与全局唯一部分索引 `idx_users_single_owner ON users(is_owner) WHERE is_owner = 1`，全库由数据库层硬约束最多 1 位主理人（First-Boot Bootstrap 自动置 1；存量库幂等将最早的活跃全局 `admin` 置 1）。
+   - **4 项主理人专属红线**（后端实时读取 D1 `users.is_owner` 强校验，杜绝 JWT 过期窗口残留；非 Owner 一律返回 `403 FORBIDDEN`）：
+     1. **主理人免疫与 `admin` 任免独占**：非主理人（含普通 `admin`）绝对不可编辑、改密、降权、停用、删除、查看设备、踢下线或重置令牌于主理人或其他普通 `admin` 账号，也不可创建/授予 `admin` 角色或直授 `admin:full` / `users:write`；
+     2. **显式移交主理人**：`POST /api/manage/members/:id/transfer-ownership` 仅当前启用主理人可调用，须校验当前密码，目标须为启用中的全局 `admin` 且非本人；在单次 `db.batch()` 内原子执行「原 Owner `is_owner = 0`（+ `changes() = 1`）→ 目标 `is_owner = 1`（+ `changes() = 1`）→ `buildActiveGlobalOwnerInvariantStatement(db)`」，记录 `critical` 审计日志 `member.ownership.transfer`；
+     3. **数据库恢复（覆盖全库）**：`POST /api/manage/backups/:filename/restore` 仅主理人可执行，防止普通 `admin` 用旧备份覆盖回滚主理人身份与审计记录；
+     4. **删除历史备份**：`DELETE /api/manage/backups/:filename` 仅主理人可执行，防止销毁灾难恢复底稿（普通 `admin` 仍可列表、新建备份、下载、校验与 `dry-run` 演练）。
+   - **主理人卸任标准流程**：先新建或提拔接任 `admin` → 凭密码执行「移交主理人」→ 原主理人自动转为普通 `admin` → 由新主理人按需调整原账号角色或停用；严禁留存 Web 建超管后门。
+7. **订单只读（`orders:read`）与读写（`orders:manage`）分离**：
+   - `/api/manage/orders` 读接口（列表、统计、详情、物流、收款记录）仅需 `orders:read`，导出（`GET /export`）与全部写接口需 `orders:manage`；客户通讯录（`/api/manage/customers`）与应收看板（`/api/manage/receivables`）保持 `orders:manage`，保障买手附加 `orders:read` 时仅能只读核对订单备注而不泄露客户通讯录与应收账款。
 
 ---
 
@@ -397,6 +413,7 @@ allow if has_direct_permission
   - `GET /api/manage/members`（支持 `search`、`role`、`storeId`、`isActive`、分页，附带 `assignments[]`、`orderCount`、`activeSessionCount`）
   - `POST /api/manage/members`、`GET /api/manage/members/:id`、`PATCH /api/manage/members/:id`、`DELETE /api/manage/members/:id`
   - `GET /api/manage/members/:id/sessions`、`DELETE /api/manage/members/:id/sessions/:sid`、`POST /api/manage/members/:id/force-logout`
+  - `POST /api/manage/members/:id/transfer-ownership`（仅主理人可用，需密码复验，原子移交唯一主理人身份）
 - **门店管理**：
   - `GET /api/manage/stores`（总部返回全部门店；店长/销售返回自己归属的门店）
   - `POST /api/manage/stores`、`PATCH /api/manage/stores/:id`、`DELETE /api/manage/stores/:id`（仅总部 `admin` / `stores:manage`，存在关联订单或成员时禁止物理删除仅可停用）

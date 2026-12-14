@@ -190,13 +190,14 @@ export interface StoreRow {
 export type MemberRole =
   | 'admin'
   | 'manager'
+  | 'buyer'
   | 'store_manager'
   | 'sales'
   | 'viewer'
   | 'auditor'
   | 'user';
 
-/** 统一用户实体（数据库原始行，与 migrations/0001..0118 一致） */
+/** 统一用户实体（数据库原始行，与 migrations/0001..0124 一致） */
 export interface UserRow {
   id: string;
   username: string;
@@ -217,6 +218,7 @@ export interface UserRow {
   last_login_at: number | null;
   last_login_ip: string | null;
   last_login_device: string | null;
+  is_owner: number;
 }
 
 /** Scoped RBAC 角色作用域授权行（user_role_assignments 表） */

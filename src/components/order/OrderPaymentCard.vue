@@ -3,7 +3,7 @@
     <!-- 标题栏 -->
     <div class="mb-4 flex items-center justify-between gap-2">
       <h3 class="text-primary text-sm font-medium">{{ t('order.payment.title') }}</h3>
-      <div class="flex items-center gap-3">
+      <div v-if="canManage" class="flex items-center gap-3">
         <AppButton
           v-if="!showAddForm && refundableAmount > 0"
           data-testid="payment-open-refund"
@@ -79,7 +79,7 @@
     </div>
 
     <!-- 添加付款/退款表单 -->
-    <div v-if="showAddForm" data-testid="payment-form" class="mb-4 rounded-2xl border border-(--border-color) p-4">
+    <div v-if="canManage && showAddForm" data-testid="payment-form" class="mb-4 rounded-2xl border border-(--border-color) p-4">
       <div
         data-testid="payment-form-title"
         class="mb-3 text-sm font-medium"
@@ -200,6 +200,7 @@
           </div>
         </div>
         <AppButton
+          v-if="canManage"
           variant="ghost"
           size="sm"
           class="ml-2 text-danger hover:text-danger/80"
@@ -277,11 +278,13 @@ const props = withDefaults(
     orderStatus?: string;
     initialPayments?: Payment[] | null;
     initialSummary?: Partial<PaymentSummary> | null;
+    canManage?: boolean;
   }>(),
   {
     orderStatus: '',
     initialPayments: null,
     initialSummary: null,
+    canManage: true,
   }
 );
 
@@ -329,6 +332,7 @@ const refundableAmount = computed(() =>
 );
 
 function openForm(mode: PaymentFormMode): void {
+  if (!props.canManage) return;
   if (mode === 'payment' && isPaymentBlocked.value) return;
   formMode.value = mode;
   showAddForm.value = true;
@@ -422,7 +426,7 @@ function getMethodLabel(method: string): string {
  * 提交付款或退款
  */
 async function handleSubmit(): Promise<void> {
-  if (!isValid.value || adding.value) return;
+  if (!props.canManage || !isValid.value || adding.value) return;
 
   const payload = {
     amount: Math.round(parsedAmount.value * 100) / 100,
@@ -443,7 +447,7 @@ async function handleSubmit(): Promise<void> {
  * 删除付款记录
  */
 function handleDelete(paymentId: string): void {
-  if (deleting.value) return;
+  if (!props.canManage || deleting.value) return;
   askConfirm({
     title: t('common.confirmTitle'),
     message: t('order.payment.deleteConfirm'),

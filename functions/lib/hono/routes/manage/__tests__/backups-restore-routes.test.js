@@ -23,7 +23,23 @@ vi.mock('../../../_shared/audit-helpers.js', async () => {
 
 import backupsApp from '../backups.js';
 
-function createApp(user = { id: 'admin-1', name: 'Admin', role: 'admin', type: 'admin' }) {
+function createOwnerStubDb(isOwner = true) {
+  return {
+    prepare: () => ({
+      bind: () => ({
+        first: async () => ({
+          is_owner: isOwner ? 1 : 0,
+          is_active: 1,
+          has_global_admin: 1,
+        }),
+      }),
+    }),
+  };
+}
+
+function createApp(
+  user = { id: 'admin-1', name: 'Admin', role: 'admin', type: 'user', isOwner: true }
+) {
   const app = new Hono();
   app.onError((err, c) =>
     c.json(
@@ -42,6 +58,7 @@ function createApp(user = { id: 'admin-1', name: 'Admin', role: 'admin', type: '
 function createEnv({
   environment = 'development',
   branch = 'feature/restore',
+  isOwner = true,
   object = {
     key: 'backup-2026-04-18.zip',
     size: 4096,
@@ -52,6 +69,7 @@ function createEnv({
   return {
     ENVIRONMENT: environment,
     CF_PAGES_BRANCH: branch,
+    DB: createOwnerStubDb(isOwner),
     R2_BACKUP_BUCKET: {
       head: vi.fn(async () => object),
     },
@@ -274,5 +292,78 @@ describe('manage backup restore routes', () => {
     );
     expect(validateBad.status).toBe(400);
     expect(headSpy).not.toHaveBeenCalled();
+  });
+
+  it('blocks non-owner ordinary admin on restore and delete while allowing validate, dry-run, and list', async () => {
+    const ordinaryAdmin = {
+      id: 'admin-2',
+      name: 'Ordinary Admin',
+      role: 'admin',
+      type: 'user',
+      isOwner: false,
+    };
+    const app = createApp(ordinaryAdmin);
+    const deleteSpy = vi.fn();
+    const env = {
+      ...createEnv({ environment: 'preview', branch: 'preview', isOwner: false }),
+      R2_BACKUP_BUCKET: {
+        head: vi.fn(async () => ({
+          key: 'backup-2026-04-18.zip',
+          size: 4096,
+          uploaded: new Date('2026-04-18T12:00:00.000Z'),
+          httpEtag: 'etag-1',
+        })),
+        delete: deleteSpy,
+      },
+    };
+
+    const validateRes = await app.request(
+      'http://localhost/api/manage/backups/backup-2026-04-18.zip/validate',
+      { method: 'POST' },
+      env,
+      { waitUntil: vi.fn() }
+    );
+    expect(validateRes.status).toBe(200);
+
+    const dryRunRes = await app.request(
+      'http://localhost/api/manage/backups/backup-2026-04-18.zip/dry-run',
+      { method: 'POST' },
+      env,
+      { waitUntil: vi.fn() }
+    );
+    expect(dryRunRes.status).toBe(200);
+
+    const restoreRes = await app.request(
+      'http://localhost/api/manage/backups/backup-2026-04-18.zip/restore',
+      { method: 'POST' },
+      env,
+      { waitUntil: vi.fn() }
+    );
+    expect(restoreRes.status).toBe(403);
+
+    const deleteRes = await app.request(
+      'http://localhost/api/manage/backups/backup-2026-04-18.zip',
+      { method: 'DELETE' },
+      env,
+      { waitUntil: vi.fn() }
+    );
+    expect(deleteRes.status).toBe(403);
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // 即使在远端环境下 API Key 拥有与主理人相同 ID 与 admin:full，也绝不可通过主理人守卫
+    const apiKeyApp = createApp({
+      id: 'admin-1',
+      name: 'CI Key',
+      type: 'api_key',
+      permissions: ['admin:full'],
+      isOwner: true,
+    });
+    const apiKeyRestoreRes = await apiKeyApp.request(
+      'http://localhost/api/manage/backups/backup-2026-04-18.zip/restore',
+      { method: 'POST' },
+      createEnv({ environment: 'preview', branch: 'preview', isOwner: true }),
+      { waitUntil: vi.fn() }
+    );
+    expect(apiKeyRestoreRes.status).toBe(403);
   });
 });

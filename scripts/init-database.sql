@@ -1081,6 +1081,7 @@ CREATE TABLE IF NOT EXISTS user_role_assignments (
     role TEXT NOT NULL CHECK(role IN (
         'admin',
         'manager',
+        'buyer',
         'store_manager',
         'sales',
         'viewer',
@@ -1138,7 +1139,8 @@ CREATE TABLE IF NOT EXISTS users (
     wechat_openid TEXT,
     last_login_at INTEGER,
     last_login_ip TEXT,
-    last_login_device TEXT
+    last_login_device TEXT,
+    is_owner INTEGER NOT NULL DEFAULT 0 CHECK (is_owner IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS variant_audit_logs (
@@ -1842,6 +1844,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_wechat_openid_unique ON users(wechat
 CREATE INDEX IF NOT EXISTS idx_users_active_created ON users(is_active, created_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_users_primary_store ON users(primary_store_id) WHERE primary_store_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_owner ON users(is_owner) WHERE is_owner = 1;
 
 CREATE INDEX IF NOT EXISTS idx_ura_scope_role ON user_role_assignments(scope_type, scope_id, role, user_id);
 

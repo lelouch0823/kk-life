@@ -68,4 +68,42 @@ describe('BackupRestoreDialog', () => {
     expect(text).not.toContain('"environment"');
     expect(text).not.toContain('"checkedTables"');
   });
+
+  it('hides restore button and shows owner-only notice when canRestore is false', async () => {
+    const module = await import('../BackupRestoreDialog.vue');
+    const BackupRestoreDialog = module.default;
+
+    const wrapper = mount(BackupRestoreDialog, {
+      props: {
+        modelValue: true,
+        canRestore: false,
+        backup: { name: 'backup-2026-04-18.zip' },
+        result: {
+          environment: 'preview',
+          mode: 'validate',
+          allowed: true,
+        },
+      },
+      global: {
+        stubs: {
+          Modal: {
+            props: ['modelValue', 'title'],
+            template: `
+              <section v-if="modelValue">
+                <h2>{{ title }}</h2>
+                <slot />
+                <footer><slot name="footer" /></footer>
+              </section>
+            `,
+          },
+          ConfirmDialog: { template: '<div />' },
+          AppButton: { template: '<button><slot /></button>' },
+          AppIcon: { template: '<i />' },
+        },
+      },
+    });
+
+    expect(wrapper.find('[data-testid="backup-restore-btn"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="backup-restore-owner-only-hint"]').exists()).toBe(true);
+  });
 });

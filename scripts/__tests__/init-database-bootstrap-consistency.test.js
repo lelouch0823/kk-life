@@ -451,6 +451,33 @@ describe('SQLite full migration replay and bootstrap parity', () => {
     expect(migrated.indexes).toContain('idx_ai_action_sessions_idempotency_key');
     expect(migrated.indexes).toContain('idx_email_delivery_logs_created_at');
 
+    // 验证 0124 唯一主理人（Owner）列与唯一部分索引已同步
+    expect(migrated.columnsByTable.users.map((c) => c.name)).toContain('is_owner');
+    expect(migrated.indexes).toContain('idx_users_single_owner');
+
+    // 验证 0125 user_role_assignments 表 CHECK 约束包含 buyer 且 0126 全部 4 个投影触发器双库一致
+    const migratedUraSql = String(
+      migratedDb
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_role_assignments'")
+        .get()?.sql || ''
+    );
+    const bootstrapUraSql = String(
+      bootstrapDb
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_role_assignments'")
+        .get()?.sql || ''
+    );
+    expect(migratedUraSql).toContain("'buyer'");
+    expect(bootstrapUraSql).toContain("'buyer'");
+    for (const triggerName of [
+      'trg_users_sync_salesperson_projection',
+      'trg_ura_sync_salesperson_active_ai',
+      'trg_ura_sync_salesperson_active_au',
+      'trg_ura_sync_salesperson_active_ad',
+    ]) {
+      expect(migrated.triggers).toContain(triggerName);
+      expect(bootstrapped.triggers).toContain(triggerName);
+    }
+
     // 验证 idx_vuc_system_code_norm_active 已升级为唯一索引
     const vucUniqueIdx = migratedDb
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_vuc_system_code_norm_active'")

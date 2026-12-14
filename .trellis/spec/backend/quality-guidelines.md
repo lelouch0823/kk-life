@@ -25,6 +25,7 @@ This document captures concrete, regression-tested backend engineering contracts
 5. Backend External Boundary And Archived Data Hardening
 6. Runtime JS Module Loading And Public Share JSON Validation
 7. Member Self-Mutation Lock And Atomic Last-Admin Guard
+8. Owner Hierarchy, Buyer Role, And Scoped Custom Direct Permissions
 
 ---
 
@@ -604,5 +605,83 @@ try {
     throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
   }
   throw err;
+}
+```
+
+---
+
+## Scenario: Owner Hierarchy, Buyer Role, And Scoped Custom Direct Permissions
+
+### 1. Scope / Trigger
+
+- Trigger: Backend changes touching `users.is_owner`, admin appointment/management, ownership transfer, backup restore/delete authorization, OPA role templates (`buyer`), `orders:read` vs `orders:manage` separation, or custom direct `users.permissions` grants.
+- Applies to: `migrations/0124_user_owner_hierarchy.sql`, `migrations/0125_user_role_assignments_buyer_role.sql`, `migrations/0126_user_role_assignments_projection_triggers.sql`, `policy/authz.rego`, `policy/metadata.json`, `functions/lib/db/assertions.js`, `functions/lib/hono/_shared/owner-guard.js`, `functions/lib/hono/_shared/data-scope.js`, `functions/services/AuthSessionService.js`, `functions/api/utils/auth.js`, `functions/services/MemberService.js`, `functions/lib/hono/routes/manage/{members,backups,salespersons}.js`, `functions/lib/hono/routes/manage/orders/index.js`, and `functions/lib/hono/routes/v1/{auth,users}.js`.
+- Reason: Flat peer `admin` accounts allow a newly created admin to lock out or delete the founder or overwrite the database via backup restore, while granting raw global direct permissions to store-scoped users leaks cross-store access.
+
+### 2. Signatures
+
+- Schema: `users.is_owner INTEGER NOT NULL DEFAULT 0 CHECK (is_owner IN (0, 1))` + unique partial index `idx_users_single_owner ON users(is_owner) WHERE is_owner = 1`.
+- Atomic owner invariant: `buildActiveGlobalOwnerInvariantStatement(db) -> D1PreparedStatement` (`functions/lib/db/assertions.js`).
+- Ownership transfer API: `POST /api/manage/members/:id/transfer-ownership` with JSON `{ currentPassword: string }`.
+- Order read/write split: `GET /api/manage/orders/{,stats,:id,:id/logistics,:id/payments}` -> `requirePermission('orders:read')`; `GET /api/manage/orders/export` and all mutating order/line/payment routes -> `requirePermission('orders:manage')`.
+- Destructive backup endpoints: `POST /api/manage/backups/:filename/restore` and `DELETE /api/manage/backups/:filename` require live DB `is_owner = 1` in addition to `admin:full`.
+
+### 3. Contracts
+
+- **Single authoritative Owner check**: All Owner-only guards must verify `users.is_owner = 1` against live D1 (not solely cached JWT claims) so ownership transfer takes effect immediately with zero token-TTL residual window.
+- **4 Owner-only boundaries**:
+  1. Only the active global Owner may create/grant `admin` role, grant `admin:full` or `users:write` direct permission, or mutate/reset-password/list-sessions/revoke-session/force-logout/disable/delete another `admin` (or Owner) across `/api/manage/members`, `/api/v1/users`, and `/api/manage/salespersons`.
+  2. No non-Owner actor (including ordinary `admin`) may mutate or access sessions of the Owner account (`403`).
+  3. Only the active global Owner may transfer ownership via `POST /api/manage/members/:id/transfer-ownership`, requiring valid `currentPassword`, target `id !== actor.id`, and target being an active global `admin`. The batch must demote current Owner (`is_owner = 0`) before promoting target (`is_owner = 1`), guard each write with `changes() = 1`, and finish with `buildActiveGlobalOwnerInvariantStatement(db)`.
+  4. Only the active global Owner may execute `POST /api/manage/backups/:filename/restore` and `DELETE /api/manage/backups/:filename` (`403` for ordinary `admin`); ordinary `admin` retains list, create, download, validate, and dry-run.
+- **Custom direct permissions (`users.permissions`) boundary**:
+  - Only global `admin`/Owner may set direct permissions; ordinary `admin` is forbidden from granting `admin:full` or `users:write` (`403`).
+  - Direct permissions may only be attached to accounts that hold at least one global role assignment (such as `buyer`, `manager`, `viewer`, `auditor`, `user`, `admin`); attaching direct permissions to pure store-scoped accounts (`store_manager` / `sales` only) is rejected (`400`) to prevent implicit global scope escalation.
+- **`buyer` role contract**:
+  - Global role with `portal:admin`, `products:{read,manage}`, `files:{read,write}`, `folders:read`, `spaces:read`, `stores:read`, `notifications:{read,write}`, `canViewCost = true`, and `defaultHome = '/admin/goods-overview'`.
+  - Must NOT be included in `isGlobalWrite` in `data-scope.js`, so composite `buyer(global) + store_manager(storeA)` remains strictly scoped to `storeA` on `orders:manage` / `users:write`.
+
+### 4. Validation & Error Matrix
+
+- Non-Owner attempts any write/session/token action on Owner -> `ForbiddenError` (`403`).
+- Ordinary `admin` attempts to create/grant `admin`, grant `admin:full` / `users:write` direct permission, or mutate/delete/session-manage another `admin` -> `ForbiddenError` (`403`).
+- Ordinary `admin` calls backup `restore` or `DELETE /api/manage/backups/:filename` -> `ForbiddenError` (`403`).
+- Non-Owner calls `transfer-ownership` -> `ForbiddenError` (`403`).
+- Owner calls `transfer-ownership` with wrong password, self target, inactive target, or non-admin target -> `BadRequestError` (`400`; missing target `404`).
+- Concurrent state change during `transfer-ownership` batch -> `ConflictError` (`409`) with full rollback preserving existing Owner.
+- Assigning non-empty direct `permissions` to a pure store-scoped member -> `BadRequestError` (`400`).
+- `buyer` without `orders:read` calls `GET /api/manage/orders` -> `403`; `buyer` with direct `orders:read` calls `GET /api/manage/orders/:id` -> `200`, calls `PATCH /api/manage/orders/:id` / `GET /api/manage/orders/export` / `GET /api/manage/customers` -> `403`.
+
+### 5. Good/Base/Bad Cases
+
+- Good: Owner creates ordinary `admin` B, transfers ownership to B with valid password, then new Owner B demotes former Owner A to `sales` -> succeeds cleanly while strictly 1 active Owner exists throughout.
+- Good: Ordinary `admin` B creates a `buyer` with custom direct `permissions: ['orders:read']`; buyer lands on `/admin/goods-overview`, creates purchase orders, inspects order details read-only, and gets `403` on order edits, export, customers, and receivables.
+- Bad: Ordinary `admin` B disables or deletes Owner A, promotes a `user` via `permissions: ['admin:full']`, or triggers `POST /api/manage/backups/:filename/restore`.
+- Bad: Putting `buyer` into `isGlobalWrite`, allowing `buyer(global) + store_manager(storeA)` to manage orders in `storeB`.
+
+### 6. Tests Required
+
+- OPA Rego tests (`policy/tests/authz_test.rego`) covering `buyer`, `orders:read` vs `orders:manage`, and composite `buyer + store_manager` store isolation.
+- `init-database-bootstrap-consistency.test.js` asserting `users.is_owner`, `idx_users_single_owner`, `user_role_assignments` `buyer` CHECK constraint, and projection triggers parity across `0124`–`0126` and `init-database.sql`.
+- Real SQLite integration tests covering: Owner bootstrap & migration backfill, ordinary `admin` blocked (`403`) from touching Owner/peer `admin`/granting `admin` or `admin:full` or `users:write`/restoring or deleting backups, `transfer-ownership` validation & atomic rollback & full handover lifecycle, and `buyer` + custom `orders:read` end-to-end read-only isolation.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```js
+// Trusts JWT claim only, allows peer admin to delete founder or restore DB.
+if (actor.role === 'admin') return true;
+```
+
+#### Correct
+
+```js
+const actorIsOwner = await this._resolveActorIsOwner(actor);
+if (targetIsOwner && !isSelf) {
+  throw new ForbiddenError('主理人账户受最高级别保护，无权修改或操作');
+}
+if (!actorIsOwner && !isSelf && (targetHasAdmin || nextHasAdmin || grantsOwnerOnlyDirectPerm)) {
+  throw new ForbiddenError('仅主理人可管理或授予超级管理员权限');
 }
 ```

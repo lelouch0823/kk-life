@@ -20,6 +20,7 @@
           <OrderLinesCard
             :lines="orderLines"
             :mode="mode"
+            :can-manage="canManage"
             :order-status="order.status"
             :delivery-status="deliveryStatus"
             :line-command-state="lineCommandState"
@@ -86,6 +87,7 @@
               v-if="order.id"
               :order-id="order.id"
               :mode="mode"
+              :can-manage="canManage"
               :initial-tracking-no="order.currentData?.trackingNo || ''"
               :initial-carrier="order.currentData?.carrier || 'express'"
               @logistics-updated="$emit('refresh')"
@@ -96,6 +98,7 @@
             <OrderReturnHistoryCard
               :returns="orderReturns"
               :mode="mode"
+              :can-manage="canManage"
               :cancelling-return-id="returnCancelState?.returnId || ''"
               @cancel-return="$emit('cancel-return', $event)"
             />
@@ -113,6 +116,7 @@
               v-if="order.id"
               :order-id="order.id"
               :order-status="order.status"
+              :can-manage="canManage"
               :initial-payments="order.payments"
               :initial-summary="order.paymentSummary"
               @payment-changed="handlePaymentChanged"
@@ -151,8 +155,9 @@
               </AppButton>
             </div>
 
-            <!-- 留言输入 -->
+            <!-- 留言输入（管理端只读模式下隐藏，销售端本人订单可留言） -->
             <OrderCommentInput
+              v-if="mode !== 'admin' || canManage"
               ref="commentInputRef"
               :loading="commenting"
               :error="commentError"
@@ -280,6 +285,7 @@ import { PROCUREMENT_STATUS_OPTIONS } from '@/utils/procurement-status';
 const props = defineProps({
   order: { type: Object, required: true },
   mode: { type: String, default: 'sales' },
+  canManage: { type: Boolean, default: true },
   commentError: { type: String, default: '' },
   pendingComment: { type: String, default: '' },
   commentClearKey: { type: Number, default: 0 },
@@ -460,6 +466,7 @@ const multilineSummaryName = computed(() =>
 const canConfirmDelivery = computed(
   () =>
     props.mode === 'admin' &&
+    props.canManage &&
     normalizeCanonicalOrderStatus(props.order?.status) === 'fulfilled' &&
     deliveryStatus.value === 'in_transit'
 );

@@ -34,6 +34,22 @@
         </AppButton>
       </div>
 
+      <div
+        v-if="!canRestoreBackup"
+        data-testid="backup-settings-owner-only-banner"
+        class="mb-4 flex items-start gap-2 rounded-xl border border-(--border-color) bg-(--bg-muted)/60 px-4 py-3 text-xs text-(--text-secondary)"
+      >
+        <AppIcon name="information-circle" class="mt-0.5 size-4 shrink-0 text-(--text-muted)" />
+        <span>
+          {{
+            t(
+              'settings.backup.restoreOwnerOnlyHint',
+              '仅系统主理人可执行备份恢复；普通超级管理员仍可执行创建、校验、试运行与下载。'
+            )
+          }}
+        </span>
+      </div>
+
       <!-- Backup List -->
       <div class="overflow-hidden rounded-lg border border-(--border-color)">
         <AppTable
@@ -72,7 +88,13 @@
               <AppButton variant="secondary" size="sm" @click="handleDryRunBackup(backup)">
                 {{ t('settings.backup.dryRun', 'Dry Run') }}
               </AppButton>
-              <AppButton variant="danger" size="sm" @click="openRestoreDialog(backup)">
+              <AppButton
+                v-if="canRestoreBackup"
+                variant="danger"
+                size="sm"
+                data-testid="backup-row-restore-btn"
+                @click="openRestoreDialog(backup)"
+              >
                 {{ t('common.restore', 'Restore') }}
               </AppButton>
               <AppButton
@@ -99,6 +121,7 @@
       :result="restoreResult"
       :loading="restoreLoading"
       :active-action="activeRestoreAction"
+      :can-restore="canRestoreBackup"
       @validate="handleValidateBackup()"
       @dry-run="handleDryRunBackup()"
       @restore="handleRestoreBackup()"
@@ -122,7 +145,8 @@ import { formatSize, formatDate } from '@/utils/formatters';
 
 const { t } = useI18n();
 const { addToast } = useToast();
-const { authFetch } = useAuth();
+const { authFetch, isOwner } = useAuth();
+const canRestoreBackup = computed(() => Boolean(isOwner?.value));
 
 const backups = ref([]);
 const loading = ref(true);
@@ -266,6 +290,7 @@ const handleDryRunBackup = async (backup = selectedBackup.value) => {
 };
 
 const handleRestoreBackup = async (backup = selectedBackup.value) => {
+  if (!canRestoreBackup.value) return;
   await executeRestoreAction('restore', backup);
 };
 

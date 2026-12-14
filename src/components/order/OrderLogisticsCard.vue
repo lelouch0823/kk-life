@@ -5,7 +5,7 @@
         {{ t('order.logistics.title', '物流跟踪') }}
       </h3>
       <AppButton
-        v-if="mode === 'admin'"
+        v-if="mode === 'admin' && canManage"
         variant="ghost"
         size="sm"
         @click="showEditForm = !showEditForm"
@@ -17,9 +17,9 @@
       </AppButton>
     </div>
 
-    <!-- 物流信息编辑表单 (仅管理员) -->
+    <!-- 物流信息编辑表单 (仅具备写权限的管理员) -->
     <div
-      v-if="showEditForm && mode === 'admin'"
+      v-if="showEditForm && mode === 'admin' && canManage"
       class="mb-4 space-y-3 rounded-xl border border-(--border-color) p-3"
     >
       <div class="space-y-1">
@@ -58,7 +58,7 @@
       <p class="text-sm text-(--text-secondary)">
         {{ t('order.logistics.noTracking', '暂无物流信息') }}
       </p>
-      <p v-if="mode === 'admin'" class="mt-1 text-xs text-(--text-muted)">
+      <p v-if="mode === 'admin' && canManage" class="mt-1 text-xs text-(--text-muted)">
         {{ t('order.logistics.clickToSet', '点击编辑按钮添加运单号') }}
       </p>
     </div>
@@ -148,6 +148,7 @@ const props = defineProps({
   mode: { type: String, default: 'admin' },
   initialTrackingNo: { type: String, default: '' },
   initialCarrier: { type: String, default: 'express' },
+  canManage: { type: Boolean, default: true },
 });
 
 const emit = defineEmits(['logistics-updated']);
@@ -222,7 +223,7 @@ async function refreshTracking() {
 
 async function saveLogistics() {
   const targetOrderId = props.orderId;
-  if (!targetOrderId || saving.value) return;
+  if (!props.canManage || !targetOrderId || saving.value) return;
   saving.value = true;
   try {
     const payload = {

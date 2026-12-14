@@ -134,6 +134,7 @@
           </template>
         </AppButton>
         <AppButton
+          v-if="canManage"
           variant="ghost"
           size="sm"
           class="text-(--text-secondary) hover:text-primary hover:bg-(--bg-hover) !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
@@ -146,7 +147,7 @@
           </template>
         </AppButton>
         <AppButton
-          v-if="row.status !== 'void'"
+          v-if="canManage && row.status !== 'void'"
           variant="ghost"
           size="sm"
           class="text-(--text-secondary) hover:bg-danger/10 hover:text-danger !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
@@ -191,6 +192,10 @@ const props = defineProps({
   selectedIds: {
     type: Array,
     default: () => [],
+  },
+  canManage: {
+    type: Boolean,
+    default: true,
   },
 });
 

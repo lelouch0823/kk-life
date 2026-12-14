@@ -68,11 +68,15 @@ const props = defineProps({
     type: Function,
     default: null,
   },
+  canManage: {
+    type: Boolean,
+    default: true,
+  },
 });
 
 const { t } = useI18n();
 
-const isInteractive = computed(() => props.mode === 'manage');
+const isInteractive = computed(() => props.mode === 'manage' && props.canManage);
 
 const containerClass = computed(() => {
   if (props.mode === 'manage') return 'items-center text-center';

@@ -5,6 +5,7 @@
         <h3 class="text-lg font-semibold text-(--text-main)">{{ t('order.detail.title') }}</h3>
         <div class="flex items-center gap-2">
           <AppButton
+            v-if="effectiveCanManage"
             variant="secondary"
             size="sm"
             class="bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary"
@@ -112,6 +113,7 @@
         ref="detailRef"
         :order="order"
         mode="admin"
+        :can-manage="effectiveCanManage"
         :commenting="commenting"
         :line-command-state="lineCommandState"
         :delivery-confirm-pending="deliveryConfirmPending"
@@ -130,8 +132,9 @@
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAccessControl } from '@/composables/useAccessControl';
 import AppButton from '@/components/ui/AppButton.vue';
 import Modal from '@/components/ui/Modal.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
@@ -140,7 +143,7 @@ import OrderDetail from '@/components/order/OrderDetail.vue';
 
 const isVisible = defineModel('show', { type: Boolean, default: false });
 
-defineProps({
+const props = defineProps({
   order: {
     type: Object,
     default: null,
@@ -181,6 +184,10 @@ defineProps({
       returnId: '',
     }),
   },
+  canManage: {
+    type: Boolean,
+    default: undefined,
+  },
 });
 
 defineEmits([
@@ -196,5 +203,9 @@ defineEmits([
 ]);
 
 const { t } = useI18n();
+const { hasPermission } = useAccessControl();
+const effectiveCanManage = computed(() =>
+  typeof props.canManage === 'boolean' ? props.canManage : hasPermission('orders:manage')
+);
 const detailRef = ref(null);
 </script>

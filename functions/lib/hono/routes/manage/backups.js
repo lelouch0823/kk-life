@@ -11,6 +11,7 @@ import {
 import { requireEntity } from '../../_shared/route-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { assertActorIsOwner } from '../../_shared/owner-guard.js';
 import { BackupRestoreService } from '../../../../services/BackupRestoreService.js';
 import { listAllBackupObjects } from '../../../../api/utils/backup-utils.js';
 
@@ -283,6 +284,7 @@ app.post('/:filename/restore', requirePermission('admin:full'), async (c) => {
   const filename = c.req.param('filename');
   assertSafeBackupFilename(filename);
   const user = c.get('user');
+  await assertActorIsOwner(c.env, user, '仅系统主理人可执行数据库恢复操作');
   const service = new BackupRestoreService(c.env);
   const validation = await service.validateBackup(filename);
 
@@ -325,9 +327,10 @@ app.post('/:filename/restore', requirePermission('admin:full'), async (c) => {
  */
 app.delete('/:filename', requirePermission('admin:full'), async (c) => {
   const { env } = c;
-  const bucket = requireBackupBucket(env);
   const filename = c.req.param('filename');
   assertSafeBackupFilename(filename);
+  await assertActorIsOwner(env, c.get('user'), '仅系统主理人可删除历史备份');
+  const bucket = requireBackupBucket(env);
   await bucket.delete(filename);
   scheduleAuditEvent(c, {
     domain: 'backups',

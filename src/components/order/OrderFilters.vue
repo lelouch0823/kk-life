@@ -32,6 +32,7 @@
         </AppButton>
 
         <AppButton
+          v-if="showExport"
           variant="white"
           size="sm"
           :disabled="exporting"
@@ -146,6 +147,7 @@
         </AppButton>
 
         <AppButton
+          v-if="showExport"
           variant="white"
           size="sm"
           :disabled="exporting"
@@ -187,6 +189,7 @@ const {
   deliveryStatuses = [],
   exporting = false,
   showCreate = false,
+  showExport = true,
 } = defineProps({
   filters: {
     type: Object,
@@ -216,6 +219,10 @@ const {
   showCreate: {
     type: Boolean,
     default: false,
+  },
+  showExport: {
+    type: Boolean,
+    default: true,
   },
 });
 

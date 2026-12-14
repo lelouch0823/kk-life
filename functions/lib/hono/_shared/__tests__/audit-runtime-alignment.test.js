@@ -76,7 +76,7 @@ describe('audit runtime alignment', () => {
   it('matches manage backup restore runtime event to its declaration', async () => {
     vi.doMock('../../middleware/auth.js', () => ({
       requirePermission: () => async (c, next) => {
-        c.set('user', { id: 'admin-1', name: 'Admin', type: 'admin', role: 'admin' });
+        c.set('user', { id: 'admin-1', name: 'Admin', type: 'admin', role: 'admin', isOwner: true });
         await next();
       },
     }));
@@ -98,7 +98,23 @@ describe('audit runtime alignment', () => {
     const declaration = mod.auditRouteDeclarations.find(
       (item) => item.method === 'POST' && item.path === '/:filename/restore'
     );
-    const harness = createAuditRuntimeHarness();
+    const harness = createAuditRuntimeHarness({
+      prepare: (sql) => {
+        if (sql.includes('FROM users') && sql.includes('is_owner')) {
+          return {
+            bind: () => ({
+              first: async () => ({
+                id: 'admin-1',
+                is_owner: 1,
+                is_active: 1,
+                has_global_admin: 1,
+              }),
+            }),
+          };
+        }
+        return null;
+      },
+    });
     const app = new Hono();
     app.route('/api/manage/backups', mod.default);
 

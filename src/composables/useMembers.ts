@@ -24,10 +24,12 @@ export interface MemberItem {
   roles: string[];
   assignments: RoleAssignment[];
   permissions?: string[];
+  isOwner?: boolean;
   capabilities: {
     canAccessAdmin: boolean;
     canAccessSales: boolean;
     hasSalesRole: boolean;
+    isOwner?: boolean;
     canViewCost: boolean;
   };
   isActive: boolean;
@@ -49,8 +51,14 @@ export interface MemberPayload {
   password?: string;
   primaryStoreId?: string | null;
   assignments?: Array<{ role: string; scopeType: 'global' | 'store'; scopeId?: string | null }>;
+  permissions?: string[];
   isActive?: boolean;
   mustChangePassword?: boolean;
+}
+
+export interface PermissionCatalog {
+  permissions: Record<string, string>;
+  roles: Record<string, { name: string; permissions: string[] }>;
 }
 
 export function useMembers() {
@@ -73,6 +81,8 @@ export function useMembers() {
 
   let loadSeq = 0;
   let loadController: AbortController | null = null;
+  let catalogController: AbortController | null = null;
+  let activeCatalogPromise: Promise<PermissionCatalog | null> | null = null;
 
   const abortLoad = (): void => {
     loadSeq += 1;
@@ -80,6 +90,11 @@ export function useMembers() {
       loadController.abort();
       loadController = null;
     }
+    if (catalogController) {
+      catalogController.abort();
+      catalogController = null;
+    }
+    activeCatalogPromise = null;
   };
 
   if (getCurrentScope()) {
@@ -248,6 +263,89 @@ export function useMembers() {
     }
   };
 
+  const transferOwnership = async (id: string, currentPassword: string): Promise<boolean> => {
+    try {
+      const res = await authFetchJson<{ success: boolean }>(API.MEMBER_TRANSFER_OWNERSHIP(id), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword }),
+      });
+      if (res?.success) {
+        addToast({
+          message: t('member.transferOwnershipSuccess', '系统主理人身份已成功移交'),
+          type: 'success',
+        });
+        publishDomainRefresh('members');
+        return true;
+      }
+      return false;
+    } catch (err: unknown) {
+      const msg = extractErrorMessage(err, t('common.operationFailed', '操作失败'));
+      addToast({ message: msg, type: 'error' });
+      return false;
+    }
+  };
+
+  const loadPermissionCatalog = async (
+    options?: { signal?: AbortSignal }
+  ): Promise<PermissionCatalog | null> => {
+    if (activeCatalogPromise && !options?.signal) {
+      return activeCatalogPromise;
+    }
+    if (catalogController) {
+      catalogController.abort();
+    }
+    const controller = new AbortController();
+    catalogController = controller;
+    const onExternalAbort = () => controller.abort();
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        controller.abort();
+      } else {
+        options.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
+    const request = (async (): Promise<PermissionCatalog | null> => {
+      try {
+        const res = await authFetchJson<{
+          success: boolean;
+          data?: PermissionCatalog;
+          error?: string;
+        }>(API.PERMISSIONS, { signal: controller.signal });
+        if (res?.success && res.data) {
+          return res.data;
+        }
+        console.warn(
+          '[useMembers] Permission catalog response unsuccessful:',
+          res?.error || 'unknown error'
+        );
+        return null;
+      } catch (err: unknown) {
+        if (!isAbortError(err)) {
+          console.warn(
+            '[useMembers] Failed to load permission catalog:',
+            extractErrorMessage(err, 'Failed to load permission catalog')
+          );
+        }
+        return null;
+      } finally {
+        options?.signal?.removeEventListener('abort', onExternalAbort);
+        if (catalogController === controller) {
+          catalogController = null;
+        }
+        if (activeCatalogPromise === request) {
+          activeCatalogPromise = null;
+        }
+      }
+    })();
+
+    if (!options?.signal) {
+      activeCatalogPromise = request;
+    }
+    return request;
+  };
+
   const copyUnifiedLoginUrl = async (): Promise<boolean> => {
     const url = `${window.location.origin}/login`;
     return copy(url, {
@@ -269,6 +367,8 @@ export function useMembers() {
     listMemberSessions,
     revokeMemberSession,
     forceLogoutMember,
+    transferOwnership,
+    loadPermissionCatalog,
     copyUnifiedLoginUrl,
   };
 }

@@ -91,3 +91,71 @@ export function buildActiveGlobalAdminInvariantStatement(db) {
     )`
   );
 }
+
+/**
+ * 断言同一 batch 写操作执行后，全库仍精确存在 1 位启用中的全局主理人（Owner 不变量：is_owner = 1 且持有全局 admin 启用态）。
+ * 断言失败时抛出 `malformed JSON` 回滚整批事务，确保主理人绝不归零、绝不被并发破坏。
+ *
+ * @param {D1Database} db
+ * @returns {D1PreparedStatement}
+ */
+export function buildActiveGlobalOwnerInvariantStatement(db) {
+  return buildBooleanAssertionStatement(
+    db,
+    `(
+      SELECT COUNT(DISTINCT u.id)
+      FROM users u
+      JOIN user_role_assignments ura ON ura.user_id = u.id
+      WHERE u.is_owner = 1
+        AND COALESCE(u.is_active, 1) = 1
+        AND ura.role = 'admin'
+        AND ura.scope_type = 'global'
+    ) = 1`
+  );
+}
+
+/**
+ * 断言同一 batch 提交时刻，指定操作者（actorId）仍为当前启用中的全局主理人（Owner）。
+ * 防止主理人发起创建/管理超管或强制下线请求与并发 transferOwnership 发生 TOCTOU 竞态。
+ *
+ * @param {D1Database} db
+ * @param {string} actorId
+ * @returns {D1PreparedStatement}
+ */
+export function buildActorIsActiveGlobalOwnerAssertionStatement(db, actorId) {
+  return buildBooleanAssertionStatement(
+    db,
+    `EXISTS (
+      SELECT 1
+      FROM users u
+      JOIN user_role_assignments ura ON ura.user_id = u.id
+      WHERE u.id = ?
+        AND u.is_owner = 1
+        AND COALESCE(u.is_active, 1) = 1
+        AND ura.role = 'admin'
+        AND ura.scope_type = 'global'
+    )`,
+    [actorId]
+  );
+}
+
+/**
+ * 断言同一 batch 提交时刻，目标用户仍存在且非系统主理人（is_owner = 0）。
+ * 用于 forceLogoutMember 等不直接改写 users 行的写批次，防御与并发 transferOwnership 竞态。
+ *
+ * @param {D1Database} db
+ * @param {string} targetId
+ * @returns {D1PreparedStatement}
+ */
+export function buildTargetIsNotOwnerAssertionStatement(db, targetId) {
+  return buildBooleanAssertionStatement(
+    db,
+    `EXISTS (
+      SELECT 1
+      FROM users u
+      WHERE u.id = ?
+        AND COALESCE(u.is_owner, 0) = 0
+    )`,
+    [targetId]
+  );
+}

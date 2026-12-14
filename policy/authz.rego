@@ -13,11 +13,21 @@ role_permissions := {
     "folders:read", "folders:write", "folders:delete",
     "spaces:read", "spaces:manage",
     "products:read", "products:manage",
-    "orders:manage",
+    "orders:read", "orders:manage",
     "users:read",
     "stores:read",
     "webhooks:read",
     "stats:read"
+  },
+  # 品牌买手 / 采购：全司商品目录、订货总览、采购单、库存看板与盘点读写 + 商品图上传；默认隔离客户/订单明细/应收/成员/审计
+  "buyer": {
+    "portal:admin",
+    "files:read", "files:write",
+    "folders:read",
+    "notifications:read", "notifications:write",
+    "spaces:read",
+    "products:read", "products:manage",
+    "stores:read"
   },
   # 门店店长：仅在其授权的 store_id 作用域内生效，无权写商品/采购成本/审计/全局设置
   "store_manager": {
@@ -26,7 +36,7 @@ role_permissions := {
     "notifications:read", "notifications:write",
     "spaces:read",
     "products:read",
-    "orders:manage",
+    "orders:read", "orders:manage",
     "users:read", "users:write",
     "stores:read",
     "stats:read"
@@ -62,6 +72,17 @@ role_permissions := {
 store_scoped_roles := {"store_manager", "sales"}
 
 is_invalid_assignment(a) if {
+  r := object.get(a, "role", null)
+  not is_string(r)
+}
+
+is_invalid_assignment(a) if {
+  r := object.get(a, "role", "")
+  is_string(r)
+  not role_permissions[r]
+}
+
+is_invalid_assignment(a) if {
   store_scoped_roles[a.role]
   object.get(a, "scope_type", "") != "store"
 }
@@ -76,7 +97,7 @@ is_invalid_assignment(a) if {
   object.get(a, "scope_id", "") == "*"
 }
 
-# 归一化授权列表：优先使用多角色作用域数组 assignments；仅在未显式加载 assignments 且为非门店角色时兼容旧单字段 role
+# 归一化授权列表：优先使用多角色作用域数组 assignments；仅在未显式加载 assignments 且为合法非门店角色时兼容旧单字段 role
 normalized_assignments contains a if {
   some a in object.get(input.subject, "assignments", [])
   not is_invalid_assignment(a)
@@ -86,7 +107,8 @@ normalized_assignments contains {"role": r, "scope_type": "global", "scope_id": 
   not object.get(input.subject, "assignments_loaded", false)
   count(object.get(input.subject, "assignments", [])) == 0
   r := object.get(input.subject, "role", "")
-  r != ""
+  is_string(r)
+  role_permissions[r]
   not store_scoped_roles[r]
 }
 
@@ -148,8 +170,33 @@ has_role_permission if {
   delegated_target_roles_safe(a.role, input.action)
 }
 
+has_global_assignment if {
+  some a in normalized_assignments
+  a.scope_type == "global"
+}
+
 direct_permission_scope_matches if {
+  object.get(input.subject, "type", "") == "api_key"
   object.get(input.subject, "scope_type", "global") == "global"
+}
+
+direct_permission_scope_matches if {
+  object.get(input.subject, "type", "") != "api_key"
+  object.get(input.subject, "scope_type", "global") == "global"
+  has_global_assignment
+}
+
+# 仅兼容未加载 assignments 的历史测试/过渡主体（例如无角色模板的 role: "guest" 或缺省 role；
+# 严格排除 api_key、salesperson、所有门店角色以及真实 D1 运行时 assignments_loaded == true 的撤权/纯门店账号）
+direct_permission_scope_matches if {
+  subject_type := object.get(input.subject, "type", "")
+  subject_type != "api_key"
+  subject_type != "salesperson"
+  object.get(input.subject, "scope_type", "global") == "global"
+  not object.get(input.subject, "assignments_loaded", false)
+  count(object.get(input.subject, "assignments", [])) == 0
+  r := object.get(input.subject, "role", "")
+  not store_scoped_roles[r]
 }
 
 direct_permission_scope_matches if {
@@ -171,9 +218,18 @@ direct_permission_scope_matches if {
   scope_id == target_store
 }
 
+direct_permission_grants(perm, action) if {
+  perm == action
+}
+
+# 读写分离兼容：直授 orders:manage 单向蕴含 orders:read（反向不成立）
+direct_permission_grants("orders:manage", "orders:read") if {
+  true
+}
+
 has_direct_permission if {
   some perm in object.get(input.subject, "permissions", [])
-  perm == input.action
+  direct_permission_grants(perm, input.action)
   direct_permission_scope_matches
 }
 

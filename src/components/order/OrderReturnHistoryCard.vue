@@ -96,6 +96,10 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  canManage: {
+    type: Boolean,
+    default: true,
+  },
 });
 
 const emit = defineEmits(['cancel-return']);
@@ -108,6 +112,7 @@ const entries = computed(() => (Array.isArray(props.returns) ? props.returns : [
 function canCancelEntry(entry) {
   return (
     props.mode === 'admin' &&
+    props.canManage &&
     entry?.status === 'restocked' &&
     Boolean(entry?.id) &&
     Boolean(entry?.orderLineId || entry?.lineId)

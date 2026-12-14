@@ -91,7 +91,7 @@ export const adminFeatures = Object.freeze(
       name: 'Orders',
       component: () => import('@/components/OrderManager.vue'),
       titleKey: 'router.order_management',
-      permission: 'orders:manage',
+      permission: 'orders:read',
       icon: 'clipboard-document-list',
       labelKey: 'order.manage.title',
       commandKeywords: ['orders', '订单'],

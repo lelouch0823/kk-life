@@ -102,6 +102,7 @@ export default {
     restoreIdle: '空闲',
     restoreEmpty: '暂无恢复结果。请先使用校验或试运行检查该备份。',
     restoreDangerNote: '恢复当前在生产环境外仅以审计摘要模式运行，生产环境恢复请求会被拒绝。',
+    restoreOwnerOnlyHint: '仅系统主理人可执行备份恢复；普通超级管理员仍可执行创建、校验、试运行与下载。',
     restoreConfirmTitle: '确认恢复请求',
     restoreConfirmMessage: '该操作受权限限制并完整审计。仅在确认所选备份无误后继续。',
     restoreUnknownEnv: '未知环境',

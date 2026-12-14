@@ -10,7 +10,7 @@
       <PermissionDeniedState
         :title="t('order.manage.permissionDenied')"
         :description="error || t('order.manage.permissionDeniedDesc')"
-        required-permission="orders:manage"
+        required-permission="orders:read"
         @retry="refreshOrders"
       />
     </div>
@@ -43,7 +43,8 @@
             v-model:selected-ids="selectedIds"
             :data="orders"
             :loading="loading"
-            :selectable="true"
+            :selectable="canManageOrders"
+            :can-manage="canManageOrders"
             @detail="openDetailModal"
             @edit="openEditModal"
             @void="handleVoidOrder"
@@ -57,7 +58,8 @@
                 :procurement-statuses="procurementStatuses"
                 :delivery-statuses="deliveryStatuses"
                 :exporting="exporting"
-                :show-create="true"
+                :show-create="canManageOrders"
+                :show-export="canManageOrders"
                 class="border-none bg-transparent p-0 shadow-none"
                 @search="handleFilterChange"
                 @export="exportOrders"
@@ -75,6 +77,7 @@
                 :loading="statusChanging[order.id]"
                 :permissions="effectivePermissions"
                 :can-deliver="order.canDeliver"
+                :can-manage="canManageOrders"
                 mode="manage"
                 :on-status-change="(e) => handleStatusChange(order, e)"
               />
@@ -107,7 +110,8 @@
             :procurement-statuses="procurementStatuses"
             :delivery-statuses="deliveryStatuses"
             :exporting="exporting"
-            :show-create="true"
+            :show-create="canManageOrders"
+            :show-export="canManageOrders"
             class="mb-4"
             @search="handleFilterChange"
             @export="exportOrders"
@@ -117,6 +121,7 @@
           <OrderCards
             :data="orders"
             :loading="loading"
+            :can-manage="canManageOrders"
             @detail="openDetailModal"
             @edit="openEditModal"
           >
@@ -128,6 +133,7 @@
                 :loading="statusChanging[order.id]"
                 :permissions="effectivePermissions"
                 :can-deliver="order.canDeliver"
+                :can-manage="canManageOrders"
                 mode="manage"
                 :on-status-change="(e) => handleStatusChange(order, e)"
               />
@@ -167,7 +173,7 @@
 
     <!-- Create Modal -->
     <OrderCreateModal
-      v-if="errorCode !== ErrorCode.FORBIDDEN && showCreateModal"
+      v-if="errorCode !== ErrorCode.FORBIDDEN && canManageOrders && showCreateModal"
       v-model="showCreateModal"
       :salespersons="salespersons"
       :statuses="statuses"
@@ -179,6 +185,7 @@
       v-if="errorCode !== ErrorCode.FORBIDDEN"
       v-model:show="showDetailModal"
       :order="viewingOrder"
+      :can-manage="canManageOrders"
       :hydrating="detailHydrating"
       :hydration-error="detailHydrationError"
       :commenting="commenting"
@@ -199,7 +206,7 @@
 
     <!-- 订单编辑弹窗 -->
     <OrderEditModal
-      v-if="errorCode !== ErrorCode.FORBIDDEN && showEditModal && editingOrder"
+      v-if="errorCode !== ErrorCode.FORBIDDEN && canManageOrders && showEditModal && editingOrder"
       :order="editingOrder"
       :submitting="isEditing"
       :statuses="statuses"
@@ -255,7 +262,7 @@
 
     <!-- Destructive Delete Modal -->
     <DestructiveConfirmModal
-      v-if="errorCode !== ErrorCode.FORBIDDEN"
+      v-if="errorCode !== ErrorCode.FORBIDDEN && canManageOrders"
       v-model="showDeleteModal"
       :title="t('order.detail.deletePermanently')"
       :description="t('order.detail.dangerWarning')"
@@ -270,7 +277,7 @@
 
     <!-- 批量操作浮动栏 -->
     <OrderBatchActions
-      v-if="errorCode !== ErrorCode.FORBIDDEN"
+      v-if="errorCode !== ErrorCode.FORBIDDEN && canManageOrders"
       :selected-count="selectedIds.length"
       :processing="batchProcessing"
       :exporting="batchExporting"
@@ -369,8 +376,13 @@ const effectivePermissions = computed(() => {
   ]);
   return [...merged];
 });
+const canManageOrders = computed(
+  () =>
+    effectivePermissions.value.includes('admin:full') ||
+    effectivePermissions.value.includes('orders:manage')
+);
 const handleDeleteFromEdit = () => {
-  if (!editingOrder.value) return;
+  if (!canManageOrders.value || !editingOrder.value) return;
   viewingOrder.value = editingOrder.value;
   showEditModal.value = false;
   showDeleteModal.value = true;
@@ -480,7 +492,7 @@ const lineCommandExecutors = {
 };
 
 function openDeliveryConfirm(payload = {}) {
-  if (!viewingOrder.value?.id || deliveryConfirm.pending) return false;
+  if (!canManageOrders.value || !viewingOrder.value?.id || deliveryConfirm.pending) return false;
 
   deliveryConfirm.show = true;
   deliveryConfirm.note = String(payload?.note || '').trim();
@@ -593,7 +605,7 @@ function cancelReturnDialog() {
 }
 
 const handleOrderLineCommand = async ({ lineId, action, quantity }) => {
-  if (!viewingOrder.value?.id || lineCommandState.pending) return false;
+  if (!canManageOrders.value || !viewingOrder.value?.id || lineCommandState.pending) return false;
 
   const executor = lineCommandExecutors[action];
   if (typeof executor !== 'function') return false;
@@ -617,7 +629,7 @@ const handleOrderLineCommand = async ({ lineId, action, quantity }) => {
 };
 
 const confirmLineCommand = async () => {
-  if (!viewingOrder.value?.id || lineCommandState.pending) return false;
+  if (!canManageOrders.value || !viewingOrder.value?.id || lineCommandState.pending) return false;
 
   const { lineId, action, quantity } = lineCommandConfirm;
   const executor = lineCommandExecutors[action];
@@ -649,7 +661,7 @@ const confirmLineCommand = async () => {
 };
 
 const confirmDelivery = async () => {
-  if (!viewingOrder.value?.id || deliveryConfirm.pending) return false;
+  if (!canManageOrders.value || !viewingOrder.value?.id || deliveryConfirm.pending) return false;
 
   const orderId = viewingOrder.value.id;
   const note = deliveryConfirm.note;
@@ -669,7 +681,8 @@ const confirmDelivery = async () => {
 };
 
 const confirmReturn = async ({ reason, note }) => {
-  if (!viewingOrder.value?.id || !returnDialog.lineId || returnDialog.pending) return false;
+  if (!canManageOrders.value || !viewingOrder.value?.id || !returnDialog.lineId || returnDialog.pending)
+    return false;
 
   const orderId = viewingOrder.value.id;
   const lineId = returnDialog.lineId;
@@ -705,7 +718,14 @@ const confirmReturn = async ({ reason, note }) => {
 };
 
 const handleCancelOrderReturn = async ({ returnId, lineId } = {}) => {
-  if (!viewingOrder.value?.id || !returnId || !lineId || returnCancelState.pending) return false;
+  if (
+    !canManageOrders.value ||
+    !viewingOrder.value?.id ||
+    !returnId ||
+    !lineId ||
+    returnCancelState.pending
+  )
+    return false;
   if (typeof cancelOrderLineReturn !== 'function') return false;
 
   const orderId = viewingOrder.value.id;
@@ -725,7 +745,7 @@ const handleCancelOrderReturn = async ({ returnId, lineId } = {}) => {
 };
 
 const executeOrderDeletion = async (order) => {
-  if (!order || isDeleting.value) return;
+  if (!canManageOrders.value || !order || isDeleting.value) return;
   isDeleting.value = true;
   try {
     const res = await authFetchJson(API.MANAGE_ORDER_UPDATE(order.id), {
@@ -901,6 +921,7 @@ const changePage = (page) => {
 
 // Status Change Handler (Local wrapper)
 const handleStatusChange = async (order, { status, note, force }) => {
+  if (!canManageOrders.value) return false;
   statusChanging[order.id] = true;
   try {
     const success = await changeStatus(order.id, status, note, force);

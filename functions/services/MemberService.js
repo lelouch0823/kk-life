@@ -15,6 +15,7 @@ import {
   NotFoundError,
 } from '../lib/hono/errors.js';
 import {
+  STORE_SCOPED_ROLES,
   VALID_ROLES,
   assertStoreInScope,
   derivePrimaryRole,
@@ -25,13 +26,19 @@ import {
 import { findUnknownPolicyActions } from '../lib/authz/index.js';
 import {
   buildActiveGlobalAdminInvariantStatement,
+  buildActiveGlobalOwnerInvariantStatement,
+  buildActorIsActiveGlobalOwnerAssertionStatement,
   buildPreviousWriteAssertionStatement,
+  buildTargetIsNotOwnerAssertionStatement,
 } from '../lib/db/assertions.js';
+import { resolveActorIsOwner } from '../lib/hono/_shared/owner-guard.js';
 import { StoreRepository } from '../repositories/StoreRepository.js';
 import { UserSessionRepository } from '../repositories/UserSessionRepository.js';
 import { buildRevokeAllUserCredentialsStatements } from './CredentialRevocationService.js';
 
 const DELEGATED_SALESPERSON_PASSWORD_SENTINEL = '__delegated_to_users__';
+
+const OWNER_ONLY_DIRECT_PERMISSIONS = new Set(['admin:full', 'users:write']);
 
 function canonicalizeAssignmentKey(item) {
   const role = String(item?.role || '').trim();
@@ -108,6 +115,7 @@ function normalizeAssignmentsInput(rawAssignments = [], fallbackStoreId = null) 
  */
 export class MemberService {
   db;
+  env;
   passwordPepper;
   legacyPasswordPepper;
   storeRepo;
@@ -116,6 +124,7 @@ export class MemberService {
 
   constructor(db, deps = {}) {
     this.db = db;
+    this.env = deps.env || null;
     this.passwordPepper = deps.passwordPepper || deps.jwtSecret || '';
     const legacy = deps.legacyPasswordPepper || deps.jwtSecret || '';
     this.legacyPasswordPepper = legacy && legacy !== this.passwordPepper ? legacy : '';
@@ -240,10 +249,18 @@ export class MemberService {
     return storeMap;
   }
 
+  async _resolveActorIsOwner(actor) {
+    return resolveActorIsOwner(this.env || this.db, actor);
+  }
+
   _assertDelegatedAdminBoundary({
     actor,
+    actorIsOwner = false,
     scope,
+    isSelf = false,
+    targetIsOwner = false,
     existingAssignments = null,
+    existingPermissions = null,
     nextAssignments = null,
     permissionsInput = undefined,
     primaryStoreId = undefined,
@@ -253,32 +270,88 @@ export class MemberService {
     // manager(global) + store_manager(store-A) 组合角色绕过委派边界实现垂直提权！
     const actionWriteScope = resolveActionScope(actor, 'users:write');
 
-    // 直授细粒度权限仅允许全局超级管理员配置，且须通过已知策略动作白名单校验
-    if (permissionsInput !== undefined) {
-      if (!actorCap.isGlobalAdmin) {
-        throw new ForbiddenError('仅超级管理员可配置成员直授权限');
+    const effectiveTargetAssignments = nextAssignments || existingAssignments || [];
+    // 门店作用域角色（store_manager / sales）即便无主门店归一化为 global，也不得作为全局角色模板叠加直授权限
+    const targetHasGlobalRole = effectiveTargetAssignments.some(
+      (a) => a.scope_type === 'global' && !STORE_SCOPED_ROLES.has(a.role)
+    );
+    const existingPermsArr = Array.isArray(existingPermissions) ? existingPermissions : [];
+
+    // 严格遵守“先授权（403）、后参数/业务校验（400）”顺序，杜绝向未授权调用者或门店店长暴露 CORE-12 已脱敏的直授权限存在性
+    const assertValidPermissionsPayload = () => {
+      if (permissionsInput !== undefined) {
+        if (!Array.isArray(permissionsInput)) {
+          throw new BadRequestError('直授权限必须为字符串数组');
+        }
+        const unknown = findUnknownPolicyActions(permissionsInput);
+        if (unknown.length > 0) {
+          throw new BadRequestError(`包含未注册的权限动作：${unknown.join(', ')}`);
+        }
       }
-      if (!Array.isArray(permissionsInput)) {
-        throw new BadRequestError('直授权限必须为字符串数组');
+      const effectivePermissions =
+        permissionsInput !== undefined ? permissionsInput : existingPermsArr;
+      if (
+        !isSelf &&
+        (nextAssignments !== null || permissionsInput !== undefined) &&
+        effectivePermissions.length > 0 &&
+        !targetHasGlobalRole
+      ) {
+        throw new BadRequestError(
+          '自定义附加权限仅支持叠加在全局角色模板上；变更至纯门店角色前请先清空附加权限或保留全局角色模板'
+        );
       }
-      const unknown = findUnknownPolicyActions(permissionsInput);
-      if (unknown.length > 0) {
-        throw new BadRequestError(`包含未注册的权限动作：${unknown.join(', ')}`);
-      }
+    };
+
+    // 直授细粒度权限仅允许全局超级管理员/主理人配置
+    if (permissionsInput !== undefined && !actorCap.isGlobalAdmin) {
+      throw new ForbiddenError('仅超级管理员可配置成员直授权限');
     }
 
-    if (actorCap.isGlobalAdmin && actionWriteScope.mode === 'global') return;
+    const targetHasAdmin = Boolean(
+      existingAssignments?.some((a) => a.role === 'admin') ||
+        existingPermsArr.includes('admin:full')
+    );
+    const nextHasAdmin = Boolean(nextAssignments?.some((a) => a.role === 'admin'));
+    const grantsOwnerOnlyDirectPerm =
+      Array.isArray(permissionsInput) &&
+      permissionsInput.some(
+        (perm) => OWNER_ONLY_DIRECT_PERMISSIONS.has(perm) && !existingPermsArr.includes(perm)
+      );
+
+    // 方案 1 铁律 O1：主理人账户受最高级别保护，任何非主理人（含普通 admin）均无权修改、查看设备或操作
+    if (targetIsOwner && !isSelf) {
+      throw new ForbiddenError('主理人账户受最高级别保护，无权修改或操作');
+    }
+
+    if (actorCap.isGlobalAdmin && actionWriteScope.mode === 'global') {
+      // 方案 1 铁律 O2：普通 admin 不可操作其他 admin，不可授予 admin 角色或 admin:full / users:write 直授权限
+      if (!actorIsOwner) {
+        if (!isSelf && targetHasAdmin) {
+          throw new ForbiddenError('仅主理人可管理其他超级管理员账户');
+        }
+        if ((!isSelf && nextHasAdmin) || (isSelf && nextHasAdmin && !targetHasAdmin)) {
+          throw new ForbiddenError('仅主理人可授予超级管理员角色');
+        }
+        if (!isSelf && grantsOwnerOnlyDirectPerm) {
+          throw new ForbiddenError('仅主理人可授予完全管理员或成员管理直授权限');
+        }
+      }
+      assertValidPermissionsPayload();
+      return;
+    }
 
     // 非超管严禁授予或操作包含 admin 角色的成员
-    if (existingAssignments?.some((a) => a.role === 'admin')) {
+    if (targetHasAdmin) {
       throw new ForbiddenError('无权修改超级管理员账户');
     }
-    if (nextAssignments?.some((a) => a.role === 'admin')) {
-      throw new ForbiddenError('仅超级管理员可授予超级管理员角色');
+    if (nextHasAdmin) {
+      throw new ForbiddenError('仅主理人可授予超级管理员角色');
     }
 
-    // 直授了全局 users:write 权限的特殊主体（非纯 manager 组合）仅允许操作非 admin 成员
-    if (actionWriteScope.mode === 'global' && !actorCap.isGlobalManager) {
+    // 直授了全局 users:write 权限的特殊主体（actionWriteScope 已严格按 users:write 动作收敛，
+    // 未直授 users:write 的 manager+store_manager 组合在此处 mode 必为 'stores'）仅允许操作非 admin 成员
+    if (actionWriteScope.mode === 'global') {
+      assertValidPermissionsPayload();
       return;
     }
 
@@ -336,6 +409,7 @@ export class MemberService {
         '门店店长仅允许为成员分配本店销售顾问角色'
       );
     }
+    assertValidPermissionsPayload();
   }
 
   _buildSalespersonPasswordSentinelStatement(userId, timestamp) {
@@ -370,6 +444,7 @@ export class MemberService {
       role: row.role,
       permissions: visiblePermissions,
       assignments: visibleAssignments,
+      isOwner: Boolean(row.is_owner),
     });
 
     return {
@@ -390,10 +465,12 @@ export class MemberService {
       roles: cap.roles,
       assignments: visibleAssignments,
       permissions: visiblePermissions,
+      isOwner: cap.isOwner,
       capabilities: {
         canAccessAdmin: cap.canAccessAdmin,
         canAccessSales: cap.canAccessSales,
         hasSalesRole: cap.hasSalesRole,
+        isOwner: cap.isOwner,
         canViewCost: cap.canViewCost,
       },
       isActive: Boolean(row.is_active),
@@ -499,11 +576,12 @@ export class MemberService {
           `SELECT u.id, u.username, u.name, u.email, u.phone,
                   u.primary_store_id, u.store, u.role, u.permissions,
                   u.is_active, u.must_change_password, u.token_version,
+                  COALESCE(u.is_owner, 0) AS is_owner,
                   u.last_login_at, u.last_login_ip, u.last_login_device,
                   u.created_at, u.updated_at
            FROM users u
            WHERE ${whereClause}
-           ORDER BY u.is_active DESC, u.created_at DESC, u.id DESC
+           ORDER BY COALESCE(u.is_owner, 0) DESC, u.is_active DESC, u.created_at DESC, u.id DESC
            LIMIT ? OFFSET ?`
         )
         .bind(...bindings, safeLimit, offset)
@@ -540,6 +618,7 @@ export class MemberService {
         `SELECT id, username, name, email, phone,
                 primary_store_id, store, role, permissions,
                 is_active, must_change_password, token_version,
+                COALESCE(is_owner, 0) AS is_owner,
                 last_login_at, last_login_ip, last_login_device,
                 created_at, updated_at
          FROM users WHERE id = ? LIMIT 1`
@@ -605,9 +684,11 @@ export class MemberService {
     const firstStoreAssignment = assignments.find((a) => a.scope_type === 'store');
     const resolvedPrimaryStoreId = primaryStoreId || firstStoreAssignment?.scope_id || null;
 
-    // 校验委派管理防提权、直授权限白名单与主门店范围
+    // 校验主理人层级防夺权、委派管理防提权、直授权限白名单与主门店范围
+    const actorIsOwner = await this._resolveActorIsOwner(actor);
     this._assertDelegatedAdminBoundary({
       actor,
+      actorIsOwner,
       scope,
       nextAssignments: assignments,
       permissionsInput: input.permissions,
@@ -704,9 +785,20 @@ export class MemberService {
       );
     }
 
+    const requiresOwnerActorInvariant =
+      assignments.some((a) => a.role === 'admin') ||
+      (Array.isArray(input.permissions) &&
+        input.permissions.some((perm) => OWNER_ONLY_DIRECT_PERMISSIONS.has(perm)));
+    if (requiresOwnerActorInvariant && actor?.id) {
+      statements.push(buildActorIsActiveGlobalOwnerAssertionStatement(this.db, actor.id));
+    }
+
     try {
       await this.db.batch(statements);
     } catch (err) {
+      if (isPreviousWriteAssertionError(err)) {
+        throw new ConflictError('主理人状态已并发变更，请刷新后重试');
+      }
       if (isUniqueConstraintError(err)) {
         throw new ConflictError('登录账号或手机号已被其他成员占用');
       }
@@ -720,7 +812,8 @@ export class MemberService {
     const existingRow = await this.db
       .prepare(
         `SELECT id, username, name, email, phone, primary_store_id, store,
-                role, permissions, is_active, must_change_password, token_version
+                role, permissions, is_active, must_change_password, token_version,
+                COALESCE(is_owner, 0) AS is_owner
          FROM users WHERE id = ? LIMIT 1`
       )
       .bind(id)
@@ -773,18 +866,24 @@ export class MemberService {
           ? existingRow.primary_store_id
           : firstStoreAssignment?.scope_id || null;
 
-    // 委派管理与防提权守卫（含直授权限与主门店范围）
+    const isSelf = Boolean(actor?.id && actor.id === id);
+    const existingPermissions = parseJsonArray(existingRow.permissions, []);
+    const actorIsOwner = await this._resolveActorIsOwner(actor);
+
+    // 主理人层级防夺权、委派管理与防提权守卫（含直授权限与主门店范围）
     this._assertDelegatedAdminBoundary({
       actor,
+      actorIsOwner,
       scope,
+      isSelf,
+      targetIsOwner: Boolean(existingRow.is_owner),
       existingAssignments,
+      existingPermissions,
       nextAssignments: hasAssignmentsUpdate ? nextAssignments : null,
       permissionsInput: input.permissions,
       primaryStoreId: input.primaryStoreId !== undefined ? resolvedPrimaryStoreId : undefined,
     });
 
-    const isSelf = Boolean(actor?.id && actor.id === id);
-    const existingPermissions = parseJsonArray(existingRow.permissions, []);
     const assignmentsChanged =
       hasAssignmentsUpdate && !areAssignmentsEqual(existingAssignments, nextAssignments);
     const permissionsChanged =
@@ -895,11 +994,21 @@ export class MemberService {
       ? ', token_version = COALESCE(token_version, 1) + 1'
       : '';
 
-    const statements = [
-      this.db
-        .prepare(`UPDATE users SET ${clause}${versionClause} WHERE id = ?`)
-        .bind(...values, id),
-    ];
+    const statements = isSelf
+      ? [
+          this.db
+            .prepare(`UPDATE users SET ${clause}${versionClause} WHERE id = ?`)
+            .bind(...values, id),
+        ]
+      : [
+          // 非自编辑统一原子校验目标非主理人（COALESCE(is_owner, 0) = 0），杜绝与 transferOwnership 并发停用/降权唯一主理人
+          this.db
+            .prepare(
+              `UPDATE users SET ${clause}${versionClause} WHERE id = ? AND COALESCE(is_owner, 0) = 0`
+            )
+            .bind(...values, id),
+          buildPreviousWriteAssertionStatement(this.db),
+        ];
 
     if (shouldSyncAssignments) {
       statements.push(
@@ -976,6 +1085,21 @@ export class MemberService {
       }
     }
 
+    const requiresOwnerActorInvariant =
+      !isSelf &&
+      Boolean(
+        existingAssignments.some((a) => a.role === 'admin') ||
+          existingPermissions.includes('admin:full') ||
+          nextAssignments.some((a) => a.role === 'admin') ||
+          (Array.isArray(input.permissions) &&
+            input.permissions.some(
+              (perm) => OWNER_ONLY_DIRECT_PERMISSIONS.has(perm) && !existingPermissions.includes(perm)
+            ))
+      );
+    if (requiresOwnerActorInvariant && actor?.id) {
+      statements.push(buildActorIsActiveGlobalOwnerAssertionStatement(this.db, actor.id));
+    }
+
     if (requiresLastAdminInvariant) {
       statements.push(buildActiveGlobalAdminInvariantStatement(this.db));
     }
@@ -984,7 +1108,13 @@ export class MemberService {
       await this.db.batch(statements);
     } catch (err) {
       if (isPreviousWriteAssertionError(err)) {
-        throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+        const lastAdminBlocked =
+          requiresLastAdminInvariant && (await this._countOtherActiveGlobalAdmins(id)) < 1;
+        throw new ConflictError(
+          lastAdminBlocked
+            ? '系统至少需要保留一位启用中的超级管理员'
+            : '成员或主理人状态已并发变更，请刷新后重试'
+        );
       }
       if (isUniqueConstraintError(err)) {
         throw new ConflictError('登录账号或手机号已被其他成员占用');
@@ -1001,7 +1131,9 @@ export class MemberService {
     }
 
     const existingRow = await this.db
-      .prepare('SELECT id, is_active FROM users WHERE id = ? LIMIT 1')
+      .prepare(
+        'SELECT id, is_active, permissions, COALESCE(is_owner, 0) AS is_owner FROM users WHERE id = ? LIMIT 1'
+      )
       .bind(id)
       .first();
     if (!existingRow) {
@@ -1009,10 +1141,15 @@ export class MemberService {
     }
 
     const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
+    const actorIsOwner = await this._resolveActorIsOwner(actor);
     this._assertDelegatedAdminBoundary({
       actor,
+      actorIsOwner,
       scope,
+      isSelf: false,
+      targetIsOwner: Boolean(existingRow.is_owner),
       existingAssignments,
+      existingPermissions: parseJsonArray(existingRow.permissions, []),
     });
 
     const isActiveGlobalAdmin =
@@ -1038,6 +1175,10 @@ export class MemberService {
       throw new BadRequestError('该成员有关联历史订单，无法删除，请改为禁用账户');
     }
 
+    const targetHasAdmin =
+      isActiveGlobalAdmin ||
+      existingAssignments.some((a) => a.role === 'admin') ||
+      parseJsonArray(existingRow.permissions, []).includes('admin:full');
     const timestamp = this.now();
     const deleteStatements = [
       // CORE-04：删除成员同 batch 原子吊销全部统一会话、销售会话、OAuth 令牌与授权码
@@ -1049,8 +1190,12 @@ export class MemberService {
         skipSalespersonTokenVersionBump: true,
       }),
       this.db.prepare('DELETE FROM salespersons WHERE user_id = ? OR id = ?').bind(id, id),
-      this.db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+      this.db.prepare('DELETE FROM users WHERE id = ? AND COALESCE(is_owner, 0) = 0').bind(id),
+      buildPreviousWriteAssertionStatement(this.db),
     ];
+    if (targetHasAdmin && actor?.id) {
+      deleteStatements.push(buildActorIsActiveGlobalOwnerAssertionStatement(this.db, actor.id));
+    }
     if (isActiveGlobalAdmin) {
       deleteStatements.push(buildActiveGlobalAdminInvariantStatement(this.db));
     }
@@ -1058,7 +1203,13 @@ export class MemberService {
       await this.db.batch(deleteStatements);
     } catch (err) {
       if (isPreviousWriteAssertionError(err)) {
-        throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+        const lastAdminBlocked =
+          isActiveGlobalAdmin && (await this._countOtherActiveGlobalAdmins(id)) < 1;
+        throw new ConflictError(
+          lastAdminBlocked
+            ? '系统至少需要保留一位启用中的超级管理员'
+            : '成员或主理人状态已并发变更，请刷新后重试'
+        );
       }
       if (isForeignKeyError(err)) {
         throw new ConflictError('该成员存在关联业务记录，无法直接删除，请改为禁用账户');
@@ -1070,7 +1221,7 @@ export class MemberService {
 
   async forceLogoutMember(id, { actor, scope, reason = 'admin_force_logout' }) {
     const existingRow = await this.db
-      .prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+      .prepare('SELECT id, permissions, COALESCE(is_owner, 0) AS is_owner FROM users WHERE id = ? LIMIT 1')
       .bind(id)
       .first();
     if (!existingRow) {
@@ -1078,27 +1229,51 @@ export class MemberService {
     }
 
     const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
+    const isSelf = Boolean(actor?.id && actor.id === id);
+    const existingPermissions = parseJsonArray(existingRow.permissions, []);
+    const actorIsOwner = await this._resolveActorIsOwner(actor);
     this._assertDelegatedAdminBoundary({
       actor,
+      actorIsOwner,
       scope,
+      isSelf,
+      targetIsOwner: Boolean(existingRow.is_owner),
       existingAssignments,
+      existingPermissions,
     });
 
+    const targetHasAdmin =
+      existingAssignments.some((a) => a.role === 'admin') ||
+      existingPermissions.includes('admin:full');
     const timestamp = this.now();
-    await this.db.batch([
+    const batchStmts = [
       ...buildRevokeAllUserCredentialsStatements(this.db, {
         userId: id,
         reason,
         nowMs: timestamp,
       }),
       this._buildSalespersonPasswordSentinelStatement(id, timestamp),
-    ]);
+    ];
+    if (!isSelf) {
+      batchStmts.push(buildTargetIsNotOwnerAssertionStatement(this.db, id));
+      if (targetHasAdmin && actor?.id) {
+        batchStmts.push(buildActorIsActiveGlobalOwnerAssertionStatement(this.db, actor.id));
+      }
+    }
+    try {
+      await this.db.batch(batchStmts);
+    } catch (err) {
+      if (isPreviousWriteAssertionError(err)) {
+        throw new ConflictError('目标成员或主理人状态已并发变更，请刷新后重试');
+      }
+      throw err;
+    }
     return true;
   }
 
   async listMemberSessions(id, { actor, scope }) {
     const existingRow = await this.db
-      .prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+      .prepare('SELECT id, permissions, COALESCE(is_owner, 0) AS is_owner FROM users WHERE id = ? LIMIT 1')
       .bind(id)
       .first();
     if (!existingRow) {
@@ -1107,7 +1282,16 @@ export class MemberService {
 
     if (actor?.id !== id) {
       const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
-      this._assertDelegatedAdminBoundary({ actor, scope, existingAssignments });
+      const actorIsOwner = await this._resolveActorIsOwner(actor);
+      this._assertDelegatedAdminBoundary({
+        actor,
+        actorIsOwner,
+        scope,
+        isSelf: false,
+        targetIsOwner: Boolean(existingRow.is_owner),
+        existingAssignments,
+        existingPermissions: parseJsonArray(existingRow.permissions, []),
+      });
     }
 
     return this.sessionRepo.listActiveByUser(id);
@@ -1115,14 +1299,166 @@ export class MemberService {
 
   async revokeMemberSession(id, sessionId, { actor, scope }) {
     if (actor?.id !== id) {
+      const existingRow = await this.db
+        .prepare('SELECT id, permissions, COALESCE(is_owner, 0) AS is_owner FROM users WHERE id = ? LIMIT 1')
+        .bind(id)
+        .first();
+      if (!existingRow) {
+        throw new NotFoundError('成员不存在');
+      }
       const existingAssignments = (await this._loadAssignmentsByUserIds([id])).get(id) || [];
-      this._assertDelegatedAdminBoundary({ actor, scope, existingAssignments });
+      const existingPermissions = parseJsonArray(existingRow.permissions, []);
+      const actorIsOwner = await this._resolveActorIsOwner(actor);
+      this._assertDelegatedAdminBoundary({
+        actor,
+        actorIsOwner,
+        scope,
+        isSelf: false,
+        targetIsOwner: Boolean(existingRow.is_owner),
+        existingAssignments,
+        existingPermissions,
+      });
+
+      const targetHasAdmin =
+        existingAssignments.some((a) => a.role === 'admin') ||
+        existingPermissions.includes('admin:full');
+      const timestamp = this.now();
+      const revokeStmts = [
+        this.db
+          .prepare(
+            `UPDATE user_sessions
+             SET revoked_at = ?, revoke_reason = ?
+             WHERE id = ?
+               AND user_id = ?
+               AND revoked_at IS NULL`
+          )
+          .bind(timestamp, 'admin_revoke_session', sessionId, id),
+        buildPreviousWriteAssertionStatement(this.db),
+        buildTargetIsNotOwnerAssertionStatement(this.db, id),
+      ];
+      if (targetHasAdmin && actor?.id) {
+        revokeStmts.push(buildActorIsActiveGlobalOwnerAssertionStatement(this.db, actor.id));
+      }
+      try {
+        await this.db.batch(revokeStmts);
+        return true;
+      } catch (err) {
+        if (isPreviousWriteAssertionError(err)) {
+          const activeSession = await this.db
+            .prepare(
+              'SELECT id FROM user_sessions WHERE id = ? AND user_id = ? AND revoked_at IS NULL LIMIT 1'
+            )
+            .bind(sessionId, id)
+            .first();
+          if (activeSession) {
+            throw new ConflictError('目标成员或主理人状态已并发变更，请刷新后重试');
+          }
+          throw new NotFoundError('会话不存在或已下线');
+        }
+        throw err;
+      }
     }
     const revoked = await this.sessionRepo.revokeById(sessionId, id, 'admin_revoke_session');
     if (!revoked) {
       throw new NotFoundError('会话不存在或已下线');
     }
     return true;
+  }
+
+  /**
+   * 显式移交主理人（Owner）：仅当前启用中的全局主理人可调用，须验证当前密码，
+   * 在单次 D1 batch 内原子将原主理人降为普通 admin、目标启用中全局 admin 升为主理人，
+   * 并以后置 buildActiveGlobalOwnerInvariantStatement 断言全库精确 1 位活跃主理人。
+   */
+  async transferOwnership(targetUserId, { currentPassword, actor, scope }) {
+    if (!actor?.id) {
+      throw new ForbiddenError('仅主理人可执行主理人权限移交');
+    }
+    const actorIsOwner = await this._resolveActorIsOwner(actor);
+    if (!actorIsOwner) {
+      throw new ForbiddenError('仅主理人可执行主理人权限移交');
+    }
+    if (actor.id === targetUserId) {
+      throw new BadRequestError('不能将主理人权限移交给自己');
+    }
+
+    const ownerRow = await this.db
+      .prepare('SELECT id, password_hash, is_active, COALESCE(is_owner, 0) AS is_owner FROM users WHERE id = ? LIMIT 1')
+      .bind(actor.id)
+      .first();
+    if (!ownerRow || !ownerRow.is_active || !ownerRow.is_owner) {
+      throw new ForbiddenError('仅主理人可执行主理人权限移交');
+    }
+
+    let passwordMatched = await verifyPassword(
+      String(currentPassword || ''),
+      ownerRow.password_hash,
+      this.passwordPepper
+    );
+    if (!passwordMatched && this.legacyPasswordPepper) {
+      passwordMatched = await verifyPassword(
+        String(currentPassword || ''),
+        ownerRow.password_hash,
+        this.legacyPasswordPepper
+      );
+    }
+    if (!passwordMatched) {
+      throw new BadRequestError('当前主理人密码错误，无法移交主理人权限');
+    }
+
+    const targetRow = await this.db
+      .prepare('SELECT id, is_active, COALESCE(is_owner, 0) AS is_owner FROM users WHERE id = ? LIMIT 1')
+      .bind(targetUserId)
+      .first();
+    if (!targetRow) {
+      throw new NotFoundError('目标成员不存在');
+    }
+    if (!targetRow.is_active) {
+      throw new BadRequestError('仅可将主理人权限移交给启用中的超级管理员');
+    }
+    const targetAssignments = (await this._loadAssignmentsByUserIds([targetUserId])).get(targetUserId) || [];
+    const targetIsGlobalAdmin = targetAssignments.some(
+      (a) => a.role === 'admin' && a.scope_type === 'global'
+    );
+    if (!targetIsGlobalAdmin) {
+      throw new BadRequestError('仅可将主理人权限移交给启用中的超级管理员');
+    }
+
+    const timestamp = this.now();
+    try {
+      await this.db.batch([
+        this.db
+          .prepare(
+            `UPDATE users
+             SET is_owner = 0, updated_at = ?
+             WHERE id = ? AND is_owner = 1 AND is_active = 1`
+          )
+          .bind(timestamp, actor.id),
+        buildPreviousWriteAssertionStatement(this.db),
+        this.db
+          .prepare(
+            `UPDATE users
+             SET is_owner = 1, updated_at = ?
+             WHERE id = ?
+               AND COALESCE(is_owner, 0) = 0
+               AND is_active = 1
+               AND EXISTS (
+                 SELECT 1 FROM user_role_assignments
+                 WHERE user_id = ? AND role = 'admin' AND scope_type = 'global'
+               )`
+          )
+          .bind(timestamp, targetUserId, targetUserId),
+        buildPreviousWriteAssertionStatement(this.db),
+        buildActiveGlobalOwnerInvariantStatement(this.db),
+      ]);
+    } catch (err) {
+      if (isPreviousWriteAssertionError(err) || isUniqueConstraintError(err)) {
+        throw new ConflictError('主理人状态或目标账户已并发变更，请刷新后重试');
+      }
+      throw err;
+    }
+
+    return this.getMemberById(targetUserId, { scope, actor });
   }
 
   /**

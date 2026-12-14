@@ -7,12 +7,17 @@ import { requirePermission } from '../../middleware/auth.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { getManageSalespersonCacheUrls } from '../_shared/cache-urls.js';
-import { CreateMemberSchema, UpdateMemberSchema } from '../../schemas/member.js';
+import {
+  CreateMemberSchema,
+  TransferOwnershipSchema,
+  UpdateMemberSchema,
+} from '../../schemas/member.js';
 
 const app = new Hono();
 
 function createMemberService(env) {
   return new MemberService(env.DB, {
+    env,
     passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
     legacyPasswordPepper: env.JWT_SECRET,
   });
@@ -80,6 +85,14 @@ export const auditRouteDeclarations = declareAuditRoutes([
     path: '/:id/force-logout',
     domain: 'members',
     action: 'member.force_logout',
+    severity: 'critical',
+    targetType: 'user',
+  },
+  {
+    method: 'POST',
+    path: '/:id/transfer-ownership',
+    domain: 'members',
+    action: 'member.ownership.transfer',
     severity: 'critical',
     targetType: 'user',
   },
@@ -312,5 +325,46 @@ app.post('/:id/force-logout', requirePermission('users:write'), async (c) => {
 
   return c.json({ success: true, message: '已强制下线该成员的全部设备' });
 });
+
+/**
+ * POST /:id/transfer-ownership - 移交唯一主理人（Owner）权限（仅当前主理人凭当前密码原子执行）
+ */
+app.post(
+  '/:id/transfer-ownership',
+  requirePermission('admin:full'),
+  zValidator('json', TransferOwnershipSchema),
+  async (c) => {
+    const id = c.req.param('id');
+    const { currentPassword } = c.req.valid('json');
+    const actor = c.get('user');
+    const scope = getWriteScope(c);
+
+    const service = createMemberService(c.env);
+    const nextOwner = await service.transferOwnership(id, { currentPassword, actor, scope });
+
+    scheduleCacheInvalidation(c, getManageSalespersonCacheUrls(c));
+    scheduleAuditEvent(c, {
+      domain: 'members',
+      action: 'member.ownership.transfer',
+      result: 'success',
+      severity: 'critical',
+      targetType: 'user',
+      targetId: nextOwner.id,
+      target_label: nextOwner.name,
+      summary: `Transferred system ownership from ${actor?.name || actor?.id} to ${nextOwner.name}`,
+      metadata: {
+        previousOwnerId: actor?.id || null,
+        nextOwnerId: nextOwner.id,
+        nextOwnerUsername: nextOwner.username,
+      },
+    });
+
+    return c.json({
+      success: true,
+      message: '主理人权限已成功移交',
+      data: nextOwner,
+    });
+  }
+);
 
 export default app;

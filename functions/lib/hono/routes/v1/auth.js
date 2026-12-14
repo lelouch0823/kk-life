@@ -62,6 +62,7 @@ const ADMIN_LOCKOUT_AUDIT_CONTEXT = Object.freeze({
 const RefreshBodySchema = z
   .object({
     refreshToken: z.string().min(10).max(512).optional(),
+    clientSurface: z.enum(['web', 'miniprogram', 'wechat']).optional(),
   })
   .optional();
 
@@ -69,6 +70,13 @@ const WechatCodeSchema = z.object({
   code: z.string().trim().min(1, '微信授权码不能为空').max(256),
   clientSurface: z.enum(['web', 'miniprogram', 'wechat']).optional(),
 });
+
+function isMiniProgramClient(c, bodyClientSurface) {
+  const headerClientSurface = String(c.req.header('X-Client-Surface') || '')
+    .trim()
+    .toLowerCase();
+  return headerClientSurface === 'miniprogram' || bodyClientSurface === 'miniprogram';
+}
 
 function getClientMeta(c) {
   const userAgent = c.req.header('User-Agent') || '';
@@ -267,6 +275,7 @@ function buildUnifiedAuthPayload(userProfile, { sessionId = null, expiresIn = UN
       assignments: userProfile.assignments || [],
       permissions: userProfile.permissions || [],
       type: userProfile.type || 'user',
+      isOwner: Boolean(userProfile.isOwner),
       mustChangePassword: Boolean(userProfile.mustChangePassword),
     },
     capabilities: userProfile.capabilities,
@@ -316,8 +325,12 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
 
     await clearFailures(c, identifier);
 
+    const isMiniProgram = isMiniProgramClient(c, body.clientSurface);
     const clientMeta = getClientMeta(c);
-    const issued = await authService.issueSession(userProfile, clientMeta);
+    const issued = await authService.issueSession(userProfile, {
+      ...clientMeta,
+      ...(isMiniProgram ? { clientSurface: 'miniprogram' } : {}),
+    });
 
     await runBestEffortSideEffect('auth.recordLogin', () =>
       authService.recordLoginBestEffort(userProfile.id, clientMeta.ipAddress, clientMeta.deviceLabel)
@@ -347,10 +360,18 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
 
     return c.json({
       success: true,
-      data: buildUnifiedAuthPayload(issued.user, {
-        sessionId: issued.session.id,
-        expiresIn: issued.expiresIn,
-      }),
+      data: {
+        ...buildUnifiedAuthPayload(issued.user, {
+          sessionId: issued.session.id,
+          expiresIn: issued.expiresIn,
+        }),
+        ...(isMiniProgram
+          ? {
+              accessToken: issued.accessToken,
+              refreshToken: issued.refreshToken,
+            }
+          : {}),
+      },
     });
   }
 
@@ -404,25 +425,37 @@ app.post('/refresh', refreshRateLimitMiddleware, async (c) => {
   }
 
   let bodyToken = null;
+  let bodyClientSurface = undefined;
   try {
     const raw = await c.req.json();
     const parsed = RefreshBodySchema.safeParse(raw);
-    if (parsed.success && parsed.data?.refreshToken) {
-      bodyToken = parsed.data.refreshToken;
+    if (parsed.success && parsed.data) {
+      if (parsed.data.refreshToken) {
+        bodyToken = parsed.data.refreshToken;
+      }
+      bodyClientSurface = parsed.data.clientSurface;
     }
   } catch {
     // 空 body 属于浏览器 Cookie 刷新常规路径
   }
 
-  const refreshToken = getCookie(c, UNIFIED_REFRESH_COOKIE) || bodyToken;
+  const isMiniProgram = isMiniProgramClient(c, bodyClientSurface);
+  const cookieRefresh = getCookie(c, UNIFIED_REFRESH_COOKIE);
+  const refreshToken = cookieRefresh || bodyToken;
   if (!refreshToken) {
     clearAllAuthCookies(c);
     return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
   }
 
+  // 安全红线：仅当请求非浏览器 HttpOnly Cookie 认证（纯 body refreshToken）且声明为小程序时，才允许按小程序双令牌模式轮换并返回明文令牌
+  const isMiniProgramBodyRefresh = Boolean(isMiniProgram && !cookieRefresh && bodyToken);
+
   const authService = new AuthSessionService(c.env);
   const clientMeta = getClientMeta(c);
-  const result = await authService.rotateSession(refreshToken, clientMeta);
+  const result = await authService.rotateSession(refreshToken, {
+    ...clientMeta,
+    ...(isMiniProgramBodyRefresh ? { clientSurface: 'miniprogram' } : {}),
+  });
 
   if (!result.ok) {
     // 同源 5 秒并发刷新宽限窗命中：不熔断家族、不清理浏览器 Cookie，返回 409 可重试提示
@@ -473,12 +506,24 @@ app.post('/refresh', refreshRateLimitMiddleware, async (c) => {
     summary: `${result.user.name} rotated auth session`,
   });
 
+  const sessionSurface = result.session?.clientSurface ?? result.session?.client_surface;
+  const sessionAllowsBodyTokens = !sessionSurface || sessionSurface === 'miniprogram';
+  const exposeBodyTokens = isMiniProgramBodyRefresh && sessionAllowsBodyTokens;
+
   return c.json({
     success: true,
-    data: buildUnifiedAuthPayload(result.user, {
-      sessionId: result.session.id,
-      expiresIn: result.expiresIn,
-    }),
+    data: {
+      ...buildUnifiedAuthPayload(result.user, {
+        sessionId: result.session.id,
+        expiresIn: result.expiresIn,
+      }),
+      ...(exposeBodyTokens
+        ? {
+            accessToken: result.accessToken,
+            refreshToken: result.refreshToken,
+          }
+        : {}),
+    },
   });
 });
 
@@ -600,8 +645,18 @@ app.post('/logout', async (c) => {
 
   let revokedViaRefresh = false;
   if (!user && hasUnifiedDbRuntime(c.env)) {
-    // Access JWT 已过期（>15m）或缺失时，回退通过 kk_refresh Cookie 哈希反查并吊销 D1 会话
-    const rawRefresh = getCookie(c, UNIFIED_REFRESH_COOKIE);
+    // Access JWT 已过期（>15m）或缺失时，回退通过 kk_refresh Cookie 或 body refreshToken 哈希反查并吊销 D1 会话
+    let bodyRefresh = null;
+    try {
+      const raw = await c.req.json();
+      const parsed = RefreshBodySchema.safeParse(raw);
+      if (parsed.success && parsed.data?.refreshToken) {
+        bodyRefresh = parsed.data.refreshToken;
+      }
+    } catch {
+      // 无 JSON body 属于常规登出路径
+    }
+    const rawRefresh = getCookie(c, UNIFIED_REFRESH_COOKIE) || bodyRefresh;
     if (rawRefresh) {
       try {
         const pepper = c.env?.PASSWORD_PEPPER || c.env?.JWT_SECRET || '';
@@ -722,7 +777,8 @@ app.post('/change-password', zValidator('json', ChangeOwnPasswordSchema), async 
     throw new BadRequestError('当前运行环境不支持自助改密');
   }
 
-  const { currentPassword, newPassword } = c.req.valid('json');
+  const { currentPassword, newPassword, clientSurface: bodyClientSurface } = c.req.valid('json');
+  const isMiniProgram = isMiniProgramClient(c, bodyClientSurface);
   const currentSessionId = user.sessionId || user.sid || null;
   const memberService = new MemberService(c.env.DB, {
     passwordPepper: c.env.PASSWORD_PEPPER || c.env.JWT_SECRET,
@@ -736,9 +792,10 @@ app.post('/change-password', zValidator('json', ChangeOwnPasswordSchema), async 
   });
 
   // 为当前设备重签去除 mcp 标记的新 Access Token（保证改密后无需重登）
+  let refreshedAccess = null;
   if (currentSessionId) {
     const authService = new AuthSessionService(c.env);
-    const refreshedAccess = await authService.signAccessJwt(
+    refreshedAccess = await authService.signAccessJwt(
       {
         ...user,
         tokenVersion,
@@ -760,9 +817,22 @@ app.post('/change-password', zValidator('json', ChangeOwnPasswordSchema), async 
     summary: `${user.name} changed own password`,
   });
 
+  const authSource = c.get('authSource');
+  const exposeBodyAccessToken = Boolean(
+    isMiniProgram && authSource !== 'cookie' && refreshedAccess
+  );
+
   return c.json({
     success: true,
     message: '密码修改成功，其他设备已自动下线',
+    ...(exposeBodyAccessToken
+      ? {
+          data: {
+            accessToken: refreshedAccess,
+            expiresIn: UNIFIED_ACCESS_MAX_AGE,
+          },
+        }
+      : {}),
   });
 });
 
@@ -840,11 +910,7 @@ app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCod
   }
 
   const { code, clientSurface: bodyClientSurface } = c.req.valid('json');
-  const headerClientSurface = String(c.req.header('X-Client-Surface') || '')
-    .trim()
-    .toLowerCase();
-  const isMiniProgram =
-    headerClientSurface === 'miniprogram' || bodyClientSurface === 'miniprogram';
+  const isMiniProgram = isMiniProgramClient(c, bodyClientSurface);
   let openid = null;
   try {
     const wxData = await getWeChatOpenid(c.env, code);
@@ -862,6 +928,7 @@ app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCod
   const userRow = await c.env.DB.prepare(
     `SELECT id, username, name, email, phone, primary_store_id, store,
             role, permissions, is_active, must_change_password,
+            COALESCE(is_owner, 0) AS is_owner,
             COALESCE(token_version, 1) AS token_version
      FROM users
      WHERE wechat_openid = ?
@@ -871,7 +938,10 @@ app.post('/wechat-login', loginRateLimitMiddleware, zValidator('json', WechatCod
     .first();
 
   if (!userRow) {
-    return c.json({ success: false, error: '当前微信尚未绑定任何成员账号' }, 401);
+    return c.json(
+      { success: false, code: 'WECHAT_NOT_BOUND', error: '当前微信尚未绑定任何成员账号' },
+      401
+    );
   }
   if (!userRow.is_active) {
     return c.json({ success: false, error: '账户已被禁用，请联系管理员' }, 403);
@@ -1066,12 +1136,15 @@ app.get('/me', async (c) => {
       roles: cap.roles,
       assignments,
       permissions: user.permissions,
+      isOwner: cap.isOwner,
       capabilities: {
         canAccessAdmin: cap.canAccessAdmin,
         canAccessSales: cap.canAccessSales,
         hasSalesRole: cap.hasSalesRole,
+        isOwner: cap.isOwner,
         isGlobalAdmin: cap.isGlobalAdmin,
         isGlobalManager: cap.isGlobalManager,
+        isBuyer: cap.isBuyer,
         isStoreManager: cap.isStoreManager,
         canViewCost: cap.canViewCost,
       },

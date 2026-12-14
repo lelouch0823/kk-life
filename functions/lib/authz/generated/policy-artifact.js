@@ -27,11 +27,28 @@ export const POLICY_METADATA = {
         "spaces:manage",
         "products:read",
         "products:manage",
+        "orders:read",
         "orders:manage",
         "users:read",
         "stores:read",
         "webhooks:read",
         "stats:read"
+      ]
+    },
+    "buyer": {
+      "label": "品牌买手 / 采购",
+      "scope": "global",
+      "permissions": [
+        "portal:admin",
+        "files:read",
+        "files:write",
+        "folders:read",
+        "notifications:read",
+        "notifications:write",
+        "spaces:read",
+        "products:read",
+        "products:manage",
+        "stores:read"
       ]
     },
     "store_manager": {
@@ -44,6 +61,7 @@ export const POLICY_METADATA = {
         "notifications:write",
         "spaces:read",
         "products:read",
+        "orders:read",
         "orders:manage",
         "users:read",
         "users:write",
@@ -107,6 +125,7 @@ export const POLICY_METADATA = {
     "spaces:manage",
     "products:read",
     "products:manage",
+    "orders:read",
     "orders:manage",
     "users:read",
     "users:write",
@@ -144,6 +163,7 @@ export const POLICY_METADATA = {
     "spaces:manage": "管理空间",
     "products:read": "查看商品",
     "products:manage": "管理商品",
+    "orders:read": "查看订单明细",
     "orders:manage": "管理订单"
   }
 };

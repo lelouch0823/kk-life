@@ -90,12 +90,134 @@
             type="button"
             size="sm"
             :variant="selectedRoles.includes(roleOption.value) ? 'primary' : 'white'"
-            :disabled="isSelf"
+            :disabled="isSelf || (roleOption.value === 'admin' && !isOwner)"
             class="!min-h-10 !rounded-xl"
             @click="toggleRole(roleOption.value)"
           >
             {{ roleOption.label }}
           </AppButton>
+        </div>
+      </div>
+
+      <!-- 自定义附加权限（在角色模板基础上按需叠加单项权限，仅全局超管/主理人可配置） -->
+      <div
+        v-if="isGlobalAdmin && !isDelegatedStoreManager"
+        class="rounded-xl border border-(--border-color) bg-(--bg-card)"
+      >
+        <AppButton
+          type="button"
+          variant="ghost"
+          block
+          data-testid="toggle-custom-permissions"
+          class="!h-auto !justify-between !rounded-xl !px-3.5 !py-2.5 text-left text-sm font-medium text-(--text-main)"
+          @click="showCustomPermissions = !showCustomPermissions"
+        >
+          <span class="flex items-center gap-2">
+            <AppIcon name="adjustments-horizontal" class="size-4 text-primary" />
+            <span>{{ t('member.customPermissionsTitle', '自定义附加权限（可选）') }}</span>
+            <span
+              v-if="effectiveCustomPermissions.length > 0"
+              data-testid="custom-permissions-count"
+              class="inline-flex items-center rounded-full bg-(--color-primary-bg) px-2 py-0.5 text-[11px] font-semibold text-primary"
+            >
+              +{{ effectiveCustomPermissions.length }}
+            </span>
+          </span>
+          <span class="flex items-center gap-1 text-xs text-(--text-secondary)">
+            <span>
+              {{
+                showCustomPermissions
+                  ? t('member.customPermissionsToggleHide', '收起')
+                  : t('member.customPermissionsToggleShow', '展开配置')
+              }}
+            </span>
+            <AppIcon
+              name="chevron-down"
+              class="size-4 transition-transform duration-200"
+              :class="{ 'rotate-180': showCustomPermissions }"
+            />
+          </span>
+        </AppButton>
+
+        <div
+          v-if="showCustomPermissions"
+          data-testid="custom-permissions-panel"
+          class="space-y-3 border-t border-(--border-color) px-3.5 py-3"
+        >
+          <div
+            v-if="!hasGlobalRole"
+            data-testid="custom-permissions-store-only-hint"
+            class="flex items-start gap-2 rounded-lg border border-dashed border-(--border-color) bg-(--bg-muted)/60 px-3 py-2.5 text-xs text-(--text-secondary)"
+          >
+            <AppIcon name="information-circle" class="mt-0.5 size-4 shrink-0 text-(--text-muted)" />
+            <span>
+              {{
+                t(
+                  'member.customPermissionsStoreOnlyHint',
+                  '自定义附加权限仅支持叠加在全局角色模板（如买手采购、总部运营、只读观察者等）上；纯门店角色请先勾选对应全局角色模板。'
+                )
+              }}
+            </span>
+          </div>
+
+          <template v-else>
+            <p class="text-xs leading-relaxed text-(--text-secondary)">
+              {{
+                t(
+                  'member.customPermissionsHint',
+                  '可在角色模板基础上按需叠加单项权限；角色模板已包含的权限会自动锁定勾选。'
+                )
+              }}
+            </p>
+            <p v-if="!isOwner" class="text-[11px] text-(--text-muted)">
+              {{
+                t(
+                  'member.customPermissionsOwnerOnlyHint',
+                  '「完全管理员」与「管理成员」直授权限仅系统主理人可配置。'
+                )
+              }}
+            </p>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div
+                v-for="group in visiblePermissionGroups"
+                :key="group.key"
+                class="rounded-xl border border-(--border-color)/80 bg-(--bg-muted)/35 p-3"
+              >
+                <div class="mb-2 text-xs font-semibold text-(--text-main)">
+                  {{ group.label }}
+                </div>
+                <div class="space-y-1.5">
+                  <label
+                    v-for="action in group.actions"
+                    :key="action"
+                    class="flex items-center justify-between gap-2 text-xs"
+                    :class="
+                      isPermissionDisabled(action)
+                        ? 'cursor-not-allowed text-(--text-muted)'
+                        : 'cursor-pointer text-(--text-main)'
+                    "
+                  >
+                    <span class="flex min-w-0 items-center gap-2">
+                      <AppCheckbox
+                        :model-value="isPermissionChecked(action)"
+                        :disabled="isPermissionDisabled(action)"
+                        :data-testid="`custom-perm-${action}`"
+                        @update:model-value="toggleCustomPermission(action, $event)"
+                      />
+                      <span class="truncate">{{ getPermissionLabel(action) }}</span>
+                    </span>
+                    <span
+                      v-if="isTemplateIncluded(action)"
+                      class="shrink-0 rounded-full bg-(--bg-card) px-1.5 py-0.5 text-[10px] font-medium text-(--text-muted)"
+                    >
+                      {{ t('member.templateIncludedBadge', '模板自带') }}
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -241,14 +363,110 @@ const props = defineProps({
   member: { type: Object, default: null },
   stores: { type: Array, default: () => [] },
   isSelf: { type: Boolean, default: false },
+  isOwner: { type: Boolean, default: false },
   isGlobalAdmin: { type: Boolean, default: false },
   isDelegatedStoreManager: { type: Boolean, default: false },
+  permissionCatalog: { type: Object, default: null },
   submitting: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['update:modelValue', 'submit']);
 
 const { t } = useI18n();
+
+const OWNER_ONLY_DIRECT_PERMS = new Set(['admin:full', 'users:write']);
+const STORE_SCOPED_ROLES = new Set(['store_manager', 'sales']);
+
+const FALLBACK_ROLE_PERMISSIONS = {
+  admin: ['admin:full'],
+  manager: [
+    'portal:admin',
+    'files:read',
+    'files:write',
+    'files:delete',
+    'notifications:read',
+    'notifications:write',
+    'folders:read',
+    'folders:write',
+    'folders:delete',
+    'spaces:read',
+    'spaces:manage',
+    'products:read',
+    'products:manage',
+    'orders:read',
+    'orders:manage',
+    'users:read',
+    'stores:read',
+    'webhooks:read',
+    'stats:read',
+  ],
+  buyer: [
+    'portal:admin',
+    'files:read',
+    'files:write',
+    'folders:read',
+    'notifications:read',
+    'notifications:write',
+    'spaces:read',
+    'products:read',
+    'products:manage',
+    'stores:read',
+  ],
+  store_manager: [
+    'portal:admin',
+    'files:read',
+    'notifications:read',
+    'notifications:write',
+    'spaces:read',
+    'products:read',
+    'orders:read',
+    'orders:manage',
+    'users:read',
+    'users:write',
+    'stores:read',
+    'stats:read',
+  ],
+  sales: ['portal:sales'],
+  viewer: [
+    'portal:admin',
+    'files:read',
+    'notifications:read',
+    'spaces:read',
+    'products:read',
+    'users:read',
+    'stores:read',
+    'stats:read',
+  ],
+  auditor: ['portal:admin', 'audit:read', 'audit:export'],
+  user: ['portal:admin', 'files:read', 'notifications:read', 'spaces:read'],
+};
+
+const localizedActionLabels = computed(() => ({
+  'products:read': t('member.permLabels.products_read', '查看商品'),
+  'products:manage': t('member.permLabels.products_manage', '管理商品'),
+  'orders:read': t('member.permLabels.orders_read', '查看订单明细'),
+  'orders:manage': t('member.permLabels.orders_manage', '管理订单'),
+  'files:read': t('member.permLabels.files_read', '读取文件'),
+  'files:write': t('member.permLabels.files_write', '创建/编辑文件'),
+  'files:delete': t('member.permLabels.files_delete', '删除文件'),
+  'folders:read': t('member.permLabels.folders_read', '读取文件夹'),
+  'folders:write': t('member.permLabels.folders_write', '创建/编辑文件夹'),
+  'folders:delete': t('member.permLabels.folders_delete', '删除文件夹'),
+  'spaces:read': t('member.permLabels.spaces_read', '读取空间'),
+  'spaces:manage': t('member.permLabels.spaces_manage', '管理空间'),
+  'stats:read': t('member.permLabels.stats_read', '查看统计'),
+  'notifications:read': t('member.permLabels.notifications_read', '读取通知'),
+  'notifications:write': t('member.permLabels.notifications_write', '管理通知'),
+  'stores:read': t('member.permLabels.stores_read', '查看门店'),
+  'stores:manage': t('member.permLabels.stores_manage', '管理门店'),
+  'users:read': t('member.permLabels.users_read', '查看成员'),
+  'users:write': t('member.permLabels.users_write', '管理成员'),
+  'webhooks:read': t('member.permLabels.webhooks_read', '查看 Webhooks'),
+  'webhooks:write': t('member.permLabels.webhooks_write', '管理 Webhooks'),
+  'audit:read': t('member.permLabels.audit_read', '读取操作审计'),
+  'audit:export': t('member.permLabels.audit_export', '导出操作审计'),
+  'admin:full': t('member.permLabels.admin_full', '完全管理员权限'),
+}));
 
 const isEdit = computed(() => Boolean(props.member?.id));
 
@@ -265,10 +483,14 @@ const form = reactive({
 const selectedRoles = ref(['sales']);
 const managedStoreIds = ref([]);
 const salesStoreIds = ref([]);
+const customPermissions = ref([]);
+const showCustomPermissions = ref(false);
+const hadInitialCustomPermissions = ref(false);
 
 const roleOptions = computed(() => {
   const options = [
     { value: 'sales', label: t('member.roleLabels.sales', '销售顾问') },
+    { value: 'buyer', label: t('member.roleLabels.buyer', '品牌买手 / 采购') },
     { value: 'store_manager', label: t('member.roleLabels.store_manager', '门店店长') },
     { value: 'manager', label: t('member.roleLabels.manager', '总部运营') },
   ];
@@ -276,7 +498,7 @@ const roleOptions = computed(() => {
     Boolean(props.member?.roles?.includes('admin')) ||
     props.member?.role === 'admin' ||
     selectedRoles.value.includes('admin');
-  if (props.isGlobalAdmin || editingExistingAdmin) {
+  if (props.isOwner || editingExistingAdmin) {
     options.push({ value: 'admin', label: t('member.roleLabels.admin', '超级管理员') });
   }
   options.push(
@@ -286,6 +508,123 @@ const roleOptions = computed(() => {
   );
   return options;
 });
+
+// 仅汇总全局角色模板自带的全局权限；门店级角色（store_manager / sales）的权限受门店作用域约束，
+// 不得并入全局模板集，避免“买手(全局) + 店长(A店)”叠加全局直授 orders:read 等权限在编辑时被静默过滤清空。
+const templatePermissionSet = computed(() => {
+  const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
+  const catalogRoles = props.permissionCatalog?.roles || null;
+  const merged = new Set();
+  for (const role of roles) {
+    if (STORE_SCOPED_ROLES.has(role)) continue;
+    const perms =
+      (catalogRoles && Array.isArray(catalogRoles[role]?.permissions)
+        ? catalogRoles[role].permissions
+        : FALLBACK_ROLE_PERMISSIONS[role]) || [];
+    for (const perm of perms) {
+      merged.add(perm);
+    }
+  }
+  return merged;
+});
+
+const hasGlobalRole = computed(() => {
+  const roles = props.isDelegatedStoreManager ? ['sales'] : selectedRoles.value;
+  return roles.some((role) => !STORE_SCOPED_ROLES.has(role));
+});
+
+const effectiveCustomPermissions = computed(() => {
+  if (!hasGlobalRole.value) return [];
+  const tpl = templatePermissionSet.value;
+  const hasAll = tpl.has('admin:full');
+  const existingInitial = new Set(Array.isArray(props.member?.permissions) ? props.member.permissions : []);
+  return customPermissions.value.filter((perm) => {
+    if (hasAll || tpl.has(perm)) return false;
+    if (!props.isOwner && OWNER_ONLY_DIRECT_PERMS.has(perm) && !existingInitial.has(perm)) {
+      return false;
+    }
+    return true;
+  });
+});
+
+const visiblePermissionGroups = computed(() => {
+  const existingInitial = new Set(Array.isArray(props.member?.permissions) ? props.member.permissions : []);
+  const rawGroups = [
+    {
+      key: 'products',
+      label: t('member.permGroupProducts', '商品与采购'),
+      actions: ['products:read', 'products:manage'],
+    },
+    {
+      key: 'orders',
+      label: t('member.permGroupOrders', '订单与履约'),
+      actions: ['orders:read', 'orders:manage'],
+    },
+    {
+      key: 'files',
+      label: t('member.permGroupFiles', '文件与共享空间'),
+      actions: [
+        'files:read',
+        'files:write',
+        'files:delete',
+        'folders:read',
+        'folders:write',
+        'folders:delete',
+        'spaces:read',
+        'spaces:manage',
+      ],
+    },
+    {
+      key: 'stats',
+      label: t('member.permGroupStats', '统计与通知'),
+      actions: ['stats:read', 'notifications:read', 'notifications:write'],
+    },
+    {
+      key: 'org',
+      label: t('member.permGroupOrg', '门店与成员'),
+      actions: ['stores:read', 'stores:manage', 'users:read', 'users:write'],
+    },
+    {
+      key: 'system',
+      label: t('member.permGroupSystem', '审计与系统'),
+      actions: ['audit:read', 'audit:export', 'webhooks:read', 'webhooks:write', 'admin:full'],
+    },
+  ];
+  return rawGroups
+    .map((group) => ({
+      ...group,
+      actions: group.actions.filter(
+        (action) =>
+          props.isOwner || !OWNER_ONLY_DIRECT_PERMS.has(action) || existingInitial.has(action)
+      ),
+    }))
+    .filter((group) => group.actions.length > 0);
+});
+
+const getPermissionLabel = (action) =>
+  localizedActionLabels.value[action] || props.permissionCatalog?.permissions?.[action] || action;
+
+const isTemplateIncluded = (action) =>
+  templatePermissionSet.value.has('admin:full') || templatePermissionSet.value.has(action);
+
+const isPermissionChecked = (action) =>
+  isTemplateIncluded(action) || customPermissions.value.includes(action);
+
+const isPermissionDisabled = (action) =>
+  props.isSelf ||
+  isTemplateIncluded(action) ||
+  (!props.isOwner && OWNER_ONLY_DIRECT_PERMS.has(action));
+
+const toggleCustomPermission = (action, checked) => {
+  if (isPermissionDisabled(action)) return;
+  if (checked) {
+    if (!customPermissions.value.includes(action)) {
+      customPermissions.value = [...customPermissions.value, action];
+    }
+  } else {
+    customPermissions.value = customPermissions.value.filter((perm) => perm !== action);
+  }
+};
 
 const availableStores = computed(() => (props.stores || []).filter((s) => s && s.isActive !== false));
 
@@ -353,6 +692,7 @@ const canSubmit = computed(() => submitValidationHint.value === '');
 
 const toggleRole = (role) => {
   if (props.isSelf) return;
+  if (role === 'admin' && !props.isOwner) return;
   if (selectedRoles.value.includes(role)) {
     selectedRoles.value = selectedRoles.value.filter((r) => r !== role);
   } else {
@@ -418,6 +758,12 @@ watch(
         existingSalesStores.push(props.member.primaryStoreId);
       }
       salesStoreIds.value = existingSalesStores;
+      const existingDirectPerms = Array.isArray(props.member.permissions)
+        ? [...new Set(props.member.permissions.filter((p) => typeof p === 'string' && p))]
+        : [];
+      customPermissions.value = existingDirectPerms;
+      hadInitialCustomPermissions.value = existingDirectPerms.length > 0;
+      showCustomPermissions.value = existingDirectPerms.length > 0;
     } else {
       form.name = '';
       form.username = '';
@@ -430,6 +776,9 @@ watch(
       managedStoreIds.value = [];
       salesStoreIds.value =
         availableStores.value.length === 1 ? [availableStores.value[0].id] : [];
+      customPermissions.value = [];
+      hadInitialCustomPermissions.value = false;
+      showCustomPermissions.value = false;
     }
   },
   { immediate: true }
@@ -483,6 +832,12 @@ const handleSubmit = () => {
     payload.primaryStoreId = primaryStoreId;
     payload.assignments = assignments;
     payload.mustChangePassword = form.mustChangePassword;
+    if (props.isGlobalAdmin && !props.isDelegatedStoreManager) {
+      const nextDirectPerms = hasGlobalRole.value ? effectiveCustomPermissions.value : [];
+      if (nextDirectPerms.length > 0 || hadInitialCustomPermissions.value) {
+        payload.permissions = nextDirectPerms;
+      }
+    }
     if (isEdit.value) {
       payload.isActive = form.isActive;
     }

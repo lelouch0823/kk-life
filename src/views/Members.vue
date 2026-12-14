@@ -103,6 +103,14 @@
                   <div class="flex items-center gap-2">
                     <span class="truncate font-medium text-(--text-main)">{{ row.name }}</span>
                     <span
+                      v-if="row.isOwner"
+                      data-testid="member-owner-badge"
+                      class="inline-flex shrink-0 items-center gap-1 rounded-full bg-(--color-warning-bg) px-2 py-0.5 text-[11px] font-semibold text-(--color-warning-text)"
+                    >
+                      <AppIcon name="shield-check" class="size-3 shrink-0" />
+                      {{ t('member.ownerBadge', '主理人') }}
+                    </span>
+                    <span
                       v-if="row.mustChangePassword"
                       class="inline-flex rounded-full bg-(--color-warning-bg) px-2 py-0.5 text-[11px] font-medium text-(--color-warning-text)"
                     >
@@ -134,6 +142,17 @@
                 >
                   <AppIcon name="building-storefront" class="size-3 shrink-0" />
                   {{ storeName }}
+                </span>
+                <span
+                  v-if="Array.isArray(row.permissions) && row.permissions.length > 0"
+                  data-testid="member-custom-perms-badge"
+                  class="inline-flex shrink-0 items-center rounded-full border border-primary/25 bg-(--color-primary-bg) px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-primary"
+                >
+                  {{
+                    t('member.customPermissionsBadge', '+{count} 附加权限', {
+                      count: row.permissions.length,
+                    })
+                  }}
                 </span>
               </div>
             </template>
@@ -253,6 +272,13 @@
                       {{ member.name }}
                     </span>
                     <span
+                      v-if="member.isOwner"
+                      class="inline-flex items-center gap-1 rounded-full bg-(--color-warning-bg) px-2 py-0.5 text-[11px] font-semibold text-(--color-warning-text)"
+                    >
+                      <AppIcon name="shield-check" class="size-3" />
+                      {{ t('member.ownerBadge', '主理人') }}
+                    </span>
+                    <span
                       class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
                       :class="
                         member.isActive
@@ -291,6 +317,16 @@
                     >
                       <AppIcon name="building-storefront" class="size-3" />
                       {{ storeName }}
+                    </span>
+                    <span
+                      v-if="Array.isArray(member.permissions) && member.permissions.length > 0"
+                      class="inline-flex items-center rounded-full border border-primary/25 bg-(--color-primary-bg) px-2 py-0.5 text-[11px] font-medium text-primary"
+                    >
+                      {{
+                        t('member.customPermissionsBadge', '+{count} 附加权限', {
+                          count: member.permissions.length,
+                        })
+                      }}
                     </span>
                   </div>
 
@@ -382,10 +418,12 @@
       <MemberFormModal
         v-model="showFormModal"
         :member="editingMember"
-        :stores="stores"
+        :stores="modalStores"
         :is-self="isSelfMember(editingMember)"
+        :is-owner="isOwner"
         :is-global-admin="isGlobalAdmin"
         :is-delegated-store-manager="isDelegatedStoreManager"
+        :permission-catalog="permissionCatalog"
         :submitting="submitting"
         @submit="handleFormSubmit"
       />
@@ -435,6 +473,20 @@
               <AppIcon name="clipboard-document-list" class="size-4" />
             </template>
             {{ t('member.actionOrders', '订单') }}
+          </AppButton>
+
+          <AppButton
+            v-if="canTransferOwnershipTo(actionSheetMember)"
+            data-testid="action-transfer-ownership"
+            variant="white"
+            block
+            class="!min-h-11 !justify-start text-(--color-warning-text)"
+            @click="openTransferOwnershipFromSheet"
+          >
+            <template #icon-left>
+              <AppIcon name="shield-check" class="size-4" />
+            </template>
+            {{ t('member.actionTransferOwnership', '移交系统主理人') }}
           </AppButton>
 
           <AppButton
@@ -491,6 +543,71 @@
         :loading="confirmState.loading"
         @confirm="executeConfirmAction"
       />
+
+      <!-- 移交系统主理人弹窗（需输入当前主理人密码复验） -->
+      <Modal
+        v-model="showTransferModal"
+        :title="t('member.transferOwnershipTitle', '移交系统主理人身份')"
+        size="sm"
+        :closable="!transferring"
+        :close-on-backdrop="!transferring"
+      >
+        <form
+          v-if="transferTarget"
+          data-testid="transfer-ownership-modal"
+          class="space-y-4"
+          @submit.prevent="handleTransferOwnershipSubmit"
+        >
+          <div
+            class="flex items-start gap-2.5 rounded-xl border border-(--border-warning) bg-(--color-warning-bg) px-3.5 py-3 text-xs leading-relaxed text-(--color-warning-text)"
+          >
+            <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
+            <span>
+              {{
+                t(
+                  'member.transferOwnershipWarning',
+                  '移交后，「{name}」将成为唯一系统主理人，您本人将立即降级为普通超级管理员，不再拥有管理其他超级管理员或执行备份恢复/删除的权限。',
+                  { name: transferTarget.name }
+                )
+              }}
+            </span>
+          </div>
+
+          <AppInput
+            v-model="transferPassword"
+            data-testid="transfer-ownership-password"
+            type="password"
+            required
+            :label="t('member.transferOwnershipPasswordLabel', '当前主理人密码')"
+            :placeholder="
+              t(
+                'member.transferOwnershipPasswordPlaceholder',
+                '请输入您当前的登录密码以确认移交'
+              )
+            "
+          />
+
+          <div class="flex justify-end gap-2 border-t border-(--border-color) pt-3">
+            <AppButton
+              type="button"
+              variant="ghost"
+              :disabled="transferring"
+              @click="showTransferModal = false"
+            >
+              {{ t('common.cancel', '取消') }}
+            </AppButton>
+            <AppButton
+              type="submit"
+              variant="danger"
+              data-testid="transfer-ownership-submit"
+              :loading="transferring"
+              :disabled="transferring || !transferPassword.trim()"
+            >
+              {{ t('member.transferOwnershipConfirm', '确认移交主理人') }}
+            </AppButton>
+          </div>
+        </form>
+      </Modal>
     </template>
   </ManagementListShell>
 </template>
@@ -512,6 +629,7 @@ import ManagementListShell from '@/design-system/patterns/ManagementListShell.vu
 import AppTable from '@/components/ui/AppTable.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import AppInput from '@/components/ui/AppInput.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 import Select from '@/components/ui/Select.vue';
 import Pagination from '@/components/ui/Pagination.vue';
@@ -525,8 +643,8 @@ const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const { addToast } = useToast();
-const { currentUser } = useAuth();
-const { hasPermission } = useAccessControl();
+const { currentUser, isOwner, checkAuth } = useAuth();
+const { hasPermission, loadPermissions } = useAccessControl();
 const {
   members,
   loading,
@@ -540,30 +658,71 @@ const {
   listMemberSessions,
   revokeMemberSession,
   forceLogoutMember,
+  transferOwnership,
+  loadPermissionCatalog,
   copyUnifiedLoginUrl,
 } = useMembers();
 const { stores, loadStores } = useStores();
 
+const permissionCatalog = ref(null);
 const canWriteMembers = computed(() => hasPermission('users:write'));
 const isGlobalAdmin = computed(() => Boolean(currentUser.value?.capabilities?.isGlobalAdmin));
+const STORE_SCOPED_ROLES = new Set(['store_manager', 'sales']);
+const hasDirectGlobalUsersWrite = computed(() => {
+  const user = currentUser.value;
+  if (!user) return false;
+  const directPerms = Array.isArray(user.permissions) ? user.permissions : [];
+  if (!directPerms.includes('users:write')) return false;
+  const assignments = Array.isArray(user.assignments) ? user.assignments : [];
+  return assignments.some((a) => a.scope_type === 'global' && !STORE_SCOPED_ROLES.has(a.role));
+});
+
 const isDelegatedStoreManager = computed(() => {
   const cap = currentUser.value?.capabilities;
-  return Boolean(cap?.isStoreManager && !cap?.isGlobalAdmin && !cap?.isGlobalManager);
+  return Boolean(
+    cap?.isStoreManager &&
+      !cap?.isGlobalAdmin &&
+      !hasDirectGlobalUsersWrite.value
+  );
 });
+
+const modalStores = computed(() =>
+  isDelegatedStoreManager.value ? currentUser.value?.managedStores || [] : stores.value
+);
 
 const isSelfMember = (member) => Boolean(member?.id && currentUser.value?.id === member.id);
 
+const isTargetAdminAccount = (member) => {
+  if (!member) return false;
+  const targetAssignments = Array.isArray(member.assignments) ? member.assignments : [];
+  const targetPerms = Array.isArray(member.permissions) ? member.permissions : [];
+  return (
+    Boolean(member.isOwner) ||
+    member.role === 'admin' ||
+    targetAssignments.some((a) => a.role === 'admin') ||
+    targetPerms.includes('admin:full')
+  );
+};
+
 const canWriteTargetMember = (member) => {
   if (!canWriteMembers.value || !member) return false;
+  // 方案 1：系统主理人账户受最高级别保护，任何其他账号（含普通超管）均不可修改/操控
+  if (member.isOwner && !isSelfMember(member)) return false;
+
   const cap = currentUser.value?.capabilities;
-  if (cap?.isGlobalAdmin) return true;
-  const targetAssignments = Array.isArray(member.assignments) ? member.assignments : [];
-  if (targetAssignments.some((a) => a.role === 'admin') || member.role === 'admin') {
+  if (cap?.isGlobalAdmin) {
+    if (isOwner.value) return true;
+    if (isSelfMember(member)) return true;
+    // 普通超级管理员不可修改、踢下线或删除其他超级管理员
+    return !isTargetAdminAccount(member);
+  }
+  if (isTargetAdminAccount(member)) {
     return false;
   }
-  if (cap?.isGlobalManager) return true;
+  if (hasDirectGlobalUsersWrite.value) return true;
   if (isDelegatedStoreManager.value) {
     if (isSelfMember(member)) return false;
+    const targetAssignments = Array.isArray(member.assignments) ? member.assignments : [];
     const managedIds = new Set(
       (currentUser.value?.managedStores || []).map((s) => s?.id).filter(Boolean)
     );
@@ -577,6 +736,12 @@ const canWriteTargetMember = (member) => {
   return false;
 };
 
+const canTransferOwnershipTo = (member) => {
+  if (!isOwner.value || !member || isSelfMember(member) || !member.isActive) return false;
+  const targetAssignments = Array.isArray(member.assignments) ? member.assignments : [];
+  return targetAssignments.some((a) => a.role === 'admin' && a.scope_type === 'global');
+};
+
 const roleFilter = ref('all');
 const storeFilter = ref('all');
 const searchQuery = ref('');
@@ -585,6 +750,7 @@ const currentPage = ref(1);
 const roleFilterTabs = computed(() => [
   { value: 'all', label: t('member.allRoles', '全部成员') },
   { value: 'sales', label: t('member.roleSales', '销售顾问') },
+  { value: 'buyer', label: t('member.roleBuyer', '买手采购') },
   { value: 'ops', label: t('member.roleOps', '运营与店长') },
   { value: 'audit', label: t('member.roleAudit', '审计与观察') },
 ]);
@@ -611,6 +777,7 @@ const getRoleLabel = (role) => {
   const map = {
     admin: t('member.roleLabels.admin', '超级管理员'),
     manager: t('member.roleLabels.manager', '总部运营'),
+    buyer: t('member.roleLabels.buyer', '品牌买手 / 采购'),
     store_manager: t('member.roleLabels.store_manager', '门店店长'),
     sales: t('member.roleLabels.sales', '销售顾问'),
     viewer: t('member.roleLabels.viewer', '只读观察者'),
@@ -624,6 +791,8 @@ const getRoleBadgeClass = (role) => {
   switch (role) {
     case 'admin':
       return 'bg-(--color-danger-bg) text-(--color-danger-text)';
+    case 'buyer':
+      return 'bg-(--color-warning-bg) text-(--color-warning-text)';
     case 'manager':
     case 'store_manager':
       return 'bg-(--color-primary-bg) text-primary';
@@ -662,7 +831,7 @@ const reloadMembers = async () => {
 
 const applyRouteQuery = () => {
   const qRole = typeof route.query.role === 'string' ? route.query.role : '';
-  if (['all', 'sales', 'ops', 'audit'].includes(qRole)) {
+  if (['all', 'sales', 'buyer', 'ops', 'audit'].includes(qRole)) {
     roleFilter.value = qRole;
   }
 };
@@ -688,14 +857,24 @@ const showFormModal = ref(false);
 const editingMember = ref(null);
 const submitting = ref(false);
 
+const ensurePermissionCatalogLoaded = async () => {
+  if (!isGlobalAdmin.value || permissionCatalog.value) return;
+  const catalog = await loadPermissionCatalog();
+  if (catalog) {
+    permissionCatalog.value = catalog;
+  }
+};
+
 const openCreateModal = () => {
   editingMember.value = null;
   showFormModal.value = true;
+  void ensurePermissionCatalogLoaded();
 };
 
 const openEditModal = (member) => {
   editingMember.value = member;
   showFormModal.value = true;
+  void ensurePermissionCatalogLoaded();
 };
 
 const handleFormSubmit = async (payload) => {
@@ -850,6 +1029,47 @@ const requestForceLogout = (member) => {
   confirmState.show = true;
 };
 
+// 移交系统主理人弹窗
+const showTransferModal = ref(false);
+const transferTarget = ref(null);
+const transferPassword = ref('');
+const transferring = ref(false);
+
+watch(showTransferModal, (open) => {
+  if (!open) {
+    transferPassword.value = '';
+    if (!transferring.value) {
+      transferTarget.value = null;
+    }
+  }
+});
+
+const openTransferOwnershipFromSheet = () => {
+  const target = actionSheetMember.value;
+  showActionSheet.value = false;
+  if (!canTransferOwnershipTo(target)) return;
+  transferTarget.value = target;
+  transferPassword.value = '';
+  showTransferModal.value = true;
+};
+
+const handleTransferOwnershipSubmit = async () => {
+  if (!transferTarget.value?.id || !transferPassword.value.trim() || transferring.value) return;
+  transferring.value = true;
+  try {
+    const ok = await transferOwnership(transferTarget.value.id, transferPassword.value);
+    if (ok) {
+      showTransferModal.value = false;
+      transferTarget.value = null;
+      transferPassword.value = '';
+      await checkAuth();
+      await Promise.all([loadPermissions({ force: true }), reloadMembers()]);
+    }
+  } finally {
+    transferring.value = false;
+  }
+};
+
 const forceLogoutFromSheet = () => {
   const target = actionSheetMember.value;
   showActionSheet.value = false;
@@ -925,7 +1145,11 @@ useKeepAliveRefresh({
   alwaysRefreshOnActivate: true,
   onInitialLoad: async () => {
     applyRouteQuery();
-    await Promise.all([loadStores({ limit: 100 }), reloadMembers()]);
+    await Promise.all([
+      loadStores({ limit: 100 }),
+      reloadMembers(),
+      ensurePermissionCatalogLoaded(),
+    ]);
   },
   onRefresh: async () => {
     await Promise.all([loadStores({ limit: 100 }), reloadMembers()]);

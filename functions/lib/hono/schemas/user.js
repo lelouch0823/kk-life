@@ -10,6 +10,7 @@ export const LoginSchema = z
     username: z.string().trim().min(1, MSG.USER.NAME_REQUIRED).max(80).optional(),
     password: z.string().min(1, MSG.USER.PASSWORD_REQUIRED).max(100),
     turnstileToken: z.string().optional(),
+    clientSurface: z.enum(['web', 'miniprogram', 'wechat']).optional(),
   })
   .refine((data) => Boolean((data.identifier || data.username || '').trim()), {
     message: MSG.USER.NAME_REQUIRED,
@@ -29,7 +30,7 @@ export const CreateUserSchema = z.object({
   name: z.string().min(1).max(100),
   email: z.string().email().optional(),
   role: z
-    .enum(['admin', 'manager', 'store_manager', 'sales', 'viewer', 'auditor', 'user'])
+    .enum(['admin', 'manager', 'buyer', 'store_manager', 'sales', 'viewer', 'auditor', 'user'])
     .default('user'),
   permissions: z.array(z.string()).optional(),
 });
@@ -42,7 +43,7 @@ export const UpdateUserSchema = z.object({
   email: z.string().email().optional(),
   password: z.string().min(6).max(100).optional(),
   role: z
-    .enum(['admin', 'manager', 'store_manager', 'sales', 'viewer', 'auditor', 'user'])
+    .enum(['admin', 'manager', 'buyer', 'store_manager', 'sales', 'viewer', 'auditor', 'user'])
     .optional(),
   permissions: z.array(z.string()).optional(),
 });

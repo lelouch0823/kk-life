@@ -681,14 +681,28 @@ function isMockOrMissingUsersSchemaError(err) {
 }
 
 function isMissingTokenVersionColumnError(err) {
-  return /no such column:\s*(token_version|is_active|must_change_password|primary_store_id|store|phone|username)/i.test(
+  return /no such column:\s*(token_version|is_active|is_owner|must_change_password|primary_store_id|store|phone|username)/i.test(
     String(err?.message || err || '')
   );
 }
 
 async function queryUnifiedUserSession(db, user) {
-  const stmt = db.prepare(
-    `SELECT
+  const withOwnerSql = `SELECT
+       u.id, u.username, u.name, u.email, u.phone, u.primary_store_id, u.store,
+       u.role, u.permissions, u.is_active, u.must_change_password,
+       COALESCE(u.is_owner, 0) AS is_owner,
+       COALESCE(u.token_version, 1) AS token_version,
+       us.id AS session_id,
+       us.family_id AS session_family_id,
+       us.revoked_at AS session_revoked_at,
+       us.rotated_at AS session_rotated_at,
+       us.expires_at AS session_expires_at
+     FROM users u
+     LEFT JOIN user_sessions us
+       ON us.id = ? AND us.user_id = u.id
+     WHERE u.id = ?
+     LIMIT 1`;
+  const withoutOwnerSql = `SELECT
        u.id, u.username, u.name, u.email, u.phone, u.primary_store_id, u.store,
        u.role, u.permissions, u.is_active, u.must_change_password,
        COALESCE(u.token_version, 1) AS token_version,
@@ -701,17 +715,29 @@ async function queryUnifiedUserSession(db, user) {
      LEFT JOIN user_sessions us
        ON us.id = ? AND us.user_id = u.id
      WHERE u.id = ?
-     LIMIT 1`
-  );
-  if (!stmt || typeof stmt.bind !== 'function') {
-    return { unsupportedStub: true, row: undefined };
+     LIMIT 1`;
+
+  const run = async (sql) => {
+    const stmt = db.prepare(sql);
+    if (!stmt || typeof stmt.bind !== 'function') {
+      return { unsupportedStub: true, row: undefined };
+    }
+    const bound = stmt.bind(user.sid, user.id);
+    if (!bound || typeof bound.first !== 'function') {
+      return { unsupportedStub: true, row: undefined };
+    }
+    const row = await bound.first();
+    return { unsupportedStub: false, row };
+  };
+
+  try {
+    return await run(withOwnerSql);
+  } catch (err) {
+    if (/no such column:\s*(?:u\.)?is_owner/i.test(String(err?.message || err || ''))) {
+      return await run(withoutOwnerSql);
+    }
+    throw err;
   }
-  const bound = stmt.bind(user.sid, user.id);
-  if (!bound || typeof bound.first !== 'function') {
-    return { unsupportedStub: true, row: undefined };
-  }
-  const row = await bound.first();
-  return { unsupportedStub: false, row };
 }
 
 function isMissingAssignmentsSchemaError(err) {
@@ -761,6 +787,8 @@ async function queryUserAssignmentsOptional(db, userId, { remoteProtected = fals
 
 async function queryUserSessionRow(db, userId) {
   const primarySql =
+    'SELECT id, username, name, email, phone, primary_store_id, store, role, permissions, is_active, must_change_password, COALESCE(is_owner, 0) AS is_owner, COALESCE(token_version, 1) AS token_version FROM users WHERE id = ? LIMIT 1';
+  const legacyNoOwnerSql =
     'SELECT id, username, name, email, phone, primary_store_id, store, role, permissions, is_active, must_change_password, COALESCE(token_version, 1) AS token_version FROM users WHERE id = ? LIMIT 1';
   const midSql =
     'SELECT id, name, role, permissions, COALESCE(token_version, 1) AS token_version FROM users WHERE id = ? LIMIT 1';
@@ -784,12 +812,19 @@ async function queryUserSessionRow(db, userId) {
   } catch (err) {
     if (isMissingTokenVersionColumnError(err)) {
       try {
-        return await runQuery(midSql);
-      } catch (err2) {
-        if (isMissingTokenVersionColumnError(err2)) {
-          return await runQuery(fallbackSql);
+        return await runQuery(legacyNoOwnerSql);
+      } catch (err1) {
+        if (isMissingTokenVersionColumnError(err1)) {
+          try {
+            return await runQuery(midSql);
+          } catch (err2) {
+            if (isMissingTokenVersionColumnError(err2)) {
+              return await runQuery(fallbackSql);
+            }
+            throw err2;
+          }
         }
-        throw err2;
+        throw err1;
       }
     }
     throw err;
@@ -900,6 +935,7 @@ export async function verifyAdminSessionState(user, env = {}) {
         ...(Array.isArray(assignments) ? { assignments } : {}),
         permissions,
         type: 'user',
+        isOwner: Boolean(row.is_owner),
         isActive: true,
         mustChangePassword: Boolean(row.must_change_password),
         tokenVersion: currentTv,
@@ -982,6 +1018,7 @@ export async function verifyAdminSessionState(user, env = {}) {
               : parseJsonArray(row.permissions, [])
             : user.permissions,
         mustChangePassword: Boolean(row.must_change_password),
+        isOwner: Boolean(row.is_owner),
         tokenVersion: currentTv,
         tv: currentTv,
       }

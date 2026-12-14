@@ -58,8 +58,10 @@ export interface UserCapabilities {
   canAccessAdmin: boolean;
   canAccessSales: boolean;
   hasSalesRole: boolean;
+  isOwner?: boolean;
   isGlobalAdmin: boolean;
   isGlobalManager: boolean;
+  isBuyer?: boolean;
   isStoreManager: boolean;
   canViewCost: boolean;
 }
@@ -88,6 +90,7 @@ export interface UserInfo {
   roles?: string[];
   assignments?: RoleAssignment[];
   permissions?: string[];
+  isOwner?: boolean;
   capabilities?: UserCapabilities;
   managedStores?: StoreSummary[];
   salesStores?: StoreSummary[];
@@ -263,11 +266,15 @@ function normalizeHydratedUser(
     ('sessionId' in raw && typeof raw.sessionId === 'string' ? raw.sessionId : null) ||
     base.sessionId ||
     null;
+  const isOwner = Boolean(
+    ('isOwner' in raw ? raw.isOwner : undefined) ?? base.isOwner ?? capabilities?.isOwner
+  );
 
   return {
     ...base,
+    isOwner,
     assignments,
-    ...(capabilities ? { capabilities } : {}),
+    ...(capabilities ? { capabilities: { ...capabilities, isOwner } } : {}),
     managedStores,
     salesStores,
     defaultHome,
@@ -507,6 +514,10 @@ const canAccessSales = computed<boolean>(() => {
   if (user.capabilities) return Boolean(user.capabilities.canAccessSales);
   return user.role === 'sales' || user.role === 'admin';
 });
+
+const isOwner = computed<boolean>(() =>
+  Boolean(currentUser.value?.isOwner || currentUser.value?.capabilities?.isOwner)
+);
 
 const mustChangePassword = computed<boolean>(() => Boolean(currentUser.value?.mustChangePassword));
 
@@ -965,6 +976,7 @@ export function useAuth() {
     isLoading,
     canAccessAdmin,
     canAccessSales,
+    isOwner,
     mustChangePassword,
     defaultHome,
     managedStores,

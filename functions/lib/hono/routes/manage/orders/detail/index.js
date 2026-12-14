@@ -7,6 +7,7 @@ import { requireEntity } from '../../../../_shared/route-helpers.js';
 import { ProfitService } from '../../../../../../services/ProfitService.js';
 import { publishSingleDomainEventAndPoll } from '../../../../_shared/domain-outbox.js';
 import { assertOrderInRequestScope, getRequestDataScope } from '../authz-helpers.js';
+import { checkPermission } from '../../../../middleware/auth.js';
 import {
   listOrderReturnHistory,
   listOrderShipmentHistory,
@@ -110,8 +111,14 @@ app.get('/:id', async (c) => {
       })
     : order.lines;
 
-  // ORD-09：仅在管理员未读时写 markAsRead 并发布 Outbox 事件，消除 GET 写放大
-  if (order.unreadByAdmin) {
+  // ORD-09：仅在真实 GET 且操作者具备 orders:manage 权限时才标为管理员已读并发布 Outbox 事件，
+  // 严禁 HEAD 探测或仅具 orders:read 的只读用户（如买手/观察者）消掉管理员未读提醒。
+  const currentUser = c.get('user');
+  if (
+    order.unreadByAdmin &&
+    String(c.req.method || 'GET').toUpperCase() === 'GET' &&
+    (await checkPermission(c, currentUser, 'orders:manage'))
+  ) {
     await repo.markAsRead(id, 'admin');
     await publishSingleDomainEventAndPoll(
       c,

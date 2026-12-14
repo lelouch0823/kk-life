@@ -90,7 +90,7 @@ vi.mock('@/composables/useAI', () => ({
 vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({
     authFetch: vi.fn(),
-    currentUser: ref({ permissions: [] }),
+    currentUser: ref({ permissions: ['orders:read', 'orders:manage'] }),
   }),
 }));
 

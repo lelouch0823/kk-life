@@ -6,12 +6,17 @@ import { generateId, hashPassword, MSG } from '../../../../_shared/utils.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { parseJsonArray } from '../../../../api/utils/json.js';
-import { NotFoundError, BadRequestError, ConflictError } from '../../errors.js';
+import { NotFoundError, BadRequestError, ConflictError, ForbiddenError } from '../../errors.js';
 import { assertKnownPermissions } from './_shared/permissions-validation.js';
 import { appendOptionalUpdate, requireEntity } from '../../_shared/route-helpers.js';
 import { UserRepository } from '../../../../repositories/UserRepository.js';
 import { isPreviousWriteAssertionError, isUniqueConstraintError } from '../../../../lib/db/errors.js';
-import { buildActiveGlobalAdminInvariantStatement } from '../../../../lib/db/assertions.js';
+import {
+  buildActiveGlobalAdminInvariantStatement,
+  buildActorIsActiveGlobalOwnerAssertionStatement,
+  buildPreviousWriteAssertionStatement,
+} from '../../../../lib/db/assertions.js';
+import { resolveActorIsOwner } from '../../_shared/owner-guard.js';
 import { isRemoteProtectedEnv } from '../../../../api/utils/secret-guard.js';
 import { buildRevokeAllUserCredentialsStatements } from '../../../../services/CredentialRevocationService.js';
 
@@ -43,10 +48,45 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 const USER_SELECT_FIELDS = 'id, username, name, email, role, permissions, created_at, updated_at';
-const GLOBAL_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'viewer', 'auditor', 'user']);
+const GLOBAL_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'buyer', 'viewer', 'auditor', 'user']);
+const OWNER_ONLY_DIRECT_PERMISSIONS = new Set(['admin:full', 'users:write']);
+
+async function fetchUserForMutation(db, id) {
+  try {
+    return await db
+      .prepare('SELECT id, role, permissions, COALESCE(is_owner, 0) AS is_owner FROM users WHERE id = ?')
+      .bind(id)
+      .first();
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+    return await db.prepare('SELECT id, role, permissions FROM users WHERE id = ?').bind(id).first();
+  }
+}
 
 function isMissingSchemaError(err) {
   return /no such (table|column)/i.test(String(err?.message || ''));
+}
+
+async function hasGlobalRoleAssignment(db, userId, fallbackRole, env = {}) {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT 1 AS hit
+         FROM user_role_assignments
+         WHERE user_id = ?
+           AND scope_type = 'global'
+           AND role NOT IN ('store_manager', 'sales')
+         LIMIT 1`
+      )
+      .bind(userId)
+      .first();
+    return Boolean(row?.hit);
+  } catch (err) {
+    if (!isRemoteProtectedEnv(env) && isMissingSchemaError(err)) {
+      return GLOBAL_ASSIGNMENT_ROLES.has(fallbackRole);
+    }
+    throw err;
+  }
 }
 
 function arePermissionSetsEqual(left = [], right = []) {
@@ -227,6 +267,15 @@ app.post('/', requirePermission('admin:full'), zValidator('json', CreateUserSche
     throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口创建');
   }
 
+  // 方案 1：仅主理人可创建超级管理员或授予 admin:full / users:write 直授权限
+  const actorIsOwner = await resolveActorIsOwner(env, currentUser);
+  const grantsOwnerOnlyPerm =
+    Array.isArray(data.permissions) &&
+    data.permissions.some((perm) => OWNER_ONLY_DIRECT_PERMISSIONS.has(perm));
+  if (!actorIsOwner && (role === 'admin' || grantsOwnerOnlyPerm)) {
+    throw new ForbiddenError('仅主理人可创建超级管理员账户或授予完全管理员/成员管理直授权限');
+  }
+
   try {
     const insertUserStmt = env.DB.prepare(
       `INSERT INTO users (id, username, password_hash, name, email, role, permissions, created_at)
@@ -244,22 +293,24 @@ app.post('/', requirePermission('admin:full'), zValidator('json', CreateUserSche
 
     if (GLOBAL_ASSIGNMENT_ROLES.has(role) && typeof env.DB.batch === 'function') {
       const assignmentId = `ura_${generateId().replace(/-/g, '').slice(0, 16)}`;
-      await runAtomicUserBatch(
-        env.DB,
-        [
-          insertUserStmt,
-          env.DB.prepare(
-            `INSERT INTO user_role_assignments (id, user_id, role, scope_type, scope_id, granted_by, created_at)
-             VALUES (?, ?, ?, 'global', '*', ?, ?)`
-          ).bind(assignmentId, id, role, currentUser?.id || 'system', nowMs),
-        ],
-        [insertUserStmt],
-        env
-      );
+      const createBatch = [
+        insertUserStmt,
+        env.DB.prepare(
+          `INSERT INTO user_role_assignments (id, user_id, role, scope_type, scope_id, granted_by, created_at)
+           VALUES (?, ?, ?, 'global', '*', ?, ?)`
+        ).bind(assignmentId, id, role, currentUser?.id || 'system', nowMs),
+      ];
+      if ((role === 'admin' || grantsOwnerOnlyPerm) && currentUser?.id && currentUser.type === 'user') {
+        createBatch.push(buildActorIsActiveGlobalOwnerAssertionStatement(env.DB, currentUser.id));
+      }
+      await runAtomicUserBatch(env.DB, createBatch, [insertUserStmt], env);
     } else {
       await insertUserStmt.run();
     }
   } catch (err) {
+    if (isPreviousWriteAssertionError(err)) {
+      throw new ConflictError('当前主理人状态已并发变更，请刷新后重试');
+    }
     if (isUniqueConstraintError(err)) {
       throw new ConflictError(MSG.USER.EXISTS);
     }
@@ -309,7 +360,7 @@ app.put(
     assertKnownPermissions(data.permissions);
 
     const existingUser = await requireEntity(
-      env.DB.prepare('SELECT id, role, permissions FROM users WHERE id = ?').bind(id).first(),
+      fetchUserForMutation(env.DB, id),
       () => new NotFoundError(MSG.USER.NOT_FOUND)
     );
 
@@ -319,8 +370,52 @@ app.put(
       throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口更新');
     }
 
-    const roleChanged = data.role !== undefined && data.role !== existingUser.role;
     const existingPermissions = parseJsonArray(existingUser.permissions, []);
+    const targetIsOwner = Boolean(existingUser.is_owner);
+    const targetCurrentlyAdmin =
+      (await isActiveGlobalAdmin(env.DB, id, existingUser.role)) ||
+      existingUser.role === 'admin' ||
+      existingPermissions.includes('admin:full');
+    const actorIsOwner = await resolveActorIsOwner(env, currentUser);
+
+    const grantsOwnerOnlyPerm =
+      Array.isArray(data.permissions) &&
+      data.permissions.some(
+        (perm) => OWNER_ONLY_DIRECT_PERMISSIONS.has(perm) && !existingPermissions.includes(perm)
+      );
+
+    // 方案 1：主理人受绝对保护；非主理人不可操作其他超管、不可授予 admin 或 admin:full / users:write
+    if (targetIsOwner && !isSelf) {
+      throw new ForbiddenError('主理人账户受最高级别保护，无权修改或操作');
+    }
+    if (!actorIsOwner && !isSelf) {
+      if (targetCurrentlyAdmin) {
+        throw new ForbiddenError('仅主理人可管理其他超级管理员账户');
+      }
+      if (data.role === 'admin') {
+        throw new ForbiddenError('仅主理人可授予超级管理员角色');
+      }
+      if (grantsOwnerOnlyPerm) {
+        throw new ForbiddenError('仅主理人可授予完全管理员或成员管理直授权限');
+      }
+    }
+
+    // 直授自定义权限仅可叠加在全局角色模板上：省略 role 仅写 permissions 时，严禁挂接到纯门店账号引发隐式全局提权
+    if (
+      !isSelf &&
+      Array.isArray(data.permissions) &&
+      data.permissions.length > 0 &&
+      data.role === undefined
+    ) {
+      const targetHasGlobal = await hasGlobalRoleAssignment(env.DB, id, existingUser.role, env);
+      if (!targetHasGlobal) {
+        throw new BadRequestError(
+          '自定义附加权限仅支持叠加在全局角色模板上；门店角色请直接叠加对应全局角色模板'
+        );
+      }
+    }
+
+    const roleChanged = data.role !== undefined && data.role !== existingUser.role;
     const permissionsChanged =
       data.permissions !== undefined && !arePermissionSetsEqual(existingPermissions, data.permissions);
 
@@ -385,11 +480,26 @@ app.put(
     values.push(nowMs);
     values.push(id);
 
-    const updateUserStmt = env.DB.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).bind(
-      ...values
-    );
-    if ((shouldRevokeSessions || shouldSyncRoleAssignments) && typeof env.DB.batch === 'function') {
-      const batchStmts = [updateUserStmt];
+    const updateUserFallbackStmt = env.DB
+      .prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`)
+      .bind(...values);
+    const updateUserAtomicStmt = isSelf
+      ? updateUserFallbackStmt
+      : env.DB
+          .prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ? AND COALESCE(is_owner, 0) = 0`)
+          .bind(...values);
+    const requiresOwnerActorInvariant =
+      !isSelf &&
+      Boolean(targetCurrentlyAdmin || data.role === 'admin' || grantsOwnerOnlyPerm) &&
+      Boolean(currentUser?.id && currentUser.type === 'user');
+    const needsAtomicBatch =
+      (shouldRevokeSessions || shouldSyncRoleAssignments || !isSelf) &&
+      typeof env.DB.batch === 'function';
+
+    if (needsAtomicBatch) {
+      const batchStmts = isSelf
+        ? [updateUserAtomicStmt]
+        : [updateUserAtomicStmt, buildPreviousWriteAssertionStatement(env.DB)];
       if (shouldSyncRoleAssignments) {
         batchStmts.push(
           env.DB.prepare('DELETE FROM user_role_assignments WHERE user_id = ?').bind(id)
@@ -424,19 +534,26 @@ app.put(
           );
         }
       }
+      if (requiresOwnerActorInvariant) {
+        batchStmts.push(buildActorIsActiveGlobalOwnerAssertionStatement(env.DB, currentUser.id));
+      }
       if (demotingActiveGlobalAdmin) {
         batchStmts.push(buildActiveGlobalAdminInvariantStatement(env.DB));
       }
       try {
-        await runAtomicUserBatch(env.DB, batchStmts, [updateUserStmt], env);
+        await runAtomicUserBatch(env.DB, batchStmts, [updateUserFallbackStmt], env);
       } catch (err) {
         if (isPreviousWriteAssertionError(err)) {
-          throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+          throw new ConflictError(
+            demotingActiveGlobalAdmin
+              ? '系统至少需要保留一位启用中的超级管理员'
+              : '用户或主理人状态已并发变更，请刷新后重试'
+          );
         }
         throw err;
       }
     } else {
-      await updateUserStmt.run();
+      await updateUserFallbackStmt.run();
     }
 
     // 获取更新后的用户
@@ -483,11 +600,26 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
   }
 
   const targetUser = await requireEntity(
-    env.DB.prepare('SELECT id, role FROM users WHERE id = ?').bind(id).first(),
+    fetchUserForMutation(env.DB, id),
     () => new NotFoundError(MSG.USER.NOT_FOUND)
   );
 
+  const targetPermissions = parseJsonArray(targetUser.permissions, []);
+  const targetIsOwner = Boolean(targetUser.is_owner);
   const deletingActiveGlobalAdmin = await isActiveGlobalAdmin(env.DB, id, targetUser.role);
+  const targetHasAdmin =
+    deletingActiveGlobalAdmin ||
+    targetUser.role === 'admin' ||
+    targetPermissions.includes('admin:full');
+  const actorIsOwner = await resolveActorIsOwner(env, currentUser);
+
+  if (targetIsOwner) {
+    throw new ForbiddenError('主理人账户受最高级别保护，无法删除，请先移交主理人权限');
+  }
+  if (!actorIsOwner && targetHasAdmin) {
+    throw new ForbiddenError('仅主理人可删除其他超级管理员账户');
+  }
+
   if (deletingActiveGlobalAdmin) {
     await assertAnotherActiveAdminExists(
       env.DB,
@@ -518,9 +650,12 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
   }
 
   const nowMs = Date.now();
-  const deleteUserStmt = env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id);
+  const deleteUserFallbackStmt = env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id);
+  const deleteUserAtomicStmt = env.DB
+    .prepare('DELETE FROM users WHERE id = ? AND COALESCE(is_owner, 0) = 0')
+    .bind(id);
   if (typeof env.DB.batch === 'function') {
-    // CORE-04：删除用户同 batch 原子吊销全部会话与 OAuth 令牌并清理关联销售锚点
+    // CORE-04：删除用户同 batch 原子吊销全部会话与 OAuth 令牌、清理关联销售锚点并守卫非主理人
     const batchStmts = [
       ...buildRevokeAllUserCredentialsStatements(env.DB, {
         userId: id,
@@ -536,20 +671,27 @@ app.delete('/:id', requirePermission('admin:full'), async (c) => {
         env.DB.prepare('DELETE FROM salespersons WHERE id = ?').bind(linkedSalespersonId)
       );
     }
-    batchStmts.push(deleteUserStmt);
+    batchStmts.push(deleteUserAtomicStmt, buildPreviousWriteAssertionStatement(env.DB));
+    if (targetHasAdmin && currentUser?.id && currentUser.type === 'user') {
+      batchStmts.push(buildActorIsActiveGlobalOwnerAssertionStatement(env.DB, currentUser.id));
+    }
     if (deletingActiveGlobalAdmin) {
       batchStmts.push(buildActiveGlobalAdminInvariantStatement(env.DB));
     }
     try {
-      await runAtomicUserBatch(env.DB, batchStmts, [deleteUserStmt], env);
+      await runAtomicUserBatch(env.DB, batchStmts, [deleteUserFallbackStmt], env);
     } catch (err) {
       if (isPreviousWriteAssertionError(err)) {
-        throw new ConflictError('系统至少需要保留一位启用中的超级管理员');
+        throw new ConflictError(
+          deletingActiveGlobalAdmin
+            ? '系统至少需要保留一位启用中的超级管理员'
+            : '用户或主理人状态已并发变更，请刷新后重试'
+        );
       }
       throw err;
     }
   } else {
-    await deleteUserStmt.run();
+    await deleteUserFallbackStmt.run();
   }
 
   scheduleAuditEvent(c, {

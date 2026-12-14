@@ -80,7 +80,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 | 目录 | 职责与定位 |
 |---|---|
 | `shared/utils/` | 跨前后端纯逻辑工具层（必须保持纯净，无框架/运行时耦合） |
-| `migrations/` | D1 数据库 Schema 唯一真源（现 124 份 `0001`–`0122`，新迁移从 `0123_` 起） |
+| `migrations/` | D1 数据库 Schema 唯一真源（现 128 份 `0001`–`0126`，新迁移从 `0127_` 起） |
 | `policy/` | OPA 鉴权策略真源（`authz.rego`、`metadata.json`、`tests/`），编译产物输出至 `functions/lib/authz/generated/policy-artifact.{js,wasm}` |
 | `scripts/qa/` | 静态契约与工程门禁脚本 |
 | `test/`、`e2e/` | 后端/集成/real-api 测试套件与 Playwright E2E 冒烟测试 |
@@ -136,7 +136,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 ### 4.2 安全、OPA 授权与 AI 子系统
 
-1. **OPA 7 角色单一真源与防自锁死铁律**：权限规则定义在 `policy/authz.rego` 与 `policy/metadata.json`（7 角色：`admin`/`manager`/`store_manager`/`sales`/`viewer`/`auditor`/`user`，按 `scope: global/store` 划分作用域，`admin` 为 `admin:full`）；新增或调整权限时须同步核对 `requirePermission` 与 `functions/lib/hono/schemas/user.js` 角色枚举；修改 `policy/authz.rego` 后须在装有 `opa` 的环境执行 `pnpm authz:policy:test && pnpm authz:policy:build` 并提交 `functions/lib/authz/generated/policy-artifact.{js,wasm}`。全站成员/用户写入口（`/api/manage/members`、`/api/v1/users`、`/api/manage/salespersons`）严禁修改当前登录本人的角色、直授权限、启用态或删除本人（前端编辑弹窗同步对 `isSelf` 锁定并省略受保护字段）；任何撤销、停用或删除活跃全局 `admin` 的写操作，除前置校验外必须在同一 `db.batch()` 末尾追加 `buildActiveGlobalAdminInvariantStatement(db)` 原子守卫防并发归零。
+1. **OPA 8 角色模板、唯一主理人（Owner）与防自锁死铁律**：权限规则定义在 `policy/authz.rego` 与 `policy/metadata.json`（8 角色模板：`admin`/`manager`/`buyer`/`store_manager`/`sales`/`viewer`/`auditor`/`user`，按 `scope: global/store` 划分作用域，`admin` 为 `admin:full`，`orders:read` 与 `orders:manage` 读写分离；支持在全局角色模板基础上叠加白名单直授 `users.permissions`）；新增或调整权限时须同步核对 `requirePermission` 与 `functions/lib/hono/schemas/{member,user}.js` 角色枚举；修改 `policy/authz.rego` 后须在装有 `opa` 的环境执行 `pnpm authz:policy:test && pnpm authz:policy:build` 并提交 `functions/lib/authz/generated/policy-artifact.{js,wasm}`。全库由 `users.is_owner` 唯一部分索引约束至多 1 位全局主理人（Owner），以下 4 项为**仅主理人可执行的实时查库红线**（非 Owner 一律 403）：① 任免/管理 `admin` 账号及直授 `admin:full` / `users:write`（非 Owner 亦不得操作 Owner 或同级 `admin`）；② 凭密码经 `POST /api/manage/members/:id/transfer-ownership` 原子移交主理人（批尾挂 `buildActiveGlobalOwnerInvariantStatement(db)`）；③ 数据库覆盖恢复（`POST /api/manage/backups/:filename/restore`）；④ 删除历史备份（`DELETE /api/manage/backups/:filename`）。全站成员/用户写入口（`/api/manage/members`、`/api/v1/users`、`/api/manage/salespersons`）严禁修改当前登录本人的角色、直授权限、启用态或删除本人（前端编辑弹窗同步对 `isSelf` 锁定并省略受保护字段）；任何撤销、停用或删除活跃全局 `admin` 的写操作，除前置校验外必须在同一 `db.batch()` 末尾追加 `buildActiveGlobalAdminInvariantStatement(db)` 原子守卫防并发归零。
 2. **口令 Pepper 与生产密钥 fail-closed**：全站用户、销售员及分享口令哈希统一使用 `env.PASSWORD_PEPPER || env.JWT_SECRET`；生产环境 JWT 与 ScopedToken 均须经 `assertProductionSecret`（`functions/api/utils/secret-guard.js`）fail-closed 校验。
 3. **敏感字段严禁入 DTO**：`AI_API_KEY`、`webhook.secret`、`config.webhook_secret`、`spaces.password`、`folders.password` 等敏感值严禁在只读响应中回显，仅返回脱敏标记（如 `hasPassword`、`hasSecret`）。
 4. **出站请求统一 SSRF 防护**：一切外部出站请求（Webhook、ERP、AI、外链文件代理）必经 `assertSafeExternalUrl` 与 `buildSafeExternalFetchOptions`（`functions/lib/hono/_shared/url-security.js`），禁止内网地址、禁止自动重定向、强制超时。
@@ -145,7 +145,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 ### 4.3 D1 数据库、迁移与 Schema 治理
 
-1. **迁移唯一真源**：Schema 一切以 `migrations/` 为准（现 124 份 `0001`–`0122`，新迁移从 `0123_` 起，提交前必跑 `pnpm db:migrations:check-prefix` 与 `pnpm qa:check-db-guardrails`，禁止在 `scripts/migrations/` 新增 `.sql`）；`scripts/init-database.sql` 与 `functions/types/entities.ts` 同步至 `0122` 终态并受 `scripts/__tests__/init-database-bootstrap-consistency.test.js` 全表一致性与迁移禁令强约束（**仍以 `migrations/` 为 Schema 唯一真源**）。
+1. **迁移唯一真源**：Schema 一切以 `migrations/` 为准（现 128 份 `0001`–`0126`，新迁移从 `0127_` 起，提交前必跑 `pnpm db:migrations:check-prefix` 与 `pnpm qa:check-db-guardrails`，禁止在 `scripts/migrations/` 新增 `.sql`）；`scripts/init-database.sql` 与 `functions/types/entities.ts` 同步至 `0126` 终态并受 `scripts/__tests__/init-database-bootstrap-consistency.test.js` 全表一致性与迁移禁令强约束（**仍以 `migrations/` 为 Schema 唯一真源**）。
 2. **禁止破坏性父表重建**：**严禁**对被 `ON DELETE CASCADE`/`SET NULL`/`RESTRICT` 引用的父表执行 `DROP TABLE` 重建；含 `CREATE TRIGGER` 的迁移必须与非幂等 DDL 分离；FTS5 索引重建统一使用 `INSERT INTO xxx_fts(xxx_fts) VALUES('rebuild')`。
 3. **D1 批处理与参数硬上限**：单次 `env.DB.batch()` ≤ 100 语句；单条 SQL 绑定参数 ≤ 100（含 N 个固定参数的 `IN` 块上限 `<= 100 - N`，推荐 ≤ 90 且逐块独立查询）；`executeBatchChunks`（`functions/lib/db/batch.js`）**跨块不原子**，聚合写与单条库存变更严禁跨块拆解。
 4. **原子并发守卫**：乐观锁与容量校验必须下沉 SQL `WHERE` 或 `INSERT ... SELECT ... WHERE`，并紧跟 `SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$')`（或 `buildPreviousWriteAssertionStatement`）断言回滚（`malformed json` 统一映射为 409）。

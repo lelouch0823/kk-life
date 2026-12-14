@@ -106,6 +106,7 @@ export default {
     restoreIdle: 'idle',
     restoreEmpty: 'No restore summary yet. Use Validate or Dry Run to inspect this backup first.',
     restoreDangerNote: 'Restore currently runs in audit-summary-only mode outside production. Production restore requests are blocked.',
+    restoreOwnerOnlyHint: 'Only the System Owner can execute backup restores. Ordinary Super Admins can still create, validate, dry-run, and download backups.',
     restoreConfirmTitle: 'Confirm Restore Request',
     restoreConfirmMessage: 'This action is restricted and fully audited. Continue only if the selected backup is correct.',
     restoreUnknownEnv: 'unknown environment',

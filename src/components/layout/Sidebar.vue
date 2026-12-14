@@ -239,9 +239,11 @@
               </div>
               <div class="text-(--text-muted) text-xs">
                 {{
-                  currentUser?.role
-                    ? t(`member.roleLabels.${currentUser.role}`, currentUser.role)
-                    : t('sidebar.role')
+                  currentUser?.isOwner
+                    ? t('member.roleLabels.owner', '系统主理人')
+                    : currentUser?.role
+                      ? t(`member.roleLabels.${currentUser.role}`, currentUser.role)
+                      : t('sidebar.role')
                 }}
               </div>
             </div>

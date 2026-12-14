@@ -134,6 +134,7 @@ describe('Member self-mutation lock & atomic Last Active Admin guard (real SQLit
       env
     );
     expect(createBRes.status).toBe(201);
+    const adminB = (await createBRes.json()).data;
 
     // 1. 超管 A 尝试把自己改成普通销售 -> 400
     const selfDemoteRes = await app.request(
@@ -244,8 +245,42 @@ describe('Member self-mutation lock & atomic Last Active Admin guard (real SQLit
     );
     expect(meStillAlive.status).toBe(200);
 
-    // 6. 标准双人交接：由超管 B 登录将超管 A 降级为普通销售 -> 200 且 A 旧会话失效
+    // 6. 方案 1 交接流程：未移交主理人前，普通超管 B 试图降级主理人 A -> 403；
+    //    主理人 A 显式移交主理人给 B 后，新主理人 B 再将原主理人 A 降级为普通销售 -> 200 且 A 旧会话失效
     const { cookies: adminBCookies } = await loginAs(env, 'admin_b', 'AdminBPass#123');
+    const blockedBeforeTransfer = await app.request(
+      `https://app.example.com/api/manage/members/${adminA.id}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: buildCookieHeader(adminBCookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({
+          primaryStoreId: storeA.id,
+          assignments: [{ role: 'sales', scopeType: 'store', scopeId: storeA.id }],
+        }),
+      },
+      env
+    );
+    expect(blockedBeforeTransfer.status).toBe(403);
+
+    const transferRes = await app.request(
+      `https://app.example.com/api/manage/members/${adminB.id}/transfer-ownership`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: buildCookieHeader(adminACookies),
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({ currentPassword: 'RootPass#123' }),
+      },
+      env
+    );
+    expect(transferRes.status).toBe(200);
+
     const handoverRes = await app.request(
       `https://app.example.com/api/manage/members/${adminA.id}`,
       {

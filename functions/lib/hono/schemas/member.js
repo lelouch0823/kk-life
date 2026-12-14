@@ -3,6 +3,7 @@ import { z } from 'zod';
 const RoleEnum = z.enum([
   'admin',
   'manager',
+  'buyer',
   'store_manager',
   'sales',
   'viewer',
@@ -51,4 +52,9 @@ export const UpdateMemberSchema = z.object({
 export const ChangeOwnPasswordSchema = z.object({
   currentPassword: z.string().min(1, '请输入当前密码').max(100),
   newPassword: z.string().min(6, '新密码长度至少为 6 位').max(100),
+  clientSurface: z.enum(['web', 'miniprogram', 'wechat']).optional(),
+});
+
+export const TransferOwnershipSchema = z.object({
+  currentPassword: z.string().min(1, '请输入当前主理人密码以确认移交').max(100),
 });

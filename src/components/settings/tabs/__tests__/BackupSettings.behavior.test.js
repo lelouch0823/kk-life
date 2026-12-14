@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import BackupSettings from '../BackupSettings.vue';
 
 const mocks = vi.hoisted(() => ({
   authFetch: vi.fn(),
   addToast: vi.fn(),
+  isOwner: null,
 }));
 
 vi.mock('@/composables/useI18n', () => ({
@@ -16,12 +18,13 @@ vi.mock('@/composables/useToast', () => ({
 }));
 
 vi.mock('@/composables/useAuth', () => ({
-  useAuth: () => ({ authFetch: mocks.authFetch }),
+  useAuth: () => ({ authFetch: mocks.authFetch, isOwner: mocks.isOwner }),
 }));
 
 describe('BackupSettings behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.isOwner = ref(true);
     mocks.authFetch.mockResolvedValue({
       json: async () => ({
         success: true,
@@ -64,10 +67,10 @@ describe('BackupSettings behavior', () => {
             template: '<i :data-icon="name" />',
           },
           BackupRestoreDialog: {
-            props: ['modelValue', 'backup', 'result', 'loading'],
+            props: ['modelValue', 'backup', 'result', 'loading', 'canRestore'],
             emits: ['update:modelValue', 'validate', 'dry-run', 'restore'],
             template: `
-              <div v-if="modelValue" data-testid="restore-dialog">
+              <div v-if="modelValue" data-testid="restore-dialog" :data-can-restore="String(canRestore)">
                 <div data-testid="restore-dialog-backup">{{ backup?.name }}</div>
                 <div data-testid="restore-dialog-mode">{{ result?.mode || 'none' }}</div>
                 <button data-testid="dialog-validate" @click="$emit('validate')">Dialog Validate</button>
@@ -324,5 +327,40 @@ describe('BackupSettings behavior', () => {
       type: 'error',
       message: 'Restore execution is disabled in production',
     });
+  });
+
+  it('hides row restore button and blocks restore submission for non-owner ordinary admin', async () => {
+    mocks.isOwner = ref(false);
+    mocks.authFetch
+      .mockResolvedValueOnce({
+        json: async () => ({
+          success: true,
+          data: [{ name: 'restore-me.zip', size: 1024, uploadedAt: '2026-04-18T14:00:00.000Z' }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        json: async () => ({
+          success: true,
+          data: { name: 'restore-me.zip', mode: 'validate', allowed: true },
+        }),
+      });
+
+    const wrapper = createWrapper();
+    await flushPromises();
+
+    // 非主理人展示页面级只读提示横幅，不展示行级恢复按钮，但可正常点击校验
+    expect(wrapper.find('[data-testid="backup-settings-owner-only-banner"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="backup-row-restore-btn"]').exists()).toBe(false);
+    const validateBtn = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('Validate'));
+    await validateBtn.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="restore-dialog"]').attributes('data-can-restore')).toBe('false');
+    await wrapper.get('[data-testid="dialog-restore"]').trigger('click');
+    await flushPromises();
+    // 即使事件触发也不会发起 /restore 请求
+    expect(mocks.authFetch).toHaveBeenCalledTimes(2);
   });
 });

@@ -10,6 +10,7 @@ import { getPolicyMetadata } from '../../authz/index.js';
 export const ROLE_PRIORITY = [
   'admin',
   'manager',
+  'buyer',
   'store_manager',
   'auditor',
   'viewer',
@@ -23,14 +24,15 @@ export const STORE_SCOPED_ROLES = new Set(['store_manager', 'sales']);
 const ADMIN_PORTAL_ROLES = new Set([
   'admin',
   'manager',
+  'buyer',
   'store_manager',
   'auditor',
   'viewer',
   'user',
 ]);
 
-const GLOBAL_DATA_ROLES = new Set(['admin', 'manager', 'auditor', 'viewer']);
-const COST_VISIBLE_ROLES = new Set(['admin', 'manager']);
+const GLOBAL_DATA_ROLES = new Set(['admin', 'manager', 'buyer', 'auditor', 'viewer']);
+const COST_VISIBLE_ROLES = new Set(['admin', 'manager', 'buyer']);
 
 function buildRolePermissionMap() {
   const metadata = getPolicyMetadata();
@@ -135,18 +137,33 @@ export function deriveUserCapabilities(user) {
   const roles = [...new Set(assignments.map((a) => a.role))];
   const principalScope = resolvePrincipalExplicitScope(user);
 
+  const canUseGlobalDirectPerms =
+    principalScope.scopeType === 'global' &&
+    (user?.type === 'api_key' ||
+      assignments.some((a) => a.scope_type === 'global') ||
+      (!Array.isArray(user?.assignments) &&
+        !user?.role &&
+        user?.type !== 'salesperson' &&
+        assignments.length === 0));
+  const canUseDirectPerms =
+    canUseGlobalDirectPerms ||
+    (principalScope.scopeType === 'store' && Boolean(principalScope.scopeId));
+
   const isGlobalAdmin =
     assignments.some((a) => a.role === 'admin' && a.scope_type === 'global') ||
-    (directPermissions.includes('admin:full') && principalScope.scopeType === 'global');
+    (directPermissions.includes('admin:full') && canUseGlobalDirectPerms);
+  const isOwner = Boolean(user?.isOwner || user?.is_owner) && isGlobalAdmin;
   const isGlobalManager = assignments.some(
     (a) => a.role === 'manager' && a.scope_type === 'global'
   );
+  const isBuyer = assignments.some((a) => a.role === 'buyer' && a.scope_type === 'global');
   const isStoreManager = assignments.some(
     (a) => a.role === 'store_manager' && a.scope_type === 'store'
   );
   const hasSalesRole = assignments.some((a) => a.role === 'sales' && a.scope_type === 'store');
   const hasGlobalReadScope =
     assignments.some((a) => GLOBAL_DATA_ROLES.has(a.role) && a.scope_type === 'global') ||
+    (assignments.some((a) => a.scope_type === 'global') && directPermissions.length > 0) ||
     (user?.type === 'api_key' &&
       principalScope.scopeType === 'global' &&
       directPermissions.length > 0);
@@ -154,16 +171,18 @@ export function deriveUserCapabilities(user) {
   const canAccessAdmin =
     isGlobalAdmin ||
     roles.some((r) => ADMIN_PORTAL_ROLES.has(r)) ||
-    directPermissions.includes('portal:admin') ||
-    directPermissions.includes('admin:full');
+    (canUseDirectPerms &&
+      (directPermissions.includes('portal:admin') || directPermissions.includes('admin:full')));
 
   const canAccessSales =
-    isGlobalAdmin || hasSalesRole || directPermissions.includes('portal:sales');
+    isGlobalAdmin ||
+    hasSalesRole ||
+    (canUseDirectPerms && directPermissions.includes('portal:sales'));
 
   const canViewCost =
     isGlobalAdmin ||
     assignments.some((a) => COST_VISIBLE_ROLES.has(a.role) && a.scope_type === 'global') ||
-    (directPermissions.includes('products:manage') && principalScope.scopeType === 'global');
+    (directPermissions.includes('products:manage') && canUseGlobalDirectPerms);
 
   const apiKeyGlobalWrite =
     user?.type === 'api_key' &&
@@ -196,11 +215,39 @@ export function deriveUserCapabilities(user) {
     ),
   ];
 
-  const defaultHome = canAccessAdmin
-    ? '/admin/dashboard'
-    : canAccessSales
-      ? '/sales'
-      : '/admin/forbidden';
+  const hasStatsRead =
+    isGlobalAdmin ||
+    assignments.some((a) => roleGrantsAction(a.role, 'stats:read')) ||
+    (canUseDirectPerms && directPermissions.includes('stats:read'));
+  const hasProductsManage =
+    isGlobalAdmin ||
+    assignments.some((a) => roleGrantsAction(a.role, 'products:manage')) ||
+    (canUseDirectPerms && directPermissions.includes('products:manage'));
+  const hasAuditRead =
+    isGlobalAdmin ||
+    assignments.some((a) => roleGrantsAction(a.role, 'audit:read')) ||
+    (canUseDirectPerms && directPermissions.includes('audit:read'));
+  const hasFilesRead =
+    isGlobalAdmin ||
+    assignments.some((a) => roleGrantsAction(a.role, 'files:read')) ||
+    (canUseDirectPerms && directPermissions.includes('files:read'));
+
+  let defaultHome = '/admin/forbidden';
+  if (canAccessAdmin) {
+    if (hasStatsRead) {
+      defaultHome = '/admin/dashboard';
+    } else if (hasProductsManage) {
+      defaultHome = '/admin/goods-overview';
+    } else if (hasAuditRead) {
+      defaultHome = '/admin/audit-logs';
+    } else if (hasFilesRead) {
+      defaultHome = '/admin/files';
+    } else {
+      defaultHome = '/admin/dashboard';
+    }
+  } else if (canAccessSales) {
+    defaultHome = '/sales';
+  }
 
   return {
     roles,
@@ -209,8 +256,10 @@ export function deriveUserCapabilities(user) {
     canAccessAdmin,
     canAccessSales,
     hasSalesRole,
+    isOwner,
     isGlobalAdmin,
     isGlobalManager,
+    isBuyer,
     isGlobalWrite,
     hasGlobalReadScope,
     isStoreManager,
@@ -229,8 +278,10 @@ export function buildNoneDataScope(salesStoreIds = []) {
     mode: 'none',
     storeIds: [],
     canViewCost: false,
+    isOwner: false,
     isGlobalAdmin: false,
     isGlobalManager: false,
+    isBuyer: false,
     isGlobalWrite: false,
     hasGlobalReadScope: false,
     isStoreManager: false,
@@ -253,8 +304,10 @@ export function resolveDataScope(user, { access = 'write' } = {}) {
       mode: 'global',
       storeIds: null,
       canViewCost: cap.canViewCost,
+      isOwner: cap.isOwner,
       isGlobalAdmin: cap.isGlobalAdmin,
       isGlobalManager: cap.isGlobalManager,
+      isBuyer: cap.isBuyer,
       isGlobalWrite: true,
       hasGlobalReadScope: true,
       isStoreManager: cap.isStoreManager,
@@ -266,8 +319,10 @@ export function resolveDataScope(user, { access = 'write' } = {}) {
       mode: 'stores',
       storeIds: cap.managedStoreIds,
       canViewCost: cap.canViewCost,
+      isOwner: false,
       isGlobalAdmin: false,
       isGlobalManager: false,
+      isBuyer: cap.isBuyer,
       isGlobalWrite: false,
       hasGlobalReadScope: cap.hasGlobalReadScope,
       isStoreManager: cap.isStoreManager,
@@ -279,8 +334,10 @@ export function resolveDataScope(user, { access = 'write' } = {}) {
       mode: 'global',
       storeIds: null,
       canViewCost: cap.canViewCost,
+      isOwner: false,
       isGlobalAdmin: false,
       isGlobalManager: false,
+      isBuyer: cap.isBuyer,
       isGlobalWrite: false,
       hasGlobalReadScope: true,
       isStoreManager: cap.isStoreManager,
@@ -311,11 +368,21 @@ export function resolveActionScope(user, action) {
 
   const matchingAssignments = cap.assignments.filter((a) => roleGrantsAction(a.role, action));
   const hasDirectGrant =
-    directPermissions.includes('admin:full') || directPermissions.includes(action);
+    directPermissions.includes('admin:full') ||
+    directPermissions.includes(action) ||
+    (action === 'orders:read' && directPermissions.includes('orders:manage'));
+  const canUseGlobalDirectGrant =
+    principalScope.scopeType === 'global' &&
+    (user.type === 'api_key' ||
+      cap.assignments.some((a) => a.scope_type === 'global') ||
+      (!Array.isArray(user.assignments) &&
+        !user.role &&
+        user.type !== 'salesperson' &&
+        cap.assignments.length === 0));
 
   const hasGlobalGrant =
     matchingAssignments.some((a) => a.scope_type === 'global') ||
-    (hasDirectGrant && principalScope.scopeType === 'global');
+    (hasDirectGrant && canUseGlobalDirectGrant);
 
   if (hasGlobalGrant) {
     const hasGlobalAdminForAction =
@@ -328,8 +395,10 @@ export function resolveActionScope(user, action) {
       mode: 'global',
       storeIds: null,
       canViewCost: cap.canViewCost,
+      isOwner: Boolean(cap.isOwner && hasGlobalAdminForAction),
       isGlobalAdmin: hasGlobalAdminForAction,
       isGlobalManager: hasGlobalManagerForAction,
+      isBuyer: cap.isBuyer,
       isGlobalWrite: cap.isGlobalWrite,
       hasGlobalReadScope: true,
       isStoreManager: cap.isStoreManager,
@@ -351,8 +420,10 @@ export function resolveActionScope(user, action) {
       mode: 'stores',
       storeIds: [...storeIds],
       canViewCost: cap.canViewCost,
+      isOwner: false,
       isGlobalAdmin: false,
       isGlobalManager: false,
+      isBuyer: cap.isBuyer,
       isGlobalWrite: false,
       hasGlobalReadScope: cap.hasGlobalReadScope,
       isStoreManager: matchingAssignments.some((a) => a.role === 'store_manager'),
