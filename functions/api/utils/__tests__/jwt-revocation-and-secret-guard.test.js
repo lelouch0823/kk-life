@@ -342,10 +342,17 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
     const tokenV2 = (await reloginRes.json()).data.token;
     expect((await verifyJWT(tokenV2, env)).tv).toBe(1);
 
-    const rootAdminToken = await generateJWT(
-      { id: 'admin', name: 'admin', type: 'admin', role: 'admin', tv: 1 },
+    const rootLoginRes = await app.request(
+      'http://localhost/api/v1/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: env.BASIC_PASS }),
+      },
       env
     );
+    expect(rootLoginRes.status).toBe(200);
+    const rootAdminToken = extractTokenFromSetCookie(rootLoginRes);
 
     const roleChangeRes = await app.request(
       'http://localhost/api/v1/users/usr_mgr_1',
@@ -488,5 +495,85 @@ describe('H-03: immediate admin JWT revocation across Hono API, edge /admin, and
       env
     );
     expect(afterLogout.status).toBe(401);
+  });
+
+  it('rejects legacy stateless type=admin ADMIN_AUTH tokens across API, edge /admin, and /file/:id in unified D1 runtime and clears stale cookie', async () => {
+    const { sqlite, env } = createBootstrappedEnv();
+    const app = createHonoHarness();
+    const nowTs = Date.now();
+    sqlite
+      .prepare(
+        `INSERT INTO files (id, name, storage_key, mime_type, size, is_public, is_deleted, created_at)
+         VALUES ('file_priv_legacy', 'secret.txt', 'blobs/secret.txt', 'text/plain', 17, 0, 0, ?)`
+      )
+      .run(nowTs);
+
+    const legacyStatelessToken = await generateJWT(
+      { id: 'admin', name: 'Administrator', type: 'admin', role: 'admin' },
+      env
+    );
+
+    // 1. Hono API 拒绝旧无状态 ADMIN_AUTH Cookie 并下发 Max-Age=0 清除旧 Cookie
+    const apiRes = await app.request(
+      'http://localhost/api/manage/protected',
+      { headers: { Cookie: `${ADMIN_AUTH_COOKIE}=${legacyStatelessToken}` } },
+      env
+    );
+    expect(apiRes.status).toBe(401);
+    const setCookies =
+      typeof apiRes.headers.getSetCookie === 'function'
+        ? apiRes.headers.getSetCookie().join('; ')
+        : String(apiRes.headers.get('set-cookie') || '');
+    expect(setCookies).toContain(`${ADMIN_AUTH_COOKIE}=`);
+    expect(setCookies).toContain('Max-Age=0');
+
+    // 2. Edge /admin 中间件拒绝旧无状态 Cookie，清理 Cookie 并 302 跳转 /login 引导 First-Boot Bootstrap
+    const edgeRes = await edgeAuthMiddleware({
+      request: new Request('http://localhost/admin/members', {
+        headers: { Cookie: `${ADMIN_AUTH_COOKIE}=${legacyStatelessToken}` },
+      }),
+      env,
+      next: async () => new Response('admin-ok', { status: 200 }),
+    });
+    expect(edgeRes.status).toBe(302);
+    expect(edgeRes.headers.get('Location')).toContain('/login');
+    expect(edgeRes.headers.get('Set-Cookie')).toContain(`${ADMIN_AUTH_COOKIE}=`);
+    expect(edgeRes.headers.get('Set-Cookie')).toContain('Max-Age=0');
+
+    // 3. 私有文件 /file/:id 与 isAdminAuthenticated 同样拒绝
+    const fileRes = await fileRouteHandler({
+      request: new Request('http://localhost/file/file_priv_legacy', {
+        headers: { Cookie: `${ADMIN_AUTH_COOKIE}=${legacyStatelessToken}` },
+      }),
+      env,
+      params: { id: 'file_priv_legacy' },
+    });
+    expect(fileRes.status).toBe(401);
+    await expect(
+      isAdminAuthenticated(
+        new Request('http://localhost/api/space/x', {
+          headers: { Cookie: `${ADMIN_AUTH_COOKIE}=${legacyStatelessToken}` },
+        }),
+        env
+      )
+    ).resolves.toBe(false);
+
+    // 4. 远端受保护环境（preview/production）即使无 DB 绑定也 fail-closed 拒绝旧无状态 type='admin'
+    const remoteEnv = {
+      ENVIRONMENT: 'preview',
+      JWT_SECRET: 'preview-strong-random-jwt-secret-key-at-least-32-chars!',
+    };
+    const remoteToken = await generateJWT(
+      { id: 'admin', name: 'Administrator', type: 'admin', role: 'admin' },
+      remoteEnv
+    );
+    await expect(
+      isAdminAuthenticated(
+        new Request('https://preview.example.com/api/space/x', {
+          headers: { Cookie: `${ADMIN_AUTH_COOKIE}=${remoteToken}` },
+        }),
+        remoteEnv
+      )
+    ).resolves.toBe(false);
   });
 });

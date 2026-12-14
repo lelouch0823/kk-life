@@ -1,8 +1,10 @@
+import { setCookie } from 'hono/cookie';
 import {
   verifyJWT,
   verifyApiKey,
   extractAdminAuthToken,
   extractRequestToken,
+  ADMIN_AUTH_COOKIE,
   MSG,
 } from '../../../_shared/utils.js';
 import {
@@ -208,6 +210,19 @@ export async function authMiddleware(c, next) {
       const sessionState = await verifyAdminSessionState(payload, c.env);
       if (!sessionState.active) {
         recordUnauthorizedAttempt(sessionState.reason || 'revoked_jwt');
+        if (
+          sessionState.reason === 'legacy_env_admin_token_rejected' &&
+          c.get('authSource') === 'cookie'
+        ) {
+          const isSecure = c.req.url.startsWith('https://');
+          setCookie(c, ADMIN_AUTH_COOKIE, '', {
+            httpOnly: true,
+            secure: isSecure,
+            sameSite: 'Lax',
+            maxAge: 0,
+            path: '/',
+          });
+        }
         return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
       }
       const effectiveUser = sessionState.user || payload;

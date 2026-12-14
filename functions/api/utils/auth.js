@@ -858,8 +858,38 @@ export async function verifyAdminSessionState(user, env = {}) {
     }
   }
 
-  if (user.type !== 'user') {
+  if (user.type === 'admin') {
+    // 统一账号体系（v3.0+）下，远端受保护环境（preview/production）或具备 user_sessions 表的真实 D1 运行时
+    // 严禁放行历史无状态 ADMIN_AUTH（type: 'admin'）令牌，避免跳过 First-Boot Bootstrap、绕过会话吊销
+    // 或以无 users 行幽灵身份操控业务；强制 401/302 清理旧 Cookie 并经 /login 完成主理人落库。
+    if (remoteProtected) {
+      return { active: false, reason: 'legacy_env_admin_token_rejected', user: null };
+    }
+    const hasUnifiedDbCandidate = Boolean(
+      env?.DB &&
+        typeof env.DB.prepare === 'function' &&
+        typeof env.DB.batch === 'function' &&
+        !(env.DB.storage instanceof Map)
+    );
+    if (hasUnifiedDbCandidate) {
+      try {
+        const stmt = env.DB.prepare('SELECT 1 FROM user_sessions LIMIT 1');
+        if (stmt && typeof stmt.first === 'function') {
+          await stmt.first();
+          return { active: false, reason: 'legacy_env_admin_token_rejected', user: null };
+        }
+      } catch (err) {
+        if (!isMockOrMissingUsersSchemaError(err)) {
+          console.error('[Auth] Failed to check unified session schema for legacy admin token:', err?.message || err);
+          return { active: false, reason: 'db_error', user: null };
+        }
+      }
+    }
     return { active: true, reason: null, user };
+  }
+
+  if (user.type !== 'user') {
+    return { active: false, reason: 'unsupported_admin_token_type', user: null };
   }
 
   if (!env?.DB || typeof env.DB.prepare !== 'function') {
