@@ -1019,6 +1019,32 @@ export class ProductRepository {
         const result = await queryFirst(this.db, this._productSelectSQL('p.id = ?'), [id], { label: 'product.findById' });
         return this._parseResult(result);
     }
+    /**
+     * 按主键列表批量查询商品并保持输入顺序（分块 <= 90 防 D1 绑定参数超限）
+     * @param {string[]} ids
+     * @returns {Promise<Array<object>>}
+     */
+    async findByIds(ids = []) {
+        const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+        if (uniqueIds.length === 0) return [];
+        const byId = new Map();
+        for (const idChunk of chunkArray(uniqueIds, 90)) {
+            const placeholders = idChunk.map(() => '?').join(', ');
+            const result = await query(
+                this.db,
+                this._productSelectSQL(`p.id IN (${placeholders})`),
+                idChunk,
+                { label: 'product.findByIds' }
+            );
+            for (const row of result.results || []) {
+                const parsed = this._parseResult(row);
+                if (parsed?.id) {
+                    byId.set(parsed.id, parsed);
+                }
+            }
+        }
+        return uniqueIds.map((id) => byId.get(id)).filter(Boolean);
+    }
     async _buildRecommendedOrderByClause() {
         if (await this._hasProjectionSalesColumns()) {
             return {

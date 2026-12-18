@@ -223,6 +223,152 @@ describe('SalesCatalogSnapshotService', () => {
     expect(recall.productIds).toContain('p-1');
   });
 
+  it('supports full-dimension queryCatalogFromSnapshot (filtering, sorting, linked facets) and loadSearchExtraProductIds', async () => {
+    const service = new SalesCatalogSnapshotService();
+    const snapshot = {
+      generation: '2',
+      builtAt: Date.now(),
+      categories: [
+        { id: 'cat_tableware', name: '餐桌器皿', parentId: null, sortOrder: 10 },
+        { id: 'cat_tw_soup_plate', name: '汤盘', parentId: 'cat_tableware', sortOrder: 120 },
+        { id: 'cat_tw_small_dish', name: '小碟', parentId: 'cat_tableware', sortOrder: 160 },
+        { id: 'cat_stationery', name: '文具出版', parentId: null, sortOrder: 50 },
+        { id: 'cat_st_book', name: '艺术画册', parentId: 'cat_stationery', sortOrder: 540 },
+      ],
+      items: [
+        {
+          id: 'p-1',
+          name: '阿德莱德白瓷汤盘',
+          brand: 'Astier de Villatte',
+          series: 'Adelaide',
+          category: '汤盘',
+          spu: 'ADV-001',
+          productCode: 'P001',
+          primaryImage: 'img-1',
+          hasImages: true,
+          currency: 'CNY',
+          price: 980,
+          available: 4,
+          alertThreshold: 10,
+          weight: 100,
+          createdAt: 100,
+          updatedAt: 200,
+          catIds: ['cat_tw_soup_plate'],
+        },
+        {
+          id: 'p-2',
+          name: '迷宫小碟',
+          brand: 'Astier de Villatte',
+          series: 'Labyrinthe',
+          category: '小碟',
+          spu: 'ADV-002',
+          productCode: 'P002',
+          primaryImage: null,
+          hasImages: false,
+          currency: 'CNY',
+          price: 0,
+          available: 2,
+          alertThreshold: 5,
+          weight: 100,
+          createdAt: 300,
+          updatedAt: 400,
+          catIds: ['cat_tw_small_dish'],
+        },
+        {
+          id: 'p-3',
+          name: '巴黎艺术画册',
+          brand: 'Trudon',
+          series: 'Edition',
+          category: '艺术画册',
+          spu: 'TRD-003',
+          productCode: 'P003',
+          primaryImage: 'img-3',
+          hasImages: true,
+          currency: 'CNY',
+          price: 320,
+          available: 0,
+          alertThreshold: 5,
+          weight: 10,
+          createdAt: 500,
+          updatedAt: 600,
+          catIds: ['cat_st_book'],
+        },
+      ],
+    };
+
+    // 1. 综合推荐排序（瓷器 100 > 文具 10；同权重有图优先）+ 联动分面
+    const recRes = service.queryCatalogFromSnapshot(snapshot, {
+      stockState: 'all',
+      sortBy: 'recommended',
+      includeFilters: true,
+    });
+    expect(recRes.pageIds).toEqual(['p-1', 'p-2', 'p-3']);
+    expect(recRes.filters.brands).toEqual(['Astier de Villatte', 'Trudon']);
+
+    // 2. 价格升序：0 元商品沉底
+    const priceAsc = service.queryCatalogFromSnapshot(snapshot, {
+      stockState: 'all',
+      sortBy: 'price',
+      sortOrder: 'asc',
+    });
+    expect(priceAsc.pageIds).toEqual(['p-3', 'p-1', 'p-2']);
+
+    // 3. 价格上限 maxPrice=0 仅匹配未定价商品
+    const unpriced = service.queryCatalogFromSnapshot(snapshot, {
+      stockState: 'all',
+      maxPrice: 0,
+    });
+    expect(unpriced.pageIds).toEqual(['p-2']);
+
+    // 4. 大类筛选 + 品牌联动 omit（brands 仅受 category/series 约束，不受当前 brand 筛选自锁）
+    const catBrandRes = service.queryCatalogFromSnapshot(snapshot, {
+      stockState: 'all',
+      categories: ['餐桌器皿'],
+      brands: ['Astier de Villatte'],
+      includeFilters: true,
+    });
+    expect(catBrandRes.total).toBe(2);
+    expect(catBrandRes.filters.series).toEqual(['Adelaide', 'Labyrinthe']);
+
+    // 5. 多词搜索 + extraMatchedProductIds（如 FTS 描述/变体 SKU 召回）
+    const extraRes = service.queryCatalogFromSnapshot(snapshot, {
+      stockState: 'all',
+      search: 'DESC-ONLY-SKU',
+      extraMatchedProductIds: new Set(['p-3']),
+    });
+    expect(extraRes.pageIds).toEqual(['p-3']);
+
+    // 6. loadSearchExtraProductIds：纯中文不查询变体/上游码表；含数字字母时并发查询
+    const queriedSqls = [];
+    const mockSearchDb = {
+      prepare: vi.fn((sql) => {
+        queriedSqls.push(sql);
+        const stmt = {
+          bind: vi.fn(() => stmt),
+          first: vi.fn(async () => ({ name: 'products_fts' })),
+          all: vi.fn(async () => {
+            if (sql.includes('products_fts')) return { results: [{ product_id: 'p-fts' }] };
+            if (sql.includes('product_variants')) return { results: [{ product_id: 'p-pv' }] };
+            if (sql.includes('variant_upstream_codes')) return { results: [{ product_id: 'p-vuc' }] };
+            return { results: [] };
+          }),
+        };
+        return stmt;
+      }),
+    };
+
+    const cjkIds = await service.loadSearchExtraProductIds(mockSearchDb, '白瓷汤盘');
+    expect([...cjkIds]).toEqual(['p-fts']);
+    expect(queriedSqls.some((s) => s.includes('product_variants'))).toBe(false);
+    expect(queriedSqls.some((s) => s.includes('variant_upstream_codes'))).toBe(false);
+
+    queriedSqls.length = 0;
+    const codeIds = await service.loadSearchExtraProductIds(mockSearchDb, 'ADV001');
+    expect([...codeIds].sort()).toEqual(['p-fts', 'p-pv', 'p-vuc']);
+    expect(queriedSqls.some((s) => s.includes('product_variants'))).toBe(true);
+    expect(queriedSqls.some((s) => s.includes('variant_upstream_codes'))).toBe(true);
+  });
+
   it('gracefully falls back to null when KV is missing, throws, or schema column is absent', async () => {
     const service = new SalesCatalogSnapshotService();
 

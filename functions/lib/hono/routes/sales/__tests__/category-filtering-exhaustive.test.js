@@ -1052,4 +1052,128 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
 
     sqlite.close();
   });
+
+  it('produces identical items, totals, and linked facets between pure D1 and Phase-3 KV snapshot across search, FTS description, SKU/upstream code, and multi-filters while drastically cutting SQL calls', async () => {
+    const { clearFtsCache } = await import('../../../../../api/utils/fts.js');
+    const { resetSalesCatalogSnapshotCache } = await import(
+      '../../../../../services/SalesCatalogSnapshotService.js'
+    );
+    const { resetCacheGenerationMemo } = await import(
+      '../../../../../lib/hono/_shared/cache-generation.js'
+    );
+    clearFtsCache();
+    resetSalesCatalogSnapshotCache();
+    resetCacheGenerationMemo();
+
+    const sqlite = new DatabaseSync(':memory:');
+    createCoreSchema(sqlite);
+    sqlite.exec(`
+      ALTER TABLE product_projection ADD COLUMN is_boutique_vm INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE product_projection ADD COLUMN recommended_weight INTEGER NOT NULL DEFAULT 30;
+      CREATE VIRTUAL TABLE products_fts USING fts5(
+        name,
+        spu,
+        description,
+        series,
+        content='products',
+        content_rowid='rowid'
+      );
+      INSERT INTO categories (id, name, parent_id, sort_order, created_at) VALUES
+        ('cat_tableware', '餐桌器皿', NULL, 10, 1),
+        ('cat_tw_soup_plate', '汤盘', 'cat_tableware', 120, 1),
+        ('cat_tw_small_dish', '小碟', 'cat_tableware', 160, 1),
+        ('cat_fragrance', '家居香氛', NULL, 30, 1),
+        ('cat_fr_candle', '香氛蜡烛', 'cat_fragrance', 310, 1),
+        ('cat_boutique_vm', '专柜物料与试用装', NULL, 70, 1),
+        ('cat_vm_props', '陈列道具与展示底座', 'cat_boutique_vm', 730, 1);
+
+      INSERT INTO products (id, name, spu, product_code, category, brand, series, description, images, created_at, updated_at) VALUES
+        ('p-soup', '阿德莱德白瓷汤盘', 'SPU-SOUP', 'PS01', '汤盘', 'ASTIER DE VILLATTE', 'Adelaide', '法国手工黑陶白釉工艺', '["img-soup"]', 100, 500),
+        ('p-dish', '小号迷宫碟', 'SPU-DISH', 'PD02', '小碟', 'ASTIER DE VILLATTE', 'Labyrinthe', '几何迷宫浮雕', '["img-dish"]', 200, 400),
+        ('p-candle', '圣日耳曼香氛蜡烛', 'SPU-CND', 'PC03', '香氛蜡烛', 'TRUDON', 'Signature', '松木与苔藓调香', '["img-cnd"]', 300, 600),
+        ('p-vm', '专柜亚克力托架', 'SPU-VM', 'PV99', '陈列道具与展示底座', 'ASTIER DE VILLATTE', 'Display', '仅限门店陈列', '["img-vm"]', 400, 700);
+
+      INSERT INTO product_projection (product_id, min_price, total_stock, total_available, active_variant_count, is_boutique_vm, recommended_weight) VALUES
+        ('p-soup', 1100, 5, 5, 1, 0, 100),
+        ('p-dish', 580, 3, 3, 1, 0, 100),
+        ('p-candle', 780, 8, 8, 1, 0, 60),
+        ('p-vm', 0, 10, 10, 1, 1, 30);
+
+      INSERT INTO product_categories (product_id, category_id) VALUES
+        ('p-soup', 'cat_tw_soup_plate'),
+        ('p-dish', 'cat_tw_small_dish'),
+        ('p-candle', 'cat_fr_candle'),
+        ('p-vm', 'cat_vm_props');
+
+      INSERT INTO product_variants (id, product_id, sku, variant_code, supplier_sku, price, stock_quantity, status) VALUES
+        ('v-soup', 'p-soup', 'SKU-SOUP-01', 'VC-SOUP', 'SUP-SOUP-X', 1100, 5, 'active'),
+        ('v-dish', 'p-dish', 'SKU-DISH-02', 'VC-DISH', 'SUP-DISH-Y', 580, 3, 'active'),
+        ('v-candle', 'p-candle', 'SKU-CND-03', 'VC-CND', 'SUP-CND-Z', 780, 8, 'active'),
+        ('v-vm', 'p-vm', 'SKU-VM-99', 'VC-VM', 'SUP-VM-99', 0, 10, 'active');
+
+      INSERT INTO inventory_balances (variant_id, on_hand, reserved, available) VALUES
+        ('v-soup', 5, 0, 5),
+        ('v-dish', 3, 0, 3),
+        ('v-candle', 8, 0, 8),
+        ('v-vm', 10, 0, 10);
+
+      INSERT INTO variant_upstream_codes (id, product_id, variant_id, system_code, supplier_code, system_code_norm, supplier_code_norm, status) VALUES
+        ('u-1', 'p-dish', 'v-dish', 'AST20000188', 'TSCALX2!22', 'AST20000188', 'TSCALX222', 'active');
+
+      INSERT INTO products_fts(products_fts) VALUES('rebuild');
+    `);
+
+    const preparedSqls = [];
+    const DB = wrapSqliteAsD1(sqlite, {
+      onPrepare: (sql) => preparedSqls.push(sql),
+    });
+
+    const kvStore = new Map();
+    const KV = {
+      get: async (key, type) => {
+        const raw = kvStore.get(key);
+        if (raw === undefined) return null;
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      put: async (key, value) => {
+        kvStore.set(key, String(value));
+      },
+    };
+
+    const app = createApp();
+    // 先预热一次 KV 快照（后续测试对比热快照与纯 D1）
+    await app.request('http://localhost/api/sales/products?stockState=all', {}, { DB, KV });
+
+    const testUrls = [
+      'http://localhost/api/sales/products?stockState=all&includeFilters=1',
+      `http://localhost/api/sales/products?stockState=all&includeFilters=1&category=${encodeURIComponent('餐桌器皿')}&sortBy=price&sortOrder=asc`,
+      `http://localhost/api/sales/products?stockState=all&includeFilters=1&search=${encodeURIComponent('小号 迷宫')}`,
+      `http://localhost/api/sales/products?stockState=all&includeFilters=1&search=${encodeURIComponent('白釉工艺')}`,
+      'http://localhost/api/sales/products?stockState=all&includeFilters=1&search=mg',
+      'http://localhost/api/sales/products?stockState=all&includeFilters=1&search=SUP-CND-Z',
+      'http://localhost/api/sales/products?stockState=all&includeFilters=1&search=TSCALX2!22',
+      `http://localhost/api/sales/products?stockState=all&facetsOnly=1&search=${encodeURIComponent('ASTIER')}`,
+    ];
+
+    for (const url of testUrls) {
+      preparedSqls.length = 0;
+      const d1Res = await (await app.request(url, {}, { DB })).json();
+      const d1QueryCount = preparedSqls.length;
+
+      preparedSqls.length = 0;
+      const kvRes = await (await app.request(url, {}, { DB, KV })).json();
+      const kvQueryCount = preparedSqls.length;
+
+      expect(kvRes.data.map((p) => p.id)).toEqual(d1Res.data.map((p) => p.id));
+      expect(kvRes.pagination.total).toBe(d1Res.pagination.total);
+      expect(kvRes.filters).toEqual(d1Res.filters);
+      // 快照路径绝不再重复执行多遍分面聚合查询
+      expect(kvQueryCount).toBeLessThan(d1QueryCount);
+    }
+
+    clearFtsCache();
+    resetSalesCatalogSnapshotCache();
+    resetCacheGenerationMemo();
+    sqlite.close();
+  });
 });

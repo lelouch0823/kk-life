@@ -15,7 +15,6 @@ import { safeWaitUntil } from '../../../../lib/async/wait-until.js';
 import { isProductInNonSellableCategory } from '../../../../services/SalesCatalogPolicy.js';
 import { SalesCatalogSnapshotService } from '../../../../services/SalesCatalogSnapshotService.js';
 import {
-  isPinyinCandidateQuery,
   matchTextWithPinyin,
   sanitizePinyinInput,
 } from '../../../../../shared/utils/pinyin-match.js';
@@ -491,56 +490,72 @@ app.get(
       searchParams.sortBy = 'recommended';
     }
 
-    const isUnfilteredDefaultQuery =
-      !search &&
-      brands.length === 0 &&
-      categories.length === 0 &&
-      seriesList.length === 0 &&
-      minPrice === undefined &&
-      maxPrice === undefined;
-    const cleanedSearchPinyin = search ? sanitizePinyinInput(search) : '';
-    const isPinyinSearch = Boolean(cleanedSearchPinyin && isPinyinCandidateQuery(cleanedSearchPinyin));
-
     const snapshotService = new SalesCatalogSnapshotService();
-    const snapshot =
-      (includeFilters && isUnfilteredDefaultQuery) || isPinyinSearch
-        ? await snapshotService.getSnapshot(c)
+    const snapshot = await snapshotService.getSnapshot(c);
+
+    if (snapshot) {
+      const extraMatchedProductIds = search
+        ? await snapshotService.loadSearchExtraProductIds(env.DB, search)
         : null;
-
-    if (snapshot && isPinyinSearch) {
-      searchParams.precomputedPinyinRecall = snapshotService.resolvePinyinRecallFromSnapshot(
-        snapshot,
-        search
-      );
-    }
-
-    const snapshotFacets =
-      snapshot && includeFilters && isUnfilteredDefaultQuery
-        ? snapshotService.buildFacetsFromSnapshot(snapshot, { stockState: hasStock || 'all' })
-        : null;
-
-    if (facetsOnly && snapshotFacets) {
-      return c.json({
-        success: true,
-        data: [],
-        pagination: {
-          page: 1,
-          limit: 0,
-          total: snapshotFacets.total,
-          totalPages: 0,
-        },
-        filters: snapshotFacets.filters,
+      const snapResult = snapshotService.queryCatalogFromSnapshot(snapshot, {
+        search,
+        brands,
+        categories,
+        seriesList,
+        stockState: hasStock || 'all',
+        minPrice,
+        maxPrice,
+        sortBy: searchParams.sortBy,
+        sortOrder: searchParams.sortOrder || 'desc',
+        page,
+        limit,
+        includeFilters,
+        facetsOnly,
+        extraMatchedProductIds,
       });
+
+      if (facetsOnly) {
+        return c.json({
+          success: true,
+          data: [],
+          pagination: {
+            page: 1,
+            limit: 0,
+            total: snapResult.total,
+            totalPages: 0,
+          },
+          filters: snapResult.filters,
+        });
+      }
+
+      const repo = new ProductRepository(env.DB);
+      const rawItems = snapResult.pageIds.length > 0 ? await repo.findByIds(snapResult.pageIds) : [];
+      const items = await buildSalesProductCards(env.DB, rawItems, { search });
+      const resolvedTotal = Number(snapResult.total || 0);
+
+      const responseBody = {
+        success: true,
+        data: items,
+        pagination: {
+          page: snapResult.page,
+          limit: snapResult.limit,
+          total: resolvedTotal,
+          totalPages: Math.ceil(resolvedTotal / snapResult.limit),
+        },
+      };
+
+      if (includeFilters && snapResult.filters) {
+        responseBody.filters = snapResult.filters;
+      }
+
+      return c.json(responseBody);
     }
 
     const repo = new ProductRepository(env.DB);
     const effectiveSearchParams = facetsOnly ? { ...searchParams, page: 1, limit: 1 } : searchParams;
-    const shouldQueryDbFilters = includeFilters && !snapshotFacets;
     const result = await repo.search(
       effectiveSearchParams,
-      facetsOnly
-        ? { includeFilters: true, skipItems: true }
-        : { includeFilters: shouldQueryDbFilters }
+      facetsOnly ? { includeFilters: true, skipItems: true } : { includeFilters }
     );
 
     const resolvedTotal = Number(result.total || 0);
@@ -586,26 +601,22 @@ app.get(
       },
     };
 
-    if (includeFilters) {
-      if (snapshotFacets) {
-        responseBody.filters = snapshotFacets.filters;
-      } else if (result.filters) {
-        const safeCategories = (
-          Array.isArray(result.filters.categories) ? result.filters.categories : []
-        ).filter((cat) => !isNonSellableBoutiqueCategory(cat));
-        const categoryGroups = await buildSalesCategoryGroups(
-          env.DB,
-          repo,
-          searchParams,
-          safeCategories
-        );
-        responseBody.filters = {
-          brands: Array.isArray(result.filters.brands) ? result.filters.brands : [],
-          categories: safeCategories,
-          series: Array.isArray(result.filters.series) ? result.filters.series : [],
-          ...(categoryGroups.length > 0 ? { categoryGroups } : {}),
-        };
-      }
+    if (includeFilters && result.filters) {
+      const safeCategories = (
+        Array.isArray(result.filters.categories) ? result.filters.categories : []
+      ).filter((cat) => !isNonSellableBoutiqueCategory(cat));
+      const categoryGroups = await buildSalesCategoryGroups(
+        env.DB,
+        repo,
+        searchParams,
+        safeCategories
+      );
+      responseBody.filters = {
+        brands: Array.isArray(result.filters.brands) ? result.filters.brands : [],
+        categories: safeCategories,
+        series: Array.isArray(result.filters.series) ? result.filters.series : [],
+        ...(categoryGroups.length > 0 ? { categoryGroups } : {}),
+      };
     }
 
     return c.json(responseBody);
