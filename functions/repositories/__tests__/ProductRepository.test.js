@@ -236,7 +236,7 @@ describe('ProductRepository', () => {
 
       const brandParams = brandStmt.params;
       expect(brandParams).toContain('家具');
-      expect(db.prepare.mock.calls[0][0]).toContain('COALESCE(pp.active_variant_count, 0) > 0');
+      expect(db.prepare.mock.calls[0][0]).toContain('pp.active_variant_count > 0');
     });
   });
 

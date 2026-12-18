@@ -228,7 +228,7 @@ describe('ProductRepository — SPU 重构', () => {
       expect(listSql).toContain('LEFT JOIN product_projection pp ON pp.product_id = p.id');
       expect(listSql).toContain('COALESCE(pp.min_price, 0) AS price');
       expect(listSql).toContain('COALESCE(pp.total_available, COALESCE(pp.total_stock, 0))');
-      expect(listSql).toContain('COALESCE(pp.active_variant_count, 0) > 0');
+      expect(listSql).toContain('pp.active_variant_count > 0');
       expect(listSql).not.toContain('p.status');
     });
 

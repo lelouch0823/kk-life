@@ -8,8 +8,12 @@ import {
 
 export async function scheduleCategoryCacheInvalidation(c) {
   const targets = c?.req?.url
-    ? [`${new URL(c.req.url).origin}/api/manage/categories`, CACHE_SCOPES.MANAGE_CATEGORIES]
-    : [CACHE_SCOPES.MANAGE_CATEGORIES];
+    ? [
+        `${new URL(c.req.url).origin}/api/manage/categories`,
+        CACHE_SCOPES.MANAGE_CATEGORIES,
+        CACHE_SCOPES.SALES_PRODUCTS,
+      ]
+    : [CACHE_SCOPES.MANAGE_CATEGORIES, CACHE_SCOPES.SALES_PRODUCTS];
   try {
     await invalidateCache(targets, c?.env);
   } catch (err) {

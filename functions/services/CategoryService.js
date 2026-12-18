@@ -4,15 +4,16 @@
  *
  * 维护 `categories`、`product_categories` 与 `products.category` 之间的跨表一致性与缓存失效：
  * 1. 创建/更新分类：父节点存在性校验、同级同名 UNIQUE 映射 409、改父节点 SQL 递归环断言回滚 409；
- * 2. 分类改名：自动同步 `products.category` 主类目列并发布 `product_updated` 缓存失效事件；
- * 3. 删除分类：先采集整棵子树分类名与关联商品，删除后清理/回退 `products.category` 并发布 `product_updated`；
- * 4. `setProductCategories`：强校验目标商品与全部分类 ID 存在性（缺失抛 404），同步更新 `products.category` 与商品缓存；
- * 5. `setCategoryProducts`：同步通知新旧关联商品刷新缓存。
+ * 2. 分类改名/改父节点：自动同步 `products.category` 主类目列、刷新 `product_projection` 并发布 `product_updated` 缓存失效事件；
+ * 3. 删除分类：先采集整棵子树分类名与关联商品，删除后清理/回退 `products.category`、刷新投影并发布 `product_updated`；
+ * 4. `setProductCategories`：强校验目标商品与全部分类 ID 存在性（缺失抛 404），同步更新 `products.category`、投影与商品缓存；
+ * 5. `setCategoryProducts`：同步刷新新旧关联商品投影并通知刷新缓存。
  */
 
 import { generateId, now } from '../_shared/utils.js';
 import { CategoryRepository } from '../repositories/CategoryRepository.js';
 import { ProductRepository } from '../repositories/ProductRepository.js';
+import { ProductProjectionRefreshService } from './ProductProjectionRefreshService.js';
 import { NotFoundError, BadRequestError } from '../lib/hono/errors.js';
 import { scheduleProductCacheInvalidation } from './_shared/cache-invalidation.js';
 
@@ -21,6 +22,27 @@ export class CategoryService {
     this.db = db;
     this.categoryRepo = deps.categoryRepo || new CategoryRepository(db);
     this.productRepo = deps.productRepo || new ProductRepository(db);
+    this.projectionRefreshService =
+      deps.projectionRefreshService || new ProductProjectionRefreshService(db);
+  }
+
+  async _refreshAffectedProductProjections(c, productIds = []) {
+    const uniqueIds = [...new Set((productIds || []).filter(Boolean))];
+    if (
+      uniqueIds.length === 0 ||
+      !this.db ||
+      typeof this.db.prepare !== 'function' ||
+      typeof this.db.batch !== 'function'
+    ) {
+      return;
+    }
+    let executionCtx = null;
+    try {
+      executionCtx = c?.executionCtx ?? null;
+    } catch {
+      executionCtx = null;
+    }
+    await this.projectionRefreshService.refreshByProductIds(uniqueIds, executionCtx);
   }
 
   async _notifyAffectedProducts(c, productIds = []) {
@@ -67,12 +89,26 @@ export class CategoryService {
     const trimmedName = name !== undefined ? String(name).trim() : undefined;
     const isRenamed =
       trimmedName !== undefined && trimmedName !== String(existing.name || '').trim();
+    const isParentChanged =
+      parentId !== undefined && (parentId || null) !== (existing.parent_id || null);
 
     let affectedProductIds = [];
-    if (isRenamed && typeof this.categoryRepo.findAffectedProductIds === 'function') {
+    if (
+      (isRenamed || isParentChanged) &&
+      typeof this.categoryRepo.findAffectedProductIds === 'function'
+    ) {
+      let targetIds = [id];
+      let targetNames = [existing.name];
+      if (isParentChanged && typeof this.categoryRepo.findSubtreeCategories === 'function') {
+        const subtree = await this.categoryRepo.findSubtreeCategories(id);
+        if (Array.isArray(subtree) && subtree.length > 0) {
+          targetIds = subtree.map((node) => node.id).filter(Boolean);
+          targetNames = subtree.map((node) => node.name).filter(Boolean);
+        }
+      }
       affectedProductIds = await this.categoryRepo.findAffectedProductIds({
-        categoryIds: [id],
-        categoryNames: [existing.name],
+        categoryIds: targetIds,
+        categoryNames: targetNames,
       });
     }
 
@@ -83,7 +119,10 @@ export class CategoryService {
         sortOrder,
       });
     } catch (error) {
-      if (String(error?.message || '').includes('不能将分类设为') && !(error instanceof BadRequestError)) {
+      if (
+        String(error?.message || '').includes('不能将分类设为') &&
+        !(error instanceof BadRequestError)
+      ) {
         throw new BadRequestError(error.message);
       }
       throw error;
@@ -94,7 +133,8 @@ export class CategoryService {
     }
 
     const updated = await this.categoryRepo.findById(id);
-    if (isRenamed && affectedProductIds.length > 0) {
+    if ((isRenamed || isParentChanged) && affectedProductIds.length > 0) {
+      await this._refreshAffectedProductProjections(c, affectedProductIds);
       await this._notifyAffectedProducts(c, affectedProductIds);
     }
 
@@ -133,6 +173,7 @@ export class CategoryService {
     }
 
     if (affectedProductIds.length > 0) {
+      await this._refreshAffectedProductProjections(c, affectedProductIds);
       await this._notifyAffectedProducts(c, affectedProductIds);
     }
 
@@ -153,6 +194,7 @@ export class CategoryService {
 
     const affectedProductIds = [...new Set([...(beforeProductIds || []), ...(productIds || [])])];
     if (affectedProductIds.length > 0) {
+      await this._refreshAffectedProductProjections(c, affectedProductIds);
       await this._notifyAffectedProducts(c, affectedProductIds);
     }
 
@@ -188,6 +230,7 @@ export class CategoryService {
       await this.categoryRepo.syncProductPrimaryCategory(productId, primaryCategoryName, now());
     }
 
+    await this._refreshAffectedProductProjections(c, [productId]);
     await this._notifyAffectedProducts(c, [productId]);
     return { categoryIds: uniqueCategoryIds, primaryCategoryName };
   }

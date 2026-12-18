@@ -1155,7 +1155,7 @@ const fetchResults = async (page = 1, append = false, overrideSearch = null) => 
     sortOrder: f.sortOrder,
     minPrice: f.minPrice,
     maxPrice: f.maxPrice,
-    includeFilters: true,
+    includeFilters: !append,
     page,
     limit: 12,
     append,

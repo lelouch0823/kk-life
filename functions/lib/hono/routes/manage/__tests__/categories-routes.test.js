@@ -131,6 +131,8 @@ describe('manage categories routes', () => {
       );
       expect(mocks.scheduleCacheScopeInvalidation).toHaveBeenCalledWith(expect.anything(), [
         'http://localhost/api/manage/categories',
+        'api:manage:categories',
+        'api:sales:products',
       ]);
     });
 

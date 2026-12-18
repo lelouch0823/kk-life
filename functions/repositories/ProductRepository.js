@@ -27,6 +27,7 @@ import {
 
 const OPTIONAL_TABLE_FALSE_TTL_MS = 30_000;
 const optionalTableCacheByDb = new WeakMap();
+const projectionSalesColumnsCacheByDb = new WeakMap();
 export class ProductRepository {
     /** 商品生命周期状态常量 */
     static VALID_STATUSES = Object.freeze(['active', 'archived']);
@@ -81,7 +82,7 @@ export class ProductRepository {
             try {
                 const statusCondition =
                     status === 'active'
-                        ? 'COALESCE(pp.active_variant_count, 0) > 0'
+                        ? 'pp.active_variant_count > 0'
                         : status === 'archived'
                           ? 'COALESCE(pp.active_variant_count, 0) = 0'
                           : '1=1';
@@ -166,6 +167,25 @@ export class ProductRepository {
         }
         catch {
             // 瞬态 D1 异常不写入 false 缓存，防止永久降级
+            return false;
+        }
+    }
+    async _hasProjectionSalesColumns() {
+        if (!this.db || typeof this.db !== 'object' || typeof this.db.prepare !== 'function') {
+            return false;
+        }
+        if (projectionSalesColumnsCacheByDb.get(this.db) === true) {
+            return true;
+        }
+        try {
+            await this.db
+                .prepare('SELECT is_boutique_vm, recommended_weight FROM product_projection LIMIT 0')
+                .all();
+            projectionSalesColumnsCacheByDb.set(this.db, true);
+            return true;
+        }
+        catch {
+            // 瞬态 D1 异常或尚未执行 0127 迁移时返回 false，且不写入 false 缓存
             return false;
         }
     }
@@ -258,57 +278,67 @@ export class ProductRepository {
         const params = [];
         if (filters.status && !omit.includes('status')) {
             if (filters.status === 'active') {
-                clauses.push('COALESCE(pp.active_variant_count, 0) > 0');
+                clauses.push('pp.active_variant_count > 0');
             }
             else if (filters.status === 'archived') {
                 clauses.push('COALESCE(pp.active_variant_count, 0) = 0');
             }
         }
         if (filters.excludeBoutiqueVm && !omit.includes('excludeBoutiqueVm')) {
-            const [hasPopulatedCategories, hasProductCategories] = await Promise.all([
-                this._hasPopulatedCategoriesTable(),
-                this._hasOptionalTable('product_categories'),
-            ]);
-            const excludedSeedJson = JSON.stringify([
-                ...new Set([...NON_SELLABLE_CATEGORY_IDS, ...NON_SELLABLE_CATEGORY_NAMES]),
-            ]);
-
-            if (hasPopulatedCategories) {
-                const vmTreeCte = `WITH RECURSIVE
-                    vm_seed(val) AS (SELECT value FROM json_each(?)),
-                    vm_tree(id, name) AS (
-                        SELECT val, val FROM vm_seed
-                        UNION
-                        SELECT c.id, c.name FROM categories c JOIN vm_seed s ON (c.id = s.val OR c.name = s.val)
-                        UNION
-                        SELECT child.id, child.name FROM categories child JOIN vm_tree parent ON child.parent_id = parent.id
-                    )`;
-                // 使用非相关 IN (WITH RECURSIVE ...) 让 SQLite 仅物化一次排除树，避免逐行重算递归 CTE
-                clauses.push(
-                    `(p.category IS NULL OR p.category NOT IN (${vmTreeCte} SELECT name FROM vm_tree))`
-                );
-                params.push(excludedSeedJson);
-                if (hasProductCategories) {
-                    clauses.push(
-                        `NOT EXISTS (
-                            SELECT 1 FROM product_categories pc_ex
-                            WHERE pc_ex.product_id = p.id
-                              AND pc_ex.category_id IN (${vmTreeCte} SELECT id FROM vm_tree)
-                        )`
-                    );
-                    params.push(excludedSeedJson);
+            if (await this._hasProjectionSalesColumns()) {
+                if (filters.status === 'active' && !omit.includes('status')) {
+                    clauses.push('pp.is_boutique_vm = 0');
+                }
+                else {
+                    clauses.push('COALESCE(pp.is_boutique_vm, 0) = 0');
                 }
             }
             else {
-                clauses.push(
-                    '(p.category IS NULL OR p.category NOT IN (SELECT value FROM json_each(?)))'
-                );
-                params.push(JSON.stringify(NON_SELLABLE_CATEGORY_NAMES));
-                if (hasProductCategories) {
+                const [hasPopulatedCategories, hasProductCategories] = await Promise.all([
+                    this._hasPopulatedCategoriesTable(),
+                    this._hasOptionalTable('product_categories'),
+                ]);
+                const excludedSeedJson = JSON.stringify([
+                    ...new Set([...NON_SELLABLE_CATEGORY_IDS, ...NON_SELLABLE_CATEGORY_NAMES]),
+                ]);
+
+                if (hasPopulatedCategories) {
+                    const vmTreeCte = `WITH RECURSIVE
+                        vm_seed(val) AS (SELECT value FROM json_each(?)),
+                        vm_tree(id, name) AS (
+                            SELECT val, val FROM vm_seed
+                            UNION
+                            SELECT c.id, c.name FROM categories c JOIN vm_seed s ON (c.id = s.val OR c.name = s.val)
+                            UNION
+                            SELECT child.id, child.name FROM categories child JOIN vm_tree parent ON child.parent_id = parent.id
+                        )`;
+                    // 使用非相关 IN (WITH RECURSIVE ...) 让 SQLite 仅物化一次排除树，避免逐行重算递归 CTE
                     clauses.push(
-                        'NOT EXISTS (SELECT 1 FROM product_categories pc_ex WHERE pc_ex.product_id = p.id AND pc_ex.category_id IN (SELECT value FROM json_each(?)))'
+                        `(p.category IS NULL OR p.category NOT IN (${vmTreeCte} SELECT name FROM vm_tree))`
                     );
-                    params.push(JSON.stringify(NON_SELLABLE_CATEGORY_IDS));
+                    params.push(excludedSeedJson);
+                    if (hasProductCategories) {
+                        clauses.push(
+                            `NOT EXISTS (
+                                SELECT 1 FROM product_categories pc_ex
+                                WHERE pc_ex.product_id = p.id
+                                  AND pc_ex.category_id IN (${vmTreeCte} SELECT id FROM vm_tree)
+                            )`
+                        );
+                        params.push(excludedSeedJson);
+                    }
+                }
+                else {
+                    clauses.push(
+                        '(p.category IS NULL OR p.category NOT IN (SELECT value FROM json_each(?)))'
+                    );
+                    params.push(JSON.stringify(NON_SELLABLE_CATEGORY_NAMES));
+                    if (hasProductCategories) {
+                        clauses.push(
+                            'NOT EXISTS (SELECT 1 FROM product_categories pc_ex WHERE pc_ex.product_id = p.id AND pc_ex.category_id IN (SELECT value FROM json_each(?)))'
+                        );
+                        params.push(JSON.stringify(NON_SELLABLE_CATEGORY_IDS));
+                    }
                 }
             }
         }
@@ -480,9 +510,12 @@ export class ProductRepository {
                 }
                 const cleanedPinyin = sanitizePinyinInput(rawSearch);
                 if (cleanedPinyin && isPinyinCandidateQuery(cleanedPinyin)) {
-                    const pinyinRecall = await this._resolvePinyinRecall(cleanedPinyin, {
-                        status: filters.status,
-                    });
+                    const pinyinRecall =
+                        filters.precomputedPinyinRecall && typeof filters.precomputedPinyinRecall === 'object'
+                            ? filters.precomputedPinyinRecall
+                            : await this._resolvePinyinRecall(cleanedPinyin, {
+                                  status: filters.status,
+                              });
                     if (pinyinRecall.productIds.length > 0) {
                         subClauses.push('p.id IN (SELECT value FROM json_each(?))');
                         params.push(JSON.stringify(pinyinRecall.productIds));
@@ -562,7 +595,7 @@ export class ProductRepository {
         let queryParams;
         if (hasPopulatedCategories && hasProductCategories) {
             sql = `
-                WITH matched_products AS (
+                WITH matched_products AS MATERIALIZED (
                     SELECT p.id, p.category
                     FROM products p
                     LEFT JOIN product_projection pp ON pp.product_id = p.id
@@ -987,6 +1020,12 @@ export class ProductRepository {
         return this._parseResult(result);
     }
     async _buildRecommendedOrderByClause() {
+        if (await this._hasProjectionSalesColumns()) {
+            return {
+                clause: ` ORDER BY COALESCE(pp.recommended_weight, ${SALES_RECOMMENDED_DEFAULT_WEIGHT}) DESC, CASE WHEN COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) > 0 THEN 0 ELSE 1 END ASC, CASE WHEN p.images IS NOT NULL AND TRIM(p.images) != '' AND TRIM(p.images) != '[]' THEN 0 ELSE 1 END ASC, p.created_at DESC, p.id DESC`,
+                params: [],
+            };
+        }
         const [hasPopulatedCategories, hasProductCategories] = await Promise.all([
             this._hasPopulatedCategoriesTable(),
             this._hasOptionalTable('product_categories'),

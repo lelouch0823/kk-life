@@ -1549,6 +1549,8 @@ export interface ProductProjectionRow {
   min_alert_threshold: number | null;
   active_variant_count: number | null;
   updated_at: number;
+  is_boutique_vm: number;
+  recommended_weight: number;
 }
 
 export interface PurchaseReceiptReversalRow {

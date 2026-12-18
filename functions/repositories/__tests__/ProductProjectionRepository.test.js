@@ -64,4 +64,43 @@ describe('ProductProjectionRepository atomicity and D1 chunking', () => {
     expect(db.batch.mock.calls.map(([stmts]) => stmts[0].params.length)).toEqual([90, 15]);
     expect(db.batch.mock.calls.map(([stmts]) => stmts[1].params.length)).toEqual([90, 15]);
   });
+
+  it('computes is_boutique_vm and recommended_weight accurately across category hierarchy', async () => {
+    const {
+      buildCategoryLookupContext,
+      computeProductSalesFacets,
+    } = await import('../ProductProjectionRepository.js');
+
+    const ctx = buildCategoryLookupContext([
+      { id: 'cat_tableware', name: '餐具与茶具', parent_id: null },
+      { id: 'cat_deep_plate', name: '深盘与汤盘', parent_id: 'cat_tableware' },
+      { id: 'cat_homedecor', name: '家居陈设', parent_id: null },
+      { id: 'cat_stationery', name: '文具与书刊', parent_id: null },
+      { id: 'cat_boutique_vm', name: '专柜道具与VM', parent_id: null },
+      { id: 'cat_vm_child', name: '陈列亚克力架', parent_id: 'cat_boutique_vm' },
+    ]);
+
+    expect(computeProductSalesFacets({ primaryCategory: '深盘与汤盘', categoryIds: [] }, ctx)).toEqual({
+      isBoutiqueVm: 0,
+      recommendedWeight: 100,
+    });
+    expect(computeProductSalesFacets({ primaryCategory: '家居陈设', categoryIds: [] }, ctx)).toEqual({
+      isBoutiqueVm: 0,
+      recommendedWeight: 80,
+    });
+    expect(computeProductSalesFacets({ primaryCategory: '杂志与书刊', categoryIds: [] }, ctx)).toEqual({
+      isBoutiqueVm: 0,
+      recommendedWeight: 10,
+    });
+    expect(computeProductSalesFacets({ primaryCategory: '陈列亚克力架', categoryIds: [] }, ctx)).toEqual({
+      isBoutiqueVm: 1,
+      recommendedWeight: 30,
+    });
+    expect(
+      computeProductSalesFacets({ primaryCategory: '深盘与汤盘', categoryIds: ['cat_vm_child'] }, ctx)
+    ).toEqual({
+      isBoutiqueVm: 1,
+      recommendedWeight: 100,
+    });
+  });
 });

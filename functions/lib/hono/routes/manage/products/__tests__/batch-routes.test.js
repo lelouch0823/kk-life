@@ -636,6 +636,7 @@ describe('manage products batch route', () => {
     expect(json.data).toEqual({ count: 2, categoryId: 'cat-1', categoryName: '家居陈设' });
     expect(executedSqls.filter((s) => s.includes('UPDATE products SET category'))).toHaveLength(2);
     expect(executedSqls.filter((s) => s.includes('INSERT OR IGNORE INTO product_categories'))).toHaveLength(2);
+    expect(mocks.refreshProductProjectionByProductIds).toHaveBeenCalledWith(['p-1', 'p-2'], null);
     expect(mocks.scheduleCategoryCacheInvalidation).toHaveBeenCalledTimes(1);
     expect(mocks.scheduleAuditEvent).toHaveBeenCalledWith(
       expect.anything(),

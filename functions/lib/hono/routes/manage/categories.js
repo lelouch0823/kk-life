@@ -4,7 +4,8 @@ import { CategoryRepository } from '../../../../repositories/CategoryRepository.
 import { CategoryService } from '../../../../services/CategoryService.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { NotFoundError } from '../../errors.js';
-import { withCache, scheduleCacheScopeInvalidation } from '../../middleware/cache.js';
+import { withCache } from '../../middleware/cache.js';
+import { scheduleCategoryCacheInvalidation } from '../../../../services/_shared/cache-invalidation.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import {
@@ -57,9 +58,8 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 
-function scheduleCategoriesCacheInvalidation(c) {
-  const origin = new URL(c.req.url).origin;
-  scheduleCacheScopeInvalidation(c, [`${origin}/api/manage/categories`]);
+async function scheduleCategoriesCacheInvalidation(c) {
+  await scheduleCategoryCacheInvalidation(c);
 }
 
 const categoriesRoute = new Hono();
@@ -100,7 +100,7 @@ categoriesRoute.post('/', zValidator('json', CreateCategorySchema), async (c) =>
     parentId: parent_id,
     sortOrder: sort_order,
   });
-  scheduleCategoriesCacheInvalidation(c);
+  await scheduleCategoriesCacheInvalidation(c);
 
   scheduleAuditEvent(c, {
     domain: 'products',
@@ -138,7 +138,7 @@ categoriesRoute.patch('/:id', zValidator('json', UpdateCategorySchema), async (c
     parentId: parent_id,
     sortOrder: sort_order,
   });
-  scheduleCategoriesCacheInvalidation(c);
+  await scheduleCategoriesCacheInvalidation(c);
 
   scheduleAuditEvent(c, {
     domain: 'products',
@@ -162,7 +162,7 @@ categoriesRoute.delete('/:id', async (c) => {
   const service = new CategoryService(c.env.DB);
 
   const { existing } = await service.deleteCategory(c, id);
-  scheduleCategoriesCacheInvalidation(c);
+  await scheduleCategoriesCacheInvalidation(c);
 
   scheduleAuditEvent(c, {
     domain: 'products',
@@ -200,7 +200,7 @@ categoriesRoute.post('/:id/products', zValidator('json', SetCategoryProductsSche
   const service = new CategoryService(c.env.DB);
 
   const { existing } = await service.setCategoryProducts(c, id, product_ids);
-  scheduleCategoriesCacheInvalidation(c);
+  await scheduleCategoriesCacheInvalidation(c);
 
   scheduleAuditEvent(c, {
     domain: 'products',
@@ -235,7 +235,7 @@ categoriesRoute.post(
     const service = new CategoryService(c.env.DB);
 
     await service.setProductCategories(c, productId, category_ids);
-    scheduleCategoriesCacheInvalidation(c);
+    await scheduleCategoriesCacheInvalidation(c);
 
     scheduleAuditEvent(c, {
       domain: 'products',

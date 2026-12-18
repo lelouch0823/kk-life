@@ -10,6 +10,7 @@ import {
   findExistingProductIds,
 } from '../../../../../services/product-catalog/ProductStatusService.js';
 import { CategoryRepository } from '../../../../../repositories/CategoryRepository.js';
+import { ProductProjectionRefreshService } from '../../../../../services/ProductProjectionRefreshService.js';
 import { chunkArray } from '../../../../../lib/db/batch.js';
 import { NotFoundError } from '../../../errors.js';
 import { scheduleCategoryCacheInvalidation } from '../../../../../services/_shared/cache-invalidation.js';
@@ -223,6 +224,13 @@ app.post('/category', zValidator('json', BatchProductCategorySchema), async (c) 
   const targetCategoryName = targetCategory ? targetCategory.name : null;
   const committedProductIds = [];
 
+  let executionCtx = null;
+  try {
+    executionCtx = c.executionCtx;
+  } catch {
+    executionCtx = null;
+  }
+
   // 每个商品执行 2~3 条语句，每块最多 30 个商品确保 <= 90 语句（严格 <= 100）
   try {
     for (const idChunk of chunkArray(existingProductIds, 30)) {
@@ -250,6 +258,10 @@ app.post('/category', zValidator('json', BatchProductCategorySchema), async (c) 
   } catch (error) {
     if (committedProductIds.length > 0) {
       try {
+        await new ProductProjectionRefreshService(env.DB).refreshByProductIds(
+          committedProductIds,
+          executionCtx
+        );
         await publishProductCacheEvent(c, 'product_updated', committedProductIds);
         await scheduleCategoryCacheInvalidation(c);
       } catch (cacheError) {
@@ -259,6 +271,10 @@ app.post('/category', zValidator('json', BatchProductCategorySchema), async (c) 
     throw error;
   }
 
+  await new ProductProjectionRefreshService(env.DB).refreshByProductIds(
+    existingProductIds,
+    executionCtx
+  );
   await publishProductCacheEvent(c, 'product_updated', existingProductIds);
   await scheduleCategoryCacheInvalidation(c);
 

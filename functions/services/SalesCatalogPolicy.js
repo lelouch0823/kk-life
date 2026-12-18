@@ -26,8 +26,21 @@ export const NON_SELLABLE_CATEGORY_TOKENS = Object.freeze([
 const NON_SELLABLE_SEED_JSON = JSON.stringify(NON_SELLABLE_CATEGORY_TOKENS);
 const NON_SELLABLE_IDS_JSON = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
 
-// 仅缓存确认存在的可选表（绝不将瞬态查询失败缓存为 false 导致永久降级）
+// 仅缓存确认存在的可选表与投影列（绝不将瞬态查询失败缓存为 false 导致永久降级）
 const confirmedOptionalTablesByDb = new WeakMap();
+const confirmedProjectionBoutiqueVmByDb = new WeakMap();
+
+export async function hasProjectionBoutiqueVmColumn(db) {
+  if (!db || typeof db.prepare !== 'function') return false;
+  if (confirmedProjectionBoutiqueVmByDb.get(db) === true) return true;
+  try {
+    await db.prepare('SELECT is_boutique_vm FROM product_projection LIMIT 0').all();
+    confirmedProjectionBoutiqueVmByDb.set(db, true);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export async function hasOptionalTable(db, tableName) {
   if (!db || typeof db.prepare !== 'function') return false;
@@ -68,6 +81,13 @@ function buildVmTreeCte() {
  * 构建销售端“活跃且可售商品” SQL WHERE 片段（自动递归剔除所有非卖品根分类与子分类）。
  */
 export async function buildActiveSellableProductClause(db, alias = 'p', projAlias = 'pp') {
+  if (await hasProjectionBoutiqueVmColumn(db)) {
+    return {
+      clause: `${projAlias}.active_variant_count > 0 AND ${projAlias}.is_boutique_vm = 0`,
+      params: [],
+    };
+  }
+
   const [hasCategories, hasProductCategories] = await Promise.all([
     hasOptionalTable(db, 'categories'),
     hasOptionalTable(db, 'product_categories'),

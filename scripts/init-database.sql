@@ -748,6 +748,8 @@ CREATE TABLE IF NOT EXISTS product_projection (
     min_alert_threshold INTEGER DEFAULT 10,
     active_variant_count INTEGER DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
+    is_boutique_vm INTEGER NOT NULL DEFAULT 0,
+    recommended_weight INTEGER NOT NULL DEFAULT 30,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 );
 
@@ -1669,6 +1671,10 @@ CREATE INDEX IF NOT EXISTS idx_product_projection_active ON product_projection(a
 CREATE INDEX IF NOT EXISTS idx_product_projection_available ON product_projection(total_available);
 
 CREATE INDEX IF NOT EXISTS idx_product_projection_price ON product_projection(min_price);
+
+CREATE INDEX IF NOT EXISTS idx_product_projection_sales_sellable ON product_projection(is_boutique_vm, active_variant_count, total_available);
+
+CREATE INDEX IF NOT EXISTS idx_product_projection_sales_rank ON product_projection(is_boutique_vm, active_variant_count, recommended_weight DESC, total_available DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_product_variants_barcode_unique ON product_variants(barcode) WHERE barcode IS NOT NULL AND TRIM(barcode) <> '' AND status = 'active';
 

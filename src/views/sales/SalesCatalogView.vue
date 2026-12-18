@@ -789,7 +789,7 @@ const fetchCatalog = async (page = 1, append = false) => {
     sortOrder: filters.sortOrder,
     minPrice: filters.minPrice,
     maxPrice: filters.maxPrice,
-    includeFilters: true,
+    includeFilters: !append,
     page,
     limit: 12,
     append,
