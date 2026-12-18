@@ -82,10 +82,40 @@ function isTrustedRequestSource(requestUrl, sourceHeader, env) {
   }
 }
 
+function isTrustedWeChatMiniProgramReferer(origin, referer, secFetchSite, env = {}) {
+  // 真实微信小程序 wx.request 不发送 Origin、不发送跨域 Sec-Fetch-Site，仅自动附带不可篡改的 servicewechat.com Referer
+  if (origin) return false;
+  if (secFetchSite && secFetchSite !== 'none') return false;
+  if (!referer) return false;
+
+  let refUrl;
+  try {
+    refUrl = new URL(referer);
+  } catch {
+    return false;
+  }
+
+  if (refUrl.origin !== 'https://servicewechat.com') {
+    return false;
+  }
+
+  const configuredAppId = String(env?.WECHAT_APPID || '').trim();
+  if (configuredAppId) {
+    return refUrl.pathname.startsWith(`/${configuredAppId}/`);
+  }
+
+  // 远端受保护环境未配置 WECHAT_APPID 时 fail-closed；本地开发允许微信开发者工具调试
+  if (isRemoteProtectedEnv(env)) {
+    return false;
+  }
+  return /^\/wx[a-zA-Z0-9]+\//.test(refUrl.pathname);
+}
+
 /**
  * 全站 Cookie 写请求 CSRF 同源守卫（CORE-05）：
  * - 仅在非 Cookie 显式凭据（非空 Authorization Bearer 或非空 X-API-Key）时豁免；
  *   与 authMiddleware 的严格优先级（Bearer > X-API-Key > Cookie，绝不从假 X-API-Key 回退 Cookie）形成闭环。
+ * - 微信小程序未登录写请求放行本小程序的 `https://servicewechat.com/<WECHAT_APPID>/...` Referer（要求无 Origin 与跨域 Sec-Fetch-Site）。
  * - `Sec-Fetch-Site` 与 `CORS_ORIGINS` 白名单协同：
  *   若浏览器发送 `Sec-Fetch-Site: cross-site/same-site`，仅当携带受信任 `Origin`/`Referer`
  *   （命中 `requestOrigin`、`CORS_ORIGINS` 白名单或本地 dev loopback）才放行，否则一律 403。
@@ -112,6 +142,10 @@ export const csrfOriginGuardMiddleware = async (c, next) => {
   const referer = c.req.header('Referer');
   const sourceHeader = origin || referer;
   const secFetchSite = String(c.req.header('Sec-Fetch-Site') || '').trim().toLowerCase();
+
+  if (isTrustedWeChatMiniProgramReferer(origin, referer, secFetchSite, c.env)) {
+    return next();
+  }
 
   let requestUrl;
   try {

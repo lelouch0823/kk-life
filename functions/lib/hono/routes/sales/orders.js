@@ -47,7 +47,23 @@ export const auditRouteDeclarations = declareAuditRoutes([
     targetType: 'order',
   },
   {
+    method: 'POST',
+    path: '/:id/read',
+    domain: 'sales-orders',
+    action: 'sales.order.read',
+    severity: 'normal',
+    targetType: 'order',
+  },
+  {
     method: 'PATCH',
+    path: '/:id',
+    domain: 'sales-orders',
+    action: 'sales.order.update',
+    severity: 'high',
+    targetType: 'order',
+  },
+  {
+    method: 'PUT',
     path: '/:id',
     domain: 'sales-orders',
     action: 'sales.order.update',
@@ -226,9 +242,9 @@ app.get('/:id', async (c) => {
 });
 
 /**
- * PATCH /:id/read - 标记订单已读
+ * PATCH / POST /:id/read - 标记订单已读（POST 别名兼容微信小程序 wx.request 不支持 PATCH）
  */
-app.patch('/:id/read', async (c) => {
+const markSalesOrderReadHandler = async (c) => {
   const salesperson = c.get('salesperson');
   const orderId = c.req.param('id');
   const { env } = c;
@@ -264,12 +280,15 @@ app.patch('/:id/read', async (c) => {
   });
 
   return c.json({ success: true, message: MSG.ORDER.ALREADY_READ });
-});
+};
+
+app.patch('/:id/read', markSalesOrderReadHandler);
+app.post('/:id/read', markSalesOrderReadHandler);
 
 /**
- * PATCH /:id - 修改订单（单批原子更新 + 多行保护 + void/rejected 重开原子合并）
+ * PATCH / PUT /:id - 修改订单（单批原子更新 + 多行保护 + void/rejected 重开原子合并；PUT 别名兼容小程序）
  */
-app.patch('/:id', zValidator('json', UpdateSalesOrderSchema), async (c) => {
+const updateSalesOrderHandler = async (c) => {
   const salesperson = c.get('salesperson');
   const orderId = c.req.param('id');
   const body = c.req.valid('json');
@@ -309,7 +328,10 @@ app.patch('/:id', zValidator('json', UpdateSalesOrderSchema), async (c) => {
   });
 
   return c.json({ success: true, message: MSG.ORDER.UPDATE_SUCCESS });
-});
+};
+
+app.patch('/:id', zValidator('json', UpdateSalesOrderSchema), updateSalesOrderHandler);
+app.put('/:id', zValidator('json', UpdateSalesOrderSchema), updateSalesOrderHandler);
 
 /**
  * DELETE /:id - 作废订单（单批原子状态机）

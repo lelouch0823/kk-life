@@ -51,6 +51,7 @@ app.route('/favorites', protectedFavorites);
 app.use('/upload', salesOriginGuardMiddleware, salesAuthMiddleware);
 app.use('/auth', salesAuthMiddleware);
 app.use('/auth/me', salesAuthMiddleware);
+app.use('/auth/media-token', salesAuthMiddleware);
 app.use('/auth/sessions', salesOriginGuardMiddleware, salesAuthMiddleware);
 app.use('/auth/sessions/*', salesOriginGuardMiddleware, salesAuthMiddleware);
 app.use('/auth/logout-all', salesOriginGuardMiddleware, salesAuthMiddleware);

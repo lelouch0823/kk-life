@@ -95,7 +95,7 @@ app.use(
       return allowed.includes(origin) ? origin : null;
     },
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'Idempotency-Key'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'Idempotency-Key', 'X-Client-Surface'],
     exposeHeaders: ['X-Request-Id'],
     maxAge: CORS_MAX_AGE,
   })

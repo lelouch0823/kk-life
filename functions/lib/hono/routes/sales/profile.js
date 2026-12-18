@@ -10,6 +10,7 @@ import {
   UNIFIED_REFRESH_COOKIE,
 } from '../../../../services/AuthSessionService.js';
 import { ADMIN_AUTH_COOKIE } from '../../../../_shared/utils.js';
+import { generateScopedAccessToken } from '../../../../api/utils/auth.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { withCache } from '../../middleware/cache.js';
 import { clearSalesSessionCookies } from '../../_shared/auth-helpers.js';
@@ -141,11 +142,48 @@ const renderMe = async (c) => {
   });
 };
 
+const SALES_MEDIA_TOKEN_TTL_SECONDS = 10 * 60;
+
 /**
  * GET /auth/me 与 GET /auth - 获取当前已认证销售顾问档案
  */
 app.get('/auth/me', renderMe);
 app.get('/auth', renderMe);
+
+/**
+ * GET /auth/media-token - 签发短效销售媒体访问票据（供小程序 <image src="/file/:id?access=..."> 鉴权）
+ */
+app.get('/auth/media-token', async (c) => {
+  const salesperson = c.get('salesperson');
+  const expiresIn = SALES_MEDIA_TOKEN_TTL_SECONDS;
+  const payload =
+    salesperson?.isUnifiedUser && salesperson.userId
+      ? {
+          type: 'sales_file_access',
+          principalType: 'user',
+          sub: salesperson.userId,
+          spId: salesperson.id,
+          sid: salesperson.sessionId || null,
+          tv: Number(salesperson.token_version || 1),
+        }
+      : {
+          type: 'sales_file_access',
+          principalType: 'salesperson',
+          sub: salesperson.id,
+          sid: salesperson.sessionId || null,
+          ver: Number(salesperson.token_version || 1),
+        };
+
+  const token = await generateScopedAccessToken(payload, c.env, expiresIn);
+  return c.json({
+    success: true,
+    data: {
+      token,
+      expiresIn,
+      expiresAt: Date.now() + expiresIn * 1000,
+    },
+  });
+});
 
 /**
  * GET /auth/sessions - 查询当前销售顾问的所有活跃登录设备

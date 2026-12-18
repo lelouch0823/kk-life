@@ -239,7 +239,34 @@ async function resolvePublicAccessPayload(request, env, fileId) {
   return payload;
 }
 
-async function isSalespersonAuthorizedForFile(env, request, fileRecord, matchBy = 'id', cachedSalesUser = null) {
+async function resolveSalesFileAccessPayload(request, env) {
+  let accessToken = null;
+  try {
+    accessToken = new URL(request.url).searchParams.get('access');
+  } catch {
+    return null;
+  }
+  if (!accessToken) return null;
+
+  try {
+    const payload = await verifyScopedAccessToken(accessToken, env, 'sales_file_access');
+    if (!payload?.sub || !payload?.principalType) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+async function isSalespersonAuthorizedForFile(
+  env,
+  request,
+  fileRecord,
+  matchBy = 'id',
+  cachedSalesUser = null,
+  salesFilePayload = null
+) {
   const nowMs = Date.now();
   const fileMatchPredicate =
     matchBy === 'storage_key'
@@ -347,6 +374,87 @@ async function isSalespersonAuthorizedForFile(env, request, fileRecord, matchBy 
     salespersonId,
   ];
 
+  if (salesFilePayload?.principalType === 'user' && salesFilePayload.sub) {
+    try {
+      const sessionState = await verifyAdminSessionState(
+        {
+          id: salesFilePayload.sub,
+          type: 'user',
+          sid: salesFilePayload.sid || undefined,
+          tv: Number(salesFilePayload.tv || 1),
+        },
+        env
+      );
+      const effectiveUser = sessionState.active ? sessionState.user : null;
+      if (effectiveUser && !effectiveUser.mustChangePassword) {
+        const canSales = await evaluateActionPermission({
+          user: effectiveUser,
+          permission: 'portal:sales',
+        });
+        if (canSales) {
+          let scopedSalespersonId = effectiveUser.id;
+          if (salesFilePayload.spId && salesFilePayload.spId !== effectiveUser.id) {
+            const linkedAnchor = await env.DB.prepare(
+              'SELECT id FROM salespersons WHERE id = ? AND user_id = ? LIMIT 1'
+            )
+              .bind(salesFilePayload.spId, effectiveUser.id)
+              .first();
+            if (linkedAnchor?.id) {
+              scopedSalespersonId = linkedAnchor.id;
+            }
+          }
+          const match = await env.DB.prepare(
+            `SELECT 1 FROM files f WHERE ${fileMatchPredicate} AND ${salesScopeClauses} LIMIT 1`
+          )
+            .bind(fileMatchValue, ...buildSalesScopeParams(scopedSalespersonId))
+            .first();
+          if (match) return true;
+        }
+      }
+    } catch {
+      // fall through to other credential paths
+    }
+  } else if (
+    salesFilePayload?.principalType === 'salesperson' &&
+    salesFilePayload.sub &&
+    salesFilePayload.sid
+  ) {
+    try {
+      const tokenVersion = Number(salesFilePayload.ver ?? 0);
+      if (Number.isInteger(tokenVersion) && tokenVersion >= 1) {
+        const match = await env.DB.prepare(
+          `SELECT 1
+           FROM files f
+           JOIN salespersons sp
+             ON sp.id = ?
+            AND sp.is_active = 1
+            AND COALESCE(sp.token_version, 1) = ?
+           JOIN sales_sessions ss
+             ON ss.id = ?
+            AND ss.salesperson_id = sp.id
+            AND ss.revoked_at IS NULL
+            AND ss.rotated_at IS NULL
+            AND ss.expires_at > ?
+           WHERE ${fileMatchPredicate}
+             AND ${salesScopeClauses}
+           LIMIT 1`
+        )
+          .bind(
+            salesFilePayload.sub,
+            tokenVersion,
+            salesFilePayload.sid,
+            nowMs,
+            fileMatchValue,
+            ...buildSalesScopeParams(salesFilePayload.sub)
+          )
+          .first();
+        if (match) return true;
+      }
+    } catch {
+      // fall through to other credential paths
+    }
+  }
+
   if (cachedSalesUser?.id) {
     const match = await env.DB.prepare(
       `SELECT 1 FROM files f WHERE ${fileMatchPredicate} AND ${salesScopeClauses} LIMIT 1`
@@ -432,8 +540,9 @@ async function resolveAuthorizedDelivery(request, env, fileId) {
   }
 
   // 2. 先校验凭据结构合法性（无效/伪造凭据绝不因查不到 DB 而泄露 404）
-  const [publicPayload, adminPrincipal] = await Promise.all([
+  const [publicPayload, salesFilePayload, adminPrincipal] = await Promise.all([
     resolvePublicAccessPayload(request, env, fileId),
+    resolveSalesFileAccessPayload(request, env),
     resolveAdminPrincipal(request, env),
   ]);
 
@@ -442,7 +551,7 @@ async function resolveAuthorizedDelivery(request, env, fileId) {
   }
 
   const hasSalesJwt = Boolean(extractRequestToken(request, { cookieName: 'sales_token' }));
-  if (!publicPayload && !adminPrincipal && !hasSalesJwt) {
+  if (!publicPayload && !salesFilePayload && !adminPrincipal && !hasSalesJwt) {
     return { error: buildErrorResponse('Unauthorized', 401) };
   }
 
@@ -502,7 +611,8 @@ async function resolveAuthorizedDelivery(request, env, fileId) {
     request,
     fileRecord,
     matchBy,
-    adminPrincipal?.type === 'sales_candidate' ? adminPrincipal.user : null
+    adminPrincipal?.type === 'sales_candidate' ? adminPrincipal.user : null,
+    salesFilePayload
   );
   if (salesOk) {
     return { access: { type: 'sales' }, fileRecord };
