@@ -1,0 +1,40 @@
+<view class="nav-shell">
+  <view
+    class="nav-bar {{bordered ? 'nav-bar--bordered' : ''}}"
+    style="padding-top: {{statusBarHeight}}px; height: {{totalNavHeight}}px; padding-right: {{capsuleRightInset}}px;"
+  >
+    <view class="nav-bar__inner" style="height: {{navBarHeight}}px;">
+      <view class="nav-bar__left">
+        <view wx:if="{{showBack}}" class="nav-back-btn" catchtap="onBackTap" aria-label="返回">
+          <editorial-icon name="arrow-left" size="md" tone="primary" />
+        </view>
+        <view class="nav-title-group">
+          <view wx:if="{{brand}}" class="nav-brand font-serif">B1OCK Index</view>
+          <text wx:elif="{{title}}" class="nav-title font-serif">{{title}}</text>
+          <text wx:if="{{subtitle}}" class="nav-subtitle">{{subtitle}}</text>
+        </view>
+      </view>
+
+      <view class="nav-bar__right">
+        <slot name="right"></slot>
+        <view wx:if="{{showBag || showNotify || showProfile}}" class="nav-pill-group">
+          <view wx:if="{{showBag}}" class="nav-pill-btn" catchtap="onBagTap" aria-label="预订袋">
+            <editorial-icon name="bag" size="sm" tone="primary" />
+            <view wx:if="{{bagCount > 0}}" class="nav-badge tabular-nums">
+              {{bagCount > 99 ? '99+' : bagCount}}
+            </view>
+          </view>
+          <view wx:if="{{showNotify}}" class="nav-pill-btn" catchtap="onNotifyTap" aria-label="通知">
+            <editorial-icon name="bell" size="sm" tone="primary" />
+            <view wx:if="{{unreadCount > 0}}" class="nav-gold-dot"></view>
+          </view>
+          <view wx:if="{{showProfile}}" class="nav-avatar-btn" catchtap="onProfileTap" aria-label="业绩与账号">
+            <text wx:if="{{advisorInitial}}" class="nav-avatar-text">{{advisorInitial}}</text>
+            <editorial-icon wx:else name="user" size="sm" tone="primary" />
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+  <view class="nav-placeholder" style="height: {{totalNavHeight}}px;"></view>
+</view>

@@ -1,48 +1,51 @@
-<view wx:if="{{visible}}" class="drawer">
-  <view class="drawer__mask" bind:tap="onMaskTap"></view>
-
-  <view class="drawer__panel" catch:tap="noop">
-    <view class="drawer__header">
-      <text class="drawer__title">通知</text>
-      <view class="drawer__actions">
-        <text wx:if="{{unreadCount > 0}}" class="drawer__mark-all" bind:tap="onMarkAllTap">
-          全部已读
-        </text>
-        <view class="drawer__close" bind:tap="onCloseTap">
-          <t-icon name="close" size="30rpx" />
-        </view>
-      </view>
+<sheet-overlay
+  visible="{{visible}}"
+  position="bottom"
+  title="通知中心"
+  subtitle="{{state.unreadCount > 0 ? state.unreadCount + ' 条未读更新' : '全部动态已阅读'}}"
+  bind:close="onClose"
+>
+  <view slot="header-extra" class="notify-header-actions">
+    <view wx:if="{{state.unreadCount > 0}}" class="notify-action-btn" catchtap="onMarkAllRead">
+      <text>全部已读</text>
     </view>
-
-    <view class="drawer__body">
-      <view wx:if="{{loading && renderList.length === 0}}" class="drawer__state">
-        <t-loading theme="circular" size="40rpx" text="加载中..." />
-      </view>
-
-      <view wx:elif="{{error}}" class="drawer__state drawer__state--error">
-        <text class="drawer__state-text">{{error}}</text>
-        <view class="drawer__retry" bind:tap="onRetryTap">重试</view>
-      </view>
-
-      <view wx:elif="{{renderList.length === 0}}" class="drawer__state">
-        <text class="drawer__state-text">暂无通知</text>
-      </view>
-
-      <scroll-view wx:else class="drawer__list" scroll-y>
-        <view
-          wx:for="{{renderList}}"
-          wx:key="id"
-          class="drawer__item {{item.isUnread ? 'drawer__item--unread' : ''}}"
-          data-id="{{item.id}}"
-          bind:tap="onTapItem"
-        >
-          <view class="drawer__item-main">
-            <text class="drawer__item-title">{{item.title || '订单动态'}}</text>
-            <text class="drawer__item-time">{{item.displayTime}}</text>
-          </view>
-          <text class="drawer__item-content">{{item.content || '点击查看详情'}}</text>
-        </view>
-      </scroll-view>
+    <view class="notify-action-btn" catchtap="onRefresh" aria-label="刷新通知">
+      <editorial-icon name="refresh" size="xs" tone="secondary" />
     </view>
   </view>
-</view>
+
+  <view class="notify-content">
+    <state-panel wx:if="{{state.loading && state.list.length === 0}}" type="loading" title="正在加载通知…" compact="{{true}}" />
+    <state-panel
+      wx:elif="{{state.list.length === 0}}"
+      type="empty"
+      icon="bell"
+      title="暂无新通知"
+      description="后台审核进度、到货反馈与留言回复会第一时间在此同步。"
+      compact="{{true}}"
+    />
+    <view wx:else class="notify-list">
+      <view
+        wx:for="{{state.list}}"
+        wx:key="id"
+        class="notify-item {{!item.isRead ? 'notify-item--unread' : ''}}"
+        data-id="{{item.id}}"
+        data-order-id="{{item.orderId || ''}}"
+        bindtap="onItemTap"
+      >
+        <view class="notify-item__top">
+          <view class="notify-item__title-row">
+            <view wx:if="{{!item.isRead}}" class="notify-item__dot"></view>
+            <text class="notify-item__title">{{item.title}}</text>
+          </view>
+          <text class="notify-item__time tabular-nums">{{item.timeText}}</text>
+        </view>
+        <text wx:if="{{item.content}}" class="notify-item__desc">{{item.content}}</text>
+        <view wx:if="{{item.orderId}}" class="notify-item__link">
+          <text>查看订单详情</text>
+          <editorial-icon name="chevron-right" size="xs" tone="gold" />
+        </view>
+      </view>
+    </view>
+  </view>
+</sheet-overlay>

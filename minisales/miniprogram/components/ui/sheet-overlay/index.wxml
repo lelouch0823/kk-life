@@ -1,0 +1,28 @@
+<view
+  wx:if="{{visible}}"
+  class="sheet-root sheet-root--{{position}} sheet-root--z-{{zLevel}}"
+  catchtouchmove="noop"
+>
+  <view class="sheet-mask" catchtap="onMaskTap"></view>
+  <view class="sheet-panel sheet-panel--{{position}}" catchtap="noop">
+    <view wx:if="{{position === 'bottom'}}" class="sheet-handle"></view>
+    <view wx:if="{{title || showClose}}" class="sheet-header">
+      <view class="sheet-header__titles">
+        <text wx:if="{{title}}" class="sheet-header__title font-serif">{{title}}</text>
+        <text wx:if="{{subtitle}}" class="sheet-header__subtitle">{{subtitle}}</text>
+      </view>
+      <view class="sheet-header__actions">
+        <slot name="header-extra"></slot>
+        <view wx:if="{{showClose}}" class="sheet-close" catchtap="onCloseTap" aria-label="关闭">
+          <editorial-icon name="close" size="sm" tone="secondary" />
+        </view>
+      </view>
+    </view>
+    <view class="sheet-body">
+      <slot></slot>
+    </view>
+    <view class="sheet-footer">
+      <slot name="footer"></slot>
+    </view>
+  </view>
+</view>

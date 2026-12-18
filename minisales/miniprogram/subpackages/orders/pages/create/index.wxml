@@ -1,0 +1,348 @@
+<view class="create-page fixed-footer-clearance">
+  <nav-header
+    title="{{mode === 'bag' ? '合并创建预订单' : '新建预订单'}}"
+    subtitle="{{mode === 'bag' ? '预订袋多款合单' : (lockedProduct ? '已绑定在售商品规格' : '自由手工建单')}}"
+    showBack="{{true}}"
+  />
+
+  <view class="create-body">
+    <!-- 多门店归属切换器 -->
+    <view wx:if="{{stores.length > 1}}" class="editorial-card store-bar">
+      <text class="store-bar__label">下单归属门店</text>
+      <picker range="{{stores}}" range-key="name" value="{{storeIndex}}" bindchange="onStoreChange">
+        <view class="store-bar__value">
+          <text>{{stores[storeIndex].name}}</text>
+          <editorial-icon name="chevron-down" size="xs" tone="secondary" />
+        </view>
+      </picker>
+    </view>
+
+    <!-- 切换预订袋提示条 -->
+    <view wx:if="{{mode === 'single' && bag.activeLines > 0}}" class="bag-switch-bar" bindtap="onSwitchToBagMode">
+      <editorial-icon name="bag" size="sm" tone="gold" />
+      <text class="bag-switch-bar__text">预订袋内已有 {{bag.activeLines}} 款（共 {{bag.totalQuantity}} 件），点此切换合并建单</text>
+      <editorial-icon name="chevron-right" size="xs" tone="gold" />
+    </view>
+
+    <!-- 错误提示 -->
+    <view wx:if="{{error}}" class="create-error">
+      <editorial-icon name="alert" size="sm" tone="danger" />
+      <text class="create-error__text">{{error}}</text>
+    </view>
+
+    <!-- ================= 模式 A：预订袋合单 ================= -->
+    <block wx:if="{{mode === 'bag'}}">
+      <view class="editorial-card create-section">
+        <view class="section-head">
+          <view>
+            <text class="step-tag tabular-nums">STEP 01</text>
+            <text class="section-title font-serif">预订商品明细清单</text>
+          </view>
+          <text class="section-link" bindtap="onContinueBrowsing">继续挑款 ›</text>
+        </view>
+
+        <view wx:if="{{bag.undoItem}}" class="undo-bar">
+          <text class="undo-bar__text">已移除「{{bag.undoItem.name}}」</text>
+          <text class="undo-bar__btn" bindtap="onBagUndoRemove">撤销</text>
+        </view>
+
+        <state-panel
+          wx:if="{{bag.items.length === 0}}"
+          type="empty"
+          icon="bag"
+          title="预订袋为空"
+          description="返回选品图鉴添加商品，或切换自由手工建单。"
+          actionText="去选品"
+          secondaryActionText="改用手工建单"
+          compact="{{true}}"
+          bind:action="onContinueBrowsing"
+          bind:secondary="onSwitchToSingleMode"
+        />
+
+        <view wx:else class="bag-lines">
+          <view wx:for="{{bag.items}}" wx:key="key" class="bag-line {{item.unavailable ? 'bag-line--disabled' : ''}}">
+            <view class="bag-line__main">
+              <view class="bag-line__thumb">
+                <image wx:if="{{item.imageUrl}}" class="bag-line__img" src="{{item.imageUrl}}" mode="aspectFit" />
+                <editorial-icon wx:else name="image" size="sm" tone="muted" />
+              </view>
+              <view class="bag-line__info">
+                <view class="bag-line__top">
+                  <text class="bag-line__name">{{item.name}}</text>
+                  <view class="bag-line__del" data-key="{{item.key}}" catchtap="onBagRemoveItem">
+                    <editorial-icon name="trash" size="xs" tone="muted" />
+                  </view>
+                </view>
+                <text class="bag-line__spec">{{item.specLabel || item.sku}}</text>
+                <view class="bag-line__bottom">
+                  <status-badge
+                    label="{{item.unavailable ? '该规格已下架' : item.stockBadge.label}}"
+                    tone="{{item.unavailable ? 'danger' : item.stockBadge.tone}}"
+                    size="xs"
+                  />
+                  <quantity-stepper
+                    value="{{item.quantity}}"
+                    compact="{{true}}"
+                    disabled="{{item.unavailable}}"
+                    data-key="{{item.key}}"
+                    bind:change="onBagQtyChange"
+                  />
+                </view>
+              </view>
+            </view>
+
+            <view class="bag-line__remark-row">
+              <text class="bag-line__remark-toggle" data-key="{{item.key}}" bindtap="onToggleLineRemark">
+                {{expandedRemarkKeys[item.key] || item.remark ? '单行备注' : '+ 添加单行备注'}}
+              </text>
+              <input
+                wx:if="{{expandedRemarkKeys[item.key] || item.remark}}"
+                class="bag-line__remark-input"
+                value="{{item.remark}}"
+                placeholder="填写该款式的特殊要求…"
+                data-key="{{item.key}}"
+                bindinput="onBagLineRemarkInput"
+              />
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <view class="editorial-card create-section">
+        <text class="step-tag tabular-nums">STEP 02</text>
+        <text class="section-title font-serif">公共订单信息</text>
+
+        <view class="field-item">
+          <text class="field-label">期望到货日期（选填）</text>
+          <picker mode="date" start="{{today}}" value="{{bagDeadline}}" bindchange="onBagDeadlineChange">
+            <view class="editorial-input picker-display">
+              <text class="{{bagDeadline ? '' : 'picker-placeholder'}}">{{bagDeadline || '选择期望交期'}}</text>
+              <editorial-icon name="clock" size="sm" tone="muted" />
+            </view>
+          </picker>
+        </view>
+
+        <view class="field-item">
+          <text class="field-label">整单备注（选填）</text>
+          <textarea
+            class="editorial-textarea"
+            value="{{bagRemark}}"
+            placeholder="补充客户诉求、加急说明或到货对接信息…"
+            maxlength="1000"
+            bindinput="onBagRemarkInput"
+          />
+        </view>
+      </view>
+    </block>
+
+    <!-- ================= 模式 B：单品锁定 / 自由手工建单 ================= -->
+    <block wx:else>
+      <view wx:if="{{lockedProduct}}" class="editorial-card locked-card">
+        <view class="locked-card__main">
+          <view class="locked-card__thumb">
+            <image wx:if="{{form.imageUrl}}" class="locked-card__img" src="{{form.imageUrl}}" mode="aspectFit" />
+            <editorial-icon wx:else name="image" size="md" tone="muted" />
+          </view>
+          <view class="locked-card__info">
+            <text class="locked-card__name">{{form.name}}</text>
+            <text class="locked-card__meta">{{form.brand ? form.brand + ' · ' : ''}}{{form.specLabel || form.sku}}</text>
+            <text class="locked-card__stock tabular-nums">
+              当前现货参考：{{form.stockSnapshot !== null ? form.stockSnapshot + ' 件' : '—'}}
+              {{form.replenishmentQuantity > 0 ? ' · 在途 ' + form.replenishmentQuantity + ' 件' : ''}}
+            </text>
+          </view>
+        </view>
+        <view class="locked-card__actions">
+          <view class="locked-card__btn" bindtap="onMoveLockedToBag">放进预订袋继续挑</view>
+          <view class="locked-card__btn" bindtap="onOpenBinder">更换规格</view>
+          <view class="locked-card__btn locked-card__btn--muted" bindtap="onClearBoundProduct">改手工单</view>
+        </view>
+      </view>
+
+      <view wx:else class="editorial-card bind-prompt" bindtap="onOpenBinder">
+        <view class="bind-prompt__left">
+          <editorial-icon name="storefront" size="md" tone="gold" />
+          <view class="bind-prompt__text">
+            <text class="bind-prompt__title">绑定在售商品与规格（推荐）</text>
+            <text class="bind-prompt__sub">自动带出品牌、SKU 与实时库存快照，减少手填差错</text>
+          </view>
+        </view>
+        <editorial-icon name="chevron-right" size="sm" tone="muted" />
+      </view>
+
+      <view class="editorial-card create-section">
+        <text class="section-title font-serif">商品与预订详情</text>
+
+        <view class="field-item">
+          <text class="field-label">商品名称 *</text>
+          <input
+            class="editorial-input"
+            value="{{form.name}}"
+            disabled="{{lockedProduct}}"
+            placeholder="输入商品名称"
+            data-field="name"
+            bindinput="onFormInput"
+          />
+        </view>
+
+        <view class="field-grid">
+          <view class="field-item">
+            <text class="field-label">品牌</text>
+            <input class="editorial-input" value="{{form.brand}}" disabled="{{lockedProduct}}" placeholder="品牌" data-field="brand" bindinput="onFormInput" />
+          </view>
+          <view class="field-item">
+            <text class="field-label">系列</text>
+            <input class="editorial-input" value="{{form.series}}" disabled="{{lockedProduct}}" placeholder="系列" data-field="series" bindinput="onFormInput" />
+          </view>
+          <view class="field-item">
+            <text class="field-label">颜色</text>
+            <input class="editorial-input" value="{{form.color}}" disabled="{{lockedProduct}}" placeholder="颜色" data-field="color" bindinput="onFormInput" />
+          </view>
+          <view class="field-item">
+            <text class="field-label">尺码 / 规格</text>
+            <input class="editorial-input" value="{{form.size}}" disabled="{{lockedProduct}}" placeholder="尺码" data-field="size" bindinput="onFormInput" />
+          </view>
+          <view class="field-item">
+            <text class="field-label">材质</text>
+            <input class="editorial-input" value="{{form.material}}" disabled="{{lockedProduct}}" placeholder="材质" data-field="material" bindinput="onFormInput" />
+          </view>
+          <view class="field-item">
+            <text class="field-label">SKU</text>
+            <input class="editorial-input tabular-nums" value="{{form.sku}}" disabled="{{lockedProduct}}" placeholder="SKU" data-field="sku" bindinput="onFormInput" />
+          </view>
+        </view>
+
+        <view class="qty-inline">
+          <view>
+            <text class="field-label">本次预订数量 *</text>
+          </view>
+          <quantity-stepper value="{{form.quantity}}" bind:change="onSingleQtyChange" />
+        </view>
+
+        <view class="field-item">
+          <text class="field-label">期望到货日期</text>
+          <picker mode="date" start="{{today}}" value="{{form.deadline}}" bindchange="onSingleDeadlineChange">
+            <view class="editorial-input picker-display">
+              <text class="{{form.deadline ? '' : 'picker-placeholder'}}">{{form.deadline || '选择期望交期'}}</text>
+              <editorial-icon name="clock" size="sm" tone="muted" />
+            </view>
+          </picker>
+        </view>
+
+        <view class="field-item">
+          <text class="field-label">备注说明</text>
+          <textarea
+            class="editorial-textarea"
+            value="{{form.remark}}"
+            placeholder="填写客户变更、交期或包装要求…"
+            maxlength="1000"
+            data-field="remark"
+            bindinput="onFormInput"
+          />
+        </view>
+      </view>
+    </block>
+
+    <!-- 参考图上传区 -->
+    <view class="editorial-card create-section">
+      <view class="section-head">
+        <text class="section-title font-serif">参考图附件 {{mode === 'single' && !lockedProduct ? '*' : '（选填）'}}</text>
+        <text class="field-hint tabular-nums">{{attachments.length}} / 9</text>
+      </view>
+
+      <view class="att-grid">
+        <view wx:for="{{attachments}}" wx:key="localId" class="att-item">
+          <image class="att-item__img" src="{{item.tempFilePath}}" mode="aspectFill" />
+          <view class="att-item__del" data-id="{{item.localId}}" catchtap="onRemoveAttachment">
+            <editorial-icon name="close" size="xs" tone="inverse" />
+          </view>
+        </view>
+        <view wx:if="{{attachments.length < 9}}" class="att-add" bindtap="onAddAttachment">
+          <editorial-icon name="upload" size="md" tone="muted" />
+          <text class="att-add__text">添加参考图</text>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 底部固定提交栏 -->
+  <view class="create-footer">
+    <view wx:if="{{mode === 'bag'}}" class="create-footer__summary">
+      <text class="create-footer__label">参考标价合计</text>
+      <view class="create-footer__amounts tabular-nums">
+        <text wx:for="{{bag.currencySummaries}}" wx:key="currency">{{item.formatted}}</text>
+        <text wx:if="{{bag.currencySummaries.length === 0}}">—</text>
+      </view>
+    </view>
+    <button
+      class="editorial-btn editorial-btn--primary editorial-btn--block create-footer__btn {{submitting ? 'editorial-btn--disabled' : ''}}"
+      bindtap="onSubmit"
+    >
+      {{submitStage === 'uploading' ? '正在上传参考图…' : (submitStage === 'creating' ? '正在创建预订单…' : (mode === 'bag' ? '提交合并预订单（共 ' + bag.totalQuantity + ' 件）' : '提交预订单'))}}
+    </button>
+  </view>
+
+  <!-- 商品规格绑定抽屉 -->
+  <sheet-overlay
+    visible="{{binderVisible}}"
+    position="bottom"
+    title="{{binderDetail ? '选择商品规格' : '绑定在售商品'}}"
+    subtitle="{{binderDetail ? binderDetail.name : '支持无现货规格预订单绑定'}}"
+    bind:close="onCloseBinder"
+  >
+    <view class="binder-body">
+      <block wx:if="{{!binderDetail}}">
+        <view class="binder-search">
+          <editorial-icon name="search" size="xs" tone="muted" />
+          <input
+            class="binder-search__input"
+            value="{{binderKeyword}}"
+            placeholder="搜索品名、品牌或款号…"
+            bindinput="onBinderInput"
+          />
+        </view>
+        <state-panel wx:if="{{binderLoading}}" type="loading" compact="{{true}}" title="正在检索商品…" />
+        <view wx:else class="binder-list">
+          <view
+            wx:for="{{binderProducts}}"
+            wx:key="id"
+            class="binder-row"
+            data-id="{{item.id}}"
+            bindtap="onPickBinderProduct"
+          >
+            <image wx:if="{{item.primaryImageUrl}}" class="binder-row__img" src="{{item.primaryImageUrl}}" mode="aspectFit" />
+            <view class="binder-row__info">
+              <text class="binder-row__name">{{item.name}}</text>
+              <text class="binder-row__meta">{{item.brand}} · {{item.displayCodeValue || item.sku}}</text>
+            </view>
+            <status-badge label="{{item.stockBadge.label}}" tone="{{item.stockBadge.tone}}" size="xs" />
+          </view>
+        </view>
+      </block>
+
+      <block wx:else>
+        <view class="binder-back" bindtap="onBackToBinderList">
+          <editorial-icon name="arrow-left" size="xs" tone="gold" />
+          <text>返回重新选商品</text>
+        </view>
+        <view class="binder-list">
+          <view
+            wx:for="{{binderDetail.variants}}"
+            wx:key="id"
+            class="binder-row"
+            data-id="{{item.id}}"
+            bindtap="onPickBinderVariant"
+          >
+            <view class="binder-row__info">
+              <text class="binder-row__name">{{item.specLabel || item.sku}}</text>
+              <text class="binder-row__meta tabular-nums">SKU: {{item.sku}}</text>
+            </view>
+            <status-badge label="{{item.stockBadge.label}}" tone="{{item.stockBadge.tone}}" size="xs" />
+          </view>
+        </view>
+      </block>
+    </view>
+  </sheet-overlay>
+
+  <privacy-modal />
+</view>

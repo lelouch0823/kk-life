@@ -7,10 +7,6 @@ settings:
 importers:
 
   .:
-    dependencies:
-      tdesign-miniprogram:
-        specifier: ^1.12.1
-        version: 1.13.2
     devDependencies:
       '@types/node':
         specifier: ^24.6.1
@@ -482,9 +478,6 @@ packages:
   strip-literal@3.1.0:
     resolution: {integrity: sha512-8r3mkIM/2+PpjHoOtiAW8Rg3jJLHaV7xPwG+YRGrv6FP0wwk/toTpATxWYOW0BKdWwl82VT2tFYi5DlROa0Mxg==}
 
-  tdesign-miniprogram@1.13.2:
-    resolution: {integrity: sha512-d6kth6wGChny1zGLsswBVCJz1V2Xb7F9NdAQOLRK0tMWuIrPMS6Wm9D19WOhuFECM/ZfTPe1ClmObwrk7/ftwg==}
-
   tinybench@2.9.0:
     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
 
@@ -939,8 +932,6 @@ snapshots:
   strip-literal@3.1.0:
     dependencies:
       js-tokens: 9.0.1
-
-  tdesign-miniprogram@1.13.2: {}
 
   tinybench@2.9.0: {}
 

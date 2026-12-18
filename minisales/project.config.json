@@ -1,32 +1,26 @@
 {
-  "description": "项目配置文件",
+  "description": "B1OCK Index 销售端微信小程序配置文件",
   "miniprogramRoot": "miniprogram/",
+  "srcMiniprogramRoot": "miniprogram/",
   "compileType": "miniprogram",
+  "appid": "wxc6042576446db9bc",
+  "libVersion": "3.8.12",
   "setting": {
-    "useCompilerPlugins": [
-      "typescript",
-      "sass"
-    ],
+    "useCompilerPlugins": ["typescript", "sass"],
     "babelSetting": {
       "ignore": [],
       "disablePlugins": [],
       "outputPath": ""
     },
-    "coverView": false,
-    "postcss": false,
-    "minified": true,
-    "enhance": true,
-    "showShadowRootInWxmlPanel": true,
-    "packNpmManually": true,
-    "packNpmRelationList": [
-      {
-        "packageJsonPath": "./package.json",
-        "miniprogramNpmDistDir": "./miniprogram/"
-      }
-    ],
     "es6": true,
+    "enhance": true,
+    "postcss": true,
+    "minified": true,
     "minifyWXSS": true,
     "minifyWXML": true,
+    "coverView": false,
+    "packNpmManually": false,
+    "showShadowRootInWxmlPanel": true,
     "localPlugins": false,
     "condition": false,
     "swc": false,
@@ -37,15 +31,16 @@
   "simulatorType": "wechat",
   "simulatorPluginLibVersion": {},
   "condition": {},
-  "srcMiniprogramRoot": "miniprogram/",
   "editorSetting": {
     "tabIndent": "insertSpaces",
     "tabSize": 2
   },
-  "libVersion": "2.32.3",
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      { "type": "folder", "value": "tests" },
+      { "type": "file", "value": "vitest.config.ts" },
+      { "type": "file", "value": "README.md" }
+    ],
     "include": []
-  },
-  "appid": "wxc6042576446db9bc"
+  }
 }

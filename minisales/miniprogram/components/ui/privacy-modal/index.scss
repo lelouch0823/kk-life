@@ -1,0 +1,66 @@
+@import '../../../styles/variables.scss';
+@import '../../../styles/mixins.scss';
+
+.privacy-body {
+  padding: $space-md $space-lg;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: $space-sm;
+}
+
+.privacy-icon {
+  @include flex-center;
+  width: 96rpx;
+  height: 96rpx;
+  border-radius: $radius-pill;
+  background: $accent-gold-soft;
+  border: 1rpx solid $accent-gold-border;
+}
+
+.privacy-desc {
+  font-size: $text-sm;
+  color: $text-secondary;
+  line-height: 1.6;
+}
+
+.privacy-link {
+  font-size: $text-sm;
+  font-weight: 600;
+  color: $accent-gold-deep;
+  text-decoration: underline;
+  padding: 6rpx 0;
+}
+
+.privacy-note {
+  font-size: $text-xs;
+  color: $text-muted;
+  line-height: 1.5;
+}
+
+.privacy-footer {
+  display: flex;
+  gap: $space-sm;
+  padding: $space-sm $space-lg $space-lg;
+}
+
+.privacy-btn {
+  flex: 1;
+  @include flex-center;
+  min-height: 84rpx;
+  border-radius: $radius-pill;
+  font-size: $text-sm;
+  font-weight: 500;
+
+  &--ghost {
+    background: $surface-muted;
+    color: $text-secondary;
+    border: 1rpx solid $border-default;
+  }
+
+  &--primary {
+    background: $brand-primary;
+    color: $text-inverse;
+  }
+}

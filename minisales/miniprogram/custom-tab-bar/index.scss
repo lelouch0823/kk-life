@@ -1,9 +1,72 @@
 @import '../styles/variables.scss';
+@import '../styles/mixins.scss';
 
-:host {
-  display: block;
-}
+.tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: $z-tab-bar;
+  background: $surface-frosted-nav;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-top: 1rpx solid $border-default;
+  box-shadow: $shadow-bottom-bar;
+  @include safe-bottom(0rpx);
 
-t-tab-bar {
-  --td-tab-bar-border-color: #{$border-color};
+  &__inner {
+    display: flex;
+    align-items: center;
+    height: $tab-bar-content-height;
+    padding: 0 $space-xs;
+  }
+
+  &__item {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6rpx;
+    min-height: 92rpx;
+    color: $text-muted;
+
+    &--active {
+      color: $text-primary;
+    }
+  }
+
+  &__icon-wrap {
+    position: relative;
+    @include flex-center;
+    width: 48rpx;
+    height: 48rpx;
+  }
+
+  &__badge {
+    position: absolute;
+    top: -6rpx;
+    right: -18rpx;
+    min-width: 30rpx;
+    height: 30rpx;
+    padding: 0 8rpx;
+    border-radius: $radius-pill;
+    background: $brand-primary;
+    color: $text-inverse;
+    font-size: 18rpx;
+    font-weight: 600;
+    line-height: 30rpx;
+    text-align: center;
+
+    &--gold {
+      background: $accent-gold-deep;
+      color: $surface-media-badge-ink;
+    }
+  }
+
+  &__label {
+    font-size: 20rpx;
+    font-weight: 500;
+    line-height: 1.2;
+  }
 }

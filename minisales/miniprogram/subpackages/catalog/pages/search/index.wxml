@@ -1,0 +1,379 @@
+<view class="search-page">
+  <nav-header
+    title="智能搜索"
+    showBack="{{true}}"
+    showBag="{{true}}"
+    bagCount="{{bagCount}}"
+    bind:openbag="onOpenBag"
+  />
+
+  <!-- 吸顶搜索输入条 -->
+  <view class="search-bar-wrap">
+    <view class="search-bar">
+      <editorial-icon name="search" size="sm" tone="muted" />
+      <input
+        class="search-bar__input"
+        value="{{query}}"
+        focus="{{inputFocused}}"
+        placeholder="搜品名、品牌、系列、款号或拼音…"
+        confirm-type="search"
+        bindinput="onInputChange"
+        bindconfirm="onInputConfirm"
+      />
+      <view wx:if="{{query}}" class="search-bar__icon" catchtap="onClearInput">
+        <editorial-icon name="close" size="xs" tone="muted" />
+      </view>
+      <view
+        wx:if="{{visualSearchEnabled}}"
+        class="search-bar__icon"
+        catchtap="onToolbarCameraTap"
+        aria-label="以图搜图"
+      >
+        <editorial-icon name="camera" size="sm" tone="primary" />
+      </view>
+    </view>
+    <view class="search-bar__submit" bindtap="onInputConfirm">
+      <text>搜索</text>
+    </view>
+  </view>
+
+  <!-- 态 1：实时联想浮层 -->
+  <view wx:if="{{mode === 'suggest'}}" class="suggest-panel">
+    <view wx:if="{{suggestLoading}}" class="suggest-loading">正在匹配相关品类、品牌与款号…</view>
+    <view wx:elif="{{suggestions.length === 0}}" class="suggest-empty" bindtap="onInputConfirm">
+      <text>直接搜索「{{query}}」</text>
+      <editorial-icon name="chevron-right" size="xs" tone="muted" />
+    </view>
+    <view wx:else class="suggest-list">
+      <view
+        wx:for="{{suggestions}}"
+        wx:key="index"
+        class="suggest-item"
+        data-index="{{index}}"
+        bindtap="onSelectSuggestion"
+      >
+        <view class="suggest-item__left">
+          <view class="suggest-item__tag">
+            {{item.type === 'category' ? '品类' : item.type === 'brand' ? '品牌' : '商品'}}
+          </view>
+          <view class="suggest-item__text">
+            <text class="suggest-item__label">{{item.label}}</text>
+            <text wx:if="{{item.sublabel || item.matchedCode}}" class="suggest-item__sub">
+              {{item.matchedCode ? '款号 ' + item.matchedCode : item.sublabel}}
+            </text>
+          </view>
+        </view>
+        <view
+          class="suggest-item__fill"
+          data-label="{{item.label}}"
+          catchtap="onFillSuggestion"
+          aria-label="回填关键词"
+        >
+          <editorial-icon name="arrow-up-left" size="xs" tone="muted" />
+        </view>
+      </view>
+      <view class="suggest-all" bindtap="onInputConfirm">
+        <text>查看「{{query}}」全部搜索结果</text>
+        <editorial-icon name="chevron-right" size="xs" tone="gold" />
+      </view>
+    </view>
+  </view>
+
+  <!-- 态 2：发现页 -->
+  <view wx:elif="{{mode === 'discovery'}}" class="discovery-wrap">
+    <!-- 以图搜图双入口卡片 -->
+    <view wx:if="{{visualSearchEnabled}}" class="visual-entry-card">
+      <view class="visual-entry-card__head">
+        <editorial-icon name="sparkle" size="sm" tone="gold" />
+        <text class="visual-entry-card__title font-serif">以图识款 · 拍图查相似在售款</text>
+      </view>
+      <view class="visual-entry-card__btns">
+        <view class="visual-entry-btn" bindtap="onCameraVisualSearch">
+          <editorial-icon name="camera" size="sm" tone="primary" />
+          <text>拍照识款</text>
+        </view>
+        <view class="visual-entry-btn" bindtap="onAlbumVisualSearch">
+          <editorial-icon name="image" size="sm" tone="primary" />
+          <text>相册选图</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 最近搜索 -->
+    <view wx:if="{{history.length > 0}}" class="disc-section">
+      <view class="disc-section__head">
+        <text class="disc-section__title">最近搜索</text>
+        <view class="disc-section__ops">
+          <text wx:if="{{history.length > 6}}" class="disc-section__op" bindtap="onToggleHistoryExpand">
+            {{historyExpanded ? '收起' : '展开'}}
+          </text>
+          <view class="disc-section__op" bindtap="onClearHistory">
+            <editorial-icon name="trash" size="xs" tone="muted" />
+          </view>
+        </view>
+      </view>
+      <view class="disc-chips">
+        <view
+          wx:for="{{history}}"
+          wx:key="*this"
+          wx:if="{{historyExpanded || index < 6}}"
+          class="disc-chip"
+          data-kw="{{item}}"
+          bindtap="onSelectHistory"
+        >
+          <text>{{item}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 猜你想搜 -->
+    <view wx:if="{{hotKeywordsVisible.length > 0}}" class="disc-section">
+      <view class="disc-section__head">
+        <text class="disc-section__title">猜你想搜</text>
+        <view class="disc-section__ops">
+          <view wx:if="{{!hideHotKeywords && hotKeywordsAll.length > 8}}" class="disc-section__op" bindtap="onRotateHotKeywords">
+            <editorial-icon name="refresh" size="xs" tone="muted" />
+            <text>换一批</text>
+          </view>
+          <view class="disc-section__op" bindtap="onToggleHideHot">
+            <editorial-icon name="{{hideHotKeywords ? 'eye-off' : 'eye'}}" size="xs" tone="muted" />
+          </view>
+        </view>
+      </view>
+      <view wx:if="{{!hideHotKeywords}}" class="hot-grid">
+        <view
+          wx:for="{{hotKeywordsVisible}}"
+          wx:key="*this"
+          class="hot-item"
+          data-kw="{{item}}"
+          bindtap="onSelectHistory"
+        >
+          <text class="hot-item__text">{{item}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 在售热选图鉴 -->
+    <view wx:if="{{discoveryCategories.length > 0 || featuredProducts.length > 0}}" class="disc-section">
+      <view class="disc-section__head">
+        <text class="disc-section__title font-serif">在售热选图鉴</text>
+        <text class="disc-section__link" bindtap="onBrowseAllInStock">浏览全部在售 ›</text>
+      </view>
+
+      <view wx:if="{{discoveryCategories.length > 0}}" class="disc-chips disc-chips--spaced">
+        <view
+          wx:for="{{discoveryCategories}}"
+          wx:key="name"
+          class="disc-cat-pill"
+          data-name="{{item.name}}"
+          bindtap="onSelectDiscoveryCategory"
+        >
+          <text>{{item.name}}</text>
+          <text wx:if="{{item.count > 0}}" class="tabular-nums disc-cat-pill__count">{{item.count}}</text>
+        </view>
+      </view>
+
+      <view wx:if="{{featuredProducts.length > 0}}" class="results-grid">
+        <product-card
+          wx:for="{{featuredProducts}}"
+          wx:key="id"
+          product="{{item}}"
+          rank="{{index + 1}}"
+          favorited="{{!!favoriteMap[item.id]}}"
+          mode="grid"
+          bind:open="onOpenProduct"
+          bind:favorite="onToggleFavorite"
+          bind:quickadd="onQuickAdd"
+        />
+      </view>
+    </view>
+  </view>
+
+  <!-- 态 3：搜索 / 以图搜图结果页 -->
+  <view wx:else class="results-wrap">
+    <!-- 以图搜图横幅 -->
+    <view wx:if="{{visualActive}}" class="visual-banner">
+      <image class="visual-banner__thumb" src="{{visualPreviewPath || visualSourcePath}}" mode="aspectFill" />
+      <view class="visual-banner__info">
+        <view class="visual-banner__top">
+          <text class="visual-banner__title">{{visualScanning ? '正在识别相似款式…' : '以图搜图结果'}}</text>
+          <status-badge wx:if="{{visualCacheHit && !visualScanning}}" label="极速缓存" tone="info" size="xs" />
+        </view>
+        <text class="visual-banner__sub">
+          {{visualRateLimited ? '今日识图次数已达上限，可直接使用上方关键词或款号搜索' : (visualError || ('共找到 ' + items.length + ' 款参考商品'))}}
+        </text>
+        <view class="visual-banner__actions">
+          <text class="visual-banner__btn" bindtap="onOpenReCrop">重新框选</text>
+          <text class="visual-banner__btn" bindtap="onToolbarCameraTap">换一张图</text>
+          <text class="visual-banner__btn visual-banner__btn--muted" bindtap="onExitVisualSearch">退出识图</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 结果控制条 -->
+    <view class="control-bar">
+      <picker
+        wx:if="{{!visualActive}}"
+        range="{{sortOptions}}"
+        range-key="label"
+        value="{{sortIndex}}"
+        bindchange="onSortChange"
+      >
+        <view class="control-pill">
+          <text>{{sortOptions[sortIndex].label}}</text>
+          <editorial-icon name="chevron-down" size="xs" tone="secondary" />
+        </view>
+      </picker>
+
+      <view
+        class="control-pill {{draft.stockState === 'in_stock' ? 'control-pill--active' : ''}}"
+        bindtap="onToggleInStockOnly"
+      >
+        <text>仅看现货</text>
+      </view>
+
+      <view
+        wx:if="{{!visualActive}}"
+        class="control-pill {{draft.sortKey === 'stock' ? 'control-pill--active' : ''}}"
+        bindtap="onToggleStockFirst"
+      >
+        <text>库存优先</text>
+      </view>
+
+      <view class="control-spacer"></view>
+
+      <view class="control-icon-btn" bindtap="onToggleViewMode" aria-label="切换视图">
+        <editorial-icon name="{{viewMode === 'grid' ? 'list' : 'grid'}}" size="sm" tone="primary" />
+      </view>
+      <view class="control-icon-btn" bindtap="onOpenFilterDrawer" aria-label="筛选">
+        <editorial-icon name="filter" size="sm" tone="primary" />
+      </view>
+    </view>
+
+    <!-- 已选筛选标签 -->
+    <view wx:if="{{activeChips.length > 0}}" class="active-chips">
+      <view
+        wx:for="{{activeChips}}"
+        wx:key="id"
+        class="active-chip"
+        data-field="{{item.field}}"
+        data-value="{{item.value}}"
+        bindtap="onRemoveChip"
+      >
+        <text>{{item.label}}</text>
+        <editorial-icon name="close" size="xs" tone="secondary" />
+      </view>
+    </view>
+
+    <state-panel wx:if="{{loading && items.length === 0}}" type="loading" title="{{visualActive ? '正在比对商品特征…' : '正在搜索在售图鉴…'}}" />
+    <state-panel
+      wx:elif="{{error && items.length === 0}}"
+      type="error"
+      title="搜索失败"
+      description="{{error}}"
+      actionText="重试"
+      bind:action="onInputConfirm"
+    />
+    <state-panel
+      wx:elif="{{!loading && items.length === 0}}"
+      type="empty"
+      icon="search"
+      title="未找到匹配商品"
+      description="{{visualActive ? '可尝试重新框选商品主体或切换文字搜索。' : '试试品牌名、系列、款号或简拼检索。'}}"
+      actionText="{{visualActive ? '重新框选主体' : ''}}"
+      bind:action="onOpenReCrop"
+    />
+
+    <view wx:else class="{{viewMode === 'grid' ? 'results-grid' : 'results-list'}}">
+      <product-card
+        wx:for="{{items}}"
+        wx:key="id"
+        product="{{item}}"
+        favorited="{{!!favoriteMap[item.id]}}"
+        mode="{{viewMode}}"
+        bind:open="onOpenProduct"
+        bind:favorite="onToggleFavorite"
+        bind:quickadd="onQuickAdd"
+      />
+    </view>
+  </view>
+
+  <!-- 主体框选裁切弹窗 -->
+  <sheet-overlay
+    visible="{{cropModalVisible}}"
+    position="bottom"
+    title="框选商品主体"
+    subtitle="拖动选框或右下角手柄聚焦主商品，提升识图准确率"
+    bind:close="onCloseCropModal"
+  >
+    <view class="crop-body">
+      <view id="crop-stage" class="crop-stage">
+        <image class="crop-stage__img" src="{{visualSourcePath}}" mode="aspectFit" />
+        <view
+          class="crop-frame"
+          style="left: {{cropBox.x * 100}}%; top: {{cropBox.y * 100}}%; width: {{cropBox.width * 100}}%; height: {{cropBox.height * 100}}%;"
+          data-mode="move"
+          catchtouchstart="onCropTouchStart"
+          catchtouchmove="onCropTouchMove"
+          catchtouchend="onCropTouchEnd"
+        >
+          <view class="crop-frame__corner crop-frame__corner--tl"></view>
+          <view class="crop-frame__corner crop-frame__corner--tr"></view>
+          <view class="crop-frame__corner crop-frame__corner--bl"></view>
+          <view
+            class="crop-frame__resize"
+            data-mode="resize"
+            catchtouchstart="onCropTouchStart"
+            catchtouchmove="onCropTouchMove"
+            catchtouchend="onCropTouchEnd"
+          ></view>
+        </view>
+      </view>
+
+      <view class="crop-presets">
+        <view
+          class="crop-preset {{cropPreset === 'default' ? 'crop-preset--active' : ''}}"
+          data-preset="default"
+          bindtap="onSelectCropPreset"
+        >
+          <text>主体居中 (80%)</text>
+        </view>
+        <view
+          class="crop-preset {{cropPreset === 'tight' ? 'crop-preset--active' : ''}}"
+          data-preset="tight"
+          bindtap="onSelectCropPreset"
+        >
+          <text>聚焦中心 (60%)</text>
+        </view>
+        <view
+          class="crop-preset {{cropPreset === 'full' ? 'crop-preset--active' : ''}}"
+          data-preset="full"
+          bindtap="onSelectCropPreset"
+        >
+          <text>全图识别</text>
+        </view>
+      </view>
+    </view>
+
+    <view slot="footer" class="crop-footer">
+      <button class="editorial-btn editorial-btn--primary editorial-btn--block" bindtap="onConfirmCropAndSearch">
+        开始识款搜索
+      </button>
+    </view>
+  </sheet-overlay>
+
+  <!-- 离屏压缩用 Canvas 2D -->
+  <canvas id="visual-compress-canvas" type="2d" class="offscreen-canvas"></canvas>
+
+  <filter-drawer
+    visible="{{filterDrawerVisible}}"
+    facets="{{facets}}"
+    value="{{draft}}"
+    previewCount="{{previewCount}}"
+    bind:close="onCloseFilterDrawer"
+    bind:preview="onFilterPreview"
+    bind:apply="onFilterApply"
+  />
+  <preorder-bag-drawer visible="{{bagDrawerVisible}}" bind:close="onCloseBag" />
+  <privacy-modal />
+</view>

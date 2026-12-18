@@ -1,0 +1,8 @@
+{
+  "component": true,
+  "styleIsolation": "isolated",
+  "usingComponents": {
+    "sheet-overlay": "../sheet-overlay/index",
+    "editorial-icon": "../editorial-icon/index"
+  }
+}

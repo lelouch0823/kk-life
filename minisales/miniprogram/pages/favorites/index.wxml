@@ -1,0 +1,74 @@
+<view class="fav-page tab-page-body">
+  <nav-header
+    title="我的收藏"
+    subtitle="{{totalCount > 0 ? '共收藏 ' + totalCount + ' 款在售商品' : '常看款式随时跟进'}}"
+    showBag="{{true}}"
+    bagCount="{{bagCount}}"
+    showNotify="{{true}}"
+    unreadCount="{{unreadCount}}"
+    showProfile="{{true}}"
+    advisorInitial="{{advisorInitial}}"
+    bind:openbag="onOpenBag"
+    bind:opennotify="onOpenNotify"
+    bind:openprofile="onOpenProfile"
+  />
+
+  <view class="fav-toolbar">
+    <view class="fav-search">
+      <editorial-icon name="search" size="sm" tone="muted" />
+      <input
+        class="fav-search__input"
+        value="{{search}}"
+        placeholder="在收藏中搜索品名、品牌或款号…"
+        confirm-type="search"
+        bindinput="onSearchInput"
+      />
+      <view wx:if="{{search}}" class="fav-search__clear" catchtap="onClearSearch">
+        <editorial-icon name="close" size="xs" tone="muted" />
+      </view>
+    </view>
+    <view class="fav-mode-btn" catchtap="onToggleViewMode" aria-label="切换视图">
+      <editorial-icon name="{{viewMode === 'grid' ? 'list' : 'grid'}}" size="sm" tone="primary" />
+    </view>
+  </view>
+
+  <state-panel wx:if="{{loading && items.length === 0}}" type="loading" title="正在加载收藏…" />
+  <state-panel
+    wx:elif="{{error && items.length === 0}}"
+    type="error"
+    title="收藏加载失败"
+    description="{{error}}"
+    actionText="重试"
+    bind:action="onRetry"
+  />
+  <state-panel
+    wx:elif="{{!loading && items.length === 0}}"
+    type="empty"
+    icon="heart"
+    title="{{search ? '未找到匹配的收藏款式' : '暂无收藏商品'}}"
+    description="{{search ? '尝试清空搜索词查看全部收藏。' : '在选品图鉴或商品详情点亮心形图标，快速归集客户高频意向款。'}}"
+    actionText="{{search ? '清空搜索' : '去逛选品图鉴'}}"
+    bind:action="{{search ? 'onClearSearch' : 'onGoCatalog'}}"
+  />
+
+  <view wx:else class="{{viewMode === 'grid' ? 'fav-grid' : 'fav-list'}}">
+    <product-card
+      wx:for="{{items}}"
+      wx:key="id"
+      product="{{item}}"
+      favorited="{{true}}"
+      mode="{{viewMode}}"
+      bind:open="onOpenProduct"
+      bind:favorite="onToggleFavorite"
+      bind:quickadd="onQuickAdd"
+    />
+  </view>
+
+  <view wx:if="{{items.length > 0 && page >= totalPages}}" class="fav-end">
+    <text>已展示全部 {{total}} 款收藏</text>
+  </view>
+
+  <preorder-bag-drawer visible="{{bagDrawerVisible}}" bind:close="onCloseBag" />
+  <notification-drawer visible="{{notifyDrawerVisible}}" bind:close="onCloseNotify" />
+  <privacy-modal />
+</view>

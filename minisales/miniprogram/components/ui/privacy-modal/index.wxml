@@ -1,0 +1,32 @@
+<sheet-overlay
+  visible="{{visible}}"
+  position="center"
+  title="用户隐私保护提示"
+  showClose="{{false}}"
+  maskClosable="{{false}}"
+  zLevel="privacy"
+>
+  <view class="privacy-body">
+    <view class="privacy-icon">
+      <editorial-icon name="shield" size="lg" tone="gold" />
+    </view>
+    <text class="privacy-desc">
+      在使用相册选图、拍照识款、复制款号/单号或保存素材等功能前，请仔细阅读并同意
+    </text>
+    <text class="privacy-link" bindtap="onOpenContract">{{contractName}}</text>
+    <text class="privacy-note">
+      我们将严格按指引收集与使用必要信息，您可随时拒绝非必要权限。
+    </text>
+  </view>
+  <view slot="footer" class="privacy-footer">
+    <button class="privacy-btn privacy-btn--ghost" bindtap="onDisagree">暂不同意</button>
+    <button
+      id="agree-privacy-btn"
+      class="privacy-btn privacy-btn--primary"
+      open-type="agreePrivacyAuthorization"
+      bindagreeprivacyauthorization="onAgree"
+    >
+      同意并继续
+    </button>
+  </view>
+</sheet-overlay>

@@ -1,0 +1,106 @@
+<sheet-overlay
+  visible="{{visible}}"
+  position="bottom"
+  title="预订袋"
+  subtitle="{{bag.activeLines > 0 ? '共 ' + bag.activeLines + ' 款有效 · ' + bag.totalQuantity + ' 件' : '暂未挑选商品'}}"
+  bind:close="onClose"
+>
+  <view slot="header-extra" class="bag-header-actions">
+    <view wx:if="{{bag.totalLines > 0}}" class="bag-header-btn" catchtap="onRefreshStock">
+      <editorial-icon name="refresh" size="xs" tone="secondary" />
+      <text>{{bag.refreshing ? '刷新中' : '刷新现货'}}</text>
+    </view>
+    <view wx:if="{{bag.totalLines > 0}}" class="bag-header-btn" catchtap="onClearAll">
+      <text>清空</text>
+    </view>
+  </view>
+
+  <view class="bag-content">
+    <view wx:if="{{bag.undoItem}}" class="bag-undo-bar">
+      <text class="bag-undo-bar__text">已移除「{{bag.undoItem.name}}」</text>
+      <text class="bag-undo-bar__btn" catchtap="onUndoRemove">撤销</text>
+    </view>
+
+    <state-panel
+      wx:if="{{bag.items.length === 0}}"
+      type="empty"
+      icon="bag"
+      title="预订袋还是空的"
+      description="在选品图鉴或商品详情中将意向款式加入预订袋，可一次性合并创建预订单。"
+      compact="{{true}}"
+    />
+
+    <view wx:else class="bag-list">
+      <view
+        wx:for="{{bag.items}}"
+        wx:key="key"
+        class="bag-item {{item.unavailable ? 'bag-item--unavailable' : ''}}"
+      >
+        <view class="bag-item__thumb" data-product-id="{{item.productId}}" bindtap="onOpenProduct">
+          <image wx:if="{{item.imageUrl}}" class="bag-item__img" src="{{item.imageUrl}}" mode="aspectFit" />
+          <editorial-icon wx:else name="image" size="md" tone="muted" />
+        </view>
+
+        <view class="bag-item__info">
+          <view class="bag-item__top">
+            <text class="bag-item__name" data-product-id="{{item.productId}}" bindtap="onOpenProduct">{{item.name}}</text>
+            <view class="bag-item__del" data-key="{{item.key}}" catchtap="onRemoveItem" aria-label="移除">
+              <editorial-icon name="trash" size="xs" tone="muted" />
+            </view>
+          </view>
+
+          <text class="bag-item__meta">{{item.brand ? item.brand + ' · ' : ''}}{{item.specLabel || item.sku}}</text>
+
+          <view class="bag-item__badges">
+            <status-badge
+              wx:if="{{item.unavailable}}"
+              label="该规格已下架"
+              tone="danger"
+              size="xs"
+            />
+            <block wx:else>
+              <status-badge label="{{item.stockBadge.label}}" tone="{{item.stockBadge.tone}}" size="xs" />
+              <status-badge
+                wx:if="{{item.replenishmentQuantity > 0}}"
+                label="在途 {{item.replenishmentQuantity}} 件"
+                tone="info"
+                size="xs"
+              />
+            </block>
+          </view>
+
+          <view class="bag-item__bottom">
+            <text class="bag-item__price tabular-nums">
+              {{item.price ? '¥' + item.price : '参考价待定'}}
+            </text>
+            <quantity-stepper
+              value="{{item.quantity}}"
+              compact="{{true}}"
+              disabled="{{item.unavailable}}"
+              data-key="{{item.key}}"
+              bind:change="onQuantityChange"
+            />
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{bag.items.length > 0}}" slot="footer" class="bag-footer">
+    <view class="bag-footer__summary">
+      <text class="bag-footer__label">参考标价合计</text>
+      <view class="bag-footer__amounts tabular-nums">
+        <text wx:for="{{bag.currencySummaries}}" wx:key="currency" class="bag-footer__amount">
+          {{item.formatted}}
+        </text>
+        <text wx:if="{{bag.currencySummaries.length === 0}}" class="bag-footer__amount">—</text>
+      </view>
+    </view>
+    <button
+      class="bag-footer__cta {{bag.activeLines === 0 ? 'bag-footer__cta--disabled' : ''}}"
+      bindtap="onCheckout"
+    >
+      统一创建预订单（共 {{bag.totalQuantity}} 件）
+    </button>
+  </view>
+</sheet-overlay>

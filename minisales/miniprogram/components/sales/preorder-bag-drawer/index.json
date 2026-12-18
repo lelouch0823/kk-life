@@ -1,0 +1,11 @@
+{
+  "component": true,
+  "styleIsolation": "isolated",
+  "usingComponents": {
+    "sheet-overlay": "../../ui/sheet-overlay/index",
+    "editorial-icon": "../../ui/editorial-icon/index",
+    "status-badge": "../../ui/status-badge/index",
+    "quantity-stepper": "../../ui/quantity-stepper/index",
+    "state-panel": "../../ui/state-panel/index"
+  }
+}

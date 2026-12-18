@@ -1,0 +1,519 @@
+@import '../../../../styles/variables.scss';
+@import '../../../../styles/mixins.scss';
+
+.odetail-page {
+  min-height: 100vh;
+  @include safe-bottom(48rpx);
+}
+
+.odetail-body {
+  padding: $space-md;
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+}
+
+.head-card {
+  display: flex;
+  flex-direction: column;
+  gap: $space-sm;
+
+  &__top {
+    @include flex-between;
+    gap: $space-xs;
+  }
+
+  &__no-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8rpx;
+  }
+
+  &__no {
+    font-size: $text-base;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__badges {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6rpx;
+  }
+
+  &__meta {
+    font-size: 22rpx;
+    color: $text-muted;
+  }
+
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12rpx;
+    padding-top: $space-xs;
+  }
+}
+
+.term-banner {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  padding: 14rpx $space-md;
+  border-radius: $radius-md;
+  font-size: $text-xs;
+
+  &--danger {
+    background: $tone-danger-surface;
+    border: 1rpx solid $tone-danger-border;
+    color: $tone-danger-ink;
+  }
+
+  &--neutral {
+    background: $tone-neutral-surface;
+    border: 1rpx solid $tone-neutral-border;
+    color: $tone-neutral-ink;
+  }
+}
+
+.steps-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: $space-sm 0;
+}
+
+.step-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8rpx;
+  position: relative;
+
+  &__dot {
+    @include flex-center;
+    width: 36rpx;
+    height: 36rpx;
+    border-radius: $radius-pill;
+    background: $surface-muted;
+    border: 2rpx solid $border-strong;
+  }
+
+  &__label {
+    font-size: 20rpx;
+    color: $text-muted;
+  }
+
+  &--done &__dot {
+    background: $tone-success-ink;
+    border-color: $tone-success-ink;
+  }
+
+  &--current &__dot {
+    background: $brand-primary;
+    border-color: $brand-primary;
+    box-shadow: 0 0 0 6rpx $accent-gold-soft;
+  }
+
+  &--current &__label,
+  &--done &__label {
+    color: $text-primary;
+    font-weight: 600;
+  }
+}
+
+.section-card {
+  display: flex;
+  flex-direction: column;
+  gap: $space-sm;
+}
+
+.section-head {
+  @include flex-between;
+}
+
+.section-title {
+  font-size: $text-sm;
+  font-weight: 600;
+  color: $text-primary;
+}
+
+.diff-link {
+  font-size: 22rpx;
+  color: $accent-gold-deep;
+  font-weight: 500;
+}
+
+.lines-list {
+  display: flex;
+  flex-direction: column;
+  gap: $space-sm;
+}
+
+.line-card {
+  padding: $space-sm;
+  border-radius: $radius-md;
+  background: $surface-secondary;
+  border: 1rpx solid $border-default;
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+
+  &__top {
+    display: flex;
+    gap: $space-sm;
+  }
+
+  &__img {
+    width: 108rpx;
+    height: 108rpx;
+    border-radius: $radius-sm;
+    background: $surface-photo;
+    padding: 6rpx;
+    flex-shrink: 0;
+  }
+
+  &__info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6rpx;
+  }
+
+  &__name {
+    font-size: $text-sm;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__sub {
+    font-size: 22rpx;
+    color: $text-muted;
+  }
+
+  &__stock-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10rpx;
+    font-size: 20rpx;
+  }
+
+  &__pill {
+    padding: 4rpx 12rpx;
+    border-radius: $radius-pill;
+    background: $accent-gold-soft;
+    border: 1rpx solid $accent-gold-border;
+    color: $accent-gold-deep;
+    font-weight: 600;
+  }
+
+  &__stock {
+    color: $text-secondary;
+  }
+
+  &__remark {
+    font-size: 22rpx;
+    color: $text-secondary;
+  }
+}
+
+.fulfill-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6rpx;
+  padding-top: 10rpx;
+  border-top: 1rpx solid $border-subtle;
+}
+
+.fulfill-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2rpx;
+
+  &__k {
+    font-size: 18rpx;
+    color: $text-muted;
+  }
+
+  &__v {
+    font-size: 22rpx;
+    font-weight: 600;
+    color: $text-primary;
+  }
+}
+
+.kv-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.kv-row {
+  @include flex-between;
+  padding: 12rpx 0;
+  border-bottom: 1rpx solid $border-subtle;
+  gap: $space-md;
+  font-size: $text-xs;
+
+  &__k {
+    color: $text-muted;
+    flex-shrink: 0;
+  }
+
+  &__v {
+    color: $text-primary;
+    text-align: right;
+  }
+}
+
+.file-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12rpx;
+}
+
+.file-tile {
+  position: relative;
+  width: 100%;
+  padding-top: 100%;
+  border-radius: $radius-md;
+  background: $surface-photo;
+  overflow: hidden;
+
+  &__img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  &__doc {
+    position: absolute;
+    inset: 0;
+    @include flex-center;
+    flex-direction: column;
+    gap: 8rpx;
+    padding: 12rpx;
+  }
+
+  &__name {
+    font-size: 20rpx;
+    color: $text-secondary;
+    text-align: center;
+    @include ellipsis(2);
+  }
+}
+
+.seg-tabs {
+  display: flex;
+  padding: 6rpx;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  border: 1rpx solid $border-default;
+}
+
+.seg-tab {
+  flex: 1;
+  @include flex-center;
+  height: 72rpx;
+  border-radius: $radius-pill;
+  font-size: $text-xs;
+  color: $text-secondary;
+
+  &--active {
+    background: $surface-card;
+    color: $text-primary;
+    font-weight: 600;
+    box-shadow: $shadow-card;
+  }
+}
+
+.comment-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+}
+
+.comment-input {
+  min-height: 132rpx;
+}
+
+.comment-actions {
+  @include flex-between;
+  justify-content: flex-end;
+  gap: $space-sm;
+}
+
+.comment-retry-tip {
+  font-size: 20rpx;
+  color: $tone-danger-ink;
+  margin-right: auto;
+}
+
+.timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+  padding-top: $space-sm;
+  border-top: 1rpx solid $border-subtle;
+}
+
+.tl-item {
+  display: flex;
+  gap: 16rpx;
+
+  &__dot {
+    width: 14rpx;
+    height: 14rpx;
+    border-radius: $radius-pill;
+    background: $accent-gold-deep;
+    margin-top: 10rpx;
+    flex-shrink: 0;
+  }
+
+  &__body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6rpx;
+  }
+
+  &__head {
+    @include flex-between;
+    gap: $space-xs;
+  }
+
+  &__actor {
+    font-size: $text-xs;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__time {
+    font-size: 20rpx;
+    color: $text-muted;
+    flex-shrink: 0;
+  }
+
+  &__text {
+    font-size: $text-xs;
+    color: $text-secondary;
+    line-height: 1.55;
+  }
+
+  &__reason {
+    font-size: 22rpx;
+    color: $text-muted;
+  }
+}
+
+.logistics-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+}
+
+.record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+}
+
+.record-item {
+  padding: $space-sm;
+  border-radius: $radius-md;
+  background: $surface-secondary;
+  border: 1rpx solid $border-default;
+  display: flex;
+  flex-direction: column;
+  gap: 6rpx;
+
+  &__head {
+    @include flex-between;
+  }
+
+  &__title {
+    font-size: $text-xs;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__qty {
+    font-size: $text-xs;
+    color: $accent-gold-deep;
+    font-weight: 600;
+  }
+
+  &__sub {
+    font-size: 22rpx;
+    color: $text-muted;
+  }
+}
+
+.diff-body {
+  padding: $space-md $space-lg $space-xl;
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+}
+
+.diff-block {
+  padding: $space-md;
+  border-radius: $radius-md;
+  background: $surface-secondary;
+  border: 1rpx solid $border-default;
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+
+  &__head {
+    @include flex-between;
+  }
+
+  &__actor {
+    font-size: $text-xs;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__time {
+    font-size: 20rpx;
+    color: $text-muted;
+  }
+
+  &__reason {
+    font-size: 22rpx;
+    color: $accent-gold-deep;
+  }
+}
+
+.diff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8rpx;
+  font-size: 22rpx;
+
+  &__field {
+    font-weight: 600;
+    color: $text-secondary;
+  }
+
+  &__old {
+    color: $tone-danger-ink;
+    text-decoration: line-through;
+  }
+
+  &__arrow {
+    color: $text-muted;
+  }
+
+  &__new {
+    color: $tone-success-ink;
+    font-weight: 600;
+  }
+}

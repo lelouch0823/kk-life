@@ -1,0 +1,245 @@
+@import '../../styles/variables.scss';
+@import '../../styles/mixins.scss';
+
+.orders-page {
+  min-height: 100vh;
+}
+
+.orders-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6rpx;
+  padding: 10rpx 20rpx;
+  border-radius: $radius-pill;
+  background: $brand-primary;
+  color: $text-inverse;
+  font-size: 22rpx;
+  font-weight: 500;
+}
+
+.orders-summary {
+  margin: $space-sm $space-md 0;
+  padding: $space-md;
+  @include editorial-card;
+  display: flex;
+  align-items: center;
+
+  &__col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4rpx;
+  }
+
+  &__num {
+    font-size: $text-xl;
+    font-weight: 600;
+    color: $text-primary;
+    line-height: 1.1;
+
+    &--gold {
+      color: $accent-gold-deep;
+    }
+  }
+
+  &__label {
+    font-size: 20rpx;
+    color: $text-muted;
+  }
+
+  &__sep {
+    width: 1rpx;
+    height: 44rpx;
+    background: $border-default;
+  }
+
+  &__more {
+    display: inline-flex;
+    align-items: center;
+    gap: 4rpx;
+    padding-left: $space-sm;
+    margin-left: $space-xs;
+    border-left: 1rpx solid $border-subtle;
+    font-size: 22rpx;
+    font-weight: 500;
+    color: $accent-gold-deep;
+    flex-shrink: 0;
+  }
+}
+
+.orders-search-wrap {
+  padding: $space-sm $space-md 8rpx;
+}
+
+.orders-search {
+  height: 76rpx;
+  padding: 0 $space-md;
+  border-radius: $radius-pill;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+
+  &__input {
+    flex: 1;
+    font-size: $text-xs;
+    color: $text-primary;
+  }
+
+  &__clear {
+    @include flex-center;
+    width: 44rpx;
+    height: 44rpx;
+  }
+}
+
+.orders-tabs {
+  width: 100%;
+  white-space: nowrap;
+
+  &__inner {
+    display: inline-flex;
+    gap: 12rpx;
+    padding: 10rpx $space-md $space-sm;
+  }
+}
+
+.orders-tab {
+  padding: 10rpx 24rpx;
+  border-radius: $radius-pill;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  font-size: $text-xs;
+  color: $text-secondary;
+  flex-shrink: 0;
+
+  &--active {
+    background: $brand-primary;
+    border-color: $brand-primary;
+    color: $text-inverse;
+    font-weight: 500;
+  }
+}
+
+.orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+  padding: 6rpx $space-md $space-lg;
+}
+
+.order-card {
+  @include editorial-card;
+  padding: $space-md;
+  display: flex;
+  flex-direction: column;
+  gap: $space-sm;
+
+  &:active {
+    background: $surface-hover;
+  }
+
+  &__head {
+    @include flex-between;
+    gap: $space-xs;
+  }
+
+  &__no-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8rpx;
+    min-width: 0;
+  }
+
+  &__unread-dot {
+    width: 14rpx;
+    height: 14rpx;
+    border-radius: $radius-pill;
+    background: $accent-gold-deep;
+    flex-shrink: 0;
+  }
+
+  &__no {
+    font-size: $text-xs;
+    font-weight: 600;
+    color: $text-secondary;
+    @include ellipsis(1);
+  }
+
+  &__badges {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6rpx;
+  }
+
+  &__body {
+    display: flex;
+    gap: $space-sm;
+  }
+
+  &__thumb {
+    @include flex-center;
+    width: 128rpx;
+    height: 128rpx;
+    border-radius: $radius-md;
+    background: $surface-photo;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  &__img {
+    width: 100%;
+    height: 100%;
+    padding: 8rpx;
+  }
+
+  &__info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8rpx;
+  }
+
+  &__name {
+    font-size: $text-sm;
+    font-weight: 600;
+    color: $text-primary;
+    @include ellipsis(1);
+  }
+
+  &__pill {
+    align-self: flex-start;
+    padding: 4rpx 14rpx;
+    border-radius: $radius-pill;
+    background: $accent-gold-soft;
+    border: 1rpx solid $accent-gold-border;
+    color: $accent-gold-deep;
+    font-size: 22rpx;
+    font-weight: 600;
+  }
+
+  &__spec {
+    font-size: 22rpx;
+    color: $text-muted;
+    @include ellipsis(1);
+  }
+
+  &__foot {
+    @include flex-between;
+    padding-top: $space-xs;
+    border-top: 1rpx solid $border-subtle;
+    font-size: 22rpx;
+    color: $text-muted;
+  }
+}
+
+.orders-footer-tip {
+  text-align: center;
+  padding: $space-sm 0 $space-md;
+  font-size: $text-2xs;
+  color: $text-muted;
+}

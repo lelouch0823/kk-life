@@ -1,31 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { collectMinisalesContractViolations } from '../check-minisales-ui-contract.mjs';
 
 const readSource = (relativePath) => readFileSync(resolve(process.cwd(), relativePath), 'utf8');
 
-describe('minisales design-system contract', () => {
-  it('keeps shared sales surfaces on shared tokens instead of raw hex values', () => {
-    const orderSummary = readSource(
-      'minisales/miniprogram/components/sales/order-summary/index.scss'
-    );
-    const orderLines = readSource('minisales/miniprogram/components/sales/order-lines/index.scss');
-    const orderCard = readSource('minisales/miniprogram/components/sales/order-card/index.scss');
-    const productBinding = readSource(
-      'minisales/miniprogram/components/sales/product-binding/index.scss'
-    );
-    const timelineCard = readSource(
-      'minisales/miniprogram/components/sales/timeline-card/index.scss'
-    );
+describe('minisales design-system & WeChat compliance contract', () => {
+  it('passes full minisales token, WXML, deprecated-API, and route contract scan', () => {
+    const violations = collectMinisalesContractViolations(process.cwd());
+    expect(violations).toEqual([]);
+  });
 
-    expect(orderSummary).not.toContain('#0f172a');
-    expect(orderSummary).not.toContain('#e2e8f0');
-    expect(orderLines).not.toContain('#f8fafc');
-    expect(orderCard).not.toContain('#ffffff');
-    expect(productBinding).not.toContain('#ffffff');
-    expect(productBinding).not.toContain('#dbeafe');
-    expect(productBinding).not.toContain('rgba(15, 23, 42, 0.32)');
-    expect(timelineCard).not.toContain('#e2e8f0');
-    expect(timelineCard).not.toContain('rgba(59, 130, 246, 0.12)');
+  it('keeps Editorial Ivory/Obsidian tokens in variables.scss and darkmode theme.json', () => {
+    const vars = readSource('minisales/miniprogram/styles/variables.scss');
+    const appJson = JSON.parse(readSource('minisales/miniprogram/app.json'));
+
+    expect(vars).toContain('$surface-page');
+    expect(vars).toContain('$surface-photo');
+    expect(vars).toContain('$accent-gold-deep');
+    expect(vars).toContain('$tone-success-surface');
+
+    expect(appJson.darkmode).toBe(true);
+    expect(appJson.themeLocation).toBe('theme.json');
+    expect(appJson.componentFramework).toBe('glass-easel');
+    expect(appJson.lazyCodeLoading).toBe('requiredComponents');
+    expect(appJson.__usePrivacyCheck__).toBe(true);
+    expect(appJson.tabBar?.list).toHaveLength(4);
+    expect(existsSync(resolve(process.cwd(), 'minisales/package-lock.json'))).toBe(false);
   });
 });

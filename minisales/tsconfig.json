@@ -1,28 +1,28 @@
 {
   "compilerOptions": {
+    "strict": true,
     "strictNullChecks": true,
     "noImplicitAny": true,
-    "module": "CommonJS",
-    "moduleResolution": "node",
-    "target": "ES2020",
-    "allowJs": true,
-    "allowSyntheticDefaultImports": true,
-    "esModuleInterop": true,
-    "experimentalDecorators": true,
     "noImplicitThis": true,
     "noImplicitReturns": true,
     "alwaysStrict": true,
     "noFallthroughCasesInSwitch": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "strict": true,
     "strictPropertyInitialization": true,
-    "lib": ["ES2020", "DOM"],
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "target": "ES2020",
+    "allowJs": false,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "lib": ["ES2020"],
     "types": ["node", "vitest/globals", "miniprogram-api-typings"],
     "skipLibCheck": true
   },
   "include": [
-    "./**/*.ts",
+    "./miniprogram/**/*.ts",
+    "./tests/**/*.ts",
     "./typings/**/*.d.ts"
   ],
   "exclude": [

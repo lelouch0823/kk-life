@@ -1,0 +1,159 @@
+<view class="stats-page">
+  <nav-header
+    title="业绩与账号安全"
+    subtitle="{{activeStoreName}}"
+    showBack="{{true}}"
+  />
+
+  <state-panel wx:if="{{loading}}" type="loading" title="正在加载业绩数据…" />
+  <state-panel
+    wx:elif="{{error && !stats}}"
+    type="error"
+    title="业绩数据加载失败"
+    description="{{error}}"
+    actionText="重试"
+    bind:action="onRetry"
+  />
+
+  <view wx:else class="stats-body">
+    <!-- 顾问名片 -->
+    <view wx:if="{{profile}}" class="editorial-card advisor-card">
+      <view class="advisor-card__avatar font-serif">{{profile.name[0] || '顾'}}</view>
+      <view class="advisor-card__info">
+        <text class="advisor-card__name font-serif">{{profile.name}}</text>
+        <text class="advisor-card__meta">
+          {{activeStoreName || '内部顾问'}}{{profile.phone ? ' · ' + profile.phone : ''}}
+        </text>
+      </view>
+      <status-badge
+        label="{{loginMethod === 'wechat' ? '微信登录' : '账号登录'}}"
+        tone="primary"
+        size="xs"
+      />
+    </view>
+
+    <!-- 2 列核心 KPI 卡片 -->
+    <view wx:if="{{stats}}" class="kpi-grid">
+      <view class="editorial-card kpi-card">
+        <text class="kpi-card__label">累计订单</text>
+        <text class="kpi-card__value font-serif tabular-nums">{{stats.totalOrders}}</text>
+        <text class="kpi-card__sub tabular-nums">近 30 天新增 {{stats.monthOrders}} 单</text>
+      </view>
+      <view class="editorial-card kpi-card">
+        <text class="kpi-card__label">已完成订单</text>
+        <text class="kpi-card__value kpi-card__value--success font-serif tabular-nums">{{stats.completedOrders}}</text>
+        <text class="kpi-card__sub tabular-nums">履约完成率 {{stats.completionRate}}%</text>
+      </view>
+    </view>
+
+    <!-- 近 30 天单量趋势柱状图 -->
+    <view wx:if="{{chart}}" class="editorial-card chart-card">
+      <view class="chart-card__head">
+        <view>
+          <text class="section-title font-serif">出单趋势</text>
+          <text class="chart-card__meta tabular-nums">
+            区间 {{chart.periodTotal}} 单 · 日均 {{chart.dailyAverage}} · 峰值 {{chart.peakCount}} 单
+          </text>
+        </view>
+        <view class="range-pills">
+          <view class="range-pill {{rangeDays === 7 ? 'range-pill--active' : ''}}" data-days="7" bindtap="onSelectRange">7天</view>
+          <view class="range-pill {{rangeDays === 14 ? 'range-pill--active' : ''}}" data-days="14" bindtap="onSelectRange">14天</view>
+          <view class="range-pill {{rangeDays === 30 ? 'range-pill--active' : ''}}" data-days="30" bindtap="onSelectRange">30天</view>
+        </view>
+      </view>
+
+      <view wx:if="{{selectedBarIndex >= 0 && chart.bars[selectedBarIndex]}}" class="bar-tooltip tabular-nums">
+        <text>{{chart.bars[selectedBarIndex].date}}：共提交 {{chart.bars[selectedBarIndex].count}} 笔预订单</text>
+      </view>
+
+      <view class="bar-chart">
+        <view
+          wx:for="{{chart.bars}}"
+          wx:key="date"
+          class="bar-col"
+          data-index="{{index}}"
+          bindtap="onSelectBar"
+        >
+          <view class="bar-track">
+            <view
+              class="bar-fill {{item.isPeak ? 'bar-fill--peak' : ''}} {{selectedBarIndex === index ? 'bar-fill--selected' : ''}}"
+              style="height: {{item.heightPct}}%;"
+            ></view>
+          </view>
+          <text class="bar-label tabular-nums">{{item.showLabel ? item.shortDate : ''}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 快捷安全操作 -->
+    <view class="editorial-card security-card">
+      <text class="section-title font-serif">账号与绑定设置</text>
+
+      <view wx:if="{{wechatConfigured}}" class="sec-row" bindtap="onBindWechat">
+        <view class="sec-row__left">
+          <editorial-icon name="wechat" size="sm" tone="success" />
+          <view class="sec-row__text">
+            <text class="sec-row__title">绑定当前微信号</text>
+            <text class="sec-row__sub">绑定后可在登录页使用微信一键快捷登录</text>
+          </view>
+        </view>
+        <text class="sec-row__action">{{bindingWechat ? '绑定中…' : '去绑定 ›'}}</text>
+      </view>
+
+      <view class="sec-row" bindtap="onChangePassword">
+        <view class="sec-row__left">
+          <editorial-icon name="lock" size="sm" tone="primary" />
+          <view class="sec-row__text">
+            <text class="sec-row__title">修改登录密码</text>
+            <text class="sec-row__sub">改密后其他已登录设备将自动下线</text>
+          </view>
+        </view>
+        <editorial-icon name="chevron-right" size="xs" tone="muted" />
+      </view>
+    </view>
+
+    <!-- 活跃设备与会话管理 -->
+    <view class="editorial-card security-card">
+      <view class="section-head">
+        <text class="section-title font-serif">活跃设备 ({{sessions.length}})</text>
+        <view class="refresh-btn" bindtap="onRefreshSessions">
+          <editorial-icon name="refresh" size="xs" tone="secondary" />
+          <text>刷新</text>
+        </view>
+      </view>
+
+      <view wx:if="{{sessions.length === 0}}" class="empty-sessions">暂无活跃设备记录</view>
+      <view wx:else class="session-list">
+        <view wx:for="{{sessions}}" wx:key="id" class="session-row">
+          <view class="session-row__info">
+            <view class="session-row__top">
+              <text class="session-row__label">{{item.deviceLabel}}</text>
+              <status-badge wx:if="{{item.isCurrent}}" label="当前设备" tone="success" size="xs" />
+            </view>
+            <text class="session-row__meta tabular-nums">{{item.ipAddress}} · 活跃于 {{item.lastUsedAtText}}</text>
+          </view>
+          <view
+            class="session-row__kick"
+            data-sid="{{item.id}}"
+            data-current="{{item.isCurrent}}"
+            bindtap="onRevokeSession"
+          >
+            <text>下线</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 退出按钮区 -->
+    <view class="logout-group">
+      <button class="editorial-btn editorial-btn--secondary editorial-btn--block" bindtap="onLogoutCurrent">
+        <editorial-icon name="logout" size="sm" tone="primary" />
+        <text>退出当前设备</text>
+      </button>
+      <button class="editorial-btn editorial-btn--danger editorial-btn--block" bindtap="onLogoutAll">
+        <editorial-icon name="shield" size="sm" tone="danger" />
+        <text>全设备安全下线</text>
+      </button>
+    </view>
+  </view>
+</view>

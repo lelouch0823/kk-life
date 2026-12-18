@@ -1,0 +1,152 @@
+<view class="orders-page tab-page-body">
+  <nav-header
+    title="我的预订单"
+    subtitle="{{subtitle}}"
+    showBag="{{true}}"
+    bagCount="{{bagCount}}"
+    showNotify="{{true}}"
+    unreadCount="{{unreadCount}}"
+    bind:openbag="onOpenBag"
+    bind:opennotify="onOpenNotify"
+  >
+    <view slot="right" class="orders-new-btn" catchtap="onCreateOrder">
+      <editorial-icon name="plus" size="xs" tone="inverse" />
+      <text>建新单</text>
+    </view>
+  </nav-header>
+
+  <!-- 精简 3 列业绩概览条 -->
+  <view class="orders-summary" bindtap="onOpenStats">
+    <view class="orders-summary__col">
+      <text class="orders-summary__num font-serif tabular-nums">{{monthOrders}}</text>
+      <text class="orders-summary__label">本月累计</text>
+    </view>
+    <view class="orders-summary__sep"></view>
+    <view class="orders-summary__col">
+      <text class="orders-summary__num orders-summary__num--gold font-serif tabular-nums">{{pendingOrderCount}}</text>
+      <text class="orders-summary__label">待审核</text>
+    </view>
+    <view class="orders-summary__sep"></view>
+    <view class="orders-summary__col">
+      <text class="orders-summary__num font-serif tabular-nums">{{totalOrders}}</text>
+      <text class="orders-summary__label">累计订单</text>
+    </view>
+    <view class="orders-summary__more">
+      <text>业绩统计</text>
+      <editorial-icon name="chevron-right" size="xs" tone="gold" />
+    </view>
+  </view>
+
+  <!-- 搜索框 -->
+  <view class="orders-search-wrap">
+    <view class="orders-search">
+      <editorial-icon name="search" size="sm" tone="muted" />
+      <input
+        class="orders-search__input"
+        value="{{search}}"
+        placeholder="搜订单号、商品名或 SKU…"
+        confirm-type="search"
+        bindinput="onSearchInput"
+      />
+      <view wx:if="{{search}}" class="orders-search__clear" catchtap="onClearSearch">
+        <editorial-icon name="close" size="xs" tone="muted" />
+      </view>
+    </view>
+  </view>
+
+  <!-- 状态胶囊筛选 -->
+  <scroll-view class="orders-tabs" scroll-x="{{true}}" enable-flex="{{true}}">
+    <view class="orders-tabs__inner">
+      <view
+        wx:for="{{statusTabs}}"
+        wx:key="key"
+        class="orders-tab {{activeStatus === item.key ? 'orders-tab--active' : ''}}"
+        data-key="{{item.key}}"
+        bindtap="onSelectStatus"
+      >
+        <text>{{item.label}}</text>
+      </view>
+    </view>
+  </scroll-view>
+
+  <!-- 列表内容 -->
+  <state-panel wx:if="{{loading && items.length === 0}}" type="loading" title="正在加载预订单…" />
+  <state-panel
+    wx:elif="{{error && items.length === 0}}"
+    type="error"
+    title="订单加载失败"
+    description="{{error}}"
+    actionText="重试"
+    bind:action="onRetry"
+  />
+  <state-panel
+    wx:elif="{{!loading && items.length === 0}}"
+    type="empty"
+    icon="bag"
+    title="暂无匹配预订单"
+    description="点击右上角「建新单」或在选品图鉴挑选款式创建预订单。"
+    actionText="新建预订单"
+    bind:action="onCreateOrder"
+  />
+
+  <view wx:else class="orders-list">
+    <view
+      wx:for="{{items}}"
+      wx:key="id"
+      class="order-card"
+      data-id="{{item.id}}"
+      bindtap="onOpenOrderDetail"
+    >
+      <view class="order-card__head">
+        <view class="order-card__no-wrap">
+          <view wx:if="{{item.hasNewFeedback}}" class="order-card__unread-dot"></view>
+          <text class="order-card__no tabular-nums">{{item.orderNo}}</text>
+        </view>
+        <view class="order-card__badges">
+          <status-badge label="{{item.statusMeta.label}}" tone="{{item.statusMeta.tone}}" dot="{{true}}" size="xs" />
+          <status-badge
+            wx:if="{{item.procurementMeta}}"
+            label="{{item.procurementMeta.label}}"
+            tone="{{item.procurementMeta.tone}}"
+            size="xs"
+          />
+          <status-badge
+            wx:if="{{item.deliveryMeta}}"
+            label="{{item.deliveryMeta.label}}"
+            tone="{{item.deliveryMeta.tone}}"
+            size="xs"
+          />
+        </view>
+      </view>
+
+      <view class="order-card__body">
+        <view class="order-card__thumb">
+          <image wx:if="{{item.mainImageUrl}}" class="order-card__img" src="{{item.mainImageUrl}}" mode="aspectFit" lazy-load="{{true}}" />
+          <editorial-icon wx:else name="bag" size="md" tone="muted" />
+        </view>
+        <view class="order-card__info">
+          <text class="order-card__name">{{item.productName}}</text>
+          <view class="order-card__pill tabular-nums">
+            <text>{{item.summaryText}}</text>
+          </view>
+          <text wx:if="{{item.specSubtitle}}" class="order-card__spec">{{item.specSubtitle}}</text>
+        </view>
+      </view>
+
+      <view class="order-card__foot">
+        <text wx:if="{{item.customerName}}" class="order-card__customer">客户 · {{item.customerName}}</text>
+        <text wx:else class="order-card__customer">{{item.hasNewFeedback ? '有新的后台反馈' : '点击跟进详情'}}</text>
+        <text class="order-card__time tabular-nums">{{item.createdAtLabel}}</text>
+      </view>
+    </view>
+
+    <view class="orders-footer-tip">
+      <text wx:if="{{loadingMore}}">正在加载更多…</text>
+      <text wx:elif="{{page >= totalPages}}">已展示全部 {{total}} 笔预订单</text>
+    </view>
+  </view>
+
+  <preorder-bag-drawer visible="{{bagDrawerVisible}}" bind:close="onCloseBag" />
+  <notification-drawer visible="{{notifyDrawerVisible}}" bind:close="onCloseNotify" />
+  <privacy-modal />
+</view>

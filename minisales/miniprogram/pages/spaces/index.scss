@@ -1,0 +1,125 @@
+@import '../../styles/variables.scss';
+@import '../../styles/mixins.scss';
+
+.spaces-page {
+  min-height: 100vh;
+}
+
+.spaces-tabs {
+  width: 100%;
+  white-space: nowrap;
+
+  &__inner {
+    display: inline-flex;
+    gap: 12rpx;
+    padding: $space-sm $space-md;
+  }
+}
+
+.spaces-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6rpx;
+  padding: 10rpx 24rpx;
+  border-radius: $radius-pill;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  font-size: $text-xs;
+  color: $text-secondary;
+
+  &--active {
+    background: $brand-primary;
+    border-color: $brand-primary;
+    color: $text-inverse;
+    font-weight: 500;
+  }
+
+  &__count {
+    font-size: 20rpx;
+    opacity: 0.72;
+  }
+}
+
+.spaces-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18rpx;
+  padding: $space-sm $space-md $space-lg;
+}
+
+.space-card {
+  @include editorial-card;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+
+  &:active {
+    transform: scale(0.99);
+  }
+
+  &__media {
+    position: relative;
+    width: 100%;
+    padding-top: 86%;
+    background: $surface-photo;
+    overflow: hidden;
+  }
+
+  &__img,
+  &__placeholder {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  &__img {
+    padding: 12rpx;
+  }
+
+  &__placeholder {
+    @include flex-center;
+  }
+
+  &__badge {
+    position: absolute;
+    top: 12rpx;
+    left: 12rpx;
+    padding: 6rpx 16rpx;
+    border-radius: $radius-pill;
+    background: $surface-media-badge;
+    color: $surface-media-badge-ink;
+    font-size: 20rpx;
+    font-weight: 500;
+  }
+
+  &__body {
+    padding: $space-sm $space-md $space-md;
+    display: flex;
+    flex-direction: column;
+    gap: 8rpx;
+    flex: 1;
+  }
+
+  &__title {
+    font-size: $text-sm;
+    font-weight: 600;
+    color: $text-primary;
+    @include ellipsis(1);
+  }
+
+  &__desc {
+    font-size: 22rpx;
+    color: $text-muted;
+    line-height: 1.45;
+    @include ellipsis(2);
+  }
+
+  &__foot {
+    @include flex-between;
+    margin-top: auto;
+    padding-top: 8rpx;
+    font-size: 20rpx;
+    color: $text-muted;
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "preorder-bag-drawer": "/components/sales/preorder-bag-drawer/index",
+    "notification-drawer": "/components/sales/notification-drawer/index"
+  }
+}

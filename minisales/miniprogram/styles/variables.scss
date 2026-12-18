@@ -1,104 +1,156 @@
 /**
- * 设计令牌 - 与 Web 端保持一致的设计系统
- * 使用 CSS 变量便于主题切换
+ * B1OCK Index 销售端小程序设计令牌单一真源（Editorial Ivory / Obsidian）
+ * 与 Web 端 src/styles/tokens/sales-editorial.css 及 docs/design-system/minisales-token-contract.md 严格对齐。
+ * 全部语义颜色经 CSS Custom Properties 派生，自动响应微信 darkmode 深浅色切换。
  */
 
-// 颜色变量
-$color-primary: #3b82f6;
-$color-primary-hover: #2563eb;
-$color-danger: #ef4444;
-$color-success: #22c55e;
-$color-warning: #f59e0b;
+// ============================================================================
+// 语义画布与表面（Surface）
+// ============================================================================
+$surface-page: var(--surface-page, #faf8f5);
+$surface-card: var(--surface-card, #ffffff);
+$surface-muted: var(--surface-muted, #f3f0ea);
+$surface-hover: var(--surface-hover, #efebe3);
+$surface-active: var(--surface-active, #e7e1d6);
+$surface-secondary: var(--surface-secondary, #f5f2ec);
+$surface-elevated: var(--surface-elevated, #ffffff);
+$surface-photo: var(--surface-photo, #ece7df);
+$surface-frosted-nav: var(--surface-frosted-nav, rgba(250, 248, 245, 0.92));
+$surface-frosted-pill: var(--surface-frosted-pill, rgba(255, 255, 255, 0.9));
+$surface-media-badge: var(--surface-media-badge, rgba(20, 18, 16, 0.74));
+$surface-media-badge-ink: var(--surface-media-badge-ink, #faf8f5);
 
-// 文字颜色
-$text-main: #1f2937;
-$text-secondary: #6b7280;
-$text-muted: #9ca3af;
+// ============================================================================
+// 语义边框（Border）
+// ============================================================================
+$border-default: var(--border-default, #eae5dd);
+$border-subtle: var(--border-subtle, #f0ece5);
+$border-hover: var(--border-hover, #d8d0c4);
+$border-strong: var(--border-strong, #bdb4a6);
+$border-control: var(--border-control, #8f8880);
 
-// 背景颜色
-$bg-page: #f5f5f5;
-$bg-card: #ffffff;
-$color-white: #ffffff; // Used for text/icons on dark backgrounds
-$bg-hover: #f3f4f6;
-$bg-subtle: #f8fafc;
-$bg-info-subtle: #eef2ff;
+// ============================================================================
+// 语义文字与品牌主色（Text & Brand Ink）
+// ============================================================================
+$brand-primary: var(--brand-primary, #141413);
+$brand-primary-hover: var(--brand-primary-hover, #2d2c2a);
+$brand-primary-soft: var(--brand-primary-soft, #f3f0ea);
+$brand-primary-text: var(--brand-primary-text, #141413);
 
-// 边框
-$border-color: #e5e7eb;
-$border-strong: #dbe5f0;
-$border-radius: 16rpx;
-$border-radius-lg: 24rpx;
-$border-radius-pill: 999rpx;
+$text-primary: var(--text-primary, #141413);
+$text-secondary: var(--text-secondary, #524e49);
+$text-muted: var(--text-muted, #6c6760);
+$text-inverse: var(--text-inverse, #ffffff);
 
-// 间距
-$spacing-xs: 8rpx;
-$spacing-sm: 16rpx;
-$spacing-md: 24rpx;
-$spacing-lg: 32rpx;
-$spacing-xl: 48rpx;
+// 香槟金品牌点缀（通知红点/预订数量胶囊/峰值图表）
+$accent-gold: var(--accent-gold, #b8935a);
+$accent-gold-deep: var(--accent-gold-deep, #7e602f);
+$accent-gold-soft: var(--accent-gold-soft, #f7efe2);
+$accent-gold-border: var(--accent-gold-border, #e5d4b6);
 
-// 字体大小
-$font-size-xs: 22rpx;
-$font-size-sm: 24rpx;
-$font-size-base: 28rpx;
-$font-size-lg: 32rpx;
-$font-size-xl: 36rpx;
-$font-size-2xl: 44rpx;
+// ============================================================================
+// 状态语义 Tone 契约（primary / success / warning / danger / info / neutral）
+// WCAG AA >= 4.5:1
+// ============================================================================
+$tone-primary-ink: var(--tone-primary-ink, #141413);
+$tone-primary-surface: var(--tone-primary-surface, #f3f0ea);
+$tone-primary-border: var(--tone-primary-border, #d8d0c4);
 
-// 阴影
-$shadow-sm: 0 2rpx 8rpx rgba(0, 0, 0, 0.05);
-$shadow-md: 0 4rpx 16rpx rgba(0, 0, 0, 0.1);
-$shadow-lg: $shadow-overlay;
-$shadow-overlay: 0 20rpx 48rpx rgba(15, 23, 42, 0.18);
+$tone-success-ink: var(--tone-success-ink, #2f6f4e);
+$tone-success-surface: var(--tone-success-surface, #edf6f0);
+$tone-success-border: var(--tone-success-border, #cce5d5);
 
-// 壳层与覆盖层
-$shell-surface-bg: linear-gradient(180deg, $bg-card 0%, $bg-subtle 100%);
-$surface-shell-gradient-start: $bg-card;
-$surface-shell-gradient-end: $bg-subtle;
-$surface-panel-bg: $bg-card;
-$surface-panel-border: $border-color;
-$surface-panel-muted-bg: $bg-subtle;
-$shell-action-bg: $bg-info-subtle;
-$shell-action-neutral-bg: $bg-hover;
-$shell-action-color: $text-main;
-$shell-notify-bg: $bg-hover;
-$shell-badge-bg: $color-danger;
-$shell-tab-bg: $status-void-bg;
-$shell-tab-color: $text-main;
-$shell-tab-active-bg: $color-primary;
-$shell-tab-active-color: $color-white;
-$overlay-mask: rgba(15, 23, 42, 0.28);
+$tone-warning-ink: var(--tone-warning-ink, #8c5f1d);
+$tone-warning-surface: var(--tone-warning-surface, #fbf3e4);
+$tone-warning-border: var(--tone-warning-border, #ebd8b4);
 
-// 状态卡片颜色
-$card-blue-bg: #eff6ff;
-$card-blue-border: #bfdbfe;
-$card-blue-text: #3b82f6;
-$card-blue-accent: #1d4ed8;
+$tone-danger-ink: var(--tone-danger-ink, #9e3a36);
+$tone-danger-surface: var(--tone-danger-surface, #fceeeb);
+$tone-danger-border: var(--tone-danger-border, #f1cdc7);
 
-$card-green-bg: #f0fdf4;
-$card-green-border: #bbf7d0;
-$card-green-text: #22c55e;
-$card-green-accent: #15803d;
+$tone-info-ink: var(--tone-info-ink, #3d4f65);
+$tone-info-dot: var(--tone-info-dot, #4b5d73);
+$tone-info-surface: var(--tone-info-surface, #eef2f6);
+$tone-info-border: var(--tone-info-border, #d5dfe9);
 
-$card-purple-bg: #faf5ff;
-$card-purple-border: #e9d5ff;
-$card-purple-text: #a855f7;
-$card-purple-accent: #7c3aed;
+$tone-neutral-ink: var(--tone-neutral-ink, #6c6760);
+$tone-neutral-surface: var(--tone-neutral-surface, #f3f0ea);
+$tone-neutral-border: var(--tone-neutral-border, #eae5dd);
 
-// 订单状态颜色
-$status-pending: #f59e0b;
-$status-pending-bg: #fef3c7;
-$status-confirmed: #3b82f6;
-$status-confirmed-bg: #dbeafe;
-$status-production: #8b5cf6;
-$status-production-bg: #ede9fe;
-$status-shipping: #06b6d4;
-$status-shipping-bg: #cffafe;
-$status-arrived: #10b981;
-$status-arrived-bg: #d1fae5;
-$status-delivered: #22c55e;
-$status-delivered-bg: #dcfce7;
-$status-rejected: #ef4444;
-$status-rejected-bg: #fee2e2;
-$status-void: #6b7280;
-$status-void-bg: #e5e7eb;
+// ============================================================================
+// 浮层遮罩与投影（Overlay & Elevation）
+// ============================================================================
+$overlay-mask: var(--overlay-mask, rgba(20, 20, 19, 0.42));
+$overlay-mask-soft: var(--overlay-mask-soft, rgba(20, 20, 19, 0.28));
+$shadow-card: var(--shadow-card, 0 8rpx 40rpx rgba(20, 20, 19, 0.03));
+$shadow-stuck-header: var(--shadow-stuck-header, 0 12rpx 40rpx rgba(20, 20, 19, 0.055));
+$shadow-bottom-bar: var(--shadow-bottom-bar, 0 -8rpx 48rpx rgba(20, 20, 19, 0.06));
+$shadow-overlay: var(--shadow-overlay, 0 20rpx 60rpx rgba(20, 20, 19, 0.14));
+
+// ============================================================================
+// 15 种时尚色卡（Fashion Swatch Tokens）
+// ============================================================================
+$swatch-obsidian: #181817;
+$swatch-caramel: #9b6b3e;
+$swatch-ivory: #f5f2eb;
+$swatch-oat: #dfd7c8;
+$swatch-champagne: #d7b781;
+$swatch-charcoal: #4a4a48;
+$swatch-burgundy: #6c2732;
+$swatch-navy: #243347;
+$swatch-forest: #2e483c;
+$swatch-blush: #d9b6b0;
+$swatch-taupe: #8f8478;
+$swatch-khaki: #b8a484;
+$swatch-apricot: #e6c7a8;
+$swatch-plum: #5d3f59;
+$swatch-terracotta: #b55b3c;
+
+// ============================================================================
+// 间距阶梯（Spacing, 375px = 750rpx 基准）
+// ============================================================================
+$space-2xs: 6rpx;
+$space-xs: 10rpx;
+$space-sm: 16rpx;
+$space-md: 24rpx;
+$space-lg: 32rpx;
+$space-xl: 44rpx;
+$space-2xl: 64rpx;
+
+// ============================================================================
+// 圆角阶梯（Radius）
+// ============================================================================
+$radius-xs: 8rpx;
+$radius-sm: 12rpx;
+$radius-md: 16rpx;
+$radius-lg: 24rpx;
+$radius-xl: 32rpx;
+$radius-pill: 9999rpx;
+
+// ============================================================================
+// 字体与字阶（Typography）
+// ============================================================================
+$font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', Arial, sans-serif;
+$font-serif: 'Songti SC', 'Noto Serif SC', Georgia, serif;
+$font-mono: 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace;
+
+$text-2xs: 20rpx;
+$text-xs: 24rpx;
+$text-sm: 28rpx;
+$text-base: 30rpx;
+$text-lg: 34rpx;
+$text-xl: 40rpx;
+$text-2xl: 48rpx;
+
+// ============================================================================
+// 层级（Z-Index）
+// ============================================================================
+$z-sticky: 30;
+$z-bottom-bar: 40;
+$z-tab-bar: 50;
+$z-drawer: 80;
+$z-modal: 100;
+$z-privacy: 120;
+
+// 底部导航与安全区预留高度
+$tab-bar-content-height: 112rpx;

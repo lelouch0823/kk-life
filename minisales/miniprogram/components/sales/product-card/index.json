@@ -1,0 +1,9 @@
+{
+  "component": true,
+  "styleIsolation": "isolated",
+  "usingComponents": {
+    "editorial-icon": "../../ui/editorial-icon/index",
+    "status-badge": "../../ui/status-badge/index",
+    "color-swatch": "../../ui/color-swatch/index"
+  }
+}

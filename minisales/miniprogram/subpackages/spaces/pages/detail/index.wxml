@@ -1,0 +1,223 @@
+<view class="sdetail-page">
+  <nav-header
+    title="{{detail ? detail.name : '共享空间'}}"
+    subtitle="{{detail ? detail.templateMeta.label : ''}}"
+    showBack="{{true}}"
+  />
+
+  <state-panel wx:if="{{loading}}" type="loading" title="正在加载空间内容…" />
+  <state-panel
+    wx:elif="{{error || !detail}}"
+    type="error"
+    title="空间加载失败"
+    description="{{error || '未找到该共享空间'}}"
+    actionText="重试"
+    bind:action="onRetry"
+  />
+
+  <view wx:else class="sdetail-body">
+    <!-- ================= 模板 1：Product 商品空间 ================= -->
+    <block wx:if="{{detail.template === 'product'}}">
+      <view wx:if="{{detail.imageFiles.length > 0}}" class="prod-gallery">
+        <swiper
+          class="prod-swiper"
+          current="{{swiperIndex}}"
+          circular="{{detail.imageFiles.length > 1}}"
+          bindchange="onSwiperChange"
+        >
+          <swiper-item
+            wx:for="{{detail.imageFiles}}"
+            wx:key="id"
+            data-index="{{index}}"
+            bindtap="onPreviewImage"
+          >
+            <image class="prod-swiper__img" src="{{item.resolvedUrl}}" mode="aspectFit" />
+          </swiper-item>
+        </swiper>
+        <view wx:if="{{detail.imageFiles.length > 1}}" class="prod-counter tabular-nums">
+          {{swiperIndex + 1}} / {{detail.imageFiles.length}}
+        </view>
+      </view>
+
+      <view class="editorial-card info-card">
+        <view class="info-card__head">
+          <status-badge label="{{detail.templateMeta.label}}" tone="{{detail.templateMeta.tone}}" size="xs" />
+          <text class="info-card__price tabular-nums">{{priceText || '咨询获取价'}}</text>
+        </view>
+        <text class="info-card__title font-serif">{{detail.name}}</text>
+        <text wx:if="{{detail.description}}" class="info-card__desc">{{detail.description}}</text>
+
+        <view wx:if="{{detail.specs.length > 0}}" class="kv-list">
+          <view wx:for="{{detail.specs}}" wx:key="label" class="kv-row">
+            <text class="kv-row__k">{{item.label}}</text>
+            <text class="kv-row__v">{{item.value}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{detail.docFiles.length > 0}}" class="editorial-card doc-card">
+        <text class="section-title font-serif">产品资料与 PDF ({{detail.docFiles.length}})</text>
+        <view class="doc-list">
+          <view
+            wx:for="{{detail.docFiles}}"
+            wx:key="id"
+            class="doc-row"
+            data-url="{{item.url}}"
+            data-name="{{item.name}}"
+            bindtap="onOpenDoc"
+          >
+            <editorial-icon name="document" size="sm" tone="gold" />
+            <view class="doc-row__info">
+              <text class="doc-row__name">{{item.name}}</text>
+              <text wx:if="{{item.sizeLabel}}" class="doc-row__meta tabular-nums">{{item.sizeLabel}}</text>
+            </view>
+            <editorial-icon name="chevron-right" size="xs" tone="muted" />
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- ================= 模板 2：Collection 合集空间 ================= -->
+    <block wx:elif="{{detail.template === 'collection'}}">
+      <view class="editorial-card info-card">
+        <status-badge label="{{detail.templateMeta.label}}" tone="{{detail.templateMeta.tone}}" size="xs" />
+        <text class="info-card__title font-serif">{{detail.name}}</text>
+        <text wx:if="{{detail.description}}" class="info-card__desc">{{detail.description}}</text>
+      </view>
+
+      <view wx:if="{{detail.subspaces.length > 0}}" class="subspaces-grid">
+        <view
+          wx:for="{{detail.subspaces}}"
+          wx:key="id"
+          class="sub-card"
+          data-id="{{item.id}}"
+          bindtap="onOpenSubspace"
+        >
+          <view class="sub-card__media">
+            <image wx:if="{{item.coverUrl}}" class="sub-card__img" src="{{item.coverUrl}}" mode="aspectFit" lazy-load="{{true}}" />
+            <editorial-icon wx:else name="spaces" size="lg" tone="muted" />
+            <view class="sub-card__badge">{{item.templateMeta.label}}</view>
+          </view>
+          <view class="sub-card__body">
+            <text class="sub-card__title font-serif">{{item.name}}</text>
+            <text class="sub-card__meta tabular-nums">{{item.fileCount}} 个文件</text>
+          </view>
+        </view>
+      </view>
+
+      <state-panel
+        wx:elif="{{detail.files.length === 0}}"
+        type="empty"
+        icon="spaces"
+        title="合集暂无子空间"
+        compact="{{true}}"
+      />
+    </block>
+
+    <!-- ================= 模板 3：Document 文档库 ================= -->
+    <block wx:elif="{{detail.template === 'document'}}">
+      <view class="editorial-card info-card">
+        <status-badge label="{{detail.templateMeta.label}}" tone="{{detail.templateMeta.tone}}" size="xs" />
+        <text class="info-card__title font-serif">{{detail.name}}</text>
+        <text wx:if="{{detail.description}}" class="info-card__desc">{{detail.description}}</text>
+      </view>
+
+      <view class="editorial-card doc-card">
+        <text class="section-title font-serif">文档列表 ({{detail.files.length}})</text>
+        <state-panel wx:if="{{detail.files.length === 0}}" type="empty" icon="document" title="暂无文档" compact="{{true}}" />
+        <view wx:else class="doc-list">
+          <view
+            wx:for="{{detail.files}}"
+            wx:key="id"
+            class="doc-row"
+            data-url="{{item.url}}"
+            data-name="{{item.name}}"
+            data-index="{{index}}"
+            bindtap="{{item.isImage ? 'onPreviewImage' : 'onOpenDoc'}}"
+          >
+            <editorial-icon name="{{item.isImage ? 'image' : 'document'}}" size="sm" tone="primary" />
+            <view class="doc-row__info">
+              <text class="doc-row__name">{{item.name}}</text>
+              <text wx:if="{{item.sizeLabel}}" class="doc-row__meta tabular-nums">{{item.sizeLabel}}</text>
+            </view>
+            <text class="doc-row__action">打开</text>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- ================= 模板 4：Gallery / Portfolio 画廊与作品集 ================= -->
+    <block wx:else>
+      <view class="editorial-card info-card">
+        <status-badge label="{{detail.templateMeta.label}}" tone="{{detail.templateMeta.tone}}" size="xs" />
+        <text class="info-card__title font-serif">{{detail.name}}</text>
+        <text wx:if="{{detail.description}}" class="info-card__desc">{{detail.description}}</text>
+      </view>
+
+      <view wx:if="{{detail.imageFiles.length > 0}}" class="gallery-grid">
+        <view
+          wx:for="{{detail.imageFiles}}"
+          wx:key="id"
+          class="gallery-tile"
+          data-index="{{index}}"
+          bindtap="onPreviewImage"
+        >
+          <image class="gallery-tile__img" src="{{item.resolvedUrl}}" mode="aspectFit" lazy-load="{{true}}" />
+        </view>
+      </view>
+
+      <view wx:if="{{detail.docFiles.length > 0}}" class="editorial-card doc-card">
+        <text class="section-title font-serif">附带文档 ({{detail.docFiles.length}})</text>
+        <view class="doc-list">
+          <view
+            wx:for="{{detail.docFiles}}"
+            wx:key="id"
+            class="doc-row"
+            data-url="{{item.url}}"
+            data-name="{{item.name}}"
+            bindtap="onOpenDoc"
+          >
+            <editorial-icon name="document" size="sm" tone="secondary" />
+            <view class="doc-row__info">
+              <text class="doc-row__name">{{item.name}}</text>
+              <text wx:if="{{item.sizeLabel}}" class="doc-row__meta tabular-nums">{{item.sizeLabel}}</text>
+            </view>
+            <text class="doc-row__action">打开</text>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{detail.subspaces.length > 0}}" class="editorial-card doc-card">
+        <text class="section-title font-serif">下级子空间 ({{detail.subspaces.length}})</text>
+        <view class="subspaces-grid subspaces-grid--inline">
+          <view
+            wx:for="{{detail.subspaces}}"
+            wx:key="id"
+            class="sub-card"
+            data-id="{{item.id}}"
+            bindtap="onOpenSubspace"
+          >
+            <view class="sub-card__media">
+              <image wx:if="{{item.coverUrl}}" class="sub-card__img" src="{{item.coverUrl}}" mode="aspectFit" />
+              <editorial-icon wx:else name="spaces" size="lg" tone="muted" />
+            </view>
+            <view class="sub-card__body">
+              <text class="sub-card__title font-serif">{{item.name}}</text>
+              <text class="sub-card__meta tabular-nums">{{item.fileCount}} 个文件</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <state-panel
+        wx:if="{{detail.files.length === 0 && detail.subspaces.length === 0}}"
+        type="empty"
+        icon="image"
+        title="该空间暂未绑定素材"
+        compact="{{true}}"
+      />
+    </block>
+  </view>
+
+  <privacy-modal />
+</view>

@@ -1,0 +1,81 @@
+<view wx:if="{{product}}" class="pcard pcard--{{mode}}" bindtap="onCardTap">
+  <view class="pcard__media">
+    <image
+      wx:if="{{product.primaryImageUrl}}"
+      class="pcard__img"
+      src="{{product.primaryImageUrl}}"
+      mode="aspectFit"
+      lazy-load="{{true}}"
+    />
+    <view wx:else class="pcard__placeholder">
+      <editorial-icon name="image" size="lg" tone="muted" />
+    </view>
+
+    <view wx:if="{{rank > 0}}" class="pcard__rank tabular-nums">#{{rank}}</view>
+
+    <view class="pcard__stock-pill">
+      <status-badge label="{{product.stockBadge.label}}" tone="{{product.stockBadge.tone}}" dot="{{true}}" size="xs" />
+    </view>
+
+    <view
+      class="pcard__fav-btn {{favorited ? 'pcard__fav-btn--active' : ''}}"
+      catchtap="onToggleFavorite"
+      aria-label="{{favorited ? '取消收藏' : '加入收藏'}}"
+    >
+      <editorial-icon
+        name="{{favorited ? 'heart-filled' : 'heart'}}"
+        size="sm"
+        tone="{{favorited ? 'danger' : 'primary'}}"
+      />
+    </view>
+
+    <view wx:if="{{product.visualMatch}}" class="pcard__visual-badge">
+      <status-badge label="{{product.visualMatch.badge.label}}" tone="{{product.visualMatch.badge.tone}}" size="xs" />
+    </view>
+  </view>
+
+  <view class="pcard__body">
+    <view class="pcard__eyebrow">
+      <text class="pcard__brand">{{product.brand || product.category || 'B1OCK'}}</text>
+      <text wx:if="{{product.series}}" class="pcard__series">· {{product.series}}</text>
+    </view>
+
+    <text class="pcard__title">{{product.name}}</text>
+
+    <view wx:if="{{product.displayCodeValue}}" class="pcard__code-row">
+      <text class="pcard__code-label">{{product.displayCodeLabel}}</text>
+      <text class="pcard__code-val tabular-nums">{{product.displayCodeValue}}</text>
+      <text wx:if="{{product.extraCodeCount > 0}}" class="pcard__code-extra tabular-nums">+{{product.extraCodeCount}}</text>
+    </view>
+
+    <view wx:if="{{product.colorSwatches.length > 0}}" class="pcard__swatches">
+      <color-swatch
+        wx:for="{{product.colorSwatches}}"
+        wx:key="label"
+        label="{{item.label}}"
+        size="xs"
+      />
+      <text wx:if="{{product.variantCount > product.colorSwatches.length}}" class="pcard__swatch-more tabular-nums">
+        +{{product.variantCount - product.colorSwatches.length}}
+      </text>
+    </view>
+
+    <view class="pcard__footer">
+      <view class="pcard__price tabular-nums">
+        <block wx:if="{{product.priceFormatted}}">
+          <text class="pcard__price-sym">{{product.priceFormatted.symbol}}</text>
+          <text class="pcard__price-int">{{product.priceFormatted.intPart}}</text>
+          <text wx:if="{{product.priceFormatted.decPart}}" class="pcard__price-dec">{{product.priceFormatted.decPart}}</text>
+        </block>
+        <text wx:else class="pcard__price-empty">询价</text>
+      </view>
+
+      <view
+        class="pcard__cta {{product.singleVariant ? 'pcard__cta--primary' : 'pcard__cta--ghost'}}"
+        catchtap="onQuickAction"
+      >
+        <text>{{product.singleVariant ? '+ 加预订' : '选规格'}}</text>
+      </view>
+    </view>
+  </view>
+</view>

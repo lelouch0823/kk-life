@@ -1,0 +1,230 @@
+@import '../../../styles/variables.scss';
+@import '../../../styles/mixins.scss';
+
+.pcard {
+  @include editorial-card;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.16s ease;
+
+  &:active {
+    transform: scale(0.99);
+  }
+
+  &--list {
+    flex-direction: row;
+    padding: $space-sm;
+    gap: $space-md;
+  }
+
+  &__media {
+    position: relative;
+    width: 100%;
+    padding-top: 100%;
+    background: $surface-photo;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  &--list &__media {
+    width: 220rpx;
+    height: 220rpx;
+    padding-top: 0;
+    border-radius: $radius-md;
+  }
+
+  &__img,
+  &__placeholder {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  &__img {
+    padding: 16rpx;
+  }
+
+  &__placeholder {
+    @include flex-center;
+  }
+
+  &__rank {
+    position: absolute;
+    top: 12rpx;
+    left: 12rpx;
+    padding: 4rpx 12rpx;
+    border-radius: $radius-pill;
+    background: $surface-media-badge;
+    color: $surface-media-badge-ink;
+    font-size: 20rpx;
+    font-weight: 600;
+  }
+
+  &__stock-pill {
+    position: absolute;
+    left: 12rpx;
+    bottom: 12rpx;
+    max-width: calc(100% - 24rpx);
+  }
+
+  &__visual-badge {
+    position: absolute;
+    top: 12rpx;
+    left: 12rpx;
+  }
+
+  &__fav-btn {
+    position: absolute;
+    top: 12rpx;
+    right: 12rpx;
+    @include flex-center;
+    width: 56rpx;
+    height: 56rpx;
+    border-radius: $radius-pill;
+    background: $surface-frosted-pill;
+    border: 1rpx solid $border-default;
+    transition: transform 0.16s ease;
+
+    &:active {
+      transform: scale(0.9);
+    }
+  }
+
+  &__body {
+    padding: $space-sm $space-sm $space-md;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    gap: 8rpx;
+  }
+
+  &--list &__body {
+    padding: 4rpx 0;
+    justify-content: space-between;
+  }
+
+  &__eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 6rpx;
+    font-size: $text-2xs;
+    color: $text-muted;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    @include ellipsis(1);
+  }
+
+  &__brand {
+    font-weight: 600;
+    color: $text-secondary;
+  }
+
+  &__title {
+    font-size: $text-sm;
+    font-weight: 500;
+    color: $text-primary;
+    line-height: 1.38;
+    min-height: 76rpx;
+    @include ellipsis(2);
+  }
+
+  &--list &__title {
+    min-height: auto;
+  }
+
+  &__code-row {
+    display: flex;
+    align-items: center;
+    gap: 6rpx;
+    font-size: 20rpx;
+    color: $text-muted;
+  }
+
+  &__code-label {
+    padding: 2rpx 8rpx;
+    border-radius: $radius-xs;
+    background: $surface-muted;
+    color: $text-secondary;
+    flex-shrink: 0;
+  }
+
+  &__code-val {
+    @include ellipsis(1);
+    color: $text-secondary;
+  }
+
+  &__code-extra {
+    color: $accent-gold-deep;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  &__swatches {
+    display: flex;
+    align-items: center;
+    gap: 8rpx;
+    margin-top: 2rpx;
+  }
+
+  &__swatch-more {
+    font-size: 20rpx;
+    color: $text-muted;
+  }
+
+  &__footer {
+    margin-top: auto;
+    padding-top: 8rpx;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8rpx;
+  }
+
+  &__price {
+    color: $text-primary;
+    font-weight: 600;
+    line-height: 1.1;
+  }
+
+  &__price-sym {
+    font-size: 22rpx;
+    margin-right: 2rpx;
+  }
+
+  &__price-int {
+    font-size: 30rpx;
+  }
+
+  &__price-dec {
+    font-size: 22rpx;
+    color: $text-secondary;
+  }
+
+  &__price-empty {
+    font-size: $text-xs;
+    color: $text-muted;
+    font-weight: 400;
+  }
+
+  &__cta {
+    padding: 8rpx 16rpx;
+    border-radius: $radius-pill;
+    font-size: 22rpx;
+    font-weight: 500;
+    flex-shrink: 0;
+
+    &--primary {
+      background: $brand-primary;
+      color: $text-inverse;
+    }
+
+    &--ghost {
+      background: $surface-muted;
+      color: $text-primary;
+      border: 1rpx solid $border-default;
+    }
+  }
+}

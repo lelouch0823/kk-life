@@ -1,0 +1,69 @@
+<view class="cp-page">
+  <nav-header
+    title="修改密码"
+    subtitle="{{forced ? '首次登录或密码已被重置' : '账号安全设置'}}"
+    showBack="{{!forced}}"
+  />
+
+  <view class="cp-body">
+    <view class="cp-card">
+      <view wx:if="{{forced}}" class="cp-notice">
+        <editorial-icon name="lock" size="sm" tone="warning" />
+        <text class="cp-notice__text">为保障工作台安全，请先设置新的个人登录密码，修改完成后其他设备将自动下线。</text>
+      </view>
+
+      <view wx:if="{{error}}" class="cp-error">
+        <editorial-icon name="alert" size="sm" tone="danger" />
+        <text class="cp-error__text">{{error}}</text>
+      </view>
+
+      <view class="cp-field">
+        <text class="cp-label">当前密码</text>
+        <input
+          class="editorial-input"
+          password="{{true}}"
+          value="{{currentPassword}}"
+          placeholder="请输入当前密码"
+          data-field="currentPassword"
+          bindinput="onInput"
+        />
+      </view>
+
+      <view class="cp-field">
+        <text class="cp-label">新密码（至少 6 位）</text>
+        <input
+          class="editorial-input"
+          password="{{true}}"
+          value="{{newPassword}}"
+          placeholder="请输入新密码"
+          data-field="newPassword"
+          bindinput="onInput"
+        />
+      </view>
+
+      <view class="cp-field">
+        <text class="cp-label">确认新密码</text>
+        <input
+          class="editorial-input"
+          password="{{true}}"
+          value="{{confirmPassword}}"
+          placeholder="请再次输入新密码"
+          data-field="confirmPassword"
+          bindinput="onInput"
+          bindconfirm="onSubmit"
+        />
+      </view>
+
+      <button
+        class="editorial-btn editorial-btn--primary editorial-btn--block cp-submit {{loading ? 'editorial-btn--disabled' : ''}}"
+        bindtap="onSubmit"
+      >
+        {{loading ? '正在提交…' : '确认修改密码'}}
+      </button>
+
+      <button wx:if="{{forced}}" class="editorial-btn editorial-btn--ghost editorial-btn--block" bindtap="onLogout">
+        切换其他账号登录
+      </button>
+    </view>
+  </view>
+</view>

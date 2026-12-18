@@ -1,141 +1,94 @@
 @import '../../../styles/variables.scss';
 @import '../../../styles/mixins.scss';
 
-.drawer {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-}
-
-.drawer__mask {
-  position: absolute;
-  inset: 0;
-  background: $overlay-mask;
-}
-
-.drawer__panel {
-  position: absolute;
-  right: 24rpx;
-  top: 140rpx;
-  width: calc(100vw - 48rpx);
-  max-height: 70vh;
-  border-radius: 24rpx;
-  border: 1rpx solid $border-color;
-  background: $bg-card;
-  box-shadow: $shadow-overlay;
-  overflow: hidden;
-}
-
-.drawer__header {
+.notify-header-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 20rpx 24rpx;
-  border-bottom: 1rpx solid $border-color;
-  background: $bg-subtle;
+  gap: 10rpx;
 }
 
-.drawer__title {
-  font-size: $font-size-base;
-  font-weight: 600;
-  color: $text-main;
-}
-
-.drawer__actions {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-}
-
-.drawer__mark-all {
-  font-size: $font-size-xs;
-  color: $color-primary;
-}
-
-.drawer__close {
-  width: 44rpx;
-  height: 44rpx;
-  border-radius: 999rpx;
-  display: flex;
+.notify-action-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: $bg-hover;
-  color: $text-main;
+  padding: 10rpx 18rpx;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  color: $text-secondary;
+  font-size: $text-2xs;
 }
 
-.drawer__body {
-  min-height: 160rpx;
-  max-height: calc(70vh - 84rpx);
+.notify-content {
+  padding: $space-sm $space-lg $space-xl;
 }
 
-.drawer__state {
-  min-height: 200rpx;
-  padding: 24rpx;
+.notify-list {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
+  gap: $space-sm;
 }
 
-.drawer__state--error {
-  color: $status-rejected;
-}
-
-.drawer__state-text {
-  font-size: $font-size-sm;
-  color: $text-secondary;
-}
-
-.drawer__retry {
-  margin-top: 14rpx;
-  padding: 8rpx 20rpx;
-  border-radius: 999rpx;
-  font-size: $font-size-xs;
-  color: $status-rejected;
-  background: $status-rejected-bg;
-}
-
-.drawer__list {
-  max-height: calc(70vh - 84rpx);
-}
-
-.drawer__item {
-  padding: 20rpx 24rpx;
-  border-bottom: 1rpx solid $border-color;
-}
-
-.drawer__item--unread {
-  background: $card-blue-bg;
-}
-
-.drawer__item-main {
+.notify-item {
+  padding: $space-md;
+  border-radius: $radius-lg;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16rpx;
-}
+  flex-direction: column;
+  gap: 8rpx;
 
-.drawer__item-title {
-  min-width: 0;
-  flex: 1;
-  font-size: $font-size-sm;
-  font-weight: 600;
-  color: $text-main;
-  @include text-ellipsis;
-}
+  &--unread {
+    background: $accent-gold-soft;
+    border-color: $accent-gold-border;
+  }
 
-.drawer__item-time {
-  flex-shrink: 0;
-  font-size: 20rpx;
-  color: $text-muted;
-}
+  &__top {
+    @include flex-between;
+    gap: $space-sm;
+  }
 
-.drawer__item-content {
-  margin-top: 6rpx;
-  display: block;
-  font-size: $font-size-xs;
-  line-height: 1.5;
-  color: $text-secondary;
-  @include text-ellipsis-multi(2);
+  &__title-row {
+    display: flex;
+    align-items: center;
+    gap: 10rpx;
+    min-width: 0;
+    flex: 1;
+  }
+
+  &__dot {
+    width: 14rpx;
+    height: 14rpx;
+    border-radius: $radius-pill;
+    background: $accent-gold-deep;
+    flex-shrink: 0;
+  }
+
+  &__title {
+    font-size: $text-sm;
+    font-weight: 600;
+    color: $text-primary;
+    @include ellipsis(1);
+  }
+
+  &__time {
+    font-size: $text-2xs;
+    color: $text-muted;
+    flex-shrink: 0;
+  }
+
+  &__desc {
+    font-size: $text-xs;
+    color: $text-secondary;
+    line-height: 1.5;
+  }
+
+  &__link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4rpx;
+    font-size: $text-2xs;
+    font-weight: 600;
+    color: $accent-gold-deep;
+    margin-top: 4rpx;
+  }
 }

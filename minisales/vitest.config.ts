@@ -5,5 +5,6 @@ export default defineConfig({
     environment: 'node',
     globals: true,
     setupFiles: ['tests/setup/wx.ts'],
+    include: ['tests/unit/**/*.test.ts'],
   },
 });

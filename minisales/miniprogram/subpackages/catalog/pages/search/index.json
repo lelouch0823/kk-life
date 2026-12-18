@@ -1,0 +1,7 @@
+{
+  "usingComponents": {
+    "product-card": "/components/sales/product-card/index",
+    "filter-drawer": "/components/sales/filter-drawer/index",
+    "preorder-bag-drawer": "/components/sales/preorder-bag-drawer/index"
+  }
+}

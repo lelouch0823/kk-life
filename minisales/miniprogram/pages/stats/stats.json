@@ -1,8 +1,0 @@
-{
-  "navigationStyle": "custom",
-  "enablePullDownRefresh": true,
-  "usingComponents": {
-    "sales-state-panel": "../../components/sales/state-panel/index",
-    "sales-stats-metric": "../../components/sales/stats-metric/index"
-  }
-}

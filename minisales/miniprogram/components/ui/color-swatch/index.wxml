@@ -1,0 +1,1 @@
+<view class="swatch swatch--{{size}} swatch--{{swatchKey}} {{lightBorder ? 'swatch--light-border' : ''}} {{active ? 'swatch--active' : ''}}"></view>

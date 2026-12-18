@@ -1,0 +1,26 @@
+<view class="state-panel {{compact ? 'state-panel--compact' : ''}}">
+  <block wx:if="{{type === 'loading'}}">
+    <view class="state-panel__spinner"></view>
+    <text class="state-panel__title">{{title || '正在加载…'}}</text>
+    <text wx:if="{{description}}" class="state-panel__desc">{{description}}</text>
+  </block>
+  <block wx:else>
+    <view class="state-panel__icon-wrap state-panel__icon-wrap--{{type}}">
+      <editorial-icon
+        name="{{type === 'error' ? 'alert' : icon}}"
+        size="lg"
+        tone="{{type === 'error' ? 'danger' : 'muted'}}"
+      />
+    </view>
+    <text class="state-panel__title font-serif">{{title || (type === 'error' ? '加载失败' : '暂无内容')}}</text>
+    <text wx:if="{{description}}" class="state-panel__desc">{{description}}</text>
+    <view wx:if="{{actionText || secondaryActionText}}" class="state-panel__actions">
+      <button wx:if="{{actionText}}" class="state-panel__btn state-panel__btn--primary" bindtap="onActionTap">
+        {{actionText}}
+      </button>
+      <button wx:if="{{secondaryActionText}}" class="state-panel__btn state-panel__btn--secondary" bindtap="onSecondaryTap">
+        {{secondaryActionText}}
+      </button>
+    </view>
+  </block>
+</view>

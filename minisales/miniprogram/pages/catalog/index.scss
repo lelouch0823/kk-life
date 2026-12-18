@@ -1,0 +1,239 @@
+@import '../../styles/variables.scss';
+@import '../../styles/mixins.scss';
+
+.catalog-page {
+  min-height: 100vh;
+}
+
+.catalog-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  padding: $space-sm $space-md 12rpx;
+}
+
+.catalog-search-box {
+  flex: 1;
+  min-width: 0;
+  height: 80rpx;
+  padding: 0 $space-md;
+  border-radius: $radius-pill;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  box-shadow: $shadow-card;
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+
+  &__placeholder {
+    font-size: $text-xs;
+    color: $text-muted;
+    @include ellipsis(1);
+  }
+}
+
+.catalog-icon-btn {
+  position: relative;
+  @include flex-center;
+  width: 80rpx;
+  height: 80rpx;
+  border-radius: $radius-pill;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  box-shadow: $shadow-card;
+  flex-shrink: 0;
+
+  &:active {
+    background: $surface-hover;
+  }
+}
+
+.catalog-filter-badge {
+  position: absolute;
+  top: -4rpx;
+  right: -4rpx;
+  min-width: 30rpx;
+  height: 30rpx;
+  padding: 0 8rpx;
+  border-radius: $radius-pill;
+  background: $accent-gold-deep;
+  color: $surface-media-badge-ink;
+  font-size: 18rpx;
+  font-weight: 600;
+  line-height: 30rpx;
+  text-align: center;
+}
+
+.catalog-rail,
+.catalog-subrail {
+  width: 100%;
+  white-space: nowrap;
+}
+
+.catalog-rail__inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 12rpx;
+  padding: 10rpx $space-md;
+}
+
+.catalog-rail__sep {
+  width: 2rpx;
+  height: 28rpx;
+  background: $border-strong;
+  margin: 0 4rpx;
+}
+
+.catalog-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6rpx;
+  padding: 12rpx 24rpx;
+  border-radius: $radius-pill;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  font-size: $text-xs;
+  color: $text-secondary;
+  flex-shrink: 0;
+
+  &--active {
+    background: $brand-primary;
+    border-color: $brand-primary;
+    color: $text-inverse;
+    font-weight: 500;
+  }
+
+  &__count {
+    font-size: 20rpx;
+    opacity: 0.72;
+  }
+}
+
+.catalog-subpill {
+  display: inline-flex;
+  align-items: center;
+  padding: 8rpx 20rpx;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  font-size: 22rpx;
+  color: $text-secondary;
+  flex-shrink: 0;
+
+  &--active {
+    background: $accent-gold-soft;
+    border: 1rpx solid $accent-gold-border;
+    color: $accent-gold-deep;
+    font-weight: 600;
+  }
+}
+
+.editorial-banner {
+  margin: 12rpx $space-md $space-sm;
+  padding: $space-md $space-lg;
+  border-radius: $radius-lg;
+  background: $surface-card;
+  border: 1rpx solid $accent-gold-border;
+  box-shadow: $shadow-card;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-md;
+
+  &__left {
+    display: flex;
+    flex-direction: column;
+    gap: 6rpx;
+    min-width: 0;
+  }
+
+  &__eyebrow {
+    font-size: 18rpx;
+    letter-spacing: 0.14em;
+    color: $accent-gold-deep;
+    font-weight: 600;
+  }
+
+  &__title {
+    font-size: $text-lg;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__desc {
+    font-size: $text-2xs;
+    color: $text-muted;
+  }
+
+  &__arrow {
+    @include flex-center;
+    width: 60rpx;
+    height: 60rpx;
+    border-radius: $radius-pill;
+    background: $accent-gold-soft;
+    flex-shrink: 0;
+  }
+}
+
+.active-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10rpx;
+  padding: 8rpx $space-md $space-sm;
+}
+
+.active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 8rpx 16rpx;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  border: 1rpx solid $border-default;
+  font-size: 22rpx;
+  color: $text-primary;
+}
+
+.active-chips__reset {
+  font-size: 22rpx;
+  color: $accent-gold-deep;
+  padding: 8rpx 10rpx;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18rpx;
+  padding: 12rpx $space-md $space-md;
+}
+
+.skeleton-card {
+  @include editorial-card;
+  overflow: hidden;
+  padding-bottom: $space-md;
+
+  &__media {
+    width: 100%;
+    padding-top: 100%;
+  }
+
+  &__line {
+    height: 24rpx;
+    margin: 16rpx 16rpx 0;
+    border-radius: $radius-xs;
+
+    &--short {
+      width: 56%;
+    }
+  }
+}
+
+.catalog-more {
+  @include flex-center;
+  padding: $space-sm $space-md $space-lg;
+
+  &__end {
+    font-size: $text-2xs;
+    color: $text-muted;
+  }
+}

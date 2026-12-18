@@ -1,0 +1,321 @@
+<view class="pdetail-page fixed-footer-clearance">
+  <nav-header
+    title="{{detail ? detail.name : '商品详情'}}"
+    subtitle="{{activeVariant ? activeVariant.sku : ''}}"
+    showBack="{{true}}"
+    showBag="{{true}}"
+    bagCount="{{bagCount}}"
+    bind:openbag="onOpenBag"
+  />
+
+  <state-panel wx:if="{{loading}}" type="loading" title="正在加载商品详情…" />
+  <state-panel
+    wx:elif="{{error || !detail}}"
+    type="error"
+    title="商品详情加载失败"
+    description="{{error || '未找到该商品'}}"
+    actionText="重试"
+    bind:action="onRetry"
+  />
+
+  <block wx:else>
+    <!-- 1:1 不裁切主图画廊 -->
+    <view class="gallery-wrap">
+      <swiper
+        wx:if="{{galleryUrls.length > 0}}"
+        class="gallery-swiper"
+        current="{{galleryIndex}}"
+        circular="{{galleryUrls.length > 1}}"
+        bindchange="onSwiperChange"
+      >
+        <swiper-item wx:for="{{galleryUrls}}" wx:key="*this" bindtap="onPreviewGallery">
+          <image class="gallery-img" src="{{item}}" mode="aspectFit" />
+        </swiper-item>
+      </swiper>
+      <view wx:else class="gallery-empty">
+        <editorial-icon name="image" size="xl" tone="muted" />
+      </view>
+      <view wx:if="{{galleryUrls.length > 1}}" class="gallery-counter tabular-nums">
+        {{galleryIndex + 1}} / {{galleryUrls.length}}
+      </view>
+      <view class="gallery-fav" catchtap="onToggleFavorite" aria-label="收藏">
+        <editorial-icon name="{{favorited ? 'heart-filled' : 'heart'}}" size="sm" tone="{{favorited ? 'danger' : 'primary'}}" />
+      </view>
+    </view>
+
+    <view class="pdetail-sections">
+      <!-- 核心信息卡 -->
+      <view class="editorial-card pdetail-hero">
+        <view class="pdetail-eyebrow">
+          <text>{{detail.brand || 'B1OCK'}}</text>
+          <text wx:if="{{detail.series}}"> · {{detail.series}}</text>
+          <text wx:if="{{detail.category}}"> · {{detail.category}}</text>
+        </view>
+        <text class="pdetail-name font-serif">{{detail.name}}</text>
+
+        <view class="pdetail-price-row">
+          <view class="pdetail-price tabular-nums">
+            <block wx:if="{{activeVariant && activeVariant.priceFormatted}}">
+              <text class="pdetail-price__sym">{{activeVariant.priceFormatted.symbol}}</text>
+              <text class="pdetail-price__int">{{activeVariant.priceFormatted.intPart}}</text>
+              <text wx:if="{{activeVariant.priceFormatted.decPart}}" class="pdetail-price__dec">{{activeVariant.priceFormatted.decPart}}</text>
+            </block>
+            <block wx:elif="{{detail.priceFormatted}}">
+              <text class="pdetail-price__sym">{{detail.priceFormatted.symbol}}</text>
+              <text class="pdetail-price__int">{{detail.priceFormatted.intPart}}</text>
+              <text wx:if="{{detail.priceFormatted.decPart}}" class="pdetail-price__dec">{{detail.priceFormatted.decPart}}</text>
+            </block>
+            <text wx:else class="pdetail-price__empty">零售标价待确认</text>
+          </view>
+
+          <view class="pdetail-status-pills">
+            <status-badge
+              wx:if="{{activeVariant}}"
+              label="{{activeVariant.stockBadge.label}}"
+              tone="{{activeVariant.stockBadge.tone}}"
+              dot="{{true}}"
+              size="sm"
+            />
+            <status-badge
+              wx:if="{{activeVariant && activeVariant.replenishmentQuantity > 0}}"
+              label="在途补货 {{activeVariant.replenishmentQuantity}} 件"
+              tone="info"
+              size="sm"
+            />
+          </view>
+        </view>
+      </view>
+
+      <!-- 上游查货编码卡 -->
+      <view wx:if="{{upstreamView && (upstreamView.primary || upstreamView.fallbackCode)}}" class="editorial-card lookup-card">
+        <view class="section-head">
+          <text class="section-title">查货编码</text>
+          <text wx:if="{{upstreamView.history.length > 0}}" class="lookup-toggle" bindtap="onToggleHistory">
+            {{historyExpanded ? '收起历史批次' : '历史批次 (+' + upstreamView.history.length + ')'}}
+          </text>
+        </view>
+
+        <block wx:if="{{upstreamView.primary}}">
+          <view wx:if="{{upstreamView.primary.systemCode}}" class="lookup-row">
+            <view class="lookup-row__left">
+              <text class="lookup-row__label">系统款号</text>
+              <text class="lookup-row__code tabular-nums">{{upstreamView.primary.systemCode}}</text>
+            </view>
+            <view
+              class="lookup-copy-btn"
+              data-code="{{upstreamView.primary.systemCode}}"
+              data-label="系统款号"
+              bindtap="onCopyCode"
+            >
+              <editorial-icon name="copy" size="xs" tone="secondary" />
+              <text>复制</text>
+            </view>
+          </view>
+          <view wx:if="{{upstreamView.primary.supplierCode}}" class="lookup-row">
+            <view class="lookup-row__left">
+              <text class="lookup-row__label">供应商款号</text>
+              <text class="lookup-row__code tabular-nums">{{upstreamView.primary.supplierCode}}</text>
+            </view>
+            <view
+              class="lookup-copy-btn"
+              data-code="{{upstreamView.primary.supplierCode}}"
+              data-label="供应商款号"
+              bindtap="onCopyCode"
+            >
+              <editorial-icon name="copy" size="xs" tone="secondary" />
+              <text>复制</text>
+            </view>
+          </view>
+        </block>
+
+        <view wx:else class="lookup-row">
+          <view class="lookup-row__left">
+            <text class="lookup-row__label">{{upstreamView.fallbackLabel}}</text>
+            <text class="lookup-row__code tabular-nums">{{upstreamView.fallbackCode}}</text>
+          </view>
+          <view
+            class="lookup-copy-btn"
+            data-code="{{upstreamView.fallbackCode}}"
+            data-label="{{upstreamView.fallbackLabel}}"
+            bindtap="onCopyCode"
+          >
+            <editorial-icon name="copy" size="xs" tone="secondary" />
+            <text>复制</text>
+          </view>
+        </view>
+
+        <view wx:if="{{historyExpanded && upstreamView.history.length > 0}}" class="lookup-history">
+          <view wx:for="{{upstreamView.history}}" wx:key="id" class="lookup-history__item">
+            <text wx:if="{{item.year}}" class="lookup-history__year tabular-nums">{{item.year}}</text>
+            <text wx:if="{{item.systemCode}}" class="tabular-nums" data-code="{{item.systemCode}}" data-label="历史款号" bindtap="onCopyCode">
+              系统: {{item.systemCode}}
+            </text>
+            <text wx:if="{{item.supplierCode}}" class="tabular-nums" data-code="{{item.supplierCode}}" data-label="历史供码" bindtap="onCopyCode">
+              供码: {{item.supplierCode}}
+            </text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 多维规格选择器 -->
+      <view wx:if="{{dimensionSections.length > 0}}" class="editorial-card spec-picker">
+        <view wx:for="{{dimensionSections}}" wx:key="id" class="spec-dim">
+          <view class="spec-dim__head">
+            <text class="section-title">{{item.name}}</text>
+            <text class="spec-dim__selected">{{selectedOptions[item.id] || '请选择'}}</text>
+          </view>
+
+          <view wx:if="{{item.isColor}}" class="color-pills">
+            <view
+              wx:for="{{item.options}}"
+              wx:for-item="opt"
+              wx:key="value"
+              class="color-pill {{opt.selected ? 'color-pill--active' : ''}}"
+              data-dim-id="{{item.id}}"
+              data-value="{{opt.value}}"
+              bindtap="onSelectOption"
+            >
+              <color-swatch label="{{opt.value}}" size="sm" active="{{opt.selected}}" />
+              <text class="color-pill__label">{{opt.value}}</text>
+              <text wx:if="{{!opt.inStock}}" class="color-pill__preorder">预订</text>
+            </view>
+          </view>
+
+          <view wx:else class="matrix-grid">
+            <view
+              wx:for="{{item.options}}"
+              wx:for-item="opt"
+              wx:key="value"
+              class="matrix-cell {{opt.selected ? 'matrix-cell--active' : ''}}"
+              data-dim-id="{{item.id}}"
+              data-value="{{opt.value}}"
+              bindtap="onSelectOption"
+            >
+              <text class="matrix-cell__val">{{opt.value}}</text>
+              <text class="matrix-cell__stock tabular-nums">
+                {{opt.inStock ? '现货 ' + opt.stockCount : (opt.replenishmentCount > 0 ? '在途 ' + opt.replenishmentCount : '可预订')}}
+              </text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 无维度时的平铺 SKU 选择器 -->
+      <view wx:elif="{{detail.variants.length > 1}}" class="editorial-card spec-picker">
+        <text class="section-title">选择规格</text>
+        <view class="matrix-grid">
+          <view
+            wx:for="{{detail.variants}}"
+            wx:key="id"
+            class="matrix-cell {{activeVariant && activeVariant.id === item.id ? 'matrix-cell--active' : ''}}"
+            data-id="{{item.id}}"
+            bindtap="onSelectFlatVariant"
+          >
+            <text class="matrix-cell__val">{{item.specLabel || item.sku}}</text>
+            <text class="matrix-cell__stock tabular-nums">
+              {{item.availableQuantity > 0 ? '现货 ' + item.availableQuantity : '可预订'}}
+            </text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 预订数量与门店库存参考卡 -->
+      <view wx:if="{{activeVariant}}" class="editorial-card qty-store-card">
+        <view class="qty-row">
+          <view class="qty-row__left">
+            <text class="section-title">本次需额外预订数量</text>
+            <text class="qty-row__hint tabular-nums">
+              当前现货参考：{{activeVariant.availableQuantity > 0 ? activeVariant.availableQuantity + ' 件' : '当前无现货（0 件），支持无现货预订'}}
+            </text>
+          </view>
+          <quantity-stepper value="{{quantity}}" bind:change="onQuantityChange" />
+        </view>
+
+        <view wx:if="{{inBagQty > 0}}" class="in-bag-tip" bindtap="onOpenBag">
+          <editorial-icon name="bag" size="xs" tone="gold" />
+          <text>该规格已在预订袋中（当前 {{inBagQty}} 件），点此查看预订袋 ›</text>
+        </view>
+
+        <view
+          wx:if="{{activeVariant.storeInventory.ownStores.length > 0 || activeVariant.storeInventory.peerStores.length > 0}}"
+          class="store-inv-box"
+        >
+          <text class="store-inv-box__title">门店库存参考</text>
+          <view wx:if="{{activeVariant.storeInventory.ownStores.length > 0}}" class="store-inv-group">
+            <text class="store-inv-group__label">本店现货</text>
+            <view class="store-inv-tags">
+              <view wx:for="{{activeVariant.storeInventory.ownStores}}" wx:key="storeId" class="store-inv-tag">
+                <text>{{item.storeName}}</text>
+                <text class="tabular-nums store-inv-tag__qty">
+                  {{item.availableQuantity !== null ? item.availableQuantity + ' 件' : (item.inStock ? '有货' : '无货')}}
+                </text>
+              </view>
+            </view>
+          </view>
+
+          <view wx:if="{{activeVariant.storeInventory.peerStores.length > 0}}" class="store-inv-group">
+            <text class="store-inv-group__label">兄弟门店有货</text>
+            <view class="store-inv-tags">
+              <view wx:for="{{activeVariant.storeInventory.peerStores}}" wx:key="storeId" class="store-inv-tag store-inv-tag--peer">
+                <text>{{item.storeName}}</text>
+                <text class="tabular-nums store-inv-tag__qty">
+                  {{activeVariant.storeInventory.visibilityMode === 'exact_quantity' && item.availableQuantity !== null ? item.availableQuantity + ' 件' : (item.inStock ? '有货' : '无货')}}
+                </text>
+              </view>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 规格参数表 -->
+      <view class="editorial-card spec-sheet">
+        <text class="section-title">商品规格参数</text>
+        <view class="spec-sheet__rows">
+          <view wx:if="{{detail.brand}}" class="spec-sheet__row">
+            <text class="spec-sheet__k">品牌</text>
+            <text class="spec-sheet__v">{{detail.brand}}</text>
+          </view>
+          <view wx:if="{{detail.series}}" class="spec-sheet__row">
+            <text class="spec-sheet__k">系列</text>
+            <text class="spec-sheet__v">{{detail.series}}</text>
+          </view>
+          <view wx:if="{{detail.category}}" class="spec-sheet__row">
+            <text class="spec-sheet__k">品类</text>
+            <text class="spec-sheet__v">{{detail.category}}</text>
+          </view>
+          <view wx:if="{{detail.spu}}" class="spec-sheet__row">
+            <text class="spec-sheet__k">SPU</text>
+            <text class="spec-sheet__v tabular-nums">{{detail.spu}}</text>
+          </view>
+          <view wx:for="{{detail.specifications}}" wx:key="label" class="spec-sheet__row">
+            <text class="spec-sheet__k">{{item.label}}</text>
+            <text class="spec-sheet__v">{{item.value}}</text>
+          </view>
+        </view>
+        <text wx:if="{{detail.description}}" class="spec-sheet__desc">{{detail.description}}</text>
+      </view>
+    </view>
+
+    <!-- 底部固定双操作栏 -->
+    <view class="pdetail-footer">
+      <view class="pdetail-footer__summary">
+        <text class="pdetail-footer__spec">{{activeVariant ? activeVariant.specLabel : '请选择规格'}}</text>
+        <text class="pdetail-footer__stock tabular-nums">
+          {{activeVariant ? activeVariant.stockBadge.label : ''}}
+        </text>
+      </view>
+      <view class="pdetail-footer__actions">
+        <button class="editorial-btn editorial-btn--secondary pdetail-footer__btn" bindtap="onAddToBag">
+          <editorial-icon name="{{justAdded ? 'check' : 'bag'}}" size="sm" tone="primary" />
+          <text>{{justAdded ? '已加入' : '加入预订袋'}}</text>
+        </button>
+        <button class="editorial-btn editorial-btn--primary pdetail-footer__btn" bindtap="onImmediateOrder">
+          立即预订 ({{quantity}} 件)
+        </button>
+      </view>
+    </view>
+  </block>
+
+  <preorder-bag-drawer visible="{{bagDrawerVisible}}" bind:close="onCloseBag" />
+  <privacy-modal />
+</view>

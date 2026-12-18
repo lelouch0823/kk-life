@@ -1,0 +1,71 @@
+@import '../../styles/variables.scss';
+@import '../../styles/mixins.scss';
+
+.fav-page {
+  min-height: 100vh;
+}
+
+.fav-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  padding: $space-sm $space-md;
+}
+
+.fav-search {
+  flex: 1;
+  min-width: 0;
+  height: 80rpx;
+  padding: 0 $space-md;
+  border-radius: $radius-pill;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  box-shadow: $shadow-card;
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+
+  &__input {
+    flex: 1;
+    font-size: $text-xs;
+    color: $text-primary;
+  }
+
+  &__clear {
+    @include flex-center;
+    width: 44rpx;
+    height: 44rpx;
+  }
+}
+
+.fav-mode-btn {
+  @include flex-center;
+  width: 80rpx;
+  height: 80rpx;
+  border-radius: $radius-pill;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  box-shadow: $shadow-card;
+  flex-shrink: 0;
+}
+
+.fav-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18rpx;
+  padding: $space-xs $space-md $space-md;
+}
+
+.fav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+  padding: $space-xs $space-md $space-md;
+}
+
+.fav-end {
+  text-align: center;
+  padding: $space-md 0 $space-lg;
+  font-size: $text-2xs;
+  color: $text-muted;
+}

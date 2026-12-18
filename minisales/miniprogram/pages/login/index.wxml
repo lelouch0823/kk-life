@@ -1,0 +1,82 @@
+<view class="login-page">
+  <nav-header bordered="{{false}}" />
+
+  <view class="login-hero">
+    <text class="login-eyebrow">INTERNAL ADVISOR WORKSPACE</text>
+    <text class="login-brand font-serif">B1OCK Index</text>
+    <text class="login-subtitle">统一账号登录 · 内部成员与销售顾问工作台</text>
+  </view>
+
+  <view class="login-card">
+    <view wx:if="{{pendingWechatBind}}" class="login-banner login-banner--gold">
+      <editorial-icon name="wechat" size="sm" tone="gold" />
+      <text class="login-banner__text">当前微信尚未绑定账号，请用账号密码登录，成功后将自动完成微信绑定。</text>
+    </view>
+
+    <view wx:if="{{error}}" class="login-banner login-banner--danger">
+      <editorial-icon name="alert" size="sm" tone="danger" />
+      <text class="login-banner__text">{{error}}</text>
+    </view>
+
+    <view class="login-field">
+      <text class="login-label">账号 / 手机号 / 姓名</text>
+      <input
+        class="editorial-input"
+        value="{{username}}"
+        placeholder="请输入登录账号或手机号"
+        data-field="username"
+        confirm-type="next"
+        bindinput="onFieldInput"
+      />
+    </view>
+
+    <view class="login-field">
+      <text class="login-label">登录密码</text>
+      <view class="login-pwd-wrap">
+        <input
+          class="editorial-input login-pwd-input"
+          value="{{password}}"
+          password="{{!showPassword}}"
+          placeholder="请输入密码"
+          data-field="password"
+          confirm-type="done"
+          bindinput="onFieldInput"
+          bindconfirm="onPasswordLogin"
+        />
+        <view class="login-pwd-toggle" catchtap="onTogglePassword" aria-label="切换密码可见">
+          <editorial-icon name="{{showPassword ? 'eye-off' : 'eye'}}" size="sm" tone="muted" />
+        </view>
+      </view>
+    </view>
+
+    <button
+      class="editorial-btn editorial-btn--primary editorial-btn--block login-submit {{loading ? 'editorial-btn--disabled' : ''}}"
+      bindtap="onPasswordLogin"
+    >
+      {{loading ? '正在验证身份…' : (pendingWechatBind ? '登录并绑定当前微信' : '账号密码登录')}}
+    </button>
+
+    <block wx:if="{{wechatConfigured && !pendingWechatBind}}">
+      <view class="login-divider">
+        <view class="login-divider__line"></view>
+        <text class="login-divider__text">或使用已绑定微信快捷进入</text>
+        <view class="login-divider__line"></view>
+      </view>
+
+      <button
+        class="editorial-btn editorial-btn--secondary editorial-btn--block {{wechatLoading ? 'editorial-btn--disabled' : ''}}"
+        bindtap="onWechatLogin"
+      >
+        <editorial-icon name="wechat" size="sm" tone="success" />
+        <text>{{wechatLoading ? '正在连接微信…' : '微信一键登录'}}</text>
+      </button>
+    </block>
+  </view>
+
+  <view class="login-footer">
+    <text class="login-footer__text">登录即代表您已知悉并同意</text>
+    <text class="login-footer__link" bindtap="onOpenPrivacyContract">《用户隐私保护指引》</text>
+  </view>
+
+  <privacy-modal />
+</view>

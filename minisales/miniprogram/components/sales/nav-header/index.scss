@@ -1,0 +1,154 @@
+@import '../../../styles/variables.scss';
+@import '../../../styles/mixins.scss';
+
+.nav-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: $z-sticky;
+  background: $surface-frosted-nav;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  padding-left: $space-md;
+
+  &--bordered {
+    border-bottom: 1rpx solid $border-subtle;
+  }
+
+  &__inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: $space-xs;
+  }
+
+  &__left {
+    display: flex;
+    align-items: center;
+    gap: $space-xs;
+    min-width: 0;
+    flex: 1;
+  }
+
+  &__right {
+    display: flex;
+    align-items: center;
+    gap: $space-xs;
+    flex-shrink: 0;
+  }
+}
+
+.nav-back-btn {
+  @include flex-center;
+  width: 64rpx;
+  height: 64rpx;
+  margin-left: -12rpx;
+  border-radius: $radius-pill;
+  flex-shrink: 0;
+  &:active {
+    background: $surface-hover;
+  }
+}
+
+.nav-title-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nav-brand {
+  font-size: 32rpx;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: $text-primary;
+  line-height: 1.15;
+  @include ellipsis(1);
+}
+
+.nav-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: $text-primary;
+  line-height: 1.2;
+  @include ellipsis(1);
+}
+
+.nav-subtitle {
+  font-size: 20rpx;
+  color: $text-muted;
+  line-height: 1.2;
+  margin-top: 2rpx;
+  @include ellipsis(1);
+}
+
+.nav-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6rpx;
+  padding: 6rpx;
+  border-radius: $radius-pill;
+  background: $surface-frosted-pill;
+  border: 1rpx solid $border-default;
+}
+
+.nav-pill-btn {
+  position: relative;
+  @include flex-center;
+  width: 56rpx;
+  height: 56rpx;
+  border-radius: $radius-pill;
+  &:active {
+    background: $surface-hover;
+  }
+}
+
+.nav-badge {
+  position: absolute;
+  top: 2rpx;
+  right: 0;
+  min-width: 28rpx;
+  height: 28rpx;
+  padding: 0 6rpx;
+  border-radius: $radius-pill;
+  background: $brand-primary;
+  color: $text-inverse;
+  font-size: 18rpx;
+  font-weight: 600;
+  line-height: 28rpx;
+  text-align: center;
+}
+
+.nav-gold-dot {
+  position: absolute;
+  top: 10rpx;
+  right: 10rpx;
+  width: 12rpx;
+  height: 12rpx;
+  border-radius: $radius-pill;
+  background: $accent-gold;
+  box-shadow: 0 0 0 3rpx $surface-card;
+}
+
+.nav-avatar-btn {
+  @include flex-center;
+  width: 56rpx;
+  height: 56rpx;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  border: 1rpx solid $border-default;
+  &:active {
+    background: $surface-active;
+  }
+}
+
+.nav-avatar-text {
+  font-size: 22rpx;
+  font-weight: 600;
+  color: $text-primary;
+}
+
+.nav-placeholder {
+  width: 100%;
+  flex-shrink: 0;
+}

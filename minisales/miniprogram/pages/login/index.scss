@@ -1,0 +1,136 @@
+@import '../../styles/variables.scss';
+@import '../../styles/mixins.scss';
+
+.login-page {
+  min-height: 100vh;
+  padding: 0 $space-lg $space-2xl;
+  display: flex;
+  flex-direction: column;
+}
+
+.login-hero {
+  padding: 56rpx 0 44rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+}
+
+.login-eyebrow {
+  font-size: 20rpx;
+  letter-spacing: 0.16em;
+  color: $accent-gold-deep;
+  font-weight: 600;
+}
+
+.login-brand {
+  font-size: 64rpx;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: $text-primary;
+  line-height: 1.1;
+}
+
+.login-subtitle {
+  font-size: $text-xs;
+  color: $text-muted;
+}
+
+.login-card {
+  @include editorial-card;
+  padding: $space-lg;
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+}
+
+.login-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: $space-xs;
+  padding: $space-sm $space-md;
+  border-radius: $radius-md;
+  font-size: $text-xs;
+  line-height: 1.5;
+
+  &--gold {
+    background: $accent-gold-soft;
+    border: 1rpx solid $accent-gold-border;
+    color: $accent-gold-deep;
+  }
+
+  &--danger {
+    background: $tone-danger-surface;
+    border: 1rpx solid $tone-danger-border;
+    color: $tone-danger-ink;
+  }
+
+  &__text {
+    flex: 1;
+  }
+}
+
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+}
+
+.login-label {
+  font-size: $text-xs;
+  font-weight: 500;
+  color: $text-secondary;
+}
+
+.login-pwd-wrap {
+  position: relative;
+}
+
+.login-pwd-input {
+  padding-right: 92rpx;
+}
+
+.login-pwd-toggle {
+  position: absolute;
+  right: 8rpx;
+  top: 50%;
+  transform: translateY(-50%);
+  @include flex-center;
+  width: 72rpx;
+  height: 72rpx;
+}
+
+.login-submit {
+  margin-top: $space-xs;
+  border-radius: $radius-pill;
+}
+
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: $space-sm;
+  margin: $space-xs 0;
+
+  &__line {
+    flex: 1;
+    height: 1rpx;
+    background: $border-default;
+  }
+
+  &__text {
+    font-size: 20rpx;
+    color: $text-muted;
+  }
+}
+
+.login-footer {
+  margin-top: auto;
+  padding-top: $space-xl;
+  text-align: center;
+  font-size: 22rpx;
+  color: $text-muted;
+
+  &__link {
+    color: $accent-gold-deep;
+    margin-left: 6rpx;
+  }
+}

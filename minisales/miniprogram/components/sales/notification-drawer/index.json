@@ -1,9 +1,9 @@
 {
   "component": true,
-  "styleIsolation": "apply-shared",
+  "styleIsolation": "isolated",
   "usingComponents": {
-    "t-icon": "tdesign-miniprogram/icon/icon",
-    "t-loading": "tdesign-miniprogram/loading/loading",
-    "sales-state-panel": "/components/sales/state-panel/index"
+    "sheet-overlay": "../../ui/sheet-overlay/index",
+    "editorial-icon": "../../ui/editorial-icon/index",
+    "state-panel": "../../ui/state-panel/index"
   }
 }

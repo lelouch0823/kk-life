@@ -1,0 +1,4 @@
+<view class="status-badge status-badge--{{tone}} status-badge--{{size}}">
+  <view wx:if="{{dot}}" class="status-badge__dot status-badge__dot--{{tone}}"></view>
+  <text class="status-badge__text">{{label}}</text>
+</view>

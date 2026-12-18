@@ -1,0 +1,505 @@
+@import '../../../../styles/variables.scss';
+@import '../../../../styles/mixins.scss';
+
+.create-page {
+  min-height: 100vh;
+}
+
+.create-body {
+  padding: $space-md;
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+}
+
+.store-bar {
+  @include flex-between;
+
+  &__label {
+    font-size: $text-xs;
+    font-weight: 600;
+    color: $text-secondary;
+  }
+
+  &__value {
+    display: inline-flex;
+    align-items: center;
+    gap: 8rpx;
+    padding: 10rpx 20rpx;
+    border-radius: $radius-pill;
+    background: $surface-muted;
+    font-size: $text-xs;
+    color: $text-primary;
+    font-weight: 500;
+  }
+}
+
+.bag-switch-bar {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  padding: 18rpx $space-md;
+  border-radius: $radius-lg;
+  background: $accent-gold-soft;
+  border: 1rpx solid $accent-gold-border;
+  color: $accent-gold-deep;
+  font-size: $text-xs;
+
+  &__text {
+    flex: 1;
+  }
+}
+
+.create-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10rpx;
+  padding: $space-sm $space-md;
+  border-radius: $radius-md;
+  background: $tone-danger-surface;
+  border: 1rpx solid $tone-danger-border;
+  color: $tone-danger-ink;
+  font-size: $text-xs;
+
+  &__text { flex: 1; }
+}
+
+.create-section {
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+}
+
+.section-head {
+  @include flex-between;
+}
+
+.step-tag {
+  display: block;
+  font-size: 18rpx;
+  letter-spacing: 0.14em;
+  color: $accent-gold-deep;
+  font-weight: 600;
+  margin-bottom: 4rpx;
+}
+
+.section-title {
+  font-size: $text-base;
+  font-weight: 600;
+  color: $text-primary;
+}
+
+.section-link {
+  font-size: 22rpx;
+  color: $accent-gold-deep;
+  font-weight: 500;
+}
+
+.undo-bar {
+  @include flex-between;
+  padding: 12rpx $space-md;
+  border-radius: $radius-md;
+  background: $accent-gold-soft;
+  color: $accent-gold-deep;
+  font-size: $text-xs;
+
+  &__btn {
+    font-weight: 600;
+    color: $text-primary;
+  }
+}
+
+.bag-lines {
+  display: flex;
+  flex-direction: column;
+  gap: $space-sm;
+}
+
+.bag-line {
+  padding: $space-sm;
+  border-radius: $radius-md;
+  background: $surface-secondary;
+  border: 1rpx solid $border-default;
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+
+  &--disabled {
+    opacity: 0.6;
+  }
+
+  &__main {
+    display: flex;
+    gap: $space-sm;
+  }
+
+  &__thumb {
+    @include flex-center;
+    width: 120rpx;
+    height: 120rpx;
+    border-radius: $radius-sm;
+    background: $surface-photo;
+    flex-shrink: 0;
+  }
+
+  &__img {
+    width: 100%;
+    height: 100%;
+    padding: 6rpx;
+  }
+
+  &__info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6rpx;
+  }
+
+  &__top {
+    @include flex-between;
+    gap: 8rpx;
+  }
+
+  &__name {
+    font-size: $text-sm;
+    font-weight: 600;
+    color: $text-primary;
+    @include ellipsis(1);
+    flex: 1;
+  }
+
+  &__spec {
+    font-size: 22rpx;
+    color: $text-muted;
+    @include ellipsis(1);
+  }
+
+  &__bottom {
+    @include flex-between;
+    margin-top: auto;
+  }
+
+  &__remark-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8rpx;
+  }
+
+  &__remark-toggle {
+    font-size: 22rpx;
+    color: $accent-gold-deep;
+  }
+
+  &__remark-input {
+    height: 68rpx;
+    padding: 0 $space-sm;
+    border-radius: $radius-sm;
+    background: $surface-card;
+    border: 1rpx solid $border-default;
+    font-size: $text-xs;
+    color: $text-primary;
+  }
+}
+
+.locked-card {
+  display: flex;
+  flex-direction: column;
+  gap: $space-sm;
+
+  &__main {
+    display: flex;
+    gap: $space-sm;
+  }
+
+  &__thumb {
+    @include flex-center;
+    width: 136rpx;
+    height: 136rpx;
+    border-radius: $radius-md;
+    background: $surface-photo;
+    flex-shrink: 0;
+  }
+
+  &__img {
+    width: 100%;
+    height: 100%;
+    padding: 8rpx;
+  }
+
+  &__info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6rpx;
+  }
+
+  &__name {
+    font-size: $text-sm;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__meta,
+  &__stock {
+    font-size: 22rpx;
+    color: $text-muted;
+  }
+
+  &__actions {
+    display: flex;
+    gap: 12rpx;
+    padding-top: $space-xs;
+    border-top: 1rpx solid $border-subtle;
+  }
+
+  &__btn {
+    padding: 8rpx 18rpx;
+    border-radius: $radius-pill;
+    background: $surface-muted;
+    color: $text-primary;
+    font-size: 22rpx;
+
+    &--muted {
+      color: $text-muted;
+    }
+  }
+}
+
+.bind-prompt {
+  @include flex-between;
+  border-color: $accent-gold-border;
+
+  &__left {
+    display: flex;
+    align-items: center;
+    gap: $space-sm;
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__text {
+    display: flex;
+    flex-direction: column;
+    gap: 4rpx;
+  }
+
+  &__title {
+    font-size: $text-sm;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__sub {
+    font-size: 22rpx;
+    color: $text-muted;
+  }
+}
+
+.field-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+}
+
+.field-label {
+  font-size: $text-xs;
+  font-weight: 500;
+  color: $text-secondary;
+}
+
+.field-hint {
+  font-size: 22rpx;
+  color: $text-muted;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: $space-sm;
+}
+
+.qty-inline {
+  @include flex-between;
+  padding: $space-xs 0;
+}
+
+.picker-display {
+  @include flex-between;
+}
+
+.picker-placeholder {
+  color: $text-muted;
+}
+
+.att-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14rpx;
+}
+
+.att-item,
+.att-add {
+  position: relative;
+  width: 100%;
+  padding-top: 100%;
+  border-radius: $radius-md;
+  overflow: hidden;
+}
+
+.att-item__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.att-item__del {
+  position: absolute;
+  top: 8rpx;
+  right: 8rpx;
+  @include flex-center;
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: $radius-pill;
+  background: $surface-media-badge;
+}
+
+.att-add {
+  background: $surface-muted;
+  border: 2rpx dashed $border-strong;
+
+  editorial-icon,
+  &__text {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+
+  editorial-icon {
+    top: 34%;
+  }
+
+  &__text {
+    top: 62%;
+    font-size: 20rpx;
+    color: $text-muted;
+    white-space: nowrap;
+  }
+}
+
+.create-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: $z-bottom-bar;
+  background: $surface-frosted-nav;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-top: 1rpx solid $border-default;
+  box-shadow: $shadow-bottom-bar;
+  padding: 16rpx $space-md 16rpx;
+  @include safe-bottom(16rpx);
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+
+  &__summary {
+    @include flex-between;
+    font-size: $text-xs;
+  }
+
+  &__label { color: $text-muted; }
+
+  &__amounts {
+    font-size: $text-base;
+    font-weight: 600;
+    color: $text-primary;
+    display: flex;
+    gap: 12rpx;
+  }
+
+  &__btn {
+    border-radius: $radius-pill;
+  }
+}
+
+.binder-body {
+  padding: $space-sm $space-lg $space-xl;
+  max-height: 64vh;
+  overflow-y: auto;
+}
+
+.binder-search {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  height: 76rpx;
+  padding: 0 $space-md;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  border: 1rpx solid $border-default;
+  margin-bottom: $space-sm;
+
+  &__input {
+    flex: 1;
+    font-size: $text-xs;
+    color: $text-primary;
+  }
+}
+
+.binder-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  font-size: $text-xs;
+  color: $accent-gold-deep;
+  margin-bottom: $space-sm;
+}
+
+.binder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+}
+
+.binder-row {
+  display: flex;
+  align-items: center;
+  gap: $space-sm;
+  padding: 16rpx;
+  border-radius: $radius-md;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+
+  &__img {
+    width: 88rpx;
+    height: 88rpx;
+    border-radius: $radius-sm;
+    background: $surface-photo;
+    flex-shrink: 0;
+  }
+
+  &__info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4rpx;
+  }
+
+  &__name {
+    font-size: $text-sm;
+    font-weight: 500;
+    color: $text-primary;
+    @include ellipsis(1);
+  }
+
+  &__meta {
+    font-size: 20rpx;
+    color: $text-muted;
+    @include ellipsis(1);
+  }
+}

@@ -1,0 +1,38 @@
+@import '../../../styles/variables.scss';
+
+:host {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.swatch {
+  border-radius: $radius-pill;
+  flex-shrink: 0;
+  border: 2rpx solid transparent;
+
+  &--xs { width: 18rpx; height: 18rpx; }
+  &--sm { width: 24rpx; height: 24rpx; }
+  &--md { width: 32rpx; height: 32rpx; }
+
+  &--light-border { border-color: $border-strong; }
+  &--active {
+    box-shadow: 0 0 0 3rpx $surface-card, 0 0 0 5rpx $brand-primary;
+  }
+
+  &--obsidian { background: $swatch-obsidian; }
+  &--caramel { background: $swatch-caramel; }
+  &--ivory { background: $swatch-ivory; }
+  &--apricot { background: $swatch-apricot; }
+  &--oat { background: $swatch-oat; }
+  &--khaki { background: $swatch-khaki; }
+  &--champagne { background: $swatch-champagne; }
+  &--terracotta { background: $swatch-terracotta; }
+  &--charcoal { background: $swatch-charcoal; }
+  &--plum { background: $swatch-plum; }
+  &--burgundy { background: $swatch-burgundy; }
+  &--navy { background: $swatch-navy; }
+  &--forest { background: $swatch-forest; }
+  &--blush { background: $swatch-blush; }
+  &--taupe { background: $swatch-taupe; }
+}

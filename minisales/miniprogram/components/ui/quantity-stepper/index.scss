@@ -1,0 +1,56 @@
+@import '../../../styles/variables.scss';
+@import '../../../styles/mixins.scss';
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1rpx solid $border-default;
+  border-radius: $radius-md;
+  background: $surface-card;
+  overflow: hidden;
+
+  &--compact {
+    border-radius: $radius-sm;
+  }
+
+  &--disabled {
+    opacity: 0.45;
+  }
+
+  &__btn {
+    @include flex-center;
+    width: 68rpx;
+    height: 68rpx;
+    background: $surface-muted;
+    transition: background-color 0.14s ease;
+
+    &:active {
+      background: $surface-active;
+    }
+
+    &--muted {
+      opacity: 0.4;
+    }
+  }
+
+  &--compact &__btn {
+    width: 56rpx;
+    height: 56rpx;
+  }
+
+  &__input {
+    width: 96rpx;
+    height: 68rpx;
+    text-align: center;
+    font-size: $text-sm;
+    font-weight: 600;
+    color: $text-primary;
+    background: $surface-card;
+  }
+
+  &--compact &__input {
+    width: 76rpx;
+    height: 56rpx;
+    font-size: $text-xs;
+  }
+}

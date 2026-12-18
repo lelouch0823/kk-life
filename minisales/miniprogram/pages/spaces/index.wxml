@@ -1,0 +1,78 @@
+<view class="spaces-page tab-page-body">
+  <nav-header
+    title="共享空间"
+    subtitle="{{allItems.length > 0 ? '共 ' + allItems.length + ' 个已授权空间' : '品牌资料与客户展示素材'}}"
+    showBag="{{true}}"
+    bagCount="{{bagCount}}"
+    showNotify="{{true}}"
+    unreadCount="{{unreadCount}}"
+    showProfile="{{true}}"
+    advisorInitial="{{advisorInitial}}"
+    bind:openbag="onOpenBag"
+    bind:opennotify="onOpenNotify"
+    bind:openprofile="onOpenProfile"
+  />
+
+  <scroll-view wx:if="{{showTemplateFilter}}" class="spaces-tabs" scroll-x="{{true}}" enable-flex="{{true}}">
+    <view class="spaces-tabs__inner">
+      <view
+        wx:for="{{templatePills}}"
+        wx:key="key"
+        class="spaces-tab {{activeTemplate === item.key ? 'spaces-tab--active' : ''}}"
+        data-key="{{item.key}}"
+        bindtap="onSelectTemplate"
+      >
+        <text>{{item.label}}</text>
+        <text class="spaces-tab__count tabular-nums">{{item.count}}</text>
+      </view>
+    </view>
+  </scroll-view>
+
+  <state-panel wx:if="{{loading && allItems.length === 0}}" type="loading" title="正在加载共享空间…" />
+  <state-panel
+    wx:elif="{{error && allItems.length === 0}}"
+    type="error"
+    title="共享空间加载失败"
+    description="{{error}}"
+    actionText="重试"
+    bind:action="onRetry"
+  />
+  <state-panel
+    wx:elif="{{!loading && filteredItems.length === 0}}"
+    type="empty"
+    icon="spaces"
+    title="暂无可展示的共享空间"
+    description="管理员为您分配公开画廊、产品册或文档库后，将自动出现在这里。"
+  />
+
+  <view wx:else class="spaces-grid">
+    <view
+      wx:for="{{filteredItems}}"
+      wx:key="id"
+      class="space-card"
+      data-id="{{item.id}}"
+      bindtap="onOpenSpace"
+    >
+      <view class="space-card__media">
+        <image wx:if="{{item.coverUrl}}" class="space-card__img" src="{{item.coverUrl}}" mode="aspectFit" lazy-load="{{true}}" />
+        <view wx:else class="space-card__placeholder">
+          <editorial-icon name="spaces" size="lg" tone="muted" />
+        </view>
+        <view class="space-card__badge">{{item.templateMeta.label}}</view>
+      </view>
+
+      <view class="space-card__body">
+        <text class="space-card__title font-serif">{{item.name}}</text>
+        <text wx:if="{{item.description}}" class="space-card__desc">{{item.description}}</text>
+        <view class="space-card__foot">
+          <text class="tabular-nums">{{item.fileCount}} 个文件</text>
+          <editorial-icon name="chevron-right" size="xs" tone="muted" />
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <preorder-bag-drawer visible="{{bagDrawerVisible}}" bind:close="onCloseBag" />
+  <notification-drawer visible="{{notifyDrawerVisible}}" bind:close="onCloseNotify" />
+  <privacy-modal />
+</view>

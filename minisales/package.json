@@ -1,16 +1,11 @@
 {
-  "name": "miniprogram-ts-sass-quickstart",
-  "version": "1.0.0",
-  "description": "",
+  "name": "kk-life-minisales",
+  "version": "2.0.0",
+  "description": "B1OCK Index 销售端微信小程序（Editorial Ivory / Obsidian）",
+  "private": true,
   "scripts": {
     "test:unit": "vitest run",
-    "typecheck": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "",
-  "dependencies": {
-    "tdesign-miniprogram": "^1.12.1"
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
     "@types/node": "^24.6.1",

@@ -1,100 +1,92 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-const rules = [
-  {
-    id: 'no-inline-status-style-generators',
-    files: [
-      'minisales/miniprogram/utils/constants.ts',
-      'minisales/miniprogram/components/sales/order-card/index.ts',
-      'minisales/miniprogram/components/sales/state-panel/index.ts',
-      'minisales/miniprogram/pages/detail/controller.ts',
-      'minisales/miniprogram/pages/stats/controller.ts',
-    ],
-    patterns: [/statusStyle/g, /metricStyle/g, /background:\s*#/g, /color:\s*#/g],
-  },
-  {
-    id: 'no-inline-template-style-bindings',
-    files: [
-      'minisales/miniprogram/components/sales/order-card/index.wxml',
-      'minisales/miniprogram/components/sales/order-summary/index.wxml',
-      'minisales/miniprogram/components/sales/order-lines/index.wxml',
-      'minisales/miniprogram/components/sales/stats-metric/index.wxml',
-      'minisales/miniprogram/components/sales/app-shell/index.wxml',
-      'minisales/miniprogram/components/sales/state-panel/index.wxml',
-      'minisales/miniprogram/components/sales/notification-drawer/index.wxml',
-    ],
-    patterns: [/style="\{\{/g, /color="#/g],
-  },
-  {
-    id: 'no-hardcoded-stats-surface-colors',
-    files: ['minisales/miniprogram/pages/stats/stats.scss'],
-    patterns: [
-      /#eff6ff/g,
-      /#ffffff/g,
-      /#bfdbfe/g,
-      /#0f172a/g,
-      /#93c5fd/g,
-      /#3b82f6/g,
-      /#c084fc/g,
-      /#7c3aed/g,
-    ],
-  },
-  {
-    id: 'no-hardcoded-shared-surface-colors',
-    files: [
-      'minisales/miniprogram/components/sales/order-summary/index.scss',
-      'minisales/miniprogram/components/sales/order-lines/index.scss',
-      'minisales/miniprogram/components/sales/order-card/index.scss',
-      'minisales/miniprogram/components/sales/product-binding/index.scss',
-      'minisales/miniprogram/components/sales/timeline-card/index.scss',
-    ],
-    patterns: [
-      /#0f172a/g,
-      /#e2e8f0/g,
-      /#f8fafc/g,
-      /#ffffff/g,
-      /#dbeafe/g,
-      /#93c5fd/g,
-      /#eff6ff/g,
-      /rgba\(15,\s*23,\s*42,\s*0\.32\)/g,
-      /rgba\(59,\s*130,\s*246,\s*0\.12\)/g,
-    ],
-  },
-];
-
-const scanRule = (rootDir, rule) => {
-  const violations = [];
-  for (const relativeFile of rule.files) {
-    const absoluteFile = path.resolve(rootDir, relativeFile);
-    if (!existsSync(absoluteFile)) {
-      continue;
-    }
-
-    const source = readFileSync(absoluteFile, 'utf8');
-    for (const pattern of rule.patterns) {
-      const regex = new RegExp(pattern.source, pattern.flags);
-      let match = regex.exec(source);
-      while (match) {
-        const line = source.slice(0, match.index).split(/\r?\n/).length;
-        violations.push({
-          ruleId: rule.id,
-          file: relativeFile,
-          line,
-          match: match[0],
-        });
-        match = regex.exec(source);
-      }
+function walkFiles(dir, result = []) {
+  if (!existsSync(dir)) return result;
+  for (const entry of readdirSync(dir)) {
+    if (entry === 'node_modules' || entry.startsWith('.')) continue;
+    const full = path.join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      walkFiles(full, result);
+    } else {
+      result.push(full);
     }
   }
+  return result;
+}
+
+const TOKEN_SOURCE_FILES = new Set([
+  'minisales/miniprogram/styles/variables.scss',
+  'minisales/miniprogram/app.scss',
+  'minisales/miniprogram/components/ui/editorial-icon/index.scss',
+]);
+
+export function collectMinisalesContractViolations(rootDir = process.cwd()) {
+  const miniprogramDir = path.resolve(rootDir, 'minisales/miniprogram');
+  const files = walkFiles(miniprogramDir);
+  const violations = [];
+
+  const pushMatch = (ruleId, relativeFile, source, pattern) => {
+    const regex = new RegExp(pattern.source, pattern.flags);
+    let match = regex.exec(source);
+    while (match) {
+      const line = source.slice(0, match.index).split(/\r?\n/).length;
+      violations.push({
+        ruleId,
+        file: relativeFile,
+        line,
+        match: match[0],
+      });
+      match = regex.exec(source);
+    }
+  };
+
+  for (const absFile of files) {
+    const relativeFile = path.relative(rootDir, absFile).split(path.sep).join('/');
+    const source = readFileSync(absFile, 'utf8');
+
+    if (relativeFile.endsWith('.scss') && !TOKEN_SOURCE_FILES.has(relativeFile)) {
+      pushMatch('no-raw-hex-outside-token-ssot', relativeFile, source, /#[0-9a-fA-F]{3,8}\b/g);
+    }
+
+    if (relativeFile.endsWith('.wxml')) {
+      pushMatch(
+        'no-inline-color-style-in-wxml',
+        relativeFile,
+        source,
+        /style="[^"]*(?:background|color\s*:)[^"]*"/gi
+      );
+      pushMatch('no-raw-color-attr-in-wxml', relativeFile, source, /\bcolor="#/g);
+    }
+
+    if (relativeFile.endsWith('.ts')) {
+      pushMatch('no-controller-style-generators', relativeFile, source, /\b(?:statusStyle|metricStyle)\b/g);
+      pushMatch(
+        'no-deprecated-wechat-apis',
+        relativeFile,
+        source,
+        /\bwx\.(?:getSystemInfoSync|getSystemInfo|chooseImage|chooseVideo)\b/g
+      );
+      pushMatch('no-unsupported-wx-patch', relativeFile, source, /method:\s*['"]PATCH['"]/g);
+      pushMatch(
+        'no-legacy-sales-token-routes',
+        relativeFile,
+        source,
+        /\/api\/sales\/\$\{[^}]+\}\//g
+      );
+    }
+  }
+
   return violations;
-};
+}
 
 export const runMinisalesUiContractCheck = (rootDir = process.cwd()) => {
-  const violations = rules.flatMap((rule) => scanRule(rootDir, rule));
+  const violations = collectMinisalesContractViolations(rootDir);
 
   if (violations.length > 0) {
-    console.error('Minisales UI contract check failed:');
+    console.error('Minisales UI & WeChat contract check failed:');
     for (const violation of violations) {
       console.error(
         `- [${violation.ruleId}] ${violation.file}:${violation.line} contains ${violation.match}`
@@ -103,8 +95,10 @@ export const runMinisalesUiContractCheck = (rootDir = process.cwd()) => {
     return 1;
   }
 
-  console.log('Minisales UI contract check passed.');
+  console.log('Minisales UI & WeChat contract check passed.');
   return 0;
 };
 
-process.exit(runMinisalesUiContractCheck());
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exit(runMinisalesUiContractCheck());
+}

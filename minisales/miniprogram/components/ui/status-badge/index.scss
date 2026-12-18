@@ -1,0 +1,82 @@
+@import '../../../styles/variables.scss';
+
+:host {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  border-radius: $radius-pill;
+  border: 1rpx solid $tone-neutral-border;
+  background: $tone-neutral-surface;
+  color: $tone-neutral-ink;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+
+  &--xs {
+    padding: 4rpx 12rpx;
+    font-size: $text-2xs;
+  }
+
+  &--sm {
+    padding: 6rpx 16rpx;
+    font-size: $text-xs;
+  }
+
+  &--md {
+    padding: 10rpx 20rpx;
+    font-size: $text-xs;
+  }
+
+  &--primary {
+    background: $tone-primary-surface;
+    border-color: $tone-primary-border;
+    color: $tone-primary-ink;
+  }
+
+  &--success {
+    background: $tone-success-surface;
+    border-color: $tone-success-border;
+    color: $tone-success-ink;
+  }
+
+  &--warning {
+    background: $tone-warning-surface;
+    border-color: $tone-warning-border;
+    color: $tone-warning-ink;
+  }
+
+  &--danger {
+    background: $tone-danger-surface;
+    border-color: $tone-danger-border;
+    color: $tone-danger-ink;
+  }
+
+  &--info {
+    background: $tone-info-surface;
+    border-color: $tone-info-border;
+    color: $tone-info-ink;
+  }
+
+  &--neutral {
+    background: $tone-neutral-surface;
+    border-color: $tone-neutral-border;
+    color: $tone-neutral-ink;
+  }
+
+  &__dot {
+    width: 12rpx;
+    height: 12rpx;
+    border-radius: $radius-pill;
+    flex-shrink: 0;
+    background: currentColor;
+
+    &--info {
+      background: $tone-info-dot;
+    }
+  }
+}

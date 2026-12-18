@@ -1,8 +1,26 @@
-<t-tab-bar value="{{value}}" bind:change="onChange" theme="tag" split="{{false}}">
-  <t-tab-bar-item value="/pages/index/index" icon="app">
-    订单
-  </t-tab-bar-item>
-  <t-tab-bar-item value="/pages/spaces/spaces" icon="folder">
-    资源
-  </t-tab-bar-item>
-</t-tab-bar>
+<view class="tabbar">
+  <view class="tabbar__inner">
+    <view
+      wx:for="{{list}}"
+      wx:key="pagePath"
+      class="tabbar__item {{selected === index ? 'tabbar__item--active' : ''}}"
+      data-index="{{index}}"
+      bindtap="onSwitchTab"
+    >
+      <view class="tabbar__icon-wrap">
+        <editorial-icon
+          name="{{selected === index ? item.activeIcon : item.icon}}"
+          size="md"
+          tone="{{selected === index ? 'primary' : 'muted'}}"
+        />
+        <view wx:if="{{index === 1 && favoriteCount > 0}}" class="tabbar__badge tabular-nums">
+          {{favoriteCount > 99 ? '99+' : favoriteCount}}
+        </view>
+        <view wx:if="{{index === 2 && pendingOrderCount > 0}}" class="tabbar__badge tabbar__badge--gold tabular-nums">
+          {{pendingOrderCount > 99 ? '99+' : pendingOrderCount}}
+        </view>
+      </view>
+      <text class="tabbar__label">{{item.text}}</text>
+    </view>
+  </view>
+</view>

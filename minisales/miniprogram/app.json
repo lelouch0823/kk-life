@@ -1,85 +1,101 @@
 {
-  "pages": ["pages/index/index", "pages/spaces/spaces", "pages/stats/stats", "pages/login/login"],
+  "pages": [
+    "pages/catalog/index",
+    "pages/favorites/index",
+    "pages/orders/index",
+    "pages/spaces/index",
+    "pages/login/index",
+    "pages/change-password/index"
+  ],
   "subPackages": [
     {
-      "root": "pages/form",
-      "pages": ["form"]
+      "root": "subpackages/catalog",
+      "name": "catalogPkg",
+      "pages": [
+        "pages/search/index",
+        "pages/product-detail/index"
+      ]
     },
     {
-      "root": "pages/detail",
-      "pages": ["detail"]
+      "root": "subpackages/orders",
+      "name": "ordersPkg",
+      "pages": [
+        "pages/create/index",
+        "pages/detail/index",
+        "pages/stats/index"
+      ]
     },
     {
-      "root": "pages/spaces_detail",
-      "pages": ["detail"]
-    },
-    {
-      "root": "pages/scan",
-      "pages": ["scan"]
+      "root": "subpackages/spaces",
+      "name": "spacesPkg",
+      "pages": [
+        "pages/detail/index"
+      ]
     }
   ],
-  "window": {
-    "navigationBarTextStyle": "black",
-    "navigationBarTitleText": "B1OCK Index",
-    "navigationBarBackgroundColor": "#ffffff",
-    "backgroundColor": "#f5f5f5"
+  "preloadRule": {
+    "pages/catalog/index": {
+      "network": "all",
+      "packages": ["catalogPkg"]
+    },
+    "pages/orders/index": {
+      "network": "all",
+      "packages": ["ordersPkg"]
+    },
+    "pages/spaces/index": {
+      "network": "all",
+      "packages": ["spacesPkg"]
+    }
   },
-  "usingComponents": {
-    "t-icon": "tdesign-miniprogram/icon/icon",
-    "t-button": "tdesign-miniprogram/button/button",
-    "t-image": "tdesign-miniprogram/image/image",
-    "t-loading": "tdesign-miniprogram/loading/loading",
-    "t-navbar": "tdesign-miniprogram/navbar/navbar",
-    "t-toast": "tdesign-miniprogram/toast/toast",
-    "t-fab": "tdesign-miniprogram/fab/fab",
-    "t-tag": "tdesign-miniprogram/tag/tag",
-    "t-input": "tdesign-miniprogram/input/input",
-    "t-textarea": "tdesign-miniprogram/textarea/textarea",
-    "t-picker": "tdesign-miniprogram/picker/picker",
-    "t-date-time-picker": "tdesign-miniprogram/date-time-picker/date-time-picker",
-    "t-upload": "tdesign-miniprogram/upload/upload",
-    "t-steps": "tdesign-miniprogram/steps/steps",
-    "t-step": "tdesign-miniprogram/step-item/step-item",
-    "t-grid": "tdesign-miniprogram/grid/grid",
-    "t-grid-item": "tdesign-miniprogram/grid-item/grid-item",
-    "t-cell": "tdesign-miniprogram/cell/cell",
-    "t-cell-group": "tdesign-miniprogram/cell-group/cell-group",
-    "t-divider": "tdesign-miniprogram/divider/divider",
-    "t-popup": "tdesign-miniprogram/popup/popup",
-    "t-empty": "tdesign-miniprogram/empty/empty",
-    "t-skeleton": "tdesign-miniprogram/skeleton/skeleton"
+  "darkmode": true,
+  "themeLocation": "theme.json",
+  "window": {
+    "navigationStyle": "custom",
+    "navigationBarTextStyle": "@navTxtStyle",
+    "navigationBarTitleText": "B1OCK Index",
+    "navigationBarBackgroundColor": "@navBgColor",
+    "backgroundColor": "@pageBgColor",
+    "backgroundTextStyle": "@bgTxtStyle"
   },
   "tabBar": {
     "custom": true,
-    "color": "#999999",
-    "selectedColor": "#3b82f6",
-    "backgroundColor": "#ffffff",
-    "borderStyle": "black",
+    "color": "@tabColor",
+    "selectedColor": "@tabSelectedColor",
+    "backgroundColor": "@tabBgColor",
+    "borderStyle": "@tabBorderStyle",
     "list": [
       {
-        "pagePath": "pages/index/index",
-        "text": "订单",
-        "iconPath": "assets/icons/orders.png",
-        "selectedIconPath": "assets/icons/orders-active.png"
+        "pagePath": "pages/catalog/index",
+        "text": "选品"
       },
       {
-        "pagePath": "pages/spaces/spaces",
-        "text": "资源",
-        "iconPath": "assets/icons/stats.png",
-        "selectedIconPath": "assets/icons/stats-active.png"
+        "pagePath": "pages/favorites/index",
+        "text": "收藏"
+      },
+      {
+        "pagePath": "pages/orders/index",
+        "text": "预订单"
+      },
+      {
+        "pagePath": "pages/spaces/index",
+        "text": "空间"
       }
     ]
   },
-  "rendererOptions": {
-    "skyline": {
-      "defaultDisplayBlock": true,
-      "defaultContentBox": true,
-      "disableABTest": true,
-      "sdkVersionBegin": "3.0.0",
-      "sdkVersionEnd": "15.255.255"
-    }
+  "usingComponents": {
+    "editorial-icon": "/components/ui/editorial-icon/index",
+    "status-badge": "/components/ui/status-badge/index",
+    "color-swatch": "/components/ui/color-swatch/index",
+    "quantity-stepper": "/components/ui/quantity-stepper/index",
+    "sheet-overlay": "/components/ui/sheet-overlay/index",
+    "state-panel": "/components/ui/state-panel/index",
+    "privacy-modal": "/components/ui/privacy-modal/index",
+    "nav-header": "/components/sales/nav-header/index"
   },
+  "renderer": "webview",
   "componentFramework": "glass-easel",
-  "sitemapLocation": "sitemap.json",
-  "lazyCodeLoading": "requiredComponents"
+  "glassEaselWebview": true,
+  "lazyCodeLoading": "requiredComponents",
+  "__usePrivacyCheck__": true,
+  "sitemapLocation": "sitemap.json"
 }

@@ -1,0 +1,159 @@
+<sheet-overlay
+  visible="{{visible}}"
+  position="bottom"
+  title="多维筛选"
+  subtitle="组合品类、价格、库存、品牌与系列精准查货"
+  bind:close="onClose"
+>
+  <view class="filter-search">
+    <editorial-icon name="search" size="xs" tone="muted" />
+    <input
+      class="filter-search__input"
+      value="{{optionKeyword}}"
+      placeholder="快速筛选品类、品牌或系列…"
+      bindinput="onOptionKeywordInput"
+    />
+  </view>
+
+  <view class="filter-layout">
+    <scroll-view class="filter-rail" scroll-y="{{true}}">
+      <view
+        wx:for="{{rails}}"
+        wx:key="id"
+        class="filter-rail__item {{activeRail === item.id ? 'filter-rail__item--active' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onSelectRail"
+      >
+        <text>{{item.label}}</text>
+      </view>
+    </scroll-view>
+
+    <scroll-view class="filter-panel" scroll-y="{{true}}">
+      <view wx:if="{{activeRail === 'all' || activeRail === 'stock'}}" class="filter-section">
+        <text class="filter-section__title">库存状态</text>
+        <view class="filter-chips">
+          <view
+            wx:for="{{stockOptions}}"
+            wx:key="value"
+            class="filter-chip {{draft.stockState === item.value ? 'filter-chip--active' : ''}}"
+            data-value="{{item.value}}"
+            bindtap="onSelectStock"
+          >
+            <text>{{item.label}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{(activeRail === 'all' || activeRail === 'category') && filteredCategories.length > 0}}" class="filter-section">
+        <text class="filter-section__title">品类</text>
+        <view class="filter-chips">
+          <view
+            wx:for="{{filteredCategories}}"
+            wx:key="name"
+            class="filter-chip {{item.selected ? 'filter-chip--active' : ''}}"
+            data-field="categories"
+            data-value="{{item.name}}"
+            bindtap="onToggleMulti"
+          >
+            <text>{{item.name}}</text>
+            <text wx:if="{{item.count > 0}}" class="filter-chip__count tabular-nums">{{item.count}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{activeRail === 'all' || activeRail === 'price'}}" class="filter-section">
+        <text class="filter-section__title">零售价区间</text>
+        <view class="filter-price-inputs">
+          <input
+            class="filter-price-input tabular-nums"
+            type="digit"
+            placeholder="最低价"
+            value="{{draft.minPrice}}"
+            data-bound="min"
+            bindinput="onPriceInput"
+          />
+          <text class="filter-price-sep">—</text>
+          <input
+            class="filter-price-input tabular-nums"
+            type="digit"
+            placeholder="最高价"
+            value="{{draft.maxPrice}}"
+            data-bound="max"
+            bindinput="onPriceInput"
+          />
+        </view>
+        <view class="filter-chips">
+          <view
+            wx:for="{{pricePresets}}"
+            wx:key="id"
+            class="filter-chip {{draft.minPrice === item.min && draft.maxPrice === item.max ? 'filter-chip--active' : ''}}"
+            data-min="{{item.min}}"
+            data-max="{{item.max}}"
+            bindtap="onSelectPricePreset"
+          >
+            <text>{{item.label}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{(activeRail === 'all' || activeRail === 'brand') && filteredBrands.length > 0}}" class="filter-section">
+        <view class="filter-section__head">
+          <text class="filter-section__title">品牌</text>
+          <text wx:if="{{hasMoreBrands}}" class="filter-section__toggle" bindtap="onToggleBrandsExpand">
+            {{brandsExpanded ? '收起' : '展开全部'}}
+          </text>
+        </view>
+        <view class="filter-chips">
+          <view
+            wx:for="{{filteredBrands}}"
+            wx:key="name"
+            class="filter-chip {{item.selected ? 'filter-chip--active' : ''}}"
+            data-field="brands"
+            data-value="{{item.name}}"
+            bindtap="onToggleMulti"
+          >
+            <text>{{item.name}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{(activeRail === 'all' || activeRail === 'series') && filteredSeries.length > 0}}" class="filter-section">
+        <text class="filter-section__title">系列</text>
+        <view class="filter-chips">
+          <view
+            wx:for="{{filteredSeries}}"
+            wx:key="name"
+            class="filter-chip {{item.selected ? 'filter-chip--active' : ''}}"
+            data-field="series"
+            data-value="{{item.name}}"
+            bindtap="onToggleMulti"
+          >
+            <text>{{item.name}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{activeRail === 'all' || activeRail === 'sort'}}" class="filter-section">
+        <text class="filter-section__title">排序方式</text>
+        <view class="filter-chips">
+          <view
+            wx:for="{{sortOptions}}"
+            wx:key="value"
+            class="filter-chip {{draft.sortKey === item.value ? 'filter-chip--active' : ''}}"
+            data-value="{{item.value}}"
+            bindtap="onSelectSort"
+          >
+            <text>{{item.label}}</text>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+
+  <view slot="footer" class="filter-footer">
+    <button class="filter-footer__reset" bindtap="onReset">重置</button>
+    <button class="filter-footer__apply" bindtap="onApply">
+      {{previewCount >= 0 ? '查看 ' + previewCount + ' 款商品' : '应用筛选'}}
+    </button>
+  </view>
+</sheet-overlay>

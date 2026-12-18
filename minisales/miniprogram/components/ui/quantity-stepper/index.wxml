@@ -1,0 +1,25 @@
+<view class="stepper {{compact ? 'stepper--compact' : ''}} {{disabled ? 'stepper--disabled' : ''}}">
+  <view
+    class="stepper__btn {{value <= min ? 'stepper__btn--muted' : ''}}"
+    catchtap="onDecrease"
+    aria-label="减少数量"
+  >
+    <editorial-icon name="minus" size="xs" tone="primary" />
+  </view>
+  <input
+    class="stepper__input tabular-nums"
+    type="number"
+    value="{{value}}"
+    disabled="{{disabled}}"
+    bindblur="onInputBlur"
+    bindconfirm="onInputConfirm"
+    catchtap="noop"
+  />
+  <view
+    class="stepper__btn {{value >= max ? 'stepper__btn--muted' : ''}}"
+    catchtap="onIncrease"
+    aria-label="增加数量"
+  >
+    <editorial-icon name="plus" size="xs" tone="primary" />
+  </view>
+</view>

@@ -1,0 +1,1 @@
+<view class="ed-icon ed-icon--{{size}} ed-icon--tone-{{tone}} ed-icon--{{name}}" aria-hidden="true"></view>

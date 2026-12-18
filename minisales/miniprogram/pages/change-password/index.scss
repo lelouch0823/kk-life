@@ -1,0 +1,68 @@
+@import '../../styles/variables.scss';
+@import '../../styles/mixins.scss';
+
+.cp-page {
+  min-height: 100vh;
+}
+
+.cp-body {
+  padding: $space-lg;
+}
+
+.cp-card {
+  @include editorial-card;
+  padding: $space-lg;
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+}
+
+.cp-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: $space-xs;
+  padding: $space-sm $space-md;
+  border-radius: $radius-md;
+  background: $tone-warning-surface;
+  border: 1rpx solid $tone-warning-border;
+  color: $tone-warning-ink;
+  font-size: $text-xs;
+  line-height: 1.5;
+
+  &__text {
+    flex: 1;
+  }
+}
+
+.cp-error {
+  display: flex;
+  align-items: flex-start;
+  gap: $space-xs;
+  padding: $space-sm $space-md;
+  border-radius: $radius-md;
+  background: $tone-danger-surface;
+  border: 1rpx solid $tone-danger-border;
+  color: $tone-danger-ink;
+  font-size: $text-xs;
+
+  &__text {
+    flex: 1;
+  }
+}
+
+.cp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+}
+
+.cp-label {
+  font-size: $text-xs;
+  font-weight: 500;
+  color: $text-secondary;
+}
+
+.cp-submit {
+  margin-top: $space-xs;
+  border-radius: $radius-pill;
+}

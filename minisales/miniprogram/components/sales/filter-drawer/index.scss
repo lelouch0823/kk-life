@@ -1,0 +1,172 @@
+@import '../../../styles/variables.scss';
+@import '../../../styles/mixins.scss';
+
+.filter-search {
+  display: flex;
+  align-items: center;
+  gap: $space-xs;
+  margin: $space-sm $space-lg;
+  padding: 0 $space-md;
+  height: 72rpx;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  border: 1rpx solid $border-default;
+
+  &__input {
+    flex: 1;
+    font-size: $text-xs;
+    color: $text-primary;
+  }
+}
+
+.filter-layout {
+  display: flex;
+  height: 54vh;
+  border-top: 1rpx solid $border-subtle;
+}
+
+.filter-rail {
+  width: 156rpx;
+  background: $surface-secondary;
+  border-right: 1rpx solid $border-subtle;
+  flex-shrink: 0;
+
+  &__item {
+    @include flex-center;
+    height: 88rpx;
+    font-size: $text-xs;
+    color: $text-muted;
+    position: relative;
+
+    &--active {
+      background: $surface-elevated;
+      color: $text-primary;
+      font-weight: 600;
+
+      &::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        top: 24rpx;
+        bottom: 24rpx;
+        width: 6rpx;
+        border-radius: 0 6rpx 6rpx 0;
+        background: $brand-primary;
+      }
+    }
+  }
+}
+
+.filter-panel {
+  flex: 1;
+  min-width: 0;
+  padding: $space-md $space-md $space-xl;
+}
+
+.filter-section {
+  margin-bottom: $space-lg;
+
+  &__head {
+    @include flex-between;
+    margin-bottom: $space-sm;
+  }
+
+  &__title {
+    display: block;
+    font-size: $text-xs;
+    font-weight: 600;
+    color: $text-secondary;
+    margin-bottom: $space-sm;
+  }
+
+  &__head &__title {
+    margin-bottom: 0;
+  }
+
+  &__toggle {
+    font-size: $text-2xs;
+    color: $accent-gold-deep;
+  }
+}
+
+.filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+}
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6rpx;
+  padding: 12rpx 20rpx;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  border: 1rpx solid $border-default;
+  font-size: $text-xs;
+  color: $text-secondary;
+
+  &--active {
+    background: $brand-primary;
+    border-color: $brand-primary;
+    color: $text-inverse;
+  }
+
+  &__count {
+    font-size: 20rpx;
+    opacity: 0.72;
+  }
+}
+
+.filter-price-inputs {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  margin-bottom: $space-sm;
+}
+
+.filter-price-input {
+  flex: 1;
+  height: 72rpx;
+  padding: 0 $space-sm;
+  border-radius: $radius-md;
+  background: $surface-card;
+  border: 1rpx solid $border-default;
+  text-align: center;
+  font-size: $text-xs;
+  color: $text-primary;
+}
+
+.filter-price-sep {
+  color: $text-muted;
+}
+
+.filter-footer {
+  display: flex;
+  gap: $space-sm;
+  padding: $space-md $space-lg $space-lg;
+  border-top: 1rpx solid $border-default;
+  background: $surface-elevated;
+
+  &__reset {
+    @include flex-center;
+    width: 180rpx;
+    min-height: 88rpx;
+    border-radius: $radius-pill;
+    background: $surface-muted;
+    color: $text-secondary;
+    border: 1rpx solid $border-default;
+    font-size: $text-sm;
+  }
+
+  &__apply {
+    @include flex-center;
+    flex: 1;
+    min-height: 88rpx;
+    border-radius: $radius-pill;
+    background: $brand-primary;
+    color: $text-inverse;
+    font-size: $text-sm;
+    font-weight: 600;
+  }
+}

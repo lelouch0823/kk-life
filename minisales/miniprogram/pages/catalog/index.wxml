@@ -1,0 +1,193 @@
+<view class="catalog-page tab-page-body">
+  <nav-header
+    brand="{{true}}"
+    subtitle="{{storeSubtitle}}"
+    showBag="{{true}}"
+    bagCount="{{bagCount}}"
+    showNotify="{{true}}"
+    unreadCount="{{unreadCount}}"
+    showProfile="{{true}}"
+    advisorInitial="{{advisorInitial}}"
+    bind:openbag="onOpenBag"
+    bind:opennotify="onOpenNotify"
+    bind:openprofile="onOpenProfile"
+  />
+
+  <state-panel
+    wx:if="{{sessionError}}"
+    type="error"
+    title="工作台初始化失败"
+    description="{{sessionError}}"
+    actionText="重新连接"
+    bind:action="onRetrySession"
+  />
+
+  <block wx:else>
+    <!-- 搜索与筛选控制栏 -->
+    <view class="catalog-toolbar">
+      <view class="catalog-search-box" bindtap="onOpenSearch">
+        <editorial-icon name="search" size="sm" tone="muted" />
+        <text class="catalog-search-box__placeholder">搜品名、品牌、系列、款号或拼音…</text>
+      </view>
+      <view
+        wx:if="{{visualSearchEnabled}}"
+        class="catalog-icon-btn"
+        catchtap="onOpenVisualSearch"
+        aria-label="以图搜图"
+      >
+        <editorial-icon name="camera" size="sm" tone="primary" />
+      </view>
+      <view class="catalog-icon-btn" catchtap="onOpenFilterDrawer" aria-label="多维筛选">
+        <editorial-icon name="filter" size="sm" tone="primary" />
+        <view wx:if="{{activeFilterCount > 0}}" class="catalog-filter-badge tabular-nums">
+          {{activeFilterCount}}
+        </view>
+      </view>
+    </view>
+
+    <!-- 快捷库存与在售大类横滑带 -->
+    <scroll-view class="catalog-rail" scroll-x="{{true}}" enable-flex="{{true}}">
+      <view class="catalog-rail__inner">
+        <view
+          wx:for="{{quickStockPills}}"
+          wx:key="value"
+          class="catalog-pill {{draft.stockState === item.value ? 'catalog-pill--active' : ''}}"
+          data-value="{{item.value}}"
+          bindtap="onSelectQuickStock"
+        >
+          <text>{{item.label}}</text>
+        </view>
+
+        <view wx:if="{{topCategories.length > 0}}" class="catalog-rail__sep"></view>
+
+        <view
+          wx:for="{{topCategories}}"
+          wx:key="name"
+          class="catalog-pill {{item.active ? 'catalog-pill--active' : ''}}"
+          data-name="{{item.name}}"
+          bindtap="onSelectTopCategory"
+        >
+          <text>{{item.name}}</text>
+          <text wx:if="{{item.count > 0}}" class="catalog-pill__count tabular-nums">{{item.count}}</text>
+        </view>
+      </view>
+    </scroll-view>
+
+    <!-- 二级子分类横滑带 -->
+    <scroll-view wx:if="{{subcategoryBar}}" class="catalog-subrail" scroll-x="{{true}}" enable-flex="{{true}}">
+      <view class="catalog-rail__inner">
+        <view
+          class="catalog-subpill {{draft.categories[0] === subcategoryBar.parentName ? 'catalog-subpill--active' : ''}}"
+          data-value="{{subcategoryBar.parentName}}"
+          bindtap="onSelectSubcategory"
+        >
+          <text>全部{{subcategoryBar.parentName}}</text>
+        </view>
+        <view
+          wx:for="{{subcategoryBar.items}}"
+          wx:key="fullName"
+          class="catalog-subpill {{item.active ? 'catalog-subpill--active' : ''}}"
+          data-value="{{item.fullName}}"
+          bindtap="onSelectSubcategory"
+        >
+          <text>{{item.name}}</text>
+        </view>
+      </view>
+    </scroll-view>
+
+    <!-- Editorial 专题横幅（无筛选条件时展示） -->
+    <view wx:if="{{activeFilterCount === 0}}" class="editorial-banner" bindtap="onBrowseAll">
+      <view class="editorial-banner__left">
+        <text class="editorial-banner__eyebrow">CURATED CATALOG · {{total}} SKUS</text>
+        <text class="editorial-banner__title font-serif">在售现货与可预订图鉴</text>
+        <text class="editorial-banner__desc">按品牌、色系与款号快速查货，支持多款合并预订</text>
+      </view>
+      <view class="editorial-banner__arrow">
+        <editorial-icon name="chevron-right" size="sm" tone="gold" />
+      </view>
+    </view>
+
+    <!-- 已选筛选标签栏 -->
+    <view wx:if="{{activeChips.length > 0}}" class="active-chips">
+      <view
+        wx:for="{{activeChips}}"
+        wx:key="id"
+        class="active-chip"
+        data-field="{{item.field}}"
+        data-value="{{item.value}}"
+        bindtap="onRemoveChip"
+      >
+        <text>{{item.label}}</text>
+        <editorial-icon name="close" size="xs" tone="secondary" />
+      </view>
+      <text class="active-chips__reset" bindtap="onResetFilters">重置筛选</text>
+    </view>
+
+    <!-- 商品网格 / 状态 -->
+    <view wx:if="{{loading && items.length === 0}}" class="catalog-grid">
+      <view wx:for="{{[1,2,3,4,5,6]}}" wx:key="*this" class="skeleton-card">
+        <view class="skeleton-card__media skeleton-shimmer"></view>
+        <view class="skeleton-card__line skeleton-shimmer"></view>
+        <view class="skeleton-card__line skeleton-card__line--short skeleton-shimmer"></view>
+      </view>
+    </view>
+
+    <state-panel
+      wx:elif="{{error && items.length === 0}}"
+      type="error"
+      title="选品图鉴加载失败"
+      description="{{error}}"
+      actionText="重试"
+      bind:action="onResetFilters"
+    />
+
+    <state-panel
+      wx:elif="{{!loading && items.length === 0}}"
+      type="empty"
+      icon="storefront"
+      title="未找到匹配的在售商品"
+      description="尝试调整库存状态或减少筛选维度。"
+      actionText="{{activeFilterCount > 0 ? '重置筛选' : ''}}"
+      bind:action="onResetFilters"
+    />
+
+    <block wx:else>
+      <view class="catalog-grid">
+        <product-card
+          wx:for="{{items}}"
+          wx:key="id"
+          product="{{item}}"
+          favorited="{{!!favoriteMap[item.id]}}"
+          mode="grid"
+          bind:open="onOpenProduct"
+          bind:favorite="onToggleFavorite"
+          bind:quickadd="onQuickAdd"
+        />
+      </view>
+
+      <view class="catalog-more">
+        <button
+          wx:if="{{page < totalPages}}"
+          class="editorial-btn editorial-btn--secondary editorial-btn--sm"
+          bindtap="onLoadMoreTap"
+        >
+          {{loadingMore ? '正在加载更多…' : '加载更多（已显示 ' + items.length + ' / ' + total + '）'}}
+        </button>
+        <text wx:else class="catalog-more__end">已展示全部 {{total}} 款商品</text>
+      </view>
+    </block>
+  </block>
+
+  <filter-drawer
+    visible="{{filterDrawerVisible}}"
+    facets="{{facets}}"
+    value="{{draft}}"
+    previewCount="{{previewCount}}"
+    bind:close="onCloseFilterDrawer"
+    bind:preview="onFilterPreview"
+    bind:apply="onFilterApply"
+  />
+  <preorder-bag-drawer visible="{{bagDrawerVisible}}" bind:close="onCloseBag" />
+  <notification-drawer visible="{{notifyDrawerVisible}}" bind:close="onCloseNotify" />
+  <privacy-modal />
+</view>

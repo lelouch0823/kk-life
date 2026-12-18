@@ -1,0 +1,134 @@
+@import '../../../styles/variables.scss';
+@import '../../../styles/mixins.scss';
+
+.sheet-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+
+  &--z-drawer { z-index: $z-drawer; }
+  &--z-modal { z-index: $z-modal; }
+  &--z-privacy { z-index: $z-privacy; }
+
+  &--bottom {
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+
+  &--center {
+    align-items: center;
+    justify-content: center;
+    padding: $space-lg;
+  }
+
+  &--right {
+    justify-content: flex-end;
+  }
+}
+
+.sheet-mask {
+  position: fixed;
+  inset: 0;
+  background: $overlay-mask;
+}
+
+.sheet-panel {
+  position: relative;
+  z-index: 1;
+  background: $surface-elevated;
+  border: 1rpx solid $border-default;
+  box-shadow: $shadow-overlay;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+
+  &--bottom {
+    width: 100%;
+    max-height: 86vh;
+    border-radius: $radius-xl $radius-xl 0 0;
+    border-bottom: none;
+    @include safe-bottom(0rpx);
+  }
+
+  &--center {
+    width: 100%;
+    max-width: 640rpx;
+    max-height: 82vh;
+    border-radius: $radius-xl;
+  }
+
+  &--right {
+    width: 88vw;
+    max-width: 660rpx;
+    height: 100vh;
+    border-radius: $radius-xl 0 0 $radius-xl;
+    border-right: none;
+    @include safe-bottom(0rpx);
+  }
+}
+
+.sheet-handle {
+  width: 72rpx;
+  height: 8rpx;
+  border-radius: $radius-pill;
+  background: $border-strong;
+  margin: 16rpx auto 4rpx;
+  flex-shrink: 0;
+}
+
+.sheet-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: $space-sm;
+  padding: $space-md $space-lg $space-sm;
+  border-bottom: 1rpx solid $border-subtle;
+  flex-shrink: 0;
+
+  &__titles {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4rpx;
+  }
+
+  &__title {
+    font-size: $text-lg;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__subtitle {
+    font-size: $text-xs;
+    color: $text-muted;
+  }
+
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: $space-xs;
+    flex-shrink: 0;
+  }
+}
+
+.sheet-close {
+  @include flex-center;
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: $radius-pill;
+  background: $surface-muted;
+  &:active {
+    background: $surface-active;
+  }
+}
+
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.sheet-footer {
+  flex-shrink: 0;
+}

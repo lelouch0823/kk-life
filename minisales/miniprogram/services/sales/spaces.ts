@@ -1,157 +1,217 @@
-import {
-    salesRequest,
-    type SalesRequestOptions,
-    type SalesRequestResult,
-} from '../http/request';
-import { SALES_API } from '../../utils/constants';
-import {
-    pickFirstString,
-    resolveFilePath,
-    safeParseArray,
-    safeParseObject,
-    toFiniteNumber,
-} from '../../utils/helpers';
+import { API_ENDPOINTS } from '../../config/api';
+import { httpRequest } from '../http/client';
+import { resolveMediaUrl } from '../media/index';
+import { formatFileSize, resolveSpaceTemplate, type StatusMeta } from '../../utils/editorial';
 
-type RequestFn = <T>(options: SalesRequestOptions) => Promise<SalesRequestResult<T>>;
-type UnknownRecord = Record<string, unknown>;
+export interface SalesSpaceFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  sizeLabel: string;
+  url: string;
+  resolvedUrl: string;
+  section: string;
+  isImage: boolean;
+  isPdf: boolean;
+}
 
-function asRecord(value: unknown): UnknownRecord {
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-        return value as UnknownRecord;
+export interface SalesSpaceCard {
+  id: string;
+  parentId: string | null;
+  name: string;
+  description: string;
+  template: string;
+  templateMeta: StatusMeta;
+  coverUrl: string;
+  fileCount: number;
+  hasPassword: boolean;
+  shareToken: string;
+  productBrand: string;
+  productSeries: string;
+  productSku: string;
+  productPrice: string;
+}
+
+export interface SalesSpaceDetail extends SalesSpaceCard {
+  templateData: Record<string, unknown>;
+  specs: Array<{ label: string; value: string }>;
+  files: SalesSpaceFile[];
+  imageFiles: SalesSpaceFile[];
+  docFiles: SalesSpaceFile[];
+  subspaces: SalesSpaceCard[];
+}
+
+function asRecord(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+function parseJsonObject(v: unknown): Record<string, unknown> {
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
+  if (typeof v === 'string' && v.trim().startsWith('{')) {
+    try {
+      const p = JSON.parse(v);
+      if (p && typeof p === 'object' && !Array.isArray(p)) return p as Record<string, unknown>;
+    } catch {
+      // ignore
     }
-    return {};
+  }
+  return {};
 }
 
-function asArray(value: unknown): unknown[] {
-    return Array.isArray(value) ? value : [];
+function pickCoverRaw(r: Record<string, unknown>, templateData: Record<string, unknown>): string {
+  const candidates = [
+    r.cover_storage_key,
+    r.coverStorageKey,
+    r.cover_file_id,
+    r.display_image_id,
+    r.variant_primary_image_id,
+    templateData.cover,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
+  }
+  if (Array.isArray(templateData.images) && templateData.images.length > 0) {
+    const first = templateData.images[0];
+    if (typeof first === 'string' && first.trim()) return first.trim();
+  }
+  return '';
 }
 
-function withData<T, U>(result: SalesRequestResult<T>, data: U | null): SalesRequestResult<U> {
+export function normalizeSpaceCard(raw: unknown): SalesSpaceCard {
+  const r = asRecord(raw);
+  const templateData = parseJsonObject(r.template_data ?? r.templateData);
+  const template = String(r.template || 'gallery').trim().toLowerCase();
+  const coverRaw = pickCoverRaw(r, templateData);
+
+  return {
+    id: String(r.id || ''),
+    parentId: r.parent_id || r.parentId ? String(r.parent_id || r.parentId) : null,
+    name: String(r.name || '未命名空间'),
+    description: String(r.description || ''),
+    template,
+    templateMeta: resolveSpaceTemplate(template),
+    coverUrl: resolveMediaUrl(coverRaw),
+    fileCount: Number(r.file_count ?? r.fileCount ?? 0) || 0,
+    hasPassword: Boolean(r.hasPassword ?? r.has_password),
+    shareToken: String(r.share_token || r.shareToken || ''),
+    productBrand: String(r.p_brand || templateData.brand || ''),
+    productSeries: String(r.p_series || templateData.series || ''),
+    productSku: String(r.pv_sku || r.p_sku || templateData.sku || ''),
+    productPrice:
+      r.pv_price || r.p_price || templateData.price
+        ? String(r.pv_price ?? r.p_price ?? templateData.price)
+        : '',
+  };
+}
+
+export function normalizeSpaceDetail(raw: unknown): SalesSpaceDetail {
+  const r = asRecord(raw);
+  const card = normalizeSpaceCard(r);
+  const templateData = parseJsonObject(r.template_data ?? r.templateData);
+
+  const rawFiles = Array.isArray(r.files) ? r.files : [];
+  const files: SalesSpaceFile[] = rawFiles.map((f) => {
+    const fr = asRecord(f);
+    const name = String(fr.original_name || fr.name || '文件');
+    const mimeType = String(fr.mime_type || fr.mimeType || '');
+    const url = String(fr.url || (fr.id ? `/file/${fr.id}` : '')).trim();
+    const isImage =
+      mimeType.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|heic)$/i.test(name);
+    const isPdf = mimeType === 'application/pdf' || /\.pdf$/i.test(name);
+    const size = Number(fr.size || 0);
     return {
-        ...result,
-        data,
+      id: String(fr.id || url),
+      name,
+      mimeType,
+      size,
+      sizeLabel: formatFileSize(size),
+      url,
+      resolvedUrl: resolveMediaUrl(url),
+      section: String(fr.section || ''),
+      isImage,
+      isPdf,
     };
-}
+  });
 
-function withoutData<T, U>(result: SalesRequestResult<T>): SalesRequestResult<U> {
-    return {
-        ...result,
-        data: null,
-    };
-}
-
-function normalizeSpaceFile(raw: unknown) {
-    const record = asRecord(raw);
-    return {
-        id: pickFirstString([record.id]),
-        name: pickFirstString([record.name], '未命名文件'),
-        url: resolveFilePath(record.url ?? record.file_url, record.storage_key ?? record.storageKey),
-        mimeType: pickFirstString([record.mimeType, record.mime_type]),
-        section: pickFirstString([record.section]),
-        width: toFiniteNumber(record.width),
-        height: toFiniteNumber(record.height),
-    };
-}
-
-function normalizeSalesSpace(raw: unknown) {
-    const record = asRecord(raw);
-    const templateData = safeParseObject<UnknownRecord>(record.template_data ?? record.templateData, {});
-    const rawFiles = asArray(record.files).map(normalizeSpaceFile);
-    const templateImages = safeParseArray<string>((templateData as UnknownRecord).images, [])
-        .map((image, index) => ({
-            id: `template-image-${index}`,
-            name: `商品图片 ${index + 1}`,
-            url: resolveFilePath(image),
-            mimeType: 'image/jpeg',
-            section: '',
-            width: 0,
-            height: 0,
-        }))
-        .filter((file) => file.url);
-    const mergedFiles = [
-        ...templateImages.filter((candidate) => !rawFiles.some((file) => file.url === candidate.url)),
-        ...rawFiles,
-    ];
-    const resolveTemplateCover = (nextTemplateData: UnknownRecord, imagesValue: unknown) => {
-        const nextTemplateImages = safeParseArray<string>(nextTemplateData.images, [])
-            .map((image) => resolveFilePath(image))
-            .filter(Boolean);
-        if (nextTemplateImages[0]) {
-            return nextTemplateImages[0];
-        }
-
-        const productImages = safeParseArray<string>(imagesValue, [])
-            .map((image) => resolveFilePath(image))
-            .filter(Boolean);
-        return productImages[0] || '';
-    };
-    return {
-        id: pickFirstString([record.id]),
-        name: pickFirstString([record.name], '未命名空间'),
-        description: pickFirstString([record.description]),
-        template: pickFirstString([record.template], 'gallery'),
-        templateData,
-        fileCount: mergedFiles.length || toFiniteNumber(record.file_count ?? record.fileCount),
-        coverUrl: resolveFilePath(
-            record.coverUrl ?? record.cover_url,
-            record.cover_storage_key ?? record.coverStorageKey
-        ),
-        shareToken: pickFirstString([record.share_token, record.shareToken]),
-        updatedAt: toFiniteNumber(record.updated_at ?? record.updatedAt),
-        productId: pickFirstString([record.product_id, record.productId]),
-        variantId: pickFirstString([record.variant_id, record.variantId]),
-        files: mergedFiles,
-        subspaces: asArray(record.subspaces).map((item) => {
-            const subspace = asRecord(item);
-            const subspaceTemplateData = safeParseObject(
-                subspace.template_data ?? subspace.templateData,
-                {} as UnknownRecord
-            );
-            const subspaceTemplateImages = safeParseArray<string>(subspaceTemplateData.images, [])
-                .map((image) => resolveFilePath(image))
-                .filter(Boolean);
-            const coverUrl = resolveFilePath(
-                subspace.coverUrl ?? subspace.cover_url,
-                subspace.cover_storage_key ?? subspace.coverStorageKey
-            ) || resolveTemplateCover(subspaceTemplateData, subspace.p_images ?? subspace.productImages);
-            return {
-                id: pickFirstString([subspace.id]),
-                name: pickFirstString([subspace.name], '未命名子空间'),
-                fileCount: toFiniteNumber(subspace.file_count ?? subspace.fileCount) || subspaceTemplateImages.length,
-                coverUrl,
-            };
-        }),
-    };
-}
-
-export async function loadSalesSpaces(
-    input: { accessToken: string },
-    request: RequestFn = salesRequest
-): Promise<SalesRequestResult<ReturnType<typeof normalizeSalesSpace>[]>> {
-    const result = await request<unknown[]>({
-        path: SALES_API.spaces(input.accessToken),
-        method: 'GET',
+  // 兼容仅绑定商品图片而未上传空间文件的 product 模板（修复历史断图缺陷）
+  if (files.length === 0 && Array.isArray(templateData.images)) {
+    templateData.images.forEach((img, idx) => {
+      const rawImg = typeof img === 'string' ? img.trim() : '';
+      if (!rawImg) return;
+      files.push({
+        id: `tpl-img-${idx}`,
+        name: `${card.name || '商品图'}-${idx + 1}`,
+        mimeType: 'image/jpeg',
+        size: 0,
+        sizeLabel: '',
+        url: rawImg,
+        resolvedUrl: resolveMediaUrl(rawImg),
+        section: 'product',
+        isImage: true,
+        isPdf: false,
+      });
     });
+  }
 
-    if (!result.success) {
-        return withoutData(result);
+  const specs: Array<{ label: string; value: string }> = [];
+  if (card.productBrand) specs.push({ label: '品牌', value: card.productBrand });
+  if (card.productSeries) specs.push({ label: '系列', value: card.productSeries });
+  if (card.productSku) specs.push({ label: 'SKU', value: card.productSku });
+  const material = String(templateData.material || r.p_material || '').trim();
+  if (material) specs.push({ label: '材质', value: material });
+  const extraSpecs = parseJsonObject(templateData.specifications);
+  for (const [k, v] of Object.entries(extraSpecs)) {
+    if (v !== null && v !== undefined && String(v).trim()) {
+      specs.push({ label: k, value: String(v).trim() });
     }
+  }
 
-    return withData(result, Array.isArray(result.data) ? result.data.map(normalizeSalesSpace) : []);
+  const rawSubs = Array.isArray(r.subspaces) ? r.subspaces : [];
+  const subspaces = rawSubs.map(normalizeSpaceCard);
+
+  return {
+    ...card,
+    templateData,
+    specs,
+    files,
+    imageFiles: files.filter((f) => f.isImage),
+    docFiles: files.filter((f) => !f.isImage),
+    subspaces,
+  };
 }
 
-export async function getSalesSpaceDetail(
-    input: { accessToken: string; spaceId: string },
-    request: RequestFn = salesRequest
-): Promise<SalesRequestResult<ReturnType<typeof normalizeSalesSpace>>> {
-    const result = await request<unknown>({
-        path: SALES_API.spaceById(input.accessToken, input.spaceId),
-        method: 'GET',
-    });
+export async function fetchSalesSpaces(): Promise<{
+  ok: boolean;
+  items: SalesSpaceCard[];
+  error: string | null;
+}> {
+  const res = await httpRequest<unknown[]>({
+    path: API_ENDPOINTS.salesSpaces,
+    method: 'GET',
+  });
+  if (!res.ok) {
+    return { ok: false, items: [], error: res.error || '共享空间加载失败' };
+  }
+  const rawList = Array.isArray(res.data) ? res.data : [];
+  return {
+    ok: true,
+    items: rawList.map(normalizeSpaceCard),
+    error: null,
+  };
+}
 
-    if (!result.success || !result.data) {
-        return withoutData(result);
-    }
-
-    return withData(result, normalizeSalesSpace(result.data));
+export async function fetchSalesSpaceDetail(id: string): Promise<{
+  ok: boolean;
+  data: SalesSpaceDetail | null;
+  error: string | null;
+}> {
+  const res = await httpRequest<Record<string, unknown>>({
+    path: API_ENDPOINTS.salesSpaceById(id),
+    method: 'GET',
+  });
+  if (!res.ok || !res.data) {
+    return { ok: false, data: null, error: res.error || '共享空间详情加载失败' };
+  }
+  return { ok: true, data: normalizeSpaceDetail(res.data), error: null };
 }

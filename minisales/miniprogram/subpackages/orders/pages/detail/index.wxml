@@ -1,0 +1,277 @@
+<view class="odetail-page">
+  <nav-header
+    title="订单详情"
+    subtitle="{{detail ? detail.orderNo : ''}}"
+    showBack="{{true}}"
+  />
+
+  <state-panel wx:if="{{loading}}" type="loading" title="正在加载订单详情…" />
+  <state-panel
+    wx:elif="{{error || !detail}}"
+    type="error"
+    title="订单详情加载失败"
+    description="{{error || '未找到该订单'}}"
+    actionText="重试"
+    bind:action="onRetry"
+  />
+
+  <view wx:else class="odetail-body">
+    <!-- 单号与快捷操作栏 -->
+    <view class="editorial-card head-card">
+      <view class="head-card__top">
+        <view class="head-card__no-row" bindtap="onCopyOrderNo">
+          <text class="head-card__no tabular-nums">{{detail.orderNo}}</text>
+          <editorial-icon name="copy" size="xs" tone="muted" />
+        </view>
+        <view class="head-card__badges">
+          <status-badge label="{{detail.statusMeta.label}}" tone="{{detail.statusMeta.tone}}" dot="{{true}}" size="sm" />
+          <status-badge wx:if="{{detail.procurementMeta}}" label="{{detail.procurementMeta.label}}" tone="{{detail.procurementMeta.tone}}" size="xs" />
+          <status-badge wx:if="{{detail.deliveryMeta}}" label="{{detail.deliveryMeta.label}}" tone="{{detail.deliveryMeta.tone}}" size="xs" />
+        </view>
+      </view>
+
+      <text class="head-card__meta tabular-nums">
+        {{detail.storeName ? detail.storeName + ' · ' : ''}}提交于 {{detail.createdAtText}}
+      </text>
+
+      <!-- 主流程步进条或终止横幅 -->
+      <view wx:if="{{terminated}}" class="term-banner term-banner--{{terminatedTone}}">
+        <editorial-icon name="alert" size="sm" tone="{{terminatedTone}}" />
+        <text>{{terminatedTitle}}</text>
+      </view>
+
+      <view wx:else class="steps-row">
+        <view wx:for="{{steps}}" wx:key="key" class="step-item step-item--{{item.state}}">
+          <view class="step-item__dot">
+            <editorial-icon wx:if="{{item.state === 'done'}}" name="check" size="xs" tone="inverse" />
+          </view>
+          <text class="step-item__label">{{item.label}}</text>
+        </view>
+      </view>
+
+      <view class="head-card__actions">
+        <button class="editorial-btn editorial-btn--secondary editorial-btn--sm" bindtap="onCopyOrderNo">复制单号</button>
+        <button class="editorial-btn editorial-btn--gold editorial-btn--sm" bindtap="onDuplicateOrder">再建一单</button>
+        <button wx:if="{{detail.canVoid}}" class="editorial-btn editorial-btn--danger editorial-btn--sm" bindtap="onVoidOrder">作废订单</button>
+      </view>
+    </view>
+
+    <!-- 预订商品明细卡（含 7 项履约计数与实时现货对比） -->
+    <view wx:if="{{detail.lines.length > 0}}" class="editorial-card section-card">
+      <view class="section-head">
+        <text class="section-title font-serif">预订商品明细（共 {{detail.lineCount}} 款 · {{detail.totalQuantity}} 件）</text>
+      </view>
+
+      <view class="lines-list">
+        <view wx:for="{{detail.lines}}" wx:key="id" class="line-card">
+          <view class="line-card__top">
+            <image wx:if="{{item.snapshotImageUrl}}" class="line-card__img" src="{{item.snapshotImageUrl}}" mode="aspectFit" />
+            <view class="line-card__info">
+              <text class="line-card__name">{{item.name}}</text>
+              <text class="line-card__sub">{{item.brand ? item.brand + ' · ' : ''}}{{item.specSummary || item.sku}}</text>
+              <view class="line-card__stock-row tabular-nums">
+                <text class="line-card__pill">预订 {{item.quantity}} 件</text>
+                <text wx:if="{{item.currentAvailableStock !== null}}" class="line-card__stock">实时现货 {{item.currentAvailableStock}}</text>
+                <text wx:if="{{item.replenishmentQuantity > 0}}" class="line-card__stock">在途 {{item.replenishmentQuantity}}</text>
+                <text wx:if="{{item.stockSnapshot !== null}}" class="line-card__stock">下单快照 {{item.stockSnapshot}}</text>
+              </view>
+            </view>
+          </view>
+
+          <view class="fulfill-grid tabular-nums">
+            <view class="fulfill-cell"><text class="fulfill-cell__k">预订</text><text class="fulfill-cell__v">{{item.orderedQty}}</text></view>
+            <view class="fulfill-cell"><text class="fulfill-cell__k">已采</text><text class="fulfill-cell__v">{{item.purchasedQty}}</text></view>
+            <view class="fulfill-cell"><text class="fulfill-cell__k">到货</text><text class="fulfill-cell__v">{{item.receivedQty}}</text></view>
+            <view class="fulfill-cell"><text class="fulfill-cell__k">出货</text><text class="fulfill-cell__v">{{item.shippedQty}}</text></view>
+            <view class="fulfill-cell"><text class="fulfill-cell__k">预留</text><text class="fulfill-cell__v">{{item.reservedQty}}</text></view>
+            <view class="fulfill-cell"><text class="fulfill-cell__k">退回</text><text class="fulfill-cell__v">{{item.returnedQty}}</text></view>
+            <view class="fulfill-cell"><text class="fulfill-cell__k">取消</text><text class="fulfill-cell__v">{{item.cancelledQty}}</text></view>
+          </view>
+
+          <text wx:if="{{item.remark}}" class="line-card__remark">行备注：{{item.remark}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 订单商品基础信息卡 + 修正对比入口 -->
+    <view class="editorial-card section-card">
+      <view class="section-head">
+        <text class="section-title font-serif">订单信息</text>
+        <text
+          wx:if="{{detail.fieldUpdateHistory.length > 0}}"
+          class="diff-link"
+          bindtap="onOpenDiffModal"
+        >
+          查看修正对比 ({{detail.fieldUpdateHistory.length}}) ›
+        </text>
+      </view>
+
+      <view class="kv-list">
+        <view class="kv-row"><text class="kv-row__k">主商品</text><text class="kv-row__v">{{detail.name}}</text></view>
+        <view wx:if="{{detail.brand}}" class="kv-row"><text class="kv-row__k">品牌 / 系列</text><text class="kv-row__v">{{detail.brand}}{{detail.series ? ' · ' + detail.series : ''}}</text></view>
+        <view wx:if="{{detail.sku}}" class="kv-row"><text class="kv-row__k">SKU</text><text class="kv-row__v tabular-nums">{{detail.sku}}</text></view>
+        <view wx:if="{{detail.color || detail.size || detail.material}}" class="kv-row">
+          <text class="kv-row__k">规格属性</text>
+          <text class="kv-row__v">{{detail.color}} {{detail.size}} {{detail.material}}</text>
+        </view>
+        <view wx:if="{{detail.deadline}}" class="kv-row"><text class="kv-row__k">期望交期</text><text class="kv-row__v tabular-nums">{{detail.deadline}}</text></view>
+        <view wx:if="{{detail.remark}}" class="kv-row"><text class="kv-row__k">整单备注</text><text class="kv-row__v">{{detail.remark}}</text></view>
+      </view>
+    </view>
+
+    <!-- 关联客户（仅后台已关联时只读展示） -->
+    <view wx:if="{{detail.customer}}" class="editorial-card section-card">
+      <text class="section-title font-serif">关联客户</text>
+      <view class="kv-list">
+        <view wx:if="{{detail.customer.name}}" class="kv-row"><text class="kv-row__k">客户姓名</text><text class="kv-row__v">{{detail.customer.name}}</text></view>
+        <view wx:if="{{detail.customer.company}}" class="kv-row"><text class="kv-row__k">公司 / 渠道</text><text class="kv-row__v">{{detail.customer.company}}</text></view>
+        <view wx:if="{{detail.customer.phone}}" class="kv-row"><text class="kv-row__k">联系方式</text><text class="kv-row__v tabular-nums">{{detail.customer.phone}}</text></view>
+      </view>
+    </view>
+
+    <!-- 参考图与附件 -->
+    <view wx:if="{{detail.files.length > 0}}" class="editorial-card section-card">
+      <text class="section-title font-serif">附件与参考图 ({{detail.files.length}})</text>
+      <view class="file-grid">
+        <view
+          wx:for="{{detail.files}}"
+          wx:key="id"
+          class="file-tile"
+          data-id="{{item.id}}"
+          bindtap="onPreviewFile"
+        >
+          <image wx:if="{{item.isImage}}" class="file-tile__img" src="{{item.resolvedUrl}}" mode="aspectFill" />
+          <view wx:else class="file-tile__doc">
+            <editorial-icon name="document" size="md" tone="secondary" />
+            <text class="file-tile__name">{{item.filename}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 双分组 Tab：动态与留言 / 履约与物流 -->
+    <view class="seg-tabs">
+      <view
+        class="seg-tab {{activeTab === 'timeline' ? 'seg-tab--active' : ''}}"
+        data-tab="timeline"
+        bindtap="onSwitchTab"
+      >
+        <text>动态与留言 ({{timelineViews.length}})</text>
+      </view>
+      <view
+        class="seg-tab {{activeTab === 'logistics' ? 'seg-tab--active' : ''}}"
+        data-tab="logistics"
+        bindtap="onSwitchTab"
+      >
+        <text>履约与物流 ({{detail.shipments.length}})</text>
+      </view>
+    </view>
+
+    <!-- Tab 1：时间轴 + 留言框 -->
+    <view wx:if="{{activeTab === 'timeline'}}" class="editorial-card section-card">
+      <view class="comment-box">
+        <textarea
+          class="editorial-textarea comment-input"
+          value="{{commentText}}"
+          placeholder="补充客户变更、交期说明或向后台反馈…"
+          maxlength="1000"
+          bindinput="onCommentInput"
+        />
+        <view class="comment-actions">
+          <text wx:if="{{commentFailedText}}" class="comment-retry-tip">上次发送未成功，已保留原文</text>
+          <button
+            class="editorial-btn editorial-btn--primary editorial-btn--sm {{commentSubmitting ? 'editorial-btn--disabled' : ''}}"
+            bindtap="onSendComment"
+          >
+            {{commentSubmitting ? '发送中…' : (commentFailedText && !commentText ? '重发留言' : '发表留言')}}
+          </button>
+        </view>
+      </view>
+
+      <view wx:if="{{timelineViews.length > 0}}" class="timeline-list">
+        <view wx:for="{{timelineViews}}" wx:key="id" class="tl-item">
+          <view class="tl-item__dot"></view>
+          <view class="tl-item__body">
+            <view class="tl-item__head">
+              <text class="tl-item__actor">{{item.actorName}} · {{item.actionLabel}}</text>
+              <text class="tl-item__time tabular-nums">{{item.timeText}}</text>
+            </view>
+            <text wx:if="{{item.comment}}" class="tl-item__text">{{item.comment}}</text>
+            <text wx:if="{{item.reason}}" class="tl-item__reason">原因：{{item.reason}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- Tab 2：履约与物流 -->
+    <view wx:else class="logistics-wrap">
+      <view wx:if="{{detail.logisticsCarrier || detail.logisticsTrackingNo || detail.deliveryNote}}" class="editorial-card section-card">
+        <text class="section-title font-serif">物流概览</text>
+        <view class="kv-list">
+          <view wx:if="{{detail.logisticsCarrier}}" class="kv-row"><text class="kv-row__k">承运商</text><text class="kv-row__v">{{detail.logisticsCarrier}}</text></view>
+          <view wx:if="{{detail.logisticsTrackingNo}}" class="kv-row" bindtap="onCopyTrackingNo">
+            <text class="kv-row__k">运单号</text>
+            <text class="kv-row__v tabular-nums">{{detail.logisticsTrackingNo}}（点此复制）</text>
+          </view>
+          <view wx:if="{{detail.deliveryNote}}" class="kv-row"><text class="kv-row__k">交付说明</text><text class="kv-row__v">{{detail.deliveryNote}}</text></view>
+        </view>
+      </view>
+
+      <view class="editorial-card section-card">
+        <text class="section-title font-serif">出货记录 ({{detail.shipments.length}})</text>
+        <state-panel wx:if="{{detail.shipments.length === 0}}" type="empty" icon="truck" title="暂无出货记录" compact="{{true}}" />
+        <view wx:else class="record-list">
+          <view wx:for="{{detail.shipments}}" wx:key="id" class="record-item">
+            <view class="record-item__head">
+              <text class="record-item__title">{{item.carrier}} {{item.trackingNo}}</text>
+              <text class="record-item__qty tabular-nums">共 {{item.totalQuantity}} 件</text>
+            </view>
+            <text wx:if="{{item.shippedAt}}" class="record-item__sub tabular-nums">{{item.shippedAt}}</text>
+            <text wx:if="{{item.remark}}" class="record-item__sub">{{item.remark}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{detail.returns.length > 0}}" class="editorial-card section-card">
+        <text class="section-title font-serif">退货记录 ({{detail.returns.length}})</text>
+        <view class="record-list">
+          <view wx:for="{{detail.returns}}" wx:key="id" class="record-item">
+            <view class="record-item__head">
+              <text class="record-item__title tabular-nums">{{item.returnNo}}</text>
+              <text class="record-item__qty tabular-nums">退回 {{item.totalQuantity}} 件</text>
+            </view>
+            <text wx:if="{{item.reason}}" class="record-item__sub">{{item.reason}}</text>
+            <text wx:if="{{item.createdAt}}" class="record-item__sub tabular-nums">{{item.createdAt}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 修正对比弹窗 -->
+  <sheet-overlay
+    visible="{{diffModalVisible}}"
+    position="bottom"
+    title="订单修正对比"
+    subtitle="记录后台或顾问对订单字段的历史修改"
+    bind:close="onCloseDiffModal"
+  >
+    <view class="diff-body">
+      <view wx:for="{{detail.fieldUpdateHistory}}" wx:key="index" class="diff-block">
+        <view class="diff-block__head">
+          <text class="diff-block__actor">{{item.actorName}}</text>
+          <text class="diff-block__time tabular-nums">{{item.timeText}}</text>
+        </view>
+        <text wx:if="{{item.reason}}" class="diff-block__reason">原因：{{item.reason}}</text>
+        <view wx:for="{{item.changes}}" wx:for-item="chg" wx:key="field" class="diff-row">
+          <text class="diff-row__field">{{chg.field}}</text>
+          <text class="diff-row__old">{{chg.oldValue}}</text>
+          <text class="diff-row__arrow">→</text>
+          <text class="diff-row__new">{{chg.newValue}}</text>
+        </view>
+      </view>
+    </view>
+  </sheet-overlay>
+
+  <privacy-modal />
+</view>
