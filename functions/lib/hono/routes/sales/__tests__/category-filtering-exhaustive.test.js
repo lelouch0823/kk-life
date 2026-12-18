@@ -1176,4 +1176,114 @@ describe('Sales category filtering 100% exhaustive real-SQLite matrix', () => {
     resetCacheGenerationMemo();
     sqlite.close();
   });
+
+  it('serves GET /catalog-index with sanitized client whitelist, 304 ETag/gen short-circuiting, generation bump invalidation, and no-KV fallback', async () => {
+    const { resetSalesCatalogSnapshotCache } = await import(
+      '../../../../../services/SalesCatalogSnapshotService.js'
+    );
+    const { bumpCacheGeneration, CACHE_SCOPES, resetCacheGenerationMemo } = await import(
+      '../../../../../lib/hono/_shared/cache-generation.js'
+    );
+    resetSalesCatalogSnapshotCache();
+    resetCacheGenerationMemo();
+
+    const sqlite = new DatabaseSync(':memory:');
+    createCoreSchema(sqlite);
+    sqlite.exec(`
+      ALTER TABLE product_projection ADD COLUMN is_boutique_vm INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE product_projection ADD COLUMN recommended_weight INTEGER NOT NULL DEFAULT 30;
+      INSERT INTO categories (id, name, parent_id, sort_order, created_at) VALUES
+        ('cat_tableware', '餐桌器皿', NULL, 10, 1),
+        ('cat_tw_soup_plate', '汤盘', 'cat_tableware', 120, 1);
+      INSERT INTO products (id, name, spu, product_code, category, brand, series, images, created_at, updated_at) VALUES
+        ('p-1', '白瓷汤盘', 'SPU-1', 'P001', '汤盘', 'ASTIER', 'Adelaide', '["img-1"]', 100, 200),
+        ('p-vm', '专柜陈列托架', 'SPU-VM', 'PV01', '陈列道具与展示底座', 'ASTIER', 'VM', '[]', 100, 200);
+      INSERT INTO product_projection (product_id, min_price, min_cost_price, total_stock, total_available, min_alert_threshold, active_variant_count, is_boutique_vm, recommended_weight) VALUES
+        ('p-1', 880, 220, 4, 4, 10, 1, 0, 100),
+        ('p-vm', 0, 100, 10, 10, 5, 1, 1, 30);
+    `);
+
+    const preparedSqls = [];
+    const DB = wrapSqliteAsD1(sqlite, { onPrepare: (sql) => preparedSqls.push(sql) });
+    const kvStore = new Map();
+    const KV = {
+      get: async (key, type) => {
+        const raw = kvStore.get(key);
+        if (raw === undefined) return null;
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      put: async (key, value) => {
+        kvStore.set(key, String(value));
+      },
+    };
+    const app = createApp();
+
+    // 1. 无 KV 时安全回退 available: false
+    const noKvRes = await (
+      await app.request('http://localhost/api/sales/products/catalog-index', {}, { DB })
+    ).json();
+    expect(noKvRes).toEqual({ success: true, data: { available: false } });
+
+    // 2. 冷请求返回完整白名单索引与 ETag，且绝不包含 alertThreshold / cost_price 等敏感字段
+    const coldResp = await app.request('http://localhost/api/sales/products/catalog-index', {}, { DB, KV });
+    expect(coldResp.status).toBe(200);
+    const coldEtag = coldResp.headers.get('ETag');
+    expect(coldEtag).toMatch(/^"v2:/);
+    const coldJson = await coldResp.json();
+    expect(coldJson.data.available).toBe(true);
+    expect(coldJson.data.items).toHaveLength(1);
+    expect(coldJson.data.items[0]).toMatchObject({
+      id: 'p-1',
+      name: '白瓷汤盘',
+      isLowStock: true,
+    });
+    const itemSerialized = JSON.stringify(coldJson.data.items[0]);
+    expect(itemSerialized).not.toContain('alertThreshold');
+    expect(itemSerialized).not.toContain('cost_price');
+    expect(itemSerialized).not.toContain('supplier_sku');
+
+    const gen = coldJson.data.generation;
+
+    // 3. 带匹配 gen -> 200 notModified（0 D1 查询）
+    preparedSqls.length = 0;
+    const notModResp = await app.request(
+      `http://localhost/api/sales/products/catalog-index?gen=${encodeURIComponent(gen)}`,
+      {},
+      { DB, KV }
+    );
+    expect(notModResp.status).toBe(200);
+    expect((await notModResp.json()).data).toEqual({
+      available: true,
+      notModified: true,
+      generation: gen,
+    });
+    expect(preparedSqls).toHaveLength(0);
+
+    // 4. 带 If-None-Match -> 304 Not Modified（0 D1 查询）
+    preparedSqls.length = 0;
+    const etagResp = await app.request(
+      'http://localhost/api/sales/products/catalog-index',
+      { headers: { 'If-None-Match': coldEtag } },
+      { DB, KV }
+    );
+    expect(etagResp.status).toBe(304);
+    expect(preparedSqls).toHaveLength(0);
+
+    // 5. 代际递增后带旧 gen 自动下发新快照
+    await bumpCacheGeneration({ KV }, [CACHE_SCOPES.SALES_PRODUCTS]);
+    const refreshedResp = await app.request(
+      `http://localhost/api/sales/products/catalog-index?gen=${encodeURIComponent(gen)}`,
+      {},
+      { DB, KV }
+    );
+    expect(refreshedResp.status).toBe(200);
+    const refreshedJson = await refreshedResp.json();
+    expect(refreshedJson.data.available).toBe(true);
+    expect(refreshedJson.data.notModified).toBeUndefined();
+    expect(refreshedJson.data.generation).not.toBe(gen);
+
+    resetSalesCatalogSnapshotCache();
+    resetCacheGenerationMemo();
+    sqlite.close();
+  });
 });

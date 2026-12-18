@@ -5,6 +5,7 @@ import type { PaginationMeta } from '@/composables/useResource';
 import { API } from '@/utils/constants';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { isAbortError, isAppError } from '@/utils/app-error';
+import { useSalesCatalogCache } from '@/composables/sales/useSalesCatalogCache';
 import { isNonSellableBoutiqueCategory } from '../../shared/utils/category-taxonomy.js';
 
 /** 销售端脱敏上游查货款号项（绝不含供应商名称与采购价） */
@@ -269,6 +270,20 @@ function mergeUniqueProducts(existing: SalesProduct[], incoming: SalesProduct[])
   return merged;
 }
 
+function parseSalesFiltersMeta(rawFiltersObj: unknown): SalesProductFiltersMeta | undefined {
+  if (!rawFiltersObj || typeof rawFiltersObj !== 'object') return undefined;
+  const record = rawFiltersObj as Record<string, unknown>;
+  const normalizedGroups = normalizeCategoryGroupNodes(
+    record.categoryGroups ?? record.categoryTree
+  );
+  return {
+    brands: Array.isArray(record.brands) ? (record.brands as string[]) : [],
+    categories: Array.isArray(record.categories) ? (record.categories as string[]) : [],
+    ...(normalizedGroups.length > 0 ? { categoryGroups: normalizedGroups } : {}),
+    series: Array.isArray(record.series) ? (record.series as string[]) : [],
+  };
+}
+
 function getHttpStatus(error: unknown): number {
   if (typeof error === 'object' && error !== null && 'status' in error) {
     return Number((error as { status?: unknown }).status) || 0;
@@ -279,6 +294,7 @@ function getHttpStatus(error: unknown): number {
 export function useSalesProducts() {
   const { requestSales } = useRequestAdapters();
   const { t } = useI18n();
+  const { tryLocalSuggestions, tryLocalFilterPreview } = useSalesCatalogCache();
 
   const products = ref<SalesProduct[]>([]);
   const loading = ref<boolean>(false);
@@ -503,6 +519,19 @@ export function useSalesProducts() {
     } = params;
 
     try {
+      const localPreview = await tryLocalFilterPreview(params);
+      if (requestId !== previewRequestId) {
+        return { ok: false, total: null, stale: true };
+      }
+      if (localPreview) {
+        const parsedFilters = parseSalesFiltersMeta(localPreview.filters);
+        return {
+          ok: true,
+          total: Number(localPreview.total ?? 0),
+          ...(parsedFilters ? { filters: parsedFilters } : {}),
+        };
+      }
+
       const query = new URLSearchParams({
         facetsOnly: '1',
         includeFilters: '1',
@@ -531,19 +560,7 @@ export function useSalesProducts() {
       }
 
       if (res.success) {
-        let parsedFilters: SalesProductFiltersMeta | undefined;
-        if (res.filters) {
-          const rawFilters = res.filters as unknown as Record<string, unknown>;
-          const normalizedGroups = normalizeCategoryGroupNodes(
-            rawFilters.categoryGroups ?? rawFilters.categoryTree
-          );
-          parsedFilters = {
-            brands: Array.isArray(res.filters.brands) ? res.filters.brands : [],
-            categories: Array.isArray(res.filters.categories) ? res.filters.categories : [],
-            ...(normalizedGroups.length > 0 ? { categoryGroups: normalizedGroups } : {}),
-            series: Array.isArray(res.filters.series) ? res.filters.series : [],
-          };
-        }
+        const parsedFilters = parseSalesFiltersMeta(res.filters);
         return {
           ok: true,
           total: Number(res.pagination?.total ?? 0),
@@ -575,6 +592,28 @@ export function useSalesProducts() {
     suggestController = controller;
     const trimmed = String(q || '').trim();
     try {
+      const localSuggest = await tryLocalSuggestions(trimmed, limit);
+      if (requestId !== suggestRequestId) {
+        return {
+          ok: false,
+          mode: trimmed ? 'suggest' : 'discovery',
+          query: trimmed,
+          totalMatched: 0,
+          suggestions: [],
+          stale: true,
+        };
+      }
+      if (localSuggest) {
+        return {
+          ok: true,
+          mode: localSuggest.mode === 'suggest' ? 'suggest' : 'discovery',
+          query: String(localSuggest.query || trimmed),
+          totalMatched: Number(localSuggest.totalMatched || 0),
+          suggestions: Array.isArray(localSuggest.suggestions) ? localSuggest.suggestions : [],
+          ...(localSuggest.discovery ? { discovery: localSuggest.discovery } : {}),
+        };
+      }
+
       const query = new URLSearchParams({ limit: String(limit) });
       if (trimmed) query.set('q', trimmed);
 

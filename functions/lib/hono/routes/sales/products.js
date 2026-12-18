@@ -14,6 +14,7 @@ import {
 import { safeWaitUntil } from '../../../../lib/async/wait-until.js';
 import { isProductInNonSellableCategory } from '../../../../services/SalesCatalogPolicy.js';
 import { SalesCatalogSnapshotService } from '../../../../services/SalesCatalogSnapshotService.js';
+import { CACHE_SCOPES, getCacheGeneration } from '../../../../lib/hono/_shared/cache-generation.js';
 import {
   matchTextWithPinyin,
   sanitizePinyinInput,
@@ -622,6 +623,69 @@ app.get(
     return c.json(responseBody);
   }
 );
+
+/**
+ * GET /catalog-index - 销售端本地 IndexedDB 版本化目录索引（支持 gen / ETag 304 零传输校验，必须注册在 /:id 之前）
+ */
+app.get('/catalog-index', async (c) => {
+  const { env } = c;
+  const noStoreHeaders = {
+    'Cache-Control': 'private, no-store, max-age=0',
+  };
+
+  if (!env?.KV) {
+    return c.json({ success: true, data: { available: false } }, 200, noStoreHeaders);
+  }
+
+  const clientGen = String(c.req.query('gen') || '').trim();
+  const ifNoneMatch = String(c.req.header('If-None-Match') || '').trim();
+  let currentGen = null;
+  try {
+    currentGen = await getCacheGeneration(env, CACHE_SCOPES.SALES_PRODUCTS);
+  } catch {
+    currentGen = null;
+  }
+
+  if (currentGen !== null) {
+    const expectedEtag = `"v2:${currentGen}"`;
+    if (ifNoneMatch === expectedEtag) {
+      return c.body(null, 304, {
+        ...noStoreHeaders,
+        ETag: expectedEtag,
+      });
+    }
+    if (clientGen && clientGen === String(currentGen)) {
+      return c.json(
+        {
+          success: true,
+          data: {
+            available: true,
+            notModified: true,
+            generation: String(currentGen),
+          },
+        },
+        200,
+        {
+          ...noStoreHeaders,
+          ETag: expectedEtag,
+        }
+      );
+    }
+  }
+
+  const snapshotService = new SalesCatalogSnapshotService();
+  const snapshot = await snapshotService.getSnapshot(c);
+  if (!snapshot) {
+    return c.json({ success: true, data: { available: false } }, 200, noStoreHeaders);
+  }
+
+  const payload = snapshotService.toClientCatalogIndex(snapshot);
+  const etag = `"v2:${payload.generation}"`;
+  return c.json({ success: true, data: payload }, 200, {
+    ...noStoreHeaders,
+    ETag: etag,
+  });
+});
 
 /**
  * GET /suggest - 销售端实时搜索联想、拼音候选与搜索页发现态（必须注册在 /:id 之前）

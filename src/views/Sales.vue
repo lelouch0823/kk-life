@@ -263,6 +263,7 @@ import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
 import { useSalesFlyToBag } from '@/composables/sales/useSalesFlyToBag';
 import { useSalesFavorites } from '@/composables/sales/useSalesFavorites';
+import { useSalesCatalogCache } from '@/composables/sales/useSalesCatalogCache';
 import AccountSecurityModal from '@/components/AccountSecurityModal.vue';
 import SalesNotificationList from '@/components/order/SalesNotificationList.vue';
 import SalesPreorderBagDrawer from '@/components/sales/SalesPreorderBagDrawer.vue';
@@ -330,6 +331,9 @@ const {
   totalCount: favoriteTotalCount,
   setSalespersonScope: setFavoritesScope,
 } = useSalesFavorites();
+const {
+  setSalespersonScope: setCatalogCacheScope,
+} = useSalesCatalogCache();
 
 // 销售端自有订单列表状态（完全与管理端 useOrders 解耦）
 const orders = ref([]);
@@ -818,6 +822,7 @@ const resetToLoggedOutState = () => {
   flushFlights();
   setBagScope(null);
   setFavoritesScope(null);
+  setCatalogCacheScope(null);
   salesOrderStateMachine.resetCreateIdempotencyKey?.();
   showNotifications.value = false;
   isAuthenticated.value = false;
@@ -929,6 +934,7 @@ const checkAuth = async () => {
     salesperson.value = profile;
     setBagScope(profile.id);
     setFavoritesScope(profile.id);
+    setCatalogCacheScope(profile.id);
     activateSalesNotificationMode(profile.id);
     // 鉴权就绪立即释放首屏，消除子视图等待订单接口的串行瀑布
     loading.value = false;
@@ -1003,6 +1009,7 @@ onUnmounted(() => {
   flushFlights();
   setBagScope(null);
   setFavoritesScope(null);
+  setCatalogCacheScope(null);
   stopSalesOrdersRefreshSubscription?.();
   stopSalesOrdersRefreshSubscription = null;
   stopSessionExpiredSubscription?.();
