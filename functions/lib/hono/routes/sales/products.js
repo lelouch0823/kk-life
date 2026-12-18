@@ -13,7 +13,9 @@ import {
 } from '../../../../../shared/utils/category-taxonomy.js';
 import { safeWaitUntil } from '../../../../lib/async/wait-until.js';
 import { isProductInNonSellableCategory } from '../../../../services/SalesCatalogPolicy.js';
+import { SalesCatalogSnapshotService } from '../../../../services/SalesCatalogSnapshotService.js';
 import {
+  isPinyinCandidateQuery,
   matchTextWithPinyin,
   sanitizePinyinInput,
 } from '../../../../../shared/utils/pinyin-match.js';
@@ -206,13 +208,13 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
       try {
         const { results: aggRows = [] } = await db
           .prepare(
-            `WITH matched_products AS (
+            `WITH matched_products AS MATERIALIZED (
                SELECT p.id AS product_id, p.category AS category_name
                FROM products p
                LEFT JOIN product_projection pp ON pp.product_id = p.id
                WHERE ${clause}
              ),
-             normalized_pairs AS (
+             normalized_pairs AS MATERIALIZED (
                SELECT mp.product_id, c.id AS minor_id, COALESCE(c.parent_id, c.id) AS major_id
                FROM matched_products mp
                JOIN categories c ON c.name = mp.category_name
@@ -406,18 +408,25 @@ async function buildSalesCategoryGroups(db, repo, baseFilters = {}, availableCat
 app.get(
   '/',
   withCache(20, {
-    condition: (c) =>
-      !String(c.req.query('search') || '').trim() &&
-      !c.req.query('brand') &&
-      !c.req.query('category') &&
-      !c.req.query('series') &&
-      !c.req.query('stockState') &&
-      !c.req.query('sortBy') &&
-      !c.req.query('sortOrder') &&
-      !c.req.query('minPrice') &&
-      !c.req.query('maxPrice') &&
-      c.req.query('facetsOnly') !== '1' &&
-      c.req.query('facetsOnly') !== 'true',
+    condition: (c) => {
+      const stockState = String(c.req.query('stockState') || '').trim().toLowerCase();
+      const sortBy = String(c.req.query('sortBy') || '').trim();
+      return (
+        !String(c.req.query('search') || '').trim() &&
+        !c.req.query('brand') &&
+        !c.req.query('brands') &&
+        !c.req.query('category') &&
+        !c.req.query('categories') &&
+        !c.req.query('series') &&
+        (!stockState || stockState === 'all' || stockState === 'in_stock') &&
+        (!sortBy || sortBy === 'recommended') &&
+        !c.req.query('sortOrder') &&
+        !c.req.query('minPrice') &&
+        !c.req.query('maxPrice') &&
+        c.req.query('facetsOnly') !== '1' &&
+        c.req.query('facetsOnly') !== 'true'
+      );
+    },
   }),
   async (c) => {
     const { env } = c;
@@ -482,11 +491,56 @@ app.get(
       searchParams.sortBy = 'recommended';
     }
 
+    const isUnfilteredDefaultQuery =
+      !search &&
+      brands.length === 0 &&
+      categories.length === 0 &&
+      seriesList.length === 0 &&
+      minPrice === undefined &&
+      maxPrice === undefined;
+    const cleanedSearchPinyin = search ? sanitizePinyinInput(search) : '';
+    const isPinyinSearch = Boolean(cleanedSearchPinyin && isPinyinCandidateQuery(cleanedSearchPinyin));
+
+    const snapshotService = new SalesCatalogSnapshotService();
+    const snapshot =
+      (includeFilters && isUnfilteredDefaultQuery) || isPinyinSearch
+        ? await snapshotService.getSnapshot(c)
+        : null;
+
+    if (snapshot && isPinyinSearch) {
+      searchParams.precomputedPinyinRecall = snapshotService.resolvePinyinRecallFromSnapshot(
+        snapshot,
+        search
+      );
+    }
+
+    const snapshotFacets =
+      snapshot && includeFilters && isUnfilteredDefaultQuery
+        ? snapshotService.buildFacetsFromSnapshot(snapshot, { stockState: hasStock || 'all' })
+        : null;
+
+    if (facetsOnly && snapshotFacets) {
+      return c.json({
+        success: true,
+        data: [],
+        pagination: {
+          page: 1,
+          limit: 0,
+          total: snapshotFacets.total,
+          totalPages: 0,
+        },
+        filters: snapshotFacets.filters,
+      });
+    }
+
     const repo = new ProductRepository(env.DB);
     const effectiveSearchParams = facetsOnly ? { ...searchParams, page: 1, limit: 1 } : searchParams;
+    const shouldQueryDbFilters = includeFilters && !snapshotFacets;
     const result = await repo.search(
       effectiveSearchParams,
-      facetsOnly ? { includeFilters: true, skipItems: true } : { includeFilters }
+      facetsOnly
+        ? { includeFilters: true, skipItems: true }
+        : { includeFilters: shouldQueryDbFilters }
     );
 
     const resolvedTotal = Number(result.total || 0);
@@ -532,22 +586,26 @@ app.get(
       },
     };
 
-    if (includeFilters && result.filters) {
-      const safeCategories = (
-        Array.isArray(result.filters.categories) ? result.filters.categories : []
-      ).filter((cat) => !isNonSellableBoutiqueCategory(cat));
-      const categoryGroups = await buildSalesCategoryGroups(
-        env.DB,
-        repo,
-        searchParams,
-        safeCategories
-      );
-      responseBody.filters = {
-        brands: Array.isArray(result.filters.brands) ? result.filters.brands : [],
-        categories: safeCategories,
-        series: Array.isArray(result.filters.series) ? result.filters.series : [],
-        ...(categoryGroups.length > 0 ? { categoryGroups } : {}),
-      };
+    if (includeFilters) {
+      if (snapshotFacets) {
+        responseBody.filters = snapshotFacets.filters;
+      } else if (result.filters) {
+        const safeCategories = (
+          Array.isArray(result.filters.categories) ? result.filters.categories : []
+        ).filter((cat) => !isNonSellableBoutiqueCategory(cat));
+        const categoryGroups = await buildSalesCategoryGroups(
+          env.DB,
+          repo,
+          searchParams,
+          safeCategories
+        );
+        responseBody.filters = {
+          brands: Array.isArray(result.filters.brands) ? result.filters.brands : [],
+          categories: safeCategories,
+          series: Array.isArray(result.filters.series) ? result.filters.series : [],
+          ...(categoryGroups.length > 0 ? { categoryGroups } : {}),
+        };
+      }
     }
 
     return c.json(responseBody);
@@ -573,6 +631,62 @@ app.get(
       Number.isFinite(requestedLimit) && requestedLimit > 0
         ? Math.min(Math.floor(requestedLimit), 16)
         : 10;
+
+    const snapshotService = new SalesCatalogSnapshotService();
+    const snapshot = await snapshotService.getSnapshot(c);
+
+    // 快照命中时：发现态零 D1 查询，实时联想仅在 >=3 位或含数字时查一次 variant_upstream_codes (LIMIT 30)
+    if (snapshot) {
+      if (!cleanedQuery) {
+        return c.json({
+          success: true,
+          data: snapshotService.buildDiscoveryFromSnapshot(snapshot),
+        });
+      }
+
+      const normCodeToken = normalizeLookupToken(rawQuery);
+      const hasCodeDigit = /\d/.test(normCodeToken);
+      const shouldQueryUpstreamCodes =
+        Boolean(normCodeToken) && (hasCodeDigit || normCodeToken.length >= 3);
+      const upstreamCodeHits =
+        shouldQueryUpstreamCodes && env.DB && typeof env.DB.prepare === 'function'
+          ? await env.DB
+              .prepare(
+                `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+                 FROM variant_upstream_codes
+                 WHERE status = 'active'
+                   AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+                 LIMIT 30`
+              )
+              .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
+              .all()
+              .catch(() => ({ results: [] }))
+          : { results: [] };
+
+      const upstreamMatchByProduct = new Map();
+      for (const row of upstreamCodeHits?.results || []) {
+        if (!row?.product_id || upstreamMatchByProduct.has(row.product_id)) continue;
+        const sysNorm = String(row.system_code_norm || '');
+        const supNorm = String(row.supplier_code_norm || '');
+        const sysHit = sysNorm.includes(normCodeToken);
+        const matchedNorm = sysHit ? sysNorm : supNorm;
+        upstreamMatchByProduct.set(row.product_id, {
+          code: sysHit ? row.system_code || row.supplier_code : row.supplier_code || row.system_code,
+          isExact: matchedNorm === normCodeToken,
+          isPrefix: matchedNorm.startsWith(normCodeToken),
+        });
+      }
+
+      return c.json({
+        success: true,
+        data: snapshotService.buildSuggestionsFromSnapshot(
+          snapshot,
+          rawQuery,
+          limit,
+          upstreamMatchByProduct
+        ),
+      });
+    }
 
     const repo = new ProductRepository(env.DB);
     const baseFilters = {
