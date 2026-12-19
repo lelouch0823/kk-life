@@ -467,7 +467,9 @@ describe('Wave 5 cross-wave real SQLite contracts & full 11 P0 anti-regression s
       .prepare('EXPLAIN QUERY PLAN SELECT id FROM files WHERE storage_key = ? AND is_deleted = 0')
       .bind(sharedKey)
       .all();
-    expect(eqp.map((r) => r.detail).join(' ')).toContain('idx_files_storage_key_deleted');
+    expect(eqp.map((r) => r.detail).join(' ')).toMatch(
+      /idx_files_storage_key_(active_order|deleted)/
+    );
 
     // 通过公开分享签名访问（携带 scoped access token）不应因已删兄弟行而 404
     const { generateScopedAccessToken } = await import('../../functions/api/utils/auth.js');

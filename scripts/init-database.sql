@@ -1440,6 +1440,8 @@ CREATE INDEX IF NOT EXISTS idx_blobs_ref_count ON blobs(ref_count);
 
 CREATE INDEX IF NOT EXISTS idx_categories_parent ON categories(parent_id, sort_order);
 
+CREATE INDEX IF NOT EXISTS idx_categories_name ON categories(name);
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_parent_name ON categories(COALESCE(parent_id, ''), name);
 
 CREATE INDEX IF NOT EXISTS idx_command_idempotency_command_id ON command_idempotency(command_id);
@@ -1459,6 +1461,10 @@ CREATE INDEX IF NOT EXISTS idx_customers_created_by ON customers(created_by);
 CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
 
 CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
+
+CREATE INDEX IF NOT EXISTS idx_customers_created_id ON customers(created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_customers_name_company ON customers(name, company) WHERE company IS NOT NULL AND company != '';
 
 CREATE INDEX IF NOT EXISTS idx_domain_outbox_aggregate_created ON domain_outbox(aggregate_type, aggregate_id, created_at);
 
@@ -1500,6 +1506,12 @@ CREATE INDEX IF NOT EXISTS idx_files_status ON files(status);
 
 CREATE INDEX IF NOT EXISTS idx_files_storage_key_deleted ON files(storage_key, is_deleted);
 
+CREATE INDEX IF NOT EXISTS idx_files_deleted_at_active ON files(is_deleted, deleted_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_files_folder_name_active ON files(folder_id, name) WHERE is_deleted = 0;
+
+CREATE INDEX IF NOT EXISTS idx_files_storage_key_active_order ON files(storage_key, created_at ASC, id ASC) WHERE is_deleted = 0;
+
 CREATE INDEX IF NOT EXISTS idx_folders_created_by ON folders(created_by);
 
 CREATE INDEX IF NOT EXISTS idx_folders_deleted_name ON folders(is_deleted, name);
@@ -1507,6 +1519,8 @@ CREATE INDEX IF NOT EXISTS idx_folders_deleted_name ON folders(is_deleted, name)
 CREATE INDEX IF NOT EXISTS idx_folders_parent_deleted_created ON folders(parent_id, is_deleted, created_at DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_parent_name ON folders(ifnull(parent_id, 'root'), name) WHERE is_deleted = 0;
+
+CREATE INDEX IF NOT EXISTS idx_folders_deleted_at_active ON folders(is_deleted, deleted_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_inventory_balances_available ON inventory_balances(available DESC);
 
@@ -1542,6 +1556,8 @@ CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_expires ON oauth_authorization_c
 
 CREATE INDEX IF NOT EXISTS idx_oauth_authorization_codes_client_id ON oauth_authorization_codes(client_id);
 
+CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_user_used ON oauth_authorization_codes(user_id, used);
+
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_client ON oauth_tokens(client_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_tokens_refresh_unique ON oauth_tokens(refresh_token) WHERE refresh_token IS NOT NULL;
@@ -1557,6 +1573,8 @@ CREATE INDEX IF NOT EXISTS idx_order_line_allocations_order_line_id ON order_lin
 CREATE INDEX IF NOT EXISTS idx_order_line_allocations_status ON order_line_allocations(status);
 
 CREATE INDEX IF NOT EXISTS idx_order_line_allocations_variant_id ON order_line_allocations(variant_id);
+
+CREATE INDEX IF NOT EXISTS idx_order_line_allocations_variant_active ON order_line_allocations(variant_id, order_line_id) WHERE status = 'active';
 
 CREATE INDEX IF NOT EXISTS idx_order_lines_display_status ON order_lines(display_status);
 
@@ -1626,6 +1644,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_unread_admin ON orders(unread_by_admin, cr
 
 CREATE INDEX IF NOT EXISTS idx_orders_variant_id ON orders(variant_id);
 
+CREATE INDEX IF NOT EXISTS idx_orders_store_all ON orders(store_id);
+
 CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_claim ON outbox_consumer_jobs(consumer_name, status, available_at);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_consumer_event ON outbox_consumer_jobs(consumer_name, event_id);
@@ -1640,7 +1660,11 @@ CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_status_processed ON outbox_c
 
 CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_status_updated ON outbox_consumer_jobs(status, updated_at);
 
+CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_processing_lease ON outbox_consumer_jobs(consumer_name, leased_until) WHERE status = 'processing';
+
 CREATE INDEX IF NOT EXISTS idx_outbox_replay_runs_scope ON outbox_replay_runs(scope_type, scope_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_replay_runs_created ON outbox_replay_runs(created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_outbox_runtime_state_lease_until ON outbox_runtime_state(leased_until);
 
@@ -1682,6 +1706,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_product_variants_signature_unique ON produ
 
 CREATE INDEX IF NOT EXISTS idx_product_variants_status_product ON product_variants(status, product_id);
 
+CREATE INDEX IF NOT EXISTS idx_product_variants_status_image ON product_variants(status, image_id) WHERE image_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_product_variants_supplier_sku ON product_variants(supplier_sku);
 
 CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand);
@@ -1689,6 +1715,8 @@ CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
 
 CREATE INDEX IF NOT EXISTS idx_products_created_at ON products(created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_products_updated_at ON products(updated_at DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_products_product_code ON products(product_code);
 
@@ -1754,11 +1782,17 @@ CREATE INDEX IF NOT EXISTS idx_spaces_template ON spaces(template);
 
 CREATE INDEX IF NOT EXISTS idx_spaces_variant_id ON spaces(variant_id);
 
+CREATE INDEX IF NOT EXISTS idx_spaces_parent_public_expires ON spaces(parent_id, is_public, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_spaces_updated_at ON spaces(updated_at DESC);
+
 CREATE INDEX IF NOT EXISTS idx_stocktake_items_stocktake ON stocktake_items(stocktake_id);
 
 CREATE INDEX IF NOT EXISTS idx_stocktake_items_variant ON stocktake_items(variant_id);
 
 CREATE INDEX IF NOT EXISTS idx_stocktakes_status ON stocktakes(status);
+
+CREATE INDEX IF NOT EXISTS idx_stocktakes_created_id ON stocktakes(created_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_system_stats_projection_updated_at ON system_stats_projection(updated_at DESC);
 
@@ -1816,6 +1850,10 @@ CREATE INDEX IF NOT EXISTS idx_vuc_supplier_code_norm
 CREATE INDEX IF NOT EXISTS idx_pie_product_status ON product_image_embeddings(product_id, status);
 
 CREATE INDEX IF NOT EXISTS idx_pie_status_updated ON product_image_embeddings(status, updated_at);
+
+CREATE INDEX IF NOT EXISTS idx_pie_content_hash_model_ready ON product_image_embeddings(content_hash, model_id, dimensions) WHERE status = 'ready' AND vector_int8 IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_pie_pending_priority ON product_image_embeddings(status, is_primary DESC, updated_at ASC) WHERE status IN ('pending', 'failed');
 
 CREATE INDEX IF NOT EXISTS idx_vss_active ON visual_search_snapshots(is_active, created_at DESC);
 
