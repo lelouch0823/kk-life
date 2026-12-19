@@ -29,6 +29,10 @@ import {
   isPublicGalleryFileAuthorized,
   isPublicSpaceFileAuthorized,
 } from './SpaceAccessPolicy.js';
+import {
+  getSnapshotImageRefs,
+  SalesCatalogSnapshotService,
+} from './SalesCatalogSnapshotService.js';
 
 export const ATTACHMENT_ONLY_MIME_TYPES = new Set([
   'image/svg+xml',
@@ -158,27 +162,46 @@ function hasAnyRequestCredential(request) {
 
 async function loadFileRecord(env, fileId) {
   if (!env?.DB) return null;
-  const byId = await env.DB.prepare(
-    `SELECT id, folder_id, storage_key, mime_type, is_deleted, created_by
-     FROM files
-     WHERE id = ? AND is_deleted = 0
-     LIMIT 1`
-  )
-    .bind(fileId)
-    .first();
+  const isSha256Key = /^[0-9a-f]{64}$/i.test(String(fileId || ''));
+  const queryById = async () =>
+    env.DB.prepare(
+      `SELECT id, folder_id, storage_key, mime_type, is_deleted, created_by
+       FROM files
+       WHERE id = ? AND is_deleted = 0
+       LIMIT 1`
+    )
+      .bind(fileId)
+      .first();
+  const queryByStorageKey = async () =>
+    env.DB.prepare(
+      `SELECT id, folder_id, storage_key, mime_type, is_deleted, created_by
+       FROM files
+       WHERE storage_key = ? AND is_deleted = 0
+       ORDER BY created_at ASC, id ASC
+       LIMIT 1`
+    )
+      .bind(fileId)
+      .first();
+
+  // CAS 存储键（64 位 SHA-256 hex）优先走 idx_files_storage_key_active_order，减少无效双查
+  if (isSha256Key) {
+    const byStorageKey = await queryByStorageKey();
+    if (byStorageKey) {
+      return { record: byStorageKey, matchBy: 'storage_key' };
+    }
+    const byId = await queryById();
+    if (byId) {
+      return { record: byId, matchBy: 'id' };
+    }
+    return null;
+  }
+
+  const byId = await queryById();
   if (byId) {
     return { record: byId, matchBy: 'id' };
   }
 
-  const byStorageKey = await env.DB.prepare(
-    `SELECT id, folder_id, storage_key, mime_type, is_deleted, created_by
-     FROM files
-     WHERE storage_key = ? AND is_deleted = 0
-     ORDER BY created_at ASC, id ASC
-     LIMIT 1`
-  )
-    .bind(fileId)
-    .first();
+  const byStorageKey = await queryByStorageKey();
   if (byStorageKey) {
     return { record: byStorageKey, matchBy: 'storage_key' };
   }
@@ -259,6 +282,201 @@ async function resolveSalesFileAccessPayload(request, env) {
   }
 }
 
+async function checkSalesScopeForPrincipal({
+  env,
+  fileRecord,
+  matchBy,
+  salespersonId,
+  nowMs,
+  sharedFileCache,
+}) {
+  if (!salespersonId || !fileRecord) return false;
+  if (sharedFileCache.checkedSalespersonIds.has(salespersonId)) {
+    return false;
+  }
+  sharedFileCache.checkedSalespersonIds.add(salespersonId);
+
+  // Tier 0 (0 DB): 按 id 命中且本人上传
+  if (matchBy === 'id' && fileRecord.created_by && fileRecord.created_by === salespersonId) {
+    return true;
+  }
+
+  // Tier 1 (0 DB): 销售端目录 KV/内存快照主图快路（严格子集加速，未命中则继续查 DB）
+  if (sharedFileCache.snapshotHit === undefined) {
+    let hit = false;
+    if (env?.KV) {
+      try {
+        const snapshot = await new SalesCatalogSnapshotService().getSnapshot(env);
+        const refs = getSnapshotImageRefs(snapshot);
+        if (refs) {
+          hit =
+            (fileRecord.id && refs.has(fileRecord.id)) ||
+            (fileRecord.storage_key && refs.has(fileRecord.storage_key));
+        }
+      } catch {
+        hit = false;
+      }
+    }
+    sharedFileCache.snapshotHit = hit;
+  }
+  if (sharedFileCache.snapshotHit) {
+    return true;
+  }
+
+  const fileMatchPredicate =
+    matchBy === 'storage_key'
+      ? 'f.storage_key = ? AND f.is_deleted = 0'
+      : 'f.id = ? AND f.is_deleted = 0';
+  const fileMatchValue = matchBy === 'storage_key' ? fileRecord.storage_key : fileRecord.id;
+
+  // Tier 2 (纯索引点查): variant_images / product_variants / order_files / 同 key 本人上传
+  const indexedMatch = await env.DB.prepare(
+    `SELECT 1
+     FROM files f
+     WHERE ${fileMatchPredicate}
+       AND (
+         f.created_by = ?
+         OR EXISTS (
+           SELECT 1
+           FROM order_files of
+           JOIN orders o ON o.id = of.order_id
+           WHERE of.file_id = f.id
+             AND o.salesperson_id = ?
+             AND o.archived_at IS NULL
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM variant_images vi
+           JOIN product_variants pv ON pv.id = vi.variant_id AND pv.status = 'active'
+           WHERE vi.image_id IN (f.id, f.storage_key)
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM product_variants pv
+           WHERE pv.status = 'active'
+             AND pv.image_id IN (f.id, f.storage_key)
+         )
+       )
+     LIMIT 1`
+  )
+    .bind(fileMatchValue, salespersonId, salespersonId)
+    .first();
+  if (indexedMatch) return true;
+
+  // Tier 3 (空间授权): 仅在索引点查未命中时执行 spaces + ancestor_spaces 检查
+  const spaceMatch = await env.DB.prepare(
+    `SELECT 1
+     FROM files f
+     WHERE ${fileMatchPredicate}
+       AND EXISTS (
+         SELECT 1
+         FROM spaces s
+         WHERE (s.expires_at IS NULL OR s.expires_at >= ?)
+           AND (
+             s.share_mode = 'all'
+             OR (s.share_mode = 'selected' AND EXISTS (
+               SELECT 1
+               FROM space_salesperson_shares sss
+               WHERE sss.space_id = s.id
+                 AND sss.salesperson_id = ?
+             ))
+           )
+           AND (
+             s.parent_id IS NULL
+             OR EXISTS (SELECT 1 FROM spaces p0 WHERE p0.id = s.parent_id)
+           )
+           AND NOT EXISTS (
+             WITH RECURSIVE ancestor_spaces(id, parent_id, depth, expires_at, share_mode) AS (
+               SELECT p.id, p.parent_id, 1, p.expires_at, p.share_mode
+               FROM spaces p
+               WHERE p.id = s.parent_id
+               UNION ALL
+               SELECT p.id, p.parent_id, a.depth + 1, p.expires_at, p.share_mode
+               FROM spaces p
+               JOIN ancestor_spaces a ON p.id = a.parent_id
+               WHERE a.parent_id IS NOT NULL AND a.depth < ${MAX_SPACE_ANCESTOR_DEPTH}
+             )
+             SELECT 1
+             FROM ancestor_spaces a
+             WHERE (a.expires_at IS NOT NULL AND a.expires_at < ?)
+                OR NOT (
+                  a.share_mode = 'all'
+                  OR (a.share_mode = 'selected' AND EXISTS (
+                    SELECT 1
+                    FROM space_salesperson_shares sss_anc
+                    WHERE sss_anc.space_id = a.id
+                      AND sss_anc.salesperson_id = ?
+                  ))
+                )
+           )
+           AND (
+             s.cover_file_id = f.id
+             OR EXISTS (
+               SELECT 1
+               FROM space_files sf
+               WHERE sf.space_id = s.id
+                 AND sf.file_id = f.id
+             )
+           )
+       )
+     LIMIT 1`
+  )
+    .bind(fileMatchValue, nowMs, salespersonId, nowMs, salespersonId)
+    .first();
+  if (spaceMatch) return true;
+
+  // Tier 4 (最终兜底): products.images JSON 全扫描，结果在单次请求内跨凭据复用
+  if (sharedFileCache.productImagesHit === undefined) {
+    const productImgMatch = await env.DB.prepare(
+      `SELECT 1
+       FROM files f
+       WHERE ${fileMatchPredicate}
+         AND EXISTS (
+           SELECT 1
+           FROM products p
+           JOIN product_projection pp ON pp.product_id = p.id
+           WHERE pp.active_variant_count > 0
+             AND p.images IS NOT NULL
+             AND (instr(p.images, f.storage_key) > 0 OR instr(p.images, f.id) > 0)
+             AND json_valid(p.images)
+             AND EXISTS (
+               SELECT 1
+               FROM json_each(p.images) je
+               WHERE je.value IN (f.id, f.storage_key, '/file/' || f.storage_key, '/file/' || f.id)
+             )
+         )
+       LIMIT 1`
+    )
+      .bind(fileMatchValue)
+      .first();
+    sharedFileCache.productImagesHit = Boolean(productImgMatch);
+  }
+  return sharedFileCache.productImagesHit;
+}
+
+async function verifyActiveSalespersonSession(env, { salespersonId, tokenVersion, sessionId, nowMs }) {
+  if (!salespersonId || !sessionId || !Number.isInteger(tokenVersion) || tokenVersion < 1) {
+    return false;
+  }
+  const activeSession = await env.DB.prepare(
+    `SELECT 1
+     FROM salespersons sp
+     JOIN sales_sessions ss
+       ON ss.id = ?
+      AND ss.salesperson_id = sp.id
+      AND ss.revoked_at IS NULL
+      AND ss.rotated_at IS NULL
+      AND ss.expires_at > ?
+     WHERE sp.id = ?
+       AND sp.is_active = 1
+       AND COALESCE(sp.token_version, 1) = ?
+     LIMIT 1`
+  )
+    .bind(sessionId, nowMs, salespersonId, tokenVersion)
+    .first();
+  return Boolean(activeSession);
+}
+
 async function isSalespersonAuthorizedForFile(
   env,
   request,
@@ -267,112 +485,13 @@ async function isSalespersonAuthorizedForFile(
   cachedSalesUser = null,
   salesFilePayload = null
 ) {
+  if (!env?.DB || !fileRecord) return false;
   const nowMs = Date.now();
-  const fileMatchPredicate =
-    matchBy === 'storage_key'
-      ? 'f.storage_key = ? AND f.is_deleted = 0'
-      : 'f.id = ? AND f.is_deleted = 0';
-  const fileMatchValue = matchBy === 'storage_key' ? fileRecord.storage_key : fileRecord.id;
-
-  const salesScopeClauses = `
-    (
-      f.created_by = ?
-      OR EXISTS (
-        SELECT 1
-        FROM order_files of
-        JOIN orders o ON o.id = of.order_id
-        WHERE of.file_id = f.id
-          AND o.salesperson_id = ?
-          AND o.archived_at IS NULL
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM spaces s
-        WHERE (s.expires_at IS NULL OR s.expires_at >= ?)
-          AND (
-            s.share_mode = 'all'
-            OR (s.share_mode = 'selected' AND EXISTS (
-              SELECT 1
-              FROM space_salesperson_shares sss
-              WHERE sss.space_id = s.id
-                AND sss.salesperson_id = ?
-            ))
-          )
-          AND (
-            s.parent_id IS NULL
-            OR EXISTS (SELECT 1 FROM spaces p0 WHERE p0.id = s.parent_id)
-          )
-          AND NOT EXISTS (
-            WITH RECURSIVE ancestor_spaces(id, parent_id, depth, expires_at, share_mode) AS (
-              SELECT p.id, p.parent_id, 1, p.expires_at, p.share_mode
-              FROM spaces p
-              WHERE p.id = s.parent_id
-              UNION ALL
-              SELECT p.id, p.parent_id, a.depth + 1, p.expires_at, p.share_mode
-              FROM spaces p
-              JOIN ancestor_spaces a ON p.id = a.parent_id
-              WHERE a.parent_id IS NOT NULL AND a.depth < ${MAX_SPACE_ANCESTOR_DEPTH}
-            )
-            SELECT 1
-            FROM ancestor_spaces a
-            WHERE (a.expires_at IS NOT NULL AND a.expires_at < ?)
-               OR NOT (
-                 a.share_mode = 'all'
-                 OR (a.share_mode = 'selected' AND EXISTS (
-                   SELECT 1
-                   FROM space_salesperson_shares sss_anc
-                   WHERE sss_anc.space_id = a.id
-                     AND sss_anc.salesperson_id = ?
-                 ))
-               )
-          )
-          AND (
-            s.cover_file_id = f.id
-            OR EXISTS (
-              SELECT 1
-              FROM space_files sf
-              WHERE sf.space_id = s.id
-                AND sf.file_id = f.id
-            )
-          )
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM variant_images vi
-        JOIN product_variants pv ON pv.id = vi.variant_id AND pv.status = 'active'
-        WHERE vi.image_id IN (f.id, f.storage_key)
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM product_variants pv
-        WHERE pv.status = 'active'
-          AND pv.image_id IN (f.id, f.storage_key)
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM products p
-        JOIN product_projection pp ON pp.product_id = p.id
-        WHERE COALESCE(pp.active_variant_count, 0) > 0
-          AND p.images IS NOT NULL
-          AND (instr(p.images, f.storage_key) > 0 OR instr(p.images, f.id) > 0)
-          AND json_valid(p.images)
-          AND EXISTS (
-            SELECT 1
-            FROM json_each(p.images) je
-            WHERE je.value IN (f.id, f.storage_key, '/file/' || f.storage_key, '/file/' || f.id)
-          )
-      )
-    )
-  `;
-
-  const buildSalesScopeParams = (salespersonId) => [
-    salespersonId,
-    salespersonId,
-    nowMs,
-    salespersonId,
-    nowMs,
-    salespersonId,
-  ];
+  const sharedFileCache = {
+    checkedSalespersonIds: new Set(),
+    snapshotHit: undefined,
+    productImagesHit: undefined,
+  };
 
   if (salesFilePayload?.principalType === 'user' && salesFilePayload.sub) {
     try {
@@ -403,12 +522,15 @@ async function isSalespersonAuthorizedForFile(
               scopedSalespersonId = linkedAnchor.id;
             }
           }
-          const match = await env.DB.prepare(
-            `SELECT 1 FROM files f WHERE ${fileMatchPredicate} AND ${salesScopeClauses} LIMIT 1`
-          )
-            .bind(fileMatchValue, ...buildSalesScopeParams(scopedSalespersonId))
-            .first();
-          if (match) return true;
+          const allowed = await checkSalesScopeForPrincipal({
+            env,
+            fileRecord,
+            matchBy,
+            salespersonId: scopedSalespersonId,
+            nowMs,
+            sharedFileCache,
+          });
+          if (allowed) return true;
         }
       }
     } catch {
@@ -421,34 +543,22 @@ async function isSalespersonAuthorizedForFile(
   ) {
     try {
       const tokenVersion = Number(salesFilePayload.ver ?? 0);
-      if (Number.isInteger(tokenVersion) && tokenVersion >= 1) {
-        const match = await env.DB.prepare(
-          `SELECT 1
-           FROM files f
-           JOIN salespersons sp
-             ON sp.id = ?
-            AND sp.is_active = 1
-            AND COALESCE(sp.token_version, 1) = ?
-           JOIN sales_sessions ss
-             ON ss.id = ?
-            AND ss.salesperson_id = sp.id
-            AND ss.revoked_at IS NULL
-            AND ss.rotated_at IS NULL
-            AND ss.expires_at > ?
-           WHERE ${fileMatchPredicate}
-             AND ${salesScopeClauses}
-           LIMIT 1`
-        )
-          .bind(
-            salesFilePayload.sub,
-            tokenVersion,
-            salesFilePayload.sid,
-            nowMs,
-            fileMatchValue,
-            ...buildSalesScopeParams(salesFilePayload.sub)
-          )
-          .first();
-        if (match) return true;
+      const sessionOk = await verifyActiveSalespersonSession(env, {
+        salespersonId: salesFilePayload.sub,
+        tokenVersion,
+        sessionId: salesFilePayload.sid,
+        nowMs,
+      });
+      if (sessionOk) {
+        const allowed = await checkSalesScopeForPrincipal({
+          env,
+          fileRecord,
+          matchBy,
+          salespersonId: salesFilePayload.sub,
+          nowMs,
+          sharedFileCache,
+        });
+        if (allowed) return true;
       }
     } catch {
       // fall through to other credential paths
@@ -456,12 +566,15 @@ async function isSalespersonAuthorizedForFile(
   }
 
   if (cachedSalesUser?.id) {
-    const match = await env.DB.prepare(
-      `SELECT 1 FROM files f WHERE ${fileMatchPredicate} AND ${salesScopeClauses} LIMIT 1`
-    )
-      .bind(fileMatchValue, ...buildSalesScopeParams(cachedSalesUser.id))
-      .first();
-    if (match) return true;
+    const allowed = await checkSalesScopeForPrincipal({
+      env,
+      fileRecord,
+      matchBy,
+      salespersonId: cachedSalesUser.id,
+      nowMs,
+      sharedFileCache,
+    });
+    if (allowed) return true;
   } else {
     const unifiedJwt = extractRequestToken(request, { cookieName: UNIFIED_ACCESS_COOKIE });
     if (unifiedJwt) {
@@ -476,12 +589,15 @@ async function isSalespersonAuthorizedForFile(
               permission: 'portal:sales',
             });
             if (canSales) {
-              const match = await env.DB.prepare(
-                `SELECT 1 FROM files f WHERE ${fileMatchPredicate} AND ${salesScopeClauses} LIMIT 1`
-              )
-                .bind(fileMatchValue, ...buildSalesScopeParams(effectiveUser.id))
-                .first();
-              if (match) return true;
+              const allowed = await checkSalesScopeForPrincipal({
+                env,
+                fileRecord,
+                matchBy,
+                salespersonId: effectiveUser.id,
+                nowMs,
+                sharedFileCache,
+              });
+              if (allowed) return true;
             }
           }
         }
@@ -498,36 +614,22 @@ async function isSalespersonAuthorizedForFile(
     const payload = await verifyJWT(salesJwt, env);
     if (payload.type !== 'salesperson' || !payload.sid) return false;
     const tokenVersion = Number(payload.ver ?? 0);
-    if (!Number.isInteger(tokenVersion) || tokenVersion < 1) return false;
+    const sessionOk = await verifyActiveSalespersonSession(env, {
+      salespersonId: payload.id,
+      tokenVersion,
+      sessionId: payload.sid,
+      nowMs,
+    });
+    if (!sessionOk) return false;
 
-    const match = await env.DB.prepare(
-      `SELECT 1
-       FROM files f
-       JOIN salespersons sp
-         ON sp.id = ?
-        AND sp.is_active = 1
-        AND COALESCE(sp.token_version, 1) = ?
-       JOIN sales_sessions ss
-         ON ss.id = ?
-        AND ss.salesperson_id = sp.id
-        AND ss.revoked_at IS NULL
-        AND ss.rotated_at IS NULL
-        AND ss.expires_at > ?
-       WHERE ${fileMatchPredicate}
-         AND ${salesScopeClauses}
-       LIMIT 1`
-    )
-      .bind(
-        payload.id,
-        tokenVersion,
-        payload.sid,
-        nowMs,
-        fileMatchValue,
-        ...buildSalesScopeParams(payload.id)
-      )
-      .first();
-
-    return Boolean(match);
+    return await checkSalesScopeForPrincipal({
+      env,
+      fileRecord,
+      matchBy,
+      salespersonId: payload.id,
+      nowMs,
+      sharedFileCache,
+    });
   } catch {
     return false;
   }

@@ -13,7 +13,11 @@
  */
 
 import { generateId, now } from '../api/utils/id.js';
-import { ORDER_LINE_NET_AMOUNT_SQL } from '../api/utils/order-amount-sql.js';
+import {
+  buildOrderLineReturnsCte,
+  ORDER_LINE_JOINED_NET_AMOUNT_SQL,
+  ORDER_LINE_NET_AMOUNT_SQL,
+} from '../api/utils/order-amount-sql.js';
 import { MS_PER_DAY } from '../api/utils/constants.js';
 import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
 import { roundMoney } from '../../shared/utils/money.js';
@@ -441,20 +445,33 @@ export class PaymentRepository {
 
     const row = await this.db
       .prepare(
-        `WITH filtered_orders AS (
+        `WITH filtered_orders AS MATERIALIZED (
            SELECT o.id, o.created_at
            FROM orders o
            ${whereClause}
+         ),
+         filtered_lines AS MATERIALIZED (
+           SELECT ol.id, ol.order_id, ol.ordered_qty, ol.cancelled_qty, ol.variant_id, ol.unit_price
+           FROM order_lines ol
+           WHERE ol.order_id IN (SELECT id FROM filtered_orders)
+         ),
+         ${buildOrderLineReturnsCte('filtered_lines', 'id')},
+         line_totals AS (
+           SELECT
+             ol.order_id,
+             ROUND(COALESCE(SUM(${ORDER_LINE_JOINED_NET_AMOUNT_SQL}), 0), 2) AS total_amount
+           FROM filtered_lines ol
+           LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
+           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
+           GROUP BY ol.order_id
          ),
          order_amounts AS (
            SELECT
              fo.id AS order_id,
              fo.created_at,
-             ROUND(COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0), 2) AS total_amount
+             COALESCE(lt.total_amount, 0) AS total_amount
            FROM filtered_orders fo
-           LEFT JOIN order_lines ol ON ol.order_id = fo.id
-           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
-           GROUP BY fo.id, fo.created_at
+           LEFT JOIN line_totals lt ON lt.order_id = fo.id
          ),
          order_payments AS (
            SELECT p.order_id, ROUND(COALESCE(SUM(p.amount), 0), 2) AS total_paid
@@ -600,21 +617,38 @@ export class PaymentRepository {
 
     const { results = [] } = await this.db
       .prepare(
-        `WITH order_amounts AS (
-           SELECT
-             o.id AS order_id,
-             o.customer_id,
-             ROUND(COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0), 2) AS order_total
+        `WITH filtered_orders AS MATERIALIZED (
+           SELECT o.id, o.customer_id
            FROM orders o
-           LEFT JOIN order_lines ol ON ol.order_id = o.id
-           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
            WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')${storeWhere}
-           GROUP BY o.id, o.customer_id
+         ),
+         filtered_lines AS MATERIALIZED (
+           SELECT ol.id, ol.order_id, ol.ordered_qty, ol.cancelled_qty, ol.variant_id, ol.unit_price
+           FROM order_lines ol
+           WHERE ol.order_id IN (SELECT id FROM filtered_orders)
+         ),
+         ${buildOrderLineReturnsCte('filtered_lines', 'id')},
+         line_totals AS (
+           SELECT
+             ol.order_id,
+             ROUND(COALESCE(SUM(${ORDER_LINE_JOINED_NET_AMOUNT_SQL}), 0), 2) AS order_total
+           FROM filtered_lines ol
+           LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
+           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
+           GROUP BY ol.order_id
+         ),
+         order_amounts AS (
+           SELECT
+             fo.id AS order_id,
+             fo.customer_id,
+             COALESCE(lt.order_total, 0) AS order_total
+           FROM filtered_orders fo
+           LEFT JOIN line_totals lt ON lt.order_id = fo.id
          ),
          paid AS (
            SELECT order_id, ROUND(COALESCE(SUM(amount), 0), 2) AS order_paid
            FROM payments
-           WHERE order_id IN (SELECT order_id FROM order_amounts)
+           WHERE order_id IN (SELECT id FROM filtered_orders)
            GROUP BY order_id
          ),
          order_ledger AS (

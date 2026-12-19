@@ -17,7 +17,7 @@ const SNAPSHOT_JOIN_SQL = `
     ON demand_snapshot.variant_id = vdp.variant_id
 `;
 
-// 在途采购量（ordered / shipping 状态采购单的未收且未取消余量）
+// 在途采购量（ordered / shipping 状态采购单的未收且未取消余量，按活跃需求变体集合下推过滤）
 const IN_TRANSIT_PO_JOIN_SQL = `
   LEFT JOIN (
     SELECT
@@ -26,12 +26,13 @@ const IN_TRANSIT_PO_JOIN_SQL = `
     FROM purchase_order_items poi
     JOIN purchase_orders po ON po.id = poi.po_id
     WHERE poi.variant_id IS NOT NULL
+      AND poi.variant_id IN (SELECT variant_id FROM active_demand)
       AND po.status IN ('ordered', 'shipping')
     GROUP BY poi.variant_id
   ) po_transit ON po_transit.variant_id = vdp.variant_id
 `;
 
-// 到岸成本只统计真实发生采购的行——排除未收货与已取消采购单的明细
+// 到岸成本只统计真实发生采购的行——排除未收货与已取消采购单的明细，并按活跃需求变体下推过滤
 const COST_JOIN_SQL = `
   LEFT JOIN (
     SELECT
@@ -42,6 +43,7 @@ const COST_JOIN_SQL = `
     FROM purchase_order_items poi
     JOIN purchase_orders po ON po.id = poi.po_id
     WHERE poi.variant_id IS NOT NULL
+      AND poi.variant_id IN (SELECT variant_id FROM active_demand)
       AND poi.received_qty > 0
       AND po.status NOT IN ('cancelled')
     GROUP BY poi.variant_id
@@ -197,6 +199,11 @@ export class GoodsOverviewRepository {
 
     const havingClause = shortageOnly ? 'HAVING shortage > 0' : 'HAVING total_demand > 0';
     const sql = `
+      WITH active_demand AS MATERIALIZED (
+        SELECT *
+        FROM variant_demand_projection
+        WHERE total_demand > 0
+      )
       SELECT
         vdp.variant_id AS id,
         ${buildDemandIdentitySql()},
@@ -225,12 +232,12 @@ export class GoodsOverviewRepository {
         COALESCE(pc.avg_unit_cost, 0) AS avg_unit_cost,
         COALESCE(pc.avg_freight, 0) AS avg_freight,
         COALESCE(pc.avg_tariff, 0) AS avg_tariff
-      FROM variant_demand_projection vdp
+      FROM active_demand vdp
       ${SNAPSHOT_JOIN_SQL}
       LEFT JOIN product_variants pv ON pv.id = vdp.variant_id
       LEFT JOIN products p ON p.id = COALESCE(pv.product_id, demand_snapshot.product_id)
       LEFT JOIN inventory_balances ib ON ib.variant_id = vdp.variant_id
-      LEFT JOIN files fv ON fv.id = pv.image_id AND COALESCE(fv.is_deleted, 0) = 0
+      LEFT JOIN files fv ON fv.id = pv.image_id AND fv.is_deleted = 0
       ${IN_TRANSIT_PO_JOIN_SQL}
       ${COST_JOIN_SQL}
       WHERE ${whereClause}
@@ -358,6 +365,11 @@ export class GoodsOverviewRepository {
         .prepare(
           `
         SELECT COUNT(*) AS count FROM (
+          WITH active_demand AS MATERIALIZED (
+            SELECT variant_id, total_demand
+            FROM variant_demand_projection
+            WHERE total_demand > 0
+          )
           SELECT
             vdp.variant_id,
             MAX(
@@ -366,11 +378,10 @@ export class GoodsOverviewRepository {
               - COALESCE(MAX(po_transit.in_transit_qty), 0),
               0
             ) AS shortage
-          FROM variant_demand_projection vdp
+          FROM active_demand vdp
           LEFT JOIN product_variants pv ON pv.id = vdp.variant_id
           LEFT JOIN inventory_balances ib ON ib.variant_id = vdp.variant_id
           ${IN_TRANSIT_PO_JOIN_SQL}
-          WHERE vdp.total_demand > 0
           GROUP BY vdp.variant_id
           HAVING shortage > 0
         )

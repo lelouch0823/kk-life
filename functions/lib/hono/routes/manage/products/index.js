@@ -4,8 +4,10 @@ import { ProductRepository } from '../../../../../repositories/ProductRepository
 import { ProductVariantRepository } from '../../../../../repositories/ProductVariantRepository.js';
 import { CategoryRepository } from '../../../../../repositories/CategoryRepository.js';
 import { parseJsonArray } from '../../../../../api/utils/json.js';
-import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../../../../api/utils/like.js';
+import { buildContainsPattern, buildPrefixPattern, LIKE_ESCAPE_CLAUSE } from '../../../../../api/utils/like.js';
 import { withCache } from '../../../middleware/cache.js';
+import { CACHE_SCOPES, getCacheGeneration } from '../../../_shared/cache-generation.js';
+import { safeWaitUntil } from '../../../../async/wait-until.js';
 import { requirePermission } from '../../../middleware/auth.js';
 import { buildNoneDataScope, resolveDataScope } from '../../../_shared/data-scope.js';
 import { parsePagination } from '../../../_shared/route-helpers.js';
@@ -123,6 +125,76 @@ app.use('/export/*', requirePermission('products:manage'));
 app.route('/batch', batch);
 app.route('/export', exportRoute);
 
+// 严格单条目 Isolate 内存缓存：分类树计数绑定管理端分类+商品双代际号，避免 /suggest 每次击键全表重算
+const MANAGE_CATEGORY_TREE_MEMORY_TTL_MS = 15_000;
+const MANAGE_CATEGORY_TREE_KV_TTL_SECONDS = 300;
+const MANAGE_CATEGORY_TREE_KV_PREFIX = 'manage:category:tree:v1:g:';
+let manageCategoryTreeMemo = null;
+
+async function loadCachedCategoryTree(c, categoryRepo) {
+  try {
+    const env = c?.env;
+    let genKey = null;
+    if (env) {
+      try {
+        const [catGen, prodGen] = await Promise.all([
+          getCacheGeneration(env, CACHE_SCOPES.MANAGE_CATEGORIES),
+          getCacheGeneration(env, CACHE_SCOPES.MANAGE_PRODUCTS),
+        ]);
+        genKey = `${catGen}:${prodGen}`;
+      } catch {
+        genKey = null;
+      }
+    }
+
+    const now = Date.now();
+    if (
+      genKey &&
+      manageCategoryTreeMemo &&
+      manageCategoryTreeMemo.genKey === genKey &&
+      manageCategoryTreeMemo.expiresAt > now
+    ) {
+      return manageCategoryTreeMemo.tree;
+    }
+
+    const kvKey = genKey ? `${MANAGE_CATEGORY_TREE_KV_PREFIX}${genKey}` : null;
+    if (kvKey && env?.KV) {
+      try {
+        const cached = await env.KV.get(kvKey, 'json');
+        if (Array.isArray(cached)) {
+          manageCategoryTreeMemo = {
+            genKey,
+            tree: cached,
+            expiresAt: now + MANAGE_CATEGORY_TREE_MEMORY_TTL_MS,
+          };
+          return cached;
+        }
+      } catch {
+        // KV 异常时回退 D1 且不缓存异常态
+      }
+    }
+
+    const tree = await categoryRepo.getTreeWithCounts();
+    if (genKey && Array.isArray(tree)) {
+      manageCategoryTreeMemo = {
+        genKey,
+        tree,
+        expiresAt: Date.now() + MANAGE_CATEGORY_TREE_MEMORY_TTL_MS,
+      };
+      if (kvKey && env?.KV) {
+        safeWaitUntil(
+          c,
+          () => env.KV.put(kvKey, JSON.stringify(tree), { expirationTtl: MANAGE_CATEGORY_TREE_KV_TTL_SECONDS }),
+          'manage-category-tree-put'
+        );
+      }
+    }
+    return tree;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * GET /suggest - 管理端实时搜索联想、拼音/款号候选与搜索发现态（对齐销售端能力，覆盖全部状态商品）
  * - 空 q：返回高频分类/品牌/商品候选池与精选带图商品（驱动「猜你想搜」）
@@ -146,13 +218,7 @@ app.get(
 
     const repo = new ProductRepository(env.DB);
     const categoryRepo = new CategoryRepository(env.DB);
-    const loadCategoryTree = async () => {
-      try {
-        return await categoryRepo.getTreeWithCounts();
-      } catch {
-        return [];
-      }
-    };
+    const loadCategoryTree = () => loadCachedCategoryTree(c, categoryRepo);
 
     // 1. 发现态（空输入）：高频细类、品牌、系列与最近更新商品
     if (!cleanedQuery) {
@@ -283,16 +349,34 @@ app.get(
         : Promise.resolve({ results: [] }),
       loadCategoryTree(),
       shouldQueryUpstreamCodes && env.DB && typeof env.DB.prepare === 'function'
-        ? env.DB
-            .prepare(
-              `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
-               FROM variant_upstream_codes
-               WHERE system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
-               LIMIT 30`
-            )
-            .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
-            .all()
-            .catch(() => ({ results: [] }))
+        ? (async () => {
+            try {
+              const prefixPattern = buildPrefixPattern(normCodeToken);
+              const { results: prefixRows = [] } = await env.DB.prepare(
+                `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+                 FROM variant_upstream_codes
+                 WHERE system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                 LIMIT 30`
+              )
+                .bind(prefixPattern, prefixPattern)
+                .all();
+              if ((prefixRows || []).length >= 30 || normCodeToken.length < 3) {
+                return { results: prefixRows || [] };
+              }
+              const containsCodePattern = buildContainsPattern(normCodeToken);
+              const { results: containsRows = [] } = await env.DB.prepare(
+                `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+                 FROM variant_upstream_codes
+                 WHERE system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                 LIMIT 30`
+              )
+                .bind(containsCodePattern, containsCodePattern)
+                .all();
+              return { results: (containsRows || []).length > 0 ? containsRows : prefixRows || [] };
+            } catch {
+              return { results: [] };
+            }
+          })()
         : Promise.resolve({ results: [] }),
     ]);
 

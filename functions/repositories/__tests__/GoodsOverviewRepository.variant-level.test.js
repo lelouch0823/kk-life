@@ -51,7 +51,8 @@ describe('GoodsOverviewRepository variant-level', () => {
     const list = await repo.getList({ sort: 'shortage' });
 
     const sql = db.prepare.mock.calls[0][0];
-    expect(sql).toContain('FROM variant_demand_projection vdp');
+    expect(sql).toContain('FROM variant_demand_projection');
+    expect(sql).toContain('FROM active_demand vdp');
     expect(sql).toContain('LEFT JOIN variant_snapshot_projection demand_snapshot');
     expect(sql).toContain('vdp.variant_id');
     expect(sql).not.toContain('FROM order_lines ol');
@@ -184,7 +185,8 @@ describe('GoodsOverviewRepository variant-level', () => {
     const list = await repo.getList({ sort: 'shortage' });
     const listSql = db.prepare.mock.calls[0][0];
 
-    expect(listSql).toContain('FROM variant_demand_projection vdp');
+    expect(listSql).toContain('FROM variant_demand_projection');
+    expect(listSql).toContain('FROM active_demand vdp');
     expect(listSql).not.toContain("pv.status = 'active'");
     expect(list[0]).toEqual(
       expect.objectContaining({

@@ -17,9 +17,9 @@
 import { chinaDateExpr, chinaDateExprAliased } from '../lib/db/date-sql.js';
 import { query, queryFirst } from '../lib/db/query.js';
 import {
-  ORDER_LINE_NET_AMOUNT_SQL,
-  ORDER_LINE_NET_QTY_SQL,
-  ORDER_LINE_RETURNED_QTY_SQL,
+  buildOrderLineReturnsCte,
+  ORDER_LINE_JOINED_NET_AMOUNT_SQL,
+  ORDER_LINE_JOINED_NET_QTY_SQL,
 } from '../api/utils/order-amount-sql.js';
 import { roundMoney, subtractMoney } from '../../shared/utils/money.js';
 
@@ -179,14 +179,13 @@ export class ProfitRepository {
     const { results } = await query(
       this.db,
       `
-      WITH target_lines AS (
+      WITH target_lines AS MATERIALIZED (
         SELECT
           ol.id,
           ol.order_id,
           ol.snapshot_name,
           ol.ordered_qty,
           ol.cancelled_qty,
-          ${ORDER_LINE_RETURNED_QTY_SQL} AS returned_qty,
           ol.product_id,
           ol.variant_id,
           ol.unit_price,
@@ -199,13 +198,14 @@ export class ProfitRepository {
         ORDER BY ol.created_at ASC
         LIMIT ${SINGLE_ORDER_PROFIT_LINES_LIMIT}
       ),
+      ${buildOrderLineReturnsCte('target_lines', 'id')},
       ${ctes}
       SELECT
         ol.id AS order_line_id,
         ol.snapshot_name,
         ol.ordered_qty,
         ol.cancelled_qty,
-        ol.returned_qty,
+        COALESCE(lr.returned_qty, 0) AS returned_qty,
         ol.product_id,
         ol.variant_id,
         COALESCE(ol.unit_price, pv.price) AS variant_price,
@@ -214,6 +214,7 @@ export class ProfitRepository {
         COALESCE(pbl.allocated_freight, pl.allocated_freight) AS po_freight,
         COALESCE(pbl.allocated_tariff, pl.allocated_tariff) AS po_tariff
       FROM target_lines ol
+      LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       ${joins}
       ORDER BY ol.created_at ASC
@@ -246,7 +247,7 @@ export class ProfitRepository {
     const row = await queryFirst(
       this.db,
       `
-      WITH target_lines AS (
+      WITH target_lines AS MATERIALIZED (
         SELECT
           o.id AS order_id,
           o.created_at AS order_created_at,
@@ -260,14 +261,16 @@ export class ProfitRepository {
         INNER JOIN order_lines ol ON ol.order_id = o.id
         WHERE ${whereClause}
       ),
+      ${buildOrderLineReturnsCte('target_lines', 'id')},
       ${ctes},
       line_facts AS (
         SELECT
           ol.order_id,
-          (${ORDER_LINE_NET_AMOUNT_SQL}) AS line_revenue,
-          (${ORDER_LINE_NET_QTY_SQL}) * (${EFFECTIVE_UNIT_COST_SQL}) AS line_cost,
+          (${ORDER_LINE_JOINED_NET_AMOUNT_SQL}) AS line_revenue,
+          (${ORDER_LINE_JOINED_NET_QTY_SQL}) * (${EFFECTIVE_UNIT_COST_SQL}) AS line_cost,
           CASE WHEN (${EFFECTIVE_UNIT_COST_SQL}) > 0 THEN 1 ELSE 0 END AS has_cost
         FROM target_lines ol
+        LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
         LEFT JOIN product_variants pv ON pv.id = ol.variant_id
         ${joins}
       ),
@@ -328,7 +331,7 @@ export class ProfitRepository {
     const { results = [] } = await query(
       this.db,
       `
-      WITH target_lines AS (
+      WITH target_lines AS MATERIALIZED (
         SELECT
           o.id AS order_id,
           ol.id,
@@ -342,20 +345,19 @@ export class ProfitRepository {
         INNER JOIN order_lines ol ON ol.order_id = o.id
         WHERE ${whereClause}
       ),
+      ${buildOrderLineReturnsCte('target_lines', 'id')},
       ${ctes}
       SELECT
         ol.product_name AS product_name,
-        COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS revenue,
-        COALESCE(SUM((${ORDER_LINE_NET_QTY_SQL}) * (${EFFECTIVE_UNIT_COST_SQL})), 0) AS cost,
+        COALESCE(SUM(${ORDER_LINE_JOINED_NET_AMOUNT_SQL}), 0) AS revenue,
+        COALESCE(SUM((${ORDER_LINE_JOINED_NET_QTY_SQL}) * (${EFFECTIVE_UNIT_COST_SQL})), 0) AS cost,
         COUNT(*) AS order_count
       FROM target_lines ol
+      LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       ${joins}
       GROUP BY ol.product_name
-      ORDER BY (
-        COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) -
-        COALESCE(SUM((${ORDER_LINE_NET_QTY_SQL}) * (${EFFECTIVE_UNIT_COST_SQL})), 0)
-      ) DESC
+      ORDER BY (revenue - cost) DESC
       LIMIT ?
       `,
       [...params, safeLimit],
@@ -395,7 +397,7 @@ export class ProfitRepository {
     const { results = [] } = await query(
       this.db,
       `
-      WITH target_lines AS (
+      WITH target_lines AS MATERIALIZED (
         SELECT
           o.id AS order_id,
           o.created_at AS order_created_at,
@@ -409,12 +411,14 @@ export class ProfitRepository {
         INNER JOIN order_lines ol ON ol.order_id = o.id
         WHERE ${whereClause}
       ),
+      ${buildOrderLineReturnsCte('target_lines', 'id')},
       ${ctes}
       SELECT
         ${chinaDateExpr('ol.order_created_at')} AS date,
-        COALESCE(SUM(${ORDER_LINE_NET_AMOUNT_SQL}), 0) AS revenue,
-        COALESCE(SUM((${ORDER_LINE_NET_QTY_SQL}) * (${EFFECTIVE_UNIT_COST_SQL})), 0) AS cost
+        COALESCE(SUM(${ORDER_LINE_JOINED_NET_AMOUNT_SQL}), 0) AS revenue,
+        COALESCE(SUM((${ORDER_LINE_JOINED_NET_QTY_SQL}) * (${EFFECTIVE_UNIT_COST_SQL})), 0) AS cost
       FROM target_lines ol
+      LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       ${joins}
       GROUP BY date
@@ -449,14 +453,13 @@ export class ProfitRepository {
     const { results } = await query(
       this.db,
       `
-      WITH target_lines AS (
+      WITH target_lines AS MATERIALIZED (
         SELECT
           o.id AS order_id,
           o.created_at AS order_created_at,
           ol.id,
           ol.ordered_qty,
           ol.cancelled_qty,
-          ${ORDER_LINE_RETURNED_QTY_SQL} AS returned_qty,
           ol.product_id,
           ol.variant_id,
           ol.unit_price
@@ -466,13 +469,14 @@ export class ProfitRepository {
         ORDER BY o.created_at DESC, ol.id DESC
         LIMIT ? + 1
       ),
+      ${buildOrderLineReturnsCte('target_lines', 'id')},
       ${ctes}
       SELECT
         ol.order_id,
         ol.id AS order_line_id,
         ol.ordered_qty,
         ol.cancelled_qty,
-        ol.returned_qty,
+        COALESCE(lr.returned_qty, 0) AS returned_qty,
         ol.product_id,
         ol.variant_id,
         COALESCE(ol.unit_price, pv.price) AS variant_price,
@@ -481,6 +485,7 @@ export class ProfitRepository {
         COALESCE(pbl.allocated_freight, pl.allocated_freight) AS po_freight,
         COALESCE(pbl.allocated_tariff, pl.allocated_tariff) AS po_tariff
       FROM target_lines ol
+      LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       ${joins}
       ORDER BY ol.order_created_at DESC, ol.id DESC
@@ -501,7 +506,7 @@ export class ProfitRepository {
     const { results } = await query(
       this.db,
       `
-      WITH target_lines AS (
+      WITH target_lines AS MATERIALIZED (
         SELECT
           o.id AS order_id,
           o.created_at AS order_created_at,
@@ -509,7 +514,6 @@ export class ProfitRepository {
           ol.snapshot_name,
           ol.ordered_qty,
           ol.cancelled_qty,
-          ${ORDER_LINE_RETURNED_QTY_SQL} AS returned_qty,
           ol.product_id,
           ol.variant_id,
           ol.unit_price
@@ -519,12 +523,13 @@ export class ProfitRepository {
         ORDER BY o.created_at DESC, ol.id DESC
         LIMIT ? + 1
       ),
+      ${buildOrderLineReturnsCte('target_lines', 'id')},
       ${ctes}
       SELECT
         ol.snapshot_name AS product_name,
         ol.ordered_qty,
         ol.cancelled_qty,
-        ol.returned_qty,
+        COALESCE(lr.returned_qty, 0) AS returned_qty,
         ol.product_id,
         ol.variant_id,
         COALESCE(ol.unit_price, pv.price) AS variant_price,
@@ -533,6 +538,7 @@ export class ProfitRepository {
         COALESCE(pbl.allocated_freight, pl.allocated_freight) AS po_freight,
         COALESCE(pbl.allocated_tariff, pl.allocated_tariff) AS po_tariff
       FROM target_lines ol
+      LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       ${joins}
       ORDER BY ol.order_created_at DESC, ol.id DESC
@@ -549,7 +555,7 @@ export class ProfitRepository {
     const { results } = await query(
       this.db,
       `
-      WITH target_lines AS (
+      WITH target_lines AS MATERIALIZED (
         SELECT
           o.id AS order_id,
           o.created_at AS order_created_at,
@@ -557,7 +563,6 @@ export class ProfitRepository {
           ol.id,
           ol.ordered_qty,
           ol.cancelled_qty,
-          ${ORDER_LINE_RETURNED_QTY_SQL} AS returned_qty,
           ol.product_id,
           ol.variant_id,
           ol.unit_price
@@ -569,12 +574,13 @@ export class ProfitRepository {
         ORDER BY o.created_at DESC, ol.id DESC
         LIMIT ? + 1
       ),
+      ${buildOrderLineReturnsCte('target_lines', 'id')},
       ${ctes}
       SELECT
         ol.date,
         ol.ordered_qty,
         ol.cancelled_qty,
-        ol.returned_qty,
+        COALESCE(lr.returned_qty, 0) AS returned_qty,
         ol.product_id,
         ol.variant_id,
         COALESCE(ol.unit_price, pv.price) AS variant_price,
@@ -583,6 +589,7 @@ export class ProfitRepository {
         COALESCE(pbl.allocated_freight, pl.allocated_freight) AS po_freight,
         COALESCE(pbl.allocated_tariff, pl.allocated_tariff) AS po_tariff
       FROM target_lines ol
+      LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
       LEFT JOIN product_variants pv ON pv.id = ol.variant_id
       ${joins}
       ORDER BY ol.order_created_at DESC, ol.id DESC

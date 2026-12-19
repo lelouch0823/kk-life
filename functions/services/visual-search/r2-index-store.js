@@ -20,6 +20,7 @@ import { sha256Hex } from '../../api/utils/crypto.js';
 import { isMissingColumnError } from '../../lib/db/errors.js';
 import { safeWaitUntil } from '../../lib/async/wait-until.js';
 import { VISUAL_SNAPSHOT_R2_PREFIX } from './config.js';
+import { hasProjectionBoutiqueVmColumn } from '../SalesCatalogPolicy.js';
 
 const SNAPSHOT_RETAIN_COUNT = 3;
 
@@ -144,14 +145,33 @@ export class R2VisualIndexStore {
     return { meta, snapshot, edgeCacheHit: false };
   }
 
+  async _buildPublishableFilter(modelId, dimensions) {
+    const hasBoutiqueVmCol = await hasProjectionBoutiqueVmColumn(this.db);
+    const boutiqueFastGuard = hasBoutiqueVmCol ? 'AND pp.is_boutique_vm = 0\n           ' : '';
+    return {
+      clause: `${boutiqueFastGuard}AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
+           AND NOT EXISTS (
+             SELECT 1
+             FROM product_categories pc_ex
+             WHERE pc_ex.product_id = p.id
+               AND pc_ex.category_id IN (SELECT value FROM json_each(?))
+           )`,
+      params: [
+        modelId,
+        dimensions,
+        JSON.stringify(NON_SELLABLE_CATEGORY_NAMES),
+        JSON.stringify(NON_SELLABLE_CATEGORY_IDS),
+      ],
+    };
+  }
+
   /**
    * 计算当前可发布 (product_id, file_id, content_hash) 集合的计数与内容指纹，
    * 解决等量换图时仅比对 vector_count 无法感知快照漂移的盲区（CAT-03）。
    */
   async getPublishableSummary({ modelId, dimensions }) {
     if (!this.db) return { count: 0, contentFingerprint: null };
-    const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
-    const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
+    const filter = await this._buildPublishableFilter(modelId, dimensions);
     const { results } = await this.db
       .prepare(
         `SELECT p.id AS product_id,
@@ -162,24 +182,18 @@ export class R2VisualIndexStore {
          JOIN product_projection pp ON pp.product_id = p.id
          JOIN json_each(p.images) j
          JOIN product_image_embeddings pie ON pie.file_id = j.value
-         JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
+         JOIN files f ON f.id = pie.file_id AND f.is_deleted = 0
          WHERE pie.status = 'ready'
            AND pie.model_id = ?
            AND pie.dimensions = ?
            AND pie.vector_int8 IS NOT NULL
            AND json_valid(p.images)
            AND pp.active_variant_count > 0
-           AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
-           AND NOT EXISTS (
-             SELECT 1
-             FROM product_categories pc_ex
-             WHERE pc_ex.product_id = p.id
-               AND pc_ex.category_id IN (SELECT value FROM json_each(?))
-           )
+           ${filter.clause}
          GROUP BY p.id, pie.file_id
          ORDER BY p.id ASC, is_primary DESC, pie.file_id ASC`
       )
-      .bind(modelId, dimensions, nonSellableNamesJson, nonSellableIdsJson)
+      .bind(...filter.params)
       .all();
 
     const list = results || [];
@@ -209,8 +223,7 @@ export class R2VisualIndexStore {
       throw new Error('DB and R2_BUCKET are required to publish visual search snapshot');
     }
 
-    const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
-    const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
+    const filter = await this._buildPublishableFilter(modelId, dimensions);
     const { results } = await this.db
       .prepare(
         `SELECT p.id AS product_id,
@@ -222,24 +235,18 @@ export class R2VisualIndexStore {
          JOIN product_projection pp ON pp.product_id = p.id
          JOIN json_each(p.images) j
          JOIN product_image_embeddings pie ON pie.file_id = j.value
-         JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
+         JOIN files f ON f.id = pie.file_id AND f.is_deleted = 0
          WHERE pie.status = 'ready'
            AND pie.model_id = ?
            AND pie.dimensions = ?
            AND pie.vector_int8 IS NOT NULL
            AND json_valid(p.images)
            AND pp.active_variant_count > 0
-           AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
-           AND NOT EXISTS (
-             SELECT 1
-             FROM product_categories pc_ex
-             WHERE pc_ex.product_id = p.id
-               AND pc_ex.category_id IN (SELECT value FROM json_each(?))
-           )
+           ${filter.clause}
          GROUP BY p.id, pie.file_id
          ORDER BY p.id ASC, is_primary DESC, pie.file_id ASC`
       )
-      .bind(modelId, dimensions, nonSellableNamesJson, nonSellableIdsJson)
+      .bind(...filter.params)
       .all();
 
     const rows = [];
@@ -259,10 +266,13 @@ export class R2VisualIndexStore {
       );
     }
 
-    const contentFingerprint =
-      fingerprintParts.length > 0
-        ? (await sha256Hex(`${modelId}|${dimensions}|${fingerprintParts.join('\n')}`)).slice(0, 32)
-        : null;
+    if (rows.length === 0) {
+      return null;
+    }
+
+    const contentFingerprint = (
+      await sha256Hex(`${modelId}|${dimensions}|${fingerprintParts.join('\n')}`)
+    ).slice(0, 32);
 
     const snapshotId = `vs_${now}_${Math.random().toString(36).slice(2, 8)}`;
     const r2Key = `${this.prefix}${snapshotId}.bin`;

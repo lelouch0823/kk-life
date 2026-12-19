@@ -68,7 +68,7 @@ function createDb(fileRow, extra = {}) {
     seenSql,
     prepare: vi.fn((sql) => {
       seenSql.push(sql);
-      if (sql.includes('order_files') || sql.includes('JOIN salespersons')) {
+      if (sql.includes('order_files') || sql.includes('JOIN salespersons') || sql.includes('FROM salespersons')) {
         return {
           bind: vi.fn(() => ({
             first: vi.fn(async () => extra.salesRow || null),
@@ -343,12 +343,16 @@ describe('file access extra coverage', () => {
     });
 
     expect(response.status).toBe(200);
-    const salesSql = db.seenSql.find((sql) => sql.includes('salespersons'));
+    const sessionIdx = db.seenSql.findIndex((sql) => sql.includes('salespersons'));
+    const scopeIdx = db.seenSql.findIndex((sql) => sql.includes('variant_images'));
+    expect(sessionIdx).toBeGreaterThanOrEqual(0);
+    expect(scopeIdx).toBeGreaterThan(sessionIdx);
+    const salesSql = db.seenSql[sessionIdx];
     expect(salesSql).toContain('sp.is_active = 1');
     expect(salesSql).toContain('token_version');
     expect(salesSql).toContain('sales_sessions');
-    expect(salesSql).toContain('space_files');
-    expect(salesSql).toContain('variant_images');
+    expect(db.seenSql[scopeIdx]).toContain('variant_images');
+    expect(db.seenSql[scopeIdx]).toContain('order_files');
   });
 
   it('rejects legacy stateless salesperson JWT lacking sid or ver with 401', async () => {

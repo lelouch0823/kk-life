@@ -133,7 +133,7 @@ class WorkflowDb {
       },
       async all() {
         if (
-          sql.includes('FROM variant_demand_projection vdp') &&
+          sql.includes('FROM variant_demand_projection') &&
           !sql.includes('JOIN products p')
         ) {
           const projectionRows = buildProjectionRows(db.state);
@@ -145,7 +145,7 @@ class WorkflowDb {
           };
         }
 
-        if (sql.includes('FROM variant_demand_projection vdp') && sql.includes('JOIN products p')) {
+        if (sql.includes('FROM variant_demand_projection') && sql.includes('JOIN products p')) {
           const projectionRows = buildProjectionRows(db.state);
           return {
             results: projectionRows.map((projection) => {
@@ -439,7 +439,7 @@ describe('inventory-demand-purchase workflow', () => {
       grossShortage: 2,
       shortage: 2,
     });
-    expect(db.sqlLog.some((sql) => sql.includes('FROM variant_demand_projection vdp'))).toBe(true);
+    expect(db.sqlLog.some((sql) => sql.includes('FROM variant_demand_projection'))).toBe(true);
     expect(
       db.sqlLog.some(
         (sql) =>

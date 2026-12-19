@@ -15,6 +15,7 @@ import {
   NON_SELLABLE_CATEGORY_NAMES,
 } from '../../../shared/utils/category-taxonomy.js';
 import { resolveVisualSearchConfig } from '../visual-search/config.js';
+import { hasProjectionBoutiqueVmColumn } from '../SalesCatalogPolicy.js';
 
 const VISUAL_DIRTY_QUERY_CHUNK_SIZE = 90;
 const VISUAL_DIRTY_BATCH_CHUNK_SIZE = 90;
@@ -86,6 +87,9 @@ async function findActiveOwnersForFiles(
   const ownersByFileId = new Map();
   if (uniqueIds.length === 0) return ownersByFileId;
 
+  const hasBoutiqueVmCol = await hasProjectionBoutiqueVmColumn(db);
+  const boutiqueFastGuard = hasBoutiqueVmCol ? 'AND pp.is_boutique_vm = 0\n           ' : '';
+
   for (const chunk of chunkArray(uniqueIds, VISUAL_DIRTY_QUERY_CHUNK_SIZE)) {
     const { results = [] } = await db
       .prepare(
@@ -102,7 +106,7 @@ async function findActiveOwnersForFiles(
          ) je
          WHERE pp.active_variant_count > 0
            AND CAST(je.value AS TEXT) IN (SELECT value FROM json_each(?))
-           AND (
+           ${boutiqueFastGuard}AND (
              p.category IS NULL
              OR p.category NOT IN (SELECT value FROM json_each(?))
            )

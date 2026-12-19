@@ -137,10 +137,7 @@ describe('OrderStatsRepository full coverage', () => {
 
   it('returns full salesperson stats with trend rows', async () => {
     const repo = new OrderStatsRepository({});
-    mocks.queryFirst
-      .mockResolvedValueOnce({ count: 20 })
-      .mockResolvedValueOnce({ count: 9 })
-      .mockResolvedValueOnce({ count: 4 });
+    mocks.queryFirst.mockResolvedValueOnce({ total: 20, completed: 9, month: 4 });
     mocks.query.mockResolvedValueOnce({
       results: [{ date: '2026-04-18', count: 4 }],
     });
@@ -151,6 +148,12 @@ describe('OrderStatsRepository full coverage', () => {
       month: 4,
       trend: [{ date: '2026-04-18', count: 4 }],
     });
+    expect(mocks.queryFirst).toHaveBeenCalledWith(
+      {},
+      expect.stringContaining("SUM(CASE WHEN status IN ('fulfilled', 'delivered') THEN 1 ELSE 0 END)"),
+      [1000, 'sales-1'],
+      { label: 'order.stats.salesFull.counts' }
+    );
     expect(mocks.query).toHaveBeenCalledWith(
       {},
       expect.stringContaining("GROUP BY DATE(created_at / 1000, 'unixepoch', '+8 hours')"),

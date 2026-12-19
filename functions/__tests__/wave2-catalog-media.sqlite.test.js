@@ -862,10 +862,10 @@ describe('Wave 2 w2-catalog-media SOTA 架构回归套件 (CAT-01 ~ CAT-15)', ()
 
     // 绕过应用层前检模拟并发成环：c1 -> c2（同时 c2 -> c1）
     const catRepo = new CategoryRepository(db);
-    const origFindById = catRepo.findById.bind(catRepo);
-    catRepo.findById = async () => ({ id: 'c2', parent_id: null });
+    const origLoadAncestors = catRepo._loadAncestorChain.bind(catRepo);
+    catRepo._loadAncestorChain = async () => [];
     await expect(catRepo.update('c1', { parentId: 'c2' })).rejects.toMatchObject({ statusCode: 409 });
-    catRepo.findById = origFindById;
+    catRepo._loadAncestorChain = origLoadAncestors;
     expect(sqlite.prepare("SELECT parent_id FROM categories WHERE id = 'c1'").get().parent_id).toBeNull();
 
     // 3. CAT-13 FolderShareService: 关闭公开分享不重生成 token

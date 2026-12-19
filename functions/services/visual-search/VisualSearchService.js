@@ -28,6 +28,7 @@ import { isMissingColumnError } from '../../lib/db/errors.js';
 import { safeWaitUntil } from '../../lib/async/wait-until.js';
 import { AppError, BadRequestError } from '../../lib/hono/errors.js';
 import { resolveVisualSearchConfig } from './config.js';
+import { hasProjectionBoutiqueVmColumn } from '../SalesCatalogPolicy.js';
 import { createImageEmbeddingProvider } from './embedding-provider.js';
 import { VisualSearchQuotaGuard } from './quota-guard.js';
 import { R2VisualIndexStore } from './r2-index-store.js';
@@ -476,41 +477,37 @@ export class VisualSearchService {
     const nonSellableNamesJson = JSON.stringify(NON_SELLABLE_CATEGORY_NAMES);
     const nonSellableIdsJson = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
 
-    // 1. 离线 SQL 换图对账：标记已不在任何在售商品中或已软删的孤儿嵌入为 deleted
+    // 1. 离线 SQL 换图对账：一次物化有效在售站内文件集，将 O(M×N×K) 相关子查询降为 O(N×K + M)
+    const hasBoutiqueVmCol = await hasProjectionBoutiqueVmColumn(this.db);
+    const pruneBoutiqueFastGuard = hasBoutiqueVmCol ? 'AND pp.is_boutique_vm = 0\n             ' : '';
     const pruneRes = await this.db
       .prepare(
-        `UPDATE product_image_embeddings
+        `WITH valid_sellable_files AS MATERIALIZED (
+           SELECT DISTINCT CAST(j.value AS TEXT) AS file_id
+           FROM products p
+           JOIN product_projection pp ON pp.product_id = p.id
+           JOIN json_each(p.images) j
+           JOIN files f ON f.id = CAST(j.value AS TEXT)
+           WHERE json_valid(p.images)
+             AND pp.active_variant_count > 0
+             ${pruneBoutiqueFastGuard}AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (
+               SELECT 1
+               FROM product_categories pc_ex
+               WHERE pc_ex.product_id = p.id
+                 AND pc_ex.category_id IN (SELECT value FROM json_each(?))
+             )
+             AND f.is_deleted = 0
+             AND COALESCE(f.storage_key, '') <> ''
+             AND LOWER(f.storage_key) NOT LIKE 'http://%'
+             AND LOWER(f.storage_key) NOT LIKE 'https://%'
+         )
+         UPDATE product_image_embeddings
          SET status = 'deleted', updated_at = ?
          WHERE status <> 'deleted'
-           AND (
-             NOT EXISTS (
-               SELECT 1
-               FROM files f
-               WHERE f.id = product_image_embeddings.file_id
-                 AND COALESCE(f.is_deleted, 0) = 0
-                 AND COALESCE(f.storage_key, '') <> ''
-                 AND LOWER(f.storage_key) NOT LIKE 'http://%'
-                 AND LOWER(f.storage_key) NOT LIKE 'https://%'
-             )
-             OR NOT EXISTS (
-               SELECT 1
-               FROM products p
-               JOIN product_projection pp ON pp.product_id = p.id
-               JOIN json_each(p.images) j
-               WHERE json_valid(p.images)
-                 AND j.value = product_image_embeddings.file_id
-                 AND pp.active_variant_count > 0
-                 AND COALESCE(p.category, '') NOT IN (SELECT value FROM json_each(?))
-                 AND NOT EXISTS (
-                   SELECT 1
-                   FROM product_categories pc_ex
-                   WHERE pc_ex.product_id = p.id
-                     AND pc_ex.category_id IN (SELECT value FROM json_each(?))
-                 )
-             )
-           )`
+           AND file_id NOT IN (SELECT file_id FROM valid_sellable_files)`
       )
-      .bind(nowMs, nonSellableNamesJson, nonSellableIdsJson)
+      .bind(nonSellableNamesJson, nonSellableIdsJson, nowMs)
       .run();
     const pruned = Number(pruneRes?.meta?.changes || 0);
 
@@ -1015,67 +1012,79 @@ export class VisualSearchService {
     const deletedCount = Number(deletedRow?.cnt || 0);
 
     const activeMeta = await this.indexStore.getActiveSnapshotMeta();
-    const { count: publishableCount, contentFingerprint } =
-      await this.indexStore.getPublishableSummary({
-        modelId: this.config.modelId,
-        dimensions: this.config.dimensions,
-      });
-
     const modelVersionMismatch = Boolean(
       activeMeta &&
         (activeMeta.modelId !== this.config.modelId ||
           activeMeta.dimensions !== this.config.dimensions)
     );
-    const fingerprintDrifted = Boolean(
-      activeMeta &&
-        publishableCount > 0 &&
-        (publishableCount !== activeMeta.vectorCount ||
-          (contentFingerprint &&
-            activeMeta.contentFingerprint &&
-            contentFingerprint !== activeMeta.contentFingerprint))
-    );
-    const shouldPublish =
-      processed > 0 ||
-      deletedCount > 0 ||
-      fingerprintDrifted ||
-      (modelVersionMismatch && publishableCount > 0) ||
-      (!activeMeta && publishableCount > 0);
+    const mustAttemptPublish =
+      processed > 0 || deletedCount > 0 || !activeMeta || modelVersionMismatch;
 
     let snapshot = null;
-    if (shouldPublish) {
-      if (publishableCount > 0) {
+    let shouldDeactivate = false;
+    let shouldCleanDeleted = deletedCount > 0 && mustAttemptPublish;
+
+    if (mustAttemptPublish) {
+      // 已明确需要尝试发布时直接执行 publishSnapshotFromReadyEmbeddings，避免连续跑两遍全量向量 SQL
+      snapshot = await this.indexStore.publishSnapshotFromReadyEmbeddings({
+        modelId: this.config.modelId,
+        dimensions: this.config.dimensions,
+        now: this.now(),
+      });
+      if (!snapshot && activeMeta) {
+        shouldDeactivate = true;
+      }
+    } else {
+      // 无本地变更且存在匹配模型快照时，仅做轻量摘要指纹漂移检测
+      const { count: publishableCount, contentFingerprint } =
+        await this.indexStore.getPublishableSummary({
+          modelId: this.config.modelId,
+          dimensions: this.config.dimensions,
+        });
+      const fingerprintDrifted = Boolean(
+        activeMeta &&
+          publishableCount > 0 &&
+          (publishableCount !== activeMeta.vectorCount ||
+            (contentFingerprint &&
+              activeMeta.contentFingerprint &&
+              contentFingerprint !== activeMeta.contentFingerprint))
+      );
+      if (fingerprintDrifted) {
         snapshot = await this.indexStore.publishSnapshotFromReadyEmbeddings({
           modelId: this.config.modelId,
           dimensions: this.config.dimensions,
           now: this.now(),
         });
-      } else if (activeMeta) {
-        // 蓝绿护栏：若当前模型仍有 pending 队列正在重建，绝不提前熄火旧快照；
-        // 仅当整个商品库已无任何待建/就绪向量时才失活旧快照
-        const remainingPendingRow = await this.db
-          .prepare(
-            `SELECT COUNT(*) AS cnt
-             FROM product_image_embeddings
-             WHERE status = 'pending'
-               AND model_id = ?
-               AND dimensions = ?`
-          )
-          .bind(this.config.modelId, this.config.dimensions)
-          .first();
-        const remainingPending = Number(remainingPendingRow?.cnt || 0);
-        if (remainingPending === 0) {
-          await this.db
-            .prepare('UPDATE visual_search_snapshots SET is_active = 0 WHERE is_active = 1')
-            .run();
-        }
+        shouldCleanDeleted = deletedCount > 0;
       }
+    }
 
-      if (deletedCount > 0) {
+    if (shouldDeactivate && activeMeta) {
+      // 蓝绿护栏：若当前模型仍有 pending 队列正在重建，绝不提前熄火旧快照；
+      // 仅当整个商品库已无任何待建/就绪向量时才失活旧快照
+      const remainingPendingRow = await this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM product_image_embeddings
+           WHERE status = 'pending'
+             AND model_id = ?
+             AND dimensions = ?`
+        )
+        .bind(this.config.modelId, this.config.dimensions)
+        .first();
+      const remainingPending = Number(remainingPendingRow?.cnt || 0);
+      if (remainingPending === 0) {
         await this.db
-          .prepare("DELETE FROM product_image_embeddings WHERE status = 'deleted' AND updated_at <= ?")
-          .bind(syncStartedAt)
+          .prepare('UPDATE visual_search_snapshots SET is_active = 0 WHERE is_active = 1')
           .run();
       }
+    }
+
+    if (shouldCleanDeleted) {
+      await this.db
+        .prepare("DELETE FROM product_image_embeddings WHERE status = 'deleted' AND updated_at <= ?")
+        .bind(syncStartedAt)
+        .run();
     }
 
     return {

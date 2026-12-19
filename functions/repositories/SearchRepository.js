@@ -102,14 +102,14 @@ export class SearchRepository {
     const normToken = hasUpstream ? normalizeLookupToken(query) : '';
     const upstreamOrClause =
       hasUpstream && normToken
-        ? ` OR EXISTS (
-              SELECT 1 FROM variant_upstream_codes vuc
-              WHERE vuc.product_id = p.id
-                AND vuc.status = 'active'
+        ? ` OR p.id IN (
+              SELECT product_id FROM variant_upstream_codes
+              WHERE status = 'active'
                 AND (
-                  vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
-                  OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
                 )
+              LIMIT 200
             )`
         : '';
     const upstreamParams =

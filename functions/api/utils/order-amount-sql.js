@@ -13,3 +13,28 @@ export const ORDER_LINE_RETURNED_QTY_SQL =
 export const ORDER_LINE_NET_QTY_SQL = `MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - ${ORDER_LINE_RETURNED_QTY_SQL}, 0)`;
 
 export const ORDER_LINE_NET_AMOUNT_SQL = `(${ORDER_LINE_NET_QTY_SQL}) * COALESCE(ol.unit_price, pv.price, 0)`;
+
+/**
+ * 预聚合退货数量 CTE（替代逐行相关标量子查询 `ORDER_LINE_RETURNED_QTY_SQL`）。
+ * 调用方需在后续查询中 `LEFT JOIN ${cteName} lr ON lr.order_line_id = ol.id`。
+ */
+export function buildOrderLineReturnsCte(
+  sourceCteAlias = 'target_lines',
+  lineIdCol = 'id',
+  cteName = 'line_returns'
+) {
+  return `${cteName} AS (
+        SELECT
+          r.order_line_id,
+          COALESCE(SUM(r.quantity), 0) AS returned_qty
+        FROM order_returns r
+        WHERE r.status != 'cancelled'
+          AND r.order_line_id IN (SELECT ${lineIdCol} FROM ${sourceCteAlias})
+        GROUP BY r.order_line_id
+      )`;
+}
+
+export const ORDER_LINE_JOINED_NET_QTY_SQL =
+  'MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(lr.returned_qty, 0), 0)';
+
+export const ORDER_LINE_JOINED_NET_AMOUNT_SQL = `(${ORDER_LINE_JOINED_NET_QTY_SQL}) * COALESCE(ol.unit_price, pv.price, 0)`;

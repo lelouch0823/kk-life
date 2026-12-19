@@ -180,9 +180,9 @@ app.get('/variants/search', requirePermission('orders:manage'), async (c) => {
     `SELECT pv.id AS variant_id, pv.sku, pv.product_id, p.name AS product_name
      FROM product_variants pv
      JOIN products p ON p.id = pv.product_id
-     WHERE COALESCE(pv.status, 'active') != 'archived'
-       AND (COALESCE(pv.sku, '') LIKE ? ${LIKE_ESCAPE_CLAUSE}
-            OR COALESCE(p.name, '') LIKE ? ${LIKE_ESCAPE_CLAUSE})
+     WHERE pv.status != 'archived'
+       AND (pv.sku LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.name LIKE ? ${LIKE_ESCAPE_CLAUSE})
      ORDER BY pv.sku ASC, p.name ASC
      LIMIT ?`
   )

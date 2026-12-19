@@ -457,9 +457,8 @@ export async function listForAdmin(
     if (hasFts) {
       const sanitized = sanitizeFts5Query(trimmedSearch);
       if (sanitized) {
-        whereClause += ` AND (o.rowid IN (SELECT rowid FROM orders_fts WHERE orders_fts MATCH ?) OR c.name LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
+        whereClause += ` AND (o.rowid IN (SELECT rowid FROM orders_fts WHERE orders_fts MATCH ?) OR o.customer_id IN (SELECT id FROM customers WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE}))`;
         bindParams.push(`"${sanitized}"*`, searchLike);
-        countUsesCustomers = true;
       } else {
         whereClause += ` AND (${ORDER_SUMMARY_PRODUCT_SEARCH_SQL} OR c.name LIKE ? ${LIKE_ESCAPE_CLAUSE})`;
         bindParams.push(searchLike, searchLike, searchLike, searchLike, searchLike, searchLike);

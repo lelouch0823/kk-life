@@ -157,29 +157,18 @@ export class OrderStatsRepository {
    * 获取销售员完整统计（含趋势）
    */
   async getSalesFullStats(salespersonId, monthStart) {
-    const [totalResult, completedResult, monthResult, trendResult] = await Promise.all([
+    const [countsResult, trendResult] = await Promise.all([
       this.runQueryFirst(
         `
-                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND salesperson_id = ?
+                SELECT
+                    COUNT(*) as total,
+                    COALESCE(SUM(CASE WHEN status IN ('fulfilled', 'delivered') THEN 1 ELSE 0 END), 0) as completed,
+                    COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) as month
+                FROM orders
+                WHERE archived_at IS NULL AND salesperson_id = ?
             `,
-        [salespersonId],
-        'order.stats.salesFull.total'
-      ),
-      this.runQueryFirst(
-        `
-                SELECT COUNT(*) as count FROM orders 
-                WHERE archived_at IS NULL AND salesperson_id = ? AND status IN ('fulfilled', 'delivered')
-            `,
-        [salespersonId],
-        'order.stats.salesFull.completed'
-      ),
-      this.runQueryFirst(
-        `
-                SELECT COUNT(*) as count FROM orders 
-                WHERE archived_at IS NULL AND salesperson_id = ? AND created_at >= ?
-            `,
-        [salespersonId, monthStart],
-        'order.stats.salesFull.month'
+        [monthStart, salespersonId],
+        'order.stats.salesFull.counts'
       ),
       this.runQuery(
         `
@@ -195,9 +184,9 @@ export class OrderStatsRepository {
     ]);
 
     return {
-      total: totalResult.count,
-      completed: completedResult.count,
-      month: monthResult.count,
+      total: Number(countsResult?.total || 0),
+      completed: Number(countsResult?.completed || 0),
+      month: Number(countsResult?.month || 0),
       trend: trendResult.results,
     };
   }

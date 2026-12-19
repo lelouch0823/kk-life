@@ -64,7 +64,7 @@ export class CategoryRepository {
             )
             WHERE rn = 1
           ),
-          direct_links(category_id, product_id) AS (
+          direct_links(category_id, product_id) AS MATERIALIZED (
             SELECT pc.category_id, pc.product_id
             FROM product_categories pc
             UNION
@@ -74,7 +74,7 @@ export class CategoryRepository {
             WHERE p.category IS NOT NULL AND TRIM(p.category) != ''
           )`
         : `
-          direct_links(category_id, product_id) AS (
+          direct_links(category_id, product_id) AS MATERIALIZED (
             SELECT pc.category_id, pc.product_id
             FROM product_categories pc
           )`;
@@ -429,6 +429,28 @@ export class CategoryRepository {
     };
   }
 
+  async _loadAncestorChain(startId) {
+    const { results: ancestorRows = [] } = await this.db
+      .prepare(
+        `WITH RECURSIVE ancestors(id, parent_id, depth) AS (
+           SELECT id, parent_id, 1
+           FROM categories
+           WHERE id = ?
+           UNION ALL
+           SELECT c.id, c.parent_id, a.depth + 1
+           FROM categories c
+           JOIN ancestors a ON c.id = a.parent_id
+           WHERE a.parent_id IS NOT NULL
+             AND a.depth <= ${MAX_CATEGORY_ANCESTOR_DEPTH}
+         )
+         SELECT id, parent_id, depth
+         FROM ancestors`
+      )
+      .bind(startId)
+      .all();
+    return ancestorRows || [];
+  }
+
   /**
    * 更新分类（CAT-13: 改父节点时在同 batch 内执行 SQL 递归环断言，并发成环自动回滚并映射 409）
    * @param {string} id
@@ -441,22 +463,33 @@ export class CategoryRepository {
       ? String(updates.parentId ?? '').trim() || null
       : undefined;
 
-    // 防止循环引用与超深度链路：不能将自己或自己的子孙节点设为父分类
+    // 防止循环引用与超深度链路：单次 WITH RECURSIVE 祖先查询替代最多 32 次串行 findById
     if (normalizedParentId !== undefined && normalizedParentId !== null) {
       if (normalizedParentId === id) {
         throw new BadRequestError('不能将分类设为自己的子分类');
       }
-      let cursorId = normalizedParentId;
-      const visited = new Set([id]);
-      for (let depth = 0; cursorId && depth < MAX_CATEGORY_ANCESTOR_DEPTH; depth += 1) {
-        if (visited.has(cursorId)) {
+      const rows = await this._loadAncestorChain(normalizedParentId);
+      const seen = new Set();
+      let hasCycle = false;
+      let maxDepth = 0;
+      let tailHasParent = false;
+      for (const row of rows) {
+        if (!row?.id) continue;
+        if (row.id === id) {
           throw new BadRequestError('不能将分类设为自身子孙节点的子分类');
         }
-        visited.add(cursorId);
-        const parentRow = await this.findById(cursorId);
-        cursorId = parentRow?.parent_id || null;
+        if (seen.has(row.id)) {
+          hasCycle = true;
+          break;
+        }
+        seen.add(row.id);
+        const depth = Number(row.depth || 0);
+        if (depth > maxDepth) {
+          maxDepth = depth;
+          tailHasParent = Boolean(row.parent_id);
+        }
       }
-      if (cursorId) {
+      if (hasCycle || (maxDepth >= MAX_CATEGORY_ANCESTOR_DEPTH && tailHasParent)) {
         throw new BadRequestError('分类层级超过上限或存在循环引用');
       }
     }
