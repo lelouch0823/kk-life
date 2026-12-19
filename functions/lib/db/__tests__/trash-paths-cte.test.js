@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { FOLDER_PATHS_CTE } from '../trash-paths-cte.js';
+import { FOLDER_PATHS_CTE, resolveFolderPathsByIds } from '../trash-paths-cte.js';
 
 function createFoldersDb() {
   const db = new DatabaseSync(':memory:');
@@ -115,5 +115,45 @@ describe('FOLDER_PATHS_CTE', () => {
     expect(rows).toHaveLength(64);
     expect(Math.max(...rows.map((r) => Number(r.depth)))).toBe(64);
     db.close();
+  });
+
+  it('resolveFolderPathsByIds resolves nested paths, root, missing parent, and cycles safely', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE folders (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT,
+        name TEXT NOT NULL
+      );
+      INSERT INTO folders (id, parent_id, name) VALUES
+        ('root', NULL, '根目录'),
+        ('a', 'root', 'Albums'),
+        ('b', 'a', '2026'),
+        ('orphan', 'missing-parent', 'Orphan'),
+        ('c1', 'c2', 'Loop1'),
+        ('c2', 'c1', 'Loop2');
+    `);
+    const fakeD1 = {
+      prepare(sql) {
+        let params = [];
+        return {
+          bind(...args) {
+            params = args;
+            return this;
+          },
+          async all() {
+            return { results: sqlite.prepare(sql).all(...params) };
+          },
+        };
+      },
+    };
+
+    const map = await resolveFolderPathsByIds(fakeD1, ['b', 'root', null, 'orphan', 'c1']);
+    expect(map.get('b')).toBe('/Albums/2026');
+    expect(map.get('orphan')).toBe('/Orphan');
+    expect(map.has('root')).toBe(false);
+    expect(typeof map.get('c1')).toBe('string');
+    expect(map.get('c1').startsWith('/')).toBe(true);
+    sqlite.close();
   });
 });

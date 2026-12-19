@@ -685,7 +685,7 @@ export class StocktakeRepository {
            LEFT JOIN inventory_ledger il
              ON il.variant_id = iw.variant_id
             AND il.event_type IN (${PHYSICAL_STOCK_LEDGER_EVENT_SQL})
-            AND COALESCE(il.occurred_at, il.created_at) > iw.counted_at
+            AND il.occurred_at > iw.counted_at
             AND NOT (
               COALESCE(il.reference_type, '') = 'stocktake'
               AND COALESCE(il.reference_id, '') = ?

@@ -7,7 +7,7 @@
 import { inClause, buildSetClause } from '../api/utils/sql.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
-import { FOLDER_PATHS_CTE } from '../lib/db/trash-paths-cte.js';
+import { resolveFolderPathsByIds } from '../lib/db/trash-paths-cte.js';
 
 /** 允许更新的列名白名单（仅保留 files 真实安全列，排除破坏 CAS 的 storage_key/content_hash 与幻影列） */
 const ALLOWED_UPDATE_COLUMNS = new Set([
@@ -186,7 +186,7 @@ export class FileRepository {
    */
   async findActiveById(id) {
     const result = await this.db
-      .prepare('SELECT * FROM files WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)')
+      .prepare('SELECT * FROM files WHERE id = ? AND is_deleted = 0')
       .bind(id)
       .first();
     return result || null;
@@ -198,7 +198,7 @@ export class FileRepository {
   async findByOriginalHash(hash) {
     return await this.db
       .prepare(
-        'SELECT id, name, storage_key, mime_type, size FROM files WHERE original_hash = ? AND (is_deleted IS NULL OR is_deleted = 0) LIMIT 1'
+        'SELECT id, name, storage_key, mime_type, size FROM files WHERE original_hash = ? AND is_deleted = 0 LIMIT 1'
       )
       .bind(hash)
       .first();
@@ -216,7 +216,7 @@ export class FileRepository {
       offset,
     } = parseRepoPagination({ page, limit }, { defaultPage: 1, defaultLimit: 50, maxLimit: 100 });
     const bindings = [];
-    const where = ['(is_deleted IS NULL OR is_deleted = 0)']; // Default filter: non-deleted
+    const where = ['is_deleted = 0']; // Default filter: non-deleted
 
     if (filter.folderId) {
       where.push('folder_id = ?');
@@ -267,7 +267,7 @@ export class FileRepository {
     const { clause, values } = buildSetClause(updateData);
 
     const result = await this.db
-      .prepare(`UPDATE files SET ${clause} WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)`)
+      .prepare(`UPDATE files SET ${clause} WHERE id = ? AND is_deleted = 0`)
       .bind(...values, id)
       .run();
 
@@ -284,7 +284,7 @@ export class FileRepository {
     for (const idChunk of chunkArray(ids, 90)) {
       await this.db
         .prepare(
-          `UPDATE files SET folder_id = ?, updated_at = ? WHERE id IN ${inClause(idChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`
+          `UPDATE files SET folder_id = ?, updated_at = ? WHERE id IN ${inClause(idChunk)} AND is_deleted = 0`
         )
         .bind(targetFolderId, timestamp, ...idChunk)
         .run();
@@ -367,7 +367,7 @@ export class FileRepository {
     const timestamp = this.now();
     const result = await this.db
       .prepare(
-        'UPDATE files SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)'
+        'UPDATE files SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND is_deleted = 0'
       )
       .bind(timestamp, timestamp, id)
       .run();
@@ -384,7 +384,7 @@ export class FileRepository {
     for (const idChunk of chunkArray(ids, 90)) {
       await this.db
         .prepare(
-          `UPDATE files SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id IN ${inClause(idChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`
+          `UPDATE files SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id IN ${inClause(idChunk)} AND is_deleted = 0`
         )
         .bind(timestamp, timestamp, ...idChunk)
         .run();
@@ -553,25 +553,27 @@ export class FileRepository {
       Number.isFinite(parsedLimit) && parsedLimit > 0
         ? Math.min(Math.floor(parsedLimit), MAX_TRASH_LIMIT)
         : DEFAULT_TRASH_LIMIT;
-    const { results } = await this.db
+    const { results = [] } = await this.db
       .prepare(
-        `
-            ${FOLDER_PATHS_CTE}
-            SELECT f.*,
-                CASE
-                    WHEN f.folder_id = 'root' OR f.folder_id IS NULL THEN '/'
-                    ELSE COALESCE('/' || fp.path, '/')
-                END as original_path
-            FROM files f
-            LEFT JOIN folder_paths fp ON f.folder_id = fp.id
-            WHERE f.is_deleted = 1
-            ORDER BY f.deleted_at DESC
-            LIMIT ?
-        `
+        `SELECT *
+         FROM files
+         WHERE is_deleted = 1
+         ORDER BY deleted_at DESC
+         LIMIT ?`
       )
       .bind(safeLimit)
       .all();
-    return results;
+    const rows = results || [];
+    if (rows.length === 0) return [];
+    const pathMap = await resolveFolderPathsByIds(
+      this.db,
+      rows.map((row) => row.folder_id)
+    );
+    return rows.map((row) => ({
+      ...row,
+      original_path:
+        !row.folder_id || row.folder_id === 'root' ? '/' : pathMap.get(row.folder_id) || '/',
+    }));
   }
 
   /**
@@ -582,7 +584,7 @@ export class FileRepository {
    */
   async findByNameInFolder(folderId, name) {
     let sql =
-      'SELECT id, folder_id, name, storage_key, mime_type, size, content_hash, original_hash, status, created_at FROM files WHERE name = ? AND (is_deleted IS NULL OR is_deleted = 0)';
+      'SELECT id, folder_id, name, storage_key, mime_type, size, content_hash, original_hash, status, created_at FROM files WHERE name = ? AND is_deleted = 0';
     const bindings = [name];
 
     if (folderId && folderId !== 'root') {
@@ -607,7 +609,7 @@ export class FileRepository {
    */
   async checkNameConflict(folderId, name, excludeId = null) {
     let sql =
-      'SELECT 1 as exist FROM files WHERE name = ? AND (is_deleted IS NULL OR is_deleted = 0)';
+      'SELECT 1 as exist FROM files WHERE name = ? AND is_deleted = 0';
     const bindings = [name];
 
     if (folderId && folderId !== 'root') {
@@ -645,7 +647,7 @@ export class FileRepository {
     const seen = new Set();
     for (const nameChunk of chunkArray(names, 90)) {
       const chunkBindings = [...nameChunk];
-      let chunkSql = `SELECT id, name FROM files WHERE name IN ${inClause(nameChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`;
+      let chunkSql = `SELECT id, name FROM files WHERE name IN ${inClause(nameChunk)} AND is_deleted = 0`;
 
       if (folderId && folderId !== 'root') {
         chunkSql += ' AND folder_id = ?';
@@ -698,7 +700,7 @@ export class FileRepository {
     for (const idChunk of chunkArray(ids, 90)) {
       const { results } = await this.db
         .prepare(
-          `SELECT * FROM files WHERE id IN ${inClause(idChunk)} AND (is_deleted IS NULL OR is_deleted = 0)`
+          `SELECT * FROM files WHERE id IN ${inClause(idChunk)} AND is_deleted = 0`
         )
         .bind(...idChunk)
         .all();

@@ -53,6 +53,20 @@ export const SPACE_PRODUCT_PROJECTION_COLUMNS_SQL = `
   pv.options_values as pv_options_values
 `;
 
+export const SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_EXPR_SQL = `
+  (
+    SELECT vi.image_id
+    FROM variant_images vi
+    JOIN files vif
+      ON (vif.id = vi.image_id OR vif.storage_key = vi.image_id)
+     AND vif.is_deleted = 0
+    WHERE vi.variant_id = s.variant_id
+      AND vi.is_primary = 1
+    ORDER BY vi.sort_order ASC, vi.created_at ASC
+    LIMIT 1
+  )
+`;
+
 export const SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL = `
   LEFT JOIN (
     SELECT variant_id, image_id
@@ -67,7 +81,7 @@ export const SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL = `
       FROM variant_images vi
       JOIN files vif
         ON (vif.id = vi.image_id OR vif.storage_key = vi.image_id)
-       AND COALESCE(vif.is_deleted, 0) = 0
+       AND vif.is_deleted = 0
       WHERE vi.is_primary = 1
     )
     WHERE rn = 1
@@ -75,28 +89,18 @@ export const SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL = `
 `;
 
 export const SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_SCALAR_SQL = `
-  (
-    SELECT vi.image_id
-    FROM variant_images vi
-    JOIN files vif
-      ON (vif.id = vi.image_id OR vif.storage_key = vi.image_id)
-     AND COALESCE(vif.is_deleted, 0) = 0
-    WHERE vi.variant_id = s.variant_id
-      AND vi.is_primary = 1
-    ORDER BY vi.sort_order ASC, vi.created_at ASC
-    LIMIT 1
-  ) as display_image_id
+  ${SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_EXPR_SQL} as display_image_id
 `;
 
 export const SPACE_VARIANT_IMAGE_PROJECTION_SQL = `
-  vi_primary.image_id as variant_primary_image_id,
+  ${SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_EXPR_SQL} as variant_primary_image_id,
   COALESCE(
-    vi_primary.image_id,
+    ${SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_EXPR_SQL},
     CASE
       WHEN pv.image_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM files pvf
         WHERE (pvf.id = pv.image_id OR pvf.storage_key = pv.image_id)
-          AND COALESCE(pvf.is_deleted, 0) = 0
+          AND pvf.is_deleted = 0
       ) THEN pv.image_id
       ELSE NULL
     END,

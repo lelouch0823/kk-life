@@ -14,7 +14,7 @@ import {
 import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
 import { ConflictError } from '../lib/hono/errors.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
-import { FOLDER_PATHS_CTE } from '../lib/db/trash-paths-cte.js';
+import { resolveFolderPathsByIds } from '../lib/db/trash-paths-cte.js';
 import { encodeSharePasswordForStorage } from '../api/utils/id.js';
 
 /** 允许通过 update() 方法更新的列名白名单 (H04) */
@@ -52,22 +52,6 @@ function normalizeBoundedLimit(limit, defaultLimit, maxLimit) {
   if (!Number.isFinite(parsed) || parsed <= 0) return defaultLimit;
   return Math.min(Math.floor(parsed), maxLimit);
 }
-
-/** 子文件夹计数 JOIN 子查询 */
-const SUBFOLDER_COUNT_JOIN = `LEFT JOIN (
-    SELECT parent_id, COUNT(*) as subfolder_count
-    FROM folders
-    WHERE is_deleted = 0
-    GROUP BY parent_id
-) sub ON sub.parent_id = f.id`;
-
-/** 文件计数 JOIN 子查询 */
-const FILE_COUNT_JOIN = `LEFT JOIN (
-    SELECT folder_id, COUNT(*) as file_count
-    FROM files
-    WHERE is_deleted = 0
-    GROUP BY folder_id
-) fc ON fc.folder_id = f.id`;
 
 export class FolderRepository {
   /**
@@ -108,11 +92,9 @@ export class FolderRepository {
       .prepare(
         `
             SELECT ${FOLDER_SAFE_COLUMNS_F},
-                COALESCE(sub.subfolder_count, 0) as subfolder_count,
-                COALESCE(fc.file_count, 0) as file_count
+                (SELECT COUNT(*) FROM folders sub_f WHERE sub_f.parent_id = f.id AND sub_f.is_deleted = 0) as subfolder_count,
+                (SELECT COUNT(*) FROM files cf WHERE cf.folder_id = f.id AND cf.is_deleted = 0) as file_count
             FROM folders f
-            ${SUBFOLDER_COUNT_JOIN}
-            ${FILE_COUNT_JOIN}
             WHERE (f.parent_id IS NULL OR f.parent_id = 'root')
               AND f.is_deleted = 0
             ORDER BY f.created_at DESC
@@ -133,11 +115,9 @@ export class FolderRepository {
       .prepare(
         `
             SELECT ${FOLDER_SAFE_COLUMNS_F},
-                COALESCE(sub.subfolder_count, 0) as subfolder_count,
-                COALESCE(fc.file_count, 0) as file_count
+                (SELECT COUNT(*) FROM folders sub_f WHERE sub_f.parent_id = f.id AND sub_f.is_deleted = 0) as subfolder_count,
+                (SELECT COUNT(*) FROM files cf WHERE cf.folder_id = f.id AND cf.is_deleted = 0) as file_count
             FROM folders f
-            ${SUBFOLDER_COUNT_JOIN}
-            ${FILE_COUNT_JOIN}
             WHERE f.parent_id = ?
               AND f.is_deleted = 0
             ORDER BY f.created_at DESC
@@ -184,7 +164,7 @@ export class FolderRepository {
   async findByIds(ids, { includeDeleted = false } = {}) {
     const uniqueIds = [...new Set((ids || []).filter(Boolean))];
     if (!uniqueIds.length) return [];
-    const deletedFilter = includeDeleted ? '' : ' AND COALESCE(is_deleted, 0) = 0';
+    const deletedFilter = includeDeleted ? '' : ' AND is_deleted = 0';
     const rows = [];
     for (const idChunk of chunkArray(uniqueIds, 90)) {
       const { results } = await this.db
@@ -205,7 +185,7 @@ export class FolderRepository {
    * @returns {Promise<Object|null>}
    */
   async findByIdWithPassword(id, { includeDeleted = false } = {}) {
-    const deletedFilter = includeDeleted ? '' : ' AND COALESCE(is_deleted, 0) = 0';
+    const deletedFilter = includeDeleted ? '' : ' AND is_deleted = 0';
     const result = await this.db
       .prepare(`SELECT ${FOLDER_SAFE_COLUMNS}, password FROM folders WHERE id = ?${deletedFilter}`)
       .bind(id)
@@ -408,7 +388,7 @@ export class FolderRepository {
          UPDATE files
          SET is_deleted = 1, deleted_at = ?, updated_at = ?
          WHERE folder_id IN (SELECT id FROM descendant_folders)
-           AND (is_deleted IS NULL OR is_deleted = 0)`
+           AND is_deleted = 0`
       )
       .bind(id, timestamp, timestamp);
 
@@ -651,25 +631,27 @@ export class FolderRepository {
    */
   async findTrashWithPaths({ limit = DEFAULT_FOLDER_LIST_LIMIT } = {}) {
     const safeLimit = normalizeBoundedLimit(limit, DEFAULT_FOLDER_LIST_LIMIT, MAX_FOLDER_LIST_LIMIT);
-    const { results } = await this.db
+    const { results = [] } = await this.db
       .prepare(
-        `
-            ${FOLDER_PATHS_CTE}
-            SELECT ${FOLDER_SAFE_COLUMNS_F},
-                CASE
-                    WHEN f.parent_id = 'root' OR f.parent_id IS NULL THEN '/'
-                    ELSE COALESCE('/' || fp.path, '/')
-                END as original_path
-            FROM folders f
-            LEFT JOIN folder_paths fp ON f.parent_id = fp.id
-            WHERE f.is_deleted = 1
-            ORDER BY f.deleted_at DESC
-            LIMIT ?
-        `
+        `SELECT ${FOLDER_SAFE_COLUMNS_F}
+         FROM folders f
+         WHERE f.is_deleted = 1
+         ORDER BY f.deleted_at DESC
+         LIMIT ?`
       )
       .bind(safeLimit)
       .all();
-    return results;
+    const rows = results || [];
+    if (rows.length === 0) return [];
+    const pathMap = await resolveFolderPathsByIds(
+      this.db,
+      rows.map((row) => row.parent_id)
+    );
+    return rows.map((row) => ({
+      ...row,
+      original_path:
+        !row.parent_id || row.parent_id === 'root' ? '/' : pathMap.get(row.parent_id) || '/',
+    }));
   }
 
   /**
@@ -772,7 +754,7 @@ export class FolderRepository {
     const noActiveDescendantsAssertStmt = buildBooleanAssertionStatement(
       this.db,
       `NOT EXISTS (
-         WITH RECURSIVE descendant_folders(id, depth) AS (
+         WITH RECURSIVE descendant_folders(id, depth) AS MATERIALIZED (
            SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 1
            UNION ALL
            SELECT f.id, df.depth + 1
@@ -782,11 +764,11 @@ export class FolderRepository {
          )
          SELECT 1 FROM folders
          WHERE id IN (SELECT id FROM descendant_folders)
-           AND COALESCE(is_deleted, 0) = 0
+           AND is_deleted = 0
          UNION ALL
          SELECT 1 FROM files
          WHERE folder_id IN (SELECT id FROM descendant_folders)
-           AND COALESCE(is_deleted, 0) = 0
+           AND is_deleted = 0
        )`,
       [folderId]
     );
@@ -858,14 +840,14 @@ export class FolderRepository {
 
     const totalResult = await this.db
       .prepare(
-        'SELECT COUNT(*) as total FROM folders WHERE share_token IS NOT NULL AND (is_deleted = 0 OR is_deleted IS NULL)'
+        'SELECT COUNT(*) as total FROM folders WHERE share_token IS NOT NULL AND is_deleted = 0'
       )
       .first();
     const total = totalResult?.total || 0;
 
     const { results } = await this.db
       .prepare(
-        `SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE share_token IS NOT NULL AND (is_deleted = 0 OR is_deleted IS NULL) ORDER BY updated_at DESC LIMIT ? OFFSET ?`
+        `SELECT ${FOLDER_SAFE_COLUMNS} FROM folders WHERE share_token IS NOT NULL AND is_deleted = 0 ORDER BY updated_at DESC LIMIT ? OFFSET ?`
       )
       .bind(safeLimit, offset)
       .all();
@@ -919,11 +901,9 @@ export class FolderRepository {
       .prepare(
         `
             SELECT ${FOLDER_SAFE_COLUMNS_F},
-                COALESCE(sub.subfolder_count, 0) as subfolderCount,
-                COALESCE(fc.file_count, 0) as fileCount
+                (SELECT COUNT(*) FROM folders sub_f WHERE sub_f.parent_id = f.id AND sub_f.is_deleted = 0) as subfolderCount,
+                (SELECT COUNT(*) FROM files cf WHERE cf.folder_id = f.id AND cf.is_deleted = 0) as fileCount
             FROM folders f
-            ${SUBFOLDER_COUNT_JOIN}
-            ${FILE_COUNT_JOIN}
             WHERE ${where}
             ORDER BY f.name ASC
             LIMIT ? OFFSET ?
@@ -953,7 +933,7 @@ export class FolderRepository {
     const [filesResult, subfoldersResult] = await Promise.all([
       this.db
         .prepare(
-          'SELECT * FROM files WHERE folder_id = ? AND (is_deleted IS NULL OR is_deleted = 0) ORDER BY created_at DESC LIMIT ?'
+          'SELECT * FROM files WHERE folder_id = ? AND is_deleted = 0 ORDER BY created_at DESC LIMIT ?'
         )
         .bind(id, DEFAULT_FOLDER_LIST_LIMIT)
         .all(),
@@ -1066,7 +1046,7 @@ export class FolderRepository {
         .first(),
       this.db
         .prepare(
-          'SELECT COUNT(*) as count FROM files WHERE folder_id = ? AND (is_deleted IS NULL OR is_deleted = 0)'
+          'SELECT COUNT(*) as count FROM files WHERE folder_id = ? AND is_deleted = 0'
         )
         .bind(id)
         .first(),

@@ -33,7 +33,42 @@ export class DomainOutboxDispatchService {
 
     const { results } = await query(
       this.db,
-      `SELECT
+      `WITH candidate_jobs AS (
+           SELECT id, available_at, created_at
+           FROM (
+             SELECT id, available_at, created_at
+             FROM outbox_consumer_jobs
+             WHERE consumer_name = ?
+               AND status = 'pending'
+               AND available_at <= ?
+             ORDER BY available_at ASC, created_at ASC
+             LIMIT ?
+           )
+           UNION ALL
+           SELECT id, available_at, created_at
+           FROM (
+             SELECT id, available_at, created_at
+             FROM outbox_consumer_jobs
+             WHERE consumer_name = ?
+               AND status = 'failed'
+               AND available_at <= ?
+               AND attempt_count < ${OUTBOX_MAX_ATTEMPTS}
+             ORDER BY available_at ASC, created_at ASC
+             LIMIT ?
+           )
+           UNION ALL
+           SELECT id, available_at, created_at
+           FROM (
+             SELECT id, available_at, created_at
+             FROM outbox_consumer_jobs
+             WHERE consumer_name = ?
+               AND status = 'processing'
+               AND (leased_until IS NULL OR leased_until < ?)
+             ORDER BY leased_until ASC, created_at ASC
+             LIMIT ?
+           )
+         )
+         SELECT
             jobs.*,
             evt.command_id,
             evt.event_type,
@@ -45,16 +80,22 @@ export class DomainOutboxDispatchService {
             evt.occurred_at,
             evt.payload_json
          FROM outbox_consumer_jobs jobs
+         JOIN candidate_jobs cj ON cj.id = jobs.id
          JOIN domain_outbox evt ON evt.id = jobs.event_id
-         WHERE jobs.consumer_name = ?
-           AND (
-             (jobs.status = 'pending' AND jobs.available_at <= ?)
-             OR (jobs.status = 'failed' AND jobs.available_at <= ? AND jobs.attempt_count < ${OUTBOX_MAX_ATTEMPTS})
-             OR (jobs.status = 'processing' AND COALESCE(jobs.leased_until, 0) < ?)
-           )
          ORDER BY jobs.available_at ASC, jobs.created_at ASC
          LIMIT ?`,
-      [consumerName, nowTs, nowTs, nowTs, limit],
+      [
+        consumerName,
+        nowTs,
+        limit,
+        consumerName,
+        nowTs,
+        limit,
+        consumerName,
+        nowTs,
+        limit,
+        limit,
+      ],
       { label: 'outbox.claimJobs.select' }
     );
 

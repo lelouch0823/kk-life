@@ -58,7 +58,8 @@ describe('FolderRepository', () => {
     const value = await repo.findTopLevel();
 
     const sql = db.prepare.mock.calls[0][0];
-    expect(sql).toContain('COALESCE(sub.subfolder_count, 0) as subfolder_count');
+    expect(sql).toContain('as subfolder_count');
+    expect(sql).toContain('as file_count');
     expect(sql).toContain("WHERE (f.parent_id IS NULL OR f.parent_id = 'root')");
     expect(sql).toContain('ORDER BY f.created_at DESC');
     expect(value).toEqual(results);
@@ -222,18 +223,24 @@ describe('FolderRepository', () => {
   });
 
   it('returns trash folders with their original paths', async () => {
-    const results = [{ id: 'folder-1', original_path: '/Root' }];
-    const statement = createStatement('trash-paths', { allResult: { results } });
-    const db = { prepare: vi.fn(() => statement) };
+    const trashStatement = createStatement('trash-folders', {
+      allResult: { results: [{ id: 'folder-1', parent_id: 'parent-root' }] },
+    });
+    const ancestorsStatement = createStatement('trash-ancestors', {
+      allResult: { results: [{ id: 'parent-root', parent_id: 'root', name: 'Root' }] },
+    });
+    const db = {
+      prepare: vi.fn((sql) =>
+        sql.includes('WITH RECURSIVE ancestors') ? ancestorsStatement : trashStatement
+      ),
+    };
     const repo = new FolderRepository(db);
 
     const value = await repo.findTrashWithPaths();
 
-    const sql = db.prepare.mock.calls[0][0];
-    expect(sql).toContain('WITH RECURSIVE folder_paths');
-    expect(sql).toContain('original_path');
-    expect(sql).toContain('WHERE f.is_deleted = 1');
-    expect(value).toEqual(results);
+    expect(db.prepare.mock.calls[0][0]).toContain('WHERE f.is_deleted = 1');
+    expect(db.prepare.mock.calls[1][0]).toContain('WITH RECURSIVE ancestors');
+    expect(value).toEqual([{ id: 'folder-1', parent_id: 'parent-root', original_path: '/Root' }]);
   });
 
   it('returns recursive file rows for claim-based deletion (C-F1)', async () => {
@@ -371,7 +378,8 @@ describe('FolderRepository', () => {
     const countSql = db.prepare.mock.calls[0][0];
     const listSql = db.prepare.mock.calls[1][0];
     expect(countSql).toContain('f.parent_id IS NULL');
-    expect(listSql).toContain('COALESCE(fc.file_count, 0) as fileCount');
+    expect(listSql).toContain('as fileCount');
+    expect(listSql).toContain('as subfolderCount');
     expect(listStatement.bind).toHaveBeenCalledWith(1, 1);
     expect(value).toEqual({
       items: [{ id: 'folder-1', parent_id: null, fileCount: 1, subfolderCount: 0 }],

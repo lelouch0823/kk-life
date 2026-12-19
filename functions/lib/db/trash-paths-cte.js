@@ -26,3 +26,77 @@ export const FOLDER_PATHS_CTE = `WITH RECURSIVE folder_paths(id, path, depth) AS
     JOIN folder_paths fp ON f.parent_id = fp.id
     WHERE f.id != 'root' AND fp.depth < 64
 )`;
+
+/**
+ * 按给定目录 ID 集合自底向上回溯祖先链拼装原始路径，避免回收站查询递归扫描整棵文件夹树。
+ *
+ * @param {D1Database} db
+ * @param {Array<string|null|undefined>} rawFolderIds
+ * @returns {Promise<Map<string, string>>} folderId -> '/a/b/c'
+ */
+export async function resolveFolderPathsByIds(db, rawFolderIds = []) {
+  const pathMap = new Map();
+  const targetIds = [
+    ...new Set(
+      (rawFolderIds || [])
+        .map((id) => String(id || '').trim())
+        .filter((id) => id && id !== 'root')
+    ),
+  ];
+  if (targetIds.length === 0 || !db || typeof db.prepare !== 'function') {
+    return pathMap;
+  }
+
+  const nodeById = new Map();
+  for (let i = 0; i < targetIds.length; i += 80) {
+    const chunk = targetIds.slice(i, i + 80);
+    const { results = [] } = await db
+      .prepare(
+        `WITH RECURSIVE ancestors(id, parent_id, name, depth) AS (
+           SELECT id, parent_id, name, 0
+           FROM folders
+           WHERE id IN (SELECT value FROM json_each(?))
+             AND id != 'root'
+           UNION
+           SELECT p.id, p.parent_id, p.name, a.depth + 1
+           FROM folders p
+           JOIN ancestors a ON p.id = a.parent_id
+           WHERE a.parent_id IS NOT NULL
+             AND a.parent_id != 'root'
+             AND p.id != 'root'
+             AND a.depth < 64
+         )
+         SELECT DISTINCT id, parent_id, name
+         FROM ancestors`
+      )
+      .bind(JSON.stringify(chunk))
+      .all();
+
+    for (const row of results || []) {
+      if (row?.id) {
+        nodeById.set(row.id, {
+          parentId: row.parent_id || null,
+          name: row.name || '',
+        });
+      }
+    }
+  }
+
+  for (const id of targetIds) {
+    const segments = [];
+    const visited = new Set();
+    let cursor = id;
+    let depth = 0;
+    while (cursor && cursor !== 'root' && depth < 64 && !visited.has(cursor)) {
+      visited.add(cursor);
+      const node = nodeById.get(cursor);
+      if (!node) break;
+      segments.push(node.name);
+      cursor = node.parentId;
+      depth += 1;
+    }
+    pathMap.set(id, segments.length > 0 ? `/${segments.reverse().join('/')}` : '/');
+  }
+
+  return pathMap;
+}

@@ -94,7 +94,7 @@ describe('repository update helper convergence', () => {
 
     await updatePromise;
     expect(db.prepare).toHaveBeenCalledWith(
-      'UPDATE files SET is_public = ?, name = ?, updated_at = ? WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)'
+      'UPDATE files SET is_public = ?, name = ?, updated_at = ? WHERE id = ? AND is_deleted = 0'
     );
   });
 

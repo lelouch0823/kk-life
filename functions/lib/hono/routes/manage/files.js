@@ -158,7 +158,7 @@ app.get('/', zValidator('query', FileQuerySchema), withCache(30), async (c) => {
   }
 
   // 过滤已删除文件
-  sql += ' AND (is_deleted IS NULL OR is_deleted = 0)';
+  sql += ' AND is_deleted = 0';
 
   if (search) {
     sql += ` AND (name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR original_name LIKE ? ${LIKE_ESCAPE_CLAUSE})`;

@@ -231,7 +231,7 @@ describe('FileRepository', () => {
 
     await expect(repo.update('file-1', { is_public: 1 })).resolves.toBe(true);
     expect(db.prepare).toHaveBeenCalledWith(
-      'UPDATE files SET is_public = ?, updated_at = ? WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)'
+      'UPDATE files SET is_public = ?, updated_at = ? WHERE id = ? AND is_deleted = 0'
     );
     expect(statement.bind).toHaveBeenCalledWith(1, 555, 'file-1');
     expect(statement.run).toHaveBeenCalledTimes(1);
@@ -333,18 +333,24 @@ describe('FileRepository', () => {
   });
 
   it('returns trashed files with original paths', async () => {
-    const statement = createStatement('trash-paths', {
-      allResult: { results: [{ id: 'file-1', original_path: '/Albums' }] },
+    const trashStatement = createStatement('trash-files', {
+      allResult: { results: [{ id: 'file-1', folder_id: 'fld-1' }] },
     });
-    const db = { prepare: vi.fn(() => statement) };
+    const ancestorsStatement = createStatement('trash-ancestors', {
+      allResult: { results: [{ id: 'fld-1', parent_id: 'root', name: 'Albums' }] },
+    });
+    const db = {
+      prepare: vi.fn((sql) =>
+        sql.includes('WITH RECURSIVE ancestors') ? ancestorsStatement : trashStatement
+      ),
+    };
     const repo = new FileRepository(db);
 
     await expect(repo.findTrashWithPaths()).resolves.toEqual([
-      { id: 'file-1', original_path: '/Albums' },
+      { id: 'file-1', folder_id: 'fld-1', original_path: '/Albums' },
     ]);
-    const sql = db.prepare.mock.calls[0][0];
-    expect(sql).toContain('WITH RECURSIVE folder_paths');
-    expect(sql).toContain('WHERE f.is_deleted = 1');
+    expect(db.prepare.mock.calls[0][0]).toContain('WHERE is_deleted = 1');
+    expect(db.prepare.mock.calls[1][0]).toContain('WITH RECURSIVE ancestors');
   });
 
   it('finds same-name files in root and nested folders', async () => {

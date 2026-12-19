@@ -2,7 +2,6 @@ import { buildSetClause, inClause } from '../api/utils/sql.js';
 import { generateId } from '../api/utils/id.js';
 import { chunkArray, executeAtomicBatch, executeBatchChunks } from '../lib/db/batch.js';
 import {
-    SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL,
     SPACE_PRODUCT_PROJECTION_COLUMNS_SQL,
     SPACE_SAFE_FILE_COLUMNS_F,
     SPACE_VARIANT_IMAGE_PROJECTION_SQL,
@@ -94,12 +93,11 @@ export class SpaceRepository {
     _spaceFileCountJoinSQL() {
         return `
         LEFT JOIN (
-            -- R3（C-F5）：文件计数排除已软删文件——与公开端 /space/[token] 口径
-            -- 一致，否则销售端列表计数虚高且与客户看到的列表不符
+            -- R3（C-F5）：文件计数排除已软删文件——与公开端 /space/[token] 口径一致
             SELECT sf.space_id, COUNT(*) as file_count
             FROM space_files sf
             JOIN files f ON f.id = sf.file_id
-                 AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+                 AND f.is_deleted = 0
             GROUP BY sf.space_id
         ) sf_count ON sf_count.space_id = s.id
       `;
@@ -108,11 +106,10 @@ export class SpaceRepository {
         return `
         -- R3（C-F5）：封面文件已软删时不取（display_image_id 为 NULL，前端回退占位图）
         LEFT JOIN files f ON s.cover_file_id = f.id
-          AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+          AND f.is_deleted = 0
         LEFT JOIN products p ON s.product_id = p.id
         LEFT JOIN product_projection pp ON pp.product_id = p.id
         LEFT JOIN product_variants pv ON s.variant_id = pv.id AND pv.product_id = s.product_id
-        ${SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL}
       `;
     }
     _ancestorChainAuthorizedSQL(alias = 's') {
@@ -225,7 +222,7 @@ export class SpaceRepository {
         SELECT ${SPACE_SAFE_FILE_COLUMNS_F} FROM files f
         JOIN space_files sf ON f.id = sf.file_id
         WHERE sf.space_id = ?
-          AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+          AND f.is_deleted = 0
         ORDER BY sf.sort_order ASC, f.created_at DESC
         LIMIT ?
       `)
@@ -254,7 +251,7 @@ export class SpaceRepository {
       FROM files f
       JOIN space_files sf ON f.id = sf.file_id
       WHERE sf.space_id = ?
-        AND (f.is_deleted IS NULL OR f.is_deleted = 0)`)
+        AND f.is_deleted = 0`)
             .bind(id)
             .first();
         // 从 space_access_logs 表聚合真实访问数据 (使用 SOTA +8 hours 修正)
@@ -370,7 +367,7 @@ export class SpaceRepository {
             .prepare(`INSERT OR IGNORE INTO space_files (id, space_id, file_id, sort_order, added_at)
                  SELECT ?, ?, f.id, ?, ?
                  FROM files f
-                 WHERE f.id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)`)
+                 WHERE f.id = ? AND f.is_deleted = 0`)
             .bind(generateId(), spaceId, baseSortOrder + index, timestamp, fileId));
         await executeBatchChunks(this.db, statements);
         // Update space updated_at
@@ -655,7 +652,7 @@ export class SpaceRepository {
         const { results: files } = await this.db.prepare(`
             SELECT ${SPACE_SAFE_FILE_COLUMNS_F}, sf.section FROM files f
             JOIN space_files sf ON f.id = sf.file_id
-            WHERE sf.space_id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+            WHERE sf.space_id = ? AND f.is_deleted = 0
             ORDER BY sf.section, sf.sort_order ASC, f.created_at DESC
             LIMIT ?
         `).bind(spaceId, safeLimit).all();

@@ -123,7 +123,7 @@ async function loadGalleryContents(env, folderId) {
         created_at
       FROM files
       WHERE folder_id = ?
-        AND (is_deleted IS NULL OR is_deleted = 0)
+        AND is_deleted = 0
       ORDER BY created_at DESC
       LIMIT ?
     `
@@ -133,7 +133,7 @@ async function loadGalleryContents(env, folderId) {
     env.DB.prepare(
       `
       SELECT id, name, share_token, is_public,
-             (SELECT COUNT(*) FROM files WHERE folder_id = folders.id AND (is_deleted IS NULL OR is_deleted = 0)) as file_count
+             (SELECT COUNT(*) FROM files WHERE folder_id = folders.id AND is_deleted = 0) as file_count
       FROM folders
       WHERE parent_id = ?
         AND is_public = 1
