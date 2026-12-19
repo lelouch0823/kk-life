@@ -39,10 +39,12 @@ export class ProductRepository {
     });
     db;
     _pinyinMatchCache;
+    _pinyinMatchInFlight;
     _populatedCategoriesPromise;
     constructor(db) {
         this.db = db;
         this._pinyinMatchCache = new Map();
+        this._pinyinMatchInFlight = new Map();
         this._populatedCategoriesPromise = null;
     }
     /**
@@ -58,83 +60,92 @@ export class ProductRepository {
         if (this._pinyinMatchCache.has(cacheKey)) {
             return this._pinyinMatchCache.get(cacheKey);
         }
+        if (this._pinyinMatchInFlight.has(cacheKey)) {
+            return this._pinyinMatchInFlight.get(cacheKey);
+        }
 
-        // 1. 匹配在售一二级品类（支持如 tp -> 深盘与汤盘、lz -> 香氛蜡烛与补充装）
-        const matchedCatTokens = [];
-        for (const group of SELLABLE_CATEGORY_TREE) {
-            if (matchTextWithPinyin(group.name, cleaned).matched) {
-                matchedCatTokens.push(group.name);
-            }
-            for (const child of group.children || []) {
-                if (matchTextWithPinyin(child.name, cleaned).matched) {
-                    matchedCatTokens.push(child.name);
+        const pending = (async () => {
+            // 1. 匹配在售一二级品类（支持如 tp -> 深盘与汤盘、lz -> 香氛蜡烛与补充装）
+            const matchedCatTokens = [];
+            for (const group of SELLABLE_CATEGORY_TREE) {
+                if (matchTextWithPinyin(group.name, cleaned).matched) {
+                    matchedCatTokens.push(group.name);
+                }
+                for (const child of group.children || []) {
+                    if (matchTextWithPinyin(child.name, cleaned).matched) {
+                        matchedCatTokens.push(child.name);
+                    }
                 }
             }
-        }
-        const expandedCats =
-            matchedCatTokens.length > 0
-                ? expandStaticCategoryTokens(matchedCatTokens)
-                : { names: [], ids: [] };
+            const expandedCats =
+                matchedCatTokens.length > 0
+                    ? expandStaticCategoryTokens(matchedCatTokens)
+                    : { names: [], ids: [] };
 
-        // 2. 有界活跃商品投影扫描（仅取 5 个短文本列，严格加硬 LIMIT 4000）
-        const scoredIds = [];
-        if (this.db && typeof this.db.prepare === 'function') {
-            try {
-                const statusCondition =
-                    status === 'active'
-                        ? 'pp.active_variant_count > 0'
-                        : status === 'archived'
-                          ? 'COALESCE(pp.active_variant_count, 0) = 0'
-                          : '1=1';
-                const { results: candidateRows = [] } = await this.db
-                    .prepare(
-                        `SELECT p.id, p.name, p.brand, p.series, p.category
-                         FROM products p
-                         LEFT JOIN product_projection pp ON pp.product_id = p.id
-                         WHERE ${statusCondition}
-                         LIMIT 4000`
-                    )
-                    .all();
+            // 2. 有界活跃商品投影扫描（仅取 5 个短文本列，严格加硬 LIMIT 4000）
+            const scoredIds = [];
+            if (this.db && typeof this.db.prepare === 'function') {
+                try {
+                    const statusCondition =
+                        status === 'active'
+                            ? 'pp.active_variant_count > 0'
+                            : status === 'archived'
+                              ? 'COALESCE(pp.active_variant_count, 0) = 0'
+                              : '1=1';
+                    const { results: candidateRows = [] } = await this.db
+                        .prepare(
+                            `SELECT p.id, p.name, p.brand, p.series, p.category
+                             FROM products p
+                             LEFT JOIN product_projection pp ON pp.product_id = p.id
+                             WHERE ${statusCondition}
+                             LIMIT 4000`
+                        )
+                        .all();
 
-                const tokens = cleaned.split(/\s+/).filter(Boolean);
-                for (const row of candidateRows) {
-                    if (!row?.id) continue;
-                    const nameMatch = matchTextWithPinyin(row.name || '', cleaned);
-                    if (nameMatch.matched) {
-                        scoredIds.push({ id: row.id, score: nameMatch.score + 20 });
-                        continue;
-                    }
-                    const catMatch = matchTextWithPinyin(row.category || '', cleaned);
-                    if (catMatch.matched) {
-                        scoredIds.push({ id: row.id, score: catMatch.score });
-                        continue;
-                    }
-                    if (tokens.length >= 2) {
-                        const combined = `${row.name || ''} ${row.brand || ''} ${row.series || ''} ${row.category || ''}`;
-                        const combinedMatch = matchTextWithPinyin(combined, cleaned);
-                        if (combinedMatch.matched) {
-                            scoredIds.push({ id: row.id, score: combinedMatch.score });
+                    const tokens = cleaned.split(/\s+/).filter(Boolean);
+                    for (const row of candidateRows) {
+                        if (!row?.id) continue;
+                        const nameMatch = matchTextWithPinyin(row.name || '', cleaned);
+                        if (nameMatch.matched) {
+                            scoredIds.push({ id: row.id, score: nameMatch.score + 20 });
+                            continue;
+                        }
+                        const catMatch = matchTextWithPinyin(row.category || '', cleaned);
+                        if (catMatch.matched) {
+                            scoredIds.push({ id: row.id, score: catMatch.score });
+                            continue;
+                        }
+                        if (tokens.length >= 2) {
+                            const combined = `${row.name || ''} ${row.brand || ''} ${row.series || ''} ${row.category || ''}`;
+                            const combinedMatch = matchTextWithPinyin(combined, cleaned);
+                            if (combinedMatch.matched) {
+                                scoredIds.push({ id: row.id, score: combinedMatch.score });
+                            }
                         }
                     }
                 }
+                catch {
+                    // 极简 mock DB 或表缺失时优雅降级，不影响主 SQL LIKE / FTS5 查询
+                }
             }
-            catch {
-                // 极简 mock DB 或表缺失时优雅降级，不影响主 SQL LIKE / FTS5 查询
-            }
-        }
 
-        scoredIds.sort((a, b) => b.score - a.score);
-        const maxIds = cleaned.replace(/\s+/g, '').length <= 1 ? 250 : 2000;
-        const resolved = {
-            productIds: scoredIds.slice(0, maxIds).map((item) => item.id),
-            categoryNames: expandedCats.names,
-            categoryIds: expandedCats.ids,
-        };
-        if (this._pinyinMatchCache.size >= 8) {
-            this._pinyinMatchCache.clear();
-        }
-        this._pinyinMatchCache.set(cacheKey, resolved);
-        return resolved;
+            scoredIds.sort((a, b) => b.score - a.score);
+            const maxIds = cleaned.replace(/\s+/g, '').length <= 1 ? 250 : 2000;
+            const resolved = {
+                productIds: scoredIds.slice(0, maxIds).map((item) => item.id),
+                categoryNames: expandedCats.names,
+                categoryIds: expandedCats.ids,
+            };
+            if (this._pinyinMatchCache.size >= 8) {
+                this._pinyinMatchCache.clear();
+            }
+            this._pinyinMatchCache.set(cacheKey, resolved);
+            return resolved;
+        })().finally(() => {
+            this._pinyinMatchInFlight.delete(cacheKey);
+        });
+        this._pinyinMatchInFlight.set(cacheKey, pending);
+        return pending;
     }
     async _hasOptionalTable(tableName) {
         if (!this.db || typeof this.db !== 'object' || typeof this.db.prepare !== 'function') {
@@ -1104,7 +1115,7 @@ export class ProductRepository {
      * @returns 搜索结果
      */
     async search(filters = {}, options = {}) {
-        const { includeFilters = true, skipItems = false } = options;
+        const { includeFilters = true, skipItems = false, skipCount = false } = options;
         const { page: safePage, limit: safeLimit, offset } = parseRepoPagination({ page: filters.page, limit: filters.limit }, { defaultPage: 1, defaultLimit: 20, maxLimit: 100 });
         const normalizedSortOrder = String(filters.sortOrder || '').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
         const requestedSortField = ProductRepository.PRODUCT_SORT_FIELDS[filters.sortBy || ''];
@@ -1141,7 +1152,9 @@ export class ProductRepository {
                 skipItems
                     ? Promise.resolve({ results: [] })
                     : query(this.db, listQuery, params, { label: 'product.search.list' }),
-                queryFirst(this.db, countQuery, countParams, { label: 'product.search.count' }),
+                skipCount
+                    ? Promise.resolve({ total: 0 })
+                    : queryFirst(this.db, countQuery, countParams, { label: 'product.search.count' }),
                 this.listAvailableBrands(filters),
                 this.listAvailableCategories(filters),
                 this.listAvailableSeries(filters),
@@ -1152,15 +1165,18 @@ export class ProductRepository {
                 skipItems
                     ? Promise.resolve({ results: [] })
                     : query(this.db, listQuery, params, { label: 'product.search.list' }),
-                queryFirst(this.db, countQuery, countParams, { label: 'product.search.count' }),
+                skipCount
+                    ? Promise.resolve({ total: 0 })
+                    : queryFirst(this.db, countQuery, countParams, { label: 'product.search.count' }),
             ]);
         }
+        const safeTotal = Number(countResult?.total || 0);
         return {
             items: (results.results || []).map(item => this._parseResult(item)),
-            total: countResult.total,
+            total: safeTotal,
             page: safePage,
             limit: safeLimit,
-            totalPages: Math.ceil((countResult?.total || 0) / safeLimit),
+            totalPages: Math.ceil(safeTotal / safeLimit),
             filters: includeFilters
                 ? {
                     brands,

@@ -164,7 +164,7 @@ describe('cache middleware helpers', () => {
     );
 
     expect(missRes.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
-    expect(storedEdgeResponse?.headers.get('Cache-Control')).toBe('private, max-age=60');
+    expect(storedEdgeResponse?.headers.get('Cache-Control')).toBe('public, max-age=60');
 
     globalThis.caches.default.match = vi.fn(async () => storedEdgeResponse.clone());
     const hitRes = await app.request(

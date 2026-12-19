@@ -705,5 +705,46 @@ describe('ProductRepository', () => {
       expect(res.items.map((i) => i.id)).toEqual(['p-tw', 'p-mid', 'p-st']);
       sqlite.close();
     });
+
+    it('deduplicates concurrent _resolvePinyinRecall calls and supports skipCount / null countResult safely', async () => {
+      let pinyinScanCount = 0;
+      const seenSql = [];
+      const db = {
+        prepare: vi.fn((sql) => {
+          seenSql.push(sql);
+          const stmt = {
+            bind: vi.fn(() => stmt),
+            first: vi.fn(async () => null),
+            all: vi.fn(async () => {
+              if (sql.includes('LIMIT 4000')) {
+                pinyinScanCount += 1;
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                return { results: [{ id: 'p-tp', name: '白瓷汤盘', brand: 'B', series: 'S', category: '深盘与汤盘' }] };
+              }
+              return { results: [] };
+            }),
+          };
+          return stmt;
+        }),
+      };
+
+      const repo = new ProductRepository(db);
+      const [r1, r2] = await Promise.all([
+        repo._resolvePinyinRecall('tp', { status: 'active' }),
+        repo._resolvePinyinRecall('tp', { status: 'active' }),
+      ]);
+      expect(pinyinScanCount).toBe(1);
+      expect(r1).toEqual(r2);
+
+      seenSql.length = 0;
+      const skipRes = await repo.search({ status: 'active', page: 1, limit: 10 }, { includeFilters: false, skipCount: true });
+      expect(skipRes.total).toBe(0);
+      expect(skipRes.totalPages).toBe(0);
+      expect(seenSql.some((s) => s.includes('COUNT(*)'))).toBe(false);
+
+      const nullCountRes = await repo.search({ status: 'active', page: 1, limit: 10 }, { includeFilters: false });
+      expect(nullCountRes.total).toBe(0);
+      expect(nullCountRes.totalPages).toBe(0);
+    });
   });
 });

@@ -145,6 +145,7 @@ describe('manage product export route', () => {
       },
       {
         includeFilters: false,
+        skipCount: true,
       }
     );
 

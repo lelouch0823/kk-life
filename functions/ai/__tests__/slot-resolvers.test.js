@@ -4,6 +4,7 @@ import {
   resolveOrderProductSlot,
   resolveOrderVariantSlot,
   resolvePurchaseOrderItemsSlot,
+  resolvePurchaseOrderOrderIdsSlot,
 } from '../slot-resolvers.js';
 
 describe('slot resolvers', () => {
@@ -289,5 +290,30 @@ describe('slot resolvers', () => {
         ],
       })
     );
+  });
+
+  it('batches purchase-order orderId/orderNo lookups with UNION and preserves input order + store json_each filter', async () => {
+    const bindMock = vi.fn(() => ({
+      all: vi.fn(async () => ({
+        results: [
+          { id: 'ord-2', order_no: 'SO-200' },
+          { id: 'ord-1', order_no: 'SO-100' },
+        ],
+      })),
+    }));
+    const prepareMock = vi.fn(() => ({ bind: bindMock }));
+    const db = { prepare: prepareMock };
+
+    const result = await resolvePurchaseOrderOrderIdsSlot(
+      ['so-100', 'ord-2', 'SO-100', 'ord-missing'],
+      { db, storeIds: ['store-a', 'store-b'] }
+    );
+
+    expect(prepareMock).toHaveBeenCalledTimes(1);
+    const sql = prepareMock.mock.calls[0][0];
+    expect(sql).toContain('UNION');
+    expect(sql).not.toContain('UPPER(order_no)');
+    expect(sql).toContain('store_id IN (SELECT value FROM json_each(?))');
+    expect(result).toEqual(['ord-1', 'ord-2']);
   });
 });

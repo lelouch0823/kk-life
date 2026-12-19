@@ -171,6 +171,7 @@ export class MemberService {
 
   async _loadOrderCountsByUserIds(userIds = [], storeIds = null) {
     const uniqueIds = [...new Set((userIds || []).filter(Boolean))];
+    const uniqueIdSet = new Set(uniqueIds);
     const counts = new Map();
     if (uniqueIds.length === 0) return counts;
     if (Array.isArray(storeIds) && storeIds.length === 0) return counts;
@@ -184,29 +185,49 @@ export class MemberService {
       : '';
     const storeJson = scopedStoreIds ? JSON.stringify(scopedStoreIds) : null;
 
-    // 单条 SQL 含两处 IN 占位符，按每块 <= 45 控制绑定参数总数 <= 91（低于 D1 100 上限）
-    for (let i = 0; i < uniqueIds.length; i += 45) {
-      const chunk = uniqueIds.slice(i, i + 45);
-      const chunkSet = new Set(chunk);
-      const clause = inClause(chunk);
-      const bindings = storeJson ? [...chunk, ...chunk, storeJson] : [...chunk, ...chunk];
+    // 先经唯一索引 idx_salespersons_user_id_unique 反查 user_id -> salesperson_id，
+    // 消除 orders LEFT JOIN salespersons 与跨表 OR 对全量未归档订单的扫描。
+    const spIdToUserId = new Map();
+    for (let i = 0; i < uniqueIds.length; i += 85) {
+      const chunk = uniqueIds.slice(i, i + 85);
       const { results = [] } = await this.db
         .prepare(
-          `SELECT COALESCE(sp.user_id, o.salesperson_id) AS member_user_id, COUNT(*) AS cnt
+          `SELECT id, user_id
+           FROM salespersons
+           WHERE user_id IN ${inClause(chunk)}`
+        )
+        .bind(...chunk)
+        .all();
+      for (const row of results) {
+        if (row?.id && row?.user_id) {
+          spIdToUserId.set(row.id, row.user_id);
+        }
+      }
+    }
+
+    const allSalespersonIds = [...new Set([...uniqueIds, ...spIdToUserId.keys()])];
+    // 预留 storeJson 参数，每块 <= 85 低于 D1 100 绑定参数上限
+    for (let i = 0; i < allSalespersonIds.length; i += 85) {
+      const chunk = allSalespersonIds.slice(i, i + 85);
+      const bindings = storeJson ? [...chunk, storeJson] : [...chunk];
+      const { results = [] } = await this.db
+        .prepare(
+          `SELECT o.salesperson_id, COUNT(*) AS cnt
            FROM orders o
-           LEFT JOIN salespersons sp ON sp.id = o.salesperson_id
            WHERE o.archived_at IS NULL
-             AND (o.salesperson_id IN ${clause} OR sp.user_id IN ${clause})
+             AND o.salesperson_id IN ${inClause(chunk)}
              ${storeFilterClause}
-           GROUP BY COALESCE(sp.user_id, o.salesperson_id)`
+           GROUP BY o.salesperson_id`
         )
         .bind(...bindings)
         .all();
       for (const row of results) {
-        if (!row?.member_user_id || !chunkSet.has(row.member_user_id)) continue;
+        if (!row?.salesperson_id) continue;
+        const memberUserId = spIdToUserId.get(row.salesperson_id) || row.salesperson_id;
+        if (!uniqueIdSet.has(memberUserId)) continue;
         counts.set(
-          row.member_user_id,
-          (counts.get(row.member_user_id) || 0) + Number(row.cnt || 0)
+          memberUserId,
+          (counts.get(memberUserId) || 0) + Number(row.cnt || 0)
         );
       }
     }
@@ -576,12 +597,12 @@ export class MemberService {
           `SELECT u.id, u.username, u.name, u.email, u.phone,
                   u.primary_store_id, u.store, u.role, u.permissions,
                   u.is_active, u.must_change_password, u.token_version,
-                  COALESCE(u.is_owner, 0) AS is_owner,
+                  u.is_owner AS is_owner,
                   u.last_login_at, u.last_login_ip, u.last_login_device,
                   u.created_at, u.updated_at
            FROM users u
            WHERE ${whereClause}
-           ORDER BY COALESCE(u.is_owner, 0) DESC, u.is_active DESC, u.created_at DESC, u.id DESC
+           ORDER BY u.is_owner DESC, u.is_active DESC, u.created_at DESC, u.id DESC
            LIMIT ? OFFSET ?`
         )
         .bind(...bindings, safeLimit, offset)

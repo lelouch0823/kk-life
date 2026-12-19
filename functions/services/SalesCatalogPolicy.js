@@ -189,19 +189,10 @@ export async function isProductInNonSellableCategory(db, productId, productCateg
         )
         .bind(productId, NON_SELLABLE_IDS_JSON)
         .first();
-      if (row?.hit) return true;
+      return Boolean(row?.hit);
     }
 
-    // 兜底：兼容未在 sqlite_master 暴露表信息的简化 mock DB
-    const fallbackLink = await db
-      .prepare(
-        `SELECT 1 AS hit FROM product_categories
-         WHERE product_id = ? AND category_id IN (SELECT value FROM json_each(?))
-         LIMIT 1`
-      )
-      .bind(productId, NON_SELLABLE_IDS_JSON)
-      .first();
-    return Boolean(fallbackLink?.hit);
+    return false;
   } catch {
     return false;
   }

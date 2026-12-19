@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  getSnapshotImageRefs,
   SalesCatalogSnapshotService,
   resetSalesCatalogSnapshotCache,
 } from '../SalesCatalogSnapshotService.js';
@@ -406,5 +407,68 @@ describe('SalesCatalogSnapshotService', () => {
     const oversizedDb = createMockDb({ products: oversizedProducts });
     expect(await service.getSnapshot({ env: { DB: oversizedDb, KV: kv } })).toBeNull();
     expect(kv.put).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates concurrent cold builds via singleflight and extracts primary image refs with /file/ stripped', async () => {
+    const kv = createMockKv();
+    let productsQueryCalls = 0;
+    const db = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          bind: vi.fn(() => stmt),
+          first: vi.fn(async () => null),
+          all: vi.fn(async () => {
+            if (sql.includes('LIMIT 0')) return { results: [] };
+            if (sql.includes('FROM products p')) {
+              productsQueryCalls += 1;
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              return {
+                results: [
+                  {
+                    id: 'p-1',
+                    name: '白瓷杯',
+                    brand: 'BrandA',
+                    series: 'S1',
+                    category: '茶杯',
+                    images: JSON.stringify(['/file/hash-1']),
+                    price: 100,
+                    available: 2,
+                    weight: 50,
+                  },
+                  {
+                    id: 'p-2',
+                    name: '玻璃壶',
+                    brand: 'BrandB',
+                    series: 'S2',
+                    category: '茶壶',
+                    images: JSON.stringify(['img-2']),
+                    price: 200,
+                    available: 3,
+                    weight: 60,
+                  },
+                ],
+              };
+            }
+            return { results: [] };
+          }),
+        };
+        return stmt;
+      }),
+    };
+
+    const service = new SalesCatalogSnapshotService();
+    const env = { DB: db, KV: kv };
+    const [snapA, snapB] = await Promise.all([
+      service.getSnapshot({ env }),
+      service.getSnapshot({ env }),
+    ]);
+
+    expect(productsQueryCalls).toBe(1);
+    expect(snapA).toBe(snapB);
+
+    const refs = getSnapshotImageRefs(snapA);
+    expect(refs?.has('/file/hash-1')).toBe(true);
+    expect(refs?.has('hash-1')).toBe(true);
+    expect(refs?.has('img-2')).toBe(true);
   });
 });

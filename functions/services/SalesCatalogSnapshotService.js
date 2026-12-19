@@ -38,10 +38,37 @@ const SNAPSHOT_PRODUCT_LIMIT = 6000;
 
 // 严格单条目 Isolate 内存缓存：{ key: string, snapshot: object, expiresAt: number } | null
 let memoryEntry = null;
+// 严格单条目冷建去重 Promise：{ key: string, promise: Promise<object | null> } | null
+let inFlightBuild = null;
+// 按快照对象引用懒缓存主图引用集合，供 FileDeliveryService Tier 1 零 DB 短路使用
+const snapshotPrimaryImageRefsCache = new WeakMap();
+
+/**
+ * 从销售快照提取主图引用集合（含原始值与剥离 `/file/` 前缀值）。
+ * 仅作为在售商品主图的严格子集加速判断，未命中时调用方必须回退 DB 全链路鉴权。
+ */
+export function getSnapshotImageRefs(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.items)) return null;
+  const cached = snapshotPrimaryImageRefsCache.get(snapshot);
+  if (cached) return cached;
+  const refs = new Set();
+  for (const item of snapshot.items) {
+    const raw = typeof item?.primaryImage === 'string' ? item.primaryImage.trim() : '';
+    if (!raw) continue;
+    refs.add(raw);
+    if (raw.startsWith('/file/')) {
+      const stripped = raw.slice(6).trim();
+      if (stripped) refs.add(stripped);
+    }
+  }
+  snapshotPrimaryImageRefsCache.set(snapshot, refs);
+  return refs;
+}
 
 /** 测试隔离：清空 Isolate 内快照缓存 */
 export function resetSalesCatalogSnapshotCache() {
   memoryEntry = null;
+  inFlightBuild = null;
 }
 
 function measureUtf8Bytes(text) {
@@ -97,55 +124,68 @@ export class SalesCatalogSnapshotService {
       return null;
     }
 
-    // 3. KV 未命中：仅在投影列已迁移就绪时构建快照
-    const hasBoutiqueVm = await hasProjectionBoutiqueVmColumn(env.DB);
-    if (!hasBoutiqueVm) {
-      return null;
+    // 3. KV 未命中：单条目 singleflight 防止冷启动并发重复构建快照
+    if (inFlightBuild && inFlightBuild.key === key) {
+      return inFlightBuild.promise;
     }
 
-    let snapshot;
-    try {
-      snapshot = await this._buildSnapshotFromDb(env.DB, generation);
-    } catch {
-      return null;
-    }
-
-    if (!snapshot) return null;
-
-    // 4. 校验体积上限（<= 4 MiB），超限时直接放弃缓存并回退
-    let serialized;
-    try {
-      serialized = JSON.stringify(snapshot);
-    } catch {
-      return null;
-    }
-
-    if (measureUtf8Bytes(serialized) > SNAPSHOT_MAX_BYTES) {
-      return null;
-    }
-
-    memoryEntry = {
-      key,
-      snapshot,
-      expiresAt: Date.now() + SNAPSHOT_MEMORY_TTL_MS,
-    };
-
-    const putTask = () =>
-      env.KV.put(key, serialized, {
-        expirationTtl: SNAPSHOT_KV_TTL_SECONDS,
-      });
-
-    if (contextOrEnv?.env) {
-      safeWaitUntil(contextOrEnv, putTask, 'sales-catalog-snapshot-put');
-    } else {
-      try {
-        await putTask();
-      } catch {
-        // KV 写入失败不影响本次请求返回
+    const buildPromise = (async () => {
+      const hasBoutiqueVm = await hasProjectionBoutiqueVmColumn(env.DB);
+      if (!hasBoutiqueVm) {
+        return null;
       }
-    }
 
-    return snapshot;
+      let snapshot;
+      try {
+        snapshot = await this._buildSnapshotFromDb(env.DB, generation);
+      } catch {
+        return null;
+      }
+
+      if (!snapshot) return null;
+
+      // 4. 校验体积上限（<= 4 MiB），超限时直接放弃缓存并回退
+      let serialized;
+      try {
+        serialized = JSON.stringify(snapshot);
+      } catch {
+        return null;
+      }
+
+      if (measureUtf8Bytes(serialized) > SNAPSHOT_MAX_BYTES) {
+        return null;
+      }
+
+      memoryEntry = {
+        key,
+        snapshot,
+        expiresAt: Date.now() + SNAPSHOT_MEMORY_TTL_MS,
+      };
+
+      const putTask = () =>
+        env.KV.put(key, serialized, {
+          expirationTtl: SNAPSHOT_KV_TTL_SECONDS,
+        });
+
+      if (contextOrEnv?.env) {
+        safeWaitUntil(contextOrEnv, putTask, 'sales-catalog-snapshot-put');
+      } else {
+        try {
+          await putTask();
+        } catch {
+          // KV 写入失败不影响本次请求返回
+        }
+      }
+
+      return snapshot;
+    })().finally(() => {
+      if (inFlightBuild && inFlightBuild.promise === buildPromise) {
+        inFlightBuild = null;
+      }
+    });
+
+    inFlightBuild = { key, promise: buildPromise };
+    return buildPromise;
   }
 
   /**

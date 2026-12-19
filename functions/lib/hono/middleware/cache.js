@@ -142,11 +142,13 @@ export function withCache(ttlSeconds = 60, options = {}) {
         c.res.headers.set('ETag', `"${hashHex.substring(0, 16)}"`);
       }
 
-      // 边缘 Cache API 副本保留 max-age 以驱动 TTL 过期；
-      // 返回给浏览器的实际响应显式设为 private, no-store, max-age=0，
-      // 防止浏览器用 60s 本地私有缓存吞掉写后强制刷新请求。
+      // 边缘 Cache API 副本使用 public + max-age 以确保 Cloudflare Cache API 实际落盘
+      // （private 指令会导致 caches.default.put 静默跳过写入）；合成 cacheKey 已编码
+      // 代际号 (__cg) 与身份作用域摘要 (__ca)，不会跨用户/跨门店串读。
+      // 返回给浏览器的实际响应仍显式设为 private, no-store, max-age=0，
+      // 防止浏览器用本地私有缓存吞掉写后强制刷新请求。
       const edgeCacheRes = c.res.clone();
-      edgeCacheRes.headers.set('Cache-Control', `private, max-age=${ttlSeconds}`);
+      edgeCacheRes.headers.set('Cache-Control', `public, max-age=${ttlSeconds}`);
       edgeCacheRes.headers.set('X-Cache', 'MISS');
 
       c.res.headers.set('Cache-Control', 'private, no-store, max-age=0');

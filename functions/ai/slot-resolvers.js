@@ -213,23 +213,63 @@ export async function resolvePurchaseOrderOrderIdsSlot(
   }
 
   const scopedStores = Array.isArray(storeIds)
-    ? storeIds.map((id) => String(id || '').trim()).filter(Boolean).slice(0, 80)
+    ? storeIds.map((id) => String(id || '').trim()).filter(Boolean)
     : null;
   const storeClause =
     scopedStores && scopedStores.length > 0
-      ? ` AND store_id IN (${scopedStores.map(() => '?').join(', ')})`
+      ? ' AND store_id IN (SELECT value FROM json_each(?))'
       : '';
+  const storeJson = scopedStores && scopedStores.length > 0 ? JSON.stringify(scopedStores) : null;
 
   const resolvedIds = [];
-  for (const token of normalizedTokens) {
-    const row = await db
+  const storeParamCount = storeJson ? 2 : 0;
+  // 动态计算单批 token 上限，确保 (id IN + order_no IN + 2x store json_each) 总绑定参数 <= 90（低于 D1 100 上限）
+  const maxTokenPerChunk = Math.max(1, Math.floor((90 - storeParamCount) / 3));
+  const matchedByToken = new Map();
+
+  for (let i = 0; i < normalizedTokens.length; i += maxTokenPerChunk) {
+    const chunk = normalizedTokens.slice(i, i + maxTokenPerChunk);
+    const idPlaceholders = chunk.map(() => '?').join(', ');
+    const upperTokens = chunk.map((token) => token.toUpperCase());
+    const orderNoPlaceholders = [...chunk, ...upperTokens].map(() => '?').join(', ');
+    const { results = [] } = await db
       .prepare(
-        `SELECT id FROM orders WHERE (id = ? OR UPPER(order_no) = UPPER(?)) AND archived_at IS NULL${storeClause} LIMIT 1`
+        `SELECT id, order_no FROM orders
+         WHERE archived_at IS NULL AND id IN (${idPlaceholders})${storeClause}
+         UNION
+         SELECT id, order_no FROM orders
+         WHERE archived_at IS NULL AND order_no IN (${orderNoPlaceholders})${storeClause}`
       )
-      .bind(token, token, ...(scopedStores || []))
-      .first();
-    if (row?.id) {
-      resolvedIds.push(row.id);
+      .bind(
+        ...chunk,
+        ...(storeJson ? [storeJson] : []),
+        ...chunk,
+        ...upperTokens,
+        ...(storeJson ? [storeJson] : [])
+      )
+      .all();
+
+    const byId = new Map();
+    const byOrderNoUpper = new Map();
+    for (const row of results || []) {
+      if (!row?.id) continue;
+      byId.set(row.id, row.id);
+      if (row.order_no) {
+        byOrderNoUpper.set(String(row.order_no).toUpperCase(), row.id);
+      }
+    }
+    for (const token of chunk) {
+      const hit = byId.get(token) || byOrderNoUpper.get(token.toUpperCase()) || null;
+      if (hit) {
+        matchedByToken.set(token, hit);
+      }
+    }
+  }
+
+  for (const token of normalizedTokens) {
+    const hit = matchedByToken.get(token);
+    if (hit) {
+      resolvedIds.push(hit);
     }
   }
 

@@ -25,7 +25,7 @@ const loadAllProductsForExport = async (repo, filters) => {
         page,
         limit: EXPORT_PAGE_LIMIT,
       },
-      { includeFilters: false }
+      { includeFilters: false, skipCount: true }
     );
     const items = Array.isArray(result?.items) ? result.items : [];
     products.push(...items);
