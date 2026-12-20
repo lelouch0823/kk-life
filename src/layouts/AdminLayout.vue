@@ -1,6 +1,6 @@
 <template>
   <div
-    class="flex h-[100dvh] min-h-[100dvh] overflow-hidden bg-(--bg-page) pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] font-sans text-(--text-main) lg:grid lg:grid-cols-[var(--admin-sidebar-track)_minmax(0,1fr)]"
+    class="flex h-[100dvh] min-h-[100dvh] overflow-hidden bg-(--bg-page) pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] font-sans text-(--text-main) lg:grid lg:grid-cols-[var(--admin-sidebar-track)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]"
     :style="{ '--admin-sidebar-track': isSidebarCollapsed ? '72px' : 'var(--sidebar-width)' }"
   >
     <!-- Skip-to-content 键盘无障碍跳转链接 -->
@@ -18,12 +18,12 @@
     <main
       id="admin-main-content"
       tabindex="-1"
-      class="relative flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
+      class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
     >
       <Header @open-sidebar="sidebarRef?.openSidebar?.()" />
 
       <!-- 路由视图（带错误边界）。真实滚动容器在此层，window 不滚动。 -->
-      <div ref="scrollContainerRef" class="relative flex-1 overflow-y-auto p-4 sm:p-6">
+      <div ref="scrollContainerRef" class="relative min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <AppErrorBoundary
           ref="errorBoundaryRef"
           :reset-key="route.fullPath"
@@ -46,17 +46,20 @@
 import { ref, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
+import { getItem } from '@/utils/storage';
 import Sidebar from '@/components/layout/Sidebar.vue';
 import Header from '@/components/layout/Header.vue';
 import AppErrorBoundary from '@/components/common/AppErrorBoundary.vue';
 
 const MAX_SCROLL_HISTORY = 20;
+const SIDEBAR_STORAGE_KEY = 'sidebar-collapsed';
 
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const sidebarRef = ref(null);
-const isSidebarCollapsed = ref(false);
+// 首帧同步读取侧栏折叠态，避免刷新时出现 240px → 72px 轨宽跳变
+const isSidebarCollapsed = ref(getItem(SIDEBAR_STORAGE_KEY) === 'true');
 const scrollContainerRef = ref(null);
 const errorBoundaryRef = ref(null);
 

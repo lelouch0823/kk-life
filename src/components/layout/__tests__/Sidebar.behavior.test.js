@@ -7,6 +7,7 @@ const mockRoute = reactive({ path: '/admin/orders' });
 const mockRouterPush = vi.fn();
 const mockRouterReplace = vi.fn();
 const mockIsDesktop = ref(true);
+const mockHasOpenModals = ref(false);
 const storageMap = new Map();
 
 vi.mock('vue-router', () => ({
@@ -52,6 +53,7 @@ vi.mock('@/composables/useModalStack', () => ({
     unregister: vi.fn(),
     getZIndex: () => 50,
     isTopLayer: () => true,
+    hasOpenModals: mockHasOpenModals,
   }),
 }));
 
@@ -86,6 +88,7 @@ describe('Sidebar collapse UX and "[" keyboard shortcut', () => {
     storageMap.clear();
     mockRoute.path = '/admin/orders';
     mockIsDesktop.value = true;
+    mockHasOpenModals.value = false;
     document.body.innerHTML = '';
   });
 
@@ -191,6 +194,43 @@ describe('Sidebar collapse UX and "[" keyboard shortcut', () => {
       (item) => item.props('position') === 'right' && Boolean(item.props('content'))
     );
     expect(rightTooltips.length).toBeGreaterThanOrEqual(4);
+
+    wrapper.unmount();
+  });
+
+  it('blocks "[" shortcut while any modal dialog is open and hydrates saved collapse state synchronously', async () => {
+    storageMap.set('sidebar-collapsed', 'true');
+    const wrapper = mountSidebar();
+
+    // 首帧即同步匹配本地缓存的折叠态，杜绝 240px -> 72px 刷新跳变
+    const aside = wrapper.get('aside');
+    expect(aside.attributes('data-collapsed')).toBe('true');
+    expect(aside.classes()).toContain('lg:min-h-0');
+    expect(aside.classes()).toContain('lg:overflow-hidden');
+
+    // 1. useModalStack 有活跃弹窗时阻断 "["
+    mockHasOpenModals.value = true;
+    await nextTick();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(aside.attributes('data-collapsed')).toBe('true');
+
+    // 2. 非栈管独立模态弹窗（[role="dialog"][aria-modal="true"]）打开时同样阻断 "["
+    mockHasOpenModals.value = false;
+    const modalEl = document.createElement('div');
+    modalEl.setAttribute('role', 'dialog');
+    modalEl.setAttribute('aria-modal', 'true');
+    document.body.appendChild(modalEl);
+    await nextTick();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(aside.attributes('data-collapsed')).toBe('true');
+
+    // 弹窗关闭后恢复 "[" 快捷键响应
+    modalEl.remove();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(aside.attributes('data-collapsed')).toBe('false');
 
     wrapper.unmount();
   });

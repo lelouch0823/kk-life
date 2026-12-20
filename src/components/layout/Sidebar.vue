@@ -16,7 +16,7 @@
     :tabindex="!isDesktop && isOpen ? -1 : undefined"
     :style="!isDesktop && isOpen ? { zIndex: drawerZIndex } : undefined"
     :class="[
-      'flex shrink-0 flex-col border-r border-(--border-color) bg-(--bg-card) transition-transform duration-250 ease-out-expo focus:outline-none lg:transition-none lg:[contain:layout_style] motion-reduce:transition-none',
+      'flex shrink-0 flex-col border-r border-(--border-color) bg-(--bg-card) transition-transform duration-250 ease-out-expo focus:outline-none lg:min-h-0 lg:overflow-hidden lg:transition-none lg:[contain:layout_style] motion-reduce:transition-none',
       // 桌面端：由 AdminLayout CSS Grid 轨道承接零重排折叠，同时保留宽度类兼容独立挂载
       isCollapsed ? 'lg:w-[72px]' : 'lg:w-(--sidebar-width)',
       'lg:relative lg:z-auto lg:translate-x-0',
@@ -94,7 +94,7 @@
     </div>
 
     <!-- 菜单 -->
-    <nav :aria-label="t('sidebar.menu', '主导航')" class="flex-1 overflow-y-auto px-3 py-4">
+    <nav :aria-label="t('sidebar.menu', '主导航')" class="min-h-0 flex-1 overflow-y-auto px-3 py-4">
       <div class="mb-6">
         <transition name="fade">
           <div
@@ -368,7 +368,8 @@ const {
   permissionStatus,
   clearPermissions,
 } = useAccessControl();
-const { generateModalId, registerLayer, unregister, getZIndex, isTopLayer } = useModalStack();
+const { generateModalId, registerLayer, unregister, getZIndex, isTopLayer, hasOpenModals } =
+  useModalStack();
 const { addToast } = useToast();
 
 const currentView = computed(() => inferAdminFeatureKeyFromPath(route.path));
@@ -378,10 +379,10 @@ const isOpen = ref(false);
 const drawerLayerId = generateModalId();
 const drawerZIndex = computed(() => getZIndex(drawerLayerId, 'drawer'));
 
-// 桌面端折叠状态（持久化到 localStorage）
-const isCollapsed = ref(false);
+// 桌面端折叠状态（setup 期同步读取 localStorage，与 AdminLayout 首帧轨道对齐避免刷新跳变）
 const STORAGE_KEY = 'sidebar-collapsed';
 const SHORTCUT_ID = 'sidebar-toggle-collapse';
+const isCollapsed = ref(getItem(STORAGE_KEY) === 'true');
 
 const collapseActionLabel = computed(() =>
   isCollapsed.value ? t('sidebar.expand') : t('sidebar.collapse')
@@ -408,6 +409,15 @@ const isEditableElement = (node) => {
 
 const isAdminRouteActive = computed(() => String(route.path || '').startsWith('/admin'));
 
+// 活跃弹窗（Modal / OverlayScaffold / ConfirmDialog / CommandPalette 等）打开时阻断背景侧栏快捷键穿透
+const hasActiveModalDialog = () => {
+  if (hasOpenModals?.value) return true;
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+  }
+  return false;
+};
+
 onMounted(() => {
   const saved = getItem(STORAGE_KEY);
   if (saved !== null) {
@@ -420,6 +430,7 @@ onMounted(() => {
     '[',
     (event) => {
       if (!isAdminRouteActive.value || !isDesktop.value) return;
+      if (hasActiveModalDialog()) return;
       if (isEditableElement(event?.target) || isEditableElement(document?.activeElement)) return;
       event?.preventDefault?.();
       toggleCollapse();

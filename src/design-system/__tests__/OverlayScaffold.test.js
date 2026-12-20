@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import OverlayScaffold from '../composed/OverlayScaffold.vue';
+import ActionBar from '../composed/ActionBar.vue';
 
 const openModals = [];
 
@@ -114,6 +115,36 @@ describe('OverlayScaffold', () => {
     expect(wrapper.find('[data-overlay-header]').exists()).toBe(false);
     expect(dialog.attributes('aria-labelledby')).toBeUndefined();
     expect(dialog.attributes('aria-label')).toBe('客户详情弹窗');
+    wrapper.unmount();
+  });
+
+  it('keeps ActionBar full-width inside flex #footer so leading metadata and actions stay aligned end-to-end', () => {
+    const wrapper = mount(OverlayScaffold, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        title: '采购入库确认',
+      },
+      slots: {
+        default: '<div>Form</div>',
+        footer: {
+          components: { ActionBar },
+          template:
+            '<ActionBar data-testid="po-footer-bar"><template #leading><span>共 3 项</span></template><button>保存</button></ActionBar>',
+        },
+      },
+      global: {
+        stubs: {
+          Teleport: { template: '<div><slot /></div>' },
+        },
+      },
+    });
+
+    const footerBar = wrapper.get('[data-testid="po-footer-bar"]');
+    expect(footerBar.classes()).toContain('w-full');
+    expect(footerBar.classes()).toContain('justify-between');
+    expect(footerBar.text()).toContain('共 3 项');
+    expect(footerBar.text()).toContain('保存');
     wrapper.unmount();
   });
 });

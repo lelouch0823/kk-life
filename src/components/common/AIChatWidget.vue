@@ -59,7 +59,7 @@
                 <p class="text-xs opacity-70">{{ t('ai.subtitle') }}</p>
               </div>
             </div>
-            <ActionBar class="border-none bg-transparent px-0 py-0 shadow-none">
+            <ActionBar class="w-auto shrink-0 border-none bg-transparent px-0 py-0 shadow-none">
               <AppButton
                 v-if="messages.length > 1"
                 :aria-label="t('ai.clear')"
