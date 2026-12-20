@@ -409,9 +409,15 @@ describe('SalesCatalogSnapshotService', () => {
     expect(kv.put).not.toHaveBeenCalled();
   });
 
-  it('deduplicates concurrent cold builds via singleflight and extracts primary image refs with /file/ stripped', async () => {
+  it('avoids cross-request Promise sharing on concurrent cold builds, suppresses duplicate KV puts via numeric lease, uses waitUntil, and extracts full product gallery + active variant image refs', async () => {
     const kv = createMockKv();
     let productsQueryCalls = 0;
+    const waitUntilCalls = [];
+    const executionCtx = {
+      waitUntil: vi.fn((promise) => {
+        waitUntilCalls.push(promise);
+      }),
+    };
     const db = {
       prepare: vi.fn((sql) => {
         const stmt = {
@@ -419,6 +425,14 @@ describe('SalesCatalogSnapshotService', () => {
           first: vi.fn(async () => null),
           all: vi.fn(async () => {
             if (sql.includes('LIMIT 0')) return { results: [] };
+            if (sql.includes('SELECT DISTINCT image_ref')) {
+              return {
+                results: [
+                  { image_ref: 'variant-img-1' },
+                  { image_ref: '/file/variant-img-2' },
+                ],
+              };
+            }
             if (sql.includes('FROM products p')) {
               productsQueryCalls += 1;
               await new Promise((resolve) => setTimeout(resolve, 15));
@@ -430,7 +444,7 @@ describe('SalesCatalogSnapshotService', () => {
                     brand: 'BrandA',
                     series: 'S1',
                     category: '茶杯',
-                    images: JSON.stringify(['/file/hash-1']),
+                    images: JSON.stringify(['/file/hash-1', '/file/hash-1-gallery-2']),
                     price: 100,
                     available: 2,
                     weight: 50,
@@ -459,16 +473,36 @@ describe('SalesCatalogSnapshotService', () => {
     const service = new SalesCatalogSnapshotService();
     const env = { DB: db, KV: kv };
     const [snapA, snapB] = await Promise.all([
-      service.getSnapshot({ env }),
-      service.getSnapshot({ env }),
+      service.getSnapshot({ env, executionCtx }),
+      service.getSnapshot({ env, executionCtx }),
     ]);
 
-    expect(productsQueryCalls).toBe(1);
-    expect(snapA).toBe(snapB);
+    // Workers-safe：并发冷请求各自独立构建（严禁跨请求 await 同一 Promise 触发 workerd 500），
+    // 同时通过数值租约抑止并发重复 KV 写放大（仅触发 1 次 kv.put 且经 waitUntil 异步落盘）
+    expect(snapB).not.toBeNull();
+    expect(productsQueryCalls).toBe(2);
+    expect(kv.put).toHaveBeenCalledTimes(1);
+    expect(executionCtx.waitUntil).toHaveBeenCalledTimes(1);
+    await Promise.all(waitUntilCalls);
 
+    // 后续热读直接命中 Isolate 有界同步内存缓存（零 D1 读）
+    const snapC = await service.getSnapshot({ env, executionCtx });
+    expect(productsQueryCalls).toBe(2);
+    expect(snapC).not.toBeNull();
+
+    // Tier 1 扩面校验：包含商品主图、副图与全部活跃变体图（含原始值与剥离 /file/ 前缀值）
     const refs = getSnapshotImageRefs(snapA);
     expect(refs?.has('/file/hash-1')).toBe(true);
     expect(refs?.has('hash-1')).toBe(true);
+    expect(refs?.has('/file/hash-1-gallery-2')).toBe(true);
+    expect(refs?.has('hash-1-gallery-2')).toBe(true);
     expect(refs?.has('img-2')).toBe(true);
+    expect(refs?.has('variant-img-1')).toBe(true);
+    expect(refs?.has('/file/variant-img-2')).toBe(true);
+    expect(refs?.has('variant-img-2')).toBe(true);
+
+    // 下发前端的精简目录索引不包含服务端鉴权专用的 imageRefs 数组
+    const clientIndex = service.toClientCatalogIndex(snapA);
+    expect('imageRefs' in clientIndex).toBe(false);
   });
 });

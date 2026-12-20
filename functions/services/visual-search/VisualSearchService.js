@@ -581,7 +581,7 @@ export class VisualSearchService {
                SELECT 1
                FROM files f
                WHERE f.id = product_image_embeddings.file_id
-                 AND COALESCE(f.is_deleted, 0) = 0
+                 AND f.is_deleted = 0
                  AND LENGTH(TRIM(COALESCE(f.content_hash, ''))) = 64
                  AND LOWER(TRIM(f.content_hash)) NOT GLOB '*[^0-9a-f]*'
                  AND LOWER(TRIM(f.content_hash)) <> LOWER(product_image_embeddings.content_hash)
@@ -618,7 +618,7 @@ export class VisualSearchService {
            LIMIT ?
          ) p
          JOIN json_each(p.images) j
-         JOIN files f ON f.id = j.value AND COALESCE(f.is_deleted, 0) = 0
+         JOIN files f ON f.id = j.value AND f.is_deleted = 0
          WHERE json_valid(p.images)
            AND COALESCE(f.storage_key, '') <> ''
            AND LOWER(f.storage_key) NOT LIKE 'http://%'
@@ -707,11 +707,12 @@ export class VisualSearchService {
                   pie.status, pie.retry_count,
                   f.storage_key AS file_storage_key
            FROM product_image_embeddings pie
-           LEFT JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
-           WHERE (
-             pie.status = 'pending'
-             OR (pie.status = 'failed' AND pie.retry_count < 3 AND pie.updated_at <= ?)
-           )
+           LEFT JOIN files f ON f.id = pie.file_id AND f.is_deleted = 0
+           WHERE pie.status IN ('pending', 'failed')
+             AND (
+               pie.status = 'pending'
+               OR (pie.status = 'failed' AND pie.retry_count < 3 AND pie.updated_at <= ?)
+             )
              AND pie.retry_count < 3
              AND (pie.lease_until IS NULL OR pie.lease_until <= ?)
            ORDER BY pie.is_primary DESC, pie.updated_at ASC
@@ -729,11 +730,12 @@ export class VisualSearchService {
                   pie.status, pie.retry_count,
                   f.storage_key AS file_storage_key
            FROM product_image_embeddings pie
-           LEFT JOIN files f ON f.id = pie.file_id AND COALESCE(f.is_deleted, 0) = 0
-           WHERE (
-             pie.status = 'pending'
-             OR (pie.status = 'failed' AND pie.retry_count < 3 AND pie.updated_at <= ?)
-           )
+           LEFT JOIN files f ON f.id = pie.file_id AND f.is_deleted = 0
+           WHERE pie.status IN ('pending', 'failed')
+             AND (
+               pie.status = 'pending'
+               OR (pie.status = 'failed' AND pie.retry_count < 3 AND pie.updated_at <= ?)
+             )
              AND pie.retry_count < 3
            ORDER BY pie.is_primary DESC, pie.updated_at ASC
            LIMIT ?`

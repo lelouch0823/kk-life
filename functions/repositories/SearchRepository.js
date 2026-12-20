@@ -3,10 +3,15 @@
  * ===================================
  *
  * 负责跨实体全文搜索的数据库查询。
- * 支持 FTS5 全文搜索，自动降级为 LIKE 模糊搜索。
+ * - `searchProducts` 采用两阶段 FTS5 召回（Phase 1 纯 `products_fts` 驱动快速命中；
+ *   命中数不足 `limit` 时 Phase 2 再执行 LIKE / 上游款号补足），彻底消除 `OR LIKE` 破坏 FTS5 计划；
+ * - `searchOrders` / `searchCustomers` 统一接入 `store-scope-sql.js`（`json_each(?)` 单参数绑定），
+ *   彻底消除 50 门店静默截断；
+ * - 全量使用 `is_deleted = 0`（匹配部分索引，零 `OR is_deleted IS NULL` 破坏）。
  */
 import { sanitizeFts5Query, checkFtsTable } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
+import { buildStoreScopeInSql } from '../lib/db/store-scope-sql.js';
 import { normalizeLookupToken } from '../../shared/utils/upstream-code-normalizer.js';
 
 /** 默认搜索结果条数 */
@@ -45,7 +50,7 @@ export class SearchRepository {
                        'file' AS result_type
                 FROM files f
                 JOIN files_fts ON f.rowid = files_fts.rowid
-                WHERE files_fts MATCH ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+                WHERE files_fts MATCH ? AND f.is_deleted = 0
                 ORDER BY rank
                 LIMIT ?
             `
@@ -76,7 +81,7 @@ export class SearchRepository {
                    storage_key, folder_id, mime_type, is_public,
                    'file' AS result_type
             FROM files
-            WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} AND (is_deleted IS NULL OR is_deleted = 0)
+            WHERE name LIKE ? ${LIKE_ESCAPE_CLAUSE} AND is_deleted = 0
             ORDER BY created_at DESC
             LIMIT ?
         `
@@ -87,19 +92,73 @@ export class SearchRepository {
   }
 
   /**
-   * 搜索商品（FTS5 全文搜索，失败时降级为 LIKE，并过滤已归档商品）
+   * 搜索商品（两阶段 FTS5 召回：Phase 1 纯 `products_fts` 驱动 `LIMIT ?`，命中不足再 Phase 2
+   * LIKE / 上游款号补足，避免 `OR LIKE` 破坏 FTS5 虚拟表驱动计划并兼顾中文非前缀子串）
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10]
    * @returns {Promise<Array>}
    */
   async searchProducts(query, { limit = DEFAULT_LIMIT } = {}) {
+    const rawQuery = String(query || '').trim();
+    if (!rawQuery || limit <= 0) return [];
+
     const [hasFts, hasUpstream, hasProjection] = await Promise.all([
       checkFtsTable(this.db, 'products_fts'),
       checkFtsTable(this.db, 'variant_upstream_codes'),
       checkFtsTable(this.db, 'product_projection'),
     ]);
-    const normToken = hasUpstream ? normalizeLookupToken(query) : '';
+    const activeJoin = hasProjection ? 'JOIN product_projection pp ON pp.product_id = p.id' : '';
+    const activeWherePrefix = hasProjection ? 'pp.active_variant_count > 0 AND ' : '';
+    const activeAndSuffix = hasProjection ? ' AND pp.active_variant_count > 0' : '';
+
+    // Phase 1：纯 FTS5 驱动（无 OR LIKE，直接命中 VIRTUAL TABLE INDEX 0:M1，高命中词 O(log N) 返回）
+    const ftsHits = [];
+    const seenIds = new Set();
+    if (hasFts) {
+      const sanitized = sanitizeFts5Query(rawQuery);
+      if (sanitized) {
+        try {
+          const { results = [] } = await this.db
+            .prepare(
+              `
+                SELECT p.id, p.name, p.spu, p.created_at,
+                       'product' AS result_type
+                FROM products_fts
+                JOIN products p ON p.rowid = products_fts.rowid
+                ${activeJoin}
+                WHERE products_fts MATCH ?${activeAndSuffix}
+                ORDER BY products_fts.rank
+                LIMIT ?
+              `
+            )
+            .bind(`"${sanitized}"*`, limit)
+            .all();
+          for (const row of results) {
+            if (row?.id && !seenIds.has(row.id)) {
+              seenIds.add(row.id);
+              ftsHits.push(row);
+            }
+          }
+          if (ftsHits.length >= limit) {
+            return ftsHits.slice(0, limit);
+          }
+        } catch (err) {
+          console.warn(
+            '[SearchRepository] Product FTS search failed, falling back to LIKE:',
+            err.message
+          );
+        }
+      }
+    }
+
+    // Phase 2：命中不足时再做 LIKE / 上游款号补足（自动排除 Phase 1 已召回 ID）
+    const remaining = limit - ftsHits.length;
+    if (remaining <= 0) {
+      return ftsHits.slice(0, limit);
+    }
+
+    const normToken = hasUpstream ? normalizeLookupToken(rawQuery) : '';
     const upstreamOrClause =
       hasUpstream && normToken
         ? ` OR p.id IN (
@@ -116,86 +175,55 @@ export class SearchRepository {
       hasUpstream && normToken
         ? [buildContainsPattern(normToken), buildContainsPattern(normToken)]
         : [];
-    const activeJoin = hasProjection ? 'JOIN product_projection pp ON pp.product_id = p.id' : '';
-    const activeFilter = hasProjection ? 'pp.active_variant_count > 0 AND ' : '';
+    const excludeClause =
+      seenIds.size > 0 ? ' AND p.id NOT IN (SELECT value FROM json_each(?))' : '';
+    const excludeParams = seenIds.size > 0 ? [JSON.stringify([...seenIds])] : [];
 
-    const pattern = buildContainsPattern(query);
-    if (hasFts) {
-      const sanitized = sanitizeFts5Query(query);
-      if (sanitized) {
-        try {
-          // FTS5 unicode61 对中文仅支持前缀词元匹配，联合 LIKE 确保非前缀中文子串（如搜「迷宫」命中「小号迷宫」）与品牌/系列不漏召回
-          const { results } = await this.db
-            .prepare(
-              `
-                    SELECT p.id, p.name, p.spu, p.created_at,
-                           'product' AS result_type
-                    FROM products p
-                    ${activeJoin}
-                    WHERE ${activeFilter}(
-                      p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)
-                      OR p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
-                      OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
-                      OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
-                      OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
-                      ${upstreamOrClause}
-                    )
-                    ORDER BY p.created_at DESC
-                    LIMIT ?
-                `
-            )
-            .bind(`"${sanitized}"*`, pattern, pattern, pattern, pattern, ...upstreamParams, limit)
-            .all();
-          return results;
-        } catch (err) {
-          console.warn(
-            '[SearchRepository] Product FTS search failed, falling back to LIKE:',
-            err.message
-          );
-        }
-      }
-    }
-
-    // 降级为 LIKE
-    const { results } = await this.db
+    const pattern = buildContainsPattern(rawQuery);
+    const { results: supplementHits = [] } = await this.db
       .prepare(
         `
-            SELECT p.id, p.name, p.spu, p.created_at,
-                   'product' AS result_type
-            FROM products p
-            ${activeJoin}
-            WHERE ${activeFilter}(
-              p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
-              OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
-              OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
-              OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
-              ${upstreamOrClause}
-            )
-            ORDER BY p.created_at DESC
-            LIMIT ?
+          SELECT p.id, p.name, p.spu, p.created_at,
+                 'product' AS result_type
+          FROM products p
+          ${activeJoin}
+          WHERE ${activeWherePrefix}(
+            p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            ${upstreamOrClause}
+          )${excludeClause}
+          ORDER BY p.created_at DESC
+          LIMIT ?
         `
       )
-      .bind(pattern, pattern, pattern, pattern, ...upstreamParams, limit)
+      .bind(pattern, pattern, pattern, pattern, ...upstreamParams, ...excludeParams, remaining)
       .all();
-    return results;
+
+    const merged = [...ftsHits];
+    for (const row of supplementHits) {
+      if (row?.id && !seenIds.has(row.id)) {
+        seenIds.add(row.id);
+        merged.push(row);
+      }
+    }
+    return merged.slice(0, limit);
   }
 
   /**
-   * 搜索订单（FTS5 全文搜索，失败时降级为 LIKE）
+   * 搜索订单（FTS5 全文搜索，失败时降级为 LIKE；统一 json_each(?) 门店作用域零截断）
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10]
+   * @param {string[]|null} [options.storeIds=null]
    * @returns {Promise<Array>}
    */
   async searchOrders(query, { limit = DEFAULT_LIMIT, storeIds = null } = {}) {
-    let storeClause = '';
-    const storeParams = [];
-    if (Array.isArray(storeIds)) {
-      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
-      if (scoped.length === 0) return [];
-      storeClause = ` AND o.store_id IN (${scoped.map(() => '?').join(', ')})`;
-      storeParams.push(...scoped);
-    }
+    const storeScope = buildStoreScopeInSql('o.store_id', storeIds);
+    if (storeScope.empty) return [];
+    const storeClause = storeScope.active ? ` AND ${storeScope.clause}` : '';
+    const storeParams = storeScope.params;
 
     const hasFts = await checkFtsTable(this.db, 'orders_fts');
     if (hasFts) {
@@ -250,7 +278,7 @@ export class SearchRepository {
   }
 
   /**
-   * 搜索客户（FTS5 全文搜索，失败时降级为 LIKE；支持按门店作用域过滤）
+   * 搜索客户（FTS5 全文搜索，失败时降级为 LIKE；统一 json_each(?) 门店作用域零截断）
    * @param {string} query
    * @param {Object} [options]
    * @param {number} [options.limit=10]
@@ -258,14 +286,12 @@ export class SearchRepository {
    * @returns {Promise<Array>}
    */
   async searchCustomers(query, { limit = DEFAULT_LIMIT, storeIds = null } = {}) {
-    let customerStoreClause = '';
-    const storeParams = [];
-    if (Array.isArray(storeIds)) {
-      const scoped = [...new Set(storeIds.filter(Boolean))].slice(0, 50);
-      if (scoped.length === 0) return [];
-      customerStoreClause = ` AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.archived_at IS NULL AND o.store_id IN (${scoped.map(() => '?').join(', ')}))`;
-      storeParams.push(...scoped);
-    }
+    const storeScope = buildStoreScopeInSql('o.store_id', storeIds);
+    if (storeScope.empty) return [];
+    const customerStoreClause = storeScope.active
+      ? ` AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.archived_at IS NULL AND ${storeScope.clause})`
+      : '';
+    const storeParams = storeScope.params;
 
     const hasFts = await checkFtsTable(this.db, 'customers_fts');
     if (hasFts) {

@@ -6,7 +6,12 @@
 
 import { sha256Hex } from '../../../_shared/utils.js';
 import { safeWaitUntil } from '../../async/wait-until.js';
-import { bumpCacheGeneration, getCacheGeneration, scopeFromUrl, scopesFromUrls } from '../_shared/cache-generation.js';
+import {
+  bumpCacheGeneration,
+  getCacheGenerationWithMeta,
+  scopeFromUrl,
+  scopesFromUrls,
+} from '../_shared/cache-generation.js';
 
 function normalizeCacheUrl(url) {
   const normalized = new URL(url);
@@ -24,8 +29,6 @@ function normalizeAcceptHeader(accept) {
   const normalized = String(accept || '').trim();
   // API 响应均为 JSON：任何"接受 JSON"的 Accept 变体（含浏览器/axios 默认的
   // "application/json, text/plain, */*"）都归一化为同一个缓存键。
-  // 此前仅归一化空值与 '*/*'，其他变体会产生独立缓存条目，而失效逻辑
-  // 只删除两种固定形态 —— 这些条目在 TTL 内永远无法被主动失效。
   const jsonMatch = /application\/[\w.+-]*json/i.test(normalized) || normalized === '*/*';
   if (!normalized || jsonMatch) {
     return 'application/json';
@@ -33,18 +36,27 @@ function normalizeAcceptHeader(accept) {
   return normalized;
 }
 
-function createCacheRequest(url, accept = 'application/json', { generation = null, actorDigest = null } = {}) {
+export function createCacheRequest(
+  url,
+  accept = 'application/json',
+  { generation = null, actorDigest = null } = {}
+) {
   const headers = { Accept: normalizeAcceptHeader(accept) };
   // Cloudflare Cache API 仅按 Request URL 区分缓存键，自定义请求头会被边缘忽略；
-  // 必须将代际号 (__cg) 与身份作用域摘要 (__ca) 编码进合成缓存键 URL 参数，防止跨用户/跨门店串读。
+  // 必须将代际号 (__cg) 与身份作用域摘要 (__ca) 编码进合成缓存键 URL 参数，并在为空时主动剔除，
+  // 防止客户端伪造查询参数污染边缘缓存键或造成跨用户/跨门店串读。
   const normalizedUrl = new URL(normalizeCacheUrl(url));
-  if (generation != null) {
+  if (generation != null && String(generation) !== '') {
     headers['X-Cache-Gen'] = String(generation);
     normalizedUrl.searchParams.set('__cg', String(generation));
+  } else {
+    normalizedUrl.searchParams.delete('__cg');
   }
   if (actorDigest) {
     headers['X-Cache-Actor'] = actorDigest;
     normalizedUrl.searchParams.set('__ca', actorDigest);
+  } else {
+    normalizedUrl.searchParams.delete('__ca');
   }
   normalizedUrl.searchParams.sort();
   return new Request(normalizedUrl.toString(), {
@@ -53,7 +65,19 @@ function createCacheRequest(url, accept = 'application/json', { generation = nul
   });
 }
 
-/** 认证主体摘要（包含 role/permissions/tokenVersion/dataScope，权限变更即切换缓存键） */
+function responseHasSetCookie(response) {
+  if (!response?.headers) return false;
+  if (typeof response.headers.getSetCookie === 'function') {
+    const cookies = response.headers.getSetCookie();
+    if (Array.isArray(cookies) && cookies.length > 0) return true;
+  }
+  return Boolean(response.headers.get('Set-Cookie'));
+}
+
+/**
+ * 认证主体摘要（包含 role/isOwner/assignments/permissions/tokenVersion/dataScope，
+ * 任一权限或令牌版本变更即切换缓存键）
+ */
 export async function getActorDigest(c) {
   const user = typeof c?.get === 'function' ? c.get('user') : null;
   const salesperson = typeof c?.get === 'function' ? c.get('salesperson') : null;
@@ -62,11 +86,34 @@ export async function getActorDigest(c) {
 
   const dataScope = typeof c?.get === 'function' ? c.get('dataScope') : null;
   const rolePart = user?.role ? `:role:${user.role}` : '';
+  const ownerPart = user?.isOwner || user?.is_owner ? ':owner' : '';
+  const assignmentsPart =
+    Array.isArray(user?.assignments) && user.assignments.length > 0
+      ? `:assign:${[
+          ...new Set(
+            user.assignments
+              .filter((a) => a && typeof a.role === 'string')
+              .map((a) => {
+                const scopeType = a.scope_type ?? a.scopeType ?? 'global';
+                const scopeId =
+                  scopeType === 'store' ? String(a.scope_id ?? a.scopeId ?? '').trim() : '*';
+                return `${a.role}@${scopeType}:${scopeId}`;
+              })
+          ),
+        ]
+          .sort()
+          .join(',')}`
+      : '';
   const permissionsPart =
     Array.isArray(user?.permissions) && user.permissions.length > 0
       ? `:perms:${[...new Set(user.permissions)].sort().join(',')}`
       : '';
-  const tokenVersion = user?.tokenVersion ?? user?.tv ?? salesperson?.tokenVersion ?? 1;
+  const tokenVersion =
+    user?.tokenVersion ??
+    user?.tv ??
+    salesperson?.token_version ??
+    salesperson?.tokenVersion ??
+    1;
   const tokenVersionPart = `:tv:${tokenVersion}`;
   const scopePart =
     dataScope?.mode === 'stores'
@@ -83,7 +130,7 @@ export async function getActorDigest(c) {
         : '';
   const costPart = dataScope?.canViewCost ? ':cost' : '';
   const hex = await sha256Hex(
-    `${identity}${rolePart}${permissionsPart}${tokenVersionPart}${scopePart}${costPart}${salesStoresPart}`
+    `${identity}${rolePart}${ownerPart}${assignmentsPart}${permissionsPart}${tokenVersionPart}${scopePart}${costPart}${salesStoresPart}`
   );
   return hex.substring(0, 16);
 }
@@ -103,12 +150,23 @@ export function withCache(ttlSeconds = 60, options = {}) {
 
     const cache = caches.default;
     const scope = scopeFromUrl(c.req.url);
-    const [generation, actorDigest] = await Promise.all([
-      getCacheGeneration(c.env, scope),
+    const [generationMeta, actorDigest] = await Promise.all([
+      getCacheGenerationWithMeta(c.env, scope),
       getActorDigest(c),
     ]);
+
+    // KV 瞬态异常时绝不回退读 __cg=0 陈旧缓存，直接穿透回源且不写边缘缓存
+    if (generationMeta.bypass) {
+      await next();
+      if (c.res) {
+        c.res.headers.set('Cache-Control', 'private, no-store, max-age=0');
+        c.res.headers.set('X-Cache', 'BYPASS');
+      }
+      return;
+    }
+
     const cacheKey = createCacheRequest(c.req.url, c.req.header('Accept'), {
-      generation,
+      generation: generationMeta.generation,
       actorDigest,
     });
 
@@ -134,8 +192,14 @@ export function withCache(ttlSeconds = 60, options = {}) {
     // 执行下游处理
     await next();
 
-    // 仅缓存成功响应
+    // 仅缓存成功响应；携带 Set-Cookie 的响应严禁写入边缘 public 缓存
     if (c.res && c.res.ok) {
+      if (responseHasSetCookie(c.res)) {
+        c.res.headers.set('Cache-Control', 'private, no-store, max-age=0');
+        c.res.headers.set('X-Cache', 'BYPASS');
+        return;
+      }
+
       if (etagMode === 'body-hash') {
         const bodyText = await c.res.clone().text();
         const hashHex = await sha256Hex(bodyText);
@@ -161,29 +225,27 @@ export function withCache(ttlSeconds = 60, options = {}) {
 
 /**
  * 缓存失效工具
- * @param {string|string[]} urls - 要失效的 URL 或 URL 数组
+ * @param {string|string[]} urlsOrScopes - 要失效的 Scope 常量或 URL 列表
  */
-export async function invalidateCache(urls, env = null) {
-  const urlArray = Array.isArray(urls) ? urls : [urls];
-  if (urlArray.length === 0) return;
+export async function invalidateCache(urlsOrScopes, env = null) {
+  const list = Array.isArray(urlsOrScopes) ? urlsOrScopes : [urlsOrScopes];
+  if (list.length === 0) return;
 
-  // P-H1：失效改为按 scope 递增代际（单次 KV 写/ scope）。
-  // 旧实现按 URL 双写 cache.delete，订单事件可产生数百个 subrequest
-  // 并在失败重试时正反馈放大；代际失效与 URL 数量解耦。
-  await bumpCacheGeneration(env, scopesFromUrls(urlArray));
+  // P-H1：失效按强类型 scope 递增代际（单次并发 KV 写 / scope）
+  await bumpCacheGeneration(env, scopesFromUrls(list));
 }
 
 /**
  * 路由层安全缓存失效调度（封装 executionCtx try/catch 与 Promise.catch）
  * @param {Object} c - Hono context
- * @param {string|string[]} urls - 待失效 URL 或 URL 数组
+ * @param {string|string[]} urlsOrScopes - 待失效 Scope 或 URL 列表
  */
-export function scheduleCacheScopeInvalidation(c, urls) {
-  safeWaitUntil(c, () => invalidateCache(urls, c?.env), 'cache-scope-invalidation');
+export function scheduleCacheScopeInvalidation(c, urlsOrScopes) {
+  safeWaitUntil(c, () => invalidateCache(urlsOrScopes, c?.env), 'cache-scope-invalidation');
 }
 
 /**
- * 获取商品相关的缓存 URL 列表
+ * 获取商品相关的缓存 URL 列表（保留以兼容既有单测与工具调用）
  * @param {Object} c - Hono context
  * @returns {string[]}
  */

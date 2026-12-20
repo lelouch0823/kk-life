@@ -51,7 +51,7 @@ export class TagRepository {
   async assignToFile(data) {
     const [activeFile, existingTag] = await Promise.all([
       this.db
-        .prepare('SELECT id FROM files WHERE id = ? AND COALESCE(is_deleted, 0) = 0')
+        .prepare('SELECT id FROM files WHERE id = ? AND is_deleted = 0')
         .bind(data.fileId)
         .first(),
       this.db.prepare('SELECT id FROM tags WHERE id = ?').bind(data.tagId).first(),

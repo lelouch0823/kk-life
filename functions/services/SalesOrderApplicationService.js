@@ -287,7 +287,7 @@ export async function enrichSalesOrderDetail(db, order) {
         .prepare(
           `SELECT id, storage_key FROM files
            WHERE id IN (${placeholders})
-             AND (is_deleted IS NULL OR is_deleted = 0)`
+             AND is_deleted = 0`
         )
         .bind(...chunk)
         .all();

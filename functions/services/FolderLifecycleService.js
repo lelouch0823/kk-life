@@ -18,9 +18,11 @@ import { FileRepository } from '../repositories/FileRepository.js';
 import { VariantImageRepository } from '../repositories/VariantImageRepository.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../lib/hono/errors.js';
 import { isUniqueConstraintError } from '../lib/db/errors.js';
+import { FOLDER_DESCENDANTS_CTE } from '../lib/db/trash-paths-cte.js';
 import { FolderShareService } from './FolderShareService.js';
 
 export const DEFAULT_EMPTY_TRASH_BATCH_LIMIT = 50;
+const SOFT_DELETE_PROMOTE_FILES_LIMIT = 5000;
 
 export class FolderLifecycleService {
   /**
@@ -171,12 +173,12 @@ export class FolderLifecycleService {
       try {
         const deletedFilesRes = await this.db
           .prepare(
-            `WITH RECURSIVE tree(id) AS (
-               SELECT ?
-               UNION ALL
-               SELECT f.id FROM folders f JOIN tree t ON f.parent_id = t.id
-             )
-             SELECT id, storage_key FROM files WHERE folder_id IN (SELECT id FROM tree) AND is_deleted = 1`
+            `${FOLDER_DESCENDANTS_CTE}
+             SELECT id, storage_key
+             FROM files
+             WHERE folder_id IN (SELECT id FROM descendant_folders)
+               AND is_deleted = 1
+             LIMIT ${SOFT_DELETE_PROMOTE_FILES_LIMIT}`
           )
           .bind(folderId)
           .all();

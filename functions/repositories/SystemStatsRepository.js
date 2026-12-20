@@ -55,7 +55,7 @@ export class SystemStatsRepository {
       .prepare(
         `SELECT COUNT(*) as count
          FROM space_files sf
-         JOIN files f ON f.id = sf.file_id AND (f.is_deleted = 0 OR f.is_deleted IS NULL)`
+         JOIN files f ON f.id = sf.file_id AND f.is_deleted = 0`
       )
       .first();
 
@@ -100,8 +100,8 @@ export class SystemStatsRepository {
    */
   async getFileStats() {
     const [totalResult, sizeResult, typeResult] = await Promise.all([
-      this.db.prepare('SELECT COUNT(*) as count FROM files WHERE (is_deleted = 0 OR is_deleted IS NULL)').first(),
-      this.db.prepare('SELECT COALESCE(SUM(size), 0) as totalSize FROM files WHERE (is_deleted = 0 OR is_deleted IS NULL)').first(),
+      this.db.prepare('SELECT COUNT(*) as count FROM files WHERE is_deleted = 0').first(),
+      this.db.prepare('SELECT COALESCE(SUM(size), 0) as totalSize FROM files WHERE is_deleted = 0').first(),
       this.db
         .prepare(
           `SELECT 
@@ -114,7 +114,7 @@ export class SystemStatsRepository {
              END as type,
              COUNT(*) as count
            FROM files
-           WHERE (is_deleted = 0 OR is_deleted IS NULL)
+           WHERE is_deleted = 0
            GROUP BY type`
         )
         .all(),
@@ -139,7 +139,7 @@ export class SystemStatsRepository {
    */
   async getFolderStats() {
     const totalResult = await this.db
-      .prepare('SELECT COUNT(*) as count FROM folders WHERE (is_deleted = 0 OR is_deleted IS NULL)')
+      .prepare('SELECT COUNT(*) as count FROM folders WHERE is_deleted = 0')
       .first();
 
     return {

@@ -1,6 +1,7 @@
 /**
- * 缓存 URL 解析器
- * 根据事件类型解析需要失效的缓存 URL
+ * 缓存 Scope 解析器（强类型 CACHE_SCOPES 单一真源）
+ * 根据领域事件类型直接解析需要失效的 `CACHE_SCOPES` 常量集，彻底移除废弃 `/api/sales/:token/*`
+ * 与全表查询 `salespersons.access_token` 逻辑。
  * @module services/consumers/cache-url-resolvers
  */
 
@@ -8,19 +9,19 @@ import { CACHE_SCOPES } from '../../lib/hono/_shared/cache-generation.js';
 import {
   getInventoryDashboardCacheUrls,
   getManageCustomerCacheUrls,
+  getManageFileCacheUrls,
+  getManageFolderCacheUrls,
+  getManageFolderDetailCacheUrls,
   getManageNotificationCacheUrls,
   getManageOrderCacheUrls,
   getManageSalespersonCacheUrls,
   getManageShareCacheUrls,
   getManageSpaceCacheUrls,
   getManageTagCacheUrls,
-  getManageFileCacheUrls,
-  getManageFileDetailCacheUrls,
-  getManageFolderCacheUrls,
-  getManageFolderDetailCacheUrls,
+  getManageTrashCacheUrls,
+  getOrderAnalyticsCacheUrls,
   getOrderAndSalespersonCacheUrls,
   getOrderNotificationCacheUrls,
-  getOrderAnalyticsCacheUrls,
   getPurchaseOrderCacheUrls,
   getSalesNotificationCacheUrls,
   getSalesOrderCacheUrls,
@@ -28,19 +29,7 @@ import {
   getSalesSpaceCacheUrls,
   getStocktakeCacheUrls,
 } from '../_shared/cache-urls.js';
-import { getProductCacheUrls } from '../../lib/hono/middleware/cache.js';
-import {
-  getV1FileCacheUrls,
-  getV1FolderCacheUrls,
-  getV1FolderDetailCacheUrls,
-} from '../_shared/v1-cache-urls.js';
-import {
-  asArray,
-  getMemoizedAllSalespersonAccessTokens,
-  getMemoizedSalespersonAccessTokens,
-  resolvePurchaseOrderId,
-  resolveSalespersonId,
-} from './_shared.js';
+import { asArray, resolvePurchaseOrderId } from './_shared.js';
 import {
   findAffectedSpaceBindingsByProductIds,
   isInventoryAvailabilityCacheEvent,
@@ -55,211 +44,164 @@ import {
   resolveInventoryAffectedProductIds,
 } from './_cache-helpers.js';
 
-// ─── 缓存 URL 收集 ───────────────────────────────────────
+const SOFT_DELETE_FILE_EVENTS = new Set([
+  'file_deleted',
+  'file_batch_deleted',
+  'v1_file_deleted',
+  'v1_file_batch_deleted',
+]);
+const SOFT_DELETE_FOLDER_EVENTS = new Set(['folder_deleted', 'v1_folder_deleted']);
 
-export async function collectProductSurfaceCacheUrls({
-  db,
-  ctx,
-  salesTokens = [],
-  productIds = [],
-}) {
+// ─── 商品影响面缓存 Scope 收集 ────────────────────────────────
+
+export async function collectProductSurfaceCacheUrls({ db, productIds = [] } = {}) {
   const normalizedProductIds = [...new Set((productIds || []).filter(Boolean))];
   if (normalizedProductIds.length === 0) return [];
 
   const affectedSpaces = await findAffectedSpaceBindingsByProductIds(db, normalizedProductIds);
-  const urls = new Set([
-    ...getProductCacheUrls(ctx),
-    ...getSalesProductCacheUrls(ctx, { salesTokens }),
-    ...getManageSpaceCacheUrls(ctx, { productIds: normalizedProductIds }),
-    ...getSalesSpaceCacheUrls(ctx, { salesTokens }),
-    ...getInventoryDashboardCacheUrls(ctx),
+  const scopes = new Set([
     CACHE_SCOPES.MANAGE_PRODUCTS,
-    CACHE_SCOPES.SALES_PRODUCTS,
-    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
+    ...getSalesProductCacheUrls(),
+    ...getInventoryDashboardCacheUrls(),
   ]);
 
-  for (const productId of normalizedProductIds) {
-    for (const url of getSalesProductCacheUrls(ctx, { salesTokens, productId })) {
-      urls.add(url);
-    }
+  if (affectedSpaces.spaceIds.length > 0 || affectedSpaces.parentIds.length > 0) {
+    for (const scope of getManageSpaceCacheUrls()) scopes.add(scope);
+    for (const scope of getSalesSpaceCacheUrls()) scopes.add(scope);
   }
 
-  for (const spaceId of affectedSpaces.spaceIds) {
-    for (const url of getManageSpaceCacheUrls(ctx, { spaceId })) urls.add(url);
-    for (const url of getSalesSpaceCacheUrls(ctx, { salesTokens, spaceId })) urls.add(url);
-  }
-
-  for (const parentId of affectedSpaces.parentIds) {
-    for (const url of getManageSpaceCacheUrls(ctx, { parentId })) urls.add(url);
-    for (const url of getSalesSpaceCacheUrls(ctx, { salesTokens, spaceId: parentId }))
-      urls.add(url);
-  }
-
-  return [...urls];
+  return [...scopes];
 }
 
-// ─── 事件类型解析器 ──────────────────────────────────────
+// ─── 事件类型解析器 ───────────────────────────────────────────
 
-export function resolveCustomerUrls({ ctx }) {
-  return getManageCustomerCacheUrls(ctx);
+export function resolveCustomerUrls() {
+  return getManageCustomerCacheUrls();
 }
 
-export function resolveSalespersonUrls({ ctx }) {
-  return [...getManageSalespersonCacheUrls(ctx), ...getManageOrderCacheUrls(ctx)];
+export function resolveSalespersonUrls() {
+  return [...new Set([...getManageSalespersonCacheUrls(), ...getManageOrderCacheUrls()])];
 }
 
-export function resolveAdminNotificationUrls({ ctx }) {
-  return getManageNotificationCacheUrls(ctx);
+export function resolveAdminNotificationUrls() {
+  return getManageNotificationCacheUrls();
 }
 
-export async function resolveSalesNotificationUrls({ db, ctx, payload, state }) {
-  const salesTokens = await getMemoizedSalespersonAccessTokens(
-    db,
-    [resolveSalespersonId(payload)].filter(Boolean),
-    state
-  );
-  return getSalesNotificationCacheUrls(ctx, salesTokens[0]);
+export function resolveSalesNotificationUrls() {
+  return getSalesNotificationCacheUrls();
 }
 
-export async function resolveProcurementUrls({ db, ctx, event, payload, state }) {
-  const salesTokens = await getMemoizedAllSalespersonAccessTokens(db, state);
-  const purchaseOrderId = resolvePurchaseOrderId(event, payload);
+export function resolveProcurementUrls() {
   return [
     ...new Set([
-      ...getPurchaseOrderCacheUrls(ctx, purchaseOrderId),
-      ...getOrderAndSalespersonCacheUrls(ctx, { salesTokens }),
-      ...getOrderNotificationCacheUrls(ctx, { salesTokens }),
+      ...getPurchaseOrderCacheUrls(),
+      ...getOrderAndSalespersonCacheUrls(),
+      ...getOrderNotificationCacheUrls(),
     ]),
   ];
 }
 
-export function resolveTagUrls({ ctx }) {
-  return getManageTagCacheUrls(ctx);
+export function resolveTagUrls() {
+  return getManageTagCacheUrls();
 }
 
-export function resolveManageFolderUrls({ ctx, payload }) {
-  const parentIds = asArray(payload.parent_ids || payload.folder_ids || payload.folder_id);
-  return [
-    ...new Set([...getManageFolderCacheUrls(ctx, parentIds), ...getManageShareCacheUrls(ctx)]),
-  ];
+export function resolveManageFolderUrls({ event } = {}) {
+  const scopes = [...getManageFolderCacheUrls(), ...getManageShareCacheUrls()];
+  if (SOFT_DELETE_FOLDER_EVENTS.has(event?.event_type)) {
+    scopes.push(...getManageTrashCacheUrls());
+  }
+  return [...new Set(scopes)];
 }
 
-export function resolveManageFileUrls({ ctx, baseUrl, payload }) {
-  // file_uploaded 的载荷是嵌套结构 { file: { id, folder_id, ... } }，
-  // 其余文件事件是扁平的 { file_id, folder_ids } —— 两种形态都归一化支持
+export function resolveManageFileUrls({ event, payload = {} } = {}) {
   const nestedFile = payload.file || null;
-  const fileId = payload.file_id || nestedFile?.id || null;
   const folderIds = asArray(
     payload.folder_ids || payload.folder_id || nestedFile?.folder_id || nestedFile?.folderId
   );
-  const urls = new Set([
-    ...getManageFileCacheUrls(ctx),
-    ...getManageFolderDetailCacheUrls(ctx, folderIds),
-  ]);
-  if (fileId) urls.add(`${baseUrl}/api/manage/files/${fileId}`);
-  return [...urls];
-}
-
-export function resolveAdminOrderUrls({ ctx }) {
-  return getManageOrderCacheUrls(ctx);
-}
-
-export async function resolveSalesOrderUrls({ db, ctx, payload, state }) {
-  const salesTokens = await getMemoizedSalespersonAccessTokens(
-    db,
-    [resolveSalespersonId(payload)].filter(Boolean),
-    state
-  );
-  return getSalesOrderCacheUrls(ctx, { salesTokens });
-}
-
-export function resolveV1FolderUrls({ ctx, payload }) {
-  const parentIds = asArray(payload.parent_ids || payload.folder_ids || payload.folder_id);
-  return [
-    ...new Set([
-      ...getV1FolderCacheUrls(ctx, parentIds),
-      ...getManageFolderCacheUrls(ctx, parentIds),
-      ...getManageShareCacheUrls(ctx),
-    ]),
+  const scopes = [
+    ...getManageFileCacheUrls(),
+    ...getManageFolderDetailCacheUrls(null, folderIds),
   ];
+  if (SOFT_DELETE_FILE_EVENTS.has(event?.event_type)) {
+    scopes.push(...getManageTrashCacheUrls());
+  }
+  return [...new Set(scopes)];
 }
 
-export function resolveV1FileUrls({ ctx, baseUrl, payload }) {
-  const fileIds = payload.file_id ? [payload.file_id] : [];
+export function resolveAdminOrderUrls() {
+  return getManageOrderCacheUrls();
+}
+
+export function resolveSalesOrderUrls() {
+  return getSalesOrderCacheUrls();
+}
+
+export function resolveV1FolderUrls({ event } = {}) {
+  const scopes = [
+    CACHE_SCOPES.V1_FOLDERS,
+    ...getManageFolderCacheUrls(),
+    ...getManageShareCacheUrls(),
+  ];
+  if (SOFT_DELETE_FOLDER_EVENTS.has(event?.event_type)) {
+    scopes.push(...getManageTrashCacheUrls());
+  }
+  return [...new Set(scopes)];
+}
+
+export function resolveV1FileUrls({ event, payload = {} } = {}) {
   const folderIds = asArray(payload.folder_ids || payload.folder_id);
-  const urls = new Set([
-    ...getV1FileCacheUrls(ctx),
-    ...getManageFileCacheUrls(ctx),
-    ...getV1FolderDetailCacheUrls(ctx, folderIds),
-    ...getManageFolderDetailCacheUrls(ctx, folderIds),
-    ...getManageFileDetailCacheUrls(ctx, fileIds),
-  ]);
-  if (payload.file_id) urls.add(`${baseUrl}/api/v1/files/${payload.file_id}`);
-  return [...urls];
-}
-
-export async function resolveSpaceUrls({ db, ctx, event, payload, state }) {
-  const salesTokens = await getMemoizedAllSalespersonAccessTokens(db, state);
-  const spaceId = payload.space_id || event.aggregate_id || null;
-  return [
-    ...new Set([
-      ...getManageSpaceCacheUrls(ctx, {
-        spaceId,
-        parentId: payload.parent_id || null,
-        productIds: asArray(payload.product_ids || payload.product_id),
-      }),
-      ...getSalesSpaceCacheUrls(ctx, { salesTokens, spaceId }),
-    ]),
-  ];
-}
-
-export async function resolveProductUrls({ db, ctx, event, payload, state }) {
-  const salesTokens = await getMemoizedAllSalespersonAccessTokens(db, state);
-  const productIds = asArray(payload.product_ids || payload.product_id || event.aggregate_id);
-  const urls = new Set([
-    ...getProductCacheUrls(ctx),
-    ...getSalesProductCacheUrls(ctx, { salesTokens }),
-    ...getInventoryDashboardCacheUrls(ctx),
-    CACHE_SCOPES.MANAGE_PRODUCTS,
-    CACHE_SCOPES.SALES_PRODUCTS,
-    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
-  ]);
-  for (const url of await collectProductSurfaceCacheUrls({ db, ctx, salesTokens, productIds })) {
-    urls.add(url);
-  }
-  return [...urls];
-}
-
-export async function resolveInventoryUrls({ db, ctx, event, payload, state }) {
-  const salesTokens = await getMemoizedAllSalespersonAccessTokens(db, state);
-  const purchaseOrderId = resolvePurchaseOrderId(event, payload);
-  const productIds = await resolveInventoryAffectedProductIds(db, payload);
-  const urls = new Set([
-    ...getPurchaseOrderCacheUrls(ctx, purchaseOrderId),
-    ...getOrderAnalyticsCacheUrls(ctx),
-    ...getInventoryDashboardCacheUrls(ctx),
-    ...getProductCacheUrls(ctx),
-    ...getSalesProductCacheUrls(ctx, { salesTokens }),
-    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
-    CACHE_SCOPES.MANAGE_PRODUCTS,
-    CACHE_SCOPES.SALES_PRODUCTS,
-    ...(event?.event_type === 'stocktake_adjusted'
-      ? [...getStocktakeCacheUrls(ctx), CACHE_SCOPES.MANAGE_STOCKTAKES]
+  const scopes = [
+    CACHE_SCOPES.V1_FILES,
+    ...getManageFileCacheUrls(),
+    ...(folderIds.filter((id) => id && id !== 'root').length > 0
+      ? [CACHE_SCOPES.V1_FOLDERS, CACHE_SCOPES.MANAGE_FOLDERS]
       : []),
-  ]);
-  for (const url of await collectProductSurfaceCacheUrls({ db, ctx, salesTokens, productIds })) {
-    urls.add(url);
+  ];
+  if (SOFT_DELETE_FILE_EVENTS.has(event?.event_type)) {
+    scopes.push(...getManageTrashCacheUrls());
   }
-  return [...urls];
+  return [...new Set(scopes)];
 }
 
-export async function resolvePurchaseOrderCostSurfaceUrls({ db, ctx, event, payload, state }) {
+export function resolveSpaceUrls() {
+  return [...new Set([...getManageSpaceCacheUrls(), ...getSalesSpaceCacheUrls()])];
+}
+
+export async function resolveProductUrls({ db, event, payload = {} } = {}) {
+  const productIds = asArray(payload.product_ids || payload.product_id || event?.aggregate_id);
+  const scopes = new Set([
+    CACHE_SCOPES.MANAGE_PRODUCTS,
+    ...getSalesProductCacheUrls(),
+    ...getInventoryDashboardCacheUrls(),
+  ]);
+  for (const scope of await collectProductSurfaceCacheUrls({ db, productIds })) {
+    scopes.add(scope);
+  }
+  return [...scopes];
+}
+
+export async function resolveInventoryUrls({ db, event, payload = {} } = {}) {
+  const productIds = await resolveInventoryAffectedProductIds(db, payload);
+  const scopes = new Set([
+    ...getPurchaseOrderCacheUrls(),
+    ...getOrderAnalyticsCacheUrls(),
+    ...getInventoryDashboardCacheUrls(),
+    CACHE_SCOPES.MANAGE_PRODUCTS,
+    ...getSalesProductCacheUrls(),
+    ...(event?.event_type === 'stocktake_adjusted' ? getStocktakeCacheUrls() : []),
+  ]);
+  for (const scope of await collectProductSurfaceCacheUrls({ db, productIds })) {
+    scopes.add(scope);
+  }
+  return [...scopes];
+}
+
+export async function resolvePurchaseOrderCostSurfaceUrls({ db, event, payload = {} } = {}) {
   const purchaseOrderId = resolvePurchaseOrderId(event, payload);
-  const urls = new Set([
-    ...getPurchaseOrderCacheUrls(ctx, purchaseOrderId),
-    ...getOrderAnalyticsCacheUrls(ctx),
-    ...getInventoryDashboardCacheUrls(ctx),
-    CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
+  const scopes = new Set([
+    ...getPurchaseOrderCacheUrls(),
+    ...getOrderAnalyticsCacheUrls(),
+    ...getInventoryDashboardCacheUrls(),
   ]);
 
   let productIds = asArray(payload.product_ids || payload.product_id);
@@ -274,18 +216,12 @@ export async function resolvePurchaseOrderCostSurfaceUrls({ db, ctx, event, payl
   }
 
   if (productIds.length > 0) {
-    const salesTokens = await getMemoizedAllSalespersonAccessTokens(db, state);
-    for (const url of await collectProductSurfaceCacheUrls({
-      db,
-      ctx,
-      salesTokens,
-      productIds,
-    })) {
-      urls.add(url);
+    for (const scope of await collectProductSurfaceCacheUrls({ db, productIds })) {
+      scopes.add(scope);
     }
   }
 
-  return [...urls];
+  return [...scopes];
 }
 
 // ─── 解析器注册表 ─────────────────────────────────────────

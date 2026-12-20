@@ -1,4 +1,5 @@
 import { SettingsRepository } from '../repositories/SettingsRepository.js';
+import { createDbScopedMemoryCache } from '../lib/cache/kv-cache.js';
 import { aiLogger } from './logger.js';
 import {
   AIConfigKeyMap,
@@ -13,24 +14,23 @@ import {
 const DEFAULT_CACHE_TTL_MS = 30000;
 
 /**
- * 进程/Isolate 级受控单飞快照缓存（按 DB 实例引用隔离，避免无界内存与跨测试污染）
- * @type {WeakMap<object, { data: Record<string, string>|null, expiresAt: number, inflight: Promise<Record<string, string>>|null }>}
+ * Workers 安全的按 DB 实例隔离配置快照缓存（仅存同步已解析快照与数值 epoch，严禁存放跨请求 Promise）
  */
-const aiCategorySnapshotCache = new WeakMap();
+const aiCategorySnapshotCache = createDbScopedMemoryCache({
+  defaultTtlMs: DEFAULT_CACHE_TTL_MS,
+});
 
 /**
  * 主动失效指定 DB 实例上的 AI 分类配置快照缓存
  * @param {Object} db
  */
 export function invalidateAIConfigCache(db) {
-  if (db && typeof db === 'object') {
-    aiCategorySnapshotCache.delete(db);
-  }
+  aiCategorySnapshotCache.invalidate(db);
 }
 
 /**
  * AI配置管理器
- * 支持单次分类拉取（getByCategory('ai')）+ 30s Single-Flight 缓存与分层回退（DB > 环境变量 > 默认值）
+ * 支持单次分类拉取（getByCategory('ai')）+ 30s Workers-safe 快照缓存与分层回退（DB > 环境变量 > 默认值）
  */
 export class AIConfigManager {
   constructor(db, env = {}, options = {}) {
@@ -46,7 +46,7 @@ export class AIConfigManager {
   }
 
   /**
-   * 仅当使用标准 SettingsRepository 且提供 DB 对象时共享按 DB 隔离的 Single-Flight 快照缓存
+   * 仅当使用标准 SettingsRepository 且提供 DB 对象时共享按 DB 隔离的 Workers-safe 同步快照缓存
    * @private
    */
   _canUseSharedSnapshotCache() {
@@ -58,7 +58,7 @@ export class AIConfigManager {
   }
 
   /**
-   * 单次加载并缓存 category='ai' 的全部配置快照（绝不缓存 D1 瞬态异常）
+   * 单次加载并缓存 category='ai' 的全部配置快照（绝不跨请求共享 Promise，绝不缓存 D1 瞬态异常）
    * @returns {Promise<{ values: Record<string, string>|null, failed: boolean }>}
    */
   async loadCategorySnapshot() {
@@ -67,58 +67,23 @@ export class AIConfigManager {
     }
 
     const useShared = this._canUseSharedSnapshotCache();
-    const now = Date.now();
+    let expectedVersion = 0;
     if (useShared) {
-      const entry = aiCategorySnapshotCache.get(this.db);
-      if (entry && entry.data && entry.expiresAt > now) {
-        return { values: entry.data, failed: false };
+      const cached = aiCategorySnapshotCache.get(this.db);
+      if (cached.hit) {
+        return { values: cached.value, failed: false };
       }
-      if (entry?.inflight) {
-        try {
-          const data = await entry.inflight;
-          return { values: data, failed: false };
-        } catch (err) {
-          aiLogger.warn('[AIConfigManager]', {
-            event: 'category_snapshot_inflight_failed',
-            message: err?.message || String(err),
-          });
-          return { values: null, failed: true };
-        }
-      }
-    }
-
-    const fetchPromise = Promise.resolve().then(() => this.settingsRepo.getByCategory('ai'));
-    if (useShared) {
-      const existing = aiCategorySnapshotCache.get(this.db) || {
-        data: null,
-        expiresAt: 0,
-        inflight: null,
-      };
-      existing.inflight = fetchPromise;
-      aiCategorySnapshotCache.set(this.db, existing);
+      expectedVersion = cached.version;
     }
 
     try {
-      const rawMap = (await fetchPromise) || {};
+      const rawMap = (await this.settingsRepo.getByCategory('ai')) || {};
       if (useShared) {
-        // 仅当在途请求未被 invalidateAIConfigCache 失效替换时才回填缓存，杜绝旧快照覆盖最新配置写入
-        const currentEntry = aiCategorySnapshotCache.get(this.db);
-        if (currentEntry && currentEntry.inflight === fetchPromise) {
-          aiCategorySnapshotCache.set(this.db, {
-            data: rawMap,
-            expiresAt: Date.now() + this.cacheExpiry,
-            inflight: null,
-          });
-        }
+        // 仅当读取期间未被 invalidateAIConfigCache 推进 epoch 版本时才回填缓存，杜绝旧快照覆盖最新配置写入
+        aiCategorySnapshotCache.setIfVersion(this.db, expectedVersion, rawMap, this.cacheExpiry);
       }
       return { values: rawMap, failed: false };
     } catch (err) {
-      if (useShared) {
-        const existing = aiCategorySnapshotCache.get(this.db);
-        if (existing && existing.inflight === fetchPromise) {
-          aiCategorySnapshotCache.delete(this.db);
-        }
-      }
       aiLogger.warn('[AIConfigManager]', {
         event: 'category_snapshot_failed',
         message: err?.message || String(err),

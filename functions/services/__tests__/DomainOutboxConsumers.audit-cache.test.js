@@ -239,7 +239,7 @@ describe('DomainOutboxConsumers audit and cache', () => {
     );
   });
 
-  it('invalidates sales order caches for procurement events using all salesperson tokens', async () => {
+  it('invalidates strongly-typed sales order and stats scopes for procurement events without querying salesperson access tokens', async () => {
     mocks.getAllSalespersonAccessTokens.mockResolvedValue(['sales-token-3']);
 
     await DOMAIN_OUTBOX_CONSUMERS.cache({
@@ -261,10 +261,14 @@ describe('DomainOutboxConsumers audit and cache', () => {
     const scopes = mocks.invalidateCache.mock.calls.at(-1)[0];
     expect(scopes).toEqual(
       expect.arrayContaining([
-        'api:sales:sales-token-3',
-        'api:manage:notifications'
+        'api:sales:orders',
+        'api:sales:stats',
+        'api:manage:notifications',
+        'api:sales:notifications',
       ])
     );
+    expect(scopes.join(',')).not.toContain('sales-token-3');
+    expect(mocks.getAllSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
   it('invalidates manage customer list caches for customer domain events', async () => {
@@ -290,7 +294,7 @@ describe('DomainOutboxConsumers audit and cache', () => {
     );
   });
 
-  it('invalidates salesperson order list caches for order read events using salesperson tokens', async () => {
+  it('invalidates strongly-typed sales order scope for order read events without leaking salesperson token', async () => {
     mocks.getSalespersonAccessTokens.mockResolvedValue(['sales-token-1']);
 
     await DOMAIN_OUTBOX_CONSUMERS.cache({
@@ -309,14 +313,13 @@ describe('DomainOutboxConsumers audit and cache', () => {
     });
 
     expect(mocks.invalidateCache).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        'api:sales:sales-token-1'
-      ]),
+      expect.arrayContaining(['api:sales:orders']),
       null
     );
+    expect(mocks.getSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
-  it('invalidates order, notification, and analytics caches for line fulfillment updates through the generic order mutation path', async () => {
+  it('invalidates order, notification, and analytics scopes for line fulfillment updates through the generic order mutation path', async () => {
     mocks.getSalespersonAccessTokens.mockResolvedValue(['sales-token-line']);
 
     await DOMAIN_OUTBOX_CONSUMERS.cache({
@@ -341,13 +344,16 @@ describe('DomainOutboxConsumers audit and cache', () => {
         'api:manage:orders',
         'api:manage:goods-overview',
         'api:manage:notifications',
-        'api:sales:sales-token-line'
+        'api:sales:orders',
+        'api:sales:stats',
+        'api:sales:notifications',
       ]),
       null
     );
+    expect(mocks.getSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
-  it('invalidates sales product list and detail caches for order status changes that change sellable availability', async () => {
+  it('invalidates sales product scopes for order status changes that change sellable availability', async () => {
     mocks.getSalespersonAccessTokens.mockResolvedValue(['sales-token-order']);
     mocks.getAllSalespersonAccessTokens.mockResolvedValue([
       'sales-token-order',
@@ -372,21 +378,18 @@ describe('DomainOutboxConsumers audit and cache', () => {
       baseUrl: 'https://kk.example.com',
       state: {
         invalidatedUrls: new Set(),
-        allSalesTokens: null,
-        salesTokensById: new Map(),
         refreshedReadModels: new Set(),
         readModelRefreshes: new Map(),
         services: {},
       },
     });
 
-    expect(mocks.invalidateCache).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        'api:sales:sales-token-order',
-        'api:sales:sales-token-peer'
-      ]),
-      null
+    const scopes = mocks.invalidateCache.mock.calls.at(-1)[0];
+    expect(scopes).toEqual(
+      expect.arrayContaining(['api:sales:products', 'api:sales:orders', 'api:sales:stats'])
     );
+    expect(scopes.join(',')).not.toContain('sales-token-');
+    expect(mocks.getAllSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
   it('invalidates v1 file detail and folder caches for v1 file update events', async () => {
@@ -475,7 +478,7 @@ describe('DomainOutboxConsumers audit and cache', () => {
     );
   });
 
-  it('invalidates manage and sales space caches for space file reorder events', async () => {
+  it('invalidates manage and sales space scopes for space file reorder events without token leakage', async () => {
     mocks.getAllSalespersonAccessTokens.mockResolvedValue(['sales-token-2']);
 
     await DOMAIN_OUTBOX_CONSUMERS.cache({
@@ -494,15 +497,13 @@ describe('DomainOutboxConsumers audit and cache', () => {
     });
 
     expect(mocks.invalidateCache).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        'api:manage:spaces',
-        'api:sales:sales-token-2'
-      ]),
+      expect.arrayContaining(['api:manage:spaces', 'api:sales:spaces']),
       null
     );
+    expect(mocks.getAllSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
-  it('invalidates manage and sales product caches for product events', async () => {
+  it('invalidates manage and sales product scopes for product events without token leakage', async () => {
     mocks.getAllSalespersonAccessTokens.mockResolvedValue(['sales-token-3']);
 
     await DOMAIN_OUTBOX_CONSUMERS.cache({
@@ -520,15 +521,13 @@ describe('DomainOutboxConsumers audit and cache', () => {
     });
 
     expect(mocks.invalidateCache).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        'api:manage:products',
-        'api:sales:sales-token-3'
-      ]),
+      expect.arrayContaining(['api:manage:products', 'api:sales:products']),
       null
     );
+    expect(mocks.getAllSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
-  it('invalidates product availability caches for purchase receipt events using payload product_id', async () => {
+  it('invalidates product availability and bound space scopes for purchase receipt events', async () => {
     mocks.getAllSalespersonAccessTokens.mockResolvedValue(['sales-token-receipt']);
     const db = {
       prepare: vi.fn((sql) => ({
@@ -565,13 +564,15 @@ describe('DomainOutboxConsumers audit and cache', () => {
         'api:manage:orders',
         'api:manage:products',
         'api:manage:spaces',
-        'api:sales:sales-token-receipt'
+        'api:sales:products',
+        'api:sales:spaces',
       ]),
       null
     );
+    expect(mocks.getAllSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
-  it('invalidates product availability caches for inventory receipt events by resolving variant product bindings', async () => {
+  it('invalidates product availability scopes for inventory receipt events by resolving variant product bindings', async () => {
     mocks.getAllSalespersonAccessTokens.mockResolvedValue(['sales-token-inventory']);
     const db = {
       prepare: vi.fn((sql) => ({
@@ -612,13 +613,15 @@ describe('DomainOutboxConsumers audit and cache', () => {
       expect.arrayContaining([
         'api:manage:products',
         'api:manage:spaces',
-        'api:sales:sales-token-inventory'
+        'api:sales:products',
+        'api:sales:spaces',
       ]),
       null
     );
+    expect(mocks.getAllSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
-  it('invalidates bound manage and sales space caches for product archive events', async () => {
+  it('invalidates bound manage and sales space scopes for product archive events', async () => {
     mocks.getAllSalespersonAccessTokens.mockResolvedValue(['sales-token-4']);
     const db = {
       prepare: vi.fn(() => ({
@@ -649,76 +652,48 @@ describe('DomainOutboxConsumers audit and cache', () => {
 
     expect(db.prepare).toHaveBeenCalledWith(expect.stringContaining('FROM spaces'));
     expect(mocks.invalidateCache).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        'api:manage:spaces',
-        'api:sales:sales-token-4'
-      ]),
+      expect.arrayContaining(['api:manage:spaces', 'api:sales:spaces', 'api:sales:products']),
       null
     );
+    expect(mocks.getAllSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
-  it('refreshes memoized sales tokens after salesperson cache events so later product invalidation reaches new sales sessions', async () => {
-    const state = {
-      invalidatedUrls: new Set(),
-      allSalesTokens: ['sales-token-stale'],
-      salesTokensById: new Map([['sales-1', ['sales-token-stale']]]),
-      refreshedReadModels: new Set(),
-      readModelRefreshes: new Map(),
-      services: {},
-    };
-    const db = {
-      prepare: vi.fn(() => ({
-        bind: vi.fn(() => ({
-          all: vi.fn(async () => ({
-            results: [{ id: 'space-top-2', parent_id: null }],
-          })),
-        })),
-      })),
-    };
-
-    mocks.getAllSalespersonAccessTokens.mockResolvedValue(['sales-token-fresh']);
-
+  it('invalidates manage trash scope when files or folders are soft-deleted and never touches salesperson tokens', async () => {
     await DOMAIN_OUTBOX_CONSUMERS.cache({
-      db,
-      state,
+      db: {},
       event: {
-        id: 'evt-salesperson-1',
-        event_type: 'salesperson_created',
-        aggregate_type: 'salesperson',
-        aggregate_id: 'sales-1',
-        payload_json: JSON.stringify({
-          salesperson_id: 'sales-1',
-        }),
+        id: 'evt-file-del-1',
+        event_type: 'file_deleted',
+        aggregate_type: 'file',
+        aggregate_id: 'file-1',
+        payload_json: JSON.stringify({ file_id: 'file-1', folder_id: 'folder-1' }),
       },
       baseUrl: 'https://kk.example.com',
     });
 
+    expect(mocks.invalidateCache).toHaveBeenLastCalledWith(
+      expect.arrayContaining(['api:manage:files', 'api:manage:folders', 'api:manage:trash']),
+      null
+    );
+
     await DOMAIN_OUTBOX_CONSUMERS.cache({
-      db,
-      state,
+      db: {},
       event: {
-        id: 'evt-product-archive-2',
-        event_type: 'product_archived',
-        aggregate_type: 'product',
-        aggregate_id: 'product-10',
-        payload_json: JSON.stringify({
-          product_id: 'product-10',
-        }),
+        id: 'evt-folder-del-1',
+        event_type: 'folder_deleted',
+        aggregate_type: 'folder',
+        aggregate_id: 'folder-1',
+        payload_json: JSON.stringify({ folder_id: 'folder-1' }),
       },
       baseUrl: 'https://kk.example.com',
     });
 
-    const scopes = mocks.invalidateCache.mock.calls.at(-1)[0];
-    expect(scopes).toEqual(
-      expect.arrayContaining([
-        'api:sales:sales-token-fresh'
-      ])
+    expect(mocks.invalidateCache).toHaveBeenLastCalledWith(
+      expect.arrayContaining(['api:manage:folders', 'api:manage:shares', 'api:manage:trash']),
+      null
     );
-    expect(scopes).not.toEqual(
-      expect.arrayContaining([
-        'api:sales:sales-token-stale'
-      ])
-    );
+    expect(mocks.getAllSalespersonAccessTokens).not.toHaveBeenCalled();
+    expect(mocks.getSalespersonAccessTokens).not.toHaveBeenCalled();
   });
 
   it('refreshes read models and still invalidates declarative cache scopes safely even when baseUrl is missing', async () => {

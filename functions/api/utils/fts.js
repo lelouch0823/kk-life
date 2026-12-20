@@ -1,44 +1,21 @@
-/** FTS5 表存在性缓存（模块级，跨 Repository 共享；false 结果仅短 TTL 缓存，异常不缓存） */
-const ftsCache = new Map();
-const FTS_FALSE_CACHE_TTL_MS = 30_000;
+import { clearSchemaProbeCache, hasTable } from '../../lib/db/schema-probe.js';
 
 /**
- * 清除 FTS5 缓存（测试用）
+ * 清除 FTS5 / Schema 探测缓存（测试用）
+ * @param {import('../../types/database.js').D1Database} [db]
  */
-export function clearFtsCache() {
-  ftsCache.clear();
+export function clearFtsCache(db) {
+  clearSchemaProbeCache(db);
 }
 
 /**
- * 检查 FTS5 虚拟表是否存在（带模块级缓存）
+ * 检查 FTS5 虚拟表是否存在（按 D1 实例 WeakMap 隔离缓存，瞬态错绝不缓存 false）
  * @param {import('../../types/database.js').D1Database} db
  * @param {string} tableName FTS5 表名
  * @returns {Promise<boolean>}
  */
 export async function checkFtsTable(db, tableName) {
-  const now = Date.now();
-  const cached = ftsCache.get(tableName);
-  if (cached) {
-    if (cached.exists || cached.expiresAt > now) {
-      return cached.exists;
-    }
-    ftsCache.delete(tableName);
-  }
-  try {
-    const row = await db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
-      .bind(tableName)
-      .first();
-    const exists = !!row;
-    ftsCache.set(tableName, {
-      exists,
-      expiresAt: exists ? Infinity : now + FTS_FALSE_CACHE_TTL_MS,
-    });
-    return exists;
-  } catch {
-    // 瞬态 D1 异常不缓存为 false，避免永久降级
-    return false;
-  }
+  return hasTable(db, tableName);
 }
 
 /**

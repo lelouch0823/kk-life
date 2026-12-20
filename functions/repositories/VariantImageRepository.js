@@ -18,7 +18,7 @@ const SAFE_D1_IN_CHUNK_SIZE = 90;
  * 所有读/数/排序/设主/补主图查询统一与未软删的 files 记录对齐（同时兼容 image_id 为 file.id 或 storage_key）。
  */
 const ACTIVE_VARIANT_IMAGE_FILE_JOIN =
-  'JOIN files f ON (f.id = vi.image_id OR f.storage_key = vi.image_id) AND COALESCE(f.is_deleted, 0) = 0';
+  'JOIN files f ON (f.id = vi.image_id OR f.storage_key = vi.image_id) AND f.is_deleted = 0';
 
 const isVariantImageLinkConflictError = (error) => {
   const message = String(error?.message || error || '').toLowerCase();
@@ -105,7 +105,7 @@ export class VariantImageRepository {
                WHEN NOT EXISTS (
                  SELECT 1
                  FROM variant_images vi2
-                 JOIN files f2 ON (f2.id = vi2.image_id OR f2.storage_key = vi2.image_id) AND COALESCE(f2.is_deleted, 0) = 0
+                 JOIN files f2 ON (f2.id = vi2.image_id OR f2.storage_key = vi2.image_id) AND f2.is_deleted = 0
                  WHERE vi2.variant_id = ? AND vi2.is_primary = 1
                ) THEN 1
                ELSE 0
@@ -115,7 +115,7 @@ export class VariantImageRepository {
            WHERE (
              SELECT COUNT(*)
              FROM variant_images vi_cnt
-             JOIN files f_cnt ON (f_cnt.id = vi_cnt.image_id OR f_cnt.storage_key = vi_cnt.image_id) AND COALESCE(f_cnt.is_deleted, 0) = 0
+             JOIN files f_cnt ON (f_cnt.id = vi_cnt.image_id OR f_cnt.storage_key = vi_cnt.image_id) AND f_cnt.is_deleted = 0
              WHERE vi_cnt.variant_id = ?
            ) < ?`
         )
@@ -455,7 +455,7 @@ export class VariantImageRepository {
                AND NOT EXISTS (
                  SELECT 1 FROM files f
                  WHERE (f.id = variant_images.image_id OR f.storage_key = variant_images.image_id)
-                   AND COALESCE(f.is_deleted, 0) = 0
+                   AND f.is_deleted = 0
                )`
           )
           .bind(timestamp, variantId)

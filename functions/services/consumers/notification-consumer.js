@@ -12,14 +12,11 @@ import {
   getManageNotificationCacheUrls,
 } from '../_shared/cache-urls.js';
 import {
-  createCacheContext,
-  getMemoizedSalespersonAccessTokens,
   invalidateCacheOnce,
   isOrderDomainEvent,
   isReminderDomainEvent,
   resolveCanonicalEventId,
   resolveOrderId,
-  resolveSafeCacheOrigin,
   resolveSalespersonId,
 } from './_shared.js';
 
@@ -238,7 +235,7 @@ function shouldMaterializeNotification(eventType) {
 
 // ─── 主入口 ───────────────────────────────────────────────
 
-export async function notifyOutboxEvent({ db, env, event, baseUrl, state }) {
+export async function notifyOutboxEvent({ db, env, event, state }) {
   if (!shouldMaterializeNotification(event?.event_type)) {
     return {
       skipped: true,
@@ -289,19 +286,15 @@ export async function notifyOutboxEvent({ db, env, event, baseUrl, state }) {
     dedupeKey: `${event.event_type}:${canonicalEventId}:${dedupeSuffix}`,
   });
 
-  // 严格在写库完成后按声明式 scope 失效通知缓存（不强依赖外部 baseUrl）
-  const ctx = createCacheContext(resolveSafeCacheOrigin(baseUrl));
-  const salesTokens = recipient.salespersonId
-    ? await getMemoizedSalespersonAccessTokens(db, [recipient.salespersonId], state)
-    : [];
+  // 严格在写库完成后按强类型 CACHE_SCOPES 失效通知缓存（绝不查询或泄漏 salespersons.access_token）
   const targets =
     recipient.receiver === 'sales'
       ? [
-          ...getOrderNotificationCacheUrls(ctx, { salesTokens }),
+          ...getOrderNotificationCacheUrls(),
           CACHE_SCOPES.SALES_NOTIFICATIONS,
           CACHE_SCOPES.MANAGE_NOTIFICATIONS,
         ]
-      : [...getManageNotificationCacheUrls(ctx), CACHE_SCOPES.MANAGE_NOTIFICATIONS];
+      : [...getManageNotificationCacheUrls(), CACHE_SCOPES.MANAGE_NOTIFICATIONS];
   await invalidateCacheOnce(targets, state, env || state?.env);
 
   return result;

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { CACHE_SCOPES } from '../../../_shared/cache-generation.js';
 import {
   getDashboardCacheUrls,
   getGoodsOverviewCacheUrls,
+  getManageAlbumCacheUrls,
   getManageOrderCacheUrls,
   getManageStatsCacheUrls,
   getManageNotificationCacheUrls,
@@ -9,6 +11,7 @@ import {
   getManageSalespersonCacheUrls,
   getManageSpaceCacheUrls,
   getManageTagCacheUrls,
+  getManageTrashCacheUrls,
   getOrderAndSalespersonCacheUrls,
   getOrderNotificationCacheUrls,
   getOrderAnalyticsCacheUrls,
@@ -22,105 +25,84 @@ import {
 
 const createContext = (url) => ({ req: { url } });
 
-describe('route cache url helpers', () => {
-  it('builds manage notification cache urls', () => {
-    const urls = getManageNotificationCacheUrls(
-      createContext('https://example.com/api/manage/notifications')
-    );
-    expect(urls).toContain('https://example.com/api/manage/notifications');
-    expect(urls).toContain('https://example.com/api/manage/notifications?limit=20');
+describe('route cache scope helpers (strongly-typed CACHE_SCOPES, zero /api/sales/:token/* leakage)', () => {
+  it('returns strongly-typed manage notification, share, tag, trash, and album scopes', () => {
+    const c = createContext('https://example.com/api/manage/notifications');
+    expect(getManageNotificationCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_NOTIFICATIONS]);
+    expect(getManageShareCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_SHARES]);
+    expect(getManageTagCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_TAGS]);
+    expect(getManageTrashCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_TRASH]);
+    expect(getManageAlbumCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_ALBUMS]);
   });
 
-  it('builds sales notification cache urls', () => {
-    const urls = getSalesNotificationCacheUrls(
-      createContext('https://example.com/api/sales/token/notifications'),
-      'token'
-    );
-    expect(urls).toContain('https://example.com/api/sales/token/notifications');
-    expect(urls).toContain('https://example.com/api/sales/token/notifications?limit=20');
+  it('returns strongly-typed sales scopes without ever embedding salesperson access_token', () => {
+    const c = createContext('https://example.com/api/sales/orders');
+    const secretToken = 'super-secret-salesperson-token';
+
+    const notificationScopes = getSalesNotificationCacheUrls(c, secretToken);
+    const orderScopes = getSalesOrderCacheUrls(c, { salesTokens: [secretToken] });
+    const statsScopes = getSalesStatsCacheUrls(c, { salesTokens: [secretToken] });
+    const productScopes = getSalesProductCacheUrls(c, { salesTokens: [secretToken], productId: 'prod-1' });
+    const spaceScopes = getSalesSpaceCacheUrls(c, { salesTokens: [secretToken], spaceId: 'sp-1' });
+
+    expect(notificationScopes).toEqual([CACHE_SCOPES.SALES_NOTIFICATIONS]);
+    expect(orderScopes).toEqual([CACHE_SCOPES.SALES_ORDERS]);
+    expect(statsScopes).toEqual([CACHE_SCOPES.SALES_STATS]);
+    expect(productScopes).toEqual([CACHE_SCOPES.SALES_PRODUCTS]);
+    expect(spaceScopes).toEqual([CACHE_SCOPES.SALES_SPACES]);
+
+    const combined = [
+      ...notificationScopes,
+      ...orderScopes,
+      ...statsScopes,
+      ...productScopes,
+      ...spaceScopes,
+    ].join(',');
+    expect(combined).not.toContain(secretToken);
   });
 
-  it('builds purchase order and analytics urls', () => {
+  it('returns strongly-typed purchase order, dashboard, stats, and analytics scopes', () => {
     const c = createContext('https://example.com/api/manage/purchase-orders');
-    const poUrls = getPurchaseOrderCacheUrls(c, 'po-1');
-    const analyticsUrls = getOrderAnalyticsCacheUrls(c);
+    expect(getPurchaseOrderCacheUrls(c, 'po-1')).toEqual([CACHE_SCOPES.MANAGE_PURCHASE_ORDERS]);
+    expect(getDashboardCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_DASHBOARD]);
+    expect(getManageStatsCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_STATS]);
+    expect(getGoodsOverviewCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_GOODS_OVERVIEW]);
+    expect(getManageOrderCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_ORDERS]);
+    expect(getManageSalespersonCacheUrls(c)).toEqual([CACHE_SCOPES.MANAGE_SALESPERSONS]);
+    expect(getManageSpaceCacheUrls(c, { spaceId: 'sp-1', parentId: 'p-1', productIds: ['prod-1'] })).toEqual([
+      CACHE_SCOPES.MANAGE_SPACES,
+    ]);
 
-    expect(poUrls).toContain('https://example.com/api/manage/purchase-orders/po-1');
-    expect(analyticsUrls).toContain('https://example.com/api/manage/orders');
-    expect(analyticsUrls).toContain('https://example.com/api/manage/dashboard/overview');
-    expect(analyticsUrls).toContain('https://example.com/api/manage/goods-overview/summary');
+    expect(getOrderAnalyticsCacheUrls(c)).toEqual(
+      expect.arrayContaining([
+        CACHE_SCOPES.MANAGE_ORDERS,
+        CACHE_SCOPES.MANAGE_DASHBOARD,
+        CACHE_SCOPES.MANAGE_GOODS_OVERVIEW,
+        CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
+        CACHE_SCOPES.MANAGE_PURCHASE_ORDERS,
+      ])
+    );
   });
 
-  it('builds dashboard and goods overview urls', () => {
-    const c = createContext('https://example.com/api/manage/dashboard/overview');
-    expect(getDashboardCacheUrls(c)).toContain('https://example.com/api/manage/dashboard/overview');
-    expect(getManageStatsCacheUrls(c)).toContain('https://example.com/api/manage/stats');
-    expect(getManageStatsCacheUrls(c)).toContain(
-      'https://example.com/api/manage/stats/uploads?days=30'
-    );
-    expect(getGoodsOverviewCacheUrls(c)).toContain(
-      'https://example.com/api/manage/goods-overview?sort=shortage'
-    );
-  });
-
-  it('builds manage orders cache urls', () => {
+  it('combines order, salesperson, and notification scopes without leaking tokens', () => {
     const c = createContext('https://example.com/api/manage/orders');
-    const urls = getManageOrderCacheUrls(c);
-    expect(urls).toContain('https://example.com/api/manage/orders?limit=20&page=1');
-    expect(urls).toContain('https://example.com/api/manage/orders/stats');
-  });
+    const orderAndSales = getOrderAndSalespersonCacheUrls(c, { salesTokens: ['secret-token-a'] });
+    expect(orderAndSales).toEqual(
+      expect.arrayContaining([
+        CACHE_SCOPES.MANAGE_ORDERS,
+        CACHE_SCOPES.MANAGE_DASHBOARD,
+        CACHE_SCOPES.MANAGE_SALESPERSONS,
+        CACHE_SCOPES.SALES_ORDERS,
+        CACHE_SCOPES.SALES_STATS,
+      ])
+    );
+    expect(orderAndSales.join(',')).not.toContain('secret-token-a');
 
-  it('builds share and tag cache urls', () => {
-    const c = createContext('https://example.com/api/manage/shares');
-    expect(getManageShareCacheUrls(c)).toContain(
-      'https://example.com/api/manage/shares?limit=20&page=1'
-    );
-    expect(getManageTagCacheUrls(c)).toContain('https://example.com/api/manage/tags');
-  });
-
-  it('builds salesperson and order notification cache urls', () => {
-    const c = createContext('https://example.com/api/manage/orders');
-    expect(getManageSalespersonCacheUrls(c)).toContain(
-      'https://example.com/api/manage/salespersons?limit=50&page=1'
-    );
-    expect(getOrderAndSalespersonCacheUrls(c, { salesTokens: ['token-a'] })).toContain(
-      'https://example.com/api/sales/token-a/orders?limit=20&page=1'
-    );
-
-    const notificationUrls = getOrderNotificationCacheUrls(c, { salesTokens: ['token-a'] });
-    expect(notificationUrls).toContain('https://example.com/api/manage/notifications');
-    expect(notificationUrls).toContain(
-      'https://example.com/api/sales/token-a/notifications?limit=20'
-    );
-  });
-
-  it('builds space cache urls', () => {
-    const c = createContext('https://example.com/api/manage/spaces');
-    const urls = getManageSpaceCacheUrls(c, {
-      spaceId: 'sp-1',
-      parentId: 'parent-1',
-      productIds: ['prod-1'],
-    });
-    expect(urls).toContain('https://example.com/api/manage/spaces');
-    expect(urls).toContain('https://example.com/api/manage/spaces/sp-1');
-    expect(urls).toContain('https://example.com/api/manage/spaces/sp-1/stats?days=7');
-    expect(urls).toContain('https://example.com/api/manage/spaces/parent-1/subspaces');
-    expect(urls).toContain('https://example.com/api/manage/spaces/product/prod-1');
-  });
-
-  it('builds sales cache urls', () => {
-    const c = createContext('https://example.com/api/sales/token-a/orders');
-    expect(getSalesOrderCacheUrls(c, { salesTokens: ['token-a'] })).toContain(
-      'https://example.com/api/sales/token-a/orders?limit=20&page=1'
-    );
-    expect(getSalesStatsCacheUrls(c, { salesTokens: ['token-a'] })).toContain(
-      'https://example.com/api/sales/token-a/stats'
-    );
-    expect(
-      getSalesProductCacheUrls(c, { salesTokens: ['token-a'], productId: 'prod-1' })
-    ).toContain('https://example.com/api/sales/token-a/products/prod-1');
-    expect(getSalesSpaceCacheUrls(c, { salesTokens: ['token-a'], spaceId: 'sp-1' })).toContain(
-      'https://example.com/api/sales/token-a/spaces/sp-1'
-    );
+    const notificationScopes = getOrderNotificationCacheUrls(c, { salesTokens: ['secret-token-a'] });
+    expect(notificationScopes).toEqual([
+      CACHE_SCOPES.MANAGE_NOTIFICATIONS,
+      CACHE_SCOPES.SALES_NOTIFICATIONS,
+    ]);
+    expect(notificationScopes.join(',')).not.toContain('secret-token-a');
   });
 });

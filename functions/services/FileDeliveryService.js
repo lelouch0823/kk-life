@@ -33,6 +33,7 @@ import {
   getSnapshotImageRefs,
   SalesCatalogSnapshotService,
 } from './SalesCatalogSnapshotService.js';
+import { buildActiveSellableProductClause } from './SalesCatalogPolicy.js';
 
 export const ATTACHMENT_ONLY_MIME_TYPES = new Set([
   'image/svg+xml',
@@ -282,8 +283,100 @@ async function resolveSalesFileAccessPayload(request, env) {
   }
 }
 
+async function resolveSalesJwtPayload(request, env) {
+  const salesJwt = extractRequestToken(request, { cookieName: 'sales_token' });
+  if (!salesJwt) return null;
+
+  try {
+    const payload = await verifyJWT(salesJwt, env);
+    if (payload?.type !== 'salesperson' || !payload?.sid || !payload?.id) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 构建 Tier 3 空间鉴权 SQL（文件反查驱动 `candidate_spaces` CTE，命中 `idx_spaces_cover` 与
+ * `idx_space_files_file`，彻底消除 `SCAN spaces` 全表扫描）。
+ */
+export function buildTier3SpaceAuthSql(matchBy = 'id') {
+  const candidateCte =
+    matchBy === 'storage_key'
+      ? `WITH matched_files(id) AS (
+           SELECT id
+           FROM files
+           WHERE storage_key = ? AND is_deleted = 0
+         ),
+         candidate_spaces(id) AS (
+           SELECT s.id
+           FROM spaces s
+           JOIN matched_files mf ON s.cover_file_id = mf.id
+           UNION ALL
+           SELECT sf.space_id
+           FROM space_files sf
+           JOIN matched_files mf ON sf.file_id = mf.id
+         )`
+      : `WITH candidate_spaces(id) AS (
+           SELECT id
+           FROM spaces
+           WHERE cover_file_id = ?
+           UNION ALL
+           SELECT space_id
+           FROM space_files
+           WHERE file_id = ?
+         )`;
+
+  return `${candidateCte}
+     SELECT 1
+     FROM candidate_spaces cs
+     JOIN spaces s ON s.id = cs.id
+     WHERE (s.expires_at IS NULL OR s.expires_at >= ?)
+       AND (
+         s.share_mode = 'all'
+         OR (s.share_mode = 'selected' AND EXISTS (
+           SELECT 1
+           FROM space_salesperson_shares sss
+           WHERE sss.space_id = s.id
+             AND sss.salesperson_id = ?
+         ))
+       )
+       AND (
+         s.parent_id IS NULL
+         OR EXISTS (SELECT 1 FROM spaces p0 WHERE p0.id = s.parent_id)
+       )
+       AND NOT EXISTS (
+         WITH RECURSIVE ancestor_spaces(id, parent_id, depth, expires_at, share_mode) AS (
+           SELECT p.id, p.parent_id, 1, p.expires_at, p.share_mode
+           FROM spaces p
+           WHERE p.id = s.parent_id
+           UNION ALL
+           SELECT p.id, p.parent_id, a.depth + 1, p.expires_at, p.share_mode
+           FROM spaces p
+           JOIN ancestor_spaces a ON p.id = a.parent_id
+           WHERE a.parent_id IS NOT NULL AND a.depth < ${MAX_SPACE_ANCESTOR_DEPTH}
+         )
+         SELECT 1
+         FROM ancestor_spaces a
+         WHERE (a.expires_at IS NOT NULL AND a.expires_at < ?)
+            OR NOT (
+              a.share_mode = 'all'
+              OR (a.share_mode = 'selected' AND EXISTS (
+                SELECT 1
+                FROM space_salesperson_shares sss_anc
+                WHERE sss_anc.space_id = a.id
+                  AND sss_anc.salesperson_id = ?
+              ))
+            )
+       )
+     LIMIT 1`;
+}
+
 async function checkSalesScopeForPrincipal({
   env,
+  executionCtx = null,
   fileRecord,
   matchBy,
   salespersonId,
@@ -301,12 +394,15 @@ async function checkSalesScopeForPrincipal({
     return true;
   }
 
-  // Tier 1 (0 DB): 销售端目录 KV/内存快照主图快路（严格子集加速，未命中则继续查 DB）
+  // Tier 1 (0 DB): 销售端目录 KV/内存快照（含全部在售商品图集 + 活跃变体图，严格透传 { env, executionCtx }）
   if (sharedFileCache.snapshotHit === undefined) {
     let hit = false;
     if (env?.KV) {
       try {
-        const snapshot = await new SalesCatalogSnapshotService().getSnapshot(env);
+        const snapshot = await new SalesCatalogSnapshotService().getSnapshot({
+          env,
+          executionCtx,
+        });
         const refs = getSnapshotImageRefs(snapshot);
         if (refs) {
           hit =
@@ -328,8 +424,10 @@ async function checkSalesScopeForPrincipal({
       ? 'f.storage_key = ? AND f.is_deleted = 0'
       : 'f.id = ? AND f.is_deleted = 0';
   const fileMatchValue = matchBy === 'storage_key' ? fileRecord.storage_key : fileRecord.id;
+  const sellable = await buildActiveSellableProductClause(env.DB, 'p', 'pp');
 
-  // Tier 2 (纯索引点查): variant_images / product_variants / order_files / 同 key 本人上传
+  // Tier 2 (纯索引点查 + SalesCatalogPolicy 可售真源):
+  // variant_images / product_variants 均强制校验活跃可售商品（active_variant_count > 0 且非专柜非卖品）
   const indexedMatch = await env.DB.prepare(
     `SELECT 1
      FROM files f
@@ -348,84 +446,45 @@ async function checkSalesScopeForPrincipal({
            SELECT 1
            FROM variant_images vi
            JOIN product_variants pv ON pv.id = vi.variant_id AND pv.status = 'active'
+           JOIN products p ON p.id = pv.product_id
+           JOIN product_projection pp ON pp.product_id = p.id
            WHERE vi.image_id IN (f.id, f.storage_key)
+             AND ${sellable.clause}
          )
          OR EXISTS (
            SELECT 1
            FROM product_variants pv
+           JOIN products p ON p.id = pv.product_id
+           JOIN product_projection pp ON pp.product_id = p.id
            WHERE pv.status = 'active'
              AND pv.image_id IN (f.id, f.storage_key)
+             AND ${sellable.clause}
          )
        )
      LIMIT 1`
   )
-    .bind(fileMatchValue, salespersonId, salespersonId)
+    .bind(
+      fileMatchValue,
+      salespersonId,
+      salespersonId,
+      ...sellable.params,
+      ...sellable.params
+    )
     .first();
   if (indexedMatch) return true;
 
-  // Tier 3 (空间授权): 仅在索引点查未命中时执行 spaces + ancestor_spaces 检查
-  const spaceMatch = await env.DB.prepare(
-    `SELECT 1
-     FROM files f
-     WHERE ${fileMatchPredicate}
-       AND EXISTS (
-         SELECT 1
-         FROM spaces s
-         WHERE (s.expires_at IS NULL OR s.expires_at >= ?)
-           AND (
-             s.share_mode = 'all'
-             OR (s.share_mode = 'selected' AND EXISTS (
-               SELECT 1
-               FROM space_salesperson_shares sss
-               WHERE sss.space_id = s.id
-                 AND sss.salesperson_id = ?
-             ))
-           )
-           AND (
-             s.parent_id IS NULL
-             OR EXISTS (SELECT 1 FROM spaces p0 WHERE p0.id = s.parent_id)
-           )
-           AND NOT EXISTS (
-             WITH RECURSIVE ancestor_spaces(id, parent_id, depth, expires_at, share_mode) AS (
-               SELECT p.id, p.parent_id, 1, p.expires_at, p.share_mode
-               FROM spaces p
-               WHERE p.id = s.parent_id
-               UNION ALL
-               SELECT p.id, p.parent_id, a.depth + 1, p.expires_at, p.share_mode
-               FROM spaces p
-               JOIN ancestor_spaces a ON p.id = a.parent_id
-               WHERE a.parent_id IS NOT NULL AND a.depth < ${MAX_SPACE_ANCESTOR_DEPTH}
-             )
-             SELECT 1
-             FROM ancestor_spaces a
-             WHERE (a.expires_at IS NOT NULL AND a.expires_at < ?)
-                OR NOT (
-                  a.share_mode = 'all'
-                  OR (a.share_mode = 'selected' AND EXISTS (
-                    SELECT 1
-                    FROM space_salesperson_shares sss_anc
-                    WHERE sss_anc.space_id = a.id
-                      AND sss_anc.salesperson_id = ?
-                  ))
-                )
-           )
-           AND (
-             s.cover_file_id = f.id
-             OR EXISTS (
-               SELECT 1
-               FROM space_files sf
-               WHERE sf.space_id = s.id
-                 AND sf.file_id = f.id
-             )
-           )
-       )
-     LIMIT 1`
-  )
-    .bind(fileMatchValue, nowMs, salespersonId, nowMs, salespersonId)
+  // Tier 3 (文件反查驱动空间授权): 命中 idx_spaces_cover / idx_space_files_file，彻底消灭 SCAN spaces
+  const spaceSql = buildTier3SpaceAuthSql(matchBy);
+  const spaceBindings =
+    matchBy === 'storage_key'
+      ? [fileRecord.storage_key, nowMs, salespersonId, nowMs, salespersonId]
+      : [fileRecord.id, fileRecord.id, nowMs, salespersonId, nowMs, salespersonId];
+  const spaceMatch = await env.DB.prepare(spaceSql)
+    .bind(...spaceBindings)
     .first();
   if (spaceMatch) return true;
 
-  // Tier 4 (最终兜底): products.images JSON 全扫描，结果在单次请求内跨凭据复用
+  // Tier 4 (最终兜底 + SalesCatalogPolicy 可售真源): products.images JSON 检查，结果在单次请求内跨凭据复用
   if (sharedFileCache.productImagesHit === undefined) {
     const productImgMatch = await env.DB.prepare(
       `SELECT 1
@@ -435,7 +494,7 @@ async function checkSalesScopeForPrincipal({
            SELECT 1
            FROM products p
            JOIN product_projection pp ON pp.product_id = p.id
-           WHERE pp.active_variant_count > 0
+           WHERE ${sellable.clause}
              AND p.images IS NOT NULL
              AND (instr(p.images, f.storage_key) > 0 OR instr(p.images, f.id) > 0)
              AND json_valid(p.images)
@@ -447,7 +506,7 @@ async function checkSalesScopeForPrincipal({
          )
        LIMIT 1`
     )
-      .bind(fileMatchValue)
+      .bind(fileMatchValue, ...sellable.params)
       .first();
     sharedFileCache.productImagesHit = Boolean(productImgMatch);
   }
@@ -483,7 +542,9 @@ async function isSalespersonAuthorizedForFile(
   fileRecord,
   matchBy = 'id',
   cachedSalesUser = null,
-  salesFilePayload = null
+  salesFilePayload = null,
+  salesJwtPayload = null,
+  executionCtx = null
 ) {
   if (!env?.DB || !fileRecord) return false;
   const nowMs = Date.now();
@@ -524,6 +585,7 @@ async function isSalespersonAuthorizedForFile(
           }
           const allowed = await checkSalesScopeForPrincipal({
             env,
+            executionCtx,
             fileRecord,
             matchBy,
             salespersonId: scopedSalespersonId,
@@ -552,6 +614,7 @@ async function isSalespersonAuthorizedForFile(
       if (sessionOk) {
         const allowed = await checkSalesScopeForPrincipal({
           env,
+          executionCtx,
           fileRecord,
           matchBy,
           salespersonId: salesFilePayload.sub,
@@ -568,6 +631,7 @@ async function isSalespersonAuthorizedForFile(
   if (cachedSalesUser?.id) {
     const allowed = await checkSalesScopeForPrincipal({
       env,
+      executionCtx,
       fileRecord,
       matchBy,
       salespersonId: cachedSalesUser.id,
@@ -591,6 +655,7 @@ async function isSalespersonAuthorizedForFile(
             if (canSales) {
               const allowed = await checkSalesScopeForPrincipal({
                 env,
+                executionCtx,
                 fileRecord,
                 matchBy,
                 salespersonId: effectiveUser.id,
@@ -602,31 +667,29 @@ async function isSalespersonAuthorizedForFile(
           }
         }
       } catch {
-        // fallback to legacy sales_token
+        // fallback to pre-verified sales_token
       }
     }
   }
 
-  const salesJwt = extractRequestToken(request, { cookieName: 'sales_token' });
-  if (!salesJwt) return false;
+  if (!salesJwtPayload) return false;
 
   try {
-    const payload = await verifyJWT(salesJwt, env);
-    if (payload.type !== 'salesperson' || !payload.sid) return false;
-    const tokenVersion = Number(payload.ver ?? 0);
+    const tokenVersion = Number(salesJwtPayload.ver ?? 0);
     const sessionOk = await verifyActiveSalespersonSession(env, {
-      salespersonId: payload.id,
+      salespersonId: salesJwtPayload.id,
       tokenVersion,
-      sessionId: payload.sid,
+      sessionId: salesJwtPayload.sid,
       nowMs,
     });
     if (!sessionOk) return false;
 
     return await checkSalesScopeForPrincipal({
       env,
+      executionCtx,
       fileRecord,
       matchBy,
-      salespersonId: payload.id,
+      salespersonId: salesJwtPayload.id,
       nowMs,
       sharedFileCache,
     });
@@ -635,25 +698,25 @@ async function isSalespersonAuthorizedForFile(
   }
 }
 
-async function resolveAuthorizedDelivery(request, env, fileId) {
+async function resolveAuthorizedDelivery(request, env, fileId, executionCtx = null) {
   // 1. 匿名零凭据请求直接返 401，消除私有文件/SHA-256 存在性 Oracle（CAT-07）
   if (!hasAnyRequestCredential(request)) {
     return { error: buildErrorResponse('Unauthorized', 401) };
   }
 
-  // 2. 先校验凭据结构合法性（无效/伪造凭据绝不因查不到 DB 而泄露 404）
-  const [publicPayload, salesFilePayload, adminPrincipal] = await Promise.all([
+  // 2. 查库前统一完成全部凭据验签（含 sales_token JWT 验签前置，杜绝伪造 Cookie 触发 D1 读放大）
+  const [publicPayload, salesFilePayload, adminPrincipal, salesJwtPayload] = await Promise.all([
     resolvePublicAccessPayload(request, env, fileId),
     resolveSalesFileAccessPayload(request, env),
     resolveAdminPrincipal(request, env),
+    resolveSalesJwtPayload(request, env),
   ]);
 
   if (adminPrincipal?.error) {
     return { error: adminPrincipal.error };
   }
 
-  const hasSalesJwt = Boolean(extractRequestToken(request, { cookieName: 'sales_token' }));
-  if (!publicPayload && !salesFilePayload && !adminPrincipal && !hasSalesJwt) {
+  if (!publicPayload && !salesFilePayload && !adminPrincipal && !salesJwtPayload) {
     return { error: buildErrorResponse('Unauthorized', 401) };
   }
 
@@ -714,7 +777,9 @@ async function resolveAuthorizedDelivery(request, env, fileId) {
     fileRecord,
     matchBy,
     adminPrincipal?.type === 'sales_candidate' ? adminPrincipal.user : null,
-    salesFilePayload
+    salesFilePayload,
+    salesJwtPayload,
+    executionCtx
   );
   if (salesOk) {
     return { access: { type: 'sales' }, fileRecord };
@@ -832,6 +897,8 @@ function computeContentRangeHeader(objectRange, totalSize) {
  */
 export async function handleFileDeliveryRequest(context) {
   const { request, env, params } = context;
+  const executionCtx =
+    context?.executionCtx || (typeof context?.waitUntil === 'function' ? context : null);
   const method = String(request?.method || 'GET').toUpperCase();
 
   if (method !== 'GET' && method !== 'HEAD') {
@@ -844,7 +911,7 @@ export async function handleFileDeliveryRequest(context) {
     return buildErrorResponse('Unauthorized', 401);
   }
 
-  const authResult = await resolveAuthorizedDelivery(request, env, fileId);
+  const authResult = await resolveAuthorizedDelivery(request, env, fileId, executionCtx);
   if (authResult.error) return authResult.error;
 
   const { access, fileRecord } = authResult;

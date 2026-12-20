@@ -3,19 +3,20 @@
  * ====================================================
  *
  * 将销售端高频聚合/检索（默认筛选分面、`/suggest` 发现态与实时联想、拼音召回、全维度查询）
- * 从每请求数千行 D1 扫描收敛到 KV 共享版本化快照 + 15s Isolate 单条目内存缓存，并支持下发
- * 脱敏精简版 `toClientCatalogIndex()` 供前端 IndexedDB 离线/本地缓存消费：
+ * 及文件分发 Tier 1 全商品/变体图集引用白名单，从每请求数千行 D1 扫描收敛到统一的 Workers-safe
+ * 版本化 KV + Isolate 有界同步内存缓存（`createVersionedKvCache`）：
  *
  * - KV Key: `sales:catalog:snapshot:v2:g:${generation}`（绑定 `CACHE_SCOPES.SALES_PRODUCTS` 代际号）
- * - KV TTL: 600s；Isolate 内存 TTL: 15s（严格单条目有界缓存，不随请求无限增长）
+ * - KV TTL: 600s；Isolate 内存 TTL: 15s（严禁模块级保存任何跨请求 Promise/thenable）
+ * - 强制透传 `{ env, executionCtx }`，非关键 KV 回填一律走双层兜底 `safeWaitUntil` 异步落盘
  * - 字段白名单：仅包含销售端展示与检索必要字段，绝不包含 `cost_price`、`supplier_sku`、`suggested_purchase_price` 等内部采购字段
  * - 优雅降级：KV 缺失、KV 读写抛错、或序列化超过 4MiB 上限时静默返回 `null`，由调用方透明回退 D1 查询，绝不缓存异常状态
  *
  * @module services/SalesCatalogSnapshotService
  */
 
-import { CACHE_SCOPES, getCacheGeneration } from '../lib/hono/_shared/cache-generation.js';
-import { safeWaitUntil } from '../lib/async/wait-until.js';
+import { CACHE_SCOPES } from '../lib/hono/_shared/cache-generation.js';
+import { createVersionedKvCache, normalizeCacheRuntime } from '../lib/cache/kv-cache.js';
 import { parseJsonArray } from '../api/utils/json.js';
 import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
@@ -28,7 +29,10 @@ import {
   queryCatalogFromSnapshot,
   resolvePinyinRecallFromSnapshot,
 } from '../../shared/utils/sales-catalog-query.js';
-import { hasProjectionBoutiqueVmColumn } from './SalesCatalogPolicy.js';
+import {
+  buildActiveSellableProductClause,
+  hasProjectionBoutiqueVmColumn,
+} from './SalesCatalogPolicy.js';
 
 const SNAPSHOT_KEY_PREFIX = 'sales:catalog:snapshot:v2:g:';
 const SNAPSHOT_KV_TTL_SECONDS = 600;
@@ -36,161 +40,88 @@ const SNAPSHOT_MEMORY_TTL_MS = 15_000;
 const SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024;
 const SNAPSHOT_PRODUCT_LIMIT = 6000;
 
-// 严格单条目 Isolate 内存缓存：{ key: string, snapshot: object, expiresAt: number } | null
-let memoryEntry = null;
-// 严格单条目冷建去重 Promise：{ key: string, promise: Promise<object | null> } | null
-let inFlightBuild = null;
-// 按快照对象引用懒缓存主图引用集合，供 FileDeliveryService Tier 1 零 DB 短路使用
-const snapshotPrimaryImageRefsCache = new WeakMap();
+const snapshotCache = createVersionedKvCache({
+  keyPrefix: SNAPSHOT_KEY_PREFIX,
+  scopes: [CACHE_SCOPES.SALES_PRODUCTS],
+  kvTtlSeconds: SNAPSHOT_KV_TTL_SECONDS,
+  memoryTtlMs: SNAPSHOT_MEMORY_TTL_MS,
+  maxBytes: SNAPSHOT_MAX_BYTES,
+  maxMemoryEntries: 1,
+  requireKv: true,
+  validate: (cached) => Boolean(cached && Array.isArray(cached.items) && Array.isArray(cached.categories)),
+  label: 'sales-catalog-snapshot-put',
+});
+
+// 按快照对象引用懒缓存全部在售商品图集与活跃变体图引用集合，供 FileDeliveryService Tier 1 零 DB 短路使用
+const snapshotImageRefsCache = new WeakMap();
+
+function addNormalizedImageRef(refs, rawRef) {
+  const raw = typeof rawRef === 'string' ? rawRef.trim() : '';
+  if (!raw) return;
+  refs.add(raw);
+  if (raw.startsWith('/file/')) {
+    const stripped = raw.slice(6).trim();
+    if (stripped) refs.add(stripped);
+  }
+}
 
 /**
- * 从销售快照提取主图引用集合（含原始值与剥离 `/file/` 前缀值）。
- * 仅作为在售商品主图的严格子集加速判断，未命中时调用方必须回退 DB 全链路鉴权。
+ * 从销售快照提取全部在售商品图集与活跃变体图引用集合（含原始值与剥离 `/file/` 前缀值）。
+ * 仅作为在售商品素材的严格子集加速判断，未命中时调用方必须回退 DB 全链路鉴权。
  */
 export function getSnapshotImageRefs(snapshot) {
   if (!snapshot || !Array.isArray(snapshot.items)) return null;
-  const cached = snapshotPrimaryImageRefsCache.get(snapshot);
+  const cached = snapshotImageRefsCache.get(snapshot);
   if (cached) return cached;
   const refs = new Set();
-  for (const item of snapshot.items) {
-    const raw = typeof item?.primaryImage === 'string' ? item.primaryImage.trim() : '';
-    if (!raw) continue;
-    refs.add(raw);
-    if (raw.startsWith('/file/')) {
-      const stripped = raw.slice(6).trim();
-      if (stripped) refs.add(stripped);
+  if (Array.isArray(snapshot.imageRefs)) {
+    for (const ref of snapshot.imageRefs) {
+      addNormalizedImageRef(refs, ref);
     }
   }
-  snapshotPrimaryImageRefsCache.set(snapshot, refs);
+  for (const item of snapshot.items) {
+    addNormalizedImageRef(refs, item?.primaryImage);
+  }
+  snapshotImageRefsCache.set(snapshot, refs);
   return refs;
 }
 
-/** 测试隔离：清空 Isolate 内快照缓存 */
+/** 测试隔离：清空 Isolate 内快照缓存与写租约 */
 export function resetSalesCatalogSnapshotCache() {
-  memoryEntry = null;
-  inFlightBuild = null;
-}
-
-function measureUtf8Bytes(text) {
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(text).length;
-  }
-  return String(text || '').length * 2;
+  snapshotCache.reset();
 }
 
 export class SalesCatalogSnapshotService {
   /**
    * 获取当前代际的销售端目录只读快照。
-   * 仅当 `env.KV` 可用且 `product_projection.is_boutique_vm` 列已就绪时启用；
-   * 任意 KV/D1 异常或超体积时返回 `null`，由调用方回退 D1 查询。
+   * 支持透传 `{ env, executionCtx }`、Hono `c` 或 Cloudflare Pages `context`，
+   * 非关键 KV 回填一律通过双层兜底 `safeWaitUntil` 异步落盘，消除冷启动同步阻塞。
    *
-   * @param {import('hono').Context | { env?: any, DB?: any, KV?: any }} contextOrEnv
-   * @returns {Promise<{ generation: string, builtAt: number, items: Array<object>, categories: Array<object> } | null>}
+   * @param {import('hono').Context | { env?: any, executionCtx?: any, waitUntil?: Function, DB?: any, KV?: any }} contextOrEnv
+   * @returns {Promise<{ generation: string, builtAt: number, items: Array<object>, categories: Array<object>, imageRefs?: Array<string> } | null>}
    */
   async getSnapshot(contextOrEnv) {
-    const env = contextOrEnv?.env || contextOrEnv;
+    const { env, executionCtx } = normalizeCacheRuntime(contextOrEnv);
     if (!env?.KV || !env?.DB || typeof env.DB.prepare !== 'function') {
       return null;
     }
 
-    let generation;
-    try {
-      generation = await getCacheGeneration(env, CACHE_SCOPES.SALES_PRODUCTS);
-    } catch {
-      return null;
-    }
-
-    const key = `${SNAPSHOT_KEY_PREFIX}${generation}`;
-    const now = Date.now();
-
-    // 1. 命中 Isolate 单条目内存缓存（15s）
-    if (memoryEntry && memoryEntry.key === key && memoryEntry.expiresAt > now) {
-      return memoryEntry.snapshot;
-    }
-
-    // 2. 查 KV 共享快照
-    try {
-      const cached = await env.KV.get(key, 'json');
-      if (cached && Array.isArray(cached.items) && Array.isArray(cached.categories)) {
-        memoryEntry = {
-          key,
-          snapshot: cached,
-          expiresAt: now + SNAPSHOT_MEMORY_TTL_MS,
-        };
-        return cached;
-      }
-    } catch {
-      // KV 读取异常时静默降级至 D1，且不缓存异常态
-      return null;
-    }
-
-    // 3. KV 未命中：单条目 singleflight 防止冷启动并发重复构建快照
-    if (inFlightBuild && inFlightBuild.key === key) {
-      return inFlightBuild.promise;
-    }
-
-    const buildPromise = (async () => {
-      const hasBoutiqueVm = await hasProjectionBoutiqueVmColumn(env.DB);
-      if (!hasBoutiqueVm) {
-        return null;
-      }
-
-      let snapshot;
-      try {
-        snapshot = await this._buildSnapshotFromDb(env.DB, generation);
-      } catch {
-        return null;
-      }
-
-      if (!snapshot) return null;
-
-      // 4. 校验体积上限（<= 4 MiB），超限时直接放弃缓存并回退
-      let serialized;
-      try {
-        serialized = JSON.stringify(snapshot);
-      } catch {
-        return null;
-      }
-
-      if (measureUtf8Bytes(serialized) > SNAPSHOT_MAX_BYTES) {
-        return null;
-      }
-
-      memoryEntry = {
-        key,
-        snapshot,
-        expiresAt: Date.now() + SNAPSHOT_MEMORY_TTL_MS,
-      };
-
-      const putTask = () =>
-        env.KV.put(key, serialized, {
-          expirationTtl: SNAPSHOT_KV_TTL_SECONDS,
-        });
-
-      if (contextOrEnv?.env) {
-        safeWaitUntil(contextOrEnv, putTask, 'sales-catalog-snapshot-put');
-      } else {
-        try {
-          await putTask();
-        } catch {
-          // KV 写入失败不影响本次请求返回
+    return snapshotCache.get({
+      env,
+      executionCtx,
+      build: async ({ generation }) => {
+        const hasBoutiqueVm = await hasProjectionBoutiqueVmColumn(env.DB);
+        if (!hasBoutiqueVm) {
+          return null;
         }
-      }
-
-      return snapshot;
-    })().finally(() => {
-      if (inFlightBuild && inFlightBuild.promise === buildPromise) {
-        inFlightBuild = null;
-      }
+        return this._buildSnapshotFromDb(env.DB, generation);
+      },
     });
-
-    inFlightBuild = { key, promise: buildPromise };
-    return buildPromise;
   }
 
   /**
    * 导出下发给前端 IndexedDB 的安全只读目录索引：
-   * 剥离 `alertThreshold` 原始运营阈值，仅保留脱敏布尔标记 `isLowStock`，确保零敏感字段暴露。
+   * 剥离 `alertThreshold` 原始运营阈值与服务端 `imageRefs` 鉴权索引，仅保留脱敏布尔标记 `isLowStock`，确保零敏感字段暴露。
    */
   toClientCatalogIndex(snapshot) {
     if (!snapshot || !Array.isArray(snapshot.items)) {
@@ -213,7 +144,9 @@ export class SalesCatalogSnapshotService {
   }
 
   async _buildSnapshotFromDb(db, generation) {
-    const [productsRes, pcRes, categoriesRes] = await Promise.all([
+    const sellable = await buildActiveSellableProductClause(db, 'p', 'pp');
+
+    const [productsRes, pcRes, categoriesRes, variantImagesRes] = await Promise.all([
       db
         .prepare(
           `SELECT
@@ -234,8 +167,7 @@ export class SalesCatalogSnapshotService {
              COALESCE(pp.recommended_weight, 30) AS weight
            FROM products p
            JOIN product_projection pp ON pp.product_id = p.id
-           WHERE pp.active_variant_count > 0
-             AND pp.is_boutique_vm = 0
+           WHERE ${sellable.clause}
            ORDER BY
              CASE WHEN COALESCE(pp.total_available, COALESCE(pp.total_stock, 0)) > 0 THEN 0 ELSE 1 END ASC,
              CASE WHEN p.images IS NOT NULL AND p.images != '[]' AND p.images != '' THEN 0 ELSE 1 END ASC,
@@ -243,15 +175,17 @@ export class SalesCatalogSnapshotService {
              p.updated_at DESC
            LIMIT ${SNAPSHOT_PRODUCT_LIMIT + 1}`
         )
+        .bind(...sellable.params)
         .all(),
       db
         .prepare(
           `SELECT pc.product_id, pc.category_id
            FROM product_categories pc
+           JOIN products p ON p.id = pc.product_id
            JOIN product_projection pp ON pp.product_id = pc.product_id
-           WHERE pp.active_variant_count > 0
-             AND pp.is_boutique_vm = 0`
+           WHERE ${sellable.clause}`
         )
+        .bind(...sellable.params)
         .all()
         .catch(() => ({ results: [] })),
       db
@@ -260,6 +194,31 @@ export class SalesCatalogSnapshotService {
            FROM categories
            ORDER BY sort_order ASC, name COLLATE NOCASE`
         )
+        .all()
+        .catch(() => ({ results: [] })),
+      db
+        .prepare(
+          `SELECT DISTINCT image_ref FROM (
+             SELECT pv.image_id AS image_ref
+             FROM product_variants pv
+             JOIN products p ON p.id = pv.product_id
+             JOIN product_projection pp ON pp.product_id = p.id
+             WHERE pv.status = 'active'
+               AND pv.image_id IS NOT NULL
+               AND TRIM(pv.image_id) != ''
+               AND ${sellable.clause}
+             UNION
+             SELECT vi.image_id AS image_ref
+             FROM variant_images vi
+             JOIN product_variants pv ON pv.id = vi.variant_id AND pv.status = 'active'
+             JOIN products p ON p.id = pv.product_id
+             JOIN product_projection pp ON pp.product_id = p.id
+             WHERE vi.image_id IS NOT NULL
+               AND TRIM(vi.image_id) != ''
+               AND ${sellable.clause}
+           )`
+        )
+        .bind(...sellable.params, ...sellable.params)
         .all()
         .catch(() => ({ results: [] })),
     ]);
@@ -278,6 +237,7 @@ export class SalesCatalogSnapshotService {
       catIdsByProductId.get(row.product_id).push(row.category_id);
     }
 
+    const imageRefSet = new Set();
     const items = [];
     for (const row of productRows) {
       if (!row?.id) continue;
@@ -288,6 +248,15 @@ export class SalesCatalogSnapshotService {
       const availableNum = Math.max(0, Number(row.available || 0));
       const alertThresholdNum = Number(row.alert_threshold ?? 10);
       const weightNum = Number(row.weight ?? 30);
+
+      // Tier 1 扩面：收集该在售商品的全部图集引用（不仅是主图 images[0]）
+      if (Array.isArray(images)) {
+        for (const img of images) {
+          if (typeof img === 'string' && img.trim()) {
+            imageRefSet.add(img.trim());
+          }
+        }
+      }
 
       // 严格字段白名单：绝不包含 cost_price / supplier_sku / suggested_purchase_price 等采购成本字段
       const hasImages = Array.isArray(images) && images.length > 0;
@@ -312,6 +281,14 @@ export class SalesCatalogSnapshotService {
       });
     }
 
+    // Tier 1 扩面：合并全部在售商品的活跃变体图引用（product_variants.image_id + variant_images.image_id）
+    for (const row of variantImagesRes?.results || []) {
+      const ref = typeof row?.image_ref === 'string' ? row.image_ref.trim() : '';
+      if (ref) {
+        imageRefSet.add(ref);
+      }
+    }
+
     const categories = (categoriesRes?.results || [])
       .filter((row) => row?.id && row?.name)
       .map((row) => ({
@@ -326,6 +303,7 @@ export class SalesCatalogSnapshotService {
       builtAt: Date.now(),
       items,
       categories,
+      imageRefs: [...imageRefSet],
     };
   }
 
@@ -349,6 +327,7 @@ export class SalesCatalogSnapshotService {
     const hasAlphaNum = /[a-zA-Z0-9]/.test(normToken);
     const term = buildContainsPattern(trimmed);
     const normTerm = normToken ? buildContainsPattern(normToken) : '';
+    const sellable = await buildActiveSellableProductClause(db, 'p', 'pp');
 
     const ftsPromise = (async () => {
       try {
@@ -362,11 +341,10 @@ export class SalesCatalogSnapshotService {
              FROM products p
              JOIN product_projection pp ON pp.product_id = p.id
              WHERE p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)
-               AND pp.active_variant_count > 0
-               AND pp.is_boutique_vm = 0
+               AND ${sellable.clause}
              LIMIT 500`
           )
-          .bind(`"${sanitized}"*`)
+          .bind(`"${sanitized}"*`, ...sellable.params)
           .all();
         return res?.results || [];
       } catch {
@@ -379,14 +357,14 @@ export class SalesCatalogSnapshotService {
           .prepare(
             `SELECT DISTINCT pv.product_id
              FROM product_variants pv
+             JOIN products p ON p.id = pv.product_id
              JOIN product_projection pp ON pp.product_id = pv.product_id
              WHERE pv.status = 'active'
-               AND pp.active_variant_count > 0
-               AND pp.is_boutique_vm = 0
+               AND ${sellable.clause}
                AND (pv.sku LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.variant_code LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.supplier_sku LIKE ? ${LIKE_ESCAPE_CLAUSE})
              LIMIT 200`
           )
-          .bind(term, term, term)
+          .bind(...sellable.params, term, term, term)
           .all()
           .then((res) => res?.results || [])
           .catch(() => [])
@@ -398,14 +376,14 @@ export class SalesCatalogSnapshotService {
             .prepare(
               `SELECT DISTINCT vuc.product_id
                FROM variant_upstream_codes vuc
+               JOIN products p ON p.id = vuc.product_id
                JOIN product_projection pp ON pp.product_id = vuc.product_id
                WHERE vuc.status = 'active'
-                 AND pp.active_variant_count > 0
-                 AND pp.is_boutique_vm = 0
+                 AND ${sellable.clause}
                  AND (vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
                LIMIT 200`
             )
-            .bind(normTerm, normTerm)
+            .bind(...sellable.params, normTerm, normTerm)
             .all()
             .then((res) => res?.results || [])
             .catch(() => [])

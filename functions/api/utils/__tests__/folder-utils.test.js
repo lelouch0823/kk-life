@@ -80,7 +80,7 @@ describe('Folder Utils', () => {
       expect(sql).toContain('UPDATE files');
       expect(sql).toContain('SET folder_id = ?, updated_at = ?');
       expect(sql).toContain('WHERE id IN (?,?)');
-      expect(sql).toContain('AND (is_deleted IS NULL OR is_deleted = 0)');
+      expect(sql).toContain('AND is_deleted = 0');
       expect(statement.bind).toHaveBeenCalledWith(
         'folder-a',
         expect.any(Number),

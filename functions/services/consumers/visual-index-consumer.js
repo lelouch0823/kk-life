@@ -54,7 +54,7 @@ async function resolveIndexableFileIds(db, candidateFileIds) {
           `SELECT id
            FROM files
            WHERE id IN (SELECT value FROM json_each(?))
-             AND COALESCE(is_deleted, 0) = 0
+             AND is_deleted = 0
              AND COALESCE(storage_key, '') <> ''
              AND LOWER(storage_key) NOT LIKE 'http://%'
              AND LOWER(storage_key) NOT LIKE 'https://%'`

@@ -382,7 +382,7 @@ export class OrderStatsRepository {
             SELECT ${chinaDateExpr()} as date, COUNT(*) as count
             FROM folders
             WHERE is_public = 1
-              AND (is_deleted IS NULL OR is_deleted = 0)
+              AND is_deleted = 0
               AND created_at >= ?
             GROUP BY date
             ORDER BY date ASC

@@ -17,6 +17,7 @@ import {
   NON_SELLABLE_CATEGORY_NAMES,
 } from '../../shared/utils/category-taxonomy.js';
 import { chunkArray } from '../lib/db/batch.js';
+import { hasColumns, hasTable } from '../lib/db/schema-probe.js';
 import { BadRequestError } from '../lib/hono/errors.js';
 
 export const NON_SELLABLE_CATEGORY_TOKENS = Object.freeze([
@@ -26,43 +27,12 @@ export const NON_SELLABLE_CATEGORY_TOKENS = Object.freeze([
 const NON_SELLABLE_SEED_JSON = JSON.stringify(NON_SELLABLE_CATEGORY_TOKENS);
 const NON_SELLABLE_IDS_JSON = JSON.stringify(NON_SELLABLE_CATEGORY_IDS);
 
-// 仅缓存确认存在的可选表与投影列（绝不将瞬态查询失败缓存为 false 导致永久降级）
-const confirmedOptionalTablesByDb = new WeakMap();
-const confirmedProjectionBoutiqueVmByDb = new WeakMap();
-
 export async function hasProjectionBoutiqueVmColumn(db) {
-  if (!db || typeof db.prepare !== 'function') return false;
-  if (confirmedProjectionBoutiqueVmByDb.get(db) === true) return true;
-  try {
-    await db.prepare('SELECT is_boutique_vm FROM product_projection LIMIT 0').all();
-    confirmedProjectionBoutiqueVmByDb.set(db, true);
-    return true;
-  } catch {
-    return false;
-  }
+  return hasColumns(db, 'product_projection', ['is_boutique_vm']);
 }
 
 export async function hasOptionalTable(db, tableName) {
-  if (!db || typeof db.prepare !== 'function') return false;
-  let tableSet = confirmedOptionalTablesByDb.get(db);
-  if (tableSet?.has(tableName)) return true;
-  try {
-    const row = await db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-      .bind(tableName)
-      .first();
-    if (row) {
-      if (!tableSet) {
-        tableSet = new Set();
-        confirmedOptionalTablesByDb.set(db, tableSet);
-      }
-      tableSet.add(tableName);
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
+  return hasTable(db, tableName, { falseTtlMs: 0 });
 }
 
 function buildVmTreeCte() {
@@ -78,7 +48,13 @@ function buildVmTreeCte() {
 }
 
 /**
- * 构建销售端“活跃且可售商品” SQL WHERE 片段（自动递归剔除所有非卖品根分类与子分类）。
+ * 构建销售端“活跃且可售商品” SQL WHERE 片段（全链路唯一真源：目录列表/详情、收藏、下单、
+ * 快照构建与 FileDeliveryService Tier 2/Tier 4 素材鉴权统一消费）。
+ *
+ * 注：本仓自 `0043_products_remove_business_fields.sql` 起商品上下架态统一由
+ * `product_variants.status = 'active'` 与投影表 `product_projection.active_variant_count > 0`
+ * 承载（`products` 表无 `status` 列），非卖品隔离由 `product_projection.is_boutique_vm = 0`
+ * （缺列时自动降级递归 `categories` + `product_categories` 树剔除）保证。
  */
 export async function buildActiveSellableProductClause(db, alias = 'p', projAlias = 'pp') {
   if (await hasProjectionBoutiqueVmColumn(db)) {
@@ -88,9 +64,10 @@ export async function buildActiveSellableProductClause(db, alias = 'p', projAlia
     };
   }
 
-  const [hasCategories, hasProductCategories] = await Promise.all([
+  const [hasCategories, hasProductCategories, hasProductCategoryColumn] = await Promise.all([
     hasOptionalTable(db, 'categories'),
     hasOptionalTable(db, 'product_categories'),
+    hasColumns(db, 'products', ['category']),
   ]);
 
   const clauses = [`COALESCE(${projAlias}.active_variant_count, 0) > 0`];
@@ -98,10 +75,12 @@ export async function buildActiveSellableProductClause(db, alias = 'p', projAlia
 
   if (hasCategories) {
     const vmTreeCte = buildVmTreeCte();
-    clauses.push(
-      `(${alias}.category IS NULL OR ${alias}.category NOT IN (${vmTreeCte} SELECT name FROM vm_tree))`
-    );
-    params.push(NON_SELLABLE_SEED_JSON);
+    if (hasProductCategoryColumn) {
+      clauses.push(
+        `(${alias}.category IS NULL OR ${alias}.category NOT IN (${vmTreeCte} SELECT name FROM vm_tree))`
+      );
+      params.push(NON_SELLABLE_SEED_JSON);
+    }
     if (hasProductCategories) {
       clauses.push(
         `NOT EXISTS (
@@ -113,10 +92,12 @@ export async function buildActiveSellableProductClause(db, alias = 'p', projAlia
       params.push(NON_SELLABLE_SEED_JSON);
     }
   } else {
-    clauses.push(
-      `(${alias}.category IS NULL OR ${alias}.category NOT IN (SELECT value FROM json_each(?)))`
-    );
-    params.push(NON_SELLABLE_SEED_JSON);
+    if (hasProductCategoryColumn) {
+      clauses.push(
+        `(${alias}.category IS NULL OR ${alias}.category NOT IN (SELECT value FROM json_each(?)))`
+      );
+      params.push(NON_SELLABLE_SEED_JSON);
+    }
     if (hasProductCategories) {
       clauses.push(
         `NOT EXISTS (
@@ -133,6 +114,25 @@ export async function buildActiveSellableProductClause(db, alias = 'p', projAlia
     clause: clauses.join(' AND '),
     params,
   };
+}
+
+/**
+ * 构建销售端素材（商品图集 / 变体图）可见性 SQL 谓词片段（与目录可售策略 100% 同源）。
+ * @param {any} db
+ * @param {{ productAlias?: string, projectionAlias?: string, variantAlias?: string | null }} [options]
+ */
+export async function buildSellableMediaVisibilityPredicate(
+  db,
+  { productAlias = 'p', projectionAlias = 'pp', variantAlias = null } = {}
+) {
+  const base = await buildActiveSellableProductClause(db, productAlias, projectionAlias);
+  if (variantAlias) {
+    return {
+      clause: `${variantAlias}.status = 'active' AND ${base.clause}`,
+      params: [...base.params],
+    };
+  }
+  return base;
 }
 
 /**

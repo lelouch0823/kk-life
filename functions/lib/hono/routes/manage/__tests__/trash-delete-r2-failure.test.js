@@ -442,7 +442,7 @@ describe('trash cache invalidation', () => {
     );
 
     expect(mocks.invalidateCache).toHaveBeenCalledWith(
-      expect.arrayContaining([expect.stringContaining('/api/manage/trash')]),
+      expect.arrayContaining(['api:manage:trash']),
       env
     );
   });
@@ -468,7 +468,7 @@ describe('trash cache invalidation', () => {
     );
 
     expect(mocks.invalidateCache).toHaveBeenCalledWith(
-      expect.arrayContaining([expect.stringContaining('/api/manage/trash')]),
+      expect.arrayContaining(['api:manage:trash']),
       env
     );
   });
@@ -484,7 +484,7 @@ describe('trash cache invalidation', () => {
     );
 
     expect(mocks.invalidateCache).toHaveBeenCalledWith(
-      expect.arrayContaining([expect.stringContaining('/api/manage/trash')]),
+      expect.arrayContaining(['api:manage:trash']),
       env
     );
   });

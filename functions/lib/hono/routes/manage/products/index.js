@@ -6,8 +6,8 @@ import { CategoryRepository } from '../../../../../repositories/CategoryReposito
 import { parseJsonArray } from '../../../../../api/utils/json.js';
 import { buildContainsPattern, buildPrefixPattern, LIKE_ESCAPE_CLAUSE } from '../../../../../api/utils/like.js';
 import { withCache } from '../../../middleware/cache.js';
-import { CACHE_SCOPES, getCacheGeneration } from '../../../_shared/cache-generation.js';
-import { safeWaitUntil } from '../../../../async/wait-until.js';
+import { CACHE_SCOPES } from '../../../_shared/cache-generation.js';
+import { createVersionedKvCache, normalizeCacheRuntime } from '../../../../cache/kv-cache.js';
 import { requirePermission } from '../../../middleware/auth.js';
 import { buildNoneDataScope, resolveDataScope } from '../../../_shared/data-scope.js';
 import { parsePagination } from '../../../_shared/route-helpers.js';
@@ -125,71 +125,31 @@ app.use('/export/*', requirePermission('products:manage'));
 app.route('/batch', batch);
 app.route('/export', exportRoute);
 
-// 严格单条目 Isolate 内存缓存：分类树计数绑定管理端分类+商品双代际号，避免 /suggest 每次击键全表重算
-const MANAGE_CATEGORY_TREE_MEMORY_TTL_MS = 15_000;
-const MANAGE_CATEGORY_TREE_KV_TTL_SECONDS = 300;
-const MANAGE_CATEGORY_TREE_KV_PREFIX = 'manage:category:tree:v1:g:';
-let manageCategoryTreeMemo = null;
+// 统一 Workers-safe 版本化缓存：分类树计数绑定管理端分类+商品双代际号，避免 /suggest 每次击键全表重算
+const manageCategoryTreeCache = createVersionedKvCache({
+  keyPrefix: 'manage:category:tree:v1:g:',
+  scopes: [CACHE_SCOPES.MANAGE_CATEGORIES, CACHE_SCOPES.MANAGE_PRODUCTS],
+  kvTtlSeconds: 300,
+  memoryTtlMs: 15_000,
+  maxMemoryEntries: 1,
+  requireKv: false,
+  validate: (value) => Array.isArray(value),
+  label: 'manage-category-tree-put',
+});
 
 async function loadCachedCategoryTree(c, categoryRepo) {
   try {
-    const env = c?.env;
-    let genKey = null;
-    if (env) {
-      try {
-        const [catGen, prodGen] = await Promise.all([
-          getCacheGeneration(env, CACHE_SCOPES.MANAGE_CATEGORIES),
-          getCacheGeneration(env, CACHE_SCOPES.MANAGE_PRODUCTS),
-        ]);
-        genKey = `${catGen}:${prodGen}`;
-      } catch {
-        genKey = null;
-      }
+    const { env, executionCtx } = normalizeCacheRuntime(c);
+    const cached = await manageCategoryTreeCache.get({
+      env,
+      executionCtx,
+      build: async () => categoryRepo.getTreeWithCounts(),
+    });
+    if (Array.isArray(cached)) {
+      return cached;
     }
-
-    const now = Date.now();
-    if (
-      genKey &&
-      manageCategoryTreeMemo &&
-      manageCategoryTreeMemo.genKey === genKey &&
-      manageCategoryTreeMemo.expiresAt > now
-    ) {
-      return manageCategoryTreeMemo.tree;
-    }
-
-    const kvKey = genKey ? `${MANAGE_CATEGORY_TREE_KV_PREFIX}${genKey}` : null;
-    if (kvKey && env?.KV) {
-      try {
-        const cached = await env.KV.get(kvKey, 'json');
-        if (Array.isArray(cached)) {
-          manageCategoryTreeMemo = {
-            genKey,
-            tree: cached,
-            expiresAt: now + MANAGE_CATEGORY_TREE_MEMORY_TTL_MS,
-          };
-          return cached;
-        }
-      } catch {
-        // KV 异常时回退 D1 且不缓存异常态
-      }
-    }
-
-    const tree = await categoryRepo.getTreeWithCounts();
-    if (genKey && Array.isArray(tree)) {
-      manageCategoryTreeMemo = {
-        genKey,
-        tree,
-        expiresAt: Date.now() + MANAGE_CATEGORY_TREE_MEMORY_TTL_MS,
-      };
-      if (kvKey && env?.KV) {
-        safeWaitUntil(
-          c,
-          () => env.KV.put(kvKey, JSON.stringify(tree), { expirationTtl: MANAGE_CATEGORY_TREE_KV_TTL_SECONDS }),
-          'manage-category-tree-put'
-        );
-      }
-    }
-    return tree;
+    const fallbackTree = await categoryRepo.getTreeWithCounts();
+    return Array.isArray(fallbackTree) ? fallbackTree : [];
   } catch {
     return [];
   }

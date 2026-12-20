@@ -14,7 +14,11 @@ import {
 import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
 import { ConflictError } from '../lib/hono/errors.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
-import { resolveFolderPathsByIds } from '../lib/db/trash-paths-cte.js';
+import {
+  buildFolderDescendantsCte,
+  FOLDER_DESCENDANTS_CTE,
+  resolveFolderPathsByIds,
+} from '../lib/db/trash-paths-cte.js';
 import { encodeSharePasswordForStorage } from '../api/utils/id.js';
 
 /** 允许通过 update() 方法更新的列名白名单 (H04) */
@@ -375,16 +379,14 @@ export class FolderRepository {
     if (!id) return false;
     const timestamp = this.now();
 
+    const activeDescendantsCte = buildFolderDescendantsCte({
+      anchorWhere: 'id = ? AND is_deleted = 0',
+      childWhere: 'f.is_deleted = 0',
+    });
+
     const softDeleteFilesStmt = this.db
       .prepare(
-        `WITH RECURSIVE descendant_folders(id, depth) AS (
-           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 0
-           UNION ALL
-           SELECT f.id, df.depth + 1
-           FROM folders f
-           JOIN descendant_folders df ON f.parent_id = df.id
-           WHERE f.is_deleted = 0 AND df.depth < ${MAX_RECURSION_DEPTH}
-         )
+        `${activeDescendantsCte}
          UPDATE files
          SET is_deleted = 1, deleted_at = ?, updated_at = ?
          WHERE folder_id IN (SELECT id FROM descendant_folders)
@@ -394,14 +396,7 @@ export class FolderRepository {
 
     const softDeleteFoldersStmt = this.db
       .prepare(
-        `WITH RECURSIVE descendant_folders(id, depth) AS (
-           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 0
-           UNION ALL
-           SELECT f.id, df.depth + 1
-           FROM folders f
-           JOIN descendant_folders df ON f.parent_id = df.id
-           WHERE f.is_deleted = 0 AND df.depth < ${MAX_RECURSION_DEPTH}
-         )
+        `${activeDescendantsCte}
          UPDATE folders
          SET is_deleted = 1, deleted_at = ?, updated_at = ?
          WHERE id IN (SELECT id FROM descendant_folders)
@@ -551,14 +546,7 @@ export class FolderRepository {
 
       const restoreDescendantFoldersStmt = this.db
         .prepare(
-          `WITH RECURSIVE descendant_folders(id, depth) AS (
-             SELECT id, 1 FROM folders WHERE id = ?
-             UNION ALL
-             SELECT f.id, df.depth + 1
-             FROM folders f
-             JOIN descendant_folders df ON f.parent_id = df.id
-             WHERE df.depth < ${MAX_RECURSION_DEPTH}
-           )
+          `${FOLDER_DESCENDANTS_CTE}
            UPDATE folders
            SET is_deleted = 0, deleted_at = NULL, updated_at = ?
            WHERE id IN (SELECT id FROM descendant_folders)
@@ -570,14 +558,7 @@ export class FolderRepository {
 
       const restoreDescendantFilesStmt = this.db
         .prepare(
-          `WITH RECURSIVE descendant_folders(id, depth) AS (
-             SELECT id, 1 FROM folders WHERE id = ?
-             UNION ALL
-             SELECT f.id, df.depth + 1
-             FROM folders f
-             JOIN descendant_folders df ON f.parent_id = df.id
-             WHERE df.depth < ${MAX_RECURSION_DEPTH}
-           )
+          `${FOLDER_DESCENDANTS_CTE}
            UPDATE files
            SET is_deleted = 0, deleted_at = NULL, updated_at = ?
            WHERE folder_id IN (SELECT id FROM descendant_folders)
@@ -667,16 +648,7 @@ export class FolderRepository {
     const { results } = await this.db
       .prepare(
         `
-            WITH RECURSIVE descendant_folders(id, depth) AS (
-                SELECT id, 1 FROM folders WHERE id = ?
-
-                UNION ALL
-
-                SELECT f.id, df.depth + 1
-                FROM folders f
-                JOIN descendant_folders df ON f.parent_id = df.id
-                WHERE df.depth < ${MAX_RECURSION_DEPTH}
-            )
+            ${FOLDER_DESCENDANTS_CTE}
             SELECT id, content_hash, storage_key
             FROM files
             WHERE folder_id IN (SELECT id FROM descendant_folders)
@@ -694,18 +666,11 @@ export class FolderRepository {
    * 注意：此方法仅处理数据库，R2 清理需另行处理
    */
   async deleteRecursive(folderId) {
-    // 获取所有后代文件夹 ID（带深度上限防环）
+    // 获取所有后代文件夹 ID（带深度上限与去环防护）
     const { results: descendantIds } = await this.db
       .prepare(
         `
-            WITH RECURSIVE descendant_folders(id, depth) AS (
-                SELECT id, 1 FROM folders WHERE id = ?
-                UNION ALL
-                SELECT f.id, df.depth + 1
-                FROM folders f
-                JOIN descendant_folders df ON f.parent_id = df.id
-                WHERE df.depth < ${MAX_RECURSION_DEPTH}
-            )
+            ${FOLDER_DESCENDANTS_CTE}
             SELECT id FROM descendant_folders
         `
       )
@@ -751,17 +716,18 @@ export class FolderRepository {
       return { deletedFolder: false, deletedFiles: [] };
     }
 
+    const trashedDescendantsMatCte = buildFolderDescendantsCte({
+      anchorWhere: 'id = ? AND is_deleted = 1',
+      materialized: true,
+    });
+    const trashedDescendantsCte = buildFolderDescendantsCte({
+      anchorWhere: 'id = ? AND is_deleted = 1',
+    });
+
     const noActiveDescendantsAssertStmt = buildBooleanAssertionStatement(
       this.db,
       `NOT EXISTS (
-         WITH RECURSIVE descendant_folders(id, depth) AS MATERIALIZED (
-           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 1
-           UNION ALL
-           SELECT f.id, df.depth + 1
-           FROM folders f
-           JOIN descendant_folders df ON f.parent_id = df.id
-           WHERE df.depth < ${MAX_RECURSION_DEPTH}
-         )
+         ${trashedDescendantsMatCte}
          SELECT 1 FROM folders
          WHERE id IN (SELECT id FROM descendant_folders)
            AND is_deleted = 0
@@ -775,13 +741,7 @@ export class FolderRepository {
 
     const deleteFilesStmt = this.db
       .prepare(
-        `WITH RECURSIVE descendant_folders(id, depth) AS (
-           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 1
-           UNION
-           SELECT f.id, df.depth + 1 FROM folders f
-           JOIN descendant_folders df ON f.parent_id = df.id
-           WHERE df.depth < ${MAX_RECURSION_DEPTH}
-         )
+        `${trashedDescendantsCte}
          DELETE FROM files
          WHERE folder_id IN (SELECT id FROM descendant_folders)
            AND is_deleted = 1
@@ -791,13 +751,7 @@ export class FolderRepository {
 
     const deleteFoldersStmt = this.db
       .prepare(
-        `WITH RECURSIVE descendant_folders(id, depth) AS (
-           SELECT id, 1 FROM folders WHERE id = ? AND is_deleted = 1
-           UNION
-           SELECT f.id, df.depth + 1 FROM folders f
-           JOIN descendant_folders df ON f.parent_id = df.id
-           WHERE df.depth < ${MAX_RECURSION_DEPTH}
-         )
+        `${trashedDescendantsCte}
          DELETE FROM folders
          WHERE id IN (SELECT id FROM descendant_folders)
            AND is_deleted = 1
@@ -1016,14 +970,7 @@ export class FolderRepository {
     const { results } = await this.db
       .prepare(
         `
-            WITH RECURSIVE descendant_folders(id, depth) AS (
-                SELECT id, 1 FROM folders WHERE id = ?
-                UNION ALL
-                SELECT f.id, df.depth + 1
-                FROM folders f
-                JOIN descendant_folders df ON f.parent_id = df.id
-                WHERE df.depth < ${MAX_RECURSION_DEPTH}
-            )
+            ${FOLDER_DESCENDANTS_CTE}
             SELECT 1 as found FROM descendant_folders WHERE id = ? LIMIT 1
         `
       )

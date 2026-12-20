@@ -1,348 +1,139 @@
-import { buildListCacheUrls } from '../../lib/hono/_shared/route-helpers.js';
-
-const getOrigin = (c) => new URL(c.req.url).origin;
-const dedupe = (urls = []) => [...new Set(urls.filter(Boolean))];
-
-const SALES_ORDER_STATUSES = ['pending', 'confirmed', 'rejected', 'void'];
-
 /**
- * 获取 manage/files 相关的缓存 URL 列表
+ * 声明式缓存失效目标（强类型 CACHE_SCOPES 单一真源）
+ * ====================================================
+ *
+ * 彻底废除历史 `/api/sales/:token/*` URL 反推与全表拉取 `salespersons.access_token` 逻辑：
+ * - 杜绝销售员私钥 `access_token` 泄漏进 KV Key 名称；
+ * - 消除 N 倍串行 KV 写放大与 `generationMemo` 逐出污染；
+ * - 所有函数直接返回强类型、去重后的 `CACHE_SCOPES` 常量数组，不依赖真实请求 origin。
  */
-export function getManageFileCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [`${origin}/api/manage/files`, `${origin}/api/manage/files?page=1&limit=20`];
+
+import { CACHE_SCOPES } from '../../lib/hono/_shared/cache-generation.js';
+
+const dedupe = (scopes = []) => [...new Set((scopes || []).filter(Boolean))];
+
+export function getManageFileCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_FILES];
 }
 
-/**
- * 获取 manage/files/:id 的缓存 URL
- */
-export function getManageFileDetailCacheUrls(c, fileIds = []) {
-  const origin = getOrigin(c);
-  return dedupe(
-    (Array.isArray(fileIds) ? fileIds : [fileIds])
-      .filter(Boolean)
-      .map((id) => `${origin}/api/manage/files/${id}`)
+export function getManageFileDetailCacheUrls(_c, fileIds = []) {
+  const ids = (Array.isArray(fileIds) ? fileIds : [fileIds]).filter(Boolean);
+  return ids.length > 0 ? [CACHE_SCOPES.MANAGE_FILES] : [];
+}
+
+export function getManageFolderCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_FOLDERS];
+}
+
+export function getManageTrashCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_TRASH];
+}
+
+export function getManageFolderDetailCacheUrls(_c, parentIds = []) {
+  const ids = (Array.isArray(parentIds) ? parentIds : [parentIds]).filter(
+    (parentId) => Boolean(parentId) && parentId !== 'root'
   );
+  return ids.length > 0 ? [CACHE_SCOPES.MANAGE_FOLDERS] : [];
 }
 
-/**
- * 获取 manage/folders 相关的缓存 URL 列表
- */
-export function getManageFolderCacheUrls(c, parentIds = []) {
-  const origin = getOrigin(c);
-  return dedupe([`${origin}/api/manage/folders`, ...getManageFolderDetailCacheUrls(c, parentIds)]);
+export function getManageNotificationCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_NOTIFICATIONS];
 }
 
-/**
- * 获取 manage/trash 回收站列表的缓存 URL
- * restore/purge 变更回收站内容后需失效该 scope（否则只能等 TTL 过期）
- */
-export function getManageTrashCacheUrls(c) {
-  return [`${getOrigin(c)}/api/manage/trash`];
+export function getManageCustomerCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_CUSTOMERS];
 }
 
-/**
- * 获取 manage/folders/:id 的缓存 URL
- */
-export function getManageFolderDetailCacheUrls(c, parentIds = []) {
-  const origin = getOrigin(c);
-  const ids = Array.isArray(parentIds) ? parentIds : [parentIds];
-  return dedupe(
-    ids.map((parentId) => {
-      if (!parentId || parentId === 'root') return null;
-      return `${origin}/api/manage/folders/${parentId}`;
-    })
-  );
+export function getManageShareCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_SHARES];
 }
 
-export function getManageNotificationCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [
-    `${origin}/api/manage/notifications`,
-    `${origin}/api/manage/notifications?limit=20`,
-    `${origin}/api/manage/notifications?unread_only=true&limit=20`,
-    `${origin}/api/manage/notifications?limit=20&unread_only=true`,
-  ];
+export function getManageTagCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_TAGS];
 }
 
-export function getManageCustomerCacheUrls(c) {
-  const origin = getOrigin(c);
-  return buildListCacheUrls(origin, '/api/manage/customers', {
-    allowedKeys: ['page', 'limit', 'search'],
-    defaults: { page: 1, limit: 20 },
-    maxLimit: 100,
-  });
+export function getManageAlbumCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_ALBUMS];
 }
 
-export function getManageShareCacheUrls(c) {
-  const origin = getOrigin(c);
-  return buildListCacheUrls(origin, '/api/manage/shares', {
-    allowedKeys: ['page', 'limit'],
-    defaults: { page: 1, limit: 20 },
-    maxLimit: 100,
-  });
+export function getSalesNotificationCacheUrls() {
+  return [CACHE_SCOPES.SALES_NOTIFICATIONS];
 }
 
-export function getManageTagCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [`${origin}/api/manage/tags`];
+export function getSalesOrderCacheUrls() {
+  return [CACHE_SCOPES.SALES_ORDERS];
 }
 
-export function getSalesNotificationCacheUrls(c, token) {
-  const origin = getOrigin(c);
-  const urls = [
-    `${origin}/api/sales/notifications`,
-    `${origin}/api/sales/notifications?limit=20`,
-    `${origin}/api/sales/notifications?unread_only=true&limit=20`,
-  ];
-  if (token) {
-    urls.push(
-      `${origin}/api/sales/${token}/notifications`,
-      `${origin}/api/sales/${token}/notifications?limit=20`,
-      `${origin}/api/sales/${token}/notifications?unread_only=true&limit=20`,
-      `${origin}/api/sales/${token}/notifications?limit=20&unread_only=true`
-    );
-  }
-  return dedupe(urls);
+export function getSalesStatsCacheUrls() {
+  return [CACHE_SCOPES.SALES_STATS];
 }
 
-export function getSalesOrderCacheUrls(c, { salesTokens = [] } = {}) {
-  const origin = getOrigin(c);
-  const urls = [
-    ...buildListCacheUrls(origin, '/api/sales/orders', {
-      allowedKeys: ['page', 'limit', 'status'],
-      defaults: { page: 1, limit: 20 },
-      maxLimit: 100,
-      queryVariants: SALES_ORDER_STATUSES.map((status) => ({ status })),
-    }),
-  ];
-  const uniqueTokens = [...new Set((salesTokens || []).filter(Boolean))];
-
-  for (const token of uniqueTokens) {
-    urls.push(
-      ...buildListCacheUrls(origin, `/api/sales/${token}/orders`, {
-        allowedKeys: ['page', 'limit', 'status'],
-        defaults: { page: 1, limit: 20 },
-        maxLimit: 100,
-        queryVariants: SALES_ORDER_STATUSES.map((status) => ({ status })),
-      })
-    );
-  }
-
-  return dedupe(urls);
+export function getSalesProductCacheUrls() {
+  return [CACHE_SCOPES.SALES_PRODUCTS];
 }
 
-export function getSalesStatsCacheUrls(c, { salesTokens = [] } = {}) {
-  const origin = getOrigin(c);
+export function getSalesSpaceCacheUrls() {
+  return [CACHE_SCOPES.SALES_SPACES];
+}
+
+export function getDashboardCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_DASHBOARD];
+}
+
+export function getManageStatsCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_STATS];
+}
+
+export function getGoodsOverviewCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_GOODS_OVERVIEW];
+}
+
+export function getInventoryDashboardCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD];
+}
+
+export function getStocktakeCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_STOCKTAKES];
+}
+
+export function getPurchaseOrderCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_PURCHASE_ORDERS];
+}
+
+export function getManageOrderCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_ORDERS];
+}
+
+export function getManageSalespersonCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_SALESPERSONS];
+}
+
+export function getOrderNotificationCacheUrls() {
   return dedupe([
-    `${origin}/api/sales/stats`,
-    ...[...new Set((salesTokens || []).filter(Boolean))].map(
-      (token) => `${origin}/api/sales/${token}/stats`
-    ),
+    ...getManageNotificationCacheUrls(),
+    ...getSalesNotificationCacheUrls(),
   ]);
 }
 
-export function getSalesProductCacheUrls(c, { salesTokens = [], productId = null } = {}) {
-  const origin = getOrigin(c);
-  const urls = [
-    ...buildListCacheUrls(origin, '/api/sales/products', {
-      allowedKeys: ['page', 'limit', 'search'],
-      defaults: { page: 1, limit: 12 },
-      maxLimit: 30,
-    }),
-  ];
-  if (productId) {
-    urls.push(`${origin}/api/sales/products/${productId}`);
-  }
-  const uniqueTokens = [...new Set((salesTokens || []).filter(Boolean))];
-
-  for (const token of uniqueTokens) {
-    urls.push(
-      ...buildListCacheUrls(origin, `/api/sales/${token}/products`, {
-        allowedKeys: ['page', 'limit', 'search'],
-        defaults: { page: 1, limit: 12 },
-        maxLimit: 30,
-      })
-    );
-    if (productId) {
-      urls.push(`${origin}/api/sales/${token}/products/${productId}`);
-    }
-  }
-
-  return dedupe(urls);
+export function getManageSpaceCacheUrls() {
+  return [CACHE_SCOPES.MANAGE_SPACES];
 }
 
-export function getSalesSpaceCacheUrls(c, { salesTokens = [], spaceId = null } = {}) {
-  const origin = getOrigin(c);
-  const urls = [`${origin}/api/sales/spaces`];
-  if (spaceId) {
-    urls.push(`${origin}/api/sales/spaces/${spaceId}`);
-  }
-  const uniqueTokens = [...new Set((salesTokens || []).filter(Boolean))];
-
-  for (const token of uniqueTokens) {
-    urls.push(`${origin}/api/sales/${token}/spaces`);
-    if (spaceId) {
-      urls.push(`${origin}/api/sales/${token}/spaces/${spaceId}`);
-    }
-  }
-
-  return dedupe(urls);
-}
-
-export function getDashboardCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [`${origin}/api/manage/dashboard/overview`];
-}
-
-export function getManageStatsCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [
-    `${origin}/api/manage/stats`,
-    `${origin}/api/manage/stats/uploads`,
-    `${origin}/api/manage/stats/uploads?days=7`,
-    `${origin}/api/manage/stats/uploads?days=14`,
-    `${origin}/api/manage/stats/uploads?days=30`,
-    `${origin}/api/manage/stats/uploads?days=365`,
-  ];
-}
-
-export function getGoodsOverviewCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [
-    `${origin}/api/manage/goods-overview`,
-    `${origin}/api/manage/goods-overview?sort=shortage`,
-    `${origin}/api/manage/goods-overview?sort=demand`,
-    `${origin}/api/manage/goods-overview?sort=name`,
-    `${origin}/api/manage/goods-overview?sort=cost`,
-    `${origin}/api/manage/goods-overview/summary`,
-  ];
-}
-
-export function getInventoryDashboardCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [
-    `${origin}/api/manage/inventory-dashboard`,
-    `${origin}/api/manage/inventory-dashboard/summary`,
-  ];
-}
-
-export function getStocktakeCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [`${origin}/api/manage/stocktakes`];
-}
-
-export function getPurchaseOrderCacheUrls(c, poId = null) {
-  const origin = getOrigin(c);
-  const urls = [
-    ...buildListCacheUrls(origin, '/api/manage/purchase-orders', {
-      allowedKeys: ['page', 'limit', 'status', 'search'],
-      defaults: { page: 1, limit: 20 },
-      maxLimit: 100,
-    }),
-    `${origin}/api/manage/purchase-orders/stats`,
-    `${origin}/api/manage/purchase-orders/suggestions`,
-  ];
-
-  if (poId) {
-    urls.push(`${origin}/api/manage/purchase-orders/${poId}`);
-  }
-
-  return urls;
-}
-
-export function getManageOrderCacheUrls(c) {
-  const origin = getOrigin(c);
-  return [
-    ...buildListCacheUrls(origin, '/api/manage/orders', {
-      allowedKeys: [
-        'page',
-        'limit',
-        'status',
-        'procurementStatus',
-        'search',
-        'salesperson',
-        'startTime',
-        'endTime',
-      ],
-      defaults: { page: 1, limit: 20 },
-      maxLimit: 100,
-    }),
-    `${origin}/api/manage/orders/stats`,
-  ];
-}
-
-export function getManageSalespersonCacheUrls(c) {
-  const origin = getOrigin(c);
-  return buildListCacheUrls(origin, '/api/manage/salespersons', {
-    allowedKeys: ['page', 'limit', 'search'],
-    defaults: { page: 1, limit: 50 },
-    maxLimit: 100,
-    queryVariants: [{ limit: 20 }],
-  });
-}
-
-export function getOrderNotificationCacheUrls(c, { salesTokens = [] } = {}) {
-  const urlSet = new Set([
-    ...getManageNotificationCacheUrls(c),
-    ...getSalesNotificationCacheUrls(c),
-  ]);
-  const uniqueTokens = [...new Set((salesTokens || []).filter(Boolean))];
-
-  for (const token of uniqueTokens) {
-    for (const url of getSalesNotificationCacheUrls(c, token)) {
-      urlSet.add(url);
-    }
-  }
-
-  return [...urlSet];
-}
-
-export function getManageSpaceCacheUrls(
-  c,
-  { spaceId = null, parentId = null, productIds = [] } = {}
-) {
-  const origin = getOrigin(c);
-  const urls = [`${origin}/api/manage/spaces`];
-
-  const uniqueProductIds = [...new Set((productIds || []).filter(Boolean))];
-  for (const productId of uniqueProductIds) {
-    urls.push(`${origin}/api/manage/spaces/product/${productId}`);
-  }
-
-  if (spaceId) {
-    urls.push(`${origin}/api/manage/spaces/${spaceId}`);
-    urls.push(`${origin}/api/manage/spaces/${spaceId}/stats`);
-    urls.push(`${origin}/api/manage/spaces/${spaceId}/stats?days=7`);
-    urls.push(`${origin}/api/manage/spaces/${spaceId}/stats?days=30`);
-    urls.push(`${origin}/api/manage/spaces/${spaceId}/subspaces`);
-  }
-
-  if (parentId) {
-    urls.push(`${origin}/api/manage/spaces/${parentId}`);
-    urls.push(`${origin}/api/manage/spaces/${parentId}/subspaces`);
-  }
-
-  return [...new Set(urls)];
-}
-
-export function getOrderAnalyticsCacheUrls(c) {
-  const urlSet = new Set([
-    ...getManageOrderCacheUrls(c),
-    ...getDashboardCacheUrls(c),
-    ...getGoodsOverviewCacheUrls(c),
-    ...getInventoryDashboardCacheUrls(c),
-    ...getPurchaseOrderCacheUrls(c),
-  ]);
-
-  return [...urlSet];
-}
-
-export function getOrderAndSalespersonCacheUrls(c, { salesTokens = [] } = {}) {
+export function getOrderAnalyticsCacheUrls() {
   return dedupe([
-    ...getOrderAnalyticsCacheUrls(c),
-    ...getManageSalespersonCacheUrls(c),
-    ...getSalesOrderCacheUrls(c, { salesTokens }),
-    ...getSalesStatsCacheUrls(c, { salesTokens }),
+    ...getManageOrderCacheUrls(),
+    ...getDashboardCacheUrls(),
+    ...getGoodsOverviewCacheUrls(),
+    ...getInventoryDashboardCacheUrls(),
+    ...getPurchaseOrderCacheUrls(),
+  ]);
+}
+
+export function getOrderAndSalespersonCacheUrls() {
+  return dedupe([
+    ...getOrderAnalyticsCacheUrls(),
+    ...getManageSalespersonCacheUrls(),
+    ...getSalesOrderCacheUrls(),
+    ...getSalesStatsCacheUrls(),
   ]);
 }

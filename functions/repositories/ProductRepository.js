@@ -5,6 +5,7 @@ import { hasChanges } from '../api/utils/result.js';
 import { generateId } from '../api/utils/id.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 import { execute, query, queryFirst } from '../lib/db/query.js';
+import { hasColumns, hasTable } from '../lib/db/schema-probe.js';
 import { checkFtsTable, sanitizeFts5Query } from '../api/utils/fts.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { ProductProjectionRepository } from './ProductProjectionRepository.js';
@@ -25,9 +26,6 @@ import {
     sanitizePinyinInput,
 } from '../../shared/utils/pinyin-match.js';
 
-const OPTIONAL_TABLE_FALSE_TTL_MS = 30_000;
-const optionalTableCacheByDb = new WeakMap();
-const projectionSalesColumnsCacheByDb = new WeakMap();
 export class ProductRepository {
     /** 商品生命周期状态常量 */
     static VALID_STATUSES = Object.freeze(['active', 'archived']);
@@ -148,57 +146,10 @@ export class ProductRepository {
         return pending;
     }
     async _hasOptionalTable(tableName) {
-        if (!this.db || typeof this.db !== 'object' || typeof this.db.prepare !== 'function') {
-            return false;
-        }
-        const now = Date.now();
-        let perDbCache = optionalTableCacheByDb.get(this.db);
-        if (!perDbCache) {
-            perDbCache = new Map();
-            optionalTableCacheByDb.set(this.db, perDbCache);
-        }
-        const cached = perDbCache.get(tableName);
-        if (cached) {
-            if (cached.exists || cached.expiresAt > now) {
-                return cached.exists;
-            }
-            perDbCache.delete(tableName);
-        }
-        try {
-            const row = await this.db
-                .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
-                .bind(tableName)
-                .first();
-            const exists = Boolean(row);
-            perDbCache.set(tableName, {
-                exists,
-                expiresAt: exists ? Infinity : now + OPTIONAL_TABLE_FALSE_TTL_MS,
-            });
-            return exists;
-        }
-        catch {
-            // 瞬态 D1 异常不写入 false 缓存，防止永久降级
-            return false;
-        }
+        return hasTable(this.db, tableName);
     }
     async _hasProjectionSalesColumns() {
-        if (!this.db || typeof this.db !== 'object' || typeof this.db.prepare !== 'function') {
-            return false;
-        }
-        if (projectionSalesColumnsCacheByDb.get(this.db) === true) {
-            return true;
-        }
-        try {
-            await this.db
-                .prepare('SELECT is_boutique_vm, recommended_weight FROM product_projection LIMIT 0')
-                .all();
-            projectionSalesColumnsCacheByDb.set(this.db, true);
-            return true;
-        }
-        catch {
-            // 瞬态 D1 异常或尚未执行 0127 迁移时返回 false，且不写入 false 缓存
-            return false;
-        }
+        return hasColumns(this.db, 'product_projection', ['is_boutique_vm', 'recommended_weight']);
     }
     static PRODUCT_CURRENCY_SET = new Set(['CNY', 'USD', 'EUR', 'GBP', 'JPY']);
     normalizeCurrency(value, { allowEmpty = true } = {}) {

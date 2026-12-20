@@ -63,7 +63,18 @@ export class DomainOutboxDispatchService {
              FROM outbox_consumer_jobs
              WHERE consumer_name = ?
                AND status = 'processing'
-               AND (leased_until IS NULL OR leased_until < ?)
+               AND leased_until IS NULL
+             ORDER BY created_at ASC
+             LIMIT ?
+           )
+           UNION ALL
+           SELECT id, available_at, created_at
+           FROM (
+             SELECT id, available_at, created_at
+             FROM outbox_consumer_jobs
+             WHERE consumer_name = ?
+               AND status = 'processing'
+               AND leased_until < ?
              ORDER BY leased_until ASC, created_at ASC
              LIMIT ?
            )
@@ -90,6 +101,8 @@ export class DomainOutboxDispatchService {
         limit,
         consumerName,
         nowTs,
+        limit,
+        consumerName,
         limit,
         consumerName,
         nowTs,

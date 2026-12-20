@@ -1,9 +1,51 @@
 /**
- * 回收站路径 CTE 常量
+ * 文件夹树递归 CTE 共享常量与路径解析工具
  *
- * 统一 FolderRepository 和 FileRepository 中重复出现的
- * WITH RECURSIVE folder_paths 递归查询。
+ * 统一 `FolderRepository`、`FileRepository` 与 `FolderLifecycleService` 的递归树查询，
+ * 全量强制 `depth < 64` 与路径去环保护（`instr(visited, ',' || f.id || ',') = 0`），
+ * 杜绝环路脏数据导致 D1 无限递归。
  */
+
+export const MAX_FOLDER_TREE_DEPTH = 64;
+
+/**
+ * 构建带深度上限（默认 64）与环路去重保护的文件夹后代递归 CTE。
+ *
+ * @param {Object} [options]
+ * @param {string} [options.cteName='descendant_folders'] - CTE 名称
+ * @param {string} [options.anchorWhere='id = ?'] - 锚点行过滤条件（绑定 1 个起始目录 ID）
+ * @param {string} [options.childWhere=''] - 递归步附加条件（如 `'f.is_deleted = 0'`）
+ * @param {boolean} [options.materialized=false] - 是否添加 `AS MATERIALIZED`
+ * @param {number} [options.maxDepth=64] - 最大递归深度
+ * @returns {string}
+ */
+export function buildFolderDescendantsCte({
+  cteName = 'descendant_folders',
+  anchorWhere = 'id = ?',
+  childWhere = '',
+  materialized = false,
+  maxDepth = MAX_FOLDER_TREE_DEPTH,
+} = {}) {
+  const safeDepth = Math.max(1, Math.min(MAX_FOLDER_TREE_DEPTH, Math.trunc(Number(maxDepth) || MAX_FOLDER_TREE_DEPTH)));
+  const extraChildFilter = childWhere ? `${childWhere} AND ` : '';
+  const asKeyword = materialized ? 'AS MATERIALIZED' : 'AS';
+  return `WITH RECURSIVE ${cteName}(id, depth, visited) ${asKeyword} (
+    SELECT id, 1, ',' || id || ','
+    FROM folders
+    WHERE ${anchorWhere}
+
+    UNION ALL
+
+    SELECT f.id, df.depth + 1, df.visited || f.id || ','
+    FROM folders f
+    JOIN ${cteName} df ON f.parent_id = df.id
+    WHERE ${extraChildFilter}df.depth < ${safeDepth}
+      AND instr(df.visited, ',' || f.id || ',') = 0
+)`;
+}
+
+/** 默认通用后代文件夹递归 CTE（锚点 `id = ?`，带 `depth < 64` 与环路防护） */
+export const FOLDER_DESCENDANTS_CTE = buildFolderDescendantsCte();
 
 /**
  * 递归获取文件夹路径的 CTE
@@ -24,7 +66,7 @@ export const FOLDER_PATHS_CTE = `WITH RECURSIVE folder_paths(id, path, depth) AS
     SELECT f.id, fp.path || '/' || f.name, fp.depth + 1
     FROM folders f
     JOIN folder_paths fp ON f.parent_id = fp.id
-    WHERE f.id != 'root' AND fp.depth < 64
+    WHERE f.id != 'root' AND fp.depth < ${MAX_FOLDER_TREE_DEPTH}
 )`;
 
 /**

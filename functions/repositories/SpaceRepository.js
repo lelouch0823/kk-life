@@ -2,6 +2,7 @@ import { buildSetClause, inClause } from '../api/utils/sql.js';
 import { generateId } from '../api/utils/id.js';
 import { chunkArray, executeAtomicBatch, executeBatchChunks } from '../lib/db/batch.js';
 import {
+    SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL,
     SPACE_PRODUCT_PROJECTION_COLUMNS_SQL,
     SPACE_SAFE_FILE_COLUMNS_F,
     SPACE_VARIANT_IMAGE_PROJECTION_SQL,
@@ -110,6 +111,7 @@ export class SpaceRepository {
         LEFT JOIN products p ON s.product_id = p.id
         LEFT JOIN product_projection pp ON pp.product_id = p.id
         LEFT JOIN product_variants pv ON s.variant_id = pv.id AND pv.product_id = s.product_id
+        ${SPACE_ACTIVE_VARIANT_PRIMARY_IMAGE_JOIN_SQL}
       `;
     }
     _ancestorChainAuthorizedSQL(alias = 's') {

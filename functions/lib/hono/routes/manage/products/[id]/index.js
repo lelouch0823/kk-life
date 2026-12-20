@@ -50,7 +50,7 @@ async function loadVariantImagesMap(db, variantIds = []) {
       .prepare(
         `SELECT vi.*
          FROM variant_images vi
-         JOIN files f ON f.id = vi.image_id AND COALESCE(f.is_deleted, 0) = 0
+         JOIN files f ON f.id = vi.image_id AND f.is_deleted = 0
          WHERE vi.variant_id IN (${placeholders})
          ORDER BY vi.is_primary DESC, vi.sort_order ASC, vi.created_at ASC`
       )

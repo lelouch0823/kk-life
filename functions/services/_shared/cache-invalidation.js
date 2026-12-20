@@ -1,19 +1,17 @@
 import { publishSingleDomainEventAndPoll } from '../../lib/hono/_shared/domain-outbox.js';
 import { CACHE_SCOPES } from '../../lib/hono/_shared/cache-generation.js';
 import {
-  getProductCacheUrls,
   invalidateCache,
   scheduleCacheScopeInvalidation,
 } from '../../lib/hono/middleware/cache.js';
 
 export async function scheduleCategoryCacheInvalidation(c) {
-  const targets = c?.req?.url
-    ? [
-        `${new URL(c.req.url).origin}/api/manage/categories`,
-        CACHE_SCOPES.MANAGE_CATEGORIES,
-        CACHE_SCOPES.SALES_PRODUCTS,
-      ]
-    : [CACHE_SCOPES.MANAGE_CATEGORIES, CACHE_SCOPES.SALES_PRODUCTS];
+  // 分类变更同时影响管理端分类树、管理端商品筛选/联想与销售端目录快照（补齐缺失的 MANAGE_PRODUCTS）
+  const targets = [
+    CACHE_SCOPES.MANAGE_CATEGORIES,
+    CACHE_SCOPES.MANAGE_PRODUCTS,
+    CACHE_SCOPES.SALES_PRODUCTS,
+  ];
   try {
     await invalidateCache(targets, c?.env);
   } catch (err) {
@@ -30,10 +28,10 @@ export async function scheduleProductCacheInvalidation(
   const normalizedProductIds = [...new Set((productIds || []).filter(Boolean))];
   const primaryProductId = normalizedProductIds.length === 1 ? normalizedProductIds[0] : null;
 
-  // 在写响应返回前同步递增商品、销售商品与库存看板缓存代际（单次 scope 写 + 清 isolate 备忘），
-  // 消除 Outbox/waitUntil 异步失效与前端写后立即重拉列表之间的时序竞态。
+  // 在写响应返回前同步递增商品、销售商品（含 FileDeliveryService Tier 1 快照）与库存看板缓存代际，
+  // 消除商品下架/改非卖品/变体图变更后的撤权滞后与 Outbox 异步时序竞态。
   const syncTargets = [
-    ...(c?.req?.url ? getProductCacheUrls(c) : [CACHE_SCOPES.MANAGE_PRODUCTS]),
+    CACHE_SCOPES.MANAGE_PRODUCTS,
     CACHE_SCOPES.SALES_PRODUCTS,
     CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
   ];

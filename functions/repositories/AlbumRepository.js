@@ -52,14 +52,14 @@ export class AlbumRepository {
                 COALESCE(cf.storage_key, af_agg.cover_key) as cover_key
             FROM albums a
             LEFT JOIN files cf ON cf.id = a.cover_file_id
-              AND (cf.is_deleted IS NULL OR cf.is_deleted = 0)
+              AND cf.is_deleted = 0
             LEFT JOIN (
                 SELECT af.album_id,
                     COUNT(*) as file_count,
                     MIN(f.storage_key) as cover_key
                 FROM album_files af
                 JOIN files f ON f.id = af.file_id
-                  AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+                  AND f.is_deleted = 0
                 GROUP BY af.album_id
             ) af_agg ON af_agg.album_id = a.id
             ORDER BY a.updated_at DESC
@@ -96,7 +96,7 @@ export class AlbumRepository {
             SELECT f.* FROM files f
             JOIN album_files af ON f.id = af.file_id
             WHERE af.album_id = ?
-              AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+              AND f.is_deleted = 0
             ORDER BY af.sort_order ASC, f.created_at DESC
             LIMIT ?
         `
@@ -201,7 +201,7 @@ export class AlbumRepository {
           `INSERT OR IGNORE INTO album_files (album_id, file_id, sort_order)
            SELECT ?, f.id, ?
            FROM files f
-           WHERE f.id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)`
+           WHERE f.id = ? AND f.is_deleted = 0`
         )
         .bind(albumId, baseSortOrder + index, fileId)
     );

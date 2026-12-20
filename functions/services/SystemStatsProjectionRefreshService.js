@@ -195,7 +195,7 @@ export class SystemStatsProjectionRefreshService {
           `
         SELECT COUNT(*) as count FROM folders
         WHERE is_public = 1
-          AND (is_deleted = 0 OR is_deleted IS NULL)
+          AND is_deleted = 0
           AND (share_expires_at IS NULL OR share_expires_at > ?)
       `
         )

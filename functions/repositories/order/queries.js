@@ -135,7 +135,7 @@ async function findOrderDetailById(db, id, { activeOnly = false, label = 'order.
              c.name as customer_name, c.company as customer_company, c.phone as customer_phone
       FROM orders o
       ${ORDER_PAYLOADS_JOIN_SQL}
-      LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+      LEFT JOIN files f ON o.main_image_id = f.id AND f.is_deleted = 0
       LEFT JOIN customers c ON o.customer_id = c.id
       WHERE o.id = ?${activeOnly ? ' AND o.archived_at IS NULL' : ''}
       `,
@@ -185,7 +185,7 @@ export async function findByIdAndSalesperson(db, id, salespersonId) {
              c.name as customer_name, c.company as customer_company, c.phone as customer_phone
       FROM orders o
       ${ORDER_PAYLOADS_JOIN_SQL}
-      LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+      LEFT JOIN files f ON o.main_image_id = f.id AND f.is_deleted = 0
       LEFT JOIN customers c ON o.customer_id = c.id
       WHERE o.id = ? AND o.salesperson_id = ? AND o.archived_at IS NULL
       `,
@@ -327,7 +327,7 @@ export async function listBySalesperson(
           ${ORDER_STATUS_PRIORITY_CASE} as status_priority
       FROM orders o
       ${ORDER_SUMMARY_PROJECTION_JOIN}
-      LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+      LEFT JOIN files f ON o.main_image_id = f.id AND f.is_deleted = 0
       ${where}
       ORDER BY
           o.unread_by_sales DESC,
@@ -509,7 +509,7 @@ export async function listForAdmin(
       ${ORDER_SUMMARY_PROJECTION_JOIN}
       LEFT JOIN salespersons s ON o.salesperson_id = s.id
       LEFT JOIN customers c ON o.customer_id = c.id
-      LEFT JOIN files f ON o.main_image_id = f.id AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+      LEFT JOIN files f ON o.main_image_id = f.id AND f.is_deleted = 0
       WHERE ${whereClause}
       ORDER BY
           o.unread_by_admin DESC,
@@ -552,7 +552,7 @@ export async function getFiles(db, orderId) {
       FROM order_files of
       JOIN files f ON of.file_id = f.id
       WHERE of.order_id = ?
-        AND (f.is_deleted IS NULL OR f.is_deleted = 0)
+        AND f.is_deleted = 0
       ORDER BY of.sort_order ASC, f.created_at ASC
       `,
     [orderId],

@@ -130,8 +130,8 @@ describe('manage categories routes', () => {
         expect.objectContaining({ name: '新品', id: 'cat-new' })
       );
       expect(mocks.scheduleCacheScopeInvalidation).toHaveBeenCalledWith(expect.anything(), [
-        'http://localhost/api/manage/categories',
         'api:manage:categories',
+        'api:manage:products',
         'api:sales:products',
       ]);
     });

@@ -87,7 +87,7 @@ export async function moveFilesToFolder(env, fileIds, folderId) {
       `UPDATE files
        SET folder_id = ?, updated_at = ?
        WHERE id IN ${inClause(idChunk)}
-         AND (is_deleted IS NULL OR is_deleted = 0)`
+         AND is_deleted = 0`
     )
       .bind(folderId, timestamp, ...idChunk)
       .run();

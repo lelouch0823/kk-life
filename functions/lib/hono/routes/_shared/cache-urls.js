@@ -12,6 +12,7 @@ export {
   getManageCustomerCacheUrls,
   getManageShareCacheUrls,
   getManageTagCacheUrls,
+  getManageAlbumCacheUrls,
   getSalesNotificationCacheUrls,
   getSalesOrderCacheUrls,
   getSalesStatsCacheUrls,

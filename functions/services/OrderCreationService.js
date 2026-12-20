@@ -129,7 +129,7 @@ export class OrderCreationService {
       const candidate = row?.candidate_file_id;
       if (!candidate) return null;
       const fileRow = await this.db
-        .prepare('SELECT id FROM files WHERE id = ? AND (is_deleted IS NULL OR is_deleted = 0)')
+        .prepare('SELECT id FROM files WHERE id = ? AND is_deleted = 0')
         .bind(candidate)
         .first();
       return fileRow?.id || null;
@@ -240,7 +240,7 @@ export class OrderCreationService {
           .prepare(
             `SELECT id FROM files
              WHERE id IN (${placeholders})
-               AND (is_deleted IS NULL OR is_deleted = 0)`
+               AND is_deleted = 0`
           )
           .bind(...chunk)
           .all();
@@ -387,7 +387,7 @@ export class OrderCreationService {
         const { results = [] } = await env.DB.prepare(
           `SELECT id, folder_id FROM files
            WHERE id IN (${placeholders})
-             AND (is_deleted IS NULL OR is_deleted = 0)`
+             AND is_deleted = 0`
         )
           .bind(...idChunk)
           .all();

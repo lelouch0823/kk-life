@@ -101,7 +101,7 @@ describe('createManagedOrder route side effects', () => {
     });
     expect(mocks.scheduleCacheInvalidation).toHaveBeenCalledWith(
       c,
-      expect.arrayContaining(['http://localhost/api/manage/orders'])
+      expect.arrayContaining(['api:manage:orders'])
     );
     expect(mocks.serviceArchiveFiles).toHaveBeenCalledWith(c.env, ['file-1'], 'SO-1');
     expect(mocks.moveFilesToFolder).toHaveBeenCalledWith(c.env, ['file-1'], 'folder-order-1');
