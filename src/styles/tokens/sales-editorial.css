@@ -928,8 +928,10 @@ html[data-sales-transition='tab']::view-transition-new(root) {
       box-shadow var(--sales-dur-base) var(--sales-ease-editorial);
   }
 
-  .sales-card-surface:hover {
-    box-shadow: var(--shadow-card-hover);
+  @media (hover: hover) {
+    .sales-card-surface:hover {
+      box-shadow: var(--shadow-card-hover);
+    }
   }
 
   .sales-spring-press {

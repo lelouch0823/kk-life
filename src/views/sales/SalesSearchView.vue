@@ -44,6 +44,7 @@
             @clear="handleClearKeyword"
             @focus="handleSearchFocus"
             @blur="handleSearchBlur"
+            @keydown="handleSearchInputKeydown"
           />
         </div>
 
@@ -112,6 +113,7 @@
 
     <!-- 状态 1：实时输入 / 拼音 IME 联想候选区 -->
     <SalesSearchLiveSuggest
+      ref="liveSuggestRef"
       :visible="showLiveSuggestions"
       :loading="suggestLoading"
       :suggestions="liveSuggestions"
@@ -494,6 +496,8 @@ import SalesSearchDiscoveryPanel from '@/components/sales/SalesSearchDiscoveryPa
 import SalesSearchVisualBanner from '@/components/sales/SalesSearchVisualBanner.vue';
 import SalesSearchControlBar from '@/components/sales/SalesSearchControlBar.vue';
 
+defineOptions({ name: 'SalesSearchView' });
+
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
@@ -532,6 +536,8 @@ const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 10 });
 
 const isViewActive = ref(true);
 const searchInputRef = ref(null);
+const liveSuggestRef = ref(null);
+let isSearchUnmounted = false;
 
 // 以图搜图（拍照/选图/框选/结果/429零超额保护）状态
 const visualSearchStatus = ref({ enabled: false, available: false });
@@ -936,8 +942,11 @@ const scheduleLiveSuggestions = (rawValue) => {
   suggestPanelOpen.value = true;
   suggestLoading.value = true;
   suggestDebounceTimer = setTimeout(async () => {
+    suggestDebounceTimer = null;
     const res = await fetchSalesSearchSuggestions(trimmed, { limit: 10 });
-    if (res?.stale) return;
+    if (res?.stale || isSearchUnmounted || !suggestPanelOpen.value || trimmed !== effectiveQuery.value) {
+      return;
+    }
     suggestLoading.value = false;
     if (res?.ok) {
       liveSuggestions.value = Array.isArray(res.suggestions) ? res.suggestions : [];
@@ -972,7 +981,7 @@ const revokeActiveVisualPreview = () => {
 const probeVisualSearchStatus = async () => {
   if (typeof fetchSalesVisualSearchStatus !== 'function') return;
   const status = await fetchSalesVisualSearchStatus();
-  if (status && typeof status === 'object') {
+  if (!isSearchUnmounted && status && typeof status === 'object') {
     visualSearchStatus.value = status;
   }
 };
@@ -1249,6 +1258,8 @@ const handleRealtimeSearch = (val) => {
 };
 
 const handleExplicitSubmit = () => {
+  clearSuggestTimer();
+  suggestLoading.value = false;
   if (activeVisualMode.value) {
     exitVisualSearchMode({ silent: true });
   }
@@ -1285,9 +1296,15 @@ const handleClearKeyword = () => {
   }
 };
 
+let suppressNextFocusSuggest = false;
+
 const handleSearchFocus = () => {
   isInputFocused.value = true;
   sortMenuOpen.value = false;
+  if (suppressNextFocusSuggest) {
+    suppressNextFocusSuggest = false;
+    return;
+  }
   if (effectiveQuery.value) {
     suggestPanelOpen.value = true;
     if (liveSuggestions.value.length === 0) {
@@ -1300,8 +1317,33 @@ const handleSearchBlur = () => {
   isInputFocused.value = false;
 };
 
-const dismissSuggestions = () => {
+const handleSearchInputKeydown = (event) => {
+  if (event.key === 'ArrowDown' && showLiveSuggestions.value && liveSuggestions.value.length > 0) {
+    if (liveSuggestRef.value?.focusFirstItem?.()) {
+      event.preventDefault();
+    }
+    return;
+  }
+  if (event.key === 'Escape' && suggestPanelOpen.value) {
+    event.preventDefault();
+    suggestPanelOpen.value = false;
+  }
+};
+
+const dismissSuggestions = (opts = {}) => {
+  clearSuggestTimer();
+  suggestLoading.value = false;
   suggestPanelOpen.value = false;
+  if (opts?.restoreFocus) {
+    nextTick(() => {
+      suppressNextFocusSuggest = true;
+      searchInputRef.value?.focus?.();
+      isInputFocused.value = true;
+      queueMicrotask(() => {
+        suppressNextFocusSuggest = false;
+      });
+    });
+  }
 };
 
 const commitAndDismissSuggestions = () => {
@@ -1311,6 +1353,8 @@ const commitAndDismissSuggestions = () => {
 const fillSuggestionIntoSearch = (text) => {
   const cleaned = String(text || '').trim();
   if (!cleaned) return;
+  clearSuggestTimer();
+  suggestLoading.value = false;
   keyword.value = cleaned;
   liveTypingQuery.value = cleaned;
   suggestPanelOpen.value = false;
@@ -1321,6 +1365,8 @@ const fillSuggestionIntoSearch = (text) => {
 
 const handleSelectSuggestion = (item) => {
   if (!item) return;
+  clearSuggestTimer();
+  suggestLoading.value = false;
   suggestPanelOpen.value = false;
   isInputFocused.value = false;
   searchInputRef.value?.blur?.();
@@ -1375,6 +1421,8 @@ const handleSelectSuggestion = (item) => {
 const applySuggestionTag = (tag) => {
   const cleaned = String(tag || '').trim();
   if (!cleaned) return;
+  clearSuggestTimer();
+  suggestLoading.value = false;
   keyword.value = cleaned;
   liveTypingQuery.value = cleaned;
   suggestPanelOpen.value = false;
@@ -1585,9 +1633,13 @@ watch(
   () => [route.query?.focus, route.query?.visual, route.query?.browse],
   () => {
     if (!isRouteActive.value) return;
-    if (route.query?.browse === '1' && !browseAllActive.value) {
-      browseAllActive.value = true;
-      fetchResults(1, false);
+    if (route.query?.browse === '1') {
+      if (!browseAllActive.value) {
+        browseAllActive.value = true;
+        fetchResults(1, false);
+      }
+    } else if (!effectiveQuery.value && activeFilterCount.value === 0 && !activeVisualMode.value) {
+      browseAllActive.value = false;
     }
     consumeTransientEntryParams();
   }
@@ -1619,9 +1671,7 @@ onActivated(() => {
   bindPasteListener();
   const changed = hydrateFromQuery(route.query || {});
   liveTypingQuery.value = keyword.value;
-  if (route.query?.browse === '1') {
-    browseAllActive.value = true;
-  }
+  browseAllActive.value = route.query?.browse === '1';
   if (changed && !isDiscoveryMode.value) {
     fetchResults(1, false);
   }
@@ -1647,6 +1697,11 @@ onDeactivated(() => {
   isViewActive.value = false;
   unbindPasteListener();
   sortMenuOpen.value = false;
+  filterDrawerOpen.value = false;
+  visualCropModalOpen.value = false;
+  suggestPanelOpen.value = false;
+  suggestLoading.value = false;
+  pendingRealtimeSearch.value = false;
   clearSuggestTimer();
   clearVisualEntryHighlight();
   cancelKeepAliveRestoreRaf();
@@ -1654,6 +1709,7 @@ onDeactivated(() => {
 });
 
 onBeforeUnmount(() => {
+  isSearchUnmounted = true;
   unbindPasteListener();
   revokeActiveVisualPreview();
   clearSuggestTimer();

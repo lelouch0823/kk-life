@@ -517,6 +517,7 @@ const bottomNavItems = computed(() => [
 ]);
 
 let pendingBadgeRequestId = 0;
+let ordersRequestSeq = 0;
 
 const refreshPendingBadgeFromStats = async () => {
   const reqId = ++pendingBadgeRequestId;
@@ -543,6 +544,7 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
       status = orderStatusFilter.value,
     } = payload || {};
 
+    const reqSeq = ++ordersRequestSeq;
     ordersLoading.value = true;
     try {
       const res = await salesApi.list(
@@ -555,7 +557,7 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
         ctx?.signal ? { signal: ctx.signal } : undefined
       );
 
-      if (res.aborted) {
+      if (res.aborted || ctx?.signal?.aborted || reqSeq !== ordersRequestSeq) {
         return { ok: false, data: null, error: null, aborted: true };
       }
 
@@ -600,7 +602,9 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
 
       return { ok: true, data: { orders: orders.value }, status: res.status };
     } finally {
-      ordersLoading.value = false;
+      if (reqSeq === ordersRequestSeq) {
+        ordersLoading.value = false;
+      }
     }
   },
   createOrder: async (payload, ctx = {}) => {
@@ -806,6 +810,16 @@ const handleNotificationNavigate = async (orderId) => {
   navigateSalesWithMotion(router, `/sales/orders/${orderId}`, 'forward');
 };
 
+// 子路由切换（如浏览器返回手势或快捷导航）时自动收起悬空的通知浮层
+watch(
+  () => route.fullPath,
+  (nextPath, prevPath) => {
+    if (prevPath !== undefined && nextPath !== prevPath && showNotifications.value) {
+      closeNotifications({ restoreFocus: false });
+    }
+  }
+);
+
 const handleShellBack = () => {
   if (isOrderDetailPage.value || isStatsPage.value) {
     navigateSalesWithMotion(router, '/sales/orders', 'backward');
@@ -819,6 +833,10 @@ const handleShellBack = () => {
 };
 
 const resetToLoggedOutState = () => {
+  ordersRequestSeq += 1;
+  pendingBadgeRequestId += 1;
+  ordersLoading.value = false;
+  salesOrderStateMachine.abortActiveQuery?.();
   stopNotificationPolling();
   unregisterNotificationLayer();
   flushFlights();
@@ -875,6 +893,20 @@ provide('salesContext', {
     status = orderStatusFilter.value
   ) => salesOrderStateMachine.loadOrders({ page, append, search, status }),
   createOrder: (payload, options) => salesOrderStateMachine.createOrder(payload, options),
+  updateOrder: async (id, payload) => {
+    if (!id) return { ok: false, data: null, error: t('common.operationFailed') };
+    const res = await salesApi.update(String(id), payload);
+    if (res.ok) {
+      void refreshPendingBadgeFromStats();
+      return { ok: true, data: res.data ?? null, status: res.status };
+    }
+    return {
+      ok: false,
+      data: null,
+      error: res.error || t('common.operationFailed'),
+      status: res.status,
+    };
+  },
   resetCreateIdempotencyKey: () => salesOrderStateMachine.resetCreateIdempotencyKey?.(),
   loadDetail: (id) => salesOrderStateMachine.loadDetail({ id }),
   addComment: (id, comment) => salesOrderStateMachine.comment({ id, comment }),

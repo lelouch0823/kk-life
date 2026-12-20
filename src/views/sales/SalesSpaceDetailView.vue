@@ -33,6 +33,54 @@
 
       <!-- 空间正文 -->
       <div v-else-if="space" :key="`space-${space.id}`" class="min-w-0 flex-1">
+        <!-- 对客公开画册分享条（仅公开且具备 shareToken 的空间显示） -->
+        <div
+          v-if="publicShareUrl"
+          data-testid="sales-space-share-bar"
+          class="border-b border-(--border-subtle) bg-(--bg-card)/90 px-4 py-2.5 sm:px-6 lg:px-8"
+        >
+          <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
+            <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs text-(--text-secondary)">
+              <span
+                class="inline-flex items-center gap-1 rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-2.5 py-0.5 text-[11px] font-medium text-(--sales-gold-deep)"
+              >
+                <AppIcon name="sparkles" class="size-3.5" />
+                {{ t('sales.spaces.publicShareReady', '对客公开画册') }}
+              </span>
+              <span
+                v-if="space.hasPassword"
+                data-testid="sales-space-password-badge"
+                class="inline-flex items-center gap-1 rounded-full border border-(--border-color) bg-(--bg-muted) px-2 py-0.5 text-[11px] text-(--text-secondary)"
+              >
+                <AppIcon name="lock-closed" class="size-3" />
+                {{ t('sales.spaces.passwordProtectedBadge', '口令保护') }}
+              </span>
+            </div>
+
+            <AppButton
+              variant="surface"
+              size="sm"
+              shape="pill"
+              data-testid="sales-space-copy-share-link"
+              class="sales-spring-press min-h-9 px-3.5 text-xs font-medium"
+              @click="handleCopyPublicShareLink"
+            >
+              <template #icon-left>
+                <AppIcon
+                  :name="copiedShareLink ? 'check' : 'link'"
+                  class="size-3.5"
+                  :class="copiedShareLink ? 'sales-chip-check text-(--color-success-text)' : ''"
+                />
+              </template>
+              {{
+                copiedShareLink
+                  ? t('sales.upstreamCodes.copied', '已复制')
+                  : t('sales.spaces.copyShareLink', '复制客户分享链接')
+              }}
+            </AppButton>
+          </div>
+        </div>
+
         <component
           :is="spaceComponent"
           :space="space"
@@ -57,11 +105,15 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
+import { useToast } from '@/composables/useToast';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API } from '@/utils/constants';
+import { copyTextToClipboard } from '@/utils/clipboard';
 import { extractErrorMessage } from '@/utils/api-helpers';
 import { isAbortError } from '@/utils/app-error';
-import { normalizeSalesSpace } from '@/utils/sales-space';
+import { buildPublicSpaceShareUrl, normalizeSalesSpace } from '@/utils/sales-space';
+import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 
 const SpaceMasonry = defineAsyncComponent(() => import('@/components/space/SpaceMasonry.vue'));
@@ -74,14 +126,17 @@ const SpaceCollection = defineAsyncComponent(
 const SpaceDocument = defineAsyncComponent(() => import('@/components/space/SpaceDocument.vue'));
 
 const { t } = useI18n();
+const { addToast } = useToast();
 const { requestSales } = useRequestAdapters();
 const route = useRoute();
 
 const loading = ref(true);
 const error = ref('');
 const space = ref(null);
+const copiedShareLink = ref(false);
 let detailRequestId = 0;
 let detailAbortController = null;
+let copyFeedbackTimer = null;
 
 const abortDetailRequest = () => {
   if (detailAbortController) {
@@ -121,6 +176,34 @@ const spaceComponent = computed(() => {
 });
 
 const getSubspaceHref = (subspace) => `/sales/spaces/${subspace.id}`;
+
+const publicShareUrl = computed(() => {
+  if (!space.value?.isPublic || !space.value?.shareToken) return '';
+  return buildPublicSpaceShareUrl(space.value.shareToken);
+});
+
+const handleCopyPublicShareLink = async () => {
+  if (!publicShareUrl.value) return;
+  const ok = await copyTextToClipboard(publicShareUrl.value);
+  clearTimeout(copyFeedbackTimer);
+  if (ok) {
+    copiedShareLink.value = true;
+    addToast({
+      message: space.value?.hasPassword
+        ? t('sales.spaces.shareLinkPasswordHint', '已复制公开分享链接（含访问口令保护）')
+        : t('sales.spaces.shareLinkCopied', '已复制公开分享链接'),
+      type: 'success',
+    });
+    copyFeedbackTimer = setTimeout(() => {
+      copiedShareLink.value = false;
+    }, 1800);
+  } else {
+    addToast({
+      message: t('sales.upstreamCodes.copyFailed', '复制失败，请重试'),
+      type: 'warning',
+    });
+  }
+};
 
 const loadSpaceDetail = async () => {
   abortDetailRequest();
@@ -173,10 +256,16 @@ const loadSpaceDetail = async () => {
 watch(
   currentSpaceId,
   () => {
+    copiedShareLink.value = false;
+    clearTimeout(copyFeedbackTimer);
     void loadSpaceDetail();
   },
   { immediate: true }
 );
 
-onBeforeUnmount(abortDetailRequest);
+onBeforeUnmount(() => {
+  detailRequestId += 1;
+  clearTimeout(copyFeedbackTimer);
+  abortDetailRequest();
+});
 </script>

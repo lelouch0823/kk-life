@@ -201,4 +201,50 @@ describe('useSalesOrderStateMachine', () => {
     expect(keys[4]).not.toBe(keys[3]);
     expect(machine.mutationState.value).toBe('ready');
   });
+
+  it('isolates loadOrders and loadDetail channels so concurrent list refreshes never abort detail or pollute list error', async () => {
+    let detailSignal;
+    let resolveDetail;
+    const loadOrders = vi
+      .fn()
+      .mockResolvedValue({ ok: true, data: { orders: [{ id: 'o-1' }] } });
+    const loadDetail = vi
+      .fn()
+      .mockImplementationOnce((_payload, ctx) => {
+        detailSignal = ctx.signal;
+        return new Promise((resolve) => {
+          resolveDetail = resolve;
+        });
+      })
+      .mockResolvedValueOnce({ ok: false, status: 404, error: 'Order not found' });
+
+    const machine = useSalesOrderStateMachine({
+      loadOrders,
+      createOrder: vi.fn(),
+      loadDetail,
+      comment: vi.fn(),
+    });
+
+    await machine.loadOrders();
+    expect(machine.state.value).toBe('ready');
+
+    const detailPending = machine.loadDetail({ id: 'o-1' });
+    expect(machine.detailState.value).toBe('loading');
+
+    // 后台并发刷新订单列表绝不 abort 正在加载的详情请求
+    await machine.loadOrders();
+    expect(detailSignal?.aborted).toBe(false);
+
+    resolveDetail({ ok: true, data: { id: 'o-1' } });
+    const detailOk = await detailPending;
+    expect(detailOk.ok).toBe(true);
+    expect(machine.detailState.value).toBe('ready');
+
+    // 详情查询 404 仅写入 detailState/detailError，绝不污染列表 state/error
+    await machine.loadDetail({ id: 'missing-order' });
+    expect(machine.detailState.value).toBe('error');
+    expect(machine.detailError.value).toBe('Order not found');
+    expect(machine.state.value).toBe('ready');
+    expect(machine.error.value).toBeNull();
+  });
 });

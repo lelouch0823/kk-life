@@ -331,4 +331,66 @@ describe('Sales notification mode & stateful session lifecycle', () => {
     expect(mocks.setSalesMode).not.toHaveBeenCalled();
     expect(mocks.startNotificationPolling).not.toHaveBeenCalled();
   });
+
+  it('guards ordersLoading and orders list against stale overlapping loadOrders calls and closes notification popover on route change', async () => {
+    let resolveFirst;
+    let resolveSecond;
+    mocks.listApi
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    const wrapper = mountSales();
+    await flushPromises();
+    const provided = wrapper.vm.$.provides?.salesContext;
+
+    const firstPending = mocks.capturedStateMachineActions.loadOrders({ page: 1, search: 'old' });
+    const secondPending = mocks.capturedStateMachineActions.loadOrders({ page: 1, search: 'new' });
+    expect(provided.loading.value).toBe(true);
+
+    // 旧请求先结束：不得将仍在途的新请求的 loading 提前清为 false，也不得覆盖列表
+    resolveFirst({
+      ok: true,
+      status: 200,
+      data: [{ id: 'stale-order' }],
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+      error: null,
+    });
+    await firstPending;
+    expect(provided.loading.value).toBe(true);
+    expect(provided.orders.value).toEqual([]);
+
+    // 最新请求返回：正确落盘并结束 loading
+    resolveSecond({
+      ok: true,
+      status: 200,
+      data: [{ id: 'fresh-order' }],
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+      error: null,
+    });
+    await secondPending;
+    expect(provided.loading.value).toBe(false);
+    expect(provided.orders.value).toEqual([{ id: 'fresh-order' }]);
+
+    // 打开通知下拉后切换子路由，自动收起通知浮层
+    provided.toggleNotifications();
+    await flushPromises();
+    expect(provided.showNotifications.value).toBe(true);
+
+    routeState.path = '/sales/orders';
+    routeState.fullPath = '/sales/orders';
+    await flushPromises();
+    expect(provided.showNotifications.value).toBe(false);
+
+    wrapper.unmount();
+  });
 });

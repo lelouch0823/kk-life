@@ -99,12 +99,13 @@
               class="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-(--color-overlay-border)"
             />
 
-            <!-- 四角缩放手柄（44x44px 触控热区） -->
+            <!-- 四角缩放手柄（44x44px 触控热区；键盘缩放统一由父选框 Shift+方向键处理） -->
             <span
               v-for="handle in HANDLES"
               :key="handle.id"
+              aria-hidden="true"
               :data-testid="`visual-crop-handle-${handle.id}`"
-              :aria-label="handle.ariaLabel"
+              :title="handle.ariaLabel"
               :class="handle.className"
               @pointerdown.stop="startDrag($event, handle.id)"
             >
@@ -201,7 +202,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -414,6 +415,16 @@ const confirmCrop = async () => {
     processing.value = false;
   }
 };
+
+onDeactivated(() => {
+  stopDrag();
+  if (!processing.value) {
+    revokeSourcePreview();
+    if (props.modelValue) {
+      emit('update:modelValue', false);
+    }
+  }
+});
 
 onBeforeUnmount(() => {
   stopDrag();

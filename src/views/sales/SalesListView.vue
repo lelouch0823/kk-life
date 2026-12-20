@@ -11,7 +11,11 @@
     <!-- Sticky Editorial Pre-Orders Header -->
     <SalesStickyHeader :stuck="isScrolled" :loading="isRefetching">
       <div class="min-w-0">
-        <h1 class="sales-editorial-serif text-2xl leading-tight font-medium text-(--text-main)">
+        <h1
+          tabindex="-1"
+          data-sales-list-heading="true"
+          class="sales-editorial-serif text-2xl leading-tight font-medium text-(--text-main) focus:outline-none"
+        >
           {{ t('sales.orders.title', '我的预订单') }}
         </h1>
         <p v-if="advisorCaption" class="mt-0.5 truncate text-xs text-(--text-secondary)">
@@ -325,6 +329,7 @@ const {
   listTruncated = ref(false),
   searchQuery = ref(''),
   orderStatusFilter = ref(''),
+  pendingOrderCount: contextPendingOrderCount = null,
   showNotifications = ref(false),
   notificationUnreadCount = ref(0),
   toggleNotifications = () => {},
@@ -341,7 +346,7 @@ const hasActiveFilter = computed(() =>
   Boolean(activeStatus.value || String(searchQuery.value || '').trim())
 );
 
-const statsSnapshot = ref({ monthOrders: 0, totalOrders: 0 });
+const statsSnapshot = ref({ monthOrders: 0, totalOrders: 0, pendingOrders: null });
 const statsLoading = ref(true);
 const baselinePendingCount = ref(null);
 let statsRequestId = 0;
@@ -369,12 +374,25 @@ const summaryMetrics = computed(() => {
   const currentPending = orders.value.filter(
     (item) => String(item?.status || '').toLowerCase() === 'pending'
   ).length;
+  const authoritativePending =
+    typeof statsSnapshot.value.pendingOrders === 'number' &&
+    statsSnapshot.value.pendingOrders >= 0
+      ? statsSnapshot.value.pendingOrders
+      : contextPendingOrderCount &&
+          typeof contextPendingOrderCount.value === 'number' &&
+          contextPendingOrderCount.value > 0
+        ? contextPendingOrderCount.value
+        : null;
+  const resolvedPending =
+    authoritativePending !== null
+      ? authoritativePending
+      : hasActiveFilter.value && baselinePendingCount.value !== null
+        ? baselinePendingCount.value
+        : currentPending;
+
   return {
     month: statsSnapshot.value.monthOrders || 0,
-    pending:
-      hasActiveFilter.value && baselinePendingCount.value !== null
-        ? baselinePendingCount.value
-        : currentPending,
+    pending: resolvedPending,
     total: statsSnapshot.value.totalOrders || pagination?.total || orders.value.length,
   };
 });
@@ -384,8 +402,11 @@ const statusTabs = computed(() => [
   { value: 'pending', label: t('order.statuses.pending', '待审核') },
   { value: 'confirmed', label: t('order.statuses.confirmed', '已确认') },
   { value: 'production', label: t('order.statuses.production', '备货中') },
+  { value: 'shipping', label: t('order.statuses.shipping', '在途') },
+  { value: 'arrived', label: t('order.statuses.arrived', '已到货') },
   { value: 'fulfilled', label: t('order.statuses.fulfilled', '已完成') },
   { value: 'rejected', label: t('order.statuses.rejected', '已驳回') },
+  { value: 'void', label: t('order.statuses.void', '已作废') },
 ]);
 
 const activeFilterCaption = computed(() => {
@@ -416,9 +437,12 @@ const fetchStatsSummary = async () => {
     const res = await salesApi.stats(controller ? { signal: controller.signal } : undefined);
     if (reqId !== statsRequestId || res?.aborted) return;
     if (res?.ok && res.data && typeof res.data === 'object') {
+      const rawPending = Number(res.data.pendingOrders ?? res.data.pending);
       statsSnapshot.value = {
         monthOrders: Number(res.data.monthOrders || 0),
         totalOrders: Number(res.data.totalOrders || 0),
+        pendingOrders:
+          Number.isFinite(rawPending) && rawPending >= 0 ? Math.trunc(rawPending) : null,
       };
     }
   } catch {

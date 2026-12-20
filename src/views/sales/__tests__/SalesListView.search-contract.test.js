@@ -1,7 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
 import SalesListView from '../SalesListView.vue';
+
+const apiMocks = vi.hoisted(() => ({
+  stats: vi.fn(),
+}));
+
+vi.mock('@/composables/sales/useSalesOrderApi', () => ({
+  useSalesOrderApi: () => ({
+    stats: apiMocks.stats,
+  }),
+}));
 
 vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({ t: (key) => key }),
@@ -21,6 +31,7 @@ describe('SalesListView search contract', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMocks.stats.mockResolvedValue({ ok: false });
     vi.stubGlobal(
       'IntersectionObserver',
       vi.fn(() => observer)
@@ -107,5 +118,40 @@ describe('SalesListView search contract', () => {
 
     expect(wrapper.text()).toContain('2');
     expect(wrapper.find('[data-testid="orders-active-filter-bar"]').exists()).toBe(true);
+  });
+
+  it('uses authoritative pendingOrders from /api/sales/stats and exposes shipping/arrived/void filter chips', async () => {
+    apiMocks.stats.mockResolvedValueOnce({
+      ok: true,
+      data: { monthOrders: 18, totalOrders: 60, pendingOrders: 35 },
+    });
+
+    const wrapper = mount(SalesListView, {
+      global: {
+        provide: {
+          salesContext: {
+            orders: ref([{ id: 'o-1', status: 'pending' }]),
+            loading: ref(false),
+            loadOrders: vi.fn(),
+            pagination: { page: 1, totalPages: 3, total: 60 },
+            searchQuery: ref(''),
+            orderStatusFilter: ref(''),
+            salesOrderMode: ref('refactor'),
+            salesOrderStateMachine: { error: ref('') },
+          },
+        },
+        stubs: {
+          OrderList: true,
+          AppIcon: true,
+          SearchInput: true,
+        },
+      },
+    });
+
+    await flushPromises();
+    expect(wrapper.text()).toContain('35');
+    expect(wrapper.text()).toContain('order.statuses.shipping');
+    expect(wrapper.text()).toContain('order.statuses.arrived');
+    expect(wrapper.text()).toContain('order.statuses.void');
   });
 });

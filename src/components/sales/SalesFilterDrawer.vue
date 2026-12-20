@@ -202,7 +202,7 @@
                   <span class="flex w-full min-w-0 items-center gap-1.5">
                     <AppIcon
                       name="chevron-right"
-                      class="size-3.5 shrink-0 text-(--text-muted) transition-transform duration-200"
+                      class="size-3.5 shrink-0 text-(--text-muted) transition-transform duration-200 motion-reduce:transition-none"
                       :class="isGroupExpanded(group) ? 'rotate-90' : ''"
                     />
                     <span class="truncate text-xs font-semibold text-(--text-main)">
@@ -520,7 +520,7 @@
 </template>
 
 <script setup>
-import { reactive, ref, computed, onBeforeUnmount, useId, watch } from 'vue';
+import { reactive, ref, computed, onBeforeUnmount, onDeactivated, useId, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import {
@@ -1179,6 +1179,15 @@ const handleApply = () => {
   });
   emit('update:modelValue', false);
 };
+
+onDeactivated(() => {
+  clearPreviewTimer();
+  previewSeq += 1;
+  previewLoading.value = false;
+  if (props.modelValue) {
+    emit('update:modelValue', false);
+  }
+});
 
 onBeforeUnmount(() => {
   clearPreviewTimer();

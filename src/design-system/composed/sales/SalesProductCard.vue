@@ -60,7 +60,7 @@
               :class="[
                 isHeroTransitioning
                   ? 'transition-none opacity-100'
-                  : 'transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.03]',
+                  : 'transition-[opacity,transform] duration-500 ease-out group-hover:scale-[1.03] motion-reduce:transition-none',
                 hideImageUntilLoaded ? 'opacity-0' : 'opacity-100',
               ]"
               @load="handleImageLoad"

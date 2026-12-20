@@ -5,6 +5,8 @@ import SalesSpaceDetailView from '../SalesSpaceDetailView.vue';
 
 const mocks = vi.hoisted(() => ({
   requestSales: vi.fn(),
+  copyTextToClipboard: vi.fn(),
+  addToast: vi.fn(),
 }));
 
 vi.mock('vue-router', () => ({
@@ -13,6 +15,14 @@ vi.mock('vue-router', () => ({
       id: 'space-1',
     },
   }),
+}));
+
+vi.mock('@/utils/clipboard', () => ({
+  copyTextToClipboard: mocks.copyTextToClipboard,
+}));
+
+vi.mock('@/composables/useToast', () => ({
+  useToast: () => ({ addToast: mocks.addToast }),
 }));
 
 vi.mock('@/composables/useI18n', () => ({
@@ -126,5 +136,54 @@ describe('SalesSpaceDetailView contract', () => {
     await flushPromises();
 
     expect(wrapper.vm.spaceComponentKey).toBe('document');
+  });
+
+  it('renders client public share bar with password badge and copies /space/:token link for public spaces only', async () => {
+    mocks.copyTextToClipboard.mockResolvedValueOnce(true);
+    mocks.requestSales.mockResolvedValueOnce({
+      json: async () => ({
+        success: true,
+        data: {
+          id: 'space-1',
+          name: '当季茶器画册',
+          template: 'gallery',
+          is_public: 1,
+          hasPassword: true,
+          share_token: 'pub-tok-88',
+          template_data: '{}',
+          files: [],
+        },
+      }),
+    });
+
+    const wrapper = mount(SalesSpaceDetailView, {
+      global: {
+        provide: {
+          salesContext: {
+            salesperson: ref({ id: 'sp-1', name: 'Alice' }),
+          },
+        },
+        stubs: {
+          AppIcon: true,
+          AppImage: true,
+          Skeleton: true,
+          EmptyState: true,
+        },
+      },
+    });
+
+    await flushPromises();
+    expect(wrapper.find('[data-testid="sales-space-share-bar"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="sales-space-password-badge"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="sales-space-copy-share-link"]').trigger('click');
+    await flushPromises();
+
+    expect(mocks.copyTextToClipboard).toHaveBeenCalledWith(
+      expect.stringMatching(/\/space\/pub-tok-88$/)
+    );
+    expect(mocks.addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'success' })
+    );
   });
 });

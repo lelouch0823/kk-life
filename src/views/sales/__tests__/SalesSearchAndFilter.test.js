@@ -600,4 +600,87 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     expect(wrapper.emitted('apply')?.[0]?.[0]?.categories).toEqual(['限定联名']);
     wrapper.unmount();
   });
+
+  it('resets browseAllActive when re-activated on empty discovery route under keep-alive and supports keyboard navigation in live suggestions', async () => {
+    vi.useFakeTimers();
+    const { defineComponent, h, KeepAlive } = await import('vue');
+    const showSearch = ref(true);
+
+    mockRoute.query = { browse: '1' };
+    mockRoute.fullPath = '/sales/search?browse=1';
+
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(KeepAlive, null, [
+            showSearch.value
+              ? h(SalesSearchView)
+              : h('div', { 'data-testid': 'other-tab' }, 'catalog'),
+          ]);
+      },
+    });
+
+    const wrapper = mount(Host, {
+      attachTo: document.body,
+      global: {
+        stubs: {
+          AppIcon: true,
+          AsyncStatePanel: true,
+          SalesProductCard: true,
+          SalesFilterDrawer: true,
+        },
+      },
+    });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="search-discovery-panel"]').exists()).toBe(false);
+
+    // 切走失活后，模拟从选品页搜索栏重新进入无参 /sales/search
+    showSearch.value = false;
+    await flushPromises();
+
+    mockRoute.query = {};
+    mockRoute.fullPath = '/sales/search';
+    showSearch.value = true;
+    await flushPromises();
+
+    // 重新激活后 browseAllActive 正确归零，恢复展示搜索发现面板
+    expect(wrapper.find('[data-testid="search-discovery-panel"]').exists()).toBe(true);
+
+    // 输入关键词触发联想：校验无 role="option" 包裹多按钮违规，且支持搜索框 ArrowDown -> 聚焦候选 -> Escape 归焦
+    mocks.fetchSalesSearchSuggestions.mockResolvedValueOnce({
+      ok: true,
+      mode: 'suggest',
+      query: '茶',
+      totalMatched: 1,
+      suggestions: [
+        {
+          type: 'product',
+          id: 'cup-1',
+          text: '白瓷茶杯',
+          brand: 'ASTIER DE VILLATTE',
+          price: 680,
+        },
+      ],
+    });
+
+    const input = wrapper.get('input');
+    await input.setValue('茶');
+    await vi.advanceTimersByTimeAsync(120);
+    await flushPromises();
+
+    const suggestBox = wrapper.get('[data-testid="search-live-suggestions"]');
+    expect(suggestBox.find('[role="option"]').exists()).toBe(false);
+
+    await input.trigger('keydown', { key: 'ArrowDown' });
+    const firstSuggestBtn = suggestBox.get('[data-testid="suggest-item-product"]').element;
+    expect(document.activeElement).toBe(firstSuggestBtn);
+
+    await suggestBox.trigger('keydown', { key: 'Escape' });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="search-live-suggestions"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(input.element);
+
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
 });

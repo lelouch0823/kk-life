@@ -93,37 +93,52 @@ function extractOrdersArray(data: unknown): unknown[] {
 export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
   const state = ref<StateValue>(STATES.IDLE);
   const error = ref<string | null>(null);
+  const detailState = ref<StateValue>(STATES.IDLE);
+  const detailError = ref<string | null>(null);
   const mutationState = ref<StateValue>(STATES.IDLE);
   const mutationError = ref<string | null>(null);
   const isSubmitting = computed(() => mutationState.value === STATES.RECOVERING);
 
   const createOrderKeyTracker = createIdempotencyKeyTracker();
 
-  let queryRequestId = 0;
+  let listQueryRequestId = 0;
+  let detailQueryRequestId = 0;
   let mutationRequestId = 0;
-  let activeQueryController: AbortController | null = null;
+  let activeListController: AbortController | null = null;
+  let activeDetailController: AbortController | null = null;
   let lastQueryPayload: unknown;
   let lastDetailPayload: unknown;
 
-  const abortActiveQuery = (): void => {
-    if (activeQueryController) {
-      activeQueryController.abort();
-      activeQueryController = null;
+  const abortActiveListQuery = (): void => {
+    if (activeListController) {
+      activeListController.abort();
+      activeListController = null;
     }
+  };
+
+  const abortActiveDetailQuery = (): void => {
+    if (activeDetailController) {
+      activeDetailController.abort();
+      activeDetailController = null;
+    }
+  };
+
+  const abortActiveQuery = (): void => {
+    abortActiveListQuery();
+    abortActiveDetailQuery();
   };
 
   const resetCreateIdempotencyKey = (): void => {
     createOrderKeyTracker.reset();
   };
 
-  const runQueryTransition = async (
-    actionName: 'loadOrders' | 'loadDetail',
+  const runListQueryTransition = async (
     actionRunner: (context: ActionRuntimeContext) => Promise<StateMachineResult | undefined>
   ): Promise<StateMachineResult> => {
-    abortActiveQuery();
+    abortActiveListQuery();
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    activeQueryController = controller;
-    const requestId = ++queryRequestId;
+    activeListController = controller;
+    const requestId = ++listQueryRequestId;
 
     state.value = STATES.LOADING;
     error.value = null;
@@ -144,12 +159,12 @@ export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
         result = { ok: false, data: null, error: message, ...(status ? { status } : {}) };
       }
     } finally {
-      if (activeQueryController === controller) {
-        activeQueryController = null;
+      if (activeListController === controller) {
+        activeListController = null;
       }
     }
 
-    if (requestId !== queryRequestId || result.aborted) {
+    if (requestId !== listQueryRequestId || result.aborted) {
       return result;
     }
 
@@ -159,13 +174,54 @@ export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
       return result;
     }
 
-    if (actionName === 'loadOrders') {
-      const orders = extractOrdersArray(result.data);
-      state.value = orders.length > 0 ? STATES.READY : STATES.EMPTY;
+    const orders = extractOrdersArray(result.data);
+    state.value = orders.length > 0 ? STATES.READY : STATES.EMPTY;
+    return result;
+  };
+
+  const runDetailQueryTransition = async (
+    actionRunner: (context: ActionRuntimeContext) => Promise<StateMachineResult | undefined>
+  ): Promise<StateMachineResult> => {
+    abortActiveDetailQuery();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeDetailController = controller;
+    const requestId = ++detailQueryRequestId;
+
+    detailState.value = STATES.LOADING;
+    detailError.value = null;
+
+    let result: StateMachineResult;
+    try {
+      const raw = await actionRunner({ ...(controller ? { signal: controller.signal } : {}) });
+      result = normalizeResult(raw);
+    } catch (err: unknown) {
+      if (isAbortError(err)) {
+        result = { ok: false, data: null, error: null, aborted: true };
+      } else {
+        const message = err instanceof Error ? err.message : 'Operation failed';
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? Number((err as { status?: unknown }).status) || 0
+            : 0;
+        result = { ok: false, data: null, error: message, ...(status ? { status } : {}) };
+      }
+    } finally {
+      if (activeDetailController === controller) {
+        activeDetailController = null;
+      }
+    }
+
+    if (requestId !== detailQueryRequestId || result.aborted) {
       return result;
     }
 
-    state.value = STATES.READY;
+    if (!result.ok) {
+      detailState.value = STATES.ERROR;
+      detailError.value = result.error || 'Operation failed';
+      return result;
+    }
+
+    detailState.value = STATES.READY;
     return result;
   };
 
@@ -223,14 +279,14 @@ export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
 
   const loadOrders = (payload?: unknown): Promise<StateMachineResult> => {
     lastQueryPayload = payload;
-    return runQueryTransition('loadOrders', (ctx) =>
+    return runListQueryTransition((ctx) =>
       actions.loadOrders ? actions.loadOrders(payload, ctx) : Promise.resolve(undefined)
     );
   };
 
   const loadDetail = (payload?: unknown): Promise<StateMachineResult> => {
     lastDetailPayload = payload;
-    return runQueryTransition('loadDetail', (ctx) =>
+    return runDetailQueryTransition((ctx) =>
       actions.loadDetail ? actions.loadDetail(payload, ctx) : Promise.resolve(undefined)
     );
   };
@@ -272,6 +328,8 @@ export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
   return {
     state,
     error,
+    detailState,
+    detailError,
     mutationState,
     mutationError,
     isSubmitting,
@@ -282,6 +340,8 @@ export function useSalesOrderStateMachine(actions: StateMachineActions = {}) {
     comment,
     retry,
     resetCreateIdempotencyKey,
+    abortActiveListQuery,
+    abortActiveDetailQuery,
     abortActiveQuery,
   };
 }

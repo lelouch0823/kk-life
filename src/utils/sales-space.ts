@@ -34,12 +34,14 @@ export interface NormalizedSalesSpace {
   description: string;
   template: string;
   isPublic: boolean;
+  hasPassword: boolean;
   shareToken: string;
   fileCount: number;
   templateData: TemplateData;
   files: NormalizedSpaceFile[];
   subspaces: NormalizedSubspace[];
   viewCount: number;
+  downloadCount: number;
   coverUrl: string;
   [key: string]: unknown;
 }
@@ -65,6 +67,8 @@ interface RawSpaceData {
   template?: string;
   isPublic?: boolean;
   is_public?: boolean;
+  hasPassword?: boolean;
+  has_password?: boolean;
   shareToken?: string;
   share_token?: string;
   file_count?: number;
@@ -81,6 +85,8 @@ interface RawSpaceData {
   subspaces?: unknown;
   viewCount?: number;
   view_count?: number;
+  downloadCount?: number;
+  download_count?: number;
   coverImage?: string;
   [key: string]: unknown;
 }
@@ -217,12 +223,30 @@ export function normalizeSalesSpace(raw: unknown): NormalizedSalesSpace {
     description: pickFirstString([record.description]),
     template: pickFirstString([record.template], 'gallery'),
     isPublic: Boolean(record.isPublic ?? record.is_public),
+    hasPassword: Boolean(record.hasPassword ?? record.has_password),
     shareToken: pickFirstString([record.shareToken, record.share_token]),
     fileCount: files.length || toFiniteNumber(record.file_count ?? record.fileCount),
     templateData,
     files,
     subspaces,
     viewCount: toFiniteNumber(record.viewCount ?? record.view_count),
+    downloadCount: toFiniteNumber(record.downloadCount ?? record.download_count),
     coverUrl: coverUrl || files[0]?.url || productImageCandidates[0]?.url || '',
   };
+}
+
+/**
+ * 组装免登录对客公开空间分享 URL（仅当 shareToken 非空时返回完整地址）
+ */
+export function buildPublicSpaceShareUrl(shareToken: unknown, origin?: string): string {
+  const token = String(shareToken || '').trim();
+  if (!token) return '';
+  const resolvedOrigin =
+    typeof origin === 'string' && origin.trim()
+      ? origin.trim().replace(/\/+$/, '')
+      : typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin.replace(/\/+$/, '')
+        : '';
+  const encoded = encodeURIComponent(token);
+  return resolvedOrigin ? `${resolvedOrigin}/space/${encoded}` : `/space/${encoded}`;
 }

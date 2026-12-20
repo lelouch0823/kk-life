@@ -120,16 +120,27 @@
           </p>
         </div>
 
-        <!-- 失效规格提示 -->
+        <!-- 失效规格提示 + 一键清理 -->
         <div
           v-if="hasUnavailableItems"
-          class="flex items-start gap-2 rounded-lg border border-(--border-danger) bg-(--color-danger-bg) px-3.5 py-2.5 text-xs text-(--color-danger-text)"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border-danger) bg-(--color-danger-bg) px-3.5 py-2.5 text-xs text-(--color-danger-text)"
           role="alert"
         >
-          <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
-          <span>{{
-            t('sales.bag.unavailableWarning', '部分规格已下架或变更，提交预订单时将自动跳过，请先移除或重选。')
-          }}</span>
+          <div class="flex min-w-0 flex-1 items-start gap-2">
+            <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
+            <span>{{
+              t('sales.bag.unavailableWarning', '部分规格已下架或变更，提交预订单时将自动跳过，请先移除或重选。')
+            }}</span>
+          </div>
+          <AppButton
+            variant="surface"
+            size="sm"
+            data-testid="bag-remove-unavailable-btn"
+            class="sales-spring-press min-h-9 shrink-0 border-(--border-danger) px-2.5 text-xs font-medium text-(--color-danger-text)"
+            @click="handleRemoveUnavailable"
+          >
+            {{ t('sales.bag.removeUnavailable', '移除失效规格') }}
+          </AppButton>
         </div>
 
         <!-- 预订项卡片列表 -->
@@ -146,16 +157,12 @@
             style="box-shadow: var(--shadow-card)"
           >
             <div class="flex gap-3">
-              <!-- 缩略图 -->
+              <!-- 缩略图（鼠标/触屏可点，键盘统一收口至标题主热区避免单卡双倍 Tab 停靠） -->
               <div
-                class="relative aspect-square size-16 shrink-0 cursor-pointer overflow-hidden rounded-md p-1 focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
+                aria-hidden="true"
+                class="relative aspect-square size-16 shrink-0 cursor-pointer overflow-hidden rounded-md p-1"
                 style="background-color: var(--sales-photo-bg)"
-                role="button"
-                tabindex="0"
-                :aria-label="item.productName"
                 @click="openProduct(item)"
-                @keydown.enter.prevent="openProduct(item)"
-                @keydown.space.prevent="openProduct(item)"
               >
                 <img
                   v-if="item.imageUrl"
@@ -173,21 +180,22 @@
               <!-- 商品信息与当前现货参考 -->
               <div class="min-w-0 flex-1 space-y-1.5">
                 <div class="flex items-start justify-between gap-2">
-                  <div class="min-w-0 flex-1">
+                  <div
+                    role="button"
+                    tabindex="0"
+                    :aria-label="item.productName"
+                    class="min-w-0 flex-1 cursor-pointer rounded focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus:outline-none"
+                    @click="openProduct(item)"
+                    @keydown.enter.prevent="openProduct(item)"
+                    @keydown.space.prevent="openProduct(item)"
+                  >
                     <p
                       v-if="item.brand"
                       class="truncate text-[10px] font-medium tracking-[0.08em] text-(--text-muted) uppercase"
                     >
                       {{ item.brand }}
                     </p>
-                    <h4
-                      class="line-clamp-1 cursor-pointer rounded text-sm font-medium text-(--text-main) hover:underline focus-visible:ring-2 focus-visible:ring-(--color-primary)/30 focus:outline-none"
-                      role="button"
-                      tabindex="0"
-                      @click="openProduct(item)"
-                      @keydown.enter.prevent="openProduct(item)"
-                      @keydown.space.prevent="openProduct(item)"
-                    >
+                    <h4 class="line-clamp-1 text-sm font-medium text-(--text-main) hover:underline">
                       {{ item.productName }}
                     </h4>
                   </div>
@@ -307,7 +315,12 @@
       <div class="w-full space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-(--text-secondary)">
           <RollingNumber
-            :value="t('sales.bag.footerBreakdown', { count: itemCount, total: totalPreorderQty })"
+            :value="
+              t('sales.bag.footerBreakdown', {
+                count: submittableCount > 0 ? submittableCount : itemCount,
+                total: submittableCount > 0 ? submittableTotalQty : totalPreorderQty,
+              })
+            "
             class="sales-editorial-mono"
           />
           <span
@@ -374,7 +387,7 @@
 
 <script setup>
 import { computed, inject, ref, watch, useId, onBeforeUnmount } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useSalesProducts } from '@/composables/useSalesProducts';
@@ -390,6 +403,7 @@ import SyncRingButton from '@/components/ui/SyncRingButton.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import SalesQuantityStepper from '@/design-system/composed/sales/SalesQuantityStepper.vue';
 
+const route = useRoute();
 const router = useRouter();
 const { t, locale } = useI18n();
 const { addToast } = useToast();
@@ -411,6 +425,7 @@ const {
   subtotalsByCurrency,
   updateQty,
   removeItem,
+  removeUnavailableItems,
   restoreItem,
   clearBag,
   closeDrawer,
@@ -493,6 +508,27 @@ watch(drawerOpen, (open) => {
     void refreshLiveStocks(productDetailFetcher, { storeId: activeStoreId.value });
   }
 });
+
+// 浏览器物理返回/手势切换路由时自动收起抽屉，避免遮罩与滚动锁跨页残留
+watch(
+  () => route?.fullPath,
+  (nextPath, prevPath) => {
+    if (prevPath !== undefined && nextPath !== prevPath && drawerOpen.value) {
+      closeDrawer();
+    }
+  }
+);
+
+const handleRemoveUnavailable = () => {
+  clearUndoState();
+  const removedCount = removeUnavailableItems();
+  if (removedCount > 0) {
+    addToast({
+      message: t('sales.bag.removedUnavailableToast', { count: removedCount }),
+      type: 'info',
+    });
+  }
+};
 
 const handleRemoveItem = (key) => {
   const removed = removeItem(key);

@@ -156,16 +156,27 @@
           </div>
         </Transition>
 
-        <!-- 失效规格警告 -->
+        <!-- 失效规格警告 + 一键清理 -->
         <div
           v-if="bagHasUnavailable"
-          class="flex items-start gap-2 rounded-xl border border-(--border-danger) bg-(--color-danger-bg) px-3.5 py-2.5 text-xs text-(--color-danger-text)"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--border-danger) bg-(--color-danger-bg) px-3.5 py-2.5 text-xs text-(--color-danger-text)"
           role="alert"
         >
-          <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
-          <span>{{
-            t('sales.bag.unavailableWarning', '部分规格已下架或变更，提交预订单时将自动跳过，请先移除或重选。')
-          }}</span>
+          <div class="flex min-w-0 flex-1 items-start gap-2">
+            <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
+            <span>{{
+              t('sales.bag.unavailableWarning', '部分规格已下架或变更，提交预订单时将自动跳过，请先移除或重选。')
+            }}</span>
+          </div>
+          <AppButton
+            variant="surface"
+            size="sm"
+            data-testid="bag-form-remove-unavailable-btn"
+            class="sales-spring-press min-h-9 shrink-0 border-(--border-danger) px-2.5 text-xs font-medium text-(--color-danger-text)"
+            @click="handleRemoveUnavailableBagItems"
+          >
+            {{ t('sales.bag.removeUnavailable', '移除失效规格') }}
+          </AppButton>
         </div>
 
         <!-- 分步区块 01：多款商品清单 -->
@@ -757,6 +768,7 @@ const {
   updateQty: updateBagItemQty,
   updateRemark: updateBagItemRemark,
   removeItem: removeBagItem,
+  removeUnavailableItems: removeUnavailableBagItems,
   restoreItem: restoreBagItem,
   clearBag,
   refreshLiveStocks: refreshBagLiveStocks,
@@ -948,7 +960,13 @@ watch([bagOrderDeadline, bagOrderRemark], persistBagOrderDraft);
 const focusBagErrorBanner = async () => {
   await nextTick();
   if (bagSubmitErrorRef.value && typeof bagSubmitErrorRef.value.scrollIntoView === 'function') {
-    bagSubmitErrorRef.value.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    bagSubmitErrorRef.value.scrollIntoView({
+      behavior: reduceMotion ? 'auto' : 'smooth',
+      block: 'center',
+    });
     bagSubmitErrorRef.value.focus?.({ preventScroll: true });
   }
 };
@@ -959,6 +977,17 @@ const clearBagUndo = () => {
     bagUndoTimer = null;
   }
   bagUndoSnapshot.value = null;
+};
+
+const handleRemoveUnavailableBagItems = () => {
+  clearBagUndo();
+  const count = removeUnavailableBagItems();
+  if (count > 0) {
+    addToast({
+      message: t('sales.bag.removedUnavailableToast', { count }),
+      type: 'info',
+    });
+  }
 };
 
 const handleRemoveBagItem = (key) => {
@@ -1237,11 +1266,44 @@ const hydrateProductFromRouteQuery = async () => {
   }
 
   const activeVariants = Array.isArray(fullProduct.variants) ? fullProduct.variants : [];
-  const targetVariant =
-    (qVariantId && activeVariants.find((v) => v.id === qVariantId)) ||
-    activeVariants[0] ||
-    null;
 
+  // 若 URL 明确指定了 variantId 但该规格已停用/不在在售列表中，严禁静默回退绑定其它尺码/颜色
+  if (qVariantId) {
+    const exactVariant = activeVariants.find((v) => v.id === qVariantId) || null;
+    if (!exactVariant) {
+      showBindingEditor.value = true;
+      singleCurrentQuantity.value = qQty;
+      if (qQty > 1) {
+        formData.value = {
+          ...(formData.value || {}),
+          quantity: qQty,
+        };
+      }
+      const warnMsg = t(
+        'sales.preorder.requestedVariantUnavailable',
+        '原所选规格已下架或停用，请重新选择可用在售规格'
+      );
+      handleProductFetchError(warnMsg);
+      addToast({ message: warnMsg, type: 'warning' });
+      return;
+    }
+
+    handleProductSelect({
+      ...fullProduct,
+      selectedVariant: exactVariant,
+    });
+    singleCurrentQuantity.value = qQty;
+    if (qQty > 1) {
+      formData.value = {
+        ...formData.value,
+        quantity: qQty,
+      };
+    }
+    showBindingEditor.value = false;
+    return;
+  }
+
+  const targetVariant = activeVariants[0] || null;
   if (!targetVariant) {
     handleProductFetchError(t('order.binding.variantRequired'));
     return;
@@ -1414,13 +1476,33 @@ watch(
   }
 );
 
-// 移动端 visualViewport 软键盘弹出感知：避免固定底栏压盖备注输入框
+// 移动端 visualViewport 软键盘弹出感知：避免固定底栏压盖备注输入框；
+// 同时感知横竖屏旋转 / 窗口宽度重排，防止旋转到横屏后高度变矮被误判为软键盘常开而隐藏提交栏
 let baseViewportHeight = 0;
+let lastViewportWidth = 0;
+
+const resetViewportBaseline = () => {
+  if (typeof window === 'undefined' || !window.visualViewport) return;
+  baseViewportHeight = Math.max(window.innerHeight || 0, window.visualViewport.height || 0);
+  lastViewportWidth = window.visualViewport.width || window.innerWidth || 0;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.removeAttribute('data-sales-keyboard-open');
+  }
+};
+
 const syncKeyboardVisibility = () => {
   if (typeof window === 'undefined' || typeof document === 'undefined' || !window.visualViewport) {
     return;
   }
+  const currentWidth = window.visualViewport.width || window.innerWidth || 0;
   const currentHeight = window.visualViewport.height;
+  if (lastViewportWidth > 0 && Math.abs(currentWidth - lastViewportWidth) > 24) {
+    lastViewportWidth = currentWidth;
+    baseViewportHeight = Math.max(window.innerHeight || 0, currentHeight);
+    document.documentElement.removeAttribute('data-sales-keyboard-open');
+    return;
+  }
+  lastViewportWidth = currentWidth;
   if (currentHeight > baseViewportHeight) {
     baseViewportHeight = currentHeight;
   }
@@ -1435,16 +1517,19 @@ const syncKeyboardVisibility = () => {
 onMounted(() => {
   void hydrateProductFromRouteQuery();
   if (typeof window !== 'undefined' && window.visualViewport) {
-    baseViewportHeight = Math.max(window.innerHeight || 0, window.visualViewport.height || 0);
+    resetViewportBaseline();
     window.visualViewport.addEventListener('resize', syncKeyboardVisibility);
+    window.addEventListener('orientationchange', resetViewportBaseline);
   }
 });
 
 onUnmounted(() => {
+  hydrateRequestId += 1;
   clearBagUndo();
   resetActiveIdempotencyKey();
   if (typeof window !== 'undefined' && window.visualViewport) {
     window.visualViewport.removeEventListener('resize', syncKeyboardVisibility);
+    window.removeEventListener('orientationchange', resetViewportBaseline);
   }
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.removeAttribute('data-sales-keyboard-open');

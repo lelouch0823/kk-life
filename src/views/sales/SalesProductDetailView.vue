@@ -863,6 +863,7 @@ const observerHeroCollapsed = ref(null);
 let detailRequestId = 0;
 let addedFeedbackTimer = null;
 let heroObserver = null;
+let consumedSeedForProductId = '';
 
 // 优先通过 IntersectionObserver 按实际主图容器尺寸动态感知顶栏折叠，回退至滚动阈值
 const heroCollapsed = computed(() =>
@@ -1258,9 +1259,12 @@ const fetchDetail = async () => {
     return;
   }
 
-  // 若从列表卡片经共享元素转场进入，第 0 帧即预热主图与头部信息，杜绝骨架屏闪断转场
-  const seeded = getSeedProduct(productId.value);
+  // 若从列表卡片经共享元素转场首次进入，第 0 帧即预热主图与头部信息，杜绝骨架屏闪断转场；
+  // 手动点击错误重试时不再复用残缺 seed，而是走完整加载骨架恢复
+  const canUseSeed = consumedSeedForProductId !== productId.value;
+  const seeded = canUseSeed ? getSeedProduct(productId.value) : null;
   if (seeded) {
+    consumedSeedForProductId = productId.value;
     product.value = seeded;
     activeImageIndex.value = 0;
     loading.value = false;
@@ -1355,11 +1359,17 @@ watch(selectedVariantId, () => {
 
 watch(
   [productId, () => activeSalesStoreId?.value || null],
-  fetchDetail,
+  ([nextPid], [prevPid]) => {
+    if (nextPid !== prevPid) {
+      consumedSeedForProductId = '';
+    }
+    void fetchDetail();
+  },
   { immediate: true }
 );
 
 onBeforeUnmount(() => {
+  detailRequestId += 1;
   clearTimeout(addedFeedbackTimer);
   disconnectHeroObserver();
 });

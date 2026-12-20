@@ -310,7 +310,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed } from 'vue';
+import { ref, onMounted, onBeforeUnmount, computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { API } from '@/utils/constants';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
@@ -477,4 +477,7 @@ const loadStats = async () => {
 };
 
 onMounted(loadStats);
+onBeforeUnmount(() => {
+  statsRequestId += 1;
+});
 </script>

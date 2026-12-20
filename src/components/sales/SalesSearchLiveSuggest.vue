@@ -5,6 +5,7 @@
       data-testid="search-live-suggestions"
       :aria-label="t('sales.search.liveSuggestAria', '实时搜索联想')"
       class="overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card) shadow-card"
+      @keydown="handlePanelKeydown"
     >
       <div
         class="flex items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-muted)/55 px-3.5 py-2 text-[11px]"
@@ -40,18 +41,15 @@
 
       <ul
         v-if="suggestions.length > 0"
-        role="listbox"
-        :aria-label="t('sales.search.liveSuggestAria', '实时搜索联想')"
         class="divide-y divide-(--border-subtle)"
       >
         <li
-          v-for="item in suggestions"
+          v-for="(item, idx) in suggestions"
           :key="`${item.type}:${item.id}`"
-          role="option"
-          aria-selected="false"
           class="flex items-center justify-between gap-2 px-3 py-1 transition-colors hover:bg-(--bg-hover)/65"
         >
           <AppButton
+            :ref="(el) => setPrimaryBtnRef(el, idx)"
             variant="ghost"
             size="sm"
             :data-testid="`suggest-item-${item.type}`"
@@ -178,6 +176,7 @@
 </template>
 
 <script setup>
+import { onBeforeUpdate } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { formatEditorialPrice, splitHighlightSegments } from '@/utils/sales-editorial';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -194,6 +193,73 @@ const props = defineProps({
 const emit = defineEmits(['dismiss', 'select', 'fill', 'view-all']);
 
 const { t, locale } = useI18n();
+const primaryBtnRefs = new Map();
+
+onBeforeUpdate(() => {
+  primaryBtnRefs.clear();
+});
+
+const setPrimaryBtnRef = (el, idx) => {
+  const domEl = el?.$el || el;
+  if (domEl) {
+    primaryBtnRefs.set(idx, domEl);
+  } else {
+    primaryBtnRefs.delete(idx);
+  }
+};
+
+const focusFirstItem = () => {
+  const first = primaryBtnRefs.get(0);
+  if (first && typeof first.focus === 'function') {
+    first.focus();
+    return true;
+  }
+  return false;
+};
+
+const handlePanelKeydown = (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    emit('dismiss', { restoreFocus: true });
+    return;
+  }
+  const total = props.suggestions.length;
+  if (total <= 0) return;
+
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  let currentIdx = -1;
+  for (const [idx, node] of primaryBtnRefs.entries()) {
+    if (node === activeEl) {
+      currentIdx = idx;
+      break;
+    }
+  }
+
+  let nextIdx = null;
+  if (event.key === 'ArrowDown') {
+    nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % total;
+  } else if (event.key === 'ArrowUp') {
+    if (currentIdx === 0) {
+      event.preventDefault();
+      emit('dismiss', { restoreFocus: true });
+      return;
+    }
+    nextIdx = currentIdx < 0 ? total - 1 : (currentIdx - 1 + total) % total;
+  } else if (event.key === 'Home') {
+    nextIdx = 0;
+  } else if (event.key === 'End') {
+    nextIdx = total - 1;
+  }
+
+  if (nextIdx !== null) {
+    event.preventDefault();
+    primaryBtnRefs.get(nextIdx)?.focus?.();
+  }
+};
+
+defineExpose({
+  focusFirstItem,
+});
 
 const getSuggestionSegments = (item) =>
   splitHighlightSegments(item?.text || '', props.effectiveQuery, item?.matchIndices);

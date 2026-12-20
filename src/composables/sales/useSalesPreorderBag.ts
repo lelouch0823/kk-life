@@ -59,6 +59,7 @@ export interface AddPreorderBagInput {
   replenishmentQuantity?: number;
   preorderQty?: number;
   remark?: string;
+  unavailable?: boolean;
 }
 
 export interface SalesOrderLinePayload {
@@ -259,6 +260,38 @@ function extractHttpStatus(err: unknown): number {
   return 0;
 }
 
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<{ aborted: boolean; value?: T }> {
+  if (!signal) {
+    return promise.then((value) => ({ aborted: false, value }));
+  }
+  if (signal.aborted) {
+    return Promise.resolve({ aborted: true });
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      resolve({ aborted: true });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve({ aborted: false, value });
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted || isAbortError(err)) {
+          resolve({ aborted: true });
+          return;
+        }
+        reject(err);
+      }
+    );
+  });
+}
+
 function unwrapDetailResult(raw: BagProductDetailResponse): {
   product: Record<string, unknown> | null;
   status: number;
@@ -338,12 +371,13 @@ export function useSalesPreorderBag() {
     items.value.reduce((sum, item) => sum + clampQty(item.preorderQty, 1), 0)
   );
   const inStockLineCount = computed(
-    () => items.value.filter((item) => item.availableStock > 0).length
+    () => items.value.filter((item) => !item.unavailable && item.availableStock > 0).length
   );
   const outOfStockLineCount = computed(
-    () => items.value.filter((item) => item.availableStock <= 0).length
+    () => items.value.filter((item) => !item.unavailable && item.availableStock <= 0).length
   );
-  const hasUnavailableItems = computed(() => items.value.some((item) => item.unavailable));
+  const unavailableCount = computed(() => items.value.filter((item) => item.unavailable).length);
+  const hasUnavailableItems = computed(() => unavailableCount.value > 0);
 
   const pricedSubmittableItems = computed(() =>
     items.value.filter(
@@ -445,7 +479,7 @@ export function useSalesPreorderBag() {
         preorderQty: nextQty,
         remark: input.remark !== undefined ? String(input.remark || '').trim() : existing.remark,
         stockSyncedAt: Date.now(),
-        unavailable: false,
+        unavailable: Boolean(input.unavailable),
       };
       items.value.splice(existingIndex, 1, updated);
       lastAddedPulse.value += 1;
@@ -478,7 +512,7 @@ export function useSalesPreorderBag() {
       preorderQty: deltaQty,
       remark: String(input.remark || '').trim(),
       stockSyncedAt: Date.now(),
-      unavailable: false,
+      unavailable: Boolean(input.unavailable),
     };
 
     items.value = [created, ...items.value];
@@ -528,7 +562,25 @@ export function useSalesPreorderBag() {
     return true;
   };
 
+  const removeUnavailableItems = (): number => {
+    const before = items.value.length;
+    if (before === 0) return 0;
+    const filtered = items.value.filter((entry) => !entry.unavailable);
+    const removedCount = before - filtered.length;
+    if (removedCount > 0) {
+      items.value = filtered;
+      persistBag();
+    }
+    return removedCount;
+  };
+
   const clearBag = () => {
+    refreshRequestId += 1;
+    if (activeRefreshController) {
+      activeRefreshController.abort();
+      activeRefreshController = null;
+    }
+    refreshingStock.value = false;
     items.value = [];
     persistBag();
   };
@@ -591,13 +643,19 @@ export function useSalesPreorderBag() {
         const results = await Promise.all(
           batch.map(async (pid) => {
             try {
-              const raw = await fetchProductDetail(pid, {
-                includeOutOfStock: true,
-                ...(storeId ? { storeId } : {}),
-                ...(signal ? { signal } : {}),
-                concurrent: true,
-              });
-              const unwrapped = unwrapDetailResult(raw);
+              const raced = await raceWithAbort(
+                fetchProductDetail(pid, {
+                  includeOutOfStock: true,
+                  ...(storeId ? { storeId } : {}),
+                  ...(signal ? { signal } : {}),
+                  concurrent: true,
+                }),
+                signal
+              );
+              if (raced.aborted) {
+                return [pid, null, 0, true] as const;
+              }
+              const unwrapped = unwrapDetailResult(raced.value ?? null);
               return [pid, unwrapped.product, unwrapped.status, unwrapped.aborted] as const;
             } catch (err: unknown) {
               if (isAbortError(err)) {
@@ -732,6 +790,7 @@ export function useSalesPreorderBag() {
     totalPreorderQty,
     inStockLineCount,
     outOfStockLineCount,
+    unavailableCount,
     hasUnavailableItems,
     pricedItemCount,
     estimatedSubtotal,
@@ -743,6 +802,7 @@ export function useSalesPreorderBag() {
     updateQty,
     updateRemark,
     removeItem,
+    removeUnavailableItems,
     restoreItem,
     clearBag,
     getItemQty,

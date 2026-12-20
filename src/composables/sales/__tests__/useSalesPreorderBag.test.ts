@@ -302,4 +302,47 @@ describe('useSalesPreorderBag', () => {
     expect(localStorage.getItem('kk_sales_preorder_bag_v1:sp-old')).toBeNull();
     expect(localStorage.getItem('unrelated_pref_key')).toBe('keep');
   });
+
+  it('excludes unavailable items from stock counts, removes them via removeUnavailableItems, and aborts in-flight refresh on clearBag', async () => {
+    const bag = useSalesPreorderBag();
+    bag.setSalespersonScope('sp-clean');
+
+    bag.addItem({
+      productId: 'p-live',
+      variantId: 'v-live',
+      productName: '在售茶壶',
+      availableStock: 5,
+      preorderQty: 2,
+    });
+    bag.addItem({
+      productId: 'p-dead',
+      variantId: 'v-dead',
+      productName: '已停用旧款',
+      availableStock: 4,
+      preorderQty: 1,
+      unavailable: true,
+    });
+
+    expect(bag.hasUnavailableItems.value).toBe(true);
+    expect(bag.unavailableCount.value).toBe(1);
+    expect(bag.inStockLineCount.value).toBe(1);
+    expect(bag.outOfStockLineCount.value).toBe(0);
+
+    const removedCount = bag.removeUnavailableItems();
+    expect(removedCount).toBe(1);
+    expect(bag.hasUnavailableItems.value).toBe(false);
+    expect(bag.itemCount.value).toBe(1);
+
+    let capturedSignal: AbortSignal | undefined;
+    const pendingRefresh = bag.refreshLiveStocks((_pid, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise(() => {});
+    });
+
+    expect(bag.refreshingStock.value).toBe(true);
+    bag.clearBag();
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(bag.refreshingStock.value).toBe(false);
+    await expect(pendingRefresh).resolves.toBe(false);
+  });
 });

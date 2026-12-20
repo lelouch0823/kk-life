@@ -547,6 +547,8 @@ import SalesProductCard from '@/design-system/composed/sales/SalesProductCard.vu
 import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.vue';
 import SalesFilterDrawer from '@/components/sales/SalesFilterDrawer.vue';
 
+defineOptions({ name: 'SalesCatalogView' });
+
 const router = useRouter();
 const { t } = useI18n();
 const salesContext = inject('salesContext', {});
@@ -590,11 +592,12 @@ const {
 
 const visualSearchStatus = ref({ enabled: false, available: false });
 const visualSearchEnabled = computed(() => Boolean(visualSearchStatus.value?.enabled));
+let isCatalogUnmounted = false;
 
 const probeVisualSearchStatus = async () => {
   if (typeof fetchSalesVisualSearchStatus !== 'function') return;
   const status = await fetchSalesVisualSearchStatus();
-  if (status && typeof status === 'object') {
+  if (!isCatalogUnmounted && status && typeof status === 'object') {
     visualSearchStatus.value = status;
   }
 };
@@ -947,12 +950,22 @@ const cancelKeepAliveRestoreRaf = () => {
   }
 };
 
+let wasCatalogDeactivated = false;
+
 onDeactivated(() => {
+  wasCatalogDeactivated = true;
+  filterDrawerOpen.value = false;
   cancelKeepAliveRestoreRaf();
   keepAliveRestored.value = true;
 });
 
 onActivated(() => {
+  if (wasCatalogDeactivated) {
+    wasCatalogDeactivated = false;
+    if (error.value && products.value.length === 0 && !loading.value) {
+      void fetchCatalog(1, false);
+    }
+  }
   // 双 rAF 后解除 keepAliveRestored，确保原生侧滑返回也不重播卡片入场闪烁
   if (keepAliveRestored.value) {
     if (typeof requestAnimationFrame === 'function') {
@@ -971,6 +984,7 @@ onActivated(() => {
 });
 
 onBeforeUnmount(() => {
+  isCatalogUnmounted = true;
   cancelKeepAliveRestoreRaf();
 });
 
