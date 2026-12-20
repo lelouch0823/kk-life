@@ -84,13 +84,20 @@ const PINYIN_BROWSER_ABS_PATH = resolve(__dirname, 'shared/utils/pinyin-match-br
   /\\/g,
   '/'
 );
+const PINYIN_VUE_BRIDGE_ABS_PATH = resolve(__dirname, 'src/composables/usePinyinMatcher.ts').replace(
+  /\\/g,
+  '/'
+);
+const SRC_ROOT_PREFIX = `${resolve(__dirname, 'src').replace(/\\/g, '/')}/`;
 
 /**
- * 浏览器端拼音懒加载重定向插件：
- * 在 Vite 前端构建期将所有指向 `shared/utils/pinyin-match.js` 的相对/别名导入
- * 自动重定向至零顶层 `pinyin-pro` 依赖的 `shared/utils/pinyin-match-browser.js`，
- * 确保 `/sales` 与 `/admin/products` 首屏静态依赖链完全不包含 186 kB `pinyin-vendor`，
- * 同时 Cloudflare Workers / Node 后端仍保持同步 API 100% 兼容。
+ * 浏览器端拼音懒加载分流插件：
+ * - 所有位于 `src/**` 下（且非 `usePinyinMatcher.ts` 自身）指向 `shared/utils/pinyin-match.js` 的导入，
+ *   自动分流至响应式桥接 `src/composables/usePinyinMatcher.ts`，使存量组件（如 `SalesFilterDrawer`、
+ *   `ProductSearchBar`）在冷启动异步拉取 `pinyin-vendor` 后自动触发 Vue `computed`/模板重算；
+ * - 位于 `shared/**` 或 `usePinyinMatcher.ts` 自身对 `shared/utils/pinyin-match.js` 的导入，
+ *   分流至纯 WinterCG 懒加载引擎 `shared/utils/pinyin-match-browser.js`（零循环、零 `shared -> vue` 耦合）；
+ * - Cloudflare Workers / Node 后端仍直接使用同步 `shared/utils/pinyin-match.js`，100% 向后兼容。
  */
 export function browserPinyinAliasPlugin() {
   return {
@@ -100,7 +107,7 @@ export function browserPinyinAliasPlugin() {
       if (!source || !importer || !source.includes('pinyin-match')) {
         return null;
       }
-      const normalizedImporter = importer.replace(/\\/g, '/');
+      const normalizedImporter = importer.split('?')[0].replace(/\\/g, '/');
       if (
         normalizedImporter === PINYIN_BROWSER_ABS_PATH ||
         normalizedImporter === PINYIN_SYNC_ABS_PATH
@@ -113,6 +120,12 @@ export function browserPinyinAliasPlugin() {
       }
       const resolvedId = resolved.id.split('?')[0].replace(/\\/g, '/');
       if (resolvedId === PINYIN_SYNC_ABS_PATH) {
+        if (
+          normalizedImporter.startsWith(SRC_ROOT_PREFIX) &&
+          normalizedImporter !== PINYIN_VUE_BRIDGE_ABS_PATH
+        ) {
+          return { id: PINYIN_VUE_BRIDGE_ABS_PATH, external: false };
+        }
         return { id: PINYIN_BROWSER_ABS_PATH, external: false };
       }
       return null;
@@ -173,6 +186,7 @@ export function resolveManualChunk(id) {
   if (VUE_VENDOR_PACKAGES.has(pkgName)) return 'vue-vendor';
   if (CHART_VENDOR_PACKAGES.has(pkgName)) return 'chart-vendor';
   if (EXCEL_VENDOR_PACKAGES.has(pkgName)) return 'excel-vendor';
+  if (pkgName === 'fflate') return 'fflate-vendor';
   if (PDF_CANVAS_VENDOR_PACKAGES.has(pkgName)) return 'pdf-canvas-vendor';
   if (PDF_JSPDF_VENDOR_PACKAGES.has(pkgName)) return 'pdf-jspdf-vendor';
   if (PDF_SVG_VENDOR_PACKAGES.has(pkgName)) return 'pdf-svg-vendor';

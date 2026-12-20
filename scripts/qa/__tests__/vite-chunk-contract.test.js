@@ -1,6 +1,7 @@
 // @vitest-environment node
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { resolveManualChunk } from '../../../vite.config.js';
+import { browserPinyinAliasPlugin, resolveManualChunk } from '../../../vite.config.js';
 
 describe('vite.config.js resolveManualChunk boundary contract', () => {
   it('anchors commonjsHelpers and vite/preload-helper in vue-vendor (never lazy pdf chunks) and splits portal locales cleanly', () => {
@@ -19,7 +20,7 @@ describe('vite.config.js resolveManualChunk boundary contract', () => {
     expect(resolveManualChunk('/repo/src/locales/zh-CN/admin-bundle.js')).toBe('locale-zh-admin');
   });
 
-  it('splits pdf pipeline into sub-500kB chunks while keeping dompurify independent', () => {
+  it('splits pdf pipeline into sub-500kB chunks, isolates shared fflate, and keeps dompurify independent', () => {
     expect(
       resolveManualChunk(
         '/repo/node_modules/.pnpm/html2pdf.js@0.14.0/node_modules/html2pdf.js/src/index.js'
@@ -40,6 +41,9 @@ describe('vite.config.js resolveManualChunk boundary contract', () => {
         '/repo/node_modules/.pnpm/html2canvas@1.4.1/node_modules/html2canvas/dist/html2canvas.esm.js'
       )
     ).toBe('pdf-canvas-vendor');
+    expect(
+      resolveManualChunk('/repo/node_modules/.pnpm/fflate@0.8.4/node_modules/fflate/esm/browser.js')
+    ).toBe('fflate-vendor');
     expect(
       resolveManualChunk(
         '/repo/node_modules/.pnpm/dompurify@3.5.1/node_modules/dompurify/dist/purify.es.mjs'
@@ -90,5 +94,64 @@ describe('vite.config.js resolveManualChunk boundary contract', () => {
       )
     ).toBeUndefined();
     expect(resolveManualChunk('/repo/src/views/Dashboard.vue')).toBeUndefined();
+  });
+
+  it('redirects src/** pinyin-match imports to reactive Vue bridge and shared/** + bridge itself to pure WinterCG lazy engine', async () => {
+    const root = process.cwd().replace(/\\/g, '/');
+    const syncTarget = path.resolve(root, 'shared/utils/pinyin-match.js').replace(/\\/g, '/');
+    const browserTarget = path
+      .resolve(root, 'shared/utils/pinyin-match-browser.js')
+      .replace(/\\/g, '/');
+    const vueBridgeTarget = path
+      .resolve(root, 'src/composables/usePinyinMatcher.ts')
+      .replace(/\\/g, '/');
+
+    const plugin = browserPinyinAliasPlugin();
+    const ctx = {
+      async resolve(source, importer) {
+        const baseDir = path.dirname(importer.split('?')[0]);
+        return { id: path.resolve(baseDir, source), external: false };
+      },
+    };
+
+    // src/ 下存量组件（含带 SFC query 后缀）重定向至响应式桥接，确保 computed 自动重算
+    const salesDrawerRes = await plugin.resolveId.call(
+      ctx,
+      '../../../shared/utils/pinyin-match.js',
+      `${root}/src/components/sales/SalesFilterDrawer.vue?vue&type=script&setup=true&lang.js`,
+      {}
+    );
+    expect(salesDrawerRes).toEqual({ id: vueBridgeTarget, external: false });
+
+    const searchBarRes = await plugin.resolveId.call(
+      ctx,
+      '../../../shared/utils/pinyin-match.js',
+      `${root}/src/components/product/ProductSearchBar.vue`,
+      {}
+    );
+    expect(searchBarRes).toEqual({ id: vueBridgeTarget, external: false });
+
+    // usePinyinMatcher.ts 自身与 shared/** 指向纯 WinterCG 浏览器引擎（零循环、零 shared -> vue 依赖）
+    const bridgeSelfRes = await plugin.resolveId.call(
+      ctx,
+      '../../shared/utils/pinyin-match.js',
+      vueBridgeTarget,
+      {}
+    );
+    expect(bridgeSelfRes).toEqual({ id: browserTarget, external: false });
+
+    const sharedRes = await plugin.resolveId.call(
+      ctx,
+      './pinyin-match.js',
+      `${root}/shared/utils/sales-catalog-query.js`,
+      {}
+    );
+    expect(sharedRes).toEqual({ id: browserTarget, external: false });
+
+    // 非 pinyin-match 模块或 pinyin-match 自身不拦截
+    expect(
+      await plugin.resolveId.call(ctx, './category-taxonomy.js', `${root}/shared/utils/sales-catalog-query.js`, {})
+    ).toBeNull();
+    expect(await plugin.resolveId.call(ctx, './pinyin-query-utils.js', syncTarget, {})).toBeNull();
   });
 });

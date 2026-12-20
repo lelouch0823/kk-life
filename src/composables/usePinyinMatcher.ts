@@ -1,13 +1,14 @@
 /**
- * 前端响应式拼音匹配桥接层
- * ============================================================
+ * 前端响应式拼音匹配桥接层（与 `shared/utils/pinyin-match-browser.js` 100% 导出同构）
+ * ==============================================================================
  *
  * - 纯字符串工具（清洗 / 候选判定 / 高亮分段）直接来自 < 2 kB 的 `pinyin-query-utils.js`；
- * - 拼音引擎通过 `pinyin-match.js` 导入（浏览器 Vite 构建自动映射为按需懒加载的
- *   `pinyin-match-browser.js`，彻底将 186.85 kB `pinyin-vendor` 移出 `/sales` 与
- *   `/admin/products` 首屏同步链路）；
- * - 首次命中拉丁拼音查询时动态加载引擎，完成后递增 `pinyinEngineVersion` 驱动 Vue
- *   模板与 computed 自动重算高亮与筛选列表。
+ * - 生产 Vite 构建下，`browserPinyinAliasPlugin()` 会把 `src/**`（含 `SalesFilterDrawer`、
+ *   `ProductSearchBar` 等存量组件）对 `shared/utils/pinyin-match.js` 的导入统一分流到本模块，
+ *   而本模块与 `shared/**` 对 `pinyin-match.js` 的导入分流到 `shared/utils/pinyin-match-browser.js`，
+ *   做到零循环、零 `shared/ -> vue` 反向依赖，同时让所有前端 `computed`/模板自动订阅 `pinyinEngineVersion`；
+ * - 首次命中拉丁拼音查询时异步加载 `pinyin-vendor`（186.86 kB），完成后递增 `pinyinEngineVersion`
+ *   驱动未改动输入词的 `computed` 自动重算高亮与筛选结果。
  */
 
 import { ref } from 'vue';
@@ -19,7 +20,8 @@ import {
 import {
   ensurePinyinLoaded,
   isPinyinLoaded,
-  matchTextWithPinyin,
+  matchTextWithPinyin as baseMatchTextWithPinyin,
+  matchTextWithPinyinAsync,
   onPinyinLoaded,
 } from '../../shared/utils/pinyin-match.js';
 
@@ -28,6 +30,8 @@ export {
   ensurePinyinLoaded,
   isPinyinCandidateQuery,
   isPinyinLoaded,
+  matchTextWithPinyinAsync,
+  onPinyinLoaded,
   sanitizePinyinInput,
 };
 
@@ -53,5 +57,8 @@ export async function ensurePinyinForQuery(rawQuery: string): Promise<boolean> {
  */
 export function matchTextWithPinyinReactive(text: string, rawQuery: string) {
   void pinyinEngineVersion.value;
-  return matchTextWithPinyin(text, rawQuery);
+  return baseMatchTextWithPinyin(text, rawQuery);
 }
+
+// 与 shared/utils/pinyin-match.js 保持同名主导出，确保经 Vite 分流后的存量调用方零改动获得响应式重算
+export const matchTextWithPinyin = matchTextWithPinyinReactive;
