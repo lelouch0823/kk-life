@@ -43,7 +43,7 @@
         {{ t('product.upstreamCodes.emptyHint', '当前规格暂未绑定多组上游款号，点击上方按钮可新增') }}
       </div>
 
-      <div v-else class="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
+      <div v-else class="max-h-[60dvh] space-y-3 overflow-y-auto pr-1">
         <div
           v-for="(item, idx) in draftList"
           :key="item._localKey"

@@ -20,8 +20,7 @@
     </div>
     <div v-else-if="error" class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8">
       <EmptyState
-        icon="exclamation-triangle"
-        type="danger"
+        tone="danger"
         :title="t('auditLogs.loadFailed')"
         :description="error || t('auditLogs.loadFailedDesc')"
       >
@@ -73,7 +72,9 @@
             :columns="columns"
             :data="logs"
             :loading="loading"
+            :aria-label="t('auditLogs.title')"
             :empty-text="t('auditLogs.empty')"
+            clickable
             no-border
             @row-click="openDetailModal"
           >

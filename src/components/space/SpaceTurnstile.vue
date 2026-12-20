@@ -1,5 +1,5 @@
 <template>
-  <div class="flex min-h-screen items-center justify-center bg-(--bg-muted) px-4">
+  <div class="flex min-h-dvh items-center justify-center bg-(--bg-muted) px-4">
     <div class="w-full max-w-md">
       <div
         class="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-8 text-center shadow-lg"

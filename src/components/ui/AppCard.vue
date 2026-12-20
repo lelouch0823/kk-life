@@ -1,13 +1,13 @@
 <template>
   <div
-    class="group relative overflow-hidden rounded-2xl border bg-(--bg-card) transition-all duration-200"
+    class="group relative overflow-hidden rounded-2xl border bg-(--bg-card) transition-[border-color,box-shadow,transform,background-color] duration-200 motion-reduce:transition-none motion-reduce:transform-none"
     :data-tone="accentTone"
     :role="clickable ? 'button' : undefined"
     :tabindex="clickable ? 0 : undefined"
     :class="[
       borderClass,
       clickable
-        ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-lg focus-visible:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:shadow-lg focus:outline-none active:scale-[0.99] active:shadow-sm'
+        ? 'kk-hover-lift cursor-pointer hover:shadow-lg focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:shadow-lg focus:outline-none active:scale-[0.99] active:shadow-sm'
         : 'shadow-card',
     ]"
     @click="clickable && $emit('click', $event)"

@@ -69,7 +69,7 @@
                 :href="currentFile.url"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="flex items-center gap-2 rounded-lg border border-(--border-color) bg-(--bg-card) px-4 py-2 text-sm font-medium text-(--text-main) transition-colors hover:bg-(--bg-surface-hover)"
+                class="flex items-center gap-2 rounded-lg border border-(--border-color) bg-(--bg-card) px-4 py-2 text-sm font-medium text-(--text-main) transition-colors hover:bg-(--bg-hover)"
                 @click.stop
               >
                 <AppIcon name="arrow-top-right-on-square" class="size-4" />
@@ -97,7 +97,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              class="absolute top-4 right-4 bg-(--color-overlay-dim) text-(--text-inverse) backdrop-blur-sm hover:!bg-(--color-overlay-dim) hover:!text-(--text-inverse)"
+              class="absolute top-4 right-4 bg-(--color-overlay-dim) text-(--color-overlay-ink) backdrop-blur-sm hover:!bg-(--color-overlay-blur) hover:!text-(--color-overlay-ink)"
               @click="showPdfPreview = false"
             >
               {{ t('spacePublic.backToCard') }}
@@ -192,8 +192,8 @@
             <span
               v-for="(file, idx) in displayFiles"
               :key="file.id"
-              class="size-1.5 rounded-full transition-all"
-              :class="currentIndex === idx ? 'w-3 bg-(--text-inverse)' : 'bg-(--text-inverse)/50'"
+              class="size-1.5 rounded-full transition-[width,background-color]"
+              :class="currentIndex === idx ? 'w-3 bg-(--color-overlay-ink)' : 'bg-(--color-overlay-ink)/50'"
             ></span>
           </div>
         </div>
@@ -336,7 +336,7 @@
             v-if="currentFile"
             :href="currentFile.url"
             :download="currentFile.name || 'download'"
-            class="bg-primary shadow-primary/10 flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium text-(--text-inverse) shadow-lg transition-all hover:-translate-y-[1px] hover:bg-(--color-primary-hover) active:translate-y-0"
+            class="bg-primary shadow-primary/10 kk-hover-lift-sm flex w-full items-center justify-center gap-2 rounded-xl py-3 font-medium text-(--text-inverse) shadow-lg transition-[background-color,box-shadow,transform] hover:bg-(--color-primary-hover) active:translate-y-0 motion-reduce:transition-none"
           >
             <AppIcon name="arrow-down-tray" class="size-5" />
             {{ t('spacePublic.downloadCurrent') }}
@@ -346,7 +346,7 @@
             v-if="hasMultipleFiles"
             :disabled="downloading"
             variant="white"
-            class="text-primary w-full hover:-translate-y-[1px] hover:bg-(--bg-surface-hover) hover:shadow-sm active:translate-y-0 disabled:hover:translate-y-0 disabled:hover:shadow-none"
+            class="text-(--color-primary-text) kk-hover-lift-sm w-full hover:bg-(--bg-hover) hover:shadow-sm active:translate-y-0 disabled:hover:translate-y-0 disabled:hover:shadow-none"
             @click="handleDownloadAll"
           >
             <template #icon-left>

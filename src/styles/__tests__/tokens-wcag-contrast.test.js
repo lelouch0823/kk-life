@@ -67,8 +67,9 @@ function relativeLuminance([r, g, b]) {
   return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
 }
 
-function contrastRatio(fgStr, bgStr) {
-  const bg = parseColor(bgStr);
+function contrastRatio(fgStr, bgStr, surfaceStr = '#ffffff') {
+  const surface = parseColor(surfaceStr);
+  const bg = parseColor(bgStr, surface);
   const fg = parseColor(fgStr, bg);
   const l1 = relativeLuminance(fg);
   const l2 = relativeLuminance(bg);
@@ -99,14 +100,27 @@ describe('Design tokens WCAG 2.1 AA contrast & Tailwind v4 contract', () => {
       ['--color-info-text', '--bg-card', 4.5],
       ['--color-purple-text', '--bg-card', 4.5],
       ['--color-cyan-text', '--bg-card', 4.5],
+      // 所有语义 Badge 前景对柔和底色
+      ['--color-primary-text', '--color-primary-bg', 4.5],
+      ['--color-success-text', '--color-success-bg', 4.5],
+      ['--color-warning-text', '--color-warning-bg', 4.5],
+      ['--color-danger-text', '--color-danger-bg', 4.5],
+      ['--color-info-text', '--color-info-bg', 4.5],
+      ['--color-purple-text', '--color-purple-bg', 4.5],
+      ['--color-cyan-text', '--color-cyan-bg', 4.5],
+      // 恒定媒体蒙层前景色对半透明暗罩（即使叠在纯白图上也满足 WCAG AA）
+      ['--color-overlay-ink', '--color-overlay-dim', 4.5],
+      ['--color-overlay-ink', '--color-overlay-blur', 4.5],
+      ['--lightbox-ink', '--lightbox-chrome-bg', 4.5],
       // WCAG 1.4.11 非文本控件边界 >= 3:1
       ['--border-control', '--bg-card', 3.0],
     ];
 
+    const lightSurface = resolveVar('--bg-card', lightVars);
     for (const [fgVar, bgVar, minRatio] of pairs) {
       const fg = resolveVar(fgVar, lightVars);
       const bg = resolveVar(bgVar, lightVars);
-      const ratio = contrastRatio(fg, bg);
+      const ratio = contrastRatio(fg, bg, lightSurface);
       expect(ratio, `Light ${fgVar}(${fg}) on ${bgVar}(${bg})`).toBeGreaterThanOrEqual(minRatio);
     }
   });
@@ -130,15 +144,50 @@ describe('Design tokens WCAG 2.1 AA contrast & Tailwind v4 contract', () => {
       ['--color-info-text', '--bg-card', 4.5],
       ['--color-purple-text', '--bg-card', 4.5],
       ['--color-cyan-text', '--bg-card', 4.5],
+      // 所有语义 Badge 前景对暗色柔和底色（在暗色卡片底上合成）
+      ['--color-primary-text', '--color-primary-bg', 4.5],
+      ['--color-success-text', '--color-success-bg', 4.5],
+      ['--color-warning-text', '--color-warning-bg', 4.5],
+      ['--color-danger-text', '--color-danger-bg', 4.5],
+      ['--color-info-text', '--color-info-bg', 4.5],
+      ['--color-purple-text', '--color-purple-bg', 4.5],
+      ['--color-cyan-text', '--color-cyan-bg', 4.5],
+      // 暗黑模式下媒体蒙层恒定使用 --color-overlay-ink，严禁退化为黑底黑字
+      ['--color-overlay-ink', '--color-overlay-dim', 4.5],
+      ['--color-overlay-ink', '--color-overlay-blur', 4.5],
+      ['--lightbox-ink', '--lightbox-chrome-bg', 4.5],
       // WCAG 1.4.11 非文本控件边界 >= 3:1
       ['--border-control', '--bg-card', 3.0],
     ];
 
+    const darkSurface = resolveVar('--bg-card', darkVars);
     for (const [fgVar, bgVar, minRatio] of pairs) {
       const fg = resolveVar(fgVar, darkVars);
       const bg = resolveVar(bgVar, darkVars);
-      const ratio = contrastRatio(fg, bg);
+      const ratio = contrastRatio(fg, bg, darkSurface);
       expect(ratio, `Dark ${fgVar}(${fg}) on ${bgVar}(${bg})`).toBeGreaterThanOrEqual(minRatio);
+    }
+  });
+
+  it('maintains a strictly ordered single-source z-index token ladder', () => {
+    const ladder = [
+      '--z-sticky',
+      '--z-floating',
+      '--z-drawer',
+      '--z-modal-base',
+      '--z-popover',
+      '--z-banner',
+      '--z-toast',
+    ].map((name) => [name, Number(resolveVar(name, lightVars))]);
+
+    for (let i = 0; i < ladder.length; i += 1) {
+      expect(Number.isFinite(ladder[i][1]), `${ladder[i][0]} should be numeric`).toBe(true);
+      if (i > 0) {
+        expect(
+          ladder[i][1],
+          `${ladder[i][0]} (${ladder[i][1]}) must be > ${ladder[i - 1][0]} (${ladder[i - 1][1]})`
+        ).toBeGreaterThan(ladder[i - 1][1]);
+      }
     }
   });
 

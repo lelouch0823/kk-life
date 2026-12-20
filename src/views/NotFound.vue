@@ -1,5 +1,5 @@
 <template>
-  <div class="flex min-h-[70vh] w-full items-center justify-center bg-(--bg-page) px-4">
+  <div class="flex min-h-[70dvh] w-full items-center justify-center bg-(--bg-page) px-4">
     <EmptyState
       icon="search"
       :title="t('common.pageNotFound')"

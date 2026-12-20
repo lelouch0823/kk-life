@@ -38,7 +38,7 @@
       size="sm"
       class="mb-1 !justify-between !px-2 !py-1.5"
       :class="
-        selectedId === null ? 'bg-(--color-primary-50) font-medium text-(--color-primary-700)' : ''
+        selectedId === null ? 'bg-(--color-primary-bg) font-medium text-(--color-primary-text)' : ''
       "
       @click="$emit('select', null)"
     >

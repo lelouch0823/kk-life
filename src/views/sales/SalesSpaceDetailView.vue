@@ -22,7 +22,7 @@
       </div>
 
       <!-- 错误态 -->
-      <div v-else-if="error" key="error" class="flex min-h-[50vh] items-center justify-center px-4">
+      <div v-else-if="error" key="error" class="flex min-h-[50dvh] items-center justify-center px-4">
         <AsyncStatePanel
           state="error"
           :title="t('spacePublic.cannotLoad')"
@@ -42,7 +42,7 @@
       </div>
 
       <!-- 兜底空态 -->
-      <div v-else key="empty" class="flex min-h-[50vh] items-center justify-center px-4">
+      <div v-else key="empty" class="flex min-h-[50dvh] items-center justify-center px-4">
         <AsyncStatePanel
           state="empty"
           :title="t('salesSpaces.empty')"

@@ -109,13 +109,13 @@
               <!-- 光泽流光进度轨 -->
               <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-(--bg-muted)">
                 <div
-                  class="kk-progress-fill h-full rounded-full"
+                  class="kk-progress-fill h-full w-full rounded-full"
                   :class="{
                     'is-done': task.status === 'done',
                     'is-error': task.status === 'error',
                   }"
                   :style="{
-                    width: `${task.indeterminate && task.status === 'active' ? 68 : Math.max(task.progress, 4)}%`,
+                    transform: `scaleX(${(task.indeterminate && task.status === 'active' ? 68 : Math.min(100, Math.max(task.progress, 4))) / 100})`,
                   }"
                 />
               </div>

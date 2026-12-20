@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <transition
-      enter-active-class="transition ease-out-expo duration-200"
+      enter-active-class="transition-opacity ease-out-expo duration-200 motion-reduce:transition-none"
       enter-from-class="opacity-0"
       enter-to-class="opacity-100"
       :leave-active-class="backdropLeaveClass"
@@ -47,12 +47,12 @@
               <span class="h-1 w-10 rounded-full bg-(--border-strong)/60" />
             </div>
 
-            <!-- Header -->
+            <!-- Header（向 #header 透传 titleId，未绑定 id 时自动降级 aria-label 防止悬空 aria-labelledby） -->
             <div
               v-if="title || $slots.header"
-              class="flex items-center justify-between gap-2 border-b border-(--border-color) px-5 py-3.5 sm:px-6 sm:py-4"
+              class="flex items-center justify-between gap-2 border-b border-(--border-color) px-4 py-3.5 sm:px-6 sm:py-4"
             >
-              <slot name="header">
+              <slot name="header" :title-id="modalTitleId">
                 <h3 :id="modalTitleId" class="text-lg font-semibold text-(--text-main)">
                   {{ title }}
                 </h3>
@@ -72,7 +72,11 @@
             <div
               data-modal-body
               class="min-h-0 flex-1 overscroll-contain"
-              :class="[bodyFlex ? 'flex flex-col overflow-hidden' : 'overflow-y-auto p-6', bodyClass]"
+              :class="[
+                bodyFlex ? 'flex flex-col overflow-hidden' : 'overflow-y-auto p-4 sm:p-6',
+                bodyBottomSafeClass,
+                bodyClass,
+              ]"
             >
               <slot></slot>
             </div>
@@ -80,7 +84,7 @@
             <!-- Footer -->
             <div
               v-if="$slots.footer"
-              class="flex justify-end gap-3 border-t border-(--border-color) bg-(--bg-muted)/50 px-5 py-3.5 sm:px-6 sm:py-4"
+              class="flex justify-end gap-3 border-t border-(--border-color) bg-(--bg-muted)/50 px-4 py-3.5 sm:px-6 sm:py-4"
               :class="
                 placement === 'bottom-sheet'
                   ? 'pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-4'
@@ -97,13 +101,11 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onUnmounted, useId } from 'vue';
+import { ref, computed, watch, nextTick, onUnmounted, useId, useSlots } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useModalStack } from '@/composables/useModalStack';
+import { useFocusTrap } from '@/composables/useFocusTrap';
 import AppIcon from '@/components/ui/AppIcon.vue';
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), details > summary:first-of-type';
 
 const props = defineProps({
   modelValue: {
@@ -174,6 +176,7 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'close']);
 const { t } = useI18n();
+const slots = useSlots();
 
 const {
   generateModalId,
@@ -191,16 +194,43 @@ const isGlobalTop = () =>
 const modalId = ref(generateModalId());
 const modalTitleId = useId();
 const surfaceRef = ref(null);
+// 当使用 #header 自定义插槽时，仅确认 DOM 内确实绑定了 modalTitleId 才输出 aria-labelledby，绝不产生悬空 ID 引用
+const customHeaderHasTitleId = ref(false);
+
+const hasCustomHeader = computed(() => Boolean(slots.header));
+
+const syncCustomHeaderTitleBinding = () => {
+  if (!hasCustomHeader.value) {
+    customHeaderHasTitleId.value = false;
+    return;
+  }
+  const surface = surfaceRef.value;
+  if (!surface) {
+    customHeaderHasTitleId.value = false;
+    return;
+  }
+  customHeaderHasTitleId.value = Boolean(
+    Array.from(surface.querySelectorAll('[id]')).some((el) => el.id === modalTitleId)
+  );
+};
 
 const resolvedLabelledBy = computed(() => {
   if (props.labelledBy) return props.labelledBy;
+  if (hasCustomHeader.value) {
+    return customHeaderHasTitleId.value ? modalTitleId : undefined;
+  }
   if (props.title) return modalTitleId;
   return undefined;
 });
 
 const resolvedAriaLabel = computed(() => {
   if (resolvedLabelledBy.value) return undefined;
-  return props.ariaLabel || undefined;
+  return props.ariaLabel || props.title || undefined;
+});
+
+const bodyBottomSafeClass = computed(() => {
+  if (props.placement !== 'bottom-sheet' || Boolean(slots.footer)) return '';
+  return 'pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-6';
 });
 
 const zStyle = computed(() => {
@@ -211,7 +241,9 @@ const zStyle = computed(() => {
 });
 
 const backdropLeaveClass = computed(() =>
-  props.placement === 'bottom-sheet' ? 'transition duration-200' : 'transition duration-150'
+  props.placement === 'bottom-sheet'
+    ? 'transition-opacity duration-200 motion-reduce:transition-none'
+    : 'transition-opacity duration-150 motion-reduce:transition-none'
 );
 
 const backdropClass = computed(() => {
@@ -232,21 +264,27 @@ const surfacePlacementClass = computed(() =>
 const panelTransitionClasses = computed(() => {
   if (props.placement === 'bottom-sheet') {
     return {
-      enterActive: 'transition-[transform,opacity] ease-out-expo duration-300',
-      enterFrom: 'opacity-0 translate-y-full sm:translate-y-3 sm:scale-[0.97]',
+      enterActive:
+        'transition-[transform,opacity] ease-out-expo duration-300 motion-reduce:transition-none',
+      enterFrom:
+        'opacity-0 translate-y-full sm:translate-y-3 sm:scale-[0.97] motion-reduce:translate-y-0 motion-reduce:scale-100',
       enterTo: 'opacity-100 translate-y-0 sm:scale-100',
-      leaveActive: 'transition-[transform,opacity] ease-in duration-200',
+      leaveActive: 'transition-[transform,opacity] ease-in duration-200 motion-reduce:transition-none',
       leaveFrom: 'opacity-100 translate-y-0 sm:scale-100',
-      leaveTo: 'opacity-0 translate-y-full sm:translate-y-2 sm:scale-[0.97]',
+      leaveTo:
+        'opacity-0 translate-y-full sm:translate-y-2 sm:scale-[0.97] motion-reduce:translate-y-0 motion-reduce:scale-100',
     };
   }
   return {
-    enterActive: 'transition-[transform,opacity] ease-out-expo duration-250',
-    enterFrom: 'opacity-0 scale-[0.97] translate-y-3',
+    enterActive:
+      'transition-[transform,opacity] ease-out-expo duration-250 motion-reduce:transition-none',
+    enterFrom:
+      'opacity-0 scale-[0.97] translate-y-3 motion-reduce:translate-y-0 motion-reduce:scale-100',
     enterTo: 'opacity-100 scale-100 translate-y-0',
-    leaveActive: 'transition-[transform,opacity] duration-150',
+    leaveActive: 'transition-[transform,opacity] duration-150 motion-reduce:transition-none',
     leaveFrom: 'opacity-100 scale-100 translate-y-0',
-    leaveTo: 'opacity-0 scale-[0.97] translate-y-2',
+    leaveTo:
+      'opacity-0 scale-[0.97] translate-y-2 motion-reduce:translate-y-0 motion-reduce:scale-100',
   };
 });
 
@@ -299,133 +337,42 @@ const handleBackdropClick = () => {
   }
 };
 
-let previouslyFocusedElement = null;
 let isRegistered = false;
-
-const isElementFocusableVisible = (el) => {
-  if (!(el instanceof HTMLElement)) return false;
-  if (el.hasAttribute('disabled') || el.hasAttribute('hidden')) return false;
-  if (el.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
-  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-    let curr = el;
-    while (curr && curr !== document.body) {
-      const style = window.getComputedStyle(curr);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
-      curr = curr.parentElement;
-    }
-  }
-  return true;
-};
+const isOpen = computed(() => Boolean(props.modelValue));
 
 const getModalSurface = () =>
   surfaceRef.value || document.querySelector(`[data-modal-surface="${modalId.value}"]`);
 
-const getFocusableElements = (rootEl = getModalSurface()) => {
-  if (!rootEl) return [];
-  return Array.from(rootEl.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementFocusableVisible);
-};
-
-const focusSafely = (el) => {
-  if (!el || typeof el.focus !== 'function') return;
-  try {
-    el.focus({ preventScroll: true });
-  } catch {
-    el.focus();
-  }
-};
-
-const handleKeydown = (e) => {
-  if (!props.modelValue || !isGlobalTop()) return;
-  if (e.defaultPrevented) return;
-
-  if (e.key === 'Escape' && props.closable) {
-    e.preventDefault();
-    close();
-    return;
-  }
-
-  // 可见性感知焦点陷阱：兼容 0 可聚焦元素、隐藏元素及焦点外逸场景
-  if (e.key === 'Tab') {
-    const surface = getModalSurface();
-    const focusableEls = getFocusableElements(surface);
-    if (focusableEls.length === 0) {
+// 接入共享可见性感知焦点陷阱、归焦与栈顶 Escape 处理
+useFocusTrap({
+  active: isOpen,
+  getContainer: getModalSurface,
+  autoFocus: () => props.autoFocus,
+  initialFocusScopeSelector: '[data-modal-body]',
+  isTopGuard: isGlobalTop,
+  onEscape: (e) => {
+    if (props.closable) {
       e.preventDefault();
-      focusSafely(surface);
-      return;
+      close();
     }
-
-    const first = focusableEls[0];
-    const last = focusableEls[focusableEls.length - 1];
-    const active = document.activeElement;
-    const isInside = surface ? surface.contains(active) : false;
-
-    if (!isInside) {
-      e.preventDefault();
-      focusSafely(e.shiftKey ? last : first);
-      return;
-    }
-
-    if (e.shiftKey && (active === first || active === surface)) {
-      e.preventDefault();
-      focusSafely(last);
-    } else if (!e.shiftKey && active === last) {
-      e.preventDefault();
-      focusSafely(first);
-    }
-  }
-};
+  },
+});
 
 watch(
   () => props.modelValue,
   (visible) => {
     if (visible) {
       pointerDownStartedInside = false;
-      previouslyFocusedElement = document.activeElement;
       if (!isRegistered) {
         register(modalId.value);
         isRegistered = true;
       }
-      document.addEventListener('keydown', handleKeydown);
-
-      if (props.autoFocus !== 'none') {
-        nextTick(() => {
-          const modalEl = getModalSurface();
-          if (!modalEl) return;
-          if (props.autoFocus === 'container') {
-            focusSafely(modalEl);
-            return;
-          }
-          // 优先聚焦 body 内容里首个可见交互控件（避免默认聚焦关闭钮导致回车误关）
-          const bodyEl = modalEl.querySelector('[data-modal-body]');
-          const bodyFocusable = getFocusableElements(bodyEl);
-          if (bodyFocusable.length > 0) {
-            focusSafely(bodyFocusable[0]);
-            return;
-          }
-          const allFocusable = getFocusableElements(modalEl);
-          focusSafely(allFocusable[0] || modalEl);
-        });
-      }
+      nextTick(syncCustomHeaderTitleBinding);
     } else if (isRegistered) {
       pointerDownStartedInside = false;
       isRegistered = false;
+      customHeaderHasTitleId.value = false;
       unregister(modalId.value);
-      document.removeEventListener('keydown', handleKeydown);
-
-      // 焦点归还：触发元素仍在 DOM 中则直接归焦，若已卸载（如删除行）则安全兜底至 main 或 body
-      if (previouslyFocusedElement) {
-        const target = previouslyFocusedElement;
-        previouslyFocusedElement = null;
-        if (target.isConnected && typeof target.focus === 'function') {
-          focusSafely(target);
-        } else if (typeof document !== 'undefined') {
-          const fallback = document.querySelector('main, [role="main"]');
-          if (fallback instanceof HTMLElement) {
-            if (!fallback.hasAttribute('tabindex')) fallback.setAttribute('tabindex', '-1');
-            focusSafely(fallback);
-          }
-        }
-      }
     }
   },
   { immediate: true }
@@ -436,7 +383,6 @@ onUnmounted(() => {
     isRegistered = false;
     unregister(modalId.value);
   }
-  document.removeEventListener('keydown', handleKeydown);
 });
 </script>
 

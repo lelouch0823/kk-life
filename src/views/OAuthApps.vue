@@ -28,8 +28,7 @@
       <!-- 加载失败：错误态 + 重试 -->
       <div v-else-if="loadError" class="py-8">
         <EmptyState
-          icon="key"
-          type="danger"
+          tone="danger"
           :title="t('common.error.network_error')"
           :description="loadError"
         >

@@ -21,24 +21,46 @@
 
     <div
       data-table-stage
-      class="app-table__stage flex min-w-0 flex-1 flex-col"
+      class="app-table__stage relative flex min-w-0 flex-1 flex-col"
       :data-table-stage-mode="stageMode"
       :style="{ minHeight: stageMinHeight }"
     >
+      <!-- 横向可滚左右边缘渐隐阴影指示器 -->
+      <div
+        v-if="canScrollLeft"
+        aria-hidden="true"
+        data-table-scroll-fade="left"
+        class="app-table__scroll-fade app-table__scroll-fade--left pointer-events-none absolute inset-y-0 left-0 z-30 w-6"
+      />
+      <div
+        v-if="canScrollRight"
+        aria-hidden="true"
+        data-table-scroll-fade="right"
+        class="app-table__scroll-fade app-table__scroll-fade--right pointer-events-none absolute inset-y-0 right-0 z-30 w-6"
+      />
+
       <div
         ref="parentRef"
         role="region"
-        :aria-label="ariaLabel || t('common.items', '数据列表')"
+        :aria-label="resolvedAriaLabel"
         tabindex="0"
         class="overflow-x-auto focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:ring-inset focus-visible:outline-none"
         :class="{ 'overflow-y-auto': virtual }"
         :style="virtual ? { maxHeight: virtualHeight } : undefined"
+        @scroll.passive="updateHorizontalScrollIndicators"
       >
         <table
           class="w-full text-left text-sm"
           :style="tableStyle"
           :aria-busy="loading ? 'true' : undefined"
         >
+          <colgroup>
+            <col
+              v-for="col in normalizedColumns"
+              :key="`col-${col.key}`"
+              :style="col.colStyleValue"
+            />
+          </colgroup>
           <thead
             class="app-table__head sticky top-0 z-10 bg-(--bg-card) font-medium text-(--text-secondary)"
             :class="{ 'app-table__head--plain': noBorder }"
@@ -113,7 +135,7 @@
                   "
                   :style="col.cellStyleValue"
                 >
-                  <div class="h-4 w-3/4 animate-pulse rounded bg-(--border-color)/60"></div>
+                  <div class="skeleton-shimmer h-4 w-3/4 rounded"></div>
                 </td>
               </tr>
             </template>
@@ -121,59 +143,73 @@
             <!-- Empty State（空态移至表格滚动区外的可见容器居中渲染，避免多列宽表将“暂无数据”挤到可视区右侧） -->
             <template v-else-if="!data || data.length === 0"></template>
 
-            <!-- Data Rows (Virtual Mode with TanStack) -->
+            <!-- Data Rows (Single-Table Virtual Mode: Top/Bottom Spacer <tr> + measureElement 动态测量) -->
             <template v-else-if="virtual">
-              <tr :style="{ height: `${virtualTotalSize}px`, position: 'relative' }">
-                <td :colspan="normalizedColumns.length" class="p-0" style="position: relative">
-                  <div
-                    v-for="virtualRow in virtualItems"
-                    :key="data[virtualRow.index]?.[rowKey] ?? virtualRow.index"
-                    :data-index="virtualRow.index"
-                    class="group absolute top-0 left-0 w-full transition-colors hover:bg-(--bg-hover)"
-                    :class="[
-                      { 'cursor-pointer': clickable },
-                      resolveRowClass(data[virtualRow.index]),
-                    ]"
-                    :style="{
-                      height: `${virtualRow.size}px`,
-                      transform: `translateY(${virtualRow.start}px)`,
-                    }"
-                    :tabindex="clickable ? 0 : undefined"
-                    @click="handleVirtualRowClick($event, virtualRow.index)"
-                    @keydown="handleRowKeydown($event, data[virtualRow.index])"
-                    @keyup="handleRowKeyup($event, data[virtualRow.index])"
+              <tr
+                v-if="virtualPaddingTop > 0"
+                aria-hidden="true"
+                data-table-virtual-spacer="top"
+                class="pointer-events-none border-0"
+              >
+                <td
+                  :colspan="normalizedColumns.length"
+                  class="border-0 p-0"
+                  :style="{ height: `${virtualPaddingTop}px` }"
+                />
+              </tr>
+              <tr
+                v-for="virtualRow in virtualItems"
+                :key="data[virtualRow.index]?.[rowKey] ?? virtualRow.index"
+                :ref="measureVirtualRow"
+                :data-index="virtualRow.index"
+                class="app-table__row group transition-colors"
+                :class="[
+                  clickable
+                    ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus-visible:ring-inset focus-visible:outline-none'
+                    : '',
+                  resolveRowClass(data[virtualRow.index]),
+                ]"
+                :style="resolveRowBgStyle(data[virtualRow.index])"
+                :tabindex="clickable ? 0 : undefined"
+                @click="handleRowClick($event, data[virtualRow.index])"
+                @keydown="handleRowKeydown($event, data[virtualRow.index])"
+                @keyup="handleRowKeyup($event, data[virtualRow.index])"
+              >
+                <td
+                  v-for="(col, colIndex) in normalizedColumns"
+                  :key="col.key"
+                  class="px-4 py-3 align-middle"
+                  :class="[
+                    col.cellClassList,
+                    stickyFirstColumn && colIndex === 0
+                      ? 'app-table__sticky-col sticky left-0 z-10'
+                      : '',
+                  ]"
+                  :style="col.cellStyleValue"
+                >
+                  <slot
+                    :name="`cell-${col.key}`"
+                    :row="data[virtualRow.index]"
+                    :index="virtualRow.index"
+                    :value="data[virtualRow.index]?.[col.key]"
                   >
-                    <table class="w-full text-left text-sm" :style="tableStyle">
-                      <tbody>
-                        <tr>
-                          <td
-                            v-for="(col, colIndex) in normalizedColumns"
-                            :key="col.key"
-                            class="px-4 py-3 align-middle"
-                            :class="[
-                              col.cellClassList,
-                              stickyFirstColumn && colIndex === 0
-                                ? 'app-table__sticky-col sticky left-0 z-10 bg-(--bg-card) group-hover:bg-(--bg-hover)'
-                                : '',
-                            ]"
-                            :style="col.cellStyleValue"
-                          >
-                            <slot
-                              :name="`cell-${col.key}`"
-                              :row="data[virtualRow.index]"
-                              :index="virtualRow.index"
-                              :value="data[virtualRow.index]?.[col.key]"
-                            >
-                              <span :class="col.defaultContentClass">{{
-                                data[virtualRow.index]?.[col.key]
-                              }}</span>
-                            </slot>
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+                    <span :class="col.defaultContentClass">{{
+                      data[virtualRow.index]?.[col.key]
+                    }}</span>
+                  </slot>
                 </td>
+              </tr>
+              <tr
+                v-if="virtualPaddingBottom > 0"
+                aria-hidden="true"
+                data-table-virtual-spacer="bottom"
+                class="pointer-events-none border-0"
+              >
+                <td
+                  :colspan="normalizedColumns.length"
+                  class="border-0 p-0"
+                  :style="{ height: `${virtualPaddingBottom}px` }"
+                />
               </tr>
             </template>
 
@@ -182,10 +218,16 @@
               <tr
                 v-for="(row, index) in data"
                 :key="row[rowKey] ?? index"
-                class="group transition-colors hover:bg-(--bg-hover)"
-                :class="[{ 'cursor-pointer': clickable }, resolveRowClass(row)]"
+                class="app-table__row group transition-colors"
+                :class="[
+                  clickable
+                    ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus-visible:ring-inset focus-visible:outline-none'
+                    : '',
+                  resolveRowClass(row),
+                ]"
+                :style="resolveRowBgStyle(row)"
                 :tabindex="clickable ? 0 : undefined"
-                @click="$emit('row-click', row)"
+                @click="handleRowClick($event, row)"
                 @keydown="handleRowKeydown($event, row)"
                 @keyup="handleRowKeyup($event, row)"
               >
@@ -196,7 +238,7 @@
                   :class="[
                     col.cellClassList,
                     stickyFirstColumn && colIndex === 0
-                      ? 'app-table__sticky-col sticky left-0 z-10 bg-(--bg-card) group-hover:bg-(--bg-hover)'
+                      ? 'app-table__sticky-col sticky left-0 z-10'
                       : '',
                   ]"
                   :style="col.cellStyleValue"
@@ -243,9 +285,12 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { useVirtualizer } from '@tanstack/vue-virtual';
+import {
+  observeElementRect as defaultObserveElementRect,
+  useVirtualizer,
+} from '@tanstack/vue-virtual';
 import { useI18n } from '@/composables/useI18n';
 
 const props = defineProps({
@@ -287,7 +332,7 @@ const props = defineProps({
   },
   estimateSize: {
     type: Number,
-    default: 64, // 预估行高，TanStack 会自动动态测量
+    default: 64, // 预估行高，TanStack 会结合 measureElement 自动动态测量
   },
   clickable: {
     type: Boolean,
@@ -342,6 +387,11 @@ const emit = defineEmits(['row-click', 'sort-change']);
 
 const { t } = useI18n();
 const parentRef = ref(null);
+const canScrollLeft = ref(false);
+const canScrollRight = ref(false);
+
+const resolvedAriaLabel = computed(() => props.ariaLabel || t('common.items', '数据列表'));
+
 const normalizeCssLength = (value) => {
   if (value === undefined || value === null || value === '') return undefined;
   return typeof value === 'number' ? `${value}px` : value;
@@ -451,6 +501,7 @@ const normalizedColumns = computed(() =>
         shouldNowrap ? 'whitespace-nowrap' : '',
         resolvedColumn.truncate ? 'truncate' : '',
       ],
+      colStyleValue: baseStyle,
       headerStyleValue: [baseStyle, resolvedColumn.headerStyle],
       cellStyleValue: [baseStyle, resolvedColumn.cellStyle],
       defaultContentClass: [
@@ -464,6 +515,28 @@ const normalizedColumns = computed(() =>
 const resolveRowClass = (row) => {
   if (!props.rowClass || !row) return '';
   return typeof props.rowClass === 'function' ? props.rowClass(row) || '' : props.rowClass;
+};
+
+// 将常见行高亮语意映射为不透明的 --row-bg，使粘性首列同步继承整行高亮底色而不透字
+const resolveRowBgStyle = (row) => {
+  const cls = String(resolveRowClass(row) || '');
+  if (!cls) return undefined;
+  if (cls.includes('bg-danger')) {
+    return { '--row-bg': 'color-mix(in srgb, var(--color-danger-bg) 42%, var(--bg-card))' };
+  }
+  if (cls.includes('bg-warning')) {
+    return { '--row-bg': 'color-mix(in srgb, var(--color-warning-bg) 42%, var(--bg-card))' };
+  }
+  if (cls.includes('bg-success')) {
+    return { '--row-bg': 'color-mix(in srgb, var(--color-success-bg) 42%, var(--bg-card))' };
+  }
+  if (cls.includes('bg-(--color-primary-bg)') || cls.includes('bg-primary/')) {
+    return { '--row-bg': 'color-mix(in srgb, var(--color-primary-bg) 65%, var(--bg-card))' };
+  }
+  if (cls.includes('bg-(--bg-muted)')) {
+    return { '--row-bg': 'var(--bg-muted)' };
+  }
+  return undefined;
 };
 
 const stageMode = computed(() => {
@@ -521,16 +594,22 @@ const handleHeaderClick = (event, column) => {
   toggleSort(column);
 };
 
-// 严格区分“焦点在行本身”与“焦点在单元格内交互子控件（input/button/select/a）”，
-// 彻底杜绝 <tr> 劫持行内表单回车与空格按键
+// 严格区分“焦点/点击在行本身”与“单元格内交互子控件（input/button/select/a）”，
+// 普通与虚拟模式共用同一份守卫与冒泡过滤逻辑
 const INTERACTIVE_CHILD_SELECTOR =
-  'button, a, input, select, textarea, [role="button"], [role="checkbox"], [role="combobox"], [contenteditable="true"]';
+  'button, a, input, select, textarea, [role="button"], [role="checkbox"], [role="combobox"], [role="switch"], [contenteditable="true"]';
 
 const isInteractiveRowChild = (event) => {
   const target = event?.target;
   const current = event?.currentTarget;
   if (!target || !current || target === current) return false;
   return Boolean(target.closest?.(INTERACTIVE_CHILD_SELECTOR));
+};
+
+const handleRowClick = (event, row) => {
+  if (!props.clickable || !row) return;
+  if (isInteractiveRowChild(event)) return;
+  emit('row-click', row);
 };
 
 const handleRowKeydown = (event, row) => {
@@ -554,50 +633,135 @@ const handleRowKeyup = (event, row) => {
   }
 };
 
-// TanStack Virtual 配置 - 使用 computed 来响应数据变化
-const rowVirtualizerOptions = computed(() => ({
-  count: props.data.length,
-  getScrollElement: () => parentRef.value,
-  estimateSize: () => props.estimateSize,
-  overscan: 5, // 缓冲区大小
-}));
+const parseVirtualHeightFallback = () => {
+  const parsed = Number.parseFloat(String(props.virtualHeight || ''));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 600;
+};
 
-// 使用 useVirtualizer 组合式函数
+// 非虚拟模式下彻底停用 TanStack Virtualizer（零观察器/零测量开销）；
+// 容器未完成布局测量时（rect.height === 0，如切换过渡/jsdom）保留 virtualHeight 视口兜底，避免整表闪白
+const rowVirtualizerOptions = computed(() => {
+  const fallbackHeight = parseVirtualHeightFallback();
+  return {
+    enabled: props.virtual,
+    count: props.virtual ? props.data.length : 0,
+    getScrollElement: () => (props.virtual ? parentRef.value : null),
+    estimateSize: () => props.estimateSize,
+    overscan: 5,
+    initialRect: { width: 1000, height: fallbackHeight },
+    observeElementRect: (instance, cb) =>
+      defaultObserveElementRect(instance, (rect) => {
+        if (rect && rect.height > 0) {
+          cb(rect);
+        } else {
+          cb({
+            width: rect?.width > 0 ? rect.width : 1000,
+            height: fallbackHeight,
+          });
+        }
+      }),
+  };
+});
+
 const rowVirtualizer = useVirtualizer(rowVirtualizerOptions);
 
-// 计算属性：获取虚拟项目列表
+const measureVirtualRow = (el) => {
+  if (!props.virtual || !el || !(el instanceof HTMLElement)) return;
+  rowVirtualizer.value.measureElement(el);
+};
+
 const virtualItems = computed(() => {
   if (!props.virtual) return [];
   return rowVirtualizer.value.getVirtualItems();
 });
 
-// 计算属性：获取总高度
 const virtualTotalSize = computed(() => {
   if (!props.virtual) return 0;
   return rowVirtualizer.value.getTotalSize();
 });
 
-// 处理虚拟行点击
-const handleVirtualRowClick = (event, index) => {
-  if (!props.clickable) return;
-  if (isInteractiveRowChild(event)) return;
-  if (props.data[index]) {
-    emit('row-click', props.data[index]);
+const virtualPaddingTop = computed(() => {
+  if (!props.virtual || virtualItems.value.length === 0) return 0;
+  return Math.max(0, virtualItems.value[0].start);
+});
+
+const virtualPaddingBottom = computed(() => {
+  if (!props.virtual || virtualItems.value.length === 0) return 0;
+  const last = virtualItems.value[virtualItems.value.length - 1];
+  return Math.max(0, virtualTotalSize.value - last.end);
+});
+
+// 横向滚动左右可滚渐隐指示器（scroll + ResizeObserver）
+const updateHorizontalScrollIndicators = () => {
+  const el = parentRef.value;
+  if (!el) {
+    canScrollLeft.value = false;
+    canScrollRight.value = false;
+    return;
   }
+  const maxScrollLeft = el.scrollWidth - el.clientWidth;
+  if (maxScrollLeft <= 1) {
+    canScrollLeft.value = false;
+    canScrollRight.value = false;
+    return;
+  }
+  canScrollLeft.value = el.scrollLeft > 1;
+  canScrollRight.value = el.scrollLeft < maxScrollLeft - 1;
 };
 
-// 暴露 scrollToIndex 方法供外部使用
+let scrollResizeObserver = null;
+
+onMounted(() => {
+  updateHorizontalScrollIndicators();
+  if (typeof ResizeObserver === 'function' && parentRef.value) {
+    scrollResizeObserver = new ResizeObserver(updateHorizontalScrollIndicators);
+    scrollResizeObserver.observe(parentRef.value);
+    const tableEl = parentRef.value.querySelector('table');
+    if (tableEl) scrollResizeObserver.observe(tableEl);
+  }
+});
+
+watch(
+  () => [props.columns.length, props.data.length, props.tableMinWidth, props.loading],
+  () => {
+    nextTick(updateHorizontalScrollIndicators);
+  }
+);
+
+onUnmounted(() => {
+  if (scrollResizeObserver) {
+    scrollResizeObserver.disconnect();
+    scrollResizeObserver = null;
+  }
+});
+
 defineExpose({
   scrollToIndex: (index, options) => {
+    if (!props.virtual) return;
     rowVirtualizer.value.scrollToIndex(index, options);
   },
   scrollToOffset: (offset, options) => {
+    if (!props.virtual) return;
     rowVirtualizer.value.scrollToOffset(offset, options);
   },
+  updateHorizontalScrollIndicators,
 });
 </script>
 
 <style scoped>
+.app-table__row {
+  --row-bg: var(--bg-card);
+  background-color: var(--row-bg);
+}
+
+.app-table__row:hover {
+  --row-bg: var(--bg-hover);
+}
+
+.app-table__sticky-col {
+  background-color: var(--row-bg, var(--bg-card));
+}
+
 .app-table__sticky-col::after {
   content: '';
   position: absolute;
@@ -617,6 +781,38 @@ defineExpose({
   background: linear-gradient(
     to right,
     var(--table-sticky-shadow-dark, rgba(0, 0, 0, 0.2)),
+    transparent
+  );
+}
+
+.app-table__scroll-fade--left {
+  background: linear-gradient(
+    to right,
+    var(--table-sticky-shadow, rgba(0, 0, 0, 0.07)),
+    transparent
+  );
+}
+
+.app-table__scroll-fade--right {
+  background: linear-gradient(
+    to left,
+    var(--table-sticky-shadow, rgba(0, 0, 0, 0.07)),
+    transparent
+  );
+}
+
+:root.dark .app-table__scroll-fade--left {
+  background: linear-gradient(
+    to right,
+    var(--table-sticky-shadow-dark, rgba(0, 0, 0, 0.28)),
+    transparent
+  );
+}
+
+:root.dark .app-table__scroll-fade--right {
+  background: linear-gradient(
+    to left,
+    var(--table-sticky-shadow-dark, rgba(0, 0, 0, 0.28)),
     transparent
   );
 }

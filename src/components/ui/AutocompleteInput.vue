@@ -1,26 +1,39 @@
 <template>
   <div ref="container" class="relative" v-bind="rootAttrs">
+    <!-- Optional Field Label（消除孤立 <label>） -->
+    <label
+      v-if="fieldLabel"
+      :for="resolvedInputId"
+      class="mb-1.5 block text-xs font-medium text-(--text-secondary)"
+    >
+      {{ fieldLabel }}
+      <span v-if="required" class="text-(--color-danger-text)" aria-hidden="true">*</span>
+    </label>
+
     <!-- 输入框 -->
     <div class="relative">
       <input
-        :id="inputId"
+        :id="resolvedInputId"
         ref="inputEl"
         v-model="inputValue"
         v-bind="inputAttrs"
         :placeholder="placeholder"
         :disabled="disabled"
-        class="block h-10 w-full rounded-lg border border-(--border-control) bg-(--bg-card) px-3 text-base text-(--text-main) placeholder-(--text-muted) transition-colors duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
-        :class="[inputClass, { 'pr-9': loading }]"
+        :required="required"
+        :aria-invalid="error ? 'true' : undefined"
+        :aria-describedby="resolvedDescribedBy"
+        class="block h-10 w-full rounded-lg border bg-(--bg-card) px-3 text-base text-(--text-main) placeholder-(--text-muted) transition-colors duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm motion-reduce:transition-none"
+        :class="[
+          error ? 'border-(--color-danger)' : 'border-(--border-control)',
+          inputClass,
+          { 'pr-9': loading },
+        ]"
         role="combobox"
         aria-autocomplete="list"
         aria-haspopup="listbox"
         :aria-expanded="isDropdownVisible"
-        :aria-controls="isDropdownVisible ? `${inputId}-listbox` : undefined"
-        :aria-activedescendant="
-          isDropdownVisible && highlightedIndex >= 0
-            ? `${inputId}-opt-${highlightedIndex}`
-            : undefined
-        "
+        :aria-controls="isDropdownVisible ? `${resolvedInputId}-listbox` : undefined"
+        :aria-activedescendant="activeDescendantId"
         @focus="handleFocus"
         @blur="handleBlur"
         @input="handleInput"
@@ -34,19 +47,31 @@
       </div>
     </div>
 
+    <p
+      v-if="error"
+      :id="`${resolvedInputId}-error`"
+      role="alert"
+      class="mt-1 text-xs text-(--color-danger-text)"
+    >
+      {{ error }}
+    </p>
+    <p v-else-if="hint" :id="`${resolvedInputId}-hint`" class="mt-1 text-xs text-(--text-muted)">
+      {{ hint }}
+    </p>
+
     <!-- 下拉建议列表（Teleport 到 body，避免被 Modal 的 overflow 裁剪） -->
     <Teleport to="body">
       <Transition
-        enter-active-class="transition duration-150 ease-out-expo"
-        enter-from-class="transform scale-[0.97] opacity-0 -translate-y-1"
+        enter-active-class="transition-[transform,opacity] duration-150 ease-out-expo motion-reduce:transition-none"
+        enter-from-class="transform scale-[0.97] opacity-0 -translate-y-1 motion-reduce:translate-y-0 motion-reduce:scale-100"
         enter-to-class="transform scale-100 opacity-100 translate-y-0"
-        leave-active-class="transition duration-100"
+        leave-active-class="transition-[transform,opacity] duration-100 motion-reduce:transition-none"
         leave-from-class="transform scale-100 opacity-100"
-        leave-to-class="transform scale-[0.98] opacity-0"
+        leave-to-class="transform scale-[0.98] opacity-0 motion-reduce:scale-100"
       >
         <div
           v-if="isDropdownVisible"
-          :id="`${inputId}-listbox`"
+          :id="`${resolvedInputId}-listbox`"
           ref="listboxEl"
           role="listbox"
           class="fixed overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) shadow-lg"
@@ -62,7 +87,7 @@
             </div>
             <button
               v-for="(suggestion, index) in displaySuggestions"
-              :id="`${inputId}-opt-${index}`"
+              :id="`${resolvedInputId}-opt-${index}`"
               :key="suggestion.value"
               type="button"
               role="option"
@@ -72,7 +97,15 @@
               @mousedown.prevent="selectSuggestion(suggestion)"
               @mouseenter="highlightedIndex = index"
             >
-              <span v-html="highlightMatch(suggestion.label)" />
+              <span>
+                <template v-for="(seg, segIdx) in getHighlightSegments(suggestion.label)" :key="segIdx">
+                  <mark
+                    v-if="seg.match"
+                    class="rounded-sm bg-primary/20 px-0.5 text-(--text-main)"
+                  >{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </span>
             </button>
           </div>
         </div>
@@ -83,8 +116,8 @@
 
 <script setup>
 import { ref, computed, watch, useAttrs, useId, useTemplateRef, onUnmounted } from 'vue';
-import { escapeHtml } from '@/utils/html';
 import { useAnchoredFloating } from '@/composables/useAnchoredFloating';
+import { useComboboxNavigation } from '@/composables/useComboboxNavigation';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 defineOptions({
@@ -118,7 +151,14 @@ const props = defineProps({
   suggestions: { type: Array, default: () => [] },
   placeholder: { type: String, default: '' },
   inputClass: { type: String, default: '' },
+  /** 下拉建议分组头文案（向后兼容 OrderForm 既有调用） */
   label: { type: String, default: '' },
+  /** 表单字段无障碍标签（自动以 <label for> 关联输入框） */
+  fieldLabel: { type: String, default: '' },
+  error: { type: String, default: '' },
+  hint: { type: String, default: '' },
+  required: { type: Boolean, default: false },
+  id: { type: String, default: '' },
   /** 是否在本地过滤建议（false 时显示全部，适用于远程搜索场景） */
   filterMode: { type: Boolean, default: true },
   /** 是否正在加载远程数据 */
@@ -136,10 +176,13 @@ const inputEl = useTemplateRef('inputEl');
 const listboxEl = useTemplateRef('listboxEl');
 const inputValue = ref(props.modelValue);
 const showDropdown = ref(false);
-const highlightedIndex = ref(-1);
-const isComposing = ref(false);
-let lastCompositionEndAt = null;
 const inputId = useId();
+const resolvedInputId = computed(() => props.id || inputId);
+const resolvedDescribedBy = computed(() => {
+  if (props.error) return `${resolvedInputId.value}-error`;
+  if (props.hint) return `${resolvedInputId.value}-hint`;
+  return undefined;
+});
 
 // 统一建议格式：将字符串或对象都转为 { value, label }
 const normalizedSuggestions = computed(() => {
@@ -210,30 +253,69 @@ function getOptionClasses(suggestion, index) {
   return 'hover:bg-(--bg-hover)';
 }
 
-// 高亮匹配文本：先对原始文本按匹配分段，再对每段单独 escapeHtml，
-// 防止搜索 "a"/"amp" 时切碎已转义的 &amp; / &lt; 等 HTML 实体
-function highlightMatch(text) {
+// 声明式分段高亮（纯文本节点 + <mark>，彻底消除 v-html 与 HTML 实体切碎风险）
+function getHighlightSegments(text) {
   const raw = String(text ?? '');
-  if (!inputValue.value || !props.filterMode) return escapeHtml(raw);
+  if (!inputValue.value || !props.filterMode) return [{ text: raw, match: false }];
   const query = inputValue.value.trim();
-  if (!query) return escapeHtml(raw);
+  if (!query) return [{ text: raw, match: false }];
   const escapedPattern = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const regex = new RegExp(escapedPattern, 'gi');
-  let result = '';
+  const segments = [];
   let lastIndex = 0;
   for (const match of raw.matchAll(regex)) {
     const start = match.index ?? 0;
     if (start > lastIndex) {
-      result += escapeHtml(raw.slice(lastIndex, start));
+      segments.push({ text: raw.slice(lastIndex, start), match: false });
     }
-    result += `<mark class="bg-primary/20 text-(--text-main) rounded-sm px-0.5">${escapeHtml(match[0])}</mark>`;
+    segments.push({ text: match[0], match: true });
     lastIndex = start + match[0].length;
   }
   if (lastIndex < raw.length) {
-    result += escapeHtml(raw.slice(lastIndex));
+    segments.push({ text: raw.slice(lastIndex), match: false });
   }
-  return result;
+  return segments.length > 0 ? segments : [{ text: raw, match: false }];
 }
+
+// 选择建议
+const selectSuggestion = (suggestion) => {
+  inputValue.value = suggestion.label;
+  emit('update:modelValue', suggestion.label);
+  emit('select', suggestion);
+  showDropdown.value = false;
+  resetHighlight();
+};
+
+const {
+  highlightedIndex,
+  activeDescendantId,
+  resetHighlight,
+  handleCompositionStart,
+  handleCompositionEnd,
+  handleKeydown: handleComboboxKeydown,
+} = useComboboxNavigation({
+  items: displaySuggestions,
+  isOpen: isDropdownVisible,
+  getOptionId: (idx) => `${resolvedInputId.value}-opt-${idx}`,
+  onSelect: (suggestion) => selectSuggestion(suggestion),
+  onClose: () => {
+    showDropdown.value = false;
+  },
+});
+
+// 处理键盘导航（复用共享 useComboboxNavigation 状态机）
+const handleKeydown = (e) => {
+  if (!isDropdownVisible.value) {
+    if (e.key === 'Escape' && showDropdown.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      showDropdown.value = false;
+      resetHighlight();
+    }
+    return;
+  }
+  handleComboboxKeydown(e);
+};
 
 // 同步外部值
 watch(
@@ -243,12 +325,6 @@ watch(
   }
 );
 
-watch(isDropdownVisible, (visible) => {
-  if (!visible) {
-    highlightedIndex.value = -1;
-  }
-});
-
 // 处理聚焦
 const handleFocus = () => {
   if (blurTimer) {
@@ -256,7 +332,7 @@ const handleFocus = () => {
     blurTimer = null;
   }
   showDropdown.value = true;
-  highlightedIndex.value = -1;
+  resetHighlight();
   update();
 };
 
@@ -267,7 +343,7 @@ const handleBlur = () => {
   if (blurTimer) clearTimeout(blurTimer);
   blurTimer = setTimeout(() => {
     showDropdown.value = false;
-    highlightedIndex.value = -1;
+    resetHighlight();
   }, 150);
 };
 
@@ -275,106 +351,13 @@ onUnmounted(() => {
   if (blurTimer) clearTimeout(blurTimer);
 });
 
-const handleCompositionStart = () => {
-  isComposing.value = true;
-};
-
-const handleCompositionEnd = (e) => {
-  isComposing.value = false;
-  lastCompositionEndAt = e?.timeStamp ?? null;
-};
-
 // 处理输入
 const handleInput = () => {
   emit('update:modelValue', inputValue.value);
   emit('search', inputValue.value);
-  highlightedIndex.value = -1;
+  resetHighlight();
   showDropdown.value = true;
   update();
-};
-
-const scrollToHighlighted = () => {
-  if (highlightedIndex.value < 0) return;
-  const optionEl = document.getElementById(`${inputId}-opt-${highlightedIndex.value}`);
-  if (optionEl && typeof optionEl.scrollIntoView === 'function') {
-    optionEl.scrollIntoView({ block: 'nearest' });
-  }
-};
-
-// 处理键盘导航
-const handleKeydown = (e) => {
-  if (!isDropdownVisible.value) {
-    if (e.key === 'Escape' && showDropdown.value) {
-      // 仅当下拉确实打开时消费按键；阻止冒泡避免连带关闭底层 Modal
-      e.preventDefault();
-      e.stopPropagation();
-      showDropdown.value = false;
-      highlightedIndex.value = -1;
-    }
-    return;
-  }
-
-  switch (e.key) {
-    case 'ArrowDown':
-      e.preventDefault();
-      highlightedIndex.value =
-        highlightedIndex.value < displaySuggestions.value.length - 1
-          ? highlightedIndex.value + 1
-          : 0;
-      scrollToHighlighted();
-      break;
-    case 'ArrowUp':
-      e.preventDefault();
-      highlightedIndex.value =
-        highlightedIndex.value > 0
-          ? highlightedIndex.value - 1
-          : displaySuggestions.value.length - 1;
-      scrollToHighlighted();
-      break;
-    case 'Home':
-      e.preventDefault();
-      highlightedIndex.value = 0;
-      scrollToHighlighted();
-      break;
-    case 'End':
-      e.preventDefault();
-      highlightedIndex.value = displaySuggestions.value.length - 1;
-      scrollToHighlighted();
-      break;
-    case 'Enter': {
-      const withinSafariImeWindow =
-        lastCompositionEndAt !== null &&
-        typeof e.timeStamp === 'number' &&
-        Math.abs(e.timeStamp - lastCompositionEndAt) < 50;
-      if (isComposing.value || e.isComposing || e.keyCode === 229 || withinSafariImeWindow) {
-        return;
-      }
-      if (highlightedIndex.value >= 0) {
-        e.preventDefault();
-        selectSuggestion(displaySuggestions.value[highlightedIndex.value]);
-      }
-      break;
-    }
-    case 'Escape':
-      e.preventDefault();
-      e.stopPropagation();
-      showDropdown.value = false;
-      highlightedIndex.value = -1;
-      break;
-    case 'Tab':
-      showDropdown.value = false;
-      highlightedIndex.value = -1;
-      break;
-  }
-};
-
-// 选择建议
-const selectSuggestion = (suggestion) => {
-  inputValue.value = suggestion.label;
-  emit('update:modelValue', suggestion.label);
-  emit('select', suggestion);
-  showDropdown.value = false;
-  highlightedIndex.value = -1;
 };
 
 // 暴露方法供外部调用

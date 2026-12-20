@@ -1,5 +1,5 @@
 <template>
-  <div class="flex min-h-screen flex-col bg-(--bg-page) font-sans text-(--text-main) antialiased">
+  <div class="flex min-h-dvh flex-col bg-(--bg-page) font-sans text-(--text-main) antialiased">
     <!-- 加载状态 -->
     <div v-if="loading" class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
       <div class="mb-8 flex items-end justify-between">
@@ -30,8 +30,8 @@
     />
 
     <!-- 错误状态 -->
-    <div v-else-if="error" class="flex min-h-[70vh] items-center justify-center px-4">
-      <EmptyState icon="search" :title="t('spacePublic.cannotLoad')" :description="error">
+    <div v-else-if="error" class="flex min-h-[70dvh] items-center justify-center px-4">
+      <EmptyState tone="danger" :title="t('spacePublic.cannotLoad')" :description="error">
         <template #action>
           <AppButton variant="primary" :text="t('common.retry', '重试')" @click="retryLoad" />
         </template>

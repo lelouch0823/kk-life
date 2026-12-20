@@ -9,9 +9,11 @@
     :row-class="rowClass"
     row-key="id"
     :empty-text="t('product.table.empty')"
+    :aria-label="t('product.manager.title', '商品列表')"
     :virtual="products.length > 50"
     :estimate-size="64"
     :sticky-first-column="true"
+    clickable
     table-layout="auto"
     @row-click="$emit('view', $event)"
     @sort-change="$emit('sort-change', $event)"
@@ -145,7 +147,7 @@
       </div>
       <div
         v-if="row.cost_price"
-        class="text-xs text-(--text-muted) opacity-0 transition-opacity group-hover:opacity-100"
+        class="text-xs text-(--text-muted) opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
       >
         {{ t('product.table.cppLabel', { cost: row.cost_price }) }}
       </div>

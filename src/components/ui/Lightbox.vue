@@ -310,7 +310,7 @@
               size="sm"
               :aria-label="t('gallery.jumpToImage', { index: idx + 1, total: filmstripItems.length })"
               :aria-current="idx === currentIndex ? 'true' : undefined"
-              class="relative !size-14 shrink-0 overflow-hidden !rounded-lg !border-2 !p-0 transition-all duration-150 focus-visible:!ring-2 focus-visible:!ring-(--lightbox-ink)/75 [&_span]:contents"
+              class="relative !size-14 shrink-0 overflow-hidden !rounded-lg !border-2 !p-0 transition-[border-color,opacity,transform] duration-150 focus-visible:!ring-2 focus-visible:!ring-(--lightbox-ink)/75 [&_span]:contents motion-reduce:transition-none"
               :class="
                 idx === currentIndex
                   ? 'scale-105 !border-(--lightbox-ink) opacity-100 ring-2 ring-(--lightbox-ink)/35'

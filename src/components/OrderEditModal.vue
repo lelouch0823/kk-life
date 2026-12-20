@@ -8,10 +8,10 @@
     :close-on-backdrop="false"
     @update:model-value="requestClose"
   >
-    <template #header>
+    <template #header="{ titleId }">
       <div class="flex items-center gap-3">
         <div>
-          <h3 class="text-primary text-lg font-semibold">{{ t('order.manage.editOrder') }}</h3>
+          <h3 :id="titleId" class="text-lg font-semibold text-(--text-main)">{{ t('order.manage.editOrder') }}</h3>
           <p class="mt-0.5 text-sm text-(--text-secondary)">{{ order?.orderNo }}</p>
         </div>
         <!-- 状态徽章 (只读显示) -->

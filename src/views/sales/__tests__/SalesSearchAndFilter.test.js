@@ -143,6 +143,7 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     metaRef.value = { total: 0, page: 1, limit: 12, totalPages: 1 };
 
     const wrapper = mount(SalesSearchView, {
+      attachTo: document.body,
       global: {
         stubs: {
           AppIcon: true,
@@ -157,18 +158,18 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     expect(wrapper.get('[data-testid="search-loading-meta"]').text()).toContain('正在检索在售商品');
     expect(wrapper.text()).not.toContain('sales.search.foundCount');
 
-    // 打开「综合 ▾」下拉菜单，选择「价格从低到高」
+    // 打开「综合 ▾」下拉菜单（Teleport 至 body 解除父级层叠上下文束缚），选择「价格从低到高」
     const sortTrigger = wrapper.get('[data-testid="search-sort-dropdown-trigger"]');
     await sortTrigger.trigger('click');
     await flushPromises();
-    expect(wrapper.find('[data-testid="search-sort-dropdown-menu"]').exists()).toBe(true);
+    expect(document.body.querySelector('[data-testid="search-sort-dropdown-menu"]')).toBeTruthy();
 
-    await wrapper.get('[data-testid="sort-option-price-asc"]').trigger('click');
+    document.body.querySelector('[data-testid="sort-option-price-asc"]').click();
     await flushPromises();
     expect(mocks.loadSalesProducts).toHaveBeenLastCalledWith(
       expect.objectContaining({ sortBy: 'price', sortOrder: 'asc' })
     );
-    expect(wrapper.find('[data-testid="search-sort-dropdown-menu"]').exists()).toBe(false);
+    expect(document.body.querySelector('[data-testid="search-sort-dropdown-menu"]')).toBeNull();
 
     // 切换列表 / 双列网格视图
     loadingRef.value = false;
@@ -178,6 +179,7 @@ describe('SalesSearchView & SalesFilterDrawer regression suite', () => {
     await wrapper.get('[data-testid="search-layout-toggle"]').trigger('click');
     await flushPromises();
     expect(wrapper.get('[data-testid="search-results-container"]').attributes('data-layout')).toBe('grid');
+    wrapper.unmount();
   });
 
   it('renders Discovery Mode (history, guess-you-want, featured) on empty entry and triggers live Pinyin IME suggestions + real-time search while typing', async () => {

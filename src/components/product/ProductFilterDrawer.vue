@@ -20,7 +20,7 @@
     </div>
 
     <!-- 主体双栏结构（对齐销售端 SalesFilterDrawer：左维度轨 + 右选项面板） -->
-    <div class="flex min-h-[340px] max-h-[60vh] flex-1 overflow-hidden bg-(--bg-page)">
+    <div class="flex min-h-[340px] max-h-[60dvh] flex-1 overflow-hidden bg-(--bg-page)">
       <!-- 左侧维度导航栏 -->
       <nav
         v-if="!normalizedQuery"
@@ -54,7 +54,7 @@
       </nav>
 
       <!-- 右侧选项内容区 -->
-      <div class="min-w-0 flex-1 space-y-5 overflow-y-auto p-4 custom-scrollbar">
+      <div class="min-w-0 flex-1 space-y-5 overflow-y-auto p-4">
         <!-- 1. 商品品类（手风琴一级大类 -> 二级细类） -->
         <section v-if="showSection('category')" class="space-y-2.5">
           <h4 class="text-xs font-semibold text-(--text-main)">

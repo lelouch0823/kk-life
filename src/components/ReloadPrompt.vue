@@ -1,19 +1,19 @@
 <template>
   <div
     v-if="chunkRecoveryNeeded"
-    class="fixed right-4 left-4 z-[100] max-w-sm rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 shadow-lg sm:left-auto"
-    style="bottom: var(--pwa-prompt-bottom, 1rem)"
+    class="fixed right-4 left-4 z-[var(--z-banner,250)] max-w-sm rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 shadow-lg sm:left-auto"
+    style="bottom: max(var(--pwa-prompt-bottom, 1rem), calc(1rem + env(safe-area-inset-bottom, 0px)))"
     role="alert"
   >
     <div class="flex items-start gap-4">
       <div class="flex-shrink-0">
-        <AppIcon name="arrow-path" class="size-6 text-primary" />
+        <AppIcon name="arrow-path" class="size-6 text-(--color-primary-text)" />
       </div>
       <div class="flex-1">
-        <h3 class="text-primary text-sm font-medium">
+        <h3 class="text-sm font-medium text-(--text-main)">
           {{ t('pwa.newContent') }}
         </h3>
-        <p class="text-secondary mt-1 text-sm">
+        <p class="mt-1 text-sm text-(--text-secondary)">
           {{ t('pwa.newContentDesc') }}
         </p>
         <div class="mt-3 flex gap-3">

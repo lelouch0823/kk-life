@@ -6,7 +6,7 @@
       class="group flex w-full cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-left text-sm transition-colors"
       :class="
         selectedId === node.id
-          ? 'bg-(--color-primary-50) font-medium text-(--color-primary-700)'
+          ? 'bg-(--color-primary-bg) font-medium text-(--color-primary-text)'
           : 'text-(--text-secondary) hover:bg-(--bg-hover)'
       "
       :style="{ paddingLeft: `${level * 12 + 6}px` }"
@@ -71,7 +71,7 @@
         <AppButton
           variant="ghost"
           size="sm"
-          class="!h-6 !w-6 !p-0 text-(--color-danger-500) hover:bg-(--color-danger-50)"
+          class="!h-6 !w-6 !p-0 text-(--color-danger-text) hover:bg-(--color-danger-bg)"
           :title="t('product.categoryTree.delete')"
           :aria-label="t('product.categoryTree.delete')"
           @click.stop="$emit('delete', node)"

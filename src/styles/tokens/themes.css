@@ -67,8 +67,8 @@
   --text-muted: #9a938c;
   --text-inverse: var(--color-gray-900);
 
-  --color-overlay-blur: rgba(0, 0, 0, 0.7);
-  --color-overlay-dim: rgba(0, 0, 0, 0.6);
+  --color-overlay-blur: rgba(0, 0, 0, 0.72);
+  --color-overlay-dim: rgba(0, 0, 0, 0.62);
   --color-modal-bg: #24211f;
 
   /* 暗色模式下微提亮 Toast 胶囊底色与描边拉开层次（其余恒定色值继承 :root） */

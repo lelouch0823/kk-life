@@ -1,8 +1,8 @@
 <template>
   <Modal v-model="isVisible" size="6xl" @close="handleClose">
-    <template #header>
+    <template #header="{ titleId }">
       <div class="flex flex-1 items-center justify-between gap-4">
-        <h3 class="text-lg font-bold text-(--text-main)">
+        <h3 :id="titleId" class="text-lg font-bold text-(--text-main)">
           {{ t('product.manager.detail_title') }}
         </h3>
         <div class="flex items-center gap-2">

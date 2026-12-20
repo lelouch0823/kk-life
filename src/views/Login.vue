@@ -350,16 +350,17 @@ const handleLogin = async () => {
       addToast({ message: t('auth.loginSuccess'), type: 'success' });
 
       const targetPath = resolvePostLoginTarget(result.data);
-      // 平滑跳转（使用 replace 避免浏览器返回键退回登录页）
+      // 消除 600ms 人为阻塞：下个微/宏任务立即 replace 跳转，并保留卸载防泄漏守卫
       if (redirectTimer) clearTimeout(redirectTimer);
       redirectTimer = setTimeout(() => {
         redirectTimer = null;
+        if (isUnmounted) return;
         if (typeof router.replace === 'function') {
           void router.replace(targetPath);
         } else {
           void router.push(targetPath);
         }
-      }, 600);
+      }, 0);
     } else {
       loading.value = false;
       resetTurnstileWidget();
@@ -420,7 +421,9 @@ onUnmounted(() => {
 /* 转场动画 - 使用 expo 缓动（需全局，Vue transition 类名不受 scoped 约束） */
 .fade-slide-up-enter-active,
 .fade-slide-up-leave-active {
-  transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .fade-slide-up-enter-from {
@@ -431,5 +434,17 @@ onUnmounted(() => {
 .fade-slide-up-leave-to {
   opacity: 0;
   transform: translateY(-12px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-slide-up-enter-active,
+  .fade-slide-up-leave-active {
+    transition: opacity 0.12s ease;
+  }
+
+  .fade-slide-up-enter-from,
+  .fade-slide-up-leave-to {
+    transform: none;
+  }
 }
 </style>

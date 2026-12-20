@@ -23,18 +23,18 @@
 
       <!-- 框选画布容器 -->
       <div
-        class="relative mx-auto flex max-h-[54vh] min-h-[240px] w-full items-center justify-center overflow-hidden rounded-xl bg-(--color-gray-900)/95 p-2 select-none"
+        class="relative mx-auto flex max-h-[54dvh] min-h-[240px] w-full items-center justify-center overflow-hidden rounded-xl bg-(--color-gray-900)/95 p-2 select-none"
       >
         <div
           v-if="sourcePreviewUrl && !previewFailed"
           ref="stageRef"
-          class="relative inline-block max-h-[50vh] max-w-full touch-none"
+          class="relative inline-block max-h-[50dvh] max-w-full touch-none"
           data-testid="visual-crop-stage"
         >
           <img
             :src="sourcePreviewUrl"
             :alt="t('sales.visualSearch.cropPreviewAlt', '待识别商品预览')"
-            class="pointer-events-none block max-h-[50vh] max-w-full rounded-lg object-contain select-none"
+            class="pointer-events-none block max-h-[50dvh] max-w-full rounded-lg object-contain select-none"
             draggable="false"
             @error="handlePreviewError"
           />
@@ -42,17 +42,17 @@
           <!-- 四周半透明遮罩 -->
           <div
             aria-hidden="true"
-            class="pointer-events-none absolute inset-x-0 top-0 bg-black/50"
+            class="pointer-events-none absolute inset-x-0 top-0 bg-(--color-overlay-dim)"
             :style="{ height: `${cropRect.y * 100}%` }"
           />
           <div
             aria-hidden="true"
-            class="pointer-events-none absolute inset-x-0 bottom-0 bg-black/50"
+            class="pointer-events-none absolute inset-x-0 bottom-0 bg-(--color-overlay-dim)"
             :style="{ height: `${(1 - cropRect.y - cropRect.h) * 100}%` }"
           />
           <div
             aria-hidden="true"
-            class="pointer-events-none absolute left-0 bg-black/50"
+            class="pointer-events-none absolute left-0 bg-(--color-overlay-dim)"
             :style="{
               top: `${cropRect.y * 100}%`,
               height: `${cropRect.h * 100}%`,
@@ -61,7 +61,7 @@
           />
           <div
             aria-hidden="true"
-            class="pointer-events-none absolute right-0 bg-black/50"
+            class="pointer-events-none absolute right-0 bg-(--color-overlay-dim)"
             :style="{
               top: `${cropRect.y * 100}%`,
               height: `${cropRect.h * 100}%`,
@@ -75,7 +75,7 @@
             role="application"
             tabindex="0"
             :aria-label="t('sales.visualSearch.cropBoxAria', '商品主体选框，可使用方向键微调位置，按住 Shift 加方向键缩放')"
-            class="absolute cursor-move border-2 border-(--sales-gold,var(--color-primary)) shadow-[0_0_0_1px_rgba(255,255,255,0.45)] focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus:outline-none"
+            class="absolute cursor-move border-2 border-(--sales-gold-deep,var(--color-primary)) shadow-[0_0_0_1px_var(--color-overlay-border)] focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus:outline-none"
             :style="cropBoxStyle"
             @pointerdown="startDrag($event, 'move')"
             @keydown="handleCropKeydown"
@@ -83,19 +83,19 @@
             <!-- 三分参考线 -->
             <span
               aria-hidden="true"
-              class="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-white/30"
+              class="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-(--color-overlay-border)"
             />
             <span
               aria-hidden="true"
-              class="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-white/30"
+              class="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-(--color-overlay-border)"
             />
             <span
               aria-hidden="true"
-              class="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-white/30"
+              class="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-(--color-overlay-border)"
             />
             <span
               aria-hidden="true"
-              class="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/30"
+              class="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-(--color-overlay-border)"
             />
 
             <!-- 四角缩放手柄（44x44px 触控热区） -->
@@ -109,7 +109,7 @@
             >
               <span
                 aria-hidden="true"
-                class="block size-3.5 rounded-full border-2 border-white bg-(--sales-gold,var(--color-primary)) shadow"
+                class="block size-3.5 rounded-full border-2 border-(--color-overlay-ink) bg-(--sales-gold-deep,var(--color-primary)) shadow"
               />
             </span>
           </div>
@@ -118,9 +118,9 @@
         <div
           v-else-if="previewFailed"
           data-testid="visual-crop-preview-error"
-          class="flex flex-col items-center justify-center gap-2 px-4 py-8 text-center text-white/80"
+          class="flex flex-col items-center justify-center gap-2 px-4 py-8 text-center text-(--color-overlay-ink-muted)"
         >
-          <AppIcon name="exclamation-triangle" class="size-8 text-(--sales-gold)" />
+          <AppIcon name="exclamation-triangle" class="size-8 text-(--color-overlay-ink)" />
           <p class="text-xs">
             {{ t('sales.visualSearch.previewLoadFailed', '图片预览加载失败，请重新选图') }}
           </p>

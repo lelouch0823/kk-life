@@ -3,25 +3,26 @@
     <!-- Loading State with Skeleton -->
     <template v-if="loading">
       <div class="grid grid-cols-2 gap-4">
-        <div class="animate-pulse rounded-xl border border-(--border-color) bg-(--bg-muted) p-4">
-          <div class="mb-2 h-4 w-16 rounded bg-(--border-color)"></div>
-          <div class="h-8 w-24 rounded bg-(--border-color)"></div>
+        <div class="rounded-xl border border-(--border-color) bg-(--bg-card) p-4">
+          <div class="skeleton-shimmer mb-2 h-4 w-16 rounded"></div>
+          <div class="skeleton-shimmer h-8 w-24 rounded"></div>
         </div>
-        <div class="animate-pulse rounded-xl border border-(--border-color) bg-(--bg-muted) p-4">
-          <div class="mb-2 h-4 w-16 rounded bg-(--border-color)"></div>
-          <div class="h-8 w-24 rounded bg-(--border-color)"></div>
+        <div class="rounded-xl border border-(--border-color) bg-(--bg-card) p-4">
+          <div class="skeleton-shimmer mb-2 h-4 w-16 rounded"></div>
+          <div class="skeleton-shimmer h-8 w-24 rounded"></div>
         </div>
       </div>
-      <div class="animate-pulse rounded-xl border border-(--border-color) bg-(--bg-muted) p-4">
-        <div class="mb-4 h-4 w-32 rounded bg-(--border-color)"></div>
-        <div class="h-64 rounded bg-(--border-color)"></div>
+      <div class="rounded-xl border border-(--border-color) bg-(--bg-card) p-4">
+        <div class="skeleton-shimmer mb-4 h-4 w-32 rounded"></div>
+        <div class="skeleton-shimmer h-64 rounded"></div>
       </div>
     </template>
 
     <!-- Error State（带重试入口） -->
     <div
       v-else-if="error"
-      class="rounded-2xl border border-(--color-danger-bg)/50 bg-(--color-danger-bg) p-4 text-center text-(--color-danger-text)"
+      role="alert"
+      class="rounded-2xl border border-(--border-danger) bg-(--color-danger-bg) p-4 text-center text-(--color-danger-text)"
     >
       <p>{{ error }}</p>
       <AppButton
@@ -35,17 +36,21 @@
 
     <!-- Content -->
     <template v-else>
-      <!-- Key Metrics -->
+      <!-- Key Metrics（统一收敛至 MetricTile） -->
       <div class="grid grid-cols-2 gap-4">
-        <AppStatCard
+        <MetricTile
           :label="t('spaceAnalytics.totalViews')"
           :value="stats.total?.view_count || 0"
-          variant="info"
+          icon="eye"
+          tone="info"
+          flat
         />
-        <AppStatCard
+        <MetricTile
           :label="t('spaceAnalytics.totalDownloads')"
           :value="stats.total?.download_count || 0"
-          variant="purple"
+          icon="arrow-down-tray"
+          tone="primary"
+          flat
         />
       </div>
 
@@ -59,11 +64,12 @@
           <div class="flex rounded-lg border border-(--border-color) bg-(--bg-muted) p-0.5">
             <AppButton
               variant="ghost"
-              size="sm"
+              size="xs"
+              :aria-pressed="selectedDays === 7 ? 'true' : 'false'"
               :class="[
-                'rounded-md !h-auto !px-3 !py-1 text-xs font-medium transition-all duration-200',
+                'rounded-md text-xs font-medium transition-[color,background-color,box-shadow] duration-150',
                 selectedDays === 7
-                  ? 'text-primary bg-(--bg-card) shadow-sm'
+                  ? 'bg-(--bg-card) text-(--color-primary-text) shadow-sm'
                   : 'text-(--text-secondary) hover:text-(--text-main)',
               ]"
               @click="changeDays(7)"
@@ -72,11 +78,12 @@
             </AppButton>
             <AppButton
               variant="ghost"
-              size="sm"
+              size="xs"
+              :aria-pressed="selectedDays === 30 ? 'true' : 'false'"
               :class="[
-                'rounded-md !h-auto !px-3 !py-1 text-xs font-medium transition-all duration-200',
+                'rounded-md text-xs font-medium transition-[color,background-color,box-shadow] duration-150',
                 selectedDays === 30
-                  ? 'text-primary bg-(--bg-card) shadow-sm'
+                  ? 'bg-(--bg-card) text-(--color-primary-text) shadow-sm'
                   : 'text-(--text-secondary) hover:text-(--text-main)',
               ]"
               @click="changeDays(30)"
@@ -99,7 +106,7 @@
           <Transition name="fade" mode="out-in">
             <Line
               v-if="chartData && hasVisits"
-              :key="selectedDays"
+              :key="`${selectedDays}-${themeRevision}`"
               :data="chartData"
               :options="chartOptions"
             />
@@ -121,12 +128,13 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed, watch } from 'vue';
+import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
+import { useChartTheme } from '@/composables/useChartTheme';
 import AppButton from '@/components/ui/AppButton.vue';
-import AppStatCard from '@/components/ui/AppStatCard.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import MetricTile from '@/design-system/composed/MetricTile.vue';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -164,6 +172,17 @@ const chartLoading = ref(false);
 const error = ref('');
 const stats = ref({});
 const selectedDays = ref(7);
+const themeRevision = ref(0);
+
+// 接入全局图表主题联动，暗黑/亮色切换时即时重绘网格与刻度颜色
+const chartThemeWatcher = useChartTheme(() => {
+  themeRevision.value += 1;
+});
+
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // 检查是否有任何访问数据
 const hasVisits = computed(() => {
@@ -172,6 +191,7 @@ const hasVisits = computed(() => {
 });
 
 const chartData = computed(() => {
+  void themeRevision.value;
   if (!stats.value.trend) return null;
 
   return {
@@ -191,37 +211,46 @@ const chartData = computed(() => {
   };
 });
 
-const chartOptions = computed(() => ({
-  responsive: true,
-  maintainAspectRatio: false,
-  animation: {
-    duration: 400,
-    easing: 'easeOutQuart',
-  },
-  plugins: {
-    legend: { display: false },
-    tooltip: {
-      backgroundColor: getCssVar('--color-overlay-blur'),
-      padding: 12,
-      cornerRadius: 8,
-      titleFont: { size: 12 },
-      bodyFont: { size: 14, weight: 'bold' },
-    },
-  },
-  scales: {
-    y: {
-      beginAtZero: true,
-      grid: { color: getCssVar('--color-chart-grid') },
-      ticks: { stepSize: 1 },
-    },
-    x: {
-      grid: { display: false },
-      ticks: {
-        maxTicksLimit: selectedDays.value === 30 ? 10 : 7,
+const chartOptions = computed(() => {
+  void themeRevision.value;
+  const mutedText = getCssVar('--text-muted');
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: prefersReducedMotion()
+      ? false
+      : {
+          duration: 400,
+          easing: 'easeOutQuart',
+        },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: getCssVar('--color-overlay-blur'),
+        titleColor: getCssVar('--color-overlay-ink'),
+        bodyColor: getCssVar('--color-overlay-ink'),
+        padding: 12,
+        cornerRadius: 8,
+        titleFont: { size: 12 },
+        bodyFont: { size: 14, weight: 'bold' },
       },
     },
-  },
-}));
+    scales: {
+      y: {
+        beginAtZero: true,
+        grid: { color: getCssVar('--color-chart-grid') },
+        ticks: { stepSize: 1, color: mutedText },
+      },
+      x: {
+        grid: { display: false },
+        ticks: {
+          maxTicksLimit: selectedDays.value === 30 ? 10 : 7,
+          color: mutedText,
+        },
+      },
+    },
+  };
+});
 
 // 请求序号守卫：快速切换 7/30 天时旧响应不得覆盖新响应
 let statsRequestId = 0;
@@ -272,8 +301,13 @@ watch(
 );
 
 onMounted(async () => {
+  chartThemeWatcher.start();
   await fetchStats(selectedDays.value);
   loading.value = false;
+});
+
+onUnmounted(() => {
+  chartThemeWatcher.stop();
 });
 </script>
 
@@ -285,5 +319,12 @@ onMounted(async () => {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-enter-active,
+  .fade-leave-active {
+    transition: none;
+  }
 }
 </style>

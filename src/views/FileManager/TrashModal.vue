@@ -4,9 +4,9 @@
     :title="t('trash.title')"
     size="5xl"
     :close-on-backdrop="!actionLoading"
-    body-class="p-0 flex flex-col h-[70vh]"
+    body-class="p-0 flex flex-col h-[70dvh]"
   >
-    <div class="flex h-full flex-col bg-(--bg-default)">
+    <div class="flex h-full flex-col bg-(--bg-page)">
       <!-- 头部工具栏 -->
       <div
         class="flex h-16 shrink-0 items-center justify-between border-b border-(--border-color) px-6"
@@ -97,10 +97,9 @@
         <!-- 网络/服务错误态 -->
         <div v-else-if="error" class="flex h-full items-center justify-center">
           <EmptyState
-            icon="inbox"
+            tone="danger"
             :title="t('common.operationFailed')"
             :description="error"
-            type="danger"
           >
             <template #action>
               <AppButton variant="primary" :text="t('common.retry')" @click="loadTrashData()" />
@@ -119,7 +118,7 @@
             ></div>
             <AppIcon class="relative size-32 text-(--text-muted)/20" name="check-circle" />
           </div>
-          <h3 class="mb-2 text-xl font-medium text-(--text-primary)">
+          <h3 class="mb-2 text-xl font-medium text-(--text-main)">
             {{ t('trash.empty') }}
           </h3>
           <p class="text-(--text-secondary)">{{ t('trash.emptyDesc') }}</p>
@@ -131,7 +130,9 @@
             :columns="columns"
             :data="trashItems"
             :row-class="getRowClass"
+            :aria-label="t('trash.title')"
             table-layout="fixed"
+            clickable
             @row-click="toggleSelection"
           >
             <template #header-selection>
@@ -159,7 +160,7 @@
                   <AppIcon v-else class="size-5" name="document" />
                 </div>
                 <div class="min-w-0">
-                  <div class="truncate font-medium text-(--text-primary) opacity-75">
+                  <div class="truncate font-medium text-(--text-main) opacity-75">
                     {{ file.name }}
                   </div>
                 </div>

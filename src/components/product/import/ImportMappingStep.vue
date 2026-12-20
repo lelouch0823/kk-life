@@ -32,7 +32,7 @@
         <p class="text-primary mt-1 text-sm font-semibold">{{ mappedCount }}</p>
       </div>
     </div>
-    <div class="grid max-h-[40vh] grid-cols-1 gap-4 overflow-y-auto pr-1">
+    <div class="grid max-h-[40dvh] grid-cols-1 gap-4 overflow-y-auto pr-1">
       <div
         v-for="field in systemFields"
         :key="field.key"

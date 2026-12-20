@@ -83,7 +83,7 @@ html[data-sales-theme='editorial'] {
   --sales-frosted-pill: rgba(255, 255, 255, 0.9);
   --sales-photo-bg: #ece7df;
   --sales-media-badge-bg: rgba(20, 18, 16, 0.74);
-  --sales-media-badge-ink: #faf8f5;
+  --sales-media-badge-ink: var(--color-overlay-ink, #faf8f5);
   --sales-header-clearance: 4.75rem;
   --sales-safe-area-top: env(safe-area-inset-top, 0px);
 
@@ -93,8 +93,8 @@ html[data-sales-theme='editorial'] {
   --shadow-stuck-header: 0 6px 20px rgba(20, 20, 19, 0.055);
   --shadow-bottom-bar: 0 -4px 24px rgba(20, 20, 19, 0.06);
   --shadow-glass: 0 10px 30px rgba(20, 20, 19, 0.08);
-  --color-overlay-blur: rgba(20, 20, 19, 0.42);
-  --color-overlay-dim: rgba(20, 20, 19, 0.28);
+  --color-overlay-blur: rgba(20, 20, 19, 0.64);
+  --color-overlay-dim: rgba(20, 20, 19, 0.58);
   --shimmer-from: rgba(20, 20, 19, 0.04);
   --shimmer-to: rgba(20, 20, 19, 0.09);
   --sales-shimmer-mid: rgba(184, 147, 90, 0.13);
@@ -207,7 +207,7 @@ html.dark[data-sales-theme='editorial'] {
   --sales-frosted-pill: rgba(27, 25, 23, 0.88);
   --sales-photo-bg: #221f1c;
   --sales-media-badge-bg: rgba(20, 18, 16, 0.78);
-  --sales-media-badge-ink: #faf8f5;
+  --sales-media-badge-ink: var(--color-overlay-ink, #faf8f5);
 
   --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.03);
   --shadow-card-hover: 0 12px 30px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.06);
@@ -215,7 +215,7 @@ html.dark[data-sales-theme='editorial'] {
   --shadow-bottom-bar: 0 -4px 24px rgba(0, 0, 0, 0.45);
   --shadow-glass: 0 12px 32px rgba(0, 0, 0, 0.52);
   --color-overlay-blur: rgba(8, 7, 6, 0.72);
-  --color-overlay-dim: rgba(8, 7, 6, 0.56);
+  --color-overlay-dim: rgba(8, 7, 6, 0.62);
   --shimmer-from: rgba(255, 255, 255, 0.05);
   --shimmer-to: rgba(255, 255, 255, 0.11);
 }

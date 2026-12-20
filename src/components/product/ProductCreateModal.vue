@@ -10,7 +10,7 @@
         <AppButton variant="secondary" :text="t('common.retry')" @click="$emit('retry-init')" />
       </div>
     </div>
-    <div class="custom-scrollbar min-h-0 flex-1 overflow-y-auto p-6">
+    <div class="min-h-0 flex-1 overflow-y-auto p-6">
       <form :id="formId" class="space-y-8" @submit.prevent="handleSubmit">
         <div class="space-y-6">
           <ProductBasicInfoSection
@@ -108,9 +108,9 @@
       body-class="!p-0"
       @update:model-value="handleModalUpdate"
     >
-      <template #header>
+      <template #header="{ titleId }">
         <div class="flex flex-1 items-center justify-between gap-4">
-          <h3 class="text-lg font-semibold text-(--text-main)">
+          <h3 :id="titleId" class="text-lg font-semibold text-(--text-main)">
             {{ editMode ? t('product.modal.edit_title') : t('product.modal.create_title') }}
           </h3>
           <AppButton
@@ -126,7 +126,7 @@
       </template>
 
       <div data-testid="product-create-modal" class="flex min-h-0 flex-col">
-        <div class="custom-scrollbar relative max-h-[70vh] overflow-y-auto p-6">
+        <div class="relative max-h-[70dvh] overflow-y-auto p-6">
           <div
             v-if="initializationError"
             role="alert"
@@ -234,6 +234,7 @@
     <Modal
       :model-value="initializing"
       size="sm"
+      :aria-label="t('product.workflow.loading_title', 'Loading complete product data')"
       :closable="false"
       :close-on-backdrop="false"
       body-class="!p-0"

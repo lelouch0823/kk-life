@@ -145,33 +145,3 @@ const avatarSizeStyle = computed(() => {
   return { width: value, height: value };
 });
 </script>
-
-<style scoped>
-.skeleton-shimmer {
-  position: relative;
-  overflow: hidden;
-  background-color: var(--bg-muted);
-}
-
-.skeleton-shimmer::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent 0%, var(--shimmer-from) 50%, transparent 100%);
-  animation: shimmer 2s infinite;
-}
-
-@keyframes shimmer {
-  100% {
-    transform: translateX(100%);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skeleton-shimmer::after {
-    animation: none;
-    display: none;
-  }
-}
-</style>

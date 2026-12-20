@@ -184,6 +184,8 @@ export default {
     noResults: '无匹配结果',
     minCharsHint: '请输入至少 {count} 个字符',
   },
+  skipToContent: '跳至主内容',
+  confirmDelete: '确定删除',
   // AI 组件
   ai: {
     actionResult: {

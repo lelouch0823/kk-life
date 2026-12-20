@@ -34,10 +34,16 @@
 
   <div
     v-else-if="isError"
-    class="flex min-h-[12rem] flex-col items-center justify-center gap-3 rounded-2xl border border-(--color-danger-text)/20 bg-(--color-danger-bg)/40 p-6 text-center"
+    role="alert"
+    class="flex min-h-[12rem] flex-col items-center justify-center gap-3 rounded-2xl border border-(--border-danger) bg-(--color-danger-bg)/40 p-6 text-center"
     data-testid="async-error"
   >
-    <p class="text-base font-semibold text-(--text-main)">{{ titleText }}</p>
+    <div
+      class="flex size-12 items-center justify-center rounded-2xl border border-(--border-danger) bg-(--color-danger-bg) text-(--color-danger-text)"
+    >
+      <AppIcon name="exclamation-triangle" class="size-6" />
+    </div>
+    <p class="text-base font-semibold text-(--text-main)">{{ errorTitleText }}</p>
     <p class="max-w-md text-sm text-(--text-secondary)">{{ errorText }}</p>
     <div class="flex items-center gap-2">
       <AppButton data-testid="retry-action" :text="retryText" @click="$emit('retry')" />
@@ -50,8 +56,8 @@
     class="flex min-h-[12rem] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-(--border-color) bg-(--bg-card) p-6 text-center"
     data-testid="async-empty"
   >
-    <p class="text-base font-semibold text-(--text-main)">{{ titleText }}</p>
-    <p class="text-sm text-(--text-secondary)">{{ descriptionText }}</p>
+    <p class="text-base font-semibold text-(--text-main)">{{ emptyTitleText }}</p>
+    <p v-if="description" class="text-sm text-(--text-secondary)">{{ description }}</p>
     <slot name="actions"></slot>
   </div>
 
@@ -62,6 +68,7 @@
 import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
 
 const props = defineProps({
   state: { type: String, default: 'ready' },
@@ -81,7 +88,7 @@ const isEmpty = computed(() => props.state === 'empty');
 
 const loadingText = computed(() => t('common.loading'));
 const retryText = computed(() => props.retryLabel || t('common.retry'));
-const titleText = computed(() => props.title || t('common.loadFailed'));
-const descriptionText = computed(() => props.description || t('common.noData'));
+const errorTitleText = computed(() => props.title || t('common.loadFailed'));
+const emptyTitleText = computed(() => props.title || t('common.noData'));
 const errorText = computed(() => props.error || props.description || t('common.networkError'));
 </script>

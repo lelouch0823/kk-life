@@ -5,7 +5,7 @@
       <div class="flex items-start justify-between">
         <div>
           <div class="flex items-center gap-2">
-            <h2 id="slide-over-title" class="text-lg font-medium text-(--text-primary)">
+            <h2 id="slide-over-title" class="text-lg font-medium text-(--text-main)">
               {{ customer?.name }}
             </h2>
             <!-- RFM 分段徽章 -->
@@ -123,13 +123,13 @@
                 <dt class="text-xs font-medium text-(--text-secondary)">
                   {{ t('customer.form.phone') }}
                 </dt>
-                <dd class="mt-1 text-sm text-(--text-primary)">{{ customer?.phone || '-' }}</dd>
+                <dd class="mt-1 text-sm text-(--text-main)">{{ customer?.phone || '-' }}</dd>
               </div>
               <div class="sm:col-span-1">
                 <dt class="text-xs font-medium text-(--text-secondary)">
                   {{ t('common.createdAt') }}
                 </dt>
-                <dd class="mt-1 text-sm text-(--text-primary)">
+                <dd class="mt-1 text-sm text-(--text-main)">
                   {{ formatDate(customer?.createdAt) }}
                 </dd>
               </div>
@@ -138,11 +138,11 @@
                 <dt class="text-xs font-medium text-(--text-secondary)">
                   {{ t('customer.form.tags') }}
                 </dt>
-                <dd class="mt-1 flex flex-wrap gap-2 text-sm text-(--text-primary)">
+                <dd class="mt-1 flex flex-wrap gap-2 text-sm text-(--text-main)">
                   <span
                     v-for="tag in customer?.tags"
                     :key="tag"
-                    class="text-primary rounded bg-(--color-primary-bg) px-2 py-0.5 text-xs font-medium"
+                    class="rounded bg-(--color-primary-bg) px-2 py-0.5 text-xs font-medium text-(--color-primary-text)"
                   >
                     {{ tag }}
                   </span>
@@ -154,21 +154,21 @@
                 <dt class="text-xs font-medium text-(--text-secondary)">
                   {{ t('customer.form.email') }}
                 </dt>
-                <dd class="mt-1 text-sm text-(--text-primary)">{{ customer?.email || '-' }}</dd>
+                <dd class="mt-1 text-sm text-(--text-main)">{{ customer?.email || '-' }}</dd>
               </div>
 
               <div class="sm:col-span-2">
                 <dt class="text-xs font-medium text-(--text-secondary)">
                   {{ t('customer.form.address') }}
                 </dt>
-                <dd class="mt-1 text-sm text-(--text-primary)">{{ customer?.address || '-' }}</dd>
+                <dd class="mt-1 text-sm text-(--text-main)">{{ customer?.address || '-' }}</dd>
               </div>
 
               <div class="sm:col-span-2">
                 <dt class="text-xs font-medium text-(--text-secondary)">
                   {{ t('customer.form.remark') }}
                 </dt>
-                <dd class="mt-1 text-sm whitespace-pre-wrap text-(--text-primary)">
+                <dd class="mt-1 text-sm whitespace-pre-wrap text-(--text-main)">
                   {{ customer?.remark || '-' }}
                 </dd>
               </div>
@@ -267,7 +267,7 @@
             <AppCard v-for="order in orders" :key="order.id" padding="p-4">
               <div class="mb-2 flex items-start justify-between">
                 <div>
-                  <p class="text-sm font-medium text-(--text-primary)">{{ order.productName }}</p>
+                  <p class="text-sm font-medium text-(--text-main)">{{ order.productName }}</p>
                   <p class="text-xs text-(--text-secondary)">
                     {{ order.orderNo }} - {{ formatDate(order.createdAt) }}
                   </p>
@@ -445,11 +445,11 @@
                   <span
                     class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
                     :class="{
-                      'bg-(--color-info-bg) text-(--color-info)': comm.type === 'note',
-                      'bg-(--color-success-bg) text-(--color-success)': comm.type === 'call',
-                      'bg-(--color-primary-bg) text-(--color-primary)': comm.type === 'email',
-                      'bg-(--color-warning-bg) text-(--color-warning)': comm.type === 'meeting',
-                      'bg-(--color-neutral-bg) text-(--color-neutral)': comm.type === 'wechat',
+                      'bg-(--color-info-bg) text-(--color-info-text)': comm.type === 'note',
+                      'bg-(--color-success-bg) text-(--color-success-text)': comm.type === 'call',
+                      'bg-(--color-primary-bg) text-(--color-primary-text)': comm.type === 'email',
+                      'bg-(--color-warning-bg) text-(--color-warning-text)': comm.type === 'meeting',
+                      'bg-(--bg-muted) text-(--text-secondary)': comm.type === 'wechat',
                     }"
                   >
                     <AppIcon :name="getCommTypeInfo(comm.type).icon" class="size-3" />
@@ -493,13 +493,16 @@
       @confirm="handleConfirm"
     />
 
-    <!-- 删除客户：不可逆 + 级联，输入名称确认 -->
-    <DestructiveConfirmModal
+    <!-- 删除客户：不可逆 + 级联，统一使用 ConfirmDialog 输入名称确认 -->
+    <ConfirmDialog
       v-model="showDeleteModal"
+      type="danger"
       :title="t('common.delete')"
-      :description="t('customer.manage.deleteConfirm')"
-      :required-text="props.customer?.name || ''"
-      :require-text-label="t('customer.manage.typeNameToConfirm', { name: props.customer?.name || '' })"
+      :message="t('customer.manage.deleteConfirm')"
+      :show-input="true"
+      :verify-text="props.customer?.name || ''"
+      :input-label="t('customer.manage.typeNameToConfirm', { name: props.customer?.name || '' })"
+      :input-placeholder="props.customer?.name || ''"
       :confirm-text="t('common.delete')"
       :loading="deletingCustomer"
       @confirm="confirmDeleteCustomer"
@@ -526,7 +529,6 @@ import AppInput from '@/components/ui/AppInput.vue';
 import Select from '@/components/ui/Select.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
-import DestructiveConfirmModal from '@/components/common/DestructiveConfirmModal.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppImage from '@/components/ui/AppImage.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';

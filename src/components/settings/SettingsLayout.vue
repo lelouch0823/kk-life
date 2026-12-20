@@ -3,16 +3,16 @@
     <!-- Dynamic Header with Transition -->
     <div class="relative flex min-h-[60px] flex-col gap-1.5 sm:min-h-[72px]">
       <Transition
-        enter-active-class="transition duration-500 ease-out-expo"
-        enter-from-class="opacity-0 translate-y-2"
+        enter-active-class="transition-[transform,opacity] duration-200 ease-out-expo motion-reduce:transition-none"
+        enter-from-class="opacity-0 translate-y-2 motion-reduce:translate-y-0"
         enter-to-class="opacity-100 translate-y-0"
-        leave-active-class="absolute inset-x-0 top-0 transition duration-300 ease-out-expo"
+        leave-active-class="absolute inset-x-0 top-0 transition-[transform,opacity] duration-150 ease-out-expo motion-reduce:transition-none"
         leave-from-class="opacity-100 translate-y-0"
-        leave-to-class="opacity-0 -translate-y-2"
+        leave-to-class="opacity-0 -translate-y-2 motion-reduce:translate-y-0"
       >
         <div :key="title" class="w-full">
-          <h1 class="text-primary text-2xl font-bold tracking-tight sm:text-3xl">{{ title }}</h1>
-          <p class="text-secondary mt-1.5 max-w-2xl text-sm sm:mt-2 sm:text-base">
+          <h1 class="text-2xl font-bold tracking-tight text-(--text-main) sm:text-3xl">{{ title }}</h1>
+          <p class="mt-1.5 max-w-2xl text-sm text-(--text-secondary) sm:mt-2 sm:text-base">
             {{ description }}
           </p>
         </div>
@@ -28,10 +28,10 @@
         </div>
       </aside>
 
-      <!-- Content Area -->
-      <main class="min-w-0 space-y-6 lg:col-span-9 xl:col-span-10">
+      <!-- Content Area（AdminLayout 已提供唯一 <main> 地标，此处使用 <section> 杜绝嵌套 <main>） -->
+      <section class="min-w-0 space-y-6 lg:col-span-9 xl:col-span-10">
         <slot />
-      </main>
+      </section>
     </div>
   </div>
 </template>

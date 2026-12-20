@@ -1,6 +1,6 @@
 <template>
   <div
-    class="bg-pattern flex min-h-screen items-center justify-center bg-(--bg-page) p-4 font-sans text-(--text-main) antialiased"
+    class="bg-pattern flex min-h-dvh items-center justify-center bg-(--bg-page) p-4 font-sans text-(--text-main) antialiased"
   >
     <div class="w-full max-w-md">
       <div

@@ -159,7 +159,7 @@
       </div>
 
       <!-- 订单不存在 -->
-      <div v-else key="empty" class="flex min-h-[60vh] items-center justify-center px-4">
+      <div v-else key="empty" class="flex min-h-[60dvh] items-center justify-center px-4">
         <EmptyState
           icon="search"
           :title="t('common.orderNotFound')"

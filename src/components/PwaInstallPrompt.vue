@@ -2,7 +2,8 @@
   <Transition name="pwa-slide">
     <div
       v-if="showInstallPrompt"
-      class="fixed bottom-4 left-4 right-4 z-50 mx-auto max-w-md rounded-2xl bg-(--bg-card) p-4 shadow-2xl ring-1 ring-(--border-color) sm:left-auto sm:right-4 sm:w-96"
+      class="fixed right-4 left-4 z-[var(--z-banner,250)] mx-auto max-w-md rounded-2xl bg-(--bg-card) p-4 shadow-2xl ring-1 ring-(--border-color) sm:right-4 sm:left-auto sm:w-96"
+      style="bottom: max(var(--pwa-prompt-bottom, 1rem), calc(1rem + env(safe-area-inset-bottom, 0px)))"
     >
       <div class="flex items-start gap-3">
         <BrandLogo variant="tile" size="md" class="shadow-sm" />
@@ -120,12 +121,26 @@ onUnmounted(() => {
 <style scoped>
 .pwa-slide-enter-active,
 .pwa-slide-leave-active {
-  transition: all 0.3s ease;
+  transition:
+    opacity 0.3s ease,
+    transform 0.3s ease;
 }
 
 .pwa-slide-enter-from,
 .pwa-slide-leave-to {
   opacity: 0;
   transform: translateY(1rem);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pwa-slide-enter-active,
+  .pwa-slide-leave-active {
+    transition: opacity 0.12s ease;
+  }
+
+  .pwa-slide-enter-from,
+  .pwa-slide-leave-to {
+    transform: none;
+  }
 }
 </style>

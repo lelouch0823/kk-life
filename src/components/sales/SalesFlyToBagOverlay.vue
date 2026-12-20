@@ -3,7 +3,7 @@
     <div
       v-if="flights.length > 0"
       aria-hidden="true"
-      class="pointer-events-none fixed inset-0 z-[10500] overflow-hidden"
+      class="pointer-events-none fixed inset-0 z-[var(--z-toast,300)] overflow-hidden"
     >
       <div
         v-for="flight in flights"

@@ -6,7 +6,7 @@
     body-class="p-0"
     @update:model-value="handleOuterModalUpdate"
   >
-    <template #header>
+    <template #header="{ titleId }">
       <div class="flex flex-1 items-center justify-between gap-4">
         <div class="min-w-0">
           <p
@@ -15,7 +15,7 @@
           >
             {{ t('product.workflow.preparing_edit_label', 'Preparing Edit') }}
           </p>
-          <h3 class="truncate text-lg font-bold text-(--text-main)">
+          <h3 :id="titleId" class="truncate text-lg font-bold text-(--text-main)">
             {{ modalTitle }}
           </h3>
         </div>

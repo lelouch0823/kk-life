@@ -1,21 +1,27 @@
 <template>
   <!-- 移动端背景遮罩 -->
   <div
-    v-if="isOpen"
-    class="fixed inset-0 bg-(--color-overlay-dim) transition-opacity lg:hidden"
+    v-if="isOpen && !isDesktop"
+    aria-hidden="true"
+    class="fixed inset-0 bg-(--color-overlay-dim) transition-opacity lg:hidden motion-reduce:transition-none"
     :style="{ zIndex: drawerZIndex - 1 }"
     @click="closeSidebar"
   ></div>
 
   <aside
+    ref="sidebarEl"
+    :role="!isDesktop && isOpen ? 'dialog' : undefined"
+    :aria-modal="!isDesktop && isOpen ? 'true' : undefined"
+    :aria-label="!isDesktop && isOpen ? t('sidebar.menu', '导航菜单') : undefined"
+    :tabindex="!isDesktop && isOpen ? -1 : undefined"
     :style="!isDesktop && isOpen ? { zIndex: drawerZIndex } : undefined"
     :class="[
-      'z-50 flex shrink-0 flex-col border-r border-(--border-color) bg-(--bg-card) transition-all duration-300 ease-out-expo',
-      // 桌面端：根据折叠状态切换宽度
+      'flex shrink-0 flex-col border-r border-(--border-color) bg-(--bg-card) transition-transform duration-250 ease-out-expo focus:outline-none lg:transition-none motion-reduce:transition-none',
+      // 桌面端：移除 z-50 防止压住 FloatingSelectionBar，按折叠态切换列宽（无 60fps Reflow 动画）
       isCollapsed ? 'lg:w-[72px]' : 'lg:w-(--sidebar-width)',
-      'lg:relative lg:translate-x-0',
-      // 移动端：抽屉式，默认隐藏
-      'fixed inset-y-0 left-0 w-72',
+      'lg:relative lg:z-auto lg:translate-x-0',
+      // 移动端：抽屉式，默认隐藏，由 useModalStack 动态注入 drawerZIndex
+      'fixed inset-y-0 left-0 w-72 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] lg:pt-0 lg:pb-0',
       isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
     ]"
     :inert="!isOpen && !isDesktop ? true : undefined"
@@ -44,15 +50,16 @@
         <AppButton
           variant="ghost"
           size="sm"
+          icon-only
           :aria-label="isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')"
-          class="text-secondary hidden !h-8 !w-8 !gap-0 !px-0 hover:text-primary lg:flex"
+          class="hidden text-(--text-secondary) hover:text-(--color-primary-text) lg:flex"
           :title="isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')"
           @click="toggleCollapse"
         >
           <template #icon-left>
             <AppIcon
               name="chevron-double-left"
-              class="size-5 transition-transform duration-300"
+              class="size-5 transition-transform duration-200 motion-reduce:transition-none"
               :class="isCollapsed ? 'rotate-180' : ''"
             />
           </template>
@@ -62,8 +69,9 @@
         <AppButton
           variant="ghost"
           size="sm"
+          icon-only
           :aria-label="t('common.close')"
-          class="text-(--text-muted) !h-8 !w-8 !gap-0 !px-0 lg:hidden"
+          class="text-(--text-muted) lg:hidden"
           @click="closeSidebar"
         >
           <template #icon-left>
@@ -74,12 +82,12 @@
     </div>
 
     <!-- 菜单 -->
-    <nav class="flex-1 overflow-y-auto px-3 py-4">
+    <nav :aria-label="t('sidebar.menu', '主导航')" class="flex-1 overflow-y-auto px-3 py-4">
       <div class="mb-6">
         <transition name="fade">
           <div
             v-if="!isCollapsed"
-            class="text-(--text-muted) mb-2 px-3 text-xs font-medium tracking-wider uppercase"
+            class="mb-2 px-3 text-xs font-medium tracking-wider text-(--text-muted) uppercase"
           >
             {{ t('sidebar.menu') }}
           </div>
@@ -112,29 +120,30 @@
           <div
             v-for="idx in 6"
             :key="idx"
-            class="h-9 animate-pulse rounded-lg bg-(--bg-muted)"
+            class="skeleton-shimmer h-9 rounded-lg"
           ></div>
         </div>
 
-        <template v-else>
-          <AppButton
-            v-for="item in visibleMenuItems"
-            :key="item.key"
-            variant="ghost"
-            size="sm"
-            block
-            :title="isCollapsed ? item.label : ''"
-            :class="menuItemClass(item.key)"
-            @click="handleMenuClick(item.key)"
-          >
-            <template #icon-left>
-              <AppIcon :name="item.icon" class="size-5 shrink-0" />
-            </template>
-            <transition name="fade-slide">
-              <span v-if="!isCollapsed" class="whitespace-nowrap">{{ item.label }}</span>
-            </transition>
-          </AppButton>
-        </template>
+        <!-- 标准 <router-link> 导航（支持中键/Cmd+Click 新标签、aria-current="page" 与折叠态 Tooltip） -->
+        <ul v-else class="space-y-1">
+          <li v-for="item in visibleMenuItems" :key="item.key">
+            <Tooltip :content="isCollapsed ? item.label : ''" position="right" class="w-full">
+              <router-link
+                :to="getAdminFeaturePath(item.key)"
+                :aria-current="currentView === item.key ? 'page' : undefined"
+                :aria-label="isCollapsed ? item.label : undefined"
+                class="flex w-full items-center gap-2.5 rounded-lg border-l-2 py-2.5 text-sm font-medium transition-[color,background-color,border-color] duration-150 focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary))/40 focus:outline-none motion-reduce:transition-none"
+                :class="menuItemClass(item.key)"
+                @click="closeSidebar"
+              >
+                <AppIcon :name="item.icon" class="size-5 shrink-0" aria-hidden="true" />
+                <transition name="fade-slide">
+                  <span v-if="!isCollapsed" class="truncate whitespace-nowrap">{{ item.label }}</span>
+                </transition>
+              </router-link>
+            </Tooltip>
+          </li>
+        </ul>
       </div>
 
       <!-- 最近访问（仅展开时显示，移动端点击导航后自动收起抽屉） -->
@@ -146,110 +155,131 @@
         <transition name="fade">
           <div
             v-if="!isCollapsed"
-            class="text-(--text-muted) mb-2 px-3 text-xs font-medium tracking-wider uppercase"
+            class="mb-2 px-3 text-xs font-medium tracking-wider text-(--text-muted) uppercase"
           >
             {{ t('sidebar.manage') }}
           </div>
         </transition>
-        <AppButton
+
+        <Tooltip
           v-if="canAccessSales"
-          variant="ghost"
-          size="sm"
-          block
-          :title="isCollapsed ? t('sidebar.switchToSales', '切换至销售工作台') : ''"
-          :class="[
-            'text-secondary mb-1 !h-auto !justify-start !px-3 !py-2.5 text-sm font-medium hover:bg-(--bg-hover) hover:text-primary',
-            isCollapsed ? '!justify-center' : '',
-          ]"
-          @click="handleSwitchToSales"
+          :content="isCollapsed ? t('sidebar.switchToSales', '切换至销售工作台') : ''"
+          position="right"
+          class="mb-1 w-full"
         >
-          <template #icon-left>
-            <AppIcon name="building-storefront" class="size-5 shrink-0" />
-          </template>
-          <transition name="fade-slide">
-            <span v-if="!isCollapsed" class="whitespace-nowrap">
-              {{ t('sidebar.switchToSales', '切换至销售工作台') }}
-            </span>
-          </transition>
-        </AppButton>
+          <router-link
+            to="/sales"
+            :aria-label="isCollapsed ? t('sidebar.switchToSales', '切换至销售工作台') : undefined"
+            :class="[
+              'flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium text-(--text-secondary) transition-colors hover:bg-(--bg-hover) hover:text-(--color-primary-text) focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary))/40 focus:outline-none',
+              isCollapsed ? 'justify-center' : 'justify-start',
+            ]"
+            @click="closeSidebar"
+          >
+            <AppIcon name="building-storefront" class="size-5 shrink-0" aria-hidden="true" />
+            <transition name="fade-slide">
+              <span v-if="!isCollapsed" class="truncate whitespace-nowrap">
+                {{ t('sidebar.switchToSales', '切换至销售工作台') }}
+              </span>
+            </transition>
+          </router-link>
+        </Tooltip>
 
-        <AppButton
-          variant="ghost"
-          size="sm"
-          block
-          :title="isCollapsed ? t('sidebar.accountSecurity', '账号与设备安全') : ''"
-          :class="[
-            'text-secondary mb-1 !h-auto !justify-start !px-3 !py-2.5 text-sm font-medium hover:bg-(--bg-hover) hover:text-(--text-main)',
-            isCollapsed ? '!justify-center' : '',
-          ]"
-          @click="showSecurityModal = true"
+        <Tooltip
+          :content="isCollapsed ? t('sidebar.accountSecurity', '账号与设备安全') : ''"
+          position="right"
+          class="mb-1 w-full"
         >
-          <template #icon-left>
-            <AppIcon name="shield-check" class="size-5 shrink-0" />
-          </template>
-          <transition name="fade-slide">
-            <span v-if="!isCollapsed" class="whitespace-nowrap">
-              {{ t('sidebar.accountSecurity', '账号与设备安全') }}
-            </span>
-          </transition>
-        </AppButton>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            block
+            :aria-label="isCollapsed ? t('sidebar.accountSecurity', '账号与设备安全') : undefined"
+            :class="[
+              'text-(--text-secondary) !h-auto !px-3 !py-2.5 text-sm font-medium hover:bg-(--bg-hover) hover:text-(--text-main)',
+              isCollapsed ? '!justify-center' : '!justify-start',
+            ]"
+            @click="showSecurityModal = true"
+          >
+            <template #icon-left>
+              <AppIcon name="shield-check" class="size-5 shrink-0" />
+            </template>
+            <transition name="fade-slide">
+              <span v-if="!isCollapsed" class="whitespace-nowrap">
+                {{ t('sidebar.accountSecurity', '账号与设备安全') }}
+              </span>
+            </transition>
+          </AppButton>
+        </Tooltip>
 
-        <AppButton
-          variant="ghost"
-          size="sm"
-          block
-          :title="isCollapsed ? t('sidebar.logout') : ''"
-          :class="[
-            'text-secondary !h-auto !justify-start !px-3 !py-2.5 text-sm font-medium hover:text-danger hover:bg-(--color-danger-bg)',
-            isCollapsed ? '!justify-center' : '',
-          ]"
-          @click="handleLogout"
+        <Tooltip
+          :content="isCollapsed ? t('sidebar.logout') : ''"
+          position="right"
+          class="w-full"
         >
-          <template #icon-left>
-            <AppIcon name="arrow-right-on-rectangle" class="size-5 shrink-0" />
-          </template>
-          <transition name="fade-slide">
-            <span v-if="!isCollapsed" class="whitespace-nowrap">{{ t('sidebar.logout') }}</span>
-          </transition>
-        </AppButton>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            block
+            :aria-label="isCollapsed ? t('sidebar.logout') : undefined"
+            :class="[
+              'text-(--text-secondary) !h-auto !px-3 !py-2.5 text-sm font-medium hover:bg-(--color-danger-bg) hover:text-(--color-danger-text)',
+              isCollapsed ? '!justify-center' : '!justify-start',
+            ]"
+            @click="handleLogout"
+          >
+            <template #icon-left>
+              <AppIcon name="arrow-right-on-rectangle" class="size-5 shrink-0" />
+            </template>
+            <transition name="fade-slide">
+              <span v-if="!isCollapsed" class="whitespace-nowrap">{{ t('sidebar.logout') }}</span>
+            </transition>
+          </AppButton>
+        </Tooltip>
       </div>
     </nav>
 
     <!-- 用户信息（点击打开账号与设备安全中心） -->
     <div class="border-t border-(--border-color) p-3">
-      <AppButton
-        type="button"
-        variant="ghost"
-        block
-        class="!h-auto !w-full !rounded-xl !p-1.5 text-left hover:!bg-(--bg-hover)"
-        :class="isCollapsed ? '!justify-center' : '!justify-start'"
-        :title="t('sidebar.accountSecurity', '账号与设备安全')"
-        @click="showSecurityModal = true"
+      <Tooltip
+        :content="isCollapsed ? currentUser?.name || t('sidebar.accountSecurity', '账号与设备安全') : ''"
+        position="right"
+        class="w-full"
       >
-        <div class="flex w-full items-center gap-3" :class="isCollapsed ? 'justify-center' : ''">
-          <div
-            class="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-sm font-bold"
-          >
-            {{ currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : 'U' }}
-          </div>
-          <transition name="fade-slide">
-            <div v-if="!isCollapsed" class="min-w-0 flex-1 text-left">
-              <div class="truncate text-sm font-medium text-(--text-main)">
-                {{ currentUser?.name || t('sidebar.role') }}
-              </div>
-              <div class="text-(--text-muted) text-xs">
-                {{
-                  currentUser?.isOwner
-                    ? t('member.roleLabels.owner', '系统主理人')
-                    : currentUser?.role
-                      ? t(`member.roleLabels.${currentUser.role}`, currentUser.role)
-                      : t('sidebar.role')
-                }}
-              </div>
+        <AppButton
+          type="button"
+          variant="ghost"
+          block
+          class="!h-auto !w-full !rounded-xl !p-1.5 text-left hover:!bg-(--bg-hover)"
+          :class="isCollapsed ? '!justify-center' : '!justify-start'"
+          :aria-label="t('sidebar.accountSecurity', '账号与设备安全')"
+          @click="showSecurityModal = true"
+        >
+          <div class="flex w-full items-center gap-3" :class="isCollapsed ? 'justify-center' : ''">
+            <div
+              class="flex size-9 shrink-0 items-center justify-center rounded-full bg-(--color-primary-bg) text-sm font-bold text-(--color-primary-text)"
+            >
+              {{ currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : 'U' }}
             </div>
-          </transition>
-        </div>
-      </AppButton>
+            <transition name="fade-slide">
+              <div v-if="!isCollapsed" class="min-w-0 flex-1 text-left">
+                <div class="truncate text-sm font-medium text-(--text-main)">
+                  {{ currentUser?.name || t('sidebar.role') }}
+                </div>
+                <div class="text-xs text-(--text-muted)">
+                  {{
+                    currentUser?.isOwner
+                      ? t('member.roleLabels.owner', '系统主理人')
+                      : currentUser?.role
+                        ? t(`member.roleLabels.${currentUser.role}`, currentUser.role)
+                        : t('sidebar.role')
+                  }}
+                </div>
+              </div>
+            </transition>
+          </div>
+        </AppButton>
+      </Tooltip>
     </div>
   </aside>
 
@@ -276,6 +306,7 @@ import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useModalStack } from '@/composables/useModalStack';
+import { useFocusTrap } from '@/composables/useFocusTrap';
 import { useToast } from '@/composables/useToast';
 import {
   getAdminFeaturePath,
@@ -288,6 +319,7 @@ import BrandLogo from '@/components/ui/BrandLogo.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import AccountSecurityModal from '@/components/AccountSecurityModal.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import Tooltip from '@/components/ui/Tooltip.vue';
 import RecentViews from '@/components/layout/RecentViews.vue';
 
 const router = useRouter();
@@ -295,11 +327,7 @@ const route = useRoute();
 const { t } = useI18n();
 const { logout, currentUser, canAccessSales } = useAuth();
 const showSecurityModal = ref(false);
-
-const handleSwitchToSales = () => {
-  isOpen.value = false;
-  router.push('/sales');
-};
+const sidebarEl = ref(null);
 
 const {
   hasPermission,
@@ -309,7 +337,7 @@ const {
   permissionStatus,
   clearPermissions,
 } = useAccessControl();
-const { generateModalId, registerLayer, unregister, getZIndex } = useModalStack();
+const { generateModalId, registerLayer, unregister, getZIndex, isTopLayer } = useModalStack();
 const { addToast } = useToast();
 
 const currentView = computed(() => inferAdminFeatureKeyFromPath(route.path));
@@ -353,13 +381,11 @@ const retryLoadPermissions = async () => {
 
 const menuItemClass = (key) => {
   const isActive = currentView.value === key;
-  const base =
-    'mb-1 !h-auto !justify-start !px-3 !py-2.5 text-sm font-medium transition-all duration-200 border-l-2 -ml-0.5 pl-[14px]';
   const active = isActive
-    ? 'text-primary bg-primary/8 font-semibold shadow-sm border-primary'
-    : 'text-secondary hover:text-main hover:bg-(--bg-hover) border-transparent';
-  const collapsed = isCollapsed.value ? '!justify-center !border-l-0 !ml-0 !pl-3' : '';
-  return [base, active, collapsed];
+    ? 'border-(--color-primary) bg-(--color-primary-bg) font-semibold text-(--color-primary-text) shadow-xs'
+    : 'border-transparent text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)';
+  const layout = isCollapsed.value ? 'justify-center border-l-0 px-2.5' : 'justify-start px-3';
+  return [active, layout];
 };
 
 const toggleCollapse = () => {
@@ -375,10 +401,19 @@ const closeSidebar = () => {
   isOpen.value = false;
 };
 
-// 桌面端侧边栏常驻，移动端抽屉接入统一浮层栈（统一 Esc 栈顶关闭与滚动锁，彻底兼容子弹窗）
+// 桌面端侧边栏常驻，移动端抽屉接入统一浮层栈与焦点陷阱（兼容子弹窗与 Esc 栈顶分发）
 const isDesktop = useMediaQuery('(min-width: 1024px)');
-watch([isOpen, isDesktop], ([open, desktop]) => {
-  if (open && !desktop) {
+const isMobileDrawerOpen = computed(() => isOpen.value && !isDesktop.value);
+
+useFocusTrap({
+  active: isMobileDrawerOpen,
+  getContainer: () => sidebarEl.value,
+  autoFocus: 'first',
+  isTopGuard: () => isTopLayer(drawerLayerId),
+});
+
+watch(isMobileDrawerOpen, (activeDrawer) => {
+  if (activeDrawer) {
     registerLayer({
       id: drawerLayerId,
       band: 'drawer',
@@ -393,11 +428,6 @@ watch([isOpen, isDesktop], ([open, desktop]) => {
 onUnmounted(() => {
   unregister(drawerLayerId);
 });
-
-const handleMenuClick = (key) => {
-  router.push(getAdminFeaturePath(key));
-  closeSidebar();
-};
 
 defineExpose({ openSidebar });
 
@@ -471,5 +501,19 @@ const confirmLogout = async () => {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-slide-enter-active,
+  .fade-slide-leave-active,
+  .fade-enter-active,
+  .fade-leave-active {
+    transition: none;
+  }
+
+  .fade-slide-enter-from,
+  .fade-slide-leave-to {
+    transform: none;
+  }
 }
 </style>

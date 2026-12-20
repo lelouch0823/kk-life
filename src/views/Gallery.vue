@@ -1,7 +1,7 @@
 <template>
-  <div class="min-h-screen bg-(--bg-page) font-sans text-(--text-main) antialiased">
+  <div class="min-h-dvh bg-(--bg-page) font-sans text-(--text-main) antialiased">
     <!-- 加载状态 -->
-    <div v-if="loading" class="flex min-h-[70vh] items-center justify-center">
+    <div v-if="loading" class="flex min-h-[70dvh] items-center justify-center">
       <div class="text-center">
         <div
           class="mx-auto mb-4 flex size-10 items-center justify-center rounded-xl bg-(--color-primary-bg)"
@@ -25,8 +25,8 @@
     />
 
     <!-- 错误状态 -->
-    <div v-else-if="error" class="flex min-h-[70vh] items-center justify-center px-4">
-      <EmptyState icon="search" :title="t('gallery.cannotLoad')" :description="error">
+    <div v-else-if="error" class="flex min-h-[70dvh] items-center justify-center px-4">
+      <EmptyState tone="danger" :title="t('gallery.cannotLoad')" :description="error">
         <template #action>
           <AppButton variant="primary" :text="t('common.retry', '重试')" @click="retryLoad" />
         </template>
@@ -47,8 +47,8 @@
           </AppButton>
         </template>
 
-        <!-- Description -->
-        <div v-if="album.description" class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+        <!-- Description（外层 PublicViewerShell 已提供 max-w-7xl 容器与唯一 <main>） -->
+        <div v-if="album.description" class="pb-6">
           <p
             class="rounded-2xl border border-(--border-color) bg-(--bg-muted) p-4 text-sm text-(--text-secondary)"
           >
@@ -59,14 +59,14 @@
         <!-- Subfolders（后端公开相册接口返回的子目录导航） -->
         <section
           v-if="album.subfolders && album.subfolders.length > 0"
-          class="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8"
+          class="pb-6"
         >
           <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
             <RouterLink
               v-for="sub in album.subfolders"
               :key="sub.id || sub.shareToken"
               :to="`/gallery/${sub.shareToken}`"
-              class="group flex items-center gap-2.5 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-3 transition-all hover:border-(--border-hover) hover:shadow-sm"
+              class="group flex items-center gap-2.5 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-3 transition-[border-color,box-shadow] hover:border-(--border-hover) hover:shadow-sm"
             >
               <AppIcon name="folder-solid" class="text-warning size-5 shrink-0" />
               <span class="group-hover:text-primary truncate text-sm font-medium text-(--text-main)">
@@ -77,7 +77,7 @@
         </section>
 
         <!-- File Grid -->
-        <main class="mx-auto max-w-7xl px-4 py-6 pb-20 sm:px-6 lg:px-8">
+        <section class="pb-16">
           <div
             v-if="album.files.length > 0"
             class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
@@ -97,7 +97,7 @@
                 v-if="file.type === 'image'"
                 :src="file.thumbnailUrl || file.url"
                 :alt="file.name"
-                class="ease-out-expo size-full transition-transform duration-300 group-hover:scale-105"
+                class="ease-out-expo size-full transition-transform duration-300 [@media(hover:hover)]:group-hover:scale-105 motion-reduce:transition-none"
                 rounded="none"
               />
 
@@ -125,12 +125,12 @@
                 >
               </div>
 
-              <!-- Hover Overlay -->
+              <!-- Hover & Focus Overlay（使用恒定 --color-overlay-ink，暗黑模式可读） -->
               <div
-                class="absolute inset-0 flex items-end p-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100"
+                class="absolute inset-0 flex items-end p-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
                 style="background: linear-gradient(to top, var(--color-overlay-dim), transparent)"
               >
-                <span class="w-full truncate text-xs font-medium text-(--text-inverse)">{{
+                <span class="w-full truncate text-xs font-medium text-(--color-overlay-ink)">{{
                   file.name
                 }}</span>
               </div>
@@ -144,7 +144,7 @@
             :title="t('gallery.noFiles')"
             :description="t('gallery.noFilesDesc')"
           />
-        </main>
+        </section>
 
         <!-- Footer -->
         <footer
@@ -161,15 +161,17 @@
       </PublicViewerShell>
     </template>
 
-    <!-- Lightbox 组件（内部通过 useModalStack 统一管理滚动锁与 Esc 栈顶） -->
+    <!-- Lightbox 组件（透传 :files 与 @jump 补全底部胶片条导航） -->
     <Lightbox
       :visible="lightbox.visible"
       :current-file="lightbox.file"
       :current-index="lightbox.index"
       :total="album?.files?.length || 0"
+      :files="album?.files || []"
       @close="closeLightbox"
       @prev="prevFile"
       @next="nextFile"
+      @jump="jumpFile"
     />
   </div>
 </template>
@@ -399,6 +401,12 @@ const nextFile = () => {
   if (album.value?.files && lightbox.value.index < album.value.files.length - 1) {
     const nextIdx = lightbox.value.index + 1;
     lightbox.value = { visible: true, file: album.value.files[nextIdx], index: nextIdx };
+  }
+};
+
+const jumpFile = (idx) => {
+  if (album.value?.files && idx >= 0 && idx < album.value.files.length) {
+    lightbox.value = { visible: true, file: album.value.files[idx], index: idx };
   }
 };
 

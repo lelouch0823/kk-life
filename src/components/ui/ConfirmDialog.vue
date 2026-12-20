@@ -165,7 +165,7 @@ watch(
     if (val) {
       inputValue.value = '';
       if (props.showInput) {
-        nextTick(() => inputField.value?.focus());
+        nextTick(() => inputField.value?.focus?.());
       }
     }
   },

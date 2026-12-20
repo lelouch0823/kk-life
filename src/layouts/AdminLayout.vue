@@ -1,17 +1,27 @@
 <template>
   <div
-    class="flex h-[100dvh] min-h-[100dvh] overflow-hidden bg-(--bg-page) font-sans text-(--text-main)"
+    class="flex h-[100dvh] min-h-[100dvh] overflow-hidden bg-(--bg-page) pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] font-sans text-(--text-main)"
   >
+    <!-- Skip-to-content 键盘无障碍跳转链接 -->
+    <a
+      href="#admin-main-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[var(--z-toast,300)] focus:rounded-lg focus:bg-(--bg-card) focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-(--text-main) focus:shadow-lg focus:ring-2 focus:ring-(--color-focus-ring,var(--color-primary)) focus:outline-none"
+    >
+      {{ t('common.skipToContent', '跳至主内容') }}
+    </a>
+
     <!-- 侧边栏 -->
     <Sidebar ref="sidebarRef" />
 
     <!-- 主内容区 -->
-    <main class="relative flex flex-1 flex-col overflow-hidden">
+    <main
+      id="admin-main-content"
+      tabindex="-1"
+      class="relative flex flex-1 flex-col overflow-hidden focus:outline-none"
+    >
       <Header @open-sidebar="sidebarRef?.openSidebar?.()" />
 
-      <!-- 路由视图（带错误边界）。真实滚动容器在此层，window 不滚动：
-           在旧页面离场动画完成后（@after-leave）才同步复位/恢复目标页滚动位，
-           彻底消除离场页面突然跳回顶部再淡出的视觉闪动。 -->
+      <!-- 路由视图（带错误边界）。真实滚动容器在此层，window 不滚动。 -->
       <div ref="scrollContainerRef" class="relative flex-1 overflow-y-auto p-4 sm:p-6">
         <AppErrorBoundary
           ref="errorBoundaryRef"
@@ -19,8 +29,7 @@
           @back="handleBoundaryBack"
         >
           <router-view v-slot="{ Component, route: currentRoute }">
-            <!-- key 必须用 path 而非 fullPath：页面以 query 驱动状态，避免任意 query 变体重建 Keep-Alive 实例 -->
-            <transition name="slide-up" mode="out-in" @after-leave="handleAfterLeave">
+            <transition name="admin-route-fade">
               <keep-alive :max="10">
                 <component :is="Component" :key="currentRoute.path" />
               </keep-alive>
@@ -35,6 +44,7 @@
 <script setup>
 import { ref, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useI18n } from '@/composables/useI18n';
 import Sidebar from '@/components/layout/Sidebar.vue';
 import Header from '@/components/layout/Header.vue';
 import AppErrorBoundary from '@/components/common/AppErrorBoundary.vue';
@@ -43,13 +53,13 @@ const MAX_SCROLL_HISTORY = 20;
 
 const route = useRoute();
 const router = useRouter();
+const { t } = useI18n();
 const sidebarRef = ref(null);
 const scrollContainerRef = ref(null);
 const errorBoundaryRef = ref(null);
 
 // 按 route.path 记忆 Keep-Alive 视图的滚动位（受上限约束，防内存增长）
 const scrollPositionByPath = new Map();
-let pendingTargetPath = route.path;
 
 const saveScrollPosition = (path) => {
   if (!path || !scrollContainerRef.value) return;
@@ -70,19 +80,14 @@ const restoreScrollPosition = (path) => {
 
 watch(
   () => route.path,
-  (nextPath, prevPath) => {
+  async (nextPath, prevPath) => {
     if (prevPath && prevPath !== nextPath) {
       saveScrollPosition(prevPath);
     }
-    pendingTargetPath = nextPath;
+    await nextTick();
+    restoreScrollPosition(nextPath);
   }
 );
-
-// 仅在旧页面离场过渡彻底完成后恢复/归零滚动位，避免离场途中画面跳动
-const handleAfterLeave = async () => {
-  await nextTick();
-  restoreScrollPosition(pendingTargetPath);
-};
 
 // 当崩溃发生在 /admin/dashboard 本身时，直接触发错误边界子树重建；其他页面跳回仪表盘
 const handleBoundaryBack = () => {
@@ -93,3 +98,24 @@ const handleBoundaryBack = () => {
   }
 };
 </script>
+
+<style scoped>
+/* 极速无阻塞路由过渡（100ms 仅淡入，取消 500ms out-in 串行等待） */
+.admin-route-fade-enter-active {
+  transition: opacity 100ms var(--ease-in-out);
+}
+
+.admin-route-fade-enter-from {
+  opacity: 0;
+}
+
+.admin-route-fade-leave-active {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-route-fade-enter-active {
+    transition: none;
+  }
+}
+</style>

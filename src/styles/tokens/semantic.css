@@ -37,29 +37,34 @@
   --text-muted: #6c6661;
   --text-inverse: #ffffff;
 
-  --color-overlay-blur: rgba(0, 0, 0, 0.5);
-  --color-overlay-dim: rgba(0, 0, 0, 0.3);
+  /* 亮暗恒定媒体蒙层前景与画布边界 Token（统一收敛 --lightbox-ink 与 --sales-media-badge-ink） */
+  --color-overlay-ink: #faf8f5;
+  --color-overlay-ink-muted: rgba(250, 248, 245, 0.78);
+  --color-overlay-border: rgba(250, 248, 245, 0.3);
+  --color-overlay-blur: rgba(0, 0, 0, 0.64);
+  --color-overlay-dim: rgba(0, 0, 0, 0.58);
   --color-modal-bg: #ffffff;
 
   /* 表格粘性列边界投影 */
   --table-sticky-shadow: rgba(0, 0, 0, 0.07);
   --table-sticky-shadow-dark: rgba(0, 0, 0, 0.28);
 
-  /* 统一 Z-Index 分层 Token 阶梯（全局唯一真源） */
+  /* 统一 Z-Index 分层 Token 阶梯（全局唯一真源，与 src/composables/useModalStack.ts 同步） */
   --z-sticky: 20;
   --z-floating: 40;
   --z-drawer: 60;
   --z-modal-base: 100;
   --z-popover: 200;
+  --z-banner: 250;
   --z-toast: 300;
 
   /* Lightbox 恒定暗幕语义 Token（亮暗双模均保持高对比度深色画廊舞台） */
   --lightbox-backdrop: rgba(12, 11, 10, 0.94);
-  --lightbox-chrome-bg: rgba(12, 11, 10, 0.56);
+  --lightbox-chrome-bg: rgba(12, 11, 10, 0.62);
   --lightbox-pill-bg: rgba(250, 248, 245, 0.14);
   --lightbox-pill-hover: rgba(250, 248, 245, 0.24);
-  --lightbox-ink: #faf8f5;
-  --lightbox-ink-muted: rgba(250, 248, 245, 0.78);
+  --lightbox-ink: var(--color-overlay-ink);
+  --lightbox-ink-muted: var(--color-overlay-ink-muted);
   --lightbox-border: rgba(250, 248, 245, 0.22);
 
   /* 移动端 Toast 灵动岛深色胶囊语义 Token（亮暗双模均保持高对比悬浮层级与清晰语义色） */

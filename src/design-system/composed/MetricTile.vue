@@ -1,13 +1,13 @@
 <template>
   <div
-    class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 transition-all duration-300 sm:p-5"
+    class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 transition-[border-color,box-shadow,transform,background-color] duration-300 sm:p-5 motion-reduce:transition-none motion-reduce:transform-none"
     :data-tone="resolvedTone"
     :role="clickable ? 'button' : undefined"
     :tabindex="clickable ? 0 : undefined"
     :class="[
       clickable ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none' : '',
       active ? 'ring-primary/20 ring-2' : '',
-      flat ? 'shadow-none' : clickable ? 'shadow-card hover:-translate-y-0.5 hover:shadow-md' : 'shadow-card',
+      flat ? 'shadow-none' : clickable ? 'kk-hover-lift shadow-card hover:shadow-md' : 'shadow-card',
     ]"
     @click="clickable && $emit('click')"
     @keydown="handleKeydown"
@@ -36,7 +36,7 @@
         <AppIcon
           v-if="icon"
           :name="icon"
-          class="size-4 transition-transform duration-300 group-hover:scale-110 sm:size-5"
+          class="size-4 transition-transform duration-300 [@media(hover:hover)]:group-hover:scale-110 sm:size-5 motion-reduce:transition-none motion-reduce:transform-none"
         />
       </div>
     </div>

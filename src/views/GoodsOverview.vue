@@ -68,7 +68,7 @@
             class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
           >
             <EmptyState
-              icon="search"
+              tone="danger"
               :title="t('common.error.network_error')"
               :description="error || t('common.text.load_failed')"
             >

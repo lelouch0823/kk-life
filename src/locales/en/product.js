@@ -438,6 +438,7 @@ export default {
     subtitle: 'Manage retail, wholesale, and VIP prices',
     no_variants: 'Please add product variants first',
     base_price: 'Base Price',
+    price: 'Price',
     add: 'Add Price',
     no_rules: 'No price rules, using base price',
     type_retail: 'Retail',

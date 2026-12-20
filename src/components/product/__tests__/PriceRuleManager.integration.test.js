@@ -144,22 +144,60 @@ describe('PriceRuleManager real-interaction tests', () => {
     expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
   });
 
-  it('emits update and publishes refresh when deleting a persisted price rule', async () => {
+  it('requires danger confirmation before deleting a persisted price rule and exposes accessible input labels', async () => {
     const wrapper = mount(PriceRuleManager, {
       props: {
         productId: 'prod-1',
         variants,
       },
       global: {
-        stubs: { AppIcon: { template: '<i />' } },
+        stubs: {
+          Teleport: true,
+          AppIcon: { template: '<i />' },
+        },
       },
     });
 
     await flushPromises();
 
-    const deleteBtn = wrapper.find('button[aria-label]');
-    expect(deleteBtn.exists()).toBe(true);
+    // 所有价格与日期输入框均须具备无障碍名称
+    const numberInput = wrapper.get('input[type="number"]');
+    expect(numberInput.attributes('aria-label')).toBeTruthy();
+    const dateInputs = wrapper.findAll('input[type="date"]');
+    expect(dateInputs).toHaveLength(2);
+    expect(dateInputs[0].attributes('aria-label')).toBeTruthy();
+    expect(dateInputs[1].attributes('aria-label')).toBeTruthy();
+
+    // 点击删除按钮时仅弹二次确认，不直接发 DELETE
+    const deleteBtn = wrapper.get('[data-testid="price-rule-delete"]');
     await deleteBtn.trigger('click');
+    await flushPromises();
+
+    expect(mocks.authFetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(
+      0
+    );
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain('零售价');
+    expect(dialog.text()).toContain('120');
+
+    // 点击取消不发 DELETE
+    const cancelBtn = dialog.findAll('button').find((btn) => btn.text().includes('取消') || btn.text().includes('common.cancel'));
+    expect(cancelBtn).toBeTruthy();
+    await cancelBtn.trigger('click');
+    await flushPromises();
+    expect(mocks.authFetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(
+      0
+    );
+
+    // 再次点击删除并确认后才发 DELETE 并触发刷新
+    await deleteBtn.trigger('click');
+    await flushPromises();
+    const confirmDialog = wrapper.get('[role="dialog"]');
+    const confirmBtn = confirmDialog
+      .findAll('button')
+      .find((btn) => btn.text().includes('删除'));
+    expect(confirmBtn).toBeTruthy();
+    await confirmBtn.trigger('click');
     await flushPromises();
 
     const deleteCall = mocks.authFetch.mock.calls.find(([, init]) => init?.method === 'DELETE');

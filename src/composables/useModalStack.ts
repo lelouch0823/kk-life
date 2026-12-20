@@ -11,7 +11,21 @@
  */
 import { ref, computed, type ComputedRef } from 'vue';
 
-export type LayerBand = 'floating' | 'drawer' | 'modal' | 'popover';
+export type LayerBand = 'floating' | 'drawer' | 'modal' | 'popover' | 'banner';
+
+/**
+ * 与 src/styles/tokens/semantic.css 唯一 Z-Index 真源严格同步的语义层叠阶梯
+ * --z-sticky: 20 < --z-floating: 40 < --z-drawer: 60 < --z-modal-base: 100 < --z-popover: 200 < --z-banner: 250 < --z-toast: 300
+ */
+export const Z_INDEX_LAYERS = Object.freeze({
+  sticky: 20,
+  floating: 40,
+  drawer: 60,
+  modal: 100,
+  popover: 200,
+  banner: 250,
+  toast: 300,
+});
 
 export interface LayerRegistrationOptions {
   id: string;
@@ -36,10 +50,11 @@ interface LayerEntry {
 }
 
 const BAND_CONFIG: Record<LayerBand, { rank: number; base: number; step: number; defaultLockScroll: boolean }> = {
-  floating: { rank: 1, base: 40, step: 2, defaultLockScroll: false },
-  drawer: { rank: 2, base: 60, step: 2, defaultLockScroll: true },
-  modal: { rank: 3, base: 100, step: 10, defaultLockScroll: true },
-  popover: { rank: 4, base: 200, step: 5, defaultLockScroll: false },
+  floating: { rank: 1, base: Z_INDEX_LAYERS.floating, step: 2, defaultLockScroll: false },
+  drawer: { rank: 2, base: Z_INDEX_LAYERS.drawer, step: 2, defaultLockScroll: true },
+  modal: { rank: 3, base: Z_INDEX_LAYERS.modal, step: 10, defaultLockScroll: true },
+  popover: { rank: 4, base: Z_INDEX_LAYERS.popover, step: 5, defaultLockScroll: false },
+  banner: { rank: 5, base: Z_INDEX_LAYERS.banner, step: 2, defaultLockScroll: false },
 };
 
 // 兼容基准常量
@@ -275,6 +290,7 @@ export function useModalStack() {
   };
 
   return {
+    Z_INDEX_LAYERS,
     BASE_Z_INDEX,
     Z_INDEX_STEP,
     generateModalId,

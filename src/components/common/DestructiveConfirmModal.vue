@@ -1,74 +1,33 @@
+<!--
+  @deprecated 请直接使用 `@/components/ui/ConfirmDialog.vue`（传入 `type="danger"`、`show-input`、`:verify-text="..."`）。
+  本组件现仅保留为面向存量调用方的薄委托壳层，彻底消除重复实现并统一补齐 aria-describedby 与焦点陷阱。
+-->
 <template>
-  <Modal
+  <ConfirmDialog
     :model-value="modelValue"
-    size="md"
+    type="danger"
     :title="title"
-    body-class="!p-0"
-    :closable="!loading"
-    :close-on-backdrop="!loading"
-    @update:model-value="handleModelValueUpdate"
-    @close="close"
+    :message="description"
+    :confirm-text="displayConfirmText"
+    :cancel-text="displayCancelText"
+    :loading="loading"
+    :show-input="true"
+    :input-label="displayRequireTextLabel"
+    :input-placeholder="requiredText"
+    :verify-text="requiredText"
+    @update:model-value="$emit('update:modelValue', $event)"
+    @confirm="$emit('confirm')"
   >
-    <div class="space-y-6 p-6 sm:p-8">
-      <div
-        class="mx-auto flex size-12 items-center justify-center rounded-full bg-(--color-danger-bg)"
-      >
-        <AppIcon name="exclamation-triangle" class="text-danger size-6" />
-      </div>
-
-      <div class="space-y-2 text-center">
-        <p class="text-sm leading-relaxed whitespace-pre-line text-(--text-secondary)">
-          <slot name="description">{{ description }}</slot>
-        </p>
-      </div>
-
-      <div class="space-y-2">
-        <!-- label 通过 AppInput 的 label prop 关联（for/id）；下方仅展示可一键全选复制的目标口令，消除重复文案 -->
-        <AppInput
-          ref="inputRef"
-          v-model="inputValue"
-          type="text"
-          size="lg"
-          :label="displayRequireTextLabel"
-          :placeholder="requiredText"
-          class="[&_input]:font-mono"
-          @keyup.enter="handleConfirm"
-        />
-        <p class="flex items-center gap-1.5 text-xs text-(--text-secondary)">
-          <span class="rounded bg-(--bg-page) px-1.5 py-0.5 font-mono text-(--text-main) select-all">
-            {{ requiredText }}
-          </span>
-        </p>
-      </div>
-    </div>
-    <template #footer>
-      <ActionBar class="w-full border-none bg-transparent px-0 py-0 shadow-none">
-        <AppButton
-          variant="secondary"
-          :text="displayCancelText"
-          :disabled="loading"
-          @click="close"
-        />
-        <AppButton
-          variant="danger"
-          :text="displayConfirmText"
-          :loading="loading"
-          :disabled="!isValid"
-          @click="handleConfirm"
-        />
-      </ActionBar>
+    <template v-if="$slots.description" #default>
+      <slot name="description" />
     </template>
-  </Modal>
+  </ConfirmDialog>
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue';
+import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
-import Modal from '@/components/ui/Modal.vue';
-import AppButton from '@/components/ui/AppButton.vue';
-import AppInput from '@/components/ui/AppInput.vue';
-import AppIcon from '@/components/ui/AppIcon.vue';
-import ActionBar from '@/design-system/composed/ActionBar.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 
 const { t } = useI18n();
 
@@ -83,43 +42,11 @@ const props = defineProps({
   loading: Boolean,
 });
 
-const emit = defineEmits(['update:modelValue', 'confirm']);
-const inputValue = ref('');
-const inputRef = ref(null);
-
-const isValid = computed(() => inputValue.value === props.requiredText);
+defineEmits(['update:modelValue', 'confirm']);
 
 const displayRequireTextLabel = computed(
   () => props.requireTextLabel || t('common.requireTextLabel')
 );
 const displayConfirmText = computed(() => props.confirmText || t('common.confirm'));
 const displayCancelText = computed(() => props.cancelText || t('common.cancel'));
-
-watch(
-  () => props.modelValue,
-  async (newVal) => {
-    if (newVal) {
-      inputValue.value = '';
-      await nextTick();
-      inputRef.value?.focus?.();
-    }
-  }
-);
-
-const close = () => {
-  if (props.loading) return;
-  emit('update:modelValue', false);
-};
-
-const handleModelValueUpdate = (nextValue) => {
-  if (!nextValue) {
-    close();
-  }
-};
-
-const handleConfirm = () => {
-  if (isValid.value && !props.loading) {
-    emit('confirm');
-  }
-};
 </script>

@@ -1,22 +1,36 @@
 <template>
   <div ref="container" class="relative" v-bind="rootAttrs">
+    <!-- Optional Field Label（与 AppInput 对齐，消除孤立 <label>） -->
+    <label
+      v-if="label"
+      :for="resolvedTriggerId"
+      class="mb-1.5 block text-xs font-medium text-(--text-secondary)"
+    >
+      {{ label }}
+      <span v-if="required" class="text-(--color-danger-text)" aria-hidden="true">*</span>
+    </label>
+
     <!-- Trigger -->
     <button
-      :id="id || triggerId"
+      :id="resolvedTriggerId"
       ref="trigger"
       type="button"
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="isOpen"
       :aria-controls="isOpen ? `${triggerId}-listbox` : undefined"
+      :aria-invalid="error ? 'true' : undefined"
+      :aria-required="required ? 'true' : undefined"
+      :aria-describedby="resolvedDescribedBy"
       :disabled="disabled"
       v-bind="triggerAttrs"
       :aria-activedescendant="
         isOpen && highlightIndex >= 0 ? `${triggerId}-option-${highlightIndex}` : undefined
       "
-      class="flex w-full items-center justify-between rounded-lg border border-(--border-control) bg-(--bg-card) text-left transition-colors duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus:outline-none"
+      class="flex w-full items-center justify-between rounded-lg border bg-(--bg-card) text-left transition-colors duration-150 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 focus:outline-none motion-reduce:transition-none"
       :class="[
         sizeClasses,
+        error ? 'border-(--color-danger)' : 'border-(--border-control)',
         !selectedLabel ? 'text-(--text-secondary)' : 'text-(--text-main)',
         disabled ? 'cursor-not-allowed opacity-50' : 'hover:border-(--text-muted)',
       ]"
@@ -26,20 +40,32 @@
       <span class="truncate">{{ selectedLabel || resolvedPlaceholder }}</span>
       <AppIcon
         name="chevron-down"
-        class="ml-2 shrink-0 text-(--text-secondary) transition-transform duration-200"
+        class="ml-2 shrink-0 text-(--text-secondary) transition-transform duration-200 motion-reduce:transition-none"
         :class="[normalizedSize === 'sm' ? 'size-3.5' : 'size-4', { 'rotate-180': isOpen }]"
       />
     </button>
 
+    <p
+      v-if="error"
+      :id="`${resolvedTriggerId}-error`"
+      role="alert"
+      class="mt-1 text-xs text-(--color-danger-text)"
+    >
+      {{ error }}
+    </p>
+    <p v-else-if="hint" :id="`${resolvedTriggerId}-hint`" class="mt-1 text-xs text-(--text-muted)">
+      {{ hint }}
+    </p>
+
     <!-- Dropdown -->
     <Teleport to="body">
       <Transition
-        enter-active-class="transition duration-150 ease-out-expo"
-        enter-from-class="transform scale-[0.97] opacity-0 -translate-y-1"
+        enter-active-class="transition-[transform,opacity] duration-150 ease-out-expo motion-reduce:transition-none"
+        enter-from-class="transform scale-[0.97] opacity-0 -translate-y-1 motion-reduce:translate-y-0 motion-reduce:scale-100"
         enter-to-class="transform scale-100 opacity-100 translate-y-0"
-        leave-active-class="transition duration-100"
+        leave-active-class="transition-[transform,opacity] duration-100 motion-reduce:transition-none"
         leave-from-class="transform scale-100 opacity-100"
-        leave-to-class="transform scale-[0.98] opacity-0"
+        leave-to-class="transform scale-[0.98] opacity-0 motion-reduce:scale-100"
       >
         <div
           v-if="isOpen"
@@ -102,7 +128,12 @@ const { t } = useI18n();
 const attrs = useAttrs();
 const A11Y_ATTR_KEYS = ['aria-label', 'aria-labelledby', 'aria-describedby', 'title'];
 const triggerAttrs = computed(() =>
-  Object.fromEntries(A11Y_ATTR_KEYS.filter((k) => attrs[k] !== undefined).map((k) => [k, attrs[k]]))
+  Object.fromEntries(
+    A11Y_ATTR_KEYS.filter((k) => k !== 'aria-describedby' && attrs[k] !== undefined).map((k) => [
+      k,
+      attrs[k],
+    ])
+  )
 );
 const rootAttrs = computed(() =>
   Object.fromEntries(Object.entries(attrs).filter(([k]) => !A11Y_ATTR_KEYS.includes(k)))
@@ -116,6 +147,22 @@ const props = defineProps({
   options: {
     type: Array,
     required: true,
+  },
+  label: {
+    type: String,
+    default: '',
+  },
+  error: {
+    type: String,
+    default: '',
+  },
+  hint: {
+    type: String,
+    default: '',
+  },
+  required: {
+    type: Boolean,
+    default: false,
   },
   placeholder: {
     type: String,
@@ -166,6 +213,19 @@ const containerRef = useTemplateRef('container');
 const triggerRef = useTemplateRef('trigger');
 const listboxRef = useTemplateRef('listbox');
 const triggerId = useId();
+const resolvedTriggerId = computed(() => props.id || triggerId);
+const resolvedDescribedBy = computed(() => {
+  const ids = [];
+  if (typeof attrs['aria-describedby'] === 'string' && attrs['aria-describedby'].trim()) {
+    ids.push(attrs['aria-describedby'].trim());
+  }
+  if (props.error) {
+    ids.push(`${resolvedTriggerId.value}-error`);
+  } else if (props.hint) {
+    ids.push(`${resolvedTriggerId.value}-hint`);
+  }
+  return ids.length > 0 ? ids.join(' ') : undefined;
+});
 
 const MAX_DROPDOWN_HEIGHT = 240;
 

@@ -263,4 +263,81 @@ describe('Modal design contract', () => {
 
     activeModal.unmount();
   });
+
+  it('prevents dangling aria-labelledby when #header overrides default title and binds titleId when scoped slot uses it', async () => {
+    const unbound = mount(Modal, {
+      attachTo: document.body,
+      props: { modelValue: true, title: 'Custom Header Fallback' },
+      slots: {
+        header: '<div>Custom Header Without Id</div>',
+        default: '<div>Body</div>',
+      },
+      global: { stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await nextTick();
+
+    const unboundDialog = unbound.get('[role="dialog"]');
+    expect(unboundDialog.attributes('aria-labelledby')).toBeUndefined();
+    expect(unboundDialog.attributes('aria-label')).toBe('Custom Header Fallback');
+    unbound.unmount();
+
+    const bound = mount(Modal, {
+      attachTo: document.body,
+      props: { modelValue: true, title: 'Scoped Header' },
+      slots: {
+        header: `<template #header="{ titleId }"><h3 :id="titleId">Scoped Heading</h3></template>`,
+        default: '<div>Body</div>',
+      },
+      global: { stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await nextTick();
+    await nextTick();
+
+    const boundDialog = bound.get('[role="dialog"]');
+    const labelledBy = boundDialog.attributes('aria-labelledby');
+    expect(labelledBy).toBeTruthy();
+    expect(bound.find(`[id="${labelledBy}"]`).exists()).toBe(true);
+    bound.unmount();
+  });
+
+  it('adds bottom safe-area padding to bottom-sheet body when footer slot is omitted and wraps focus with Tab', async () => {
+    const triggerBtn = document.createElement('button');
+    document.body.appendChild(triggerBtn);
+    triggerBtn.focus();
+
+    const wrapper = mount(Modal, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        title: 'Sheet Without Footer',
+        placement: 'bottom-sheet',
+      },
+      slots: {
+        default: '<button data-testid="first-btn">First</button><button data-testid="last-btn">Last</button>',
+      },
+      global: { stubs: { Teleport: { template: '<div><slot /></div>' } } },
+    });
+    await nextTick();
+
+    const body = wrapper.get('[data-modal-body]');
+    expect(body.classes()).toContain('p-4');
+    expect(body.classes()).toContain('sm:p-6');
+    expect(body.classes()).toContain('pb-[max(1rem,env(safe-area-inset-bottom))]');
+
+    const firstBtn = wrapper.get('[data-testid="first-btn"]').element;
+    const lastBtn = wrapper.get('[data-testid="last-btn"]').element;
+    lastBtn.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }));
+    expect(document.activeElement).not.toBe(triggerBtn);
+    expect(wrapper.get('[role="dialog"]').element.contains(document.activeElement)).toBe(true);
+
+    // 关闭弹窗后焦点归还至触发按钮
+    await wrapper.setProps({ modelValue: false });
+    await nextTick();
+    expect(document.activeElement).toBe(triggerBtn);
+
+    void firstBtn;
+    wrapper.unmount();
+    triggerBtn.remove();
+  });
 });

@@ -69,6 +69,7 @@ describe('ProductSelect sales image rendering', () => {
       },
       global: {
         stubs: {
+          Teleport: true,
           AppIcon: { template: '<div />' },
           AppImage: {
             props: ['src'],
@@ -97,6 +98,7 @@ describe('ProductSelect sales image rendering', () => {
       },
       global: {
         stubs: {
+          Teleport: true,
           AppIcon: { template: '<div />' },
           AppImage: { template: '<img />' },
         },
@@ -139,6 +141,7 @@ describe('ProductSelect sales image rendering', () => {
       props: { mode: 'admin' },
       global: {
         stubs: {
+          Teleport: true,
           AppIcon: { template: '<div />' },
           AppImage: { template: '<img />' },
         },
@@ -159,6 +162,7 @@ describe('ProductSelect sales image rendering', () => {
       },
       global: {
         stubs: {
+          Teleport: true,
           AppIcon: { template: '<div />' },
           AppImage: { template: '<img />' },
         },
@@ -182,5 +186,58 @@ describe('ProductSelect sales image rendering', () => {
       page: 1,
       limit: 12,
     });
+  });
+
+  it('supports full WAI-ARIA combobox keyboard navigation (ArrowDown, ArrowUp, Enter, Escape stopPropagation)', async () => {
+    salesProducts.value = [
+      { id: 'prod-1', name: 'Desk Lamp', brand: 'ACME', series: 'A' },
+      { id: 'prod-2', name: 'Floor Lamp', brand: 'ACME', series: 'B' },
+    ];
+
+    const wrapper = mount(ProductSelect, {
+      props: { mode: 'sales' },
+      global: {
+        stubs: {
+          Teleport: true,
+          AppIcon: { template: '<div />' },
+          AppImage: { template: '<img />' },
+        },
+      },
+    });
+
+    const input = wrapper.get('input[role="combobox"]');
+    expect(input.attributes('aria-haspopup')).toBe('listbox');
+    expect(input.attributes('aria-expanded')).toBe('false');
+
+    await input.trigger('focus');
+    expect(input.attributes('aria-expanded')).toBe('true');
+    const listboxId = input.attributes('aria-controls');
+    expect(listboxId).toBeTruthy();
+    expect(wrapper.find(`[id="${listboxId}"]`).exists()).toBe(true);
+
+    // ArrowDown -> 第一项，再 ArrowDown -> 第二项，Enter 选中第二项
+    await input.trigger('keydown', { key: 'ArrowDown' });
+    const firstActiveId = input.attributes('aria-activedescendant');
+    expect(firstActiveId).toBeTruthy();
+
+    await input.trigger('keydown', { key: 'ArrowDown' });
+    const secondActiveId = input.attributes('aria-activedescendant');
+    expect(secondActiveId).not.toBe(firstActiveId);
+
+    await input.trigger('keydown', { key: 'Enter' });
+    expect(wrapper.emitted('select')?.[0]?.[0]).toEqual(
+      expect.objectContaining({ id: 'prod-2', name: 'Floor Lamp' })
+    );
+    expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['prod-2']);
+    expect(input.attributes('aria-expanded')).toBe('false');
+
+    // 重新打开后按 Escape 必须关闭并阻止事件冒泡（防止关闭底层 Modal）
+    await input.trigger('focus');
+    expect(input.attributes('aria-expanded')).toBe('true');
+    const parentKeydown = vi.fn();
+    wrapper.element.addEventListener('keydown', parentKeydown);
+    await input.trigger('keydown', { key: 'Escape' });
+    expect(input.attributes('aria-expanded')).toBe('false');
+    expect(parentKeydown).not.toHaveBeenCalled();
   });
 });

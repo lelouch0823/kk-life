@@ -1,8 +1,15 @@
 <template>
   <button
     :type="type"
-    class="items-center justify-center gap-2 font-medium transition-all duration-150 ease-out-expo focus-visible:ring-2 focus-visible:ring-offset-1 focus:outline-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
-    :class="[baseLayoutClasses, shapeClasses, variantClasses, sizeClasses, { 'w-full': block }]"
+    class="items-center justify-center gap-2 font-medium transition-[color,background-color,border-color,box-shadow,transform,opacity] duration-150 ease-out-expo focus-visible:ring-2 focus-visible:ring-offset-1 focus:outline-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:transform-none"
+    :class="[
+      baseLayoutClasses,
+      touchHitClass,
+      shapeClasses,
+      variantClasses,
+      sizeClasses,
+      { 'w-full': block },
+    ]"
     :disabled="disabled || loading"
     :aria-busy="loading ? 'true' : undefined"
     @click="$emit('click', $event)"
@@ -161,7 +168,7 @@ const props = defineProps({
   size: {
     type: String,
     default: 'md',
-    validator: (v) => ['sm', 'md', 'lg', 'xl'].includes(v),
+    validator: (v) => ['xs', 'sm', 'md', 'lg', 'xl'].includes(v),
   },
   /** 纯图标按钮模式：使用等宽高正方形尺寸，避免调用方手写 !p-0 !w-10 覆盖 */
   iconOnly: {
@@ -172,7 +179,7 @@ const props = defineProps({
   shape: {
     type: String,
     default: 'default',
-    validator: (v) => ['default', 'square', 'circle'].includes(v),
+    validator: (v) => ['default', 'square', 'circle', 'pill'].includes(v),
   },
   /** 表面语气：overlay 用于 Lightbox/媒体暗色浮层上的半透明高对比按钮 */
   tone: {
@@ -245,8 +252,19 @@ const baseLayoutClasses = computed(() => {
 });
 
 const shapeClasses = computed(() => {
-  if (props.shape === 'circle') return 'rounded-full';
+  if (props.shape === 'circle' || props.shape === 'pill') return 'rounded-full';
   return 'rounded-lg';
+});
+
+const touchHitClass = computed(() => {
+  if (props.variant === 'link') return '';
+  const callerTokens = collectClassTokens(attrs.class);
+  for (const token of callerTokens) {
+    if (token.startsWith('after:')) return '';
+  }
+  if (props.size === 'xs') return 'kk-btn-touch-xs';
+  if (props.size === 'sm' || props.iconOnly) return 'kk-btn-touch-sm';
+  return '';
 });
 
 const isFullWidthInner = computed(
@@ -286,6 +304,7 @@ const sizeClasses = computed(() => {
 
   if (props.iconOnly) {
     const iconSizes = {
+      xs: 'size-7 p-0',
       sm: 'size-8 p-0',
       md: 'size-10 p-0',
       lg: 'size-12 p-0',
@@ -295,6 +314,7 @@ const sizeClasses = computed(() => {
   }
 
   const sizes = {
+    xs: 'h-7 px-2.5 text-xs',
     sm: 'h-8 px-3 text-xs',
     md: 'h-10 px-4 text-sm',
     lg: 'h-12 px-6 text-base',
@@ -305,6 +325,7 @@ const sizeClasses = computed(() => {
 
 const iconSizeClasses = computed(() => {
   const sizes = {
+    xs: 'size-3.5',
     sm: 'size-3.5',
     md: 'size-4',
     lg: 'size-5',
@@ -313,3 +334,20 @@ const iconSizeClasses = computed(() => {
   return sizes[props.size];
 });
 </script>
+
+<style scoped>
+/* 粗指针触控设备下自动扩充小尺寸/纯图标按钮至 >=44px 触控热区，不破坏桌面紧密视觉密度 */
+@media (pointer: coarse) {
+  .kk-btn-touch-xs::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+
+  .kk-btn-touch-sm::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+}
+</style>

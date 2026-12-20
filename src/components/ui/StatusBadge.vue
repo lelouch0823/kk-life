@@ -30,7 +30,7 @@ const resolvedTone = computed(() => normalizeTone(props.variant || 'neutral'));
 const sizeClasses = computed(() => {
   if (props.size === 'xs') return 'px-2 py-0.5 text-xs font-medium';
   if (props.size === 'sm') return 'px-2.5 py-0.5 text-xs font-medium';
-  return 'px-2 py-0.5 text-xs font-bold';
+  return 'px-3 py-1 text-xs font-semibold';
 });
 
 const computedClasses = computed(() => {

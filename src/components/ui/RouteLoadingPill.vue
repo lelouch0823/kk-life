@@ -5,7 +5,7 @@
       role="status"
       aria-live="polite"
       data-testid="route-loading-pill"
-      class="pointer-events-none fixed top-4 left-1/2 z-[90] flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-(--border-hover,var(--border-color)) bg-(--bg-card)/92 px-3.5 py-1.5 text-xs font-medium text-(--text-main) shadow-md backdrop-blur-md"
+      class="pointer-events-none fixed top-4 left-1/2 z-[var(--z-banner,250)] flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-(--border-hover,var(--border-color)) bg-(--bg-card)/92 px-3.5 py-1.5 text-xs font-medium text-(--text-main) shadow-md backdrop-blur-md"
       style="margin-top: env(safe-area-inset-top)"
     >
       <span class="kk-rhythm-bars" aria-hidden="true">

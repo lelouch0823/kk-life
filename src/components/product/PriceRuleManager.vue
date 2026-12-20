@@ -94,6 +94,7 @@
                   step="0.01"
                   placeholder="0.00"
                   size="sm"
+                  :aria-label="`${getPriceTypeLabel(rule.price_type)} ${t('product.price_rules.price', '价格')}`"
                   @update:model-value="(value) => updateRulePrice(rule, value)"
                 >
                   <template #prepend>
@@ -109,6 +110,7 @@
                   type="date"
                   size="sm"
                   class="w-36"
+                  :aria-label="`${getPriceTypeLabel(rule.price_type)} ${t('product.price_rules.valid_from', '开始日期')}`"
                   :placeholder="t('product.price_rules.valid_from', '开始日期')"
                   @update:model-value="(value) => updateRuleValidFrom(rule, value)"
                 />
@@ -118,6 +120,7 @@
                   type="date"
                   size="sm"
                   class="w-36"
+                  :aria-label="`${getPriceTypeLabel(rule.price_type)} ${t('product.price_rules.valid_to', '结束日期')}`"
                   :placeholder="t('product.price_rules.valid_to', '结束日期')"
                   @update:model-value="(value) => updateRuleValidTo(rule, value)"
                 />
@@ -126,10 +129,12 @@
               <!-- 删除按钮 -->
               <AppButton
                 variant="ghost"
-                size="sm"
-                class="!h-7 !w-7 !px-0 text-danger hover:!bg-danger/10 hover:!text-danger"
+                size="xs"
+                icon-only
+                data-testid="price-rule-delete"
+                class="text-(--color-danger-text) hover:!bg-(--color-danger-bg) hover:!text-(--color-danger-text)"
                 :title="t('common.delete', '删除')"
-                :aria-label="t('common.delete', '删除')"
+                :aria-label="`${t('common.delete', '删除')} ${getPriceTypeLabel(rule.price_type)}`"
                 :disabled="deletingRuleId === rule.id"
                 @click="deleteRule(rule)"
               >
@@ -145,6 +150,17 @@
         </div>
       </div>
     </template>
+
+    <!-- 删除已持久化价格规则二次确认（定价高危防误触） -->
+    <ConfirmDialog
+      v-model="confirmData.show"
+      type="danger"
+      :title="confirmData.title"
+      :message="confirmData.message"
+      :confirm-text="confirmData.confirmText || t('common.delete', '删除')"
+      :loading="confirmData.loading"
+      @confirm="handleConfirm"
+    />
   </div>
 </template>
 
@@ -154,18 +170,21 @@ import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { useConfirmDialog } from '@/composables/useConfirmDialog';
 import { extractErrorMessage } from '@/utils/api-helpers';
 import { formatVariantName } from '@/utils/product';
 import { formatAmount } from '@/utils/formatters';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import { formatReadableLabel } from '@/utils/event-display';
 
 const { t } = useI18n();
 const { addToast } = useToast();
 const { authFetch, authFetchJson } = useAuth();
 const { publishDomainRefresh } = useAppRefreshBus();
+const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 
 const props = defineProps({
   productId: {
@@ -297,20 +316,8 @@ const updateRuleValidTo = (rule, value) => {
   rule._dirty = true;
 };
 
-// 删除规则
-const deleteRule = async (rule) => {
+const executeDeleteRule = async (rule) => {
   if (deletingRuleId.value) return;
-  if (rule.isNew) {
-    // 新增的规则直接移除
-    const rules = priceRules.value[rule.variant_id] || [];
-    const index = rules.indexOf(rule);
-    if (index > -1) {
-      rules.splice(index, 1);
-    }
-    return;
-  }
-
-  // 已存在的规则需要调用 API 删除
   deletingRuleId.value = rule.id;
   try {
     await authFetch(`/api/manage/products/${props.productId}/prices/${rule.id}`, {
@@ -335,6 +342,29 @@ const deleteRule = async (rule) => {
   } finally {
     deletingRuleId.value = null;
   }
+};
+
+// 删除规则（未持久化新行直接移除，已持久化规则强制二次确认防误删）
+const deleteRule = (rule) => {
+  if (deletingRuleId.value) return;
+  if (rule.isNew) {
+    const rules = priceRules.value[rule.variant_id] || [];
+    const index = rules.indexOf(rule);
+    if (index > -1) {
+      rules.splice(index, 1);
+    }
+    return;
+  }
+
+  const label = getPriceTypeLabel(rule.price_type);
+  const priceText = `${props.currencySymbol}${formatPrice(rule.price)}`;
+  askConfirm({
+    title: t('common.delete', '删除'),
+    message: `${t('common.confirmDelete', '确定删除')}「${label}」（${priceText}）？`,
+    type: 'danger',
+    confirmText: t('common.delete', '删除'),
+    onConfirm: () => executeDeleteRule(rule),
+  });
 };
 
 const MAX_RULES_PER_BATCH = 100;

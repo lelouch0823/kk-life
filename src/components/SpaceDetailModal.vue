@@ -3,7 +3,7 @@
     :model-value="true"
     :labelled-by="modalTitleId"
     size="3xl"
-    body-class="p-0 flex flex-col h-[85vh]"
+    body-class="p-0 flex flex-col h-[85dvh]"
     @update:model-value="$emit('close')"
   >
     <!-- Custom Header -->

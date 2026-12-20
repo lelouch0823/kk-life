@@ -21,7 +21,7 @@
     </template>
 
           <!-- Main Content Area（移动端上下布局，桌面端侧栏布局） -->
-          <div class="flex h-[70vh] min-h-0 flex-col overflow-hidden md:flex-row">
+          <div class="flex h-[70dvh] min-h-0 flex-col overflow-hidden md:flex-row">
             <!-- Sidebar -->
             <aside class="max-h-44 shrink-0 overflow-y-auto border-b border-(--border-color) bg-(--bg-muted)/30 md:max-h-none md:w-72 md:border-r md:border-b-0">
               <div class="p-4">
@@ -82,8 +82,8 @@
               </div>
             </aside>
 
-            <!-- Main Content: Image Grid -->
-            <main class="flex flex-1 flex-col overflow-y-auto bg-(--bg-card)">
+            <!-- Main Content: Image Grid（弹窗内避免嵌套 <main>） -->
+            <section class="flex flex-1 flex-col overflow-y-auto bg-(--bg-card)">
               <!-- Action Bar -->
               <div
                 class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-4 border-b border-(--border-color) bg-(--bg-card) p-6"
@@ -111,7 +111,7 @@
                   class="border-0! bg-transparent! p-0!"
                 />
               </div>
-            </main>
+            </section>
           </div>
 
     <template #footer>

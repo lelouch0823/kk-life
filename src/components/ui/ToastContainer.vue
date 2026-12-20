@@ -4,7 +4,7 @@
       ref="containerRef"
       role="region"
       :aria-label="t('header.notifications', '通知')"
-      class="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top,0px)+3.25rem)] z-[11000] flex flex-col items-center gap-2 sm:inset-x-auto sm:top-4 sm:right-4 sm:items-end sm:gap-2.5"
+      class="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top,0px)+3.25rem)] z-[var(--z-toast,300)] flex flex-col items-center gap-2 sm:inset-x-auto sm:top-4 sm:right-4 sm:items-end sm:gap-2.5"
     >
       <transition-group name="kk-toast-stack">
         <div
@@ -159,8 +159,10 @@ const handleDismiss = async (id, index) => {
     box-shadow 220ms ease;
 }
 
-.kk-toast-item:hover {
-  transform: translateY(-1px) scale(1.01);
+@media (hover: hover) {
+  .kk-toast-item:hover {
+    transform: translateY(-1px) scale(1.01);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -10,13 +10,13 @@
           <AppButton
             variant="white"
             size="sm"
-            class="group hover:border-(--color-primary-light) hover:text-(--text-primary) hover:shadow-md"
+            class="group hover:border-(--color-primary-light) hover:text-(--text-main) hover:shadow-md"
             @click="$emit('addFiles')"
           >
             <template #icon-left>
               <AppIcon
                 name="arrow-up-tray"
-                class="size-4 text-(--text-muted) transition-colors group-hover:text-(--text-primary)"
+                class="size-4 text-(--text-muted) transition-colors group-hover:text-(--text-main)"
               />
             </template>
             <span>{{ t('spaceManager.addFile') }}</span>

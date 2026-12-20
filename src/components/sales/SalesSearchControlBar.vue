@@ -1,8 +1,9 @@
 <template>
   <div class="space-y-2.5">
-    <!-- 结果态顶部整合控台（综合 ▾ 下拉排序 + 快捷筛选 + 网格/列表切换 + 漏斗筛选） -->
-    <div class="relative z-20 space-y-2">
+    <!-- 结果态顶部整合控台（移除父级 z-20 层叠上下文锁死，排序菜单经 Teleport 脱离容器束缚） -->
+    <div class="relative space-y-2">
       <div
+        ref="controlBarRef"
         data-testid="search-control-bar"
         class="flex items-center justify-between gap-2 border-y border-(--border-color) py-1"
       >
@@ -115,57 +116,57 @@
         </div>
       </div>
 
-      <!-- 综合排序下拉菜单面板 + ModalStack 托管层叠遮罩（支持方向键与 Esc 关闭） -->
-      <Transition name="sales-fade">
-        <div
-          v-if="sortMenuOpen"
-          class="relative"
-          :style="{ zIndex: sortPopoverZIndex }"
-        >
+      <!-- 综合排序下拉菜单面板（Teleport to body + useAnchoredFloating + ModalStack popover 层叠，彻底解除父级 z-20 锁死） -->
+      <Teleport to="body">
+        <Transition name="sales-fade">
           <div
-            data-testid="search-sort-backdrop"
-            aria-hidden="true"
-            class="fixed inset-x-0 top-0 bottom-0 bg-black/25 backdrop-blur-[1px]"
-            :style="{ zIndex: Math.max(10, sortPopoverZIndex - 1) }"
-            @click="closeSortMenu(false)"
-          />
-          <div
-            ref="sortMenuRef"
-            role="menu"
-            data-testid="search-sort-dropdown-menu"
-            :aria-label="t('sales.search.sortMenuAria', '排序选项')"
-            class="absolute inset-x-0 top-0 overflow-hidden rounded-b-2xl border border-t-0 border-(--border-color) bg-(--bg-card) py-1 shadow-xl"
-            :style="{ zIndex: sortPopoverZIndex }"
-            @keydown="handleSortMenuKeydown"
+            v-if="sortMenuOpen"
+            class="sales-editorial-theme"
           >
-            <AppButton
-              v-for="(option, idx) in sortOptions"
-              :key="option.key"
-              :ref="(el) => setSortMenuItemRef(el, idx)"
-              variant="ghost"
-              size="sm"
-              role="menuitemradio"
-              :aria-checked="isSortOptionActive(option) ? 'true' : 'false'"
-              :data-testid="`sort-option-${option.key}`"
-              class="!h-auto min-h-11 w-full !justify-between !rounded-none !px-4 !py-2.5 text-left !text-sm hover:!bg-(--bg-hover)/60 [&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between"
-              :class="
-                isSortOptionActive(option)
-                  ? 'font-semibold text-(--sales-gold-deep)'
-                  : 'font-normal text-(--text-main)'
-              "
-              @click="emit('select-sort', option)"
+            <div
+              data-testid="search-sort-backdrop"
+              aria-hidden="true"
+              class="fixed inset-0 bg-(--color-overlay-dim)/50 backdrop-blur-[1px]"
+              :style="{ zIndex: Math.max(10, sortPopoverZIndex - 1) }"
+              @click="closeSortMenu(false)"
+            />
+            <div
+              ref="sortMenuRef"
+              role="menu"
+              data-testid="search-sort-dropdown-menu"
+              :aria-label="t('sales.search.sortMenuAria', '排序选项')"
+              class="fixed overflow-hidden rounded-b-2xl border border-t-0 border-(--border-color) bg-(--bg-card) py-1 shadow-xl"
+              :style="sortMenuStyle"
+              @keydown="handleSortMenuKeydown"
             >
-              <span>{{ option.label }}</span>
-              <AppIcon
-                v-if="isSortOptionActive(option)"
-                name="check"
-                class="size-4 shrink-0"
-                style="color: var(--sales-gold-deep)"
-              />
-            </AppButton>
+              <AppButton
+                v-for="(option, idx) in sortOptions"
+                :key="option.key"
+                :ref="(el) => setSortMenuItemRef(el, idx)"
+                variant="ghost"
+                size="sm"
+                role="menuitemradio"
+                :aria-checked="isSortOptionActive(option) ? 'true' : 'false'"
+                :data-testid="`sort-option-${option.key}`"
+                class="!h-auto min-h-11 w-full !justify-between !rounded-none !px-4 !py-2.5 text-left !text-sm hover:!bg-(--bg-hover)/60 [&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between"
+                :class="
+                  isSortOptionActive(option)
+                    ? 'font-semibold text-(--sales-gold-deep)'
+                    : 'font-normal text-(--text-main)'
+                "
+                @click="emit('select-sort', option)"
+              >
+                <span>{{ option.label }}</span>
+                <AppIcon
+                  v-if="isSortOptionActive(option)"
+                  name="check"
+                  class="size-4 shrink-0 text-(--sales-gold-deep)"
+                />
+              </AppButton>
+            </div>
           </div>
-        </div>
-      </Transition>
+        </Transition>
+      </Teleport>
     </div>
 
     <!-- 结果计数 + 轻量单行已选条件条 -->
@@ -218,9 +219,10 @@
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useModalStack } from '@/composables/useModalStack';
+import { useAnchoredFloating } from '@/composables/useAnchoredFloating';
 import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -253,11 +255,31 @@ const emit = defineEmits([
 const { t } = useI18n();
 const { registerLayer } = useModalStack();
 
+const controlBarRef = ref(null);
 const sortTriggerRef = ref(null);
 const sortMenuRef = ref(null);
 const sortMenuItemRefs = new Map();
-const sortPopoverZIndex = ref(45);
+const sortPopoverZIndex = ref(200);
 let sortLayerHandle = null;
+
+const sortMenuOpenRef = computed(() => Boolean(props.sortMenuOpen));
+
+const { floatingStyle: sortFloatingStyle, update: updateSortMenuPosition } = useAnchoredFloating({
+  referenceRef: controlBarRef,
+  floatingRef: sortMenuRef,
+  isOpen: sortMenuOpenRef,
+  placement: 'bottom-start',
+  offset: 0,
+  viewportPadding: 0,
+  matchReferenceWidth: true,
+  estimatedHeight: 220,
+  zIndex: sortPopoverZIndex,
+});
+
+const sortMenuStyle = computed(() => ({
+  ...sortFloatingStyle.value,
+  zIndex: sortPopoverZIndex.value,
+}));
 
 const isSortOptionActive = (option) => {
   if (!option.sortBy) return !props.filters.sortBy;
@@ -307,6 +329,7 @@ watch(
         onEscape: () => closeSortMenu(true),
       });
       sortPopoverZIndex.value = sortLayerHandle.zIndex.value;
+      updateSortMenuPosition();
     } else {
       releaseSortLayer();
     }

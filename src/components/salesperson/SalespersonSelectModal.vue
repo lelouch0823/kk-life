@@ -7,7 +7,7 @@
     @update:model-value="$emit('update:show', $event)"
     @close="$emit('close')"
   >
-    <div class="flex h-[60vh] flex-col md:h-[500px]">
+    <div class="flex h-[60dvh] flex-col md:h-[500px]">
       <!-- 搜索栏 -->
       <div class="border-b border-(--border-color) px-4 py-3">
         <AppInput

@@ -37,7 +37,7 @@
         :key="file.id || file.url || index"
         role="button"
         tabindex="0"
-        class="group relative mb-4 cursor-pointer break-inside-avoid overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) transition-all hover:border-(--border-hover) hover:shadow-lg focus-visible:ring-2 focus-visible:ring-primary/40"
+        class="group relative mb-4 cursor-pointer break-inside-avoid overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-muted) transition-[border-color,box-shadow] hover:border-(--border-hover) hover:shadow-lg focus-visible:ring-2 focus-visible:ring-primary/40"
         @click="handleItemClick(file)"
         @keydown.enter.prevent="handleItemClick(file)"
         @keydown.space.prevent="handleItemClick(file)"
@@ -68,9 +68,9 @@
 
         <!-- Overlay -->
         <div
-          class="absolute inset-0 flex items-end bg-(--color-overlay-dim) p-3 opacity-0 transition-opacity group-hover:opacity-100"
+          class="absolute inset-0 flex items-end bg-(--color-overlay-dim) p-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
         >
-          <span class="w-full truncate text-xs font-medium text-(--text-inverse)">{{
+          <span class="w-full truncate text-xs font-medium text-(--color-overlay-ink)">{{
             file.originalName || file.name || t('spacePublic.unnamedFile')
           }}</span>
         </div>
@@ -165,8 +165,20 @@ const handleDownloadAll = () => {
   transition: transform 0.5s ease;
 }
 
-.group:hover :deep(.masonry-image .app-image__img) {
-  transform: scale(1.05);
+@media (hover: hover) {
+  .group:hover :deep(.masonry-image .app-image__img) {
+    transform: scale(1.05);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :deep(.masonry-image .app-image__img) {
+    transition: none;
+  }
+
+  .group:hover :deep(.masonry-image .app-image__img) {
+    transform: none;
+  }
 }
 
 .masonry-grid {

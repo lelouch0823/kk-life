@@ -1,6 +1,6 @@
 <template>
   <div
-    class="group relative aspect-square cursor-move overflow-hidden rounded-lg border-2 bg-(--sales-photo-bg,var(--bg-muted)) p-1 transition-all"
+    class="group relative aspect-square cursor-move overflow-hidden rounded-lg border-2 bg-(--sales-photo-bg,var(--bg-muted)) p-1 transition-[border-color,box-shadow,transform,opacity]"
     :class="dragClass"
     :data-sortable-index="index"
     draggable="true"
@@ -34,7 +34,7 @@
     <!-- 桌面端操作遮罩层（仅 lg+ 悬停/键盘聚焦时浮现，移动端不盖黑罩遮挡图片） -->
     <div
       v-if="!readonly"
-      class=" absolute inset-0 hidden items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 lg:flex"
+      class="absolute inset-0 hidden items-center justify-center gap-2 bg-(--color-overlay-dim) opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 lg:flex"
     >
       <AppButton
         variant="ghost"
@@ -99,7 +99,7 @@
 
     <!-- 拖拽序号（移至左上角，避免与右上角删除热区重叠） -->
     <div
-      class="pointer-events-none absolute top-1 left-1 flex size-5 items-center justify-center rounded-full bg-(--color-overlay-dim) text-[10px] text-(--text-inverse)"
+      class="pointer-events-none absolute top-1 left-1 flex size-5 items-center justify-center rounded-full bg-(--color-overlay-dim) text-[10px] font-medium text-(--color-overlay-ink)"
     >
       {{ index + 1 }}
     </div>

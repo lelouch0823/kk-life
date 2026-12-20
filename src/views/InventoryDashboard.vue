@@ -75,7 +75,7 @@
             class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
           >
             <EmptyState
-              icon="search"
+              tone="danger"
               :title="t('common.error.network_error')"
               :description="error || t('common.text.load_failed')"
             >
@@ -102,7 +102,7 @@
                 <template #cell-productName="{ row }">
                   <div class="min-w-0">
                     <div
-                      class="text-primary max-w-[170px] truncate font-medium sm:max-w-[220px]"
+                      class="max-w-[170px] truncate font-medium text-(--text-main) sm:max-w-[220px]"
                       :title="row.productName"
                     >
                       {{ row.productName }}
@@ -172,7 +172,7 @@
                 <template #cell-productName="{ row }">
                   <div class="min-w-0">
                     <div
-                      class="text-primary max-w-[170px] truncate font-medium sm:max-w-[220px]"
+                      class="max-w-[170px] truncate font-medium text-(--text-main) sm:max-w-[220px]"
                       :title="row.productName"
                     >
                       {{ row.productName }}

@@ -4,9 +4,11 @@
       :columns="columns"
       :data="files"
       row-key="id"
+      :aria-label="t('fileManager.title', '文件列表')"
       :empty-text="t('fileManager.emptyFolder')"
       :virtual="files.length > 50"
       :estimate-size="64"
+      clickable
       no-border
       @row-click="$emit('preview', $event)"
     >

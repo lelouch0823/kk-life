@@ -1,19 +1,20 @@
 <template>
   <div
     class="flex flex-col items-center justify-center py-10 text-center md:py-14"
+    :data-tone="resolvedTone"
+    :role="resolvedTone === 'danger' ? 'alert' : undefined"
     :class="containerClass"
   >
-    <!-- Icon Container -->
+    <!-- Icon Container（消费 tone-contract.ts，保证亮暗双模语义与 WCAG AA 对比度） -->
     <div class="relative mb-5">
       <div
-        class="flex items-center justify-center rounded-2xl border border-(--border-subtle) bg-(--bg-muted)/50 transition-all duration-200"
-        :class="iconContainerClass"
+        class="flex items-center justify-center rounded-2xl border transition-colors duration-200"
+        :class="[iconContainerClass, toneContainerClass]"
       >
         <slot name="icon">
           <AppIcon
             :name="appIconName"
-            class="text-(--text-muted)"
-            :class="[iconClass, iconSizeClass]"
+            :class="[toneIconClass, iconClass, iconSizeClass]"
           />
         </slot>
       </div>
@@ -27,7 +28,7 @@
     <!-- Description -->
     <p
       v-if="description || $slots.description"
-      class="text-(--text-muted) mt-1.5 max-w-xs text-xs leading-relaxed"
+      class="mt-1.5 max-w-xs text-xs leading-relaxed text-(--text-muted)"
       :class="descriptionClass"
     >
       <slot name="description">{{ description }}</slot>
@@ -42,18 +43,10 @@
 
 <script setup>
 import { computed } from 'vue';
+import { getToneClasses, normalizeTone } from '@/design-system/toneContract';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
-const {
-  title = '',
-  description = '',
-  icon = 'folder',
-  size = 'md',
-  containerClass = '',
-  iconClass = '',
-  titleClass = '',
-  descriptionClass = '',
-} = defineProps({
+const props = defineProps({
   title: {
     type: String,
     default: '',
@@ -62,11 +55,18 @@ const {
     type: String,
     default: '',
   },
+  /** 语义语气：错误态传 danger 默认展示 exclamation-triangle 并着色 */
+  tone: {
+    type: String,
+    default: 'neutral',
+    validator: (v) => ['neutral', 'danger', 'warning', 'info'].includes(v),
+  },
   icon: {
     type: String,
-    default: 'folder',
+    default: '',
     validator: (v) =>
       [
+        '',
         'folder',
         'file',
         'user',
@@ -82,6 +82,9 @@ const {
         'chart-pie',
         'exclamation-triangle',
         'clipboard-document-check',
+        'tag',
+        'chat-bubble-left-right',
+        'key',
       ].includes(v),
   },
   size: {
@@ -109,13 +112,39 @@ const appIconMap = {
   'archive-box-x-mark': 'archive-box-x-mark',
   'chart-bar': 'chart-bar',
   'chart-pie': 'chart-pie',
-  // 错误态图标：此前不在映射表中，所有错误态都被静默回退成"文件夹"，
-  // 用户会误以为内容为空
   'exclamation-triangle': 'exclamation-triangle',
   'clipboard-document-check': 'clipboard-document-check',
+  tag: 'tag',
+  'chat-bubble-left-right': 'chat-bubble-left-right',
+  key: 'key',
 };
 
-const appIconName = computed(() => appIconMap[icon] || 'folder');
+const resolvedTone = computed(() => normalizeTone(props.tone || 'neutral'));
+const toneClasses = computed(() => getToneClasses(resolvedTone.value));
+
+const appIconName = computed(() => {
+  if (props.icon && appIconMap[props.icon]) {
+    return appIconMap[props.icon];
+  }
+  if (resolvedTone.value === 'danger' || resolvedTone.value === 'warning') {
+    return 'exclamation-triangle';
+  }
+  return 'folder';
+});
+
+const toneContainerClass = computed(() => {
+  if (resolvedTone.value === 'neutral') {
+    return 'border-(--border-subtle) bg-(--bg-muted)/50';
+  }
+  return toneClasses.value.surface;
+});
+
+const toneIconClass = computed(() => {
+  if (resolvedTone.value === 'neutral') {
+    return 'text-(--text-muted)';
+  }
+  return toneClasses.value.accentText;
+});
 
 const iconContainerClass = computed(() => {
   const sizes = {
@@ -123,16 +152,15 @@ const iconContainerClass = computed(() => {
     md: 'size-16',
     lg: 'size-20',
   };
-  return sizes[size];
+  return sizes[props.size];
 });
 
 const iconSizeClass = computed(() => {
-  // Determine icon size inside container
   const sizes = {
     sm: 'size-6',
     md: 'size-8',
     lg: 'size-10',
   };
-  return sizes[size];
+  return sizes[props.size];
 });
 </script>

@@ -1,8 +1,8 @@
 <template>
   <Modal v-model="isVisible" size="6xl" body-class="p-0">
-    <template #header>
+    <template #header="{ titleId }">
       <div class="flex items-center gap-4">
-        <h3 class="text-lg font-semibold text-(--text-main)">{{ t('order.detail.title') }}</h3>
+        <h3 :id="titleId" class="text-lg font-semibold text-(--text-main)">{{ t('order.detail.title') }}</h3>
         <div class="flex items-center gap-2">
           <AppButton
             v-if="effectiveCanManage"

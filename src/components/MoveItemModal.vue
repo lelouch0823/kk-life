@@ -3,7 +3,7 @@
     :model-value="modelValue"
     :title="t('moveFile.title')"
     size="md"
-    body-class="p-0 flex flex-col h-[60vh] min-h-[300px]"
+    body-class="p-0 flex flex-col h-[60dvh] min-h-[300px]"
     :close-on-backdrop="!moving"
     @update:model-value="close"
   >

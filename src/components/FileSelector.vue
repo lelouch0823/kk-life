@@ -2,14 +2,14 @@
   <Modal
     :model-value="true"
     size="2xl"
-    body-class="flex flex-col p-0 h-[80vh] overflow-hidden"
+    body-class="flex flex-col p-0 h-[80dvh] overflow-hidden"
     :close-on-backdrop="false"
     @update:model-value="$emit('close')"
   >
-    <template #header>
+    <template #header="{ titleId }">
       <div>
-        <h2 class="text-primary text-lg font-semibold">{{ t('fileSelector.title') }}</h2>
-        <p class="text-secondary mt-0.5 text-sm">
+        <h2 :id="titleId" class="text-lg font-semibold text-(--text-main)">{{ t('fileSelector.title') }}</h2>
+        <p class="mt-0.5 text-sm text-(--text-secondary)">
           {{
             t('fileSelector.selectedCount', {
               count: selectedIds.length + selectedFolderIds.length,

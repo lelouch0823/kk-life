@@ -5,9 +5,9 @@
     :closable="false"
     @update:model-value="$emit('update:modelValue', $event)"
   >
-    <template #header>
+    <template #header="{ titleId }">
       <div class="flex items-center justify-between gap-3">
-        <h3 class="text-lg font-semibold text-(--text-main)">
+        <h3 :id="titleId" class="text-lg font-semibold text-(--text-main)">
           {{ t('product.variantBatchBuilder.title') }}
         </h3>
         <AppButton

@@ -319,16 +319,71 @@ progress.kk-progress-ring.is-error {
     }
 }
 
-/* 下载 / 导出流光进度轨道 */
+/* 全局骨架屏 Shimmer 原语（供 Skeleton.vue、Dashboard 等图表骨架统一复用） */
+@keyframes kk-skeleton-shimmer {
+    100% {
+        transform: translateX(100%);
+    }
+}
+
+.skeleton-shimmer {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--bg-muted);
+}
+
+.skeleton-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent 0%, var(--shimmer-from) 50%, transparent 100%);
+    animation: kk-skeleton-shimmer 2s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .skeleton-shimmer::after {
+        animation: none;
+        display: none;
+    }
+}
+
+/* 仅支持精确悬停的指针设备启用位移动效，杜绝移动端触控悬停粘滞 */
+@media (hover: hover) and (pointer: fine) {
+    .kk-hover-lift:hover {
+        transform: translateY(-2px);
+    }
+
+    .kk-hover-lift-sm:hover {
+        transform: translateY(-1px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .kk-hover-lift:hover,
+    .kk-hover-lift-sm:hover {
+        transform: none;
+    }
+}
+
+/* 下载 / 导出流光进度轨道（纯 GPU 合成器属性 scaleX，避免 width 重排） */
 .kk-progress-fill {
     position: relative;
     overflow: hidden;
+    width: 100%;
+    transform-origin: left center;
     background: linear-gradient(
         90deg,
         var(--color-accent-deep, var(--color-primary)),
         var(--color-accent, var(--color-primary-hover, var(--color-primary)))
     );
-    transition: width 260ms var(--ease-out-expo);
+    transition: transform 260ms var(--ease-out-expo);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .kk-progress-fill {
+        transition: none;
+    }
 }
 
 .kk-progress-fill.is-done {

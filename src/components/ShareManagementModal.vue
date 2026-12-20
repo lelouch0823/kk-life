@@ -3,7 +3,7 @@
     :model-value="modelValue"
     :title="t('share.management')"
     size="full"
-    body-class="flex-1 overflow-auto p-6 flex flex-col h-[80vh]"
+    body-class="flex-1 overflow-auto p-6 flex flex-col h-[80dvh]"
     @update:model-value="close"
   >
     <!-- Content -->

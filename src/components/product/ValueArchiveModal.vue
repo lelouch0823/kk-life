@@ -4,6 +4,7 @@
     :model-value="wizard.open"
     size="lg"
     :closable="!wizard.loading"
+    :labelled-by="titleId"
     @update:model-value="
       (value) => {
         if (!value) $emit('close');
@@ -11,7 +12,7 @@
     "
   >
     <div data-testid="value-archive-modal" class="relative">
-      <h4 class="text-lg font-bold text-(--text-main)">
+      <h4 :id="titleId" class="text-lg font-bold text-(--text-main)">
         {{ t('product.form.archive_value_title', 'Archive Value') }}
       </h4>
       <p class="mt-2 text-sm text-(--text-secondary)">
@@ -68,11 +69,13 @@
 </template>
 
 <script setup>
+import { useId } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import Modal from '@/components/ui/Modal.vue';
 
 const { t } = useI18n();
+const titleId = useId();
 
 defineProps({
   // valueArchiveWizard reactive 对象

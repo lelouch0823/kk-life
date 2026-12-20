@@ -45,7 +45,7 @@
         variant="white"
         size="sm"
         :aria-label="t('fileManager.moreActions')"
-        class="text-secondary absolute top-2 right-2 z-10 !h-7 !w-7 !px-0 shadow-sm sm:!h-8 sm:!w-8 lg:opacity-0 lg:group-hover:opacity-100"
+        class="text-secondary absolute top-2 right-2 z-10 !h-7 !w-7 !px-0 shadow-sm sm:!h-8 sm:!w-8 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
         @click.stop="$emit('context-menu', $event, folder)"
       >
         <template #icon-left>

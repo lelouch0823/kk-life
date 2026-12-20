@@ -186,6 +186,8 @@ export default {
     noResults: 'No matching results',
     minCharsHint: 'Enter at least {count} characters',
   },
+  skipToContent: 'Skip to main content',
+  confirmDelete: 'Confirm delete',
   // AI Components
   ai: {
     actionResult: {

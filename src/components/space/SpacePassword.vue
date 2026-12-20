@@ -1,5 +1,5 @@
 <template>
-  <div class="flex min-h-screen items-center justify-center px-4">
+  <div class="flex min-h-dvh items-center justify-center px-4">
     <div class="w-full max-w-sm">
       <div class="border-border bg-surface rounded-2xl border p-8 shadow-lg">
         <div class="mb-6 text-center">

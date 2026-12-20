@@ -1,37 +1,40 @@
 <template>
   <Teleport to="body">
     <transition
-      enter-active-class="transition ease-out-expo duration-200"
+      enter-active-class="transition-opacity ease-out-expo duration-200 motion-reduce:transition-none"
       enter-from-class="opacity-0"
       enter-to-class="opacity-100"
-      leave-active-class="transition duration-150"
+      leave-active-class="transition-opacity duration-150 motion-reduce:transition-none"
       leave-from-class="opacity-100"
       leave-to-class="opacity-0"
     >
       <div
         v-if="isOpen"
-        class="fixed inset-0 flex items-start justify-center bg-(--color-overlay-dim) px-4 pt-[max(calc(env(safe-area-inset-top,0px)+1rem),10vh)] sm:pt-[20vh]"
+        class="fixed inset-0 flex items-start justify-center bg-(--color-overlay-dim) px-4 pt-[max(calc(env(safe-area-inset-top,0px)+1rem),10dvh)] sm:pt-[20dvh]"
         :style="{ zIndex: paletteZIndex }"
         @click.self="close"
       >
         <transition
-          enter-active-class="transition ease-out-expo duration-200"
-          enter-from-class="opacity-0 scale-[0.97] translate-y-3"
+          enter-active-class="transition-[transform,opacity] ease-out-expo duration-200 motion-reduce:transition-none"
+          enter-from-class="opacity-0 scale-[0.97] translate-y-3 motion-reduce:translate-y-0 motion-reduce:scale-100"
           enter-to-class="opacity-100 scale-100 translate-y-0"
-          leave-active-class="transition duration-150"
+          leave-active-class="transition-[transform,opacity] duration-150 motion-reduce:transition-none"
           leave-from-class="opacity-100 scale-100 translate-y-0"
-          leave-to-class="opacity-0 scale-[0.97] translate-y-2"
+          leave-to-class="opacity-0 scale-[0.97] translate-y-2 motion-reduce:translate-y-0 motion-reduce:scale-100"
         >
           <div
             v-if="isOpen"
+            ref="dialogRef"
             role="dialog"
             aria-modal="true"
+            tabindex="-1"
             :aria-label="t('commandPalette.title')"
-            class="w-full max-w-2xl overflow-hidden rounded-xl border border-(--border-color) bg-(--color-modal-bg) shadow-2xl"
-            @keydown="handleKeydown"
+            class="w-full max-w-2xl overflow-hidden rounded-xl border border-(--border-color) bg-(--color-modal-bg) shadow-2xl focus:outline-none"
           >
-            <!-- 搜索输入框（标准 combobox + listbox 关联） -->
-            <div class="flex items-center gap-3 border-b border-(--border-color) px-4 py-3">
+            <!-- 搜索输入框（标准 combobox + listbox 关联，focus-within 可见焦点环 + WCAG AA placeholder 对比度） -->
+            <div
+              class="flex items-center gap-3 border-b border-(--border-color) px-4 py-3 focus-within:ring-2 focus-within:ring-(--color-focus-ring,var(--color-primary))/35 focus-within:ring-inset"
+            >
               <AppIcon
                 name="magnifying-glass"
                 class="size-5 shrink-0 text-(--text-muted)"
@@ -48,7 +51,7 @@
                 :aria-activedescendant="activeOptionId"
                 :aria-label="t('commandPalette.placeholder')"
                 :placeholder="t('commandPalette.placeholder')"
-                class="flex-1 bg-transparent text-base text-(--text-main) outline-none placeholder:opacity-50 sm:text-sm"
+                class="flex-1 bg-transparent text-base text-(--text-main) placeholder:text-(--text-muted) focus:outline-none sm:text-sm"
                 @keydown.down.prevent="moveDown"
                 @keydown.up.prevent="moveUp"
                 @keydown.enter.prevent="executeSelected"
@@ -67,7 +70,7 @@
               ref="resultsContainer"
               role="listbox"
               :aria-label="t('commandPalette.title')"
-              class="max-h-[55dvh] overflow-y-auto overscroll-contain sm:max-h-[50vh]"
+              class="max-h-[55dvh] overflow-y-auto overscroll-contain sm:max-h-[50dvh]"
             >
               <!-- 空状态 -->
               <div
@@ -161,6 +164,7 @@ import { ref, watch, nextTick, computed, onUnmounted } from 'vue';
 import { useCommandPalette } from '@/composables/useCommandPalette';
 import { useI18n } from '@/composables/useI18n';
 import { useModalStack } from '@/composables/useModalStack';
+import { useFocusTrap } from '@/composables/useFocusTrap';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const {
@@ -179,12 +183,12 @@ const {
 const { t } = useI18n();
 
 // 通过统一分层浮层栈注册：失焦时仍由栈顶全局 Escape 分发关闭，且自动获得滚动锁与正确 z-index
-const { generateModalId, registerLayer, unregister, getZIndex } = useModalStack();
+const { generateModalId, registerLayer, unregister, getZIndex, isTopLayer } = useModalStack();
 const paletteId = generateModalId();
 
+const dialogRef = ref(null);
 const searchInput = ref(null);
 const resultsContainer = ref(null);
-let previouslyFocusedElement = null;
 
 const paletteZIndex = computed(() => getZIndex(paletteId, 'modal'));
 
@@ -195,9 +199,15 @@ const activeOptionId = computed(() => {
   return getOptionId(selectedIndex.value);
 });
 
+useFocusTrap({
+  active: isOpen,
+  getContainer: () => dialogRef.value,
+  autoFocus: 'first',
+  isTopGuard: () => isTopLayer(paletteId),
+});
+
 watch(isOpen, (val) => {
   if (val) {
-    previouslyFocusedElement = document.activeElement;
     registerLayer({
       id: paletteId,
       band: 'modal',
@@ -209,10 +219,6 @@ watch(isOpen, (val) => {
     });
   } else {
     unregister(paletteId);
-    if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === 'function') {
-      previouslyFocusedElement.focus();
-      previouslyFocusedElement = null;
-    }
   }
 });
 
@@ -231,33 +237,4 @@ watch(selectedIndex, (idx) => {
     }
   });
 });
-
-// 面板内键盘处理：Esc 关闭 + Tab 焦点陷阱
-const handleKeydown = (e) => {
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    e.stopPropagation();
-    close();
-    return;
-  }
-
-  if (e.key === 'Tab') {
-    const dialogEl = e.currentTarget;
-    const focusableEls = Array.from(
-      dialogEl.querySelectorAll(
-        'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      )
-    );
-    if (focusableEls.length === 0) return;
-    const first = focusableEls[0];
-    const last = focusableEls.at(-1);
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  }
-};
 </script>

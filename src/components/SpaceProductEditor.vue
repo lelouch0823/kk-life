@@ -3,11 +3,12 @@
     :model-value="true"
     :aria-label="form.name || t('spaceManager.productInfo')"
     size="6xl"
+    body-flex
     body-class="!p-0"
     @update:model-value="handleModalVisibility"
     @close="requestClose"
   >
-    <div class="flex h-[90vh] min-h-0 flex-col overflow-hidden bg-(--bg-card) lg:flex-row">
+    <div class="flex h-[min(85dvh,56rem)] min-h-0 flex-1 flex-col overflow-hidden bg-(--bg-card) lg:flex-row">
       <!-- 移动端: 顶部标签栏 -->
       <div class="flex items-center border-b border-(--border-color) px-4 py-3 lg:hidden">
         <AppButton
@@ -59,21 +60,25 @@
         >
           <div>
             <div class="flex items-center gap-2">
-              <h2 class="text-primary text-lg font-semibold">
+              <h2 class="text-lg font-semibold text-(--text-main)">
                 {{ t('spaceManager.productInfo') }}
               </h2>
               <span
                 v-if="form.isPublic"
-                class="text-success rounded-full bg-(--color-success-bg) px-1.5 py-0.5 text-xs font-medium"
-                >🌐 {{ t('spaceManager.publicOn') }}</span
+                class="inline-flex items-center gap-1 rounded-full bg-(--color-success-bg) px-2 py-0.5 text-xs font-medium text-(--color-success-text)"
               >
+                <AppIcon name="globe" class="size-3.5" aria-hidden="true" />
+                {{ t('spaceManager.publicOn') }}
+              </span>
               <span
                 v-else
-                class="text-secondary rounded-full bg-(--bg-muted) px-1.5 py-0.5 text-xs font-medium"
-                >🔒 {{ t('spaceManager.publicOff') }}</span
+                class="inline-flex items-center gap-1 rounded-full bg-(--bg-card) px-2 py-0.5 text-xs font-medium text-(--text-secondary)"
               >
+                <AppIcon name="lock-closed" class="size-3.5" aria-hidden="true" />
+                {{ t('spaceManager.publicOff') }}
+              </span>
             </div>
-            <p class="text-secondary mt-1 text-xs">{{ t('spaceManager.editParams') }}</p>
+            <p class="mt-1 text-xs text-(--text-secondary)">{{ t('spaceManager.editParams') }}</p>
           </div>
         </div>
 
@@ -103,91 +108,70 @@
             />
           </div>
 
-          <div>
-            <label class="text-primary mb-1 block text-sm font-medium">{{
-              t('spaceManager.productName')
-            }}</label>
-            <AppInput v-model="form.name" type="text" size="md" />
-          </div>
+          <AppInput
+            v-model="form.name"
+            :label="t('spaceManager.productName')"
+            type="text"
+            size="md"
+          />
 
-          <div>
-            <label class="text-primary mb-1 block text-sm font-medium">{{
-              t('spaceManager.brand')
-            }}</label>
-            <AppInput
-              v-model="form.templateData.brand"
-              type="text"
-              :disabled="hasProductBinding"
-              size="md"
-            />
-          </div>
+          <AppInput
+            v-model="form.templateData.brand"
+            :label="t('spaceManager.brand')"
+            type="text"
+            :disabled="hasProductBinding"
+            size="md"
+          />
 
-          <div>
-            <label class="text-primary mb-1 block text-sm font-medium">{{
-              t('spaceManager.series')
-            }}</label>
-            <AppInput
-              v-model="form.templateData.series"
-              type="text"
-              :disabled="hasProductBinding"
-              size="md"
-            />
-          </div>
+          <AppInput
+            v-model="form.templateData.series"
+            :label="t('spaceManager.series')"
+            type="text"
+            :disabled="hasProductBinding"
+            size="md"
+          />
 
           <div class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="text-primary mb-1 block text-sm font-medium">{{
-                t('spaceManager.price')
-              }}</label>
-              <AppInput
-                v-model="form.templateData.price"
-                type="number"
-                :disabled="hasProductBinding"
-                size="md"
-              />
-            </div>
-            <div>
-              <label class="text-primary mb-1 block text-sm font-medium">{{
-                t('spaceManager.material')
-              }}</label>
-              <AppInput
-                v-model="form.templateData.material"
-                type="text"
-                :disabled="hasProductBinding"
-                size="md"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label class="text-primary mb-1 block text-sm font-medium">SKU</label>
             <AppInput
-              v-model="form.templateData.sku"
+              v-model="form.templateData.price"
+              :label="t('spaceManager.price')"
+              type="number"
+              numeric
+              :disabled="hasProductBinding"
+              size="md"
+            />
+            <AppInput
+              v-model="form.templateData.material"
+              :label="t('spaceManager.material')"
               type="text"
-              :placeholder="t('spaceManager.skuPlaceholder')"
               :disabled="hasProductBinding"
               size="md"
             />
           </div>
 
-          <div>
-            <label class="text-primary mb-1 block text-sm font-medium">{{
-              t('spaceManager.descLabel')
-            }}</label>
-            <AppInput
-              v-model="form.description"
-              textarea
-              rows="4"
-              class="[&_textarea]:resize-none"
-            />
-          </div>
+          <AppInput
+            v-model="form.templateData.sku"
+            label="SKU"
+            type="text"
+            :placeholder="t('spaceManager.skuPlaceholder')"
+            :disabled="hasProductBinding"
+            size="md"
+          />
+
+          <AppInput
+            v-model="form.description"
+            :label="t('spaceManager.descLabel')"
+            textarea
+            rows="4"
+            class="[&_textarea]:resize-none"
+          />
 
           <!-- Share Card -->
           <div class="border-t border-(--border-color)">
             <div class="p-6 pt-4 pb-2">
-              <label class="mb-2 block text-sm font-medium text-(--text-main)">{{
+              <h3 class="mb-2 text-sm font-medium text-(--text-main)">{{
                 t('spaceManager.shareSettings')
-              }}</label>
+              }}</h3>
               <SpaceVisibilitySelector
                 v-model="form.shareMode"
                 v-model:selected-salespersons="form.sharedSalespersonIds"
@@ -296,7 +280,7 @@
         <div
           class="flex items-center justify-between border-b border-(--border-color) px-4 py-3 lg:hidden"
         >
-          <span class="text-primary text-sm font-medium">{{ t('spaceManager.media') }}</span>
+          <span class="text-sm font-medium text-(--text-main)">{{ t('spaceManager.media') }}</span>
           <AppButton
             variant="primary"
             size="sm"

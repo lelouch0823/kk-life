@@ -430,6 +430,7 @@ export default {
     subtitle: '管理零售价、批发价、VIP 价',
     no_variants: '请先添加商品变体',
     base_price: '基础价',
+    price: '价格',
     add: '添加价格',
     no_rules: '暂无价格规则，使用基础价格',
     type_retail: '零售价',

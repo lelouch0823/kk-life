@@ -122,7 +122,7 @@
               </div>
             </div>
             <div
-              class="flex shrink-0 items-center gap-2 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100"
+              class="flex shrink-0 items-center gap-2 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
             >
               <AppButton
                 variant="ghost"
