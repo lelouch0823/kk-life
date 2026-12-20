@@ -22,7 +22,6 @@ export default {
     name: 'Product',
     sku: 'SKU',
     brand: 'Brand',
-    category: 'Category',
     stock: 'Stock',
     totalDemand: 'Total Demand',
     shortage: 'Shortage',
@@ -55,10 +54,7 @@ export default {
 
   // Batch operations
   batch: {
-    selected: '{count} selected',
     createPO: 'Create Purchase Order',
-    selectAll: 'Select All',
-    deselectAll: 'Deselect All',
   },
   toast: {
       exportEmpty: 'No data to export',

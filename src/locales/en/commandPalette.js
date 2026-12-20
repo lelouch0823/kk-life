@@ -12,11 +12,6 @@ export default {
     customers: 'Customers',
     actions: 'Actions',
   },
-  actions: {
-    toggleDarkMode: 'Toggle Dark Mode',
-    goToSettings: 'Go to Settings',
-    logout: 'Logout',
-  },
   hints: {
     navigate: 'Navigate',
     select: 'Select',

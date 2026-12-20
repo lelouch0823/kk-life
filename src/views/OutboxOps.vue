@@ -17,7 +17,7 @@
     <div v-else-if="!loading && error" class="p-8">
       <EmptyState
         icon="exclamation-triangle"
-        type="danger"
+        tone="danger"
         :title="t('common.error.network_error')"
         :description="error"
       >

@@ -21,13 +21,11 @@ export default {
 
   // 表格列
   table: {
-    id: '盘点单号',
     status: '状态',
     itemCount: '商品数',
     countedItems: '已盘数',
     diffItems: '差异项',
     createdAt: '创建时间',
-    completedAt: '完成时间',
     notes: '备注',
   },
 
@@ -36,12 +34,10 @@ export default {
     title: '盘点明细',
     product: '商品名称',
     sku: 'SKU',
-    variant: '规格',
     systemQty: '系统数量',
     actualQty: '实际数量',
     difference: '差异',
     notes: '备注',
-    noItems: '暂无盘点明细',
     counted: '已盘点',
     total: '共 {count} 项',
   },
@@ -53,7 +49,6 @@ export default {
     startEntry: '开始录入',
     adjust: '调整库存',
     cancel: '取消盘点',
-    print: '打印报告',
     back: '返回列表',
     confirmAdjust: '确认调整',
     confirmCancel: '确认取消',
@@ -84,21 +79,16 @@ export default {
     adjusted: '库存调整完成',
     cancelled: '盘点单已取消',
     adjustFailed: '库存调整失败',
-    noDifference: '没有差异项需要调整',
   },
 
   // 表单
   form: {
-    notes: '备注',
-    notesPlaceholder: '可填写盘点说明',
     actualQtyPlaceholder: '输入实际数量',
   },
 
   // 分页
   pagination: {
     total: '共 {count} 条',
-    prev: '上一页',
-    next: '下一页',
   },
 
   // 空状态

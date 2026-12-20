@@ -4,19 +4,19 @@
  * ║           kk-life i18n 多语言完整性审计脚本 (SOTA)           ║
  * ╠══════════════════════════════════════════════════════════════╣
  * ║  功能:                                                       ║
- * ║  1. 静态键扫描 — t('a.b.c') 形式                             ║
- * ║  2. 动态键推断 — t(`a.${v}`) 自动展开已知枚举值              ║
- * ║  3. 跨语言对比 — 确保 zh-CN 与 en 键位完全同步               ║
- * ║  4. 孤儿键检测 — 找出语言包中定义但从未使用的翻译             ║
- * ║  5. 插值参数校验 — 确保 {param} 占位符在所有语言中一致       ║
- * ║  6. 彩色终端输出 + 可选 JSON 报告                            ║
+ * ║  1. 静态键扫描 — t/$t/translate 单双引号与无插值反引号字面量 ║
+ * ║  2. 动态键推断 — t/`$t`/包装辅助函数模板展开并强制覆盖断言   ║
+ * ║  3. 跨语言对比 — zh-CN 与 en 缺失/多余键双向 fail-closed     ║
+ * ║  4. 插值参数校验 — {param} 占位符跨语言一致（fail-closed）   ║
+ * ║  5. 反模式拦截 — 禁止 t('k') || 'fallback' 硬编码回退        ║
+ * ║  6. 高置信死键棘轮 — 零回流门禁（默认 maxHighConfidenceDead=0）║
  * ╚══════════════════════════════════════════════════════════════╝
  *
  * 用法:
- *   node scripts/check-i18n.mjs                 # 默认检查
+ *   node scripts/check-i18n.mjs                 # 默认 fail-closed 检查
  *   node scripts/check-i18n.mjs --json          # JSON 格式输出
  *   node scripts/check-i18n.mjs --fix-report    # 生成修复建议文件
- *   node scripts/check-i18n.mjs --strict        # 严格模式（孤儿键也算失败）
+ *   node scripts/check-i18n.mjs --strict        # 严格模式（任意孤儿键均失败）
  *   node scripts/check-i18n.mjs --no-color      # 禁用颜色
  */
 
@@ -30,6 +30,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_REQUIRE = createRequire(import.meta.url);
+
+// 动态键包装函数（内部均转发至 useI18n().t），避免将其动态模板误判为死键
+const DYNAMIC_WRAPPER_NAMES = [
+  'lookupAuditLabel',
+  'lookupEventLabel',
+  'translateWithFallback',
+];
 
 async function loadEsbuildBuild() {
   const importModule = new Function('specifier', 'return import(specifier);');
@@ -83,6 +90,18 @@ export function createConfig(root = DEFAULT_ROOT) {
       en: path.join(root, 'src/locales/en/index.js'),
     },
     primaryLocale: 'zh-CN',
+    // 后端直接向数据库写入并由前端 renderNotificationText 翻译的通知键真源
+    extraReferenceFiles: [
+      path.join(root, 'functions/services/consumers/notification-consumer.js'),
+    ],
+    // 历史持久化 D1 数据兼容键（OrderTimeline.vue / notification-text.ts 运行时兜底翻译）
+    preservedKeyPatterns: [
+      /^order\.timeline\.(?:history\.reason|reasons)\./,
+      /^notification\.order\.(?:created|updated|commented|statusChanged|batchStatusChanged)Desc$/,
+      /^notification\.order\.batchStatusChanged$/,
+    ],
+    // 高置信死键零回流上限棘轮（设为 null 可关闭）
+    maxHighConfidenceDead: 0,
     ignoreKeys: new Set(['.', '..', '.select-dropdown', 'html2pdf.js']),
     ignorePatterns: [/^\d/, /^https?:\/\//, /^[A-Z_]+$/, /\.(vue|js|ts|css|json)$/, /^\/\w/],
   };
@@ -192,7 +211,7 @@ export function shouldIgnoreKey(key, config) {
 export function extractQuotedKeyLiterals(sourceCorpus = '') {
   const literals = new Set();
   if (!sourceCorpus) return literals;
-  const quotedRe = /['"`]([a-zA-Z0-9_][\w.-]*)['"`]/g;
+  const quotedRe = /['"`]([a-zA-Z0-9_][\w.+-]*)['"`]/g;
   let match;
   while ((match = quotedRe.exec(sourceCorpus)) !== null) {
     literals.add(match[1]);
@@ -219,6 +238,174 @@ export function classifyOrphanKeys(orphanKeys = [], sourceCorpusOrSet = '') {
   return { literalReferenced, highConfidenceDead };
 }
 
+/**
+ * 剥离单行/块级/HTML 注释并保留换行符，避免注释里的示例代码触发误报，同时保持行号精确一致。
+ */
+export function stripCommentsPreserveLines(source = '') {
+  let out = '';
+  let i = 0;
+  let quote = null;
+  let escaped = false;
+
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (quote) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // HTML 注释 <!-- ... -->
+    if (source.startsWith('<!--', i)) {
+      const end = source.indexOf('-->', i + 4);
+      const stop = end === -1 ? source.length : end + 3;
+      out += source.slice(i, stop).replace(/[^\n]/g, ' ');
+      i = stop;
+      continue;
+    }
+
+    // 块注释 /* ... */
+    if (ch === '/' && next === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      out += source.slice(i, stop).replace(/[^\n]/g, ' ');
+      i = stop;
+      continue;
+    }
+
+    // 单行注释 // ...
+    if (ch === '/' && next === '/') {
+      const end = source.indexOf('\n', i + 2);
+      const stop = end === -1 ? source.length : end;
+      out += ' '.repeat(stop - i);
+      i = stop;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+function findMatchingParen(source, openParenIndex) {
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+
+  for (let i = openParenIndex; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * 扫描 AGENTS.md 4.5.6 明文禁止的 `t('k') || 'fallback'` / `$t('k') || 'fallback'` 反模式。
+ */
+export function scanFallbackAntiPatterns(source = '', relPath = '') {
+  const cleaned = stripCommentsPreserveLines(source);
+  const violations = [];
+  const callRe = /(?<![\w.$])(?:\$)?t\s*\(/g;
+  let match;
+
+  while ((match = callRe.exec(cleaned)) !== null) {
+    // 排除位于比较运算右侧的布尔逻辑（如 `a === t('common.close') || b`）
+    const beforeTrimmed = cleaned.slice(Math.max(0, match.index - 16), match.index).trimEnd();
+    if (/(?:===|!==|==|!=|<=|>=|<|>)$/.test(beforeTrimmed)) {
+      continue;
+    }
+
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingParen(cleaned, openParen);
+    if (closeParen === -1) {
+      continue;
+    }
+
+    const trailing = cleaned.slice(closeParen + 1);
+    const fallbackMatch = trailing.match(/^\s*(\|\|(?!\s*=)|\?\?)\s*(['"`])/);
+    if (!fallbackMatch) {
+      continue;
+    }
+
+    const line = (cleaned.slice(0, match.index).match(/\n/g) || []).length + 1;
+    const snippetEnd = Math.min(cleaned.length, closeParen + 1 + fallbackMatch[0].length + 28);
+    const snippet = source
+      .slice(match.index, snippetEnd)
+      .split(/\r?\n/)[0]
+      .trim();
+    violations.push({
+      file: relPath,
+      line,
+      operator: fallbackMatch[1],
+      snippet,
+    });
+  }
+
+  return violations;
+}
+
+function buildPatternBounds(pattern) {
+  if (typeof pattern.template === 'string' && /\$\{[^}]+\}/.test(pattern.template)) {
+    const parts = pattern.template.split(/\$\{[^}]+\}/);
+    return {
+      rawPrefix: parts[0] || '',
+      rawSuffix: parts[1] || '',
+    };
+  }
+  return {
+    rawPrefix: pattern.prefix ? `${pattern.prefix}.` : '',
+    rawSuffix: pattern.suffix ? `.${pattern.suffix}` : '',
+  };
+}
+
+function patternMatchesKey(pattern, key) {
+  const { rawPrefix, rawSuffix } = buildPatternBounds(pattern);
+  if (!rawPrefix || !key.startsWith(rawPrefix)) {
+    return false;
+  }
+  if (rawSuffix && !key.endsWith(rawSuffix)) {
+    return false;
+  }
+  return true;
+}
+
 export function scanSourceKeys(options = {}) {
   const config = options.config || createConfig(options.root || DEFAULT_ROOT);
   const fsModule = options.fsModule || fs;
@@ -226,47 +413,95 @@ export function scanSourceKeys(options = {}) {
   const root = options.root || DEFAULT_ROOT;
   const staticKeys = new Map();
   const dynamicPatterns = [];
+  const fallbackAntiPatterns = [];
   const nonLocaleChunks = [];
-  const staticRe = /\bt\(\s*['"]([a-zA-Z0-9_][\w.-]*)['"]/g;
-  const dynamicRe = /\bt\(\s*`([^`]*\$\{[^}]+\}[^`]*)`/g;
+
+  // 静态键：支持 t / $t / translate / translateWithFallback，支持单双引号与无插值反引号字面量
+  const staticRe =
+    /(?<![\w.$])(?:\$t|t|translate)\s*\(\s*(?:'([a-zA-Z0-9_][\w.+-]*)'|"([a-zA-Z0-9_][\w.+-]*)"|`([a-zA-Z0-9_][\w.+-]*)`)/g;
+  const wrapperStaticRe =
+    /\btranslateWithFallback\s*\(\s*t\s*,\s*(?:'([a-zA-Z0-9_][\w.+-]*)'|"([a-zA-Z0-9_][\w.+-]*)"|`([a-zA-Z0-9_][\w.+-]*)`)/g;
+
+  // 动态模板：支持 t / $t / translate 及已登记动态包装函数
+  const wrapperGroup = DYNAMIC_WRAPPER_NAMES.join('|');
+  const dynamicRe = new RegExp(
+    `(?<![\\w.$])(?:\\$t|t|translate|${wrapperGroup})\\s*\\(\\s*(?:t\\s*,\\s*)?\`([^\`]*\\$\\{[^}]+\\}[^\`]*)\``,
+    'g'
+  );
+  // 本地变量中转：const key = `order.deliveryStatuses.${value}`; ... t(key, ...)
+  const localDynamicVarRe =
+    /\b(?:const|let|var)\s+([a-zA-Z_$][\w$]*)\s*=\s*`([a-zA-Z][a-zA-Z0-9_]*\.[^`\n]*\$\{[^}]+\}[^`\n]*)`/g;
+
   const localesDirPrefix = pathModule.join(root, 'src', 'locales') + pathModule.sep;
+
+  const recordStaticKey = (key, relPath) => {
+    if (!key || shouldIgnoreKey(key, config)) {
+      return;
+    }
+    if (!staticKeys.has(key)) {
+      staticKeys.set(key, new Set());
+    }
+    staticKeys.get(key).add(relPath);
+  };
+
+  const recordDynamicPattern = (template, index, content, relPath, seenInFile) => {
+    const parts = template.split(/\$\{[^}]+\}/);
+    const prefix = parts[0]?.replace(/\.$/, '') || '';
+    const suffix = parts[1]?.replace(/^\./, '') || '';
+    const lineNum = (content.substring(0, index).match(/\n/g) || []).length + 1;
+    const dedupeKey = `${lineNum}:${template}`;
+    if (seenInFile.has(dedupeKey)) {
+      return;
+    }
+    seenInFile.add(dedupeKey);
+    dynamicPatterns.push({
+      prefix,
+      suffix,
+      template,
+      file: relPath,
+      line: lineNum,
+    });
+  };
 
   for (const dir of config.scanDirs) {
     walkDir(
       dir,
       (filePath) => {
         const content = fsModule.readFileSync(filePath, 'utf8');
-        const relPath = pathModule.relative(root, filePath);
-        if (!filePath.startsWith(localesDirPrefix)) {
-          nonLocaleChunks.push(content);
+        const cleaned = stripCommentsPreserveLines(content);
+        const relPath = pathModule.relative(root, filePath).replace(/\\/g, '/');
+        const isLocaleFile = filePath.startsWith(localesDirPrefix);
+
+        if (!isLocaleFile) {
+          nonLocaleChunks.push(cleaned);
+          fallbackAntiPatterns.push(...scanFallbackAntiPatterns(content, relPath));
         }
 
         let match;
-        while ((match = staticRe.exec(content)) !== null) {
-          const key = match[1];
-          if (shouldIgnoreKey(key, config)) {
-            continue;
-          }
-
-          if (!staticKeys.has(key)) {
-            staticKeys.set(key, new Set());
-          }
-          staticKeys.get(key).add(relPath);
+        staticRe.lastIndex = 0;
+        while ((match = staticRe.exec(cleaned)) !== null) {
+          recordStaticKey(match[1] || match[2] || match[3], relPath);
         }
 
-        while ((match = dynamicRe.exec(content)) !== null) {
-          const template = match[1];
-          const parts = template.split(/\$\{[^}]+\}/);
-          const prefix = parts[0]?.replace(/\.$/, '') || '';
-          const suffix = parts[1]?.replace(/^\./, '') || '';
-          const lineNum = (content.substring(0, match.index).match(/\n/g) || []).length + 1;
-          dynamicPatterns.push({
-            prefix,
-            suffix,
-            template,
-            file: relPath,
-            line: lineNum,
-          });
+        wrapperStaticRe.lastIndex = 0;
+        while ((match = wrapperStaticRe.exec(cleaned)) !== null) {
+          recordStaticKey(match[1] || match[2] || match[3], relPath);
+        }
+
+        const seenDynamicInFile = new Set();
+        dynamicRe.lastIndex = 0;
+        while ((match = dynamicRe.exec(cleaned)) !== null) {
+          recordDynamicPattern(match[1], match.index, cleaned, relPath, seenDynamicInFile);
+        }
+
+        localDynamicVarRe.lastIndex = 0;
+        while ((match = localDynamicVarRe.exec(cleaned)) !== null) {
+          const varName = match[1];
+          const template = match[2];
+          const usedWithT = new RegExp(`(?<![\\w.$])(?:\\$)?t\\s*\\(\\s*${varName}\\b`).test(cleaned);
+          if (usedWithT) {
+            recordDynamicPattern(template, match.index, cleaned, relPath, seenDynamicInFile);
+          }
         }
       },
       {
@@ -278,7 +513,19 @@ export function scanSourceKeys(options = {}) {
     );
   }
 
-  return { staticKeys, dynamicPatterns, sourceCorpus: nonLocaleChunks.join('\n') };
+  for (const extraFile of config.extraReferenceFiles || []) {
+    if (fsModule.existsSync(extraFile)) {
+      const content = fsModule.readFileSync(extraFile, 'utf8');
+      nonLocaleChunks.push(stripCommentsPreserveLines(content));
+    }
+  }
+
+  return {
+    staticKeys,
+    dynamicPatterns,
+    fallbackAntiPatterns,
+    sourceCorpus: nonLocaleChunks.join('\n'),
+  };
 }
 
 export function analyzeDynamicKeys(dynamicPatterns, allLocaleKeys) {
@@ -286,18 +533,7 @@ export function analyzeDynamicKeys(dynamicPatterns, allLocaleKeys) {
   const uncoveredPatterns = [];
 
   for (const pattern of dynamicPatterns) {
-    const { prefix, suffix } = pattern;
-    const matchingKeys = allLocaleKeys.filter((key) => {
-      if (!key.startsWith(`${prefix}.`)) {
-        return false;
-      }
-
-      if (suffix && !key.endsWith(`.${suffix}`)) {
-        return false;
-      }
-
-      return true;
-    });
+    const matchingKeys = allLocaleKeys.filter((key) => patternMatchesKey(pattern, key));
 
     if (matchingKeys.length > 0) {
       coveredPatterns.push({
@@ -320,11 +556,13 @@ export function buildAuditReport({
   dynamicPatterns,
   coveredPatterns,
   uncoveredPatterns,
+  fallbackAntiPatterns = [],
   sourceCorpus = '',
   config,
 }) {
   const localeNames = Object.keys(locales);
   const primaryKeys = localeKeys[config.primaryLocale];
+  const preservedPatterns = config.preservedKeyPatterns || [];
   const report = {
     missingKeys: {},
     asymmetricKeys: {},
@@ -332,6 +570,7 @@ export function buildAuditReport({
     orphanBreakdown: {},
     paramMismatches: [],
     emptyValues: {},
+    fallbackAntiPatterns,
     dynamicAnalysis: {
       covered: coveredPatterns.length,
       uncovered: uncoveredPatterns,
@@ -374,20 +613,34 @@ export function buildAuditReport({
   const literalSet = extractQuotedKeyLiterals(sourceCorpus);
   for (const localeName of localeNames) {
     const orphans = [];
+    const isCoveredKey = (candidate) => {
+      if (staticKeys.has(candidate)) {
+        return true;
+      }
+      if (coveredPatterns.some((pattern) => patternMatchesKey(pattern, candidate))) {
+        return true;
+      }
+      if (preservedPatterns.some((pattern) => pattern.test(candidate))) {
+        return true;
+      }
+      return false;
+    };
+
     for (const key of localeKeys[localeName]) {
-      if (staticKeys.has(key)) {
+      if (isCoveredKey(key)) {
         continue;
       }
 
-      const coveringPattern = coveredPatterns.find(
-        (pattern) =>
-          key.startsWith(`${pattern.prefix}.`) &&
-          (!pattern.suffix || key.endsWith(`.${pattern.suffix}`))
-      );
-
-      if (!coveringPattern) {
-        orphans.push(key);
+      // 若为数组父键（如 common.weekdays），当任一索引元素（如 common.weekdays.0）被覆盖时，父键亦视为有效
+      const value = getByPath(locales[localeName], key);
+      if (
+        Array.isArray(value) &&
+        value.some((_, index) => isCoveredKey(`${key}.${index}`))
+      ) {
+        continue;
       }
+
+      orphans.push(key);
     }
     report.orphanKeys[localeName] = orphans;
     report.orphanBreakdown[localeName] = classifyOrphanKeys(orphans, literalSet);
@@ -467,24 +720,50 @@ export function createJsonReport({
     ),
     emptyValues: report.emptyValues,
     paramMismatches: report.paramMismatches,
+    fallbackAntiPatterns: report.fallbackAntiPatterns || [],
     dynamicAnalysis: report.dynamicAnalysis,
   };
 }
 
-export function evaluateReport(report, localeNames, strict) {
-  const hasMissing = localeNames.some((name) => report.missingKeys[name].length > 0);
-  const hasAsymmetric = Object.values(report.asymmetricKeys).some(
-    (value) => (value.missing?.length || 0) > 0
+export function evaluateReport(report, localeNames, strict, options = {}) {
+  const maxHighConfidenceDead =
+    options.maxHighConfidenceDead !== undefined ? options.maxHighConfidenceDead : 0;
+
+  const hasMissing = localeNames.some((name) => (report.missingKeys?.[name]?.length || 0) > 0);
+  const hasAsymmetric = Object.values(report.asymmetricKeys || {}).some(
+    (value) => (value.missing?.length || 0) > 0 || (value.extra?.length || 0) > 0
   );
-  const hasEmpty = localeNames.some((name) => report.emptyValues[name].length > 0);
-  const hasOrphans = strict && localeNames.some((name) => report.orphanKeys[name].length > 0);
+  const hasParamMismatches = (report.paramMismatches?.length || 0) > 0;
+  const hasEmpty = localeNames.some((name) => (report.emptyValues?.[name]?.length || 0) > 0);
+  const hasUncoveredDynamic = (report.dynamicAnalysis?.uncovered?.length || 0) > 0;
+  const hasFallbackAntiPatterns = (report.fallbackAntiPatterns?.length || 0) > 0;
+  const hasHighConfidenceDead =
+    maxHighConfidenceDead !== null &&
+    localeNames.some(
+      (name) =>
+        (report.orphanBreakdown?.[name]?.highConfidenceDead?.length || 0) > maxHighConfidenceDead
+    );
+  const hasOrphans =
+    strict && localeNames.some((name) => (report.orphanKeys?.[name]?.length || 0) > 0);
 
   return {
     hasMissing,
     hasAsymmetric,
+    hasParamMismatches,
     hasEmpty,
+    hasUncoveredDynamic,
+    hasFallbackAntiPatterns,
+    hasHighConfidenceDead,
     hasOrphans,
-    hasIssues: hasMissing || hasAsymmetric || hasEmpty || hasOrphans,
+    hasIssues:
+      hasMissing ||
+      hasAsymmetric ||
+      hasParamMismatches ||
+      hasEmpty ||
+      hasUncoveredDynamic ||
+      hasFallbackAntiPatterns ||
+      hasHighConfidenceDead ||
+      hasOrphans,
   };
 }
 
@@ -496,6 +775,7 @@ export function printReport({
   dynamicPatterns,
   elapsed,
   strict,
+  maxHighConfidenceDead = 0,
   colors,
   log,
 }) {
@@ -567,13 +847,13 @@ export function printReport({
       }
       if (data.extra?.length > 0) {
         log(
-          `  ${colors.magenta('⚠')} ${name} 多余 (${colors.cyan('zh-CN')} 中没有): ${colors.magenta(
+          `  ${colors.red('✗')} ${name} 多余 (${colors.cyan('zh-CN')} 中没有): ${colors.red(
             data.extra.length
           )} 个`
         );
-        data.extra.slice(0, 5).forEach((key) => log(`    ${colors.dim(`→ ${key}`)}`));
-        if (data.extra.length > 5) {
-          log(`    ${colors.dim(`... 还有 ${data.extra.length - 5} 个`)}`);
+        data.extra.slice(0, 10).forEach((key) => log(`    ${colors.yellow('→')} ${key}`));
+        if (data.extra.length > 10) {
+          log(`    ${colors.dim(`... 还有 ${data.extra.length - 10} 个`)}`);
         }
       }
     }
@@ -584,7 +864,7 @@ export function printReport({
     log(`${colors.green('✅ 插值参数一致性')} — 所有 {param} 占位符跨语言一致`);
     log('');
   } else {
-    log(`${colors.yellow('⚠️  插值参数不一致')} — 以下键的 {param} 占位符跨语言不同:`);
+    log(`${colors.red('❌ 插值参数不一致')} — 以下键的 {param} 占位符跨语言不同:`);
     log(colors.dim(line));
     for (const { key, locales: localeParams } of report.paramMismatches.slice(0, 15)) {
       log(`  ${colors.yellow('→')} ${colors.bold(key)}`);
@@ -603,12 +883,12 @@ export function printReport({
     log(`${colors.green('✅ 空值检测')} — 无空翻译值`);
     log('');
   } else {
-    log(`${colors.yellow('⚠️  空值检测')} — 以下键的翻译值为空:`);
+    log(`${colors.red('❌ 空值检测')} — 以下键的翻译值为空:`);
     log(colors.dim(line));
     for (const name of localeNames) {
       const empties = report.emptyValues[name];
       if (empties.length > 0) {
-        log(`  ${name}: ${colors.yellow(empties.length)} 个空值`);
+        log(`  ${name}: ${colors.red(empties.length)} 个空值`);
         empties.slice(0, 5).forEach((key) => log(`    ${colors.dim(`→ ${key}`)}`));
         if (empties.length > 5) {
           log(`    ${colors.dim(`... 还有 ${empties.length - 5} 个`)}`);
@@ -618,27 +898,53 @@ export function printReport({
     log('');
   }
 
-  const totalOrphans = localeNames.reduce((sum, name) => sum + report.orphanKeys[name].length, 0);
-  if (totalOrphans === 0) {
-    log(`${colors.green('✅ 孤儿键检测')} — 所有语言包键位均有对应的 t() 调用`);
+  const fallbackAntiPatterns = report.fallbackAntiPatterns || [];
+  if (fallbackAntiPatterns.length === 0) {
+    log(`${colors.green('✅ 反模式检查')} — 无禁用的 t('k') || 'fallback' 写法`);
     log('');
   } else {
-    const icon = strict ? colors.red('❌') : colors.yellow('⚠️ ');
-    log(`${icon} ${colors.bold('孤儿键检测')} — 语言包中定义但源码中未直接引用的键:`);
+    log(`${colors.red('❌ 反模式检查')} — 检测到禁用的 t('k') || 'fallback' 写法（请改用 t('k', 'fallback')）:`);
     log(colors.dim(line));
-    log(colors.dim('  注: 部分键可能通过动态模板 t(`...${var}...`) 间接使用'));
+    for (const item of fallbackAntiPatterns.slice(0, 15)) {
+      log(`  ${colors.red('✗')} ${item.file}:${item.line}  ${colors.dim(item.snippet)}`);
+    }
+    if (fallbackAntiPatterns.length > 15) {
+      log(`  ${colors.dim(`... 还有 ${fallbackAntiPatterns.length - 15} 处`)}`);
+    }
+    log('');
+  }
+
+  const totalOrphans = localeNames.reduce((sum, name) => sum + report.orphanKeys[name].length, 0);
+  const maxDeadExceeded =
+    maxHighConfidenceDead !== null &&
+    localeNames.some(
+      (name) =>
+        (report.orphanBreakdown?.[name]?.highConfidenceDead?.length || 0) > maxHighConfidenceDead
+    );
+
+  if (totalOrphans === 0) {
+    log(`${colors.green('✅ 孤儿键与死键棘轮检查')} — 所有语言包键位均有有效引用`);
+    log('');
+  } else {
+    const icon = strict || maxDeadExceeded ? colors.red('❌') : colors.green('✅');
+    const title = maxDeadExceeded
+      ? `孤儿键与死键棘轮检查（高置信死键超出上限 ${maxHighConfidenceDead}）`
+      : '孤儿键与死键棘轮检查';
+    log(`${icon} ${colors.bold(title)} — 语言包中未直接 t() 引用的键分类统计:`);
+    log(colors.dim(line));
     for (const name of localeNames) {
       const orphans = report.orphanKeys[name];
       if (orphans.length > 0) {
         const breakdown = report.orphanBreakdown?.[name];
-        const detail =
-          breakdown && breakdown.literalReferenced.length > 0
-            ? `（含配置字面量引用 ${breakdown.literalReferenced.length} 个，高置信死键 ${breakdown.highConfidenceDead.length} 个）`
-            : '';
-        log(`  ${name}: ${colors.yellow(orphans.length)} 个可能的孤儿键${detail}`);
-        orphans.slice(0, 10).forEach((key) => log(`    ${colors.dim(`→ ${key}`)}`));
-        if (orphans.length > 10) {
-          log(`    ${colors.dim(`... 还有 ${orphans.length - 10} 个`)}`);
+        const deadCount = breakdown?.highConfidenceDead?.length || 0;
+        const literalCount = breakdown?.literalReferenced?.length || 0;
+        const detail = `（配置/后端字面量引用 ${literalCount} 个，高置信死键 ${deadCount} 个，上限 ${maxHighConfidenceDead ?? '不限'}）`;
+        const countColor = deadCount > (maxHighConfidenceDead ?? Infinity) ? colors.red : colors.cyan;
+        log(`  ${name}: ${countColor(orphans.length)} 个间接引用/待查键${detail}`);
+        const sample = deadCount > 0 ? breakdown.highConfidenceDead : orphans;
+        sample.slice(0, 10).forEach((key) => log(`    ${colors.dim(`→ ${key}`)}`));
+        if (sample.length > 10) {
+          log(`    ${colors.dim(`... 还有 ${sample.length - 10} 个`)}`);
         }
       }
     }
@@ -647,14 +953,15 @@ export function printReport({
 
   const dynamicAnalysis = report.dynamicAnalysis;
   if (dynamicAnalysis.total > 0) {
-    log(colors.bold('🔮 动态键分析'));
+    const dynIcon = dynamicAnalysis.uncovered.length > 0 ? colors.red('❌') : colors.green('✅');
+    log(`${dynIcon} ${colors.bold('动态键分析')}`);
     log(colors.dim(line));
     log(`  已覆盖模式: ${colors.green(dynamicAnalysis.covered)} / ${dynamicAnalysis.total}`);
     if (dynamicAnalysis.uncovered.length > 0) {
-      log(`  未覆盖模式: ${colors.yellow(dynamicAnalysis.uncovered.length)}`);
-      dynamicAnalysis.uncovered.slice(0, 5).forEach((pattern) => {
+      log(`  未覆盖模式: ${colors.red(dynamicAnalysis.uncovered.length)}`);
+      dynamicAnalysis.uncovered.slice(0, 10).forEach((pattern) => {
         log(
-          `    ${colors.dim(`→ t(\`${pattern.template}\`)  at ${pattern.file}:${pattern.line}`)}`
+          `    ${colors.red('→')} t(\`${pattern.template}\`)  at ${pattern.file}:${pattern.line}`
         );
       });
     }
@@ -662,12 +969,8 @@ export function printReport({
   }
 
   log(colors.dim(line));
-  const exitOk =
-    totalMissing === 0 &&
-    totalAsymmetric === 0 &&
-    totalEmpty === 0 &&
-    !(strict && totalOrphans > 0);
-  if (exitOk) {
+  const status = evaluateReport(report, localeNames, strict, { maxHighConfidenceDead });
+  if (!status.hasIssues) {
     log(`${colors.green(colors.bold('🎉 全部检查通过!'))} ${colors.dim(`(${elapsed}ms)`)}`);
   } else {
     log(`${colors.red(colors.bold('🚨 存在问题需要修复'))} ${colors.dim(`(${elapsed}ms)`)}`);
@@ -710,6 +1013,14 @@ export function generateFixReport(report, localeNames, locales, options = {}) {
       }
       lines.push('```', '');
     }
+    if (data.extra?.length > 0) {
+      lines.push(`## ${name} — ${config.primaryLocale} 中不存在的多余键 (${data.extra.length})`, '');
+      lines.push('```');
+      for (const key of data.extra) {
+        lines.push(`// 删除或补齐主语言: ${key}`);
+      }
+      lines.push('```', '');
+    }
   }
 
   for (const name of localeNames) {
@@ -730,11 +1041,21 @@ export function generateFixReport(report, localeNames, locales, options = {}) {
 
   const uncovered = report.dynamicAnalysis?.uncovered;
   if (uncovered?.length > 0) {
-    lines.push(`## ⚠️ 动态模版未覆盖 (${uncovered.length})`, '');
+    lines.push(`## ❌ 动态模版未覆盖 (${uncovered.length})`, '');
     lines.push('```javascript');
     lines.push('// 以下 t(`...`) 动态调用在语言包中没有匹配到可能对应的前/后半段组合：');
     for (const pattern of uncovered.slice(0, 50)) {
       lines.push(`// t(\`${pattern.template}\`)  -> file: ${pattern.file}:${pattern.line}`);
+    }
+    lines.push('```', '');
+  }
+
+  const antiPatterns = report.fallbackAntiPatterns || [];
+  if (antiPatterns.length > 0) {
+    lines.push(`## ❌ 禁用的 t('k') || 'fallback' 反模式 (${antiPatterns.length})`, '');
+    lines.push('```javascript');
+    for (const item of antiPatterns.slice(0, 50)) {
+      lines.push(`// ${item.file}:${item.line} -> ${item.snippet}`);
     }
     lines.push('```', '');
   }
@@ -776,7 +1097,7 @@ export async function runI18nAuditCli(options = {}) {
     }
 
     const localeNames = Object.keys(locales);
-    const { staticKeys, dynamicPatterns, sourceCorpus } = scanSourceKeys({
+    const { staticKeys, dynamicPatterns, fallbackAntiPatterns, sourceCorpus } = scanSourceKeys({
       config,
       fsModule,
       pathModule: path,
@@ -800,10 +1121,13 @@ export async function runI18nAuditCli(options = {}) {
       dynamicPatterns,
       coveredPatterns,
       uncoveredPatterns,
+      fallbackAntiPatterns,
       sourceCorpus,
       config,
     });
     const elapsed = now() - startTime;
+    const maxHighConfidenceDead =
+      config.maxHighConfidenceDead !== undefined ? config.maxHighConfidenceDead : 0;
 
     if (cli.jsonMode) {
       writeStdout(
@@ -830,12 +1154,13 @@ export async function runI18nAuditCli(options = {}) {
         dynamicPatterns,
         elapsed,
         strict: cli.strict,
+        maxHighConfidenceDead,
         colors,
         log,
       });
     }
 
-    const status = evaluateReport(report, localeNames, cli.strict);
+    const status = evaluateReport(report, localeNames, cli.strict, { maxHighConfidenceDead });
     if (cli.fixReport && status.hasIssues) {
       generateFixReport(report, localeNames, locales, {
         config,
@@ -859,6 +1184,5 @@ const isDirectExecution =
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectExecution) {
-  const exitCode = await runI18nAuditCli();
-  process.exit(exitCode);
+  process.exitCode = await runI18nAuditCli();
 }

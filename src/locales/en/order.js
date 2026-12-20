@@ -4,13 +4,11 @@ export default {
   productImage: 'Product image',
   files: 'Order files',
   // General
-  title: 'Order Management',
   orderNo: 'Order No.',
   status: 'Status',
   procurementStatus: 'Progress',
   deliveryStatus: 'Delivery',
   createdAt: 'Submitted At',
-  updatedAt: 'Updated At',
 
   // Status Enum
   statuses: {
@@ -100,7 +98,6 @@ export default {
     stepUploading: 'Uploading images ({current}/{total})...',
     stepLinking: 'Linking files...',
     expectedArrival: 'Expected Arrival',
-    expectedArrivalPlaceholder: 'Select expected date',
     brand: 'Brand',
     brandPlaceholder: 'e.g., Nike',
     series: 'Series',
@@ -108,7 +105,6 @@ export default {
     sku: 'SKU/Model',
     skuPlaceholder: 'e.g., AF1-001',
     quantity: 'Quantity',
-    quantityPlaceholder: 'Enter quantity',
     unitPrice: 'Unit Price (CNY)',
     unitPricePlaceholder: 'Optional, defaults to 0',
     recentInputs: 'Recent Inputs',
@@ -116,20 +112,13 @@ export default {
 
   // Sales Portal
   portal: {
-    welcome: 'Pre-order Application',
     subtitle: 'Submit your pre-order requirements',
-    myOrders: 'My Orders',
     newOrder: 'New Order',
     emptyOrders: 'No order records',
     emptyHint: 'Click the button in the top right to submit a new pre-order',
-    viewDetail: 'View Detail',
     hasUpdate: 'New Feedback',
-    corrected: 'Corrected',
     viewCorrection: 'View Correction',
     submitSuccess: 'Pre-order submitted successfully',
-    loginTitle: 'Access Verification',
-    loginSubtitle: 'Please enter access password',
-    rememberMe: 'Stay logged in for 7 days',
     passwordError: 'Incorrect password, please try again',
   },
 
@@ -141,13 +130,11 @@ export default {
     timeline: 'Activities',
     images: 'Images',
     noImages: 'No images',
-    addComment: 'Add Comment',
     commentPlaceholder: 'Type a message...',
     sendComment: 'Send',
     correctionCompare: 'Correction Contrast',
     correctionReason: 'Reason for change',
     submittedBy: 'Submitter Info',
-    notFound: 'Order not found',
     backToList: 'Back to List',
     status: 'Status',
     multilineSummary: 'Multi-item order ({count} lines)',
@@ -177,8 +164,6 @@ export default {
     lineCommandTerminalOrderLocked:
       'Void or rejected orders can only release remaining reservations; reserve, ship, unship, and return are disabled.',
     lineCommandDeliveredOrderLocked: 'Delivered orders cannot reverse shipped quantity.',
-    lineCommandReturnRequiresFulfilled:
-      'Returns are only available after the order reaches fulfilled.',
     lineCommandReturnRequiresDelivered: 'Returns are only available after delivery is confirmed.',
     lineCommandLimitExceeded: 'Exceeds the allowed quantity for this action',
     lineCommandFailed: 'The order line action did not complete. Please retry.',
@@ -273,8 +258,6 @@ export default {
     create: 'New Order',
     createTitle: 'Create New Order',
     createSuccess: 'Order created successfully',
-    filterBySalesperson: 'Filter by Sales',
-    filterByStatus: 'Filter by Status',
     allSalespersons: 'All Sales',
     allStatuses: 'All Statuses',
     allProcurementStatuses: 'All Progress',
@@ -284,7 +267,6 @@ export default {
     procurementStatusShort: 'Progress',
     deliveryStatusShort: 'Delivery',
     editOrder: 'Edit Order',
-    orderStatus: 'Order Status',
     changeStatus: 'Change Status',
     currentStatus: 'Current Status',
     editReason: 'Edit Reason',
@@ -295,7 +277,6 @@ export default {
     unsavedMessage: 'Your edits to this order have not been saved and will be lost if you close now. Leave anyway?',
     statusNote: 'Status Note',
     statusNotePlaceholder: 'e.g., Arriving at store in 3 days',
-    confirmStatusChange: 'Confirm Change',
     batchConfirm: 'Batch Confirm',
     batchConfirmConfirm: 'Are you sure you want to confirm {count} selected orders?',
     batchReject: 'Batch Reject',
@@ -309,19 +290,12 @@ export default {
     batchChunkSuccess: 'Processed {count} orders in batch',
     batchChunkPartial: 'Processed {success} orders; {failed} failed and remain selected',
     batchExport: 'Batch Export',
-    batchExportConfirm: 'Are you sure you want to export {count} selected orders?',
     batchPrint: 'Batch Print',
-    batchPrintConfirm: 'Are you sure you want to print {count} selected orders?',
-    selectAll: 'Select All',
     selectedCount: '{count} selected',
     cancelSelect: 'Cancel',
-    import: 'Import',
     export: 'Export',
-    exporting: 'Exporting...',
     exportSuccess: 'Export successful',
     exportFailed: 'Export failed',
-    dateRange: 'Date Range',
-    startDate: 'Start Date',
     dangerousStatusWarning: 'This will mark the order as irreversible. Please confirm.',
     transitionHint:
       'Top options follow the standard workflow; out-of-flow changes require force override.',
@@ -354,8 +328,6 @@ export default {
     salesTitle: 'Choose Product & Variant',
     salesHint: 'Pick a standard product/variant first to reduce mistakes and speed up processing.',
     salesSearchPlaceholder: 'Search by name / brand / SPU',
-    salesGuide:
-      'Tip: choose product + variant first, then fill quantity and notes for faster mobile submission.',
     bound: 'Linked',
     selectedLabel: 'Selected',
     unselected: 'Not selected',
@@ -367,16 +339,12 @@ export default {
     productLoadFailed: 'Failed to load product details, please retry',
     orderTitle: 'Order {id}',
     unbind: 'Unlink',
-    editProduct: 'Edit Product Details',
-    locked: 'Locked. Unlink or edit in Product Catalog to change.',
     bindingLockedBadge: 'Locked',
     bindingLocked: 'Product binding cannot be changed in the current order status.',
   },
 
   // Dashboard
   dashboard: {
-    todayOrders: 'Today Orders',
-    pendingOrders: 'Pending',
     weekOrders: 'This Week',
     awaitingDelivery: 'Awaiting Delivery Confirmation',
     delivered: 'Delivered',
@@ -385,17 +353,12 @@ export default {
     monthOrders: 'This Month',
     orderTrend: 'Order Trend',
     statusDistribution: 'Status Distribution',
-    recentOrders: 'Recent Orders',
   },
 
   // Actions
   actions: {
     void: 'Void',
     voidConfirm: 'Are you sure you want to void this order? This cannot be undone.',
-    voidSuccess: 'Order voided',
-    edit: 'Edit',
-    duplicate: 'Duplicate Order',
-    duplicateSuccess: 'Order duplicated, please modify and submit',
   },
 
   // Payments
@@ -405,13 +368,11 @@ export default {
     addRefund: 'Refund',
     refundTitle: 'Add Refund',
     refundSuccess: 'Refund recorded',
-    refundConfirm: 'Delete this refund record?',
     refundable: 'Refundable',
     refundBadge: 'Refund',
     amount: 'Amount',
     amountPlaceholder: 'Enter payment amount',
     method: 'Method',
-    methodPlaceholder: 'Select payment method',
     methods: {
       cash: 'Cash',
       bank: 'Bank Transfer',
@@ -423,8 +384,6 @@ export default {
     referenceNoPlaceholder: 'e.g., transfer ID, WeChat transaction ID',
     notes: 'Notes',
     notesPlaceholder: 'Payment notes...',
-    receivedAt: 'Paid At',
-    createdBy: 'Recorded By',
     deleteConfirm: 'Are you sure you want to delete this payment record?',
     deleteSuccess: 'Payment record deleted',
     addSuccess: 'Payment record added',
@@ -436,7 +395,6 @@ export default {
     outstandingWarning: 'This order has outstanding balance',
     blockedByStatus:
       'Void or rejected orders cannot add new payments; existing paid amounts can still be refunded.',
-    amountExceeded: 'Payment amount exceeds remaining balance',
   },
 
   // Receivables
@@ -468,8 +426,6 @@ export default {
     imagesUpdated: 'updated images',
     imageCount: '{count} images',
     statusChanged: 'Status updated to',
-    comment: 'Comment',
-    by: 'by',
     reason: 'Reason',
     // Legacy support
     history: {
@@ -495,7 +451,6 @@ export default {
     cost: 'Cost',
     profit: 'Gross Profit',
     margin: 'Margin',
-    costSource: 'Cost Source',
     costSources: {
       po: 'Purchase Order',
       variant: 'Variant Cost',
@@ -509,11 +464,6 @@ export default {
     lineProfit: 'Line Profit',
     lineMargin: 'Line Margin',
     breakdown: 'Profit Breakdown',
-    noData: 'No profit data',
-    profitTrend: 'Profit Trend',
-    profitByProduct: 'Profit by Product',
-    totalProfit: 'Total Profit',
-    avgMargin: 'Avg Margin',
   },
   // F5: shown when the oldest items are dropped after hitting the list cap
   listTruncatedHint: 'List display limit reached — use search to find older orders',

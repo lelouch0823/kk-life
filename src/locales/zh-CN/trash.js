@@ -5,11 +5,8 @@ export default {
   restore: '还原',
   deleteForever: '永久删除',
   emptyTrash: '清空回收站',
-  restoreSelected: '还原选中项',
-  deleteSelected: '删除选中项',
   originalLocation: '原位置',
   deletedAt: '删除时间',
-  daysRemaining: '剩余 {days} 天',
   confirmDelete: '确定要永久删除 {count} 个项目吗？此操作无法撤销。',
   confirmEmpty: '确定要清空回收站吗？所有项目将被永久删除。',
   restoreSuccess: '已成功还原 {count} 个项目',
@@ -17,9 +14,7 @@ export default {
   emptySuccess: '回收站已清空',
   emptyPartialRemaining:
     '已清理 {count} 个项目（{files} 个文件、{folders} 个文件夹），回收站仍有剩余内容，请再次点击“清空回收站”继续清理',
-  confirmDeleteTitle: '永久删除确认',
   confirmEmptyTitle: '清空回收站确认',
-  autoDeleteNote: '回收站中的项目将保留 30 天',
   permissionDenied: '回收站权限不足',
   permissionDeniedDesc: '当前账号没有访问回收站的权限，请联系管理员分配 files:read。',
 };

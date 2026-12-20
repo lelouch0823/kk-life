@@ -22,7 +22,6 @@ export default {
     name: '商品名称',
     sku: 'SKU',
     brand: '品牌',
-    category: '分类',
     stock: '当前库存',
     totalDemand: '总需求',
     shortage: '缺口',
@@ -54,10 +53,7 @@ export default {
 
   // 批量操作
   batch: {
-    selected: '已选 {count} 项',
     createPO: '一键生成采购单',
-    selectAll: '全选',
-    deselectAll: '取消全选',
   },
   toast: {
       exportEmpty: '没有可导出的数据',

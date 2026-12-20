@@ -17,15 +17,10 @@ export default {
     directLink: 'Direct Link (Permanent)',
     copiedClipboard: 'Copied to clipboard',
     copyLink: 'Copy Link',
-    networkError: 'Network Error',
     needUpdateExpiry: 'Update expiration?',
     generateFailed: 'Generation failed',
     linkCopied: 'Link copied',
     unknownFile: 'Unknown File',
-    folderName: 'Folder Name',
-    linkToken: 'Link / Token',
-    expiry: 'Expiry',
-    actions: 'Actions',
     total: '{count} total',
     prevPage: 'Prev',
     nextPage: 'Next',
@@ -56,7 +51,6 @@ export default {
     move: 'Move',
     moving: 'Moving...',
     moveSuccess: 'Move successful',
-    moveFailed: 'Move failed',
     loadFailed: 'Failed to load folders',
     opFailed: 'Operation failed',
   },
@@ -74,7 +68,6 @@ export default {
 
   // Sidebar
   sidebar: {
-    settings: 'Settings',
     menu: 'MENU',
     manage: 'MANAGE',
     dashboard: 'Overview',
@@ -86,9 +79,7 @@ export default {
     role: 'Administrator',
     collapse: 'Collapse',
     expand: 'Expand',
-    trash: 'Recycle Bin',
     goodsOverview: 'Goods Overview',
-    purchaseOrders: 'Procurement',
     inventoryDashboard: 'Inventory',
     recentViews: 'Recent Views',
     clearRecent: 'Clear',
@@ -102,16 +93,7 @@ export default {
 
   // Views
   views: {
-    dashboard: 'Overview',
-    files: 'Files',
-    stats: 'Statistics',
-    customers: 'Customers',
     products: 'Products',
-    admin: 'Admin',
-    trash: 'Recycle Bin',
-    goodsOverview: 'Goods Overview',
-    purchaseOrders: 'Procurement',
-    inventoryDashboard: 'Inventory',
   },
 
   // File Ops (Composables)
@@ -169,33 +151,26 @@ export default {
     excelDoneTitle: 'Export ready and downloading',
     excelQuerying: 'Fetching filtered records',
     excelSaving: 'Writing file and saving',
-    failedTitle: 'Download or export failed',
     dismiss: 'Dismiss download status',
   },
 
   // Loading Stage & Route Transition Pill
   loadingStage: {
     editorialBoot: 'Curating seasonal lookbook',
-    studioBoot: 'Syncing workspace data',
     routeSales: 'Opening catalog view',
     routeAdmin: 'Loading view',
     refetchingCatalog: 'Updating catalog',
-    refetchingDetail: 'Syncing live stock & variants',
     visualScanning: 'Analyzing silhouette & texture…',
   },
 
   // Notifications
   notification: {
     markAsRead: 'Mark as read',
-    pollFailed: 'Polling failed',
-    pollRequestFailed: 'Poll request failed',
     title: 'Notifications',
     markAllRead: 'Read All',
     empty: 'No notifications',
     newFeedback: 'New order feedback',
-    permissionDenied: 'Please allow notifications for updates',
     readPermissionDenied: 'Notification read permission denied',
-    newOrder: 'New order received',
     purchase_receipt_recorded: 'Purchase Receipt Recorded',
     purchase_receipt_recorded_desc: 'Purchase order {purchaseOrderId} received {qty} unit(s).',
     order_procurement_progressed: 'Order Procurement Progressed',
@@ -230,9 +205,6 @@ export default {
   // Search
   search: {
     failed: 'Search failed',
-    history: 'Search History',
-    clearHistory: 'Clear History',
-    noHistory: 'No recent searches',
   },
 
   // Router
@@ -251,14 +223,11 @@ export default {
     dashboard: 'Dashboard',
     file_management: 'Files',
     space_management: 'Spaces',
-    salesperson_management: 'Sales',
     product_management: 'Products',
-    product_detail: 'Product Detail',
     order_management: 'Order Admin',
     customer_management: 'Customers',
     stats_analysis: 'Statistics',
     system_settings: 'Settings',
-    trash: 'Recycle Bin',
     audit_logs: 'Audit Logs',
     outbox_ops: 'Outbox Ops',
     sales_spaces: 'Shared Spaces',
@@ -275,9 +244,7 @@ export default {
 
   // PWA
   pwa: {
-    offlineReady: 'App ready for offline use',
     newContent: 'New version available',
-    offlineReadyDesc: 'You can access this app anytime without internet.',
     newContentDesc: 'Please refresh to get the latest features.',
     reload: 'Refresh Now',
     close: 'Close',
@@ -302,7 +269,6 @@ export default {
     send: 'Send',
     removeAttachment: 'Remove Attachment',
     actionPreview: {
-      step2: 'Confirm Preview',
       step2Chip: 'Step 2 · Confirm Preview',
       confirmHint: 'Review the details below before creating.',
       confirmCreate: 'Confirm & Create',
@@ -352,8 +318,6 @@ export default {
       }
     },
 
-
-
     streamError: {
       toolRoundExhausted: 'This request is too complex. Narrow the scope and retry.',
       actionFailed: 'The action did not complete. Adjust and retry.',
@@ -383,7 +347,6 @@ export default {
     clear: 'Clear Chat',
     clearConfirm: 'Clear all messages?',
     stopGenerating: 'Stop generating',
-    copySuccess: 'Message copied',
     modelSwitch: 'Model limit reached, switching to backup...',
     generateReport: 'Generate Full Report',
     generatingReport: 'Generating report...',

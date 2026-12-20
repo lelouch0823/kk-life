@@ -10,6 +10,35 @@ export interface IconDefinition {
   readonly path: string;
 }
 
+export type IconSvgPrimitiveTag = 'path' | 'circle' | 'rect';
+
+export interface IconSvgNode {
+  readonly tag: IconSvgPrimitiveTag;
+  readonly attrs: Readonly<Record<string, string>>;
+}
+
+const ALLOWED_SVG_TAGS = new Set<IconSvgPrimitiveTag>(['path', 'circle', 'rect']);
+const ALLOWED_SVG_ATTRS = new Set<string>([
+  'd',
+  'cx',
+  'cy',
+  'r',
+  'x',
+  'y',
+  'rx',
+  'ry',
+  'width',
+  'height',
+  'fill',
+  'fill-rule',
+  'clip-rule',
+  'stroke',
+  'stroke-width',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'class',
+]);
+
 export const ICON_REGISTRY = {
   // --- Outline Icons (24x24, stroke) ---
   'x-mark': {
@@ -914,6 +943,50 @@ export const DEFAULT_ICON_DEF: IconDefinition = Object.freeze({
 });
 
 const warnedUnknownIcons = new Set<string>();
+const parsedNodesCache = new WeakMap<IconDefinition, readonly IconSvgNode[]>();
+
+/**
+ * 将编译期静态 SVG path 字符串解析为白名单声明式节点列表，彻底消除运行时 v-html 注入面。
+ */
+export function parseIconNodes(markup: string): readonly IconSvgNode[] {
+  const nodes: IconSvgNode[] = [];
+  const tagRe = /<([a-zA-Z0-9-]+)\b([^>]*?)\/?>/g;
+  const attrRe = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = tagRe.exec(markup)) !== null) {
+    const rawTag = tagMatch[1].toLowerCase() as IconSvgPrimitiveTag;
+    if (!ALLOWED_SVG_TAGS.has(rawTag)) {
+      continue;
+    }
+
+    const attrs: Record<string, string> = {};
+    const rawAttrs = tagMatch[2] || '';
+    let attrMatch: RegExpExecArray | null;
+    attrRe.lastIndex = 0;
+    while ((attrMatch = attrRe.exec(rawAttrs)) !== null) {
+      const attrName = attrMatch[1].toLowerCase();
+      if (!ALLOWED_SVG_ATTRS.has(attrName)) {
+        continue;
+      }
+      attrs[attrName] = attrMatch[2] ?? attrMatch[3] ?? '';
+    }
+
+    nodes.push(Object.freeze({ tag: rawTag, attrs: Object.freeze(attrs) }));
+  }
+
+  return Object.freeze(nodes);
+}
+
+export function resolveIconNodes(def: IconDefinition): readonly IconSvgNode[] {
+  const cached = parsedNodesCache.get(def);
+  if (cached) {
+    return cached;
+  }
+  const nodes = parseIconNodes(def.path);
+  parsedNodesCache.set(def, nodes);
+  return nodes;
+}
 
 export function hasIcon(name: string): name is IconName {
   return Object.prototype.hasOwnProperty.call(ICON_REGISTRY, name);

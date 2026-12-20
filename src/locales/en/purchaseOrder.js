@@ -15,23 +15,14 @@ export default {
     cancelled: 'Cancelled',
   },
 
-  customerView: {
-    production: 'Sourcing Overseas',
-    shipping: 'Shipping to Warehouse',
-    arrived: 'Arrived at Warehouse',
-  },
-
   table: {
     poNo: 'PO Number',
     status: 'Status',
     itemCount: 'Items',
     totalGoodsCost: 'Goods Total',
-    estimatedShipping: 'Est. Shipping',
-    estimatedTariff: 'Est. Tariff',
     actualShipping: 'Actual Shipping',
     actualTariff: 'Actual Tariff',
     createdAt: 'Created',
-    completedAt: 'Settled',
     product: 'Product',
     quantity: 'Qty',
     unitCost: 'Unit Cost',
@@ -49,11 +40,9 @@ export default {
       'Completing locks receipt reversals and triggers initial cost allocation into variant moving average cost. Continue?',
     emptyDraftCannotOrder: 'Add at least one item before advancing a draft to ordered.',
     title: 'PO Detail',
-    basicInfo: 'Basic Info',
     costInfo: 'Cost Info',
     items: 'Items',
     receipts: 'Receipt Ledger',
-    linkedOrder: 'Linked Order',
     publicStock: 'Public Stock',
     orderLocked: 'Items linked to customer orders must be changed via order management.',
     loadingTitle: 'Refreshing purchase-order details',
@@ -74,12 +63,8 @@ export default {
     estimatedTariff: 'Est. Tariff',
     actualShipping: 'Actual Shipping (fill on arrival)',
     actualTariff: 'Actual Tariff (fill on arrival)',
-    unitCost: 'Unit Cost',
-    quantity: 'Qty',
     receivedQty: 'Received Qty',
     itemList: 'Purchase Items',
-    linkOrders: 'Link Orders',
-    addProducts: 'Add Products',
     note: 'Note',
     reason: 'Reason',
     noItems: 'No items added. Use the buttons above to add.',
@@ -87,10 +72,6 @@ export default {
     sourceOrder: 'Order',
     sourceStock: 'Restock',
     preOrderQtyLockedHint: 'Linked order quantity is locked to the required order quantity',
-    quantityWarning: 'Below demand',
-    confirmShortageTitle: 'Quantity Below Demand',
-    confirmShortage: 'Some items have quantities below customer order demand. Continue creating?',
-    confirmCreate: 'Confirm Create',
     itemsCount: 'items',
     totalQty: 'Total Qty',
     removeItem: 'Remove item',
@@ -98,12 +79,8 @@ export default {
 
   action: {
     create: 'New Purchase Order',
-    createFromOrders: 'Create from Orders',
-    addItem: 'Add Item',
     addProduct: 'Add Product',
     linkOrders: 'Link Orders',
-    removeItem: 'Remove',
-    updateStatus: 'Change Status',
     updateTo: 'Update to',
     cancelOrder: 'Cancel Order',
     allocate: 'Allocate Costs',
@@ -116,7 +93,6 @@ export default {
 
   toast: {
     unboundSkipped: '{count} orders without a bound product/variant were skipped',
-    createdWithoutItems: 'Purchase order created, but adding items failed. Check the details and continue',
     quantityRuleViolation: '{name} quantity violates the ordering rule; suggested quantity {suggested}',
     invalidQuantity: '{name} quantity must be an integer between 1 and 99999',
     invalidUnitCost: '{name} unit cost must be a valid non-negative number',
@@ -153,10 +129,7 @@ export default {
     title: 'Smart Suggestions',
     subtitle: 'Recommended items based on shortage analysis',
     shortage: 'Shortage',
-    demand: 'Demand',
     stock: 'Stock',
-    orders: 'Linked Orders',
-    addAll: 'Add All to PO',
     empty: 'No products matching procurement criteria',
     addSelected: 'Add Selected to PO',
     cost: 'Cost',
@@ -171,7 +144,6 @@ export default {
     eyebrowProcurementMix: 'Procurement Mix',
     eyebrowReceiptCapture: 'Receipt Capture',
     eyebrowShortageClosure: 'Shortage Closure',
-    eyebrowQuantityGuardrail: 'Quantity Guardrail',
     receiptModalHint: 'Only submit quantities actually received this time. Purchases, orders and inventory projections advance automatically.',
     receiptQtyOverflow: 'Cannot exceed the remaining receivable quantity.',
     receiptNotePlaceholder: 'e.g. First arrival, carton damage checked',
@@ -252,18 +224,12 @@ export default {
   // Pagination
   pagination: {
     total: '{count} total',
-    prev: 'Previous',
-    next: 'Next',
   },
 
   // Empty state
   empty: 'No purchase orders yet',
-  emptyItems: 'No items',
 
   allocation: {
-    freight: 'Freight',
-    tariff: 'Tariff',
-    landedCost: 'Landed Cost',
     perUnit: '/unit',
   },
 
@@ -281,7 +247,6 @@ export default {
 
   filter: {
     all: 'All',
-    active: 'Active',
     searchPlaceholder: 'Search PO number or notes...',
   },
 
@@ -289,9 +254,6 @@ export default {
     orderTitle: 'Select Orders',
     orderSubtitle: 'Select confirmed customer orders to link',
     searchOrder: 'Search order no, product, or customer...',
-    productTitle: 'Select Products',
-    productSubtitle: 'Add products for stock replenishment',
-    searchProduct: 'Search product name or SKU...',
     selectedCount: '{count} selected',
     selectAll: 'Select All',
     deselectAll: 'Deselect All',

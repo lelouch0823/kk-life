@@ -12,11 +12,6 @@ export default {
     customers: '客户',
     actions: '操作',
   },
-  actions: {
-    toggleDarkMode: '切换深色模式',
-    goToSettings: '前往设置',
-    logout: '退出登录',
-  },
   hints: {
     navigate: '选择',
     select: '确认',

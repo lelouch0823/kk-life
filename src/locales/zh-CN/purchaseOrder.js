@@ -16,11 +16,6 @@ export default {
   },
 
   // 客户端视角 (双视角文案)
-  customerView: {
-    production: '海外备货中',
-    shipping: '发往国内途中',
-    arrived: '已到达仓库',
-  },
 
   // 表格列
   table: {
@@ -28,12 +23,9 @@ export default {
     status: '状态',
     itemCount: '商品数',
     totalGoodsCost: '商品总额',
-    estimatedShipping: '预估运费',
-    estimatedTariff: '预估关税',
     actualShipping: '实际运费',
     actualTariff: '实际关税',
     createdAt: '创建时间',
-    completedAt: '结算时间',
     product: '商品',
     quantity: '数量',
     unitCost: '单价',
@@ -52,11 +44,9 @@ export default {
       '结算完成后将锁定收货冲销并触发首次成本分摊（计入商品移动加权成本），确定继续吗？',
     emptyDraftCannotOrder: '请先添加采购明细后再变更为已下单',
     title: '采购单详情',
-    basicInfo: '基本信息',
     costInfo: '费用信息',
     items: '采购明细',
     receipts: '收货台账',
-    linkedOrder: '关联订单',
     publicStock: '补公共库存',
     orderLocked: '与预定单关联的商品请通过管理关联订单来变更',
     loadingTitle: '正在刷新采购单详情',
@@ -77,12 +67,8 @@ export default {
     estimatedTariff: '预估关税',
     actualShipping: '实际运费 (结算时填写)',
     actualTariff: '实际关税 (结算时填写)',
-    unitCost: '单件入货成本',
-    quantity: '数量',
     receivedQty: '本次到货',
     itemList: '采购商品',
-    linkOrders: '关联预定单',
-    addProducts: '增加商品',
     note: '备注',
     reason: '原因',
     noItems: '暂未添加采购商品，请通过上方按钮引入',
@@ -90,10 +76,6 @@ export default {
     sourceOrder: '预定单',
     sourceStock: '补货',
     preOrderQtyLockedHint: '关联预定单数量已锁定为订单待采量',
-    quantityWarning: '低于需求',
-    confirmShortageTitle: '数量低于预定需求',
-    confirmShortage: '以下商品的采购数量低于客户预定需求，确定继续创建吗？',
-    confirmCreate: '确认创建',
     itemsCount: '件商品',
     totalQty: '总数量',
     removeItem: '移除采购商品',
@@ -102,12 +84,8 @@ export default {
   // 操作
   action: {
     create: '新建采购单',
-    createFromOrders: '从订单生成采购单',
-    addItem: '添加商品',
     addProduct: '添加商品',
     linkOrders: '关联预定单',
-    removeItem: '移除',
-    updateStatus: '变更状态',
     updateTo: '变更状态',
     cancelOrder: '取消订单',
     allocate: '执行成本分摊',
@@ -121,7 +99,6 @@ export default {
   // 提示
   toast: {
     unboundSkipped: '{count} 个订单未绑定商品规格，已跳过',
-    createdWithoutItems: '采购单已创建，但明细添加失败，请检查详情后继续处理',
     quantityRuleViolation: '{name} 数量不满足规则，建议数量 {suggested}',
     invalidQuantity: '{name} 数量必须为 1–99999 的正整数',
     invalidUnitCost: '{name} 单价必须为大于或等于 0 的有效数字',
@@ -160,10 +137,7 @@ export default {
     title: '智能采购建议',
     subtitle: '基于订货总览缺口，推荐优先采购的商品',
     shortage: '缺口',
-    demand: '总需求',
     stock: '库存',
-    orders: '关联订单',
-    addAll: '全部加入采购单',
     addSelected: '将选中项加入采购单',
     empty: '暂无符合采购条件的商品',
     cost: '成本',
@@ -178,7 +152,6 @@ export default {
     eyebrowProcurementMix: '采购配比',
     eyebrowReceiptCapture: '到货登记',
     eyebrowShortageClosure: '缺口关闭',
-    eyebrowQuantityGuardrail: '数量规则',
     receiptModalHint: '只提交本次实际到货数量，系统会自动推进采购、订单和库存投影。',
     receiptQtyOverflow: '不能超过当前剩余可收数量。',
     receiptNotePlaceholder: '例如：第一批到货、箱损复核完成',
@@ -254,19 +227,13 @@ export default {
   // 分页
   pagination: {
     total: '共 {count} 条',
-    prev: '上一页',
-    next: '下一页',
   },
 
   // 空状态
   empty: '暂无采购单',
-  emptyItems: '暂无明细',
 
   // 分摊结果
   allocation: {
-    freight: '运费分摊',
-    tariff: '关税分摊',
-    landedCost: '综合到岸成本',
     perUnit: '/件',
   },
 
@@ -285,7 +252,6 @@ export default {
   // 筛选
   filter: {
     all: '全部',
-    active: '进行中',
     searchPlaceholder: '搜索采购单号或备注...',
   },
 
@@ -294,9 +260,6 @@ export default {
     orderTitle: '选择预定单',
     orderSubtitle: '选择需要关联的客户预定单 (已确认状态)',
     searchOrder: '搜索预定单号、商品或客户名称...',
-    productTitle: '选择商品',
-    productSubtitle: '手动添加商品作为补货采购',
-    searchProduct: '搜索商品名称或 SKU...',
     selectedCount: '已选 {count} 项',
     selectAll: '全选',
     deselectAll: '取消全选',

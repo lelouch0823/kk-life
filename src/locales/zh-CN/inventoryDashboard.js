@@ -18,7 +18,6 @@ export default {
     table: {
       product: '商品名称',
       sku: 'SKU',
-      variant: '规格',
       available: '可用库存',
       onHand: '在手库存',
       reserved: '已预留',
@@ -33,7 +32,6 @@ export default {
     table: {
       product: '商品名称',
       sku: 'SKU',
-      variant: '规格',
       onHand: '在手库存',
       reserved: '已预留',
     },
@@ -82,7 +80,6 @@ export default {
     table: {
       product: '商品名称',
       sku: 'SKU',
-      variant: '规格',
       outbound: '出库量',
     },
   },

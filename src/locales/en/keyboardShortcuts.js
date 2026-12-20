@@ -11,19 +11,6 @@ export default {
   shortcuts: {
     toggleHelp: 'Toggle shortcuts help',
     commandPalette: 'Open command palette',
-    newOrder: 'New order',
-    newProduct: 'New product',
-    focusSearch: 'Focus search',
     closeModal: 'Close modal/overlay',
-  },
-  hints: {
-    pressKey: 'Press',
-    toTrigger: 'to trigger',
-  },
-  modifiers: {
-    mod: '⌘',
-    ctrl: 'Ctrl',
-    shift: 'Shift',
-    alt: 'Alt',
   },
 };

@@ -3,7 +3,6 @@ export default {
   title: 'Settings',
   subtitle: 'Manage preferences, AI config, and backups.',
   navigation: 'Settings navigation',
-  general: 'General',
   unsavedSwitchConfirm:
     'You have unsaved changes on this tab. Switching tabs will discard them. Continue?',
   unsavedLeaveConfirm:
@@ -25,7 +24,6 @@ export default {
     removeModel: 'Remove Model',
     title: 'AI Configuration',
     description: 'Configure API keys, models, and endpoints for AI Assistant.',
-    save: 'Save AI Settings',
     apiUrl: 'API Base URL',
     apiUrlDesc: 'OpenAI compatible base URL.',
     apiKey: 'API Key',
@@ -33,9 +31,6 @@ export default {
     models: 'Models',
     modelListDesc: 'Comma separated model IDs.',
     loadFailed: 'Failed to load AI settings',
-    saveSuccess: 'AI settings saved',
-    saveFailed: 'Failed to save AI settings',
-    saved: 'AI settings saved',
     fetchModels: 'Fetch Models',
     fetchModelsSuccess: 'Models fetched successfully',
     fetchModelsFailed: 'Failed to fetch models',
@@ -143,19 +138,6 @@ export default {
     footerTextDesc: 'Displayed at the bottom of every printed page.',
     preview: 'Preview',
     previewContent: 'Document content area...',
-  },
-  featureFlags: {
-    title: 'Feature Flags',
-    description: 'Enable or disable system features. Changes take effect immediately.',
-    enabled: 'Enabled',
-    disabled: 'Disabled',
-    key: 'Key',
-    status: 'Status',
-    actions: 'Actions',
-    loadFailed: 'Failed to load feature flags',
-    updateSuccess: 'Feature flag updated',
-    updateFailed: 'Failed to update feature flag',
-    noFlags: 'No feature flags configured',
   },
   notifications: {
     loadFailedSaveDisabled:

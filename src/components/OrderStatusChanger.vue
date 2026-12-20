@@ -19,10 +19,10 @@
     </AppButton>
 
     <Modal v-model="showModal" size="md" body-class="!p-0" @close="closeModal">
-      <template #header>
+      <template #header="{ titleId }">
         <div class="flex flex-1 items-start justify-between gap-4">
           <div class="min-w-0">
-            <h3 class="text-lg font-bold text-(--text-main)">
+            <h3 :id="titleId" class="text-lg font-bold text-(--text-main)">
               {{ t('order.manage.changeStatus') }}
             </h3>
             <p class="mt-1 text-sm text-(--text-secondary)">

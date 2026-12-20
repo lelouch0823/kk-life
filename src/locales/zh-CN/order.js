@@ -4,13 +4,11 @@ export default {
   productImage: '商品图片',
   files: '订单文件',
   // 通用
-  title: '预定管理',
   orderNo: '订单编号',
   status: '状态',
   procurementStatus: '订单进度',
   deliveryStatus: '物流',
   createdAt: '提交时间',
-  updatedAt: '更新时间',
 
   // 状态枚举
   statuses: {
@@ -100,7 +98,6 @@ export default {
     stepUploading: '正在上传图片 ({current}/{total})...',
     stepLinking: '正在关联文件...',
     expectedArrival: '期望到货时间',
-    expectedArrivalPlaceholder: '选择期望到货日期',
     brand: '品牌',
     brandPlaceholder: '如：Nike',
     series: '系列',
@@ -108,7 +105,6 @@ export default {
     sku: '款号',
     skuPlaceholder: '如：AF1-001',
     quantity: '预定数量',
-    quantityPlaceholder: '请输入数量',
     unitPrice: '单价（元）',
     unitPricePlaceholder: '选填，未填按 0 计应收',
     recentInputs: '最近使用',
@@ -116,20 +112,13 @@ export default {
 
   // 销售端
   portal: {
-    welcome: '预定申请',
     subtitle: '提交商品预定需求',
-    myOrders: '我的预定',
     newOrder: '新建预定',
     emptyOrders: '暂无预定记录',
     emptyHint: '点击右上角按钮提交新的预定申请',
-    viewDetail: '查看详情',
     hasUpdate: '有新反馈',
-    corrected: '已修正',
     viewCorrection: '查看修正',
     submitSuccess: '预定申请已提交',
-    loginTitle: '访问验证',
-    loginSubtitle: '请输入访问密码',
-    rememberMe: '7天内免登录',
     passwordError: '密码错误，请重试',
   },
 
@@ -141,13 +130,11 @@ export default {
     timeline: '操作记录',
     images: '商品图片',
     noImages: '暂无图片',
-    addComment: '添加留言',
     commentPlaceholder: '输入留言内容...',
     sendComment: '发送',
     correctionCompare: '修正对比',
     correctionReason: '修正理由',
     submittedBy: '提交人信息',
-    notFound: '未找到订单',
     backToList: '返回列表',
     status: '状态',
     multilineSummary: '多商品订单（{count}项）',
@@ -176,7 +163,6 @@ export default {
     lineCommandTerminalOrderLocked:
       '已作废或已驳回的订单仅允许释放遗留预留，不能执行预留、出货、撤销出货或退回。',
     lineCommandDeliveredOrderLocked: '订单已交付后，不能再撤销已出货数量。',
-    lineCommandReturnRequiresFulfilled: '订单进入履约完成后，才能执行退回。',
     lineCommandReturnRequiresDelivered: '只有确认签收后，才能执行退回。',
     lineCommandLimitExceeded: '超过当前动作允许数量',
     lineCommandFailed: '订单行操作未完成，请重试。',
@@ -264,8 +250,6 @@ export default {
     create: '新建订单',
     createTitle: '创建新订单',
     createSuccess: '订单创建成功',
-    filterBySalesperson: '按销售筛选',
-    filterByStatus: '按状态筛选',
     allSalespersons: '全部销售',
     allStatuses: '全部状态',
     allProcurementStatuses: '全部订单进度',
@@ -275,7 +259,6 @@ export default {
     procurementStatusShort: '进度',
     deliveryStatusShort: '物流',
     editOrder: '编辑订单',
-    orderStatus: '订单状态',
     changeStatus: '变更状态',
     currentStatus: '当前状态',
     editReason: '编辑理由',
@@ -286,7 +269,6 @@ export default {
     unsavedMessage: '订单修改尚未保存，关闭后将丢失这些更改。确定要离开吗？',
     statusNote: '状态备注',
     statusNotePlaceholder: '如：预计3天后到达门店',
-    confirmStatusChange: '确认变更',
     batchConfirm: '批量确认',
     batchConfirmConfirm: '确定要批量确认选中的 {count} 个订单吗？',
     batchReject: '批量驳回',
@@ -298,19 +280,12 @@ export default {
     batchChunkSuccess: '已完成 {count} 个订单的批量处理',
     batchChunkPartial: '已完成 {success} 个订单，另有 {failed} 个订单处理失败（已保留勾选）',
     batchExport: '批量导出',
-    batchExportConfirm: '确定要导出选中的 {count} 个订单吗？',
     batchPrint: '批量打印',
-    batchPrintConfirm: '确定要打印选中的 {count} 个订单吗？',
-    selectAll: '全选',
     selectedCount: '已选择 {count} 项',
     cancelSelect: '取消选择',
-    import: '导入',
     export: '导出',
-    exporting: '导出中...',
     exportSuccess: '导出成功',
     exportFailed: '导出失败',
-    dateRange: '日期范围',
-    startDate: '开始日期',
     dangerousStatusWarning: '此操作将把订单标记为不可逆状态，请确认后再提交。',
     transitionHint: '上方为标准流程可达状态；超出流程需要强制流转。',
     currentTag: '当前',
@@ -338,7 +313,6 @@ export default {
     salesTitle: '选择商品与规格',
     salesHint: '优先从商品库选择标准商品与变体，减少沟通误差并提升处理效率。',
     salesSearchPlaceholder: '搜索商品名称 / 品牌 / SPU',
-    salesGuide: '建议先选择商品与规格，再填写备注和数量，移动端提交会更快。',
     bound: '已绑定',
     selectedLabel: '已选择',
     unselected: '未选择',
@@ -350,16 +324,12 @@ export default {
     productLoadFailed: '商品详情加载失败，请重试',
     orderTitle: '订单 {id}',
     unbind: '解除关联',
-    editProduct: '编辑商品详情',
-    locked: '此字段已锁定，如需修改请解除商品关联或前往商品详情页。',
     bindingLockedBadge: '已锁定',
     bindingLocked: '当前订单状态不允许修改商品绑定。',
   },
 
   // 仪表盘
   dashboard: {
-    todayOrders: '今日订单',
-    pendingOrders: '待处理',
     weekOrders: '本周订单',
     awaitingDelivery: '待签收',
     delivered: '已签收',
@@ -368,17 +338,12 @@ export default {
     monthOrders: '本月订单',
     orderTrend: '订单趋势',
     statusDistribution: '状态分布',
-    recentOrders: '最近订单',
   },
 
   // 操作按钮
   actions: {
     void: '作废',
     voidConfirm: '确定要作废此订单吗？此操作不可撤销。',
-    voidSuccess: '订单已作废',
-    edit: '编辑',
-    duplicate: '复制订单',
-    duplicateSuccess: '订单已复制，请修改后提交',
   },
 
   // 付款记录
@@ -388,13 +353,11 @@ export default {
     addRefund: '退款',
     refundTitle: '添加退款',
     refundSuccess: '退款记录已添加',
-    refundConfirm: '确定要删除这条退款记录吗？',
     refundable: '可退金额',
     refundBadge: '退款',
     amount: '金额',
     amountPlaceholder: '请输入付款金额',
     method: '付款方式',
-    methodPlaceholder: '请选择付款方式',
     methods: {
       cash: '现金',
       bank: '银行转账',
@@ -406,8 +369,6 @@ export default {
     referenceNoPlaceholder: '如：转账单号、微信交易号',
     notes: '备注',
     notesPlaceholder: '付款备注...',
-    receivedAt: '付款时间',
-    createdBy: '记录人',
     deleteConfirm: '确定要删除这条付款记录吗？',
     deleteSuccess: '付款记录已删除',
     addSuccess: '付款记录已添加',
@@ -418,7 +379,6 @@ export default {
     loadFailed: '付款记录加载失败',
     outstandingWarning: '该订单尚有未付款项',
     blockedByStatus: '已作废或已驳回的订单不可新增收款，已收款项仍可发起退款。',
-    amountExceeded: '付款金额超过订单剩余未付金额',
   },
 
   // 应收账款
@@ -450,8 +410,6 @@ export default {
     imagesUpdated: '更新了商品图片',
     imageCount: '{count} 张图片',
     statusChanged: '订单状态更新为',
-    comment: '留言',
-    by: '由',
     reason: '理由',
     // 兼容历史错误数据的 Key
     history: {
@@ -477,7 +435,6 @@ export default {
     cost: '采购成本',
     profit: '毛利润',
     margin: '利润率',
-    costSource: '成本来源',
     costSources: {
       po: '采购单',
       variant: '商品成本价',
@@ -491,11 +448,6 @@ export default {
     lineProfit: '行利润',
     lineMargin: '行利润率',
     breakdown: '利润明细',
-    noData: '暂无利润数据',
-    profitTrend: '利润趋势',
-    profitByProduct: '商品利润排行',
-    totalProfit: '总利润',
-    avgMargin: '平均利润率',
   },
 
   // 物流跟踪

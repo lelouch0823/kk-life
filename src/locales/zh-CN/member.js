@@ -23,8 +23,6 @@ export default {
   usernamePlaceholder: '留空则默认使用手机号或姓名',
   phone: '手机号',
   phonePlaceholder: '可用于直接登录（选填）',
-  email: '邮箱',
-  emailPlaceholder: '选填',
   password: '登录密码',
   passwordPlaceholderCreate: '至少 6 位初始密码',
   passwordPlaceholderEdit: '留空表示不修改密码',
@@ -76,7 +74,6 @@ export default {
   storesLabel: '绑定门店范围',
   managedStoresLabel: '管辖门店（店长作用域）',
   salesStoresLabel: '销售门店（开单作用域）',
-  primaryStoreLabel: '主归属门店',
   storeManagerDelegatedHint: '您当前为门店店长，仅可为所辖门店创建与维护销售顾问账号。',
   selfEditRoleLockedHint:
     '当前正在编辑您本人账号：为防止误操作导致权限锁死，仅可修改基础资料与密码；如需调整角色或停用，请由其他超级管理员操作。',

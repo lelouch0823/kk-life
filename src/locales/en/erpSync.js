@@ -2,7 +2,6 @@ export default {
   erpSync: {
     title: 'ERP Data Sync',
     connections: 'Connections',
-    connection: 'Connection',
     addConnection: 'Add Connection',
     editConnection: 'Edit Connection',
     deleteConnection: 'Delete Connection',
@@ -11,14 +10,10 @@ export default {
     adapterType: 'Adapter Type',
     baseUrl: 'API URL',
     authType: 'Authentication',
-    credentials: 'Credentials',
-    config: 'Advanced Config',
     syncDirection: 'Sync Direction',
     enabled: 'Enabled',
     disabled: 'Disabled',
-    status: 'Status',
     lastSyncAt: 'Last Sync',
-    lastSyncStatus: 'Sync Result',
     lastError: 'Last Error',
 
     adapter: {
@@ -56,20 +51,17 @@ export default {
       testSuccess: 'Connection test passed',
       testFailed: 'Connection test failed',
       sync: 'Sync Now',
-      syncStarted: 'Sync started',
       syncSuccess: 'Sync completed',
       syncFailed: 'Sync failed',
     },
 
     logs: {
       title: 'Sync Logs',
-      connection: 'Connection',
       entityType: 'Entity Type',
       direction: 'Direction',
       action: 'Action',
       status: 'Status',
       entityId: 'Local ID',
-      erpId: 'ERP ID',
       error: 'Error',
       createdAt: 'Time',
       noData: 'No sync logs',
@@ -95,27 +87,10 @@ export default {
     },
 
     stats: {
-      title: 'Sync Statistics',
       total: 'Total',
       success: 'Success',
       failed: 'Failed',
       pending: 'Pending',
-      conflict: 'Conflict',
-    },
-
-    mappings: {
-      title: 'Entity Mappings',
-      localId: 'Local ID',
-      erpId: 'ERP ID',
-      erpCode: 'ERP Code',
-      lastSyncedAt: 'Last Synced',
-      noData: 'No mapping data',
-    },
-
-    webhook: {
-      title: 'Webhook Configuration',
-      url: 'Callback URL',
-      description: 'Configure this URL in your ERP system for automatic sync on data changes',
     },
 
     form: {
@@ -138,7 +113,6 @@ export default {
 
     optionComingSoon: '{label} (Coming soon)',
     empty: 'No ERP connections',
-    loading: 'Loading...',
     permissionDenied: 'Permission Denied for ERP Sync',
     permissionDeniedDesc: 'This feature is restricted to system administrators (requires admin:full).',
   },

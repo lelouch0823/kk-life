@@ -40,67 +40,167 @@ describe('check-direct-protected-fetch', () => {
     const violations = await scanForDirectProtectedFetch({ rootDir });
 
     expect(violations.length).toBe(2);
-    expect(violations[0].file).toContain('src/components/bad.js');
-    expect(violations[1].file).toContain('src/views/permissions.js');
+    expect(violations[0]).toMatchObject({ file: 'src/components/bad.js', kind: 'fetch' });
+    expect(violations[1]).toMatchObject({ file: 'src/views/permissions.js', kind: 'fetch' });
   });
 
-  it('fails when protected endpoint is passed through variables before fetch', async () => {
+  it('catches multiline variable assignments, reassignments, and split string concatenation bypasses', async () => {
     const rootDir = await createFixture();
     await writeFile(
       rootDir,
-      'src/composables/indirect.js',
+      'src/composables/indirect.ts',
       [
-        "import { API } from '@/utils/constants'",
-        'const endpoint = API.MANAGE_PRODUCTS',
-        'const url = endpoint',
-        'export const run = () => fetch(url)',
-        '',
+        "import { API } from '@/utils/constants';",
+        'const endpoint =',
+        '  API.MANAGE_PRODUCTS;',
+        'const url =',
+        '  endpoint;',
+        'let dynamicUrl = "/api/public";',
+        'dynamicUrl =',
+        "  '/api/' +",
+        "  'manage/orders';",
+        'export const run = () => {',
+        '  fetch(url);',
+        '  window.fetch(dynamicUrl);',
+        '};',
       ].join('\n')
     );
 
     const violations = await scanForDirectProtectedFetch({ rootDir });
 
-    expect(violations.length).toBe(1);
-    expect(violations[0].file).toContain('src/composables/indirect.js');
+    expect(violations).toHaveLength(2);
+    expect(violations.map((v) => `${v.file}:${v.line}:${v.kind}`)).toEqual([
+      'src/composables/indirect.ts:11:fetch',
+      'src/composables/indirect.ts:12:fetch',
+    ]);
   });
 
-  it('allows explicit exceptions like useAuth.ts', async () => {
+  it('blocks XMLHttpRequest, navigator.sendBeacon, and helper functions returning protected URLs', async () => {
     const rootDir = await createFixture();
     await writeFile(
       rootDir,
-      'src/composables/useAuth.ts',
-      "export const call = () => fetch('/api/manage/auth-check')\n"
-    );
-
-    const violations = await scanForDirectProtectedFetch({ rootDir });
-
-    expect(violations).toEqual([]);
-  });
-
-  it('catches direct fetch to /api/sales and /api/v1 endpoints while allowing public /api/gallery and /api/space', async () => {
-    const rootDir = await createFixture();
-    await writeFile(
-      rootDir,
-      'src/views/sales/bad.ts',
+      'src/views/bypass.ts',
       [
-        "export const a = () => fetch('/api/sales/products');",
-        "export const b = () => fetch('/api/v1/auth/me');",
-        "const salesUrl = API.SALES_ORDERS;",
-        'export const c = () => fetch(salesUrl);',
-      ].join('\n')
-    );
-    await writeFile(
-      rootDir,
-      'src/views/public.ts',
-      [
-        "export const g = () => fetch('/api/gallery/demo-token');",
-        "export const s = () => fetch('/api/space/demo-token');",
+        "import { API } from '@/utils/constants';",
+        'function resolveProtectedUrl(id: string) {',
+        '  const base = API.MANAGE_ORDERS;',
+        '  return `${base}/${id}`;',
+        '}',
+        'const getSalesEndpoint = () =>',
+        "  '/api/sales/orders';",
+        'export function attemptBypasses() {',
+        "  fetch(resolveProtectedUrl('42'));",
+        "  navigator.sendBeacon(getSalesEndpoint(), '{}');",
+        '  const xhr = new XMLHttpRequest();',
+        "  xhr.open('POST', resolveProtectedUrl('99'), true);",
+        '}',
       ].join('\n')
     );
 
     const violations = await scanForDirectProtectedFetch({ rootDir });
 
     expect(violations).toHaveLength(3);
-    expect(violations.every((item) => item.file === 'src/views/sales/bad.ts')).toBe(true);
+    expect(violations.map((v) => `${v.kind}:${v.line}`)).toEqual([
+      'fetch:9',
+      'sendBeacon:10',
+      'xhr:12',
+    ]);
+  });
+
+  it('narrows useAuth.ts exemption to approved session functions only and blocks arbitrary calls or XHR/sendBeacon inside useAuth.ts', async () => {
+    const rootDir = await createFixture();
+    await writeFile(
+      rootDir,
+      'src/composables/useAuth.ts',
+      [
+        'export function useAuth() {',
+        "  const refreshSession = () => {",
+        "    fetch('/api/v1/auth/refresh', { method: 'POST' });",
+        "    navigator.sendBeacon('/api/v1/auth/refresh');",
+        '  };',
+        "  const checkAuth = () => fetch('/api/v1/auth/me');",
+        "  const logout = () => fetch('/api/v1/auth/logout', { method: 'POST' });",
+        "  const arbitraryUnapproved = () => fetch('/api/manage/orders');",
+        '  return { refreshSession, checkAuth, logout, arbitraryUnapproved };',
+        '}',
+        "export const topLevelBypass = () => fetch('/api/manage/auth-check');",
+      ].join('\n')
+    );
+
+    const violations = await scanForDirectProtectedFetch({ rootDir });
+
+    expect(violations).toHaveLength(3);
+    expect(violations.map((v) => `${v.kind}:${v.line}`)).toEqual([
+      'sendBeacon:4',
+      'fetch:8',
+      'fetch:11',
+    ]);
+  });
+
+  it('permits only uploadFile XHR in useUploadQueue.ts while blocking fetch/sendBeacon or other XHR functions', async () => {
+    const rootDir = await createFixture();
+    await writeFile(
+      rootDir,
+      'src/composables/useUploadQueue.ts',
+      [
+        "import { API } from '@/utils/constants';",
+        'export function useUploadQueue() {',
+        '  const buildUploadUrl = () => API.MANAGE_UPLOAD;',
+        '  const uploadFile = () => {',
+        '    const xhr = new XMLHttpRequest();',
+        "    xhr.open('POST', buildUploadUrl(), true);",
+        '  };',
+        '  const rogueFetch = () => fetch(buildUploadUrl());',
+        '  const rogueXhr = () => {',
+        '    const xhr = new XMLHttpRequest();',
+        "    xhr.open('POST', buildUploadUrl(), true);",
+        '  };',
+        '  return { uploadFile, rogueFetch, rogueXhr };',
+        '}',
+      ].join('\n')
+    );
+
+    const violations = await scanForDirectProtectedFetch({ rootDir });
+
+    expect(violations).toHaveLength(2);
+    expect(violations.map((v) => `${v.kind}:${v.line}`)).toEqual(['fetch:8', 'xhr:11']);
+  });
+
+  it('respects lexical scoping and allows public /api/gallery and /api/space endpoints', async () => {
+    const rootDir = await createFixture();
+    await writeFile(
+      rootDir,
+      'src/views/sales/bad.vue',
+      [
+        '<template><div /></template>',
+        '<script setup>',
+        "const a = () => fetch('/api/sales/products');",
+        "const b = () => fetch('/api/v1/auth/me');",
+        'const salesUrl = API.SALES_ORDERS;',
+        'const c = () => fetch(salesUrl);',
+        '</script>',
+      ].join('\n')
+    );
+    await writeFile(
+      rootDir,
+      'src/views/public.ts',
+      [
+        'export function usesAuth() {',
+        "  const url = '/api/manage/orders';",
+        '  return authFetch(url);',
+        '}',
+        'export function usesPublic() {',
+        "  const url = '/api/gallery/demo-token';",
+        '  fetch(url);',
+        "  navigator.sendBeacon('/api/space/demo-token');",
+        '}',
+      ].join('\n')
+    );
+
+    const violations = await scanForDirectProtectedFetch({ rootDir });
+
+    expect(violations).toHaveLength(3);
+    expect(violations.every((item) => item.file === 'src/views/sales/bad.vue')).toBe(true);
+    expect(violations.map((item) => item.line)).toEqual([3, 4, 6]);
   });
 });

@@ -16,8 +16,6 @@ export default {
   noImages: '该相册暂无图片',
   noFilesDesc: '该相册还没有添加任何文件',
   previewNotSupported: '此文件不支持预览',
-  scrollHint: '支持滚轮切换 • ESC 关闭',
-  swipeHint: '左右滑动切换 • ESC 关闭',
   linkCopied: '链接已复制',
   copyFailed: '复制失败',
   passwordError: '密码错误',
@@ -39,7 +37,6 @@ export default {
   slideStatus: '第 {index} 张，共 {total} 张',
   resetView: '重置视图',
   galleryDesktopHint: '双击缩放 • 滚轮/方向键切换 • ESC 关闭',
-  galleryMobileHint: '双击放大 • 左右滑动切换 • 下滑关闭',
   imageLoadFailed: '图片加载失败，请点击重试',
   pinchOrDoubleTapHint: '双指缩放 / 双击放大 • 左右滑动切换 • 下滑关闭',
 };

@@ -18,7 +18,6 @@ export default {
     table: {
       product: 'Product',
       sku: 'SKU',
-      variant: 'Variant',
       available: 'Available',
       onHand: 'On Hand',
       reserved: 'Reserved',
@@ -33,7 +32,6 @@ export default {
     table: {
       product: 'Product',
       sku: 'SKU',
-      variant: 'Variant',
       onHand: 'On Hand',
       reserved: 'Reserved',
     },
@@ -82,7 +80,6 @@ export default {
     table: {
       product: 'Product',
       sku: 'SKU',
-      variant: 'Variant',
       outbound: 'Outbound',
     },
   },

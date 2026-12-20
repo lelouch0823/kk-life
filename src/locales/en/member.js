@@ -23,8 +23,6 @@ export default {
   usernamePlaceholder: 'Defaults to phone or name if blank',
   phone: 'Phone',
   phonePlaceholder: 'Can be used to sign in (optional)',
-  email: 'Email',
-  emailPlaceholder: 'Optional',
   password: 'Password',
   passwordPlaceholderCreate: 'At least 6 characters',
   passwordPlaceholderEdit: 'Leave blank to keep unchanged',
@@ -78,7 +76,6 @@ export default {
   storesLabel: 'Assigned Stores',
   managedStoresLabel: 'Managed Stores (Store Manager Scope)',
   salesStoresLabel: 'Sales Stores (Order Scope)',
-  primaryStoreLabel: 'Primary Store',
   storeManagerDelegatedHint: 'As a store manager, you can create and manage sales associates for your assigned stores.',
   selfEditRoleLockedHint:
     'You are editing your own account. To prevent accidental privilege lockout, only basic profile fields and password can be changed here. Have another Super Admin update roles or account status.',

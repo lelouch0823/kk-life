@@ -2,9 +2,7 @@
 export default {
   showPassword: '显示密码',
   hidePassword: '隐藏密码',
-  loginTitle: '登录',
   brandEyebrow: 'UNIFIED WORKSPACE · B1OCK INDEX',
-  welcome: '欢迎回来',
   subtitle: '统一登录管理后台与销售工作台',
   securityNote: '双令牌加密会话 · 实时设备风控保护',
   sessionExpired: '当前会话已失效，请重新登录',
@@ -20,7 +18,6 @@ export default {
   loginSuccess: '登录成功',
   loginFailed: '登录失败，请稍后重试',
   logout: '退出登录',
-  copyright: '© {year} B1OCK Index',
   passwordRequired: '需要密码',
   passwordSubtitle: '此内容受密码保护',
   passwordAccessPlaceholder: '请输入访问密码',

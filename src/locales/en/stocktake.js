@@ -21,13 +21,11 @@ export default {
 
   // Table columns
   table: {
-    id: 'Stocktake ID',
     status: 'Status',
     itemCount: 'Items',
     countedItems: 'Counted',
     diffItems: 'Diffs',
     createdAt: 'Created At',
-    completedAt: 'Completed At',
     notes: 'Notes',
   },
 
@@ -36,12 +34,10 @@ export default {
     title: 'Stocktake Details',
     product: 'Product',
     sku: 'SKU',
-    variant: 'Variant',
     systemQty: 'System Qty',
     actualQty: 'Actual Qty',
     difference: 'Difference',
     notes: 'Notes',
-    noItems: 'No stocktake items',
     counted: 'Counted',
     total: '{count} items total',
   },
@@ -53,7 +49,6 @@ export default {
     startEntry: 'Start Entry',
     adjust: 'Adjust Inventory',
     cancel: 'Cancel Stocktake',
-    print: 'Print Report',
     back: 'Back to List',
     confirmAdjust: 'Confirm Adjustment',
     confirmCancel: 'Confirm Cancel',
@@ -85,21 +80,16 @@ export default {
     adjusted: 'Inventory adjusted',
     cancelled: 'Stocktake cancelled',
     adjustFailed: 'Inventory adjustment failed',
-    noDifference: 'No differences to adjust',
   },
 
   // Form
   form: {
-    notes: 'Notes',
-    notesPlaceholder: 'Optional stocktake notes',
     actualQtyPlaceholder: 'Enter actual quantity',
   },
 
   // Pagination
   pagination: {
     total: '{count} items',
-    prev: 'Previous',
-    next: 'Next',
   },
 
   // Empty state

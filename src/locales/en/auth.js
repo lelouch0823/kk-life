@@ -2,9 +2,7 @@
 export default {
   showPassword: 'Show password',
   hidePassword: 'Hide password',
-  loginTitle: 'Login',
   brandEyebrow: 'UNIFIED WORKSPACE · B1OCK INDEX',
-  welcome: 'Welcome Back',
   subtitle: 'Sign in to Admin Console or Sales Workspace',
   securityNote: 'Dual-token encrypted session · Real-time device protection',
   sessionExpired: 'Your session has expired. Please sign in again.',
@@ -20,7 +18,6 @@ export default {
   loginSuccess: 'Login successful',
   loginFailed: 'Login failed, please try again later',
   logout: 'Logout',
-  copyright: '© {year} B1OCK Index',
   passwordRequired: 'Password Required',
   passwordSubtitle: 'This content is password protected',
   passwordAccessPlaceholder: 'Enter access password',

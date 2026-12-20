@@ -17,15 +17,10 @@ export default {
     directLink: '文件直链 (永久有效)',
     copiedClipboard: '已复制到剪贴板',
     copyLink: '复制链接',
-    networkError: '网络错误',
     needUpdateExpiry: '是否需要更新有效时间？',
     generateFailed: '生成失败',
     linkCopied: '链接已复制',
     unknownFile: '未知文件',
-    folderName: '文件夹名称',
-    linkToken: '链接 / Token',
-    expiry: '有效期',
-    actions: '操作',
     total: '共 {count} 条',
     prevPage: '上一页',
     nextPage: '下一页',
@@ -56,7 +51,6 @@ export default {
     move: '移动',
     moving: '移动中...',
     moveSuccess: '文件移动成功',
-    moveFailed: '移动失败',
     loadFailed: '加载文件夹列表失败',
     opFailed: '操作失败',
   },
@@ -74,7 +68,6 @@ export default {
 
   // 侧边栏
   sidebar: {
-    settings: '设置',
     menu: '菜单',
     manage: '管理',
     dashboard: '概览',
@@ -86,9 +79,7 @@ export default {
     role: '管理员',
     collapse: '收起侧边栏',
     expand: '展开侧边栏',
-    trash: '回收站',
     goodsOverview: '订货总览',
-    purchaseOrders: '采购管理',
     inventoryDashboard: '库存预警',
     recentViews: '最近访问',
     clearRecent: '清空',
@@ -102,16 +93,7 @@ export default {
 
   // 视图
   views: {
-    dashboard: '概览',
-    files: '文件管理',
-    stats: '统计',
-    customers: '客户管理',
     products: '商品管理',
-    admin: '管理后台',
-    trash: '回收站',
-    goodsOverview: '订货总览',
-    purchaseOrders: '采购管理',
-    inventoryDashboard: '库存预警',
   },
 
   // 文件操作 (Composables)
@@ -169,33 +151,26 @@ export default {
     excelDoneTitle: '报表已生成并开始下载',
     excelQuerying: '正在拉取筛选范围内的明细数据',
     excelSaving: '正在写入并触发浏览器保存',
-    failedTitle: '导出或下载未完成',
     dismiss: '关闭下载提示',
   },
 
   // 加载过渡舞台与切页提示
   loadingStage: {
     editorialBoot: '正在展开当季选品图鉴',
-    studioBoot: '正在同步工作台数据',
     routeSales: '正在切换图鉴页面',
     routeAdmin: '正在载入页面',
     refetchingCatalog: '正在同步最新图鉴',
-    refetchingDetail: '正在同步实时库存与规格',
     visualScanning: '正在解析廓形与材质特征…',
   },
 
   // 通知
   notification: {
     markAsRead: '标记为已读',
-    pollFailed: '轮询失败',
-    pollRequestFailed: '轮询请求失败',
     title: '通知中心',
     markAllRead: '全部已读',
     empty: '暂无通知',
     newFeedback: '您有新的订单反馈',
-    permissionDenied: '请允许浏览器通知以接收新消息提醒',
     readPermissionDenied: '通知读取权限不足',
-    newOrder: '收到新订单',
     purchase_receipt_recorded: '采购收货已登记',
     purchase_receipt_recorded_desc: '采购单 {purchaseOrderId} 新登记到货 {qty} 件。',
     order_procurement_progressed: '预定单采购进度已推进',
@@ -229,9 +204,6 @@ export default {
   // 搜索
   search: {
     failed: '搜索失败',
-    history: '搜索历史',
-    clearHistory: '清除历史',
-    noHistory: '暂无搜索记录',
   },
 
   // 路由
@@ -250,14 +222,11 @@ export default {
     dashboard: '仪表盘',
     file_management: '文件管理',
     space_management: '共享空间管理',
-    salesperson_management: '销售管理',
     product_management: '商品管理',
-    product_detail: '商品详情',
     order_management: '预定管理',
     customer_management: '客户管理',
     stats_analysis: '统计分析',
     system_settings: '系统设置',
-    trash: '回收站',
     audit_logs: '操作审计',
     outbox_ops: 'Outbox 运维',
     sales_spaces: '共享空间',
@@ -274,9 +243,7 @@ export default {
 
   // PWA
   pwa: {
-    offlineReady: '应用已准备好离线使用',
     newContent: '发现新版本',
-    offlineReadyDesc: '您可以随时在没有网络的情况下访问此应用。',
     newContentDesc: '请点击刷新以获取最新功能。',
     reload: '立即刷新',
     close: '关闭',
@@ -301,7 +268,6 @@ export default {
     send: '发送',
     removeAttachment: '移除附件',
     actionPreview: {
-      step2: '确认预览',
       step2Chip: 'Step 2 · 确认预览',
       confirmHint: '请确认以下信息后再创建。',
       confirmCreate: '确认创建',
@@ -351,8 +317,6 @@ export default {
       }
     },
 
-
-
     streamError: {
       toolRoundExhausted: '当前请求过于复杂，建议缩小范围后重试。',
       actionFailed: '当前操作未完成，请调整后重试。',
@@ -381,7 +345,6 @@ export default {
     clear: '清空会话',
     clearConfirm: '确定要清空聊天记录吗？',
     stopGenerating: '停止生成',
-    copySuccess: '消息已复制到剪贴板',
     modelSwitch: '模型额度已达上限，已自动切换至备用模型',
     generateReport: '生成完整数据报告',
     generatingReport: '正在生成报告...',

@@ -32,8 +32,6 @@ import eventDisplay from './eventDisplay';
 
 export default {
   common,
-  validation: common.validation,
-  autocomplete: common.autocomplete,
   formatters,
   upload,
   fileManager,
@@ -41,7 +39,6 @@ export default {
   stats,
   gallery,
   order,
-  receivables: order.receivables,
   product,
   salesperson,
   member,
@@ -57,7 +54,6 @@ export default {
   spaceAnalytics: spaceModule.spaceAnalytics,
   space: spaceModule.space,
   spaces: spaceModule.spaces,
-  salesTab: spaceModule.salesTab,
   salesSpaces: spaceModule.salesSpaces,
 
   // Expanded from misc.js
