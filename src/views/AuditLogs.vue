@@ -136,28 +136,20 @@
             </template>
 
             <template #footer>
-              <div v-if="pagination.totalPages > 1" class="flex items-center justify-between gap-3">
+              <div
+                v-if="pagination.totalPages > 1"
+                class="flex flex-wrap items-center justify-between gap-3"
+              >
                 <span class="text-sm text-(--text-secondary)">
                   {{
                     t('auditLogs.pagination', { page: pagination.page, total: pagination.totalPages })
                   }}
                 </span>
-                <div class="flex gap-2">
-                  <AppButton
-                    variant="secondary"
-                    size="sm"
-                    :text="t('common.prev')"
-                    :disabled="pagination.page <= 1"
-                    @click="goPage(pagination.page - 1)"
-                  />
-                  <AppButton
-                    variant="secondary"
-                    size="sm"
-                    :text="t('common.next')"
-                    :disabled="pagination.page >= pagination.totalPages"
-                    @click="goPage(pagination.page + 1)"
-                  />
-                </div>
+                <Pagination
+                  :current-page="pagination.page"
+                  :total-pages="pagination.totalPages"
+                  @change="goPage"
+                />
               </div>
             </template>
           </AppTable>
@@ -228,29 +220,18 @@
 
             <div
               v-if="pagination.totalPages > 1"
-              class="flex items-center justify-between gap-2 border-t border-(--border-color)/60 pt-3"
+              class="flex flex-wrap items-center justify-between gap-2 border-t border-(--border-color)/60 pt-3"
             >
               <span class="text-xs text-(--text-secondary)">
                 {{
                   t('auditLogs.pagination', { page: pagination.page, total: pagination.totalPages })
                 }}
               </span>
-              <div class="flex gap-2">
-                <AppButton
-                  variant="secondary"
-                  size="sm"
-                  :text="t('common.prev')"
-                  :disabled="pagination.page <= 1"
-                  @click="goPage(pagination.page - 1)"
-                />
-                <AppButton
-                  variant="secondary"
-                  size="sm"
-                  :text="t('common.next')"
-                  :disabled="pagination.page >= pagination.totalPages"
-                  @click="goPage(pagination.page + 1)"
-                />
-              </div>
+              <Pagination
+                :current-page="pagination.page"
+                :total-pages="pagination.totalPages"
+                @change="goPage"
+              />
             </div>
           </template>
         </div>
@@ -366,6 +347,7 @@ import AppSelect from '@/components/ui/Select.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import Modal from '@/components/ui/Modal.vue';
+import Pagination from '@/components/ui/Pagination.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import {

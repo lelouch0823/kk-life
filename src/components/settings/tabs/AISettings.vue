@@ -31,24 +31,16 @@
 
       <form class="space-y-6" @submit.prevent="saveSettings">
         <!-- API Provider URL -->
-        <div class="space-y-2">
-          <label class="text-primary text-sm font-medium">{{
-            t('settings.ai.apiUrl', 'API Base URL')
-          }}</label>
-          <div class="relative">
-            <AppInput
-              v-model="form.AI_API_URL"
-              type="url"
-              :disabled="!canSave"
-              placeholder="https://api.openai.com/v1"
-            />
-          </div>
-          <p class="text-secondary text-xs">
-            {{
-              t('settings.ai.apiUrlDesc', 'The base URL for the OpenAI-compatible API provider.')
-            }}
-          </p>
-        </div>
+        <AppInput
+          v-model="form.AI_API_URL"
+          :label="t('settings.ai.apiUrl', 'API Base URL')"
+          :hint="
+            t('settings.ai.apiUrlDesc', 'The base URL for the OpenAI-compatible API provider.')
+          "
+          type="url"
+          :disabled="!canSave"
+          placeholder="https://api.openai.com/v1"
+        />
 
         <!-- API Key：三态凭据控件（keep / replace / clear） -->
         <SecretFieldControl
@@ -101,35 +93,30 @@
           </div>
 
           <div class="pt-2">
-            <label class="text-primary text-xs font-medium">{{
-              t('settings.ai.healthWindow', 'Health Window')
-            }}</label>
             <AppInput
               v-model="form.AI_MODEL_HEALTH_WINDOW"
+              :label="t('settings.ai.healthWindow', 'Health Window')"
+              :hint="
+                t(
+                  'settings.ai.healthWindowHint',
+                  'Use 5-200 recent requests per model for failure/latency scoring.'
+                )
+              "
               :numeric="true"
               :disabled="!canSave || !dynamicFallbackEnabled"
               type="number"
               min="5"
               max="200"
               size="sm"
-              class="mt-1"
             />
-            <p class="mt-1 text-xs text-(--text-muted)">
-              {{
-                t(
-                  'settings.ai.healthWindowHint',
-                  'Use 5-200 recent requests per model for failure/latency scoring.'
-                )
-              }}
-            </p>
           </div>
         </AppCard>
 
         <!-- Models -->
         <div class="space-y-2">
-          <label class="text-primary text-sm font-medium">{{
+          <p class="text-sm font-medium text-(--text-main)">{{
             t('settings.ai.models', 'Model List')
-          }}</label>
+          }}</p>
           <p class="text-secondary text-xs">
             {{
               t(

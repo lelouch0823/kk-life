@@ -156,11 +156,11 @@
                 <span class="text-xs text-(--text-secondary)">{{
                   formatDomainEventType(log.event)
                 }}</span>
-                <span v-if="log.duration_ms" class="text-xs text-(--text-tertiary)">
+                <span v-if="log.duration_ms" class="text-xs text-(--text-muted)">
                   {{ log.duration_ms }}ms
                 </span>
               </div>
-              <p class="mt-1 text-xs text-(--text-tertiary)">
+              <p class="mt-1 text-xs text-(--text-muted)">
                 {{ formatDate(log.created_at) }}
                 <span v-if="log.attempt_number > 1" class="ml-2"> #{{ log.attempt_number }} </span>
               </p>
@@ -187,33 +187,17 @@
           </div>
         </div>
 
-        <!-- 分页 -->
-        <div v-if="logsTotal > logFilter.limit" class="flex items-center justify-between pt-2">
+        <!-- 分页（统一迁移至 Pagination 原语） -->
+        <div
+          v-if="totalLogPages > 1"
+          class="flex flex-wrap items-center justify-between gap-2 pt-2"
+        >
           <p class="text-xs text-(--text-secondary)">{{ t('common.total') }}: {{ logsTotal }}</p>
-          <div class="flex items-center gap-2">
-            <AppButton
-              variant="ghost"
-              size="sm"
-              :disabled="logFilter.offset === 0 || logsLoading"
-              @click="
-                logFilter.offset = Math.max(0, logFilter.offset - logFilter.limit);
-                loadLogs();
-              "
-            >
-              {{ t('common.prev') }}
-            </AppButton>
-            <AppButton
-              variant="ghost"
-              size="sm"
-              :disabled="logFilter.offset + logFilter.limit >= logsTotal || logsLoading"
-              @click="
-                logFilter.offset += logFilter.limit;
-                loadLogs();
-              "
-            >
-              {{ t('common.next') }}
-            </AppButton>
-          </div>
+          <Pagination
+            :current-page="currentLogPage"
+            :total-pages="totalLogPages"
+            @change="handleLogPageChange"
+          />
         </div>
       </div>
     </SettingsSection>
@@ -229,6 +213,7 @@ import { extractErrorMessage } from '@/utils/api-helpers';
 import SettingsSection from '@/components/settings/SettingsSection.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import Pagination from '@/components/ui/Pagination.vue';
 import Select from '@/components/ui/Select.vue';
 import { formatDate } from '@/utils/formatters';
 import { formatDomainEventType } from '@/utils/event-display';
@@ -262,6 +247,17 @@ const logFilterOptions = computed(() => [
   { value: '1', label: t('settings.webhooks.success', '成功') },
   { value: '0', label: t('settings.webhooks.failed', '失败') },
 ]);
+
+const currentLogPage = computed(() => Math.floor(logFilter.value.offset / logFilter.value.limit) + 1);
+const totalLogPages = computed(() =>
+  Math.max(1, Math.ceil(logsTotal.value / logFilter.value.limit))
+);
+
+function handleLogPageChange(page) {
+  if (logsLoading.value) return;
+  logFilter.value.offset = Math.max(0, (page - 1) * logFilter.value.limit);
+  loadLogs();
+}
 
 function formatWebhookEventList(events = []) {
   if (!events.length) return t('settings.webhooks.allEvents', '所有事件');
@@ -342,17 +338,24 @@ async function testWebhook(webhookId) {
     });
     const res = await response.json();
     if (res.success || res.data?.status) {
-      addToast(
-        t('settings.webhooks.testSuccess', '测试发送成功') +
+      addToast({
+        message:
+          t('settings.webhooks.testSuccess', '测试发送成功') +
           ` (${res.data?.status}, ${res.data?.duration}ms)`,
-        'success'
-      );
+        type: 'success',
+      });
       await loadLogs();
     } else {
-      addToast(res.error || t('settings.webhooks.testFailed', '测试发送失败'), 'error');
+      addToast({
+        message: res.error || t('settings.webhooks.testFailed', '测试发送失败'),
+        type: 'error',
+      });
     }
   } catch (err) {
-    addToast(extractErrorMessage(err, t('settings.webhooks.testFailed', '测试发送失败')), 'error');
+    addToast({
+      message: extractErrorMessage(err, t('settings.webhooks.testFailed', '测试发送失败')),
+      type: 'error',
+    });
   } finally {
     testingId.value = null;
   }
@@ -380,13 +383,22 @@ async function retryLog(logId) {
     });
     const res = await response.json();
     if (res.success) {
-      addToast(t('settings.webhooks.retrySuccess', '重试发送成功'), 'success');
+      addToast({
+        message: t('settings.webhooks.retrySuccess', '重试发送成功'),
+        type: 'success',
+      });
       await loadLogs();
     } else {
-      addToast(res.error || t('settings.webhooks.retryFailed', '重试发送失败'), 'error');
+      addToast({
+        message: res.error || t('settings.webhooks.retryFailed', '重试发送失败'),
+        type: 'error',
+      });
     }
   } catch (err) {
-    addToast(extractErrorMessage(err, t('settings.webhooks.retryFailed', '重试发送失败')), 'error');
+    addToast({
+      message: extractErrorMessage(err, t('settings.webhooks.retryFailed', '重试发送失败')),
+      type: 'error',
+    });
   } finally {
     retryingLogId.value = null;
   }

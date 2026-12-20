@@ -6,7 +6,7 @@
     <div
       class="flex items-center justify-between border-b border-(--border-color) bg-(--bg-muted) px-4 py-3"
     >
-      <h3 class="text-primary font-medium">{{ t('notification.title') }}</h3>
+      <h3 class="font-medium text-(--text-main)">{{ t('notification.title') }}</h3>
       <div class="flex items-center gap-2">
         <AppButton
           v-if="unreadCount > 0 && canWriteNotifications"
@@ -80,7 +80,7 @@
 
             <div class="min-w-0 flex-1">
               <p
-                class="text-primary truncate pr-4 text-sm font-medium"
+                class="truncate pr-4 text-sm font-medium text-(--text-main)"
                 :class="{ 'font-semibold': item.is_read === 0 }"
               >
                 {{ renderText(item.title) }}

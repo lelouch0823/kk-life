@@ -3,7 +3,7 @@
     <ManagementListShell :title="t('sidebar.files')" :description="t('fileManager.filesHeader')">
       <template #content>
         <div
-          class="relative flex min-h-[calc(100vh-8rem)] flex-col overflow-hidden"
+          class="relative flex min-h-[calc(100dvh-8rem)] flex-col overflow-hidden"
           @dragenter="onDragEnter"
           @dragleave="onDragLeave"
           @dragover="onDragOver"
@@ -36,7 +36,7 @@
             :can-delete-files="canDeleteFiles"
             :can-manage-folders="canManageFolders"
             :can-move-files="canMoveFiles"
-            @navigate="navigateTo"
+            @navigate="handleNavigateTo"
             @upload="handleFileSelect"
             @create-folder="openCreateFolderModal"
             @share-folder="openShareFolderModal"
@@ -61,10 +61,9 @@
           </div>
           <div v-else-if="error" class="flex flex-1 flex-col items-center justify-center p-6">
             <EmptyState
-              icon="inbox"
+              tone="danger"
               :title="t('common.operationFailed')"
               :description="error"
-              type="danger"
             >
               <template #action>
                 <AppButton
@@ -87,10 +86,12 @@
           >
             <div class="text-secondary flex items-center gap-4">
               <span>{{ t('fileManager.totalFiles', { count: displayedFiles.length }) }}</span>
-              <span>{{ t('fileManager.totalFolders', { count: displayedSubfolders.length }) }}</span>
+              <span v-if="canBrowseFolders">{{
+                t('fileManager.totalFolders', { count: displayedSubfolders.length })
+              }}</span>
             </div>
             <div v-if="displayedFiles.length > 0" class="hidden lg:block">
-              <label class="text-secondary flex cursor-pointer items-center gap-2 hover:text-primary">
+              <label class="text-secondary flex cursor-pointer items-center gap-2 hover:text-(--color-primary-text)">
                 <AppCheckbox
                   :checked="
                     displayedFiles.length > 0 && selectedIds.size === displayedFiles.length
@@ -122,12 +123,15 @@
             class="flex flex-1 flex-col"
             @contextmenu.prevent="openBackgroundContextMenu($event)"
           >
-            <!-- Subfolders -->
-            <div v-if="displayedSubfolders.length > 0" class="p-4 pb-0 lg:p-6 lg:pb-0">
+            <!-- Subfolders（按 folders:read 门控展示） -->
+            <div
+              v-if="canBrowseFolders && displayedSubfolders.length > 0"
+              class="p-4 pb-0 lg:p-6 lg:pb-0"
+            >
               <FolderGrid
                 :folders="displayedSubfolders"
                 :selected-ids="selectedIds"
-                @navigate="navigateTo"
+                @navigate="handleNavigateTo"
                 @delete="handleDeleteFolder"
                 @context-menu="(e, folder) => openContextMenu(e, folder, 'folder')"
               />
@@ -135,7 +139,7 @@
 
             <!-- Divider -->
             <div
-              v-if="displayedSubfolders.length > 0 && displayedFiles.length > 0"
+              v-if="canBrowseFolders && displayedSubfolders.length > 0 && displayedFiles.length > 0"
               class="m-4 h-px bg-(--border-color) lg:m-6"
             ></div>
 
@@ -146,7 +150,7 @@
               @click.self="clearSelection"
             >
               <h3
-                v-if="displayedSubfolders.length > 0"
+                v-if="canBrowseFolders && displayedSubfolders.length > 0"
                 class="text-secondary my-4 text-sm font-semibold lg:mt-6"
               >
                 {{ t('fileManager.filesHeader') }}
@@ -168,25 +172,43 @@
                 </template>
                 <template v-else>
                   <div class="grid grid-cols-2 gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                    <div
+                    <article
                       v-for="file in displayedFiles"
                       :key="file.id"
-                      role="checkbox"
-                      tabindex="0"
-                      :aria-checked="selectedIds.has(file.id)"
-                      :aria-label="file.originalName || file.name"
-                      class="group relative cursor-pointer rounded-xl border p-4 transition-all hover:-translate-y-1 hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
+                      class="kk-hover-lift group relative cursor-pointer rounded-xl border p-4 transition-[border-color,background-color,box-shadow,transform] hover:shadow-md"
                       :class="[
                         selectedIds.has(file.id)
                           ? 'border-primary bg-primary/10 ring-primary ring-1 dark:bg-primary/20'
                           : 'border-(--border-color) bg-(--bg-card) hover:border-(--border-hover)',
                       ]"
                       @click.stop="toggleSelect(file)"
-                      @keydown.enter.prevent="toggleSelect(file)"
-                      @keydown.space.prevent="toggleSelect(file)"
                       @dblclick="isImage(file) ? openPreview(file) : openInNewTab(file.url)"
                       @contextmenu.prevent.stop="openContextMenu($event, file, 'file')"
                     >
+                      <!-- 独立无障碍勾选控件（与内部预览按钮同级，杜绝 role="checkbox" 嵌套交互按钮） -->
+                      <div
+                        role="checkbox"
+                        tabindex="0"
+                        :aria-checked="selectedIds.has(file.id) ? 'true' : 'false'"
+                        :aria-label="file.originalName || file.name"
+                        class="absolute top-2.5 left-2.5 z-10 flex size-5 items-center justify-center rounded border transition-colors focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary))/40 focus:outline-none"
+                        :class="
+                          selectedIds.has(file.id)
+                            ? 'border-(--color-primary) bg-(--color-primary) text-(--text-inverse)'
+                            : 'border-(--border-control) bg-(--bg-card) opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                        "
+                        @click.stop="toggleSelect(file)"
+                        @keydown.enter.prevent.stop="toggleSelect(file)"
+                        @keydown.space.prevent.stop="toggleSelect(file)"
+                      >
+                        <AppIcon
+                          v-if="selectedIds.has(file.id)"
+                          name="check"
+                          class="size-3.5"
+                          aria-hidden="true"
+                        />
+                      </div>
+
                       <div class="flex flex-col items-center">
                         <div class="relative">
                           <AppImage
@@ -205,25 +227,29 @@
                           <AppButton
                             v-if="isImage(file)"
                             variant="white"
-                            size="sm"
-                            class="absolute right-1 bottom-3 !size-7 rounded-full !px-0 opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [&_span]:contents"
+                            size="xs"
+                            shape="circle"
+                            icon-only
+                            class="absolute right-1 bottom-3 opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
                             :aria-label="t('fileManager.preview')"
                             :title="t('fileManager.preview')"
                             @click.stop="openPreview(file)"
                           >
-                            <AppIcon name="eye" class="size-4" />
+                            <template #icon-left>
+                              <AppIcon name="eye" class="size-4" />
+                            </template>
                           </AppButton>
                         </div>
 
                         <div
-                          class="text-primary w-full truncate px-2 text-center text-sm font-medium"
+                          class="w-full truncate px-2 text-center text-sm font-medium text-(--text-main)"
                           :title="file.originalName || file.name"
                         >
                           {{ file.originalName || file.name }}
                         </div>
                         <div class="text-secondary mt-1 text-xs">{{ formatSize(file.size) }}</div>
                       </div>
-                    </div>
+                    </article>
                   </div>
                 </template>
               </div>
@@ -336,7 +362,8 @@ import {
   onWatcherCleanup,
   h,
 } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
+import { useKeepAliveRouteQuery } from '@/composables/useRouteQueryScope';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -406,13 +433,19 @@ const {
 
 const { searchQuery, searchResults } = useSearch();
 const route = useRoute();
+const router = useRouter();
+const routeQueryScope = useKeepAliveRouteQuery({
+  routePath: '/admin/files',
+  route,
+  router,
+});
 
-watch(
-  () => route?.query?.q,
+// SOTA: 仅在文件管理视图活跃且路径匹配时同步 ?q=，杜绝离开后清空全局 searchQuery 或被他页 ?q= 触发后台搜索
+routeQueryScope.watchQueryParam(
+  'q',
   (q) => {
-    const value = typeof q === 'string' ? q : '';
-    if (value !== searchQuery.value) {
-      searchQuery.value = value;
+    if (q !== searchQuery.value) {
+      searchQuery.value = q;
     }
   },
   { immediate: true }
@@ -420,6 +453,7 @@ watch(
 
 // Computed Data（统一经 files-ops adapter 归一普通列表与全局搜索响应）
 const displayedSubfolders = computed(() => {
+  if (!canBrowseFolders.value) return [];
   if (!searchQuery.value) return subfolders.value;
   const query = searchQuery.value.toLowerCase();
   return subfolders.value.filter((f) => String(f.name || '').toLowerCase().includes(query));
@@ -470,6 +504,11 @@ const stepPreview = (delta) => {
 
 const { selectedIds, toggleSelect, selectAll, clearSelection } = useFileSelection(displayedFiles);
 const { navigateTo } = useFileNavigation(loadFolderData, clearSelection);
+
+const handleNavigateTo = (folderId) => {
+  if (folderId && !canBrowseFolders.value) return;
+  navigateTo(folderId);
+};
 
 const handleFilesDropped = (droppedFiles) => {
   addFiles(droppedFiles, currentFolder.value?.id);
@@ -697,32 +736,36 @@ const detachClickOutside = () => {
   clickOutsideAttached = false;
 };
 
-const syncPermissions = () => {
-  loadPermissions()
-    .then(() => {
-      canWriteFiles.value = hasPermission('files:write');
-      canDeleteFiles.value = hasPermission('files:delete');
-      canBrowseFolders.value = hasPermission('folders:read');
-      canManageFolders.value = hasPermission('folders:write');
-      canDeleteFolders.value = hasPermission('folders:delete');
-      canMoveFiles.value = canWriteFiles.value && canBrowseFolders.value;
-    })
-    .catch(console.error);
+const syncPermissions = async () => {
+  try {
+    await loadPermissions();
+    canWriteFiles.value = hasPermission('files:write');
+    canDeleteFiles.value = hasPermission('files:delete');
+    canBrowseFolders.value = hasPermission('folders:read');
+    canManageFolders.value = hasPermission('folders:write');
+    canDeleteFolders.value = hasPermission('folders:delete');
+    canMoveFiles.value = canWriteFiles.value && canBrowseFolders.value;
+  } catch (err) {
+    console.error(err);
+  }
 };
 
 useKeepAliveRefresh({
   topics: ['files'],
-  load: (isInitial) => {
-    syncPermissions();
+  load: async (isInitial) => {
+    // 严格先水合权限再发起列表加载，确保无 folders:read 角色前置跳过目录树与 /folders 请求零 403
+    await syncPermissions();
     pendingUploadRefresh = false;
-    loadFolderData(isInitial ? null : currentFolder.value?.id);
+    const targetFolderId = isInitial || !canBrowseFolders.value ? null : currentFolder.value?.id;
+    await loadFolderData(targetFolderId);
   },
   onActivate: () => {
     isViewActive.value = true;
     attachClickOutside();
     if (pendingUploadRefresh) {
       pendingUploadRefresh = false;
-      loadFolderData(currentFolder.value?.id, { silent: true });
+      const targetFolderId = canBrowseFolders.value ? currentFolder.value?.id : null;
+      loadFolderData(targetFolderId, { silent: true });
     }
   },
   onDeactivate: () => {

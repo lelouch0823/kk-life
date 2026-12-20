@@ -56,7 +56,7 @@
           <p class="text-(--text-secondary)">
             {{ t('product.import.preprocess.normalized_rows', '清洗归一化') }}
           </p>
-          <p class="text-primary mt-1 font-semibold">{{ preprocessStats.normalizedRows }}</p>
+          <p class="mt-1 font-semibold text-(--text-main)">{{ preprocessStats.normalizedRows }}</p>
         </div>
       </div>
 
@@ -81,7 +81,7 @@
     <!-- Progress Bar -->
     <div v-if="loading" class="mt-4 border-t border-(--border-color) pt-3">
       <div class="mb-1 flex justify-between text-xs">
-        <span class="text-primary">
+        <span class="text-(--color-primary-text)">
           {{
             t('product.import.importing', {
               current: importStats.processed,

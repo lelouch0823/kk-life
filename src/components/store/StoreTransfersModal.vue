@@ -101,25 +101,27 @@
 
         <form class="space-y-3" @submit.prevent="handleCreateTransfer">
           <div v-if="variantOptions.length > 0">
-            <label class="mb-1 block text-xs font-medium text-(--text-secondary)">
-              {{ t('member.storeInventorySelectVariant', '选择商品规格') }}
-            </label>
-            <Select v-model="createForm.variantId" :options="variantOptions" size="sm" />
+            <Select
+              v-model="createForm.variantId"
+              :label="t('member.storeInventorySelectVariant', '选择商品规格')"
+              :options="variantOptions"
+              size="sm"
+            />
           </div>
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label class="mb-1 block text-xs font-medium text-(--text-secondary)">
-                {{ t('member.transferFromStore', '调出门店') }}
-              </label>
-              <Select v-model="createForm.fromStoreId" :options="storeSelectOptions" size="sm" />
-            </div>
-            <div>
-              <label class="mb-1 block text-xs font-medium text-(--text-secondary)">
-                {{ t('member.transferToStore', '调入门店') }}
-              </label>
-              <Select v-model="createForm.toStoreId" :options="storeSelectOptions" size="sm" />
-            </div>
+            <Select
+              v-model="createForm.fromStoreId"
+              :label="t('member.transferFromStore', '调出门店')"
+              :options="storeSelectOptions"
+              size="sm"
+            />
+            <Select
+              v-model="createForm.toStoreId"
+              :label="t('member.transferToStore', '调入门店')"
+              :options="storeSelectOptions"
+              size="sm"
+            />
             <AppInput
               v-model="createForm.quantity"
               type="number"

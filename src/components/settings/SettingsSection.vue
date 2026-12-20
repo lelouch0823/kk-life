@@ -1,17 +1,17 @@
 <template>
   <div
-    class="min-w-0 overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card transition-all hover:shadow-md"
+    class="min-w-0 overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card transition-shadow hover:shadow-md"
   >
     <div class="border-b border-(--border-color) bg-(--bg-muted) px-4 py-3.5 sm:px-6 sm:py-4">
       <div class="flex flex-wrap items-center gap-3">
         <div
           v-if="icon"
-          class="text-primary flex size-10 shrink-0 items-center justify-center rounded-lg bg-(--color-primary-bg)"
+          class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-(--color-primary-bg) text-(--color-primary-text)"
         >
           <AppIcon :name="icon" class="size-5" />
         </div>
         <div class="min-w-0 flex-1">
-          <h3 class="text-primary text-base font-semibold">{{ title }}</h3>
+          <h3 class="text-base font-semibold text-(--text-main)">{{ title }}</h3>
           <p v-if="description" class="text-secondary text-sm">{{ description }}</p>
         </div>
         <div v-if="$slots.action" class="shrink-0 sm:ml-auto">

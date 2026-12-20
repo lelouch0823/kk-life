@@ -37,35 +37,27 @@
         @update:model-value="emitField('series', $event)"
       />
       <!-- 货币选择器 -->
-      <div>
-        <label class="mb-1.5 block text-sm font-medium text-(--text-main)">{{
-          t('product.form.currency', 'Currency')
-        }}</label>
-        <Select
-          data-testid="currency-select"
-          :model-value="form.currency"
-          :options="currencySelectOptions"
-          size="sm"
-          @update:model-value="emitField('currency', $event)"
-        />
-      </div>
+      <Select
+        data-testid="currency-select"
+        :label="t('product.form.currency', 'Currency')"
+        :model-value="form.currency"
+        :options="currencySelectOptions"
+        size="sm"
+        @update:model-value="emitField('currency', $event)"
+      />
     </div>
 
     <!-- 分类 + SPU + Slug -->
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-      <div>
-        <label class="mb-1.5 block text-xs font-medium text-(--text-secondary)">{{
-          t('product.form.category')
-        }}</label>
-        <Select
-          data-testid="product-form-category"
-          :model-value="form.category"
-          :options="productCategorySelectOptions"
-          :placeholder="t('product.form.category_placeholder')"
-          size="sm"
-          @update:model-value="emitField('category', $event)"
-        />
-      </div>
+      <Select
+        data-testid="product-form-category"
+        :label="t('product.form.category')"
+        :model-value="form.category"
+        :options="productCategorySelectOptions"
+        :placeholder="t('product.form.category_placeholder')"
+        size="sm"
+        @update:model-value="emitField('category', $event)"
+      />
       <AppInput
         :model-value="form.spu"
         data-testid="product-form-spu"

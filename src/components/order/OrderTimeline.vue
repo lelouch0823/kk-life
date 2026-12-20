@@ -48,7 +48,7 @@
             </div>
 
             <!-- 创建 -->
-            <p v-if="item.actionType === 'created'" class="text-primary text-sm">
+            <p v-if="item.actionType === 'created'" class="text-sm text-(--text-main)">
               {{ t('order.timeline.created') }}
             </p>
 
@@ -56,7 +56,7 @@
             <div v-else-if="item.actionType === 'field_updated'">
               <div class="space-y-3">
                 <div v-for="(update, idx) in item.updates" :key="idx" class="text-sm">
-                  <p class="text-primary font-medium">
+                  <p class="font-medium text-(--text-main)">
                     <span v-if="['files', 'images'].includes(update.fieldName)">{{
                       t('order.timeline.imagesUpdated')
                     }}</span>
@@ -109,7 +109,7 @@
 
             <!-- 图片更新 -->
             <div v-else-if="item.actionType === 'files_updated'" class="text-sm">
-              <p class="text-primary font-medium">{{ t('order.timeline.imagesUpdated') }}</p>
+              <p class="font-medium text-(--text-main)">{{ t('order.timeline.imagesUpdated') }}</p>
               <div class="mt-1 flex items-center gap-2 text-xs">
                 <span class="text-danger/60 line-through">{{
                   formatImageCount(item.oldValue)
@@ -126,7 +126,7 @@
             </div>
 
             <!-- 状态变更 -->
-            <p v-else-if="item.actionType === 'status_changed'" class="text-primary text-sm">
+            <p v-else-if="item.actionType === 'status_changed'" class="text-sm text-(--text-main)">
               {{ t('order.timeline.statusChanged') }}
               <StatusBadge :variant="getStatusVariant(item.newValue)" size="sm" class="ml-1">
                 {{ formatOrderStatusValue(item.newValue) }}
@@ -139,7 +139,7 @@
             </p>
 
             <!-- 留言 -->
-            <p v-else class="text-primary text-sm wrap-break-word whitespace-pre-wrap">
+            <p v-else class="text-sm wrap-break-word whitespace-pre-wrap text-(--text-main)">
               {{ item.comment }}
             </p>
           </div>
@@ -369,7 +369,7 @@ const iconClasses = {
 
 // 操作人颜色
 const actorTypeColor = (type) => {
-  return type === 'admin' ? 'text-info' : 'text-primary';
+  return type === 'admin' ? 'text-info' : 'text-(--text-main)';
 };
 
 // 获取字段标签

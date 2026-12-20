@@ -85,7 +85,7 @@
             <!-- Info -->
             <div class="min-w-0 flex-1">
               <h4
-                class="text-primary truncate font-semibold group-hover:text-(--color-primary-hover)"
+                class="truncate font-semibold text-(--text-main) group-hover:text-(--color-primary-text)"
               >
                 {{ sub.name }}
               </h4>

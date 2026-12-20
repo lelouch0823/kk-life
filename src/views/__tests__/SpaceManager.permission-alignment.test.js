@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   deleteSpace: vi.fn(),
   loadPermissions: vi.fn(),
   hasPermission: vi.fn(),
-  routeQuery: {},
+  route: null,
   routerReplace: vi.fn(),
 }));
 
@@ -41,10 +41,15 @@ vi.mock('@/composables/useI18n', () => ({
   }),
 }));
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: mocks.routeQuery, path: '/admin/spaces' }),
-  useRouter: () => ({ replace: mocks.routerReplace }),
-}));
+vi.mock('vue-router', async () => {
+  const { reactive } = await import('vue');
+  const route = reactive({ query: {}, path: '/admin/spaces' });
+  mocks.route = route;
+  return {
+    useRoute: () => route,
+    useRouter: () => ({ replace: mocks.routerReplace }),
+  };
+});
 
 describe('SpaceManager permission alignment', () => {
   beforeEach(() => {
@@ -57,7 +62,8 @@ describe('SpaceManager permission alignment', () => {
     mocks.deleteSpace.mockResolvedValue(true);
     mocks.loadPermissions.mockResolvedValue([]);
     mocks.hasPermission.mockImplementation((permission) => permission === 'spaces:manage');
-    mocks.routeQuery = {};
+    mocks.route.path = '/admin/spaces';
+    mocks.route.query = {};
   });
 
   function createWrapper() {
@@ -106,7 +112,7 @@ describe('SpaceManager permission alignment', () => {
   });
 
   it('opens the queried space detail when the spaces list contains that id', async () => {
-    mocks.routeQuery = { id: 'space-2' };
+    mocks.route.query = { id: 'space-2' };
     mockSpaces.value = [
       { id: 'space-1', template: 'custom', name: 'Space One' },
       { id: 'space-2', template: 'custom', name: 'Space Two' },
@@ -119,7 +125,7 @@ describe('SpaceManager permission alignment', () => {
   });
 
   it('clears the query-driven space id after dismissing the detail modal', async () => {
-    mocks.routeQuery = { id: 'space-2', tab: 'linked' };
+    mocks.route.query = { id: 'space-2', tab: 'linked' };
     mockSpaces.value = [{ id: 'space-2', template: 'custom', name: 'Space Two' }];
 
     const wrapper = createWrapper();
@@ -132,5 +138,19 @@ describe('SpaceManager permission alignment', () => {
       path: '/admin/spaces',
       query: { tab: 'linked' },
     });
+  });
+
+  it('isolates ?id= query changes when Keep-Alive route leaves /admin/spaces', async () => {
+    mockSpaces.value = [{ id: 'space-2', template: 'custom', name: 'Space Two' }];
+    const wrapper = createWrapper();
+    await flushPromises();
+    mocks.routerReplace.mockClear();
+
+    mocks.route.path = '/admin/orders';
+    mocks.route.query = { id: 'space-2' };
+    await flushPromises();
+
+    expect(wrapper.vm.selectedSpace).toBeNull();
+    expect(mocks.routerReplace).not.toHaveBeenCalled();
   });
 });

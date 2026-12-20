@@ -80,7 +80,7 @@
 
     <!-- Quantity Cell -->
     <template #cell-quantity="{ value }">
-      <span class="text-primary font-mono font-medium">{{ value || 1 }}</span>
+      <span class="font-mono font-medium text-(--text-main)">{{ value || 1 }}</span>
     </template>
 
     <!-- Salesperson Cell -->

@@ -56,22 +56,17 @@
                   </p>
                 </div>
               </div>
-              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input
-                  v-model="channels.wechat_work.enabled"
-                  type="checkbox"
-                  :disabled="!canSave"
-                  class="peer sr-only"
-                  :aria-label="t('settings.notifications.wechatWork', '企业微信')"
-                />
-                <div
-                  class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
-                />
-              </label>
+              <AppSwitch
+                v-model="channels.wechat_work.enabled"
+                size="sm"
+                :disabled="!canSave"
+                :aria-label="t('settings.notifications.wechatWork', '企业微信')"
+              />
             </div>
             <AppInput
               v-model="channels.wechat_work.url"
               :disabled="!canSave"
+              :aria-label="`${t('settings.notifications.wechatWork', '企业微信')} Webhook URL`"
               :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
               type="url"
             />
@@ -99,22 +94,17 @@
                   </p>
                 </div>
               </div>
-              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input
-                  v-model="channels.dingtalk.enabled"
-                  type="checkbox"
-                  :disabled="!canSave"
-                  class="peer sr-only"
-                  :aria-label="t('settings.notifications.dingtalk', '钉钉')"
-                />
-                <div
-                  class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
-                />
-              </label>
+              <AppSwitch
+                v-model="channels.dingtalk.enabled"
+                size="sm"
+                :disabled="!canSave"
+                :aria-label="t('settings.notifications.dingtalk', '钉钉')"
+              />
             </div>
             <AppInput
               v-model="channels.dingtalk.url"
               :disabled="!canSave"
+              :aria-label="`${t('settings.notifications.dingtalk', '钉钉')} Webhook URL`"
               :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
               type="url"
             />
@@ -127,7 +117,7 @@
             <div class="flex items-center justify-between gap-3">
               <div class="flex min-w-0 flex-1 items-center gap-3">
                 <div
-                  class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-primary-bg) text-primary"
+                  class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-primary-bg) text-(--color-primary-text)"
                 >
                   <AppIcon name="paper-airplane" class="size-5" />
                 </div>
@@ -140,22 +130,17 @@
                   </p>
                 </div>
               </div>
-              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input
-                  v-model="channels.feishu.enabled"
-                  type="checkbox"
-                  :disabled="!canSave"
-                  class="peer sr-only"
-                  :aria-label="t('settings.notifications.feishu', '飞书')"
-                />
-                <div
-                  class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
-                />
-              </label>
+              <AppSwitch
+                v-model="channels.feishu.enabled"
+                size="sm"
+                :disabled="!canSave"
+                :aria-label="t('settings.notifications.feishu', '飞书')"
+              />
             </div>
             <AppInput
               v-model="channels.feishu.url"
               :disabled="!canSave"
+              :aria-label="`${t('settings.notifications.feishu', '飞书')} Webhook URL`"
               :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
               type="url"
             />
@@ -181,22 +166,17 @@
                   </p>
                 </div>
               </div>
-              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input
-                  v-model="channels.generic.enabled"
-                  type="checkbox"
-                  :disabled="!canSave"
-                  class="peer sr-only"
-                  :aria-label="t('settings.notifications.generic', '自定义 Webhook')"
-                />
-                <div
-                  class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
-                />
-              </label>
+              <AppSwitch
+                v-model="channels.generic.enabled"
+                size="sm"
+                :disabled="!canSave"
+                :aria-label="t('settings.notifications.generic', '通用 Webhook')"
+              />
             </div>
             <AppInput
               v-model="channels.generic.url"
               :disabled="!canSave"
+              :aria-label="`${t('settings.notifications.generic', '通用 Webhook')} Webhook URL`"
               :placeholder="t('settings.notifications.webhookUrlPlaceholder', '输入 Webhook URL')"
               type="url"
             />
@@ -239,32 +219,22 @@
                 </p>
               </div>
             </div>
-            <label class="relative inline-flex shrink-0 cursor-pointer items-center">
-              <input
-                v-model="emailConfig.enabled"
-                type="checkbox"
-                :disabled="!canSave"
-                class="peer sr-only"
-                :aria-label="t('settings.notifications.emailTitle', '邮件通知')"
-              />
-              <div
-                class="peer h-5 w-9 rounded-full bg-(--border-color) transition-colors after:absolute after:top-[2px] after:left-[2px] after:size-4 after:rounded-full after:bg-(--bg-card) after:shadow-sm after:transition-all peer-checked:bg-(--color-primary) peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 peer-disabled:opacity-50"
-              />
-            </label>
-          </div>
-          <div class="space-y-1">
-            <label class="text-secondary text-xs font-medium">
-              {{ t('settings.notifications.emailFrom', '发件人地址') }}
-            </label>
-            <AppInput
-              v-model="emailConfig.from"
+            <AppSwitch
+              v-model="emailConfig.enabled"
+              size="sm"
               :disabled="!canSave"
-              :placeholder="
-                t('settings.notifications.emailFromPlaceholder', '如: noreply@your-domain.com')
-              "
-              type="email"
+              :aria-label="t('settings.notifications.emailTitle', '邮件通知')"
             />
           </div>
+          <AppInput
+            v-model="emailConfig.from"
+            :label="t('settings.notifications.emailFrom', '发件人地址')"
+            :disabled="!canSave"
+            :placeholder="
+              t('settings.notifications.emailFromPlaceholder', '如: noreply@your-domain.com')
+            "
+            type="email"
+          />
         </AppCard>
       </div>
 
@@ -325,6 +295,7 @@ import { useSettingsForm } from '@/composables/useSettingsForm';
 import SettingsSection from '@/components/settings/SettingsSection.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import AppSwitch from '@/components/ui/AppSwitch.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 

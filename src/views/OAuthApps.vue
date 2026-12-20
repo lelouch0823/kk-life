@@ -251,10 +251,10 @@
             :placeholder="t('oauth.form.descriptionPlaceholder')"
             size="sm"
           />
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
+          <fieldset class="space-y-1">
+            <legend class="mb-1 block text-xs font-medium text-(--text-secondary)">{{
               t('oauth.redirectUris')
-            }}</label>
+            }}</legend>
             <div class="space-y-1">
               <div
                 v-for="(_uri, idx) in form.redirectUris"
@@ -263,6 +263,7 @@
               >
                 <AppInput
                   v-model="form.redirectUris[idx]"
+                  :aria-label="`${t('oauth.redirectUris')} ${idx + 1}`"
                   :disabled="Boolean(createdSecret)"
                   type="url"
                   class="flex-1"
@@ -285,17 +286,17 @@
                 v-if="!createdSecret"
                 variant="ghost"
                 size="sm"
-                class="!h-auto !p-0 text-xs text-(--color-primary) hover:underline"
+                class="!h-auto !p-0 text-xs text-(--color-primary-text) hover:underline"
                 @click="form.redirectUris.push('')"
               >
                 + {{ t('oauth.redirectUris') }}
               </AppButton>
             </div>
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
+          </fieldset>
+          <fieldset>
+            <legend class="mb-1 block text-xs font-medium text-(--text-secondary)">{{
               t('oauth.scopes')
-            }}</label>
+            }}</legend>
             <div class="flex flex-wrap gap-2">
               <label
                 v-for="scope in availableScopes"
@@ -310,7 +311,7 @@
                 {{ scope }}
               </label>
             </div>
-          </div>
+          </fieldset>
           <label
             v-if="editingClient"
             class="inline-flex cursor-pointer items-center gap-2 text-sm text-(--text-main)"

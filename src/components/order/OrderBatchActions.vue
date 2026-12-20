@@ -1,7 +1,7 @@
 <template>
   <FloatingSelectionBar :visible="selectedCount > 0">
     <template #summary>
-      <span class="text-primary text-sm font-medium">
+      <span class="text-sm font-medium text-(--color-primary-text)">
         {{ t('order.manage.selectedCount', { count: selectedCount }) }}
       </span>
       <AppButton variant="link" size="sm" @click="$emit('cancel')">
@@ -50,52 +50,52 @@
     <!-- 分隔线 -->
     <div class="h-6 w-px bg-(--border-color)" />
 
-    <!-- 批量变更状态下拉 -->
-    <div ref="statusDropdownRef" class="relative">
-      <AppButton
-        variant="outline"
-        :disabled="processing"
-        class="shadow-lg"
-        @click="showStatusDropdown = !showStatusDropdown"
-      >
-        <template #icon-left>
-          <AppIcon name="arrows-up-down" class="size-4" />
-        </template>
-        {{ t('order.manage.batchChangeStatus') }}
-        <template #icon-right>
-          <AppIcon name="chevron-down" class="size-3" />
-        </template>
-      </AppButton>
-
-      <!-- 下拉菜单 -->
-      <Transition
-        enter-active-class="transition duration-150 ease-out"
-        enter-from-class="opacity-0 scale-95"
-        enter-to-class="opacity-100 scale-100"
-        leave-active-class="transition duration-100 ease-in"
-        leave-from-class="opacity-100 scale-100"
-        leave-to-class="opacity-0 scale-95"
-      >
-        <div
-          v-if="showStatusDropdown"
-          class="absolute bottom-full left-0 mb-2 w-48 rounded-xl border border-(--border-color) bg-(--bg-card) py-1 shadow-xl"
+    <!-- 批量变更状态下拉（统一迁移至 DropdownMenu 原语） -->
+    <DropdownMenu
+      ref="statusDropdownRef"
+      placement="top-start"
+      :disabled="processing"
+      :aria-label="t('order.manage.batchChangeStatus')"
+      menu-class="w-48"
+    >
+      <template #trigger="{ open, triggerAttrs }">
+        <AppButton
+          variant="outline"
+          :disabled="processing"
+          class="shadow-lg"
+          v-bind="triggerAttrs"
         >
-          <AppButton
-            v-for="statusOption in statusOptions"
-            :key="statusOption.value"
-            variant="ghost"
-            size="sm"
-            class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-(--bg-hover)"
-            :class="{ 'text-(--text-muted)': statusOption.disabled }"
-            :disabled="statusOption.disabled"
-            @click="handleStatusSelect(statusOption.value)"
-          >
-            <span class="size-2 rounded-full" :class="statusOption.colorClass" />
-            {{ statusOption.label }}
-          </AppButton>
-        </div>
-      </Transition>
-    </div>
+          <template #icon-left>
+            <AppIcon name="arrows-up-down" class="size-4" />
+          </template>
+          {{ t('order.manage.batchChangeStatus') }}
+          <template #icon-right>
+            <AppIcon
+              name="chevron-down"
+              class="size-3 transition-transform duration-150 motion-reduce:transition-none"
+              :class="{ 'rotate-180': open }"
+            />
+          </template>
+        </AppButton>
+      </template>
+
+      <template #default="{ close }">
+        <AppButton
+          v-for="statusOption in statusOptions"
+          :key="statusOption.value"
+          role="menuitem"
+          variant="ghost"
+          size="sm"
+          class="flex min-h-9 w-full !justify-start gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-(--bg-hover)"
+          :class="{ 'text-(--text-muted)': statusOption.disabled }"
+          :disabled="statusOption.disabled"
+          @click="handleStatusSelect(statusOption.value, close)"
+        >
+          <span class="size-2 shrink-0 rounded-full" :class="statusOption.colorClass" />
+          <span>{{ statusOption.label }}</span>
+        </AppButton>
+      </template>
+    </DropdownMenu>
 
     <!-- 批量导出 -->
     <AppButton
@@ -129,10 +129,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue';
+import { ref, computed, onDeactivated } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import DropdownMenu from '@/components/ui/DropdownMenu.vue';
 import FloatingSelectionBar from '@/design-system/composed/FloatingSelectionBar.vue';
 import { getStatusDotClass } from '@/design-system/toneContract';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
@@ -161,7 +162,6 @@ const emit = defineEmits(['action', 'cancel', 'changeStatus']);
 
 const { t } = useI18n();
 
-const showStatusDropdown = ref(false);
 const statusDropdownRef = ref(null);
 
 // 状态选项（带颜色标识）—— 颜色统一走 tone-contract，
@@ -203,36 +203,12 @@ const statusOptions = computed(() => {
   return normalizedOptions;
 });
 
-const handleStatusSelect = (status) => {
-  showStatusDropdown.value = false;
+const handleStatusSelect = (status, closeMenu) => {
+  closeMenu?.();
   emit('changeStatus', status);
 };
 
-// 点击外部关闭下拉菜单（Keep-Alive 场景成对启停监听，防止失活后残留全局事件监听）
-const handleClickOutside = (event) => {
-  if (statusDropdownRef.value && !statusDropdownRef.value.contains(event.target)) {
-    showStatusDropdown.value = false;
-  }
-};
-
-let listeningOutsideClick = false;
-const attachOutsideClickListener = () => {
-  if (listeningOutsideClick) return;
-  listeningOutsideClick = true;
-  document.addEventListener('click', handleClickOutside);
-};
-
-const detachOutsideClickListener = () => {
-  if (!listeningOutsideClick) return;
-  listeningOutsideClick = false;
-  document.removeEventListener('click', handleClickOutside);
-};
-
-onMounted(attachOutsideClickListener);
-onActivated(attachOutsideClickListener);
 onDeactivated(() => {
-  showStatusDropdown.value = false;
-  detachOutsideClickListener();
+  statusDropdownRef.value?.close?.(false);
 });
-onUnmounted(detachOutsideClickListener);
 </script>

@@ -9,43 +9,31 @@
   >
     <div class="space-y-4">
       <!-- 分类名称 -->
-      <div>
-        <label class="mb-1 block text-sm font-medium text-(--text-main)">
-          {{ t('product.form.name') }}
-        </label>
-        <AppInput
-          v-model="form.name"
-          :placeholder="t('product.categoryTree.name_placeholder')"
-          :error="nameError"
-          autofocus
-        />
-      </div>
+      <AppInput
+        v-model="form.name"
+        :label="t('product.form.name')"
+        :placeholder="t('product.categoryTree.name_placeholder')"
+        :error="nameError"
+        autofocus
+      />
 
       <!-- 父分类选择 -->
-      <div>
-        <label class="mb-1 block text-sm font-medium text-(--text-main)">
-          {{ t('product.categoryTree.parent') }}
-        </label>
-        <Select
-          v-model="form.parent_id"
-          :options="[{ value: null, label: t('product.categoryTree.root') }, ...selectableParentOptions]"
-          size="sm"
-        />
-      </div>
+      <Select
+        v-model="form.parent_id"
+        :label="t('product.categoryTree.parent')"
+        :options="[{ value: null, label: t('product.categoryTree.root') }, ...selectableParentOptions]"
+        size="sm"
+      />
 
       <!-- 排序 -->
-      <div>
-        <label class="mb-1 block text-sm font-medium text-(--text-main)">
-          {{ t('product.categoryTree.sort_order') }}
-        </label>
-        <AppInput
-          v-model="form.sort_order"
-          type="number"
-          numeric
-          min="0"
-          :error="sortOrderError"
-        />
-      </div>
+      <AppInput
+        v-model="form.sort_order"
+        :label="t('product.categoryTree.sort_order')"
+        type="number"
+        numeric
+        min="0"
+        :error="sortOrderError"
+      />
     </div>
 
     <template #footer>

@@ -2,7 +2,7 @@
   <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
     <!-- 标题栏 -->
     <div class="mb-4 flex items-center justify-between gap-2">
-      <h3 class="text-primary text-sm font-medium">{{ t('order.payment.title') }}</h3>
+      <h3 class="text-sm font-medium text-(--text-main)">{{ t('order.payment.title') }}</h3>
       <div v-if="canManage" class="flex items-center gap-3">
         <AppButton
           v-if="!showAddForm && refundableAmount > 0"
@@ -31,7 +31,7 @@
     <div class="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.orderAmount') }}</div>
-        <div data-testid="payment-order-amount" class="text-primary mt-1 text-lg font-semibold tabular-nums">
+        <div data-testid="payment-order-amount" class="mt-1 text-lg font-semibold text-(--text-main) tabular-nums">
           {{ formatCurrency(safeSummary.orderAmount) }}
         </div>
       </div>
@@ -43,7 +43,7 @@
       </div>
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.refundable') }}</div>
-        <div data-testid="payment-refundable" class="text-primary mt-1 text-lg font-semibold tabular-nums">
+        <div data-testid="payment-refundable" class="mt-1 text-lg font-semibold text-(--text-main) tabular-nums">
           {{ formatCurrency(refundableAmount) }}
         </div>
       </div>
@@ -83,67 +83,52 @@
       <div
         data-testid="payment-form-title"
         class="mb-3 text-sm font-medium"
-        :class="formMode === 'refund' ? 'text-danger' : 'text-primary'"
+        :class="formMode === 'refund' ? 'text-danger' : 'text-(--text-main)'"
       >
         {{ formMode === 'refund' ? t('order.payment.refundTitle') : t('order.payment.addPayment') }}
       </div>
       <div class="space-y-3">
         <!-- 金额 -->
-        <div>
-          <label class="mb-1 block text-xs text-(--text-secondary)">
-            {{ t('order.payment.amount') }} <span class="text-danger">*</span>
-          </label>
-          <AppInput
-            v-model="form.amount"
-            data-testid="payment-amount-input"
-            type="number"
-            inputmode="decimal"
-            numeric
-            min="0"
-            step="0.01"
-            :placeholder="t('order.payment.amountPlaceholder')"
-            size="sm"
-          />
-        </div>
+        <AppInput
+          v-model="form.amount"
+          :label="t('order.payment.amount')"
+          required
+          data-testid="payment-amount-input"
+          type="number"
+          inputmode="decimal"
+          numeric
+          min="0"
+          step="0.01"
+          :placeholder="t('order.payment.amountPlaceholder')"
+          size="sm"
+        />
 
         <!-- 付款方式 -->
-        <div>
-          <label class="mb-1 block text-xs text-(--text-secondary)">
-            {{ t('order.payment.method') }}
-          </label>
-          <Select
-            v-model="form.method"
-            :options="paymentMethods"
-            size="sm"
-          />
-        </div>
+        <Select
+          v-model="form.method"
+          :label="t('order.payment.method')"
+          :options="paymentMethods"
+          size="sm"
+        />
 
         <!-- 参考编号 -->
-        <div>
-          <label class="mb-1 block text-xs text-(--text-secondary)">
-            {{ t('order.payment.referenceNo') }}
-          </label>
-          <AppInput
-            v-model="form.referenceNo"
-            type="text"
-            :placeholder="t('order.payment.referenceNoPlaceholder')"
-            size="sm"
-          />
-        </div>
+        <AppInput
+          v-model="form.referenceNo"
+          :label="t('order.payment.referenceNo')"
+          type="text"
+          :placeholder="t('order.payment.referenceNoPlaceholder')"
+          size="sm"
+        />
 
         <!-- 备注 -->
-        <div>
-          <label class="mb-1 block text-xs text-(--text-secondary)">
-            {{ t('order.payment.notes') }}
-          </label>
-          <AppInput
-            v-model="form.notes"
-            textarea
-            rows="2"
-            :placeholder="t('order.payment.notesPlaceholder')"
-            size="sm"
-          />
-        </div>
+        <AppInput
+          v-model="form.notes"
+          :label="t('order.payment.notes')"
+          textarea
+          rows="2"
+          :placeholder="t('order.payment.notesPlaceholder')"
+          size="sm"
+        />
 
         <!-- 操作按钮 -->
         <div class="flex justify-end gap-2">
@@ -176,7 +161,7 @@
           <div class="flex items-center gap-2">
             <span
               class="font-medium tabular-nums"
-              :class="payment.type === 'refund' || Number(payment.amount) < 0 ? 'text-danger' : 'text-primary'"
+              :class="payment.type === 'refund' || Number(payment.amount) < 0 ? 'text-danger' : 'text-(--text-main)'"
             >
               {{ formatCurrency(payment.amount) }}
             </span>

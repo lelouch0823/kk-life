@@ -29,12 +29,13 @@ describe('PurchaseOrders design-system migration', () => {
     expect(source).toContain('PurchaseOrderCostModal');
   });
 
-  it('keeps pagination and management actions on shared AppButton primitives', () => {
+  it('keeps pagination on shared Pagination primitive and management actions on AppButton', () => {
     const source = readFileSync(resolve(process.cwd(), 'src/views/PurchaseOrders.vue'), 'utf8');
 
     expect(source).toContain('variant="secondary"');
     expect(source).toContain('variant="primary"');
-    expect(source).toContain('variant="outline"');
+    expect(source).toContain("import Pagination from '@/components/ui/Pagination.vue'");
+    expect(source).toContain('<Pagination');
   });
 
   it('keeps permission-denied and success shells on shared typography tokens', () => {

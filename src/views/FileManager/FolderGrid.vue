@@ -29,7 +29,7 @@
         />
         <!-- 文件夹名称 -->
         <div
-          class="text-primary w-full truncate px-1 text-center text-xs font-medium sm:px-2 sm:text-sm"
+          class="w-full truncate px-1 text-center text-xs font-medium text-(--text-main) sm:px-2 sm:text-sm"
           :title="folder.name"
         >
           {{ folder.name }}

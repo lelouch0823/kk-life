@@ -49,7 +49,7 @@
       >
         <AppIcon name="photo-solid" class="text-primary size-4" />
         <span
-          class="text-primary max-w-[100px] truncate text-xs font-medium"
+          class="max-w-[100px] truncate text-xs font-medium text-(--text-main)"
           :title="currentCoverFile.originalName || currentCoverFile.name || '-'"
           >{{ currentCoverFile.originalName || currentCoverFile.name }}</span
         >

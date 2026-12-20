@@ -2,7 +2,7 @@
   <div class="space-y-6">
     <!-- 标题 (仅销售端且未外置顶栏时显示) -->
     <div v-if="mode !== 'admin' && !hideHeader" class="text-center">
-      <h2 class="text-primary text-xl font-bold">{{ title || t('order.portal.newOrder') }}</h2>
+      <h2 class="text-xl font-bold text-(--text-main)">{{ title || t('order.portal.newOrder') }}</h2>
       <p v-if="subtitle" class="mt-1 text-sm text-(--text-secondary)">{{ subtitle }}</p>
       <p v-else-if="mode === 'sales'" class="mt-1 text-sm text-(--text-secondary)">
         {{ t('order.portal.subtitle') }}
@@ -59,20 +59,21 @@
       <div class="space-y-4 rounded-2xl border border-(--border-color) bg-(--bg-card) p-3 sm:p-5">
         <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div v-if="mode === 'admin'">
-            <label class="text-primary mb-2 block text-sm font-medium">
-              {{ t('common.salesperson') }} <span class="text-(--color-danger-text)">*</span>
-            </label>
             <Select
               v-model="adminForm.salespersonId"
+              :label="t('common.salesperson')"
+              required
               :options="salespersonOptions"
               :placeholder="t('salesperson.selectPlaceholder')"
             />
           </div>
           <div v-if="mode === 'admin'" :class="{ 'md:col-span-1': mode === 'admin' }">
-            <label class="text-primary mb-2 block text-sm font-medium">
-              {{ t('order.status') }}
-            </label>
-            <StatusSelector v-model="adminForm.status" :options="statuses" class="w-full" />
+            <StatusSelector
+              v-model="adminForm.status"
+              :label="t('order.status')"
+              :options="statuses"
+              class="w-full"
+            />
           </div>
         </div>
 
@@ -92,11 +93,10 @@
         <template v-else>
           <template v-if="!compactBoundSnapshot || !boundProductVariant">
             <div>
-              <label class="text-primary mb-2 block text-sm font-medium">
-                {{ t('order.form.productName') }} <span class="text-(--color-danger-text)">*</span>
-              </label>
               <AutocompleteInput
                 v-model="form.name"
+                :field-label="t('order.form.productName')"
+                required
                 :suggestions="nameSuggestions"
                 :placeholder="t('order.form.productNamePlaceholder')"
                 :label="t('order.form.recentInputs')"
@@ -108,11 +108,9 @@
 
             <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
-                <label class="text-primary mb-2 block text-sm font-medium">
-                  {{ t('order.form.brand') }}
-                </label>
                 <AutocompleteInput
                   v-model="form.brand"
+                  :field-label="t('order.form.brand')"
                   :suggestions="brandSuggestions"
                   :placeholder="t('order.form.brandPlaceholder')"
                   :label="t('order.form.recentInputs')"
@@ -122,11 +120,9 @@
                 />
               </div>
               <div>
-                <label class="text-primary mb-2 block text-sm font-medium">
-                  {{ t('order.form.series') }}
-                </label>
                 <AutocompleteInput
                   v-model="form.series"
+                  :field-label="t('order.form.series')"
                   :suggestions="seriesSuggestions"
                   :placeholder="t('order.form.seriesPlaceholder')"
                   :label="t('order.form.recentInputs')"
@@ -156,7 +152,7 @@
               v-if="!compactBoundSnapshot"
               class="border-primary/20 bg-primary/5 mt-4 space-y-3 rounded-lg border p-4"
             >
-              <h5 class="text-primary text-sm font-medium">
+              <h5 class="text-sm font-medium text-(--text-main)">
                 {{ t('product.variant.title') }}
               </h5>
               <div class="grid [grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr))] gap-3">
@@ -274,11 +270,9 @@
 
             <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
-                <label class="text-primary mb-2 block text-sm font-medium">
-                  {{ t('order.form.color') }}
-                </label>
                 <AutocompleteInput
                   v-model="form.color"
+                  :field-label="t('order.form.color')"
                   :suggestions="colorSuggestions"
                   :placeholder="t('order.form.colorPlaceholder')"
                   :label="t('order.form.recentInputs')"
@@ -287,11 +281,9 @@
                 />
               </div>
               <div>
-                <label class="text-primary mb-2 block text-sm font-medium">
-                  {{ t('order.form.material') }}
-                </label>
                 <AutocompleteInput
                   v-model="form.material"
+                  :field-label="t('order.form.material')"
                   :suggestions="materialSuggestions"
                   :placeholder="t('order.form.materialPlaceholder')"
                   :label="t('order.form.recentInputs')"

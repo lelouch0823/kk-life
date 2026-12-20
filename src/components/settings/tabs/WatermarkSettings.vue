@@ -36,9 +36,9 @@
         <AppCard padding="p-4" class="space-y-4">
           <div class="flex items-center justify-between gap-3">
             <div class="min-w-0 flex-1">
-              <label class="text-primary text-sm font-medium">{{
+              <p class="text-sm font-medium text-(--text-main)">{{
                 t('settings.watermark.enable', 'Enable Watermark')
-              }}</label>
+              }}</p>
               <p class="text-secondary text-xs">
                 {{
                   t(
@@ -66,30 +66,22 @@
         <template v-if="form.WATERMARK_ENABLED === 'true'">
           <AppCard padding="p-4" class="space-y-5">
             <!-- Watermark Text -->
-            <div class="space-y-2">
-              <label class="text-primary text-sm font-medium">{{
-                t('settings.watermark.text', 'Watermark Text')
-              }}</label>
-              <AppInput
-                v-model="form.WATERMARK_TEXT"
-                type="text"
-                :disabled="!canSave"
-                :placeholder="t('settings.watermark.textPlaceholder', '例如：公司品牌名')"
-              />
-            </div>
+            <AppInput
+              v-model="form.WATERMARK_TEXT"
+              :label="t('settings.watermark.text', 'Watermark Text')"
+              type="text"
+              :disabled="!canSave"
+              :placeholder="t('settings.watermark.textPlaceholder', '例如：公司品牌名')"
+            />
 
             <!-- Position -->
-            <div class="space-y-2">
-              <label class="text-primary text-sm font-medium">{{
-                t('settings.watermark.position', 'Position')
-              }}</label>
-              <AppSelect
-                v-model="form.WATERMARK_POSITION"
-                :disabled="!canSave"
-                :options="positionOptions"
-                :placeholder="t('settings.watermark.posBottomRight', 'Bottom Right')"
-              />
-            </div>
+            <AppSelect
+              v-model="form.WATERMARK_POSITION"
+              :label="t('settings.watermark.position', 'Position')"
+              :disabled="!canSave"
+              :options="positionOptions"
+              :placeholder="t('settings.watermark.posBottomRight', 'Bottom Right')"
+            />
 
             <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
               <AppSlider

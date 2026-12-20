@@ -98,7 +98,7 @@
       <div class="space-y-6">
         <!-- 图片管理 -->
         <div>
-          <h4 class="text-primary mb-3 border-b border-(--border-subtle) pb-2 text-sm font-medium">
+          <h4 class="mb-3 border-b border-(--border-subtle) pb-2 text-sm font-medium text-(--text-main)">
             {{ t('order.detail.images') }}
           </h4>
           <ImageUploader

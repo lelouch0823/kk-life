@@ -69,6 +69,7 @@ export default {
     lightMode: 'Switch to light mode',
     darkMode: 'Switch to dark mode',
     switchLanguage: 'Switch Chinese / English',
+    moreActions: 'More actions',
   },
 
   // Sidebar

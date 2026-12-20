@@ -47,13 +47,13 @@
 
         <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
           <div class="text-sm text-(--text-secondary)">{{ t('order.receivables.orderCount') }}</div>
-          <div class="text-primary mt-2 text-3xl font-bold">{{ summary.orderCount }}</div>
+          <div class="mt-2 text-3xl font-bold text-(--text-main)">{{ summary.orderCount }}</div>
         </div>
       </div>
 
       <!-- 账龄分析 -->
       <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
-        <h3 class="text-primary mb-4 text-sm font-medium">{{ t('order.receivables.aging') }}</h3>
+        <h3 class="mb-4 text-sm font-medium text-(--text-main)">{{ t('order.receivables.aging') }}</h3>
 
         <div class="space-y-4 sm:space-y-3">
           <div
@@ -103,7 +103,7 @@
 
       <!-- 欠款客户排行 -->
       <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
-        <h3 class="text-primary mb-4 text-sm font-medium">
+        <h3 class="mb-4 text-sm font-medium text-(--text-main)">
           {{ t('order.receivables.topDebtors') }}
         </h3>
 

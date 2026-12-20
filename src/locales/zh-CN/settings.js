@@ -7,6 +7,7 @@ export default {
   unsavedSwitchConfirm: '当前设置页有未保存的更改，切换页签将丢失这些改动。确定要继续吗？',
   unsavedLeaveConfirm: '当前设置页有未保存的更改，离开页面将丢失这些改动。确定要离开吗？',
   discardAndSwitch: '放弃并切换',
+  discardAndLeave: '放弃并离开',
   loadFailedBanner: '配置加载失败，已禁用保存以防止空值覆盖服务端设置。',
   secret: {
     configuredKept: '已配置密钥（保留当前值不变）',

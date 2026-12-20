@@ -10,7 +10,7 @@
           <div class="mx-auto mb-5 flex justify-center">
             <BrandLogo variant="tile" size="lg" :decorative="false" class="rounded-2xl shadow-lg" />
           </div>
-          <h1 class="text-primary mb-2 text-xl font-bold">
+          <h1 class="mb-2 text-xl font-bold text-(--text-main)">
             {{ t('auth.changePasswordTitle', '请先修改登录密码') }}
           </h1>
           <p class="text-sm text-(--text-secondary)">

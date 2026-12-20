@@ -63,10 +63,10 @@
       </div>
 
       <!-- Expiration Options -->
-      <div v-if="!existingShareUrl || showExpiryOptions" class="mb-6">
-        <label class="mb-3 block text-sm font-medium text-(--text-main)">{{
+      <fieldset v-if="!existingShareUrl || showExpiryOptions" class="mb-6">
+        <legend class="mb-3 block text-sm font-medium text-(--text-main)">{{
           t('share.expiration')
-        }}</label>
+        }}</legend>
         <div class="grid grid-cols-3 gap-3">
           <AppButton
             v-for="opt in options"
@@ -77,15 +77,15 @@
             @click="expiry = opt.value"
           />
         </div>
-      </div>
+      </fieldset>
 
       <!-- Generated Link -->
       <div v-if="shareUrl" class="mb-4">
-        <label class="mb-2 block text-sm font-medium text-(--text-main)">{{
+        <label :for="shareUrlInputId" class="mb-2 block text-sm font-medium text-(--text-secondary)">{{
           t('share.generate')
         }}</label>
         <div class="flex gap-2">
-          <AppInput :model-value="shareUrl" readonly class="flex-1" />
+          <AppInput :id="shareUrlInputId" :model-value="shareUrl" readonly class="flex-1" />
           <Tooltip :content="t('common.copy')">
             <AppButton
               variant="secondary"
@@ -145,7 +145,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, useId } from 'vue';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { useClipboard } from '@/composables/useClipboard';
@@ -173,6 +173,7 @@ const { authFetchJson } = useAuth();
 const COPY_STATE_RESET_MS = 2000;
 
 const { t } = useI18n();
+const shareUrlInputId = `share-folder-url-${useId()}`;
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 const { copy: clipboardCopy } = useClipboard();
 

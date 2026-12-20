@@ -13,7 +13,11 @@
           variant="link"
           size="sm"
           class="!h-auto shrink-0 !gap-1 !px-0 !text-sm whitespace-nowrap"
-          :class="!currentFolder ? 'text-primary' : 'text-(--text-secondary) hover:text-primary'"
+          :class="
+            !currentFolder
+              ? 'font-semibold text-(--text-main)'
+              : 'text-(--text-secondary) hover:text-(--color-primary-text)'
+          "
           @click="$emit('navigate', null)"
         >
           <template #icon-left>
@@ -29,8 +33,8 @@
             class="max-w-24 !h-auto truncate !px-0 !text-sm whitespace-nowrap sm:max-w-none"
             :class="
               index === breadcrumbs.length - 1
-                ? 'text-primary'
-                : 'text-(--text-secondary) hover:text-primary'
+                ? 'font-semibold text-(--text-main)'
+                : 'text-(--text-secondary) hover:text-(--color-primary-text)'
             "
             @click="$emit('navigate', crumb.id)"
           >
@@ -78,9 +82,9 @@
       >
         <div
           v-if="selectedCount > 0"
-          class="border-primary/20 bg-primary/5 flex items-center gap-1 overflow-hidden rounded-lg border px-2 py-1.5 transition-all"
+          class="border-primary/20 bg-primary/5 flex items-center gap-1 overflow-hidden rounded-lg border px-2 py-1.5 transition-colors"
         >
-          <span class="text-primary mr-1 text-xs font-medium lg:mr-2">{{
+          <span class="mr-1 text-xs font-medium text-(--color-primary-text) lg:mr-2">{{
             t('fileManager.selected', { count: selectedCount })
           }}</span>
 
@@ -219,6 +223,7 @@
       <AppInput
         v-model="searchQuery"
         size="sm"
+        :aria-label="t('common.search')"
         :placeholder="t('common.search')"
         class="min-w-0 flex-1 sm:w-48 sm:flex-none lg:w-64"
       >
@@ -227,41 +232,29 @@
         </template>
       </AppInput>
 
-      <!-- 视图切换 -->
-      <div
-        class="hidden h-10 shrink-0 items-center gap-0.5 rounded-lg border border-(--border-color) bg-(--bg-muted)/50 p-1 sm:flex"
-      >
-        <AppButton
-          v-for="mode in ['grid', 'list']"
-          :key="mode"
-          size="sm"
-          variant="ghost"
-          class="!h-8 !w-8 !p-0"
-          :class="{ 'text-primary !bg-(--bg-card) shadow-sm': viewMode === mode }"
-          :title="mode === 'grid' ? t('fileManager.viewMode.grid') : t('fileManager.viewMode.list')"
-          :aria-label="
-            mode === 'grid' ? t('fileManager.viewMode.grid') : t('fileManager.viewMode.list')
-          "
-          :aria-pressed="viewMode === mode"
-          @click="$emit('update:viewMode', mode)"
-        >
-          <template #icon-left>
-            <AppIcon :name="mode === 'grid' ? 'squares-2x2' : 'bars-3'" class="size-4" />
-          </template>
-        </AppButton>
-      </div>
+      <!-- 视图切换（统一迁移至 SegmentedControl 原语） -->
+      <SegmentedControl
+        :model-value="viewMode"
+        :options="viewModeOptions"
+        size="sm"
+        icon-only
+        :aria-label="t('fileManager.viewMode.list')"
+        class="hidden sm:inline-grid"
+        @update:model-value="$emit('update:viewMode', $event)"
+      />
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useSearch } from '@/composables/useSearch';
 import Tooltip from '@/components/ui/Tooltip.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 
 defineProps({
   breadcrumbs: {
@@ -315,6 +308,21 @@ const { t } = useI18n();
 const { searchQuery } = useSearch();
 const fileInput = ref(null);
 const fileInputMobile = ref(null);
+
+const viewModeOptions = computed(() => [
+  {
+    value: 'grid',
+    icon: 'squares-2x2',
+    ariaLabel: t('fileManager.viewMode.grid'),
+    title: t('fileManager.viewMode.grid'),
+  },
+  {
+    value: 'list',
+    icon: 'bars-3',
+    ariaLabel: t('fileManager.viewMode.list'),
+    title: t('fileManager.viewMode.list'),
+  },
+]);
 
 const triggerUpload = (target) => {
   const input = target === 'mobile' ? fileInputMobile.value : fileInput.value;

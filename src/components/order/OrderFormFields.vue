@@ -57,7 +57,7 @@
           <div
             class="border-primary/20 bg-primary/5 mt-4 space-y-3 rounded-lg border p-4 md:col-span-2"
           >
-            <h5 class="text-primary text-sm font-medium">
+            <h5 class="text-sm font-medium text-(--text-main)">
               {{ t('product.variant.title') }}
             </h5>
             <div class="grid [grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr))] gap-3">
@@ -119,11 +119,9 @@
 
       <!-- 销售员 (仅管理员可见) -->
       <div v-if="showStatus">
-        <label class="mb-1 block text-xs font-medium text-(--text-secondary)">{{
-          t('common.salesperson')
-        }}</label>
         <Select
           :model-value="modelValue.salespersonId"
+          :label="t('common.salesperson')"
           :options="salespersonOptions"
           :placeholder="t('salesperson.selectPlaceholder')"
           class="w-full"
@@ -133,11 +131,9 @@
 
       <!-- 状态 (仅管理员可见) -->
       <div v-if="showStatus">
-        <label class="mb-1 block text-xs font-medium text-(--text-secondary)">{{
-          t('order.status')
-        }}</label>
         <StatusSelector
           :model-value="modelValue.status"
+          :label="t('order.status')"
           :options="statuses"
           class="w-full"
           @update:model-value="updateField('status', $event)"

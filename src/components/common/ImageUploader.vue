@@ -1,8 +1,8 @@
 <template>
   <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
-    <label v-if="label" class="text-secondary mb-3 block text-sm font-medium">
+    <p v-if="label" class="text-secondary mb-3 block text-sm font-medium">
       {{ label }}
-    </label>
+    </p>
 
     <div :class="['grid', gridClass]">
       <!-- 已上传图片 (可拖拽) -->

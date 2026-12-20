@@ -9,6 +9,7 @@ export default {
   unsavedLeaveConfirm:
     'You have unsaved changes on this page. Leaving now will discard them. Continue?',
   discardAndSwitch: 'Discard & Switch',
+  discardAndLeave: 'Discard & Leave',
   loadFailedBanner:
     'Failed to load settings. Saving is disabled to protect existing server configuration.',
   secret: {

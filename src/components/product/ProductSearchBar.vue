@@ -249,7 +249,7 @@
           <ul
             v-if="liveSuggestions.length > 0"
             role="listbox"
-            class="max-h-80 divide-y divide-(--border-color)/40 overflow-y-auto custom-scrollbar"
+            class="max-h-80 divide-y divide-(--border-color)/40 overflow-y-auto"
           >
             <li
               v-for="item in liveSuggestions"
@@ -395,6 +395,7 @@
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useProducts } from '@/composables/useProducts';
+import { useScopedStorage } from '@/composables/useScopedStorage';
 import { CURRENCY_SYMBOLS } from '@/constants/currency';
 import { buildHighlightSegmentsFromIndices, matchTextWithPinyin } from '../../../shared/utils/pinyin-match.js';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -433,7 +434,17 @@ const suggestTotalMatched = ref(0);
 const discoveryHotKeywords = ref([]);
 const discoveryLoaded = ref(false);
 const guessPage = ref(0);
-const recentSearches = ref([]);
+// 统一迁移至 useScopedStorage + SessionStorageRegistry：按账号隔离并在登出/401/切号时两阶段彻底清理
+const recentSearchesStore = useScopedStorage(RECENT_STORAGE_KEY, [], {
+  legacyKey: RECENT_STORAGE_KEY,
+  deserialize: (raw) => {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 8)
+      : [];
+  },
+});
+const recentSearches = recentSearchesStore.state;
 
 let suggestSeq = 0;
 let suggestTimer = null;
@@ -481,37 +492,15 @@ const visibleGuessKeywords = computed(() => {
 
 const getCurrencySymbol = (code) => CURRENCY_SYMBOLS[code] ?? CURRENCY_SYMBOLS.CNY;
 
-const loadRecentSearches = () => {
-  try {
-    const raw = window.localStorage.getItem(RECENT_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    recentSearches.value = Array.isArray(parsed)
-      ? parsed.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 8)
-      : [];
-  } catch {
-    recentSearches.value = [];
-  }
-};
-
 const saveRecentSearch = (term) => {
   const cleaned = String(term || '').trim();
   if (!cleaned) return;
   const next = [cleaned, ...recentSearches.value.filter((item) => item !== cleaned)].slice(0, 8);
-  recentSearches.value = next;
-  try {
-    window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // 忽略无痕模式或存储满
-  }
+  recentSearchesStore.write(next);
 };
 
 const clearRecentSearches = () => {
-  recentSearches.value = [];
-  try {
-    window.localStorage.removeItem(RECENT_STORAGE_KEY);
-  } catch {
-    // 忽略存储异常
-  }
+  recentSearchesStore.remove();
 };
 
 const loadDiscovery = async () => {
@@ -752,7 +741,7 @@ const unbindDocumentListeners = () => {
 };
 
 onMounted(() => {
-  loadRecentSearches();
+  recentSearchesStore.read();
   bindDocumentListeners();
 });
 

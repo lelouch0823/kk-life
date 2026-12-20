@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   routerReplace: vi.fn(),
   routerPush: vi.fn(),
   addToast: vi.fn(),
+  hasPermission: vi.fn(),
+  loadPermissions: vi.fn(),
 }));
 
 vi.mock('@/composables/useProducts', () => ({
@@ -46,8 +48,15 @@ vi.mock('@/composables/useAppRefreshBus', () => ({
   useAppRefreshBus: () => ({ subscribeModule: () => vi.fn() }),
 }));
 
+vi.mock('@/composables/useAccessControl', () => ({
+  useAccessControl: () => ({
+    hasPermission: mocks.hasPermission,
+    loadPermissions: mocks.loadPermissions,
+  }),
+}));
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: mocks.routeQuery }),
+  useRoute: () => ({ path: '/admin/products', query: mocks.routeQuery }),
   useRouter: () => ({ replace: mocks.routerReplace, push: mocks.routerPush }),
 }));
 
@@ -61,6 +70,10 @@ describe('ProductManager create success UX', () => {
     mocks.routeQuery = {};
     mocks.loadProducts.mockResolvedValue();
     mocks.deleteProduct.mockResolvedValue(true);
+    mocks.loadPermissions.mockResolvedValue([]);
+    mocks.hasPermission.mockImplementation((perm) =>
+      ['products:read', 'products:manage', 'spaces:manage'].includes(perm)
+    );
   });
 
   function createWrapper() {

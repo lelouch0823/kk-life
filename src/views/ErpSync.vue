@@ -218,118 +218,91 @@
         :close-on-backdrop="!saving"
       >
         <div class="space-y-4">
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-              t('erpSync.name')
-            }}</label>
-            <AppInput
-              v-model="form.name"
-              type="text"
-              :placeholder="t('erpSync.form.namePlaceholder')"
-              size="sm"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-              t('erpSync.adapterType')
-            }}</label>
-            <Select
-              v-model="form.adapterType"
-              data-testid="erp-sync-adapter-select"
-              :options="adapterTypeOptions"
-              size="sm"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-              t('erpSync.baseUrl')
-            }}</label>
-            <AppInput
-              v-model="form.baseUrl"
-              type="url"
-              :placeholder="t('erpSync.form.baseUrlPlaceholder')"
-              size="sm"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-              t('erpSync.authType')
-            }}</label>
-            <Select
-              v-model="form.authType"
-              data-testid="erp-sync-auth-select"
-              :options="authTypeOptions"
-              size="sm"
-            />
-          </div>
-          <div v-if="form.authType === 'api_key'">
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">API Key</label>
-            <AppInput
-              v-model="form.credentials.apiKey"
-              type="password"
-              :placeholder="t('erpSync.form.apiKeyPlaceholder')"
-              size="sm"
-            />
-          </div>
+          <AppInput
+            v-model="form.name"
+            :label="t('erpSync.name')"
+            type="text"
+            :placeholder="t('erpSync.form.namePlaceholder')"
+            size="sm"
+          />
+          <Select
+            v-model="form.adapterType"
+            :label="t('erpSync.adapterType')"
+            data-testid="erp-sync-adapter-select"
+            :options="adapterTypeOptions"
+            size="sm"
+          />
+          <AppInput
+            v-model="form.baseUrl"
+            :label="t('erpSync.baseUrl')"
+            type="url"
+            :placeholder="t('erpSync.form.baseUrlPlaceholder')"
+            size="sm"
+          />
+          <Select
+            v-model="form.authType"
+            :label="t('erpSync.authType')"
+            data-testid="erp-sync-auth-select"
+            :options="authTypeOptions"
+            size="sm"
+          />
+          <AppInput
+            v-if="form.authType === 'api_key'"
+            v-model="form.credentials.apiKey"
+            label="API Key"
+            type="password"
+            :placeholder="t('erpSync.form.apiKeyPlaceholder')"
+            size="sm"
+          />
           <div v-if="form.authType === 'basic'" class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-                t('erpSync.form.usernamePlaceholder')
-              }}</label>
-              <AppInput v-model="form.credentials.username" type="text" size="sm" />
-            </div>
-            <div>
-              <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-                t('erpSync.form.passwordPlaceholder')
-              }}</label>
-              <AppInput v-model="form.credentials.password" type="password" size="sm" />
-            </div>
+            <AppInput
+              v-model="form.credentials.username"
+              :label="t('erpSync.form.usernamePlaceholder')"
+              type="text"
+              size="sm"
+            />
+            <AppInput
+              v-model="form.credentials.password"
+              :label="t('erpSync.form.passwordPlaceholder')"
+              type="password"
+              size="sm"
+            />
           </div>
           <div v-if="form.authType === 'oauth2'" class="space-y-3">
             <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="mb-1 block text-xs font-medium text-(--text-muted)">Client ID</label>
-                <AppInput
-                  v-model="form.credentials.clientId"
-                  type="text"
-                  :placeholder="t('erpSync.form.clientIdPlaceholder')"
-                  size="sm"
-                />
-              </div>
-              <div>
-                <label class="mb-1 block text-xs font-medium text-(--text-muted)">Client Secret</label>
-                <AppInput
-                  v-model="form.credentials.clientSecret"
-                  type="password"
-                  :placeholder="t('erpSync.form.clientSecretPlaceholder')"
-                  size="sm"
-                />
-              </div>
-            </div>
-            <div>
-              <label class="mb-1 block text-xs font-medium text-(--text-muted)">Token URL</label>
               <AppInput
-                v-model="form.credentials.tokenUrl"
-                type="url"
-                :placeholder="t('erpSync.form.tokenUrlPlaceholder')"
+                v-model="form.credentials.clientId"
+                label="Client ID"
+                type="text"
+                :placeholder="t('erpSync.form.clientIdPlaceholder')"
+                size="sm"
+              />
+              <AppInput
+                v-model="form.credentials.clientSecret"
+                label="Client Secret"
+                type="password"
+                :placeholder="t('erpSync.form.clientSecretPlaceholder')"
                 size="sm"
               />
             </div>
+            <AppInput
+              v-model="form.credentials.tokenUrl"
+              label="Token URL"
+              type="url"
+              :placeholder="t('erpSync.form.tokenUrlPlaceholder')"
+              size="sm"
+            />
           </div>
           <p v-if="editingConnection" class="text-xs text-(--text-muted)">
             {{ t('erpSync.form.keepCredentialsHint') }}
           </p>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-muted)">{{
-              t('erpSync.syncDirection')
-            }}</label>
-            <Select
-              v-model="form.syncDirection"
-              data-testid="erp-sync-direction-select"
-              :options="syncDirectionOptions"
-              size="sm"
-            />
-          </div>
+          <Select
+            v-model="form.syncDirection"
+            :label="t('erpSync.syncDirection')"
+            data-testid="erp-sync-direction-select"
+            :options="syncDirectionOptions"
+            size="sm"
+          />
           <p
             v-if="hasUnsupportedCapability"
             data-testid="erp-sync-unsupported-capability-hint"

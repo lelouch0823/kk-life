@@ -1,6 +1,6 @@
 <template>
   <div>
-    <h4 class="text-primary mb-3 border-b border-(--border-subtle) pb-2 text-sm font-medium">
+    <h4 class="mb-3 border-b border-(--border-subtle) pb-2 text-sm font-medium text-(--text-main)">
       {{ t('order.detail.originalInfo') }}
     </h4>
     <div

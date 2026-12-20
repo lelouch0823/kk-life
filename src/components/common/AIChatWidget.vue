@@ -5,16 +5,17 @@
     :style="{ zIndex: widgetZIndex }"
   >
     <transition
-      enter-active-class="transition duration-300 ease-out-expo"
-      enter-from-class="translate-y-4 transform scale-95 opacity-0"
+      enter-active-class="transition-[transform,opacity] duration-300 ease-out-expo motion-reduce:transition-none"
+      enter-from-class="translate-y-4 transform scale-95 opacity-0 motion-reduce:translate-y-0 motion-reduce:scale-100"
       enter-to-class="translate-y-0 transform scale-100 opacity-100"
-      leave-active-class="transition duration-200 ease-out-expo"
+      leave-active-class="transition-[transform,opacity] duration-200 ease-out-expo motion-reduce:transition-none"
       leave-from-class="translate-y-0 transform scale-100 opacity-100"
-      leave-to-class="translate-y-4 transform scale-95 opacity-0"
+      leave-to-class="translate-y-4 transform scale-95 opacity-0 motion-reduce:translate-y-0 motion-reduce:scale-100"
     >
       <div
         v-if="isOpen"
         ref="widgetEl"
+        tabindex="-1"
         role="dialog"
         :aria-modal="isMobile ? 'true' : 'false'"
         :aria-label="t('ai.assistant')"
@@ -29,9 +30,9 @@
               }
         "
         :class="[
-          'pointer-events-auto flex flex-col overflow-hidden transition-transform',
+          'pointer-events-auto flex flex-col overflow-hidden transition-transform focus:outline-none motion-reduce:transition-none',
           isMobile
-            ? 'fixed inset-0 rounded-none border-0'
+            ? 'fixed inset-0 h-dvh rounded-none border-0'
             : 'absolute min-h-[300px] max-w-[calc(100vw-2rem)] min-w-[320px]',
         ]"
       >
@@ -43,7 +44,11 @@
           <div
             ref="dragHandleEl"
             class="bg-primary flex items-center justify-between p-4 text-(--text-inverse) transition-colors"
-            :class="isMobile ? '' : 'cursor-move hover:bg-primary/90'"
+            :class="
+              isMobile
+                ? 'pt-[calc(1rem+env(safe-area-inset-top,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))]'
+                : 'cursor-move hover:bg-primary/90'
+            "
           >
             <div class="flex items-center gap-3">
               <div class="flex size-8 items-center justify-center rounded-lg bg-(--bg-card)/20">
@@ -57,10 +62,12 @@
             <ActionBar class="border-none bg-transparent px-0 py-0 shadow-none">
               <AppButton
                 v-if="messages.length > 1"
+                :aria-label="t('ai.clear')"
                 :title="t('ai.clear')"
                 variant="ghost"
                 size="sm"
-                class="!h-8 !w-8 !px-0 text-(--text-inverse) hover:!bg-(--bg-card)/10 hover:!text-(--text-inverse)"
+                icon-only
+                class="text-(--text-inverse) hover:!bg-(--bg-card)/10 hover:!text-(--text-inverse)"
                 @click="clearHistory"
               >
                 <template #icon-left>
@@ -68,10 +75,12 @@
                 </template>
               </AppButton>
               <AppButton
+                :aria-label="t('common.close')"
                 :title="t('common.close')"
                 variant="ghost"
                 size="sm"
-                class="!h-8 !w-8 !px-0 text-(--text-inverse) hover:!bg-(--bg-card)/10 hover:!text-(--text-inverse)"
+                icon-only
+                class="text-(--text-inverse) hover:!bg-(--bg-card)/10 hover:!text-(--text-inverse)"
                 @click="close"
               >
                 <template #icon-left>
@@ -84,6 +93,10 @@
           <!-- Messages Area -->
           <div
             ref="messageContainer"
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions text"
+            :aria-label="t('ai.assistant')"
             class="flex-1 space-y-4 overflow-y-auto p-4"
             @scroll.passive="handleMessagesScroll"
           >
@@ -113,7 +126,12 @@
           <!-- Input Area -->
           <div
             class="border-t border-(--border-color) bg-(--bg-card) px-4 pt-1 pb-4 transition-colors duration-200"
-            :class="isImageHovering ? 'border-primary/30 bg-primary/5' : ''"
+            :class="[
+              isImageHovering ? 'border-primary/30 bg-primary/5' : '',
+              isMobile
+                ? 'pr-[calc(1rem+env(safe-area-inset-right,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))]'
+                : '',
+            ]"
             @dragover.prevent="isImageHovering = true"
             @dragleave.prevent="isImageHovering = false"
             @drop.prevent="onDrop"
@@ -134,13 +152,16 @@
               <AppButton
                 type="button"
                 variant="danger"
-                size="sm"
+                size="xs"
+                shape="circle"
+                icon-only
                 :aria-label="t('ai.removeAttachment', '移除附件')"
-                class="absolute -top-2 -right-2 !h-5 !w-5 !rounded-full !px-0"
+                :title="t('ai.removeAttachment', '移除附件')"
+                class="absolute -top-2.5 -right-2.5 shadow-sm"
                 @click="attachedImage = null"
               >
                 <template #icon-left>
-                  <AppIcon name="x-mark" class="size-3" />
+                  <AppIcon name="x-mark" class="size-3.5" />
                 </template>
               </AppButton>
             </div>
@@ -156,9 +177,11 @@
               <AppButton
                 :disabled="isStreamingLoading"
                 type="button"
+                :aria-label="t('ai.uploadImage', '上传图片')"
                 :title="t('ai.uploadImage', '上传图片')"
                 variant="ghost"
                 size="md"
+                icon-only
                 class="mb-0.5 shrink-0 !rounded-xl"
                 @click="triggerFileInput"
               >
@@ -254,7 +277,10 @@ import { useAIStream } from '@/composables/useAIStream';
 import { useImageCompression } from '@/composables/useImageCompression';
 import { useToast } from '@/composables/useToast';
 import { useModalStack } from '@/composables/useModalStack';
+import { useFocusTrap } from '@/composables/useFocusTrap';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
+import { HTTP_TIMEOUT } from '@/utils/http-core';
+import { isAbortError } from '@/utils/app-error';
 import { openInNewTab } from '@/utils/browser';
 import { sanitizeReportHtml } from '@/utils/report-html';
 import { inferCurrentView, inferAIEntityContext } from '@/components/common/ai/context-inference';
@@ -271,7 +297,7 @@ const canGenerateReport = computed(() => {
   return Boolean((cap.isGlobalAdmin || cap.isGlobalManager) && cap.canViewCost);
 });
 const { addToast } = useToast();
-const { generateModalId, registerLayer, unregister, getZIndex } = useModalStack();
+const { generateModalId, registerLayer, unregister, getZIndex, isTopLayer } = useModalStack();
 const widgetLayerId = generateModalId();
 const { requestAuth } = useRequestAdapters();
 const route = useRoute();
@@ -282,6 +308,7 @@ const { isMobile } = useResponsive();
 
 const widgetBand = computed(() => (isMobile.value ? 'drawer' : 'floating'));
 const widgetZIndex = computed(() => getZIndex(widgetLayerId, widgetBand.value));
+const isMobileFullscreen = computed(() => Boolean(isOpen.value && isMobile.value));
 
 watch(
   [isOpen, isMobile],
@@ -302,6 +329,9 @@ watch(
 
 // 窗口尺寸与位置状态 (持久化)
 // 默认右上角对齐 (避开顶栏):
+const MIN_WIDTH = 320;
+const MIN_HEIGHT = 300;
+const EDGE_PADDING = 16;
 const initialWidth = 420;
 const initialHeight = 600;
 // 右边距24px
@@ -317,15 +347,50 @@ const storedY = useStorage('ai-chat-y', defaultY);
 const widgetEl = ref(null);
 const dragHandleEl = ref(null);
 
+// 移动端全屏模态接入共享焦点陷阱与焦点归还（ConfirmDialog 弹出时 isTopLayer 自动让位）
+useFocusTrap({
+  active: isMobileFullscreen,
+  getContainer: () => widgetEl.value,
+  autoFocus: 'first',
+  isTopGuard: () => isTopLayer(widgetLayerId),
+});
+
 const { x, y } = useDraggable(widgetEl, {
-  initialValue: { x: storedX.value, y: storedY.value },
+  initialValue: {
+    x: Math.max(0, Number(storedX.value) || 0),
+    y: Math.max(0, Number(storedY.value) || 0),
+  },
   handle: dragHandleEl,
   preventDefault: false,
 });
 
+// 统一钳制窗口坐标与尺寸至可视区内，严格保证 x >= 0、y >= 0 且不溢出右下边界
+const clampWindowBounds = (vw = windowWidth.value, vh = windowHeight.value) => {
+  if (vw <= 0 || vh <= 0) return;
+  const maxW = Math.max(MIN_WIDTH, vw - EDGE_PADDING * 2);
+  const maxH = Math.max(MIN_HEIGHT, vh - EDGE_PADDING * 2);
+  const nextW = Math.min(Math.max(MIN_WIDTH, Number(width.value) || initialWidth), maxW);
+  const nextH = Math.min(Math.max(MIN_HEIGHT, Number(height.value) || initialHeight), maxH);
+  if (nextW !== width.value) width.value = nextW;
+  if (nextH !== height.value) height.value = nextH;
+
+  const maxX = Math.max(0, vw - nextW);
+  const maxY = Math.max(0, vh - nextH);
+  const nextX = Math.min(Math.max(0, Number(x.value) || 0), maxX);
+  const nextY = Math.min(Math.max(0, Number(y.value) || 0), maxY);
+  if (nextX !== x.value) x.value = nextX;
+  if (nextY !== y.value) y.value = nextY;
+};
+
 watch([x, y], ([newX, newY]) => {
-  storedX.value = newX;
-  storedY.value = newY;
+  const maxX = Math.max(0, windowWidth.value - width.value);
+  const maxY = Math.max(0, windowHeight.value - height.value);
+  const clampedX = Math.min(Math.max(0, Number(newX) || 0), maxX);
+  const clampedY = Math.min(Math.max(0, Number(newY) || 0), maxY);
+  if (clampedX !== x.value) x.value = clampedX;
+  if (clampedY !== y.value) y.value = clampedY;
+  storedX.value = clampedX;
+  storedY.value = clampedY;
 });
 
 // 手动实现缩放大小逻辑
@@ -351,11 +416,17 @@ const startResize = (e) => {
 const onResize = (e) => {
   if (!isResizing) return;
   requestAnimationFrame(() => {
+    const safeX = Math.max(0, Number(x.value) || 0);
+    const safeY = Math.max(0, Number(y.value) || 0);
+    if (safeX !== x.value) x.value = safeX;
+    if (safeY !== y.value) y.value = safeY;
     // 最小限制并防溢出
-    const newW = Math.max(320, startWidth + (e.clientX - startX));
-    const newH = Math.max(300, startHeight + (e.clientY - startY));
-    width.value = Math.min(newW, windowWidth.value - x.value - 24);
-    height.value = Math.min(newH, windowHeight.value - y.value - 24);
+    const newW = Math.max(MIN_WIDTH, startWidth + (e.clientX - startX));
+    const newH = Math.max(MIN_HEIGHT, startHeight + (e.clientY - startY));
+    const maxW = Math.max(MIN_WIDTH, windowWidth.value - safeX - EDGE_PADDING);
+    const maxH = Math.max(MIN_HEIGHT, windowHeight.value - safeY - EDGE_PADDING);
+    width.value = Math.min(newW, maxW);
+    height.value = Math.min(newH, maxH);
   });
 };
 
@@ -368,6 +439,9 @@ const stopResize = () => {
 
 // 追踪待释放的报告 Blob URL 与定时器，组件卸载时立即清理避免内存/定时器泄漏
 const pendingReportRevocations = new Map();
+let reportAbortController = null;
+let sendSeq = 0;
+let awaitingDelayTimer = null;
 
 const clearPendingReportRevocations = () => {
   for (const [url, timerId] of pendingReportRevocations.entries()) {
@@ -381,20 +455,32 @@ const clearPendingReportRevocations = () => {
   pendingReportRevocations.clear();
 };
 
-// 安全清理：卸载时释放拖拽监听、浮层注册与报告 Blob URL
+const abortReportRequest = () => {
+  if (reportAbortController) {
+    reportAbortController.abort();
+    reportAbortController = null;
+  }
+};
+
+// 安全清理：卸载时释放拖拽监听、浮层注册、报告请求、等待定时器与报告 Blob URL
 onUnmounted(() => {
+  sendSeq += 1;
+  if (awaitingDelayTimer) {
+    clearTimeout(awaitingDelayTimer);
+    awaitingDelayTimer = null;
+  }
+  abortReportRequest();
   stopResize();
   unregister(widgetLayerId);
   clearPendingReportRevocations();
 });
 
-// 监听窗口打开以及大小变化限制溢出
+// 监听窗口打开以及大小变化限制溢出（含左上 x >= 0 / y >= 0 与右下边界）
 watch(
   [windowWidth, windowHeight, isOpen],
   ([vw, vh, open]) => {
     if (open) {
-      if (x.value + width.value > vw) x.value = Math.max(0, vw - width.value - 24);
-      if (y.value + height.value > vh) y.value = Math.max(0, vh - height.value - 24);
+      clampWindowBounds(vw, vh);
     }
   },
   { immediate: true }
@@ -543,9 +629,14 @@ const {
   actionCard,
 } = useAIStream();
 
-// 停止生成：中断流式请求与底层 reader，并立即收口等待态，彻底杜绝停止按钮死锁
+// 停止生成：递增单调序号使旧请求的 finally 失效，中断流式请求并立即收口等待态
 const handleStopGeneration = () => {
   if (!isStreamingLoading.value && !isAIStreaming.value && !isAwaitingAssistant.value) return;
+  sendSeq += 1;
+  if (awaitingDelayTimer) {
+    clearTimeout(awaitingDelayTimer);
+    awaitingDelayTimer = null;
+  }
   cancelAIStream?.();
   isAwaitingAssistant.value = false;
 };
@@ -657,13 +748,20 @@ const sendMessage = async () => {
     userParts.push({ type: 'image_url', image_url: { url: currentImage } });
   }
 
+  const currentSeq = ++sendSeq;
+  if (awaitingDelayTimer) {
+    clearTimeout(awaitingDelayTimer);
+    awaitingDelayTimer = null;
+  }
+
   appendUserMessage(userParts);
   userInput.value = '';
   attachedImage.value = null;
   // loading state managed by useAIStream
   toolStatus.value = '';
+  const startedAt = Date.now();
   isAwaitingAssistant.value = true;
-  awaitingSince.value = Date.now();
+  awaitingSince.value = startedAt;
   shouldAutoFollow.value = true;
   await scrollToBottom();
 
@@ -679,6 +777,8 @@ const sendMessage = async () => {
       messages: historyToSend,
       context: context.value,
     });
+
+    if (currentSeq !== sendSeq) return;
 
     const lastMsg = messages.value[messages.value.length - 1];
     if (lastMsg && lastMsg.role === 'assistant') {
@@ -697,38 +797,56 @@ const sendMessage = async () => {
       finalizeAssistantDraft(finalAssistantContent);
     }
   } catch (_err) {
+    if (currentSeq !== sendSeq) return;
     // Error is handled in useAIStream (toast)
     discardEmptyAssistantDraft();
     if (_err?.isImageError) {
       removeImagesFromLatestUserMessage();
     }
   } finally {
-    const elapsed = Date.now() - awaitingSince.value;
-    const minVisibleMs = 280;
-    if (elapsed < minVisibleMs) {
-      await new Promise((resolve) => setTimeout(resolve, minVisibleMs - elapsed));
+    if (currentSeq === sendSeq) {
+      const elapsed = Date.now() - startedAt;
+      const minVisibleMs = 280;
+      if (elapsed < minVisibleMs) {
+        await new Promise((resolve) => {
+          awaitingDelayTimer = setTimeout(() => {
+            awaitingDelayTimer = null;
+            resolve();
+          }, minVisibleMs - elapsed);
+        });
+      }
+      if (currentSeq === sendSeq) {
+        isAwaitingAssistant.value = false;
+        await scrollToBottom();
+      }
     }
-    isAwaitingAssistant.value = false;
-    await scrollToBottom();
   }
 };
 
 /**
- * 生成并打开完整 HTML 报告
+ * 生成并打开完整 HTML 报告（显式配置 LONG_OPERATION 长超时 + 卸载 AbortController 守卫）
  */
 const generateReport = async (messageIndex = messages.value.length - 1) => {
   if (!canGenerateReport.value || isGeneratingReport.value) return;
   isGeneratingReport.value = true;
   generatingReportIndex.value = messageIndex;
+  abortReportRequest();
+  const controller = new AbortController();
+  reportAbortController = controller;
 
   try {
     const response = await requestAuth(API_URLS.AI.REPORT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ context: context.value }),
+      timeout: HTTP_TIMEOUT.LONG_OPERATION,
+      signal: controller.signal,
     });
 
+    if (controller.signal.aborted) return;
+
     const data = await response.json();
+    if (controller.signal.aborted) return;
     const html = data.data?.html || data.html;
 
     if (!html) {
@@ -766,11 +884,17 @@ const generateReport = async (messageIndex = messages.value.length - 1) => {
 
     addToast({ message: t('ai.reportGenerated'), type: 'success' });
   } catch (err) {
+    if (controller.signal.aborted || isAbortError(err)) {
+      return;
+    }
     console.error('[AI Report] Error:', err);
     addToast({ message: t('ai.reportError'), type: 'error' });
   } finally {
-    isGeneratingReport.value = false;
-    generatingReportIndex.value = -1;
+    if (reportAbortController === controller) {
+      reportAbortController = null;
+      isGeneratingReport.value = false;
+      generatingReportIndex.value = -1;
+    }
   }
 };
 </script>

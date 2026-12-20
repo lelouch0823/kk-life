@@ -67,6 +67,7 @@
             <div class="flex flex-col justify-between gap-4 md:flex-row md:items-center">
               <div class="max-w-sm flex-1">
                 <label
+                  :for="`product-option-name-${idx}`"
                   class="mb-1.5 flex items-center gap-2 text-xs font-bold tracking-wider text-(--text-secondary) uppercase"
                 >
                   {{ t('product.form.dimension_label', 'Specification Name') }}
@@ -77,6 +78,7 @@
                   </span>
                 </label>
                 <AppInput
+                  :id="`product-option-name-${idx}`"
                   :model-value="getDraftName(opt, idx)"
                   :data-testid="`product-option-name-${idx}`"
                   :placeholder="t('product.form.option_name', '例如: 颜色、尺寸 (Color, Size)')"
@@ -103,7 +105,7 @@
 
             <!-- 下半部：规格值及输入区 -->
             <div>
-              <label
+              <p
                 class="mb-2 flex items-center gap-2 text-xs font-bold tracking-wider text-(--text-secondary) uppercase"
               >
                 {{ t('product.form.option_values_label', 'Options / Values') }}
@@ -113,7 +115,7 @@
                 >
                   {{ opt.values.length }} {{ t('product.form.values_count', '值') }}
                 </StatusBadge>
-              </label>
+              </p>
 
               <!-- 已添加的活跃值 -->
               <div class="mb-4 flex flex-wrap gap-2">

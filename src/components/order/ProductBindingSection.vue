@@ -125,12 +125,12 @@
 
         <section v-for="dimension in dimensionKeys" :key="dimension">
           <div class="mb-2.5 flex items-center justify-between gap-3">
-            <label
+            <p
               class="max-w-[52%] truncate pr-3 text-sm font-bold text-(--text-main)"
               :title="getDimensionLabel(dimension)"
             >
               {{ getDimensionLabelDisplay(dimension) }}
-            </label>
+            </p>
             <span
               class="max-w-[48%] truncate text-right text-xs text-(--text-secondary) sm:text-sm"
               :title="selectedOptions[dimension] || ''"

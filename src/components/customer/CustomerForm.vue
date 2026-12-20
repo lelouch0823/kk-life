@@ -29,7 +29,7 @@
 
       <!-- 标签 -->
       <div class="col-span-2">
-        <label class="mb-1 block text-sm font-medium text-(--text-secondary)">
+        <label :for="tagInputId" class="mb-1 block text-sm font-medium text-(--text-secondary)">
           {{ t('customer.form.tags') }}
         </label>
         <div
@@ -47,7 +47,7 @@
               variant="ghost"
               size="sm"
               :aria-label="t('customer.manage.removeTag', '移除标签')"
-              class="text-primary ml-1 !h-auto !min-w-0 !rounded-full !p-0 hover:!text-primary-hover"
+              class="text-(--color-primary-text) ml-1 !h-auto !min-w-0 !rounded-full !p-0 hover:!text-primary-hover"
               @click="removeTag(index)"
             >
               <template #icon-left>
@@ -56,6 +56,7 @@
             </AppButton>
           </StatusBadge>
           <AppInput
+            :id="tagInputId"
             v-model="tagInput"
             type="text"
             :placeholder="t('customer.form.tagInputPlaceholder')"
@@ -99,7 +100,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, watch } from 'vue';
+import { ref, reactive, watch, useId } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -119,6 +120,7 @@ const props = defineProps({
 
 const emit = defineEmits(['submit', 'cancel']);
 const { t } = useI18n();
+const tagInputId = `customer-tags-${useId()}`;
 
 const form = reactive({
   name: '',

@@ -74,18 +74,16 @@
 
           <div class="grid gap-3 lg:w-[19rem]">
             <AppCard class="p-3">
-              <label class="text-xs font-medium text-(--text-secondary)">
-                {{ t('purchaseOrder.form.receivedQty', '本次到货数量') }}
-              </label>
               <AppInput
                 v-model="entry.received_qty"
+                :label="t('purchaseOrder.form.receivedQty', '本次到货数量')"
                 :disabled="receiptSubmitting"
                 type="number"
                 numeric
                 min="0"
                 :max="entry.max_receivable"
                 step="1"
-                class="mt-2 text-center"
+                class="text-center"
                 size="sm"
               />
               <p v-if="isReceiptDraftInvalid(entry)" class="text-danger mt-2 text-xs font-medium">
@@ -93,14 +91,11 @@
               </p>
             </AppCard>
             <AppCard class="p-3">
-              <label class="text-xs font-medium text-(--text-secondary)">
-                {{ t('purchaseOrder.form.note', '备注') }}
-              </label>
               <AppInput
                 v-model="entry.note"
+                :label="t('purchaseOrder.form.note', '备注')"
                 :disabled="receiptSubmitting"
                 type="text"
-                class="mt-2"
                 size="sm"
                 :placeholder="
                   t('purchaseOrder.ui.receiptNotePlaceholder', '例如：第一批到货、箱损复核完成')

@@ -2,7 +2,7 @@
   <div v-if="profit" class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
     <!-- 标题栏 -->
     <div class="mb-4 flex items-center justify-between">
-      <h3 class="text-primary text-sm font-medium">{{ t('order.profit.title') }}</h3>
+      <h3 class="text-sm font-medium text-(--text-main)">{{ t('order.profit.title') }}</h3>
       <span
         v-if="profit.costComplete"
         class="rounded-full bg-success/10 px-2 py-0.5 text-xs text-success"
@@ -18,7 +18,7 @@
     <div class="mb-4 grid grid-cols-3 gap-3">
       <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
         <div class="text-xs text-(--text-secondary)">{{ t('order.profit.revenue') }}</div>
-        <div class="text-primary mt-1 text-lg font-semibold">
+        <div class="mt-1 text-lg font-semibold text-(--text-main)">
           {{ formatAmount(profit.revenue) }}
         </div>
       </div>

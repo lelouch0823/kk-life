@@ -35,42 +35,34 @@
         <AppCard padding="p-4 sm:p-5">
           <div class="space-y-4">
             <!-- 公司名称 -->
-            <div class="space-y-1.5">
-              <label class="text-primary text-sm font-medium">{{
-                t('settings.printTemplate.companyName', 'Company Name')
-              }}</label>
-              <AppInput
-                v-model="form.PRINT_COMPANY_NAME"
-                :disabled="!canSave"
-                type="text"
-                :placeholder="
-                  t('settings.printTemplate.companyNamePlaceholder', 'e.g. Acme Studio Ltd.')
-                "
-              />
-              <p class="text-secondary text-xs">
-                {{ t('settings.printTemplate.companyNameDesc', 'Displayed in the document header.') }}
-              </p>
-            </div>
+            <AppInput
+              v-model="form.PRINT_COMPANY_NAME"
+              :label="t('settings.printTemplate.companyName', 'Company Name')"
+              :hint="
+                t('settings.printTemplate.companyNameDesc', 'Displayed in the document header.')
+              "
+              :disabled="!canSave"
+              type="text"
+              :placeholder="
+                t('settings.printTemplate.companyNamePlaceholder', 'e.g. Acme Studio Ltd.')
+              "
+            />
 
             <!-- 公司 Logo -->
             <div class="space-y-1.5">
-              <label class="text-primary text-sm font-medium">{{
-                t('settings.printTemplate.companyLogo', 'Logo URL')
-              }}</label>
               <AppInput
                 v-model="form.PRINT_COMPANY_LOGO"
-                :disabled="!canSave"
-                type="url"
-                placeholder="https://example.com/logo.png"
-              />
-              <p class="text-secondary text-xs">
-                {{
+                :label="t('settings.printTemplate.companyLogo', 'Logo URL')"
+                :hint="
                   t(
                     'settings.printTemplate.companyLogoDesc',
                     'URL of the company logo image. Leave empty to hide.'
                   )
-                }}
-              </p>
+                "
+                :disabled="!canSave"
+                type="url"
+                placeholder="https://example.com/logo.png"
+              />
               <div v-if="form.PRINT_COMPANY_LOGO" class="mt-2 flex items-center gap-3">
                 <img
                   :src="form.PRINT_COMPANY_LOGO"
@@ -85,34 +77,26 @@
             </div>
 
             <!-- 公司地址 -->
-            <div class="space-y-1.5">
-              <label class="text-primary text-sm font-medium">{{
-                t('settings.printTemplate.companyAddress', 'Address')
-              }}</label>
-              <AppInput
-                v-model="form.PRINT_COMPANY_ADDRESS"
-                :disabled="!canSave"
-                type="text"
-                :placeholder="
-                  t('settings.printTemplate.companyAddressPlaceholder', 'e.g. 123 Main St, City')
-                "
-              />
-            </div>
+            <AppInput
+              v-model="form.PRINT_COMPANY_ADDRESS"
+              :label="t('settings.printTemplate.companyAddress', 'Address')"
+              :disabled="!canSave"
+              type="text"
+              :placeholder="
+                t('settings.printTemplate.companyAddressPlaceholder', 'e.g. 123 Main St, City')
+              "
+            />
 
             <!-- 公司电话 -->
-            <div class="space-y-1.5">
-              <label class="text-primary text-sm font-medium">{{
-                t('settings.printTemplate.companyPhone', 'Phone')
-              }}</label>
-              <AppInput
-                v-model="form.PRINT_COMPANY_PHONE"
-                :disabled="!canSave"
-                type="text"
-                :placeholder="
-                  t('settings.printTemplate.companyPhonePlaceholder', 'e.g. +86 123-4567-8900')
-                "
-              />
-            </div>
+            <AppInput
+              v-model="form.PRINT_COMPANY_PHONE"
+              :label="t('settings.printTemplate.companyPhone', 'Phone')"
+              :disabled="!canSave"
+              type="text"
+              :placeholder="
+                t('settings.printTemplate.companyPhonePlaceholder', 'e.g. +86 123-4567-8900')
+              "
+            />
 
             <!-- 主题色 -->
             <AppColorInput
@@ -131,36 +115,30 @@
 
         <!-- 页脚设置 -->
         <AppCard padding="p-4" class="space-y-5">
-          <div class="space-y-2">
-            <label class="text-primary text-sm font-medium">{{
-              t('settings.printTemplate.footerText', 'Footer Text')
-            }}</label>
-            <AppInput
-              v-model="form.PRINT_FOOTER_TEXT"
-              :disabled="!canSave"
-              type="text"
-              :placeholder="
-                t(
-                  'settings.printTemplate.footerTextPlaceholder',
-                  'e.g. Thank you for your business!'
-                )
-              "
-            />
-            <p class="text-secondary text-xs">
-              {{
-                t(
-                  'settings.printTemplate.footerTextDesc',
-                  'Displayed at the bottom of every printed page.'
-                )
-              }}
-            </p>
-          </div>
+          <AppInput
+            v-model="form.PRINT_FOOTER_TEXT"
+            :label="t('settings.printTemplate.footerText', 'Footer Text')"
+            :hint="
+              t(
+                'settings.printTemplate.footerTextDesc',
+                'Displayed at the bottom of every printed page.'
+              )
+            "
+            :disabled="!canSave"
+            type="text"
+            :placeholder="
+              t(
+                'settings.printTemplate.footerTextPlaceholder',
+                'e.g. Thank you for your business!'
+              )
+            "
+          />
         </AppCard>
 
         <!-- 打印纸张预览（强制浅色纸面与深色油墨 token 隔离，暗黑模式下仍可读） -->
         <AppCard padding="p-4">
           <div class="mb-3 flex items-center justify-between">
-            <h4 class="text-primary text-sm font-medium">
+            <h4 class="text-sm font-medium text-(--text-main)">
               {{ t('settings.printTemplate.preview', 'Preview') }}
             </h4>
           </div>

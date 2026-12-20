@@ -32,28 +32,13 @@
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <!-- 全部 / 未读筛选 -->
-          <div
-            class="inline-flex rounded-lg border border-(--border-color) bg-(--bg-muted)/50 p-0.5"
-            role="tablist"
-          >
-            <AppButton
-              size="sm"
-              :variant="readFilter === 'all' ? 'primary' : 'ghost'"
-              class="!h-8 !px-3 text-xs"
-              @click="readFilter = 'all'"
-            >
-              {{ t('settings.notifications.filterAll', '全部') }}
-            </AppButton>
-            <AppButton
-              size="sm"
-              :variant="readFilter === 'unread' ? 'primary' : 'ghost'"
-              class="!h-8 !px-3 text-xs"
-              @click="readFilter = 'unread'"
-            >
-              {{ t('common.unread', '未读') }}
-            </AppButton>
-          </div>
+          <!-- 全部 / 未读筛选（统一接入 SegmentedControl 原语） -->
+          <SegmentedControl
+            v-model="readFilter"
+            size="sm"
+            :options="readFilterOptions"
+            :aria-label="t('reminders.title', '提醒中心')"
+          />
           <AppButton
             variant="secondary"
             size="md"
@@ -62,6 +47,7 @@
             @click="fetchNotifications"
           />
           <AppButton
+            v-if="canWriteNotifications"
             variant="primary"
             size="md"
             :text="t('reminders.markAllRead', '全部标记已读')"
@@ -78,8 +64,7 @@
         class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-8"
       >
         <EmptyState
-          icon="exclamation-triangle"
-          type="danger"
+          tone="danger"
           :title="t('common.error.network_error')"
           :description="loadErrorValue"
         >
@@ -145,7 +130,7 @@
                 @click="openTarget(notification)"
               />
               <AppButton
-                v-if="!notification.is_read"
+                v-if="!notification.is_read && canWriteNotifications"
                 :data-testid="`mark-read-${notification.id}`"
                 variant="secondary"
                 size="md"
@@ -167,9 +152,11 @@ import { computed, onMounted, onActivated, ref, unref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useNotifications } from '@/composables/useNotifications';
+import { useAccessControl } from '@/composables/useAccessControl';
 import { resolveSafeInternalRoute } from '@/adapters/files-ops';
 import { renderNotificationText } from '@/utils/notification-text';
 import AppButton from '@/components/ui/AppButton.vue';
+import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
@@ -178,6 +165,7 @@ import ManagementListShell from '@/design-system/patterns/ManagementListShell.vu
 import { formatDate } from '@/utils/formatters';
 
 const { t } = useI18n();
+const { hasPermission, loadPermissions } = useAccessControl();
 let router = null;
 try {
   router = useRouter();
@@ -199,6 +187,11 @@ const {
 } = useNotifications();
 
 const readFilter = ref('all'); // 'all' | 'unread'
+const readFilterOptions = computed(() => [
+  { value: 'all', label: t('settings.notifications.filterAll', '全部') },
+  { value: 'unread', label: t('common.unread', '未读') },
+]);
+const canWriteNotifications = computed(() => hasPermission('notifications:write'));
 const markingIds = ref(new Set());
 const markingAll = ref(false);
 
@@ -220,14 +213,14 @@ const resolveTargetRoute = (notification) =>
 const openTarget = (notification) => {
   const target = resolveTargetRoute(notification);
   if (!target || !router) return;
-  if (!notification.is_read) {
+  if (!notification.is_read && canWriteNotifications.value) {
     void handleMarkAsRead(notification.id);
   }
   void router.push(target);
 };
 
 const handleMarkAsRead = async (id) => {
-  if (!id || markingIds.value.has(id)) return;
+  if (!canWriteNotifications.value || !id || markingIds.value.has(id)) return;
   const next = new Set(markingIds.value);
   next.add(id);
   markingIds.value = next;
@@ -241,7 +234,7 @@ const handleMarkAsRead = async (id) => {
 };
 
 const handleMarkAllAsRead = async () => {
-  if (markingAll.value || unreadCountValue.value <= 0) return;
+  if (!canWriteNotifications.value || markingAll.value || unreadCountValue.value <= 0) return;
   markingAll.value = true;
   try {
     await markAllAsRead();
@@ -253,6 +246,7 @@ const handleMarkAllAsRead = async () => {
 let skipFirstActivated = true;
 
 onMounted(() => {
+  void loadPermissions();
   setAdminMode({ preserveIfSameMode: true });
   fetchNotifications();
 });

@@ -225,7 +225,7 @@
                 <template #cell-productName="{ row }">
                   <div>
                     <div
-                      class="text-primary max-w-[180px] truncate font-medium"
+                      class="max-w-[180px] truncate font-medium text-(--text-main)"
                       :title="row.productName"
                     >
                       {{ row.productName }}
@@ -290,7 +290,7 @@
                 <template #cell-productName="{ row }">
                   <div>
                     <div
-                      class="text-primary max-w-[200px] truncate font-medium"
+                      class="max-w-[200px] truncate font-medium text-(--text-main)"
                       :title="row.productName"
                     >
                       {{ row.productName }}

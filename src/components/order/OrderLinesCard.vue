@@ -6,7 +6,7 @@
   >
     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h3 class="text-primary text-sm font-medium">
+        <h3 class="text-sm font-medium text-(--text-main)">
           {{
             mode === 'sales'
               ? t('sales.orders.detailLinesTitle', '预订商品明细')

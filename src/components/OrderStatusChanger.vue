@@ -104,7 +104,7 @@
         </div>
 
         <div>
-          <label class="mb-2 block text-xs font-medium text-(--text-secondary)">
+          <label :for="statusNoteInputId" class="mb-2 block text-xs font-medium text-(--text-secondary)">
             {{ t('order.manage.statusNote') }}
             <span v-if="!requiresForceOverride" class="text-(--text-muted)">
               ({{ t('common.optional') }})
@@ -112,6 +112,7 @@
             <span v-else class="text-danger">*</span>
           </label>
           <AppInput
+            :id="statusNoteInputId"
             ref="noteInput"
             v-model="statusNote"
             :placeholder="t('order.manage.statusNotePlaceholder')"
@@ -183,7 +184,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue';
+import { ref, computed, watch, nextTick, useId } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -214,6 +215,7 @@ const props = defineProps({
 const emit = defineEmits(['change']);
 
 const { t } = useI18n();
+const statusNoteInputId = `order-status-note-${useId()}`;
 
 const showModal = ref(false);
 const selectedStatus = ref('');

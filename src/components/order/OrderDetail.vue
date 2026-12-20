@@ -134,7 +134,7 @@
           >
             <!-- 时间轴 -->
             <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
-              <h3 class="text-primary mb-4 text-sm font-medium">{{ t('order.detail.timeline') }}</h3>
+              <h3 class="mb-4 text-sm font-medium text-(--text-main)">{{ t('order.detail.timeline') }}</h3>
               <OrderTimeline :timeline="order.timeline" />
             </div>
 
@@ -193,7 +193,7 @@
             }}</span>
           </div>
           <p class="mt-2 text-xs wrap-break-word whitespace-pre-wrap text-(--text-secondary)">
-            <span class="text-primary font-medium">{{ t('order.detail.correctionReason') }}:</span>
+            <span class="font-medium text-(--text-main)">{{ t('order.detail.correctionReason') }}:</span>
             {{ correction.reason }}
           </p>
         </div>

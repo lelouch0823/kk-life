@@ -8,7 +8,7 @@
           >
             <AppIcon name="lock-closed" class="text-secondary size-7" />
           </div>
-          <h2 class="text-primary text-xl font-semibold">
+          <h2 class="text-xl font-semibold text-(--text-main)">
             {{ title || t('auth.passwordRequired') }}
           </h2>
           <p class="text-secondary mt-1 text-sm">{{ subtitle || t('auth.passwordSubtitle') }}</p>

@@ -97,8 +97,11 @@ describe('StocktakeManager P0/P1 refactor tests', () => {
     const wrapper = mountStocktake();
     await flushPromises();
 
-    // 分页总数从 resp.pagination.total 正确读取（45 条 => 3 页）
-    expect(wrapper.text()).toContain('1 / 3');
+    // 分页总数从 resp.pagination.total 正确读取（45 条 => 3 页）并接入统一 Pagination 原语
+    const paginationCmp = wrapper.findComponent({ name: 'Pagination' });
+    expect(paginationCmp.exists()).toBe(true);
+    expect(paginationCmp.props('currentPage')).toBe(1);
+    expect(paginationCmp.props('totalPages')).toBe(3);
 
     // 打开盘点详情
     await wrapper.vm.openDetail('st-001');

@@ -46,8 +46,7 @@
 
       <div v-else-if="error" class="py-6">
         <EmptyState
-          icon="inbox"
-          type="danger"
+          tone="danger"
           :title="t('spaceManager.loadFailed')"
           :description="error || t('spaceManager.loadFailedDesc')"
           container-class="py-12"
@@ -67,7 +66,7 @@
           :key="space.id"
           role="button"
           tabindex="0"
-          class="group cursor-pointer overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) transition-all hover:border-(--border-hover) hover:shadow-sm focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
+          class="group cursor-pointer overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) transition-[border-color,box-shadow] hover:border-(--border-hover) hover:shadow-sm focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
           @click="openSpaceDetail(space)"
           @keydown.enter.prevent="openSpaceDetail(space)"
           @keydown.space.prevent="openSpaceDetail(space)"
@@ -84,7 +83,7 @@
               rounded="none"
             />
             <div v-else class="absolute inset-0 flex items-center justify-center">
-              <AppIcon name="folder" class="size-12 text-(--text-disabled)" />
+              <AppIcon name="folder" class="size-12 text-(--text-muted)" />
             </div>
 
             <span
@@ -235,6 +234,7 @@ import { useSpaces } from '@/composables/useSpaces';
 import { useI18n } from '@/composables/useI18n';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useKeepAliveRefresh } from '@/composables/useAsyncView';
+import { useKeepAliveRouteQuery } from '@/composables/useRouteQueryScope';
 import SpaceCreateModal from '@/components/SpaceCreateModal.vue';
 import SpaceDetailModal from '@/components/SpaceDetailModal.vue';
 import SpaceProductEditor from '@/components/SpaceProductEditor.vue';
@@ -325,9 +325,17 @@ const onOpenSubspace = (subspace) => {
   selectedSpace.value = subspace;
 };
 
-watch(
-  [() => String(route.query.id || '').trim(), spaces],
-  ([targetId, currentSpaces]) => {
+const routeQueryScope = useKeepAliveRouteQuery({
+  routePath: '/admin/spaces',
+  route,
+  router,
+});
+
+// SOTA: 仅在本视图活跃且路径匹配时消费 ?id=，杜绝后台失活期间被他页 ?id= 唤醒弹窗
+routeQueryScope.watchQueryParam(
+  'id',
+  (rawId) => {
+    const targetId = rawId.trim();
     if (!targetId) {
       lastOpenedQueryId.value = '';
       return;
@@ -338,21 +346,22 @@ watch(
       lastOpenedQueryId.value = targetId;
       return;
     }
-    const matchedSpace = (currentSpaces || []).find((space) => String(space.id) === targetId);
+    const matchedSpace = (spaces.value || []).find((space) => String(space.id) === targetId);
     if (matchedSpace) {
       lastOpenedQueryId.value = targetId;
       selectedSpace.value = matchedSpace;
     }
   },
-  { immediate: true }
+  { immediate: true, extraSources: [spaces] }
 );
 
+// SOTA: 仅在本视图活跃态关闭空间弹窗时清理 URL 中的 id，杜绝跨路由污染
+routeQueryScope.bindModalQueryCleanup(() => Boolean(selectedSpace.value), 'id');
+
 watch(selectedSpace, (space) => {
-  if (space || !route.query.id) return;
-  lastOpenedQueryId.value = '';
-  const newQuery = { ...route.query };
-  delete newQuery.id;
-  router.replace({ path: route.path, query: newQuery });
+  if (!space && routeQueryScope.isScopeActive.value) {
+    lastOpenedQueryId.value = '';
+  }
 });
 
 const syncPermissions = () => {

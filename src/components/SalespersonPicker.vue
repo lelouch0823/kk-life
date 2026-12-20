@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-2">
-    <label v-if="label" class="text-secondary block text-sm font-medium">{{ label }}</label>
+    <p v-if="label" class="text-secondary block text-sm font-medium">{{ label }}</p>
 
     <!-- 已选销售员标签 (Tags) -->
     <div v-if="selectedIds.length > 0" class="mb-2 flex flex-wrap gap-2">

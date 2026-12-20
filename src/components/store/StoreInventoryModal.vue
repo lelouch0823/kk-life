@@ -91,11 +91,9 @@
         </div>
 
         <div v-if="variantSelectOptions.length > 0">
-          <label class="mb-1 block text-xs font-medium text-(--text-secondary)">
-            {{ t('member.storeInventorySelectVariant', '选择商品规格') }}
-          </label>
           <Select
             v-model="adjustForm.variantId"
+            :label="t('member.storeInventorySelectVariant', '选择商品规格')"
             :options="variantSelectOptions"
             :placeholder="t('member.storeInventorySelectVariant', '选择商品规格')"
             size="sm"
@@ -103,12 +101,12 @@
         </div>
 
         <form class="grid grid-cols-1 gap-3 sm:grid-cols-4" @submit.prevent="handleSubmitAdjust">
-          <div>
-            <label class="mb-1 block text-xs font-medium text-(--text-secondary)">
-              {{ t('member.storeInventoryAdjustMode', '调整方式') }}
-            </label>
-            <Select v-model="adjustForm.mode" :options="modeOptions" size="sm" />
-          </div>
+          <Select
+            v-model="adjustForm.mode"
+            :label="t('member.storeInventoryAdjustMode', '调整方式')"
+            :options="modeOptions"
+            size="sm"
+          />
           <AppInput
             v-model="adjustForm.quantity"
             type="number"

@@ -69,6 +69,7 @@ export default {
     lightMode: '切换亮色模式',
     darkMode: '切换暗色模式',
     switchLanguage: '切换中英文',
+    moreActions: '更多操作',
   },
 
   // 侧边栏

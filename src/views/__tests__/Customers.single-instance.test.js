@@ -12,14 +12,19 @@ const mocks = vi.hoisted(() => ({
   subscribeModule: vi.fn(() => vi.fn()),
   publishDomainRefresh: vi.fn(),
   getTopicVersion: vi.fn(() => 0),
-  routeQuery: {},
+  route: null,
   routerReplace: vi.fn(),
 }));
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: mocks.routeQuery }),
-  useRouter: () => ({ push: vi.fn(), replace: mocks.routerReplace }),
-}));
+vi.mock('vue-router', async () => {
+  const { reactive } = await import('vue');
+  const route = reactive({ path: '/admin/customers', query: {} });
+  mocks.route = route;
+  return {
+    useRoute: () => route,
+    useRouter: () => ({ push: vi.fn(), replace: mocks.routerReplace }),
+  };
+});
 
 vi.mock('@/composables/useI18n', () => ({
   useI18n: () => ({ t: (_k, fallback) => fallback || _k }),
@@ -56,7 +61,8 @@ function jsonResponse(payload) {
 describe('Customers SOTA fixes (single-instance detail, parallel overview orders, import header matching)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.routeQuery = {};
+    mocks.route.path = '/admin/customers';
+    mocks.route.query = {};
     mocks.authFetch.mockResolvedValue(
       jsonResponse({
         success: true,
@@ -111,7 +117,7 @@ describe('Customers SOTA fixes (single-instance detail, parallel overview orders
   });
 
   it('opens customer detail immediately when route.query.id is present on initial mount', async () => {
-    mocks.routeQuery = { id: 'cus-deep' };
+    mocks.route.query = { id: 'cus-deep' };
     mocks.authFetch.mockImplementation((url) => {
       if (String(url).includes('/cus-deep')) {
         return Promise.resolve(jsonResponse({ success: true, data: { id: 'cus-deep', name: 'Deep Link' } }));
@@ -147,6 +153,37 @@ describe('Customers SOTA fixes (single-instance detail, parallel overview orders
 
     expect(wrapper.vm.showDetailPanel).toBe(true);
     expect(wrapper.vm.viewingCustomer?.id).toBe('cus-deep');
+  });
+
+  it('ignores ?id= query changes when Keep-Alive route leaves /admin/customers', async () => {
+    const wrapper = mount(Customers, {
+      global: {
+        stubs: {
+          PermissionDeniedState: { template: '<div />' },
+          SearchInput: { template: '<input />' },
+          AppButton: { template: '<button><slot /></button>' },
+          AppIcon: { template: '<i />' },
+          AppTable: { template: '<div />' },
+          Pagination: { template: '<div />' },
+          Modal: { template: '<div />' },
+          CustomerForm: { template: '<div />' },
+          CustomerCards: { template: '<div />' },
+          CustomerImportModal: { template: '<div />' },
+          StatusBadge: { template: '<span />' },
+          CustomerDetailContent: { template: '<div />' },
+          CustomerDetailPanel: { template: '<div />' },
+        },
+      },
+    });
+    await flushPromises();
+    mocks.authFetch.mockClear();
+
+    mocks.route.path = '/admin/orders';
+    mocks.route.query = { id: 'ord-404' };
+    await flushPromises();
+
+    expect(mocks.authFetch).not.toHaveBeenCalled();
+    expect(wrapper.vm.showDetailPanel).toBe(false);
   });
 
   it('loads stats and recent orders in parallel when CustomerDetailContent opens on overview tab', async () => {

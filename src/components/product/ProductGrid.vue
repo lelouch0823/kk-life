@@ -166,7 +166,7 @@
           </div>
           <div class="flex items-center gap-0.5">
             <AppButton
-              v-if="product.status === 'active'"
+              v-if="canManage && product.status === 'active'"
               variant="ghost"
               size="sm"
               class="text-warning hover:!bg-warning-bg hover:!text-warning !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
@@ -179,7 +179,7 @@
               </template>
             </AppButton>
             <AppButton
-              v-else-if="product.status === 'archived' || product.status === 'draft'"
+              v-else-if="canManage && (product.status === 'archived' || product.status === 'draft')"
               variant="ghost"
               size="sm"
               class="text-success hover:!bg-success-bg hover:!text-success !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
@@ -192,9 +192,10 @@
               </template>
             </AppButton>
             <AppButton
+              v-if="canShare"
               variant="ghost"
               size="sm"
-              class="text-primary hover:bg-primary/10 !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+              class="text-(--color-primary-text) hover:bg-primary/10 !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
               :title="t('spaceManager.quickShare')"
               :aria-label="t('spaceManager.quickShare')"
               @click.stop="$emit('share', product)"
@@ -204,6 +205,7 @@
               </template>
             </AppButton>
             <AppButton
+              v-if="canManage"
               variant="ghost"
               size="sm"
               class="text-(--text-muted) hover:!bg-info-bg hover:!text-info !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
@@ -321,7 +323,7 @@
 
             <div class="flex shrink-0 items-center gap-1.5">
               <AppButton
-                v-if="product.status === 'active'"
+                v-if="canManage && product.status === 'active'"
                 variant="ghost"
                 size="sm"
                 class="text-warning hover:!bg-warning-bg hover:!text-warning !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
@@ -334,7 +336,7 @@
                 </template>
               </AppButton>
               <AppButton
-                v-else-if="product.status === 'archived' || product.status === 'draft'"
+                v-else-if="canManage && (product.status === 'archived' || product.status === 'draft')"
                 variant="ghost"
                 size="sm"
                 class="text-success hover:!bg-success-bg hover:!text-success !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
@@ -347,9 +349,10 @@
                 </template>
               </AppButton>
               <AppButton
+                v-if="canShare"
                 variant="ghost"
                 size="sm"
-                class="text-primary hover:bg-primary/10 !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
+                class="text-(--color-primary-text) hover:bg-primary/10 !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
                 :title="t('spaceManager.quickShare')"
                 :aria-label="t('spaceManager.quickShare')"
                 @click.stop="$emit('share', product)"
@@ -358,7 +361,7 @@
                   <AppIcon name="share" class="size-4.5" />
                 </template>
               </AppButton>
-              <div class="text-primary font-mono text-base font-bold whitespace-nowrap tabular-nums">
+              <div class="font-mono text-base font-bold whitespace-nowrap text-(--text-main) tabular-nums">
                 {{ getCurrencySymbol(product.currency) }}{{ product.price }}
               </div>
             </div>
@@ -413,6 +416,14 @@ const props = defineProps({
   searchQuery: {
     type: String,
     default: '',
+  },
+  canManage: {
+    type: Boolean,
+    default: true,
+  },
+  canShare: {
+    type: Boolean,
+    default: true,
   },
 });
 const emit = defineEmits(['view', 'edit', 'share', 'status-change', 'update:selectedIds']);

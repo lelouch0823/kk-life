@@ -1,7 +1,15 @@
 <template>
   <div ref="container" class="relative">
+    <label
+      v-if="label"
+      :for="resolvedTriggerId"
+      class="mb-1.5 block text-xs font-medium text-(--text-secondary)"
+    >
+      {{ label }}
+    </label>
     <!-- Trigger -->
     <button
+      :id="resolvedTriggerId"
       ref="trigger"
       type="button"
       role="combobox"
@@ -89,6 +97,14 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  label: {
+    type: String,
+    default: '',
+  },
+  id: {
+    type: String,
+    default: '',
+  },
   ariaLabel: {
     type: String,
     default: '',
@@ -104,6 +120,8 @@ const containerRef = useTemplateRef('container');
 const triggerRef = useTemplateRef('trigger');
 const listboxRef = useTemplateRef('listbox');
 const listboxId = useId();
+const triggerUid = useId();
+const resolvedTriggerId = computed(() => props.id || `status-selector-${triggerUid}`);
 
 const DROPDOWN_WIDTH = 192; // w-48
 const MAX_DROPDOWN_HEIGHT = 240;

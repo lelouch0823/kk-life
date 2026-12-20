@@ -48,15 +48,12 @@
             variant="plain"
             class="rounded-2xl border border-(--border-subtle) bg-(--bg-card)/85 p-4"
           >
-            <label class="text-xs font-medium text-(--text-secondary)">
-              {{ t('purchaseOrder.form.remark') }}
-            </label>
             <AppInput
               data-testid="purchase-order-create-remark"
+              :label="t('purchaseOrder.form.remark')"
               :model-value="createForm.remark"
               :disabled="creating"
               type="text"
-              class="mt-2"
               :placeholder="t('purchaseOrder.form.remarkPlaceholder')"
               @update:model-value="updateCreateField('remark', $event)"
             />
@@ -85,17 +82,14 @@
               variant="plain"
               class="rounded-2xl border border-(--border-subtle) bg-(--bg-card)/85 p-4"
             >
-              <label class="text-xs font-medium text-(--text-secondary)">
-                {{ t('purchaseOrder.form.estimatedShipping') }}
-              </label>
               <AppInput
+                :label="t('purchaseOrder.form.estimatedShipping')"
                 :model-value="createForm.estimated_shipping_cost"
                 :disabled="creating"
                 type="number"
                 numeric
                 step="0.01"
                 min="0"
-                class="mt-2"
                 @update:model-value="updateCreateField('estimated_shipping_cost', $event)"
               />
             </StatePanel>
@@ -103,17 +97,14 @@
               variant="plain"
               class="rounded-2xl border border-(--border-subtle) bg-(--bg-card)/85 p-4"
             >
-              <label class="text-xs font-medium text-(--text-secondary)">
-                {{ t('purchaseOrder.form.estimatedTariff') }}
-              </label>
               <AppInput
+                :label="t('purchaseOrder.form.estimatedTariff')"
                 :model-value="createForm.estimated_tariff_cost"
                 :disabled="creating"
                 type="number"
                 numeric
                 step="0.01"
                 min="0"
-                class="mt-2"
                 @update:model-value="updateCreateField('estimated_tariff_cost', $event)"
               />
             </StatePanel>
@@ -121,16 +112,13 @@
               variant="plain"
               class="rounded-2xl border border-(--border-subtle) bg-(--bg-card)/85 p-4 sm:col-span-2 xl:col-span-3"
             >
-              <label class="text-xs font-medium text-(--text-secondary)">
-                {{ t('purchaseOrder.form.allocationMethod') }}
-              </label>
               <AppSelect
+                :label="t('purchaseOrder.form.allocationMethod')"
                 :model-value="createForm.allocation_method"
                 :disabled="creating"
                 :options="allocationMethodOptions"
                 :placeholder="t('purchaseOrder.form.byQuantity')"
                 size="sm"
-                class="mt-2"
                 @update:model-value="updateCreateField('allocation_method', $event)"
               />
             </StatePanel>

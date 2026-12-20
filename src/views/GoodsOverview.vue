@@ -164,14 +164,14 @@
                 <span class="text-secondary text-sm"
                   >{{ t('goodsOverview.summary.totalProducts') }}:</span
                 >
-                <span class="text-primary font-semibold">{{ summary.totalProducts }}</span>
+                <span class="font-semibold text-(--text-main)">{{ summary.totalProducts }}</span>
               </div>
               <div class="hidden h-5 w-px bg-(--border-color) sm:block"></div>
               <div class="flex items-center gap-2 whitespace-nowrap">
                 <span class="text-secondary text-sm"
                   >{{ t('goodsOverview.summary.totalDemand') }}:</span
                 >
-                <span class="text-primary font-semibold">{{ summary.totalDemand }}</span>
+                <span class="font-semibold text-(--text-main)">{{ summary.totalDemand }}</span>
               </div>
               <div class="hidden h-5 w-px bg-(--border-color) sm:block"></div>
               <div class="flex items-center gap-2 whitespace-nowrap">
@@ -220,7 +220,7 @@
                     </div>
                   </div>
                   <div>
-                    <div class="text-primary max-w-[150px] truncate font-medium" :title="item.name">
+                    <div class="max-w-[150px] truncate font-medium text-(--text-main)" :title="item.name">
                       {{ item.name }}
                     </div>
                     <div
@@ -267,7 +267,7 @@
 
               <!-- 运输中 -->
               <template #cell-shippingQty="{ row: item }">
-                <span v-if="item.shippingQty > 0" class="text-primary font-medium">{{
+                <span v-if="item.shippingQty > 0" class="font-medium text-(--color-primary-text)">{{
                   item.shippingQty
                 }}</span>
                 <span v-else class="text-(--text-muted)">-</span>
@@ -641,7 +641,7 @@ const columns = computed(() => [
     label: t('goodsOverview.pipeline.shipping'),
     kind: 'numeric',
     align: 'center',
-    class: 'text-primary',
+    class: 'text-(--color-primary-text)',
   },
   {
     key: 'arrivedQty',

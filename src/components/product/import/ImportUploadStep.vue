@@ -2,7 +2,7 @@
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
     <div class="space-y-4 lg:col-span-1">
       <div class="border-primary/30 bg-primary/8 rounded-xl border p-4">
-        <h3 class="text-primary mb-1 text-sm font-semibold">
+        <h3 class="mb-1 text-sm font-semibold text-(--text-main)">
           {{ t('product.import.step1_title', '第一步：下载模板') }}
         </h3>
         <p class="mb-3 text-xs leading-5 text-(--text-secondary)">
@@ -11,7 +11,7 @@
         <AppButton
           variant="white"
           size="sm"
-          class="border-primary/20 text-primary"
+          class="border-primary/20 text-(--color-primary-text)"
           @click="downloadTemplate"
         >
           <template #icon-left>
@@ -78,7 +78,7 @@
             <AppIcon name="cloud-arrow-up" class="text-primary size-7" />
           </div>
           <p class="text-sm font-medium text-(--text-main)">
-            <span class="text-primary">
+            <span class="text-(--color-primary-text)">
               {{ t('common.click_to_upload', '点击上传') }}
             </span>
             {{ t('common.or_drag_drop', '或拖拽文件到此处') }}

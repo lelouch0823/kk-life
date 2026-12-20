@@ -12,54 +12,38 @@
         {{ t('customer.manage.importCustomers') }}
       </AppButton>
 
-      <!-- 导出下拉菜单 -->
-      <div ref="exportDropdownRef" class="relative">
-        <AppButton
-          variant="outline"
-          size="sm"
-          class="!h-9"
-          :disabled="exporting"
-          @click="showExportDropdown = !showExportDropdown"
-        >
-          <template #icon-left>
-            <AppIcon
-              :name="exporting ? 'spinner' : 'arrow-down-tray'"
-              :class="['size-4', { 'animate-spin': exporting }]"
-            />
-          </template>
-          {{ t('customer.manage.exportAll') }}
-          <template #icon-right>
-            <AppIcon name="chevron-down" class="size-3.5" />
-          </template>
-        </AppButton>
-        <div
-          v-if="showExportDropdown"
-          class="absolute right-0 z-20 mt-1 w-40 rounded-lg border border-(--border-color) bg-(--bg-card) py-1 shadow-lg"
-        >
+      <!-- 导出下拉菜单（统一迁移至 DropdownMenu 原语） -->
+      <DropdownMenu
+        placement="bottom-end"
+        :disabled="exporting"
+        :items="exportMenuItems"
+        :aria-label="t('customer.manage.exportAll')"
+      >
+        <template #trigger="{ open, triggerAttrs }">
           <AppButton
-            variant="ghost"
+            variant="outline"
             size="sm"
-            class="w-full justify-start"
-            @click="handleExport('csv')"
+            class="!h-9"
+            :disabled="exporting"
+            v-bind="triggerAttrs"
           >
             <template #icon-left>
-              <AppIcon name="document-text" class="size-4" />
+              <AppIcon
+                :name="exporting ? 'spinner' : 'arrow-down-tray'"
+                :class="['size-4', { 'animate-spin': exporting }]"
+              />
             </template>
-            {{ t('customer.manage.exportCsv') }}
-          </AppButton>
-          <AppButton
-            variant="ghost"
-            size="sm"
-            class="w-full justify-start"
-            @click="handleExport('xlsx')"
-          >
-            <template #icon-left>
-              <AppIcon name="document-chart-bar" class="size-4" />
+            {{ t('customer.manage.exportAll') }}
+            <template #icon-right>
+              <AppIcon
+                name="chevron-down"
+                class="size-3.5 transition-transform duration-150 motion-reduce:transition-none"
+                :class="{ 'rotate-180': open }"
+              />
             </template>
-            {{ t('customer.manage.exportXlsx') }}
           </AppButton>
-        </div>
-      </div>
+        </template>
+      </DropdownMenu>
 
       <AppButton
         variant="primary"
@@ -133,6 +117,7 @@
                       <AppCheckbox
                         :checked="isAllSelected"
                         :indeterminate="isPartialSelected"
+                        :aria-label="t('common.selectAll', '全选')"
                         @change="toggleSelectAll"
                       />
                     </div>
@@ -141,7 +126,11 @@
                   <!-- 复选框列内容 -->
                   <template #cell-selection="{ row }">
                     <div class="flex items-center justify-center" @click.stop>
-                      <AppCheckbox :checked="isIdSelected(row.id)" @change="toggleSelect(row.id)" />
+                      <AppCheckbox
+                        :checked="isIdSelected(row.id)"
+                        :aria-label="t('common.selectRow', '选择该行')"
+                        @change="toggleSelect(row.id)"
+                      />
                     </div>
                   </template>
 
@@ -201,6 +190,7 @@
                         variant="ghost"
                         size="sm"
                         class="p-1.5! opacity-70 group-hover:opacity-100 group-focus-within:opacity-100"
+                        :aria-label="t('common.edit')"
                         :title="t('common.edit')"
                         @click="openEditModal(row)"
                       >
@@ -253,7 +243,7 @@
           <!-- Right Side: Detail Panel (Desktop Push — 严格按断点单实例挂载，杜绝桌面后台偷开 Teleport Modal) -->
           <div
             v-if="showDetailPanel && isDesktop"
-            class="flex w-96 shrink-0 flex-col border-l border-(--border-color) bg-(--bg-card) transition-all duration-300 ease-out-expo"
+            class="flex w-96 shrink-0 flex-col border-l border-(--border-color) bg-(--bg-card) transition-[width,opacity] duration-300 ease-out-expo motion-reduce:transition-none"
           >
             <CustomerDetailContent
               :customer="viewingCustomer"
@@ -398,7 +388,7 @@
 <script setup>
 import { ref, computed, onMounted, onActivated, onDeactivated, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { onClickOutside } from '@vueuse/core';
+import { useKeepAliveRouteQuery } from '@/composables/useRouteQueryScope';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
@@ -421,6 +411,7 @@ import CustomerCards from '@/components/customer/CustomerCards.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import DropdownMenu from '@/components/ui/DropdownMenu.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import FloatingSelectionBar from '@/design-system/composed/FloatingSelectionBar.vue';
@@ -497,9 +488,7 @@ const batchExporting = ref(false);
 
 // 导入/导出状态
 const showImportModal = ref(false);
-const showExportDropdown = ref(false);
 const exporting = ref(false);
-const exportDropdownRef = ref(null);
 
 const segmentVariantMap = {
   vip: 'warning',
@@ -861,7 +850,6 @@ const handleBatchExport = async () => {
  * 导出全部客户
  */
 const handleExport = async (format) => {
-  showExportDropdown.value = false;
   if (exporting.value) return;
   exporting.value = true;
   const fallbackName = `customers_${toDateShort()}.${format}`;
@@ -915,12 +903,22 @@ const handleExport = async (format) => {
   }
 };
 
-/**
- * 点击外部关闭导出下拉菜单
- */
-onClickOutside(exportDropdownRef, () => {
-  showExportDropdown.value = false;
-});
+const exportMenuItems = computed(() => [
+  {
+    key: 'csv',
+    label: t('customer.manage.exportCsv'),
+    icon: 'document-text',
+    disabled: exporting.value,
+    onSelect: () => handleExport('csv'),
+  },
+  {
+    key: 'xlsx',
+    label: t('customer.manage.exportXlsx'),
+    icon: 'document-chart-bar',
+    disabled: exporting.value,
+    onSelect: () => handleExport('xlsx'),
+  },
+]);
 
 const startCustomersRefreshSubscription = () => {
   if (stopCustomersRefreshSubscription) return;
@@ -1000,12 +998,19 @@ watch([showDetailPanel, viewingCustomer], ([isOpen, customer]) => {
   });
 });
 
-// 监听路由 query 中 id 参数变化（含首次直达 immediate: true），支持从最近访问或外链直接定位客户
-watch(
-  () => route.query.id,
-  async (newId) => {
-    const resolvedId = Array.isArray(newId) ? newId[0] : newId;
-    if (!resolvedId) return;
+const routeQueryScope = useKeepAliveRouteQuery({
+  routePath: '/admin/customers',
+  route,
+  router,
+});
+let queryDetailRequestId = 0;
+
+// SOTA: 仅在当前客户视图活跃且路径匹配时消费 ?id= 深链，杜绝失活视图弹出僵尸详情与 404 请求风暴
+routeQueryScope.watchQueryParam(
+  'id',
+  async (resolvedId) => {
+    if (!resolvedId || !routeQueryScope.isScopeActive.value) return;
+    const reqId = ++queryDetailRequestId;
     if (customers.value.length > 0) {
       const customer = customers.value.find((c) => c.id === resolvedId);
       if (customer) {
@@ -1017,6 +1022,7 @@ watch(
     try {
       const res = await authFetch(`${API.MANAGE_CUSTOMER}/${resolvedId}`);
       const result = await res.json();
+      if (reqId !== queryDetailRequestId || !routeQueryScope.isScopeActive.value) return;
       if (result.success && result.data) {
         openDetail(result.data);
       }
@@ -1024,15 +1030,9 @@ watch(
       // 拉取失败保持静默（页面仍有常规错误通道），不打断浏览
     }
   },
-  { immediate: true }
+  { immediate: true, ignoreEmpty: true }
 );
 
-// 当详情面板关闭时，自动清理 URL 中的 id 参数
-watch(showDetailPanel, (isOpen) => {
-  if (!isOpen && route.query.id) {
-    const query = { ...route.query };
-    delete query.id;
-    router.replace({ query });
-  }
-});
+// SOTA: 详情面板关闭时仅在当前路由活跃态清理 URL 中的 id 参数
+routeQueryScope.bindModalQueryCleanup(showDetailPanel, 'id');
 </script>

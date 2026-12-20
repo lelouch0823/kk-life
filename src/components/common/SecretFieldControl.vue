@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-2">
-    <label v-if="label" :for="inputId" class="text-primary block text-sm font-medium">
+    <label v-if="label" :for="inputId" class="block text-sm font-medium text-(--text-secondary)">
       {{ label }}
     </label>
 

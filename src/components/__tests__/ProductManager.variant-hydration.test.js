@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { ref, reactive } from 'vue';
 import ProductManager from '../ProductManager.vue';
@@ -9,10 +9,14 @@ const mocks = vi.hoisted(() => ({
   loadProduct: vi.fn(),
   loadProducts: vi.fn(),
   deleteProduct: vi.fn(),
+  getVisualSearchStatus: vi.fn(),
+  loadTree: vi.fn(),
   addToast: vi.fn(),
-  routeQuery: {},
+  route: null,
   routerReplace: vi.fn(),
   routerPush: vi.fn(),
+  hasPermission: vi.fn(),
+  loadPermissions: vi.fn(),
 }));
 
 vi.mock('@/composables/useProducts', () => ({
@@ -25,6 +29,26 @@ vi.mock('@/composables/useProducts', () => ({
     loadProducts: mocks.loadProducts,
     loadProduct: mocks.loadProduct,
     deleteProduct: mocks.deleteProduct,
+    getVisualSearchStatus: mocks.getVisualSearchStatus,
+  }),
+}));
+
+vi.mock('@/composables/useCategories', () => ({
+  useCategories: () => ({
+    tree: ref([]),
+    categoryOptions: ref([]),
+    error: ref(''),
+    loadTree: mocks.loadTree,
+    createCategory: vi.fn(),
+    updateCategory: vi.fn(),
+    deleteCategory: vi.fn(),
+  }),
+}));
+
+vi.mock('@/composables/useAccessControl', () => ({
+  useAccessControl: () => ({
+    hasPermission: mocks.hasPermission,
+    loadPermissions: mocks.loadPermissions,
   }),
 }));
 
@@ -36,22 +60,42 @@ vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ addToast: mocks.addToast }),
 }));
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: mocks.routeQuery }),
-  useRouter: () => ({ replace: mocks.routerReplace, push: mocks.routerPush }),
-}));
+vi.mock('vue-router', async () => {
+  const { reactive: vueReactive } = await import('vue');
+  const route = vueReactive({ path: '/admin/products', query: {} });
+  mocks.route = route;
+  return {
+    useRoute: () => route,
+    useRouter: () => ({ replace: mocks.routerReplace, push: mocks.routerPush }),
+  };
+});
 
 describe('ProductManager variant hydration', () => {
+  const mountedWrappers = [];
+
+  afterEach(() => {
+    while (mountedWrappers.length > 0) {
+      mountedWrappers.pop().unmount();
+    }
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.availableFilters.value = { brands: [], categories: [] };
-    mocks.routeQuery = {};
+    mocks.route.path = '/admin/products';
+    mocks.route.query = {};
     mocks.loadProducts.mockResolvedValue();
     mocks.deleteProduct.mockResolvedValue(true);
+    mocks.getVisualSearchStatus.mockResolvedValue({ enabled: false });
+    mocks.loadTree.mockResolvedValue([]);
+    mocks.loadPermissions.mockResolvedValue([]);
+    mocks.hasPermission.mockImplementation((perm) =>
+      ['products:read', 'products:manage', 'spaces:manage'].includes(perm)
+    );
   });
 
   function createWrapper() {
-    return mount(ProductManager, {
+    const wrapper = mount(ProductManager, {
       global: {
         stubs: {
           ManagementListShell: {
@@ -79,6 +123,8 @@ describe('ProductManager variant hydration', () => {
         },
       },
     });
+    mountedWrappers.push(wrapper);
+    return wrapper;
   }
 
   it('handleShare should hydrate product and attach selectedVariant', async () => {
@@ -290,7 +336,7 @@ describe('ProductManager variant hydration', () => {
   });
 
   it('preserves query.edit when edit hydration fails during auto-open', async () => {
-    mocks.routeQuery = { edit: 'p-404' };
+    mocks.route.query = { edit: 'p-404' };
     mocks.loadProduct.mockResolvedValue(null);
 
     createWrapper();
@@ -302,7 +348,7 @@ describe('ProductManager variant hydration', () => {
   });
 
   it('opens edit modal immediately while query.edit hydration is still pending', async () => {
-    mocks.routeQuery = { edit: 'p-pending' };
+    mocks.route.query = { edit: 'p-pending' };
     let resolveProduct;
     mocks.loadProduct.mockImplementation(
       () =>
@@ -319,12 +365,15 @@ describe('ProductManager variant hydration', () => {
 
     resolveProduct({ id: 'p-pending', name: 'Hydrated Pending Product' });
     await vi.waitFor(() => {
-      expect(mocks.routerReplace).toHaveBeenCalledWith({ query: {} });
+      expect(mocks.routerReplace).toHaveBeenCalledWith({
+        path: '/admin/products',
+        query: {},
+      });
     });
   });
 
   it('does not reopen query.edit modal after user closes it during pending hydration', async () => {
-    mocks.routeQuery = { edit: 'p-close-race' };
+    mocks.route.query = { edit: 'p-close-race' };
     let resolveProduct;
     mocks.loadProduct.mockImplementation(
       () =>
@@ -356,5 +405,46 @@ describe('ProductManager variant hydration', () => {
 
     expect(wrapper.vm.showCreateModal).toBe(true);
     expect(wrapper.find('[data-testid="product-create-modal"]').exists()).toBe(true);
+  });
+
+  it('enforces read-only products:read mode by hiding write actions, skipping manage endpoints, and ignoring ?edit=', async () => {
+    mocks.hasPermission.mockImplementation((perm) => perm === 'products:read');
+    mocks.route.query = { edit: 'p-forbidden-edit' };
+
+    const wrapper = createWrapper();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const iconNames = wrapper.findAllComponents(AppIcon).map((icon) => icon.props('name'));
+    expect(iconNames).not.toContain('plus');
+    expect(iconNames).not.toContain('arrow-up-tray');
+    expect(iconNames).not.toContain('arrow-down-tray');
+    expect(mocks.loadTree).not.toHaveBeenCalled();
+    expect(mocks.getVisualSearchStatus).not.toHaveBeenCalled();
+    expect(mocks.loadProduct).not.toHaveBeenCalled();
+    expect(wrapper.vm.showCreateModal).toBe(false);
+
+    wrapper.vm.handleCreate();
+    wrapper.vm.handleDelete({ id: 'p-1', name: 'Demo' });
+    expect(wrapper.vm.showCreateModal).toBe(false);
+    expect(wrapper.vm.showDeleteModal).toBe(false);
+  });
+
+  it('isolates ?id= and ?edit= query watchers when Keep-Alive route leaves /admin/products', async () => {
+    const wrapper = createWrapper();
+    await Promise.resolve();
+    mocks.loadProduct.mockClear();
+    mocks.routerReplace.mockClear();
+
+    // 离开 /admin/products 后其他页面的 ?id= / ?edit= 绝不应触发商品页请求或僵尸弹窗
+    mocks.route.path = '/admin/orders';
+    mocks.route.query = { id: 'ord-999', edit: 'ord-888' };
+    await wrapper.vm.$nextTick();
+    await Promise.resolve();
+
+    expect(mocks.loadProduct).not.toHaveBeenCalled();
+    expect(wrapper.vm.showDetailModal).toBe(false);
+    expect(wrapper.vm.showCreateModal).toBe(false);
+    expect(mocks.routerReplace).not.toHaveBeenCalled();
   });
 });

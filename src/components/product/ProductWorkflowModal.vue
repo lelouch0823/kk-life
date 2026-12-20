@@ -32,11 +32,11 @@
             {{ t('product.workflow.back_to_detail', 'Back to Detail') }}
           </AppButton>
           <AppButton
-            v-else
+            v-else-if="canManage"
             variant="secondary"
             size="sm"
             data-testid="enter-edit"
-            class="!h-8 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary"
+            class="!h-8 bg-primary/10 text-(--color-primary-text) hover:bg-primary/15 hover:text-(--color-primary-text)"
             :disabled="mode === 'edit_loading' || !currentProduct?.id"
             @click="enterEdit"
           >
@@ -204,6 +204,10 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  canManage: {
+    type: Boolean,
+    default: true,
+  },
 });
 
 const emit = defineEmits(['success']);
@@ -288,7 +292,7 @@ const hydrateDetailProgressively = () => {
 };
 
 const enterEdit = async () => {
-  if (!currentProduct.value?.id || mode.value === 'edit_loading') return;
+  if (!props.canManage || !currentProduct.value?.id || mode.value === 'edit_loading') return;
 
   clearEditError();
   mode.value = 'edit_loading';

@@ -4,7 +4,7 @@
       <div class="min-w-0 flex-1">
         <p class="mb-1 truncate font-mono text-xs text-(--text-secondary)">{{ orderNo }}</p>
         <h2
-          class="text-primary truncate text-lg font-bold"
+          class="truncate text-lg font-bold text-(--text-main)"
           :title="productName || t('order.form.productName')"
         >
           {{ productName || t('order.form.productName') }}

@@ -70,18 +70,16 @@
           </div>
           <div class="grid gap-3 lg:w-[19rem]">
             <AppCard class="p-3">
-              <label class="text-xs font-medium text-(--text-secondary)">
-                {{ t('purchaseOrder.ui.shortageCloseQty') }}
-              </label>
               <AppInput
                 v-model="entry.close_qty"
+                :label="t('purchaseOrder.ui.shortageCloseQty')"
                 :disabled="shortageSubmitting"
                 type="number"
                 numeric
                 min="0"
                 :max="entry.max_closable"
                 step="1"
-                class="mt-2 text-center"
+                class="text-center"
                 size="sm"
               />
               <p v-if="isShortageDraftInvalid(entry)" class="text-danger mt-2 text-xs font-medium">

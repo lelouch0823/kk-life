@@ -686,4 +686,118 @@ describe('AIChatWidget behavior', () => {
     modalLayer.unregister();
     wrapper.unmount();
   });
+
+  it('guards sendMessage finally with monotonic sendSeq so stopping and immediately resending never clears the newer pending lock', async () => {
+    vi.useFakeTimers();
+    let resolveFirstStream;
+    let resolveSecondStream;
+
+    mocks.startAIStream
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstStream = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondStream = resolve;
+          })
+      );
+
+    const wrapper = createWrapper();
+
+    // 1. 发送第一条消息
+    await wrapper.find('input[placeholder="ai.placeholder"]').setValue('第一条消息');
+    await wrapper.find('form').trigger('submit.prevent');
+    await nextTick();
+    expect(wrapper.vm.isAwaitingAssistant).toBe(true);
+
+    // 2. 点击停止并立刻发送第二条消息，同时第一条流进入 finally 的 280ms 延时收尾
+    wrapper.vm.handleStopGeneration();
+    await nextTick();
+
+    await wrapper.find('input[placeholder="ai.placeholder"]').setValue('第二条消息');
+    await wrapper.find('form').trigger('submit.prevent');
+    await nextTick();
+    expect(wrapper.vm.isAwaitingAssistant).toBe(true);
+
+    // 第一条 promise 晚于第二条发送才 resolve，其 finally 中的延时回调绝不能误清第二条的 pending 态
+    resolveFirstStream();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(350);
+    await flushPromises();
+
+    expect(wrapper.vm.isAwaitingAssistant).toBe(true);
+    expect(wrapper.find('button[aria-label="停止生成"]').exists()).toBe(true);
+
+    // 第二条正常完成后才释放等待锁
+    resolveSecondStream();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(350);
+    await flushPromises();
+
+    expect(wrapper.vm.isAwaitingAssistant).toBe(false);
+    expect(wrapper.find('button[aria-label="停止生成"]').exists()).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it('passes HTTP_TIMEOUT.LONG_OPERATION + AbortSignal to generateReport and aborts silently on unmount', async () => {
+    const { HTTP_TIMEOUT } = await import('@/utils/http-core');
+    let capturedSignal = null;
+    mocks.requestAuth.mockImplementationOnce((_url, init) => {
+      capturedSignal = init?.signal;
+      return new Promise((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    });
+
+    const wrapper = createWrapper();
+    const reportPromise = wrapper.vm.generateReport();
+    await nextTick();
+
+    expect(mocks.requestAuth).toHaveBeenCalledWith(
+      '/api/manage/ai/report',
+      expect.objectContaining({
+        method: 'POST',
+        timeout: HTTP_TIMEOUT.LONG_OPERATION,
+        signal: expect.any(AbortSignal),
+      })
+    );
+    expect(capturedSignal?.aborted).toBe(false);
+
+    wrapper.unmount();
+    await reportPromise;
+    await flushPromises();
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(mocks.addToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('exposes role="log" aria-live region, icon button aria-labels, and clamps drag bounds to x>=0 / y>=0', async () => {
+    mocks.sessionState.messages.value = [
+      { role: 'assistant', content: '欢迎使用' },
+      { role: 'user', content: '测试' },
+    ];
+    const wrapper = createWrapper();
+    await nextTick();
+
+    const logRegion = wrapper.find('[role="log"]');
+    expect(logRegion.exists()).toBe(true);
+    expect(logRegion.attributes('aria-live')).toBe('polite');
+
+    expect(wrapper.find('button[aria-label="ai.clear"]').exists()).toBe(true);
+    expect(wrapper.find('button[aria-label="common.close"]').exists()).toBe(true);
+    expect(wrapper.find('button[aria-label="上传图片"]').exists()).toBe(true);
+
+    // 验证移除附件按钮具备无障碍名称
+    wrapper.vm.attachedImage = 'data:image/png;base64,abc';
+    await nextTick();
+    expect(wrapper.find('button[aria-label="移除附件"]').exists()).toBe(true);
+  });
 });

@@ -69,11 +69,11 @@
       </div>
 
       <!-- 角色与门户授权（仅非委派店长显示完整角色矩阵；编辑本人时只读锁定防自降权） -->
-      <div v-if="!isDelegatedStoreManager" class="space-y-2.5">
+      <fieldset v-if="!isDelegatedStoreManager" class="space-y-2.5">
         <div class="flex items-center justify-between gap-2">
-          <label class="block text-sm font-medium text-(--text-main)">
+          <legend class="block text-sm font-medium text-(--text-main)">
             {{ t('member.rolesLabel', '角色与门户授权') }}
-          </label>
+          </legend>
           <span
             v-if="isSelf"
             class="inline-flex items-center gap-1 rounded-full bg-(--bg-muted) px-2 py-0.5 text-[11px] font-medium text-(--text-muted)"
@@ -97,7 +97,7 @@
             {{ roleOption.label }}
           </AppButton>
         </div>
-      </div>
+      </fieldset>
 
       <!-- 自定义附加权限（在角色模板基础上按需叠加单项权限，仅全局超管/主理人可配置） -->
       <div
@@ -222,10 +222,10 @@
       </div>
 
       <!-- 门店绑定：按 store_manager 与 sales 独立维护门店集合，防止跨店多角色编辑时静默权限扩散 -->
-      <div v-if="needsManagedStoreSelection" class="space-y-2.5">
-        <label class="block text-sm font-medium text-(--text-main)">
+      <fieldset v-if="needsManagedStoreSelection" class="space-y-2.5">
+        <legend class="block text-sm font-medium text-(--text-main)">
           {{ t('member.managedStoresLabel', '管辖门店（店长作用域）') }}
-        </label>
+        </legend>
         <div v-if="availableStores.length > 0" class="flex flex-wrap gap-2">
           <AppButton
             v-for="store in availableStores"
@@ -249,16 +249,16 @@
         >
           {{ t('member.storeEmpty', '暂无门店记录，请先在「门店管理」中新建门店') }}
         </div>
-      </div>
+      </fieldset>
 
-      <div v-if="needsSalesStoreSelection" class="space-y-2.5">
-        <label class="block text-sm font-medium text-(--text-main)">
+      <fieldset v-if="needsSalesStoreSelection" class="space-y-2.5">
+        <legend class="block text-sm font-medium text-(--text-main)">
           {{
             needsManagedStoreSelection
               ? t('member.salesStoresLabel', '销售门店（开单作用域）')
               : t('member.storesLabel', '绑定门店范围')
           }}
-        </label>
+        </legend>
         <div v-if="availableStores.length > 0" class="flex flex-wrap gap-2">
           <AppButton
             v-for="store in availableStores"
@@ -282,7 +282,7 @@
         >
           {{ t('member.storeEmpty', '暂无门店记录，请先在「门店管理」中新建门店') }}
         </div>
-      </div>
+      </fieldset>
 
       <!-- 实时登录体验预览 -->
       <div

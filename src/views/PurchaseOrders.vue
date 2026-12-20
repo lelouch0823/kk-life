@@ -90,30 +90,17 @@
           />
 
           <div
-            v-if="total > filters.limit"
-            class="flex items-center justify-between border-t border-(--border-color)/70 bg-(--bg-muted)/35 px-4 py-3"
+            v-if="totalPages > 1"
+            class="flex flex-wrap items-center justify-between gap-2 border-t border-(--border-color)/70 bg-(--bg-muted)/35 px-4 py-3"
           >
             <p class="text-sm text-(--text-secondary)">
               {{ t('purchaseOrder.pagination.total', { count: total }) }}
             </p>
-            <div class="flex items-center gap-2">
-              <AppButton
-                variant="outline"
-                size="sm"
-                :disabled="filters.page <= 1"
-                class="min-w-[5.5rem]"
-                :text="`← ${t('purchaseOrder.pagination.prev')}`"
-                @click="changePage(-1)"
-              />
-              <AppButton
-                variant="outline"
-                size="sm"
-                :disabled="filters.page * filters.limit >= total"
-                class="min-w-[5.5rem]"
-                :text="`${t('purchaseOrder.pagination.next')} →`"
-                @click="changePage(1)"
-              />
-            </div>
+            <Pagination
+              :current-page="filters.page"
+              :total-pages="totalPages"
+              @change="goToPage"
+            />
           </div>
 
           <PurchaseOrderDetailDrawer
@@ -339,6 +326,7 @@ import PurchaseOrderSuggestionsDrawer from '@/components/purchase-order/Purchase
 import PurchaseOrderSupportOverlays from '@/components/purchase-order/PurchaseOrderSupportOverlays.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import Pagination from '@/components/ui/Pagination.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import { ErrorCode } from '@/utils/error-codes';
@@ -656,8 +644,12 @@ const openDetail = async (id) => {
   await loadDetail(targetId, { forceRefresh: true });
 };
 
-const changePage = async (delta) => {
-  const nextPage = Math.max(1, Number(filters.page || 1) + Number(delta || 0));
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(Number(total.value || 0) / Math.max(1, Number(filters.limit || 20))))
+);
+
+const goToPage = async (page) => {
+  const nextPage = Math.max(1, Math.min(totalPages.value, Number(page || 1)));
   if (nextPage === filters.page) return;
   filters.page = nextPage;
   await loadList();

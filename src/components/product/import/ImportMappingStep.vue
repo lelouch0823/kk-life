@@ -29,7 +29,7 @@
         <p class="text-xs text-(--text-secondary)">
           {{ t('product.import.meta.mapped', '已映射') }}
         </p>
-        <p class="text-primary mt-1 text-sm font-semibold">{{ mappedCount }}</p>
+        <p class="mt-1 text-sm font-semibold text-(--text-main)">{{ mappedCount }}</p>
       </div>
     </div>
     <div class="grid max-h-[40dvh] grid-cols-1 gap-4 overflow-y-auto pr-1">

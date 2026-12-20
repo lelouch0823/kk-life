@@ -28,105 +28,84 @@
 
       <div class="grid gap-4 md:grid-cols-2">
         <AppCard class="p-4">
-          <label class="text-xs font-medium text-(--text-secondary)">
-            {{ t('purchaseOrder.form.remark') }}
-          </label>
           <AppInput
             :model-value="costDraft.remark"
+            :label="t('purchaseOrder.form.remark')"
             :disabled="costSubmitting"
             type="text"
-            class="mt-2"
             :placeholder="t('purchaseOrder.form.remarkPlaceholder')"
             @update:model-value="updateCostDraft('remark', $event)"
           />
         </AppCard>
         <div class="grid gap-4 sm:grid-cols-2">
           <AppCard class="p-4">
-            <label class="text-xs font-medium text-(--text-secondary)">
-              {{ t('purchaseOrder.form.currency') }}
-            </label>
             <AppSelect
               :model-value="costDraft.currency"
+              :label="t('purchaseOrder.form.currency')"
               :disabled="costSubmitting"
               :options="currencyOptions"
               :placeholder="t('purchaseOrder.form.currency')"
               size="sm"
-              class="mt-2"
               @update:model-value="updateCostDraft('currency', $event)"
             />
           </AppCard>
           <AppCard class="p-4">
-            <label class="text-xs font-medium text-(--text-secondary)">
-              {{ t('purchaseOrder.form.allocationMethod') }}
-            </label>
             <AppSelect
               :model-value="costDraft.allocation_method"
+              :label="t('purchaseOrder.form.allocationMethod')"
               :disabled="costSubmitting"
               :options="allocationMethodOptions"
               :placeholder="t('purchaseOrder.form.byQuantity')"
               size="sm"
-              class="mt-2"
               @update:model-value="updateCostDraft('allocation_method', $event)"
             />
           </AppCard>
         </div>
         <AppCard class="p-4">
-          <label class="text-xs font-medium text-(--text-secondary)">
-            {{ t('purchaseOrder.form.estimatedShipping') }}
-          </label>
           <AppInput
             :model-value="costDraft.estimated_shipping_cost"
+            :label="t('purchaseOrder.form.estimatedShipping')"
             :disabled="costSubmitting"
             type="number"
             numeric
             min="0"
             step="0.01"
-            class="mt-2"
             @update:model-value="updateCostDraft('estimated_shipping_cost', $event)"
           />
         </AppCard>
         <AppCard class="p-4">
-          <label class="text-xs font-medium text-(--text-secondary)">
-            {{ t('purchaseOrder.form.estimatedTariff') }}
-          </label>
           <AppInput
             :model-value="costDraft.estimated_tariff_cost"
+            :label="t('purchaseOrder.form.estimatedTariff')"
             :disabled="costSubmitting"
             type="number"
             numeric
             min="0"
             step="0.01"
-            class="mt-2"
             @update:model-value="updateCostDraft('estimated_tariff_cost', $event)"
           />
         </AppCard>
         <AppCard class="p-4">
-          <label class="text-xs font-medium text-(--text-secondary)">
-            {{ t('purchaseOrder.form.actualShipping') }}
-          </label>
           <AppInput
             :model-value="costDraft.actual_shipping_cost"
+            :label="t('purchaseOrder.form.actualShipping')"
             :disabled="costSubmitting"
             type="number"
             numeric
             min="0"
             step="0.01"
-            class="mt-2"
             @update:model-value="updateCostDraft('actual_shipping_cost', $event)"
           />
         </AppCard>
         <AppCard class="p-4">
-          <label class="text-xs font-medium text-(--text-secondary)">
-            {{ t('purchaseOrder.form.actualTariff') }}
-          </label>
           <AppInput
             :model-value="costDraft.actual_tariff_cost"
+            :label="t('purchaseOrder.form.actualTariff')"
             :disabled="costSubmitting"
             type="number"
             numeric
             min="0"
             step="0.01"
-            class="mt-2"
             @update:model-value="updateCostDraft('actual_tariff_cost', $event)"
           />
         </AppCard>

@@ -1,7 +1,7 @@
 <template>
   <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
     <div class="mb-3 flex items-center justify-between">
-      <h3 class="text-primary text-sm font-medium">
+      <h3 class="text-sm font-medium text-(--text-main)">
         {{ t('order.logistics.title', '物流跟踪') }}
       </h3>
       <AppButton
@@ -22,25 +22,17 @@
       v-if="showEditForm && mode === 'admin' && canManage"
       class="mb-4 space-y-3 rounded-xl border border-(--border-color) p-3"
     >
-      <div class="space-y-1">
-        <label class="text-secondary text-xs font-medium">
-          {{ t('order.logistics.carrier', '快递公司') }}
-        </label>
-        <Select
-          v-model="editForm.carrier"
-          :options="carrierOptions"
-          size="sm"
-        />
-      </div>
-      <div class="space-y-1">
-        <label class="text-secondary text-xs font-medium">
-          {{ t('order.logistics.trackingNo', '运单号') }}
-        </label>
-        <AppInput
-          v-model="editForm.trackingNo"
-          :placeholder="t('order.logistics.trackingNoPlaceholder', '输入运单号')"
-        />
-      </div>
+      <Select
+        v-model="editForm.carrier"
+        :label="t('order.logistics.carrier', '快递公司')"
+        :options="carrierOptions"
+        size="sm"
+      />
+      <AppInput
+        v-model="editForm.trackingNo"
+        :label="t('order.logistics.trackingNo', '运单号')"
+        :placeholder="t('order.logistics.trackingNoPlaceholder', '输入运单号')"
+      />
       <AppButton
         variant="primary"
         size="sm"

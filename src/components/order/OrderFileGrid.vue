@@ -1,7 +1,7 @@
 <template>
   <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
     <div v-if="files && files.length > 0">
-      <h3 class="text-primary mb-3 text-sm font-medium">{{ t('order.detail.images') }}</h3>
+      <h3 class="mb-3 text-sm font-medium text-(--text-main)">{{ t('order.detail.images') }}</h3>
       <div class="grid grid-cols-3 gap-2 sm:grid-cols-4">
         <div
           v-for="file in files"

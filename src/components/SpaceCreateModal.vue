@@ -8,10 +8,10 @@
   >
     <form class="space-y-4" @submit.prevent="handleSubmit">
       <!-- 模版选择 (如果有初始商品传入，则隐藏或置灰其他模板以强调当前语境) -->
-      <div v-if="!initialProduct">
-        <label class="text-primary mb-2 block text-sm font-medium">{{
+      <fieldset v-if="!initialProduct">
+        <legend class="mb-2 block text-sm font-medium text-(--text-secondary)">{{
           t('spaceManager.selectTemplate')
-        }}</label>
+        }}</legend>
         <div class="grid grid-cols-2 gap-2">
           <AppCard
             v-for="tpl in templates"
@@ -35,7 +35,7 @@
             </div>
           </AppCard>
         </div>
-      </div>
+      </fieldset>
 
       <!-- 通用字段: 描述 (仅非商品模版显示，商品模版在详情里填) -->
       <div v-if="form.template !== 'product'">
@@ -91,16 +91,16 @@
       </div>
     </form>
 
-    <div class="px-6 pt-4 pb-2">
-      <label class="mb-2 block text-sm font-medium text-(--text-main)">{{
+    <fieldset class="px-6 pt-4 pb-2">
+      <legend class="mb-2 block text-sm font-medium text-(--text-secondary)">{{
         t('spaceManager.shareSettings')
-      }}</label>
+      }}</legend>
       <SpaceVisibilitySelector
         v-model="form.shareMode"
         v-model:selected-salespersons="form.sharedSalespersonIds"
         class="!border-dashed !bg-transparent shadow-none"
       />
-    </div>
+    </fieldset>
 
     <template #footer>
       <AppButton variant="secondary" @click="$emit('close')">

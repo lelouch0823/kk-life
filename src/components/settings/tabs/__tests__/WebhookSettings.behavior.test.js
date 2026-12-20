@@ -116,4 +116,63 @@ describe('WebhookSettings behavior', () => {
     expect(text).not.toContain('purchase_receipt_recorded');
     expect(text).not.toContain('file_uploaded');
   });
+
+  it('uses shared Pagination primitive for multi-page logs and object-style addToast on errors', async () => {
+    mocks.authFetch.mockImplementation(async (url) => {
+      if (url === '/api/manage/webhooks') {
+        return { json: async () => ({ success: false, error: '加载失败' }) };
+      }
+      if (String(url).startsWith('/api/manage/webhooks/logs?')) {
+        return {
+          json: async () => ({
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 'log-1',
+                  event: 'purchase_receipt_recorded',
+                  success: true,
+                  status_code: 200,
+                  duration_ms: 10,
+                  created_at: '2026-04-13T08:00:00.000Z',
+                  attempt_number: 1,
+                },
+              ],
+              total: 45,
+            },
+          }),
+        };
+      }
+      return { json: async () => ({ success: true }) };
+    });
+
+    const module = await import('../WebhookSettings.vue');
+    const WebhookSettings = module.default;
+
+    const wrapper = mount(WebhookSettings, {
+      global: {
+        stubs: {
+          SettingsSection: { template: '<section><slot name="action" /><slot /></section>' },
+          AppButton: { template: '<button><slot /></button>' },
+          AppIcon: { template: '<i />' },
+        },
+      },
+    });
+
+    await flushPromises();
+
+    const pagination = wrapper.findComponent({ name: 'Pagination' });
+    expect(pagination.exists()).toBe(true);
+    expect(pagination.props('totalPages')).toBe(3);
+
+    // 验证测试发送失败时使用对象式 addToast({ message, type })
+    mocks.authFetch.mockResolvedValueOnce({
+      json: async () => ({ success: false, error: '目标拒绝连接' }),
+    });
+    await wrapper.vm.testWebhook('wh-1');
+    expect(mocks.addToast).toHaveBeenCalledWith({
+      message: '目标拒绝连接',
+      type: 'error',
+    });
+  });
 });

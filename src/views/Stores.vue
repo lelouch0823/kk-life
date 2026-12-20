@@ -374,16 +374,12 @@
               </span>
             </label>
 
-            <div>
-              <label class="mb-1 block text-xs font-medium text-(--text-secondary)">
-                {{ t('member.storeCrossViewLabel', '跨店库存可见性') }}
-              </label>
-              <Select
-                v-model="form.crossViewMode"
-                :options="crossViewOptions"
-                size="sm"
-              />
-            </div>
+            <Select
+              v-model="form.crossViewMode"
+              :label="t('member.storeCrossViewLabel', '跨店库存可见性')"
+              :options="crossViewOptions"
+              size="sm"
+            />
 
             <label v-if="editingStore" class="flex cursor-pointer items-center gap-2.5 pt-1">
               <AppCheckbox v-model="form.isActive" />

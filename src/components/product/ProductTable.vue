@@ -194,7 +194,7 @@
       >
         <!-- Status toggle icon button: 上架 / 下架 -->
         <AppButton
-          v-if="row.status === 'active'"
+          v-if="canManage && row.status === 'active'"
           variant="ghost"
           size="sm"
           class="!h-8 !w-8 !px-0 text-warning hover:!bg-warning-bg hover:!text-warning"
@@ -206,7 +206,7 @@
           <AppIcon name="arrow-down-circle" class="size-4" />
         </AppButton>
         <AppButton
-          v-else-if="row.status === 'archived' || row.status === 'draft'"
+          v-else-if="canManage && (row.status === 'archived' || row.status === 'draft')"
           variant="ghost"
           size="sm"
           class="!h-8 !w-8 !px-0 text-success hover:!bg-success-bg hover:!text-success"
@@ -219,9 +219,10 @@
         </AppButton>
 
         <AppButton
+          v-if="canShare"
           variant="ghost"
           size="sm"
-          class="!h-8 !w-8 !px-0 text-primary hover:!bg-primary/10 hover:!text-primary"
+          class="!h-8 !w-8 !px-0 text-(--color-primary-text) hover:!bg-primary/10 hover:!text-(--color-primary-text)"
           :title="t('spaceManager.quickShare')"
           :aria-label="t('spaceManager.quickShare')"
           @click.stop="$emit('share', row)"
@@ -229,6 +230,7 @@
           <AppIcon name="share" class="size-4" />
         </AppButton>
         <AppButton
+          v-if="canManage"
           variant="ghost"
           size="sm"
           class="!h-8 !w-8 !px-0 text-(--text-muted) hover:!bg-info-bg hover:!text-info"
@@ -239,6 +241,7 @@
           <AppIcon name="pencil-square" class="size-4" />
         </AppButton>
         <AppButton
+          v-if="canManage"
           variant="ghost"
           size="sm"
           class="!h-8 !w-8 !px-0 text-(--text-muted) hover:!bg-danger-bg hover:!text-danger"
@@ -290,6 +293,8 @@ const props = defineProps({
   selectable: { type: Boolean, default: false },
   selectedIds: { type: Array, default: () => [] },
   searchQuery: { type: String, default: '' },
+  canManage: { type: Boolean, default: true },
+  canShare: { type: Boolean, default: true },
 });
 const emit = defineEmits([
   'edit',

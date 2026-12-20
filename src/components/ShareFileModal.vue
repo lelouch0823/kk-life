@@ -29,7 +29,7 @@
           </div>
         </div>
         <div class="overflow-hidden">
-          <div class="text-primary truncate font-medium" :title="file?.name">
+          <div class="truncate font-medium text-(--text-main)" :title="file?.name">
             {{ file?.name || file?.originalName || t('share.unknownFile') }}
           </div>
           <div class="text-secondary text-xs">{{ formattedSize }}</div>
@@ -38,11 +38,11 @@
 
       <!-- Link Section -->
       <div class="mb-4">
-        <label class="text-primary mb-2 block text-sm font-medium">{{
+        <label :for="shareUrlInputId" class="mb-2 block text-sm font-medium text-(--text-secondary)">{{
           t('share.directLink')
         }}</label>
         <div class="flex gap-2">
-          <AppInput :model-value="shareUrl" readonly class="flex-1" />
+          <AppInput :id="shareUrlInputId" :model-value="shareUrl" readonly class="flex-1" />
           <Tooltip :content="t('common.copy')">
             <AppButton
               variant="secondary"
@@ -76,7 +76,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, useId } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useClipboard } from '@/composables/useClipboard';
 import { formatSize, getFileExtension, isImage } from '@/utils/formatters';
@@ -99,6 +99,7 @@ const COPY_STATE_RESET_MS = 2000;
 
 const { t } = useI18n();
 const { copy: clipboardCopy } = useClipboard();
+const shareUrlInputId = `share-file-url-${useId()}`;
 
 const copied = ref(false);
 

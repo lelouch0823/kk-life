@@ -145,37 +145,17 @@
             </template>
           </AppTable>
 
-          <!-- 分页 -->
+          <!-- 分页（统一迁移至 Pagination 原语） -->
           <div
             v-if="totalPages > 1"
-            class="mt-4 flex items-center justify-between text-sm text-secondary"
+            class="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-(--text-secondary)"
           >
             <span>{{ t('stocktake.pagination.total', { count: totalCount }) }}</span>
-            <div class="flex items-center gap-2">
-              <AppButton
-                variant="ghost"
-                size="sm"
-                :disabled="currentPage <= 1"
-                @click="
-                  currentPage--;
-                  loadList();
-                "
-              >
-                {{ t('stocktake.pagination.prev') }}
-              </AppButton>
-              <span>{{ currentPage }} / {{ totalPages }}</span>
-              <AppButton
-                variant="ghost"
-                size="sm"
-                :disabled="currentPage >= totalPages"
-                @click="
-                  currentPage++;
-                  loadList();
-                "
-              >
-                {{ t('stocktake.pagination.next') }}
-              </AppButton>
-            </div>
+            <Pagination
+              :current-page="currentPage"
+              :total-pages="totalPages"
+              @change="handlePageChange"
+            />
           </div>
         </template>
       </DashboardShell>
@@ -396,6 +376,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppTable from '@/components/ui/AppTable.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
+import Pagination from '@/components/ui/Pagination.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
@@ -427,6 +408,12 @@ let detailRequestId = 0;
 const detailDirty = ref(false);
 
 const totalPages = computed(() => Math.ceil(totalCount.value / pageSize) || 1);
+
+const handlePageChange = (page) => {
+  if (page === currentPage.value) return;
+  currentPage.value = page;
+  loadList();
+};
 
 // 概览统计必须基于全量数据（服务端聚合），不能基于当前页 20 条 ——
 // 否则"盘点中/已调整/差异项"卡片会随翻页变化，与"总计"口径不一致

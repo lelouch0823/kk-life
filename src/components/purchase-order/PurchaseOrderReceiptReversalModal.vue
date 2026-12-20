@@ -35,14 +35,11 @@
       </AppCard>
 
       <AppCard class="p-4">
-        <label class="text-xs font-medium text-(--text-secondary)">
-          {{ t('purchaseOrder.form.reason') }}
-        </label>
         <AppInput
           :model-value="reason"
+          :label="t('purchaseOrder.form.reason')"
           :disabled="receiptReversalSubmitting"
           type="text"
-          class="mt-2"
           :placeholder="t('purchaseOrder.ui.reversalReasonPlaceholder')"
           @update:model-value="$emit('update:reason', $event)"
         />

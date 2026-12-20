@@ -6,52 +6,19 @@
     <template #actions>
       <!-- 销售端风格统一胶囊操作区：视图切换 + 分类管理 + 导入导出统计 + 创建商品 -->
       <div class="flex flex-wrap items-center gap-2">
-        <!-- 表格 / 画廊视图切换胶囊 -->
-        <div
-          class="inline-flex items-center rounded-full border border-(--border-color) bg-(--bg-muted)/60 p-0.5"
-          role="group"
+        <!-- 表格 / 画廊视图切换胶囊（统一迁移至 SegmentedControl 原语） -->
+        <SegmentedControl
+          :model-value="viewMode"
+          :options="viewModeOptions"
+          size="sm"
+          icon-only
           :aria-label="t('product.filterDrawer.viewTable')"
-        >
-          <AppButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="product-view-table"
-            :title="t('product.filterDrawer.viewTable')"
-            :aria-label="t('product.filterDrawer.viewTable')"
-            :aria-pressed="viewMode === 'table'"
-            class="!h-7 !w-8 !rounded-full !p-0"
-            :class="
-              viewMode === 'table'
-                ? '!bg-(--bg-card) text-(--text-main) shadow-xs'
-                : 'text-(--text-muted) hover:text-(--text-main)'
-            "
-            @click="setViewMode('table')"
-          >
-            <AppIcon name="list-bullet" class="size-4" />
-          </AppButton>
-          <AppButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="product-view-gallery"
-            :title="t('product.filterDrawer.viewGallery')"
-            :aria-label="t('product.filterDrawer.viewGallery')"
-            :aria-pressed="viewMode === 'gallery'"
-            class="!h-7 !w-8 !rounded-full !p-0"
-            :class="
-              viewMode === 'gallery'
-                ? '!bg-(--bg-card) text-(--text-main) shadow-xs'
-                : 'text-(--text-muted) hover:text-(--text-main)'
-            "
-            @click="setViewMode('gallery')"
-          >
-            <AppIcon name="squares-2x2" class="size-4" />
-          </AppButton>
-        </div>
+          @update:model-value="setViewMode"
+        />
 
-        <!-- 分类管理抽屉入口（按需唤起，彻底解放主画布空间） -->
+        <!-- 分类管理抽屉入口（按 products:manage 门控，只读角色不暴露分类写操作） -->
         <AppButton
+          v-if="canManageProducts"
           type="button"
           variant="surface"
           size="sm"
@@ -62,16 +29,17 @@
           @click="showCategoryDrawer = true"
         >
           <template #icon-left>
-            <AppIcon name="folder" class="size-4 text-primary" />
+            <AppIcon name="folder" class="size-4 text-(--color-primary-text)" />
           </template>
           <span class="hidden sm:inline">{{ t('product.categoryTree.manageButton') }}</span>
         </AppButton>
 
-        <!-- 导入 / 导出 / 统计轻量工具胶囊 -->
+        <!-- 导入 / 导出 / 统计轻量工具胶囊（导入/导出按 products:manage 门控） -->
         <div
           class="inline-flex items-center rounded-full border border-(--border-color) bg-(--bg-card) p-0.5"
         >
           <AppButton
+            v-if="canManageProducts"
             type="button"
             data-testid="product-import-trigger"
             variant="ghost"
@@ -85,7 +53,9 @@
           </AppButton>
 
           <AppButton
+            v-if="canManageProducts"
             type="button"
+            data-testid="product-export-trigger"
             variant="ghost"
             size="sm"
             class="!h-8 !w-8 !rounded-full !p-0 text-(--text-secondary) hover:text-info"
@@ -100,7 +70,7 @@
             type="button"
             variant="ghost"
             size="sm"
-            class="!h-8 !w-8 !rounded-full !p-0 text-primary hover:text-primary"
+            class="!h-8 !w-8 !rounded-full !p-0 text-(--text-secondary) hover:text-(--color-primary-text)"
             :title="t('product.manager.stats_overview')"
             :aria-label="t('product.manager.stats_overview')"
             @click="showStatsModal = true"
@@ -109,14 +79,16 @@
           </AppButton>
         </div>
 
-        <!-- 主操作：创建商品 -->
+        <!-- 主操作：创建商品（按 products:manage 门控并补齐移动端无障碍名称） -->
         <AppButton
+          v-if="canManageProducts"
           type="button"
           data-testid="product-create-trigger"
           variant="primary"
           size="sm"
           class="!h-9 !rounded-full !px-4 whitespace-nowrap shadow-sm max-sm:!w-9 max-sm:!px-0"
           :title="t('product.action.create')"
+          :aria-label="t('product.action.create')"
           @click="handleCreate"
         >
           <template #icon-left>
@@ -145,7 +117,7 @@
 
         <!-- 2. 销售端同款横向快捷筛选胶囊栏（状态/库存 + 一级品类） -->
         <div
-          class="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible"
+          class="scrollbar-hide flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible"
           data-testid="product-quick-filter-rail"
         >
           <AppButton
@@ -344,7 +316,7 @@
             type="button"
             variant="link"
             size="sm"
-            class="!h-7 !px-1 text-xs text-(--text-secondary) hover:text-primary"
+            class="!h-7 !px-1 text-xs text-(--text-secondary) hover:text-(--color-primary-text)"
             @click="clearAllFilters"
           >
             {{ t('product.filterDrawer.clearAll') }}
@@ -368,8 +340,9 @@
       @apply="handleApplyDrawerFilters"
     />
 
-    <!-- 分类管理抽屉（按需展开 CategoryTree） -->
+    <!-- 分类管理抽屉（按 products:manage 门控展开 CategoryTree） -->
     <ProductCategoryDrawer
+      v-if="canManageProducts"
       v-model="showCategoryDrawer"
       :nodes="categoryTree"
       :selected-id="selectedCategoryId"
@@ -455,6 +428,7 @@
 
     <!-- Category Form Modal -->
     <CategoryFormModal
+      v-if="canManageProducts"
       v-model="showCategoryFormModal"
       :category="editingCategory"
       :default-parent-id="categoryFormParentId"
@@ -486,6 +460,7 @@
     <ProductWorkflowModal
       v-model:show="showDetailModal"
       :product="viewingProduct"
+      :can-manage="canManageProducts"
       @success="handleModalSuccess"
     />
 
@@ -505,11 +480,13 @@
           v-if="!isBusyLoading && !error && displayedProducts.length > 0"
           class="hidden lg:block"
         >
-          <div v-if="viewMode === 'table'" class="custom-scrollbar h-full overflow-auto">
+          <div v-if="viewMode === 'table'" class="h-full overflow-auto">
             <ProductTable
               v-model:selected-ids="selectedIds"
               :products="displayedProducts"
-              :selectable="true"
+              :selectable="canManageProducts"
+              :can-manage="canManageProducts"
+              :can-share="canManageSpaces"
               :search-query="filters.search"
               :row-class="getProductRowClass"
               :sort-by="filters.sortBy"
@@ -527,7 +504,9 @@
               v-model:selected-ids="selectedIds"
               :products="displayedProducts"
               layout="gallery"
-              :selectable="true"
+              :selectable="canManageProducts"
+              :can-manage="canManageProducts"
+              :can-share="canManageSpaces"
               :search-query="filters.search"
               :card-class="getProductRowClass"
               @view="handleView"
@@ -547,7 +526,9 @@
             v-model:selected-ids="selectedIds"
             :products="displayedProducts"
             :layout="viewMode === 'gallery' ? 'gallery' : 'compact'"
-            :selectable="true"
+            :selectable="canManageProducts"
+            :can-manage="canManageProducts"
+            :can-share="canManageSpaces"
             :search-query="filters.search"
             :card-class="getProductRowClass"
             @view="handleView"
@@ -569,7 +550,7 @@
           />
           <EmptyState
             v-else-if="error"
-            icon="search"
+            tone="danger"
             :title="t('common.error.network_error')"
             :description="error"
           >
@@ -582,7 +563,7 @@
 
           <EmptyState
             v-else-if="visualMode"
-            icon="camera"
+            icon="image"
             :title="t('product.search.visualBannerTitle')"
             :description="t('product.search.visualNoMatch')"
           >
@@ -622,7 +603,7 @@
             :title="t('product.text.empty_title')"
             :description="t('product.text.empty_description')"
           >
-            <template #action>
+            <template v-if="canManageProducts" #action>
               <AppButton variant="primary" size="sm" @click="handleCreate">
                 {{ t('product.action.create') }}
               </AppButton>
@@ -641,6 +622,7 @@
     </template>
 
     <ProductBatchActions
+      v-if="canManageProducts"
       :selected-count="selectedIds.length"
       :processing="batchProcessing"
       @cancel="selectedIds = []"
@@ -673,6 +655,8 @@ import {
   computed,
 } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useKeepAliveRouteQuery } from '@/composables/useRouteQueryScope';
+import { useAccessControl } from '@/composables/useAccessControl';
 import { useProducts } from '@/composables/useProducts';
 import { useCategories } from '@/composables/useCategories';
 import { useAI } from '@/composables/useAI';
@@ -703,6 +687,7 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import Pagination from '@/components/ui/Pagination.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import Modal from '@/components/ui/Modal.vue';
+import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import Select from '@/components/ui/Select.vue';
 import PermissionDeniedState from '@/components/ui/PermissionDeniedState.vue';
 import { useI18n } from '@/composables/useI18n';
@@ -720,6 +705,25 @@ const VIEW_MODE_STORAGE_KEY = 'kk_admin_product_view_mode';
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const { hasPermission, loadPermissions } = useAccessControl();
+const canManageProducts = computed(() => hasPermission('products:manage'));
+const canManageSpaces = computed(() => hasPermission('spaces:manage'));
+const viewModeOptions = computed(() => [
+  {
+    value: 'table',
+    icon: 'list-bullet',
+    ariaLabel: t('product.filterDrawer.viewTable'),
+    title: t('product.filterDrawer.viewTable'),
+    testId: 'product-view-table',
+  },
+  {
+    value: 'gallery',
+    icon: 'squares-2x2',
+    ariaLabel: t('product.filterDrawer.viewGallery'),
+    title: t('product.filterDrawer.viewGallery'),
+    testId: 'product-view-gallery',
+  },
+]);
 const { setContext } = useAI();
 const { addToast } = useToast();
 const { subscribeModule, getTopicVersion } = useAppRefreshBus();
@@ -911,24 +915,28 @@ const handleToggleRootCategory = (node) => {
 };
 
 const handleCategoryAdd = () => {
+  if (!canManageProducts.value) return;
   editingCategory.value = null;
   categoryFormParentId.value = null;
   showCategoryFormModal.value = true;
 };
 
 const handleCategoryAddChild = (parent) => {
+  if (!canManageProducts.value) return;
   editingCategory.value = null;
   categoryFormParentId.value = parent.id;
   showCategoryFormModal.value = true;
 };
 
 const handleCategoryEdit = (category) => {
+  if (!canManageProducts.value) return;
   editingCategory.value = category;
   categoryFormParentId.value = null;
   showCategoryFormModal.value = true;
 };
 
 const handleCategoryDelete = async (category) => {
+  if (!canManageProducts.value) return;
   askConfirm({
     title: t('product.categoryTree.delete'),
     message: t('product.categoryTree.delete_confirm', { name: category.name }),
@@ -953,7 +961,7 @@ const handleCategoryDelete = async (category) => {
 };
 
 const handleCategoryFormSubmit = async (payload) => {
-  if (categorySubmitting.value) return;
+  if (!canManageProducts.value || categorySubmitting.value) return;
   categorySubmitting.value = true;
   try {
     await doCategoryFormSubmit(payload);
@@ -1333,14 +1341,13 @@ const stopProductsRefreshSubscriptionSafe = () => {
   stopCategoriesRefreshSubscription = null;
 };
 
-onMounted(async () => {
-  hasMountedOnce = true;
-  startProductsRefreshSubscription();
-
-  reloadProducts();
+const loadManageOnlyResources = () => {
+  if (!canManageProducts.value) {
+    visualSearchEnabled.value = false;
+    return;
+  }
   lastSeenCategoriesVersion = readTopicVersion('categories');
   loadTree();
-
   if (typeof getVisualSearchStatus === 'function') {
     getVisualSearchStatus()
       .then((res) => {
@@ -1350,11 +1357,15 @@ onMounted(async () => {
         visualSearchEnabled.value = false;
       });
   }
+};
 
-  // Auto-open edit modal if query param is present
-  if (route.query.edit) {
-    handleQueryEditOpen(route.query.edit);
-  }
+onMounted(async () => {
+  hasMountedOnce = true;
+  startProductsRefreshSubscription();
+
+  reloadProducts();
+  await loadPermissions().catch(() => {});
+  loadManageOnlyResources();
 });
 
 onActivated(() => {
@@ -1371,7 +1382,7 @@ onActivated(() => {
     refreshCurrentView({}, true);
   }
   const currentCategoriesVer = readTopicVersion('categories');
-  if (currentCategoriesVer !== lastSeenCategoriesVersion) {
+  if (canManageProducts.value && currentCategoriesVer !== lastSeenCategoriesVersion) {
     lastSeenCategoriesVersion = currentCategoriesVer;
     loadTree();
   }
@@ -1387,6 +1398,7 @@ onUnmounted(() => {
 });
 
 const handleCreate = () => {
+  if (!canManageProducts.value) return;
   editHydrationRequestId += 1;
   isEditMode.value = false;
   editingProduct.value = {};
@@ -1394,13 +1406,14 @@ const handleCreate = () => {
 };
 
 const handleEdit = (product) => {
+  if (!canManageProducts.value) return;
   isEditMode.value = true;
   showCreateModal.value = true;
   editingProduct.value = { ...product };
 };
 
 const handleQueryEditOpen = async (productId) => {
-  if (!productId) return;
+  if (!canManageProducts.value || !productId || !routeQueryScope.isScopeActive.value) return;
   const requestId = ++queryEditRequestId;
   editHydrationRequestId += 1;
   isEditMode.value = true;
@@ -1411,14 +1424,16 @@ const handleQueryEditOpen = async (productId) => {
 
   try {
     const product = await loadProduct(productId);
-    if (requestId !== queryEditRequestId || !showCreateModal.value) {
+    if (
+      requestId !== queryEditRequestId ||
+      !showCreateModal.value ||
+      !routeQueryScope.isScopeActive.value
+    ) {
       return;
     }
     if (product) {
       handleEdit(product);
-      const query = { ...route.query };
-      delete query.edit;
-      router.replace({ query });
+      routeQueryScope.clearQueryParam('edit');
       return;
     }
     queryEditError.value = t(
@@ -1462,6 +1477,7 @@ const hydrateProductWithVariants = async (product) => {
 };
 
 const handleEditWithHydration = async (product) => {
+  if (!canManageProducts.value) return;
   const requestId = ++editHydrationRequestId;
   isEditMode.value = true;
   hydratingProduct.value = true;
@@ -1505,6 +1521,7 @@ const handleView = async (product) => {
 };
 
 const handleShare = async (product) => {
+  if (!canManageSpaces.value) return;
   const requestId = ++shareHydrationRequestId;
   try {
     const hydrated = await hydrateProductWithVariants(product);
@@ -1574,11 +1591,13 @@ const deletingProduct = ref(false);
 const deleteTargetProduct = ref(null);
 
 const handleDelete = (product) => {
+  if (!canManageProducts.value) return;
   deleteTargetProduct.value = product;
   showDeleteModal.value = true;
 };
 
 const confirmDeleteProduct = async () => {
+  if (!canManageProducts.value) return;
   const product = deleteTargetProduct.value;
   if (!product || deletingProduct.value) return;
   deletingProduct.value = true;
@@ -1618,6 +1637,7 @@ const applyLocalProductStatusUpdates = (productIds, nextStatus) => {
 };
 
 const handleStatusChange = ({ product, status }) => {
+  if (!canManageProducts.value) return;
   const statusLabel = formatProductStatusLabel(t, status);
   askConfirm({
     title: t('product.action.status_change_title', '状态变更'),
@@ -1643,18 +1663,19 @@ const handleStatusChange = ({ product, status }) => {
 };
 
 const handleExport = () => {
+  if (!canManageProducts.value) return;
   exportDefaultScope.value = 'all';
   showExportModal.value = true;
 };
 
 const handleBatchExport = () => {
-  if (selectedIds.value.length === 0) return;
+  if (!canManageProducts.value || selectedIds.value.length === 0) return;
   exportDefaultScope.value = 'selected';
   showExportModal.value = true;
 };
 
 const handleBatchStatusChange = (status) => {
-  if (selectedIds.value.length === 0 || batchProcessing.value) return;
+  if (!canManageProducts.value || selectedIds.value.length === 0 || batchProcessing.value) return;
   const count = selectedIds.value.length;
   const isActivate = status === 'active';
   askConfirm({
@@ -1691,13 +1712,19 @@ const handleBatchStatusChange = (status) => {
 };
 
 const openBatchCategoryModal = () => {
-  if (selectedIds.value.length === 0 || batchProcessing.value) return;
+  if (!canManageProducts.value || selectedIds.value.length === 0 || batchProcessing.value) return;
   batchTargetCategoryId.value = selectedCategoryId.value || '';
   showBatchCategoryModal.value = true;
 };
 
 const confirmBatchCategoryChange = async () => {
-  if (selectedIds.value.length === 0 || !batchTargetCategoryId.value || batchProcessing.value) return;
+  if (
+    !canManageProducts.value ||
+    selectedIds.value.length === 0 ||
+    !batchTargetCategoryId.value ||
+    batchProcessing.value
+  )
+    return;
   batchProcessing.value = true;
   try {
     const categoryId =
@@ -1747,6 +1774,13 @@ watch([showDetailModal, viewingProduct], ([isOpen, product]) => {
   });
 });
 
+const routeQueryScope = useKeepAliveRouteQuery({
+  routePath: '/admin/products',
+  route,
+  router,
+});
+let queryDetailRequestId = 0;
+
 watch(showCreateModal, (isOpen) => {
   if (!isOpen) {
     queryEditRequestId += 1;
@@ -1755,29 +1789,31 @@ watch(showCreateModal, (isOpen) => {
     queryEditError.value = '';
     editingProduct.value = null;
     isEditMode.value = false;
-    if (route.query.edit) {
-      const query = { ...route.query };
-      delete query.edit;
-      router.replace({ query });
-    }
   }
 });
 
-// 监听路由 query 中 edit 参数变化（支持 Keep-Alive 切回与同页深链跳转）
-watch(
-  () => route.query.edit,
+// SOTA: Keep-Alive 双锁清理弹窗对应 query 参数，杜绝切页失活期间误删目标路由 query
+routeQueryScope.bindModalQueryCleanup(showCreateModal, 'edit');
+routeQueryScope.bindModalQueryCleanup(showDetailModal, 'id');
+
+// SOTA: 仅在当前商品页活跃、路径匹配且具备 products:manage 时消费 ?edit=
+routeQueryScope.watchQueryParam(
+  'edit',
   (newEditId) => {
-    if (newEditId && (!showCreateModal.value || editingProduct.value?.id !== newEditId)) {
+    if (!canManageProducts.value || !newEditId) return;
+    if (!showCreateModal.value || editingProduct.value?.id !== newEditId) {
       handleQueryEditOpen(newEditId);
     }
-  }
+  },
+  { immediate: true, ignoreEmpty: true, extraSources: [canManageProducts] }
 );
 
-// 监听路由 query 中 id 参数变化，支持从最近访问跳转（不在当前页时兜底拉取详情）
-watch(
-  () => route.query.id,
+// SOTA: 仅在当前商品页活跃且路径匹配时消费 ?id=（杜绝后台失活期间被他页 ?id= 唤醒僵尸详情弹窗）
+routeQueryScope.watchQueryParam(
+  'id',
   async (newId) => {
-    if (!newId) return;
+    if (!newId || !routeQueryScope.isScopeActive.value) return;
+    const reqId = ++queryDetailRequestId;
     const product = products.value.find((p) => p.id === newId);
     if (product) {
       handleView(product);
@@ -1785,21 +1821,20 @@ watch(
     }
     try {
       const full = await loadProduct(newId);
-      if (full && route.query.id === newId) {
+      if (
+        reqId !== queryDetailRequestId ||
+        !routeQueryScope.isScopeActive.value ||
+        routeQueryScope.getQueryValue('id') !== newId
+      ) {
+        return;
+      }
+      if (full) {
         handleView(full);
       }
     } catch {
       // 目标商品可能已删除或无权查看，静默跳过
     }
-  }
+  },
+  { immediate: true, ignoreEmpty: true }
 );
-
-// 当详情弹窗关闭时，自动清理 URL 中的 id 参数
-watch(showDetailModal, (isOpen) => {
-  if (!isOpen && route.query.id) {
-    const query = { ...route.query };
-    delete query.id;
-    router.replace({ query });
-  }
-});
 </script>

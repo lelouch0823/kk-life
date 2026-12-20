@@ -86,100 +86,73 @@
           </div>
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div class="space-y-1">
-              <label class="block text-xs font-medium text-(--text-secondary)">
-                {{ t('product.upstreamCodes.systemCode', '系统款号') }} *
-              </label>
-              <AppInput
-                :model-value="item.system_code"
-                :data-testid="`upstream-system-code-${idx}`"
-                :placeholder="t('product.upstreamCodes.systemCodePlaceholder', '例如 OQ6NU2620（必填）')"
-                size="sm"
-                @update:model-value="(val) => (item.system_code = String(val || ''))"
-              />
-            </div>
+            <AppInput
+              :model-value="item.system_code"
+              :label="t('product.upstreamCodes.systemCode', '系统款号')"
+              required
+              :data-testid="`upstream-system-code-${idx}`"
+              :placeholder="t('product.upstreamCodes.systemCodePlaceholder', '例如 OQ6NU2620（必填）')"
+              size="sm"
+              @update:model-value="(val) => (item.system_code = String(val || ''))"
+            />
 
-            <div class="space-y-1">
-              <label class="block text-xs font-medium text-(--text-secondary)">
-                {{ t('product.upstreamCodes.supplierCode', '供应商款号') }}
-              </label>
-              <AppInput
-                :model-value="item.supplier_code"
-                :data-testid="`upstream-supplier-code-${idx}`"
-                :placeholder="t('product.upstreamCodes.supplierCodePlaceholder', '例如 TSCALX2-DL')"
-                size="sm"
-                @update:model-value="(val) => (item.supplier_code = String(val || ''))"
-              />
-            </div>
+            <AppInput
+              :model-value="item.supplier_code"
+              :label="t('product.upstreamCodes.supplierCode', '供应商款号')"
+              :data-testid="`upstream-supplier-code-${idx}`"
+              :placeholder="t('product.upstreamCodes.supplierCodePlaceholder', '例如 TSCALX2-DL')"
+              size="sm"
+              @update:model-value="(val) => (item.supplier_code = String(val || ''))"
+            />
 
-            <div class="space-y-1">
-              <label class="block text-xs font-medium text-(--text-secondary)">
-                {{ t('product.upstreamCodes.supplierName', '供应商名称（仅后台可见）') }}
-              </label>
-              <AppInput
-                :model-value="item.supplier_name"
-                :placeholder="t('product.upstreamCodes.supplierNamePlaceholder', '销售端不会展示此字段')"
-                size="sm"
-                @update:model-value="(val) => (item.supplier_name = String(val || ''))"
-              />
-            </div>
+            <AppInput
+              :model-value="item.supplier_name"
+              :label="t('product.upstreamCodes.supplierName', '供应商名称（仅后台可见）')"
+              :placeholder="t('product.upstreamCodes.supplierNamePlaceholder', '销售端不会展示此字段')"
+              size="sm"
+              @update:model-value="(val) => (item.supplier_name = String(val || ''))"
+            />
 
-            <div class="space-y-1">
-              <label class="block text-xs font-medium text-(--text-secondary)">
-                {{ t('product.upstreamCodes.year', '批次年份') }}
-              </label>
-              <AppInput
-                :model-value="item.year"
-                :placeholder="t('product.upstreamCodes.yearPlaceholder', '例如 2026')"
-                size="sm"
-                @update:model-value="(val) => (item.year = String(val || ''))"
-              />
-            </div>
+            <AppInput
+              :model-value="item.year"
+              :label="t('product.upstreamCodes.year', '批次年份')"
+              :placeholder="t('product.upstreamCodes.yearPlaceholder', '例如 2026')"
+              size="sm"
+              @update:model-value="(val) => (item.year = String(val || ''))"
+            />
           </div>
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div class="space-y-1">
-              <label class="block text-xs font-medium text-(--text-secondary)">
-                {{ t('product.upstreamCodes.currency', '采购币种') }}
-              </label>
-              <Select
-                v-model="item.currency"
-                :options="currencyOptions"
-                size="sm"
-              />
-            </div>
+            <Select
+              v-model="item.currency"
+              :label="t('product.upstreamCodes.currency', '采购币种')"
+              :options="currencyOptions"
+              size="sm"
+            />
 
-            <div class="space-y-1">
-              <label class="block text-xs font-medium text-(--text-secondary)">
-                {{ t('product.upstreamCodes.purchasePrice', '采购价（仅后台可见）') }}
-              </label>
-              <AppInput
-                :model-value="item.purchase_price"
-                type="number"
-                numeric
-                min="0"
-                step="0.01"
-                placeholder="0.00"
-                size="sm"
-                @update:model-value="(val) => (item.purchase_price = val)"
-              />
-            </div>
+            <AppInput
+              :model-value="item.purchase_price"
+              :label="t('product.upstreamCodes.purchasePrice', '采购价（仅后台可见）')"
+              type="number"
+              numeric
+              min="0"
+              step="0.01"
+              placeholder="0.00"
+              size="sm"
+              @update:model-value="(val) => (item.purchase_price = val)"
+            />
 
-            <div class="space-y-1">
-              <label class="block text-xs font-medium text-(--text-secondary)">
-                {{ t('product.upstreamCodes.standardPrice', '标准标价') }}
-              </label>
-              <AppInput
-                :model-value="item.standard_price"
-                type="number"
-                numeric
-                min="0"
-                step="0.01"
-                placeholder="0.00"
-                size="sm"
-                @update:model-value="(val) => (item.standard_price = val)"
-              />
-            </div>
+            <AppInput
+              :model-value="item.standard_price"
+              :label="t('product.upstreamCodes.standardPrice', '标准标价')"
+              type="number"
+              numeric
+              min="0"
+              step="0.01"
+              placeholder="0.00"
+              size="sm"
+              @update:model-value="(val) => (item.standard_price = val)"
+            />
           </div>
         </div>
       </div>
