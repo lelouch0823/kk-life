@@ -18,6 +18,23 @@ export const STATS_PROJECTION_SCOPES = {
 // 投影在窗口内的短暂陈旧由缓存 TTL 对齐兜底。
 const MIN_REFRESH_INTERVAL_MS = 5_000;
 
+function formatRecentShare(folder) {
+  if (!folder || typeof folder !== 'object') return folder;
+  const { password, ...rest } = folder;
+  const hasPassword = Boolean(folder.has_password ?? folder.hasPassword ?? password);
+  const shareToken = folder.shareToken ?? folder.share_token ?? null;
+  const expiresAt = folder.expiresAt ?? folder.share_expires_at ?? null;
+  const shareUrl = folder.shareUrl ?? (shareToken ? getShareUrl(shareToken) : null);
+  return {
+    ...rest,
+    ...(shareToken !== null ? { shareToken } : {}),
+    ...(expiresAt !== null ? { expiresAt } : {}),
+    ...(shareUrl !== null ? { shareUrl } : {}),
+    has_password: hasPassword ? 1 : 0,
+    hasPassword,
+  };
+}
+
 export class SystemStatsProjectionRefreshService {
   constructor(db, deps = {}) {
     this.db = db;
@@ -161,97 +178,158 @@ export class SystemStatsProjectionRefreshService {
     const thirtyDaysAgo = todayStartTimestamp - 29 * MS_PER_DAY;
     const now = snapshotTimestamp;
 
-    const [
-      todayCount,
-      pendingCount,
-      recentPendingOrders,
-      weekCount,
-      lastWeekCount,
-      activeSharesCount,
-      todayHourlyTrend,
-      pendingTrend,
-      weekTrendData,
-      shareTrend,
-      recentFiles,
-      recentShares,
-      salesTrend,
-      statusDistribution,
-      profitSummary,
-      inventorySummary,
-      zeroStockItems,
-      lowStockItems,
-      purchaseOrderStats,
-      activePurchaseOrders,
-      receivablesSummary,
-      topDebtors,
-    ] = await Promise.all([
-      this.orderStatsRepo.countCreatedAfter(todayStartTimestamp),
-      this.orderStatsRepo.countByStatus('pending'),
-      this.orderStatsRepo.getRecentPending(8),
-      this.orderStatsRepo.countCreatedAfter(weekStartTimestamp),
-      this.orderStatsRepo.countCreatedBetween(lastWeekStartTimestamp, weekStartTimestamp),
-      this.db
-        .prepare(
-          `
+    // SOTA: 将原 22 路并发 / 23+ 条 SELECT SQL（扫 orders 13 次）合并为 7 路单遍条件聚合 SQL：
+    // 1. 订单计数 + 状态分布 + 4 组趋势 + 最近待处理 (1 SQL, 原 10 SQL)
+    // 2. 文件夹活跃分享 + 分享趋势 + 最近分享 (1 SQL, 原 4 SQL)
+    // 3. 最近上传文件 (1 SQL, 索引 LIMIT 5)
+    // 4. 利润总览 (1 SQL, ProfitRepository 单源)
+    // 5. 库存摘要 + 零库存 + 低库存 (1 SQL, 原 3 SQL)
+    // 6. 采购统计 + 活跃采购单 (1 SQL, 原 2 SQL)
+    // 7. 应收总览 + 欠款客户排行 (1 SQL, 原 2 SQL)
+    const loadOrderOverview = () =>
+      typeof this.orderStatsRepo?.getDashboardOrderOverview === 'function'
+        ? this.orderStatsRepo.getDashboardOrderOverview({
+            todayStart: todayStartTimestamp,
+            weekStart: weekStartTimestamp,
+            lastWeekStart: lastWeekStartTimestamp,
+            thirtyDaysAgo,
+            recentPendingLimit: 8,
+          })
+        : Promise.all([
+            this.orderStatsRepo.countCreatedAfter(todayStartTimestamp),
+            this.orderStatsRepo.countByStatus('pending'),
+            this.orderStatsRepo.getRecentPending(8),
+            this.orderStatsRepo.countCreatedAfter(weekStartTimestamp),
+            this.orderStatsRepo.countCreatedBetween(lastWeekStartTimestamp, weekStartTimestamp),
+            this.orderStatsRepo.getTodayHourlyTrend(todayStartTimestamp),
+            this.orderStatsRepo.getLast7DaysPendingTrend(weekStartTimestamp),
+            this.orderStatsRepo.getLast7DaysOrderTrend(weekStartTimestamp),
+            this.orderStatsRepo.getSalesTrend(thirtyDaysAgo),
+            this.orderStatsRepo.getStatusDistribution(),
+          ]).then(
+            ([
+              todayCount,
+              pendingCount,
+              recentPendingOrders,
+              weekCount,
+              lastWeekCount,
+              todayHourlyTrend,
+              pendingTrend,
+              weekTrendData,
+              salesTrend,
+              statusDistribution,
+            ]) => ({
+              todayCount,
+              pendingCount,
+              recentPendingOrders,
+              weekCount,
+              lastWeekCount,
+              todayHourlyTrend,
+              pendingTrend,
+              weekTrendData,
+              salesTrend,
+              statusDistribution,
+            })
+          );
+
+    const loadShareOverview = () =>
+      typeof this.folderRepo?.getDashboardShareOverview === 'function'
+        ? this.folderRepo.getDashboardShareOverview({
+            now,
+            weekStart: weekStartTimestamp,
+            limit: 5,
+          })
+        : Promise.all([
+            this.db
+              .prepare(
+                `
         SELECT COUNT(*) as count FROM folders
         WHERE is_public = 1
           AND is_deleted = 0
           AND (share_expires_at IS NULL OR share_expires_at > ?)
       `
-        )
-        .bind(now)
-        .first()
-        .then((row) => row?.count || 0),
-      this.orderStatsRepo.getTodayHourlyTrend(todayStartTimestamp),
-      this.orderStatsRepo.getLast7DaysPendingTrend(weekStartTimestamp),
-      this.orderStatsRepo.getLast7DaysOrderTrend(weekStartTimestamp),
-      this.orderStatsRepo.getLast7DaysShareTrend(weekStartTimestamp),
+              )
+              .bind(now)
+              .first()
+              .then((row) => row?.count || 0),
+            this.orderStatsRepo.getLast7DaysShareTrend(weekStartTimestamp),
+            this.folderRepo.findShared({ limit: 5 }).then((result) => result?.items || []),
+          ]).then(([activeSharesCount, shareTrend, recentShares]) => ({
+            activeSharesCount,
+            shareTrend,
+            recentShares,
+          }));
+
+    const loadInventoryOverview = () =>
+      typeof this.inventoryDashboardRepo?.getDashboardOverview === 'function'
+        ? this.inventoryDashboardRepo.getDashboardOverview({ zeroLimit: 5, lowLimit: 5 })
+        : Promise.all([
+            this.inventoryDashboardRepo.getSummary(),
+            this.inventoryDashboardRepo.getZeroStockItems(5),
+            this.inventoryDashboardRepo.getLowStockItems(5),
+          ]).then(([summary, zeroStockItems, lowStockItems]) => ({
+            summary,
+            zeroStockItems,
+            lowStockItems,
+          }));
+
+    const loadProcurementOverview = () =>
+      typeof this.purchaseOrderRepo?.getDashboardOverview === 'function'
+        ? this.purchaseOrderRepo.getDashboardOverview({ activeLimit: 5 })
+        : Promise.all([
+            this.purchaseOrderRepo.getStats(),
+            this.purchaseOrderRepo.listActive(5),
+          ]).then(([stats, activeOrders]) => ({
+            stats,
+            activeOrders,
+          }));
+
+    const loadReceivablesOverview = () =>
+      typeof this.paymentRepo?.getReceivablesOverview === 'function'
+        ? this.paymentRepo.getReceivablesOverview({ topDebtorsLimit: 5 })
+        : Promise.all([
+            this.paymentRepo.getReceivablesSummary(),
+            this.paymentRepo.getTopDebtors(5),
+          ]).then(([receivablesSummary, topDebtors]) => ({
+            ...receivablesSummary,
+            topDebtors,
+          }));
+
+    const [
+      orderOverview,
+      shareOverview,
+      recentFiles,
+      profitSummary,
+      inventoryOverview,
+      procurementOverview,
+      receivables,
+    ] = await Promise.all([
+      loadOrderOverview(),
+      loadShareOverview(),
       this.statsRepo.getRecentFiles(5).then((files) =>
         files.map((file) => ({
           ...file,
           url: getFileUrl(file.storage_key),
         }))
       ),
-      this.folderRepo.findShared({ limit: 5 }).then((result) =>
-        (result?.items || []).map((folder) => {
-          if (!folder || typeof folder !== 'object') return folder;
-          const { password, ...rest } = folder;
-          const hasPassword = Boolean(folder.has_password ?? folder.hasPassword ?? password);
-          const shareToken = folder.shareToken ?? folder.share_token ?? null;
-          const expiresAt = folder.expiresAt ?? folder.share_expires_at ?? null;
-          const shareUrl = folder.shareUrl ?? (shareToken ? getShareUrl(shareToken) : null);
-          return {
-            ...rest,
-            ...(shareToken !== null ? { shareToken } : {}),
-            ...(expiresAt !== null ? { expiresAt } : {}),
-            ...(shareUrl !== null ? { shareUrl } : {}),
-            has_password: hasPassword ? 1 : 0,
-            hasPassword,
-          };
-        })
-      ),
-      this.orderStatsRepo.getSalesTrend(thirtyDaysAgo),
-      this.orderStatsRepo.getStatusDistribution(),
       this.orderStatsRepo.getProfitSummary(),
-      this.inventoryDashboardRepo.getSummary(),
-      this.inventoryDashboardRepo.getZeroStockItems(5),
-      this.inventoryDashboardRepo.getLowStockItems(5),
-      this.purchaseOrderRepo.getStats(),
-      this.purchaseOrderRepo.listActive(5),
-      this.paymentRepo.getReceivablesSummary(),
-      this.paymentRepo.getTopDebtors(5),
+      loadInventoryOverview(),
+      loadProcurementOverview(),
+      loadReceivablesOverview(),
     ]);
+
+    const recentShares = (shareOverview.recentShares || []).map(formatRecentShare);
 
     const saved = await this.projectionRepo.upsert(
       STATS_PROJECTION_SCOPES.DASHBOARD_OVERVIEW,
       {
         data: {
-          todayCount,
-          pendingCount,
-          recentPendingOrders,
-          weekCount,
-          lastWeekCount,
-          activeSharesCount,
+          todayCount: orderOverview.todayCount,
+          pendingCount: orderOverview.pendingCount,
+          recentPendingOrders: orderOverview.recentPendingOrders,
+          weekCount: orderOverview.weekCount,
+          lastWeekCount: orderOverview.lastWeekCount,
+          activeSharesCount: shareOverview.activeSharesCount,
           profit: {
             totalRevenue: profitSummary.totalRevenue,
             totalCost: profitSummary.totalCost,
@@ -259,25 +337,22 @@ export class SystemStatsProjectionRefreshService {
             margin: profitSummary.margin,
           },
           inventory: {
-            summary: inventorySummary,
-            zeroStockItems,
-            lowStockItems,
+            summary: inventoryOverview.summary,
+            zeroStockItems: inventoryOverview.zeroStockItems,
+            lowStockItems: inventoryOverview.lowStockItems,
           },
           procurement: {
-            stats: purchaseOrderStats,
-            activeOrders: activePurchaseOrders,
+            stats: procurementOverview.stats,
+            activeOrders: procurementOverview.activeOrders,
           },
-          receivables: {
-            ...receivablesSummary,
-            topDebtors,
-          },
+          receivables,
           charts: {
-            today: todayHourlyTrend,
-            pending: pendingTrend,
-            week: weekTrendData,
-            shares: shareTrend,
-            salesTrend,
-            statusDistribution,
+            today: orderOverview.todayHourlyTrend,
+            pending: orderOverview.pendingTrend,
+            week: orderOverview.weekTrendData,
+            shares: shareOverview.shareTrend,
+            salesTrend: orderOverview.salesTrend,
+            statusDistribution: orderOverview.statusDistribution,
           },
           recentFiles,
           recentShares,

@@ -162,24 +162,38 @@ describe('OrderStatsRepository full coverage', () => {
     );
   });
 
-  it('builds admin stats distributions and delivery summary counters', async () => {
+  it('builds admin stats distributions and delivery summary counters in 2 queries', async () => {
     const repo = new OrderStatsRepository({});
-    mocks.queryFirst
-      .mockResolvedValueOnce({ count: 3 })
-      .mockResolvedValueOnce({ count: 8 })
-      .mockResolvedValueOnce({ count: 13 })
-      .mockResolvedValueOnce({ count: 2 });
     mocks.query
       .mockResolvedValueOnce({
         results: [
-          { status: 'pending', count: 5 },
-          { status: 'fulfilled', count: 1 },
-        ],
-      })
-      .mockResolvedValueOnce({
-        results: [
-          { status: 'delivered', count: 6 },
-          { status: 'partially_returned', count: 2 },
+          {
+            status: 'pending',
+            effective_delivery_status: 'delivered',
+            count: 5,
+            today_count: 2,
+            week_count: 5,
+            month_count: 10,
+            awaiting_delivery_count: 0,
+          },
+          {
+            status: 'fulfilled',
+            effective_delivery_status: 'delivered',
+            count: 1,
+            today_count: 1,
+            week_count: 1,
+            month_count: 1,
+            awaiting_delivery_count: 0,
+          },
+          {
+            status: 'fulfilled',
+            effective_delivery_status: 'partially_returned',
+            count: 2,
+            today_count: 0,
+            week_count: 2,
+            month_count: 2,
+            awaiting_delivery_count: 2,
+          },
         ],
       })
       .mockResolvedValueOnce({
@@ -192,7 +206,7 @@ describe('OrderStatsRepository full coverage', () => {
       month: 13,
       statusDistribution: {
         pending: 5,
-        fulfilled: 1,
+        fulfilled: 3,
       },
       deliveryStatusDistribution: {
         delivered: 6,
@@ -204,6 +218,8 @@ describe('OrderStatsRepository full coverage', () => {
       returned: 0,
       recentTrend: [{ date: '2026-04-18', count: 3 }],
     });
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+    expect(mocks.queryFirst).not.toHaveBeenCalled();
   });
 
   it('returns hourly, order, pending, and share trend rows', async () => {

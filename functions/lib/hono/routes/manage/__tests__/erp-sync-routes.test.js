@@ -4,6 +4,7 @@ import { AppError, NotFoundError } from '../../../errors.js';
 import { MAX_WEBHOOK_BODY_BYTES } from '../../../../../services/ErpSyncService.js';
 
 const mocks = vi.hoisted(() => ({
+  listConnections: vi.fn(),
   createConnection: vi.fn(),
   updateConnection: vi.fn(),
   deleteConnection: vi.fn(),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../../../repositories/ErpSyncRepository.js', () => ({
   ErpSyncRepository: vi.fn(() => ({
+    listConnections: mocks.listConnections,
     createConnection: mocks.createConnection,
     updateConnection: mocks.updateConnection,
     deleteConnection: mocks.deleteConnection,
@@ -72,12 +74,40 @@ function createPublicApp() {
 describe('manage ERP sync routes (INV-05)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.listConnections.mockResolvedValue([
+      {
+        id: 'erp-1',
+        name: 'Generic ERP',
+        stats: { total: 5, success: 3, failed: 1, pending: 1, conflict: 0 },
+      },
+    ]);
     mocks.createConnection.mockResolvedValue({ id: 'erp-1', name: 'Generic ERP' });
     mocks.updateConnection.mockResolvedValue({ id: 'erp-1', name: 'Generic ERP' });
     mocks.deleteConnection.mockResolvedValue(true);
     mocks.handleWebhook.mockResolvedValue({ success: true });
     mocks.testConnection.mockResolvedValue({ success: true, message: '连接成功' });
     mocks.syncAll.mockResolvedValue({ status: 'success', results: {} });
+  });
+
+  it('returns aggregated stats inline on GET /connections to eliminate N+1 stats requests', async () => {
+    const response = await createApp().request(
+      'http://localhost/api/manage/erp-sync/connections',
+      { method: 'GET' },
+      { DB: {} }
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.listConnections).toHaveBeenCalledTimes(1);
+    expect(await response.json()).toEqual({
+      success: true,
+      data: [
+        {
+          id: 'erp-1',
+          name: 'Generic ERP',
+          stats: { total: 5, success: 3, failed: 1, pending: 1, conflict: 0 },
+        },
+      ],
+    });
   });
 
   it('rejects private ERP base URLs when creating connections', async () => {

@@ -40,11 +40,43 @@ describe('StatsRepository', () => {
   it('aggregates global stats, status maps, and traffic payloads', async () => {
     const db = createSequentialDb([
       {
+        all: {
+          results: [
+            {
+              type: 'image/jpeg',
+              count: 10,
+              size: 2048,
+              today_uploads: 2,
+              status_normal: 7,
+              status_blocked: 1,
+              status_whitelisted: 0,
+              status_liked: 0,
+            },
+            {
+              type: 'image/png',
+              count: 1,
+              size: 1024,
+              today_uploads: 0,
+              status_normal: 1,
+              status_blocked: 0,
+              status_whitelisted: 0,
+              status_liked: 0,
+            },
+            {
+              type: 'application/pdf',
+              count: 1,
+              size: 1024,
+              today_uploads: 0,
+              status_normal: 0,
+              status_blocked: 0,
+              status_whitelisted: 0,
+              status_liked: 0,
+            },
+          ],
+        },
+      },
+      {
         first: {
-          total_files: 12,
-          total_size: 4096,
-          type_count: 3,
-          today_uploads: 2,
           folder_count: 4,
           album_count: 5,
           space_count: 6,
@@ -53,20 +85,6 @@ describe('StatsRepository', () => {
       {
         all: {
           results: [{ id: 'file-1', name: 'hero.jpg', type: 'image/jpeg', created_at: 100 }],
-        },
-      },
-      {
-        all: {
-          results: [
-            { status: 'normal', count: 8 },
-            { status: 'blocked', count: 1 },
-            { status: null, count: 99 },
-          ],
-        },
-      },
-      {
-        all: {
-          results: [{ type: 'image/jpeg', count: 10, size: 2048 }],
         },
       },
       {
@@ -105,7 +123,11 @@ describe('StatsRepository', () => {
       folders: { total: 4 },
       albums: { total: 5 },
       spaces: { total: 6 },
-      fileTypes: [{ type: 'image/jpeg', count: 10, size: 2048 }],
+      fileTypes: [
+        { type: 'image/jpeg', count: 10, size: 2048 },
+        { type: 'image/png', count: 1, size: 1024 },
+        { type: 'application/pdf', count: 1, size: 1024 },
+      ],
       status: {
         normal: 8,
         blocked: 1,
@@ -130,16 +152,15 @@ describe('StatsRepository', () => {
       },
     });
 
-    expect(db.prepare).toHaveBeenCalledTimes(7);
+    expect(db.prepare).toHaveBeenCalledTimes(6);
     expect(db.statements[0].params).toEqual([123456]);
-    expect(db.statements[5].params).toEqual([Date.now() - 30 * 24 * 60 * 60 * 1000]);
+    expect(db.statements[4].params).toEqual([Date.now() - 30 * 24 * 60 * 60 * 1000]);
   });
 
   it('falls back to zero-safe values when aggregate rows are missing', async () => {
     const db = createSequentialDb([
-      { first: undefined },
-      { all: { results: [] } },
       { all: undefined },
+      { first: undefined },
       { all: { results: [] } },
       { all: { results: [] } },
       { all: { results: [] } },

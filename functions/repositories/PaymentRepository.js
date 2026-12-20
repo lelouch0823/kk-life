@@ -725,4 +725,233 @@ export class PaymentRepository {
       };
     });
   }
+
+  /**
+   * 应收概览 + 欠款客户排行单 SQL 合并查询（共享单次物化 order_ledger CTE，消除 orders/order_lines/payments 双扫）。
+   */
+  async getReceivablesOverview({ topDebtorsLimit = 5, customerId, salespersonId, storeIds } = {}) {
+    const safeLimit = Math.min(
+      Math.max(1, Math.trunc(Number(topDebtorsLimit) || 5)),
+      MAX_TOP_DEBTORS_LIMIT
+    );
+    const nowTimestamp = now();
+    const dayMs = MS_PER_DAY;
+    const t30 = nowTimestamp - 30 * dayMs;
+    const t60 = nowTimestamp - 60 * dayMs;
+    const t90 = nowTimestamp - 90 * dayMs;
+
+    let whereClause = "WHERE o.archived_at IS NULL AND o.status NOT IN ('void', 'rejected')";
+    const filterParams = [];
+
+    const scopedStores = normalizeStoreIdsFilter(storeIds);
+    if (scopedStores !== null) {
+      if (scopedStores.length === 0) {
+        return {
+          orderCount: 0,
+          totalAmount: 0,
+          totalPaid: 0,
+          totalOutstanding: 0,
+          overpaidAmount: 0,
+          aging: this._mapAgingBuckets(null),
+          topDebtors: [],
+        };
+      }
+      whereClause += ' AND o.store_id IN (SELECT value FROM json_each(?))';
+      filterParams.push(JSON.stringify(scopedStores));
+    }
+    if (customerId) {
+      whereClause += ' AND o.customer_id = ?';
+      filterParams.push(customerId);
+    }
+    if (salespersonId) {
+      whereClause += ' AND o.salesperson_id = ?';
+      filterParams.push(salespersonId);
+    }
+
+    const { results = [] } = await this.db
+      .prepare(
+        `WITH filtered_orders AS MATERIALIZED (
+           SELECT o.id, o.customer_id, o.created_at
+           FROM orders o
+           ${whereClause}
+         ),
+         filtered_lines AS MATERIALIZED (
+           SELECT ol.id, ol.order_id, ol.ordered_qty, ol.cancelled_qty, ol.variant_id, ol.unit_price
+           FROM order_lines ol
+           WHERE ol.order_id IN (SELECT id FROM filtered_orders)
+         ),
+         ${buildOrderLineReturnsCte('filtered_lines', 'id')},
+         line_totals AS (
+           SELECT
+             ol.order_id,
+             ROUND(COALESCE(SUM(${ORDER_LINE_JOINED_NET_AMOUNT_SQL}), 0), 2) AS total_amount
+           FROM filtered_lines ol
+           LEFT JOIN line_returns lr ON lr.order_line_id = ol.id
+           LEFT JOIN product_variants pv ON ol.variant_id = pv.id
+           GROUP BY ol.order_id
+         ),
+         order_amounts AS (
+           SELECT
+             fo.id AS order_id,
+             fo.customer_id,
+             fo.created_at,
+             COALESCE(lt.total_amount, 0) AS total_amount
+           FROM filtered_orders fo
+           LEFT JOIN line_totals lt ON lt.order_id = fo.id
+         ),
+         order_payments AS (
+           SELECT p.order_id, ROUND(COALESCE(SUM(p.amount), 0), 2) AS total_paid
+           FROM payments p
+           WHERE p.order_id IN (SELECT id FROM filtered_orders)
+           GROUP BY p.order_id
+         ),
+         order_ledger AS MATERIALIZED (
+           SELECT
+             oa.order_id,
+             oa.customer_id,
+             oa.created_at,
+             oa.total_amount,
+             COALESCE(op.total_paid, 0) AS total_paid,
+             MAX(ROUND(oa.total_amount - COALESCE(op.total_paid, 0), 2), 0) AS outstanding,
+             MAX(ROUND(COALESCE(op.total_paid, 0) - oa.total_amount, 2), 0) AS overpaid
+           FROM order_amounts oa
+           LEFT JOIN order_payments op ON op.order_id = oa.order_id
+         )
+         SELECT
+           'summary' AS row_type,
+           COUNT(*) AS order_count,
+           COALESCE(SUM(ol.total_amount), 0) AS total_amount,
+           COALESCE(SUM(ol.total_paid), 0) AS total_paid,
+           COALESCE(SUM(ol.outstanding), 0) AS total_outstanding,
+           COALESCE(SUM(ol.overpaid), 0) AS overpaid_amount,
+           SUM(CASE WHEN ol.created_at >= ? THEN 1 ELSE 0 END) AS count_0_30,
+           SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN 1 ELSE 0 END) AS count_31_60,
+           SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN 1 ELSE 0 END) AS count_61_90,
+           SUM(CASE WHEN ol.created_at < ? THEN 1 ELSE 0 END) AS count_90_plus,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? THEN ol.total_paid ELSE 0 END), 0) AS paid_0_30,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.total_paid ELSE 0 END), 0) AS paid_31_60,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.total_paid ELSE 0 END), 0) AS paid_61_90,
+           COALESCE(SUM(CASE WHEN ol.created_at < ? THEN ol.total_paid ELSE 0 END), 0) AS paid_90_plus,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? THEN ol.total_amount ELSE 0 END), 0) AS amount_0_30,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.total_amount ELSE 0 END), 0) AS amount_31_60,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.total_amount ELSE 0 END), 0) AS amount_61_90,
+           COALESCE(SUM(CASE WHEN ol.created_at < ? THEN ol.total_amount ELSE 0 END), 0) AS amount_90_plus,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? THEN ol.outstanding ELSE 0 END), 0) AS outstanding_0_30,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.outstanding ELSE 0 END), 0) AS outstanding_31_60,
+           COALESCE(SUM(CASE WHEN ol.created_at >= ? AND ol.created_at < ? THEN ol.outstanding ELSE 0 END), 0) AS outstanding_61_90,
+           COALESCE(SUM(CASE WHEN ol.created_at < ? THEN ol.outstanding ELSE 0 END), 0) AS outstanding_90_plus,
+           NULL AS customer_id,
+           NULL AS customer_name,
+           NULL AS customer_company,
+           0 AS sort_rank
+         FROM order_ledger ol
+         UNION ALL
+         SELECT
+           'debtor' AS row_type,
+           order_count,
+           total_amount,
+           total_paid,
+           total_outstanding,
+           NULL AS overpaid_amount,
+           NULL, NULL, NULL, NULL,
+           NULL, NULL, NULL, NULL,
+           NULL, NULL, NULL, NULL,
+           NULL, NULL, NULL, NULL,
+           customer_id,
+           customer_name,
+           customer_company,
+           sort_rank
+         FROM (
+           SELECT
+             c.id AS customer_id,
+             c.name AS customer_name,
+             c.company AS customer_company,
+             COUNT(ol.order_id) AS order_count,
+             COALESCE(SUM(ol.total_amount), 0) AS total_amount,
+             COALESCE(SUM(ol.total_paid), 0) AS total_paid,
+             COALESCE(SUM(ol.outstanding), 0) AS total_outstanding,
+             ROW_NUMBER() OVER (ORDER BY COALESCE(SUM(ol.outstanding), 0) DESC) AS sort_rank
+           FROM order_ledger ol
+           JOIN customers c ON ol.customer_id = c.id
+           GROUP BY c.id, c.name, c.company
+           HAVING ROUND(COALESCE(SUM(ol.outstanding), 0), 2) > 0
+           ORDER BY COALESCE(SUM(ol.outstanding), 0) DESC
+           LIMIT ?
+         )`
+      )
+      .bind(
+        ...filterParams,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
+        t30,
+        t60,
+        t30,
+        t90,
+        t60,
+        t90,
+        safeLimit
+      )
+      .all();
+
+    let summaryRow = null;
+    const debtorRows = [];
+    for (const row of results) {
+      if (row.row_type === 'summary') {
+        summaryRow = row;
+      } else if (row.row_type === 'debtor') {
+        debtorRows.push(row);
+      }
+    }
+    debtorRows.sort((a, b) => Number(a.sort_rank || 0) - Number(b.sort_rank || 0));
+
+    const totalAmount = roundMoney(summaryRow?.total_amount);
+    const totalPaid = roundMoney(summaryRow?.total_paid);
+    const totalOutstanding =
+      summaryRow?.total_outstanding !== undefined && summaryRow?.total_outstanding !== null
+        ? roundMoney(summaryRow.total_outstanding)
+        : Math.max(0, roundMoney(totalAmount - totalPaid));
+    const overpaidAmount = roundMoney(summaryRow?.overpaid_amount);
+
+    return {
+      orderCount: Number(summaryRow?.order_count) || 0,
+      totalAmount,
+      totalPaid,
+      totalOutstanding,
+      overpaidAmount,
+      aging: this._mapAgingBuckets(summaryRow),
+      topDebtors: debtorRows.map((row) => {
+        const dTotalAmount = roundMoney(row.total_amount);
+        const dTotalPaid = roundMoney(row.total_paid);
+        const dOutstanding =
+          row.total_outstanding !== undefined && row.total_outstanding !== null
+            ? roundMoney(row.total_outstanding)
+            : Math.max(0, roundMoney(dTotalAmount - dTotalPaid));
+        return {
+          customerId: row.customer_id,
+          customerName: row.customer_name,
+          customerCompany: row.customer_company,
+          orderCount: Number(row.order_count) || 0,
+          totalAmount: dTotalAmount,
+          totalPaid: dTotalPaid,
+          outstanding: dOutstanding,
+        };
+      }),
+    };
+  }
 }

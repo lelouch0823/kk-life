@@ -19,6 +19,7 @@ import {
 } from './purchase-order-numbering.js';
 import {
   findPurchaseOrderDetail,
+  getPurchaseOrderDashboardOverview,
   getPurchaseOrderItemsForAllocation,
   getPurchaseOrderStats,
   listActivePurchaseOrders,
@@ -522,6 +523,13 @@ export class PurchaseOrderRepository {
    */
   async listActive(limit = 5) {
     return listActivePurchaseOrders({ db: this.db, limit });
+  }
+
+  /**
+   * 仪表盘采购统计与活跃采购单单 SQL 合并查询
+   */
+  async getDashboardOverview({ activeLimit = 5 } = {}) {
+    return getPurchaseOrderDashboardOverview({ db: this.db, activeLimit });
   }
 
   // ─── 内部工具 ──────────────────────────────────────────

@@ -35,14 +35,42 @@ describe('OrderStatsRepository', () => {
     ]);
   });
 
-  it('reads admin delivery stats from order_summary_projection instead of runtime line aggregation', async () => {
+  it('reads admin delivery stats from order_summary_projection in 2 consolidated queries instead of 7', async () => {
     const responses = [
-      { type: 'first', value: { count: 3 } },
-      { type: 'first', value: { count: 8 } },
-      { type: 'first', value: { count: 13 } },
-      { type: 'all', value: { results: [{ status: 'pending', count: 2 }] } },
-      { type: 'all', value: { results: [{ status: 'delivered', count: 5 }] } },
-      { type: 'first', value: { count: 1 } },
+      {
+        type: 'all',
+        value: {
+          results: [
+            {
+              status: 'pending',
+              effective_delivery_status: 'not_shipped',
+              count: 2,
+              today_count: 1,
+              week_count: 2,
+              month_count: 2,
+              awaiting_delivery_count: 0,
+            },
+            {
+              status: 'fulfilled',
+              effective_delivery_status: 'in_transit',
+              count: 1,
+              today_count: 1,
+              week_count: 1,
+              month_count: 1,
+              awaiting_delivery_count: 1,
+            },
+            {
+              status: 'delivered',
+              effective_delivery_status: 'delivered',
+              count: 5,
+              today_count: 1,
+              week_count: 5,
+              month_count: 10,
+              awaiting_delivery_count: 0,
+            },
+          ],
+        },
+      },
       { type: 'all', value: { results: [{ date: '2026-04-16', count: 3 }] } },
     ];
     const db = {
@@ -61,14 +89,12 @@ describe('OrderStatsRepository', () => {
 
     const result = await repo.getAdminStats(1, 2, 3);
 
-    expect(db.prepare.mock.calls[4][0]).toContain('order_summary_projection');
-    expect(db.prepare.mock.calls[4][0]).toContain('effective_delivery_status');
-    expect(db.prepare.mock.calls[4][0]).not.toContain('FROM order_lines');
-    expect(db.prepare.mock.calls[4][0]).not.toContain('order_line_agg');
-    expect(db.prepare.mock.calls[5][0]).toContain('order_summary_projection');
-    expect(db.prepare.mock.calls[5][0]).toContain("effective_delivery_status = 'in_transit'");
-    expect(db.prepare.mock.calls[5][0]).not.toContain('FROM order_lines');
-    expect(db.prepare.mock.calls[5][0]).not.toContain('order_line_agg');
+    expect(db.prepare).toHaveBeenCalledTimes(2);
+    expect(db.prepare.mock.calls[0][0]).toContain('order_summary_projection');
+    expect(db.prepare.mock.calls[0][0]).toContain('effective_delivery_status');
+    expect(db.prepare.mock.calls[0][0]).toContain("effective_delivery_status = 'in_transit'");
+    expect(db.prepare.mock.calls[0][0]).not.toContain('FROM order_lines');
+    expect(db.prepare.mock.calls[0][0]).not.toContain('order_line_agg');
     expect(result).toEqual(
       expect.objectContaining({
         today: 3,

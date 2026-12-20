@@ -50,6 +50,155 @@ export class InventoryDashboardRepository {
   }
 
   /**
+   * 仪表盘库存单 SQL 合并查询（将 summary + zeroStockItems + lowStockItems 3 次活跃变体扫描压为 1 次）。
+   */
+  async getDashboardOverview({ zeroLimit = 5, lowLimit = 5 } = {}) {
+    const safeZeroLimit = Math.min(Math.max(Number(zeroLimit) || 5, 1), 200);
+    const safeLowLimit = Math.min(Math.max(Number(lowLimit) || 5, 1), 200);
+
+    const { results = [] } = await this.db
+      .prepare(
+        `
+      WITH active_variants AS MATERIALIZED (
+        SELECT
+          pv.id AS variant_id,
+          pv.product_id,
+          pv.sku,
+          pv.options_values,
+          COALESCE(ib.available, pv.stock_quantity, 0) AS available,
+          COALESCE(ib.on_hand, pv.stock_quantity, 0) AS on_hand,
+          COALESCE(ib.reserved, 0) AS reserved,
+          COALESCE(pv.alert_threshold, 10) AS alert_threshold,
+          COALESCE(pv.cost_price, 0) AS cost_price
+        FROM product_variants pv
+        LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
+        WHERE pv.status = 'active'
+      )
+      SELECT
+        'summary' AS row_type,
+        COUNT(*) AS total_skus,
+        COALESCE(SUM(CASE WHEN available < alert_threshold AND available > 0 THEN 1 ELSE 0 END), 0) AS low_stock_count,
+        COALESCE(SUM(CASE WHEN available = 0 THEN 1 ELSE 0 END), 0) AS zero_stock_count,
+        COALESCE(SUM(on_hand * cost_price), 0) AS total_inventory_value,
+        NULL AS variant_id,
+        NULL AS product_id,
+        NULL AS product_name,
+        NULL AS sku,
+        NULL AS options_values,
+        NULL AS available,
+        NULL AS on_hand,
+        NULL AS reserved,
+        NULL AS alert_threshold,
+        0 AS sort_rank
+      FROM active_variants
+      UNION ALL
+      SELECT
+        'zero' AS row_type,
+        NULL, NULL, NULL, NULL,
+        variant_id, product_id, product_name, sku, options_values,
+        NULL AS available, on_hand, reserved, NULL AS alert_threshold,
+        sort_rank
+      FROM (
+        SELECT
+          av.variant_id,
+          av.product_id,
+          p.name AS product_name,
+          av.sku,
+          av.options_values,
+          av.on_hand,
+          av.reserved,
+          ROW_NUMBER() OVER (ORDER BY p.name ASC, av.sku ASC) AS sort_rank
+        FROM active_variants av
+        JOIN products p ON p.id = av.product_id
+        WHERE av.available = 0
+        ORDER BY p.name ASC, av.sku ASC
+        LIMIT ?
+      )
+      UNION ALL
+      SELECT
+        'low' AS row_type,
+        NULL, NULL, NULL, NULL,
+        variant_id, product_id, product_name, sku, options_values,
+        available, on_hand, reserved, alert_threshold,
+        sort_rank
+      FROM (
+        SELECT
+          av.variant_id,
+          av.product_id,
+          p.name AS product_name,
+          av.sku,
+          av.options_values,
+          av.available,
+          av.on_hand,
+          av.reserved,
+          av.alert_threshold,
+          ROW_NUMBER() OVER (ORDER BY (av.available * 1.0 / av.alert_threshold) ASC) AS sort_rank
+        FROM active_variants av
+        JOIN products p ON p.id = av.product_id
+        WHERE av.available < av.alert_threshold
+          AND av.available > 0
+        ORDER BY (av.available * 1.0 / av.alert_threshold) ASC
+        LIMIT ?
+      )
+    `
+      )
+      .bind(safeZeroLimit, safeLowLimit)
+      .all();
+
+    let summaryRow = null;
+    const zeroRows = [];
+    const lowRows = [];
+
+    for (const row of results) {
+      if (row.row_type === 'summary') {
+        summaryRow = row;
+      } else if (row.row_type === 'zero') {
+        zeroRows.push(row);
+      } else if (row.row_type === 'low') {
+        lowRows.push(row);
+      }
+    }
+
+    zeroRows.sort((a, b) => Number(a.sort_rank || 0) - Number(b.sort_rank || 0));
+    lowRows.sort((a, b) => Number(a.sort_rank || 0) - Number(b.sort_rank || 0));
+
+    return {
+      summary: {
+        totalSkus: summaryRow?.total_skus || 0,
+        lowStockCount: summaryRow?.low_stock_count || 0,
+        zeroStockCount: summaryRow?.zero_stock_count || 0,
+        totalInventoryValue: Math.round((summaryRow?.total_inventory_value || 0) * 100) / 100,
+      },
+      zeroStockItems: zeroRows.map((row) => {
+        const optionsValues = parseJsonObject(row.options_values, {});
+        return {
+          variantId: row.variant_id,
+          productId: row.product_id,
+          productName: row.product_name,
+          sku: row.sku,
+          variantLabel: buildVariantDisplayName(optionsValues),
+          onHand: row.on_hand,
+          reserved: row.reserved,
+        };
+      }),
+      lowStockItems: lowRows.map((row) => {
+        const optionsValues = parseJsonObject(row.options_values, {});
+        return {
+          variantId: row.variant_id,
+          productId: row.product_id,
+          productName: row.product_name,
+          sku: row.sku,
+          variantLabel: buildVariantDisplayName(optionsValues),
+          available: row.available,
+          onHand: row.on_hand,
+          reserved: row.reserved,
+          alertThreshold: row.alert_threshold,
+        };
+      }),
+    };
+  }
+
+  /**
    * 获取低库存商品列表（available < alert_threshold 且 available > 0）
    */
   async getLowStockItems(limit = 50) {

@@ -34,6 +34,23 @@ export class OrderStatsRepository {
     return queryFirst(this.db, sql, bindings, { label });
   }
 
+  _mapRecentPendingOrder(order) {
+    const data = parseJsonObject(order.current_data, {});
+    const summaryName =
+      (typeof order.summary_name === 'string' && order.summary_name.trim()) ||
+      (typeof data.name === 'string' ? data.name : '') ||
+      '';
+    return {
+      id: order.id,
+      orderNo: order.order_no,
+      name: data.name || summaryName || '',
+      summaryName,
+      salespersonName: order.salesperson_name || '',
+      createdAt: order.created_at,
+      status: order.status,
+    };
+  }
+
   /**
    * 获取最近的待处理订单（兼容增量返回 summaryName 与 salespersonName 供 AIReportService 消费）
    * @param {number} limit
@@ -55,22 +72,7 @@ export class OrderStatsRepository {
       'order.stats.recentPending'
     );
 
-    return (result.results || []).map((order) => {
-      const data = parseJsonObject(order.current_data, {});
-      const summaryName =
-        (typeof order.summary_name === 'string' && order.summary_name.trim()) ||
-        (typeof data.name === 'string' ? data.name : '') ||
-        '';
-      return {
-        id: order.id,
-        orderNo: order.order_no,
-        name: data.name || summaryName || '',
-        summaryName,
-        salespersonName: order.salesperson_name || '',
-        createdAt: order.created_at,
-        status: order.status,
-      };
-    });
+    return (result.results || []).map((order) => this._mapRecentPendingOrder(order));
   }
 
   /**
@@ -231,70 +233,40 @@ export class OrderStatsRepository {
       scopedStores !== null ? ' AND o.store_id IN (SELECT value FROM json_each(?))' : '';
     const storeBindings = scopedStores !== null ? [JSON.stringify(scopedStores)] : [];
 
-    const [
-      todayResult,
-      weekResult,
-      monthResult,
-      statusDistribution,
-      deliveryStatusDistribution,
-      awaitingDeliveryResult,
-      recentTrend,
-    ] = await Promise.all([
-      this.runQueryFirst(
-        `
-                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?${storeClausePlain}
-            `,
-        [todayStart, ...storeBindings],
-        'order.stats.admin.today'
-      ),
-      this.runQueryFirst(
-        `
-                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?${storeClausePlain}
-            `,
-        [weekStart, ...storeBindings],
-        'order.stats.admin.week'
-      ),
-      this.runQueryFirst(
-        `
-                SELECT COUNT(*) as count FROM orders WHERE archived_at IS NULL AND created_at >= ?${storeClausePlain}
-            `,
-        [monthStart, ...storeBindings],
-        'order.stats.admin.month'
-      ),
+    const [summaryResult, recentTrend] = await Promise.all([
       this.runQuery(
         `
-                SELECT status, COUNT(*) as count FROM orders WHERE archived_at IS NULL${storeClausePlain} GROUP BY status
-            `,
-        [...storeBindings],
-        'order.stats.admin.statusDistribution'
-      ),
-      this.runQuery(
-        `
-                SELECT ${ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL} as status, COUNT(*) as count
-                FROM orders o
-                ${ORDER_SUMMARY_PROJECTION_JOIN}
-                WHERE o.archived_at IS NULL${storeClauseAliased}
-                GROUP BY ${ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL}
-            `,
-        [...storeBindings],
-        'order.stats.admin.deliveryStatusDistribution'
-      ),
-      this.runQueryFirst(
-        `
-                SELECT COUNT(*) as count
+                SELECT
+                  status,
+                  effective_delivery_status,
+                  COUNT(*) AS count,
+                  COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS today_count,
+                  COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS week_count,
+                  COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS month_count,
+                  COALESCE(
+                    SUM(
+                      CASE
+                        WHEN LOWER(TRIM(COALESCE(status, ''))) IN ('fulfilled', 'delivered')
+                         AND effective_delivery_status = 'in_transit'
+                        THEN 1
+                        ELSE 0
+                      END
+                    ),
+                    0
+                  ) AS awaiting_delivery_count
                 FROM (
-                    SELECT
-                      LOWER(TRIM(COALESCE(o.status, ''))) AS normalized_status,
-                      ${ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL} AS effective_delivery_status
-                    FROM orders o
-                    ${ORDER_SUMMARY_PROJECTION_JOIN}
-                    WHERE o.archived_at IS NULL${storeClauseAliased}
+                  SELECT
+                    o.status AS status,
+                    o.created_at AS created_at,
+                    ${ORDER_SUMMARY_EFFECTIVE_DELIVERY_STATUS_SQL} AS effective_delivery_status
+                  FROM orders o
+                  ${ORDER_SUMMARY_PROJECTION_JOIN}
+                  WHERE o.archived_at IS NULL${storeClauseAliased}
                 )
-                WHERE normalized_status IN ('fulfilled', 'delivered')
-                  AND effective_delivery_status = 'in_transit'
+                GROUP BY status, effective_delivery_status
             `,
-        [...storeBindings],
-        'order.stats.admin.awaitingDelivery'
+        [todayStart, weekStart, monthStart, ...storeBindings],
+        'order.stats.admin.summary'
       ),
       this.runQuery(
         `
@@ -307,27 +279,181 @@ export class OrderStatsRepository {
         'order.stats.admin.recentTrend'
       ),
     ]);
+
+    let today = 0;
+    let week = 0;
+    let month = 0;
+    let awaitingDelivery = 0;
+    const statusDistribution = {};
+    const deliveryStatusDistribution = {};
+
+    for (const row of summaryResult?.results || []) {
+      const count = Number(row.count || 0);
+      today += Number(row.today_count || 0);
+      week += Number(row.week_count || 0);
+      month += Number(row.month_count || 0);
+      awaitingDelivery += Number(row.awaiting_delivery_count || 0);
+      statusDistribution[row.status] = (statusDistribution[row.status] || 0) + count;
+      deliveryStatusDistribution[row.effective_delivery_status] =
+        (deliveryStatusDistribution[row.effective_delivery_status] || 0) + count;
+    }
+
     return {
-      today: todayResult.count,
-      week: weekResult.count,
-      month: monthResult.count,
-      statusDistribution: statusDistribution.results.reduce((acc, row) => {
-        acc[row.status] = row.count;
-        return acc;
-      }, {}),
-      deliveryStatusDistribution: deliveryStatusDistribution.results.reduce((acc, row) => {
-        acc[row.status] = row.count;
-        return acc;
-      }, {}),
-      awaitingDelivery: awaitingDeliveryResult.count,
-      delivered:
-        deliveryStatusDistribution.results.find((row) => row.status === 'delivered')?.count || 0,
-      partiallyReturned:
-        deliveryStatusDistribution.results.find((row) => row.status === 'partially_returned')
-          ?.count || 0,
-      returned:
-        deliveryStatusDistribution.results.find((row) => row.status === 'returned')?.count || 0,
-      recentTrend: recentTrend.results,
+      today,
+      week,
+      month,
+      statusDistribution,
+      deliveryStatusDistribution,
+      awaitingDelivery,
+      delivered: deliveryStatusDistribution.delivered || 0,
+      partiallyReturned: deliveryStatusDistribution.partially_returned || 0,
+      returned: deliveryStatusDistribution.returned || 0,
+      recentTrend: recentTrend?.results || [],
+    };
+  }
+
+  /**
+   * 仪表盘全量订单概览单 SQL 合并聚合：
+   * 将今日/本周/上周/待处理计数、状态分布、今日小时趋势、近 7 日订单/待处理趋势、近 30 日销售趋势与最近待处理订单
+   * 从 10 条独立 SQL 合并为 1 条（对 orders 主聚合仅单遍扫描 + 待处理索引 LIMIT 8）。
+   */
+  async getDashboardOrderOverview({
+    todayStart,
+    weekStart,
+    lastWeekStart,
+    thirtyDaysAgo,
+    recentPendingLimit = 8,
+  }) {
+    const safePendingLimit = Math.min(Math.max(1, Math.trunc(Number(recentPendingLimit) || 8)), 100);
+    const bucketCutoff = Math.min(weekStart, thirtyDaysAgo);
+
+    const result = await this.runQuery(
+      `
+            SELECT
+              'agg' AS row_type,
+              status,
+              CASE WHEN created_at >= ? THEN ${chinaDateExpr()} ELSE NULL END AS bucket_date,
+              CASE WHEN created_at >= ? THEN ${chinaHourExpr()} ELSE NULL END AS today_hour,
+              COUNT(*) AS row_count,
+              COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS today_count,
+              COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS week_count,
+              COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN 1 ELSE 0 END), 0) AS last_week_count,
+              COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS sales_count,
+              NULL AS id,
+              NULL AS order_no,
+              NULL AS summary_name,
+              NULL AS current_data,
+              NULL AS created_at,
+              NULL AS salesperson_name,
+              0 AS sort_rank
+            FROM orders
+            WHERE archived_at IS NULL
+            GROUP BY status, bucket_date, today_hour
+            UNION ALL
+            SELECT
+              'recent_pending' AS row_type,
+              status,
+              NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+              id, order_no, summary_name, current_data, created_at, salesperson_name, sort_rank
+            FROM (
+              SELECT
+                o.id,
+                o.order_no,
+                o.summary_name,
+                o.current_data,
+                o.created_at,
+                o.status,
+                s.name AS salesperson_name,
+                ROW_NUMBER() OVER (ORDER BY o.created_at DESC) AS sort_rank
+              FROM orders o
+              LEFT JOIN salespersons s ON s.id = o.salesperson_id
+              WHERE o.archived_at IS NULL AND o.status = 'pending'
+              ORDER BY o.created_at DESC
+              LIMIT ?
+            )
+        `,
+      [
+        bucketCutoff,
+        todayStart,
+        todayStart,
+        weekStart,
+        lastWeekStart,
+        weekStart,
+        thirtyDaysAgo,
+        safePendingLimit,
+      ],
+      'order.stats.dashboardOverview'
+    );
+
+    let todayCount = 0;
+    let weekCount = 0;
+    let lastWeekCount = 0;
+    const statusMap = new Map();
+    const hourlyMap = new Map();
+    const weekTrendMap = new Map();
+    const pendingTrendMap = new Map();
+    const salesTrendMap = new Map();
+    const recentPendingRows = [];
+
+    for (const row of result?.results || []) {
+      if (row.row_type === 'recent_pending') {
+        recentPendingRows.push(row);
+        continue;
+      }
+
+      const count = Number(row.row_count || 0);
+      const tCount = Number(row.today_count || 0);
+      const wCount = Number(row.week_count || 0);
+      const lwCount = Number(row.last_week_count || 0);
+      const sCount = Number(row.sales_count || 0);
+
+      todayCount += tCount;
+      weekCount += wCount;
+      lastWeekCount += lwCount;
+      statusMap.set(row.status, (statusMap.get(row.status) || 0) + count);
+
+      if (row.today_hour !== null && row.today_hour !== undefined && tCount > 0) {
+        hourlyMap.set(row.today_hour, (hourlyMap.get(row.today_hour) || 0) + tCount);
+      }
+      if (row.bucket_date !== null && row.bucket_date !== undefined) {
+        if (sCount > 0) {
+          salesTrendMap.set(row.bucket_date, (salesTrendMap.get(row.bucket_date) || 0) + sCount);
+        }
+        if (wCount > 0) {
+          weekTrendMap.set(row.bucket_date, (weekTrendMap.get(row.bucket_date) || 0) + wCount);
+          if (row.status === 'pending') {
+            pendingTrendMap.set(
+              row.bucket_date,
+              (pendingTrendMap.get(row.bucket_date) || 0) + wCount
+            );
+          }
+        }
+      }
+    }
+
+    recentPendingRows.sort((a, b) => Number(a.sort_rank || 0) - Number(b.sort_rank || 0));
+
+    const sortKeysAsc = (map) =>
+      [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+    const statusDistribution = [...statusMap.entries()]
+      .sort(
+        ([sa, ca], [sb, cb]) =>
+          cb - ca || (String(sa ?? '') < String(sb ?? '') ? -1 : String(sa ?? '') > String(sb ?? '') ? 1 : 0)
+      )
+      .map(([status, count]) => ({ status, count }));
+
+    return {
+      todayCount,
+      pendingCount: statusMap.get('pending') || 0,
+      weekCount,
+      lastWeekCount,
+      recentPendingOrders: recentPendingRows.map((row) => this._mapRecentPendingOrder(row)),
+      todayHourlyTrend: sortKeysAsc(hourlyMap).map(([hour, count]) => ({ hour, count })),
+      pendingTrend: sortKeysAsc(pendingTrendMap).map(([date, count]) => ({ date, count })),
+      weekTrendData: sortKeysAsc(weekTrendMap).map(([date, count]) => ({ date, count })),
+      salesTrend: sortKeysAsc(salesTrendMap).map(([date, orderCount]) => ({ date, orderCount })),
+      statusDistribution,
     };
   }
 
@@ -416,7 +542,7 @@ export class OrderStatsRepository {
             FROM orders
             WHERE archived_at IS NULL
             GROUP BY status
-            ORDER BY count DESC
+            ORDER BY count DESC, status ASC
         `,
       [],
       'order.stats.statusDistribution'

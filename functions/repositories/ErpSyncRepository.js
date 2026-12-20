@@ -260,22 +260,74 @@ export class ErpSyncRepository {
   // ERP 连接管理
   // ============================================
 
-  _erpConnectionSelectColumns() {
-    return 'id, name, adapter_type, base_url, auth_type, credentials, config, sync_direction, enabled, last_sync_at, last_sync_status, last_error, created_by, created_at, updated_by, updated_at';
+  _erpConnectionSelectColumns(alias = '') {
+    const prefix = alias ? `${alias}.` : '';
+    return [
+      'id',
+      'name',
+      'adapter_type',
+      'base_url',
+      'auth_type',
+      'credentials',
+      'config',
+      'sync_direction',
+      'enabled',
+      'last_sync_at',
+      'last_sync_status',
+      'last_error',
+      'created_by',
+      'created_at',
+      'updated_by',
+      'updated_at',
+    ]
+      .map((col) => `${prefix}${col}`)
+      .join(', ');
   }
 
   /**
-   * 列表查询（INV-05：严格零解密脱敏，单条历史坏密文行不会拖垮整个列表接口）
+   * 列表查询（INV-05：严格零解密脱敏，单条历史坏密文行不会拖垮整个列表接口；
+   * 单 SQL CTE 批量聚合附带每个连接的同步统计摘要 stats，消除前端 N+1 统计请求）
    */
   async listConnections() {
     const { results } = await this.db
       .prepare(
-        `SELECT ${this._erpConnectionSelectColumns()} FROM erp_connections ORDER BY created_at DESC LIMIT 200`
+        `WITH target_connections AS (
+           SELECT ${this._erpConnectionSelectColumns()}
+           FROM erp_connections
+           ORDER BY created_at DESC
+           LIMIT 200
+         ),
+         log_stats AS (
+           SELECT
+             connection_id,
+             COUNT(*) AS total,
+             COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS success,
+             COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
+             COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+             COALESCE(SUM(CASE WHEN status = 'conflict' THEN 1 ELSE 0 END), 0) AS conflict
+           FROM erp_sync_logs
+           WHERE connection_id IN (SELECT id FROM target_connections)
+           GROUP BY connection_id
+         )
+         SELECT
+           ${this._erpConnectionSelectColumns('tc')},
+           COALESCE(ls.total, 0) AS stats_total,
+           COALESCE(ls.success, 0) AS stats_success,
+           COALESCE(ls.failed, 0) AS stats_failed,
+           COALESCE(ls.pending, 0) AS stats_pending,
+           COALESCE(ls.conflict, 0) AS stats_conflict
+         FROM target_connections tc
+         LEFT JOIN log_stats ls ON ls.connection_id = tc.id
+         ORDER BY tc.created_at DESC`
       )
       .all();
     return Promise.all(
       (results || []).map((row) =>
-        this._rowToConnection(row, { includeSecrets: false, decryptForMasking: false })
+        this._rowToConnection(row, {
+          includeSecrets: false,
+          decryptForMasking: false,
+          includeStats: true,
+        })
       )
     );
   }
@@ -739,7 +791,10 @@ export class ErpSyncRepository {
   // 内部映射
   // ============================================
 
-  async _rowToConnection(row, { includeSecrets = false, decryptForMasking = false } = {}) {
+  async _rowToConnection(
+    row,
+    { includeSecrets = false, decryptForMasking = false, includeStats = false } = {}
+  ) {
     if (!row) return null;
 
     const rawConfig = parseJsonObject(row.config, {});
@@ -800,6 +855,17 @@ export class ErpSyncRepository {
       createdAt: row.created_at,
       updatedBy: row.updated_by || null,
       updatedAt: row.updated_at,
+      ...(includeStats
+        ? {
+            stats: {
+              total: Number(row.stats_total || 0),
+              success: Number(row.stats_success || 0),
+              failed: Number(row.stats_failed || 0),
+              pending: Number(row.stats_pending || 0),
+              conflict: Number(row.stats_conflict || 0),
+            },
+          }
+        : {}),
     };
   }
 

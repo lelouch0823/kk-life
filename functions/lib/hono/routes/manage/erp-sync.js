@@ -182,7 +182,7 @@ const UpdateConnectionSchema = z
   .strict();
 
 /**
- * GET /connections - 列出所有 ERP 连接（零解密脱敏）
+ * GET /connections - 列出所有 ERP 连接（零解密脱敏，单 SQL 聚合附带每个连接的 stats 摘要，消除前端 N+1 统计请求）
  */
 app.get('/connections', async (c) => {
   const repo = new ErpSyncRepository(c.env.DB, { env: c.env });

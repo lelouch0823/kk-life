@@ -123,13 +123,10 @@ app.get('/overview', withCache(20), async (c) => {
       }),
       loadScopedStoreBreakdown(c.env.DB, scope.storeIds, todayStart, weekStart),
       access.canManageOrders
-        ? Promise.all([
-            paymentRepo.getReceivablesSummary({ storeIds: scope.storeIds }),
-            paymentRepo.getTopDebtors(5, { storeIds: scope.storeIds }),
-          ]).then(([summary, topDebtors]) => ({
-            ...summary,
-            topDebtors,
-          }))
+        ? paymentRepo.getReceivablesOverview({
+            storeIds: scope.storeIds,
+            topDebtorsLimit: 5,
+          })
         : Promise.resolve(null),
     ]);
 

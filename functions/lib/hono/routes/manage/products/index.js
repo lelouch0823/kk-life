@@ -26,10 +26,14 @@ import { VisualSearchService } from '../../../../../services/visual-search/Visua
 import { resolveVisualSearchConfig } from '../../../../../services/visual-search/config.js';
 import {
   isPinyinCandidateQuery,
-  matchTextWithPinyin,
   sanitizePinyinInput,
 } from '../../../../../../shared/utils/pinyin-match.js';
 import { normalizeLookupToken } from '../../../../../../shared/utils/upstream-code-normalizer.js';
+import {
+  buildManageDiscoveryPayload,
+  buildManageSuggestionsFromItems,
+  ManageProductSuggestSnapshotService,
+} from '../../../../../services/ManageProductSuggestSnapshotService.js';
 
 const app = new Hono();
 const PRODUCT_CREATE_COMMAND_TYPE = 'product_create';
@@ -137,6 +141,66 @@ const manageCategoryTreeCache = createVersionedKvCache({
   label: 'manage-category-tree-put',
 });
 
+const manageSuggestSnapshotService = new ManageProductSuggestSnapshotService();
+
+/** 测试隔离：清空管理端分类树 Isolate 内存缓存 */
+export function resetManageCategoryTreeCache() {
+  manageCategoryTreeCache.reset();
+}
+
+async function queryUpstreamCodeMatchesFromDb(db, normCodeToken) {
+  const upstreamMatchByProduct = new Map();
+  if (!db || typeof db.prepare !== 'function' || !normCodeToken) {
+    return upstreamMatchByProduct;
+  }
+
+  let rows = [];
+  try {
+    const prefixPattern = buildPrefixPattern(normCodeToken);
+    const { results: prefixRows = [] } = await db
+      .prepare(
+        `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+         FROM variant_upstream_codes
+         WHERE system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+         LIMIT 30`
+      )
+      .bind(prefixPattern, prefixPattern)
+      .all();
+
+    if ((prefixRows || []).length >= 30 || normCodeToken.length < 3) {
+      rows = prefixRows || [];
+    } else {
+      const containsCodePattern = buildContainsPattern(normCodeToken);
+      const { results: containsRows = [] } = await db
+        .prepare(
+          `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+           FROM variant_upstream_codes
+           WHERE system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+           LIMIT 30`
+        )
+        .bind(containsCodePattern, containsCodePattern)
+        .all();
+      rows = (containsRows || []).length > 0 ? containsRows : prefixRows || [];
+    }
+  } catch {
+    rows = [];
+  }
+
+  for (const row of rows) {
+    if (!row?.product_id || upstreamMatchByProduct.has(row.product_id)) continue;
+    const sysNorm = String(row.system_code_norm || '');
+    const supNorm = String(row.supplier_code_norm || '');
+    const sysHit = sysNorm.includes(normCodeToken);
+    const matchedNorm = sysHit ? sysNorm : supNorm;
+    upstreamMatchByProduct.set(row.product_id, {
+      code: sysHit ? row.system_code || row.supplier_code : row.supplier_code || row.system_code,
+      isExact: matchedNorm === normCodeToken,
+      isPrefix: matchedNorm.startsWith(normCodeToken),
+    });
+  }
+  return upstreamMatchByProduct;
+}
+
 async function loadCachedCategoryTree(c, categoryRepo) {
   try {
     const { env, executionCtx } = normalizeCacheRuntime(c);
@@ -157,8 +221,8 @@ async function loadCachedCategoryTree(c, categoryRepo) {
 
 /**
  * GET /suggest - 管理端实时搜索联想、拼音/款号候选与搜索发现态（对齐销售端能力，覆盖全部状态商品）
- * - 空 q：返回高频分类/品牌/商品候选池与精选带图商品（驱动「猜你想搜」）
- * - 非空 q：返回品类直达、品牌直达与商品联想（含中文、拼音首字母、SPU 与上游供应商款号匹配及高亮下标）
+ * - 优先命中 Workers-safe 版本化轻量快照（`ManageProductSuggestSnapshotService`，热命中 0 次 D1 读）
+ * - KV 缺失、瞬态故障或目录超限时透明回退 D1 有界查询，保持排序与高亮契约 100% 一致
  */
 app.get(
   '/suggest',
@@ -176,14 +240,23 @@ app.get(
         ? Math.min(Math.floor(requestedLimit), 16)
         : 10;
 
-    const repo = new ProductRepository(env.DB);
     const categoryRepo = new CategoryRepository(env.DB);
-    const loadCategoryTree = () => loadCachedCategoryTree(c, categoryRepo);
+    const [snapshot, categoryTree] = await Promise.all([
+      manageSuggestSnapshotService.getSnapshot(c),
+      loadCachedCategoryTree(c, categoryRepo),
+    ]);
 
     // 1. 发现态（空输入）：高频细类、品牌、系列与最近更新商品
     if (!cleanedQuery) {
-      const [categoryTree, brands, featuredRes] = await Promise.all([
-        loadCategoryTree(),
+      if (snapshot) {
+        return c.json({
+          success: true,
+          data: manageSuggestSnapshotService.buildDiscoveryFromSnapshot(snapshot, categoryTree),
+        });
+      }
+
+      const repo = new ProductRepository(env.DB);
+      const [brands, featuredRes] = await Promise.all([
         repo.listAvailableBrands({}).catch(() => []),
         env.DB && typeof env.DB.prepare === 'function'
           ? env.DB
@@ -212,67 +285,48 @@ app.get(
           : Promise.resolve({ results: [] }),
       ]);
 
-      const hotPool = [];
-      const seenHot = new Set();
-      const pushHot = (text, kind, extra = {}) => {
-        const normalized = String(text || '').trim();
-        if (!normalized) return;
-        const key = normalized.toLowerCase();
-        if (seenHot.has(key)) return;
-        seenHot.add(key);
-        hotPool.push({ text: normalized, kind, ...extra });
-      };
-
-      const minorNodes = (categoryTree || [])
-        .flatMap((g) => (g.children || []).map((child) => ({ ...child, parentName: g.name })))
-        .sort((a, b) => Number(b.product_count || 0) - Number(a.product_count || 0));
-      for (const minor of minorNodes.slice(0, 6)) {
-        pushHot(minor.name, 'category', {
-          count: Number(minor.product_count || 0),
-          parentName: minor.parentName,
-        });
-      }
-      for (const major of (categoryTree || []).slice(0, 4)) {
-        pushHot(major.name, 'category', { count: Number(major.product_count || 0) });
-      }
-      for (const brand of (brands || []).slice(0, 6)) {
-        pushHot(brand, 'brand');
-      }
-      const featuredRows = featuredRes?.results || [];
-      for (const prod of featuredRows.slice(0, 6)) {
-        if (prod?.name && prod.name.length <= 18) {
-          pushHot(prod.name, 'product', { id: prod.id });
-        }
-      }
-
       return c.json({
         success: true,
-        data: {
-          mode: 'discovery',
-          query: '',
-          suggestions: [],
-          totalMatched: 0,
-          discovery: {
-            hotKeywords: hotPool.slice(0, 24),
-            categories: (categoryTree || []).map((g) => ({
-              id: g.id,
-              name: g.name,
-              count: Number(g.product_count || 0),
-            })),
-          },
-        },
+        data: buildManageDiscoveryPayload({
+          categoryTree,
+          brands,
+          featuredProducts: featuredRes?.results || [],
+        }),
       });
     }
 
-    // 2. 实时输入联想态（CAT-15: 索引前置召回 + 上游款号精确补查 + 有界拼音候选池，替代无序 LIMIT 4000 全表扫描）
+    // 2. 实时输入联想态
     const normCodeToken = normalizeLookupToken(rawQuery);
     const hasCodeDigit = /\d/.test(normCodeToken);
     const shouldQueryUpstreamCodes =
       Boolean(normCodeToken) && (hasCodeDigit || normCodeToken.length >= 3);
+
+    // 2A. 快照快路径（热命中 0 次 D1 读；覆盖中文、拼音、品牌、SPU 与上游供应商款号）
+    if (snapshot) {
+      let upstreamMatchByProduct = new Map();
+      if (shouldQueryUpstreamCodes) {
+        upstreamMatchByProduct = snapshot.upstreamCodesComplete
+          ? manageSuggestSnapshotService.resolveUpstreamMatches(snapshot, normCodeToken)
+          : await queryUpstreamCodeMatchesFromDb(env.DB, normCodeToken);
+      }
+
+      return c.json({
+        success: true,
+        data: manageSuggestSnapshotService.buildSuggestionsFromSnapshot(snapshot, {
+          categoryTree,
+          rawQuery,
+          cleanedQuery,
+          limit,
+          upstreamMatchByProduct,
+        }),
+      });
+    }
+
+    // 2B. D1 降级兜底路径（CAT-15: 索引前置召回 + 上游款号精确补查 + 有界拼音候选池）
     const containsPattern = buildContainsPattern(rawQuery);
     const needsPinyinPool = isPinyinCandidateQuery(cleanedQuery);
 
-    const [directRes, pinyinPoolRes, categoryTree, upstreamCodeHits] = await Promise.all([
+    const [directRes, pinyinPoolRes, upstreamMatchByProduct] = await Promise.all([
       env.DB && typeof env.DB.prepare === 'function'
         ? env.DB
             .prepare(
@@ -307,52 +361,10 @@ app.get(
             .all()
             .catch(() => ({ results: [] }))
         : Promise.resolve({ results: [] }),
-      loadCategoryTree(),
-      shouldQueryUpstreamCodes && env.DB && typeof env.DB.prepare === 'function'
-        ? (async () => {
-            try {
-              const prefixPattern = buildPrefixPattern(normCodeToken);
-              const { results: prefixRows = [] } = await env.DB.prepare(
-                `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
-                 FROM variant_upstream_codes
-                 WHERE system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
-                 LIMIT 30`
-              )
-                .bind(prefixPattern, prefixPattern)
-                .all();
-              if ((prefixRows || []).length >= 30 || normCodeToken.length < 3) {
-                return { results: prefixRows || [] };
-              }
-              const containsCodePattern = buildContainsPattern(normCodeToken);
-              const { results: containsRows = [] } = await env.DB.prepare(
-                `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
-                 FROM variant_upstream_codes
-                 WHERE system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
-                 LIMIT 30`
-              )
-                .bind(containsCodePattern, containsCodePattern)
-                .all();
-              return { results: (containsRows || []).length > 0 ? containsRows : prefixRows || [] };
-            } catch {
-              return { results: [] };
-            }
-          })()
-        : Promise.resolve({ results: [] }),
+      shouldQueryUpstreamCodes
+        ? queryUpstreamCodeMatchesFromDb(env.DB, normCodeToken)
+        : Promise.resolve(new Map()),
     ]);
-
-    const upstreamMatchByProduct = new Map();
-    for (const row of upstreamCodeHits?.results || []) {
-      if (!row?.product_id || upstreamMatchByProduct.has(row.product_id)) continue;
-      const sysNorm = String(row.system_code_norm || '');
-      const supNorm = String(row.supplier_code_norm || '');
-      const sysHit = sysNorm.includes(normCodeToken);
-      const matchedNorm = sysHit ? sysNorm : supNorm;
-      upstreamMatchByProduct.set(row.product_id, {
-        code: sysHit ? row.system_code || row.supplier_code : row.supplier_code || row.system_code,
-        isExact: matchedNorm === normCodeToken,
-        isPrefix: matchedNorm.startsWith(normCodeToken),
-      });
-    }
 
     // 合并去重候选行，并精确补查上游款号命中但不在直召/拼音池内的商品（彻底杜绝大库截断）
     const candidateById = new Map();
@@ -383,187 +395,17 @@ app.get(
         }
       }
     }
-    const candidateRows = [...candidateById.values()];
-
-    const categorySuggestions = [];
-    for (const group of categoryTree || []) {
-      const majorMatch = matchTextWithPinyin(group.name || '', rawQuery);
-      if (majorMatch.matched) {
-        categorySuggestions.push({
-          type: 'category',
-          id: `cat:${group.id}`,
-          categoryId: group.id,
-          text: group.name,
-          value: group.name,
-          count: Number(group.product_count || 0),
-          matchIndices: majorMatch.indices,
-          matchKind: majorMatch.kind,
-          _score: majorMatch.score + 5,
-        });
-      }
-      for (const child of group.children || []) {
-        const childMatch = matchTextWithPinyin(child.name || '', rawQuery);
-        if (childMatch.matched) {
-          categorySuggestions.push({
-            type: 'category',
-            id: `cat:${child.id}`,
-            categoryId: child.id,
-            parentId: group.id,
-            text: child.name,
-            value: child.name,
-            parentName: group.name,
-            count: Number(child.product_count || 0),
-            matchIndices: childMatch.indices,
-            matchKind: childMatch.kind,
-            _score: childMatch.score + 12,
-          });
-        }
-      }
-    }
-    categorySuggestions.sort((a, b) => b._score - a._score || (b.count || 0) - (a.count || 0));
-
-    const brandMap = new Map();
-    const productMatches = [];
-    const lowerRaw = rawQuery.toLowerCase();
-    const tokens = cleanedQuery.split(/\s+/).filter(Boolean);
-
-    for (const row of candidateRows) {
-      if (!row?.id) continue;
-
-      if (row.brand) {
-        const bKey = row.brand.toLowerCase();
-        if (!brandMap.has(bKey)) {
-          const bMatch = matchTextWithPinyin(row.brand, rawQuery);
-          brandMap.set(bKey, {
-            matched: bMatch.matched,
-            name: row.brand,
-            score: bMatch.score,
-            indices: bMatch.indices,
-            kind: bMatch.kind,
-            count: 1,
-          });
-        } else {
-          brandMap.get(bKey).count += 1;
-        }
-      }
-
-      const nameMatch = matchTextWithPinyin(row.name || '', rawQuery);
-      let bestScore = nameMatch.matched ? nameMatch.score + 30 : 0;
-      let matchIndices = nameMatch.matched ? nameMatch.indices : [];
-      let matchKind = nameMatch.matched ? nameMatch.kind : 'none';
-      let matchedCode = '';
-
-      const upstreamHit = upstreamMatchByProduct.get(row.id);
-      if (upstreamHit?.code) {
-        matchedCode = upstreamHit.code;
-        const codeScore = upstreamHit.isExact
-          ? 135
-          : hasCodeDigit
-            ? upstreamHit.isPrefix
-              ? 122
-              : 115
-            : upstreamHit.isPrefix
-              ? 96
-              : 74;
-        if (bestScore < codeScore) {
-          bestScore = codeScore;
-          matchKind = 'code';
-        }
-      } else if (
-        shouldQueryUpstreamCodes &&
-        ((row.spu && String(row.spu).toLowerCase().includes(lowerRaw)) ||
-          (row.product_code && String(row.product_code).toLowerCase().includes(lowerRaw)))
-      ) {
-        matchedCode = row.spu || row.product_code || '';
-        const codeScore = hasCodeDigit ? 114 : 74;
-        if (bestScore < codeScore) {
-          bestScore = codeScore;
-          matchKind = 'code';
-        }
-      }
-
-      if (bestScore === 0) {
-        const brandHit = matchTextWithPinyin(row.brand || '', rawQuery);
-        const seriesHit = matchTextWithPinyin(row.series || '', rawQuery);
-        const catHit = matchTextWithPinyin(row.category || '', rawQuery);
-        if (brandHit.matched) {
-          bestScore = brandHit.score;
-          matchKind = brandHit.kind;
-        } else if (seriesHit.matched) {
-          bestScore = seriesHit.score;
-          matchKind = seriesHit.kind;
-        } else if (catHit.matched) {
-          bestScore = catHit.score - 5;
-          matchKind = catHit.kind;
-        } else if (tokens.length >= 2) {
-          const combined = `${row.name || ''} ${row.brand || ''} ${row.series || ''} ${row.category || ''}`;
-          const combinedHit = matchTextWithPinyin(combined, rawQuery);
-          if (combinedHit.matched) {
-            bestScore = combinedHit.score;
-            matchKind = combinedHit.kind;
-          }
-        }
-      }
-
-      if (bestScore > 0) {
-        const images = parseJsonArray(row.images, []);
-        const priceNum = Number(row.price);
-        productMatches.push({
-          type: 'product',
-          id: row.id,
-          text: row.name,
-          brand: row.brand || '',
-          series: row.series || '',
-          category: row.category || '',
-          spu: row.spu || '',
-          sku: matchedCode || row.spu || '',
-          matchedCode,
-          status: row.status || 'archived',
-          price: Number.isFinite(priceNum) && priceNum > 0 ? priceNum : null,
-          currency: row.currency || 'CNY',
-          primaryImage: Array.isArray(images) && images.length > 0 ? images[0] : null,
-          availableQuantity: Math.max(0, Number(row.available_quantity || 0)),
-          matchIndices,
-          matchKind,
-          _score: bestScore,
-        });
-      }
-    }
-
-    const brandSuggestions = [...brandMap.values()]
-      .filter((entry) => entry.matched)
-      .sort((a, b) => b.score - a.score || b.count - a.count)
-      .slice(0, 2)
-      .map((entry) => ({
-        type: 'brand',
-        id: `brand:${entry.name}`,
-        text: entry.name,
-        value: entry.name,
-        count: entry.count,
-        matchIndices: entry.indices,
-        matchKind: entry.kind,
-      }));
-
-    productMatches.sort(
-      (a, b) =>
-        b._score - a._score ||
-        (b.status === 'active' ? 1 : 0) - (a.status === 'active' ? 1 : 0) ||
-        String(a.text || '').length - String(b.text || '').length
-    );
-
-    const topCategories = categorySuggestions.slice(0, 2).map(({ _score, ...rest }) => rest);
-    const productSlots = Math.max(4, limit - topCategories.length - brandSuggestions.length);
-    const topProducts = productMatches.slice(0, productSlots).map(({ _score, ...rest }) => rest);
 
     return c.json({
       success: true,
-      data: {
-        mode: 'suggest',
-        query: rawQuery,
-        normalizedQuery: cleanedQuery,
-        totalMatched: productMatches.length,
-        suggestions: [...topCategories, ...brandSuggestions, ...topProducts],
-      },
+      data: buildManageSuggestionsFromItems({
+        items: [...candidateById.values()],
+        categoryTree,
+        rawQuery,
+        cleanedQuery,
+        limit,
+        upstreamMatchByProduct,
+      }),
     });
   }
 );
@@ -726,6 +568,18 @@ app.get('/', requirePermission('products:read'), withCache(60), async (c) => {
   const includeFilters = c.req.query('includeFilters') !== 'false';
 
   const repo = new ProductRepository(env.DB);
+  let precomputedPinyinRecall;
+  const cleanedSearch = sanitizePinyinInput(search);
+  if (cleanedSearch && isPinyinCandidateQuery(cleanedSearch)) {
+    const snapshot = await manageSuggestSnapshotService.getSnapshot(c);
+    if (snapshot) {
+      precomputedPinyinRecall = manageSuggestSnapshotService.resolvePinyinRecallFromSnapshot(
+        snapshot,
+        cleanedSearch,
+        { status: status || 'all' }
+      );
+    }
+  }
   const result = await repo.search(
     {
       search,
@@ -737,6 +591,7 @@ app.get('/', requirePermission('products:read'), withCache(60), async (c) => {
       sortOrder,
       page,
       limit,
+      ...(precomputedPinyinRecall ? { precomputedPinyinRecall } : {}),
     },
     { includeFilters }
   );

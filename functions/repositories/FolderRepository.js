@@ -20,6 +20,7 @@ import {
   resolveFolderPathsByIds,
 } from '../lib/db/trash-paths-cte.js';
 import { encodeSharePasswordForStorage } from '../api/utils/id.js';
+import { chinaDateExpr } from '../lib/db/date-sql.js';
 
 /** 允许通过 update() 方法更新的列名白名单 (H04) */
 const ALLOWED_UPDATE_COLUMNS = new Set([
@@ -812,6 +813,102 @@ export class FolderRepository {
       page: safePage,
       limit: safeLimit,
       totalPages: Math.ceil(total / safeLimit),
+    };
+  }
+
+  /**
+   * 仪表盘分享概览单 SQL 合并查询（将活跃分享数、近 7 日分享趋势与最近分享列表 4 条 SQL 压为 1 条，
+   * 严格使用安全列投影不含 password）。
+   */
+  async getDashboardShareOverview({ now = Date.now(), weekStart, limit = 5 } = {}) {
+    const safeLimit = normalizeBoundedLimit(limit, 5, 100);
+    const { results = [] } = await this.db
+      .prepare(
+        `SELECT
+           'public_agg' AS row_type,
+           CASE WHEN created_at >= ? THEN ${chinaDateExpr()} ELSE NULL END AS trend_date,
+           COUNT(*) AS trend_count,
+           COALESCE(SUM(CASE WHEN share_expires_at IS NULL OR share_expires_at > ? THEN 1 ELSE 0 END), 0) AS active_count,
+           NULL AS id,
+           NULL AS parent_id,
+           NULL AS name,
+           NULL AS description,
+           NULL AS share_token,
+           NULL AS is_public,
+           NULL AS share_expires_at,
+           NULL AS created_by,
+           NULL AS is_system,
+           NULL AS is_deleted,
+           NULL AS deleted_at,
+           NULL AS created_at,
+           NULL AS updated_at,
+           NULL AS has_password,
+           0 AS sort_rank
+         FROM folders
+         WHERE is_public = 1
+           AND is_deleted = 0
+         GROUP BY trend_date
+         UNION ALL
+         SELECT
+           'recent_share' AS row_type,
+           NULL, NULL, NULL,
+           id, parent_id, name, description, share_token, is_public, share_expires_at,
+           created_by, is_system, is_deleted, deleted_at, created_at, updated_at, has_password,
+           sort_rank
+         FROM (
+           SELECT ${FOLDER_SAFE_COLUMNS},
+                  ROW_NUMBER() OVER (ORDER BY updated_at DESC) AS sort_rank
+           FROM folders
+           WHERE share_token IS NOT NULL
+             AND is_deleted = 0
+           ORDER BY updated_at DESC
+           LIMIT ?
+         )`
+      )
+      .bind(weekStart, now, safeLimit)
+      .all();
+
+    let activeSharesCount = 0;
+    const shareTrendMap = new Map();
+    const recentSharesRows = [];
+
+    for (const row of results) {
+      if (row.row_type === 'recent_share') {
+        recentSharesRows.push(row);
+        continue;
+      }
+      activeSharesCount += Number(row.active_count || 0);
+      if (row.trend_date !== null && row.trend_date !== undefined) {
+        shareTrendMap.set(
+          row.trend_date,
+          (shareTrendMap.get(row.trend_date) || 0) + Number(row.trend_count || 0)
+        );
+      }
+    }
+
+    recentSharesRows.sort((a, b) => Number(a.sort_rank || 0) - Number(b.sort_rank || 0));
+
+    return {
+      activeSharesCount,
+      shareTrend: [...shareTrendMap.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([date, count]) => ({ date, count })),
+      recentShares: recentSharesRows.map((row) => ({
+        id: row.id,
+        parent_id: row.parent_id,
+        name: row.name,
+        description: row.description,
+        share_token: row.share_token,
+        is_public: row.is_public,
+        share_expires_at: row.share_expires_at,
+        created_by: row.created_by,
+        is_system: row.is_system,
+        is_deleted: row.is_deleted,
+        deleted_at: row.deleted_at,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        has_password: row.has_password,
+      })),
     };
   }
 
